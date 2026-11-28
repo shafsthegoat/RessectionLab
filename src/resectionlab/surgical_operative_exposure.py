@@ -387,6 +387,9 @@ def _surface_normal(engine, name, cell, state=None):
 
 
 def _object_position(engine, o, state=None):
+    if 'fieldDressingRevision' in o:
+        from .surgical_field_dressing import position
+        return position(engine, o)
     if o['kind'] == 'raney-clip' and o['status'] == 'placed':
         from .surgical_operative_clip import rest as clip_rest
 
@@ -617,6 +620,9 @@ def _portable(engine, key):
     return next((o for o in engine.state[PROPERTY]['objects'] if o.get('heldBy') == key), None)
 
 
+HEMOSTAT_RADIUS_MM = .95  # Existing assumed-research field material geometry.
+
+
 def _place_object(engine, name, kind, position, *, cell=None, intended=False):
     objects = engine.state[PROPERTY]['objects']
     item = {
@@ -628,7 +634,7 @@ def _place_object(engine, name, kind, position, *, cell=None, intended=False):
         'heldBy': None,
         'radiusMm': {
             'cottonoid': 1.45,
-            'hemostat': 0.95,
+            'hemostat': HEMOSTAT_RADIUS_MM,
             'raney-clip': 0.58,
             'retaining-stay': 0.9,
             'bone-anchor': 0.20,
@@ -832,6 +838,9 @@ def check_motion(engine, key, op, p, q):
     p = np.asarray(p)
     slot = engine.state['slots'][key]
     tool = slot['instrument']
+    if tool == 'dressing_forceps' and key == getattr(engine, '_field_dressing_hand', None):
+        from .surgical_field_dressing import check_loaded_step
+        check_loaded_step(engine, key, p)
     if tool == 'craniotome' and (op == 'apply' or op == 'move' and slot['active']):
         _guard_side_cutter_feed(engine, slot, p, q)
     if tool in (
@@ -1007,6 +1016,8 @@ def interact(engine, key, op, p, q, active, dt, cells):
     if tool in ('raney_clip_applier', 'dressing_forceps') and op == 'grasp':
         return _pick(engine, key, tool, p, q)
     if tool == 'dressing_forceps':
+        if key == getattr(engine, '_field_dressing_hand', None):
+            return []
         return _dress(engine, p, contacts)
     if tool in ('raney_clip_applier', 'fixation_driver', 'needle_driver') and op != 'grasp':
         for name in ('bone',) if tool == 'fixation_driver' else ('scalp', 'dura'):

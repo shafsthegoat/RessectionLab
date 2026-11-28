@@ -993,9 +993,12 @@ class SurgicalEngine:
         return result
 
     def _validate(self, action):
-        if not isinstance(action, dict) or set(action) - {'slot', 'operation', 'instrument', 'pose', 'path', 'parameters', 'duration', 'position', 'mechanicsRevision', 'clockRevision', 'maneuverPhase', 'assessment', 'bedSiteRasMm', 'surveyDuralOpening', 'fieldOpticsRevision'}:
+        if not isinstance(action, dict) or set(action) - {'slot', 'operation', 'instrument', 'pose', 'path', 'parameters', 'duration', 'position', 'mechanicsRevision', 'clockRevision', 'maneuverPhase', 'assessment', 'bedSiteRasMm', 'surveyDuralOpening', 'fieldOpticsRevision', 'fieldDressingRevision', 'fieldObservationIndex'}:
             raise ValueError('Unsupported action fields')
         if action.get('slot') not in self.state['slots']: raise ValueError('Choose left or right instrument slot')
+        if 'fieldDressingRevision' in action or 'fieldObservationIndex' in action:
+            from .surgical_field_dressing import validate
+            validate(self, action)
         if action.get('operation') == 'assessResection':
             from .surgical_resection_assessment import validate
             validate(self, action)
@@ -1155,6 +1158,9 @@ class SurgicalEngine:
                 raise ValueError('PLANAR_MANEUVER_EXPLICIT_DECLARATION_REQUIRED')
             return execute(self, action, check=check)
         key, op = action['slot'], action['operation']
+        if 'fieldDressingRevision' in action:
+            from .surgical_field_dressing import apply
+            return apply(self, action, duration, points, check)
         if op == 'assessResection':
             from .surgical_resection_assessment import record
             return record(self, action['assessment'])
@@ -1999,12 +2005,13 @@ class SurgicalEngine:
             moved.extend([int(a), int(b)] for a, b in exposure.moved(self))
         from .surgical_exposure_geometry import local_deformation
         from .surgical_sequence_outcomes import original_target_residual_mm3
+        from .surgical_vessel_bleeding import view as bleeding_view
         return {**self.observe(_state_id=identity), **operator_view, 'scene': self.scene.descriptor(), 'catalog': catalog(operative=self._operative_tool_revision) if self._operative else catalog(),
                 'originalTargetResidualMm3': original_target_residual_mm3(self),
                 'geometryRevision': identity, 'removed': self.state['removed'][:], 'moved': moved, 'cuts': copy.deepcopy(self.state['cuts']),
                 'holds': copy.deepcopy(self.state['holds']),
                 'contact': list(map(int, self.state['contact'])), 'thermal': copy.deepcopy(self.state['thermal']),
-                **({'vesselBleedingV1': copy.deepcopy(self.state['vesselBleedingV1'])} if 'vesselBleedingV1' in self.state else {}),
+                **({'vesselBleedingV1': bleeding_view(self)} if 'vesselBleedingV1' in self.state else {}),
                 'fluid': copy.deepcopy(self.state['fluid']), 'history': _detached(self.history) if include_history else [],
                 **{name: _copy_engine_data(local_deformation(self) if name == 'deformation' else self.state.get(name))
                     for name in ('cutEdges', 'separatedAttachments',

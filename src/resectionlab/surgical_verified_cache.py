@@ -55,6 +55,7 @@ _MODULES = ('core', 'geometry', 'anatomy_geometry', 'surface_fairing', 'surgical
             'native_backend', 'surgical_native_engine', 'surgical_native_control',
             'surgical_injury', 'surgical_functional_mapping',
             'surgical_brain_shift', 'surgical_navigation', 'surgical_resection_assessment', 'surgical_operator_observation',
+            'surgical_field_dressing',
             'surgical_cusa_v4', 'surgical_suction_traction',
             'surgical_position')
 

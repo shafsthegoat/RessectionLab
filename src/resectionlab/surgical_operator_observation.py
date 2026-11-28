@@ -2,6 +2,7 @@
 
 import copy
 
+from .surgical_field_dressing import site as dressing_site
 from .surgical_resection_assessment import opening_survey, reading_indices
 
 SETTINGS = ('radiusMm', 'depthMm', 'flowMm3PerSecond', 'power', 'jawOpeningMm', 'amplitudeMa',
@@ -67,6 +68,25 @@ def _evidence(readings, indices):
             'fieldInspection': at(indices['fieldObservationIndex'], _field)}
 
 
+def _bipolar_contact(engine):
+    """One stationary, unpowered sampling substep can report simulated electrode contact."""
+    if not engine.actions or not engine.history or engine.state.get('toolMechanicsRevision') not in (1, 2):
+        return None
+    action = engine.actions[-1]
+    key = action['slot']
+    hand = engine.state['slots'][key]
+    if (action['operation'] != 'apply' or 'pose' in action or 'path' in action or action.get('duration', 1.) > .1
+            or 'jawOpeningMm' in action.get('parameters', {})
+            or hand['instrument'] != 'bipolar_forceps' or engine.parameters(hand)['power'] != 0.
+            or engine.parameters(hand)['jawOpeningMm'] > .5 or engine.history[-1]['status'] != 'accepted'):
+        return None
+    if any(slot['instrument'] == 'bipolar_forceps' and slot['active'] for k,slot in engine.state['slots'].items() if k != key):
+        return None
+    events = engine.history[-1]['events']
+    return {'slot': key, 'actionNumber': len(engine.actions),
+            'contactDetected': any(event['kind'] == 'local_energy' for event in events)}
+
+
 def project(engine, identity):
     """Build only from accepted instrument settings and explicitly reported readings."""
     readings = engine.state['observations']
@@ -79,6 +99,8 @@ def project(engine, identity):
                 and field['after']['elapsedSeconds'] == engine.state['elapsedSeconds']):
             survey = opening_survey(engine, field)
     decision = engine.state.get('resectionAssessmentV1')
+    dressing_count = sum(obj['kind'] == 'hemostat' and obj['status'] == 'intended-retained'
+                         for obj in engine.state.get('operativeExposureV1', {}).get('objects', ()))
     return {'schema': 'resectionlab.operator-observation.v1', 'stateId': identity,
             'elapsedSeconds': engine.state['elapsedSeconds'],
             'frames': {'toolAndField': 'physical-RAS-mm', 'navigationAndRegisteredMapping': 'preoperative-image-RAS-mm',
@@ -86,6 +108,8 @@ def project(engine, identity):
             'slots': {hand: {**_fields(slot, ('instrument', 'position', 'quaternion', 'active', 'inserted')),
                              'parameters': _fields(engine.parameters(slot), SETTINGS)}
                       for hand, slot in engine.state['slots'].items()},
-            **_evidence(readings, selected), 'surfaceSurvey': survey,
+            **_evidence(readings, selected), 'surfaceSurvey': survey, 'dressingSite': dressing_site(engine),
+            'intendedRetainedHemostats': dressing_count,
+            'bipolarContact': _bipolar_contact(engine),
             'decisionEvidence': _evidence(readings, decision) if decision else None,
             'residualEstimateMm3': None, 'functionalMargin': 'UNKNOWN', 'patientOutcome': 'UNKNOWN'}

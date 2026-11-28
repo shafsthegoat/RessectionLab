@@ -655,24 +655,50 @@ def _dressing_cover(engine):
             continue
         if obj.get('status') not in ('placed', 'intended-retained'):
             continue
-        centre = np.asarray(obj['positionMm'], float)
+        if 'fieldDressingRevision' in obj:
+            from .surgical_field_dressing import position
+            centre = position(engine, obj)
+            source = None  # The selected dressing can act only through its actual footprint.
+        else:
+            centre = np.asarray(obj['positionMm'], float)
+            source = obj.get('sourceCell')
         result.append((centre, float(obj['radiusMm']) + .5 * float(np.linalg.norm(engine.scene.spacing)),
-                       obj.get('sourceCell')))
+                       source, 'fieldDressingRevision' in obj))
     return result
 
 
 def _covered(engine, cover, cells):
-    """Which source cells a placed dressing covers, measured at their current (shifted) positions."""
+    """Local dressing contact in its own material frame; historical placements retain their frame."""
     if not cover or not cells:
         return np.zeros(len(cells), bool)
     from .surgical_brain_shift import current_points
-    cells = list(cells); points = current_points(engine, cells)
+    cells = list(cells)
+    legacy_points = None
+    material_points = None
     hit = np.zeros(len(cells), bool)
-    for centre, radius, source in cover:
-        hit |= np.linalg.norm(points - centre, axis=1) <= radius
-        if source is not None:
-            hit |= np.asarray(cells) == source
+    for centre, radius, source, field_dressing in cover:
+        if field_dressing:
+            if material_points is None:
+                from .surgical_field_dressing import retained_points
+                retained = retained_points(engine, cells)
+                material_points = np.asarray([retained.get(c, (np.nan, np.nan, np.nan)) for c in cells])
+            hit |= np.linalg.norm(material_points - centre, axis=1) <= radius
+        else:
+            if legacy_points is None:
+                legacy_points = current_points(engine, cells)
+            hit |= np.linalg.norm(legacy_points - centre, axis=1) <= radius
+            if source is not None:
+                hit |= np.asarray(cells) == source
     return hit
+
+
+def view(engine):
+    """Full scene/debrief geometry of active ooze on retained material, outside surgeon observations."""
+    from .surgical_field_dressing import retained_points
+    state = copy.deepcopy(engine.state[PROPERTY])
+    active = [int(c) for c, entry in state['oozeCells'].items() if entry[1] > 0 and not entry[3]]
+    state['oozeSourceRasMm'] = {str(c): point.tolist() for c, point in retained_points(engine, active).items()}
+    return state
 
 
 def _flow_caps(q, s, order, means):

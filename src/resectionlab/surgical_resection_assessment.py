@@ -96,14 +96,14 @@ def _field_columns(scene, point, whole_opening=False):
     return columns[:, None] * scene.shape[2] + np.arange(scene.shape[2]), center
 
 
-def _hardware_mask(engine, columns, k):
+def _hardware_mask(engine, columns, k, ignored_hand=None):
     """Block a ray when an instrument or a placed object intersects it above the bed."""
     from .surgical_motion import envelopes
     from .surgical_operative_exposure import object_envelopes
     obstacles = [part for obj in engine.state['operativeExposureV1']['objects'] if obj['status'] != 'retrieved'
                  for part in object_envelopes(engine, obj)]
-    for slot in engine.state['slots'].values():
-        if slot['inserted']:
+    for hand, slot in engine.state['slots'].items():
+        if hand != ignored_hand and slot['inserted']:
             obstacles.extend(envelopes(engine.tools[slot['instrument']], engine.parameters(slot),
                                        slot['position'], slot['quaternion']))
     blocked = np.zeros(len(columns), dtype=bool)
@@ -135,13 +135,13 @@ def _hardware_mask(engine, columns, k):
     return blocked
 
 
-def _visible_field(engine, columns, center, *, survey=False, hardware=False):
+def _visible_field(engine, columns, center, *, survey=False, hardware=False, ignored_hand=None):
     # First occupied cell seen looking inward from +k. Opaque tissue hides all
     # fluid behind it, even if those cells are in the model's fluid inventory.
     occupied = engine.occupancy()[columns.ravel()].reshape(columns.shape) != 0
     covered = occupied.any(axis=1)
     k = columns.shape[1] - 1 - np.argmax(occupied[:, ::-1], axis=1)
-    blocked = (covered & _hardware_mask(engine, columns, k)) if hardware else np.zeros(len(columns), dtype=bool)
+    blocked = (covered & _hardware_mask(engine, columns, k, ignored_hand)) if hardware else np.zeros(len(columns), dtype=bool)
     assessable = covered & ~blocked
     height = columns.shape[1]
     ordinals = {int(cell) // height: n for n, cell in enumerate(columns[:, 0])}
