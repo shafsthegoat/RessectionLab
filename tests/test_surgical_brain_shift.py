@@ -37,6 +37,47 @@ def open_access(engine):
     bodies['dura'].update(angleRad=math.pi / 2, status='supported')
 
 
+@pytest.mark.parametrize('exclusive,settle', [(False, False), (True, False), (True, True)])
+def test_reflected_scalp_has_one_raster_owner_and_one_pick_location(case, exclusive, settle):
+    from resectionlab.surgical_exposure_geometry import EXCLUSIVE_BODY_MOTION, moved
+
+    base, scenario, _ = case
+    config = copy.deepcopy(base.properties['operativeExposureV1'])
+    if exclusive:
+        config['bodyDisplacementModel'] = EXCLUSIVE_BODY_MOTION
+    engine = SurgicalEngine(with_properties(scenario if settle else base, operativeExposureV1=config))
+    open_access(engine)
+    if settle:
+        assert engine.step(inspect(1.5))['status'] == 'accepted'
+        assert engine.state['brainShiftV1']['level'] == 2
+    scalp = config['bodies']['scalp']['gripCell']
+    target = int(np.flatnonzero(np.isin(base.labels, [r['id'] for r in base.regions if r.get('target')]).ravel())[0])
+    dest = dict(moved(engine))[scalp]
+    assert dest != scalp
+    # A sub-voxel local displacement produces a (source, source) lattice
+    # pair. Republishing it after reflection creates the phantom in the kerf.
+    engine.state['deformation'] = {str(cell): [.01, 0., 0.] for cell in (scalp, target)}
+    occupancy = engine.occupancy()
+    assert scalp in occupancy.material_ids([dest])
+    assert (scalp in occupancy.material_ids([scalp])) is (not exclusive)
+    # Exercise both the compact view used by picking and the full shifted
+    # raster. Unrelated parenchymal local motion must remain available.
+    view = engine.view(include_history=False)
+    visible = [pair for pair in view['moved'] if pair[0] == scalp]
+    assert visible == ([[scalp, dest]] if exclusive else [[scalp, scalp], [scalp, dest]])
+    assert (str(scalp) in view['deformation']) is (not exclusive)
+    assert view['deformation'][str(target)] == [.01, 0., 0.]
+    assert (scalp in dict(raster(engine))) is (not exclusive)
+    assert str(scalp) in engine.state['deformation']
+
+
+def test_unknown_body_displacement_model_is_refused(case):
+    base = case[0]
+    config = dict(base.properties['operativeExposureV1'], bodyDisplacementModel='unknown')
+    with pytest.raises(ValueError, match='INVALID_BODY_DISPLACEMENT_MODEL'):
+        SurgicalEngine(with_properties(base, operativeExposureV1=config))
+
+
 def inspect(duration):
     return {'slot': 'left', 'operation': 'inspect', 'duration': duration}
 

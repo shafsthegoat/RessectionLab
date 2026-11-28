@@ -64,6 +64,20 @@ The local receipts are `native-candidate/action-602.json` and
 `native-candidate/action-602-full-reference.json` under
 `testcases/outputs/surgical-realism-20261128-continuation/`.
 
+During cranial opening on an EDEN1277 v3 scenario, the local lattice
+retained small displacements for three reflected galea cells. Publishing
+both coordinate maps placed those cells at both the scalp flap and its
+original site. The archived cutter stopped at 3.64% of kerf action 131 on
+contact with this duplicated material. With the exposure declaration's
+`bodyDisplacementModel` set to `transformed-body-exclusive-v1`, each
+transformed body supplies its own cell locations for both collision and
+display. Local displacement of unrelated tissue still contributes to both.
+The original declaration reproduces the partial action. A controlled replay
+of actions 120–131 with exclusive ownership completed the same stroke. Every
+boundary agreed across C++ and reference runs for each declaration. See
+`native-candidate/kerf-{ownership,stroke,stroke-reference}.json` in the
+same directory.
+
 ### Merged line on November 26
 
 The lattice tick runs the batched obstacle sweep and the strain-candidate screen beside the current material profiles, vessel coupling and `sparse-ordering` switch. The cached solver keeps its bond list and adds the bond arrays the kernels read. Two current paths keep their own strain limit and do not use the screen: soft vessel contact, which defines its limit with a batched norm, and the opt-in `deformation-scan` feature. Under soft vessel contact, a substep that proves every node stays in its source voxel still skips the sweep.

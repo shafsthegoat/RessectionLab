@@ -13,6 +13,7 @@ BODIES = ('scalp', 'bone', 'dura')
 MAX_ANGLE = math.radians(115)
 # Opt-in fold reference of a scalp or dural body: the deep face at the hinge.
 FOLD_REFERENCE = 'hinge-deep-face-v1'
+EXCLUSIVE_BODY_MOTION = 'transformed-body-exclusive-v1'
 # assumed-research: with that reference the flap is first lifted this far off
 # its bed over the first degrees of reflection, as when it is elevated in the
 # subgaleal or subdural plane before it is turned back.
@@ -291,17 +292,37 @@ def geometry_key(engine):
     return tuple(transform_key(engine.state[PROPERTY]['bodies'][name]) for name in BODIES)
 
 
+def _at_rest(body):
+    return (body['angleRad'] == 0 and body['translationMm'] == [0., 0., 0.]
+            and body['quaternion'] == [0., 0., 0., 1.])
+
+
+def local_deformation(engine):
+    """Local motion visible in the raster after an exposure body takes its material with it.
+
+    The lattice keeps its mechanical state. While a body is transformed, its
+    fold or rigid motion alone locates its sources, including at the hinge.
+    Older declarations retain their recorded composition of both rasters.
+    """
+    field = engine.state.get('deformation')
+    if (not field or PROPERTY not in engine.state
+            or engine.scene.properties[PROPERTY].get('bodyDisplacementModel') != EXCLUSIVE_BODY_MOTION):
+        return field
+    bodies = engine.state[PROPERTY]['bodies']
+    transformed = {name for name in BODIES if not _at_rest(bodies[name])}
+    if not transformed:
+        return field
+    owners = engine._operative_body_for_cell
+    return {key: value for key, value in field.items() if owners.get(int(key)) not in transformed}
+
+
 def moved(engine):
     config = engine.scene.properties[PROPERTY]['bodies']
     out = []
     removed = set(engine.state['removed'])
     for name in BODIES:
         row = engine.state[PROPERTY]['bodies'][name]
-        if (
-            row['angleRad'] == 0
-            and row['translationMm'] == [0.0, 0.0, 0.0]
-            and row['quaternion'] == [0.0, 0.0, 0.0, 1.0]
-        ):
+        if _at_rest(row):
             continue
         loc = centers(engine, name)
         ijk = np.rint(loc @ engine.scene.inverse[:3, :3].T + engine.scene.inverse[:3, 3]).astype(int)

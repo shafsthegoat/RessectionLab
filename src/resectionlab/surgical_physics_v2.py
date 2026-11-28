@@ -60,8 +60,9 @@ def raster(engine, *, include_rods=True, brain_shift=True):
         from . import surgical_vessel_rods as rods
         if rods.enabled(engine):
             excluded = rods.definitions(engine).index
+    from .surgical_exposure_geometry import local_deformation
     retained = [(int(key), displacement)
-                for key, displacement in sorted(engine.state.get('deformation', {}).items(), key=lambda item: int(item[0]))
+                for key, displacement in sorted((local_deformation(engine) or {}).items(), key=lambda item: int(item[0]))
                 if int(key) not in removed and int(key) not in excluded]
     if not retained:
         return []

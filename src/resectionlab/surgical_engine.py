@@ -1965,6 +1965,7 @@ class SurgicalEngine:
         if self._operative:
             from . import surgical_operative_exposure as exposure
             moved.extend([int(a), int(b)] for a, b in exposure.moved(self))
+        from .surgical_exposure_geometry import local_deformation
         from .surgical_sequence_outcomes import original_target_residual_mm3
         return {**self.observe(_state_id=identity), 'scene': self.scene.descriptor(), 'catalog': catalog(operative=self._operative_tool_revision) if self._operative else catalog(),
                 'originalTargetResidualMm3': original_target_residual_mm3(self),
@@ -1973,7 +1974,8 @@ class SurgicalEngine:
                 'contact': list(map(int, self.state['contact'])), 'thermal': copy.deepcopy(self.state['thermal']),
                 **({'vesselBleedingV1': copy.deepcopy(self.state['vesselBleedingV1'])} if 'vesselBleedingV1' in self.state else {}),
                 'fluid': copy.deepcopy(self.state['fluid']), 'history': _detached(self.history) if include_history else [],
-                **{name: _copy_engine_data(self.state.get(name)) for name in ('cutEdges', 'separatedAttachments',
+                **{name: _copy_engine_data(local_deformation(self) if name == 'deformation' else self.state.get(name))
+                    for name in ('cutEdges', 'separatedAttachments',
                     'transectedEdges', 'flapComponents', 'debris', 'sources', 'meshCutEdges', 'meshSeams',
                     'vesselConnections', 'vesselWounds', 'deformation', 'deformationModel', 'drillingV2', 'vesselsV2') if name not in omitted},
                 **({'vascularGraphV1': copy.deepcopy(self.state['vascularGraphV1'])} if 'vascularGraphV1' in self.state else {}),

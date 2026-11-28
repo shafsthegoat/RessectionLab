@@ -8,6 +8,7 @@ from scipy.spatial.transform import Rotation
 
 from .surgical_exposure_geometry import (
     BODIES,
+    EXCLUSIVE_BODY_MOTION,
     PROPERTY,
     SCHEMA,
     centers,
@@ -26,6 +27,8 @@ def initialize(engine):
     config = engine.scene.properties[PROPERTY]
     if config.get('schema') != SCHEMA or set(config.get('bodies', {})) != set(BODIES):
         raise ValueError('OPERATIVE_EXPOSURE_INVALID_DECLARATION')
+    if 'bodyDisplacementModel' in config and config['bodyDisplacementModel'] != EXCLUSIVE_BODY_MOTION:
+        raise ValueError('OPERATIVE_EXPOSURE_INVALID_BODY_DISPLACEMENT_MODEL')
     footprint = config.get('accessDepthFootprintMm')
     if footprint is not None and (type(footprint) not in (int, float) or not math.isfinite(footprint)
                                   or footprint <= 0):

@@ -581,7 +581,8 @@ def shifted_raster(engine, *, include_rods=True, local_only=False):
         from . import surgical_vessel_rods as rods
         if rods.enabled(engine):
             excluded = rods.definitions(engine).index
-    local = [(int(key), value) for key, value in engine.state.get('deformation', {}).items()
+    from .surgical_exposure_geometry import local_deformation
+    local = [(int(key), value) for key, value in (local_deformation(engine) or {}).items()
              if int(key) not in removed and int(key) not in excluded]
     pairs = {}
     if local:
