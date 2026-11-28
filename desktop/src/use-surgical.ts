@@ -70,6 +70,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const token=owner.generation,source=owner.source;
     const timelineToken=timelineStream.current.token(source.caseHash,selection.branchId);
     const next=await c.api.surgicalRehearsal({caseHash:source.caseHash,command:owner.prefix?'seekPrefixFrame':'seekFrame',...selection,
+      ...(!owner.prefix&&c.result.practiceEpisode?{practiceHistory:'selected' as const}:{}),
       ...(owner.prefix?{prefixToken:timelineToken,prefixFieldTokens:timelineStream.current.fieldTokens(source.caseHash,selection.branchId,timelineToken)}:{expectedStateId:backendResult.current?.view.stateId,timelineToken,viewFieldTokens:timelineStream.current.fieldTokens(source.caseHash,selection.branchId,timelineToken)})});
     if(token!==generation.current||!current.current.enabled||current.current.source!==source||replayOwner.current!==owner)throw Error('Recorded replay source changed');
     if(!next||next.caseHash!==source.caseHash||next.branchId!==selection.branchId)throw Error('Recorded replay response differs from its source');
@@ -142,7 +143,10 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       if(prefixRestart)timelineStream.current.clear();
       const branchId=String(extra.branchId??c.result?.branchId??''),timelineToken=frameCommand(command)?timelineStream.current.token(c.source.caseHash,branchId):undefined;
       const requestExtra=prefixCommand(command)?{branchId,position:extra.position,...(prefixRestart&&Object.hasOwn(extra,'cacheOnly')?{cacheOnly:extra.cacheOnly as boolean}:{}),...(command==='seekPrefixFrame'?{frameIndex:extra.frameIndex,prefixToken:timelineToken,prefixFieldTokens:timelineStream.current.fieldTokens(c.source.caseHash,branchId,timelineToken)}:{})}:extra;
+      const selectedPracticeHistory=command==='inspect'||command==='practice'||(
+        c.result?.practiceEpisode&&['step','preview','seek','seekFrame','undo','redo','selectBranch'].includes(command));
       let next=await c.api.surgicalRehearsal({caseHash:c.source.caseHash,command,...(!prefixCommand(command)?{expectedStateId:backendResult.current?.view.stateId}:{}),...requestExtra,...(request.cancel?{requestId:request.id}:{}),
+        ...(selectedPracticeHistory?{practiceHistory:'selected' as const}:{}),
         ...(command==='seekFrame'?{timelineToken,viewFieldTokens:timelineStream.current.fieldTokens(c.source.caseHash,branchId,timelineToken)}:{})});
       if(token!==generation.current||!current.current.enabled||current.current.source!==c.source)return false;
       if(c.result?.practiceEpisode&&next&&!command.startsWith('preview'))checkPracticeReceipt(c.result,next);

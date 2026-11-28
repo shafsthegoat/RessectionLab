@@ -81,6 +81,72 @@ def test_practice_response_budget_keeps_exact_streaming_boundary(practice_source
     assert error.value.code == 'SURGICAL_RESULT_LIMIT'
 
 
+def test_selected_practice_history_keeps_cursor_receipts_and_exact_replay(practice_source, monkeypatch):
+    session, scene, _ = practice_source
+    selected = {'practiceHistory': 'selected'}
+    child = surgical(session, 'practice', **selection(surgical(session, 'inspect')), **selected)
+    branch = child['branchId']
+    pose = {'position': [11., 10., -5.], 'quaternion': [0., 0., 0., 1.]}
+
+    def step(previous, operation, **extra):
+        return surgical(session, 'step', expectedStateId=previous['view']['stateId'], expectedEpisodeId=branch,
+                        action={'slot': 'right', 'operation': operation, 'duration': .1, **extra}, **selected)
+
+    placed = step(child, 'place', path=[pose])
+    moved = step(placed, 'move', path=[pose] * 80)
+    last = step(moved, 'inspect')
+    full = surgical(session, 'inspect')
+    position = last['position']
+    assert position == 4 and last['timeline'][1]['action']['path'] == [pose]
+    assert 'path' not in last['timeline'][2]['action'] and last['timeline'][2]['recordedPathPoseCount'] == 80
+    assert last['timeline'][2]['recordedEventCount'] == len(full['timeline'][2]['events'])
+    assert [row['stateAfter'] for row in last['timeline']] == [row['stateAfter'] for row in full['timeline']]
+    assert last['timeline'][-1] == full['timeline'][-1] and last['outcome']['events'] == full['timeline'][-1]['events']
+    assert last['view']['history'] == last['timeline']
+
+    # A dropped edit reply requires no prior token. A fresh inspect can discover the committed cursor.
+    compact = surgical(session, 'inspect', **selected)
+    with monkeypatch.context() as patch:
+        patch.setattr(surgical_bridge, 'RESULT_BYTES', len(json.dumps(compact, separators=(',', ':')).encode()))
+        with pytest.raises(BridgeError, match='display budget'):
+            surgical(session, 'inspect')
+        assert surgical(session, 'inspect', **selected) == compact
+    state = full['view']['stateId']
+    for operation, expected in [('inspect', 'accepted'), ('not-an-operation', 'rejected')]:
+        args = {'expectedStateId': state, 'expectedEpisodeId': branch,
+                'action': {'slot': 'right', 'operation': operation, 'duration': .1}}
+        original = surgical(session, 'preview', **args)
+        history = original['view']['history']
+        original_view = SurgicalEngine.view
+        with monkeypatch.context() as patch:
+            def checked_view(engine, **kwargs):
+                assert kwargs.get('include_history') is False
+                return original_view(engine, **kwargs)
+            patch.setattr(SurgicalEngine, 'view', checked_view)
+            preview = surgical(session, 'preview', **args, **selected)
+        assert preview['status'] == expected
+        assert preview['view']['history'] == surgical_bridge._practice_timeline(history, len(history))
+        assert preview['view']['stateId'] == original['view']['stateId']
+    assert surgical(session, 'inspect')['view']['stateId'] == state
+    with pytest.raises(BridgeError, match='scene changed'):
+        step(moved, 'inspect')
+    with pytest.raises(ValueError, match='own episode'):
+        surgical(session, 'seek', expectedStateId=state, position=1, branchId='other', **selected)
+    earlier = surgical(session, 'seek', expectedStateId=state, position=3, **selected)
+    assert earlier['view']['history'] == earlier['timeline'][:3]
+    assert earlier['timeline'][2] == full['timeline'][2] and earlier['timeline'][3]['receiptDetail'] == 'index'
+    frame_args = {'position': 2, 'expectedStateId': earlier['view']['stateId']}
+    start = surgical(session, 'seekFrame', frameIndex=0, **frame_args, **selected)
+    finish = surgical(session, 'seekFrame', frameIndex=start['playback']['frameCount']-1,
+                      timelineToken=start['timelineToken'], **frame_args, **selected)
+    assert start['outcome'] is None and finish['timelineOmitted'] and finish['outcome'] == full['timeline'][2]
+    old_contract = surgical(session, 'seekFrame', frameIndex=0, timelineToken=start['timelineToken'], **frame_args)
+    assert not old_contract['timelineOmitted'] and old_contract['timelineToken'] != start['timelineToken']
+    snapshot = thaw_json(session._get_case(THERMAL).artifacts)['surgical_toolbox']['branches'][branch]
+    restored = SurgicalEngine.restore(scene, snapshot, use_cache=False, force_verify=True)
+    assert restored.history == full['timeline'] and restored.state_id == state
+
+
 def test_cancellation_after_practice_response_proof_does_not_publish(practice_source, monkeypatch):
     session, _, _ = practice_source
     child = surgical(session, 'practice', **selection(surgical(session, 'inspect')))

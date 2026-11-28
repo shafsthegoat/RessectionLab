@@ -148,3 +148,9 @@ Undo/Redo, branch, actual position application and native save.
 cold-restart check. CPU timings report frame submission including test overhead;
 they are not guaranteed FPS. Replay may buffer while exact native observations
 and local surfaces are admitted.
+
+The practice timeline keeps every accepted boundary and its state identity.
+Selecting a boundary retrieves its full events and waypoints. This keeps a
+2,928-action host rehearsal inspectable within the desktop response budget.
+The saved operation and independent replay still contain every original
+action, event and intermediate state identity.

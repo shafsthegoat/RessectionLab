@@ -188,8 +188,38 @@ def display_receipt(entry):
     return display_timeline((entry,))[0]
 
 
+def _practice_timeline(history, position=None):
+    """Index every recorded boundary. Include the complete receipt at the requested cursor.
+
+    This display index is rebuilt from the selected authoritative branch on each request.
+    An earlier action's events and waypoints are available by seeking to its boundary.
+    Preserve exterior placement poses for the desktop's checked withdrawal command.
+    """
+    rows = []
+    for boundary, receipt in enumerate(history, 1):
+        if boundary == position:
+            rows.append(receipt)
+            continue
+        action = receipt['action']
+        path = action.get('path')
+        indexed_action = {name: value for name, value in action.items() if name != 'path'}
+        row = {name: receipt[name] for name in ('stateBefore', 'stateAfter', 'status', 'reason',
+               'completedFraction', 'elapsedSeconds') if name in receipt}
+        if path is not None:
+            row['recordedPathPoseCount'] = len(path)
+            if action['operation'] == 'place' and len(path) == 1:
+                indexed_action['path'] = path
+        row.update(action=indexed_action, events=[], recordedEventCount=len(receipt['events']),
+                   receiptDetail='index')
+        rows.append(row)
+    # Frame admissions hold recursively frozen receipts; thaw only the selected fields.
+    if isinstance(history, tuple):
+        return [thaw_json(row) for row in rows]
+    return _detached(rows)
+
+
 def _frame_admission(session, frames, engine, snapshot, history, replay_cache,
-                     identity, branch_id, check):
+                     identity, branch_id, check, *, indexed_practice=False):
     """Private immutable playback input for one admitted branch generation."""
     admissions = getattr(session, 'surgical_frame_admissions', {})
     key = (identity, branch_id)
@@ -197,13 +227,14 @@ def _frame_admission(session, frames, engine, snapshot, history, replay_cache,
     # Both references belong to the canonical private session record, never
     # request JSON. Workspace replacement and cursor reconstruction replace
     # those objects and require a new admission.
-    if item is None or item[0] is not snapshot or item[1] is not history or item[2] is not engine.scene:
+    if (item is None or item[0] is not snapshot or item[1] is not history or item[2] is not engine.scene
+            or item[7] != indexed_practice):
         token = frames.admit(engine, snapshot, replay_cache, verified_history=history, check=check)
-        shown = display_timeline(thaw_json(token.history))
+        shown = (_practice_timeline(token.history) if indexed_practice else display_timeline(thaw_json(token.history)))
         serial = getattr(session, 'surgical_frame_serial', 0) + 1
         session.surgical_frame_serial = serial
         stream_token = token.snapshot_hash + '/' + token.history_hash + '/' + str(serial)
-        item = (snapshot, history, engine.scene, token, shown, stream_token, engine)
+        item = (snapshot, history, engine.scene, token, shown, stream_token, engine, indexed_practice)
         admissions.pop(key, None)
         admissions[key] = item
         session.surgical_frame_admissions = dict(list(admissions.items())[-4:])
@@ -419,6 +450,10 @@ def dispatch(session, operation, args, request, progress):
         argument_keys.add('expectedEpisodeId')
     if args.get('command') == 'practice':
         argument_keys = {'caseHash', 'command', 'expectedStateId', 'branchId', 'position', 'checkpointSeal'}
+    if args.get('command') in (practice.MANUAL_COMMANDS - {'inspectArchive'}) | {'practice'}:
+        argument_keys.add('practiceHistory')
+    if 'practiceHistory' in args and args['practiceHistory'] != 'selected':
+        raise ValueError('Unknown practice history display mode')
     if args.get('command') == 'inspect':
         argument_keys.add('includeSequenceOutcome')
     if args.get('command') == 'seekPrefixFrame':
@@ -789,13 +824,25 @@ def dispatch(session, operation, args, request, progress):
         raise ValueError('PLANAR_MANEUVER_ONLY: this opt-in scene admits only the declared blade actions and supported replay')
     outcome = None
     verified_display_state_id = None
+    indexed_practice = args.get('practiceHistory') == 'selected' and (practice_child or command == 'practice')
     unchanged_tool = False
     approach_preview = None
     preparation_suggestion = None
     if command == 'preview':
         refusal = action_rejection(engine, args['action'], domain=task_domain, check=request.check) if task_domain is not None else None
-        preview = ({**refusal, 'preview': True, 'view': _with_display_fields(engine, engine.view(_state_id=refusal['stateId'], include_history=not bool(record.get('fullCase'))))}
-                   if refusal is not None else engine.preview(args['action'], check=request.check, include_history=not bool(record.get('fullCase'))))
+        include_history = not bool(record.get('fullCase'))
+        if refusal is not None:
+            view = engine.view(_state_id=refusal['stateId'], include_history=include_history and not indexed_practice)
+            if indexed_practice and include_history:
+                view['history'] = _practice_timeline(engine.history, len(engine.history))
+            preview = {**refusal, 'preview': True, 'view': _with_display_fields(engine, view)}
+        else:
+            projection = {'_history_projection': _practice_timeline} if indexed_practice and pure_preview else {}
+            preview = engine.preview(args['action'], check=request.check, include_history=include_history, **projection)
+            if indexed_practice and not pure_preview:
+                # Extension preview methods retain the original call signature.
+                history = preview['view']['history']
+                preview['view']['history'] = _practice_timeline(history, len(history))
         result = {**preview, 'caseHash': identity}
         _require_json_budget(result, RESULT_BYTES, 'SURGICAL_RESULT_LIMIT', 'Preview exceeds the display budget')
         return result
@@ -813,7 +860,7 @@ def dispatch(session, operation, args, request, progress):
             owned[0] is snapshot and owned[1] is history else owner_for_branch(branch_id, engine))
         token, shown_timeline, timeline_token = _frame_admission(session, frames, playback_engine,
             record['branches'][branch_id], record.get('timeline', {}).get(branch_id), replay_cache,
-            identity, branch_id, request.check)
+            identity, branch_id, request.check, indexed_practice=indexed_practice)
         displayed, _, playback = frames.seek(playback_engine, token.snapshot, args.get('position'),
             args.get('frameIndex'), replay_cache, check=request.check,
             verified_history=token.history, admission=token, display_only=True)
@@ -842,6 +889,8 @@ def dispatch(session, operation, args, request, progress):
         view_options = {'_omit_fields': omitted} if getattr(displayed, '_view_omit_fields', None) else {}
         shown_view = _with_display_fields(displayed, displayed.view(_state_id=playback['frameStateId'], include_history=False, **view_options))
         if not compact:
+            if indexed_practice:
+                shown_timeline = _detached(shown_timeline)
             shown_view['history'] = shown_timeline[:len(displayed.actions)]
         else:
             # Resident source/catalog/guard descriptors share this immutable
@@ -858,6 +907,8 @@ def dispatch(session, operation, args, request, progress):
             **({} if compact else {'fullCase': copy.deepcopy(record.get('fullCase', {}).get(branch_id))}),
             'branches': [{'id': k, 'steps': len(v['actions']), 'parent': record.get('parents', {}).get(k)} for k,v in record['branches'].items()]}
         if practice_child:
+            if indexed_practice and playback['frameIndex'] == playback['frameCount'] - 1:
+                result['outcome'] = thaw_json(token.history[playback['actionIndex']])
             result['practiceEpisode'] = copy.deepcopy(record['practiceEpisodes'][branch_id])
             result['practiceMetrics'] = practice.metrics(displayed, entry.case)
             result['readOnly'] = True
@@ -1323,10 +1374,12 @@ def dispatch(session, operation, args, request, progress):
         from .surgical_recorded_sequential import validate_episode_boundary
         validate_episode_boundary(engine, record)
     full_case = bool(record.get('fullCase'))
-    shown_view = _with_display_fields(engine, engine.view(_state_id=verified_display_state_id, include_history=not full_case))
+    shown_view = _with_display_fields(engine, engine.view(_state_id=verified_display_state_id,
+        include_history=not (full_case or indexed_practice)))
     shown_timeline = record.get('timeline', {}).get(record['branchId'], engine.history)
-    if full_case:
-        shown_timeline = display_timeline(shown_timeline)
+    if full_case or indexed_practice:
+        shown_timeline = (_practice_timeline(shown_timeline, record['position']) if indexed_practice
+                          else display_timeline(shown_timeline))
         shown_view['history'] = shown_timeline[:len(engine.actions)]
     result = {'caseHash': identity, 'view': shown_view, 'outcome': outcome,
               'planningAdmission': planning_admission(engine.scene, engine.protection),

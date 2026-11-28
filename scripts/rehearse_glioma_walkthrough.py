@@ -101,7 +101,8 @@ class DesktopEpisode:
         return self.bridge.execute(operation, arguments, _Request("generated-walkthrough"), lambda *_: None)
 
     def command(self, name, **arguments):
-        return self.dispatch("surgicalRehearsal", command=name, caseHash=self.case_hash, **arguments)
+        return self.dispatch("surgicalRehearsal", command=name, caseHash=self.case_hash,
+                             practiceHistory="selected", **arguments)
 
     @property
     def view(self):

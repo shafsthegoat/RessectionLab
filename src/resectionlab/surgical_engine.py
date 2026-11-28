@@ -948,7 +948,7 @@ class SurgicalEngine:
         from .surgical_retractor_runtime import is_surface_slot
         return set() if is_surface_slot(self,key) or self.state['slots'][key]['instrument'] in ('bone_flap_holder', 'membrane_forceps') else set(self.state['holds'].get(key,{}).get('cells',()))
 
-    def preview(self, action, *, check=None, include_view=True, include_history=True):
+    def preview(self, action, *, check=None, include_view=True, include_history=True, _history_projection=None):
         if check is not None: check()
         if (type(self) is SurgicalEngine and all(
                 name not in self.__dict__ and getattr(SurgicalEngine, name) is method
@@ -966,7 +966,11 @@ class SurgicalEngine:
             # Observers and extensions retain their clone and public step hooks.
             candidate = self._transition_clone()
             result = candidate.step(action) if check is None else candidate.step(action, check=check)
-        view = candidate.view(_state_id=result['stateId'], include_history=include_history) if include_view else None
+        view = None
+        if include_view:
+            view = candidate.view(_state_id=result['stateId'], include_history=include_history and _history_projection is None)
+            if include_history and _history_projection is not None:
+                view['history'] = _history_projection(candidate.history, len(candidate.history))
         if check is not None: check()
         return {**result, 'preview': True, **({'view': view} if include_view else {})}
 
