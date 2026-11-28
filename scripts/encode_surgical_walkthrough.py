@@ -1,4 +1,4 @@
-"""Encode a source-bound desktop capture as a 1920×1080, 30 fps rehearsal."""
+"""Encode a source-bound desktop capture at its recorded window size and 30 fps."""
 from __future__ import annotations
 
 from collections import defaultdict
@@ -13,17 +13,23 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-WIDTH, HEIGHT, FPS = 1920, 1080, 30
-FIELD_TOP, FIELD_BOTTOM = 112, 996
+FPS = 30
 
 
-def fonts():
+def dimensions(report):
+    size = tuple(report.get('windowSize', [1920, 1080]))
+    if size not in {(1050, 720), (1440, 900), (1920, 1080)} or tuple(report['plan'].get('windowSize', size)) != size:
+        raise ValueError('Unsupported or mismatched recorded window size')
+    return size
+
+
+def fonts(scale):
     for regular, bold in (
         ('/System/Library/Fonts/Supplemental/Arial.ttf', '/System/Library/Fonts/Supplemental/Arial Bold.ttf'),
         ('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'),
     ):
         if Path(regular).is_file() and Path(bold).is_file():
-            return {name: ImageFont.truetype(bold if name == 'heading' else regular, size)
+            return {name: ImageFont.truetype(bold if name == 'heading' else regular, round(size*scale))
                     for name, size in [('heading', 39), ('label', 23), ('tool', 28)]}
     raise RuntimeError('Install an Arial or DejaVu Sans regular/bold pair for the caption bands.')
 
@@ -89,6 +95,8 @@ def frame_schedule(report):
         if not 0 <= hold <= 3:
             raise ValueError('A presentation hold must be between zero and three seconds.')
         cost = chapter.get('weight', 1.) * (duration + .08)
+        if plan.get('captureActions'):
+            cost = min(3., 1. + duration)
         phase = chapter.get('phase')
         actions.append((selected, duration, cost, round(hold * FPS), phase))
         phase_totals[phase] += cost
@@ -128,25 +136,31 @@ def frame_schedule(report):
     return schedule
 
 
-def render(photo, frame, plan, font, instruments, movie_second):
-    canvas = Image.new('RGB', (WIDTH, HEIGHT), '#0d191d')
+def render(photo, frame, plan, font, instruments, movie_second, size):
+    width, height = size
+    scale = width / 1920
+    top, bottom = round(112*scale), height-round(84*scale)
+    left = round(38*scale)
+    canvas = Image.new('RGB', size, '#0d191d')
     draw = ImageDraw.Draw(canvas)
-    draw.rectangle((0, FIELD_TOP, WIDTH, FIELD_BOTTOM), fill='#030708')
+    draw.rectangle((0, top, width, bottom), fill='#030708')
     drawing = photo.convert('RGB')
-    factor = min(WIDTH/drawing.width, (FIELD_BOTTOM-FIELD_TOP)/drawing.height)
+    factor = min(width/drawing.width, (bottom-top)/drawing.height)
     drawing = drawing.resize((round(drawing.width*factor),round(drawing.height*factor)), Image.Resampling.LANCZOS)
-    canvas.paste(drawing, ((WIDTH-drawing.width)//2, FIELD_TOP+(FIELD_BOTTOM-FIELD_TOP-drawing.height)//2))
+    canvas.paste(drawing, ((width-drawing.width)//2, top+(bottom-top-drawing.height)//2))
     overview = frame.get('overview') or frame.get('opticalTransition')
     name = (plan.get('overviewTitle','Anatomical overview') if frame.get('overview') else 'Operative approach') if overview else plan['chapters'][frame['chapter']]['title']
-    draw.text((38,14),plan['anatomyLabel'],fill='#a7ccbd',font=font['label'])
-    draw.text((36,48),name,fill='#f4f4e9',font=font['heading'])
+    draw.text((left,round(14*scale)),plan['anatomyLabel'],fill='#a7ccbd',font=font['label'])
+    draw.text((left,round(48*scale)),name,fill='#f4f4e9',font=font['heading'])
     t=frame['time']
-    draw.text((1882,20),f'Offline replay  ·  Movie {movie_second//60:02}:{movie_second%60:02}',anchor='ra',fill='#c1d0ce',font=font['label'])
-    draw.text((1882,60),f'Simulation   {int(t)//60:02}:{t%60:04.1f}',anchor='ra',fill='#d9e7e2',font=font['tool'])
+    clock = (f'Excerpt  ·  Action {frame["position"]+1} / {len(plan["actions"])}'
+             if plan.get('captureActions') and not overview else f'Offline replay  ·  Movie {movie_second//60:02}:{movie_second%60:02}')
+    draw.text((width-left,round(20*scale)),clock,anchor='ra',fill='#c1d0ce',font=font['label'])
+    draw.text((width-left,round(60*scale)),f'Simulation   {int(t)//60:02}:{t%60:04.1f}',anchor='ra',fill='#d9e7e2',font=font['tool'])
     if overview:
-        draw.text((38,1022),plan.get('overviewLabel','Registered anatomy before intervention'),fill='#e0e7dd',font=font['tool'])
+        draw.text((left,bottom+round(26*scale)),plan.get('overviewLabel','Registered anatomy before intervention'),fill='#e0e7dd',font=font['tool'])
     else:
-        for x,hand in ((38,'left'),(1000,'right')):
+        for x,hand in ((left,'left'),(round(1000*scale),'right')):
             tool=frame['tools'][hand]
             display=instruments.get(tool['instrument']) or tool['instrument'].replace('_',' ').capitalize()
             state='withdrawn' if not tool['inserted'] else ('active' if frame.get('active',{}).get(hand) else 'positioned')
@@ -154,11 +168,15 @@ def render(photo, frame, plan, font, instruments, movie_second):
                 if body['heldBy'] == hand:
                     state = 'holding ' + name
                     break
-            draw.text((x,1007),hand.title(),fill='#a7ccbd',font=font['label'])
-            draw.text((x+79,1003),f'{display}  ·  {state}',fill='#eef1e7',font=font['tool'])
+            draw.text((x,bottom+round(11*scale)),hand.title(),fill='#a7ccbd',font=font['label'])
+            draw.text((x+round(79*scale),bottom+round(7*scale)),f'{display}  ·  {state}',fill='#eef1e7',font=font['tool'])
         if plan.get('actions'):
             description=plan['actions'][frame['position']]['text']
-            draw.text((38,1044),description,fill='#adbfba',font=font['label'])
+            if plan.get('captureActions'):
+                index, count = frame['frameIndex'] + 1, frame['frameCount']
+                description = ('Committed action boundary' if index == count else
+                               f'Observed action motion  ·  Sample {index} of {count}')
+            draw.text((left,bottom+round(48*scale)),description,fill='#adbfba',font=font['label'])
     stream=io.BytesIO();canvas.save(stream,format='JPEG',quality=94,subsampling=0)
     return stream.getvalue()
 
@@ -168,11 +186,12 @@ def encode(directory):
     assert report['passed'] and not report['windowEverVisible']
     if hashlib.sha256(Path(report['caseFile']).read_bytes()).hexdigest()!=report['sourceFileSha256']:
         raise ValueError('Saved source no longer matches the captured episode.')
+    size=dimensions(report)
     schedule=frame_schedule(report)
     target=directory/'operative-walkthrough.mp4'
     if target.exists():
         raise FileExistsError(target)
-    font=fonts(); spans=[]
+    font=fonts(size[0]/1920); spans=[]
     for i,selected in enumerate(schedule):
         if not spans or spans[-1]['captureFrame']!=selected or i % FPS == 0:
             spans.append({'captureFrame':selected,'firstVideoFrame':i,'frames':0})
@@ -200,7 +219,7 @@ def encode(directory):
                 for span in spans:
                     row=report['frames'][span['captureFrame']]
                     source.seek(row['offset']);data=source.read(row['bytes']);assert len(data)==row['bytes']
-                    with Image.open(io.BytesIO(data)) as scene:frame=render(scene,row,report['plan'],font,report.get('instruments', {}),span['firstVideoFrame']//FPS)
+                    with Image.open(io.BytesIO(data)) as scene:frame=render(scene,row,report['plan'],font,report.get('instruments', {}),span['firstVideoFrame']//FPS,size)
                     for _ in range(span['frames']):proc.stdin.write(frame)
             proc.stdin.close()
             if proc.wait():raise RuntimeError('FFmpeg failed to encode the checked observations.')
@@ -208,7 +227,7 @@ def encode(directory):
             if proc.poll() is None:proc.kill();proc.wait()
         checked=json.loads(subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0','-show_entries',
           'stream=width,height,codec_name,r_frame_rate,nb_frames,duration','-of','json',str(take)]))['streams'][0]
-        assert (checked['width'],checked['height'],checked['codec_name'],checked['r_frame_rate'])==(WIDTH,HEIGHT,'h264','30/1')
+        assert (checked['width'],checked['height'],checked['codec_name'],checked['r_frame_rate'])==(*size,'h264','30/1')
         assert int(checked['nb_frames'])==len(schedule)
         take.rename(target)
     result={'sourcePackageSha256':report['sourceFileSha256'],'branchId':report['branchId'],'captureFileSha256':hashlib.sha256((directory/'capture.json').read_bytes()).hexdigest(),

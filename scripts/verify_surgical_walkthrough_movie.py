@@ -55,18 +55,35 @@ def inspect(directory, output, positions, *, partial=False, witness=None):
     )
     stream = next(s for s in info['streams'] if s['codec_type'] == 'video')
     width, height = stream['width'], stream['height']
-    if (width, height, stream['codec_name'], stream['avg_frame_rate']) != (1920, 1080, 'h264', '30/1') or (
+    requested = tuple(captured['plan'].get('windowSize', [1920, 1080]))
+    if (requested not in {(1920, 1080), (1440, 900), (1050, 720)} or
+        (width, height) != requested or tuple(captured.get('windowSize', requested)) != requested or
+        (stream['codec_name'], stream['avg_frame_rate']) != ('h264', '30/1')) or (
         not partial and not 60 <= float(stream['duration']) <= 120
     ):
         raise ValueError('Unexpected delivered movie format or duration')
     if (
         digest(package) != movie['videoSha256']
         or movie['captureFileSha256'] != digest(directory / 'capture.json')
+        or captured['sourceFileSha256'] != movie['sourcePackageSha256']
+        or captured['branchId'] != movie['branchId']
         or captured['windowEverVisible']
         or not captured['passed']
     ):
         raise ValueError('Movie, capture hash or hidden-window provenance differs')
     actions = captured['actions']
+    recorded = [row['position']+1 for row in actions]
+    excerpts = captured['plan'].get('captureActions')
+    if excerpts is not None:
+        if (not partial or not excerpts or sorted(set(excerpts)) != excerpts or recorded != excerpts or
+                any(n < 1 or n > captured['steps'] for n in excerpts) or
+                movie['actions'] != len(excerpts) or
+                captured['plan']['sourceFileSha256'] != captured['sourceFileSha256'] or
+                captured['plan']['branchId'] != captured['branchId']):
+            raise ValueError('Check selected action numbers and pass --partial for an excerpt film')
+        for row in actions:
+            if row['stateId'] != captured['plan']['actions'][row['position']]['stateAfter']:
+                raise ValueError('Excerpt endpoint differs from the original recorded action')
     if not partial and (
         not captured['completeEpisode']
         or not movie['completeEpisode']
@@ -82,19 +99,40 @@ def inspect(directory, output, positions, *, partial=False, witness=None):
         count += span['frames']
     if count != int(stream['nb_frames']):
         raise ValueError('Decoded stream frame count differs from the retained edit')
-    if not positions:
+    if not positions and excerpts:
+        positions = excerpts
+    elif not positions:
         positions = sorted(
             {chapter['last'] + 1 for chapter in captured['chapters']}
             | {index + 1 for index in captured['plan'].get('stills', [])}
         )
-    if not positions or any(n < 1 or n > len(actions) for n in positions):
+    by_number = dict(zip(recorded, actions, strict=True))
+    if not positions or any(n not in by_number for n in positions):
         raise ValueError('Choose a committed action number in this capture')
-    first = {span['captureFrame']: span['firstVideoFrame'] for span in spans}
+    first = {}
+    for span in spans:
+        first.setdefault(span['captureFrame'], span['firstVideoFrame'])
     if any(row['lastCaptured'] not in first for row in actions):
         raise ValueError('A committed action lost its boundary from the encoded movie')
     selected = [('Overview', next(i for i, x in enumerate(captured['frames']) if x.get('overview')))]
     for position in positions:
-        selected.append((f'Action {position}', actions[position - 1]['lastCaptured']))
+        action = by_number[position]
+        if excerpts:
+            native = [(i, f) for i, f in enumerate(captured['frames']) if f.get('position') == position-1]
+            if (not native or [f['frameIndex'] for _, f in native] != list(range(native[-1][1]['frameCount'])) or
+                    native[0][1]['stateId'] != action['native']['stateBefore'] or
+                    native[-1][1]['stateId'] != action['stateId'] or native[-1][0] != action['lastCaptured']):
+                raise ValueError('Missing or mismatched observed action frames')
+            for _, frame in native:
+                expected = {'branchId': captured['branchId'], 'position': position-1, 'frameIndex': frame['frameIndex']}
+                if (frame.get('renderedFrame') != expected or
+                        captured['plan'].get('requireSourceSurfaces') and
+                        not (frame.get('sourceSurfaces') or {}).get('visibleTriangles', 0) > 0):
+                    raise ValueError('GPU frame or source anatomy differs from the requested observation')
+            interior = [i for i, _ in native[1:-1] if i in first]
+            if interior:
+                selected.append((f'Action {position} interior', interior[len(interior)//2]))
+        selected.append((f'Action {position}', action['lastCaptured']))
     rows = []
     thumbs = []
     with (directory / 'frames.mjpg').open('rb') as spool:
@@ -104,11 +142,11 @@ def inspect(directory, output, positions, *, partial=False, witness=None):
             decoded = decode(package, number, width, height)
             spool.seek(frame['offset'])
             photo = Image.open(io.BytesIO(spool.read(frame['bytes']))).convert('RGB')
-            # The caption bands occupy y=0..111 and y=996..1079 in this format.
-            scale = min(width / photo.width, 884 / photo.height)
+            top, bottom = round(112 * width/1920), height-round(84 * width/1920)
+            scale = min(width / photo.width, (bottom-top) / photo.height)
             size = (round(photo.width * scale), round(photo.height * scale))
             x = (width - size[0]) // 2
-            y = 112 + (884 - size[1]) // 2
+            y = top + (bottom-top - size[1]) // 2
             actual = decoded.crop((x, y, x + size[0], y + size[1]))
             expected = photo.resize(size, Image.Resampling.LANCZOS)
             # Downsample a few pixels to suppress JPEG/H.264 chroma and ringing differences.
@@ -135,7 +173,8 @@ def inspect(directory, output, positions, *, partial=False, witness=None):
                     'rgbP95AbsoluteError': p95,
                 }
             )
-            thumbs.append(decoded.resize((480, 270), Image.Resampling.LANCZOS))
+            decoded.thumbnail((480, 270), Image.Resampling.LANCZOS)
+            thumbs.append(decoded)
     output.mkdir(parents=True, exist_ok=True)
     sheet = Image.new('RGB', (1440, 302 * ((len(thumbs) + 2) // 3)), '#142225')
     draw = ImageDraw.Draw(sheet)

@@ -19,6 +19,13 @@ const caseFile=fs.realpathSync(process.argv[2]);
 const output=path.resolve(process.argv[3]);
 const planFile=fs.realpathSync(process.argv[4]);
 const plan=JSON.parse(fs.readFileSync(planFile,'utf8'));
+// Shot plans use one-based action numbers; the native replay cursor uses zero-based positions.
+const excerpts=plan.captureActions?.map(n=>n-1);
+if(excerpts){
+  assert(!plan.reviewBoundaries&&plan.sourceFileSha256&&plan.branchId&&Array.isArray(plan.actions));
+  assert(excerpts.length>0&&excerpts.every((n,i)=>Number.isSafeInteger(n)&&n>=0&&n<plan.actions.length&&
+    (i===0||n>excerpts[i-1])),'Choose ordered, distinct recorded actions for the film');
+}
 const recordNativeWalls=!!(plan.matchedAnatomy||plan.reviewNativeWalls);
 if(!Array.isArray(plan.chapters)||!plan.chapters.length||!plan.caseHash)throw Error('A source-bound shot plan is required');
 const parent=fs.realpathSync(path.dirname(output));
@@ -65,6 +72,11 @@ function chapterFor(n){
 async function applyShot(chapter,stateId,override){
   if(!override&&chapter===activeChapter)return;
   const shot=override??plan.chapters[chapter];
+  if(shot.focusAction){
+    const source=(authority?.actions??latest?.timeline)?.[shot.focusAction-1];
+    assert(source&&source.stateAfter===shot.focusSourceState,'Optical reference must match a verified action');
+    if(shot.focusSource==='inspected field site')assert.deepEqual(shot.focusPoint,source.action.bedSiteRasMm);
+  }
   activeChapter=override?-1:chapter;
   const accepted=await ui.pane(stateId);
   if(shot.focus==='opening')await ui.click('Frame operative opening');
@@ -119,19 +131,20 @@ ipcMain.handle=(name,handler)=>originalHandle(name,async(...args)=>{
       assert.equal(request.caseHash,plan.caseHash);
       assert.equal(request.branchId,report.branchId);
       authority={caseHash:request.caseHash,branchId:request.branchId,id:randomUUID()};
-      return authority.id;
+      return excerpts?{id:authority.id,positions:excerpts}:authority.id;
     }
     assert.equal(request.id,authority?.id);
     if(request.command==='cancel') {if(!sinkDone)report.exportCancelled=true;return;}
     if(request.command==='finish'){
-      assert(previous&&previous.position+1===authority.steps&&previous.frameIndex+1===previous.frameCount);
+      assert(previous&&previous.position===(excerpts?.at(-1)??(authority.steps-1))&&previous.frameIndex+1===previous.frameCount);
       sinkDone=true;return {captured:report.frames.length,simulatedSeconds:previous.time};
     }
     assert.equal(request.command,'capture');
     const receipt=authority.receipt;
     assert(receipt && receipt.stateId===request.stateId);
     const nextAction=!previous||previous.frameIndex+1===previous.frameCount;
-    assert.equal(receipt.position,previous?previous.position+Number(nextAction):0);
+    const expectedPosition=excerpts?excerpts[report.actions?.length??0]:previous?previous.position+Number(nextAction):0;
+    assert.equal(receipt.position,expectedPosition);
     assert.equal(receipt.frameIndex,nextAction?0:previous.frameIndex+1);
     if(previous)assert(receipt.time>=previous.time-1e-8);
     previous=receipt;
@@ -140,7 +153,7 @@ ipcMain.handle=(name,handler)=>originalHandle(name,async(...args)=>{
     const chapter=chapterFor(receipt.position);
     await applyShot(chapter,receipt.stateId);
     const paneStart=performance.now();
-    const pane=await ui.pane(receipt.stateId);
+    const pane=await ui.pane(receipt.stateId,receipt);
     const paneWaitMs=performance.now()-paneStart;
     assert.equal(pane.view,'surgeon','Ordinary microscope required');
     assert(!pane.inspection,'Inspection-only rendering cannot enter an operative chapter');
@@ -169,7 +182,8 @@ ipcMain.handle=(name,handler)=>originalHandle(name,async(...args)=>{
       exposure:exposure?{bodies:Object.fromEntries(Object.entries(exposure.bodies).map(([name,b])=>[name,
           {angleRad:b.angleRad,heldBy:b.heldBy,status:b.status,cutCount:b.cutCount}])),
           objects:exposure.objects.map(o=>({id:o.id,kind:o.kind,status:o.status})),accessOpen:exposure.accessOpen,complete:exposure.complete}:null,
-      camera:pane.camera,gpuSerial:pane.gpuSerial,fieldMm:pane.fieldMm,field:pane.field,exteriorSkin:pane.exposure?.exteriorSkin??null,
+      camera:pane.camera,gpuSerial:pane.gpuSerial,renderedFrame:pane.renderedFrame,fieldMm:pane.fieldMm,field:pane.field,exteriorSkin:pane.exposure?.exteriorSkin??null,
+      ...(plan.requireSourceSurfaces?{sourceSurfaces:pane.sourceSurfaces}:{}),
       ...(recordNativeWalls?nativeWallMotionReceipt(pane,latest.view,nativeWallScene):{})});
     if(position!==receipt.position){
       position=receipt.position;
@@ -180,8 +194,17 @@ ipcMain.handle=(name,handler)=>originalHandle(name,async(...args)=>{
       if(!report.actions)report.actions=[];
       report.actions.push({position:receipt.position,stateId:receipt.stateId,lastCaptured:report.frames.length-1,time:row.time,
         native:authority.actions[receipt.position]});
-      if(plan.stills?.includes(receipt.position)||receipt.position===plan.chapters[chapter].last)
+      if(excerpts||plan.stills?.includes(receipt.position)||receipt.position===plan.chapters[chapter].last)
         fs.writeFileSync(path.join(output,'action-'+String(receipt.position+1).padStart(3,'0')+'.png'),image.toPNG());
+      if(excerpts){
+        const windowImage=await windowRef.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true});
+        assert.equal(authority.receipt,receipt);
+        const [w,h]=report.windowSize,pixels=windowImage.getSize();
+        assert(pixels.width>=w&&pixels.height>=h&&pixels.width*h===pixels.height*w,'Window capture size differs');
+        const windowStill='window-'+String(receipt.position+1).padStart(3,'0')+'.png';
+        fs.writeFileSync(path.join(output,windowStill),windowImage.resize({width:w,height:h,quality:'best'}).toPNG());
+        report.actions.at(-1).windowStill=windowStill;
+      }
       const index=receipt.position+1,match=plan.matchBefore?.[index];
       if(match){
         assert.equal(receipt.stateId,match.stateId,'Comparison requires the exact earlier native state');
@@ -203,12 +226,12 @@ ipcMain.handle=(name,handler)=>originalHandle(name,async(...args)=>{
           afterRenderer:report.rendererAsset,exteriorSkin:drawn.exposure?.exteriorSkin??null};
         fs.writeFileSync(path.join(output,'same-camera-'+index+'.json'),JSON.stringify(report.matchedFrames[index],null,2)+'\n');
       }
-      if(plan.stills?.includes(receipt.position)||receipt.position===plan.chapters[chapter].last){
+      if(excerpts||plan.stills?.includes(receipt.position)||receipt.position===plan.chapters[chapter].last){
         fs.appendFileSync(path.join(output,'review-states.jsonl'),JSON.stringify({action:index,stateId:receipt.stateId,
           tools:receipt.tools,source:plan.caseHash,title:plan.chapters[chapter].title,camera:row.camera,fieldMm:row.fieldMm,
           exposure:row.exposure,measures:row.measures,field:row.field})+'\n');
       }
-      if(receipt.position===plan.chapters.at(-1).last&&receipt.position+1<authority.steps){
+      if(!excerpts&&receipt.position===plan.chapters.at(-1).last&&receipt.position+1<authority.steps){
         sinkDone=true;
         await ui.click('Cancel movie export');
       }
@@ -257,15 +280,20 @@ app.on('browser-window-created',(_,win)=>{
       await wait(()=>js(`!!(${label(name)}) && !(${label(name)}).disabled`),name);
       await js(`(()=>{const e=${label(name)};for(let p=e.parentElement;p;p=p.parentElement)if(p.tagName==='DETAILS')p.open=true;e.click()})()`);
     }
-    async function pane(stateId){
+    async function pane(stateId,receipt){
+      const observed=receipt?{branchId:receipt.branchId,position:receipt.position,frameIndex:receipt.frameIndex}:null;
       const capture=()=>js(`(()=>{const p=document.querySelector('[data-accepted-tools]'),v=p?.closest('.rl-viewer'),w=window.walkthrough;
         if(!p||p.dataset.surgicalStateId!==${JSON.stringify(stateId)}||v.dataset.surfacesPending!=='0'||v.dataset.rendererReady!=='true'||
            w.id!==p.dataset.surgicalStateId||w.source!==${JSON.stringify(plan.caseHash)})return null;
+        const observed=${JSON.stringify(observed)},renderedFrame=w.frame?.surgicalFrame;
+        if(observed&&!Object.keys(observed).every(k=>renderedFrame?.[k]===observed[k]))return null;
+        const sourceSurfaces=w.frame?.sourceSurfaces;
+        if(${!!plan.requireSourceSurfaces}&&!(sourceSurfaces?.visibleTriangles>0))return null;
         const optical=JSON.parse(p.dataset.opticalCamera||'null');
         if(!optical||!w.camera||!['target','position','up'].every(k=>optical[k].every((v,i)=>Math.abs(v-w.camera[k][i])<1e-5)))return null;
         const r=p.getBoundingClientRect();const x=Math.ceil(r.left),y=Math.ceil(r.top);
         return {rect:{x,y,width:Math.floor(r.right)-x,height:Math.floor(r.bottom)-y},
-          id:p.dataset.surgicalStateId,camera:optical,gpuSerial:w.serial,tools:JSON.parse(p.dataset.acceptedTools),
+          id:p.dataset.surgicalStateId,camera:optical,gpuSerial:w.serial,tools:JSON.parse(p.dataset.acceptedTools),sourceSurfaces,renderedFrame,
           fieldMm:Number(document.querySelector('[aria-label="Field / magnification"]')?.value),view:p.dataset.operativeView,
           inspection:!!document.querySelector('.surgeon-view strong[role=status]')?.textContent?.includes('INSPECTION ONLY'),
           ...(${recordNativeWalls}?{nativeVessels:w.frame?.operativeVesselSurfaces??[]}:{}),
@@ -291,10 +319,9 @@ app.on('browser-window-created',(_,win)=>{
     },pane};
     try{
       wc.setBackgroundThrottling(false);wc.debugger.attach('1.3');
-      // Review stills may use an ordinary desktop or compact window; the film stays widescreen.
       const [width,height]=plan.windowSize??[1920,1080];
       assert(Number.isInteger(width)&&Number.isInteger(height)&&width>=1050&&height>=720&&width<=1920&&height<=1080,'Unsupported capture window');
-      assert(plan.reviewBoundaries||(width===1920&&height===1080),'A film uses the 1920 × 1080 frame');
+      assert(plan.reviewBoundaries||[[1050,720],[1440,900],[1920,1080]].some(([w,h])=>w===width&&h===height),'Unsupported film window');
       report.windowSize=[width,height];
       await wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride',{width,height,mobile:false,deviceScaleFactor:1});
       win.setContentSize(width,height);
@@ -305,7 +332,8 @@ app.on('browser-window-created',(_,win)=>{
         });
         document.addEventListener('anatomy-gpu',({detail:d})=>{
           const w=window.walkthrough,frame=w.submitted.get(d.serial);
-          if(d.completed&&frame&&frame.sourceCaseHash===d.sourceCaseHash&&frame.surgicalStateId===d.surgicalStateId){
+          if(d.completed&&frame&&!frame.preview&&frame.sourceCaseHash===d.sourceCaseHash&&frame.surgicalStateId===d.surgicalStateId&&
+            frame.displayIdentity===d.displayIdentity&&frame.modelGeneration===d.modelGeneration&&frame.sourceSurfaceGeneration===d.sourceSurfaceGeneration){
             w.id=d.surgicalStateId;w.source=d.sourceCaseHash;w.serial=d.serial;w.frame=frame;w.camera=frame.cameraState;
           }
         });`);
@@ -420,8 +448,10 @@ app.on('browser-window-created',(_,win)=>{
       },'native movie export',Math.max(1800000,report.steps*30000));
       assert(!win.isVisible()&&!report.windowEverVisible);
       assert.equal(digest(fs.readFileSync(caseFile)),report.sourceFileSha256);
-      assert.equal(report.actions.length,plan.chapters.at(-1).last+1);
+      if(excerpts)assert.deepEqual(report.actions.map(action=>action.position),excerpts);
+      else assert.equal(report.actions.length,plan.chapters.at(-1).last+1);
       report.completeEpisode=report.actions.length===report.steps;
+      if(excerpts)report.mode='Selected actions from the saved episode, including their recorded microsteps';
       report.spoolBytes=bytes;report.passed=true;save();app.exit(0);
     }catch(error){
       report.error=String(error.stack??error);report.body=await js('document.body.innerText.slice(0,16000)').catch(()=>null);

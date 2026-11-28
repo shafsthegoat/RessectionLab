@@ -161,6 +161,14 @@ To verify a saved branch in separate cold and warm desktop bridge processes,
 run `scripts/rehearse_host_glioma.py reopen NEW/complete.ressectionlab --output FRESH_DIRECTORY`.
 The verifier checks the recorded action, events, state chain and cache admission for both opens.
 
+For an excerpt, use `scripts/plan_glioma_walkthrough.py` with the saved
+history, `--window-size WIDTH HEIGHT` and one-based `--capture-actions`.
+`--site-focus SHOT_ACTION FOCAL_ACTION` aims the microscope at the recorded
+tool or inspected bed site. The hidden desktop recorder checks each selected
+action and microstep against the submitted GPU frame. The encoder holds the
+captured observations for viewing. The movie receipt lists their video-frame
+intervals and the decoded verification checks those intervals against the capture.
+
 The practice timeline keeps every accepted boundary and its state identity.
 Selecting a boundary retrieves its full events and waypoints. This keeps a
 2,928-action host rehearsal inspectable within the desktop response budget.
