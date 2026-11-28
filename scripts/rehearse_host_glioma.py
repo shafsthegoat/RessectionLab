@@ -10,6 +10,7 @@ saved as an editable workspace with its accepted action receipt.
   rehearse_host_glioma.py run SOURCE --landmarks LANDMARKS.json --output DIRECTORY [--through STAGE]
   rehearse_host_glioma.py run CHECKPOINT --resume --landmarks LANDMARKS.json --output NEW_DIRECTORY [--through STAGE]
   rehearse_host_glioma.py audit DIRECTORY/complete.ressectionlab [--require-complete]
+  rehearse_host_glioma.py reopen CHECKPOINT --output NEW_DIRECTORY
 """
 from __future__ import annotations
 
@@ -54,7 +55,14 @@ def main():
     verify = commands.add_parser('audit')
     verify.add_argument('package', type=Path)
     verify.add_argument('--require-complete', action='store_true')
+    reopen = commands.add_parser('reopen', help='Verify cold and warm desktop bridge reopening in two fresh processes')
+    reopen.add_argument('package', type=Path)
+    reopen.add_argument('--output', type=Path, required=True, help='New directory for the isolated cache and timing receipt')
     args = parser.parse_args()
+    if args.command == 'reopen':
+        from host_reopen_verifier import verify_reopening
+        print(verify_reopening(args.package, args.output))
+        return
     from rehearse_glioma_walkthrough import DesktopEpisode, audit
     if args.command == 'audit':
         audit(args.package, require_complete=args.require_complete)

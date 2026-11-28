@@ -157,6 +157,10 @@ and visual function UNKNOWN. The published motor relation was measured in
 300 µs fit is context for that protocol. It cannot establish an individual
 language response. [Shiban et al., DGNC 2012](https://www.egms.de/static/de/meetings/dgnc2012/12dgnc093.shtml)
 
+To verify a saved branch in separate cold and warm desktop bridge processes,
+run `scripts/rehearse_host_glioma.py reopen NEW/complete.ressectionlab --output FRESH_DIRECTORY`.
+The verifier checks the recorded action, events, state chain and cache admission for both opens.
+
 The practice timeline keeps every accepted boundary and its state identity.
 Selecting a boundary retrieves its full events and waypoints. This keeps a
 2,928-action host rehearsal inspectable within the desktop response budget.

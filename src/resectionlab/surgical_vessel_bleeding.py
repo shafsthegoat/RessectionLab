@@ -111,8 +111,8 @@ LIMITS = (
 OOZE_FIELDS = ('faceBits', 'activeAreaMm2', 'outletCell', 'stoppedBy', 'doseActivationSeconds', 'lossMm3')
 STOPPED = {0: None, 1: 'bipolar', 2: 'haemostatic-dressing'}
 _DIRECTIONS = tuple((axis, sign) for axis in range(3) for sign in (-1, 1))
-_INDEX_CACHE = OrderedDict()
-_CALIBRE_CACHE = OrderedDict()
+_index_cache = OrderedDict()
+_calibre_cache = OrderedDict()
 
 
 def default_parameters():
@@ -280,9 +280,9 @@ def validate(scene):
 def _index(scene):
     """Sorted segment cells and owners; validated once per immutable scene identity."""
     key = scene.identity
-    if key in _INDEX_CACHE:
-        _INDEX_CACHE.move_to_end(key)
-        return _INDEX_CACHE[key]
+    if key in _index_cache:
+        _index_cache.move_to_end(key)
+        return _index_cache[key]
     p = scene.properties[PROPERTY]
     segments = p['segments']
     if not isinstance(segments, list) or not 1 <= len(segments) <= 65536:
@@ -317,9 +317,9 @@ def _index(scene):
         raise ValueError('VESSEL_BLEEDING_SEGMENTS_OVERLAP')
     tumour = np.isin(labels, [r['id'] for r in scene.regions if r['material'] == 'tumor'])
     result = (cells, owners, tumour)
-    _INDEX_CACHE[key] = result
-    while len(_INDEX_CACHE) > 8:
-        _INDEX_CACHE.popitem(last=False)
+    _index_cache[key] = result
+    while len(_index_cache) > 8:
+        _index_cache.popitem(last=False)
     return result
 
 
@@ -370,11 +370,11 @@ def _axis_areas(engine):
 def local_calibre(engine, cell, segment):
     """Local-thickness diameter (mm) at ``cell`` within its own segment; see CALIBRE_ESTIMATOR."""
     key = (engine.scene.identity, int(cell), int(segment))
-    if key not in _CALIBRE_CACHE:
-        _CALIBRE_CACHE[key] = _local_calibre(engine, cell, segment)
-        while len(_CALIBRE_CACHE) > 4096:
-            _CALIBRE_CACHE.popitem(last=False)
-    return _CALIBRE_CACHE[key]
+    if key not in _calibre_cache:
+        _calibre_cache[key] = _local_calibre(engine, cell, segment)
+        while len(_calibre_cache) > 4096:
+            _calibre_cache.popitem(last=False)
+    return _calibre_cache[key]
 
 
 def _local_calibre(engine, cell, segment):
