@@ -122,6 +122,10 @@ test('bed ooze stays on active, emitting physical faces and ceases when sealed',
     set(row);
     const film=scene.group.getObjectByName('scenario:active-bed-ooze');
     assert.equal(film.count,1);
+    assert.equal(film.material.roughness,.46);
+    assert.equal(film.material.specularIntensity,.5);
+    assert.equal(film.material.emissive.getHex(),0);
+    assert.equal(film.material.opacity,.82);
     assert.equal(film.material.depthTest,true);
     film.getMatrixAt(0,matrix);
     assert.deepEqual(new THREE.Vector3().setFromMatrixPosition(matrix).toArray(),[4.5,4,4]);

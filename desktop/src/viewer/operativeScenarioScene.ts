@@ -74,8 +74,9 @@ function bedOoze(view:SurgicalView,displace?:((p:Pt)=>Pt)){
     }
   }
   if(!transforms.length)return null;
+  // Illustrative wet film: a broad, low-intensity reflection on each emitting face.
   const mesh=new THREE.InstancedMesh(new THREE.SphereGeometry(1,12,6),
-    new THREE.MeshStandardMaterial({color:'#873e3a',roughness:.2,transparent:true,opacity:.82,depthTest:true}),transforms.length);
+    new THREE.MeshPhysicalMaterial({color:'#873e3a',roughness:.46,specularIntensity:.5,transparent:true,opacity:.82,depthTest:true}),transforms.length);
   transforms.forEach((matrix,index)=>mesh.setMatrixAt(index,matrix));
   mesh.instanceMatrix.needsUpdate=true;mesh.name='scenario:active-bed-ooze';mesh.raycast=()=>{};
   return mesh;
