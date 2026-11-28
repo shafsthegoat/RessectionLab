@@ -1041,6 +1041,9 @@ class SurgicalEngine:
         if any(name in self.scene.properties for name in _REFERENCE_INSTRUMENT_PROPERTIES):
             limits.update(amplitude=(0., 1.), aspiration=(0., 1.), duty=(0., 1.),
                           irrigation=(0., cusa_v4.IRRIGATION_LIMIT_ML_PER_MINUTE))
+        if suction_traction.SHIFT_REVISION_PARAMETER in parameters:
+            suction_traction.validate_shift_control(self, action)
+            limits[suction_traction.SHIFT_REVISION_PARAMETER] = (1, 1)
         if set(parameters) - set(limits): raise ValueError('Unsupported instrument parameters')
         for name, value in parameters.items():
             if type(value) not in (int, float) or not math.isfinite(value) or not limits[name][0] <= value <= limits[name][1]:

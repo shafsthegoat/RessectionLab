@@ -18,6 +18,8 @@ only takes fluid and holds nothing.
 * The second profile revision follows the current vacuum setting. At zero
   vacuum the tip releases before it moves and takes up no fluid or debris.
   A positive setting retains the ordinary flow budget.
+* An explicit hold-frame revision anchors the spring in the world frame at
+  grip. Later scenario sag composes with local tissue motion at the contact.
 * With this property declared, every coupled hold (retractor or suction)
   also reports a read-only tissue reaction estimate at the end of an action.
   Dynamics are unchanged by the estimate.
@@ -37,6 +39,9 @@ LEGACY_SCHEMA = 'resectionlab.suction-traction.v1'
 SCHEMA = 'resectionlab.suction-traction.v2'
 STATE_SCHEMA = 'resectionlab.suction-traction-state.v1'
 INSTRUMENT = 'frazier_suction'
+SHIFT_REVISION_PARAMETER = 'suctionTractionShiftRevision'
+HOLD_FRAME_REVISION = 1
+CAPPED_TARGETS_FIELD = 'cappedLocalTargetsMm'
 ASSUMED = 'assumed-research'
 # 1 mmHg = 133.322 Pa.
 PA_PER_MMHG = 133.322
@@ -72,8 +77,12 @@ def validate(scene):
         return None
     value = scene.properties[PROPERTY]
     defaults = default_profile()
-    if not isinstance(value, dict) or set(value) - set(defaults) or value.get('schema') not in (SCHEMA, LEGACY_SCHEMA):
+    if (not isinstance(value, dict) or set(value) - (set(defaults) | {'holdFrameRevision'})
+            or value.get('schema') not in (SCHEMA, LEGACY_SCHEMA)):
         raise ValueError('SUCTION_TRACTION_PROFILE_INVALID: schema and known fields required')
+    if 'holdFrameRevision' in value and (value['schema'] != SCHEMA
+            or type(value['holdFrameRevision']) is not int or value['holdFrameRevision'] != HOLD_FRAME_REVISION):
+        raise ValueError('SUCTION_TRACTION_PROFILE_INVALID:holdFrameRevision')
     result = {**defaults, **copy.deepcopy(value)}
     for name in PARAMETERS:
         number = result[name]
@@ -100,6 +109,36 @@ def profile(engine):
 
 def enabled(engine):
     return PROPERTY in engine.scene.properties
+
+
+def validate_shift_control(engine, action):
+    key = action['slot']
+    control = action['parameters'][SHIFT_REVISION_PARAMETER]
+    if (type(control) is not int or control != HOLD_FRAME_REVISION or not enabled(engine)
+            or profile(engine)['schema'] != SCHEMA
+            or engine.state['slots'][key]['instrument'] != INSTRUMENT
+            or action['operation'] not in ('activate', 'apply')):
+        raise ValueError('INVALID_SUCTION_TRACTION_SHIFT_REVISION')
+    hold = engine.state['holds'].get(key)
+    if hold is not None and 'scenarioShiftAtGripMm' not in hold:
+        raise ValueError('SUCTION_TRACTION_SHIFT_REVISION_REQUIRES_NEW_HOLD')
+
+
+def _scenario_displacements(engine, cells):
+    from .surgical_brain_shift import active_map
+    shift = active_map(engine)
+    return np.zeros((len(cells), 3)) if shift is None else shift.displacement_mm(cells)
+
+
+def hold_shift_compensation(engine, hold):
+    """Translate a fixed world spring target into the current local tissue frame."""
+    grip = hold.get('scenarioShiftAtGripMm')
+    cells = hold['cells']
+    if grip is None or not cells:
+        return {}
+    current = _scenario_displacements(engine, cells)
+    return {c: offset for c, offset in zip(cells, np.array([grip[str(c)] for c in cells]) - current)
+            if np.any(offset)}
 
 
 def initialize(engine):
@@ -179,6 +218,12 @@ def apply(engine, key, op, cells, p, q, dt):
             begin_hold(engine, key, contacts, p)
             hold = engine.state['holds'].get(key)
             if hold is not None:
+                if (profile(engine).get('holdFrameRevision') == HOLD_FRAME_REVISION
+                        or params.get(SHIFT_REVISION_PARAMETER) == HOLD_FRAME_REVISION):
+                    held = hold['cells']
+                    hold['scenarioShiftAtGripMm'] = {
+                        str(cell): displacement.tolist() for cell, displacement in
+                        zip(held, _scenario_displacements(engine, held), strict=True)}
                 force = hold_force_n(engine, level)
                 state['holds'][key] = {'cells': hold['cells'][:], 'holdForceN': force,
                                        'aspiration': level, 'peakLoadN': 0.}
@@ -196,11 +241,22 @@ def hold_load(engine, key):
     total = np.zeros(3)
     deformation = engine.state.get('deformation', {})
     removed = set(engine.state['removed'])
-    for cell in hold['cells']:
-        if cell in removed:
-            continue
-        asked = delta + np.asarray(hold.get('baseDisplacements', {}).get(str(cell), [0., 0., 0.]))
-        total += settings['holdStiffnessNPerMm'] * (asked - np.asarray(deformation.get(str(cell), [0., 0., 0.])))
+    cells = [cell for cell in hold['cells'] if cell not in removed]
+    compensation = hold_shift_compensation(engine, hold)
+    capped = hold.get(CAPPED_TARGETS_FIELD, {}) if 'scenarioShiftAtGripMm' in hold else {}
+    stiffness = settings['holdStiffnessNPerMm']
+    continuum = engine.scene.properties.get('brainContinuumV1')
+    if cells and 'scenarioShiftAtGripMm' in hold and continuum is not None:
+        stiffness = continuum['handleStiffnessNPerMm'] / len(cells)
+    for cell in cells:
+        cell_key = str(cell)
+        if cell_key in capped:
+            asked = np.asarray(capped[cell_key])
+        else:
+            asked = delta + np.asarray(hold.get('baseDisplacements', {}).get(cell_key, [0., 0., 0.]))
+            if cell in compensation:
+                asked += compensation[cell]
+        total += stiffness * (asked - np.asarray(deformation.get(cell_key, [0., 0., 0.])))
     return total
 
 
@@ -273,11 +329,13 @@ def reaction_estimates(engine):
             continue
         load = hold_load(engine, hand)
         slot = engine.state['slots'][hand]
+        continuum = 'scenarioShiftAtGripMm' in hold and 'brainContinuumV1' in engine.scene.properties
         rows.append({'kind': 'tissue_reaction_estimate', 'slot': hand, 'instrument': slot['instrument'],
                      'reactionN': [float(v) for v in -load], 'magnitudeN': float(np.linalg.norm(load)),
                      **({'inputForceN': float(engine.parameters(slot)['forceN'])}
                         if 'forceN' in engine.parameters(slot) else {}),
-                     'basis': 'lattice hold-spring load; uncalibrated proxy'})
+                     'basis': 'continuum hold-spring load; uncalibrated proxy' if continuum else
+                              'lattice hold-spring load; uncalibrated proxy'})
     return rows
 
 

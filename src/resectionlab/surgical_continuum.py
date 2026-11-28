@@ -436,6 +436,7 @@ def _cell_energy(scene, p, cell, displacement, memories):
 def tick(engine, dt, diagnostic=None):
     """Same shared clock/ownership/holds; separate opt-in constitutive semantics."""
     from . import surgical_deformation_v2 as old
+    from .surgical_suction_traction import hold_shift_compensation
     p = engine.scene.properties[PROPERTY]
     settings = old._settings(engine); model = engine.state['deformationModel']
     removed = set(engine.state['removed']); rigid = old.rigid_cells(engine)
@@ -512,9 +513,13 @@ def tick(engine, dt, diagnostic=None):
     track_mechanics = mechanical.enabled(engine)
     handle_rhs = np.zeros_like(u); targets = []
     retractor_cells = []
+    compensation = {key: hold_shift_compensation(engine, hold)
+                    for key, hold in engine.state['holds'].items() if 'scenarioShiftAtGripMm' in hold}
     for key, c, nodes, k in system['contacts']:
         hold = engine.state['holds'][key]
         target = np.subtract(hold['target'], hold['origin']) + np.asarray(hold.get('baseDisplacements', {}).get(str(c), [0., 0., 0.]))
+        if c in compensation.get(key, {}):
+            target += compensation[key][c]
         if np.linalg.norm(target) > settings['maxDisplacementMm']:
             raise ValueError('CONTINUUM_TARGET_DOMAIN: no target clipping is allowed')
         for n in nodes: handle_rhs[3*n:3*n+3] += k * target / 8.

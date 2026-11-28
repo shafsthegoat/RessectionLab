@@ -258,6 +258,18 @@ when the tip runs dry. Constants, provenance, the law and its limits are in
   hold force (`hold-force-exceeded`) or the switch is off (`vacuum-off`). A torn-off
   patch is not re-gripped in the same action until the tip has lost contact.
   `release` also lets go, and `withdraw` requires it first.
+- On a v2 profile, `holdFrameRevision: 1` records global scenario displacement
+  at the instant each patch is gripped. An individual new Frazier activation
+  or application can request the same behavior with the integer parameter
+  `suctionTractionShiftRevision: 1`. The spring then accounts for movement
+  of the tip, local tissue deformation and subsequent scenario settling.
+  The lattice and continuum solvers apply the relative displacement to their
+  mechanical target before testing the vacuum limit on the shared clock.
+  When displacement or forcing reaches a lattice limit, the grip load uses
+  the spring target that the solver actually applied.
+  Global movement during the other hand’s action can therefore release a
+  stationary suction. Historic actions and scenes retain the interpretation
+  under which they were recorded. Vacuum and stiffness are research assumptions.
 - In `surgicalInjuryV1` injury mode a `hold-force-exceeded` release records a
   traction avulsion (`surgical_injury.tear`, code `SUCTION_HOLD_EXCEEDED`,
   attachment `suction-patch:<slot>`) and marks the gripped cells contused.

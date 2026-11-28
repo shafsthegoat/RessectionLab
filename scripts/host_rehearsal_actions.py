@@ -1259,6 +1259,7 @@ def _return_assistant(live, hand):
 def _support_lip(live, hand, margin, centre):
     """Use the broad surface for the assistant's suction while the CUSA works in the narrow lumen."""
     from host_resection_plan import PreoperativeAnatomy, tool_quaternion
+    from resectionlab import surgical_suction_traction as traction
     scene = live.scene
     observed = _survey(live, hand, centre, opening=True)
     anatomy = PreoperativeAnatomy(scene)
@@ -1291,8 +1292,15 @@ def _support_lip(live, hand, margin, centre):
     contact = point + [0., 0., .5 * scene.spacing[2] + 1.45]
     hand.prepare('frazier_suction', contact + [0., 0., 8.], orientation=q, parameters={'aspiration': 0.})
     hand.action('Bring the idle suction to the exposed lateral corticotomy lip', 'move', .8, at=contact, orientation=q)
+    suction = {'aspiration': .2, 'flowMm3PerSecond': 12.}
+    profile = scene.properties.get(traction.PROPERTY, {})
+    # Both fresh runs and pre-grip checkpoints start a new hold here.
+    # Previously accepted actions replay with their recorded parameters.
+    if (profile.get('schema') == traction.SCHEMA
+            and 'brainShiftV1' in scene.properties and 'brainContinuumV1' not in scene.properties):
+        suction[traction.SHIFT_REVISION_PARAMETER] = traction.HOLD_FRAME_REVISION
     hand.action('Apply low suction to stabilize the lip during the inner-wall pass', 'activate', .4,
-                parameters={'aspiration': .2, 'flowMm3PerSecond': 12.})
+                parameters=suction)
     # One quarter of a grid cell of outward countertraction; the engine permits
     # a hold, measures load and releases the tissue if the vacuum is exceeded.
     hand.action('Take up gentle lateral countertraction at the cavity lip', 'move', .5,

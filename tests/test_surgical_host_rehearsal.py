@@ -367,6 +367,47 @@ def test_margin_reason_depends_on_available_evidence():
     assert _margin_decision(nav, {**unknown, 'tracts': [{'estimatedDistanceMm': 1.}]})[0] == 'functional-risk'
 
 
+@pytest.mark.parametrize('profile_version, shifted, continuum, revised', [
+    (2, True, False, True),
+    (1, True, False, False),
+    (2, False, False, False),
+    (2, True, True, False),
+])
+def test_new_frazier_grip_uses_the_same_policy_after_resuming(monkeypatch, profile_version, shifted, continuum, revised):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from resectionlab import surgical_suction_traction as traction
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'scripts'))
+    import host_rehearsal_actions as actions
+    import host_resection_plan as planner
+
+    properties = {'navigationV1': {'registration': {'targetRegistrationErrorRmsMm': .5}},
+                  traction.PROPERTY: {'schema': traction.SCHEMA if profile_version == 2 else traction.LEGACY_SCHEMA}}
+    if shifted:
+        properties['brainShiftV1'] = {}
+    if continuum:
+        properties['brainContinuumV1'] = {}
+    scene = SimpleNamespace(shape=(1, 1, 1), spacing=np.ones(3), properties=properties,
+                            points=lambda _: np.array([[-4., 0., 0.]]))
+    anatomy = SimpleNamespace(cerebral_top=np.zeros((1, 1)), risk_distance=np.full(scene.shape, 20.), cell_slack=.5)
+    monkeypatch.setattr(planner, 'PreoperativeAnatomy', lambda _: anatomy)
+    monkeypatch.setattr(actions, '_dural_opening', lambda _: lambda x, y: True)
+    monkeypatch.setattr(actions, '_survey', lambda *_, **_kwargs: {'columns': [[0, 0, 0]]})
+    centre = np.zeros(3)
+    margin = {'poses': [(centre, np.array([0., 0., -1.]))]}
+    expected = {'aspiration': .2, 'flowMm3PerSecond': 12.}
+    if revised:
+        expected[traction.SHIFT_REVISION_PARAMETER] = traction.HOLD_FRAME_REVISION
+    for resume in (None, 'after-cusa'):
+        hand = Mock()
+        live = SimpleNamespace(scene=scene, resume=resume)
+        assert actions._support_lip(live, hand, margin, centre)
+        activation, = (call for call in hand.action.call_args_list if call.args[1] == 'activate')
+        assert activation.kwargs['parameters'] == expected
+
+
 def test_axial_suction_refuses_a_visible_pool_in_a_narrow_slot():
     import sys
     from pathlib import Path

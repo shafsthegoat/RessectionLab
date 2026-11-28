@@ -98,6 +98,8 @@ def test_profile_requires_schema_and_v2_mechanics():
         SurgicalEngine(scene(extra={st.PROPERTY: {'schema': st.SCHEMA, 'maxVacuumMmHg': -1.}}))
     with pytest.raises(ValueError, match='PROFILE_INVALID'):
         SurgicalEngine(scene(extra={st.PROPERTY: {'schema': 'other'}}))
+    with pytest.raises(ValueError, match='PROFILE_INVALID:holdFrameRevision'):
+        SurgicalEngine(scene(extra={st.PROPERTY: {'schema': st.LEGACY_SCHEMA, 'holdFrameRevision': 1}}))
     engine = SurgicalEngine(scene())
     # 200 mmHg x pi (1 mm)^2: about 0.084 N at full vacuum.
     assert st.hold_force_n(engine, 1.) == pytest.approx(200 * 133.322 * math.pi * 1e-6)
@@ -272,6 +274,180 @@ def test_traction_replays_and_restores_deterministically():
     for action in actions[5:]:
         assert partial.step(action) == resumed.step(action)
     assert partial.state_id == engine.state_id
+
+
+def test_explicit_hold_frame_preserves_nonshifted_motion_and_replays():
+    legacy = SurgicalEngine(scene())
+    revised = SurgicalEngine(scene(extra={st.PROPERTY: {'schema': st.SCHEMA, 'holdFrameRevision': 1}}))
+    actions = [*engage(.2), pull(6.5)]
+    old, new = run(legacy, actions), run(revised, actions)
+    assert [r['events'] for r in old] == [r['events'] for r in new]
+    assert revised.state['deformation'] == legacy.state['deformation']
+    hold = revised.state['holds']['left']
+    assert hold['scenarioShiftAtGripMm'] == {str(cell): [0., 0., 0.] for cell in hold['cells']}
+    assert st.CAPPED_TARGETS_FIELD not in hold
+    assert 'scenarioShiftAtGripMm' not in legacy.state['holds']['left']
+    assert SurgicalEngine.restore(revised.scene, revised.snapshot()).snapshot() == revised.snapshot()
+
+
+def test_shift_control_must_precede_grip_and_be_declared_for_suction():
+    engine = SurgicalEngine(scene())
+    action = {'slot': 'left', 'operation': 'activate', 'duration': .1,
+              'parameters': {st.SHIFT_REVISION_PARAMETER: 1}}
+    rejected = engine.step(action)
+    assert rejected['reasonCode'] == 'INVALID_SUCTION_TRACTION_SHIFT_REVISION'
+    run(engine, engage(.2))
+    before = engine.snapshot()
+    assert engine.step(action)['reasonCode'] == 'SUCTION_TRACTION_SHIFT_REVISION_REQUIRES_NEW_HOLD'
+    assert engine.snapshot() == before
+    release = {'slot': 'left', 'operation': 'apply', 'duration': .1, 'parameters': {'aspiration': 0.}}
+    run(engine, [release])
+    invalid = {**action, 'parameters': {st.SHIFT_REVISION_PARAMETER: True}}
+    assert engine.step(invalid)['reasonCode'] == 'INVALID_SUCTION_TRACTION_SHIFT_REVISION'
+    revised = {**action, 'parameters': {**action['parameters'], 'aspiration': .2}}
+    assert 'suction_hold_created' in kinds(run(engine, [revised])[0])
+    assert 'scenarioShiftAtGripMm' in engine.state['holds']['left']
+    assert SurgicalEngine.restore(engine.scene, engine.snapshot()).snapshot() == engine.snapshot()
+
+
+@pytest.mark.parametrize('force_limit,effective', [(.08, .12), (.001, .05)])
+def test_capped_suction_uses_the_solved_spring_and_clears_on_return(force_limit, effective):
+    from resectionlab.surgical_deformation_v2 import tick
+
+    physics = v2_profile()
+    stiffness = physics['brain']['holdStiffnessNPerMm']
+    physics['brain'].update(maxDisplacementMm=.12, maxForceN=force_limit)
+    source = scene(extra={'tissuePhysicsV2': physics, INJURY: injury_profile(),
+                         st.PROPERTY: {'schema': st.SCHEMA, 'holdFrameRevision': 1}})
+    engine = SurgicalEngine(source)
+    run(engine, engage(.1))
+    result, = run(engine, [pull(5.95, .75)])
+    hold = engine.state['holds']['left']
+    cells = hold['cells']
+    local = np.array([engine.state['deformation'][str(c)] for c in cells])
+    capped = np.array([hold[st.CAPPED_TARGETS_FIELD][str(c)] for c in cells])
+    assert capped == pytest.approx(np.tile([0., 0., -effective], (len(cells), 1)))
+    expected = stiffness * np.sum(capped - local, axis=0)
+    raw = stiffness * np.sum(np.subtract(hold['target'], hold['origin']) - local, axis=0)
+    reaction, = [event for event in result['events'] if event['kind'] == 'tissue_reaction_estimate']
+    assert reaction['reactionN'] == pytest.approx(-expected)
+    assert np.linalg.norm(expected) < st.hold_force_n(engine, .1) < np.linalg.norm(raw)
+    assert not engine.state[st.PROPERTY]['releases'] and not engine.state['injuryV1']['avulsions']
+
+    restored = SurgicalEngine.restore(source, json.loads(json.dumps(engine.snapshot())))
+    assert restored.snapshot() == engine.snapshot()
+    off, = run(restored, [{'slot': 'left', 'operation': 'apply', 'duration': .1,
+                          'parameters': {'aspiration': 0.}}])
+    release, = [event for event in off['events'] if event['kind'] == 'suction_hold_released']
+    assert release['reason'] == 'vacuum-off' and release['loadN'] == pytest.approx(np.linalg.norm(expected))
+    assert not restored.state['holds'] and not restored.state['injuryV1']['avulsions']
+    depleted = engine.clone()
+    depleted.state['removed'] = [cells[0]]
+    tick(depleted, .1)
+    live_hold = depleted.state['holds']['left']
+    assert set(live_hold[st.CAPPED_TARGETS_FIELD]) == {str(c) for c in cells[1:]}
+    run(engine, [pull(hold['origin'][2], .75)])
+    assert st.CAPPED_TARGETS_FIELD not in engine.state['holds']['left']
+
+
+@pytest.fixture(scope='module')
+def shifting_cortex():
+    from scripts.generated_glioma_walkthrough_case import build_glioma_case
+    from resectionlab import surgical_brain_shift as shift
+    from test_surgical_brain_shift import with_properties
+
+    _, base, _ = build_glioma_case()
+    return with_properties(base, suctionTractionV1={'schema': st.SCHEMA},
+        brainShiftV1=shift.default_property(base, settlingSeconds=.8, settlingSteps=2))
+
+
+def seated_suction(source):
+    from test_surgical_brain_shift import open_access
+
+    engine = SurgicalEngine(source)
+    run(engine, [{'slot': 'left', 'operation': 'configure', 'clockRevision': 1, 'duration': .1}])
+    open_access(engine)
+    survey = {'slot': 'right', 'operation': 'inspect', 'duration': .5}
+    run(engine, [survey])
+    assert engine.state['brainShiftV1']['level'] == 1
+    seated = [36., 36., 58.]
+    engine.state['slots']['left'].update(instrument=st.INSTRUMENT, position=seated,
+                                         quaternion=[1., 0., 0., 0.], inserted=True)
+    contacts = st._soft_contacts(engine, seated, 1.5)
+    assert len(contacts) == 2
+    return engine, contacts, {**survey, 'duration': .35}
+
+
+def test_stationary_suction_takes_world_load_on_the_other_hands_clock(shifting_cortex):
+    from resectionlab import surgical_brain_shift as shift
+
+    engine, contacts, settle = seated_suction(shifting_cortex)
+    seated = engine.state['slots']['left']['position']
+    grip_sag = shift.active_map(engine).displacement_mm(contacts)
+    assert np.max(np.linalg.norm(grip_sag, axis=1)) > 1.
+    activate = {'slot': 'left', 'operation': 'activate', 'duration': .05}
+    legacy, low, high = engine.clone(), engine.clone(), engine.clone()
+    for run_engine, vacuum, opt_in in ((legacy, .2, {}), (low, .2, {st.SHIFT_REVISION_PARAMETER: 1}),
+                                       (high, 1., {st.SHIFT_REVISION_PARAMETER: 1})):
+        result, = run(run_engine, [{**activate, 'parameters': {'aspiration': vacuum, **opt_in}}])
+        assert 'suction_hold_created' in kinds(result)
+        assert run_engine.state['holds']['left']['cells'] == contacts
+        assert np.linalg.norm(st.hold_load(run_engine, 'left')) == 0.
+
+    guard = low.step({'slot': 'left', 'operation': 'withdraw', 'duration': .1})
+    assert guard['reasonCode'] == 'RELEASE_BEFORE_WITHDRAWAL'
+    for run_engine in (legacy, low, high):
+        run(run_engine, [settle])
+        assert run_engine.state['brainShiftV1']['level'] == 2
+        assert run_engine.state['slots']['left']['position'] == seated
+    assert legacy.state['holds']['left']['cells'] == contacts
+    assert np.linalg.norm(st.hold_load(legacy, 'left')) == 0.
+    assert not low.state['holds']
+    release, = low.state[st.PROPERTY]['releases']
+    assert release['reason'] == 'hold-force-exceeded' and release['loadN'] > release['holdForceN']
+
+    hold = high.state['holds']['left']
+    assert np.array([hold['scenarioShiftAtGripMm'][str(c)] for c in contacts]) == pytest.approx(grip_sag)
+    later_sag = shift.active_map(high).displacement_mm(contacts)
+    local = np.array([high.state['deformation'][str(c)] for c in contacts])
+    assert np.all(np.einsum('ij,ij->i', local, later_sag - grip_sag) < 0.)
+    expected = high.scene.properties['tissuePhysicsV2']['brain']['holdStiffnessNPerMm'] * np.sum(grip_sag - later_sag - local, axis=0)
+    assert st.hold_load(high, 'left') == pytest.approx(expected)
+    assert np.linalg.norm(expected) < st.hold_force_n(high, 1.)
+    off, = run(high, [{'slot': 'left', 'operation': 'apply', 'duration': .1,
+                      'parameters': {'aspiration': 0.}}])
+    assert 'suction_hold_released' in kinds(off) and not high.state['holds']
+    assert high.state[st.PROPERTY]['releases'][-1]['reason'] == 'vacuum-off'
+
+
+def test_stationary_suction_uses_capped_world_spring_on_the_other_hands_clock(shifting_cortex):
+    from resectionlab import surgical_brain_shift as shift
+    from test_surgical_brain_shift import with_properties
+
+    physics = v2_profile()
+    stiffness = physics['brain']['holdStiffnessNPerMm']
+    physics['brain'].update(maxDisplacementMm=.2, maxForceN=.001)
+    source = with_properties(shifting_cortex, tissuePhysicsV2=physics, surgicalInjuryV1=injury_profile(shared_clock=True))
+    engine, cells, settle = seated_suction(source)
+    seated = engine.state['slots']['left']['position']
+    grip_sag = shift.active_map(engine).displacement_mm(cells)
+    run(engine, [{'slot': 'left', 'operation': 'activate', 'duration': .05,
+                 'parameters': {'aspiration': .2, st.SHIFT_REVISION_PARAMETER: 1}}])
+    assert st.CAPPED_TARGETS_FIELD not in engine.state['holds']['left']
+    result, = run(engine, [settle])
+    hold = engine.state['holds']['left']
+    assert engine.state['slots']['left']['position'] == seated and hold['cells'] == cells
+    raw_targets = grip_sag - shift.active_map(engine).displacement_mm(cells)
+    unit = raw_targets / np.linalg.norm(raw_targets, axis=1)[:, None]
+    capped = np.array([hold[st.CAPPED_TARGETS_FIELD][str(c)] for c in cells])
+    assert capped == pytest.approx(unit * (.001 / stiffness))
+    local = np.array([engine.state['deformation'][str(c)] for c in cells])
+    expected = stiffness * np.sum(capped - local, axis=0)
+    raw = stiffness * np.sum(raw_targets - local, axis=0)
+    reaction, = [event for event in result['events'] if event['kind'] == 'tissue_reaction_estimate']
+    assert reaction['reactionN'] == pytest.approx(-expected)
+    assert np.linalg.norm(expected) < st.hold_force_n(engine, .2) < np.linalg.norm(raw)
+    assert not engine.state[st.PROPERTY]['releases'] and not engine.state['injuryV1']['avulsions']
 
 
 def test_retractor_reports_a_read_only_reaction_estimate():

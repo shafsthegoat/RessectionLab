@@ -16,7 +16,7 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import factorized
 
-from . import native_backend, surgical_mechanical_exposure as mechanical
+from . import native_backend, surgical_mechanical_exposure as mechanical, surgical_suction_traction as suction
 
 
 _diagnostics = ContextVar('surgical_deformation_diagnostics', default=None)
@@ -569,6 +569,8 @@ def tick(engine, dt, *, vessel_tool_motion=None, vessel_tool_clock_hand=None):
                          activeReferenceVolumeMm3=0., activeDeformedVolumeMm3=0.,
                          minVolumeRatio=1., maxVolumeRatio=1.)
     if not ids:
+        for hold in _holds(engine):
+            hold.pop(suction.CAPPED_TARGETS_FIELD, None)
         if distributed and not coupled_vessels:
             rods.tick(engine, dt, tool_motion=vessel_tool_motion)
         if coupled_vessels:
@@ -604,12 +606,17 @@ def tick(engine, dt, *, vessel_tool_motion=None, vessel_tool_clock_hand=None):
     targets = np.zeros_like(u)
     for hold in _holds(engine):
         delta = np.subtract(hold.get('target', hold['origin']), hold['origin'])
+        compensation = suction.hold_shift_compensation(engine, hold)
         for c in hold['cells']:
-            if c in index: targets[index[c]] = delta + hold.get('baseDisplacements', {}).get(str(c), [0., 0., 0.])
+            if c in index:
+                targets[index[c]] = delta + hold.get('baseDisplacements', {}).get(str(c), [0., 0., 0.])
+                if c in compensation:
+                    targets[index[c]] += compensation[c]
     lengths = np.linalg.norm(targets, axis=1)
     if diagnostic is not None:
         diagnostic['targetCapNodeTicks'] += int(np.count_nonzero(lengths > p['maxDisplacementMm']))
-    targets *= np.minimum(1., p['maxDisplacementMm'] / np.maximum(lengths, 1e-15))[:, None]
+    target_scale = np.minimum(1., p['maxDisplacementMm'] / np.maximum(lengths, 1e-15))
+    targets *= target_scale[:, None]
     held = {c for hold in _holds(engine) for c in hold['cells']}
     forcing = targets * np.array([p['holdStiffnessNPerMm'] if c in held else 0 for c in ids])[:, None]
     if diagnostic is not None:
@@ -623,6 +630,22 @@ def tick(engine, dt, *, vessel_tool_motion=None, vessel_tool_clock_hand=None):
         diagnostic['forceCapNodeTicks'] += int(np.count_nonzero(np.linalg.norm(forcing, axis=1) > p['maxForceN']))
     force_scale = np.minimum(1., p['maxForceN'] / np.maximum(np.linalg.norm(forcing, axis=1), 1e-15))
     forcing *= force_scale[:, None]
+    # Retain a capped target for post-tick load and the next action's vacuum
+    # change, which can release the hold before it runs another lattice tick.
+    for hold in _holds(engine):
+        if 'scenarioShiftAtGripMm' not in hold:
+            continue
+        capped = {}
+        for cell in hold['cells']:
+            node = index.get(cell)
+            if node is not None and (target_scale[node] < 1. or force_scale[node] < 1.):
+                # Only the explicit spring drive is scaled. Its stiffness
+                # stays in the implicit diagonal, so the target scales.
+                capped[str(cell)] = (targets[node] * force_scale[node]).tolist()
+        if capped:
+            hold[suction.CAPPED_TARGETS_FIELD] = capped
+        else:
+            hold.pop(suction.CAPPED_TARGETS_FIELD, None)
     if attachment_stiffness:
         # Use the same spring energy as the rod solve, with the mean accepted
         # rod displacement held fixed during this lattice increment. Implicit
