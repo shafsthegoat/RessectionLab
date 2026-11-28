@@ -192,12 +192,40 @@ asset exposure to 3.7/4.5 ms. Simulation wall time varied across those
 diagnostic runs. The complete stage and function profiles are under
 `interaction/sidecar-attribution/` in the same SSD evidence directory.
 
+The final delivered runtime repeated the predeclared 25-command opening on
+that same material-frame source, followed by the three stationary applications.
+An independent SSD copy matched all 677 source, script, Electron and renderer
+files, including `index-Bz6ZVlhi.js` (`43e10f6a0f95`), `assets.cjs`
+(`19447be6b1b3`) and the native extension (`08be52600ae9`). Its empty
+private verification cache was separate from the long-episode cold-reopen
+test. All 28 saved commands, accepted states and cameras matched the earlier
+canonical controls. Each GPU fence identified the frame carrying its accepted
+state. This comparison has one opening run per build.
+
+| Same canonical material-frame input | Samples per run | Earlier integrated median / p95, ms | Delivered median / p95, ms |
+| --- | ---: | ---: | ---: |
+| All guided opening clicks | 25 | 339.4 / 919.6 | 319.0 / 871.7 |
+| Guided instrument commands | 23 | 339.4 / 919.6 | 319.0 / 871.7 |
+| Full-path scalpel applications | 17 | 329.2 / 1,259.6 | 309.7 / 1,222.7 |
+| Main handler to bridge return | 25 | 253.5 / 834.3 | 246.6 / 789.0 |
+
+The delivered step-9 tissue cut reached its accepted GPU frame in 349.2 ms,
+including 268.7 ms in the bridge. Step 25 reached six visible bank samples
+at 1,222.7 ms, with 1,116.1 ms in the bridge, 3.0 ms drawing anatomy and
+36 WebGL programs both before and after. The stationary hold's first accepted
+frame took 278.2 ms, compared with the earlier integrated 335.4 ms. The
+delivered opening and scalpel median and p95 were also lower than both earlier
+renderer-only controls on this host. The separate z12 distribution above
+retains its measured 9.5 ms historical p95 increase.
+
 The files under `testcases/outputs/surgical-realism-20261128-continuation/interaction/`
 include `opening-prefix.json`, `prepare-guided-prefix.py`, `repaired-z12-controls.json`,
 `predeclared-manual-repeats.json`, `repeated-manual-result.json`,
 `canonical-material-control.json`, `canonical-renderer-pair.json`,
 `predeclared-transport-repeats.json`, `transport-manual-result.json`,
-`transport-guided-result.json`, the per-action raw receipts and the exact
+`transport-guided-result.json`, `predeclared-delivered-control.json`,
+`delivered-runtime-copy-receipt.json`, `delivered-canonical-result.json`,
+the per-action raw receipts and the exact
 z12 guide. The separate target fixture lives in the adjacent `interaction-material/`
 directory. The guided
 source SHA-256 starts `e53a9e3eea3d`, the adjacent source surface SHA-256 starts
