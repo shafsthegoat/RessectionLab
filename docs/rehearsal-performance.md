@@ -34,6 +34,36 @@ The remaining cost is mostly in these places:
 - The microstep rollback copy.
 - File-integrity checks on native calls made outside the substep guard.
 
+### EDEN1277 operative material queries on November 28
+
+Opening moves the scalp, bone flap and dura. The CUSA and suction need to
+find the retained anatomy at its current position. The optional C++ extension
+now flattens already-rounded working-grid indices and returns each transferred
+source identity in its original order, preserving overlapping sources and
+excluding removed cells. NumPy still computes sheet and bone transforms and
+rounds RAS coordinates to grid cells. The Python engine runs the operative
+substep, applies the instruments and owns the accepted history. The NumPy and
+Python pair filter handles reference runs, unsupported input types and a
+verified build without this entry point. An in-place extension binds its C++
+source digests. Rebuild it after updating the header with
+`.venv/bin/python setup.py build_ext --inplace --force`.
+
+The recorded EDEN1277 z12 action 602, “Debulk the tumour core and rim”,
+removed 5 mm³ of target. At its preceding saved boundary the three bodies
+contributed 23,279 moved pairs. All 108 calls during that action entered the
+new kernel. The accepted state, action, events and completion fraction
+matched the archive with the kernel, with only that kernel disabled, and
+with the full numerical backend set to reference. The two C++-selected
+paths each made 1,696 existing geometry calls. Alternating 20 warm samples
+per path on that boundary gave a median/p95 of 6.48/7.77 ms for the full
+`moved()` lookup with the Python pair filter and 3.97/5.88 ms with C++.
+These timings cover the material lookup. The separately timed bridge,
+display and whole-rehearsal paths have different endpoints.
+
+The local receipts are `native-candidate/action-602.json` and
+`native-candidate/action-602-full-reference.json` under
+`testcases/outputs/surgical-realism-20261128-continuation/`.
+
 ### Merged line on November 26
 
 The lattice tick runs the batched obstacle sweep and the strain-candidate screen beside the current material profiles, vessel coupling and `sparse-ordering` switch. The cached solver keeps its bond list and adds the bond arrays the kernels read. Two current paths keep their own strain limit and do not use the screen: soft vessel contact, which defines its limit with a batched norm, and the opt-in `deformation-scan` feature. Under soft vessel contact, a substep that proves every node stays in its source voxel still skips the sweep.

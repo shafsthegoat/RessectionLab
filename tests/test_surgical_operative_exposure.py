@@ -16,6 +16,46 @@ def scene():
     return build_glioma_case()[1]
 
 
+def test_reflected_and_removed_material_identities_match_numpy(scene, monkeypatch):
+    from resectionlab import native_backend
+    from resectionlab.surgical_exposure_geometry import moved
+
+    engine = SurgicalEngine(scene)
+    bodies = engine.state[exposure.PROPERTY]['bodies']
+    bodies['scalp']['angleRad'] = math.radians(100)
+    bodies['dura']['angleRad'] = math.radians(95)
+    bodies['bone']['translationMm'] = [0., 0., 1.5]
+    with monkeypatch.context() as patch:
+        patch.setattr(native_backend, 'exposure_moved_pairs', lambda *args: None)
+        before = moved(engine)
+        # Erased identities must stay absent even when another source moves to the same cell.
+        engine.state['removed'] = [src for src, _ in before[::7]]
+        expected = moved(engine)
+    assert expected and len(expected) < len(before)
+    admitted = native_backend.backend_identity()['counters']['exposureMovedPairAdmissions']
+    assert moved(engine) == expected
+    native = native_backend.implementation_identity()[1]
+    if native is not None and hasattr(native, 'exposure_moved_pairs'):
+        assert native_backend.backend_identity()['counters']['exposureMovedPairAdmissions'] == admitted + 3
+
+
+def test_native_moved_pairs_preserve_folds_and_decline_unsupported_inputs():
+    from resectionlab import native_backend
+
+    native = native_backend.implementation_identity()[1]
+    if native is None or not hasattr(native, 'exposure_moved_pairs'):
+        pytest.skip('Exposure moved-pair native kernel is unavailable')
+    pairs = native_backend.exposure_moved_pairs
+    coords = np.array([[1, 0, 0], [1, 0, 0], [0, 0, 0], [0, 1, 0]], dtype=np.int64)
+    assert pairs([0, 1, 2, 3], coords, (2, 3, 2), {3}) == [(0, 6), (1, 6), (2, 0)]
+    assert pairs([6, 6, 0, 2], coords, (2, 3, 2), set()) == []
+    coords[0, 0] = 2
+    assert pairs([0, 1, 2, 3], coords, (2, 3, 2), {0}) is None
+    coords[0, 0] = 0
+    assert pairs([np.int64(0), 1, 2, 3], coords, (2, 3, 2), set()) is None
+    assert pairs([0, 1, 2, 3], coords, (2, 3, 2), {np.int64(3)}) is None
+
+
 def test_sheet_curvature_keeps_attached_edge_and_whole_sweep_clear(scene):
     engine = SurgicalEngine(scene)
     name = 'scalp'

@@ -5,6 +5,8 @@ import math
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from . import native_backend
+
 PROPERTY = 'operativeExposureV1'
 SCHEMA = 'resectionlab.operative-exposure.v1'
 BODIES = ('scalp', 'bone', 'dura')
@@ -303,6 +305,10 @@ def moved(engine):
             continue
         loc = centers(engine, name)
         ijk = np.rint(loc @ engine.scene.inverse[:3, :3].T + engine.scene.inverse[:3, 3]).astype(int)
+        pairs = native_backend.exposure_moved_pairs(config[name]['cells'], ijk, engine.scene.shape, removed)
+        if pairs is not None:
+            out.extend(pairs)
+            continue
         to = np.ravel_multi_index(ijk.T, engine.scene.shape)
         out.extend((i, int(j)) for i, j in zip(config[name]['cells'], to) if i != j and i not in removed)
     return out

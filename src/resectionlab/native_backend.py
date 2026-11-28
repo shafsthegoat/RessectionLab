@@ -62,6 +62,7 @@ if _requested not in ('reference', 'cpp', 'auto'):
 _module = None
 _entry_points = ()
 _displacement_snapshot_index = None
+_has_exposure_moved_pairs = False
 _hinge_separation_index = None
 _embedded_identity = None
 _binary_path = None
@@ -80,7 +81,7 @@ _identity = {'schema': 'resectionlab-numerical-backend-v1', 'requested': _reques
 
 def _load():
     global _module, _entry_points, _embedded_identity, _binary_path, _file_helpers, _file_methods
-    global _displacement_snapshot_index, _hinge_separation_index
+    global _displacement_snapshot_index, _hinge_separation_index, _has_exposure_moved_pairs
     if _requested == 'reference':
         return
     if importlib.util.find_spec(_MODULE_NAME) is None:
@@ -139,6 +140,9 @@ def _load():
         capabilities = _WALL_SWEEP_ENTRY_POINTS if sweep_version is not None else ()
         if hasattr(module, 'wall_hinges_separated'):
             capabilities += ('wall_hinges_separated',)
+        _has_exposure_moved_pairs = hasattr(module, 'exposure_moved_pairs')
+        if _has_exposure_moved_pairs:
+            capabilities += ('exposure_moved_pairs',)
         snapshot_entry = getattr(module, 'displacement_snapshot', None)
         if snapshot_entry is not None:
             capabilities += ('displacement_snapshot',)
@@ -176,7 +180,8 @@ def reset_counters():
                      referenceCalls=0, unsupportedCalls=0, jsonCopyCalls=0, jsonCopyFallbackCalls=0,
                      engineCopyCalls=0, engineCopyFallbackCalls=0, trajectoryCalls=0,
                      physicalSubstepCalls=0, ownedDigestCalls=0, cacheIdentityCalls=0,
-                     occupancyCalls=0, canonicalDigestCalls=0, canonicalDigestFallbackCalls=0,
+                     occupancyCalls=0, exposureMovedPairCalls=0, exposureMovedPairAdmissions=0,
+                     canonicalDigestCalls=0, canonicalDigestFallbackCalls=0,
                      motionEnvelopeCalls=0, cranialCellsCalls=0, batchSizes={})
     _counters['residentActionCalls'] = 0
     if _module is not None:
@@ -461,6 +466,19 @@ def occupancy_values(labels, ids, cleared, moved, fallback):
     _counters['bindingCalls'] += 1
     _counters['occupancyCalls'] += 1
     return _module.occupancy_values(labels, ids, cleared, moved, fallback)
+
+
+def exposure_moved_pairs(sources, ijk, shape, removed):
+    """Return ordered source/destination pairs, or None for the NumPy path."""
+    if not _has_exposure_moved_pairs:
+        return None
+    _check_live()
+    _counters['bindingCalls'] += 1
+    _counters['exposureMovedPairCalls'] += 1
+    result = _module.exposure_moved_pairs(sources, ijk, shape, removed)
+    if result is not None:
+        _counters['exposureMovedPairAdmissions'] += 1
+    return result
 
 
 def _capture_json_encoder():
