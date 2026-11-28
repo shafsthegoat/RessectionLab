@@ -149,6 +149,14 @@ cold-restart check. CPU timings report frame submission including test overhead;
 they are not guaranteed FPS. Replay may buffer while exact native observations
 and local surfaces are admitted.
 
+For a host with anatomy-only functional evidence, stimulation records the
+registered preoperative image site and distances to the estimated tracts,
+including overlapping tract and tumour labels. It leaves motor, language
+and visual function UNKNOWN. The published motor relation was measured in
+19 patients with monopolar subcortical stimulation and MEP monitoring. Its
+300 µs fit is context for that protocol. It cannot establish an individual
+language response. [Shiban et al., DGNC 2012](https://www.egms.de/static/de/meetings/dgnc2012/12dgnc093.shtml)
+
 The practice timeline keeps every accepted boundary and its state identity.
 Selecting a boundary retrieves its full events and waypoints. This keeps a
 2,928-action host rehearsal inspectable within the desktop response budget.

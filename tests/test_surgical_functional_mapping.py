@@ -4,7 +4,7 @@ from dataclasses import asdict
 import numpy as np
 import pytest
 
-from resectionlab import surgical_functional_mapping as fm
+from resectionlab import surgical_functional_mapping as fm, surgical_navigation as navigation
 from resectionlab.surgical_effects import apply_effect, initialize_effect_state
 from resectionlab.surgical_engine import SurgicalEngine
 from resectionlab.surgical_rl_protection import ProtectionSet
@@ -199,6 +199,84 @@ def test_supplied_evidence_still_wins():
     mapped = probe(fresh(scene(extra={'functionalEvidence': evidence})), amplitudeMa=10.)
     plain = probe(fresh(scene(False, extra={'functionalEvidence': evidence})), amplitudeMa=10.)
     assert mapped == plain and mapped['result'] == 'supplied_evidence'
+
+
+@pytest.mark.parametrize('tool, parameters', [
+    ('cortical_probe', {'amplitudeMa': 10., 'pulseWidthUs': 300., 'frequencyHz': 400.}),
+    ('subcortical_probe', {'amplitudeMa': 10., 'pulseWidthUs': 300., 'frequencyHz': 400.}),
+    ('subcortical_probe', {'amplitudeMa': 30., 'pulseWidthUs': 500., 'frequencyHz': 50.}),
+    ('subcortical_probe', {}),
+])
+def test_anatomical_profile_keeps_function_unknown_and_reports_preoperative_distances(tool, parameters):
+    profile = fm.declaration(awake=True, anatomy_only=True)
+    regions = [*REGIONS, dict(id=7, name='Optic radiations (tract)', material='soft_tissue')]
+    volume = labels()
+    volume[25, 10, 10] = 7
+    nav = navigation.default_property(rms_mm=0., rotation_sd_deg=0.)
+    e = fresh(SurgicalScene(volume, np.eye(4), regions, {}, {fm.PROPERTY: profile, navigation.PROPERTY: nav}))
+    # Simulated removal of the CST cannot supply a new intraoperative tract map.
+    e.state['removed'] = np.flatnonzero(e.scene.labels.ravel() == 2).tolist()
+    row = probe(e, tool=tool, **parameters)
+    assert row['result'] == 'unknown' and all(f['result'] == 'unknown' for f in row['families'].values())
+    assert row['families']['motor']['estimatedDistanceMm'] == 5.
+    assert row['families']['language']['estimatedDistanceMm'] == 14.
+    assert row['families']['vision']['estimatedDistanceMm'] == 10.
+    assert row['estimatedReachMm'] is None and row['effectiveCurrentMa'] is None
+    assert row['stimulationReference'] is None and row['parametersAssumedAtReference'] == []
+    assert row['gridUncertaintyMm'] == pytest.approx(np.sqrt(3) / 2)
+    assert row['deficitProbability'] is None
+    declaration = fm.declare(e.scene)
+    assert declaration['responseLaw'] is None and declaration['chargeScaling'] is None
+    assert declaration['motorStudy']['fitPulseWidthUs'] == 300
+    assert declaration['motorStudy']['frequencyHz'] is None
+    assert 'responseMode' not in fm.declaration()
+
+
+def test_anatomical_profile_uses_registered_image_location_and_hides_unavailable_distance():
+    profile = {fm.PROPERTY: fm.declaration(anatomy_only=True)}
+    e = fresh(scene(extra={**profile, navigation.PROPERTY: navigation.default_property(seed=7)}))
+    tip = [15, 10, 10]
+    row = probe(e, tip=tip)
+    reported = navigation.registration(e).to_image(tip)
+    cst = e.scene.points(np.flatnonzero(e.scene.labels.ravel() == 2))
+    assert row['position'] == pytest.approx(reported.tolist())
+    assert row['imageAssociation'] == 'registered-preoperative' and row['contactDetected']
+    assert 'cells' not in row
+    distance = row['families']['motor']['estimatedDistanceMm']
+    assert distance == pytest.approx(np.min(np.linalg.norm(cst - reported, axis=1)))
+    assert distance != pytest.approx(5.)
+
+    missing = probe(fresh(scene(extra=profile)), tip=tip)
+    outside = fm.stimulation_observation(e, 'subcortical', [100., 100., 100.], [], {})
+    assert missing['imageAssociation'] == 'unregistered' and missing['contactDetected']
+    assert outside['imageAssociation'] == 'outside-image' and not outside['contactDetected']
+    for unavailable in (missing, outside):
+        assert unavailable['result'] == 'unknown' and unavailable['position'] is None
+        assert all(tract['estimatedDistanceMm'] is None for tract in unavailable['tracts'])
+
+
+def test_anatomical_profile_uses_both_preoperative_masks_in_an_intratumour_overlap():
+    tip = (10, 10, 10)
+    overlap = cell(*tip)
+    assert labels()[tip] == 4  # Exclusive tumour material.
+    props = {fm.PROPERTY: fm.declaration(anatomy_only=True),
+             navigation.PROPERTY: navigation.default_property(rms_mm=0., rotation_sd_deg=0.),
+             'hostTractMembershipV1': {'frame': 'source-working-grid', 'regions': {
+                 'CSTs (tract)': [[overlap, 1]], 'Arcuates (tract)': [[overlap, 1]]}}}
+    e = fresh(scene(extra=props))
+    row = probe(e, tip=tip)
+    for family in ('language', 'motor'):
+        assert row['families'][family]['estimatedDistanceMm'] == 0.
+        assert row['families'][family]['result'] == 'unknown'
+    assert all(t['imageMembership'] == 'source working-grid mask including overlaps' for t in row['tracts'])
+    assert [t['imageCellCount'] for t in fm.declare(e.scene)['tracts']] == [1, 1]
+
+    del props['hostTractMembershipV1']['regions']['Arcuates (tract)']
+    missing = probe(fresh(scene(extra=props)), tip=tip)
+    assert missing['families']['language']['estimatedDistanceMm'] is None
+    props['hostTractMembershipV1']['regions']['CSTs (tract)'] = [[overlap, labels().size]]
+    with pytest.raises(ValueError, match='tract membership run'):
+        fm.declare(scene(extra=props))
 
 
 def cavity_engine():

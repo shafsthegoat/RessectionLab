@@ -27,7 +27,22 @@ PROPERTY = 'functionalMappingV1'
 SCHEMA = 'resectionlab.functional-mapping.v1'
 FAMILIES = ('motor', 'language', 'vision', 'other')
 VESSEL_KINDS = ('artery', 'vein', 'unclassified')
-_PROPERTY_KEYS = {'tracts', 'awakeScenario', 'maxSearchMm', 'ischaemicTerritory', 'note', 'stimulationReference'}
+_PROPERTY_KEYS = {'tracts', 'awakeScenario', 'maxSearchMm', 'ischaemicTerritory', 'note', 'stimulationReference',
+                  'responseMode'}
+
+# Literature context for the anatomical-only profile. This association is never used
+# to classify a response. The operative tools record neither polarity nor measured MEPs.
+MOTOR_STUDY = {
+    'source': 'Shiban et al., DGNC 2012 meeting abstract, doi:10.3205/12dgnc093',
+    'url': 'https://www.egms.de/static/de/meetings/dgnc2012/12dgnc093.shtml',
+    'population': '19 patients with motor-eloquent lesions',
+    'technique': 'monopolar subcortical stimulation with motor evoked potential monitoring',
+    'endpoint': 'distance between a clip marking the minimum-response site and the postoperative DTI CST',
+    'fitPulseWidthUs': 300, 'frequencyHz': None,
+    'fit': 'distance_mm = 1.42 + 0.81 * current_mA', 'rSquared': .72,
+    'observedDistanceMm': [2.6, 21.9], 'observedAnodalCurrentMa': [3, 20], 'observedCathodalCurrentMa': [3, 17],
+    'rangeScope': 'cohort ranges; the abstract does not give separate ranges for the 300 µs fit',
+}
 
 # Function family by whole-word tract-name token (plural 's' dropped). Tract
 # anatomy is not function: the family says which mapping task could test it.
@@ -98,15 +113,18 @@ LIMITS = ('Tractography is not function: a tract region is an estimate fitted fr
           'No response does not establish absence of function. Language and vision need an awake patient performing tasks.',
           'No deficit probability is produced, and ischaemic territory is not simulated (unknown).')
 
-_CACHE = {}
+_model_cache = {}
 _CACHE_LIMIT = 8
 
 
 def declaration(tracts=None, *, awake=False, max_search_mm=DEFAULT_MAX_SEARCH_MM,
-                stimulation_reference=DEFAULT_STIMULATION_REFERENCE):
+                stimulation_reference=DEFAULT_STIMULATION_REFERENCE, anatomy_only=False):
     """The property value a caller adds to a scene to opt in."""
-    result = {'ischaemicTerritory': 'unknown', 'awakeScenario': bool(awake), 'maxSearchMm': float(max_search_mm),
-              'stimulationReference': stimulation_reference}
+    result = {'ischaemicTerritory': 'unknown', 'awakeScenario': bool(awake), 'maxSearchMm': float(max_search_mm)}
+    if anatomy_only:
+        result['responseMode'] = 'anatomy-only'
+    else:
+        result['stimulationReference'] = stimulation_reference
     if tracts is not None:
         result['tracts'] = copy.deepcopy(list(tracts))
     return result
@@ -150,6 +168,8 @@ def _validate(scene):
         raise ValueError('FUNCTIONAL_MAPPING_MAX_SEARCH_MM_MUST_BE_POSITIVE')
     if value.get('stimulationReference', DEFAULT_STIMULATION_REFERENCE) not in STIMULATION_PRESETS:
         raise ValueError('FUNCTIONAL_MAPPING_STIMULATION_REFERENCE: one of ' + ', '.join(sorted(STIMULATION_PRESETS)))
+    if 'responseMode' in value and (value['responseMode'] != 'anatomy-only' or 'stimulationReference' in value):
+        raise ValueError('FUNCTIONAL_MAPPING_RESPONSE_MODE: anatomy-only has no stimulation reference preset')
     return value
 
 
@@ -189,6 +209,28 @@ def _tract_rows(scene, value):
     return rows
 
 
+def _preoperative_tract_regions(scene):
+    membership = scene.properties.get('hostTractMembershipV1')
+    if membership is None:
+        return None
+    if (not isinstance(membership, dict) or membership.get('frame') != 'source-working-grid'
+            or not isinstance(membership.get('regions'), dict)):
+        raise ValueError('Invalid preoperative tract membership declaration')
+    for runs in membership['regions'].values():
+        end = 0
+        if not isinstance(runs, list):
+            raise ValueError('Invalid preoperative tract membership runs')
+        for run in runs:
+            if not isinstance(run, (list, tuple)) or len(run) != 2:
+                raise ValueError('Invalid preoperative tract membership run')
+            start, count = run
+            if (type(start) is not int or type(count) is not int or start < end
+                    or count < 1 or start + count > scene.labels.size):
+                raise ValueError('Invalid preoperative tract membership run')
+            end = start + count
+    return membership['regions']
+
+
 class _Model:
     """Static per-scene tract and vessel geometry, built once and kept off the scene."""
 
@@ -197,7 +239,8 @@ class _Model:
         self.value = value
         self.max_search = float(value.get('maxSearchMm', DEFAULT_MAX_SEARCH_MM))
         self.awake = value.get('awakeScenario', False)
-        self.reference = stimulation_reference(value)
+        self.anatomy_only = value.get('responseMode') == 'anatomy-only'
+        self.reference = None if self.anatomy_only else stimulation_reference(value)
         # k-d trees of current (shifted) positions, one set per brain-shift level.
         self._shifted = {}
         from .surgical_rl_protection import cell_radius
@@ -205,12 +248,25 @@ class _Model:
         self.voxel = scene.voxel_mm3
         self.tracts = _tract_rows(scene, value)
         self.label_class = {}
+        membership = _preoperative_tract_regions(scene) if self.anatomy_only else None
         for row in self.tracts:
             cells = np.flatnonzero(labels == row['regionId']).astype(np.int64)
             row['cellCount'] = int(len(cells)); row['volumeMm3'] = len(cells) * self.voxel
             row['_cells'] = cells
             row['_tree'] = cKDTree(scene.points(cells)) if len(cells) else None
             self.label_class[row['regionId']] = ('tract', row['family'], row['id'])
+            if self.anatomy_only:
+                if membership is None:
+                    row.update(_imageTree=row['_tree'], imageCellCount=len(cells),
+                               imageMembership='categorical material owners; overlaps unknown')
+                elif row['regionName'] not in membership:
+                    row.update(_imageTree=None, imageCellCount=None, imageMembership='unknown: no source mask')
+                else:
+                    from .surgical_vessel_bleeding import cells_from_runs
+                    image_cells = cells_from_runs(membership[row['regionName']])
+                    tree = cKDTree(scene.points(image_cells)) if len(image_cells) else None
+                    row.update(_imageTree=tree, imageCellCount=len(image_cells),
+                               imageMembership='source working-grid mask including overlaps')
         self.vessels = {}
         for region in scene.regions:
             if region['material'] == 'vessel':
@@ -223,7 +279,7 @@ class _Model:
                                   '_tree': cKDTree(scene.points(cells)) if len(cells) else None}
 
     def public(self):
-        return {'schema': SCHEMA, 'property': PROPERTY, 'evidenceClass': 'model-estimate',
+        descriptor = {'schema': SCHEMA, 'property': PROPERTY, 'evidenceClass': 'model-estimate',
                 'tracts': [{k: v for k, v in row.items() if not k.startswith('_')} for row in self.tracts],
                 'familiesWithoutTracts': [f for f in FAMILIES if not any(t['family'] == f for t in self.tracts)],
                 'vessels': {kind: {'regionIds': row['regionIds'], 'cellCount': int(len(row['_cells']))}
@@ -234,6 +290,13 @@ class _Model:
                 'stimulationPresets': copy.deepcopy(STIMULATION_PRESETS),
                 'ischaemicTerritory': dict(ISCHAEMIC_TERRITORY), 'patientOutcome': dict(PATIENT_OUTCOME),
                 'limits': list(LIMITS)}
+        if self.anatomy_only:
+            descriptor.update(responseMode='anatomy-only', responseLaw=None, chargeScaling=None, stimulationPresets={},
+                              motorStudy=copy.deepcopy(MOTOR_STUDY), limits=[
+                                  'Probe distances use each declared preoperative tract mask. Categorical fallback omits overlaps.',
+                                  'Registration, tract reconstruction and intraoperative shift errors are unknown.',
+                                  'Patient functional responses require observed stimulation evidence.'])
+        return descriptor
 
     def tree(self, engine, row):
         """k-d tree of ``row['_cells']`` at their current positions (the static tree without a shift)."""
@@ -253,12 +316,12 @@ class _Model:
 def _model(scene):
     value = _validate(scene)
     key = (scene.identity, semantic_digest(value))
-    model = _CACHE.get(key)
+    model = _model_cache.get(key)
     if model is None:
         model = _Model(scene, value)
-        if len(_CACHE) >= _CACHE_LIMIT:
-            _CACHE.pop(next(iter(_CACHE)))
-        _CACHE[key] = model
+        if len(_model_cache) >= _CACHE_LIMIT:
+            _model_cache.pop(next(iter(_model_cache)))
+        _model_cache[key] = model
     return model
 
 
@@ -306,10 +369,11 @@ def stimulation_observation(engine, probe, position, cells, parameters):
     """One labelled model-estimate mapping row for a probe application."""
     model = _model(engine.scene)
     point = np.asarray(position, float)
+    if model.anatomy_only:
+        return _anatomical_observation(engine, model, probe, point, cells, parameters)
     removed = set(map(int, engine.state['removed']))
     tracts = []
     for row in model.tracts:
-        # Tract cells are measured where they lie now (shifted under brainShiftV1).
         distance = _nearest_retained(model.tree(engine, row), row['_cells'], point, removed, model.max_search)
         tracts.append({'id': row['id'], 'regionName': row['regionName'], 'family': row['family'],
                        'provenance': row['provenance'],
@@ -408,6 +472,52 @@ def stimulation_observation(engine, probe, position, cells, parameters):
         'provenance': {'tracts': 'estimated', 'responseLaw': RESPONSE_LAW['provenance'],
                        'lawSource': RESPONSE_LAW['source'], 'chargeScaling': CHARGE_SCALING['provenance']},
         'ischaemicTerritory': 'unknown', 'deficitProbability': None}
+
+
+def _anatomical_observation(engine, model, probe, physical_point, cells, parameters):
+    """Report image-space distances separately from the unknown physiological response."""
+    from .surgical_navigation import registration
+    point, association = None, 'unregistered'
+    if engine._navigation is not None:
+        reported = registration(engine).to_image(physical_point)
+        voxel = np.rint(engine.scene.inverse[:3, :3] @ reported + engine.scene.inverse[:3, 3])
+        if np.all((voxel >= 0) & (voxel < engine.scene.shape)):
+            point, association = reported, 'registered-preoperative'
+        else:
+            association = 'outside-image'
+    tracts = []
+    for row in model.tracts:
+        distance = None
+        if point is not None and row['_imageTree'] is not None:
+            nearest, _ = row['_imageTree'].query(point, distance_upper_bound=model.max_search)
+            if math.isfinite(nearest):
+                distance = float(nearest)
+        tracts.append({k: row[k] for k in ('id', 'regionName', 'family', 'provenance', 'imageMembership')})
+        tracts[-1].update(estimatedDistanceMm=distance, coverage='within declared search' if distance is not None else 'unknown')
+    families = {}
+    for family in sorted(set(FAMILIES) | {t['family'] for t in tracts}):
+        within = [t for t in tracts if t['family'] == family and t['estimatedDistanceMm'] is not None]
+        nearest = min(within, key=lambda t: (t['estimatedDistanceMm'], t['id']), default=None)
+        families[family] = {
+            'result': 'unknown', 'nearestTract': nearest['id'] if nearest else None,
+            'estimatedDistanceMm': nearest['estimatedDistanceMm'] if nearest else None,
+            'reason': 'No measured stimulation response for this site and task.',
+        }
+    return {
+        'kind': 'model-estimate', 'category': 'mapping', 'responseMode': 'anatomy-only', 'probe': probe,
+        'position': point.tolist() if point is not None else None, 'imageAssociation': association,
+        'contactDetected': bool(len(cells)), 'parameters': dict(parameters),
+        'parametersAssumedAtReference': [], 'stimulationReference': None, 'effectiveCurrentMa': None,
+        'estimatedReachMm': None, 'distanceBand': None, 'responseLaw': None, 'chargeScaling': None,
+        'evidence': [], 'result': 'unknown', 'families': families, 'unknownFamilies': sorted(families),
+        'tracts': tracts, 'coverage': ('registered preoperative tract estimates; completeness unknown'
+                                      if point is not None else 'unknown: no registered point in the preoperative image'),
+        'uncertaintyMm': model.grid_mm, 'gridUncertaintyMm': model.grid_mm,
+        'uncertainty': 'Grid sampling only. Registration, tract reconstruction and intraoperative shift errors are unknown.',
+        'provenance': {'tracts': 'estimated', 'functionalResponse': 'unknown',
+                       'registration': 'assumed-research' if association != 'unregistered' else 'unknown'},
+        'ischaemicTerritory': 'unknown', 'deficitProbability': None,
+    }
 
 
 def _band_stats(points_tree, cells, removed_mask, cavity_tree, voxel, cap):
