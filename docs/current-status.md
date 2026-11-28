@@ -43,30 +43,54 @@ study keeps eight synthetic targets separate from its healthy anatomy.
 Work on branch `shaf/surgical-realism` aims at one complete, realistic rehearsal,
 positioning to closure. The needs it serves (N1–N7) are listed in the
 [surgeon rehearsal guide](surgeon-rehearsal.md#what-the-surgeon-needs-the-night-before).
-Each gap below was re-checked in code on November 27, 2026. The dated stills and
-films are on the HDD under `qc/surgical-realism-20261127/`.
+The integration case is EDEN2020 CTRL_1277, synthetic tumour 02 on an acquired
+healthy host. MRI is observed. The skull, cortex, vessel candidates and tract
+memberships are estimates. The tumour is generated and the dura and epidural
+plane are assumed. No reviewed tumour-patient procedure declaration was found.
+The 368-row integrated catalog reports no subject with matched tumour MRI, skull
+CT and dedicated angiography. The newer restricted EDEN collection has tumour
+imaging and 29 native TOFs, but its 30 native study manifests have no procedure
+declaration. See the [admission contract](supratentorial-procedure-policy.md).
+The November 27 owner decision allows manual practice on prepared reconstructions
+and removes the source-class blanket refusal for search. The procedure-specific
+bindings and evidence checks still apply.
 
-| Gap | Re-checked finding | Needs | State |
+**Recovered comparison, November 28, 2026.** The `run-z12` job continued after
+the last progress message in Claude. The portable package under
+`testcases/outputs/surgical-realism-20261127/run-z12/` has SHA-256
+`8434939893ad69848f917b513e2d6a5ea5007c3803fdcc7bcab259310ca78723`.
+Its recorded uncached replay reproduced 2,928 actions and its closed endpoint
+`b1baa10ae5cd93c18465bba57555655a2887b80a93f2b92219d39d8557c9fbcb`.
+A fresh bridge process returned that same endpoint in 20 min 59 s. The reopen
+script shared the development verifier's disk cache. The case begins with
+inspection of an already positioned head. It ends with both tools outside,
+the cottonoid retrieved, dura and scalp closed, and the bone fixed.
+
+| Gap and surgeon need | Implementation and tests before continuation | Enabled and exercised in the recovered episode | Visual evidence and open issue |
 | --- | --- | --- | --- |
-| 1. Unsafe moves are refused | Partly right. A failed microstep rolls back alone and earlier ones commit as a partial action. Shaft contact, wrong material, blocked withdrawal, traction limits and drill plunge all refuse. One older vessel model accumulates face damage. No tear, avulsion or contusion exists. The RL reward charges −0.1 for a refusal and nothing for a partial. | N4, N7 | Open |
-| 2. Planner and RL see ground truth | Confirmed. Observations sample true occupancy, target and protection. Registration perturbations default to zero and never reach `SurgicalEngine`. No visibility, occlusion, pointer, fluorescence or ultrasound model exists. | N6, N7 | Open |
-| 3. No brain shift | Partly right. Displacement lives only on an active patch of at most 12 mm and 2,000 nodes and is purged each tick. Gravity acts only beside resected cells. CSF loss is not modelled. The model clips instead of tearing. | N6 | Open |
-| 4. Patient vessels have zero flow | Confirmed. Patient vessel walls carry zero conductance, so a cut emits nothing. Four bleeding models exist, none pulsatile. Haemostasis is a power × time counter with no size limit. Every constant is assumed-research. Gravity pooling exists when a position is set. | N5 | Open |
-| 5. Harm is volume | Partly right. The RL reward weights every healthy cell 2. The procedure comparator already ranks by named structure. Motor and language totals stay UNKNOWN. No ischaemic territory. Stimulation echoes its parameters and looks up supplied evidence. | N2, N7 | Open |
-| 6. Acquired cases never run a full procedure | Confirmed. Opening and closure were limited to generated sources, with no pia, arachnoid or CSF. Removal is whole-cell, and the scan volume hides during replay. **In progress:** an acquired host head with a generated tumour now builds an operative scene the engine accepts (see below). | N1, N2, N3 | In progress |
-| 7. Instruments | Mostly confirmed. CUSA removes 2 mm³/s with no amplitude, aspiration or irrigation. Retractor reaction force is computed; drill, craniotome and bipolar force are inputs. Suction never retracts. Cottonoids and haemostats were generated-only. | N4 | Open |
-| 8. Interaction | Partly right. One hand per action; operative and vessel-rod scenes run the Python path. Recorded input-to-visible is 89.9/247.1 ms median/p95 on the merged line. The 427-action episode ran in 295.8 s for 475.2 simulated seconds, so the earlier "5–14× slower than real time" claim has no record. | all | Open |
-| W-A. Positioning and navigation view | The November 21 walkthrough has no positioning step, no orientation landmarks and no navigation view. | N1, N6 | Open |
-| W-B. Operative picture | Flat lighting, a black void, no microscope field, depth of field or wetness, and unreadable HUD text in the film. | N3 | Open |
-| W-C. Opening appearance | Rigid hovering flaps, a kerf drawn as a wide artefact band, floating clips, and a 20 mm opening. | N1, N3 | Open |
+| 1. Injury and guards (N4, N7) | Opt-in injury events and guarded controls have focused tests. | The host records 910 partial actions. No injury profile is declared. | Separate scenario captures exist. Injury and guarded refusal still need a matched demonstration on this host. |
+| 2. Observations (N6, N7) | The engine supports a navigation pointer and a privileged evaluation channel. | No pointer profile. The treatment script read exact residual material labels. | Earlier scenario stills do not establish operator-visible uncertainty here. |
+| 3. Operative shift (N6) | An opening-dependent shift scenario is implemented separately from local deformation. | No shift profile or recorded patient-position action. | There is no shift observation in this episode. Corresponding intraoperative scans for this synthetic tumour do not exist. |
+| 4. Bleeding and haemostasis (N5) | Separate scenario tests cover perfused vessel segments, wound flow and tumour-bed ooze. | No bleeding profile, wound or generated blood. The 20 mm³ added to the field was irrigant. | Cottonoid and suction actions can be verified. The recorded episode lacks an active bleed. |
+| 5. Functional risk and stopping (N2, N7) | Named tract estimates, stimulation observations and structure-specific harm accounting exist. | Mapping was UNKNOWN. Aspiration included 456 mm³ assigned to four tract estimates. A response-size budget skipped 125 planned strokes. | No observed functional stopping decision was recorded. Neurological outcome and vascular territory remain UNKNOWN. |
+| 6. Complete workflow and removal (N1–N3) | Source-resolution scalp, skull and brain surfaces, cut faces, tool actions and closure exist. | Of 13,696 mm³ of tumour, 9,522 mm³ was aspirated and 4,174 mm³ remained. Non-target removal was 2,680 mm³ aspirated and 1,361 mm³ drilled. | The polished microscope stills show an earlier opening. The dural edge is continuous, the leaf sits upright, and the field is dry. Progressive bone rendering and picking need verification before lift. |
+| 7. Instruments and bimanual work (N4, N5) | Selective CUSA and suction traction exist in opt-in profiles. | This scene uses CUSA V3. Low-power wall passes removed 229 mm³ target and 1 mm³ non-target. The assistant was parked through aspiration. | Pressure-dependent release and bimanual counter-traction remain unverified here. |
+| 8. Interaction and native execution (all) | Verified reopen and compiled numerical kernels support the Python-authoritative operative scene. | Total tool travel was 25,289 mm. The recorded script spent 7,348 s inside bridge steps. | The historical 89.9/247.1 ms median/p95 is input-to-visible on a smaller control. The host's 647/1,732 ms is bridge-step timing on an earlier action set. |
 
-No acquired case passes the [procedure policy](supratentorial-procedure-policy.md),
-so the complete rehearsal uses a generated tumour on an acquired host head from
-the [EDEN2020 segmented cohort](eden2020-healthy-synthetic.md). The host keeps
-its real scalp, skull, gyri, vessel estimates and published tract bundles. The
-scene declares itself `hostRehearsalV1`, DEVELOPMENT only: the dura is an
-assumed layer, CSF is free space with a recorded membership, and planning and
-training admission stay refused for it.
+On November 28, a fresh hidden 1440 × 900 desktop measured a median/p95 of
+264.25/969.60 ms from 24 trusted guided-action clicks to the GPU fence of the
+matching accepted frame on the intact host. Seventeen scalp-cut commands took
+258.90/1,039.70 ms. The initial observation and tool preparation account for the
+other seven commands. All 24 state IDs matched the recovered sequence. This is
+a capture-free opening-prefix benchmark on an M2 Pro with 16 GiB, DPR 1.
+Its receipt is under `testcases/outputs/surgical-realism-20261128-continuation/interaction/`.
+
+The November 21 package has a separate 427-action audit and 28 of 523 mm³ target
+removed. Its scalp-scout film shows the stepped incision through the last 12
+seconds. Its contact-preflight film shows a retractor against a separate block
+control. Neither film depicts the entire saved operation. The HDD timeline is
+`qc/surgical-realism-20261127/`. Entry 02 contains stills at both sizes.
+Its promised short film is absent.
 
 ## Interactive operative practice
 
