@@ -9,6 +9,7 @@ import {registerSourceInspection} from './modeled-volume.ts';
 import type {SurfaceAppearanceSource} from './viewer/contracts';
 import {surfaceKind} from './viewer/surfacePolicy.ts';
 import {isStructuralMrModality} from './native-study-state.ts';
+import {hasSyntheticLesionSignal} from './data-case-evidence.ts';
 
 function validateVesselSurface(surface:NonNullable<CasePayload['compartments'][number]['vesselSurface']>,shape:readonly number[]) {
   const {positions,normals,indices,sourceCells,scoreLighting,vesselTags,vesselClasses}=surface;
@@ -426,6 +427,7 @@ export async function hydrateCase(
     intensityRange: payload.intensityRange?.[0] === payload.intensityRange?.[1] && payload.intensityRange
       ? [payload.intensityRange[0] - .5, payload.intensityRange[1] + .5] : payload.intensityRange,
     mri,
+    ...(hasSyntheticLesionSignal(payload.metadata) ? {syntheticLesionSignal: true} : {}),
     compartments: layers.map((layer, index) => {
       const mask = maskBytes[index];
       if (mask.byteLength !== layer.array.byteLength)

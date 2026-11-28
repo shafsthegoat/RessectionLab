@@ -46,6 +46,8 @@ export interface ViewerVolume {
   affine: Affine;
   shape: Shape3;
   mri: Float32Array;
+  /** The primary image has declared synthetic lesion contrast on an acquired host. */
+  syntheticLesionSignal?: true;
   /** Shared categorical volumes in the displayed grid, sampled with nearest cells. */
   labelSets?: Array<{id:string;data:Uint16Array}>;
   tractography?: Array<{id:string;label:string;sourceSeries?:string;alignment?:string;points:Float32Array;offsets:Uint32Array}>;

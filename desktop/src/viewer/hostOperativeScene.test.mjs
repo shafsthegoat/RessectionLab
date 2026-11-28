@@ -198,6 +198,34 @@ test('the microscope lamp centres on the bone flap outline and darkens the scalp
   assert.equal(openingFromCells([]),null);
 });
 
+test('the opaque field uses one parenchymal finish on exposed cortex and undifferentiated lesion surfaces',async()=>{
+  const {applyOperativeSurface,operativeColors}=await import('./operativeMaterial.ts');
+  const makeSurface=kind=>{
+    const material=new THREE.MeshStandardMaterial();
+    generatedTissueFinish(material,kind,false);
+    const shader={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};
+    material.onBeforeCompile(shader,null);
+    return {material,shader};
+  };
+  const lesion=makeSurface('tumor'), cortex=makeSurface('grayMatter');
+  const settings={operativeView:'surgeon',microscope:{tissueStyle:'operative'}};
+  const finish=({material,shader})=>[material.color.getHex(),material.roughness,
+    ...shader.uniforms.uFinishProfile.value.toArray(),shader.uniforms.uWetFilm.value];
+  applyOperativeSurface(cortex.material,'grayMatter',settings);
+  for(const inspection of ['inspectionTransparency','inspectionCutaway']){
+    applyOperativeSurface(lesion.material,'tumor',{...settings,microscope:{...settings.microscope,[inspection]:true}});
+    assert.equal('#'+lesion.material.color.getHexString(),operativeColors.tumor);
+    applyOperativeSurface(lesion.material,'tumor',settings);
+    assert.deepEqual(finish(lesion),finish(cortex));
+  }
+  const label='#7362af';
+  lesion.material.color.set(label);
+  applyOperativeSurface(lesion.material,'tumor',{operativeView:'surgeon',microscope:{tissueStyle:'labels'}});
+  assert.equal('#'+lesion.material.color.getHexString(),label);
+  assert.equal(lesion.shader.uniforms.uGeneratedFinish.value,false);
+  lesion.material.dispose();cortex.material.dispose();
+});
+
 test('the wet film is a surgeon-view illustration and never applies to source-label colours',async()=>{
   const {applyOperativeSurface}=await import('./operativeMaterial.ts');
   const {wetFilmStrength}=await import('./generatedTissueFinish.ts');

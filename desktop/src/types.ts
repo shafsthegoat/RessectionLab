@@ -187,6 +187,7 @@ export interface ViewerCase {
   spacingMm?: Vec3;
   intensityRange?: [number, number];
   mri: Float32Array;
+  syntheticLesionSignal?: true;
   compartments: {
     name: string;
     volumeMm3: number;

@@ -34,19 +34,28 @@ float tissueGrain(vec3 p) {
 export const wetFilmStrength: Record<string, number> = {
   grayMatter: 0.34, whiteMatter: 0.28, tract: 0.28, tumor: 0.3, dura: 0.42, galea: 0.12, extracranial: 0.1,
 };
+/** A segmentation supplies an exposed surface, but no class-specific optical texture. */
+export function setLesionFinish(material: THREE.MeshStandardMaterial, neutral: boolean) {
+  const grain = material.userData.lesionGrain as THREE.Vector3 | undefined;
+  if (!grain) return;
+  const kind = neutral ? 'grayMatter' : 'tumor';
+  grain.fromArray(profiles[kind]);
+  material.userData.wetFilm.strength = wetFilmStrength[kind];
+}
 export function generatedTissueFinish(material: THREE.MeshStandardMaterial, kind: string, mobile: boolean) {
   const profile = profiles[kind];
   if (!profile) return;
   const previous = material.onBeforeCompile,
     key = material.customProgramCacheKey(),
-    active = {value: true},
+    active = {value: true}, grain = new THREE.Vector3(...profile),
     wet = {value: 0, strength: wetFilmStrength[kind] ?? 0};
   material.userData.tissueFinish = active;
   material.userData.wetFilm = wet;
+  if (kind === 'tumor') material.userData.lesionGrain = grain;
   material.onBeforeCompile = (shader, renderer) => {
     previous.call(material, shader, renderer);
     shader.uniforms.uGeneratedFinish = active;
-    shader.uniforms.uFinishProfile = {value: new THREE.Vector3(...profile)};
+    shader.uniforms.uFinishProfile = {value: grain};
     shader.uniforms.uWetFilm = wet;
     shader.vertexShader =
       'varying vec3 vFinishRas;varying float vFinishUnknown;\n' +

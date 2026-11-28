@@ -201,6 +201,15 @@ inspection transparency; the large static sheets (skin, skull, white matter)
 cast no shadow under the near-coaxial lamp, which keeps the settled
 microscope frame near 30 ms at 1440 × 900.
 
+The opaque microscope uses a parenchymal finish on a visible segmented lesion.
+A reconstructed tumour surface can be physically exposed through a cortical
+recess. It keeps its depth and contact geometry. Its segmentation does not
+supply an optical tissue diagnosis. Source-label and cutaway inspection expose
+the original planning classes. If the case declares generated T1 lesion
+contrast on an acquired host, ordinary cortical and cavity surfaces omit the
+MRI brightness modulation across the entire field. The surgeon can still
+inspect the registered T1 and its generated signal in the explicit image views.
+
 Without the asset, or when it belongs to another case version or grid, the
 field readout says **Source surfaces unavailable** with the reason and the
 voxel drawing is used.
@@ -237,13 +246,14 @@ CUSA V4 (`cusaV4`) keeps the same per-cell pending layout; the bridge sends
 its progress through the same `cusaProgressV1` field, with each cell's
 threshold set by its tissue kind's relative rate.
 
-The practice HUD (`PracticeHud.tsx`) is closed by default to one status line
-at the lower-right pane edge, clear of the body guide: modeled time, percentage
-of the original target removed, blood loss (or **not modelled**) and the single
-most urgent of open bleeding, recorded injury or a navigation discrepancy
-(`practiceStatus` in `../operative-scenarios.ts`). Opening it shows the full
-readout along the right edge, within half the pane. It also stays in the
-expanded field. In the microscope, **Layers** and **Source extent** fold the
+The practice HUD (`PracticeHud.tsx`) starts with the modeled clock, unmeasured
+residual and any obscuration at the last local field inspection. Opening it shows
+the reported navigation reading, registered preoperative tract estimates and the
+most recent sampled surface fluid. The host rehearsal uses the displayed state's
+`operatorObservationV1` projection. Missing or stale readings remain UNKNOWN.
+The expanded field shows the latest observed reading for filming. **Teaching
+audit** in the ordinary workspace enables the full simulator accounting and
+diagnostic overlays. In the microscope, **Layers** and **Source extent** fold the
 layer keys and the source locator into two chips; a picked layer's inspection
 stays outside the fold.
 
@@ -264,15 +274,19 @@ names what it is.
   texture. On the generated convexity case the field is within 0.06 mm of the
   engine at the median cell and 0.5 mm at the 90th percentile; the largest
   error is at cells the engine pulled back from rigid material. Dura and bone
-  stay put, so the CSF gap opens under the dura. The planned target (violet)
+  stay put, so the CSF gap opens under the dura. In the teaching audit the planned target (violet)
   and the target where the scenario moved it (amber) are drawn as outlines
   through tissue. Linked slices keep the preoperative image.
 - **Navigation** (`navigationV1`): a new pointer reading moves the linked
   cursor to the position the navigation system reports. The readout gives the
   label the image shows there and the reported distance to the planned tumour,
-  then, on a separate **Rehearsal truth** line, the navigation error and how
-  far the tumour edge moved.
-- **Mapping** (`functionalMappingV1`): each stimulation site gets a tag (amber
+  with declared registration uncertainty when supplied. The teaching audit
+  adds the true navigation error and distance the target moved. The operator
+  can inspect the preoperative slices independently. Double-click transfer of
+  an exact live 3-D location to MRI is available in the teaching audit.
+- **Mapping** (`functionalMappingV1`): the operator sees stimulation evidence
+  with registered preoperative distances. Patient functional response remains
+  UNKNOWN without matching supplied evidence. In the teaching audit each site gets a tag (amber
   where the model estimates a response, grey otherwise, a hollow ring for
   UNKNOWN) and the latest carries its estimated reach. The readout states
   "Model estimate … response likely, CST within ~X mm (±U)", or that no
@@ -281,13 +295,15 @@ names what it is.
   UNKNOWN kind, which the engine bleeds at the arterial law) show a jet that
   pulses at the model's heart rate (about 9 frames a second while one is open
   in the microscope; static with reduced motion); every open wound shows
-  welling blood. The retained fluid takes the overall share of deposited blood
-  as its colour and becomes opaque once blood dominates, hiding the field until
-  suctioned.
+  welling blood when flow is positive. In the operative view tissue occludes
+  wound emitters. A thin wet film marks actively oozing faces after emission
+  begins. A broad, dimmer illustrative highlight helps keep the red source and its wall visible under the coaxial lamp. Retained pools have a neutral tint because their local blood
+  fraction is unknown. Opacity increases with the local cell fill. The
+  teaching audit can tint these pools by the overall share of deposited blood.
 - **Injury** (`surgicalInjuryV1`): contused cells darken toward plum and walls
   of lacerated (torn-out) cells take a ragged dark-red margin, sampled at the
   tissue's rest position.
-- **Tip proximity**: the nearest tract and vessel to the working tip, from the
+- **Teaching audit tip proximity**: the nearest tract and vessel to the working tip, from the
   layer masks on the scene grid (removed cells skipped, the tip carried back
   through the displayed brain shift), within 20 mm, labelled estimated.
 

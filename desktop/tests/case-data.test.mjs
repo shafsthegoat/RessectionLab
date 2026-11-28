@@ -67,6 +67,22 @@ test("valid anisotropic affine preserves C-order arrays and physical cursor", as
   assert.deepEqual(initialCursor(data), [12, -2, 11]);
   assert.deepEqual(data.affine, fixture().affine);
 });
+test("declared synthetic lesion contrast travels with the original primary pixels", async () => {
+  const input = fixture();
+  assert.equal((await hydrateCase(input, api())).syntheticLesionSignal, undefined);
+  const data = {classification: "synthetic_scenario_on_acquired_host"};
+  input.metadata.data_case = data;
+  data.recipe = {appearance: {modality: "T1", modified_voxels: 3}};
+  const synthetic = await hydrateCase(input, api());
+  assert.equal(synthetic.syntheticLesionSignal, true);
+  assert.deepEqual([...synthetic.mri], [0, 1, 2, 3, 4, 5, 6, 7]);
+  data.recipe.appearance.modified_voxels = 0;
+  assert.equal((await hydrateCase(input, api())).syntheticLesionSignal, undefined);
+  data.observations = {primary_T1: "synthetic_appearance_and_deformation"};
+  assert.equal((await hydrateCase(input, api())).syntheticLesionSignal, true);
+  data.observations.primary_T1 = "baseline_acquired_background_geometry_only";
+  assert.equal((await hydrateCase(input, api())).syntheticLesionSignal, undefined);
+});
 test("native vessel score lighting is optional and must match the declared vertices", async () => {
   const input=fixture(), layer=input.compartments[0];
   input.metadata.anatomy_layers={enhancing_target:{kind:'vessel'}};

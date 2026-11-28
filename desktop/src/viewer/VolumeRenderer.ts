@@ -47,7 +47,7 @@ import {advectScoreWallLighting,displaySurfaceNormals,scoreWallLighting} from '.
 import {applyCtaVesselFinish,ctaDisplayKind,applyVesselDepthMaterial,setVesselDepthAppearance,createVesselInspectionFocus,setVesselInspectionFocus,
   vesselInspectionContains,vesselWallFinish,type VesselInspectionFocus} from './anatomySurfaceMaterial';
 import {microscopeFov} from './microscope';
-import {applyOperativeSurface} from './operativeMaterial';
+import {applyOperativeSurface,neutralLesionAppearance} from './operativeMaterial';
 import {surfaceKind} from './surfacePolicy';
 import {packAnatomyLabels,materializeLayerMask,MAX_ANATOMY_LAYERS} from './labelPacking';
 import {checkedPublicGoal,PUBLIC_GOAL_COLOR} from './publicGoal';
@@ -835,8 +835,7 @@ export class VolumeRenderer {
     mesh.userData.compartment = layer.name;
     mesh.userData.corticalContact = ['csf','ventricles','dura','skull','bone'].includes(displayKind);
     const source=layer.appearanceSource;
-    // Operative brain and lesion walls carry the case scan's intensity, so
-    // cortex, white matter and tumour read differently wherever they are cut.
+    // Keep the case signal available on retained and cut voxel walls.
     const scanShading=!source&&layer.generatedFinish&&SCAN_SHADED_KINDS.has(displayKind)?this.operativeScanSignal():undefined;
     if(scanShading)mesh.userData.corticalSignalEnabled=installCorticalSignal(mesh.material,scanShading,this.showCorticalSignal(mesh));
     mesh.userData.vesselCortexSource=!!source&&isStructuralMrModality(source.modality);
@@ -1547,10 +1546,23 @@ export class VolumeRenderer {
     return this.workspaceSettings?.operativeView==='surgeon'&&this.workspaceSettings.microscope?.tissueStyle!=='labels';
   }
 
+  private microscopeScanContrast(){
+    const microscope=this.workspaceSettings?.microscope;
+    // A generated MRI lesion imprint is visible in scan review and inspection.
+    // Suppress its modulation consistently across cortical surfaces and the cavity in ordinary white light.
+    return this.microscopeTissueView()&&(!this.volume?.syntheticLesionSignal||this.scenarioAudit||
+      microscope?.inspectionTransparency===true||microscope?.inspectionCutaway===true);
+  }
+
   private showCorticalSignal(mesh:THREE.Mesh){
-    return this.workspaceSettings?.operativeView==='surgeon'?this.microscopeTissueView():
+    return this.workspaceSettings?.operativeView==='surgeon'?this.microscopeScanContrast():
       mesh.userData.nativeCortex&&(this.workspaceSettings?.presentation==='segmentation'||
         this.workspaceSettings?.presentation==='vascular'&&this.workspaceSettings?.sourcedVesselContext===true&&mesh.userData.vesselCortexSource);
+  }
+
+  private updateCorticalSignalAppearance(){
+    for(const mesh of this.surfaces?.values()??[])if(mesh.userData.corticalSignalEnabled)
+      mesh.userData.corticalSignalEnabled.value=this.showCorticalSignal(mesh);
   }
 
   private updateFieldAppearance(){
@@ -1799,10 +1811,10 @@ export class VolumeRenderer {
     if(role==='vessel')applyWetVesselFinish(material);
     else if(layer?.generatedFinish||role==='wall'||role==='underside'||role==='cavity')generatedTissueFinish(material,kind,false);
     applyOperativeSurface(material,kind,this.workspaceSettings);
-    // Brain and lesion surfaces (and the cavity wall) carry the case scan's intensity, as the voxel walls did.
+    // Source surfaces and the cavity use the same scan contrast policy as voxel walls.
     if(SCAN_SHADED_KINDS.has(kind)||role==='cavity'){
       const signal=this.operativeScanSignal();
-      if(signal)material.userData.corticalSignalEnabled=installCorticalSignal(material,signal,this.microscopeTissueView());
+      if(signal)material.userData.corticalSignalEnabled=installCorticalSignal(material,signal,this.microscopeScanContrast());
     }
     this.surgicalWetting?.install(material);
     return material;
@@ -1824,7 +1836,7 @@ export class VolumeRenderer {
   }
   private applySourceAppearance(){
     const scene=this.sourceScene,settings=this.workspaceSettings;if(!scene||!settings)return;
-    const signal=this.microscopeTissueView();
+    const signal=this.microscopeScanContrast();
     scene.appearance(name=>this.sourceLayerVisible(name),(mesh,layerName,kind)=>{
       const material=mesh.material as THREE.MeshStandardMaterial,layer=this.volume.compartments.find(l=>l.name===layerName);
       const appearance=layerAppearance(layerName,layer?.color??'#c8a49a',settings,kind);
@@ -1947,6 +1959,10 @@ export class VolumeRenderer {
   setScenarioAudit(enabled:boolean) {
     if(this.scenarioAudit===enabled)return;
     this.scenarioAudit=enabled;
+    if(this.volume?.syntheticLesionSignal){
+      this.updateCorticalSignalAppearance();
+      this.applySourceAppearance();
+    }
     this.updateScenarios(this.surgicalInteraction?.preview??this.surgicalInteraction?.view??undefined);
     if(this.surgicalInteraction?.view&&!this.surgicalInteraction.preview&&this.surgicalFieldResources){
       this.fieldOptics=this.surgicalFieldResources.update(this.surgicalInteraction.view,this.volume?.caseHash,enabled);
@@ -2000,10 +2016,7 @@ export class VolumeRenderer {
     // leave both the previous endpoint and its transfer evidence installed.
     const preparedFlow=incomingFlow!==this.surgicalFlowSource?(incomingFlow?surgicalFlowGroup(incomingView!,incomingFlow):null):undefined;
     this.surgicalInteraction=interaction;
-    if(this.surgicalEffectsView!==incomingView){
-      for(const mesh of this.surfaces?.values()??[])if(mesh.userData.corticalSignalEnabled)
-        mesh.userData.corticalSignalEnabled.value=this.showCorticalSignal(mesh);
-    }
+    if(this.surgicalEffectsView!==incomingView)this.updateCorticalSignalAppearance();
     const motionStarted=performance.now(),motionApplied=this.updateAcceptedSurfaces(incomingView??undefined),motionMs=performance.now()-motionStarted;
     this.updateScenarios(incomingView??undefined);
     this.updatePlanarPartition(incomingView);
@@ -2928,7 +2941,10 @@ export class VolumeRenderer {
     if(picked)this.canvas?.dispatchEvent(new CustomEvent('anatomy-pick-cell',{bubbles:true,detail:{cell:picked.cell,layer:picked.layer,point:picked.point,surface:hit?.object.name}}));
     if (onLayer) {
       const name = picked?.layer??hit?.object?.userData?.compartment;
-      onLayer(typeof name === 'string' ? name : null);
+      const layer = this.volume?.compartments.find(item => item.name === name);
+      const neutral = !this.scenarioAudit && (neutralLesionAppearance(layer?.kind, this.workspaceSettings) ||
+        neutralLesionAppearance(layer?.displayKind, this.workspaceSettings));
+      onLayer(typeof name === 'string' && !neutral ? name : null);
     }
     return picked?[...picked.point]:hit
       ? [hit.point.x, hit.point.y, hit.point.z]

@@ -1,11 +1,20 @@
 import * as THREE from 'three';
 import type {ViewerWorkspaceSettings} from './workspaceSettings';
+import {setLesionFinish} from './generatedTissueFinish.ts';
 // Tissue colour is illustrative. Linked slice overlays retain the original label palette.
 export const operativeColors={brain:'#c68788',grayMatter:'#b38b8b',whiteMatter:'#dbc1b1',bone:'#d5bd91',
   dura:'#d2bcb3',tumor:'#aa7188',csf:'#a3b9bc',ventricles:'#82a8b3',artery:'#b85f58',vein:'#7e7489',sinus:'#746a85'} as const;
 
+export function neutralLesionAppearance(kind: string | undefined, settings?: ViewerWorkspaceSettings) {
+  return kind === 'tumor' && settings?.operativeView === 'surgeon' && settings.microscope?.tissueStyle !== 'labels' &&
+    !settings.microscope?.inspectionCutaway && !settings.microscope?.inspectionTransparency;
+}
+
 export function operativeSurfaceStyle(kind:string|undefined,settings:ViewerWorkspaceSettings){
   if(settings.operativeView!=='surgeon'||settings.microscope?.tissueStyle==='labels')return null;
+  // Use the surrounding parenchymal finish for exposed lesion geometry in ordinary optics.
+  // Its depth, ownership, scan signal and any accepted resection faces stay physical.
+  if(neutralLesionAppearance(kind,settings))kind='grayMatter';
   switch(kind){
     case 'scalp':return {color:'#bf8d7e',roughness:.64};
     case 'galea':return {color:'#dcc7b9',roughness:.6};
@@ -26,6 +35,7 @@ export function operativeSurfaceStyle(kind:string|undefined,settings:ViewerWorks
 }
 
 export function applyOperativeSurface(material:THREE.MeshStandardMaterial,kind:string|undefined,settings:ViewerWorkspaceSettings){
+  if(kind==='tumor')setLesionFinish(material,neutralLesionAppearance(kind,settings));
   const active=material.userData.tissueFinish;
   if(active)active.value=settings.microscope?.tissueStyle!=='labels'&&(settings.operativeView==='surgeon'||settings.layerOpacity&&Object.values(settings.layerOpacity).every(o=>o===1));
   const wet=material.userData.wetFilm as {value:number;strength:number}|undefined;
