@@ -15,7 +15,9 @@ only takes fluid and holds nothing.
   they are, summed over the held cells. When that load exceeds the hold force,
   or the vacuum is switched off, the patch is released. In injury mode a pull
   that tears the patch off records a traction injury of the gripped cells.
-* Fluid and debris uptake stay the ordinary suction law.
+* The second profile revision follows the current vacuum setting. At zero
+  vacuum the tip releases before it moves and takes up no fluid or debris.
+  A positive setting retains the ordinary flow budget.
 * With this property declared, every coupled hold (retractor or suction)
   also reports a read-only tissue reaction estimate at the end of an action.
   Dynamics are unchanged by the estimate.
@@ -31,7 +33,8 @@ import math
 import numpy as np
 
 PROPERTY = 'suctionTractionV1'
-SCHEMA = 'resectionlab.suction-traction.v1'
+LEGACY_SCHEMA = 'resectionlab.suction-traction.v1'
+SCHEMA = 'resectionlab.suction-traction.v2'
 STATE_SCHEMA = 'resectionlab.suction-traction-state.v1'
 INSTRUMENT = 'frazier_suction'
 ASSUMED = 'assumed-research'
@@ -69,7 +72,7 @@ def validate(scene):
         return None
     value = scene.properties[PROPERTY]
     defaults = default_profile()
-    if not isinstance(value, dict) or set(value) - set(defaults) or value.get('schema') != SCHEMA:
+    if not isinstance(value, dict) or set(value) - set(defaults) or value.get('schema') not in (SCHEMA, LEGACY_SCHEMA):
         raise ValueError('SUCTION_TRACTION_PROFILE_INVALID: schema and known fields required')
     result = {**defaults, **copy.deepcopy(value)}
     for name in PARAMETERS:
@@ -157,6 +160,8 @@ def apply(engine, key, op, cells, p, q, dt):
     slot = engine.state['slots'][key]
     params = engine.parameters(slot)
     level = aspiration(engine, params)
+    if level == 0 and profile(engine)['schema'] == SCHEMA:
+        return []
     events = []
     cover = cottonoid_over(engine, p)
     if cover is not None:
@@ -199,6 +204,43 @@ def hold_load(engine, key):
     return total
 
 
+def update_vacuum(engine, hand):
+    """Apply the current control to a coupled tip before moving it or advancing the lattice."""
+    state = engine.state.get(PROPERTY)
+    if not state or hand not in state['holds'] or profile(engine)['schema'] == LEGACY_SCHEMA:
+        return []
+    slot = engine.state['slots'][hand]
+    level = aspiration(engine, engine.parameters(slot)) if slot['active'] else 0.
+    row = state['holds'][hand]
+    if level == row['aspiration']:
+        return []
+    row.update(aspiration=level, holdForceN=hold_force_n(engine, level))
+    load = float(np.linalg.norm(hold_load(engine, hand)))
+    if level > 0 and load <= row['holdForceN']:
+        return []
+    reason = 'vacuum-reduced' if level else 'vacuum-off'
+    return [_release(engine, hand, reason, load)]
+
+
+def _release(engine, hand, reason, load):
+    state = engine.state[PROPERTY]
+    row = state['holds'].pop(hand)
+    hold = engine.state['holds'].pop(hand)
+    engine.state['slots'][hand]['grip'] = []
+    removed = set(engine.state['removed'])
+    cells = [cell for cell in hold['cells'] if cell not in removed]
+    event = {'slot': hand, 'reason': reason, 'loadN': load, 'holdForceN': row['holdForceN']}
+    state['releases'].append({**event, 'cells': len(cells), 'timeSeconds': float(engine.state['elapsedSeconds'])})
+    if reason != 'vacuum-off':
+        state['regripBlocked'][hand] = len(engine.actions)
+    if reason == 'hold-force-exceeded':
+        from . import surgical_injury as injury
+        if injury.converting(engine):
+            injury.tear(engine, 'SUCTION_HOLD_EXCEEDED: traction tore the suction patch free', hand,
+                        cells, 'suction-patch:' + hand)
+    return {'kind': 'suction_hold_released', **event}
+
+
 def after_tick(engine, key):
     """Check suction holds after the lattice step; release on vacuum off or overload."""
     state = engine.state.get(PROPERTY)
@@ -218,20 +260,7 @@ def after_tick(engine, key):
         reason = 'vacuum-off' if not slot['active'] else 'hold-force-exceeded' if load > row['holdForceN'] else None
         if reason is None:
             continue
-        cells = [c for c in hold['cells'] if c not in set(engine.state['removed'])]
-        del engine.state['holds'][hand]
-        slot['grip'] = []
-        del state['holds'][hand]
-        state['releases'].append({'slot': hand, 'reason': reason, 'loadN': load, 'holdForceN': row['holdForceN'],
-                                  'cells': len(cells), 'timeSeconds': float(engine.state['elapsedSeconds'])})
-        events.append({'kind': 'suction_hold_released', 'slot': hand, 'reason': reason,
-                       'loadN': load, 'holdForceN': row['holdForceN']})
-        if reason == 'hold-force-exceeded':
-            state['regripBlocked'][hand] = len(engine.actions)
-            from . import surgical_injury as injury
-            if injury.converting(engine):
-                injury.tear(engine, 'SUCTION_HOLD_EXCEEDED: traction tore the suction patch free', hand,
-                            cells, 'suction-patch:' + hand)
+        events.append(_release(engine, hand, reason, load))
     return events
 
 

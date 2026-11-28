@@ -229,6 +229,14 @@ when the tip runs dry. Constants, provenance, the law and its limits are in
   the gripped patch follows as gentle traction or counter-traction.
 - Hold force = `aspiration × maxVacuumMmHg × 133.322 Pa/mmHg × π (tipLumenDiameterMm/2)²`:
   0.084 N at full aspiration, 0.042 N at the default 0.5.
+- New scenes declare profile `resectionlab.suction-traction.v2`. Under
+  **Pose, stroke and tool settings**, the Frazier's vacuum fraction adjusts the
+  maximum hold force at the next accepted action. Setting it to zero releases
+  the patch before moving the instrument, even with its switch on. A lower
+  positive setting releases a patch already under more load than the new
+  limit (`vacuum-reduced`). The tissue can then relax without an assigned
+  traction injury. When the selected instrument is a V4 CUSA, the same panel
+  exposes its amplitude, vacuum, irrigation (mL/min) and duty fraction.
 - After each lattice step the hold load is the hold-spring load,
   `holdStiffnessNPerMm × Σ(asked − current displacement)` over the held cells.
   It releases the patch with `suction_hold_released` when the load exceeds the
@@ -241,7 +249,10 @@ when the tip runs dry. Constants, provenance, the law and its limits are in
 - Over a placed cottonoid (an `operativeExposureV1` object of kind `cottonoid`,
   not held, within its radius plus half a voxel diagonal) the suction takes
   fluid and debris through it and holds nothing (`suction_through_cottonoid`).
-- Fluid and debris uptake keep the ordinary suction law (`flowMm3PerSecond`).
+- At positive vacuum the flow budget for fluid and debris remains
+  `flowMm3PerSecond × duration`. At zero vacuum the V2 profile removes neither.
+  Older episodes that declare `resectionlab.suction-traction.v1` replay their
+  original engagement force and flow semantics.
 - **Reaction estimates.** On these scenes every action ends with one read-only
   `tissue_reaction_estimate` event per coupled hold (retractor or suction):
   `reactionN` (vector), `magnitudeN`, the slot's `inputForceN` and the basis.

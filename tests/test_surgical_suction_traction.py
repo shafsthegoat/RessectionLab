@@ -158,6 +158,78 @@ def test_vacuum_off_releases_the_patch_and_withdraw_requires_release():
     run(engine, [{'slot': 'left', 'operation': 'withdraw', 'duration': .2}])
 
 
+def test_zero_setting_releases_before_moving_and_replays_the_accepted_preview():
+    engine = SurgicalEngine(scene())
+    run(engine, [*engage(.5), pull(6.2)])
+    before = engine.snapshot()
+    release = {**pull(5.8), 'parameters': {'aspiration': 0.}}
+    preview = engine.preview(release)
+    assert engine.snapshot() == before
+    assert preview['status'] == 'accepted' and not preview['view']['holds']
+    result = run(engine, [release])[0]
+    assert result['stateId'] == preview['stateId']
+    assert result['events'] == preview['events']
+    assert engine.state['slots']['left']['active']
+    assert 'left' not in engine.state['holds'] and not engine.state['slots']['left']['grip']
+    released, = engine.state[st.PROPERTY]['releases']
+    assert released['timeSeconds'] == before['checkpoint']['state']['elapsedSeconds']
+    assert released['reason'] == 'vacuum-off' and released['holdForceN'] == 0.
+    assert 'aspiration' not in kinds(result)
+    assert 'suction_hold_created' not in kinds(result)
+    replayed = SurgicalEngine(scene()).replay(engine.actions)
+    restored = SurgicalEngine.restore(scene(), json.loads(json.dumps(engine.snapshot())))
+    assert replayed.snapshot() == restored.snapshot() == engine.snapshot()
+
+
+def test_positive_setting_updates_hold_strength_and_reducing_it_can_release_a_loaded_patch():
+    engine = SurgicalEngine(scene(extra={INJURY: injury_profile()}))
+    run(engine, engage(.5))
+    for level in (.75, .25):
+        run(engine, [{'slot': 'left', 'operation': 'apply', 'duration': .1, 'parameters': {'aspiration': level}}])
+        hold = engine.state[st.PROPERTY]['holds']['left']
+        assert hold['aspiration'] == level and hold['holdForceN'] == pytest.approx(st.hold_force_n(engine, level))
+    run(engine, [pull(6.2)])
+    result = run(engine, [{'slot': 'left', 'operation': 'apply', 'duration': .2, 'parameters': {'aspiration': .001}}])[0]
+    release, = [event for event in result['events'] if event['kind'] == 'suction_hold_released']
+    assert release['reason'] == 'vacuum-reduced' and release['loadN'] > release['holdForceN']
+    assert not engine.state['holds'] and not engine.state['injuryV1']['avulsions']
+    assert 'suction_hold_created' not in kinds(result)
+
+
+def test_zero_vacuum_stops_fluid_uptake_and_positive_vacuum_can_reengage():
+    engine = SurgicalEngine(scene())
+    run(engine, engage(.5))
+    wet = int(np.ravel_multi_index((14, 14, 7), engine.scene.shape))
+    engine.state['fluid'][str(wet)] = .8
+    apply = {'slot': 'left', 'operation': 'apply', 'duration': .1}
+    run(engine, [{**apply, 'parameters': {'aspiration': 0.}}, apply])
+    assert not engine.state['holds']
+    assert engine.state['fluid'][str(wet)] == .8 and engine.state['fluidRemovedMm3'] == 0
+    run(engine, [{**apply, 'parameters': {'aspiration': .4}}])
+    assert engine.state[st.PROPERTY]['holds']['left']['aspiration'] == .4
+    assert engine.state['fluidRemovedMm3'] == pytest.approx(.8)
+
+
+def test_rejected_pressure_change_does_not_release_a_hold():
+    engine = SurgicalEngine(scene())
+    run(engine, engage(.5))
+    before = engine.snapshot()
+    action = {**pull(-300.), 'parameters': {'aspiration': 0.}}
+    assert engine.preview(action)['status'] == 'rejected'
+    assert engine.step(action)['status'] == 'rejected'
+    assert engine.snapshot() == before
+
+
+def test_legacy_suction_reopens_with_its_original_hold_and_state_id():
+    old_scene = scene(extra={st.PROPERTY: {'schema': 'resectionlab.suction-traction.v1'}})
+    engine = SurgicalEngine(old_scene)
+    run(engine, [*engage(.5), {'slot': 'left', 'operation': 'apply', 'duration': .1, 'parameters': {'aspiration': 0.}}])
+    # Captured on 5bf5ccae before the live vacuum correction.
+    assert engine.state_id == 'sha256:4cae069e7896804cfe87f15f3d08272ea46e24a8592fd6ab1616347247231245'
+    assert engine.state[st.PROPERTY]['holds']['left']['aspiration'] == .5
+    assert SurgicalEngine.restore(old_scene, engine.snapshot()).snapshot() == engine.snapshot()
+
+
 def test_injury_mode_records_a_torn_suction_patch():
     engine = SurgicalEngine(scene(extra={INJURY: {**injury_profile(), 'mode': 'injury'}}))
     results = run(engine, [*engage(), pull(6.2), pull(5.8), pull(5.4), pull(5.), pull(4.)])

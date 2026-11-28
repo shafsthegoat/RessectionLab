@@ -1220,6 +1220,8 @@ class SurgicalEngine:
             raise ValueError('This operation cannot also move the instrument')
         if op == 'deactivate': slot['active'] = False
         if op == 'activate': slot['active'] = True
+        if slot['instrument'] == 'frazier_suction' and (op == 'deactivate' or 'aspiration' in action.get('parameters', {})):
+            events.extend(suction_traction.update_vacuum(self, key))
         if op == 'release':
             if self._operative:
                 events.extend(exposure.release(self, key) or [])
