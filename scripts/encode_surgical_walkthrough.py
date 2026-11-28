@@ -74,6 +74,11 @@ def frame_schedule(report):
     if not overview:
         raise ValueError('A real source overview is required.')
     schedule = [overview[0]] * (intro - (intro // 2 if transition else 0))
+    if plan.get('filmPreoperativeSection'):
+        planning = [i for i, frame in enumerate(frames) if frame.get('preoperativeSection')]
+        if len(planning) != 1:
+            raise ValueError('The requested preoperative film view needs one actual boundary-zero source window.')
+        schedule += planning * min(5*FPS, total // 5)
     if transition:
         schedule.extend(transition[min(len(transition)-1, j*len(transition)//(intro//2))] for j in range(intro//2))
 
@@ -136,6 +141,16 @@ def frame_schedule(report):
     return schedule
 
 
+def chapter_title(frame, plan):
+    if frame.get('preoperativeSection'):
+        return 'Preoperative source MRI · static inspection'
+    if frame.get('overview'):
+        return plan.get('overviewTitle','Anatomical overview')
+    if frame.get('opticalTransition'):
+        return 'Operative approach'
+    return plan['chapters'][frame['chapter']]['title']
+
+
 def render(photo, frame, plan, font, instruments, movie_second, size):
     width, height = size
     scale = width / 1920
@@ -149,15 +164,20 @@ def render(photo, frame, plan, font, instruments, movie_second, size):
     drawing = drawing.resize((round(drawing.width*factor),round(drawing.height*factor)), Image.Resampling.LANCZOS)
     canvas.paste(drawing, ((width-drawing.width)//2, top+(bottom-top-drawing.height)//2))
     overview = frame.get('overview') or frame.get('opticalTransition')
-    name = (plan.get('overviewTitle','Anatomical overview') if frame.get('overview') else 'Operative approach') if overview else plan['chapters'][frame['chapter']]['title']
+    planning = frame.get('preoperativeSection')
+    name = chapter_title(frame, plan)
     draw.text((left,round(14*scale)),plan['anatomyLabel'],fill='#a7ccbd',font=font['label'])
     draw.text((left,round(48*scale)),name,fill='#f4f4e9',font=font['heading'])
     t=frame['time']
-    clock = (f'Excerpt  ·  Action {frame["position"]+1} / {len(plan["actions"])}'
+    clock = 'Recorded boundary 0 · static view' if planning else (f'Excerpt  ·  Action {frame["position"]+1} / {len(plan["actions"])}'
              if plan.get('captureActions') and not overview else f'Offline replay  ·  Movie {movie_second//60:02}:{movie_second%60:02}')
     draw.text((width-left,round(20*scale)),clock,anchor='ra',fill='#c1d0ce',font=font['label'])
     draw.text((width-left,round(60*scale)),f'Simulation   {int(t)//60:02}:{t%60:04.1f}',anchor='ra',fill='#d9e7e2',font=font['tool'])
-    if overview:
+    if planning:
+        band = frame['focusBand']
+        draw.text((left,bottom+round(26*scale)),f"Registered entry-to-target axis · {band['name']} at the focus · {band['depthMm']} mm from skin",
+                  fill='#e0e7dd',font=font['tool'])
+    elif overview:
         draw.text((left,bottom+round(26*scale)),plan.get('overviewLabel','Registered anatomy before intervention'),fill='#e0e7dd',font=font['tool'])
     else:
         for x,hand in ((left,'left'),(round(1000*scale),'right')):
@@ -174,8 +194,10 @@ def render(photo, frame, plan, font, instruments, movie_second, size):
             description=plan['actions'][frame['position']]['text']
             if plan.get('captureActions'):
                 index, count = frame['frameIndex'] + 1, frame['frameCount']
-                description = ('Committed action boundary' if index == count else
-                               f'Observed action motion  ·  Sample {index} of {count}')
+                if index == count:
+                    description = plan.get('endpointNotes', {}).get(str(frame['position'] + 1), 'Committed action boundary')
+                else:
+                    description = f'Observed action motion  ·  Sample {index} of {count}'
             draw.text((left,bottom+round(48*scale)),description,fill='#adbfba',font=font['label'])
     stream=io.BytesIO();canvas.save(stream,format='JPEG',quality=94,subsampling=0)
     return stream.getvalue()
@@ -202,7 +224,7 @@ def encode(directory):
         entries=[]
         for n,frame_index in enumerate(schedule):
             row=report['frames'][frame_index]
-            title=report['plan'].get('overviewTitle','Anatomical overview') if row.get('overview') else 'Operative approach' if row.get('opticalTransition') else report['plan']['chapters'][row['chapter']]['title']
+            title=chapter_title(row,report['plan'])
             if not entries or entries[-1][1]!=title:entries.append((n,title))
         chapters=[';FFMETADATA1']
         for i,(start,title) in enumerate(entries):
@@ -232,7 +254,8 @@ def encode(directory):
         take.rename(target)
     result={'sourcePackageSha256':report['sourceFileSha256'],'branchId':report['branchId'],'captureFileSha256':hashlib.sha256((directory/'capture.json').read_bytes()).hexdigest(),
             'completeEpisode':report['completeEpisode'],'simulatedSeconds':report['actions'][-1]['time'],'stream':checked,
-            'nativeObservations':sum(not f.get('overview') and not f.get('opticalTransition') for f in report['frames']),
+            'nativeObservations':sum('position' in f for f in report['frames']),
+            'preoperativeScreens':sum(bool(f.get('preoperativeSection')) for f in report['frames']),
             'actions':len(report['actions']),'method':'Offline presentation of GPU-completed native desktop observations. No geometry or tool-pose interpolation. Time labels are native simulation time. Repeated frames preserve a displayed state.',
             'videoSha256':hashlib.sha256(target.read_bytes()).hexdigest(),'spans':spans}
     (directory/'movie.json').write_text(json.dumps(result,indent=2)+'\n')

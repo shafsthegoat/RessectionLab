@@ -158,7 +158,20 @@ ipcMain.handle=(name,handler)=>originalHandle(name,async(...args)=>{
     const chapter=chapterFor(receipt.position);
     await applyShot(chapter,receipt.stateId);
     const paneStart=performance.now();
-    const pane=await ui.pane(receipt.stateId,receipt);
+    const observation=latest.view.operatorObservationV1;
+    const field=observation?.fieldInspection;
+    const latestSurfaceReading=field&&observation.stateId===receipt.stateId&&
+      [observation.navigation,...Object.values(observation.mapping??{})].every(reading=>
+        !reading||reading.observationIndex<=field.observationIndex)?field.actionNumber:null;
+    let pane=await ui.pane(receipt.stateId,receipt);
+    if(excerpts&&plan.requirePresentation){
+      // The canvas GPU fence can precede the Electron compositor's updated
+      // React readout. Let the accepted DOM publish and paint before capture.
+      await ui.paint();
+      pane=await ui.pane(receipt.stateId,receipt,{opaqueField:true,latestSurfaceReading});
+      await ui.paint();
+      pane=await ui.pane(receipt.stateId,receipt,{opaqueField:true,latestSurfaceReading});
+    }
     const paneWaitMs=performance.now()-paneStart;
     assert.equal(pane.view,'surgeon','Ordinary microscope required');
     assert(!pane.inspection,'Inspection-only rendering cannot enter an operative chapter');
@@ -188,6 +201,8 @@ ipcMain.handle=(name,handler)=>originalHandle(name,async(...args)=>{
           {angleRad:b.angleRad,heldBy:b.heldBy,status:b.status,cutCount:b.cutCount}])),
           objects:exposure.objects.map(o=>({id:o.id,kind:o.kind,status:o.status})),accessOpen:exposure.accessOpen,complete:exposure.complete}:null,
       camera:pane.camera,gpuSerial:pane.gpuSerial,renderedFrame:pane.renderedFrame,fieldMm:pane.fieldMm,field:pane.field,exteriorSkin:pane.exposure?.exteriorSkin??null,
+      ...(excerpts&&plan.requirePresentation?{fieldPresentation:{label:pane.fieldLabel,readout:pane.fieldReadout}}:{}),
+      ...(plan.requireOperatorMode?{teachingAudit:pane.teachingAudit}:{}),
       ...(plan.requireSourceSurfaces?{sourceSurfaces:pane.sourceSurfaces}:{}),
       ...(recordNativeWalls?nativeWallMotionReceipt(pane,latest.view,nativeWallScene):{})});
     if(position!==receipt.position){
@@ -283,7 +298,7 @@ app.on('browser-window-created',(_,win)=>{
       await wait(()=>js(`!!(${label(name)}) && !(${label(name)}).disabled`),name);
       await js(`(()=>{const e=${label(name)};for(let p=e.parentElement;p;p=p.parentElement)if(p.tagName==='DETAILS')p.open=true;e.click()})()`);
     }
-    async function pane(stateId,receipt,{inspectionWorkspace=false}={}){
+    async function pane(stateId,receipt,{inspectionWorkspace=false,opaqueField=false,latestSurfaceReading=null}={}){
       const observed=receipt?{branchId:receipt.branchId,position:receipt.position,frameIndex:receipt.frameIndex}:null;
       const capture=()=>js(`(()=>{const p=document.querySelector('[data-accepted-tools]'),v=p?.closest('.rl-viewer'),w=window.walkthrough;
         if(!p||p.dataset.surgicalStateId!==${JSON.stringify(stateId)}||v.dataset.surfacesPending!=='0'||v.dataset.rendererReady!=='true'||
@@ -294,16 +309,34 @@ app.on('browser-window-created',(_,win)=>{
         if(${!!plan.requireSourceSurfaces}&&!(sourceSurfaces?.visibleTriangles>0))return null;
         const optical=JSON.parse(p.dataset.opticalCamera||'null');
         if(!optical||!w.camera||!['target','position','up'].every(k=>optical[k].every((v,i)=>Math.abs(v-w.camera[k][i])<1e-5)))return null;
+        const readout=p.querySelector('.field-presentation-readout');
+        const fieldLabel=readout?.querySelector('span')?.textContent??null;
+        const fieldReadout=readout?.querySelector('.field-observation')?.textContent??null;
+        if(${opaqueField}&&fieldLabel!=='Opaque microscope')return null;
+        const latestSurfaceReading=${JSON.stringify(latestSurfaceReading)};
+        if(latestSurfaceReading!==null&&!fieldReadout?.startsWith('Last surface inspection · action '+latestSurfaceReading+' · '))return null;
         const r=p.getBoundingClientRect();const x=Math.ceil(r.left),y=Math.ceil(r.top);
         return {rect:{x,y,width:Math.floor(r.right)-x,height:Math.floor(r.bottom)-y},
           id:p.dataset.surgicalStateId,camera:optical,gpuSerial:w.serial,tools:JSON.parse(p.dataset.acceptedTools),sourceSurfaces,renderedFrame,
+          fieldLabel,fieldReadout,
           fieldMm:Number(document.querySelector('[aria-label="Field / magnification"]')?.value),view:p.dataset.operativeView,
+          teachingAudit:v.dataset.teachingAudit==='false'?false:v.dataset.teachingAudit==='true'?true:null,
           inspection:!!document.querySelector('.surgeon-view strong[role=status]')?.textContent?.includes('INSPECTION ONLY'),
           ...(${recordNativeWalls}?{nativeVessels:w.frame?.operativeVesselSurfaces??[]}:{}),
           field:w.frame?.fieldOptics??null,exposure:JSON.parse(p.dataset.exposureGeometry||'null')};
       })()`);
-      let found;await wait(async()=>!!(found=await capture()),'source-bound completed GPU frame '+stateId,120000);
+      let found;
+      try{await wait(async()=>!!(found=await capture()),'source-bound completed GPU frame '+stateId,120000);}
+      catch(error){
+        const status=await js(`(()=>{const p=document.querySelector('[data-accepted-tools]'),v=p?.closest('.rl-viewer'),w=window.walkthrough;
+          return {domState:p?.dataset.surgicalStateId,ready:v?.dataset.rendererReady,pending:v?.dataset.surfacesPending,
+            gpuState:w.id,gpuSource:w.source,gpuSerial:w.serial,view:p?.dataset.operativeView,sourceSurfaces:w.frame?.sourceSurfaces,
+            gpuCamera:w.camera,domCamera:p?.dataset.opticalCamera,lastGpu:w.lastGpu??null,
+            lastSubmission:w.lastSubmission??null,recordedFrame:w.frame?.surgicalFrame}})()`);
+        throw Error(error.message+' · '+JSON.stringify(status));
+      }
       assert(inspectionWorkspace ? found.rect.width>=200&&found.rect.height>=160 : found.rect.width>=400&&found.rect.height>=300);
+      if(plan.requireOperatorMode)assert.equal(found.teachingAudit,false,'The operator film requires the normal observed presentation');
       return found;
     }
     const paint=()=>js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
@@ -317,6 +350,19 @@ app.on('browser-window-created',(_,win)=>{
     async function captureInspectionSection(origin){
       const {entryRasMm,targetRasMm}=plan.preoperativeSection;
       assert([entryRasMm,targetRasMm].every(p=>Array.isArray(p)&&p.length===3&&p.every(Number.isFinite)));
+      // Disclosure widgets can repaint without changing the WebGL scene.
+      // Let a hidden-window capture flush the compositor before keeping pixels.
+      const settledWindow=async()=>{
+        const options={stayHidden:true,stayAwake:true};
+        let last=await wc.capturePage(undefined,options);
+        for(let attempt=0;attempt<4;attempt++){
+          await paint();
+          const shown=await wc.capturePage(undefined,options);
+          if(last.toBitmap().equals(shown.toBitmap()))return shown;
+          last=shown;
+        }
+        throw Error('The preoperative inspection compositor has not settled');
+      };
       const before=await pane(origin);
       const controls=['Viewing angle','Angle direction','Field / magnification','Focus plane offset','Working distance','Operative light'];
       const previous=await js(`Object.fromEntries(${JSON.stringify([...controls,...['R','A','S'].map(k=>'Microscope focus '+k)])}.map(name=>
@@ -364,7 +410,7 @@ app.on('browser-window-created',(_,win)=>{
       assert(context.focusBand&&context.depthNote.includes(context.focusBand.name),'The chosen target must have a displayed source depth band');
       assert(context.fullAxisLabelsVisible&&context.sectionBounds.top>=context.locatorBounds.bottom&&
         context.sectionBounds.bottom<=report.windowSize[1],'The complete source-section table and locator must be readable');
-      const full=await wc.capturePage(undefined,{stayHidden:true,stayAwake:true});
+      const full=await settledWindow();
       const file='preoperative-source-section.png';
       const png=windowPng(full);
       fs.writeFileSync(path.join(output,file),png);
@@ -385,11 +431,27 @@ app.on('browser-window-created',(_,win)=>{
         context.caseLayerKey=await js(`[...document.querySelectorAll('.engine-anatomy-key button[data-region]')].map(b=>({
           name:b.dataset.region,label:b.textContent.trim(),description:b.title}))`);
         if(context.caseLayerKey.length){
-          const keyImage=await wc.capturePage(undefined,{stayHidden:true,stayAwake:true});
+          const keyed=await pane(origin,null,{inspectionWorkspace:true});
+          assert(keyed.inspection&&latest.position===0&&!latest.playback&&latest.view.stateId===origin&&latest.branchId===report.branchId);
+          assert.deepEqual(keyed.camera,drawn.camera);
+          assert(await js("document.querySelector('.engine-anatomy-fold')?.open"));
+          const keyImage=await settledWindow();
+          assert(await js("document.querySelector('.engine-anatomy-fold')?.open"));
+          const finalKey=await pane(origin,null,{inspectionWorkspace:true});
+          assert.deepEqual(finalKey.camera,keyed.camera);
           const keyPng=windowPng(keyImage);
           context.keyFile='preoperative-source-layers.png';
           context.keyFileSha256=digest(keyPng);
+          context.keyGpuSerial=keyed.gpuSerial;
           fs.writeFileSync(path.join(output,context.keyFile),keyPng);
+          if(plan.filmPreoperativeSection){
+            const [width,height]=report.windowSize;
+            append(keyImage.resize({width,height,quality:'best'}),{preoperativeSection:true,chapter:-1,time:0,
+              boundary:0,stateId:origin,branchId:latest.branchId,caseHash:latest.caseHash,camera:keyed.camera,
+              gpuSerial:keyed.gpuSerial,sourceSurfaces:keyed.sourceSurfaces,sourceStill:context.keyFile,
+              ...(plan.requireOperatorMode?{teachingAudit:keyed.teachingAudit}:{}),
+              sourceStillSha256:context.keyFileSha256,depthNote:context.depthNote,focusBand:context.focusBand});
+          }
         }
         if(!keyOpen)await js("document.querySelector('.engine-anatomy-fold>summary').click()");
       }
@@ -404,6 +466,66 @@ app.on('browser-window-created',(_,win)=>{
       return {...context,entryRasMm,targetRasMm,axisCosine,stateId:origin,caseHash:plan.caseHash,camera:drawn.camera,
         gpuSerial:drawn.gpuSerial,sourceSurfaces:drawn.sourceSurfaces,file,sha256:digest(png),
         restoredOpaqueCamera:true,initialGpuSerial:before.gpuSerial,restoredGpuSerial:restored.gpuSerial};
+    }
+    async function captureDecisionPanels(){
+      if(await ui.exists('Restore operative workspace'))await click('Restore operative workspace');
+      await click('Surgeon / Microscope');
+      await click('Frame operative opening');
+      report.decisionPanels=[];
+      for(const boundary of plan.decisionActions){
+        const id=plan.actions[boundary-1].stateAfter;
+        await js(inputScript('Surgical timeline',boundary));
+        await wait(()=>latest.position===boundary&&!latest.playback&&latest.view.stateId===id,'recorded assessment boundary');
+        const shot=plan.chapters.find(c=>c.last===boundary-1);
+        if(shot?.focusPoint){
+          await ui.range('Viewing angle',shot.angleDeg);
+          await ui.range('Angle direction',shot.azimuthDeg);
+          await ui.range('Field / magnification',shot.fieldMm);
+          await focusPoint(shot.focusPoint);
+        }
+        const view=latest.view,assessment=view.resectionAssessmentV1,panel='[aria-label="Resection assessment"]';
+        assert.equal(assessment?.actionNumber,boundary);
+        assert.equal(view.operatorObservationV1?.stateId,id);
+        await wait(()=>js(`document.querySelector(${JSON.stringify(panel)})?.innerText.includes('Recorded choice')`),'recorded margin decision');
+        const decisionStill=async(evidence)=>{
+          const position=await js(`(()=>{
+            const panel=document.querySelector(${JSON.stringify(panel)}),card=panel.querySelector('.rehearsal-state');
+            const details=card.querySelector(':scope > details'),summary=details.querySelector('summary');
+            if(details.open!==${evidence})summary.click();
+            const rail=panel.closest('.case-panel'),heading=rail.querySelector('.inspector-title');
+            const items=${evidence}?[details]:[...card.querySelectorAll(':scope > strong, :scope > p')];
+            const top=Math.max(rail.getBoundingClientRect().top,heading.getBoundingClientRect().bottom)+12;
+            const bottom=Math.min(innerHeight,rail.getBoundingClientRect().bottom)-12;
+            rail.scrollBy({top:items[0].getBoundingClientRect().top-top,behavior:'instant'});
+            const bounds=items.map(e=>e.getBoundingClientRect().toJSON());
+            const fullyVisible=bounds.every(r=>r.top>=top-1&&r.bottom<=bottom+1&&r.width>0);
+            return {bounds,viewport:{top,bottom},fullyVisible,evidenceOpen:details.open,displayedText:card.innerText};
+          })()`);
+          assert(position.fullyVisible,'Decision text is clipped in the Rehearsal panel: '+JSON.stringify(position));
+          await paint();
+          const shown=await pane(id,null,{inspectionWorkspace:true});
+          await paint();
+          const disclosure=await js(`(()=>{
+            const details=document.querySelector(${JSON.stringify(panel)}+' .rehearsal-state > details');
+            return {open:details.open,text:details.innerText};
+          })()`);
+          assert.equal(disclosure.open,evidence);
+          if(evidence)assert(disclosure.text.includes('preoperative image')||disclosure.text.includes('Navigation reading UNKNOWN'));
+          assert.equal(latest.view.stateId,id);
+          assert.equal(latest.position,boundary);
+          const png=windowPng(await wc.capturePage(undefined,{stayHidden:true,stayAwake:true}));
+          const file='decision-'+String(boundary).padStart(3,'0')+(evidence?'-evidence':'')+'.png';
+          fs.writeFileSync(path.join(output,file),png);
+          return {...position,file,sha256:digest(png),stateId:id,camera:shown.camera,
+            gpuSerial:shown.gpuSerial,teachingAudit:shown.teachingAudit};
+        };
+        const headline=await decisionStill(false),evidence=await decisionStill(true);
+        const text=evidence.displayedText;
+        assert(text.includes('UNKNOWN')&&text.includes('Action '+boundary));
+        report.decisionPanels.push({...headline,boundary,decision:assessment.decision,reason:assessment.reason,
+          headlineText:headline.displayedText,displayedText:text,evidence,
+          publicEvidence:view.operatorObservationV1.decisionEvidence});
+      }
     }
     ui={click,paint,focusPoint,exists:name=>js(`!!(${label(name)})`),range:async(name,value)=>{
       const input=`document.querySelector('[aria-label=${JSON.stringify(name)}]')`;
@@ -423,10 +545,13 @@ app.on('browser-window-created',(_,win)=>{
       await js(`window.walkthrough={submitted:new Map()};
         document.addEventListener('anatomy-frame',({detail:d})=>{
           const w=window.walkthrough;w.submitted.set(d.serial,d);
+          w.lastSubmission={serial:d.serial,stateId:d.surgicalStateId,preview:d.preview,source:d.sourceCaseHash,
+            frame:d.surgicalFrame,visibleTriangles:d.sourceSurfaces?.visibleTriangles};
           if(w.submitted.size>8)w.submitted.delete(w.submitted.keys().next().value);
         });
         document.addEventListener('anatomy-gpu',({detail:d})=>{
           const w=window.walkthrough,frame=w.submitted.get(d.serial);
+          w.lastGpu={serial:d.serial,stateId:d.surgicalStateId,completed:d.completed,matchingSubmission:!!frame};
           if(d.completed&&frame&&!frame.preview&&frame.sourceCaseHash===d.sourceCaseHash&&frame.surgicalStateId===d.surgicalStateId&&
             frame.displayIdentity===d.displayIdentity&&frame.modelGeneration===d.modelGeneration&&frame.sourceSurfaceGeneration===d.sourceSurfaceGeneration){
             w.id=d.surgicalStateId;w.source=d.sourceCaseHash;w.serial=d.serial;w.frame=frame;w.camera=frame.cameraState;
@@ -456,6 +581,27 @@ app.on('browser-window-created',(_,win)=>{
       report.instruments=Object.fromEntries(latest.view.catalog.map(tool=>[tool.id,tool.name]));
       report.sourceCaseHash=latest.caseHash;report.steps=latest.branches.find(b=>b.id===latest.branchId).steps;
       assert(plan.chapters[0].first===0 && plan.chapters.at(-1).last<report.steps);
+      if(plan.manualFieldCheck){
+        await click('Surgeon / Microscope');
+        await click('Frame operative opening');
+        await paint();
+        assert(!plan.decisionActions&&!plan.reviewBoundaries);
+        if(latest.position!==report.steps){
+          await js(inputScript('Surgical timeline',report.steps));
+          await wait(()=>latest.position===report.steps&&!latest.playback,'editable checkpoint endpoint');
+        }
+        const {exerciseFieldControls}=require('./record-field-controls.cjs');
+        report.manualFieldCheck=await exerciseFieldControls({spec:plan.manualFieldCheck,plan,latest:()=>latest,
+          js,click,wait,paint,pane,focusPoint,range:ui.range,photo:async name=>{
+            const file=name+'.png',png=windowPng(await wc.capturePage(undefined,{stayHidden:true,stayAwake:true}));
+            fs.writeFileSync(path.join(output,file),png);
+            return {file,sha256:digest(png)};
+          }});
+        assert(!win.isVisible()&&!report.windowEverVisible);
+        assert.equal(digest(fs.readFileSync(caseFile)),report.sourceFileSha256);
+        report.mode='Manual operator controls on the verified checkpoint, using unsaved in-memory actions';
+        report.passed=true;save();app.exit(0);return;
+      }
       await js(inputScript('Surgical timeline',0));
       await wait(()=>latest.position===0&&!latest.playback,'origin',300000);
       const origin=latest.view.stateId;report.origin=origin;
@@ -472,7 +618,8 @@ app.on('browser-window-created',(_,win)=>{
       if(plan.matchedAnatomy)report.anatomyWallProof={
         nativeVessels:overview.nativeVessels,collisionGeometryByLabel:latest.view.vesselMechanics?.geometryModeByLabel??{}};
       const img=await wc.capturePage(overview.rect,{stayHidden:true,stayAwake:true});
-      append(img,{chapter:-1,stateId:origin,time:0,overview:true,camera:overview.camera,gpuSerial:overview.gpuSerial,tools:overview.tools});
+      append(img,{chapter:-1,stateId:origin,time:0,overview:true,camera:overview.camera,gpuSerial:overview.gpuSerial,tools:overview.tools,
+        ...(plan.requireOperatorMode?{teachingAudit:overview.teachingAudit}:{})});
       fs.writeFileSync(path.join(output,'overview.png'),img.toPNG());
       await click('Surgeon / Microscope');
       await wait(()=>js("document.querySelector('[data-accepted-tools]')?.dataset.operativeView==='surgeon'"),'microscope');
@@ -512,7 +659,18 @@ app.on('browser-window-created',(_,win)=>{
           const fieldImage=await wc.capturePage(drawn.rect,{stayHidden:true,stayAwake:true});
           fs.writeFileSync(path.join(output,'action-'+String(boundary).padStart(3,'0')+'.png'),fieldImage.toPNG());
           report.review.push({boundary,stateId,tools,camera:drawn.camera,gpuSerial:drawn.gpuSerial,fieldMm:drawn.fieldMm,exposure:drawn.exposure,
+            ...(plan.requireSourceSurfaces?{sourceSurfaces:drawn.sourceSurfaces}:{}),
+            ...(plan.requireOperatorMode?{teachingAudit:drawn.teachingAudit}:{}),
             ...(recordNativeWalls?nativeWallReviewReceipt(plan,boundary,drawn,report.review[0]?.camera,latest.view,nativeWallScene,fieldImage.toPNG()):{})});
+          if(plan.reviewFullWindow){
+            const fullWindow=windowPng(await wc.capturePage(undefined,{stayHidden:true,stayAwake:true}));
+            const shown=await pane(stateId);
+            assert.equal(shown.id,stateId);
+            assert.deepEqual(shown.camera,drawn.camera);
+            const file='window-'+String(boundary).padStart(3,'0')+'.png';
+            fs.writeFileSync(path.join(output,file),fullWindow);
+            Object.assign(report.review.at(-1),{windowStill:file,windowStillSha256:digest(fullWindow)});
+          }
           console.log('Reviewed accepted boundary',boundary);
         }
         assert(!win.isVisible()&&!report.windowEverVisible);
@@ -531,7 +689,8 @@ app.on('browser-window-created',(_,win)=>{
           const shown=await pane(origin);
           const image=await wc.capturePage(shown.rect,{stayHidden:true,stayAwake:true});
           append(image,{chapter:-1,view:shown.view,fieldMm:shown.fieldMm,stateId:origin,time:0,
-            opticalTransition:true,camera:shown.camera,gpuSerial:shown.gpuSerial,tools:shown.tools});
+            opticalTransition:true,camera:shown.camera,gpuSerial:shown.gpuSerial,tools:shown.tools,
+            ...(plan.requireOperatorMode?{teachingAudit:shown.teachingAudit}:{})});
         }
       }
       await click('Export observed replay');
@@ -546,16 +705,21 @@ app.on('browser-window-created',(_,win)=>{
       assert.equal(digest(fs.readFileSync(caseFile)),report.sourceFileSha256);
       if(excerpts)assert.deepEqual(report.actions.map(action=>action.position),excerpts);
       else assert.equal(report.actions.length,plan.chapters.at(-1).last+1);
-      for(const shot of plan.chapters.filter(s=>s.focusAction&&s.focusSource==='accepted instrument tip')){
+      for(const shot of plan.chapters.filter(s=>s.focusAction&&s.focusSource==='accepted instrument tip'&&
+        report.actions.some(a=>a.position>=s.first&&a.position<=s.last))){
         const source=authority.actions[shot.focusAction-1];
         const endpoint=report.actions.find(a=>a.position===shot.focusAction-1);
         const displayed=endpoint&&report.frames[endpoint.lastCaptured].tools[source.action.slot]?.position;
         // A partial path may have stopped short of its requested last pose. Its
         // displayed hand or recorded physical contact is the applicable witness.
         const candidates=[displayed,source.contactPosition];
-        if(source.status==='accepted')candidates.push(source.recordedPathEndpoints?.at(-1)?.position,source.action.position);
+        if(source.status==='accepted')candidates.push(source.recordedPathEndpoints?.at(-1)?.position,source.action.pose?.position);
         assert(candidates.some(p=>p?.length===3&&p.every((v,i)=>Math.abs(v-shot.focusPoint[i])<1e-5)),
           'Registered site focus does not match the physical tool endpoint at action '+shot.focusAction);
+      }
+      if(plan.decisionActions){
+        await wait(()=>latest.position===0&&!latest.playback,'restored export cursor');
+        await captureDecisionPanels();
       }
       report.completeEpisode=report.actions.length===report.steps;
       if(excerpts)report.mode='Selected actions from the saved episode, including their recorded microsteps';

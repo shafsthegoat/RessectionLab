@@ -72,6 +72,14 @@ def inspect(directory, output, positions, *, partial=False, witness=None):
     ):
         raise ValueError('Movie, capture hash or hidden-window provenance differs')
     actions = captured['actions']
+    observations = sum('position' in frame for frame in captured['frames'])
+    inspections = sum(bool(frame.get('preoperativeSection')) for frame in captured['frames'])
+    if movie['nativeObservations'] != observations or movie.get('preoperativeScreens', 0) != inspections:
+        raise ValueError('Encoded counts differ from the native observations and static inspection windows')
+    if captured['plan'].get('requireOperatorMode') and any(
+        frame.get('teachingAudit') is not False for frame in captured['frames']
+    ):
+        raise ValueError('The operator presentation was not confirmed on every captured frame')
     recorded = [row['position']+1 for row in actions]
     excerpts = captured['plan'].get('captureActions')
     if excerpts is not None:
@@ -115,6 +123,24 @@ def inspect(directory, output, positions, *, partial=False, witness=None):
     if any(row['lastCaptured'] not in first for row in actions):
         raise ValueError('A committed action lost its boundary from the encoded movie')
     selected = [('Overview', next(i for i, x in enumerate(captured['frames']) if x.get('overview')))]
+    if captured['plan'].get('filmPreoperativeSection'):
+        section = captured['preoperativeSection']
+        rows = [(i, frame) for i, frame in enumerate(captured['frames']) if frame.get('preoperativeSection')]
+        if len(rows) != 1:
+            raise ValueError('Missing or repeated preoperative inspection window')
+        i, frame = rows[0]
+        still = directory / 'preoperative-source-layers.png'
+        if (i not in first or frame.get('boundary') != 0 or frame.get('time') != 0 or 'position' in frame
+                or frame['stateId'] != captured['origin'] or frame['stateId'] != section['stateId']
+                or frame['branchId'] != captured['branchId'] or frame['caseHash'] != captured['sourceCaseHash']
+                or frame['camera'] != section['camera'] or frame['focusBand'] != section['focusBand']
+                or not frame['gpuSerial'] or frame['gpuSerial'] != section['keyGpuSerial']
+                or frame['sourceSurfaces']['visibleTriangles'] <= 0
+                or frame['sourceStill'] != still.name or frame['sourceStillSha256'] != section['keyFileSha256']
+                or hashlib.sha256(still.read_bytes()).hexdigest() != frame['sourceStillSha256']
+                or not section['restoredOpaqueCamera']):
+            raise ValueError('Preoperative inspection does not match the registered boundary-zero window')
+        selected.append(('Preoperative source MRI · static', i))
     for position in positions:
         action = by_number[position]
         if excerpts:
@@ -142,6 +168,10 @@ def inspect(directory, output, positions, *, partial=False, witness=None):
             decoded = decode(package, number, width, height)
             spool.seek(frame['offset'])
             photo = Image.open(io.BytesIO(spool.read(frame['bytes']))).convert('RGB')
+            if frame.get('preoperativeSection'):
+                photo = Image.open(directory / frame['sourceStill']).convert('RGB')
+                if photo.size != (width, height):
+                    raise ValueError('Preoperative still has a different window geometry')
             top, bottom = round(112 * width/1920), height-round(84 * width/1920)
             scale = min(width / photo.width, (bottom-top) / photo.height)
             size = (round(photo.width * scale), round(photo.height * scale))

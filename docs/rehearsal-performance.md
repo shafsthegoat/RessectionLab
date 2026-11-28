@@ -4,6 +4,19 @@
 
 This work is merged onto the vascular parity line (`shaf/medivis-vascular-parity-20261125`, merge `bcf3be83` on `f2562cae`). The parity line changed the same engine and renderer code after the performance branch was frozen, so the merge re-applies the performance work onto the current code. The sections below retain the EDEN1277 operative measurements, the merged-line benchmarks and the original November 21 comparison on the performance branch.
 
+### Cold and warm reopening of the 459-action corridor operation
+
+The EDEN2020 CTRL_1277 material-frame rehearsal closed with 447 fully accepted
+and 12 partially accepted actions. On the local SSD, an empty verification
+cache and a fresh desktop-bridge process took **892.54 s** to load the package
+and inspect the recovered state. Loading took 1.48 s and surgical inspection
+took 891.07 s, including ordered replay through action 459 and one signed
+cache publication. A second fresh process took **4.84 s** for the same request.
+It reported two cache hits, zero misses, zero publications and no canonical
+replay. The package, branch, ordered authoritative history and terminal state
+matched in both processes. These measurements end at the bridge response.
+The earlier 2,928-action z12 measurement uses a different episode.
+
 ### EDEN1277 z12 opening and manual instrument response on November 28
 
 The EDEN2020 CTRL_1277 synthetic 02 opening lets the operator see when a scalpel

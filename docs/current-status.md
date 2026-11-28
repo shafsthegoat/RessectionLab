@@ -67,6 +67,9 @@ A fresh bridge process returned that same endpoint in 20 min 59 s. The reopen
 script shared the development verifier's disk cache. The case begins with
 inspection of an already positioned head. It ends with both tools outside,
 the cottonoid retrieved, dura and scalp closed, and the bone fixed.
+A separate hidden 1440 × 900 desktop subsequently opened the same saved
+episode from a verified empty cache. Launch to its first rendered overview
+took 23 min 41 s. This includes desktop and rendering startup.
 
 | Gap and surgeon need | Implementation and tests before continuation | Enabled and exercised in the recovered episode | Visual evidence and open issue |
 | --- | --- | --- | --- |
@@ -114,6 +117,44 @@ The eight gaps above describe the recovered episode. On the new scene:
   put reflected scalp back into the kerf. Correcting transformed-body ownership
   completed the same stroke in both numerical backends. The original placement
   and the absent-revision replay are covered by a regression control.
+
+**Material-frame rehearsal and controls.** The current CTRL_1277 source uses
+case hash `5396f6c055c45a60a20e34e6f836eec6bbecb898d93d0a4a180e38f56e457161`.
+The earlier exclusive-body scene above and the recovered closed episode are
+separate recordings. The new branch reached its closed and counted endpoint at action 459. Its saved package hash is
+`c4b9a191fb2f30a7e67b5ff3321c703629e6ed991d11e3a117a66c27fe83941a` and endpoint is
+`abcddd630efdd6fac44d691d814e69bd595c8679c8b48b3eb00dc6cebf801310`.
+A fresh desktop bridge replayed all 459 inputs from an empty verification cache
+in 892.54 s. A separate process loaded the signed result in 4.84 s. Both
+returned the same ordered history digest
+`6ceec3ec151af3792a9f6fb896b1ab46395bd46ad3846930fceeab751ecfcde0`.
+The times cover case loading and surgical inspection on the local SSD. A forced-reference numerical replay matched all 460 boundary states, accepted and partial actions, events and the full terminal snapshot against the recording made with compiled geometry.
+
+The following evidence has been checked on November 28.
+
+| Gap | Implemented and exercised | Inspection and outstanding evidence |
+| --- | --- | --- |
+| 1. Consequences | The inactive-tool control above gives different physical outcomes in guarded and injury mode. The treatment probes also expose harm from inactive travel. | An earlier Frazier approach to the tumour bed caused 40 mm³ of new modeled laceration on its first descent. A later route on that identical state approached a reachable surface without new injury. In the complete operation, suction countertraction at action 351 produced 1 mm³ of modeled cortical contusion, with no laceration or vessel injury. |
+| 2. Observations | The operative HUD and the entry and margin policy use measured surface columns, the reported preoperative pointer position and registered tract estimates. The exact state stays available for replay and teaching audit. | In the opaque microscope, a genuinely exposed simulated rim preserves its surface geometry. Ordinary optics withhold its planning colour and the derivative MRI’s synthetic lesion brightness across the cortical field and cavity. Both remain inspectable in the registered source views. The true residual and local shift are unavailable to the operator. Commanded physical coordinates and reported image coordinates reveal the rigid discrepancy at a sampled point. The generated host is ineligible for the acquired-case RL benchmark because a required brainstem annotation is missing. |
+| 3. Shift | At action 286 the same two visible columns had moved 1 mm over 7.15 s. The repeated survey, pointer and stimulation sampled the revised entry before the first aspiration. The observed difference was then 0 mm over 6.45 s. | This is a change in cortical height at two fixed columns. CSF loss and the patient's response remain UNKNOWN. The opening-driven scenario also shifts with zero fluid removal. |
+| 4. Bleeding | Tumour-bed ooze and mixed-fluid optics are active. In a failed earlier treatment, four bipolar attempts delivered no tissue effect. The last 20 s observation rose from 6.85 to 9.86 mm³ within the inspection patch. The branch stopped before closure. | The modeled tissue bled despite the treatment labels. Discrete source perfusion, patient-specific flow and the amount of blood in any mixed-fluid collection remain unmeasured. At action 372 the surgeon placed one retained topical haemostat at an observed site. It controlled 5 of 17 ooze sites. The exposed patch still gained 0.850 and 0.830 mm³ in successive 20 s observations. At closure cumulative modeled loss was 10.03 mm³ and the remaining rate was 0.0551 mm³/s. Bleeding under the pad was UNKNOWN to the operator. A separate matched scissors control at action 286 divided an exposed but unclassified angiographic component. Three of 24 sampled columns became obscured on the active arm. The inactive arm remained clear. Modeled active loss was 353.89 mm³ under the assumed arterial law and 40.36 mm³ under its venous alternative. Almost all observed fluid concentrated in one model column. |
+| 5. Function and stopping | The new entry decision records redirection after movement and continuation after repeat navigation and stimulation. The predicted rim depth changed from 6.5 to 5.5 mm. | A registered proximity is an anatomical estimate. Stimulation supplies no patient language or motor response on this host. The recorded stop at action 380 cites the sampled inner wall, uncompensated navigation, absent functional evidence and observed fluid gain. Neurological outcome is UNKNOWN. |
+| 6. Full workflow | The new branch starts with actual head positioning. Two-size matched films of the recovered anatomy show accepted scalp edges, the progressive burr hole and the kerf before lifting the flap. | The older full film has an upright dural leaf and a poorly visible cavity wall. The new branch sampled 8 mm³ of rim and 71 mm³ of non-target brain, left 13,688 mm³ of generated tumour, and reclosed dura, bone and scalp. An independent review of both complete 118 s edits found a small angular cavity, poor visual depth cues and a stiff reflected dural leaf. The uncached reference replay matched all 460 states. |
+| 7. Instruments | Material-frame selective CUSA, suction hold and zero-vacuum release have matched source controls. A dedicated withdrawal avoided collateral damage caused by passive motion through tissue. The new operator contact test reports simulated bilateral bipolar engagement at zero power. | A one-cell suction hold changes a local displacement in the control. It supplies no measured tactile feedback or validated patient tissue response. The older placement failed contact at each of its four candidate sites. In the new branch, the left hand held two cells during the right CUSA pass, peak modeled reaction 0.943 mN. Zero vacuum released both. The low-power pass earned no additional tumour removal. A boundary-by-boundary check placed the stationary left and working right tips 7.22 mm apart in their recorded positions. The suction spring on this branch counts local displacement only. Its recorded load omits the last increment of global settling during action 356. Applying that increment to the recorded configuration gives 31.72 mN against a 16.75 mN vacuum limit. Release in a re-solved configuration requires a separate control. |
+| 8. Interaction | With 18 trusted manual initiations per arm on the same recorded host, median/p95 input-to-visible was 199.7/238.5 ms before and 199.7/238.8 ms after the incision rendering change. On the new source the paired 25-input sequence measured 340.4/941.6 and 339.2/929.8 ms. | Held-proposal p95 rose from 216.4 to 310.1 ms. The 17 new-source scalp inputs rose from 327.5/1,249.0 to 329.3/1,341.9 ms. These intermediate regressions remain in the comparison. The delivered transport brought held-proposal p95 to 210.2 ms. The new-source 25-input and 17-scalpel median/p95 were 319.0/871.7 and 309.7/1,222.7 ms. A separate recovered-host 24-input p95 was 760.0 ms against frozen controls of 969.6 and 750.5 ms. The authoritative solver uses Python with C++ geometry on supported paths. [Rehearsal performance](rehearsal-performance.md) |
+
+The drive timeline `qc/surgical-realism-20261127/` preserves the recovered
+2,928-action episode under `2026-11-28-03-recovered-episode/`. The complete
+459-action episode, paired 36-excerpt films, source MRI key, three recorded
+decisions with readable evidence, clinician packet and independent AI proxy
+review are under `2026-11-28-04-corridor-rehearsal/`. All 331 payload files
+were read back and hashed after copying. The manifest SHA-256 is
+`76262a69ddacbbedac6590e7de977cc586f1df25f2dd25daf9662d865644e0ad`.
+The proxy scored opening 3, resection 3, haemostasis 2, tissue behaviour 2
+and instruments 3 out of 5. The two visible shafts give little evidence of
+the assistant's tissue purchase, and the exposed rim alone gives little
+evidence about bleeding under the dressing. The compact preoperative scan
+has overlapping provenance and scale labels.
 
 ## Interactive operative practice
 

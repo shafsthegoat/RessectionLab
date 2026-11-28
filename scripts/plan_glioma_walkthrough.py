@@ -165,7 +165,7 @@ def aim_treatment_shots(plan, history, pairs):
             raise ValueError('The recorded focal action has no finite physical location')
         # Look down the open corridor for inspection. Obliquity is useful for the
         # active shaft but can put the cortical lip in front of a deep bed site.
-        inspection = history['actions'][boundary-1]['action']['operation'] in ('inspect', 'withdraw')
+        inspection = history['actions'][boundary-1]['action']['operation'] in ('inspect', 'withdraw', 'assessResection')
         shot.update(focusPoint=point, focusSourceState=row['stateAfter'], focusAction=reference,
                     focusSource=origin, fieldMm=22 if inspection else 30,
                     angleDeg=0 if inspection else 15, azimuthDeg=45, clearParked=True)
@@ -181,6 +181,8 @@ if __name__ == '__main__':
     parser.add_argument('--landmarks', type=Path, help='Optional source-specific physical camera landmarks')
     parser.add_argument('--preoperative-section', action='store_true',
                         help='Save a separate normal-UI longitudinal MRI inspection on the registered entry-to-target axis')
+    parser.add_argument('--film-preoperative-section', action='store_true',
+                        help='Also include the actual registered boundary-zero planning window as a static film chapter')
     parser.add_argument('--decision-actions', type=int, nargs='+',
                         help='Also save the normal assessment panel at these recorded decision boundaries')
     parser.add_argument('--window-size', type=int, nargs=2, metavar=('WIDTH', 'HEIGHT'))
@@ -190,7 +192,7 @@ if __name__ == '__main__':
     parser.add_argument('--match-before', type=Path, help='An earlier verified native review directory')
     parser.add_argument('--match-boundaries', type=int, nargs='+', default=[21,144])
     args = parser.parse_args()
-    if args.preoperative_section and not args.landmarks:
+    if (args.preoperative_section or args.film_preoperative_section) and not args.landmarks:
         parser.error('A registered source landmark file is required for the section')
     history = json.loads(args.history.read_text())
     result = plan(history, args.seconds)
@@ -213,9 +215,11 @@ if __name__ == '__main__':
         landmarks = json.loads(args.landmarks.read_text())
         if landmarks['caseHash'] != result['caseHash']:
             raise ValueError('The field and the external support must be registered to the same case.')
-        if args.preoperative_section:
+        if args.preoperative_section or args.film_preoperative_section:
             result['preoperativeSection'] = {'entryRasMm': landmarks['entryCenterRasMm'],
                                              'targetRasMm': landmarks['targetRasMm']}
+            if args.film_preoperative_section:
+                result['filmPreoperativeSection'] = True
         if 'sourceCaseId' in landmarks and 'tumourMm3' in landmarks:
             result.update(anatomyLabel=landmarks['sourceCaseId'], requireSourceSurfaces=True,
                           overviewLabel='Acquired host head, generated tumour and assumed dura')
