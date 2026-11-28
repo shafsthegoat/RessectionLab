@@ -35,6 +35,7 @@ import numpy as np
 
 PROPERTY = 'cusaV4'
 SCHEMA = 'resectionlab.cusa-selective.v4'
+CURRENT_MATERIAL_FRAME = 'current-material-centres-v1'
 STATE_SCHEMA = 'resectionlab.cusa-selective-state.v4'
 TIP_RADIUS_MM = 1.5
 SHAFT_RADIUS_MM = .5
@@ -87,8 +88,11 @@ LIMITS = (
 _calibre_cache = {}
 
 
-def default_profile():
+def default_profile(*, contact_frame=None):
+    if contact_frame is not None and contact_frame != CURRENT_MATERIAL_FRAME:
+        raise ValueError('INVALID_CUSA_V4_CONTACT_FRAME')
     return {'schema': SCHEMA, **{name: copy.deepcopy(value) for name, (value, _) in PARAMETERS.items()},
+            **({'contactFrame': contact_frame} if contact_frame is not None else {}),
             'regionKinds': {},
             'provenance': {'kind': ASSUMED, 'description':
                 'Uncalibrated tissue-selective ultrasonic aspirator surrogate; values are engineering assumptions.'}}
@@ -113,8 +117,10 @@ def validate(value):
     else:
         scene = None
     defaults = default_profile()
-    if not isinstance(value, dict) or set(value) - set(defaults) or value.get('schema') != SCHEMA:
+    if not isinstance(value, dict) or set(value) - set(defaults) - {'contactFrame'} or value.get('schema') != SCHEMA:
         raise ValueError('CUSA_V4_PROFILE_INVALID: schema and known fields required')
+    if 'contactFrame' in value and value['contactFrame'] != CURRENT_MATERIAL_FRAME:
+        raise ValueError('INVALID_CUSA_V4_CONTACT_FRAME')
     result = {**defaults, **copy.deepcopy(value)}
     provenance = result['provenance']
     if not isinstance(provenance, dict) or provenance.get('kind') != ASSUMED or not str(provenance.get('description', '')).strip():
@@ -266,6 +272,10 @@ def _ordered_contacts(engine, cells, position):
     ids.intersection_update(engine.touched(position, position, TIP_RADIUS_MM))
     ids.difference_update(engine.state['removed'])
     ids = [cell for cell in ids if labels[cell] and _kind(engine, p, cell) in FRAGMENTABLE + SPARED]
+    if p.get('contactFrame') == CURRENT_MATERIAL_FRAME and ids:
+        points = _current_contact_centres(engine, ids)
+        distance_squared = np.sum(np.square(points - position), axis=1)
+        return [ids[index] for index in np.lexsort((ids, distance_squared))]
     positions = {cell: center for cell, center in zip(ids, engine.scene.points(ids))}
     for hold in engine.state['holds'].values():
         if 'target' not in hold:
@@ -277,6 +287,53 @@ def _ordered_contacts(engine, cells, position):
         if displacement is not None:
             positions[cell] = engine.scene.points([cell])[0] + np.asarray(displacement)
     return sorted(ids, key=lambda cell: (float(np.sum((positions[cell] - position) ** 2)), cell))
+
+
+def _current_contact_centres(engine, ids):
+    """Continuous RAS material centres of sources already admitted by tip contact.
+
+    Collision still occurs on the accepted raster (or continuous vessel wall).
+    Only allocation among those contacts uses these centres.
+    """
+    from . import surgical_brain_shift as shift, surgical_exposure_geometry as exposure
+
+    source = engine.scene.points(ids)
+    scenario = shift.active_map(engine)
+    base = source if scenario is None else source + scenario.displacement_mm(ids)
+    points = base.copy()
+    index = {cell: i for i, cell in enumerate(ids)}
+    for hold in (*engine.state['holds'].values(), *engine.state.get('detachedFragments', ())):
+        if 'target' not in hold:
+            offset = engine.scene.affine[:3, :3] @ np.asarray(hold['offset'])
+            for cell in index.keys() & hold['cells']:
+                i = index[cell]
+                points[i] = source[i] + offset
+    field = engine.state.get('deformation', {})
+    local = [i for i, cell in enumerate(ids) if str(cell) in field]
+    if local:
+        # Local lattice displacements compose with the scenario displacement
+        # before rasterisation, including for a coupled second-hand hold.
+        points[local] = base[local] + np.asarray([field[str(ids[i])] for i in local])
+
+    if engine.scene.properties.get('gliomaMaterialsV1', {}).get('vesselMotionModel'):
+        from . import surgical_vessel_rods as rods
+        if rods.enabled(engine):
+            for cell, point in rods.source_points(engine, ids).items():
+                points[index[cell]] = point
+        elif any(engine.by_label[int(engine.scene.labels.flat[cell])]['material'] == 'vessel' for cell in ids):
+            from .surgical_glioma_materials import vessel_displacements
+            motion = vessel_displacements(engine)
+            for cell in index.keys() & motion:
+                i = index[cell]
+                points[i] = source[i] + motion[cell]
+    if exposure.PROPERTY in engine.state:
+        bodies = engine.state[exposure.PROPERTY]['bodies']
+        for name, body in bodies.items():
+            selected = [i for i, cell in enumerate(ids) if engine._operative_body_for_cell.get(cell) == name]
+            if selected and not exposure._at_rest(body):
+                lookup = exposure.rest(engine, name)[2]
+                points[selected] = exposure.centers(engine, name, indices=[lookup[ids[i]] for i in selected])
+    return points
 
 
 def spared_contacts(engine, cells):

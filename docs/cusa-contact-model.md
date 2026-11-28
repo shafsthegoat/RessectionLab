@@ -165,6 +165,21 @@ assumed research value; none is fitted to a device, phantom or patient.
 
 ### Declaration and settings
 
+When a source declares `contactFrame: current-material-centres-v1`, capacity
+goes to the nearest eligible material centre in its accepted RAS position.
+The pose accounts for the scenario's continuous brain shift and local lattice
+displacement, translated holds and detached fragments, reflected exposure
+bodies, and continuous vessel geometry when declared. The collision model
+still determines which sources the tip actually touches. Exact numerical
+distance ties resolve by source ID. The field is optional so older V4
+archives can reproduce their original allocation order.
+
+The EDEN1277 intermediate rehearsal demonstrated the difference at action
+298. A second eligible source was 0.234 mm closer to the tip than the one
+selected using the original order. Both sources were ultimately removed in
+that action, but their allocation history differed. At the first contact,
+action 291, the candidates were equal in distance to six decimal places.
+
 `surgical_cusa_v4.default_profile()` returns the complete profile. A scene may
 declare `{"schema": "resectionlab.cusa-selective.v4"}` and override any known
 field; unknown fields, other schemas and non-assumed provenance are refused.

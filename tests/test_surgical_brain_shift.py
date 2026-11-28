@@ -78,6 +78,31 @@ def test_unknown_body_displacement_model_is_refused(case):
         SurgicalEngine(with_properties(base, operativeExposureV1=config))
 
 
+def test_current_cusa_frame_spends_on_the_shifted_tumour_and_follows_reflected_dura(case):
+    from resectionlab import surgical_cusa_v4 as cusa
+    from resectionlab.surgical_exposure_geometry import source_position
+
+    scene = with_properties(case[1], cusaV4=cusa.default_profile(contact_frame=cusa.CURRENT_MATERIAL_FRAME))
+    engine = SurgicalEngine(scene)
+    open_access(engine)
+    engine.step(inspect(1.5))
+    scenario = shift.active_map(engine)
+    cell = int(np.ravel_multi_index((55, 59, 67), scene.shape))
+    tip = scene.points([cell])[0] + scenario.displacement_mm([cell])[0]
+    contacts = engine.touched(tip, tip, cusa.TIP_RADIUS_MM)
+    order = cusa._ordered_contacts(engine, contacts, tip)
+    old_first = min(order, key=lambda i: (float(np.sum((scene.points([i])[0] - tip) ** 2)), i))
+    assert order[0] == cell
+    assert np.linalg.norm(cusa._current_contact_centres(engine, [old_first])[0] - tip) > 2.
+    cusa.apply(engine, contacts, .001, {'amplitude': 1.}, position=tip)
+    assert list(engine.state[cusa.PROPERTY]['progressExact']) == [str(cell)]
+
+    grip = scene.properties['operativeExposureV1']['bodies']['dura']['gripCell']
+    engine.state['deformation'][str(grip)] = [.01, 0., 0.]
+    np.testing.assert_array_equal(cusa._current_contact_centres(engine, [grip])[0],
+                                  source_position(engine, 'dura', grip))
+
+
 def inspect(duration):
     return {'slot': 'left', 'operation': 'inspect', 'duration': duration}
 

@@ -325,3 +325,33 @@ def test_v4_with_vessel_bleeding_and_injury_replays_identically():
     assert replayed.state_id == engine.state_id
     restored = SurgicalEngine.restore(engine.scene, json.loads(json.dumps(engine.snapshot())))
     assert restored.state_id == engine.state_id
+
+
+def test_current_contact_frame_is_explicit_and_accounts_for_a_translated_fragment():
+    assert 'contactFrame' not in v4.default_profile()
+    assert v4.default_profile(contact_frame=v4.CURRENT_MATERIAL_FRAME)['contactFrame'] == v4.CURRENT_MATERIAL_FRAME
+    with pytest.raises(ValueError, match='INVALID_CUSA_V4_CONTACT_FRAME'):
+        v4.validate({'schema': v4.SCHEMA, 'contactFrame': 'unregistered'})
+
+    groups = [('Tumour core', 'tumor', [(6, 9, 9), (10, 9, 9)])]
+    old, cells = coupon(groups)
+    current, _ = coupon(groups, overrides={'contactFrame': v4.CURRENT_MATERIAL_FRAME})
+    first, second = cells['Tumour core']
+    for engine in (old, current):
+        engine.state['detachedFragments'] = [{'cells': [first], 'offset': [3, 0, 0]}]
+        contact(engine, .025, position=(9., 9., 9.), amplitude=1., **WET)
+    assert old.state['removed'] == [second]
+    assert current.state['removed'] == [first]
+
+
+def test_current_contact_centres_preserve_subvoxel_motion_and_break_exact_ties_by_source():
+    engine, cells = coupon([('Tumour core', 'tumor', [(8, 9, 9), (10, 9, 9)])],
+                           overrides={'contactFrame': v4.CURRENT_MATERIAL_FRAME})
+    first, second = cells['Tumour core']
+    pos = np.array([9., 9., 9.])
+    assert v4._ordered_contacts(engine, [second, first], pos) == [first, second]
+    engine.state['deformation'] = {str(second): [-.25, 0., 0.]}
+    engine.state['holds']['left'] = {'cells': [second], 'origin': pos.tolist(), 'target': pos.tolist(),
+                                     'offset': [0, 0, 0]}
+    assert v4._ordered_contacts(engine, [first, second], pos) == [second, first]
+    np.testing.assert_array_equal(v4._current_contact_centres(engine, [second]), [[9.75, 9., 9.]])
