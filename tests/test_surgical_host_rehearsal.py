@@ -135,6 +135,30 @@ def test_built_scene_declares_provenance_and_face_connected_bodies(built):
     assert gaps and min(gaps) >= 1 + host.EPIDURAL_INTERIOR_MM
 
 
+def test_bone_anchors_reach_bone_the_kerf_keeps(built):
+    """Each bone anchor's first seam edge reaches flap-free bone beyond the kerf within 2-4 mm, as fixation requires."""
+    _, _, scene, landmarks = built
+    body = scene.properties['operativeExposureV1']['bodies']['bone']
+    flap, port = set(body['cells']), set(body['portCells'])
+    bone_ids = {r['id'] for r in scene.regions if r['material'] == 'bone'}
+    inverse = np.asarray(scene.inverse)
+    centre = inverse[:3, :3] @ landmarks['entryCenterRasMm'] + inverse[:3, 3]
+    sides = set()
+    for cell in body['anchorCells']:
+        seam = next(edge for edge in body['seamEdges'] if edge[0] == cell)
+        origin, stationary = scene.points(seam)
+        found = []
+        for distance in (2., 3., 4.):
+            ijk = np.rint(inverse[:3, :3] @ (origin + (stationary - origin) * distance) + inverse[:3, 3]).astype(int)
+            index = int(np.ravel_multi_index(ijk, scene.shape))
+            radial = math.hypot(*(ijk[:2] - centre[:2])) * scene.spacing[0]
+            found.append(index not in flap and index not in port and int(scene.labels.flat[index]) in bone_ids
+                         and radial >= landmarks['boneRadiusMm'] + host.KERF_CLEAR_MM)
+        assert any(found)
+        sides.add(np.sign(np.unravel_index(cell, scene.shape)[0] - centre[0]))
+    assert sides == {-1., 1.}
+
+
 def test_declaration_is_validated(built):
     _, derived, scene, _ = built
     metadata = thaw_json(derived.metadata)
@@ -196,6 +220,56 @@ def test_table_frame_round_trip(built):
     q = Rotation.from_euler('xyz', [.3, -.2, 1.1]).as_quat()
     back = frame.quaternion(frame.ras_quaternion(q))
     assert Rotation.from_quat(back).approx_equal(Rotation.from_quat(q), atol=1e-9)
+
+
+def test_operative_scenario_uses_source_anatomy_separately_from_assumed_laws(built):
+    import sys
+    from pathlib import Path
+    from resectionlab import surgical_vessel_bleeding as bleeding
+    from resectionlab.surgical_position import describe_position
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+    from host_rehearsal_actions import site_up_position
+    original, _, historical, _ = built
+    metadata = thaw_json(original.metadata)
+    metadata['anatomy_layers'].update({
+        'tract': {'kind': 'tract', 'label': 'CSTs', 'provenance': 'estimated'},
+        'vessel': {'kind': 'vessels', 'label': 'MRA vessels', 'provenance': 'estimated'},
+    })
+    tract = np.zeros(original.mri.shape, bool)
+    tract[55:57, 55:57, 76:94] = True
+    vessel = np.zeros_like(tract)
+    vessel[59, 60, 73:90] = True
+    case = replace(original, compartments={**original.compartments, 'tract': tract & ~original.compartments['rim'],
+                                           'vessel': vessel},
+                   source_compartments={**original.source_compartments, 'tract': tract, 'vessel': vessel},
+                   metadata=metadata)
+    derived, scene, marks = host.build_host_rehearsal(case, operative_scenario=True)
+    assert derived.case_id.endswith('-v3') and historical.source['caseId'].endswith('-v2')
+    assert 'cusaV4' not in historical.properties and 'cusaV3' not in scene.properties
+    for name in ('cusaV4', 'suctionTractionV1', 'surgicalInjuryV1', 'functionalMappingV1',
+                 'brainShiftV1', 'navigationV1', 'vesselBleedingV1'):
+        assert name in scene.properties
+    segments = scene.properties['vesselBleedingV1']['segments']
+    assert segments and {s['kind'] for s in segments} == {'uncertain'}
+    cells = bleeding.cells_from_runs(scene.properties['hostTractMembershipV1']['regions']['CSTs (tract)'])
+    tumour = [r['id'] for r in scene.regions if r['target']]
+    assert np.isin(scene.labels.flat[cells], tumour).any()
+    assert 'patient function' in host.declaration(scene)['unknown']
+    engine = SurgicalEngine(scene)
+    assert engine.metrics()['bloodLossMm3'] == 0.
+    observations = engine.view()['operatorObservationV1']
+    assert observations['stateId'] == engine.state_id
+    assert observations['navigation'] is None and observations['mapping'] == {}
+    assert observations['fieldInspection'] is None and observations['surfaceSurvey'] is None
+    posture = site_up_position(marks['outwardRasUnit'])
+    gravity = np.asarray(describe_position(posture)['gravityRasMPerS2'])
+    assert np.dot(gravity / np.linalg.norm(gravity), marks['outwardRasUnit']) == pytest.approx(-1.)
+    action = {'slot': 'right', 'operation': 'position', 'duration': .1, 'position': posture}
+    result = engine.step(action)
+    assert result['status'] == 'accepted' and any(e['kind'] == 'patient_position' for e in result['events'])
+    restored = SurgicalEngine.restore(scene, engine.snapshot(), force_verify=True)
+    assert restored.state_id == engine.state_id and restored.actions == engine.actions
 
 
 def test_instrument_revision_three_leaves_revisions_one_and_two_unchanged():

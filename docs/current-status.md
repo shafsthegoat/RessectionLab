@@ -44,8 +44,10 @@ Work on branch `shaf/surgical-realism` aims at one complete, realistic rehearsal
 positioning to closure. The needs it serves (N1–N7) are listed in the
 [surgeon rehearsal guide](surgeon-rehearsal.md#what-the-surgeon-needs-the-night-before).
 The integration case is EDEN2020 CTRL_1277, synthetic tumour 02 on an acquired
-healthy host. MRI is observed. The skull, cortex, vessel candidates and tract
-memberships are estimates. The tumour is generated and the dura and epidural
+healthy host. The healthy T1 is acquired. The rehearsal changes the T1 signal
+inside generated compartments and resamples the image on a 1 mm grid. The
+skull, cortex, vessel candidates and tract memberships are estimates. The tumour
+is generated and the dura and epidural
 plane are assumed. No reviewed tumour-patient procedure declaration was found.
 The 368-row integrated catalog reports no subject with matched tumour MRI, skull
 CT and dedicated angiography. The newer restricted EDEN collection has tumour
@@ -104,6 +106,14 @@ The eight gaps above describe the recovered episode. On the new scene:
   5 mm³ of contusion, with zero target treatment credit. Each arm reproduced
   its own endpoint. These are model outputs on the same anatomy under the
   respective injury declarations. They are separate from the main operation.
+- **Corridor and exposure (N1–N3).** The new anatomical mask includes 3,057
+  intratumoural working-grid cells in the arcuate estimate. A registered
+  probe over one such cell reports zero anatomical distance and UNKNOWN
+  function. In the new opening the surgeon actually positions the head and
+  raises the bone flap. A previous attempt halted because local deformation
+  put reflected scalp back into the kerf. Correcting transformed-body ownership
+  completed the same stroke in both numerical backends. The original placement
+  and the absent-revision replay are covered by a regression control.
 
 ## Interactive operative practice
 

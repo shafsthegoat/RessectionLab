@@ -238,11 +238,34 @@ def hands(live):
     return tuple(Hand(live, side, marks.outside[side]) for side in ('left', 'right'))
 
 
+def site_up_position(outward):
+    """Choose the resting posture requiring least head rotation to put the entry uppermost."""
+    from scipy.spatial.transform import Rotation
+    from resectionlab.surgical_position import PRESETS, describe_position
+    options = []
+    for preset in PRESETS:
+        body_frame = np.array(describe_position({'preset': preset})['bodyRasToRoom'])
+        local_up = body_frame.T @ [0., 1., 0.]
+        rotation, _ = Rotation.align_vectors([local_up], [outward])
+        angles = rotation.as_euler('xyz', degrees=True)
+        if np.max(np.abs(angles)) <= 90.:
+            options.append((rotation.magnitude(), preset, angles.tolist()))
+    if not options:
+        raise ValueError('No supported posture puts the selected entry uppermost')
+    _, preset, angles = min(options)
+    return {'preset': preset, 'headRotationRasDeg': angles,
+            'heightEstimateSource': 'Unmeasured research posture for the selected corridor'}
+
+
 def _approach(live, landmarks, left, right):
     from glioma_walkthrough_actions import seam_course as source_course
 
     def seam_course(scene, name):
         return chained(source_course(scene, name))
+    if 'brainShiftV1' in live.scene.properties:
+        live.step('Position the head with the selected craniotomy uppermost',
+                  {'slot': 'right', 'operation': 'position', 'duration': .1,
+                   'position': site_up_position(landmarks['outwardRasUnit'])})
     right.action('Inspect the positioned head and the planned approach', 'inspect')
     # The assistant's idle instrument starts beside the entry; park it clear of the incision.
     left.withdraw('Park the idle left instrument clear of the planned incision')

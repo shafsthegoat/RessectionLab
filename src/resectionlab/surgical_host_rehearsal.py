@@ -73,6 +73,10 @@ PORT_RADIUS_MM = 2.5
 # ring, so the trailing guard post stays inside cut bone on a digital circle
 # and the trough reaches outer bone lying below a thin flap edge.
 BLADE_CORRIDOR_MM = 4.
+# The guarded cutter's axis runs 1.2 mm outside the flap radius (kerf_course in
+# scripts/host_rehearsal_actions.py) with a 0.75 mm cutter, so it removes bone
+# whose cell lies within about 2.7 mm of the flap radius; bone 3 mm out is retained.
+KERF_CLEAR_MM = 3.
 # assumed-research: host rehearsals declare a faster CUSA V3 capacity than the
 # 2 mm3/s default (see ``host_cusa_profile``).
 HOST_CUSA_MM3_PER_SECOND = 40.
@@ -163,7 +167,7 @@ def _provenance(values):
     return values[0] if len(values) == 1 else 'mixed: ' + ', '.join(values)
 
 
-def host_roles(case):
+def host_roles(case, *, include_source_tracts=False):
     """Boolean host-grid masks by operative role, their source provenance and the tract bundles.
 
     Under a lesion that replaced host tissue in the active masks, the healthy
@@ -178,7 +182,8 @@ def host_roles(case):
             if name != 'brain':
                 unclassified.append(name)
             continue
-        source = (case.source_compartments or {}).get(name, mask) if role in _BRAIN_ROLES else mask
+        source_member = role in _BRAIN_ROLES or (include_source_tracts and role == 'tract')
+        source = (case.source_compartments or {}).get(name, mask) if source_member else mask
         source = np.asarray(source, dtype=bool)
         sources.setdefault(role, []).append(layer.get('provenance'))
         if role == 'tract':
@@ -662,8 +667,53 @@ def burr_hole(role, shape, affine, centre, flap_cells, *, spacing_mm, bone_radiu
     return {'pilotCenterMm': world((top + bottom) / 2.).tolist(), 'portCells': sorted(map(int, port))}
 
 
+def fixation_anchors(bone_body, bone, shape, affine, centre, *, spacing_mm, bone_radius_mm):
+    """Two outer rim cells of the bone flap, one each side of the hinge axis, that a plate can fix.
+
+    The engine fixes an anchor to the first retained bone cell 2, 3 or 4 mm
+    along the anchor's first seam edge. On a curved calvarium the outer rim
+    cells step outward into scalp, and the kerf removes bone up to about 2.7 mm
+    outside the flap, so the generic anchor choice can find no retained bone.
+    Each anchor here is the highest flap cell of its column whose seam
+    direction reaches bone beyond the kerf (``KERF_CLEAR_MM`` outside the flap
+    radius) and outside the burr-hole port, ranked as the generic choice ranks them.
+    """
+    flap = np.zeros(shape, dtype=bool)
+    flap.flat[bone_body['cells']] = True
+    port = set(bone_body['portCells'])
+    first = {}
+    for a, b in bone_body['seamEdges']:
+        first.setdefault(int(a), int(b))
+    inverse = np.linalg.inv(affine)
+    best = {}
+    for cell, neighbour in first.items():
+        ijk = np.unravel_index(cell, shape)
+        if ijk[2] != np.flatnonzero(flap[ijk[0], ijk[1]])[-1]:
+            continue
+        origin, stationary = (affine[:3, :3] @ np.array(np.unravel_index([cell, neighbour], shape))).T + affine[:3, 3]
+        direction = stationary - origin
+        for distance in (2., 3., 4.):
+            index = np.rint(inverse[:3, :3] @ (origin + direction * distance) + inverse[:3, 3]).astype(int)
+            if np.any(index < 0) or np.any(index >= shape):
+                break
+            radial = math.hypot(index[0] - centre[0], index[1] - centre[1]) * spacing_mm
+            candidate = int(np.ravel_multi_index(index, shape))
+            if bone[tuple(index)] and not flap[tuple(index)] and candidate not in port \
+                    and radial >= bone_radius_mm + KERF_CLEAR_MM:
+                side = 1 if ijk[0] > centre[0] else -1
+                # As the generic rank: lateral, away from the hinge (-j), outward (+k).
+                rank = side * (ijk[0] - centre[0]) - .45 * (ijk[1] - centre[1]) + .45 * ijk[2]
+                if side not in best or rank > best[side][0]:
+                    best[side] = (rank, cell)
+                break
+    if set(best) != {-1, 1}:
+        raise ValueError('HOST_REHEARSAL_NO_FIXABLE_BONE_ANCHOR')
+    return [best[-1][1], best[1][1]]
+
+
 def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22., half_width_mm=75.,
-                         depth_mm=110., above_mm=56., epidural_mm=EPIDURAL_PLANE_MM):
+                         depth_mm=110., above_mm=56., epidural_mm=EPIDURAL_PLANE_MM,
+                         operative_scenario=False):
     """Return the derived working-grid case, its region mapping and the operative landmarks.
 
     The study needs layers declaring scalp or skin, skull, cerebral cortex,
@@ -676,7 +726,7 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
     from .surgical_scene import from_case
 
     host = thaw_json(case.metadata)
-    roles, tracts, provenance = host_roles(case)
+    roles, tracts, provenance = host_roles(case, include_source_tracts=operative_scenario)
     entry = plan_entry(case, roles, outward=outward)
     # The grid reaches far enough above the entry to hold the reflected scalp roll.
     shape, affine, centre = working_frame(entry, spacing_mm=spacing_mm, half_width_mm=half_width_mm,
@@ -755,6 +805,9 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
     bone_body['bladeCorridorReachMm'] = BLADE_CORRIDOR_MM + .05
     bone_body.update(burr_hole(final_role, shape, affine, centre, bone_body['cells'], spacing_mm=spacing_mm,
                                bone_radius_mm=bone_radius_mm))
+    bone_body['anchorCells'] = fixation_anchors(
+        bone_body, final_role['cortical_bone'] | final_role['cancellous_bone'], shape, affine, centre,
+        spacing_mm=spacing_mm, bone_radius_mm=bone_radius_mm)
     exposure['boneRest'] = rest_declaration(shape, affine, bone_body)
     exposure['instrumentGeometryRevision'] = 3
     # Beyond the craniotomy the curved scalp lies below the dural plane; the
@@ -799,15 +852,45 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
         'surgical_properties': properties,
         'data_case': {**dict(host.get('data_case') or {}), 'derived_from_case_hash': case.semantic_hash},
     }
-    references = (*case.source_refs, SourceRef('host-rehearsal-working-grid', 'derived://host-rehearsal/v2/'
+    version = 'v3' if operative_scenario else 'v2'
+    references = (*case.source_refs, SourceRef('host-rehearsal-working-grid', f'derived://host-rehearsal/{version}/'
                                                 + case.semantic_hash.removeprefix('sha256:'), provenance='estimated'))
-    derived = CaseData(case_id=case.case_id + '-OPERATIVE-REHEARSAL-v2', revision=1, affine=affine, mri=image,
+    derived = CaseData(case_id=case.case_id + '-OPERATIVE-REHEARSAL-' + version, revision=1, affine=affine, mri=image,
                        compartments=compartments, source_refs=references,
                        unknowns=tuple(sorted({*case.unknowns, 'dura_assumed', 'epidural_plane_assumed',
                                               'subgaleal_plane_assumed', 'skull_estimate_gaps_filled',
                                               'working_grid_resampled'})),
                        metadata=metadata)
     scene = from_case(derived, mapping)
+    if operative_scenario:
+        from dataclasses import replace
+        from . import surgical_brain_shift as shift, surgical_cusa_v4 as selective
+        from . import surgical_functional_mapping as functional, surgical_injury as injury
+        from . import surgical_navigation as navigation, surgical_suction_traction as traction
+        from . import surgical_vessel_bleeding as bleeding
+        properties['operativeExposureV1']['bodyDisplacementModel'] = 'transformed-body-exclusive-v1'
+        # Host anatomical ownership stays exclusive. An anatomical tract estimate
+        # may nevertheless cross a generated lesion or another tract estimate.
+        properties['hostTractMembershipV1'] = {
+            'frame': 'source-working-grid',
+            'regions': {name + ' (tract)': bleeding._runs(np.flatnonzero(membership[name]))
+                        for name in sorted(tracts)},
+            'provenance': provenance.get('tract', 'unknown'),
+        }
+        del properties['cusaV3']
+        properties.update({
+            selective.PROPERTY: selective.default_profile(contact_frame=selective.CURRENT_MATERIAL_FRAME),
+            traction.PROPERTY: traction.default_profile(),
+            injury.PROPERTY: injury.default_profile(shared_clock=True),
+            functional.PROPERTY: functional.declaration(anatomy_only=True),
+            shift.PROPERTY: shift.default_property(scene), navigation.PROPERTY: navigation.default_property(),
+        })
+        # A preparation without vessels lacks the segment evidence the bleeding
+        # law requires; it must never acquire fictitious vessel geometry.
+        if any(row['material'] == 'vessel' for row in mapping):
+            properties[bleeding.PROPERTY] = bleeding.declare(labels, mapping, affine)
+        derived = replace(derived, metadata=metadata)
+        scene = from_case(derived, mapping)
     tumour = owner['Tumour rim'] | owner.get('Tumour core', absent)
     landmarks = {
         'caseHash': derived.semantic_hash, 'sceneId': scene.identity, 'sourceCaseId': derived.case_id,
