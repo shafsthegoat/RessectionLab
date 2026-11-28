@@ -156,6 +156,59 @@ the assistant's tissue purchase, and the exposed rim alone gives little
 evidence about bleeding under the dressing. The compact preoperative scan
 has overlapping provenance and scale labels.
 
+**Shift-aware suction on the same operation.** Iteration 05 shares every
+action and state through 349 with iteration 04. The new left-hand grip at 350
+continues to load its spring when the tissue settles during the right-hand
+CUSA stroke. The operator can see the simulated grip and its release reason
+in the observed readout. Force, hidden cell identities and the exact
+remaining target belong to the simulator debrief. The head and gravity
+setting, generated lesion, healthy anatomy and public mapping evidence stay
+the same across the comparison. Only the structural T1 is an observed image
+reference inside this portable package. Its MRA-derived vessel references
+are estimates. The synthetic case has no tumour-patient procedure declaration
+or training admission.
+
+Under the same movement, the revised 20% vacuum grip reached 5.265 mN
+against its assumed 16.754 mN limit and remained engaged. The operator
+deactivated the suction at 357 and withdrew both tools. In a separately saved
+control, changing only aspiration to 5% lowered the limit to 4.188 mN. The
+grip released during action 356 and the engine assigned a two-cell cortical
+avulsion. The scripted operator received the completed action about 9.85
+simulated seconds later. The observed release and model injury describe the
+assumed suction law. A patient's tissue-failure load is unknown.
+
+The operator inspected the covered centre, then twice measured the exposed
+edge before stopping resection at action 379. The two 20 s intervals gained
+0.850 and 0.831 mm³. The 458-action branch then completed closure. Twelve of seventeen
+tumour-bed ooze sites still emitted at closure, with 9.957 mm³ cumulative
+model blood loss and a final rate of 0.0551 mm³/s. Haemostasis beneath the
+dressing remained unknown. The episode sampled 8 mm³ of generated rim and
+removed 71 mm³ of access brain. Neither the unchanged 13,688 mm³ residual
+nor the hidden flow rate was available to the operator. The saved case
+SHA-256 is `438617888d964db360f161a385340955031f4b86768e22e1d45544dbb7dd74b0`.
+
+The forced-reference replay reproduced all 459 boundary states, the ordered
+actions and the complete closure snapshot. The two 118 s native recordings
+show 47 excerpts from positioning through closure at 1440 × 900 and 1050 × 720.
+The oblique view of action 356 shows both shafts and the sampled cortical lip.
+The 20% and 5% fields appear nearly identical. The visible grip readout reports
+the different outcomes. The two contused cells in the lower-vacuum trial can
+be identified in the simulator debrief. On the compact view the grip readout
+obscures the end of the previous surface observation at actions 350, 351, 356
+and 357. The separately captured stop panel at 379 shows the covered centre,
+recurrent edge fluid and uncertainty under the dressing.
+
+Iteration 05 is on the research drive under
+`qc/surgical-realism-20261127/2026-11-28-05-shift-aware-rehearsal/`.
+All 360 payload files passed readback. The independent AI proxy scored
+opening 3, resection 2, haemostasis 2, tissue behaviour 2 and instruments 3
+out of five. It could follow the bone lift and the decision to stop, but
+could not identify the inner-wall tissue, verify suction purchase or judge
+refill directly from the field. No clinician score is available. The
+pooled guided median and p95 improved against the contemporaneous control,
+while the scalp-only p95 rose 9.5 ms. The latency and face-validity gates
+remain open. [Timing protocol and results](rehearsal-performance.md)
+
 ## Interactive operative practice
 
 A verified generated checkpoint can start a separate editable episode. The child retains its source, target, physical model, action prefix and original target volume. In Rehearse, mouse or keyboard input proposes an instrument pose. Place, move, activate, apply and withdraw send checked actions to the engine. A contact-limited advance leaves the instrument at its accepted endpoint. Saving and reopening restores the independent episode. [Practice from an accepted state](desktop-workflow.md#practice-from-an-accepted-engine-state)

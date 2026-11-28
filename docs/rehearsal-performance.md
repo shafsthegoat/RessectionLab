@@ -4,6 +4,37 @@
 
 This work is merged onto the vascular parity line (`shaf/medivis-vascular-parity-20261125`, merge `bcf3be83` on `f2562cae`). The parity line changed the same engine and renderer code after the performance branch was frozen, so the merge re-applies the performance work onto the current code. The sections below retain the EDEN1277 operative measurements, the merged-line benchmarks and the original November 21 comparison on the performance branch.
 
+### Cold and warm reopening of the shift-aware operation
+
+The 458-action CTRL_1277 episode reopened in **801.14 s cold** from an empty
+verification cache, including 1.48 s to load the case and 799.66 s to inspect
+and replay it. The warm run took **4.94 s** in a second desktop-bridge process,
+with two verified-cache hits, zero misses and zero publications. The ordered
+history digest was
+`8fe7a2293a4829656bf585de8c93ecba1d567b7363c202812e3ac65d4c042217`
+in both processes. The backend was forced to C++ for its supported numerical
+paths. Python ran the authoritative procedure orchestration. The package and
+cache were on the internal SSD. Brief source tests and a renderer compilation
+overlapped part of the cold replay. The two cases below have different action
+histories. Individual click-to-frame measurements use the separate matched
+desktop protocol.
+
+Four paired hidden-desktop runs on the intact recovered host used the same
+24 guided clicks and three excluded dwell commands, alternating which build
+ran first. The 96 timed clicks per build matched their commanded camera
+and authoritative state. The pooled input-to-visible median/p95 changed from
+239.7/959.5 ms to 234.4/890.0 ms. For the 68 scalp clicks per build the
+figures were 238.0/1,090.4 ms and 229.0/1,099.9 ms. The scalp p95 increased
+9.5 ms. The final guided p95 is 139.5 ms above the earlier 750.5 ms frozen
+repeat. The original 969.6 ms first-run p95 is also retained below.
+
+On the separate canonical source, the 25 measured inputs took 329.4/959.7 ms
+against the prior delivery's 319.0/871.7 ms. Its measured camera poses
+matched exactly. One coordinate in a subsequent excluded dwell differed by
+2.84 × 10⁻¹⁴ mm. All nine processes reached the expected saved states. The
+performance gate remains unmet. The raw results and frozen protocol are in
+the [iteration 05 drive archive](local-storage-ledger.md).
+
 ### Cold and warm reopening of the 459-action corridor operation
 
 The EDEN2020 CTRL_1277 material-frame rehearsal closed with 447 fully accepted
