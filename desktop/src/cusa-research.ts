@@ -4,6 +4,7 @@ type View = SurgicalView | null | undefined;
 type Model = {enabled: true; profile: Record<string, unknown>};
 type ParameterSpec = {label: string; min: number; max: number; default: number};
 export const SELECTIVE_CUSA_SCHEMA = 'resectionlab.cusa-selective.v4';
+const SUCTION_TRACTION_SCHEMA = 'resectionlab.suction-traction.v2';
 
 function declaredModel(view: View, key: string, schema: string): Model | null {
   const value = (view?.physics ?? view?.scene?.physics)?.[key];
@@ -19,7 +20,7 @@ export function cusaContactModel(view: View): Model | null {
 
 export function aspirationParameterSpecs(view: View, instrument: string | undefined): Record<string, ParameterSpec> {
   if (instrument === 'frazier_suction') {
-    const vacuum = declaredModel(view, 'suctionTractionV1', 'resectionlab.suction-traction.v2')?.profile.defaultAspiration;
+    const vacuum = declaredModel(view, 'suctionTractionV1', SUCTION_TRACTION_SCHEMA)?.profile.defaultAspiration;
     return typeof vacuum === 'number' ? {aspiration: {label: 'Suction vacuum fraction', min: 0, max: 1, default: vacuum}} : {};
   }
   if (instrument !== 'cusa') return {};
@@ -45,6 +46,19 @@ export function cusaActionParameters(view:SurgicalView|null|undefined,slot:strin
   // Historical native requests have no duty parameter; retain their admission.
   const {duty:_,...supported}=parameters;
   return supported;
+}
+
+/** Opt new manual grips into the shift-aware hold when the saved scene supports it. */
+export function suctionActionParameters(view:View,slot:string,operation:string,parameters:Record<string,number>):Record<string,number> {
+  const {suctionTractionShiftRevision:_, ...draft}=parameters;
+  const manual='suctionTractionShiftRevision' in parameters?draft:parameters;
+  const hand=view?.slots[slot];
+  if(!view?.operativeExposureV1||!view.brainShiftV1||!view.holds||view.holds[slot]||hand?.instrument!=='frazier_suction'||
+      (operation!=='activate'&&operation!=='apply'))return manual;
+  const model=declaredModel(view,'suctionTractionV1',SUCTION_TRACTION_SCHEMA);
+  if(!model||model.profile.holdFrameRevision===1||hand.parameters?.suctionTractionShiftRevision===1)return manual;
+  const vacuum=manual.aspiration??hand.parameters?.aspiration??model.profile.defaultAspiration;
+  return typeof vacuum==='number'&&vacuum>0&&vacuum<=1?{...manual,suctionTractionShiftRevision:1}:manual;
 }
 
 export const cusaParameterSpecs={

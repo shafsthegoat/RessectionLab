@@ -857,7 +857,10 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     surgicalView&&proximityLayers.length&&geometrySource?tipProximity(surgicalView.slots,displayedSurgical?.selectedSlot,proximityLayers,
     geometrySource.shape,geometrySource.affine,{removed:new Set(surgicalView.removed),toSource:shiftField??undefined}):null,
     [surgicalView,proximityLayers,geometrySource,displayedSurgical?.selectedSlot,shiftField,sourceAsset,teachingAudit]);
-  const scenarioLines=useMemo(()=>scenarioReadout(surgicalView,proximity,teachingAudit),[surgicalView,proximity,teachingAudit]);
+  const scenarioLines=useMemo(()=>{
+    const lines=scenarioReadout(surgicalView,proximity,teachingAudit);
+    return displayedSurgical?.preview?lines.filter(line=>line.tone!=='suction'):lines;
+  },[surgicalView,proximity,teachingAudit,displayedSurgical?.preview]);
   const latestReading=fieldPresentation?latestOperatorReading(surgicalView):null;
   const filmReadingKey=latestReading?.kind==='navigation'?'nav':latestReading?.kind==='surface-fluid-inspection'?'local-field':latestReading?.category==='mapping'?'map':null;
   const filmReading=scenarioLines.find(line=>line.key===filmReadingKey);
@@ -1142,6 +1145,8 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
             <span>{displayedSurgical?.preview?'Preview':modelDisplayPending?'Preparing accepted state':settings.microscope?.inspectionTransparency||settings.microscope?.inspectionCutaway?'Inspection only · anatomy exposed by view':settings.operativeView==='surgeon'?'Opaque microscope':Object.values(settings.layerOpacity??{}).some(o=>o<1)?'Inspection only · transparent anatomy':'External scalp overview'}</span>
             <span>{Object.values(observedSlots(surgicalView)).filter(s=>s.inserted).map(s=>s.instrument.replaceAll('_',' ')).join(' · ')}</span>
             {filmReading&&<span className="field-observation">{filmReading.text}</span>}
+            {!displayedSurgical?.practiceHud&&scenarioLines.filter(line=>line.tone==='suction').map(line=>
+              <span className="field-observation" key={line.key}>{line.text}</span>)}
             {sourceNote&&<span className="source-surface-note">{sourceNote}</span>}
             {acquiredBrainSection?<span>Gray end faces mark the source volume boundary</span>:
               sourceVolumeBoundary&&<span>Gray vessel ends mark the source volume boundary</span>}
@@ -1423,28 +1428,30 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
                 {right}
               </span>
               <span className="rl-orientation rl-orientation-top">{top}</span>
-              <span className="rl-orientation rl-orientation-bottom">
-                {bottom}
-              </span>
-              <span
-                className="rl-viewer-scale"
-                style={{ width: Math.max(8, scaleMm * pxPerMm) }}
-              >
-                <i />
-                {scaleMm} mm
-              </span>
-              <span className="rl-viewer-slice-note">
-                {props.segmentationOnly ? 'SEGMENTATION ONLY · NO ACQUIRED IMAGE' : props.generatedSignal ? generatedSignalName.toUpperCase() : `SOURCE ${signalName.toUpperCase()}`}
-                {surgicalView ? (displayedSurgical?.preview?" · MODELED PREVIEW":" · MODELED EFFECT OVERLAY") : rehearsalMode ? " · RESEARCH EFFECT OVERLAY" : inspected
-                  ? " · UNEXECUTED TOOL PREVIEW"
-                  : proposalReviewLabel
-                  ? " · ESTIMATE"
-                  : displayedPrior
-                    ? " · PRIOR"
-                    : displayedDiagnostic
-                      ? " · UNREVIEWED DIAGNOSTIC"
-                      : ""}
-              </span>
+              <div className="rl-viewer-slice-footer">
+                <span className="rl-orientation rl-orientation-bottom">
+                  {bottom}
+                </span>
+                <span
+                  className="rl-viewer-scale"
+                  style={{ width: Math.max(8, scaleMm * pxPerMm) }}
+                >
+                  <i />
+                  {scaleMm} mm
+                </span>
+                <span className="rl-viewer-slice-note">
+                  {props.segmentationOnly ? 'SEGMENTATION ONLY · NO ACQUIRED IMAGE' : props.generatedSignal ? generatedSignalName.toUpperCase() : `SOURCE ${signalName.toUpperCase()}`}
+                  {surgicalView ? (displayedSurgical?.preview?" · MODELED PREVIEW":" · MODELED EFFECT OVERLAY") : rehearsalMode ? " · RESEARCH EFFECT OVERLAY" : inspected
+                    ? " · UNEXECUTED TOOL PREVIEW"
+                    : proposalReviewLabel
+                    ? " · ESTIMATE"
+                    : displayedPrior
+                      ? " · PRIOR"
+                      : displayedDiagnostic
+                        ? " · UNREVIEWED DIAGNOSTIC"
+                        : ""}
+                </span>
+              </div>
             </div>
             <div className="rl-slice-scrubber" role="group" aria-label={`${TITLES[plane]} slice navigation`}>
               <button aria-label={`Next ${TITLES[plane]} slice`} title="Next slice" disabled={!navigation||navigation.value>=navigation.max-1e-6} onClick={()=>navigation&&changeSlice(plane,navigation.value+navigation.step)}><ChevronUp size={15}/></button>

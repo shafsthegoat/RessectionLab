@@ -2070,6 +2070,9 @@ export class VolumeRenderer {
     this.surgicalSlots??=new Map();
     this.displayWork.surgicalUpdates++;
     const {pose,path,selectedSlot,mode}=interaction;const view=interaction.preview??interaction.view;
+    const navigationInstrument=view.navigationV1?.instrument;
+    const instrumentFor=(id:string)=>view.catalog.find(tool=>tool.id===id)??
+      (navigationInstrument?.id===id?navigationInstrument:undefined);
     if(this.panes?.anatomy){
       this.panes.anatomy.dataset.surgicalStateId=view.stateId;
       this.panes.anatomy.dataset.removedCells=String(view.removed.length);
@@ -2128,7 +2131,7 @@ export class VolumeRenderer {
       if(view.planarBladeManeuver&&name!=='left'&&!recordedSlot.inserted)continue;
       const effective=interaction.effectiveActivation?.[name];
       const slot=typeof effective==='boolean'?{...recordedSlot,active:effective}:recordedSlot;
-      const tool=view.catalog.find(t=>t.id===slot.instrument);if(!tool)continue;
+      const tool=instrumentFor(slot.instrument);if(!tool)continue;
       retained.add(name);const key=surgicalToolGeometryKey(tool,slot),old=this.surgicalSlots.get(name);
       if(old?.key===key)updateSurgicalToolMesh(old.group,slot);
       else {
@@ -2155,7 +2158,7 @@ export class VolumeRenderer {
     this.surgicalGhost.visible=!interaction.readOnly&&!this.parkedGhost(interaction)&&
       (mode!=='navigate'||(!interaction.practiceHud&&this.workspaceSettings?.operativeView!=='surgeon'));
     this.surgicalGhost.position.set(...pose.position);this.surgicalGhost.quaternion.set(...pose.quaternion);
-    const selected=view.slots[selectedSlot],tool=selected?view.catalog.find(t=>t.id===selected.instrument):undefined;
+    const selected=view.slots[selectedSlot],tool=selected?instrumentFor(selected.instrument):undefined;
     const ghostSlot=selected?{...selected,parameters:{...selected.parameters,...interaction.parameters},position:[0,0,0] as Point3,quaternion:[0,0,0,1] as [number,number,number,number]}:null;
     const ghostKey=tool&&ghostSlot?surgicalToolGeometryKey(tool,ghostSlot,true):null;
     if(ghostKey!==this.surgicalGhostKey){

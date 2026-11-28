@@ -279,19 +279,24 @@
   left: 50%;
   top: 7px;
 }
+.rl-viewer-slice-footer {
+  position: absolute;
+  inset-inline: 10px;
+  bottom: 7px;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: end;
+  column-gap: 8px;
+  pointer-events: none;
+}
 .rl-orientation-bottom {
   left: 50%;
-  bottom: 18px;
+  bottom: calc(100% + 3px);
 }
 .rl-viewer-scale {
-  position: absolute;
-  left: 11px;
-  bottom: 8px;
   font-size: 7px;
   color: #6f8c9c;
-  pointer-events: none;
   text-align: center;
-  height: 11px;
   line-height: 10px;
   white-space: nowrap;
 }
@@ -304,9 +309,7 @@
   border-right: 1px solid #5d7787;
 }
 .rl-viewer-slice-note {
-  position: absolute;
-  right: 9px;
-  bottom: 7px;
+  text-align: right;
   color: #577080;
   font-size: 6px;
   letter-spacing: 0.12em;

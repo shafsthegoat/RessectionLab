@@ -61,6 +61,40 @@ test('activation updates material and recorded transform; parameter and tool exc
   r.setSurgical({...input,view,parameters:{radiusMm:3}});assert.notEqual(r.surgicalGhost.children[0],ghost);assert.equal(r.surgicalSlots.get('left').group,left);
   r.setSurgical({...input,view,selectedSlot:'right'});assert.equal(r.surgicalGhost.children[0].name,'instrument:micro_scissors');assert.equal(r.surgicalSlots.get('right').group,right);
 });
+test('scene navigation pointer uses accepted capsules and stays hidden when withdrawn from the operative field',()=>{
+  const r=renderer(),input=interaction(),id='navigation_pointer';
+  const pointer={...tool(id),radiusMm:1};
+  const contactGeometry=[
+    {a:[0,0,-40],b:[0,0,-2],radiusMm:.5,part:'shaft'},
+    {a:[0,0,-2],b:[0,0,0],radiusMm:1,part:'working'},
+  ];
+  const accepted={...slot(id),inserted:true,contactGeometry,quaternion:[0,Math.SQRT1_2,0,Math.SQRT1_2]};
+  const view={...input.view,navigationV1:{instrument:pointer},slots:{...input.view.slots,right:accepted}};
+  const before=structuredClone(view);
+  r.setSurgical({...input,view,selectedSlot:'right',insertedInstrumentsOnly:true,readOnly:true});
+  const mesh=r.surgicalSlots.get('right').group;
+  assert.equal(mesh.name,'instrument:'+id);
+  assert.equal(mesh.userData.physicsContactGeometry,true);
+  assert.deepEqual(mesh.position.toArray(),accepted.position);
+  assert.deepEqual(mesh.quaternion.toArray(),accepted.quaternion);
+  mesh.updateMatrixWorld(true);
+  for(const envelope of contactGeometry){
+    const capsule=mesh.getObjectByName('instrument:'+envelope.part).children[0];
+    const a=new THREE.Vector3(...envelope.a),b=new THREE.Vector3(...envelope.b);
+    assert.equal(capsule.geometry.parameters.radius,envelope.radiusMm);
+    assert.equal(capsule.geometry.parameters.height,a.distanceTo(b));
+    assert(capsule.getWorldPosition(new THREE.Vector3()).distanceTo(mesh.localToWorld(a.lerp(b,.5)))<1e-9);
+    assert.equal(capsule.material.depthTest,true);
+  }
+  assert.equal(r.surgicalGhost.visible,false);
+  assert.equal(r.surgicalGhost.children[0].name,'instrument:'+id);
+  assert.deepEqual(view,before);
+  r.setSurgical({...input,view:{...view,navigationV1:undefined},insertedInstrumentsOnly:true,readOnly:true});
+  assert.equal(r.surgicalSlots.has('right'),false);
+  const withdrawn={...view,slots:{...view.slots,right:{...accepted,inserted:false}}};
+  r.setSurgical({...input,view:withdrawn,insertedInstrumentsOnly:true,readOnly:true});
+  assert.equal(r.surgicalSlots.has('right'),false);
+});
 test('observed effective activation colors both tools without mutating latched state and hides the editable ghost',()=>{
   const r=renderer(),input=interaction(),before=structuredClone(input.view);
   r.setSurgical({...input,readOnly:true,effectiveActivation:{left:true,right:false}});

@@ -1,5 +1,6 @@
 import copy
 import json
+import zlib
 
 import numpy as np
 import pytest
@@ -7,8 +8,9 @@ import pytest
 from scripts.generated_glioma_walkthrough_case import build_glioma_case
 from resectionlab import surgical_functional_mapping, surgical_navigation
 from resectionlab import surgical_brain_shift as shift, surgical_vessel_bleeding as bleeding
+from resectionlab import surgical_suction_traction as traction
 from resectionlab.surgical_engine import SurgicalEngine
-from resectionlab.surgical_frame_replay import SurgicalFrameCache
+from resectionlab.surgical_frame_replay import SurgicalFrameCache, _ObservedFrames
 from resectionlab.surgical_operator_observation import project
 from resectionlab.surgical_replay_cache import SurgicalReplayCache
 from resectionlab.surgical_scene import SurgicalScene, propagate_original_target_memberships
@@ -36,6 +38,57 @@ def step(engine, action):
 
 def inspect_field():
     return {'slot': 'left', 'operation': 'inspect', 'duration': .2, 'bedSiteRasMm': [32., 32., 57.]}
+
+
+def test_revised_suction_feedback_tracks_the_native_other_hand_release_and_only_its_boundary(scene):
+    from test_surgical_brain_shift import open_access, with_properties
+
+    engine = SurgicalEngine(with_properties(scene, suctionTractionV1={'schema': traction.SCHEMA},
+        brainShiftV1=shift.default_property(scene, settlingSeconds=.8, settlingSteps=2)))
+    step(engine, {'slot': 'left', 'operation': 'configure', 'clockRevision': 1, 'duration': .1})
+    open_access(engine)
+    survey = {'slot': 'right', 'operation': 'inspect', 'duration': .5}
+    step(engine, survey)
+    assert engine.state['brainShiftV1']['level'] == 1
+    seated = [36., 36., 58.]
+    engine.state['slots']['left'].update(instrument=traction.INSTRUMENT, position=seated,
+                                         quaternion=[1., 0., 0., 0.], inserted=True)
+    assert 'suctionGrip' not in project(engine, engine.state_id)
+    step(engine, {'slot': 'left', 'operation': 'activate', 'duration': .05,
+                  'parameters': {'aspiration': .2, traction.SHIFT_REVISION_PARAMETER: 1}})
+    assert project(engine, engine.state_id)['suctionGrip'] == {'left': {'engaged': True}}
+    off = engine.clone()
+    step(off, {'slot': 'left', 'operation': 'apply', 'duration': .1, 'parameters': {'aspiration': 0.}})
+    assert project(off, off.state_id)['suctionGrip'] == {'left': {'engaged': False, 'release': {
+        'reason': 'vacuum-off', 'actionNumber': len(off.actions),
+        'elapsedSeconds': off.state[traction.PROPERTY]['releases'][-1]['timeSeconds']}}}
+
+    sampled = _ObservedFrames.from_engine(engine)
+    sampled._frames = []
+    sampled._next_frame_time = engine.state['elapsedSeconds']
+    receipt = step(sampled, {**survey, 'duration': .65})
+    assert any(event['kind'] == 'suction_hold_released' and event['slot'] == 'left' for event in receipt['events'])
+    endpoint = sampled.snapshot()
+    release, = sampled.state[traction.PROPERTY]['releases']
+    expected = {'left': {'engaged': False, 'release': {
+        'reason': 'hold-force-exceeded', 'actionNumber': len(sampled.actions), 'elapsedSeconds': release['timeSeconds']}}}
+    assert project(sampled, sampled.state_id)['suctionGrip'] == expected
+    assert sampled.snapshot() == endpoint
+
+    for frame in sampled._frames:
+        engine.state = json.loads(zlib.decompress(frame['state']))
+        grips = project(engine, frame['stateId'])['suctionGrip']
+        if engine.state[traction.PROPERTY]['releases']:
+            assert grips == expected
+            break
+        assert grips == {'left': {'engaged': True}}
+    else:
+        pytest.fail('Expected a recorded native microstep containing the release')
+    assert sampled.state['slots']['left']['position'] == seated
+    step(sampled, {**survey, 'duration': .1})
+    assert 'release' not in project(sampled, sampled.state_id)['suctionGrip']['left']
+    sampled.state['slots']['left'].update(instrument='irrigation', inserted=False)
+    assert 'suctionGrip' not in project(sampled, sampled.state_id)
 
 
 def test_assessment_is_bound_to_observations_and_reconstructed_at_the_exact_boundary(scene, tmp_path):

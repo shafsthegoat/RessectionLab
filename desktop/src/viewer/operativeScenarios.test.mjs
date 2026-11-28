@@ -29,7 +29,7 @@ test('navigation reads the latest screen reading and separates rehearsal truth',
   assert.equal(latestNavigation(view).index,1);
   const lines=scenarioReadout(view,null,true);
   assert.deepEqual(lines.map(l=>l.tone),['navigation','truth']);
-  assert.equal(lines[0].text,'Navigation · image shows Cortex · 14.3 mm to planned tumour · uncompensated for shift');
+  assert.equal(lines[0].text,'Navigation · image shows Cortex · 14.3 mm to nearest preoperative tumour voxel centre · uncompensated for shift');
   assert.equal(lines[1].text,'Rehearsal truth · navigation off 6.4 mm · tumour actually 9.8 mm away · edge moved 4.1 mm');
 });
 
@@ -45,6 +45,20 @@ test('brain shift, bleeding with kind UNKNOWN and injury lines',()=>{
   assert.match(text[2],/^Injury recorded · contused 2 mm³ · lacerated 1 mm³ · 1 vessel cells · cst$/);
   assert.equal(bleedingSummary(view.vesselBleedingV1).unknown,1);
   assert.deepEqual(scenarioReadout({...base(),brainShiftV1:{...view.brainShiftV1,started:false}},null,true).map(l=>l.text),['Brain shift scenario · begins at dural opening']);
+});
+
+test('teaching audit distinguishes slow tumour-bed ooze from sealed vascular wounds',()=>{
+  const ooze={wounds:{},bloodLossMm3:9.957,tumourOozeMm3:9.957,rateMm3PerSecond:.055124,
+    oozeCells:{3:[1,1,3,0,0,.4],5:[1,1,5,1,0,.3]}};
+  const view={...base(),metrics:{elapsedSeconds:994},vesselBleedingV1:ooze};
+  const line=v=>scenarioReadout(v,null,true).find(row=>row.key==='bleed').text;
+  assert.equal(line(view),'Bleeding · modelled tumour-bed ooze · 1 active site · loss 10.0 mm³ · 0.0551 mm³/s');
+  assert.equal(practiceStatus(view,undefined,true).urgent.text,'Bleeding 0.0551 mm³/s');
+  assert.equal(scenarioReadout(view).some(row=>row.key==='bleed'),false);
+  assert.equal(practiceStatus(view).urgent,null);
+  const sealed={kind:'vein',sealFraction:1,rateMm3PerSecond:0,lossMm3:2};
+  assert.match(line({...view,vesselBleedingV1:{...ooze,wounds:{v:sealed}}}),/vascular wounds sealed · modelled tumour-bed ooze/);
+  assert.doesNotMatch(line({...view,vesselBleedingV1:{...ooze,rateMm3PerSecond:0,oozeCells:{}}}),/active site|sealed|mm³\/s/);
 });
 
 test('practice status is one line: clock, target removal, blood loss and the most urgent finding',()=>{
@@ -240,6 +254,23 @@ test('host rehearsal reads only the state-bound operator projection, including m
   assert.match(lines.find(l=>l.key==='map').text,/functional response UNKNOWN.*Arcuate 5.0 mm/);
   assert.match(lines.find(l=>l.key==='local-field').text,/action 6.*4 mm radius.*2.0 mm³ visible mixed fluid/);
   assert.match(scenarioReadout(v,null,true).find(l=>l.key==='nav').text,/Private/);
+});
+
+test('suction grip feedback uses only the displayed operator observation and distinguishes the release boundary',()=>{
+  const stateId='boundary';
+  const view={...base(),stateId,operativeExposureV1:{},holds:{left:{cells:[8263]}},
+    history:[{events:[{kind:'suction_hold_released',slot:'left',loadN:38}]}]};
+  const operatorObservationV1={stateId,navigation:null,mapping:{},fieldInspection:null};
+  const line=(grip,observedState=stateId)=>scenarioReadout({...view,operatorObservationV1:{
+    ...operatorObservationV1,stateId:observedState,suctionGrip:{left:grip}}}).find(item=>item.tone==='suction');
+  assert.equal(scenarioReadout(view).find(item=>item.tone==='suction'),undefined);
+  assert.equal(line({engaged:true},'old-state'),undefined);
+  assert.equal(line({engaged:true}).text,'Simulated left suction · grip engaged at this state');
+  const release=line({engaged:false,release:{reason:'hold-force-exceeded',actionNumber:356,elapsedSeconds:341.24}});
+  assert.equal(release.text,'Simulated left suction · grip released under load · action 356 at 341.2 s');
+  assert.equal(line({engaged:false,release:{reason:'vacuum-off',actionNumber:357,elapsedSeconds:342}}).text,
+    'Simulated left suction · grip released with vacuum off · action 357 at 342.0 s');
+  assert.equal(line({engaged:false}).text,'Simulated left suction · no grip at this state');
 });
 
 test('teaching contours and probe tags disappear when returning to operator view while brain deformation persists',async()=>{

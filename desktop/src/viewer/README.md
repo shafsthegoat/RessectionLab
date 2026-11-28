@@ -279,7 +279,7 @@ names what it is.
   through tissue. Linked slices keep the preoperative image.
 - **Navigation** (`navigationV1`): a new pointer reading moves the linked
   cursor to the position the navigation system reports. The readout gives the
-  label the image shows there and the reported distance to the planned tumour,
+  label at that image coordinate and the distance to the nearest voxel centre in the preoperative tumour mask,
   with declared registration uncertainty when supplied. The teaching audit
   adds the true navigation error and distance the target moved. The operator
   can inspect the preoperative slices independently. Double-click transfer of

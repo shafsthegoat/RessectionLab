@@ -7,7 +7,7 @@ import type {OperatorMapping,OperatorNavigation,SurgicalView} from './surgical-t
 import {brainShiftSummary,type BrainShiftViewV1} from './viewer/brainShiftField.ts';
 
 type Point3=[number,number,number];
-export type ScenarioTone='scenario'|'navigation'|'truth'|'estimate'|'unknown'|'injury'|'bleeding';
+export type ScenarioTone='scenario'|'navigation'|'truth'|'estimate'|'unknown'|'injury'|'bleeding'|'suction';
 export interface ScenarioLine {key:string;tone:ScenarioTone;text:string}
 
 export interface NavigationReading {kind:'navigation';reportedImageRasMm:Point3;imageRegion:{regionId:number;name:string;material:string|null}|null;
@@ -33,6 +33,10 @@ export interface TipProximity {tip:Point3;slot:string;instrument:string;
 
 const mm=(n:number|null|undefined,digits=1)=>typeof n==='number'&&Number.isFinite(n)?`${n.toFixed(digits)} mm`:'unknown';
 const ml=(mm3:number)=>mm3<100?`${mm3.toFixed(1)} mm³`:`${(mm3/1000).toFixed(mm3<1000?2:1)} mL`;
+function bleedingRate(mm3PerSecond:number) {
+  const mlPerMinute=mm3PerSecond*.06;
+  return mlPerMinute<.05?`${Number(mm3PerSecond.toPrecision(3))} mm³/s`:`${mlPerMinute.toFixed(1)} mL/min`;
+}
 const familyName:Record<string,string>={motor:'motor',language:'language',vision:'visual',other:'other'};
 
 function requiresObservation(view:SurgicalView|null|undefined) {
@@ -124,8 +128,9 @@ export function bleedingSummary(state:VesselBleedingState|undefined) {
   const wounds=Object.values(state.wounds??{});
   const open=wounds.filter(w=>w.sealFraction<1);
   const count=(kind:string)=>open.filter(w=>w.kind===kind).length;
+  const oozeSites=Object.values(state.oozeCells??{}).filter(site=>site[1]>0&&!site[3]).length;
   return {open:open.length,total:wounds.length,artery:count('artery'),vein:count('vein')+count('sinus'),unknown:count('uncertain'),
-    lossMm3:state.bloodLossMm3,rateMm3PerSecond:state.rateMm3PerSecond,oozeMm3:state.tumourOozeMm3,
+    lossMm3:state.bloodLossMm3,rateMm3PerSecond:state.rateMm3PerSecond,oozeMm3:state.tumourOozeMm3,oozeSites,
     unknownLossMm3:wounds.filter(w=>w.kind==='uncertain').reduce((s,w)=>s+w.lossMm3,0)};
 }
 
@@ -138,9 +143,18 @@ export function fieldInspection(view:SurgicalView,audit=false) {
   return {sample,radiusMm:Number(row.radiusMm),actionNumber:Number(row.actionNumber),columns:Number(row.sampleColumns)};
 }
 
+const suctionReleaseText={'hold-force-exceeded':'grip released under load','vacuum-off':'grip released with vacuum off',
+  'vacuum-reduced':'grip released after vacuum reduction'};
+
 export function scenarioReadout(view:SurgicalView|null|undefined,proximity?:TipProximity|null,audit=false):ScenarioLine[] {
   if(!view)return [];
   const lines:ScenarioLine[]=[];
+  for(const [hand,grip] of Object.entries(currentObservation(view)?.suctionGrip??{})){
+    const release=grip.release;
+    const status=grip.engaged?'grip engaged at this state':release?
+      `${suctionReleaseText[release.reason]} · action ${release.actionNumber} at ${release.elapsedSeconds.toFixed(1)} s`:'no grip at this state';
+    lines.push({key:`suction-grip-${hand}`,tone:'suction',text:`Simulated ${hand} suction · ${status}`});
+  }
   const shift=audit?brainShiftSummary(view.brainShiftV1 as BrainShiftViewV1|undefined):null;
   if(shift)lines.push({key:'shift',tone:'scenario',text:shift.started?
     `Brain shift scenario · peak ${mm(shift.peakMm)}${shift.level<shift.steps?` (settling to ${mm(shift.declaredPeakMm)})`:''} · target moved ${mm(shift.targetMovedMm)}`:
@@ -149,7 +163,7 @@ export function scenarioReadout(view:SurgicalView|null|undefined,proximity?:TipP
   if(nav){
     const {reading,truth}=nav;
     const registered=reading.registration?.declaredTargetErrorRmsMm;
-    lines.push({key:'nav',tone:'navigation',text:`Navigation · image shows ${reading.imageRegion?.name??'outside image'} · ${mm(reading.distanceToPlannedTumourMm)} to planned tumour`+
+    lines.push({key:'nav',tone:'navigation',text:`Navigation · image shows ${reading.imageRegion?.name??'outside image'} · ${mm(reading.distanceToPlannedTumourMm)} to nearest preoperative tumour voxel centre`+
       (typeof registered==='number'?` · declared registration RMS ${mm(registered)}`:'')+' · uncompensated for shift'});
     if(truth)lines.push({key:'nav-truth',tone:'truth',text:`Rehearsal truth · navigation off ${mm(truth.navigationErrorMm)}`+
       (truth.trueDistanceToRemainingTumourMm!=null?` · tumour actually ${mm(truth.trueDistanceToRemainingTumourMm)} away`:'')+
@@ -170,8 +184,13 @@ export function scenarioReadout(view:SurgicalView|null|undefined,proximity?:TipP
   if(bleeding&&(bleeding.total||bleeding.lossMm3>0)){
     const kinds=[bleeding.artery&&`${bleeding.artery} arterial`,bleeding.vein&&`${bleeding.vein} venous`,bleeding.unknown&&`${bleeding.unknown} kind UNKNOWN`].filter(Boolean).join(', ');
     const mixed=bleeding.unknownLossMm3>0&&bleeding.unknownLossMm3<bleeding.lossMm3;
-    lines.push({key:'bleed',tone:'bleeding',text:`Bleeding · ${bleeding.open?`${bleeding.open} open wound${bleeding.open>1?'s':''} (${kinds})`:'wounds sealed'} · loss ${ml(bleeding.lossMm3)}`+
-      (bleeding.rateMm3PerSecond>0?` · ${(bleeding.rateMm3PerSecond*.06).toFixed(1)} mL/min`:'')+
+    const sources=[];
+    if(bleeding.open)sources.push(`${bleeding.open} open wound${bleeding.open>1?'s':''} (${kinds})`);
+    else if(bleeding.total)sources.push('vascular wounds sealed');
+    if(bleeding.oozeSites)sources.push(`modelled tumour-bed ooze · ${bleeding.oozeSites} active ${bleeding.oozeSites===1?'site':'sites'}`);
+    else if(bleeding.oozeMm3>0)sources.push('recorded tumour-bed ooze');
+    lines.push({key:'bleed',tone:'bleeding',text:`Bleeding · ${sources.join(' · ')||'source unspecified'} · loss ${ml(bleeding.lossMm3)}`+
+      (bleeding.rateMm3PerSecond>0?` · ${bleedingRate(bleeding.rateMm3PerSecond)}`:'')+
       (bleeding.unknown||bleeding.unknownLossMm3>0?` · UNKNOWN kind bled at the arterial law${mixed?` (${ml(bleeding.unknownLossMm3)})`:''}`:'')});
   }
   const injury=view.surgicalInjuryV1 as InjuryDisplay|undefined;
@@ -208,7 +227,10 @@ export function practiceStatus(view:SurgicalView,originalTargetMm3?:number|null,
   let urgent:PracticeStatus['urgent']=null;
   const injury=view.surgicalInjuryV1 as InjuryDisplay|undefined;
   const truth=latestNavigation(view,true)?.truth;
-  if(bleeding?.open)urgent={tone:'bleeding',text:`Bleeding${bleeding.rateMm3PerSecond>0?` ${(bleeding.rateMm3PerSecond*.06).toFixed(1)} mL/min`:''}`,detail:`${bleeding.open} open${bleeding.unknown?' · kind UNKNOWN':''}`};
+  if(bleeding&&(bleeding.open||bleeding.oozeSites&&bleeding.rateMm3PerSecond>0)){
+    const detail=bleeding.open?`${bleeding.open} open${bleeding.unknown?' · kind UNKNOWN':''}`:'Modelled tumour-bed ooze';
+    urgent={tone:'bleeding',text:`Bleeding${bleeding.rateMm3PerSecond>0?` ${bleedingRate(bleeding.rateMm3PerSecond)}`:''}`,detail};
+  }
   else if(injury?.eventCount){
     const structures=[...new Set(injury.events.flatMap(e=>e.structures))];
     urgent={tone:'injury',text:`Injury · lacerated ${injury.totalsMm3.lacerated.toFixed(0)} mm³`,...(structures.length?{detail:`${structures[0]}${structures.length>1?` +${structures.length-1}`:''}`}:{})};

@@ -1,7 +1,9 @@
 """Surgeon-facing observation at the displayed boundary. The full view supports separate debrief and geometry."""
 
 import copy
+from math import fsum
 
+from . import surgical_suction_traction as traction
 from .surgical_field_dressing import site as dressing_site
 from .surgical_resection_assessment import opening_survey, reading_indices
 
@@ -87,6 +89,48 @@ def _bipolar_contact(engine):
             'contactDetected': any(event['kind'] == 'local_energy' for event in events)}
 
 
+def _suction_grips(engine, identity):
+    """Report the revised simulated grip at this exact display state."""
+    state = engine.state.get(traction.PROPERTY)
+    if state is None:
+        return {}
+    revision = engine.scene.properties[traction.PROPERTY].get('holdFrameRevision')
+    count = len(engine.actions)
+    boundary = engine.history[-1] if engine.history and engine.history[-1]['stateAfter'] == identity else None
+    result = {}
+    for hand, slot in engine.state['slots'].items():
+        if slot['instrument'] != traction.INSTRUMENT or not slot['inserted']:
+            continue
+        if (revision != traction.HOLD_FRAME_REVISION
+                and slot['parameters'].get(traction.SHIFT_REVISION_PARAMETER) != traction.HOLD_FRAME_REVISION):
+            continue
+        engaged = hand in state['holds'] and hand in engine.state['holds']
+        result[hand] = {'engaged': engaged}
+        if engaged:
+            continue
+        release = next((row for row in reversed(state['releases']) if row['slot'] == hand), None)
+        if not release or release['reason'] not in ('hold-force-exceeded', 'vacuum-off', 'vacuum-reduced'):
+            continue
+        # Confirm an endpoint against its receipt. A force release happens
+        # after a native tick and can appear before its action has a receipt.
+        if boundary:
+            if not any(event['kind'] == 'suction_hold_released' and event['slot'] == hand
+                       and event['reason'] == release['reason'] for event in boundary['events']):
+                continue
+            number = count
+        else:
+            if release['reason'] != 'hold-force-exceeded':
+                continue
+            durations = [row.get('elapsedSeconds') for row in engine.history]
+            if (len(durations) != count or any(seconds is None for seconds in durations)
+                    or release['timeSeconds'] <= fsum(durations) + 1e-9):
+                continue
+            number = count + 1
+        result[hand]['release'] = {'reason': release['reason'], 'actionNumber': number,
+                                   'elapsedSeconds': release['timeSeconds']}
+    return result
+
+
 def project(engine, identity):
     """Build only from accepted instrument settings and explicitly reported readings."""
     readings = engine.state['observations']
@@ -101,6 +145,7 @@ def project(engine, identity):
     decision = engine.state.get('resectionAssessmentV1')
     dressing_count = sum(obj['kind'] == 'hemostat' and obj['status'] == 'intended-retained'
                          for obj in engine.state.get('operativeExposureV1', {}).get('objects', ()))
+    suction = _suction_grips(engine, identity)
     return {'schema': 'resectionlab.operator-observation.v1', 'stateId': identity,
             'elapsedSeconds': engine.state['elapsedSeconds'],
             'frames': {'toolAndField': 'physical-RAS-mm', 'navigationAndRegisteredMapping': 'preoperative-image-RAS-mm',
@@ -111,5 +156,6 @@ def project(engine, identity):
             **_evidence(readings, selected), 'surfaceSurvey': survey, 'dressingSite': dressing_site(engine),
             'intendedRetainedHemostats': dressing_count,
             'bipolarContact': _bipolar_contact(engine),
+            **({'suctionGrip': suction} if suction else {}),
             'decisionEvidence': _evidence(readings, decision) if decision else None,
             'residualEstimateMm3': None, 'functionalMargin': 'UNKNOWN', 'patientOutcome': 'UNKNOWN'}

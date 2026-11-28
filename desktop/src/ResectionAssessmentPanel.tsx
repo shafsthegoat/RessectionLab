@@ -31,16 +31,26 @@ function FieldReadout({row}:{row:SurfaceInspection}) {
 
 function ObservationReadout({evidence}:{evidence:OperatorEvidence|null|undefined}) {
   const nav = evidence?.navigation;
+  const registrationRms = nav?.registration?.declaredTargetErrorRmsMm;
   const mapping = Object.values(evidence?.mapping ?? {});
   const field = evidence?.fieldInspection;
   return <>
-    <p>{nav ? `Pointer sample ${nav.observationIndex + 1} · ${nav.imageRegion?.name ?? 'outside preoperative image'}` +
-      (nav.distanceToPlannedTumourMm != null ? ` · ${nav.distanceToPlannedTumourMm.toFixed(1)} mm to the planned target` : '') +
-      (nav.registration ? ` · assumed RMS registration error ${nav.registration.declaredTargetErrorRmsMm.toFixed(1)} mm` : '') +
-      ' · preoperative image, uncompensated for shift.' : 'Navigation reading UNKNOWN.'}</p>
+    {nav ? <>
+      <p>Last recorded pointer sample {nav.observationIndex + 1} · {nav.imageRegion === null
+        ? 'outside the preoperative image' : `image label ${nav.imageRegion?.name ?? 'UNKNOWN'}`}.
+        {' '}The sample stays fixed as the operative view moves.</p>
+      <p>Registered preoperative image RAS {nav.reportedImageRasMm ? `${ras(nav.reportedImageRasMm)} mm` : 'UNKNOWN'}.
+        {' '}{nav.distanceToPlannedTumourMm == null ? 'Distance to the preoperative tumour mask UNKNOWN.' :
+          `${nav.distanceToPlannedTumourMm.toFixed(1)} mm to the nearest voxel centre in the preoperative tumour mask.`}
+        {' '}{registrationRms == null ? 'Registration error UNKNOWN.' : `Assumed RMS registration error ${registrationRms.toFixed(1)} mm.`}
+        {' '}{nav.shiftCompensation?.startsWith('none:') ? 'Brain shift uncompensated.' : 'Brain shift compensation UNKNOWN.'}</p>
+    </> : <p>Navigation reading UNKNOWN.</p>}
     {mapping.length === 0 && <p>Stimulation evidence UNKNOWN.</p>}
     {mapping.map(sample => <div key={sample.probe}><p>{sample.probe.replaceAll('_',' ')} stimulation,
-      sample {sample.observationIndex + 1} · {mappingText(sample)}
+      sample {sample.observationIndex + 1}
+      {sample.imageAssociation === 'registered-preoperative' && sample.position &&
+        ` · registered preoperative image site RAS ${ras(sample.position)} mm`}
+      {' · '}{mappingText(sample)}
       {sample.unknownFamilies.length > 0 && ` · UNKNOWN for ${sample.unknownFamilies.join(', ')}`}</p>
       {sample.result === 'supplied_evidence' && (sample.evidence?.length ? <ul>{sample.evidence.map((record,i)=>
         <li key={i}>{Object.keys(record).length ? Object.entries(record).map(([k,v])=>
@@ -100,7 +110,7 @@ export function ResectionAssessmentPanel({view, onRecord, busy, aim, onInspect, 
       <summary>{assessment ? 'Record another margin assessment' : 'Assess resection margin'}</summary>
       {open && <fieldset className="surgical-controls" disabled={busy}>
         <legend>Current evidence</legend><ObservationReadout evidence={evidence}/>
-        <p>Aim the draft tip at the operative field. Surface column at physical RAS {ras(aim)} mm.</p>
+        <p>Aim the draft tip at the operative field. Current inspection aim · physical RAS {ras(aim)} mm.</p>
         <button onClick={onInspect} disabled={Object.values(view.slots).some(hand=>hand.active)}>Inspect surface for 2 s</button>
         {Object.values(view.slots).some(hand=>hand.active) && <p>Deactivate both instruments to observe local refill.</p>}
         <p>Residual volume and functional clearance UNKNOWN.</p>
