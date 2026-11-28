@@ -325,6 +325,12 @@ def clone(engine):
 def prepare(engine, action, check):
     if native_backend._module is None:
         return NotImplemented
+    # The resident actor predates clinician assessments. Use one reference
+    # contract for recording them and rejecting malformed/nonoperative requests.
+    if isinstance(action, dict) and (action.get('operation') == 'assessResection'
+            or any(key in action for key in ('assessment', 'bedSiteRasMm', 'surveyDuralOpening', 'fieldOpticsRevision'))):
+        detach(engine)
+        return NotImplemented
     from .surgical_native_control import native_stop_token, translate_native_stop
     token = native_stop_token(check) if check is not None else None
     allowed = ((check is None or token is not None) and not engine.__dict__.get('_native_disabled')

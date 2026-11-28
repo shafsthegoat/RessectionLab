@@ -128,7 +128,7 @@ def action_rejection(engine, action, *, domain=None, check=lambda: None):
     reason = _outside(engine.scene, domain, stationary)
     if reason:
         return _rejection(engine, reason)
-    if operation in {'configure', 'position', 'exchange'} and not _posed(engine, key):
+    if operation in {'configure', 'position', 'exchange', 'assessResection'} and not _posed(engine, key):
         return None
     poses = copy.deepcopy(points)
     if operation == 'place':

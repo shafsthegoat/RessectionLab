@@ -993,9 +993,21 @@ class SurgicalEngine:
         return result
 
     def _validate(self, action):
-        if not isinstance(action, dict) or set(action) - {'slot', 'operation', 'instrument', 'pose', 'path', 'parameters', 'duration', 'position', 'mechanicsRevision', 'clockRevision', 'maneuverPhase'}:
+        if not isinstance(action, dict) or set(action) - {'slot', 'operation', 'instrument', 'pose', 'path', 'parameters', 'duration', 'position', 'mechanicsRevision', 'clockRevision', 'maneuverPhase', 'assessment', 'bedSiteRasMm', 'surveyDuralOpening', 'fieldOpticsRevision'}:
             raise ValueError('Unsupported action fields')
         if action.get('slot') not in self.state['slots']: raise ValueError('Choose left or right instrument slot')
+        if action.get('operation') == 'assessResection':
+            from .surgical_resection_assessment import validate
+            validate(self, action)
+            if len(self.actions) >= MAX_STEPS: raise ValueError('Action limit reached; save and start a new episode')
+            return 0., []
+        if 'assessment' in action:
+            raise ValueError('RESECTION_ASSESSMENT_REQUIRES_ASSESSMENT_ACTION')
+        if 'bedSiteRasMm' in action:
+            from .surgical_resection_assessment import validate_field_inspection
+            validate_field_inspection(self, action)
+        elif 'surveyDuralOpening' in action or 'fieldOpticsRevision' in action:
+            raise ValueError('FIELD_SURVEY_REQUIRES_LOCAL_INSPECTION')
         if action.get('operation') not in {'place', 'move', 'activate', 'deactivate', 'apply', 'hold', 'grasp', 'release', 'exchange', 'withdraw', 'extract', 'inspect', 'configure', 'position', 'bladeManeuver'}:
             raise ValueError('Unsupported instrument operation')
         if 'maneuverPhase' in action and action.get('operation') != 'bladeManeuver':
@@ -1143,6 +1155,12 @@ class SurgicalEngine:
                 raise ValueError('PLANAR_MANEUVER_EXPLICIT_DECLARATION_REQUIRED')
             return execute(self, action, check=check)
         key, op = action['slot'], action['operation']
+        if op == 'assessResection':
+            from .surgical_resection_assessment import record
+            return record(self, action['assessment'])
+        if 'bedSiteRasMm' in action:
+            from .surgical_resection_assessment import inspect_field
+            return inspect_field(self, action, duration, check)
         slot = self.state['slots'][key]
         if self._operative:
             from . import surgical_operative_exposure as exposure
@@ -1931,6 +1949,8 @@ class SurgicalEngine:
         if self._operative:
             from .surgical_operative_exposure import summary
             cranial['operativeExposureV1'] = summary(self)
+            if 'resectionAssessmentV1' in self.state:
+                cranial['resectionAssessmentV1'] = copy.deepcopy(self.state['resectionAssessmentV1'])
             if hasattr(self, '_bone_rest'):
                 from .surgical_bone_rest import public_view
                 cranial['operativeExposureV1']['boneRest'] = public_view(self)
@@ -1947,7 +1967,7 @@ class SurgicalEngine:
                 'metrics': self.metrics(), 'observations': copy.deepcopy(self.state['observations']),
                 'unknowns': ['unmapped anatomy', 'uncalibrated mechanics', 'clinical outcomes unknown']}
 
-    def view(self, *, _state_id=None, include_history=True, _omit_fields=()):
+    def view(self, *, _state_id=None, include_history=True, _omit_fields=(), _include_operator=True):
         planar_view = {}
         if 'planarBladeManeuverV1' in self.scene.properties:
             from .surgical_planar_maneuver import view as describe_planar_maneuver
@@ -1956,6 +1976,12 @@ class SurgicalEngine:
         if omitted - self._view_omit_fields:
             raise ValueError('Unsupported display field omission')
         identity = self.state_id if _state_id is None else _state_id
+        operator_view = {}
+        if _include_operator and self._operative and ('lastSurfaceFluidInspection' in self.state or 'resectionAssessmentV1' in self.state or
+                ('hostRehearsalV1' in self.scene.properties and
+                 self.scene.properties.get('functionalMappingV1', {}).get('responseMode') == 'anatomy-only')):
+            from .surgical_operator_observation import project
+            operator_view['operatorObservationV1'] = project(self, identity)
         moved = []
         removed = set(self.state['removed'])
         for hold in [*self.state['holds'].values(), *self.state.get('detachedFragments', [])]:
@@ -1973,7 +1999,7 @@ class SurgicalEngine:
             moved.extend([int(a), int(b)] for a, b in exposure.moved(self))
         from .surgical_exposure_geometry import local_deformation
         from .surgical_sequence_outcomes import original_target_residual_mm3
-        return {**self.observe(_state_id=identity), 'scene': self.scene.descriptor(), 'catalog': catalog(operative=self._operative_tool_revision) if self._operative else catalog(),
+        return {**self.observe(_state_id=identity), **operator_view, 'scene': self.scene.descriptor(), 'catalog': catalog(operative=self._operative_tool_revision) if self._operative else catalog(),
                 'originalTargetResidualMm3': original_target_residual_mm3(self),
                 'geometryRevision': identity, 'removed': self.state['removed'][:], 'moved': moved, 'cuts': copy.deepcopy(self.state['cuts']),
                 'holds': copy.deepcopy(self.state['holds']),

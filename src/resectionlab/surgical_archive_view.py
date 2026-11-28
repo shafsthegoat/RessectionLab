@@ -133,7 +133,9 @@ def inspect_archive_checkpoint(scene, record: Mapping, *, branch_id: str | None 
             raise ValueError('Imported checkpoint state hash mismatch')
         if check is not None:
             check()
-        view = shell.view(include_history=False)
+        # A self-consistent imported endpoint does not attest that these
+        # operator observations were made at the claimed action boundaries.
+        view = shell.view(include_history=False, _include_operator=False)
     except (TypeError, KeyError, IndexError, OverflowError, AttributeError) as error:
         raise ValueError('Imported checkpoint cannot be displayed: ' + str(error)) from error
     # Collision counts require actual outcome receipts; an empty display-shell

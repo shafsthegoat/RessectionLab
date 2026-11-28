@@ -395,7 +395,7 @@ def _exterior_action_rejection(engine, action):
         return None  # Native action validation reports malformed requests.
     key, operation = action['slot'], action['operation']
     posed = _posed(engine, key)
-    if not posed and operation not in ('place', 'exchange', 'inspect', 'configure', 'position', 'deactivate', 'release'):
+    if not posed and operation not in ('place', 'exchange', 'inspect', 'configure', 'position', 'deactivate', 'release', 'assessResection'):
         return _refusal(engine, 'PROCEDURE_EXTERIOR_PLACEMENT_REQUIRED',
             'Place the complete instrument in observed exterior space before moving or activating it.')
     if operation not in ('place', 'withdraw'):
@@ -427,7 +427,7 @@ def procedure_action_rejection(engine, action, *, check=lambda: None):
     policy = _validated(engine.scene)
     from .surgical_task_domain import action_rejection, _posed, _outside
     if (type(action) is dict and action.get('slot') in engine.state['slots'] and
-            action.get('operation') in ('inspect', 'deactivate', 'release') and not _posed(engine, action['slot'])):
+            action.get('operation') in ('inspect', 'deactivate', 'release', 'assessResection') and not _posed(engine, action['slot'])):
         from .surgical_motion import envelopes
         from .surgical_tools import TOOLS
         segments = [segment for key, slot in engine.state['slots'].items() if _posed(engine, key)
