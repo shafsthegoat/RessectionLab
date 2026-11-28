@@ -70,3 +70,14 @@ test('a depth section lists the layers met along its axis from the skin, with un
   assert.equal(pixels[3],0,'air above the skin is transparent');
   assert.equal(pixels[4*(10*20+10)+3],255,'tissue is opaque');
 });
+
+test('the detailed source depth key retains half-millimetre bands at and beyond its twelfth row',()=>{
+  const sample={width:1,height:40,stepMm:.5,label:new Uint8Array(40).fill(1),inside:new Uint8Array(40).fill(1)};
+  for(let row=1;row<27;row+=2)sample.label[row]=0;
+  sample.label.fill(2,27);
+  const layers=[{name:'Cerebral cortex',displayKind:'grayMatter',color:'#aaa'},{name:'Tumour core',displayKind:'tumor',color:'#c89'}];
+  const {runs}=depthRuns(sample,layers,0,0);
+  assert.equal(runs.length,28);
+  assert.deepEqual([runs[13].name,runs[13].fromMm,runs[13].toMm],[UNLABELLED_INSIDE,6.5,7]);
+  assert.deepEqual([runs.at(-1).name,runs.at(-1).fromMm,runs.at(-1).toMm],['Tumour core',13.5,20]);
+});

@@ -24,7 +24,8 @@ export function OperativeDepthSection({source, inverse, microscope, stateId}:{
     const down=unit(sub(camera.target,camera.position)),across=unit(cross(down,camera.up));
     const layers=source.compartments.filter(layer=>layer.mask.length===source.mri.length);
     // Find the skin on the axis: march in from outside the working grid.
-    const probe=sampleSection(layers,source.mri,source.shape,inverse,{origin:along(camera.target,down,-120),across,down,width:1,height:480,stepMm:STEP_MM});
+    const rayOrigin=along(along(camera.target,down,-120),across,-STEP_MM/2);
+    const probe=sampleSection(layers,source.mri,source.shape,inverse,{origin:rayOrigin,across,down,width:1,height:480,stepMm:STEP_MM});
     let surface=-1;for(let y=0;y<probe.height;y++)if(probe.label[y]){surface=y;break;}
     if(surface<0)return null;
     const skin=along(camera.target,down,-120+(surface+.5)*STEP_MM);
@@ -33,9 +34,11 @@ export function OperativeDepthSection({source, inverse, microscope, stateId}:{
     const sample=sampleSection(layers,source.mri,source.shape,inverse,{origin,across,down,width,height,stepMm:STEP_MM});
     const exterior=exteriorAbove(sample);
     const pixels=paintSection(sample,layers,sectionWindow(sample),exterior);
-    const {runs}=depthRuns(sample,layers,Math.floor(width/2));
+    const runs=depthRuns(probe,layers,0,0).runs.filter(run=>run.fromMm<DEPTH_MM)
+      .map(run=>({...run,toMm:Math.min(run.toMm,DEPTH_MM)}));
     const focusMm=(sub(camera.target,skin)).reduce((s,v,a)=>s+v*down[a],0);
-    return {width,height,pixels,runs,focusMm};
+    const focusBand=runs.find(run=>focusMm>=run.fromMm&&focusMm<run.toMm);
+    return {width,height,pixels,runs,focusMm,focusBand};
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[source,inverse,key]);
   useEffect(()=>{
@@ -45,7 +48,7 @@ export function OperativeDepthSection({source, inverse, microscope, stateId}:{
     ctx.putImageData(new ImageData(section.pixels,section.width,section.height),0,0);
   },[section]);
   if(!section)return null;
-  const {width,height,runs,focusMm}=section,scale=1/STEP_MM,top=ABOVE_MM*scale;
+  const {width,height,runs,focusMm,focusBand}=section,scale=1/STEP_MM,top=ABOVE_MM*scale;
   const ticks=Array.from({length:Math.floor(DEPTH_MM/10)+1},(_,i)=>i*10);
   return <figure className="operative-depth-section" data-operative-depth-state={stateId} aria-label="Longitudinal section along the microscope axis">
     <figcaption>Section along the microscope axis · {WIDTH_MM} mm wide</figcaption>
@@ -59,11 +62,12 @@ export function OperativeDepthSection({source, inverse, microscope, stateId}:{
         </svg>
         {ticks.filter(t=>t%20===0).map(t=><b key={t} className="depth-label" style={{top:`${100*(top+t*scale)/height}%`}}>{t}</b>)}
       </div>
-      <ol className="operative-depth-key" aria-label="Layers along the microscope axis from the skin, in millimetres">
-        {runs.slice(0,12).map((run,i)=><li key={i}><i style={{background:run.colour}}/>
-          <span>{run.name}</span><small>{run.fromMm.toFixed(0)}–{run.toMm.toFixed(0)}</small></li>)}
+      <ol className="operative-depth-key" tabIndex={0} aria-label="Layers along the microscope axis from the skin, in millimetres"
+        onWheelCapture={event=>event.stopPropagation()} onPointerDownCapture={event=>event.stopPropagation()}>
+        {runs.map((run,i)=><li key={i} aria-current={run===focusBand?'location':undefined}><i style={{background:run.colour}}/>
+          <span>{run.name}</span><small>{run.fromMm}–{run.toMm}</small></li>)}
       </ol>
     </div>
-    <span className="operative-depth-note">Depth from the skin on the axis (mm) · scan intensity on the cut · focus {focusMm.toFixed(0)} mm</span>
+    <span className="operative-depth-note">Depth from the skin on the axis (mm) · scan intensity on the cut · focus {focusMm.toFixed(1)} mm{focusBand&&` · ${focusBand.name} (${focusBand.fromMm}–${focusBand.toMm} mm)`}</span>
   </figure>;
 }

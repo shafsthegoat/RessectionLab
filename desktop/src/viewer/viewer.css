@@ -543,6 +543,8 @@
 .rl-head-axes .axis-A line { stroke: #84cf8c; } .rl-head-axes .axis-A text { fill: #a8e3ad; }
 .rl-head-axes .axis-S line { stroke: #84aee6; } .rl-head-axes .axis-S text { fill: #a9c8f0; }
 .operative-depth-section { position:absolute; top:clamp(118px,22%,190px); right:12px; z-index:3; width:clamp(230px,30%,340px); margin:0; padding:6px; border:1px solid #58655c; border-radius:5px; background:#101715f0; color:#dee6dc; font:10px/1.3 system-ui; pointer-events:none; box-sizing:border-box; }
+.operative-source-locator-fold[open] { anchor-name:--source-locator; }
+.operative-source-locator-fold[open] + .operative-depth-section { position-anchor:--source-locator; top:calc(anchor(bottom) + 6px); }
 .operative-depth-section figcaption { margin-bottom:4px; font-weight:600; }
 .operative-depth-body { display:flex; gap:6px; align-items:flex-start; }
 .operative-depth-image { position:relative; flex:0 0 46%; }
@@ -552,9 +554,10 @@
 .operative-depth-image .focus { stroke:#ffd27a; stroke-width:1.4; vector-effect:non-scaling-stroke; }
 .operative-depth-image .tick { stroke:#e7efe9; stroke-width:1; vector-effect:non-scaling-stroke; }
 .operative-depth-image .depth-label { position:absolute; left:10px; transform:translateY(-50%); font:600 9px system-ui; color:#f3f6f2; text-shadow:0 0 2px #000,0 0 2px #000; }
-.operative-depth-key { flex:1; margin:0; padding:0; list-style:none; }
+.operative-depth-key { flex:1; min-width:0; max-height:clamp(138px,19vh,200px); overflow-y:auto; overscroll-behavior:contain; pointer-events:auto; margin:0; padding:0; list-style:none; }
 .operative-depth-key li { display:grid; grid-template-columns:9px minmax(0,1fr) auto; gap:4px; align-items:center; padding:1px 0; }
-.operative-depth-key span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.operative-depth-key li[aria-current] { color:#ffdd90; }
+.operative-depth-key span { overflow-wrap:anywhere; }
 .operative-depth-key i { width:9px; height:9px; border-radius:2px; }
 .operative-depth-key small { color:#a9b8ae; font-variant-numeric:tabular-nums; }
 .operative-depth-note { display:block; margin-top:4px; color:#a9b8ae; font-size:9px; }

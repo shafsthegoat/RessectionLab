@@ -179,6 +179,10 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path)
     parser.add_argument('--seconds', type=float, default=96)
     parser.add_argument('--landmarks', type=Path, help='Optional source-specific physical camera landmarks')
+    parser.add_argument('--preoperative-section', action='store_true',
+                        help='Save a separate normal-UI longitudinal MRI inspection on the registered entry-to-target axis')
+    parser.add_argument('--decision-actions', type=int, nargs='+',
+                        help='Also save the normal assessment panel at these recorded decision boundaries')
     parser.add_argument('--window-size', type=int, nargs=2, metavar=('WIDTH', 'HEIGHT'))
     parser.add_argument('--capture-actions', type=int, nargs='+', help='Film every observed microstep of these one-based actions')
     parser.add_argument('--site-focus', type=int, nargs=2, action='append', default=[],
@@ -186,8 +190,15 @@ if __name__ == '__main__':
     parser.add_argument('--match-before', type=Path, help='An earlier verified native review directory')
     parser.add_argument('--match-boundaries', type=int, nargs='+', default=[21,144])
     args = parser.parse_args()
+    if args.preoperative_section and not args.landmarks:
+        parser.error('A registered source landmark file is required for the section')
     history = json.loads(args.history.read_text())
     result = plan(history, args.seconds)
+    if args.decision_actions:
+        for n in args.decision_actions:
+            if not 1 <= n <= history['position'] or history['actions'][n-1]['action']['operation'] != 'assessResection':
+                parser.error('Each decision boundary must be a recorded margin assessment')
+        result['decisionActions'] = args.decision_actions
     if args.window_size:
         if tuple(args.window_size) not in {(1920, 1080), (1440, 900), (1050, 720)}:
             parser.error('Choose a supported film window')
@@ -202,6 +213,9 @@ if __name__ == '__main__':
         landmarks = json.loads(args.landmarks.read_text())
         if landmarks['caseHash'] != result['caseHash']:
             raise ValueError('The field and the external support must be registered to the same case.')
+        if args.preoperative_section:
+            result['preoperativeSection'] = {'entryRasMm': landmarks['entryCenterRasMm'],
+                                             'targetRasMm': landmarks['targetRasMm']}
         if 'sourceCaseId' in landmarks and 'tumourMm3' in landmarks:
             result.update(anatomyLabel=landmarks['sourceCaseId'], requireSourceSurfaces=True,
                           overviewLabel='Acquired host head, generated tumour and assumed dura')

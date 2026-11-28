@@ -64,6 +64,11 @@ function append(image,info){
   const data=resized.toJPEG(93),frame={...info,offset:bytes,bytes:data.length,width:resized.getSize().width,height:resized.getSize().height};
   fs.writeSync(spool,data);bytes+=data.length;report.frames.push(frame);return frame;
 }
+function windowPng(image){
+  const [width,height]=report.windowSize,pixels=image.getSize();
+  assert(pixels.width>=width&&pixels.height>=height&&pixels.width*height===pixels.height*width,'Window capture size differs');
+  return image.resize({width,height,quality:'best'}).toPNG();
+}
 function chapterFor(n){
   const i=plan.chapters.findIndex(c=>n>=c.first&&n<=c.last);
   if(i<0)throw Error('No shot plan for accepted action '+n);
@@ -199,10 +204,8 @@ ipcMain.handle=(name,handler)=>originalHandle(name,async(...args)=>{
       if(excerpts){
         const windowImage=await windowRef.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true});
         assert.equal(authority.receipt,receipt);
-        const [w,h]=report.windowSize,pixels=windowImage.getSize();
-        assert(pixels.width>=w&&pixels.height>=h&&pixels.width*h===pixels.height*w,'Window capture size differs');
         const windowStill='window-'+String(receipt.position+1).padStart(3,'0')+'.png';
-        fs.writeFileSync(path.join(output,windowStill),windowImage.resize({width:w,height:h,quality:'best'}).toPNG());
+        fs.writeFileSync(path.join(output,windowStill),windowPng(windowImage));
         report.actions.at(-1).windowStill=windowStill;
       }
       const index=receipt.position+1,match=plan.matchBefore?.[index];
@@ -280,7 +283,7 @@ app.on('browser-window-created',(_,win)=>{
       await wait(()=>js(`!!(${label(name)}) && !(${label(name)}).disabled`),name);
       await js(`(()=>{const e=${label(name)};for(let p=e.parentElement;p;p=p.parentElement)if(p.tagName==='DETAILS')p.open=true;e.click()})()`);
     }
-    async function pane(stateId,receipt){
+    async function pane(stateId,receipt,{inspectionWorkspace=false}={}){
       const observed=receipt?{branchId:receipt.branchId,position:receipt.position,frameIndex:receipt.frameIndex}:null;
       const capture=()=>js(`(()=>{const p=document.querySelector('[data-accepted-tools]'),v=p?.closest('.rl-viewer'),w=window.walkthrough;
         if(!p||p.dataset.surgicalStateId!==${JSON.stringify(stateId)}||v.dataset.surfacesPending!=='0'||v.dataset.rendererReady!=='true'||
@@ -300,7 +303,8 @@ app.on('browser-window-created',(_,win)=>{
           field:w.frame?.fieldOptics??null,exposure:JSON.parse(p.dataset.exposureGeometry||'null')};
       })()`);
       let found;await wait(async()=>!!(found=await capture()),'source-bound completed GPU frame '+stateId,120000);
-      assert(found.rect.width>=400&&found.rect.height>=300);return found;
+      assert(inspectionWorkspace ? found.rect.width>=200&&found.rect.height>=160 : found.rect.width>=400&&found.rect.height>=300);
+      return found;
     }
     const paint=()=>js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
     const focusPoint=async(coords)=>{
@@ -310,6 +314,97 @@ app.on('browser-window-created',(_,win)=>{
       }
       await click('Apply microscope focus');
     };
+    async function captureInspectionSection(origin){
+      const {entryRasMm,targetRasMm}=plan.preoperativeSection;
+      assert([entryRasMm,targetRasMm].every(p=>Array.isArray(p)&&p.length===3&&p.every(Number.isFinite)));
+      const before=await pane(origin);
+      const controls=['Viewing angle','Angle direction','Field / magnification','Focus plane offset','Working distance','Operative light'];
+      const previous=await js(`Object.fromEntries(${JSON.stringify([...controls,...['R','A','S'].map(k=>'Microscope focus '+k)])}.map(name=>
+        [name,Number(document.querySelector('input[aria-label="'+name+'"]').value)]))`);
+      const wasExpanded=await ui.exists('Restore operative workspace');
+      if(wasExpanded)await click('Restore operative workspace');
+      await click('Frame operative opening');
+      await ui.range('Viewing angle',0);
+      await ui.range('Angle direction',0);
+      await ui.range('Field / magnification',72);
+      await focusPoint(targetRasMm);
+      await click('Inspection cutaway');
+      await wait(()=>js(`document.querySelector('[data-operative-depth-state]')?.dataset.operativeDepthState===${JSON.stringify(origin)}`),'registered depth section');
+      const locatorOpen=await js("!!document.querySelector('.operative-source-locator-fold')?.open");
+      const toggleLocator=()=>js("document.querySelector('.operative-source-locator-fold>summary').click()");
+      if(!locatorOpen)await toggleLocator();
+      await ui.paint();
+      const drawn=await pane(origin,null,{inspectionWorkspace:true});
+      assert(drawn.inspection&&drawn.gpuSerial>before.gpuSerial&&drawn.camera.target.every((v,i)=>Math.abs(v-targetRasMm[i])<1e-4));
+      const unit=p=>p.map(v=>v/Math.hypot(...p));
+      const axis=unit(entryRasMm.map((v,i)=>v-targetRasMm[i]));
+      const optical=unit(drawn.camera.position.map((v,i)=>v-drawn.camera.target[i]));
+      const axisCosine=axis.reduce((sum,v,i)=>sum+v*optical[i],0);
+      assert(axisCosine>.995,'The microscope section must follow the registered entry to target');
+      const context=await js(`(()=>{
+        const section=document.querySelector('[data-operative-depth-state]'),locator=document.querySelector('[data-operative-locator-state]');
+        const raster=section.querySelector('canvas');
+        const rgba=raster.getContext('2d').getImageData(0,0,raster.width,raster.height).data;
+        const intensities=new Set();for(let i=0;i<rgba.length;i+=4)intensities.add(rgba[i]);
+        const bounds=element=>{const r=element.getBoundingClientRect();return {left:r.left,top:r.top,right:r.right,bottom:r.bottom}};
+        const labels=[...section.querySelectorAll('li span')];
+        const focus=section.querySelector('li[aria-current=location]');
+        return {sectionBounds:bounds(section),locatorBounds:bounds(locator),
+          focusBand:focus&&{name:focus.querySelector('span').textContent,depthMm:focus.querySelector('small').textContent},
+          fullAxisLabelsVisible:labels.every(s=>s.scrollWidth<=s.clientWidth+1&&s.scrollHeight<=s.clientHeight+1),
+          axisLabels:[...section.querySelectorAll('li')].map(li=>({name:li.querySelector('span').textContent,depthMm:li.querySelector('small').textContent})),
+          caption:section.querySelector('figcaption').innerText,depthNote:section.querySelector('.operative-depth-note').innerText,
+          raster:[raster.width,raster.height],distinctRedIntensities:intensities.size,
+          locatorSource:locator?.dataset.sourceCase,locatorState:locator?.dataset.operativeLocatorState,
+          locatorInside:locator?.dataset.focusInside==='true',locatorVisible:!!locator?.closest('details')?.open,
+          displayStatus:document.querySelector('.surgeon-view strong[role=status]')?.textContent};
+      })()`);
+      assert(context.axisLabels.length&&context.distinctRedIntensities>16&&context.locatorVisible&&context.locatorInside);
+      assert.equal(context.locatorSource,plan.caseHash);assert.equal(context.locatorState,origin);
+      assert(context.focusBand&&context.depthNote.includes(context.focusBand.name),'The chosen target must have a displayed source depth band');
+      assert(context.fullAxisLabelsVisible&&context.sectionBounds.top>=context.locatorBounds.bottom&&
+        context.sectionBounds.bottom<=report.windowSize[1],'The complete source-section table and locator must be readable');
+      const full=await wc.capturePage(undefined,{stayHidden:true,stayAwake:true});
+      const file='preoperative-source-section.png';
+      const png=windowPng(full);
+      fs.writeFileSync(path.join(output,file),png);
+      if(!locatorOpen)await toggleLocator();
+      const legend=await js("!!document.querySelector('.engine-anatomy-fold>summary')");
+      if(legend){
+        const keyOpen=await js("document.querySelector('.engine-anatomy-fold').open");
+        if(!keyOpen)await js("document.querySelector('.engine-anatomy-fold>summary').click()");
+        context.depthScroll=await js(`(()=>{
+          const list=document.querySelector('.operative-depth-key'),focus=list.querySelector('li[aria-current=location]');
+          const bounds=e=>e.getBoundingClientRect();
+          list.scrollTop+=bounds(focus).top-bounds(list).top-(list.clientHeight-focus.offsetHeight)/2;
+          return {top:list.scrollTop,extent:list.scrollHeight,view:list.clientHeight,
+            focusInView:bounds(focus).top>=bounds(list).top-1&&bounds(focus).bottom<=bounds(list).bottom+1};
+        })()`);
+        assert(context.depthScroll.focusInView,'The operator must be able to scroll to the focus band');
+        await ui.paint();
+        context.caseLayerKey=await js(`[...document.querySelectorAll('.engine-anatomy-key button[data-region]')].map(b=>({
+          name:b.dataset.region,label:b.textContent.trim(),description:b.title}))`);
+        if(context.caseLayerKey.length){
+          const keyImage=await wc.capturePage(undefined,{stayHidden:true,stayAwake:true});
+          const keyPng=windowPng(keyImage);
+          context.keyFile='preoperative-source-layers.png';
+          context.keyFileSha256=digest(keyPng);
+          fs.writeFileSync(path.join(output,context.keyFile),keyPng);
+        }
+        if(!keyOpen)await js("document.querySelector('.engine-anatomy-fold>summary').click()");
+      }
+      await click('Surgeon / Microscope');
+      await focusPoint(['R','A','S'].map(axis=>previous['Microscope focus '+axis]));
+      for(const control of controls)await ui.range(control,previous[control]);
+      if(wasExpanded)await click('Expand operative field');
+      await ui.paint();
+      const restored=await pane(origin);
+      assert(!restored.inspection&&restored.view==='surgeon'&&restored.gpuSerial>drawn.gpuSerial);
+      assert(['position','target','up'].every(k=>before.camera[k].every((v,i)=>Math.abs(v-restored.camera[k][i])<1e-4)));
+      return {...context,entryRasMm,targetRasMm,axisCosine,stateId:origin,caseHash:plan.caseHash,camera:drawn.camera,
+        gpuSerial:drawn.gpuSerial,sourceSurfaces:drawn.sourceSurfaces,file,sha256:digest(png),
+        restoredOpaqueCamera:true,initialGpuSerial:before.gpuSerial,restoredGpuSerial:restored.gpuSerial};
+    }
     ui={click,paint,focusPoint,exists:name=>js(`!!(${label(name)})`),range:async(name,value)=>{
       const input=`document.querySelector('[aria-label=${JSON.stringify(name)}]')`;
       const current=await js(`Number(${input}?.value)`);
@@ -383,6 +478,7 @@ app.on('browser-window-created',(_,win)=>{
       await wait(()=>js("document.querySelector('[data-accepted-tools]')?.dataset.operativeView==='surgeon'"),'microscope');
       if(plan.chapters[0].focus==='opening')await click('Frame operative opening');
       report.initialCamera=(await pane(origin)).camera;
+      if(plan.preoperativeSection)report.preoperativeSection=await captureInspectionSection(origin);
       if(plan.matchedAnatomy){
         await applyShot(0,origin);
         const matched=await pane(origin);
@@ -450,6 +546,17 @@ app.on('browser-window-created',(_,win)=>{
       assert.equal(digest(fs.readFileSync(caseFile)),report.sourceFileSha256);
       if(excerpts)assert.deepEqual(report.actions.map(action=>action.position),excerpts);
       else assert.equal(report.actions.length,plan.chapters.at(-1).last+1);
+      for(const shot of plan.chapters.filter(s=>s.focusAction&&s.focusSource==='accepted instrument tip')){
+        const source=authority.actions[shot.focusAction-1];
+        const endpoint=report.actions.find(a=>a.position===shot.focusAction-1);
+        const displayed=endpoint&&report.frames[endpoint.lastCaptured].tools[source.action.slot]?.position;
+        // A partial path may have stopped short of its requested last pose. Its
+        // displayed hand or recorded physical contact is the applicable witness.
+        const candidates=[displayed,source.contactPosition];
+        if(source.status==='accepted')candidates.push(source.recordedPathEndpoints?.at(-1)?.position,source.action.position);
+        assert(candidates.some(p=>p?.length===3&&p.every((v,i)=>Math.abs(v-shot.focusPoint[i])<1e-5)),
+          'Registered site focus does not match the physical tool endpoint at action '+shot.focusAction);
+      }
       report.completeEpisode=report.actions.length===report.steps;
       if(excerpts)report.mode='Selected actions from the saved episode, including their recorded microsteps';
       report.spoolBytes=bytes;report.passed=true;save();app.exit(0);
