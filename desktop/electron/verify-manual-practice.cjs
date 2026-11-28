@@ -1,6 +1,7 @@
 'use strict';
 
 // electron verify-manual-practice.cjs SOURCE EMPTY_OUTPUT [--benchmark|--cold|--cold-benchmark]
+// A guided opening takes --matched-performance --benchmark --automation-hidden --guided-prefix <receipt.json>.
 // Each cold invocation opens only the prior warm save in a new Electron profile.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -11,8 +12,8 @@ const {execFileSync} = require('node:child_process');
 const {app, BrowserWindow, dialog, ipcMain} = require('electron');
 const responseCheck = require('./response-practice-evidence.cjs');
 const {inputScript} = require('./verify-eden-planning-helpers.cjs');
-const {delay, summary, stateWitness, checkAction, startRecording} = require('./manual-practice-evidence.cjs');
-const {alignRendererClock, findCompletion, installPerformanceEvidence, observeSidecar, sampleGesture, viewerFramebuffer} = require('./practice-performance-evidence.cjs');
+const {delay, digest, summary, stateWitness, checkAction, startRecording} = require('./manual-practice-evidence.cjs');
+const {alignRendererClock, findCompletion, installPerformanceEvidence, observeSidecar, runHeldStroke, runManualInputControl, sampleGesture, viewerFramebuffer} = require('./practice-performance-evidence.cjs');
 
 const launch = performance.now();
 const wall = () => performance.timeOrigin + performance.now();
@@ -24,6 +25,21 @@ const main = path.resolve(process.env.REHEARSAL_PERF_MAIN ?? path.join(__dirname
 const buildRoot = path.resolve(path.dirname(main), '../..');
 const sidecar = matched ? observeSidecar(main) : null;
 const complete = process.argv.includes('--complete-cranial') ? require('./complete-cranial-practice.cjs') : null;
+// A guided prefix is a sequence of ordinary production Perform maneuver inputs.
+// Bind each actual command, outcome and displayed state to the original episode.
+const guidedIndex = process.argv.indexOf('--guided-prefix');
+const guided = guidedIndex < 0 ? null : JSON.parse(fs.readFileSync(process.argv[guidedIndex + 1], 'utf8'));
+const manualLive = process.argv.includes('--manual-live');
+const incisionHold = process.argv.includes('--incision-hold');
+const guidedSetupCount = manualLive && guided ? guided.actions.findIndex(row=>
+  row.action.operation==='place' && row.action.slot==='right' && row.instrument==='scalpel')+1 : 0;
+assert(!incisionHold || (guided && !manualLive), 'Append an incision dwell to the genuine guided opening');
+assert(!manualLive || guidedSetupCount>0, 'The manual control starts with the recorded exterior scalpel placement');
+if (guided) {
+  assert(matched && process.argv.includes('--benchmark') && process.argv.includes('--automation-hidden'));
+  assert(!complete && !process.argv.includes('--paired-actions') && !process.argv.includes('--cold-benchmark'));
+  assert(Array.isArray(guided.actions) && guided.actions.length > 0);
+}
 const pairedIndex = process.argv.indexOf('--paired-actions');
 assert(!complete || pairedIndex === -1, 'Choose one source task');
 const paired = pairedIndex >= 0 ? JSON.parse(fs.readFileSync(process.argv[pairedIndex+1], 'utf8')) : null;
@@ -72,7 +88,9 @@ for (const name of fs.readdirSync(assets).filter(n => /\.(js|css)$/.test(n)))
 if (matched) {
   report.build = {main, packaged:app.isPackaged, executable:process.execPath, electron:process.versions.electron,
     nativeBinaries:JSON.parse(process.env.REHEARSAL_PERF_NATIVE_BINARIES ?? '{}')};
-  report.actionStreamSha256 = paired ? hashFile(process.argv[pairedIndex+1]) : null;
+  const surfacePath = path.join(path.dirname(source), 'operative-source-surfaces.npz');
+  if (guided && fs.existsSync(surfacePath)) report.sourceSurfaceAsset = {name:path.basename(surfacePath), sha256:hashFile(surfacePath)};
+  report.actionStreamSha256 = paired ? hashFile(process.argv[pairedIndex+1]) : guided ? hashFile(process.argv[guidedIndex+1]) : null;
   report.performance = {timingEnabled:process.env.RESSECTIONLAB_REHEARSAL_TIMING==='1'};
   for (const method of ['show','showInactive','focus']) BrowserWindow.prototype[method] = function () {
     report.windowShown=true;
@@ -101,11 +119,15 @@ ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
   if (channel === 'research:surgicalRehearsal' && result?.view && !result.playback) {
     let witness;
     const item = {command: request.command, stateId:result.view.stateId, caseHash:result.caseHash,
-      get witness(){return witness ??= stateWitness(result);}, admission: result.practiceAdmission,
+      get witness(){return witness ??= stateWitness(result);},
+      get scalpCutEdges(){return result.view.operativeExposureV1?.bodies.scalp.cutCount;},
+      get anatomyDigest(){return digest(Object.fromEntries(['removed','moved','holds','sources','fluid','debris','cuts','deformation','thermal','operativeExposureV1']
+        .map(key=>[key,result.view[key]])));}, admission: result.practiceAdmission,
       episode: result.practiceEpisode, status: result.outcome?.status};
     if(complete) item.nativeView = result.view;
     if(observeHeldStep && item.command === 'step') {
-      observeHeldStep(args[1].action, result.outcome, item.witness, received, received-started);
+      const release=observeHeldStep(request.action, result.outcome, item.witness, received, received-started, request);
+      if (release) await release;
     }
     if(cold&&result.practiceEpisode){
       const rows=result.timeline??result.view.history;
@@ -425,7 +447,7 @@ app.on('browser-window-created', (_, win) => {
       const verify=await js(`[...document.querySelectorAll('button')].find(b=>['Verify saved replay','Verify replay for planning'].includes(b.textContent.trim())&&!b.disabled)?.textContent.trim()`);
       if(verify)await click(verify);
       if(await js(`!!(${byName('Rehearse/edit stage')})`))await click('Rehearse/edit stage');
-      await wait(()=>latest?.witness?.caseHash===(enclosed?'sha256:33adb0e7a4405f6dc5231512a637fc519f3339bc3967b01dbfb2f8627962ed9e':paired?'sha256:c298887cb67b1034d782d682b01ee03cdaf86ee13237602eb3239ec114d5a710':'sha256:9818506d2f779b8fece10d048e0f21e2357f86851936ad0f5b86ee6f6cfaa1e0'),'frozen source');
+      await wait(()=>latest?.witness?.caseHash===(guided?guided.caseHash:enclosed?'sha256:33adb0e7a4405f6dc5231512a637fc519f3339bc3967b01dbfb2f8627962ed9e':paired?'sha256:c298887cb67b1034d782d682b01ee03cdaf86ee13237602eb3239ec114d5a710':'sha256:9818506d2f779b8fece10d048e0f21e2357f86851936ad0f5b86ee6f6cfaa1e0'),'frozen source');
       await ready(latest.witness.stateId);
       if(!await js("!!document.querySelector('[data-operative-view=surgeon][data-optical-camera]')"))await click('Surgeon / Microscope');
       await until("!!document.querySelector('[data-operative-view=surgeon][data-optical-camera]')");
@@ -460,20 +482,28 @@ app.on('browser-window-created', (_, win) => {
         if(!benchmark)await delay(2000);
         report.replayed=[prior.stateId,previous.finalState.stateId];
       } else {
-        // Prepare the verified post-membrane checkpoint through the existing timeline.
-        if(paired&&!enclosed){await js(inputScript('Surgical branch','configured-start'));await wait(()=>latest?.witness.branchId==='configured-start','paired source branch');}
-        await until(`(${byName('Surgical timeline')})?.disabled===false`);
-        const startPosition=complete?complete.parentPosition:enclosed?0:paired?1:105;
-        await js(inputScript('Surgical timeline',startPosition));
-        await wait(()=>latest?.witness.position===startPosition,'verified source boundary',300000);
-        await ready(latest.witness.stateId);report.parent=latest.witness;
-        await until(`!!(${byName('Practice from this verified state')}) && !(${byName('Practice from this verified state')}).disabled`);
-        if(!benchmark&&!stopRecording)stopRecording=record();
-        if(complete) report.approach=await complete.inspectApproach({click,js,capture,recorded:!benchmark});
-        const recordingStarted=performance.now();
-        await click('Practice from this verified state');await wait(()=>latest?.episode,'child episode');
-        assert.notEqual(latest.witness.branchId,report.parent.branchId);
-        assert.equal(latest.witness.stateId,report.parent.stateId);
+        let recordingStarted;
+        if (guided) {
+          assert(latest.episode, 'Open the verified guided start of the original practice episode');
+          assert.equal(latest.witness.stateId, guided.actions[0].stateBefore);
+          assert.equal(latest.witness.branchId, guided.branchId);
+          report.parent=latest.witness;
+        } else {
+          // Prepare the verified checkpoint through the existing timeline.
+          if(paired&&!enclosed){await js(inputScript('Surgical branch','configured-start'));await wait(()=>latest?.witness.branchId==='configured-start','paired source branch');}
+          await until(`(${byName('Surgical timeline')})?.disabled===false`);
+          const startPosition=complete?complete.parentPosition:enclosed?0:paired?1:105;
+          await js(inputScript('Surgical timeline',startPosition));
+          await wait(()=>latest?.witness.position===startPosition,'verified source boundary',300000);
+          await ready(latest.witness.stateId);report.parent=latest.witness;
+          await until(`!!(${byName('Practice from this verified state')}) && !(${byName('Practice from this verified state')}).disabled`);
+          if(!benchmark&&!stopRecording)stopRecording=record();
+          if(complete) report.approach=await complete.inspectApproach({click,js,capture,recorded:!benchmark});
+          recordingStarted=performance.now();
+          await click('Practice from this verified state');await wait(()=>latest?.episode,'child episode');
+          assert.notEqual(latest.witness.branchId,report.parent.branchId);
+          assert.equal(latest.witness.stateId,report.parent.stateId);
+        }
         report.episode=latest.episode;
         await ready(latest.witness.stateId);
         await click('left hand');
@@ -484,7 +514,46 @@ app.on('browser-window-created', (_, win) => {
         }
         const gestureUi={click,byName,point,send,wait,read:()=>latest,
           observe:fn=>{observeHeldStep=fn;},snapshot,report};
-        if(gestureOnly){
+        if(guided){
+          if (report.sourceSurfaceAsset) await until(`Number(JSON.parse(document.querySelector('[data-source-surfaces]')?.dataset.sourceSurfaces??'null')?.visibleTriangles)>0`);
+          for(const row of manualLive ? guided.actions.slice(0,guidedSetupCount) : guided.actions){
+            assert.equal(latest.witness.stateId,row.stateBefore);
+            assert.equal(latest.witness.position+1,row.index);
+            await press('Perform maneuver',row.status);
+            const item=report.actions.at(-1);
+            assert.deepEqual(item.result.requested,row.action,'Guided command differs at '+row.index);
+            assert.equal(item.result.witness.stateId,row.stateAfter);
+            item.maneuver=row.label;
+            if (report.sourceSurfaceAsset) {
+              const shown=item.performance.frame.sourceSurfaces;
+              assert.equal(shown?.asset,report.sourceSurfaceAsset.name,'The accepted frame must use the adjacent source surfaces');
+              assert(shown.visibleTriangles>0,'The accepted optical frame contains no visible source surface triangles');
+            }
+          }
+          const manualUi={...gestureUi,mouse,key,press,armInput,js,completion:waitForCompletion,checkAction};
+          if (manualLive) report.manualControl=await runManualInputControl(manualUi,guided.actions[guidedSetupCount-1].index);
+          if (incisionHold) {
+            assert.equal(latest.witness.stateId,guided.finalId);
+            assert(report.actions.at(-1).result.eventKinds.includes('exposure_seam_cut'));
+            assert.equal(latest.witness.tools.right.instrument,'scalpel');
+            const start=latest.witness;
+            const cuts=latest.scalpCutEdges;
+            await click('right hand');await click('Hold controls');
+            const held=await runHeldStroke(manualUi,'Hold to apply');
+            assert.deepEqual(start.tools.right.position,latest.witness.tools.right.position);
+            assert(Math.abs(latest.witness.metrics.elapsedSeconds-start.metrics.elapsedSeconds-.3)<1e-6);
+            report.incisionDwell={...held,originStateId:start.stateId,position:start.tools.right.position,
+              initialCutEdges:cuts,finalCutEdges:latest.scalpCutEdges};
+          }
+          const guidedCount=manualLive?guidedSetupCount:guided.actions.length;
+          const instrumentActions=report.actions.slice(0,guidedCount).filter(item=>!['inspect','position'].includes(item.result.requested.operation));
+          report.performance.guidedPrefix={
+            totalCommands:guidedCount,
+            instrumentInputToGpuMs:summary(instrumentActions.map(item=>item.performance.inputToGpuMs)),
+            byOperation:Object.fromEntries([...new Set(instrumentActions.map(item=>item.result.requested.operation))]
+              .map(op=>[op,summary(instrumentActions.filter(item=>item.result.requested.operation===op).map(item=>item.performance.inputToGpuMs))])),
+          };
+        } else if(gestureOnly){
           await responseCheck.benchmarkHold({...gestureUi,choose,number,press,js});
         } else if(complete) {
           await complete.run({number,press,choose,capture,click,report,read:()=>latest,recorded:!benchmark,
@@ -611,8 +680,11 @@ app.on('browser-window-created', (_, win) => {
         await capture('field-suction');await press('Release tool');await press('Withdraw tool');
         }
         report.finalState=latest.witness;
-        assert(Object.values(report.finalState.tools).every(t=>!t.inserted));
-        await capture('withdrawn');
+        if (guided) assert.equal(report.finalState.stateId,manualLive?report.manualControl.finalStateId:incisionHold?report.incisionDwell.states.at(-1):guided.finalId);
+        else {
+          assert(Object.values(report.finalState.tools).every(t=>!t.inserted));
+          await capture('withdrawn');
+        }
         report.telemetry=await js('window.manualEvidence.active=false;window.manualEvidence');
         if(matched)report.performance.manualTraceFinish=await js('performance.now()');
         await click('Save');await until("document.body.innerText.includes('Workspace saved locally') && !document.querySelector('.viewer-loading')");

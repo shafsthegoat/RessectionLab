@@ -2,7 +2,147 @@
 
 ## Manual rehearsal on Apple M2 Pro
 
-This work is merged onto the vascular parity line (`shaf/medivis-vascular-parity-20261125`, merge `bcf3be83` on `f2562cae`). The parity line changed the same engine and renderer code after the performance branch was frozen, so the merge re-applies the performance work onto the current code. The first subsection records the later real-head engine work. The second states what the merged line does and what was measured on it. The later subsections record the November 21 comparison on the performance branch. They were not repeated on the merged line unless the second subsection says so.
+This work is merged onto the vascular parity line (`shaf/medivis-vascular-parity-20261125`, merge `bcf3be83` on `f2562cae`). The parity line changed the same engine and renderer code after the performance branch was frozen, so the merge re-applies the performance work onto the current code. The sections below retain the EDEN1277 operative measurements, the merged-line benchmarks and the original November 21 comparison on the performance branch.
+
+### EDEN1277 z12 opening and manual instrument response on November 28
+
+The EDEN2020 CTRL_1277 synthetic 02 opening lets the operator see when a scalpel
+movement changes the scalp incision. The benchmark opens the intact z12 head
+from its verified practice branch, with the polished source surfaces beside
+the package. Each measured click sends a real command through the production
+controls. Each interval ends when the GPU fence for the frame that published the
+accepted physical state completes. The case, scene, state, frame serial and
+display generation must match. The hidden-window GPU measurement ends before
+physical display presentation. The 2,928-action episode's cold replay and
+verified-cache reopen are separate workloads.
+
+The host was an Apple M2 Pro with 16 GiB, Darwin 25.6.0 and Electron 44.5.1.
+Each arm used a fresh hidden Electron profile, a 1440 × 900 window at DPR 1,
+a local SSD and the same readable source assets. The OS file cache was left
+warm. The initial state had zero preceding engine commands. All interactions
+started after that state reached the microscope. Capture and sidecar diagnostic
+timing were disabled. The original November 27 production renderer
+(`index-pxhaY5iC.js`, head `5bf5ccae`) measured **264.3 / 969.6 ms**
+median / p95 over 24 committed inputs in the first continuation run. The merged
+line's earlier tissue/wound control measured **89.9 / 247.1 ms** on its own
+workload.
+
+The matched repeat compared that frozen runtime with the November 28 13:55
+candidate (`index-BiA8M7LI.js`, including visible scalp incision banks) and
+the repaired renderer (`index-YYQcQ1e1.js`). The repair shares the intact
+skin and incision-bank material. The two candidate bundles have identical
+backend files and differ in two renderer source modules. Each table entry is
+one run of the indicated workload. The hidden app ran serially with competing
+solvers paused. The table gives milliseconds per build. The median averages the middle pair for an even count.
+The p95 uses the nearest rank and equals the maximum for samples below 20.
+
+| Workload | Samples per run | Frozen median / p95 | 13:55 candidate median / p95 | Repaired median / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| All guided opening inputs, including initial inspection | 24 | 240.6 / 750.5 | 244.1 / 749.3 | 229.4 / 739.6 |
+| Guided instrument commands after inspection | 23 | 239.3 / 750.5 | 239.0 / 749.3 | 229.3 / 739.6 |
+| Full-path scalpel applications within that opening | 17 | 239.3 / 1,030.6 | 230.0 / 1,329.9 | 229.2 / 1,020.0 |
+| Main handler to bridge return on the 24 opening commands | 24 | 169.3 / 657.7 | 165.9 / 661.3 | 160.5 / 651.7 |
+| Manual keyboard jog committed by a click on Move tool | 4 | 198.2 / 228.7 | 203.8 / 219.0 | 199.2 / 208.3 |
+| Physical pointer hold to first accepted moving frame | 2 | 202.6 / 206.9 | 192.8 / 197.8 | 188.3 / 189.5 |
+| Each proposed held movement to its accepted frame | 6 | 196.7 / 205.8 | 189.1 / 218.6 | 191.4 / 207.1 |
+
+Ten of the seventeen scalpel applications cut additional modeled seam edges.
+Seven produced no material effect. Opening step 24 added 36 edges, bringing the
+total to 48 of 1,016. Its accepted GPU frame arrived in 1,030.6 / 1,329.9 ms
+on the frozen / candidate builds. The respective bridge times were 928.7 /
+935.6 ms. The anatomy draw took 1.5 / 238.8 ms. The candidate loaded one
+additional WebGL program when incision banks first appeared in the accepted
+frame. A second 13:55 run immediately before the repair again loaded that
+program at the first bank frame. Its draw took 16.3 ms and its 24-input
+median / p95 was 230.2 / 772.1 ms. Restarting Electron with a fresh profile
+leaves the host's graphics-driver cache in place.
+
+The repaired first bank frame rendered six incision samples in 2.7 ms of
+anatomy drawing, with 33 WebGL programs before and after. The fixed setup
+spent 20 ms preparing the incision geometry. On the immediate comparison,
+the first draw of the source head took 165 / 495 ms before / after the fix,
+and program counts rose from 9 to 21 / 23 during that draw. The initial
+source frame completed on the GPU at 24.37 / 25.30 s on the renderer clock.
+Launch to verified microscope took 24.77 / 25.59 s. The repair improved both
+the median and p95 of the 24-command and 17-stroke distributions relative to
+the frozen baseline. On the four manual jogs the median rose by 1.0 ms, and
+on six held movements the proposal-to-frame p95 rose by 1.3 ms. The longer manual comparison below retains all three subsequent pairs.
+
+After step 24, one genuine **Hold to apply** gesture per build held the scalpel
+at the accepted endpoint for three 0.1 s steps. The working envelope intersected
+32 seam source cells, including 16 scalp-body cells. The first accepted frame
+arrived in 195.9 / 197.4 / 198.1 ms across the three builds. All three commands left the tip and the 48 cut
+edges unchanged. The manual positioning control instead began after setup
+step 5, with the scalpel parked outside the head. Two opposing pairs of
+0.5 mm keyboard jogs and two three-step mouse holds returned the tip to the
+starting RAS position. Both builds saved identical command streams and physical
+state hashes within each workload. The tissue digests at the start and finish
+of the exterior control matched.
+
+A predeclared manual repeat ran three consecutive frozen/repaired pairs, with
+the starting arm alternating across pairs. All six fresh processes completed
+the same ten manual movements after setup. Every saved action and displayed
+state matched. macOS media analysis used 58–81% of a core at the recorded run
+boundaries. The benchmark left that service running. The table pools only these
+three runs per arm. The earlier single runs remain above.
+
+| Manual measurement | Samples per arm | Frozen median / p95, ms | Repaired median / p95, ms |
+| --- | ---: | ---: | ---: |
+| Trusted keyboard-proposed, click-committed jog | 12 | 208.1 / 238.5 | 202.7 / 238.8 |
+| Physical pointer hold to its first accepted frame | 6 | 198.7 / 205.5 | 199.7 / 209.2 |
+| All physical initiations, clicks and hold starts | 18 | 199.7 / 238.5 | 199.7 / 238.8 |
+| Visible per-tick proposal to its accepted frame | 18 | 192.4 / 216.4 | 198.9 / 310.1 |
+
+The 310.1 ms tick was the third 0.5 mm advance in one sustained hold. It spent
+234.2 ms between the main handler and bridge return, with 3.6 ms of accepted
+frame submission and no additional WebGL program. The same step took 250.5
+and 208.1 ms on the other two repaired runs, with 173.0 and 134.9 ms in the
+bridge. Its three frozen bridge intervals ranged from 126.8 to 138.3 ms.
+The measured increase in held-tick p95 remains unresolved. The standalone
+input and bridge measurements do not isolate a cause within the backend.
+
+The delivered material-frame host is a distinct source (`5396f6c055c4`).
+Its integrated renderer (`index-CwpvuxKd.js`) ran 25 guided commands, including
+physical head positioning, at **339.4 / 919.6 ms**. Its 23 instrument commands
+measured 339.4 / 919.6 ms, the 17 scalpel applications measured 329.2 /
+1,259.6 ms and the main-handler/bridge interval on all 25 was 253.5 / 834.3 ms.
+The step-25 state (`67171901e421`) matched the canonical operative history
+with 48 cut edges and six visible incision samples. The additional three
+stationary apply ticks preserved all 48 edges. The first accepted dwell frame
+took 335.4 ms. The control saved 28 commands.
+
+A separate renderer-only comparison retained the material-frame case, all 28
+actions, the current engine and the same Electron main process code. The
+prior and repaired renderers differed in two source modules. Across all 25
+opening commands, median / p95 was 340.4 / 941.6 ms before and 339.2 / 929.8
+ms after the repair. The 17-scapel-application results were 327.5 / 1,249.0
+and 329.3 / 1,341.9 ms. The worst command was the first visible bank frame on
+each build. Its anatomy draw fell from 17.8 to 2.0 ms, and the repaired frame
+created no program. Its bridge interval rose from 1,141.0 to 1,243.5 ms on
+the identical backend. Each arm had one run, so this pair measures a longer
+end-to-end tail while the rendering component improved. Initial microscope
+readiness was 26.76 and 26.85 s.
+
+The files under `testcases/outputs/surgical-realism-20261128-continuation/interaction/`
+include `opening-prefix.json`, `prepare-guided-prefix.py`, `repaired-z12-controls.json`,
+`predeclared-manual-repeats.json`, `repeated-manual-result.json`,
+`canonical-material-control.json`, `canonical-renderer-pair.json`, the per-action
+raw receipts and the exact
+z12 guide. The separate target fixture lives in the adjacent `interaction-material/`
+directory. The guided
+source SHA-256 starts `e53a9e3eea3d`, the adjacent source surface SHA-256 starts
+`b040ed420b9a`, and the verified opening boundary is `aac37d8171fd`. The
+guide builder independently replays the source actions before producing the
+editable start. With these files restored, the two verifier modes can be run
+serially from the repository root. Use a fresh destination for each run.
+Set `REHEARSAL_PERF_MAIN` to the frozen runtime's absolute
+`desktop/electron/main.cjs` path when comparing a preserved build.
+
+```sh
+evidence="$PWD/testcases/outputs/surgical-realism-20261128-continuation/interaction"
+desktop/node_modules/.bin/electron desktop/electron/verify-manual-practice.cjs "$evidence/guided-start.ressectionlab" "$evidence/repeat-opening" --automation-hidden --matched-performance --benchmark --dpr-one --guided-prefix "$evidence/opening-prefix.json" --incision-hold
+desktop/node_modules/.bin/electron desktop/electron/verify-manual-practice.cjs "$evidence/guided-start.ressectionlab" "$evidence/repeat-manual" --automation-hidden --matched-performance --benchmark --dpr-one --guided-prefix "$evidence/opening-prefix.json" --manual-live
+```
 
 ### Real-head engine actions on November 27
 

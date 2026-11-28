@@ -75,7 +75,7 @@ function installPerformanceEvidence() {
     field: d.fieldOptics, displayWork: d.displayWork, labelUploads: d.labelUploads,
     renderStages: d.renderStages, surgicalAppearance:d.surgicalAppearance, fieldWork:d.fieldWork,
     estimatedAllocation: d.estimatedAllocation, surfaceCache: d.surfaceCache, workers: d.workers,
-    surfaceQuality:d.surfaceQuality,
+    surfaceQuality:d.surfaceQuality,sourceSurfaces:d.sourceSurfaces,
     };
   });
   capture('anatomy-gpu', data.fences, (d, at) => ({
@@ -103,7 +103,7 @@ function installPerformanceEvidence() {
     if (label===data.input.label)
       data.input.trusted = { type: event.type, label, key: event.key, at: performance.now(), eventAt: event.timeStamp };
   };
-  for (const type of ['click', 'keydown', 'pointermove'])
+  for (const type of ['click', 'keydown', 'pointerdown', 'pointermove'])
     document.addEventListener(type, receive, true);
 }
 
@@ -218,4 +218,108 @@ async function sampleGesture({ js, send, point, identity, kind }) {
   return {kind,scheduledMoves:moves,intervalMs,sent,skipped,peakOutstanding,lostBeforeDelivery:sent.length-observed.receivedMoves,...observed};
 }
 
-module.exports = { alignRendererClock, epoch, findCompletion, installPerformanceEvidence, observeSidecar, sampleGesture, viewerFramebuffer };
+async function runManualInputControl(ui,setupPosition) {
+  const {click,key,mouse,press,byName,point,js,read,report}=ui;
+  await click('right hand');
+  const origin=read().witness, anatomy=read().anatomyDigest, slot='right';
+  const tip=state=>state.tools[slot].position;
+  const distance=(a,b)=>Math.hypot(...a.map((n,i)=>n-b[i]));
+  assert.equal(origin.position,setupPosition);
+  assert.equal(origin.tools[slot].instrument,'scalpel');
+  assert.equal(origin.tools[slot].inserted,false,'Start with the scalpel parked outside tissue');
+  const jogs=[];
+  for(const direction of ['ArrowRight','ArrowLeft','ArrowRight','ArrowLeft']){
+    const before=read().witness;
+    await mouse(await point(byName('Instrument jog pad')));
+    await key(direction,direction,direction==='ArrowRight'?39:37);
+    const {proposed,keyInput}=await js(`({proposed:JSON.parse(document.querySelector('[data-practice-proposed-position]').dataset.practiceProposedPosition),
+      keyInput:window.manualEvidence.inputs.findLast(e=>e.type==='keydown'&&e.label==='Instrument jog pad')})`);
+    assert.equal(keyInput?.key,direction,'Missing trusted keyboard jog');
+    assert(Math.abs(distance(proposed,tip(before))-.5)<1e-6);
+    const accepted=await press('Move tool');
+    assert(distance(proposed,tip(accepted))<1e-6);
+    jogs.push({direction,proposed,keyInput,stateId:accepted.stateId,clickToVisibleMs:report.actions.at(-1).visibleMs});
+  }
+  assert(distance(tip(read().witness),tip(origin))<1e-6);
+  await click('Hold controls');
+  const holds=[];
+  for(const label of ['Hold to advance','Hold to retract']) holds.push(await runHeldStroke(ui,label));
+  const end=read().witness;
+  assert(distance(tip(end),tip(origin))<1e-6);
+  assert.equal(read().anatomyDigest,anatomy,'Manual exterior motion changed the tissue state');
+  return {originStateId:origin.stateId,finalStateId:end.stateId,anatomyDigest:anatomy,
+    initialTip:tip(origin),finalTip:tip(end),jogs,holds};
+}
+
+async function runHeldStroke(ui,label) {
+  const {point,byName,read,js,send,wait,report}=ui;
+  const slot='right',stationary=label==='Hold to apply';
+  const tip=state=>state.tools[slot].position;
+  const distance=(a,b)=>Math.hypot(...a.map((n,i)=>n-b[i]));
+  const {x,y}=await point(byName(label));
+  const rows=[];
+  let before=read().witness,release;
+  await js(`(()=>{
+    const panel=document.querySelector('[data-practice-proposed-position]'),data=window.practicePerformance;
+    data.holdProposals=[];
+    data.holdObserver=new MutationObserver(()=>{
+      if(panel.dataset.practiceProposedPosition!==panel.dataset.practiceAcceptedPosition)
+        data.holdProposals.push({at:performance.now(),before:panel.dataset.practiceStateId,
+          position:JSON.parse(panel.dataset.practiceProposedPosition)});
+    });
+    data.holdObserver.observe(panel,{attributes:true,attributeFilter:['data-practice-proposed-position']});
+  })()`);
+  ui.observe((action,outcome,witness,received,ipcMs,request)=>{
+    const result={requested:action,status:outcome.status,completedFraction:outcome.completedFraction,
+      eventKinds:[...new Set(outcome.events.map(e=>e.kind))],events:outcome.events,witness,backendResponseEpochMs:received,ipcMs};
+    ui.checkAction(before,witness,result,action);
+    assert.equal(request.expectedStateId,before.stateId);
+    assert.equal(result.status,'accepted');
+    assert.equal(action.operation,stationary?'apply':'move');assert.equal(action.slot,slot);
+    assert.equal(action.duration,.1);assert.equal(action.path?.length,1);
+    assert(distance(action.path[0].position,tip(witness))<1e-6);
+    const alignment=action.path[0].quaternion.reduce((sum,n,i)=>sum+n*before.tools[slot].quaternion[i],0);
+    assert(Math.abs(1-Math.abs(alignment))<1e-8,'Held motion rotated the instrument');
+    assert.deepEqual(witness.tools.left,before.tools.left);
+    assert(Math.abs(distance(tip(before),tip(witness))-(stationary?0:.5))<1e-6);
+    rows.push({label,heldInput:true,before:before.stateId,result,requestId:request.requestId});
+    before=witness;
+    // Release after the third authoritative receipt, before its GPU acknowledgement
+    // can re-arm another tick. Earlier release would cancel a pending engine step.
+    if(rows.length===3){
+      release=send('dispatchMouseEvent',{type:'mouseReleased',button:'left',buttons:0,clickCount:1,x,y});
+      return release;
+    }
+  });
+  await send('dispatchMouseEvent',{type:'mouseMoved',x,y});
+  await ui.armInput('pointerdown',label);
+  try {
+    await send('dispatchMouseEvent',{type:'mousePressed',button:'left',buttons:1,clickCount:1,x,y});
+    await wait(()=>rows.length>=3,label+' accepted ticks',12000);
+    await release;
+    await ui.snapshot(before);
+    await wait(()=>js("document.querySelector('[data-practice-hold]')?.dataset.practiceHold==='idle'"),label+' release');
+  } finally {
+    if(!release) await send('dispatchMouseEvent',{type:'mouseReleased',button:'left',buttons:0,clickCount:1,x,y});
+    ui.observe(null);
+  }
+  assert.equal(rows.length,3);
+  const {input,proposals}=await js(`(()=>{const d=window.practicePerformance;d.holdObserver.disconnect();
+    delete d.holdObserver;return {input:d.input.trusted,proposals:d.holdProposals};})()`);
+  assert.equal(input?.type,'pointerdown');assert.equal(input.label,label);
+  for(const row of rows){
+    const w=row.result.witness;
+    const proposal=proposals.find(p=>p.before===row.before && distance(p.position,tip(w))<1e-6);
+    if(!stationary) assert(proposal,'Missing displayed held proposal for '+row.before);
+    const matched=await ui.completion(proposal??input,{caseHash:w.caseHash,stateId:w.stateId});
+    row.heldEvidence={proposal,frame:matched.frame,fence:matched.fence,publication:matched.publication,
+      proposalToVisibleMs:proposal?matched.fence.at-proposal.at:null};
+    row.display={camera:matched.frame.camera};
+    report.actions.push(row);
+  }
+  return {label,input,steps:rows.length,inputToFirstVisibleMs:rows[0].heldEvidence.fence.at-input.at,
+    proposalToVisibleMs:rows.map(row=>row.heldEvidence.proposalToVisibleMs),visibleIntervalsMs:rows.slice(1).map((row,i)=>row.heldEvidence.fence.at-rows[i].heldEvidence.fence.at),
+    states:rows.map(row=>row.result.witness.stateId)};
+}
+
+module.exports = { runHeldStroke, runManualInputControl, alignRendererClock, epoch, findCompletion, installPerformanceEvidence, observeSidecar, sampleGesture, viewerFramebuffer };
