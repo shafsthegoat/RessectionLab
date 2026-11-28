@@ -42,9 +42,12 @@ def advance_instruments(engine, key, op, p, q, active, dt, working_cells, eligib
     queries still see preceding effects in that declared order. Global solvers,
     cooling, fluids, vascular evolution and elapsed time run once in the caller.
     """
+    from . import surgical_injury as injury
     from .surgical_motion import envelopes
     from .surgical_tools import TOOLS
 
+    # Earlier injury profiles retain their archived shared-clock refusals.
+    clock_injury = injury.converting(engine) and engine._injury['schema'] == injury.SHARED_CLOCK_SCHEMA
     records = []
     for hand in sorted(engine.state['slots']):
         slot = engine.state['slots'][hand]
@@ -68,8 +71,12 @@ def advance_instruments(engine, key, op, p, q, active, dt, working_cells, eligib
             for a, b, radius, part in envelopes(tool, params, position, quaternion):
                 cells = set(engine.touched(a, b, radius))
                 if part == 'shaft':
-                    if cells - engine._shaft_held_cells(hand):
-                        raise ValueError('SHAFT_COLLISION:' + hand)
+                    obstructing = cells - engine._shaft_held_cells(hand)
+                    if obstructing:
+                        if not clock_injury:
+                            raise ValueError('SHAFT_COLLISION:' + hand)
+                        injury.admit(engine, 'SHAFT_COLLISION:' + hand, obstructing, hand,
+                                     'apply', dt, params, active=effective)
                 else:
                     contacts.update(cells)
             effect_cells = sorted(contacts if revised else tip)
@@ -88,7 +95,13 @@ def advance_instruments(engine, key, op, p, q, active, dt, working_cells, eligib
         if effective and tool['materials'] and any(
                 engine.by_label[int(engine.scene.labels.flat[cell])]['material'] not in tool['materials']
                 for cell in contacts - permitted):
-            raise ValueError('ACTIVE_TOOL_UNSUPPORTED_MATERIAL:' + hand)
+            if not clock_injury:
+                raise ValueError('ACTIVE_TOOL_UNSUPPORTED_MATERIAL:' + hand)
+            unsupported = [cell for cell in contacts - permitted
+                           if engine.by_label[int(engine.scene.labels.flat[cell])]['material'] not in tool['materials']]
+            reason = 'UNSUPPORTED_MATERIAL' if acting else 'OTHER_ACTIVE_TOOL_UNSUPPORTED_MATERIAL:' + hand
+            # admit coalesces each cell with the swept check in this same microstep.
+            injury.admit(engine, reason, unsupported, hand, op if acting else 'apply', dt, params, active=True)
         effect_cells = [cell for cell in effect_cells if cell not in compliant
                         and (cell in permitted or engine.by_label[int(engine.scene.labels.flat[cell])]['material'] in tool['materials'])]
         records.append((hand, tool, params, position, quaternion, effective, contacts, effect_cells))
@@ -97,9 +110,14 @@ def advance_instruments(engine, key, op, p, q, active, dt, working_cells, eligib
     contact_cells = set()
     vessels = set()
     v2 = bool(engine.scene.properties.get('tissuePhysicsV2'))
+    injured_here = set()
+    if clock_injury and engine.__dict__.get('_injury_seen'):
+        injured_here = engine._injury_seen.intersection(engine.state['removed'])
     for hand, tool, params, position, quaternion, effective, contacts, effect_cells in records:
         if effective:
             operation = op if hand == key else 'apply'
+            if injured_here:
+                effect_cells = [cell for cell in effect_cells if cell not in injured_here]
             effects = engine._effect(hand, operation, effect_cells, position, quaternion, dt)
             if getattr(engine._cranial_access, 'method', None) == 'milling':
                 effects = [{**effect, 'sourceSlot': hand,

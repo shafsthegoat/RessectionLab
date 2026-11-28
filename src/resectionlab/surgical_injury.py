@@ -32,6 +32,7 @@ import math
 
 PROPERTY = 'surgicalInjuryV1'
 SCHEMA = 'resectionlab.surgical-injury.v1'
+SHARED_CLOCK_SCHEMA = 'resectionlab.surgical-injury.v2'
 STATE_SCHEMA = 'resectionlab.surgical-injury-state.v1'
 MODES = ('injury', 'guarded')
 INJURABLE = frozenset(('soft_tissue', 'tumor', 'membrane', 'vessel', 'functional_region'))
@@ -44,9 +45,9 @@ AVULSION_CODES = frozenset(('ATTACHMENT_PREVENTS_DISPLACEMENT', 'SEPARATE_ATTACH
 _NUMBERS = ('contusionDoseThresholdNs', 'lacerationTravelMm', 'defaultForceN')
 
 
-def default_profile():
+def default_profile(*, shared_clock=False):
     """The one source of injury-mode defaults; all values are assumed research."""
-    return {'schema': SCHEMA, 'mode': 'injury',
+    return {'schema': SHARED_CLOCK_SCHEMA if shared_clock else SCHEMA, 'mode': 'injury',
             # Contact seconds x force proxy (N*s) a cell must take before it is
             # recorded as contused. Assumed; no cited tolerance.
             'contusionDoseThresholdNs': .05,
@@ -67,7 +68,7 @@ def profile(scene):
         return None
     defaults = default_profile()
     if (not isinstance(declared, dict) or set(declared) - set(defaults)
-            or declared.get('schema') != SCHEMA or declared.get('mode') not in MODES):
+            or declared.get('schema') not in (SCHEMA, SHARED_CLOCK_SCHEMA) or declared.get('mode') not in MODES):
         raise ValueError('SURGICAL_INJURY_PROFILE_INVALID: schema, mode and known thresholds required')
     result = {**defaults, **declared}
     for name in _NUMBERS:
@@ -154,17 +155,23 @@ def admit(engine, code, cells, key, op, dt, params, *, active=False, travel_mm=0
         raise ValueError(code)
     record = engine.state['injuryV1']
     settings = engine._injury
+    slot = engine.state['slots'][key]
+    tool = engine.tools[slot['instrument']]
+    sharp = reason in MATERIAL_CODES and tool['effect'] in SHARP_EFFECTS and (active or reason != 'UNSUPPORTED_MATERIAL' or tool['geometry'] == 'blade')
     seen = engine.__dict__.setdefault('_injury_seen', set())
     removed = set(engine.state['removed'])
-    cells = sorted({int(c) for c in cells} - removed - seen)
+    contact = {int(c) for c in cells} - removed
+    # The same voxel can meet a blunt shaft and then the cutting tip in one
+    # shared tick. A prior pressure dose must not spare it from a later cut.
+    # Cells already cut by either hand have left occupancy.
+    if not (sharp and settings['schema'] == SHARED_CLOCK_SCHEMA):
+        contact.difference_update(seen)
+    cells = sorted(contact)
     if not cells:
         return
     if any(_material(engine, c) not in INJURABLE for c in cells):
         raise ValueError(code)
     seen.update(cells)
-    slot = engine.state['slots'][key]
-    tool = engine.tools[slot['instrument']]
-    sharp = reason in MATERIAL_CODES and tool['effect'] in SHARP_EFFECTS and (active or reason != 'UNSUPPORTED_MATERIAL' or tool['geometry'] == 'blade')
     if sharp:
         vessels = _remove(engine, record, cells)
         kind = 'plunge' if slot['instrument'] in BONE_TOOLS else 'laceration'

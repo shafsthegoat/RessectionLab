@@ -92,6 +92,19 @@ control. Neither film depicts the entire saved operation. The HDD timeline is
 `qc/surgical-realism-20261127/`. Entry 02 contains stills at both sizes.
 Its promised short film is absent.
 
+**Tests on the November 28 integration source.** The new scene uses the same
+entry and tumour. Its case hash is
+`be9ac282dc8aeeb73d30a54f9baeb6c1535e98d9b71e29f16d34106ca8276a0d`.
+The eight gaps above describe the recovered episode. On the new scene:
+
+- **Injury and guards (N4, N7).** A separate matched control replayed the
+  first eight opening actions and reused the first incision path with an
+  inactive instrument. Guarded mode stopped at 10.8% with zero damage.
+  Injury mode accepted the motion and charged 53 mm³ of laceration and
+  5 mm³ of contusion, with zero target treatment credit. Each arm reproduced
+  its own endpoint. These are model outputs on the same anatomy under the
+  respective injury declarations. They are separate from the main operation.
+
 ## Interactive operative practice
 
 A verified generated checkpoint can start a separate editable episode. The child retains its source, target, physical model, action prefix and original target volume. In Rehearse, mouse or keyboard input proposes an instrument pose. Place, move, activate, apply and withdraw send checked actions to the engine. A contact-limited advance leaves the instrument at its accepted endpoint. Saving and reopening restores the independent episode. [Practice from an accepted state](desktop-workflow.md#practice-from-an-accepted-engine-state)

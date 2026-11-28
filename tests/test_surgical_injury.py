@@ -167,6 +167,70 @@ def test_cusa_on_vessel_records_vessel_injury_and_removes_cell():
     assert engine.metrics()['injuryVesselCells'] == len(ids)
 
 
+@pytest.mark.parametrize('scenario,damage', [('drill_plunge', 'plunge'), ('cusa_vessel', 'vessel_injury')])
+def test_shared_clock_injury_revision_preserves_refusals_and_records_real_damage_once(scenario, damage):
+    actions = [{'slot': 'left', 'operation': 'configure', 'clockRevision': 1, 'duration': .1},
+               *SCENARIOS[scenario]]
+    legacy = SurgicalEngine(scene('injury'))
+    assert run(legacy, actions)[-1]['reasonCode'] == 'ACTIVE_TOOL_UNSUPPORTED_MATERIAL'
+    revision = default_profile(shared_clock=True)['schema']
+    guarded = SurgicalEngine(scene('guarded', schema=revision))
+    assert run(guarded, actions)[-1]['reasonCode'] == 'UNSUPPORTED_MATERIAL'
+    assert not injury_state(guarded)['events']
+    engine = SurgicalEngine(scene('injury', schema=revision))
+    assert run(engine, actions)[-1]['status'] == 'accepted'
+    record = injury_state(engine)
+    events = [e for e in record['events'] if e['kind'] == damage]
+    damaged = record['lacerated'] if damage == 'plunge' else record['vesselInjured']
+    assert events and sum(e['cells'] for e in events) == len(set(damaged))
+    assert engine.replay(engine.actions).state_id == engine.state_id
+
+
+def test_shared_clock_injury_keeps_rigid_guard_and_rolls_back_unaccepted_contact():
+    engine = SurgicalEngine(scene('injury', schema=default_profile(shared_clock=True)['schema']))
+    actions = [{'slot': 'left', 'operation': 'configure', 'clockRevision': 1, 'duration': .1},
+               *SCENARIOS['bone_sweep']]
+    results = run(engine, actions)
+    assert results[-1]['status'] == 'partial' and results[-1]['reasonCode'] == 'UNSUPPORTED_MATERIAL'
+    assert all(engine.scene.labels.flat[c] != 4 for c in engine.state['removed'])
+    assert injury_state(engine)['events'] == [e for result in results for e in result['events']
+                                              if e['kind'] in ('laceration', 'contusion', 'vessel_injury')]
+
+
+def test_shared_clock_stationary_active_hand_faces_new_tissue_contact():
+    for mode, revision, expected in [('injury', False, 'rejected'), ('guarded', True, 'rejected'),
+                                     ('injury', True, 'accepted')]:
+        engine = SurgicalEngine(scene(mode, schema=default_profile(shared_clock=revision)['schema']))
+        run(engine, [{'slot': 'left', 'operation': 'configure', 'clockRevision': 1, 'duration': .1},
+                     *tool('right', 'cusa', (15.5, 12, 4)), on('right')])
+        # Start this clock unit test with the shaft overlapping cortex and
+        # the stationary tip overlapping a vessel, as after tissue movement.
+        engine.state['slots']['right']['position'] = [15.5, 12., 13.]
+        result = engine.step({'slot': 'left', 'operation': 'inspect', 'duration': .1})
+        assert result['status'] == expected
+        record = injury_state(engine)
+        if expected == 'rejected':
+            assert result['reason'] == 'SHAFT_COLLISION:right' and not record['events']
+            continue
+        assert {e['slot'] for e in record['events']} == {'right'}
+        assert {e['kind'] for e in record['events']} >= {'contusion', 'vessel_injury'}
+        assert set(record['contused']).isdisjoint(record['lacerated'])
+
+
+def test_sharp_tip_can_lacerate_after_a_blunt_contact_in_the_same_clock_tick():
+    from resectionlab.surgical_injury import admit
+    engine = SurgicalEngine(scene('injury', schema=default_profile(shared_clock=True)['schema']))
+    run(engine, tool('right', 'cusa', (15., 12., 4.)))
+    cell = int(np.ravel_multi_index((15, 12, 13), engine.scene.shape))
+    admit(engine, 'SHAFT_COLLISION', [cell], 'left', 'move', .1, {})
+    assert cell in injury_state(engine)['contused']
+    for _ in range(2):
+        admit(engine, 'OTHER_ACTIVE_TOOL_UNSUPPORTED_MATERIAL:right', [cell], 'right', 'apply', .1, {}, active=True)
+    assert injury_state(engine)['vesselInjured'] == [cell]
+    assert injury_state(engine)['contused'] == []
+    assert [e['kind'] for e in injury_state(engine)['events']] == ['contusion', 'laceration', 'vessel_injury']
+
+
 def test_drill_plunge_lacerates_dura_and_cortex():
     engine = SurgicalEngine(scene('injury'))
     results = run(engine, SCENARIOS['drill_plunge'])
