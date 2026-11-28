@@ -153,6 +153,89 @@ test('outline points are marked cut only near the engine seam edges', () => {
   assert.equal(flags.reduce((a, b) => a + b, 0) < 6, true);
 });
 
+test('attached scalp opens only over surface-connected severance and restores the original surface on seek', () => {
+  const skin=sheet(19,12.4), edge=Float32Array.from({length:skin.positions.length/3},(_,i)=>skin.positions[3*i]-8.5);
+  const cells=Int32Array.from(edge,(_,i)=>id(skin.positions[3*i],skin.positions[3*i+1],12));
+  const outline=[];
+  for(let y=2;y<=18;y++) outline.push(8.5,y,12.4);
+  outline.push(16,18,12.4,16,2,12.4);
+  const hinge=new Uint8Array(outline.length/3); hinge[8]=1;
+  const points=Float32Array.from(outline), base=points.map((n,i)=>i%3===2?n-4:n);
+  const volume={assetName:'scalp-control',grid:{shape,affine},vessels:null,tracts:[],outlines:{scalp:{
+    outer:{points:voxelToRas(points,affine),hinge},inner:{points:voxelToRas(base,affine),hinge}}},
+    surfaces:new Map([['skin',{name:'skin',layers:['Skin'],body:'scalp',positions:voxelToRas(skin.positions,affine),
+      normals:skin.normals,triangles:skin.triangles,ownerCells:cells,cells,bodyEdgeMm:edge}]])};
+  const scene=new OperativeSourceScene(volume,[{name:'Skin',displayKind:'scalp'}],[0,0,1],
+    ()=>new THREE.MeshStandardMaterial({side:THREE.DoubleSide}));
+  const mobile=[];
+  for(let x=9;x<=15;x++) for(let y=2;y<=18;y++) for(let z=9;z<=12;z++) mobile.push(id(x,y,z));
+  const owner=new Uint16Array(shape[0]*shape[1]*shape[2]);
+  for(const cell of mobile) owner[cell]=1;
+  for(let y=2;y<=18;y++) for(let z=9;z<=(y===13?10:12);z++) owner[id(8,y,z)]=1;
+  scene.setOwner(owner,[{id:1,name:'Skin',material:'soft_tissue'}]);
+  const sourceMesh=scene.group.getObjectByName('source-surface:skin'), original=sourceMesh.geometry.index;
+  const baseBody={cells:mobile,centersMm:mobile.map(c=>sourceCenter(c,shape,affine)),cutCells:[],closedAnchors:[],edgeCount:200,status:'attached'};
+  const update=(seamEdges,other={})=>scene.update({scene:{affine,shape,regions:[]},removed:[],
+    operativeExposureV1:{bodies:{scalp:{...baseBody,seamEdges,cutCount:seamEdges.length,...other}}}});
+  const levels=(y,...zs)=>zs.map(z=>[id(9,y,z),id(8,y,z)]);
+  const pick=(x,y)=>{
+    scene.group.updateMatrixWorld(true);
+    const origin=new THREE.Vector3(...voxelToRas(Float32Array.from([x,y,18]),affine));
+    const ray=new THREE.Raycaster(origin,new THREE.Vector3(0,0,-1));
+    const hit=ray.intersectObjects(scene.picks)[0];
+    return {depth:18-hit.distance,cell:scene.resolve(hit,c=>sourceCenter(c,shape,affine)).cell};
+  };
+  update([]);
+  const bank=scene.group.getObjectByName('source-incision:scalp:fixed');
+  const bankDepth=bank.geometry.getAttribute('cutDepth');
+  assert.equal(bank.visible,false);
+  assert.equal(bank.material,sourceMesh.material,'the first intact draw uses the wound shader');
+  assert.equal(scene.group.getObjectByName('source-incision:scalp:mobile').material,sourceMesh.material);
+  assert.equal(sourceMesh.geometry.getAttribute('cutDepth').array.some(v=>v!==0),false);
+  const intactDepth=sourceMesh.geometry.getAttribute('cutDepth');
+  const shader={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};
+  sourceMesh.material.onBeforeCompile(shader,null);
+  assert.match(shader.fragmentShader,/if \(vCutDepth > 0\.0\)/);
+  const deep=levels(5,9,10);
+  update(deep);
+  assert.equal(bankDepth.version,0,'buried cuts do not upload either bank');
+  assert.equal(sourceMesh.geometry.index,original);
+  assert.ok(Math.abs(pick(8.499,5).depth-12.4)<1e-4);
+  const cut=[...deep,...levels(5,11,12),...levels(10,11,12)];
+  update(cut);
+  assert.ok(bank.visible && bankDepth.version>0 && bankDepth.array.some(v=>v>0));
+  const bankVersion=bankDepth.version;
+  update([...cut,...levels(12,9)]);
+  assert.equal(bankDepth.version,bankVersion,'additional buried cuts preserve the displayed geometry');
+  assert.equal(intactDepth.version,0,'the uncut skin has a static depth buffer');
+  assert.notEqual(sourceMesh.geometry.index,original);
+  const wound=pick(8.499,5);
+  assert.ok(wound.depth<8.42 && wound.depth>=8.39);
+  assert.equal(wound.cell,id(8,5,9));
+  assert.ok(Math.abs(pick(8.5,10).depth-12.4)<1e-4,'hinge stays at source skin');
+  assert.ok(Math.abs(pick(8.5,15).depth-12.4)<1e-4,'uncut segment stays intact');
+  const ras=(x,y,z)=>[...voxelToRas(Float32Array.from([x,y,z]),affine)];
+  assert.equal(scene.capInput().closed(ras(8.5,5,11),'scalp'),false);
+  assert.equal(scene.capInput().closed(ras(8.5,5,8),'scalp'),true);
+  assert.equal(scene.capInput().closed(ras(8.5,15,11),'scalp'),true);
+  const changed=[...levels(7,9,10,11,12),...levels(10,11,12)];
+  update(changed);
+  assert.ok(Math.abs(pick(8.499,5).depth-12.4)<1e-4);
+  assert.ok(pick(8.499,7).depth<8.42);
+  const slope=[...levels(13,9,10),...levels(7,9,10,11,12)];
+  update(slope);
+  assert.ok(Math.abs(pick(8.499,13).depth-10.4)<.02,'sloped fixed skin ends at level 10 and has air above');
+  update(slope,{anchorsMm:[sourceCenter(id(9,13,10),shape,affine)],closedAnchors:[0]});
+  assert.ok(Math.abs(pick(8.499,13).depth-12.4)<1e-4,'approximated anchor restores local skin');
+  assert.ok(pick(8.499,7).depth<8.42,'another open site persists after the first stitch');
+  update([]);
+  assert.equal(sourceMesh.geometry.index,original);
+  assert.ok(Math.abs(pick(8.499,7).depth-12.4)<1e-4);
+  update(cut,{status:'closed',closedAnchors:[0,1]});
+  assert.equal(sourceMesh.geometry.index,original);
+  scene.dispose();
+});
+
 test('transfer descriptors and cross-array checks refuse inconsistent assets', () => {
   const ok = {assetId: 'a', dtype: 'float32', shape: [4, 3], byteOrder: 'little', order: 'C', byteLength: 48, sha256: 'a'.repeat(64)};
   assert.equal(checkedDescriptor(ok, 'x', 'float32', 3).byteLength, 48);

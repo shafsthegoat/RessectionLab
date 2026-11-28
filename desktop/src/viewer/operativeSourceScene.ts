@@ -31,6 +31,7 @@ import {tractColor} from './tractDisplay.ts';
 import {bindToBody, directionToVoxel, fillSmallHoles, foldVertices, hingeFoldProfile, kerfWall, normalsToVoxel, PlanarLoop, partAttribute, rasToVoxel, sheetEdgeWall, splitSheet, transportVertices, voxelToRas,
   type BodyBinding, type HingeFold, type MeshPart} from './sourceSurfaceGeometry.ts';
 import {boneSurfaceFinish, cutFaceFinish, duraSheetFinish, type CutFaceKind} from './sourceCutFace.ts';
+import {ScalpIncision} from './scalpIncision.ts';
 import {cavityField, cavitySurface, removalOccupancy, sampleCavity, CAVITY_LEVEL, type CavityField} from './sourceCavityField.ts';
 import type {SourceCapInput} from './sectionCap.ts';
 import {CAP_SURFACES, type CapRegion, type CapSurfaceName} from './sourceSectionCap.ts';
@@ -256,6 +257,9 @@ export class OperativeSourceScene {
   private readonly outwardVoxel: Point3;
   private readonly pieces: Piece[] = [];
   private readonly bodies = new Map<SourceBodyName, BodyDisplay>();
+  private scalpCut?: {profile: ScalpIncision; members: string; owner?: Uint16Array; original: THREE.BufferAttribute; remainder: THREE.BufferAttribute;
+    skin: Piece; open: boolean; covered: Uint8Array; depths: Float32Array; key: string; revision: number;
+    banks: Array<{piece: Piece; part: MeshPart; samples: Int32Array; weight: Float32Array; cells: Int32Array; mobile: boolean}>};
   private readonly voxel = new Map<string, {positions: Float32Array; normals: Float32Array}>();
   /** The asset's surfaces as drawn (the assumed dura with its small gaps closed). */
   private readonly surfaces = new Map<SourceSurface['name'], SourceSurface>();
@@ -320,6 +324,14 @@ export class OperativeSourceScene {
       const brain = ['pial', 'white', 'tumourRim', 'tumourCore'].includes(surface.name);
       const piece = this.piece(geometryOf(positions, normals, surface.triangles), layer, kind, brain ? 'surface' : 'surface', surface.ownerCells.map((c, i) => (c >= 0 ? c : surface.cells[i])) as Int32Array, brain ? 'brain' : 'head');
       piece.mesh.name = 'source-surface:' + surface.name;
+      if (surface.name === 'skin' && surface.bodyEdgeMm && asset.outlines.scalp?.inner && this.outwardVoxel[2] >= .99999) {
+        // The first real skin draw compiles the same material its wound banks will use.
+        // Intact vertices have zero cut depth and bypass the cut-face shading.
+        const intact = new THREE.BufferAttribute(new Uint8Array(positions.length / 3), 1);
+        piece.mesh.geometry.setAttribute('cutDepth', intact);
+        piece.mesh.geometry.setAttribute('cutTotal', intact);
+        cutFaceFinish(piece.mesh.material as THREE.MeshStandardMaterial, 'scalp', true);
+      }
       // Under the near-coaxial lamp the large static sheets cast no visible shadow; leave them out of the shadow pass.
       piece.mesh.castShadow = !STATIC_SHADOWLESS.has(surface.name);
       if (surface.body) {
@@ -385,13 +397,13 @@ export class OperativeSourceScene {
     this.timings.buildMs = performance.now() - started;
   }
 
-  private piece(geometry: THREE.BufferGeometry, layer: string, kind: string, role: SourceRole, cells: Int32Array, group: Piece['group']): Piece {
+  private piece(geometry: THREE.BufferGeometry, layer: string, kind: string, role: SourceRole, cells: Int32Array, group: Piece['group'],
+    material = this.material(layer, kind, role)): Piece {
     const index = geometry.index?.array, count = geometry.getAttribute('position').count;
     let top = -1;
     if (index) for (let i = 0; i < index.length; i++) if (index[i] > top) top = index[i];
     for (const [name, attribute] of Object.entries(geometry.attributes))
       if (attribute.count < count || top >= attribute.count) console.error(`source surface ${layer}/${kind}/${role}: attribute ${name} has ${attribute.count} of ${count} vertices, index reaches ${top}`);
-    const material = this.material(layer, kind, role);
     if (group !== 'head') this.cavity.install(material);
     if (role === 'surface' && kind === 'skull') boneSurfaceFinish(material);
     if (role === 'surface' && kind === 'dura') duraSheetFinish(material);
@@ -544,6 +556,110 @@ export class OperativeSourceScene {
     return [...this.replaced].find((name) => kind === 'galea' ? /galea|subcutaneous/i.test(name) : kind === 'diploe' ? /diplo/i.test(name) : false);
   }
 
+  /** Subdivide only the narrow strip along the source skin outline. Its two banks share the
+   * original surface at rest. Their common floor can recede only through contiguous severed cells. */
+  private updateAttachedScalp(display: BodyDisplay, body: OperativeExposureBody) {
+    const surface = this.surfaces.get('skin'), outline = this.asset.outlines.scalp;
+    if (!surface?.bodyEdgeMm || !outline?.inner || this.outwardVoxel[2] < .99999) return;
+    const active = !display.displaced && body.seamEdges.length > 0 && body.status !== 'closed';
+    let cut = this.scalpCut;
+    if (!cut && (display.displaced || body.status === 'closed')) return;
+    const key = active ? JSON.stringify([body.seamEdges,body.closedAnchors]) : '';
+    if (cut && cut.key === key && cut.members === display.members && cut.owner===this.owner) return;
+    const outer = () => rasToVoxel(outline.outer.points, this.affine);
+    const profile = () => new ScalpIncision(outer(), rasToVoxel(outline.inner!.points, this.affine), outline.outer.hinge, body.cells, this.shape, this.owner);
+    const spacing = Math.hypot(this.affine[0][2],this.affine[1][2],this.affine[2][2]);
+    const rebind = !!cut && (cut.members !== display.members || cut.owner !== this.owner);
+    if (!cut) {
+      const started = performance.now();
+      const skin = display.intact.find(p=>p.mesh.name==='source-surface:skin')!;
+      const original = skin.mesh.geometry.index!;
+      const near: number[] = [], rest: number[] = [], edge=surface.bodyEdgeMm;
+      const sourceIndex=surface.triangles;
+      for(let i=0;i<sourceIndex.length;i+=3){
+        const a=sourceIndex[i],b=sourceIndex[i+1],c=sourceIndex[i+2];
+        const outside=Math.min(edge[a],edge[b],edge[c])>KERF_HALF_MM.scalp || Math.max(edge[a],edge[b],edge[c]) < -KERF_HALF_MM.scalp;
+        (outside?rest:near).push(a,b,c);
+      }
+      const {positions,normals}=this.voxel.get('skin')!;
+      const parts=splitSheet(positions,normals,Uint32Array.from(near),edge,0);
+      const source=profile();
+      const banks=[parts.flap,parts.fixed].map((part,side)=>{
+        const cells=cellsOfPart(part,skin.cells);
+        const geometry=geometryOf(part.positions.slice(),part.normals.slice(),part.indices,true);
+        const piece=this.piece(geometry,skin.layer,skin.kind,'surface',cells.slice(),'head',skin.mesh.material as THREE.MeshStandardMaterial);
+        piece.mesh.name=side===0?'source-incision:scalp:mobile':'source-incision:scalp:fixed';
+        const signed=partAttribute(part,edge);
+        const samples=new Int32Array(cells.length).fill(-1), weight=new Float32Array(cells.length), total=new Float32Array(cells.length);
+        for(let i=0;i<cells.length;i++){
+          const p=part.positions.subarray(3*i,3*i+3), nearest=source.outer.query(p);
+          if(Math.abs(p[2]-nearest.outward)>2 || cells[i]<0) continue;
+          samples[i]=nearest.index;
+          weight[i]=Math.max(0,1-Math.abs(signed[i])/KERF_HALF_MM.scalp);
+          total[i]=source.thickness[nearest.index]*spacing;
+        }
+        geometry.setAttribute('cutDepth',new THREE.BufferAttribute(new Float32Array(cells.length),1).setUsage(THREE.DynamicDrawUsage));
+        geometry.setAttribute('cutTotal',new THREE.BufferAttribute(total,1));
+        return {piece,part,samples,weight,cells,mobile:side===0};
+      });
+      cut=this.scalpCut={skin,original,remainder:new THREE.BufferAttribute(Uint32Array.from(rest),1),banks,
+        profile:source,members:display.members!,owner:this.owner,covered:new Uint8Array(outline.outer.hinge.length),
+        depths:new Float32Array(outline.outer.hinge.length),open:false,key:'',revision:0};
+      this.timings.scalpIncisionBuildMs = performance.now() - started;
+    } else if (rebind) {
+      cut.profile=profile();
+      cut.members=display.members!;
+      cut.owner=this.owner;
+    }
+    cut.key=key;
+    cut.revision++;
+    if (active) {
+      const sutured=new Set<number>();
+      for (const anchor of body.closedAnchors??[]) {
+        const point=body.anchorsMm[anchor];
+        const voxel=rasToVoxel(Float32Array.from(point),this.affine);
+        sutured.add(Math.round(voxel[0])*this.shape[1]+Math.round(voxel[1]));
+      }
+      cut.profile.update(body,sutured);
+      let changed = rebind;
+      for (let i = 0; i < cut.depths.length; i++) {
+        const depth = cut.profile.depth(i);
+        if (depth !== cut.depths[i]) changed = true;
+        cut.depths[i] = depth;
+      }
+      if (!changed) return;
+      cut.covered.fill(0);
+      cut.open=false;
+      for(const bank of cut.banks) {
+        const geometry=bank.piece.mesh.geometry;
+        const pos=geometry.getAttribute('position') as THREE.BufferAttribute;
+        const depth=geometry.getAttribute('cutDepth') as THREE.BufferAttribute;
+        pos.copyArray(bank.part.positions);
+        bank.piece.cells.set(bank.cells);
+        for(let i=0;i<bank.cells.length;i++) {
+          const sample=bank.samples[i], dz=sample<0?0:bank.weight[i]*cut.depths[sample];
+          depth.setX(i,dz*spacing);
+          if(dz<=1e-5) continue;
+          pos.setZ(i,bank.part.positions[3*i+2]-dz);
+          bank.piece.cells[i]=cut.profile.cell(sample,dz,bank.mobile);
+          cut.covered[sample]=1; cut.open=true;
+        }
+        pos.needsUpdate=depth.needsUpdate=true;
+        geometry.computeVertexNormals();
+        const normal=geometry.getAttribute('normal') as THREE.BufferAttribute;
+        for(let i=0;i<depth.count;i++) if(depth.getX(i)===0)
+          normal.setXYZ(i,bank.part.normals[3*i],bank.part.normals[3*i+1],bank.part.normals[3*i+2]);
+        normal.needsUpdate=true;
+        geometry.computeBoundingBox(); geometry.computeBoundingSphere();
+      }
+    } else {
+      cut.depths.fill(0);
+      cut.covered.fill(0);
+      cut.open=false;
+    }
+    cut.skin.mesh.geometry.setIndex(cut.open?cut.remainder:cut.original);
+  }
+
   private flapPiece(part: MeshPart, _edge: Float32Array | null, layer: string, kind: string, role: SourceRole, cells: Int32Array,
     body: OperativeExposureBody, view: SurgicalView, bound: (i: number) => boolean): Flap {
     const byId = new Map(body.cells.map((id, i) => [id, i]));
@@ -589,6 +705,7 @@ export class OperativeSourceScene {
       if (displaced && !display.built) this.buildSplit(name, display, body, view);
       const members = body.cells.join(',');
       if (display.members !== members) { display.transport = new ExposureBodyTransport(body, view.scene); display.members = members; }
+      if (name === 'scalp') this.updateAttachedScalp(display,body);
       const changed = display.transport!.update(body.centersMm);
       // The dural leaf folds about the engine's hinge by the bend the engine gave its cells (a sheet
       // one cell thick: per-cell frames tear it at the hinge); other bodies follow their cells.
@@ -639,7 +756,8 @@ export class OperativeSourceScene {
     // The layer above must be open before this outline is visible at all.
     const above = name === 'scalp' ? null : name === 'bone' ? exposure.bodies.scalp : exposure.bodies.bone;
     const exposed = !above || bodyIsDisplaced(above, view.scene.shape, view.scene.affine);
-    const key = JSON.stringify([display.displaced, exposed, body.cutCount, body.seamEdges.length, body.seamEdges[0], body.seamEdges.at(-1)]);
+    const key = JSON.stringify([display.displaced, exposed, body.cutCount, body.seamEdges.length, body.seamEdges[0], body.seamEdges.at(-1),
+      name==='scalp'?this.scalpCut?.revision:0]);
     if (key === display.lineKey) return;
     display.lineKey = key;
     for (const child of [...display.lines.children]) {
@@ -651,12 +769,15 @@ export class OperativeSourceScene {
     if (display.displaced || !exposed) return;
     const cut = cutOutlinePoints(outline, body.cutCount >= body.edgeCount && body.edgeCount > 0 ? [] : body.seamEdges, view.scene.shape, view.scene.affine);
     if (body.cutCount >= body.edgeCount && body.edgeCount > 0) for (let i = 0; i < cut.length; i++) cut[i] = outline.hinge[i] ? 0 : 1;
+    if (name === 'scalp' && this.scalpCut?.open)
+      for (let i=0; i<cut.length; i++) if (this.scalpCut.covered[i]) cut[i]=1;
     const lift = name === 'scalp' ? 0.2 : 0.15;
     const point = (i: number) => [0, 1, 2].map((a) => outline.points[3 * i + a] + this.outwardRas.getComponent(a) * lift);
     const planned = new Uint8Array(cut.length);
     // The hinge (the flap's uncut base) is not part of the planned cut.
     for (let i = 0; i < cut.length; i++) planned[i] = cut[i] || outline.hinge[i] ? 0 : 1;
-    for (const run of runs(cut)) display.lines.add(Object.assign(tube(run.map(point), name === 'scalp' ? 0.22 : 0.3, SEAM_COLORS[name], false), {name: `source-seam:${name}`}));
+    const marked = name==='scalp' && this.scalpCut?.open ? cut.map((flag,i)=>this.scalpCut!.covered[i]?0:flag) : cut;
+    for (const run of runs(marked)) display.lines.add(Object.assign(tube(run.map(point), name === 'scalp' ? 0.22 : 0.3, SEAM_COLORS[name], false), {name: `source-seam:${name}`}));
     if (planned.every(Boolean)) display.lines.add(Object.assign(tube([...Array(cut.length).keys()].map(point), 0.3, PLANNED_COLOR, true), {name: `source-planned:${name}`}));
     else for (const run of runs(planned)) display.lines.add(Object.assign(tube(run.map(point), 0.25, PLANNED_COLOR, false), {name: `source-planned:${name}`}));
   }
@@ -785,7 +906,7 @@ export class OperativeSourceScene {
   /** The inspection cutaway's view of these surfaces: rest geometry, opened flap footprints and the cavity. */
   capInput(): SourceCapInput {
     const displaced = (['scalp', 'bone', 'dura'] as const).map((name) => !!this.bodies.get(name)?.displaced);
-    const key = 'source:' + displaced.join(',') + ':' + this.cavityKey + ':' + this.boneRevision;
+    const key = 'source:' + displaced.join(',') + ':' + this.cavityKey + ':' + this.boneRevision + ':' + (this.scalpCut?.revision??0);
     if (this.capCache?.key === key) return this.capCache;
     const loop = (name: SourceBodyName) => {
       let found = this.outlineLoops.get(name);
@@ -798,6 +919,12 @@ export class OperativeSourceScene {
     const bodyIndex: Record<SourceBodyName, number> = {scalp: 0, bone: 1, dura: 2};
     // Inside a moved body's outline (within its kerf) its layer is gone.
     const opened = (name: SourceBodyName, voxel: Point3) => {
+      if (name==='scalp' && this.scalpCut?.open && !this.scalpCut.profile.outer.farOutside(voxel,2)) {
+        const cut=this.scalpCut, sample=cut.profile.outer.query(voxel);
+        const spacing=Math.hypot(this.affine[0][0],this.affine[1][0],this.affine[2][0]);
+        const depth=cut.profile.depth(sample.index)*Math.max(0,1-Math.abs(sample.distance)*spacing/KERF_HALF_MM.scalp);
+        if(depth>0 && voxel[2]>sample.outward-depth) return true;
+      }
       if (!displaced[bodyIndex[name]]) return false;
       const outline = loop(name);
       return !!outline && !outline.farOutside(voxel, KERF_HALF_MM[name] + 1) && outline.query(voxel).distance > -KERF_HALF_MM[name];
@@ -858,6 +985,7 @@ export class OperativeSourceScene {
 
   private refreshVisibility() {
     const state = new Map<THREE.Mesh, boolean>();
+    if (this.scalpCut) for(const bank of this.scalpCut.banks) state.set(bank.piece.mesh,this.scalpCut.open);
     for (const display of this.bodies.values()) {
       for (const p of display.intact) state.set(p.mesh, !display.displaced);
       for (const p of display.fixed) state.set(p.mesh, display.displaced);
@@ -924,6 +1052,7 @@ export class OperativeSourceScene {
     const triangles = this.pieces.reduce((s, p) => s + (p.mesh.visible ? (p.mesh.geometry.index?.count ?? 0) / 3 : 0), 0);
     return {asset: this.asset.assetName, loadMs: Math.round(this.asset.loadMs), buildMs: Math.round(this.timings.buildMs ?? 0),
       bodies: Object.fromEntries([...this.bodies].map(([k, d]) => [k, {displaced: d.displaced, built: d.built}])),
+      scalpIncisionSamples: this.scalpCut?.covered.reduce((count,covered)=>count+covered,0) ?? 0,
       visibleTriangles: triangles, cavityTriangles: (this.cavityWall?.mesh.geometry.index?.count ?? 0) / 3,
       removedBoneCells: this.cutBoneCells.size,
       boneCutWallTriangles: this.boneWalls.reduce((n, {piece}) => n + (piece.mesh.geometry.index?.count ?? 0) / 3, 0),
@@ -931,13 +1060,15 @@ export class OperativeSourceScene {
   }
 
   dispose() {
+    const materials = new Set<THREE.Material>();
     this.group.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (mesh.geometry) mesh.geometry.dispose();
       mesh.customDepthMaterial?.dispose();
       const m = mesh.material as THREE.Material | THREE.Material[] | undefined;
-      if (Array.isArray(m)) m.forEach((x) => x.dispose()); else m?.dispose();
+      if (Array.isArray(m)) m.forEach(x => materials.add(x)); else if (m) materials.add(m);
     });
+    for (const material of materials) material.dispose();
     this.cavity.dispose();
     this.boneClip.dispose();
     this.group.removeFromParent();

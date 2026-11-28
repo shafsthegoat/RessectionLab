@@ -48,7 +48,7 @@ const PALETTE: Record<CutFaceKind, string[]> = {
 };
 
 /** Install the layered cut-face finish in a kerf-wall material (idempotent). */
-export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFaceKind) {
+export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFaceKind, preserveSurface = false) {
   if (material.userData.cutFace === kind) return;
   material.userData.cutFace = kind;
   const colours = PALETTE[kind].map((hex) => new THREE.Color(hex));
@@ -82,13 +82,14 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
       float galea=deep+.55*(t-deep);
       c=mix(c,uCut3,smoothstep(deep-w,deep+w,d));
       c=mix(c,uCut4,smoothstep(galea-w,galea+w,d));
-      diffuseColor.rgb=c;`;
+      diffuseColor.rgb=${preserveSurface ? 'mix(diffuseColor.rgb,c,smoothstep(0.,.15,d))' : 'c'};`;
     else body = `
       diffuseColor.rgb=uCut0*(.96+.06*cutNoise(vCutRest*4.));`;
+    const condition = preserveSurface ? 'if (vCutDepth > 0.0)' : '';
     shader.fragmentShader = 'varying float vCutDepth;varying float vCutTotal;varying vec3 vCutRest;' + uniforms + '\n' + FINISH + '\n' +
-      shader.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\n{' + body + '}');
+      shader.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\n' + condition + '{' + body + '}');
   };
-  material.customProgramCacheKey = () => key + '/cut-face-' + kind;
+  material.customProgramCacheKey = () => key + '/cut-face-' + kind + (preserveSurface ? '/incision' : '');
   material.needsUpdate = true;
 }
 

@@ -117,6 +117,15 @@ worker time for a 1-million-vertex cortex.
 
 ### Source-resolution surfaces
 
+An attached scalp opens along successive severed skin attachments. A cut
+confined to the galea leaves the surface intact. The exposed banks use the
+source skin and the skin-to-base thickness. Seeking backwards or placing
+the first local stitch restores the appropriate surface and pick geometry.
+In the recovered host episode, action 11 left the surface intact, action 38
+exposed the left arc up to the blade, and action 90 exposed the full U.
+The 1 mm edges are stepped and the source has no scalp vessels. The intact
+skin and wound banks share an initialized material for the first incision.
+
 As the burr cuts the outer and inner tables, the source skull is clipped
 against the accepted bone removal. The new walls meet surviving material on
 both the fixed skull and the transported flap. At recovered EDEN1277 actions
