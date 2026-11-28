@@ -65,7 +65,7 @@ const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'rslab-manual-'));
 const captureScratch = benchmark ? null : fs.mkdtempSync(path.join(localRecordingSpool?scratch:output, '.compositor-'));
 const report = {pid: process.pid, windowMode:'hidden', windowShown:false, mode: take, source, originalSha256: hashFile(original), inputFile: original,
   gitHead:process.env.REHEARSAL_PERF_BUILD_REVISION ?? execFileSync('git',['rev-parse','HEAD'],{cwd:buildRoot,encoding:'utf8'}).trim(),
-  sourceFiles:Object.fromEntries(['desktop/electron/main.cjs',
+  sourceFiles:Object.fromEntries(['desktop/electron/main.cjs','desktop/electron/assets.cjs',
     'src/resectionlab/desktop_bridge.py','src/resectionlab/surgical_bridge.py','src/resectionlab/surgical_practice.py','src/resectionlab/surgical_engine.py',
     'src/resectionlab/surgical_deformation_v2.py','src/resectionlab/simulation_engine_native.hpp','src/resectionlab/surgical_effects.py','src/resectionlab/surgical_bipolar_thermal.py','src/resectionlab/surgical_vascular_graph.py'].map(name=>[name,hashFile(path.join(buildRoot,name))])),
   rendererAssets: {}, machine: {model: os.cpus()[0].model, totalGiB: os.totalmem()/2**30, os: os.release(), arch:process.arch},

@@ -98,8 +98,60 @@ The 310.1 ms tick was the third 0.5 mm advance in one sustained hold. It spent
 frame submission and no additional WebGL program. The same step took 250.5
 and 208.1 ms on the other two repaired runs, with 173.0 and 134.9 ms in the
 bridge. Its three frozen bridge intervals ranged from 126.8 to 138.3 ms.
-The measured increase in held-tick p95 remains unresolved. The standalone
-input and bridge measurements do not isolate a cause within the backend.
+The release/cancellation arrived 26.2 ms after that slowest bridge return.
+The measured increase in held-tick p95 remains unresolved in these six runs.
+
+An SSD-only Node and Python sidecar replayed the same actions on each frozen
+runtime, checking each accepted hash against the actual app. In three fresh
+ordinary processes per arm, the third advance took 164.7–323.7 ms on the
+frozen transport and 155.1–227.3 ms on the repaired-renderer transport.
+Both arms showed run-to-run variation. Separate instrumented processes
+measured that step at 196.2 and 188.2 ms. The latter had a 1,689,820-byte
+reply. The engine step took 6.0 ms, JSON-budget checking 48.4 ms, output
+serialization 29.3 ms, Node parsing 8.0 ms, and recursive asset exposure
+49.3 ms. The only observed Python GC events over 0.5 ms during that step
+took 1.3 and 2.2 ms. The original GUI run had per-stage tracing disabled,
+so its 234.2 ms bridge interval cannot be attributed to one of these stages.
+
+The Electron asset registry now copies ordinary JSON synchronously and
+awaits real file-descriptor checks. The traced parked-action payloads and
+accepted hashes matched. Across the six held advances or retractions the
+time spent exposing assets dropped from 36.8–52.5 to 1.7–3.5 ms. On the
+third advance that stage took 1.7 ms and the whole sidecar request took
+143.8 ms. These diagnostics measure transport work separately from the
+operator-to-frame distributions.
+
+A second predeclared comparison measured the transport change in the real
+app. Both arms used the repaired scalp renderer and exactly the same engine
+and Electron main code, apart from `assets.cjs` (SHA-256 `489bc5af82e2`
+before and `19447be6b1b3` after). Three consecutive manual pairs alternated
+starting arm. Each run used a new process and profile. Two subsequent fresh
+processes completed the identical 24-command opening and three stationary
+applications, with the shortened traversal first. Every accepted and saved
+state matched. macOS media analysis used 38–150% of one core at the run
+boundaries.
+
+| Physical input or timing interval | Samples per arm | Prior transport median / p95, ms | Shortened traversal median / p95, ms |
+| --- | ---: | ---: | ---: |
+| Jog click to accepted GPU frame | 12 | 200.1 / 248.1 | 189.1 / 217.7 |
+| Physical hold to first accepted GPU frame | 6 | 198.2 / 216.6 | 187.4 / 194.8 |
+| All physical clicks and hold starts | 18 | 199.0 / 248.1 | 188.8 / 217.7 |
+| Per-tick proposal to accepted GPU frame | 18 | 191.5 / 237.5 | 186.2 / 210.2 |
+| All guided opening inputs | 24 | 234.4 / 829.7 | 220.2 / 760.0 |
+| Guided instrument commands after inspection | 23 | 230.1 / 829.7 | 220.1 / 760.0 |
+| Guided scalpel applications | 17 | 229.2 / 1,028.1 | 219.4 / 999.7 |
+| Main handler to bridge return on all opening commands | 24 | 163.8 / 738.2 | 148.8 / 675.5 |
+
+The stationary hold's first accepted frame took 207.3 / 175.8 ms. All four
+manual groups with the shortened traversal measured lower median and p95
+than the original three-run frozen control, including the held-proposal
+tail of 210.2 versus 216.4 ms. Both opening endpoints improved against the
+concurrent prior transport. Against the earlier frozen 240.6 / 750.5 ms on
+24 inputs, the new median fell 20.4 ms and p95 rose 9.5 ms. In both runs
+that p95 was stroke 15, whose bridge interval was 657.7 / 675.5 ms. The
+first frozen 24-command run is also retained at 264.3 / 969.6 ms.
+The opening comparison therefore leaves a 9.5 ms increase over the lower
+historical full-sequence p95. Each new arm contributed one opening run.
 
 The delivered material-frame host is a distinct source (`5396f6c055c4`).
 Its integrated renderer (`index-CwpvuxKd.js`) ran 25 guided commands, including
@@ -123,11 +175,29 @@ the identical backend. Each arm had one run, so this pair measures a longer
 end-to-end tail while the rendering component improved. Initial microscope
 readiness was 26.76 and 26.85 s.
 
+The first material cut on the canonical host occurred at step 9 and added
+one edge. There were zero visible incision-bank samples at that step.
+Prior/repaired click-to-GPU time was 390.7/359.1 ms, including
+284.0/280.7 ms in the bridge and 36.6/16.1 ms in CPU frame submission.
+Step 25 added 36 edges and displayed the first six bank samples. A separate
+traced native sidecar measured the engine step at 92.7 ms for step 9 and
+1,089.7 ms for step 25. On the latter, reference execution consumed
+1,068.6 ms, and the 1,733,876-byte reply took 33.0 ms to serialize, 8.1 ms
+to parse in Node and 43.7 ms to expose its assets. A function profile
+counted 37 physical substeps on step 9 and 499 on step 25. The largest
+step-25 component was the swept-contact query, followed by instrument
+envelope sweeps, field updates and rollback checkpoints. The shortened
+asset traversal preserved the same response sizes and reduced step-9/25
+asset exposure to 3.7/4.5 ms. Simulation wall time varied across those
+diagnostic runs. The complete stage and function profiles are under
+`interaction/sidecar-attribution/` in the same SSD evidence directory.
+
 The files under `testcases/outputs/surgical-realism-20261128-continuation/interaction/`
 include `opening-prefix.json`, `prepare-guided-prefix.py`, `repaired-z12-controls.json`,
 `predeclared-manual-repeats.json`, `repeated-manual-result.json`,
-`canonical-material-control.json`, `canonical-renderer-pair.json`, the per-action
-raw receipts and the exact
+`canonical-material-control.json`, `canonical-renderer-pair.json`,
+`predeclared-transport-repeats.json`, `transport-manual-result.json`,
+`transport-guided-result.json`, the per-action raw receipts and the exact
 z12 guide. The separate target fixture lives in the adjacent `interaction-material/`
 directory. The guided
 source SHA-256 starts `e53a9e3eea3d`, the adjacent source surface SHA-256 starts

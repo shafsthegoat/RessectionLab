@@ -31,12 +31,29 @@ class AssetRegistry {
   }
 
   async expose(value) {
-    if (Array.isArray(value)) return Promise.all(value.map(item => this.expose(item)));
-    if (value && typeof value === 'object') {
-      if (typeof value.path === 'string' && 'dtype' in value && 'byteLength' in value) return this.register(value);
-      return Object.fromEntries(await Promise.all(Object.entries(value).map(async ([key, item]) => [key, await this.expose(item)])));
-    }
-    return value;
+    const result = { value };
+    const registrations = [];
+    // Copy ordinary JSON synchronously. Only opaque file descriptors need I/O.
+    const visit = (parent, key) => {
+      const input = parent[key];
+      if (input === null || typeof input !== 'object') return;
+      if (Array.isArray(input)) {
+        const copy = input.slice();
+        parent[key] = copy;
+        for (let index = 0; index < copy.length; index++) visit(copy, index);
+        return;
+      }
+      if (typeof input.path === 'string' && 'dtype' in input && 'byteLength' in input) {
+        registrations.push(this.register(input).then(descriptor => { parent[key] = descriptor; }));
+        return;
+      }
+      const copy = Object.fromEntries(Object.entries(input));
+      parent[key] = copy;
+      for (const field of Object.keys(copy)) visit(copy, field);
+    };
+    visit(result, 'value');
+    await Promise.all(registrations);
+    return result.value;
   }
 
   async read(assetId) {
