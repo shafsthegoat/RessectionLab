@@ -350,6 +350,11 @@ def test_current_contact_centres_preserve_subvoxel_motion_and_break_exact_ties_b
     first, second = cells['Tumour core']
     pos = np.array([9., 9., 9.])
     assert v4._ordered_contacts(engine, [second, first], pos) == [first, second]
+    # The displayed six-place distances can tie even when the accepted physical
+    # centres differ. One representable step toward the larger ID must select it.
+    near_tie = pos.copy()
+    near_tie[0] = np.nextafter(pos[0], 10.)
+    assert v4._ordered_contacts(engine, [first, second], near_tie) == [second, first]
     engine.state['deformation'] = {str(second): [-.25, 0., 0.]}
     engine.state['holds']['left'] = {'cells': [second], 'origin': pos.tolist(), 'target': pos.tolist(),
                                      'offset': [0, 0, 0]}

@@ -1,65 +1,43 @@
-"""CUSA strokes for a host resection, planned against a prediction of what the aspirator clears.
+"""Bounded host rehearsal strokes in the operating-table frame, in millimetres.
 
-All coordinates are in the operating-table frame (host_rehearsal_frame.py). The
-aspirator works through one corticotomy over the tumour surface under the
-thinnest cortex of the dural opening:
-
-1. corticotomy: vertical strokes, layer by layer, through the cortex within
-   the planned disc: the transcortical corridor;
-2. debulking: 2 mm horizontal layers of the tumour from its top down, each tip
-   position reached along a line through the corticotomy (a fulcrum grid on
-   its surface) that the prediction says is already clear; the tip ball holds
-   only tumour, cleared space or the non-target roof within ROOF_MM over the
-   tumour, which a straight instrument must open to undercut a tumour that
-   widens below its top;
-3. margin: a 1 mm raster at 0.4 power over every position still touching
-   tumour, never touching non-target tissue.
-
-The prediction follows the engine's CUSA V3 contact law: the tip ball (radius
-1.5 mm, whole-cell cover) clears every soft or tumour cell it covers before the
-tip advances, and nothing it does not cover. The shaft (0.5 mm, 80 mm with its
-shank) must lie in cleared space and the handpiece (10 mm) in free space, with
-a margin for the engine's swept cover. Vessel, membrane, bone and scalp cells
-are never in a tip ball. Each stroke enters and leaves on its own line from
-above the grid. Nothing here reads engine state beyond the public view's field;
-every stroke is still checked by the engine when it is executed.
+The preoperative lesion contour guides a single central decompression. An exposed-surface
+height map locates the approach. Named vessels, tract memberships and other critical
+labels limit every working line. The policy has no residual mask or removal metric.
+The authoritative engine accepts or stops each submitted motion.
 """
 from __future__ import annotations
 
 import math
+from functools import cached_property
 
 import numpy as np
+from scipy import ndimage
 from scipy.spatial.transform import Rotation, Slerp
-
-from resectionlab.geometry import GeometryScene, capsule_voxel_indices
 
 TIP_MM = 1.5
 SHAFT_MM = .5
 SWEEP_MARGIN_MM = .45
-FORBIDDEN_MARGIN_MM = .2
 SHANK_MM = 80.
-# Steepest line of approach through the corticotomy: cos of its angle from vertical.
-MAX_TILT_COS = .35
-# Weight of distance from the tumour axis against cortical depth in choosing the corticotomy.
-CENTRALITY = .25
-# Table height of each stroke's first and last pose: above the exterior plane (4 mm above the
-# entry), the rolled scalp, the parked flap and every cell of the grid, so moves between strokes are free.
-EXTERIOR_Z = 60.
-# Height of the non-target roof over the tumour that the debulking may open, mm. Through one
-# corticotomy a straight aspirator cannot undercut a tumour that widens below its top without
-# opening the white matter over its shoulders; 7 mm is the smallest roof that reaches 85% here.
-ROOF_MM = 7.
 HANDPIECE = (80., 184., 10.)
-# Margin on the handpiece: the engine bounds each rotating substep's sweep by
-# 2*reach*sin(angle/4), about 0.77 mm at the handpiece end (184 mm).
 HANDPIECE_SWEEP_MM = 1.
-# Largest change of direction within one stroke; a larger turn ends the stroke.
-MAX_HOP_TURN_RAD = math.radians(15.)
+EXTERIOR_Z = 60.
+TRANSFER_HEIGHTS_MM = (6., 12., 20., 32.)
+TRANSFER_SAMPLE_MM = .3
+
+# Assumed-research rehearsal geometry and controls. These are not functional thresholds.
+# The planned cortical openings overlap at the aspirator tip diameter. The small fan
+# expands below this shared aperture, stopping before the uncertain deep/side margin.
+CORTICAL_OFFSET_MM = 1.25
+FAN_RADIUS_MM = 6.
+DEPTH_STEP_MM = .5
+NAVIGATION_ALLOWANCE_MM = 2.
+MIN_CORE_TRAVEL_MM = 3.
+MARGIN_POWER = .4
 
 
 def tool_quaternion(direction):
     """Orientation whose local +z (into tissue) is ``direction``; downward tools keep DOWN's roll."""
-    d = np.asarray(direction, dtype=float)
+    d = np.array(direction, dtype=float)
     d /= np.linalg.norm(d)
     down = Rotation.from_quat([1., 0., 0., 0.])
     current = down.apply([0., 0., 1.])
@@ -70,117 +48,61 @@ def tool_quaternion(direction):
     return (turn * down).as_quat().tolist()
 
 
-class Carving:
-    """Predicted occupancy while the aspirator works, from the current public field."""
+class FreeSpace:
+    """Distance from each cell centre to the nearest material cell, at planning time.
+
+    Moves between corridor lines happen above the cortex, where carving does not
+    change the field, so the field at planning time bounds them. A capsule of
+    radius r is clear of every cell when the cell nearest each sampled axis point
+    lies at least r + one cell diagonal from material (whole-cell cover).
+    """
 
     def __init__(self, scene, labels, obstacles=()):
-        self.obstacles = list(obstacles)
         self.scene = scene
-        self.shape = scene.shape
-        self.grid = GeometryScene(np.zeros(scene.shape, dtype=bool), scene.affine)
-        regions = {r['id']: r for r in scene.regions}
-        bodies = scene.properties['operativeExposureV1']['bodies']
-        cranial = {int(scene.labels.flat[c]) for body in bodies.values() for c in body['cells'][::7]}
-        target = [i for i, r in regions.items() if r.get('target') and r['material'] == 'tumor']
-        soft = [i for i, r in regions.items() if r['material'] in ('soft_tissue', 'tumor')]
-        kind = scene.properties.get('hostRehearsalV1', {}).get('layers', [])
-        extracranial = {r['id'] for r in scene.regions
-                        if any(row['name'] == r['name'] and row['role'] in ('extracranial', 'skin', 'subcutaneous')
-                               for row in kind)}
-        flat = labels.ravel()
-        self.labels = flat
-        self.target = np.isin(flat, target)
-        self.soft = np.isin(flat, soft) & ~np.isin(flat, list(cranial | extracranial))
-        self.forbidden = (flat > 0) & ~self.soft
-        self.cleared = flat == 0
-        # Non-target tissue lying within ROOF_MM above tumour in its own column:
-        # the roof the corridor may open to undercut a widening tumour.
-        target_grid = self.target.reshape(scene.shape)
-        below = np.zeros(scene.shape, dtype=bool)
-        for step in range(1, int(round(ROOF_MM)) + 1):
-            below[:, :, step:] |= target_grid[:, :, :-step]
-        self.roof = (below.ravel() & self.soft & ~self.target)
-        self.removed = {'target': 0, 'nontarget': 0}
-        self.by_label = {}
-
-    def cover(self, a, b, radius):
-        cells = capsule_voxel_indices(self.grid, a, b, radius)
-        if not len(cells):
-            return np.empty(0, dtype=np.int64)
-        return np.ravel_multi_index(cells.T, self.shape)
-
-    def ball_ok(self, a, b, *, allow_nontarget):
-        cells = self.cover(a, b, TIP_MM + FORBIDDEN_MARGIN_MM)
-        if self.forbidden[cells].any():
-            return False
-        if allow_nontarget is True:
-            return True
-        tight = self.cover(a, b, TIP_MM)
-        blocked = self.soft[tight] & ~self.target[tight] & ~self.cleared[tight]
-        if allow_nontarget == 'roof':
-            blocked &= ~self.roof[tight]
-        return not blocked.any()
-
-    def shaft_ok(self, tip, direction):
-        tip = np.asarray(tip, dtype=float)
-        d = np.asarray(direction, dtype=float) / np.linalg.norm(direction)
-        near = set(self.cover(tip, tip, TIP_MM).tolist())
-        cells = self.cover(tip, tip - SHANK_MM * d, SHAFT_MM + SWEEP_MARGIN_MM)
-        blocked = [c for c in cells if not self.cleared[c] and c not in near]
-        if blocked:
-            return False
+        self.distance = ndimage.distance_transform_edt(labels == 0, sampling=scene.spacing)
+        # A cell diagonal, plus half the 0.5 mm spacing of the sampled axis points.
+        self.slack = float(np.linalg.norm(scene.spacing)) + .25
+        self.obstacles = list(obstacles)
         start, end, radius = HANDPIECE
-        handle = self.cover(tip - start * d, tip - end * d, radius + HANDPIECE_SWEEP_MM)
-        if (~self.cleared[handle]).any():
+        rows = [(0., TIP_MM, TIP_MM + SWEEP_MARGIN_MM), (TIP_MM + .5, start, SHAFT_MM + SWEEP_MARGIN_MM),
+                (start, end + radius, radius + HANDPIECE_SWEEP_MM)]
+        self.offsets = np.concatenate([np.arange(a, b + 1e-9, .5) for a, b, _ in rows])
+        self.radii = np.concatenate([np.full(len(np.arange(a, b + 1e-9, .5)), r) for a, b, r in rows])
+
+    def tool_clear(self, tip, direction, *, start=0.):
+        """Instrument clear of material (and of the other hand) from ``start`` mm behind the tip to its end."""
+        d = np.asarray(direction, dtype=float) / np.linalg.norm(direction)
+        part = self.offsets >= start
+        points = np.asarray(tip, dtype=float) - self.offsets[part, None] * d
+        index = np.rint(points @ self.scene.inverse[:3, :3].T + self.scene.inverse[:3, 3]).astype(int)
+        inside = np.all((index >= 0) & (index < self.scene.shape), axis=1)
+        # Outside the working grid there is no material.
+        free = np.ones(len(points), dtype=bool)
+        free[inside] = self.distance[tuple(index[inside].T)] >= self.radii[part][inside] + self.slack
+        if not free.all():
             return False
         if self.obstacles:
             from resectionlab.surgical_motion import pair_conflict
+            start, end, radius = HANDPIECE
             tool = [(tip, tip - SHANK_MM * d, SHAFT_MM + 1., 'shaft'),
                     (tip - start * d, tip - end * d, radius + 2., 'shaft')]
             if pair_conflict(tool, self.obstacles):
                 return False
         return True
 
-    def carve(self, a, b):
-        cells = self.cover(a, b, TIP_MM)
-        new = cells[self.soft[cells] & ~self.cleared[cells]]
-        self.cleared[new] = True
-        hit = self.target[new]
-        self.removed['target'] += int(hit.sum())
-        self.removed['nontarget'] += int((~hit).sum())
-        for label in self.labels[new]:
-            self.by_label[int(label)] = self.by_label.get(int(label), 0) + 1
-        return len(new)
+    def move_clear(self, a, da, b, db):
+        """Whole instrument clear at poses along the engine's linear-and-slerp motion from (a, da) to (b, db)."""
+        a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+        angle = math.acos(min(1., max(-1., float(np.dot(da, db) / np.linalg.norm(da) / np.linalg.norm(db)))))
+        count = max(1, int(math.ceil(max(np.linalg.norm(b - a), angle * 194.) / TRANSFER_SAMPLE_MM)))
+        axes = swept_directions(da, db, count)
+        return all(self.tool_clear((1 - t) * a + t * b, axis)
+                   for t, axis in zip(np.linspace(0., 1., count + 1)[1:], axes))
 
 
-def pivot(scene, labels, *, opening):
-    """Tumour-surface pivot under the thinnest cortex inside the dural opening ``opening(x, y)``."""
-    target = np.isin(labels, [r['id'] for r in scene.regions if r.get('target')])
-    columns = np.argwhere(target.any(axis=2))
-    best = None
-    tumour = scene.points(np.flatnonzero(target.ravel()))
-    centroid = tumour.mean(axis=0)
-    for i, j in columns:
-        top = int(np.flatnonzero(target[i, j])[-1])
-        occupied = np.flatnonzero(labels[i, j])
-        surface = int(occupied[-1])
-        point = scene.points([np.ravel_multi_index((i, j, top), scene.shape)])[0]
-        if not opening(point[0], point[1]):
-            continue
-        score = (surface - top) + CENTRALITY * np.linalg.norm(point[:2] - centroid[:2])
-        if best is None or score < best[0]:
-            best = (score, point + [0., 0., .5])
-    if best is None:
-        raise ValueError('No tumour surface lies under the dural opening')
-    return best[1]
-
-
-def corticotomy_centre(scene, labels, *, opening):
-    """Centre of the corticotomy: above the tumour surface under the thinnest cortex of the opening."""
-    p = pivot(scene, labels, opening=opening)
-    i, j, _ = np.rint(scene.inverse[:3, :3] @ [p[0], p[1], 0.] + scene.inverse[:3, 3]).astype(int)
-    surface = scene.points([np.ravel_multi_index((i, j, int(np.flatnonzero(labels[i, j])[-1])), scene.shape)])[0]
-    return p, surface + [0., 0., .5]
+def line_point(tip, direction, z):
+    """Point at table height ``z`` on the line through ``tip`` along ``direction`` (pointing into tissue)."""
+    return tip - (z - tip[2]) / -direction[2] * direction
 
 
 def swept_directions(d0, d1, count):
@@ -191,155 +113,388 @@ def swept_directions(d0, d1, count):
     return list(Slerp([0., 1.], rotations)(np.linspace(0., 1., count + 1)[1:]).apply([0., 0., 1.]))
 
 
-def _serpentine(points, spacing):
-    rows = {}
-    for point in points:
-        rows.setdefault(int(round(point[1] / spacing)), []).append(point)
-    ordered = []
-    for k, key in enumerate(sorted(rows)):
-        row = sorted(rows[key], key=lambda q: q[0])
-        ordered.extend(row if k % 2 == 0 else row[::-1])
-    return ordered
+def route(strokes, free, base_z):
+    """Choose where each stroke leaves its line and the next one enters.
 
-
-def plan_layers(scene, labels, *, opening, corticotomy_mm=8., layer_mm=2., spacing_mm=2., outside=45.,
-                margin_spacing_mm=1., margin_power=.4, fulcrum_spacing_mm=2., obstacles=()):
-    """Corticotomy, then layer-by-layer debulking through it, then a low-power margin pass.
-
-    Returns (centre, strokes, carving); each stroke is {'kind', 'poses': [(tip, direction)], 'power'}
-    and starts and ends outside the head on its entry line.
+    A stroke ends by retracing its poses to its first working pose and rising
+    along its entry line, the corridor its tip ball opened, to a height above
+    the corticotomy surface ``base_z``; the next stroke enters on its own line
+    at the same height. (A tilted line the tip never travelled has only the
+    shaft's clearance, which tissue displaced by the aspirator can close.) The lowest height in
+    TRANSFER_HEIGHTS_MM at which both poses and the move between them are clear
+    is used, else EXTERIOR_Z. The first stroke enters and the last leaves at EXTERIOR_Z.
+    Sets each stroke's first pose and its 'exit' pose.
     """
-    carving = Carving(scene, labels, obstacles)
-    p, surface = corticotomy_centre(scene, labels, opening=opening)
-    down = np.array([0., 0., -1.])
-    strokes = []
-    target_cells = np.flatnonzero(carving.target)
-    tumour = scene.points(target_cells)
-    lo, hi = tumour.min(axis=0) - 1., tumour.max(axis=0) + 1.
-    # 1. Corticotomy: vertical strokes through the cortex within the planned disc, layer by layer.
-    disc = [np.array([surface[0] + x, surface[1] + y]) for x in np.arange(-corticotomy_mm, corticotomy_mm + .01, spacing_mm)
-            for y in np.arange(-corticotomy_mm, corticotomy_mm + .01, spacing_mm)
-            if math.hypot(x, y) <= corticotomy_mm]
-    tops = []
-    for xy in disc:
-        i, j, _ = np.rint(scene.inverse[:3, :3] @ [xy[0], xy[1], 0.] + scene.inverse[:3, 3]).astype(int)
-        soft = np.flatnonzero(carving.soft.reshape(scene.shape)[i, j])
-        if len(soft):
-            tops.append(scene.points([np.ravel_multi_index((i, j, int(soft[-1])), scene.shape)])[0][2])
-    surface = np.array([surface[0], surface[1], max(tops) + .5])
-    state = {'strokes': strokes, 'run': None}
-    for z in np.arange(surface[2] - 1., p[2] - 1., -layer_mm):
-        points = [np.array([*xy, z]) for xy in disc]
-        _runs(carving, points, spacing_mm, None, surface[2], outside, power=1.,
-              allow_nontarget=True, kind='corticotomy', state=state)
-    fulcrums = [np.array([surface[0] + x, surface[1] + y])
-                for x in np.arange(-corticotomy_mm, corticotomy_mm + .01, fulcrum_spacing_mm)
-                for y in np.arange(-corticotomy_mm, corticotomy_mm + .01, fulcrum_spacing_mm)
-                if math.hypot(x, y) <= corticotomy_mm - 1.5]
-    # 2. Debulking: horizontal layers of the tumour from its top down, through the corticotomy.
-    for z in np.arange(p[2] - 1., lo[2], -layer_mm):
-        points = [np.array([x, y, z]) for x in np.arange(lo[0], hi[0] + .01, spacing_mm)
-                  for y in np.arange(lo[1], hi[1] + .01, spacing_mm)]
-        _runs(carving, points, spacing_mm, fulcrums, surface[2], outside, power=1.,
-              allow_nontarget='roof' if ROOF_MM > 0 else False, kind='debulk', state=state)
-    # 3. Margin: a finer, low-power pass over every position still touching tumour.
-    for z in np.arange(p[2] - 1.5, lo[2], -layer_mm):
-        points = [np.array([x, y, z]) for x in np.arange(lo[0], hi[0] + .01, margin_spacing_mm)
-                  for y in np.arange(lo[1], hi[1] + .01, margin_spacing_mm)]
-        _runs(carving, points, margin_spacing_mm, fulcrums, surface[2], outside,
-              power=margin_power, allow_nontarget=False, kind='margin', state=state)
-    _close(state, outside, carving)
-    return p, strokes, carving
+    heights = [base_z + h for h in TRANSFER_HEIGHTS_MM]
+    for stroke in strokes:
+        tip, d = stroke['poses'][1]
+        stroke['exit'] = (line_point(tip, d, EXTERIOR_Z), d)
+    for before, after in zip(strokes, strokes[1:]):
+        out, d_out = before['poses'][1]
+        into, d_in = after['poses'][1]
+        for z in heights:
+            if z < max(out[2], into[2]) + 2.:
+                continue
+            exit_, entry = line_point(out, d_out, z), line_point(into, d_in, z)
+            if (free.tool_clear(exit_, d_out) and free.tool_clear(entry, d_in)
+                    and free.move_clear(exit_, d_out, entry, d_in)):
+                before['exit'] = (exit_, d_out)
+                after['poses'][0] = (entry, d_in)
+                break
 
 
-def _runs(carving, points, spacing, fulcrums, fulcrum_z, outside, *, power, allow_nontarget, kind,
-          state=None, hop_mm=16.):
-    """Extend the strokes in ``state`` over the feasible tip positions of one layer.
+def exposed_surface_z(scene, occupied):
+    """Highest visible material cell centre in each table column; empty rays return NaN."""
+    if occupied.shape != scene.shape or occupied.dtype != bool:
+        raise ValueError('Pass a boolean occupancy grid to the surface projection')
+    top = occupied.shape[2] - 1 - occupied[:, :, ::-1].argmax(axis=2)
+    return np.where(occupied.any(axis=2), scene.affine[2, 3] + top * scene.spacing[2], np.nan)
 
-    The tip hops through cleared space when it can (up to ``hop_mm`` and a turn
-    of MAX_HOP_TURN_RAD, with the shaft checked every millimetre along the
-    orientations the engine interpolates), otherwise the current stroke ends
-    outside and a new one enters along a line through the corticotomy, or
-    vertically when ``fulcrums`` is None.
+
+class PreoperativeAnatomy:
+    """One fixed preoperative target estimate and named anatomical constraints."""
+
+    def __init__(self, scene):
+        self.scene = scene
+        declaration = scene.properties['hostRehearsalV1']
+        layers = {row['name']: row for row in declaration['layers']}
+        target_ids, cerebral_ids = [], []
+        risk = np.zeros(scene.shape, dtype=np.int32)
+        self.names = ['']
+        self.provenance = {row['name']: row.get('provenance', 'unknown') for row in layers.values()}
+        released_layers = {'skin', 'subcutaneous', 'extracranial', 'cortical_bone', 'cancellous_bone', 'dura'}
+        self.target_evidence = {}
+        self.tract_ids = set()
+        for region in scene.regions:
+            layer = layers.get(region['name'], {})
+            role = layer.get('role')
+            if role in ('tumour_rim', 'tumour_core') and region['material'] == 'tumor':
+                target_ids.append(region['id'])
+                self.target_evidence[region['name']] = layer.get('provenance', 'unknown')
+            elif role not in ('cortex', 'white'):
+                if role not in released_layers or region['material'] in ('vessel', 'functional_region', 'unknown'):
+                    self.names.append(region['name'])
+                    index = len(self.names) - 1
+                    risk[scene.labels == region['id']] = index
+                    if region['name'].endswith(' (tract)'):
+                        self.tract_ids.add(index)
+            if role in ('cortex', 'white', 'tumour_rim', 'tumour_core', 'deep', 'brainstem', 'cerebellum') or (
+                    region['material'] in ('vessel', 'functional_region') or region['name'].endswith(' (tract)')):
+                cerebral_ids.append(region['id'])
+
+        source_tracts = scene.properties.get('hostTractMembershipV1')
+        self.tract_coverage = 'material owners only; overlapping tract memberships unknown'
+        if source_tracts is not None:
+            if source_tracts.get('frame') != 'source-working-grid' or not isinstance(source_tracts.get('regions'), dict):
+                raise ValueError('Invalid preoperative tract membership declaration')
+            self.tract_coverage = 'declared source bundles, including overlaps; completeness unknown'
+            for name, runs in source_tracts['regions'].items():
+                self.names.append(name)
+                self.tract_ids.add(len(self.names) - 1)
+                self.provenance[name] = source_tracts.get('provenance', self.provenance.get(name, 'unknown'))
+                last = 0
+                for start, count in runs:
+                    if (type(start) is not int or type(count) is not int or start < last
+                            or count < 1 or start + count > risk.size):
+                        raise ValueError('Invalid preoperative tract membership run')
+                    risk.ravel()[start:start + count] = len(self.names) - 1
+                    last = start + count
+        for row in scene.properties.get('protectedAnatomyV1', []):
+            self.names.append(row.get('displayName') or row['structureId'])
+            risk.ravel()[row['cells']] = len(self.names) - 1
+
+        self.risk_labels = risk
+        self.target = np.isin(scene.labels, target_ids)
+        cells = np.flatnonzero(self.target)
+        if not len(cells):
+            raise ValueError('A declared preoperative tumour contour is required')
+        self.centroid = scene.points(cells).mean(axis=0)
+        self.target_depth = ndimage.distance_transform_edt(self.target, sampling=scene.spacing)
+        self.cerebral = np.isin(scene.labels, cerebral_ids)
+        self.cerebral_top = exposed_surface_z(scene, self.cerebral)
+        if risk.any():
+            distance, nearest = ndimage.distance_transform_edt(risk == 0, sampling=scene.spacing, return_indices=True)
+            self.risk_distance = distance
+            self.nearest_risk = risk[tuple(nearest)]
+        else:
+            self.risk_distance = np.full(scene.shape, np.inf)
+            self.nearest_risk = risk
+        # EDT distances are between cell centres. Account for the actual sampling
+        # offset below, half the critical cell diagonal and half an axial step.
+        self.cell_slack = float(np.linalg.norm(scene.spacing)) / 2. + DEPTH_STEP_MM / 2.
+
+    @cached_property
+    def deep_footprint_distance(self):
+        # Extend each contoured column toward the surface. The true source contour
+        # still has to contain the nominal tip in a superficial treatment lane.
+        footprint = np.maximum.accumulate(self.target, axis=2)
+        return ndimage.distance_transform_edt(footprint, sampling=self.scene.spacing)
+
+    def working_line(self, surface, axis, allowance, *, core_depth, superficial=False):
+        """Contiguous route from first contact to the first uncertain margin or structure.
+
+        A central approach may traverse the overlying cortex and white matter. After
+        entering the contoured lesion the line never bridges a gap in the estimate.
+        """
+        scene = self.scene
+        distances = np.arange(-(TIP_MM + 2.), core_depth + 1e-9, DEPTH_STEP_MM)
+        points = surface + distances[:, None] * axis
+        index = np.rint(points @ scene.inverse[:3, :3].T + scene.inverse[:3, 3]).astype(int)
+        inside = np.all((index >= 0) & (index < scene.shape), axis=1)
+        if not inside.all():
+            return None
+        indices = tuple(index.T)
+        centres = index @ scene.affine[:3, :3].T + scene.affine[:3, 3]
+        envelope = np.linalg.norm(points - centres, axis=1) + self.cell_slack + TIP_MM + SWEEP_MARGIN_MM
+        clearances = self.risk_distance[indices] - envelope
+        critical = np.flatnonzero(clearances < allowance)
+        stop = int(critical[0]) if len(critical) else len(distances)
+        lesion = self.target[indices]
+        entered = np.flatnonzero(lesion[:stop] & (distances[:stop] >= 0.))
+        if not len(entered):
+            return None
+        first = int(entered[0])
+        sleeve = (distances >= scene.spacing[2] / 2.) & (distances <= distances[first])
+        if np.any(sleeve & (scene.labels[indices] != 0) & ~self.cerebral[indices]):
+            return None
+        left = np.flatnonzero(~lesion[first:stop])
+        if len(left):
+            stop = first + int(left[0])
+        interior = self.target_depth[indices] - envelope >= allowance
+        if superficial:
+            # In the open cortical window the proximal lesion boundary has already
+            # been traversed. The physical tip must still fit inside the lesion.
+            # Keep the full uncertainty envelope inside its projected far/lateral
+            # footprint AND away from critical anatomy along the entire path.
+            nominal_fit = self.target_depth[indices] >= envelope
+            interior = nominal_fit & (self.deep_footprint_distance[indices] >= envelope + allowance)
+        core = np.flatnonzero(interior[first:stop])
+        if not len(core):
+            return None
+        # End the lane on the estimated inner wall before the first loss of the
+        # envelope. Re-entry into a deeper island would cross an uncertain boundary.
+        begin = first + int(core[0])
+        lost = np.flatnonzero(~interior[begin:stop])
+        end = begin + int(lost[0]) - 1 if len(lost) else stop - 1
+        if distances[end] - distances[first] < MIN_CORE_TRAVEL_MM:
+            return None
+        nearest = int(np.argmin(clearances[:end + 1]))
+        name = self.names[self.nearest_risk[tuple(index[nearest])]] or None
+        distance = clearances[nearest]
+        return {'axis': axis, 'surface': surface, 'entry': points[first], 'end': points[end],
+                'tissueDepthMm': float(distances[first]), 'coreTravelMm': float(distances[end] - distances[first]),
+                'clearanceMm': max(0., float(distance)) if np.isfinite(distance) else None,
+                'nearestStructure': name}
+
+    def landmarks(self, points):
+        """Record the preoperative anatomy at representative depths on the selected axis."""
+        scene = self.scene
+        names = {r['id']: r['name'] for r in scene.regions}
+        indices = np.rint(points @ scene.inverse[:3, :3].T + scene.inverse[:3, 3]).astype(int)
+        records = [{'tableMm': point.tolist(), 'expectedLayer': names.get(int(scene.labels[tuple(index)]),
+                                                                         'Free space on source grid')}
+                   for point, index in zip(points, indices)]
+        # Only report named structures inside this local search. A miss is unknown coverage.
+        # Use the original vessel owner labels even when a tract membership overlaps a vessel.
+        for key, grid, ids, labels in (
+                ('nearbyTract', self.risk_labels, self.tract_ids, dict(enumerate(self.names))),
+                ('nearbyVessel', scene.labels, {r['id'] for r in scene.regions if r['material'] == 'vessel'}, names)):
+            reach = 20.  # assumed-research reporting field in mm
+            radius = np.ceil(reach / scene.spacing).astype(int)
+            lo = np.maximum(0, indices.min(axis=0) - radius)
+            hi = np.minimum(scene.shape, indices.max(axis=0) + radius + 1)
+            local = grid[tuple(slice(a, b) for a, b in zip(lo, hi))]
+            cells = np.argwhere(np.isin(local, list(ids))) + lo
+            centres = cells @ scene.affine[:3, :3].T + scene.affine[:3, 3]
+            for point, record in zip(points, records):
+                record[key] = None
+                if not len(centres):
+                    continue
+                distances = np.linalg.norm(centres - point, axis=1)
+                nearest = int(np.argmin(distances))
+                if distances[nearest] <= reach:
+                    name = labels[int(grid[tuple(cells[nearest])])]
+                    record[key] = {'name': name, 'provenance': self.provenance.get(name, 'unknown'),
+                                   'centreDistanceMm': float(distances[nearest])}
+        return records
+
+
+def _axial_stroke(line, end, kind, power):
+    """Submit one straight lane; divide the active advance into short, timed working segments."""
+    axis, surface = line['axis'], line['surface']
+    align = line_point(surface, axis, EXTERIOR_Z)
+    approach = surface - axis * (TIP_MM + 2.)
+    length = max(0., np.dot(end - approach, axis))
+    # Assumed-research 3 mm work segments. Time is estimated from swept tip-ball
+    # cross-section; actual duration/partial progress is determined by the executor.
+    count = max(1, math.ceil(length / (2. * TIP_MM)))
+    work_points = np.linspace(approach, end, count + 1)[1:]
+    return {'kind': kind, 'power': power, 'poses': [(align, axis)] + [(p, axis) for p in work_points],
+            'work': [0.] + [math.pi * TIP_MM ** 2 * length / count] * count, 'approach': approach}
+
+
+def plan_corridor(scene, exposed_surface, *, opening, obstacles=(), navigation_allowance_mm=None):
+    """Plan one bounded core and inner-wall treatment in the operating-table frame.
+
+    The estimate is fixed before treatment. `exposed_surface` contains only the
+    observed top of the operative field. Return (tumour-entry pivot, strokes,
+    serializable assessment). If no corridor qualifies, return (None, [], assessment).
     """
-    state = state if state is not None else {'strokes': [], 'run': None}
+    allowance = NAVIGATION_ALLOWANCE_MM if navigation_allowance_mm is None else float(navigation_allowance_mm)
+    if not np.isfinite(allowance) or allowance < 0.:
+        raise ValueError('A navigation allowance must be finite and nonnegative')
+    allowance = max(NAVIGATION_ALLOWANCE_MM, allowance)
+    surface_z = np.asarray(exposed_surface, dtype=float)
+    if surface_z.shape != scene.shape[:2] or np.isinf(surface_z).any():
+        raise ValueError('Expected an observed height or NaN for each table column')
+    anatomy = PreoperativeAnatomy(scene)
+    assessment = {
+        'targetEvidence': anatomy.target_evidence, 'tractCoverage': anatomy.tract_coverage,
+        'navigationAllowanceMm': allowance,
+        'navigationEvidence': 'assumed-research buffer; patient registration and shift error unknown',
+        'functionalEvidence': 'unknown without local task-specific mapping',
+        'vascularCoverage': 'visible source estimates only; completeness and perfusion unknown',
+        'sulcalEvidence': 'outer cortical contour; named sulci and bridging veins unknown',
+        'stopReason': 'No exposed corridor reaches the estimated interior within the structure and navigation buffers.',
+    }
+    target_columns = np.argwhere(anatomy.target.any(axis=2) & np.isfinite(surface_z))
+    surface_rows = []
+    for i, j in target_columns:
+        xy = scene.affine[:2, 3] + np.array([i, j]) * scene.spacing[:2]
+        if not opening(*xy) or not np.isfinite(anatomy.cerebral_top[i, j]):
+            continue
+        if surface_z[i, j] > anatomy.cerebral_top[i, j] + scene.spacing[2] / 2.:
+            # The outermost visible material still lies above the preoperative brain.
+            continue
+        surface = np.array([*xy, surface_z[i, j] + scene.spacing[2] / 2.])
+        surface_rows.append(surface)
+    if not surface_rows:
+        return None, [], assessment
+
+    heights = scene.affine[2, 3] + np.arange(scene.shape[2]) * scene.spacing[2]
+    occupied_silhouette = heights[None, None, :] <= surface_z[:, :, None]
+    free = FreeSpace(scene, occupied_silhouette, obstacles)
+    shadow = (np.isnan(anatomy.cerebral_top) | (surface_z > anatomy.cerebral_top + scene.spacing[2] / 2.))
+    obstruction = (occupied_silhouette & shadow[:, :, None]
+                   & (heights[None, None, :] > np.nan_to_num(anatomy.cerebral_top, nan=-np.inf)[:, :, None]))
+    obstruction_distance = (ndimage.distance_transform_edt(~obstruction, sampling=scene.spacing)
+                            if obstruction.any() else None)
     down = np.array([0., 0., -1.])
-    useful = []
-    for x in points:
-        cells = carving.cover(x, x, TIP_MM)
-        if not (carving.soft[cells] & ~carving.cleared[cells]).any():
-            continue
-        if allow_nontarget is not True and not (carving.target[cells] & ~carving.cleared[cells]).any():
-            continue
-        if not carving.ball_ok(x, x, allow_nontarget=allow_nontarget):
-            continue
-        useful.append(x)
 
-    def trial(a, b, checks):
-        cells = carving.cover(a, b, TIP_MM)
-        new = cells[carving.soft[cells] & ~carving.cleared[cells]]
-        carving.cleared[new] = True
-        ok = all(carving.shaft_ok(*check) for check in checks)
-        carving.cleared[new] = False
-        return ok
+    def candidate(surface, axis, *, superficial=False):
+        # Bound all work at the preoperative centroid plane. This leaves the
+        # unobserved far wall and deep pole in place independently of volume.
+        depth = (surface[2] - anatomy.centroid[2]) / -axis[2]
+        if depth <= 0.:
+            return None
+        line = anatomy.working_line(surface, axis, allowance, core_depth=depth, superficial=superficial)
+        if line:
+            # Any material still hiding the cortex may belong to the reflected flap,
+            # dural edge or skull. Test the entire straight shaft/aperture line.
+            exterior = line_point(surface, axis, EXTERIOR_Z)
+            steps = math.ceil(np.linalg.norm(line['end'] - exterior) / DEPTH_STEP_MM)
+            points = np.linspace(exterior, line['end'], steps + 1)
+            index = np.rint(points @ scene.inverse[:3, :3].T + scene.inverse[:3, 3]).astype(int)
+            inside = np.all((index >= 0) & (index < scene.shape), axis=1)
+            index = index[inside]
+            centres = index @ scene.affine[:3, :3].T + scene.affine[:3, 3]
+            radii = np.linalg.norm(points[inside] - centres, axis=1) + anatomy.cell_slack + TIP_MM + SWEEP_MARGIN_MM
+            if obstruction_distance is not None and np.any(obstruction_distance[tuple(index.T)] <= radii):
+                return None
+            # Working-line checks start at the tissue approach. An overhanging
+            # vessel or other critical label can intersect the tool above it.
+            above = (points[inside] - surface) @ axis < -(TIP_MM + 2.)
+            if above.any():
+                upper = tuple(index[above].T)
+                clearance = anatomy.risk_distance[upper] - radii[above]
+                closest = int(np.argmin(clearance))
+                if clearance[closest] < allowance:
+                    return None
+                if line['clearanceMm'] is not None and clearance[closest] < line['clearanceMm']:
+                    line['clearanceMm'] = float(clearance[closest])
+                    line['nearestStructure'] = anatomy.names[anatomy.nearest_risk[upper][closest]]
+        if line and (not free.tool_clear(line['end'], axis, start=HANDPIECE[0])
+                     or not free.tool_clear(line_point(surface, axis, EXTERIOR_Z), axis)):
+            return None
+        return line
 
-    for x in _serpentine(useful, spacing):
-        run = state['run']
-        if run is not None and (run['kind'] != kind or run['power'] != power):
-            _close(state, outside, carving)
-            run = None
-        if fulcrums is None:
-            lines = [down]
-        else:
-            lines = []
-            for c in fulcrums:
-                d = x - np.array([*c, fulcrum_z])
-                d = d / np.linalg.norm(d) if np.linalg.norm(d) > 1e-6 else down
-                if d[2] <= -MAX_TILT_COS:
-                    lines.append((np.linalg.norm(c - x[:2]), d))
-            lines = [d for _, d in sorted(lines, key=lambda row: row[0])]
-        chosen = None
-        # Continue the stroke with the smallest turn that clears, else enter afresh.
-        if run is not None and np.linalg.norm(run['poses'][-1][0] - x) <= hop_mm:
-            last, last_d = run['poses'][-1]
-            turns = sorted((math.acos(min(1., float(d @ last_d))), k) for k, d in enumerate(lines))
-            if carving.ball_ok(last, x, allow_nontarget=allow_nontarget):
-                count = max(1, int(math.ceil(np.linalg.norm(x - last))))
-                for turn, k in turns:
-                    if turn > MAX_HOP_TURN_RAD:
-                        break
-                    d = lines[k]
-                    axes = swept_directions(last_d, d, count)
-                    checks = [((1 - t) * last + t * x, axis)
-                              for t, axis in zip(np.linspace(0., 1., count + 1)[1:], axes)]
-                    if trial(last, x, checks):
-                        work = carving.carve(last, x)
-                        chosen = ('hop', d)
-                        break
-        if chosen is None:
-            for d in lines:
-                # Enter from above the exterior plane on the line itself.
-                entry = x - (EXTERIOR_Z - x[2]) / -d[2] * d
-                if carving.ball_ok(entry, x, allow_nontarget=allow_nontarget) and trial(entry, x, [(x, d)]):
-                    work = carving.carve(entry, x)
-                    chosen = ('entry', d)
-                    break
-        if chosen is None:
+    axes = [down]
+    # Assumed-research approach catalogue. Compare modest tilt through the
+    # existing aperture; an off-axis lesion does not require a second corticotomy.
+    for tilt in (math.radians(12.), math.radians(24.)):
+        for azimuth in np.arange(8) * np.pi / 4.:
+            axes.append(np.array([math.sin(tilt) * math.cos(azimuth),
+                                  math.sin(tilt) * math.sin(azimuth), -math.cos(tilt)]))
+    ranked = []
+    for superficial in (False, True):
+        for surface in surface_rows:
+            for axis in axes:
+                centre = candidate(surface, axis, superficial=superficial)
+                if centre is None:
+                    continue
+                clearance = centre['clearanceMm']
+                room = FAN_RADIUS_MM if clearance is None else min(clearance - allowance, FAN_RADIUS_MM)
+                score = (centre['tissueDepthMm'] - room, -float(axis @ down),
+                         np.linalg.norm(surface[:2] - anatomy.centroid[:2]))
+                ranked.append((score, centre))
+        if ranked:
+            break
+    if not ranked:
+        return None, [], assessment
+    _, centre = min(ranked, key=lambda row: row[0])
+    surface = centre['surface']
+    lines = [centre]
+    edge_lines = []
+    for sector in range(16):
+        angle = sector * np.pi / 8.
+        radial = np.array([math.cos(angle), math.sin(angle)])
+        xy = surface[:2] + CORTICAL_OFFSET_MM * radial
+        ij = np.rint((xy - scene.affine[:2, 3]) / scene.spacing[:2]).astype(int)
+        if (np.any(ij < 0) or np.any(ij >= scene.shape[:2]) or not opening(*xy)
+                or not np.isfinite(surface_z[tuple(ij)]) or not np.isfinite(anatomy.cerebral_top[tuple(ij)])
+                or surface_z[tuple(ij)] > anatomy.cerebral_top[tuple(ij)] + scene.spacing[2] / 2.):
             continue
-        how, d = chosen
-        if how == 'hop':
-            run['poses'].append((x, d))
-            run['work'].append(work)
-        else:
-            _close(state, outside, carving)
-            state['run'] = {'kind': kind, 'power': power, 'poses': [(entry, d), (x, d)],
-                            'work': [0, work]}
-    return state
-
-
-def _close(state, outside, carving):
-    """End the current stroke. The executor leaves it by retracing its own poses back out along its entry line."""
-    run = state['run']
-    if run is not None:
-        state['strokes'].append(run)
-    state['run'] = None
+        origin = np.array([*xy, surface_z[tuple(ij)] + scene.spacing[2] / 2.])
+        for radius in (FAN_RADIUS_MM, FAN_RADIUS_MM / 2., 2. * CORTICAL_OFFSET_MM):
+            destination = centre['end'] + np.array([*(radial * radius), 0.])
+            axis = destination - origin
+            if axis[2] >= 0.:
+                break
+            line = candidate(origin, axis / np.linalg.norm(axis), superficial=superficial)
+            if line is None:
+                continue
+            # Alternate core spokes and interposed candidates. Work one accessible
+            # cavity-wall sector at reduced power; leave the others for reassessment.
+            (lines if sector % 2 == 0 else edge_lines).append(line)
+            break
+    # If a narrow corridor admits only one spoke, reserve its deeper part for
+    # low-power inspection/treatment, still within the same preoperative ceiling.
+    selected_wall = max(edge_lines, key=lambda row: row['coreTravelMm'], default=None)
+    if selected_wall is None:
+        selected_wall = centre
+        lines[0] = {**centre, 'end': .5 * (centre['entry'] + centre['end'])}
+    strokes = [_axial_stroke(centre, centre['entry'], 'corticotomy', 1.)]
+    strokes.extend(_axial_stroke(line, line['end'], 'debulk', 1.) for line in lines)
+    strokes.append(_axial_stroke(selected_wall, selected_wall['end'], 'margin', MARGIN_POWER))
+    route(strokes, free, surface[2])
+    working = lines + [selected_wall]
+    nearest = min((line for line in working if line['clearanceMm'] is not None),
+                  key=lambda line: line['clearanceMm'], default=None)
+    assessment.update({
+        'strategy': 'superficial-rim-decompression' if superficial else 'central-decompression',
+        'declinedAlternative': ('No assessed central route contained both the buffered tip within the lesion '
+                                'and the full anatomical clearance.' if superficial else
+                                'The far pole and untested peripheral margins are outside this planned access.'),
+        'surfaceMm': surface.tolist(), 'estimatedLesionEntryMm': centre['entry'].tolist(),
+        'estimatedCorticalRouteMm': centre['tissueDepthMm'],
+        'deepestWorkingDepthMm': float(max(surface[2] - line['end'][2] for line in working)),
+        'minimumEstimatedToolClearanceMm': None if nearest is None else nearest['clearanceMm'],
+        'nearestNamedStructure': None if nearest is None else nearest['nearestStructure'],
+        'expectedDepthLandmarks': anatomy.landmarks(np.array([surface - [0., 0., scene.spacing[2] / 2.],
+                                                             centre['entry'], centre['end']])),
+        'workingLanes': [{'phase': stroke['kind'], 'tipTableMm': stroke['poses'][-1][0].tolist()}
+                         for stroke in strokes],
+        'stopReason': 'Stop after the accessible inner cavity wall. Leave the deep pole and lateral '
+                      'margin: local function, vessel completeness and residual extent remain unknown.',
+    })
+    return centre['entry'].copy(), strokes, assessment

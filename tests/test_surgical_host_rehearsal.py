@@ -272,6 +272,211 @@ def test_operative_scenario_uses_source_anatomy_separately_from_assumed_laws(bui
     assert restored.state_id == engine.state_id and restored.actions == engine.actions
 
 
+def test_survey_supplies_only_observed_visible_surface_depths(built):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+    from host_rehearsal_actions import _observed_heights
+    from host_rehearsal_frame import TableScene, TableFrame
+    _, _, scene, _ = built
+    table = TableScene(scene, TableFrame(scene))
+    heights = _observed_heights(table, {'columns': [[20, 20, 3], [20, 21, None]]})
+    assert heights[20, 20] == pytest.approx(table.affine[2, 3] + 3 * table.spacing[2])
+    assert np.isfinite(heights).sum() == 1 and np.isnan(heights[20, 21])
+
+
+def test_visible_preentry_comparison_needs_the_same_unobscured_columns(monkeypatch):
+    import sys
+    from pathlib import Path
+    from types import SimpleNamespace
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+    import host_rehearsal_actions as actions
+
+    shape = (8, 8, 8)
+    scene = SimpleNamespace(shape=shape, points=lambda cells: np.array(np.unravel_index(cells, shape)).T)
+    frame = SimpleNamespace(ras_point=lambda p: [float(p[2]), float(p[0]), float(p[1])])
+    live = SimpleNamespace(scene=scene, frame=frame)
+    monkeypatch.setattr(actions, '_dural_opening', lambda _: lambda i, j: True)
+    first = {'actionNumber': 10, 'elapsedSeconds': 1., 'columns': [[1, 1, 4], [1, 2, 4], [1, 3, 5], [3, 1, None]]}
+    last = {'actionNumber': 19, 'elapsedSeconds': 7., 'columns': [[1, 1, 3], [1, 2, None], [1, 3, 5], [3, 1, 2]]}
+    result = actions._surface_change(live, first, last, np.array([1., 1., 4.5]))
+    assert result['intervalSeconds'] == 6.
+    assert [row['column'] for row in result['exposedColumns']] == [[1, 1], [1, 3]]
+    assert [row['changeRasMm'] for row in result['exposedColumns']] == [[-1., 0., 0.], [0., 0., 0.]]
+    assert result['beforeAction'] == 10 and result['afterAction'] == 19
+
+
+@pytest.mark.parametrize('unstable', [False, True])
+def test_shifted_entry_is_replanned_and_remapped_before_cutting(monkeypatch, unstable):
+    import sys
+    from pathlib import Path
+    from types import SimpleNamespace
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+    import host_rehearsal_actions as actions
+    import host_resection_plan as planner
+
+    shape = (8, 8, 8)
+    scene = SimpleNamespace(shape=shape, spacing=np.ones(3), affine=np.eye(4), inverse=np.eye(4),
+                            properties={'navigationV1': {}}, points=lambda cells: np.array(np.unravel_index(cells, shape)).T)
+    live = SimpleNamespace(scene=scene, rows=[], frame=SimpleNamespace(ras_point=lambda p: list(p)))
+    decisions = []
+    def step(label, action):
+        live.rows.append({})
+        decisions.append(action['assessment']['decision'])
+    live.step = step
+    right = SimpleNamespace(action=lambda *a: live.rows.append({}))
+    surfaces = iter(([[2, 2, 4], [4, 2, 4]], [[2, 2, None], [4, 2, 4]],
+                     [[2, 2, None], [4, 2, 3 if unstable else 4]]))
+    def survey(*args, **kwargs):
+        live.rows.append({})
+        return {'columns': next(surfaces), 'elapsedSeconds': len(live.rows), 'actionNumber': len(live.rows)}
+    monkeypatch.setattr(actions, '_survey', survey)
+    monkeypatch.setattr(actions, '_dural_opening', lambda _: lambda x, y: True)
+    monkeypatch.setattr(actions, '_corridor_note', lambda a: 'Compare the revised corridor.')
+    obstacles = [object()]
+    def plan(scene, heights, *, opening, obstacles, navigation_allowance_mm):
+        assert len(obstacles) == 1 and opening(2., 2.) and navigation_allowance_mm == 2.
+        x = 2 if np.isfinite(heights[2, 2]) else 4
+        return [x, 2], [x], {'surfaceMm': [x, 2., heights[x, 2] + .5], 'strategy': 'central-decompression'}
+    monkeypatch.setattr(planner, 'plan_corridor', plan)
+    navigated, mapped = [], []
+    monkeypatch.setattr(actions, '_navigation', lambda _, hand, site: navigated.append(site[0]))
+    def map_site(_, hand, site):
+        mapped.append(site[0])
+        return {'result': 'unknown'}
+    monkeypatch.setattr(actions, '_map_cortex', map_site)
+    if unstable:
+        with pytest.raises(ValueError, match='stable visible entry'):
+            actions._plan_mapped_corridor(live, right, obstacles, 2.)
+        assert decisions == ['redirect', 'pause']
+    else:
+        assert actions._plan_mapped_corridor(live, right, obstacles, 2.) == [4]
+        assert decisions == ['redirect', 'continue']
+    assert navigated == mapped == [2., 4.]
+
+
+def test_margin_reason_depends_on_available_evidence():
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+    from host_rehearsal_actions import _margin_decision
+    nav = {'imageRegion': {'material': 'tumor'}, 'registration': {'declaredTargetErrorRmsMm': 2.}}
+    unknown = {'result': 'unknown', 'tracts': []}
+    assert _margin_decision(nav, unknown)[0] == 'uncertain-margin'
+    assert _margin_decision({**nav, 'imageRegion': {'material': 'vessel'}}, unknown)[0] == 'vascular-risk'
+    assert _margin_decision(nav, {**unknown, 'tracts': [{'estimatedDistanceMm': 1.}]})[0] == 'functional-risk'
+
+
+def test_axial_suction_refuses_a_visible_pool_in_a_narrow_slot():
+    import sys
+    from pathlib import Path
+    from types import SimpleNamespace
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+    from host_rehearsal_actions import AxialFieldAccess
+
+    scene = SimpleNamespace(shape=(17, 17, 24), spacing=np.ones(3), affine=np.eye(4), inverse=np.eye(4))
+    frame = SimpleNamespace(point=lambda p: p)
+    def grid(slot):
+        columns = [[i, j, 4 if not slot or (i, j) == (8, 8) else 12] for i in range(17) for j in range(17)]
+        return {'columns': columns, 'pools': [{'ij': [8, 8], 'topRasMm': [8., 8., 5.]}]}
+    positive = AxialFieldAccess(scene, frame, grid(False))
+    negative = AxialFieldAccess(scene, frame, grid(True))
+    fluid = np.array([8., 8., 5.])
+    assert positive.suction_tip(fluid)[2] > fluid[2]
+    assert negative.suction_tip(fluid) is None
+    # Closed dressing jaws may touch an adjacent coplanar visible surface.
+    # The sphere and the insulated arms still require their own clear route.
+    assert positive.admits('dressing_forceps', np.array([8., 8., 4.5]), working_contact=[8, 8, 4])
+    # A thin electrode still has an insulated fork. Both its arms must clear
+    # the surrounding walls; a single visible ray does not admit the hand.
+    assert negative.admits('bipolar_forceps', np.array([8., 8., 4.2]), working_contact=[8, 8, 4]) is False
+
+
+def test_quiet_visible_bed_is_assessed_without_manufacturing_bleeding(monkeypatch):
+    import sys
+    from pathlib import Path
+    from types import SimpleNamespace
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+    import host_rehearsal_actions as actions
+    reading = {'kind': 'surface-fluid-inspection', 'actionNumber': 7, 'before': {'mixedFluidMm3': 0.},
+               'after': {'mixedFluidMm3': 0., 'centerObscured': False}}
+    live = SimpleNamespace(scene=SimpleNamespace(voxel_mm3=1.), rows=[{}], view={'observations': [reading]},
+                           frame=SimpleNamespace(ras_point=lambda point: point.tolist()))
+    monkeypatch.setattr(actions, '_cavity_centre', lambda _: np.zeros(3))
+    monkeypatch.setattr(actions, '_survey', lambda *_, **kwargs: {})
+    monkeypatch.setattr(actions, '_visible_pools', lambda *_: {})
+    monkeypatch.setattr(actions, '_inspect_refill', lambda *_: (reading, {}, {}))
+    actions._local_haemostasis(live, None, None)
+    result = live.rows[-1]['haemostasisReview']
+    assert result['bipolarSitesTreated'] == 0
+    assert result['localInspections'][0]['inspection'] == 7
+
+
+def test_redistributed_mixed_fluid_requires_focal_reinspection_before_quiet(monkeypatch):
+    import sys
+    from pathlib import Path
+    from types import SimpleNamespace
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+    import host_rehearsal_actions as actions
+
+    centre, focus = np.zeros(3), np.array([-1., 0., 0.])
+    live = SimpleNamespace(scene=SimpleNamespace(voxel_mm3=1.), rows=[{}],
+                           frame=SimpleNamespace(ras_point=lambda point: point.tolist()))
+    monkeypatch.setattr(actions, '_cavity_centre', lambda _: centre)
+    monkeypatch.setattr(actions, '_survey', lambda *_, **kwargs: {})
+    monkeypatch.setattr(actions, '_visible_pools', lambda *_: {})
+    cleared = []
+    def clear(_, aim):
+        cleared.append(aim.tolist())
+        return 1.
+    monkeypatch.setattr(actions, '_clear_pool', clear)
+    looked = []
+    def inspect(_, hand, aim, *, interval=2.):
+        looked.append((aim.tolist(), interval))
+        sample = {'mixedFluidMm3': 1.2, 'centerObscured': False}
+        reading = {'actionNumber': len(looked), 'before': sample, 'after': sample}
+        if len(looked) == 1:
+            # One column gains 1 while the adjacent column loses 1.
+            return reading, {(1, 1): (1.1, focus), (1, 2): (.1, centre)}, {(1, 1): 1., (1, 2): 0.}
+        return reading, {}, {}
+    monkeypatch.setattr(actions, '_inspect_refill', inspect)
+    actions._local_haemostasis(live, None, None)
+    result = live.rows[-1]['haemostasisReview']
+    assert cleared == [focus.tolist()]
+    assert looked == [(centre.tolist(), 2.), (focus.tolist(), 20.)]
+    assert result['bipolarSitesTreated'] == 0
+    assert result['localInspections'][0]['localFluidGainMm3'] == 0.
+    assert result['localInspections'][0]['largestColumnGainMm3'] == 1.
+
+
+@pytest.mark.parametrize('extended_gain,can_close', [(.83, True), (1.10, False)])
+def test_dressed_margin_reports_slow_return_in_comparable_windows(monkeypatch, extended_gain, can_close):
+    import sys
+    from pathlib import Path
+    from types import SimpleNamespace
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+    import host_rehearsal_actions as actions
+
+    point = [0., 0., 0.]
+    live = SimpleNamespace(scene=SimpleNamespace(voxel_mm3=1.),
+                           frame=SimpleNamespace(point=lambda p: p, ras_point=lambda p: p.tolist()))
+    def margins(live, hand, face, history, pools, gains):
+        history.extend([{'siteRasMm': point, 'inspection': 7, 'localFluidGainMm3': .85, 'largestColumnGainMm3': .38},
+                        {'siteRasMm': [3., 0., 0.], 'inspection': 8, 'localFluidGainMm3': 0., 'largestColumnGainMm3': 0.}])
+        return True
+    monkeypatch.setattr(actions, '_check_uncovered_field', margins)
+    def observe(live, hand, site, *, interval=2.):
+        gain = extended_gain if interval == 20. else .08
+        return ({'actionNumber': 10 if interval == 20. else 9, 'before': {'mixedFluidMm3': 2.},
+                 'after': {'mixedFluidMm3': 2. + gain, 'centerObscured': False}}, {}, {(1, 1): .38})
+    monkeypatch.setattr(actions, '_inspect_refill', observe)
+    monkeypatch.setattr(actions, '_refilling_focus', lambda *a: None)
+    observations = []
+    assert actions._dressed_field_response(live, None, np.array(point), {}, {}, observations, set(), set()) is can_close
+    assert observations[-1]['comparedWithInspection'] == 7
+    assert observations[-1]['summedObservedGainMm3'] == pytest.approx(.85 + extended_gain)
+
+
 def test_instrument_revision_three_leaves_revisions_one_and_two_unchanged():
     from resectionlab.surgical_tools import catalog, operative_tool_parameters
     from resectionlab.surgical_tool_profiles import PROFILE_IDS, assembly_segments

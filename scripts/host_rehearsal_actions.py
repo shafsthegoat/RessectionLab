@@ -47,6 +47,61 @@ class Field:
         return np.isin(self.labels, ids)
 
 
+def _survey(live, hand, aim, *, opening=False, interval=.1):
+    """A timed axial field look from the same surgeon-facing observation available after replay."""
+    from resectionlab import surgical_resection_assessment as field_inspection
+    action = {'slot': hand.side, 'operation': 'inspect', 'duration': interval,
+              'bedSiteRasMm': live.frame.ras_point(aim)}
+    # A persistent process can still own the earlier engine implementation.
+    # Its witness must identify the tissue-and-fluid-only optical model.
+    optics = getattr(field_inspection, 'FIELD_OPTICS_REVISION', 1)
+    if optics >= 2:
+        action['fieldOpticsRevision'] = 2
+    if opening:
+        action['surveyDuralOpening'] = True
+    live.step('Survey the exposed field' if opening else 'Observe local fluid with suction off', action)
+    live.rows[-1]['fieldOpticsRevision'] = action.get('fieldOpticsRevision', 1)
+    public = live.view['operatorObservationV1']
+    return public['surfaceSurvey'] if opening else public['fieldInspection']
+
+
+def _observed_heights(scene, survey):
+    """Obscured and unexamined columns cannot supply an operative surface."""
+    heights = np.full(scene.shape[:2], np.nan)
+    for i, j, k in survey['columns']:
+        if k is not None:
+            heights[i, j] = scene.affine[2, 3] + k * scene.spacing[2]
+    return heights
+
+
+def _surface_change(live, prior, current, site):
+    """Measure axial *surface* change at visible, unresected physical columns."""
+    old = {(i, j): k for i, j, k in prior['columns'] if k is not None}
+    new = {(i, j): k for i, j, k in current['columns'] if k is not None}
+    inside = _dural_opening(live.scene)
+    references = []
+    candidates = []
+    for ij in old.keys() & new.keys():
+        k = old[ij]
+        point = live.scene.points([np.ravel_multi_index((*ij, k), live.scene.shape)])[0]
+        distance = np.linalg.norm(point[:2] - site[:2])
+        if distance <= 4. and inside(*point[:2]):
+            candidates.append((distance, ij, point))
+    for _, ij, point in sorted(candidates):
+        if references and np.linalg.norm(point[:2] - references[0][0][:2]) < 2.:
+            continue
+        end = live.scene.points([np.ravel_multi_index((*ij, new[ij]), live.scene.shape)])[0]
+        start_ras, end_ras = live.frame.ras_point(point), live.frame.ras_point(end)
+        references.append((point, {'column': list(ij), 'startRasMm': start_ras, 'endRasMm': end_ras,
+                                   'changeRasMm': (np.array(end_ras) - start_ras).tolist(),
+                                   'surfaceDistanceMm': math.dist(start_ras, end_ras)}))
+        if len(references) == 2:
+            break
+    return {'beforeAction': prior['actionNumber'], 'afterAction': current['actionNumber'],
+            'intervalSeconds': current['elapsedSeconds'] - prior['elapsedSeconds'],
+            'exposedColumns': [row for _, row in references]}
+
+
 class Clearance(ScalpClearance):
     """Working-part clearance of the mounted instrument against a chosen material mask."""
 
@@ -681,15 +736,23 @@ CHECKPOINTS += [
 ]
 
 
+# Removal rate assumed when timing aspirator actions, mm3 of tissue per second at full
+# power: the host profile's declared capacity. The tip removes only what
+# its ball touches as it advances: actions in a host 1277 run removed a median 2.7 and
+# a 90th percentile 5.6 mm3/s of their running time (run z06, 811 debulking actions).
+# A stalled tip dwells, so an optimistic rate costs dwell actions, a pessimistic one idle
+# running time; both are recorded substeps. Runs at 8 and 40 mm3/s (z08, z07) removed
+# 0.16 and 0.20 mm3 per recorded substep: the declared capacity wastes least.
 CUSA_RATE = 40.
 
 
 def _dural_opening(scene):
     """Inside of the reflected dural horseshoe, shrunk by the corticotomy and tip margins."""
+    from host_resection_plan import CORTICAL_OFFSET_MM, TIP_MM, SWEEP_MARGIN_MM
     cells = scene.points(scene.properties['operativeExposureV1']['bodies']['dura']['cells'])
     radius = float(np.hypot(cells[:, 0], cells[:, 1]).max()) - 1.
     hinge = float(cells[:, 1].max()) - 1.
-    margin = 8. + 2.5
+    margin = TIP_MM + CORTICAL_OFFSET_MM + SWEEP_MARGIN_MM
 
     def inside(x, y):
         r = radius - margin
@@ -718,9 +781,13 @@ def _map_cortex(live, hand, centre):
     The site is the nearest point within 4 mm whose first contact, from above,
     is cortex under the electrodes and nothing under the insulated arms.
     """
-    field = Field(live)
     scene = live.scene
     hand.prepare('cortical_probe', centre + [0., 0., 25.])
+    if 'functionalMappingV1' in scene.properties:
+        row = _probe_contact(live, hand, centre + [0., 0., 1.], 'cortical')
+        hand.withdraw('Withdraw the cortical stimulation probe')
+        return row
+    field = Field(live)
     index = np.rint(scene.inverse[:3, :3] @ centre + scene.inverse[:3, 3]).astype(int)
     lo = np.maximum(index - [8, 8, 10], 0)
     block = field.labels[lo[0]:index[0] + 9, lo[1]:index[1] + 9, lo[2]:index[2] + 26]
@@ -752,71 +819,258 @@ def _map_cortex(live, hand, centre):
     hand.contact('Stimulate the cortex beside the planned corticotomy', tip, operation='apply',
                  parameters={'amplitudeMa': 1., 'frequencyHz': 50., 'pulseWidthUs': 200.})
     rows = [o for o in live.view['observations'] if o.get('probe') == 'cortical' and o.get('cells')]
-    if not rows or rows[-1]['result'] != 'unknown':
-        raise ValueError('Mapping did not contact cortex, or reported evidence that does not exist')
+    if not rows:
+        raise ValueError('Mapping did not contact the exposed cortex')
+    row = rows[-1]
     hand.withdraw('Withdraw the cortical stimulation probe')
-    return rows[-1]
+    return row
+
+
+def _probe_contact(live, hand, predicted, family):
+    """Seek fresh electrode contact close to the observed surface."""
+    # Assumed-research simulator settings only. Without a measured waveform,
+    # polarity or response, the anatomy-only probe cannot clear patient function.
+    settings = {'amplitudeMa': 1., 'frequencyHz': 400., 'pulseWidthUs': 500.}
+    spacing = float(live.scene.spacing[2])
+    # Assumed-research search tolerance of two working cells around the
+    # measured surface. The operator does not know the scenario's actual sag.
+    previous = live.view['operatorObservationV1']['mapping'].get(family)
+    prior_index = previous.get('observationIndex') if previous else None
+    for rise in np.arange(spacing, -2.5 * spacing, -.5 * spacing):
+        hand.contact(f'Stimulate the {family} surface at first electrode contact',
+                     predicted + [0., 0., rise], parameters=settings)
+        row = live.view['operatorObservationV1']['mapping'].get(family)
+        if row and row['observationIndex'] != prior_index and row.get('contactDetected'):
+            return row
+    raise ValueError(f'No fresh {family} stimulation contact near the observed surface')
+
+
+def _navigation(live, hand, point):
+    """Read the tracked preoperative image at a physically reached position."""
+    before = live.view['operatorObservationV1']['navigation']
+    previous_index = before['observationIndex'] if before else None
+    hand.prepare('navigation_pointer', point + [0., 0., 6.])
+    hand.action('Bring the tracked pointer to the operative site', 'move', .6, at=point)
+    hand.action('Read the registered preoperative image at the pointer', 'inspect')
+    reading = live.view['operatorObservationV1']['navigation']
+    if not reading or reading['observationIndex'] == previous_index:
+        raise ValueError('No fresh registered pointer reading at the selected site')
+    hand.withdraw('Withdraw the tracked pointer')
+    return reading
+
+
+def _margin_decision(navigation, mapping):
+    """Select a boundary from the registered image and observed probe result alone."""
+    prior = navigation.get('imageRegion') or {}
+    allowance = navigation['registration']['declaredTargetErrorRmsMm']
+    nearby = [t for t in mapping.get('tracts', ())
+              if t['estimatedDistanceMm'] is not None and t['estimatedDistanceMm'] <= allowance]
+    if prior.get('material') == 'vessel':
+        return 'vascular-risk', 'The registered pointer is over a vessel estimate. Stop before extending the wall.'
+    if nearby or mapping.get('result') in ('model_estimate_response', 'supplied_evidence'):
+        return 'functional-risk', ('Probe findings or a registered tract within the assumed registration error '
+                                   'make the margin uncertain. Preserve this wall.')
+    return 'uncertain-margin', ('The planned inner wall has been sampled. Navigation uses the preoperative image. '
+                                'Shift, local function and remaining tumour extent are unresolved.')
+
+
+def _corridor_note(plan):
+    site = plan['surfaceMm']
+    depths = [f"{abs(row['tableMm'][2] - site[2]):.1f} mm {row['expectedLayer'][:32]}"
+              for row in plan['expectedDepthLandmarks']]
+    neighbour = plan['nearestNamedStructure']
+    clearance = plan['minimumEstimatedToolClearanceMm']
+    constraint = (f"Nearest estimate {neighbour[:36]}, {clearance:.1f} mm from the tool."
+                  if neighbour is not None and clearance is not None else 'Nearby structures incompletely mapped.')
+    strategy = 'Sample superficial rim' if plan['strategy'] == 'superficial-rim-decompression' else 'Decompress centrally'
+    return f"{strategy}. The preoperative image predicts {', '.join(depths)}. {constraint} Shift and function remain uncertain."
+
+
+# Partial outcomes of an aspirator stroke that are accepted progress, not failure.
+# A stalled tip (tissue still being aspirated) dwells; a shaft or retained-tissue
+# contact found by the engine's swept check stops the stroke where it is, and the
+# stroke continues from the accepted pose (closed loop: the plan is a prediction).
+CUSA_PARTIALS = ('TISSUE_ASPIRATION_IN_PROGRESS', 'SHAFT_COLLISION', 'RETAINED_TISSUE_COLLISION',
+                 'UNSUPPORTED_MATERIAL')
+# Running time an action may waste by giving every segment the time of its slowest.
+EQUAL_TIME_WASTE = .25
+# Attempts at one pose that make no progress before the stroke gives that pose up.
+CUSA_STUCK_LIMIT = 2
+
+
+def _segment_reached(tip, points):
+    """Index of the polyline segment (from points[k] to points[k + 1]) nearest to ``tip``."""
+    best, index = np.inf, 0
+    for k, (a, b) in enumerate(zip(points, points[1:])):
+        d = b - a
+        t = np.clip((tip - a) @ d / max(d @ d, 1e-12), 0., 1.)
+        gap = np.linalg.norm(a + t * d - tip)
+        if gap < best - 1e-9:
+            best, index = gap, k
+    return index
 
 
 def _cusa_strokes(live, hand, strokes, *, max_seconds=25., max_poses=150):
-    """Execute planned CUSA strokes; a stalled tip dwells and the stroke continues from where it stopped."""
-    from host_resection_plan import tool_quaternion
-    progress = 'TISSUE_ASPIRATION_IN_PROGRESS'
+    """Execute planned CUSA strokes closed-loop and return the count of each partial outcome.
+
+    Descend on the planned line, work along it, stop and retrace the
+    accepted path. The operative CUSA withdraws fully outside the head
+    under the engine’s withdrawal guard between passes.
+    """
+    from host_resection_plan import EXTERIOR_Z, line_point, tool_quaternion
+    counts = {'skippedPoses': 0}
     for number, stroke in enumerate(strokes, 1):
         forward = [pose(t, tool_quaternion(d)) for t, d in stroke['poses']]
-        # The stroke returns along its own poses with the aspirator still
-        # running, so anything that moved into the corridor is taken on the way
-        # out instead of blocking a passive withdrawal.
-        poses = forward + forward[-2::-1]
-        work = list(stroke['work']) + [0] * (len(forward) - 1)
-        params = {'power': stroke['power']}
-        hand.action(f'Align the aspirator on corridor line {number}', 'move', .6, path=[poses[0]])
-        index = 1
-        stalled = False
-        while index < len(poses):
-            end = index
-            seconds = 0.
-            while end < len(poses) and end - index < max_poses:
-                travel = math.dist(poses[end - 1]['position'], poses[end]['position'])
-                cost = work[end] / (CUSA_RATE * stroke['power']) * 1.25 + travel / 25.
-                if end > index and seconds + cost > max_seconds:
-                    break
-                seconds += cost
-                end += 1
-            label = {'corticotomy': 'Open the corticotomy and transcortical corridor',
-                     'debulk': 'Debulk the tumour core and rim', 'margin': 'Work the cavity wall at low power'}[stroke['kind']]
-            # The engine shares an action's time evenly between its segments and
-            # stops at the first segment whose tip is still in contact, so each
-            # segment gets the time of the slowest one; after a stall the tip
-            # dwells on one segment at a time.
-            costs = [work[k] / (CUSA_RATE * stroke['power']) * 1.5 + .15 for k in range(index, end)]
-            if stalled:
-                end = index + 1
-                seconds = max(3., 3. * costs[0])
-            else:
-                seconds = max(costs) * len(costs)
-                while seconds > max_seconds and end - index > 1:
-                    end -= 1
-                    costs.pop()
-                    seconds = max(costs) * len(costs)
-            start = np.asarray(hand.slot['position'])
-            outcome = hand.action(label, 'apply', min(30., max(.3, seconds)), path=poses[index:end],
-                                  parameters=params, allowed_partial=(progress,))
-            if outcome['status'] == 'accepted':
-                index = end
-                stalled = False
-                continue
-            stalled = True
-            # The reported fraction is of path length: find the segment that stalled.
-            points = [start] + [np.asarray(poses[k]['position']) for k in range(index, end)]
-            lengths = np.array([np.linalg.norm(b - a) for a, b in zip(points, points[1:])])
-            walked = outcome['completedFraction'] * lengths.sum()
-            reached = int(np.searchsorted(np.cumsum(lengths), walked + 1e-9, side='right'))
-            index = index + min(reached, end - index - 1)
-        # Out above the grid on the entry line: a passive withdrawal ends the stroke.
-        top = np.asarray(poses[-1]['position']) + [0., 0., 2.]
-        hand.action('Withdraw the aspirator above the field', 'withdraw', .3, path=[pose(top, poses[-1]['quaternion'])])
-    hand.action('Stop ultrasonic aspiration', 'deactivate')
+        out = forward[-2:0:-1] + [pose(stroke['exit'][0], tool_quaternion(stroke['exit'][1]))]
+        params = _aspirator_settings(live, stroke['power'])
+        label = {'corticotomy': 'Open the corticotomy and transcortical corridor',
+                 'debulk': 'Decompress the planned accessible lesion sector', 'margin': 'Work the cavity wall at low power'}[stroke['kind']]
+        approach = np.asarray(stroke['approach'])
+        path = [forward[0]] + ([pose(approach, forward[0]['quaternion'])]
+                               if approach[2] < forward[0]['position'][2] - .5 else [])
+        if number > 1 and 'cusaV4' in live.scene.properties:
+            entry, axis = stroke['poses'][1]
+            align = pose(line_point(np.asarray(entry), np.asarray(axis), EXTERIOR_Z), tool_quaternion(axis))
+            hand.action('Remount and align the withdrawn aspirator outside the head', 'place',
+                        path=[pose(hand.slot['position'], hand.slot['quaternion']), align], parameters=params)
+        rest = _passive(hand, f'Align the aspirator on corridor line {number} and descend to the tissue face',
+                        path, counts)
+        if len(rest) == len(path):
+            raise ValueError(f'The aspirator could not reach corridor line {number}')
+        start = pose(hand.slot['position'], hand.slot['quaternion'])
+        reached = _active(hand, label, [start] + forward[1:], [0] + list(stroke['work'][1:]), params, counts,
+                          max_seconds=max_seconds, max_poses=max_poses)
+        if reached < len(forward):
+            # The rest of the way in was given up: retrace only what was reached.
+            out = forward[reached - 1:0:-1] + out[-1:]
+        hand.action('Stop ultrasonic aspiration', 'deactivate')
+        if 'cusaV4' in live.scene.properties:
+            # An idle move through contacting cells compresses even the wall the
+            # tool has just opened. The withdrawal guard checks newly touched
+            # tissue on the reverse line and requires an actual exterior exit.
+            entry, axis = stroke['poses'][1]
+            exterior = pose(line_point(np.asarray(entry), np.asarray(axis), EXTERIOR_Z), tool_quaternion(axis))
+            if math.dist(out[-1]['position'], exterior['position']) > .01:
+                out.append(exterior)
+            points = [hand.slot['position']] + [p['position'] for p in out]
+            duration = max(.3, sum(map(math.dist, points[:-1], points[1:])) / 25.)
+            hand.action('Withdraw along the opened stroke to the exterior', 'withdraw', duration, path=out)
+            continue
+        rest = _passive(hand, 'Retrace the stroke out of the corridor', out, counts)
+        if rest:
+            # Tissue in the way: take it with the aspirator running.
+            start = pose(hand.slot['position'], hand.slot['quaternion'])
+            _active(hand, label, [start] + rest, [0] * (len(rest) + 1), params, counts,
+                    max_seconds=max_seconds, max_poses=max_poses, entering=False)
+            hand.action('Stop ultrasonic aspiration', 'deactivate')
+    return counts
+
+
+def _attempt(hand, label, operation, duration, **kwargs):
+    """``hand.action`` that returns a refusal with a CUSA_PARTIALS reason as an outcome without progress."""
+    try:
+        return hand.action(label, operation, duration, allowed_partial=CUSA_PARTIALS, **kwargs)
+    except ValueError:
+        last = hand.live.attempts[-1]
+        if last['status'] != 'rejected' or str(last['reason']).split(':', 1)[0] not in CUSA_PARTIALS:
+            raise
+        return {'status': 'rejected', 'reason': str(last['reason']).split(':', 1)[0], 'completedFraction': 0.}
+
+
+def _passive(hand, label, path, counts, *, chunk=40):
+    """Passive move along ``path``; returns the poses not reached when the engine stopped it."""
+    for first in range(0, len(path), chunk):
+        part = path[first:first + chunk]
+        here = np.asarray(hand.slot['position'])
+        travel = sum(math.dist(a['position'], b['position'])
+                     for a, b in zip([{'position': here}] + part, part))
+        outcome = _attempt(hand, label, 'move', max(.3, travel / 25.), path=part)
+        if outcome['status'] != 'accepted':
+            reason = outcome.get('reasonCode') or outcome['reason']
+            counts['passive ' + reason] = counts.get('passive ' + reason, 0) + 1
+            points = [here] + [np.asarray(p['position']) for p in part]
+            reached = _segment_reached(np.asarray(hand.slot['position']), points)
+            return path[first + reached:]
+    return []
+
+
+def _active(hand, label, poses, work, params, counts, *, max_seconds, max_poses, entering=True):
+    """Aspirator running along ``poses`` (poses[0] is the current pose), closed-loop on partial outcomes.
+
+    A stalled tip dwells on one segment at a time. A pose the tip cannot reach
+    after CUSA_STUCK_LIMIT attempts is given up: on the way in the rest of the
+    way in is skipped (the caller retraces what was reached); on the way out
+    the tip dwells at full power before the next attempt.
+    """
+    progress = 'TISSUE_ASPIRATION_IN_PROGRESS'
+    power = params['amplitude'] if 'amplitude' in params else params['power']
+    index, stalled, stuck = 1, False, 0
+    while index < len(poses):
+        # The engine shares an action's time evenly between its segments and
+        # stops at the first segment whose tip is still in contact, so each
+        # segment gets the time of the slowest one. Segments join an action only
+        # while that wastes at most EQUAL_TIME_WASTE of its running time: every
+        # running substep is recorded. After a stall the tip dwells on one segment.
+        end, costs = index, []
+        while end < len(poses) and end - index < max_poses:
+            trial = costs + [work[end] / (CUSA_RATE * power) * 1.5 + .15]
+            if costs and (max(trial) * len(trial) > (1. + EQUAL_TIME_WASTE) * sum(trial)
+                          or max(trial) * len(trial) > max_seconds):
+                break
+            costs = trial
+            end += 1
+        seconds = max(costs) * len(costs)
+        if stalled:
+            # A stalled tip has little left in contact; a short dwell, repeated if
+            # needed, records fewer idle substeps than a long one.
+            end = index + 1
+            seconds = max(.4, costs[0])
+        start = np.asarray(hand.slot['position'])
+        outcome = _attempt(hand, label, 'apply', min(30., max(.3, seconds)), path=poses[index:end],
+                           parameters=params)
+        if ('amplitude' in params and not getattr(hand.live, '_saved_cusa_contact', False)
+                and any(e.get('kind') == 'cusa_contact' and (e.get('removedCells') or e.get('pendingCells'))
+                        for e in outcome.get('events', ()))):
+            # Parity witness only. This checkpoint does not select a tool path.
+            hand.live.save('first-cusa-contact')
+            hand.live._saved_cusa_contact = True
+        if outcome['status'] == 'accepted':
+            index, stalled, stuck = end, False, 0
+            continue
+        reason = outcome.get('reasonCode') or outcome['reason']
+        counts[reason] = counts.get(reason, 0) + 1
+        tip = np.asarray(hand.slot['position'])
+        # Continue toward the end of the segment the accepted tip lies on.
+        points = [start] + [np.asarray(poses[k]['position']) for k in range(index, end)]
+        reached = index + _segment_reached(tip, points)
+        moved = np.linalg.norm(tip - start) > .05
+        # A stalled tip is aspirating what it touches, which is progress even when it does not move.
+        stalled_with_work = reason == progress and 'amplitude' not in params
+        stuck = 0 if moved or reached > index or stalled_with_work else stuck + 1
+        index = reached
+        stalled = reason == progress
+        if stuck < CUSA_STUCK_LIMIT:
+            continue
+        stuck = 0
+        if entering:
+            counts['skippedPoses'] += len(poses) - index
+            return index
+        _attempt(hand, label, 'apply', 2., path=[pose(tip, hand.slot['quaternion'])], parameters=params)
+        counts['exitDwells'] = counts.get('exitDwells', 0) + 1
+        if counts['exitDwells'] > 200:
+            raise ValueError('The aspirator cannot leave its corridor')
+    return len(poses)
+
+
+def _aspirator_settings(live, power):
+    profile = live.scene.properties.get('cusaV4')
+    if profile is None:
+        return {'power': power}
+    # Research controls. Match irrigant to the model's cooling requirement;
+    # lower the margin amplitude to the profile's tissue-sparing setting.
+    amplitude = profile['sparingAmplitude'] if power < 1. else 1.
+    return {'amplitude': amplitude, 'aspiration': profile['defaultAspiration'],
+            'irrigation': amplitude * profile['irrigationRequiredMlPerMinute'], 'duty': 1.}
 
 
 def _irrigate_and_suction(live, hand, centre):
@@ -845,58 +1099,766 @@ def _irrigate_and_suction(live, hand, centre):
     hand.withdraw('Withdraw the suction from the cleared cavity')
 
 
+def _cottonoid_contact(live, site, radius):
+    """Dressing-forceps tip over exposed cortex at the declared cottonoid site.
+
+    The engine places the cottonoid when the jaws touch tissue within ``radius``
+    of the site. If the corticotomy took the site cell, the jaws close from
+    above on the nearest cell that is still the outermost in its column, so
+    that both the tip and the touched cell stay within the site radius.
+    """
+    field = Field(live)
+    scene = live.scene
+    index = tuple(np.rint(scene.inverse[:3, :3] @ site + scene.inverse[:3, 3]).astype(int))
+    if field.labels[index] and not field.labels[index[0], index[1], index[2] + 1:].any():
+        return site + [0., 0., .25]
+    soft = field.mask('soft_tissue')
+    best = None
+    for di in range(-2, 3):
+        for dj in range(-2, 3):
+            i, j = index[0] + di, index[1] + dj
+            column = np.flatnonzero(field.labels[i, j])
+            if not len(column) or not soft[i, j, column[-1]]:
+                continue
+            cell = scene.points([np.ravel_multi_index((i, j, column[-1]), scene.shape)])[0]
+            tip = cell + [0., 0., .8]
+            if np.linalg.norm(cell - site) <= radius - .1 and np.linalg.norm(tip - site) <= radius - .05:
+                if best is None or np.linalg.norm(cell - site) < best[0]:
+                    best = (np.linalg.norm(cell - site), tip)
+    if best is None:
+        raise ValueError('No exposed cortex remains within the declared cottonoid site')
+    return best[1]
+
+
+def _plan_mapped_corridor(live, right, obstacles, allowance):
+    from host_resection_plan import plan_corridor
+    observed = 'navigationV1' in live.scene.properties
+    survey = _survey(live, right, np.zeros(3), opening=True) if observed else None
+    # One complete fresh planning and mapping attempt is possible before any
+    # cut. If the second exposure also changes, the rehearsal records a pause.
+    for attempt in range(2):
+        if observed:
+            heights = _observed_heights(live.scene, survey)
+        else:
+            from host_resection_plan import exposed_surface_z
+            heights = exposed_surface_z(live.scene, Field(live).labels != 0)
+        pivot, strokes, assessment = plan_corridor(live.scene, heights,
+                                                  opening=_dural_opening(live.scene), obstacles=obstacles,
+                                                  navigation_allowance_mm=allowance)
+        if pivot is None or not strokes:
+            if observed:
+                live.step('Pause because no observed entry satisfies the instrument and anatomical buffers', {
+                    'slot': 'right', 'operation': 'assessResection', 'duration': 0,
+                    'assessment': {'decision': 'pause', 'reason': 'limited-exposure', 'note': assessment['stopReason']}})
+            raise ValueError('No working corridor on the available observations: ' + assessment['stopReason'])
+        live.resection = {'pivot': pivot, 'plan': assessment}
+        right.action('Review the preoperative ' + assessment['strategy'].replace('-', ' ') + ' corridor', 'inspect')
+        live.rows[-1]['corridorAssessment'] = assessment
+        site = np.asarray(assessment['surfaceMm'])
+        if observed:
+            _navigation(live, right, site + [0., 0., 3.])
+        mapping = _map_cortex(live, right, site)
+        if mapping['result'] in ('model_estimate_response', 'supplied_evidence'):
+            if observed:
+                live.step('Pause after the cortical probe response', {
+                    'slot': 'right', 'operation': 'assessResection', 'duration': 0,
+                    'assessment': {'decision': 'pause', 'reason': 'functional-risk',
+                                   'note': 'Cortical stimulation requires a different entry or operator reassessment.'}})
+            raise ValueError('Cortical stimulation requires a different entry or operator reassessment')
+        if not observed:
+            return strokes
+        repeat = _survey(live, right, site, opening=True)
+        comparison = _surface_change(live, survey, repeat, site)
+        live.rows[-1]['preentrySurfaceComparison'] = comparison
+        sampled = comparison['exposedColumns']
+        column = np.rint(live.scene.inverse[:2, :3] @ site + live.scene.inverse[:2, 3]).astype(int).tolist()
+        visible = any(row['column'] == column for row in sampled)
+        largest = max((row['surfaceDistanceMm'] for row in sampled), default=0.)
+        if visible and largest < min(live.scene.spacing) - 1.e-6:
+            note = (_corridor_note(assessment) +
+                    f" {len(sampled)} visible columns changed up to {largest:.1f} mm over {comparison['intervalSeconds']:.1f} s.")
+            live.step('Choose the bounded corridor after cortical stimulation and navigation', {
+                'slot': 'right', 'operation': 'assessResection', 'duration': 0,
+                'assessment': {'decision': 'continue', 'reason': 'planned-accessible-tissue', 'note': note}})
+            return strokes
+        reason = ('The exposed entry column is obscured.' if not visible else
+                  f'A column at the proposed entry changed by {largest:.1f} mm during mapping.')
+        instruction = ('Recompute the entire tool corridor on the refreshed surface and repeat navigation and mapping.'
+                       if attempt == 0 else 'Repeated inspection could not establish a stable visible entry. Defer cutting.')
+        live.step('Reassess the changed entry before the corticotomy', {
+            'slot': 'right', 'operation': 'assessResection', 'duration': 0,
+            'assessment': {'decision': 'redirect' if attempt == 0 else 'pause',
+                           'reason': 'limited-exposure' if visible else 'field-visibility',
+                           'note': reason + ' ' + instruction}})
+        if attempt:
+            raise ValueError(instruction)
+        survey = repeat
+    raise AssertionError('Every planning attempt returns a corridor, redirects, or records a pause')
+
+
 def _treat(live, landmarks, left, right):
-    from host_resection_plan import plan_layers
     right.action('Inspect the exposed cortex and plan the corticotomy', 'inspect')
     # The assistant's idle instrument moves well clear of the aspirator's lines and handpiece.
     tip = np.asarray(left.slot['position'])
     # Beyond the reach of the aspirator's 184 mm handpiece on any line through the corticotomy.
     far = [0., -260., 140.]
-    home = list(left.parking)
     left.action('Park the idle assistant instrument clear of the corridor', 'withdraw', 1.5,
                 path=[pose([tip[0], tip[1], max(tip[2], 140.)], left.slot['quaternion']),
                       pose([tip[0], -260., 140.], DOWN), pose(far, DOWN)])
     left.parking = far
     from resectionlab.surgical_motion import envelopes
     from resectionlab.surgical_tools import operative_tool_parameters
-    slot = live.view['slots']['left']
+    public = live.view.get('operatorObservationV1') or live.view
+    slot = public['slots']['left']
     row = next(t for t in live.view['catalog'] if t['id'] == slot['instrument'])
     obstacles = envelopes(row, operative_tool_parameters(row['id'], slot['parameters'], 3),
                           slot['position'], slot['quaternion'])
-    field = Field(live)
-    pivot, strokes, carving = plan_layers(live.scene, field.labels, opening=_dural_opening(live.scene),
-                                          obstacles=obstacles)
-    live.resection = {'pivot': pivot, 'strokes': len(strokes), 'predicted': dict(carving.removed)}
-    print(f'resection plan: {len(strokes)} strokes, predicted {carving.removed}', flush=True)
-    site = np.array([pivot[0], pivot[1], column_top(live.scene, pivot[0], pivot[1], field.labels)])
-    _map_cortex(live, right, site)
-    right.prepare('cusa', strokes[0]['poses'][0][0], parameters={'power': 1.})
-    _cusa_strokes(live, right, strokes)
+    allowance = (live.scene.properties.get('navigationV1') or {}).get('registration', {}).get(
+        'targetRegistrationErrorRmsMm')
+    strokes = _plan_mapped_corridor(live, right, obstacles, allowance)
+    work = strokes
+    if 'navigationV1' in live.scene.properties:
+        margin = strokes[-1]
+        if margin['kind'] != 'margin':
+            raise ValueError('The bounded plan needs an explicit final inner-wall pass')
+        # Store the originally proposed margin motion in the checkpoint
+        # receipt. It can be used only after observing the newly exposed wall.
+        live.rows[-1]['proposedMarginStroke'] = {
+            'kind': 'margin', 'power': margin['power'], 'work': list(map(float, margin['work'])),
+            'approach': np.asarray(margin['approach']).tolist(),
+            'poses': [[np.asarray(p).tolist(), np.asarray(d).tolist()] for p, d in margin['poses']],
+            'exit': [np.asarray(v).tolist() for v in margin['exit']]}
+        work = strokes[:-1]
+    right.prepare('cusa', work[0]['poses'][0][0], parameters=_aspirator_settings(live, 1.))
+    live.resection['partials'] = _cusa_strokes(live, right, work)
+    print(f'aspirator partial outcomes: {live.resection["partials"]}', flush=True)
     right.withdraw('Withdraw the aspirator through the corridor')
-    live.save('after-cusa')
-    _irrigate_and_suction(live, right, pivot)
+
+
+def _cavity_centre(live):
+    for row in reversed(live.rows):
+        if 'corridorAssessment' in row:
+            return np.asarray(row['corridorAssessment']['estimatedLesionEntryMm'])
+    raise ValueError('No observed corridor assessment for this treatment checkpoint')
+
+
+def _return_assistant(live, hand):
+    home = hands(live)[0].parking
+    tip = np.asarray(hand.slot['position'])
+    if np.linalg.norm(tip - home) > .1:
+        # Split the exterior scrub-side transfer at working height: the
+        # engine caps an individual segment at 250 mm, including in free air.
+        height = max(140., tip[2])
+        midpoint = (tip[:2] + np.asarray(home[:2])) / 2.
+        hand.action('Return the assistant to the scrub side for field control', 'withdraw', 1.5, path=[
+            pose([*tip[:2], height], hand.slot['quaternion']), pose([*midpoint, height], DOWN),
+            pose([*home[:2], height], DOWN), pose(home, DOWN)])
+    hand.parking = list(home)
+
+
+def _support_lip(live, hand, margin, centre):
+    """Use the broad surface for the assistant's suction while the CUSA works in the narrow lumen."""
+    from host_resection_plan import PreoperativeAnatomy, tool_quaternion
+    scene = live.scene
+    observed = _survey(live, hand, centre, opening=True)
+    anatomy = PreoperativeAnatomy(scene)
+    axis_xy = np.asarray(margin['poses'][-1][0])[:2]
+    opening = _dural_opening(scene)
+    allowance = scene.properties['navigationV1']['registration']['targetRegistrationErrorRmsMm']
+    candidates = []
+    for i, j, k in observed['columns']:
+        if k is None:
+            continue
+        point = scene.points([np.ravel_multi_index((i, j, k), scene.shape)])[0]
+        radial = point[:2] - axis_xy
+        distance = float(np.linalg.norm(radial))
+        # Assumed-research: two 1.5 mm working radii plus a one-cell gap;
+        # use the assistant's side and let the two handles diverge outward.
+        if not 4. <= distance <= 6. or radial[0] >= -2.:
+            continue
+        if (not opening(*point[:2]) or not np.isfinite(anatomy.cerebral_top[i, j])
+                or point[2] > anatomy.cerebral_top[i, j] + .5 * scene.spacing[2]):
+            continue
+        if anatomy.risk_distance[i, j, k] < 1.5 + anatomy.cell_slack + allowance:
+            continue
+        candidates.append((distance, radial[0], i, j, point, radial / distance))
+    if not candidates:
+        return False
+    _, _, _, _, point, radial = min(candidates)
+    q = tool_quaternion([-radial[0] * .35, -radial[1] * .35, -1.])
+    # The distal suction lumen first meets the observed outer cortical face.
+    # No force or calibrated tolerance is inferred from the assumed setting.
+    contact = point + [0., 0., .5 * scene.spacing[2] + 1.45]
+    hand.prepare('frazier_suction', contact + [0., 0., 8.], orientation=q, parameters={'aspiration': 0.})
+    hand.action('Bring the idle suction to the exposed lateral corticotomy lip', 'move', .8, at=contact, orientation=q)
+    hand.action('Apply low suction to stabilize the lip during the inner-wall pass', 'activate', .4,
+                parameters={'aspiration': .2, 'flowMm3PerSecond': 12.})
+    # One quarter of a grid cell of outward countertraction; the engine permits
+    # a hold, measures load and releases the tissue if the vacuum is exceeded.
+    hand.action('Take up gentle lateral countertraction at the cavity lip', 'move', .5,
+                at=contact + np.r_[radial * .25 * scene.spacing[0], 0.], orientation=q)
+    return True
+
+
+def _release_lip(hand):
+    hand.action('Release suction pressure at the lip before leaving it', 'apply', .1, parameters={'aspiration': 0.})
+    hand.action('Switch off the assistant suction', 'deactivate')
+    hand.withdraw('Lift the assistant suction off the corticotomy lip')
+
+
+def _repass(live, landmarks, left, right):
+    """Reassess the deep wall with the available intraoperative evidence."""
+    if 'navigationV1' not in live.scene.properties:
+        right.action('Reassess the sampled cavity with functional and residual uncertainty', 'inspect')
+        return
+    _return_assistant(live, left)
+    centre = _cavity_centre(live)
+    wall = _inspect_wall(live, right, centre)
+    if wall is None:
+        # The axial view sees only the exposed fluid. Clear that fluid before
+        # taking a depth or advancing the probe toward tissue.
+        pools = _visible_pools(live, _survey(live, right, centre, opening=True), centre)
+        if pools:
+            pool = min(pools.values(), key=lambda row: np.linalg.norm(row[1][:2] - centre[:2]))[1]
+            _clear_pool(left, pool)
+        wall = _inspect_wall(live, right, centre)
+        if wall is None:
+            raise ValueError('The exposed wall remains obscured; no mapping contact can be selected')
+    navigation = _navigation(live, right, wall + [0., 0., 3.])
+    right.prepare('subcortical_probe', wall + [0., 0., 8.])
+    mapping = _probe_contact(live, right, wall + [0., 0., 1.], 'subcortical')
+    right.withdraw('Withdraw from the deep wall pending haemostasis and stopping assessment')
+    reason, note = _margin_decision(navigation, mapping)
+    # A preoperative pointer cannot establish residual. It can invalidate
+    # a proposed pass when the pointer and the preoperative contour disagree.
+    image_region = navigation.get('imageRegion') or {}
+    if (reason == 'uncertain-margin' and image_region.get('material') == 'tumor'
+            and mapping.get('imageAssociation') == 'registered-preoperative'):
+        margin = next(row['proposedMarginStroke'] for row in reversed(live.rows) if 'proposedMarginStroke' in row)
+        supported = _support_lip(live, left, margin, centre)
+        right.prepare('cusa', margin['poses'][0][0], parameters=_aspirator_settings(live, margin['power']))
+        _cusa_strokes(live, right, [margin])
+        right.withdraw('Withdraw after the sampled inner-wall pass')
+        if supported:
+            _release_lip(left)
+    elif reason == 'uncertain-margin':
+        note = ('The registered image does not support the proposed additional pass. Preserve the wall; '
+                'no intraoperative scan or measured functional response establishes a new boundary.')
+    live.rows[-1]['marginDecision'] = {'decision': 'stop', 'reason': reason, 'note': note}
+
+
+def _visible_pools(live, survey, centre):
+    """Restrict the surgeon-facing visible mixed-fluid columns to the working bed."""
+    from host_resection_plan import FAN_RADIUS_MM, TIP_MM
+    pools = {}
+    for row in survey['pools']:
+        point = np.asarray(live.frame.point(row['topRasMm']))
+        if np.linalg.norm(point[:2] - centre[:2]) <= FAN_RADIUS_MM + TIP_MM + live.scene.spacing[0]:
+            pools[tuple(row['ij'])] = (row['mixedFluidMm3'], point)
+    return pools
+
+
+def _inspect_refill(live, hand, centre, *, interval=2.):
+    """Observe whether mixed fluid recurs in an exposed patch while suction is off."""
+    reading = _survey(live, hand, centre, interval=interval)
+    before = _visible_pools(live, reading['before'], centre)
+    after = _visible_pools(live, reading['after'], centre)
+    gained = {ij: max(0., v - before.get(ij, (0.,))[0]) for ij, (v, _) in after.items()}
+    return reading, after, gained
+
+
+def _inspect_wall(live, hand, centre):
+    after = _survey(live, hand, centre)['after']
+    if after.get('centerObscured') or after['surfaceRasMm'] is None:
+        return None
+    return np.asarray(live.frame.point(after['surfaceRasMm'])) + [0., 0., .5 * live.scene.spacing[2]]
+
+
+class AxialFieldAccess:
+    """Test a vertical instrument against every visible column it would cross on descent."""
+
+    def __init__(self, scene, frame, survey):
+        from resectionlab.geometry import GeometryScene
+        self.scene = scene
+        self.grid = GeometryScene(np.zeros(scene.shape, dtype=bool), scene.affine)
+        # Unknown rays may contain material all the way to the top of the working grid.
+        self.heights = np.full(scene.shape[:2], scene.shape[2] - 1, dtype=int)
+        self.visible = np.zeros(scene.shape[:2], dtype=bool)
+        # Match the whole-device guard: the swept assembly at each midpoint
+        # inflates *every* radius by half the substep's translation. Bound it
+        # using the engine's declared linear sample spacing, plus 0.05 mm
+        # assumed numerical clearance.
+        self.motion_margin = .5 * min(.4, float(scene.spacing.min()) / 3.) + .05
+        for i, j, k in survey['columns']:
+            if k is not None:
+                self.heights[i, j] = k
+                self.visible[i, j] = True
+        for row in survey['pools']:
+            # Every visible fluid sample lies strictly above the top tissue in its column.
+            # A fluid-opaque ray supplies this upper bound, never its underlying tissue depth.
+            table = frame.point(row['topRasMm'])
+            k = int(np.rint(scene.inverse[2, :3] @ table + scene.inverse[2, 3]))
+            ij = tuple(row['ij'])
+            self.heights[ij] = min(self.heights[ij], k - 1)
+
+    def admits(self, instrument, tip, *, working_contact=None, orientation=DOWN):
+        from resectionlab.geometry import capsule_voxel_indices
+        from resectionlab.surgical_tool_profiles import assembly_segments, operative_profile
+        from scipy.spatial.transform import Rotation
+        tip = np.asarray(tip)
+        rotation = Rotation.from_quat(orientation)
+        for a, b, radius, role, _ in assembly_segments(operative_profile(instrument, 3), 0., 2):
+            # Assumed numerical clearance in mm. A working electrode may reach only the
+            # explicitly selected visible surface cell. The shaft must remain entirely clear.
+            cells = capsule_voxel_indices(self.grid, tip + rotation.apply(a), tip + rotation.apply(b), radius + self.motion_margin)
+            if not len(cells):
+                continue
+            contacts = cells[cells[:, 2] <= self.heights[cells[:, 0], cells[:, 1]]]
+            if working_contact is not None and role == 'working':
+                allowed = np.all(contacts == working_contact, axis=1)
+                if instrument in ('bipolar_forceps', 'dressing_forceps') and len(contacts):
+                    # The adjacent outermost voxels of this same *visible*
+                    # wall can meet the working electrodes at zero power
+                    # or the closed dressing jaws on their inspected face.
+                    # Neither buried/obscured cells, higher neighboring walls
+                    # nor any part of the insulated fork is granted contact.
+                    i, j, k = contacts.T
+                    allowed |= (self.visible[i, j] & (k == self.heights[i, j])
+                                & (k == working_contact[2])
+                                & (np.max(np.abs(contacts[:, :2] - working_contact[:2]), axis=1) <= 1))
+                contacts = contacts[~allowed]
+            if len(contacts):
+                return False
+        return True
+
+    def bipolar_seat(self, cell):
+        from scipy.spatial.transform import Rotation
+        surface = self.scene.points([np.ravel_multi_index(tuple(cell), self.scene.shape)])[0]
+        # Roll the still-closed jaws in exterior free space to fit an asymmetric
+        # visible slot. These fractional-grid offsets stay within the electrode
+        # contact tolerance; the subsequent stationary sense checks the actual fit.
+        offsets = [(0., 0.), (-.2, 0.), (.2, 0.), (0., -.2), (0., .2)]
+        for dx, dy in offsets:
+            tip = surface + [dx, dy, .2]
+            for roll in (0., 45., 90., 135.):
+                q = (Rotation.from_euler('z', roll, degrees=True) * Rotation.from_quat(DOWN)).as_quat().tolist()
+                if self.admits('bipolar_forceps', tip, working_contact=cell, orientation=q):
+                    return tip, q
+        return None
+
+    def suction_tip(self, fluid):
+        # The vacuum radius and shaft radius are both 1.5 mm on the mounted Frazier.
+        # Search only poses picking up this observed fluid voxel, including a small
+        # lateral offset on a sloped lip. Full vertical assembly clearance holds at
+        # every higher position because these columns are filled to their surface.
+        from resectionlab.surgical_tools import OPERATIVE_TOOLS
+        radius = OPERATIVE_TOOLS['frazier_suction']['radiusMm']
+        half = .5 * self.scene.spacing
+        candidates = []
+        for dx in (-half[0], 0., half[0]):
+            for dy in (-half[1], 0., half[1]):
+                for rise in (radius + half[2] - .05, radius, half[2]):
+                    offset = np.array([dx, dy, rise])
+                    if np.linalg.norm(np.maximum(np.abs(offset) - half, 0.)) < radius:
+                        candidates.append((np.linalg.norm(offset), dx*dx + dy*dy, dx, dy, fluid + offset))
+        for *_, tip in sorted(candidates, key=lambda row: row[:-1]):
+            if self.admits('frazier_suction', tip):
+                return tip
+        return None
+
+
+def _clear_pool(hand, point):
+    live = hand.live
+    survey = _survey(live, hand, point, opening=True)
+    aim = AxialFieldAccess(live.scene, live.frame, survey).suction_tip(point)
+    if aim is None:
+        live.rows[-1]['suctionAccess'] = 'The full suction lumen cannot reach this visible fluid from above.'
+        return None
+    before = _survey(live, hand, point)['after']['mixedFluidMm3']
+    hand.prepare('frazier_suction', aim + [0., 0., 8.], orientation=DOWN, parameters={'aspiration': 0.})
+    hand.action('Lower idle suction through the surveyed clearance above the visible pool', 'move', .7, at=aim)
+    hand.action('Aspirate the accessible pool without advancing the lumen', 'apply', 1.,
+                parameters={'aspiration': .5, 'flowMm3PerSecond': 12.})
+    hand.action('Release suction before lifting from the bed', 'apply', .1, parameters={'aspiration': 0.})
+    hand.withdraw('Lift suction clear of the exposed bed')
+    after = _survey(live, hand, point)['after']['mixedFluidMm3']
+    return before - after if before is not None and after is not None else None
+
+
+def _contact_bipolar(live, hand, aim):
+    # The outer optical face is half a grid cell above its contacted material
+    # centre. Seat 0.2 mm above the centre within the declared 0.35-mm
+    # electrode circuit tolerance. The zero-power reading must confirm it.
+    inspection = _survey(live, hand, aim)['after']
+    if inspection['centerObscured'] or inspection['surfaceRasMm'] is None:
+        return False
+    surface = np.asarray(live.frame.point(inspection['surfaceRasMm']))
+    cell = np.rint(live.scene.inverse[:3, :3] @ surface + live.scene.inverse[:3, 3]).astype(int)
+    survey = _survey(live, hand, aim, opening=True)
+    access = AxialFieldAccess(live.scene, live.frame, survey)
+    if access.heights[tuple(cell[:2])] != cell[2]:
+        return False
+    seat = access.bipolar_seat(cell)
+    if seat is None:
+        return False
+    tip, q = seat
+    hand.prepare('bipolar_forceps', tip + [0., 0., 8.], orientation=q, parameters={'jawOpeningMm': 0., 'power': 0.})
+    hand.action('Seat approximated bipolar electrodes without energy', 'apply', .8, at=tip, orientation=q,
+                parameters={'jawOpeningMm': 0., 'power': 0.})
+    hand.action('Check stationary electrode contact without energy', 'apply', .1, parameters={'power': 0.})
+    circuit = live.view['operatorObservationV1'].get('bipolarContact')
+    if not circuit or not circuit['contactDetected'] or circuit['actionNumber'] != live.rows[-1]['index']:
+        hand.withdraw('Withdraw the unconfirmed bipolar circuit without delivering energy')
+        return False
+    contact = hand.action('Coagulate the localized recurrent focus with seated electrodes', 'apply', 1.2,
+                          parameters={'power': .8, 'jawOpeningMm': 0.})
+    if (not getattr(live, '_saved_bipolar_contact', False)
+            and any(event['kind'] == 'bipolar_field' for event in contact.get('events', ()))):
+        live.save('first-bipolar')
+        live._saved_bipolar_contact = True
+    hand.withdraw('Release bipolar and withdraw from the treated bed')
+    return True
+
+
+def _record_refill(live, observed, aim, reading, gains, uptake):
+    before, after = reading['before'], reading['after']
+    if before['mixedFluidMm3'] is None or after['mixedFluidMm3'] is None:
+        raise ValueError('The exposed bed could not be observed for recurrent fluid')
+    if (before.get('centerHardwareOccluded') or after.get('centerHardwareOccluded')
+            or before.get('hardwareOccludedColumns', 0) != after.get('hardwareOccludedColumns', 0)):
+        raise ValueError('Hardware obscures a stable comparison of this field')
+    gain = after['mixedFluidMm3'] - before['mixedFluidMm3']
+    observed.append({'siteRasMm': live.frame.ras_point(aim), 'inspection': reading['actionNumber'],
+                     'visibleFluidDecreaseAfterSuctionMm3': uptake, 'localFluidGainMm3': gain,
+                     'largestColumnGainMm3': max(gains.values(), default=0.)})
+    return gain
+
+
+def _refilling_focus(live, hand, aim, pools, short_gains, long_gains, visited):
+    survey = _survey(live, hand, aim, opening=True)
+    access = AxialFieldAccess(live.scene, live.frame, survey)
+    clear = {(i, j): k for i, j, k in survey['columns'] if k is not None}
+    for ij, change in sorted(long_gains.items(), key=lambda item: -item[1]):
+        if change <= 0. or short_gains.get(ij, 0.) <= 0. or ij in visited or ij not in clear:
+            continue
+        cell = np.array([*ij, clear[ij]])
+        point = live.scene.points([np.ravel_multi_index(tuple(cell), live.scene.shape)])[0]
+        # Assumed-research optical localization tolerance: water within two
+        # cells of this exposed face may well here. A pool several mm above a
+        # different layer cannot establish a focal contact target behind it.
+        if (np.linalg.norm(pools[ij][1] - point) <= 2. * live.scene.spacing[2] + 1.e-5
+                and access.bipolar_seat(cell) is not None):
+            return ij, point
+    return None
+
+
+def _place_field_hemostat(live, hand, aim, pools, gains):
+    """Cover an accessible visible patch of distributed recurrence with one counted material."""
+    from resectionlab.geometry import capsule_voxel_indices
+    from resectionlab.surgical_operative_exposure import HEMOSTAT_RADIUS_MM as radius
+    from scipy.spatial.transform import Rotation
+    survey = _survey(live, hand, aim, opening=True)
+    access = AxialFieldAccess(live.scene, live.frame, survey)
+    current_pools = {tuple(row['ij']): np.asarray(live.frame.point(row['topRasMm'])) for row in survey['pools']}
+    candidates = []
+    for i, j, k in survey['columns']:
+        if k is None:
+            continue
+        site = live.scene.points([np.ravel_multi_index((i, j, k), live.scene.shape)])[0]
+        # Concentrate the finite dressing over visibly recurring columns; a covered
+        # surface cannot establish that a bleeding source below it has stopped.
+        # Visible fluid floating in a deep recess cannot indicate that a
+        # superficial crest directly above it is a physically adjacent bed.
+        face = site + [0., 0., .5 * live.scene.spacing[2]]
+        pad = face + [0., 0., radius]
+        score = sum(change for ij, change in gains.items() if ij in current_pools
+                    and np.linalg.norm(pad - current_pools[ij]) <= radius + .5 * np.linalg.norm(live.scene.spacing))
+        if score > 0.:
+            candidates.append((-score, np.linalg.norm(site[:2] - aim[:2]), i, j, k, site))
+    for _, _, i, j, k, site in sorted(candidates, key=lambda row: row[:-1]):
+        face = site + [0., 0., .5 * live.scene.spacing[2]]
+        rotations = [(Rotation.from_euler('z', roll, degrees=True) * Rotation.from_quat(DOWN)).as_quat().tolist()
+                     for roll in (0., 45., 90., 135.)]
+        q = next((q for q in rotations if access.admits('dressing_forceps', face, working_contact=[i, j, k], orientation=q)), None)
+        if q is None:
+            continue
+        pad = face + [0., 0., radius]
+        occupied = capsule_voxel_indices(access.grid, pad, pad, radius - 1.e-6)
+        if any(level <= access.heights[a, b] for a, b, level in occupied):
+            continue
+        _survey(live, hand, face)
+        reading = live.view['operatorObservationV1'].get('dressingSite')
+        if not reading or np.linalg.norm(face - live.frame.point(reading['faceRasMm'])) > 1.e-5:
+            continue
+        hand.prepare('dressing_forceps', face + [0., 0., 8.], orientation=q, parameters={'jawOpeningMm': 0.})
+        live.save('field-dressing-ready')
+        live.step('Apply one counted haemostatic dressing to the visible recurrent field', {
+            'slot': hand.side, 'operation': 'apply', 'duration': 1., 'fieldDressingRevision': 1,
+            'fieldObservationIndex': reading['observationIndex'], 'pose': pose(face, hand.slot['quaternion'])})
+        hand.withdraw('Leave the counted topical material in place and withdraw the forceps')
+        live.save('field-hemostat')
+        return face
+    return None
+
+
+def _check_uncovered_field(live, hand, centre, observed, prior_pools, prior_gains):
+    from resectionlab.surgical_operative_exposure import HEMOSTAT_RADIUS_MM
+    from resectionlab.surgical_resection_assessment import FIELD_RADIUS_MM
+    survey = _survey(live, hand, centre, opening=True)
+    tissue = {(i, j): k for i, j, k in survey['columns'] if k is not None}
+    visible_pool = {tuple(row['ij']): np.asarray(live.frame.point(row['topRasMm'])) for row in survey['pools']}
+    candidates = []
+    covered = HEMOSTAT_RADIUS_MM + .5 * np.linalg.norm(live.scene.spacing[:2])
+    for ij in sorted(tissue.keys() | visible_pool.keys()):
+        site = (live.scene.points([np.ravel_multi_index((*ij, tissue[ij]), live.scene.shape)])[0]
+                if ij in tissue else visible_pool[ij])
+        gap = np.linalg.norm(site[:2] - centre[:2])
+        if covered < gap <= FIELD_RADIUS_MM + live.scene.spacing[0]:
+            candidates.append((ij, site))
+    need = {ij for ij, change in prior_gains.items() if change > 0.
+            and np.linalg.norm(prior_pools[ij][1][:2] - centre[:2]) > covered}
+    if not candidates:
+        return False
+    chosen = []
+    # Inspect every previously growing, uncovered column and at least two
+    # distinct sides of the dressing. The region underneath stays unknown.
+    while need:
+        options = []
+        for ij, site in candidates:
+            reach = {key for key in need if np.linalg.norm(prior_pools[key][1][:2] - site[:2]) <= FIELD_RADIUS_MM}
+            if reach:
+                options.append((sum(prior_gains[key] for key in reach), ij, site, reach))
+        if not options:
+            return False
+        _, _, next_site, reach = max(options, key=lambda row: row[:2])
+        chosen.append(next_site)
+        need -= reach
+    if not chosen:
+        chosen.append(min(candidates, key=lambda row: np.linalg.norm(row[1][:2] - centre[:2]))[1])
+    opposite = max(candidates, key=lambda row: np.linalg.norm(row[1][:2] - chosen[0][:2]))[1]
+    if np.linalg.norm(opposite[:2] - chosen[0][:2]) < 2. * live.scene.spacing[0]:
+        return False
+    if all(np.linalg.norm(opposite[:2] - q[:2]) >= live.scene.spacing[0] for q in chosen):
+        chosen.append(opposite)
+    quiet = True
+    for site in chosen:
+        reading, _, gains = _inspect_refill(live, hand, site, interval=20.)
+        gain = _record_refill(live, observed, site, reading, gains, None)
+        quiet &= (gain < live.scene.voxel_mm3 and max(gains.values(), default=0.) < live.scene.voxel_mm3
+                  and not reading['after'].get('centerObscured'))
+    return quiet
+
+
+def _early_field_dressing(live, right, centre, observed):
+    """Seek distributed return in repeated short looks before the wall is obscured."""
+    survey = _survey(live, right, centre, opening=True)
+    wet = _visible_pools(live, survey, centre)
+    if not wet:
+        return None, {}, {}
+    aim = max(wet.values(), key=lambda row: row[0])[1]
+    short, _, first = _inspect_refill(live, right, aim)
+    first_volume = _record_refill(live, observed, aim, short, first, None)
+    if first_volume <= 0. or sum(change > 0. for change in first.values()) < 2:
+        return None, {}, {}
+    # Assumed-research timing. A second net rise and recurrence in two
+    # distinct columns support a topical trial on a still-visible wall.
+    repeat, pools, changes = _inspect_refill(live, right, aim, interval=4.)
+    growth = _record_refill(live, observed, aim, repeat, changes, None)
+    distributed = {ij:change for ij, change in changes.items() if change > 0. and first.get(ij, 0.) > 0.}
+    if growth <= 0. or len(distributed) < 2:
+        return None, {}, {}
+    return _place_field_hemostat(live, right, aim, pools, distributed), pools, distributed
+
+
+def _dressed_field_response(live, right, face, pools, gains, observed, visited, examined):
+    """Revisit exposed margins and give each independently localizable focus one trial."""
+    while True:
+        start = len(observed)
+        resolution_quiet = _check_uncovered_field(live, right, face, observed, pools, gains)
+        margin = observed[start:]
+        if not margin:
+            return False
+        worst = max(margin, key=lambda row: max(row['localFluidGainMm3'], row['largestColumnGainMm3']))
+        if resolution_quiet and worst['localFluidGainMm3'] <= 0. and worst['largestColumnGainMm3'] <= 0.:
+            return True
+        site = np.asarray(live.frame.point(worst['siteRasMm']))
+        short, _, recent = _inspect_refill(live, right, site)
+        _record_refill(live, observed, site, short, recent, None)
+        extended, current_pools, changes = _inspect_refill(live, right, site, interval=20.)
+        net = _record_refill(live, observed, site, extended, changes, None)
+        # Compare equal twenty-second windows using the same per-window
+        # criterion. Retain their observed sum for the debrief as well.
+        cumulative = worst['localFluidGainMm3'] + net
+        observed[-1]['comparedWithInspection'] = worst['inspection']
+        observed[-1]['summedObservedGainMm3'] = cumulative
+        if (resolution_quiet and net < live.scene.voxel_mm3 and
+                max(changes.values(), default=0.) < live.scene.voxel_mm3 and
+                not extended['after'].get('centerObscured')):
+            return True
+        focus = _refilling_focus(live, right, site, current_pools, recent, changes, examined)
+        if focus is None:
+            return False
+        key, target = focus
+        examined.add(key)
+        if _contact_bipolar(live, right, target):
+            visited.add(key)
+        # Continue sampling the original affected footprint, including every
+        # previously growing uncovered column. No treatment is driven by the
+        # hidden ooze ledger or by an implicit assumption of haemostasis.
+
+
+def _local_haemostasis(live, left, right):
+    """Localize refilling after washout, treat the contacted face, then observe again."""
+    centre = _cavity_centre(live)
+    observed = []
+    visited = set()
+    examined = set()
+    dressing, initial_pools, initial_changes = _early_field_dressing(live, right, centre, observed)
+    pause_reason = None
+    aim = centre.copy()
+    while True:
+        if dressing is not None:
+            if not _dressed_field_response(live, right, dressing, initial_pools, initial_changes, observed, visited, examined):
+                pause_reason = 'The uncovered field still refills and no further independently localizable contact is accessible.'
+            break
+        survey = _survey(live, right, aim, opening=True)
+        wet = _visible_pools(live, survey, centre)
+        if wet:
+            access = AxialFieldAccess(live.scene, live.frame, survey)
+            ranked = (sorted(wet.values(), key=lambda row: np.linalg.norm(row[1][:2] - aim[:2]))
+                      if visited else sorted(wet.values(), key=lambda row: -row[0]))
+            pool = next((point for _, point in ranked if access.suction_tip(point) is not None), None)
+            aim = ranked[0][1].copy()
+            uptake = None
+            if pool is not None:
+                uptake = _clear_pool(left, pool)
+                # Inspect the original wet bed even when only its edge can be evacuated.
+        else:
+            uptake = 0.
+        # Compare local columns as well as the whole patch: fluid can move
+        # between columns without changing the total in view.
+        reading, pools, gains = _inspect_refill(live, right, aim)
+        gain = _record_refill(live, observed, aim, reading, gains, uptake)
+        if not any(gains.values()) and gain < live.scene.voxel_mm3 and not reading['after'].get('centerObscured'):
+            break
+        if not gains or max(gains.values()) <= 0:
+            raise ValueError('An obscured or increasing pool has no localized recurrence to reassess')
+        ij = max(gains, key=lambda key: (gains[key], pools[key][0], key))
+        short_gains = gains
+        # Clear the growing column and look again at that site. A transient
+        # redistribution in the first look cannot justify delivering energy.
+        aim = pools[ij][1].copy()
+        uptake = _clear_pool(left, aim)
+        repeat, pools, gains = _inspect_refill(live, right, aim, interval=20.)
+        gain = _record_refill(live, observed, aim, repeat, gains, uptake)
+        if (gain < live.scene.voxel_mm3 and max(gains.values(), default=0.) < live.scene.voxel_mm3
+                and not repeat['after'].get('centerObscured')):
+            # No additional voxel-equivalent of regional or focal refill over
+            # the longer window. Smaller measured changes remain in the receipt.
+            break
+        if gain < live.scene.voxel_mm3:
+            raise ValueError('Persistent movement of mixed fluid without net focal refilling')
+        # Select a recurring spot only if it was visible in both windows and
+        # the working jaws and insulated fork can actually reach that wall.
+        focus = _refilling_focus(live, right, aim, pools, short_gains, gains, examined)
+        if focus is not None:
+            key, point = focus
+            examined.add(key)
+            # Regional volume is interpretable only over the *same* optical
+            # footprint and interval. A reduction at one exposed point does
+            # not establish control elsewhere.
+            baseline, _, baseline_changes = _inspect_refill(live, right, point, interval=20.)
+            region_before = _record_refill(live, observed, point, baseline, baseline_changes, None)
+            if baseline_changes.get(key, 0.) > 0. and _contact_bipolar(live, right, point):
+                visited.add(key)
+                after, response_pools, response = _inspect_refill(live, right, point, interval=20.)
+                region_after = _record_refill(live, observed, point, after, response, None)
+                observed[-1]['sameColumnGainBeforeTreatmentMm3'] = baseline_changes[key]
+                observed[-1]['sameColumnGainAfterTreatmentMm3'] = response.get(key, 0.)
+                observed[-1]['sameRegionGainBeforeTreatmentMm3'] = region_before
+                observed[-1]['sameRegionGainAfterTreatmentMm3'] = region_after
+            # Re-survey all other visible recurring sites before giving up.
+            # Each must independently pass both recurrence windows, fresh
+            # surface geometry and stationary electrode contact. Each is
+            # attempted once even when energy at an earlier site was ineffective.
+            aim = point
+            continue
+        dressing = _place_field_hemostat(live, right, aim, pools, gains)
+        if dressing is not None:
+            initial_pools, initial_changes = pools, gains
+            continue
+        pause_reason = 'Recurrent mixed fluid remains after the available safe local manoeuvres.'
+        break
+    if pause_reason is not None:
+        live.step('Pause with recurrent mixed fluid and reassess the exposed bed', {
+            'slot': 'right', 'operation': 'assessResection', 'duration': 0,
+            'assessment': {'decision': 'pause', 'reason': 'field-visibility', 'note': pause_reason}})
+    live.rows[-1]['haemostasisReview'] = {
+        'localInspections': observed, 'bipolarSitesTreated': len(visited),
+        'retainedFieldDressingRasMm': None if dressing is None else live.frame.ras_point(dressing),
+        'scope': 'Axial mixed-fluid observation, one voxel-equivalent reporting threshold. Hidden bleeding remains unknown.'}
+    if pause_reason is not None:
+        raise ValueError(pause_reason)
+
+
+def _finish_treatment(live, landmarks, left, right):
+    _return_assistant(live, left)
     cfg = live.scene.properties['operativeExposureV1']
     from glioma_walkthrough_actions import put, retrieve
-    site = np.asarray(cfg['cottonoidSiteMm'])
-    put(right, 'dressing_forceps', 'Place a counted cottonoid on the cortex beside the corticotomy',
-        site + [0., 0., .25], parameters={'jawOpeningMm': 0.})
-    cottonoid = next(o for o in live.view['operativeExposureV1']['objects'] if o['kind'] == 'cottonoid')
-    retrieve(right, 'dressing_forceps', 'Retrieve the counted cottonoid',
-             np.asarray(cottonoid['positionMm']) + [0., 0., cottonoid['radiusMm'] + .15])
-    # No vascular graph is declared for this host, so no wound port exists for bipolar sealing.
+    cottonoid_site = np.asarray(cfg['cottonoidSiteMm'])
+    if 'functionalMappingV1' in live.scene.properties:
+        contact = _inspect_wall(live, right, cottonoid_site)
+        # A fixed dressing location on the old image can be above a shifted
+        # cortex. Place a protective pad only when the observed surface still
+        # meets the declared placement site, clear of the assessed cavity.
+        if (contact is None or np.linalg.norm(contact - cottonoid_site) > live.scene.spacing[2]
+                or np.linalg.norm(cottonoid_site[:2] - _cavity_centre(live)[:2]) <= cfg['siteRadiusMm'] + 3.):
+            contact = None
+    else:
+        contact = _cottonoid_contact(live, cottonoid_site, cfg['siteRadiusMm'])
+    if contact is not None:
+        put(right, 'dressing_forceps', 'Protect exposed cortex beside the working bed with a counted cottonoid',
+            contact, parameters={'jawOpeningMm': 0.})
+    if 'vesselBleedingV1' in live.scene.properties:
+        _local_haemostasis(live, left, right)
+    else:
+        _irrigate_and_suction(live, right, _cavity_centre(live))
+    if contact is not None:
+        cottonoid = next(o for o in live.view['operativeExposureV1']['objects'] if o['kind'] == 'cottonoid')
+        retrieve(right, 'dressing_forceps', 'Retrieve the protective cottonoid for the final count',
+                 np.asarray(cottonoid['positionMm']) + [0., 0., cottonoid['radiusMm'] + .15])
     right.action('Review the cavity, the field and the material count', 'inspect')
-    left.action('Bring the assistant instrument back beside the field', 'withdraw', 1.5,
-                path=[pose([home[0], -260., 140.], DOWN), pose([home[0], home[1], 140.], DOWN), pose(home, DOWN)])
-    left.parking = home
+    if 'functionalMappingV1' in live.scene.properties:
+        decision = dict(next(row['marginDecision'] for row in reversed(live.rows) if 'marginDecision' in row))
+        review = next((row['haemostasisReview'] for row in reversed(live.rows) if 'haemostasisReview' in row), None)
+        if review and review.get('retainedFieldDressingRasMm') is not None:
+            samples = review['localInspections']
+            last = samples[-1]
+            previous = next((row for row in samples if row['inspection'] == last.get('comparedWithInspection')), None)
+            windows = (f"{previous['localFluidGainMm3']:.2f} then {last['localFluidGainMm3']:.2f}"
+                       if previous is not None else f"{last['localFluidGainMm3']:.2f}")
+            field_note = f"Retained one topical dressing. Exposed fluid gain {windows} mm³ per 20 s. Covered bleeding is unknown."
+            decision['note'] = decision['note'][:319-len(field_note)].rstrip() + ' ' + field_note
+        live.step('Stop at the sampled inner wall before closing', {
+            'slot': 'right', 'operation': 'assessResection', 'duration': 0,
+            'assessment': decision})
 
 
 CHECKPOINTS += [
-    ('after-treatment', 'treatment', _treat),
+    ('after-cusa', 'treatment', _treat),
+    ('after-repass', 'treatment', _repass),
+    ('after-treatment', 'treatment', _finish_treatment),
 ]
 
 
-def contact_along(hand, site, q, direction, centres, *, start=10.):
-    """Tip position on the line ``site + s * direction`` where the working parts first touch a cell at ``centres``."""
+def contact_along(hand, site, q, direction, centres, *, start=10., press=0.):
+    """Tip position on the line ``site + s * direction`` where the working parts first touch a cell at ``centres``.
+
+    ``press`` mm further along the line seats the jaws on the touched cell: the
+    engine keeps a registered grip while a gripped cell centre lies within the
+    jaw radius plus a cell's half diagonal, which a first touch at a cell
+    corner meets only at its limit.
+    """
     from scipy.spatial.transform import Rotation
     parts = [(np.asarray(c['a']), np.asarray(c['b']), c['radiusMm']) for c in hand.slot['contactGeometry']
              if c['part'] != 'shaft']
@@ -925,7 +1887,7 @@ def contact_along(hand, site, q, direction, centres, *, start=10.):
             low = middle
         else:
             high = middle
-    return site + (high - .005) * direction
+    return site + (high - .005 - press) * direction
 
 
 def return_sheet(live, name, holding, assistant, *, cap_deg=70.):
@@ -946,7 +1908,8 @@ def return_sheet(live, name, holding, assistant, *, cap_deg=70.):
     holding.prepare('membrane_forceps', site + 10. * outward, orientation=q,
                     parameters={'jawOpeningMm': 0., 'forceN': 1.2})
     holding.action('Bring the forceps to the reflected ' + name, 'move', .6, at=site + 10. * outward, orientation=q)
-    contact = contact_along(holding, site, q, outward, np.asarray(sheet['centersMm']))
+    # An oblique approach first touches a cell at its corner; press 0.3 mm to seat the jaws.
+    contact = contact_along(holding, site, q, outward, np.asarray(sheet['centersMm']), press=.3 if cap_deg else 0.)
     grasp = holding.contact('Regrasp the reflected ' + name, contact, operation='grasp', orientation=q)
     if not any(e['kind'] == 'exposure_body_grasped' and e['body'] == name for e in grasp['events']):
         raise ValueError('The forceps did not register the ' + name + ' grip')

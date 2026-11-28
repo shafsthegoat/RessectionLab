@@ -19,8 +19,8 @@ corridor anatomy on the patient's own scan ranks above finer tissue physics.
 | N3 | What each depth will look like | Scalp, bone, dura, arachnoid and pia, gyri and sulci, white matter, tumour rim and core, drawn from the scan at the depth reached |
 | N4 | How tumour and brain will behave | Tissue that yields, tears or bruises under the instrument, tumour that debulks at a believable rate, and a cavity that forms |
 | N5 | Where bleeding will come from | Bleeding bound to the vessel that was cut, arterial or venous in character, pooling and hiding the field until controlled |
-| N6 | What navigation gets wrong after brain shift | The planned target against the shifted one once the dura is open, with the pointer's registration error |
-| N7 | When to stop | Residual tumour, the estimated distance to a tract, the mapping response and the harm already done, with unknowns left unknown |
+| N6 | What navigation gets wrong after brain shift | Registered preoperative pointer readouts during surgery. The debrief can compare them with the simulated shifted anatomy. |
+| N7 | When to stop | A local view of the wall and its visibility, preoperative tract estimates, and available functional observations. The debrief can measure the residual and audit harm. |
 
 Ranked work, highest first:
 
@@ -51,7 +51,12 @@ each step (`--resume` continues one), and `audit NEW/complete.ressectionlab
 `scripts/host_rehearsal_actions.py` and the aspirator plan in
 `scripts/host_resection_plan.py`.
 
-The scalp is cut full thickness with the 22 mm blade along a horseshoe seam,
+For the November 28 case, add `--operative-scenario` to the build command.
+To verify a saved branch in separate cold and warm desktop bridge processes,
+run `scripts/rehearse_host_glioma.py reopen NEW/complete.ressectionlab --output FRESH_DIRECTORY`.
+The verifier checks the recorded action, events, state chain and cache admission for both opens.
+
+The recovered V2 procedure cuts the scalp full thickness with a 22 mm blade along a horseshoe seam,
 stepping finely beside bone and re-cutting any attached column, gripped 4 mm
 inside its rim and rolled back 100 degrees about its base onto a retaining
 stay. No scalp-edge Raney clip is placed: the host declares no scalp vascular
@@ -75,6 +80,71 @@ wound port exists for bipolar sealing. Closure returns the dura and scalp about
 their hinges and sutures their anchors, and replaces and fixes the bone flap.
 The provenance and assumptions of the host anatomy are listed in the
 [toolbox API](surgical-toolbox-api.md#generated-scalp-bone-and-dura-exposure).
+
+`--operative-scenario` builds a separate V3 research case on the same working
+grid. On EDEN2020 CTRL_1277 lesion 02, the head is placed left lateral with
+the right anterior-superior opening uppermost. The entry-to-centroid axis
+is 29.7 mm. The source arcuate estimate overlaps 3,057 of the 13,696 generated
+tumour cells, including tissue attributed to tumour in the exclusive material
+map. The planner checks the entire estimated bundle and the swept instrument.
+Its approved inputs for choosing treatment are the preoperative geometry, the
+exposed field, registered pointer and contacted probe. Patient function,
+histological margin and completeness of the vascular tree remain unknown.
+
+For CTRL_1277 lesion 02, the right-sided opening admits a shallow approach to
+the generated rim. The axial plan traverses an estimated 5 mm of cortex and
+1 mm of white matter. In the initial survey the first sampled rim point was
+6.5 mm below the exposed surface. After the same two cortical columns moved
+1 mm, the operator repeated the survey, navigation and stimulation. From the
+revised surface the estimated rim and inner sample lay 5.5 and 8.5 mm deep.
+At the inner sample the estimated swept-tool clearance was 2.32 mm
+to the arcuate bundle. The model reserves 2 mm for navigation uncertainty.
+At dura-open, 679 of the 680 projected columns were readable and 429
+were eligible as starts after applying the aperture and fixture clearances. An independent check of 11,963 directions found a 20.6° approach
+with a 5.5 mm path to the first sampled rim point. It ended 0.08 mm from the
+axial endpoint and reduced arcuate clearance to 2.14 mm. Even before testing
+path access, the preoperative contours and unchanged tool and uncertainty
+envelopes for this opening allow only four superficial endpoint cells within 2.27 mm of the
+axial endpoint. They admit no central endpoint above the lesion-centroid plane.
+This supports one shallow corticotomy and reassessment with deeper tissue left
+in place when local functional response is UNKNOWN.
+
+A different right frontal opening is a preoperative option on the same source
+grid. Across all 13,696 lesion voxels, no central endpoint meets the full
+instrument and structure buffers. Five cells nevertheless fit the nominal tip
+and named-structure clearance before the opening-specific footprint check.
+One additional superficial rim site lies 15.7 mm from the recorded plan’s
+terminal site, next to the estimated inferior fronto-occipital fasciculus
+(IFOF). A proposed opening centred at patient RAS [37.6, 63.1, 46.6] mm is
+28.5 mm from the recorded scalp entry. A 23.1° tool line from the outer
+cortex reaches the candidate in 9.5 mm and crosses about 1 mm of unlabelled
+space. Its minimum estimated clearance is 2.05 mm to IFOF and 7.27 mm to
+represented vessels. The 0.05 mm spare clearance is much smaller than a source
+voxel. Sulcal vessels, local function and shift along this approach are
+unknown. The alternate flap, tool motion and operative consequences have
+never been rehearsed.
+
+Through the recorded inner-wall withdrawal at action 362, the aspirator had
+removed 8 mm³ of generated rim, 60 mm³ of cortex and 11 mm³ of white matter.
+The deeper pass at reduced power earned no additional tumour credit. The
+source-grid audit also found 13 arcuate and 10 frontal-aslant membership cells
+among the 1,361 mm³ removed during drilling and kerf cutting. All 23 cells
+were assigned to skull in the exclusive material map. They map to 11 original
+1.35 mm host voxels carrying both the estimated cortical-bone label and a
+tract label, 23.0–26.5 mm lateral to the aspirator axis. None of the 79 mm³
+removed from brain and generated rim had a named tract membership. This
+inconsistency between source estimates limits interpretation of the memberships
+as anatomical injury. It remains visible in the debrief.
+
+The scenario starts a 60 s settling clock at physical dural opening and uses the recorded head orientation. Its six equal increments reach a maximum assumed sag of 5 mm. On the first integrated run the first 0.83 mm increment occurred with zero added or removed fluid. Suction records mixed fluid. CSF loss, brain compliance and cavity collapse are unmeasured on CTRL_1277. The operator can repeat a surface inspection before entering the cortex and compare the same unobscured physical columns. This comparison measures the height at the column and cannot identify an individual tissue point.
+
+The opening-dependent shift is an assumed gravity scenario. In a different
+person, five held-out RESECT Case3 before/after ultrasound landmarks had a
+3.012 mm identity RMS error and a 0.843 mm rigid RMS error. Transporting the
+earlier tumour mask to the later cavity decreased overlap from 0.312 to 0.288
+on the same support. These measurements concern sparse retained-anatomy
+correspondence. EDEN CTRL_1277 has no paired intraoperative image with which
+to measure the shift of this synthetic lesion. [Paired image and cavity measurements](data-rebuild.md#case3-target-and-after-resection-cavity).
 
 In Rehearse, **Surgeon / Microscope** installs a fixed optical camera with angle,
 working distance, field size, focus-plane offset and operative light controls.
@@ -156,10 +226,6 @@ and visual function UNKNOWN. The published motor relation was measured in
 19 patients with monopolar subcortical stimulation and MEP monitoring. Its
 300 µs fit is context for that protocol. It cannot establish an individual
 language response. [Shiban et al., DGNC 2012](https://www.egms.de/static/de/meetings/dgnc2012/12dgnc093.shtml)
-
-To verify a saved branch in separate cold and warm desktop bridge processes,
-run `scripts/rehearse_host_glioma.py reopen NEW/complete.ressectionlab --output FRESH_DIRECTORY`.
-The verifier checks the recorded action, events, state chain and cache admission for both opens.
 
 For an excerpt, use `scripts/plan_glioma_walkthrough.py` with the saved
 history, `--window-size WIDTH HEIGHT` and one-based `--capture-actions`.
