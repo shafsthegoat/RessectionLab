@@ -90,8 +90,8 @@ function blur(values: Float32Array, size: [number, number, number], sigma: numbe
   }
 }
 
-/** Trilinear sample of the field at a voxel position; 0 outside. */
-export function sampleCavity(field: CavityField, p: readonly number[]) {
+/** Trilinear sample in voxel space. When supplied, sample the same R8 texels as the GPU. */
+export function sampleCavity(field: CavityField, p: readonly number[], texels?: Uint8Array) {
   const [sx, sy, sz] = field.size;
   const g = [0, 1, 2].map((a) => (p[a] - field.origin[a]) / field.step);
   if (g.some((v, a) => v < 0 || v > field.size[a] - 1)) return 0;
@@ -99,7 +99,8 @@ export function sampleCavity(field: CavityField, p: readonly number[]) {
   let out = 0;
   for (let dx = 0; dx <= 1; dx++) for (let dy = 0; dy <= 1; dy++) for (let dz = 0; dz <= 1; dz++) {
     const w = (dx ? f[0] : 1 - f[0]) * (dy ? f[1] : 1 - f[1]) * (dz ? f[2] : 1 - f[2]);
-    out += w * field.values[((b[0] + dx) * sy + b[1] + dy) * sz + b[2] + dz];
+    const i = ((b[0] + dx) * sy + b[1] + dy) * sz + b[2] + dz;
+    out += w * (texels ? texels[i] / 255 : field.values[i]);
   }
   return out;
 }

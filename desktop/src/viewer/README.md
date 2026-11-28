@@ -117,6 +117,13 @@ worker time for a 1-million-vertex cortex.
 
 ### Source-resolution surfaces
 
+As the burr cuts the outer and inner tables, the source skull is clipped
+against the accepted bone removal. The new walls meet surviving material on
+both the fixed skull and the transported flap. At recovered EDEN1277 actions
+114, 156 and 182, matched microscope views at 1440 × 900 and 1050 × 720
+show the pilot hole under the burr, the incomplete kerf, then both sides of
+the lifted flap. The cut edges retain the 1 mm working-grid steps.
+
 When the opened host-rehearsal case has an `operative-source-surfaces.npz`
 beside its file (built by `scripts/build_operative_source_surfaces.py` for that
 exact case version), Rehearse reads it through the read-only

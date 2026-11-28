@@ -225,6 +225,103 @@ test('the source scene replaces the voxel layers, moves a flap and resolves pick
   scene.dispose();
 });
 
+test('accepted drilling opens both source tables and their picks, with fixed and transported cut walls', () => {
+  const surfaces = new Map();
+  for (const [name, layer, body, height, boundZ] of [
+    ['skullOuter','Cortical bone','bone',11.7,11], ['skullInner','Cortical bone','bone',8.3,9],
+    ['skin','Scalp skin','scalp',12.1,12], ['dura','Dura','dura',8,8],
+  ]) {
+    const {positions, normals, triangles} = sheet(19,height);
+    const cells = Int32Array.from({length:positions.length/3}, (_,v)=>id(positions[3*v],positions[3*v+1],boundZ));
+    const edges = Float32Array.from(cells,(_,i)=>positions[3*i]-10.5);
+    surfaces.set(name,{name, layers:body === 'bone' ? [layer, 'Diploe'] : [layer],body,positions:voxelToRas(positions,affine), normals,triangles,cells,ownerCells:cells,
+      bodyEdgeMm:edges,bodyCode:Uint8Array.from(edges,e=>Number(e>0))});
+  }
+  const layers = [{name:'Cortical bone',displayKind:'skull'},{name:'Diploe',displayKind:'diploe'},
+    {name:'Scalp skin',displayKind:'scalp'},{name:'Dura',displayKind:'dura'}];
+  const asset = {surfaces,grid:{shape,affine},outlines:{},tracts:[],vessels:null};
+  const scene = new OperativeSourceScene(asset,layers,[0,0,1],()=>new THREE.MeshStandardMaterial({side:THREE.DoubleSide}));
+  const owner = new Uint16Array(shape.reduce((a,b)=>a*b));
+  const flapCells = [];
+  for (let x=1;x<=19;x++) for (let y=1;y<=19;y++) for (let z=9;z<=11;z++) {
+    owner[id(x,y,z)] = z===10?5:4;
+    if (x>=11) flapCells.push(id(x,y,z));
+  }
+  const regions = [{id:4,name:'Cortical bone',material:'bone'},{id:5,name:'Diploe',material:'bone'}];
+  scene.setOwner(owner,regions);
+  const centre = cell=>sourceCenter(cell,shape,affine);
+  const update = (removed,dz=0) => {
+    const bone = {cells:flapCells,centersMm:flapCells.map(cell=>{
+      const p=centre(cell);return [p[0],p[1],p[2]+dz];
+    }),cutCells:[],seamEdges:[],cutCount:0,edgeCount:1};
+    scene.update({scene:{regions,shape,affine},removed,operativeExposureV1:{bodies:{bone}}});
+    scene.group.updateMatrixWorld(true);
+  };
+  const pick = (name,x,y) => {
+    const mesh = scene.group.getObjectByName(name);
+    assert.ok(mesh.visible);
+    const from = new THREE.Vector3(...voxelToRas(Float32Array.of(x,y,19),affine));
+    const [hit] = new THREE.Raycaster(from,new THREE.Vector3(0,0,-1)).intersectObject(mesh);
+    return hit?scene.resolve(hit,centre):null;
+  };
+  const outer = 'source-surface:skullOuter', inner = 'source-surface:skullInner';
+  const pilot = [11,10,9].map(z=>id(8,8,z));
+  const larger = [...pilot,...[11,10,9].map(z=>id(14,8,z))];
+  update([]);
+  assert.equal(pick(outer,8.1,8.1).cell,id(8,8,11));
+  update([pilot[0]]);
+  assert.equal(pick(outer,8.1,8.1),null);
+  assert.equal(pick(inner,8.1,8.1).cell,id(8,8,9));
+  update(pilot);
+  assert.equal(pick(inner,8.1,8.1),null);
+  assert.ok(pick(outer,14.1,8.1));
+  assert.ok(pick('source-surface:skin',8.1,8.1));
+  assert.ok(pick('source-surface:dura',8.1,8.1));
+  const cap = scene.capInput(), probe = centre(pilot[0]);
+  assert.equal(cap.closed(probe,'bone'),false);
+  assert.equal(cap.closed(probe,'scalp'),true);
+  const outerMesh = scene.group.getObjectByName(outer), clip = outerMesh.userData.removalClip;
+  const texture = clip.uniforms.uCavity.value;
+  for (const material of [outerMesh.material, outerMesh.customDepthMaterial]) {
+    const shader = {uniforms: {}, vertexShader: '#include <begin_vertex>', fragmentShader: '#include <clipping_planes_fragment>'};
+    material.onBeforeCompile(shader, {});
+    assert.match(shader.vertexShader, /vCavityRest=sourceBoneVoxel/);
+    assert.match(shader.fragmentShader, /texture\(uCavity,uvw\)\.r>0\.50\)discard/);
+    assert.equal(shader.uniforms.uCavity.value, texture);
+  }
+  update(pilot);
+  assert.equal(scene.group.getObjectByName(outer).userData.removalClip.uniforms.uCavity.value,texture);
+  update(larger);
+  assert.equal(pick(outer,14.1,8.1),null);
+  const wall = scene.group.getObjectByName('source-drilled-wall:Diploe:flap');
+  assert.ok(wall && wall.userData.faceCells.every(cell=>owner[cell]===5&&!larger.includes(cell)));
+  const fixedWall = scene.group.getObjectByName('source-drilled-wall:Diploe:fixed');
+  const sideRayOrigin = new THREE.Vector3(...centre(id(8, 8, 10)));
+  const sideRayDirection = new THREE.Vector3(...centre(id(9, 8, 10))).sub(sideRayOrigin).normalize();
+  const [wallHit] = new THREE.Raycaster(sideRayOrigin, sideRayDirection).intersectObject(fixedWall);
+  const wallPick = scene.resolve(wallHit, centre);
+  assert.equal(wallPick.cell, id(9, 8, 10));
+  assert.equal(wallPick.layer, 'Diploe');
+  const atRest = wall.matrixWorld.clone(), fixedRest = fixedWall.matrixWorld.clone();
+  update(larger,3);
+  assert.equal(pick('source-fixed:skullOuter',8.1,8.1),null);
+  assert.equal(pick('source-flap:skullOuter',14.1,8.1),null);
+  assert.ok(pick('source-flap:skullOuter',16.1,8.1));
+  assert.ok(Math.abs(wall.matrixWorld.elements[14]-atRest.elements[14]-3)<1e-6);
+  assert.ok(fixedRest.equals(fixedWall.matrixWorld));
+  update(larger);
+  assert.ok(wall.matrixWorld.equals(atRest));
+  assert.equal(pick(outer,14.1,8.1),null);
+  update(pilot);
+  assert.ok(pick(outer,14.1,8.1));
+  assert.equal(pick(outer,8.1,8.1),null);
+  update([]);
+  assert.ok(pick(outer,8.1,8.1));
+  assert.equal(clip.uniforms.uCavityOn.value, false);
+  assert.equal(scene.summary().boneCutWallTriangles,0);
+  scene.dispose();
+});
+
 test('tip proximity on source surfaces measures to the tube wall and names an unknown vessel kind', async () => {
   const {sourceTipProximity} = await import('./tipProximity.ts');
   const vessels = {centrelinePoints: Float32Array.from([0, 0, 0, 0, 10, 0, 30, 0, 0, 30, 5, 0]), centrelineRadii: Float32Array.from([1, 1, 2, 2]),
