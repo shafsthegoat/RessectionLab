@@ -1555,6 +1555,8 @@ export class VolumeRenderer {
 
   private updateFieldAppearance(){
     const optical=this.microscopeTissueView()&&!this.surgicalEffectsPreview;
+    const operative=!!(optical||this.surgicalInteraction?.practiceHud||this.surgicalInteraction?.view?.operativeExposureV1);
+    const showGlyphs=!operative||this.scenarioAudit===true;
     if(optical&&this.surgicalInteraction?.view){
       // Compile wet-capable materials as part of the regular dry microscope
       // draw. Admitting the first drop then changes uniforms, not programs.
@@ -1569,19 +1571,23 @@ export class VolumeRenderer {
     if(this.fieldOptics)this.fieldOptics.group.visible=optical;
     this.surgicalWetting?.update(this.fieldOptics,!!optical);
     for(const child of this.surgicalEffects?.children??[]){
-      if(child.name==='effect:fluid'||child.name==='effect:debris')child.visible=(!this.fieldOptics||!optical)&&!child.userData.sourceHidden;
+      if(child.name==='effect:fluid'||child.name==='effect:debris')child.visible=showGlyphs&&(!this.fieldOptics||!optical)&&!child.userData.sourceHidden;
       // Both fields are cumulative exposure records. A marker left at a former
       // contact cannot describe the instrument's current point of contact.
-      if(child.name==='effect:contact'||child.name==='effect:thermal')child.visible=!optical;
+      if(child.name==='effect:contact'||child.name==='effect:thermal')child.visible=showGlyphs&&!optical;
+      if(child.name==='effect:transection'||child.name==='effect:obstruction')child.visible=!!showGlyphs;
       if(child.name==='effect:cut'||child.name==='effect:cut-faces'){
         const material=(child as THREE.LineSegments<THREE.BufferGeometry,THREE.LineBasicMaterial>).material;
         material.color.set(optical?'#77554d':'#f4d16e');
         if(child.name==='effect:cut-faces')material.opacity=optical?.18:this.surgicalEffectsPreview?.16:.28;
       }
     }
-    // Keep retrospective interval droplets behind intervening opaque tissue.
+    for(const child of this.surgicalFlow?.children??[]){
+      if(child.name!=='flow:ledger-droplets')child.visible=!!showGlyphs;
+    }
+    // Observe deposits and moving droplets through the actual field.
     const droplets=this.surgicalFlow?.getObjectByName('flow:ledger-droplets') as THREE.Mesh|undefined;
-    if(droplets)(droplets.material as THREE.Material).depthTest=!!optical;
+    if(droplets)(droplets.material as THREE.Material).depthTest=operative&&!this.scenarioAudit;
   }
 
   /** A fixed Q1 maneuver may name one component within a larger layer. Keep
@@ -1937,6 +1943,17 @@ export class VolumeRenderer {
       [{layer,...mesh.geometry.userData.operativeVessel}]:[]);
   }
   private scenarios?:OperativeScenarioScene;
+  private scenarioAudit=false;
+  setScenarioAudit(enabled:boolean) {
+    if(this.scenarioAudit===enabled)return;
+    this.scenarioAudit=enabled;
+    this.updateScenarios(this.surgicalInteraction?.preview??this.surgicalInteraction?.view??undefined);
+    if(this.surgicalInteraction?.view&&!this.surgicalInteraction.preview&&this.surgicalFieldResources){
+      this.fieldOptics=this.surgicalFieldResources.update(this.surgicalInteraction.view,this.volume?.caseHash,enabled);
+    }
+    this.updateFieldAppearance();
+    this.requestRender(false);
+  }
   private scenarioPulse?:ReturnType<typeof setTimeout>;
   /** Opt-in engine scenarios (brain shift, mapping, wounds, injury) drawn from the view. */
   private updateScenarios(view:SurgicalView|undefined){
@@ -1945,7 +1962,7 @@ export class VolumeRenderer {
     if(!this.scenarios){this.scenarios=new OperativeScenarioScene();}
     if(!this.scenarios.group.parent&&this.scene)this.scene.add(this.scenarios.group);
     this.scenarios.setWoundSnap(this.sourceScene?(p=>this.sourceScene?.nearestVesselPoint(p)??p):undefined);
-    this.scenarios.update(wanted?view:undefined,this.affine,this.scenarioSurfaces());
+    this.scenarios.update(wanted?view:undefined,this.affine,this.scenarioSurfaces(),this.scenarioAudit);
     this.scenarios.setClipping([...this.extraClipPlanes,...(this.clipPlane?[this.clipPlane]:[])]);
   }
   private fieldOptics:ReturnType<SurgicalFieldResources['update']>=null;
@@ -2058,7 +2075,7 @@ export class VolumeRenderer {
       const effects=surgicalEffectGroup(effectsOutsideExposure(view),!!interaction.preview,interaction.outcome);
       const previousField=this.fieldOptics;
       try{
-        this.fieldOptics=interaction.preview?null:(this.surgicalFieldResources??=new SurgicalFieldResources()).update(view,this.volume?.caseHash);
+        this.fieldOptics=interaction.preview?null:(this.surgicalFieldResources??=new SurgicalFieldResources()).update(view,this.volume?.caseHash,this.scenarioAudit);
       }catch(error){disposeObject(effects);throw error;}
       previousField?.group.removeFromParent();
       if(this.surgicalEffects){disposeObject(this.surgicalEffects);this.surgicalGroup.remove(this.surgicalEffects);}

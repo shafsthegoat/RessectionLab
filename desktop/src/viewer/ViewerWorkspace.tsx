@@ -1,7 +1,7 @@
 import {surgicalFieldAmounts} from '../full-case-presentation';
 import {PracticeHud} from './PracticeHud';
 import {ScenarioReadout} from './ScenarioReadout';
-import {scenarioReadout,latestNavigation} from '../operative-scenarios';
+import {latestNavigation,latestOperatorReading,observedSeconds,observedSlots,scenarioReadout} from '../operative-scenarios';
 import {sourceTipProximity,tipProximity,type ProximityLayer} from './tipProximity';
 import {analyticShift,sampleRatios,TaperInterpolator,shiftAt} from './brainShiftField';
 import {membraneTransport} from './membraneTransport';
@@ -26,7 +26,7 @@ import {sampleDiagnosticLayer} from "./diagnosticLayer";
 import type {CheckedDiagnosticLayer} from "./diagnosticLayer";
 import {checkedPublicGoal,PUBLIC_GOAL_COLOR} from './publicGoal';
 import {mprView,mprPoint,mprPixel,sliceFraming,sourceSignalBounds} from './mprFraming';
-import { useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useId, useImperativeHandle, useMemo, useRef, useState } from "react";
 import {
   Columns2,
   SlidersHorizontal,
@@ -215,7 +215,13 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     surface.sourceVolumeBoundary&&visibleLayers[name]!==false);
   const acquiredBrainSection=settings.operativeView==='surgeon'&&settings.microscope?.tissueStyle!=='labels'&&committedSurgical?.volume.compartments.some(layer=>
     layer.appearanceSource?.nativeWallCrop&&visibleLayers[layer.name]!==false);
-  const showEngineSection=!!(props.engineInspection&&surgicalView&&!displayedSurgical?.preview&&committedSurgical);
+  const [fieldExpanded,setFieldExpanded]=useState(false);
+  const [auditScene,setAuditScene]=useState<string|null>(null);
+  const auditContext=surgicalView?JSON.stringify([caseData?.caseHash,surgicalView.scene.sceneId,displayedSurgical?.practiceHud?.episodeId]):null;
+  const auditRequested=auditScene!==null&&auditContext===auditScene;
+  const hostOrPractice=!!(surgicalView?.operativeExposureV1||displayedSurgical?.practiceHud);
+  const showEngineSection=!!(props.engineInspection&&surgicalView&&!displayedSurgical?.preview&&committedSurgical&&
+    (!hostOrPractice||auditRequested&&!fieldExpanded));
   const resultOrbit=useRef<HTMLDivElement>(null);
   const inspectable=showEngineSection&&committedSurgical&&!!modeledAnatomy(committedSurgical.volume)?.surfaceReference;
   const resultParts=inspectable?settings.resultInspection:undefined;
@@ -229,7 +235,6 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     ...(resultParts&&mode&&resultParts!==mode?{resultCamera:undefined}:{})});
   const [pickedLayer,setPickedLayer]=useState<{sceneId:string;name:string}|null>(null);
   const inspectRegion=(name:string|null)=>setPickedLayer(name&&surgicalView?{sceneId:surgicalView.scene.sceneId,name}:null);
-  const surgicalMarkers=useMemo(()=>surgicalView?surgicalEffectMarkers(surgicalView,displayedSurgical?.outcome):[],[surgicalView,displayedSurgical?.outcome]);
   const setActivePlane=(activePlane:SlicePlane)=>changeSettings({...latestSettings.current,activePlane});
   const setContrast=(contrast:number)=>changeSettings({...latestSettings.current,contrast});
   const setShowPlane=(showPlane:boolean)=>changeSettings({...latestSettings.current,showPlane});
@@ -245,9 +250,13 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     [proposalReviewLabel, setProposalReviewLabel] = useState<string | null>(
       null,
     );
-  const [fieldExpanded,setFieldExpanded]=useState(false);
   const fieldPresentable=!!surgicalView&&(settings.operativeView==='surgeon'||!!surgicalView.operativeExposureV1)&&!resultParts;
   const fieldPresentation=fieldExpanded&&fieldPresentable;
+  const teachingAudit=auditRequested&&!fieldPresentation;
+  const operatorField=!!surgicalView&&!teachingAudit&&(hostOrPractice||settings.operativeView==='surgeon');
+  const surgicalMarkers=useMemo(()=>surgicalView&&!operatorField?surgicalEffectMarkers(surgicalView,displayedSurgical?.outcome):[],
+    [surgicalView,displayedSurgical?.outcome,operatorField]);
+  useLayoutEffect(()=>{engine.current?.setScenarioAudit(teachingAudit);},[teachingAudit,ready,graphicsGeneration,rendererIdentity]);
   useEffect(()=>{
     if(!fieldPresentation)return;
     const escape=(event:globalThis.KeyboardEvent)=>{if(event.key==='Escape')setFieldExpanded(false);};
@@ -824,26 +833,36 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   const inspected = !diagnosticRequested && !rehearsalRequested && !replay && !passiveRequested && !structuralProposal && !priorLayer &&
     displayedInspection?.caseHash === caseData.caseHash ? displayedInspection : null;
   const membrane=surgicalView&&!displayedSurgical?.preview?membraneTransport(surgicalView):null;
-  const fieldAmounts=useMemo(()=>surgicalView?surgicalFieldAmounts(surgicalView):null,[surgicalView]);
+  const fieldAmounts=useMemo(()=>teachingAudit&&surgicalView?surgicalFieldAmounts(surgicalView):null,[surgicalView,teachingAudit]);
+  const auditControl=!fieldPresentation&&surgicalView?<label>
+    <input type="checkbox" checked={teachingAudit} onChange={e=>setAuditScene(e.target.checked?auditContext:null)}/>
+    Teaching audit · show simulated truth
+  </label>:null;
   // Tract and vessel proximity at the working tip, estimated from the layer masks on the scene grid.
   const proximityLayers=useMemo(()=>{
-    if(!surgicalView||!geometrySource||!geometrySource.shape.every((n,i)=>n===surgicalView.scene.shape[i]))return [];
+    if(!teachingAudit||!surgicalView||!geometrySource||!geometrySource.shape.every((n,i)=>n===surgicalView.scene.shape[i]))return [];
     const vessels=new Set(surgicalView.scene.regions.filter(r=>r.material==='vessel').map(r=>r.name));
     return geometrySource.compartments.flatMap((layer):ProximityLayer[]=>layer.displayKind==='tract'||/\(tract\)\s*$/i.test(layer.name)?[{name:layer.name,mask:layer.mask,group:'tract'}]:
       vessels.has(layer.name)?[{name:layer.name,mask:layer.mask,group:'vessel'}]:[]);
-  },[geometrySource,surgicalView?.scene]);
+  },[geometrySource,surgicalView?.scene,teachingAudit]);
   const shiftField=useMemo(()=>{
+    if(!teachingAudit)return null;
     const shift=analyticShift(surgicalView?.brainShiftV1);
     if(!shift||!surgicalView?.brainShiftV1)return null;
     const taper=new TaperInterpolator(surgicalView.brainShiftV1.latticeSamples,sampleRatios(shift,surgicalView.brainShiftV1.latticeSamples));
     return (p:Point3)=>{const d=shiftAt(shift,taper,p);return [p[0]-d[0],p[1]-d[1],p[2]-d[2]] as Point3;};
-  },[surgicalView?.brainShiftV1]);
+  },[surgicalView?.brainShiftV1,teachingAudit]);
   const sourceAsset=sourceSurfaces?.status==='available'&&!sourceRefusal?sourceSurfaces.asset:null;
-  const proximity=useMemo(()=>surgicalView&&sourceAsset?sourceTipProximity(surgicalView.slots,displayedSurgical?.selectedSlot,sourceAsset,{toSource:shiftField??undefined}):
+  const proximity=useMemo(()=>!teachingAudit?null:surgicalView&&sourceAsset?sourceTipProximity(surgicalView.slots,displayedSurgical?.selectedSlot,sourceAsset,{toSource:shiftField??undefined}):
     surgicalView&&proximityLayers.length&&geometrySource?tipProximity(surgicalView.slots,displayedSurgical?.selectedSlot,proximityLayers,
     geometrySource.shape,geometrySource.affine,{removed:new Set(surgicalView.removed),toSource:shiftField??undefined}):null,
-    [surgicalView,proximityLayers,geometrySource,displayedSurgical?.selectedSlot,shiftField,sourceAsset]);
-  const scenarioLines=useMemo(()=>scenarioReadout(surgicalView,proximity),[surgicalView,proximity]);
+    [surgicalView,proximityLayers,geometrySource,displayedSurgical?.selectedSlot,shiftField,sourceAsset,teachingAudit]);
+  const scenarioLines=useMemo(()=>scenarioReadout(surgicalView,proximity,teachingAudit),[surgicalView,proximity,teachingAudit]);
+  const latestReading=fieldPresentation?latestOperatorReading(surgicalView):null;
+  const filmReadingKey=latestReading?.kind==='navigation'?'nav':latestReading?.kind==='surface-fluid-inspection'?'local-field':latestReading?.category==='mapping'?'map':null;
+  const filmReading=scenarioLines.find(line=>line.key===filmReadingKey);
+  const seconds=surgicalView&&observedSeconds(surgicalView,teachingAudit);
+  const displayedClock=typeof seconds==='number'?`${seconds.toFixed(1)} s`:'time UNKNOWN';
   // A new navigation reading moves the linked slices to the position the navigation system reports.
   const navigationReading=latestNavigation(surgicalView);
   const navigationKey=navigationReading&&surgicalView?`${surgicalView.scene.sceneId}:${navigationReading.index}:${navigationReading.reading.reportedImageRasMm.join(',')}`:null;
@@ -854,12 +873,16 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     const point=navigationReading.reading.reportedImageRasMm;
     onCursorChange(geometry?clampCursor(point,geometry.bounds):point);
   },[navigationKey]);
-  const operativeMeasurements=surgicalView&&fieldAmounts&&<>
+  const operativeMeasurements=surgicalView&&<>
+            {auditControl}
+            {!teachingAudit&&<span>Residual volume and patient functional response UNKNOWN</span>}
+            {teachingAudit&&fieldAmounts&&<>
             {!showEngineSection&&membrane&&<span>{membrane}</span>}
             <span>Owned target removed {Number(surgicalView.metrics.targetRemovedMm3).toFixed(1)} mm³ · Whole target remaining {surgicalView.originalTargetResidualMm3==null?'unknown':`${surgicalView.originalTargetResidualMm3.toFixed(1)} mm³`}</span>
             <span>CUSA pending work {Number(surgicalView.metrics.cusaPendingCapacityMm3??0).toFixed(2)} mm³ · suction {Number(surgicalView.metrics.fluidRemovedMm3??0).toFixed(2)} mm³</span>
             <span>Free-field fluid {fieldAmounts.spatialFluidMm3.toFixed(2)} mm³ · outlet reservoir {fieldAmounts.reservoirFluidMm3?.toFixed(2)??'unknown'} mm³ · retained total {fieldAmounts.retainedFluidMm3?.toFixed(2)??'unknown'} mm³</span>
             <span>Source grid {surgicalView.scene.resolutionMm.map(n=>n.toFixed(1)).join(' × ')} mm</span>
+            </>}
             <ScenarioReadout lines={scenarioLines}/>
   </>;
   const clearInspection = () => {
@@ -882,6 +905,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
       data-engine-section-layout={showEngineSection||undefined}
       data-result-inspection={resultParts}
       data-source-case-hash={caseData?.caseHash}
+      data-teaching-audit={surgicalView?teachingAudit:undefined}
       data-source-display-identity={caseData?.displayIdentity}
       data-source-modality={props.sourceLabel}
       data-selected-structure={props.selectedStructure??''}
@@ -1098,6 +1122,9 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
           onPointerMove={event=>{if(event.buttons===1&&props.surgicalInteraction?.mode==='draw'){const p=engine.current?.pick(event.clientX,event.clientY);if(p)props.surgicalInteraction.onStroke(p,'move');}}}
           onPointerUp={event=>{if(props.surgicalInteraction?.mode==='draw'){const p=engine.current?.pick(event.clientX,event.clientY);if(p)props.surgicalInteraction.onStroke(p,'end');}}}
           onDoubleClick={(event) => {
+            // Live field coordinates are not image registrations. A pointer
+            // reading, or direct exploration of the source slices, places the MRI cursor.
+            if(operatorField)return;
             let sourceLayer:string|null=null;
             const point = engine.current?.pick(event.clientX, event.clientY, name=>{
               if (surgicalView) inspectRegion(name);
@@ -1108,12 +1135,13 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
               if(sourceLayer)props.onPickStructure?.(sourceLayer,point);
             }
           }}
-          aria-label={props.surgicalInteraction?.mode==='draw'?'3-D source anatomy. Drag on anatomy to draw a proposed instrument stroke.':`3-D source anatomy. Drag to ${navigationMode==='pan'?'pan':'rotate'}, scroll to zoom, double-click to set linked cursor.`}
+          aria-label={props.surgicalInteraction?.mode==='draw'?'3-D source anatomy. Drag on anatomy to draw a proposed instrument stroke.':`3-D source anatomy. Drag to ${navigationMode==='pan'?'pan':'rotate'}, scroll to zoom.${operatorField?' The registered pointer places the linked MRI cursor.':' Double-click to set linked cursor.'}`}
         >
           {fieldPresentation&&surgicalView&&<div className="field-presentation-readout" role="status">
             <b>{surgicalView.operativeExposureV1?operativeAnatomyTitle(geometrySource?.compartments??[]):'Operative field'}</b>
             <span>{displayedSurgical?.preview?'Preview':modelDisplayPending?'Preparing accepted state':settings.microscope?.inspectionTransparency||settings.microscope?.inspectionCutaway?'Inspection only · anatomy exposed by view':settings.operativeView==='surgeon'?'Opaque microscope':Object.values(settings.layerOpacity??{}).some(o=>o<1)?'Inspection only · transparent anatomy':'External scalp overview'}</span>
-            <span>{Object.values(surgicalView.slots).filter(s=>s.inserted).map(s=>s.instrument.replaceAll('_',' ')).join(' · ')}</span>
+            <span>{Object.values(observedSlots(surgicalView)).filter(s=>s.inserted).map(s=>s.instrument.replaceAll('_',' ')).join(' · ')}</span>
+            {filmReading&&<span className="field-observation">{filmReading.text}</span>}
             {sourceNote&&<span className="source-surface-note">{sourceNote}</span>}
             {acquiredBrainSection?<span>Gray end faces mark the source volume boundary</span>:
               sourceVolumeBoundary&&<span>Gray vessel ends mark the source volume boundary</span>}
@@ -1129,14 +1157,14 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
           {!fieldPresentation&&settings.operativeView==='surgeon'&&settings.microscope?.inspectionCutaway&&geometrySource&&geometry&&
             surgicalView?.operativeExposureV1&&!displayedSurgical?.preview&&
             <OperativeDepthSection source={geometrySource} inverse={geometry.inverse} microscope={settings.microscope} stateId={surgicalView.stateId}/>}
-          {displayedSurgical?.practiceHud&&surgicalView&&<PracticeHud interaction={displayedSurgical} view={surgicalView} membrane={membrane} scenarios={scenarioLines}/>}
+          {displayedSurgical?.practiceHud&&surgicalView&&<PracticeHud interaction={displayedSurgical} view={surgicalView} membrane={membrane} scenarios={scenarioLines} audit={teachingAudit} auditControl={auditControl}/>}
           {!fieldPresentation&&!displayedSurgical?.practiceHud&&settings.operativeView==='surgeon'&&surgicalView&&(showEngineSection?
             <details className="engine-frame-metrics" data-operative-readout-state={surgicalView.stateId}>
-              <summary>{membrane??'Engine'} · {Number(surgicalView.metrics.elapsedSeconds).toFixed(1)} s</summary>
+              <summary>{teachingAudit&&membrane?membrane:'Operative field'} · {displayedClock}</summary>
               {operativeMeasurements}
             </details>:
             <div className="operative-readout" data-operative-readout-state={surgicalView.stateId}>
-              <strong>Native operative state · {Number(surgicalView.metrics.elapsedSeconds).toFixed(1)} s</strong>
+              <strong>Operative field · {displayedClock}</strong>
               {operativeMeasurements}
             </div>)}
           <div className="rl-viewer-annotations">

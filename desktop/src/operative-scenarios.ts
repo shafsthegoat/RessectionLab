@@ -3,7 +3,7 @@
  * it, rehearsal truth (audit data a surgeon would not have), or UNKNOWN.
  * Nothing here is computed beyond formatting the engine's own fields, except
  * the renderer's tip proximity, which is labelled estimated. */
-import type {SurgicalView} from './surgical-types';
+import type {OperatorMapping,OperatorNavigation,SurgicalView} from './surgical-types';
 import {brainShiftSummary,type BrainShiftViewV1} from './viewer/brainShiftField.ts';
 
 type Point3=[number,number,number];
@@ -16,13 +16,16 @@ export interface NavigationTruth {tipRasMm:Point3;registrationErrorMm:Point3;nav
   nearestTumourEdge?:{discrepancyMm:number};trueDistanceToRemainingTumourMm?:number|null;
   tissueUnderTip?:{name:string;shiftMm:Point3}|null}
 export interface MappingFamily {result:string;nearestTract?:string;estimatedDistanceMm?:number;marginMm?:number;reason?:string;decisionWithinUncertainty?:boolean}
-export interface MappingObservation {kind:'model-estimate';category:'mapping';probe:string;position:Point3;result:string;
+export interface MappingObservation {kind:'model-estimate';category:'mapping';probe:string;position:Point3|null;result:string;
+  imageAssociation?:'registered-preoperative'|'outside-image'|'unregistered';contactDetected?:boolean;
   parameters:Record<string,number>;effectiveCurrentMa:number|null;estimatedReachMm:number|null;uncertaintyMm:number;
   families:Record<string,MappingFamily>;unknownFamilies:string[];tracts:Array<{id:string;regionName:string;family:string;estimatedDistanceMm:number|null}>}
 export interface BleedingWound {id:string;segment:string;kind:string;kindStatus?:string;calibreMm?:number;flowCalibreMm?:number;calibre?:string;
   openingFraction?:number;sealFraction:number;rateMm3PerSecond:number;lossMm3:number;cells:number[];openedAtSeconds:number}
 export interface VesselBleedingState {wounds:Record<string,BleedingWound>;bloodLossMm3:number;lossByKindMm3:Record<string,number>;
-  tumourOozeMm3:number;rateMm3PerSecond:number;depositedMm3:number}
+  tumourOozeMm3:number;rateMm3PerSecond:number;depositedMm3:number;
+  oozeCells?:Record<string,[faceBits:number,activeAreaMm2:number,outletCell:number,stoppedBy:number,doseActivationSeconds:number,lossMm3:number]>;
+  oozeSourceRasMm?:Record<string,Point3>}
 export interface InjuryDisplay {contused:number[];lacerated:number[];vesselInjured:number[];totalsMm3:{contused:number;lacerated:number;vessel:number};
   avulsions:number;eventCount:number;events:Array<{kind:string;code:string;structures:string[];regions:string[];instrument:string}>}
 export interface TipProximity {tip:Point3;slot:string;instrument:string;
@@ -32,21 +35,63 @@ const mm=(n:number|null|undefined,digits=1)=>typeof n==='number'&&Number.isFinit
 const ml=(mm3:number)=>mm3<100?`${mm3.toFixed(1)} mm³`:`${(mm3/1000).toFixed(mm3<1000?2:1)} mL`;
 const familyName:Record<string,string>={motor:'motor',language:'language',vision:'visual',other:'other'};
 
-export function latestNavigation(view:SurgicalView|null|undefined):{reading:NavigationReading;truth:NavigationTruth|null;index:number}|null {
+function requiresObservation(view:SurgicalView|null|undefined) {
+  return !!view&&(view.operatorObservationV1!==undefined||!!view.operativeExposureV1);
+}
+
+function currentObservation(view:SurgicalView|null|undefined) {
+  const observation=view?.operatorObservationV1;
+  return observation&&observation.stateId===view?.stateId?observation:null;
+}
+
+export function observedSeconds(view:SurgicalView,audit=false) {
+  return !audit&&requiresObservation(view)?currentObservation(view)?.elapsedSeconds:view.metrics.elapsedSeconds;
+}
+
+export function observedSlots(view:SurgicalView,audit=false) {
+  return !audit&&requiresObservation(view)?currentObservation(view)?.slots??{}:view.slots;
+}
+
+export function latestOperatorReading(view:SurgicalView|null|undefined):Record<string,unknown>|null {
+  if(!requiresObservation(view))return view?.observations?.at(-1)??null;
+  const observation=currentObservation(view);
+  if(!observation)return null;
+  const rows=[observation.navigation,observation.fieldInspection,...Object.values(observation.mapping)];
+  const latest=rows.filter(row=>row!=null).sort((a,b)=>b.observationIndex-a.observationIndex)[0];
+  return latest?{...latest}:null;
+}
+
+export function latestNavigation(view:SurgicalView|null|undefined,audit=false):{reading:NavigationReading|OperatorNavigation;truth:NavigationTruth|null;index:number}|null {
+  if(!audit&&requiresObservation(view)){
+    const reading=currentObservation(view)?.navigation;
+    return reading?{reading,truth:null,index:reading.observationIndex+1}:null;
+  }
   const observations=view?.observations??[];
   const readings=observations.filter(o=>o.kind==='navigation');
   if(!readings.length)return null;
-  const truths=((view as {navigationV1?:{privilegedTruth?:{readings?:NavigationTruth[]}}}).navigationV1?.privilegedTruth?.readings)??[];
+  const truths=audit?((view as {navigationV1?:{privilegedTruth?:{readings?:NavigationTruth[]}}}).navigationV1?.privilegedTruth?.readings)??[]:[];
   return {reading:readings.at(-1) as unknown as NavigationReading,truth:truths.length===readings.length?truths.at(-1)!:null,index:readings.length};
 }
 
-export function latestMapping(view:SurgicalView|null|undefined):MappingObservation|null {
+export function latestMapping(view:SurgicalView|null|undefined,audit=false):MappingObservation|OperatorMapping|null {
+  if(!audit&&requiresObservation(view)){
+    const rows=Object.values(currentObservation(view)?.mapping??{});
+    return rows.filter(row=>row!=null).sort((a,b)=>b.observationIndex-a.observationIndex)[0]??null;
+  }
   const row=[...(view?.observations??[])].reverse().find(o=>o.kind==='model-estimate'&&o.category==='mapping');
   return (row as unknown as MappingObservation)??null;
 }
 
 /** "Model estimate: motor response likely, CST within ~X mm (±U)" or an UNKNOWN reason; no-response is never stated as safe. */
-export function mappingText(row:MappingObservation):string {
+export function mappingText(row:MappingObservation|OperatorMapping,audit=false):string {
+  if(!audit||!('families' in row)){
+    const response=row.result==='supplied_evidence'?'Supplied site evidence':'Patient functional response UNKNOWN';
+    if(row.imageAssociation!=='registered-preoperative')return response;
+    const nearest=row.tracts.filter(t=>t.estimatedDistanceMm!=null)
+      .sort((a,b)=>a.estimatedDistanceMm!-b.estimatedDistanceMm!)[0];
+    return nearest?`${response} · preoperative ${nearest.regionName} ${mm(nearest.estimatedDistanceMm)} from registered site`:
+      `${response} · tract distance unavailable at registered site`;
+  }
   const uncertainty=`±${row.uncertaintyMm.toFixed(1)} mm`;
   const current=row.effectiveCurrentMa!=null?` at ${row.effectiveCurrentMa.toFixed(1)} mA`:'';
   const responding=Object.entries(row.families).filter(([,f])=>f.result==='model_estimate_response');
@@ -84,23 +129,43 @@ export function bleedingSummary(state:VesselBleedingState|undefined) {
     unknownLossMm3:wounds.filter(w=>w.kind==='uncertain').reduce((s,w)=>s+w.lossMm3,0)};
 }
 
-export function scenarioReadout(view:SurgicalView|null|undefined,proximity?:TipProximity|null):ScenarioLine[] {
+export function fieldInspection(view:SurgicalView,audit=false) {
+  const row=!audit&&requiresObservation(view)?currentObservation(view)?.fieldInspection:
+    [...(view.observations??[])].reverse().find(o=>o.kind==='surface-fluid-inspection');
+  if(!row)return null;
+  const sample=row.after as {mixedFluidMm3:number|null;centerObscured:boolean;visibleColumns:number;elapsedSeconds:number}|undefined;
+  if(!sample)return null;
+  return {sample,radiusMm:Number(row.radiusMm),actionNumber:Number(row.actionNumber),columns:Number(row.sampleColumns)};
+}
+
+export function scenarioReadout(view:SurgicalView|null|undefined,proximity?:TipProximity|null,audit=false):ScenarioLine[] {
   if(!view)return [];
   const lines:ScenarioLine[]=[];
-  const shift=brainShiftSummary(view.brainShiftV1 as BrainShiftViewV1|undefined);
+  const shift=audit?brainShiftSummary(view.brainShiftV1 as BrainShiftViewV1|undefined):null;
   if(shift)lines.push({key:'shift',tone:'scenario',text:shift.started?
     `Brain shift scenario · peak ${mm(shift.peakMm)}${shift.level<shift.steps?` (settling to ${mm(shift.declaredPeakMm)})`:''} · target moved ${mm(shift.targetMovedMm)}`:
     'Brain shift scenario · begins at dural opening'});
-  const nav=latestNavigation(view);
+  const nav=latestNavigation(view,audit);
   if(nav){
     const {reading,truth}=nav;
-    lines.push({key:'nav',tone:'navigation',text:`Navigation · image shows ${reading.imageRegion?.name??'outside image'} · ${mm(reading.distanceToPlannedTumourMm)} to planned tumour`});
+    const registered=reading.registration?.declaredTargetErrorRmsMm;
+    lines.push({key:'nav',tone:'navigation',text:`Navigation · image shows ${reading.imageRegion?.name??'outside image'} · ${mm(reading.distanceToPlannedTumourMm)} to planned tumour`+
+      (typeof registered==='number'?` · declared registration RMS ${mm(registered)}`:'')+' · uncompensated for shift'});
     if(truth)lines.push({key:'nav-truth',tone:'truth',text:`Rehearsal truth · navigation off ${mm(truth.navigationErrorMm)}`+
       (truth.trueDistanceToRemainingTumourMm!=null?` · tumour actually ${mm(truth.trueDistanceToRemainingTumourMm)} away`:'')+
       (truth.nearestTumourEdge?` · edge moved ${mm(truth.nearestTumourEdge.discrepancyMm)}`:'')});
   }
-  const mapping=latestMapping(view);
-  if(mapping)lines.push({key:'map',tone:mapping.result==='unknown'?'unknown':'estimate',text:mappingText(mapping)});
+  const mapping=latestMapping(view,audit);
+  if(mapping)lines.push({key:'map',tone:audit&&mapping.result!=='unknown'?'estimate':'unknown',
+    text:mappingText(mapping,audit)});
+  const field=fieldInspection(view,audit);
+  if(field){
+    const observed=field.sample;
+    lines.push({key:'local-field',tone:'scenario',text:`Last surface inspection · action ${field.actionNumber} · ${field.radiusMm} mm radius · `+
+      (observed.mixedFluidMm3==null?'mixed fluid UNKNOWN':`${ml(observed.mixedFluidMm3)} visible mixed fluid`)+
+      (observed.centerObscured?' · centre obscured':` · ${observed.visibleColumns}/${field.columns} surface columns visible`)});
+  }
+  if(!audit)return lines;
   const bleeding=bleedingSummary(view.vesselBleedingV1 as VesselBleedingState|undefined);
   if(bleeding&&(bleeding.total||bleeding.lossMm3>0)){
     const kinds=[bleeding.artery&&`${bleeding.artery} arterial`,bleeding.vein&&`${bleeding.vein} venous`,bleeding.unknown&&`${bleeding.unknown} kind UNKNOWN`].filter(Boolean).join(', ');
@@ -126,14 +191,15 @@ export type UrgentTone='bleeding'|'injury'|'navigation';
 export interface PracticeStatus {elapsed:string;removed:string;bloodLoss:string;urgent:{tone:UrgentTone;text:string;detail?:string}|null}
 const finite=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n);
 
-/** One compact practice status line: clock, original-target removal, blood
- * loss and the single most urgent of open bleeding, recorded injury or a
- * navigation discrepancy (rehearsal truth). The urgent finding's `detail` is
- * the part that may be elided first on a narrow pane. Missing inputs read as
- * unknown or not modelled, never as zero. */
-export function practiceStatus(view:SurgicalView,originalTargetMm3?:number|null):PracticeStatus {
-  const seconds=Number(view.metrics.elapsedSeconds);
-  const elapsed=Number.isFinite(seconds)?`${Math.floor(seconds/60)}:${String(Math.floor(seconds%60)).padStart(2,'0')}`:'time unknown';
+/** The operative status reports observations. Model accounting requires an explicit teaching audit. */
+export function practiceStatus(view:SurgicalView,originalTargetMm3?:number|null,audit=false):PracticeStatus {
+  const seconds=observedSeconds(view,audit);
+  const elapsed=finite(seconds)?`${Math.floor(seconds/60)}:${String(Math.floor(seconds%60)).padStart(2,'0')}`:'time unknown';
+  if(!audit){
+    const field=fieldInspection(view);
+    return {elapsed,removed:'Residual UNKNOWN',bloodLoss:'',urgent:field?.sample.centerObscured?
+      {tone:'bleeding',text:'Field obscured at last inspection'}:null};
+  }
   const remaining=view.originalTargetResidualMm3;
   const removed=finite(originalTargetMm3)&&originalTargetMm3>0&&finite(remaining)?
     `${+(100*(originalTargetMm3-remaining)/originalTargetMm3).toFixed(1)}% of target`:'target removal unknown';
@@ -141,7 +207,7 @@ export function practiceStatus(view:SurgicalView,originalTargetMm3?:number|null)
   const bloodLoss=bleeding&&finite(bleeding.lossMm3)?`loss ${ml(bleeding.lossMm3)}`:'blood loss not modelled';
   let urgent:PracticeStatus['urgent']=null;
   const injury=view.surgicalInjuryV1 as InjuryDisplay|undefined;
-  const truth=latestNavigation(view)?.truth;
+  const truth=latestNavigation(view,true)?.truth;
   if(bleeding?.open)urgent={tone:'bleeding',text:`Bleeding${bleeding.rateMm3PerSecond>0?` ${(bleeding.rateMm3PerSecond*.06).toFixed(1)} mL/min`:''}`,detail:`${bleeding.open} open${bleeding.unknown?' · kind UNKNOWN':''}`};
   else if(injury?.eventCount){
     const structures=[...new Set(injury.events.flatMap(e=>e.structures))];

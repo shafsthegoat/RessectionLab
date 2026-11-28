@@ -56,6 +56,9 @@
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-wrap: wrap;
+  max-width: calc(100% - 46px);
+  row-gap: 2px;
   padding: 5px 9px;
   pointer-events: none;
   background: #131b19cb;
@@ -68,6 +71,7 @@
 .field-presentation-readout span:empty {
   display: none;
 }
+.field-presentation-readout .field-observation { order: 1; flex-basis: 100%; }
 
 .microscope-focus { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 6px; }
 .microscope-focus label { min-width: 0; }

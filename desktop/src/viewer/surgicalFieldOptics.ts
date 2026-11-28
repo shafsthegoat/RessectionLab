@@ -24,9 +24,7 @@ function woundOnlyField(view:SurgicalView):boolean{
   // carries a mixture with unknown per-cell proportions.
   return typeof added==='number'&&typeof blood==='number'&&blood>0&&Math.abs(added-blood)<=1e-10*Math.max(1,added);
 }
-/** Share of the retained field that is blood. With `vesselBleedingV1` the
- * inventory mixes blood and irrigation without per-cell proportions, so the
- * field takes the overall share of deposited blood in the fluid added. */
+/** Whole-case teaching estimate. The mixed fluid ledger has no per-cell composition. */
 export function bloodShare(view:SurgicalView):number{
   if(woundOnlyField(view))return 1;
   const deposited=view.vesselBleedingV1?.depositedMm3,added=view.metrics?.fluidAddedMm3;
@@ -34,7 +32,8 @@ export function bloodShare(view:SurgicalView):number{
   return Math.min(1,deposited/added);
 }
 /** Pooled blood hides what lies under it until suctioned: opaque once blood dominates the field. */
-export function fieldLiquidAppearance(share:number){
+export function fieldLiquidAppearance(share:number|null){
+  if(share===null)return {color:new THREE.Color('#aeb9b5'),opacity:1,opaque:false};
   const blood=new THREE.Color('#7e1f1a'),clear=new THREE.Color('#a8bdc1');
   const opaque=share>=.5;
   return {color:clear.lerp(blood,Math.min(1,share*1.6)),opacity:opaque?1:.57+.4*share,opaque};
@@ -73,7 +72,7 @@ export function applyTubeVesselColor(mesh:THREE.Mesh,classes?:Uint8Array){
   if(material.vertexColors!==mixed){material.vertexColors=mixed;material.needsUpdate=true;}
 }
 
-function fieldComponent(scene:SurgicalView['scene'],entries:FieldSample[],capacity:number,liquid:boolean,share=0) {
+function fieldComponent(scene:SurgicalView['scene'],entries:FieldSample[],capacity:number,liquid:boolean,share:number|null=null) {
   if(!entries.length)return null;
   const joined=liquid?joinedFreeField(entries,scene.shape,capacity):null;
   const [,ny,nz]=scene.shape;
@@ -83,6 +82,24 @@ function fieldComponent(scene:SurgicalView['scene'],entries:FieldSample[],capaci
   const look=fieldLiquidAppearance(share);
   const material=new THREE.MeshStandardMaterial({color:liquid?look.color:'#bbaa8b',roughness:liquid?.14:.86,
     metalness:0,transparent:liquid&&!look.opaque,opacity:liquid?look.opacity:1,depthWrite:!liquid||look.opaque});
+  if(liquid&&share===null){
+    // Thin mixed fluid is translucent. One local voxel-equivalent obscures the
+    // bed as in the axial surface inspection; stacked thin layers also attenuate.
+    const opacity=(amount:number)=>.4+.6*Math.min(1,amount/capacity);
+    const colors=new Float32Array(entries.length*4).fill(1);
+    entries.forEach(({amount},n)=>{colors[4*n+3]=opacity(amount);});
+    geometry.setAttribute('color',new THREE.InstancedBufferAttribute(colors,4));
+    material.vertexColors=true;
+    if(joined){
+      const amounts=new Map(entries.map(({cell:[i,j,k],amount})=>[(i*ny+j)*nz+k,amount]));
+      const position=joined.geometry.getAttribute('position'),colors=new Float32Array(position.count*4).fill(1);
+      for(let n=0;n<position.count;n++){
+        const i=Math.round(position.getX(n)),j=Math.round(position.getY(n)),k=Math.round(position.getZ(n));
+        colors[4*n+3]=opacity(amounts.get((i*ny+j)*nz+k)??0);
+      }
+      joined.geometry.setAttribute('color',new THREE.BufferAttribute(colors,4));
+    }
+  }
   const objects:Array<THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>>=[];
   if(joined){
     const pool=new THREE.Mesh(joined.geometry,material.clone());pool.name='field:free-surface';
@@ -142,7 +159,7 @@ export class SurgicalFieldResources {
   private sourceCaseHash?:string;
   private fluidLedger?:SurgicalView['fluid'];
   private debrisLedger?:SurgicalView['debris'];
-  private bloodShare=0;
+  private bloodShare:number|null=null;
   private fluid:FieldComponent=null;
   private debris:FieldComponent=null;
   private wet?:ReturnType<typeof wetTexture>;
@@ -150,11 +167,11 @@ export class SurgicalFieldResources {
   readonly work={fluidBuilds:0,debrisBuilds:0,wetTextureBuilds:0,unchanged:0};
   get retained(){return this.current;}
 
-  update(view:SurgicalView,sourceCaseHash?:string):Field {
+  update(view:SurgicalView,sourceCaseHash?:string,audit=false):Field {
     const sameGrid=this.scene&&this.sourceCaseHash===sourceCaseHash&&sameSurgicalGrid(this.scene,view.scene);
-    // The fluid colour follows the declared origin, which can change with the same ledger.
-    const share=bloodShare(view);
-    const updateFluid=!sameGrid||Math.abs(this.bloodShare-share)>.02||!sameFieldEntries(this.fluidLedger,view.fluid);
+    const share=audit?bloodShare(view):null;
+    const colorChanged=this.bloodShare===null||share===null?this.bloodShare!==share:Math.abs(this.bloodShare-share)>.02;
+    const updateFluid=!sameGrid||colorChanged||!sameFieldEntries(this.fluidLedger,view.fluid);
     const updateDebris=!sameGrid||!sameFieldEntries(this.debrisLedger,view.debris);
     if(updateFluid||updateDebris){
       const grid=new THREE.Matrix4().fromArray(view.scene.affine.flat()).transpose();
@@ -184,7 +201,7 @@ export class SurgicalFieldResources {
     }else this.work.unchanged++;
     this.scene=view.scene;this.sourceCaseHash=sourceCaseHash;this.fluidLedger=view.fluid;this.debrisLedger=view.debris;this.bloodShare=share;
     if(this.current)this.current.group.userData.fieldSummary={stateId:view.stateId,
-      ...(view.operativeExposureV1?{fluidOrigin:share>=1?'vascular sources only':share>0?`mixed, ${Math.round(100*share)}% blood overall`:'mixed or unknown'}:{}),fluidCells:this.fluid?.cells??0,debrisCells:this.debris?.cells??0,
+      ...(view.operativeExposureV1?{fluidOrigin:share===null?'local composition unknown':share>=1?'vascular sources only':share>0?`mixed, ${Math.round(100*share)}% blood overall`:'mixed or unknown'}:{}),fluidCells:this.fluid?.cells??0,debrisCells:this.debris?.cells??0,
       fluidMm3:this.fluid?.mm3??0,debrisMm3:this.debris?.mm3??0,wetTextureBytes:this.wet?.bytes??0,joinedFluidCells:this.fluid?.joinedFluidCells??0};
     return this.current;
   }
@@ -192,7 +209,7 @@ export class SurgicalFieldResources {
   clear(){
     releaseComponent(this.fluid);releaseComponent(this.debris);this.wet?.texture?.dispose();this.current?.group.removeFromParent();
     this.fluid=null;this.debris=null;this.wet=undefined;this.current=null;
-    this.scene=undefined;this.sourceCaseHash=undefined;this.fluidLedger=undefined;this.debrisLedger=undefined;this.bloodShare=0;
+    this.scene=undefined;this.sourceCaseHash=undefined;this.fluidLedger=undefined;this.debrisLedger=undefined;this.bloodShare=null;
   }
 }
 

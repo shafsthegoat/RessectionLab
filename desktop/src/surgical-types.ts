@@ -8,7 +8,48 @@ export interface PlanarBladeGeometry {sizeMm:Point3;centerLocalMm:Point3;shaft:{
 export type SurgicalSlot = SurgicalPose & {instrument:string;active:boolean;inserted:boolean;grip:number[];parameters:Record<string,number>;contactGeometry?:Array<{a:Point3;b:Point3;radiusMm:number;part:string}>;planarBladeGeometry?:PlanarBladeGeometry};
 export interface SurgicalTool {physicalProfile?:{revision:1|2|3;profileId?:string;parts:string[];geometryHash:string;totalLengthMm?:number};id:string;name:string;category:string;geometry:string;materials:string[];effect:string;radiusMm:number;shaftRadiusMm:number;workingLengthMm:number;parameters?:Record<string,{min:number;max:number;default:number;unit?:string}>;approximation?:string}
 export interface SurgicalRegion {id:number;name:string;material:string;target:boolean;color:string}
-export interface SurgicalAction {slot:string;operation:string;maneuverPhase?:'approach'|'indent'|'hold'|'withdraw';mechanicsRevision?:1|2;clockRevision?:1;instrument?:string;pose?:SurgicalPose;path?:SurgicalPose[];parameters?:Record<string,number>;position?:PatientPosition;duration:number}
+export interface ResectionChoice {
+  decision:'stop'|'pause'|'redirect'|'continue';
+  reason:'uncertain-margin'|'functional-risk'|'vascular-risk'|'limited-exposure'|'field-visibility'|'planned-accessible-tissue'|'other';
+  note?:string;
+}
+export interface ResectionAssessment extends ResectionChoice {
+  provenance:'operator-decision';actionNumber:number;elapsedSeconds:number;
+  navigationObservationIndex:number|null;mappingObservationIndices:Record<string,number>;
+  fieldObservationIndex:number|null;residualEstimateMm3:null;functionalMargin:'UNKNOWN';patientOutcome:'UNKNOWN';
+}
+export interface OperatorNavigation {
+  kind:'navigation'; observationIndex:number; reportedImageRasMm:Point3;
+  imageRegion:{name:string;material:string|null}|null; distanceToPlannedTumourMm:number|null;
+  registration:{declaredTargetErrorRmsMm:number;evidenceClass:string}|null; shiftCompensation:string;
+}
+export interface OperatorMapping {
+  kind:'mapping'|'model-estimate'; category:'mapping'; probe:string; observationIndex:number;
+  position:Point3|null; imageAssociation:'registered-preoperative'|'outside-image'|'unregistered';
+  contactDetected:boolean|null; parameters:Record<string,number>; result:'supplied_evidence'|'unknown';
+  evidence:Array<Record<string,string|number|boolean>>;
+  tracts:Array<{id:string;regionName:string;family:string;estimatedDistanceMm:number|null;provenance:string}>;
+  unknownFamilies:string[];
+}
+export interface SurfacePool {ij:[number,number];topRasMm:Point3;mixedFluidMm3:number}
+export interface SurfaceSample {elapsedSeconds:number;surfaceRasMm:Point3|null;visibleColumns:number;obscuredColumns:number;
+  centerObscured:boolean;hardwareOccludedColumns?:number;centerHardwareOccluded?:boolean;mixedFluidMm3:number|null;pools:SurfacePool[]}
+export interface SurfaceInspection {kind:'surface-fluid-inspection';actionNumber:number;observationIndex:number;
+  aimRasMm:Point3;radiusMm:number;sampleColumns:number;fieldOpticsRevision:1|2;before:SurfaceSample;after:SurfaceSample}
+export interface OperatorEvidence {navigation:OperatorNavigation|null;mapping:Record<string,OperatorMapping>;
+  fieldInspection:SurfaceInspection|null}
+export interface ObservedDressingSite {observationIndex:number;faceRasMm:Point3;approachPose:SurgicalPose}
+export interface OperatorObservation extends OperatorEvidence {
+  dressingSite?:ObservedDressingSite|null;
+  intendedRetainedHemostats?:number;
+  bipolarContact?:{slot:string;actionNumber:number;contactDetected:boolean}|null;
+  schema:'resectionlab.operator-observation.v1';stateId:string;elapsedSeconds:number;
+  frames:{toolAndField:'physical-RAS-mm';navigationAndRegisteredMapping:'preoperative-image-RAS-mm';rigidRegistrationErrorBlinded:false};
+  slots:Record<string, Pick<SurgicalSlot,'instrument'|'position'|'quaternion'|'active'|'inserted'|'parameters'>>;
+  surfaceSurvey:{actionNumber:number;elapsedSeconds:number;columns:Array<[number,number,number|null]>;pools:SurfacePool[]}|null;
+  decisionEvidence:OperatorEvidence|null; residualEstimateMm3:null;functionalMargin:'UNKNOWN';patientOutcome:'UNKNOWN';
+}
+export interface SurgicalAction {slot:string;operation:string;assessment?:ResectionChoice;fieldDressingRevision?:1;fieldObservationIndex?:number;bedSiteRasMm?:Point3;fieldOpticsRevision?:2;maneuverPhase?:'approach'|'indent'|'hold'|'withdraw';mechanicsRevision?:1|2;clockRevision?:1;instrument?:string;pose?:SurgicalPose;path?:SurgicalPose[];parameters?:Record<string,number>;position?:PatientPosition;duration:number}
 export interface PlanarBladeManeuver {schema:'resectionlab.planar-blade-maneuver-view.v1';declarationId:string;phase:'ready'|'approached'|'indented'|'held'|'withdrawn';activePhase:string|null;available:boolean;refusal:string|null;inContact:boolean;normalReactionN:number|null;contactAreaMm2:number|null;maxDisplacementMm:number|null;offsetMm:number|null;nextActions:Array<{label:string;action:SurgicalAction}>;details:Record<string,unknown>;contactSurface:{positionsMm:Point3[];triangles:Array<[number,number,number]>;sourceIds:number[]}|null;opticalFrame?:{targetMm:Point3;outward:Point3}}
 export interface PatientPosition {preset:string;bodyTiltDeg?:number;headRotationRasDeg?:Point3;heartToSiteRasMm?:Point3;siteHeightAboveHeartMm?:number;heightEstimateSource?:string}
 export interface PositionEffects extends PatientPosition {bodyRasToRoom?:[Point3,Point3,Point3];headRasToRoom?:[Point3,Point3,Point3];gravityRasMPerS2:Point3;siteHeightAboveHeartEstimateMm:number;hydrostaticSiteMinusHeartPa:number;hydrostaticSiteMinusHeartMmHg:number;qualitativeContext:string[];mechanicsAssumptions:string}
@@ -34,7 +75,7 @@ export interface SurgicalVesselMechanics {
   geometryModeByLabel?:Record<string,'native-probability-wall'|'edited-native-wall'|'accepted-source-cuboids'>;
   editedWallsByLabel?:Record<string,{identity:string;positionsIJK:Point3[];triangles:[number,number,number][];sourceCells:number[];cuboidSourceCells?:number[];vesselClasses?:number[];tubeRemovedCells?:number[];tubeModelDigest?:string}>;
 }
-export interface SurgicalView {vesselMechanics?:SurgicalVesselMechanics}
+export interface SurgicalView {vesselMechanics?:SurgicalVesselMechanics;resectionAssessmentV1?:ResectionAssessment;operatorObservationV1?:OperatorObservation}
 export interface SurgicalProtection {configured:boolean;mode:string;contractId:string|null;status:string;missingRequired:string[];clearanceMm?:number;criticalMaxDisplacementMm?:number;anatomicalCompleteness:string;clinicalValidation:string;structures:Array<{id:string;name:string;sourceCells:number;provenance:unknown;reviewStatus:string}>;unknownStructures:string[]}
 export interface SurgicalCraniotomySummary {contractHash:string;phase:string;method?:'milling';kerfRemovedMm3:number;flapEvacuatedMm3:number;declaredBoneRemovedMm3:number;milledBoneMm3?:number;milling?:{debrisRemovedMm3:number|null;debrisPresentMm3:number|null;debrisEscapedMm3:number|null;treatmentEntrySupported:false};apertureEvacuated:boolean;openingComplete:boolean;transport:string;clinicalValidation:string}
 export interface SurgicalCranialStagesSummary {schema:'resectionlab.cranial-stages.v1';contractHash:string;stateId:string;sceneId:string;phase:string;assessmentCurrent:boolean;startingExposure:string;sourceUnknowns:string[];patchCells:number;requiredBoundaryEdges:number;cutBoundaryEdges:number;boundaryCutComplete:boolean;patchHeld:boolean;patchDetached:boolean;patchExtracted:boolean;bonePrefixVerified:boolean;duraCleared:boolean;workEntrySupported:boolean;wholeExitComplete:boolean;clinicalValidation:string;reason:string|null;membrane?:{removedMembraneMm3:number;actualNativeExtractionEvents:number;retainedRimIntact:boolean}}

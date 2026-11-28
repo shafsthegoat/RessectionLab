@@ -3,6 +3,7 @@ import {practiceStartIssue} from './practice-input';
 import {SelectedPlanResult} from './SelectedPlanResult';
 import {SurgicalMovieExport} from './SurgicalMovieExport';
 import {ExposureControls} from './ExposureControls';
+import {ResectionAssessmentPanel} from './ResectionAssessmentPanel';
 import {SurgicalWorkflow} from './SurgicalWorkflow';
 import {workflowPlannerOptions} from './surgical-workflow-data';
 import type {SurgicalWorkflowStage} from './surgical-workflow-data';
@@ -28,12 +29,12 @@ import {RescueLearningPanel} from './RescueLearningPanel';
 import {LearnedExecutionPanel} from './LearnedExecutionPanel';
 import {PatientCusaLearningPanel} from './PatientCusaLearningPanel';
 import {FrozenCusaExecutionPanel} from './FrozenCusaExecutionPanel';
-import {cusaContactModel,cusaParameterSpecs} from './cusa-research';
+import {aspirationParameterSpecs,cusaContactModel,cusaParameterSpecs,SELECTIVE_CUSA_SCHEMA} from './cusa-research';
 import {FullCaseRehearsalPanel} from './FullCaseRehearsalPanel';
 import {PlanarBladeManeuverPanel} from './PlanarBladeManeuverPanel';
 import {SurgicalOutcomeSummary,amount} from './SurgicalOutcomeSummary';
 import {summarizeSurgicalEvents} from './surgical-types.ts';
-import {mappingText,scenarioReadout,type MappingObservation} from './operative-scenarios.ts';
+import {latestOperatorReading,mappingText,observedSeconds,observedSlots,scenarioReadout,type MappingObservation} from './operative-scenarios.ts';
 const materials=['unknown','bone','soft_tissue','tumor','membrane','vessel','fluid','functional_region'];
 /** Closed native details still mount their children. Defer large read-only
  * records until opened so replay does not reconcile thousands of hidden rows. */
@@ -48,7 +49,7 @@ function Numeric({value,onChange,label,min,max,step=.1}:{value:number;onChange:(
 }
 const parameterSpecs:Record<string,{label:string;min:number;max:number;default:number}>={rpm:{label:'Drill speed · rpm',min:0,max:80000,default:40000},forceN:{label:'Contact force · N',min:0,max:20,default:1},duty:{label:'Drill duty fraction',min:0,max:1,default:1},amplitudeMa:{label:'Stimulus amplitude · mA',min:0,max:20,default:1},frequencyHz:{label:'Frequency · Hz',min:0,max:500,default:60},pulseWidthUs:{label:'Pulse width · µs',min:0,max:1000,default:100},radiusMm:{label:'Tip radius · mm',min:.1,max:12,default:2},depthMm:{label:'Working depth · mm',min:.1,max:20,default:2},flowMm3PerSecond:{label:'Flow · mm³/s',min:0,max:1000,default:20},power:{label:'Power · model units',min:0,max:10,default:1},jawOpeningMm:{label:'Jaw opening · mm',min:0,max:12,default:2}};
 
-function ActionResult({outcome,title,onWithdraw}:{outcome:Pick<SurgicalOutcome,'reason'|'events'>&{status:string;completedFraction?:number};title:string;onWithdraw?:()=>void}){
+function ActionResult({outcome,title,onWithdraw,teaching=false}:{outcome:Pick<SurgicalOutcome,'reason'|'events'>&{status:string;completedFraction?:number};title:string;onWithdraw?:()=>void;teaching?:boolean}){
   const summaries=summarizeSurgicalEvents(outcome.events??[]);
   const explanation:Record<string,string>={
     TISSUE_ASPIRATION_IN_PROGRESS:'The tip is held at retained tissue while finite aspiration work accumulates.',
@@ -65,7 +66,7 @@ function ActionResult({outcome,title,onWithdraw}:{outcome:Pick<SurgicalOutcome,'
     {outcome.status==='partial'&&Number.isFinite(outcome.completedFraction)&&<p>{+(100*outcome.completedFraction!).toFixed(1)}% completed · accepted partial state is displayed.</p>}
     {outcome.reason&&<p>{why??outcome.reason.replaceAll('_',' ')}</p>}
     {onWithdraw&&outcome.reason?.startsWith('WITHDRAW_BEFORE_EXCHANGE')&&<button onClick={onWithdraw}>Set action to withdraw</button>}
-    <details><summary>Action events and technical reason</summary>
+    <details><summary>{teaching?'Teaching audit · action events and technical reason':'Action events and technical reason'}</summary>
       {outcome.reason&&<p><code>{outcome.reason}</code></p>}
       {summaries.length?<ul>{summaries.map(s=><li key={s.kind}>{s.label}{s.count>1?` (${s.count} samples)`:''}{s.details.length?`: ${s.details.join(' · ')}`:''}</li>)}</ul>:<p>No effect events were reported.</p>}
     </details>
@@ -76,9 +77,10 @@ function StimulationObservation({observation,preview}:{observation:Record<string
   const evidence=Array.isArray(observation.evidence)?observation.evidence:[];
   return <section aria-label="Latest stimulation observation" className="surgical-preview"><strong>{preview?'Preview':'Latest recorded'} stimulation observation</strong>
     {observation.kind==='model-estimate'&&<p>{mappingText(observation as unknown as MappingObservation)}</p>}
-    <dl>{[['Probe',observation.probe],['Result',observation.result??'unknown'],['Coverage',observation.coverage??'unknown'],['Uncertainty',observation.uncertainty??'not supplied'],['Position · RAS mm',observation.position],['Contact cells',Array.isArray(observation.cells)?observation.cells.length:undefined]].map(([label,value])=><div key={String(label)}><dt>{String(label)}</dt><dd>{displayValue(value)}</dd></div>)}</dl>
+    <dl>{[['Probe',observation.probe],['Patient response',observation.result==='supplied_evidence'?'Supplied site evidence':'UNKNOWN'],
+      ['Registered image RAS · mm',observation.imageAssociation==='registered-preoperative'?observation.position:'UNKNOWN']].map(([label,value])=><div key={String(label)}><dt>{String(label)}</dt><dd>{displayValue(value)}</dd></div>)}</dl>
     <p>Stimulus: {Object.entries((observation.parameters??{}) as Record<string,unknown>).map(([key,value])=>`${parameterSpecs[key]?.label??key}: ${displayValue(value)}`).join(' · ')||'Parameters not supplied'}</p>
-    {evidence.length?<details><summary>Supplied evidence · {evidence.length} records</summary><ol>{evidence.map((record,i)=><li key={i}>{record&&typeof record==='object'?<dl>{Object.entries(record).map(([key,value])=><div key={key}><dt>{key.replaceAll('_',' ')}</dt><dd>{displayValue(value)}</dd></div>)}</dl>:displayValue(record)}</li>)}</ol></details>:<p>No matching supplied functional evidence. Unknown does not establish a negative stimulation response.</p>}
+    {evidence.length?<details><summary>Supplied evidence · {evidence.length} records</summary><ol>{evidence.map((record,i)=><li key={i}>{record&&typeof record==='object'?<dl>{Object.entries(record).map(([key,value])=><div key={key}><dt>{key.replaceAll('_',' ')}</dt><dd>{displayValue(value)}</dd></div>)}</dl>:displayValue(record)}</li>)}</ol></details>:observation.result!=='supplied_evidence'&&<p>Patient functional response UNKNOWN.</p>}
   </section>;
 }
 
@@ -182,17 +184,23 @@ export function SurgicalPanel({c,studyRecording=false,onFixture,onImport,availab
   const startIssue=practiceStartIssue(r,studyRecording,!!c.preview);
   const workflowSceneId=r?.cranialPlanningAvailability?.sourceSceneId??v?.scene.sceneId;
   const displayed=c.preview??v;
+  const handReadings=displayed?observedSlots(displayed):{};
   const routes=surgicalReplayRoutes(r),prefix=reconstructedPrefix(r),observed=r?.playback,imported=routes.imported,unverifiedImport=imported&&!prefix,readOnly=studyRecording||!!observed||imported||r?.readOnly===true,position=surgicalPlaybackPosition(observed,r?.position??0);
   const freshOrigin=!!prefix&&!!r?.prefixOrigin,preparedOnly=prefix?.preparedCache?.mode==='only'&&!freshOrigin;
   const v2=displayed?.physics?.profile?.schema==='resectionlab.tissue-physics.v2';
   const cusaModel=cusaContactModel(v),cusaSelected=!!cusaModel&&tool?.id==='cusa';
-  const specs:typeof parameterSpecs=cusaSelected?{...parameterSpecs,...cusaParameterSpecs}:parameterSpecs;
-  const latestOutcome=c.preview?c.previewOutcome:observed?(observed.frameIndex===observed.frameCount-1?r?.timeline?.[observed.actionIndex]:null):r?.outcome??(prefix?r?.timeline?.[(r?.position??0)-1]:v?.history.at(-1));
+  const aspiratorSpecs=aspirationParameterSpecs(v,tool?.id);
+  const specs:typeof parameterSpecs={...parameterSpecs,...(cusaSelected?{radiusMm:cusaParameterSpecs.radiusMm}:{}),...aspiratorSpecs};
+  const latestOutcome=c.preview?c.previewOutcome:observed?(observed.frameIndex===observed.frameCount-1?r?.outcome??r?.timeline?.[observed.actionIndex]:null):r?.outcome??(prefix?r?.timeline?.[(r?.position??0)-1]:v?.history.at(-1));
   const outcomeError=!!latestOutcome?.reason&&(c.error===latestOutcome.reason||c.error===`${latestOutcome.status}: ${latestOutcome.reason}`);
   const importantOutcome=!!latestOutcome&&(['partial','rejected'].includes(latestOutcome.status)||latestOutcome.reason?.startsWith('TISSUE_ASPIRATION_IN_PROGRESS'));
-  const observation=displayed?.observations?.at(-1);
+  // An active dwell on an already divided seam can touch tissue without creating a new cut.
+  const materialFeedback=latestOutcome?.events?.some(event=>event.kind==='no_material_effect')?
+    'No additional tissue change was recorded.':null;
+  const observation=latestOperatorReading(displayed);
   const q=new Euler().setFromQuaternion(new Quaternion(...c.pose.quaternion));
   const steps=r?.branches.find(b=>b.id===r.branchId)?.steps??0;
+  const editableAssessment=!readOnly&&!studyRecording&&(practice?position===steps:workflowStage==='rehearse');
   // Registered openings share one case workflow despite distinct native scenes.
   // Reset navigation for a new source, after which Inspect owns its destination.
   useEffect(()=>{setWorkflowStage(studyRecording||practice?'rehearse':'case');setPlaying(false);},[workflowSceneId,studyRecording,practice]);
@@ -212,7 +220,7 @@ export function SurgicalPanel({c,studyRecording=false,onFixture,onImport,availab
     // when its first observed frame is visible so loading cannot fast-forward it.
     const delay=observed?playbackClock.current.delay(observed.observedTimeSeconds,playback.milliseconds,playbackSpeed,performance.now()):0;
     const timer=setTimeout(()=>{void c.runPlayback({branchId:playback.branchId,position:playback.position,frameIndex:playback.frameIndex}).then(ok=>{if(!ok)setPlaying(false);});},delay);return()=>clearTimeout(timer);},[playing,c.pending,r,steps,playbackSpeed]);
-  const keys=[...(v?.operativeExposureV1?[]:['radiusMm']),...(cusaSelected?['power',...(v2?['duty']:[])]:[]),...(v2&&tool?.id==='cranial_drill'?['rpm','forceN','duty']:v2&&(tool?.materials.includes('vessel')||(practice&&tool?.effect==='retract'))?['forceN']:[]),...(tool?.effect==='probe'?['amplitudeMa','frequencyHz','pulseWidthUs']:[]),...(['incise','kerf','sheet_cut','transect','irrigate'].includes(tool?.effect??'')||(practice&&['suction','coagulate','retract'].includes(tool?.effect??''))?['depthMm']:[]),...(['suction','irrigate'].includes(tool?.effect??'')?['flowMm3PerSecond']:[]),...(tool?.effect==='coagulate'?['power']:[]),...(['forceps','scissors'].includes(tool?.geometry??'')?['jawOpeningMm']:[])];
+  const keys=[...(v?.operativeExposureV1?[]:['radiusMm']),...Object.keys(aspiratorSpecs),...(v2&&tool?.id==='cranial_drill'?['rpm','forceN','duty']:v2&&(tool?.materials.includes('vessel')||(practice&&tool?.effect==='retract'))?['forceN']:[]),...(tool?.effect==='probe'?['amplitudeMa','frequencyHz','pulseWidthUs']:[]),...(['incise','kerf','sheet_cut','transect','irrigate'].includes(tool?.effect??'')||(practice&&['suction','coagulate','retract'].includes(tool?.effect??''))?['depthMm']:[]),...(['suction','irrigate'].includes(tool?.effect??'')?['flowMm3PerSecond']:[]),...(tool?.effect==='coagulate'?['power']:[]),...(['forceps','scissors'].includes(tool?.geometry??'')?['jawOpeningMm']:[])];
   const params=Object.fromEntries(keys.map(k=>[k,cusaSelected&&k==='radiusMm'?1.5:c.parameters[k]??(k==='radiusMm'?tool?.radiusMm:undefined)??specs[k].default]));
   const compatible=tool?.materials.length===0||v?.scene.regions.some(row=>tool?.materials.includes(row.material));
   const changeMap=(fn:(rows:SurgicalRegion[])=>void)=>{const rows=structuredClone(mapping??v?.scene.regions??[]);fn(rows);setMapping(rows);};
@@ -228,7 +236,7 @@ export function SurgicalPanel({c,studyRecording=false,onFixture,onImport,availab
     {keys.map(k=><label key={k}>{specs[k].label}<Numeric label={specs[k].label} min={specs[k].min} max={specs[k].max} value={params[k]} onChange={n=>c.setParameters({...params,[k]:n})}/></label>)}
     {['scissors','forceps'].includes(tool?.geometry??'')&&<div className="surgical-actions"><button onClick={()=>c.setParameters({...params,jawOpeningMm:0})}>Close jaws</button><button onClick={()=>c.setParameters({...params,jawOpeningMm:2})}>Open jaws</button><small>Cutting and grasping require a jaw opening of 0.5 mm or less.</small></div>}
     <label>Duration · s<Numeric label="Action duration" min={.01} max={30} value={duration} onChange={n=>{setDuration(n);c.clearPreview();}}/></label>
-    <p>{c.path.length} stroke points{c.path.length?' · editing pose replaces this stroke':''} · {amount(v.metrics.elapsedSeconds)} simulated s</p>
+    <p>{c.path.length} stroke points{c.path.length?' · editing pose replaces this stroke':''} · {amount(observedSeconds(v))} simulated s</p>
     </fieldset></details>;
   return <section className="surgical-panel" aria-label="Surgical instrument toolbox" data-state-id={displayed?.stateId} data-recorded-position={r?.position} data-practice-active={practice}>
     <header className="rehearsal-heading"><h2>{practice?'Operative practice':studyRecording?'Engine playback':'Case planning and rehearsal'}</h2><span className="surgical-note">Research model · uncalibrated</span></header>
@@ -247,13 +255,35 @@ export function SurgicalPanel({c,studyRecording=false,onFixture,onImport,availab
       {observed&&<button disabled={c.pending} onClick={()=>stopRun(routes.boundary,{branchId:r?.branchId,position})}>Return to recorded boundary</button>}
       {imported&&!observed&&<button disabled={c.pending} onClick={()=>stopRun('inspect',{branchId:r?.branchId})}>Verify saved replay</button>}
     </section>}
+    {v?.operativeExposureV1&&!unverifiedImport&&<ResectionAssessmentPanel key={`${v.scene.sceneId}:${r?.branchId}:${v.resectionAssessmentV1?.actionNumber??0}`}
+      view={v} busy={c.pending||playing||!!c.preview||!!c.approachPreview} aim={c.pose.position}
+      onInspect={()=>stopRun('step',{action:{slot:c.slot,operation:'inspect',duration:2,fieldOpticsRevision:2,bedSiteRasMm:c.pose.position}})}
+      onCheckContact={editableAssessment && selected?.instrument==='bipolar_forceps' && !Object.values(v.slots).some(h=>h.active)
+        ?()=>stopRun('step',{action:{slot:c.slot,operation:'apply',duration:.1,parameters:{power:0}}}):undefined}
+      closedBipolar={v.operatorObservationV1?.stateId===v.stateId &&
+        (v.operatorObservationV1.slots[c.slot]?.parameters.jawOpeningMm??Infinity)<=.5}
+      dressing={editableAssessment && selected?.instrument==='dressing_forceps'
+        ?{exterior:!selected.inserted && !Object.values(v.slots).some(h=>h.active),
+          align:site=>stopRun('step',{action:{slot:c.slot,operation:'place',duration:1,
+            parameters:{jawOpeningMm:0},pose:site.approachPose}}),
+          place:site=>stopRun('step',{action:{slot:c.slot,operation:'apply',fieldDressingRevision:1,
+          fieldObservationIndex:site.observationIndex,duration:1,
+          pose:{position:site.faceRasMm,quaternion:selected.quaternion}}})}:undefined}
+      onRecord={editableAssessment
+        ?assessment=>stopRun('step',{action:{slot:c.slot,operation:'assessResection',duration:0,assessment}}):undefined}/>}
     {c.pending&&<p role="status">{c.pendingCommand==='inspect'?'Verifying saved source-bound rehearsal… First opening can take several minutes.':playing||observed||['seek','seekFrame','seekPrefix','seekPrefixFrame','selectBranch','selectScene'].includes(c.pendingCommand??'')?'Preparing an exact recorded state… Cold verification can take several minutes; the previous accepted display remains visible.':c.simulationPending?'Computing instrument action…':'Preparing accepted display… Previous anatomy and quantities remain visible.'}</p>}{c.error&&!outcomeError&&<p role="alert" className="surgical-error">{c.error}</p>}
     {!v?<button className="primary-button" disabled={!available||c.pending||importing} onClick={()=>void c.create()}>Prepare instrument scene</button>:<>
 
-    {latestOutcome&&importantOutcome&&<ActionResult outcome={latestOutcome} title={c.preview?'Preview result':observed?'Recorded action endpoint result':'Last action result'} onWithdraw={!readOnly&&!practice?()=>{setOperation('withdraw');c.clearPreview();}:undefined}/>}
+    {latestOutcome&&importantOutcome&&<ActionResult outcome={latestOutcome} teaching={practice||!!v.operativeExposureV1} title={c.preview?'Preview result':observed?'Recorded action endpoint result':'Last action result'} onWithdraw={!readOnly&&!practice?()=>{setOperation('withdraw');c.clearPreview();}:undefined}/>}
     {!practice&&!studyRecording&&!v.planarBladeManeuver&&<SurgicalWorkflow key={workflowSceneId} c={c} artifact={cusaLearning} playRecorded={playRecordedBranch} stage={workflowStage} onStage={setWorkflowStage} cursor={planningCursor} onCursor={onPlanningCursor} pause={()=>{setPlaying(false);c.pauseFullCase();c.pausePlayback();}}/>}
     <div hidden={!practice&&!studyRecording&&!v.planarBladeManeuver&&workflowStage!=='rehearse'} className="workflow-rehearsal" aria-label="Rehearse and edit branch">
-    <div className="surgical-slots">{Object.entries(v.slots).map(([s,t])=><button key={s} disabled={c.pending||playing||readOnly} aria-pressed={c.slot===s} onClick={()=>c.selectSlot(s)}><strong>{s} hand</strong><span>{t.instrument==='cusa'?'CUSA':v.catalog.find(x=>x.id===t.instrument)?.name}</span><small>{t.inserted?'Inserted':'Withdrawn'}{(observed?.effectiveActivation?.[s]??t.active)?' · active':t.inserted?' · inactive':''}{observed?' · observed':''}</small>{v.holds?.[s]&&<small>{v.holds[s].cells.length?`Holding ${v.holds[s].cells.length} source cell${v.holds[s].cells.length===1?'':'s'}`:'Hold empty · no retained tissue'}</small>}</button>)}</div>
+    <div className="surgical-slots">{Object.keys(v.slots).map(s=>{
+      const t=handReadings[s];
+      return <button key={s} disabled={c.pending||playing||readOnly} aria-pressed={c.slot===s} onClick={()=>c.selectSlot(s)}><strong>{s} hand</strong>
+        {t?<><span>{t.instrument==='cusa'?'CUSA':v.catalog.find(x=>x.id===t.instrument)?.name}</span><small>{t.inserted?'Inserted':'Withdrawn'}{(observed?.effectiveActivation?.[s]??t.active)?' · active':t.inserted?' · inactive':''}{observed?' · observed':''}</small></>:<span>Tool state UNKNOWN</span>}
+        {!practice&&!v.operativeExposureV1&&v.holds?.[s]&&<small>{v.holds[s].cells.length?`Holding ${v.holds[s].cells.length} source cell${v.holds[s].cells.length===1?'':'s'}`:'Hold empty · no retained tissue'}</small>}
+      </button>;
+    })}</div>
     {displayed?.operativeExposureV1&&<ExposureControls exposure={displayed.operativeExposureV1}
       draft={c.pending||readOnly||playing||c.preview?undefined:point=>c.setPose({...c.pose,position:[...point]})}/>}
     {practice&&<PracticeControls key={r!.branchId} c={c} blocked={position<steps||c.pending||playing||readOnly||!!c.preview||!!v.planarBladeManeuver} params={params} duration={duration} settings={poseSettings}/>}
@@ -294,7 +324,7 @@ export function SurgicalPanel({c,studyRecording=false,onFixture,onImport,availab
     <div hidden={studyRecording||practice} className="surgical-actions"><button disabled={c.pending||readOnly||!r?.position} onClick={()=>stopRun('undo')}>Undo</button><button disabled={c.pending||readOnly||r?.position===steps} onClick={()=>stopRun('redo')}>Redo</button><button disabled={c.pending||readOnly} onClick={()=>stopRun('reset')}>Reset</button><button disabled={c.pending||readOnly} onClick={()=>stopRun('branch')}>Branch</button></div>
     {playing&&<p role="status">{c.pending?'Buffering an exact recorded microstep…':`Playing observed engine states at ${playbackSpeed}×.`}</p>}
     <RecordedDetails summary="Action timeline">{()=><ol>{(r?.timeline??v.history).map((h,i)=><li key={i}><button disabled={c.pending||unverifiedImport} onClick={()=>stopRun(routes.boundary,{branchId:r?.branchId,position:i+1})}>{i+1}. {h.action.operation} · {h.status}</button>{h.reason&&<small>{h.reason}</small>}</li>)}</ol>}</RecordedDetails>
-    <details><summary>Replay display and field transfers</summary>
+    <details><summary>Teaching audit · recorded field transfers</summary>
     <p className="surgical-note">{playing?(c.pending?'Buffering an exact recorded microstep…':`Playing observed engine states at ${playbackSpeed}×. Buffering can slow wall-clock playback.`):((v?.toolMechanicsRevision??0)>=1?'Replay reconstructs accepted native microsteps. Instrument capsules and static jaw opening match collision geometry; recorded RPM drives drill phase.':'Replay reconstructs successful engine microsteps and finalized action boundaries. Anatomy and tool poses stay exact. Active jaw close/release and recorded-RPM drill rotation are illustrative working-part animation during playback; they imply no additional cutting events.')}</p>
     {observed&&<section className="surgical-preview" aria-label="Recorded field transfers"><strong>Recorded field transfers</strong>
       {observed.flowDisplay?<><p>{observed.flowDisplay.startSeconds.toFixed(3)}–{observed.flowDisplay.endSeconds.toFixed(3)} simulated s · anatomy shown at interval end.</p>
@@ -305,13 +335,13 @@ export function SurgicalPanel({c,studyRecording=false,onFixture,onImport,availab
       </>:<p>Transfer records are unavailable for this observation. Static field markers show the recorded endpoint.</p>}
     </section>}
     </details></section>
-    {latestOutcome&&!importantOutcome&&<details><summary>{c.preview?'Preview action events':'Last action result'} · {latestOutcome.status}</summary><ActionResult outcome={latestOutcome} title={c.preview?'Preview result':observed?'Recorded action endpoint result':'Last action result'}/></details>}
-    {observation&&observation.kind!=='navigation'&&<StimulationObservation observation={observation} preview={!!c.preview}/>}
+    {latestOutcome&&!importantOutcome&&<details><summary>{c.preview?'Preview action events':'Last action result'} · {latestOutcome.status}{materialFeedback&&` · ${materialFeedback}`}</summary><ActionResult outcome={latestOutcome} teaching={practice||!!v.operativeExposureV1} title={c.preview?'Preview result':observed?'Recorded action endpoint result':'Last action result'}/></details>}
+    {observation&&(observation.kind==='mapping'||observation.category==='mapping')&&<StimulationObservation observation={observation} preview={!!c.preview}/>}
     {observation?.kind==='navigation'&&<section aria-label="Latest navigation reading" className="surgical-preview"><strong>{c.preview?'Preview':'Latest'} navigation reading</strong>
       {scenarioReadout(displayed).filter(line=>line.key.startsWith('nav')).map(line=><p key={line.key}>{line.text}</p>)}</section>}
 
     </div>
-    <details className="workflow-checkpoint-burdens" open={!practice&&(workflowStage==='rehearse'||!!v.planarBladeManeuver)} hidden={!v.planarBladeManeuver&&workflowStage!=='compare'&&workflowStage!=='rehearse'}><summary>Checkpoint and preview burdens</summary><SurgicalOutcomeSummary c={c}/></details>
+    <details className="workflow-checkpoint-burdens" open={!practice&&!v.operativeExposureV1&&(workflowStage==='rehearse'||!!v.planarBladeManeuver)} hidden={!v.planarBladeManeuver&&workflowStage!=='compare'&&workflowStage!=='rehearse'}><summary>Teaching audit · checkpoint and preview burdens</summary><SurgicalOutcomeSummary c={c}/></details>
     <section className="rehearsal-view-controls" aria-label="View and inspection controls">
       {!practice&&microscopeControls}
       <details><summary>Field and anatomy display</summary>{onFrameField&&<button onClick={onFrameField}>Frame operative field</button>}{fieldDisplayControls}{anatomyControls}</details>
@@ -337,7 +367,7 @@ export function SurgicalPanel({c,studyRecording=false,onFixture,onImport,availab
     <fieldset disabled={readOnly} className="surgical-controls"><SectorStrategiesPanel c={c} pause={pauseAdvanced}/></fieldset>
     </details>
     <RecordedDetails summary="Source provenance and research assumptions">{()=><SceneResearchDetails view={displayed??v} preview={!!c.preview}/>}</RecordedDetails>
-    <details><summary>Mechanics, fluid ledgers and effect records</summary>
+    <details><summary>Teaching audit · mechanics, fluid ledgers and effects</summary>
     {displayed&&v2&&<MechanicsV2Details view={displayed} preview={!!c.preview}/>}
     {displayed&&cusaContactModel(displayed)&&<details><summary>CUSA contact and aspiration</summary><p className="surgical-note">Active contact supplies finite capacity; whole voxels remain until complete. Activation and duty are fractions, with fixed 1.5 mm tip radius. Rates and complete fragment capture are uncalibrated research assumptions.</p><dl>{[['cusaAspiratedSolidMm3','Aspirated solid · mm³'],['cusaPendingCapacityMm3','Pending contact capacity · mm³'],['cusaInputCapacityMm3','Supplied capacity · mm³'],['cusaUnusedCapacityMm3','Unused capacity · mm³'],['cusaDiscardedCapacityMm3','Discarded capacity · mm³']].map(([key,label])=><div key={key}><dt>{label}</dt><dd>{amount(displayed.metrics[key],3)}</dd></div>)}</dl><p className="surgical-note">Pending capacity is work toward voxel clearance, not removed tissue. Liquid aspiration and field fluid use separate ledgers.</p><DeclaredFields data={cusaContactModel(displayed)!}/></details>}
     <details><summary>{c.preview?'Preview':'Recorded'} effect details</summary><dl>
@@ -358,7 +388,7 @@ export function SurgicalPanel({c,studyRecording=false,onFixture,onImport,availab
     <section className="environment-summary" aria-label="Environment readiness">
       <strong>{v.scene.environment?.standardized?'Standard V2 research environment':'Saved research environment'}</strong>
       <p>{v.scene.resolutionMm.map(n=>+n.toFixed(3)).join(' × ')} mm · {v2?'V2 mechanics':'Historical mechanics profile'} · RAS+ mm</p>
-      {cusaModel&&<p>CUSA v3 contact model enabled · finite, uncalibrated aspiration capacity.</p>}
+      {cusaModel&&<p>{cusaModel.profile.schema===SELECTIVE_CUSA_SCHEMA?'CUSA v4 · tissue-selective aspiration with uncalibrated material response.':'CUSA v3 contact model enabled · finite, uncalibrated aspiration capacity.'}</p>}
       <p>{Object.entries(v.scene.environment?.anatomy??{}).map(([role,status])=>`${role}: ${status==='supplied'?'mapped':status}`).join(' · ')}</p>
       <p className="surgical-note">Mapped masks may be source annotations or unreviewed estimates. See source provenance; missing anatomy and function remain unknown.</p>
       <p className={v.protection?.mode==='strict-research'?'surgical-note':'surgical-warning'} role="status">Protection: {v.protection?.mode??'unconfigured-research'}. {v.protection?.configured?`${v.protection.structures.length} declared exclusion masks; clearance ${amount(v.protection.clearanceMm)} mm.`:'No critical-structure exclusion contract is bound to this episode.'} Anatomical completeness remains unknown.</p>

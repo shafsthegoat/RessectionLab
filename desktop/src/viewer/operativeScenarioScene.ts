@@ -15,6 +15,9 @@ export const SCENARIO_COLORS={planned:'#a58cff',shifted:'#f0b45a',response:'#f0b
 
 /** Heart rate the bleeding model declares by default (assumed research); the arterial emitter pulses at it. */
 const PULSE_PER_MIN=70;
+// Operator blood at its source writes depth before translucent free fluid.
+// A foreground pool then attenuates it, while fluid behind the source fails the depth test.
+const SOURCE_BEFORE_FLUID = -1;
 
 type Pt=[number,number,number];
 const ras=(affine:Affine,cell:number,shape:[number,number,number]):Pt=>{
@@ -25,8 +28,10 @@ const ras=(affine:Affine,cell:number,shape:[number,number,number]):Pt=>{
 /** Mapping sites: amber where the model estimates a response, grey otherwise; the latest carries its reach. */
 export function mappingSites(view:SurgicalView|undefined,limit=8){
   const rows=(view?.observations??[]).filter(o=>o.kind==='model-estimate'&&o.category==='mapping') as unknown as MappingObservation[];
-  return rows.slice(-limit).map((row,i,all)=>({position:row.position,result:row.result,latest:i===all.length-1,
-    reachMm:i===all.length-1&&typeof row.estimatedReachMm==='number'?row.estimatedReachMm:null}));
+  const sites=rows.flatMap(row=>row.position&&row.contactDetected!==false?
+    [{position:row.position,result:row.result,reachMm:row.estimatedReachMm}]:[]);
+  return sites.slice(-limit).map((site,i,all)=>({...site,latest:i===all.length-1,
+    reachMm:i===all.length-1&&typeof site.reachMm==='number'?site.reachMm:null}));
 }
 
 /** Open wounds with display positions (wound cells' centre, carried by the displayed brain shift). */
@@ -39,6 +44,41 @@ export function woundEmitters(view:SurgicalView|undefined,displace?:(p:Pt)=>Pt,s
     const arterial=w.kind==='artery'||w.kind==='uncertain';
     return {id:w.id,position:displace?displace(centre):centre,arterial,kindUnknown:w.kind==='uncertain',rateMm3PerSecond:w.rateMm3PerSecond,calibreMm:w.calibreMm??1,snapped};
   });
+}
+
+/** Wet source faces at their accepted physical locations. The engine records six exposed
+ * face bits per source cell, in -i,+i,-j,+j,-k,+k order, plus their still-active area. */
+function bedOoze(view:SurgicalView,displace?:((p:Pt)=>Pt)){
+  const rows=Object.entries(view.vesselBleedingV1?.oozeCells??{});
+  if(!rows.length)return null;
+  const {shape,affine}=view.scene;
+  const axes=[0,1,2].map(a=>new THREE.Vector3(affine[0][a],affine[1][a],affine[2][a]));
+  const transforms:THREE.Matrix4[]=[];
+  const faceNormal=new THREE.Vector3(0,0,1);
+  for(const [key,[bits,area,,stopped,,emitted]] of rows){
+    if(stopped||!(area>0&&emitted>0))continue;
+    const current=view.vesselBleedingV1?.oozeSourceRasMm;
+    if(current && !current[key])continue;
+    const origin=new THREE.Vector3(...(current?.[key]??ras(affine,Number(key),shape)));
+    const faces=[0,1,2,3,4,5].filter(face=>(bits&(1<<face))!==0);
+    for(const face of faces){
+      const axis=Math.floor(face/2),sign=face%2?1:-1;
+      const normal=axes[(axis+1)%3].clone().cross(axes[(axis+2)%3]).normalize();
+      if(normal.dot(axes[axis])*sign<0)normal.negate();
+      const centre=origin.clone().addScaledVector(axes[axis],sign*.5);
+      const point=!current&&displace?new THREE.Vector3(...displace(centre.toArray())):centre;
+      // An illustrative thin film is contained within the exposed face.
+      const radius=Math.min(Math.sqrt(area/(faces.length*Math.PI)),axes[(axis+1)%3].length()*.5,axes[(axis+2)%3].length()*.5);
+      transforms.push(new THREE.Matrix4().compose(point,new THREE.Quaternion().setFromUnitVectors(faceNormal,normal),
+        new THREE.Vector3(radius,radius,Math.min(radius*.12,.12))));
+    }
+  }
+  if(!transforms.length)return null;
+  const mesh=new THREE.InstancedMesh(new THREE.SphereGeometry(1,12,6),
+    new THREE.MeshStandardMaterial({color:'#873e3a',roughness:.2,transparent:true,opacity:.82,depthTest:true}),transforms.length);
+  transforms.forEach((matrix,index)=>mesh.setMatrixAt(index,matrix));
+  mesh.instanceMatrix.needsUpdate=true;mesh.name='scenario:active-bed-ooze';mesh.raycast=()=>{};
+  return mesh;
 }
 
 const outlineVertex=`
@@ -105,20 +145,20 @@ export class OperativeScenarioScene {
   /** Names of the drawn layers the engine's scenario moves. */
   shifts(name:string){return this.shiftActive&&this.shiftingLayers.has(name);}
 
-  update(view:SurgicalView|undefined,affine:Affine,surfaces:ReadonlyMap<string,THREE.Mesh>){
+  update(view:SurgicalView|undefined,affine:Affine,surfaces:ReadonlyMap<string,THREE.Mesh>,audit=false){
     const shift=view?.brainShiftV1 as BrainShiftViewV1|undefined;
     this.shiftActive=this.brainShift.update(shift??null,affine);
     const ids=new Set(shift?.display?.regionIds??[]);
     this.shiftingLayers=new Set(view?.scene.regions.filter(r=>ids.has(r.id)).map(r=>r.name)??[]);
-    this.targetLayers=view?.scene.regions.filter(r=>r.target&&ids.has(r.id)).map(r=>r.name)??[];
+    this.targetLayers=audit?(view?.scene.regions.filter(r=>r.target&&ids.has(r.id)).map(r=>r.name)??[]):[];
     const field=analyticShift(shift);
     const taper=field&&shift?new TaperInterpolator(shift.latticeSamples,sampleRatios(field,shift.latticeSamples)):null;
     const displace=field&&taper?(p:Pt)=>{const d=shiftAt(field,taper,p);return [p[0]+d[0],p[1]+d[1],p[2]+d[2]] as Pt;}:undefined;
     this.displace=field&&taper?(p:Pt)=>shiftAt(field,taper,p) as Pt:undefined;
     this.frame=field?{inward:field.inward as Pt}:null;
     this.shiftKey=JSON.stringify([shift?.state,shift?.currentPeakMm]);
-    this.updateSites(view);
-    this.updateWounds(view,displace,shift?.resolved.openingInwardRas);
+    this.updateSites(audit?view:undefined);
+    this.updateWounds(view,displace,shift?.resolved.openingInwardRas,audit);
     const injury=view?.surgicalInjuryV1 as InjuryDisplay|undefined;
     this.marks.update(injury,view?.scene.shape);
     this.markedLayers=new Set(injury?view!.scene.regions.filter(r=>['soft_tissue','tumor','vessel','membrane','functional_region'].includes(r.material)).map(r=>r.name):[]);
@@ -143,26 +183,29 @@ export class OperativeScenarioScene {
     }
   }
 
-  private updateWounds(view:SurgicalView|undefined,displace:((p:Pt)=>Pt)|undefined,inward?:Pt){
+  private updateWounds(view:SurgicalView|undefined,displace:((p:Pt)=>Pt)|undefined,inward:Pt|undefined,audit:boolean){
     disposeChildren(this.wounds);this.arterial=[];
+    const ooze=view&&bedOoze(view,displace);
+    if(ooze){ooze.renderOrder=SOURCE_BEFORE_FLUID;this.wounds.add(ooze);}
     const outward=new THREE.Vector3(...(inward??view?.operativeExposureV1?.exteriorNormalRas?.map(v=>-v)??[0,0,-1] as Pt)).negate().normalize();
-    const snap=this.woundSnap;
+    const snap=audit?this.woundSnap:undefined;
     const place=snap?(p:Pt)=>{const q=snap(p);return displace?displace(q):q;}:displace;
     for(const wound of woundEmitters(view,place,!!snap)){
+      if(!audit&&!(wound.rateMm3PerSecond>0))continue;
       const size=Math.max(.8,Math.min(3,wound.calibreMm*1.2));
       if(wound.arterial){
         // A jet from the wound along the opening's outward normal, pulsing at the declared heart rate.
         const jet=new THREE.Mesh(new THREE.ConeGeometry(.45,2.4,12,1,true).translate(0,1.2,0),
-          new THREE.MeshStandardMaterial({color:SCENARIO_COLORS.arterial,roughness:.18,metalness:0,emissive:'#3a0303',side:THREE.DoubleSide,depthTest:false,transparent:true,opacity:.95}));
-        jet.renderOrder=23;
+          new THREE.MeshStandardMaterial({color:SCENARIO_COLORS.arterial,roughness:.18,metalness:0,emissive:'#3a0303',side:THREE.DoubleSide,depthTest:!audit,transparent:true,opacity:.95}));
+        jet.renderOrder=audit?23:SOURCE_BEFORE_FLUID;
         jet.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),outward);jet.position.set(...wound.position);
         jet.userData.baseScale=size;jet.scale.setScalar(size);jet.name=wound.kindUnknown?'scenario:wound-unknown-kind':'scenario:wound-arterial';
         jet.raycast=()=>{};this.wounds.add(jet);this.arterial.push(jet);
       }
       // Welling blood at every open wound (steady at venous ones).
-      const pool=new THREE.Mesh(new THREE.SphereGeometry(.5,16,10),new THREE.MeshStandardMaterial({color:wound.arterial?'#8e1513':SCENARIO_COLORS.venous,roughness:.12,metalness:0,depthTest:false,transparent:true,opacity:.95}));
-      // Blood wells up through the opening it makes, so the emitter stays visible over the tissue it came from.
-      pool.renderOrder=23;
+      const pool=new THREE.Mesh(new THREE.SphereGeometry(.5,16,10),new THREE.MeshStandardMaterial({color:wound.arterial?'#8e1513':SCENARIO_COLORS.venous,roughness:.12,metalness:0,depthTest:!audit,transparent:true,opacity:.95}));
+      // Opaque tissue occludes a wound until it enters the operator's view.
+      pool.renderOrder=audit?23:SOURCE_BEFORE_FLUID;
       pool.scale.set(size*1.4,size*1.4,size*.55);pool.quaternion.setFromUnitVectors(new THREE.Vector3(0,0,1),outward);
       pool.position.set(...wound.position);pool.raycast=()=>{};pool.name=wound.arterial?'scenario:wound-arterial-pool':'scenario:wound-venous';
       this.wounds.add(pool);
@@ -234,6 +277,7 @@ function disposeChildren(group:THREE.Group){
   for(const child of [...group.children]){
     child.removeFromParent();
     const mesh=child as THREE.Mesh;mesh.geometry?.dispose();(mesh.material as THREE.Material|undefined)?.dispose();
+    if(mesh instanceof THREE.InstancedMesh)mesh.dispose();
   }
 }
 
