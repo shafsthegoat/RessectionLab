@@ -9,8 +9,11 @@ import * as THREE from 'three';
 import {loadOperativeSourceSurfaces} from '../src/operative-source-surfaces.ts';
 import {OperativeSourceScene} from '../src/viewer/operativeSourceScene.ts';
 import {BrainShiftDisplay} from '../src/viewer/brainShiftField.ts';
-import {auditRay, engineGroup, rayGrid, summarizeAudit} from '../src/viewer/drawnMaterialAudit.ts';
-import {cavityEnclosedVolume, distanceToRemovedBoundary} from '../src/viewer/sourceCavityField.ts';
+import {auditRay, engineGroup, firstDrawn, rayGrid, summarizeAudit} from '../src/viewer/drawnMaterialAudit.ts';
+import {cavityEnclosedVolume, distanceToRemovedBoundary, sampleCavity} from '../src/viewer/sourceCavityField.ts';
+import {contourChains, edgeRoughness} from '../src/viewer/boneCutMesh.ts';
+import {clipSheet} from '../src/viewer/sourceSurfaceGeometry.ts';
+import {sourceVoxel} from '../src/viewer/exposureAnatomy.ts';
 import {microscopeSweepCamera} from '../electron/walkthrough-camera.mjs';
 
 const args = process.argv.slice(2);
@@ -151,7 +154,112 @@ if (wall && scene.cavity.field) {
     rebuildMs: scene.timings?.cavityMs};
   console.log('CAVITY', JSON.stringify(cavity));
 }
-const result = {state: meta.position, boneResidual, cavity, stateId: meta.stateId, vacancy: scene.vacancyEnabled, brainShift: active, shiftedMeshes: [...shifted].map(m => m.name),
+// --bone-rim: the cut tables' contours: roughness (RMS from a 5 mm moving average), in-plane distance of
+// the outer contour to the engine's removed bone columns, watertightness with the wall, flipped wall
+// faces, and the same roughness for the earlier clip semantics (field at the bound bone coordinates).
+let boneRim = null;
+if (flag('--bone-rim') && scene.boneRim) {
+  const {outer, inner, field, displaced} = scene.boneRim;
+  const bone = new Set(regions.filter(r => r.material === 'bone').map(r => r.id));
+  const removedBone = new Set(view.removed.filter(c => bone.has(labels[c])));
+  const columns = new Set([...removedBone].map(c => Math.floor(c / shape[2])));
+  const inColumns = (x, y) => columns.has(Math.round(x) * shape[1] + Math.round(y));
+  const columnDistance = (x, y) => {
+    // In-plane distance to the nearest face between a removed and a kept column.
+    let best = Infinity; const cx = Math.round(x), cy = Math.round(y);
+    for (let i = cx - 3; i <= cx + 3; i++) for (let j = cy - 3; j <= cy + 3; j++) {
+      const here = columns.has(i * shape[1] + j);
+      for (const [di, dj] of [[1, 0], [0, 1]]) {
+        if (here === columns.has((i + di) * shape[1] + j + dj)) continue;
+        const fx = i + di / 2, fy = j + dj / 2;
+        const d = di ? Math.hypot(Math.abs(x - fx), Math.max(0, Math.abs(y - fy) - .5)) : Math.hypot(Math.max(0, Math.abs(x - fx) - .5), Math.abs(y - fy));
+        best = Math.min(best, d);
+      }
+    }
+    return best;
+  };
+  const rough = part => {
+    const chains = contourChains(part).filter(c => c.vertices.length > 8);
+    let sum = 0, n = 0, worst = 0;
+    for (const c of chains) {
+      const r = edgeRoughness(part.positions, c.vertices, c.closed, 5);
+      sum += r * r * c.vertices.length; n += c.vertices.length; worst = Math.max(worst, r);
+    }
+    const detail = flag('--rim-detail') ? chains.map(c => ({n: c.vertices.length, closed: c.closed, rms: +edgeRoughness(part.positions, c.vertices, c.closed, 5).toFixed(3)})) : undefined;
+    // The same for the in-plane path alone (the table's height along the contour removed).
+    const flat = Float32Array.from(part.positions, (v, i) => (i % 3 === 2 ? 0 : v));
+    let fsum = 0;
+    for (const c of chains) { const r = edgeRoughness(flat, c.vertices, c.closed, 5); fsum += r * r * c.vertices.length; }
+    return {chains: chains.length, rms: n ? Math.sqrt(sum / n) : 0, inPlaneRms: n ? Math.sqrt(fsum / n) : 0, worstChain: worst, detail};
+  };
+  const ds = [];
+  for (const c of contourChains(outer)) for (const v of c.vertices) ds.push(columnDistance(outer.positions[3 * v], outer.positions[3 * v + 1]));
+  ds.sort((a, b) => a - b);
+  // Earlier semantics: the field sampled at each table vertex's bound bone coordinate (a step of 0.6 cell
+  // along its normal into a bone label, else its bound cell's centre), clipped per fragment.
+  const before = name => {
+    const mesh = scene.group.getObjectByName((displaced ? 'source-fixed:' : 'source-surface:') + name);
+    const base = mesh?.userData.boneBase;
+    if (!base) return null;
+    const value = new Float32Array(base.positions.length / 3);
+    const isBone = (x, y, z) => { const i = Math.round(x), j = Math.round(y), k = Math.round(z);
+      return i >= 0 && j >= 0 && k >= 0 && i < shape[0] && j < shape[1] && k < shape[2] && bone.has(labels[(i * shape[1] + j) * shape[2] + k]); };
+    for (let v = 0; v < value.length; v++) {
+      const p = [0, 1, 2].map(a => base.positions[3 * v + a]), n = [0, 1, 2].map(a => base.normals[3 * v + a] * .6);
+      let q = [p[0] - n[0], p[1] - n[1], p[2] - n[2]];
+      if (!isBone(...q)) { const r = [p[0] + n[0], p[1] + n[1], p[2] + n[2]]; q = isBone(...r) ? r : base.cells[v] >= 0 ? sourceVoxel(base.cells[v], shape) : p; }
+      value[v] = .5 - sampleCavity(field, q);
+    }
+    return rough(clipSheet(base.positions, base.normals, base.indices, value));
+  };
+  const wall = scene.group.getObjectByName('source-drilled-wall:fixed');
+  let flipped = 0, gap = 0;
+  if (wall) {
+    const p = wall.geometry.getAttribute('position'), idx = wall.geometry.getIndex().array, normalOf = t => new THREE.Triangle(
+      new THREE.Vector3().fromBufferAttribute(p, idx[t]), new THREE.Vector3().fromBufferAttribute(p, idx[t + 1]), new THREE.Vector3().fromBufferAttribute(p, idx[t + 2])).getNormal(new THREE.Vector3());
+    const byEdge = new Map();
+    const key3 = i => [p.getX(i), p.getY(i), p.getZ(i)].map(v => v.toFixed(4)).join();
+    for (let t = 0; t < idx.length; t += 3) for (let k = 0; k < 3; k++) {
+      const a = key3(idx[t + k]), b = key3(idx[t + (k + 1) % 3]), e = a < b ? a + '|' + b : b + '|' + a;
+      (byEdge.get(e) ?? byEdge.set(e, []).get(e)).push(t);
+    }
+    const areaOf = t => new THREE.Triangle(new THREE.Vector3().fromBufferAttribute(p, idx[t]), new THREE.Vector3().fromBufferAttribute(p, idx[t + 1]), new THREE.Vector3().fromBufferAttribute(p, idx[t + 2])).getArea();
+    for (const ts of byEdge.values()) if (ts.length === 2 && areaOf(ts[0]) > 1e-3 && areaOf(ts[1]) > 1e-3 && normalOf(ts[0]).dot(normalOf(ts[1])) < 0) flipped++;
+    // Every outer and inner contour vertex has a wall vertex at the same position.
+    const wallKeys = new Set(Array.from({length: p.count}, (_, i) => key3(i)));
+    const contourGap = part => { let worst = 0; for (const c of contourChains(part)) for (const v of c.vertices) {
+      const k = [0, 1, 2].map(a => part.positions[3 * v + a].toFixed(4)).join(); if (!wallKeys.has(k)) worst = Math.max(worst, 1); } return worst; };
+    gap = Math.max(contourGap(outer));
+  }
+  boneRim = {displaced, outer: rough(outer), inner: rough(inner), beforeOuter: before('skullOuter'), beforeInner: before('skullInner'),
+    outerToRemovedColumns: {median: ds[ds.length >> 1], p95: ds[Math.floor(.95 * ds.length)], max: ds.at(-1)}, wallFlippedEdges: flipped, outerContourMissingInWall: gap,
+    rebuildMs: scene.timings.boneCutMs};
+  console.log('BONE_RIM', JSON.stringify(boneRim));
+}
+// --sweep45 R,A,S: for each azimuth, how much of a 3 mm disk around that focus (the cavity mouth) the
+// microscope at 45 degrees sees directly: the first drawn surface along rays from the lens is the
+// cavity wall or the cortex within 4 mm of the focus.
+let sweep45 = null;
+if (option('--sweep45')) {
+  const focus = new THREE.Vector3(...option('--sweep45').split(',').map(Number));
+  sweep45 = [];
+  for (let az = -180; az < 180; az += 15) {
+    const camera = microscopeSweepCamera(focus.toArray(), exterior, 45, az), eye = new THREE.Vector3(...camera.position);
+    const view = focus.clone().sub(eye).normalize(), u = new THREE.Vector3(...camera.up).normalize(), w = view.clone().cross(u).normalize();
+    let seen = 0, total = 0;
+    for (let i = -3; i <= 3; i += .75) for (let j = -3; j <= 3; j += .75) {
+      if (i * i + j * j > 9) continue;
+      const target = focus.clone().addScaledVector(u, i).addScaledVector(w, j);
+      const direction = target.clone().sub(eye).normalize(), hit = firstDrawn(inputs, {origin: eye, direction, label: ''}, 400);
+      total++;
+      const name = hit?.mesh ?? '', point = hit ? eye.clone().addScaledVector(direction, hit.distance) : null;
+      if (name === 'source-cavity-wall' || (name === 'source-surface:pial' && point.distanceTo(focus) < 4)) seen++;
+    }
+    sweep45.push([az, +(seen / total).toFixed(2)]);
+  }
+  console.log('SWEEP45', JSON.stringify(sweep45));
+}
+const result = {state: meta.position, boneResidual, boneRim, sweep45, cavity, stateId: meta.stateId, vacancy: scene.vacancyEnabled, brainShift: active, shiftedMeshes: [...shifted].map(m => m.name),
   sourceSummary: scene.summary(), sets: {}};
 for (const [name, rays] of Object.entries(sets)) {
   const rows = rays.map(ray => ({...auditRay(inputs, ray), origin: ray.origin.toArray(), direction: ray.direction.toArray()}));

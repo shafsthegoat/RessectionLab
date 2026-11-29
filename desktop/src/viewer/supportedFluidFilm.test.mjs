@@ -115,6 +115,8 @@ test('the wet coat lies on the cavity floor as a thin film, clear when the blood
   const tone=new THREE.Color(CLEAR_FLUID);
   assert.ok(Math.abs(rgba.getX(0)/rgba.getY(0)-tone.r/tone.g)<1e-6&&rgba.getW(0)<.3&&rgba.getW(0)>.05);
   assert.equal(clear.mesh.material.transparent,true);assert.equal(clear.mesh.material.depthWrite,false);
+  // One soft wet lobe: no clearcoat mirror over the wall's own.
+  assert.equal(clear.mesh.material.clearcoat,0);assert.ok(clear.mesh.material.roughness>=.25);
   // A known 2.1 % blood share tints it pink (green and blue absorbed), never grey.
   const pink=fluidCoat(view,source,1,.0213).mesh.geometry.getAttribute('color');
   assert.ok(pink.getX(0)>pink.getY(0)*1.1&&pink.getY(0)>pink.getZ(0)*0.9);

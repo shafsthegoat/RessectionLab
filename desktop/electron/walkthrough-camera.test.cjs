@@ -41,3 +41,13 @@ test('the oblique microscope path keeps the accepted RAS aim and working distanc
   assert(Math.abs(Math.acos(offset[2]/160)-20*Math.PI/180)<1e-9);
   assert(Math.abs(end.up.reduce((sum,v,i)=>sum+v*offset[i],0))<1e-9);
 });
+
+test('the standard looks include a 45 degree second look down the dural opening (azimuth 75)',async()=>{
+  const {STANDARD_MICROSCOPE_LOOKS,microscopeSweepCamera}=await import('./walkthrough-camera.mjs');
+  assert.deepEqual(Object.keys(STANDARD_MICROSCOPE_LOOKS),['top','tilt20','tilt45','wide']);
+  const look=STANDARD_MICROSCOPE_LOOKS.tilt45;
+  assert.equal(look.angleDeg,45);assert.equal(look.azimuthDeg,75);
+  const camera=microscopeSweepCamera([0,0,0],[0,0,1],look.angleDeg,look.azimuthDeg);
+  const d=Math.hypot(...camera.position);
+  assert.ok(Math.abs(camera.position[2]/d-Math.cos(45*Math.PI/180))<1e-9);
+});

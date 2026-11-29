@@ -31,11 +31,15 @@ test('the wall darkens with depth below the cavity mouth and its finish is insta
   assert.ok(Math.abs(depth[at(0, -8)] - 10) < 1e-6);
   const material = new THREE.MeshStandardMaterial();
   cavityWallFinish(material); cavityWallFinish(material);
-  const shader = {uniforms: {}, vertexShader: '#include <begin_vertex>', fragmentShader: '#include <color_fragment>\n#include <roughnessmap_fragment>\n#include <normal_fragment_maps>\n#include <clearcoat_normal_fragment_maps>'};
+  const shader = {uniforms: {}, vertexShader: '#include <begin_vertex>', fragmentShader: '#include <color_fragment>\n#include <roughnessmap_fragment>\n#include <normal_fragment_maps>\n#include <clearcoat_normal_fragment_maps>\n#include <lights_fragment_end>'};
   material.onBeforeCompile(shader, null);
   assert.equal(shader.vertexShader.match(/attribute float bloodFilm/g).length, 1);
   assert.match(shader.fragmentShader, /smoothstep\(\.3,7\.0,vCavityDepth\)/);
-  assert.match(shader.fragmentShader, /normal=normalize\(normal\+\.35\*jitter\)/);
+  assert.match(shader.fragmentShader, /normal=normalize\(normal\+\.2\*jitter\)/);
+  // Highlights: a roughness floor, and the specular falling off with depth (to 0.15 by 7 mm).
+  assert.match(shader.fragmentShader, /roughnessFactor=max\(/);
+  assert.match(shader.fragmentShader, /reflectedLight\.directSpecular\*=specDepth/);
+  assert.match(shader.fragmentShader, /mix\(1\.,0\.15,smoothstep\(\.3,7\.0,vCavityDepth\)\)/);
   // The clearcoat lobe is jittered too (it otherwise uses the flat geometry normal: a square glint).
-  assert.match(shader.fragmentShader, /clearcoatNormal=normalize\(clearcoatNormal\+\.35\*/);
+  assert.match(shader.fragmentShader, /clearcoatNormal=normalize\(clearcoatNormal\+\.2\*/);
 });

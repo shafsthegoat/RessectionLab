@@ -35,6 +35,9 @@ export const OOZE_DENSITY_SIGMA_MM = 1.2;
 /** Darkening at depth: fraction of the rim brightness kept at and beyond `CAVITY_DEPTH_FALLOFF_MM`. */
 export const CAVITY_FLOOR_BRIGHTNESS = .42;
 export const CAVITY_DEPTH_FALLOFF_MM = 7;
+/** Fraction of the lamp's specular reflection kept at and beyond the falloff depth, and the wall's
+ * roughness floor (wet tissue: small soft highlights, never a mirror). */
+export const CAVITY_FLOOR_SPECULAR = .15, CAVITY_WET_ROUGHNESS = .34;
 /** Streak geometry (mm): spot radius, streak half-width and the length over which a streak thins out. */
 export const OOZE_SPOT_MM = .45, OOZE_STREAK_HALF_WIDTH_MM = .28, OOZE_STREAK_LENGTH_MM = 4.5, CLOT_PATCH_MM = .6;
 
@@ -121,21 +124,33 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial) {
           // Fresh blood: a wet red film over the tissue, deeper red where it is thicker.
           diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.42,.035,.03)*(.75+.35*wallNoise(vWallRest*5.))*mix(1.,.8,blood),blood*.85);
         }`)
+        // Wet but not mirror-like: a roughness floor keeps highlights small and soft.
         .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        roughnessFactor=mix(roughnessFactor,.22,clamp(vBlood,0.,1.));
+        roughnessFactor=max(mix(roughnessFactor,${CAVITY_WET_ROUGHNESS.toFixed(2)},clamp(vBlood,0.,1.)),${CAVITY_WET_ROUGHNESS.toFixed(2)});
         roughnessFactor=mix(roughnessFactor,.85,clamp(vClot,0.,1.)*(1.-clamp(vBlood,0.,1.)));`)
+        // A fine, low perturbation: glints break into specks on convexities instead of long worms.
         .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         {
-          vec3 jitter=vec3(wallNoise(vWallRest*1.9),wallNoise(vWallRest*1.9+11.),wallNoise(vWallRest*1.9+23.))-.5;
-          normal=normalize(normal+.35*jitter);
+          vec3 jitter=vec3(wallNoise(vWallRest*4.2),wallNoise(vWallRest*4.2+11.),wallNoise(vWallRest*4.2+23.))-.5;
+          normal=normalize(normal+.2*jitter);
         }`)
         // The clearcoat lobe uses the unperturbed geometry normal: jitter it too, or a flat cavity
         // floor reflects the coaxial lamp as a crisp square highlight.
         .replace('#include <clearcoat_normal_fragment_maps>', `#include <clearcoat_normal_fragment_maps>
         #ifdef USE_CLEARCOAT
-        clearcoatNormal=normalize(clearcoatNormal+.35*(vec3(wallNoise(vWallRest*1.9),wallNoise(vWallRest*1.9+11.),wallNoise(vWallRest*1.9+23.))-.5));
-        #endif`);
+        clearcoatNormal=normalize(clearcoatNormal+.2*(vec3(wallNoise(vWallRest*4.2),wallNoise(vWallRest*4.2+11.),wallNoise(vWallRest*4.2+23.))-.5));
+        #endif`)
+        // The lamp's reflection falls off with depth below the mouth like the diffuse light, more steeply,
+        // and the clearcoat lobe is kept weak (the wet coat over it is its one wet lobe).
+        .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+        {
+          float specDepth=mix(1.,${CAVITY_FLOOR_SPECULAR.toFixed(2)},smoothstep(.3,${CAVITY_DEPTH_FALLOFF_MM.toFixed(1)},vCavityDepth));
+          reflectedLight.directSpecular*=specDepth;reflectedLight.indirectSpecular*=specDepth;
+          #ifdef USE_CLEARCOAT
+          clearcoatSpecularDirect*=.35*specDepth;clearcoatSpecularIndirect*=.35*specDepth;
+          #endif
+        }`);
   };
-  material.customProgramCacheKey = () => key + '/cavity-wall-finish-v3';
+  material.customProgramCacheKey = () => key + '/cavity-wall-finish-v4';
   material.needsUpdate = true;
 }

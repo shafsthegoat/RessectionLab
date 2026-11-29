@@ -60,19 +60,23 @@ class PartBuilder {
   source: number[] = [];
   between: number[] = [];
   cut: number[] = [];
-  private map = new Map<number, number>();
+  private map: Int32Array;
   private edges = new Map<string, number>();
   private p: Float32Array;
   private n: Float32Array;
-  constructor(p: Float32Array, n: Float32Array) {
+  /** Optional exact crossing along an edge (the linear estimate given), e.g. a root of the true field. */
+  private exact?: (a: number, b: number, linear: number) => number;
+  constructor(p: Float32Array, n: Float32Array, exact?: (a: number, b: number, linear: number) => number) {
     this.p = p;
     this.n = n;
+    this.map = new Int32Array(p.length / 3).fill(-1);
+    this.exact = exact;
   }
   vertex(v: number) {
-    let out = this.map.get(v);
-    if (out === undefined) {
+    let out = this.map[v];
+    if (out < 0) {
       out = this.source.length;
-      this.map.set(v, out);
+      this.map[v] = out;
       this.positions.push(this.p[3 * v], this.p[3 * v + 1], this.p[3 * v + 2]);
       this.normals.push(this.n[3 * v], this.n[3 * v + 1], this.n[3 * v + 2]);
       this.source.push(v);
@@ -84,6 +88,8 @@ class PartBuilder {
     const key = a < b ? `${a},${b}` : `${b},${a}`;
     let out = this.edges.get(key);
     if (out === undefined) {
+      // The same edge seen from either side gets the same point: solve from the lower index.
+      if (this.exact) t = a < b ? this.exact(a, b, t) : 1 - this.exact(b, a, 1 - t);
       out = this.source.length;
       this.edges.set(key, out);
       const nx = [0, 1, 2].map((k) => this.n[3 * a + k] * (1 - t) + this.n[3 * b + k] * t), len = Math.hypot(nx[0], nx[1], nx[2]) || 1;
@@ -93,6 +99,15 @@ class PartBuilder {
       this.between.push(a, b, t);
     }
     return out;
+  }
+  /** Map source vertex i to output vertex i for all `n` source vertices (positions copied in bulk). */
+  identity(n: number) {
+    this.positions = Array.from(this.p.subarray(0, 3 * n));
+    this.normals = Array.from(this.n.subarray(0, 3 * n));
+    this.source = Array.from({length: n}, (_, i) => i);
+    this.between = new Array(3 * n);
+    for (let i = 0; i < n; i++) { this.between[3 * i] = i; this.between[3 * i + 1] = i; this.between[3 * i + 2] = 0; }
+    for (let i = 0; i < n; i++) this.map[i] = i;
   }
   finish(): MeshPart {
     return {positions: Float32Array.from(this.positions), normals: Float32Array.from(this.normals), indices: Uint32Array.from(this.indices),
@@ -122,6 +137,28 @@ function clipTriangle(out: PartBuilder, tri: [number, number, number], value: (v
     out.indices.push(ab, vb, vc, ab, vc, ac);
     out.cut.push(ac, ab);
   }
+}
+
+/** Keep the part of a sheet where `value` ≥ 0, cutting crossed triangles exactly along the interpolated
+ * zero line (marching triangles). Contour vertices are shared between the triangles on either side of
+ * an edge; `cutEdges` lists the contour in triangle winding order. */
+export function clipSheet(positions: Float32Array, normals: Float32Array, triangles: ArrayLike<number>, value: ArrayLike<number>,
+  crossing?: (a: number, b: number, linear: number) => number) {
+  // Every source vertex keeps its index (output vertex i is source vertex i); crossing vertices follow.
+  // Whole triangles are copied without the builder, so a large sheet with a small cut stays cheap.
+  const n = positions.length / 3, out = new PartBuilder(positions, normals, crossing), at = (v: number) => value[v];
+  out.identity(n);
+  const whole: number[] = [];
+  for (let t = 0; t + 2 < triangles.length; t += 3) {
+    const a = triangles[t], b = triangles[t + 1], c = triangles[t + 2], va = value[a], vb = value[b], vc = value[c];
+    if (va >= 0 && vb >= 0 && vc >= 0) { whole.push(a, b, c); continue; }
+    if (va < 0 && vb < 0 && vc < 0) continue;
+    clipTriangle(out, [a, b, c], at, 0);
+  }
+  const part = out.finish();
+  const indices = new Uint32Array(whole.length + part.indices.length);
+  indices.set(whole); indices.set(part.indices, whole.length);
+  return {...part, indices};
 }
 
 /** Split a sheet along a cut: the flap keeps value ≥ +gap, the fixed side value ≤ −gap.

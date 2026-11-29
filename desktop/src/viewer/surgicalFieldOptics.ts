@@ -134,8 +134,8 @@ export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:numb
   geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
   geometry.setAttribute('color',new THREE.Float32BufferAttribute(colors,4));
   geometry.setAttribute('normal',new THREE.Float32BufferAttribute(normals,3));
-  const material=new THREE.MeshPhysicalMaterial({vertexColors:true,transparent:true,depthWrite:false,roughness:.05,metalness:0,
-    clearcoat:1,clearcoatRoughness:.16,specularIntensity:1,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
+  const material=new THREE.MeshPhysicalMaterial({vertexColors:true,transparent:true,depthWrite:false,roughness:.3,metalness:0,
+    clearcoat:0,specularIntensity:.55,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
   // A fluid surface over irregular tissue: a fine normal ripple breaks the lamp's highlight into glints.
   const previous=material.onBeforeCompile;
   material.onBeforeCompile=(shader,renderer)=>{
@@ -152,7 +152,7 @@ export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:numb
       clearcoatNormal=normalize(clearcoatNormal+.3*(vec3(coatNoise(vCoatRest*4.5),coatNoise(vCoatRest*4.5+7.),coatNoise(vCoatRest*4.5+19.))-.5));
       #endif`);
   };
-  material.customProgramCacheKey=()=>'field-wet-coat-v4';
+  material.customProgramCacheKey=()=>'field-wet-coat-v5';
   const mesh=new THREE.Mesh(geometry,material);
   mesh.name='field:wet-coat';mesh.raycast=()=>{};mesh.renderOrder=2;
   placeInSourceFrame(mesh,view.scene.affine);
@@ -298,6 +298,7 @@ export class SurgicalFieldResources {
   private filmBinding='';
   private filmVisible=false;
   private stockVisibility=new Map<THREE.Object3D,boolean>();
+  private debrisAudit?:boolean;
   private wet?:ReturnType<typeof wetTexture>;
   private current:Field=null;
   readonly work={fluidBuilds:0,debrisBuilds:0,wetTextureBuilds:0,unchanged:0};
@@ -315,7 +316,7 @@ export class SurgicalFieldResources {
     const ground=binding&&!(!audit&&coatFloor)?filmAuthority:undefined;
     const colorChanged=this.bloodShare===null||share===null?this.bloodShare!==share:Math.abs(this.bloodShare-share)>.02;
     const updateFluid=!sameGrid||colorChanged||this.modeledBlood!==modeledBlood||!sameFieldEntries(this.fluidLedger,view.fluid);
-    const updateDebris=!sameGrid||!sameFieldEntries(this.debrisLedger,view.debris);
+    const updateDebris=!sameGrid||!sameFieldEntries(this.debrisLedger,view.debris)||this.debrisAudit!==audit;
     const updateFilm=(!!ground||!!this.filmAuthority)&&
       (updateFluid||binding!==this.filmBinding||ground!==this.filmAuthority);
     // The wet coat is rebuilt with the local fluid (or its floor); a remote change of the ledger's blood
@@ -351,7 +352,13 @@ export class SurgicalFieldResources {
         const free=fluid&&attached?fluid.filter(({cell:[i,j,k]})=>!lined(i,j,k)):fluid;
         if(free?.length){newFluid=fieldComponent(view.scene,free,capacity,true,share,modeledBlood);}
         if(fluid?.length)wet=wetTexture(fluid,capacity);
-        if(updateDebris)newDebris=fieldComponent(view.scene,samples(view.debris,view.scene.shape),capacity,false);
+        // In the ordinary microscope the ledger's bone dust standing in the drilled-out bone cells themselves
+        // (one full cell per removed cell) is not drawn as blobs filling the kerf; the teaching audit keeps it.
+        if(updateDebris){
+          const removed=audit?null:new Set(view.removed??[]),[,ny,nz]=view.scene.shape;
+          const dust=samples(view.debris,view.scene.shape).filter(({cell:[i,j,k]})=>!removed?.has((i*ny+j)*nz+k));
+          newDebris=fieldComponent(view.scene,dust,capacity,false);
+        }
         if(updateFilm&&ground){
           newFilm=this.filmResolver.update(view,ground,capacity);
           if(newFilm){
@@ -393,7 +400,7 @@ export class SurgicalFieldResources {
         this.current={group,texture:this.wet?.texture??null,worldToCell:grid.invert(),origin:this.wet?.origin??new THREE.Vector3()};
       }else {this.current?.group.removeFromParent();this.current=null;}
     }else this.work.unchanged++;
-    this.scene=view.scene;this.sourceCaseHash=sourceCaseHash;this.fluidLedger=view.fluid;this.debrisLedger=view.debris;
+    this.scene=view.scene;this.sourceCaseHash=sourceCaseHash;this.fluidLedger=view.fluid;this.debrisLedger=view.debris;this.debrisAudit=audit;
     this.bloodShare=share;this.modeledBlood=modeledBlood;this.filmAuthority=ground;this.filmBinding=binding;
     if(this.current)this.current.group.userData.fieldSummary={stateId:view.stateId,
       ...(view.operativeExposureV1?{fluidOrigin:modeledBlood?'modeled blood only':share===null?'local composition unknown':share>=1?'vascular sources only':share>0?`mixed, ${Math.round(100*share)}% blood overall`:'mixed or unknown'}:{}),fluidCells:this.fluid?.cells??0,

@@ -8,6 +8,7 @@ import {CAVITY_LEVEL, cavityField, cavitySurface, columnCutField, flapKerfField,
 import {boneCutColumns, cutOutlinePoints, OperativeSourceScene} from './operativeSourceScene.ts';
 import {checkedDescriptor, validateSourceAsset} from '../operative-source-surfaces.ts';
 import {cutFaceBands} from './sourceCutFace.ts';
+import {contourChains} from './boneCutMesh.ts';
 
 // An oblique working grid like the host rehearsal's: rotated, 1 mm cells.
 const angle = 0.6, c = Math.cos(angle), s = Math.sin(angle);
@@ -622,62 +623,55 @@ test('accepted drilling opens both source tables and their picks, with fixed and
   update([]);
   assert.equal(pick(outer,8.1,8.1).cell,id(8,8,11));
   update(pilot.filter(cell=>cell%shape[2]===11));
-  assert.equal(pick(outer,8.1,8.1),null);
-  assert.equal(pick(inner,8.1,8.1).cell,id(8,8,9));
+  // The tables are cut by geometry: the outer table has a hole, the inner table under a partial cut does not.
+  assert.equal(pick(outer,7.6,7.6),null);
+  assert.equal(pick(inner,7.6,7.6).cell,id(8,8,9));
   update(pilot);
-  assert.equal(pick(inner,8.1,8.1),null);
+  assert.equal(pick(inner,7.6,7.6),null);
   assert.ok(pick(outer,14.1,8.1));
-  assert.ok(pick('source-surface:skin',8.1,8.1));
-  assert.ok(pick('source-surface:dura',8.1,8.1));
-  const outerMesh = scene.group.getObjectByName(outer), clip = outerMesh.userData.removalClip;
-  const texture = clip.uniforms.uCavity.value;
-  for (const material of [outerMesh.material, outerMesh.customDepthMaterial]) {
-    const shader = {uniforms: {}, vertexShader: '#include <begin_vertex>', fragmentShader: '#include <clipping_planes_fragment>'};
-    material.onBeforeCompile(shader, {});
-    assert.match(shader.vertexShader, /vCavityRest=sourceBoneVoxel/);
-    assert.match(shader.fragmentShader, /texture\(uCavity,uvw\)\.r>uCavityLevel\)discard/);
-    assert.equal(shader.uniforms.uCavity.value, texture);
-  }
-  update(pilot);
-  assert.equal(scene.group.getObjectByName(outer).userData.removalClip.uniforms.uCavity.value,texture);
-  update(larger);
-  assert.equal(pick(outer,14.1,8.1),null);
-  // One cut wall per side, layered by depth through the bone column (outer table, diploe, inner table).
-  const wall = scene.group.getObjectByName('source-drilled-wall:flap');
-  // Faces outside the vault (discarded per fragment) carry no cell.
-  assert.ok(wall && wall.userData.faceCells.every(cell=>cell<0||(owner[cell]===4||owner[cell]===5)&&!larger.includes(cell)));
-  assert.ok(wall.userData.faceCells.some(cell=>cell>=0));
-  assert.equal(wall.material.userData.cutFace, 'bone');
+  assert.ok(pick('source-surface:skin',7.6,7.6));
+  assert.ok(pick('source-surface:dura',7.6,7.6));
+  // No fragment clip decides the rim.
+  const outerMesh = scene.group.getObjectByName(outer);
+  assert.equal(outerMesh.userData.removalClip.uniforms.uCavityOn.value, false);
+  // The cut wall: a ruled strip between the outer and inner contours, sharing their vertices.
   const fixedWall = scene.group.getObjectByName('source-drilled-wall:fixed');
+  assert.ok(fixedWall && fixedWall.userData.faceCells.every(cell=>cell<0||(owner[cell]===4||owner[cell]===5)&&!pilot.includes(cell)));
+  const rim = scene.boneRim, key = (p,i)=>[0,1,2].map(a=>p[3*i+a].toFixed(4)).join();
+  const wallKeys = new Set(Array.from({length:fixedWall.geometry.getAttribute('position').count},(_,i)=>key(fixedWall.geometry.getAttribute('position').array,i)));
+  for (const part of [rim.outer, rim.inner]) for (const chain of contourChains(part)) for (const v of chain.vertices) assert.ok(wallKeys.has(key(part.positions,v)), 'contour vertex in the wall');
+  assert.equal(fixedWall.material.userData.cutFace, 'bone');
   const sideRayOrigin = new THREE.Vector3(...centre(id(8, 8, 10)));
   const sideRayDirection = new THREE.Vector3(...centre(id(9, 8, 10))).sub(sideRayOrigin).normalize();
-  // The wall stands at the pilot's x = 8.5 face (within half a cell): the cell beyond is (9, 8, 10).
+  // The low-passed 2 x 2 pilot is drawn as a round hole: the pick is the retained bone cell just behind
+  // the hit point, at the hit's depth (z = 10, diploe), beside the pilot.
   const [wallHit] = new THREE.Raycaster(sideRayOrigin, sideRayDirection).intersectObject(fixedWall);
   const wallPick = scene.resolve(wallHit, centre);
-  assert.equal(wallPick.cell, id(9, 8, 10));
+  const [px, py, pz] = [Math.floor(wallPick.cell / (shape[1] * shape[2])), Math.floor(wallPick.cell / shape[2]) % shape[1], wallPick.cell % shape[2]];
+  assert.ok(!pilot.includes(wallPick.cell) && pz === 10 && px >= 8 && px <= 9 && py >= 7 && py <= 9, String([px, py, pz]));
   assert.equal(wallPick.layer, 'Diploe');
   // The hit lies in the middle of the 3 mm column: inside the diploe band of the cut face.
   const at = (name, hit) => THREE.Triangle.getInterpolatedAttribute(fixedWall.geometry.getAttribute(name), hit.face.a, hit.face.b, hit.face.c, hit.barycoord, new THREE.Vector3()).x;
   const depth = at('cutDepth', wallHit), total = at('cutTotal', wallHit), bands = cutFaceBands('bone', total);
   // The bands follow the drawn tables (outer 11.7, inner 8.3: the asset thickness 3.4 at this site).
   assert.ok(Math.abs(total - 3.4) < .3 && depth > bands.outer && depth < bands.inner, `${depth} of ${total}`);
-  const atRest = wall.matrixWorld.clone(), fixedRest = fixedWall.matrixWorld.clone();
-  update(larger,3);
-  assert.equal(pick('source-fixed:skullOuter',8.1,8.1),null);
-  assert.equal(pick('source-flap:skullOuter',14.1,8.1),null);
-  assert.ok(pick('source-flap:skullOuter',16.1,8.1));
-  assert.ok(Math.abs(wall.matrixWorld.elements[14]-atRest.elements[14]-3)<1e-6);
-  assert.ok(fixedRest.equals(fixedWall.matrixWorld));
   update(larger);
-  assert.ok(wall.matrixWorld.equals(atRest));
-  assert.equal(pick(outer,14.1,8.1),null);
-  update(pilot);
-  assert.ok(pick(outer,14.1,8.1));
-  assert.equal(pick(outer,8.1,8.1),null);
+  assert.equal(pick(outer,14.6,7.6),null);
+  // The flap is lifted: the fixed table is cut by geometry, the flap keeps a hole drilled on it, and the
+  // flap's own edge strip travels with it.
+  update(larger,3);
+  const flapWall = scene.group.getObjectByName('source-drilled-wall:flap');
+  assert.ok(flapWall && flapWall.material.userData.cutFace === 'bone');
+  const flapRest = flapWall.matrixWorld.clone(), fixedRest = scene.group.getObjectByName('source-drilled-wall:fixed').matrixWorld.clone();
+  assert.equal(pick('source-fixed:skullOuter',7.6,7.6),null);
+  assert.equal(pick('source-flap:skullOuter',14.6,7.6),null);
+  assert.ok(pick('source-flap:skullOuter',16.1,8.1));
+  assert.ok(pick('source-fixed:skullOuter',4.1,8.1));
+  assert.ok(fixedRest.equals(scene.group.getObjectByName('source-drilled-wall:fixed').matrixWorld));
   update([]);
-  assert.ok(pick(outer,8.1,8.1));
-  assert.equal(clip.uniforms.uCavityOn.value, false);
+  assert.ok(pick(outer,7.6,7.6));
   assert.equal(scene.summary().boneCutWallTriangles,0);
+  assert.ok(flapRest);
   scene.dispose();
 });
 

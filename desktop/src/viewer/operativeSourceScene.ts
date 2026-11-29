@@ -27,11 +27,12 @@ import {ExposureBodyTransport} from './exposureBodySurface.ts';
 import {bodyIsDisplaced, sourceCenter, sourceVoxel} from './exposureAnatomy.ts';
 import {placeInSourceFrame} from './sceneGeometry.ts';
 import {tractColor} from './tractDisplay.ts';
-import {bindToBody, directionToVoxel, fillSmallHoles, foldVertices, hingeFoldProfile, kerfWall, normalsToVoxel, PlanarLoop, partAttribute, rasToVoxel, sheetEdgeWall, splitSheet, transportVertices, voxelToRas,
+import {bindToBody, clipSheet, directionToVoxel, fillSmallHoles, foldVertices, hingeFoldProfile, kerfWall, normalsToVoxel, PlanarLoop, partAttribute, rasToVoxel, sheetEdgeWall, splitSheet, transportVertices, voxelToRas,
   type BodyBinding, type HingeFold, type MeshPart} from './sourceSurfaceGeometry.ts';
 import {boneSurfaceFinish, cutFaceFinish, duraSheetFinish, type CutFaceKind} from './sourceCutFace.ts';
 import {bleedingFilms, cavityDepths, cavityTissueClass, cavityWallFinish, CAVITY_TISSUE_COLORS, type CavityTissue, type OozeSite} from './cavityWallFinish.ts';
 import {ScalpIncision} from './scalpIncision.ts';
+import {alignChain, contourChains, orientTriangles, smoothContour, triangulatePolygon, zipper} from './boneCutMesh.ts';
 import {operativeJoinedBore, operativeVesselWall, ordinaryVesselSourceExterior, type VesselLumenSegment} from './operativeVesselLumen.ts';
 import {cavityField, cavitySurface, cavityWallField, columnCutField, flapKerfField, distanceToRemovedBoundary, relaxCavityWall, removalOccupancy, sampleCavity, CAVITY_LEVEL, CAVITY_STEP, type CavityField} from './sourceCavityField.ts';
 import {sameArray} from './surgicalDisplayInputs.ts';
@@ -282,6 +283,9 @@ export const CAVITY_RELAX_ROUNDS = 24;
  * (0: at their own position; the field already includes the open space over the cut, so it crosses the
  * pia at the mouth and the pial edge and the wall's top are one curve). */
 export const CAVITY_PIA_PROBE_CELLS = 0;
+/** In-plane low-pass of the removed bone columns whose iso-line cuts the skull tables, and the arc-length
+ * σ (mm) over which the cut edge is smoothed along the table (vertices slide along their own edges). */
+export const BONE_TABLE_CUT_SIGMA_CELLS = 0.7, BONE_RIM_SMOOTH_MM = 1.5;
 /** Cells of open space outside the brain over a removed brain cell that join the cavity field. */
 export const CAVITY_OPENING_CELLS = 1.5;
 /** White matter and tumour surfaces are clipped at this fraction of the cavity level, so their cut edge
@@ -343,6 +347,45 @@ export function cavityWallKeep(positions: Float32Array, normals: Float32Array, p
     keep[v] = depth - CAVITY_PIA_PROBE_CELLS * t * t * (3 - 2 * t);
   }
   return keep;
+}
+
+/** A table sheet relaxed around a cut field's box (Laplacian, `TABLE_RELAX_ROUNDS` rounds), the step tapering from 1 well
+ * inside the box to 0 four cells outside it; the sheet's adjacency is cached on `base`. */
+const TABLE_RELAX_ROUNDS = 20, TABLE_RELAX_PASS = [.5];
+function relaxTableAround(base: {positions: Float32Array; indices: ArrayLike<number>; adjacency?: {offsets: Int32Array; list: Int32Array}}, field: CavityField) {
+  const n = base.positions.length / 3;
+  if (!base.adjacency) {
+    const degree = new Int32Array(n + 1), I = base.indices;
+    for (let t = 0; t < I.length; t++) degree[I[t] + 1] += 2;
+    for (let v = 0; v < n; v++) degree[v + 1] += degree[v];
+    const list = new Int32Array(degree[n]), fill = degree.slice(0, n);
+    for (let t = 0; t + 2 < I.length; t += 3) for (let k = 0; k < 3; k++) {
+      const a = I[t + k], b = I[t + (k + 1) % 3], c = I[t + (k + 2) % 3];
+      list[fill[a]++] = b; list[fill[a]++] = c;
+    }
+    base.adjacency = {offsets: degree, list};
+  }
+  const {offsets, list} = base.adjacency, P = Float32Array.from(base.positions);
+  const lo = field.origin, hi = field.size.map((m, a) => field.origin[a] + (m - 1) * field.step), margin = 4;
+  const weight = new Float32Array(n), active: number[] = [];
+  for (let v = 0; v < n; v++) {
+    const d = Math.min(...[0, 1, 2].map(a => Math.min(P[3 * v + a] - (lo[a] - margin), (hi[a] + margin) - P[3 * v + a])));
+    if (d <= 0) continue;
+    weight[v] = Math.min(1, d / margin); active.push(v);
+  }
+  const step = new Float32Array(3 * n);
+  for (let r = 0; r < TABLE_RELAX_ROUNDS; r++) for (const factor of TABLE_RELAX_PASS) {
+    for (const v of active) {
+      const from = offsets[v], to = offsets[v + 1];
+      if (to <= from) continue;
+      let x = 0, y = 0, z = 0;
+      for (let k = from; k < to; k++) { const u = list[k]; x += P[3 * u]; y += P[3 * u + 1]; z += P[3 * u + 2]; }
+      const m = to - from, f = factor * weight[v];
+      step[3 * v] = f * (x / m - P[3 * v]); step[3 * v + 1] = f * (y / m - P[3 * v + 1]); step[3 * v + 2] = f * (z / m - P[3 * v + 2]);
+    }
+    for (const v of active) { P[3 * v] += step[3 * v]; P[3 * v + 1] += step[3 * v + 1]; P[3 * v + 2] += step[3 * v + 2]; }
+  }
+  return P;
 }
 
 /** Nearest-point lookup in a bucket grid of voxel points (bucket edge `size` cells, numeric keys). */
@@ -605,6 +648,8 @@ export class OperativeSourceScene {
   private cutBoneCells = new Set<number>();
   private removedSourceCells: ReadonlySet<number> = new Set();
   private boneWalls: Array<{piece: Piece; onFlap: boolean}> = [];
+  /** The cut tables of the visible side and their field (inspection and audits). */
+  boneRim: {outer: MeshPart; inner: MeshPart; field: CavityField; displaced: boolean} | null = null;
   private boneWallTransport?: ExposureBodyTransport;
   private boneWallOwner?: Uint16Array;
   private boneRegions = new Set<number>();
@@ -914,6 +959,7 @@ export class OperativeSourceScene {
     const innerLoop = outline?.inner ? new PlanarLoop(rasToVoxel(outline.inner.points, this.affine), this.outwardVoxel) : null;
     const outerLoop = outline ? new PlanarLoop(rasToVoxel(outline.outer.points, this.affine), this.outwardVoxel) : null;
     const hingeAt = (p: ArrayLike<number>) => (outline && outerLoop ? outline.outer.hinge[outerLoop.query(p).index] : 0);
+    const flapTables = new Map<string, MeshPart>();
     for (const surfaceName of surfaces) {
       const surface = this.surfaces.get(surfaceName as SourceSurface['name']);
       if (!surface?.bodyEdgeMm) continue;
@@ -930,6 +976,7 @@ export class OperativeSourceScene {
       fixedPiece.mesh.name = `source-fixed:${surface.name}`;
       display.fixed.push(fixedPiece);
       if (name === 'dura') this.bindVacancy(fixedPiece.mesh, true);
+      if (name === 'bone') flapTables.set(surface.name, flap);
       const flapPiece = this.flapPiece(flap, partAttribute(flap, edge), intact.layer, intact.kind, 'surface', cellsOfPart(flap, surface.ownerCells.map((c, i) => (c >= 0 ? c : surface.cells[i])) as Int32Array), body, view, (i) => flap.source[i] < 0 || edge[flap.source[i]] > 0);
       flapPiece.piece.mesh.name = `source-flap:${surface.name}`;
       display.flaps.push(flapPiece);
@@ -972,6 +1019,10 @@ export class OperativeSourceScene {
         }
       }
     }
+    // The bone flap's edge: a ruled strip between its outer and inner table edges (shared positions),
+    // carried with the flap.
+    const flapOuter = flapTables.get('skullOuter'), flapInner = flapTables.get('skullInner');
+    if (name === 'bone' && flapOuter && flapInner) this.buildFlapEdgeWall(flapOuter, flapInner, body, view);
     // The scalp flap's underside: the outer table under the scalp outline, carried with the scalp.
     if (name === 'scalp' && innerLoop) {
       const skull = this.surfaces.get('skullOuter');
@@ -1437,18 +1488,10 @@ export class OperativeSourceScene {
       // Along a bone flap the kerf is a band of constant width just outside its smooth outline.
       const field = Math.abs(this.outwardVoxel[2]) <= 0.999 ? cavityField(removalOccupancy(cells), this.shape)
         : flapCells?.length ? flapKerfField(cells, flapCells, this.shape, undefined, through) : columnCutField(cells, this.shape);
-      this.boneClip.set(field);
       this.boneField = field;
-      for (const {piece} of this.boneWalls) {
-        piece.mesh.removeFromParent();
-        piece.mesh.geometry.dispose();
-        (piece.mesh.material as THREE.Material).dispose();
-        this.pieces.splice(this.pieces.indexOf(piece), 1);
-      }
-      this.boneWalls = [];
-      if (field && owner) this.buildBoneWalls(field, owner, bone.transport, flapCells);
     }
     if (cutChanged || bone.displaced !== this.boneWallDisplaced) {
+      const started = performance.now();
       this.boneWallDisplaced = bone.displaced;
       // With the flap free the fixed skull is also open through the flap's columns (no fixed bone there).
       let fixedField = this.boneField;
@@ -1456,136 +1499,324 @@ export class OperativeSourceScene {
         const open = new Set([...cells, ...flapCells]);
         fixedField = flapKerfField(open, flapCells, this.shape, undefined, boneCutColumns(open, [], owner, this.boneRegions, this.shape, this.outwardVoxel[2]).through);
       }
-      this.fixedBoneClip.set(fixedField);
-    }
-    // Put each face on the side that owns its remaining bone. A held flap can move
-    // back through a prior screen location without filling the pilot in the fixed skull.
-    if (bone.transport?.rest.length) {
-      const transport = bone.transport;
-      const motion = new THREE.Matrix4().makeRotationFromQuaternion(transport.rotation[0]);
-      motion.setPosition(transport.point(new THREE.Vector3(), 0));
-      for (const {piece, onFlap} of this.boneWalls) if (onFlap) {
-        placeInSourceFrame(piece.mesh, this.affine);
-        piece.mesh.matrix.premultiply(motion);
+      // The tables are cut by geometry (below); the fixed skull has no fragment clip. The lifted flap keeps
+      // a clip only for holes drilled within the flap itself (its rim is the planned outline, cut exactly).
+      this.fixedBoneClip.set(null);
+      const flapColumns = new Set((flapCells ?? []).map(c => Math.floor(c / this.shape[2])));
+      const onFlap = [...cells].filter(c => flapColumns.has(Math.floor(c / this.shape[2])));
+      this.boneClip.set(bone.displaced && onFlap.length && Math.abs(this.outwardVoxel[2]) > 0.999 ? columnCutField(onFlap, this.shape) : null);
+      for (const {piece} of this.boneWalls) {
+        piece.mesh.removeFromParent();
+        piece.mesh.geometry.dispose();
+        (piece.mesh.material as THREE.Material).dispose();
+        this.pieces.splice(this.pieces.indexOf(piece), 1);
       }
+      this.boneWalls = [];
+      // The tables are cut along the iso-line of the engine's removed bone columns (σ 0.7 cell, open from the
+      // removed bottom up), smoothed along the cut: before the flap moves the intact tables; once it is free
+      // the whole fixed table, with the flap's columns open too (no fixed bone there).
+      let cutField = this.boneField, innerField = this.boneField;
+      if (owner && Math.abs(this.outwardVoxel[2]) > 0.999 && cells.size) {
+        const open = bone.displaced && flapCells?.length ? new Set([...cells, ...flapCells]) : cells;
+        const openThrough = boneCutColumns(open, bone.displaced || !flapCells ? [] : flapCells, owner, this.boneRegions, this.shape, this.outwardVoxel[2]).through;
+        cutField = columnCutField(open, this.shape, BONE_TABLE_CUT_SIGMA_CELLS, undefined, openThrough);
+        // The inner table is cut only under columns cut through the whole vault (the same low-pass), so its
+        // edge lies under the outer edge along the cut columns and the floor of a partial cut stays bone.
+        const nz = this.shape[2], throughCells = [...open].filter(c => openThrough.has(Math.floor(c / nz)));
+        innerField = throughCells.length ? columnCutField(throughCells, this.shape, BONE_TABLE_CUT_SIGMA_CELLS, undefined, openThrough) : null;
+      } else if (bone.displaced) cutField = innerField = fixedField;
+      const columnar = !!owner && Math.abs(this.outwardVoxel[2]) > 0.999 && cells.size > 0;
+      const side = this.cutBoneTables(bone.displaced ? bone.fixed : bone.intact, cutField, innerField, columnar), sideField = cutField;
+      const wallStarted = performance.now();
+      if (sideField && owner && side.outer && side.inner) this.buildBoneCutWall(side.outer, side.inner, sideField, owner);
+      this.timings.boneWallMs = performance.now() - wallStarted;
+      this.boneRim = sideField && side.outer && side.inner ? {outer: side.outer, inner: side.inner, field: sideField, displaced: bone.displaced} : null;
+      this.timings.boneCutMs = performance.now() - started;
     }
   }
 
-  /** The bone cut wall: the isosurface of the cut's field, kept per fragment between the drawn outer and
-   * inner tables (signed `cutDepth` from the outer table, `cutTotal` the vault there), with the three
-   * bands of the cut face. No triangle is selected by its cell, so the rim has no cell-shaped edge: its
-   * top is where the isosurface meets the outer table, which the same field clips. The lifted flap takes
-   * the faces on its side of the cut (behind which lies a flap column). */
-  private buildBoneWalls(field: CavityField, owner: Uint16Array, transport?: ExposureBodyTransport, flapCells?: readonly number[]) {
-    const surface = cavitySurface(field);
-    const relaxed = relaxCavityWall(surface.positions, surface.indices, surface.normals, 6, 0.45,
-      p => distanceToRemovedBoundary(p, this.cutBoneCells, this.shape, 1));
-    const tables = this.tableDepths(relaxed.positions, true);
-    if (!tables) return this.buildBoneWallsByCell(surface, relaxed, owner, transport);
-    smoothAttribute(tables.depth, surface.indices, 10);
-    smoothAttribute(tables.total, surface.indices, 10);
-    const [nx, ny, nz] = this.shape, spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1;
-    const flapColumns = transport && flapCells?.length ? new Set(flapCells.map(cell => Math.floor(cell / nz))) : null;
-    const sides = new Map<boolean, {indices: number[]; cells: number[]}>();
-    const {positions, normals, indices} = surface;
-    for (let t = 0; t < indices.length; t += 3) {
-      const a = indices[t], b = indices[t + 1], c = indices[t + 2];
-      // Wholly outside the vault (above the outer or below the inner table, with a cell of margin): skip.
-      if ([a, b, c].every(v => tables.depth[v] < -1) || [a, b, c].every(v => tables.depth[v] > tables.total[v] + 1)) continue;
-      // The bone behind the face (the field normal points into remaining tissue), for picks and the side.
-      let cell = -1, column = -1;
-      for (const reach of [.75, 1.25, 2, 3]) {
-        const p = [0, 1, 2].map(k => (positions[3 * a + k] + positions[3 * b + k] + positions[3 * c + k]) / 3 +
-          reach * (normals[3 * a + k] + normals[3 * b + k] + normals[3 * c + k]) / 3);
-        const [x, y, z] = p.map(Math.round);
-        if (x < 0 || x >= nx || y < 0 || y >= ny || z < 0 || z >= nz) break;
-        const at = (x * ny + y) * nz + z;
-        if (column < 0) column = x * ny + y;
-        if (this.boneRegions.has(owner[at]) && !this.cutBoneCells.has(at)) { cell = at; column = x * ny + y; break; }
+  /** Cut the outer and inner table pieces of a side along the field's iso-line (`clipSheet`): the kept
+   * part is where the field is below its level, at each vertex's own (rest) position, so on the oblique
+   * vault each table's contour lies where the engine's cut columns pass through that table. */
+  private cutBoneTables(pieces: Piece[], outerField: CavityField | null, innerField: CavityField | null, innerInPlane = false) {
+    const out: {outer: MeshPart | null; inner: MeshPart | null} = {outer: null, inner: null};
+    for (const piece of pieces) {
+      const name = piece.mesh.name.replace(/^source-(surface|fixed):/, '');
+      if (name !== 'skullOuter' && name !== 'skullInner') continue;
+      const mesh = piece.mesh, surface = this.surfaces.get(name as SourceSurface['name']), voxel = this.voxel.get(name);
+      // The fixed skull is static: it is the whole table cut by the fixed side's field (which also opens
+      // the flap's columns), not the sheet split at the planned outline, so it ends on one contour.
+      const base = (mesh.userData.boneBase ??= surface && voxel ? {
+        positions: voxel.positions, normals: voxel.normals, indices: surface.triangles,
+        cells: surface.ownerCells.map((c, i) => (c >= 0 ? c : surface.cells[i])) as Int32Array,
+      } : {
+        positions: Float32Array.from(mesh.geometry.getAttribute('position').array), normals: Float32Array.from(mesh.geometry.getAttribute('normal').array),
+        indices: Uint32Array.from(mesh.geometry.getIndex()!.array), cells: (mesh.userData.sourceCells as Int32Array).slice(),
+      }) as {positions: Float32Array; normals: Float32Array; indices: Uint32Array; cells: Int32Array};
+      const count = base.positions.length / 3, value = new Float32Array(count).fill(1);
+      // The registered tables carry sub-millimetre height noise that would show along a cut edge: they are
+      // relaxed (Taubin, a few tenths of a millimetre) around the cut, tapering to the stored surface.
+      const tableField = name === 'skullOuter' ? outerField : innerField;
+      let mark = performance.now();
+      const positions = tableField ? relaxTableAround(base, tableField) : base.positions;
+      this.timings[`boneRelax-${name}Ms`] = performance.now() - mark; mark = performance.now();
+      // Each table is tested a cell into the vault from its own surface (along its normal, toward the other
+      // table): the cut's columns pass through the vault there, away from the soft top and bottom of the field.
+      const o = this.outwardVoxel, into = name === 'skullOuter' ? -1 : 1, field = name === 'skullOuter' ? outerField : innerField;
+      if (field) {
+        const [x0, y0, z0] = field.origin, [x1, y1, z1] = field.size.map((n, a) => field.origin[a] + (n - 1) * field.step);
+        for (let v = 0; v < count; v++) {
+          const x = positions[3 * v], y = positions[3 * v + 1], z = positions[3 * v + 2];
+          // Only this vault (the inner table may lie a few cells under the field's box; never the far skull).
+          if (x < x0 - 2 || y < y0 - 2 || x > x1 + 2 || y > y1 + 2 || z > z1 + 2 || z < z0 - (name === 'skullInner' ? 5 : 2)) continue;
+          const nx = base.normals[3 * v], ny = base.normals[3 * v + 1], nz = base.normals[3 * v + 2];
+          const s = Math.sign(nx * o[0] + ny * o[1] + nz * o[2]) * into || into;
+          // The inner table: its through-cut columns are open their whole depth, so their in-plane value is
+          // read where every column is open (the top of the field's box), whatever depth the table lies at.
+          // With the engine's cut columns along the grid's third axis, both tables are read along that axis
+          // (the cutter axis): the outer half a cell down into the vault, the inner in plane. An in-plane step
+          // along the table's own normal would carry its normal noise into the edge.
+          value[v] = CAVITY_LEVEL - sampleCavity(field, innerInPlane ? (name === 'skullInner' ? [x, y, z1 - field.step] : [x, y, z - .5 * o[2]])
+            : [x + s * nx, y + s * ny, z + s * nz]);
+        }
       }
-      const onFlap = !!flapColumns && flapColumns.has(column);
-      const side = sides.get(onFlap) ?? sides.set(onFlap, {indices: [], cells: []}).get(onFlap)!;
-      side.indices.push(a, b, c); side.cells.push(cell);
+      const part = clipSheet(positions, base.normals, base.indices, value);
+      this.timings[`boneClip-${name}Ms`] = performance.now() - mark; mark = performance.now();
+      smoothContour(part, {positions, normals: base.normals}, BONE_RIM_SMOOTH_MM);
+      this.timings[`boneSmooth-${name}Ms`] = performance.now() - mark;
+      const geometry = geometryOf(part.positions, part.normals, part.indices);
+      geometry.setAttribute('sourceBoneVoxel', new THREE.BufferAttribute(Float32Array.from(part.positions), 3));
+      const old = mesh.geometry;
+      mesh.geometry = geometry;
+      old.dispose();
+      const cells = cellsOfPart(part, base.cells);
+      mesh.userData.sourceCells = cells; piece.cells = cells;
+      if (name === 'skullOuter') out.outer = part; else out.inner = part;
+    }
+    return out;
+  }
+
+  /** The lifted bone flap's cut edge: each outer-table edge loop zipped to the inner-table loop under it,
+   * as a flap piece with the three bands. */
+  private buildFlapEdgeWall(outer: MeshPart, inner: MeshPart, body: OperativeExposureBody, view: SurgicalView) {
+    const innerChains = contourChains(inner).filter(c => c.vertices.length > 2), positions: number[] = [], top: boolean[] = [], indices: number[] = [];
+    let cx = 0, cy = 0;
+    for (let i = 0; i < outer.positions.length; i += 3) { cx += outer.positions[i]; cy += outer.positions[i + 1]; }
+    cx /= outer.positions.length / 3; cy /= outer.positions.length / 3;
+    for (const chain of contourChains(outer)) {
+      if (chain.vertices.length < 3) continue;
+      // The inner chain whose points lie nearest in plane.
+      const mean = (part: MeshPart, c: number[]) => [0, 1].map(a => c.reduce((sum, v) => sum + part.positions[3 * v + a], 0) / c.length);
+      const m = mean(outer, chain.vertices);
+      const match = innerChains.filter(c => c.closed === chain.closed).sort((a, b) => {
+        const ma = mean(inner, a.vertices), mb = mean(inner, b.vertices);
+        return Math.hypot(ma[0] - m[0], ma[1] - m[1]) - Math.hypot(mb[0] - m[0], mb[1] - m[1]);
+      })[0];
+      if (!match) continue;
+      const lower = alignChain(outer.positions, chain.vertices, inner.positions, match.vertices, chain.closed);
+      const t0 = positions.length / 3;
+      for (const v of chain.vertices) { positions.push(outer.positions[3 * v], outer.positions[3 * v + 1], outer.positions[3 * v + 2]); top.push(true); }
+      const b0 = positions.length / 3;
+      for (const v of lower) { positions.push(inner.positions[3 * v], inner.positions[3 * v + 1], inner.positions[3 * v + 2]); top.push(false); }
+      for (const [s0, i0, s1, i1, s2, i2] of zipper(outer.positions, chain.vertices, inner.positions, lower, chain.closed, true))
+        indices.push(...[[s0, i0], [s1, i1], [s2, i2]].map(([side, i]) => (side ? b0 : t0) + i));
+    }
+    if (!indices.length) return;
+    const p = Float32Array.from(positions);
+    // Lit outward from the flap (its edge faces away from the flap's middle).
+    const index = orientTriangles(Uint32Array.from(indices), (a, b, c) => {
+      const u = [0, 1, 2].map(k => p[3 * b + k] - p[3 * a + k]), w = [0, 1, 2].map(k => p[3 * c + k] - p[3 * a + k]);
+      const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2]];
+      return Math.sign(n[0] * (p[3 * a] - cx) + n[1] * (p[3 * a + 1] - cy));
+    });
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(p, 3)); geometry.setIndex(new THREE.BufferAttribute(index, 1));
+    geometry.computeVertexNormals();
+    const normals = Float32Array.from(geometry.getAttribute('normal').array);
+    geometry.dispose();
+    const wallPart: MeshPart = {positions: p, normals, indices: index, source: new Int32Array(p.length / 3).fill(-1), between: new Float32Array(p.length), cutEdges: new Uint32Array()};
+    const layer = this.layerOfKind('diploe') ?? [...this.boneRegions].map(r => this.regionName.get(r)).find(Boolean) ?? 'bone';
+    const wall = this.flapPiece(wallPart, null, layer, 'skull', 'wall', voxelCells(p, this.shape), body, view, () => true);
+    const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1;
+    const tables = this.tableDepths(p, true);
+    const depth = new Float32Array(p.length / 3), total = new Float32Array(p.length / 3);
+    for (let v = 0; v < depth.length; v++) {
+      const t = tables && tables.depth[v] > -1 ? Math.max(.6, tables.total[v]) : 2;
+      total[v] = t * spacing; depth[v] = (top[v] ? .001 : t - .001) * spacing;
+    }
+    wall.piece.mesh.geometry.setAttribute('cutDepth', new THREE.BufferAttribute(depth, 1));
+    wall.piece.mesh.geometry.setAttribute('cutTotal', new THREE.BufferAttribute(total, 1));
+    cutFaceFinish(wall.piece.mesh.material as THREE.MeshStandardMaterial, 'bone');
+    wall.piece.mesh.name = 'source-drilled-wall:flap';
+    wall.piece.mesh.castShadow = false;
+    this.bodies.get('bone')!.flaps.push(wall);
+  }
+
+  /** The cut wall of the fixed side: a ruled strip from each outer-table contour down to the matching
+   * inner-table contour (shared vertices, so the rim is watertight), or, where the engine still holds bone
+   * under the cut, down to the field's floor with a smooth floor across. Three bands by depth through the
+   * vault. Faces carry the engine bone cell behind them for picking. */
+  private buildBoneCutWall(outer: MeshPart, inner: MeshPart, field: CavityField, owner: Uint16Array) {
+    const positions: number[] = [], depthTop: number[] = [], indices: number[] = [];
+    // Bottom points of walls that stop on the floor, and the floor's own vertices.
+    const floorEdge = new Set<number>(), floorFace = new Set<number>();
+    const innerChains = contourChains(inner), outerChains = contourChains(outer);
+    // In-plane lookup of inner contour vertices (the column field is invariant along the third axis).
+    const innerAt = new Map<string, number[]>(), key = (x: number, y: number) => `${Math.floor(x)},${Math.floor(y)}`;
+    const innerChainOf = new Int32Array(inner.positions.length / 3).fill(-1);
+    innerChains.forEach((chain, c) => chain.vertices.forEach(v => {
+      innerChainOf[v] = c;
+      const k = key(inner.positions[3 * v], inner.positions[3 * v + 1]);
+      (innerAt.get(k) ?? innerAt.set(k, []).get(k)!).push(v);
+    }));
+    const nearestInner = (x: number, y: number) => {
+      let best = 1, found = -1;
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const v of innerAt.get(key(x + a, y + b)) ?? []) {
+        const d = Math.hypot(inner.positions[3 * v] - x, inner.positions[3 * v + 1] - y);
+        if (d < best) { best = d; found = v; }
+      }
+      return found;
+    };
+    const push = (p: ArrayLike<number>, i: number) => { positions.push(p[3 * i], p[3 * i + 1], p[3 * i + 2]); return positions.length / 3 - 1; };
+    // The floor under a cut that stops in the vault: walk down the column just inside the cut.
+    const out = this.outwardVoxel[2] > 0 ? 1 : -1;
+    const floorBelow = (x: number, y: number, z: number) => {
+      const e = .35, gx = sampleCavity(field, [x + e, y, z]) - sampleCavity(field, [x - e, y, z]), gy = sampleCavity(field, [x, y + e, z]) - sampleCavity(field, [x, y - e, z]);
+      const g = Math.hypot(gx, gy) || 1, ix = x + .4 * gx / g, iy = y + .4 * gy / g;
+      let t = 0;
+      while (t < 15 && sampleCavity(field, [ix, iy, z - out * (t + .25)]) > CAVITY_LEVEL) t += .25;
+      return z - out * t;
+    };
+    let zipped = 0, floored = 0;
+    for (const chain of outerChains) {
+      if (chain.vertices.length < 2) continue;
+      // Which inner chain lies under this one (most of its vertices within a cell in plane)?
+      const votes = new Map<number, number>(), match = chain.vertices.map(v => {
+        const i = nearestInner(outer.positions[3 * v], outer.positions[3 * v + 1]);
+        if (i >= 0) votes.set(innerChainOf[i], (votes.get(innerChainOf[i]) ?? 0) + 1);
+        return i;
+      });
+      const [best, bestVotes] = [...votes].sort((a, b) => b[1] - a[1])[0] ?? [-1, 0];
+      const top = chain.vertices.map(v => push(outer.positions, v));
+      for (let k = 0; k < top.length; k++) depthTop.push(1);
+      // Zip only to an inner chain lying under (nearly) all of this one, of similar length: a cut through the
+      // vault all round. Otherwise each point goes down to the inner contour where the cut is through there,
+      // else to the floor (no strip triangle may span across the cut).
+      const length = (part: MeshPart, c: number[], closed: boolean) => { let l = 0; for (let k = 1; k < c.length + (closed ? 1 : 0); k++) {
+        const a = c[k - 1], b = c[k % c.length]; l += Math.hypot(part.positions[3 * a] - part.positions[3 * b], part.positions[3 * a + 1] - part.positions[3 * b + 1]); } return l; };
+      const similar = best >= 0 && Math.abs(length(inner, innerChains[best].vertices, innerChains[best].closed) / (length(outer, chain.vertices, chain.closed) || 1) - 1) < .15;
+      if (best >= 0 && similar && bestVotes >= .97 * chain.vertices.length && innerChains[best].closed === chain.closed && innerChains[best].vertices.length > 1) {
+        // Through the vault: zip the outer contour to the inner contour (every vertex of both used).
+        zipped++;
+        const lower = alignChain(outer.positions, chain.vertices, inner.positions, innerChains[best].vertices, chain.closed);
+        const bottom = lower.map(v => push(inner.positions, v));
+        for (let k = 0; k < bottom.length; k++) depthTop.push(0);
+        for (const [s0, i0, s1, i1, s2, i2] of zipper(outer.positions, chain.vertices, inner.positions, lower, chain.closed, true))
+          indices.push(...[[s0, i0], [s1, i1], [s2, i2]].map(([side, i]) => side ? bottom[i] : top[i]));
+        continue;
+      }
+      // Into the vault: each outer contour point goes down to the inner contour under it where the cut is
+      // through, else to the floor of the cut; the floor closes a closed chain.
+      const bottom = chain.vertices.map((v, k) => {
+        const x = outer.positions[3 * v], y = outer.positions[3 * v + 1], z = outer.positions[3 * v + 2];
+        depthTop.push(0);
+        if (match[k] >= 0) return push(inner.positions, match[k]);
+        positions.push(x, y, floorBelow(x, y, z));
+        floorEdge.add(positions.length / 3 - 1);
+        return positions.length / 3 - 1;
+      });
+      floored++;
+      const n = top.length, last = chain.closed ? n : n - 1;
+      for (let k = 0; k < last; k++) { const a = k, b = (k + 1) % n; indices.push(top[a], top[b], bottom[b], top[a], bottom[b], bottom[a]); }
+      if (chain.closed && n >= 3) {
+        const xy = bottom.flatMap(i => [positions[3 * i], positions[3 * i + 1]]);
+        const holes = innerChains.filter(c => c.closed);
+        const inHole = (x: number, y: number) => holes.some(c => {
+          let inside = false;
+          for (let i = 0, j = c.vertices.length - 1; i < c.vertices.length; j = i++) {
+            const ax = inner.positions[3 * c.vertices[j]], ay = inner.positions[3 * c.vertices[j] + 1], bx = inner.positions[3 * c.vertices[i]], by = inner.positions[3 * c.vertices[i] + 1];
+            if ((ay > y) !== (by > y) && x < ((bx - ax) * (y - ay)) / (by - ay) + ax) inside = !inside;
+          }
+          return inside;
+        });
+        const floor = triangulatePolygon(xy);
+        // The floor has its own vertices (same positions as the wall's bottom: watertight) so it is lit as
+        // a floor facing out of the vault, not averaged with the wall.
+        const own = new Map<number, number>(), floorVertex = (i: number) => {
+          let f = own.get(i);
+          if (f === undefined) { positions.push(positions[3 * i], positions[3 * i + 1], positions[3 * i + 2]); depthTop.push(0); f = positions.length / 3 - 1; own.set(i, f); floorFace.add(f); }
+          return f;
+        };
+        for (let t = 0; t < floor.length; t += 3) {
+          const [a, b, c] = [bottom[floor[t]], bottom[floor[t + 1]], bottom[floor[t + 2]]];
+          const cx = (positions[3 * a] + positions[3 * b] + positions[3 * c]) / 3, cy = (positions[3 * a + 1] + positions[3 * b + 1] + positions[3 * c + 1]) / 3;
+          if (!inHole(cx, cy)) indices.push(floorVertex(a), floorVertex(b), floorVertex(c));
+        }
+      }
+    }
+    this.timings.boneZippedChains = zipped; this.timings.boneFlooredChains = floored;
+    this.timings.boneZippedChains = zipped; this.timings.boneFlooredChains = floored;
+    if (!indices.length) return;
+    const p = Float32Array.from(positions);
+    // Consistent winding per connected piece, lit toward the cut (the field rises into it).
+    const index = orientTriangles(Uint32Array.from(indices), (a, b, c) => {
+      const u = [0, 1, 2].map(k => p[3 * b + k] - p[3 * a + k]), w = [0, 1, 2].map(k => p[3 * c + k] - p[3 * a + k]);
+      const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+      if (floorFace.has(a)) return Math.sign(n[0] * this.outwardVoxel[0] + n[1] * this.outwardVoxel[1] + n[2] * this.outwardVoxel[2]);
+      const m = [0, 1, 2].map(k => (p[3 * a + k] + p[3 * b + k] + p[3 * c + k]) / 3);
+      const gx = sampleCavity(field, [m[0] + .35, m[1], m[2]]) - sampleCavity(field, [m[0] - .35, m[1], m[2]]);
+      const gy = sampleCavity(field, [m[0], m[1] + .35, m[2]]) - sampleCavity(field, [m[0], m[1] - .35, m[2]]);
+      return Math.sign(n[0] * gx + n[1] * gy);
+    });
+    const final = new THREE.BufferGeometry();
+    final.setAttribute('position', new THREE.BufferAttribute(p, 3)); final.setIndex(new THREE.BufferAttribute(index, 1));
+    final.computeVertexNormals();
+    const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1;
+    const tables = this.tableDepths(p, true);
+    const depth = new Float32Array(p.length / 3), total = new Float32Array(p.length / 3);
+    for (let v = 0; v < depth.length; v++) {
+      const t = tables && tables.depth[v] > -1 ? Math.max(.6, tables.total[v]) : 2;
+      // The outer contour is depth 0; everything else its depth below the outer table, inside the vault;
+      // the floor of a cut that stops in the vault (and the wall's foot on it) reads as diploe.
+      const d = depthTop[v] ? 0 : floorEdge.has(v) || floorFace.has(v) ? t / 2 : tables ? tables.depth[v] : t;
+      total[v] = t * spacing; depth[v] = Math.min(t - .001, Math.max(.001, d)) * spacing;
+    }
+    // The floor faces out of the vault.
+    const lit = final.getAttribute('normal') as THREE.BufferAttribute, up = this.outwardVoxel;
+    for (const v of floorFace) lit.setXYZ(v, up[0], up[1], up[2]);
+    final.setAttribute('cutDepth', new THREE.BufferAttribute(depth, 1));
+    final.setAttribute('cutTotal', new THREE.BufferAttribute(total, 1));
+    final.setAttribute('normal', new THREE.BufferAttribute(Float32Array.from(final.getAttribute('normal').array), 3));
+    // The way into the bone at each vertex (down the field's in-plane gradient): picks resolve the engine
+    // cell just behind the hit point, not behind a face spanning the whole vault.
+    const inward = new Float32Array(p.length);
+    for (let v = 0; v < p.length / 3; v++) {
+      const x = p[3 * v], y = p[3 * v + 1], z = p[3 * v + 2];
+      const gx = sampleCavity(field, [x + .35, y, z]) - sampleCavity(field, [x - .35, y, z]), gy = sampleCavity(field, [x, y + .35, z]) - sampleCavity(field, [x, y - .35, z]);
+      const g = Math.hypot(gx, gy) || 1;
+      inward[3 * v] = -gx / g; inward[3 * v + 1] = -gy / g;
+    }
+    final.setAttribute('boneInward', new THREE.BufferAttribute(inward, 3));
+    // The engine bone cell behind each face (away from the cut), for picking.
+    const [nx, ny, nz] = this.shape, faceCells = new Int32Array(index.length / 3).fill(-1);
+    for (let t = 0; t < index.length; t += 3) {
+      const c = [0, 1, 2].map(a => (p[3 * index[t] + a] + p[3 * index[t + 1] + a] + p[3 * index[t + 2] + a]) / 3);
+      const gx = sampleCavity(field, [c[0] + .35, c[1], c[2]]) - sampleCavity(field, [c[0] - .35, c[1], c[2]]), gy = sampleCavity(field, [c[0], c[1] + .35, c[2]]) - sampleCavity(field, [c[0], c[1] - .35, c[2]]);
+      const g = Math.hypot(gx, gy) || 1;
+      for (const reach of [.6, 1.1, 1.7]) {
+        const [x, y, z] = [c[0] - reach * gx / g, c[1] - reach * gy / g, c[2]].map(Math.round);
+        if (x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz) break;
+        const cell = (x * ny + y) * nz + z;
+        if (this.boneRegions.has(owner[cell]) && !this.cutBoneCells.has(cell)) { faceCells[t / 3] = cell; break; }
+      }
     }
     const layer = this.layerOfKind('diploe') ?? [...this.boneRegions].map(r => this.regionName.get(r)).find(Boolean) ?? 'bone';
-    for (const [onFlap, {indices: sideIndices, cells}] of sides) {
-      const geometry = geometryOf(relaxed.positions, relaxed.normals, Uint32Array.from(sideIndices));
-      geometry.setAttribute('cutDepth', new THREE.BufferAttribute(tables.depth.map(v => v * spacing), 1));
-      geometry.setAttribute('cutTotal', new THREE.BufferAttribute(tables.total.map(v => v * spacing), 1));
-      const piece = this.piece(geometry, layer, 'skull', 'wall', new Int32Array(0), 'head');
-      cutFaceFinish(piece.mesh.material as THREE.MeshStandardMaterial, 'bone');
-      piece.mesh.name = 'source-drilled-wall:' + (onFlap ? 'flap' : 'fixed');
-      piece.mesh.userData.faceCells = Int32Array.from(cells);
-      // Its parts outside the vault are discarded per fragment; they must not cast shadows either.
-      piece.mesh.castShadow = false;
-      this.boneWalls.push({piece, onFlap});
-    }
-  }
-
-  /** Without both drawn tables: faces selected by the rest bone cell behind them (layered by column depth). */
-  private buildBoneWallsByCell(surface: ReturnType<typeof cavitySurface>, relaxed: {positions: Float32Array; normals: Float32Array},
-    owner: Uint16Array, transport?: ExposureBodyTransport) {
-    const [nx, ny, nz] = this.shape;
-    const groups = new Map<string, {indices: number[]; cells: number[]; layer: string; onFlap: boolean}>();
-    for (let t = 0; t < surface.indices.length; t += 3) {
-      const vertices = surface.indices.subarray(t, t + 3);
-      // The field normals point from the void into remaining tissue. Classify the
-      // neighbour beyond the face in the original grid; an open mouth has no bone face.
-      const p = [0, 0, 0];
-      for (const v of vertices) for (let a = 0; a < 3; a++)
-        p[a] += (surface.positions[3 * v + a] + 0.75 * surface.normals[3 * v + a]) / 3;
-      const [x, y, z] = p.map(Math.round);
-      if (x < 0 || x >= nx || y < 0 || y >= ny || z < 0 || z >= nz) continue;
-      const cell = (x * ny + y) * nz + z, region = owner[cell];
-      if (!this.boneRegions.has(region) || this.cutBoneCells.has(cell)) continue;
-      // A floor (facing out of the vault, bone below) over bone thinner than a cell and a half is not
-      // drawn as flecks: the inner table beneath already shows that remnant as a smooth shelf.
-      const nUp = [0, 1, 2].reduce((sum, a) => sum + (surface.normals[3 * vertices[0] + a] + surface.normals[3 * vertices[1] + a] + surface.normals[3 * vertices[2] + a]) / 3 * this.outwardVoxel[a], 0);
-      if (nUp < -.6 && this.boneBelow(p, owner) < 1.5) continue;
-      const onFlap = transport?.byId.has(cell) ?? false, key = region + ':' + onFlap;
-      let group = groups.get(key);
-      if (!group) {
-        group = {indices: [], cells: [], layer: this.regionName.get(region)!, onFlap};
-        groups.set(key, group);
-      }
-      group.indices.push(...vertices);
-      group.cells.push(cell);
-    }
-    // One wall per side, layered by depth through the bone column (outer table, diploe, inner
-    // table), so the cut face shows the vault's layers, not cell-shaped patches of each label.
-    const depth = this.boneColumnDepths(relaxed.positions, owner);
-    smoothAttribute(depth.depth, surface.indices, 6);
-    smoothAttribute(depth.total, surface.indices, 6);
-    const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1;
-    const sides = new Map<boolean, {indices: number[]; cells: number[]; layer: string}>();
-    for (const {indices, cells, layer, onFlap} of groups.values()) {
-      const side = sides.get(onFlap) ?? sides.set(onFlap, {indices: [], cells: [], layer}).get(onFlap)!;
-      if (layer !== this.layerOfKind('diploe')) side.layer = layer;
-      side.indices.push(...indices); side.cells.push(...cells);
-    }
-    for (const [onFlap, {indices, cells, layer}] of sides) {
-      const geometry = geometryOf(relaxed.positions, relaxed.normals, Uint32Array.from(indices));
-      geometry.setAttribute('cutDepth', new THREE.BufferAttribute(depth.depth.map(v => v * spacing), 1));
-      geometry.setAttribute('cutTotal', new THREE.BufferAttribute(depth.total.map(v => v * spacing), 1));
-      const piece = this.piece(geometry, layer, 'skull', 'wall', new Int32Array(0), 'head');
-      cutFaceFinish(piece.mesh.material as THREE.MeshStandardMaterial, 'bone');
-      piece.mesh.name = 'source-drilled-wall:' + (onFlap ? 'flap' : 'fixed');
-      piece.mesh.userData.faceCells = Int32Array.from(cells);
-      this.boneWalls.push({piece, onFlap});
-    }
-  }
-
-  /** Bone (rest labels, not cut) below a voxel point along the inward normal, in cells. */
-  private boneBelow(p: readonly number[], owner: Uint16Array) {
-    const [nx, ny, nz] = this.shape, out = this.outwardVoxel;
-    let t = 0;
-    for (; t < 12; t += .25) {
-      const i = Math.round(p[0] - t * out[0]), j = Math.round(p[1] - t * out[1]), k = Math.round(p[2] - t * out[2]);
-      if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) break;
-      const cell = (i * ny + j) * nz + k;
-      if (!this.boneRegions.has(owner[cell]) || this.cutBoneCells.has(cell)) break;
-    }
-    return t;
+    const piece = this.piece(final, layer, 'skull', 'wall', new Int32Array(0), 'head');
+    cutFaceFinish(piece.mesh.material as THREE.MeshStandardMaterial, 'bone');
+    piece.mesh.name = 'source-drilled-wall:fixed';
+    piece.mesh.userData.faceCells = faceCells;
+    piece.mesh.castShadow = false;
+    this.boneWalls.push({piece, onFlap: false});
   }
 
   /** Depth below the drawn outer table and the drawn vault thickness at each voxel point: the outer and
@@ -1642,26 +1873,6 @@ export class OperativeSourceScene {
       }
     }
     return found > .5 * count ? {depth, total} : null;
-  }
-
-  /** Depth of each voxel point below the outer face of its bone column, and the column's thickness,
-   * along the exterior normal through the rest (unremoved) bone labels (voxel units). */
-  private boneColumnDepths(positions: Float32Array, owner: Uint16Array) {
-    const [nx, ny, nz] = this.shape, out = this.outwardVoxel, step = 0.25;
-    const bone = (x: number, y: number, z: number) => {
-      const i = Math.round(x), j = Math.round(y), k = Math.round(z);
-      return i >= 0 && j >= 0 && k >= 0 && i < nx && j < ny && k < nz && this.boneRegions.has(owner[(i * ny + j) * nz + k]);
-    };
-    const count = positions.length / 3, depth = new Float32Array(count), total = new Float32Array(count);
-    for (let v = 0; v < count; v++) {
-      const x = positions[3 * v], y = positions[3 * v + 1], z = positions[3 * v + 2];
-      // Start inside the nearest bone (the wall lies on the boundary of removed bone cells).
-      let up = 0, down = 0;
-      while (up < 20 && bone(x + (up + step) * out[0], y + (up + step) * out[1], z + (up + step) * out[2])) up += step;
-      while (down < 20 && bone(x - (down + step) * out[0], y - (down + step) * out[1], z - (down + step) * out[2])) down += step;
-      depth[v] = up; total[v] = Math.max(up + down, 0.5);
-    }
-    return {depth, total};
   }
 
   /** Removed brain, tumour and vessel cells: the clip field and the cavity wall. */
@@ -2020,7 +2231,18 @@ export class OperativeSourceScene {
     if (mesh.name === 'source-cavity-wall') return this.resolveCavity(hit, mesh, hit.face, centre);
     const faceCells = mesh.userData.faceCells as Int32Array | undefined;
     if (faceCells) {
-      const cell = faceCells[hit.faceIndex ?? -1];
+      let cell = faceCells[hit.faceIndex ?? -1];
+      // A cut wall: the bone cell just behind the hit point.
+      const inward = mesh.geometry.getAttribute('boneInward') as THREE.BufferAttribute | undefined;
+      if (inward && hit.face && hit.barycoord && this.owner) {
+        const local = mesh.worldToLocal(hit.point.clone()), d = THREE.Triangle.getInterpolatedAttribute(inward, hit.face.a, hit.face.b, hit.face.c, hit.barycoord, new THREE.Vector3());
+        const [nx, ny, nz] = this.shape;
+        for (const reach of [.6, 1.1, 1.7]) {
+          const [x, y, z] = [local.x + reach * d.x, local.y + reach * d.y, local.z].map(Math.round);
+          const at = x >= 0 && y >= 0 && z >= 0 && x < nx && y < ny && z < nz ? (x * ny + y) * nz + z : -1;
+          if (at >= 0 && this.boneRegions.has(this.owner[at]) && !this.removedSourceCells.has(at)) { cell = at; break; }
+        }
+      }
       if (cell === undefined || cell < 0 || this.removedSourceCells.has(cell) || outsideVault(mesh, hit)) return null;
       const region = this.owner?.[cell];
       return {cell, point: centre(cell), layer: (region ? this.regionName.get(region) : undefined) ?? mesh.userData.compartment};

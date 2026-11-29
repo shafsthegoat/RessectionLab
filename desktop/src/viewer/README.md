@@ -213,37 +213,26 @@ count and pick:
   `data-source-vacancy="off"` on the document is a hidden A/B switch for
   verification, read on the next state. Only vacated cells count (tissue at
   rest, empty now): a cell the grid holds as CSF or air never opens a surface.
-- Accepted bone removal is drawn as one cut through the vault (`columnCutField`
-  when the grid's third axis is the exterior normal): the in-plane outline is
-  the 0.5 level of the engine's removed bone columns blurred by 0.45 cell (a
-  smooth curve within 0.75 mm of the removed cells; 0.62 mm max on edition 06),
-  open from the smoothed bottom of each column's removed cells up through the
-  outer surface (a cut is made from outside). Along a bone flap the kerf is a
-  band of constant width just outside its smooth outline (`flapKerfField`), so
-  rim and flap edge are its two parallel sides. The cut-face bands follow the
-  drawn outer and inner tables at each site (smoothed over the wall), and a
-  floor over bone thinner than 1.5 cells is not drawn (the inner table shows
-  that remnant as a smooth shelf). The tables clip at their own positions stepped 0.6 cell into the bone; the
-  drilled walls (rim and flap edge are the two sides of the same curve) are
-  layered by depth through the rest bone column (outer table, diploe, inner
-  table), with a floor where removal stops above the inner table and the dura
-  showing where it does not. The bone sheets split exactly at the body outline
-  and no separate kerf wall or seam line is drawn for bone. The cut wall is the
-  whole isosurface of the cut's field, kept per fragment between the drawn
-  tables (signed `cutDepth` from the outer table, discarded above it and below
-  the inner table), so the rim's top edge is where the isosurface meets the
-  outer table, which the same field clips: no face is selected by its cell. The
-  table heights are inverse-distance weighted in plane and smoothed over the
-  wall, and the wall ends at the drawn dura where that lies above the inner
-  table, so its bottom edge is one smooth line. The lifted flap takes the faces
-  behind which lies a flap column. A column with no
-  engine bone left under its cut opens `THROUGH_CUT_EXTRA_CELLS` (1.5) below its
-  last removed cell, since the smooth inner table can sit up to a cell outside
-  its grid labels; once the flap is free a single fixed cell left under a cut
-  is opened too (`boneCutColumns`). The fixed skull has its own clip, which
-  with the flap free also opens the flap's columns (the engine has no fixed
-  bone there), so inner-table triangles bound to the fixed side never show as
-  flecks on the dura; the lifted flap keeps the kerf-only clip.
+- Accepted bone removal is drawn by cutting the skull meshes (`boneCutMesh.ts`), not by discarding
+  fragments. At each bone state change the outer and inner tables (the intact sheets before the flap
+  moves; afterwards the whole fixed table, with the flap's columns open) are clipped exactly along the
+  iso-line of the engine's removed bone columns low-passed in plane (σ 0.7 cell, `columnCutField`,
+  open from the removed bottom up; marching triangles, `clipSheet`, contour vertices shared). The engine
+  cuts columns along the grid's third axis (the exterior normal at the craniotomy), so both tables are
+  read along that axis: the outer half a cell into the vault, the inner in plane from the columns cut
+  through the whole vault, so the inner edge lies under the outer edge and a partial cut leaves the inner
+  table whole. Around the cut the registered tables are relaxed (Laplacian, 20 rounds, tapering out four
+  cells beyond the field's box) and the contour is smoothed along the sheet (vertices slide along their
+  own edges toward a twice-applied arc-length Gaussian, σ 1.5 mm). The wall is a ruled strip zipping the
+  outer contour to the inner contour under it (every vertex of both used, so the rim is watertight), or,
+  under a cut that stops in the vault, down to the field's floor with a flat floor across (ear clipping,
+  open over through-cut holes); three bands by depth through the vault. The lifted flap keeps the sheets
+  split at the planned outline and its own edge strip (`source-drilled-wall:flap`, carried with it); a
+  hole drilled on the flap itself is the only fragment clip left. On edition 06 at 185 and 350 the rim's
+  RMS deviation from its 5 mm moving average is 0.09 mm (outer) and 0.14 mm (inner), against 0.19 and
+  0.44 mm for the earlier per-fragment clip; the outer contour lies within 0.35 mm p95 and 0.57 mm max of
+  the engine's removed columns. Bone dust the ledger keeps in the drilled-out cells is not drawn in the
+  ordinary microscope (the teaching audit keeps it).
 - White matter and the generated tumour are drawn 0.6 mm under their source
   positions (`UNDER_PIA_INSET_MM`, kept 1 mm inside the brain and 0.5 mm under
   the registered pia by the registration, the coarse tumour mesh refined first)
@@ -262,7 +251,9 @@ count and pick:
   after haemostasis the bed reads drier and paler. With source surfaces the scenario layer's ooze beads
   are not drawn. The wet coat's opacity is averaged per vertex, deepens toward
   the lowest point along gravity, and carries a fine normal ripple so the lamp
-  gives glints, not a square highlight. The ripple and the wall jitter are
+  gives glints, not a square highlight (roughness 0.3, no clearcoat: one soft
+  wet lobe over the wall, whose own roughness floor is 0.34 and whose specular
+  falls to 15 % at 7 mm below the mouth). The ripple and the wall jitter are
   applied to the clearcoat normal too: three.js lights the clearcoat lobe with
   the unperturbed geometry normal, so a flat floor facet otherwise mirrors the
   coaxial lamp as a crisp square. The coat is offset along each vertex's own
