@@ -4,6 +4,70 @@
 
 This work is merged onto the vascular parity line (`shaf/medivis-vascular-parity-20261125`, merge `bcf3be83` on `f2562cae`). The parity line changed the same engine and renderer code after the performance branch was frozen, so the merge re-applies the performance work onto the current code. The sections below retain the EDEN1277 operative measurements, the merged-line benchmarks and the original November 21 comparison on the performance branch.
 
+### Cold and warm reopening with source-supported vessel lumens
+
+The final 459-action CTRL_1277 operation reopened from an empty verification
+cache on the internal SSD in **993.84 s**. A fresh desktop bridge spent
+2.13 s loading the case and 991.72 s inspecting it, replayed actions 1–459,
+and published one authenticated cache entry. A second process loaded and
+inspected the same case in **5.51 s**, with two hits and zero misses or
+publications. Both reported closure, the same terminal state and ordered
+history. An independent forced-reference replay matched the initial state
+and all 459 subsequent states. C++ handled the supported numerical paths.
+Python orchestrated the operation and SciPy integrated vascular flow.
+These timings end at the bridge response. The clinical film and manual
+interaction use the desktop renderer.
+
+### Opening response on the source-supported lumen release
+
+On the same Apple M2 Pro, the frozen November 27 build and the final lumen
+release each ran four times on the intact recovered case. The process order
+was AB, BA, AB, BA. Each hidden 1440 × 900 desktop used a fresh profile and
+empty private verification cache. Each timing spans the trusted click through
+the GPU fence for the frame that published the accepted state. The 24 measured
+commands and their camera poses, actions, outcomes and states matched across
+both builds. Three stationary hold commands per run were checked separately.
+
+| Recovered-case commands | Samples per build | Frozen median / p95 (ms) | Final median / p95 (ms) |
+| --- | ---: | ---: | ---: |
+| All guided opening commands | 96 | 244.7 / 909.6 | 229.9 / 852.4 |
+| Instrument commands | 92 | 239.8 / 909.6 | 229.3 / 852.4 |
+| Scalpel applications | 68 | 239.0 / 1,130.2 | 221.5 / 1,141.6 |
+
+All four pairs had a lower guided median and p95. The pooled guided p95 fell
+57.2 ms and the scalpel p95 increased 11.4 ms. Against the measured iteration
+05 distribution, the final guided p95 fell 37.6 ms and the scalpel p95 increased
+41.7 ms. The final guided p95 remains 101.9 ms above the earlier frozen 750.5 ms
+repeat. The no-regression gate remains unmet.
+
+On the separate canonical source, the final 25 measured commands took
+329.6 / 1,019.6 ms median / p95. Its 17 scalpel applications took
+329.2 / 1,319.7 ms. The corresponding iteration 05 results were
+329.4 / 959.7 ms and 320.0 / 1,299.8 ms. The measured camera poses matched
+exactly. One coordinate at the first excluded stationary hold differed from
+iteration 05 by 2.84 × 10⁻¹⁴ mm. All nine processes reached the expected saved
+states, covering 244 commands. The local index binds the raw receipts,
+frozen inputs, exact driver, release and per-command paired results.
+[Same-case timing evidence](../testcases/outputs/surgical-realism-20261128-continuation/timeline/2026-11-28-06-material-solids-and-source-lumens/measurements/interaction/same-case/index.json).
+
+### Exposed-vessel instrument response
+
+Four alternating pairs of fresh hidden desktops opened a verified warm
+checkpoint at action 286. They submitted the same seven public guide commands
+at the same microscope camera and 1,072 × 818 framebuffer. Across 28 clicks
+per release the input-to-visible median/p95 was **1.061/8.994 s** on iteration
+05 and **1.440/9.727 s** on iteration 06. All 56 matching GPU fences carried
+the expected state. The median paired difference was +348 ms. Withdrawal had
+the highest median in both releases (8.964 and 9.715 s). The corresponding
+median bridge times for withdrawal were 8.779 and 9.533 s.
+
+The source geometry and requests match. The 05 strand transected at action
+291 while the 06 source-supported wall model recorded no material effect
+at that pose. This measures the cost of operating the two releases with
+their different physical outcomes. The nine-run opening comparison above
+holds outcomes and state identities fixed. The separate sidewall and full-cut
+experiments use different requests. [Local raw evidence](local-storage-ledger.md)
+
 ### Cold and warm reopening of the shift-aware operation
 
 The 458-action CTRL_1277 episode reopened in **801.14 s cold** from an empty

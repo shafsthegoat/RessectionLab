@@ -56,6 +56,31 @@ To verify a saved branch in separate cold and warm desktop bridge processes,
 run `scripts/rehearse_host_glioma.py reopen NEW/complete.ressectionlab --output FRESH_DIRECTORY`.
 The verifier checks the recorded action, events, state chain and cache admission for both opens.
 
+For a prepared host with a registered angiographic surface asset, run
+`.venv/bin/python scripts/prepare_host_vessel_lumens.py SOURCE ASSET LANDMARKS NEW` to bind
+local vessel geometry to an intact case. Keep its `operative-source-surfaces.npz`
+beside the saved `.ressectionlab` file when moving the rehearsal. In
+**Inspection cutaway**, focus on an exposed vessel and narrow the microscope
+field to inspect a cross-section. The centre can be open while picks on the
+surrounding wall return vascular material and picks beyond it return brain.
+In a burr hole, deeper material may look like a pale disk. Picking the cut
+plane distinguishes that view through the hole from retained bone. The
+preoperative scan continues to show the source anatomy. Pressure experiments
+require an explicit local interval and assumed boundary conditions.
+[Vessel geometry and evidence](vascular-graph.md#hollow-vessels-in-the-ctrl_1277-research-rehearsal)
+
+The Edition 06 film shows the consequences in the ordinary microscope.
+At 0:33 the bone flap is parked beside its seat. At 0:58, with both tools
+clear, an angular cavity is visible near the fitted vessel. The pointer
+returns at 1:00 and reports the preoperative estimate with uncompensated
+shift. At 1:29 a retained dressing covers the centre of the tested field.
+The two exposed-edge surveys each record recurrent mixed fluid before the
+operator stops at 1:41. Neither the film nor the registered scan identifies
+the functional boundary at that point. At 1:56 the scalp has closed and
+both tools are withdrawn. The five-page packet on the research drive
+includes the matched material sections, separate pressure experiment,
+and ten questions for an independent surgeon. [Evidence location](local-storage-ledger.md)
+
 The recovered V2 procedure cuts the scalp full thickness with a 22 mm blade along a horseshoe seam,
 stepping finely beside bone and re-cutting any attached column, gripped 4 mm
 inside its rim and rolled back 100 degrees about its base onto a retaining
