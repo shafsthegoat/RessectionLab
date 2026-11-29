@@ -65,6 +65,14 @@ affected spans. The model conservatively reports unknown flow on the affected
 path after owner loss. A blunt tool contact with an analytic wall requires
 a local owner within reach of the swept tool.
 
+In the ordinary microscope an intact, partly supported path keeps its
+registered exterior across the transition to a source-only span. Its surface
+vertices follow accepted centreline movement. The supported inner lining
+remains available from the bore. The unresolved exterior supplies no wall
+pick or hydraulic authority. An accepted side opening, division or loss of
+wall support switches the displayed geometry to the corresponding injury
+state. The explicit material section samples the accepted bore and wall.
+
 The declared pressure experiment covers the 11.276–14.208 mm interval of
 path 494. With assumed inlet and outlet pressures of 1,100 and 900 Pa its
 intact downstream flow is +0.400 mm³/s and the field receives no wound

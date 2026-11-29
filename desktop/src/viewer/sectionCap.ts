@@ -1,143 +1,192 @@
 import * as THREE from 'three';
-import type {Affine, Point3} from './coordinates';
+import type {MaterialSectionRequest, MaterialSectionResponse, SurgicalInteraction, SurgicalRegion} from '../surgical-types';
 import {inverseAffine} from './coordinates.ts';
+import type {Affine, Point3} from './coordinates';
 import type {ViewerVolume} from './contracts';
-import {paintSection, sampleSection, sectionWindow} from './operativeSection.ts';
-import {sampleTrilinear} from './coordinates.ts';
-import {CAP_LINE, CAP_REGIONS, capAxes, capRegions, paintCap, planeSegments, type CapRegion, type CapSegment, type CapSurface, type CapSurfaceName} from './sourceSectionCap.ts';
+import {paintSolidSection, sampleSection} from './operativeSection.ts';
 
-const STEP_MM = 0.5, SIZE_MM = 170, SOURCE_STEP_MM = 0.3;
+const STEP_MM = 0.5, SIZE_MM = 170;
 
-/** The source-surface scene's description of the cut: its surfaces (RAS), the
- * exterior normal and which tissue the engine has opened or removed. */
-export interface SourceCapInput {
-  key: string;
-  outward: Point3;
-  surfaces: CapSurface[];
-  /** Surfaces drawn only as boundary lines (the assumed dura). */
-  lineSurfaces: Array<Omit<CapSurface, 'name'> & {name: 'dura'}>;
-  /** Whether a point of `region` still holds tissue (not in an opened flap footprint or the cavity). */
-  closed: (ras: Point3, region: CapRegion) => boolean;
-  /** Whether a boundary of `surface` at a point is still present. */
-  lineKept: (ras: Point3, surface: CapSurfaceName | 'dura') => boolean;
+export type MaterialSectionStatus = 'hidden' | 'loading' | 'unavailable' | 'ready';
+export interface MaterialSectionDisplayStatus {status:MaterialSectionStatus;unboundVesselSamples:number}
+export type MaterialSectionClassification = 'solid' | 'open' | 'unresolved-vessel' | 'indeterminate' | 'outside';
+
+/** Orient the section with the exterior side above the operative field. */
+export function capAxes(normal: Point3, outward: Point3) {
+  const n = new THREE.Vector3(...normal).normalize();
+  const down = new THREE.Vector3(...outward).negate().projectOnPlane(n);
+  if (down.length() < 0.2) down.set(...(Math.abs(n.z) > 0.9 ? [1, 0, 0] : [0, 0, 1]) as Point3).projectOnPlane(n);
+  down.normalize();
+  return {across: down.clone().cross(n).normalize().toArray(), down: down.toArray()};
 }
 
-/** The face of an inspection cutaway through a host head. Without it the cut
- * shows the inside walls of every layer's mesh. The cap lies on the cut plane
- * and shows, for each point, the layer owning its engine cell shaded by the
- * case scan intensity there; free space without scan signal stays open. */
+/** Read the bounded raster only when its complete identity matches the displayed plane request. */
+export function decodeSection(result: MaterialSectionResponse, request: MaterialSectionRequest,
+  regions: readonly SurgicalRegion[], layers: ViewerVolume['compartments']): Uint16Array | null {
+  if (result.status !== 'ready' || result.caseHash !== request.caseHash || result.sceneId !== request.sceneId ||
+      result.stateId !== request.stateId || result.branchId !== request.branchId || result.position !== request.position ||
+      result.frameIndex !== (request.frameIndex ?? null) || result.width !== request.plane.width ||
+      result.height !== request.plane.height) return null;
+  const plane = result.plane;
+  if (!plane || plane.width !== result.width || plane.height !== result.height || plane.stepMm !== request.plane.stepMm ||
+      (['origin', 'across', 'down'] as const).some(key => !Array.isArray(plane[key]) || plane[key].length !== 3 ||
+        request.plane[key].some((value, i) => plane[key][i] !== value))) return null;
+  const size = result.width * result.height;
+  if (typeof result.regionIdsU16LE !== 'string' || result.regionIdsU16LE.length !== 4 * Math.ceil(size * 2 / 3)) return null;
+  const bytes = atob(result.regionIdsU16LE);
+  if (bytes.length !== size * 2) return null;
+  const ids = new Map(regions.map(region => [region.id, layers.findIndex(layer => layer.name === region.name) + 1]));
+  const labels = new Uint16Array(size);
+  for (let i = 0; i < size; i++) {
+    const id = bytes.charCodeAt(2 * i) | (bytes.charCodeAt(2 * i + 1) << 8);
+    const label = ids.get(id);
+    if (id && !label) return null;
+    labels[i] = label ?? 0;
+  }
+  return labels;
+}
+
+function maskBit(mask:Uint8Array,index:number) { return (mask[index>>3] & (1<<(index&7)))!==0; }
+
+/** A mask cannot mark solid pixels, exceed its section, or disagree with its coverage. */
+export function decodeUnresolvedVessels(result:Extract<MaterialSectionResponse,{status:'ready'}>,labels:Uint16Array):Uint8Array|null|undefined {
+  const encoded=result.unresolvedVesselMaskBitsLE,size=labels.length;
+  if(encoded===undefined)return undefined;
+  const length=Math.ceil(size/8);
+  if(typeof encoded!=='string'||encoded.length!==4*Math.ceil(length/3))return null;
+  try {
+    const raw=atob(encoded);
+    if(raw.length!==length)return null;
+    const mask=Uint8Array.from(raw,character=>character.charCodeAt(0));
+    let covered=0;
+    for(let i=0;i<length*8;i++)if(maskBit(mask,i)){
+      if(i>=size||labels[i]!==0)return null;
+      covered++;
+    }
+    return covered>0&&covered===result.vascularCoverage?.unboundVesselSamples?mask:null;
+  }catch{
+    return null;
+  }
+}
+
+/** A cut face through accepted solids. A bright scan never makes unowned space opaque. */
 export class SectionCap {
-  readonly mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
-  /** Layer boundaries on the cap (source surfaces cut by the plane). */
-  readonly lines: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>;
-  /** Milliseconds of the last cap build. */
-  buildMs = 0;
-  private key = '';
-  private volume?: ViewerVolume;
+  readonly mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({
+    side: THREE.DoubleSide, alphaTest: 0.5, toneMapped: false,
+    polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+  }));
+  status: MaterialSectionStatus = 'hidden';
+  private wantedKey = '';
+  private settledKey = '';
+  private pending = false;
+  private labels?: Uint16Array;
+  private layers?: ViewerVolume['compartments'];
+  private installed?: MaterialSectionRequest;
+  private coverage?: Extract<MaterialSectionResponse,{status:'ready'}>['vascularCoverage'];
+  private unresolvedVessels?: Uint8Array;
+
   constructor() {
-    const material = new THREE.MeshBasicMaterial({side: THREE.DoubleSide, alphaTest: 0.5, toneMapped: false,
-      polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1});
-    this.mesh = new THREE.Mesh(new THREE.BufferGeometry(), material);
     this.mesh.name = 'inspection-section-cap';
     this.mesh.visible = false;
     this.mesh.renderOrder = -1;
     this.mesh.frustumCulled = false;
-    this.lines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({vertexColors: true, toneMapped: false}));
-    this.lines.name = 'inspection-section-lines';
-    this.lines.frustumCulled = false;
-    this.lines.raycast = () => {};
-    this.mesh.add(this.lines);
   }
-  /** Show the cap on `plane` (kept side: signed distance >= 0) for `volume`; null hides it. */
-  update(plane: THREE.Plane | null, volume: ViewerVolume, rasAffine: Affine, centre: THREE.Vector3, source?: SourceCapInput | null) {
-    if (!plane) {
+
+  update(plane: THREE.Plane | null, volume: ViewerVolume, rasAffine: Affine, centre: THREE.Vector3, outward: Point3,
+    regions: readonly SurgicalRegion[], capability: SurgicalInteraction['materialSection'], refresh: () => void, fieldMm = SIZE_MM) {
+    if (!plane || !capability || capability.identity.caseHash !== volume.caseHash) {
+      this.status = plane ? 'unavailable' : 'hidden';
       this.mesh.visible = false;
-      return false;
+      this.wantedKey = '';
+      if (!this.labels) this.settledKey = '';
+      return;
     }
-    const key = [plane.normal.toArray().map((n) => n.toFixed(5)), plane.constant.toFixed(4), source?.key ?? ''].join('|');
-    if (key === this.key && volume === this.volume) {
-      this.mesh.visible = true;
-      return false;
-    }
-    this.key = key;
-    this.volume = volume;
-    const started = performance.now();
-    if (source) {
-      this.updateFromSource(plane, volume, rasAffine, centre, source);
-      this.buildMs = performance.now() - started;
-      return true;
-    }
-    this.lines.visible = false;
-    const normal = plane.normal.clone().normalize();
-    const reference = Math.abs(normal.z) > 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
-    const across = new THREE.Vector3().crossVectors(reference, normal).normalize();
-    const down = new THREE.Vector3().crossVectors(normal, across).normalize();
-    const onPlane = centre.clone().addScaledVector(normal, -plane.distanceToPoint(centre));
-    const size = Math.round(SIZE_MM / STEP_MM);
-    const origin = onPlane.clone().addScaledVector(across, -SIZE_MM / 2).addScaledVector(down, -SIZE_MM / 2);
-    const layers = volume.compartments.filter((layer) => layer.mask.length === volume.mri.length);
-    const sample = sampleSection(layers, volume.mri, volume.shape, inverseAffine(rasAffine), {
-      origin: origin.toArray() as Point3, across: across.toArray() as Point3, down: down.toArray() as Point3,
-      width: size, height: size, stepMm: STEP_MM,
-    });
-    const window = sectionWindow(sample);
-    // Unlabelled space without scan signal (air beyond the skin) stays open.
-    const open = new Uint8Array(sample.label.length);
-    const threshold = window[0] + 0.08 * (window[1] - window[0]);
-    for (let i = 0; i < open.length; i++) open[i] = Number(!sample.label[i] && !(sample.signal[i] > threshold));
-    const pixels = paintSection(sample, layers, window, open);
-    const texture = new THREE.DataTexture(pixels, size, size, THREE.RGBAFormat);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    texture.magFilter = THREE.LinearFilter;
-    texture.minFilter = THREE.LinearFilter;
-    texture.needsUpdate = true;
-    const corner = (x: number, y: number) =>
-      origin.clone().addScaledVector(across, x * SIZE_MM).addScaledVector(down, y * SIZE_MM).toArray();
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute([...corner(0, 0), ...corner(1, 0), ...corner(1, 1), ...corner(0, 1)], 3));
-    geometry.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2));
-    geometry.setIndex([0, 1, 2, 0, 2, 3]);
-    this.mesh.geometry.dispose();
-    this.mesh.geometry = geometry;
-    this.mesh.material.map?.dispose();
-    this.mesh.material.map = texture;
-    this.mesh.material.needsUpdate = true;
-    this.mesh.visible = true;
-    this.buildMs = performance.now() - started;
-    return true;
-  }
-  /** The cap from the source surfaces: smooth layer regions filled with the scan, boundaries as lines. */
-  private updateFromSource(plane: THREE.Plane, volume: ViewerVolume, rasAffine: Affine, centre: THREE.Vector3, source: SourceCapInput) {
-    const normal = plane.normal.clone().normalize();
-    const {across, down} = capAxes(normal.toArray() as Point3, source.outward);
+    const {across, down} = capAxes(plane.normal.toArray() as Point3, outward);
     const a = new THREE.Vector3(...across), d = new THREE.Vector3(...down);
-    const onPlane = centre.clone().addScaledVector(normal, -plane.distanceToPoint(centre));
-    const size = Math.round(SIZE_MM / SOURCE_STEP_MM), step = SIZE_MM / size;
-    const origin = onPlane.clone().addScaledVector(a, -SIZE_MM / 2).addScaledVector(d, -SIZE_MM / 2);
-    const o = origin.toArray() as Point3, n = normal.toArray() as Point3;
-    const segments = new Map<CapSurfaceName, CapSegment[]>();
-    for (const surface of source.surfaces) segments.set(surface.name, planeSegments(surface, o, n, across, down));
-    const regions = capRegions(segments, {width: size, height: size, stepMm: step});
-    const toVoxel = inverseAffine(rasAffine), [nx, ny, nz] = volume.shape;
-    const signal = new Float32Array(regions.length).fill(NaN), closed = new Uint8Array(regions.length);
-    const p: Point3 = [0, 0, 0], voxel: Point3 = [0, 0, 0];
-    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-      const i = y * size + x;
-      if (!regions[i]) continue;
-      const u = (x + 0.5) * step, v = (y + 0.5) * step;
-      for (let k = 0; k < 3; k++) p[k] = o[k] + across[k] * u + down[k] * v;
-      for (let k = 0; k < 3; k++) voxel[k] = toVoxel[k][0] * p[0] + toVoxel[k][1] * p[1] + toVoxel[k][2] * p[2] + toVoxel[k][3];
-      if (voxel[0] < -0.5 || voxel[1] < -0.5 || voxel[2] < -0.5 || voxel[0] > nx - 0.5 || voxel[1] > ny - 0.5 || voxel[2] > nz - 0.5) continue;
-      signal[i] = sampleTrilinear(volume.mri, volume.shape, voxel);
-      closed[i] = Number(source.closed([p[0], p[1], p[2]], CAP_REGIONS[regions[i]]));
+    // Inspect a narrower section at higher magnification so a small modeled
+    // vessel bore can stay open at the same pixel scale as its rendered wall.
+    const stepMm = fieldMm <= 12 ? .0625 : fieldMm <= 16 ? .125 : fieldMm < 34 ? .25 : STEP_MM;
+    const widthMm = stepMm === STEP_MM ? SIZE_MM : Math.min(fieldMm * 2.8, stepMm * 400);
+    const size = Math.ceil(widthMm / stepMm);
+    const sizeMm = size * stepMm;
+    const origin = centre.clone().addScaledVector(plane.normal, -plane.distanceToPoint(centre))
+      .addScaledVector(a, -sizeMm / 2).addScaledVector(d, -sizeMm / 2).toArray() as Point3;
+    const request: MaterialSectionRequest = {...capability.identity, plane: {origin, across, down, width: size, height: size, stepMm}};
+    const key = JSON.stringify(request);
+    this.wantedKey = key;
+    if (key === this.settledKey) {
+      this.status = this.labels ? 'ready' : 'unavailable';
+      this.mesh.visible = !!this.labels;
+      return;
     }
-    const pixels = paintCap(regions, signal, (i) => closed[i] === 1);
-    const texture = new THREE.DataTexture(pixels, size, size, THREE.RGBAFormat);
+    this.mesh.visible = false;
+    this.status = 'loading';
+    if (this.pending) return;
+    this.pending = true;
+    void Promise.resolve().then(() => capability.read(request)).then(result => {
+      if (this.wantedKey !== key) return;
+      let labels = decodeSection(result, request, regions, volume.compartments);
+      const unresolved = labels && result.status==='ready' ? decodeUnresolvedVessels(result,labels) : undefined;
+      if(unresolved===null)labels=null;
+      if (labels) this.install(request, volume, rasAffine, labels);
+      this.labels = labels ?? undefined;
+      this.installed = labels ? request : undefined;
+      this.coverage = labels && result.status === 'ready' ? result.vascularCoverage : undefined;
+      this.unresolvedVessels = unresolved ?? undefined;
+      this.layers = volume.compartments;
+      this.settledKey = key;
+    }).catch(() => {
+      if (this.wantedKey !== key) return;
+      this.labels = undefined;
+      this.installed = undefined;
+      this.coverage = undefined;
+      this.unresolvedVessels = undefined;
+      this.settledKey = key;
+    }).finally(() => {
+      this.pending = false;
+      if (this.wantedKey) refresh();
+    });
+  }
+
+  layerAt(uv: THREE.Vector2 | undefined): string | null {
+    const i = this.texelIndex(uv);
+    return i === null || !this.labels ? null : this.layers?.[this.labels[i] - 1]?.name ?? null;
+  }
+
+  classificationAt(uv:THREE.Vector2|undefined):MaterialSectionClassification {
+    const i=this.texelIndex(uv);
+    if(i===null||!this.labels)return 'outside';
+    if(this.labels[i])return 'solid';
+    if(this.unresolvedVessels)return maskBit(this.unresolvedVessels,i)?'unresolved-vessel':'open';
+    return this.coverage?.unboundVesselSamples===0?'open':'indeterminate';
+  }
+
+  rgbaAt(uv: THREE.Vector2 | undefined): number[] | null {
+    const i = this.texelIndex(uv), data = (this.mesh.material.map?.image as {data?: unknown} | undefined)?.data;
+    return i !== null && data instanceof Uint8ClampedArray ? Array.from(data.subarray(4 * i, 4 * i + 4)) : null;
+  }
+
+  private texelIndex(uv: THREE.Vector2 | undefined): number | null {
+    const plane = this.inspection?.plane;
+    if (!uv || !plane) return null;
+    const {width, height} = plane;
+    const x = THREE.MathUtils.clamp(Math.floor(uv.x * width), 0, width - 1);
+    const y = THREE.MathUtils.clamp(Math.floor(uv.y * height), 0, height - 1);
+    return y * width + x;
+  }
+
+  get inspection() { return this.mesh.visible ? this.installed : undefined; }
+  get vascularCoverage() { return this.mesh.visible ? this.coverage : undefined; }
+
+  private install(request: MaterialSectionRequest, volume: ViewerVolume, affine: Affine, labels: Uint16Array) {
+    const sample = sampleSection(volume.compartments, volume.mri, volume.shape, inverseAffine(affine), request.plane, labels);
+    const {origin, across, down, width, height, stepMm} = request.plane;
+    const texture = new THREE.DataTexture(paintSolidSection(sample, volume.compartments), width, height, THREE.RGBAFormat);
     texture.colorSpace = THREE.SRGBColorSpace;
-    texture.magFilter = THREE.LinearFilter;
-    texture.minFilter = THREE.LinearFilter;
+    texture.magFilter = THREE.NearestFilter;
+    texture.minFilter = THREE.NearestFilter;
     texture.needsUpdate = true;
-    const corner = (x: number, y: number) => origin.clone().addScaledVector(a, x * SIZE_MM).addScaledVector(d, y * SIZE_MM).toArray();
+    const corner = (x: number, y: number) => origin.map((v, i) => v + stepMm * (x * width * across[i] + y * height * down[i]));
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute([...corner(0, 0), ...corner(1, 0), ...corner(1, 1), ...corner(0, 1)], 3));
     geometry.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2));
@@ -147,31 +196,10 @@ export class SectionCap {
     this.mesh.material.map?.dispose();
     this.mesh.material.map = texture;
     this.mesh.material.needsUpdate = true;
-    // Boundaries: every surface's segments where its tissue remains, a hair in front of the cap.
-    const positions: number[] = [], colours: number[] = [], colour = new THREE.Color();
-    const at = (u: number, v: number) => [0, 1, 2].map((k) => o[k] + across[k] * u + down[k] * v - n[k] * 0.03);
-    const draw = (name: CapSurfaceName | 'dura', list: CapSegment[]) => {
-      colour.set(CAP_LINE[name]);
-      for (const s of list) {
-        const mid = at((s.u0 + s.u1) / 2, (s.v0 + s.v1) / 2) as Point3;
-        if (!source.lineKept(mid, name)) continue;
-        positions.push(...at(s.u0, s.v0), ...at(s.u1, s.v1));
-        colours.push(colour.r, colour.g, colour.b, colour.r, colour.g, colour.b);
-      }
-    };
-    for (const [name, list] of segments) draw(name, list);
-    for (const surface of source.lineSurfaces) draw('dura', planeSegments({...surface, name: 'skin'}, o, n, across, down));
-    const lineGeometry = new THREE.BufferGeometry();
-    lineGeometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    lineGeometry.setAttribute('color', new THREE.Float32BufferAttribute(colours, 3));
-    this.lines.geometry.dispose();
-    this.lines.geometry = lineGeometry;
-    this.lines.visible = true;
-    this.mesh.visible = true;
   }
+
   dispose() {
-    this.lines.geometry.dispose();
-    this.lines.material.dispose();
+    this.wantedKey = '';
     this.mesh.geometry.dispose();
     this.mesh.material.map?.dispose();
     this.mesh.material.dispose();

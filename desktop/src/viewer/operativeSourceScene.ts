@@ -14,10 +14,10 @@
  *   attached to their stationary or transported side;
  * - removed cells (and CUSA's pending fraction) clip the brain, tumour and
  *   vessel surfaces through a smooth half-cell field, and its 0.5 level is
- *   drawn as the cavity wall, shaded by the scan intensity.
+ *   drawn as the cavity wall where the remaining material supports it.
  *
  * Display only: the engine keeps cells, counts and picking; a pick on these
- * surfaces resolves to the engine cell of the hit vertex. */
+ * surfaces resolves to a retained engine cell bound to the visible surface. */
 import * as THREE from 'three';
 import type {OperativeSourceAsset, SourceBodyName, SourceOutline, SourceSurface} from '../operative-source-surfaces';
 import type {OperativeExposureBody} from '../operative-exposure-types';
@@ -26,15 +26,15 @@ import type {Affine, Point3, Shape3} from './coordinates';
 import {ExposureBodyTransport} from './exposureBodySurface.ts';
 import {bodyIsDisplaced, sourceCenter, sourceVoxel} from './exposureAnatomy.ts';
 import {placeInSourceFrame} from './sceneGeometry.ts';
-import {inverseAffine as inverseAffineOf} from './coordinates.ts';
 import {tractColor} from './tractDisplay.ts';
 import {bindToBody, directionToVoxel, fillSmallHoles, foldVertices, hingeFoldProfile, kerfWall, normalsToVoxel, PlanarLoop, partAttribute, rasToVoxel, sheetEdgeWall, splitSheet, transportVertices, voxelToRas,
   type BodyBinding, type HingeFold, type MeshPart} from './sourceSurfaceGeometry.ts';
 import {boneSurfaceFinish, cutFaceFinish, duraSheetFinish, type CutFaceKind} from './sourceCutFace.ts';
 import {ScalpIncision} from './scalpIncision.ts';
+import {operativeJoinedBore, operativeVesselWall, ordinaryVesselSourceExterior, type VesselLumenSegment} from './operativeVesselLumen.ts';
 import {cavityField, cavitySurface, removalOccupancy, sampleCavity, CAVITY_LEVEL, type CavityField} from './sourceCavityField.ts';
-import type {SourceCapInput} from './sectionCap.ts';
-import {CAP_SURFACES, type CapRegion, type CapSurfaceName} from './sourceSectionCap.ts';
+import {sameArray} from './surgicalDisplayInputs.ts';
+import {sampleBrainShiftGrid, type BrainShiftDisplay, type BrainShiftGrid} from './brainShiftField.ts';
 
 export type SourceRole = 'surface' | 'vessel' | 'cavity' | 'wall' | 'underside';
 export type SourceMaterialFactory = (layer: string, kind: string, role: SourceRole) => THREE.MeshStandardMaterial;
@@ -256,6 +256,14 @@ export class OperativeSourceScene {
   private readonly outwardRas: THREE.Vector3;
   private readonly outwardVoxel: Point3;
   private readonly pieces: Piece[] = [];
+  private readonly sourceVesselPieces:{piece:Piece;indices:Uint32Array}[] = [];
+  private readonly lumenPieces=new Map<number,{piece:Piece;geometryKey:string}>();
+  private sourceVesselFaces?:Map<number,number[]>;
+  private vesselDeclaration?:SurgicalView['vesselLumenV1'];
+  private ordinaryVesselExterior=false;
+  private lumenKey='';
+  private lumenPathsKey='';
+  private lumenCoverage:{renderedPaths:number;sourcePaths:number;openCuts:number;sourceExteriorPaths:number}|null=null;
   private readonly bodies = new Map<SourceBodyName, BodyDisplay>();
   private scalpCut?: {profile: ScalpIncision; members: string; owner?: Uint16Array; original: THREE.BufferAttribute; remainder: THREE.BufferAttribute;
     skin: Piece; open: boolean; covered: Uint8Array; depths: Float32Array; key: string; revision: number;
@@ -264,16 +272,21 @@ export class OperativeSourceScene {
   /** The asset's surfaces as drawn (the assumed dura with its small gaps closed). */
   private readonly surfaces = new Map<SourceSurface['name'], SourceSurface>();
   private tracts: Array<{lines: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>; layer: string}> = [];
-  private cavityWall?: Piece;
-  private cavityKey = '';
+  private readonly cavityWalls: Piece[] = [];
+  private readonly cavityPickShifts = new WeakMap<THREE.Mesh, BrainShiftDisplay>();
+  private readonly cavityLayerKinds: ReadonlyMap<string, string | undefined>;
+  private cavityInput?: {occupancy: ReadonlyMap<number, number>; owner?: Uint16Array; moved: SurgicalView['moved'];
+    removed: SurgicalView['removed']; regions: SurgicalView['scene']['regions']};
+  private cavitySourceAt?: (destination: number) => number;
   private readonly boneClip = new CavityClip();
   private cutBoneCells = new Set<number>();
-  private boneRevision = 0;
+  private removedSourceCells: ReadonlySet<number> = new Set();
   private boneWalls: Array<{piece: Piece; onFlap: boolean}> = [];
   private boneWallTransport?: ExposureBodyTransport;
   private boneWallOwner?: Uint16Array;
   private boneRegions = new Set<number>();
   private brainRegions = new Set<number>();
+  private vesselRegions = new Set<number>();
   private owner?: Uint16Array;
   private regionName = new Map<number, string>();
   readonly timings: Record<string, number> = {};
@@ -294,6 +307,7 @@ export class OperativeSourceScene {
     this.outwardVoxel = directionToVoxel(outwardRas, this.affine);
     this.duraThicknessMm = asset.duraThicknessMm ?? DURA_THICKNESS_MM;
     const byName = new Map(layers.map((l) => [l.name, l]));
+    this.cavityLayerKinds = new Map(layers.map((layer) => [layer.name, layer.displayKind ?? layer.kind]));
     const kindOf = (name: string, fallback: string) => byName.get(name)?.displayKind ?? byName.get(name)?.kind ?? fallback;
     const layerFor = (surface: SourceSurface) => surface.layers.find((name) => byName.has(name)) ?? surface.layers[0] ?? surface.name;
     for (const surface of asset.surfaces.values()) for (const name of surface.layers) if (byName.has(name)) this.replaced.add(name);
@@ -368,10 +382,12 @@ export class OperativeSourceScene {
         const indices: number[] = [];
         for (let t = 0; t < v.wallTriangles.length; t += 3) if (kindOfVertex(v.wallTriangles[t]) === code) indices.push(v.wallTriangles[t], v.wallTriangles[t + 1], v.wallTriangles[t + 2]);
         if (!indices.length) continue;
-        const piece = this.piece(geometryOf(positions, normals, Uint32Array.from(indices)), layer, kind === 'unknown' ? 'vessel' : kind, 'vessel', v.wallCells, 'vessel');
+        const original=Uint32Array.from(indices);
+        const piece = this.piece(geometryOf(positions, normals, original), layer, kind === 'unknown' ? 'vessel' : kind, 'vessel', v.wallCells, 'vessel');
         piece.mesh.name = 'source-vessels:' + kind;
         piece.mesh.userData.vesselKind = kind;
         (piece.mesh.material as THREE.MeshStandardMaterial).color.set(SOURCE_VESSEL_COLORS[kind]);
+        this.sourceVesselPieces.push({piece,indices:original});
       }
       for (let s = 0; s < segments; s++) {
         let length = 0;
@@ -398,17 +414,17 @@ export class OperativeSourceScene {
   }
 
   private piece(geometry: THREE.BufferGeometry, layer: string, kind: string, role: SourceRole, cells: Int32Array, group: Piece['group'],
-    material = this.material(layer, kind, role)): Piece {
+    material = this.material(layer, kind, role), clipCavity=true): Piece {
     const index = geometry.index?.array, count = geometry.getAttribute('position').count;
     let top = -1;
     if (index) for (let i = 0; i < index.length; i++) if (index[i] > top) top = index[i];
     for (const [name, attribute] of Object.entries(geometry.attributes))
       if (attribute.count < count || top >= attribute.count) console.error(`source surface ${layer}/${kind}/${role}: attribute ${name} has ${attribute.count} of ${count} vertices, index reaches ${top}`);
-    if (group !== 'head') this.cavity.install(material);
+    if (group !== 'head' && clipCavity) this.cavity.install(material);
     if (role === 'surface' && kind === 'skull') boneSurfaceFinish(material);
     if (role === 'surface' && kind === 'dura') duraSheetFinish(material);
     const mesh = new THREE.Mesh(geometry, material);
-    if (group !== 'head' && role !== 'cavity') mesh.userData.removalClip = this.cavity;
+    if (group !== 'head' && role !== 'cavity' && clipCavity) mesh.userData.removalClip = this.cavity;
     if (group === 'head' && (kind === 'skull' || kind === 'diploe') && cells.length) {
       // The high-resolution surfaces can sit outside their working-grid labels. Interpolate the
       // asset's bound bone cells on the smooth sheet; the same coordinates travel with a flap.
@@ -454,6 +470,7 @@ export class OperativeSourceScene {
     this.brainRegions = new Set(regions.filter((r) => (r.material === 'soft_tissue' || r.material === 'tumor' || r.material === 'functional_region') &&
       !/scalp|galea|subcutaneous|head tissue|skin/i.test(r.name)).map((r) => r.id));
     this.boneRegions = new Set(regions.filter((r) => r.material === 'bone').map((r) => r.id));
+    this.vesselRegions = new Set(regions.filter((r) => r.material==='vessel').map((r) => r.id));
   }
 
   /** Build the cut halves of one body's surfaces the first time the body moves. */
@@ -696,6 +713,7 @@ export class OperativeSourceScene {
     const started = performance.now();
     const exposure = view.operativeExposureV1;
     const removed = new Set(view.removed);
+    this.removedSourceCells = removed;
     if (exposure) for (const name of ['scalp', 'bone', 'dura'] as const) {
       const body = exposure.bodies[name];
       const display = this.bodies.get(name);
@@ -717,8 +735,180 @@ export class OperativeSourceScene {
     }
     this.updateBoneRemoval(removed);
     this.updateCavity(view, removed);
+    this.vesselDeclaration=view.vesselLumenV1;
+    this.updateVesselLumens(removed);
     this.refreshVisibility();
     this.timings.updateMs = performance.now() - started;
+  }
+
+  private updateVesselLumens(removed:ReadonlySet<number>) {
+    const asset=this.asset.vessels, declaration=this.vesselDeclaration;
+    if(!asset||(!this.lumenKey&&!declaration))return;
+    const sourcePaths=asset.segmentKind.length;
+    const paths=new Map<number,VesselLumenSegment>();
+    const replacedPaths=new Set<number>();
+    const lostPaths=new Set<number>();
+    const suppressedSpans=new Map<number,Set<number>>();
+    const unresolvedSpans=new Map<number,Set<number>>();
+    const continuousExteriors=new Map<number,number[]>();
+    const wallOwner=(cell:number|null)=>cell===null||!Number.isInteger(cell)||cell<0||cell>=this.shape[0]*this.shape[1]*this.shape[2]||
+      removed.has(cell)||(this.owner!==undefined&&!this.vesselRegions.has(this.owner[cell]))?null:cell;
+    if(asset.centrelineSha256&&asset.centrelineSha256===declaration?.sourceCentrelineSha256){
+      for(const row of declaration.segments){
+        const i=row.sourcePathIndex;
+        if(!Number.isInteger(i)||i<0||i>=sourcePaths||replacedPaths.has(i)||
+          row.pointsRasMm.length!==asset.centrelineOffsets[i+1]-asset.centrelineOffsets[i])continue;
+        replacedPaths.add(i);
+        if(row.continuity==='source-wall-support-removed'){
+          lostPaths.add(i);
+          continue;
+        }
+        if(row.unsupportedSpans?.length)suppressedSpans.set(i,new Set(row.unsupportedSpans));
+        if(row.unresolvedSourceSpans?.length)unresolvedSpans.set(i,new Set(row.unresolvedSourceSpans));
+        const breach=row.lateralBreach;
+        paths.set(i,{...row,sourceCells:row.sourceCells.map(wallOwner),
+          ...(breach&&breach.sourceCell!==undefined?{lateralBreach:{...breach,sourceCell:wallOwner(breach.sourceCell)}}:{})});
+        // A local source-coverage boundary is not an operative cut. Keep a
+        // single native exterior through it in the ordinary microscope only.
+        const unresolved=row.unresolvedSourceSpans?.length??0;
+        if(this.ordinaryVesselExterior&&unresolved>0&&unresolved<row.pointsRasMm.length-1&&
+            !row.unsupportedSpans?.length&&!row.cut&&!breach){
+          const faces=this.vesselFacesByPath(asset).get(i);
+          if(faces?.length)continuousExteriors.set(i,faces);
+        }
+      }
+    }
+    const shapeKeys=new Map([...paths].map(([index,{pointsRasMm,lumenRadiiMm,wallThicknessMm,cut,unsupportedSpans,unresolvedSourceSpans}])=>
+      [index,JSON.stringify([pointsRasMm,lumenRadiiMm,wallThicknessMm,cut,unsupportedSpans,unresolvedSourceSpans])]));
+    const pieceKeys=new Map([...paths].map(([index,{id,sourceCells,lateralBreach:b}])=>
+      [index,JSON.stringify([id,shapeKeys.get(index),sourceCells,b&&[b.station,b.sourceCell,b.innerRasMm,b.outerRasMm,b.openingRadiusMm]])]));
+    const spanMask=(rows:Map<number,Set<number>>)=>[...rows].sort(([a],[b])=>a-b).map(([index,spans])=>[index,[...spans]]);
+    const maskKey=JSON.stringify([[...replacedPaths].sort((a,b)=>a-b),[...lostPaths].sort((a,b)=>a-b),
+      spanMask(suppressedSpans),spanMask(unresolvedSpans),[...continuousExteriors.keys()].sort((a,b)=>a-b)]);
+    const key=JSON.stringify([!!declaration,maskKey,[...pieceKeys]]);
+    if(this.lumenKey===key)return;
+    const point=(i:number)=>new THREE.Vector3().fromArray(asset.centrelinePoints,3*i);
+    const ends=new Map([...replacedPaths].map(i=>{
+      const a=asset.centrelineOffsets[i],b=asset.centrelineOffsets[i+1]-1;
+      const start=point(a),end=point(b);
+      return [i,[start,end]] as const;
+    }));
+    const byNode=new Map<string,Set<number>>();
+    const node=(point:THREE.Vector3)=>point.toArray().join(',');
+    for(const [index,terminals] of ends)for(const point of terminals){
+      const key=node(point),paths=byNode.get(key)??new Set<number>();
+      paths.add(index);
+      byNode.set(key,paths);
+    }
+    const bores=new Map<number,ReturnType<typeof operativeJoinedBore>>();
+    const bore=(index:number)=>{
+      let joined=bores.get(index);
+      if(!joined){joined=operativeJoinedBore(paths.get(index)!);bores.set(index,joined);}
+      return joined;
+    };
+    const walls=[...paths].flatMap(([index,segment])=>{
+      const [start,end]=ends.get(index)!;
+      const atStart=byNode.get(node(start))!,atEnd=byNode.get(node(end))!;
+      const neighbors=new Set([...atStart,...atEnd]);
+      neighbors.delete(index);
+      const adjacent=[...neighbors].filter(i=>paths.has(i)).sort((a,b)=>a-b);
+      const unresolved=[atStart.size===1,atEnd.size===1] as const;
+      const exterior=continuousExteriors.get(index);
+      const geometryKey=JSON.stringify([pieceKeys.get(index),!!exterior,unresolved,adjacent.map(i=>shapeKeys.get(i))]);
+      if(this.lumenPieces.get(index)?.geometryKey===geometryKey)return [];
+      const mesh=exterior?ordinaryVesselSourceExterior(segment,asset,exterior,wallOwner,adjacent.map(bore),unresolved):
+        {...operativeVesselWall(segment,adjacent.map(bore),unresolved),estimates:undefined};
+      return [{index,segment,geometryKey,...mesh}];
+    });
+    if(this.lumenPathsKey!==maskKey){
+      const spanForVertex=new Map<number,number>();
+      const sourceSpan=(vertex:number,owner:number)=>{
+        const known=spanForVertex.get(vertex);
+        if(known!==undefined)return known;
+        const world=new THREE.Vector3().fromArray(asset.wallPositions,3*vertex);
+        const first=asset.centrelineOffsets[owner],last=asset.centrelineOffsets[owner+1]-1;
+        const axis=new THREE.Line3();
+        const candidate=new THREE.Vector3();
+        let closest=-1,best=Infinity;
+        for(let i=first;i<last;i++){
+          axis.start.fromArray(asset.centrelinePoints,3*i);
+          axis.end.fromArray(asset.centrelinePoints,3*(i+1));
+          const distance=axis.closestPointToPoint(world,true,candidate).distanceToSquared(world);
+          if(distance<best){best=distance;closest=i-first;}
+        }
+        spanForVertex.set(vertex,closest);
+        return closest;
+      };
+      // Source-only continuations remain visible but have no authoritative
+      // wall pick. Accepted erasure also suppresses mixed stock faces.
+      for(const {piece,indices} of this.sourceVesselPieces){
+        const keep:number[]=[];
+        const estimates=new Set<number>();
+        if(replacedPaths.size)for(let i=0;i<indices.length;i+=3){
+          const ids=[indices[i],indices[i+1],indices[i+2]];
+          const owners=ids.map(v=>asset.wallSegment[v]);
+          if(owners.every(owner=>owner===owners[0])&&continuousExteriors.has(owners[0]))continue;
+          if(ids.some((id,i)=>lostPaths.has(owners[i])||suppressedSpans.get(owners[i])?.has(sourceSpan(id,owners[i]))))continue;
+          const unknown=ids.map((id,i)=>unresolvedSpans.get(owners[i])?.has(sourceSpan(id,owners[i]))??false);
+          const outsideModel=owners.map(owner=>!replacedPaths.has(owner));
+          if(!outsideModel.some(Boolean)&&!unknown.every(Boolean))continue;
+          if(unknown.some(Boolean))estimates.add(keep.length/3);
+          keep.push(...ids);
+        }
+        piece.mesh.geometry.setIndex(new THREE.BufferAttribute(replacedPaths.size?Uint32Array.from(keep):indices,1));
+        piece.mesh.userData.sourceEstimateFaces=estimates;
+      }
+      this.lumenPathsKey=maskKey;
+    }
+    const replaced=new Set(walls.map(wall=>wall.index));
+    for(const [index,{piece}] of this.lumenPieces)if(!paths.has(index)||replaced.has(index)){
+      piece.mesh.removeFromParent();
+      piece.mesh.geometry.dispose();
+      piece.mesh.customDepthMaterial?.dispose();
+      (piece.mesh.material as THREE.Material).dispose();
+      this.pieces.splice(this.pieces.indexOf(piece),1);
+      this.lumenPieces.delete(index);
+    }
+    for(const {index,segment,geometryKey,geometry,cells,rimTriangles,estimates} of walls){
+      const kind=asset.segmentKind[index]===1?'artery':asset.segmentKind[index]===2?'vein':'unknown';
+      const source=this.sourceVesselPieces.find(({piece})=>piece.mesh.userData.vesselKind===kind)?.piece;
+      const layer=source?.layer??this.sourceVesselPieces[0]?.piece.layer??'Vessel (source estimate)';
+      const positions=rasToVoxel(geometry.getAttribute('position').array as Float32Array,this.affine);
+      const normals=normalsToVoxel(geometry.getAttribute('normal').array as Float32Array,this.affine);
+      geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
+      geometry.setAttribute('normal',new THREE.BufferAttribute(normals,3));
+      geometry.computeBoundingSphere();
+      const wall=this.piece(geometry,layer,kind==='unknown'?'vessel':kind,'vessel',cells,'vessel',undefined,false);
+      wall.mesh.name=(estimates?'operative-vessel-source-exterior:':'operative-vessel-lumen:')+segment.id;
+      if(estimates){
+        wall.mesh.userData.sourceEstimateFaces=estimates;
+        // From inside the supported bore, see the inward-facing analytic
+        // lining. The display-only source exterior cannot block that ray.
+        (wall.mesh.material as THREE.MeshStandardMaterial).side=THREE.FrontSide;
+      }
+      wall.mesh.userData.vesselKind=kind;
+      wall.mesh.userData.openRimTriangles=rimTriangles;
+      (wall.mesh.material as THREE.MeshStandardMaterial).color.set(SOURCE_VESSEL_COLORS[kind]);
+      this.lumenPieces.set(index,{piece:wall,geometryKey});
+    }
+    const displayed=[...this.lumenPieces.values()].filter(({piece})=>(piece.mesh.geometry.index?.count??0)>0);
+    this.lumenCoverage=declaration?{renderedPaths:displayed.length-continuousExteriors.size,sourcePaths,sourceExteriorPaths:continuousExteriors.size,
+      openCuts:displayed.filter(({piece})=>piece.mesh.userData.openRimTriangles>0).length}:null;
+    this.lumenKey=key;
+  }
+
+  private vesselFacesByPath(asset:NonNullable<OperativeSourceAsset['vessels']>) {
+    if(this.sourceVesselFaces)return this.sourceVesselFaces;
+    const faces=new Map<number,number[]>();
+    const {wallTriangles,wallSegment}=asset;
+    for(let i=0;i<wallTriangles.length;i+=3){
+      const a=wallTriangles[i],b=wallTriangles[i+1],c=wallTriangles[i+2],path=wallSegment[a];
+      if(path>=asset.segmentKind.length||wallSegment[b]!==path||wallSegment[c]!==path)continue;
+      const row=faces.get(path);
+      if(row)row.push(a,b,c);else faces.set(path,[a,b,c]);
+    }
+    this.sourceVesselFaces=faces;
+    return faces;
   }
 
   private moveFlap(flap: Flap, transport: ExposureBodyTransport, changed: boolean, removed: ReadonlySet<number>, body: OperativeExposureBody, fold?: HingeFold) {
@@ -794,7 +984,6 @@ export class OperativeSourceScene {
       this.cutBoneCells = cells;
       this.boneWallOwner = owner;
       this.boneWallTransport = bone.transport;
-      this.boneRevision++;
       const field = cavityField(removalOccupancy(cells), this.shape);
       this.boneClip.set(field);
       for (const {piece} of this.boneWalls) {
@@ -855,115 +1044,159 @@ export class OperativeSourceScene {
 
   /** Removed brain, tumour and vessel cells: the clip field and the cavity wall. */
   private updateCavity(view: SurgicalView, removed: ReadonlySet<number>) {
-    const progress = view.cusaProgressV1 ?? null;
     const owner = this.owner;
-    const include = (cell: number) => !owner || this.brainRegions.has(owner[cell]) || view.scene.regions.find((r) => r.id === owner[cell])?.material === 'vessel';
-    const occupancy = removalOccupancy(removed, progress, include);
-    let key = occupancy.size + ':' + (progress?.cells.length ?? 0);
-    if (occupancy.size) {
-      let hash = 0;
-      for (const [cell, value] of occupancy) hash = (hash * 31 + cell + Math.round(value * 1000)) | 0;
-      key += ':' + hash;
-    }
-    if (key === this.cavityKey) return;
-    this.cavityKey = key;
+    const include = (cell: number) => !owner || this.brainRegions.has(owner[cell]) || this.vesselRegions.has(owner[cell]);
+    const occupancy = removalOccupancy(removed, view.cusaProgressV1, include);
+    const moved = occupancy.size ? (view.moved ?? []) : [];
+    const regions = view.scene.regions;
+    const previous = this.cavityInput;
+    const sameOccupancy = previous && previous.occupancy.size === occupancy.size &&
+      [...occupancy].every(([cell, fraction]) => previous.occupancy.get(cell) === fraction);
+    if (previous && sameOccupancy && previous.owner === owner &&
+      sameArray(previous.moved, moved, (a, b) => a[0] === b[0] && a[1] === b[1]) &&
+      (!occupancy.size || sameArray(previous.removed, view.removed)) &&
+      sameArray(previous.regions, regions, (a, b) => a.id === b.id && a.name === b.name && a.material === b.material)) return;
+    this.cavityInput = {occupancy, owner, moved, removed: view.removed, regions};
     const started = performance.now();
-    const field = cavityField(occupancy, this.shape);
-    this.cavity.set(field);
-    if (this.cavityWall) {
-      this.cavityWall.mesh.removeFromParent();
-      this.cavityWall.mesh.geometry.dispose();
-      this.pieces.splice(this.pieces.indexOf(this.cavityWall), 1);
-      this.cavityWall = undefined;
+    if (!sameOccupancy) this.cavity.set(cavityField(occupancy, this.shape));
+    for (const piece of this.cavityWalls) {
+      piece.mesh.removeFromParent();
+      piece.mesh.geometry.dispose();
+      piece.mesh.customDepthMaterial?.dispose();
+      (piece.mesh.material as THREE.Material).dispose();
+      this.pieces.splice(this.pieces.indexOf(piece), 1);
     }
-    if (field) {
-      const [nx, ny, nz] = this.shape;
-      const tissue = (p: readonly number[]) => {
-        const x = Math.round(p[0]), y = Math.round(p[1]), z = Math.round(p[2]);
-        if (x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz) return false;
-        const cell = (x * ny + y) * nz + z;
-        return !removed.has(cell) && (!owner || this.brainRegions.has(owner[cell]));
-      };
-      // Keep the wall only where tissue remains just outside it (not where the cavity opens to the surface).
-      const surface = cavitySurface(field, CAVITY_LEVEL, (p, n) => tissue([p[0] + 0.75 * n[0], p[1] + 0.75 * n[1], p[2] + 0.75 * n[2]]));
-      if (surface.indices.length) {
-        const cells = new Int32Array(surface.positions.length / 3);
-        for (let i = 0; i < cells.length; i++) {
-          const q = [0, 1, 2].map((a) => Math.round(surface.positions[3 * i + a] + 0.75 * surface.normals[3 * i + a]));
-          cells[i] = q.some((v, a) => v < 0 || v >= this.shape[a]) ? -1 : (q[0] * ny + q[1]) * nz + q[2];
-        }
-        const layer = [...this.replaced].find((n) => /cortex/i.test(n)) ?? 'Cerebral cortex';
-        const piece = this.piece(geometryOf(surface.positions, surface.normals, surface.indices), layer, 'grayMatter', 'cavity', cells, 'brain');
-        piece.mesh.name = 'source-cavity-wall';
-        this.cavityWall = piece;
-      }
-    }
+    this.cavityWalls.length = 0;
+    this.cavitySourceAt = undefined;
+    if (this.cavity.field && owner) this.buildCavityWalls(regions, removed, occupancy, this.cavity.field, moved, owner);
     this.timings.cavityMs = performance.now() - started;
   }
 
-  private capCache?: SourceCapInput;
-  private outlineLoops = new Map<SourceBodyName, PlanarLoop>();
-  /** The inspection cutaway's view of these surfaces: rest geometry, opened flap footprints and the cavity. */
-  capInput(): SourceCapInput {
-    const displaced = (['scalp', 'bone', 'dura'] as const).map((name) => !!this.bodies.get(name)?.displaced);
-    const key = 'source:' + displaced.join(',') + ':' + this.cavityKey + ':' + this.boneRevision + ':' + (this.scalpCut?.revision??0);
-    if (this.capCache?.key === key) return this.capCache;
-    const loop = (name: SourceBodyName) => {
-      let found = this.outlineLoops.get(name);
-      const outline = this.asset.outlines[name]?.outer;
-      if (!found && outline) this.outlineLoops.set(name, (found = new PlanarLoop(rasToVoxel(outline.points, this.affine), this.outwardVoxel)));
-      return found;
+  private buildCavityWalls(regions: SurgicalView['scene']['regions'], removed: ReadonlySet<number>, occupancy: ReadonlyMap<number, number>,
+    field: CavityField, moved: SurgicalView['moved'], owner: Uint16Array) {
+    const transport = new Map(moved.filter(([source, destination]) => source !== destination && owner[source] && !removed.has(source)));
+    const incoming = new Map<number, number>();
+    for (const [source, destination] of transport) {
+      if (destination < 0 || destination >= owner.length) continue;
+      const stationary = owner[destination] && !removed.has(destination) && !transport.has(destination);
+      incoming.set(destination, stationary || incoming.has(destination) ? -1 : source);
+    }
+    const sourceAt = (destination: number) => {
+      if (destination < 0) return -1;
+      const source = incoming.get(destination) ?? (removed.has(destination) || transport.has(destination) ? -1 : destination);
+      return source >= 0 && this.brainRegions.has(owner[source]) ? source : -1;
     };
-    const m = inverseAffineOf(this.affine);
-    const voxelOf = (p: Point3): Point3 => [0, 1, 2].map((a) => m[a][0] * p[0] + m[a][1] * p[1] + m[a][2] * p[2] + m[a][3]) as Point3;
-    const bodyIndex: Record<SourceBodyName, number> = {scalp: 0, bone: 1, dura: 2};
-    // Inside a moved body's outline (within its kerf) its layer is gone.
-    const opened = (name: SourceBodyName, voxel: Point3) => {
-      if (name==='scalp' && this.scalpCut?.open && !this.scalpCut.profile.outer.farOutside(voxel,2)) {
-        const cut=this.scalpCut, sample=cut.profile.outer.query(voxel);
-        const spacing=Math.hypot(this.affine[0][0],this.affine[1][0],this.affine[2][0]);
-        const depth=cut.profile.depth(sample.index)*Math.max(0,1-Math.abs(sample.distance)*spacing/KERF_HALF_MM.scalp);
-        if(depth>0 && voxel[2]>sample.outward-depth) return true;
+    this.cavitySourceAt = sourceAt;
+
+    // Clipping follows the source materials. A transported solid can fill a removed site,
+    // and pending CUSA work moves with retained material, so the wall uses the current raster.
+    if (transport.size && [...occupancy.keys()].some(cell => incoming.has(cell) || transport.has(cell))) {
+      const displayed = new Map(occupancy);
+      for (const cell of occupancy.keys()) if (incoming.has(cell) || transport.has(cell)) displayed.delete(cell);
+      for (const [cell, fraction] of occupancy) {
+        const destination = transport.get(cell);
+        if (destination !== undefined && incoming.get(destination) === cell) displayed.set(destination, fraction);
       }
-      if (!displaced[bodyIndex[name]]) return false;
-      const outline = loop(name);
-      return !!outline && !outline.farOutside(voxel, KERF_HALF_MM[name] + 1) && outline.query(voxel).distance > -KERF_HALF_MM[name];
-    };
-    const removed = (voxel: Point3) => this.cavity.removed(voxel);
-    const regionBody: Partial<Record<CapRegion, SourceBodyName>> = {scalp: 'scalp', bone: 'bone', intracranial: 'dura'};
-    const lineBody: Partial<Record<CapSurfaceName | 'dura', SourceBodyName>> = {skin: 'scalp', skullOuter: 'bone', skullInner: 'bone', dura: 'dura'};
-    const surfaces = CAP_SURFACES.flatMap((name) => {
-      const s = this.surfaces.get(name);
-      return s ? [{name, positions: s.positions, normals: s.normals, triangles: s.triangles}] : [];
-    });
-    const dura = this.surfaces.get('dura');
-    this.capCache = {key, outward: this.outwardRas.toArray() as Point3, surfaces,
-      lineSurfaces: dura ? [{name: 'dura', positions: dura.positions, normals: dura.normals, triangles: dura.triangles}] : [],
-      closed: (ras, region) => {
-        const voxel = voxelOf(ras), body = regionBody[region];
-        if (body) return !opened(body, voxel) && (body !== 'bone' || !this.boneClip.removed(voxel));
-        return !removed(voxel);
-      },
-      lineKept: (ras, surface) => {
-        const voxel = voxelOf(ras), body = lineBody[surface];
-        return body ? !opened(body, voxel) && (body !== 'bone' || !this.boneClip.removed(voxel)) : !removed(voxel);
-      }};
-    return this.capCache;
+      const current = cavityField(displayed, this.shape);
+      if (!current) return;
+      field = current;
+    }
+
+    const point = new THREE.Vector3(), normal = new THREE.Vector3();
+    const surface = cavitySurface(field, CAVITY_LEVEL, (p, n) =>
+      sourceAt(this.cavitySideCell(point.fromArray(p), normal.fromArray(n))) >= 0);
+    const batches = new Map<number, number[]>();
+    const {positions, normals, indices} = surface;
+    // Adjacent triangles share the smoothed boundary. The solid behind each face's centre
+    // selects its appearance, even at gray and white matter transitions.
+    for (let i = 0; i < indices.length; i += 3) {
+      const a = 3 * indices[i], b = 3 * indices[i + 1], c = 3 * indices[i + 2];
+      point.set((positions[a] + positions[b] + positions[c]) / 3,
+        (positions[a + 1] + positions[b + 1] + positions[c + 1]) / 3,
+        (positions[a + 2] + positions[b + 2] + positions[c + 2]) / 3);
+      normal.set(normals[a] + normals[b] + normals[c], normals[a + 1] + normals[b + 1] + normals[c + 1],
+        normals[a + 2] + normals[b + 2] + normals[c + 2]).normalize();
+      const source = sourceAt(this.cavitySideCell(point, normal));
+      if (source < 0) continue;
+      const region = owner[source];
+      const batch = batches.get(region);
+      if (batch) batch.push(indices[i], indices[i + 1], indices[i + 2]);
+      else batches.set(region, [indices[i], indices[i + 1], indices[i + 2]]);
+    }
+    for (const {id, name, material} of regions) {
+      const batch = batches.get(id);
+      if (!batch) continue;
+      const kind = material === 'tumor' ? 'tumor' : this.cavityLayerKinds.get(name) ?? material;
+      const geometry = geometryOf(positions, normals, Uint32Array.from(batch));
+      const piece = this.piece(geometry, name, kind, 'cavity', new Int32Array(), 'brain', undefined, false);
+      piece.mesh.name = 'source-cavity-wall';
+      this.cavityWalls.push(piece);
+    }
+  }
+
+  private cavitySideCell(point: THREE.Vector3, outward: THREE.Vector3) {
+    const [nx, ny, nz] = this.shape;
+    const x = Math.round(point.x + 0.75 * outward.x), y = Math.round(point.y + 0.75 * outward.y), z = Math.round(point.z + 0.75 * outward.z);
+    return x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz ? -1 : (x * ny + y) * nz + z;
   }
 
   /** Meshes of brain tissue that move with a brain-shift field (by layer name), for the scenario display. */
   scenarioSurfaces(): Map<string, THREE.Mesh> {
     const out = new Map<string, THREE.Mesh>();
-    for (const piece of this.pieces) if ((piece.group === 'brain' || piece.group === 'vessel') && piece.mesh.name.startsWith('source-') && !out.has(piece.layer) && piece !== this.cavityWall) out.set(piece.layer, piece.mesh);
+    for (const piece of this.pieces) if ((piece.group === 'brain' || piece.group === 'vessel') && piece.mesh.name.startsWith('source-') && !out.has(piece.layer) && piece.mesh.name !== 'source-cavity-wall') out.set(piece.layer, piece.mesh);
     return out;
   }
-  get cavityMesh() { return this.cavityWall?.mesh; }
+  get cavityMeshes() { return this.cavityWalls.map(piece => piece.mesh); }
+
+  /** Use the display shader's lattice for cavity picking, while preserving the source mesh for rendering and ownership. */
+  syncCavityShift(display?: BrainShiftDisplay) {
+    if (!display) return;
+    for (const {mesh} of this.cavityWalls) {
+      if (this.cavityPickShifts.has(mesh)) continue;
+      display.installMesh(mesh);
+      this.cavityPickShifts.set(mesh, display);
+      const source = mesh.geometry, raycast = mesh.raycast;
+      let cachedGrid: BrainShiftGrid | undefined, cachedGeometry: THREE.BufferGeometry | undefined;
+      mesh.raycast = (raycaster, intersections) => {
+        const grid = display.grid;
+        if (!grid) {
+          raycast.call(mesh, raycaster, intersections);
+          return;
+        }
+        if (!cachedGeometry) {
+          const count = source.getAttribute('position').count;
+          cachedGeometry = new THREE.BufferGeometry();
+          cachedGeometry.setIndex(source.getIndex());
+          cachedGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(count * 3), 3));
+        }
+        if (grid !== cachedGrid) {
+          const from = source.getAttribute('position'), to = cachedGeometry.getAttribute('position');
+          const point = new THREE.Vector3(), displacement = new THREE.Vector3();
+          for (let i = 0; i < from.count; i++) {
+            point.fromBufferAttribute(from, i);
+            point.add(sampleBrainShiftGrid(grid, point, displacement));
+            to.setXYZ(i, point.x, point.y, point.z);
+          }
+          cachedGeometry.computeBoundingSphere();
+          cachedGrid = grid;
+        }
+        mesh.geometry = cachedGeometry;
+        try { raycast.call(mesh, raycaster, intersections); }
+        finally { mesh.geometry = source; }
+      };
+    }
+  }
 
   private visibility: (layer: string) => boolean = () => true;
   private tractsShown = false;
-  appearance(isVisible: (layer: string) => boolean, apply: (mesh: THREE.Mesh, layer: string, kind: string) => void, tractsShown: boolean, planes: THREE.Plane[]) {
+  appearance(isVisible: (layer: string) => boolean, apply: (mesh: THREE.Mesh, layer: string, kind: string) => void, tractsShown: boolean, planes: THREE.Plane[],
+    ordinaryVesselExterior=false) {
     this.visibility = isVisible;
     this.tractsShown = tractsShown;
+    if(this.ordinaryVesselExterior!==ordinaryVesselExterior){
+      this.ordinaryVesselExterior=ordinaryVesselExterior;
+      this.updateVesselLumens(this.removedSourceCells);
+    }
     for (const piece of this.pieces) {
       apply(piece.mesh, piece.layer, piece.kind);
       const material = piece.mesh.material as THREE.MeshStandardMaterial;
@@ -999,14 +1232,16 @@ export class OperativeSourceScene {
   /** Pickable meshes (visible surfaces, not lines). */
   get picks() { return this.pieces.map((p) => p.mesh).filter((m) => m.visible); }
 
-  /** The engine cell a hit resolves to: the hit triangle's nearest vertex cell; its current centre and owner layer. */
+  /** Resolve a hit to the contacted engine cell, its current centre and owner layer. */
   resolve(hit: THREE.Intersection, centre: (cell: number) => Point3): {cell: number; point: Point3; layer: string} | null {
     const mesh = hit.object as THREE.Mesh, cells = mesh.userData.sourceCells as Int32Array | undefined;
     if (!cells || !hit.face) return null;
+    if((mesh.userData.sourceEstimateFaces as Set<number>|undefined)?.has(hit.faceIndex??-1))return null;
+    if (mesh.name === 'source-cavity-wall') return this.resolveCavity(hit, mesh, hit.face, centre);
     const faceCells = mesh.userData.faceCells as Int32Array | undefined;
     if (faceCells) {
       const cell = faceCells[hit.faceIndex ?? -1];
-      if (cell === undefined || this.cutBoneCells.has(cell)) return null;
+      if (cell === undefined || this.removedSourceCells.has(cell)) return null;
       return {cell, point: centre(cell), layer: mesh.userData.compartment};
     }
     const position = mesh.geometry.getAttribute('position');
@@ -1027,13 +1262,33 @@ export class OperativeSourceScene {
     let best = -1, distance = Infinity;
     for (const v of [hit.face.a, hit.face.b, hit.face.c]) {
       const d = local.distanceToSquared(new THREE.Vector3().fromBufferAttribute(position, v));
-      if (cells[v] >= 0 && d < distance && !(clip === this.boneClip && this.cutBoneCells.has(cells[v]))) {
+      if (cells[v] >= 0 && d < distance && !this.removedSourceCells.has(cells[v])) {
         distance = d; best = cells[v];
       }
     }
     if (best < 0) return null;
     const region = this.owner?.[best];
     return {cell: best, point: centre(best), layer: (region ? this.regionName.get(region) : undefined) ?? mesh.userData.compartment};
+  }
+
+  private resolveCavity(hit: THREE.Intersection, mesh: THREE.Mesh, {a, b, c}: THREE.Face, centre: (cell: number) => Point3) {
+    if (!this.cavitySourceAt || !this.cavityWalls.some(piece => piece.mesh === mesh)) return null;
+    const position = mesh.geometry.getAttribute('position'), normal = mesh.geometry.getAttribute('normal');
+    const vertex = (i: number) => new THREE.Vector3().fromBufferAttribute(position, i);
+    // The ray's barycentric weights are measured on the displayed triangle. Reuse them on
+    // the same source vertices so ownership stays correct even under nonuniform displacement.
+    const shifted = this.cavityPickShifts.get(mesh)?.grid;
+    const weights = hit.barycoord ??
+      (shifted ? null : THREE.Triangle.getBarycoord(mesh.worldToLocal(hit.point.clone()), vertex(a), vertex(b), vertex(c), new THREE.Vector3()));
+    if (!weights) return null;
+    const point = THREE.Triangle.getInterpolatedAttribute(position, a, b, c, weights, new THREE.Vector3());
+    const outward = THREE.Triangle.getInterpolatedAttribute(normal, a, b, c, weights, new THREE.Vector3()).normalize();
+    const destination = this.cavitySideCell(point, outward);
+    const cell = this.cavitySourceAt(destination);
+    if (cell < 0 || this.removedSourceCells.has(cell)) return null;
+    const layer = this.regionName.get(this.owner?.[cell] ?? 0);
+    if (!layer || !this.visibility(layer)) return null;
+    return {cell, point: destination === cell ? centre(cell) : sourceCenter(destination, this.shape, this.affine), layer};
   }
 
   /** Nearest vessel centreline point to a RAS point (within reach), for wound markers. */
@@ -1048,14 +1303,17 @@ export class OperativeSourceScene {
     return out;
   }
 
-  summary() {
+  summary(includeHiddenVesselCuts=false) {
     const triangles = this.pieces.reduce((s, p) => s + (p.mesh.visible ? (p.mesh.geometry.index?.count ?? 0) / 3 : 0), 0);
+    const {renderedPaths,sourcePaths,openCuts,sourceExteriorPaths}=this.lumenCoverage??{};
     return {asset: this.asset.assetName, loadMs: Math.round(this.asset.loadMs), buildMs: Math.round(this.timings.buildMs ?? 0),
       bodies: Object.fromEntries([...this.bodies].map(([k, d]) => [k, {displaced: d.displaced, built: d.built}])),
       scalpIncisionSamples: this.scalpCut?.covered.reduce((count,covered)=>count+covered,0) ?? 0,
-      visibleTriangles: triangles, cavityTriangles: (this.cavityWall?.mesh.geometry.index?.count ?? 0) / 3,
+      visibleTriangles: triangles, cavityTriangles: this.cavityWalls.reduce((n, {mesh}) => n + (mesh.geometry.index?.count ?? 0) / 3, 0),
       removedBoneCells: this.cutBoneCells.size,
       boneCutWallTriangles: this.boneWalls.reduce((n, {piece}) => n + (piece.mesh.geometry.index?.count ?? 0) / 3, 0),
+      ...(this.lumenCoverage?{vesselLumenCoverage:{renderedPaths,sourcePaths,...(sourceExteriorPaths?{sourceExteriorPaths}:{}),
+        ...(includeHiddenVesselCuts?{openCuts}:{})}}:{}),
       vesselsUnknownMm: Math.round(this.vesselSummary.unknownMm), timings: Object.fromEntries(Object.entries(this.timings).map(([k, v]) => [k, Math.round(v)]))};
   }
 

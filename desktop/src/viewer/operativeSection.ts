@@ -8,7 +8,7 @@ import {operativeColors} from './operativeMaterial.ts';
  * space inside the head stays unlabelled (CSF in a host head is not segmented). */
 export interface SectionLayerInput {name:string;kind?:string;displayKind?:string;color:string;mask:Uint8Array}
 export interface SectionPlane {origin:Point3;across:Point3;down:Point3;width:number;height:number;stepMm:number}
-export interface SectionSample {width:number;height:number;stepMm:number;label:Uint8Array;signal:Float32Array;inside:Uint8Array}
+export interface SectionSample {width:number;height:number;stepMm:number;label:Uint8Array|Uint16Array;signal:Float32Array;inside:Uint8Array}
 
 /** Illustrative colour of each host display kind on a cut face. */
 const KIND_COLOURS:Record<string,string>={scalp:'#c4917f',galea:'#d6bba3',tissue:'#a8685a',extracranial:'#a8685a',
@@ -30,15 +30,25 @@ export function sectionName(layer:SectionLayerInput){
 }
 
 /** Sample a plane at `stepMm` pixels. `rasToVoxel` maps RAS millimetres to source voxel indices. */
-export function sampleSection(layers:readonly SectionLayerInput[],mri:Float32Array,shape:Shape3,rasToVoxel:Affine,plane:SectionPlane):SectionSample {
+export function sampleSection(layers:readonly SectionLayerInput[],mri:Float32Array,shape:Shape3,rasToVoxel:Affine,plane:SectionPlane,
+  acceptedSolidLabels?:Uint16Array):SectionSample {
   const {width,height,origin,across,down,stepMm}=plane,[nx,ny,nz]=shape;
-  const label=new Uint8Array(width*height),signal=new Float32Array(width*height).fill(NaN),inside=new Uint8Array(width*height);
+  const label=acceptedSolidLabels??new Uint8Array(width*height);
+  const signal=new Float32Array(width*height).fill(NaN),inside=new Uint8Array(width*height);
   const voxel:Point3=[0,0,0],weights=new Float64Array(layers.length+1);
   for(let y=0;y<height;y++)for(let x=0;x<width;x++){
     const u=(x+.5)*stepMm,v=(y+.5)*stepMm;
     const p=[0,1,2].map(a=>origin[a]+across[a]*u+down[a]*v);
     for(let a=0;a<3;a++)voxel[a]=rasToVoxel[a][0]*p[0]+rasToVoxel[a][1]*p[1]+rasToVoxel[a][2]*p[2]+rasToVoxel[a][3];
     const i=y*width+x;
+    if(acceptedSolidLabels){
+      // Accepted material is already sampled by the sidecar at this RAS point.
+      if(label[i]){
+        inside[i]=1;
+        signal[i]=sampleTrilinear(mri,shape,voxel);
+      }
+      continue;
+    }
     if(voxel[0]<-.5||voxel[1]<-.5||voxel[2]<-.5||voxel[0]>nx-.5||voxel[1]>ny-.5||voxel[2]>nz-.5)continue;
     inside[i]=1;
     // Each layer's trilinear occupancy from its eight surrounding cells; the
@@ -91,6 +101,11 @@ export function paintSection(sample:SectionSample,layers:readonly SectionLayerIn
     }
   }
   return out;
+}
+
+/** A material cap has no opaque fill in an empty mechanical cell, irrespective of the scan. */
+export function paintSolidSection(sample:SectionSample,layers:readonly SectionLayerInput[]){
+  return paintSection(sample,layers,sectionWindow(sample),Uint8Array.from(sample.label,label=>Number(label===0)));
 }
 
 /** Pixels above the first tissue in each column (the image's down axis): outside the head. */

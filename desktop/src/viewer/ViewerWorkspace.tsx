@@ -263,7 +263,9 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     document.addEventListener('keydown',escape);
     return ()=>document.removeEventListener('keydown',escape);
   },[fieldPresentation]);
-  useEffect(()=>{engine.current?.setFieldPresentation(fieldPresentation);},[fieldPresentation,ready,graphicsGeneration,rendererIdentity]);
+  const showImageCursor=!fieldPresentation&&(settings.operativeView!=='surgeon'||
+    !!settings.microscope?.inspectionCutaway||!!settings.microscope?.inspectionTransparency);
+  useEffect(()=>{engine.current?.setImageCursorVisible(showImageCursor);},[showImageCursor,ready,graphicsGeneration,rendererIdentity]);
   const [expanded, setExpanded] = useState<SlicePlane | null>(null);
   const [navigationMode,setNavigationMode]=useState<'orbit'|'pan'>('orbit');
   const [controlPanel,setControlPanel]=useState<'layout'|'appearance'|'clip'|'info'|null>(null);
@@ -386,6 +388,23 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   ]);
 
   const [surfaceReports,setSurfaceReports]=useState<Record<string,{diagnostics?:import('./surfacePolicy').SurfaceDiagnostics;empty?:boolean}>>({});
+  const [materialSection,setMaterialSection]=useState<import('./sectionCap').MaterialSectionDisplayStatus>({status:'hidden',unboundVesselSamples:0});
+  const [unresolvedSectionPick,setUnresolvedSectionPick]=useState(false);
+  useEffect(()=>{
+    setMaterialSection({status:'hidden',unboundVesselSamples:0});setUnresolvedSectionPick(false);
+    const element=canvas.current;if(!element)return;
+    const receive=(event:Event)=>{
+      setMaterialSection((event as CustomEvent<import('./sectionCap').MaterialSectionDisplayStatus>).detail);
+      setUnresolvedSectionPick(false);
+    };
+    const picked=(event:Event)=>setUnresolvedSectionPick((event as CustomEvent).detail.classification==='unresolved-vessel');
+    element.addEventListener('anatomy-material-section',receive);
+    element.addEventListener('anatomy-material-section-pick',picked);
+    return ()=>{
+      element.removeEventListener('anatomy-material-section',receive);
+      element.removeEventListener('anatomy-material-section-pick',picked);
+    };
+  },[rendererIdentity,graphicsGeneration]);
   useEffect(()=>{
     setSurfaceReports({});const element=canvas.current;if(!element)return;
     const receive=(event:Event)=>{const d=(event as CustomEvent).detail;setSurfaceReports(old=>({...old,[d.name]:d}));};
@@ -1125,6 +1144,10 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
           onPointerMove={event=>{if(event.buttons===1&&props.surgicalInteraction?.mode==='draw'){const p=engine.current?.pick(event.clientX,event.clientY);if(p)props.surgicalInteraction.onStroke(p,'move');}}}
           onPointerUp={event=>{if(props.surgicalInteraction?.mode==='draw'){const p=engine.current?.pick(event.clientX,event.clientY);if(p)props.surgicalInteraction.onStroke(p,'end');}}}
           onDoubleClick={(event) => {
+            if(operatorField&&settings.microscope?.inspectionCutaway){
+              inspectRegion(engine.current?.pickMaterialSection(event.clientX,event.clientY)??null);
+              return;
+            }
             // Live field coordinates are not image registrations. A pointer
             // reading, or direct exploration of the source slices, places the MRI cursor.
             if(operatorField)return;
@@ -1138,7 +1161,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
               if(sourceLayer)props.onPickStructure?.(sourceLayer,point);
             }
           }}
-          aria-label={props.surgicalInteraction?.mode==='draw'?'3-D source anatomy. Drag on anatomy to draw a proposed instrument stroke.':`3-D source anatomy. Drag to ${navigationMode==='pan'?'pan':'rotate'}, scroll to zoom.${operatorField?' The registered pointer places the linked MRI cursor.':' Double-click to set linked cursor.'}`}
+          aria-label={props.surgicalInteraction?.mode==='draw'?'3-D source anatomy. Drag on anatomy to draw a proposed instrument stroke.':`3-D source anatomy. Drag to ${navigationMode==='pan'?'pan':'rotate'}, scroll to zoom.${operatorField?settings.microscope?.inspectionCutaway?' Double-click the section to inspect a material.':' The registered pointer places the linked MRI cursor.':' Double-click to set linked cursor.'}`}
         >
           {fieldPresentation&&surgicalView&&<div className="field-presentation-readout" role="status">
             <b>{surgicalView.operativeExposureV1?operativeAnatomyTitle(geometrySource?.compartments??[]):'Operative field'}</b>
@@ -1172,7 +1195,15 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
               <strong>Operative field · {displayedClock}</strong>
               {operativeMeasurements}
             </div>)}
+          {settings.operativeView==='surgeon'&&settings.microscope?.inspectionCutaway&&materialSection.status==='ready'&&unresolvedSectionPick&&
+            <div className="operative-material-pick-readout" role="status">Vessel estimate · wall unresolved</div>}
           <div className="rl-viewer-annotations">
+            {settings.operativeView==='surgeon'&&settings.microscope?.inspectionCutaway&&surgicalView?.operativeExposureV1&&
+              materialSection.status!=='hidden'&&<span role="status" data-material-section-status={materialSection.status}>
+                {materialSection.status==='ready'
+                  ? (materialSection.unboundVesselSamples?'Accepted material section · some vessel walls unresolved':'Accepted material section')
+                  : materialSection.status==='loading'?'Loading accepted material section':'Accepted material section unavailable at this view'}
+              </span>}
             {exportStatus&&<span className="rl-viewer-preparing" role="status" aria-label="3D PNG export status">{exportStatus}</span>}
             {settings.operativeView==='surgeon'&&<span>{settings.microscope?.tissueStyle==='labels'?'Operative field · source labels':'Operative field · illustrative material'}</span>}
             {(rehearsalMode||passiveMode||modeled)&&<span className="rl-viewer-dot" />}

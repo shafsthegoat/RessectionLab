@@ -12,6 +12,63 @@ const mapping=(result,families,extra={})=>({kind:'model-estimate',category:'mapp
   effectiveCurrentMa:8,estimatedReachMm:7.9,uncertaintyMm:1.37,families,unknownFamilies:[],
   tracts:[{id:'cst_left',regionName:'Corticospinal tract (tract)',family:'motor',estimatedDistanceMm:6.2}],...extra});
 
+test('teaching audit accounts separately for assigned axial flow and wound discharge',()=>{
+  const path={id:'path-4',sourcePathIndex:4,flowStatus:'assumed-research',hydraulicArcMm:[1,4],
+    signedFlowMm3PerSecond:-.25,openPorts:[{modeledFlowMm3PerSecond:.2,generatedMm3:2}]};
+  const view={...base(),vesselBleedingV1:{wounds:{},bloodLossMm3:3,rateMm3PerSecond:0},
+    vesselLumenV1:{coverage:{boundPaths:2,sourcePaths:3,excludedPaths:1},segments:[
+      path,{...path,id:'unassigned',flowStatus:'unknown',signedFlowMm3PerSecond:null,openPorts:[]}]}};
+  assert.doesNotMatch(scenarioReadout(view).map(x=>x.text).join(' '),/downstream axial flow|wound outflow/);
+  assert.equal(practiceStatus(view).bloodLoss,'');
+  assert.deepEqual(scenarioReadout(view,null,true).filter(x=>x.key.startsWith('lumen-flow')).map(x=>x.text),
+    ['Assumed pressure · path 4 · arc 1.0–4.0 mm · downstream axial flow -0.25 mm³/s · modeled wound outflow 0.2 mm³/s']);
+  assert.equal(practiceStatus(view,undefined,true).bloodLoss,'loss 5.0 mm³');
+  assert.equal(practiceStatus(view,undefined,true).urgent.text,'Modeled vessel outflow 0.2 mm³/s');
+});
+
+test('historical wound loss is retained while unsupported present outflow stays unknown',()=>{
+  const lost={id:'path-lost',sourcePathIndex:4,continuity:'source-wall-support-removed',flowStatus:'unknown',hydraulicArcMm:[1,4],
+    signedFlowMm3PerSecond:null,openPorts:[{modeledFlowMm3PerSecond:null,generatedMm3:2}]};
+  const retained={id:'path-retained',sourcePathIndex:7,flowStatus:'assumed-research',hydraulicArcMm:[2,3],
+    signedFlowMm3PerSecond:.3,openPorts:[{modeledFlowMm3PerSecond:.2,generatedMm3:1}]};
+  const state=segments=>({...base(),vesselBleedingV1:{wounds:{},bloodLossMm3:3,rateMm3PerSecond:0},
+    vesselLumenV1:{coverage:{boundPaths:2,sourcePaths:3,excludedPaths:1},segments}});
+  const lostView=state([lost]);
+  assert.deepEqual(scenarioReadout(lostView),scenarioReadout(state([retained])));
+  assert.equal(practiceStatus(lostView).bloodLoss,'');
+  assert.equal(practiceStatus(lostView).urgent,null);
+  assert.equal(scenarioReadout(lostView,null,true).find(row=>row.key==='lumen-flow-path-lost').text,'Vessel path 4 · modeled wound outflow UNKNOWN');
+  assert.equal(practiceStatus(lostView,undefined,true).bloodLoss,'loss 5.0 mm³');
+  assert.equal(practiceStatus(lostView,undefined,true).urgent.text,'Modeled vessel outflow UNKNOWN');
+  const mixed=state([lost,retained]);
+  assert.equal(practiceStatus(mixed,undefined,true).bloodLoss,'loss 6.0 mm³');
+  assert.equal(practiceStatus(mixed,undefined,true).urgent.text,'Known modeled vessel outflow 0.2 mm³/s · total UNKNOWN');
+});
+
+test('a timed surface observation shows change only from the two observed samples',()=>{
+  const sample={elapsedSeconds:10,visibleColumns:27,centerObscured:false,mixedFluidMm3:2.58,hardwareOccludedColumns:1};
+  const row={kind:'surface-fluid-inspection',actionNumber:377,radiusMm:3,sampleColumns:29,before:sample,
+    after:{...sample,elapsedSeconds:30,mixedFluidMm3:3.41}};
+  const text=()=>scenarioReadout({...base(),observations:[row]}).find(x=>x.key==='local-field').text;
+  assert.match(text(),/2.58 → 3.41 mm³ in 20 s · 27\/29 surface columns visible · 1 blocked by hardware/);
+  row.before={...sample,mixedFluidMm3:null};
+  assert.doesNotMatch(text(),/→/);
+});
+
+test('operative vessel readout reports modeled coverage without revealing hidden cuts or assumed flow',()=>{
+  const view={...base(),vesselLumenV1:{coverage:{boundPaths:70,sourcePaths:100,excludedPaths:30},segments:[
+    {id:'hidden-wound',cut:{before:{segmentIndex:0,fraction:.4},after:{segmentIndex:0,fraction:.5}},
+      flowStatus:'assumed-research',signedFlowMm3PerSecond:12.4,openPorts:[{cell:30}]}]}};
+  assert.deepEqual(scenarioReadout(view).map(line=>line.text),[
+    'Source vessel estimate · 70/100 fitted paths map to vessel cells · wall geometry UNKNOWN on 30 paths · patient flow UNKNOWN',
+  ]);
+  const removed={...view,vesselLumenV1:{...view.vesselLumenV1,segments:[
+    {id:'lost',continuity:'source-wall-support-removed'},{id:'incomplete',continuity:'source-wall-support-incomplete'}]}};
+  assert.deepEqual(scenarioReadout(removed),scenarioReadout(view));
+  assert.match(scenarioReadout(removed,null,true).find(row=>row.key==='vessel-retained-coverage').text,/without support 1.*with partial support 1.*affected flow UNKNOWN/);
+  assert.deepEqual(scenarioReadout(base()),[]);
+});
+
 test('mapping text says model estimate, names the tract and never calls no response safe',()=>{
   const response=mappingText(mapping('model_estimate_response',{motor:{result:'model_estimate_response',nearestTract:'cst_left',estimatedDistanceMm:6.2}}),true);
   assert.match(response,/^Model estimate at 8\.0 mA: motor response likely, CST within ~6\.2 mm \(±1\.4 mm\)$/);

@@ -72,6 +72,14 @@
   display: none;
 }
 .field-presentation-readout .field-observation { order: 1; flex-basis: 100%; }
+.rl-viewer[data-field-presentation='true'] .rl-viewer-anatomy-image:has(.practice-hud) .field-presentation-readout {
+  bottom: 42px;
+}
+.rl-viewer[data-field-presentation='true'] .operative-readout.practice-hud[open] {
+  top: 10px;
+  right: 52px;
+  bottom: auto;
+}
 
 .microscope-focus { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 6px; }
 .microscope-focus label { min-width: 0; }

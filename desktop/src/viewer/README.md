@@ -224,16 +224,40 @@ scalp is incised. **Head axes** above the body guide show R, A and S of the
 scene frame as the camera sees them. Parked (not inserted) instruments are
 hidden in the microscope and in the external views; **External scalp
 overview** turns about the exterior normal away from an inserted handpiece so
-it does not fill the foreground. With source surfaces, **Inspection cutaway**
-caps the cut from the smooth surfaces (`sourceSectionCap.ts`): columns run
-from outside inward, each surface crossing enters or leaves its tissue, each
-point is filled with the scan intensity lightly tinted by its tissue and the
-cut surfaces are drawn as boundary lines; opened flap footprints and the
-cavity stay open. Without them it
-caps the cut plane with the layer owning each point, shaded by the scan
-intensity, and adds a longitudinal section along the microscope axis with the
-layers met from the skin listed by depth; unlabelled space (CSF is not
-segmented) stays unlabelled.
+it does not fill the foreground. **Inspection cutaway** samples the accepted
+engine occupancy on a 170 × 170 mm RAS plane at 0.5 mm intervals. At high
+magnification it samples a narrower area, down to 0.0625 mm intervals.
+Bone, scalp, dura and parenchyma take their material colours where they
+occupy the plane. A registered vessel has a source-bound annulus, with
+the assumed research wall thickness and an open bore. Coarse vessel
+samples whose walls are unresolved are disclosed on the cap. Double-click an
+unresolved sample for **Vessel estimate · wall unresolved**.
+Unowned space, burr holes, vacated flap beds and the resection cavity stay
+transparent. Parked tissue and brain shift follow their accepted location.
+In the opaque microscope, an intact path with partial wall coverage keeps its
+continuous registered source exterior and the supported analytic lining. The
+source exterior follows the current fitted path, and unresolved faces retain
+their source-estimate status for picking. Inspection and accepted openings
+use the analytic wall geometry.
+The cap uses the preoperative scan only for brightness. Click a solid part
+of the cap to select its layer. The adjacent longitudinal image is a separate
+preoperative source section. The material cap reports when an accepted state
+or recorded frame is unavailable for inspection.
+
+`desktop/electron/verify-material-sections.cjs` checks the application at
+1440 × 900 and 1050 × 720. Set `MATERIAL_SECTION_CASE` to a saved host
+rehearsal and `MATERIAL_SECTION_RECEIPT` to its accepted action receipt.
+The default positions and microscope focus points use EDEN2020 CTRL_1277
+lesion 02. In `MATERIAL_SECTION_CHECKS`, `compareOrdinary: true` captures
+the ordinary microscope image at the same lens and accepted state. A custom
+vessel check can use `vesselLumen: {segmentId, mode: 'intact', stationIndex, regionId}`
+for a transverse annulus, `{segmentId, rim}` for a severed stump or
+`{segmentId, mode: 'lateral'}` for a side opening. Use `mode: 'lateral-material'`
+with its `regionId` to slice the shell through that opening. In the paired
+inactive case, supply the accepted arm's `referenceBreach` and
+`sourceCentrelineSha256` to test the same plane. The verifier compares the
+native material raster with the installed opacity, samples the screenshot
+and checks rays against the registered wall meshes.
 
 CUSA V3 keeps exact pending work on cells it has not yet removed. The bridge
 sends it as `cusaProgressV1` (pending cells and the fraction of each cell's

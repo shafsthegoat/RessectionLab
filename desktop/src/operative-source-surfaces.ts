@@ -28,6 +28,7 @@ export interface SourceSurface {
 export interface SourceOutline {points: Float32Array; hinge: Uint8Array}
 export interface SourceVessels {
   centrelinePoints: Float32Array;
+  centrelineSha256?: string;
   centrelineRadii: Float32Array;
   centrelineOffsets: Uint32Array;
   segmentKind: Uint8Array;
@@ -149,7 +150,8 @@ export async function loadOperativeSourceSurfaces(api: Api, caseHash: string): P
   let vessels: SourceVessels | null = null;
   if (arrays['vessels.wallPositions']) {
     const vesselHeader = record(header.vessels ?? {}, 'vessels'), coverage = (vesselHeader.coverage ?? {}) as Record<string, unknown>;
-    const v = {origin: String(vesselHeader.origin ?? 'estimated'), mmByKind: (coverage.centrelineMmByKind ?? {}) as Record<string, number>} as SourceVessels;
+    const v = {origin: String(vesselHeader.origin ?? 'estimated'), mmByKind: (coverage.centrelineMmByKind ?? {}) as Record<string, number>,
+      centrelineSha256: (arrays['vessels.centrelinePoints'] as Descriptor | undefined)?.sha256} as SourceVessels;
     read('vessels.centrelinePoints', 'float32', 3, (x) => (v.centrelinePoints = x));
     read('vessels.centrelineRadii', 'float32', 1, (x) => (v.centrelineRadii = x));
     read('vessels.centrelineOffsets', 'uint32', 1, (x) => (v.centrelineOffsets = x));

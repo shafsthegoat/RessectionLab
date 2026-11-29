@@ -401,6 +401,12 @@ function bindOperations() {
     }
     rehearsalUnsaved.changed(args,result);replayRecorder.observe(result);return result;
   });
+  handle('inspectMaterialSection', async args => {
+    args=plainArgs(args,['caseHash','sceneId','stateId','branchId','position','frameIndex','plane']);
+    if(args.caseHash!==currentCaseHash)return {status:'unavailable'};
+    const result=await engine.request('inspectMaterialSection',args,5000);
+    return args.caseHash===currentCaseHash?result:{status:'unavailable'};
+  });
   for (const op of ['createRehearsal','inspectRehearsal','stepRehearsal','compareRehearsal']) {
     handle(op, async args => {const result=await engine.request(op, plainArgs(args, op === 'stepRehearsal'
       ? ['caseHash','expectedStateId','action'] : op === 'compareRehearsal'

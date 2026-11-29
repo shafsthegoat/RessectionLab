@@ -15,8 +15,8 @@
  * samples (their ratio to the analytic value), interpolated with a Gaussian
  * kernel that falls to zero beyond the sampled domain.
  *
- * Display only: the drawn brain moves; source cells, picking, counts and the
- * linked slices (the preoperative image) are unchanged. */
+ * Display only: the drawn brain moves while source cells, counts and the
+ * linked preoperative slices keep their original coordinates. */
 import * as THREE from 'three';
 import type {Affine, Point3} from './coordinates';
 import {inverseAffine} from './coordinates.ts';
@@ -112,6 +112,27 @@ export function shiftAt(shift:AnalyticShift,taper:TaperInterpolator,point:readon
 export interface BrainShiftGrid {
   /** RGBA8, displacement in source voxel units encoded as (d/scale + 1)/2. */
   data:Uint8Array;size:[number,number,number];origin:Point3;step:number;scale:number;maxMm:number;
+}
+
+/** Sample the same linear, clamp-to-edge RGBA8 field as the display vertex shader. */
+export function sampleBrainShiftGrid(grid:BrainShiftGrid,voxel:THREE.Vector3,target:THREE.Vector3) {
+  const [nx,ny,nz]=grid.size;
+  const x=THREE.MathUtils.clamp((voxel.x-grid.origin[0])/grid.step,0,nx-1);
+  const y=THREE.MathUtils.clamp((voxel.y-grid.origin[1])/grid.step,0,ny-1);
+  const z=THREE.MathUtils.clamp((voxel.z-grid.origin[2])/grid.step,0,nz-1);
+  const ix=Math.floor(x),iy=Math.floor(y),iz=Math.floor(z);
+  const lx=x-ix,ly=y-iy,lz=z-iz;
+  target.set(0,0,0);
+  for(let dx=0;dx<=1;dx++)for(let dy=0;dy<=1;dy++)for(let dz=0;dz<=1;dz++){
+    const weight=(dx?lx:1-lx)*(dy?ly:1-ly)*(dz?lz:1-lz);
+    if(!weight)continue;
+    // Data3DTexture width is z. The shader swizzles the voxel coordinates to zyx.
+    const i=4*(((ix+dx)*ny+iy+dy)*nz+iz+dz);
+    target.x+=weight*grid.data[i];
+    target.y+=weight*grid.data[i+1];
+    target.z+=weight*grid.data[i+2];
+  }
+  return target.multiplyScalar(2/255).addScalar(-1).multiplyScalar(grid.scale);
 }
 
 /** Displacement on a coarse lattice in source voxel space, covering the samples

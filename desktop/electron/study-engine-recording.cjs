@@ -48,6 +48,51 @@ function displayedMovieMode(rect,caseHash,stateId){
   return modes.length?{teachingAudit:modes.includes(true)}:null;
 }
 
+// Runs in the renderer. The accepted decision card can lag the engine seek.
+function displayedDecisionPanel(actionNumber,choice,evidence,scroll=false){
+  const panel=document.querySelector('[aria-label="Resection assessment"]');
+  const card=panel?.querySelector('.rehearsal-state');
+  if(card?.dataset.recordedAction!==String(actionNumber)||card.dataset.recordedChoice!==choice)return null;
+  const headline=[...card.querySelectorAll(':scope > strong, :scope > p')];
+  if(!headline[0]?.innerText.startsWith('Recorded choice · ')||
+    !headline[1]?.innerText.startsWith('Action '+actionNumber+' · '))return null;
+  if(evidence===null)return true;
+
+  const details=card.querySelector(':scope > details'),summary=details.querySelector('summary');
+  if(scroll&&details.open!==evidence)summary.click();
+  if(details.open!==evidence)return null;
+  const rail=panel.closest('.case-panel'),heading=rail.querySelector('.inspector-title');
+  const items=evidence?[details]:headline;
+  const visibleTop=Math.max(rail.getBoundingClientRect().top,heading.getBoundingClientRect().bottom);
+  const visibleBottom=Math.min(innerHeight,rail.getBoundingClientRect().bottom);
+  const height=items.at(-1).getBoundingClientRect().bottom-items[0].getBoundingClientRect().top;
+  const inset=Math.min(12,Math.max(0,Math.floor((visibleBottom-visibleTop-height)/2)));
+  const top=visibleTop+inset,bottom=visibleBottom-inset;
+  if(scroll)rail.scrollBy({top:items[0].getBoundingClientRect().top-top,behavior:'instant'});
+  const bounds=items.map(e=>e.getBoundingClientRect().toJSON());
+  const fullyVisible=bounds.every(r=>r.top>=top-1&&r.bottom<=bottom+1&&r.width>0);
+  const headlineText=[...headline,summary].map(e=>e.innerText).join('\n\n');
+  return {bounds,viewport:{top,bottom},fullyVisible,evidenceOpen:details.open,headlineText,
+    displayedText:evidence?card.innerText:headlineText,evidenceText:evidence?details.innerText:null};
+}
+
+// Text ranges follow visible line breaks. Span bounds can be much wider than
+// the glyphs and do not show which line would be hidden by the HUD backdrop.
+function fieldHudLayout(pane){
+  const hud=pane.querySelector('.practice-hud > summary');
+  if(!hud)return null;
+  const summary=hud.getBoundingClientRect();
+  if(!summary.width||!summary.height)return null;
+  const overlaps=rect=>rect.left<summary.right&&rect.right>summary.left&&rect.top<summary.bottom&&rect.bottom>summary.top;
+  const observations=[...pane.querySelectorAll('.field-presentation-readout .field-observation')].map(line=>{
+    const range=document.createRange();
+    range.selectNodeContents(line);
+    const rects=[...range.getClientRects()].filter(rect=>rect.width>0&&rect.height>0);
+    return {text:line.innerText,rects:rects.map(rect=>rect.toJSON()),overlap:rects.some(overlaps)};
+  });
+  return observations.length?{summary:summary.toJSON(),observations}:null;
+}
+
 function replayCaption(sample,source,completion){
   const quantity=value=>Number.isFinite(value)?value.toFixed(1)+' mm³':'unavailable';
   const operator=sample.operatorObservation;
@@ -216,4 +261,4 @@ class StudyReplayRecorder {
     if(s.directory) await fs.rm(s.directory,{recursive:true,force:true});
   }
 }
-module.exports={displayedMovieMode,observeStudyFrame,replayCaption,captionLayout,movieIntervals,StudyReplayRecorder};
+module.exports={displayedMovieMode,displayedDecisionPanel,fieldHudLayout,observeStudyFrame,replayCaption,captionLayout,movieIntervals,StudyReplayRecorder};

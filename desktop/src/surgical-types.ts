@@ -78,6 +78,14 @@ export interface SurgicalVesselMechanics {
   editedWallsByLabel?:Record<string,{identity:string;positionsIJK:Point3[];triangles:[number,number,number][];sourceCells:number[];cuboidSourceCells?:number[];vesselClasses?:number[];tubeRemovedCells?:number[];tubeModelDigest?:string}>;
 }
 export interface SurgicalView {vesselMechanics?:SurgicalVesselMechanics;resectionAssessmentV1?:ResectionAssessment;operatorObservationV1?:OperatorObservation}
+export interface SurgicalView {
+  vesselLumenV1?:{sourceCentrelineSha256:string;coverage:{sourcePaths:number;boundPaths:number;excludedPaths:number};
+    segments:Array<import('./viewer/operativeVesselLumen').VesselLumenSegment & {
+      hydraulicArcMm:[number,number]|null;flowStatus:'unknown'|'assumed-research';
+      signedFlowMm3PerSecond:number|null;
+      openPorts:Array<{id:string;generatedMm3:number;modeledFlowMm3PerSecond:number|null;sealFraction:number}>;
+    }>};
+}
 export interface SurgicalProtection {configured:boolean;mode:string;contractId:string|null;status:string;missingRequired:string[];clearanceMm?:number;criticalMaxDisplacementMm?:number;anatomicalCompleteness:string;clinicalValidation:string;structures:Array<{id:string;name:string;sourceCells:number;provenance:unknown;reviewStatus:string}>;unknownStructures:string[]}
 export interface SurgicalCraniotomySummary {contractHash:string;phase:string;method?:'milling';kerfRemovedMm3:number;flapEvacuatedMm3:number;declaredBoneRemovedMm3:number;milledBoneMm3?:number;milling?:{debrisRemovedMm3:number|null;debrisPresentMm3:number|null;debrisEscapedMm3:number|null;treatmentEntrySupported:false};apertureEvacuated:boolean;openingComplete:boolean;transport:string;clinicalValidation:string}
 export interface SurgicalCranialStagesSummary {schema:'resectionlab.cranial-stages.v1';contractHash:string;stateId:string;sceneId:string;phase:string;assessmentCurrent:boolean;startingExposure:string;sourceUnknowns:string[];patchCells:number;requiredBoundaryEdges:number;cutBoundaryEdges:number;boundaryCutComplete:boolean;patchHeld:boolean;patchDetached:boolean;patchExtracted:boolean;bonePrefixVerified:boolean;duraCleared:boolean;workEntrySupported:boolean;wholeExitComplete:boolean;clinicalValidation:string;reason:string|null;membrane?:{removedMembraneMm3:number;actualNativeExtractionEvents:number;retainedRimIntact:boolean}}
@@ -168,4 +176,24 @@ export interface SurgicalResponse {
 export interface SurgicalRequest {checkpointSeal?:string;expectedEpisodeId?:string}
 export interface SurgicalInteraction {
   practiceHud?:{episodeId:string;originalTargetVolumeMm3?:number|null;nonTargetBrainRemovedMm3?:number|null};
+  materialSection?:{
+    identity:MaterialSectionIdentity;
+    read:(request:MaterialSectionRequest)=>Promise<MaterialSectionResponse>;
+  };
+}
+
+export interface MaterialSectionIdentity {
+  caseHash:string;sceneId:string;stateId:string;branchId:string;position:number;frameIndex?:number;
+}
+export interface MaterialSectionRequest extends MaterialSectionIdentity {
+  plane:import('./viewer/operativeSection').SectionPlane;
+}
+export type MaterialSectionResponse={status:'unavailable'}|(Omit<MaterialSectionIdentity,'frameIndex'>&{
+  status:'ready';frameIndex:number|null;width:number;height:number;regionIdsU16LE:string;
+  plane:MaterialSectionRequest['plane'];
+  vascularCoverage?:{annularWallSamples:number;unboundVesselSamples:number};
+  unresolvedVesselMaskBitsLE?:string;
+});
+export interface SurgicalApi {
+  inspectMaterialSection?(input:MaterialSectionRequest):Promise<MaterialSectionResponse>;
 }

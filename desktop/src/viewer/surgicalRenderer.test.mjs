@@ -287,6 +287,8 @@ test('an exposed lesion keeps its physical depth in either surface path and disc
     sourcePlane:{visible:false},anatomy:{visible:true},surfaceGeometry:new Map(),replayGroup:{children:[]},pickRay:new THREE.Raycaster(),
     volume:{syntheticLesionSignal:true,compartments:[{name:'Generated rim',kind:'tumor'},{name:'Pial estimate',kind:'soft_tissue'}]}});
   for(const source of [false,true]){
+    const cellEvents=[];
+    r.canvas={dispatchEvent(event){if(event.type==='anatomy-pick-cell')cellEvents.push(event.detail);}};
     r.surfaces=source?new Map():new Map([['Generated rim',rim],['Pial estimate',pial]]);
     rim.userData.sourceSurface=pial.userData.sourceSurface=source;
     r.sourceScene=source?{picks:[rim,pial],resolve:hit=>({cell:17,layer:hit.object.userData.compartment,point:hit.point.toArray()})}:undefined;
@@ -294,8 +296,11 @@ test('an exposed lesion keeps its physical depth in either surface path and disc
     const pick=()=>r.pick(50,50,value=>{label=value;});
     r.workspaceSettings={operativeView:'surgeon',microscope:{tissueStyle:'operative'}};
     assert.deepEqual(pick(),[0,0,2]);assert.equal(label,null);
+    r.pick(50,50);
+    assert.deepEqual(cellEvents,[]);
     r.scenarioAudit=true;
     assert.deepEqual(pick(),[0,0,2]);assert.equal(label,'Generated rim');
+    if(source)assert.equal(cellEvents.at(-1).cell,17);
     r.scenarioAudit=false;
     r.workspaceSettings.microscope.inspectionCutaway=true;
     assert.deepEqual(pick(),[0,0,2]);assert.equal(label,'Generated rim');
@@ -304,6 +309,14 @@ test('an exposed lesion keeps its physical depth in either surface path and disc
     assert.deepEqual(pick(),[0,0,2]);assert.equal(label,'Generated rim','eligible non-lesion material is unchanged');
     r.volume.compartments[0].kind='tumor';
   }
+  r.volume.compartments=[];
+  r.surgicalInteraction={view:{scene:{regions:[{name:'Generated rim',material:'tumor'}]}}};
+  let event;
+  r.canvas={dispatchEvent(e){if(e.type==='anatomy-pick-cell')event=e.detail;}};
+  let layer;
+  assert.deepEqual(r.pick(50,50,name=>{layer=name;}),[0,0,2]);
+  assert.equal(layer,null);
+  assert.equal(event,undefined);
   for(const mesh of [pial,rim]){mesh.geometry.dispose();mesh.material.dispose();}
 });
 

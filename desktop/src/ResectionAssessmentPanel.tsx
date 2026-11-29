@@ -79,7 +79,8 @@ export function ResectionAssessmentPanel({view, onRecord, busy, aim, onInspect, 
   const newerField = inspected && inspected.actionNumber > (assessment?.actionNumber ?? 0);
   if (!assessment && !onRecord && !newerField) return null;
   return <section aria-label="Resection assessment">
-    {assessment && <div className="rehearsal-state" role="status">
+    {assessment && <div className="rehearsal-state" role="status"
+      data-recorded-action={assessment.actionNumber} data-recorded-choice={assessment.decision}>
       <strong>Recorded choice · {decisions[assessment.decision]}</strong>
       <p>Action {assessment.actionNumber} · {reasons[assessment.reason]}{assessment.note && ` · ${assessment.note}`}</p>
       <p>Residual volume, functional margin and patient outcome UNKNOWN.</p>

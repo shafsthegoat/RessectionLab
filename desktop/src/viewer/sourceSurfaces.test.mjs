@@ -214,10 +214,6 @@ test('attached scalp opens only over surface-connected severance and restores th
   assert.equal(wound.cell,id(8,5,9));
   assert.ok(Math.abs(pick(8.5,10).depth-12.4)<1e-4,'hinge stays at source skin');
   assert.ok(Math.abs(pick(8.5,15).depth-12.4)<1e-4,'uncut segment stays intact');
-  const ras=(x,y,z)=>[...voxelToRas(Float32Array.from([x,y,z]),affine)];
-  assert.equal(scene.capInput().closed(ras(8.5,5,11),'scalp'),false);
-  assert.equal(scene.capInput().closed(ras(8.5,5,8),'scalp'),true);
-  assert.equal(scene.capInput().closed(ras(8.5,15,11),'scalp'),true);
   const changed=[...levels(7,9,10,11,12),...levels(10,11,12)];
   update(changed);
   assert.ok(Math.abs(pick(8.499,5).depth-12.4)<1e-4);
@@ -248,6 +244,173 @@ test('transfer descriptors and cross-array checks refuse inconsistent assets', (
   validateSourceAsset(asset);
   assert.throws(() => validateSourceAsset({...asset, surfaces: new Map([['pial', {...surface, cells: Int32Array.from([0, 0, 0, 0, 0, 0, 0, 0, 1e9])}]])}));
   assert.throws(() => validateSourceAsset({...asset, surfaces: new Map([['pial', {...surface, triangles: Uint32Array.from([0, 1, 99])}]])}));
+});
+
+test('ordinary stock exterior preserves a shifted source-only transition and its native gap',()=>{
+  const grid={shape,affine:[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]};
+  const digest='a'.repeat(64),sourcePoints=[2,4,6,8,10].map(x=>[x,6,6]);
+  const sourceCells=sourcePoints.map(([x,y,z])=>id(x,y,z));
+  const vertices=[2,3.5,4.5,5.5,8,10].flatMap(x=>[[x,5.5,7],[x,6.5,7]]);
+  const indices=Uint32Array.from([0,2,1,1,2,3,2,4,3,3,4,5,4,6,5,5,6,7,8,10,9,9,10,11]);
+  const vessels={centrelinePoints:Float32Array.from(sourcePoints.flat()),centrelineSha256:digest,
+    centrelineOffsets:Uint32Array.from([0,5]),centrelineRadii:new Float32Array(5).fill(1),
+    segmentKind:new Uint8Array(1),segmentInsideBox:Uint8Array.from([1]),
+    wallPositions:Float32Array.from(vertices.flat()),wallNormals:Float32Array.from(Array(12).fill([0,0,1]).flat()),
+    wallTriangles:indices,wallSegment:new Uint32Array(12),wallCells:new Int32Array(12).fill(sourceCells[0])};
+  const layer='Angiographic estimate',regions=[{id:4,name:layer,material:'vessel'}];
+  const scene=new OperativeSourceScene({assetName:'coverage-gap.npz',grid,vessels,tracts:[],surfaces:new Map(),outlines:{},loadMs:0},
+    [{name:layer,displayKind:'vessel'}],[0,0,1],()=>new THREE.MeshStandardMaterial({side:THREE.DoubleSide}));
+  const owner=new Uint16Array(shape[0]*shape[1]*shape[2]);
+  for(const cell of sourceCells)owner[cell]=4;
+  scene.setOwner(owner,regions);
+  const row={id:'transition',sourcePathIndex:0,pointsRasMm:sourcePoints.map(([x,y,z])=>[x,y+.25,z+.75]),
+    lumenRadiiMm:[.6,.6,.6,.6,.6],wallThicknessMm:.15,sourceCells:[sourceCells[0],sourceCells[1],null,null,null],
+    cut:null,unresolvedSourceSpans:[1,2,3]};
+  const update=(segment,removed=[])=>scene.update({removed,scene:{...grid,regions},vesselLumenV1:{
+    sourceCentrelineSha256:digest,coverage:{sourcePaths:1,boundPaths:1,excludedPaths:0},segments:[segment]}});
+  const showOrdinary=(ordinary)=>scene.appearance(()=>true,()=>{},false,[],ordinary);
+  const mesh=(kind)=>scene.group.getObjectByName(`operative-vessel-${kind}:transition`);
+  update(row);showOrdinary(true);
+  const exterior=mesh('source-exterior');
+  assert(exterior);
+  assert.equal(mesh('lumen'),undefined);
+  assert.equal(exterior.geometry.userData.sourceExteriorTriangles,indices.length/3,'no new source faces are added at the apparent seam or gap');
+  assert(exterior.geometry.userData.acceptedLiningTriangles>0,'the ordinary stock exterior keeps its analytic inner lining');
+  assert(![...scene.scenarioSurfaces().values()].includes(exterior),'its accepted transport cannot be applied twice');
+  scene.group.updateMatrixWorld(true);
+  const ray=x=>new THREE.Raycaster(new THREE.Vector3(x,6.25,12),new THREE.Vector3(0,0,-1)).intersectObject(exterior)[0];
+  const known=ray(3),transition=ray(4.15),unresolved=ray(5.2),island=ray(9);
+  for(const hit of [known,transition,unresolved,island])assert.equal(hit?.point.z,7.75);
+  assert.equal(ray(7),undefined,'the detached source-only island remains separated');
+  assert.equal(scene.resolve(known,()=>[2,6,6]).cell,sourceCells[0]);
+  assert.equal(scene.resolve(transition,()=>[2,6,6]),null);
+  assert.equal(scene.resolve(unresolved,()=>[2,6,6]),null);
+  assert.equal(scene.resolve(island,()=>[2,6,6]),null);
+  assert.deepEqual(Array.from(exterior.geometry.getAttribute('normal').array.slice(0,3)),[0,0,1]);
+  const fromBore=(direction,far)=>new THREE.Raycaster(new THREE.Vector3(3,6.25,6.75),new THREE.Vector3(...direction),0,far).intersectObject(exterior);
+  assert.equal(fromBore([1,0,0],1.3).length,0,'the support boundary adds no optical cap in the bore');
+  const [inner]=fromBore([0,0,1],.7);
+  assert(Math.abs(inner.point.z-7.35)<1e-6);
+  assert.equal(scene.resolve(inner,()=>[2,6,6]).cell,sourceCells[0]);
+  showOrdinary(false);
+  assert.equal(mesh('source-exterior'),undefined);
+  assert(mesh('lumen'),'explicit section restores the accepted analytic wall');
+  showOrdinary(true);
+  const cut={before:{segmentIndex:0,fraction:.35},after:{segmentIndex:0,fraction:.55}};
+  update({...row,cut});
+  assert.equal(mesh('source-exterior'),undefined);
+  assert(mesh('lumen'));
+  assert.equal(scene.summary(true).vesselLumenCoverage.openCuts,1);
+  const lateralBreach={id:'accepted-side-entry',station:{segmentIndex:0,fraction:.5},innerRasMm:[3,6.85,6.75],outerRasMm:[3,7,6.75],
+    openingRadiusMm:.08,sourceCell:sourceCells[0],flowStatus:'unknown',sealFraction:null};
+  update({...row,lateralBreach});
+  assert.equal(mesh('source-exterior'),undefined);
+  assert(mesh('lumen'));
+  update({...row,sourceCells:[null,null,null,null,null],continuity:'source-wall-support-incomplete',unsupportedSpans:[0]},[sourceCells[0]]);
+  assert.equal(mesh('source-exterior'),undefined);
+  assert.equal(mesh('lumen')?.geometry.index?.count??0,0);
+  scene.dispose();
+});
+
+test('operative source walls bind to the verified fitted paths, show intact bores, and restore the source when unbound',()=>{
+  const grid={shape,affine:[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]};
+  const digest='a'.repeat(64);
+  const points=[[2,6,6],[6,6,6],[10,6,6],[2,11,6],[6,11,6],[10,11,6]];
+  const sourceCells=[id(2,6,6),id(6,6,6),id(10,6,6)];
+  const vessels={
+    centrelinePoints:Float32Array.from(points.flat()),centrelineSha256:digest,
+    centrelineOffsets:Uint32Array.from([0,3,6]),centrelineRadii:new Float32Array(6).fill(1.3),
+    segmentKind:new Uint8Array(2),segmentInsideBox:new Uint8Array(2).fill(1),
+    wallPositions:Float32Array.from([5,6,7, 7,6,7, 6.8,7,7, 5,11,7, 7,11,7, 6,12,7]),
+    wallNormals:Float32Array.from(Array(6).fill([0,0,1]).flat()),
+    wallTriangles:Uint32Array.from([0,1,2,3,4,5,2,3,4]),wallSegment:Uint32Array.from([0,0,0,1,1,1]),
+    wallCells:Int32Array.from([...sourceCells,id(2,11,6),id(6,11,6),id(10,11,6)]),
+  };
+  const layer='Angiographic estimate';
+  const regions=[{id:4,name:layer,material:'vessel'}];
+  const asset={assetName:'vessel-test.npz',grid,vessels,tracts:[],surfaces:new Map(),outlines:{},loadMs:0};
+  const scene=new OperativeSourceScene(asset,[{name:layer,displayKind:'vessel'}],[0,0,1],()=>new THREE.MeshStandardMaterial());
+  const owner=new Uint16Array(shape[0]*shape[1]*shape[2]);
+  for(const cell of vessels.wallCells)owner[cell]=4;
+  scene.setOwner(owner,regions);
+  const legacyMesh=scene.group.getObjectByName('source-vessels:unknown');
+  const view={removed:[],scene:{...grid,regions}};
+  const row={id:'verified',sourcePathIndex:0,pointsRasMm:points.slice(0,3),lumenRadiiMm:[1,1,1],wallThicknessMm:.3,sourceCells,cut:null};
+  const update=(segments,digestOverride=digest,removed=[])=>scene.update({...view,removed,
+    vesselLumenV1:{sourceCentrelineSha256:digestOverride,coverage:{sourcePaths:2,boundPaths:segments.length,excludedPaths:2-segments.length},segments}});
+  update([row],'b'.repeat(64));
+  assert.equal(legacyMesh.geometry.index.count,9);
+  assert.equal(scene.group.getObjectByName('operative-vessel-lumen:verified'),undefined);
+  assert.deepEqual(scene.summary().vesselLumenCoverage,{renderedPaths:0,sourcePaths:2});
+  update([row]);
+  assert.deepEqual(Array.from(legacyMesh.geometry.index.array),[3,4,5,2,3,4]);
+  assert.deepEqual(scene.summary().vesselLumenCoverage,{renderedPaths:1,sourcePaths:2});
+  const second={...row,id:'also-verified',sourcePathIndex:1,pointsRasMm:points.slice(3),sourceCells:Array.from(vessels.wallCells.slice(3))};
+  update([row,second]);
+  assert.equal(legacyMesh.geometry.index.count,0);
+  const staticWall=scene.group.getObjectByName('operative-vessel-lumen:also-verified');
+  const originalWall=scene.group.getObjectByName('operative-vessel-lumen:verified');
+  update([{...row,pointsRasMm:row.pointsRasMm.map(([x,y,z])=>[x,y,z+.2])},second]);
+  assert.equal(legacyMesh.geometry.index.count,0,'the displaced fit does not restore an obsolete duplicate exterior');
+  assert.equal(scene.group.getObjectByName(staticWall.name),staticWall);
+  assert.notEqual(scene.group.getObjectByName(originalWall.name),originalWall);
+  assert(!originalWall.parent);
+  const lateralBreach={id:'accepted-side-entry',station:{segmentIndex:1,fraction:0},innerRasMm:[6,7,6],outerRasMm:[6,7.3,6],
+    openingRadiusMm:.11,sourceCell:sourceCells[2],flowStatus:'assumed-research',sealFraction:0};
+  update([{...row,lateralBreach},second]);
+  const lateral=scene.group.getObjectByName('operative-vessel-lumen:verified');
+  scene.group.updateMatrixWorld(true);
+  const localRay=(origin,direction,far)=>new THREE.Raycaster(new THREE.Vector3(...origin),new THREE.Vector3(...direction),0,far).intersectObject(lateral);
+  assert.equal(localRay([6,8,6],[0,-1,0],1.5).length,0);
+  assert(localRay([6.2,8,6],[0,-1,0],1.5).length>0);
+  const [channelWall]=localRay([6,7.15,6],[0,0,1],.2);
+  assert.equal(scene.resolve(channelWall,(cell)=>sourceCenter(cell,shape,grid.affine)).cell,sourceCells[2]);
+  update([{...row,lateralBreach:{...lateralBreach,sealFraction:1}},second]);
+  assert.equal(scene.group.getObjectByName(lateral.name),lateral,'teaching flow or seal changes do not rebuild the accepted wall');
+  const cut={before:{segmentIndex:0,fraction:.875},after:{segmentIndex:1,fraction:.125}};
+  update([{...row,cut}]);
+  const mesh=scene.group.getObjectByName('operative-vessel-lumen:verified');
+  scene.group.updateMatrixWorld(true);
+  const ray=(y)=>new THREE.Raycaster(new THREE.Vector3(6,y,6),new THREE.Vector3(1,0,0),0,1).intersectObject(mesh);
+  assert.equal(ray(6).length,0);
+  const [rim]=ray(7.15);
+  assert(Math.abs(rim.point.x-6.5)<1e-6);
+  assert.equal(scene.resolve(rim,(cell)=>sourceCenter(cell,shape,grid.affine)).cell,sourceCells[1]);
+  assert.equal(scene.summary().vesselLumenCoverage.openCuts,undefined);
+  assert.equal(scene.summary(true).vesselLumenCoverage.openCuts,1);
+  assert(![...scene.scenarioSurfaces().values()].includes(mesh),'the accepted RAS opening cannot shift a second time');
+  const plane=new THREE.Plane(new THREE.Vector3(0,0,1),-6);
+  scene.appearance(()=>true,()=>{},false,[plane]);
+  assert.deepEqual(mesh.material.clippingPlanes,[plane]);
+  scene.appearance(()=>false,()=>{},false,[plane]);
+  assert(!scene.picks.includes(mesh));
+  scene.appearance(()=>true,()=>{},false,[plane]);
+  update([{...row,unresolvedSourceSpans:[1]}]);
+  scene.group.updateMatrixWorld(true);
+  const [estimatedFace]=new THREE.Raycaster(new THREE.Vector3(6.5,8.7,4),new THREE.Vector3(0,0,1)).intersectObject(legacyMesh);
+  assert(estimatedFace,'the unsupported source-only continuation stays visible');
+  assert.equal(scene.resolve(estimatedFace,(cell)=>sourceCenter(cell,shape,grid.affine)),null,'source-only continuation has no direct pick authority');
+  const authoritative=scene.group.getObjectByName(mesh.name);
+  assert.equal(new THREE.Raycaster(new THREE.Vector3(8,8,6),new THREE.Vector3(0,-1,0),0,3).intersectObject(authoritative).length,0);
+  update([{...row,cut,sourceCells:[sourceCells[0],null,sourceCells[2]],
+    continuity:'source-wall-support-incomplete',unsupportedSpans:[1]}],digest,[sourceCells[1]]);
+  assert.deepEqual(Array.from(legacyMesh.geometry.index.array),[3,4,5],'a mixed original face cannot fill an erased span');
+  assert.equal(scene.summary(true).vesselLumenCoverage.openCuts,1,'the genuinely retained half still has its accepted transection rim');
+  const retained=scene.group.getObjectByName(mesh.name);
+  assert(retained);
+  assert.notEqual(retained,mesh);
+  update([{...row,cut,sourceCells:[null,null,null],continuity:'source-wall-support-removed',unsupportedSpans:[0,1]}],digest,sourceCells);
+  assert.equal(scene.group.getObjectByName(mesh.name),undefined,'the accepted erasure removes the live analytic wall');
+  assert(!scene.picks.includes(retained));
+  assert.deepEqual(Array.from(legacyMesh.geometry.index.array),[3,4,5],'neither the prior complete tube nor its mixed sliver can return');
+  assert.deepEqual(scene.summary(true).vesselLumenCoverage,{renderedPaths:0,sourcePaths:2,openCuts:0});
+  update([row]);
+  assert(scene.group.getObjectByName(mesh.name),'seeking to the earlier accepted state restores that state’s wall');
+  scene.update(view);
+  assert.equal(legacyMesh.geometry.index.count,9);
+  assert.equal(scene.group.getObjectByName(mesh.name),undefined);
+  assert.equal(scene.summary().vesselLumenCoverage,undefined);
+  scene.dispose();
 });
 
 test('the source scene replaces the voxel layers, moves a flap and resolves picks to engine cells', () => {
@@ -301,6 +464,11 @@ test('the source scene replaces the voxel layers, moves a flap and resolves pick
   const resolved = scene.resolve(hit, (cell) => sourceCenter(cell, shape, affine));
   assert.ok(resolved && resolved.layer === 'Cerebral cortex');
   assert.equal(owner[resolved.cell], 7);
+  // A conditioned surface triangle may survive with only some of its bound
+  // cells. Such a hit can select the other retained owner, never the removed one.
+  scene.update(view(lift, [...block, resolved.cell]));
+  const retained = scene.resolve(hit, (cell) => sourceCenter(cell, shape, affine));
+  assert.ok(retained && retained.cell !== resolved.cell);
   // Brain-shift and injury displays act on the source cortex under the layer's name; head layers are not offered.
   const shifted = scene.scenarioSurfaces();
   assert.equal(shifted.get('Cerebral cortex').name, 'source-surface:pial');
@@ -360,9 +528,6 @@ test('accepted drilling opens both source tables and their picks, with fixed and
   assert.ok(pick(outer,14.1,8.1));
   assert.ok(pick('source-surface:skin',8.1,8.1));
   assert.ok(pick('source-surface:dura',8.1,8.1));
-  const cap = scene.capInput(), probe = centre(pilot[0]);
-  assert.equal(cap.closed(probe,'bone'),false);
-  assert.equal(cap.closed(probe,'scalp'),true);
   const outerMesh = scene.group.getObjectByName(outer), clip = outerMesh.userData.removalClip;
   const texture = clip.uniforms.uCavity.value;
   for (const material of [outerMesh.material, outerMesh.customDepthMaterial]) {

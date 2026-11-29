@@ -18,7 +18,7 @@ function AuditMetrics({view,total,other}:{view:SurgicalView;total?:number|null;o
     <div><dt>Outlet reservoir</dt><dd>{quantity(field.reservoirFluidMm3,'mm³')}</dd></div>
     <div><dt>Retained fluid total</dt><dd>{quantity(field.retainedFluidMm3,'mm³')}</dd></div>
     <div><dt>Field debris</dt><dd>{quantity(view.metrics.debrisMm3,'mm³')}</dd></div>
-    {finite(view.metrics.brainMaxDisplacementMm)&&<div><dt>Max tissue shift</dt><dd>{quantity(view.metrics.brainMaxDisplacementMm,'mm')}</dd></div>}
+    {finite(view.metrics.brainMaxDisplacementMm)&&<div><dt>Max local tissue displacement</dt><dd>{quantity(view.metrics.brainMaxDisplacementMm,'mm')}</dd></div>}
   </dl>;
 }
 

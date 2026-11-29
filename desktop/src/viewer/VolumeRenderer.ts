@@ -1011,7 +1011,16 @@ export class VolumeRenderer {
     const plane=settings?.operativeView==='surgeon'&&microscope?.inspectionCutaway&&this.extraClipPlanes?.length===1&&this.hostScene()?this.extraClipPlanes[0]:null;
     if(!plane&&!this.sectionCap)return;
     if(!this.sectionCap){this.sectionCap=new SectionCap();this.scene.add(this.sectionCap.mesh);}
-    this.sectionCap.update(plane,this.volume,this.affine,new THREE.Vector3(...(microscope?.target??[0,0,0])),plane?this.sourceScene?.capInput():null);
+    const interaction=this.surgicalInteraction,view=interaction?.view;
+    const capability=!interaction?.preview&&!interaction?.playbackDisplay?.playing&&
+      interaction?.materialSection?.identity.stateId===view?.stateId?interaction?.materialSection:undefined;
+    const outward=(view?.operativeExposureV1?.exteriorNormalRas??[this.affine[0][2],this.affine[1][2],this.affine[2][2]]) as Point3;
+    const previous=this.sectionCap.status;
+    this.sectionCap.update(plane,this.volume,this.affine,new THREE.Vector3(...(microscope?.target??[0,0,0])),outward,
+      view?.scene.regions??[],capability,()=>this.requestRender(),microscope?.fieldMm);
+    if(this.sectionCap.status!==previous)this.canvas?.dispatchEvent(new CustomEvent('anatomy-material-section',{
+      detail:{status:this.sectionCap.status,unboundVesselSamples:this.sectionCap.vascularCoverage?.unboundVesselSamples??0},
+    }));
   }
   private readonly hostGroupCache=new WeakMap<EngineSurfaceReference,number[][]>();
   /** Region ids of the brain and head-wall groups, read from where each layer's cells sit in the undeformed owner grid. */
@@ -1830,8 +1839,8 @@ export class VolumeRenderer {
     if(view){scene.setOwner(anatomy?.surfaceReference?.owner,view.scene.regions);scene.update(view);}
     this.applySourceAppearance();
     this.scenarios?.syncSurfaces(this.scenarioSurfaces(),this.affine);
-    const cavity=scene.cavityMesh,cortex=[...scene.replaced].find(n=>/cortex/i.test(n));
-    if(cavity&&cortex&&this.scenarios?.shifts(cortex))this.scenarios.brainShift.installMesh(cavity);
+    const cortex=[...scene.replaced].find(n=>/cortex/i.test(n));
+    scene.syncCavityShift(cortex&&this.scenarios?.shifts(cortex)?this.scenarios.brainShift:undefined);
     if(this.panes?.anatomy)this.panes.anatomy.dataset.sourceSurfaces=JSON.stringify(scene.summary());
   }
   private applySourceAppearance(){
@@ -1846,7 +1855,8 @@ export class VolumeRenderer {
       applyOperativeSurface(material,kind,settings);
       if(material.userData.corticalSignalEnabled)material.userData.corticalSignalEnabled.value=signal;
     },settings.microscope?.tissueStyle==='labels'||!!settings.microscope?.inspectionTransparency||!!settings.microscope?.inspectionCutaway,
-    [...this.extraClipPlanes,...(this.clipPlane?[this.clipPlane]:[])]);
+    [...this.extraClipPlanes,...(this.clipPlane?[this.clipPlane]:[])],settings.operativeView==='surgeon'&&
+      !settings.microscope?.inspectionTransparency&&!settings.microscope?.inspectionCutaway&&!this.extraClipPlanes.length&&!this.clipPlane);
   }
   /** Layer meshes for the scenario display: source surfaces stand in for the layers they replace. */
   private scenarioSurfaces():ReadonlyMap<string,THREE.Mesh>{
@@ -2203,8 +2213,8 @@ export class VolumeRenderer {
     return active;
   }
 
-  setFieldPresentation(expanded:boolean){
-    this.cursorObject.visible=!expanded;this.requestRender();
+  setImageCursorVisible(visible:boolean){
+    this.cursorObject.visible=visible;this.requestRender();
   }
   setNavigationMode(mode: 'orbit'|'pan'): void {
     this.controls.mouseButtons.LEFT=mode==='pan' ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE;
@@ -2880,6 +2890,27 @@ export class VolumeRenderer {
     this.requestRender();
   }
 
+  /** Select the accepted section material without changing the linked source-image cursor. */
+  pickMaterialSection(clientX:number,clientY:number):string|null{
+    const cap=this.sectionCap,inspection=cap?.inspection;
+    if(!cap||!inspection)return null;
+    const rect=this.panes.anatomy.getBoundingClientRect();
+    this.pickRay.setFromCamera(new THREE.Vector2((clientX-rect.left)*2/rect.width-1,1-(clientY-rect.top)*2/rect.height),this.camera);
+    const [hit]=this.pickRay.intersectObject(cap.mesh);
+    const layer=cap.layerAt(hit?.uv);
+    const admitted=this.surgicalInteraction?.view;
+    const surface=admitted?.vesselLumenV1&&this.sourceScene?.picks;
+    const vesselHits=surface?this.pickRay.intersectObjects(surface.filter(mesh=>
+      mesh.name.startsWith('operative-vessel-lumen:')||mesh.name.startsWith('source-vessels:')),false)
+      .filter(item=>(this.extraClipPlanes??[]).every(plane=>plane.distanceToPoint(item.point)>=-1e-5))
+      .slice(0,12).map(item=>({mesh:item.object.name,point:item.point.toArray(),distance:item.distance})):undefined;
+    this.canvas?.dispatchEvent(new CustomEvent('anatomy-material-section-pick',{bubbles:true,detail:{
+      stateId:inspection.stateId,layer,regionId:admitted?.scene.regions.find(region=>region.name===layer)?.id??0,
+      classification:cap.classificationAt(hit?.uv),point:hit?.point.toArray()??null,rgba:cap.rgbaAt(hit?.uv),vesselHits,
+    }}));
+    return layer;
+  }
+
   /** A click on displayed source MRI/surfaces updates the same RAS cursor. */
   pick(clientX: number, clientY: number, onLayer?: (name: string | null) => void): Point3 | null {
     const started=performance.now();
@@ -2908,6 +2939,7 @@ export class VolumeRenderer {
     try { hits = this.pickRay.intersectObjects(
       [
         ...(this.sourcePlane.visible ? [this.sourcePlane] : []),
+        ...(this.sectionCap?.mesh.visible?[this.sectionCap.mesh]:[]),
         ...(this.anatomy.visible
           ? Array.from(this.surfaces.values()).filter((mesh) => mesh.visible && (mesh.material as THREE.MeshStandardMaterial).opacity > 0)
           : []),
@@ -2922,7 +2954,9 @@ export class VolumeRenderer {
     ); } finally { displayed.forEach((geometry, mesh) => { mesh.geometry = geometry; }); }
     const planes=[...(this.extraClipPlanes??[]),...(this.clipPlane?[this.clipPlane]:[])];
     let resolved:{cell:number;point:Point3;layer:string}|null=null;
+    let sectionLayer:string|null=null;
     const hit=hits.find(item=>{
+      if(this.sectionCap&&item.object===this.sectionCap.mesh)return !!(sectionLayer=this.sectionCap.layerAt(item.uv));
       if(!planes.every(plane=>plane.distanceToPoint(item.point)>=0))return false;
       // A source surface resolves to the engine cell of its hit vertex; a clipped (removed) hit lets the next one through.
       if(item.object?.userData?.sourceSurface)return !!(resolved=this.sourceScene?.resolve(item,cell=>this.engineCellCentre(cell))??null);
@@ -2941,14 +2975,15 @@ export class VolumeRenderer {
     this.canvas?.dispatchEvent(new CustomEvent('anatomy-pick',{bubbles:true,detail:{milliseconds:performance.now()-started,
       measurement:'CPU-source-surface-raycast-and-clip',intersections:hits.length,selected:!!hit}}));
     const picked=resolved as {cell:number;point:Point3;layer:string}|null;
-    if(picked)this.canvas?.dispatchEvent(new CustomEvent('anatomy-pick-cell',{bubbles:true,detail:{cell:picked.cell,layer:picked.layer,point:picked.point,surface:hit?.object.name}}));
-    if (onLayer) {
-      const name = picked?.layer??hit?.object?.userData?.compartment;
-      const layer = this.volume?.compartments.find(item => item.name === name);
-      const neutral = !this.scenarioAudit && (neutralLesionAppearance(layer?.kind, this.workspaceSettings) ||
-        neutralLesionAppearance(layer?.displayKind, this.workspaceSettings));
-      onLayer(typeof name === 'string' && !neutral ? name : null);
-    }
+    const name = sectionLayer??picked?.layer??hit?.object?.userData?.compartment;
+    const layer = typeof name==='string' ? this.volume?.compartments?.find(item => item.name === name) : undefined;
+    const view=this.surgicalInteraction?.preview??this.surgicalInteraction?.view;
+    const material=typeof name==='string'?view?.scene?.regions?.find(region=>region.name===name)?.material:undefined;
+    const neutral = !this.scenarioAudit && (neutralLesionAppearance(layer?.kind, this.workspaceSettings) ||
+      neutralLesionAppearance(layer?.displayKind, this.workspaceSettings) || neutralLesionAppearance(material,this.workspaceSettings));
+    if(picked&&!neutral)this.canvas?.dispatchEvent(new CustomEvent('anatomy-pick-cell',{bubbles:true,
+      detail:{cell:picked.cell,layer:picked.layer,point:picked.point,surface:hit?.object.name}}));
+    onLayer?.(typeof name === 'string' && !neutral ? name : null);
     return picked?[...picked.point]:hit
       ? [hit.point.x, hit.point.y, hit.point.z]
       : null;
@@ -3181,6 +3216,8 @@ export class VolumeRenderer {
       renderStages:{installMs,labelSyncMs,anatomyMs,slicesMs:submittedAt-slicesStarted,programCountBefore,programCountAfter:this.renderer.info.programs?.length??null},
       surgicalAppearance:this.surgicalAppearanceWork,fieldWork:this.surgicalFieldResources?{...this.surgicalFieldResources.work}:null,
       ...display,sourceShape,sourceSignalFingerprint:sourceSignal,cameraState,cursor,selectedStructure,routeSignature,renderedTractIds,
+      ...(this.sectionCap?.inspection?{materialSection:{request:this.sectionCap.inspection,vascularCoverage:this.sectionCap.vascularCoverage,
+        worldToClip:this.camera.projectionMatrix.clone().multiply(this.camera.matrixWorldInverse).toArray()}}:{}),
       orientationGuide:orientationGuideVisible?this.orientationGuide.snapshot():null,
       recordedFlow:this.surgicalFlowSource?{startSeconds:this.surgicalFlowSource.startSeconds,endSeconds:this.surgicalFlowSource.endSeconds,operations:this.surgicalFlowSource.operations.length,truncated:this.surgicalFlowSource.truncated,
         animated:surgicalAnimationActive,approximation:'Retrospective source-interval overlay; 3x radius display gain',

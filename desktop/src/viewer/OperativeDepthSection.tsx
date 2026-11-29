@@ -51,7 +51,7 @@ export function OperativeDepthSection({source, inverse, microscope, stateId}:{
   const {width,height,runs,focusMm,focusBand}=section,scale=1/STEP_MM,top=ABOVE_MM*scale;
   const ticks=Array.from({length:Math.floor(DEPTH_MM/10)+1},(_,i)=>i*10);
   return <figure className="operative-depth-section" data-operative-depth-state={stateId} aria-label="Longitudinal section along the microscope axis">
-    <figcaption>Section along the microscope axis · {WIDTH_MM} mm wide</figcaption>
+    <figcaption>Preoperative source section · {WIDTH_MM} mm wide</figcaption>
     <div className="operative-depth-body">
       <div className="operative-depth-image" style={{aspectRatio:`${width} / ${height}`}}>
         <canvas ref={canvas}/>

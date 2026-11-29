@@ -138,13 +138,23 @@ export function fieldInspection(view:SurgicalView,audit=false) {
   const row=!audit&&requiresObservation(view)?currentObservation(view)?.fieldInspection:
     [...(view.observations??[])].reverse().find(o=>o.kind==='surface-fluid-inspection');
   if(!row)return null;
-  const sample=row.after as {mixedFluidMm3:number|null;centerObscured:boolean;visibleColumns:number;elapsedSeconds:number}|undefined;
+  type Sample={mixedFluidMm3:number|null;centerObscured:boolean;visibleColumns:number;elapsedSeconds:number;hardwareOccludedColumns?:number};
+  const sample=row.after as Sample|undefined;
   if(!sample)return null;
-  return {sample,radiusMm:Number(row.radiusMm),actionNumber:Number(row.actionNumber),columns:Number(row.sampleColumns)};
+  return {sample,before:row.before as Sample|undefined,radiusMm:Number(row.radiusMm),actionNumber:Number(row.actionNumber),columns:Number(row.sampleColumns)};
 }
 
 const suctionReleaseText={'hold-force-exceeded':'grip released under load','vacuum-off':'grip released with vacuum off',
   'vacuum-reduced':'grip released after vacuum reduction'};
+
+function portFlow(ports:readonly {modeledFlowMm3PerSecond:number|null}[]) {
+  let rate=0,unknown=0;
+  for(const port of ports){
+    if(finite(port.modeledFlowMm3PerSecond))rate+=port.modeledFlowMm3PerSecond;
+    else unknown++;
+  }
+  return {rate,unknown};
+}
 
 export function scenarioReadout(view:SurgicalView|null|undefined,proximity?:TipProximity|null,audit=false):ScenarioLine[] {
   if(!view)return [];
@@ -175,11 +185,44 @@ export function scenarioReadout(view:SurgicalView|null|undefined,proximity?:TipP
   const field=fieldInspection(view,audit);
   if(field){
     const observed=field.sample;
+    const duration=observed.elapsedSeconds-(field.before?.elapsedSeconds??NaN);
+    const initial=field.before?.mixedFluidMm3;
+    const pair=finite(initial)&&finite(observed.mixedFluidMm3)&&duration>0
+      ?`visible mixed fluid ${Number(initial.toFixed(2))} → ${Number(observed.mixedFluidMm3.toFixed(2))} mm³ in ${Number(duration.toFixed(1))} s`
+      :observed.mixedFluidMm3==null?'mixed fluid UNKNOWN':`${ml(observed.mixedFluidMm3)} visible mixed fluid`;
     lines.push({key:'local-field',tone:'scenario',text:`Last surface inspection · action ${field.actionNumber} · ${field.radiusMm} mm radius · `+
-      (observed.mixedFluidMm3==null?'mixed fluid UNKNOWN':`${ml(observed.mixedFluidMm3)} visible mixed fluid`)+
-      (observed.centerObscured?' · centre obscured':` · ${observed.visibleColumns}/${field.columns} surface columns visible`)});
+      pair+(observed.centerObscured?' · centre obscured':` · ${observed.visibleColumns}/${field.columns} surface columns visible`)+
+      (observed.hardwareOccludedColumns?` · ${observed.hardwareOccludedColumns} blocked by hardware`:'')});
   }
+  const lumen=view.vesselLumenV1?.coverage;
+  if(lumen)lines.push({key:'vessel-coverage',tone:'estimate',
+    text:`Source vessel estimate · ${lumen.boundPaths}/${lumen.sourcePaths} fitted paths map to vessel cells`+
+      (lumen.excludedPaths?` · wall geometry UNKNOWN on ${lumen.excludedPaths} paths`:'')+' · patient flow UNKNOWN'});
+  if(view.vesselLumenV1?.segments.some(segment=>segment.unresolvedSourceSpans?.length))lines.push({key:'vessel-source-extent',tone:'estimate',
+    text:'Some fitted vessel continuations show source geometry only · local wall support UNKNOWN'});
   if(!audit)return lines;
+  if(view.vesselLumenV1){
+    const {segments}=view.vesselLumenV1;
+    const lost=segments.filter(row=>row.continuity==='source-wall-support-removed').length;
+    const incomplete=segments.filter(row=>row.continuity==='source-wall-support-incomplete').length;
+    if(lost||incomplete)lines.push({key:'vessel-retained-coverage',tone:'estimate',
+      text:`Simulated vessel walls · paths without support ${lost} · paths with partial support ${incomplete} · affected flow UNKNOWN`});
+  }
+  for(const path of view.vesselLumenV1?.segments??[]){
+    const {rate,unknown}=portFlow(path.openPorts??[]);
+    const unknownOutflow=rate>0?` · known modeled wound outflow ${bleedingRate(rate)} · total wound outflow UNKNOWN`:
+      ' · modeled wound outflow UNKNOWN';
+    if(path.flowStatus!=='assumed-research'||!path.hydraulicArcMm||!finite(path.signedFlowMm3PerSecond)){
+      if(unknown)lines.push({key:`lumen-flow-${path.id}`,tone:'unknown',text:`Vessel path ${path.sourcePathIndex}${unknownOutflow}`});
+      continue;
+    }
+    const [start,end]=path.hydraulicArcMm;
+    const distal=`${Number(path.signedFlowMm3PerSecond.toPrecision(3))} mm³/s`;
+    const outflow=unknown?unknownOutflow:path.openPorts.length?` · modeled wound outflow ${bleedingRate(rate)}`:' · no modeled wound outlet';
+    lines.push({key:`lumen-flow-${path.id}`,tone:'truth',
+      text:`Assumed pressure · path ${path.sourcePathIndex} · arc ${start.toFixed(1)}–${end.toFixed(1)} mm · downstream axial flow ${distal}`+
+        outflow});
+  }
   const bleeding=bleedingSummary(view.vesselBleedingV1 as VesselBleedingState|undefined);
   if(bleeding&&(bleeding.total||bleeding.lossMm3>0)){
     const kinds=[bleeding.artery&&`${bleeding.artery} arterial`,bleeding.vein&&`${bleeding.vein} venous`,bleeding.unknown&&`${bleeding.unknown} kind UNKNOWN`].filter(Boolean).join(', ');
@@ -223,13 +266,23 @@ export function practiceStatus(view:SurgicalView,originalTargetMm3?:number|null,
   const removed=finite(originalTargetMm3)&&originalTargetMm3>0&&finite(remaining)?
     `${+(100*(originalTargetMm3-remaining)/originalTargetMm3).toFixed(1)}% of target`:'target removal unknown';
   const bleeding=bleedingSummary(view.vesselBleedingV1 as VesselBleedingState|undefined);
-  const bloodLoss=bleeding&&finite(bleeding.lossMm3)?`loss ${ml(bleeding.lossMm3)}`:'blood loss not modelled';
+  const ports=view.vesselLumenV1?.segments.flatMap(s=>s.openPorts??[])??[];
+  const woundVolume=ports.reduce((total,port)=>total+port.generatedMm3,0);
+  const bloodLoss=bleeding&&finite(bleeding.lossMm3)?`loss ${ml(bleeding.lossMm3+woundVolume)}`:
+    ports.length?`modeled vessel loss ${ml(woundVolume)}`:'blood loss not modelled';
   let urgent:PracticeStatus['urgent']=null;
   const injury=view.surgicalInjuryV1 as InjuryDisplay|undefined;
   const truth=latestNavigation(view,true)?.truth;
-  if(bleeding&&(bleeding.open||bleeding.oozeSites&&bleeding.rateMm3PerSecond>0)){
+  const {rate:woundRate,unknown}=portFlow(ports);
+  if(woundRate>0){
+    urgent={tone:'bleeding',text:unknown?`Known modeled vessel outflow ${bleedingRate(woundRate)} · total UNKNOWN`:
+      `Modeled vessel outflow ${bleedingRate(woundRate)}`};
+  }else if(bleeding&&(bleeding.open||bleeding.oozeSites&&bleeding.rateMm3PerSecond>0)){
     const detail=bleeding.open?`${bleeding.open} open${bleeding.unknown?' · kind UNKNOWN':''}`:'Modelled tumour-bed ooze';
-    urgent={tone:'bleeding',text:`Bleeding${bleeding.rateMm3PerSecond>0?` ${bleedingRate(bleeding.rateMm3PerSecond)}`:''}`,detail};
+    urgent={tone:'bleeding',text:`Bleeding${bleeding.rateMm3PerSecond>0?` ${bleedingRate(bleeding.rateMm3PerSecond)}`:''}`,
+      detail:detail+(unknown?' · vessel outflow UNKNOWN':'')};
+  }else if(unknown){
+    urgent={tone:'bleeding',text:'Modeled vessel outflow UNKNOWN'};
   }
   else if(injury?.eventCount){
     const structures=[...new Set(injury.events.flatMap(e=>e.structures))];

@@ -114,3 +114,67 @@ test('pane and full-window captures retain the mode of the matching displayed so
     await assert.rejects(recorder.command(args,win),/changed during capture/);
   }
 });
+
+test('decision readback rejects the preceding painted headline at the next accepted boundary',()=>{
+  const vm=require('node:vm');
+  const {displayedDecisionPanel}=require('./study-engine-recording.cjs');
+  const rect={top:100,bottom:120,width:230};
+  const bounds={...rect,toJSON:()=>rect};
+  const summary={innerText:'Evidence at this decision'};
+  const details={open:false,querySelector:()=>summary,getBoundingClientRect:()=>bounds};
+  const heading={innerText:'Recorded choice · Continue resection',getBoundingClientRect:()=>bounds};
+  const rationale={innerText:'Action 305 · Planned accessible tissue',getBoundingClientRect:()=>bounds};
+  const card={dataset:{recordedAction:'305',recordedChoice:'continue'},querySelector:()=>details,
+    querySelectorAll:()=>[heading,rationale]};
+  const rail={querySelector:()=>({getBoundingClientRect:()=>({bottom:76})}),
+    getBoundingClientRect:()=>({top:0,bottom:700})};
+  const context={innerHeight:720,document:{querySelector:()=>({querySelector:()=>card,closest:()=>rail})}};
+  const read=evidence=>vm.runInNewContext(`(${displayedDecisionPanel})(379,'stop',${evidence})`,context);
+
+  assert.equal(read(null),null,'a previous decision exists while the accepted state advances');
+  card.dataset.recordedAction='379';
+  assert.equal(read(null),null,'the same action is insufficient if its choice has not committed');
+  card.dataset.recordedChoice='stop';
+  assert.equal(read(null),null,'a live marker cannot substitute for the visible rationale');
+  heading.innerText='Recorded choice · Stop resection';
+  rationale.innerText='Action 379 · Uncertain tissue margin';
+  assert.equal(read(null),true);
+  const before=read(false);
+  assert(before.fullyVisible);
+  assert.match(before.headlineText,/Stop resection\n\nAction 379/);
+  assert.doesNotMatch(before.displayedText,/Continue resection/);
+  assert.equal(read(true),null,'the closed photo cannot serve as expanded evidence');
+  rationale.innerText+=' · Covered bleeding is unknown.';
+  assert.notDeepEqual(read(false),before,'a headline change invalidates the pre-capture readback');
+  details.open=true;
+  card.innerText='Recorded choice · Stop resection';
+  details.innerText='Evidence at this decision';
+  const compact={top:85,bottom:691,width:230};
+  details.getBoundingClientRect=()=>({...compact,toJSON:()=>compact});
+  assert(read(true).fullyVisible,'a whole disclosure fits with a smaller actual margin');
+  compact.bottom=702;
+  assert.equal(read(true).fullyVisible,false,'the visible footer is still a hard capture boundary');
+});
+
+test('practice HUD capture checks individual rendered reading lines against its backdrop',()=>{
+  const vm=require('node:vm');
+  const {fieldHudLayout}=require('./study-engine-recording.cjs');
+  const rect=(left,top,right,bottom)=>{
+    const values={left,top,right,bottom,width:right-left,height:bottom-top};
+    return {...values,toJSON:()=>values};
+  };
+  const summary=rect(615,686,1040,711);
+  const line={innerText:'Last surface inspection · action 345 · 29/29 surface columns visible',
+    rects:[rect(20,673,675,685),rect(20,688,643,700)],getBoundingClientRect:()=>rect(20,670,1010,706)};
+  const pane={querySelector:()=>({getBoundingClientRect:()=>summary}),querySelectorAll:()=>[line]};
+  const document={createRange:()=>{
+    let current;
+    return {selectNodeContents:node=>{current=node;},getClientRects:()=>current.rects};
+  }};
+  const read=()=>vm.runInNewContext(`(${fieldHudLayout})(pane)`,{pane,document}).observations[0];
+  assert.equal(read().overlap,true,'only the second rendered line intersects the HUD');
+  line.rects[1]=rect(20,688,610,700);
+  assert.equal(read().overlap,false,'the wide span may intersect when none of its text does');
+  line.rects=[rect(20,642,675,654),rect(20,658,643,670)];
+  assert.equal(read().overlap,false,'both lines now fit above the HUD');
+});
