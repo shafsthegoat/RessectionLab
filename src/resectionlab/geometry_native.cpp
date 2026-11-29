@@ -237,15 +237,12 @@ double squared_norm(const Triple& value) {
     return (value[0] * value[0] + value[1] * value[1]) + value[2] * value[2];
 }
 
-double point_distance(const Triple& point, const double* query, double eps) {
-    Triple delta, relative;
-    for (int axis = 0; axis < 3; ++axis) {
-        delta[axis] = query[3 + axis] - query[axis];
-        relative[axis] = point[axis] - query[axis];
-    }
-    const double length2 = squared_norm(delta);
+double point_distance(const Triple& point, const double* query, const Triple& delta,
+                      double length2, bool project) {
+    Triple relative;
+    for (int axis = 0; axis < 3; ++axis) relative[axis] = point[axis] - query[axis];
     double fraction = 0.;
-    if (length2 > eps * eps) {
+    if (project) {
         const double dot = (relative[0] * delta[0] + relative[1] * delta[1]) + relative[2] * delta[2];
         fraction = std::clamp(dot / length2, 0., 1.);
     }
@@ -255,25 +252,45 @@ double point_distance(const Triple& point, const double* query, double eps) {
     return std::sqrt(squared_norm(residual));
 }
 
-double box_distance(const Cell& cell, const double* query, const std::vector<double>& spacing,
-                    double eps) {
-    Triple origin, half, delta;
-    int changing = 0, changing_axis = 0;
-    for (int axis = 0; axis < 3; ++axis) {
-        origin[axis] = (query[6 + axis] - static_cast<double>(cell[axis])) * spacing[axis];
-        half[axis] = spacing[axis] / 2.;
-        delta[axis] = query[9 + axis];
-        if (delta[axis] != 0.) { ++changing; changing_axis = axis; }
+double point_distance(const Triple& point, const double* query, double eps) {
+    Triple delta;
+    for (int axis = 0; axis < 3; ++axis) delta[axis] = query[3 + axis] - query[axis];
+    const double length2 = squared_norm(delta);
+    return point_distance(point, query, delta, length2, length2 > eps * eps);
+}
+
+struct BoxSweep {
+    Triple half, delta, squared_delta;
+    int changing = 0;
+    int changing_axis = 0;
+
+    BoxSweep(const double* query, const std::vector<double>& spacing) {
+        for (int axis = 0; axis < 3; ++axis) {
+            half[axis] = spacing[axis] / 2.;
+            delta[axis] = query[9 + axis];
+            squared_delta[axis] = delta[axis] * delta[axis];
+            if (delta[axis] != 0.) { ++changing; changing_axis = axis; }
+        }
     }
+};
+
+double box_distance(const Cell& cell, const double* query, const std::vector<double>& spacing,
+                    const BoxSweep& sweep, double eps, double uncertainty) {
+    Triple origin;
+    for (int axis = 0; axis < 3; ++axis)
+        origin[axis] = (query[6 + axis] - static_cast<double>(cell[axis])) * spacing[axis];
+    const auto& half = sweep.half;
+    const auto& delta = sweep.delta;
     auto at = [&](double time) {
         Triple excess;
         for (int axis = 0; axis < 3; ++axis)
             excess[axis] = std::max(std::abs(origin[axis] + time * delta[axis]) - half[axis], 0.);
         return squared_norm(excess);
     };
-    if (!changing) return std::sqrt(at(0.));
-    if (changing == 1 && std::abs(delta[changing_axis]) > eps)
-        return std::sqrt(at(std::clamp(-origin[changing_axis] / delta[changing_axis], 0., 1.)));
+    if (!sweep.changing) return std::sqrt(at(0.));
+    const auto axis = sweep.changing_axis;
+    if (sweep.changing == 1 && std::abs(delta[axis]) > eps)
+        return std::sqrt(at(std::clamp(-origin[axis] / delta[axis], 0., 1.)));
     std::array<double, 8> times{0., 0., 0., 0., 0., 0., 0., 1.};
     for (int axis = 0; axis < 3; ++axis) {
         if (std::abs(delta[axis]) > eps) {
@@ -282,8 +299,16 @@ double box_distance(const Cell& cell, const double* query, const std::vector<dou
         }
     }
     std::sort(times.begin(), times.end());
+    const double hit_limit = std::max(query[12] - uncertainty, 0.);
+    const double hit_limit2 = hit_limit * hit_limit;
     double minimum = std::numeric_limits<double>::infinity();
     for (int interval = 0; interval < 7; ++interval) {
+        // Consecutive identical singleton intervals repeat the same predicate.
+        // Keep signed zero distinct when face crossings land exactly at zero.
+        if (interval && times[interval - 1] == times[interval] && times[interval] == times[interval + 1]
+                && std::signbit(times[interval - 1]) == std::signbit(times[interval])
+                && std::signbit(times[interval]) == std::signbit(times[interval + 1]))
+            continue;
         const double midpoint = (times[interval] + times[interval + 1]) / 2.;
         Triple numerators{}, denominators{};
         for (int axis = 0; axis < 3; ++axis) {
@@ -291,15 +316,30 @@ double box_distance(const Cell& cell, const double* query, const std::vector<dou
             if (std::abs(position) > half[axis]) {
                 const double offset = origin[axis] - (position > half[axis] ? half[axis] : -half[axis]);
                 numerators[axis] = offset * delta[axis];
-                denominators[axis] = delta[axis] * delta[axis];
+                denominators[axis] = sweep.squared_delta[axis];
             }
         }
         const double numerator = (numerators[0] + numerators[1]) + numerators[2];
         const double denominator = (denominators[0] + denominators[1]) + denominators[2];
         const double optimum = denominator > eps * eps ? -numerator / denominator : midpoint;
         minimum = std::min(minimum, at(std::clamp(optimum, times[interval], times[interval + 1])));
+        // Later intervals can only lower this distance. The squared cutoff
+        // avoids a square root for misses, and the original unsquared test
+        // keeps every threshold-adjacent result on the full path.
+        if (minimum < hit_limit2) {
+            const double distance = std::sqrt(minimum);
+            if (distance <= query[12] && std::abs(distance - query[12]) > uncertainty) return distance;
+        }
     }
     return std::sqrt(minimum);
+}
+
+void advance_cell(Cell& cell, const std::int64_t* span) {
+    if (++cell[2] <= span[5]) return;
+    cell[2] = span[2];
+    if (++cell[1] <= span[4]) return;
+    cell[1] = span[1];
+    ++cell[0];
 }
 
 py::array_t<std::int64_t> owned_cells(const std::vector<Cell>& cells) {
@@ -364,11 +404,14 @@ py::tuple capsule_chunk(const py::array& query_array, const py::array& span_arra
             Triple delta;
             for (int axis = 0; axis < 3; ++axis) delta[axis] = query[3 + axis] - query[axis];
             const double length2 = squared_norm(delta);
+            const bool project = length2 > eps * eps;
+            const BoxSweep sweep(query, spacing);
             const bool degenerate_boundary = std::abs(length2 - eps * eps) <=
                 128. * std::numeric_limits<double>::epsilon() * std::max(length2, eps * eps);
-            for (std::int64_t offset = span[6]; offset < span[6] + span[7]; ++offset) {
-                Cell cell{span[0] + offset / plane, span[1] + (offset % plane) / width_z,
-                          span[2] + offset % width_z};
+            if (!span[7]) continue;
+            Cell cell{span[0] + span[6] / plane, span[1] + (span[6] % plane) / width_z,
+                      span[2] + span[6] % width_z};
+            for (std::int64_t offset = span[6]; offset < span[6] + span[7]; ++offset, advance_cell(cell, span)) {
                 if (degenerate_boundary) { ambiguous[item].push_back(cell); continue; }
                 Triple world;
                 double magnitude = 1.;
@@ -383,13 +426,13 @@ py::tuple capsule_chunk(const py::array& query_array, const py::array& span_arra
                 // Different BLAS dot evaluation is resolved by the unchanged
                 // reference predicates only for cells near either threshold.
                 const double uncertainty = 512. * std::numeric_limits<double>::epsilon() * magnitude;
-                const double broad = point_distance(world, query, eps);
+                const double broad = point_distance(world, query, delta, length2, project);
                 if (!std::isfinite(broad)) throw std::runtime_error("native geometry distance overflow");
                 if (std::abs(broad - query[13]) <= uncertainty) {
                     ambiguous[item].push_back(cell); continue;
                 }
                 if (broad > query[13]) continue;
-                const double fine = shear ? broad - cell_radius : box_distance(cell, query, spacing, eps);
+                const double fine = shear ? broad - cell_radius : box_distance(cell, query, spacing, sweep, eps, uncertainty);
                 if (!std::isfinite(fine)) throw std::runtime_error("native geometry distance overflow");
                 if (std::abs(fine - query[12]) <= uncertainty) ambiguous[item].push_back(cell);
                 else if (fine <= query[12]) hits[item].push_back(cell);
