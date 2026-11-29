@@ -67,6 +67,50 @@ test('cavity faces use the surviving gray, white and rim owners, with ordinary r
   scene.dispose();
 });
 
+test('cavity lighting follows the wound face while both sides resolve the same retained cell', () => {
+  const {scene, update} = fixture();
+  const removed = [];
+  for (let x = 5; x <= 8; x++) for (let y = 5; y <= 8; y++) for (let z = 5; z <= 8; z++)
+    removed.push(index(x, y, z));
+  update({removed});
+  const meshes = scene.cavityMeshes;
+
+  let triangles = 0;
+  for (const mesh of meshes) {
+    const geometry = mesh.geometry, position = geometry.getAttribute('position');
+    const normal = geometry.getAttribute('normal'), indices = geometry.getIndex();
+    const ownerNormals = mesh.userData.cavityOwnerNormals;
+    const vector = (attribute, i) => new THREE.Vector3().fromBufferAttribute(attribute, i);
+    for (let i = 0; i < indices.count; i += 3) {
+      const [a, b, c] = [indices.getX(i), indices.getX(i + 1), indices.getX(i + 2)];
+      const winding = THREE.Triangle.getNormal(vector(position, a), vector(position, b), vector(position, c), new THREE.Vector3());
+      const lit = vector(normal, a).add(vector(normal, b)).add(vector(normal, c));
+      assert.ok(winding.dot(lit) > 0, 'lighting normals face into the cavity');
+      const retained = vector(ownerNormals, a).add(vector(ownerNormals, b)).add(vector(ownerNormals, c));
+      assert.ok(winding.dot(retained) < 0);
+      triangles++;
+    }
+  }
+  assert.equal(triangles, 588);
+
+  const ray = (z, direction) => new THREE.Raycaster(
+    new THREE.Vector3(...transformPoint(affine, [6.2, 6.3, z])), new THREE.Vector3(0, 0, direction), 0, 1.5,
+  ).intersectObjects(meshes, false)[0];
+  const doCheck = (hit, expectedNormal) => {
+    const cell = index(6, 6, 4);
+    assert.ok(hit?.face?.normal.z > 0.99);
+    assert.ok(hit.normal.z * expectedNormal > 0.99);
+    assert.deepEqual(scene.resolve(hit, centre), {cell, point: centre(cell), layer: layers[1].name});
+  };
+  for (const mesh of meshes) mesh.material.side = THREE.FrontSide;
+  doCheck(ray(5.25, -1), 1);
+  assert.equal(ray(3.75, 1), undefined);
+  for (const mesh of meshes) mesh.material.side = THREE.BackSide;
+  assert.equal(ray(5.25, -1), undefined);
+  doCheck(ray(3.75, 1), -1);
+  scene.dispose();
+});
+
 test('accepted transport changes cavity picking at the same removal boundary and rejects ambiguous owners', () => {
   const {scene, update, pick} = fixture();
   update();

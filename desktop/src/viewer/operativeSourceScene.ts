@@ -1123,13 +1123,18 @@ export class OperativeSourceScene {
       if (batch) batch.push(indices[i], indices[i + 1], indices[i + 2]);
       else batches.set(region, [indices[i], indices[i + 1], indices[i + 2]]);
     }
+    // The mesh winds toward the cavity. Keep the opposite gradient separately
+    // for locating retained tissue and orient the geometry normal for lighting.
+    const lightingNormals = normals.map(value => -value);
+    const ownerNormals = new THREE.BufferAttribute(normals, 3);
     for (const {id, name, material} of regions) {
       const batch = batches.get(id);
       if (!batch) continue;
       const kind = material === 'tumor' ? 'tumor' : this.cavityLayerKinds.get(name) ?? material;
-      const geometry = geometryOf(positions, normals, Uint32Array.from(batch));
+      const geometry = geometryOf(positions, lightingNormals, Uint32Array.from(batch));
       const piece = this.piece(geometry, name, kind, 'cavity', new Int32Array(), 'brain', undefined, false);
       piece.mesh.name = 'source-cavity-wall';
+      piece.mesh.userData.cavityOwnerNormals = ownerNormals;
       this.cavityWalls.push(piece);
     }
   }
@@ -1273,7 +1278,8 @@ export class OperativeSourceScene {
 
   private resolveCavity(hit: THREE.Intersection, mesh: THREE.Mesh, {a, b, c}: THREE.Face, centre: (cell: number) => Point3) {
     if (!this.cavitySourceAt || !this.cavityWalls.some(piece => piece.mesh === mesh)) return null;
-    const position = mesh.geometry.getAttribute('position'), normal = mesh.geometry.getAttribute('normal');
+    const position = mesh.geometry.getAttribute('position');
+    const ownerNormals = mesh.userData.cavityOwnerNormals as THREE.BufferAttribute;
     const vertex = (i: number) => new THREE.Vector3().fromBufferAttribute(position, i);
     // The ray's barycentric weights are measured on the displayed triangle. Reuse them on
     // the same source vertices so ownership stays correct even under nonuniform displacement.
@@ -1282,7 +1288,7 @@ export class OperativeSourceScene {
       (shifted ? null : THREE.Triangle.getBarycoord(mesh.worldToLocal(hit.point.clone()), vertex(a), vertex(b), vertex(c), new THREE.Vector3()));
     if (!weights) return null;
     const point = THREE.Triangle.getInterpolatedAttribute(position, a, b, c, weights, new THREE.Vector3());
-    const outward = THREE.Triangle.getInterpolatedAttribute(normal, a, b, c, weights, new THREE.Vector3()).normalize();
+    const outward = THREE.Triangle.getInterpolatedAttribute(ownerNormals, a, b, c, weights, new THREE.Vector3()).normalize();
     const destination = this.cavitySideCell(point, outward);
     const cell = this.cavitySourceAt(destination);
     if (cell < 0 || this.removedSourceCells.has(cell)) return null;
