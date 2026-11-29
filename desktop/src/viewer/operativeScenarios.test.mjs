@@ -213,7 +213,7 @@ test('certified modeled blood tints only the existing depth-tested liquid at its
 
 test('bed ooze stays on active, emitting physical faces and ceases when sealed',async()=>{
   const THREE=await import('three');
-  const {OperativeScenarioScene}=await import('./operativeScenarioScene.ts');
+  const {OperativeScenarioScene,OOZE_LIFT_MM}=await import('./operativeScenarioScene.ts');
   const scene=new OperativeScenarioScene(),matrix=new THREE.Matrix4();
   const source=cell(4,4,4),row=[2,1,cell(5,4,4),0,0,.001];
   const set=(entry)=>scene.update({...base(),vesselBleedingV1:{wounds:{},oozeCells:{[source]:entry}}},affine,new Map());
@@ -221,16 +221,19 @@ test('bed ooze stays on active, emitting physical faces and ceases when sealed',
     set(row);
     const film=scene.group.getObjectByName('scenario:active-bed-ooze');
     assert.equal(film.count,1);
-    assert.equal(film.material.roughness,.46);
-    assert.equal(film.material.specularIntensity,.5);
+    // A welling bead of dark, opaque, wet venous blood standing just proud of the emitting face.
+    assert.equal(film.material.roughness,.18);
     assert.equal(film.material.emissive.getHex(),0);
-    assert.equal(film.material.opacity,.82);
+    assert.equal(film.material.transparent,false);
     assert.equal(film.material.depthTest,true);
+    assert.ok(film.material.color.r>2*film.material.color.g);
     film.getMatrixAt(0,matrix);
-    assert.deepEqual(new THREE.Vector3().setFromMatrixPosition(matrix).toArray(),[4.5,4,4]);
+    const at=new THREE.Vector3().setFromMatrixPosition(matrix).toArray();
+    assert.ok(Math.abs(at[0]-4.5-OOZE_LIFT_MM)<1e-6&&Math.abs(at[1]-4)<1e-6&&Math.abs(at[2]-4)<1e-6,String(at));
     scene.update({...base(),vesselBleedingV1:{wounds:{},oozeCells:{[source]:row},oozeSourceRasMm:{[source]:[6,4,4]}}},affine,new Map());
     scene.group.getObjectByName('scenario:active-bed-ooze').getMatrixAt(0,matrix);
-    assert.deepEqual(new THREE.Vector3().setFromMatrixPosition(matrix).toArray(),[6.5,4,4]);
+    const moved=new THREE.Vector3().setFromMatrixPosition(matrix).toArray();
+    assert.ok(Math.abs(moved[0]-6.5-OOZE_LIFT_MM)<1e-6&&Math.abs(moved[1]-4)<1e-6&&Math.abs(moved[2]-4)<1e-6,String(moved));
     set([2,1,cell(5,4,4),1,0,.001]);assert.equal(scene.group.getObjectByName('scenario:active-bed-ooze'),undefined);
     set([2,1,cell(5,4,4),0,0,0]);assert.equal(scene.group.getObjectByName('scenario:active-bed-ooze'),undefined);
   } finally {scene.dispose()}

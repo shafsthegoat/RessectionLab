@@ -175,8 +175,26 @@ count and pick:
   (`sourceCavityField.ts`); fragments of those surfaces whose rest position
   lies where the field exceeds 0.5 are discarded, and that level set is drawn
   as the cavity wall (surface nets), kept only where brain tissue remains
-  just outside it and shaded by the case scan. Tests hold the wall within half
-  a cell of the engine's removed boundary.
+  just outside it and shaded by the case scan. The drawn wall is relaxed off
+  the lattice terraces (`relaxCavityWall`: Taubin rounds, at most 0.45 cell,
+  open rim fixed) and never further than half a cell from the whole removed
+  cells the linked slices draw; ownership uses the unrelaxed level set. Cortex,
+  white matter and tumour core take distinct cut-face tones; the generated
+  tumour rim stays near brain tone because an infiltrating margin is not
+  visible to the eye (`CAVITY_TUMOUR_PROVENANCE`).
+- Drawn brain, tumour and dura are also withheld where the engine's *current*
+  occupancy holds nothing (`VacancyClip`): the bridge sends `sourceVacancyV1`,
+  the vacancy of a box around removed drawn tissue as LEB128 run lengths (any
+  resection size; about 1 to 3 kB and 1 ms on the edition-06 episode). A
+  fragment is discarded where, displayed (after the brain shift), the point
+  half a cell under it lies in the smoothed vacancy (σ 0.5) and its rest
+  position lies on or beside removed tissue (gate field σ 0.6, level 0.12).
+  `data-source-vacancy="off"` on the document is a hidden A/B switch for
+  verification, read on the next state.
+- Accepted bone removal clips the tables at their own positions stepped 0.6
+  cell into the bone (not at bound cell centres), and the drilled walls are one
+  smoothed wall per side layered by depth through the rest bone column (outer
+  table, diploe, inner table) like the kerf walls.
 - A pick on a source surface resolves to the engine cell of the nearest vertex
   of the hit triangle (`ownerCells`, else `cells`): the cursor goes to that
   cell's current centre and the layer is the engine owner of that cell. Hits
@@ -187,6 +205,17 @@ count and pick:
   the legend (**Vessel · kind UNKNOWN**) and the field readout but are drawn in
   a muted red-violet, distinct from classified arteries (red) and veins
   (blue), so the cortical vessels read as vessels.
+
+Assets are registered to the case's working grid
+(`surgical_source_surfaces.register_asset`; `build_operative_source_surfaces.py
+--register-asset` for an existing asset): a vertex further than 0.5 mm from
+the smoothed working-grid boundary of its cells is moved into that band
+(dura onto the engine's dura, white matter kept 0.3 mm inside the brain), so
+the drawn surface is the engine's material. `desktop/scripts/drawn-material-audit.mjs`
+measures that on a state dumped by `scripts/dump_drawn_material_state.py`:
+first drawn surface versus first engine cell of the same tissue along a grid of
+microscope-axis and oblique rays over the bone flap footprint
+(`drawnMaterialAudit.ts`).
 
 The assumed dura is one continuous sheet (the near inner table within 12 mm
 of the bone and dural flap footprints, interior holes closed, outer face

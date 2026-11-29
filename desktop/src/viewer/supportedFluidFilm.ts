@@ -181,25 +181,28 @@ export class SupportedFluidGeometry {
   private ownerSurface?:FluidFloorSource;
   private tiles=new Map<string,Tile|null>();
 
-  update(view:SurgicalView,authority:FluidFloorSource,capacity:number){
+  /** Film over the supported wet cells. Every wet cell must be listed by the support (else the
+   * binding is stale: null). A cell the engine does not certify (unsupported, overflow, canopy,
+   * hardware, ambiguous) or whose amount exceeds its tile stays with the stock display. */
+  update(view:SurgicalView,authority:FluidFloorSource,capacity:number,color?:THREE.ColorRepresentation){
     const support=view.fieldFilmSupportV1;
     const composition=view.fieldCompositionV1;
     if(!support||support.sceneId!==view.scene.sceneId||support.stateId!==view.stateId||
         composition?.sceneId!==support.sceneId||composition.stateId!==support.stateId||
-        composition.revision!==1||(composition.source!==null&&composition.source!=='modeled-blood')||support.cells.length>MAX_TILES||
-        support.cells.filter(row=>row[2]==='unsupported').length>1)return null;
-    const wet=Object.keys(view.fluid).filter(key=>view.fluid[key]>0);
-    if(new Set(support.cells.map(([id])=>id)).size!==wet.length||
-        support.cells.length!==wet.length||support.cells.some(([id])=>!wet.includes(String(id))))return null;
+        composition.revision!==1||(composition.source!==null&&composition.source!=='modeled-blood'))return null;
+    const wet=new Set(Object.keys(view.fluid).filter(key=>view.fluid[key]>0));
+    const listed=new Set(support.cells.map(([id])=>String(id)));
+    if(listed.size!==support.cells.length||[...wet].some(id=>!listed.has(id)))return null;
+    const rows=support.cells.filter(([id,owner,kind])=>wet.has(String(id))&&kind==='supported'&&owner!==null);
+    if(rows.length>MAX_TILES)return null;
     if(this.ownerSurface!==authority){this.ownerSurface=authority;this.tiles.clear();}
     const [,ny,nz]=view.scene.shape, keys=new Set<string>(), attached:number[]=[];
     const positions:number[]=[],colors:number[]=[];
     let volumeMm3=0;
-    for(const [id,owner,kind] of support.cells){
-      if(kind==='unsupported'&&owner===null)continue;
-      if(kind!=='supported'||owner===null||!Number.isSafeInteger(id)||!Number.isSafeInteger(owner))return null;
-      const destination=authority.destination(owner);
-      if(!destination)return null;
+    for(const [id,owner] of rows){
+      if(!Number.isSafeInteger(id)||!Number.isSafeInteger(owner))return null;
+      const destination=authority.destination(owner!);
+      if(!destination)continue;
       const key=`${id}:${owner}`;
       keys.add(key);
       if(!this.tiles.has(key)){
@@ -208,7 +211,7 @@ export class SupportedFluidGeometry {
       }
       const tile=this.tiles.get(key),amount=view.fluid[String(id)];
       const film=tile&&fillFluidTile(tile,amount/capacity);
-      if(!film)return null;
+      if(!film)continue;
       attached.push(id);volumeMm3+=amount;
       for(const patch of film.wetted)for(let i=1;i+1<patch.length;i++)for(const vertex of [patch[0],patch[i],patch[i+1]]){
         positions.push(vertex[0],vertex[1],vertex[2]);
@@ -220,7 +223,7 @@ export class SupportedFluidGeometry {
     const geometry=new THREE.BufferGeometry();
     geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
     geometry.setAttribute('color',new THREE.Float32BufferAttribute(colors,4));
-    const material=new THREE.MeshBasicMaterial({color:composition.source==='modeled-blood'?'#7e1f1a':'#aeb9b5',
+    const material=new THREE.MeshBasicMaterial({color:composition.source==='modeled-blood'?'#7e1f1a':color??'#aeb9b5',
       vertexColors:true,transparent:true,depthWrite:false,
       polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1,side:THREE.DoubleSide,forceSinglePass:true});
     const mesh=new THREE.Mesh(geometry,material);

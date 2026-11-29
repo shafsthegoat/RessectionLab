@@ -2,6 +2,8 @@
 """Build source-resolution display surfaces for an operative rehearsal case, with a preview sheet.
 
   build_operative_source_surfaces.py OPERATIVE_CASE --host HOST_STUDY --output DIR [--data-root ROOT]
+  build_operative_source_surfaces.py OPERATIVE_CASE --register-asset ASSET.npz --output DIR
+
 
 Writes DIR/operative-source-surfaces.npz (the asset; schema
 resectionlab.operative-source-surfaces.v1), a readable copy of its header and
@@ -9,7 +11,9 @@ DIR/operative-source-surfaces-preview.png: shaded off-screen renders of the
 skin, the skull and the cortex with vessels from two views, a close view of
 the cortex under the craniotomy, and sections of the surfaces on the native T1.
 The host's sources are found from the record the operative case carries (an
-EDEN2020 v2 host on the data drive). Sources are only read.
+EDEN2020 v2 host on the data drive). Sources are only read. Every built asset
+is registered to the case's working grid (surgical_source_surfaces.register_asset);
+--register-asset registers an existing asset without the host sources.
 """
 from __future__ import annotations
 
@@ -252,11 +256,24 @@ def preview(asset, case, host_paths, path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('case', type=Path, help='Operative rehearsal case (host-rehearsal.ressectionlab)')
-    parser.add_argument('--host', type=Path, required=True, help='Prepared host study the case was built from')
+    parser.add_argument('--host', type=Path, help='Prepared host study the case was built from')
+    parser.add_argument('--register-asset', type=Path, help='Register this existing asset to the working grid instead of building')
     parser.add_argument('--output', type=Path, required=True, help='Output directory')
     parser.add_argument('--data-root', type=Path, help='Data root holding the host sources (default: from --host)')
     parser.add_argument('--no-preview', action='store_true')
     args = parser.parse_args()
+    if args.register_asset:
+        case = load_case(args.case)
+        asset = sources.register_asset(sources.read_asset(args.register_asset, case_hash=case.semantic_hash), case,
+                                       log=lambda message: print(message, flush=True))
+        destination = args.output / sources.ASSET_NAME
+        header = sources.write_asset(asset, destination)
+        (args.output / 'operative-source-surfaces.header.json').write_text(json.dumps(header, indent=1))
+        print(json.dumps({'asset': str(destination), 'registration': {row['name']: row.get('workingGridRegistration')
+                                                                      for row in header['surfaces']}}))
+        return
+    if not args.host:
+        parser.error('--host is required to build')
     root = args.data_root or args.host.resolve().parents[2]
     if not (root / '.ressectionlab-data-root.json').exists():
         raise SystemExit(f'Data root marker missing under {root}; is the data drive mounted?')
@@ -264,6 +281,7 @@ def main():
     case = load_case(args.case)
     paths = sources.eden_host_paths(case, args.host, root)
     asset = sources.build_assets(case, paths, log=lambda message: print(message, flush=True))
+    asset = sources.register_asset(asset, case, log=lambda message: print(message, flush=True))
     args.output.mkdir(parents=True, exist_ok=True)
     destination = args.output / sources.ASSET_NAME
     header = sources.write_asset(asset, destination)

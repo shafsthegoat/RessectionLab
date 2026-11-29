@@ -82,7 +82,8 @@ export interface SurgicalVesselMechanics {
 }
 export interface SurgicalView {vesselMechanics?:SurgicalVesselMechanics;resectionAssessmentV1?:ResectionAssessment;operatorObservationV1?:OperatorObservation}
 export interface SurgicalView {
-  pialVacancyV1?:{schema:'resectionlab.pial-vacancy.v1';sceneId:string;stateId:string;low:Point3;shape:Shape3;vacantBitsLE:string};
+  /** Current engine vacancy around removed drawn tissue: alternating LEB128 run lengths (first occupied), C order. */
+  sourceVacancyV1?:{schema:'resectionlab.source-vacancy.v1';sceneId:string;stateId:string;low:Point3;shape:Shape3;vacantRunsLE128:string};
   fieldCompositionV1?:{revision:1;sceneId:string;stateId:string;source:'modeled-blood'|null};
   fieldFilmSupportV1?:{sceneId:string;stateId:string;outwardRas:Point3;cells:Array<[number,number|null,
     'supported'|'unsupported'|'unsupported-material'|'ambiguous-owner'|'canopy'|'hardware'|'overflow']>};

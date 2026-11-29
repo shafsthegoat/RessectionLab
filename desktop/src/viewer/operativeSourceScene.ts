@@ -32,7 +32,7 @@ import {bindToBody, directionToVoxel, fillSmallHoles, foldVertices, hingeFoldPro
 import {boneSurfaceFinish, cutFaceFinish, duraSheetFinish, type CutFaceKind} from './sourceCutFace.ts';
 import {ScalpIncision} from './scalpIncision.ts';
 import {operativeJoinedBore, operativeVesselWall, ordinaryVesselSourceExterior, type VesselLumenSegment} from './operativeVesselLumen.ts';
-import {cavityField, cavitySurface, removalOccupancy, sampleCavity, CAVITY_LEVEL, type CavityField} from './sourceCavityField.ts';
+import {cavityField, cavitySurface, distanceToRemovedBoundary, relaxCavityWall, removalOccupancy, sampleCavity, CAVITY_LEVEL, CAVITY_STEP, type CavityField} from './sourceCavityField.ts';
 import {sameArray} from './surgicalDisplayInputs.ts';
 import {sampleBrainShiftGrid, type BrainShiftDisplay, type BrainShiftGrid} from './brainShiftField.ts';
 import type {FluidFloorSource,FluidFloorTriangle,FluidFloorVertex} from './supportedFluidFilm.ts';
@@ -58,8 +58,35 @@ const STATIC_SHADOWLESS = new Set(['white', 'skullInner', 'skin', 'skullOuter'])
 export const DURA_DISPLAY_LIFT_MM = 0.2;
 
 type Piece = {mesh: THREE.Mesh; layer: string; kind: string; cells: Int32Array; group: 'brain' | 'vessel' | 'head'};
-type PialIndex = {mesh: THREE.Mesh; owners: Int32Array; source: Uint32Array;
-  vacancy?: SurgicalView['pialVacancyV1']; shift?: BrainShiftGrid | null};
+/** The engine's current vacancy in a box of cells (`sourceVacancyV1`), decoded once per state. */
+export type DecodedVacancy = {stateId: string; low: Point3; shape: Shape3; vacant: Uint8Array};
+export type SourceVacancyPacket = NonNullable<SurgicalView['sourceVacancyV1']>;
+
+/** Decode `sourceVacancyV1` (alternating LEB128 run lengths, first run occupied, C order).
+ * Returns null for a malformed packet, a box outside the grid or runs not covering the box. */
+export function decodeSourceVacancy(packet: SourceVacancyPacket | undefined, grid: Shape3): DecodedVacancy | null {
+  if (!packet || packet.schema !== 'resectionlab.source-vacancy.v1') return null;
+  const {low, shape} = packet;
+  if (!Array.isArray(low) || !Array.isArray(shape) || low.length !== 3 || shape.length !== 3 ||
+    low.some((x, i) => !Number.isSafeInteger(x) || x < 0 || !Number.isSafeInteger(shape[i]) ||
+      shape[i] <= 0 || x + shape[i] > grid[i]) || typeof packet.vacantRunsLE128 !== 'string') return null;
+  const cells = shape[0] * shape[1] * shape[2];
+  let bytes: string;
+  try { bytes = atob(packet.vacantRunsLE128); } catch { return null; }
+  const vacant = new Uint8Array(cells);
+  let at = 0, value = 0, shift = 0, run = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    const byte = bytes.charCodeAt(i);
+    value += (byte & 0x7f) * 2 ** shift;
+    shift += 7;
+    if (byte & 0x80) { if (shift > 35) return null; continue; }
+    if (at + value > cells) return null;
+    if (run & 1) vacant.fill(1, at, at + value);
+    at += value; run++; value = 0; shift = 0;
+  }
+  if (shift || at !== cells) return null;
+  return {stateId: packet.stateId, low: [low[0], low[1], low[2]], shape: [shape[0], shape[1], shape[2]], vacant};
+}
 type Flap = {
   piece: Piece; restRas: Float32Array; restNormalsRas: Float32Array | null; restVoxel: Float32Array; binding: BodyBinding;
   primary: Int32Array; baseIndex: Uint32Array; goneKey?: string;
@@ -123,6 +150,106 @@ export class CavityClip {
   removed(voxel: readonly number[]) { return !!this.field && sampleCavity(this.field, voxel, this.texels) > CAVITY_LEVEL; }
   dispose() { this.set(null); }
 }
+
+/** Discard drawn tissue over the engine's current vacancy (`sourceVacancyV1`). The test is made where
+ * a fragment is DISPLAYED (after flap transport and the brain-shift display), on a smooth field of the
+ * vacant cells, and only where the fragment's REST position lies on or beside removed tissue (a smooth
+ * gate field of the removed cells): a natural pial surface over CSF far from any removal stays. Both
+ * fields are smooth, so the withheld edge is a curve, not the triangles of the mesh. */
+export class VacancyClip {
+  readonly uniforms = {uVacancyOn: {value: false}, uVacancy: {value: null as THREE.Data3DTexture | null},
+    uVacancyOrigin: {value: new THREE.Vector3()}, uVacancyStep: {value: 0.5},
+    uVacancyGate: {value: null as THREE.Data3DTexture | null}, uVacancyGateOrigin: {value: new THREE.Vector3()}, uVacancyGateStep: {value: 0.5}};
+  private readonly installed = new WeakSet<THREE.Material>();
+  private texels?: Uint8Array;
+  private gateTexels?: Uint8Array;
+  field: CavityField | null = null;
+  gate: CavityField | null = null;
+  private static texture(field: CavityField) {
+    const data = new Uint8Array(field.values.length);
+    for (let i = 0; i < data.length; i++) data[i] = Math.round(255 * Math.max(0, Math.min(1, field.values[i])));
+    const texture = new THREE.Data3DTexture(data, field.size[2], field.size[1], field.size[0]);
+    texture.format = THREE.RedFormat;
+    texture.type = THREE.UnsignedByteType;
+    texture.unpackAlignment = 1;
+    texture.minFilter = texture.magFilter = THREE.LinearFilter;
+    texture.needsUpdate = true;
+    return {texture, data};
+  }
+  set(field: CavityField | null, gate: CavityField | null = null) {
+    const u = this.uniforms;
+    u.uVacancy.value?.dispose(); u.uVacancyGate.value?.dispose();
+    u.uVacancy.value = u.uVacancyGate.value = null;
+    this.texels = this.gateTexels = undefined;
+    this.field = field && gate ? field : null;
+    this.gate = field && gate ? gate : null;
+    if (this.field && this.gate) {
+      const shown = VacancyClip.texture(this.field), near = VacancyClip.texture(this.gate);
+      this.texels = shown.data; this.gateTexels = near.data;
+      u.uVacancy.value = shown.texture; u.uVacancyGate.value = near.texture;
+      u.uVacancyOrigin.value.set(...this.field.origin); u.uVacancyStep.value = this.field.step;
+      u.uVacancyGateOrigin.value.set(...this.gate.origin); u.uVacancyGateStep.value = this.gate.step;
+    }
+    u.uVacancyOn.value = !!this.field;
+  }
+  install(material: THREE.Material) {
+    if (this.installed.has(material)) return;
+    this.installed.add(material);
+    const previous = material.onBeforeCompile, key = material.customProgramCacheKey();
+    material.onBeforeCompile = (shader, renderer) => {
+      previous.call(material, shader, renderer);
+      Object.assign(shader.uniforms, this.uniforms);
+      // Rest position at <begin_vertex>; displayed position after every displacement (the brain
+      // shift inserts its own before <project_vertex>).
+      shader.vertexShader = 'varying vec3 vVacancyRest;varying vec3 vVacancyShown;\n' + shader.vertexShader
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvVacancyRest=position;')
+        .replace('#include <clipping_planes_vertex>', `vVacancyShown=transformed-${VACANCY_PROBE_CELLS.toFixed(2)}*normalize(objectNormal);\n#include <clipping_planes_vertex>`);
+      shader.fragmentShader = 'uniform bool uVacancyOn;uniform highp sampler3D uVacancy;uniform vec3 uVacancyOrigin;uniform float uVacancyStep;' +
+        'uniform highp sampler3D uVacancyGate;uniform vec3 uVacancyGateOrigin;uniform float uVacancyGateStep;varying vec3 vVacancyRest;varying vec3 vVacancyShown;\n' +
+        shader.fragmentShader.replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
+        if(uVacancyOn){
+          vec3 g=((vVacancyRest-uVacancyGateOrigin)/uVacancyGateStep+.5).zyx/vec3(textureSize(uVacancyGate,0));
+          vec3 uvw=((vVacancyShown-uVacancyOrigin)/uVacancyStep+.5).zyx/vec3(textureSize(uVacancy,0));
+          if(all(greaterThan(g,vec3(0.)))&&all(lessThan(g,vec3(1.)))&&texture(uVacancyGate,g).r>${VACANCY_GATE_LEVEL.toFixed(2)}&&
+            all(greaterThan(uvw,vec3(0.)))&&all(lessThan(uvw,vec3(1.)))&&texture(uVacancy,uvw).r>${CAVITY_LEVEL.toFixed(2)})discard;
+        }`);
+    };
+    material.customProgramCacheKey = () => key + '/source-vacancy-clip-v2';
+    material.needsUpdate = true;
+  }
+  /** CPU equivalent for picking and audits: the rest position of a fragment and its displayed
+   * position probed `VACANCY_PROBE_CELLS` under the surface (`probe`). */
+  removed(rest: readonly number[], shown: readonly number[]) {
+    return !!this.field && !!this.gate && sampleCavity(this.gate, rest, this.gateTexels) > VACANCY_GATE_LEVEL &&
+      sampleCavity(this.field, shown, this.texels) > CAVITY_LEVEL;
+  }
+  dispose() { this.set(null); }
+}
+/** The displayed test probes this far (cells) under the surface, along its outward normal: whether
+ * the engine holds material just beneath it (a pia lies on the tissue's boundary, half over air). */
+export const VACANCY_PROBE_CELLS = 0.5;
+/** A displayed voxel point moved `VACANCY_PROBE_CELLS` under the surface along its interpolated normal. */
+export function vacancyProbe(shown: THREE.Vector3, geometry: THREE.BufferGeometry, face: {a: number; b: number; c: number}, bary?: THREE.Vector3 | null) {
+  const normal = geometry.getAttribute('normal') as THREE.BufferAttribute;
+  const n = bary ? THREE.Triangle.getInterpolatedAttribute(normal, face.a, face.b, face.c, bary, new THREE.Vector3())
+    : new THREE.Vector3().fromBufferAttribute(normal, face.a);
+  if (n.lengthSq() < 1e-12) return shown.toArray();
+  return shown.clone().addScaledVector(n.normalize(), -VACANCY_PROBE_CELLS).toArray();
+}
+/** Gate level of the removed-tissue field (σ 0.6 cell): about a cell beyond the removed boundary. */
+export const VACANCY_GATE_LEVEL = 0.12;
+/** Smoothing (cells) of the displayed vacancy and of the removed-tissue gate. */
+export const VACANCY_SIGMA_CELLS = 0.5;
+/** Step (cells) from a bone table surface into its bone for the clip coordinate. */
+export const BONE_BIND_STEP = 0.6;
+export const VACANCY_GATE_SIGMA_CELLS = 0.6;
+
+/** The cut-face kind of a tumour region on the cavity wall. The core reads as lesion tissue; the
+ * infiltrating rim keeps a near-brain tone because an infiltrating margin is not visible to the eye
+ * (`CAVITY_TUMOUR_PROVENANCE`). The tumour is generated, not imaged. */
+export function cavityTumourKind(name: string) { return /core/i.test(name) ? 'tumorCore' : 'tumorRim'; }
+export const CAVITY_TUMOUR_PROVENANCE = 'Cavity wall: cortex, white matter and tumour core are drawn in distinct tones, shaded by the scan; ' +
+  'the generated tumour rim is drawn close to brain tone because an infiltrating margin is not visible to the eye.';
 
 function geometryOf(positions: Float32Array, normals: Float32Array, indices: Uint32Array, dynamic = false) {
   const g = new THREE.BufferGeometry();
@@ -276,7 +403,14 @@ export class OperativeSourceScene {
   private readonly surfaces = new Map<SourceSurface['name'], SourceSurface>();
   private tracts: Array<{lines: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>; layer: string}> = [];
   private readonly cavityWalls: Piece[] = [];
-  private pialIndex?: PialIndex;
+  private pialMesh?: THREE.Mesh;
+  /** Drawn tissue surfaces subject to the engine's vacancy (brain, tumour and the dura sheet). */
+  private readonly vacancyBound: THREE.Mesh[] = [];
+  readonly vacancy = new VacancyClip();
+  private vacancyKey?: {decoded: DecodedVacancy | null; owner?: Uint16Array};
+  private decodedVacancy?: {packet: SourceVacancyPacket | undefined; value: DecodedVacancy | null};
+  /** Verification switch: withhold faces over vacancy (default) or draw every face the clip leaves. */
+  vacancyEnabled = true;
   private readonly cavityPickShifts = new WeakMap<THREE.Mesh, BrainShiftDisplay>();
   private fluidFloor?:{first:THREE.Mesh;grid:BrainShiftGrid|undefined;value:FluidFloorSource};
   private readonly cavityLayerKinds: ReadonlyMap<string, string | undefined>;
@@ -341,14 +475,12 @@ export class OperativeSourceScene {
       this.voxel.set(surface.name, {positions, normals});
       const layer = layerFor(surface), kind = surface.name === 'skullOuter' || surface.name === 'skullInner' ? 'skull' : kindOf(layer, surface.name);
       const brain = ['pial', 'white', 'tumourRim', 'tumourCore'].includes(surface.name);
+      const vacancyBound = brain || surface.name === 'dura';
       const triangles = surface.name === 'pial' ? surface.triangles.slice() : surface.triangles;
       const piece = this.piece(geometryOf(positions, normals, triangles), layer, kind, brain ? 'surface' : 'surface', surface.ownerCells.map((c, i) => (c >= 0 ? c : surface.cells[i])) as Int32Array, brain ? 'brain' : 'head');
       piece.mesh.name = 'source-surface:' + surface.name;
-      if (surface.name === 'pial') {
-        const geometry = piece.mesh.geometry;
-        geometry.getIndex()!.setUsage(THREE.DynamicDrawUsage);
-        this.pialIndex = {mesh: piece.mesh, owners: surface.ownerCells, source: surface.triangles};
-      }
+      if (vacancyBound) this.bindVacancy(piece.mesh);
+      if (surface.name === 'pial') this.pialMesh = piece.mesh;
       if (surface.name === 'skin' && surface.bodyEdgeMm && asset.outlines.scalp?.inner && this.outwardVoxel[2] >= .99999) {
         // The first real skin draw compiles the same material its wound banks will use.
         // Intact vertices have zero cut depth and bypass the cut-face shading.
@@ -440,12 +572,11 @@ export class OperativeSourceScene {
       // The high-resolution surfaces can sit outside their working-grid labels. Interpolate the
       // asset's bound bone cells on the smooth sheet; the same coordinates travel with a flap.
       const coordinates = Float32Array.from(geometry.getAttribute('position').array);
-      if (role === 'surface') {
-        for (let v = 0; v < cells.length; v++) {
-          if (cells[v] >= 0) coordinates.set(sourceVoxel(cells[v], this.shape), 3 * v);
-        }
-      }
       geometry.setAttribute('sourceBoneVoxel', new THREE.BufferAttribute(coordinates, 3));
+      if (role === 'surface') {
+        geometry.userData.boneBindingCells = cells;
+        this.bindBoneVoxels(geometry);
+      }
       this.boneClip.install(material, 'sourceBoneVoxel');
       mesh.customDepthMaterial = new THREE.MeshDepthMaterial({depthPacking: THREE.RGBADepthPacking});
       this.boneClip.install(mesh.customDepthMaterial, 'sourceBoneVoxel');
@@ -461,6 +592,29 @@ export class OperativeSourceScene {
     const piece = {mesh, layer, kind, cells, group};
     this.pieces.push(piece);
     return piece;
+  }
+
+  /** Bone clip coordinates of a table surface: its own position stepped half a cell into the bone
+   * it bounds (so the clip follows the smooth removed-bone field, not cell centres); the bound cell
+   * centre where neither side is bone or before the owner grid is known. */
+  private bindBoneVoxels(geometry: THREE.BufferGeometry) {
+    const cells = geometry.userData.boneBindingCells as Int32Array | undefined, target = geometry.getAttribute('sourceBoneVoxel') as THREE.BufferAttribute | undefined;
+    if (!cells || !target) return;
+    const position = geometry.getAttribute('position'), normal = geometry.getAttribute('normal');
+    const out = target.array as Float32Array, owner = this.owner, [nx, ny, nz] = this.shape;
+    const bone = (x: number, y: number, z: number) => {
+      const i = Math.round(x), j = Math.round(y), k = Math.round(z);
+      return !!owner && i >= 0 && j >= 0 && k >= 0 && i < nx && j < ny && k < nz && this.boneRegions.has(owner[(i * ny + j) * nz + k]);
+    };
+    for (let v = 0; v < cells.length; v++) {
+      const x = position.getX(v), y = position.getY(v), z = position.getZ(v);
+      const a = normal.getX(v) * BONE_BIND_STEP, b = normal.getY(v) * BONE_BIND_STEP, c = normal.getZ(v) * BONE_BIND_STEP;
+      if (bone(x - a, y - b, z - c)) out.set([x - a, y - b, z - c], 3 * v);
+      else if (bone(x + a, y + b, z + c)) out.set([x + a, y + b, z + c], 3 * v);
+      else if (cells[v] >= 0) out.set(sourceVoxel(cells[v], this.shape), 3 * v);
+      else out.set([x, y, z], 3 * v);
+    }
+    target.needsUpdate = true;
   }
 
   private bodyDisplay(name: SourceBodyName) {
@@ -482,78 +636,51 @@ export class OperativeSourceScene {
       !/scalp|galea|subcutaneous|head tissue|skin/i.test(r.name)).map((r) => r.id));
     this.boneRegions = new Set(regions.filter((r) => r.material === 'bone').map((r) => r.id));
     this.vesselRegions = new Set(regions.filter((r) => r.material==='vessel').map((r) => r.id));
+    // setOwner runs on every refresh: rebind the bone clip coordinates only when the grid changes.
+    const boneKey = [...this.boneRegions].join(',');
+    if (owner !== this.boneBindingOwner || boneKey !== this.boneBindingRegions) {
+      this.boneBindingOwner = owner;
+      this.boneBindingRegions = boneKey;
+      for (const piece of this.pieces) if (piece.mesh.geometry.userData.boneBindingCells) this.bindBoneVoxels(piece.mesh.geometry);
+    }
+  }
+  private boneBindingOwner?: Uint16Array;
+  private boneBindingRegions = '';
+
+  get pialSourceMesh() { return this.pialMesh; }
+
+  private bindVacancy(mesh: THREE.Mesh) {
+    this.vacancy.install(mesh.material as THREE.Material);
+    mesh.userData.vacancyClip = this.vacancy;
+    this.vacancyBound.push(mesh);
   }
 
-  get pialSourceMesh() { return this.pialIndex?.mesh; }
-
-  /** Reject pial faces whose complete displayed footprint has proved vacancy.
-   * The same indices serve colour, depth, shadow, and source picking. */
-  syncPialVacancy(view: SurgicalView | undefined, display?: BrainShiftDisplay) {
-    const pial = this.pialIndex;
-    if (!pial) return;
-    const {mesh: {geometry}, source, owners} = pial;
-    const index = geometry.getIndex()!;
-    const displayed = index.array as Uint32Array;
-    const restore = () => {
-      if (geometry.drawRange.count === Infinity) return;
-      displayed.set(source);
-      index.needsUpdate = true;
-      geometry.setDrawRange(0, Infinity);
-    };
-    const supplied = view?.pialVacancyV1;
-    const vacancy = supplied && supplied.schema === 'resectionlab.pial-vacancy.v1' && this.owner &&
-      supplied.stateId === view?.stateId && supplied.sceneId === view?.scene.sceneId ? supplied : undefined;
-    const shift = display?.grid ?? null;
-    if (pial.vacancy === vacancy && pial.shift === shift) return;
-    pial.vacancy = vacancy;
-    pial.shift = shift;
-    if (!vacancy) return restore();
-    const {low, shape} = vacancy;
-    if (!Array.isArray(low) || !Array.isArray(shape) || low.length !== 3 || shape.length !== 3 ||
-      low.some((x, i) => !Number.isSafeInteger(x) || x < 0 || !Number.isSafeInteger(shape[i]) ||
-        shape[i] <= 0 || x + shape[i] > this.shape[i])) return restore();
-    const cells = shape[0] * shape[1] * shape[2];
-    if (cells > 32768 || typeof vacancy.vacantBitsLE !== 'string' ||
-      vacancy.vacantBitsLE.length !== 4 * Math.ceil(Math.ceil(cells / 8) / 3)) return restore();
-    let packed: string;
-    try { packed = atob(vacancy.vacantBitsLE); } catch { return restore(); }
-    if (packed.length !== Math.ceil(cells / 8)) return restore();
-    const position = geometry.getAttribute('position');
-    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), offset = new THREE.Vector3();
-    const bounds = new THREE.Box3();
-    const shiftVertex = (point: THREE.Vector3, index: number) => {
-      point.fromBufferAttribute(position, index);
-      if (shift) point.add(sampleBrainShiftGrid(shift, point, offset));
-      return point;
-    };
-    const entirelyVacant = (i: number, j: number, k: number) => {
-      // Include cells touching the box. Leave a small margin for GPU interpolation.
-      bounds.makeEmpty().expandByPoint(shiftVertex(a, i)).expandByPoint(shiftVertex(b, j))
-        .expandByPoint(shiftVertex(c, k)).expandByScalar(.001);
-      const from = bounds.min.toArray().map((v, axis) => Math.floor(v + .5) - low[axis]);
-      const through = bounds.max.toArray().map((v, axis) => Math.floor(v + .5) - low[axis]);
-      if (from.some((v, axis) => v < 0 || through[axis] >= shape[axis])) return false;
-      for (let x = from[0]; x <= through[0]; x++) for (let y = from[1]; y <= through[1]; y++)
-        for (let z = from[2]; z <= through[2]; z++) {
-          const n = (x * shape[1] + y) * shape[2] + z;
-          if ((packed.charCodeAt(n >> 3) & (1 << (n & 7))) === 0) return false;
-        }
-      return true;
-    };
-    let count = 0;
-    for (let i = 0; i < source.length; i += 3) {
-      const u = source[i], v = source[i + 1], w = source[i + 2];
-      if (this.removedSourceCells.has(owners[u]) && this.removedSourceCells.has(owners[v]) &&
-        this.removedSourceCells.has(owners[w]) && entirelyVacant(u, v, w)) {
-        if (count === i) displayed.set(source.subarray(0, i));
-        continue;
-      }
-      if (count < i) { displayed[count] = u; displayed[count + 1] = v; displayed[count + 2] = w; }
-      count += 3;
-    }
-    if (count === source.length) return restore();
-    index.needsUpdate = true;
-    geometry.setDrawRange(0, count);
+  /** Withhold drawn tissue where the engine holds no material (`VacancyClip`): brain, tumour and dura
+   * fragments at rest on or beside removed tissue are discarded where they are displayed over the
+   * engine's current vacancy. The packet must belong to this state and scene. */
+  syncSourceVacancy(view: SurgicalView | undefined) {
+    if (!this.vacancyBound.length) return;
+    const supplied = view?.sourceVacancyV1;
+    const same = (a?: SourceVacancyPacket, b?: SourceVacancyPacket) => a === b || !!a && !!b && a.stateId === b.stateId &&
+      a.sceneId === b.sceneId && a.vacantRunsLE128 === b.vacantRunsLE128 && sameArray(a.low, b.low) && sameArray(a.shape, b.shape);
+    if (!this.decodedVacancy || !same(this.decodedVacancy.packet, supplied))
+      this.decodedVacancy = {packet: supplied, value: decodeSourceVacancy(supplied, this.shape)};
+    const decoded = this.decodedVacancy.value;
+    const vacancy = this.vacancyEnabled && decoded && this.owner && decoded.stateId === view?.stateId &&
+      supplied?.sceneId === view?.scene.sceneId ? decoded : null;
+    // The decoded vacancy is bound to one state id, which also fixes the removed set and the owner grid.
+    if (this.vacancyKey && this.vacancyKey.decoded === vacancy && this.vacancyKey.owner === this.owner) return;
+    this.vacancyKey = {decoded: vacancy, owner: this.owner};
+    if (!vacancy) return this.vacancy.set(null);
+    const {low, shape, vacant} = vacancy, [, ny, nz] = this.shape, cells = new Map<number, number>();
+    for (let x = 0, n = 0; x < shape[0]; x++) for (let y = 0; y < shape[1]; y++) for (let z = 0; z < shape[2]; z++, n++)
+      if (vacant[n]) cells.set(((x + low[0]) * ny + y + low[1]) * nz + z + low[2], 1);
+    // Removed drawn tissue (not bone or scalp) gates the test at rest.
+    const owner = this.owner!, removed = new Map<number, number>();
+    for (const cell of this.removedSourceCells)
+      if (this.brainRegions.has(owner[cell]) || this.vesselRegions.has(owner[cell]) || /dura/i.test(this.regionName.get(owner[cell]) ?? '')) removed.set(cell, 1);
+    this.vacancy.set(cavityField(cells, this.shape, CAVITY_STEP, VACANCY_SIGMA_CELLS, 3),
+      cavityField(removed, this.shape, CAVITY_STEP, VACANCY_GATE_SIGMA_CELLS, 3));
   }
 
   /** Build the cut halves of one body's surfaces the first time the body moves. */
@@ -578,6 +705,7 @@ export class OperativeSourceScene {
       fixedPiece.mesh.castShadow = !STATIC_SHADOWLESS.has(surface.name);
       fixedPiece.mesh.name = `source-fixed:${surface.name}`;
       display.fixed.push(fixedPiece);
+      if (name === 'dura') this.bindVacancy(fixedPiece.mesh);
       const flapPiece = this.flapPiece(flap, partAttribute(flap, edge), intact.layer, intact.kind, 'surface', cellsOfPart(flap, surface.ownerCells.map((c, i) => (c >= 0 ? c : surface.cells[i])) as Int32Array), body, view, (i) => flap.source[i] < 0 || edge[flap.source[i]] > 0);
       flapPiece.piece.mesh.name = `source-flap:${surface.name}`;
       display.flaps.push(flapPiece);
@@ -1116,14 +1244,48 @@ export class OperativeSourceScene {
       group.indices.push(...vertices);
       group.cells.push(cell);
     }
+    // One wall per side, layered by depth through the bone column (outer table, diploe, inner
+    // table), so the cut face shows the vault's layers, not cell-shaped patches of each label.
+    const relaxed = relaxCavityWall(surface.positions, surface.indices, surface.normals, 6, 0.45,
+      p => distanceToRemovedBoundary(p, this.cutBoneCells, this.shape, 1));
+    const depth = this.boneColumnDepths(relaxed.positions, owner);
+    const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1;
+    const sides = new Map<boolean, {indices: number[]; cells: number[]; layer: string}>();
     for (const {indices, cells, layer, onFlap} of groups.values()) {
-      const kind = layer === this.layerOfKind('diploe') ? 'diploe' : 'skull';
-      const geometry = geometryOf(surface.positions, surface.normals, Uint32Array.from(indices));
-      const piece = this.piece(geometry, layer, kind, 'wall', new Int32Array(0), 'head');
-      piece.mesh.name = 'source-drilled-wall:' + layer + (onFlap ? ':flap' : ':fixed');
+      const side = sides.get(onFlap) ?? sides.set(onFlap, {indices: [], cells: [], layer}).get(onFlap)!;
+      if (layer !== this.layerOfKind('diploe')) side.layer = layer;
+      side.indices.push(...indices); side.cells.push(...cells);
+    }
+    for (const [onFlap, {indices, cells, layer}] of sides) {
+      const geometry = geometryOf(relaxed.positions, relaxed.normals, Uint32Array.from(indices));
+      geometry.setAttribute('cutDepth', new THREE.BufferAttribute(depth.depth.map(v => v * spacing), 1));
+      geometry.setAttribute('cutTotal', new THREE.BufferAttribute(depth.total.map(v => v * spacing), 1));
+      const piece = this.piece(geometry, layer, 'skull', 'wall', new Int32Array(0), 'head');
+      cutFaceFinish(piece.mesh.material as THREE.MeshStandardMaterial, 'bone');
+      piece.mesh.name = 'source-drilled-wall:' + (onFlap ? 'flap' : 'fixed');
       piece.mesh.userData.faceCells = Int32Array.from(cells);
       this.boneWalls.push({piece, onFlap});
     }
+  }
+
+  /** Depth of each voxel point below the outer face of its bone column, and the column's thickness,
+   * along the exterior normal through the rest (unremoved) bone labels (voxel units). */
+  private boneColumnDepths(positions: Float32Array, owner: Uint16Array) {
+    const [nx, ny, nz] = this.shape, out = this.outwardVoxel, step = 0.25;
+    const bone = (x: number, y: number, z: number) => {
+      const i = Math.round(x), j = Math.round(y), k = Math.round(z);
+      return i >= 0 && j >= 0 && k >= 0 && i < nx && j < ny && k < nz && this.boneRegions.has(owner[(i * ny + j) * nz + k]);
+    };
+    const count = positions.length / 3, depth = new Float32Array(count), total = new Float32Array(count);
+    for (let v = 0; v < count; v++) {
+      const x = positions[3 * v], y = positions[3 * v + 1], z = positions[3 * v + 2];
+      // Start inside the nearest bone (the wall lies on the boundary of removed bone cells).
+      let up = 0, down = 0;
+      while (up < 20 && bone(x + (up + step) * out[0], y + (up + step) * out[1], z + (up + step) * out[2])) up += step;
+      while (down < 20 && bone(x - (down + step) * out[0], y - (down + step) * out[1], z - (down + step) * out[2])) down += step;
+      depth[v] = up; total[v] = Math.max(up + down, 0.5);
+    }
+    return {depth, total};
   }
 
   /** Removed brain, tumour and vessel cells: the clip field and the cavity wall. */
@@ -1175,6 +1337,7 @@ export class OperativeSourceScene {
 
     // Clipping follows the source materials. A transported solid can fill a removed site,
     // and pending CUSA work moves with retained material, so the wall uses the current raster.
+    let displayedOccupancy: ReadonlyMap<number, number> = occupancy;
     if (transport.size && [...occupancy.keys()].some(cell => incoming.has(cell) || transport.has(cell))) {
       const displayed = new Map(occupancy);
       for (const cell of occupancy.keys()) if (incoming.has(cell) || transport.has(cell)) displayed.delete(cell);
@@ -1185,6 +1348,7 @@ export class OperativeSourceScene {
       const current = cavityField(displayed, this.shape);
       if (!current) return;
       field = current;
+      displayedOccupancy = displayed;
     }
 
     const point = new THREE.Vector3(), normal = new THREE.Vector3();
@@ -1210,13 +1374,19 @@ export class OperativeSourceScene {
     }
     // The mesh winds toward the cavity. Keep the opposite gradient separately
     // for locating retained tissue and orient the geometry normal for lighting.
-    const lightingNormals = normals.map(value => -value);
+    // Ownership above used the level-set positions; the drawn wall is relaxed off the
+    // half-cell lattice terraces (within 0.45 cell, rim fixed) and lit by its own normals.
+    // Linked slices draw whole removed cells: the drawn wall stays within half a cell of their outline.
+    const whole = new Set<number>();
+    for (const [cell, fraction] of displayedOccupancy) if (fraction >= 1) whole.add(cell);
+    const relaxed = relaxCavityWall(positions, indices, normals, 10, 0.45, p => distanceToRemovedBoundary(p, whole, this.shape, 1));
+    const lightingNormals = relaxed.normals.map(value => -value);
     const ownerNormals = new THREE.BufferAttribute(normals, 3);
     for (const {id, name, material} of regions) {
       const batch = batches.get(id);
       if (!batch) continue;
-      const kind = material === 'tumor' ? 'tumor' : this.cavityLayerKinds.get(name) ?? material;
-      const geometry = geometryOf(positions, lightingNormals, Uint32Array.from(batch));
+      const kind = material === 'tumor' ? cavityTumourKind(name) : this.cavityLayerKinds.get(name) ?? material;
+      const geometry = geometryOf(relaxed.positions, lightingNormals, Uint32Array.from(batch));
       const piece = this.piece(geometry, name, kind, 'cavity', new Int32Array(), 'brain', undefined, false);
       piece.mesh.name = 'source-cavity-wall';
       piece.mesh.userData.cavityOwnerNormals = ownerNormals;
@@ -1366,7 +1536,8 @@ export class OperativeSourceScene {
     if (faceCells) {
       const cell = faceCells[hit.faceIndex ?? -1];
       if (cell === undefined || this.removedSourceCells.has(cell)) return null;
-      return {cell, point: centre(cell), layer: mesh.userData.compartment};
+      const region = this.owner?.[cell];
+      return {cell, point: centre(cell), layer: (region ? this.regionName.get(region) : undefined) ?? mesh.userData.compartment};
     }
     const position = mesh.geometry.getAttribute('position');
     const local = mesh.worldToLocal(hit.point.clone());
@@ -1383,6 +1554,9 @@ export class OperativeSourceScene {
       }
       if (clip.removed(coordinate.toArray())) return null;
     }
+    // Picking rays meet the undisplaced mesh: its rest and displayed positions coincide.
+    const vacancy = mesh.userData.vacancyClip as VacancyClip | undefined;
+    if (vacancy?.field && hit.face && vacancy.removed(local.toArray(), vacancyProbe(local, mesh.geometry, hit.face, hit.barycoord))) return null;
     let best = -1, distance = Infinity;
     for (const v of [hit.face.a, hit.face.b, hit.face.c]) {
       const d = local.distanceToSquared(new THREE.Vector3().fromBufferAttribute(position, v));

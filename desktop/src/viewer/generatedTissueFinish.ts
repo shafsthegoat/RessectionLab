@@ -16,6 +16,9 @@ const profiles: Record<string, [number, number, number]> = {
   // Other extracranial head tissue: muscle, fat and fascia between scalp and bone.
   extracranial: [0.17, 0.016, 1],
   tumor: [0.12, 0.012, 0],
+  // Cut faces of the generated tumour: a coarser, mottled (vascular) core; a rim like grey matter.
+  tumorCore: [0.24, 0.03, 0],
+  tumorRim: [0.15, 0.014, 0],
   artery: [0.065, 0.005, 0],
   vein: [0.065, 0.005, 0],
 };
@@ -32,7 +35,7 @@ float tissueGrain(vec3 p) {
 /** Strength of the moist film highlight under the coaxial microscope lamp.
  * Illustrative: brain, tumour and dura look wet; dry layers have none. */
 export const wetFilmStrength: Record<string, number> = {
-  grayMatter: 0.34, whiteMatter: 0.28, tract: 0.28, tumor: 0.3, dura: 0.42, galea: 0.12, extracranial: 0.1,
+  grayMatter: 0.34, whiteMatter: 0.28, tract: 0.28, tumor: 0.3, tumorCore: 0.3, tumorRim: 0.33, dura: 0.42, galea: 0.12, extracranial: 0.1,
 };
 /** A segmentation supplies an exposed surface, but no class-specific optical texture. */
 export function setLesionFinish(material: THREE.MeshStandardMaterial, neutral: boolean) {

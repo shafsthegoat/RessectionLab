@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import {sourceCenter} from './exposureAnatomy.ts';
-import {OperativeSourceScene} from './operativeSourceScene.ts';
+import {CAVITY_TUMOUR_PROVENANCE, OperativeSourceScene, cavityTumourKind, decodeSourceVacancy} from './operativeSourceScene.ts';
 import {operativeSurfaceStyle} from './operativeMaterial.ts';
 import {BrainShiftDisplay, sampleBrainShiftGrid} from './brainShiftField.ts';
 import {transformPoint} from './coordinates.ts';
@@ -32,7 +32,7 @@ function fixture() {
   const asset = {assetName: 'open-cavity-fixture', grid: {shape, affine}, surfaces: new Map(), outlines: {}, vessels: null, tracts: [], loadMs: 0};
   const scene = new OperativeSourceScene(asset, layers, [0, 0, 1], (layer, kind, role) => {
     assert.equal(role, 'cavity');
-    assert.equal(kind, layers.find(item => item.name === layer)?.displayKind);
+    assert.equal(kind, layer === 'Tumour rim' ? 'tumorRim' : layers.find(item => item.name === layer)?.displayKind);
     return new THREE.MeshStandardMaterial({color: operativeSurfaceStyle(kind, ordinary).color, side: THREE.DoubleSide});
   });
   const update = (change = {}, boundOwner = owner) => {
@@ -48,13 +48,20 @@ function fixture() {
   return {scene, update, pick, hits};
 }
 
-test('cavity faces use the surviving gray, white and rim owners, with ordinary rim colour neutralized', () => {
+test('cavity faces use the surviving gray, white and rim owners; core reads differently, rim stays near brain tone', () => {
   const {scene, update, pick} = fixture();
   update();
-  const materials = new Map(scene.cavityMeshes.map(mesh => [mesh.userData.compartment, mesh.material.color.getHex()]));
+  const materials = new Map(scene.cavityMeshes.map(mesh => [mesh.userData.compartment, mesh.material.color.clone()]));
   assert.deepEqual([...materials.keys()], layers.map(layer => layer.name));
-  assert.equal(materials.get('Cerebral cortex'), materials.get('Tumour rim'));
-  assert.notEqual(materials.get('Cerebral cortex'), materials.get('Cerebral white matter'));
+  const gap = (a, b) => Math.hypot(a.r - b.r, a.g - b.g, a.b - b.b);
+  // The infiltrating rim is drawn close to the cortex (stated in the provenance note), never identical
+  // to white matter; the tumour core has its own tone, apart from both.
+  assert.ok(gap(materials.get('Cerebral cortex'), materials.get('Tumour rim')) < .05);
+  assert.ok(gap(materials.get('Cerebral cortex'), materials.get('Cerebral white matter')) > .15);
+  assert.match(CAVITY_TUMOUR_PROVENANCE, /rim is drawn close to brain tone because an infiltrating margin is not visible/);
+  assert.equal(cavityTumourKind('Tumour core'), 'tumorCore');
+  const core = new THREE.Color(operativeSurfaceStyle('tumorCore', ordinary).color);
+  for (const kind of ['grayMatter', 'whiteMatter', 'tumorRim']) assert.ok(gap(core, new THREE.Color(operativeSurfaceStyle(kind, ordinary).color)) > .08, kind);
   assert.ok(scene.summary().cavityTriangles > 0);
   assert.equal(scene.scenarioSurfaces().size, 0);
   for (const [x, layer] of [[3, layers[0].name], [5, layers[1].name], [10, layers[2].name]]) {
@@ -111,51 +118,166 @@ test('cavity lighting follows the wound face while both sides resolve the same r
   scene.dispose();
 });
 
-test('a pial face is removed only with direct removed owners and complete accepted vacancy', () => {
+/** The bridge's encoding (`surgical_bridge.encode_runs`): alternating LEB128 run lengths, first run occupied. */
+function encodeRuns(flags) {
+  const runs = [];
+  let current = 0, length = 0;
+  for (const flag of flags) {
+    if ((flag ? 1 : 0) === current) { length++; continue; }
+    runs.push(length); current ^= 1; length = 1;
+  }
+  runs.push(length);
+  const bytes = [];
+  for (let value of runs) {
+    do { let byte = value & 0x7f; value = Math.floor(value / 128); bytes.push(value ? byte | 0x80 : byte); } while (value);
+  }
+  return btoa(String.fromCharCode(...bytes));
+}
+
+test('source vacancy runs decode exactly and reject malformed or uncovering packets', () => {
+  const box = [3, 4, 5], flags = Array.from({length: 60}, (_, i) => (i * 7) % 5 < 2);
+  const packet = {schema: 'resectionlab.source-vacancy.v1', sceneId: 's', stateId: 'a', low: [1, 2, 3], shape: box, vacantRunsLE128: encodeRuns(flags)};
+  const decoded = decodeSourceVacancy(packet, shape);
+  assert.deepEqual(Array.from(decoded.vacant), flags.map(Number));
+  // A box starting vacant has an empty first run; long runs need several LEB128 bytes.
+  const long = Array.from({length: 13 * 13 * 13}, (_, i) => i < 2000);
+  const big = decodeSourceVacancy({...packet, low: [0, 0, 0], shape: [13, 13, 13], vacantRunsLE128: encodeRuns(long)}, shape);
+  assert.deepEqual(Array.from(big.vacant), long.map(Number));
+  for (const bad of [{vacantRunsLE128: 'bad!'}, {vacantRunsLE128: encodeRuns(flags.slice(1))}, {low: [12, 2, 3]},
+    {schema: 'resectionlab.pial-vacancy.v1'}, {shape: [3, 4]}])
+    assert.equal(decodeSourceVacancy({...packet, ...bad}, shape), null);
+});
+
+test('a source surface is discarded only over current vacancy beside removed tissue, tested where displayed', () => {
   const centers = [2, 5, 8, 11];
   const support = centers.map(x => index(x, 2, 4));
-  const positions = centers.flatMap((x, i) => [[x - .2, 1.8, 4.2], [x + (i === 3 ? .6 : .2), 1.8, 4.2], [x, 2.2, 4.2]])
+  const positions = centers.flatMap(x => [[x - .2, 1.8, 4.2], [x + .2, 1.8, 4.2], [x, 2.2, 4.2]])
     .flatMap(p => transformPoint(affine, p));
   const triangles = Uint32Array.from({length: 12}, (_, i) => i);
-  const ownerCells = Int32Array.from(support.flatMap((cell, i) => [cell, cell, i === 2 ? -1 : cell]));
-  const pial = {name: 'pial', layers: [layers[0].name], body: null, positions: Float32Array.from(positions),
+  const ownerCells = Int32Array.from(support.flatMap(cell => [cell, cell, cell]));
+  const surface = name => ({name, layers: [layers[name === 'white' ? 1 : 0].name], body: null, positions: Float32Array.from(positions),
     normals: Float32Array.from({length: 36}, (_, i) => i % 3 === 2 ? 1 : 0), triangles, ownerCells,
-    cells: Int32Array.from(support.flatMap(cell => [cell, cell, cell]))};
-  const asset = {assetName: 'pial-vacancy-fixture', grid: {shape, affine}, surfaces: new Map([['pial', pial]]),
+    cells: Int32Array.from(support.flatMap(cell => [cell, cell, cell]))});
+  const asset = {assetName: 'source-vacancy-fixture', grid: {shape, affine}, surfaces: new Map([['pial', surface('pial')], ['white', surface('white')]]),
     outlines: {}, vessels: null, tracts: [], loadMs: 0};
-  const scene = new OperativeSourceScene(asset, layers, [0, 0, 1],
-    () => new THREE.MeshStandardMaterial({side: THREE.DoubleSide}));
-  const owner = new Uint16Array(shape[0] * shape[1] * shape[2]).fill(1);
-  scene.setOwner(owner, regions);
-  const packet = {schema: 'resectionlab.pial-vacancy.v1', stateId: 'after', sceneId: 'pial',
-    low: [0, 2, 4], shape: [12, 1, 1], vacantBitsLE: btoa(String.fromCharCode(0xdf, 0x0f))};
-  const view = {stateId: 'after', scene: {sceneId: 'pial', shape, affine, regions},
-    removed: support, moved: [], pialVacancyV1: packet};
+  const scene = new OperativeSourceScene(asset, layers, [0, 0, 1], () => new THREE.MeshStandardMaterial({side: THREE.DoubleSide}));
+  scene.setOwner(new Uint16Array(shape[0] * shape[1] * shape[2]).fill(1), regions);
+  // A 12 x 3 x 3 box around the row (x slowest): the x = 5 slab is still occupied.
+  const vacant = Array.from({length: 12 * 9}, (_, n) => Math.floor(n / 9) !== 5);
+  const packet = {schema: 'resectionlab.source-vacancy.v1', stateId: 'after', sceneId: 'pial',
+    low: [0, 1, 3], shape: [12, 3, 3], vacantRunsLE128: encodeRuns(vacant)};
+  // The fourth face lies over vacancy far from any removal (a natural boundary over CSF): it stays.
+  const view = {stateId: 'after', scene: {sceneId: 'pial', shape, affine, regions}, removed: support.slice(0, 3), moved: [], sourceVacancyV1: packet};
   scene.update(view);
+  const meshes = scene.group.children.filter(m => m.name === 'source-surface:pial' || m.name === 'source-surface:white');
+  assert.equal(meshes.length, 2);
+  // Every drawn tissue material tests the DISPLAYED position (after the shift inserted before <project_vertex>).
+  for (const mesh of meshes) {
+    const shader = {vertexShader: '#include <begin_vertex>\n#include <project_vertex>\n#include <clipping_planes_vertex>', fragmentShader: '#include <clipping_planes_fragment>', uniforms: {}};
+    mesh.material.onBeforeCompile(shader, null);
+    assert.ok(shader.vertexShader.indexOf('vVacancyShown=transformed') > shader.vertexShader.indexOf('#include <project_vertex>'));
+    assert.ok(shader.vertexShader.indexOf('vVacancyRest=position') < shader.vertexShader.indexOf('#include <project_vertex>'));
+    assert.match(shader.fragmentShader, /texture\(uVacancyGate,g\)\.r>/);
+  }
+  const seen = () => meshes.map(() => centers.map(x => scene.vacancy.removed([x, 2, 4.2], [x, 2, 4.2]) ? 0 : 1));
+  assert.deepEqual(seen(), [[1, 1, 1, 1], [1, 1, 1, 1]]);
+  scene.syncSourceVacancy(view);
+  // The second face covers occupied tissue; the fourth is far from any removal. White follows cortex.
+  // A face displayed elsewhere is tested where it is shown: moved over occupied x = 5 it stays.
+  assert.equal(scene.vacancy.removed([2, 2, 4.2], [5, 2, 4.2]), false);
+  assert.deepEqual(seen(), [[0, 1, 0, 1], [0, 1, 0, 1]]);
+  // Picking agrees with drawing.
   scene.group.updateMatrixWorld(true);
-  const mesh = scene.pialSourceMesh, geometry = mesh.geometry, indexBuffer = geometry.getIndex();
-  const hit = x => new THREE.Raycaster(new THREE.Vector3(...transformPoint(affine, [x, 2, 10])), new THREE.Vector3(0, 0, -1))
-    .intersectObject(mesh, false).length;
-  assert.deepEqual(centers.map(hit), [1, 1, 1, 1]);
-  scene.syncPialVacancy(view);
-  // The second face covers occupied current tissue, the third has one fallback
-  // binding, and part of the fourth's footprint lies outside the attested box.
-  assert.deepEqual(centers.map(hit), [0, 1, 1, 1]);
-  assert.deepEqual(Array.from(indexBuffer.array.slice(0, geometry.drawRange.count)), [3, 4, 5, 6, 7, 8, 9, 10, 11]);
-  assert.ok(mesh.castShadow && mesh.receiveShadow);
-  scene.syncPialVacancy({...view, stateId: 'stale'});
-  assert.deepEqual(centers.map(hit), [1, 1, 1, 1]);
-  scene.syncPialVacancy(view);
-  scene.syncPialVacancy({...view,pialVacancyV1:{...packet,vacantBitsLE:'bad!'}});
-  assert.deepEqual(centers.map(hit), [1, 1, 1, 1]);
-  scene.syncPialVacancy(view);
-  const intact = {...view, stateId: 'before', removed: [], pialVacancyV1: undefined};
+  const pick = x => new THREE.Raycaster(new THREE.Vector3(...transformPoint(affine, [x, 2, 10])), new THREE.Vector3(0, 0, -1))
+    .intersectObject(meshes[0], false).map(hit => scene.resolve(hit, centre)).find(Boolean) ?? null;
+  assert.equal(pick(2), null);
+  assert.equal(pick(5)?.cell, undefined);
+  scene.syncSourceVacancy({...view, stateId: 'stale'});
+  assert.deepEqual(seen(), [[1, 1, 1, 1], [1, 1, 1, 1]]);
+  scene.syncSourceVacancy({...view, sourceVacancyV1: {...packet, vacantRunsLE128: 'bad!'}});
+  assert.deepEqual(seen(), [[1, 1, 1, 1], [1, 1, 1, 1]]);
+  scene.syncSourceVacancy(view);
+  scene.vacancyEnabled = false;
+  scene.syncSourceVacancy(view);
+  assert.deepEqual(seen(), [[1, 1, 1, 1], [1, 1, 1, 1]]);
+  scene.vacancyEnabled = true;
+  scene.syncSourceVacancy(view);
+  assert.deepEqual(seen(), [[0, 1, 0, 1], [0, 1, 0, 1]]);
+  const intact = {...view, stateId: 'before', removed: [], sourceVacancyV1: undefined};
   scene.update(intact);
-  scene.syncPialVacancy(intact);
-  assert.equal(geometry.getIndex(), indexBuffer);
-  assert.deepEqual(indexBuffer.array, triangles);
-  assert.equal(geometry.drawRange.count, Infinity);
-  assert.deepEqual(centers.map(hit), [1, 1, 1, 1]);
+  scene.syncSourceVacancy(intact);
+  assert.equal(scene.vacancy.field, null);
+  scene.dispose();
+});
+
+test('a gyral cortical patch over a large resection withholds exactly the faces left over vacancy', () => {
+  // A 36 mm gyral sheet at 0.5 mm over a 15 mm radius resection: the box exceeds the former 32,768-cell cutoff.
+  const grid = [40, 40, 30], cell = (x, y, z) => (x * grid[1] + y) * grid[2] + z;
+  const surfaceZ = (x, y) => 22 + 1.4 * Math.sin(x / 2.3) * Math.cos(y / 3.1);
+  const centre = [20, 20, 16], radius = 15;
+  const removed = [], vacantAt = new Uint8Array(grid[0] * grid[1] * grid[2]), tissue = new Uint8Array(vacantAt.length);
+  for (let x = 0; x < grid[0]; x++) for (let y = 0; y < grid[1]; y++) for (let z = 0; z < grid[2]; z++) {
+    const id = cell(x, y, z), solid = z < surfaceZ(x, y);
+    tissue[id] = solid ? 1 : 0;
+    const gone = solid && Math.hypot(x - centre[0], y - centre[1], z - centre[2]) <= radius;
+    if (gone) removed.push(id);
+    vacantAt[id] = solid && !gone ? 0 : 1;
+  }
+  const step = .5, n = 72, positions = [], ownerCells = [], triangles = [];
+  for (let i = 0; i <= n; i++) for (let j = 0; j <= n; j++) {
+    const x = 2 + i * step, y = 2 + j * step, z = surfaceZ(x, y);
+    positions.push(x, y, z);
+    // Bound to the tissue cell just under the pia.
+    ownerCells.push(cell(Math.round(x), Math.round(y), Math.round(z - .6)));
+  }
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    const a = i * (n + 1) + j, b = a + 1, c = a + n + 1, d = c + 1;
+    triangles.push(a, c, b, b, c, d);
+  }
+  const identity = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
+  const pial = {name: 'pial', layers: [layers[0].name], body: null, positions: Float32Array.from(positions),
+    normals: Float32Array.from({length: positions.length}, (_, i) => i % 3 === 2 ? 1 : 0), triangles: Uint32Array.from(triangles),
+    ownerCells: Int32Array.from(ownerCells), cells: Int32Array.from(ownerCells)};
+  const asset = {assetName: 'gyral-patch', grid: {shape: grid, affine: identity}, surfaces: new Map([['pial', pial]]), outlines: {}, vessels: null, tracts: [], loadMs: 0};
+  const scene = new OperativeSourceScene(asset, layers, [0, 0, 1], () => new THREE.MeshStandardMaterial({side: THREE.DoubleSide}));
+  scene.setOwner(Uint16Array.from(tissue), regions);
+  // The bridge's box: removed tissue padded by two cells.
+  const low = [3, 3, 0], high = [38, 38, 28], box = high.map((h, a) => h - low[a]);
+  assert.ok(box[0] * box[1] * box[2] > 32768);
+  const boxFlags = [];
+  for (let x = low[0]; x < high[0]; x++) for (let y = low[1]; y < high[1]; y++) for (let z = low[2]; z < high[2]; z++) boxFlags.push(vacantAt[cell(x, y, z)]);
+  const view = {stateId: 'large', scene: {sceneId: 'patch', shape: grid, affine: identity, regions}, removed, moved: [],
+    sourceVacancyV1: {schema: 'resectionlab.source-vacancy.v1', sceneId: 'patch', stateId: 'large', low, shape: box, vacantRunsLE128: encodeRuns(boxFlags)}};
+  assert.ok(view.sourceVacancyV1.vacantRunsLE128.length < 8000);
+  scene.update(view);
+  scene.syncSourceVacancy(view);
+  const removedSet = new Set(removed);
+  let withheld = 0, kept = 0;
+  for (let t = 0; t < triangles.length; t += 3) {
+    const ids = triangles.slice(t, t + 3), c = [0, 1, 2].map(a => ids.reduce((s, v) => s + positions[3 * v + a], 0) / 3);
+    if (scene.vacancy.removed(c, c)) {
+      withheld++;
+      // Nothing withheld lies outside the resection, nor more than half a cell from vacant engine cells.
+      assert.ok(Math.hypot(c[0] - centre[0], c[1] - centre[1], c[2] - centre[2]) <= radius + 1.5);
+      let near = false;
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+        const q = [Math.round(c[0]) + dx, Math.round(c[1]) + dy, Math.round(c[2]) + dz];
+        const gap = Math.hypot(...q.map((v, a) => Math.max(0, Math.abs(c[a] - v) - .5)));
+        if (vacantAt[cell(...q)] && gap <= .5) near = true;
+      }
+      assert.ok(near, `face ${t / 3} withheld over retained tissue at ${c}`);
+    } else {
+      kept++;
+      // A face of removed tissue a cell inside the vacancy is never drawn.
+      let interior = true;
+      for (const [dx, dy, dz] of [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]])
+        if (!vacantAt[cell(Math.round(c[0]) + dx, Math.round(c[1]) + dy, Math.round(c[2]) + dz)]) interior = false;
+      assert.ok(!(interior && ids.every(v => removedSet.has(ownerCells[v]))), `face ${t / 3} drawn over vacancy`);
+    }
+  }
+  // The patch over the resection opening is withheld; the rest of the gyri stay.
+  assert.ok(withheld > 1500, `withheld ${withheld}`);
+  assert.ok(kept > 5000);
   scene.dispose();
 });
 

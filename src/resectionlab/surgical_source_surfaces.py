@@ -1152,6 +1152,192 @@ def _dural_sheet(context, points, faces, normals):
     return sheet, sheet_faces, receipt
 
 
+# ----------------------------------------------------------------------------- working-grid registration
+
+# The engine works on the 1 mm working grid; what is drawn must be the material it holds. Each
+# surface is registered to the working-grid boundary of the cells it stands for: a vertex further
+# than REGISTRATION_TOLERANCE_MM (along the label distance) from that boundary is moved along its
+# normal until it is within the tolerance; vertices already within it keep their source position.
+REGISTRATION_TOLERANCE_MM = .5
+REGISTRATION_ROUNDS = 40
+# A vertex further than this from its cells' boundary bounds another structure there (a model
+# difference, not a misregistration): it keeps its source position.
+REGISTRATION_REACH_MM = 6.
+# The label distance is smoothed before use so the tolerance band is a smooth shell around the
+# working-grid terraces (a vertex pressed onto the raw band edge would trace the 1 mm steps).
+REGISTRATION_SMOOTHING_MM = 1.
+# The assumed dura is one cell thick on the oblique grid: its terraces need a wider shell.
+REGISTRATION_SMOOTHING_BY_SURFACE_MM = {'dura': 2.}
+# White matter stays at least this far inside the registered brain (no white patch through the pia
+# where the working grid has no cortical ribbon).
+WHITE_INSET_MM = .3
+_NOT_PARENCHYMA = frozenset({'skin', 'subcutaneous', 'extracranial', 'cortical_bone', 'cancellous_bone', 'dura',
+                             'vein', 'artery', 'angiography_vessel'})
+
+
+def working_grid_masks(context):
+    """Working-grid cell masks each drawn surface bounds (the engine material behind it)."""
+    labels, roles = context['labels'], context['roleIds']
+    def of(names):
+        ids = [i for name in names for i in roles.get(name, [])]
+        return np.isin(labels, ids) if ids else np.zeros(labels.shape, bool)
+    bone = of(('cortical_bone', 'cancellous_bone'))
+    soft = of(('skin', 'subcutaneous', 'extracranial'))
+    head = labels > 0
+    parenchyma = of([name for name in roles if name not in _NOT_PARENCHYMA])
+    # Outside air: the empty components touching the skin. The working grid crops the head, so the
+    # intracranial space is everything that is neither bone, extracranial tissue nor outside air.
+    empty, _ = ndimage.label(~head)
+    touching = np.unique(empty[ndimage.binary_dilation(of(('skin',))) & ~head])
+    air = np.isin(empty, touching[touching > 0])
+    intracranial = ~(bone | soft | air)
+    return {'skin': head | ndimage.binary_fill_holes(head), 'skullOuter': intracranial | bone, 'skullInner': intracranial,
+            'dura': of(('dura',)) | parenchyma,
+            'pial': parenchyma, 'white': of(('white', 'deep')), 'tumourRim': of(('tumour_rim', 'tumour_core')),
+            'tumourCore': of(('tumour_core',))}
+
+
+def register_points(points, faces, distance, *, tolerance=REGISTRATION_TOLERANCE_MM, rounds=REGISTRATION_ROUNDS,
+                    movable=None):
+    """Move vertices whose signed ``distance(points)`` (mm, positive outside) exceeds ``tolerance``
+    down the distance gradient until within it (at most 0.5 mm per round), relaxing only the moved
+    region so the sheet does not fold. Returns the points and a receipt.
+
+    The gradient, not the vertex normal, sets the direction: a normal can point the wrong way in a
+    fold, and stepping along it would carry the vertex away from the boundary."""
+    points = np.array(points, float)
+    count = len(points)
+    if not len(faces):
+        return points, {'moved': 0}
+    movable = np.ones(count, bool) if movable is None else np.asarray(movable, bool)
+    operator = _umbrella(faces, count)
+    pinned = boundary_vertices(faces, count)
+    before = distance(points)
+    touched = np.zeros(count, bool)
+
+    def descend(moving, excess):
+        p = points[moving]
+        gradient = np.stack([(distance(p + h) - distance(p - h)) / .5 for h in np.eye(3) * .25], axis=1)
+        gradient /= np.maximum(np.linalg.norm(gradient, axis=1), 1e-6)[:, None]
+        points[moving] -= np.clip(excess[moving], -.5, .5)[:, None] * gradient
+
+    for _ in range(rounds):
+        d = distance(points)
+        excess = d - np.clip(d, -tolerance, tolerance)
+        moving = (np.abs(excess) > .02) & movable
+        if not moving.any():
+            break
+        touched |= moving
+        descend(moving, excess)
+        # Relax the moved vertices and their first ring (a sulcus closing must not fold its walls).
+        region = (operator @ moving.astype(float) > 0) | moving
+        region &= movable & ~pinned
+        points[region] += .5 * (operator @ points - points)[region]
+    region = (operator @ touched.astype(float) > 0) | touched
+    region &= movable & ~pinned
+    for factor in (.5, -.53, .5, -.53):
+        points[region] += factor * (operator @ points - points)[region]
+    # Final projection into the band (the relaxation can leave a vertex just outside it).
+    for _ in range(8):
+        d = distance(points)
+        excess = d - np.clip(d, -tolerance, tolerance)
+        moving = (np.abs(excess) > .01) & movable
+        if not moving.any():
+            break
+        descend(moving, excess)
+    after = distance(points)
+    within = lambda d: float(np.mean(np.abs(d[movable]) <= tolerance + .05)) if movable.any() else 1.
+    return points, {'toleranceMm': tolerance, 'movedVertices': int(touched.sum()),
+                    'withinBefore': round(within(before), 4), 'withinAfter': round(within(after), 4),
+                    'p95AbsBeforeMm': round(float(np.percentile(np.abs(before[movable]), 95)), 3) if movable.any() else 0.,
+                    'p95AbsAfterMm': round(float(np.percentile(np.abs(after[movable]), 95)), 3) if movable.any() else 0.,
+                    'maxAbsAfterMm': round(float(np.abs(after[movable]).max()), 3) if movable.any() else 0.}
+
+
+def register_asset(asset, operative_case, *, tolerance=REGISTRATION_TOLERANCE_MM, log=lambda message: None):
+    """Register every drawn surface of an asset to the working grid of its operative case.
+
+    Positions and normals change; triangles do not. Cell and owner bindings, body flags and edges and
+    the body outlines are recomputed from the registered positions. Vessels and tracts are unchanged.
+    """
+    context = operative_context(operative_case)
+    if asset['header'].get('operativeCaseHash') != operative_case.semantic_hash:
+        raise ValueError('SOURCE_SURFACES_CASE_MISMATCH: the asset belongs to another operative case')
+    affine, shape = context['affine'], context['shape']
+    spacing = float(np.linalg.norm(affine[:3, 0]))
+    inverse = np.linalg.inv(affine)
+    masks = working_grid_masks(context)
+    arrays = dict(asset['arrays'])
+    header = json.loads(json.dumps(asset['header']))
+    rows = {row['name']: row for row in header['surfaces']}
+    near_of = {}
+    for name, mask in masks.items():
+        if name not in rows or not mask.any():
+            continue
+        key = 'surface.' + name
+        points = arrays[key + '.positions'].astype(np.float64)
+        faces = arrays[key + '.triangles'].astype(np.int64)
+        smoothing = REGISTRATION_SMOOTHING_BY_SURFACE_MM.get(name, REGISTRATION_SMOOTHING_MM)
+        field = ndimage.gaussian_filter(label_distance(mask, (spacing,) * 3), smoothing / spacing)
+        distance = lambda p, field=field: sample_points(field, affine, p, cval=None)
+        ijk = points @ inverse[:3, :3].T + inverse[:3, 3]
+        movable = np.all((ijk >= 1) & (ijk <= np.array(shape) - 2), axis=1) & (np.abs(distance(points)) <= REGISTRATION_REACH_MM)
+        points, receipt = register_points(points, faces, distance, tolerance=tolerance, movable=movable)
+        if name == 'white' and masks['pial'].any():
+            brain = ndimage.gaussian_filter(label_distance(masks['pial'], (spacing,) * 3), REGISTRATION_SMOOTHING_MM / spacing)
+            # One-sided: only a vertex less than the inset inside the brain moves (inward).
+            inset = lambda p: np.maximum(sample_points(brain, affine, p, cval=None) + WHITE_INSET_MM + tolerance, 0.)
+            points, inside = register_points(points, faces, inset, tolerance=tolerance, rounds=10, movable=movable)
+            receipt['insideBrain'] = {'insetMm': WHITE_INSET_MM, 'movedVertices': inside['movedVertices']}
+        points = points.astype(np.float32).astype(np.float64)
+        normals = vertex_normals(points, faces)
+        roles = dict((n, r) for n, r, _ in SURFACES)[name]
+        body = dict((n, b) for n, _, b in SURFACES)[name]
+        cells, owners = bind_cells(points, context, roles)
+        arrays[key + '.positions'] = points.astype(np.float32)
+        arrays[key + '.normals'] = normals.astype(np.float32)
+        arrays[key + '.cells'] = cells
+        arrays[key + '.ownerCells'] = owners
+        if body is not None:
+            flag, edge, near = bind_body(points, context, body)
+            arrays[key + '.body'] = flag
+            arrays[key + '.bodyEdgeMm'] = edge
+            rows[name]['bodyVertices'] = int(np.count_nonzero(flag))
+            near_of[name] = near
+        rows[name]['quality'] = mesh_quality(points, faces, normals)
+        rows[name]['workingGridRegistration'] = {**receipt, 'mask': {
+            'skin': 'all head-model cells, holes filled', 'skullOuter': 'bone and the intracranial space',
+            'skullInner': 'intracranial space (inside the closed bone)', 'dura': 'dura and brain parenchyma cells',
+            'pial': 'brain parenchyma cells', 'white': 'white matter and deep grey cells',
+            'tumourRim': 'tumour rim and core cells', 'tumourCore': 'tumour core cells'}[name]}
+        log(f'{name}: {receipt}')
+    for body, outer, inner in (('scalp', 'skin', 'skullOuter'), ('bone', 'skullOuter', 'skullInner'),
+                               ('dura', 'dura', None)):
+        entry = header.get('outlines', {}).get(body)
+        if not entry:
+            continue
+        for side, surface in (('outer', outer), ('inner', inner)):
+            if surface is None or side not in entry:
+                continue
+            positions = arrays['surface.' + surface + '.positions'].astype(float)
+            if surface == 'skullOuter' and body == 'scalp':
+                near = bind_body(positions, context, 'scalp', reach_mm=12.)[2]
+            else:
+                near = near_of.get(surface)
+                if near is None:
+                    near = bind_body(positions, context, dict((n, b) for n, _, b in SURFACES)[surface] or body)[2]
+            points, hinge = body_outline(context, body, positions, near, outermost=True)
+            arrays[entry[side]['points']] = points
+            arrays[entry[side]['hinge']] = hinge
+            entry[side]['lengthMm'] = round(float(np.linalg.norm(np.diff(points, axis=0), axis=1).sum()), 1) if len(points) > 1 else 0.
+    header['workingGridRegistration'] = {
+        'toleranceMm': tolerance, 'method': ('vertices further than the tolerance from the working-grid boundary of '
+                                             'their cells (signed label distance) moved along their normals into the '
+                                             'band, moved region relaxed; triangles unchanged; bindings recomputed'),
+        'why': 'the engine collides, removes and counts on the working grid; drawn tissue must be its material'}
+    return {'header': header, 'arrays': arrays}
+
+
 # ----------------------------------------------------------------------------- asset file
 
 def _array_digest(array):

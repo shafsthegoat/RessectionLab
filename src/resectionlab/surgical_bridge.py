@@ -171,35 +171,89 @@ def injury_display(engine):
             'eventCount': len(record['events'])}
 
 
-def pial_vacancy_display(engine, view):
-    """Publish exact local vacancy around removed cortex for source-surface clipping."""
+SOURCE_VACANCY_SCHEMA = 'resectionlab.source-vacancy.v1'
+
+
+def _surface_tissue_regions(scene):
+    """Regions drawn as source surfaces that removal can expose: brain, tumour, vessels and the dura."""
+    out = []
+    for region in scene.regions:
+        name, material = region['name'].lower(), region['material']
+        if material in ('tumor', 'vessel', 'membrane', 'functional_region') or (
+                material == 'soft_tissue' and not any(word in name for word in ('scalp', 'galea', 'subcutaneous', 'head tissue', 'skin'))):
+            out.append(int(region['id']))
+    return out
+
+
+def encode_runs(vacant):
+    """Run lengths of a flat boolean array, the first run occupied (it may be empty), as base64 LEB128."""
+    flags = np.asarray(vacant, dtype=bool).ravel()
+    if not flags.size:
+        return ''
+    edges = np.flatnonzero(flags[1:] != flags[:-1]) + 1
+    bounds = np.concatenate(([0], edges, [flags.size]))
+    runs = np.diff(bounds)
+    if flags[0]:
+        runs = np.concatenate(([0], runs))
+    out = bytearray()
+    for value in runs.tolist():
+        while True:
+            byte = value & 0x7f
+            value >>= 7
+            if value:
+                out.append(byte | 0x80)
+            else:
+                out.append(byte)
+                break
+    return base64.b64encode(bytes(out)).decode('ascii')
+
+
+def decode_runs(text, count):
+    """Inverse of :func:`encode_runs` for a box of ``count`` cells."""
+    data = base64.b64decode(text, validate=True)
+    runs, value, shift = [], 0, 0
+    for byte in data:
+        value |= (byte & 0x7f) << shift
+        shift += 7
+        if not byte & 0x80:
+            runs.append(value)
+            value, shift = 0, 0
+    if shift or sum(runs) != count:
+        raise ValueError('vacancy runs do not cover the box')
+    return np.repeat(np.arange(len(runs)) % 2 == 1, runs)
+
+
+def source_vacancy_display(engine, view):
+    """Publish exact current vacancy around removed surface tissue for source-surface clipping.
+
+    The box covers every removed cell of a drawn tissue (brain, tumour, vessel, dura), padded by
+    two cells and the declared brain shift. Vacancy is the engine's current occupancy (so tissue
+    transported into the box stays solid), sent as alternating run lengths in C order. Any
+    resection size is sent; payload grows with the number of runs, not the box volume. Display only.
+    """
     removed = view.get('removed')
     if not engine._operative or not removed:
         return None
     scene = engine.scene
-    cortex = [r['id'] for r in scene.regions if r['material'] == 'soft_tissue' and 'cortex' in r['name'].lower()]
-    if not cortex:
+    tissue = _surface_tissue_regions(scene)
+    if not tissue:
         return None
     indices = np.asarray(removed, dtype=np.int64)
-    seeds = indices[np.isin(scene.labels.ravel()[indices], cortex)]
+    seeds = indices[np.isin(scene.labels.ravel()[indices], tissue)]
     if not len(seeds):
         return None
     points = np.column_stack(np.unravel_index(seeds, scene.shape))
     extent = np.asarray(scene.shape, dtype=np.int64)
     peak = float((view.get('brainShiftV1') or {}).get('currentPeakMm', 0.))
-    # Include the removed-source neighbourhood and room for the declared shift.
-    # Sampling actual current occupancy also accounts for any transported tissue entering it.
     padding = np.minimum(extent, 2 + np.ceil(peak * np.linalg.norm(scene.inverse[:3, :3], axis=1))).astype(np.int64)
     low = np.maximum(0, points.min(axis=0) - padding)
     high = np.minimum(extent, points.max(axis=0) + padding + 1)
-    shape = high - low
-    if int(np.prod(shape, dtype=np.int64)) > 32768:
-        return None
+    # Index only the box: the shifted occupancy is lazy and materialising the grid costs ~0.1 s.
     x, y, z = (np.arange(a, b, dtype=np.int64) for a, b in zip(low, high))
     flat = ((x[:, None, None] * extent[1] + y[None, :, None]) * extent[2] + z[None, None, :]).ravel()
-    empty = np.packbits(engine.occupancy()[flat] == 0, bitorder='little')
-    return {'schema': 'resectionlab.pial-vacancy.v1', 'sceneId': scene.identity, 'stateId': view['stateId'],
-            'low': low.tolist(), 'shape': shape.tolist(), 'vacantBitsLE': base64.b64encode(empty.tobytes()).decode('ascii')}
+    vacant = np.asarray(engine.occupancy()[flat]) == 0
+    return {'schema': SOURCE_VACANCY_SCHEMA, 'sceneId': scene.identity, 'stateId': view['stateId'],
+            'low': low.tolist(), 'shape': (high - low).tolist(), 'vacantRunsLE128': encode_runs(vacant)}
 
 
 def _with_display_fields(engine, view):
@@ -212,9 +266,9 @@ def _with_display_fields(engine, view):
     injured = injury_display(engine)
     if injured is not None:
         view['surgicalInjuryV1'] = injured
-    vacancy = pial_vacancy_display(engine, view)
+    vacancy = source_vacancy_display(engine, view)
     if vacancy is not None:
-        view['pialVacancyV1'] = vacancy
+        view['sourceVacancyV1'] = vacancy
     return view
 
 

@@ -48,6 +48,9 @@ export function woundEmitters(view:SurgicalView|undefined,displace?:(p:Pt)=>Pt,s
 
 /** Wet source faces at their accepted physical locations. The engine records six exposed
  * face bits per source cell, in -i,+i,-j,+j,-k,+k order, plus their still-active area. */
+/** Welling ooze: colour (venous blood) and lift off the exposed face (mm). */
+export const OOZE_COLOR='#5c120e';
+export const OOZE_LIFT_MM=.18;
 function bedOoze(view:SurgicalView,displace?:((p:Pt)=>Pt)){
   const rows=Object.entries(view.vesselBleedingV1?.oozeCells??{});
   if(!rows.length)return null;
@@ -67,16 +70,18 @@ function bedOoze(view:SurgicalView,displace?:((p:Pt)=>Pt)){
       if(normal.dot(axes[axis])*sign<0)normal.negate();
       const centre=origin.clone().addScaledVector(axes[axis],sign*.5);
       const point=!current&&displace?new THREE.Vector3(...displace(centre.toArray())):centre;
-      // An illustrative thin film is contained within the exposed face.
-      const radius=Math.min(Math.sqrt(area/(faces.length*Math.PI)),axes[(axis+1)%3].length()*.5,axes[(axis+2)%3].length()*.5);
+      // A welling bead of blood on the exposed face: a low dome no wider than the face, lifted a
+      // little off the face so it stands proud of the smoothed cavity wall (within half a cell).
+      const radius=Math.max(.22,Math.min(Math.sqrt(area/(faces.length*Math.PI)),axes[(axis+1)%3].length()*.5,axes[(axis+2)%3].length()*.5));
+      point.addScaledVector(normal,OOZE_LIFT_MM);
       transforms.push(new THREE.Matrix4().compose(point,new THREE.Quaternion().setFromUnitVectors(faceNormal,normal),
-        new THREE.Vector3(radius,radius,Math.min(radius*.12,.12))));
+        new THREE.Vector3(radius,radius,radius*.7)));
     }
   }
   if(!transforms.length)return null;
-  // Illustrative wet film: a broad, low-intensity reflection on each emitting face.
-  const mesh=new THREE.InstancedMesh(new THREE.SphereGeometry(1,12,6),
-    new THREE.MeshPhysicalMaterial({color:'#873e3a',roughness:.46,specularIntensity:.5,transparent:true,opacity:.82,depthTest:true}),transforms.length);
+  // Venous ooze: dark, opaque, wet blood.
+  const mesh=new THREE.InstancedMesh(new THREE.SphereGeometry(1,16,8,0,Math.PI*2,0,Math.PI/2),
+    new THREE.MeshPhysicalMaterial({color:OOZE_COLOR,roughness:.18,clearcoat:1,clearcoatRoughness:.12,specularIntensity:.7,depthTest:true}),transforms.length);
   transforms.forEach((matrix,index)=>mesh.setMatrixAt(index,matrix));
   mesh.instanceMatrix.needsUpdate=true;mesh.name='scenario:active-bed-ooze';mesh.raycast=()=>{};
   return mesh;

@@ -4,9 +4,10 @@ import * as THREE from 'three';
 import {ExposureBodyTransport} from './exposureBodySurface.ts';
 import {sourceCenter} from './exposureAnatomy.ts';
 import {bindToBody, kerfWall, normalsToVoxel, PlanarLoop, rasToVoxel, splitSheet, transportVertices, voxelToRas} from './sourceSurfaceGeometry.ts';
-import {CAVITY_LEVEL, cavityField, cavitySurface, distanceToRemovedBoundary, removalOccupancy, sampleCavity} from './sourceCavityField.ts';
+import {CAVITY_LEVEL, cavityField, cavitySurface, distanceToRemovedBoundary, relaxCavityWall, removalOccupancy, sampleCavity} from './sourceCavityField.ts';
 import {cutOutlinePoints, OperativeSourceScene} from './operativeSourceScene.ts';
 import {checkedDescriptor, validateSourceAsset} from '../operative-source-surfaces.ts';
+import {cutFaceBands} from './sourceCutFace.ts';
 
 // An oblique working grid like the host rehearsal's: rotated, 1 mm cells.
 const angle = 0.6, c = Math.cos(angle), s = Math.sin(angle);
@@ -129,6 +130,32 @@ test('the cavity wall stays within half a cell of the engine removed boundary', 
   // Normals point out of the cavity into the remaining tissue.
   const v = 0, p = wall.positions.subarray(0, 3), n = wall.normals.subarray(0, 3);
   assert.ok(sampleCavity(field, [p[0] + n[0], p[1] + n[1], p[2] + n[2]]) < sampleCavity(field, [p[0] - n[0], p[1] - n[1], p[2] - n[2]]), String(v));
+});
+
+test('the relaxed cavity wall loses the lattice terraces and keeps the slice outline within half a cell', () => {
+  // An oblique staircase cut, as a CUSA pass leaves it on the 1 mm grid.
+  const removed = new Set();
+  for (let x = 4; x < 18; x++) for (let y = 4; y < 18; y++) for (let z = 4; z < 16; z++) if (x + 0.6 * y + 0.3 * z < 22) removed.add(id(x, y, z));
+  const field = cavityField(removalOccupancy(removed), shape);
+  const wall = cavitySurface(field);
+  const bound = p => distanceToRemovedBoundary(p, removed, shape, 1);
+  const relaxed = relaxCavityWall(wall.positions, wall.indices, wall.normals, 10, 0.45, bound);
+  // The outline the linked slices draw (whole removed cells) and the microscope wall agree within half a cell.
+  let worst = 0;
+  for (let v = 0; v < relaxed.positions.length / 3; v++) worst = Math.max(worst, distanceToRemovedBoundary(relaxed.positions.subarray(3 * v, 3 * v + 3), removed, shape));
+  assert.ok(worst <= 0.5 + 1e-6, `worst ${worst}`);
+  // Terraces: inside the cut, the shading normals of the level set scatter about the cut plane by the
+  // 1 mm steps; the relaxed wall's normals follow the plane.
+  const plane = new THREE.Vector3(1, .6, .3).normalize();
+  const scatter = (positions, normals) => { let sum = 0, n = 0;
+    for (let v = 0; v < positions.length / 3; v++) {
+      const [x, y, z] = positions.subarray(3 * v, 3 * v + 3);
+      if (x < 6 || x > 16 || y < 6 || y > 16 || z < 6 || z > 14) continue;
+      sum += Math.acos(Math.min(1, Math.abs(new THREE.Vector3().fromArray(normals, 3 * v).dot(plane)))); n++;
+    }
+    return sum / n; };
+  const before = scatter(wall.positions, wall.normals), after = scatter(relaxed.positions, relaxed.normals);
+  assert.ok(after < 0.5 * before, `${after} vs ${before}`);
 });
 
 test('CUSA pending work recedes the wall into a partly worked cell', () => {
@@ -541,15 +568,21 @@ test('accepted drilling opens both source tables and their picks, with fixed and
   assert.equal(scene.group.getObjectByName(outer).userData.removalClip.uniforms.uCavity.value,texture);
   update(larger);
   assert.equal(pick(outer,14.1,8.1),null);
-  const wall = scene.group.getObjectByName('source-drilled-wall:Diploe:flap');
-  assert.ok(wall && wall.userData.faceCells.every(cell=>owner[cell]===5&&!larger.includes(cell)));
-  const fixedWall = scene.group.getObjectByName('source-drilled-wall:Diploe:fixed');
+  // One cut wall per side, layered by depth through the bone column (outer table, diploe, inner table).
+  const wall = scene.group.getObjectByName('source-drilled-wall:flap');
+  assert.ok(wall && wall.userData.faceCells.every(cell=>(owner[cell]===4||owner[cell]===5)&&!larger.includes(cell)));
+  assert.equal(wall.material.userData.cutFace, 'bone');
+  const fixedWall = scene.group.getObjectByName('source-drilled-wall:fixed');
   const sideRayOrigin = new THREE.Vector3(...centre(id(8, 8, 10)));
   const sideRayDirection = new THREE.Vector3(...centre(id(9, 8, 10))).sub(sideRayOrigin).normalize();
   const [wallHit] = new THREE.Raycaster(sideRayOrigin, sideRayDirection).intersectObject(fixedWall);
   const wallPick = scene.resolve(wallHit, centre);
   assert.equal(wallPick.cell, id(9, 8, 10));
   assert.equal(wallPick.layer, 'Diploe');
+  // The hit lies in the middle of the 3 mm column: inside the diploe band of the cut face.
+  const at = (name, hit) => THREE.Triangle.getInterpolatedAttribute(fixedWall.geometry.getAttribute(name), hit.face.a, hit.face.b, hit.face.c, hit.barycoord, new THREE.Vector3()).x;
+  const depth = at('cutDepth', wallHit), total = at('cutTotal', wallHit), bands = cutFaceBands('bone', total);
+  assert.ok(Math.abs(total - 3) < .3 && depth > bands.outer && depth < bands.inner, `${depth} of ${total}`);
   const atRest = wall.matrixWorld.clone(), fixedRest = fixedWall.matrixWorld.clone();
   update(larger,3);
   assert.equal(pick('source-fixed:skullOuter',8.1,8.1),null);

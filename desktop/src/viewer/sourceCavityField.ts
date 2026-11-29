@@ -186,3 +186,71 @@ export function distanceToRemovedBoundary(p: readonly number[], removed: Readonl
   }
   return best;
 }
+
+/** Relax a cavity wall (Taubin λ|μ rounds on its own triangles) to remove the lattice terraces while
+ * keeping every vertex within `limit` cells of its level-set position and the open rim fixed (the
+ * rim meets the clipped source surface). Returns new positions and unit vertex normals oriented like
+ * `reference` (the field normals). */
+export function relaxCavityWall(positions: Float32Array, indices: Uint32Array, reference: Float32Array, rounds = 10, limit = 0.45,
+  bound?: (p: readonly number[]) => number) {
+  const count = positions.length / 3, out = Float32Array.from(positions);
+  const neighbours: number[][] = Array.from({length: count}, () => []);
+  const edgeUses = new Map<number, number>();
+  for (let t = 0; t < indices.length; t += 3) for (let k = 0; k < 3; k++) {
+    const a = indices[t + k], b = indices[t + (k + 1) % 3];
+    neighbours[a].push(b); neighbours[b].push(a);
+    const key = Math.min(a, b) * count + Math.max(a, b);
+    edgeUses.set(key, (edgeUses.get(key) ?? 0) + 1);
+  }
+  const pinned = new Uint8Array(count), used = new Uint8Array(count);
+  for (let t = 0; t < indices.length; t++) used[indices[t]] = 1;
+  for (const [key, uses] of edgeUses) if (uses === 1) { pinned[Math.floor(key / count)] = 1; pinned[key % count] = 1; }
+  const step = new Float32Array(out.length);
+  for (let r = 0; r < rounds; r++) for (const factor of [0.5, -0.53]) {
+    for (let v = 0; v < count; v++) {
+      const list = neighbours[v];
+      if (pinned[v] || !list.length) { step[3 * v] = step[3 * v + 1] = step[3 * v + 2] = 0; continue; }
+      let x = 0, y = 0, z = 0;
+      for (const u of list) { x += out[3 * u]; y += out[3 * u + 1]; z += out[3 * u + 2]; }
+      const n = list.length;
+      step[3 * v] = factor * (x / n - out[3 * v]); step[3 * v + 1] = factor * (y / n - out[3 * v + 1]); step[3 * v + 2] = factor * (z / n - out[3 * v + 2]);
+    }
+    for (let v = 0; v < count; v++) {
+      if (!used[v]) continue;
+      let dx = out[3 * v] + step[3 * v] - positions[3 * v], dy = out[3 * v + 1] + step[3 * v + 1] - positions[3 * v + 1], dz = out[3 * v + 2] + step[3 * v + 2] - positions[3 * v + 2];
+      const d = Math.hypot(dx, dy, dz);
+      if (d > limit) { dx *= limit / d; dy *= limit / d; dz *= limit / d; }
+      out[3 * v] = positions[3 * v] + dx; out[3 * v + 1] = positions[3 * v + 1] + dy; out[3 * v + 2] = positions[3 * v + 2] + dz;
+    }
+  }
+  // Never leave the half-cell contract: a vertex whose bound (its distance to the removed-cell
+  // boundary) grew past max(0.5, its level-set value) is drawn back toward its level-set position.
+  if (bound) for (let v = 0; v < count; v++) {
+    if (!used[v]) continue;
+    const i = 3 * v, origin = [positions[i], positions[i + 1], positions[i + 2]];
+    const allowed = Math.max(0.5, bound(origin));
+    let t = 1;
+    const at = () => [0, 1, 2].map(a => origin[a] + t * (out[i + a] - origin[a]));
+    for (let k = 0; k < 4 && bound(at()) > allowed + 1e-6; k++) t *= 0.5;
+    if (bound(at()) > allowed + 1e-6) t = 0;
+    const p = at();
+    out[i] = p[0]; out[i + 1] = p[1]; out[i + 2] = p[2];
+  }
+  // Area-weighted vertex normals of the relaxed wall, oriented like the field normals.
+  const normals = new Float32Array(out.length);
+  for (let t = 0; t < indices.length; t += 3) {
+    const a = 3 * indices[t], b = 3 * indices[t + 1], c = 3 * indices[t + 2];
+    const ux = out[b] - out[a], uy = out[b + 1] - out[a + 1], uz = out[b + 2] - out[a + 2];
+    const vx = out[c] - out[a], vy = out[c + 1] - out[a + 1], vz = out[c + 2] - out[a + 2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    for (const i of [a, b, c]) { normals[i] += nx; normals[i + 1] += ny; normals[i + 2] += nz; }
+  }
+  for (let v = 0; v < count; v++) {
+    const i = 3 * v;
+    let len = Math.hypot(normals[i], normals[i + 1], normals[i + 2]);
+    if (len < 1e-12) { normals[i] = reference[i]; normals[i + 1] = reference[i + 1]; normals[i + 2] = reference[i + 2]; continue; }
+    if (normals[i] * reference[i] + normals[i + 1] * reference[i + 1] + normals[i + 2] * reference[i + 2] < 0) len = -len;
+    normals[i] /= len; normals[i + 1] /= len; normals[i + 2] /= len;
+  }
+  return {positions: out, normals};
+}

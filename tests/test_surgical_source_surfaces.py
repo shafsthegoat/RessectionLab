@@ -371,3 +371,51 @@ def test_cortical_vessel_extension_adds_only_connected_supported_voxels():
     assert added[20:30, 10, 11].all()
     assert not added[5:15, 3, 11].any() and not added[20:30, 15, 18].any()
     assert extension['voxels'] == 10 and extension['threshold'] < .5
+
+
+def test_registration_moves_a_misplaced_sheet_into_the_band_and_leaves_a_fitting_one():
+    """A sphere 2 mm outside a ball's boundary is moved within the tolerance; one on it barely moves."""
+    from scipy import ndimage as nd
+    from skimage.measure import marching_cubes
+    grid = np.indices((48, 48, 48)).astype(float) - 23.5
+    ball = np.linalg.norm(grid, axis=0) <= 15.
+    field = surfaces.label_distance(ball, (1., 1., 1.))
+    smooth = nd.gaussian_filter(field, 1.)
+    affine = np.eye(4)
+    affine[:3, 3] = -23.5
+    distance = lambda p: surfaces.sample_points(smooth, affine, p, cval=None)
+    for radius, moved in ((17.2, True), (15.2, False)):
+        verts, faces, _, _ = marching_cubes((np.linalg.norm(grid, axis=0) <= radius).astype(float), .5)
+        points = verts - 23.5
+        before = distance(points)
+        out, receipt = surfaces.register_points(points, faces, distance, tolerance=.5)
+        after = distance(out)
+        assert np.abs(after).max() <= .55, radius
+        if moved:
+            assert np.median(before) > 1.5 and receipt['movedVertices'] > .9 * len(points)
+            # It stays a smooth sphere: radii agree.
+            assert np.std(np.linalg.norm(out, axis=1)) < .25
+        else:
+            # Only the binary isosurface's own corners leave the band; nothing moves far.
+            assert receipt['movedVertices'] < .25 * len(points)
+            assert np.linalg.norm(out - points, axis=1).max() < .5
+
+
+def test_registered_asset_keeps_triangles_and_rebinds_to_the_working_grid(built):
+    asset = surfaces.register_asset(built['asset'], built['operative'])
+    header = asset['header']
+    assert header['workingGridRegistration']['toleranceMm'] == surfaces.REGISTRATION_TOLERANCE_MM
+    rows = {row['name']: row for row in header['surfaces']}
+    context = built['context']
+    for name in ('skin', 'skullOuter', 'skullInner', 'dura', 'pial', 'white'):
+        receipt = rows[name]['workingGridRegistration']
+        assert receipt['withinAfter'] >= .98, (name, receipt)
+        assert receipt['withinAfter'] >= receipt['withinBefore'], name
+        before, after = _surface(built['asset'], name), _surface(asset, name)
+        assert np.array_equal(before['triangles'], after['triangles'])
+        # Bindings follow the registered positions.
+        cells, owners = surfaces.bind_cells(after['positions'].astype(float), context, dict((n, r) for n, r, _ in surfaces.SURFACES)[name])
+        assert np.array_equal(cells, after['cells']) and np.array_equal(owners, after['ownerCells'])
+        assert np.mean(np.einsum('ij,ij->i', after['normals'], after['positions']) > 0) > .98, name
+    # White matter stays inside the registered brain.
+    assert rows['white']['workingGridRegistration']['insideBrain']['insetMm'] == surfaces.WHITE_INSET_MM

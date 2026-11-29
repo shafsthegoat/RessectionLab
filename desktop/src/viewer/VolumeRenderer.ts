@@ -1843,9 +1843,10 @@ export class VolumeRenderer {
     const cortex=[...scene.replaced].find(n=>/cortex/i.test(n));
     const shift=cortex&&this.scenarios?.shifts(cortex)?this.scenarios.brainShift:undefined;
     scene.syncCavityShift(shift);
-    const pial=scene.pialSourceMesh, pialLayer=pial?.userData.compartment;
-    scene.syncPialVacancy(view??undefined,pial&&surfaces.get(pialLayer)===pial&&this.scenarios?.shifts(pialLayer)
-      ?this.scenarios.brainShift:undefined);
+    // Drawn tissue over the engine's vacancy is discarded where it is displayed (after the shift).
+    // `data-source-vacancy="off"` on the document is a hidden verification A/B switch, read on the next state.
+    scene.vacancyEnabled=document.documentElement.dataset.sourceVacancy!=='off';
+    scene.syncSourceVacancy(view??undefined);
     if(this.panes?.anatomy)this.panes.anatomy.dataset.sourceSurfaces=JSON.stringify(scene.summary());
   }
   private applySourceAppearance(){
