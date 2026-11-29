@@ -135,7 +135,7 @@ export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:numb
   geometry.setAttribute('color',new THREE.Float32BufferAttribute(colors,4));
   geometry.setAttribute('normal',new THREE.Float32BufferAttribute(normals,3));
   const material=new THREE.MeshPhysicalMaterial({vertexColors:true,transparent:true,depthWrite:false,roughness:.05,metalness:0,
-    clearcoat:1,clearcoatRoughness:.04,specularIntensity:1,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
+    clearcoat:1,clearcoatRoughness:.16,specularIntensity:1,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
   // A fluid surface over irregular tissue: a fine normal ripple breaks the lamp's highlight into glints.
   const previous=material.onBeforeCompile;
   material.onBeforeCompile=(shader,renderer)=>{
@@ -144,15 +144,15 @@ export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:numb
     shader.fragmentShader='varying vec3 vCoatRest;\nfloat coatHash(vec3 q){q=fract(q*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}\n'+
       'float coatNoise(vec3 p){vec3 c=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mix(coatHash(c),coatHash(c+vec3(1,0,0)),f.x),mix(coatHash(c+vec3(0,1,0)),coatHash(c+vec3(1,1,0)),f.x),f.y),mix(mix(coatHash(c+vec3(0,0,1)),coatHash(c+vec3(1,0,1)),f.x),mix(coatHash(c+vec3(0,1,1)),coatHash(c+vec3(1,1,1)),f.x),f.y),f.z);}\n'+
       shader.fragmentShader.replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
-      normal=normalize(normal+.45*(vec3(coatNoise(vCoatRest*2.7),coatNoise(vCoatRest*2.7+7.),coatNoise(vCoatRest*2.7+19.))-.5));`)
+      normal=normalize(normal+.3*(vec3(coatNoise(vCoatRest*4.5),coatNoise(vCoatRest*4.5+7.),coatNoise(vCoatRest*4.5+19.))-.5));`)
       // The clearcoat lobe uses the unperturbed geometry normal: ripple it too, or a flat floor facet
       // reflects the lamp as a crisp square highlight.
       .replace('#include <clearcoat_normal_fragment_maps>',`#include <clearcoat_normal_fragment_maps>
       #ifdef USE_CLEARCOAT
-      clearcoatNormal=normalize(clearcoatNormal+.45*(vec3(coatNoise(vCoatRest*2.7),coatNoise(vCoatRest*2.7+7.),coatNoise(vCoatRest*2.7+19.))-.5));
+      clearcoatNormal=normalize(clearcoatNormal+.3*(vec3(coatNoise(vCoatRest*4.5),coatNoise(vCoatRest*4.5+7.),coatNoise(vCoatRest*4.5+19.))-.5));
       #endif`);
   };
-  material.customProgramCacheKey=()=>'field-wet-coat-v3';
+  material.customProgramCacheKey=()=>'field-wet-coat-v4';
   const mesh=new THREE.Mesh(geometry,material);
   mesh.name='field:wet-coat';mesh.raycast=()=>{};mesh.renderOrder=2;
   placeInSourceFrame(mesh,view.scene.affine);

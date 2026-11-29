@@ -66,6 +66,54 @@ export function cavityField(occupancy: ReadonlyMap<number, number>, shape: Shape
   return {values, size, origin, step};
 }
 
+/** The resection cavity as one scalar field (display only): the engine's removed brain cells sampled on
+ * the half-cell lattice and low-passed with σ = `CAVITY_WALL_SIGMA_CELLS`, so corners round and no cell
+ * face or terrace survives. The cavity wall is one isosurface of this field and every drawn brain tissue
+ * is discarded where the same field exceeds the same level, so the pial edge and the top of the wall are
+ * one curve. The level is chosen so the enclosed volume matches the engine's removed volume. */
+export const CAVITY_WALL_SIGMA_CELLS = 0.7;
+export const CAVITY_WALL_MARGIN_CELLS = 4;
+/** Levels the volume match may choose between (a thin slot or septum must keep its sign). */
+export const CAVITY_LEVEL_RANGE: readonly [number, number] = [0.38, 0.62];
+
+export function cavityWallField(occupancy: ReadonlyMap<number, number>, shape: Shape3, opening?: ReadonlyMap<number, number>) {
+  const removedField = cavityField(occupancy, shape, CAVITY_STEP, CAVITY_WALL_SIGMA_CELLS, CAVITY_WALL_MARGIN_CELLS);
+  if (!removedField) return null;
+  let target = 0;
+  for (const value of occupancy.values()) target += value;
+  // The level matches the removed volume on the removed cells alone; the drawn field (with the open
+  // space over the cut, `opening`, which only adds outside the brain) uses the same level.
+  const level = cavityIsoLevel(removedField, target);
+  const field = opening && opening.size > occupancy.size ? cavityField(opening, shape, CAVITY_STEP, CAVITY_WALL_SIGMA_CELLS, CAVITY_WALL_MARGIN_CELLS)! : removedField;
+  return {field, level, volumeCells: target, removedField};
+}
+
+/** Lattice volume (cells³) enclosed by `level`: points above it, each weighted by a linear ramp across the
+ * level (one lattice step wide in value) so the estimate is continuous in `level`. */
+export function cavityEnclosedVolume(field: CavityField, level: number) {
+  const cell = field.step ** 3, values = field.values, width = 0.08;
+  let sum = 0;
+  for (let i = 0; i < values.length; i++) {
+    const t = (values[i] - level) / width + 0.5;
+    if (t >= 1) sum += 1; else if (t > 0) sum += t;
+  }
+  return sum * cell;
+}
+
+/** The level whose enclosed volume matches `targetCells` (bisection within `CAVITY_LEVEL_RANGE`). */
+export function cavityIsoLevel(field: CavityField, targetCells: number) {
+  let [lo, hi] = CAVITY_LEVEL_RANGE;
+  if (!(targetCells > 0)) return CAVITY_LEVEL;
+  // Volume falls as the level rises.
+  if (cavityEnclosedVolume(field, lo) <= targetCells) return lo;
+  if (cavityEnclosedVolume(field, hi) >= targetCells) return hi;
+  for (let k = 0; k < 24; k++) {
+    const mid = (lo + hi) / 2;
+    if (cavityEnclosedVolume(field, mid) > targetCells) lo = mid; else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
 function blur(values: Float32Array, size: [number, number, number], sigma: number) {
   const radius = Math.max(1, Math.ceil(3 * sigma)), kernel = new Float32Array(2 * radius + 1);
   let sum = 0;

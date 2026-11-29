@@ -10,7 +10,7 @@ import {loadOperativeSourceSurfaces} from '../src/operative-source-surfaces.ts';
 import {OperativeSourceScene} from '../src/viewer/operativeSourceScene.ts';
 import {BrainShiftDisplay} from '../src/viewer/brainShiftField.ts';
 import {auditRay, engineGroup, rayGrid, summarizeAudit} from '../src/viewer/drawnMaterialAudit.ts';
-import {distanceToRemovedBoundary} from '../src/viewer/sourceCavityField.ts';
+import {cavityEnclosedVolume, distanceToRemovedBoundary} from '../src/viewer/sourceCavityField.ts';
 import {microscopeSweepCamera} from '../electron/walkthrough-camera.mjs';
 
 const args = process.argv.slice(2);
@@ -101,17 +101,60 @@ if (flag('--bone-residual')) {
   const ds = [];
   for (const mesh of scene.group.children.filter(m => m.name.startsWith('source-drilled-wall'))) {
     const p = mesh.geometry.getAttribute('position'), index = mesh.geometry.getIndex();
+    const depth = mesh.geometry.getAttribute('cutDepth'), total = mesh.geometry.getAttribute('cutTotal');
     const used = new Set(index ? Array.from(index.array) : []);
-    for (const v of used) ds.push(distanceToRemovedBoundary([p.getX(v), p.getY(v), p.getZ(v)], removedBone, shape, 3));
+    // Only the drawn part (within the vault; the shader discards the rest).
+    for (const v of used) if (!depth || (depth.getX(v) >= 0 && depth.getX(v) <= total.getX(v))) ds.push(distanceToRemovedBoundary([p.getX(v), p.getY(v), p.getZ(v)], removedBone, shape, 3));
   }
   ds.sort((a, b) => a - b);
+  const far = ds.filter(d => !Number.isFinite(d) || d > 2).length;
+  if (far) console.log('BONE_FAR', far, 'of', ds.length);
+  if (far && flag('--bone-debug')) {
+    const cols = new Set([...removedBone].map(c => Math.floor(c / shape[2])));
+    const hist = {};
+    for (const mesh of scene.group.children.filter(m => m.name.startsWith('source-drilled-wall'))) {
+      const p = mesh.geometry.getAttribute('position'), depth = mesh.geometry.getAttribute('cutDepth'), total = mesh.geometry.getAttribute('cutTotal');
+      for (const v of new Set(mesh.geometry.getIndex().array)) {
+        if (!(depth.getX(v) >= 0 && depth.getX(v) <= total.getX(v))) continue;
+        const d = distanceToRemovedBoundary([p.getX(v), p.getY(v), p.getZ(v)], removedBone, shape, 3);
+        if (Number.isFinite(d) && d <= 2) continue;
+        let best = 99; const x = p.getX(v), y = p.getY(v);
+        for (const c of cols) { const cx = Math.floor(c / shape[1]), cy = c % shape[1]; best = Math.min(best, Math.hypot(cx - x, cy - y)); }
+        const k = `${mesh.name} inplane ${Math.round(best)} depth ${Math.round(depth.getX(v))}/${Math.round(total.getX(v))}`; hist[k] = (hist[k] ?? 0) + 1;
+      }
+    }
+    console.log(Object.entries(hist).sort((a, b) => b[1] - a[1]).slice(0, 15));
+  }
   boneResidual = ds.length ? {vertices: ds.length, medianCells: ds[ds.length >> 1], p95Cells: ds[Math.floor(.95 * ds.length)], maxCells: ds.at(-1)} : null;
   console.log('BONE_RESIDUAL', JSON.stringify(boneResidual));
 }
-const result = {state: meta.position, boneResidual, stateId: meta.stateId, vacancy: scene.vacancyEnabled, brainShift: active, shiftedMeshes: [...shifted].map(m => m.name),
+// Cavity: the level, its volume match and the distance (cells) from each drawn wall vertex to the
+// engine's removed-cell faces (rest frame, the frame the field is built in).
+let cavity = null;
+const wall = scene.cavityMeshes[0];
+if (wall && scene.cavity.field) {
+  const brainIds = new Set(regions.filter(r => ['soft_tissue', 'tumor', 'vessel', 'functional_region'].includes(r.material)).map(r => r.id));
+  const removedBrain = new Set(view.removed.filter(c => brainIds.has(labels[c])));
+  const keep = wall.geometry.getAttribute('cavityKeep'), pos = wall.geometry.getAttribute('position');
+  const used = new Set(wall.geometry.index.array), ds = [];
+  let kept = 0;
+  for (const v of used) {
+    if (keep.getX(v) < 0) continue;
+    kept++;
+    ds.push(distanceToRemovedBoundary([pos.getX(v), pos.getY(v), pos.getZ(v)], removedBrain, shape, 3));
+  }
+  ds.sort((a, b) => a - b);
+  // The level is matched on the removed cells' own field (the drawn field adds the open space over the cut).
+  const enclosed = cavityEnclosedVolume(scene.cavityVolume?.removedField ?? scene.cavity.field, scene.cavity.level), target = scene.cavityVolume?.cells ?? 0;
+  cavity = {level: scene.cavity.level, targetCells: target, enclosedCells: enclosed, volumeError: target ? enclosed / target - 1 : null,
+    vertices: used.size, drawnVertices: kept, medianCells: ds[ds.length >> 1], p95Cells: ds[Math.floor(.95 * ds.length)], maxCells: ds.at(-1),
+    rebuildMs: scene.timings?.cavityMs};
+  console.log('CAVITY', JSON.stringify(cavity));
+}
+const result = {state: meta.position, boneResidual, cavity, stateId: meta.stateId, vacancy: scene.vacancyEnabled, brainShift: active, shiftedMeshes: [...shifted].map(m => m.name),
   sourceSummary: scene.summary(), sets: {}};
 for (const [name, rays] of Object.entries(sets)) {
-  const rows = rays.map(ray => auditRay(inputs, ray));
+  const rows = rays.map(ray => ({...auditRay(inputs, ray), origin: ray.origin.toArray(), direction: ray.direction.toArray()}));
   result.sets[name] = {rays: rows.length, summary: summarizeAudit(rows), rows};
 }
 result.elapsedMs = Math.round(performance.now() - started);

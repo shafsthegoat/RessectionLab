@@ -1,5 +1,10 @@
 /** Appearance of the resection cavity wall seen down the microscope (display only).
  *
+ * - Tissue: per vertex from the engine label of the retained cell behind the wall (cortex grey-pink,
+ *   white matter cream, the generated tumour a duller grey-purple), blended over about a cell
+ *   (`wallTint`), so there are no cell-shaped colour panels and no seams between them.
+ * - Mouth: the wall is drawn only under the pia (`cavityKeep` ≥ 0, per fragment).
+ *
  * - Depth: the rim shadows the floor and the coaxial lamp falls off, so the wall darkens with depth
  *   below the cavity mouth (`cavityDepth`, mm along the exterior normal).
  * - Wet, slightly irregular parenchyma: a fine normal perturbation in rest coordinates breaks up flat
@@ -11,50 +16,81 @@ import * as THREE from 'three';
 
 export type OozeSite = {point: readonly number[]; active: boolean; rate: number};
 
+/** Wall colours (sRGB) by the class of the retained tissue behind the wall. */
+export const CAVITY_TISSUE_COLORS = {cortex: '#b88f8c', white: '#e1d5bd', tumour: '#8e7e88', tumourRim: '#a3868a'} as const;
+export type CavityTissue = keyof typeof CAVITY_TISSUE_COLORS;
+/** Class of a region (by name and material) for the cavity wall colour. The generated tumour core has its
+ * own duller grey-purple; the infiltrating rim lies between it and brain tone (`CAVITY_TUMOUR_PROVENANCE`). */
+export function cavityTissueClass(name: string, material: string): CavityTissue {
+  if (material === 'tumor') return /core/i.test(name) ? 'tumour' : 'tumourRim';
+  return /white|tract|brainstem|callos|capsule/i.test(name) ? 'white' : 'cortex';
+}
+
+/** Above this density of active ooze sites on the wall (per mm²) per-site streaks would merge: the wall
+ * shows a diffuse wet red sheen whose strength follows the local density instead. */
+export const OOZE_SHEEN_DENSITY = 0.25;
+/** Radius (mm, Gaussian σ) over which site density is measured. */
+export const OOZE_DENSITY_SIGMA_MM = 1.2;
+
 /** Darkening at depth: fraction of the rim brightness kept at and beyond `CAVITY_DEPTH_FALLOFF_MM`. */
 export const CAVITY_FLOOR_BRIGHTNESS = .42;
 export const CAVITY_DEPTH_FALLOFF_MM = 7;
 /** Streak geometry (mm): spot radius, streak half-width and the length over which a streak thins out. */
 export const OOZE_SPOT_MM = .45, OOZE_STREAK_HALF_WIDTH_MM = .28, OOZE_STREAK_LENGTH_MM = 4.5, CLOT_PATCH_MM = .6;
 
-/** Depth of each vertex below the highest wall vertex along `outward` (voxel units, spacing `mm`). */
-export function cavityDepths(positions: Float32Array, outward: readonly number[], mm = 1) {
+/** Depth of each vertex below the highest drawn wall vertex along `outward` (voxel units, spacing `mm`);
+ * `keep` (when given) marks the drawn vertices (≥ 0). */
+export function cavityDepths(positions: Float32Array, outward: readonly number[], mm = 1, keep?: Float32Array) {
   const count = positions.length / 3, h = new Float32Array(count);
   let top = -Infinity;
-  for (let v = 0; v < count; v++) { h[v] = positions[3 * v] * outward[0] + positions[3 * v + 1] * outward[1] + positions[3 * v + 2] * outward[2]; top = Math.max(top, h[v]); }
+  for (let v = 0; v < count; v++) {
+    h[v] = positions[3 * v] * outward[0] + positions[3 * v + 1] * outward[1] + positions[3 * v + 2] * outward[2];
+    if (!keep || keep[v] >= 0) top = Math.max(top, h[v]);
+  }
+  if (!Number.isFinite(top)) for (let v = 0; v < count; v++) top = Math.max(top, h[v]);
   for (let v = 0; v < count; v++) h[v] = (top - h[v]) * mm;
   return h;
 }
 
-/** Blood and clot films on wall vertices from ooze sites (voxel units; `down` is gravity in voxel space). */
+/** Blood and clot films on wall vertices from ooze sites (voxel units; `down` is gravity in voxel space).
+ * Sparse active sites draw a glistening spot feeding a thin downhill streak; where active sites are
+ * denser than `OOZE_SHEEN_DENSITY` per mm² the film becomes a diffuse wet sheen following the local
+ * density. Stopped (coagulated) sites blanch the wall around them (`clot`); the shader adds small
+ * dark-brown coagulum flecks there. Only the engine's sites are used. */
 export function bleedingFilms(positions: Float32Array, sites: readonly OozeSite[], down: readonly number[], mm = 1) {
   const count = positions.length / 3, blood = new Float32Array(count), clot = new Float32Array(count);
   if (!sites.length) return {blood, clot};
   const g = new THREE.Vector3(...down).normalize();
-  const reach = (OOZE_STREAK_LENGTH_MM * 2 + 1) / mm, cell = Math.max(reach, 2);
+  const reach = Math.max(OOZE_STREAK_LENGTH_MM * 2 + 1, 3 * OOZE_DENSITY_SIGMA_MM) / mm, cell = Math.max(reach, 2);
   const buckets = new Map<string, number[]>();
   const key = (p: readonly number[]) => p.map(v => Math.floor(v / cell)).join(',');
   sites.forEach((s, i) => { const k = key(s.point); (buckets.get(k) ?? buckets.set(k, []).get(k)!).push(i); });
-  const d = new THREE.Vector3();
+  const d = new THREE.Vector3(), norm = 1 / (2 * Math.PI * OOZE_DENSITY_SIGMA_MM ** 2);
   for (let v = 0; v < count; v++) {
     const p = [positions[3 * v], positions[3 * v + 1], positions[3 * v + 2]], b = p.map(x => Math.floor(x / cell));
-    let film = 0, dry = 0;
+    let film = 0, active = 0, stopped = 0, dry = 0;
     for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++)
       for (const i of buckets.get(`${b[0] + dx},${b[1] + dy},${b[2] + dz}`) ?? []) {
         const s = sites[i];
         d.set(p[0] - s.point[0], p[1] - s.point[1], p[2] - s.point[2]).multiplyScalar(mm);
-        const along = d.dot(g), across = Math.sqrt(Math.max(0, d.lengthSq() - along * along)), dist = d.length();
-        if (!s.active) { dry = Math.max(dry, Math.exp(-(dist * dist) / (CLOT_PATCH_MM * CLOT_PATCH_MM))); continue; }
+        const dist2 = d.lengthSq(), weight = norm * Math.exp(-dist2 / (2 * OOZE_DENSITY_SIGMA_MM ** 2));
+        if (!s.active) { stopped += weight; dry = Math.max(dry, Math.exp(-dist2 / (CLOT_PATCH_MM * CLOT_PATCH_MM))); continue; }
+        active += weight;
+        const along = d.dot(g), across = Math.sqrt(Math.max(0, dist2 - along * along));
         const strength = Math.min(1, .55 + .15 * Math.log1p(Math.max(0, s.rate)));
-        const spot = Math.exp(-(dist * dist) / (OOZE_SPOT_MM * OOZE_SPOT_MM));
+        const spot = Math.exp(-dist2 / (OOZE_SPOT_MM * OOZE_SPOT_MM));
         // Downhill only (along gravity), thinning and fading with run length.
         const streak = along > 0 ? Math.exp(-(across * across) / (OOZE_STREAK_HALF_WIDTH_MM * OOZE_STREAK_HALF_WIDTH_MM)) * Math.exp(-along / OOZE_STREAK_LENGTH_MM) : 0;
         film = Math.max(film, strength * Math.max(spot, .8 * streak));
       }
-    blood[v] = film; clot[v] = dry;
+    const sheen = smooth(OOZE_SHEEN_DENSITY * .4, OOZE_SHEEN_DENSITY * 2, active);
+    blood[v] = Math.max(.75 * sheen, film * (1 - sheen));
+    // Blanching where stopped sites are dense (coagulated bed), or a small patch round a lone stopped site.
+    clot[v] = Math.max(dry, smooth(OOZE_SHEEN_DENSITY * .2, OOZE_SHEEN_DENSITY, stopped));
   }
   return {blood, clot};
 }
+const smooth = (a: number, b: number, x: number) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
 /** Install the cavity wall finish in a material (idempotent). */
 export function cavityWallFinish(material: THREE.MeshStandardMaterial) {
@@ -63,23 +99,31 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial) {
   const previous = material.onBeforeCompile, key = material.customProgramCacheKey();
   material.onBeforeCompile = (shader, renderer) => {
     previous.call(material, shader, renderer);
-    shader.vertexShader = 'attribute float cavityDepth;attribute float bloodFilm;attribute float clotFilm;varying float vCavityDepth;varying float vBlood;varying float vClot;varying vec3 vWallRest;\n' +
-      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvCavityDepth=cavityDepth;vBlood=bloodFilm;vClot=clotFilm;vWallRest=position;');
-    shader.fragmentShader = 'varying float vCavityDepth;varying float vBlood;varying float vClot;varying vec3 vWallRest;\n' +
+    shader.vertexShader = 'attribute float cavityDepth;attribute float bloodFilm;attribute float clotFilm;attribute float cavityKeep;attribute vec3 wallTint;' +
+      'varying float vCavityDepth;varying float vBlood;varying float vClot;varying float vCavityKeep;varying vec3 vWallTint;varying vec3 vWallRest;\n' +
+      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvCavityDepth=cavityDepth;vBlood=bloodFilm;vClot=clotFilm;vCavityKeep=cavityKeep;vWallTint=wallTint;vWallRest=position;');
+    shader.fragmentShader = 'varying float vCavityDepth;varying float vBlood;varying float vClot;varying float vCavityKeep;varying vec3 vWallTint;varying vec3 vWallRest;\n' +
       'float wallHash(vec3 q){q=fract(q*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}\n' +
       'float wallNoise(vec3 p){vec3 c=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mix(wallHash(c),wallHash(c+vec3(1,0,0)),f.x),mix(wallHash(c+vec3(0,1,0)),wallHash(c+vec3(1,1,0)),f.x),f.y),mix(mix(wallHash(c+vec3(0,0,1)),wallHash(c+vec3(1,0,1)),f.x),mix(wallHash(c+vec3(0,1,1)),wallHash(c+vec3(1,1,1)),f.x),f.y),f.z);}\n' +
       shader.fragmentShader
+        // Above the pia (the cavity's open mouth) the wall is not drawn: the pial edge is the wall's top.
+        .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\nif(vCavityKeep<0.)discard;')
         .replace('#include <color_fragment>', `#include <color_fragment>
         {
+          // The retained tissue behind the wall, blended over about a cell (vertex colour, not the layer's).
+          diffuseColor.rgb=vWallTint;
           float shade=mix(1.,${CAVITY_FLOOR_BRIGHTNESS.toFixed(2)},smoothstep(.3,${CAVITY_DEPTH_FALLOFF_MM.toFixed(1)},vCavityDepth));
-          diffuseColor.rgb*=shade*(.92+.16*wallNoise(vWallRest*2.3));
+          diffuseColor.rgb*=shade*(.9+.2*wallNoise(vWallRest*2.3));
           float blood=clamp(vBlood,0.,1.),clot=clamp(vClot,0.,1.);
-          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.36,.02,.02)*(.8+.4*wallNoise(vWallRest*5.)),blood*.9);
-          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.22,.11,.07),clot*.85);
+          // Blanched, coagulated bed with small dark-brown coagulum flecks.
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.62,.52,.42)*shade,clot*.55);
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.2,.1,.06),clot*step(.8,wallNoise(vWallRest*4.7)));
+          // Fresh blood: a wet red film over the tissue, deeper red where it is thicker.
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.42,.035,.03)*(.75+.35*wallNoise(vWallRest*5.))*mix(1.,.8,blood),blood*.85);
         }`)
         .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        roughnessFactor=mix(roughnessFactor,.12,clamp(vBlood,0.,1.));
-        roughnessFactor=mix(roughnessFactor,.85,clamp(vClot,0.,1.));`)
+        roughnessFactor=mix(roughnessFactor,.22,clamp(vBlood,0.,1.));
+        roughnessFactor=mix(roughnessFactor,.85,clamp(vClot,0.,1.)*(1.-clamp(vBlood,0.,1.)));`)
         .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         {
           vec3 jitter=vec3(wallNoise(vWallRest*1.9),wallNoise(vWallRest*1.9+11.),wallNoise(vWallRest*1.9+23.))-.5;
@@ -92,6 +136,6 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial) {
         clearcoatNormal=normalize(clearcoatNormal+.35*(vec3(wallNoise(vWallRest*1.9),wallNoise(vWallRest*1.9+11.),wallNoise(vWallRest*1.9+23.))-.5));
         #endif`);
   };
-  material.customProgramCacheKey = () => key + '/cavity-wall-finish-v2';
+  material.customProgramCacheKey = () => key + '/cavity-wall-finish-v3';
   material.needsUpdate = true;
 }

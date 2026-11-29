@@ -635,7 +635,7 @@ test('accepted drilling opens both source tables and their picks, with fixed and
     const shader = {uniforms: {}, vertexShader: '#include <begin_vertex>', fragmentShader: '#include <clipping_planes_fragment>'};
     material.onBeforeCompile(shader, {});
     assert.match(shader.vertexShader, /vCavityRest=sourceBoneVoxel/);
-    assert.match(shader.fragmentShader, /texture\(uCavity,uvw\)\.r>0\.50\)discard/);
+    assert.match(shader.fragmentShader, /texture\(uCavity,uvw\)\.r>uCavityLevel\)discard/);
     assert.equal(shader.uniforms.uCavity.value, texture);
   }
   update(pilot);
@@ -644,7 +644,9 @@ test('accepted drilling opens both source tables and their picks, with fixed and
   assert.equal(pick(outer,14.1,8.1),null);
   // One cut wall per side, layered by depth through the bone column (outer table, diploe, inner table).
   const wall = scene.group.getObjectByName('source-drilled-wall:flap');
-  assert.ok(wall && wall.userData.faceCells.every(cell=>(owner[cell]===4||owner[cell]===5)&&!larger.includes(cell)));
+  // Faces outside the vault (discarded per fragment) carry no cell.
+  assert.ok(wall && wall.userData.faceCells.every(cell=>cell<0||(owner[cell]===4||owner[cell]===5)&&!larger.includes(cell)));
+  assert.ok(wall.userData.faceCells.some(cell=>cell>=0));
   assert.equal(wall.material.userData.cutFace, 'bone');
   const fixedWall = scene.group.getObjectByName('source-drilled-wall:fixed');
   const sideRayOrigin = new THREE.Vector3(...centre(id(8, 8, 10)));
@@ -754,7 +756,7 @@ test('cut-face layers keep adult proportions and the finishes key their own prog
   assert.ok(thin.outer < thin.inner && thin.inner < 2);
   const scalp = cutFaceBands('scalp', 6);
   assert.ok(scalp.outer >= 1.5 && scalp.outer <= 2.2 && scalp.inner > 4 && scalp.inner < 6);
-  for (const [install, pattern] of [[(m) => cutFaceFinish(m, 'bone'), /cut-face-bone/], [duraSheetFinish, /dura-sheet/], [boneSurfaceFinish, /bone-surface/]]) {
+  for (const [install, pattern] of [[(m) => cutFaceFinish(m, 'bone'), /cut-face-v2-bone/], [duraSheetFinish, /dura-sheet/], [boneSurfaceFinish, /bone-surface/]]) {
     const material = new THREE.MeshStandardMaterial();
     install(material);
     install(material);

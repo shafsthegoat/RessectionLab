@@ -30,10 +30,10 @@ import {tractColor} from './tractDisplay.ts';
 import {bindToBody, directionToVoxel, fillSmallHoles, foldVertices, hingeFoldProfile, kerfWall, normalsToVoxel, PlanarLoop, partAttribute, rasToVoxel, sheetEdgeWall, splitSheet, transportVertices, voxelToRas,
   type BodyBinding, type HingeFold, type MeshPart} from './sourceSurfaceGeometry.ts';
 import {boneSurfaceFinish, cutFaceFinish, duraSheetFinish, type CutFaceKind} from './sourceCutFace.ts';
-import {bleedingFilms, cavityDepths, cavityWallFinish, type OozeSite} from './cavityWallFinish.ts';
+import {bleedingFilms, cavityDepths, cavityTissueClass, cavityWallFinish, CAVITY_TISSUE_COLORS, type CavityTissue, type OozeSite} from './cavityWallFinish.ts';
 import {ScalpIncision} from './scalpIncision.ts';
 import {operativeJoinedBore, operativeVesselWall, ordinaryVesselSourceExterior, type VesselLumenSegment} from './operativeVesselLumen.ts';
-import {cavityField, cavitySurface, columnCutField, flapKerfField, distanceToRemovedBoundary, relaxCavityWall, removalOccupancy, sampleCavity, CAVITY_LEVEL, CAVITY_STEP, type CavityField} from './sourceCavityField.ts';
+import {cavityField, cavitySurface, cavityWallField, columnCutField, flapKerfField, distanceToRemovedBoundary, relaxCavityWall, removalOccupancy, sampleCavity, CAVITY_LEVEL, CAVITY_STEP, type CavityField} from './sourceCavityField.ts';
 import {sameArray} from './surgicalDisplayInputs.ts';
 import {sampleBrainShiftGrid, type BrainShiftDisplay, type BrainShiftGrid} from './brainShiftField.ts';
 import type {FluidFloorSource,FluidFloorTriangle,FluidFloorVertex} from './supportedFluidFilm.ts';
@@ -106,19 +106,24 @@ type BodyDisplay = {
   lines: THREE.Group; lineKey?: string;
 };
 
-/** Install the cavity clip in a surface material: fragments whose rest position
- * lies in the removed region (field above 0.5) are discarded. */
+/** Install the cavity clip in a surface material: fragments whose rest position (probed `probe` cells
+ * inward along the rest normal, for the brain surfaces) lies where the field exceeds `level` are discarded.
+ * The resection cavity's wall is the isosurface of the same field at the same level. */
 export class CavityClip {
   readonly uniforms = {uCavityOn: {value: false}, uCavity: {value: null as THREE.Data3DTexture | null},
-    uCavityOrigin: {value: new THREE.Vector3()}, uCavityStep: {value: 0.5}};
+    uCavityOrigin: {value: new THREE.Vector3()}, uCavityStep: {value: 0.5}, uCavityLevel: {value: CAVITY_LEVEL}, uCavityProbe: {value: 0}};
   private installed = new WeakSet<THREE.Material>();
   private texels?: Uint8Array;
   field: CavityField | null = null;
-  set(field: CavityField | null) {
+  readonly probe: number;
+  constructor(probe = 0) { this.probe = probe; this.uniforms.uCavityProbe.value = probe; }
+  get level() { return this.uniforms.uCavityLevel.value; }
+  set(field: CavityField | null, level = CAVITY_LEVEL) {
     this.uniforms.uCavity.value?.dispose();
     this.uniforms.uCavity.value = null;
     this.texels = undefined;
     this.field = field;
+    this.uniforms.uCavityLevel.value = level;
     if (field) {
       const data = new Uint8Array(field.values.length);
       for (let i = 0; i < data.length; i++) data[i] = Math.round(255 * Math.max(0, Math.min(1, field.values[i])));
@@ -135,28 +140,36 @@ export class CavityClip {
     }
     this.uniforms.uCavityOn.value = !!field;
   }
-  install(material: THREE.Material, sourceAttribute?: string) {
+  /** `inward`: test the point `probe` cells under the surface (the pia and the arachnoid lie on the brain's
+   * boundary, half over the open space above, so their own position would not decide). */
+  install(material: THREE.Material, sourceAttribute?: string, inward = false, levelScale = 1) {
     if (this.installed.has(material)) return;
     this.installed.add(material);
     const previous = material.onBeforeCompile, key = material.customProgramCacheKey();
+    const probe = inward && this.probe > 0 && !sourceAttribute;
     material.onBeforeCompile = (shader, renderer) => {
       previous.call(material, shader, renderer);
       Object.assign(shader.uniforms, this.uniforms);
       const attribute = sourceAttribute ? `attribute vec3 ${sourceAttribute};\n` : '';
-      shader.vertexShader = attribute + 'varying vec3 vCavityRest;\n' +
-        shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\nvCavityRest=${sourceAttribute ?? 'position'};`);
-      shader.fragmentShader = 'uniform bool uCavityOn;uniform highp sampler3D uCavity;uniform vec3 uCavityOrigin;uniform float uCavityStep;varying vec3 vCavityRest;\n' +
+      const rest = sourceAttribute ?? (probe ? 'position-uCavityProbe*normalize(normal)' : 'position');
+      shader.vertexShader = attribute + 'uniform float uCavityProbe;varying vec3 vCavityRest;\n' +
+        shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\nvCavityRest=${rest};`);
+      shader.fragmentShader = 'uniform bool uCavityOn;uniform highp sampler3D uCavity;uniform vec3 uCavityOrigin;uniform float uCavityStep;uniform float uCavityLevel;varying vec3 vCavityRest;\n' +
         shader.fragmentShader.replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
         if(uCavityOn){
           vec3 uvw=((vCavityRest-uCavityOrigin)/uCavityStep+.5).zyx/vec3(textureSize(uCavity,0));
-          if(all(greaterThan(uvw,vec3(0.)))&&all(lessThan(uvw,vec3(1.)))&&texture(uCavity,uvw).r>${CAVITY_LEVEL.toFixed(2)})discard;
+          if(all(greaterThan(uvw,vec3(0.)))&&all(lessThan(uvw,vec3(1.)))&&texture(uCavity,uvw).r>uCavityLevel${levelScale === 1 ? '' : '*' + levelScale.toFixed(3)})discard;
         }`);
     };
-    material.customProgramCacheKey = () => key + '/source-cavity-clip/' + (sourceAttribute ?? 'position');
+    material.customProgramCacheKey = () => key + '/source-cavity-clip-v2/' + (sourceAttribute ?? (probe ? 'probe' : 'position')) + '/' + levelScale;
     material.needsUpdate = true;
   }
-  /** CPU equivalent for picking. */
-  removed(voxel: readonly number[]) { return !!this.field && sampleCavity(this.field, voxel, this.texels) > CAVITY_LEVEL; }
+  /** CPU equivalent for picking and audits; `normal` (rest, unit) applies the inward probe. */
+  removed(voxel: readonly number[], normal?: readonly number[], levelScale = 1) {
+    if (!this.field) return false;
+    const p = normal && this.probe > 0 ? voxel.map((v, a) => v - this.probe * normal[a]) : voxel;
+    return sampleCavity(this.field, p, this.texels) > this.level * levelScale;
+  }
   dispose() { this.set(null); }
 }
 
@@ -202,7 +215,8 @@ export class VacancyClip {
     }
     u.uVacancyOn.value = !!this.field;
   }
-  install(material: THREE.Material) {
+  /** `discardVacant` false: only the under-pia rule (brain surfaces, which the cavity field clips). */
+  install(material: THREE.Material, discardVacant = true) {
     if (this.installed.has(material)) return;
     this.installed.add(material);
     const previous = material.onBeforeCompile, key = material.customProgramCacheKey();
@@ -227,14 +241,14 @@ export class VacancyClip {
           if(near<${UNDER_PIA_GATE.toFixed(3)})discard;
         }
         #endif
-        if(uVacancyOn){
+        if(${discardVacant ? 'uVacancyOn' : 'false'}){
           vec3 g=((vVacancyRest-uVacancyGateOrigin)/uVacancyGateStep+.5).zyx/vec3(textureSize(uVacancyGate,0));
           vec3 uvw=((vVacancyShown-uVacancyOrigin)/uVacancyStep+.5).zyx/vec3(textureSize(uVacancy,0));
           if(all(greaterThan(g,vec3(0.)))&&all(lessThan(g,vec3(1.)))&&texture(uVacancyGate,g).r>${VACANCY_GATE_LEVEL.toFixed(2)}&&
             all(greaterThan(uvw,vec3(0.)))&&all(lessThan(uvw,vec3(1.)))&&texture(uVacancy,uvw).r>${CAVITY_LEVEL.toFixed(2)})discard;
         }`);
     };
-    material.customProgramCacheKey = () => key + '/source-vacancy-clip-v2';
+    material.customProgramCacheKey = () => key + '/source-vacancy-clip-v3' + (discardVacant ? '' : '/under-pia-only');
     material.needsUpdate = true;
   }
   /** CPU equivalent of the under-pia rule: an outer white-matter or tumour fragment far from removal. */
@@ -264,6 +278,15 @@ export function vacancyProbe(shown: THREE.Vector3, geometry: THREE.BufferGeometr
 export const VACANCY_GATE_LEVEL = 0.12;
 /** Taubin rounds of the cavity wall: enough to round a cut's corners to the half-cell bound. */
 export const CAVITY_RELAX_ROUNDS = 24;
+/** Depth (cells) under themselves at which the pia and the arachnoid are tested against the cavity field
+ * (0: at their own position; the field already includes the open space over the cut, so it crosses the
+ * pia at the mouth and the pial edge and the wall's top are one curve). */
+export const CAVITY_PIA_PROBE_CELLS = 0;
+/** Cells of open space outside the brain over a removed brain cell that join the cavity field. */
+export const CAVITY_OPENING_CELLS = 1.5;
+/** White matter and tumour surfaces are clipped at this fraction of the cavity level, so their cut edge
+ * lies just behind the wall (they never peek past the pial edge at the mouth). */
+export const CAVITY_INSIDE_LEVEL_SCALE = 0.7;
 /** Smoothing (cells) of the displayed vacancy and of the removed-tissue gate. */
 export const VACANCY_SIGMA_CELLS = 0.5;
 /** Step (cells) from a bone table surface into its bone for the clip coordinate. */
@@ -290,6 +313,68 @@ export function edgeFade(triangles: Uint32Array, count: number, rings: number) {
 }
 
 /** Average a per-vertex attribute over mesh neighbours `rounds` times (no band steps per cell). */
+/** Whether a hit on a bone cut wall falls outside the vault (above the outer or below the inner table),
+ * where the cut-face shader discards it. */
+export function outsideVault(mesh: THREE.Mesh, hit: THREE.Intersection) {
+  const depth = mesh.geometry.getAttribute('cutDepth') as THREE.BufferAttribute | undefined, total = mesh.geometry.getAttribute('cutTotal') as THREE.BufferAttribute | undefined;
+  if (!depth || !total || !hit.face || !hit.barycoord || (mesh.material as THREE.Material).userData.cutFace !== 'bone') return false;
+  const {a, b, c} = hit.face, w = hit.barycoord;
+  const d = depth.getX(a) * w.x + depth.getX(b) * w.y + depth.getX(c) * w.z, t = total.getX(a) * w.x + total.getX(b) * w.y + total.getX(c) * w.z;
+  return d < 0 || d > t;
+}
+
+/** Per cavity wall vertex: how far it may be drawn (≥ 0 drawn), from its signed depth under the pia
+ * (cells, positive inside the brain, along the nearest pial vertex's normal). The cavity field continues
+ * through the pia into the opening, so the wall is drawn up to the pia and the pial edge (the same field,
+ * the same level) meets its top. Where it faces outward it is held `CAVITY_PIA_PROBE_CELLS` deeper (0 by
+ * default). Without a pia within 2.5 cells (deep inside) it is drawn. */
+export function cavityWallKeep(positions: Float32Array, normals: Float32Array, pialPositions: Float32Array, pialNormals: Float32Array,
+  index = bucketPoints(pialPositions, 1.5)) {
+  const count = positions.length / 3, keep = new Float32Array(count).fill(4);
+  const p = new THREE.Vector3(), q = new THREE.Vector3(), n = new THREE.Vector3();
+  for (let v = 0; v < count; v++) {
+    p.fromArray(positions, 3 * v);
+    const i = index.nearest(p, 2.5);
+    if (i < 0) continue;
+    q.fromArray(pialPositions, 3 * i); n.fromArray(pialNormals, 3 * i).normalize();
+    const depth = q.sub(p).dot(n);
+    const facing = normals[3 * v] * n.x + normals[3 * v + 1] * n.y + normals[3 * v + 2] * n.z;
+    const t = Math.max(0, Math.min(1, (facing - .3) / .5));
+    keep[v] = depth - CAVITY_PIA_PROBE_CELLS * t * t * (3 - 2 * t);
+  }
+  return keep;
+}
+
+/** Nearest-point lookup in a bucket grid of voxel points (bucket edge `size` cells, numeric keys). */
+export function bucketPoints(points: Float32Array, size = 2) {
+  const key = (x: number, y: number, z: number) => ((x + 512) * 1024 + (y + 512)) * 1024 + (z + 512);
+  const lists = new Map<number, number[]>();
+  for (let i = 0; i < points.length / 3; i++) {
+    const k = key(Math.floor(points[3 * i] / size), Math.floor(points[3 * i + 1] / size), Math.floor(points[3 * i + 2] / size));
+    const list = lists.get(k);
+    if (list) list.push(i); else lists.set(k, [i]);
+  }
+  const buckets = new Map<number, Int32Array>();
+  for (const [k, list] of lists) buckets.set(k, Int32Array.from(list));
+  return {
+    /** Index of the nearest point within `reach` cells, or -1. */
+    nearest(p: THREE.Vector3, reach: number) {
+      const lo = [Math.floor((p.x - reach) / size), Math.floor((p.y - reach) / size), Math.floor((p.z - reach) / size)];
+      const hi = [Math.floor((p.x + reach) / size), Math.floor((p.y + reach) / size), Math.floor((p.z + reach) / size)];
+      let best = reach * reach, found = -1;
+      for (let x = lo[0]; x <= hi[0]; x++) for (let y = lo[1]; y <= hi[1]; y++) for (let z = lo[2]; z <= hi[2]; z++) {
+        const list = buckets.get(key(x, y, z));
+        if (!list) continue;
+        for (let n = 0; n < list.length; n++) {
+          const i = 3 * list[n], dx = points[i] - p.x, dy = points[i + 1] - p.y, dz = points[i + 2] - p.z, d = dx * dx + dy * dy + dz * dz;
+          if (d < best) { best = d; found = list[n]; }
+        }
+      }
+      return found;
+    },
+  };
+}
+
 function smoothAttribute(values: Float32Array, indices: Uint32Array, rounds: number) {
   const n = values.length, sum = new Float32Array(n), count = new Float32Array(n);
   for (let r = 0; r < rounds; r++) {
@@ -336,8 +421,8 @@ export function boneCutColumns(removed: ReadonlySet<number>, flapCells: readonly
 }
 
 export function cavityTumourKind(name: string) { return /core/i.test(name) ? 'tumorCore' : 'tumorRim'; }
-export const CAVITY_TUMOUR_PROVENANCE = 'Cavity wall: cortex, white matter and tumour core are drawn in distinct tones, shaded by the scan; ' +
-  'the generated tumour rim is drawn close to brain tone because an infiltrating margin is not visible to the eye.';
+export const CAVITY_TUMOUR_PROVENANCE = 'Cavity wall: tone from the engine label of the tissue behind it (cortex, white matter, generated tumour core), ' +
+  'blended over about a cell; the generated tumour rim is drawn between brain and core tone because an infiltrating margin is not sharply visible.';
 
 function geometryOf(positions: Float32Array, normals: Float32Array, indices: Uint32Array, dynamic = false) {
   const g = new THREE.BufferGeometry();
@@ -465,7 +550,7 @@ export function tileTriangles(positions: Float32Array, triangles: Uint32Array, s
 
 export class OperativeSourceScene {
   readonly group = new THREE.Group();
-  readonly cavity = new CavityClip();
+  readonly cavity = new CavityClip(CAVITY_PIA_PROBE_CELLS);
   readonly asset: OperativeSourceAsset;
   /** Every layer name this scene draws (its voxel meshes are not drawn while it is active). */
   readonly replaced = new Set<string>();
@@ -513,6 +598,8 @@ export class OperativeSourceScene {
    * no fixed bone, so source inner-table triangles bound to the fixed side there are not drawn as flecks. */
   private readonly fixedBoneClip = new CavityClip();
   private buildingFixedBone = false;
+  private cavityInward = false;
+  private cavityInside = false;
   private boneWallDisplaced = false;
   private boneField: CavityField | null = null;
   private cutBoneCells = new Set<number>();
@@ -575,14 +662,19 @@ export class OperativeSourceScene {
       const brain = ['pial', 'white', 'tumourRim', 'tumourCore', 'arachnoid'].includes(surface.name);
       const vacancyBound = brain || surface.name === 'dura';
       const triangles = surface.name === 'pial' ? surface.triangles.slice() : surface.triangles;
+      this.cavityInward = surface.name === 'pial' || surface.name === 'arachnoid';
+      this.cavityInside = surface.name === 'white' || /^tumour/.test(surface.name);
       const piece = this.piece(geometryOf(positions, normals, triangles), layer, kind, brain ? 'surface' : 'surface', surface.ownerCells.map((c, i) => (c >= 0 ? c : surface.cells[i])) as Int32Array, brain ? 'brain' : 'head');
+      this.cavityInward = false; this.cavityInside = false;
       piece.mesh.name = 'source-surface:' + surface.name;
       if (UNDER_PIA_SURFACES.has('source-surface:' + surface.name)) {
         const material = piece.mesh.material as THREE.MeshStandardMaterial;
         material.defines = {...(material.defines ?? {}), UNDER_PIA: 1};
         piece.mesh.userData.underPia = true;
       }
-      if (vacancyBound) this.bindVacancy(piece.mesh, surface.name === 'dura');
+      // Brain surfaces are clipped by the cavity field (the same field as the cavity wall), not by the
+      // engine's current vacancy: one field gives one edge. The dura keeps the vacancy clip.
+      if (vacancyBound) this.bindVacancy(piece.mesh, surface.name === 'dura', surface.name === 'dura');
       if (surface.name === 'pial') this.pialMesh = piece.mesh;
       if (surface.name === 'arachnoid') {
         this.arachnoidMesh = piece.mesh; piece.mesh.castShadow = false; piece.mesh.renderOrder = 1;
@@ -672,11 +764,13 @@ export class OperativeSourceScene {
     if (index) for (let i = 0; i < index.length; i++) if (index[i] > top) top = index[i];
     for (const [name, attribute] of Object.entries(geometry.attributes))
       if (attribute.count < count || top >= attribute.count) console.error(`source surface ${layer}/${kind}/${role}: attribute ${name} has ${attribute.count} of ${count} vertices, index reaches ${top}`);
-    if (group !== 'head' && clipCavity) this.cavity.install(material);
+    // Surfaces inside the brain (white matter, tumour) stop a little short of the wall, behind it.
+    const levelScale = this.cavityInside ? CAVITY_INSIDE_LEVEL_SCALE : 1;
+    if (group !== 'head' && clipCavity) this.cavity.install(material, undefined, this.cavityInward, levelScale);
     if (role === 'surface' && kind === 'skull') boneSurfaceFinish(material);
     if (role === 'surface' && kind === 'dura') duraSheetFinish(material);
     const mesh = new THREE.Mesh(geometry, material);
-    if (group !== 'head' && role !== 'cavity' && clipCavity) mesh.userData.removalClip = this.cavity;
+    if (group !== 'head' && role !== 'cavity' && clipCavity) { mesh.userData.removalClip = this.cavity; mesh.userData.cavityProbe = this.cavityInward; mesh.userData.cavityLevelScale = levelScale; }
     if (group === 'head' && (kind === 'skull' || kind === 'diploe') && cells.length) {
       // The high-resolution surfaces can sit outside their working-grid labels. Interpolate the
       // asset's bound bone cells on the smooth sheet; the same coordinates travel with a flap.
@@ -763,13 +857,14 @@ export class OperativeSourceScene {
 
   /** Bind a drawn tissue surface to the vacancy clip. The dura's large sheet takes the clip (and the
    * fragment discard that disables early depth rejection) only once removed dura is in the gate. */
-  private bindVacancy(mesh: THREE.Mesh, lazy = false) {
+  private bindVacancy(mesh: THREE.Mesh, lazy = false, discardVacant = true) {
+    mesh.userData.vacancyDiscard = discardVacant;
     this.vacancyBound.push(mesh);
     if (lazy) this.lazyVacancy.add(mesh);
     else this.installVacancy(mesh);
   }
   private installVacancy(mesh: THREE.Mesh) {
-    this.vacancy.install(mesh.material as THREE.Material);
+    this.vacancy.install(mesh.material as THREE.Material, mesh.userData.vacancyDiscard !== false);
     mesh.userData.vacancyClip = this.vacancy;
   }
   private readonly lazyVacancy = new Set<THREE.Mesh>();
@@ -1351,7 +1446,7 @@ export class OperativeSourceScene {
         this.pieces.splice(this.pieces.indexOf(piece), 1);
       }
       this.boneWalls = [];
-      if (field && owner) this.buildBoneWalls(field, owner, bone.transport);
+      if (field && owner) this.buildBoneWalls(field, owner, bone.transport, flapCells);
     }
     if (cutChanged || bone.displaced !== this.boneWallDisplaced) {
       this.boneWallDisplaced = bone.displaced;
@@ -1376,8 +1471,60 @@ export class OperativeSourceScene {
     }
   }
 
-  private buildBoneWalls(field: CavityField, owner: Uint16Array, transport?: ExposureBodyTransport) {
+  /** The bone cut wall: the isosurface of the cut's field, kept per fragment between the drawn outer and
+   * inner tables (signed `cutDepth` from the outer table, `cutTotal` the vault there), with the three
+   * bands of the cut face. No triangle is selected by its cell, so the rim has no cell-shaped edge: its
+   * top is where the isosurface meets the outer table, which the same field clips. The lifted flap takes
+   * the faces on its side of the cut (behind which lies a flap column). */
+  private buildBoneWalls(field: CavityField, owner: Uint16Array, transport?: ExposureBodyTransport, flapCells?: readonly number[]) {
     const surface = cavitySurface(field);
+    const relaxed = relaxCavityWall(surface.positions, surface.indices, surface.normals, 6, 0.45,
+      p => distanceToRemovedBoundary(p, this.cutBoneCells, this.shape, 1));
+    const tables = this.tableDepths(relaxed.positions, true);
+    if (!tables) return this.buildBoneWallsByCell(surface, relaxed, owner, transport);
+    smoothAttribute(tables.depth, surface.indices, 10);
+    smoothAttribute(tables.total, surface.indices, 10);
+    const [nx, ny, nz] = this.shape, spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1;
+    const flapColumns = transport && flapCells?.length ? new Set(flapCells.map(cell => Math.floor(cell / nz))) : null;
+    const sides = new Map<boolean, {indices: number[]; cells: number[]}>();
+    const {positions, normals, indices} = surface;
+    for (let t = 0; t < indices.length; t += 3) {
+      const a = indices[t], b = indices[t + 1], c = indices[t + 2];
+      // Wholly outside the vault (above the outer or below the inner table, with a cell of margin): skip.
+      if ([a, b, c].every(v => tables.depth[v] < -1) || [a, b, c].every(v => tables.depth[v] > tables.total[v] + 1)) continue;
+      // The bone behind the face (the field normal points into remaining tissue), for picks and the side.
+      let cell = -1, column = -1;
+      for (const reach of [.75, 1.25, 2, 3]) {
+        const p = [0, 1, 2].map(k => (positions[3 * a + k] + positions[3 * b + k] + positions[3 * c + k]) / 3 +
+          reach * (normals[3 * a + k] + normals[3 * b + k] + normals[3 * c + k]) / 3);
+        const [x, y, z] = p.map(Math.round);
+        if (x < 0 || x >= nx || y < 0 || y >= ny || z < 0 || z >= nz) break;
+        const at = (x * ny + y) * nz + z;
+        if (column < 0) column = x * ny + y;
+        if (this.boneRegions.has(owner[at]) && !this.cutBoneCells.has(at)) { cell = at; column = x * ny + y; break; }
+      }
+      const onFlap = !!flapColumns && flapColumns.has(column);
+      const side = sides.get(onFlap) ?? sides.set(onFlap, {indices: [], cells: []}).get(onFlap)!;
+      side.indices.push(a, b, c); side.cells.push(cell);
+    }
+    const layer = this.layerOfKind('diploe') ?? [...this.boneRegions].map(r => this.regionName.get(r)).find(Boolean) ?? 'bone';
+    for (const [onFlap, {indices: sideIndices, cells}] of sides) {
+      const geometry = geometryOf(relaxed.positions, relaxed.normals, Uint32Array.from(sideIndices));
+      geometry.setAttribute('cutDepth', new THREE.BufferAttribute(tables.depth.map(v => v * spacing), 1));
+      geometry.setAttribute('cutTotal', new THREE.BufferAttribute(tables.total.map(v => v * spacing), 1));
+      const piece = this.piece(geometry, layer, 'skull', 'wall', new Int32Array(0), 'head');
+      cutFaceFinish(piece.mesh.material as THREE.MeshStandardMaterial, 'bone');
+      piece.mesh.name = 'source-drilled-wall:' + (onFlap ? 'flap' : 'fixed');
+      piece.mesh.userData.faceCells = Int32Array.from(cells);
+      // Its parts outside the vault are discarded per fragment; they must not cast shadows either.
+      piece.mesh.castShadow = false;
+      this.boneWalls.push({piece, onFlap});
+    }
+  }
+
+  /** Without both drawn tables: faces selected by the rest bone cell behind them (layered by column depth). */
+  private buildBoneWallsByCell(surface: ReturnType<typeof cavitySurface>, relaxed: {positions: Float32Array; normals: Float32Array},
+    owner: Uint16Array, transport?: ExposureBodyTransport) {
     const [nx, ny, nz] = this.shape;
     const groups = new Map<string, {indices: number[]; cells: number[]; layer: string; onFlap: boolean}>();
     for (let t = 0; t < surface.indices.length; t += 3) {
@@ -1406,9 +1553,7 @@ export class OperativeSourceScene {
     }
     // One wall per side, layered by depth through the bone column (outer table, diploe, inner
     // table), so the cut face shows the vault's layers, not cell-shaped patches of each label.
-    const relaxed = relaxCavityWall(surface.positions, surface.indices, surface.normals, 6, 0.45,
-      p => distanceToRemovedBoundary(p, this.cutBoneCells, this.shape, 1));
-    const depth = this.tableDepths(relaxed.positions) ?? this.boneColumnDepths(relaxed.positions, owner);
+    const depth = this.boneColumnDepths(relaxed.positions, owner);
     smoothAttribute(depth.depth, surface.indices, 6);
     smoothAttribute(depth.total, surface.indices, 6);
     const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1;
@@ -1446,7 +1591,7 @@ export class OperativeSourceScene {
   /** Depth below the drawn outer table and the drawn vault thickness at each voxel point: the outer and
    * inner table surfaces nearest in the plane (so the cut face's bands match the drawn tables and keep
    * the asset's thickness at that site). Null without both tables. */
-  private tableDepths(positions: Float32Array) {
+  private tableDepths(positions: Float32Array, signed = false) {
     const outer = this.voxel.get('skullOuter')?.positions, inner = this.voxel.get('skullInner')?.positions;
     if (!outer || !inner) return null;
     const out = this.outwardVoxel, ref = Math.abs(out[2]) > .9 ? [1, 0, 0] : [0, 0, 1];
@@ -1467,25 +1612,34 @@ export class OperativeSourceScene {
       return buckets;
     };
     const outerIndex = index(outer), innerIndex = index(inner);
+    const dura = signed ? this.voxel.get('dura')?.positions : undefined, duraIndex = dura ? index(dura) : null;
     const nearest = (table: Float32Array, buckets: Map<string, number[]>, q: number[], h: number, above: boolean) => {
-      let best = Infinity, value = NaN;
+      let best = Infinity, value = NaN, sum = 0, weight = 0;
       for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++)
         for (const i of buckets.get(`${Math.floor(q[0]) + a},${Math.floor(q[1]) + b}`) ?? []) {
           const r = plane(table, i), d = (r[0] - q[0]) ** 2 + (r[1] - q[1]) ** 2, th = height(table, i);
           // The table of this vault at this site: the nearest in plane on the expected side, within 12 cells.
           if (Math.abs(th - h) > 12 || (above ? th < h - 1 : th > h + 1)) continue;
           if (d < best) { best = d; value = th; }
+          // Signed (cut-wall) depths: a smooth height, inverse-distance weighted within 1.5 cells in plane,
+          // so the per-fragment edge where the wall leaves the vault is a smooth line, not vertex noise.
+          if (signed && d < 2.25) { const w = 1 / (d + .05); sum += w * th; weight += w; }
         }
-      return value;
+      return signed && weight > 0 ? sum / weight : value;
     };
     const count = positions.length / 3, depth = new Float32Array(count), total = new Float32Array(count);
     let found = 0;
     for (let v = 0; v < count; v++) {
       const q = plane(positions, 3 * v), h = height(positions, 3 * v);
       const top = nearest(outer, outerIndex, q, h, true), bottom = nearest(inner, innerIndex, q, h, false);
-      if (!Number.isFinite(top) || !Number.isFinite(bottom) || top <= bottom) { depth[v] = 0; total[v] = 1; continue; }
+      if (!Number.isFinite(top) || !Number.isFinite(bottom) || top <= bottom) { depth[v] = signed ? -1 : 0; total[v] = 1; continue; }
       found++;
-      depth[v] = Math.max(0, top - h); total[v] = Math.max(.5, top - bottom);
+      depth[v] = signed ? top - h : Math.max(0, top - h); total[v] = Math.max(.5, top - bottom);
+      // The cut wall ends where it meets the drawn dura, if that lies above the inner table: one clean line.
+      if (dura && duraIndex) {
+        const sheet = nearest(dura, duraIndex, q, h, false);
+        if (Number.isFinite(sheet) && sheet > bottom) total[v] = Math.max(.5, top - sheet);
+      }
     }
     return found > .5 * count ? {depth, total} : null;
   }
@@ -1526,7 +1680,16 @@ export class OperativeSourceScene {
       sameArray(previous.regions, regions, (a, b) => a.id === b.id && a.name === b.name && a.material === b.material)) return;
     this.cavityInput = {occupancy, owner, moved, removed: view.removed, regions};
     const started = performance.now();
-    if (!sameOccupancy) this.cavity.set(cavityField(occupancy, this.shape));
+    if (!sameOccupancy) {
+      // One field per cut: the wall is its isosurface and the brain surfaces are clipped by it.
+      const fieldStarted = performance.now();
+      // The open space just outside the brain over the cut belongs to the cavity: the field then crosses
+      // the pia at the mouth, so the pial edge and the wall's top are the same curve (no probe needed).
+      const wall = cavityWallField(occupancy, this.shape, this.cavityOpening(occupancy, removed));
+      this.timings.cavityFieldMs = performance.now() - fieldStarted;
+      this.cavity.set(wall?.field ?? null, wall?.level ?? CAVITY_LEVEL);
+      this.cavityVolume = wall ? {cells: wall.volumeCells, level: wall.level, removedField: wall.removedField} : null;
+    }
     for (const piece of this.cavityWalls) {
       piece.mesh.removeFromParent();
       piece.mesh.geometry.dispose();
@@ -1538,12 +1701,47 @@ export class OperativeSourceScene {
     this.cavityFilms = undefined;
     this.cavitySourceAt = undefined;
     this.fluidFloor = undefined;
-    if (this.cavity.field && owner) this.buildCavityWalls(regions, removed, occupancy, this.cavity.field, moved, owner);
+    if (this.cavity.field && owner) this.buildCavityWalls(regions, removed, this.cavity.field, this.cavity.level, moved, owner);
     this.timings.cavityMs = performance.now() - started;
   }
+  /** Removal occupancy plus the open space over the cut: the cells outside the brain (rest labels not
+   * brain or vessel, at or above the registered pia) straight above a removed brain cell along the exterior
+   * normal, up to `CAVITY_OPENING_CELLS`. The wall then continues straight through the pia instead of
+   * closing under it, so the pial edge and the wall's top are one curve. */
+  private cavityOpening(occupancy: ReadonlyMap<number, number>, removed: ReadonlySet<number>) {
+    const owner = this.owner, pia = this.voxel.get('pial');
+    if (!owner || !occupancy.size) return occupancy;
+    const [nx, ny, nz] = this.shape, out = new Map(occupancy), o = this.outwardVoxel;
+    const index = pia ? (this.pialIndex ??= bucketPoints(pia.positions, 1.5)) : null;
+    const p = new THREE.Vector3(), q = new THREE.Vector3(), n = new THREE.Vector3();
+    for (const [cell, fraction] of occupancy) {
+      if (fraction < 1) continue;
+      const x0 = Math.floor(cell / (ny * nz)), y0 = Math.floor(cell / nz) % ny, z0 = cell % nz;
+      for (let t = 1; t <= CAVITY_OPENING_CELLS; t += .5) {
+        const x = Math.round(x0 + t * o[0]), y = Math.round(y0 + t * o[1]), z = Math.round(z0 + t * o[2]);
+        if (x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz) break;
+        const c = (x * ny + y) * nz + z;
+        if (out.has(c)) continue;
+        // Retained brain above: the cut is under an intact roof here.
+        if (!removed.has(c) && (this.brainRegions.has(owner[c]) || this.vesselRegions.has(owner[c]))) break;
+        if (index && pia) {
+          const i = index.nearest(p.set(x, y, z), 3);
+          // Deep under the pia (a ventricle beside the cavity), or no pia near: not the opening.
+          if (i < 0 || q.fromArray(pia.positions, 3 * i).sub(p).dot(n.fromArray(pia.normals, 3 * i).normalize()) > 0.5) break;
+        }
+        out.set(c, 1);
+      }
+    }
+    return out;
+  }
 
-  private buildCavityWalls(regions: SurgicalView['scene']['regions'], removed: ReadonlySet<number>, occupancy: ReadonlyMap<number, number>,
-    field: CavityField, moved: SurgicalView['moved'], owner: Uint16Array) {
+  /** The engine's removed volume (cells) the cavity field encloses, and the level that matches it. */
+  cavityVolume: {cells: number; level: number; removedField: CavityField} | null = null;
+
+  /** The cavity wall: one isosurface of the cavity field (no per-cell or per-triangle selection), drawn
+   * under the pia (`cavityKeep`), coloured from the retained tissue behind it. */
+  private buildCavityWalls(regions: SurgicalView['scene']['regions'], removed: ReadonlySet<number>,
+    field: CavityField, level: number, moved: SurgicalView['moved'], owner: Uint16Array) {
     const transport = new Map(moved.filter(([source, destination]) => source !== destination && owner[source] && !removed.has(source)));
     const incoming = new Map<number, number>();
     for (const [source, destination] of transport) {
@@ -1551,6 +1749,7 @@ export class OperativeSourceScene {
       const stationary = owner[destination] && !removed.has(destination) && !transport.has(destination);
       incoming.set(destination, stationary || incoming.has(destination) ? -1 : source);
     }
+    // Picking: the retained cell behind a wall point (a transported solid may stand there now).
     const sourceAt = (destination: number) => {
       if (destination < 0) return -1;
       const source = incoming.get(destination) ?? (removed.has(destination) || transport.has(destination) ? -1 : destination);
@@ -1558,73 +1757,89 @@ export class OperativeSourceScene {
     };
     this.cavitySourceAt = sourceAt;
 
-    // Clipping follows the source materials. A transported solid can fill a removed site,
-    // and pending CUSA work moves with retained material, so the wall uses the current raster.
-    let displayedOccupancy: ReadonlyMap<number, number> = occupancy;
-    if (transport.size && [...occupancy.keys()].some(cell => incoming.has(cell) || transport.has(cell))) {
-      const displayed = new Map(occupancy);
-      for (const cell of occupancy.keys()) if (incoming.has(cell) || transport.has(cell)) displayed.delete(cell);
-      for (const [cell, fraction] of occupancy) {
-        const destination = transport.get(cell);
-        if (destination !== undefined && incoming.get(destination) === cell) displayed.set(destination, fraction);
-      }
-      const current = cavityField(displayed, this.shape);
-      if (!current) return;
-      field = current;
-      displayedOccupancy = displayed;
-    }
-
-    const point = new THREE.Vector3(), normal = new THREE.Vector3();
-    const surface = cavitySurface(field, CAVITY_LEVEL, (p, n) =>
-      sourceAt(this.cavitySideCell(point.fromArray(p), normal.fromArray(n))) >= 0);
-    const batches = new Map<number, number[]>();
-    const {positions, normals, indices} = surface;
-    // Adjacent triangles share the smoothed boundary. The solid behind each face's centre
-    // selects its appearance, even at gray and white matter transitions.
-    for (let i = 0; i < indices.length; i += 3) {
-      const a = 3 * indices[i], b = 3 * indices[i + 1], c = 3 * indices[i + 2];
-      point.set((positions[a] + positions[b] + positions[c]) / 3,
-        (positions[a + 1] + positions[b + 1] + positions[c + 1]) / 3,
-        (positions[a + 2] + positions[b + 2] + positions[c + 2]) / 3);
-      normal.set(normals[a] + normals[b] + normals[c], normals[a + 1] + normals[b + 1] + normals[c + 1],
-        normals[a + 2] + normals[b + 2] + normals[c + 2]).normalize();
-      const source = sourceAt(this.cavitySideCell(point, normal));
-      if (source < 0) continue;
-      const region = owner[source];
-      const batch = batches.get(region);
-      if (batch) batch.push(indices[i], indices[i + 1], indices[i + 2]);
-      else batches.set(region, [indices[i], indices[i + 1], indices[i + 2]]);
-    }
-    // The mesh winds toward the cavity. Keep the opposite gradient separately
-    // for locating retained tissue and orient the geometry normal for lighting.
-    // Ownership above used the level-set positions; the drawn wall is relaxed off the
-    // half-cell lattice terraces (within 0.45 cell, rim fixed) and lit by its own normals.
-    // Linked slices draw whole removed cells: the drawn wall stays within half a cell of their outline.
-    const whole = new Set<number>();
-    for (const [cell, fraction] of displayedOccupancy) if (fraction >= 1) whole.add(cell);
-    const relaxed = relaxCavityWall(positions, indices, normals, CAVITY_RELAX_ROUNDS, 0.45, p => distanceToRemovedBoundary(p, whole, this.shape, 1));
-    const lightingNormals = relaxed.normals.map(value => -value);
+    let mark = performance.now();
+    const lap = (name: string) => { const now = performance.now(); this.timings[name] = now - mark; mark = now; };
+    const {positions, normals, indices} = cavitySurface(field, level);
+    lap('cavitySurfaceMs');
+    if (!indices.length) return;
+    const count = positions.length / 3;
+    const keep = this.cavityKeep(positions, normals, removed, owner);
+    lap('cavityKeepMs');
+    const tint = this.cavityTint(positions, normals, indices, removed, owner, regions);
+    lap('cavityTintMs');
+    // The field normals point out of the removed region (into retained tissue): light the side facing the cavity.
+    const lightingNormals = normals.map(value => -value);
     const ownerNormals = new THREE.BufferAttribute(normals, 3);
-    // Depth below the cavity mouth (the rim shadows the floor) and the bleeding films, shared by the pieces.
+    // Depth below the cavity mouth (the highest drawn wall point), the rim shadowing the floor.
     const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1;
-    const depth = new THREE.BufferAttribute(cavityDepths(relaxed.positions, this.outwardVoxel, spacing), 1);
-    const blood = new THREE.BufferAttribute(new Float32Array(relaxed.positions.length / 3), 1).setUsage(THREE.DynamicDrawUsage);
-    const clot = new THREE.BufferAttribute(new Float32Array(relaxed.positions.length / 3), 1).setUsage(THREE.DynamicDrawUsage);
-    this.cavityFilms = {positions: relaxed.positions, blood, clot, key: ''};
-    for (const {id, name, material} of regions) {
-      const batch = batches.get(id);
-      if (!batch) continue;
-      const kind = material === 'tumor' ? cavityTumourKind(name) : this.cavityLayerKinds.get(name) ?? material;
-      const geometry = geometryOf(relaxed.positions, lightingNormals, Uint32Array.from(batch));
-      geometry.setAttribute('cavityDepth', depth);
-      geometry.setAttribute('bloodFilm', blood);
-      geometry.setAttribute('clotFilm', clot);
-      const piece = this.piece(geometry, name, kind, 'cavity', new Int32Array(), 'brain', undefined, false);
-      cavityWallFinish(piece.mesh.material as THREE.MeshStandardMaterial);
-      piece.mesh.name = 'source-cavity-wall';
-      piece.mesh.userData.cavityOwnerNormals = ownerNormals;
-      this.cavityWalls.push(piece);
+    const depths = cavityDepths(positions, this.outwardVoxel, spacing, keep);
+    const blood = new THREE.BufferAttribute(new Float32Array(count), 1).setUsage(THREE.DynamicDrawUsage);
+    const clot = new THREE.BufferAttribute(new Float32Array(count), 1).setUsage(THREE.DynamicDrawUsage);
+    this.cavityFilms = {positions, blood, clot, key: ''};
+    const geometry = geometryOf(positions, lightingNormals, indices);
+    geometry.setAttribute('cavityDepth', new THREE.BufferAttribute(depths, 1));
+    geometry.setAttribute('cavityKeep', new THREE.BufferAttribute(keep, 1));
+    geometry.setAttribute('wallTint', new THREE.BufferAttribute(tint, 3));
+    geometry.setAttribute('bloodFilm', blood);
+    geometry.setAttribute('clotFilm', clot);
+    const cortex = regions.find(r => /cortex/i.test(r.name)) ?? regions.find(r => this.brainRegions.has(r.id));
+    const layer = cortex?.name ?? 'cavity';
+    const piece = this.piece(geometry, layer, this.cavityLayerKinds.get(layer) ?? 'cortex', 'cavity', new Int32Array(), 'brain', undefined, false);
+    cavityWallFinish(piece.mesh.material as THREE.MeshStandardMaterial);
+    piece.mesh.name = 'source-cavity-wall';
+    piece.mesh.userData.cavityOwnerNormals = ownerNormals;
+    // A deep narrow pit self-shadows into dark seams under the near-coaxial lamp; the depth term shades it.
+    piece.mesh.castShadow = false;
+    this.cavityWalls.push(piece);
+  }
+
+  /** Per wall vertex keep value (`cavityWallKeep`) against the registered rest pia. */
+  private cavityKeep(positions: Float32Array, normals: Float32Array, removed: ReadonlySet<number>, owner: Uint16Array) {
+    const pia = this.voxel.get('pial');
+    const keep = pia ? cavityWallKeep(positions, normals, pia.positions, pia.normals, this.pialIndex ??= bucketPoints(pia.positions, 1.5))
+      : new Float32Array(positions.length / 3).fill(4);
+    // With no pia nearby, a face whose far side (out of the removed region) is not retained brain is the
+    // field's open top: not drawn.
+    const [nx, ny, nz] = this.shape;
+    for (let v = 0; v < keep.length; v++) {
+      if (keep[v] < 4) continue;
+      const [x, y, z] = [0, 1, 2].map(a => Math.round(positions[3 * v + a] + 0.75 * normals[3 * v + a]));
+      const cell = x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz ? -1 : (x * ny + y) * nz + z;
+      if (cell < 0 || removed.has(cell) || !(this.brainRegions.has(owner[cell]) || this.vesselRegions.has(owner[cell]))) keep[v] = -1;
     }
+    return keep;
+  }
+  private pialIndex?: ReturnType<typeof bucketPoints>;
+
+  /** Per wall vertex colour (linear RGB) from the engine labels of the retained cells behind it, weighted
+   * by distance and smoothed over the wall (about a cell) so tissue boundaries are soft curves. */
+  private cavityTint(positions: Float32Array, normals: Float32Array, indices: Uint32Array, removed: ReadonlySet<number>, owner: Uint16Array,
+    regions: SurgicalView['scene']['regions']) {
+    const [nx, ny, nz] = this.shape, count = positions.length / 3, tint = new Float32Array(3 * count);
+    const palette = Object.fromEntries(Object.entries(CAVITY_TISSUE_COLORS).map(([k, hex]) => [k, new THREE.Color(hex)])) as Record<CavityTissue, THREE.Color>;
+    const classOf = new Map(regions.map(r => [r.id, cavityTissueClass(r.name, r.material)]));
+    const fallback = palette.cortex;
+    for (let v = 0; v < count; v++) {
+      let r = 0, g = 0, b = 0, w = 0;
+      for (const t of [.6, 1.1, 1.7, 2.4]) for (const [ox, oy, oz] of [[0, 0, 0], [.5, 0, 0], [-.5, 0, 0], [0, .5, 0], [0, -.5, 0], [0, 0, .5], [0, 0, -.5]]) {
+        const x = Math.round(positions[3 * v] + t * normals[3 * v] + ox), y = Math.round(positions[3 * v + 1] + t * normals[3 * v + 1] + oy),
+          z = Math.round(positions[3 * v + 2] + t * normals[3 * v + 2] + oz);
+        if (x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz) continue;
+        const cell = (x * ny + y) * nz + z;
+        if (removed.has(cell) || !this.brainRegions.has(owner[cell])) continue;
+        const c = palette[classOf.get(owner[cell]) ?? 'cortex'], weight = 1 / t;
+        r += weight * c.r; g += weight * c.g; b += weight * c.b; w += weight;
+      }
+      const c = w > 0 ? [r / w, g / w, b / w] : [fallback.r, fallback.g, fallback.b];
+      tint[3 * v] = c[0]; tint[3 * v + 1] = c[1]; tint[3 * v + 2] = c[2];
+    }
+    for (let channel = 0; channel < 3; channel++) {
+      const values = new Float32Array(count);
+      for (let v = 0; v < count; v++) values[v] = tint[3 * v + channel];
+      smoothAttribute(values, indices, 8);
+      for (let v = 0; v < count; v++) tint[3 * v + channel] = values[v];
+    }
+    return tint;
   }
 
   /** Spots, streaks and clots on the cavity wall from the engine's ooze cells (rest frame, like the wall). */
@@ -1686,9 +1901,10 @@ export class OperativeSourceScene {
     const rest=new THREE.Vector3(),normal=new THREE.Vector3(),display=new THREE.Vector3(),delta=new THREE.Vector3();
     for(const {mesh} of this.cavityWalls){
       const position=mesh.geometry.getAttribute('position'),normals=mesh.userData.cavityOwnerNormals as THREE.BufferAttribute;
-      const indices=mesh.geometry.getIndex();
+      const indices=mesh.geometry.getIndex(),keep=mesh.geometry.getAttribute('cavityKeep') as THREE.BufferAttribute|undefined;
       if(!indices||!normals||triangles.length+indices.count/3>limit)return undefined;
-      for(let offset=0;offset<indices.count;offset+=3)triangles.push([0,1,2].map(vertex=>{
+      // Only the drawn wall (under the pia) carries fluid.
+      for(let offset=0;offset<indices.count;offset+=3)if(!keep||[0,1,2].some(k=>keep.getX(indices.getX(offset+k))>=0))triangles.push([0,1,2].map(vertex=>{
         const index=indices.getX(offset+vertex);
         rest.fromBufferAttribute(position,index);normal.fromBufferAttribute(normals,index);display.copy(rest);
         if(grid)display.add(sampleBrainShiftGrid(grid,rest,delta));
@@ -1805,7 +2021,7 @@ export class OperativeSourceScene {
     const faceCells = mesh.userData.faceCells as Int32Array | undefined;
     if (faceCells) {
       const cell = faceCells[hit.faceIndex ?? -1];
-      if (cell === undefined || this.removedSourceCells.has(cell)) return null;
+      if (cell === undefined || cell < 0 || this.removedSourceCells.has(cell) || outsideVault(mesh, hit)) return null;
       const region = this.owner?.[cell];
       return {cell, point: centre(cell), layer: (region ? this.regionName.get(region) : undefined) ?? mesh.userData.compartment};
     }
@@ -1822,11 +2038,13 @@ export class OperativeSourceScene {
         if (!weights) return null;
         coordinate = THREE.Triangle.getInterpolatedAttribute(source, a, b, c, weights, new THREE.Vector3());
       }
-      if (clip.removed(coordinate.toArray())) return null;
+      const normal = mesh.userData.cavityProbe && hit.face && hit.barycoord ? THREE.Triangle.getInterpolatedAttribute(mesh.geometry.getAttribute('normal') as THREE.BufferAttribute,
+        hit.face.a, hit.face.b, hit.face.c, hit.barycoord, new THREE.Vector3()).normalize().toArray() : undefined;
+      if (clip.removed(coordinate.toArray(), normal, mesh.userData.cavityLevelScale ?? 1)) return null;
     }
     // Picking rays meet the undisplaced mesh: its rest and displayed positions coincide.
     const vacancy = mesh.userData.vacancyClip as VacancyClip | undefined;
-    if (vacancy?.field && hit.face && vacancy.removed(local.toArray(), vacancyProbe(local, mesh.geometry, hit.face, hit.barycoord))) return null;
+    if (vacancy?.field && mesh.userData.vacancyDiscard !== false && hit.face && vacancy.removed(local.toArray(), vacancyProbe(local, mesh.geometry, hit.face, hit.barycoord))) return null;
     if (vacancy && mesh.userData.underPia && vacancy.hiddenUnderPia(local.toArray())) return null;
     let best = -1, distance = Infinity;
     for (const v of [hit.face.a, hit.face.b, hit.face.c]) {
@@ -1842,6 +2060,8 @@ export class OperativeSourceScene {
 
   private resolveCavity(hit: THREE.Intersection, mesh: THREE.Mesh, {a, b, c}: THREE.Face, centre: (cell: number) => Point3) {
     if (!this.cavitySourceAt || !this.cavityWalls.some(piece => piece.mesh === mesh)) return null;
+    const keep = mesh.geometry.getAttribute('cavityKeep') as THREE.BufferAttribute | undefined, bary = hit.barycoord;
+    if (keep && bary && keep.getX(a) * bary.x + keep.getX(b) * bary.y + keep.getX(c) * bary.z < 0) return null;
     const position = mesh.geometry.getAttribute('position');
     const ownerNormals = mesh.userData.cavityOwnerNormals as THREE.BufferAttribute;
     const vertex = (i: number) => new THREE.Vector3().fromBufferAttribute(position, i);

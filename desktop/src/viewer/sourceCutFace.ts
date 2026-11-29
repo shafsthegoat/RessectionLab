@@ -62,6 +62,8 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
     let body: string;
     if (kind === 'bone') body = `
       float d=vCutDepth,t=max(vCutTotal,.01);
+      // The cut wall is the isosurface of the cut's field: only its part within the vault is bone.
+      if(d<0.||d>t)discard;
       float outer=clamp(.32*t,.8,2.2),inner=clamp(.2*t,.6,1.5);
       float s=min(1.,.85*t/(outer+inner));outer*=s;inner*=s;
       float w=.12;
@@ -89,7 +91,7 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
     shader.fragmentShader = 'varying float vCutDepth;varying float vCutTotal;varying vec3 vCutRest;' + uniforms + '\n' + FINISH + '\n' +
       shader.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\n' + condition + '{' + body + '}');
   };
-  material.customProgramCacheKey = () => key + '/cut-face-' + kind + (preserveSurface ? '/incision' : '');
+  material.customProgramCacheKey = () => key + '/cut-face-v2-' + kind + (preserveSurface ? '/incision' : '');
   material.needsUpdate = true;
 }
 

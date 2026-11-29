@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import {MeshBVH, acceleratedRaycast} from 'three-mesh-bvh';
 import type {Affine, Shape3} from './coordinates';
 import {sampleBrainShiftGrid, type BrainShiftGrid} from './brainShiftField.ts';
-import {vacancyProbe, type CavityClip, type VacancyClip} from './operativeSourceScene.ts';
+import {outsideVault, vacancyProbe, type CavityClip, type VacancyClip} from './operativeSourceScene.ts';
 
 export type EngineGroup = 'scalp' | 'bone' | 'dura' | 'brain' | 'vessel';
 export type DrawnTissue = 'scalp' | 'bone' | 'dura' | 'cortex' | 'cavity wall' | 'vessel';
@@ -95,18 +95,23 @@ function shiftedGeometry(mesh: THREE.Mesh, grid: BrainShiftGrid) {
 function discarded(mesh: THREE.Mesh, hit: THREE.Intersection) {
   if (!hit.face || !hit.barycoord) return false;
   const {a, b, c} = hit.face, bary = hit.barycoord;
+  // The cavity wall is drawn only under the pia (its per-fragment keep value).
+  const keep = mesh.geometry.getAttribute('cavityKeep') as THREE.BufferAttribute | undefined;
+  if (keep && keep.getX(a) * bary.x + keep.getX(b) * bary.y + keep.getX(c) * bary.z < 0) return true;
+  if (outsideVault(mesh, hit)) return true;
   const clip = mesh.userData.removalClip as CavityClip | undefined;
   if (clip?.field) {
     const source = mesh.geometry.getAttribute('sourceBoneVoxel') ?? mesh.geometry.getAttribute('position');
     const rest = THREE.Triangle.getInterpolatedAttribute(source as THREE.BufferAttribute, a, b, c, bary, new THREE.Vector3());
-    if (clip.removed(rest.toArray())) return true;
+    const normal = mesh.userData.cavityProbe ? THREE.Triangle.getInterpolatedAttribute(mesh.geometry.getAttribute('normal') as THREE.BufferAttribute, a, b, c, bary, new THREE.Vector3()).normalize().toArray() : undefined;
+    if (clip.removed(rest.toArray(), normal, mesh.userData.cavityLevelScale ?? 1)) return true;
   }
   const vacancy = mesh.userData.vacancyClip as VacancyClip | undefined;
   if (vacancy && mesh.userData.underPia) {
     const rest = THREE.Triangle.getInterpolatedAttribute(mesh.geometry.getAttribute('position') as THREE.BufferAttribute, a, b, c, bary, new THREE.Vector3());
     if (vacancy.hiddenUnderPia(rest.toArray())) return true;
   }
-  if (vacancy?.field) {
+  if (vacancy?.field && mesh.userData.vacancyDiscard !== false) {
     const shown = mesh.worldToLocal(hit.point.clone());
     const rest = THREE.Triangle.getInterpolatedAttribute(mesh.geometry.getAttribute('position') as THREE.BufferAttribute, a, b, c, bary, new THREE.Vector3());
     if (vacancy.removed(rest.toArray(), vacancyProbe(shown, mesh.geometry, hit.face, bary))) return true;

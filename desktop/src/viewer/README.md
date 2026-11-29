@@ -177,20 +177,34 @@ count and pick:
   it with the coarse sample field over two cells at the box faces. Without it
   the coarse samples smoothed the taper at the dural rim and drew the cortex
   up to several millimetres off the engine's tissue in a ring there.
-- Removed brain, tumour and vessel cells, plus CUSA's pending fraction, form a
-  half-cell lattice field blurred with σ = 0.25 cell
-  (`sourceCavityField.ts`); fragments of those surfaces whose rest position
-  lies where the field exceeds 0.5 are discarded, and that level set is drawn
-  as the cavity wall (surface nets), kept only where brain tissue remains
-  just outside it and shaded by the case scan. The drawn wall is relaxed off
-  the lattice terraces (`relaxCavityWall`: Taubin rounds, at most 0.45 cell,
-  open rim fixed) and never further than half a cell from the whole removed
-  cells the linked slices draw; ownership uses the unrelaxed level set. Cortex,
-  white matter and tumour core take distinct cut-face tones; the generated
-  tumour rim stays near brain tone because an infiltrating margin is not
-  visible to the eye (`CAVITY_TUMOUR_PROVENANCE`).
-- Drawn brain, tumour and dura are also withheld where the engine's *current*
-  occupancy holds nothing (`VacancyClip`): the bridge sends `sourceVacancyV1`,
+- The resection cavity is one scalar field (`cavityWallField`): removed brain,
+  tumour and vessel cells, plus CUSA's pending fraction, plus the open space
+  straight above the cut outside the brain (up to 1.5 cells along the exterior
+  normal, `CAVITY_OPENING_CELLS`), sampled on the half-cell lattice and
+  low-passed with σ = 0.7 cell, so corners round and no cell face or terrace
+  survives. Its level is chosen (within 0.38 to 0.62) so the field of the
+  removed cells alone encloses the engine's removed volume. The wall is that
+  one isosurface (surface nets, one mesh, no per-cell or per-triangle
+  selection): on the run-3 resected state (1,470 cells) the drawn wall is
+  within 0.38 mm p95 and 1.0 mm max of the engine's cell faces, rebuilt once
+  per state change (about 190 ms there, 150 ms on the earlier stages). A
+  two-cell septum keeps its sign; a one-cell slot stays open. Pia and
+  arachnoid are discarded per fragment where the *same* field exceeds the
+  *same* level (a 3-D texture, rest frame, displaced by the same brain-shift
+  lattice as the wall); white matter and tumour at 0.7 of it
+  (`CAVITY_INSIDE_LEVEL_SCALE`), so their cut edges lie just behind the wall.
+  Because the field continues through the pia, the wall is drawn per fragment
+  only under the pia (`cavityKeep`, its signed depth along the nearest pial
+  normal) and the pial edge and the wall's top are one curve; with no pia
+  nearby, faces whose far side is not retained brain are not drawn. Wall tone
+  is per vertex from the engine labels of the retained cells behind it (cortex
+  grey-pink, white matter cream, generated tumour core grey-purple, rim between
+  brain and core tone), blended over about a cell
+  (`CAVITY_TUMOUR_PROVENANCE`). The wall casts no shadow (a narrow pit
+  self-shadowed into dark seams); its depth term shades it.
+- The dura is also withheld where the engine's *current* occupancy holds nothing
+  (`VacancyClip`; brain surfaces keep only its under-pia rule, the cavity field
+  clips them): the bridge sends `sourceVacancyV1`,
   the vacancy of a box around removed drawn tissue as LEB128 run lengths (any
   resection size; about 1 to 3 kB and 1 ms on the edition-06 episode). A
   fragment is discarded where, displayed (after the brain shift), the point
@@ -214,7 +228,15 @@ count and pick:
   layered by depth through the rest bone column (outer table, diploe, inner
   table), with a floor where removal stops above the inner table and the dura
   showing where it does not. The bone sheets split exactly at the body outline
-  and no separate kerf wall or seam line is drawn for bone. A column with no
+  and no separate kerf wall or seam line is drawn for bone. The cut wall is the
+  whole isosurface of the cut's field, kept per fragment between the drawn
+  tables (signed `cutDepth` from the outer table, discarded above it and below
+  the inner table), so the rim's top edge is where the isosurface meets the
+  outer table, which the same field clips: no face is selected by its cell. The
+  table heights are inverse-distance weighted in plane and smoothed over the
+  wall, and the wall ends at the drawn dura where that lies above the inner
+  table, so its bottom edge is one smooth line. The lifted flap takes the faces
+  behind which lies a flap column. A column with no
   engine bone left under its cut opens `THROUGH_CUT_EXTRA_CELLS` (1.5) below its
   last removed cell, since the smooth inner table can sit up to a cell outside
   its grid labels; once the flap is free a single fixed cell left under a cut
@@ -233,8 +255,11 @@ count and pick:
   a fine normal perturbation (wet, slightly irregular parenchyma, no flat
   facets), and shows the engine's bed ooze: an active ooze cell is a small
   glistening red spot feeding a thin streak down the wall along gravity (the
-  engine's shift direction from the patient position), a stopped one a small
-  dull dark-brown patch. With source surfaces the scenario layer's ooze beads
+  engine's shift direction from the patient position). Where active sites are
+  denser than `OOZE_SHEEN_DENSITY` (0.25 per mm², measured with σ 1.2 mm) the
+  streaks give way to a diffuse wet red sheen following the local density.
+  Stopped sites blanch the wall to tan with small dark-brown coagulum flecks, so
+  after haemostasis the bed reads drier and paler. With source surfaces the scenario layer's ooze beads
   are not drawn. The wet coat's opacity is averaged per vertex, deepens toward
   the lowest point along gravity, and carries a fine normal ripple so the lamp
   gives glints, not a square highlight. The ripple and the wall jitter are

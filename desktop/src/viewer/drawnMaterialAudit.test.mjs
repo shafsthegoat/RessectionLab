@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
+import {distanceToRemovedBoundary} from './sourceCavityField.ts';
 import {OperativeSourceScene} from './operativeSourceScene.ts';
 import {AUDIT_LIMIT_MM, auditRay, drawnTissue, engineGroup, firstEngine, rayGrid, summarizeAudit} from './drawnMaterialAudit.ts';
 
@@ -91,8 +92,11 @@ test('removed tissue is not drawn: the clipped pia gives way to the cavity wall 
   // The engine's floor is the top of z = 2 (2.5); the wall stays within half a cell of it.
   assert.ok(Math.abs(row.engineMm - 17.5) < 0.06);
   assert.ok(Math.abs(row.offsetMm) <= 0.5, String(row.offsetMm));
-  // Rays off the cell faces (a ray along a face plane is degenerate).
-  const rows = rayGrid(toRas([5.25, 5.25, 6]), new THREE.Vector3(0, 0, 1), 3, 1, 14, () => true).map(ray => auditRay(inputs, ray));
+  // Rays more than 0.3 cell (laterally) from a removed-cell face: the drawn wall may stand up to its bound
+  // (p95 1, max 1.5 cells) off a face, so a ray grazing the face can pass the rounded pial edge.
+  const gone = new Set(removed), toVoxel = new THREE.Matrix4().set(...affine.flat()).invert();
+  const clear = ray => distanceToRemovedBoundary(ray.origin.clone().applyMatrix4(toVoxel).setZ(4.5).toArray(), gone, shape, 2) > .3;
+  const rows = rayGrid(toRas([5.25, 5.25, 6]), new THREE.Vector3(0, 0, 1), 3, .5, 14, () => true).filter(clear).map(ray => auditRay(inputs, ray));
   const summary = summarizeAudit(rows);
   for (const tissue of Object.keys(summary)) {
     assert.ok(summary[tissue].maxMm <= AUDIT_LIMIT_MM.p95, tissue + ' ' + JSON.stringify(summary[tissue]));

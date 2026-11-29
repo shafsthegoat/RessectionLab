@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import {sourceCenter} from './exposureAnatomy.ts';
-import {CAVITY_TUMOUR_PROVENANCE, OperativeSourceScene, cavityTumourKind, decodeSourceVacancy} from './operativeSourceScene.ts';
-import {distanceToRemovedBoundary} from './sourceCavityField.ts';
+import {CAVITY_PIA_PROBE_CELLS, CAVITY_TUMOUR_PROVENANCE, CavityClip, OperativeSourceScene, cavityTumourKind, cavityWallKeep, decodeSourceVacancy} from './operativeSourceScene.ts';
+import {CAVITY_TISSUE_COLORS, cavityTissueClass} from './cavityWallFinish.ts';
+import {cavityEnclosedVolume, cavitySurface, cavityWallField, distanceToRemovedBoundary, sampleCavity} from './sourceCavityField.ts';
 import {operativeSurfaceStyle} from './operativeMaterial.ts';
 import {BrainShiftDisplay, sampleBrainShiftGrid} from './brainShiftField.ts';
 import {transformPoint} from './coordinates.ts';
@@ -49,29 +50,40 @@ function fixture() {
   return {scene, update, pick, hits};
 }
 
-test('cavity faces use the surviving gray, white and rim owners; core reads differently, rim stays near brain tone', () => {
+test('the cavity wall is one mesh whose tone follows the tissue behind it; picks keep the retained owner', () => {
   const {scene, update, pick} = fixture();
   update();
-  const materials = new Map(scene.cavityMeshes.map(mesh => [mesh.userData.compartment, mesh.material.color.clone()]));
-  assert.deepEqual([...materials.keys()], layers.map(layer => layer.name));
+  assert.equal(scene.cavityMeshes.length, 1);
+  const wall = scene.cavityMeshes[0], tint = wall.geometry.getAttribute('wallTint'), position = wall.geometry.getAttribute('position');
+  const colour = hex => new THREE.Color(hex);
   const gap = (a, b) => Math.hypot(a.r - b.r, a.g - b.g, a.b - b.b);
-  // The infiltrating rim is drawn close to the cortex (stated in the provenance note), never identical
-  // to white matter; the tumour core has its own tone, apart from both.
-  assert.ok(gap(materials.get('Cerebral cortex'), materials.get('Tumour rim')) < .05);
-  assert.ok(gap(materials.get('Cerebral cortex'), materials.get('Cerebral white matter')) > .15);
-  assert.match(CAVITY_TUMOUR_PROVENANCE, /rim is drawn close to brain tone because an infiltrating margin is not visible/);
-  assert.equal(cavityTumourKind('Tumour core'), 'tumorCore');
-  const core = new THREE.Color(operativeSurfaceStyle('tumorCore', ordinary).color);
-  for (const kind of ['grayMatter', 'whiteMatter', 'tumorRim']) assert.ok(gap(core, new THREE.Color(operativeSurfaceStyle(kind, ordinary).color)) > .08, kind);
+  // Wall points over the floor (z 4.5) behind each column of tissue take that tissue's tone.
+  const near = (x) => {
+    let best = null, d = Infinity;
+    for (let v = 0; v < position.count; v++) {
+      const e = Math.hypot(position.getX(v) - x, position.getY(v) - 7, position.getZ(v) - 4.6);
+      if (e < d) { d = e; best = new THREE.Color(tint.getX(v), tint.getY(v), tint.getZ(v)); }
+    }
+    return best;
+  };
+  // (The fixture's floor lies one cell over a white layer, so each tone is blended with white.)
+  const nearest = (c) => Object.entries(CAVITY_TISSUE_COLORS).sort((a, b) => gap(c, colour(a[1])) - gap(c, colour(b[1])))[0][0];
+  assert.equal(nearest(near(2.5)), 'cortex');
+  assert.equal(nearest(near(6.5)), 'white');
+  // Behind the tumour rim the wall is duller than over cortex (both over the same white layer).
+  assert.ok(gap(near(11), near(2.5)) > .03 && near(11).r < near(2.5).r);
+  assert.ok(gap(colour(CAVITY_TISSUE_COLORS.cortex), colour(CAVITY_TISSUE_COLORS.white)) > .15);
+  assert.ok(gap(colour(CAVITY_TISSUE_COLORS.tumour), colour(CAVITY_TISSUE_COLORS.cortex)) > .08);
+  assert.match(CAVITY_TUMOUR_PROVENANCE, /tumour rim is drawn between brain and core tone/);
+  assert.equal(cavityTissueClass('Tumour core', 'tumor'), 'tumour');
+  assert.equal(cavityTissueClass('Tumour rim', 'tumor'), 'tumourRim');
+  assert.equal(cavityTissueClass('Cerebral white matter', 'soft_tissue'), 'white');
   assert.ok(scene.summary().cavityTriangles > 0);
   assert.equal(scene.scenarioSurfaces().size, 0);
-  for (const [x, layer] of [[3, layers[0].name], [5, layers[1].name], [10, layers[2].name]]) {
+  for (const [x, layer] of [[3, layers[0].name], [6, layers[1].name], [10, layers[2].name]]) {
     const cell = index(x, 7, 4);
     assert.deepEqual(pick(x, 7), {cell, point: centre(cell), layer});
   }
-  scene.appearance(layer => layer !== 'Tumour rim', () => {}, false, []);
-  assert.equal(pick(10, 7), null);
-  assert.equal(pick(5, 7)?.layer, layers[1].name);
   scene.dispose();
 });
 
@@ -99,15 +111,15 @@ test('cavity lighting follows the wound face while both sides resolve the same r
       triangles++;
     }
   }
-  assert.equal(triangles, 588);
+  assert.ok(triangles > 200, String(triangles));
 
   const ray = (z, direction) => new THREE.Raycaster(
     new THREE.Vector3(...transformPoint(affine, [6.2, 6.3, z])), new THREE.Vector3(0, 0, direction), 0, 1.5,
   ).intersectObjects(meshes, false)[0];
   const doCheck = (hit, expectedNormal) => {
     const cell = index(6, 6, 4);
-    assert.ok(hit?.face?.normal.z > 0.99);
-    assert.ok(hit.normal.z * expectedNormal > 0.99);
+    assert.ok(hit?.face?.normal.z > 0.9);
+    assert.ok(hit.normal.z * expectedNormal > 0.9);
     assert.deepEqual(scene.resolve(hit, centre), {cell, point: centre(cell), layer: layers[1].name});
   };
   for (const mesh of meshes) mesh.material.side = THREE.FrontSide;
@@ -356,7 +368,8 @@ test('rays follow the shifted cavity wall and resolve ownership on the original 
     shift.latticeSamples.push({positionRasMm: centre(index(x, y, z)), displacementMm: [0, -peak * (0.65 + 0.025 * x), 0]});
   assert.ok(display.update(shift, affine));
   scene.syncCavityShift(display);
-  const [visible] = hits(-0.6, 7);
+  // The first drawn hit (the wall's open top above the brain is not drawn and does not resolve).
+  const visible = hits(-0.6, 7).find(hit => scene.resolve(hit, centre));
   assert.ok(visible?.face && visible.barycoord && visible.point.y < -20);
   assert.deepEqual(scene.resolve(visible, centre), {cell: graySource, point: centre(graySource), layer: layers[0].name});
   const shiftedOwner = pick(3, 7);
@@ -383,7 +396,7 @@ test('rays follow the shifted cavity wall and resolve ownership on the original 
   display.dispose();
 });
 
-test('a 12 mm debulking cavity across cortex, white matter and tumour: distinct faces, half-cell outline, scalable', () => {
+test('a 12 mm debulking cavity across cortex, white matter and tumour: one isosurface, matched volume, bounded outline, soft tones', () => {
   const grid = [40, 40, 40], gid = (x, y, z) => (x * grid[1] + y) * grid[2] + z;
   const owner = new Uint16Array(grid[0] * grid[1] * grid[2]);
   // Cortex ribbon z 24..26 over white matter, a tumour core below; brain fills z <= 26.
@@ -402,22 +415,85 @@ test('a 12 mm debulking cavity across cortex, white matter and tumour: distinct 
   const started = performance.now();
   scene.update({stateId: 'd', scene: {sceneId: 'd', shape: grid, affine: identity, regions: regs}, removed, moved: []});
   const elapsed = performance.now() - started;
-  const walls = scene.cavityMeshes;
-  const kinds = new Map(walls.map(m => [m.userData.compartment, m.material.color.getHexString()]));
-  assert.deepEqual([...kinds.keys()].sort(), regs.map(r => r.name).sort());
-  // Grey cortex rim, paler white matter, tumour core apart from both.
-  assert.equal(new Set(kinds.values()).size, 3);
-  const removedSet = new Set(removed);
-  let worst = 0, triangles = 0;
-  for (const mesh of walls) {
-    triangles += mesh.geometry.getIndex().count / 3;
-    const position = mesh.geometry.getAttribute('position');
-    for (let v = 0; v < position.count; v += 7) worst = Math.max(worst, distanceToRemovedBoundary([position.getX(v), position.getY(v), position.getZ(v)], removedSet, grid));
+  const [wall] = scene.cavityMeshes;
+  assert.equal(scene.cavityMeshes.length, 1);
+  // The level encloses the engine's removed volume (within 3 %).
+  const enclosed = cavityEnclosedVolume(scene.cavityVolume.removedField, scene.cavity.level);
+  assert.ok(Math.abs(enclosed / removed.length - 1) < .03, `${enclosed} of ${removed.length}`);
+  // Drawn wall to the engine's cell faces: p95 within 1.0 and max within 1.5 cells (1 mm here).
+  const removedSet = new Set(removed), position = wall.geometry.getAttribute('position'), keep = wall.geometry.getAttribute('cavityKeep');
+  const ds = [];
+  for (let v = 0; v < position.count; v++) if (keep.getX(v) >= 0) ds.push(distanceToRemovedBoundary([position.getX(v), position.getY(v), position.getZ(v)], removedSet, grid, 3));
+  ds.sort((a, b) => a - b);
+  assert.ok(ds[Math.floor(.95 * ds.length)] <= 1 && ds.at(-1) <= 1.5, `p95 ${ds[Math.floor(.95 * ds.length)]} max ${ds.at(-1)}`);
+  // The open top above the brain is not drawn.
+  for (let v = 0; v < position.count; v++) if (position.getZ(v) > 27) assert.ok(keep.getX(v) < 0);
+  // Tones: cortex, white and tumour all present, and no jump across any wall edge larger than a
+  // fraction of the cortex-white difference (blended over about a cell, no cell-face panels).
+  const tint = wall.geometry.getAttribute('wallTint'), index = wall.geometry.getIndex();
+  const colour = v => new THREE.Color(tint.getX(v), tint.getY(v), tint.getZ(v));
+  const classes = new Set();
+  for (let v = 0; v < tint.count; v++) {
+    const c = colour(v);
+    classes.add(Object.entries(CAVITY_TISSUE_COLORS).sort((a, b) => gapOf(c, new THREE.Color(a[1])) - gapOf(c, new THREE.Color(b[1])))[0][0]);
   }
-  assert.ok(worst <= 0.5 + 1e-6, `outline ${worst}`);
-  assert.ok(triangles > 1000 && triangles < 60000, String(triangles));
+  assert.ok(['cortex', 'white', 'tumour'].every(k => classes.has(k)), [...classes].join());
+  const span = gapOf(new THREE.Color(CAVITY_TISSUE_COLORS.cortex), new THREE.Color(CAVITY_TISSUE_COLORS.white));
+  let jump = 0;
+  for (let t = 0; t < index.count; t += 3) for (let k = 0; k < 3; k++)
+    jump = Math.max(jump, gapOf(colour(index.getX(t + k)), colour(index.getX(t + (k + 1) % 3))));
+  assert.ok(jump < .4 * span, `edge jump ${jump} of ${span}`);
   assert.ok(elapsed < 4000, `${elapsed} ms`);
   scene.dispose();
+});
+const gapOf = (a, b) => Math.hypot(a.r - b.r, a.g - b.g, a.b - b.b);
+
+test('a two-cell septum between two slots survives the low-pass; a one-cell slot stays open', () => {
+  const grid = [30, 30, 30], gid = (x, y, z) => (x * grid[1] + y) * grid[2] + z;
+  const occupancy = new Map();
+  // Slots x 8..11 and 14..17 (septum x 12..13, two cells), y 8..20, z 8..20; a lone one-cell slot at x 22.
+  for (let y = 8; y <= 20; y++) for (let z = 8; z <= 20; z++) {
+    for (const x of [8, 9, 10, 11, 14, 15, 16, 17, 22]) occupancy.set(gid(x, y, z), 1);
+  }
+  const {field, level} = cavityWallField(occupancy, grid);
+  assert.ok(sampleCavity(field, [12.5, 14, 14]) < level, 'septum kept');
+  assert.ok(sampleCavity(field, [22, 14, 14]) > level, 'thin slot open');
+  let target = 0; for (const v of occupancy.values()) target += v;
+  assert.ok(Math.abs(cavityEnclosedVolume(field, level) / target - 1) < .03);
+});
+
+test('mouth: the wall top under a pia meets the pial clip edge; no pial point inside the field is drawn', () => {
+  // A pia plane at z = 12.2 (outward +z) over a removed box x 5..14, y 5..14, z 4..12.
+  const grid = [24, 24, 24], gid = (x, y, z) => (x * grid[1] + y) * grid[2] + z;
+  const occupancy = new Map();
+  for (let x = 5; x <= 14; x++) for (let y = 5; y <= 14; y++) for (let z = 4; z <= 12; z++) occupancy.set(gid(x, y, z), 1);
+  const {field, level} = cavityWallField(occupancy, grid);
+  const {positions, normals, indices} = cavitySurface(field, level);
+  const pia = [], piaNormals = [];
+  for (let x = 0; x <= 20; x += .4) for (let y = 0; y <= 20; y += .4) { pia.push(x, y, 12.2); piaNormals.push(0, 0, 1); }
+  const pialPositions = Float32Array.from(pia), pialNormals = Float32Array.from(piaNormals);
+  const keep = cavityWallKeep(positions, normals, pialPositions, pialNormals);
+  const clip = new CavityClip(CAVITY_PIA_PROBE_CELLS);
+  clip.set(field, level);
+  // The pia's clip edge: along y = 9.5, where the probe point under it crosses the level.
+  const piaRemoved = x => clip.removed([x, 9.5, 12.2], [0, 0, 1]);
+  let edge = null;
+  for (let x = 0; x < 9.5; x += .01) if (piaRemoved(x)) { edge = x; break; }
+  assert.ok(edge !== null);
+  // Wall rim on the same line: where keep crosses zero on wall triangles near y = 9.5, x < 9.5.
+  let worst = 0, found = 0;
+  for (let t = 0; t < indices.length; t += 3) for (let k = 0; k < 3; k++) {
+    const a = indices[t + k], b = indices[t + (k + 1) % 3];
+    if ((keep[a] < 0) === (keep[b] < 0)) continue;
+    const f = keep[a] / (keep[a] - keep[b]), q = [0, 1, 2].map(i => positions[3 * a + i] + f * (positions[3 * b + i] - positions[3 * a + i]));
+    if (Math.abs(q[1] - 9.5) > .5 || q[0] > 9.5) continue;
+    found++;
+    worst = Math.max(worst, Math.abs(q[0] - edge));
+  }
+  assert.ok(found > 0);
+  assert.ok(worst <= .3, `rim ${worst} from the pial edge`);
+  // No drawn pial point over the cavity interior; pia outside the opening stays.
+  assert.ok(piaRemoved(9.5) && !piaRemoved(2));
 });
 
 test('the outer surface of the generated tumour is drawn only beside removal in the ordinary microscope', () => {
