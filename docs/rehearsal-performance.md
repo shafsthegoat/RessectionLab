@@ -50,6 +50,30 @@ states, covering 244 commands. The local index binds the raw receipts,
 frozen inputs, exact driver, release and per-command paired results.
 [Same-case timing evidence](../testcases/outputs/surgical-realism-20261128-continuation/timeline/2026-11-28-06-material-solids-and-source-lumens/measurements/interaction/same-case/index.json).
 
+Two subsequent native changes reuse capsule geometry during collision queries
+and prove the byte budget of ordinary built-in JSON values before streaming a
+response. An unsupported value still takes the original encoding path. The
+combined build reproduced the verified 27-action opening and 28-action
+canonical snapshots. It also completed nine fresh hidden desktop runs, with
+244 saved boundaries. Per-input timing ended at the GPU fence for the
+accepted state. Each of the four alternating pairs improved on both the
+overall opening and the scalpel subset.
+
+| Recovered opening | Inputs per build | Matched baseline median / p95 (ms) | Combined build median / p95 (ms) |
+| --- | ---: | ---: | ---: |
+| All guided commands | 96 | 233.9 / 819.6 | 170.1 / 739.5 |
+| Scalp applications | 68 | 220.5 / 1,069.9 | 169.3 / 1,011.1 |
+
+These p95 values clear the earlier recovered controls of 750.5 and
+1,030.6 ms. The separate canonical run measured 269.5 / 901.4 ms for all
+25 inputs and 259.4 / 1,229.9 ms for 17 scalpel applications. Its p95
+remains 29.7 ms and 7.2 ms above the best prior canonical result,
+respectively. The recorded camera settings matched on every recovered input.
+The maximum numeric difference across those rendered frame cameras was
+1.14 × 10⁻¹³. All nine host records found the separately monitored viewer
+absent. The focal vessel-withdrawal comparison below has a different workload.
+[Matched release measurements](../testcases/outputs/surgical-realism-20261128-continuation/interaction-06-combined-same-case/balanced-combined-z12-result.json)
+
 ### Exposed-vessel instrument response
 
 Four alternating pairs of fresh hidden desktops opened a verified warm

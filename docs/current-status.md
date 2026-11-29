@@ -306,6 +306,42 @@ the same 293-action snapshot. The owner retained both the
 4/5 minimum in each realism domain and the input-to-visible no-regression gate.
 [Opening and exposed-vessel measurements](rehearsal-performance.md#opening-response-on-the-source-supported-lumen-release)
 
+The subsequently qualified capsule and JSON changes brought the recovered
+opening to 170.1 / 739.5 ms median / p95, versus 233.9 / 819.6 ms in the
+matched baseline. The scalp subset reached 169.3 / 1,011.1 ms versus
+220.5 / 1,069.9 ms. Both cleared their historical tail thresholds. The
+25-input canonical control still exceeded its best historical p95 by
+29.7 ms overall and 7.2 ms for scalp applications. At the same accepted
+excavation, a separate renderer correction turned the wall's lighting
+normals toward the cavity. The margin remained difficult to identify in
+the ordinary microscope at both sizes.
+[Matched opening measurements](rehearsal-performance.md#opening-response-on-the-source-supported-lumen-release) · [Cavity images](../testcases/outputs/surgical-realism-20261128-continuation/material-followup/cavity-lighting-ab/native-optical-review/native-cavity-crop-pairs.png)
+
+The next run uses the same acquired CTRL_1277 anatomy, estimated skull and
+generated lesion. Its intact case hash is
+`4607feffcbc45eb6ac2d97b6cc3aff701e1fa7e81ee9973f23ccd42d23251d44`.
+The 83 source surface arrays and the volume archive match iteration 06.
+The release enables opposed bone-holder contact, finite suction-mouth contact
+and source tracking for deposited liquid. The ordinary operator reflected the
+scalp at action 106, completed the kerf at 176, and closed both holder cups
+around opposite faces of retained bone at 181. It transported the level flap
+and withdrew from the parked bone at 187. The edge route was planned from the
+simulated bone geometry and checked against the complete assembly during
+execution. Margin work, closure and the complete measured run are pending.
+
+On this intact case both backends found solid interior contact in the skull,
+cortex, white matter and generated tumour rim and core. At the middle of the
+short pressure-assigned interval on path 494, eight radial samples passed
+from a clear bore into vessel wall. Its model flow was 0.3998 mm³/s under
+the assigned pressures. No other path has assigned flow. Reinspection of
+iteration 06 identified 1.680 mm³ of exposed liquid return in two separate
+20 s windows, 22 s apart. Each window fell below the earlier operator's
+single-window threshold. Four of the same columns refilled. The revised
+operator must account for that recurrence before closing. A dressing can
+hide the bed beneath it, so even a stable exposed edge leaves central
+haemostasis unknown.
+[Intact-material readback](../testcases/outputs/surgical-realism-20261128-continuation/material-followup/intact-material-cpp.json) · [Exposed-field readback](../testcases/outputs/surgical-realism-20261128-continuation/material-followup/exposed-return-f3-audit.json)
+
 ## Interactive operative practice
 
 A verified generated checkpoint can start a separate editable episode. The child retains its source, target, physical model, action prefix and original target volume. In Rehearse, mouse or keyboard input proposes an instrument pose. Place, move, activate, apply and withdraw send checked actions to the engine. A contact-limited advance leaves the instrument at its accepted endpoint. Saving and reopening restores the independent episode. [Practice from an accepted state](desktop-workflow.md#practice-from-an-accepted-engine-state)
