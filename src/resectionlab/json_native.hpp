@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -109,6 +110,97 @@ inline bool guard_matches(PyObject* guard) {
         }
     }
     return true;
+}
+
+constexpr std::size_t budget_depth_limit = 64;
+constexpr std::size_t budget_node_limit = 1000000;
+
+enum class BudgetProof { fits, exceeds_bound, unsupported };
+
+struct BudgetWalker {
+    explicit BudgetWalker(std::size_t limit) : remaining(limit) {}
+
+    std::size_t remaining;
+    std::size_t nodes = 0;
+    std::array<PyObject*, budget_depth_limit> containers{};
+
+    BudgetProof add(std::size_t bytes) {
+        if (bytes > remaining) return BudgetProof::exceeds_bound;
+        remaining -= bytes;
+        return BudgetProof::fits;
+    }
+
+    BudgetProof scalar(PyObject* value, bool key) {
+        if (PyUnicode_CheckExact(value)) {
+            if (add(2) != BudgetProof::fits) return BudgetProof::exceeds_bound;
+            const auto length = static_cast<std::size_t>(PyUnicode_GET_LENGTH(value));
+            if (length > remaining / 12) return BudgetProof::exceeds_bound;
+            return add(12 * length);
+        }
+        const std::size_t quotes = key ? 2 : 0;
+        if (value == Py_None || value == Py_True) return add(4 + quotes);
+        if (value == Py_False) return add(5 + quotes);
+        if (PyFloat_CheckExact(value)) {
+            if (!std::isfinite(PyFloat_AS_DOUBLE(value))) return BudgetProof::unsupported;
+            return add(32 + quotes);
+        }
+        if (PyLong_CheckExact(value)) {
+            int overflow = 0;
+            const auto number = PyLong_AsLongLongAndOverflow(value, &overflow);
+            if (overflow || PyErr_Occurred()) return BudgetProof::unsupported;
+            char digits[32];
+            const auto result = std::to_chars(digits, digits + sizeof(digits), number);
+            return add(static_cast<std::size_t>(result.ptr - digits) + quotes);
+        }
+        return BudgetProof::unsupported;
+    }
+
+    BudgetProof visit(PyObject* value, std::size_t depth, bool key = false) {
+        if (++nodes > budget_node_limit) return BudgetProof::exceeds_bound;
+        const bool array = PyList_CheckExact(value);
+        const bool tuple = PyTuple_CheckExact(value);
+        const bool dict = PyDict_CheckExact(value);
+        if (key || !(array || tuple || dict)) return scalar(value, key);
+        if (depth == budget_depth_limit) return BudgetProof::exceeds_bound;
+        for (std::size_t i = 0; i < depth; ++i)
+            if (containers[i] == value) return BudgetProof::exceeds_bound;
+        containers[depth] = value;
+        const auto size = static_cast<std::size_t>(array ? PyList_GET_SIZE(value) :
+            tuple ? PyTuple_GET_SIZE(value) : PyDict_GET_SIZE(value));
+        if (size > budget_node_limit - nodes || add(size ? size + 1 : 2) != BudgetProof::fits)
+            return BudgetProof::exceeds_bound;
+        if (dict) {
+            Py_ssize_t position = 0;
+            PyObject* name;
+            PyObject* item;
+            while (PyDict_Next(value, &position, &name, &item)) {
+                auto proof = visit(name, depth + 1, true);
+                if (proof != BudgetProof::fits) return proof;
+                if (add(1) != BudgetProof::fits) return BudgetProof::exceeds_bound;
+                proof = visit(item, depth + 1);
+                if (proof != BudgetProof::fits) return proof;
+            }
+        } else {
+            for (std::size_t i = 0; i < size; ++i) {
+                const auto proof = visit(array ? PyList_GET_ITEM(value, i) : PyTuple_GET_ITEM(value, i), depth + 1);
+                if (proof != BudgetProof::fits) return proof;
+            }
+        }
+        return BudgetProof::fits;
+    }
+};
+
+inline bool builtin_json_budget_fits(pybind11::handle value, pybind11::handle limit) {
+    if (!PyLong_CheckExact(limit.ptr())) return false;
+    int overflow = 0;
+    const auto size = PyLong_AsLongLongAndOverflow(limit.ptr(), &overflow);
+    if (PyErr_Occurred()) throw pybind11::error_already_set();
+    if (overflow || size < 0) return false;
+    // Keep borrowed references under the GIL. This walk calls no Python hooks
+    // and allocates no encoded string. A decline retains the stock proof.
+    const auto result = BudgetWalker(static_cast<std::size_t>(size)).visit(value.ptr(), 0);
+    if (PyErr_Occurred()) throw pybind11::error_already_set();
+    return result == BudgetProof::fits;
 }
 
 class CanonicalWriter {
@@ -287,6 +379,9 @@ inline pybind11::object canonical_json_digest(pybind11::handle value, pybind11::
 }  // namespace resectionlab_json
 
 inline void bind_canonical_json(pybind11::module_& module) {
+    module.attr("JSON_BUDGET_VERSION") = 1;
+    module.def("builtin_json_budget_fits", &resectionlab_json::builtin_json_budget_fits,
+               pybind11::arg("value"), pybind11::arg("limit"));
     module.def("canonical_json_digest", &resectionlab_json::canonical_json_digest,
         pybind11::arg("value"), pybind11::arg("sha256"), pybind11::arg("fallback_marker"),
         pybind11::arg("allow_tuple") = false, pybind11::arg("max_depth") = 32,
