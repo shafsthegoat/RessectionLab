@@ -102,6 +102,10 @@ function discarded(mesh: THREE.Mesh, hit: THREE.Intersection) {
     if (clip.removed(rest.toArray())) return true;
   }
   const vacancy = mesh.userData.vacancyClip as VacancyClip | undefined;
+  if (vacancy && mesh.userData.underPia) {
+    const rest = THREE.Triangle.getInterpolatedAttribute(mesh.geometry.getAttribute('position') as THREE.BufferAttribute, a, b, c, bary, new THREE.Vector3());
+    if (vacancy.hiddenUnderPia(rest.toArray())) return true;
+  }
   if (vacancy?.field) {
     const shown = mesh.worldToLocal(hit.point.clone());
     const rest = THREE.Triangle.getInterpolatedAttribute(mesh.geometry.getAttribute('position') as THREE.BufferAttribute, a, b, c, bary, new THREE.Vector3());

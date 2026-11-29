@@ -1331,6 +1331,55 @@ def _arachnoid(context, parenchyma, arrays, rows, tolerance):
     return points, faces, row
 
 
+UNDER_PIA_MM = .5
+
+
+def _subdivide(points, faces, *, max_edge_mm, levels):
+    """Midpoint (1 to 4) subdivision of faces with an edge longer than ``max_edge_mm``, ``levels`` times."""
+    points, faces = np.asarray(points, float), np.asarray(faces, np.int64)
+    for _ in range(levels):
+        length = np.max(np.linalg.norm(points[faces] - points[np.roll(faces, -1, axis=1)], axis=2), axis=1)
+        split = length > max_edge_mm
+        if not split.any():
+            break
+        chosen = faces[split]
+        edges = np.sort(np.concatenate([chosen[:, [0, 1]], chosen[:, [1, 2]], chosen[:, [2, 0]]]), axis=1)
+        unique, inverse = np.unique(edges, axis=0, return_inverse=True)
+        mids = len(points) + np.arange(len(unique))
+        points = np.vstack([points, points[unique].mean(axis=1)])
+        m = mids[inverse.reshape(3, -1)].T  # midpoints of (0,1), (1,2), (2,0)
+        a, b, c = chosen.T
+        new = np.vstack([np.column_stack([a, m[:, 0], m[:, 2]]), np.column_stack([m[:, 0], b, m[:, 1]]),
+                         np.column_stack([m[:, 2], m[:, 1], c]), np.column_stack([m[:, 0], m[:, 1], m[:, 2]])])
+        # Neighbours of split faces keep T-junctions; the registration moves only by sub-millimetre steps.
+        faces = np.vstack([faces[~split], new])
+    return points, faces
+
+
+def _under_pia(points, faces, pial, pial_normals, movable, rounds=8):
+    """Keep a surface at least ``UNDER_PIA_MM`` under the registered pia: a vertex whose offset along the
+    nearest pial vertex's outward normal is larger is moved inward by the excess (the pia over a sulcus
+    lies deeper than the brain envelope, so an envelope inset alone can leave tumour or white matter
+    showing through it as a ring)."""
+    from scipy.spatial import cKDTree
+    tree = cKDTree(pial)
+    points = np.array(points, float)
+    moved = np.zeros(len(points), bool)
+    operator = _umbrella(faces, len(points))
+    for _ in range(rounds):
+        distance, index = tree.query(points)
+        offset = np.einsum('ij,ij->i', points - pial[index], pial_normals[index])
+        excess = offset + UNDER_PIA_MM
+        moving = (excess > .01) & (distance < 3.) & movable
+        if not moving.any():
+            break
+        moved |= moving
+        points[moving] -= np.minimum(excess[moving], .5)[:, None] * pial_normals[index[moving]]
+        region = ((operator @ moving.astype(float)) > 0) | moving
+        points[region & movable] += .3 * (operator @ points - points)[region & movable]
+    return points, {'insetMm': UNDER_PIA_MM, 'movedVertices': int(moved.sum())}
+
+
 def register_asset(asset, operative_case, *, tolerance=REGISTRATION_TOLERANCE_MM, log=lambda message: None):
     """Register every drawn surface of an asset to the working grid of its operative case.
 
@@ -1370,6 +1419,17 @@ def register_asset(asset, operative_case, *, tolerance=REGISTRATION_TOLERANCE_MM
             inset = lambda p: np.maximum(sample_points(brain, affine, p, cval=None) + WHITE_INSET_MM + tolerance, 0.)
             points, inside = register_points(points, faces, inset, tolerance=tolerance, rounds=10, movable=movable)
             receipt['insideBrain'] = {'insetMm': WHITE_INSET_MM, 'movedVertices': inside['movedVertices']}
+            if 'pial' in rows:
+                if name != 'white':
+                    # The generated tumour mesh is coarse: refine it so its vertices, not just its
+                    # corners, are held under the finer pia.
+                    points, faces = _subdivide(points, faces, max_edge_mm=.6, levels=2)
+                    arrays[key + '.triangles'] = faces.astype(np.uint32)
+                    ijk = points @ inverse[:3, :3].T + inverse[:3, 3]
+                    movable = np.all((ijk >= 1) & (ijk <= np.array(shape) - 2), axis=1)
+                points, under = _under_pia(points, faces, arrays['surface.pial.positions'].astype(float),
+                                           arrays['surface.pial.normals'].astype(float), movable)
+                receipt['underPia'] = under
         points = points.astype(np.float32).astype(np.float64)
         normals = vertex_normals(points, faces)
         roles = dict((n, r) for n, r, _ in SURFACES)[name]
@@ -1386,6 +1446,7 @@ def register_asset(asset, operative_case, *, tolerance=REGISTRATION_TOLERANCE_MM
             rows[name]['bodyVertices'] = int(np.count_nonzero(flag))
             near_of[name] = near
         rows[name]['quality'] = mesh_quality(points, faces, normals)
+        rows[name]['vertices'], rows[name]['triangles'] = int(len(points)), int(len(faces))
         rows[name]['workingGridRegistration'] = {**receipt, 'mask': {
             'skin': 'all head-model cells, holes filled', 'skullOuter': 'bone and the intracranial space',
             'skullInner': 'intracranial space (inside the closed bone)', 'dura': 'dura and brain parenchyma cells',

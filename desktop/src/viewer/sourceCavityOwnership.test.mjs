@@ -419,3 +419,22 @@ test('a 12 mm debulking cavity across cortex, white matter and tumour: distinct 
   assert.ok(elapsed < 4000, `${elapsed} ms`);
   scene.dispose();
 });
+
+test('the outer surface of the generated tumour is drawn only beside removal in the ordinary microscope', () => {
+  const sheet = name => ({name, layers: [name === 'white' ? layers[1].name : name === 'pial' ? layers[0].name : layers[2].name], body: null,
+    positions: Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0), normals: Float32Array.of(0, 0, 1, 0, 0, 1, 0, 0, 1), triangles: Uint32Array.of(0, 1, 2),
+    cells: Int32Array.of(0, 0, 0), ownerCells: Int32Array.of(0, 0, 0)});
+  const asset = {assetName: 'under-pia', grid: {shape, affine}, surfaces: new Map(['pial', 'white', 'tumourRim'].map(n => [n, sheet(n)])), outlines: {}, vessels: null, tracts: [], loadMs: 0};
+  const scene = new OperativeSourceScene(asset, layers, [0, 0, 1], () => new THREE.MeshStandardMaterial());
+  const mesh = name => scene.group.getObjectByName('source-surface:' + name);
+  scene.appearance(() => true, () => {}, false, [], true);
+  assert.equal(mesh('tumourRim').material.defines.UNDER_PIA, 1);
+  // White matter stays (a backstop seen through gaps at a cavity); it is kept under the pia by registration.
+  assert.equal(mesh('white').material.defines?.UNDER_PIA, undefined);
+  assert.equal(mesh('pial').material.defines?.UNDER_PIA, undefined);
+  // No removal: the outer tumour surface is hidden; the pia is not.
+  assert.equal(mesh('tumourRim').userData.vacancyClip.hiddenUnderPia([.3, .3, 0]), true);
+  scene.appearance(() => true, () => {}, false, [], false);
+  assert.equal(mesh('tumourRim').userData.vacancyClip.hiddenUnderPia([.3, .3, 0]), false);
+  scene.dispose();
+});

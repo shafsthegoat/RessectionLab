@@ -430,3 +430,26 @@ def test_registered_asset_keeps_triangles_and_rebinds_to_the_working_grid(built)
         assert rows['arachnoid']['provenance']['origin'] == 'assumed'
         arachnoid = _surface(asset, 'arachnoid')['positions'].astype(float)
         assert np.abs(surfaces.sample_points(field, context['affine'], arachnoid, cval=None)).max() < 1.
+
+
+def test_subdivide_refines_only_long_edges_and_keeps_points():
+    points = np.array([[0., 0, 0], [4, 0, 0], [0, 4, 0], [10, 10, 0], [10.5, 10, 0], [10, 10.5, 0]])
+    faces = np.array([[0, 1, 2], [3, 4, 5]])
+    refined, triangles = surfaces._subdivide(points, faces, max_edge_mm=1.5, levels=2)
+    assert np.array_equal(refined[:6], points)
+    assert [3, 4, 5] in triangles.tolist() and len(triangles) == 1 + 16
+    lengths = np.linalg.norm(refined[triangles] - refined[np.roll(triangles, -1, axis=1)], axis=2)
+    assert lengths.max() <= np.hypot(4, 4) / 4 + 1e-9
+
+
+def test_under_pia_pushes_only_vertices_above_the_inset():
+    grid = np.stack(np.meshgrid(np.arange(-4., 5), np.arange(-4., 5)), -1).reshape(-1, 2)
+    pial = np.column_stack([grid, np.zeros(len(grid))])
+    normals = np.tile([0., 0, 1], (len(pial), 1))
+    points = np.array([[0., 0, .2], [1, 0, -1.], [0, 1, -.3]])
+    faces = np.array([[0, 1, 2]])
+    moved, receipt = surfaces._under_pia(points, faces, pial, normals, np.array([True, True, False]))
+    assert moved[0, 2] <= -surfaces.UNDER_PIA_MM + .02
+    assert np.allclose(moved[2], points[2])  # not movable
+    # A neighbour already deep enough may be relaxed with the pushed vertex but stays under the inset.
+    assert moved[1, 2] <= -surfaces.UNDER_PIA_MM and receipt['movedVertices'] == 1

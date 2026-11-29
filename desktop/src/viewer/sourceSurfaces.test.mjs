@@ -4,8 +4,8 @@ import * as THREE from 'three';
 import {ExposureBodyTransport} from './exposureBodySurface.ts';
 import {sourceCenter} from './exposureAnatomy.ts';
 import {bindToBody, kerfWall, normalsToVoxel, PlanarLoop, rasToVoxel, splitSheet, transportVertices, voxelToRas} from './sourceSurfaceGeometry.ts';
-import {CAVITY_LEVEL, cavityField, cavitySurface, columnCutField, flapKerfField, distanceToRemovedBoundary, relaxCavityWall, removalOccupancy, sampleCavity} from './sourceCavityField.ts';
-import {cutOutlinePoints, OperativeSourceScene} from './operativeSourceScene.ts';
+import {CAVITY_LEVEL, cavityField, cavitySurface, columnCutField, flapKerfField, sampleCavity as sampleCut, THROUGH_CUT_EXTRA_CELLS, distanceToRemovedBoundary, relaxCavityWall, removalOccupancy, sampleCavity} from './sourceCavityField.ts';
+import {boneCutColumns, cutOutlinePoints, OperativeSourceScene} from './operativeSourceScene.ts';
 import {checkedDescriptor, validateSourceAsset} from '../operative-source-surfaces.ts';
 import {cutFaceBands} from './sourceCutFace.ts';
 
@@ -657,7 +657,8 @@ test('accepted drilling opens both source tables and their picks, with fixed and
   // The hit lies in the middle of the 3 mm column: inside the diploe band of the cut face.
   const at = (name, hit) => THREE.Triangle.getInterpolatedAttribute(fixedWall.geometry.getAttribute(name), hit.face.a, hit.face.b, hit.face.c, hit.barycoord, new THREE.Vector3()).x;
   const depth = at('cutDepth', wallHit), total = at('cutTotal', wallHit), bands = cutFaceBands('bone', total);
-  assert.ok(Math.abs(total - 3) < .3 && depth > bands.outer && depth < bands.inner, `${depth} of ${total}`);
+  // The bands follow the drawn tables (outer 11.7, inner 8.3: the asset thickness 3.4 at this site).
+  assert.ok(Math.abs(total - 3.4) < .3 && depth > bands.outer && depth < bands.inner, `${depth} of ${total}`);
   const atRest = wall.matrixWorld.clone(), fixedRest = fixedWall.matrixWorld.clone();
   update(larger,3);
   assert.equal(pick('source-fixed:skullOuter',8.1,8.1),null);
@@ -854,4 +855,19 @@ test('a dural leaf folds by the engine bend profile, joined at its hinge and tur
   assert.ok(Math.abs(out[6] - 12 * Math.cos(1.4)) < 1e-4 && Math.abs(out[8] - 12 * Math.sin(1.4)) < 1e-4);
   // Its inner (formerly brain-facing) side now faces back over the hinge.
   assert.ok(outNormals[6] < -0.9);
+});
+
+test('a column cut through the vault opens below its last removed cell; a one-cell remnant is reported, flap columns are left alone', () => {
+  const shape = [3, 3, 8], [, ny, nz] = shape, at = (x, y, z) => (x * ny + y) * nz + z;
+  const owner = new Uint16Array(3 * 3 * 8);
+  for (let x = 0; x < 3; x++) for (let y = 0; y < 3; y++) for (let z = 2; z <= 5; z++) owner[at(x, y, z)] = 7;
+  const removed = new Set([at(1, 1, 2), at(1, 1, 3), at(1, 1, 4), at(1, 1, 5), at(1, 2, 3), at(1, 2, 4), at(1, 2, 5), at(0, 0, 5)]);
+  const {through, remnants} = boneCutColumns(removed, [at(0, 0, 2), at(0, 0, 3), at(0, 0, 4)], owner, new Set([7]), shape, 1);
+  assert.deepEqual([...through], [1 * ny + 1]);
+  assert.deepEqual(remnants, [at(1, 2, 2)]);
+  // The through column's field is open THROUGH_CUT_EXTRA_CELLS further in than a plain cut.
+  const plain = columnCutField([...removed].filter(c => c !== at(0, 0, 5)), shape, .01);
+  const open = columnCutField([...removed].filter(c => c !== at(0, 0, 5)), shape, .01, undefined, through);
+  assert.ok(THROUGH_CUT_EXTRA_CELLS > 1);
+  assert.ok(sampleCut(open, [1, 1, 1.2]) > sampleCut(plain, [1, 1, 1.2]));
 });

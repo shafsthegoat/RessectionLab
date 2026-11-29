@@ -170,6 +170,13 @@ count and pick:
   outer table under its outline, carried with it in a galeal tone. Before a body moves, its outline shows the planned incision or
   craniotomy (violet) and, as the engine reports seam edges, the cut part in a
   dark seam line. Per-cell bone dust is not drawn over the kerf wall.
+- The brain-shift display draws the engine's own displacement under the opening:
+  the bridge publishes it on every working cell of a box under the dural opening
+  (`brainShiftV1.display.lattice`, taper toward rigid support and pull-back
+  included, before the engine's rounding to whole cells), and the shader blends
+  it with the coarse sample field over two cells at the box faces. Without it
+  the coarse samples smoothed the taper at the dural rim and drew the cortex
+  up to several millimetres off the engine's tissue in a ring there.
 - Removed brain, tumour and vessel cells, plus CUSA's pending fraction, form a
   half-cell lattice field blurred with σ = 0.25 cell
   (`sourceCavityField.ts`); fragments of those surfaces whose rest position
@@ -196,16 +203,45 @@ count and pick:
   when the grid's third axis is the exterior normal): the in-plane outline is
   the 0.5 level of the engine's removed bone columns blurred by 0.45 cell (a
   smooth curve within 0.75 mm of the removed cells; 0.62 mm max on edition 06),
-  open between the smoothed top and bottom of each column's removed cells. The
-  tables clip at their own positions stepped 0.6 cell into the bone; the
+  open from the smoothed bottom of each column's removed cells up through the
+  outer surface (a cut is made from outside). Along a bone flap the kerf is a
+  band of constant width just outside its smooth outline (`flapKerfField`), so
+  rim and flap edge are its two parallel sides. The cut-face bands follow the
+  drawn outer and inner tables at each site (smoothed over the wall), and a
+  floor over bone thinner than 1.5 cells is not drawn (the inner table shows
+  that remnant as a smooth shelf). The tables clip at their own positions stepped 0.6 cell into the bone; the
   drilled walls (rim and flap edge are the two sides of the same curve) are
   layered by depth through the rest bone column (outer table, diploe, inner
   table), with a floor where removal stops above the inner table and the dura
   showing where it does not. The bone sheets split exactly at the body outline
-  and no separate kerf wall or seam line is drawn for bone.
+  and no separate kerf wall or seam line is drawn for bone. A column with no
+  engine bone left under its cut opens `THROUGH_CUT_EXTRA_CELLS` (1.5) below its
+  last removed cell, since the smooth inner table can sit up to a cell outside
+  its grid labels; once the flap is free a single fixed cell left under a cut
+  is opened too (`boneCutColumns`). The fixed skull has its own clip, which
+  with the flap free also opens the flap's columns (the engine has no fixed
+  bone there), so inner-table triangles bound to the fixed side never show as
+  flecks on the dura; the lifted flap keeps the kerf-only clip.
 - White matter and the generated tumour are drawn 0.6 mm under their source
-  positions (`UNDER_PIA_INSET_MM`, and kept 1 mm inside the brain by the
-  registration) so they never show through the pia as pale ovals.
+  positions (`UNDER_PIA_INSET_MM`, kept 1 mm inside the brain and 0.5 mm under
+  the registered pia by the registration, the coarse tumour mesh refined first)
+  so they never show through the pia as pale ovals. In the ordinary microscope
+  the tumour's outer surface is drawn only beside removed tissue
+  (`UNDER_PIA_GATE`); its cut faces are the cavity wall.
+- The cavity wall (`cavityWallFinish.ts`) darkens with depth below the cavity
+  mouth (the rim shadows the floor; 42 % of the rim brightness 7 mm down), has
+  a fine normal perturbation (wet, slightly irregular parenchyma, no flat
+  facets), and shows the engine's bed ooze: an active ooze cell is a small
+  glistening red spot feeding a thin streak down the wall along gravity (the
+  engine's shift direction from the patient position), a stopped one a small
+  dull dark-brown patch. With source surfaces the scenario layer's ooze beads
+  are not drawn. The wet coat's opacity is averaged per vertex, deepens toward
+  the lowest point along gravity, and carries a fine normal ripple so the lamp
+  gives glints, not a square highlight. The ripple and the wall jitter are
+  applied to the clearcoat normal too: three.js lights the clearcoat lobe with
+  the unperturbed geometry normal, so a flat floor facet otherwise mirrors the
+  coaxial lamp as a crisp square. The coat is offset along each vertex's own
+  normal, so shared vertices coincide and no triangle edges show.
 - Pooled fluid in the cavity is a thin clear wet coat on the displayed floor and
   wall (`fluidCoat`): opacity and darkening grow with each cell's fill, tinted
   by Beer-Lambert from the ledger's whole-case blood share
@@ -236,7 +272,7 @@ microscope-axis and oblique rays over the bone flap footprint
 it inside the engine's brain (sulci the 1 mm grid fills) and adds an assumed
 **arachnoid**: the smoothed engine brain envelope over and around the
 craniotomy wherever the pia lies more than 0.6 mm beneath it along the
-exterior normal, drawn as a translucent glistening membrane (38 % opacity),
+exterior normal, drawn as a translucent glistening membrane (22 % opacity, fading to nothing over its last three edge rings),
 moved by the brain shift and opened by the vacancy and cavity clips. The engine
 has no arachnoid or pia opening state. `desktop/scripts/vessel-lumen-readback.mjs`
 reports, per vessel path, the engine continuity and whether every span has a

@@ -4,7 +4,7 @@ import type {SurgicalView} from '../surgical-types';
 import type {Point3} from './coordinates';
 import {placeInSourceFrame} from './sceneGeometry.ts';
 import {sameSurgicalGrid,sameFieldEntries} from './surgicalDisplayInputs.ts';
-import {SupportedFluidGeometry,withinFluidIncidence,type FluidFloorSource} from './supportedFluidFilm.ts';
+import {SupportedFluidGeometry,withinFluidIncidence,type FluidFloorSource,type FluidFloorTriangle} from './supportedFluidFilm.ts';
 
 /** Display the current native free-cell inventories. Reservoirs have no spatial
  * extent and total modeled blood is never apportioned among mixed field cells. */
@@ -83,7 +83,15 @@ export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:numb
     const cell=(i*ny+j)*nz+k,v=view.fluid?.[String(cell)]??0;
     return [v>0?v:0,cell] as const;
   };
-  const positions:number[]=[],colors:number[]=[],normals:number[]=[],attached=new Set<number>();
+  // Gravity in voxel space (the engine's shift direction, from the patient position): the pool's
+  // lowest part holds the most blood and reads darker.
+  const gravity=view.brainShiftV1?.state?.gravityRasUnit,affine=view.scene.affine;
+  let down:number[]|null=null;
+  if(gravity){
+    const m=new THREE.Matrix3().set(affine[0][0],affine[0][1],affine[0][2],affine[1][0],affine[1][1],affine[1][2],affine[2][0],affine[2][1],affine[2][2]).invert();
+    down=new THREE.Vector3(...gravity).applyMatrix3(m).normalize().toArray();
+  }
+  const rows:{tri:FluidFloorTriangle;n:number[];len:number;fill:number}[]=[],attached=new Set<number>();
   for(const triangle of floor.triangles){
     const c=[0,1,2].map(a=>(triangle[0][a]+triangle[1][a]+triangle[2][a])/3);
     const n=[0,1,2].map(a=>(triangle[0][6+a]+triangle[1][6+a]+triangle[2][6+a])/3),len=Math.hypot(...n)||1;
@@ -95,17 +103,31 @@ export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:numb
     }
     if(!(best>0))continue;
     attached.add(cell);
-    const fill=Math.min(1,best/capacity);
-    const tint=fraction===null?new THREE.Color(CLEAR_FLUID):fluidTint(fraction,Math.cbrt(capacity)*fill);
-    const shade=1-.25*fill;
-    for(const vertex of triangle){
-      positions.push(vertex[0]-.12*n[0]/len,vertex[1]-.12*n[1]/len,vertex[2]-.12*n[2]/len);
-      // Smooth shading from the floor's own vertex normals (facing the cavity), not flat facets.
-      const m=Math.hypot(vertex[6],vertex[7],vertex[8])||1;
-      normals.push(-vertex[6]/m,-vertex[7]/m,-vertex[8]/m);
-      // Clear fluid shows mostly as its sheen: low opacity, deepening a little with the fill.
-      colors.push(tint.r*shade,tint.g*shade,tint.b*shade,.05+.17*fill);
-    }
+    rows.push({tri:triangle,n,len,fill:Math.min(1,best/capacity)});
+  }
+  // Per-vertex fill averaged over the triangles sharing a position: no triangle edges in the film.
+  const keyOf=(v:readonly number[])=>`${v[0].toFixed(3)},${v[1].toFixed(3)},${v[2].toFixed(3)}`;
+  const shared=new Map<string,[number,number]>();
+  let low=Infinity,high=-Infinity;
+  for(const {tri,fill} of rows)for(const v of tri){
+    const k=keyOf(v),e=shared.get(k)??[0,0];e[0]+=fill;e[1]++;shared.set(k,e);
+    if(down){const h=v[0]*down[0]+v[1]*down[1]+v[2]*down[2];low=Math.min(low,h);high=Math.max(high,h);}
+  }
+  const positions:number[]=[],colors:number[]=[],normals:number[]=[];
+  for(const {tri} of rows)for(const vertex of tri){
+    const [sum,count]=shared.get(keyOf(vertex))!,fill=sum/count;
+    // 0 at the highest coated point, 1 at the lowest (along gravity).
+    const lowness=down&&high>low?(vertex[0]*down[0]+vertex[1]*down[1]+vertex[2]*down[2]-low)/(high-low):0;
+    const tint=fraction===null?new THREE.Color(CLEAR_FLUID):fluidTint(fraction,Math.cbrt(capacity)*fill*(1+2.5*lowness));
+    const shade=1-.25*fill-.2*lowness;
+    // Offset along the vertex's own normal (not the triangle's): a shared vertex lands at one point in
+    // every triangle, so the film has no seams or overlaps that would draw the triangle edges.
+    const m=Math.hypot(vertex[6],vertex[7],vertex[8])||1;
+    positions.push(vertex[0]-.12*vertex[6]/m,vertex[1]-.12*vertex[7]/m,vertex[2]-.12*vertex[8]/m);
+    // Smooth shading from the floor's own vertex normals (facing the cavity), not flat facets.
+    normals.push(-vertex[6]/m,-vertex[7]/m,-vertex[8]/m);
+    // Clear fluid shows mostly as its sheen: low opacity, deepening with the fill and toward the lowest point.
+    colors.push(tint.r*shade,tint.g*shade,tint.b*shade,.05+.17*fill+.12*lowness);
   }
   if(!positions.length)return null;
   const geometry=new THREE.BufferGeometry();
@@ -114,6 +136,23 @@ export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:numb
   geometry.setAttribute('normal',new THREE.Float32BufferAttribute(normals,3));
   const material=new THREE.MeshPhysicalMaterial({vertexColors:true,transparent:true,depthWrite:false,roughness:.05,metalness:0,
     clearcoat:1,clearcoatRoughness:.04,specularIntensity:1,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
+  // A fluid surface over irregular tissue: a fine normal ripple breaks the lamp's highlight into glints.
+  const previous=material.onBeforeCompile;
+  material.onBeforeCompile=(shader,renderer)=>{
+    previous.call(material,shader,renderer);
+    shader.vertexShader='varying vec3 vCoatRest;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvCoatRest=position;');
+    shader.fragmentShader='varying vec3 vCoatRest;\nfloat coatHash(vec3 q){q=fract(q*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}\n'+
+      'float coatNoise(vec3 p){vec3 c=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mix(coatHash(c),coatHash(c+vec3(1,0,0)),f.x),mix(coatHash(c+vec3(0,1,0)),coatHash(c+vec3(1,1,0)),f.x),f.y),mix(mix(coatHash(c+vec3(0,0,1)),coatHash(c+vec3(1,0,1)),f.x),mix(coatHash(c+vec3(0,1,1)),coatHash(c+vec3(1,1,1)),f.x),f.y),f.z);}\n'+
+      shader.fragmentShader.replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
+      normal=normalize(normal+.45*(vec3(coatNoise(vCoatRest*2.7),coatNoise(vCoatRest*2.7+7.),coatNoise(vCoatRest*2.7+19.))-.5));`)
+      // The clearcoat lobe uses the unperturbed geometry normal: ripple it too, or a flat floor facet
+      // reflects the lamp as a crisp square highlight.
+      .replace('#include <clearcoat_normal_fragment_maps>',`#include <clearcoat_normal_fragment_maps>
+      #ifdef USE_CLEARCOAT
+      clearcoatNormal=normalize(clearcoatNormal+.45*(vec3(coatNoise(vCoatRest*2.7),coatNoise(vCoatRest*2.7+7.),coatNoise(vCoatRest*2.7+19.))-.5));
+      #endif`);
+  };
+  material.customProgramCacheKey=()=>'field-wet-coat-v3';
   const mesh=new THREE.Mesh(geometry,material);
   mesh.name='field:wet-coat';mesh.raycast=()=>{};mesh.renderOrder=2;
   placeInSourceFrame(mesh,view.scene.affine);

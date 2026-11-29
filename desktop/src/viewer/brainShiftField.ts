@@ -31,9 +31,21 @@ export interface BrainShiftViewV1 {
   started:boolean;currentPeakMm:number;latticeSamples:BrainShiftSample[];
   plannedTargetRasMm:Point3|null;shiftedTargetRasMm:Point3|null;
   /** Added by the desktop bridge from the engine's cached field geometry. */
-  display?:{regionIds:number[];surfaceDepthMm:number;cellMm:number};
+  display?:{regionIds:number[];surfaceDepthMm:number;cellMm:number;lattice?:BrainShiftLattice};
 }
 
+/** The engine's own displacement under the opening (bridge `brainShiftV1.display.lattice`): magnitude
+ * along `directionVox` on every working cell of a box, uint8 quanta of `quantumVox` voxels, C order. */
+export interface BrainShiftLattice {schema:string;low:Point3;shape:[number,number,number];directionVox:Point3;quantumVox:number;magnitudeU8:string;provenance:string}
+function decodeLattice(lattice:BrainShiftLattice|undefined){
+  if(!lattice||lattice.schema!=='resectionlab.brain-shift-lattice.v1')return null;
+  const count=lattice.shape[0]*lattice.shape[1]*lattice.shape[2];
+  let bytes:string;try{bytes=atob(lattice.magnitudeU8);}catch{return null;}
+  if(bytes.length!==count||!(lattice.quantumVox>0))return null;
+  const values=new Float32Array(count);
+  for(let i=0;i<count;i++)values[i]=bytes.charCodeAt(i)*lattice.quantumVox;
+  return {values,low:lattice.low,shape:lattice.shape,direction:lattice.directionVox};
+}
 export interface AnalyticShift {
   center:Point3;inward:Point3;radius:number;surface:number;halfDepth:number;lateralDecay:number;peak:number;direction:Point3;
 }
@@ -112,6 +124,24 @@ export function shiftAt(shift:AnalyticShift,taper:TaperInterpolator,point:readon
 export interface BrainShiftGrid {
   /** RGBA8, displacement in source voxel units encoded as (d/scale + 1)/2. */
   data:Uint8Array;size:[number,number,number];origin:Point3;step:number;scale:number;maxMm:number;
+  /** The engine's own field under the opening (1-voxel lattice): R8 magnitude along `direction`, times `scale`. */
+  dense?:{data:Uint8Array;size:[number,number,number];origin:Point3;direction:Point3;scale:number};
+}
+/** Weight of the dense engine field at a voxel: 1 inside its box, falling to 0 over the outer two voxels. */
+function denseWeight(dense:NonNullable<BrainShiftGrid['dense']>,voxel:THREE.Vector3){
+  const p=[voxel.x,voxel.y,voxel.z];
+  let w=1;
+  for(let a=0;a<3;a++){const d=Math.min(p[a]-dense.origin[a],dense.origin[a]+dense.size[a]-1-p[a]);w=Math.min(w,THREE.MathUtils.clamp(d/2,0,1));}
+  return w;
+}
+function sampleDense(dense:NonNullable<BrainShiftGrid['dense']>,voxel:THREE.Vector3){
+  const [nx,ny,nz]=dense.size;
+  const x=THREE.MathUtils.clamp(voxel.x-dense.origin[0],0,nx-1),y=THREE.MathUtils.clamp(voxel.y-dense.origin[1],0,ny-1),z=THREE.MathUtils.clamp(voxel.z-dense.origin[2],0,nz-1);
+  const ix=Math.min(Math.floor(x),nx-2),iy=Math.min(Math.floor(y),ny-2),iz=Math.min(Math.floor(z),nz-2),lx=x-ix,ly=y-iy,lz=z-iz;
+  let m=0;
+  for(let dx=0;dx<=1;dx++)for(let dy=0;dy<=1;dy++)for(let dz=0;dz<=1;dz++)
+    m+=(dx?lx:1-lx)*(dy?ly:1-ly)*(dz?lz:1-lz)*dense.data[((ix+dx)*ny+iy+dy)*nz+iz+dz];
+  return m/255*dense.scale;
 }
 
 /** Sample the same linear, clamp-to-edge RGBA8 field as the display vertex shader. */
@@ -132,7 +162,13 @@ export function sampleBrainShiftGrid(grid:BrainShiftGrid,voxel:THREE.Vector3,tar
     target.y+=weight*grid.data[i+1];
     target.z+=weight*grid.data[i+2];
   }
-  return target.multiplyScalar(2/255).addScalar(-1).multiplyScalar(grid.scale);
+  target.multiplyScalar(2/255).addScalar(-1).multiplyScalar(grid.scale);
+  const dense=grid.dense;
+  if(dense){
+    const w=denseWeight(dense,voxel);
+    if(w>0){const m=sampleDense(dense,voxel);target.multiplyScalar(1-w).add(new THREE.Vector3(...dense.direction).multiplyScalar(w*m));}
+  }
+  return target;
 }
 
 /** Displacement on a coarse lattice in source voxel space, covering the samples
@@ -166,13 +202,17 @@ export function brainShiftGrid(view:BrainShiftViewV1,affine:Affine,step=2):Brain
     for(let c=0;c<3;c++)data[i*4+c]=Math.round(255*(vectors[i*3+c]/scale+1)/2);
     data[i*4+3]=255;
   }
-  return {data,size,origin,step,scale,maxMm};
+  const lattice=view.display?.lattice,decoded=decodeLattice(lattice);
+  const dense=decoded&&lattice?{data:Uint8Array.from(atob(lattice.magnitudeU8),c=>c.charCodeAt(0)),size:lattice.shape,origin:lattice.low,
+    direction:lattice.directionVox,scale:255*lattice.quantumVox}:undefined;
+  return {data,size,origin,step,scale,maxMm,...(dense?{dense}:{})};
 }
 
 /** Shared uniforms for every shifted material; one texture per accepted state. */
 export class BrainShiftDisplay {
   readonly uniforms={uShiftOn:{value:false},uShiftField:{value:null as THREE.Data3DTexture|null},uShiftOrigin:{value:new THREE.Vector3()},
-    uShiftStep:{value:1},uShiftScale:{value:0}};
+    uShiftStep:{value:1},uShiftScale:{value:0},uShiftDenseOn:{value:false},uShiftDense:{value:null as THREE.Data3DTexture|null},
+    uShiftDenseOrigin:{value:new THREE.Vector3()},uShiftDenseSize:{value:new THREE.Vector3(1,1,1)},uShiftDenseDirection:{value:new THREE.Vector3()},uShiftDenseScale:{value:0}};
   private readonly active=this.uniforms.uShiftOn;
   private readonly field=this.uniforms.uShiftField;
   private readonly origin=this.uniforms.uShiftOrigin;
@@ -184,15 +224,24 @@ export class BrainShiftDisplay {
 
   /** Rebuild the lattice when the field changes; returns whether anything is displaced. */
   update(view:BrainShiftViewV1|undefined|null,affine:Affine):boolean {
-    const key=view?JSON.stringify([view.state,view.currentPeakMm,view.latticeSamples.length,view.latticeSamples[0],view.latticeSamples.at(-1),view.display,affine]):'';
+    const key=view?JSON.stringify([view.state,view.currentPeakMm,view.latticeSamples.length,view.latticeSamples[0],view.latticeSamples.at(-1),
+      view.display&&{...view.display,lattice:view.display.lattice&&[view.display.lattice.low,view.display.lattice.shape,view.display.lattice.quantumVox,view.display.lattice.magnitudeU8.length,view.display.lattice.magnitudeU8.slice(0,64),view.display.lattice.magnitudeU8.slice(-64)]},affine]):'';
     if(key!==this.key){
       this.key=key;this.field.value?.dispose();this.field.value=null;
+      const u=this.uniforms;u.uShiftDense.value?.dispose();u.uShiftDense.value=null;u.uShiftDenseOn.value=false;
       this.grid=view?brainShiftGrid(view,affine):null;
       if(this.grid){
         const [nx,ny,nz]=this.grid.size,texture=new THREE.Data3DTexture(this.grid.data,nz,ny,nx);
         texture.format=THREE.RGBAFormat;texture.type=THREE.UnsignedByteType;texture.unpackAlignment=1;
         texture.minFilter=texture.magFilter=THREE.LinearFilter;texture.needsUpdate=true;
         this.field.value=texture;this.origin.value.set(...this.grid.origin);this.step.value=this.grid.step;this.scale.value=this.grid.scale;
+        const dense=this.grid.dense;
+        if(dense){
+          const t=new THREE.Data3DTexture(dense.data,dense.size[2],dense.size[1],dense.size[0]);
+          t.format=THREE.RedFormat;t.type=THREE.UnsignedByteType;t.unpackAlignment=1;t.minFilter=t.magFilter=THREE.LinearFilter;t.needsUpdate=true;
+          u.uShiftDense.value=t;u.uShiftDenseOn.value=true;u.uShiftDenseOrigin.value.set(...dense.origin);u.uShiftDenseSize.value.set(...dense.size);
+          u.uShiftDenseDirection.value.set(...dense.direction);u.uShiftDenseScale.value=dense.scale;
+        }
       }
     }
     this.active.value=!!this.field.value;
@@ -217,17 +266,27 @@ export class BrainShiftDisplay {
     material.onBeforeCompile=(shader,renderer)=>{
       previous.call(material,shader,renderer);
       Object.assign(shader.uniforms,this.uniforms);
-      shader.vertexShader='uniform bool uShiftOn;uniform highp sampler3D uShiftField;uniform vec3 uShiftOrigin;uniform float uShiftStep;uniform float uShiftScale;\n'+
+      shader.vertexShader='uniform bool uShiftOn;uniform highp sampler3D uShiftField;uniform vec3 uShiftOrigin;uniform float uShiftStep;uniform float uShiftScale;'+
+        'uniform bool uShiftDenseOn;uniform highp sampler3D uShiftDense;uniform vec3 uShiftDenseOrigin;uniform vec3 uShiftDenseSize;uniform vec3 uShiftDenseDirection;uniform float uShiftDenseScale;\n'+
         shader.vertexShader.replace('#include <project_vertex>',`if(uShiftOn){
           vec3 uvw=((transformed-uShiftOrigin)/uShiftStep+.5).zyx/vec3(textureSize(uShiftField,0));
-          transformed+=(texture(uShiftField,uvw).xyz*2.-1.)*uShiftScale;
+          vec3 shiftCoarse=(texture(uShiftField,uvw).xyz*2.-1.)*uShiftScale;
+          if(uShiftDenseOn){
+            vec3 local=transformed-uShiftDenseOrigin;
+            vec3 edge=min(local,uShiftDenseSize-1.-local);
+            float w=clamp(min(edge.x,min(edge.y,edge.z))/2.,0.,1.);
+            vec3 duvw=((clamp(local,vec3(0.),uShiftDenseSize-1.))+.5).zyx/uShiftDenseSize.zyx;
+            shiftCoarse=mix(shiftCoarse,uShiftDenseDirection*texture(uShiftDense,duvw).r*uShiftDenseScale,w);
+          }
+          transformed+=shiftCoarse;
         }
         #include <project_vertex>`);
     };
-    material.customProgramCacheKey=()=>key+'/brain-shift-scenario-v1';material.needsUpdate=true;
+    material.customProgramCacheKey=()=>key+'/brain-shift-scenario-v2';material.needsUpdate=true;
   }
 
-  dispose(){this.field.value?.dispose();this.field.value=null;this.active.value=false;this.key='';this.grid=null;}
+  dispose(){this.field.value?.dispose();this.field.value=null;this.uniforms.uShiftDense.value?.dispose();this.uniforms.uShiftDense.value=null;
+    this.uniforms.uShiftDenseOn.value=false;this.active.value=false;this.key='';this.grid=null;}
 }
 
 /** Readout values: the scenario peak and how far the target centroid moved. */

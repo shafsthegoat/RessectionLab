@@ -2001,6 +2001,8 @@ export class VolumeRenderer {
     if(!this.scenarios){this.scenarios=new OperativeScenarioScene();}
     if(!this.scenarios.group.parent&&this.scene)this.scene.add(this.scenarios.group);
     this.scenarios.setWoundSnap(this.sourceScene?(p=>this.sourceScene?.nearestVesselPoint(p)??p):undefined);
+    // Source surfaces draw bed ooze as spots and streaks on the cavity wall.
+    this.scenarios.drawBedOoze=!this.sourceScene;
     this.scenarios.update(wanted?view:undefined,this.affine,this.scenarioSurfaces(),this.scenarioAudit);
     this.scenarios.setClipping([...this.extraClipPlanes,...(this.clipPlane?[this.clipPlane]:[])]);
   }

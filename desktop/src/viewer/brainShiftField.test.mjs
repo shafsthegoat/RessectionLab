@@ -57,3 +57,24 @@ test('no field before onset or without display geometry, and a labelled summary'
   assert.equal(summary.peakMm,5);
   assert.ok(summary.targetMovedMm>0&&summary.targetMovedMm<=5);
 });
+
+test('under the opening the display draws the engine lattice, blending into the coarse field at its box',async()=>{
+  const THREE=await import('three');
+  const {sampleBrainShiftGrid}=await import('./brainShiftField.ts');
+  const coarse=brainShiftGrid(view,affine);
+  assert.ok(coarse&&!coarse.dense);
+  // A lattice whose magnitude is 0.5 voxel everywhere along +x, over a 9-cell box at the grid centre.
+  const centre=coarse.origin.map((o,a)=>Math.round(o+coarse.step*(coarse.size[a]-1)/2));
+  const low=centre.map(c=>c-4),shape=[9,9,9];
+  const magnitudeU8=btoa(String.fromCharCode(...new Array(729).fill(100)));
+  const dense=brainShiftGrid({...view,display:{...view.display,lattice:{schema:'resectionlab.brain-shift-lattice.v1',low,shape,directionVox:[1,0,0],quantumVox:.005,magnitudeU8,provenance:'p'}}},affine);
+  assert.ok(dense.dense&&dense.dense.size[0]===9);
+  const at=(grid,p)=>sampleBrainShiftGrid(grid,new THREE.Vector3(...p),new THREE.Vector3());
+  // Inside: the engine's 0.5 voxel along +x; outside: unchanged; at the edge: a blend.
+  const inside=at(dense,centre);
+  assert.ok(Math.abs(inside.x-.5)<1e-3&&Math.abs(inside.y)<1e-6&&Math.abs(inside.z)<1e-6);
+  const far=low.map(v=>v-6);
+  assert.ok(at(dense,far).distanceTo(at(coarse,far))<1e-9);
+  const edge=[low[0],centre[1],centre[2]],blend=at(dense,edge),plain=at(coarse,edge);
+  assert.ok(blend.distanceTo(plain)<1e-9);
+});

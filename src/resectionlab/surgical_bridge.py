@@ -154,8 +154,64 @@ def brain_shift_display(engine):
         return None
     from .surgical_brain_shift import geometry
     geo = geometry(engine.scene, declared)
-    return {'regionIds': list(declared['regionIds']), 'surfaceDepthMm': float(geo.surface),
-            'cellMm': float(geo.cell_mm)}
+    shown = {'regionIds': list(declared['regionIds']), 'surfaceDepthMm': float(geo.surface),
+             'cellMm': float(geo.cell_mm)}
+    lattice = brain_shift_lattice(engine, geo)
+    if lattice is not None:
+        shown['lattice'] = lattice
+    return shown
+
+
+# Dense engine displacement under and around the opening: lateral margin past the dural opening and
+# depth below the exposed cortex (mm). The renderer's coarse samples smooth the engine's taper at the
+# dural rim over several millimetres; inside this box it draws the engine's own field.
+SHIFT_LATTICE_LATERAL_MM = 8.
+SHIFT_LATTICE_DEPTH_MM = (-3., 22.)
+_SHIFT_LATTICES = {}
+
+
+def brain_shift_lattice(engine, geo):
+    """The engine's current displacement magnitude along its shift direction on every working cell of
+    a box under the opening (taper toward rigid support and pull-back from obstacles included), as
+    uint8 quanta of ``quantumVox`` voxels in C order. Cached per settling level. Display only."""
+    from .surgical_brain_shift import active_map
+    shift = active_map(engine)
+    if shift is None:
+        return None
+    key = (id(geo), id(shift), float(shift.scale))
+    cached = _SHIFT_LATTICES.get(key)
+    if cached is not None:
+        return cached
+    scene = engine.scene
+    shape = np.asarray(scene.shape)
+    depth, lateral = geo._frame(scene.points(geo.cells))
+    near = (lateral <= geo.radius + SHIFT_LATTICE_LATERAL_MM) & (depth >= geo.surface + SHIFT_LATTICE_DEPTH_MM[0]) & (
+        depth <= geo.surface + SHIFT_LATTICE_DEPTH_MM[1])
+    if not near.any():
+        return None
+    ijk = geo.ijk[near]
+    low = np.maximum(ijk.min(0) - 2, 0)
+    high = np.minimum(ijk.max(0) + 3, shape)
+    grid = np.stack(np.meshgrid(*(np.arange(a, b) for a, b in zip(low, high)), indexing='ij'), axis=-1).reshape(-1, 3)
+    flat = np.ravel_multi_index(grid.T, scene.shape)
+    # Continuous engine amplitude at every cell (CSF and pia included), with the pull-back of cells
+    # that could not move their full distance.
+    magnitude = geo.evaluate(grid) * shift.scale
+    position = np.minimum(np.searchsorted(geo.cells, flat), len(geo.cells) - 1)
+    domain = geo.cells[position] == flat
+    magnitude[domain] *= shift.factor[position[domain]]
+    unit = np.asarray(shift.unit_vox, float)
+    length = float(np.linalg.norm(unit)) or 1.
+    peak = float(magnitude.max()) * length
+    quantum = max(peak / 255., 1e-6)
+    data = np.clip(np.rint(magnitude * length / quantum), 0, 255).astype(np.uint8)
+    result = {'schema': 'resectionlab.brain-shift-lattice.v1', 'low': low.tolist(), 'shape': (high - low).tolist(),
+              'directionVox': (unit / length).tolist(), 'quantumVox': quantum,
+              'magnitudeU8': base64.b64encode(data.tobytes()).decode('ascii'),
+              'provenance': 'engine displacement (taper and pull-back included) before rounding to whole cells'}
+    _SHIFT_LATTICES.clear()
+    _SHIFT_LATTICES[key] = result
+    return result
 
 
 def injury_display(engine):

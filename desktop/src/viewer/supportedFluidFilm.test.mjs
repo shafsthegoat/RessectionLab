@@ -109,6 +109,9 @@ test('the wet coat lies on the cavity floor as a thin film, clear when the blood
   // Two floor triangles of the wet cell, lifted 0.12 cell into the cavity (the owner normal points into tissue).
   assert.equal(xyz.count,6);
   for(let i=0;i<xyz.count;i++)assert.ok(Math.abs(xyz.getZ(i)-.82)<1e-6&&Math.abs(xyz.getX(i)-1)<=.41);
+  // Shared floor vertices stay shared in the film (no seams or overlaps drawing the triangle edges).
+  const corners=new Set();for(let i=0;i<xyz.count;i++)corners.add([xyz.getX(i),xyz.getY(i),xyz.getZ(i)].map(v=>v.toFixed(5)).join());
+  assert.equal(corners.size,4);
   const tone=new THREE.Color(CLEAR_FLUID);
   assert.ok(Math.abs(rgba.getX(0)/rgba.getY(0)-tone.r/tone.g)<1e-6&&rgba.getW(0)<.3&&rgba.getW(0)>.05);
   assert.equal(clear.mesh.material.transparent,true);assert.equal(clear.mesh.material.depthWrite,false);

@@ -133,6 +133,8 @@ export class OperativeScenarioScene {
   private readonly wounds=new THREE.Group();
   private arterial:THREE.Object3D[]=[];
   private woundKey='';
+  /** Bed ooze beads; off where the source scene draws ooze as spots and streaks on the cavity wall. */
+  drawBedOoze=true;
   readonly marks=new TissueMarks();
   private markedLayers=new Set<string>();
   /** With source vessel tubes, a wound marker sits on the nearest tube centreline point. */
@@ -194,11 +196,11 @@ export class OperativeScenarioScene {
     // Rebuilt only when what they show changes: a refresh with the same bleeding state keeps the
     // meshes (recreating them every refresh re-uploads geometry and costs a frame at 1440 x 900).
     const bleeding=view?.vesselBleedingV1;
-    const key=JSON.stringify([view?.stateId,view?.scene.sceneId,bleeding?.oozeCells,bleeding?.oozeSourceRasMm,bleeding?.wounds,inward,audit,this.shiftKey,!!this.woundSnap,!!displace]);
+    const key=JSON.stringify([view?.stateId,view?.scene.sceneId,bleeding?.oozeCells,bleeding?.oozeSourceRasMm,bleeding?.wounds,inward,audit,this.shiftKey,!!this.woundSnap,!!displace,this.drawBedOoze]);
     if(key===this.woundKey)return;
     this.woundKey=key;
     disposeChildren(this.wounds);this.arterial=[];
-    const ooze=view&&bedOoze(view,displace);
+    const ooze=this.drawBedOoze&&view&&bedOoze(view,displace);
     if(ooze){ooze.renderOrder=SOURCE_BEFORE_FLUID;this.wounds.add(ooze);}
     const outward=new THREE.Vector3(...(inward??view?.operativeExposureV1?.exteriorNormalRas?.map(v=>-v)??[0,0,-1] as Pt)).negate().normalize();
     const snap=audit?this.woundSnap:undefined;

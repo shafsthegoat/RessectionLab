@@ -115,3 +115,47 @@ def test_field_blood_fraction_is_the_ledger_share_with_provenance():
     assert abs(shown['fraction'] - 8.542829 / 401.56928) < 1e-12 and 'uniformly mixed' in shown['provenance']
     assert field_blood_fraction_display({'stateId': 's', 'metrics': {'fluidAddedMm3': 0}}) is None
     assert field_blood_fraction_display({'stateId': 's'}) is None
+
+
+def test_brain_shift_lattice_is_the_engine_field_under_the_opening(monkeypatch):
+    """The dense lattice holds the engine's own displacement (taper and pull-back) on whole cells."""
+    import base64
+    from types import SimpleNamespace
+    from resectionlab import surgical_brain_shift as shift_module
+    from resectionlab.surgical_bridge import brain_shift_lattice
+    shape = (20, 20, 20)
+    affine = np.eye(4)
+    cells = np.flatnonzero(np.indices(shape)[2].ravel() < 10)
+    ijk = np.column_stack(np.unravel_index(cells, shape))
+    geo = SimpleNamespace(cells=cells, ijk=ijk, surface=0., radius=4.,
+                          _frame=lambda points: (10. - points[:, 2], np.hypot(points[:, 0] - 10, points[:, 1] - 10)),
+                          evaluate=lambda q: np.clip((10. - np.hypot(q[:, 0] - 10., q[:, 1] - 10.)) / 6., 0., 1.))
+    factor = np.ones(len(cells))
+    factor[np.flatnonzero((ijk[:, 0] == 10) & (ijk[:, 1] == 10))] = .5
+    shift = SimpleNamespace(scale=3., factor=factor, unit_vox=np.array([0., 0., -1.]))
+    monkeypatch.setattr(shift_module, 'active_map', lambda engine: shift)
+    engine = SimpleNamespace(scene=SimpleNamespace(shape=shape, points=lambda c: np.column_stack(np.unravel_index(c, shape)) @ affine[:3, :3].T))
+    lattice = brain_shift_lattice(engine, geo)
+    low, box = np.array(lattice['low']), np.array(lattice['shape'])
+    values = np.frombuffer(base64.b64decode(lattice['magnitudeU8']), np.uint8).reshape(box) * lattice['quantumVox']
+    at = lambda x, y, z: values[x - low[0], y - low[1], z - low[2]]
+    assert lattice['directionVox'] == [0., 0., -1.]
+    # The taper toward the rim and the pull-back of a blocked column are the engine's, not smoothed.
+    assert abs(at(10, 13, 5) - 3. * 7. / 6.) < 2 * lattice['quantumVox'] or abs(at(10, 13, 5) - 3.) < 2 * lattice['quantumVox']
+    assert abs(at(10, 10, 5) - 1.5) < 2 * lattice['quantumVox']
+    assert brain_shift_lattice(engine, geo) is lattice  # cached per level
+
+
+def test_under_pia_moves_a_refined_surface_below_the_pia():
+    from resectionlab import surgical_source_surfaces as surfaces
+    # A pia at z = 0 (normal +z) and a coarse sheet crossing it from z = -1 to z = +0.6.
+    gx, gy = np.meshgrid(np.linspace(-3, 3, 31), np.linspace(-3, 3, 31), indexing='ij')
+    pia = np.column_stack([gx.ravel(), gy.ravel(), np.zeros(gx.size)])
+    normals = np.tile([0., 0., 1.], (len(pia), 1))
+    points = np.array([[-2., -2., -1.], [2., -2., .6], [2., 2., .6], [-2., 2., -1.]])
+    faces = np.array([[0, 1, 2], [0, 2, 3]])
+    fine, fine_faces = surfaces._subdivide(points, faces, max_edge_mm=.6, levels=3)
+    assert len(fine_faces) > len(faces) * 16
+    moved, receipt = surfaces._under_pia(fine, fine_faces, pia, normals, np.ones(len(fine), bool))
+    inside = (np.abs(moved[:, 0]) < 2.5) & (np.abs(moved[:, 1]) < 2.5)
+    assert receipt['movedVertices'] > 0 and moved[inside, 2].max() <= -surfaces.UNDER_PIA_MM + .05

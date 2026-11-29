@@ -261,7 +261,12 @@ export function relaxCavityWall(positions: Float32Array, indices: Uint32Array, r
  * curve, not cell faces; an isolated removed column still shows), and each column is open between the
  * smoothed top and bottom of its removed cells. Inner and outer walls of a kerf are the two sides of the
  * same curve; the floor is where the removal stops above the inner table. */
-export function columnCutField(cells: Iterable<number>, shape: Shape3, sigma = BONE_CUT_SIGMA_CELLS, step = CAVITY_STEP): CavityField | null {
+/** Cells a column cut through the whole vault is opened below its last removed cell: the smooth source
+ * inner table can sit up to about a cell outside its working-grid labels, and with no engine bone left
+ * there it must not show as flecks on the dura. */
+export const THROUGH_CUT_EXTRA_CELLS = 1.5;
+export function columnCutField(cells: Iterable<number>, shape: Shape3, sigma = BONE_CUT_SIGMA_CELLS, step = CAVITY_STEP,
+  through?: ReadonlySet<number>): CavityField | null {
   const [, ny, nz] = shape;
   const columns = new Map<number, [number, number]>();
   for (const cell of cells) {
@@ -287,7 +292,7 @@ export function columnCutField(cells: Iterable<number>, shape: Shape3, sigma = B
     for (const cx of Math.abs(x % 1) === 0.5 ? [x - .5, x + .5] : [Math.round(x)]) for (const cy of Math.abs(y % 1) === 0.5 ? [y - .5, y + .5] : [Math.round(y)]) {
       count++;
       const span = columns.get(cx * ny + cy);
-      if (span) { sum++; t += span[1] + .5; b += span[0] - .5; w++; }
+      if (span) { sum++; t += span[1] + .5; b += span[0] - .5 - (through?.has(cx * ny + cy) ? THROUGH_CUT_EXTRA_CELLS : 0); w++; }
     }
     const n = i * sy + j;
     mask[n] = sum / count;
@@ -343,13 +348,14 @@ function erf(x: number) {
  * kerf is the band of constant width `width` cells just outside it, wherever the engine removed bone
  * there, so its inner wall IS the flap edge and its walls are parallel. Removed bone beyond the band
  * (a perforator hole) is added as a rounded blob. Depth as in `columnCutField`. */
-export function flapKerfField(cells: Iterable<number>, footprint: Iterable<number>, shape: Shape3, step = CAVITY_STEP): CavityField | null {
+export function flapKerfField(cells: Iterable<number>, footprint: Iterable<number>, shape: Shape3, step = CAVITY_STEP,
+  through?: ReadonlySet<number>): CavityField | null {
   const [nx, ny, nz] = shape;
   const removed = [...cells];
   if (!removed.length) return null;
   const foot = new Set<number>();
   for (const cell of footprint) foot.add(Math.floor(cell / (ny * nz)) * ny + Math.floor(cell / nz) % ny);
-  if (!foot.size) return columnCutField(removed, shape, BONE_CUT_SIGMA_CELLS, step);
+  if (!foot.size) return columnCutField(removed, shape, BONE_CUT_SIGMA_CELLS, step, through);
   // In-plane signed distance (cells, positive inside the footprint) on the cell grid of a padded box.
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
   const columnKeys = new Set(removed.map(c => Math.floor(c / (ny * nz)) * ny + Math.floor(c / nz) % ny));
@@ -378,7 +384,7 @@ export function flapKerfField(cells: Iterable<number>, footprint: Iterable<numbe
   const reach = [...columnKeys].map(key => -s(Math.floor(key / ny), key % ny)).filter(d => d > 0 && d < 4).sort((a, b) => a - b);
   const width = Math.max(1.5, Math.min(3, (reach[Math.floor(.9 * (reach.length - 1))] ?? 1.5) + .5));
   // Base field: the removed columns as in `columnCutField`, which supplies the lattice and depths.
-  const base = columnCutField(removed, shape, BONE_CUT_SIGMA_CELLS, step)!;
+  const base = columnCutField(removed, shape, BONE_CUT_SIGMA_CELLS, step, through)!;
   const [sx, sy, sz] = base.size, origin = base.origin;
   // Where the engine removed bone along the outline (a soft gate over the band), and beyond the band.
   const gate = new Float32Array(sx * sy), far = new Float32Array(sx * sy), within = new Float32Array(sx * sy);

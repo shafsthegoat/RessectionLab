@@ -84,7 +84,9 @@ if (option('--rays')) {
   sets = {microscopeAxis: rayGrid(centre, n, R, 1, 90, keep), oblique20: rayGrid(centre, n, R, 1, 90, keep, obliqueDirection)};
 }
 if (flag('--all-hits')) {
+  const only = option('--only') ? new Set(JSON.parse(fs.readFileSync(option('--only')))) : null;
   for (const ray of Object.values(sets)[0]) {
+    if (only && !only.has(ray.label)) continue;
     const caster = new THREE.Raycaster(ray.origin, ray.direction, 0, 300), hits = [];
     for (const mesh of inputs.meshes) { const side = mesh.material.side; mesh.material.side = THREE.DoubleSide; mesh.raycast(caster, hits); mesh.material.side = side; }
     hits.sort((a, b) => a.distance - b.distance);

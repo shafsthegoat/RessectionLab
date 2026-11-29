@@ -6,7 +6,7 @@ export const operativeColors={brain:'#c68788',grayMatter:'#b38b8b',whiteMatter:'
   dura:'#d2bcb3',tumor:'#aa7188',tumorCore:'#9b8a8f',tumorRim:'#b8908b',csf:'#a3b9bc',ventricles:'#82a8b3',artery:'#b85f58',vein:'#7e7489',sinus:'#746a85'} as const;
 
 /** Opacity of the assumed arachnoid: the sulcal vessels and darker CSF show through it. */
-export const ARACHNOID_OPACITY=.38;
+export const ARACHNOID_OPACITY=.22;
 
 export function neutralLesionAppearance(kind: string | undefined, settings?: ViewerWorkspaceSettings) {
   return kind === 'tumor' && settings?.operativeView === 'surgeon' && settings.microscope?.tissueStyle !== 'labels' &&
