@@ -201,9 +201,9 @@ def contact(engine, cells, dt, force_n, temperature=None):
     return sorted(set(changed))
 
 
-def coagulate(engine, cells, power, dt):
+def coagulate(engine, cells, power, dt, *, lateral=()):
     from . import surgical_vascular_graph as graph
-    if graph.enabled(engine): return graph.coagulate(engine, cells, power, dt)
+    if graph.enabled(engine): return graph.coagulate(engine, cells, power, dt, lateral=lateral)
     power = _positive(power, 'POWER'); dt = _positive(dt, 'DT')
     state = initialize(engine)
     if state is None: return []

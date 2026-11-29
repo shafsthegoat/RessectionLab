@@ -18,6 +18,77 @@ representative subgraph remains unadmitted for physiological simulation.
 
 ## Model and action consequences
 
+### What the angiographic source measures
+
+A fitted centreline and radius locate an estimated lumen in the registered
+host frame. The CTRL_1277 rehearsal has a structural T1 and segmentation
+estimates derived from angiography. It has no subject-specific measurements
+of outer vessel-wall radius, wall stiffness, pressure, flow direction or
+territory. Wall and lumen must therefore have separate provenance. A
+wall-imaging sequence can add information that conventional luminal
+angiography does not provide. Published ex-vivo measurements on the circle
+of Willis and its primary branches do not establish the wall thickness of
+a small, unclassified branch at this operative exposure.
+[ASNR vessel-wall imaging consensus](https://www.asnr.org/wp-content/uploads/2017/11/2016-AJNR-ASNR-guideline-VWI.pdf)
+· [Harteveld et al., measurement data and anatomical sites](https://pubmed.ncbi.nlm.nih.gov/29892609/)
+
+The fitted source has 536 paths and 6,611 centreline samples. In the saved
+operation, two neighboring exposed working cells at IJK (88, 73, 98) and
+(89, 73, 98) contain seven source surface vertices, all assigned to path
+494. Both cell centres project onto a 2.932 mm continuous part of that path
+within the same working vessel component. The local estimated lumen radii
+at the two projections are 0.531 and 0.597 mm. Elsewhere in that component
+137 fitted paths have some centreline and surface support. Treating all
+9,304 working cells as a single perfused tube would connect unrelated
+branches. A pressure experiment on this short segment needs its own
+declared terminal conditions. The endpoint of a fitted path alone gives
+no downstream physiological boundary condition.
+
+### Hollow vessels in the CTRL_1277 research rehearsal
+
+The intact derivative keeps the original categorical material grid and
+registered angiographic fit. Of 536 fitted paths, 260 can be linked to
+individual retained vessel cells. The corrected case declares
+`localWallSupportRevision: 1`. It resolves an open bore and assumed 0.15 mm
+wall over supported intervals on 258 paths. Of those, 235 have adjacent wall
+owners for a checked cut and 23 support contact only. Two paths have no
+admitted interval. Their retained vessel cells still obstruct tools, and a
+section reports unresolved vascular material there. The other 276 fitted
+paths lacked sufficient source extent, confidence or ownership for this
+binding. Geometric coincidence at 128 source junctions supplies no pressure
+measurement. Patient vessel identity, wall thickness and flow remain unknown.
+
+The distal 4.280 mm of path 494 is visible in the source estimate and has no
+local wall authority. The pressure interval lies entirely within directly
+owned source samples. Removing a wall owner withdraws support from the
+affected spans. The model conservatively reports unknown flow on the affected
+path after owner loss. A blunt tool contact with an analytic wall requires
+a local owner within reach of the swept tool.
+
+The declared pressure experiment covers the 11.276–14.208 mm interval of
+path 494. With assumed inlet and outlet pressures of 1,100 and 900 Pa its
+intact downstream flow is +0.400 mm³/s and the field receives no wound
+discharge. Independent integration along the fitted lumen gives a resistance
+of 0.220 Pa·s/mm³. The two assumed terminal resistances total 500 Pa·s/mm³
+and account for 99.96% of the imposed pressure drop. The predicted flow is
+therefore set almost entirely by those assumptions. Equal assigned pressures
+produce zero initial flow. Without an
+assigned interval the path reports unknown flow. A complete cut can open
+two independently supplied stumps. A lateral opening leaves the axial
+connection intact. The model accounts separately for downstream flow,
+wound discharge, stored volume and fluid held at a blocked outlet.
+Wall and discharge measurements in this experiment are engineering outputs.
+
+An intact model can be prepared with `scripts/prepare_host_vessel_lumens.py`.
+The command takes the verified source package, its operative surface asset
+and its matching landmarks. An optional pressure experiment requires the
+explicit source path, adjacent material cells, axial interval and assumed
+scenario. Preparation creates a new local case and verifies the original
+anatomical array hashes. Established recordings use their recorded mechanics
+when reopened.
+
+### Pressure and storage
+
 Each node has explicit compliance `C` in mm³/Pa and pressure-supporting storage
 `V` in mm³, with gauge pressure `P=V/C`. Zero unstressed volume and zero operative
 field pressure are assumptions. Storage is not measured anatomical blood volume.

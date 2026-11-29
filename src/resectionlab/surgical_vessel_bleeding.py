@@ -519,6 +519,7 @@ def _open_sites(engine, s, sites):
 
 def _scan_vessel_injury(engine, s):
     scanned = s['scanned']; sites = []
+    modeled_wall = getattr(engine.scene, '_vessel_lumen_owners', {})
     removed = engine.state.get('removed', [])
     if len(removed) != scanned['removed']:
         scanned['removed'] = len(removed)
@@ -527,7 +528,7 @@ def _scan_vessel_injury(engine, s):
         owners = segment_of(engine.scene, cells) if len(cells) else np.zeros(0, np.int64)
         area = min(_axis_areas(engine))
         for cell in cells[owners >= 0].tolist():
-            if cell not in known_cells:
+            if cell not in known_cells and cell not in modeled_wall:
                 sites.append(([int(cell)], [], 'removal', area))
     torn = []
     vessels = engine.state.get('vesselsV2')
@@ -548,7 +549,8 @@ def _scan_vessel_injury(engine, s):
         owners = segment_of(engine.scene, pairs.ravel()).reshape(-1, 2)
         for (a, b), (oa, ob) in zip(pairs.tolist(), owners.tolist()):
             face = tuple(sorted((a, b)))
-            if oa < 0 or ob < 0 or face in known_faces:
+            if (oa < 0 or ob < 0 or face in known_faces
+                    or a in modeled_wall and modeled_wall.get(b) is modeled_wall[a]):
                 continue
             known_faces.add(face)
             sites.append(([face[0], face[1]], [list(face)], mechanism, _face_area(engine, a, b)))

@@ -111,6 +111,9 @@ class SurgicalScene:
         validate_planar_maneuver(self)
         from .surgical_vascular_graph import validate as validate_vascular_graph
         validate_vascular_graph(self)
+        if 'vesselLumenV1' in self.properties:
+            from .surgical_vessel_lumen import validate as validate_vessel_lumen
+            validate_vessel_lumen(self)
         from .surgical_bipolar_thermal import validate as validate_bipolar_thermal
         validate_bipolar_thermal(self)
         def cell(value):

@@ -688,6 +688,9 @@ class SurgicalEngine:
         # Opt-in selective CUSA and suction traction; absent, nothing changes.
         cusa_v4.initialize(self)
         suction_traction.initialize(self)
+        if 'vesselLumenV1' in scene.properties:
+            from .surgical_vessel_lumen import initialize as initialize_vessel_lumen
+            initialize_vessel_lumen(self)
         self._cranial_stages = None
         self._cranial_stage_bone_prefix = None
         self._cranial_stage_permission = None
@@ -907,6 +910,9 @@ class SurgicalEngine:
     def touched(self, a, b, radius):
         cells = self.cells(a, b, radius)
         contacts = self.occupancy().material_ids(cells)
+        if 'vesselLumenV1' in self.state:
+            from .surgical_vessel_lumen import refine_contacts
+            contacts = refine_contacts(self, a, b, radius, contacts)
         if self.scene.properties.get('gliomaMaterialsV1', {}).get('vesselMotionModel'):
             from .surgical_glioma_materials import continuous_vessel_contacts
             return continuous_vessel_contacts(self, a, b, radius, contacts)
@@ -914,10 +920,13 @@ class SurgicalEngine:
 
     def touched_many(self, queries):
         from .surgical_drilling_v2 import _stock_contact_queries, _stock_contact_owner
+        lumen = 'vesselLumenV1' in self.state
         if (self.scene.properties.get('gliomaMaterialsV1', {}).get('vesselMotionModel') or
                 not _stock_contact_queries(self) or self._occupancy_cache is None or
                 not _stock_contact_owner(self._occupancy_cache[1], _DRILL_CONTACT_QUERY_ORIGINALS[3][2])):
             return tuple(self.touched(*query) for query in queries)
+        if lumen:
+            queries = tuple(queries)
         covers = self._cell_cover_cache.query_many(self.grid, queries, kernel=capsule_voxel_indices,
             check=getattr(self, '_transition_check', None))
         if not covers:
@@ -926,6 +935,10 @@ class SurgicalEngine:
         # this query reads the same owner. Resolve it once instead of rebuilding
         # the removed-cell and displacement key for each capsule.
         owner = self.occupancy()
+        if lumen:
+            from .surgical_vessel_lumen import refine_contacts
+            return tuple(refine_contacts(self, *query, owner.material_ids(cells))
+                         for query, cells in zip(queries, covers, strict=True))
         return tuple(owner.material_ids(cells) for cells in covers)
 
     def parameters(self, slot):
@@ -987,15 +1000,20 @@ class SurgicalEngine:
 
     def replay(self, actions):
         result = self.fresh()
+        result._restoring_legacy_guard_partial = False
         for action in actions:
             if result.step(action)['status'] == 'rejected':
                 raise ValueError('Replay contains an inadmissible action')
+        result.__dict__.pop('_restoring_legacy_guard_partial', None)
         return result
 
     def _validate(self, action):
-        if not isinstance(action, dict) or set(action) - {'slot', 'operation', 'instrument', 'pose', 'path', 'parameters', 'duration', 'position', 'mechanicsRevision', 'clockRevision', 'maneuverPhase', 'assessment', 'bedSiteRasMm', 'surveyDuralOpening', 'fieldOpticsRevision', 'fieldDressingRevision', 'fieldObservationIndex'}:
+        if not isinstance(action, dict) or set(action) - {'slot', 'operation', 'instrument', 'pose', 'path', 'parameters', 'duration', 'position', 'mechanicsRevision', 'clockRevision', 'maneuverPhase', 'assessment', 'bedSiteRasMm', 'surveyDuralOpening', 'fieldOpticsRevision', 'fieldDressingRevision', 'fieldObservationIndex', 'vesselLumenBreachRevision'}:
             raise ValueError('Unsupported action fields')
         if action.get('slot') not in self.state['slots']: raise ValueError('Choose left or right instrument slot')
+        if 'vesselLumenBreachRevision' in action:
+            from .surgical_vessel_lumen import validate_breach_action
+            validate_breach_action(self, action)
         if 'fieldDressingRevision' in action or 'fieldObservationIndex' in action:
             from .surgical_field_dressing import validate
             validate(self, action)
@@ -1080,6 +1098,10 @@ class SurgicalEngine:
         candidate; preview consumes it without changing the authoritative owner.
         """
         if check is not None: check()
+        if ('vesselLumenV1' in self.scene.properties and
+                '_restoring_legacy_guard_partial' not in self.__dict__):
+            from .surgical_vessel_lumen import revise_new_action
+            action = revise_new_action(self, action)
         if self._operative:
             self.scene.require_cache_source()
         from .surgical_procedure_policy import procedure_action_rejection
@@ -1095,6 +1117,8 @@ class SurgicalEngine:
         before_time = self.state['elapsedSeconds']
         before_removed = set(self.state['removed'])
         candidate = self._transition_clone()
+        vascular_source = (candidate.scene if 'vascularGraphV1' in candidate.state or
+                           'vascularGraphV1' in candidate.scene.properties else None)
         try:
             candidate._transition_check=(lambda:_checked_operation(check)) if check is not None else None
             if candidate._cranial_stages is not None:
@@ -1112,9 +1136,16 @@ class SurgicalEngine:
                 if refusal is not None:
                     return None, refusal
             duration, points = candidate._validate(action)
+            if 'vesselLumenBreachRevision' in action:
+                candidate._lumen_breach_hand = action['slot']
             if (candidate._axial_tool_sweep or candidate._vessel_tool_clock) and action['operation'] in ('move', 'withdraw'):
                 candidate._fixed_dissector_extent = not {'radiusMm', 'depthMm'}.intersection(action.get('parameters', {}))
-            result = candidate._execute(copy.deepcopy(action), duration, points, check=check)
+            if vascular_source is not None and _stock_graph_transition(candidate):
+                from .surgical_vascular_graph import _checked_transition_source
+                with _checked_transition_source(candidate, check):
+                    result = candidate._execute(copy.deepcopy(action), duration, points, check=check)
+            else:
+                result = candidate._execute(copy.deepcopy(action), duration, points, check=check)
         except _OperationCheckFailed as interrupted:
             raise interrupted.cause from None
         except (ValueError, KeyError, TypeError, OverflowError) as error:
@@ -1124,6 +1155,7 @@ class SurgicalEngine:
             candidate.__dict__.pop('_transition_check',None)
             candidate.__dict__.pop('_fixed_dissector_extent', None)
             candidate.__dict__.pop('_injury_seen', None)
+            candidate.__dict__.pop('_lumen_breach_hand', None)
         if check is not None: check()
         result['reasonCode'] = result['reason'].split(':')[0] if result.get('reason') else None
         result.setdefault('elapsedSeconds', candidate.state['elapsedSeconds'] - before_time if result['status'] != 'rejected' else 0.)
@@ -1151,6 +1183,10 @@ class SurgicalEngine:
                         'The proposed transition violates the declared complete-sequence procedure constraints.',
                         violations=assessment['violations'])
             if check is not None: check()
+            if vascular_source is not None:
+                if candidate.scene is not vascular_source:
+                    raise ValueError('Source scene changed; construct a newly versioned scene before cached replay')
+                vascular_source.require_cache_source()
             return candidate, {**result, 'stateId': after}
         return None, {**result, 'stateId': after, 'metrics': self.metrics()}
 
@@ -1305,6 +1341,7 @@ class SurgicalEngine:
             raise ValueError('PATH_TOO_LONG')
         if (native_backend._module is not None and not self._operative and not vessel_rods.enabled(self)
                 and self.__dict__.get('_injury') is None and self.__dict__.get('_navigation') is None
+                and 'vesselLumenV1' not in self.state
                 and not any(name in self.scene.properties for name in _REFERENCE_INSTRUMENT_PROPERTIES)):
             done, reason, contact_position, path_fraction = native_backend.run_trajectory(
                 self, key, op, segments, active, duration, total, articulate,
@@ -1510,6 +1547,7 @@ class SurgicalEngine:
             # Injury mode has no compiled ledger; it runs the reference substep.
             if (vessel_rods.enabled(self) or self.__dict__.get('_injury') is not None
                     or self.__dict__.get('_navigation') is not None
+                    or 'vesselLumenV1' in self.state
                     or any(name in self.scene.properties for name in _REFERENCE_INSTRUMENT_PROPERTIES)):
                 return self._physical_substep_reference(key, op, p, q, active, dt)
             return native_backend.physical_substep(self, key, op, p, q, active, dt)
@@ -1635,6 +1673,8 @@ class SurgicalEngine:
             if not active and key not in self.state['holds'] and working_cells - held - compliant:
                 injury.admit(self, 'RETAINED_TISSUE_COLLISION', working_cells - held - compliant, key, op, dt, params, travel_mm=tip_travel)
         effect_cells = sorted(working_cells) if self.state.get('toolMechanicsRevision') in (1, 2) and tool['effect'] not in ('remove','suction','irrigate','probe') else tip_cells
+        if 'vesselLumenV1' in self.state and tool['effect'] in ('transect', 'coagulate'):
+            effect_cells = sorted(working_cells)
         eligible = [i for i in effect_cells if i not in compliant
                     and (i in special_contacts or self.by_label[int(self.scene.labels.ravel()[i])]['material'] in tool['materials'])]
         field_action = active and tool['effect'] in ('suction', 'irrigate')
@@ -2009,12 +2049,14 @@ class SurgicalEngine:
         from .surgical_exposure_geometry import local_deformation
         from .surgical_sequence_outcomes import original_target_residual_mm3
         from .surgical_vessel_bleeding import view as bleeding_view
+        from .surgical_vessel_lumen import view as lumen_view
         return {**self.observe(_state_id=identity), **operator_view, 'scene': self.scene.descriptor(), 'catalog': catalog(operative=self._operative_tool_revision) if self._operative else catalog(),
                 'originalTargetResidualMm3': original_target_residual_mm3(self),
                 'geometryRevision': identity, 'removed': self.state['removed'][:], 'moved': moved, 'cuts': copy.deepcopy(self.state['cuts']),
                 'holds': copy.deepcopy(self.state['holds']),
                 'contact': list(map(int, self.state['contact'])), 'thermal': copy.deepcopy(self.state['thermal']),
                 **({'vesselBleedingV1': bleeding_view(self)} if 'vesselBleedingV1' in self.state else {}),
+                **({'vesselLumenV1': lumen_view(self)} if 'vesselLumenV1' in self.state else {}),
                 'fluid': copy.deepcopy(self.state['fluid']), 'history': _detached(self.history) if include_history else [],
                 **{name: _copy_engine_data(local_deformation(self) if name == 'deformation' else self.state.get(name))
                     for name in ('cutEdges', 'separatedAttachments',
@@ -2200,3 +2242,16 @@ _DRILL_CONTACT_QUERY_ORIGINALS = (
 # path, as well as every subclass. No public clone or extension contract changes.
 _PREVIEW_NATIVE_METHODS = tuple((name, getattr(SurgicalEngine, name)) for name in
     ('step', 'clone', '_transition_clone', 'metrics', 'view'))
+
+_GRAPH_TRANSITION_METHODS = tuple((name, method, method.__code__)
+    for name in ('_execute', '_substep', '_physical_substep', '_physical_substep_reference', '_effect',
+                 'parameters', 'touched', 'touched_many', 'cells', 'cells_many', 'occupancy')
+    for method in (getattr(SurgicalEngine, name),))
+
+
+def _stock_graph_transition(engine):
+    # Extensions can execute code between hydraulic helpers. Such transitions
+    # retain each helper's original source verification point.
+    return type(engine) is SurgicalEngine and all(
+        name not in engine.__dict__ and getattr(SurgicalEngine, name) is method and method.__code__ is code
+        for name, method, code in _GRAPH_TRANSITION_METHODS)

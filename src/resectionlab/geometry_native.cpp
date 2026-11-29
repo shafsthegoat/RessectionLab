@@ -498,6 +498,117 @@ std::tuple<int, int, int> segment_predicate_batch(
     return std::make_tuple(first, status, examined);
 }
 
+double lumen_sign(double value) {
+    return (value > 0.) - (value < 0.);
+}
+
+bool lumen_unresolved(double a, double b) {
+    constexpr double guard = 64. * std::numeric_limits<double>::epsilon();
+    return std::abs(a - b) <= guard * (1. + std::abs(a) + std::abs(b));
+}
+
+// Match the NumPy round-cone operation order, including nested/degenerate
+// endpoint balls. The Python predicates resolve close arithmetic branches.
+double lumen_round_cone(const double* point, const double* segment, double offset,
+                        bool& ambiguous) {
+    Triple ba{}, pa{}, pb{};
+    for (int axis = 0; axis < 3; ++axis) {
+        ba[axis] = segment[axis + 3] - segment[axis];
+        pa[axis] = point[axis] - segment[axis];
+        pb[axis] = point[axis] - segment[axis + 3];
+    }
+    const double ra = segment[6] + offset, rb = segment[7] + offset;
+    const double l2 = squared_norm(ba), rr = ra - rb, a2 = l2 - rr * rr;
+    const double cone_threshold = 1e-12 * std::max(l2, 1e-12);
+    if (l2 > 0.) ambiguous |= lumen_unresolved(a2, cone_threshold);
+    if (a2 <= cone_threshold)
+        return std::min(std::sqrt(squared_norm(pa)) - ra, std::sqrt(squared_norm(pb)) - rb);
+    const double y = (pa[0] * ba[0] + pa[1] * ba[1]) + pa[2] * ba[2];
+    const double z = y - l2;
+    Triple transverse{};
+    for (int axis = 0; axis < 3; ++axis)
+        transverse[axis] = pa[axis] * l2 - ba[axis] * y;
+    const double x2 = squared_norm(transverse);
+    const double y2 = y * y * l2, z2 = z * z * l2;
+    const double k = lumen_sign(rr) * rr * rr * x2;
+    const double top = lumen_sign(z) * a2 * z2;
+    const double bottom = lumen_sign(y) * a2 * y2;
+    const double il2 = 1. / l2;
+    ambiguous |= lumen_unresolved(top, k) || lumen_unresolved(bottom, k);
+    if (top > k) return std::sqrt(x2 + z2) * il2 - rb;
+    if (bottom < k) return std::sqrt(x2 + y2) * il2 - ra;
+    return (std::sqrt(std::max(x2 * a2 * il2, 0.)) + y * rr) * il2 - ra;
+}
+
+py::tuple lumen_annulus_fields(const py::array& point_array, const py::array& segment_array,
+                              const py::array& piece_array, const py::array& clip_array,
+                              py::ssize_t main_pieces, double thickness) {
+    if (point_array.ndim() != 2 || segment_array.ndim() != 2 || piece_array.ndim() != 2)
+        throw py::value_error("native lumen points, segments and pieces must be matrices");
+    const auto n = point_array.shape(0), s = segment_array.shape(0), p = piece_array.shape(0);
+    if (n < 1 || s < 1 || s > max_primitives / n || p > max_items ||
+            main_pieces < 1 || main_pieces > p || !std::isfinite(thickness) || thickness <= 0.)
+        throw py::value_error("native lumen geometry primitive limit or invalid thickness");
+    const auto points = checked_array<double>(point_array, {n, 3}, "lumen points");
+    const auto segments = checked_array<double>(segment_array, {s, 8}, "lumen segments");
+    const auto pieces = checked_array<std::int64_t>(piece_array, {p, 2}, "lumen pieces");
+    const auto clips = checked_array<double>(clip_array, {p, n}, "lumen clipping");
+    finite_values(points);
+    finite_values(segments);
+    const double infinity = std::numeric_limits<double>::infinity();
+    for (auto value : clips)
+        if (value != -infinity && !std::isfinite(value))
+            throw py::value_error("native lumen clipping must be finite or inactive");
+    std::int64_t next = 0;
+    for (py::ssize_t i = 0; i < p; ++i) {
+        const auto first = pieces[2*i], count = pieces[2*i+1];
+        if (first != next || count < 1 || count > s - next)
+            throw py::value_error("native lumen pieces must partition ordered segments");
+        next += count;
+    }
+    if (next != s) throw py::value_error("native lumen pieces do not cover ordered segments");
+    for (py::ssize_t i = 0; i < s; ++i)
+        if (segments[8*i+6] <= 0. || segments[8*i+7] <= 0.)
+            throw py::value_error("native lumen radii must be positive");
+    py::array_t<double> values({n, py::ssize_t(3)});
+    py::array_t<std::uint8_t> ambiguous_rows(n);
+    double* values_out = values.mutable_data();
+    auto* ambiguous_out = ambiguous_rows.mutable_data();
+    {
+        py::gil_scoped_release release;
+        for (py::ssize_t i = 0; i < n; ++i) {
+            const auto* point = points.data() + 3*i;
+            double inner = infinity, outer = infinity, wall = infinity;
+            bool ambiguous = false;
+            for (py::ssize_t piece = 0; piece < p; ++piece) {
+                double radial_inner = infinity, radial_outer = infinity;
+                const auto first = pieces[2*piece], count = pieces[2*piece+1];
+                for (auto j = first; j < first + count; ++j) {
+                    const double* segment = segments.data() + 8*j;
+                    radial_inner = std::min(radial_inner, lumen_round_cone(point, segment, 0., ambiguous));
+                    if (piece < main_pieces)
+                        radial_outer = std::min(radial_outer, lumen_round_cone(point, segment, thickness, ambiguous));
+                }
+                const double clip = clips[piece*n+i];
+                if (piece < main_pieces) {
+                    inner = std::min(inner, std::max(radial_inner, clip));
+                    outer = std::min(outer, std::max(radial_outer, clip));
+                    wall = std::min(wall, std::max(std::max(radial_outer, -radial_inner), clip));
+                } else {
+                    wall = std::max(wall, -std::max(radial_inner, clip));
+                }
+            }
+            values_out[3*i] = inner;
+            values_out[3*i+1] = wall;
+            values_out[3*i+2] = outer;
+            ambiguous_out[i] = ambiguous || !std::isfinite(inner) || !std::isfinite(wall) ||
+                !std::isfinite(outer) || lumen_unresolved(inner, 0.) || lumen_unresolved(wall, 0.) ||
+                lumen_unresolved(outer, 0.);
+        }
+    }
+    return py::make_tuple(values, ambiguous_rows);
+}
+
 }  // namespace
 
 PYBIND11_MODULE(_geometry_cpp, module) {
@@ -509,6 +620,7 @@ PYBIND11_MODULE(_geometry_cpp, module) {
     module.attr("MAX_PRIMITIVES") = max_primitives;
     module.attr("MAX_BATCH_ITEMS") = max_items;
     module.attr("WALL_SWEEP_VERSION") = 2;
+    module.attr("LUMEN_ANNULUS_VERSION") = 1;
     module.def("displacement_snapshot", &displacement_snapshot);
     module.def("make_wall_sweep", &make_wall_sweep, py::arg("rest").noconvert(),
                py::arg("vertices").noconvert(), py::arg("owners").noconvert(), py::arg("owner_count"),
@@ -524,6 +636,9 @@ PYBIND11_MODULE(_geometry_cpp, module) {
                py::arg("threshold"), py::arg("eps"));
     module.def("segment_predicate_batch", &segment_predicate_batch,
                py::arg("endpoints").noconvert(), py::arg("thresholds").noconvert(), py::arg("eps"));
+    module.def("lumen_annulus_fields", &lumen_annulus_fields, py::arg("points").noconvert(),
+               py::arg("segments").noconvert(), py::arg("pieces").noconvert(), py::arg("clips").noconvert(),
+               py::arg("main_pieces"), py::arg("thickness"));
     bind_state_native(module);
     bind_executor_physical(module);
     bind_executor_trajectory(module);

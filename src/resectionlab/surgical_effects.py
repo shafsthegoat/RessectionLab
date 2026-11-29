@@ -196,19 +196,43 @@ def apply_effect(engine, key, op, cells, p, q, dt):
         if not rods.enabled(engine):
             edges = [edge for edge in edges
                      if (lambda side: side.min() <= 0 < side.max())((_current_points(engine, edge) - p) @ normal)]
-        count = _record_edges(engine, 'transectedEdges', edges)
+        revised_breach = getattr(engine, '_lumen_breach_hand', None) == key
+        count = 0 if revised_breach else _record_edges(engine, 'transectedEdges', edges)
         soft_count = 0
         if state.get('toolMechanicsRevision') in (1, 2):
             soft = [i for i in cells if engine.by_label[int(engine.scene.labels.flat[i])]['material'] in ('soft_tissue', 'tumor')]
             soft_edges = [edge for edge in _blade_edges(engine,soft,p,orientation,params,name)
                           if all(engine.by_label[int(engine.scene.labels.flat[c])]['material'] in ('soft_tissue','tumor') for c in edge)]
             soft_count = _record_edges(engine, 'cutEdges', soft_edges)
-        if engine.scene.properties.get('tissuePhysicsV2'):
+        lumen_events = []
+        if 'vesselLumenV1' in engine.state:
+            from . import surgical_vascular_graph as graph, surgical_vessel_lumen as lumen
+            from .surgical_motion import envelopes
+            bindings = {e['id']: e['sourceFace'] for e in engine.scene.properties.get(graph.PROPERTY, {}).get('edges', [])}
+            working = [capsule for capsule in envelopes(engine.tools[name], params, p, q) if capsule[3] == 'working']
+            cuts = lumen.cut_from_faces(engine, edges, p, normal, working)
+            if revised_breach:
+                owners = lumen.wall_owners(engine)
+                edges = [face for face in edges if face[0] not in owners or owners.get(face[1]) is not owners[face[0]]]
+                edges.extend(face for _, face in cuts)
+            for section, face in cuts:
+                flow_edge = section.row['flowEdgeId']
+                ports = lumen.hydraulic_ports(engine, section, face)
+                if ports is not None:
+                    graph.damage(engine, [bindings[flow_edge]], lumen_ports=ports)
+                lumen_events.append({'kind': 'vessel_lumen_transection', 'segment': section.row['id'],
+                                     'flowStatus': 'assumed-research' if ports is not None else 'unknown'})
+            lumen_events.extend(lumen.breach_from_contact(engine, key, p, q, working, cells))
+        elif engine.scene.properties.get('tissuePhysicsV2'):
             from .surgical_vessels_v2 import damage
             damage(engine, edges)
         else: record_vessel_transections(engine, edges)
+        if revised_breach:
+            count = _record_edges(engine, 'transectedEdges', edges)
         mesh_count = _mesh_seam(engine, p, orientation, params) if _source_geometry(engine).get('topology') == 'strand' else 0
-        return [{'kind': 'strand_transection', 'edges': count, 'softEdges': soft_count, 'meshEdges': mesh_count, 'piecesRetained': True}] if count or mesh_count or soft_count else []
+        events = [{'kind': 'strand_transection', 'edges': count, 'softEdges': soft_count,
+                   'meshEdges': mesh_count, 'piecesRetained': True}] if count or mesh_count or soft_count else []
+        return events + lumen_events
     if effect == 'grasp':
         if op == 'extract':
             held = state['holds'].get(key)
@@ -303,7 +327,8 @@ def apply_effect(engine, key, op, cells, p, q, dt):
     if effect == 'coagulate':
         if 'bipolarThermalV1' in engine.scene.properties and state.get('toolMechanicsRevision') not in (1, 2):
             raise ValueError('BIPOLAR_THERMAL_REQUIRES_ELECTRODE_GEOMETRY')
-        if state.get('toolMechanicsRevision') in (1, 2):
+        revised = state.get('toolMechanicsRevision') in (1, 2)
+        if revised:
             # A bipolar circuit requires approximation of the two electrodes.
             # The 0.5-mm closure is the declared discretized contact convention,
             # shared with scissors/grasp; it is not a clinical force threshold.
@@ -311,7 +336,12 @@ def apply_effect(engine, key, op, cells, p, q, dt):
             local = orientation.inv().apply(_current_points(engine, cells) - p) if cells else []
             cells = [i for i, v in zip(cells, local) if abs(v[0]) <= .35 + params['jawOpeningMm']/2
                      and abs(v[1]) <= .35 and -params['depthMm']-.35 <= v[2] <= .35]
-            if not cells: return []
+        lateral = ()
+        if params['jawOpeningMm'] <= .5 and state.get('vesselLumenV1', {}).get('lateralBreaches'):
+            from .surgical_motion import envelopes
+            from .surgical_vessel_lumen import lateral_electrode_contacts
+            lateral = lateral_electrode_contacts(engine, envelopes(engine.tools[name], params, p, q))
+        if revised and not cells and not lateral: return []
         from .surgical_bipolar_thermal import deposit
         heat_events = deposit(engine, cells, params['power'])
         exposure = params['power'] * dt
@@ -319,7 +349,7 @@ def apply_effect(engine, key, op, cells, p, q, dt):
         changed = []
         if engine.scene.properties.get('tissuePhysicsV2'):
             from .surgical_vessels_v2 import coagulate
-            coagulate(engine, cells, params['power'], dt)
+            coagulate(engine, cells, params['power'], dt, lateral=lateral)
         bleeding = []
         if 'vesselBleedingV1' in engine.scene.properties:
             from .surgical_vessel_bleeding import coagulate as coagulate_wounds
@@ -381,6 +411,11 @@ def tick_fields(engine, dt):
             source['reservoirMm3'] = source.get('reservoirMm3', 0.) + amount
             engine.state['fluidAddedMm3'] += amount
         outlet = source['cell']
+        if 'lumenSegment' in source:
+            from .surgical_vessel_lumen import outlet_cell
+            outlet = outlet_cell(engine, source)
+            if outlet is None:
+                continue
         if source.get('modelVersion') == graph.MODEL_VERSION and 'gliomaMaterialsV1' in engine.scene.properties:
             from .surgical_glioma_materials import outlet_cell
             outlet = outlet_cell(engine, outlet)

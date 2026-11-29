@@ -63,6 +63,7 @@ _module = None
 _entry_points = ()
 _displacement_snapshot_index = None
 _has_exposure_moved_pairs = False
+_has_lumen_annulus = False
 _hinge_separation_index = None
 _embedded_identity = None
 _binary_path = None
@@ -82,6 +83,7 @@ _identity = {'schema': 'resectionlab-numerical-backend-v1', 'requested': _reques
 def _load():
     global _module, _entry_points, _embedded_identity, _binary_path, _file_helpers, _file_methods
     global _displacement_snapshot_index, _hinge_separation_index, _has_exposure_moved_pairs
+    global _has_lumen_annulus
     if _requested == 'reference':
         return
     if importlib.util.find_spec(_MODULE_NAME) is None:
@@ -138,6 +140,14 @@ def _load():
                                'simulation_prepare', 'simulation_query', 'simulation_json', 'simulation_stats',
                                'simulation_json_guard', 'bindings_unchanged')
         capabilities = _WALL_SWEEP_ENTRY_POINTS if sweep_version is not None else ()
+        lumen_version = build.get('lumenAnnulusVersion')
+        if (lumen_version is not None and (type(lumen_version) is not int or lumen_version != 1)
+                or getattr(module, 'LUMEN_ANNULUS_VERSION', None) != lumen_version
+                or ((lumen_version is None) == hasattr(module, 'lumen_annulus_fields'))):
+            raise ValueError('lumen annulus capability differs from build manifest')
+        _has_lumen_annulus = lumen_version is not None
+        if _has_lumen_annulus:
+            capabilities += ('lumen_annulus_fields',)
         if hasattr(module, 'wall_hinges_separated'):
             capabilities += ('wall_hinges_separated',)
         _has_exposure_moved_pairs = hasattr(module, 'exposure_moved_pairs')
@@ -182,7 +192,8 @@ def reset_counters():
                      physicalSubstepCalls=0, ownedDigestCalls=0, cacheIdentityCalls=0,
                      occupancyCalls=0, exposureMovedPairCalls=0, exposureMovedPairAdmissions=0,
                      canonicalDigestCalls=0, canonicalDigestFallbackCalls=0,
-                     motionEnvelopeCalls=0, cranialCellsCalls=0, batchSizes={})
+                     motionEnvelopeCalls=0, cranialCellsCalls=0, lumenAnnulusCalls=0,
+                     lumenAnnulusPoints=0, lumenAnnulusRefinements=0, batchSizes={})
     _counters['residentActionCalls'] = 0
     if _module is not None:
         _module.simulation_stats(True)
@@ -348,6 +359,25 @@ def capsule_chunk(queries, spans, affine, spacing, cell_radius, eps):
     histogram = _counters['batchSizes']
     histogram[str(items)] = histogram.get(str(items), 0) + 1
     return result
+
+
+def lumen_annulus_available():
+    return _has_lumen_annulus
+
+
+def lumen_annulus_fields(points, segments, pieces, clips, main_pieces, thickness):
+    _check_live()
+    if not _has_lumen_annulus:
+        raise NativeUnavailableError('C++ lumen annulus kernel unavailable')
+    fields, ambiguous = _module.lumen_annulus_fields(points, segments, pieces, clips, main_pieces, thickness)
+    _counters['bindingCalls'] += 1
+    _counters['geometryBindingCalls'] += 1
+    _counters['lumenAnnulusCalls'] += 1
+    _counters['lumenAnnulusPoints'] += len(points)
+    if np.any(ambiguous):
+        _counters['lumenAnnulusRefinements'] += len(points)
+        return None
+    return fields
 
 
 def native_json_copy(value, fallback_marker, depth=0):

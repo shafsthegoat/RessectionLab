@@ -8,6 +8,7 @@ import pytest
 
 from resectionlab import surgical_vascular_graph as graph
 from resectionlab.surgical_effects import tick_fields
+from resectionlab.surgical_engine import SurgicalEngine
 from resectionlab.surgical_scene import SurgicalScene
 from resectionlab.surgical_physics_v2 import default_profile
 
@@ -274,6 +275,63 @@ def test_unversioned_source_edit_refused_and_zero_duration_has_no_state_effect()
     e = engine(); before = copy.deepcopy(e.state); graph.tick(e,0.); tick_fields(e,0.); assert e.state == before
     e.scene.properties[graph.PROPERTY]['nodes'][0]['initialStorageMm3'] = 12.
     with pytest.raises(ValueError, match='Source scene changed'): graph.tick(e, .1)
+
+
+def test_stock_transition_shares_source_verification_and_keeps_the_same_ledger(monkeypatch):
+    from resectionlab.desktop_bridge import _Request
+
+    scoped, ordinary = (SurgicalEngine(engine().scene) for _ in range(2))
+    source_check = SurgicalScene.require_cache_source
+    counted = {id(scoped.scene): 0, id(ordinary.scene): 0}
+
+    def verify(scene):
+        counted[id(scene)] += 1
+        return source_check(scene)
+
+    monkeypatch.setattr(SurgicalScene, 'require_cache_source', verify)
+    action = {'slot': 'left', 'operation': 'inspect', 'duration': 1.}
+    outcome = scoped.step(action, check=_Request('vascular-stock-control').check)
+    reference = ordinary.step(action, check=lambda: None)
+    assert outcome == reference
+    assert scoped.snapshot() == ordinary.snapshot()
+    assert counted[id(ordinary.scene)] > 2 * counted[id(scoped.scene)] >= 4
+
+
+def test_source_edit_during_stock_transition_withholds_the_candidate(monkeypatch):
+    active = SurgicalEngine(engine().scene)
+    initial = active.snapshot()
+    tick = graph.tick
+
+    def mutate_after_integration(candidate, step):
+        tick(candidate, step)
+        candidate.scene.properties[graph.PROPERTY]['nodes'][0]['initialStorageMm3'] = 12.
+
+    monkeypatch.setattr(graph, 'tick', mutate_after_integration)
+    with pytest.raises(ValueError, match='Source scene changed'):
+        active.step({'slot': 'left', 'operation': 'inspect', 'duration': .1})
+    assert active.snapshot() == initial
+    with pytest.raises(ValueError, match='Source scene changed'):
+        graph.consume_field_interval(active, 0.)
+
+
+def test_nonstock_check_cannot_borrow_a_candidate_source_verification(monkeypatch):
+    active = SurgicalEngine(engine().scene)
+    initial = active.snapshot()
+    checks = 0
+
+    def mutate_before_substeps():
+        nonlocal checks
+        checks += 1
+        if checks == 2:
+            active.scene.properties[graph.PROPERTY]['edges'][0]['sourceCells'].reverse()
+
+    def does_not_run(*args, **kwargs):
+        raise AssertionError('An unverified source reached the hydraulic integrator')
+
+    monkeypatch.setattr(graph, 'solve_ivp', does_not_run)
+    with pytest.raises(ValueError, match='Source scene changed'):
+        active.step({'slot': 'left', 'operation': 'inspect', 'duration': .2}, check=mutate_before_substeps)
+    assert active.snapshot() == initial
 
 
 @pytest.mark.parametrize('mutation', [lambda rows:rows.append(copy.deepcopy(rows[0])),

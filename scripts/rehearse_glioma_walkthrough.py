@@ -136,6 +136,14 @@ class DesktopEpisode:
             assert action["operation"] == "exchange" and row["stateBefore"] == row["stateAfter"]
             return outcome
         assert reply["position"] == previous["position"] + 1
+        # New actions can acquire a versioned mechanics field at admission.
+        # Retain exactly what the bridge committed so this receipt can replay.
+        accepted = reply["timeline"][reply["position"] - 1]
+        if accepted["stateAfter"] != view["stateId"] or accepted.get("receiptDetail") == "index":
+            raise ValueError("The selected action receipt does not match the displayed boundary")
+        if accepted["action"] != action:
+            row["requestedAction"] = action
+            row["action"] = accepted["action"]
         self.rows.append(row)
         print(f'{row["index"]:4d}  {self.phase}  {label}  {row["status"]}', flush=True)
         if outcome["status"] == "partial" and (outcome.get("reasonCode") or outcome["reason"]) not in allowed_partial:

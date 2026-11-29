@@ -7,6 +7,12 @@ IDs. Every geometry operation names a cached immutable case version.
 
 from __future__ import annotations
 
+if __name__ == '__main__':
+    # -m must use the same request classes as the bridge helpers, workers and
+    # packaged entry point. Do not create a second runtime under __main__.
+    from resectionlab.desktop_bridge import main
+    raise SystemExit(main())
+
 from .data_policy import DataPolicyError, LEGACY_OPERATION_EXCLUSIONS, historical_only
 
 import argparse
@@ -441,6 +447,36 @@ class _Request:
 
 
 _NATIVE_REQUEST_CHECK = (_Request.check, _Request.check.__code__)
+_REQUEST_EVENT_CHECK = (threading.Event.is_set, threading.Event.is_set.__code__)
+
+
+def _stock_request_cancellation(check):
+    """Recognize the production cancellation callback, including its native wrapper."""
+    from types import MethodType
+    from .surgical_native_control import NativeCheck, _STOCK_NATIVE_CHECK_CALL
+
+    wrapper = check if type(check) is NativeCheck else None
+    if wrapper is not None:
+        if (NativeCheck.__getattribute__ is not object.__getattribute__ or
+                NativeCheck.__call__ is not _STOCK_NATIVE_CHECK_CALL[0] or
+                NativeCheck.__call__.__code__ is not _STOCK_NATIVE_CHECK_CALL[1]):
+            return False
+        check = wrapper._check
+    if (type(check) is not MethodType or type(check.__self__) is not _Request or
+            _Request.__getattribute__ is not object.__getattribute__ or
+            check.__func__ is not _NATIVE_REQUEST_CHECK[0] or
+            check.__func__.__code__ is not _NATIVE_REQUEST_CHECK[1]):
+        return False
+    request = check.__self__
+    if wrapper is not None and (wrapper._token is not request._native_stop or wrapper._deadline is not None):
+        return False
+    event = request.cancelled
+    if (type(event) is not threading.Event or threading.Event.__getattribute__ is not object.__getattribute__ or
+            type(event._flag) is not bool):
+        return False
+    is_set = event.is_set
+    return (type(is_set) is MethodType and is_set.__self__ is event and
+            is_set.__func__ is _REQUEST_EVENT_CHECK[0] and is_set.__func__.__code__ is _REQUEST_EVENT_CHECK[1])
 
 
 class BridgeSession:
@@ -2212,7 +2248,3 @@ def main() -> int:
             if timings is not None:
                 timings.close()
     return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

@@ -14,7 +14,7 @@ from .surgical_engine import SurgicalEngine, _detached
 from . import surgical_practice as practice
 from .surgical_replay_cache import SurgicalReplayCache
 
-OPERATIONS = frozenset({'surgicalRehearsal', 'createSurgicalFixture', 'importSurgicalScene', 'prepareSurgicalEnvironment', 'compareSurgicalAnatomy', 'compareBoundSurgicalReplays', 'openBoundSurgicalReplay', 'inspectNativeWallSource', 'closeNativeWallSource'})
+OPERATIONS = frozenset({'surgicalRehearsal', 'inspectMaterialSection', 'createSurgicalFixture', 'importSurgicalScene', 'prepareSurgicalEnvironment', 'compareSurgicalAnatomy', 'compareBoundSurgicalReplays', 'openBoundSurgicalReplay', 'inspectNativeWallSource', 'closeNativeWallSource'})
 ARTIFACT = 'surgical_toolbox'
 RESULT_BYTES = 32 * 1024**2 - 4096  # Reserve the bounded JSONL envelope.
 _NATIVE_PREVIEW = SurgicalEngine.preview
@@ -319,6 +319,9 @@ def _cranial_source_role(session, case):
 def dispatch(session, operation, args, request, progress):
     command_started = time.monotonic()
     from .desktop_bridge import BridgeError, _keys, _require_json_budget
+    if operation == 'inspectMaterialSection':
+        from .surgical_material_section import inspect
+        return inspect(session, args, request)
     if operation == 'compareSurgicalAnatomy':
         _keys(args, {'beforeCaseHash', 'afterCaseHash', 'changedLayers', 'prefix', 'decisions'})
         _require_json_budget(args, 256 * 1024, 'SURGICAL_REQUEST_LIMIT', 'Comparison request exceeds budget')
@@ -916,6 +919,11 @@ def dispatch(session, operation, args, request, progress):
             result['branches'] = [row for row in result['branches'] if row['id'] == branch_id]
             result['readOnly'] = True
         _require_json_budget(result, RESULT_BYTES, 'SURGICAL_RESULT_LIMIT', 'Playback frame exceeds the display budget')
+        if entry is not None and 'hostRehearsalV1' in displayed.scene.properties:
+            from .surgical_material_section import remember_frame
+            section_key = (identity, displayed.scene.identity, playback['frameStateId'], branch_id,
+                           playback['position'], playback['frameIndex'])
+            remember_frame(session, section_key, entry.artifacts, displayed)
         return result
     if command == 'practice':
         record = practice.start(engine, record, identity, args, base_scene)
