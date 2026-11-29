@@ -35,6 +35,18 @@ matched exactly. One coordinate in a subsequent excluded dwell differed by
 performance gate remains unmet. The raw results and frozen protocol are in
 the [iteration 05 drive archive](local-storage-ledger.md).
 
+### Native capsule batch preparation
+
+The engine now reuses the inverse-axis lengths and grid limits within each
+batch of tool capsules. A single native result chunk requires one immutable
+copy. Four alternating pairs on each of two recorded opening actions gave
+median engine-step times of 630.9 to 589.6 ms and 917.9 to 856.7 ms. An
+early withdrawal on the source-bound vessel case took 748.6 to 762.5 ms.
+Each comparison reproduced the ordered native query packets, returned cell
+sets, engine snapshot and action outcome. These timings include the engine
+step only. The interaction measurements use trusted desktop inputs and the
+first GPU fence on the accepted frame.
+
 ### Cold and warm reopening of the 459-action corridor operation
 
 The EDEN2020 CTRL_1277 material-frame rehearsal closed with 447 fully accepted
