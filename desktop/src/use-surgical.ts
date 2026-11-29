@@ -208,12 +208,12 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     }catch(cause){if(current.current.source===c.source)setError(String(cause));return false;}
     finally{manualRequests.current--;setManualPending(n=>n-1);}
   }
-  async function runPracticeAction(action:SurgicalAction,origin?:SurgicalResponse,signal?:AbortSignal){
+  async function runPracticeAction(action:SurgicalAction,origin?:SurgicalResponse,signal?:AbortSignal,guidedCueToken?:string){
     const c=current.current,r=c.result;
     if(signal?.aborted||(origin&&origin!==r)||c.recordingOnly||!r?.practiceEpisode||r.practiceEpisode.episodeId!==r.branchId||r.readOnly||r.verification?.readOnly||r.playback||r.position!==r.branches.find(b=>b.id===r.branchId)?.steps||
       !acceptedFullCaseState()||busy.current||manualRequests.current||replayPendingLease.current!==null||replayLane.current!.active)return null;
     const step:PracticeStepRequest={origin:r,signal,receipt:null};
-    const ok=await run('step',{action,expectedStateId:r.view.stateId},step);
+    const ok=await run('step',{action,...(guidedCueToken?{guidedCueToken}:{}),expectedStateId:r.view.stateId},step);
     return ok?step.receipt:null;
   }
   function startPlayback(){

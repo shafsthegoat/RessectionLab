@@ -173,7 +173,7 @@ export interface SurgicalResponse {
   practiceEpisode?:SurgicalPracticeEpisode;
   practiceMetrics?:{originalTargetVolumeMm3:number|null;nonTargetBrainRemovedMm3:number|null};
 }
-export interface SurgicalRequest {checkpointSeal?:string;expectedEpisodeId?:string}
+export interface SurgicalRequest {checkpointSeal?:string;expectedEpisodeId?:string;guidedCueToken?:string}
 export interface SurgicalInteraction {
   practiceHud?:{episodeId:string;originalTargetVolumeMm3?:number|null;nonTargetBrainRemovedMm3?:number|null};
   materialSection?:{

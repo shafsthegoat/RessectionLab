@@ -450,7 +450,7 @@ def dispatch(session, operation, args, request, progress):
             'anatomy-staged-strategy', 'anatomy-cranial-strategy'):
         argument_keys.update({'planningHorizon', 'beamWidth'})
     if args.get('command') in {'step', 'preview'}:
-        argument_keys.add('expectedEpisodeId')
+        argument_keys.update({'expectedEpisodeId', 'guidedCueToken'})
     if args.get('command') == 'practice':
         argument_keys = {'caseHash', 'command', 'expectedStateId', 'branchId', 'position', 'checkpointSeal'}
     if args.get('command') in (practice.MANUAL_COMMANDS - {'inspectArchive'}) | {'practice'}:
@@ -822,6 +822,19 @@ def dispatch(session, operation, args, request, progress):
         engine = engine.clone()
     if command not in ('create', 'inspect', 'selectScene') and args.get('expectedStateId') != engine.state_id:
         raise BridgeError('SURGICAL_STATE_STALE', 'The scene changed. Refresh before applying this action.')
+    if command in ('step', 'preview'):
+        if 'guidedCueToken' in args:
+            if not isinstance(args.get('action'), dict) or not isinstance(args['guidedCueToken'], str) or not practice_child or entry is None:
+                raise ValueError('A recorded maneuver requires the displayed action and its guide token from the accepted practice episode.')
+            from .surgical_walkthrough_guide import KEY, matches_displayed_action, next_cue
+            cue = next_cue(entry.artifacts.get(KEY), engine, record['branchId'], identity, owner=entry)
+            if cue is None or cue['status'] != 'ready' or cue['token'] != args['guidedCueToken']:
+                raise BridgeError('SURGICAL_GUIDE_STALE', 'The recorded maneuver changed. Refresh the practice guide.')
+            if not matches_displayed_action(cue['action'], args['action']):
+                raise BridgeError('SURGICAL_GUIDE_ACTION_CHANGED', 'The submitted action differs from the recorded maneuver.')
+            action = cue['action']
+        else:
+            action = args['action']
     if 'planarBladeManeuverV1' in engine.scene.properties and command in ('plan', 'fullCase', 'recoverExit', 'attachProtection', 'generateApproaches', 'previewApproach', 'applyApproach', 'generateStrategies', 'previewStrategy', 'applyStrategy', 'analyzeStrategySensitivity',
         'suggestPreparation','generatePreparations','previewPreparation','applyPreparation'):
         raise ValueError('PLANAR_MANEUVER_ONLY: this opt-in scene admits only the declared blade actions and supported replay')
@@ -832,7 +845,7 @@ def dispatch(session, operation, args, request, progress):
     approach_preview = None
     preparation_suggestion = None
     if command == 'preview':
-        refusal = action_rejection(engine, args['action'], domain=task_domain, check=request.check) if task_domain is not None else None
+        refusal = action_rejection(engine, action, domain=task_domain, check=request.check) if task_domain is not None else None
         include_history = not bool(record.get('fullCase'))
         if refusal is not None:
             view = engine.view(_state_id=refusal['stateId'], include_history=include_history and not indexed_practice)
@@ -841,7 +854,7 @@ def dispatch(session, operation, args, request, progress):
             preview = {**refusal, 'preview': True, 'view': _with_display_fields(engine, view)}
         else:
             projection = {'_history_projection': _practice_timeline} if indexed_practice and pure_preview else {}
-            preview = engine.preview(args['action'], check=request.check, include_history=include_history, **projection)
+            preview = engine.preview(action, check=request.check, include_history=include_history, **projection)
             if indexed_practice and not pure_preview:
                 # Extension preview methods retain the original call signature.
                 history = preview['view']['history']
@@ -1299,7 +1312,6 @@ def dispatch(session, operation, args, request, progress):
             'reason': 'checked_withdrawal_'+str(recovery.get('mode') or recovery.get('reason')),
             'completedFraction': 1. if recovery['status'] == 'accepted' else 0., 'events': []}
     elif command == 'step':
-        action = args['action']
         source_branch_id = record['branchId']
         unchanged_tool = action.get('operation') == 'exchange' and engine.state['slots'].get(action.get('slot'), {}).get('instrument') == action.get('instrument')
         refusal = action_rejection(engine, action, domain=task_domain, check=request.check) if task_domain is not None else None

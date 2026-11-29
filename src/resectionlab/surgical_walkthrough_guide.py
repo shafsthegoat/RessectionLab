@@ -94,7 +94,23 @@ def next_cue(guide, engine, branch, case_hash, *, owner=None):
             or not isinstance(row.get('action'), Mapping)):
         return None
     return {**status, 'status':'ready', 'label':row['label'], 'phase':row['phase'],
+            'token':f'{guide["guideHash"]}/{position}',
             'action':thaw_json(row['action'])}
+
+
+def matches_displayed_action(recorded, submitted):
+    """Compare JSON values without conflating booleans with integral numbers."""
+    if type(recorded) in (int, float) and type(submitted) in (int, float):
+        return recorded == submitted
+    if type(recorded) is not type(submitted):
+        return False
+    if isinstance(recorded, dict):
+        return recorded.keys() == submitted.keys() and all(
+            matches_displayed_action(value, submitted[key]) for key, value in recorded.items())
+    if isinstance(recorded, list):
+        return len(recorded) == len(submitted) and all(
+            matches_displayed_action(left, right) for left, right in zip(recorded, submitted))
+    return recorded == submitted
 
 
 if __name__ == '__main__':
