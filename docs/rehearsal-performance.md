@@ -68,6 +68,21 @@ their different physical outcomes. The nine-run opening comparison above
 holds outcomes and state identities fixed. The separate sidewall and full-cut
 experiments use different requests. [Local raw evidence](local-storage-ledger.md)
 
+An isolated follow-up on the 06 case reduced the work to project the local
+vessel-wall owners through the shift field. It retained the full local
+displacement checks. The original eight hidden desktops measured
+1,300.0/8,824.1 ms before and 1,144.1/8,113.3 ms after (median/p95,
+28 clicks per arm). Short background tests overlapped one original pair.
+A repeat rule recorded before inspecting the timings replaced that entire
+pair in a second analysis. The clean series measured **1,300.7/8,724.0 ms
+before and 1,144.1/8,073.7 ms after**. All four clean pairs improved at
+both the scissors application and the subsequent 559-substep withdrawal.
+Each pair reached the same accepted state, camera and completed GPU frame
+for all seven requests. The action-293 branch snapshots matched exactly.
+The withdrawal still takes about eight seconds. The optimized median
+also exceeds the 1,061 ms recorded on the earlier 05 physics.
+[Original and clean timing evidence](../testcases/outputs/surgical-realism-20261128-continuation/interaction/focal-owner-optimization/same-case-focal-clean-result.json)
+
 ### Cold and warm reopening of the shift-aware operation
 
 The 458-action CTRL_1277 episode reopened in **801.14 s cold** from an empty

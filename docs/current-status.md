@@ -260,6 +260,17 @@ tissue is present, whether the suction tip has purchase, or how much fluid
 is returning at the dressing edge.
 [Vessel geometry and pressure experiment](vascular-graph.md#hollow-vessels-in-the-ctrl_1277-research-rehearsal)
 
+Two contact checks qualify those images. During flap transport at actions
+182–185 the visible holder remains at least 1.08 mm from the transported
+bone surface. At action 182 the separation projects to 13.6 pixels in the
+wide film and 10.9 in the compact film. The broader collision envelope
+admits the recorded grasp. At actions 304 and 327 the same unobscured axial
+sightline through the planned corridor reaches solid material 9 mm deeper
+after excavation. That comparison includes any tissue motion. The separate
+pale disc in the ordinary 327 image is retained generated rim. At 332
+the folded dura occludes the disc from the new camera angle.
+[Flap and jaw measurements](../testcases/outputs/surgical-realism-20261128-continuation/material-followup/bone-holder/renderer-geometry.json) · [Native depth readback](../testcases/outputs/surgical-realism-20261128-continuation/cavity-disc-audit/readback.json)
+
 | Gap | Evidence on the corrected rehearsal | Remaining limit |
 | --- | --- | --- |
 | 1. Injury and guards | A shaft contact at 123 no longer assigns an injury several millimetres from the tool. Suction countertraction at 351 produced a 1 mm³ cortical contusion. The earlier matched guarded/injury control above used the same host anatomy. | Tissue failure loads and clinical injury severity are unknown. |
@@ -288,7 +299,11 @@ separate 25-click canonical control rose from 959.7 to 1,019.6 ms at p95.
 On the separate exposed-vessel comparison, the same seven requests on the
 05 and 06 material models took 1.061/8.994 s and 1.440/9.727 s median/p95.
 The physical outcome changed on one scissors application. Both the focal cost
-and the opening-tail increases remain open performance exceptions.
+and the opening-tail increases remain open. A follow-up optimization of the
+06 wall-owner calculation reduced the exposed-vessel median/p95 from
+1.301/8.724 s to 1.144/8.074 s on a clean matched comparison and reproduced
+the same 293-action snapshot. The owner retained both the
+4/5 minimum in each realism domain and the input-to-visible no-regression gate.
 [Opening and exposed-vessel measurements](rehearsal-performance.md#opening-response-on-the-source-supported-lumen-release)
 
 ## Interactive operative practice
