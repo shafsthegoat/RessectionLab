@@ -8,6 +8,7 @@ from scipy import ndimage
 
 from scripts.generated_glioma_walkthrough_case import build_glioma_case
 from resectionlab import surgical_brain_shift as shift
+from resectionlab.surgical_effects import _current_points
 from resectionlab.surgical_engine import SurgicalEngine
 from resectionlab.surgical_physics_v2 import raster
 from resectionlab.surgical_scene import SurgicalScene, propagate_original_target_memberships
@@ -131,6 +132,28 @@ def test_no_property_keeps_state_view_and_raster_unchanged(case):
     assert 'brainShiftV1' not in engine.view() and 'brainShiftPeakMm' not in engine.metrics()
     engine.state['deformation'] = {str(int(np.flatnonzero(base.labels.ravel() == 8)[100])): [0.6, 0., 0.]}
     assert raster(engine) == raster(engine, brain_shift=False) == raster(engine, brain_shift='local')
+
+
+@pytest.mark.parametrize('active_shift', [False, True])
+def test_owner_subset_matches_full_raster_and_validates_unqueried_sources(settled, active_shift):
+    engine = settled.clone()
+    shifted, local, removed = map(int, shift.active_map(engine).sources[:3])
+    if not active_shift:
+        engine.state['brainShiftV1']['level'] = 0
+    engine.state['removed'] = [removed]
+    engine.state['deformation'] = {str(local): (engine.scene.affine[:3, :3] @ [0., .5, 0.]).tolist()}
+    engine.state['detachedFragments'] = [{'cells': [shifted], 'offset': [1, -2, 1]}]
+    owners = [local, removed, shifted, local]
+    full = _current_points(engine, owners)
+    candidate = _current_points(engine, owners, owner_subset=True)
+    assert full.shape == candidate.shape and full.dtype == candidate.dtype
+    assert full.tobytes() == candidate.tobytes()
+    np.testing.assert_array_equal(candidate[1], engine.scene.points([removed])[0])
+
+    engine.state['deformation']['0'] = (engine.scene.affine[:3, :3] @ [-2., 0., 0.]).tolist()
+    assert 0 not in owners
+    with pytest.raises(ValueError, match='DISPLACEMENT_OUTSIDE_GRID'):
+        _current_points(engine, owners, owner_subset=True)
 
 
 def test_shift_starts_only_at_dural_opening_and_ramps_to_the_peak(case):

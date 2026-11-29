@@ -598,12 +598,19 @@ def _source_geometry(engine):
     return adapter if isinstance(adapter, dict) and adapter.get('type') in ('mesh', 'surface_buffers') else source
 
 
-def _current_points(engine, cells):
+def _current_points(engine, cells, *, owner_subset=False):
     """Blade geometry follows persistent source cells through lattice holds."""
     ids = list(cells)
     if engine.scene.properties.get('tissuePhysicsV2'):
         from .surgical_physics_v2 import raster
-        positions = dict(raster(engine))
+        if owner_subset:
+            # Resolve the requested scenario destinations directly. The full
+            # local raster preserves deformation validation and precedence.
+            from .surgical_brain_shift import forward_pairs
+            positions = dict(forward_pairs(engine, ids))
+            positions.update(raster(engine, brain_shift='local'))
+        else:
+            positions = dict(raster(engine))
         points = engine.scene.points([positions.get(i, i) for i in ids])
         if engine.scene.properties.get('gliomaMaterialsV1', {}).get('vesselMotionModel'):
             from .surgical_glioma_materials import vessel_displacements

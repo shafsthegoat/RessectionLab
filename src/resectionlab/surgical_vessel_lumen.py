@@ -540,7 +540,7 @@ def _local_contact_owners(engine, section, lost, a, b, radius, distance):
     support = sorted(section.owners-lost)
     limit = float(np.linalg.norm(engine.scene.spacing))*.5+radius+CONTACT_TOLERANCE_MM
     a, b = np.asarray(a), np.asarray(b)
-    offsets = _current_points(engine, support)-a
+    offsets = _current_points(engine, support, owner_subset=True)-a
     length = np.linalg.norm(b-a)
     if length <= 1e-12:
         local = [c for c, offset in zip(support, offsets) if np.linalg.norm(offset) <= limit]
