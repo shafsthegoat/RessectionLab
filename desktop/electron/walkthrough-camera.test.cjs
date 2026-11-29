@@ -27,3 +27,17 @@ test('a clear field retains the authored camera and both support sites',async()=
   assert.equal(result.azimuthDeg,0);assert.equal(result.parkedClearanceMm,null);
   assert(Math.abs(result.supportSeparationMm-26)<1e-9);assert(result.frameMargin>.5);
 });
+
+test('the oblique microscope path keeps the accepted RAS aim and working distance',async()=>{
+  const {microscopeSweepCamera}=await import('./walkthrough-camera.mjs');
+  const target=[12,-7,36];
+  const start=microscopeSweepCamera(target,[0,0,1],0,45);
+  assert.deepEqual(start,microscopeSweepCamera(target,[0,0,1],0,-135));
+  const end=microscopeSweepCamera(target,[0,0,1],20,-135);
+  const offset=end.position.map((v,i)=>v-target[i]);
+  assert.deepEqual(end.target,target);
+  assert(offset[0]<0&&offset[1]>0&&offset[2]>0);
+  assert(Math.abs(Math.hypot(...offset)-160)<1e-9);
+  assert(Math.abs(Math.acos(offset[2]/160)-20*Math.PI/180)<1e-9);
+  assert(Math.abs(end.up.reduce((sum,v,i)=>sum+v*offset[i],0))<1e-9);
+});

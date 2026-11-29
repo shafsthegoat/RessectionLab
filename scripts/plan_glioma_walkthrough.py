@@ -173,6 +173,29 @@ def aim_treatment_shots(plan, history, pairs):
         shot.pop('focusHand', None)
 
 
+def pair_microscope_sweeps(plan, history, before, after):
+    """Keep both looks centred on the earlier operator-inspected bed site."""
+    positions = (before, after)
+    if not 1 <= before < after <= len(history['actions']):
+        raise ValueError('Choose two ordered inspection boundaries in the saved history')
+    if plan.get('captureActions') and not all(n in plan['captureActions'] for n in positions):
+        raise ValueError('Include both inspection boundaries in the selected film actions')
+    boundaries = []
+    for n in positions:
+        row = history['actions'][n - 1]
+        point = row['action'].get('bedSiteRasMm')
+        if (row['phase'] != 'treatment' or row['status'] != 'accepted'
+                or row['action']['operation'] != 'inspect' or not isinstance(point, list)
+                or len(point) != 3 or not all(type(v) in (float, int) and math.isfinite(v) for v in point)):
+            raise ValueError('Both boundaries must be accepted treatment inspections with a public bed site')
+        boundaries.append({'action': n, 'stateId': row['stateAfter']})
+    plan['pairedMicroscopeSweep'] = {
+        'before': boundaries[0], 'after': boundaries[1],
+        'focusRasMm': history['actions'][before - 1]['action']['bedSiteRasMm'],
+    }
+    plan['stills'] = sorted(set(plan.get('stills', ())) | {before - 1, after - 1})
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('history', type=Path, help='The episode policy JSON stored beside the .ressectionlab')
@@ -189,6 +212,8 @@ if __name__ == '__main__':
     parser.add_argument('--capture-actions', type=int, nargs='+', help='Film every observed microstep of these one-based actions')
     parser.add_argument('--site-focus', type=int, nargs=2, action='append', default=[],
                         metavar=('SHOT_ACTION','FOCAL_ACTION'), help='Centre the microscope on the recorded inspection site or accepted tip')
+    parser.add_argument('--paired-microscope-sweep', type=int, nargs=2, metavar=('BEFORE_INSPECT', 'AFTER_INSPECT'),
+                        help='Film matched opaque camera sweeps at two accepted public inspection boundaries')
     parser.add_argument('--match-before', type=Path, help='An earlier verified native review directory')
     parser.add_argument('--match-boundaries', type=int, nargs='+', default=[21,144])
     args = parser.parse_args()
@@ -247,6 +272,8 @@ if __name__ == '__main__':
                 c['fieldMm'] = 66
                 c['supportPair'] = [entry, rest]
     aim_treatment_shots(result, history, args.site_focus)
+    if args.paired_microscope_sweep:
+        pair_microscope_sweeps(result, history, *args.paired_microscope_sweep)
     if args.match_before:
         previous = json.loads((args.match_before / 'capture.json').read_text())
         if not previous['passed'] or previous['sourceCaseHash'] != result['caseHash']:

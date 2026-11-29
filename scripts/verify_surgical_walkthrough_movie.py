@@ -11,6 +11,8 @@ import subprocess
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from encode_surgical_walkthrough import microscope_sweeps
+
 
 def digest(path):
     with path.open('rb') as stream:
@@ -74,7 +76,9 @@ def inspect(directory, output, positions, *, partial=False, witness=None):
     actions = captured['actions']
     observations = sum('position' in frame for frame in captured['frames'])
     inspections = sum(bool(frame.get('preoperativeSection')) for frame in captured['frames'])
-    if movie['nativeObservations'] != observations or movie.get('preoperativeScreens', 0) != inspections:
+    sweeps = microscope_sweeps(captured)
+    if (movie['nativeObservations'] != observations or movie.get('preoperativeScreens', 0) != inspections
+            or movie.get('microscopeSweepFrames', 0) != sum(map(len, sweeps.values()))):
         raise ValueError('Encoded counts differ from the native observations and static inspection windows')
     if captured['plan'].get('requireOperatorMode') and any(
         frame.get('teachingAudit') is not False for frame in captured['frames']
@@ -122,6 +126,14 @@ def inspect(directory, output, positions, *, partial=False, witness=None):
         first.setdefault(span['captureFrame'], span['firstVideoFrame'])
     if any(row['lastCaptured'] not in first for row in actions):
         raise ValueError('A committed action lost its boundary from the encoded movie')
+    for boundary, indices in sweeps.items():
+        endpoint = by_number[boundary]['lastCaptured']
+        try:
+            ordered = [first[i] for i in (endpoint, *indices)]
+        except KeyError as exc:
+            raise ValueError('The encoded film lost a microscope sweep frame') from exc
+        if ordered != sorted(set(ordered)):
+            raise ValueError('The microscope sweep is out of order in the encoded film')
     selected = [('Overview', next(i for i, x in enumerate(captured['frames']) if x.get('overview')))]
     if captured['plan'].get('filmPreoperativeSection'):
         section = captured['preoperativeSection']
@@ -159,6 +171,8 @@ def inspect(directory, output, positions, *, partial=False, witness=None):
             if interior:
                 selected.append((f'Action {position} interior', interior[len(interior)//2]))
         selected.append((f'Action {position}', action['lastCaptured']))
+    for boundary, indices in sweeps.items():
+        selected.extend((f'Action {boundary} microscope tilt {i}°', indices[i-1]) for i in (1, 10, 20))
     rows = []
     thumbs = []
     with (directory / 'frames.mjpg').open('rb') as spool:

@@ -268,6 +268,14 @@ action and microstep against the submitted GPU frame. The encoder holds the
 captured observations for viewing. The movie receipt lists their video-frame
 intervals and the decoded verification checks those intervals against the capture.
 
+Use `--paired-microscope-sweep BEFORE_INSPECT AFTER_INSPECT` to add an
+ordinary second look through the exposed field. Choose two accepted treatment
+inspections with both hands withdrawn. Each look starts at zero tilt, uses the
+bed site publicly inspected at the earlier boundary and then tilts to 20°
+at azimuth −135° with a 160 mm working distance and a 22 mm field. The film
+marks this as optical motion with the simulation clock held at the accepted
+boundary and identifies the field HUD as the last measured axial field.
+
 The practice timeline keeps every accepted boundary and its state identity.
 Selecting a boundary retrieves its full events and waypoints. This keeps a
 2,928-action host rehearsal inspectable within the desktop response budget.

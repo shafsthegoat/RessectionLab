@@ -19,6 +19,12 @@ const caseFile=fs.realpathSync(process.argv[2]);
 const output=path.resolve(process.argv[3]);
 const planFile=fs.realpathSync(process.argv[4]);
 const plan=JSON.parse(fs.readFileSync(planFile,'utf8'));
+const sweep=plan.pairedMicroscopeSweep;
+if(sweep){
+  assert(!plan.reviewBoundaries&&!plan.manualFieldCheck,'The optical sweep belongs to a replay film');
+  assert([sweep.before?.action,sweep.after?.action].every(n=>Number.isSafeInteger(n)&&n>0)&&sweep.before.action<sweep.after.action);
+  assert(sweep.focusRasMm?.length===3&&sweep.focusRasMm.every(Number.isFinite));
+}
 // Shot plans use one-based action numbers; the native replay cursor uses zero-based positions.
 const excerpts=plan.captureActions?.map(n=>n-1);
 if(excerpts){
@@ -129,12 +135,62 @@ async function applyShot(chapter,stateId,override){
   }
   if(shot.expectedCamera){
     await ui.paint();
-    const shown=await ui.pane(stateId);
-    for(const key of ['position','target','up']){
-      assert(Math.hypot(...shown.camera[key].map((value,i)=>value-shot.expectedCamera[key][i]))<1e-5,
-        'Captured camera does not match the declared physical '+key);
-    }
+    const shown=await ui.pane(stateId,undefined,{expectedCamera:shot.expectedCamera});
     if(shot.fieldMm!=null)assert.equal(shown.fieldMm,shot.fieldMm);
+  }
+}
+
+async function prepareMicroscopeSweep(chapter,receipt,mark){
+  assert.equal(mark.stateId,receipt.stateId);
+  for(const {action,stateId} of [sweep.before,sweep.after]){
+    const signed=authority.actions[action-1];
+    assert(signed?.status==='accepted'&&signed.action.operation==='inspect'&&signed.stateAfter===stateId);
+    assert(signed.action.bedSiteRasMm?.length===3&&signed.action.bedSiteRasMm.every(Number.isFinite));
+    if(action===sweep.before.action)assert.deepEqual(signed.action.bedSiteRasMm,sweep.focusRasMm);
+  }
+  assert.equal(Object.keys(receipt.tools).length,2);
+  assert(Object.values(receipt.tools).every(tool=>!tool.inserted),'Both hands must be withdrawn for the optical sweep');
+  assert(Object.values(latest.playback.effectiveActivation).every(active=>!active));
+  const publicView=latest.view.operatorObservationV1;
+  assert.equal(publicView?.stateId,receipt.stateId);
+  assert.equal(publicView.fieldInspection?.actionNumber,mark.action);
+  assert.deepEqual(publicView.fieldInspection.aimRasMm,authority.actions[receipt.position].action.bedSiteRasMm);
+  assert.equal(latest.view.operativeExposureV1?.accessOpen,true);
+  const exterior=latest.view.operativeExposureV1?.exteriorNormalRas;
+  assert(exterior?.length===3&&exterior.every(Number.isFinite)&&Math.hypot(...exterior)>.5);
+  const {microscopeSweepCamera}=await cameraMath;
+  const camera=(angle,azimuth)=>microscopeSweepCamera(sweep.focusRasMm,exterior,angle,azimuth);
+  await applyShot(chapter,receipt.stateId,{focusPoint:sweep.focusRasMm,focusSource:'inspected field site',
+    focusAction:sweep.before.action,focusSourceState:sweep.before.stateId,
+    fieldMm:22,workingDistanceMm:160,offsetMm:0,angleDeg:0,azimuthDeg:45,expectedCamera:camera(0,45)});
+  return camera;
+}
+
+async function captureMicroscopeSweep(receipt,row,camera,latestSurfaceReading){
+  // At zero tilt, changing azimuth leaves the initial lens unchanged.
+  await ui.range('Angle direction',-135);
+  let lastSerial=row.gpuSerial;
+  for(let angleDeg=1;angleDeg<=20;angleDeg++){
+    await ui.range('Viewing angle',angleDeg);
+    const drawOptions={opaqueField:true,latestSurfaceReading,afterGpuSerial:lastSerial,expectedCamera:camera(angleDeg,-135)};
+    await ui.pane(receipt.stateId,receipt,drawOptions);
+    await ui.paint();
+    const shown=await ui.pane(receipt.stateId,receipt,drawOptions);
+    assert.deepEqual(shown.tools,receipt.tools);
+    assert.equal(shown.fieldMm,22);
+    assert(!shown.inspection&&shown.view==='surgeon');
+    const [width,height]=report.windowSize;
+    assert.deepEqual(shown.rect,{x:0,y:0,width,height});
+    const image=await windowRef.webContents.capturePage(shown.rect,{stayHidden:true,stayAwake:true});
+    assert.equal(authority.receipt,receipt);
+    lastSerial=shown.gpuSerial;
+    append(image,{microscopeSweep:{boundary:receipt.position+1,angleDeg,azimuthDeg:-135},
+      caseHash:plan.caseHash,branchId:receipt.branchId,time:receipt.time,stateId:receipt.stateId,
+      chapter:row.chapter,tools:receipt.tools,active:row.active,exposure:row.exposure,
+      camera:shown.camera,gpuSerial:shown.gpuSerial,renderedFrame:shown.renderedFrame,fieldMm:shown.fieldMm,
+      fieldPresentation:{label:shown.fieldLabel,readout:shown.fieldReadout},
+      ...(plan.requireOperatorMode?{teachingAudit:shown.teachingAudit}:{}),
+      ...(plan.requireSourceSurfaces?{sourceSurfaces:shown.sourceSurfaces}:{})});
   }
 }
 
@@ -166,7 +222,10 @@ ipcMain.handle=(name,handler)=>originalHandle(name,async(...args)=>{
     // An optional partial first cut stops at an actual action endpoint.
     if(sinkDone)return;
     const chapter=chapterFor(receipt.position);
-    await applyShot(chapter,receipt.stateId);
+    const mark=sweep&&receipt.frameIndex+1===receipt.frameCount&&
+      [sweep.before,sweep.after].find(boundary=>boundary.action===receipt.position+1);
+    const sweepCamera=mark?await prepareMicroscopeSweep(chapter,receipt,mark):null;
+    if(!sweepCamera)await applyShot(chapter,receipt.stateId);
     const paneStart=performance.now();
     const observation=latest.view.operatorObservationV1;
     const field=observation?.fieldInspection;
@@ -191,7 +250,7 @@ ipcMain.handle=(name,handler)=>originalHandle(name,async(...args)=>{
       }
     }
     let pane=await ui.pane(receipt.stateId,receipt);
-    if(excerpts&&plan.requirePresentation){
+    if((excerpts&&plan.requirePresentation)||sweepCamera){
       // The canvas GPU fence can precede the Electron compositor's updated
       // React readout. Let the accepted DOM publish and paint before capture.
       await ui.paint();
@@ -228,7 +287,7 @@ ipcMain.handle=(name,handler)=>originalHandle(name,async(...args)=>{
           {angleRad:b.angleRad,heldBy:b.heldBy,status:b.status,cutCount:b.cutCount}])),
           objects:exposure.objects.map(o=>({id:o.id,kind:o.kind,status:o.status})),accessOpen:exposure.accessOpen,complete:exposure.complete}:null,
       camera:pane.camera,gpuSerial:pane.gpuSerial,renderedFrame:pane.renderedFrame,fieldMm:pane.fieldMm,field:pane.field,exteriorSkin:pane.exposure?.exteriorSkin??null,
-      ...(excerpts&&plan.requirePresentation?{fieldPresentation:{label:pane.fieldLabel,readout:pane.fieldReadout,
+      ...((excerpts&&plan.requirePresentation)||sweepCamera?{fieldPresentation:{label:pane.fieldLabel,readout:pane.fieldReadout,
         ...(pane.hudLayout?{hudLayout:pane.hudLayout}:{})}}:{}),
       ...(requiredGrip?{suctionDisplay:pane.suctionDisplay}:{}),
       ...(plan.requireOperatorMode?{teachingAudit:pane.teachingAudit}:{}),
@@ -252,6 +311,7 @@ ipcMain.handle=(name,handler)=>originalHandle(name,async(...args)=>{
         fs.writeFileSync(path.join(output,windowStill),windowPng(windowImage));
         report.actions.at(-1).windowStill=windowStill;
       }
+      if(sweepCamera)await captureMicroscopeSweep(receipt,row,sweepCamera,latestSurfaceReading);
       const index=receipt.position+1,match=plan.matchBefore?.[index];
       if(match){
         assert.equal(receipt.stateId,match.stateId,'Comparison requires the exact earlier native state');
@@ -327,7 +387,7 @@ app.on('browser-window-created',(_,win)=>{
       await wait(()=>js(`!!(${label(name)}) && !(${label(name)}).disabled`),name);
       await js(`(()=>{const e=${label(name)};for(let p=e.parentElement;p;p=p.parentElement)if(p.tagName==='DETAILS')p.open=true;e.click()})()`);
     }
-    async function pane(stateId,receipt,{inspectionWorkspace=false,materialIdentity=null,opaqueField=false,latestSurfaceReading=null,requiredGrip=null,auditStill=false}={}){
+    async function pane(stateId,receipt,{inspectionWorkspace=false,materialIdentity=null,opaqueField=false,latestSurfaceReading=null,requiredGrip=null,auditStill=false,expectedCamera=null,afterGpuSerial=null}={}){
       const observed=receipt?{branchId:receipt.branchId,position:receipt.position,frameIndex:receipt.frameIndex}:null;
       const capture=()=>js(`(()=>{const p=document.querySelector('[data-accepted-tools]'),v=p?.closest('.rl-viewer'),w=window.walkthrough;
         if(!p||p.dataset.surgicalStateId!==${JSON.stringify(stateId)}||v.dataset.surfacesPending!=='0'||v.dataset.rendererReady!=='true'||
@@ -347,6 +407,10 @@ app.on('browser-window-created',(_,win)=>{
         if(${!!plan.requireSourceSurfaces}&&!(sourceSurfaces?.visibleTriangles>0))return null;
         const optical=JSON.parse(p.dataset.opticalCamera||'null');
         if(!optical||!w.camera||!['target','position','up'].every(k=>optical[k].every((v,i)=>Math.abs(v-w.camera[k][i])<1e-5)))return null;
+        const expectedCamera=${JSON.stringify(expectedCamera)};
+        const afterGpuSerial=${afterGpuSerial};
+        if(afterGpuSerial!==null&&w.serial<=afterGpuSerial||expectedCamera&&!['target','position','up'].every(k=>
+          Math.hypot(...w.camera[k].map((v,i)=>v-expectedCamera[k][i]))<1e-5))return null;
         const readout=p.querySelector('.field-presentation-readout');
         const fieldLabel=readout?.querySelector('span')?.textContent??null;
         const fieldReadout=readout?.querySelector('.field-observation')?.textContent??null;
@@ -894,6 +958,7 @@ app.on('browser-window-created',(_,win)=>{
       assert.equal(digest(fs.readFileSync(caseFile)),report.sourceFileSha256);
       if(excerpts)assert.deepEqual(report.actions.map(action=>action.position),excerpts);
       else assert.equal(report.actions.length,plan.chapters.at(-1).last+1);
+      if(sweep)assert.equal(report.frames.filter(frame=>frame.microscopeSweep).length,40);
       for(const shot of plan.chapters.filter(s=>s.focusAction&&s.focusSource==='accepted instrument tip'&&
         report.actions.some(a=>a.position>=s.first&&a.position<=s.last))){
         const source=authority.actions[shot.focusAction-1];

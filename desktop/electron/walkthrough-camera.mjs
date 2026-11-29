@@ -3,6 +3,16 @@ import {Vector3,Quaternion,Ray} from 'three';
 const point=values=>new Vector3(...values);
 const radians=degrees=>degrees*Math.PI/180;
 
+// Independently check the public microscope control pose at every captured degree.
+export function microscopeSweepCamera(focus, exterior, angleDeg, azimuthDeg) {
+  const target=point(focus), outward=point(exterior).normalize();
+  const reference=Math.abs(outward.z)>.95?new Vector3(0,1,0):new Vector3(0,0,1);
+  const tilt=reference.clone().cross(outward).normalize().applyAxisAngle(outward,radians(azimuthDeg));
+  const direction=outward.clone().applyAxisAngle(tilt,radians(angleDeg));
+  const up=reference.addScaledVector(direction,-reference.dot(direction)).normalize();
+  return {target:target.toArray(),position:target.addScaledVector(direction,160).toArray(),up:up.toArray()};
+}
+
 // Select only the optical azimuth. The same accepted capsules used by native
 // collision and drawing determine whether a parked instrument masks the work.
 export function clearWorkingView({camera,fieldMm,aspect,azimuthDeg,outward,slots,targets,raisedSheet=[],supportPair}){

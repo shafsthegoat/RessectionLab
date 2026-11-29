@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import io
 import json
+import math
 import subprocess
 import tempfile
 from pathlib import Path
@@ -14,6 +15,10 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 FPS = 30
+SWEEP_FRAMES_PER_DEGREE = 3
+SWEEP_ORIGINAL_HOLD = 12
+SWEEP_FINAL_HOLD = 15
+SWEEP_CUT_HOLD = 15
 
 
 def dimensions(report):
@@ -61,8 +66,73 @@ def balance_chapter_lengths(actions, frames, amounts, minimum):
                 lengths[name] += 1
 
 
+def microscope_sweeps(report):
+    """Return checked optical-only rows grouped by their accepted boundary."""
+    frames = report['frames']
+    selected = defaultdict(list)
+    for index, frame in enumerate(frames):
+        if cue := frame.get('microscopeSweep'):
+            selected[cue['boundary']].append(index)
+    plan = report['plan'].get('pairedMicroscopeSweep')
+    if not plan:
+        if selected:
+            raise ValueError('Optical frames require a paired microscope plan')
+        return {}
+    actions = {row['position'] + 1: row for row in report['actions']}
+    before, after = plan['before']['action'], plan['after']['action']
+    if before >= after or set(selected) != {before, after} or not selected.keys() <= actions.keys():
+        raise ValueError('Both paired microscope boundaries must be captured')
+    paired_cameras = []
+    for key, boundary in (('before', before), ('after', after)):
+        row = actions[boundary]
+        native = row['native']
+        endpoint_index = row['lastCaptured']
+        endpoint = frames[endpoint_index]
+        indices = selected[boundary]
+        if (native.get('status') != 'accepted' or native['action']['operation'] != 'inspect'
+                or len(native['action'].get('bedSiteRasMm', ())) != 3
+                or key == 'before' and native['action']['bedSiteRasMm'] != plan['focusRasMm']
+                or row['stateId'] != plan[key]['stateId'] or row['stateId'] != native['stateAfter']
+                or row['stateId'] != endpoint['stateId'] or endpoint['position'] != boundary - 1
+                or endpoint['frameIndex'] + 1 != endpoint['frameCount']
+                or endpoint['time'] != row['time'] or endpoint['fieldMm'] != 22
+                or endpoint.get('fieldPresentation', {}).get('label') != 'Opaque microscope'
+                or endpoint['camera']['target'] != plan['focusRasMm']
+                or not math.isclose(math.dist(endpoint['camera']['position'], plan['focusRasMm']),160,abs_tol=1e-5)
+                or any(t['inserted'] for t in endpoint['tools'].values())
+                or any(endpoint['active'].values())
+                or len(indices) != 20 or indices != list(range(endpoint_index + 1, endpoint_index + 21))):
+            raise ValueError('The optical sweep must follow its accepted ordinary microscope endpoint')
+        serial = endpoint['gpuSerial']
+        origin = endpoint['camera']['position']
+        target = plan['focusRasMm']
+        cameras = [endpoint['camera']]
+        for degree, index in enumerate(indices, 1):
+            frame = frames[index]
+            camera = frame['camera']
+            chord = 2 * 160 * math.sin(math.radians(degree) / 2)
+            if ('position' in frame or 'frameIndex' in frame
+                    or frame['microscopeSweep'] != {'boundary': boundary, 'angleDeg': degree, 'azimuthDeg': -135}
+                    or frame['branchId'] != report['branchId'] or frame['caseHash'] != report['sourceCaseHash']
+                    or frame['stateId'] != endpoint['stateId'] or frame['time'] != endpoint['time']
+                    or frame['tools'] != endpoint['tools'] or frame['active'] != endpoint['active']
+                    or frame['renderedFrame'] != endpoint['renderedFrame'] or frame['chapter'] != endpoint['chapter']
+                    or frame['fieldMm'] != 22 or frame['fieldPresentation']['label'] != 'Opaque microscope'
+                    or frame['gpuSerial'] <= serial or camera['target'] != target
+                    or not math.isclose(math.dist(camera['position'],target),160,abs_tol=1e-5)
+                    or not math.isclose(math.dist(camera['position'],origin),chord,abs_tol=1e-5)):
+                raise ValueError('Optical frames must preserve accepted state, poses, time and the matched microscope path')
+            serial = frame['gpuSerial']
+            cameras.append(camera)
+        paired_cameras.append(cameras)
+    if paired_cameras[0] != paired_cameras[1]:
+        raise ValueError('Paired microscope camera paths differ')
+    return selected
+
+
 def frame_schedule(report):
     plan, frames = report['plan'], report['frames']
+    sweeps = microscope_sweeps(report)
     seconds = float(plan.get('presentationSeconds', 90))
     if not 4 <= seconds <= 120:
         raise ValueError('Choose a four- to 120-second presentation (60–120 seconds for the final film).')
@@ -105,7 +175,11 @@ def frame_schedule(report):
         phase = chapter.get('phase')
         actions.append((selected, duration, cost, round(hold * FPS), phase))
         phase_totals[phase] += cost
-    available = total - len(schedule) - outro - sum(a[3] for a in actions)
+    optical_frames=sum(SWEEP_ORIGINAL_HOLD + len(indices)*SWEEP_FRAMES_PER_DEGREE + SWEEP_FINAL_HOLD
+                       for indices in sweeps.values())
+    terminal = frames[actions[-1][0][-1]]['position'] + 1
+    optical_frames += SWEEP_CUT_HOLD * sum(boundary < terminal for boundary in sweeps)
+    available = total - len(schedule) - outro - sum(a[3] for a in actions) - optical_frames
     # Every action retains a presentation boundary. Faster intervals may sample
     # fewer native microsteps; the origin, endpoint, and full archive stay exact.
     phase_weights = plan.get('phaseWeights')
@@ -126,7 +200,10 @@ def frame_schedule(report):
         amounts.append(amount)
     if phase_weights:
         balance_chapter_lengths(actions, frames, amounts, minimum)
+    sweep = None
     for amount, (indices, duration, _, hold, _) in zip(amounts, actions, strict=True):
+        if sweep:
+            schedule.extend([indices[0]] * SWEEP_CUT_HOLD)
         begin = frames[indices[0]]['time']
         step = 0
         for j in range(amount):
@@ -135,7 +212,13 @@ def frame_schedule(report):
                 step += 1
             schedule.append(indices[-1] if j+1 == amount else indices[step])
         schedule.extend([indices[-1]] * hold)
-    schedule += [actions[-1][0][-1]] * outro
+        sweep = sweeps.get(frames[indices[-1]]['position'] + 1)
+        if sweep:
+            schedule.extend([indices[-1]] * SWEEP_ORIGINAL_HOLD)
+            for i in sweep:
+                schedule.extend([i] * SWEEP_FRAMES_PER_DEGREE)
+            schedule.extend([sweep[-1]] * SWEEP_FINAL_HOLD)
+    schedule += [schedule[-1]] * outro
     assert len(schedule) == total
     assert all(a <= b for a, b in zip(schedule,schedule[1:]))
     return schedule
@@ -148,10 +231,17 @@ def chapter_title(frame, plan):
         return plan.get('overviewTitle','Anatomical overview')
     if frame.get('opticalTransition'):
         return 'Operative approach'
+    if cue := frame.get('microscopeSweep'):
+        first = cue['boundary'] == plan['pairedMicroscopeSweep']['before']['action']
+        return f'Microscope second look · {"first" if first else "repeat"} inspection'
     return plan['chapters'][frame['chapter']]['title']
 
 
-def render(photo, frame, plan, font, instruments, movie_second, size):
+def simulation_time(seconds):
+    return f'{int(seconds)//60:02}:{seconds%60:04.1f}'
+
+
+def render(photo, frame, plan, font, instruments, movie_second, size, microscope_cut=None):
     width, height = size
     scale = width / 1920
     top, bottom = round(112*scale), height-round(84*scale)
@@ -165,14 +255,18 @@ def render(photo, frame, plan, font, instruments, movie_second, size):
     canvas.paste(drawing, ((width-drawing.width)//2, top+(bottom-top-drawing.height)//2))
     overview = frame.get('overview') or frame.get('opticalTransition')
     planning = frame.get('preoperativeSection')
+    optical = frame.get('microscopeSweep')
     name = chapter_title(frame, plan)
     draw.text((left,round(14*scale)),plan['anatomyLabel'],fill='#a7ccbd',font=font['label'])
     draw.text((left,round(48*scale)),name,fill='#f4f4e9',font=font['heading'])
     t=frame['time']
-    clock = 'Recorded boundary 0 · static view' if planning else (f'Excerpt  ·  Action {frame["position"]+1} / {len(plan["actions"])}'
-             if plan.get('captureActions') and not overview else f'Offline replay  ·  Movie {movie_second//60:02}:{movie_second%60:02}')
+    clock = (f'Camera cut · Action {frame["position"]+1}' if microscope_cut else
+             f'Optical motion · Action {optical["boundary"]}' if optical else
+             'Recorded boundary 0 · static view' if planning else (f'Excerpt  ·  Action {frame["position"]+1} / {len(plan["actions"])}'
+             if plan.get('captureActions') and not overview else f'Offline replay  ·  Movie {movie_second//60:02}:{movie_second%60:02}'))
     draw.text((width-left,round(20*scale)),clock,anchor='ra',fill='#c1d0ce',font=font['label'])
-    draw.text((width-left,round(60*scale)),f'Simulation   {int(t)//60:02}:{t%60:04.1f}',anchor='ra',fill='#d9e7e2',font=font['tool'])
+    clock_label = 'Simulation held' if optical else 'Simulation'
+    draw.text((width-left,round(60*scale)),f'{clock_label}   {simulation_time(t)}',anchor='ra',fill='#d9e7e2',font=font['tool'])
     if planning:
         band = frame['focusBand']
         draw.text((left,bottom+round(26*scale)),f"Registered entry-to-target axis · {band['name']} at the focus · {band['depthMm']} mm from skin",
@@ -190,7 +284,16 @@ def render(photo, frame, plan, font, instruments, movie_second, size):
                     break
             draw.text((x,bottom+round(11*scale)),hand.title(),fill='#a7ccbd',font=font['label'])
             draw.text((x+round(79*scale),bottom+round(7*scale)),f'{display}  ·  {state}',fill='#eef1e7',font=font['tool'])
-        if plan.get('actions'):
+        if microscope_cut:
+            origin = f'Action {microscope_cut["fromAction"]} at {simulation_time(microscope_cut["fromTime"])}'
+            destination = f'action {frame["position"]+1} at {simulation_time(t)}'
+            draw.text((left,bottom+round(48*scale)),f'{origin} → {destination} · replay resumes',
+                      fill='#adbfba',font=font['label'])
+        elif optical:
+            draw.text((left,bottom+round(48*scale)),
+                      f'Tilt {optical["angleDeg"]}° · fixed focus and magnification · HUD from last measured axial field',
+                      fill='#adbfba',font=font['label'])
+        elif plan.get('actions'):
             description=plan['actions'][frame['position']]['text']
             if plan.get('captureActions'):
                 index, count = frame['frameIndex'] + 1, frame['frameCount']
@@ -214,9 +317,18 @@ def encode(directory):
     if target.exists():
         raise FileExistsError(target)
     font=fonts(size[0]/1920); spans=[]
+    cut = None
+    cut_until = 0
     for i,selected in enumerate(schedule):
-        if not spans or spans[-1]['captureFrame']!=selected or i % FPS == 0:
+        previous = report['frames'][schedule[i-1]] if i else {}
+        if previous.get('microscopeSweep') and 'position' in report['frames'][selected]:
+            cut = {'fromAction':previous['microscopeSweep']['boundary'],'fromTime':previous['time']}
+            cut_until = i + SWEEP_CUT_HOLD
+        cue = cut if i < cut_until else None
+        if not spans or spans[-1]['captureFrame']!=selected or spans[-1].get('microscopeCut')!=cue or i % FPS == 0:
             spans.append({'captureFrame':selected,'firstVideoFrame':i,'frames':0})
+            if cue:
+                spans[-1]['microscopeCut'] = cue
         spans[-1]['frames']+=1
     with tempfile.TemporaryDirectory(dir=directory) as scratch:
         take=Path(scratch)/'encode.mp4'
@@ -241,7 +353,9 @@ def encode(directory):
                 for span in spans:
                     row=report['frames'][span['captureFrame']]
                     source.seek(row['offset']);data=source.read(row['bytes']);assert len(data)==row['bytes']
-                    with Image.open(io.BytesIO(data)) as scene:frame=render(scene,row,report['plan'],font,report.get('instruments', {}),span['firstVideoFrame']//FPS,size)
+                    with Image.open(io.BytesIO(data)) as scene:
+                        frame=render(scene,row,report['plan'],font,report.get('instruments', {}),
+                                     span['firstVideoFrame']//FPS,size,span.get('microscopeCut'))
                     for _ in range(span['frames']):proc.stdin.write(frame)
             proc.stdin.close()
             if proc.wait():raise RuntimeError('FFmpeg failed to encode the checked observations.')
@@ -256,6 +370,7 @@ def encode(directory):
             'completeEpisode':report['completeEpisode'],'simulatedSeconds':report['actions'][-1]['time'],'stream':checked,
             'nativeObservations':sum('position' in f for f in report['frames']),
             'preoperativeScreens':sum(bool(f.get('preoperativeSection')) for f in report['frames']),
+            'microscopeSweepFrames':sum(bool(f.get('microscopeSweep')) for f in report['frames']),
             'actions':len(report['actions']),'method':'Offline presentation of GPU-completed native desktop observations. No geometry or tool-pose interpolation. Time labels are native simulation time. Repeated frames preserve a displayed state.',
             'videoSha256':hashlib.sha256(target.read_bytes()).hexdigest(),'spans':spans}
     (directory/'movie.json').write_text(json.dumps(result,indent=2)+'\n')
