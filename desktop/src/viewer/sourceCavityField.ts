@@ -254,3 +254,157 @@ export function relaxCavityWall(positions: Float32Array, indices: Uint32Array, r
   }
   return {positions: out, normals};
 }
+
+/** Display field of a bone cut (craniotome kerf, perforator hole) from the engine's removed bone cells,
+ * for a working grid whose third axis is the exterior normal. A cut is drawn as columns through the
+ * vault: the in-plane outline is the 0.5 level of the removed columns blurred by `sigma` cells (a smooth
+ * curve, not cell faces; an isolated removed column still shows), and each column is open between the
+ * smoothed top and bottom of its removed cells. Inner and outer walls of a kerf are the two sides of the
+ * same curve; the floor is where the removal stops above the inner table. */
+export function columnCutField(cells: Iterable<number>, shape: Shape3, sigma = BONE_CUT_SIGMA_CELLS, step = CAVITY_STEP): CavityField | null {
+  const [, ny, nz] = shape;
+  const columns = new Map<number, [number, number]>();
+  for (const cell of cells) {
+    const x = Math.floor(cell / (ny * nz)), y = Math.floor(cell / nz) % ny, z = cell % nz, key = x * ny + y;
+    const span = columns.get(key);
+    if (!span) columns.set(key, [z, z]); else { span[0] = Math.min(span[0], z); span[1] = Math.max(span[1], z); }
+  }
+  if (!columns.size) return null;
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (const [key, [lo, hi]] of columns) {
+    const x = Math.floor(key / ny), y = key % ny;
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); z0 = Math.min(z0, lo); z1 = Math.max(z1, hi);
+  }
+  const margin = 3, origin: [number, number, number] = [x0 - margin, y0 - margin, z0 - margin];
+  const size: [number, number, number] = [Math.round((x1 - x0 + 2 * margin) / step) + 1, Math.round((y1 - y0 + 2 * margin) / step) + 1,
+    Math.round((z1 - z0 + 2 * margin) / step) + 1];
+  const [sx, sy, sz] = size, plane = sx * sy;
+  // In-plane occupancy on the half lattice (a point on a column face takes half), then blurred.
+  const mask = new Float32Array(plane), top = new Float32Array(plane), bottom = new Float32Array(plane), weight = new Float32Array(plane);
+  for (let i = 0; i < sx; i++) for (let j = 0; j < sy; j++) {
+    const x = origin[0] + i * step, y = origin[1] + j * step;
+    let sum = 0, count = 0, t = 0, b = 0, w = 0;
+    for (const cx of Math.abs(x % 1) === 0.5 ? [x - .5, x + .5] : [Math.round(x)]) for (const cy of Math.abs(y % 1) === 0.5 ? [y - .5, y + .5] : [Math.round(y)]) {
+      count++;
+      const span = columns.get(cx * ny + cy);
+      if (span) { sum++; t += span[1] + .5; b += span[0] - .5; w++; }
+    }
+    const n = i * sy + j;
+    mask[n] = sum / count;
+    if (w) { top[n] = t / w; bottom[n] = b / w; weight[n] = 1; }
+  }
+  blur2(mask, sx, sy, sigma / step);
+  // Smooth the open depth range across neighbouring columns (normalised by the columns present), so a
+  // partly cut floor is a gentle surface, not cell steps. Points outside every column take the nearest.
+  const tw = Float32Array.from(top, (v, n) => v * weight[n]), bw = Float32Array.from(bottom, (v, n) => v * weight[n]), ww = Float32Array.from(weight);
+  for (const field of [tw, bw, ww]) blur2(field, sx, sy, Math.max(sigma, 0.6) / step);
+  // A cut is made from outside: each column is open from the removed bottom up through the outer
+  // surface, so the outer table is clipped along the same in-plane curve at every column.
+  for (let n = 0; n < plane; n++) { top[n] = z1 + margin + 5; bottom[n] = ww[n] > 1e-3 ? bw[n] / ww[n] : z0 - .5; }
+  const values = new Float32Array(sx * sy * sz), sz2 = 0.25 * Math.SQRT2;
+  for (let n = 0; n < plane; n++) {
+    const m = mask[n];
+    if (m < 1e-3) continue;
+    for (let k = 0; k < sz; k++) {
+      const z = origin[2] + k * step;
+      const band = 0.5 * (erf((top[n] - z) / sz2) - erf((bottom[n] - z) / sz2));
+      values[n * sz + k] = m * band;
+    }
+  }
+  return {values, size, origin, step};
+}
+/** In-plane smoothing (cells) of a bone cut: a single removed column (1 mm) still reaches the 0.5 level. */
+export const BONE_CUT_SIGMA_CELLS = 0.45;
+
+function blur2(values: Float32Array, sx: number, sy: number, sigma: number) {
+  const radius = Math.max(1, Math.ceil(3 * sigma)), kernel = new Float32Array(2 * radius + 1);
+  let sum = 0;
+  for (let i = -radius; i <= radius; i++) sum += kernel[i + radius] = Math.exp(-(i * i) / (2 * sigma * sigma));
+  for (let i = 0; i < kernel.length; i++) kernel[i] /= sum;
+  const line = new Float32Array(Math.max(sx, sy));
+  for (let i = 0; i < sx; i++) {
+    for (let j = 0; j < sy; j++) line[j] = values[i * sy + j];
+    for (let j = 0; j < sy; j++) { let acc = 0; for (let k = -radius; k <= radius; k++) { const q = j + k; if (q >= 0 && q < sy) acc += kernel[k + radius] * line[q]; } values[i * sy + j] = acc; }
+  }
+  for (let j = 0; j < sy; j++) {
+    for (let i = 0; i < sx; i++) line[i] = values[i * sy + j];
+    for (let i = 0; i < sx; i++) { let acc = 0; for (let k = -radius; k <= radius; k++) { const q = i + k; if (q >= 0 && q < sx) acc += kernel[k + radius] * line[q]; } values[i * sy + j] = acc; }
+  }
+}
+
+function erf(x: number) {
+  // Abramowitz and Stegun 7.1.26 (|error| < 1.5e-7).
+  const s = Math.sign(x), a = Math.abs(x), t = 1 / (1 + 0.3275911 * a);
+  return s * (1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-a * a));
+}
+
+/** A craniotomy kerf along a bone flap: the engine's flap footprint (`footprint`, cell ids of the body)
+ * gives a smooth outline (in-plane signed distance blurred 1.5 cells, as the asset's `bodyEdgeMm`); the
+ * kerf is the band of constant width `width` cells just outside it, wherever the engine removed bone
+ * there, so its inner wall IS the flap edge and its walls are parallel. Removed bone beyond the band
+ * (a perforator hole) is added as a rounded blob. Depth as in `columnCutField`. */
+export function flapKerfField(cells: Iterable<number>, footprint: Iterable<number>, shape: Shape3, step = CAVITY_STEP): CavityField | null {
+  const [nx, ny, nz] = shape;
+  const removed = [...cells];
+  if (!removed.length) return null;
+  const foot = new Set<number>();
+  for (const cell of footprint) foot.add(Math.floor(cell / (ny * nz)) * ny + Math.floor(cell / nz) % ny);
+  if (!foot.size) return columnCutField(removed, shape, BONE_CUT_SIGMA_CELLS, step);
+  // In-plane signed distance (cells, positive inside the footprint) on the cell grid of a padded box.
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  const columnKeys = new Set(removed.map(c => Math.floor(c / (ny * nz)) * ny + Math.floor(c / nz) % ny));
+  for (const key of [...foot, ...columnKeys]) { const x = Math.floor(key / ny), y = key % ny; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  const pad = 6; x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(nx - 1, x1 + pad); y1 = Math.min(ny - 1, y1 + pad);
+  const bx = x1 - x0 + 1, by = y1 - y0 + 1, inside = (x: number, y: number) => foot.has(x * ny + y);
+  const boundary: number[][] = [];
+  for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+    if (!inside(x, y)) continue;
+    if (!inside(x + 1, y) || !inside(x - 1, y) || !inside(x, y + 1) || !inside(x, y - 1)) boundary.push([x, y]);
+  }
+  const signed = new Float32Array(bx * by);
+  for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+    let best = Infinity;
+    for (const [u, v] of boundary) { const d = (u - x) ** 2 + (v - y) ** 2; if (d < best) best = d; }
+    const d = Math.sqrt(best);
+    signed[(x - x0) * by + y - y0] = inside(x, y) ? d + .5 : .5 - Math.max(d, 1);
+  }
+  blur2(signed, bx, by, 1.5);
+  const s = (x: number, y: number) => {
+    const u = Math.max(0, Math.min(bx - 1.001, x - x0)), v = Math.max(0, Math.min(by - 1.001, y - y0));
+    const i = Math.floor(u), j = Math.floor(v), fu = u - i, fv = v - j, at = (a: number, b: number) => signed[a * by + b];
+    return at(i, j) * (1 - fu) * (1 - fv) + at(i + 1, j) * fu * (1 - fv) + at(i, j + 1) * (1 - fu) * fv + at(i + 1, j + 1) * fu * fv;
+  };
+  // Kerf width from the removed columns beside the outline (their outermost reach, in cells).
+  const reach = [...columnKeys].map(key => -s(Math.floor(key / ny), key % ny)).filter(d => d > 0 && d < 4).sort((a, b) => a - b);
+  const width = Math.max(1.5, Math.min(3, (reach[Math.floor(.9 * (reach.length - 1))] ?? 1.5) + .5));
+  // Base field: the removed columns as in `columnCutField`, which supplies the lattice and depths.
+  const base = columnCutField(removed, shape, BONE_CUT_SIGMA_CELLS, step)!;
+  const [sx, sy, sz] = base.size, origin = base.origin;
+  // Where the engine removed bone along the outline (a soft gate over the band), and beyond the band.
+  const gate = new Float32Array(sx * sy), far = new Float32Array(sx * sy), within = new Float32Array(sx * sy);
+  for (let i = 0; i < sx; i++) for (let j = 0; j < sy; j++) {
+    const x = origin[0] + i * step, y = origin[1] + j * step, key = Math.round(x) * ny + Math.round(y);
+    if (!columnKeys.has(key)) continue;
+    gate[i * sy + j] = 1;
+    const at = s(Math.round(x), Math.round(y));
+    if (at < -(width + .25)) far[i * sy + j] = 1;
+    // Bone drilled inside the flap itself (a pilot on the flap) opens as plain columns.
+    if (at > .25) within[i * sy + j] = 1;
+  }
+  blur2(gate, sx, sy, 1.2 / step);
+  blur2(far, sx, sy, 0.8 / step);
+  blur2(within, sx, sy, BONE_CUT_SIGMA_CELLS / step);
+  const values = new Float32Array(base.values.length);
+  for (let i = 0; i < sx; i++) for (let j = 0; j < sy; j++) {
+    const n = i * sy + j, x = origin[0] + i * step, y = origin[1] + j * step, d = s(x, y);
+    const band = Math.max(0, Math.min(1, .5 + Math.min(d + width, -d) / .3));
+    const m = Math.max(band * Math.min(1, gate[n] / .35), Math.min(1, far[n] / .5), Math.max(0, Math.min(1, (within[n] - .5) * 4 + .5)));
+    if (m <= 0) continue;
+    // Depth profile of the base field at this point (its in-plane value divides out where present).
+    let peak = 0;
+    for (let k = 0; k < sz; k++) peak = Math.max(peak, base.values[n * sz + k]);
+    const depthOf = (k: number) => peak > 1e-3 ? base.values[n * sz + k] / peak : 0;
+    for (let k = 0; k < sz; k++) values[n * sz + k] = m * depthOf(k);
+  }
+  return {values, size: base.size, origin, step, kerfWidthCells: width} as CavityField & {kerfWidthCells: number};
+}

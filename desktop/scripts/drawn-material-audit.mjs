@@ -10,6 +10,7 @@ import {loadOperativeSourceSurfaces} from '../src/operative-source-surfaces.ts';
 import {OperativeSourceScene} from '../src/viewer/operativeSourceScene.ts';
 import {BrainShiftDisplay} from '../src/viewer/brainShiftField.ts';
 import {auditRay, engineGroup, rayGrid, summarizeAudit} from '../src/viewer/drawnMaterialAudit.ts';
+import {distanceToRemovedBoundary} from '../src/viewer/sourceCavityField.ts';
 import {microscopeSweepCamera} from '../electron/walkthrough-camera.mjs';
 
 const args = process.argv.slice(2);
@@ -44,9 +45,11 @@ const shiftingNames = new Set(regions.filter(r => shiftingIds.has(r.id)).map(r =
 const references = scene.scenarioSurfaces();
 const shifted = new Set(active ? [...shiftingNames].map(name => references.get(name)).filter(Boolean) : []);
 const cortex = [...scene.replaced].find(name => /cortex/i.test(name));
-if (active && shiftingNames.has(cortex)) { scene.syncCavityShift(shift); for (const mesh of scene.cavityMeshes) shifted.add(mesh); }
+if (active && shiftingNames.has(cortex)) { scene.syncCavityShift(shift); for (const mesh of scene.cavityMeshes) shifted.add(mesh); if (scene.arachnoidSourceMesh) shifted.add(scene.arachnoidSourceMesh); }
 scene.vacancyEnabled = !flag('--no-vacancy');
 scene.syncSourceVacancy(view);
+// --no-cavity-clip: diagnostic, draw removed-tissue surfaces as if no cavity clip ran.
+if (flag('--no-cavity-clip')) scene.cavity.set(null);
 scene.group.updateMatrixWorld(true);
 const groups = new Map(regions.map(r => [r.id, engineGroup(r)]).filter(([, g]) => g));
 const inputs = {meshes: scene.picks, shape, affine, groups, labels, occupancy, shifted, shift: active ? shift.grid : null};
@@ -80,7 +83,30 @@ if (option('--rays')) {
   const obliqueDirection = new THREE.Vector3(...oblique.target).sub(new THREE.Vector3(...oblique.position)).normalize();
   sets = {microscopeAxis: rayGrid(centre, n, R, 1, 90, keep), oblique20: rayGrid(centre, n, R, 1, 90, keep, obliqueDirection)};
 }
-const result = {state: meta.position, stateId: meta.stateId, vacancy: scene.vacancyEnabled, brainShift: active, shiftedMeshes: [...shifted].map(m => m.name),
+if (flag('--all-hits')) {
+  for (const ray of Object.values(sets)[0]) {
+    const caster = new THREE.Raycaster(ray.origin, ray.direction, 0, 300), hits = [];
+    for (const mesh of inputs.meshes) { const side = mesh.material.side; mesh.material.side = THREE.DoubleSide; mesh.raycast(caster, hits); mesh.material.side = side; }
+    hits.sort((a, b) => a.distance - b.distance);
+    console.log(ray.label, hits.slice(0, 8).map(h => h.object.name.replace('source-', '') + '@' + h.distance.toFixed(2)).join(' '));
+  }
+}
+// --bone-residual: distance (cells) from the drawn bone cut walls to the engine's removed bone cells.
+let boneResidual = null;
+if (flag('--bone-residual')) {
+  const bone = new Set(regions.filter(r => r.material === 'bone').map(r => r.id));
+  const removedBone = new Set(view.removed.filter(c => bone.has(labels[c])));
+  const ds = [];
+  for (const mesh of scene.group.children.filter(m => m.name.startsWith('source-drilled-wall'))) {
+    const p = mesh.geometry.getAttribute('position'), index = mesh.geometry.getIndex();
+    const used = new Set(index ? Array.from(index.array) : []);
+    for (const v of used) ds.push(distanceToRemovedBoundary([p.getX(v), p.getY(v), p.getZ(v)], removedBone, shape, 3));
+  }
+  ds.sort((a, b) => a - b);
+  boneResidual = ds.length ? {vertices: ds.length, medianCells: ds[ds.length >> 1], p95Cells: ds[Math.floor(.95 * ds.length)], maxCells: ds.at(-1)} : null;
+  console.log('BONE_RESIDUAL', JSON.stringify(boneResidual));
+}
+const result = {state: meta.position, boneResidual, stateId: meta.stateId, vacancy: scene.vacancyEnabled, brainShift: active, shiftedMeshes: [...shifted].map(m => m.name),
   sourceSummary: scene.summary(), sets: {}};
 for (const [name, rays] of Object.entries(sets)) {
   const rows = rays.map(ray => auditRay(inputs, ray));

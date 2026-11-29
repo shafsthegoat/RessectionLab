@@ -69,6 +69,7 @@ import {
   structuralProposalReviewLabel,
 } from "./structuralProposal";
 import {operativeAnatomyTitle} from "./operativeProvenance";
+import {fluidCaption} from "./surgicalFieldOptics";
 import {loadOperativeSourceSurfaces,type SourceSurfaceStatus} from "../operative-source-surfaces";
 import "./viewer.css";
 import "./operativePresentation.css";
@@ -518,7 +519,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   const sourceNote=!sourceCaseHash||!sourceSurfaces?null:sourceSurfaces.status==='loading'?'Loading source surfaces':
     sourceSurfaces.status==='unavailable'?`Source surfaces unavailable (${sourceSurfaces.reason}) · drawn from 1 mm engine cells`:
     sourceRefusal?`Source surfaces unavailable (${sourceRefusal}) · drawn from 1 mm engine cells`:
-    `Source surfaces${sourceSurfaces.asset.vessels?' · UNKNOWN-kind vessels violet':''}`;
+    `Source surfaces${sourceSurfaces.asset.vessels?' · UNKNOWN-kind vessels violet':''}${sourceSurfaces.asset.surfaces.has('arachnoid')?' · assumed arachnoid over sulci':''}`;
   useEffect(()=>{engine.current?.setNavigationMode(navigationMode);},[ready,graphicsGeneration,caseData,navigationMode]);
   useEffect(()=>{engine.current?.setSurfaceSmoothing(smoothSurfaces);},[ready,graphicsGeneration,caseData,smoothSurfaces]);
   useEffect(()=>{engine.current?.setVolumeRendering(settings.volumeRendering,signalName);},[ready,graphicsGeneration,caseData,settings.volumeRendering,signalName]);
@@ -1171,6 +1172,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
             {!displayedSurgical?.practiceHud&&scenarioLines.filter(line=>line.tone==='suction').map(line=>
               <span className="field-observation" key={line.key}>{line.text}</span>)}
             {sourceNote&&<span className="source-surface-note">{sourceNote}</span>}
+            {surgicalView.operativeExposureV1&&fluidCaption(surgicalView)&&<span className="source-surface-note">{fluidCaption(surgicalView)}</span>}
             {acquiredBrainSection?<span>Gray end faces mark the source volume boundary</span>:
               sourceVolumeBoundary&&<span>Gray vessel ends mark the source volume boundary</span>}
           </div>}

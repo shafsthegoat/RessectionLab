@@ -41,11 +41,85 @@ function acceptsModeledBlood(view:SurgicalView):boolean{
 }
 /** Pooled blood hides what lies under it until suctioned: opaque once blood dominates the field. */
 export function fieldLiquidAppearance(share:number|null){
-  if(share===null)return {color:new THREE.Color('#aeb9b5'),opacity:1,opaque:false};
+  // Unknown local composition: irrigation and CSF are clear, so draw it clear (not grey).
+  if(share===null)return {color:new THREE.Color(CLEAR_FLUID),opacity:1,opaque:false};
   const blood=new THREE.Color('#7e1f1a'),clear=new THREE.Color('#a8bdc1');
   const opaque=share>=.5;
   return {color:clear.lerp(blood,Math.min(1,share*1.6)),opacity:opaque?1:.57+.4*share,opaque};
 }
+/** Clear fluid (irrigation, CSF): a faint cool white seen through its own sheen. */
+export const CLEAR_FLUID='#eef3f2';
+/** Absorption (1/mm) of whole blood in the display's red, green and blue: weak in red, strong in green
+ * and blue (haemoglobin); illustrative round figures. */
+export const WHOLE_BLOOD_ABSORPTION_PER_MM=[.35,26,30] as const;
+/** Colour of a clear fluid layer `depthMm` deep holding a blood fraction `fraction` (Beer-Lambert). */
+export function fluidTint(fraction:number,depthMm:number){
+  const clear=new THREE.Color(CLEAR_FLUID),f=Math.max(0,Math.min(1,fraction)),d=Math.max(0,depthMm);
+  const [r,g,b]=WHOLE_BLOOD_ABSORPTION_PER_MM.map(mu=>Math.exp(-mu*f*d));
+  return new THREE.Color(clear.r*r,clear.g*g,clear.b*b);
+}
+/** The ledger's whole-case blood share of this state (`fieldBloodFractionV1`), or null when unknown. */
+export function knownBloodFraction(view:SurgicalView){
+  const packet=view.fieldBloodFractionV1;
+  return packet&&packet.stateId===view.stateId&&Number.isFinite(packet.fraction)?packet.fraction:null;
+}
+/** Caption for the pooled fluid: its tint and where it comes from. */
+export function fluidCaption(view:SurgicalView){
+  if(!Object.values(view.fluid??{}).some(v=>v>0))return null;
+  const fraction=knownBloodFraction(view);
+  return fraction===null?'pool composition unknown · drawn clear':
+    `pool tinted as a uniform mixture, ${(100*fraction).toFixed(1)}% blood (fluid ledger)`;
+}
+
+/** A thin film of pooled fluid coating the displayed cavity floor and wall where the engine holds
+ * fluid: each floor triangle whose cavity-side cell is wet is copied 0.12 cell into the cavity, with an
+ * opacity and darkening growing with that cell's fill and a Beer-Lambert tint of the known blood
+ * fraction (clear when unknown). No volume, no flat faces: a wet meniscus on the tissue. */
+export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:number,fraction:number|null){
+  const [nx,ny,nz]=view.scene.shape;
+  const amount=(p:number[])=>{
+    const [i,j,k]=p.map(Math.round);
+    if(i<0||j<0||k<0||i>=nx||j>=ny||k>=nz)return [0,-1] as const;
+    const cell=(i*ny+j)*nz+k,v=view.fluid?.[String(cell)]??0;
+    return [v>0?v:0,cell] as const;
+  };
+  const positions:number[]=[],colors:number[]=[],normals:number[]=[],attached=new Set<number>();
+  for(const triangle of floor.triangles){
+    const c=[0,1,2].map(a=>(triangle[0][a]+triangle[1][a]+triangle[2][a])/3);
+    const n=[0,1,2].map(a=>(triangle[0][6+a]+triangle[1][6+a]+triangle[2][6+a])/3),len=Math.hypot(...n)||1;
+    // The owner normal points into tissue: the wet cell lies on the other side.
+    let best=0,cell=-1;
+    for(const reach of [.6,1.2]){
+      const [v,id]=amount(c.map((x,a)=>x-reach*n[a]/len));
+      if(v>best){best=v;cell=id;}
+    }
+    if(!(best>0))continue;
+    attached.add(cell);
+    const fill=Math.min(1,best/capacity);
+    const tint=fraction===null?new THREE.Color(CLEAR_FLUID):fluidTint(fraction,Math.cbrt(capacity)*fill);
+    const shade=1-.25*fill;
+    for(const vertex of triangle){
+      positions.push(vertex[0]-.12*n[0]/len,vertex[1]-.12*n[1]/len,vertex[2]-.12*n[2]/len);
+      // Smooth shading from the floor's own vertex normals (facing the cavity), not flat facets.
+      const m=Math.hypot(vertex[6],vertex[7],vertex[8])||1;
+      normals.push(-vertex[6]/m,-vertex[7]/m,-vertex[8]/m);
+      // Clear fluid shows mostly as its sheen: low opacity, deepening a little with the fill.
+      colors.push(tint.r*shade,tint.g*shade,tint.b*shade,.05+.17*fill);
+    }
+  }
+  if(!positions.length)return null;
+  const geometry=new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+  geometry.setAttribute('color',new THREE.Float32BufferAttribute(colors,4));
+  geometry.setAttribute('normal',new THREE.Float32BufferAttribute(normals,3));
+  const material=new THREE.MeshPhysicalMaterial({vertexColors:true,transparent:true,depthWrite:false,roughness:.05,metalness:0,
+    clearcoat:1,clearcoatRoughness:.04,specularIntensity:1,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
+  const mesh=new THREE.Mesh(geometry,material);
+  mesh.name='field:wet-coat';mesh.raycast=()=>{};mesh.renderOrder=2;
+  placeInSourceFrame(mesh,view.scene.affine);
+  return {mesh,attached};
+}
+
 /** Moist lumen wall of a centerline-tube vessel: a broad soft film highlight
  * along the tube with a faint tighter glint from the wall beneath. */
 export const wetVesselFinish={roughness:.24,specularIntensity:.42,clearcoat:1,clearcoatRoughness:.3,sheen:0};
@@ -179,6 +253,8 @@ export class SurgicalFieldResources {
   private filmResolver=new SupportedFluidGeometry();
   private film?:SupportedField;
   private filmRemainder:FieldComponent=null;
+  private coat?:{mesh:THREE.Mesh<THREE.BufferGeometry,THREE.MeshPhysicalMaterial>;attached:Set<number>};
+  private coatFloor?:FluidFloorSource;
   private filmAuthority?:FluidFloorSource;
   private filmBinding='';
   private filmVisible=false;
@@ -188,7 +264,7 @@ export class SurgicalFieldResources {
   readonly work={fluidBuilds:0,debrisBuilds:0,wetTextureBuilds:0,unchanged:0};
   get retained(){return this.current;}
 
-  update(view:SurgicalView,sourceCaseHash?:string,audit=false,filmAuthority?:FluidFloorSource):Field {
+  update(view:SurgicalView,sourceCaseHash?:string,audit=false,filmAuthority?:FluidFloorSource,coatFloor?:FluidFloorSource):Field {
     const sameGrid=this.scene&&this.sourceCaseHash===sourceCaseHash&&sameSurgicalGrid(this.scene,view.scene);
     const share=audit?bloodShare(view):null;
     const modeledBlood=acceptsModeledBlood(view);
@@ -197,21 +273,45 @@ export class SurgicalFieldResources {
       view.fieldCompositionV1?.stateId===view.stateId&&view.fieldCompositionV1.sceneId===view.scene.sceneId&&
       view.fieldCompositionV1.revision===1
       ?JSON.stringify([support.outwardRas,support.cells,view.fieldCompositionV1.source]):'';
-    const ground=binding?filmAuthority:undefined;
+    const ground=binding&&!(!audit&&coatFloor)?filmAuthority:undefined;
     const colorChanged=this.bloodShare===null||share===null?this.bloodShare!==share:Math.abs(this.bloodShare-share)>.02;
     const updateFluid=!sameGrid||colorChanged||this.modeledBlood!==modeledBlood||!sameFieldEntries(this.fluidLedger,view.fluid);
     const updateDebris=!sameGrid||!sameFieldEntries(this.debrisLedger,view.debris);
     const updateFilm=(!!ground||!!this.filmAuthority)&&
       (updateFluid||binding!==this.filmBinding||ground!==this.filmAuthority);
-    if(updateFluid||updateDebris||updateFilm){
+    // The wet coat is rebuilt with the local fluid (or its floor); a remote change of the ledger's blood
+    // share alone does not retint an unchanged local pool.
+    // In the ordinary microscope the wet coat replaces the supported film and the free-field volumes
+    // of the pool it lines; the teaching audit keeps the stock composition display.
+    const coat=!audit?coatFloor:undefined;
+    const updateCoat=coat!==this.coatFloor||(!!coat&&updateFluid);
+    if(updateCoat){
+      this.releaseCoat();
+      const grid=new THREE.Matrix4().fromArray(view.scene.affine.flat()).transpose();
+      const capacity=Math.abs(grid.determinant());
+      this.coat=coat&&Number.isFinite(capacity)&&capacity>1e-12?fluidCoat(view,coat,capacity,knownBloodFraction(view))??undefined:undefined;
+      this.coatFloor=coat;
+    }
+    if(updateFluid||updateDebris||updateFilm||updateCoat){
       const grid=new THREE.Matrix4().fromArray(view.scene.affine.flat()).transpose();
       const capacity=Math.abs(grid.determinant());
       if(!Number.isFinite(capacity)||capacity<1e-12){this.clear();return null;}
-      const fluid=updateFluid?samples(view.fluid,view.scene.shape):null;
+      const fluid=updateFluid||updateCoat?samples(view.fluid,view.scene.shape):null;
       let newFluid:FieldComponent=null,newDebris:FieldComponent=null,wet:ReturnType<typeof wetTexture>|undefined;
       let newFilm:SupportedField|null=null,newRemainder:FieldComponent=null;
       try{
-        if(fluid?.length){newFluid=fieldComponent(view.scene,fluid,capacity,true,share,modeledBlood);wet=wetTexture(fluid,capacity);}
+        // Fluid the wet coat already draws is not drawn again as a free-field volume.
+        // Fluid the wet coat lines (and the pool cells beside it, under its meniscus) is not drawn again
+        // as a free-field volume; isolated deposits elsewhere keep the stock display.
+        const [,ny,nz]=view.scene.shape,attached=this.coat?.attached;
+        const lined=(i:number,j:number,k:number)=>{
+          if(!attached)return false;
+          for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++)for(let c=-1;c<=1;c++)if(attached.has(((i+a)*ny+j+b)*nz+k+c))return true;
+          return false;
+        };
+        const free=fluid&&attached?fluid.filter(({cell:[i,j,k]})=>!lined(i,j,k)):fluid;
+        if(free?.length){newFluid=fieldComponent(view.scene,free,capacity,true,share,modeledBlood);}
+        if(fluid?.length)wet=wetTexture(fluid,capacity);
         if(updateDebris)newDebris=fieldComponent(view.scene,samples(view.debris,view.scene.shape),capacity,false);
         if(updateFilm&&ground){
           newFilm=this.filmResolver.update(view,ground,capacity);
@@ -230,7 +330,7 @@ export class SurgicalFieldResources {
         this.film=newFilm??undefined;this.filmRemainder=newRemainder;
         if(!ground)this.filmResolver.clear();
       }
-      if(fluid){
+      if(fluid||updateCoat){
         releaseComponent(this.fluid);this.wet?.texture?.dispose();
         this.fluid=newFluid;this.wet=wet;
         if(newFluid)this.work.fluidBuilds++;
@@ -240,9 +340,9 @@ export class SurgicalFieldResources {
         releaseComponent(this.debris);this.debris=newDebris;
         if(newDebris)this.work.debrisBuilds++;
       }
-      if(this.fluid||this.debris){
+      if(this.fluid||this.debris||this.coat){
         const group=this.current?.group??new THREE.Group();
-        group.name='effect:retained-field';group.clear().add(...(this.fluid?.objects??[]),...(this.debris?.objects??[]));
+        group.name='effect:retained-field';group.clear().add(...(this.fluid?.objects??[]),...(this.debris?.objects??[]),...(this.coat?[this.coat.mesh]:[]));
         if(this.film){
           group.add(this.film.mesh,...(this.filmRemainder?.objects??[]));
           if(updateFilm){
@@ -257,7 +357,8 @@ export class SurgicalFieldResources {
     this.scene=view.scene;this.sourceCaseHash=sourceCaseHash;this.fluidLedger=view.fluid;this.debrisLedger=view.debris;
     this.bloodShare=share;this.modeledBlood=modeledBlood;this.filmAuthority=ground;this.filmBinding=binding;
     if(this.current)this.current.group.userData.fieldSummary={stateId:view.stateId,
-      ...(view.operativeExposureV1?{fluidOrigin:modeledBlood?'modeled blood only':share===null?'local composition unknown':share>=1?'vascular sources only':share>0?`mixed, ${Math.round(100*share)}% blood overall`:'mixed or unknown'}:{}),fluidCells:this.fluid?.cells??0,debrisCells:this.debris?.cells??0,
+      ...(view.operativeExposureV1?{fluidOrigin:modeledBlood?'modeled blood only':share===null?'local composition unknown':share>=1?'vascular sources only':share>0?`mixed, ${Math.round(100*share)}% blood overall`:'mixed or unknown'}:{}),fluidCells:this.fluid?.cells??0,
+      ...(this.coat?{wetCoatCells:this.coat.attached.size}:{}),...(view.operativeExposureV1?{fluidCaption:fluidCaption(view)}:{}),debrisCells:this.debris?.cells??0,
       fluidMm3:this.fluid?.mm3??0,debrisMm3:this.debris?.mm3??0,wetTextureBytes:this.wet?.bytes??0,joinedFluidCells:this.fluid?.joinedFluidCells??0};
     return this.current;
   }
@@ -278,6 +379,11 @@ export class SurgicalFieldResources {
     if(summary){summary.supportedFilmVisible=enabled;summary.supportedFilmMm3=enabled?film.volumeMm3:0;}
   }
 
+  private releaseCoat(){
+    if(this.coat){this.coat.mesh.removeFromParent();this.coat.mesh.geometry.dispose();this.coat.mesh.material.dispose();}
+    this.coat=undefined;
+  }
+
   private releaseFilm(){
     for(const [item,visible] of this.stockVisibility)item.visible=visible;
     this.stockVisibility.clear();
@@ -289,7 +395,7 @@ export class SurgicalFieldResources {
   }
 
   clear(){
-    this.releaseFilm();this.filmResolver.clear();this.filmAuthority=undefined;this.filmBinding='';
+    this.releaseFilm();this.releaseCoat();this.coatFloor=undefined;this.filmResolver.clear();this.filmAuthority=undefined;this.filmBinding='';
     releaseComponent(this.fluid);releaseComponent(this.debris);this.wet?.texture?.dispose();this.current?.group.removeFromParent();
     this.fluid=null;this.debris=null;this.wet=undefined;this.current=null;
     this.scene=undefined;this.sourceCaseHash=undefined;this.fluidLedger=undefined;this.debrisLedger=undefined;

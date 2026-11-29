@@ -90,6 +90,18 @@ test('navigation reads the latest screen reading and separates rehearsal truth',
   assert.equal(lines[1].text,'Rehearsal truth · navigation off 6.4 mm · tumour actually 9.8 mm away · edge moved 4.1 mm');
 });
 
+test('navigation names the engine tissue under the tip, apart from the preoperative image label, else UNKNOWN',()=>{
+  const reading={kind:'navigation',reportedImageRasMm:[1,2,3],imageRegion:{regionId:4,name:'Skull cortical bone',material:'bone'},distanceToPlannedTumourMm:14.25};
+  const view={...base(),stateId:'s',observations:[reading],
+    navigationTipV1:{schema:'resectionlab.navigation-tip.v1',stateId:'s',reading:1,tissue:{name:'Cerebral cortex',material:'soft_tissue'},provenance:'p'}};
+  assert.equal(scenarioReadout(view,null,true)[0].text,
+    'Navigation · tip on Cerebral cortex · preoperative image at the reported position shows Skull cortical bone · 14.3 mm to nearest preoperative tumour voxel centre · uncompensated for shift');
+  const unknown={...view,navigationTipV1:{...view.navigationTipV1,tissue:null}};
+  assert.match(scenarioReadout(unknown,null,true)[0].text,/^Navigation · tip on UNKNOWN · /);
+  // A packet of another state is not used.
+  assert.match(scenarioReadout({...view,navigationTipV1:{...view.navigationTipV1,stateId:'old'}},null,true)[0].text,/^Navigation · image shows Skull cortical bone/);
+});
+
 test('brain shift, bleeding with kind UNKNOWN and injury lines',()=>{
   const view={...base(),
     brainShiftV1:{started:true,currentPeakMm:2.5,declaration:{peakSagMm:5,settlingSteps:6},state:{level:3,settlingSteps:6},plannedTargetRasMm:[0,0,0],shiftedTargetRasMm:[0,0,1.2]},

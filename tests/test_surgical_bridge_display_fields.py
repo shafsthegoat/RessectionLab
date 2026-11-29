@@ -95,3 +95,23 @@ def test_source_vacancy_covers_a_large_resection_and_every_drawn_tissue():
     assert len(packet['vacantRunsLE128']) < 12000
     # Nothing drawn removed (only bone): no packet.
     assert source_vacancy_display(engine, {'stateId': 'x', 'removed': kerf.tolist()}) is None
+
+
+def test_navigation_tip_names_the_engine_tissue_or_unknown():
+    from types import SimpleNamespace
+    from resectionlab.surgical_bridge import navigation_tip_display
+    assert navigation_tip_display(SimpleNamespace(state={}), {'stateId': 's'}) is None
+    tissue = {'sourceCell': 5, 'regionId': 7, 'name': 'Cerebral cortex', 'material': 'soft_tissue'}
+    engine = SimpleNamespace(state={'navigationV1': {'readings': [{'tissueUnderTip': None}, {'tissueUnderTip': tissue}]}})
+    shown = navigation_tip_display(engine, {'stateId': 's'})
+    assert shown['reading'] == 2 and shown['tissue'] == {'name': 'Cerebral cortex', 'material': 'soft_tissue'} and shown['stateId'] == 's'
+    engine.state['navigationV1']['readings'].append({'tissueUnderTip': None})
+    assert navigation_tip_display(engine, {'stateId': 's'})['tissue'] is None
+
+
+def test_field_blood_fraction_is_the_ledger_share_with_provenance():
+    from resectionlab.surgical_bridge import field_blood_fraction_display
+    shown = field_blood_fraction_display({'stateId': 's', 'metrics': {'fluidAddedMm3': 401.56928, 'depositedBloodMm3': 8.542829, 'fluidPresentMm3': 7.64}})
+    assert abs(shown['fraction'] - 8.542829 / 401.56928) < 1e-12 and 'uniformly mixed' in shown['provenance']
+    assert field_blood_fraction_display({'stateId': 's', 'metrics': {'fluidAddedMm3': 0}}) is None
+    assert field_blood_fraction_display({'stateId': 's'}) is None

@@ -3,6 +3,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 import {sourceCenter} from './exposureAnatomy.ts';
 import {CAVITY_TUMOUR_PROVENANCE, OperativeSourceScene, cavityTumourKind, decodeSourceVacancy} from './operativeSourceScene.ts';
+import {distanceToRemovedBoundary} from './sourceCavityField.ts';
 import {operativeSurfaceStyle} from './operativeMaterial.ts';
 import {BrainShiftDisplay, sampleBrainShiftGrid} from './brainShiftField.ts';
 import {transformPoint} from './coordinates.ts';
@@ -255,7 +256,9 @@ test('a gyral cortical patch over a large resection withholds exactly the faces 
   let withheld = 0, kept = 0;
   for (let t = 0; t < triangles.length; t += 3) {
     const ids = triangles.slice(t, t + 3), c = [0, 1, 2].map(a => ids.reduce((s, v) => s + positions[3 * v + a], 0) / 3);
-    if (scene.vacancy.removed(c, c)) {
+    // The shader probes half a cell under the surface (its normal is +z here).
+    const probe = [c[0], c[1], c[2] - .5];
+    if (scene.vacancy.removed(c, probe)) {
       withheld++;
       // Nothing withheld lies outside the resection, nor more than half a cell from vacant engine cells.
       assert.ok(Math.hypot(c[0] - centre[0], c[1] - centre[1], c[2] - centre[2]) <= radius + 1.5);
@@ -268,10 +271,12 @@ test('a gyral cortical patch over a large resection withholds exactly the faces 
       assert.ok(near, `face ${t / 3} withheld over retained tissue at ${c}`);
     } else {
       kept++;
-      // A face of removed tissue a cell inside the vacancy is never drawn.
+      // A face of removed tissue a cell inside the vacated tissue (removed, not air or CSF) is never drawn.
       let interior = true;
-      for (const [dx, dy, dz] of [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]])
-        if (!vacantAt[cell(Math.round(c[0]) + dx, Math.round(c[1]) + dy, Math.round(c[2]) + dz)]) interior = false;
+      for (const [dx, dy, dz] of [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+        const q = cell(Math.round(probe[0]) + dx, Math.round(probe[1]) + dy, Math.round(probe[2]) + dz);
+        if (!vacantAt[q] || !tissue[q]) interior = false;
+      }
       assert.ok(!(interior && ids.every(v => removedSet.has(ownerCells[v]))), `face ${t / 3} drawn over vacancy`);
     }
   }
@@ -376,4 +381,41 @@ test('rays follow the shifted cavity wall and resolve ownership on the original 
   assert.equal(mesh.geometry, original);
   scene.dispose();
   display.dispose();
+});
+
+test('a 12 mm debulking cavity across cortex, white matter and tumour: distinct faces, half-cell outline, scalable', () => {
+  const grid = [40, 40, 40], gid = (x, y, z) => (x * grid[1] + y) * grid[2] + z;
+  const owner = new Uint16Array(grid[0] * grid[1] * grid[2]);
+  // Cortex ribbon z 24..26 over white matter, a tumour core below; brain fills z <= 26.
+  for (let x = 0; x < 40; x++) for (let y = 0; y < 40; y++) for (let z = 0; z <= 26; z++)
+    owner[gid(x, y, z)] = z >= 24 ? 1 : Math.hypot(x - 20, y - 20, z - 16) < 5 ? 3 : 2;
+  const removed = [];
+  for (let x = 0; x < 40; x++) for (let y = 0; y < 40; y++) for (let z = 0; z <= 26; z++)
+    if (((x - 20) / 6) ** 2 + ((y - 20) / 6) ** 2 + ((z - 22) / 6) ** 2 <= 1) removed.push(gid(x, y, z));
+  const identity = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
+  const regs = [{id: 1, name: 'Cerebral cortex', material: 'soft_tissue'}, {id: 2, name: 'Cerebral white matter', material: 'soft_tissue'},
+    {id: 3, name: 'Tumour core', material: 'tumor'}];
+  const scene = new OperativeSourceScene({assetName: 'debulk', grid: {shape: grid, affine: identity}, surfaces: new Map(), outlines: {}, vessels: null, tracts: [], loadMs: 0},
+    regs.map(r => ({name: r.name, displayKind: r.material === 'tumor' ? 'tumor' : r.id === 1 ? 'grayMatter' : 'whiteMatter'})), [0, 0, 1],
+    (layer, kind) => new THREE.MeshStandardMaterial({color: operativeSurfaceStyle(kind, ordinary).color}));
+  scene.setOwner(owner, regs);
+  const started = performance.now();
+  scene.update({stateId: 'd', scene: {sceneId: 'd', shape: grid, affine: identity, regions: regs}, removed, moved: []});
+  const elapsed = performance.now() - started;
+  const walls = scene.cavityMeshes;
+  const kinds = new Map(walls.map(m => [m.userData.compartment, m.material.color.getHexString()]));
+  assert.deepEqual([...kinds.keys()].sort(), regs.map(r => r.name).sort());
+  // Grey cortex rim, paler white matter, tumour core apart from both.
+  assert.equal(new Set(kinds.values()).size, 3);
+  const removedSet = new Set(removed);
+  let worst = 0, triangles = 0;
+  for (const mesh of walls) {
+    triangles += mesh.geometry.getIndex().count / 3;
+    const position = mesh.geometry.getAttribute('position');
+    for (let v = 0; v < position.count; v += 7) worst = Math.max(worst, distanceToRemovedBoundary([position.getX(v), position.getY(v), position.getZ(v)], removedSet, grid));
+  }
+  assert.ok(worst <= 0.5 + 1e-6, `outline ${worst}`);
+  assert.ok(triangles > 1000 && triangles < 60000, String(triangles));
+  assert.ok(elapsed < 4000, `${elapsed} ms`);
+  scene.dispose();
 });

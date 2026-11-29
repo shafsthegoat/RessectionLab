@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import {ExposureBodyTransport} from './exposureBodySurface.ts';
 import {sourceCenter} from './exposureAnatomy.ts';
 import {bindToBody, kerfWall, normalsToVoxel, PlanarLoop, rasToVoxel, splitSheet, transportVertices, voxelToRas} from './sourceSurfaceGeometry.ts';
-import {CAVITY_LEVEL, cavityField, cavitySurface, distanceToRemovedBoundary, relaxCavityWall, removalOccupancy, sampleCavity} from './sourceCavityField.ts';
+import {CAVITY_LEVEL, cavityField, cavitySurface, columnCutField, flapKerfField, distanceToRemovedBoundary, relaxCavityWall, removalOccupancy, sampleCavity} from './sourceCavityField.ts';
 import {cutOutlinePoints, OperativeSourceScene} from './operativeSourceScene.ts';
 import {checkedDescriptor, validateSourceAsset} from '../operative-source-surfaces.ts';
 import {cutFaceBands} from './sourceCutFace.ts';
@@ -156,6 +156,78 @@ test('the relaxed cavity wall loses the lattice terraces and keeps the slice out
     return sum / n; };
   const before = scatter(wall.positions, wall.normals), after = scatter(relaxed.positions, relaxed.normals);
   assert.ok(after < 0.5 * before, `${after} vs ${before}`);
+});
+
+test('a craniotome kerf is one smooth slot within 0.75 mm of the removed cells, open where they are', () => {
+  // A 2 cell wide circular kerf (radius 7) and a 4 cell perforator hole through a 5 cell vault (z 9..13);
+  // one arc is cut only through the outer half.
+  const grid = [24, 24, 20], cid = (x, y, z) => (x * grid[1] + y) * grid[2] + z;
+  const removed = new Set();
+  for (let x = 0; x < 24; x++) for (let y = 0; y < 24; y++) {
+    const r = Math.hypot(x - 11.5, y - 11.5), hole = Math.hypot(x - 4, y - 11.5) <= 2.2;
+    if (!(Math.abs(r - 7) <= 1 || hole)) continue;
+    const shallow = !hole && x > 15;
+    for (let z = shallow ? 11 : 9; z <= 13; z++) removed.add(cid(x, y, z));
+  }
+  const field = columnCutField(removed, grid);
+  const wall = cavitySurface(field);
+  // Within the vault (above it the column is open to the outside; no bone beyond, so no wall is drawn).
+  let worst = 0, sum = 0;
+  for (let v = 0; v < wall.positions.length / 3; v++) {
+    if (wall.positions[3 * v + 2] > 13.5) continue;
+    const d = distanceToRemovedBoundary(wall.positions.subarray(3 * v, 3 * v + 3), removed, grid, 2);
+    worst = Math.max(worst, d); sum += d;
+  }
+  assert.ok(worst <= 0.75, `residual ${worst}`);
+  // Every removed cell is open; cells a cell away from the kerf are not.
+  let open = 0;
+  for (const cell of removed) {
+    const p = [Math.floor(cell / (grid[1] * grid[2])), Math.floor(cell / grid[2]) % grid[1], cell % grid[2]];
+    if (sampleCavity(field, p) > CAVITY_LEVEL) open++;
+  }
+  assert.ok(open >= 0.97 * removed.size, `${open} of ${removed.size}`);
+  assert.ok(sampleCavity(field, [11.5, 11.5, 11]) < 0.01 && sampleCavity(field, [11.5 + 7, 11.5, 9]) < CAVITY_LEVEL);
+  // The walls are vertical through the vault and the slot's outline is a curve, not cell faces:
+  // vertex normals of the side walls have no step structure (few lie on a grid axis).
+  let axis = 0, side = 0;
+  for (let v = 0; v < wall.normals.length / 3; v++) {
+    const n = wall.normals.subarray(3 * v, 3 * v + 3);
+    if (Math.abs(n[2]) > .3) continue;
+    side++;
+    if (Math.max(Math.abs(n[0]), Math.abs(n[1])) > .999) axis++;
+  }
+  assert.ok(axis < 0.25 * side, `${axis} of ${side}`);
+});
+
+test('a kerf along a bone flap has parallel walls, its inner wall on the flap outline, with the burr hole joined', () => {
+  const grid = [32, 32, 20], cid = (x, y, z) => (x * grid[1] + y) * grid[2] + z;
+  const body = [], removed = new Set();
+  for (let x = 0; x < 32; x++) for (let y = 0; y < 32; y++) {
+    const r = Math.hypot(x - 15.5, y - 15.5);
+    for (let z = 9; z <= 13; z++) {
+      if (r <= 9) body.push(cid(x, y, z));
+      // A ragged 1-2 cell kerf (as the engine leaves it) on one half, and a perforator hole.
+      else if ((r <= 9 + (x % 3 ? 2 : 1) && y > 15) || Math.hypot(x - 15.5, y - 27) <= 2.5) removed.add(cid(x, y, z));
+    }
+  }
+  const field = flapKerfField(removed, body, grid);
+  assert.ok(field.kerfWidthCells >= 1.5 && field.kerfWidthCells <= 3);
+  const wall = cavitySurface(field);
+  // Side-wall vertices lie on two concentric circles: the flap outline (r ~ 9.5) and r ~ 9.5 + width.
+  const radii = [];
+  for (let v = 0; v < wall.positions.length / 3; v++) {
+    const [x, y, z] = wall.positions.subarray(3 * v, 3 * v + 3), n = wall.normals.subarray(3 * v, 3 * v + 3);
+    if (Math.abs(n[2]) > .3 || z < 10 || z > 12 || y < 18 || Math.hypot(x - 15.5, y - 27) < 4.5) continue;
+    radii.push(Math.hypot(x - 15.5, y - 15.5));
+  }
+  const inner = radii.filter(r => r < 9.5 + field.kerfWidthCells / 2), outer = radii.filter(r => r >= 9.5 + field.kerfWidthCells / 2);
+  const spread = list => { const m = list.reduce((a, b) => a + b, 0) / list.length; return Math.sqrt(list.reduce((a, b) => a + (b - m) ** 2, 0) / list.length); };
+  assert.ok(inner.length > 20 && outer.length > 20);
+  assert.ok(spread(inner) < 0.35 && spread(outer) < 0.35, `${spread(inner)} ${spread(outer)}`);
+  // The burr hole is open.
+  assert.ok(sampleCavity(field, [15.5, 27, 11]) > CAVITY_LEVEL);
+  // The flap itself and the far side (no removal) stay closed.
+  assert.ok(sampleCavity(field, [15.5, 15.5, 11]) < .01 && sampleCavity(field, [15.5, 4.5, 11]) < CAVITY_LEVEL);
 });
 
 test('CUSA pending work recedes the wall into a partly worked cell', () => {
@@ -543,11 +615,13 @@ test('accepted drilling opens both source tables and their picks, with fixed and
     return hit?scene.resolve(hit,centre):null;
   };
   const outer = 'source-surface:skullOuter', inner = 'source-surface:skullInner';
-  const pilot = [11,10,9].map(z=>id(8,8,z));
-  const larger = [...pilot,...[11,10,9].map(z=>id(14,8,z))];
+  // A 2 x 2 column pilot (the cut is drawn as smooth columns through the vault) and a second one on the flap.
+  const column = (x,y)=>[11,10,9].map(z=>id(x,y,z));
+  const pilot = [7,8].flatMap(x=>[7,8].flatMap(y=>column(x,y)));
+  const larger = [...pilot,...[14,15].flatMap(x=>[7,8].flatMap(y=>column(x,y)))];
   update([]);
   assert.equal(pick(outer,8.1,8.1).cell,id(8,8,11));
-  update([pilot[0]]);
+  update(pilot.filter(cell=>cell%shape[2]===11));
   assert.equal(pick(outer,8.1,8.1),null);
   assert.equal(pick(inner,8.1,8.1).cell,id(8,8,9));
   update(pilot);
@@ -575,6 +649,7 @@ test('accepted drilling opens both source tables and their picks, with fixed and
   const fixedWall = scene.group.getObjectByName('source-drilled-wall:fixed');
   const sideRayOrigin = new THREE.Vector3(...centre(id(8, 8, 10)));
   const sideRayDirection = new THREE.Vector3(...centre(id(9, 8, 10))).sub(sideRayOrigin).normalize();
+  // The wall stands at the pilot's x = 8.5 face (within half a cell): the cell beyond is (9, 8, 10).
   const [wallHit] = new THREE.Raycaster(sideRayOrigin, sideRayDirection).intersectObject(fixedWall);
   const wallPick = scene.resolve(wallHit, centre);
   assert.equal(wallPick.cell, id(9, 8, 10));

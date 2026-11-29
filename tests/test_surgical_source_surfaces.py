@@ -417,5 +417,16 @@ def test_registered_asset_keeps_triangles_and_rebinds_to_the_working_grid(built)
         cells, owners = surfaces.bind_cells(after['positions'].astype(float), context, dict((n, r) for n, r, _ in surfaces.SURFACES)[name])
         assert np.array_equal(cells, after['cells']) and np.array_equal(owners, after['ownerCells'])
         assert np.mean(np.einsum('ij,ij->i', after['normals'], after['positions']) > 0) > .98, name
-    # White matter stays inside the registered brain.
-    assert rows['white']['workingGridRegistration']['insideBrain']['insetMm'] == surfaces.WHITE_INSET_MM
+    # White matter and the tumour stay inside the registered brain, under the pia.
+    for name in surfaces.UNDER_PIA:
+        if name in rows:
+            assert rows[name]['workingGridRegistration']['insideBrain']['insetMm'] == surfaces.WHITE_INSET_MM
+    brain = surfaces.working_grid_masks(context)['pial']
+    field = surfaces.label_distance(brain, (float(np.linalg.norm(context['affine'][:3, 0])),) * 3)
+    white = _surface(asset, 'white')['positions'].astype(float)
+    assert np.percentile(surfaces.sample_points(field, context['affine'], white, cval=None), 99) < -.3
+    # An arachnoid, when the brain has sulci the grid fills, is assumed and lies on the engine's envelope.
+    if 'arachnoid' in rows:
+        assert rows['arachnoid']['provenance']['origin'] == 'assumed'
+        arachnoid = _surface(asset, 'arachnoid')['positions'].astype(float)
+        assert np.abs(surfaces.sample_points(field, context['affine'], arachnoid, cval=None)).max() < 1.

@@ -99,3 +99,37 @@ test('accepted geometry stays cached across camera and debris updates independen
   assert.equal(optical.group.getObjectByName('field:supported-film'),undefined);
   resources.clear();
 });
+
+test('the wet coat lies on the cavity floor as a thin film, clear when the blood share is unknown and pink by the ledger share',async()=>{
+  const {fluidCoat,fluidTint,CLEAR_FLUID}=await import('./surgicalFieldOptics.ts');
+  const {view,source}=fixture(.4);
+  const clear=fluidCoat(view,source,1,null);
+  assert.deepEqual([...clear.attached],[left]);
+  const xyz=clear.mesh.geometry.getAttribute('position'),rgba=clear.mesh.geometry.getAttribute('color');
+  // Two floor triangles of the wet cell, lifted 0.12 cell into the cavity (the owner normal points into tissue).
+  assert.equal(xyz.count,6);
+  for(let i=0;i<xyz.count;i++)assert.ok(Math.abs(xyz.getZ(i)-.82)<1e-6&&Math.abs(xyz.getX(i)-1)<=.41);
+  const tone=new THREE.Color(CLEAR_FLUID);
+  assert.ok(Math.abs(rgba.getX(0)/rgba.getY(0)-tone.r/tone.g)<1e-6&&rgba.getW(0)<.3&&rgba.getW(0)>.05);
+  assert.equal(clear.mesh.material.transparent,true);assert.equal(clear.mesh.material.depthWrite,false);
+  // A known 2.1 % blood share tints it pink (green and blue absorbed), never grey.
+  const pink=fluidCoat(view,source,1,.0213).mesh.geometry.getAttribute('color');
+  assert.ok(pink.getX(0)>pink.getY(0)*1.1&&pink.getY(0)>pink.getZ(0)*0.9);
+  assert.ok(fluidTint(.0213,1).g<fluidTint(0,1).g);
+});
+
+test('a remote change of the ledger blood share does not retint an unchanged local pool',()=>{
+  const {view,source}=fixture(.4);
+  const resources=new SurgicalFieldResources();
+  const first={...view,fieldBloodFractionV1:{schema:'resectionlab.field-blood-fraction.v1',stateId:view.stateId,fraction:0,depositedBloodMm3:0,fluidAddedMm3:10,provenance:'p'}};
+  const optical=resources.update(first,'one',false,undefined,source);
+  const coat=optical.group.getObjectByName('field:wet-coat');
+  assert.ok(coat);
+  const colours=Array.from(coat.geometry.getAttribute('color').array);
+  resources.update({...first,stateId:'later',fieldBloodFractionV1:{...first.fieldBloodFractionV1,stateId:'later',fraction:.5}},'one',false,undefined,source);
+  assert.equal(optical.group.getObjectByName('field:wet-coat'),coat);
+  assert.deepEqual(Array.from(coat.geometry.getAttribute('color').array),colours);
+  // The covered cell is not drawn again as a free-field volume.
+  assert.equal(optical.group.getObjectByName('field:fluid'),undefined);
+  resources.clear();
+});

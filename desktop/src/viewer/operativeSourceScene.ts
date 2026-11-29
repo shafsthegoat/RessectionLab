@@ -32,7 +32,7 @@ import {bindToBody, directionToVoxel, fillSmallHoles, foldVertices, hingeFoldPro
 import {boneSurfaceFinish, cutFaceFinish, duraSheetFinish, type CutFaceKind} from './sourceCutFace.ts';
 import {ScalpIncision} from './scalpIncision.ts';
 import {operativeJoinedBore, operativeVesselWall, ordinaryVesselSourceExterior, type VesselLumenSegment} from './operativeVesselLumen.ts';
-import {cavityField, cavitySurface, distanceToRemovedBoundary, relaxCavityWall, removalOccupancy, sampleCavity, CAVITY_LEVEL, CAVITY_STEP, type CavityField} from './sourceCavityField.ts';
+import {cavityField, cavitySurface, columnCutField, flapKerfField, distanceToRemovedBoundary, relaxCavityWall, removalOccupancy, sampleCavity, CAVITY_LEVEL, CAVITY_STEP, type CavityField} from './sourceCavityField.ts';
 import {sameArray} from './surgicalDisplayInputs.ts';
 import {sampleBrainShiftGrid, type BrainShiftDisplay, type BrainShiftGrid} from './brainShiftField.ts';
 import type {FluidFloorSource,FluidFloorTriangle,FluidFloorVertex} from './supportedFluidFilm.ts';
@@ -45,8 +45,9 @@ export type SourceMaterialFactory = (layer: string, kind: string, role: SourceRo
  * classified arteries (red) and veins (blue), so the cortical vessels stay visible. */
 export const SOURCE_VESSEL_COLORS = {artery: '#b33a2e', vein: '#3f4f86', unknown: '#8a4560'} as const;
 /** Kerf half-widths (mm) on each side of a body outline once the body has moved.
- * The scalp's is the wound edge's retraction: skin tension opens an incision. */
-export const KERF_HALF_MM: Record<SourceBodyName, number> = {scalp: 1.1, bone: 1.0, dura: 0.3};
+ * The scalp's is the wound edge's retraction: skin tension opens an incision. The bone's kerf is the
+ * engine's removed bone (`columnCutField`), so its sheets split exactly at the outline and the cut clips them. */
+export const KERF_HALF_MM: Record<SourceBodyName, number> = {scalp: 1.1, bone: 0, dura: 0.3};
 /** The fixed scalp edge slopes: its skin retracts this much more than its galea (mm). */
 export const SCALP_GAPE_BEVEL_MM = 0.8;
 /** Assumed dural membrane thickness drawn on its cut edge (mm), when the asset gives none. */
@@ -54,6 +55,10 @@ export const DURA_THICKNESS_MM = 0.6;
 const SEAM_COLORS: Record<SourceBodyName, string> = {scalp: '#5d2420', bone: '#5e5040', dura: '#6e3a36'};
 const PLANNED_COLOR = '#4b2f78';
 const STATIC_SHADOWLESS = new Set(['white', 'skullInner', 'skin', 'skullOuter']);
+/** Display-only inward offset (mm) of the surfaces that lie under the pia: where the source cortical
+ * ribbon is thinner than the pia's registration band, white matter and the generated tumour would poke
+ * through the pial surface as pale ovals. Their cut faces are the cavity wall, not these surfaces. */
+export const UNDER_PIA_INSET_MM: Partial<Record<string, number>> = {white: 0.6, tumourRim: 0.6, tumourCore: 0.6};
 /** Display-only outward offset of the assumed dura sheet (mm): clears the cortical vessels lying on the pia. */
 export const DURA_DISPLAY_LIFT_MM = 0.2;
 
@@ -238,6 +243,8 @@ export function vacancyProbe(shown: THREE.Vector3, geometry: THREE.BufferGeometr
 }
 /** Gate level of the removed-tissue field (σ 0.6 cell): about a cell beyond the removed boundary. */
 export const VACANCY_GATE_LEVEL = 0.12;
+/** Taubin rounds of the cavity wall: enough to round a cut's corners to the half-cell bound. */
+export const CAVITY_RELAX_ROUNDS = 24;
 /** Smoothing (cells) of the displayed vacancy and of the removed-tissue gate. */
 export const VACANCY_SIGMA_CELLS = 0.5;
 /** Step (cells) from a bone table surface into its bone for the clip coordinate. */
@@ -404,6 +411,8 @@ export class OperativeSourceScene {
   private tracts: Array<{lines: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>; layer: string}> = [];
   private readonly cavityWalls: Piece[] = [];
   private pialMesh?: THREE.Mesh;
+  /** The assumed arachnoid over sulci the engine's grid fills (asset surface `arachnoid`). */
+  private arachnoidMesh?: THREE.Mesh;
   /** Drawn tissue surfaces subject to the engine's vacancy (brain, tumour and the dura sheet). */
   private readonly vacancyBound: THREE.Mesh[] = [];
   readonly vacancy = new VacancyClip();
@@ -412,7 +421,7 @@ export class OperativeSourceScene {
   /** Verification switch: withhold faces over vacancy (default) or draw every face the clip leaves. */
   vacancyEnabled = true;
   private readonly cavityPickShifts = new WeakMap<THREE.Mesh, BrainShiftDisplay>();
-  private fluidFloor?:{first:THREE.Mesh;grid:BrainShiftGrid|undefined;value:FluidFloorSource};
+  private fluidFloor?:{first:THREE.Mesh;grid:BrainShiftGrid|undefined;value:FluidFloorSource;limit:number};
   private readonly cavityLayerKinds: ReadonlyMap<string, string | undefined>;
   private cavityInput?: {occupancy: ReadonlyMap<number, number>; owner?: Uint16Array; moved: SurgicalView['moved'];
     removed: SurgicalView['removed']; regions: SurgicalView['scene']['regions']};
@@ -469,18 +478,20 @@ export class OperativeSourceScene {
     }
     for (const surface of this.surfaces.values()) {
       // The assumed dura sheet is coarser than the cortex, whose crowns would show through it: draw it a little outward.
-      const lift = surface.name === 'dura' ? DURA_DISPLAY_LIFT_MM : 0;
+      const lift = surface.name === 'dura' ? DURA_DISPLAY_LIFT_MM : UNDER_PIA_INSET_MM[surface.name] ? -UNDER_PIA_INSET_MM[surface.name]! : 0;
       const raised = lift ? surface.positions.map((v, i) => v + lift * surface.normals[i]) : surface.positions;
       const positions = rasToVoxel(raised, this.affine), normals = normalsToVoxel(surface.normals, this.affine);
       this.voxel.set(surface.name, {positions, normals});
-      const layer = layerFor(surface), kind = surface.name === 'skullOuter' || surface.name === 'skullInner' ? 'skull' : kindOf(layer, surface.name);
-      const brain = ['pial', 'white', 'tumourRim', 'tumourCore'].includes(surface.name);
+      const layer = layerFor(surface), kind = surface.name === 'skullOuter' || surface.name === 'skullInner' ? 'skull' :
+        surface.name === 'arachnoid' ? 'arachnoid' : kindOf(layer, surface.name);
+      const brain = ['pial', 'white', 'tumourRim', 'tumourCore', 'arachnoid'].includes(surface.name);
       const vacancyBound = brain || surface.name === 'dura';
       const triangles = surface.name === 'pial' ? surface.triangles.slice() : surface.triangles;
       const piece = this.piece(geometryOf(positions, normals, triangles), layer, kind, brain ? 'surface' : 'surface', surface.ownerCells.map((c, i) => (c >= 0 ? c : surface.cells[i])) as Int32Array, brain ? 'brain' : 'head');
       piece.mesh.name = 'source-surface:' + surface.name;
-      if (vacancyBound) this.bindVacancy(piece.mesh);
+      if (vacancyBound) this.bindVacancy(piece.mesh, surface.name === 'dura');
       if (surface.name === 'pial') this.pialMesh = piece.mesh;
+      if (surface.name === 'arachnoid') { this.arachnoidMesh = piece.mesh; piece.mesh.castShadow = false; piece.mesh.renderOrder = 1; }
       if (surface.name === 'skin' && surface.bodyEdgeMm && asset.outlines.scalp?.inner && this.outwardVoxel[2] >= .99999) {
         // The first real skin draw compiles the same material its wound banks will use.
         // Intact vertices have zero cut depth and bypass the cut-face shading.
@@ -648,12 +659,20 @@ export class OperativeSourceScene {
   private boneBindingRegions = '';
 
   get pialSourceMesh() { return this.pialMesh; }
+  get arachnoidSourceMesh() { return this.arachnoidMesh; }
 
-  private bindVacancy(mesh: THREE.Mesh) {
+  /** Bind a drawn tissue surface to the vacancy clip. The dura's large sheet takes the clip (and the
+   * fragment discard that disables early depth rejection) only once removed dura is in the gate. */
+  private bindVacancy(mesh: THREE.Mesh, lazy = false) {
+    this.vacancyBound.push(mesh);
+    if (lazy) this.lazyVacancy.add(mesh);
+    else this.installVacancy(mesh);
+  }
+  private installVacancy(mesh: THREE.Mesh) {
     this.vacancy.install(mesh.material as THREE.Material);
     mesh.userData.vacancyClip = this.vacancy;
-    this.vacancyBound.push(mesh);
   }
+  private readonly lazyVacancy = new Set<THREE.Mesh>();
 
   /** Withhold drawn tissue where the engine holds no material (`VacancyClip`): brain, tumour and dura
    * fragments at rest on or beside removed tissue are discarded where they are displayed over the
@@ -672,13 +691,21 @@ export class OperativeSourceScene {
     if (this.vacancyKey && this.vacancyKey.decoded === vacancy && this.vacancyKey.owner === this.owner) return;
     this.vacancyKey = {decoded: vacancy, owner: this.owner};
     if (!vacancy) return this.vacancy.set(null);
-    const {low, shape, vacant} = vacancy, [, ny, nz] = this.shape, cells = new Map<number, number>();
-    for (let x = 0, n = 0; x < shape[0]; x++) for (let y = 0; y < shape[1]; y++) for (let z = 0; z < shape[2]; z++, n++)
-      if (vacant[n]) cells.set(((x + low[0]) * ny + y + low[1]) * nz + z + low[2], 1);
+    // Vacated cells only: empty now but tissue at rest. A cell the grid holds as CSF or air at rest is
+    // not a removal, so a pial surface over a sulcus never opens.
+    const {low, shape, vacant} = vacancy, [, ny, nz] = this.shape, cells = new Map<number, number>(), rest = this.owner!;
+    for (let x = 0, n = 0; x < shape[0]; x++) for (let y = 0; y < shape[1]; y++) for (let z = 0; z < shape[2]; z++, n++) {
+      const cell = ((x + low[0]) * ny + y + low[1]) * nz + z + low[2];
+      if (vacant[n] && rest[cell]) cells.set(cell, 1);
+    }
     // Removed drawn tissue (not bone or scalp) gates the test at rest.
     const owner = this.owner!, removed = new Map<number, number>();
     for (const cell of this.removedSourceCells)
       if (this.brainRegions.has(owner[cell]) || this.vesselRegions.has(owner[cell]) || /dura/i.test(this.regionName.get(owner[cell]) ?? '')) removed.set(cell, 1);
+    if (this.lazyVacancy.size && [...removed.keys()].some(cell => /dura/i.test(this.regionName.get(owner[cell]) ?? ''))) {
+      for (const mesh of this.lazyVacancy) this.installVacancy(mesh);
+      this.lazyVacancy.clear();
+    }
     this.vacancy.set(cavityField(cells, this.shape, CAVITY_STEP, VACANCY_SIGMA_CELLS, 3),
       cavityField(removed, this.shape, CAVITY_STEP, VACANCY_GATE_SIGMA_CELLS, 3));
   }
@@ -705,17 +732,18 @@ export class OperativeSourceScene {
       fixedPiece.mesh.castShadow = !STATIC_SHADOWLESS.has(surface.name);
       fixedPiece.mesh.name = `source-fixed:${surface.name}`;
       display.fixed.push(fixedPiece);
-      if (name === 'dura') this.bindVacancy(fixedPiece.mesh);
+      if (name === 'dura') this.bindVacancy(fixedPiece.mesh, true);
       const flapPiece = this.flapPiece(flap, partAttribute(flap, edge), intact.layer, intact.kind, 'surface', cellsOfPart(flap, surface.ownerCells.map((c, i) => (c >= 0 ? c : surface.cells[i])) as Int32Array), body, view, (i) => flap.source[i] < 0 || edge[flap.source[i]] > 0);
       flapPiece.piece.mesh.name = `source-flap:${surface.name}`;
       display.flaps.push(flapPiece);
       // Cut faces: a smooth wall from the outer surface's cut edge down to the inner outline
       // (scalp and bone), or the membrane's own thickness (dura), drawn with its tissue layers.
       const outerSurface = name === 'scalp' ? surface.name === 'skin' : name === 'bone' ? surface.name === 'skullOuter' : name === 'dura';
-      if (outerSurface && (innerLoop || name === 'dura')) {
-        const wallLayer = name === 'bone' ? (this.layerOfKind('diploe') ?? intact.layer) : name === 'dura' ? intact.layer : (this.layerOfKind('galea') ?? intact.layer);
-        const wallKind = name === 'bone' ? 'diploe' : name === 'dura' ? 'dura' : 'extracranial'; // the cut scalp shows dermis and fat, not galea
-        const faceKind: CutFaceKind = name === 'bone' ? 'bone' : name === 'dura' ? 'dura' : 'scalp';
+      // Bone: the kerf walls are the drilled walls of the engine's removed bone (`buildBoneWalls`).
+      if (outerSurface && name !== 'bone' && (innerLoop || name === 'dura')) {
+        const wallLayer = name === 'dura' ? intact.layer : (this.layerOfKind('galea') ?? intact.layer);
+        const wallKind = name === 'dura' ? 'dura' : 'extracranial'; // the cut scalp shows dermis and fat, not galea
+        const faceKind: CutFaceKind = name === 'dura' ? 'dura' : 'scalp';
         const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1;
         for (const [part, side] of [[fixed, 'fixed'], [flap, 'flap']] as const) {
           if (!part.cutEdges.length) continue;
@@ -944,7 +972,7 @@ export class OperativeSourceScene {
       if (displaced) for (const flap of display.flaps) this.moveFlap(flap, display.transport!, changed, removed, body, display.fold);
       this.updateLines(name, display, body, view, exposure);
     }
-    this.updateBoneRemoval(removed);
+    this.updateBoneRemoval(removed, exposure?.bodies.bone?.cells);
     this.updateCavity(view, removed);
     this.vesselDeclaration=view.vesselLumenV1;
     this.updateVesselLumens(removed);
@@ -1179,14 +1207,15 @@ export class OperativeSourceScene {
     // The hinge (the flap's uncut base) is not part of the planned cut.
     for (let i = 0; i < cut.length; i++) planned[i] = cut[i] || outline.hinge[i] ? 0 : 1;
     const marked = name==='scalp' && this.scalpCut?.open ? cut.map((flag,i)=>this.scalpCut!.covered[i]?0:flag) : cut;
-    for (const run of runs(marked)) display.lines.add(Object.assign(tube(run.map(point), name === 'scalp' ? 0.22 : 0.3, SEAM_COLORS[name], false), {name: `source-seam:${name}`}));
+    // The bone's cut is drawn as the kerf itself (the engine's removed bone), not a seam line on the plan.
+    if (name !== 'bone') for (const run of runs(marked)) display.lines.add(Object.assign(tube(run.map(point), name === 'scalp' ? 0.22 : 0.3, SEAM_COLORS[name], false), {name: `source-seam:${name}`}));
     if (planned.every(Boolean)) display.lines.add(Object.assign(tube([...Array(cut.length).keys()].map(point), 0.3, PLANNED_COLOR, true), {name: `source-planned:${name}`}));
     else for (const run of runs(planned)) display.lines.add(Object.assign(tube(run.map(point), 0.25, PLANNED_COLOR, false), {name: `source-planned:${name}`}));
   }
 
   /** Clip the two skull tables and expose just those cut faces which abut surviving bone.
    * All input is in the original material frame. The bone flap is a rigid engine body. */
-  private updateBoneRemoval(removed: ReadonlySet<number>) {
+  private updateBoneRemoval(removed: ReadonlySet<number>, flapCells?: readonly number[]) {
     const owner = this.owner, bone = this.bodies.get('bone');
     if (!bone) return;
     const cells = new Set<number>();
@@ -1196,7 +1225,11 @@ export class OperativeSourceScene {
       this.cutBoneCells = cells;
       this.boneWallOwner = owner;
       this.boneWallTransport = bone.transport;
-      const field = cavityField(removalOccupancy(cells), this.shape);
+      // A bone cut runs through the vault along the exterior normal: draw it as smooth columns (one
+      // kerf whose two sides are the rim and the flap edge) when the grid's third axis is that normal.
+      // Along a bone flap the kerf is a band of constant width just outside its smooth outline.
+      const field = Math.abs(this.outwardVoxel[2]) <= 0.999 ? cavityField(removalOccupancy(cells), this.shape)
+        : flapCells?.length ? flapKerfField(cells, flapCells, this.shape) : columnCutField(cells, this.shape);
       this.boneClip.set(field);
       for (const {piece} of this.boneWalls) {
         piece.mesh.removeFromParent();
@@ -1379,7 +1412,7 @@ export class OperativeSourceScene {
     // Linked slices draw whole removed cells: the drawn wall stays within half a cell of their outline.
     const whole = new Set<number>();
     for (const [cell, fraction] of displayedOccupancy) if (fraction >= 1) whole.add(cell);
-    const relaxed = relaxCavityWall(positions, indices, normals, 10, 0.45, p => distanceToRemovedBoundary(p, whole, this.shape, 1));
+    const relaxed = relaxCavityWall(positions, indices, normals, CAVITY_RELAX_ROUNDS, 0.45, p => distanceToRemovedBoundary(p, whole, this.shape, 1));
     const lightingNormals = relaxed.normals.map(value => -value);
     const ownerNormals = new THREE.BufferAttribute(normals, 3);
     for (const {id, name, material} of regions) {
@@ -1414,18 +1447,21 @@ export class OperativeSourceScene {
       mesh.visible&&!Array.isArray(mesh.material)&&mesh.material.opacity===1);
   }
 
-  fluidFloorGeometry():FluidFloorSource|undefined {
+  /** The displayed cavity floor for fluid. The supported film's tile solver takes at most 4096 triangles;
+   * the wet coat (`limit` larger) scales with a large debulking cavity. */
+  fluidFloorGeometry(limit=4096):FluidFloorSource|undefined {
     const first=this.cavityWalls[0]?.mesh;
     const resolve=this.cavitySourceAt, input=this.cavityInput;
     if(!first||!resolve||!input||!this.fluidFloorVisible())return undefined;
     const grid=this.cavityPickShifts.get(first)?.grid??undefined;
-    if(this.fluidFloor?.first===first&&this.fluidFloor.grid===grid)return this.fluidFloor.value;
+    if(this.fluidFloor?.first===first&&this.fluidFloor.grid===grid&&this.fluidFloor.limit>=limit)
+      return this.fluidFloor.value.triangles.length<=limit?this.fluidFloor.value:undefined;
     const triangles:FluidFloorTriangle[]=[];
     const rest=new THREE.Vector3(),normal=new THREE.Vector3(),display=new THREE.Vector3(),delta=new THREE.Vector3();
     for(const {mesh} of this.cavityWalls){
       const position=mesh.geometry.getAttribute('position'),normals=mesh.userData.cavityOwnerNormals as THREE.BufferAttribute;
       const indices=mesh.geometry.getIndex();
-      if(!indices||!normals||triangles.length+indices.count/3>4096)return undefined;
+      if(!indices||!normals||triangles.length+indices.count/3>limit)return undefined;
       for(let offset=0;offset<indices.count;offset+=3)triangles.push([0,1,2].map(vertex=>{
         const index=indices.getX(offset+vertex);
         rest.fromBufferAttribute(position,index);normal.fromBufferAttribute(normals,index);display.copy(rest);
@@ -1438,13 +1474,18 @@ export class OperativeSourceScene {
       const target=moved.get(owner)??owner;
       return resolve(target)===owner?sourceVoxel(target,this.shape):null;
     }};
-    this.fluidFloor={first,grid,value};
+    this.fluidFloor={first,grid,value,limit};
     return value;
   }
 
   /** Use the display shader's lattice for cavity picking, while preserving the source mesh for rendering and ownership. */
   syncCavityShift(display?: BrainShiftDisplay) {
     if (!display) return;
+    // The arachnoid shares the cortex layer but is not the layer's scenario mesh: it moves with the cortex.
+    if (this.arachnoidMesh && !this.cavityPickShifts.has(this.arachnoidMesh)) {
+      display.installMesh(this.arachnoidMesh);
+      this.cavityPickShifts.set(this.arachnoidMesh, display);
+    }
     for (const {mesh} of this.cavityWalls) {
       if (this.cavityPickShifts.has(mesh)) continue;
       display.installMesh(mesh);

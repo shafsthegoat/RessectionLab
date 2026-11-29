@@ -7,7 +7,7 @@
  * engine's state to them. Nothing here is an engine input. */
 import type {Affine, Shape3} from './viewer/coordinates';
 
-export const SOURCE_SURFACE_NAMES = ['skin', 'skullOuter', 'skullInner', 'dura', 'pial', 'white', 'tumourRim', 'tumourCore'] as const;
+export const SOURCE_SURFACE_NAMES = ['skin', 'skullOuter', 'skullInner', 'dura', 'pial', 'white', 'tumourRim', 'tumourCore', 'arachnoid'] as const;
 export type SourceSurfaceName = (typeof SOURCE_SURFACE_NAMES)[number];
 export type SourceBodyName = 'scalp' | 'bone' | 'dura';
 export const SOURCE_BODY_CODES: Record<SourceBodyName, number> = {scalp: 1, bone: 2, dura: 3};

@@ -256,6 +256,35 @@ def source_vacancy_display(engine, view):
             'low': low.tolist(), 'shape': (high - low).tolist(), 'vacantRunsLE128': encode_runs(vacant)}
 
 
+def navigation_tip_display(engine, view):
+    """The engine tissue under the navigation pointer tip at its latest reading (or UNKNOWN).
+
+    The tip touches what the operator sees through the microscope; the screen's image label is the
+    preoperative image at the reported (registered, unshifted) position and is kept separate."""
+    record = engine.state.get('navigationV1') if isinstance(getattr(engine, 'state', None), dict) else None
+    readings = (record or {}).get('readings') or []
+    if not readings:
+        return None
+    tissue = readings[-1].get('tissueUnderTip')
+    return {'schema': 'resectionlab.navigation-tip.v1', 'stateId': view.get('stateId'), 'reading': len(readings),
+            'tissue': None if not tissue else {'name': tissue['name'], 'material': tissue['material']},
+            'provenance': 'engine tissue within the pointer tip reach at the reading; none is UNKNOWN'}
+
+
+def field_blood_fraction_display(view):
+    """Whole-case blood share of the field fluid ledger (deposited blood over all fluid added).
+
+    A uniform-mixture estimate with its provenance, never a per-cell composition; display only."""
+    metrics = view.get('metrics') or {}
+    added, blood = metrics.get('fluidAddedMm3'), metrics.get('depositedBloodMm3')
+    if not isinstance(added, (int, float)) or not isinstance(blood, (int, float)) or added <= 0:
+        return None
+    return {'schema': 'resectionlab.field-blood-fraction.v1', 'stateId': view.get('stateId'),
+            'fraction': float(min(1., max(0., blood / added))), 'depositedBloodMm3': float(blood), 'fluidAddedMm3': float(added),
+            'fluidPresentMm3': metrics.get('fluidPresentMm3'),
+            'provenance': 'fluid ledger: deposited blood over all fluid added this case; assumes the pool is uniformly mixed'}
+
+
 def _with_display_fields(engine, view):
     progress = cusa_progress_display(engine)
     if progress is not None:
@@ -269,6 +298,12 @@ def _with_display_fields(engine, view):
     vacancy = source_vacancy_display(engine, view)
     if vacancy is not None:
         view['sourceVacancyV1'] = vacancy
+    tip = navigation_tip_display(engine, view)
+    if tip is not None:
+        view['navigationTipV1'] = tip
+    blood = field_blood_fraction_display(view)
+    if blood is not None:
+        view['fieldBloodFractionV1'] = blood
     return view
 
 

@@ -1168,9 +1168,11 @@ REGISTRATION_REACH_MM = 6.
 REGISTRATION_SMOOTHING_MM = 1.
 # The assumed dura is one cell thick on the oblique grid: its terraces need a wider shell.
 REGISTRATION_SMOOTHING_BY_SURFACE_MM = {'dura': 2.}
-# White matter stays at least this far inside the registered brain (no white patch through the pia
-# where the working grid has no cortical ribbon).
-WHITE_INSET_MM = .3
+# White matter and the generated tumour stay at least this far inside the working-grid brain: the pia
+# is registered within the tolerance of that boundary, so this keeps them under the drawn pia (no pale
+# patch of white matter or tumour through the pia where the ribbon is thin).
+WHITE_INSET_MM = 1.
+UNDER_PIA = ('white', 'tumourRim', 'tumourCore')
 _NOT_PARENCHYMA = frozenset({'skin', 'subcutaneous', 'extracranial', 'cortical_bone', 'cancellous_bone', 'dura',
                              'vein', 'artery', 'angiography_vessel'})
 
@@ -1254,6 +1256,81 @@ def register_points(points, faces, distance, *, tolerance=REGISTRATION_TOLERANCE
                     'maxAbsAfterMm': round(float(np.abs(after[movable]).max()), 3) if movable.any() else 0.}
 
 
+# The arachnoid bridges sulci with CSF beneath; the engine's 1 mm brain fills them, so its outer envelope
+# is what an instrument meets first there. Drawn over the craniotomy where the source pia lies deeper.
+ARACHNOID_GAP_MM = .6
+ARACHNOID_MARGIN_MM = 15.
+
+
+def _arachnoid(context, parenchyma, arrays, rows, tolerance):
+    """The assumed arachnoid: the smooth envelope of the working-grid brain under and around the
+    craniotomy, kept where the registered pia lies more than ``ARACHNOID_GAP_MM`` beneath it."""
+    from scipy.spatial import cKDTree
+    if 'pial' not in rows or not parenchyma.any():
+        return None
+    affine, shape = context['affine'], context['shape']
+    spacing = float(np.linalg.norm(affine[:3, 0]))
+    footprint = context['bodies']['bone']['mask'] | context['bodies']['dura']['mask']
+    if not footprint.any():
+        return None
+    columns = ndimage.binary_dilation(footprint.any(axis=2), iterations=int(round(ARACHNOID_MARGIN_MM / spacing)))
+    ii, jj = np.nonzero(columns)
+    k = np.nonzero(parenchyma[ii.min():ii.max() + 1, jj.min():jj.max() + 1].any(axis=(0, 1)))[0]
+    crop = (slice(max(ii.min() - 2, 0), ii.max() + 3), slice(max(jj.min() - 2, 0), jj.max() + 3), slice(0, shape[2]))
+    field = ndimage.gaussian_filter(label_distance(parenchyma, (spacing,) * 3), REGISTRATION_SMOOTHING_MM / spacing)[crop]
+    local = affine.copy()
+    local[:3, 3] = affine[:3, :3] @ [c.start for c in crop] + affine[:3, 3]
+    # The label distance grows outward: normals toward higher values.
+    points, faces = isosurface(field, local, 0., outward_decreasing=False)
+    if not len(faces):
+        return None
+    # Only the outer envelope: faces whose outward side is open (towards the exterior) and in the columns.
+    ijk = points @ np.linalg.inv(affine)[:3, :3].T + np.linalg.inv(affine)[:3, 3]
+    inside = columns[np.clip(np.rint(ijk[:, 0]).astype(int), 0, shape[0] - 1), np.clip(np.rint(ijk[:, 1]).astype(int), 0, shape[1] - 1)]
+    normals = vertex_normals(points, faces)
+    outward = np.asarray(context['exposure'].get('exteriorNormalRas') or affine[:3, 2], float)
+    facing = normals @ (outward / np.linalg.norm(outward)) > .2
+    # Outermost only: nothing of the brain lies outward of the vertex along its normal.
+    unit = normals / np.maximum(np.linalg.norm(normals, axis=1), 1e-9)[:, None]
+    outermost = np.ones(len(points), bool)
+    for step in np.arange(1.5, 12.1, 1.5):
+        probe = points + step * unit
+        q = np.rint(probe @ np.linalg.inv(affine)[:3, :3].T + np.linalg.inv(affine)[:3, 3]).astype(int)
+        ok = np.all((q >= 0) & (q < np.array(shape)), axis=1)
+        hit = np.zeros(len(points), bool)
+        hit[ok] = parenchyma[tuple(q[ok].T)]
+        outermost &= ~hit
+    # The pia beneath, measured looking in along the exterior normal (as the microscope and an
+    # instrument meet it; a sulcal wall beside the point does not count): no pial vertex or face centre
+    # within 0.35 mm of the inward segment of length ARACHNOID_GAP_MM.
+    down = outward / np.linalg.norm(outward)
+    pial = arrays['surface.pial.positions'].astype(float)
+    pf = arrays['surface.pial.triangles'].astype(np.int64)
+    tree = cKDTree(np.vstack([pial, pial[pf].mean(axis=1)]))
+    covered = np.zeros(len(points), bool)
+    for depth in np.linspace(-.3, ARACHNOID_GAP_MM, 10):
+        covered |= tree.query(points - depth * down, distance_upper_bound=.35)[0] < np.inf
+    keep_vertex = inside & facing & outermost & ~covered
+    faces = faces[keep_vertex[faces].all(axis=1)]
+    if not len(faces):
+        return None
+    used = np.zeros(len(points), bool)
+    used[faces.ravel()] = True
+    index = np.cumsum(used) - 1
+    points, faces = points[used], index[faces]
+    points, faces, dropped = drop_small_components(points, faces, minimum_area_mm2=1.)
+    if not len(faces):
+        return None
+    row = {'name': 'arachnoid', 'layers': rows['pial']['layers'], 'roles': rows['pial'].get('roles', []), 'body': None,
+           'provenance': {'origin': 'assumed', 'method': ('the engine brain envelope (smoothed working-grid label distance, '
+                          f'level 0) over the craniotomy and {ARACHNOID_MARGIN_MM:g} mm around it, kept where the registered pia '
+                          f'lies more than {ARACHNOID_GAP_MM} mm beneath: the arachnoid bridging a sulcus the 1 mm grid fills. '
+                          'No arachnoid is imaged or labelled; the engine has no arachnoid opening state.'),
+                          'gapMm': ARACHNOID_GAP_MM, 'droppedPieces': dropped},
+           'labelDeviation': {'meanAbsMm': 0.}}
+    return points, faces, row
+
+
 def register_asset(asset, operative_case, *, tolerance=REGISTRATION_TOLERANCE_MM, log=lambda message: None):
     """Register every drawn surface of an asset to the working grid of its operative case.
 
@@ -1280,10 +1357,14 @@ def register_asset(asset, operative_case, *, tolerance=REGISTRATION_TOLERANCE_MM
         smoothing = REGISTRATION_SMOOTHING_BY_SURFACE_MM.get(name, REGISTRATION_SMOOTHING_MM)
         field = ndimage.gaussian_filter(label_distance(mask, (spacing,) * 3), smoothing / spacing)
         distance = lambda p, field=field: sample_points(field, affine, p, cval=None)
+        if name == 'pial':
+            # One-sided: a pia floating outside the engine's brain comes in; a pia lining a sulcus the
+            # 1 mm grid fills stays where the source has it, under the arachnoid drawn on the envelope.
+            distance = lambda p, field=field: np.maximum(sample_points(field, affine, p, cval=None), -tolerance)
         ijk = points @ inverse[:3, :3].T + inverse[:3, 3]
         movable = np.all((ijk >= 1) & (ijk <= np.array(shape) - 2), axis=1) & (np.abs(distance(points)) <= REGISTRATION_REACH_MM)
         points, receipt = register_points(points, faces, distance, tolerance=tolerance, movable=movable)
-        if name == 'white' and masks['pial'].any():
+        if name in UNDER_PIA and masks['pial'].any():
             brain = ndimage.gaussian_filter(label_distance(masks['pial'], (spacing,) * 3), REGISTRATION_SMOOTHING_MM / spacing)
             # One-sided: only a vertex less than the inset inside the brain moves (inward).
             inset = lambda p: np.maximum(sample_points(brain, affine, p, cval=None) + WHITE_INSET_MM + tolerance, 0.)
@@ -1311,6 +1392,19 @@ def register_asset(asset, operative_case, *, tolerance=REGISTRATION_TOLERANCE_MM
             'pial': 'brain parenchyma cells', 'white': 'white matter and deep grey cells',
             'tumourRim': 'tumour rim and core cells', 'tumourCore': 'tumour core cells'}[name]}
         log(f'{name}: {receipt}')
+    arachnoid = _arachnoid(context, masks['pial'], arrays, rows, tolerance)
+    if arachnoid is not None:
+        points, faces, row = arachnoid
+        normals = vertex_normals(points, faces)
+        cells, owners = bind_cells(points, context, dict((n, r) for n, r, _ in SURFACES)['pial'])
+        key = 'surface.arachnoid'
+        arrays.update({key + '.positions': points.astype(np.float32), key + '.normals': normals.astype(np.float32),
+                       key + '.triangles': faces.astype(np.uint32), key + '.cells': cells, key + '.ownerCells': owners})
+        row.update({'quality': mesh_quality(points, faces, normals), 'vertices': int(len(points)), 'triangles': int(len(faces)),
+                    'arrays': {'positions': key + '.positions', 'normals': key + '.normals', 'triangles': key + '.triangles',
+                               'cells': key + '.cells', 'ownerCells': key + '.ownerCells'}})
+        header['surfaces'] = [r for r in header['surfaces'] if r['name'] != 'arachnoid'] + [row]
+        log(f"arachnoid: {len(points)} vertices over sulci")
     for body, outer, inner in (('scalp', 'skin', 'skullOuter'), ('bone', 'skullOuter', 'skullInner'),
                                ('dura', 'dura', None)):
         entry = header.get('outlines', {}).get(body)

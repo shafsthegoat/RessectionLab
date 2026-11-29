@@ -36,7 +36,7 @@ export function drawnTissue(mesh: THREE.Object3D): DrawnTissue | null {
   if (/skin|scalp/.test(name)) return 'scalp';
   if (/skull|:bone|drilled-wall/.test(name)) return 'bone';
   if (/dura/.test(name)) return 'dura';
-  if (/pial|white|tumour/.test(name)) return 'cortex';
+  if (/pial|white|tumour|arachnoid/.test(name)) return 'cortex';
   return /diplo|bone/i.test(kind) ? 'bone' : null;
 }
 

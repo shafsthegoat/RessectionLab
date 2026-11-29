@@ -172,7 +172,11 @@ export function scenarioReadout(view:SurgicalView|null|undefined,proximity?:TipP
   if(nav){
     const {reading,truth}=nav;
     const registered=reading.registration?.declaredTargetErrorRmsMm;
-    lines.push({key:'nav',tone:'navigation',text:`Navigation · image shows ${reading.imageRegion?.name??'outside image'} · ${mm(reading.distanceToPlannedTumourMm)} to nearest preoperative tumour voxel centre`+
+    // What the tip is on is the engine's tissue now (seen through the microscope); the image label is the
+    // preoperative image at the reported, registered and unshifted position, which can differ.
+    const tip=view.navigationTipV1&&view.navigationTipV1.stateId===view.stateId?view.navigationTipV1:null;
+    const on=tip?`tip on ${tip.tissue?.name??'UNKNOWN'} · `:'';
+    lines.push({key:'nav',tone:'navigation',text:`Navigation · ${on}${tip?'preoperative image at the reported position shows':'image shows'} ${reading.imageRegion?.name??'outside image'} · ${mm(reading.distanceToPlannedTumourMm)} to nearest preoperative tumour voxel centre`+
       (typeof registered==='number'?` · declared registration RMS ${mm(registered)}`:'')+' · uncompensated for shift'});
     if(truth)lines.push({key:'nav-truth',tone:'truth',text:`Rehearsal truth · navigation off ${mm(truth.navigationErrorMm)}`+
       (truth.trueDistanceToRemainingTumourMm!=null?` · tumour actually ${mm(truth.trueDistanceToRemainingTumourMm)} away`:'')+

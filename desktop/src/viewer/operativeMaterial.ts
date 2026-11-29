@@ -5,6 +5,9 @@ import {setLesionFinish} from './generatedTissueFinish.ts';
 export const operativeColors={brain:'#c68788',grayMatter:'#b38b8b',whiteMatter:'#dbc1b1',bone:'#d5bd91',
   dura:'#d2bcb3',tumor:'#aa7188',tumorCore:'#9b8a8f',tumorRim:'#b8908b',csf:'#a3b9bc',ventricles:'#82a8b3',artery:'#b85f58',vein:'#7e7489',sinus:'#746a85'} as const;
 
+/** Opacity of the assumed arachnoid: the sulcal vessels and darker CSF show through it. */
+export const ARACHNOID_OPACITY=.38;
+
 export function neutralLesionAppearance(kind: string | undefined, settings?: ViewerWorkspaceSettings) {
   return kind === 'tumor' && settings?.operativeView === 'surgeon' && settings.microscope?.tissueStyle !== 'labels' &&
     !settings.microscope?.inspectionCutaway && !settings.microscope?.inspectionTransparency;
@@ -27,6 +30,8 @@ export function operativeSurfaceStyle(kind:string|undefined,settings:ViewerWorks
     case 'tumor':return {color:operativeColors.tumor,roughness:.58};
     // Cut faces of the generated tumour (cavity wall only). The core: grey, fleshy and vascular,
     // distinct from cortex and white matter. The rim: an infiltrated margin, near brain tone.
+    // The assumed arachnoid over a sulcus: a thin, glistening, faintly milky membrane.
+    case 'arachnoid':return {color:'#efe3df',roughness:.1};
     case 'tumorCore':return {color:operativeColors.tumorCore,roughness:.5};
     case 'tumorRim':return {color:operativeColors.tumorRim,roughness:.54};
     case 'vessel':case 'vessels':return {color:'#ac6579',roughness:.67};

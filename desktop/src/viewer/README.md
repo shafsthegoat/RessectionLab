@@ -190,11 +190,28 @@ count and pick:
   half a cell under it lies in the smoothed vacancy (σ 0.5) and its rest
   position lies on or beside removed tissue (gate field σ 0.6, level 0.12).
   `data-source-vacancy="off"` on the document is a hidden A/B switch for
-  verification, read on the next state.
-- Accepted bone removal clips the tables at their own positions stepped 0.6
-  cell into the bone (not at bound cell centres), and the drilled walls are one
-  smoothed wall per side layered by depth through the rest bone column (outer
-  table, diploe, inner table) like the kerf walls.
+  verification, read on the next state. Only vacated cells count (tissue at
+  rest, empty now): a cell the grid holds as CSF or air never opens a surface.
+- Accepted bone removal is drawn as one cut through the vault (`columnCutField`
+  when the grid's third axis is the exterior normal): the in-plane outline is
+  the 0.5 level of the engine's removed bone columns blurred by 0.45 cell (a
+  smooth curve within 0.75 mm of the removed cells; 0.62 mm max on edition 06),
+  open between the smoothed top and bottom of each column's removed cells. The
+  tables clip at their own positions stepped 0.6 cell into the bone; the
+  drilled walls (rim and flap edge are the two sides of the same curve) are
+  layered by depth through the rest bone column (outer table, diploe, inner
+  table), with a floor where removal stops above the inner table and the dura
+  showing where it does not. The bone sheets split exactly at the body outline
+  and no separate kerf wall or seam line is drawn for bone.
+- White matter and the generated tumour are drawn 0.6 mm under their source
+  positions (`UNDER_PIA_INSET_MM`, and kept 1 mm inside the brain by the
+  registration) so they never show through the pia as pale ovals.
+- Pooled fluid in the cavity is a thin clear wet coat on the displayed floor and
+  wall (`fluidCoat`): opacity and darkening grow with each cell's fill, tinted
+  by Beer-Lambert from the ledger's whole-case blood share
+  (`fieldBloodFractionV1`, a uniform-mixture estimate named in the caption) or
+  clear when unknown. It is rebuilt only with the local fluid, so remote
+  bleeding never retints an unchanged pool.
 - A pick on a source surface resolves to the engine cell of the nearest vertex
   of the hit triangle (`ownerCells`, else `cells`): the cursor goes to that
   cell's current centre and the layer is the engine owner of that cell. Hits
@@ -215,7 +232,15 @@ the drawn surface is the engine's material. `desktop/scripts/drawn-material-audi
 measures that on a state dumped by `scripts/dump_drawn_material_state.py`:
 first drawn surface versus first engine cell of the same tissue along a grid of
 microscope-axis and oblique rays over the bone flap footprint
-(`drawnMaterialAudit.ts`).
+(`drawnMaterialAudit.ts`). The registration keeps the pia where the source has
+it inside the engine's brain (sulci the 1 mm grid fills) and adds an assumed
+**arachnoid**: the smoothed engine brain envelope over and around the
+craniotomy wherever the pia lies more than 0.6 mm beneath it along the
+exterior normal, drawn as a translucent glistening membrane (38 % opacity),
+moved by the brain shift and opened by the vacancy and cavity clips. The engine
+has no arachnoid or pia opening state. `desktop/scripts/vessel-lumen-readback.mjs`
+reports, per vessel path, the engine continuity and whether every span has a
+drawn bore.
 
 The assumed dura is one continuous sheet (the near inner table within 12 mm
 of the bone and dural flap footprints, interior holes closed, outer face
@@ -331,8 +356,10 @@ names what it is.
   and the target where the scenario moved it (amber) are drawn as outlines
   through tissue. Linked slices keep the preoperative image.
 - **Navigation** (`navigationV1`): a new pointer reading moves the linked
-  cursor to the position the navigation system reports. The readout gives the
-  label at that image coordinate and the distance to the nearest voxel centre in the preoperative tumour mask,
+  cursor to the position the navigation system reports. The readout names the
+  engine tissue under the pointer tip (`navigationTipV1`; UNKNOWN when none is
+  within the tip's reach) and, separately, the preoperative image label at the
+  reported coordinate and the distance to the nearest voxel centre in the preoperative tumour mask,
   with declared registration uncertainty when supplied. The teaching audit
   adds the true navigation error and distance the target moved. The operator
   can inspect the preoperative slices independently. Double-click transfer of

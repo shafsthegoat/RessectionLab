@@ -47,7 +47,9 @@ import {advectScoreWallLighting,displaySurfaceNormals,scoreWallLighting} from '.
 import {applyCtaVesselFinish,ctaDisplayKind,applyVesselDepthMaterial,setVesselDepthAppearance,createVesselInspectionFocus,setVesselInspectionFocus,
   vesselInspectionContains,vesselWallFinish,type VesselInspectionFocus} from './anatomySurfaceMaterial';
 import {microscopeFov} from './microscope';
-import {applyOperativeSurface,neutralLesionAppearance} from './operativeMaterial';
+import {applyOperativeSurface,ARACHNOID_OPACITY,neutralLesionAppearance} from './operativeMaterial';
+/** The wet coat follows cavity floors of up to this many displayed triangles (a large debulking cavity). */
+const WET_COAT_TRIANGLES=60000;
 import {surfaceKind} from './surfacePolicy';
 import {packAnatomyLabels,materializeLayerMask,MAX_ANATOMY_LAYERS} from './labelPacking';
 import {checkedPublicGoal,PUBLIC_GOAL_COLOR} from './publicGoal';
@@ -1855,8 +1857,10 @@ export class VolumeRenderer {
     scene.appearance(name=>this.sourceLayerVisible(name),(mesh,layerName,kind)=>{
       const material=mesh.material as THREE.MeshStandardMaterial,layer=this.volume.compartments.find(l=>l.name===layerName);
       const appearance=layerAppearance(layerName,layer?.color??'#c8a49a',settings,kind);
-      material.color.set(appearance.color);material.opacity=appearance.opacity;
-      const transparent=appearance.opacity<1;if(material.transparent!==transparent){material.transparent=transparent;material.needsUpdate=true;}
+      // The assumed arachnoid is a translucent membrane over the sulci in every view.
+      const opacity=kind==='arachnoid'?Math.min(appearance.opacity,ARACHNOID_OPACITY):appearance.opacity;
+      material.color.set(appearance.color);material.opacity=opacity;
+      const transparent=opacity<1;if(material.transparent!==transparent){material.transparent=transparent;material.needsUpdate=true;}
       material.depthWrite=!transparent;
       applyOperativeSurface(material,kind,settings);
       if(material.userData.corticalSignalEnabled)material.userData.corticalSignalEnabled.value=signal;
@@ -1983,7 +1987,8 @@ export class VolumeRenderer {
     if(this.surgicalInteraction?.view&&!this.surgicalInteraction.preview&&this.surgicalFieldResources){
       const view=this.surgicalInteraction.view;
       this.fieldOptics=this.surgicalFieldResources.update(view,this.volume?.caseHash,enabled,
-        !enabled&&view.fieldFilmSupportV1?this.sourceScene?.fluidFloorGeometry():undefined);
+        !enabled&&view.fieldFilmSupportV1?this.sourceScene?.fluidFloorGeometry():undefined,
+        !enabled?this.sourceScene?.fluidFloorGeometry(WET_COAT_TRIANGLES):undefined);
     }
     this.updateFieldAppearance();
     this.requestRender(false);
@@ -2112,7 +2117,8 @@ export class VolumeRenderer {
       try{
         this.fieldOptics=interaction.preview?null:(this.surgicalFieldResources??=new SurgicalFieldResources()).update(
           view,this.volume?.caseHash,this.scenarioAudit,
-          !this.scenarioAudit&&view.fieldFilmSupportV1?this.sourceScene?.fluidFloorGeometry():undefined);
+          !this.scenarioAudit&&view.fieldFilmSupportV1?this.sourceScene?.fluidFloorGeometry():undefined,
+          !this.scenarioAudit?this.sourceScene?.fluidFloorGeometry(WET_COAT_TRIANGLES):undefined);
       }catch(error){disposeObject(effects);throw error;}
       previousField?.group.removeFromParent();
       if(this.surgicalEffects){disposeObject(this.surgicalEffects);this.surgicalGroup.remove(this.surgicalEffects);}

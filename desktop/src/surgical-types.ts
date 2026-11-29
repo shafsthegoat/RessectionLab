@@ -83,6 +83,10 @@ export interface SurgicalVesselMechanics {
 export interface SurgicalView {vesselMechanics?:SurgicalVesselMechanics;resectionAssessmentV1?:ResectionAssessment;operatorObservationV1?:OperatorObservation}
 export interface SurgicalView {
   /** Current engine vacancy around removed drawn tissue: alternating LEB128 run lengths (first occupied), C order. */
+  /** Engine tissue under the navigation pointer tip at its latest reading (null tissue: UNKNOWN). */
+  navigationTipV1?:{schema:'resectionlab.navigation-tip.v1';stateId:string;reading:number;tissue:{name:string;material:string}|null;provenance:string};
+  /** Whole-case blood share of the field fluid ledger (uniform-mixture estimate, with provenance). */
+  fieldBloodFractionV1?:{schema:'resectionlab.field-blood-fraction.v1';stateId:string;fraction:number;depositedBloodMm3:number;fluidAddedMm3:number;fluidPresentMm3?:number|null;provenance:string};
   sourceVacancyV1?:{schema:'resectionlab.source-vacancy.v1';sceneId:string;stateId:string;low:Point3;shape:Shape3;vacantRunsLE128:string};
   fieldCompositionV1?:{revision:1;sceneId:string;stateId:string;source:'modeled-blood'|null};
   fieldFilmSupportV1?:{sceneId:string;stateId:string;outwardRas:Point3;cells:Array<[number,number|null,
