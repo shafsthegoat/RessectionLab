@@ -47,6 +47,7 @@ from collections import OrderedDict
 
 import numpy as np
 from scipy import ndimage
+from . import surgical_field_composition as fluid_source
 
 PROPERTY = 'vesselBleedingV1'
 SCHEMA = 'resectionlab.vessel-bleeding.v1'
@@ -444,8 +445,8 @@ def _venous_head(engine):
     """Site venous pressure / supine reference: (P_cv + p_site - p_heart) / P_cv, floored at 0."""
     if 'patientPosition' not in engine.state:
         return 1.
-    from .surgical_position import PA_PER_MMHG, describe_position
-    hydrostatic = describe_position(engine.state['patientPosition'])['hydrostaticSiteMinusHeartPa']
+    from .surgical_position import PA_PER_MMHG, hydrostatic_site_minus_heart_pa
+    hydrostatic = hydrostatic_site_minus_heart_pa(engine.state['patientPosition'])
     reference = _parameters(engine)['corticalVenousPressureMmHg'] * PA_PER_MMHG
     return max(0., (reference + hydrostatic) / reference)
 
@@ -641,6 +642,8 @@ def _deposit(engine, s, key, cells, amount, occupancy, flow):
         s['reservoirMm3'][key] = total
         return
     k = str(destination)
+    if fluid_source.PROPERTY in engine.state:
+        fluid_source.deposit_blood(engine.state)
     engine.state['fluid'][k] = engine.state['fluid'].get(k, 0.) + total
     engine.state['fluidAddedMm3'] += total
     s['depositedMm3'] += total
@@ -831,6 +834,8 @@ def tick(engine, dt):
             outlet = int(current_cells(engine, [source_outlet])[0])
             if not occupancy[outlet]:
                 k = str(outlet)
+                if amount > 0. and fluid_source.PROPERTY in engine.state:
+                    fluid_source.deposit_blood(engine.state)
                 engine.state['fluid'][k] = engine.state['fluid'].get(k, 0.) + amount
                 engine.state['fluidAddedMm3'] += amount; s['depositedMm3'] += amount
                 if flow is not None:

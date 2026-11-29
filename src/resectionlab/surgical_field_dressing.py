@@ -3,6 +3,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from . import surgical_operative_exposure as exposure
+from . import surgical_topical_sheet as sheet
 from .surgical_motion import envelopes, pair_conflict
 from .surgical_resection_assessment import _field_columns, _visible_field
 
@@ -36,7 +37,7 @@ def site(engine):
 def validate(engine, action):
     if (set(action) != {'slot', 'operation', 'duration', 'pose', 'fieldDressingRevision', 'fieldObservationIndex'}
             or action['operation'] != 'apply' or type(action['fieldDressingRevision']) is not int
-            or action['fieldDressingRevision'] != REVISION or type(action['fieldObservationIndex']) is not int
+            or action['fieldDressingRevision'] not in (REVISION,sheet.REVISION) or type(action['fieldObservationIndex']) is not int
             or type(action['duration']) not in (int, float)):
         raise ValueError('INVALID_FIELD_DRESSING_ACTION')
     observed = site(engine)
@@ -47,6 +48,9 @@ def validate(engine, action):
             or any(s['active'] for s in engine.state['slots'].values())
             or hand['grip'] or exposure.holding(engine, action['slot']) or action['slot'] in engine.state['holds']):
         raise ValueError('FIELD_DRESSING_REQUIRES_EMPTY_INACTIVE_CLOSED_FORCEPS')
+    if action['fieldDressingRevision']==sheet.REVISION:
+        if action['duration'] < 1. or any(slot['inserted'] for key,slot in engine.state['slots'].items() if key!=action['slot']):
+            raise ValueError('FIELD_SHEET_REQUIRES_FINITE_TIME_AND_OTHER_HAND_WITHDRAWN')
 
 
 def _outward(engine):
@@ -109,6 +113,8 @@ def retained_points(engine, cells):
 
 
 def position(engine, obj):
+    if obj.get('fieldDressingRevision')==sheet.REVISION:
+        return sheet.base_position(engine,obj)
     source = obj['sourceCell']
     if source in engine.state['removed'] or any(source in hold.get('cells', ()) and 'target' not in hold
                                                 for hold in (*engine.state['holds'].values(),
@@ -174,6 +180,8 @@ def apply(engine, action, duration, points, check):
     anchor = _support(engine, key, row)
     if anchor is None:
         raise ValueError('FIELD_DRESSING_REQUIRES_RETAINED_SUPPORT')
+    if action['fieldDressingRevision']==sheet.REVISION:
+        return _apply_sheet(engine, key, duration, face, anchor, check)
     injury_start = len(engine.state.get('injuryV1', {}).get('events', ()))
     ordinary = {k:v for k,v in action.items() if k not in ('fieldDressingRevision','fieldObservationIndex')}
     engine._field_dressing_hand = key
@@ -201,3 +209,149 @@ def apply(engine, action, duration, points, check):
                anchorOffsetRasMm=((.5 * engine.scene.spacing[2] + radius) * outward).tolist())
     result['events'].extend(events)
     return result
+
+
+def _apply_sheet(engine, key, duration, face, anchor, check):
+    """Deliver, release and press the same piece through checked physical steps."""
+    from math import ceil, cos, sin
+    from .surgical_engine import _checked_operation
+
+    slot = engine.state['slots'][key]
+    tool = engine.tools[slot['instrument']]
+    quaternion = np.asarray(slot['quaternion'])
+    axes = sheet.basis(engine.scene)
+    outward = axes[:,2]
+    exterior = np.asarray(slot['position'])
+    elapsed = duration-sheet.PRESS_DWELL_SECONDS
+    injury_start = len(engine.state.get('injuryV1',{}).get('events',()))
+    events = []
+
+    def tool_parts(at, jaw):
+        return envelopes(tool, {**engine.parameters(slot),'jawOpeningMm':jaw}, at, quaternion)
+
+    initial_angle = sheet.INITIAL_ANGLE
+    radius = max(r for _,_,r,part in tool_parts(exterior,0.) if part=='working')
+    offset = sheet.THICKNESS_MM + radius + .01
+    start_base = exterior-offset*outward
+    stock = sheet.sections(start_base, axes, initial_angle)
+    stock_boxes = [entry[1:] for entry in stock]
+    slopes = [entry[1:] for entry in stock if entry[0]=='slope']
+
+    def purchase(jaw):
+        return [min(sheet.capsule_gap(part,box) for box in slopes)
+                for part in tool_parts(exterior,jaw) if part[3]=='working']
+
+    low,high = 0.,3.
+    if len(slopes)!=2 or len(purchase(low))!=2 or min(purchase(high))<=0.:
+        raise ValueError('FIELD_SHEET_REQUIRES_OPPOSED_ACTUAL_WORKING_JAWS')
+    for _ in range(30):
+        mid = (low+high)/2
+        if min(purchase(mid)) < 0.:
+            low = mid
+        else:
+            high = mid
+    clasp = high-2*sheet.CLAMP_INDENTATION_MM/max(sin(initial_angle),.1)
+    clamp_parts = tool_parts(exterior,clasp)
+    working = [part for part in clamp_parts if part[3]=='working']
+    offsets = [(part[1]-exterior) @ axes[:,0] for part in working]
+    indent = -max(purchase(clasp))
+    if (len(working)!=2 or offsets[0]*offsets[1]>=0. or not EPSILON<indent<.03
+            or not sheet.tool_boxes_clear(clamp_parts,stock_boxes,allowable_working_indentation=.03)):
+        raise ValueError('FIELD_SHEET_INSUFFICIENT_OPPOSED_PURCHASE')
+    # Bounded eased transfer includes the maximum allowed acceleration.
+    target = face+offset*outward
+    distance = float(np.linalg.norm(exterior-target))
+    acceleration = 6*distance/(.45*elapsed)**2
+    margin = sheet.retention_margin(indent*sheet.CLAMP_STIFFNESS_N_PER_MM,sheet.FRICTION,initial_angle,acceleration)
+    if margin<=0.:
+        raise ValueError('FIELD_SHEET_INSUFFICIENT_RETENTION_LOAD')
+    opened = high+.2
+    objects = engine.state[exposure.PROPERTY]['objects']
+    identifier = f'hemostat-{len(objects)+1}'
+    obj = {'id':identifier, 'kind':'hemostat', 'body':'field', 'status':'carried', 'heldBy':key,
+           'sourceCell':int(anchor), 'positionMm':start_base.tolist(), 'fieldDressingRevision':sheet.REVISION,
+           'fieldObservationIndex':action_observation_index(engine), 'pleatAngleRad':initial_angle,
+           'pressDwellSeconds':0.}
+
+    def drive(to, opening, seconds, mode, *, angle=None, moving=False):
+        start = np.asarray(slot['position'])
+        angle_start = obj['pleatAngleRad']
+        jaw = float(engine.parameters(slot)['jawOpeningMm'])
+        travel = float(np.linalg.norm(to-start))
+        increment = min(.3,float(engine.scene.spacing.min())/3)
+        count = max(1,ceil(seconds/.1),ceil((1.5 if moving else 1.)*travel/increment),ceil(abs(opening-jaw)/.15))
+        if angle is not None:
+            count = max(count,ceil(abs(angle-angle_start)/.05))
+        for step in range(1,count+1):
+            if check is not None:
+                _checked_operation(check)
+            t = step/count
+            distance_fraction = t*t*(3-2*t) if moving else t
+            pos = start + distance_fraction*(to-start)
+            aperture = jaw + t*(opening-jaw)
+            old_aperture = float(engine.parameters(slot)['jawOpeningMm'])
+            slot['parameters']['jawOpeningMm'] = aperture
+            previous_base = np.asarray(obj['positionMm'])
+            old_angle = obj['pleatAngleRad']
+            if mode == 'carrying':
+                offset_base = pos-offset*outward
+                sheet.check_layout(engine,obj,offset_base,initial_angle,previous_base=previous_base)
+                obj['positionMm'] = offset_base.tolist()
+            elif angle is not None:
+                new_angle = angle_start + t*(angle-angle_start)
+                base = sheet.base_position(engine,obj)
+                pos = base+(sheet.THICKNESS_MM + sheet.SLOPE_MM*sin(new_angle)+radius)*outward
+                sheet.check_layout(engine,obj,base,new_angle,previous_angle=old_angle)
+                obj['pleatAngleRad'] = new_angle
+            if obj['status']!='carried':
+                if not sheet.tool_boxes_clear(tool_parts(pos,aperture),sheet.parts(engine,obj),allowable_working_indentation=EPSILON):
+                    raise ValueError('FIELD_SHEET_INSTRUMENT_COLLISION')
+            engine._operative_prior_jaw = (key, old_aperture)
+            try:
+                events.extend(engine._substep(key,'apply',pos,quaternion,True,seconds/count))
+            finally:
+                engine.__dict__.pop('_operative_prior_jaw',None)
+            if len(engine.state.get('injuryV1',{}).get('events',()))!=injury_start:
+                raise ValueError('FIELD_SHEET_TRANSITION_INJURED_TISSUE')
+            if obj['status']!='carried':
+                current = sheet.exposed_contact(engine,obj,full_strip=obj['pleatAngleRad']==0.)
+                if anchor not in current and obj['pleatAngleRad']==0. or sum(current.values()) < 1.:
+                    raise ValueError('FIELD_SHEET_LOST_SUPPORT')
+
+    engine._field_sheet_hand = key
+    try:
+        # The material is staged in the exterior. The checked jaw starts to
+        # carry it only after both working contacts provide finite purchase.
+        drive(exterior,opened,.075*elapsed,'staging')
+        drive(exterior,clasp,.075*elapsed,'staging')
+        objects.append(obj)
+        events.append({'kind':'exposure_object_grasped','body':'field','objectId':identifier})
+        drive(target,clasp,.45*elapsed,'carrying',moving=True)
+        if np.linalg.norm(sheet.base_position(engine,{**obj,'status':'placed'})-face)>EPSILON:
+            raise ValueError('FIELD_SHEET_WALL_CHANGED')
+        if sum(sheet.exposed_contact(engine,obj,full_strip=False).values()) < 1.:
+            raise ValueError('FIELD_SHEET_REQUIRES_SUPPORTED_HANDOFF')
+        # Opening from a verified finite purchase may start with a small
+        # normal indentation. Caps separate while the material is seated.
+        drive(target,opened,.075*elapsed,'handoff')
+        obj.update(status='placed',heldBy=None,positionMm=face.tolist())
+        events.append({'kind':'exposure_object_supported','body':'field','objectId':identifier})
+        retreat = face+4*outward
+        drive(retreat,opened,.075*elapsed,'retreat')
+        drive(retreat,0.,.05*elapsed,'reclose')
+        press_start = face+(sheet.THICKNESS_MM+sheet.SLOPE_MM*sin(initial_angle)+radius)*outward
+        drive(press_start,0.,.10*elapsed,'approach')
+        drive(face+(sheet.THICKNESS_MM+radius)*outward,0.,.10*elapsed,'press',angle=0.)
+        drive(np.asarray(slot['position']),0.,sheet.PRESS_DWELL_SECONDS,'dwell',angle=0.)
+        obj.update(status='intended-retained',pressDwellSeconds=sheet.PRESS_DWELL_SECONDS)
+        events.append({'kind':'exposure_object_placed','body':'field','objectId':identifier,'objectKind':'hemostat'})
+    finally:
+        engine.__dict__.pop('_field_sheet_hand',None)
+    return {'status':'accepted','reason':None,'completedFraction':1.,'events':events}
+
+
+EPSILON = sheet.EPSILON_MM
+
+
+def action_observation_index(engine):
+    return engine.state['lastSurfaceFluidInspection']

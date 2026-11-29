@@ -5,7 +5,7 @@ from math import fsum
 
 from . import surgical_suction_traction as traction
 from .surgical_field_dressing import site as dressing_site
-from .surgical_resection_assessment import opening_survey, reading_indices
+from .surgical_resection_assessment import compare_axial_surfaces, opening_survey, reading_indices
 
 SETTINGS = ('radiusMm', 'depthMm', 'flowMm3PerSecond', 'power', 'jawOpeningMm', 'amplitudeMa',
             'frequencyHz', 'pulseWidthUs', 'rpm', 'forceN', 'amplitude', 'aspiration', 'irrigation', 'duty')
@@ -58,16 +58,22 @@ def _field(row):
         sample = row[phase]
         result[phase] = {**_fields(sample, ('elapsedSeconds', 'surfaceRasMm', 'mixedFluidMm3', 'visibleColumns',
                                            'obscuredColumns', 'centerObscured', 'hardwareOccludedColumns',
-                                           'centerHardwareOccluded')), 'pools': _pools(sample['pools'])}
+                                           'centerHardwareOccluded', 'assessableColumns')), 'pools': _pools(sample['pools'])}
     return result
 
 
-def _evidence(readings, indices):
+def _evidence(engine, readings, indices):
     def at(index, project):
         return None if index is None else {**project(readings[index]), 'observationIndex': index}
+    field_index = indices['fieldObservationIndex']
+    field = at(field_index, _field)
+    if field is not None:
+        comparison = compare_axial_surfaces(engine.scene, readings, field_index, engine.history)
+        if comparison is not None:
+            field['sameSightlineDepth'] = comparison
     return {'navigation': at(indices['navigationObservationIndex'], _navigation),
             'mapping': {probe: at(index, _mapping) for probe, index in indices['mappingObservationIndices'].items()},
-            'fieldInspection': at(indices['fieldObservationIndex'], _field)}
+            'fieldInspection': field}
 
 
 def _bipolar_contact(engine):
@@ -101,17 +107,22 @@ def _suction_grips(engine, identity):
     for hand, slot in engine.state['slots'].items():
         if slot['instrument'] != traction.INSTRUMENT or not slot['inserted']:
             continue
-        if (revision != traction.HOLD_FRAME_REVISION
+        revised = traction.acquisition_enabled(engine, slot)
+        if (not revised
+                and revision != traction.HOLD_FRAME_REVISION
                 and slot['parameters'].get(traction.SHIFT_REVISION_PARAMETER) != traction.HOLD_FRAME_REVISION):
             continue
         engaged = hand in state['holds'] and hand in engine.state['holds']
+        if engaged and revised:
+            engaged = bool(engine.state['holds'][hand]['cells'])
         result[hand] = {'engaged': engaged}
         if engaged:
             continue
         release = next((row for row in reversed(state['releases']) if row['slot'] == hand), None)
-        if not release or release['reason'] not in ('hold-force-exceeded', 'vacuum-off', 'vacuum-reduced'):
+        if not release or release['reason'] not in ('hold-force-exceeded', 'vacuum-off', 'vacuum-reduced',
+                                                    traction.SUPPORT_REMOVED):
             continue
-        # Confirm an endpoint against its receipt. A force release happens
+        # Confirm an endpoint against its receipt. A force or support release happens
         # after a native tick and can appear before its action has a receipt.
         if boundary:
             if not any(event['kind'] == 'suction_hold_released' and event['slot'] == hand
@@ -119,7 +130,7 @@ def _suction_grips(engine, identity):
                 continue
             number = count
         else:
-            if release['reason'] != 'hold-force-exceeded':
+            if release['reason'] not in ('hold-force-exceeded', traction.SUPPORT_REMOVED):
                 continue
             durations = [row.get('elapsedSeconds') for row in engine.history]
             if (len(durations) != count or any(seconds is None for seconds in durations)
@@ -153,9 +164,9 @@ def project(engine, identity):
             'slots': {hand: {**_fields(slot, ('instrument', 'position', 'quaternion', 'active', 'inserted')),
                              'parameters': _fields(engine.parameters(slot), SETTINGS)}
                       for hand, slot in engine.state['slots'].items()},
-            **_evidence(readings, selected), 'surfaceSurvey': survey, 'dressingSite': dressing_site(engine),
+            **_evidence(engine, readings, selected), 'surfaceSurvey': survey, 'dressingSite': dressing_site(engine),
             'intendedRetainedHemostats': dressing_count,
             'bipolarContact': _bipolar_contact(engine),
             **({'suctionGrip': suction} if suction else {}),
-            'decisionEvidence': _evidence(readings, decision) if decision else None,
+            'decisionEvidence': _evidence(engine, readings, decision) if decision else None,
             'residualEstimateMm3': None, 'functionalMargin': 'UNKNOWN', 'patientOutcome': 'UNKNOWN'}

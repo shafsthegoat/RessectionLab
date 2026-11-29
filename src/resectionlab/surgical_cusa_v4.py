@@ -32,6 +32,7 @@ from fractions import Fraction
 import math
 
 import numpy as np
+from . import surgical_field_composition as fluid_source
 
 PROPERTY = 'cusaV4'
 SCHEMA = 'resectionlab.cusa-selective.v4'
@@ -516,6 +517,8 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None):
                 flow.record('escape', 'fluid', 'irrigation', None, None, irrigated)
         else:
             name = str(outlet)
+            if fluid_source.PROPERTY in engine.state:
+                fluid_source.deposit_unclassified(engine.state)
             engine.state['fluid'][name] = engine.state['fluid'].get(name, 0.) + irrigated
             if flow is not None:
                 flow.record('deposit', 'fluid', 'irrigation', None, outlet, irrigated)

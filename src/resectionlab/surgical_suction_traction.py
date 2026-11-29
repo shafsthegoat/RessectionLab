@@ -20,6 +20,9 @@ only takes fluid and holds nothing.
   A positive setting retains the ordinary flow budget.
 * An explicit hold-frame revision anchors the spring in the world frame at
   grip. Later scenario sag composes with local tissue motion at the contact.
+* An explicit acquisition revision requires supported material at the oriented
+  stock Frazier aperture. Surviving owners retain traction within the existing
+  force limit. Removing the last supported owner releases the grip.
 * With this property declared, every coupled hold (retractor or suction)
   also reports a read-only tissue reaction estimate at the end of an action.
   Dynamics are unchanged by the estimate.
@@ -41,6 +44,9 @@ STATE_SCHEMA = 'resectionlab.suction-traction-state.v1'
 INSTRUMENT = 'frazier_suction'
 SHIFT_REVISION_PARAMETER = 'suctionTractionShiftRevision'
 HOLD_FRAME_REVISION = 1
+ACQUISITION_REVISION_PARAMETER = 'suctionTractionAcquisitionRevision'
+ACQUISITION_REVISION = 1
+SUPPORT_REMOVED = 'support-removed'
 CAPPED_TARGETS_FIELD = 'cappedLocalTargetsMm'
 ASSUMED = 'assumed-research'
 # 1 mmHg = 133.322 Pa.
@@ -77,12 +83,15 @@ def validate(scene):
         return None
     value = scene.properties[PROPERTY]
     defaults = default_profile()
-    if (not isinstance(value, dict) or set(value) - (set(defaults) | {'holdFrameRevision'})
+    if (not isinstance(value, dict) or set(value) - (set(defaults) | {'holdFrameRevision', 'acquisitionRevision'})
             or value.get('schema') not in (SCHEMA, LEGACY_SCHEMA)):
         raise ValueError('SUCTION_TRACTION_PROFILE_INVALID: schema and known fields required')
     if 'holdFrameRevision' in value and (value['schema'] != SCHEMA
             or type(value['holdFrameRevision']) is not int or value['holdFrameRevision'] != HOLD_FRAME_REVISION):
         raise ValueError('SUCTION_TRACTION_PROFILE_INVALID:holdFrameRevision')
+    if 'acquisitionRevision' in value and (value['schema'] != SCHEMA
+            or type(value['acquisitionRevision']) is not int or value['acquisitionRevision'] != ACQUISITION_REVISION):
+        raise ValueError('SUCTION_TRACTION_PROFILE_INVALID:acquisitionRevision')
     result = {**defaults, **copy.deepcopy(value)}
     for name in PARAMETERS:
         number = result[name]
@@ -122,6 +131,33 @@ def validate_shift_control(engine, action):
     hold = engine.state['holds'].get(key)
     if hold is not None and 'scenarioShiftAtGripMm' not in hold:
         raise ValueError('SUCTION_TRACTION_SHIFT_REVISION_REQUIRES_NEW_HOLD')
+
+
+def acquisition_enabled(engine, slot):
+    if slot['instrument'] != INSTRUMENT or not enabled(engine):
+        return False
+    return (engine.scene.properties[PROPERTY].get('acquisitionRevision') == ACQUISITION_REVISION
+            or slot['parameters'].get(ACQUISITION_REVISION_PARAMETER) == ACQUISITION_REVISION)
+
+
+def validate_acquisition_control(engine, action):
+    key = action['slot']
+    slot = engine.state['slots'][key]
+    revision = action['parameters'][ACQUISITION_REVISION_PARAMETER]
+    if (type(revision) is not int or revision != ACQUISITION_REVISION or not enabled(engine)
+            or profile(engine)['schema'] != SCHEMA or slot['instrument'] != INSTRUMENT
+            or action['operation'] not in ('activate', 'apply')):
+        raise ValueError('INVALID_SUCTION_TRACTION_ACQUISITION_REVISION')
+    if key in engine.state['holds'] and not acquisition_enabled(engine, slot):
+        raise ValueError('SUCTION_TRACTION_ACQUISITION_REVISION_REQUIRES_NEW_HOLD')
+
+
+def mouth_descriptor():
+    from .surgical_tool_profiles import frazier_suction_mouth
+
+    mouth = frazier_suction_mouth()
+    return {'startMm': list(mouth.start), 'endMm': list(mouth.end),
+            'innerRadiusMm': mouth.inner_radius_mm, 'outerRadiusMm': mouth.outer_radius_mm}
 
 
 def _scenario_displacements(engine, cells):
@@ -207,7 +243,12 @@ def apply(engine, key, op, cells, p, q, dt):
         state['throughCottonoidSeconds'] += float(dt)
         events.append({'kind': 'suction_through_cottonoid', 'objectId': cover['id']})
     elif key not in engine.state['holds'] and level > 0:
-        contacts = _soft_contacts(engine, p, params['radiusMm'])
+        if acquisition_enabled(engine, slot):
+            from .surgical_suction_acquisition import contacts as aperture_contacts
+
+            contacts = aperture_contacts(engine, p, q)
+        else:
+            contacts = _soft_contacts(engine, p, params['radiusMm'])
         blocked = state['regripBlocked'].get(key)
         if blocked is not None and (not contacts or blocked != len(engine.actions)):
             # A torn-off patch is not re-gripped in the same action until the tip has lost contact.
@@ -289,6 +330,8 @@ def _release(engine, hand, reason, load):
     state['releases'].append({**event, 'cells': len(cells), 'timeSeconds': float(engine.state['elapsedSeconds'])})
     if reason != 'vacuum-off':
         state['regripBlocked'][hand] = len(engine.actions)
+    if reason == SUPPORT_REMOVED:
+        engine.state.get('brainContinuumV1', {}).get('handleReactionsN', {}).pop(hand, None)
     if reason == 'hold-force-exceeded':
         from . import surgical_injury as injury
         if injury.converting(engine):
@@ -297,8 +340,40 @@ def _release(engine, hand, reason, load):
     return {'kind': 'suction_hold_released', **event}
 
 
+def _sync_support(engine, hand, row, hold):
+    """Keep both revised hold records tied to their retained source owners."""
+    cells = hold['cells']
+    if not cells:
+        return _release(engine, hand, SUPPORT_REMOVED, 0.)
+    if cells != row['cells']:
+        row['cells'] = cells[:]
+        keys = {str(cell) for cell in cells}
+        for field in ('baseDisplacements', 'scenarioShiftAtGripMm', CAPPED_TARGETS_FIELD):
+            if field in hold:
+                hold[field] = {key: value for key, value in hold[field].items() if key in keys}
+    return None
+
+
+def reconcile_late_removal(engine):
+    """Process any shaft-related tissue loss after the deformation step."""
+    events = []
+    state = engine.state.get(PROPERTY, {})
+    removed = None
+    for hand, row in sorted(state.get('holds', {}).items()):
+        if not acquisition_enabled(engine, engine.state['slots'][hand]):
+            continue
+        hold = engine.state['holds'][hand]
+        if removed is None:
+            removed = set(engine.state['removed'])
+        hold['cells'] = [cell for cell in hold['cells'] if cell not in removed]
+        event = _sync_support(engine, hand, row, hold)
+        if event is not None:
+            events.append(event)
+    return events
+
+
 def after_tick(engine, key):
-    """Check suction holds after the lattice step; release on vacuum off or overload."""
+    """Check support, vacuum and load after the tissue solver updates ownership."""
     state = engine.state.get(PROPERTY)
     if not state or not state['holds']:
         return []
@@ -310,6 +385,11 @@ def after_tick(engine, key):
         if hold is None or 'target' not in hold or slot['instrument'] != INSTRUMENT:
             del state['holds'][hand]
             continue
+        if acquisition_enabled(engine, slot):
+            release = _sync_support(engine, hand, row, hold)
+            if release is not None:
+                events.append(release)
+                continue
         load = float(np.linalg.norm(hold_load(engine, hand)))
         row['peakLoadN'] = max(row['peakLoadN'], load)
         state['peakLoadN'] = max(state['peakLoadN'], load)
@@ -347,6 +427,10 @@ def metrics(engine):
 
 
 def descriptor(engine):
-    return {'enabled': enabled(engine), 'profile': copy.deepcopy(profile(engine)),
-            'sources': parameter_sources(), 'holdForceAtFullAspirationN': hold_force_n(engine, 1.),
-            'limits': list(LIMITS)}
+    result = {'enabled': enabled(engine), 'profile': copy.deepcopy(profile(engine)),
+              'sources': parameter_sources(), 'holdForceAtFullAspirationN': hold_force_n(engine, 1.),
+              'limits': list(LIMITS)}
+    if any(acquisition_enabled(engine, slot) for slot in engine.state['slots'].values()):
+        result['limits'][0] = ('The hold uses the existing assumed vacuum and pressure area. Acquisition checks '
+                               'positive-area bore and rim contact with proximal openness; no pressure seal is inferred.')
+    return result

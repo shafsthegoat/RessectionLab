@@ -14,7 +14,7 @@ from resectionlab.surgical_scene import SurgicalScene
 from scripts.prepare_host_vessel_lumens import EQUAL_PRESSURE, RESEARCH_GRADIENT, assumed_hydraulics
 
 
-def fixture(*, hydraulic=True, scenario=RESEARCH_GRADIENT, protection_mode=None, local_support=False):
+def fixture(*, hydraulic=True, scenario=RESEARCH_GRADIENT, protection_mode=None, local_support=False, local_ends=False):
     labels = np.zeros((15, 11, 11), dtype=np.uint16)
     labels[2:13, 5, 5] = 1  # The coarse host labels a share of these voxels as cortex.
     labels[6, 5, 5] = 2    # A conflicting nonvascular solid retains authority.
@@ -46,6 +46,8 @@ def fixture(*, hydraulic=True, scenario=RESEARCH_GRADIENT, protection_mode=None,
         'coverage': {'sourcePaths': 2, 'boundPaths': 2, 'excludedPaths': 0}, 'segments': [first, second]}
     if local_support:
         properties[lumen.PROPERTY][lumen.LOCAL_SUPPORT_REVISION] = 1
+    if local_ends:
+        properties[lumen.PROPERTY][lumen.LOCAL_END_REVISION] = 1
     if protection_mode:
         properties[injury.PROPERTY] = {**injury.default_profile(), 'mode': protection_mode}
     scene = SurgicalScene(labels, np.eye(4), regions, scene.source, properties)
@@ -125,6 +127,91 @@ def test_unanchored_terminal_cannot_transfer_contact_to_remote_owner():
     assert lumen.view(revised)['segments'][0]['unresolvedSourceSpans'] == [3, 4, 5]
 
 
+def return_bend_fixture(local_ends):
+    labels = np.zeros((16, 16, 11), dtype=np.uint16)
+    points = [[x, 5., 5.] for x in (3., 4.5, 5., 5.25, 5.7, 6.2, 7., 8.)]
+    points += [[8., 6., 5.], [8., 7., 5.]] + [[x, 8., 5.] for x in (8., 7., 6., 5., 4., 3.)]
+    samples = []
+    for i, (x, y, _) in enumerate(points):
+        if i in (2, 3):
+            samples.append(None)
+            continue
+        a, b = round(x), round(y)
+        labels[a, b, 6] = 3
+        samples.append(int(np.ravel_multi_index((a, b, 6), labels.shape)))
+    # The lower arm overlaps cortex and several retained noncompliant solids.
+    labels[3:9, 8, 5] = [4, 1, 5, 2, 1, 6]
+    region_materials = ('soft_tissue', 'bone', 'vessel', 'tumor', 'membrane', 'vessel')
+    regions = [{'id': i, 'name': f'material-{i}', 'material': material}
+               for i, material in enumerate(region_materials, 1)]
+    profile = {'schema': lumen.SCHEMA, lumen.LOCAL_SUPPORT_REVISION: 1,
+               'source': {'assetSha256': '1'*64, 'centrelineSha256': '2'*64,
+                          'calibreBasis': 'Generated return bend', 'wallBasis': 'Generated ring'},
+               'coverage': {'sourcePaths': 1, 'boundPaths': 1, 'excludedPaths': 0},
+               'segments': [{'id': 'return', 'sourcePathIndex': 0, 'pointsRasMm': points,
+                             'lumenRadiiMm': [.4]*len(points), 'wallThicknessMm': .15, 'kind': 'unknown',
+                             'wallOwnerCells': sorted(set(samples)-{None}), 'sourceCells': samples,
+                             'flowEdgeId': None, 'hydraulicArcMm': None}]}
+    if local_ends:
+        profile[lumen.LOCAL_END_REVISION] = 1
+    scene = SurgicalScene(labels, np.eye(4), regions, {'caseId': 'generated-return-bend'},
+                          {'tissuePhysicsV2': default_profile(), lumen.PROPERTY: profile})
+    mask = np.zeros(labels.shape, dtype=bool)
+    mask[7, 8, 5] = True
+    mark = ProtectionAnnotation.from_mask(scene, 'preserved-return', mask, provenance='generated control')
+    return SurgicalEngine(scene, protection=ProtectionSet(scene, [mark], clearance_mm=0., required=()),
+                          guard_config=GuardConfig(require_critical_coverage=False))
+
+
+def test_a_missing_span_caps_only_its_neighborhood_on_a_supported_return_bend():
+    revised = return_bend_fixture(True)
+    historic = return_bend_fixture(False)
+    row = lumen.view(revised)
+    assert row[lumen.LOCAL_END_REVISION] == 1 and lumen.LOCAL_END_REVISION not in lumen.view(historic)
+    assert row['segments'][0]['unresolvedSourceSpans'] == [2]
+    assert row['segments'][0]['flowStatus'] == 'unknown' and row['segments'][0]['openPorts'] == []
+    assert SurgicalEngine.restore(revised.scene, revised.snapshot()).state_id == revised.state_id
+    bore, wall, gap = [4., 8., 5.], [4., 8., 5.47], [5.125, 5., 5.]
+    assert lumen.point_classification(historic, 'return', bore) == 'exterior'
+    assert historic.touched(bore, bore, .01)
+    assert lumen.point_classification(revised, 'return', bore) == 'lumen'
+    assert lumen.point_classification(revised, 'return', wall) == 'wall'
+    assert revised.touched([3.8, 8., 5.], [4.2, 8., 5.], .01) == []
+    assert revised.touched([3.8, 8., 5.47], [4.2, 8., 5.47], .01)
+    for point in (gap, [5.125, 5., 5.47]):
+        assert lumen.point_classification(revised, 'return', point) == 'exterior'
+        assert revised.touched(point, point, .01) == []
+    # The collar and interior share the same bore where the local split is internal.
+    assert revised.touched([5.31, 5., 5.], [7.5, 5., 5.], .01) == []
+    for x in (3., 5., 6., 7., 8.):
+        point = [x, 8., 5.]
+        owner = np.ravel_multi_index((int(x), 8, 5), revised.scene.shape)
+        assert owner in revised.touched(point, point, .01)
+    plane = {'origin': [3.9375, 7.9375, 5.], 'across': [1., 0., 0.], 'down': [0., 1., 0.],
+             'width': 1, 'height': 1, 'stepMm': .125}
+    assert section._sample(historic, plane, lambda: None)[0].tolist() == [[1]]
+    assert section._sample(revised, plane, lambda: None)[0].tolist() == [[0]]
+    assert section._sample(revised, {**plane, 'origin': [3.9375, 7.9375, 5.47]}, lambda: None)[0].tolist() == [[3]]
+
+    checks = 0
+    accepted = revised.state_id
+
+    def cancel_projection():
+        nonlocal checks
+        checks += 1
+        if checks == 4:
+            raise RuntimeError('cancel curved-run projection')
+
+    with pytest.raises(RuntimeError, match='cancel curved-run projection'):
+        section._sample(revised, plane, cancel_projection)
+    assert revised.state_id == accepted
+
+
+def test_end_clipping_revision_requires_signed_local_wall_support():
+    with pytest.raises(ValueError, match='VESSEL_LUMEN_LOCAL_END_CLIPPING_REQUIRES_LOCAL_WALL_SUPPORT_REVISION'):
+        fixture(local_ends=True)
+
+
 def test_one_capsule_reaches_each_supported_wall_on_either_side_of_a_gap():
     import copy
     source, _ = owner_erasure_fixture()
@@ -157,19 +244,31 @@ def test_wholly_unresolved_fitted_path_retains_coarse_vessel_contact():
     assert row['signedFlowMm3PerSecond'] is None
 
 
-def test_local_source_support_preserves_checked_axis_and_side_controls():
-    axis, _, _ = fixture(local_support=True)
+@pytest.mark.parametrize('local_ends', [False, True])
+def test_local_source_support_preserves_checked_axis_and_side_controls(local_ends):
+    axis, _, _ = fixture(local_support=True, local_ends=local_ends)
+    intact = lumen.view(axis)['segments'][0]['signedFlowMm3PerSecond']
+    assert intact > 0.
     public_cut(axis)
-    assert len(lumen.view(axis)['segments'][0]['openPorts']) == 2
-    side, _, _ = fixture(local_support=True)
+    segment = lumen.view(axis)['segments'][0]
+    assert segment['signedFlowMm3PerSecond'] == 0.
+    assert len(segment['openPorts']) == 2
+    assert lumen.point_classification(axis, 'path-0', [4.2, 5., 5.]) == 'exterior'
+    for port, upstream in zip(segment['openPorts'], [-1., 1.], strict=True):
+        centre = np.array(port['outletRasMm'])
+        assert lumen.point_classification(axis, 'path-0', centre + [.02 * upstream, 0., 0.]) == 'lumen'
+        annulus = centre + [.02 * upstream, .47, 0.]
+        assert lumen.point_classification(axis, 'path-0', annulus) == 'wall'
+    side, _, _ = fixture(local_support=True, local_ends=local_ends)
     stroke, _ = public_side_stroke(side)
     assert side.step(stroke)['status'] == 'accepted'
     assert lumen.view(side)['segments'][0]['lateralBreach']['flowStatus'] == 'assumed-research'
 
 
-def test_partial_owner_loss_leaves_local_pieces_but_revokes_the_unsupported_pressure_path():
+@pytest.mark.parametrize('local_ends', [False, True])
+def test_partial_owner_loss_leaves_local_pieces_but_revokes_the_unsupported_pressure_path(local_ends):
     import copy
-    source, _, cell = fixture(local_support=True)
+    source, _, cell = fixture(local_support=True, local_ends=local_ends)
     props = copy.deepcopy(source.scene.properties)
     props[injury.PROPERTY] = injury.default_profile()
     row = props[lumen.PROPERTY]['segments'][0]

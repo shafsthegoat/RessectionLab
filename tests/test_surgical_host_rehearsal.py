@@ -408,6 +408,198 @@ def test_new_frazier_grip_uses_the_same_policy_after_resuming(monkeypatch, profi
         assert activation.kwargs['parameters'] == expected
 
 
+@pytest.mark.parametrize('trial, operations, witness, supported', [
+    ('gap', ['move', 'activate', 'apply', 'deactivate'], 'unseated', False),
+    ('stale', ['move', 'activate', 'apply', 'deactivate'], 'unseated', False),
+    ('receipt-only', ['move', 'activate', 'apply', 'deactivate'], 'unseated', False),
+    ('released', ['move', 'activate', 'move', 'apply', 'deactivate'], 'support-lost', False),
+    ('public-hold', ['move', 'activate', 'move'], 'engaged-after-move', True),
+])
+def test_checked_frazier_uses_the_accepted_public_grip(monkeypatch, trial, operations, witness, supported):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from resectionlab import surgical_suction_traction as traction
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'scripts'))
+    import host_rehearsal_actions as actions
+    import host_resection_plan as planner
+
+    properties = {'navigationV1': {'registration': {'targetRegistrationErrorRmsMm': .5}},
+                  traction.PROPERTY: {'schema': traction.SCHEMA, 'acquisitionRevision': traction.ACQUISITION_REVISION}}
+    scene = SimpleNamespace(shape=(1, 1, 1), spacing=np.ones(3), properties=properties,
+                            points=lambda _: np.array([[-4., 0., 0.]]))
+    anatomy = SimpleNamespace(cerebral_top=np.zeros((1, 1)), risk_distance=np.full(scene.shape, 20.), cell_slack=.5)
+    monkeypatch.setattr(planner, 'PreoperativeAnatomy', lambda _: anatomy)
+    monkeypatch.setattr(actions, '_dural_opening', lambda _: lambda x, y: True)
+    monkeypatch.setattr(actions, '_survey', lambda *_, **_kwargs: {'columns': [[0, 0, 0]]})
+    live = SimpleNamespace(scene=scene, rows=[])
+    hand = Mock(side='left')
+    seen = []
+
+    def step(_label, operation, *_args, **_kwargs):
+        seen.append(operation)
+        events = []
+        if operation == 'activate' and trial == 'receipt-only':
+            events.append({'kind': 'suction_hold_created'})
+        public_hold = ((operation == 'activate' and trial in ('stale', 'released', 'public-hold'))
+                       or (operation == 'move' and len(seen) > 1 and trial == 'public-hold'))
+        state = str(len(seen))
+        live.view = {'stateId': state, 'operatorObservationV1': {
+            'stateId': 'previous' if trial == 'stale' else state,
+            'suctionGrip': {'left': {'engaged': public_hold}}}}
+        live.rows.append({'events': events})
+        return {'status': 'accepted', 'events': events}
+
+    hand.action.side_effect = step
+    centre = np.zeros(3)
+    margin = {'poses': [(centre, np.array([0., 0., -1.]))]}
+    assert actions._support_lip(live, hand, margin, centre) is supported
+    assert seen == operations
+    assert [row['suctionSupport']['status'] for row in live.rows if 'suctionSupport' in row][-1] == witness
+    assert hand.withdraw.call_count == int(not supported)
+    if 'apply' in operations:
+        give_up, = (call for call in hand.action.call_args_list if call.args[1] == 'apply')
+        assert give_up.kwargs['parameters'] == {'aspiration': 0.}
+
+
+@pytest.mark.parametrize('observed_z, refreshed_z, material, proceed, reason', [
+    (0., 0., 'tumor', True, 'uncertain-margin'),
+    (None, 0., 'tumor', False, 'field-visibility'),
+    (1., 0., 'tumor', False, 'uncertain-margin'),
+    (0., 1., 'tumor', False, 'uncertain-margin'),
+    (0., 0., 'vessel', False, 'vascular-risk'),
+])
+def test_unseated_suction_requires_a_fresh_stable_face(monkeypatch, observed_z, refreshed_z, material, proceed, reason):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'scripts'))
+    import host_rehearsal_actions as actions
+
+    observations = iter(None if z is None else np.array([0., 0., z]) for z in (observed_z, refreshed_z))
+    monkeypatch.setattr(actions, '_inspect_wall', lambda *_: next(observations))
+    monkeypatch.setattr(actions, '_navigation', lambda *_: {'imageRegion': {'material': material},
+                                                            'registration': {'declaredTargetErrorRmsMm': 1.}})
+    mapping = {'imageAssociation': 'registered-preoperative', 'result': 'unknown', 'tracts': []}
+    monkeypatch.setattr(actions, '_probe_contact', lambda *_: mapping)
+    live = SimpleNamespace(scene=SimpleNamespace(spacing=np.ones(3)))
+    right = Mock()
+    decision, observed, _ = actions._reassess_unassisted_wall(live, right, np.zeros(3), np.zeros(3))
+    assert decision is proceed
+    assert observed == reason
+    assert right.prepare.called is (observed_z == 0. and material == 'tumor')
+
+
+@pytest.mark.parametrize('wall_after_suction', [0., 1.])
+def test_host_repass_clears_the_unseated_left_hand_before_any_right_pass(monkeypatch, wall_after_suction):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from resectionlab import surgical_suction_traction as traction
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'scripts'))
+    import host_rehearsal_actions as actions
+
+    direction = np.array([0., 0., -1.])
+    margin = {'poses': [(np.zeros(3), direction)], 'power': .3}
+    props = {'navigationV1': {}, traction.PROPERTY: {'schema': traction.SCHEMA, 'acquisitionRevision': 1}}
+    live = SimpleNamespace(scene=SimpleNamespace(properties=props, spacing=np.ones(3)),
+                           rows=[{'proposedMarginStroke': margin, 'events': []}])
+    left, right = Mock(side='left'), Mock(side='right')
+    inspections = iter((0., wall_after_suction, wall_after_suction))
+    ordered = []
+
+    def inspect(*_):
+        ordered.append('inspect-wall')
+        return np.array([0., 0., next(inspections)])
+
+    def navigate(*_):
+        ordered.append('navigation')
+        return {'imageRegion': {'material': 'tumor'}, 'registration': {'declaredTargetErrorRmsMm': 1.}}
+
+    def stimulate(*_):
+        ordered.append('probe')
+        return {'imageAssociation': 'registered-preoperative', 'result': 'unknown'}
+
+    def unseated(*_):
+        ordered.append('suction-cleared')
+        live.rows.append({'events': [], 'suctionSupport': {'status': 'unseated'}})
+        return False
+
+    def cusa(engine, hand, strokes, *, support_available):
+        assert engine is live and hand is right and strokes == [margin]
+        assert support_available is None
+        ordered.append('bounded-cusa-pass')
+        return {}
+
+    monkeypatch.setattr(actions, '_return_assistant', lambda *_: None)
+    monkeypatch.setattr(actions, '_cavity_centre', lambda _: np.zeros(3))
+    monkeypatch.setattr(actions, '_inspect_wall', inspect)
+    monkeypatch.setattr(actions, '_navigation', navigate)
+    monkeypatch.setattr(actions, '_probe_contact', stimulate)
+    monkeypatch.setattr(actions, '_support_lip', unseated)
+    monkeypatch.setattr(actions, '_cusa_strokes', cusa)
+    actions._repass(live, {}, left, right)
+    assert ordered[:5] == ['inspect-wall', 'navigation', 'probe', 'suction-cleared', 'inspect-wall']
+    expected = ['navigation', 'probe', 'inspect-wall', 'bounded-cusa-pass'] if wall_after_suction == 0. else []
+    assert ordered[5:] == expected
+    assert live.rows[-1]['marginDecision']['decision'] == 'stop'
+
+
+def test_cusa_stops_at_the_first_action_boundary_after_support_loss(monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'scripts'))
+    import host_rehearsal_actions as actions
+
+    tool = SimpleNamespace(slot={'position': [0., 0., 0.]})
+    motions = []
+
+    def perform(hand, _label, operation, _duration, *, path, parameters):
+        assert operation == 'apply'
+        motions.extend(path)
+        hand.slot['position'] = path[-1]['position']
+        return {'status': 'accepted', 'events': [{'kind': 'suction_hold_released', 'slot': 'left'}]}
+
+    monkeypatch.setattr(actions, '_attempt', perform)
+    points = [actions.pose([i, 0., 0.], actions.DOWN) for i in range(3)]
+    counts = {}
+    reached = actions._active(tool, 'Sample the wall', points, [0., 0., 0.], {'power': .3}, counts,
+                              max_seconds=25., max_poses=1, support_available=lambda: not motions)
+    assert reached == 2
+    assert motions == [points[1]]
+    assert counts['supportLost'] is True
+
+
+def test_supported_cusa_splits_power_at_the_planned_speed(monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'scripts'))
+    import host_rehearsal_actions as actions
+
+    tool = SimpleNamespace(slot=actions.pose([0., 0., 0.], actions.DOWN))
+    sampled = []
+
+    def perform(hand, _label, operation, duration, *, path, parameters):
+        assert operation == 'apply' and len(path) == 1 and parameters == {'power': .3}
+        hand.slot = path[-1]
+        sampled.append((duration, hand.slot['position'][0]))
+        return {'status': 'accepted', 'events': []}
+
+    monkeypatch.setattr(actions, '_attempt', perform)
+    points = [actions.pose([i, 0., 0.], actions.DOWN) for i in (0., 3.)]
+    nominal = 5.
+    work = (nominal - .15) * (actions.CUSA_RATE * .3) / 1.5
+    assert actions._active(tool, 'Sample the wall', points, [0., work], {'power': .3}, {},
+                           max_seconds=25., max_poses=150, support_available=lambda: True) == 2
+    assert [duration for duration, _ in sampled] == pytest.approx([2., 2., 1.])
+    assert [x for _, x in sampled] == pytest.approx([1.2, 2.4, 3.])
+
+
 def test_axial_suction_refuses_a_visible_pool_in_a_narrow_slot():
     import sys
     from pathlib import Path
@@ -499,7 +691,7 @@ def test_dressed_margin_reports_slow_return_in_comparable_windows(monkeypatch, e
     import host_rehearsal_actions as actions
 
     point = [0., 0., 0.]
-    live = SimpleNamespace(scene=SimpleNamespace(voxel_mm3=1.),
+    live = SimpleNamespace(scene=SimpleNamespace(voxel_mm3=1., properties={}),
                            frame=SimpleNamespace(point=lambda p: p, ras_point=lambda p: p.tolist()))
     def margins(live, hand, face, history, pools, gains):
         history.extend([{'siteRasMm': point, 'inspection': 7, 'localFluidGainMm3': .85, 'largestColumnGainMm3': .38},
@@ -516,6 +708,227 @@ def test_dressed_margin_reports_slow_return_in_comparable_windows(monkeypatch, e
     assert actions._dressed_field_response(live, None, np.array(point), {}, {}, observations, set(), set()) is can_close
     assert observations[-1]['comparedWithInspection'] == 7
     assert observations[-1]['summedObservedGainMm3'] == pytest.approx(.85 + extended_gain)
+
+
+@pytest.mark.parametrize('regions, per_column, change, quiet, status', [
+    ((.85, .83), (.38, .38), None, False, 'observed-return'),
+    ((.20, .30), (.10, .10), None, True, 'below-sampling-resolution'),
+    ((.20, .30), (.52, .54), None, False, 'observed-return'),
+    ((1.10, -.80), (.20, .10), None, False, 'observed-return'),
+    ((.85, .83), (.38, .38), 'opaque', False, 'observed-return'),
+    ((.10, .10), (.05, .05), 'opaque', False, 'changed-or-obscured-footprint'),
+    ((.85, .83), (.38, .38), 'different-columns', False, 'changed-or-obscured-footprint'),
+    ((.85, .83), (.38, .38), 'moved-bed', False, 'changed-or-obscured-footprint'),
+    ((.85, .83), (.38, .38), 'time-gap', False, 'changed-or-obscured-footprint'),
+    ((.85, .83), (.38, .38), 'intervening-action', False, 'changed-or-obscured-footprint'),
+])
+def test_opted_in_return_uses_contiguous_same_coverage_and_cumulative_gain(
+        monkeypatch, regions, per_column, change, quiet, status):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'scripts'))
+    import host_rehearsal_actions as actions
+
+    live = SimpleNamespace(scene=SimpleNamespace(voxel_mm3=1.), frame=SimpleNamespace(ras_point=lambda p: p.tolist()))
+    look = 0
+
+    def inspect(_live, _hand, aim, *, interval):
+        nonlocal look
+        assert interval == 20.
+        start = 100. + 20 * look + (1. if change == 'time-gap' and look == 1 else 0.)
+        earlier = 2. + (regions[0] if look else 0.)
+        initial = [[1, 1, 10], [1, 2, 10]]
+        final = initial
+        if look == 1:
+            final = {'opaque': [[1, 1, 10], [1, 2, None]],
+                     'different-columns': [[1, 1, 10], [1, 3, 10]],
+                     'moved-bed': [[1, 1, 10], [1, 2, 11]]}.get(change, initial)
+        sample = {'surfaceRasMm': aim.tolist(), 'centerObscured': False, 'centerHardwareOccluded': False}
+        action_number = look + 10 + (1 if look == 1 and change == 'intervening-action' else 0)
+        reading = {'aimRasMm': aim.tolist(), 'radiusMm': 3., 'actionNumber': action_number,
+                   'before': {**sample, 'elapsedSeconds': start, 'mixedFluidMm3': earlier, 'assessableColumns': initial},
+                   'after': {**sample, 'elapsedSeconds': start + 20., 'mixedFluidMm3': earlier + regions[look],
+                             'assessableColumns': final}}
+        gains = {(1, 2): per_column[look]}
+        look += 1
+        return reading, {}, gains
+
+    monkeypatch.setattr(actions, '_inspect_refill', inspect)
+    observed = []
+    pair = actions._field_return_pair(live, None, np.zeros(3), observed)
+    assert pair['quiet'] is quiet
+    assert observed[-1]['returnAssessment'] == status
+    assert observed[-1]['summedObservedGainMm3'] == pytest.approx(sum(regions))
+    assert observed[-1]['largestRecurringColumnGainMm3'] == pytest.approx(sum(per_column))
+    assert observed[-1]['comparedWithInspection'] == 10
+    assert observed[0]['startElapsedSeconds'] == 100.
+    assert observed[0]['endElapsedSeconds'] == 120.
+    assert observed[-1]['betweenWindowGapSeconds'] == (1. if change == 'time-gap' else 0.)
+    assert observed[-1]['visibleAtAllSampleEndpoints'] is (change is None)
+
+
+@pytest.mark.parametrize('electrodes_seated, coverage_change, reduced_focus, close', [
+    (False, None, False, False),
+    (True, 'different-columns', True, False),
+    (True, 'newly-visible-bed', True, False),
+    (True, 'newly-obscured-bed', True, False),
+    (True, 'changed-bed-depth', True, False),
+    (True, None, False, False),
+    (True, None, True, True),
+])
+def test_opted_in_dressed_response_requires_contact_and_same_site_remeasurement(
+        monkeypatch, electrodes_seated, coverage_change, reduced_focus, close):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'scripts'))
+    import host_rehearsal_actions as actions
+
+    aim = np.zeros(3)
+    live = SimpleNamespace(scene=SimpleNamespace(spacing=np.ones(3),
+                           properties={'operativeExposureV1': {'fieldCompositionRevision': 1}}))
+    pairs = []
+
+    def measure(_live, _hand, at, observed):
+        np.testing.assert_array_equal(at, aim)
+        after_treatment = bool(pairs)
+        record = {'inspection': 12 + 2 * after_treatment, 'summedObservedGainMm3': .3 if after_treatment else 1.68}
+        observed.append(record)
+        coverage = {(1, 1): 4, (1, 2): 4}
+        if after_treatment and coverage_change == 'different-columns':
+            coverage = {(1, 1): 4, (1, 3): 4}
+        if (after_treatment and coverage_change == 'newly-obscured-bed'
+                or not after_treatment and coverage_change == 'newly-visible-bed'):
+            coverage[(1, 2)] = None
+        if after_treatment and coverage_change == 'changed-bed-depth':
+            coverage[(1, 2)] = 5
+        visible = None not in coverage.values()
+        gains = [{(1, 1): .1}, {(1, 1): .1}] if after_treatment and reduced_focus else [{(1, 1): .3}, {(1, 1): .4}]
+        pair = {'aim': at, 'quiet': after_treatment and visible, 'returned': not after_treatment, 'record': record,
+                'footprint': {'columns': coverage, 'unobscured': visible}, 'pools': {}, 'gains': gains}
+        pairs.append(pair)
+        return pair
+
+    monkeypatch.setattr(actions, '_uncovered_field_sites', lambda *_: [aim])
+    monkeypatch.setattr(actions, '_field_return_pair', measure)
+    monkeypatch.setattr(actions, '_refilling_focus', lambda *_: ((1, 1), aim))
+    monkeypatch.setattr(actions, '_contact_bipolar', lambda *_: electrodes_seated)
+    observed, visited = [], set()
+    assert actions._dressed_field_response(live, None, aim, {}, {}, observed, visited, set()) is close
+    assert len(pairs) == 1 + int(electrodes_seated)
+    assert visited == ({(1, 1)} if electrodes_seated else set())
+    if electrodes_seated:
+        expected = 'coverage-changed' if coverage_change else 'same-exposed-footprint'
+        assert observed[-1]['treatmentComparison'] == expected
+
+
+@pytest.mark.parametrize('field, gains, can_close', [
+    ('one-layer', (.20, .30), True),
+    ('undressable', (.85, .83), False),
+    ('dressed', (.85, .83), False),
+    ('dressed', (.20, .30), True),
+    ('unobservable', (), False),
+])
+def test_opted_in_haemostasis_requires_paired_exposed_observations_before_closure(monkeypatch, field, gains, can_close):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'scripts'))
+    import host_rehearsal_actions as actions
+
+    centre = np.array([6., 6., 4.])
+    face = centre + [0., 0., .5]
+    shape = (13, 13, 22)
+    scene = SimpleNamespace(shape=shape, spacing=np.ones(3), affine=np.eye(4), inverse=np.eye(4), voxel_mm3=1.,
+                            properties={'operativeExposureV1': {'fieldCompositionRevision': 1}},
+                            points=lambda cells: np.column_stack(np.unravel_index(cells, shape)).astype(float))
+    floor = {(6, 6): 4}
+    if field == 'dressed':
+        floor.update({ij: 4 for ij in ((3, 6), (3, 7), (9, 5), (9, 6))})
+    elif field == 'undressable':
+        floor[(8, 6)] = 4
+    elif field == 'unobservable':
+        floor.clear()
+    liquid = {ij: .08 if ij == (6, 6) else .03 for ij in floor}
+    rows = [{'corridorAssessment': {'estimatedLesionEntryMm': centre.tolist()}}]
+    public = {}
+    requested = []
+    placements = []
+    elapsed = 0.
+    long_inspections = {}
+
+    def step(_label, action):
+        nonlocal elapsed
+        start = elapsed
+        elapsed += action['duration']
+        requested.append(action)
+        rows.append({'index': len(requested)})
+        if action['operation'] == 'assessResection':
+            return
+        assert action['operation'] == 'inspect'
+        aim = action['bedSiteRasMm']
+        xy = tuple(aim[:2])
+
+        def pool_rows(keys):
+            return [{'ij': list(ij), 'topRasMm': [*ij, 5.], 'mixedFluidMm3': liquid[ij]}
+                    for ij in sorted(keys)]
+
+        if action.get('surveyDuralOpening'):
+            public['surfaceSurvey'] = {'columns': [[*ij, floor.get(ij)] for ij in sorted({(6, 6), *floor})],
+                                       'pools': pool_rows(floor)}
+            return
+        keys = {ij for ij in floor if np.linalg.norm(np.subtract(ij, xy)) <= 3.}
+
+        def sample(now):
+            assert all(liquid[ij] < 1. for ij in keys)
+            return {'elapsedSeconds': now, 'mixedFluidMm3': sum(liquid[ij] for ij in keys) if keys else None,
+                    'centerObscured': False, 'centerHardwareOccluded': False,
+                    'surfaceRasMm': [*xy, 4.] if xy in floor else None,
+                    'assessableColumns': [[*ij, floor[ij]] for ij in sorted(keys)], 'pools': pool_rows(keys)}
+
+        before = sample(start)
+        if action['duration'] == 20.:
+            window = long_inspections.get(xy, 0)
+            long_inspections[xy] = window + 1
+            for ij in keys:
+                liquid[ij] += gains[window] / len(keys)
+        else:
+            assert action['duration'] in (2., 4.)
+            for ij in keys:
+                liquid[ij] += .01
+        public['fieldInspection'] = {'actionNumber': len(requested), 'aimRasMm': aim, 'radiusMm': 3.,
+                                     'before': before, 'after': sample(elapsed)}
+
+    def place(_live, _hand, _aim, _pools, _gains):
+        placements.append(field)
+        if field == 'dressed':
+            del floor[6, 6], liquid[6, 6]
+            return face
+        return None
+
+    monkeypatch.setattr(actions, '_place_field_hemostat', place)
+    live = SimpleNamespace(scene=scene, rows=rows, step=step, view={'operatorObservationV1': public},
+                           frame=SimpleNamespace(point=np.asarray, ras_point=lambda p: p.tolist()))
+    right = SimpleNamespace(side='right')
+    if can_close:
+        actions._local_haemostasis(live, None, right)
+    else:
+        with pytest.raises(ValueError, match='Pause for reassessment'):
+            actions._local_haemostasis(live, None, right)
+        assert requested[-1]['operation'] == 'assessResection'
+        assert requested[-1]['assessment']['decision'] == 'pause'
+    review = rows[-1]['haemostasisReview']
+    assert review['bipolarSitesTreated'] == 0
+    assert review['exposedBedAssessment'] == ('paired-below-sampling-resolution' if can_close else 'unresolved')
+    pair_totals = [row['summedObservedGainMm3'] for row in review['localInspections'] if 'comparedWithInspection' in row]
+    expected_pairs = {'one-layer': 1, 'undressable': 1, 'dressed': 2, 'unobservable': 0}[field]
+    assert pair_totals == pytest.approx([sum(gains)] * expected_pairs)
+    assert all(count == 2 for count in long_inspections.values())
+    assert placements == ([field] if field in ('dressed', 'undressable') else [])
+    assert review['retainedFieldDressingRasMm'] == (face.tolist() if field == 'dressed' else None)
+    if field == 'dressed':
+        assert review['dressingEffect'] == 'unknown'
 
 
 def test_instrument_revision_three_leaves_revisions_one_and_two_unchanged():

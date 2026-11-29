@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import {operativeInstrument} from './operativeInstrument.ts';
+import {annularInstrumentShell,operativeInstrument} from './operativeInstrument.ts';
 import type {SurgicalTool,SurgicalSlot} from '../surgical-types';
 /** Only the parameters consumed by this display geometry belong in its key.
  * Position, orientation and activation are updated without allocating meshes. */
@@ -9,7 +9,8 @@ export function surgicalToolGeometryKey(tool:SurgicalTool,slot:SurgicalSlot,ghos
     return JSON.stringify([tool.id,'planar-blade-contact-v1',geometry,ghost]);
   }
   return JSON.stringify([tool.id,tool.radiusMm,tool.shaftRadiusMm,tool.workingLengthMm,
-    slot.parameters.radiusMm??tool.radiusMm,slot.parameters.jawOpeningMm??2,slot.parameters.depthMm??2,slot.contactGeometry,tool.physicalProfile,ghost]);
+    slot.parameters.radiusMm??tool.radiusMm,slot.parameters.jawOpeningMm??2,slot.parameters.depthMm??2,slot.contactGeometry,
+    tool.physicalProfile,ghost,...(slot.suctionMouthGeometry?[slot.suctionMouthGeometry]:[])]);
 }
 export function updateSurgicalToolMesh(group:THREE.Group,slot:SurgicalSlot,ghost=false):void {
   group.position.set(...slot.position);group.quaternion.set(...slot.quaternion);
@@ -84,8 +85,20 @@ export function surgicalToolMesh(tool:SurgicalTool,slot:SurgicalSlot,ghost=false
       sphere(.65,0,0,-4);if(tool.id==='dural_scissors')sphere(.7,-jaw/2,0,.4).scale.set(1,.45,1);break;}
     case 'dissector':
       cylinder(radius*.4,4,0,0,-2).rotation.x=Math.PI/2+.35;sphere(radius*.6,0,.6,.2);break;
-    case 'frazier_suction':
-      cylinder(radius*.85,6,0,0,-3);tube(radius,0);box(.8,.8,3,0,radius,-5,accent);break;
+    case 'frazier_suction': {
+      const mouth=slot.suctionMouthGeometry;
+      if(mouth){
+        const start=new THREE.Vector3(...mouth.startMm),end=new THREE.Vector3(...mouth.endMm);
+        const axis=end.clone().sub(start).normalize();
+        const center=start.clone().lerp(end,.5);
+        const shell=add(annularInstrumentShell(start.distanceTo(end),mouth.innerRadiusMm,mouth.outerRadiusMm),center.x,center.y,center.z);
+        shell.name='instrument:suction-lumen';
+        shell.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),axis);
+        cylinder(radius*.85,2,start.x,start.y,start.z-1);
+      }else{
+        cylinder(radius*.85,6,0,0,-3);tube(radius,0);
+      }
+      box(.8,.8,3,0,radius,-5,accent);break;}
     case 'bipolar_forceps':
     case 'tumor_forceps':
     case 'bone_flap_holder':

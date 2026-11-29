@@ -5,7 +5,8 @@ import type {InteractivePlanningAvailability,InteractivePlanningConstraints,Inte
 import type {Point3, Affine, Shape3} from './viewer/coordinates';
 export type SurgicalPose = {position:Point3;quaternion:[number,number,number,number]};
 export interface PlanarBladeGeometry {sizeMm:Point3;centerLocalMm:Point3;shaft:{a:Point3;b:Point3;radiusMm:number};inContact:boolean}
-export type SurgicalSlot = SurgicalPose & {instrument:string;active:boolean;inserted:boolean;grip:number[];parameters:Record<string,number>;contactGeometry?:Array<{a:Point3;b:Point3;radiusMm:number;part:string}>;planarBladeGeometry?:PlanarBladeGeometry};
+export type SuctionMouthGeometry = {startMm:Point3;endMm:Point3;innerRadiusMm:number;outerRadiusMm:number};
+export type SurgicalSlot = SurgicalPose & {instrument:string;active:boolean;inserted:boolean;grip:number[];parameters:Record<string,number>;contactGeometry?:Array<{a:Point3;b:Point3;radiusMm:number;part:string}>;planarBladeGeometry?:PlanarBladeGeometry;suctionMouthGeometry?:SuctionMouthGeometry};
 export interface SurgicalTool {physicalProfile?:{revision:1|2|3;profileId?:string;parts:string[];geometryHash:string;totalLengthMm?:number};id:string;name:string;category:string;geometry:string;materials:string[];effect:string;radiusMm:number;shaftRadiusMm:number;workingLengthMm:number;parameters?:Record<string,{min:number;max:number;default:number;unit?:string}>;approximation?:string}
 export interface SurgicalRegion {id:number;name:string;material:string;target:boolean;color:string}
 export interface ResectionChoice {
@@ -33,9 +34,11 @@ export interface OperatorMapping {
 }
 export interface SurfacePool {ij:[number,number];topRasMm:Point3;mixedFluidMm3:number}
 export interface SurfaceSample {elapsedSeconds:number;surfaceRasMm:Point3|null;visibleColumns:number;obscuredColumns:number;
+  assessableColumns?:Array<[number,number,number|null]>;
   centerObscured:boolean;hardwareOccludedColumns?:number;centerHardwareOccluded?:boolean;mixedFluidMm3:number|null;pools:SurfacePool[]}
 export interface SurfaceInspection {kind:'surface-fluid-inspection';actionNumber:number;observationIndex:number;
-  aimRasMm:Point3;radiusMm:number;sampleColumns:number;fieldOpticsRevision:1|2;before:SurfaceSample;after:SurfaceSample}
+  aimRasMm:Point3;radiusMm:number;sampleColumns:number;fieldOpticsRevision:1|2;before:SurfaceSample;after:SurfaceSample;
+  sameSightlineDepth?:{priorActionNumber:number;deeperMm:number}}
 export interface OperatorEvidence {navigation:OperatorNavigation|null;mapping:Record<string,OperatorMapping>;
   fieldInspection:SurfaceInspection|null}
 export interface ObservedDressingSite {observationIndex:number;faceRasMm:Point3;approachPose:SurgicalPose}
@@ -43,7 +46,7 @@ export interface OperatorObservation extends OperatorEvidence {
   dressingSite?:ObservedDressingSite|null;
   intendedRetainedHemostats?:number;
   bipolarContact?:{slot:string;actionNumber:number;contactDetected:boolean}|null;
-  suctionGrip?:Record<string,{engaged:boolean;release?:{reason:'hold-force-exceeded'|'vacuum-off'|'vacuum-reduced';
+  suctionGrip?:Record<string,{engaged:boolean;release?:{reason:'hold-force-exceeded'|'vacuum-off'|'vacuum-reduced'|'support-removed';
     actionNumber:number;elapsedSeconds:number}}>;
   schema:'resectionlab.operator-observation.v1';stateId:string;elapsedSeconds:number;
   frames:{toolAndField:'physical-RAS-mm';navigationAndRegisteredMapping:'preoperative-image-RAS-mm';rigidRegistrationErrorBlinded:false};
@@ -79,7 +82,11 @@ export interface SurgicalVesselMechanics {
 }
 export interface SurgicalView {vesselMechanics?:SurgicalVesselMechanics;resectionAssessmentV1?:ResectionAssessment;operatorObservationV1?:OperatorObservation}
 export interface SurgicalView {
-  vesselLumenV1?:{sourceCentrelineSha256:string;coverage:{sourcePaths:number;boundPaths:number;excludedPaths:number};
+  pialVacancyV1?:{schema:'resectionlab.pial-vacancy.v1';sceneId:string;stateId:string;low:Point3;shape:Shape3;vacantBitsLE:string};
+  fieldCompositionV1?:{revision:1;sceneId:string;stateId:string;source:'modeled-blood'|null};
+  fieldFilmSupportV1?:{sceneId:string;stateId:string;outwardRas:Point3;cells:Array<[number,number|null,
+    'supported'|'unsupported'|'unsupported-material'|'ambiguous-owner'|'canopy'|'hardware'|'overflow']>};
+  vesselLumenV1?:{sourceCentrelineSha256:string;localizedEndClippingRevision?:1;coverage:{sourcePaths:number;boundPaths:number;excludedPaths:number};
     segments:Array<import('./viewer/operativeVesselLumen').VesselLumenSegment & {
       hydraulicArcMm:[number,number]|null;flowStatus:'unknown'|'assumed-research';
       signedFlowMm3PerSecond:number|null;

@@ -1,4 +1,5 @@
 """Desktop transaction/persistence boundary for the general instrument engine."""
+import base64
 import copy
 import hashlib
 import json
@@ -170,6 +171,37 @@ def injury_display(engine):
             'eventCount': len(record['events'])}
 
 
+def pial_vacancy_display(engine, view):
+    """Publish exact local vacancy around removed cortex for source-surface clipping."""
+    removed = view.get('removed')
+    if not engine._operative or not removed:
+        return None
+    scene = engine.scene
+    cortex = [r['id'] for r in scene.regions if r['material'] == 'soft_tissue' and 'cortex' in r['name'].lower()]
+    if not cortex:
+        return None
+    indices = np.asarray(removed, dtype=np.int64)
+    seeds = indices[np.isin(scene.labels.ravel()[indices], cortex)]
+    if not len(seeds):
+        return None
+    points = np.column_stack(np.unravel_index(seeds, scene.shape))
+    extent = np.asarray(scene.shape, dtype=np.int64)
+    peak = float((view.get('brainShiftV1') or {}).get('currentPeakMm', 0.))
+    # Include the removed-source neighbourhood and room for the declared shift.
+    # Sampling actual current occupancy also accounts for any transported tissue entering it.
+    padding = np.minimum(extent, 2 + np.ceil(peak * np.linalg.norm(scene.inverse[:3, :3], axis=1))).astype(np.int64)
+    low = np.maximum(0, points.min(axis=0) - padding)
+    high = np.minimum(extent, points.max(axis=0) + padding + 1)
+    shape = high - low
+    if int(np.prod(shape, dtype=np.int64)) > 32768:
+        return None
+    x, y, z = (np.arange(a, b, dtype=np.int64) for a, b in zip(low, high))
+    flat = ((x[:, None, None] * extent[1] + y[None, :, None]) * extent[2] + z[None, None, :]).ravel()
+    empty = np.packbits(engine.occupancy()[flat] == 0, bitorder='little')
+    return {'schema': 'resectionlab.pial-vacancy.v1', 'sceneId': scene.identity, 'stateId': view['stateId'],
+            'low': low.tolist(), 'shape': shape.tolist(), 'vacantBitsLE': base64.b64encode(empty.tobytes()).decode('ascii')}
+
+
 def _with_display_fields(engine, view):
     progress = cusa_progress_display(engine)
     if progress is not None:
@@ -180,6 +212,9 @@ def _with_display_fields(engine, view):
     injured = injury_display(engine)
     if injured is not None:
         view['surgicalInjuryV1'] = injured
+    vacancy = pial_vacancy_display(engine, view)
+    if vacancy is not None:
+        view['pialVacancyV1'] = vacancy
     return view
 
 

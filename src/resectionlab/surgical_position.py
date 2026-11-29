@@ -95,12 +95,29 @@ def _rotation(axis, degrees):
     return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.]])
 
 
-def _frames(position):
+def _body_frame(position):
     # Room Y points upward when supine; room Z is the horizontal head direction.
-    body = _rotation(0, -position['bodyTiltDeg']) @ _rotation(2, PRESETS[position['preset']][0])
+    return _rotation(0, -position['bodyTiltDeg']) @ _rotation(2, PRESETS[position['preset']][0])
+
+
+def _frames(position):
+    body = _body_frame(position)
     x, y, z = position['headRotationRasDeg']
     head = body @ _rotation(2, z) @ _rotation(1, y) @ _rotation(0, x)
     return body, head
+
+
+def _site_height_and_pressure(position, body):
+    height = position.get('siteHeightAboveHeartMm', float((body @ position['heartToSiteRasMm'])[1]))
+    # p_site - p_heart = -rho*g*height; height mm -> m, pressure Pa.
+    pressure = -position['fluidDensityKgPerM3'] * GRAVITY_M_PER_S2 * height * .001
+    return height, pressure
+
+
+def hydrostatic_site_minus_heart_pa(position):
+    """Evaluate the existing posture-dependent pressure without constructing the view."""
+    position = validate_position(position)
+    return _site_height_and_pressure(position, _body_frame(position))[1]
 
 
 def describe_position(position):
@@ -108,9 +125,7 @@ def describe_position(position):
     position = validate_position(position)
     body, head = _frames(position); down = np.array([0., -GRAVITY_M_PER_S2, 0.])
     g = head.T @ down; body_g = body.T @ down
-    height = position.get('siteHeightAboveHeartMm', float((body @ position['heartToSiteRasMm'])[1]))
-    # p_site - p_heart = -rho*g*height; height mm -> m, pressure Pa.
-    pressure = -position['fluidDensityKgPerM3'] * GRAVITY_M_PER_S2 * height * .001
+    height, pressure = _site_height_and_pressure(position, body)
     return {**copy.deepcopy(position), 'coordinateFrame': 'patient physical RAS: +R right, +A anterior, +S superior',
             'bodyRasToRoom': body.tolist(), 'headRasToRoom': head.tolist(),
             'gravityRasMPerS2': g.tolist(), 'bodyGravityRasMPerS2': body_g.tolist(),

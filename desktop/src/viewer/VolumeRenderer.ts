@@ -1838,9 +1838,14 @@ export class VolumeRenderer {
     const anatomy=modeledAnatomy(this.volume);
     if(view){scene.setOwner(anatomy?.surfaceReference?.owner,view.scene.regions);scene.update(view);}
     this.applySourceAppearance();
-    this.scenarios?.syncSurfaces(this.scenarioSurfaces(),this.affine);
+    const surfaces=this.scenarioSurfaces();
+    this.scenarios?.syncSurfaces(surfaces,this.affine);
     const cortex=[...scene.replaced].find(n=>/cortex/i.test(n));
-    scene.syncCavityShift(cortex&&this.scenarios?.shifts(cortex)?this.scenarios.brainShift:undefined);
+    const shift=cortex&&this.scenarios?.shifts(cortex)?this.scenarios.brainShift:undefined;
+    scene.syncCavityShift(shift);
+    const pial=scene.pialSourceMesh, pialLayer=pial?.userData.compartment;
+    scene.syncPialVacancy(view??undefined,pial&&surfaces.get(pialLayer)===pial&&this.scenarios?.shifts(pialLayer)
+      ?this.scenarios.brainShift:undefined);
     if(this.panes?.anatomy)this.panes.anatomy.dataset.sourceSurfaces=JSON.stringify(scene.summary());
   }
   private applySourceAppearance(){
@@ -1975,7 +1980,9 @@ export class VolumeRenderer {
     }
     this.updateScenarios(this.surgicalInteraction?.preview??this.surgicalInteraction?.view??undefined);
     if(this.surgicalInteraction?.view&&!this.surgicalInteraction.preview&&this.surgicalFieldResources){
-      this.fieldOptics=this.surgicalFieldResources.update(this.surgicalInteraction.view,this.volume?.caseHash,enabled);
+      const view=this.surgicalInteraction.view;
+      this.fieldOptics=this.surgicalFieldResources.update(view,this.volume?.caseHash,enabled,
+        !enabled&&view.fieldFilmSupportV1?this.sourceScene?.fluidFloorGeometry():undefined);
     }
     this.updateFieldAppearance();
     this.requestRender(false);
@@ -1993,6 +2000,7 @@ export class VolumeRenderer {
   }
   private fieldOptics:ReturnType<SurgicalFieldResources['update']>=null;
   private surgicalFieldResources?:SurgicalFieldResources;
+  private readonly fieldViewDirection=new THREE.Vector3();
   private surgicalWetting?:SurgicalWetting;
   private surgicalFlow: THREE.Group | null = null;
   private surgicalFlowSource: SurgicalInteraction['flowDisplay'];
@@ -2101,7 +2109,9 @@ export class VolumeRenderer {
       const effects=surgicalEffectGroup(effectsOutsideExposure(view),!!interaction.preview,interaction.outcome);
       const previousField=this.fieldOptics;
       try{
-        this.fieldOptics=interaction.preview?null:(this.surgicalFieldResources??=new SurgicalFieldResources()).update(view,this.volume?.caseHash,this.scenarioAudit);
+        this.fieldOptics=interaction.preview?null:(this.surgicalFieldResources??=new SurgicalFieldResources()).update(
+          view,this.volume?.caseHash,this.scenarioAudit,
+          !this.scenarioAudit&&view.fieldFilmSupportV1?this.sourceScene?.fluidFloorGeometry():undefined);
       }catch(error){disposeObject(effects);throw error;}
       previousField?.group.removeFromParent();
       if(this.surgicalEffects){disposeObject(this.surgicalEffects);this.surgicalGroup.remove(this.surgicalEffects);}
@@ -3164,6 +3174,8 @@ export class VolumeRenderer {
       if (this.pendingFit) this.fitCamera(this.pendingFit);
       this.camera.aspect = main.w / main.h;
       this.camera.updateProjectionMatrix();
+      if(this.surgicalFieldResources?.hasSupportedFilm)this.surgicalFieldResources.setFilmView(
+        this.camera.getWorldDirection(this.fieldViewDirection),this.sourceScene?.fluidFloorVisible()===true);
       this.prepareVesselDepth(this.camera, main.w * pixelRatio, main.h * pixelRatio,
         this.interacting ? Math.min(320, this.budget.longEdge) : 640);
       const cranialSurfaces=!this.scanVolume.active&&this.hasTranslucentCranialSurfaces();

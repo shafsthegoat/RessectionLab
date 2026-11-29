@@ -134,7 +134,19 @@ def main():
     parser.add_argument('--scenario', choices=(RESEARCH_GRADIENT, EQUAL_PRESSURE), default=RESEARCH_GRADIENT)
     parser.add_argument('--local-wall-support', action=argparse.BooleanOptionalAction, default=True,
                         help='Require local source ownership by default. Opt out only to reproduce a historical V1 control.')
+    parser.add_argument('--localize-end-clipping', action='store_true',
+                        help='Limit a fitted end plane to the adjacent run of the vessel where it was measured.')
+    parser.add_argument('--require-instrument-purchase', action='store_true',
+                        help='Require tissue at the suction mouth and retained flap bone at both holder jaws.')
+    parser.add_argument('--bone-holder-route', type=Path,
+                        help='Attach a planned stock-holder pose explicitly bound to the prepared case and scene.')
+    parser.add_argument('--track-field-composition', action='store_true',
+                        help='Track whether the entire free liquid inventory has a known modeled blood source.')
     args = parser.parse_args()
+    if args.bone_holder_route and not args.require_instrument_purchase:
+        parser.error('A planned opposed holder route requires --require-instrument-purchase.')
+    if args.localize_end_clipping and not args.local_wall_support:
+        parser.error('Local end clipping requires local wall support.')
     if ((args.assumed_perfusion_path is None) != (args.perfusion_face is None)
             or (args.assumed_perfusion_path is None) != (args.perfusion_arc_mm is None)):
         parser.error('Assumed perfusion requires a path, two source IJK cut-face cells and an axial interval.')
@@ -148,6 +160,19 @@ def main():
     original = from_case(case, toolbox['mapping'])
     properties = thaw_json(case.metadata)['surgical_properties']
     host = properties['hostRehearsalV1']
+    exposure = properties['operativeExposureV1']
+    if args.require_instrument_purchase:
+        from resectionlab import surgical_bone_holder_contact as holder, surgical_suction_traction as traction
+        suction = properties.get(traction.PROPERTY, {})
+        if exposure.get('instrumentGeometryRevision') != 3 or suction.get('schema') != traction.SCHEMA:
+            parser.error('Instrument purchase requires a revision 3 operative assembly and a v2 suction profile.')
+        exposure[holder.REVISION] = 1
+        suction['acquisitionRevision'] = traction.ACQUISITION_REVISION
+    if args.track_field_composition:
+        from resectionlab import surgical_field_composition
+        if 'vesselBleedingV1' not in properties:
+            parser.error('Field composition requires a declared bleeding model.')
+        exposure['fieldCompositionRevision'] = surgical_field_composition.REVISION
     asset = read_asset(args.asset, case_hash=case.semantic_hash, host_case_hash=host['hostCaseHash'])
     header = asset['header']
     if header['workingGrid']['shape'] != list(original.shape) or not np.array_equal(header['workingGrid']['affine'], original.affine):
@@ -159,6 +184,8 @@ def main():
     properties[lumen.PROPERTY] = declare_geometry(original, asset, original_asset_sha)
     if args.local_wall_support:
         properties[lumen.PROPERTY][lumen.LOCAL_SUPPORT_REVISION] = 1
+    if args.localize_end_clipping:
+        properties[lumen.PROPERTY]['localizedEndClippingRevision'] = 1
     if args.assumed_perfusion_path is not None:
         selected = [r for r in properties[lumen.PROPERTY]['segments'] if r['sourcePathIndex'] == args.assumed_perfusion_path]
         if not selected:
@@ -167,6 +194,12 @@ def main():
         properties[graph.PROPERTY] = assumed_hydraulics(original, selected[0], face, args.perfusion_arc_mm, args.scenario)
     metadata = {**thaw_json(case.metadata), 'surgical_properties': properties}
     suffix = '-VESSEL-LUMEN-LOCAL-SUPPORT' if args.local_wall_support else '-VESSEL-LUMEN'
+    if args.require_instrument_purchase:
+        suffix += '-TOOL-PURCHASE'
+    if args.track_field_composition:
+        suffix += '-FIELD-SOURCE'
+    if args.localize_end_clipping:
+        suffix += '-LOCAL-ENDS'
     updated = replace(case, case_id=case.case_id+suffix, revision=case.revision+1, metadata=metadata)
     scene = from_case(updated, toolbox['mapping'])
     old_labels, new_labels = map(array_digest, (original.labels, scene.labels))
@@ -175,6 +208,14 @@ def main():
     engine = SurgicalEngine(scene)
     record = {'mapping': scene.regions, 'branches': {'main': engine.snapshot()}, 'branchId': 'main', 'position': 0,
               'parents': {'main': None}, 'timeline': {'main': []}}
+    # A previous plan can belong to different geometry or contact mechanics.
+    # Attach only a plan explicitly bound to the new derivative.
+    marks.pop('boneHolderPurchaseV1', None)
+    if args.bone_holder_route:
+        from host_rehearsal_frame import validate_bone_holder_plan
+        marks['boneHolderPurchaseV1'] = validate_bone_holder_plan(
+            json.loads(args.bone_holder_route.read_bytes()), updated.semantic_hash, scene.identity,
+            scene.properties['operativeExposureV1']['bodies']['bone']['cells'])
     output.mkdir(parents=True, exist_ok=False)
     package = save_case(updated, output/'host-rehearsal.ressectionlab', artifacts={'surgical_toolbox': record})
     write(output/'landmarks.json', {**marks, 'caseHash': updated.semantic_hash,
@@ -200,6 +241,14 @@ def main():
              'contactSupportPolicy': 'local-source-ownership' if args.local_wall_support else 'historical-v1-control',
              'assumedPerfusionPath': args.assumed_perfusion_path,
              'scenario': args.scenario if args.assumed_perfusion_path is not None else None}
+    if args.require_instrument_purchase:
+        proof['instrumentPurchase'] = {'boneHolderContactRevision': 1, 'suctionAcquisitionRevision': 1}
+    if args.track_field_composition:
+        proof['fieldCompositionRevision'] = 1
+    if args.localize_end_clipping:
+        proof['localizedEndClippingRevision'] = 1
+    if args.bone_holder_route:
+        proof['boneHolderRouteSha256'] = sha256_file(args.bone_holder_route)
     write(output/'vessel-lumen-preparation.json', proof)
     print(json.dumps(proof, indent=2), flush=True)
 

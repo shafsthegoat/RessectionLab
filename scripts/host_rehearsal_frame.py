@@ -10,6 +10,8 @@ frame. It changes no physics and writes no engine state.
 from __future__ import annotations
 
 import copy
+import math
+import re
 from types import SimpleNamespace
 
 import numpy as np
@@ -25,6 +27,44 @@ VECTORS = {'gripOffsetMm', 'hingeAxis', 'outward', 'normalRas', 'exteriorNormalR
 def _triple(value):
     return (isinstance(value, (list, tuple)) and len(value) == 3
             and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value))
+
+
+def _finite_numbers(value, count):
+    if not isinstance(value, (list, tuple)) or len(value) != count:
+        return False
+    try:
+        return all(type(item) in (int, float) and math.isfinite(item) for item in value)
+    except OverflowError:
+        return False
+
+
+def _bound_identifier(value):
+    return isinstance(value, str) and re.fullmatch(r'sha256:[0-9a-f]{64}', value) is not None
+
+
+def validate_bone_holder_plan(plan, case_hash, scene_id, flap_cells):
+    """Bind authored stock-holder poses to one source and working geometry."""
+    if not isinstance(plan, dict):
+        raise ValueError('The opposed holder route must be a record')
+    cell = plan.get('sourceCell')
+    if (plan.get('schema') != 'resectionlab.bone-holder-route.v1'
+            or plan.get('origin') != 'source-informed-simulator-plan'
+            or not _bound_identifier(case_hash) or not _bound_identifier(scene_id)
+            or plan.get('caseHash') != case_hash or plan.get('sceneId') != scene_id
+            or plan.get('instrument') != 'bone_flap_holder' or plan.get('role') != 'opposed-flap-cups'
+            or plan.get('jawForms') != ['gripping-cup', 'gripping-cup']
+            or type(cell) is not int or cell < 0 or cell not in flap_cells):
+        raise ValueError('The opposed holder route must bind the stock cups and a flap edge to this case')
+    position, orientation = plan.get('positionRasMm'), plan.get('quaternion')
+    if (not _finite_numbers(position, 3) or not _finite_numbers(orientation, 4)
+            or not math.isclose(math.hypot(*orientation), 1., rel_tol=0., abs_tol=1e-6)):
+        raise ValueError('The opposed holder route requires a finite RAS point and unit quaternion')
+    opened, closed = plan.get('initialJawOpeningMm'), plan.get('terminalJawOpeningMm')
+    if not _finite_numbers((opened, closed), 2) or not 0. <= closed <= .5 < opened <= 12.:
+        raise ValueError('The opposed holder route requires valid open and closed stock apertures')
+    if 'acceptedOpeningStateId' in plan and not _bound_identifier(plan['acceptedOpeningStateId']):
+        raise ValueError('The prior accepted opening state identifier is malformed')
+    return plan
 
 
 class TableFrame:

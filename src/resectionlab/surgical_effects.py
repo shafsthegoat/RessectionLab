@@ -7,6 +7,7 @@ from __future__ import annotations
 import copy
 import numpy as np
 from scipy.spatial.transform import Rotation
+from . import surgical_field_composition as fluid_source
 from .surgical_tools import TOOLS
 
 
@@ -27,6 +28,7 @@ def initialize_effect_state(engine):
     if 'vesselBleedingV1' in engine.scene.properties:
         from .surgical_vessel_bleeding import initialize as initialize_bleeding
         initialize_bleeding(engine)
+    fluid_source.initialize(engine)
 
 
 def _neighbors(engine, cell):
@@ -320,6 +322,8 @@ def apply_effect(engine, key, op, cells, p, q, dt):
             destination = _free_outlet(engine, cell)
             if destination is None: raise ValueError('FLUID_OUTLET_BLOCKED')
             k = str(destination)
+            if budget > 0 and fluid_source.PROPERTY in state:
+                fluid_source.deposit_unclassified(state)
             state['fluid'][k] = state['fluid'].get(k, 0.) + budget
             if flow is not None: flow.record('deposit', 'fluid', 'irrigation', None, destination, budget)
         state['fluidAddedMm3'] += budget
@@ -395,7 +399,9 @@ def tick_fields(engine, dt):
     opened. This avoids placing fluid inside solid tissue or losing mass.
     """
     from . import surgical_vascular_graph as graph
-    if graph.enabled(engine) and not graph.consume_field_interval(engine, dt): return
+    vascular_graph = graph.enabled(engine)
+    if vascular_graph and not graph.consume_field_interval(engine, dt): return
+    track_composition = fluid_source.PROPERTY in engine.state
     if 'vesselBleedingV1' in engine.scene.properties:
         # Opt-in cut-vessel and tumour-bed bleeding enters the same inventory
         # before overflow and gravity relaxation below.
@@ -423,6 +429,12 @@ def tick_fields(engine, dt):
         if destination is not None:
             amount = source.get('reservoirMm3', 0.)
             if amount:
+                if track_composition:
+                    if vascular_graph and source.get('modelVersion') == graph.MODEL_VERSION:
+                        # The graph handoff checked the exact wound port and its reservoir.
+                        fluid_source.deposit_blood(engine.state)
+                    else:
+                        fluid_source.deposit_unclassified(engine.state)
                 k = str(destination); engine.state['fluid'][k] = engine.state['fluid'].get(k, 0.) + amount
                 if flow is not None:
                     flow.record('deposit', 'fluid', 'wound' if source.get('kind') == 'modeled-vessel-wound'
@@ -477,6 +489,8 @@ def tick_fields(engine, dt):
     if 'patientPosition' in engine.state:
         from .surgical_position import relax_fluid
         relax_fluid(engine, dt)
+    if track_composition:
+        fluid_source.clear_dry(engine.state)
 
 
 def fixture_properties(labels):

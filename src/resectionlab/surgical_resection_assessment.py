@@ -45,6 +45,58 @@ def reading_indices(readings):
     return {'navigationObservationIndex': navigation, 'fieldObservationIndex': field, 'mappingObservationIndices': mapping}
 
 
+def _stable_exposure(reading, history):
+    if 'operativeBedOpen' in reading:
+        return reading['operativeBedOpen']
+    # Historical releases recorded grasp/release receipts. Carrying a flap
+    # between those receipts need not generate a separate movement event.
+    required = {'scalp': 'supported', 'bone': 'parked', 'dura': 'supported'}
+    for action in reversed(history[:reading['actionNumber']]):
+        for event in reversed(action['events']):
+            body = event.get('body')
+            if body not in required or event.get('kind') not in ('exposure_body_grasped', 'exposure_body_released'):
+                continue
+            if event.get('status') != required.pop(body):
+                return False
+            if not required:
+                return True
+    return False
+
+
+def compare_axial_surfaces(scene, readings, index, history=()):
+    """Compare first visible surfaces on one physical sightline in this branch."""
+    current = readings[index]
+    sample = current['after']
+    if (current.get('fieldOpticsRevision') != FIELD_OPTICS_REVISION or not _stable_exposure(current, history)
+            or sample['centerObscured'] or sample['surfaceRasMm'] is None):
+        return None
+    inverse = scene.inverse
+
+    def column(reading):
+        return np.rint(inverse[:2, :3] @ reading['aimRasMm'] + inverse[:2, 3]).astype(int)
+
+    sightline = column(current)
+    for prior_index in range(index - 1, -1, -1):
+        earlier = readings[prior_index]
+        if earlier['kind'] != 'surface-fluid-inspection' or not np.array_equal(column(earlier), sightline):
+            continue
+        previous = earlier['after']
+        if (earlier.get('fieldOpticsRevision') != FIELD_OPTICS_REVISION or not _stable_exposure(earlier, history)
+                or previous['centerObscured'] or previous['surfaceRasMm'] is None):
+            return None
+        # A moving scalp, bone or dural flap may put an entirely different
+        # operative layer in front of this ray. Historical readings retain
+        # their signed event history even when the microscope has moved on.
+        if any(event.get('body') in ('scalp', 'bone', 'dura')
+               for action in history[earlier['actionNumber']:current['actionNumber']]
+               for event in action['events']):
+            return None
+        outward = scene.affine[:3, 2] / scene.spacing[2]
+        depth_change = np.subtract(previous['surfaceRasMm'], sample['surfaceRasMm']) @ outward
+        return {'priorActionNumber': earlier['actionNumber'], 'deeperMm': float(depth_change)}
+    return None
+
+
 def record(engine, choice):
     # Later samples must never replace what was seen at the recorded boundary.
     assessment = {
@@ -100,16 +152,24 @@ def _hardware_mask(engine, columns, k, ignored_hand=None):
     """Block a ray when an instrument or a placed object intersects it above the bed."""
     from .surgical_motion import envelopes
     from .surgical_operative_exposure import object_envelopes
-    obstacles = [part for obj in engine.state['operativeExposureV1']['objects'] if obj['status'] != 'retrieved'
-                 for part in object_envelopes(engine, obj)]
+    scene = engine.scene
+    blocked = np.zeros(len(columns), dtype=bool)
+    obstacles = []
+    for obj in engine.state['operativeExposureV1']['objects']:
+        if obj['status'] == 'retrieved':
+            continue
+        if obj.get('fieldDressingRevision') == 2 and obj['kind'] == 'hemostat':
+            from .surgical_topical_sheet import blocked_columns
+            origins = scene.points(columns[np.arange(len(columns)), k])
+            blocked |= blocked_columns(engine, obj, origins, scene.affine[:3, 2] / scene.spacing[2])
+        else:
+            obstacles.extend(object_envelopes(engine, obj))
     for hand, slot in engine.state['slots'].items():
         if hand != ignored_hand and slot['inserted']:
             obstacles.extend(envelopes(engine.tools[slot['instrument']], engine.parameters(slot),
                                        slot['position'], slot['quaternion']))
-    blocked = np.zeros(len(columns), dtype=bool)
     if not obstacles:
         return blocked
-    scene = engine.scene
     i, j, _ = np.unravel_index(columns[:, 0], scene.shape)
     rays = np.column_stack((i, j, k)) * scene.spacing
     axes = scene.affine[:3, :3] / scene.spacing
@@ -169,8 +229,17 @@ def _visible_field(engine, columns, center, *, survey=False, hardware=False, ign
         return {'elapsedSeconds': engine.state['elapsedSeconds'],
                 'columns': [[int(a), int(b), int(c) if visible else None] for a,b,c,visible in zip(i,j,k,clear)],
                 'pools': pools}
+    footprint = {}
+    if hardware and 'fieldCompositionV1' in engine.state:
+        # This is the measured support of the regional liquid sum. A layer
+        # obscured by pooled liquid still has a measured liquid column. Its
+        # underlying tissue depth remains unknown. Hardware hides both.
+        i, j, _ = np.unravel_index(columns[assessable, 0], engine.scene.shape)
+        footprint['assessableColumns'] = [[int(a), int(b), int(c) if visible else None]
+                                          for a, b, c, visible in zip(i, j, k[assessable], clear[assessable])]
     return {'elapsedSeconds': engine.state['elapsedSeconds'], 'visibleColumns': int(clear.sum()), 'pools': pools,
             'obscuredColumns': int(obscured.sum()), 'centerObscured': bool(obscured[center]),
+            **footprint,
             **({'hardwareOccludedColumns': int(blocked.sum()), 'centerHardwareOccluded': bool(blocked[center])} if hardware else {}),
             'surfaceRasMm': engine.scene.points([columns[center, k[center]]])[0].tolist() if clear[center] else None,
             'mixedFluidMm3': math.fsum(volumes) if assessable.any() else None}
@@ -196,6 +265,11 @@ def inspect_field(engine, action, duration, check):
                    'radiusMm': FIELD_RADIUS_MM, 'sampleColumns': len(columns), 'before': before, 'after': after}
     if hardware:
         observation['fieldOpticsRevision'] = FIELD_OPTICS_REVISION
+        if 'fieldCompositionV1' in engine.state:
+            from .surgical_operative_exposure import _access
+            bodies = engine.state['operativeExposureV1']['bodies']
+            observation['operativeBedOpen'] = (_access(engine) and bodies['scalp']['status'] == 'supported'
+                                               and bodies['dura']['status'] == 'supported')
     if action.get('surveyDuralOpening'):
         observation['surveyDuralOpening'] = True
     observations = engine.state['observations']

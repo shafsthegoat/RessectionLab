@@ -1062,6 +1062,9 @@ class SurgicalEngine:
         if suction_traction.SHIFT_REVISION_PARAMETER in parameters:
             suction_traction.validate_shift_control(self, action)
             limits[suction_traction.SHIFT_REVISION_PARAMETER] = (1, 1)
+        if suction_traction.ACQUISITION_REVISION_PARAMETER in parameters:
+            suction_traction.validate_acquisition_control(self, action)
+            limits[suction_traction.ACQUISITION_REVISION_PARAMETER] = (1, 1)
         if set(parameters) - set(limits): raise ValueError('Unsupported instrument parameters')
         for name, value in parameters.items():
             if type(value) not in (int, float) or not math.isfinite(value) or not limits[name][0] <= value <= limits[name][1]:
@@ -1404,6 +1407,11 @@ class SurgicalEngine:
                 completed_length += segment_length
         if reason and op == 'place' and self._operative and hasattr(self, '_bone_rest'):
             raise ValueError(reason)
+        if (not reason and self._operative and op == 'grasp' and slot['instrument'] == 'bone_flap_holder'
+                and not exposure.holding(self, key)):
+            from .surgical_bone_holder_contact import enabled
+            if enabled(self):
+                raise ValueError('BONE_FLAP_HOLDER_NO_BILATERAL_PURCHASE')
         if reason:
             events.append({'kind': 'contact_stop', 'reason': reason, 'position': contact_position})
         if done == 0: return {'status': 'rejected', 'reason': reason, 'completedFraction': 0., 'events': events}
@@ -1638,6 +1646,14 @@ class SurgicalEngine:
         special_contacts = set()
         if self._operative:
             held.update(exposure.held_cells(self, key))
+            if slot['instrument'] == 'bone_flap_holder':
+                from .surgical_bone_holder_contact import false_carried_raster_contacts
+                false_working, false_shaft = false_carried_raster_contacts(
+                    self, key, p, q, swept, working_cells, shaft_cells, held)
+                shaft_cells.difference_update(false_shaft)
+                if false_working:
+                    working_cells.difference_update(false_working)
+                    tip_cells = sorted(working_cells)
             special_contacts.update(exposure.permits_contact(self, key, op, working_cells))
         compliant = vessel_rods.compliant_cells(self, working_cells) if vessel_rods.allows_tip_contact(self, key, op) else set()
         if compliant:
@@ -1822,7 +1838,6 @@ class SurgicalEngine:
                 else:
                     brain.tick(self, dt, vessel_tool_motion=tool_motion)
             if suction_traction.enabled(self):
-                # A suction patch lets go when vacuum is off or traction exceeds its hold.
                 events.extend(suction_traction.after_tick(self, key))
             if vessel_rods.working_axis_constraint_enabled(self):
                 vessel_rods.require_working_axes_clear(self)
@@ -1834,6 +1849,7 @@ class SurgicalEngine:
             # patch cannot enter a stationary instrument on the last substep.
             # Match the existing per-hand exemption for its own held cells.
             if self.state.get('deformation'):
+                removed_before_shafts = len(self.state['removed'])
                 for shaft_key, shaft_slot in self.state['slots'].items():
                     own_held = self._shaft_held_cells(shaft_key)
                     shaft_tool = self.tools[shaft_slot['instrument']]
@@ -1843,6 +1859,8 @@ class SurgicalEngine:
                         if pressed:
                             injury.admit(self, 'POST_DEFORMATION_SHAFT_COLLISION:'+shaft_key, pressed,
                                          shaft_key, 'inspect', dt, self.parameters(shaft_slot))
+                if len(self.state['removed']) != removed_before_shafts:
+                    events.extend(suction_traction.reconcile_late_removal(self))
             drill.end_step(self, dt)
             bipolar_heat.end_step(self, dt)
             vessel.tick(self, dt)
@@ -1981,6 +1999,9 @@ class SurgicalEngine:
             for key, slot in slots.items():
                 slot['contactGeometry'] = [{'a': a.tolist(), 'b': b.tolist(), 'radiusMm': radius, 'part': part}
                     for a, b, radius, part in envelopes(self.tools[slot['instrument']], self.parameters(slot), [0.,0.,0.], [0.,0.,0.,1.])]
+        for slot in slots.values():
+            if suction_traction.acquisition_enabled(self, slot):
+                slot['suctionMouthGeometry'] = suction_traction.mouth_descriptor()
         from .surgical_physics import physics_descriptor
         if self.scene.properties.get('tissuePhysicsV2'):
             from .surgical_physics_v2 import descriptor as physics_descriptor
@@ -2026,6 +2047,12 @@ class SurgicalEngine:
             raise ValueError('Unsupported display field omission')
         identity = self.state_id if _state_id is None else _state_id
         operator_view = {}
+        if 'fieldCompositionV1' in self.state:
+            from .surgical_field_composition import view as field_composition_view
+            operator_view.update(field_composition_view(self, identity))
+            if self.state['fluid']:
+                from .surgical_field_film import view as field_film_view
+                operator_view.update(field_film_view(self, identity))
         if _include_operator and self._operative and ('lastSurfaceFluidInspection' in self.state or 'resectionAssessmentV1' in self.state or
                 ('hostRehearsalV1' in self.scene.properties and
                  self.scene.properties.get('functionalMappingV1', {}).get('responseMode') == 'anatomy-only')):

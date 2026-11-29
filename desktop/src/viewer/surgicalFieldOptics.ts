@@ -4,6 +4,7 @@ import type {SurgicalView} from '../surgical-types';
 import type {Point3} from './coordinates';
 import {placeInSourceFrame} from './sceneGeometry.ts';
 import {sameSurgicalGrid,sameFieldEntries} from './surgicalDisplayInputs.ts';
+import {SupportedFluidGeometry,withinFluidIncidence,type FluidFloorSource} from './supportedFluidFilm.ts';
 
 /** Display the current native free-cell inventories. Reservoirs have no spatial
  * extent and total modeled blood is never apportioned among mixed field cells. */
@@ -30,6 +31,13 @@ export function bloodShare(view:SurgicalView):number{
   const deposited=view.vesselBleedingV1?.depositedMm3,added=view.metrics?.fluidAddedMm3;
   if(typeof deposited!=='number'||!(deposited>0)||typeof added!=='number'||!(added>0))return 0;
   return Math.min(1,deposited/added);
+}
+
+function acceptsModeledBlood(view:SurgicalView):boolean{
+  const evidence=view.fieldCompositionV1;
+  return evidence?.revision===1&&evidence.source==='modeled-blood'&&
+    typeof evidence.sceneId==='string'&&typeof evidence.stateId==='string'&&
+    evidence.sceneId===view.scene.sceneId&&evidence.stateId===view.stateId;
 }
 /** Pooled blood hides what lies under it until suctioned: opaque once blood dominates the field. */
 export function fieldLiquidAppearance(share:number|null){
@@ -72,7 +80,8 @@ export function applyTubeVesselColor(mesh:THREE.Mesh,classes?:Uint8Array){
   if(material.vertexColors!==mixed){material.vertexColors=mixed;material.needsUpdate=true;}
 }
 
-function fieldComponent(scene:SurgicalView['scene'],entries:FieldSample[],capacity:number,liquid:boolean,share:number|null=null) {
+function fieldComponent(scene:SurgicalView['scene'],entries:FieldSample[],capacity:number,liquid:boolean,
+                        share:number|null=null,modeledBlood=false) {
   if(!entries.length)return null;
   const joined=liquid?joinedFreeField(entries,scene.shape,capacity):null;
   const [,ny,nz]=scene.shape;
@@ -80,7 +89,10 @@ function fieldComponent(scene:SurgicalView['scene'],entries:FieldSample[],capaci
   // neutral optical surface. A confined or overfilled cell adds no extra reach.
   const geometry=liquid?new THREE.SphereGeometry(.5,12,8):new THREE.IcosahedronGeometry(.5);
   const look=fieldLiquidAppearance(share);
-  const material=new THREE.MeshStandardMaterial({color:liquid?look.color:'#bbaa8b',roughness:liquid?.14:.86,
+  // Ordinary modeled blood uses the existing sample geometry and opacity. No
+  // fraction is assigned to mixed fluid or to tissue behind the surface.
+  const liquidColor=modeledBlood?'#7e1f1a':look.color;
+  const material=new THREE.MeshStandardMaterial({color:liquid?liquidColor:'#bbaa8b',roughness:liquid?.14:.86,
     metalness:0,transparent:liquid&&!look.opaque,opacity:liquid?look.opacity:1,depthWrite:!liquid||look.opaque});
   if(liquid&&share===null){
     // Thin mixed fluid is translucent. One local voxel-equivalent obscures the
@@ -145,6 +157,7 @@ function wetTexture(fluid:FieldSample[],capacity:number) {
 
 type FieldComponent=ReturnType<typeof fieldComponent>;
 type Field={group:THREE.Group;texture:THREE.Data3DTexture|null;worldToCell:THREE.Matrix4;origin:THREE.Vector3}|null;
+type SupportedField=NonNullable<ReturnType<SupportedFluidGeometry['update']>>;
 function releaseComponent(component:FieldComponent){
   for(const mesh of component?.objects??[]){
     mesh.removeFromParent();mesh.geometry.dispose();mesh.material.dispose();
@@ -160,29 +173,63 @@ export class SurgicalFieldResources {
   private fluidLedger?:SurgicalView['fluid'];
   private debrisLedger?:SurgicalView['debris'];
   private bloodShare:number|null=null;
+  private modeledBlood=false;
   private fluid:FieldComponent=null;
   private debris:FieldComponent=null;
+  private filmResolver=new SupportedFluidGeometry();
+  private film?:SupportedField;
+  private filmRemainder:FieldComponent=null;
+  private filmAuthority?:FluidFloorSource;
+  private filmBinding='';
+  private filmVisible=false;
+  private stockVisibility=new Map<THREE.Object3D,boolean>();
   private wet?:ReturnType<typeof wetTexture>;
   private current:Field=null;
   readonly work={fluidBuilds:0,debrisBuilds:0,wetTextureBuilds:0,unchanged:0};
   get retained(){return this.current;}
 
-  update(view:SurgicalView,sourceCaseHash?:string,audit=false):Field {
+  update(view:SurgicalView,sourceCaseHash?:string,audit=false,filmAuthority?:FluidFloorSource):Field {
     const sameGrid=this.scene&&this.sourceCaseHash===sourceCaseHash&&sameSurgicalGrid(this.scene,view.scene);
     const share=audit?bloodShare(view):null;
+    const modeledBlood=acceptsModeledBlood(view);
+    const support=view.fieldFilmSupportV1;
+    const binding=!audit&&filmAuthority&&support?.stateId===view.stateId&&support.sceneId===view.scene.sceneId&&
+      view.fieldCompositionV1?.stateId===view.stateId&&view.fieldCompositionV1.sceneId===view.scene.sceneId&&
+      view.fieldCompositionV1.revision===1
+      ?JSON.stringify([support.outwardRas,support.cells,view.fieldCompositionV1.source]):'';
+    const ground=binding?filmAuthority:undefined;
     const colorChanged=this.bloodShare===null||share===null?this.bloodShare!==share:Math.abs(this.bloodShare-share)>.02;
-    const updateFluid=!sameGrid||colorChanged||!sameFieldEntries(this.fluidLedger,view.fluid);
+    const updateFluid=!sameGrid||colorChanged||this.modeledBlood!==modeledBlood||!sameFieldEntries(this.fluidLedger,view.fluid);
     const updateDebris=!sameGrid||!sameFieldEntries(this.debrisLedger,view.debris);
-    if(updateFluid||updateDebris){
+    const updateFilm=(!!ground||!!this.filmAuthority)&&
+      (updateFluid||binding!==this.filmBinding||ground!==this.filmAuthority);
+    if(updateFluid||updateDebris||updateFilm){
       const grid=new THREE.Matrix4().fromArray(view.scene.affine.flat()).transpose();
       const capacity=Math.abs(grid.determinant());
       if(!Number.isFinite(capacity)||capacity<1e-12){this.clear();return null;}
       const fluid=updateFluid?samples(view.fluid,view.scene.shape):null;
       let newFluid:FieldComponent=null,newDebris:FieldComponent=null,wet:ReturnType<typeof wetTexture>|undefined;
+      let newFilm:SupportedField|null=null,newRemainder:FieldComponent=null;
       try{
-        if(fluid?.length){newFluid=fieldComponent(view.scene,fluid,capacity,true,share);wet=wetTexture(fluid,capacity);}
+        if(fluid?.length){newFluid=fieldComponent(view.scene,fluid,capacity,true,share,modeledBlood);wet=wetTexture(fluid,capacity);}
         if(updateDebris)newDebris=fieldComponent(view.scene,samples(view.debris,view.scene.shape),capacity,false);
-      }catch(error){releaseComponent(newFluid);releaseComponent(newDebris);wet?.texture?.dispose();throw error;}
+        if(updateFilm&&ground){
+          newFilm=this.filmResolver.update(view,ground,capacity);
+          if(newFilm){
+            const [,ny,nz]=view.scene.shape;
+            const remainder=(fluid??samples(view.fluid,view.scene.shape)).filter(({cell:[i,j,k]})=>!newFilm!.attached.has((i*ny+j)*nz+k));
+            newRemainder=fieldComponent(view.scene,remainder,capacity,true,null,modeledBlood);
+          }
+        }
+      }catch(error){
+        releaseComponent(newFluid);releaseComponent(newDebris);releaseComponent(newRemainder);wet?.texture?.dispose();
+        newFilm?.mesh.geometry.dispose();newFilm?.mesh.material.dispose();throw error;
+      }
+      if(updateFilm){
+        this.releaseFilm();
+        this.film=newFilm??undefined;this.filmRemainder=newRemainder;
+        if(!ground)this.filmResolver.clear();
+      }
       if(fluid){
         releaseComponent(this.fluid);this.wet?.texture?.dispose();
         this.fluid=newFluid;this.wet=wet;
@@ -196,20 +243,57 @@ export class SurgicalFieldResources {
       if(this.fluid||this.debris){
         const group=this.current?.group??new THREE.Group();
         group.name='effect:retained-field';group.clear().add(...(this.fluid?.objects??[]),...(this.debris?.objects??[]));
+        if(this.film){
+          group.add(this.film.mesh,...(this.filmRemainder?.objects??[]));
+          if(updateFilm){
+            for(const item of this.fluid?.objects??[])this.stockVisibility.set(item,item.visible);
+            this.film.mesh.visible=false;
+            for(const item of this.filmRemainder?.objects??[])item.visible=false;
+          }
+        }
         this.current={group,texture:this.wet?.texture??null,worldToCell:grid.invert(),origin:this.wet?.origin??new THREE.Vector3()};
       }else {this.current?.group.removeFromParent();this.current=null;}
     }else this.work.unchanged++;
-    this.scene=view.scene;this.sourceCaseHash=sourceCaseHash;this.fluidLedger=view.fluid;this.debrisLedger=view.debris;this.bloodShare=share;
+    this.scene=view.scene;this.sourceCaseHash=sourceCaseHash;this.fluidLedger=view.fluid;this.debrisLedger=view.debris;
+    this.bloodShare=share;this.modeledBlood=modeledBlood;this.filmAuthority=ground;this.filmBinding=binding;
     if(this.current)this.current.group.userData.fieldSummary={stateId:view.stateId,
-      ...(view.operativeExposureV1?{fluidOrigin:share===null?'local composition unknown':share>=1?'vascular sources only':share>0?`mixed, ${Math.round(100*share)}% blood overall`:'mixed or unknown'}:{}),fluidCells:this.fluid?.cells??0,debrisCells:this.debris?.cells??0,
+      ...(view.operativeExposureV1?{fluidOrigin:modeledBlood?'modeled blood only':share===null?'local composition unknown':share>=1?'vascular sources only':share>0?`mixed, ${Math.round(100*share)}% blood overall`:'mixed or unknown'}:{}),fluidCells:this.fluid?.cells??0,debrisCells:this.debris?.cells??0,
       fluidMm3:this.fluid?.mm3??0,debrisMm3:this.debris?.mm3??0,wetTextureBytes:this.wet?.bytes??0,joinedFluidCells:this.fluid?.joinedFluidCells??0};
     return this.current;
   }
 
+  get hasSupportedFilm(){return !!this.film;}
+
+  setFilmView(direction:THREE.Vector3,groundVisible:boolean){
+    const film=this.film;
+    if(!film)return;
+    const enabled=groundVisible&&withinFluidIncidence(direction,film.outward);
+    if(enabled!==this.filmVisible){
+      for(const [item,visible] of this.stockVisibility)item.visible=!enabled&&visible;
+      film.mesh.visible=enabled;
+      for(const item of this.filmRemainder?.objects??[])item.visible=enabled;
+      this.filmVisible=enabled;
+    }
+    const summary=this.current?.group.userData.fieldSummary;
+    if(summary){summary.supportedFilmVisible=enabled;summary.supportedFilmMm3=enabled?film.volumeMm3:0;}
+  }
+
+  private releaseFilm(){
+    for(const [item,visible] of this.stockVisibility)item.visible=visible;
+    this.stockVisibility.clear();
+    if(this.film){
+      this.film.mesh.removeFromParent();this.film.mesh.geometry.dispose();this.film.mesh.material.dispose();
+      this.film=undefined;
+    }
+    releaseComponent(this.filmRemainder);this.filmRemainder=null;this.filmVisible=false;
+  }
+
   clear(){
+    this.releaseFilm();this.filmResolver.clear();this.filmAuthority=undefined;this.filmBinding='';
     releaseComponent(this.fluid);releaseComponent(this.debris);this.wet?.texture?.dispose();this.current?.group.removeFromParent();
     this.fluid=null;this.debris=null;this.wet=undefined;this.current=null;
-    this.scene=undefined;this.sourceCaseHash=undefined;this.fluidLedger=undefined;this.debrisLedger=undefined;this.bloodShare=null;
+    this.scene=undefined;this.sourceCaseHash=undefined;this.fluidLedger=undefined;this.debrisLedger=undefined;
+    this.bloodShare=null;this.modeledBlood=false;
   }
 }
 

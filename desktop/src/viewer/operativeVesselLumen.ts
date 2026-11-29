@@ -27,6 +27,7 @@ export interface VesselLumenSegment {
   sourceCells:(number|null)[];
   cut:{before:BoreLocation;after:BoreLocation}|null;
   lateralBreach?:LateralBreach|null;
+  localizedEndClippingRevision?:1;
   continuity?:'intact-modeled-lumen'|'severed'|'source-wall-support-incomplete'|'source-wall-support-removed'|'source-wall-support-unresolved';
   unsupportedSpans?:number[];
   unresolvedSourceSpans?:number[];
@@ -106,6 +107,31 @@ function vesselPieces(segment:VesselLumenSegment):VesselPiece[] {
   });
 }
 
+interface EndPlane {
+  plane:THREE.Plane;
+  firstSpan:number;
+  pastLastSpan:number;
+}
+
+function endPlane(segment:VesselLumenSegment,stations:Station[],side:'start'|'end',normal:THREE.Vector3):EndPlane {
+  const spans=stations.length-1;
+  const terminal=stations[side==='start'?0:spans];
+  const plane=new THREE.Plane().setFromNormalAndCoplanarPoint(normal,terminal.point);
+  if(segment.localizedEndClippingRevision!==1)return {plane,firstSpan:0,pastLastSpan:spans};
+  const station=side==='start'?stations:stations.slice().reverse();
+  let arc=0;
+  let count=0;
+  // Match the terminal collar of the continuous round cones in the engine.
+  for(let i=0;i<spans;i++){
+    const a=station[i],b=station[i+1];
+    const reach=terminal.radius+Math.max(a.radius,b.radius)+2*segment.wallThicknessMm;
+    if(arc>reach+1e-9)break;
+    count++;
+    arc+=a.point.distanceTo(b.point);
+  }
+  return side==='start'?{plane,firstSpan:0,pastLastSpan:count}:{plane,firstSpan:spans-count,pastLastSpan:spans};
+}
+
 function roundTubeDistance(segment:VesselLumenSegment,wallOffset:number) {
   const pieces=vesselPieces(segment).map(({stations,rim,cutNormal,startRemoved,endRemoved})=>{
     const cones=stations.slice(1).map((b,i)=>{
@@ -117,12 +143,10 @@ function roundTubeDistance(segment:VesselLumenSegment,wallOffset:number) {
       const bounds=new THREE.Box3().setFromPoints([a.point,b.point]).expandByScalar(Math.max(ra,rb));
       return {a:a.point,b:b.point,ra,rb,axis,length,dr,slope,bounds};
     });
-    const planes:THREE.Plane[]=[];
-    const start=stations[0].point,end=stations.at(-1)!.point;
-    if(startRemoved)planes.push(new THREE.Plane().setFromNormalAndCoplanarPoint(cones[0].axis.clone().negate(),start));
-    if(endRemoved)planes.push(new THREE.Plane().setFromNormalAndCoplanarPoint(cones.at(-1)!.axis,end));
-    if(cutNormal&&rim)planes.push(new THREE.Plane().setFromNormalAndCoplanarPoint(
-      rim==='start'?cutNormal.clone().negate():cutNormal,rim==='start'?start:end));
+    const planes:EndPlane[]=[];
+    if(startRemoved)planes.push(endPlane(segment,stations,'start',cones[0].axis.clone().negate()));
+    if(endRemoved)planes.push(endPlane(segment,stations,'end',cones.at(-1)!.axis));
+    if(cutNormal&&rim)planes.push(endPlane(segment,stations,rim,rim==='start'?cutNormal.clone().negate():cutNormal));
     return {cones,planes};
   });
   const delta=new THREE.Vector3();
@@ -130,7 +154,7 @@ function roundTubeDistance(segment:VesselLumenSegment,wallOffset:number) {
     let d=Infinity;
     for(const {cones,planes} of pieces){
       let radial=Infinity;
-      for(const {a,b,ra,rb,axis,length,dr,slope,bounds} of cones){
+      for(const [i,{a,b,ra,rb,axis,length,dr,slope,bounds}] of cones.entries()){
         const bound=bounds.distanceToPoint(point);
         if(bound>0&&bound>=radial)continue;
         delta.subVectors(point,a);
@@ -141,9 +165,12 @@ function roundTubeDistance(segment:VesselLumenSegment,wallOffset:number) {
         else if(region<0)cone=delta.length()-ra;
         else if(region>length*slope)cone=point.distanceTo(b)-rb;
         else cone=side*slope+along*dr/length-ra;
+        if(segment.localizedEndClippingRevision===1)for(const {plane,firstSpan,pastLastSpan} of planes){
+          if(i>=firstSpan&&i<pastLastSpan)cone=Math.max(cone,plane.distanceToPoint(point));
+        }
         radial=Math.min(radial,cone);
       }
-      for(const plane of planes)radial=Math.max(radial,plane.distanceToPoint(point));
+      if(segment.localizedEndClippingRevision!==1)for(const {plane} of planes)radial=Math.max(radial,plane.distanceToPoint(point));
       d=Math.min(d,radial);
     }
     return d;
@@ -336,11 +363,12 @@ export function operativeVesselWall(segment:VesselLumenSegment,joins:JoinedBore[
       if(i>0)radial.applyQuaternion(transport.setFromUnitVectors(tangents[i-1],tangent));
       return {u:radial.clone(),v:tangent.clone().cross(radial)};
     });
-    const planes:THREE.Plane[]=[];
-    if(startRemoved||rim==='start')planes.push(new THREE.Plane().setFromNormalAndCoplanarPoint(tangents[0].clone().negate(),run[0].point));
-    if(endRemoved||rim==='end')planes.push(new THREE.Plane().setFromNormalAndCoplanarPoint(tangents.at(-1)!,run.at(-1)!.point));
-    const storePoint=(point:THREE.Vector3)=>{
-      for(const plane of planes){
+    const planes:EndPlane[]=[];
+    if(startRemoved||rim==='start')planes.push(endPlane(segment,run,'start',tangents[0].clone().negate()));
+    if(endRemoved||rim==='end')planes.push(endPlane(segment,run,'end',tangents.at(-1)!));
+    const storePoint=(point:THREE.Vector3,station:number)=>{
+      for(const {plane,firstSpan,pastLastSpan} of planes){
+        if(station<firstSpan||station>pastLastSpan)continue;
         const past=plane.distanceToPoint(point);
         if(past>0)point.addScaledVector(plane.normal,-past);
       }
@@ -351,7 +379,7 @@ export function operativeVesselWall(segment:VesselLumenSegment,joins:JoinedBore[
       const centre=point.clone().addScaledVector(tangents[i],axial);
       for(let k=0;k<sides;k++){
         const angle=2*Math.PI*k/sides;
-        storePoint(centre.clone().addScaledVector(u,radius*Math.cos(angle)).addScaledVector(v,radius*Math.sin(angle)));
+        storePoint(centre.clone().addScaledVector(u,radius*Math.cos(angle)).addScaledVector(v,radius*Math.sin(angle)),i);
         cells.push(owner);
       }
       return start;
@@ -378,7 +406,7 @@ export function operativeVesselWall(segment:VesselLumenSegment,joins:JoinedBore[
         previous=next;
       }
       const pole=cells.length;
-      storePoint(run[i].point.clone().addScaledVector(tangents[i],side*radius));
+      storePoint(run[i].point.clone().addScaledVector(tangents[i],side*radius),i);
       cells.push(run[i].owner);
       for(let k=0;k<sides;k++){
         const a=previous+k,b=previous+(k+1)%sides;

@@ -3,7 +3,7 @@
  * it, rehearsal truth (audit data a surgeon would not have), or UNKNOWN.
  * Nothing here is computed beyond formatting the engine's own fields, except
  * the renderer's tip proximity, which is labelled estimated. */
-import type {OperatorMapping,OperatorNavigation,SurgicalView} from './surgical-types';
+import type {OperatorMapping,OperatorNavigation,SurfaceSample,SurgicalView} from './surgical-types';
 import {brainShiftSummary,type BrainShiftViewV1} from './viewer/brainShiftField.ts';
 
 type Point3=[number,number,number];
@@ -138,14 +138,13 @@ export function fieldInspection(view:SurgicalView,audit=false) {
   const row=!audit&&requiresObservation(view)?currentObservation(view)?.fieldInspection:
     [...(view.observations??[])].reverse().find(o=>o.kind==='surface-fluid-inspection');
   if(!row)return null;
-  type Sample={mixedFluidMm3:number|null;centerObscured:boolean;visibleColumns:number;elapsedSeconds:number;hardwareOccludedColumns?:number};
-  const sample=row.after as Sample|undefined;
+  const sample=row.after as SurfaceSample|undefined;
   if(!sample)return null;
-  return {sample,before:row.before as Sample|undefined,radiusMm:Number(row.radiusMm),actionNumber:Number(row.actionNumber),columns:Number(row.sampleColumns)};
+  return {sample,before:row.before as SurfaceSample|undefined,radiusMm:Number(row.radiusMm),actionNumber:Number(row.actionNumber),columns:Number(row.sampleColumns)};
 }
 
 const suctionReleaseText={'hold-force-exceeded':'grip released under load','vacuum-off':'grip released with vacuum off',
-  'vacuum-reduced':'grip released after vacuum reduction'};
+  'vacuum-reduced':'grip released after vacuum reduction','support-removed':'grip released after supporting tissue was removed'};
 
 function portFlow(ports:readonly {modeledFlowMm3PerSecond:number|null}[]) {
   let rate=0,unknown=0;
@@ -187,12 +186,21 @@ export function scenarioReadout(view:SurgicalView|null|undefined,proximity?:TipP
     const observed=field.sample;
     const duration=observed.elapsedSeconds-(field.before?.elapsedSeconds??NaN);
     const initial=field.before?.mixedFluidMm3;
-    const pair=finite(initial)&&finite(observed.mixedFluidMm3)&&duration>0
+    const first=field.before?.assessableColumns,last=observed.assessableColumns;
+    const changedCoverage=(first!==undefined||last!==undefined)&&!(first&&last&&first.length===last.length&&
+      first.every(([i,j],n)=>i===last[n][0]&&j===last[n][1]));
+    const pair=changedCoverage
+      ?(observed.mixedFluidMm3==null?'mixed fluid UNKNOWN':`${ml(observed.mixedFluidMm3)} visible mixed fluid`)
+        +' at the final observation · measured area changed'
+      :finite(initial)&&finite(observed.mixedFluidMm3)&&duration>0
       ?`visible mixed fluid ${Number(initial.toFixed(2))} → ${Number(observed.mixedFluidMm3.toFixed(2))} mm³ in ${Number(duration.toFixed(1))} s`
       :observed.mixedFluidMm3==null?'mixed fluid UNKNOWN':`${ml(observed.mixedFluidMm3)} visible mixed fluid`;
+    const comparison=!audit&&currentObservation(view)?.fieldInspection?.sameSightlineDepth;
+    const depth=comparison&&finite(comparison.deeperMm)&&Number(comparison.deeperMm.toFixed(1))!==0
+      ?` · axial surface ${mm(Math.abs(comparison.deeperMm))} ${comparison.deeperMm>0?'deeper':'shallower'} than at action ${comparison.priorActionNumber} (includes tissue motion)`:'';
     lines.push({key:'local-field',tone:'scenario',text:`Last surface inspection · action ${field.actionNumber} · ${field.radiusMm} mm radius · `+
       pair+(observed.centerObscured?' · centre obscured':` · ${observed.visibleColumns}/${field.columns} surface columns visible`)+
-      (observed.hardwareOccludedColumns?` · ${observed.hardwareOccludedColumns} blocked by hardware`:'')});
+      (observed.hardwareOccludedColumns?` · ${observed.hardwareOccludedColumns} blocked by hardware`:'')+depth});
   }
   const lumen=view.vesselLumenV1?.coverage;
   if(lumen)lines.push({key:'vessel-coverage',tone:'estimate',

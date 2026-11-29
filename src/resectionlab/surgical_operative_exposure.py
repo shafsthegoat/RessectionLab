@@ -6,6 +6,7 @@ import math
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from . import surgical_bone_holder_contact as bone_holder
 from .surgical_exposure_geometry import (
     BODIES,
     EXCLUSIVE_BODY_MOTION,
@@ -29,6 +30,10 @@ def initialize(engine):
         raise ValueError('OPERATIVE_EXPOSURE_INVALID_DECLARATION')
     if 'bodyDisplacementModel' in config and config['bodyDisplacementModel'] != EXCLUSIVE_BODY_MOTION:
         raise ValueError('OPERATIVE_EXPOSURE_INVALID_BODY_DISPLACEMENT_MODEL')
+    if bone_holder.REVISION in config and (type(config[bone_holder.REVISION]) is not int
+                                           or config[bone_holder.REVISION] != 1
+                                           or engine.grid._orthogonal_spacing is None):
+        raise ValueError('OPERATIVE_EXPOSURE_INVALID_BONE_HOLDER_CONTACT')
     footprint = config.get('accessDepthFootprintMm')
     if footprint is not None and (type(footprint) not in (int, float) or not math.isfinite(footprint)
                                   or footprint <= 0):
@@ -337,6 +342,11 @@ def _grasp(engine, key, name, p, q, contacts):
     local = [i for i in contacts if i in lookup and np.linalg.norm(xyz[lookup[i]] - grip) <= 2.5]
     if not local:
         return []
+    purchase = bone_holder.jaw_contacts(engine, key, body, p, q, local) if name == 'bone' and bone_holder.enabled(engine) else None
+    if purchase is not None:
+        if not purchase:
+            return []
+        local = sorted({cell for jaw in purchase for cell in jaw})
     if body['heldBy']:
         raise ValueError('OPERATIVE_BODY_ALREADY_HELD')
     if set(cfg['cells']) & getattr(engine, '_protected_ids', set()):
@@ -366,7 +376,8 @@ def _grasp(engine, key, name, p, q, contacts):
     }
     body['heldBy'] = key
     body['status'] = 'held'
-    return [_event('exposure_body_grasped', name, sourceCells=sorted(local), slot=key)]
+    contact = {'jawSourceCells': purchase, 'contactBasis': 'opposed-stock-cups-across-owned-bone'} if purchase else {}
+    return [_event('exposure_body_grasped', name, sourceCells=sorted(local), slot=key, **contact)]
 
 
 def _distance(xyz, a, b):
@@ -419,6 +430,13 @@ def _object_envelope(engine, obj):
 
 
 def object_envelopes(engine, obj):
+    if obj.get('fieldDressingRevision') == 2:
+        from .surgical_topical_sheet import parts
+        # Compatibility cover for whole-body guards. Surgical-tool contact and
+        # field observation use the finite boxes directly.
+        return [(center-axes[:,0]*half[0], center+axes[:,0]*half[0],
+                 float(np.hypot(half[1],half[2])), 'fixture')
+                for center,axes,half in parts(engine,obj)]
     if obj['kind'] == 'raney-clip':
         from .surgical_operative_clip import segments
 
@@ -516,9 +534,12 @@ def _carry(engine, key, name, p, q, dt):
     grip = body['grip']
     cfg = _source(engine, name)
     oldpose = engine.state['slots'][key]
+    check_purchase = name == 'bone' and bone_holder.enabled(engine)
     if np.allclose(p, oldpose['position'], rtol=0, atol=1e-10) and np.allclose(
         q, oldpose['quaternion'], rtol=0, atol=1e-10
     ):
+        if check_purchase and not bone_holder.jaw_contacts(engine, key, body, p, q, grip['cells']):
+            raise ValueError('BONE_FLAP_HOLDER_PURCHASE_LOST')
         if name != 'bone':
             body['momentNmm'] = (
                 engine.scene.properties[PROPERTY]['materials'][name]['bendingStiffnessNmmPerRad']
@@ -558,6 +579,8 @@ def _carry(engine, key, name, p, q, dt):
         np.any(_distance(witness, a, b) <= r + tolerance) for a, b, r, part in working if part != 'shaft'
     ):
         raise ValueError('OPERATIVE_REGISTERED_GRIP_CONTACT_LOST')
+    if check_purchase and not bone_holder.jaw_contacts(engine, key, proposed, p, q, grip['cells']):
+        raise ValueError('BONE_FLAP_HOLDER_PURCHASE_LOST')
     _clear_body(engine, name, key, body, proposed, p, q)
     body.update(proposed)
     return []
@@ -873,6 +896,11 @@ def check_motion(engine, key, op, p, q):
     end = {'position': p, 'quaternion': q}
     swept = swept_envelopes(engine.tools[tool], engine._sweep_parameters(key, slot), slot, end)
     for obj in objs:
+        if obj.get('fieldDressingRevision') == 2:
+            from .surgical_topical_sheet import parts, tool_boxes_clear
+            if key != getattr(engine,'_field_sheet_hand',None) and not tool_boxes_clear(swept,parts(engine,obj)):
+                raise ValueError('OPERATIVE_PLACED_OBJECT_COLLISION:hemostat')
+            continue
         obstacles = object_envelopes(engine, obj)
         allowed = _tool_may_touch_object(engine, key, op, obj, p)
         for a, b, r, part in swept:
@@ -886,6 +914,8 @@ def interact(engine, key, op, p, q, active, dt, cells):
     tool = engine.state['slots'][key]['instrument']
     p = np.asarray(p, dtype=float)
     q = np.asarray(q, dtype=float)
+    if tool=='dressing_forceps' and key==getattr(engine,'_field_sheet_hand',None):
+        return []  # The versioned action owns the single sheet transfer.
     carried = _portable(engine, key)
     name = _held(engine, key)
     if (carried or name) and engine.parameters(engine.state['slots'][key])['jawOpeningMm'] > 0.5:
@@ -1058,6 +1088,10 @@ def summary(engine):
     objects = []
     for obj in state['objects']:
         row = {**deepcopy(obj), 'positionMm': _object_position(engine, obj).tolist()}
+        if obj.get('fieldDressingRevision') == 2:
+            from .surgical_topical_sheet import view as sheet_view
+            row['sheetParts'] = sheet_view(engine,obj)
+            row.pop('sourceCell',None)
         if 'surfaceOffsetMm' in obj and obj['status'] not in ('carried', 'retrieved'):
             row['normal'] = _surface_normal(engine, obj['body'], obj['sourceCell']).tolist()
         if obj['kind'] == 'raney-clip':

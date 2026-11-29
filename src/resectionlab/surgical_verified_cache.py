@@ -38,7 +38,8 @@ DISK_BUDGET_ENV = 'RESSECTIONLAB_VERIFIED_CACHE_MAX_DISK_BYTES'
 MAX_JSON_BYTES = 128 * 1024**2
 DEFAULT_DIRECTORY = Path(__file__).resolve().parents[2] / 'testcases/outputs/.verified-surgical-cache'
 _MODULES = ('core', 'geometry', 'anatomy_geometry', 'surface_fairing', 'surgical_scene', 'surgical_engine', 'surgical_tools',
-            'surgical_tool_profiles', 'surgical_bone_rest', 'surgical_exterior', 'surgical_operative_exposure',
+            'surgical_tool_profiles', 'surgical_bone_rest', 'surgical_bone_holder_contact',
+            'surgical_exterior', 'surgical_operative_exposure',
             'surgical_exposure_geometry', 'surgical_operative_clip', 'surgical_glioma_materials', 'surgical_specimen_sweep',
             'surgical_motion', 'surgical_effects', 'surgical_flow_display', 'surgical_physics', 'surgical_physics_v2',
             'surgical_drilling_v2', 'surgical_vessels_v2', 'surgical_deformation_v2',
@@ -55,8 +56,8 @@ _MODULES = ('core', 'geometry', 'anatomy_geometry', 'surface_fairing', 'surgical
             'native_backend', 'surgical_native_engine', 'surgical_native_control',
             'surgical_injury', 'surgical_functional_mapping',
             'surgical_brain_shift', 'surgical_navigation', 'surgical_resection_assessment', 'surgical_operator_observation',
-            'surgical_field_dressing',
-            'surgical_cusa_v4', 'surgical_suction_traction',
+            'surgical_field_dressing', 'surgical_field_composition', 'surgical_topical_sheet',
+            'surgical_cusa_v4', 'surgical_suction_traction', 'surgical_suction_acquisition',
             'surgical_position')
 
 

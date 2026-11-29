@@ -111,6 +111,54 @@ test('cavity lighting follows the wound face while both sides resolve the same r
   scene.dispose();
 });
 
+test('a pial face is removed only with direct removed owners and complete accepted vacancy', () => {
+  const centers = [2, 5, 8, 11];
+  const support = centers.map(x => index(x, 2, 4));
+  const positions = centers.flatMap((x, i) => [[x - .2, 1.8, 4.2], [x + (i === 3 ? .6 : .2), 1.8, 4.2], [x, 2.2, 4.2]])
+    .flatMap(p => transformPoint(affine, p));
+  const triangles = Uint32Array.from({length: 12}, (_, i) => i);
+  const ownerCells = Int32Array.from(support.flatMap((cell, i) => [cell, cell, i === 2 ? -1 : cell]));
+  const pial = {name: 'pial', layers: [layers[0].name], body: null, positions: Float32Array.from(positions),
+    normals: Float32Array.from({length: 36}, (_, i) => i % 3 === 2 ? 1 : 0), triangles, ownerCells,
+    cells: Int32Array.from(support.flatMap(cell => [cell, cell, cell]))};
+  const asset = {assetName: 'pial-vacancy-fixture', grid: {shape, affine}, surfaces: new Map([['pial', pial]]),
+    outlines: {}, vessels: null, tracts: [], loadMs: 0};
+  const scene = new OperativeSourceScene(asset, layers, [0, 0, 1],
+    () => new THREE.MeshStandardMaterial({side: THREE.DoubleSide}));
+  const owner = new Uint16Array(shape[0] * shape[1] * shape[2]).fill(1);
+  scene.setOwner(owner, regions);
+  const packet = {schema: 'resectionlab.pial-vacancy.v1', stateId: 'after', sceneId: 'pial',
+    low: [0, 2, 4], shape: [12, 1, 1], vacantBitsLE: btoa(String.fromCharCode(0xdf, 0x0f))};
+  const view = {stateId: 'after', scene: {sceneId: 'pial', shape, affine, regions},
+    removed: support, moved: [], pialVacancyV1: packet};
+  scene.update(view);
+  scene.group.updateMatrixWorld(true);
+  const mesh = scene.pialSourceMesh, geometry = mesh.geometry, indexBuffer = geometry.getIndex();
+  const hit = x => new THREE.Raycaster(new THREE.Vector3(...transformPoint(affine, [x, 2, 10])), new THREE.Vector3(0, 0, -1))
+    .intersectObject(mesh, false).length;
+  assert.deepEqual(centers.map(hit), [1, 1, 1, 1]);
+  scene.syncPialVacancy(view);
+  // The second face covers occupied current tissue, the third has one fallback
+  // binding, and part of the fourth's footprint lies outside the attested box.
+  assert.deepEqual(centers.map(hit), [0, 1, 1, 1]);
+  assert.deepEqual(Array.from(indexBuffer.array.slice(0, geometry.drawRange.count)), [3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  assert.ok(mesh.castShadow && mesh.receiveShadow);
+  scene.syncPialVacancy({...view, stateId: 'stale'});
+  assert.deepEqual(centers.map(hit), [1, 1, 1, 1]);
+  scene.syncPialVacancy(view);
+  scene.syncPialVacancy({...view,pialVacancyV1:{...packet,vacantBitsLE:'bad!'}});
+  assert.deepEqual(centers.map(hit), [1, 1, 1, 1]);
+  scene.syncPialVacancy(view);
+  const intact = {...view, stateId: 'before', removed: [], pialVacancyV1: undefined};
+  scene.update(intact);
+  scene.syncPialVacancy(intact);
+  assert.equal(geometry.getIndex(), indexBuffer);
+  assert.deepEqual(indexBuffer.array, triangles);
+  assert.equal(geometry.drawRange.count, Infinity);
+  assert.deepEqual(centers.map(hit), [1, 1, 1, 1]);
+  scene.dispose();
+});
+
 test('accepted transport changes cavity picking at the same removal boundary and rejects ambiguous owners', () => {
   const {scene, update, pick} = fixture();
   update();

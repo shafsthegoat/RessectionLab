@@ -40,6 +40,69 @@ def inspect_field():
     return {'slot': 'left', 'operation': 'inspect', 'duration': .2, 'bedSiteRasMm': [32., 32., 57.]}
 
 
+def test_public_depth_compares_visible_surfaces_along_the_same_physical_sightline():
+    from types import SimpleNamespace
+    from resectionlab.surgical_resection_assessment import compare_axial_surfaces
+
+    # The inward axis points along world -X and a depth step is 1.5 mm.
+    affine = np.array([[0., 0., 1.5, 10.], [2., 0., 0., -20.], [0., 3., 0., 30.], [0., 0., 0., 1.]])
+    grid = SimpleNamespace(affine=affine, inverse=np.linalg.inv(affine), spacing=[2., 3., 1.5])
+
+    def reading(n, i, j, level, *, blocked=False, revision=2):
+        def ras(x, y, z):
+            return (affine @ [x, y, z, 1.])[:3].tolist()
+        return {'kind': 'surface-fluid-inspection', 'actionNumber': n, 'fieldOpticsRevision': revision,
+                'aimRasMm': ras(i + .1, j - .2, level + 1.), 'operativeBedOpen': True,
+                'after': {'centerObscured': blocked, 'surfaceRasMm': None if blocked else ras(i, j, level)}}
+
+    rows = [reading(4, 2, 3, 9), reading(6, 3, 3, 12), {'kind': 'navigation'}, reading(10, 2, 3, 3)]
+    assert compare_axial_surfaces(grid, rows, 1) is None
+    assert compare_axial_surfaces(grid, rows, 3) == {'priorActionNumber': 4, 'deeperMm': 9.}
+    higher = [*rows, reading(11, 2, 3, 5)]
+    assert compare_axial_surfaces(grid, higher, 4) == {'priorActionNumber': 10, 'deeperMm': -3.}
+    history = [{'events': []} for _ in range(11)]
+    history[6]['events'].append({'kind': 'body_returned', 'body': 'bone'})
+    assert compare_axial_surfaces(grid, rows, 3, history) is None
+    assert compare_axial_surfaces(grid, higher, 4, history) == {'priorActionNumber': 10, 'deeperMm': -3.}
+    closed = {**rows[-1], 'operativeBedOpen': False}
+    assert compare_axial_surfaces(grid, [rows[0], closed], 1) is None
+    assert compare_axial_surfaces(grid, [closed, higher[-1]], 1) is None
+    historical = [{k: v for k, v in row.items() if k != 'operativeBedOpen'} for row in rows]
+    receipts = [{'events': []} for _ in range(11)]
+    for n, (body, status) in enumerate((('dura', 'supported'), ('scalp', 'supported'), ('bone', 'parked'))):
+        receipts[n]['events'].append({'body': body, 'kind': 'exposure_body_released', 'status': status})
+    assert compare_axial_surfaces(grid, historical, 3, receipts)['deeperMm'] == 9.
+    receipts[3]['events'].append({'body': 'dura', 'kind': 'exposure_body_grasped'})
+    assert compare_axial_surfaces(grid, historical, 3, receipts) is None
+    for unavailable in (reading(7, 2, 3, 3, blocked=True), reading(7, 2, 3, 3, revision=1)):
+        assert compare_axial_surfaces(grid, [rows[0], unavailable], 1) is None
+        assert compare_axial_surfaces(grid, [rows[0], unavailable, rows[3]], 2) is None
+
+
+@pytest.mark.parametrize('exposure', ['closed', 'held', 'supported'])
+def test_public_comparison_requires_stable_open_bed_in_revised_rehearsal(scene, exposure):
+    from test_surgical_brain_shift import open_access, with_properties
+
+    opted = with_properties(scene, operativeExposureV1={**scene.properties['operativeExposureV1'],
+                           'fieldCompositionRevision': 1},
+                           vesselBleedingV1=bleeding.declare(scene.labels, scene.regions, scene.affine))
+    engine = SurgicalEngine(opted)
+    if exposure != 'closed':
+        open_access(engine)
+    if exposure == 'held':
+        engine.state['operativeExposureV1']['bodies']['dura'].update(status='held', heldBy='right')
+    observation = {**inspect_field(), 'fieldOpticsRevision': 2}
+    step(engine, observation)
+    step(engine, observation)
+    row = engine.view()['operatorObservationV1']['fieldInspection']
+    assert not row['after']['centerObscured'] and row['after']['surfaceRasMm'] is not None
+    assert all(item['operativeBedOpen'] is (exposure == 'supported') for item in engine.state['observations'])
+    if exposure == 'supported':
+        assert row['sameSightlineDepth'] == {'priorActionNumber': 1, 'deeperMm': 0.}
+    else:
+        assert 'sameSightlineDepth' not in row
+
+
 def test_revised_suction_feedback_tracks_the_native_other_hand_release_and_only_its_boundary(scene):
     from test_surgical_brain_shift import open_access, with_properties
 
@@ -239,6 +302,40 @@ def test_hardware_aware_inspection_excludes_actual_fixture_and_inserted_instrume
     assert public['fieldInspection']['fieldOpticsRevision'] == 2
     ij = tuple(np.unravel_index(columns[center, 0], scene.shape)[:2])
     assert next(k for i,j,k in public['surfaceSurvey']['columns'] if (i,j) == ij) is None
+
+
+def test_timed_visible_column_footprints_keep_occluded_tissue_unknown(scene):
+    from resectionlab.surgical_field_composition import PROPERTY
+    from resectionlab.surgical_operative_exposure import _place_object
+    from resectionlab.surgical_resection_assessment import _field_columns, _visible_field
+    from resectionlab.surgical_operator_observation import _field
+
+    engine = SurgicalEngine(scene)
+    action = {**inspect_field(), 'fieldOpticsRevision': 2}
+    columns, center = _field_columns(scene, action['bedSiteRasMm'])
+    top = int(np.flatnonzero(engine.occupancy()[columns[center]])[-1])
+    i, j, _ = np.unravel_index(columns[center, top], scene.shape)
+    coords = [int(i), int(j)]
+    assert 'assessableColumns' not in _visible_field(engine, columns, center, hardware=True)
+    engine.state[PROPERTY] = None
+    assert 'assessableColumns' not in _visible_field(engine, columns, center)
+    clear = _visible_field(engine, columns, center, hardware=True)
+    assert [*coords, top] in clear['assessableColumns']
+    assert clear['assessableColumns'] == sorted(clear['assessableColumns'])
+    engine.state['fluid'] = {str(int(columns[center, top+1])): 1.5 * scene.voxel_mm3}
+    wet = _visible_field(engine, columns, center, hardware=True)
+    assert wet['centerObscured'] and [*coords, None] in wet['assessableColumns']
+    assert len(wet['assessableColumns']) == len(clear['assessableColumns'])
+
+    _place_object(engine, 'field', 'cottonoid', scene.points([columns[center, top+2]])[0])
+    blocked = _visible_field(engine, columns, center, hardware=True)
+    assert blocked['centerHardwareOccluded'] and not any(col[:2] == coords for col in blocked['assessableColumns'])
+    assert blocked['mixedFluidMm3'] == 0 and not blocked['pools']
+    row = {'kind': 'surface-fluid-inspection', 'fieldOpticsRevision': 2, 'before': wet, 'after': blocked}
+    public = _field(row)
+    assert public['before']['assessableColumns'] == wet['assessableColumns']
+    public['before']['assessableColumns'].clear()
+    assert wet['assessableColumns']
 
 
 def test_projection_retains_declared_site_measurement_and_identifies_coordinate_frames(scene):

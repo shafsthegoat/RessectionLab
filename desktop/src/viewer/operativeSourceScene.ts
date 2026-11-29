@@ -35,6 +35,7 @@ import {operativeJoinedBore, operativeVesselWall, ordinaryVesselSourceExterior, 
 import {cavityField, cavitySurface, removalOccupancy, sampleCavity, CAVITY_LEVEL, type CavityField} from './sourceCavityField.ts';
 import {sameArray} from './surgicalDisplayInputs.ts';
 import {sampleBrainShiftGrid, type BrainShiftDisplay, type BrainShiftGrid} from './brainShiftField.ts';
+import type {FluidFloorSource,FluidFloorTriangle,FluidFloorVertex} from './supportedFluidFilm.ts';
 
 export type SourceRole = 'surface' | 'vessel' | 'cavity' | 'wall' | 'underside';
 export type SourceMaterialFactory = (layer: string, kind: string, role: SourceRole) => THREE.MeshStandardMaterial;
@@ -57,6 +58,8 @@ const STATIC_SHADOWLESS = new Set(['white', 'skullInner', 'skin', 'skullOuter'])
 export const DURA_DISPLAY_LIFT_MM = 0.2;
 
 type Piece = {mesh: THREE.Mesh; layer: string; kind: string; cells: Int32Array; group: 'brain' | 'vessel' | 'head'};
+type PialIndex = {mesh: THREE.Mesh; owners: Int32Array; source: Uint32Array;
+  vacancy?: SurgicalView['pialVacancyV1']; shift?: BrainShiftGrid | null};
 type Flap = {
   piece: Piece; restRas: Float32Array; restNormalsRas: Float32Array | null; restVoxel: Float32Array; binding: BodyBinding;
   primary: Int32Array; baseIndex: Uint32Array; goneKey?: string;
@@ -273,7 +276,9 @@ export class OperativeSourceScene {
   private readonly surfaces = new Map<SourceSurface['name'], SourceSurface>();
   private tracts: Array<{lines: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>; layer: string}> = [];
   private readonly cavityWalls: Piece[] = [];
+  private pialIndex?: PialIndex;
   private readonly cavityPickShifts = new WeakMap<THREE.Mesh, BrainShiftDisplay>();
+  private fluidFloor?:{first:THREE.Mesh;grid:BrainShiftGrid|undefined;value:FluidFloorSource};
   private readonly cavityLayerKinds: ReadonlyMap<string, string | undefined>;
   private cavityInput?: {occupancy: ReadonlyMap<number, number>; owner?: Uint16Array; moved: SurgicalView['moved'];
     removed: SurgicalView['removed']; regions: SurgicalView['scene']['regions']};
@@ -336,8 +341,14 @@ export class OperativeSourceScene {
       this.voxel.set(surface.name, {positions, normals});
       const layer = layerFor(surface), kind = surface.name === 'skullOuter' || surface.name === 'skullInner' ? 'skull' : kindOf(layer, surface.name);
       const brain = ['pial', 'white', 'tumourRim', 'tumourCore'].includes(surface.name);
-      const piece = this.piece(geometryOf(positions, normals, surface.triangles), layer, kind, brain ? 'surface' : 'surface', surface.ownerCells.map((c, i) => (c >= 0 ? c : surface.cells[i])) as Int32Array, brain ? 'brain' : 'head');
+      const triangles = surface.name === 'pial' ? surface.triangles.slice() : surface.triangles;
+      const piece = this.piece(geometryOf(positions, normals, triangles), layer, kind, brain ? 'surface' : 'surface', surface.ownerCells.map((c, i) => (c >= 0 ? c : surface.cells[i])) as Int32Array, brain ? 'brain' : 'head');
       piece.mesh.name = 'source-surface:' + surface.name;
+      if (surface.name === 'pial') {
+        const geometry = piece.mesh.geometry;
+        geometry.getIndex()!.setUsage(THREE.DynamicDrawUsage);
+        this.pialIndex = {mesh: piece.mesh, owners: surface.ownerCells, source: surface.triangles};
+      }
       if (surface.name === 'skin' && surface.bodyEdgeMm && asset.outlines.scalp?.inner && this.outwardVoxel[2] >= .99999) {
         // The first real skin draw compiles the same material its wound banks will use.
         // Intact vertices have zero cut depth and bypass the cut-face shading.
@@ -471,6 +482,78 @@ export class OperativeSourceScene {
       !/scalp|galea|subcutaneous|head tissue|skin/i.test(r.name)).map((r) => r.id));
     this.boneRegions = new Set(regions.filter((r) => r.material === 'bone').map((r) => r.id));
     this.vesselRegions = new Set(regions.filter((r) => r.material==='vessel').map((r) => r.id));
+  }
+
+  get pialSourceMesh() { return this.pialIndex?.mesh; }
+
+  /** Reject pial faces whose complete displayed footprint has proved vacancy.
+   * The same indices serve colour, depth, shadow, and source picking. */
+  syncPialVacancy(view: SurgicalView | undefined, display?: BrainShiftDisplay) {
+    const pial = this.pialIndex;
+    if (!pial) return;
+    const {mesh: {geometry}, source, owners} = pial;
+    const index = geometry.getIndex()!;
+    const displayed = index.array as Uint32Array;
+    const restore = () => {
+      if (geometry.drawRange.count === Infinity) return;
+      displayed.set(source);
+      index.needsUpdate = true;
+      geometry.setDrawRange(0, Infinity);
+    };
+    const supplied = view?.pialVacancyV1;
+    const vacancy = supplied && supplied.schema === 'resectionlab.pial-vacancy.v1' && this.owner &&
+      supplied.stateId === view?.stateId && supplied.sceneId === view?.scene.sceneId ? supplied : undefined;
+    const shift = display?.grid ?? null;
+    if (pial.vacancy === vacancy && pial.shift === shift) return;
+    pial.vacancy = vacancy;
+    pial.shift = shift;
+    if (!vacancy) return restore();
+    const {low, shape} = vacancy;
+    if (!Array.isArray(low) || !Array.isArray(shape) || low.length !== 3 || shape.length !== 3 ||
+      low.some((x, i) => !Number.isSafeInteger(x) || x < 0 || !Number.isSafeInteger(shape[i]) ||
+        shape[i] <= 0 || x + shape[i] > this.shape[i])) return restore();
+    const cells = shape[0] * shape[1] * shape[2];
+    if (cells > 32768 || typeof vacancy.vacantBitsLE !== 'string' ||
+      vacancy.vacantBitsLE.length !== 4 * Math.ceil(Math.ceil(cells / 8) / 3)) return restore();
+    let packed: string;
+    try { packed = atob(vacancy.vacantBitsLE); } catch { return restore(); }
+    if (packed.length !== Math.ceil(cells / 8)) return restore();
+    const position = geometry.getAttribute('position');
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), offset = new THREE.Vector3();
+    const bounds = new THREE.Box3();
+    const shiftVertex = (point: THREE.Vector3, index: number) => {
+      point.fromBufferAttribute(position, index);
+      if (shift) point.add(sampleBrainShiftGrid(shift, point, offset));
+      return point;
+    };
+    const entirelyVacant = (i: number, j: number, k: number) => {
+      // Include cells touching the box. Leave a small margin for GPU interpolation.
+      bounds.makeEmpty().expandByPoint(shiftVertex(a, i)).expandByPoint(shiftVertex(b, j))
+        .expandByPoint(shiftVertex(c, k)).expandByScalar(.001);
+      const from = bounds.min.toArray().map((v, axis) => Math.floor(v + .5) - low[axis]);
+      const through = bounds.max.toArray().map((v, axis) => Math.floor(v + .5) - low[axis]);
+      if (from.some((v, axis) => v < 0 || through[axis] >= shape[axis])) return false;
+      for (let x = from[0]; x <= through[0]; x++) for (let y = from[1]; y <= through[1]; y++)
+        for (let z = from[2]; z <= through[2]; z++) {
+          const n = (x * shape[1] + y) * shape[2] + z;
+          if ((packed.charCodeAt(n >> 3) & (1 << (n & 7))) === 0) return false;
+        }
+      return true;
+    };
+    let count = 0;
+    for (let i = 0; i < source.length; i += 3) {
+      const u = source[i], v = source[i + 1], w = source[i + 2];
+      if (this.removedSourceCells.has(owners[u]) && this.removedSourceCells.has(owners[v]) &&
+        this.removedSourceCells.has(owners[w]) && entirelyVacant(u, v, w)) {
+        if (count === i) displayed.set(source.subarray(0, i));
+        continue;
+      }
+      if (count < i) { displayed[count] = u; displayed[count + 1] = v; displayed[count + 2] = w; }
+      count += 3;
+    }
+    if (count === source.length) return restore();
+    index.needsUpdate = true;
+    geometry.setDrawRange(0, count);
   }
 
   /** Build the cut halves of one body's surfaces the first time the body moves. */
@@ -767,6 +850,7 @@ export class OperativeSourceScene {
         if(row.unresolvedSourceSpans?.length)unresolvedSpans.set(i,new Set(row.unresolvedSourceSpans));
         const breach=row.lateralBreach;
         paths.set(i,{...row,sourceCells:row.sourceCells.map(wallOwner),
+          localizedEndClippingRevision:declaration.localizedEndClippingRevision,
           ...(breach&&breach.sourceCell!==undefined?{lateralBreach:{...breach,sourceCell:wallOwner(breach.sourceCell)}}:{})});
         // A local source-coverage boundary is not an operative cut. Keep a
         // single native exterior through it in the ordinary microscope only.
@@ -778,8 +862,8 @@ export class OperativeSourceScene {
         }
       }
     }
-    const shapeKeys=new Map([...paths].map(([index,{pointsRasMm,lumenRadiiMm,wallThicknessMm,cut,unsupportedSpans,unresolvedSourceSpans}])=>
-      [index,JSON.stringify([pointsRasMm,lumenRadiiMm,wallThicknessMm,cut,unsupportedSpans,unresolvedSourceSpans])]));
+    const shapeKeys=new Map([...paths].map(([index,row])=>[index,JSON.stringify([row.pointsRasMm,row.lumenRadiiMm,
+      row.wallThicknessMm,row.cut,row.unsupportedSpans,row.unresolvedSourceSpans,row.localizedEndClippingRevision])]));
     const pieceKeys=new Map([...paths].map(([index,{id,sourceCells,lateralBreach:b}])=>
       [index,JSON.stringify([id,shapeKeys.get(index),sourceCells,b&&[b.station,b.sourceCell,b.innerRasMm,b.outerRasMm,b.openingRadiusMm]])]));
     const spanMask=(rows:Map<number,Set<number>>)=>[...rows].sort(([a],[b])=>a-b).map(([index,spans])=>[index,[...spans]]);
@@ -1068,6 +1152,7 @@ export class OperativeSourceScene {
     }
     this.cavityWalls.length = 0;
     this.cavitySourceAt = undefined;
+    this.fluidFloor = undefined;
     if (this.cavity.field && owner) this.buildCavityWalls(regions, removed, occupancy, this.cavity.field, moved, owner);
     this.timings.cavityMs = performance.now() - started;
   }
@@ -1152,6 +1237,40 @@ export class OperativeSourceScene {
     return out;
   }
   get cavityMeshes() { return this.cavityWalls.map(piece => piece.mesh); }
+
+  /** Sparse fluid projection uses these same displayed triangles and source-owner lookup. */
+  fluidFloorVisible(){
+    return this.cavityWalls.length>0&&this.cavityWalls.every(({mesh})=>
+      mesh.visible&&!Array.isArray(mesh.material)&&mesh.material.opacity===1);
+  }
+
+  fluidFloorGeometry():FluidFloorSource|undefined {
+    const first=this.cavityWalls[0]?.mesh;
+    const resolve=this.cavitySourceAt, input=this.cavityInput;
+    if(!first||!resolve||!input||!this.fluidFloorVisible())return undefined;
+    const grid=this.cavityPickShifts.get(first)?.grid??undefined;
+    if(this.fluidFloor?.first===first&&this.fluidFloor.grid===grid)return this.fluidFloor.value;
+    const triangles:FluidFloorTriangle[]=[];
+    const rest=new THREE.Vector3(),normal=new THREE.Vector3(),display=new THREE.Vector3(),delta=new THREE.Vector3();
+    for(const {mesh} of this.cavityWalls){
+      const position=mesh.geometry.getAttribute('position'),normals=mesh.userData.cavityOwnerNormals as THREE.BufferAttribute;
+      const indices=mesh.geometry.getIndex();
+      if(!indices||!normals||triangles.length+indices.count/3>4096)return undefined;
+      for(let offset=0;offset<indices.count;offset+=3)triangles.push([0,1,2].map(vertex=>{
+        const index=indices.getX(offset+vertex);
+        rest.fromBufferAttribute(position,index);normal.fromBufferAttribute(normals,index);display.copy(rest);
+        if(grid)display.add(sampleBrainShiftGrid(grid,rest,delta));
+        return [...display.toArray().map(Math.fround),...rest.toArray(),...normal.toArray()] as FluidFloorVertex;
+      }) as FluidFloorTriangle);
+    }
+    const moved=new Map(input.moved);
+    const value:FluidFloorSource={triangles,destination:owner=>{
+      const target=moved.get(owner)??owner;
+      return resolve(target)===owner?sourceVoxel(target,this.shape):null;
+    }};
+    this.fluidFloor={first,grid,value};
+    return value;
+  }
 
   /** Use the display shader's lattice for cavity picking, while preserving the source mesh for rendering and ownership. */
   syncCavityShift(display?: BrainShiftDisplay) {
@@ -1310,7 +1429,8 @@ export class OperativeSourceScene {
   }
 
   summary(includeHiddenVesselCuts=false) {
-    const triangles = this.pieces.reduce((s, p) => s + (p.mesh.visible ? (p.mesh.geometry.index?.count ?? 0) / 3 : 0), 0);
+    const triangles = this.pieces.reduce((sum, {mesh}) => sum + (mesh.visible ?
+      Math.min(mesh.geometry.index?.count ?? 0, mesh.geometry.drawRange.count) / 3 : 0), 0);
     const {renderedPaths,sourcePaths,openCuts,sourceExteriorPaths}=this.lumenCoverage??{};
     return {asset: this.asset.assetName, loadMs: Math.round(this.asset.loadMs), buildMs: Math.round(this.timings.buildMs ?? 0),
       bodies: Object.fromEntries([...this.bodies].map(([k, d]) => [k, {displaced: d.displaced, built: d.built}])),

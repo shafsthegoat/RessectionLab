@@ -320,6 +320,8 @@ The Frazier suction cannula has a 3 mm outer diameter. The bipolar profile has t
 
 The numerical seal binds the local coordinates, radii, contact roles and render forms at both ends of the permitted jaw range. A revision 2 angular sweep uses the reach of each individual capsule from the rotation center. Opposing handles, finger loops, and insulated limbs can obstruct a motion while both tips remain in free space. Rings use conservative filled capsule envelopes. A bent suction shank and paired spring grips move rigidly with the instrument.
 
+An operative scene can opt into `boneHolderContactRevision: 1` on an orthogonal source grid. The stock holder must span a retained section of the flap between its two steel cups and reach opposite exposed faces along the closing direction. It samples transverse sections at intervals of at most 0.125 mm and requires an absolute face-normal projection of at least 0.5 onto the closing axis. Both thresholds are research assumptions. The simulator checks the same retained source ownership during carry. It retests apparent contacts with the carried flap against the separate swept cup and shaft envelopes and a bound on the flap’s continuous travel. Uncertain contacts stay guarded. The accepted flap follows a rigid grip transform. Measured clamp force, friction and slip remain unknown.
+
 | Instrument | Modeled axial extent, mm | Nominal measurement or assignment |
 | --- | ---: | --- |
 | Frazier suction | 180 | B. Braun GF923R specifies 180 mm total, 100 mm working length and 3 mm outer diameter. The proximal bend is assigned. [GF923R](https://surgical-instruments.bbraun.com/en-01/p/GF923R/frazier-suction-cannula-180-mm-7-curved-9fr-3-mm-work-length-100-mm) |

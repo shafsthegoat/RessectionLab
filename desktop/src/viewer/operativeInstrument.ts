@@ -4,6 +4,12 @@ import type {SurgicalTool, SurgicalSlot} from '../surgical-types';
 type Shade = THREE.MeshStandardMaterial;
 const yAxis=new THREE.Vector3(0,1,0);
 
+export function annularInstrumentShell(length:number, inner:number, outer:number):THREE.LatheGeometry {
+  const lower=-length/2,upper=length/2;
+  return new THREE.LatheGeometry([new THREE.Vector2(inner,lower),new THREE.Vector2(outer,lower),
+    new THREE.Vector2(outer,upper),new THREE.Vector2(inner,upper),new THREE.Vector2(inner,lower)],32);
+}
+
 /** Native local capsules describe the moving limbs, conservative guard and
  * distal shaft. Model the visible metal/insulation inside each capsule. */
 export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:boolean):THREE.Group {
@@ -29,7 +35,8 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
 
   for(const [index,segment] of (slot.contactGeometry??[]).entries()){
     const form=tool.physicalProfile!.parts[index];
-    const a=new THREE.Vector3(...segment.a), b=new THREE.Vector3(...segment.b);
+    const mouth=form==='suction-lumen'?slot.suctionMouthGeometry:undefined;
+    const a=new THREE.Vector3(...(mouth?.startMm??segment.a)), b=new THREE.Vector3(...(mouth?.endMm??segment.b));
     const length=a.distanceTo(b),r=segment.radiusMm;
     const frame=new THREE.Group();
     frame.name='instrument:'+form;
@@ -84,9 +91,8 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
     }else if(form.endsWith('lumen')||form==='irrigation-nozzle'){
       // A true visible annular end and inner wall. The ball-shaped CUSA
       // acoustic/contact envelope remains authoritative for tissue work.
-      const len=length||r*.95,outer=r*(length?.94:.74),inner=outer*.68;
-      const shell=new THREE.LatheGeometry([new THREE.Vector2(inner,-len/2),new THREE.Vector2(outer,-len/2),
-        new THREE.Vector2(outer,len/2),new THREE.Vector2(inner,len/2),new THREE.Vector2(inner,-len/2)],32);
+      const len=length||r*.95,outer=mouth?.outerRadiusMm??r*(length?.94:.74),inner=mouth?.innerRadiusMm??outer*.68;
+      const shell=annularInstrumentShell(len,inner,outer);
       metalwork(frame,shell,form==='aspiration-lumen'?ceramic:steel);
       cylinder(frame,inner*.995,.05,recessed,-len*.35);
     }else if(['scissor-edge','blade-heel','blade-point','side-cutter','driver-bit'].includes(form)){

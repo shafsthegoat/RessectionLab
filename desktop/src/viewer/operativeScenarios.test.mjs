@@ -183,6 +183,34 @@ test('remote bleeding cannot tint an unchanged local fluid pool in the operator 
   } finally {field.clear()}
 });
 
+test('certified modeled blood tints only the existing depth-tested liquid at its own accepted state',()=>{
+  const view={...base(),scene:{...base().scene,sceneId:'scene'},stateId:'state',operativeExposureV1:{},
+    fluid:{[cell(3,3,3)]:.08,[cell(3,4,3)]:.5,[cell(7,7,7)]:.25}};
+  const field=new SurgicalFieldResources();
+  const visual=()=>field.retained.group.children.map(mesh=>({
+    name:mesh.name,color:mesh.material.color.getHex(),transparent:mesh.material.transparent,
+    depthTest:mesh.material.depthTest,depthWrite:mesh.material.depthWrite,
+    alphaAndTint:Array.from(mesh.geometry.getAttribute('color').array),
+    positions:Array.from(mesh.geometry.getAttribute('position').array),
+    matrices:mesh.isInstancedMesh?Array.from(mesh.instanceMatrix.array):null,
+  }));
+  try {
+    field.update(view);
+    const neutral=visual(), evidence={revision:1,sceneId:'scene',stateId:'state',source:'modeled-blood'};
+    for (const trial of [{...evidence,stateId:'previous'},{...evidence,sceneId:'other'},
+                         {...evidence,revision:2},{...evidence,source:null}]){
+      field.update({...view,fieldCompositionV1:trial});
+      assert.deepEqual(visual(),neutral);
+    }
+    field.update({...view,fieldCompositionV1:evidence});
+    assert.equal(field.retained.group.userData.fieldSummary.fluidOrigin,'modeled blood only');
+    assert(neutral.every(mesh=>mesh.depthTest));
+    assert.deepEqual(visual(),neutral.map(mesh=>({...mesh,color:0x7e1f1a})));
+    field.update({...view,stateId:'after rinse',fieldCompositionV1:evidence});
+    assert.deepEqual(visual(),neutral);
+  } finally {field.clear()}
+});
+
 test('bed ooze stays on active, emitting physical faces and ceases when sealed',async()=>{
   const THREE=await import('three');
   const {OperativeScenarioScene}=await import('./operativeScenarioScene.ts');
@@ -310,6 +338,18 @@ test('host rehearsal reads only the state-bound operator projection, including m
   assert.match(lines.find(l=>l.key==='nav').text,/Reported.*registration RMS 1.5 mm/);
   assert.match(lines.find(l=>l.key==='map').text,/functional response UNKNOWN.*Arcuate 5.0 mm/);
   assert.match(lines.find(l=>l.key==='local-field').text,/action 6.*4 mm radius.*2.0 mm³ visible mixed fluid/);
+  field.sameSightlineDepth={priorActionNumber:3,deeperMm:9};
+  assert.match(scenarioReadout(v).find(l=>l.key==='local-field').text,/axial surface 9.0 mm deeper than at action 3 \(includes tissue motion\)/);
+  assert.doesNotMatch(scenarioReadout(v,null,true).find(l=>l.key==='local-field').text,/axial surface/);
+  field.sameSightlineDepth.deeperMm=-1;
+  assert.match(scenarioReadout(v).find(l=>l.key==='local-field').text,/1.0 mm shallower/);
+  field.before={...field.after,mixedFluidMm3:1,elapsedSeconds:0,assessableColumns:[[2,3,9]]};
+  field.after={...field.after,elapsedSeconds:20,assessableColumns:[[3,2,9]]};
+  const changed=scenarioReadout(v).find(l=>l.key==='local-field').text;
+  assert.match(changed,/2.0 mm³ visible mixed fluid at the final observation · measured area changed/);
+  assert.doesNotMatch(changed,/→/);
+  field.after.assessableColumns=[[2,3,null]];
+  assert.match(scenarioReadout(v).find(l=>l.key==='local-field').text,/1 → 2 mm³ in 20 s/);
   assert.match(scenarioReadout(v,null,true).find(l=>l.key==='nav').text,/Private/);
 });
 
@@ -327,6 +367,8 @@ test('suction grip feedback uses only the displayed operator observation and dis
   assert.equal(release.text,'Simulated left suction · grip released under load · action 356 at 341.2 s');
   assert.equal(line({engaged:false,release:{reason:'vacuum-off',actionNumber:357,elapsedSeconds:342}}).text,
     'Simulated left suction · grip released with vacuum off · action 357 at 342.0 s');
+  assert.equal(line({engaged:false,release:{reason:'support-removed',actionNumber:358,elapsedSeconds:342.1}}).text,
+    'Simulated left suction · grip released after supporting tissue was removed · action 358 at 342.1 s');
   assert.equal(line({engaged:false}).text,'Simulated left suction · no grip at this state');
 });
 

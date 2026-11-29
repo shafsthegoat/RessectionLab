@@ -6,6 +6,7 @@ limbs obstruct motion, while only the exposed blades/tips produce contacts.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 
@@ -216,6 +217,25 @@ def assembly_segments(index, aperture_mm, revision):
     if revision!=2:
         raise ValueError('UNKNOWN_OPERATIVE_ASSEMBLY_REVISION')
     return distal+proximal_segments(index)
+
+
+@dataclass(frozen=True)
+class SuctionMouth:
+    """Finite local research cannula, separate from the conservative capsule."""
+
+    start: tuple
+    end: tuple
+    inner_radius_mm: float
+    outer_radius_mm: float
+
+
+def frazier_suction_mouth():
+    """Stock Frazier aperture used by opted-in acquisition and display."""
+    parts = profile_segments(PROFILE_INDEX['frazier_suction'], 0.)
+    (a, b, radius, _, _), = (part for part in parts if part[4] == 'suction-lumen')
+    # The hollow stock research profile is inside the native guard envelope.
+    outer = .94 * radius
+    return SuctionMouth(a, b, .68 * outer, outer)
 
 
 def assembly_geometry_hash(index):

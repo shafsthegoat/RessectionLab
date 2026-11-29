@@ -26,6 +26,7 @@ BREACH_RADIUS_MM = .08  # Assumed aperture; it is not a fitted blade wound or bl
 BREACH_HYDRAULIC_RADIUS_FRACTION = .32  # Explicit engineering resistance for the irregular breach.
 BREACH_CLEARANCE_MM = .005  # Numerical inside/outside margin for the blade-crossing witness.
 LOCAL_SUPPORT_REVISION = 'localWallSupportRevision'
+LOCAL_END_REVISION = 'localizedEndClippingRevision'
 
 
 @dataclass(frozen=True)
@@ -39,17 +40,27 @@ class Section:
     unresolved: tuple[int, ...] = ()
 
 
+@dataclass(frozen=True)
+class _LocalEndClips:
+    groups: tuple
+
+
 def validate(scene):
     profile = scene.properties.get(PROPERTY)
     if profile is None:
         return
-    if (not isinstance(profile, dict) or set(profile)-{LOCAL_SUPPORT_REVISION} != {'schema', 'source', 'coverage', 'segments'}
+    if (not isinstance(profile, dict) or set(profile)-{LOCAL_SUPPORT_REVISION, LOCAL_END_REVISION}
+            != {'schema', 'source', 'coverage', 'segments'}
             or profile['schema'] != SCHEMA or not scene.properties.get('tissuePhysicsV2')):
         raise ValueError('VESSEL_LUMEN_REQUIRES_EXPLICIT_PROFILE_AND_TISSUE_V2')
     revised = LOCAL_SUPPORT_REVISION in profile
     if revised and (type(profile[LOCAL_SUPPORT_REVISION]) is not int or profile[LOCAL_SUPPORT_REVISION] != 1):
         raise ValueError('VESSEL_LUMEN_UNKNOWN_LOCAL_SUPPORT_REVISION')
     scene._vessel_lumen_local_support = revised
+    local_ends = LOCAL_END_REVISION in profile
+    if local_ends and (not revised or type(profile[LOCAL_END_REVISION]) is not int or profile[LOCAL_END_REVISION] != 1):
+        raise ValueError('VESSEL_LUMEN_LOCAL_END_CLIPPING_REQUIRES_LOCAL_WALL_SUPPORT_REVISION')
+    scene._vessel_lumen_local_ends = local_ends
     source = profile['source']
     if (not isinstance(source, dict) or set(source) != {'assetSha256', 'centrelineSha256', 'calibreBasis', 'wallBasis'}
             or any(not isinstance(v, str) or not v.strip() for v in source.values())
@@ -252,6 +263,8 @@ def _pieces(engine, section, *, missing=None):
     cut = engine.state[PROPERTY]['cuts'].get(section.row['id'])
     if missing is None:
         missing = _missing_spans(engine, section)
+    if engine.scene._vessel_lumen_local_ends and (missing or cut is not None):
+        return _supported_pieces(points, radii, cut, missing, wall_thickness=section.row['wallThicknessMm'])
     if missing:
         return _supported_pieces(points, radii, cut, missing)
     if cut is None:
@@ -269,7 +282,7 @@ def _pieces(engine, section, *, missing=None):
             (np.vstack([right, points[j+1:]]), np.r_[rr, radii[j+1:]], (right, -normal)))
 
 
-def _supported_pieces(points, radii, cut, missing):
+def _supported_pieces(points, radii, cut, missing, *, wall_thickness=None):
     """Keep only continuous supported runs and clip both exposed boundaries."""
     stops = (-1, *missing, len(points)-1)
     ends = [(float(a+1), float(b)) for a, b in zip(stops, stops[1:]) if a+1 < b]
@@ -281,7 +294,10 @@ def _supported_pieces(points, radii, cut, missing):
         left, _ = _at(points, radii, cut['before'])
         right, _ = _at(points, radii, cut['after'])
         axis = right-left
-        cut_normal = axis/np.linalg.norm(axis)
+        length = np.linalg.norm(axis)
+        if wall_thickness is not None and length <= 1.e-7:
+            raise ValueError('VESSEL_LUMEN_CUT_RIMS_COINCIDE')
+        cut_normal = axis/length
         ends = [(a, min(b, cut_before)) for a, b in ends if a < cut_before] + [
                 (max(a, cut_after), b) for a, b in ends if b > cut_after]
     result = []
@@ -290,15 +306,44 @@ def _supported_pieces(points, radii, cut, missing):
         last = min(len(points)-2, math.ceil(end)-1)
         lo, lr = _at(points, radii, {'segmentIndex': first, 'fraction': start-first})
         hi, hr = _at(points, radii, {'segmentIndex': last, 'fraction': end-last})
-        clips = []
+        start_clip, end_clip = None, None
         if start > 0.:
             d = points[first]-points[first+1]
-            clips.append((lo, -cut_normal if start == cut_after else d/np.linalg.norm(d)))
+            start_clip = (lo, -cut_normal if start == cut_after else d/np.linalg.norm(d))
         if end < len(points)-1:
             d = points[last+1]-points[last]
-            clips.append((hi, cut_normal if end == cut_before else d/np.linalg.norm(d)))
-        result.append((np.vstack([lo, points[first+1:last+1], hi]), np.r_[lr, radii[first+1:last+1], hr], tuple(clips)))
+            end_clip = (hi, cut_normal if end == cut_before else d/np.linalg.norm(d))
+        run, radii_mm = np.vstack([lo, points[first+1:last+1], hi]), np.r_[lr, radii[first+1:last+1], hr]
+        if wall_thickness is None:
+            clipping = tuple(clip for clip in (start_clip, end_clip) if clip is not None)
+        else:
+            clipping = _local_end_clips(run, radii_mm, wall_thickness, start_clip, end_clip)
+        result.append((run, radii_mm, clipping))
     return tuple(result)
+
+
+def _local_end_span_count(stations, outer_radii):
+    # A terminal plane applies to consecutive fitted cones within the arc
+    # reach of its mouth. The sum of their outer radii bounds the collar in
+    # which the swept caps can overlap. Once the run leaves the collar, a
+    # later folded-back arm must keep its own material and bore.
+    reach = outer_radii[0] + np.maximum(outer_radii[:-1], outer_radii[1:])
+    outside = np.flatnonzero(stations[:-1] > reach + 1.e-9)
+    return int(outside[0]) if len(outside) else len(stations)-1
+
+
+def _local_end_clips(run, radii, thickness, start_clip, end_clip):
+    count = len(run)-1
+    stations = _axial_stations(run)
+    outer = radii + thickness
+    start_stop = _local_end_span_count(stations, outer) if start_clip is not None else 0
+    end_start = count - _local_end_span_count(stations[-1]-stations[::-1], outer[::-1]) if end_clip is not None else count
+    boundaries = sorted({0, start_stop, end_start, count})
+    groups = []
+    for lo, hi in zip(boundaries, boundaries[1:]):
+        clips = tuple(clip for clip, applies in ((start_clip, lo < start_stop), (end_clip, lo >= end_start)) if applies)
+        groups.append((run[lo:hi+1], radii[lo:hi+1], clips or None))
+    return groups[0][2] if len(groups) == 1 else _LocalEndClips(tuple(groups))
 
 
 def _clipping(points, plane):
@@ -312,7 +357,7 @@ def _clipping(points, plane):
 _STOCK_CLIPPING = _clipping, _clipping.__code__
 
 
-def _fields_reference(points, pieces, thickness, junction_pieces=(), opening=None):
+def _unscoped_fields_reference(points, pieces, thickness, junction_pieces=(), opening=None):
     inner = np.full(len(points), math.inf)
     wall = inner.copy()
     outer = inner.copy()
@@ -373,8 +418,7 @@ def _native_fields(points, pieces, thickness, junction_pieces, opening):
         np.asarray(spans, dtype=np.int64), clips, len(pieces), thickness)
 
 
-def _fields(points, pieces, thickness, junction_pieces=(), opening=None):
-    """Signed lumen and annulus membership of the shared continuous geometry."""
+def _unscoped_fields(points, pieces, thickness, junction_pieces=(), opening=None):
     if (native_backend.lumen_annulus_available() and
             _round_cone is _STOCK_ROUND_CONE[0] and _round_cone.__code__ is _STOCK_ROUND_CONE[1] and
             _clipping is _STOCK_CLIPPING[0] and _clipping.__code__ is _STOCK_CLIPPING[1] and
@@ -383,7 +427,44 @@ def _fields(points, pieces, thickness, junction_pieces=(), opening=None):
         values = _native_fields(points, pieces, thickness, junction_pieces, opening)
         if values is not None:
             return tuple(values.T)
-    return _fields_reference(points, pieces, thickness, junction_pieces, opening)
+    return _unscoped_fields_reference(points, pieces, thickness, junction_pieces, opening)
+
+
+def _with_local_ends(fields, points, pieces, thickness, junction_pieces, opening):
+    def groups(piece):
+        return piece[2].groups if isinstance(piece[2], _LocalEndClips) else (piece,)
+
+    if not any(isinstance(piece[2], _LocalEndClips) for piece in (*pieces, *junction_pieces)):
+        return fields(points, pieces, thickness, junction_pieces, opening)
+    inner = np.full(len(points), math.inf)
+    wall = inner.copy()
+    outer = inner.copy()
+    for piece in pieces:
+        run = groups(piece)
+        inside, annulus, outside = fields(points, run, thickness)
+        inner = np.minimum(inner, inside)
+        outer = np.minimum(outer, outside)
+        # The collar and the interior are one retained run. The inside of
+        # either removes artificial wall at their shared transition only.
+        if len(run) > 1:
+            annulus = np.maximum(annulus, -inside)
+        wall = np.minimum(wall, annulus)
+    if junction_pieces:
+        neighbors = tuple(group for piece in junction_pieces for group in groups(piece))
+        neighbor_inside, _, _ = fields(points, neighbors, thickness)
+        wall = np.maximum(wall, -neighbor_inside)
+    if opening is not None:
+        wall = np.maximum(wall, -_channel_distance(points, opening))
+    return inner, wall, outer
+
+
+def _fields_reference(points, pieces, thickness, junction_pieces=(), opening=None):
+    return _with_local_ends(_unscoped_fields_reference, points, pieces, thickness, junction_pieces, opening)
+
+
+def _fields(points, pieces, thickness, junction_pieces=(), opening=None):
+    """Signed lumen and annulus membership of the shared continuous geometry."""
+    return _with_local_ends(_unscoped_fields, points, pieces, thickness, junction_pieces, opening)
 
 
 def _channel_distance(points, opening):
@@ -972,5 +1053,6 @@ def view(engine):
                 'hydraulicPaths': sum(row['flowStatus'] == 'assumed-research' for row in rows)}
     return {'schema': SCHEMA, 'source': dict(profile['source']), 'sourceCentrelineSha256': profile['source']['centrelineSha256'],
             **({LOCAL_SUPPORT_REVISION: 1} if engine.scene._vessel_lumen_local_support else {}),
+            **({LOCAL_END_REVISION: 1} if engine.scene._vessel_lumen_local_ends else {}),
             'coverage': coverage, 'segments': rows,
             'wallRuptureScope': 'Source-bound bore transection and a checked, moving micro-scissors sidewall entry.'}
