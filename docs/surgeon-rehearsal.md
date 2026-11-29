@@ -81,6 +81,14 @@ both tools are withdrawn. The five-page packet on the research drive
 includes the matched material sections, separate pressure experiment,
 and ten questions for an independent surgeon. [Evidence location](local-storage-ledger.md)
 
+In the Edition 06 bimanual pass, the grip readout follows the engine’s
+1.5 mm spherical contact query. At 1:06 the cue says the suction contacts
+the lip. The recorded revision-3 instrument at #350 has its open end at the
+endpoint of the working capsule. The nearest corners of the two held
+cortical cells lie 0.65 and 1.05 mm beyond that plane after tissue
+displacement. No adjacent cell intersects the rendered bore or metal rim.
+The spring force and release describe a modeled hold across this gap. [Gap ledger](current-status.md#solid-tissue-and-vessel-wall-inspection)
+
 The recovered V2 procedure cuts the scalp full thickness with a 22 mm blade along a horseshoe seam,
 stepping finely beside bone and re-cutting any attached column, gripped 4 mm
 inside its rim and rolled back 100 degrees about its base onto a retaining
