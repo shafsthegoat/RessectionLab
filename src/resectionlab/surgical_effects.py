@@ -5,9 +5,12 @@ Cuts retain tissue; only a kerf or a detached forceps extraction removes cells.
 """
 from __future__ import annotations
 import copy
+import heapq
 import numpy as np
 from scipy.spatial.transform import Rotation
+from . import reference_paths
 from . import surgical_field_composition as fluid_source
+from .surgical_occupancy import values_many
 from .surgical_tools import TOOLS
 
 
@@ -444,10 +447,56 @@ def tick_fields(engine, dt):
     # voxel-volume before overflow wets neighboring free cells. Boundary overflow
     # enters an explicit escaped reservoir; no unaccounted fluid disappears.
     occupancy = engine.occupancy(); capacity = engine.scene.voxel_mm3
+    if reference_paths.use_reference('fields'):
+        _relocate_reference(engine, occupancy, flow)
+        _overflow_reference(engine, occupancy, capacity, flow)
+    else:
+        _relocate(engine, occupancy, flow)
+        _overflow(engine, occupancy, capacity, flow)
+    engine.state['debrisMm3'] = sum(engine.state['debris'].values())
+
+
+    if 'patientPosition' in engine.state:
+        from .surgical_position import relax_fluid
+        relax_fluid(engine, dt)
+    if track_composition:
+        fluid_source.clear_dry(engine.state)
+
+
+# The integer cells of the last fluid key sequence seen, reused while it is unchanged:
+# (keys tuple, cells list, cells int64 array, every key is the canonical decimal of its cell).
+_fluid_key_cache = [None]
+
+
+def _fluid_cells(fluid):
+    keys = tuple(fluid)
+    cached = _fluid_key_cache[0]
+    if cached is not None and cached[0] == keys:
+        return cached
+    cells = [int(k) for k in keys]
+    canonical = all(type(k) is str and str(c) == k for c, k in zip(cells, keys))
+    cached = (keys, cells, np.asarray(cells, dtype=np.int64), canonical)
+    _fluid_key_cache[0] = cached
+    return cached
+
+
+def _relocate(engine, occupancy, flow):
+    """``_relocate_reference`` with the key cells reused from the previous substep."""
+    keys, _, cells, _ = _fluid_cells(engine.state['fluid']) if engine.state['fluid'] else ((), None, None, None)
+    occupied_keys = (np.asarray(values_many(occupancy, cells)) != 0).tolist() if keys else []
+    _relocate_keys(engine, keys, occupied_keys, flow)
+
+
+def _relocate_reference(engine, occupancy, flow):
     keys = list(engine.state['fluid'])
     # The occupancy is fixed during this tick: one batched query gives each
     # key's value in the same order as the per-key form.
     occupied_keys = (np.asarray(occupancy[np.asarray([int(k) for k in keys], dtype=np.int64)]) != 0).tolist() if keys else []
+    _relocate_keys(engine, keys, occupied_keys, flow)
+
+
+def _relocate_keys(engine, keys, occupied_keys, flow):
+    """Fluid inside material (a closed or moved cell) moves to an adjacent free cell or escapes."""
     for key, occupied_key in zip(keys, occupied_keys):
         if occupied_key:
             destination = _free_outlet(engine, int(key))
@@ -458,6 +507,9 @@ def tick_fields(engine, dt):
             else:
                 dk = str(destination); engine.state['fluid'][dk] = engine.state['fluid'].get(dk, 0.) + amount
                 if flow is not None: flow.record('deposit', 'fluid', 'mixed', None, destination, amount)
+
+
+def _overflow_reference(engine, occupancy, capacity, flow):
     for key, amount in sorted(list(engine.state['fluid'].items()), key=lambda item: int(item[0])):
         cell = int(key); excess = max(0., engine.state['fluid'].get(key, 0.) - capacity)
         if not excess:
@@ -489,14 +541,99 @@ def tick_fields(engine, dt):
                 if flow is not None: flow.record('escape', 'debris', 'debris', cell, None, sediment)
             engine.state['fluid'][key] -= excess; engine.state['fluidEscapedMm3'] += excess
             if flow is not None: flow.record('escape', 'fluid', 'mixed', cell, None, excess)
-    engine.state['debrisMm3'] = sum(engine.state['debris'].values())
 
 
-    if 'patientPosition' in engine.state:
-        from .surgical_position import relax_fluid
-        relax_fluid(engine, dt)
-    if track_composition:
-        fluid_source.clear_dry(engine.state)
+def _overflow(engine, occupancy, capacity, flow):
+    """``_overflow_reference`` visiting only the keys that can hold excess, with one occupancy query.
+
+    The reference walks every key of the snapshot in ascending cell order and
+    acts only where the current volume exceeds the capacity. A key's volume
+    changes during the walk only when it is the current key or receives a
+    transfer, so the keys that can act are those over capacity at the start
+    and later snapshot keys that received a transfer. They are visited from a
+    heap in the same ascending order, with the same expressions in the same
+    order; face neighbours come from integer strides in ``_neighbors``' order,
+    and their occupancy from one batched query (a scalar lookup for any cell
+    the query did not cover). Anything unusual (a non-canonical or
+    out-of-grid key, a non-float volume) takes the reference walk.
+    """
+    fluid = engine.state['fluid']
+    if not fluid:
+        return
+    keys, cells, array, canonical = _fluid_cells(fluid)
+    shape = tuple(engine.scene.shape)
+    if not canonical or len(shape) != 3 or set(map(type, fluid.values())) != {float}:
+        return _overflow_reference(engine, occupancy, capacity, flow)
+    X, Y, Z = (int(n) for n in shape)
+    sy = Z; sx = Y * Z; size = X * sx
+    hot = np.flatnonzero(np.fromiter(fluid.values(), dtype=np.float64, count=len(keys)) - capacity > 0)
+    if not len(hot):
+        return
+    pending = sorted(array[hot].tolist())
+    if pending[0] < 0 or pending[-1] >= size:
+        return _overflow_reference(engine, occupancy, capacity, flow)
+    start = np.asarray(pending, dtype=np.int64)
+    i = start // sx; j = start // sy % Y; k = start % Z
+    query = np.unique(np.concatenate([start, start[i > 0] - sx, start[i < X - 1] + sx, start[j > 0] - sy,
+                                      start[j < Y - 1] + sy, start[k > 0] - 1, start[k < Z - 1] + 1]))
+    occupied = dict(zip(query.tolist(), (np.asarray(values_many(occupancy, query)) != 0).tolist()))
+
+    def filled(cell):
+        value = occupied.get(cell)
+        if value is None:
+            value = occupied[cell] = bool(occupancy[cell])
+        return value
+
+    debris = engine.state['debris']
+    get = fluid.get
+    queued = set(pending); added = set()
+    while pending:
+        cell = heapq.heappop(pending)
+        key = str(cell)
+        excess = max(0., get(key, 0.) - capacity)
+        if not excess:
+            continue  # Neither overflow nor boundary escape can occur.
+        i, rest = divmod(cell, sx); j, k = divmod(rest, sy)
+        neighbors = []
+        if i > 0: neighbors.append(cell - sx)
+        if i < X - 1: neighbors.append(cell + sx)
+        if j > 0: neighbors.append(cell - sy)
+        if j < Y - 1: neighbors.append(cell + sy)
+        if k > 0: neighbors.append(cell - 1)
+        if k < Z - 1: neighbors.append(cell + 1)
+        for neighbor in neighbors:
+            if not excess: break
+            if filled(neighbor): continue
+            nk = str(neighbor)
+            transfer = min(excess, max(0., capacity - get(nk, 0.)))
+            if transfer:
+                sediment = debris.get(key, 0.) * min(1., transfer / fluid[key])
+                if sediment:
+                    debris[key] -= sediment
+                    debris[nk] = debris.get(nk, 0.) + sediment
+                    if flow is not None:
+                        free = not filled(cell)
+                        flow.record('transfer' if free else 'deposit', 'debris', 'debris',
+                                    cell if free else None, neighbor, sediment)
+                if nk not in fluid:
+                    added.add(nk)
+                fluid[nk] = get(nk, 0.) + transfer
+                fluid[key] -= transfer; excess -= transfer
+                if flow is not None:
+                    free = not filled(cell)
+                    flow.record('transfer' if free else 'deposit', 'fluid', 'mixed',
+                                cell if free else None, neighbor, transfer)
+                if neighbor > cell and neighbor not in queued and nk not in added:
+                    # A later snapshot key whose volume just rose: the reference visits it.
+                    queued.add(neighbor); heapq.heappush(pending, neighbor)
+        if excess and (i == 0 or j == 0 or k == 0 or i == X - 1 or j == Y - 1 or k == Z - 1):
+            sediment = debris.get(key, 0.) * min(1., excess / fluid[key])
+            if sediment:
+                debris[key] -= sediment
+                engine.state['debrisEscapedMm3'] = engine.state.get('debrisEscapedMm3', 0.) + sediment
+                if flow is not None: flow.record('escape', 'debris', 'debris', cell, None, sediment)
+            fluid[key] -= excess; engine.state['fluidEscapedMm3'] += excess
+            if flow is not None: flow.record('escape', 'fluid', 'mixed', cell, None, excess)
 
 
 def fixture_properties(labels):

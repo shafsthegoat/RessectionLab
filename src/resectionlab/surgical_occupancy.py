@@ -9,8 +9,21 @@ from operator import is_
 import numpy as np
 from .core import immutable_array
 from . import native_backend
+from . import reference_paths
 
 _native_fallback = object()
+
+
+def values_many(occupancy, ids):
+    """Occupancy values of a 1-D int64 cover, element for element ``occupancy[int(i)]``.
+
+    Occupancy owners answer through their ``values_many``; any other indexable
+    (a plain array in test doubles) through its own array indexing.
+    """
+    method = getattr(occupancy, 'values_many', None)
+    if method is not None:
+        return method(ids)
+    return np.asarray(occupancy[ids])
 
 
 _MAX_SORTED_CLEARED_BYTES = 8 * 1024**2
@@ -98,6 +111,17 @@ class MaterialOccupancy:
             owners = np.array([self.moved[int(k)] for k in keys], dtype=np.int64)
             values[matched] = owners[positions[matched]]
         return values
+
+    def values_many(self, ids):
+        """Values of a cover in one array query; each equals the scalar ``self[int(i)]``.
+
+        ``RESECTIONLAB_REFERENCE_PATHS=occupancy-lookup`` answers through the
+        scalar lookup instead, the reference for this equality.
+        """
+        ids = np.asarray(ids, dtype=np.int64)
+        if reference_paths.use_reference('occupancy-lookup'):
+            return np.array([self[cell] for cell in ids.ravel().tolist()], dtype=np.int64).reshape(ids.shape)
+        return np.asarray(self[ids])
 
     def material_ids(self, indices):
         ids = np.asarray(indices, dtype=np.int64)

@@ -46,6 +46,7 @@ import math
 
 import numpy as np
 
+from . import reference_paths
 from .surgical_occupancy import MaterialOccupancy
 
 PROPERTY = 'brainShiftV1'
@@ -718,6 +719,17 @@ class ShiftedOccupancy(MaterialOccupancy):
         if np.isscalar(indices):
             return int(self._values(np.asarray([int(indices)]))[0])
         return self._values(np.asarray(indices, dtype=np.int64))
+
+    def values_many(self, ids):
+        """Values of a cover in one vectorised pass; ``_values`` is element-wise, so each equals ``self[int(i)]``.
+
+        ``RESECTIONLAB_REFERENCE_PATHS=occupancy-lookup`` answers through the
+        scalar lookup instead, the reference for this equality.
+        """
+        ids = np.asarray(ids, dtype=np.int64)
+        if reference_paths.use_reference('occupancy-lookup'):
+            return np.array([self[cell] for cell in ids.ravel().tolist()], dtype=np.int64).reshape(ids.shape)
+        return self._values(ids)
 
     def material_ids(self, indices):
         ids = np.unique(np.asarray(indices, dtype=np.int64).ravel())
