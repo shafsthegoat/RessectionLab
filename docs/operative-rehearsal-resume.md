@@ -107,6 +107,22 @@ closure. How it is built:
   liquid present)` between samples, new and unexplained liquid count as blood.
   A pair fails when gross gain reaches 1 mm³, 0.1 mm³ leaves the view, or the
   visible blood content rises by 0.1 mm³.
+- **Revision-2 defect, fixed in revision 3.** Revision 2 lets a sightline pass
+  a retained lining (it hides the tissue beneath, not the sightline above) but
+  never removes the lined wall cells from the seen set and reports no lined
+  count, so covered, possibly bleeding wall counts as seen in `fieldVisible`
+  and `wallSeenFraction`. Run 10's records (actions 2,144, 2,276 and 2,346; linings
+  of 1,676 and 721 mm²) were taken under it; they refused on other criteria
+  and keep replaying to their ids, so revision 2 is unchanged. Revision 3
+  (`closureReadiness: {revision: 3, ...}` on the windows and the record; a
+  record consumes only windows of its own revision) does not see a wall cell
+  whose source cell is under a retained lining or a placed patty
+  (`coveredCells`), reports it as `coveredWallCells` with the bed beneath
+  UNKNOWN, and counts it against the 0.90 coverage exactly as unseen wall.
+  `scripts/host_staged_operation.py` requests revision 3 for new runs
+  (`READINESS_REVISION`). Under revision 3 a lined cavity cannot pass on the
+  axial and angled views alone: the lining has to come out of the seen field
+  or the bed under it has to be judged by another observation.
 - The driver resumes a package from its embedded state in process (`--direct`,
   2.7 s) and writes bridge-format packages on the same branch; the bench
   re-executes them. Not done: the field-cover refusals that reject an injuring

@@ -248,3 +248,91 @@ def test_revision_one_records_are_unchanged_by_revision_two(scene):
     assert record['revision'] == 1 and record['passed'] and 'wallSeeable' not in record['criteria']
     assert readiness.TINT_PROPERTY not in engine.state
     assert all('closureWindow' not in row for row in engine.state['observations'])
+
+
+# --- Revision 3: wall under a cover is not seen ------------------------------------------------------
+
+def window3(engine, direction, revision=3, **kwargs):
+    return step(engine, operation='inspect', bedSiteRasMm=AIM, fieldOpticsRevision=2, fieldRadiusMm=4.,
+                duration=20., closureReadiness={'revision': revision, 'viewDirectionRas': direction})
+
+
+def assess3(engine, revision=3):
+    return engine.step({'slot': 'right', 'operation': 'assessClosure', 'duration': 0,
+                        'closureReadiness': {'revision': revision, 'guarded': True}})
+
+
+def _line_the_wall(engine, share=1.):
+    """A retained revision-3 haemostatic lining over ``share`` of the wall's source cells (as conform() records)."""
+    wall = readiness.wall_cells(engine, readiness._occupied(engine))
+    owner = engine.occupancy()
+    sources = sorted({int(c) for cell in wall.tolist() for c in owner.material_ids([int(cell)])})
+    covered = sources[:max(1, int(len(sources) * share))]
+    objects = engine.state['operativeExposureV1']['objects']
+    centre = engine.scene.points([covered[0]])[0]
+    objects.append({'id': f'hemostat-{len(objects) + 1}', 'body': 'field', 'kind': 'hemostat',
+                    'positionMm': centre.tolist(), 'status': 'intended-retained', 'heldBy': None, 'radiusMm': 1.25,
+                    'sourceCell': covered[0], 'anchorOffsetRasMm': [0., 0., 0.], 'fieldDressingRevision': 3,
+                    'fieldObservationIndex': 0, 'sheetAreaMm2': float(len(covered)), 'coveredCells': covered,
+                    'coveredAreaMm2': float(len(covered)), 'pressDwellSeconds': 1., 'coverReachMm': 30.})
+    return len(covered)
+
+
+def _directions(engine, revision):
+    stop(engine)
+    for direction in (AXIAL, _direction(30., 45.), _direction(30., 225.)):
+        for _ in range(2):
+            window3(engine, direction, revision)
+    assess3(engine, revision)
+    return latest(engine)
+
+
+def test_revision_3_does_not_see_a_lined_bleeding_wall_that_revision_2_counts_as_seen(scene):
+    records = {}
+    for revision in (2, 3):
+        engine = OozingCoupon(scene)
+        _line_the_wall(engine)
+        records[revision] = _directions(engine, revision)
+        assert records[revision]['engineLedger']['activeOozeSites'] > 0  # The bed beneath is still bleeding.
+    old, new = records[2]['criteria']['fieldVisible'], records[3]['criteria']['fieldVisible']
+    # The recorded revision-2 defect: the lined wall counts as seen.
+    assert old['passed'] and old['wallSeenFraction'] >= readiness.MIN_ASSESSABLE_FRACTION
+    assert not records[3]['passed'] and not new['passed']
+    assert new['coveredWallCells'] == new['wallCells'] > 0 and new['wallSeenFraction'] == 0.
+    assert new['bedBeneathCovered'] == 'UNKNOWN' and 'covered wall cells' in new['reason']
+    assert records[3]['revision'] == 3 and records[3]['engineLedger']['activeOozeSites'] > 0
+    sample = engine.state['observations'][-1]['closureWindow']['after']
+    assert sample['coveredWallCells'] == new['wallCells'] and sample['seenCells'] == 0
+    assert sample['bedBeneathCovered'] == 'UNKNOWN'
+
+
+def test_revision_3_counts_covered_wall_against_coverage_like_unseen_wall(scene):
+    engine = OpenCoupon(scene)
+    covered = _line_the_wall(engine, share=.3)
+    record = _directions(engine, 3)
+    visible = record['criteria']['fieldVisible']
+    assert visible['coveredWallCells'] > 0 and not visible['passed']
+    assert visible['wallSeenFraction'] <= 1 - visible['coveredWallCells'] / visible['wallCells'] + 1e-12
+    unlined = _directions(OpenCoupon(scene), 3)
+    assert unlined['passed'] and unlined['criteria']['fieldVisible']['coveredWallCells'] == 0
+    assert 'coveredWallCells' not in _directions(OpenCoupon(scene), 2)['criteria']['fieldVisible']
+    assert covered > 0
+
+
+def test_records_consume_only_windows_of_their_own_revision(scene):
+    engine = OpenCoupon(scene)
+    stop(engine)
+    for _ in range(2):
+        window3(engine, AXIAL, 2)
+    assess3(engine, 3)
+    assert 'only revision-3' in latest(engine)['criteria']['fieldVisible']['reason']
+    engine = OpenCoupon(scene)
+    stop(engine)
+    for _ in range(2):
+        window3(engine, AXIAL, 3)
+    assess3(engine, 2)
+    assert 'only revision-2' in latest(engine)['criteria']['fieldVisible']['reason']
+    outcome = OpenCoupon(scene).step({'slot': 'right', 'operation': 'inspect', 'bedSiteRasMm': AIM,
+                                      'fieldOpticsRevision': 2, 'fieldRadiusMm': 4., 'duration': 20.,
+                                      'closureReadiness': {'revision': 1, 'viewDirectionRas': AXIAL}})
+    assert outcome['status'] == 'rejected' and outcome['reasonCode'] == 'INVALID_CLOSURE_WINDOW_REQUEST'

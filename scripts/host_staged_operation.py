@@ -26,7 +26,7 @@ Stages (each saves a named checkpoint):
   pressed patty (revision 5), timed tamponade, retrieval and matched windows.
 * ``closure-ready``: irrigate until clear (bounded), the axial readiness pair,
   angled pairs only for wall it cannot see, and the engine's guarded closure
-  readiness record (revision 2). A refusal stops the run before closure.
+  readiness record (revision 3; run 10 used revision 2). A refusal stops the run before closure.
 
 Second engine batch (extent stages from stage 3): a closed sector stops work in
 that sector only; thin septa are taken first; the corticotomy is extended
@@ -1892,6 +1892,11 @@ READINESS_ATTEMPTS = 3
 ANGLED_TILT_DEG = 30.
 
 
+# Closure readiness revision for new runs: revision 3 does not count wall under a lining or patty as seen
+# (surgical_closure_readiness). Run 10 was recorded under revision 2, whose seen wall includes lined wall.
+READINESS_REVISION = 3
+
+
 class ClosureRefused(ValueError):
     """The engine's guarded readiness record did not pass; the run stops before closure with its reasons."""
 
@@ -1902,10 +1907,9 @@ def _ras_vector(live, vector):
 
 def readiness_look(live, hand, aim, radius, direction, seconds, label):
     """One opted-in readiness window (or a short look) along a table-frame view direction."""
-    from resectionlab.surgical_closure_readiness import REVISION_2
     action = {'slot': hand.side, 'operation': 'inspect', 'duration': float(seconds),
               'bedSiteRasMm': live.frame.ras_point(aim), 'fieldOpticsRevision': 2, 'fieldRadiusMm': float(radius),
-              'closureReadiness': {'revision': REVISION_2, 'viewDirectionRas': _ras_vector(live, direction)}}
+              'closureReadiness': {'revision': READINESS_REVISION, 'viewDirectionRas': _ras_vector(live, direction)}}
     live.step(label, action)
     row = live.view['observations'][-1]
     if row.get('actionNumber') != live.rows[-1]['index'] or 'closureWindow' not in row:
@@ -2054,7 +2058,7 @@ def closure_readiness(live, left, right, *, attempts=READINESS_ATTEMPTS):
                 "segmentation and its own tool path; the true residual is not observed.")
         live.step('Request the closure readiness record', {
             'slot': right.side, 'operation': 'assessClosure', 'duration': 0,
-            'closureReadiness': {'revision': 2, 'guarded': True, 'residualEstimateMm3': round(residual, 1),
+            'closureReadiness': {'revision': READINESS_REVISION, 'guarded': True, 'residualEstimateMm3': round(residual, 1),
                                  'note': note}})
         readiness = live.view['operatorObservationV1']['closureReadiness']['records'][-1]
         failed = sorted(k for k, v in readiness['criteria'].items() if not v['passed'])

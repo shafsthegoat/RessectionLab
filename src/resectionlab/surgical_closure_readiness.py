@@ -70,6 +70,26 @@ the cavity WALL along declared microscope directions instead of axial columns:
 * A pair fails when the visible liquid's level rises (the revision-1 return
   thresholds over the liquid on unblocked sightlines) or its blood content
   (share times visible volume) rises by ``BLOOD_RISE_TOLERANCE_MM3`` or more.
+
+Known defect of revision 2, kept for replay: ``hardware_blocked`` lets a
+sightline pass a revision-3 haemostatic lining (the lining hides the tissue
+beneath it, not the sightline above it), but ``window_sample`` never removes
+the lined wall cells from ``seen``, and revision 2 reports no lined count
+(revision 1 reported ``liningCoveredColumns``). So covered, possibly bleeding
+wall counts as seen in ``fieldVisible``/``wallSeenFraction``. Recordings exist
+under revision 2 (CTRL_1277 run 10, refused on other criteria) and their state
+ids depend on this behaviour, so it is not changed.
+
+Revision 3 (opt-in per record and per window; revisions 1 and 2 are unchanged)
+is revision 2 with that defect fixed: a wall cell whose source cell lies under
+a retained lining, a placed patty or any other placed or retained cover
+(``coveredCells`` of an object not carried or retrieved) is NOT seen. Each
+sample reports those cells as ``coveredWallCells`` with the bed beneath
+UNKNOWN, and they count against the coverage requirement exactly as unseen
+wall does. A revision-3 record consumes only revision-3 windows (and a
+revision-2 record only revision-2 windows). A cover that carries no
+``coveredCells`` (the revision-2 topical sheet, an unpressed patty) already
+blocks sightlines through ``hardware_blocked`` under both revisions.
 """
 from __future__ import annotations
 
@@ -111,7 +131,10 @@ _intracranial_memo = {}
 
 # Revision 2: angled readiness windows over the cavity wall and clear irrigation.
 REVISION_2 = 2
-REVISIONS = (REVISION, REVISION_2)
+# Revision 3: revision 2 with covered wall not seen (module docstring).
+REVISION_3 = 3
+REVISIONS = (REVISION, REVISION_2, REVISION_3)
+WINDOW_REVISIONS = (REVISION_2, REVISION_3)
 # assumed-research: a re-angled operating microscope looks into the cavity within this angle of the
 # entry normal (the declared outward grid direction).
 VIEW_TILT_LIMIT_DEG = 30.
@@ -180,8 +203,8 @@ def validate_window(engine, action):
     if set(action) != allowed:
         raise ValueError('CLOSURE_WINDOW_REQUIRES_DECLARED_FOOTPRINT_AND_OPTICS')
     request = action['closureReadiness']
-    if type(request) is not dict or set(request) != WINDOW_KEYS or request.get('revision') != REVISION_2 \
-            or type(request['revision']) is not int:
+    if type(request) is not dict or set(request) != WINDOW_KEYS or type(request.get('revision')) is not int \
+            or request['revision'] not in WINDOW_REVISIONS:
         raise ValueError('INVALID_CLOSURE_WINDOW_REQUEST')
     _, tilt = view_direction(engine, request)
     if tilt > VIEW_TILT_LIMIT_DEG + 1e-9:
@@ -462,8 +485,23 @@ def opaque_thickness_mm(scene):
     return float(scene.voxel_mm3) / float(scene.spacing[0] * scene.spacing[1])
 
 
-def window_sample(engine, aim, radius, direction):
-    """Which wall cells are seen along ``direction`` now, and the liquid on the unblocked sightlines."""
+def covered_wall(engine, wall):
+    """Wall cells whose source cell lies under a placed or retained cover (``coveredCells``); revision 3."""
+    covered = set()
+    for obj in engine.state.get('operativeExposureV1', {}).get('objects', ()):
+        if obj.get('coveredCells') and obj['status'] not in ('carried', 'retrieved'):
+            covered.update(int(c) for c in obj['coveredCells'])
+    if not covered or not len(wall):
+        return np.zeros(len(wall), dtype=bool)
+    occupancy = engine.occupancy()
+    return np.array([bool(set(occupancy.material_ids([int(cell)])) & covered) for cell in wall.tolist()], dtype=bool)
+
+
+def window_sample(engine, aim, radius, direction, revision=REVISION_2):
+    """Which wall cells are seen along ``direction`` now, and the liquid on the unblocked sightlines.
+
+    Revision 3 also removes covered wall (``covered_wall``) from the seen cells and reports it.
+    """
     scene = engine.scene
     view = np.asarray(direction, dtype=float) / np.linalg.norm(direction)
     outward = -view
@@ -497,6 +535,10 @@ def window_sample(engine, aim, radius, direction):
     geometric, in_field, unhindered, seen_cells = (any_face(~blocked), any_face(candidates), any_face(sightline),
                                                    any_face(clear_face))
     seen = seen_cells
+    covered = None
+    if revision == REVISION_3:
+        covered = covered_wall(engine, wall)
+        seen = seen_cells & ~covered
     # Liquid on unblocked sightlines is what the view attributes, whether or not it is clear.
     on_sight = pairs[sightline[pairs[:, 0]]] if len(pairs) else pairs
     liquid_cells = np.unique(on_sight[:, 1]) if len(on_sight) else np.zeros(0, dtype=np.int64)
@@ -506,21 +548,25 @@ def window_sample(engine, aim, radius, direction):
         for a, b, cell in zip(i.tolist(), j.tolist(), liquid_cells.tolist()):
             columns[(a, b)] = columns.get((a, b), 0.) + float(fluid[str(cell)])
     visible = math.fsum(columns.values())
-    return {'elapsedSeconds': engine.state['elapsedSeconds'], 'bindingDigest': binding(engine),
-            'wallCells': int(len(wall)), 'wallRuns': runs(wall), 'seenRuns': runs(wall[seen]),
-            'seenCells': int(seen.sum()), 'hiddenByGeometry': int((~geometric).sum()),
-            'outsideField': int((geometric & ~in_field).sum()), 'hiddenByHardware': int((in_field & ~unhindered).sum()),
-            'hiddenByLiquid': int((unhindered & ~seen).sum()), 'visibleLiquidMm3': visible,
-            'liquidColumns': [[a, b, v] for (a, b), v in sorted(columns.items())],
-            'tint': tint, 'opaqueBloodThicknessMm': opaque_thickness_mm(scene)}
+    sample = {'elapsedSeconds': engine.state['elapsedSeconds'], 'bindingDigest': binding(engine),
+              'wallCells': int(len(wall)), 'wallRuns': runs(wall), 'seenRuns': runs(wall[seen]),
+              'seenCells': int(seen.sum()), 'hiddenByGeometry': int((~geometric).sum()),
+              'outsideField': int((geometric & ~in_field).sum()), 'hiddenByHardware': int((in_field & ~unhindered).sum()),
+              'hiddenByLiquid': int((unhindered & ~seen_cells).sum()), 'visibleLiquidMm3': visible,
+              'liquidColumns': [[a, b, v] for (a, b), v in sorted(columns.items())],
+              'tint': tint, 'opaqueBloodThicknessMm': opaque_thickness_mm(scene)}
+    if covered is not None:
+        sample.update(coveredWallCells=int(covered.sum()), coveredRuns=runs(wall[covered]),
+                      bedBeneathCovered='UNKNOWN')
+    return sample
 
 
 def window(engine, action):
-    """The revision-2 block recorded with a readiness window's axial samples; ``sample`` is taken at each end."""
+    """The revision-2 or -3 block recorded with a readiness window's axial samples; ``sample`` is taken at each end."""
     vector, tilt = view_direction(engine, action['closureReadiness'])
     # Field-tint and window state are checked by the reference step only.
     engine.__dict__['_native_disabled'] = 'closure-readiness-v2'
-    return {'revision': REVISION_2, 'viewDirectionRas': vector.tolist(), 'tiltDeg': tilt}
+    return {'revision': action['closureReadiness']['revision'], 'viewDirectionRas': vector.tolist(), 'tiltDeg': tilt}
 
 
 def unseeable(engine, occupied, wall):
@@ -684,8 +730,10 @@ def _windows_v2(engine):
     return [found[n:n + 2] for n in range(0, len(found), 2)], None
 
 
-def _pair_problem(first, second):
+def _pair_problem(first, second, revision=REVISION_2):
     a, b = first['closureWindow'], second['closureWindow']
+    if a['revision'] != revision or b['revision'] != revision:
+        return f'A revision-{revision} record consumes only revision-{revision} readiness windows.'
     durations = [first['after']['elapsedSeconds'] - first['before']['elapsedSeconds'],
                  second['after']['elapsedSeconds'] - second['before']['elapsedSeconds']]
     if first.get('fieldOpticsRevision') != 2 or second.get('fieldOpticsRevision') != 2:
@@ -704,7 +752,7 @@ def _column_change_v2(before, after):
     return {ij: new.get(ij, 0.) - old.get(ij, 0.) for ij in sorted(old.keys() | new.keys())}
 
 
-def _field_criteria_v2(engine):
+def _field_criteria_v2(engine, revision=REVISION_2):
     """Criteria (b), (c), (d) and the unseeable-wall cap from angled window pairs bound to one state digest."""
     pairs, problem = _windows_v2(engine)
     names = ('footprintCoversCavity', 'fieldVisible', 'visibleReturn', 'wallSeeable')
@@ -720,7 +768,7 @@ def _field_criteria_v2(engine):
     digest = binding(engine)
     samples = [row['closureWindow'][phase] for row in windows for phase in ('before', 'after')]
     directions = [tuple(pair[0][1]['closureWindow']['viewDirectionRas']) for pair in pairs]
-    problem = next((p for p in (_pair_problem(pair[0][1], pair[1][1]) for pair in pairs) if p), None)
+    problem = next((p for p in (_pair_problem(pair[0][1], pair[1][1], revision) for pair in pairs) if p), None)
     if problem is None and len(set(directions)) != len(directions):
         problem = 'Each direction contributes one matched pair.'
     if problem is None and any(abs(later['before']['elapsedSeconds'] - earlier['after']['elapsedSeconds']) > 1e-6
@@ -765,7 +813,10 @@ def _field_criteria_v2(engine):
                               'hiddenByHardware': [row['closureWindow'][p]['hiddenByHardware'] for _, row in pair
                                                    for p in ('before', 'after')],
                               'tintShare': [row['closureWindow'][p]['tint']['bloodShareUpperBound'] for _, row in pair
-                                            for p in ('before', 'after')]})
+                                            for p in ('before', 'after')],
+                              **({'coveredWallCells': [row['closureWindow'][p]['coveredWallCells'] for _, row in pair
+                                                       for p in ('before', 'after')]}
+                                 if revision == REVISION_3 else {})})
         union = np.union1d(union, common)
     fraction = len(union) / total if total else 1.
     seen_ok = fraction >= MIN_ASSESSABLE_FRACTION - 1e-12
@@ -777,6 +828,14 @@ def _field_criteria_v2(engine):
                   'reason': (None if seen_ok else
                              f'Only {fraction:.2f} of the wall was seen; geometry, hardware or tinted liquid hid the '
                              'rest. Clear the field, irrigate until clear or add a direction.')}
+    if revision == REVISION_3:
+        covered = covered_wall(engine, wall)
+        visibility.update(
+            coveredWallCells=int(covered.sum()), bedBeneathCovered='UNKNOWN',
+            definition=visibility['definition'] + ' Wall under a placed or retained cover (lining, patty) is not seen.',
+            reason=(None if seen_ok else
+                    f'Only {fraction:.2f} of the wall was seen; geometry, hardware, tinted liquid or '
+                    f'{int(covered.sum())} covered wall cells (bed beneath UNKNOWN) hid the rest.'))
     hidden = unseeable(engine, occupied, wall)
     lost = wall[hidden]
     share = len(lost) / total if total else 0.
@@ -890,8 +949,8 @@ def record(engine, action):
     if not stopped:
         decision['problem'] = 'No recorded stop decision precedes this assessment.'
     revision = request['revision']
-    if revision == REVISION_2:
-        field = _field_criteria_v2(engine)
+    if revision in WINDOW_REVISIONS:
+        field = _field_criteria_v2(engine, revision)
     else:
         coverage, visibility, liquid = _field_criteria(engine)
         field = {'footprintCoversCavity': coverage, 'fieldVisible': visibility, 'visibleReturn': liquid}
@@ -900,13 +959,13 @@ def record(engine, action):
     passed = all(row['passed'] for row in criteria.values())
     elapsed = engine.state['elapsedSeconds']
     ledger = _ledger(engine)
-    if revision == REVISION_2 and TINT_PROPERTY in engine.state:
+    if revision in WINDOW_REVISIONS and TINT_PROPERTY in engine.state:
         ledger['fieldTintLedger'] = copy.deepcopy(engine.state[TINT_PROPERTY])
     entry = {'revision': revision, 'provenance': 'engine-assessment-of-recorded-evidence',
              'actionNumber': len(engine.actions) + 1, 'elapsedSeconds': elapsed,
              **({'limitations': 'Gates on observable criteria only; the field tint is the fluid ledger\'s one '
                                 'uniform mixture (an upper bound), not a local composition.'}
-                if revision == REVISION_2 else {}),
+                if revision in WINDOW_REVISIONS else {}),
              'guarded': request['guarded'], 'passed': passed, 'criteria': criteria,
              'bindingDigest': binding(engine), 'validUntilElapsedSeconds': elapsed + VALIDITY_SECONDS,
              'engineLedger': ledger,

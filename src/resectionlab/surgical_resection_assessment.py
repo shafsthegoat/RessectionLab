@@ -272,13 +272,13 @@ def inspect_field(engine, action, duration, check):
     before = _visible_field(engine, columns, center, hardware=hardware, footprint_columns=listed)
     closure = None
     if 'closureReadiness' in action:
-        # An opted-in readiness window (surgical_closure_readiness revision 2). The engine's readiness
+        # An opted-in readiness window (surgical_closure_readiness revision 2 or 3). The engine's readiness
         # route passes no duration, so the validated window duration is read here.
         from . import surgical_closure_readiness as readiness
         duration = float(action['duration'])
         closure = readiness.window(engine, action)
         closure['before'] = readiness.window_sample(engine, action['bedSiteRasMm'], radius,
-                                                    closure['viewDirectionRas'])
+                                                    closure['viewDirectionRas'], closure['revision'])
     key = action['slot']
     slot = engine.state['slots'][key]
     p, q = np.asarray(slot['position']), np.asarray(slot['quaternion'])
@@ -293,7 +293,8 @@ def inspect_field(engine, action, duration, check):
                    'actionNumber': len(engine.actions) + 1, 'aimRasMm': action['bedSiteRasMm'],
                    'radiusMm': radius, 'sampleColumns': len(columns), 'before': before, 'after': after}
     if closure is not None:
-        closure['after'] = readiness.window_sample(engine, action['bedSiteRasMm'], radius, closure['viewDirectionRas'])
+        closure['after'] = readiness.window_sample(engine, action['bedSiteRasMm'], radius, closure['viewDirectionRas'],
+                                                   closure['revision'])
         observation['closureWindow'] = closure
     if hardware:
         observation['fieldOpticsRevision'] = FIELD_OPTICS_REVISION
