@@ -307,7 +307,17 @@ copy at every journaled step, forces a journal rollback on the live engine and
 requires the journal-restored state id to equal the copy's; tests force real
 refusals (tissue contact, tool collision, protected structure through a legacy
 guard-partial restore, injury mode with rigid refusals) in narrow-only and
-free-flight runs at intervals 1, 3, 8 and unbounded. A latent quirk is kept
+free-flight runs at intervals 1, 3, 8 and unbounded. Under verification a real
+refusal is checked as well: the state the journal restores after the refused,
+partly executed substep (or free-flight run) must have the id of the copy taken
+before it, so a write the refused substep made before raising cannot survive
+the rollback; one placed-object refusal (a suction move into a dural retaining
+stay on the CTRL_1277 run 9 haemostasis checkpoint) is a test that skips
+without the local data. A journal replay that raises anything is
+`JournalDiverged` (a `RuntimeError` with the cause chained), never a rejected
+action: `_prepare_step` turns only `ValueError`, `KeyError`, `TypeError` and
+`OverflowError` into refusals, and before this a `KeyError` or `TypeError` in a
+replay would have been reported as an ordinary refusal. A latent quirk is kept
 as it was: after a free-flight refusal the trajectory loop keeps reading the
 pre-rollback world-clock dict to split later runs at tick boundaries (it only
 decides where broad-phase runs end; changing it would change revision-2 ids).

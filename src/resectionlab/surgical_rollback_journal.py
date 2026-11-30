@@ -32,7 +32,16 @@ makes every journaled substep also take the reference copy, force a journal
 rollback on the live engine, and assert that the journal-restored state id is
 the copy's. The run then continues on the live objects (whose shared ledgers
 now hold the replayed entries), so a verified run's later ids are compared
-with the unverified run's as well.
+with the unverified run's as well. A real refusal is checked too: the state
+the journal restores after a refused, partly executed substep (or free-flight
+run) must have the id of the reference copy taken before that substep, so
+writes the refused substep made before raising cannot survive the rollback.
+
+A journal replay that raises anything (not only ``ValueError``) is
+non-determinism, never a refusal: it is raised as ``JournalDiverged`` (a
+``RuntimeError``, which ``SurgicalEngine._prepare_step`` does not turn into a
+rejected action) with the cause chained. A cancellation check failing during
+the replay is passed through unchanged.
 ``RESECTIONLAB_REFERENCE_PATHS=rollback-journal`` (or a replaced checkpoint
 helper, or the ``rollback`` reference) keeps the per-substep copy.
 """
@@ -46,7 +55,8 @@ REFERENCE = 'rollback-journal'
 INTERVAL = 8
 
 _verify = [os.environ.get('RESECTIONLAB_VERIFY_ROLLBACK_JOURNAL', '') not in ('', '0')]
-_counters = {'checkpoints': 0, 'journaled': 0, 'rollbacks': 0, 'replayed': 0, 'verified': 0}
+_counters = {'checkpoints': 0, 'journaled': 0, 'rollbacks': 0, 'replayed': 0, 'verified': 0,
+             'verifiedRefusals': 0}
 
 
 def counters():
@@ -66,7 +76,12 @@ def verify(enabled=None):
 
 
 class JournalDiverged(RuntimeError):
-    """A replayed substep raised, or a verified rollback left a different state id."""
+    """A replayed substep raised, or a verified rollback left a different state id.
+
+    Never a refusal: it must reach the caller as an error (``_prepare_step``
+    converts only ``ValueError``, ``KeyError``, ``TypeError`` and
+    ``OverflowError`` into rejected actions).
+    """
 
 
 class Journal:
@@ -78,6 +93,7 @@ class Journal:
         self.base = None
         self.entries = []
         self.cost = 0
+        self.expected = None
 
     def before(self):
         """Ensure a rollback copy (refreshed once the journal reaches ``interval``)."""
@@ -87,8 +103,7 @@ class Journal:
             self.entries = []
             self.cost = 0
             _counters['checkpoints'] += 1
-        if _verify[0]:
-            self._verify()
+        self.expected = self._verify() if _verify[0] else None
 
     def record(self, replay, cost=1):
         """Journal an accepted step: ``replay()`` re-executes it on the state it started from."""
@@ -111,18 +126,27 @@ class Journal:
         engine.state = state
         _restore_ledgers(restore)
         _counters['rollbacks'] += 1
+        from .surgical_engine import _OperationCheckFailed
         try:
             for replay in self.entries:
                 replay()
                 _counters['replayed'] += 1
-        except ValueError as error:
-            raise JournalDiverged('ROLLBACK_JOURNAL_REPLAY_REFUSED: ' + str(error)) from error
+        except _OperationCheckFailed:
+            raise
+        except Exception as error:  # noqa: BLE001 - any replay failure is divergence, never a refusal
+            raise JournalDiverged(f'ROLLBACK_JOURNAL_REPLAY_REFUSED: {type(error).__name__}: {error}') from error
         finally:
             restored = engine.state
             engine.__dict__.clear()
             engine.__dict__.update(attributes)
             engine.state = restored
         if not keep:
+            if self.expected is not None:
+                found = engine.state_id
+                if found != self.expected:
+                    raise JournalDiverged(f'ROLLBACK_JOURNAL_DIVERGED_AFTER_REFUSAL: copy {self.expected} journal {found}')
+                _counters['verifiedRefusals'] += 1
+            self.expected = None
             self.base = None
             self.entries = []
             self.cost = 0
@@ -142,6 +166,7 @@ class Journal:
         # live sub-objects behave exactly as without verification.
         engine.state = live
         _counters['verified'] += 1
+        return expected
 
 
 def _state_id(engine, state):

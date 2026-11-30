@@ -1,11 +1,13 @@
 """Engine-speed stage 3: unchanged-world scopes, the rollback journal, the batched shaft recheck and forks.
 
-Generated fixtures only (the stepping-revision-2 fixture of
-test_surgical_world_clock); no acquired anatomy. The real operation's
+Generated fixtures (the stepping-revision-2 fixture of
+test_surgical_world_clock), plus one placed-object refusal on the local
+CTRL_1277 run 9 checkpoint that skips when that data is absent. The real operation's
 evidence (every recorded id, the dual-run journal check on every substep of
 the frozen workloads) is in docs/rehearsal-performance.md.
 """
 import copy
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -367,3 +369,84 @@ def test_the_split_clone_copies_exactly_as_the_reference_clone(monkeypatch):
     for engine in (split, whole):
         assert engine.state['aliased'][0] is engine.state['aliased'][1]
         assert engine.state['aliased'][0] is not parent.state['aliased'][0]
+
+
+# ---------------------------------------------------------------------------
+# Journal replay failures and refusal-time verification
+
+
+@pytest.mark.parametrize('failure', [KeyError, TypeError, ValueError])
+def test_a_journal_replay_that_raises_is_divergence_never_a_refusal(monkeypatch, narrow_only, journal_interval, failure):
+    journal_interval(10 ** 6)
+    narrow_only()
+    original = rollback_journal.Journal.record
+
+    def broken(self, replay, cost=1):
+        def replay_raises():
+            raise failure('replay state missing')
+        original(self, replay_raises, cost)
+    monkeypatch.setattr(rollback_journal.Journal, 'record', broken)
+    engine = prepared()
+    before, count = engine.state_id, len(engine.actions)
+    with pytest.raises(rollback_journal.JournalDiverged, match='ROLLBACK_JOURNAL_REPLAY_REFUSED') as caught:
+        act(engine, 'move', path=INTO_TISSUE, duration=1.)
+    assert isinstance(caught.value.__cause__, failure) and failure.__name__ in str(caught.value)
+    assert engine.state_id == before and len(engine.actions) == count  # Nothing published.
+
+
+def test_verification_checks_the_state_restored_after_a_refused_partial_substep(monkeypatch, narrow_only,
+                                                                               journal_interval):
+    journal_interval(10 ** 6)
+    narrow_only()
+    previous = rollback_journal.verify()
+    rollback_journal.verify(True)
+    try:
+        rollback_journal.reset_counters()
+        engine = prepared()
+        result = act(engine, 'move', path=INTO_TISSUE, duration=1.)
+        assert result['status'] == 'partial' and rollback_journal.counters()['verifiedRefusals'] == 1
+        # A rollback that loses a journaled substep only on a real refusal (clean-boundary checks replay the full
+        # journal) is caught at the refusal, not silently published.
+        original = rollback_journal.Journal.rollback
+
+        def lossy(self, *, keep=False):
+            if not keep:
+                self.entries = self.entries[:-1]
+            return original(self, keep=keep)
+        monkeypatch.setattr(rollback_journal.Journal, 'rollback', lossy)
+        with pytest.raises(rollback_journal.JournalDiverged, match='DIVERGED_AFTER_REFUSAL'):
+            act(prepared(), 'move', path=INTO_TISSUE, duration=1.)
+    finally:
+        rollback_journal.verify(previous)
+
+
+REAL_OPERATION = Path(__file__).resolve().parents[1] / 'testcases/outputs/surgical-realism-20261129/operation'
+
+
+@pytest.mark.skipif(not (REAL_OPERATION / 'run9/haemostasis.ressectionlab').exists(),
+                    reason='needs the local CTRL_1277 run 9 packages (testcases/, not in Git)')
+def test_a_placed_object_refusal_on_the_real_case_restores_the_copy_state(monkeypatch):
+    """A suction move into a placed dural retaining stay (operative scene, stepping revision 2): the journal
+    rollback after the refused substep equals the per-substep copy, and the dual-run check verifies it."""
+    from scripts.engine_segment_bench import expected_ids, load_package, start_from_checkpoint
+    package = REAL_OPERATION / 'run9/last-accepted.ressectionlab'
+    scene, record, _ = load_package(package)
+    expected = expected_ids(package, record)
+
+    def make():
+        engine, start = start_from_checkpoint(scene, record, REAL_OPERATION / 'run9/haemostasis.ressectionlab', expected)
+        world_clock.configure(engine, 10)
+        for action in record['actions'][start:start + 3]:  # Place the suction and move it into the cavity.
+            assert engine.step(action)['status'] == 'accepted'
+        return engine
+
+    def run(engine):
+        stay = next(o for o in engine.state['operativeExposureV1']['objects'] if o['id'] == 'retaining-stay-2')
+        slot = engine.state['slots']['left']
+        result = engine.step({'slot': 'left', 'operation': 'move', 'duration': 1.,
+                              'path': [{'position': slot['position'], 'quaternion': slot['quaternion']},
+                                       {'position': stay['positionMm'], 'quaternion': slot['quaternion']}]})
+        return {k: result[k] for k in ('status', 'reason', 'completedFraction', 'stateId')}
+    result, journaled, verified = compare_rollbacks(monkeypatch, make, run)
+    assert result['status'] == 'partial' and result['reason'] == 'OPERATIVE_PLACED_OBJECT_COLLISION:retaining-stay'
+    assert journaled['replayed'] >= 1 and verified['verifiedRefusals'] == 1
