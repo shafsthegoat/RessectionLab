@@ -327,9 +327,10 @@ def prepare(engine, action, check):
         return NotImplemented
     # The resident actor predates clinician assessments. Use one reference
     # contract for recording them and rejecting malformed/nonoperative requests.
-    if isinstance(action, dict) and (action.get('operation') == 'assessResection'
+    if isinstance(action, dict) and (action.get('operation') in ('assessResection', 'assessClosure')
             or any(key in action for key in ('assessment', 'bedSiteRasMm', 'surveyDuralOpening', 'fieldOpticsRevision',
-                                             'fieldDressingRevision', 'fieldObservationIndex'))):
+                                             'fieldDressingRevision', 'fieldObservationIndex', 'fieldRadiusMm',
+                                             'closureReadiness', 'sheetAreaMm2'))):
         detach(engine)
         return NotImplemented
     from .surgical_native_control import native_stop_token, translate_native_stop

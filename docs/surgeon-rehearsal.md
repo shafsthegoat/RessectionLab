@@ -108,8 +108,9 @@ non-target brain only within 7 mm above the tumour in its own column: through
 one corticotomy a straight aspirator cannot undercut a tumour that widens below
 its top without opening that roof, and the run reports what it removed. The
 cavity wall is then worked at 0.4 power on a 1 mm raster. The cavity is
-irrigated and suctioned and a counted cottonoid is placed and retrieved. No
-wound port exists for bipolar sealing. Closure returns the dura and scalp about
+irrigated and suctioned and a counted cottonoid is placed and retrieved. On
+scenes with `vesselBleedingV1`, bipolar seals a modeled vessel wound or
+tumour-bed ooze it touches (see the staged continuation below). Closure returns the dura and scalp about
 their hinges and sutures their anchors, and replaces and fixes the bone flap.
 The provenance and assumptions of the host anatomy are listed in the
 [toolbox API](surgical-toolbox-api.md#generated-scalp-bone-and-dura-exposure).
@@ -168,6 +169,101 @@ tract label, 23.0–26.5 mm lateral to the aspirator axis. None of the 79 mm³
 removed from brain and generated rim had a named tract membership. This
 inconsistency between source estimates limits interpretation of the memberships
 as anatomical injury. It remains visible in the debrief.
+
+### Staged continuation from a paused bed
+
+`scripts/host_staged_operation.py` continues a rehearsal that paused for
+reassessment (`run PAUSED.ressectionlab --resume --landmarks L.json --output NEW
+[--cache DIR]` with `rehearse_host_glioma.py`; a stage checkpoint such as
+`resection-stage-2`, `stage-5-wet` or `stage-5-controlled` resumes the same
+way, inside the stage it was saved in). The scripted operator plans from the
+case's exact segmentation with no segmentation error; only registration error
+and intra-operative shift are modelled. Its plan target, vessel estimate,
+tool-path tissue mask, shaft clearance and cavity-shape check read the scene's
+exact labels, so its residual estimate is close to the hidden truth. Its
+stages are:
+
+1. **Paused field.** The operator surveys the pooled bed and tries the left
+   Frazier. Where the lumen cannot reach the pool, the recorded decision is to
+   open the planned corridor first; its note quotes only the gains of the
+   recorded 20 s looks.
+2. **Re-registration.** Visible cortex 5–10 mm from the corticotomy is compared
+   with the preoperative cortical top (the sag), the tracked pointer reads the
+   image at the corridor and the subcortical probe advances, energised, to
+   contact. The plan moves the preoperative contour down by 0.8 of the measured
+   surface sag, rounded to whole grid cells (4 mm, four 1 mm cells, for a
+   5 mm sag).
+3. **Corridor and stages.** CUSA V4 lines run through one pivot halfway
+   between the observed cortex and the lesion roof: six vertical neck lines
+   (a 6 mm neck for the suction lumen), then pivot-fan stages at tilt rings
+   0 and 7° (stage 1) and 14° (stage 2). Extent-stage lines may tilt up to 42°.
+   The tip runs from 3 mm above the cortex to the deepest point where
+   its centre stays 2 mm inside the planned extent (the preoperative contour
+   less cells within 3 mm of a tract estimate outside the lesion and vessel
+   cells), retraces with the tip running and turns only above the cortex.
+   Within 4.5 mm of a vessel estimate the tip runs, and retraces, at the
+   profile's sparing amplitude, where vessel walls take no dose. Partial
+   strokes are accepted progress: the next action continues from the
+   accepted tip. For tilts above 14° the idle assistant parks beyond the
+   handpiece sweep; a meeting with the other hand stops fragmentation, backs
+   the tip out with suction only, parks the other hand and re-enters once,
+   after which the line is recorded as skipped. After the central core, extent stages aim lines from a
+   3 mm disc of origins at the pivot depth (a corticotomy cone of up to 6 mm,
+   widened to a 5 mm disc and an 8 mm cone after the first extent stage)
+   at the planned extent the operator's own tool path has not yet swept,
+   septa first, worked centre outward. A line is worked only if it would open
+   at least 12 mm³ of that extent; a stage with no such line stops the
+   resection as limited exposure. After each stage the operator's cavity
+   is checked for separate components and retained walls under 3 cells, and a
+   field-control pass (suction, a pressed patty for 6 min, suction, a 5 s look)
+   is saved as a `stage-N-wet` / `stage-N-controlled` checkpoint pair. The
+   number of extent stages (four) is a declared time budget, not a stop rule;
+   when it is spent the stop is recorded as `declared-budget-spent` (category
+   operator time budget) with the uncovered extent left in place and measured
+   in the debrief.
+4. **Stage review.** Suction (the Frazier where its lumen fits, otherwise the
+   aspirator's own suction at zero amplitude in the tunnel it cut), a 5 s
+   look, a navigation reading and a subcortical estimate at the wall of the
+   worked line nearest a tract estimate outside the lesion. A reading inside
+   the 3 mm stop band closes that ±40° sector. The engine's raw probe distance,
+   which is zero inside the lesion where the source arcuate mask overlaps the
+   generated tumour, is recorded beside it.
+5. **Haemostasis.** Suction, matched 20 s windows, wet bipolar on recurring
+   visible columns, a conforming haemostatic lining (field dressing revision
+   3), a pressed cottonoid patty (revision 5) held for a timed tamponade and
+   retrieved for the count (re-read where the engine shows it, retried once,
+   a failed retrieval recorded), then a suction sweep of every worked tunnel.
+   Lining and patty spread only through the vacated cells, 6-connected from
+   the delivery face and at most 30 mm along that open path, and cover and
+   press only wall cells face-adjacent to it: a sheet in one tunnel never acts
+   across a septum. The superseded patty law (revision 4) walked from wall cell
+   to wall cell and could cross a thin septum; it is kept only so recorded
+   episodes replay.
+6. **Closure readiness.** After a recorded stop decision: suction, two
+   consecutive 20 s windows over a footprint that must contain every column
+   of the current cavity (removed intracranial tissue at its shifted position),
+   and an `assessClosure` action (guarded). At every window end at least 0.9
+   of the footprint columns and of the cavity columns must be seen; hardware
+   and pooled liquid both count against that. Each window reports the signed
+   change of every column whose liquid the view attributes: the gross gain and
+   largest column gain stay under 1 mm³, and a net loss (liquid draining into
+   volume the view cannot see) under 0.1 mm³. The record is bound to a digest
+   of the removed cells and vessel wound identifiers and is valid for 120 s
+   of simulated time; every closure transition taken while the dural opening is
+   uncovered is checked against it. The engine ledger (open wounds, blocked
+   reservoirs, active ooze) is recorded beside the record but never decides
+   closure and never reaches the operator. Closure over bleeding the windows did
+   not show is recorded as unseen bleeding, a postoperative haematoma risk in
+   the debrief.
+
+The lining, patty and readiness laws are documented in their source modules,
+`src/resectionlab/surgical_cavity_lining.py` and
+`src/resectionlab/surgical_closure_readiness.py`. They are opt-in by action
+field (revision 2 dressings and every episode without these fields keep their
+committed law and state identities), and every constant is assumed-research.
+The view's `displayFieldPoolsV1` (gravity unit and per-pool free-surface
+level) is built from the whole fluid inventory for drawing only; it is not an
+operator observation.
 
 The scenario starts a 60 s settling clock at physical dural opening and uses the recorded head orientation. Its six equal increments reach a maximum assumed sag of 5 mm. On the first integrated run the first 0.83 mm increment occurred with zero added or removed fluid. Suction records mixed fluid. CSF loss, brain compliance and cavity collapse are unmeasured on CTRL_1277. The operator can repeat a surface inspection before entering the cortex and compare the same unobscured physical columns. This comparison measures the height at the column and cannot identify an individual tissue point.
 

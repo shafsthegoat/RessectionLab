@@ -47,8 +47,12 @@ class Field:
         return np.isin(self.labels, ids)
 
 
-def _survey(live, hand, aim, *, opening=False, interval=.1):
-    """A timed axial field look from the same surgeon-facing observation available after replay."""
+def _survey(live, hand, aim, *, opening=False, interval=.1, radius=None):
+    """A timed axial field look from the same surgeon-facing observation available after replay.
+
+    ``radius`` opts in to a wider recorded footprint (fieldRadiusMm); without
+    it every look keeps the historical 3 mm footprint and its action fields.
+    """
     from resectionlab import surgical_resection_assessment as field_inspection
     action = {'slot': hand.side, 'operation': 'inspect', 'duration': interval,
               'bedSiteRasMm': live.frame.ras_point(aim)}
@@ -57,6 +61,8 @@ def _survey(live, hand, aim, *, opening=False, interval=.1):
     optics = getattr(field_inspection, 'FIELD_OPTICS_REVISION', 1)
     if optics >= 2:
         action['fieldOpticsRevision'] = 2
+    if radius is not None:
+        action['fieldRadiusMm'] = float(radius)
     if opening:
         action['surveyDuralOpening'] = True
     live.step('Survey the exposed field' if opening else 'Observe local fluid with suction off', action)

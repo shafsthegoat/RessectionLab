@@ -110,7 +110,7 @@ LIMITS = (
     'Tumour ooze is a per-area rate with exponential decay; brain parenchyma does not ooze.',
 )
 OOZE_FIELDS = ('faceBits', 'activeAreaMm2', 'outletCell', 'stoppedBy', 'doseActivationSeconds', 'lossMm3')
-STOPPED = {0: None, 1: 'bipolar', 2: 'haemostatic-dressing'}
+STOPPED = {0: None, 1: 'bipolar', 2: 'haemostatic-dressing', 3: 'tamponade'}
 _DIRECTIONS = tuple((axis, sign) for axis in range(3) for sign in (-1, 1))
 _index_cache = OrderedDict()
 _calibre_cache = OrderedDict()
@@ -660,6 +660,8 @@ def _dressing_cover(engine):
             continue
         if obj.get('status') not in ('placed', 'intended-retained'):
             continue
+        if obj.get('fieldDressingRevision') == 3:
+            continue  # A conforming lining acts through its covered cells (surgical_cavity_lining).
         if 'fieldDressingRevision' in obj:
             from .surgical_field_dressing import position
             centre = position(engine, obj)
@@ -812,6 +814,10 @@ def tick(engine, dt):
         _deposit(engine, s, identifier, wound['cells'], amount, occupancy, flow)
     ooze = s['oozeCells']
     if ooze:
+        from . import surgical_cavity_lining as lining
+        if lining.any_cover(engine):
+            # Opt-in pressure and lining response; absent these objects nothing changes.
+            lining.press_ooze(engine, ooze, dt, _axis_areas(engine))
         tau = q['tumourOozeDecaySeconds']; decay = math.exp(-dt / tau)
         keys = sorted(ooze, key=int)
         covered = _covered(engine, cover, [int(k) for k in keys]) if cover else None
@@ -829,10 +835,15 @@ def tick(engine, dt):
             per_outlet[(entry[2], int(key))] += amount
             s['tumourOozeMm3'] += amount; s['bloodLossMm3'] += amount; rate += amount / dt
         from .surgical_brain_shift import current_cells
-        for (source_outlet, cell), amount in sorted(per_outlet.items()):
+        ordered = sorted(per_outlet.items())
+        # Batched current cells and occupancy, read in the same sorted order as
+        # the per-outlet form; neither changes while blood is deposited.
+        outlets = current_cells(engine, [source_outlet for (source_outlet, _), _ in ordered]).tolist() if ordered else []
+        filled = (np.asarray(occupancy[np.asarray(outlets, dtype=np.int64)]) != 0).tolist() if outlets else []
+        for ((source_outlet, cell), amount), outlet, blocked in zip(ordered, outlets, filled):
             # The recorded outlet is the removed source cell; blood appears where it lies now.
-            outlet = int(current_cells(engine, [source_outlet])[0])
-            if not occupancy[outlet]:
+            outlet = int(outlet)
+            if not blocked:
                 k = str(outlet)
                 if amount > 0. and fluid_source.PROPERTY in engine.state:
                     fluid_source.deposit_blood(engine.state)

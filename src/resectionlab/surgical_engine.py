@@ -1008,9 +1008,11 @@ class SurgicalEngine:
         return result
 
     def _validate(self, action):
-        if not isinstance(action, dict) or set(action) - {'slot', 'operation', 'instrument', 'pose', 'path', 'parameters', 'duration', 'position', 'mechanicsRevision', 'clockRevision', 'maneuverPhase', 'assessment', 'bedSiteRasMm', 'surveyDuralOpening', 'fieldOpticsRevision', 'fieldDressingRevision', 'fieldObservationIndex', 'vesselLumenBreachRevision'}:
+        if not isinstance(action, dict) or set(action) - {'slot', 'operation', 'instrument', 'pose', 'path', 'parameters', 'duration', 'position', 'mechanicsRevision', 'clockRevision', 'maneuverPhase', 'assessment', 'bedSiteRasMm', 'surveyDuralOpening', 'fieldOpticsRevision', 'fieldDressingRevision', 'fieldObservationIndex', 'vesselLumenBreachRevision', 'fieldRadiusMm', 'closureReadiness', 'sheetAreaMm2'}:
             raise ValueError('Unsupported action fields')
         if action.get('slot') not in self.state['slots']: raise ValueError('Choose left or right instrument slot')
+        if 'sheetAreaMm2' in action and 'fieldDressingRevision' not in action:
+            raise ValueError('SHEET_AREA_REQUIRES_FIELD_COVER_REVISION')
         if 'vesselLumenBreachRevision' in action:
             from .surgical_vessel_lumen import validate_breach_action
             validate_breach_action(self, action)
@@ -1022,12 +1024,17 @@ class SurgicalEngine:
             validate(self, action)
             if len(self.actions) >= MAX_STEPS: raise ValueError('Action limit reached; save and start a new episode')
             return 0., []
+        if action.get('operation') == 'assessClosure' or 'closureReadiness' in action:
+            from .surgical_closure_readiness import validate as validate_closure
+            validate_closure(self, action)
+            if len(self.actions) >= MAX_STEPS: raise ValueError('Action limit reached; save and start a new episode')
+            return 0., []
         if 'assessment' in action:
             raise ValueError('RESECTION_ASSESSMENT_REQUIRES_ASSESSMENT_ACTION')
         if 'bedSiteRasMm' in action:
             from .surgical_resection_assessment import validate_field_inspection
             validate_field_inspection(self, action)
-        elif 'surveyDuralOpening' in action or 'fieldOpticsRevision' in action:
+        elif 'surveyDuralOpening' in action or 'fieldOpticsRevision' in action or 'fieldRadiusMm' in action:
             raise ValueError('FIELD_SURVEY_REQUIRES_LOCAL_INSPECTION')
         if action.get('operation') not in {'place', 'move', 'activate', 'deactivate', 'apply', 'hold', 'grasp', 'release', 'exchange', 'withdraw', 'extract', 'inspect', 'configure', 'position', 'bladeManeuver'}:
             raise ValueError('Unsupported instrument operation')
@@ -1149,6 +1156,10 @@ class SurgicalEngine:
                     result = candidate._execute(copy.deepcopy(action), duration, points, check=check)
             else:
                 result = candidate._execute(copy.deepcopy(action), duration, points, check=check)
+            if 'closureReadinessV1' in candidate.state and result['status'] != 'rejected':
+                # Opt-in only: absent a readiness record no closure action is checked.
+                from .surgical_closure_readiness import check_transition
+                check_transition(self, candidate, action)
         except _OperationCheckFailed as interrupted:
             raise interrupted.cause from None
         except (ValueError, KeyError, TypeError, OverflowError) as error:
@@ -1206,6 +1217,9 @@ class SurgicalEngine:
         if op == 'assessResection':
             from .surgical_resection_assessment import record
             return record(self, action['assessment'])
+        if op == 'assessClosure':
+            from .surgical_closure_readiness import record as record_closure
+            return record_closure(self, action)
         if 'bedSiteRasMm' in action:
             from .surgical_resection_assessment import inspect_field
             return inspect_field(self, action, duration, check)
@@ -2021,6 +2035,8 @@ class SurgicalEngine:
             cranial['operativeExposureV1'] = summary(self)
             if 'resectionAssessmentV1' in self.state:
                 cranial['resectionAssessmentV1'] = copy.deepcopy(self.state['resectionAssessmentV1'])
+            if 'closureReadinessV1' in self.state:
+                cranial['closureReadinessV1'] = copy.deepcopy(self.state['closureReadinessV1'])
             if hasattr(self, '_bone_rest'):
                 from .surgical_bone_rest import public_view
                 cranial['operativeExposureV1']['boneRest'] = public_view(self)
@@ -2053,6 +2069,11 @@ class SurgicalEngine:
             if self.state['fluid']:
                 from .surgical_field_film import view as field_film_view
                 operator_view.update(field_film_view(self, identity))
+        if self._operative and 'patientPosition' in self.state:
+            # Display only (displayFieldPoolsV1): gravity and free-surface levels from the whole fluid
+            # inventory, cached per state; not an operator observation and no state is written.
+            from .surgical_field_pools import view as field_pools_view
+            operator_view.update(field_pools_view(self, identity))
         if _include_operator and self._operative and ('lastSurfaceFluidInspection' in self.state or 'resectionAssessmentV1' in self.state or
                 ('hostRehearsalV1' in self.scene.properties and
                  self.scene.properties.get('functionalMappingV1', {}).get('responseMode') == 'anatomy-only')):

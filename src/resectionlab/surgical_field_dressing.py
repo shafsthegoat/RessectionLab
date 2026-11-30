@@ -10,11 +10,11 @@ from .surgical_resection_assessment import _field_columns, _visible_field
 REVISION = 1
 
 
-def site(engine):
+def site(engine, *, allow_outstanding=False):
     """Last actually seen face. Availability says nothing about flow or what tissue lies there."""
     if not engine._operative or 'vesselBleedingV1' not in engine.scene.properties or not exposure._access(engine):
         return None
-    if exposure._outstanding(engine, 'hemostat'):
+    if not allow_outstanding and exposure._outstanding(engine, 'hemostat'):
         return None
     index = engine.state.get('lastSurfaceFluidInspection')
     if index is None:
@@ -35,12 +35,19 @@ def site(engine):
 
 
 def validate(engine, action):
-    if (set(action) != {'slot', 'operation', 'duration', 'pose', 'fieldDressingRevision', 'fieldObservationIndex'}
+    from . import surgical_cavity_lining as lining
+    revision = action.get('fieldDressingRevision')
+    covering = type(revision) is int and revision in lining.REVISIONS
+    expected = {'slot', 'operation', 'duration', 'pose', 'fieldDressingRevision', 'fieldObservationIndex'}
+    if (set(action) != (expected | {'sheetAreaMm2'} if covering else expected)
             or action['operation'] != 'apply' or type(action['fieldDressingRevision']) is not int
-            or action['fieldDressingRevision'] not in (REVISION,sheet.REVISION) or type(action['fieldObservationIndex']) is not int
+            or action['fieldDressingRevision'] not in (REVISION, sheet.REVISION, *lining.REVISIONS)
+            or type(action['fieldObservationIndex']) is not int
             or type(action['duration']) not in (int, float)):
         raise ValueError('INVALID_FIELD_DRESSING_ACTION')
-    observed = site(engine)
+    if covering:
+        lining.validate(engine, action)
+    observed = site(engine, allow_outstanding=covering)
     if observed is None or observed['observationIndex'] != action['fieldObservationIndex']:
         raise ValueError('FIELD_DRESSING_REQUIRES_AVAILABLE_MATERIAL_AND_INSPECTED_FACE')
     hand = engine.state['slots'][action['slot']]
@@ -115,6 +122,9 @@ def retained_points(engine, cells):
 def position(engine, obj):
     if obj.get('fieldDressingRevision')==sheet.REVISION:
         return sheet.base_position(engine,obj)
+    from . import surgical_cavity_lining as lining
+    if obj.get('fieldDressingRevision') in lining.REVISIONS:
+        return lining.position(engine, obj)
     source = obj['sourceCell']
     if source in engine.state['removed'] or any(source in hold.get('cells', ()) and 'target' not in hold
                                                 for hold in (*engine.state['holds'].values(),
@@ -125,7 +135,7 @@ def position(engine, obj):
 
 def check_loaded_step(engine, key, end):
     """Sweep the actual dressing in addition to the instrument, including the protected domain."""
-    radius = exposure.HEMOSTAT_RADIUS_MM
+    radius = engine.__dict__.get('_field_dressing_radius', exposure.HEMOSTAT_RADIUS_MM)
     offset = radius * _outward(engine)
     start = np.asarray(engine.state['slots'][key]['position']) + offset
     end = end + offset
@@ -167,7 +177,9 @@ def apply(engine, action, duration, points, check):
     hand = engine.state['slots'][key]
     require_exterior(engine, key, hand)
     row = engine.state['observations'][action['fieldObservationIndex']]
-    face = np.asarray(site(engine)['faceRasMm'])
+    from . import surgical_cavity_lining as lining
+    covering = action['fieldDressingRevision'] in lining.REVISIONS
+    face = np.asarray(site(engine, allow_outstanding=covering)['faceRasMm'])
     pose = points[0]
     outward = _outward(engine)
     direction = np.asarray(hand['position']) - face
@@ -182,6 +194,8 @@ def apply(engine, action, duration, points, check):
         raise ValueError('FIELD_DRESSING_REQUIRES_RETAINED_SUPPORT')
     if action['fieldDressingRevision']==sheet.REVISION:
         return _apply_sheet(engine, key, duration, face, anchor, check)
+    if covering:
+        return lining.apply(engine, action, duration, points, check, face=face, anchor=anchor, row=row)
     injury_start = len(engine.state.get('injuryV1', {}).get('events', ()))
     ordinary = {k:v for k,v in action.items() if k not in ('fieldDressingRevision','fieldObservationIndex')}
     engine._field_dressing_hand = key

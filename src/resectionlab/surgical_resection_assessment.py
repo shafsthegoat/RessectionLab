@@ -7,9 +7,15 @@ import numpy as np
 PROPERTY = 'resectionAssessmentV1'
 DECISIONS = ('stop', 'pause', 'redirect', 'continue')
 REASONS = ('uncertain-margin', 'functional-risk', 'vascular-risk', 'limited-exposure',
-           'field-visibility', 'planned-accessible-tissue', 'other')
+           'field-visibility', 'planned-accessible-tissue', 'other',
+           # Stop reasons used by the closure readiness record (new episodes only).
+           'uncontrolled-bleeding', 'goal-reached', 'declared-budget-spent')
 # Assumed-research display footprint for an outward axial look at a small field patch.
 FIELD_RADIUS_MM = 3.
+# assumed-research: an opted-in look may cover the whole working cavity, up to
+# this radius (a 40 mm microscope field). Without ``fieldRadiusMm`` every look
+# keeps the 3 mm footprint.
+MAX_FIELD_RADIUS_MM = 20.
 FIELD_OPTICS_REVISION = 2
 
 
@@ -112,13 +118,19 @@ def record(engine, choice):
 
 def validate_field_inspection(engine, action):
     if (not engine._operative or action.get('operation') != 'inspect'
-            or set(action) - {'operation', 'slot', 'duration', 'bedSiteRasMm', 'surveyDuralOpening', 'fieldOpticsRevision'}
+            or set(action) - {'operation', 'slot', 'duration', 'bedSiteRasMm', 'surveyDuralOpening', 'fieldOpticsRevision',
+                              'fieldRadiusMm'}
             or 'duration' not in action
             or ('surveyDuralOpening' in action and type(action['surveyDuralOpening']) is not bool)):
         raise ValueError('FIELD_INSPECTION_REQUIRES_STATIONARY_OPERATIVE_INSPECTION')
     if ('fieldOpticsRevision' in action and
             (type(action['fieldOpticsRevision']) is not int or action['fieldOpticsRevision'] != FIELD_OPTICS_REVISION)):
         raise ValueError('UNSUPPORTED_FIELD_OPTICS_REVISION')
+    if 'fieldRadiusMm' in action:
+        radius = action['fieldRadiusMm']
+        if ('fieldOpticsRevision' not in action or type(radius) not in (int, float) or not math.isfinite(radius)
+                or not FIELD_RADIUS_MM <= radius <= MAX_FIELD_RADIUS_MM):
+            raise ValueError('INVALID_FIELD_RADIUS')
     if any(slot['active'] for slot in engine.state['slots'].values()):
         raise ValueError('FIELD_INSPECTION_DEACTIVATE_BOTH_HANDS')
     point = action['bedSiteRasMm']
@@ -127,7 +139,7 @@ def validate_field_inspection(engine, action):
         raise ValueError('FIELD_INSPECTION_REQUIRES_RAS_POINT')
 
 
-def _field_columns(scene, point, whole_opening=False):
+def _field_columns(scene, point, whole_opening=False, radius=FIELD_RADIUS_MM):
     axes = scene.affine[:3, :3] / scene.spacing
     normal = scene.properties['operativeExposureV1'].get('exterior', {}).get('normalRas')
     if normal is None or not np.allclose(axes[:, 2], normal) or not np.allclose(axes.T @ axes, np.eye(3)):
@@ -143,7 +155,7 @@ def _field_columns(scene, point, whole_opening=False):
         raise ValueError('FIELD_INSPECTION_AIM_INSIDE_DECLARED_DURAL_FOOTPRINT')
     i, j = np.unravel_index(aperture, scene.shape[:2])
     columns = aperture if whole_opening else aperture[
-        np.hypot((i - ij[0]) * scene.spacing[0], (j - ij[1]) * scene.spacing[1]) <= FIELD_RADIUS_MM]
+        np.hypot((i - ij[0]) * scene.spacing[0], (j - ij[1]) * scene.spacing[1]) <= radius]
     center = int(np.flatnonzero(columns == ij[0] * scene.shape[1] + ij[1])[0])
     return columns[:, None] * scene.shape[2] + np.arange(scene.shape[2]), center
 
@@ -158,6 +170,8 @@ def _hardware_mask(engine, columns, k, ignored_hand=None):
     for obj in engine.state['operativeExposureV1']['objects']:
         if obj['status'] == 'retrieved':
             continue
+        if obj.get('fieldDressingRevision') == 3:
+            continue  # The lining hides the tissue beneath it, not liquid pooled on it.
         if obj.get('fieldDressingRevision') == 2 and obj['kind'] == 'hemostat':
             from .surgical_topical_sheet import blocked_columns
             origins = scene.points(columns[np.arange(len(columns)), k])
@@ -195,7 +209,7 @@ def _hardware_mask(engine, columns, k, ignored_hand=None):
     return blocked
 
 
-def _visible_field(engine, columns, center, *, survey=False, hardware=False, ignored_hand=None):
+def _visible_field(engine, columns, center, *, survey=False, hardware=False, ignored_hand=None, footprint_columns=False):
     # First occupied cell seen looking inward from +k. Opaque tissue hides all
     # fluid behind it, even if those cells are in the model's fluid inventory.
     occupied = engine.occupancy()[columns.ravel()].reshape(columns.shape) != 0
@@ -230,7 +244,10 @@ def _visible_field(engine, columns, center, *, survey=False, hardware=False, ign
                 'columns': [[int(a), int(b), int(c) if visible else None] for a,b,c,visible in zip(i,j,k,clear)],
                 'pools': pools}
     footprint = {}
-    if hardware and 'fieldCompositionV1' in engine.state:
+    from .surgical_cavity_lining import any_cover, lined_columns
+    if hardware and any_cover(engine):
+        footprint['liningCoveredColumns'] = int((lined_columns(engine, columns, k) & clear).sum())
+    if hardware and ('fieldCompositionV1' in engine.state or footprint_columns):
         # This is the measured support of the regional liquid sum. A layer
         # obscured by pooled liquid still has a measured liquid column. Its
         # underlying tissue depth remains unknown. Hardware hides both.
@@ -247,9 +264,12 @@ def _visible_field(engine, columns, center, *, survey=False, hardware=False, ign
 
 def inspect_field(engine, action, duration, check):
     from .surgical_engine import _checked_operation
-    columns, center = _field_columns(engine.scene, action['bedSiteRasMm'])
+    radius = action.get('fieldRadiusMm', FIELD_RADIUS_MM)
+    columns, center = _field_columns(engine.scene, action['bedSiteRasMm'], radius=radius)
     hardware = 'fieldOpticsRevision' in action
-    before = _visible_field(engine, columns, center, hardware=hardware)
+    # An opted-in field radius also records the column footprint for matched windows.
+    listed = 'fieldRadiusMm' in action
+    before = _visible_field(engine, columns, center, hardware=hardware, footprint_columns=listed)
     key = action['slot']
     slot = engine.state['slots'][key]
     p, q = np.asarray(slot['position']), np.asarray(slot['quaternion'])
@@ -259,10 +279,10 @@ def inspect_field(engine, action, duration, check):
         if check is not None:
             _checked_operation(check)
         events.extend(engine._substep(key, 'inspect', p, q, False, duration / count))
-    after = _visible_field(engine, columns, center, hardware=hardware)
+    after = _visible_field(engine, columns, center, hardware=hardware, footprint_columns=listed)
     observation = {'kind': 'surface-fluid-inspection', 'evidenceClass': 'simulator-observation',
                    'actionNumber': len(engine.actions) + 1, 'aimRasMm': action['bedSiteRasMm'],
-                   'radiusMm': FIELD_RADIUS_MM, 'sampleColumns': len(columns), 'before': before, 'after': after}
+                   'radiusMm': radius, 'sampleColumns': len(columns), 'before': before, 'after': after}
     if hardware:
         observation['fieldOpticsRevision'] = FIELD_OPTICS_REVISION
         if 'fieldCompositionV1' in engine.state:

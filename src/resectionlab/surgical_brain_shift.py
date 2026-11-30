@@ -543,6 +543,10 @@ def peak_mm(current):
     return current['peakSagMm'] * current['level'] / current['settlingSteps'] if current else 0.
 
 
+# Serialized map keys by declaration object; the stored reference guards against id reuse.
+_ACTIVE_KEYS = {}
+
+
 def active_map(engine):
     """The cached destination map of the current level, or None when no shift is active."""
     scene = getattr(engine, 'scene', None)
@@ -553,7 +557,16 @@ def active_map(engine):
     if not current.get('level'):
         return None
     decl = getattr(engine, '_brain_shift', None) or declaration(scene)
-    key = _key([decl, current['gravityRasUnit'], peak_mm(current)])
+    peak = peak_mm(current)
+    memo = (id(decl), json.dumps(current['gravityRasUnit']), peak)
+    cached = _ACTIVE_KEYS.get(memo)
+    if cached is not None and cached[0] is decl:
+        key = cached[1]
+    else:
+        key = _key([decl, current['gravityRasUnit'], peak])
+        _ACTIVE_KEYS[memo] = (decl, key)
+        while len(_ACTIVE_KEYS) > 16:
+            _ACTIVE_KEYS.pop(next(iter(_ACTIVE_KEYS)))
     maps = _cache(scene)['maps']
     if key in maps:
         maps.move_to_end(key)

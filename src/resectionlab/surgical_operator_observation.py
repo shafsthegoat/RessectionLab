@@ -58,7 +58,8 @@ def _field(row):
         sample = row[phase]
         result[phase] = {**_fields(sample, ('elapsedSeconds', 'surfaceRasMm', 'mixedFluidMm3', 'visibleColumns',
                                            'obscuredColumns', 'centerObscured', 'hardwareOccludedColumns',
-                                           'centerHardwareOccluded', 'assessableColumns')), 'pools': _pools(sample['pools'])}
+                                           'centerHardwareOccluded', 'assessableColumns', 'liningCoveredColumns')),
+                         'pools': _pools(sample['pools'])}
     return result
 
 
@@ -142,6 +143,11 @@ def _suction_grips(engine, identity):
     return result
 
 
+def _closure_readiness(engine):
+    from .surgical_closure_readiness import operator_view
+    return operator_view(engine)
+
+
 def project(engine, identity):
     """Build only from accepted instrument settings and explicitly reported readings."""
     readings = engine.state['observations']
@@ -168,5 +174,6 @@ def project(engine, identity):
             'intendedRetainedHemostats': dressing_count,
             'bipolarContact': _bipolar_contact(engine),
             **({'suctionGrip': suction} if suction else {}),
+            **({'closureReadiness': _closure_readiness(engine)} if 'closureReadinessV1' in engine.state else {}),
             'decisionEvidence': _evidence(engine, readings, decision) if decision else None,
             'residualEstimateMm3': None, 'functionalMargin': 'UNKNOWN', 'patientOutcome': 'UNKNOWN'}

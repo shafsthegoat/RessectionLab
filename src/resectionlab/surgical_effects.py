@@ -444,8 +444,12 @@ def tick_fields(engine, dt):
     # voxel-volume before overflow wets neighboring free cells. Boundary overflow
     # enters an explicit escaped reservoir; no unaccounted fluid disappears.
     occupancy = engine.occupancy(); capacity = engine.scene.voxel_mm3
-    for key in list(engine.state['fluid']):
-        if occupancy[int(key)]:
+    keys = list(engine.state['fluid'])
+    # The occupancy is fixed during this tick: one batched query gives each
+    # key's value in the same order as the per-key form.
+    occupied_keys = (np.asarray(occupancy[np.asarray([int(k) for k in keys], dtype=np.int64)]) != 0).tolist() if keys else []
+    for key, occupied_key in zip(keys, occupied_keys):
+        if occupied_key:
             destination = _free_outlet(engine, int(key))
             amount = engine.state['fluid'].pop(key)
             if destination is None:
@@ -456,6 +460,8 @@ def tick_fields(engine, dt):
                 if flow is not None: flow.record('deposit', 'fluid', 'mixed', None, destination, amount)
     for key, amount in sorted(list(engine.state['fluid'].items()), key=lambda item: int(item[0])):
         cell = int(key); excess = max(0., engine.state['fluid'].get(key, 0.) - capacity)
+        if not excess:
+            continue  # Neither overflow nor boundary escape can occur.
         for neighbor in _neighbors(engine, cell):
             if not excess: break
             if occupancy[neighbor]: continue

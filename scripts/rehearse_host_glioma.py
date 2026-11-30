@@ -28,14 +28,24 @@ STAGES = ('approach', 'scalp', 'bone', 'dura', 'treatment', 'closure')
 
 
 def perform(live, landmarks, through):
-    """Advance from the intact source, or from a named checkpoint, through the requested stage."""
+    """Advance from the intact source, or from a named checkpoint, through the requested stage.
+
+    A checkpoint that paused for reassessment, or one saved by the staged
+    continuation, resumes with the continuation stages of host_staged_operation.
+    """
     from host_rehearsal_actions import CHECKPOINTS, hands
     if live.scene.identity != landmarks['sceneId']:
         raise ValueError('Source geometry and landmarks differ')
     left, right = hands(live)
+    checkpoints = CHECKPOINTS
     names = [name for name, *_ in CHECKPOINTS]
-    first = 0 if live.resume is None else names.index(live.resume) + 1
-    for name, phase, work in CHECKPOINTS[first:]:
+    if live.resume is not None and live.resume not in names:
+        from host_staged_operation import continuation_checkpoints, resume_index
+        checkpoints = continuation_checkpoints()
+        first = resume_index(live, checkpoints)
+    else:
+        first = 0 if live.resume is None else names.index(live.resume) + 1
+    for name, phase, work in checkpoints[first:]:
         if STAGES.index(phase) > STAGES.index(through):
             return
         live.phase = phase
@@ -52,6 +62,7 @@ def main():
     run.add_argument('--output', type=Path, required=True)
     run.add_argument('--through', choices=STAGES, default='closure')
     run.add_argument('--resume', action='store_true', help='Continue a named checkpoint on its own practice branch')
+    run.add_argument('--cache', type=Path, help='Persistent verified-cache directory under testcases/outputs for resumed runs')
     verify = commands.add_parser('audit')
     verify.add_argument('package', type=Path)
     verify.add_argument('--require-complete', action='store_true')
@@ -75,6 +86,12 @@ def main():
     from host_rehearsal_frame import TableEpisode
     landmarks = json.loads(args.landmarks.read_text())
     with TemporaryDirectory() as scratch, closing(BridgeSession(Path(scratch))) as bridge:
+        if args.cache is not None:
+            cache = args.cache.absolute()
+            if '..' in cache.parts or not cache.is_relative_to(ROOT / 'testcases' / 'outputs'):
+                parser.error('Choose a cache directory under testcases/outputs')
+            cache.mkdir(parents=True, exist_ok=True)
+            bridge.surgical_cache_root = cache
         live = TableEpisode(DesktopEpisode(bridge, args.source, output, landmarks, args.resume))
         try:
             perform(live, landmarks, args.through)

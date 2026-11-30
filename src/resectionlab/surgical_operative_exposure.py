@@ -430,6 +430,8 @@ def _object_envelope(engine, obj):
 
 
 def object_envelopes(engine, obj):
+    if obj.get('fieldDressingRevision') == 3:
+        return []  # A conforming lining follows the wall; it adds no rigid obstacle.
     if obj.get('fieldDressingRevision') == 2:
         from .surgical_topical_sheet import parts
         # Compatibility cover for whole-body guards. Surgical-tool contact and
@@ -1092,6 +1094,9 @@ def summary(engine):
             from .surgical_topical_sheet import view as sheet_view
             row['sheetParts'] = sheet_view(engine,obj)
             row.pop('sourceCell',None)
+        if obj.get('fieldDressingRevision') in (3, 4, 5) and obj['status'] in ('placed', 'intended-retained'):
+            from .surgical_cavity_lining import view_cells
+            row['coveredCellsRasMm'] = view_cells(engine, obj)
         if 'surfaceOffsetMm' in obj and obj['status'] not in ('carried', 'retrieved'):
             row['normal'] = _surface_normal(engine, obj['body'], obj['sourceCell']).tolist()
         if obj['kind'] == 'raney-clip':

@@ -327,7 +327,48 @@ scalp at action 106, completed the kerf at 176, and closed both holder cups
 around opposite faces of retained bone at 181. It transported the level flap
 and withdrew from the parked bone at 187. The edge route was planned from the
 simulated bone geometry and checked against the complete assembly during
-execution. Margin work, closure and the complete measured run are pending.
+execution. The first 07 run paused at action 374 with an unresolved field; its
+continuation is described below.
+
+**Iteration 07 continuation, November 29.** The paused 374-action branch
+replays to its saved identity on the current tree, as does the 459-action
+iteration 06 package (all boundaries and terminal snapshots identical). The
+continuation is driven by `scripts/host_staged_operation.py` through the
+desktop bridge. At the pause the Frazier could not reach the visible pool in
+the 3 mm corticotomy, so the operator recorded a redirect (its note at action
+376 quotes "about 1.2 mm³" per 20 s from an earlier driver's canned text, not
+from this run's windows; the driver now quotes only recorded windows),
+re-registered (the visible cortex lay 5.0 mm below its preoperative position
+over 248 columns; the plan applies 4 mm, four 1 mm cells, at depth), opened
+the corridor with the running aspirator, then cleared the field and
+coagulated recurring columns wet. Resection continued in stages through the
+existing corticotomy: two pivot-fan stages for the core, then target-driven
+extent stages through a corticotomy widened to an 8 mm cone after the first
+of them. The scripted operator plans from the case's exact segmentation with
+no segmentation error; only registration error and intra-operative shift are
+modelled, so its residual estimate is close to the hidden truth. After three extent stages (3 to 5) a probe reading inside the 3 mm band closed a third wall sector and the operator stopped for functional risk at action 1,577. Removal events record 3,108 of 13,696 mm³ of generated tumour (core 1,223 of 2,542, rim 1,885 of 11,154), 3,023 of the 9,329 mm³ planned extent (6,306 mm³ left), 497 mm³ of cortex and white matter and no tract-estimate cell outside the lesion beyond the 23 skull-kerf cells. The cavity is one component with 46 one-cell septa left inside the extent.
+
+Engine additions are opt-in by action field; episodes without them, and
+revision 2 dressings, keep their committed law and identities. They are a
+conforming haemostatic lining (field dressing revision 3) and a pressed
+cottonoid patty (revision 5) that spread only through vacated cells from the
+delivery face (at most 30 mm along that open path) with an assumed-research
+ooze response, the superseded patty walk (revision 4, kept so the recorded
+stage patties replay), an opt-in wider axial look (`fieldRadiusMm`, up to
+20 mm) that records its column footprint, and the `assessClosure` readiness
+record. The record gates closure on observable criteria only: a recorded stop
+decision and the operator's residual estimate; a footprint containing every
+current cavity column; at every end of two matched 20 s windows at least 0.9
+of the footprint and of the cavity seen (hardware and pooled liquid count
+against it); per-column signed return with gross gain under 1 mm³ per window
+(an implied 0.05 mm³/s) and under 0.1 mm³ lost out of view; retained
+haemostats with the bed beneath UNKNOWN; removable items counted out. It is
+bound to a digest of the removed cells and wound identifiers and valid for
+120 s; in guarded mode every closure transition taken while the dura is open
+is refused without a current passing record. The engine ledger (wounds,
+reservoirs, active ooze) is recorded beside it but never gates closure or
+reaches the operator; closure over it is recorded as unseen bleeding, a
+postoperative haematoma risk. In run 9 (resumed from that stop; the cold replay reached the recorded identity) the tail lined 1,611 mm³ of wall, pressed and retrieved a patty for 6 min and swept 44 tunnels. Six guarded records then failed on observable criteria while visible return was zero: three cavity columns of tumour rim removed at action 1,043 lie under the retained dural margin, outside any axial footprint, and 88 cavity columns stayed under static liquid one re-angled suction pass could not clear (0.80 of the cavity seen). Closure was refused by the engine; the episode ends at action 1,897 without closure.
 
 On this intact case both backends found solid interior contact in the skull,
 cortex, white matter and generated tumour rim and core. At the middle of the
