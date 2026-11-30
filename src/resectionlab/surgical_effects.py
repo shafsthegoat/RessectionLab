@@ -385,7 +385,8 @@ def apply_effect(engine, key, op, cells, p, q, dt):
                            'evidence': copy.deepcopy(evidence), 'result': 'supplied_evidence' if evidence else 'unknown',
                            'uncertainty': 'source supplied' if evidence else 'no matching supplied functional evidence'}
         if not state['observations'] or state['observations'][-1] != observation: state['observations'].append(observation)
-        return [observation]
+        # The ledger entry is shared with forks and the rollback copy: the event is a detached copy.
+        return [copy.deepcopy(observation)]
     raise ValueError('UNSUPPORTED_MECHANISM')
 
 

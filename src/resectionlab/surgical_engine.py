@@ -654,6 +654,8 @@ def _append_only_ledgers(state):
     sites are surgical_effects (mapping), surgical_navigation and
     surgical_resection_assessment (surface-fluid inspection) for observations,
     surgical_injury._event for events and surgical_navigation for readings.
+    A step event built from such an entry is a detached copy, so a caller
+    editing a returned event cannot edit the shared ledger.
     """
     if type(state) is not dict:
         return []
