@@ -36,11 +36,14 @@ Checkpoints kept locally under
 operation), `replay-07a/landmarks.json` and `OPERATION.md`. Everything else is
 on the drive (see [storage](#where-the-files-are)).
 
-**There is no sealed verified-cache entry for this operation.** After the
+**There is no sealed verified-cache entry for this operation yet.** After the
 fingerprint fix, one cold replay of the 1,897 actions ran for 4 h 32 min and was
 stopped by the owner's instruction at position 1,806 before it could seal, so
-its pending data was discarded. Opening `run9/last-accepted` through the bridge
-is therefore still a cold replay; saved checkpoints load directly (below).
+its pending data was discarded. Verification now runs in resumable parallel
+segments and seals partial heads as it goes (see
+[verifying and reopening](#verifying-and-reopening-the-recording)); the first
+full verification has not been run. Until then, opening `run9/last-accepted`
+through the bridge is a cold replay; saved checkpoints load directly (below).
 
 ## Exit criteria
 
@@ -299,6 +302,8 @@ caching each body's moved pairs by pose.
 - `scripts/dev_job.py run --name N --kind replay|capture|test -- CMD` allows one
   expensive job at a time and keeps `testcases/outputs/dev-jobs/status.jsonl`;
   `dev_job.py status` prints the table.
+- `scripts/segmented_verify.py` and `scripts/bridge_warm_open.py`: see
+  [verifying and reopening](#verifying-and-reopening-the-recording).
 
 **First experiments** (with `P=testcases/outputs/surgical-realism-20261129/operation`).
 No cache entry exists, so start segments from saved checkpoints, which load in
@@ -330,25 +335,127 @@ has no checkpoint beside it; reach it with `--from checkpoint --checkpoint
 $P/run8/resected.ressectionlab --start 1577 --count 95` or after a sealed entry
 exists (`--from cache --cache $P/bridge-cache --start 1670 --count 1`).
 
-**Prepared and not applied** (saved under
-`testcases/outputs/surgical-realism-20261129/perf/handoff/`):
+The cache-resume batch, `segmented_verify.py`, `replay_publish_profile.py`
+and `cache_probe.py` that were prepared at the pause were superseded on
+November 30 by the verifier below and removed from `perf/handoff/`. The
+prepared narrowing of the fingerprint to the engine's import closure was not
+applied (below).
 
-- `batch3-unapplied-cache-resume/`: partial sealed entries every K actions,
-  resume from the longest sealed head, an early stop when the fingerprint
-  changes, and the disk-source fingerprint narrowed to the engine's import
-  closure (317 of 428 modules). Its own tests passed in a copy of the tree; it
-  has not been applied or reviewed.
-- `segmented_verify.py`: parallel segmented verification. Each segment restores
-  a recorded snapshot, replays to the next and must reach the recorded state
-  id; the chain proves the whole trajectory across several cores. Untested and
-  dependent on the batch above.
-- `replay_publish_profile.py`: the script that ran the long replay. Its
-  `bridge-warm` mode was never run, and its replay never completed.
+### Verifying and reopening the recording
 
-**A hazard to remove early.** The cache fingerprint hashes every
-`src/resectionlab/*.py` on disk and rechecks it at publication, so editing any
-file in that directory during a replay discards the entry at the end. Until
-partial sealing lands, do not edit that directory while a replay is running.
+`scripts/segmented_verify.py` (module `surgical_segmented_verification.py`)
+verifies a recording under the checkout's code in up to five processes and
+seals it as an ordinary signed entry, so the bridge then opens it warm. It is
+one heavy job: run it through `dev_job.py`.
+
+**The proof.** Segment 0 starts from intact anatomy, or from the longest sealed
+head of this implementation. Segment i > 0 starts from a snapshot whose state
+digest must equal the recorded id at its position (a snapshot that does not is
+rejected). Sources are, in order of preference: an entry sealed under other
+code (every position, exact history), a compact snapshot, a saved checkpoint
+package, a states file. Each segment replays with the step loop of
+`SurgicalEngine.restore` (same legacy-guard flags) and must reproduce every
+recorded id on the way, including its end. The parent then requires at each
+seam: equal state ids; equal insertion-order digests (the id sorts keys, the
+engine iterates dicts in insertion order); an end state of exact JSON types
+with no shared containers, so the JSON-loaded start is the same Python value
+(finite NumPy float64 scalars are accepted and listed: the operation holds
+`surfaceOffsetMm` as float64); and one overlap action past the seam, replayed
+by the earlier segment with its warm process caches, giving the later
+segment's id. History rows before a segment are seed rows: every field a
+transition reads is logged, a field the source lacks stops the segment, and
+each logged value must equal, type for type, the row the earlier segment
+replayed. All workers must report the parent's fingerprint, which is checked
+again before sealing. Only then is the whole record sealed
+(`segmented-canonical-replay`), with `proof-ENTRY.json` beside the entry
+(segments, sources, positions, ids, seconds per action, RSS, fingerprint); its
+SHA-256 is in the signed manifest.
+
+**State outside the id.** An engine rebuilt from (state, actions, history)
+differs from the one that computed the state only in attributes that are
+memos or per-step scratch. A replayed CTRL_1277 engine at position 80 holds
+`_occupancy_cache`, `_removed_ids_proof`, `_lattice_removed_view`,
+`_lattice_node_keys` (content-validated memos: each is reused only when its
+key equals the current list or ids), `_patient_position_patch_signature` (a
+memo whose signature covers every input of the patch, whose recomputation
+reproduces the stored patch), `_drill_step_powers` (reset at every step
+boundary), `_cell_cover_cache` and the native resident owner (keyed by
+content; the native path is off during replay because the loop sets
+`_restoring_legacy_guard_partial`), and `_legacy_guard_partial_actions` (not
+read while that flag is set). Actions are the record's. History is read by
+transitions: `metrics()` reads every row's `status` and `reason`, which is why
+seed rows exist; on the 459-action package those were the only fields read.
+No engine module draws from a global RNG or clock. Evidence: 30 actions from a
+JSON-rebuilt engine at position 80 matched a continuous replay in ids and
+history rows, and every seam's overlap action matched.
+
+**Partial sealing, resume and edits.** Segment 0 seals a head
+(`canonical-replay-partial`) every `--seal-every` actions (100) and keeps only
+the longest; a later run resumes there. A run with no head of this
+implementation stops with the reason and the modules changed since entries of
+other code, unless `--allow-cold`. Every action a stamp of
+`src/resectionlab/*.py` (names, sizes, times) is compared; on a change the
+fingerprint is recomputed, and if it differs the run stops at that action with
+the changed modules, keeping the sealed head. The fingerprint was not narrowed
+to the engine's import closure: the closure, which includes function-level
+imports, reaches both bridges and 317 of 428 modules, and an import-time patch
+from a module outside it into a closure module that is not code-hashed, or a
+computed `import_module` name, would go unseen. Early stopping removes the
+cost of the hazard instead.
+
+**Snapshots.** Every segment writes a gzip snapshot (state, id, action-prefix
+digest and the exact history rows it holds) every `--snapshot-every` actions
+(50) to `ROOT/snapshots`, and a followed live engine in the bridge does the
+same (`session.surgical_snapshot_every`, `RESSECTIONLAB_SEGMENT_SNAPSHOT_EVERY`;
+0 disables), so every later recording can be verified in even segments.
+Snapshots are untrusted inputs: a verifier admits one only through the checks
+above.
+
+**Measured on `replay-06/complete` (459 actions, November 30)**, outputs in
+`testcases/outputs/segmented-verification-20261130/` (78 MB):
+
+| Run | Wall | Peak RSS |
+| --- | ---: | ---: |
+| Sequential cold (one segment, live time 21.9 min) | 768 s | 645 MB |
+| 5 segments from the sequential run's snapshots, cut on recorded live time | 205 s | 2,603 MB total |
+| 5 segments re-verifying after a code change, from the older entry, cut on measured seconds | 157 s (segments 141–150 s) | 2,681 MB total |
+| Warm bridge open (`bridge_warm_open.py`, fresh process each) | 4.89, 4.98, 5.24 s (median 4.98; 5.8 s with imports) | 773–834 MB |
+
+All 459 ids reproduced in every run. Snapshots with full history were 28–317 KB
+each; the sealed entry is 25 MB. The first segmented run stopped at its first
+seam on the float64 above; nothing was sealed but its head at 150, as
+designed. A warm open had spent 1.9 s hard-linking the entry for the live
+writer; that now happens at the first save.
+
+**The 1,897-action recording.** The first verification must start from intact
+anatomy up to 1,184, the earliest saved state; the later segments start from
+the saved checkpoints with receipt-seeded history (`status` and `reason` are in
+`run9/last-accepted.json`). Segment 0 holds 90.5 of the 291 recorded live
+minutes. At the 459-action package's cold-to-live ratio (0.58) for its first
+459 actions and about 0.3 for the debulking after them, segment 0 takes about
+30–50 minutes, and the rest finish within it in parallel, so expect 35–55
+minutes and about 3.5–4 GB in total. Command, once `src/resectionlab` is quiet:
+
+```bash
+P=testcases/outputs/surgical-realism-20261129/operation
+.venv/bin/python scripts/dev_job.py run --name verify-1897 --kind replay --wait -- \
+  .venv/bin/python scripts/segmented_verify.py $P/run9/last-accepted.ressectionlab --cache $P/bridge-cache \
+  --workers 5 --allow-cold --max-disk-gb 2 \
+  --checkpoint $P/run8/first-cusa-contact.ressectionlab --checkpoint $P/run8/stage-4-wet.ressectionlab \
+  --checkpoint $P/run8/stage-4-controlled.ressectionlab --checkpoint $P/run8/resection-stage-4.ressectionlab \
+  --checkpoint $P/run8/stage-5-wet.ressectionlab --checkpoint $P/run8/stage-5-controlled.ressectionlab \
+  --checkpoint $P/run8/resected.ressectionlab --checkpoint $P/run9/haemostasis.ressectionlab \
+  --output testcases/outputs/segmented-verification-20261130/verify-1897-proof.json
+.venv/bin/python scripts/bridge_warm_open.py $P/run9/last-accepted.ressectionlab --cache $P/bridge-cache --repeat 3
+```
+
+If it stops (an edit, a mismatch), rerun the same command: it resumes from the
+sealed head. After that first seal, a re-verification under new code starts
+every segment from the older entry and is cut on the measured seconds in its
+proof: about the sequential cold time (roughly an hour now) divided by five,
+so 12–18 minutes; the 15-minute gate needs the sequential replay at or under
+about 70 minutes. The warm open of the longer history is estimated at 6–9 s
+(history decode and view grow with it); measure it with the second command.
 
 ## Fast renderer workflow
 
@@ -391,7 +498,8 @@ difference images takes 5–6 s. Details are in the
 - **The resection stopped early twice** (9 percent as "goal reached", then
   22.7 percent on a three-sector rule). The stop rules above replace both.
 - **Long jobs gave no progress signal** and agents polled logs. Progress
-  receipts exist in `dev_job.py`; partial sealing is prepared, not applied.
+  receipts exist in `dev_job.py`, and verification now seals partial heads and
+  stops at the first action after a source edit.
 
 ## Where the files are
 

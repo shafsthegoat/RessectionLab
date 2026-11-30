@@ -33,8 +33,20 @@ an oversized state, or a code change during the run.
 `rehearse_host_glioma.py run --allow-cold-replay` is the explicit opt-in. A
 resumed `rehearse_host_glioma.py run --resume --cache DIR` fails fast by default.
 
+**Segmented verification.** `scripts/segmented_verify.py PACKAGE --cache ROOT
+--workers N` verifies a recording in up to five parallel segments, seals
+partial heads as it goes, resumes from the longest, stops at the first action
+after a source edit that changes the fingerprint, and seals the whole record
+with a proof receipt. A followed live engine writes a compact snapshot every 50
+actions to `ROOT/snapshots` so later verifications can be cut evenly. On the
+459-action operation: 768 s sequential, 157–205 s with five workers (2.6–2.7 GB
+in total), warm bridge open 4.98 s median (`scripts/bridge_warm_open.py`). The
+proof, the state outside the id and the 1,897-action plan are in
+[the resume guide](operative-rehearsal-resume.md#verifying-and-reopening-the-recording).
+
 **Checkpoints are warm.** A signed open keeps capturing each later canonical
-step of that history. Every `saveCase`, including the driver's named
+step of that history (the entry it opened from is linked into the live writer
+at the first save, not at the open). Every `saveCase`, including the driver's named
 checkpoints and its `last-accepted` after a crash, then seals the saved record
 (reply field `verifiedCachePublication`). Such an entry records
 `replayVerifiedThrough`: the states after it are this process's canonical
