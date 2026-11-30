@@ -244,6 +244,74 @@ def _owned_digest_reference(value):
     return 'sha256:' + hashlib.sha256(payload.encode('utf-8')).hexdigest()
 
 
+_STOCK_JSON_DUMPS = json.dumps
+_CHUNK_DEPTH = 64
+
+
+def _canonical_chunk(value, depth, whole=True):
+    """Canonical bytes of one subgraph, exactly as the whole-state reference encodes it.
+
+    Canonical JSON with sorted keys composes: a dict is '{' + ','.join(key:value)
+    + '}' in sorted key order and a list is '[' + ','.join(items) + ']'. Each
+    subgraph goes to the native writer, whose output is the json.dumps output;
+    a subgraph it declines (over its item budget, or holding a NumPy scalar or
+    another unusual leaf) is split into its children, and an unusual leaf is
+    encoded as the reference does, through ``_thaw_owned`` and json.dumps.
+    None means the whole value must take the reference path.
+    """
+    kind = type(value)
+    split = (kind is list or kind is tuple) and len(value) > 64 and type(value[0]) is dict
+    if whole and not split:
+        payload = native_backend.canonical_bytes(value, _digest_fallback)
+        if payload is not _digest_fallback:
+            return payload
+    if depth >= _CHUNK_DEPTH:
+        return None
+    if kind is dict:
+        if not all(type(key) is str for key in value):
+            return None
+        parts = []
+        for key in sorted(value):
+            # The top-level 'state' dict is known to exceed the writer's budget.
+            part = _canonical_chunk(value[key], depth + 1, whole=depth > 0)
+            if part is None:
+                return None
+            parts.append(_STOCK_JSON_DUMPS(key).encode() + b':' + part)
+        return b'{' + b','.join(parts) + b'}'
+    if kind is list or kind is tuple:
+        parts = []
+        for item in value:
+            part = _canonical_chunk(item, depth + 1)
+            if part is None:
+                return None
+            parts.append(part)
+        return b'[' + b','.join(parts) + b']'
+    try:
+        return _STOCK_JSON_DUMPS(_thaw_owned(value), sort_keys=True, separators=(',', ':'),
+                                 allow_nan=False).encode()
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        return None
+
+
+def _chunked_owned_digest(value):
+    """``_owned_digest(value)`` for a large state, encoded by the native writer in chunks.
+
+    A late real-head state exceeds the native writer's single-call budget
+    (65,536 items), which sent every state id through a Python walk and
+    json.dumps. The same canonical byte stream is assembled from chunks that
+    fit, and hashed once. Returns None (use the reference) when the stock
+    encoder, digest or native writer is not in place, or for any value the
+    reference would reject or convert specially.
+    """
+    if (type(value) is not dict or semantic_digest is not _STOCK_SEMANTIC_DIGEST
+            or json.dumps is not _STOCK_JSON_DUMPS or not native_backend.canonical_bytes_available()):
+        return None
+    payload = _canonical_chunk(value, 0, whole=False)
+    if payload is None:
+        return None
+    return 'sha256:' + hashlib.sha256(payload).hexdigest()
+
+
 def _copy_atomic_type(kind):
     # Membership/equality would dispatch an unusual metaclass __eq__.
     # Only these exact built-in scalar types may bypass deepcopy.
@@ -796,9 +864,14 @@ class SurgicalEngine:
             from .surgical_native_engine import sync
             if sync(self):
                 return native_backend._module.simulation_identity(self.__dict__['_resident'])
-        return _owned_digest({'scene': self.scene.identity, 'state': self.state,
+        value = {'scene': self.scene.identity, 'state': self.state,
             **({'protectionContract': self._protection_contract['contentHash']} if self._protection_contract else {}),
-            **({'cranialStagesContract': self._cranial_stages.content_hash} if self._cranial_stages is not None else {})})
+            **({'cranialStagesContract': self._cranial_stages.content_hash} if self._cranial_stages is not None else {})}
+        if not reference_paths.use_reference('digest'):
+            digest = _chunked_owned_digest(value)
+            if digest is not None:
+                return digest
+        return _owned_digest(value)
 
     def fresh(self):
         """Intact anatomy with the same evidence and guard policy."""
@@ -2317,7 +2390,8 @@ class SurgicalEngine:
                 if on_boundary is not None:
                     on_boundary(result)
                 if writer is not None:
-                    writer.capture(result, check)
+                    # The step's own id of this state; nothing changed it since.
+                    writer.capture(result, check, state_id=outcome['stateId'])
                 if observe is not None:
                     observe(result, index + 1)
                 if progress is not None:

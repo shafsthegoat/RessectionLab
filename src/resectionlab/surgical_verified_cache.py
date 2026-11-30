@@ -752,7 +752,8 @@ class _ReplayWriter:
             self._used += len(data)
             self._writes_since_count += 1
 
-    def capture(self, engine, check=None):
+    def capture(self, engine, check=None, state_id=None):
+        """Store the engine's state fields; ``state_id`` is the engine's own id of this state when known."""
         _check(check)
         if self.closed:
             return
@@ -777,7 +778,7 @@ class _ReplayWriter:
             name = str(len(self.states)) + '.json.gz'
             self._write(name, data)
             self.states.append({'file': name, 'sha256': hashlib.sha256(data).hexdigest(),
-                                'stateId': engine.state_id})
+                                'stateId': engine.state_id if state_id is None else state_id})
         except _BudgetExhausted as error:
             self.abort('disk-budget-exhausted', position=len(self.states), usedBytes=error.used,
                        incomingBytes=error.incoming, budgetBytes=error.budget, evicted=getattr(self.owner, 'evicted', []))
@@ -900,7 +901,8 @@ class _ReplayWriter:
         known = {blob['stateId'] for blob in self.states}
         if engine.history[-1].get('stateBefore') not in known or engine.history[-1].get('stateAfter') in known:
             return  # Not a continuation of a captured state, or already captured.
-        self.capture(engine)
+        # The committed step's stateAfter is the id of this unchanged state.
+        self.capture(engine, state_id=engine.history[-1].get('stateAfter'))
 
     def publish_live(self, engine, record):
         """Publish the followed engine's current history for a saved checkpoint record. Returns the entry or None."""

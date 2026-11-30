@@ -634,6 +634,39 @@ def canonical_digest(value, dumps, sha256, fallback, *, owned=False):
     return result
 
 
+class _CanonicalCapture:
+    """Stands in for hashlib.sha256 to keep the canonical bytes the native writer hashes."""
+    __slots__ = ('payload',)
+
+    def __call__(self, payload):
+        self.payload = payload
+        return self
+
+    def hexdigest(self):
+        return ''
+
+
+def canonical_bytes_available():
+    """Check the binding once before a run of ``canonical_bytes`` calls."""
+    if _module is None or _json_encoder_guard is None:
+        return False
+    _check_live()
+    return True
+
+
+def canonical_bytes(value, fallback):
+    """``json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False)`` as bytes.
+
+    Exact built-in graphs only (tuples encode as lists), within the native
+    writer's item and byte budget; anything else returns ``fallback``. Call
+    ``canonical_bytes_available()`` first.
+    """
+    capture = _CanonicalCapture()
+    if _module.canonical_json_digest(value, capture, fallback, True, 64, _json_encoder_guard) is fallback:
+        return fallback
+    return capture.payload
+
+
 def motion_envelopes(*args):
     _check_live()
     if _module is None:

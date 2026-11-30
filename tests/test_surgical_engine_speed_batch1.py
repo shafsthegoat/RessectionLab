@@ -146,3 +146,64 @@ def test_stock_checkpoint_replacement_keeps_the_reference_rollback(monkeypatch):
     monkeypatch.setattr(module, '_microstep_checkpoint', counting)
     engine = prepared(injury_mode=True)
     assert calls  # Any replaced checkpoint helper still owns every substep.
+
+
+def digests_equal(value):
+    fast = module._chunked_owned_digest(value)
+    assert fast is not None
+    assert fast == module._owned_digest(value)
+    return fast
+
+
+def test_chunked_digest_matches_owned_digest_on_large_and_unusual_graphs():
+    observation = lambda n: {'kind': 'surface-fluid-inspection', 'n': n, 'before': {'columns': list(range(120)),
+                             'pools': [{'ij': [n, n + 1], 'v': n / 7.}]}, 'after': {'columns': [-0., 1e-310, 2.5e300]}}
+    state = {'observations': [observation(n) for n in range(700)], 'removed': list(range(6000)),
+             'fluid': {str(n): n / 3. for n in range(3000)}, 'é☃': ['\x00 "quoted" \\  '],
+             'empty': {}, 'nothing': [], 'flag': True, 'none': None, 'big': 2**80, 'tuple': (1, 2.5, 'x')}
+    value = {'scene': 'sha256:abc', 'state': state, 'protectionContract': 'sha256:def'}
+    # More items than the native writer accepts in one call (65,536).
+    assert len(state['observations']) * 130 + len(state['removed']) > 65536
+    digests_equal(value)
+    # NumPy scalars inside a field and inside one observation entry.
+    state['operativeExposureV1'] = {'objects': [{'surfaceOffsetMm': np.float64(.25), 'n': np.int64(3)}]}
+    state['observations'][5]['nested'] = [np.float32(.5), np.bool_(True)]
+    digests_equal(value)
+
+
+@pytest.mark.parametrize('bad', [{1: 'integer key'}, {'x': float('nan')}, {'x': object()}])
+def test_chunked_digest_declines_where_the_reference_raises_or_converts(bad):
+    value = {'scene': 's', 'state': {'observations': [bad] * 70, 'ok': 1}}
+    assert module._chunked_owned_digest(value) is None
+
+
+@pytest.mark.parametrize('injury_mode', [False, True])
+def test_state_ids_and_previews_match_reference_across_a_fixture(monkeypatch, injury_mode):
+    actions = [
+        {'slot': 'left', 'operation': 'place', 'duration': .1, 'pose': pose(18., 4.),
+         'parameters': {'radiusMm': 1.5, 'rpm': 80000., 'forceN': 20.}},
+        {'slot': 'left', 'operation': 'apply', 'duration': 3., 'pose': pose(18., 10.)},
+        {'slot': 'left', 'operation': 'apply', 'duration': 3., 'pose': pose(18., 10.)},
+        {'slot': 'left', 'operation': 'withdraw', 'duration': .1},
+        {'slot': 'right', 'operation': 'exchange', 'instrument': 'frazier_suction', 'duration': .1},
+        {'slot': 'right', 'operation': 'place', 'duration': .1, 'pose': pose(18., 4.),
+         'parameters': {'radiusMm': .5, 'forceN': 0., 'flowMm3PerSecond': 1.}},
+        {'slot': 'right', 'operation': 'move', 'duration': 1., 'pose': pose(18., 8.)},
+        {'slot': 'right', 'operation': 'activate', 'duration': .3, 'parameters': {'radiusMm': 2.}},
+        {'slot': 'right', 'operation': 'move', 'duration': .5, 'pose': pose(18., 30.)},
+    ]
+    fast = SurgicalEngine(scene(injury_mode=injury_mode))
+    slow = SurgicalEngine(fast.scene)
+    for action in actions:
+        preview = fast.preview(action, include_view=False)
+        actual = fast.step(action)
+        with monkeypatch.context() as patch:
+            reference(patch)
+            expected_preview = slow.preview(action, include_view=False)
+            expected = slow.step(action)
+            expected_id = slow.state_id
+        assert encoded(preview) == encoded(expected_preview)
+        assert encoded(actual) == encoded(expected)
+        assert fast.state_id == expected_id == actual['stateId']
+        assert encoded(fast.snapshot()) == encoded(slow.snapshot())
+        assert encoded(fast.metrics()) == encoded(slow.metrics())
