@@ -41,8 +41,9 @@ study keeps eight synthetic targets separate from its healthy anatomy.
 ## Operative realism gap ledger
 
 **Paused on November 30, 2026.** The owner paused this work to speed up the engine first: a cold replay of the
-recorded 1,897-action operation takes more than four hours. The operation is incomplete: 22.7 percent of the tumour is
-removed, haemostasis is recorded to action 1,897, and the engine's readiness law refuses closure. No gap below has been
+recorded 1,897-action operation takes more than four hours. The operation is incomplete: after the second engine
+batch (run 10, November 30) 23.5 percent of the tumour is removed, haemostasis is recorded, and the engine's revision-2
+readiness law refuses closure at action 2,346 (honest refusal, reasons recorded). No gap below has been
 accepted or deferred by the owner, and the final films, latency gate and attending review have not been run. The
 [resume guide](operative-rehearsal-resume.md) gives the exact state, the gap ledger as of the pause, the specified next
 engine batch, the engine-speed evidence and where the files are. The dated ledgers below record earlier iterations and
@@ -377,6 +378,18 @@ is refused without a current passing record. The engine ledger (wounds,
 reservoirs, active ooze) is recorded beside it but never gates closure or
 reaches the operator; closure over it is recorded as unseen bleeding, a
 postoperative haematoma risk. In run 9 (resumed from that stop; the cold replay reached the recorded identity) the tail lined 1,611 mm³ of wall, pressed and retrieved a patty for 6 min and swept 44 tunnels. Six guarded records then failed on observable criteria while visible return was zero: three cavity columns of tumour rim removed at action 1,043 lie under the retained dural margin, outside any axial footprint, and 88 cavity columns stayed under static liquid one re-angled suction pass could not clear (0.80 of the cavity seen). Closure was refused by the engine; the episode ends at action 1,897 without closure.
+
+**Second engine batch, November 30 (run 10).** Readiness revision 2 judges the cavity wall instead of axial columns:
+windows along declared microscope directions within 30° of the entry normal, sightlines through vacated cells only,
+liquid clear by the operator observation's occlusion law applied to the field-wide tint (an upper bound under the
+fluid ledger's one uniform mixture), up to four direction pairs bound to one state digest, wall no admissible
+direction sees capped at 2 percent, and a pair failing when the visible level or blood content rises. Revision 1 and
+the recorded runs replay to identical ids. Resumed in process from action 1,513, a closed sector now stops only its
+own sector; after one extent stage and two corticotomy extensions to the edge of the opened dura the operator stopped
+for limited exposure at action 1,741 with 3,218 mm³ (23.5 percent) of tumour removed. After haemostasis, three guarded
+records refused closure at actions 2,144–2,346: 0.27 of the wall seen, 20.5 percent of it unseeable from any
+admissible direction, and the visible blood content rising 0.65 mm³ per window. Closure was not attempted. The
+operator still plans from exact segmentation. Details: [resume guide](operative-rehearsal-resume.md#where-the-operation-stands).
 
 On this intact case both backends found solid interior contact in the skull,
 cortex, white matter and generated tumour rim and core. At the middle of the

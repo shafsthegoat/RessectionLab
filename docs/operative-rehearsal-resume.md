@@ -23,18 +23,22 @@ dura). The scripted operator works through the desktop bridge's public actions
 | Stage | State |
 | --- | --- |
 | Positioning, incision, craniotomy, dural opening, corticotomy | Recorded and replayed. Iteration 06 (459 actions) is the only run that reaches closure; it removed 79 mm³ and is on the drive timeline. |
-| Debulking and margin work | Recorded to action 1,577. The operator stopped for functional risk after a third wall sector read inside the 3 mm tract band. 3,108 of 13,696 mm³ of tumour removed (22.7 percent); 3,023 of the 9,329 mm³ planned extent, 6,306 mm³ left. One connected cavity with 46 one-cell and 103 two-cell septa. |
-| Haemostasis | Recorded to action 1,897: lining over 1,611 mm³ of wall, one patty pressed for 360 s and retrieved, 44 tunnels swept. Visible return was 0.00 mm³ in every window. |
-| Closure | **Not reached.** The engine's readiness law refused six times. Three cavity columns lie under the retained dural margin where no straight-down view sees them, and only 0.80 of the cavity was seen because 88 columns stayed under still liquid. |
-| Exact replay, cold and warm reopen of the full operation | Not run, because the operation is incomplete. The cold replay of `run8/resected` did reach its recorded identity at action 1,577. |
+| Debulking and margin work | Run 10 (second engine batch) resumed from action 1,513 with a closed sector stopping work in that sector only. The third sector closed at action 1,577; extent stage 6 worked 4 lines through a corticotomy extended to a 10 mm cone; at stage 7 the corridor reached the edge of the opened dura (11.5 mm) and no straight line opened 12 mm³, so the operator stopped for limited exposure at action 1,741. 3,218 of 13,696 mm³ of tumour removed (23.5 percent); 3,091 of the 9,329 mm³ planned extent. Non-target: cortex 603, white matter 182, dura 62 mm³ (plus the 1,361 mm³ craniotomy). Tract-membership removal (estimated, function UNKNOWN): arcuate 503 mm³ inside the lesion and 13 outside, IFOF 218 inside, aslant 10 outside. |
+| Haemostasis | Run 10, actions 1,742–1,979: field control did not go quiet; lining over 1,676 mm² of wall, a patty pressed 360 s and retrieved, 48 tunnels swept. |
+| Closure | **Refused (honest refusal).** Three guarded revision-2 records (actions 2,144, 2,276, 2,346), each after irrigation until clear (bounded), the axial pair and three angled pairs at 30°. At action 2,346: 0.27 of 1,637 wall cells seen (needs 0.90); 335 wall cells (20.5 percent) no admissible direction sees (cap 2 percent); visible blood content rose 0.65 mm³ per 20 s window (tolerance 0.1) with gross gain 0.51 mm³. The hidden ledger held 27 ooze sites at 0.036 mm³/s. Record in `run10/OPERATION.md`. |
+| Exact replay, cold and warm reopen of the full operation | Not run, because the operation is incomplete. The cold replay of `run8/resected` did reach its recorded identity at action 1,577. Run 10's 833 new actions (1,514–2,346) re-execute from the `run8/stage-5-controlled` checkpoint to every recorded state id (`engine_segment_bench.py`, 1,715 s). |
 | Final films at both sizes, latency gate, independent attending review, surgeon packet | Not run. |
 
 Checkpoints kept locally under
 `testcases/outputs/surgical-realism-20261129/operation/`: `run8/` (stage 4 and
 5 wet and controlled pairs, `resected` at 1,577), `run9/` (`haemostasis` at
 1,807, `last-accepted` at 1,897), `replay-06/` (the complete 459-action
-operation), `replay-07a/landmarks.json` and `OPERATION.md`. Everything else is
-on the drive (see [storage](#where-the-files-are)).
+operation), `replay-07a/landmarks.json` and `OPERATION.md`. Run 10 is under
+`testcases/outputs/engine-speed-20261130/operation/run10/` (`resection-stage-5`
+and `-6`, the stage 6 wet and controlled pair, `resected` at 1,741,
+`haemostasis` at 1,979, `closure-refused` at 2,346, a superseded first tail and
+`OPERATION.md`). Everything else is on the drive (see
+[storage](#where-the-files-are)).
 
 **There is no sealed verified-cache entry for this operation yet.** After the
 fingerprint fix, one cold replay of the 1,897 actions ran for 4 h 32 min and was
@@ -49,7 +53,7 @@ through the bridge is a cold replay; saved checkpoints load directly (below).
 
 | Criterion | State |
 | --- | --- |
-| One rehearsal from positioning to closure in the app, replaying exactly and reopening cold | Open. Resection is 22.7 percent and closure is refused. |
+| One rehearsal from positioning to closure in the app, replaying exactly and reopening cold | Open. Resection is 23.5 percent and the revision-2 readiness law refuses closure (run 10). |
 | Gaps 1–5 closed or accepted by the owner; 6–8 improved or deferred with agreement | Open. No acceptance or deferral is recorded. The table below gives the honest state. |
 | Attending-neurosurgeon review of the final films, at least 4 of 5 in each domain | Not run. |
 | Input-to-visible latency no worse than baseline | Not re-run. The last canonical p95 was 901.4 ms against 871.7 ms; the gate is predeclared in `interaction-canonical-final-gate/predeclared.json` (archived). |
@@ -59,13 +63,13 @@ through the bridge is a cold replay; saved checkpoints load directly (below).
 
 | Gap | State | Largest remaining item |
 | --- | --- | --- |
-| 1. Injury in place of refusal | Partly closed | Many refusals remain, including the new field-cover refusals. |
+| 1. Injury in place of refusal | Partly closed | Many refusals remain, including the field-cover refusals (a lining in run 10's second readiness attempt was refused with `FIELD_COVER_NO_UNCOVERED_WALL`). |
 | 2. Honest observation | Partly closed | The scripted operator plans from the case's exact segmentation with no segmentation error; only registration error and intra-operative shift are modelled. The RL environment still reads exact labels (`surgical_rl_env.py`, `surgical_sequential_task.py`). No 5-ALA or ultrasound. |
 | 3. Brain shift | Partly closed | A fixed assumed sag (5 mm) applied by the engine's lattice; not patient-specific. |
-| 4. Bleeding and haemostasis | Partly closed | Vessel flow is a scaled surrogate on one assigned path; tumour-bed ooze, lining and patty laws are assumed-research. |
-| 5. Functional harm and stimulation | Partly closed | Accounting only; the stimulation response law has no confirmed source, and RL weights are unchanged. |
+| 4. Bleeding and haemostasis | Partly closed | Vessel flow is a scaled surrogate on one assigned path; tumour-bed ooze, lining and patty laws are assumed-research. In run 10 two linings and three patties left 27 ooze sites (0.036 mm³/s) and a visible blood-content rise of 0.65 mm³ per 20 s; the field tint is a ledger-wide mixture, not a local composition. |
+| 5. Functional harm and stimulation | Partly closed | Accounting only; the stimulation response law has no confirmed source, and RL weights are unchanged. Run 10 records tract-membership removal per stage (arcuate estimate 503 mm³ inside the lesion, 13 outside; estimated, function UNKNOWN). |
 | 6. Full procedure on an acquired head | Partly closed | One host only; arachnoid is display-only; the cortex is drawn about 2.0 mm (p95) from the engine surface because of 1 mm grid registration. |
-| 7. Instruments | Partly closed | The debulking rate (94 mm³ per simulated minute) is assumed; straight tools through a small corticotomy leave most of the extent unreachable. |
+| 7. Instruments | Partly closed | The debulking rate (94 mm³ per simulated minute) is assumed; straight tools through a small corticotomy leave most of the extent unreachable: run 10 stopped at 23.5 percent after extending the corridor to the edge of the opened dura (11.5 mm). |
 | 8. Interaction and speed | **Blocking** | The engine runs about 7 times slower than simulated time and the cost grows with depth. See [engine speed](#engine-speed-handoff). |
 
 ## Continue in this order
@@ -79,7 +83,35 @@ and 5–10 times on the dominant bottlenecks, with identical state ids and no
 loss of physical fidelity. The evidence and tools are in
 [engine speed](#engine-speed-handoff).
 
-### 1. Second engine batch for closure (specified, not started)
+### 1. Second engine batch for closure (done November 30; closure refused)
+
+**Outcome.** Implemented as specified (commits `bddf7077`, `32a2bd55`,
+`a6d7e1e2`) and run from `run8/stage-5-controlled` (run 10, see
+[where the operation stands](#where-the-operation-stands)). The resection ended
+at action 1,741 on the no-admissible-line rule after one extent stage and two
+recorded corticotomy extensions; three guarded revision-2 records then refused
+closure. How it is built:
+
+- A readiness window is an `inspect` carrying `closureReadiness: {revision: 2,
+  viewDirectionRas}` (the engine routes that field to the readiness module, so
+  no engine file changed). At both ends the engine records which **wall cells**
+  (occupied, face-adjacent to the vacated cavity) are seen: a ray from each
+  exposed face, only from in front of it, through vacated cells until it leaves
+  the grid, crossing the aim plane inside the field disc, clear of hardware and
+  of opaque liquid. The record unions up to four pairs bound to one digest;
+  unseeable wall uses 37 sampled directions within 30° (geometry only).
+- Liquid is opaque when its blood-equivalent thickness (thickness times the
+  field share) reaches one voxel-equivalent per column, the operator
+  observation's law. The share is an upper bound under the ledger's one
+  uniform mixture: blood present before keeps at most `exp(-removed / most
+  liquid present)` between samples, new and unexplained liquid count as blood.
+  A pair fails when gross gain reaches 1 mm³, 0.1 mm³ leaves the view, or the
+  visible blood content rises by 0.1 mm³.
+- The driver resumes a package from its embedded state in process (`--direct`,
+  2.7 s) and writes bridge-format packages on the same branch; the bench
+  re-executes them. Not done: the field-cover refusals that reject an injuring
+  delivery are in `surgical_field_dressing.py` and `surgical_cavity_lining.py`
+  (outside this batch's files) and remain.
 
 Decisions already taken by the lead, with their reasons:
 
