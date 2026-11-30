@@ -1,0 +1,713 @@
+"""Opt-in sub-cell removal and contact field for the selective CUSA (``removalFieldV1``).
+
+What it answers: where the ultrasonic aspirator has actually taken tissue, at a
+resolution finer than the 1 mm source cells, so that the cavity wall, the tip
+contact and the removed-volume ledgers come from the same geometry.
+
+* Source cells stay the identity carriers (labels, tract and vessel
+  memberships, provenance). Each source cell the tip has partly taken keeps an
+  exact integer bitmask of its remaining sub-samples (``n`` per axis, ``n**3``
+  per cell). Untouched cells are absent from the field and count as full.
+* A cell enters the legacy ``removed`` list exactly when its last sub-sample
+  goes, so occupancy, injury, bleeding, fluid, assessment and display keep
+  their whole-cell consumers. Fractional removal is reported additively.
+* Removal law: per substep the tip sphere (the V4 ``TIP_RADIUS_MM``) swept from
+  its previous to its current position, grown by the declared fragmentation
+  margin, takes eligible sub-samples nearest the swept axis first. The capacity
+  is the V4 capacity of that substep; a sub-sample of tissue kind ``k`` costs
+  ``(voxel / n**3) / relativeRate[k]`` of it, the V4 whole-cell law at
+  sub-sample granularity. Capacity left over that cannot pay for the next
+  sub-sample is carried exactly to the next substep.
+* Selectivity is V4's: only V4-fragmentable kinds are carved, by the owning
+  cell's kind. Vessel walls and membranes keep V4's dwell dose and whole-cell
+  failure, and the other materials are untouched by the field.
+* CUSA contact under this model filters the V4 raster contacts: a partly taken
+  cell touches the tip only when one of its remaining sub-cubes lies within the
+  tip radius. Untouched cells keep their whole cell box (the raster test).
+  Other instruments keep raster contact: a partly taken cell occupies its whole
+  cell for them until it is emptied.
+
+Every geometric test is elementwise IEEE arithmetic in a fixed order (no
+reductions, dot products or square roots); allocation is exact rational
+arithmetic. Only built-in ints, floats, lists and dicts enter engine state.
+The field lives under ``state['cusaV4']['removalFieldV1']``; without the
+declaration nothing here runs and no state changes.
+"""
+from __future__ import annotations
+
+import bisect
+import copy
+from fractions import Fraction
+import math
+
+import numpy as np
+
+from .surgical_occupancy import values_many
+
+PROPERTY = 'removalFieldV1'
+SCHEMA = 'resectionlab.removal-field.v1'
+STATE_SCHEMA = 'resectionlab.removal-field-state.v1'
+REVISION = 1
+ASSUMED = 'assumed-research'
+WORD_BITS = 32
+SUBSAMPLE_CHOICES = (2, 4, 8)
+BIT_ORDER = ('sub-sample k = (a*n + b)*n + c for offsets a, b, c along voxel axes i, j, k; '
+             'bit k is bit k % 32 of word k // 32 (least significant first); a set bit is remaining tissue')
+
+# (value, provenance); the declaration may override values only.
+PARAMETERS = {
+    # Numerical resolution, chosen from the analytic convergence table in
+    # docs/cusa-contact-model.md (volume and wall error against cost).
+    'subSamplesPerAxis': (4, 'numerical-convergence'),
+    # Depth beyond the 1.5 mm tip sphere that one fragmentation reaches.
+    # Ultrasonic tips fragment tissue drawn against the tip face; the depth is
+    # not measured here. Must exceed half a sub-cube diagonal so the tissue the
+    # tip touches is always within reach.
+    'fragmentationMarginMm': (.5, ASSUMED),
+}
+LIMITS = (
+    'The source segmentation is still 1 mm cells: untouched tissue keeps its cell-box surface and raster contact.',
+    'The fragmentation margin is an assumed research value; no device or tissue measurement sets it.',
+    'Only the selective CUSA carves sub-samples; other instruments, suction, injury and spared-structure '
+    'failure still remove whole cells, and see a partly taken cell as occupying its whole cell.',
+    'Fluid, debris, ooze and bleeding consumers see a cell only when it is emptied; carved space inside a '
+    'partly taken cell holds no fluid.',
+    'A partly taken cell moves rigidly with its raster cell under brain shift, holds and local deformation.',
+    'Spatial cells shared by several source cells carve each owner at the same location.',
+)
+
+_frames = {}
+_tract_tables = {}
+
+
+def default_declaration():
+    return {'schema': SCHEMA, 'revision': REVISION,
+            **{name: value for name, (value, _) in PARAMETERS.items()},
+            'provenance': {'kind': ASSUMED, 'description':
+                           'Sub-cell CUSA removal field; resolution numerical, fragmentation margin assumed.'}}
+
+
+def parameter_sources():
+    return {name: source for name, (_, source) in PARAMETERS.items()}
+
+
+def validate(declaration, spacing=(1., 1., 1.)):
+    """Merge a declaration onto the defaults and check it; returns the merged declaration."""
+    defaults = default_declaration()
+    if (not isinstance(declaration, dict) or set(declaration) - set(defaults)
+            or declaration.get('schema') != SCHEMA or declaration.get('revision') != REVISION):
+        raise ValueError('REMOVAL_FIELD_DECLARATION_INVALID: schema, revision 1 and known fields required')
+    result = {**defaults, **copy.deepcopy(declaration)}
+    provenance = result['provenance']
+    if (not isinstance(provenance, dict) or provenance.get('kind') != ASSUMED
+            or not str(provenance.get('description', '')).strip()):
+        raise ValueError('EXPLICIT_ASSUMED_RESEARCH_REMOVAL_FIELD_PROVENANCE_REQUIRED')
+    n = result['subSamplesPerAxis']
+    if type(n) is not int or n not in SUBSAMPLE_CHOICES:
+        raise ValueError('INVALID_REMOVAL_FIELD:subSamplesPerAxis')
+    margin = result['fragmentationMarginMm']
+    if type(margin) not in (int, float) or not math.isfinite(margin):
+        raise ValueError('INVALID_REMOVAL_FIELD:fragmentationMarginMm')
+    result['fragmentationMarginMm'] = margin = float(margin)
+    half_diagonal = .5 * math.sqrt(sum((float(s) / n) ** 2 for s in spacing))
+    if not half_diagonal < margin <= 2.:
+        raise ValueError('INVALID_REMOVAL_FIELD:fragmentationMarginMm must exceed half a sub-cube diagonal '
+                         'and be at most 2 mm')
+    return result
+
+
+def state(engine):
+    """The field state, or None when the model is not enabled."""
+    cusa = engine.state.get('cusaV4')
+    return cusa.get(PROPERTY) if type(cusa) is dict else None
+
+
+def enabled(engine):
+    return state(engine) is not None
+
+
+def _new_state(declaration):
+    return {'schema': STATE_SCHEMA, 'revision': REVISION, 'declaration': declaration,
+            'cells': {}, 'emptied': [], 'removedSubSamples': 0, 'removedByLabel': {}, 'removedByTract': {},
+            'reconciledSubSamples': 0, 'reconciledCells': 0, 'carryExact': [0, 1], 'carryMm3': 0.,
+            'convertedPendingMm3': 0.}
+
+
+def configure(engine, declaration):
+    """Enable the field on an engine (the scene declaration or a future configure action).
+
+    Requires the selective CUSA. Pending whole-cell V4 progress cannot be
+    expressed as sub-samples and is moved to the discarded-capacity ledger.
+    Returns the event a configure action would record.
+    """
+    from . import surgical_cusa_v4 as cusa_v4
+    if not cusa_v4.enabled(engine):
+        raise ValueError('REMOVAL_FIELD_REQUIRES_CUSA_V4')
+    if cusa_v4.PROPERTY not in engine.state:
+        cusa_v4.initialize(engine)
+    merged = validate(declaration, engine.scene.spacing)
+    _frame(engine, merged['subSamplesPerAxis'])
+    host = engine.state[cusa_v4.PROPERTY]
+    if PROPERTY in host:
+        if host[PROPERTY]['declaration'] != merged:
+            raise ValueError('REMOVAL_FIELD_ALREADY_CONFIGURED')
+        return {'kind': 'removal_field_enabled', 'revision': REVISION, 'unchanged': True}
+    field = _new_state(merged)
+    pending = math.fsum(host['progressMm3'].values())
+    if host['progressMm3']:
+        host['discardedCapacityMm3'] += pending
+        field['convertedPendingMm3'] = pending
+        host['progressMm3'].clear()
+        host['progressExact'].clear()
+        host['contactSeconds'].clear()
+    host[PROPERTY] = field
+    return {'kind': 'removal_field_enabled', 'revision': REVISION,
+            'subSamplesPerAxis': merged['subSamplesPerAxis'],
+            'fragmentationMarginMm': merged['fragmentationMarginMm'], 'discardedPendingMm3': pending}
+
+
+def initialize(engine):
+    """Called by cusa_v4.initialize: a scene declaration enables the field once."""
+    declaration = engine.scene.properties.get(PROPERTY)
+    if declaration is None or PROPERTY in engine.state['cusaV4']:
+        return
+    configure(engine, declaration)
+
+
+class _Frame:
+    """Per-scene constants: grid transform, sub-sample offsets and bit layout."""
+
+    def __init__(self, scene, n):
+        affine = np.asarray(scene.affine, dtype=float)
+        spacing = np.asarray(scene.spacing, dtype=float)
+        linear = affine[:3, :3] / spacing
+        if not np.allclose(linear.T @ linear, np.eye(3), atol=1e-9) or not np.allclose(
+                np.sqrt(np.sum(affine[:3, :3] ** 2, axis=0)), spacing, rtol=1e-9, atol=0):
+            raise ValueError('REMOVAL_FIELD_ORTHOGONAL_GRID_REQUIRED')
+        self.n, self.count = n, n ** 3
+        self.shape = tuple(int(v) for v in scene.shape)
+        self.affine = affine
+        self.inverse = [[float(v) for v in row] for row in np.linalg.inv(affine)[:3]]
+        self.spacing = [float(v) for v in spacing]
+        axis = (np.arange(n, dtype=float) + .5) / n - .5
+        offsets = np.stack(np.meshgrid(axis, axis, axis, indexing='ij'), -1).reshape(-1, 3)
+        self.offsets = offsets
+        self.scaled_offsets = offsets * spacing
+        self.half = [s * .5 / n for s in self.spacing]
+        self.words = (self.count + WORD_BITS - 1) // WORD_BITS
+        full = np.zeros(self.words * WORD_BITS, dtype=bool)
+        full[:self.count] = True
+        self.full_words = _pack(full, self.words)
+        self.strides = np.array([self.shape[1] * self.shape[2], self.shape[2], 1], dtype=np.int64)
+
+    def scaled_point(self, point):
+        """A RAS point in voxel coordinates scaled to millimetres along each grid axis."""
+        x0, x1, x2 = (float(v) for v in point)
+        inv, s = self.inverse, self.spacing
+        return tuple(((inv[i][0] * x0 + inv[i][1] * x1) + inv[i][2] * x2 + inv[i][3]) * s[i] for i in range(3))
+
+    def bases(self, spatial):
+        """Scaled voxel coordinates of the given flat raster cells, shape (k, 3)."""
+        spatial = np.asarray(spatial, dtype=np.int64)
+        index = np.stack(np.unravel_index(spatial, self.shape), -1).astype(float)
+        return index * np.asarray(self.spacing)
+
+    def samples(self, spatial):
+        """Scaled sub-sample centres of the given raster cells, shape (k, n**3, 3)."""
+        return self.bases(spatial)[:, None, :] + self.scaled_offsets[None]
+
+    def to_ras(self, scaled):
+        """Scaled voxel coordinates back to RAS millimetres (display and analysis only)."""
+        voxel = np.asarray(scaled, dtype=float) / np.asarray(self.spacing)
+        return voxel @ self.affine[:3, :3].T + self.affine[:3, 3]
+
+
+def _frame(engine, n):
+    key = (engine.scene.identity, n)
+    frame = _frames.get(key)
+    if frame is None:
+        frame = _frames[key] = _Frame(engine.scene, n)
+        if len(_frames) > 16:
+            _frames.pop(next(iter(_frames)))
+    return frame
+
+
+def _pack(bits, words):
+    padded = np.zeros(words * WORD_BITS, dtype=bool)
+    padded[:bits.size] = bits
+    return [int(v) for v in np.packbits(padded, bitorder='little').view('<u4').tolist()]
+
+
+def _unpack(words, count):
+    raw = np.asarray(words, dtype='<u4').view(np.uint8)
+    return np.unpackbits(raw, bitorder='little')[:count].astype(bool)
+
+
+def _masks(frame, cells, sources):
+    """Remaining-sub-sample masks (k, n**3) for source cells; absent cells are full."""
+    result = np.ones((len(sources), frame.count), dtype=bool)
+    for row, source in enumerate(sources):
+        words = cells.get(str(source))
+        if words is not None:
+            result[row] = _unpack(words, frame.count)
+    return result
+
+
+def segment_distance_squared(points, a, b):
+    """Squared distance from scaled points (..., 3) to the segment a-b, elementwise in a fixed order."""
+    a0, a1, a2 = a
+    d0, d1, d2 = b[0] - a0, b[1] - a1, b[2] - a2
+    denominator = (d0 * d0 + d1 * d1) + d2 * d2
+    x0, x1, x2 = points[..., 0] - a0, points[..., 1] - a1, points[..., 2] - a2
+    if denominator > 0.:
+        t = np.clip(((x0 * d0 + x1 * d1) + x2 * d2) / denominator, 0., 1.)
+        x0, x1, x2 = x0 - t * d0, x1 - t * d1, x2 - t * d2
+    return (x0 * x0 + x1 * x1) + x2 * x2
+
+
+def box_distance_squared(centres, point, half):
+    """Squared distance from a scaled point to axis-aligned sub-cubes at scaled centres."""
+    q0 = np.maximum(np.abs(centres[..., 0] - point[0]) - half[0], 0.)
+    q1 = np.maximum(np.abs(centres[..., 1] - point[1]) - half[1], 0.)
+    q2 = np.maximum(np.abs(centres[..., 2] - point[2]) - half[2], 0.)
+    return (q0 * q0 + q1 * q1) + q2 * q2
+
+
+def _owners(engine, cover):
+    """(spatial, source) pairs of the current raster in cover order, each source once (first location)."""
+    cover = np.asarray(cover, dtype=np.int64)
+    if not cover.size:
+        return [], []
+    occupancy = engine.occupancy()
+    values = values_many(occupancy, cover).tolist()
+    memberships = getattr(occupancy, 'memberships', None) or {}
+    spatial, sources, seen = [], [], set()
+    for cell, value in zip(cover.tolist(), values):
+        owners = memberships.get(cell)
+        if owners is None:
+            owners = (value - 1,) if value else ()
+        for owner in owners:
+            owner = int(owner)
+            if owner not in seen:
+                seen.add(owner)
+                spatial.append(cell)
+                sources.append(owner)
+    return spatial, sources
+
+
+def _kind_table(engine):
+    """Label -> index into cusa_v4.FRAGMENTABLE, or -1 (cached per profile object)."""
+    from . import surgical_cusa_v4 as cusa_v4
+    p = cusa_v4.profile(engine)
+    cached = engine.__dict__.get('_removal_field_kinds')
+    if cached is not None and cached[0] is p and cached[1] is engine.scene:
+        return cached[2]
+    size = max([int(r['id']) for r in engine.scene.regions] + [0]) + 1
+    table = np.full(size, -1, dtype=np.int64)
+    for region in engine.scene.regions:
+        kind = cusa_v4._region_kind(p, region)
+        if kind in cusa_v4.FRAGMENTABLE:
+            table[int(region['id'])] = cusa_v4.FRAGMENTABLE.index(kind)
+    engine.__dict__['_removal_field_kinds'] = (p, engine.scene, table)
+    return table
+
+
+def _tract_table(engine):
+    """(tract id, sorted member cells) for every declared tract, or None without functional mapping."""
+    from . import surgical_functional_mapping as mapping
+    scene = engine.scene
+    if mapping.PROPERTY not in scene.properties:
+        return None
+    table = _tract_tables.get(scene.identity)
+    if table is None:
+        rows, _, _ = mapping._membership(scene)
+        table = tuple((str(row['id']), np.unique(np.asarray(row['cells'], dtype=np.int64))) for row in rows)
+        _tract_tables[scene.identity] = table
+        if len(_tract_tables) > 8:
+            _tract_tables.pop(next(iter(_tract_tables)))
+    return table
+
+
+class Plan:
+    """Eligible sub-samples of one substep, computed before any state changes."""
+
+    def __init__(self, start, end, sources, spatial, kinds, masks, eligible, distance):
+        self.start, self.end = start, end
+        self.sources, self.spatial, self.kinds = sources, spatial, kinds
+        self.masks, self.eligible, self.distance = masks, eligible, distance
+
+    @property
+    def cells(self):
+        return {int(c) for c, row in zip(self.sources.tolist(), self.eligible) if row.any()}
+
+
+def plan(engine, start, end):
+    """Sub-samples the swept tip (+ margin) reaches this substep; reads state only."""
+    from . import surgical_cusa_v4 as cusa_v4
+    field = state(engine)
+    declaration = field['declaration']
+    frame = _frame(engine, declaration['subSamplesPerAxis'])
+    radius = cusa_v4.TIP_RADIUS_MM + declaration['fragmentationMarginMm']
+    start = np.asarray(start, dtype=float)
+    end = np.asarray(end, dtype=float)
+    cover = np.sort(np.asarray(engine.cells(start, end, radius), dtype=np.int64))
+    spatial, sources = _owners(engine, cover)
+    labels = engine.scene.labels.ravel()
+    table = _kind_table(engine)
+    sources = np.asarray(sources, dtype=np.int64)
+    spatial = np.asarray(spatial, dtype=np.int64)
+    kinds = table[labels[sources]] if sources.size else np.empty(0, dtype=np.int64)
+    keep = kinds >= 0
+    sources, spatial, kinds = sources[keep], spatial[keep], kinds[keep]
+    a, b = frame.scaled_point(start), frame.scaled_point(end)
+    points = frame.samples(spatial)
+    distance = segment_distance_squared(points, a, b)
+    masks = _masks(frame, field['cells'], sources.tolist())
+    eligible = masks & (distance <= radius * radius)
+    return Plan(start, end, sources, spatial, kinds, masks, eligible, distance)
+
+
+def carve(engine, sweep, available, *, unlimited=False):
+    """Take eligible sub-samples nearest the swept axis first within ``available`` capacity.
+
+    ``available`` is the substep's exact V4 capacity (a Fraction). Returns
+    (emptied cells, spent capacity, unused capacity, summary). ``unlimited``
+    (analysis and convergence only) takes every eligible sub-sample at no cost.
+    """
+    from . import surgical_cusa_v4 as cusa_v4
+    field = state(engine)
+    frame = _frame(engine, field['declaration']['subSamplesPerAxis'])
+    p = cusa_v4.profile(engine)
+    carry = Fraction(*field['carryExact'])
+    available = Fraction(available) + carry
+    rows, columns = np.nonzero(sweep.eligible)
+    volume = Fraction.from_float(float(engine.scene.voxel_mm3)) / frame.count
+    summary = {'candidateSubSamples': int(rows.size), 'carvedSubSamples': 0, 'budgetLimited': False}
+    if not rows.size:
+        field['carryExact'], field['carryMm3'] = [0, 1], 0.
+        engine.__dict__['_removal_field_last'] = None
+        return [], Fraction(0), available, {**summary, 'carvedMm3': 0., 'carvedExact': Fraction(0)}
+    order = np.lexsort((columns, sweep.sources[rows], sweep.distance[rows, columns]))
+    rows, columns = rows[order], columns[order]
+    if unlimited:
+        taken, spent, remaining = rows.size, Fraction(0), available
+    else:
+        kinds = sweep.kinds[rows]
+        costs = [volume / Fraction.from_float(float(p['relativeRate'][kind])) for kind in cusa_v4.FRAGMENTABLE]
+        boundaries = np.flatnonzero(np.diff(kinds)) + 1
+        starts = [0, *boundaries.tolist()]
+        ends = [*boundaries.tolist(), int(rows.size)]
+        remaining, taken = available, 0
+        for first, last in zip(starts, ends):
+            cost = costs[int(kinds[first])]
+            take = min(last - first, remaining // cost)
+            remaining -= take * cost
+            taken = first + take
+            if take < last - first:
+                summary['budgetLimited'] = True
+                break
+        spent = available - remaining
+    rows, columns = rows[:taken], columns[:taken]
+    carved = Fraction(int(taken)) * volume
+    if summary['budgetLimited']:
+        field['carryExact'], field['carryMm3'] = [remaining.numerator, remaining.denominator], float(remaining)
+        unused = Fraction(0)
+    else:
+        field['carryExact'], field['carryMm3'] = [0, 1], 0.
+        unused = remaining
+    emptied = []
+    labels = engine.scene.labels.ravel()
+    per_cell = {}
+    if taken:
+        masks = sweep.masks
+        masks[rows, columns] = False
+        sweep.eligible[rows, columns] = False
+        touched_rows = np.unique(rows)
+        counts = np.bincount(rows, minlength=len(sweep.sources))
+        cells = field['cells']
+        by_label = field['removedByLabel']
+        for row in touched_rows.tolist():
+            source = int(sweep.sources[row])
+            name = str(source)
+            per_cell[source] = int(counts[row])
+            label = str(int(labels[source]))
+            by_label[label] = by_label.get(label, 0) + int(counts[row])
+            if masks[row].any():
+                cells[name] = _pack(masks[row], frame.words)
+            else:
+                cells.pop(name, None)
+                emptied.append(source)
+                bisect.insort(field['emptied'], source)
+        field['removedSubSamples'] += int(taken)
+        tracts = _tract_table(engine)
+        if tracts is not None:
+            sources = np.asarray(sorted(per_cell), dtype=np.int64)
+            amounts = np.asarray([per_cell[c] for c in sorted(per_cell)], dtype=np.int64)
+            for tract, members in tracts:
+                if not members.size:
+                    continue
+                index = np.minimum(np.searchsorted(members, sources), members.size - 1)
+                hit = members[index] == sources
+                if hit.any():
+                    field['removedByTract'][tract] = field['removedByTract'].get(tract, 0) + int(amounts[hit].sum())
+    engine.__dict__['_removal_field_last'] = {
+        'start': sweep.start, 'end': sweep.end, 'frame': frame,
+        'points': frame.samples(sweep.spatial[rows])[np.arange(rows.size), columns] if taken else np.empty((0, 3)),
+        'distanceSquared': sweep.distance[rows, columns], 'sources': sweep.sources[rows]}
+    summary.update(carvedSubSamples=int(taken), carvedMm3=float(carved), carvedExact=carved,
+                   cells=len(per_cell))
+    return sorted(emptied), spent, unused, summary
+
+
+def reconcile(engine, removed):
+    """Cells another mechanism removed whole: their remaining sub-samples leave the field."""
+    field = state(engine)
+    if field is None or not field['cells']:
+        return
+    frame = _frame(engine, field['declaration']['subSamplesPerAxis'])
+    for name in [name for name in field['cells'] if int(name) in removed]:
+        field['reconciledSubSamples'] += int(_unpack(field['cells'].pop(name), frame.count).sum())
+        field['reconciledCells'] += 1
+
+
+_SEARCH_STEPS = 48
+_GOLDEN = (math.sqrt(5.) - 1.) / 2.
+
+
+def segment_box_distance_squared(centres, a, b, half):
+    """Squared distance from the segment a-b to sub-cubes at scaled centres (fixed-step golden search).
+
+    The squared distance from a point moving along a segment to a convex box
+    is convex in the segment parameter, so a fixed number of golden-section
+    steps converges to its minimum; every operation is elementwise.
+    """
+    if a == b:
+        return box_distance_squared(centres, a, half)
+    direction = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+
+    def at(t):
+        return box_distance_squared(centres, (a[0] + t * direction[0], a[1] + t * direction[1],
+                                              a[2] + t * direction[2]), half)
+
+    low = np.zeros(centres.shape[:-1])
+    high = np.ones(centres.shape[:-1])
+    for _ in range(_SEARCH_STEPS):
+        first = high - _GOLDEN * (high - low)
+        second = low + _GOLDEN * (high - low)
+        better = at(first) <= at(second)
+        high = np.where(better, second, high)
+        low = np.where(better, low, first)
+    return np.minimum(np.minimum(at(low), at(high)), np.minimum(at(np.zeros_like(low)), at(np.ones_like(low))))
+
+
+def refine_contacts(engine, a, b, radius, ids):
+    """Drop partly taken cells none of whose remaining sub-cubes lies within ``radius`` of segment a-b.
+
+    ``ids`` are raster contacts of that capsule (cell boxes); untouched cells
+    and every other cell pass unchanged, so the field never adds a contact.
+    This is the CUSA tip test and the proposed engine hook for every capsule.
+    """
+    field = state(engine)
+    partial = field['cells']
+    candidates = [int(cell) for cell in ids if str(cell) in partial]
+    if not candidates:
+        return ids
+    frame = _frame(engine, field['declaration']['subSamplesPerAxis'])
+    a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+    spatial, sources = _owners(engine, np.sort(np.asarray(engine.cells(a, b, radius), dtype=np.int64)))
+    location = dict(zip(sources, spatial))
+    first, last = frame.scaled_point(a), frame.scaled_point(b)
+    limit = float(radius) * float(radius)
+    dropped = set()
+    for cell in candidates:
+        where = location.get(cell)
+        if where is None:
+            continue  # no raster location in reach: keep the raster contact (conservative)
+        centres = frame.samples([where])[0][_unpack(partial[str(cell)], frame.count)]
+        if not (segment_box_distance_squared(centres, first, last, frame.half) <= limit).any():
+            dropped.add(cell)
+    if not dropped:
+        return ids
+    return type(ids)(cell for cell in ids if int(cell) not in dropped) if isinstance(ids, (list, tuple)) else \
+        [cell for cell in ids if int(cell) not in dropped]
+
+
+def partial_contacts(engine, point, ids):
+    """The CUSA tip sphere at ``point`` against remaining sub-cubes (see refine_contacts)."""
+    from . import surgical_cusa_v4 as cusa_v4
+    return refine_contacts(engine, point, point, cusa_v4.TIP_RADIUS_MM, ids)
+
+
+def sub_volume_mm3(engine):
+    field = state(engine)
+    return float(engine.scene.voxel_mm3) / field['declaration']['subSamplesPerAxis'] ** 3
+
+
+def partial_removed_sub_samples(engine):
+    """Sub-samples taken from cells that are still partly present."""
+    field = state(engine)
+    count = field['declaration']['subSamplesPerAxis'] ** 3
+    return sum(count - sum(int(w).bit_count() for w in words) for words in field['cells'].values())
+
+
+def check_conservation(engine):
+    """Exact integer conservation of the field ledgers; returns the totals or raises."""
+    field = state(engine)
+    count = field['declaration']['subSamplesPerAxis'] ** 3
+    partial = partial_removed_sub_samples(engine)
+    by_label = sum(field['removedByLabel'].values())
+    whole = count * (len(field['emptied']) + field['reconciledCells'])
+    if by_label != field['removedSubSamples']:
+        raise AssertionError('REMOVAL_FIELD_LABEL_LEDGER_MISMATCH')
+    if partial + whole - field['reconciledSubSamples'] != field['removedSubSamples']:
+        raise AssertionError('REMOVAL_FIELD_CONSERVATION_VIOLATED')
+    if any(not 0 < sum(int(w).bit_count() for w in words) < count for words in field['cells'].values()):
+        raise AssertionError('REMOVAL_FIELD_PARTIAL_MASK_INVALID')
+    return {'removedSubSamples': field['removedSubSamples'], 'partialRemoved': partial, 'wholeCells': whole}
+
+
+def metrics(engine):
+    field = state(engine)
+    unit = sub_volume_mm3(engine)
+    names = {str(r['id']): r['name'] for r in engine.scene.regions}
+    target = {str(r['id']) for r in engine.scene.regions if r.get('target')}
+    tracts = _tract_table(engine)
+    return {'removalFieldV1RemovedMm3': field['removedSubSamples'] * unit,
+            'removalFieldV1PartialCells': len(field['cells']),
+            'removalFieldV1PartialRemovedMm3': partial_removed_sub_samples(engine) * unit,
+            'removalFieldV1EmptiedCells': len(field['emptied']),
+            'removalFieldV1RemovedByLabelMm3': {names.get(k, k): v * unit for k, v in field['removedByLabel'].items()},
+            'removalFieldV1TargetRemovedMm3': sum(v for k, v in field['removedByLabel'].items() if k in target) * unit,
+            'removalFieldV1NonTargetRemovedMm3': sum(v for k, v in field['removedByLabel'].items()
+                                                     if k not in target) * unit,
+            'removalFieldV1RemovedByTractMm3': ({k: v * unit for k, v in field['removedByTract'].items()}
+                                                if tracts is not None else 'unknown'),
+            'removalFieldV1ReconciledMm3': field['reconciledSubSamples'] * unit,
+            'removalFieldV1CarryMm3': field['carryMm3']}
+
+
+def descriptor(engine):
+    field = state(engine)
+    return {'schema': SCHEMA, 'revision': REVISION, 'declaration': copy.deepcopy(field['declaration']),
+            'sources': parameter_sources(), 'bitOrder': BIT_ORDER, 'wordBits': WORD_BITS,
+            'law': 'V4 capacity per substep; a sub-sample of kind k costs (voxel/n^3)/relativeRate[k]; '
+                   'nearest the swept tip axis first within tip radius plus fragmentation margin',
+            'limits': list(LIMITS)}
+
+
+def locations(engine, sources):
+    """Current raster cell of each source cell (None when it is not in the raster), display only."""
+    occupancy = np.asarray(values_many(engine.occupancy(), np.arange(engine.scene.labels.size, dtype=np.int64)))
+    present = np.flatnonzero(occupancy)
+    owner_to_cell = dict(zip((occupancy[present] - 1).tolist(), present.tolist()))
+    for cell, owners in (getattr(engine.occupancy(), 'memberships', None) or {}).items():
+        for owner in owners:
+            owner_to_cell.setdefault(int(owner), int(cell))
+    return {int(s): owner_to_cell.get(int(s)) for s in sources}
+
+
+def export(engine):
+    """Renderer and frozen-bundle form of the sparse field (see docs/cusa-contact-model.md)."""
+    field = state(engine)
+    declaration = field['declaration']
+    frame = _frame(engine, declaration['subSamplesPerAxis'])
+    labels = engine.scene.labels.ravel()
+    names = sorted(field['cells'], key=int)
+    where = locations(engine, [int(n) for n in names])
+    return {'schema': SCHEMA + '/export', 'subSamplesPerAxis': declaration['subSamplesPerAxis'],
+            'wordBits': WORD_BITS, 'bitOrder': BIT_ORDER, 'affine': frame.affine.tolist(), 'shape': list(frame.shape),
+            'subSampleVolumeMm3': sub_volume_mm3(engine),
+            'cells': [[int(n), where[int(n)], int(labels[int(n)]), list(field['cells'][n])] for n in names],
+            'emptied': list(field['emptied'])}
+
+
+def _region(engine, frame, margin):
+    field = state(engine)
+    touched = [int(n) for n in field['cells']] + list(field['emptied'])
+    if not touched:
+        return None
+    index = np.stack(np.unravel_index(np.asarray(touched, dtype=np.int64), frame.shape), -1)
+    lo = np.maximum(index.min(0) - margin, 0)
+    hi = np.minimum(index.max(0) + margin + 1, frame.shape)
+    return lo, hi
+
+
+def fine_occupancy(engine, lo, hi):
+    """Sub-sample occupancy (any labelled material) of raster box [lo, hi) and its owner cells."""
+    field = state(engine)
+    frame = _frame(engine, field['declaration']['subSamplesPerAxis'])
+    n = frame.n
+    box = tuple(int(h - l) for l, h in zip(lo, hi))
+    grid = np.stack(np.meshgrid(*[np.arange(l, h) for l, h in zip(lo, hi)], indexing='ij'), -1).reshape(-1, 3)
+    flat = np.ravel_multi_index(grid.T, frame.shape)
+    occupancy = engine.occupancy()
+    owners = np.asarray(values_many(occupancy, flat)).reshape(box)
+    solid = owners > 0
+    fine = np.repeat(np.repeat(np.repeat(solid, n, 0), n, 1), n, 2)
+    partial = field['cells']
+    for position in np.argwhere(solid):
+        source = int(owners[tuple(position)]) - 1
+        words = partial.get(str(source))
+        if words is not None:
+            block = tuple(slice(int(v) * n, int(v) * n + n) for v in position)
+            fine[block] = _unpack(words, frame.count).reshape(n, n, n)
+    return fine, owners
+
+
+def wall_surface(engine, *, region=None, margin=3, smoothing=.6):
+    """Cavity wall extracted from the field (signed distance on the sub-sample lattice, marching cubes).
+
+    Returns RAS vertices, faces, the owning source cell and label of each
+    vertex (nearest remaining sub-sample), and the signed distance of each
+    vertex to the field's own collision surface (the union of remaining
+    sub-cubes and untouched cell boxes; positive in the cavity).
+    """
+    from scipy import ndimage
+    from scipy.spatial import cKDTree
+    from skimage import measure
+    field = state(engine)
+    frame = _frame(engine, field['declaration']['subSamplesPerAxis'])
+    n = frame.n
+    if region is None:
+        region = _region(engine, frame, margin)
+        if region is None:
+            return None
+    lo, hi = (np.asarray(v, dtype=np.int64) for v in region)
+    fine, owners = fine_occupancy(engine, lo, hi)
+    step = np.asarray(frame.spacing) / n
+    inside = ndimage.distance_transform_edt(fine, sampling=step)
+    outside = ndimage.distance_transform_edt(~fine, sampling=step)
+    half = .5 * float(step.min())
+    phi = np.where(fine, half - inside, outside - half)
+    if smoothing:
+        phi = ndimage.gaussian_filter(phi, smoothing)
+    if not (phi.min() < 0 < phi.max()):
+        return None
+    verts, faces, _, _ = measure.marching_cubes(phi, 0.)
+    voxel = lo + (verts + .5) / n - .5
+    scaled = voxel * np.asarray(frame.spacing)
+    # Collision distance: exact box distance to the nearest sub-cube of the other phase.
+    centres_solid = np.argwhere(fine)
+    centres_empty = np.argwhere(~fine)
+    signed = np.empty(len(verts))
+    containing = np.floor(verts + .5).astype(np.int64)
+    containing = np.clip(containing, 0, np.asarray(fine.shape) - 1)
+    in_solid = fine[tuple(containing.T)]
+    for phase, centres, sign in ((False, centres_solid, 1.), (True, centres_empty, -1.)):
+        rows = np.flatnonzero(in_solid == phase)
+        if not rows.size or not centres.size:
+            signed[rows] = np.nan
+            continue
+        tree = cKDTree(centres * step)
+        k = min(16, len(centres))
+        _, nearest = tree.query(verts[rows] * step, k=k)
+        nearest = nearest.reshape(len(rows), k)
+        q = np.maximum(np.abs(verts[rows][:, None, :] - centres[nearest]) - .5, 0.) * step
+        signed[rows] = sign * np.sqrt(np.min(np.sum(q * q, axis=2), axis=1))
+    tree = cKDTree(centres_solid * step)
+    _, nearest = tree.query(verts * step)
+    owner_coarse = centres_solid[nearest] // n
+    owner = owners[tuple(owner_coarse.T)] - 1
+    labels = engine.scene.labels.ravel()
+    return {'verticesRas': frame.to_ras(scaled), 'faces': faces.astype(np.int32), 'ownerCell': owner.astype(np.int64),
+            'label': labels[owner].astype(np.int32), 'collisionSignedMm': signed, 'region': [lo.tolist(), hi.tolist()]}

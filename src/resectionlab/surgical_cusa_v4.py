@@ -33,6 +33,7 @@ import math
 
 import numpy as np
 from . import reference_paths, surgical_field_composition as fluid_source
+from . import surgical_removal_field as removal_field
 from .surgical_occupancy import values_many
 
 PROPERTY = 'cusaV4'
@@ -204,6 +205,8 @@ def _kind(engine, p, cell):
 
 def initialize(engine):
     if not enabled(engine):
+        if removal_field.PROPERTY in engine.scene.properties:
+            raise ValueError('REMOVAL_FIELD_REQUIRES_CUSA_V4')
         return
     profile(engine)
     engine.state.setdefault(PROPERTY, {'schema': STATE_SCHEMA,
@@ -214,6 +217,9 @@ def initialize(engine):
         'aspiratedSolidMm3': 0., 'debrisLeftMm3': 0., 'fluidAspiratedMm3': 0., 'debrisAspiratedMm3': 0.,
         'irrigationAddedMm3': 0., 'irrigationEscapedMm3': 0., 'effectiveActivationSeconds': 0.,
         'tipHeat': 0., 'lastActiveSeconds': None})
+    if removal_field.PROPERTY in engine.scene.properties:
+        # Opt-in sub-cell removal field (removalFieldV1); absent, nothing changes.
+        removal_field.initialize(engine)
 
 
 def _bounded(value, label, upper):
@@ -250,6 +256,8 @@ def reconcile_removed(engine):
         state['sparedDoseSeconds'].pop(key)
         state['sparedDoseExact'].pop(key, None)
     state['discardedCapacityMm3'] += discarded
+    if removal_field.PROPERTY in state:
+        removal_field.reconcile(engine, removed)
     return discarded
 
 
@@ -441,7 +449,15 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None):
     if type(active) is not bool:
         raise ValueError('CUSA_V4_EFFECTIVE_ACTIVATION_MUST_BE_BOOLEAN')
     ids = _ordered_contacts(engine, cells, position)
-    protected = set(ids).intersection(getattr(engine, '_protected_ids', ()))
+    sweep = None
+    if removal_field.enabled(engine):
+        # The field carves the swept tip; V4 raster contacts keep only the spared kinds.
+        previous = engine.state['slots'][key]['position'] if key in engine.state['slots'] else position
+        sweep = removal_field.plan(engine, previous, position)
+        protected = (sweep.cells | {cell for cell in ids if _kind(engine, p, cell) in SPARED}).intersection(
+            getattr(engine, '_protected_ids', ()))
+    else:
+        protected = set(ids).intersection(getattr(engine, '_protected_ids', ()))
     if protected:
         from . import surgical_injury as injury
         if key is None:
@@ -463,7 +479,12 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None):
     volume = Fraction.from_float(float(engine.scene.voxel_mm3))
     new, spent, failed = [], [], []
     kinds = {cell: _kind(engine, p, cell) for cell in ids}
-    for cell in (ids if budget > 0. else ()):
+    carved = None
+    if sweep is not None and budget > 0.:
+        new, allocated, remaining, carved = removal_field.carve(engine, sweep, remaining)
+        spent.append(float(allocated))
+        state['selectivityCapacityMm3'] += float(allocated - carved['carvedExact'])
+    for cell in (ids if budget > 0. and sweep is None else ()):
         if kinds[cell] in SPARED:
             continue
         name = str(cell)
@@ -513,8 +534,8 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None):
         engine.state['removed'] = sorted(set(engine.state['removed']).union(removed_now))
         engine._occupancy_cache = None
         _record_injury(engine, key, failed)
-    fragmented = len(new) * voxel
-    solid = len(removed_now) * voxel
+    fragmented = len(new) * voxel if carved is None else carved['carvedMm3']
+    solid = len(removed_now) * voxel if carved is None else fragmented + len(failed) * voxel
     # Irrigation leaves the sleeve at the tip; a blocked tip runs off the shaft.
     flow = getattr(engine, '_flow_display_trace', None)
     if flow is not None and not flow.active:
@@ -541,8 +562,13 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None):
     carried = min(capacity, solid)
     left = solid - carried
     if left > 0.:
-        share = left / len(removed_now)
-        for cell in removed_now:
+        sinks = removed_now
+        if not sinks:
+            # Field carving that empties no cell: the excess settles in the free space at the tip.
+            outlet = _free_cell(engine, position)
+            sinks = [outlet] if outlet is not None else [int(min(engine.__dict__['_removal_field_last']['sources']))]
+        share = left / len(sinks)
+        for cell in sinks:
             name = str(cell)
             engine.state['debris'][name] = engine.state['debris'].get(name, 0.) + share
             if flow is not None:
@@ -593,12 +619,23 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None):
             'fluidAspiratedMm3': taken['fluid'], 'debrisAspiratedMm3': taken['debris'],
             'irrigationMm3': irrigated, 'tipHeat': state['tipHeat'], 'efficiency': efficiency,
             'discardedCapacityMm3': discarded, 'removedCells': new,
-            'sparedContacts': sum(kinds[c] in SPARED for c in ids), 'pendingCells': len(state['progressMm3'])})
+            'sparedContacts': sum(kinds[c] in SPARED for c in ids), 'pendingCells': len(state['progressMm3']),
+            **({removal_field.PROPERTY: _field_event(sweep, carved)} if sweep is not None else {})})
     if failed:
         events.append({'kind': 'cusa_spared_failure', 'cells': failed,
                        'kinds': [kinds[c] for c in failed], 'amplitude': amplitude,
                        'regions': sorted({engine.by_label[int(engine.scene.labels.flat[c])]['name'] for c in failed})})
     return events
+
+
+def _field_event(sweep, carved):
+    event = {'start': [float(v) for v in sweep.start], 'end': [float(v) for v in sweep.end],
+             'candidateSubSamples': int(sweep.eligible.sum()), 'carvedSubSamples': 0, 'carvedMm3': 0.,
+             'budgetLimited': False}
+    if carved is not None:
+        event.update(candidateSubSamples=carved['candidateSubSamples'], carvedSubSamples=carved['carvedSubSamples'],
+                     carvedMm3=carved['carvedMm3'], budgetLimited=carved['budgetLimited'])
+    return event
 
 
 def contact_limited_pose(engine, start, requested, radius=TIP_RADIUS_MM):
@@ -615,6 +652,12 @@ def contact_limited_pose(engine, start, requested, radius=TIP_RADIUS_MM):
         if reference or _ordered_contacts is not _stock_ordered_contacts:
             return _ordered_contacts(engine, touched, point)
         return _ordered_contacts(engine, touched, point, touched=touched)
+    if removal_field.enabled(engine):
+        raster_contacts = contacts
+
+        def contacts(point):
+            # Partly taken cells touch the tip only through their remaining sub-cubes.
+            return removal_field.partial_contacts(engine, point, raster_contacts(point))
     from .surgical_vessel_lumen import unchanged_state
     with unchanged_state(engine):
         return _limited_pose(contacts, start, requested, float(engine.scene.spacing.min()))
@@ -655,7 +698,8 @@ def metrics(engine):
             'cusaV4SparedFailures': len(state.get('sparedFailures', [])),
             'cusaV4SparedFailedMm3': state.get('sparedFailedMm3', 0.),
             'cusaV4IrrigationAddedMm3': state.get('irrigationAddedMm3', 0.),
-            'cusaV4TipHeat': state.get('tipHeat', 0.)}
+            'cusaV4TipHeat': state.get('tipHeat', 0.),
+            **(removal_field.metrics(engine) if removal_field.PROPERTY in state else {})}
 
 
 def descriptor(engine):
@@ -664,4 +708,5 @@ def descriptor(engine):
             'rationale': 'Ultrasonic aspirators fragment high-water-content parenchyma and relatively spare '
                          'collagen- and elastin-rich vessel walls and membranes.',
             'settings': 'amplitude, aspiration and duty are fractions in [0,1]; irrigation is mL/min',
-            'limits': list(LIMITS)}
+            'limits': list(LIMITS),
+            **({removal_field.PROPERTY: removal_field.descriptor(engine)} if removal_field.enabled(engine) else {})}
