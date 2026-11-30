@@ -1210,6 +1210,8 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
               </span>}
             {exportStatus&&<span className="rl-viewer-preparing" role="status" aria-label="3D PNG export status">{exportStatus}</span>}
             {settings.operativeView==='surgeon'&&<span>{settings.microscope?.tissueStyle==='labels'?'Operative field · source labels':'Operative field · illustrative material'}</span>}
+            {sourceCaseHash&&(sourceSurfaces?.status==='unavailable'||sourceRefusal)&&<span className="surgical-warning" role="status" aria-label="Source surfaces unavailable"
+              data-source-surfaces="unavailable">Source surfaces unavailable · drawn from 1 mm engine cells, not the operative scene. Restore operative-source-surfaces.npz beside the case or name its folder in RESSECTIONLAB_SOURCE_SURFACE_DIRS ({sourceSurfaces?.status==='unavailable'?sourceSurfaces.code:sourceRefusal}).</span>}
             {(rehearsalMode||passiveMode||modeled)&&<span className="rl-viewer-dot" />}
             {rehearsalMode
               ? `Research rehearsal · frame ${rehearsalState.frameIndex}/${rehearsalState.stepCount}`

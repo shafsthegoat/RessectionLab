@@ -241,3 +241,32 @@ def test_stepping_display_reads_only_the_declared_state():
     Engine.state = {'worldClockV2': {'revision': 2, 'rateHz': 40, 'ticks': 7, 'originSeconds': 0.}}
     assert surgical_bridge.stepping_display(Engine) == {'schema': 'resectionlab.stepping-model.v1', 'revision': 2,
         'worldClockHz': 40, 'worldTicks': 7, 'label': 'Stepping revision 2 · world clock 40 Hz'}
+
+
+def test_hidden_timing_counts_engine_substeps_and_world_ticks(clocked_source):
+    from resectionlab.desktop_bridge import _count_physical_updates
+    from resectionlab.rehearsal_timing import RehearsalTimingMonitor, RequestTiming
+    open_session, _ = clocked_source
+    session = open_session()
+    child = surgical(session, 'resumeSavedState', steppingRevision=2, worldClockHz=20, practiceHistory='selected')
+    monitor = RehearsalTimingMonitor()
+    try:
+        _count_physical_updates(monitor)
+        timing = RequestTiming('timing-test', 'step', {})
+        with monitor.sample(timing):
+            held = step(session, child, 'inspect', duration=.5)
+    finally:
+        monitor.close()
+    assert held['outcome']['status'] == 'accepted'
+    assert timing.calls['worldTick'] == held['view']['steppingModelV1']['worldTicks'] == 10
+    assert timing.calls['engineSubstep'] >= 1
+
+
+def test_source_surface_folders_are_absolute_existing_directories(tmp_path, monkeypatch):
+    import os
+    from resectionlab.desktop_bridge import _source_surface_dirs
+    monkeypatch.setenv('RESSECTIONLAB_SOURCE_SURFACE_DIRS', os.pathsep.join(
+        [str(tmp_path), 'relative/folder', str(tmp_path / 'missing'), '']))
+    assert _source_surface_dirs() == [tmp_path]
+    monkeypatch.delenv('RESSECTIONLAB_SOURCE_SURFACE_DIRS')
+    assert _source_surface_dirs() == []

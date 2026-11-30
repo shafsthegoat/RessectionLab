@@ -1,0 +1,83 @@
+// node desktop/scripts/summarize-live-practice.mjs RUN_DIR [RUN_DIR ...]
+// Reads each verify-live-practice.cjs receipt (RUN_DIR/live.json) and prints the three separate measurements:
+// rendering while stepping, physics throughput with the bridge split, and input-to-visible latency per action kind.
+// Percentiles use the nearest rank (the p95 of fewer than 20 samples is the maximum).
+import fs from 'node:fs';
+import path from 'node:path';
+
+const rank = (values, p) => {
+  const v = values.filter(Number.isFinite).sort((a, b) => a - b);
+  return v.length ? v[Math.min(v.length - 1, Math.ceil(p * v.length) - 1)] : null;
+};
+const stat = values => ({n: values.filter(Number.isFinite).length, median: rank(values, .5), p95: rank(values, .95)});
+const ms = ns => ns / 1e6;
+
+function summarize(dir) {
+  const run = JSON.parse(fs.readFileSync(path.join(dir, 'live.json'), 'utf8'));
+  if (!run.passed) throw Error(`${dir}: run did not pass (${run.error?.split('\n')[0]})`);
+  const python = new Map((run.stages ?? []).filter(row => row.process === 'python').map(row => [row.requestId, row]));
+  const electron = new Map((run.stages ?? []).filter(row => row.process === 'electron').map(row => [row.requestId, row]));
+  const stageFor = ipc => python.get(ipc.requestId) ?? null;
+  const ipcSteps = run.ipc.filter(row => row.command === 'step');
+  const split = new Map(ipcSteps.map(ipc => {
+    const t = stageFor(ipc);
+    if (!t) return [ipc.requestId, null];
+    const d = t.durationsNs, python = (d.queue ?? 0) + (d.dispatch ?? 0) + (d.serialize ?? 0) + (d.writeFlush ?? 0);
+    return [ipc.requestId, {engineMs: ms(d.simulationStep ?? 0), viewEncodeMs: ms((d.dispatch ?? 0) - (d.simulationStep ?? 0) + (d.serialize ?? 0) + (d.writeFlush ?? 0)),
+      transportMs: (ipc.received - ipc.started) - ms(python), bridgeMs: ipc.received - ipc.started, responseBytes: t.responseBytes,
+      substeps: t.calls?.engineSubstep ?? 0, worldTicks: t.calls?.worldTick ?? 0, serializeMs: ms(d.serialize ?? 0), viewMs: ms(d.view ?? 0),
+      snapshotMs: ms(d.snapshot ?? 0), stateIdentityMs: ms(d.stateIdentity ?? 0),
+      electronParseExposeForwardMs: ms(['responseParse', 'exposeAssets', 'forwardEvent'].reduce((sum, k) => sum + (electron.get(ipc.requestId)?.durationsNs?.[k] ?? 0), 0))}];
+  }));
+  // Held sequences: wall time from the first tick's request to the last tick's response (main-process clock).
+  const heldIpc = [], physics = {wallMs: 0, simulatedS: 0, substeps: 0, worldTicks: 0, engineMs: 0, ticks: 0};
+  for (const hold of run.holds) {
+    const rows = hold.rows.filter(r => r.status !== 'rejected');
+    const ipcRows = rows.map(r => run.ipc.find(i => i.requestId === r.requestId)).filter(Boolean);
+    if (!ipcRows.length) continue;
+    const first = run.ipc.indexOf(ipcRows[0]);
+    const before = run.ipc.slice(0, first).findLast(i => Number.isFinite(i.elapsedSeconds));
+    physics.wallMs += ipcRows.at(-1).received - ipcRows[0].started;
+    physics.simulatedS += ipcRows.at(-1).elapsedSeconds - (before?.elapsedSeconds ?? ipcRows[0].elapsedSeconds);
+    for (const i of ipcRows) {
+      const s = split.get(i.requestId);
+      heldIpc.push(i);
+      physics.ticks++;
+      if (s) { physics.substeps += s.substeps; physics.worldTicks += s.worldTicks; physics.engineMs += s.engineMs; }
+    }
+  }
+  const heldSplit = heldIpc.map(i => split.get(i.requestId)).filter(Boolean);
+  const rendering = run.holds.filter(h => h.rendering).map(h => h.rendering);
+  const latency = {};
+  const add = (kind, value) => { if (Number.isFinite(value)) (latency[kind] ??= []).push(value); };
+  for (const a of run.actions) if (a.status !== 'rejected') add('click:' + a.kind, a.inputToVisibleMs);
+  let dropped = 0, heldAccepted = 0;
+  // The rendering hold changes the camera every frame; it measures rendering, not latency.
+  for (const h of run.holds.filter(hold => !hold.orbit)) {
+    dropped += h.skippedAcceptedStates; heldAccepted += h.rows.filter(r => r.status !== 'rejected').length;
+    for (const r of h.rows) if (r.status !== 'rejected')
+      add((r.fromTrustedInput ? 'press:' : 'tick:') + h.kind.replace('-rendering', ''), r.inputToVisibleMs);
+  }
+  const trusted = Object.entries(latency).filter(([k]) => !k.startsWith('tick:')).flatMap(([, v]) => v);
+  const ticks = Object.entries(latency).filter(([k]) => k.startsWith('tick:')).flatMap(([, v]) => v);
+  return {dir, stepping: run.stepping, viewport: run.viewport, resume: run.resume, labels: run.labels,
+    rendering: {holds: rendering.length, fps: stat(rendering.map(r => r.renderedFps)), gpuMs: stat(rendering.flatMap(r => r.gpuMs)),
+      cpuSubmitMs: stat(rendering.flatMap(r => r.cpuSubmitMs)), frameIntervalMs: stat(rendering.flatMap(r => r.intervalsMs)),
+      acceptedStatesDrawn: rendering.map(r => r.acceptedStatesDrawn)},
+    physics: {heldTicks: physics.ticks, substepsPerWallS: physics.substeps / (physics.wallMs / 1000),
+      worldTicksPerWallS: physics.worldTicks / (physics.wallMs / 1000), simulatedSPerWallS: physics.simulatedS / (physics.wallMs / 1000),
+      engineOnly: {substepsPerEngineS: physics.substeps / (physics.engineMs / 1000), worldTicksPerEngineS: physics.worldTicks / (physics.engineMs / 1000),
+        simulatedSPerEngineS: physics.simulatedS / (physics.engineMs / 1000)},
+      heldEngineMs: stat(heldSplit.map(s => s.engineMs)), heldViewEncodeMs: stat(heldSplit.map(s => s.viewEncodeMs)),
+      heldTransportMs: stat(heldSplit.map(s => s.transportMs)), heldBridgeMs: stat(heldSplit.map(s => s.bridgeMs)),
+      heldResponseBytes: stat(heldSplit.map(s => s.responseBytes)), heldSerializeMs: stat(heldSplit.map(s => s.serializeMs)),
+      heldViewMs: stat(heldSplit.map(s => s.viewMs)), heldElectronParseExposeForwardMs: stat(heldSplit.map(s => s.electronParseExposeForwardMs)),
+      clickEngineMs: Object.fromEntries(run.actions.map(a => [a.kind + ':' + a.label, split.get(a.requestId)?.engineMs ?? null]))},
+    inputToVisible: {byKind: Object.fromEntries(Object.entries(latency).map(([k, v]) => [k, stat(v)])),
+      trustedInputs: stat(trusted), heldTicks: stat(ticks), droppedAcceptedStates: dropped, heldAcceptedStates: heldAccepted,
+      responseToVisibleMs: stat([...run.actions.map(a => a.responseToVisibleMs), ...run.holds.flatMap(h => h.rows.map(r => r.responseToVisibleMs))]),
+      rejected: [...run.actions, ...run.holds.flatMap(h => h.rows)].filter(r => r.status === 'rejected').map(r => `${r.kind}: ${r.reason}`)}};
+}
+
+const rows = process.argv.slice(2).map(summarize);
+console.log(JSON.stringify(rows, (key, value) => typeof value === 'number' ? +value.toFixed(2) : value, 1));

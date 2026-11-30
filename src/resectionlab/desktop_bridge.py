@@ -1672,6 +1672,15 @@ class BridgeSession:
             from .surgical_source_surfaces import bridge_result
             result = bridge_result(entry.case, encode=self.transfers.array, case_path=paths.get("casePath"),
                                    asset_path=paths.get("assetPath"), check=request.check)
+            if result.get("code") == "ASSET_NOT_FOUND" and "assetPath" not in paths:
+                # A saved state copied away from its asset: try the declared asset folders. The asset is
+                # admitted only if it was built for this exact case (read_asset checks case and host hashes).
+                for folder in _source_surface_dirs():
+                    found = bridge_result(entry.case, encode=self.transfers.array, asset_path=folder / "operative-source-surfaces.npz",
+                                          check=request.check)
+                    if found.get("status") == "available":
+                        result = {**found, "assetFolder": str(folder)}
+                        break
             # The renderer reads these arrays after the reply: keep them until the next case install.
             self.source_surface_transfer_paths = tuple(array["path"] for array in (result.get("arrays") or {}).values())
             return result
@@ -2192,6 +2201,30 @@ class BridgeRuntime:
         self.session.close()
 
 
+def _source_surface_dirs() -> list[Path]:
+    """Folders named in RESSECTIONLAB_SOURCE_SURFACE_DIRS (os.pathsep-separated absolute paths)."""
+    folders = []
+    for item in os.environ.get("RESSECTIONLAB_SOURCE_SURFACE_DIRS", "").split(os.pathsep):
+        folder = Path(item).expanduser() if item.strip() else None
+        if folder is not None and folder.is_absolute() and folder.is_dir():
+            folders.append(folder)
+    return folders
+
+
+def _count_physical_updates(timings) -> None:
+    """Hidden timing only: also time engine substeps and stepping-revision-2 world ticks per request.
+
+    Their call counts give physical updates per wall second (``calls.engineSubstep``, ``calls.worldTick``);
+    free-flight motion substeps of revision 2 run no ``_substep`` and are not counted here.
+    """
+    from .surgical_engine import SurgicalEngine
+    from . import surgical_world_clock
+    events = timings.monitor.events
+    for stage, function in (('engineSubstep', SurgicalEngine._substep), ('worldTick', surgical_world_clock.world_tick)):
+        timings.stages[function.__code__] = stage
+        timings.monitor.set_local_events(timings.tool, function.__code__, events.PY_START | events.PY_RETURN)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--transfer-dir", required=True, type=Path)
@@ -2229,6 +2262,8 @@ def main() -> int:
             timing.record_response(event, len(encoded) + 1, started_ns, serialized_ns,
                                    locked_ns, time.monotonic_ns())
     timings = RehearsalTimingMonitor() if args.rehearsal_timing else None
+    if timings is not None:
+        _count_physical_updates(timings)
     runtime = None
     try:
         runtime = BridgeRuntime(args.transfer_dir, emit, run_dir=args.run_dir,
