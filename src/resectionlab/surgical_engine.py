@@ -33,6 +33,7 @@ from . import surgical_clock
 from . import surgical_injury as injury
 from . import surgical_cusa_v4 as cusa_v4
 from . import surgical_suction_traction as suction_traction
+from . import surgical_removal_field as removal_field
 
 # Opt-in instrument laws with no compiled ledger; such scenes run the reference.
 _REFERENCE_INSTRUMENT_PROPERTIES = (cusa_v4.PROPERTY, suction_traction.PROPERTY)
@@ -1072,13 +1073,16 @@ class SurgicalEngine:
             contacts = refine_contacts(self, a, b, radius, contacts)
         if self.scene.properties.get('gliomaMaterialsV1', {}).get('vesselMotionModel'):
             from .surgical_glioma_materials import continuous_vessel_contacts
-            return continuous_vessel_contacts(self, a, b, radius, contacts)
+            contacts = continuous_vessel_contacts(self, a, b, radius, contacts)
+        if removal_field.enabled(self):
+            # removalFieldV1: a partly taken cell touches a capsule only through its remaining sub-cubes.
+            contacts = removal_field.refine_contacts(self, a, b, radius, contacts)
         return contacts
 
     def touched_many(self, queries):
         from .surgical_drilling_v2 import _stock_contact_queries, _stock_contact_owner
         lumen = 'vesselLumenV1' in self.state
-        if (self.scene.properties.get('gliomaMaterialsV1', {}).get('vesselMotionModel') or
+        if (removal_field.enabled(self) or self.scene.properties.get('gliomaMaterialsV1', {}).get('vesselMotionModel') or
                 not _stock_contact_queries(self) or self._occupancy_cache is None or
                 not _stock_contact_owner(self._occupancy_cache[1], _DRILL_CONTACT_QUERY_ORIGINALS[3][2])):
             return tuple(self.touched(*query) for query in queries)
@@ -1165,8 +1169,10 @@ class SurgicalEngine:
         return result
 
     def _validate(self, action):
-        if not isinstance(action, dict) or set(action) - {'slot', 'operation', 'instrument', 'pose', 'path', 'parameters', 'duration', 'position', 'mechanicsRevision', 'clockRevision', 'maneuverPhase', 'assessment', 'bedSiteRasMm', 'surveyDuralOpening', 'fieldOpticsRevision', 'fieldDressingRevision', 'fieldObservationIndex', 'vesselLumenBreachRevision', 'fieldRadiusMm', 'closureReadiness', 'sheetAreaMm2'}:
+        if not isinstance(action, dict) or set(action) - {'slot', 'operation', 'instrument', 'pose', 'path', 'parameters', 'duration', 'position', 'mechanicsRevision', 'clockRevision', 'maneuverPhase', 'assessment', 'bedSiteRasMm', 'surveyDuralOpening', 'fieldOpticsRevision', 'fieldDressingRevision', 'fieldObservationIndex', 'vesselLumenBreachRevision', 'fieldRadiusMm', 'closureReadiness', 'sheetAreaMm2', 'removalField'}:
             raise ValueError('Unsupported action fields')
+        if 'removalField' in action and action.get('operation') != 'configure':
+            raise ValueError('REMOVAL_FIELD_REQUIRES_CONFIGURE')
         if action.get('slot') not in self.state['slots']: raise ValueError('Choose left or right instrument slot')
         if 'sheetAreaMm2' in action and 'fieldDressingRevision' not in action:
             raise ValueError('SHEET_AREA_REQUIRES_FIELD_COVER_REVISION')
@@ -1396,13 +1402,15 @@ class SurgicalEngine:
             if op == 'configure':
                 if self._operative and action.get('mechanicsRevision', 2) != 2:
                     raise ValueError('OPERATIVE_EXPOSURE_REQUIRES_MECHANICS_REVISION_2')
-                if 'mechanicsRevision' in action or 'clockRevision' not in action:
+                if 'mechanicsRevision' in action or ('clockRevision' not in action and 'removalField' not in action):
                     self.state['toolMechanicsRevision'] = action.get('mechanicsRevision', 2 if self._operative else 1)
                     from .surgical_cusa_v3 import initialize
                     initialize(self)
                     events.append({'kind': 'instrument_mechanics_enabled', 'revision': self.state['toolMechanicsRevision']})
                 if 'clockRevision' in action:
                     events.append(surgical_clock.configure(self))
+                if 'removalField' in action:
+                    events.append(removal_field.configure(self, action['removalField']))
             else:
                 from .surgical_position import apply_position
                 if not self.scene.properties.get('tissuePhysicsV2'): raise ValueError('POSITION_REQUIRES_V2_MECHANICS')
