@@ -632,7 +632,7 @@ def run_segment(task, report=None, scene=None):
         # Rows before a seeded start are SeedRows and are never written; intact and head starts hold all rows.
         exact_from = 0 if described['kind'] in ('intact', 'head') else start
         seal_every = task.get('sealEvery') if start == 0 or described['kind'] == 'head' else None
-        produced, ids, written = [], {}, []
+        produced, ids, written, seconds_by_position = [], {}, [], {}
         sealed['previous'] = task['source'].get('entry') if described['kind'] == 'head' else None
         checked = [0]
         clock = [time.perf_counter()]
@@ -662,6 +662,7 @@ def run_segment(task, report=None, scene=None):
                 written.append(_write_segment_snapshot(snapshots, engine, position, state_id, exact_from, chain))
             if seal_every and position % seal_every == 0 and position < end:
                 _seal_head(cache, writer, engine, record, position, state_id, fingerprint, components, sealed)
+            seconds_by_position[position] = round(seconds, 3)
             if report is not None:
                 report({'segment': index, 'position': position, 'seconds': round(seconds, 3)})
             clock[0] = time.perf_counter()
@@ -675,7 +676,8 @@ def run_segment(task, report=None, scene=None):
         result.update(endStateId=end_id, endOrderDigest=order_digest(engine.state), endJsonExact=exact,
                       endNumpyFloat64={'count': len(scalars), 'paths': sorted(scalars)[:20]},
                       endSemanticDigest=semantic_digest(engine.state) if end == len(record['actions']) else None,
-                      idsChecked=checked[0], stateIds={str(p): v for p, v in ids.items()})
+                      idsChecked=checked[0], stateIds={str(p): v for p, v in ids.items()},
+                      stepSeconds={str(p): v for p, v in seconds_by_position.items()})
         overlap = []
         stop = min(end + task.get('overlap', 0), len(record['actions']))
         if stop > end:
@@ -811,12 +813,32 @@ def _plan_sources(cache, record, expected, scene_id, fingerprint, snapshots, sta
     return sources, head
 
 
-def _weights(receipt, count):
-    """Recorded live wall time per action (the receipt's ``wallMs``), the cost model for balancing segments."""
+def _weights(receipt, count, measured=None):
+    """Cost per action for balancing segments: replay seconds measured by an earlier proof of this record where
+    known, else the receipt's recorded live ``wallMs`` scaled to them."""
     rows = receipt_rows(receipt)
     walls = [row.get('wallMs') for row in rows.values() if isinstance(row.get('wallMs'), (int, float))]
     default = sorted(walls)[len(walls) // 2] if walls else 1.
-    return {p: float(rows.get(p - 1, {}).get('wallMs') or default) for p in range(1, count + 1)}
+    live = {p: float(rows.get(p - 1, {}).get('wallMs') or default) / 1000 for p in range(1, count + 1)}
+    measured = measured or {}
+    shared = [p for p in measured if p in live]
+    scale = sum(measured[p] for p in shared) / max(sum(live[p] for p in shared), 1e-9) if shared else 1.
+    return {p: measured.get(p, live[p] * scale) for p in range(1, count + 1)}
+
+
+def measured_seconds(cache_directory, record):
+    """Per-action replay seconds of this record from earlier proof receipts in the cache directory."""
+    found = {}
+    digest = semantic_digest(record)
+    for path in sorted(Path(cache_directory).glob('proof-*.json'), key=lambda p: p.stat().st_mtime):
+        try:
+            proof = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if proof.get('recordSha') == digest:
+            for segment in proof.get('segments', []):
+                found.update({int(p): v for p, v in (segment.get('stepSeconds') or {}).items()})
+    return found
 
 
 def _launch(tasks, processes, progress):
@@ -994,7 +1016,7 @@ def _sweep_own_pending(cache):
 
 def verify(record, *, receipt=None, scene, cache_directory, workers=1, snapshot_directory=None,
            snapshot_every=50, seal_every=100, overlap=1, states_files=(), checkpoints=(), allow_cold=False,
-           resume=True, max_disk_bytes=2 * 1024**3, processes=True, progress=None, log=print):
+           resume=True, max_disk_bytes=2 * 1024**3, processes=True, progress=None, log=print, weights_from=None):
     """Verify ``record`` against this implementation and seal it; returns the proof receipt (a dict).
 
     ``scene`` is ``{'package': PATH}`` or ``{'factory': 'module:function'}`` (each worker builds it); with
@@ -1038,7 +1060,8 @@ def verify(record, *, receipt=None, scene, cache_directory, workers=1, snapshot_
                                   explanation='no sealed head of this implementation holds these actions, so segment '
                                               '0 replays from intact anatomy; allow it explicitly (--allow-cold)',
                                   entriesUnderOtherImplementations=other, **detail)
-    weights = _weights(receipt, count)
+    weights = _weights(receipt, count, measured_seconds(cache.directory, record) if weights_from is None
+                       else weights_from)
     cuts, makespan = plan_cuts(start, count, sources, weights, max(1, workers))
     rows = receipt_rows(receipt)
     tasks = []
@@ -1057,7 +1080,7 @@ def verify(record, *, receipt=None, scene, cache_directory, workers=1, snapshot_
         if not isinstance(scene, dict):
             tasks[-1]['_scene'] = scene
     plan = [{'segment': t['index'], 'start': t['start'], 'end': t['end'], 'source': t['source']['kind'],
-             'recordedLiveSeconds': round(sum(weights[p] for p in range(t['start'] + 1, t['end'] + 1)) / 1000, 1)}
+             'estimatedSeconds': round(sum(weights[p] for p in range(t['start'] + 1, t['end'] + 1)), 1)}
             for t in tasks]
     log(json.dumps({'plan': plan, 'resumedFrom': head, 'implementation': fingerprint[:16]}, default=str))
     head_rows = cache.read_entry_history(head['entry'], head['position']) if head else []
@@ -1070,7 +1093,7 @@ def verify(record, *, receipt=None, scene, cache_directory, workers=1, snapshot_
         verified_end, problems = _check_proof(record, results, head, head_rows)
         proof.update(verified=not problems, problems=problems, peakTotalRssMb=rss and rss['totalRssMb'],
                      segments=[{k: v for k, v in results[i].items()
-                                if k not in ('producedRows', 'states', 'stateIds', 'pending', 'seedReads')}
+                                if k not in ('producedRows', 'states', 'stateIds', 'pending', 'seedReads', 'snapshots')}
                                | {'seedReads': {p: sorted(v) for p, v in results[i].get('seedReads', {}).items()},
                                   'idsReproduced': len(results[i].get('stateIds', {}))}
                                for i in sorted(results)])

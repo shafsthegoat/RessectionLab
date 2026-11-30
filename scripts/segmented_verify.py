@@ -45,6 +45,8 @@ def main(argv=None):
     parser.add_argument('--states-file', type=Path, action='append', default=[])
     parser.add_argument('--checkpoint', type=Path, action='append', default=[])
     parser.add_argument('--max-disk-gb', type=float, default=2.)
+    parser.add_argument('--weights', type=Path, help='A proof receipt of this record from another cache: balance '
+                                                     'segments on its measured replay seconds per action')
     parser.add_argument('--output', type=Path, help='Write the proof receipt here as well')
     args = parser.parse_args(argv)
     if not 1 <= args.workers <= 5:
@@ -72,7 +74,10 @@ def main(argv=None):
                           snapshot_every=args.snapshot_every, seal_every=args.seal_every, overlap=args.overlap,
                           states_files=args.states_file, checkpoints=args.checkpoint, allow_cold=args.allow_cold,
                           resume=not args.no_resume, max_disk_bytes=int(args.max_disk_gb * 1024**3),
-                          progress=report, log=lambda line: print(line, flush=True))
+                          progress=report, log=lambda line: print(line, flush=True),
+                          weights_from=None if args.weights is None else {
+                              int(p): v for s in json.loads(args.weights.read_text()).get('segments', [])
+                              for p, v in (s.get('stepSeconds') or {}).items()})
     except sv.VerificationStopped as stopped:
         print('STOPPED:', json.dumps(stopped.evidence, indent=1, default=str), flush=True)
         return 2
