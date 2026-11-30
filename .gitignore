@@ -20,6 +20,9 @@ src/resectionlab/_geometry_cpp.build.json
 src/resectionlab/_accel_cpp*.so
 src/resectionlab/_accel_cpp*.pyd
 src/resectionlab/_accel_cpp.build.json
+src/resectionlab/_world_cpp*.so
+src/resectionlab/_world_cpp*.pyd
+src/resectionlab/_world_cpp.build.json
 .DS_Store
 ._*
 *.swp

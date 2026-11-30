@@ -71,7 +71,12 @@ def descriptor(engine=None):
 
 
 def configure(engine, rate_hz=None):
-    """Declare revision 2. ``rate_hz`` other than ``RATE_HZ`` is for convergence studies only."""
+    """Declare revision 2 at ``rate_hz`` (the action's ``worldClockHz``; ``RATE_HZ`` when omitted).
+
+    The rate is part of the declared model: it is stored in the state and
+    replays with the recording, so changing ``RATE_HZ`` never alters a
+    recording that declared its rate.
+    """
     from . import surgical_clock
     from . import surgical_vessel_rods as rods
     if FIELD in engine.state:
@@ -310,12 +315,22 @@ def _covers(engine, queries):
         if next(_candidate_sections(engine, points.min(axis=0), points.max(axis=0), radius), None) is None:
             return tuple(() for _ in queries)
     result = []
-    for query, cells in zip(queries, covers):
-        contacts = owner.material_ids(cells)
-        if lumen:
-            from .surgical_vessel_lumen import refine_contacts
-            contacts = refine_contacts(engine, *query, contacts)
-        result.append(contacts)
+    from contextlib import nullcontext
+    from . import surgical_world_state as world_state
+    scope = nullcontext()
+    if lumen and world_state.active(engine):
+        # The state is fixed during this query, so each section's wall geometry
+        # (lost owners, missing spans, pieces, bounds, junctions, opening) is
+        # derived once per broad-phase run instead of once per capsule.
+        from .surgical_vessel_lumen import unchanged_state
+        scope = unchanged_state(engine)
+    with scope:
+        for query, cells in zip(queries, covers):
+            contacts = owner.material_ids(cells)
+            if lumen:
+                from .surgical_vessel_lumen import refine_contacts
+                contacts = refine_contacts(engine, *query, contacts)
+            result.append(contacts)
     return result
 
 

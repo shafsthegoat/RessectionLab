@@ -1170,10 +1170,12 @@ class SurgicalEngine:
         return result
 
     def _validate(self, action):
-        if not isinstance(action, dict) or set(action) - {'slot', 'operation', 'instrument', 'pose', 'path', 'parameters', 'duration', 'position', 'mechanicsRevision', 'clockRevision', 'maneuverPhase', 'assessment', 'bedSiteRasMm', 'surveyDuralOpening', 'fieldOpticsRevision', 'fieldDressingRevision', 'fieldObservationIndex', 'vesselLumenBreachRevision', 'fieldRadiusMm', 'closureReadiness', 'sheetAreaMm2', 'removalField', 'steppingRevision'}:
+        if not isinstance(action, dict) or set(action) - {'slot', 'operation', 'instrument', 'pose', 'path', 'parameters', 'duration', 'position', 'mechanicsRevision', 'clockRevision', 'maneuverPhase', 'assessment', 'bedSiteRasMm', 'surveyDuralOpening', 'fieldOpticsRevision', 'fieldDressingRevision', 'fieldObservationIndex', 'vesselLumenBreachRevision', 'fieldRadiusMm', 'closureReadiness', 'sheetAreaMm2', 'removalField', 'steppingRevision', 'worldClockHz'}:
             raise ValueError('Unsupported action fields')
         if 'steppingRevision' in action and (action.get('operation') != 'configure' or type(action['steppingRevision']) is not int
                                              or action['steppingRevision'] != world_clock.REVISION):
+            raise ValueError('INVALID_STEPPING_REVISION')
+        if 'worldClockHz' in action and 'steppingRevision' not in action:
             raise ValueError('INVALID_STEPPING_REVISION')
         if 'removalField' in action and action.get('operation') != 'configure':
             raise ValueError('REMOVAL_FIELD_REQUIRES_CONFIGURE')
@@ -1417,7 +1419,7 @@ class SurgicalEngine:
                 if 'removalField' in action:
                     events.append(removal_field.configure(self, action['removalField']))
                 if 'steppingRevision' in action:
-                    events.append(world_clock.configure(self))
+                    events.append(world_clock.configure(self, action.get('worldClockHz')))
             else:
                 from .surgical_position import apply_position
                 if not self.scene.properties.get('tissuePhysicsV2'): raise ValueError('POSITION_REQUIRES_V2_MECHANICS')

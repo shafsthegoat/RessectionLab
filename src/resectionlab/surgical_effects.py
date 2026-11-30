@@ -10,6 +10,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 from . import reference_paths
 from . import surgical_field_composition as fluid_source
+from . import surgical_world_state as world_state
 from .surgical_occupancy import values_many
 from .surgical_tools import TOOLS
 
@@ -447,6 +448,13 @@ def tick_fields(engine, dt):
     # voxel-volume before overflow wets neighboring free cells. Boundary overflow
     # enters an explicit escaped reservoir; no unaccounted fluid disappears.
     occupancy = engine.occupancy(); capacity = engine.scene.voxel_mm3
+    if world_state.active(engine) and not reference_paths.use_reference('fields') and world_state.field_laws(
+            engine, occupancy, capacity, dt):
+        # Stepping revision 2's resident arrays and native kernel ran the same
+        # relocation, overflow, debris sum and relaxation (surgical_world_state).
+        if track_composition:
+            fluid_source.clear_dry(engine.state)
+        return
     if reference_paths.use_reference('fields'):
         _relocate_reference(engine, occupancy, flow)
         _overflow_reference(engine, occupancy, capacity, flow)

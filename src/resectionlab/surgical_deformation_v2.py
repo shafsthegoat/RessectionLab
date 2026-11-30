@@ -17,6 +17,7 @@ from scipy import sparse
 from scipy.sparse.linalg import factorized
 
 from . import native_backend, reference_paths, surgical_mechanical_exposure as mechanical, surgical_suction_traction as suction
+from . import surgical_world_state as world_state
 
 
 _diagnostics = ContextVar('surgical_deformation_diagnostics', default=None)
@@ -406,6 +407,13 @@ def _obstacle_collision(engine, vox, inside, removed, blocking_labels):
     if not np.all(inside):
         return True
     cells = np.ravel_multi_index(vox.T, engine.scene.shape)
+    if world_state.active(engine):
+        # Stepping revision 2: the scene's label table, then membership of the
+        # (few) blocked samples only; the same boolean as below.
+        lut = world_state.blocking_lut(engine, blocking_labels)
+        if lut is not None:
+            blocked = lut[engine.scene.labels.ravel()[cells]]
+            return bool(blocked.any()) and not bool(np.isin(cells[blocked], removed).all())
     blocked = np.isin(engine.scene.labels.ravel()[cells], blocking_labels)
     return bool(np.any(blocked & ~np.isin(cells, removed)))
 
