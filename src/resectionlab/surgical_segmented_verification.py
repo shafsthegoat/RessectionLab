@@ -97,15 +97,36 @@ def order_digest(value):
     return hashlib.sha256(json.dumps(value, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
 
 
-def json_exact(value, scalars=None):
+# NumPy float64 scalars a seam state may hold, by path ('*' matches one segment), each with the reason the
+# exact-type readers of that path cannot branch on float64 against float. A sequential replay holds float64
+# where a segment rebuilt from JSON holds float, and exact-type gates elsewhere (``type(x) is float`` in
+# surgical_world_state._escape_value, surgical_effects._overflow, Resident.load) would take different
+# branches. Empty: the one path seen on the real operation (operativeExposureV1/objects/*/surfaceOffsetMm)
+# is now written as a built-in float at its source.
+NUMPY_FLOAT64_ALLOWLIST = {}
+
+
+def _allowlisted(path, allowlist):
+    parts = path.split('/')
+    for pattern in allowlist:
+        wanted = pattern.split('/')
+        if len(wanted) == len(parts) and all(w == '*' or w == p for w, p in zip(wanted, parts)):
+            return True
+    return False
+
+
+def json_exact(value, scalars=None, *, accept_float64=False, allowlist=None):
     """None when a JSON round trip returns ``value`` unchanged as a Python value, else (path, why).
 
     Unchanged means exact dict/list/str/int/bool/None/finite float types and no
     container reached twice (aliasing does not survive a round trip). With a
     ``scalars`` list, a finite NumPy float64 (a ``float`` subclass with the same
-    IEEE value, which JSON loads as a plain float) is accepted and its path is
-    appended to ``scalars`` instead.
+    IEEE value, which JSON loads as a plain float) is accepted only at a path of
+    ``allowlist`` (default ``NUMPY_FLOAT64_ALLOWLIST``), or anywhere with
+    ``accept_float64``, and its path is appended to ``scalars``; elsewhere it is
+    a problem.
     """
+    allowlist = NUMPY_FLOAT64_ALLOWLIST if allowlist is None else allowlist
     seen = set()
     stack = [(value, None, None)]
     parents = {}
@@ -129,7 +150,10 @@ def json_exact(value, scalars=None):
                 return _path(parents, parent, key), 'non-finite float'
         elif (scalars is not None and isinstance(item, float) and kind.__name__ == 'float64'
               and kind.__module__ == 'numpy' and math.isfinite(item)):
-            scalars.append(_path(parents, parent, key))
+            path = _path(parents, parent, key)
+            if not (accept_float64 or _allowlisted(path, allowlist)):
+                return path, 'float64 (NumPy scalar without an allowlist entry)'
+            scalars.append(path)
         elif not (kind is str or kind is int or kind is bool or item is None):
             return _path(parents, parent, key), kind.__name__
     return None
@@ -145,7 +169,10 @@ def _path(parents, parent, key):
 
 
 def _value_digest(value):
-    problem = json_exact(value, [])
+    # History-row values: a finite float64 digests as its float (unchanged behaviour). Transitions read a
+    # row's logged fields (status and reason on the real operation), not exact float types; the seam state
+    # check below has no such allowance.
+    problem = json_exact(value, [], accept_float64=True)
     return 'inexact:' + problem[1] + ' at ' + problem[0] if problem else order_digest(value)
 
 

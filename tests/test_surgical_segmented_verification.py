@@ -196,9 +196,35 @@ def test_json_exact_names_types_and_aliasing_a_round_trip_would_change():
     assert sv.json_exact({'a': [np.float64(1.)]}) == ('/a/0', 'float64')
     scalars = []
     assert sv.json_exact({'a': [np.float64(1.)], 'b': np.float32(1.)}, scalars) == ('/b', 'float32')
+    shared_types = sv.json_exact({'a': shared, 'b': shared})
+    assert shared_types[1] == 'shared list'
+
+
+def test_a_seam_rejects_numpy_scalars_without_an_allowlist_entry():
+    state = {'operativeExposureV1': {'objects': [{'surfaceOffsetMm': np.float64(.5)}]}}
     scalars = []
-    assert sv.json_exact({'a': [np.float64(1.)]}, scalars) is None and scalars == ['/a/0']
-    assert sv.json_exact({'a': shared, 'b': shared})[1] == 'shared list'
+    assert sv.json_exact(state, scalars) == ('/operativeExposureV1/objects/0/surfaceOffsetMm',
+                                             'float64 (NumPy scalar without an allowlist entry)')
+    assert sv.NUMPY_FLOAT64_ALLOWLIST == {}
+    scalars = []
+    assert sv.json_exact(state, scalars, allowlist={'/operativeExposureV1/objects/*/surfaceOffsetMm': 'reason'}) is None
+    assert scalars == ['/operativeExposureV1/objects/0/surfaceOffsetMm']
+    scalars = []
+    assert sv.json_exact({'a': [np.float64(1.)]}, scalars, accept_float64=True) is None and scalars == ['/a/0']
+    assert sv.json_exact({'a': np.int64(1)}, [], accept_float64=True) == ('/a', 'int64')
+
+
+def test_operative_objects_store_their_surface_offset_as_a_builtin_float():
+    from tests.test_surgical_closure_readiness import OpenCoupon, _scene, step
+    engine = OpenCoupon(_scene(False))
+    offsets = [o['surfaceOffsetMm'] for o in engine.state['operativeExposureV1']['objects'] if 'surfaceOffsetMm' in o]
+    if not offsets:
+        from resectionlab import surgical_operative_exposure as exposure
+        exposure._place_object(engine, 'dura', 'retaining-stay', [0., 0., 0.],
+                               cell=next(iter(engine.scene.properties[exposure.PROPERTY]['bodies']['dura']['cells'])))
+        offsets = [o['surfaceOffsetMm'] for o in engine.state['operativeExposureV1']['objects'] if 'surfaceOffsetMm' in o]
+    assert offsets and all(type(v) is float for v in offsets)
+    assert sv.json_exact(engine.state, []) is None
 
 
 def test_live_capture_writes_snapshots_a_later_verification_can_segment_on(tmp_path):

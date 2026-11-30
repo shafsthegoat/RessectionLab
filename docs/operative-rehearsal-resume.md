@@ -437,8 +437,15 @@ recorded id on the way, including its end. The parent then requires at each
 seam: equal state ids; equal insertion-order digests (the id sorts keys, the
 engine iterates dicts in insertion order); an end state of exact JSON types
 with no shared containers, so the JSON-loaded start is the same Python value
-(finite NumPy float64 scalars are accepted and listed: the operation holds
-`surfaceOffsetMm` as float64); and one overlap action past the seam, replayed
+(a NumPy scalar is rejected unless its path has a justified entry in
+`NUMPY_FLOAT64_ALLOWLIST`, which is empty: a sequential replay holding float64
+where a JSON-rebuilt segment holds float could branch differently at the
+exact-type gates `type(x) is float` in `surgical_world_state` and
+`surgical_effects`; the one such path the operation had,
+`operativeExposureV1/objects/*/surfaceOffsetMm`, is now written as a built-in
+float with the same IEEE value and the same id; history-row digests still
+accept float64, since transitions read only their logged fields); and one
+overlap action past the seam, replayed
 by the earlier segment with its warm process caches, giving the later
 segment's id. History rows before a segment are seed rows: every field a
 transition reads is logged, a field the source lacks stops the segment, and
