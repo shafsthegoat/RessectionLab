@@ -6,8 +6,10 @@
  * main thread uploads: positions, lighting and owner normals, the under-pia keep, the tissue tint of the
  * retained cells behind the wall (per vertex, so chunk seams never show), its facing to the mouth, the films
  * of the last ooze sites and the chunk's clip-field values. The main thread only writes GPU sub-ranges. */
-import {RemovalFieldWall, type ChunkMesh, type FieldCells} from './removalFieldWall.ts';
+import {OPENING_CELLS, OPENING_PIA_DEPTH, SDF_CLAMP, RemovalFieldWall, type ChunkMesh, type FieldCells} from './removalFieldWall.ts';
 import {bleedingFilms, type OozeSite} from './cavityWallFinish.ts';
+import {TissueClassField, wallTissueAttributes} from './cavityTissue.ts';
+import {halfClipValues} from './fieldWallGeometry.ts';
 import type {Shape3} from './coordinates';
 
 export interface FieldCoreInit {
@@ -17,9 +19,8 @@ export interface FieldCoreInit {
   owner: Uint16Array;
   brainIds: number[];
   vesselIds: number[];
-  /** Region id → linear RGB tint of the cavity wall (`CAVITY_TISSUE_COLORS` by class). */
-  tints: Array<[number, [number, number, number]]>;
-  fallbackTint: [number, number, number];
+  /** The engine's regions: the wall's tissue identity is read from their labels (`cavityTissue.ts`). */
+  regions: Array<{id: number; name: string; material: string}>;
   pial: {positions: Float32Array; normals: Float32Array} | null;
   outward: [number, number, number];
   /** Grid spacing (mm). */
@@ -38,10 +39,10 @@ export interface FieldCoreUpdate {
 export interface CoreChunk {
   key: number;
   positions: Float32Array; normals: Float32Array; ownerNormal: Float32Array; indices: Uint32Array;
-  keep: Float32Array; tint: Float32Array; open: Float32Array; blood: Float32Array; clot: Float32Array;
+  keep: Float32Array; tint: Float32Array; tissue: Float32Array; open: Float32Array; blood: Float32Array; clot: Float32Array;
   /** Highest drawn vertex along the exterior direction (voxel units), −∞ when none is drawn. */
   top: number;
-  values: Float32Array; low: [number, number, number]; size: [number, number, number];
+  values: Float32Array; half: Uint16Array; low: [number, number, number]; size: [number, number, number];
 }
 export interface CoreResult {
   changed: CoreChunk[];
@@ -51,14 +52,13 @@ export interface CoreResult {
   timings: {cellsChanged: number; chunks: number; extractMs: number; attributesMs: number; filmsMs: number; totalMs: number};
 }
 
-const OPENING_CELLS = 1.5;
 
 export class FieldWallCore {
   private readonly init: FieldCoreInit;
   private readonly wall: RemovalFieldWall;
   private readonly brain = new Set<number>();
   private readonly tissue = new Set<number>();
-  private readonly tintOf = new Map<number, [number, number, number]>();
+  private readonly tissueField: TissueClassField;
   private readonly removed = new Set<number>();
   private readonly cavity = new Set<number>();
   private readonly partial = new Map<number, number[]>();
@@ -75,7 +75,7 @@ export class FieldWallCore {
     this.wall = new RemovalFieldWall(init.shape, init.n, init.chunkCells ?? 8);
     for (const id of init.brainIds) { this.brain.add(id); this.tissue.add(id); }
     for (const id of init.vesselIds) this.tissue.add(id);
-    for (const [id, rgb] of init.tints) this.tintOf.set(id, rgb);
+    this.tissueField = new TissueClassField(init.owner, init.shape, init.regions);
     this.pialIndex = init.pial ? new PointIndex(init.pial.positions, 1.5) : null;
   }
   private include(cell: number) { return this.tissue.has(this.init.owner[cell]); }
@@ -95,7 +95,7 @@ export class FieldWallCore {
         const depth = (pial.positions[3 * i] - x) * pial.normals[3 * i] + (pial.positions[3 * i + 1] - y) * pial.normals[3 * i + 1] +
           (pial.positions[3 * i + 2] - z) * pial.normals[3 * i + 2];
         const len = Math.hypot(pial.normals[3 * i], pial.normals[3 * i + 1], pial.normals[3 * i + 2]) || 1;
-        if (depth / len > .5) break;
+        if (depth / len > OPENING_PIA_DEPTH) break;
       }
       out.push(c);
     }
@@ -184,26 +184,15 @@ export class FieldWallCore {
         const cell = x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz ? -1 : (x * ny + y) * nz + z;
         if (cell < 0 || this.removed.has(cell) || !this.tissue.has(owner[cell])) keep[v] = -1;
       }
-      // Tissue behind the wall: the retained brain cells along the normal, nearer ones weighted more.
-      let r = 0, g = 0, b = 0, w = 0;
-      for (const t of [.6, 1.1, 1.7, 2.4]) for (const [ox, oy, oz] of OFFSETS) {
-        const x = Math.round(px + t * qx + ox), y = Math.round(py + t * qy + oy), z = Math.round(pz + t * qz + oz);
-        if (x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz) continue;
-        const cell = (x * ny + y) * nz + z;
-        if (this.removed.has(cell) || !this.brain.has(owner[cell])) continue;
-        const c = this.tintOf.get(owner[cell]) ?? this.init.fallbackTint, weight = 1 / t;
-        r += weight * c[0]; g += weight * c[1]; b += weight * c[2]; w += weight;
-      }
-      const c = w > 0 ? [r / w, g / w, b / w] : this.init.fallbackTint;
-      tint[3 * v] = c[0]; tint[3 * v + 1] = c[1]; tint[3 * v + 2] = c[2];
       open[v] = (lighting[3 * v] * o[0] + lighting[3 * v + 1] * o[1] + lighting[3 * v + 2] * o[2]) / ol;
       if (keep[v] >= 0) top = Math.max(top, px * o[0] + py * o[1] + pz * o[2]);
     }
-    return {key: chunk.key, positions, normals: lighting, ownerNormal: normals, indices: chunk.indices, keep, tint, open, top,
-      values: chunk.values, low: chunk.low, size: chunk.size};
+    // Tissue at the cut: the engine label just inside the wall, smoothed and sharpened (`cavityTissue.ts`).
+    const {tissue} = wallTissueAttributes(this.tissueField, positions, normals, tint);
+    return {key: chunk.key, positions, normals: lighting, ownerNormal: normals, indices: chunk.indices, keep, tint, tissue, open, top,
+      values: chunk.values, half: halfClipValues(chunk.values, SDF_CLAMP), low: chunk.low, size: chunk.size};
   }
 }
-const OFFSETS = [[0, 0, 0], [.5, 0, 0], [-.5, 0, 0], [0, .5, 0], [0, -.5, 0], [0, 0, .5], [0, 0, -.5]];
 
 /** Nearest-point lookup in a bucket grid (cells of `size` voxels). */
 class PointIndex {

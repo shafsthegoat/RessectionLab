@@ -3,7 +3,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 import {sourceCenter} from './exposureAnatomy.ts';
 import {CAVITY_PIA_PROBE_CELLS, CAVITY_TUMOUR_PROVENANCE, CavityClip, OperativeSourceScene, cavityTumourKind, cavityWallKeep, decodeSourceVacancy} from './operativeSourceScene.ts';
-import {CAVITY_TISSUE_COLORS, cavityTissueClass} from './cavityWallFinish.ts';
+import {WALL_TISSUE_SRGB as CAVITY_TISSUE_COLORS, wallTissueOf} from './cavityTissue.ts';
 import {cavityEnclosedVolume, cavitySurface, cavityWallField, distanceToRemovedBoundary, sampleCavity} from './sourceCavityField.ts';
 import {operativeSurfaceStyle} from './operativeMaterial.ts';
 import {BrainShiftDisplay, sampleBrainShiftGrid} from './brainShiftField.ts';
@@ -68,16 +68,16 @@ test('the cavity wall is one mesh whose tone follows the tissue behind it; picks
   };
   // (The fixture's floor lies one cell over a white layer, so each tone is blended with white.)
   const nearest = (c) => Object.entries(CAVITY_TISSUE_COLORS).sort((a, b) => gap(c, colour(a[1])) - gap(c, colour(b[1])))[0][0];
-  assert.equal(nearest(near(2.5)), 'cortex');
+  assert.equal(nearest(near(2.5)), 'grey');
   assert.equal(nearest(near(6.5)), 'white');
   // Behind the tumour rim the wall is duller than over cortex (both over the same white layer).
   assert.ok(gap(near(11), near(2.5)) > .03 && near(11).r < near(2.5).r);
-  assert.ok(gap(colour(CAVITY_TISSUE_COLORS.cortex), colour(CAVITY_TISSUE_COLORS.white)) > .15);
-  assert.ok(gap(colour(CAVITY_TISSUE_COLORS.tumour), colour(CAVITY_TISSUE_COLORS.cortex)) > .08);
-  assert.match(CAVITY_TUMOUR_PROVENANCE, /tumour rim is drawn between brain and core tone/);
-  assert.equal(cavityTissueClass('Tumour core', 'tumor'), 'tumour');
-  assert.equal(cavityTissueClass('Tumour rim', 'tumor'), 'tumourRim');
-  assert.equal(cavityTissueClass('Cerebral white matter', 'soft_tissue'), 'white');
+  assert.ok(gap(colour(CAVITY_TISSUE_COLORS.grey), colour(CAVITY_TISSUE_COLORS.white)) > .15);
+  assert.ok(gap(colour(CAVITY_TISSUE_COLORS.core), colour(CAVITY_TISSUE_COLORS.grey)) > .08);
+  assert.match(CAVITY_TUMOUR_PROVENANCE, /tissue at the cut/);
+  assert.equal(wallTissueOf('Tumour core', 'tumor'), 'core');
+  assert.equal(wallTissueOf('Tumour rim', 'tumor'), 'rim');
+  assert.equal(wallTissueOf('Cerebral white matter', 'soft_tissue'), 'white');
   assert.ok(scene.summary().cavityTriangles > 0);
   assert.equal(scene.scenarioSurfaces().size, 0);
   for (const [x, layer] of [[3, layers[0].name], [6, layers[1].name], [10, layers[2].name]]) {
@@ -428,8 +428,8 @@ test('a 12 mm debulking cavity across cortex, white matter and tumour: one isosu
   assert.ok(ds[Math.floor(.95 * ds.length)] <= 1 && ds.at(-1) <= 1.5, `p95 ${ds[Math.floor(.95 * ds.length)]} max ${ds.at(-1)}`);
   // The open top above the brain is not drawn.
   for (let v = 0; v < position.count; v++) if (position.getZ(v) > 27) assert.ok(keep.getX(v) < 0);
-  // Tones: cortex, white and tumour all present, and no jump across any wall edge larger than a
-  // fraction of the cortex-white difference (blended over about a cell, no cell-face panels).
+  // Tones: cortex, white and tumour all present. Boundaries are sharp (about 0.4 mm), so one wall edge
+  // (half a cell here) may span most of a boundary, never more than it (no panels or outliers).
   const tint = wall.geometry.getAttribute('wallTint'), index = wall.geometry.getIndex();
   const colour = v => new THREE.Color(tint.getX(v), tint.getY(v), tint.getZ(v));
   const classes = new Set();
@@ -437,12 +437,12 @@ test('a 12 mm debulking cavity across cortex, white matter and tumour: one isosu
     const c = colour(v);
     classes.add(Object.entries(CAVITY_TISSUE_COLORS).sort((a, b) => gapOf(c, new THREE.Color(a[1])) - gapOf(c, new THREE.Color(b[1])))[0][0]);
   }
-  assert.ok(['cortex', 'white', 'tumour'].every(k => classes.has(k)), [...classes].join());
-  const span = gapOf(new THREE.Color(CAVITY_TISSUE_COLORS.cortex), new THREE.Color(CAVITY_TISSUE_COLORS.white));
+  assert.ok(['grey', 'white'].every(k => classes.has(k)) && (classes.has('core') || classes.has('rim')), [...classes].join());
+  const span = gapOf(new THREE.Color(CAVITY_TISSUE_COLORS.grey), new THREE.Color(CAVITY_TISSUE_COLORS.white));
   let jump = 0;
   for (let t = 0; t < index.count; t += 3) for (let k = 0; k < 3; k++)
     jump = Math.max(jump, gapOf(colour(index.getX(t + k)), colour(index.getX(t + (k + 1) % 3))));
-  assert.ok(jump < .4 * span, `edge jump ${jump} of ${span}`);
+  assert.ok(jump < 1.05 * span, `edge jump ${jump} of ${span}`);
   assert.ok(elapsed < 4000, `${elapsed} ms`);
   scene.dispose();
 });

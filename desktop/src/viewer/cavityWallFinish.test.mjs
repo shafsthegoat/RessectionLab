@@ -47,16 +47,29 @@ test('the wall darkens with depth below the cavity mouth and its finish is insta
   material.onBeforeCompile(shader, null);
   assert.equal(shader.vertexShader.match(/attribute float bloodFilm/g).length, 1);
   assert.match(shader.fragmentShader, /smoothstep\(\.3,7\.0,vCavityDepth\)/);
-  assert.match(shader.fragmentShader, /normal=normalize\(normal\+\.09\*jitter\)/);
-  // Highlights: a roughness floor, and the specular falling off with depth (to 0.15 by 7 mm).
+  // Fine relief on the diffuse normal and, stronger, on the wet lobe's normal.
+  assert.match(shader.fragmentShader, /normal=normalize\(normal\+\.05\*wallRelief\)/);
+  assert.match(shader.fragmentShader, /wetNormal=normalize\(normal\+\.16\*wallRelief\)/);
+  // Highlights: per-tissue roughness with a floor, and the specular falling off with depth (to 0.15 by 7 mm).
   assert.match(shader.fragmentShader, /roughnessFactor=max\(/);
   assert.match(shader.fragmentShader, /reflectedLight\.directSpecular\*=specDepth/);
-  assert.match(shader.fragmentShader, /mix\(1\.,0\.15,smoothstep\(\.3,7\.0,vCavityDepth\)\)/);
+  assert.match(shader.fragmentShader, /mix\(1\.,0\.15,fall\)/);
   // The clearcoat lobe is jittered too (it otherwise uses the flat geometry normal: a square glint).
-  assert.match(shader.fragmentShader, /clearcoatNormal=normalize\(clearcoatNormal\+\.09\*/);
-  // Wet parenchyma: wrapped (subsurface-like) falloff and less light from the mouth on steep walls.
+  assert.match(shader.fragmentShader, /clearcoatNormal=normalize\(clearcoatNormal\+\.09\*wallRelief\)/);
+  // Wet parenchyma: wrapped (subsurface-like) falloff with a per-tissue scatter tint, a bounded narrow wet
+  // lobe, the lamp's white only (no cyan fill colour), and less light from the mouth on steep walls.
   assert.match(shader.fragmentShader, /wrapGain/);
+  assert.match(shader.fragmentShader, /wetSpec\/\(1\.\+wl\//);
+  assert.match(shader.fragmentShader, /reflectedLight\.indirectDiffuse=dot\(reflectedLight\.indirectDiffuse,LUM\)\/albLum/);
   assert.match(shader.fragmentShader, /reflectedLight\.indirectDiffuse\*=mix\(/);
+  // Without a cavity field there is no obscurance; with one, the field is sampled over the wall.
+  assert.doesNotMatch(shader.fragmentShader, /wallTissueAt/);
+  const lit = new THREE.MeshStandardMaterial();
+  cavityWallFinish(lit, {uCavityOn: {value: true}, uCavity: {value: null}, uCavityOrigin: {value: new THREE.Vector3()}, uCavityStep: {value: .25}, uCavityLevel: {value: .5}});
+  const shader2 = {uniforms: {}, vertexShader: '#include <begin_vertex>', fragmentShader: '#include <clipping_planes_fragment>\n#include <color_fragment>\n#include <roughnessmap_fragment>\n#include <normal_fragment_maps>\n#include <clearcoat_normal_fragment_maps>\n#include <lights_fragment_end>'};
+  lit.onBeforeCompile(shader2, null);
+  assert.match(shader2.fragmentShader, /occ\+=wallTissueAt\(/);
+  assert.ok(shader2.uniforms.uCavityLevel);
 });
 
 test('a wall where every site is bleeding reads wet red; the same wall after tamponade is dry with no char; bipolar chars', () => {

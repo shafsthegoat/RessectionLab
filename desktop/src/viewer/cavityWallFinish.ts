@@ -29,38 +29,45 @@ export const FRESH_FILM_TRANSMITTANCE = [.966, .074, .05] as const, FRESH_FILM_B
  * covers it (drawn as its own sheet); tamponade leaves only a faint pressed paleness (no char). */
 export const STOP_MARK: Record<number, number> = {1: 1, 2: .3, 3: .3};
 
-/** Wall colours (sRGB) by the class of the retained tissue behind the wall. */
-export const CAVITY_TISSUE_COLORS = {cortex: '#b88f8c', white: '#e6d3c2', tumour: '#9c727a', tumourRim: '#ad8588'} as const;
-export type CavityTissue = keyof typeof CAVITY_TISSUE_COLORS;
-/** Class of a region (by name and material) for the cavity wall colour. The generated tumour core has its
- * own duller grey-purple; the infiltrating rim lies between it and brain tone (`CAVITY_TUMOUR_PROVENANCE`). */
-export function cavityTissueClass(name: string, material: string): CavityTissue {
-  if (material === 'tumor') return /core/i.test(name) ? 'tumour' : 'tumourRim';
-  return /white|tract|brainstem|callos|capsule/i.test(name) ? 'white' : 'cortex';
-}
-
 /** Above this density of active ooze sites on the wall (per mm²) per-site streaks would merge: the wall
  * shows a diffuse wet red sheen whose strength follows the local density instead. */
 export const OOZE_SHEEN_DENSITY = 0.25;
 /** Radius (mm, Gaussian σ) over which site density is measured. */
 export const OOZE_DENSITY_SIGMA_MM = 1.2;
 
-/** Darkening at depth: fraction of the rim brightness kept at and beyond `CAVITY_DEPTH_FALLOFF_MM`. */
-export const CAVITY_FLOOR_BRIGHTNESS = .6;
+/** Darkening at depth: fraction of the rim brightness kept at and beyond `CAVITY_DEPTH_FALLOFF_MM`. The
+ * coaxial lamp reaches the floor of a corridor, dimmer: the deep wall stays readable, never black. */
+export const CAVITY_FLOOR_BRIGHTNESS = .7;
 export const CAVITY_DEPTH_FALLOFF_MM = 7;
 /** Fraction of the lamp's specular reflection kept at and beyond the falloff depth, and the wall's
  * roughness floor (wet tissue: small soft highlights, never a mirror). */
 export const CAVITY_FLOOR_SPECULAR = .15, CAVITY_WET_ROUGHNESS = .42;
-/** Colour of the light left at the floor (linear, relative to the rim; mean about `CAVITY_FLOOR_BRIGHTNESS`):
- * down a corridor walled with tissue and blood the light that remains is reddened by interreflection, so the
- * floor darkens warm, not grey (display assumption). */
-export const CAVITY_FLOOR_TINT = [.74, .6, .55] as const;
-/** Subsurface-like falloff of wet parenchyma under the near-coaxial lamp: Lambert wrapped by `CAVITY_WRAP`,
- * the wrapped part carrying the warm tint of light scattered in tissue (`CAVITY_SCATTER_TINT`). */
-export const CAVITY_WRAP = .3, CAVITY_SCATTER_TINT = [1, .45, .38] as const;
+/** Colour of the light left at the floor (linear, relative to the rim): slightly warm from interreflection
+ * off tissue and blood, close to neutral. A strong red-brown tint here turned the ivory white matter khaki. */
+export const CAVITY_FLOOR_TINT = [.98, .9, .9] as const;
+/** The wall is lit by the microscope lamp alone: the scene's hemisphere and key lights are cyan (they shape
+ * the anatomical workspace) and turned cream white matter olive in shadow. The wall takes their luminance in
+ * the lamp's white (`CAVITY_LAMP_WHITE`, a xenon/LED microscope source, near neutral). */
+export const CAVITY_LAMP_WHITE = [1, .97, .93] as const;
+/** Per-tissue optics, in class order white, grey, rim, core (vessel the remainder): roughness of the broad
+ * lobe; wrap of the diffuse falloff past the terminator (subsurface scattering; glioma is the most
+ * translucent); the tint of the light scattered through the tissue; wetness (weight of the narrow wet lobe). */
+export const WALL_ROUGHNESS = [.5, .46, .4, .38, .34] as const;
+export const WALL_WRAP = [.32, .3, .42, .45, .2] as const;
+export const WALL_SCATTER_TINT = [[1, .78, .66], [1, .55, .5], [1, .5, .56], [1, .72, .6], [1, .3, .3]] as const;
+export const WALL_WETNESS = [.75, .8, 1, 1, 1] as const;
+/** Narrow wet lobe: GGX roughness of the thin liquid film over cut tissue and its soft-clipped peak (the
+ * lamp's true image would clip any camera; its place and size are kept, its peak bounded). */
+export const WET_LOBE_ROUGHNESS = .16, WET_LOBE_PEAK = .55;
 /** Light from the cavity mouth (the ambient term): a face turned toward the opening sees more of it than a
  * steep wall (`CAVITY_STEEP_AMBIENT` of it edge-on to the opening), and the floor less (`CAVITY_FLOOR_AMBIENT`). */
 export const CAVITY_STEEP_AMBIENT = .7, CAVITY_FLOOR_AMBIENT = .72;
+/** Obscurance from the cavity field: radius (voxels) of the two sample shells; strength on ambient and
+ * lamp light. A crease where wall meets wall, and the wall under the cortical overhang at the mouth, are darker. */
+export const WALL_AO_RADII = [.7, 1.5] as const, WALL_AO_AMBIENT = .55, WALL_AO_DIRECT = .25;
+/** Light the lamp leaves inside the cavity after scattering off its tissue walls (corridor fill, relative to
+ * the lamp's diffuse light on a facing wall): steep walls the coaxial lamp grazes still read, never black. */
+export const CORRIDOR_FILL = .3;
 /** Streak geometry (mm): spot radius, streak half-width and the length over which a streak thins out. */
 export const OOZE_SPOT_MM = .45, OOZE_STREAK_HALF_WIDTH_MM = .28, OOZE_STREAK_LENGTH_MM = 4.5, CLOT_PATCH_MM = .6;
 
@@ -172,74 +179,172 @@ const STREAK_REACH_MM = OOZE_STREAK_LENGTH_MM * 5, LATERAL_MM = 3 * OOZE_STREAK_
 const maxMark = (sites: readonly OozeSite[]) => sites.reduce((m, s) => s.active ? m : Math.max(m, STOP_MARK[s.stop ?? 1] ?? 1), 0);
 const smooth = (a: number, b: number, x: number) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
-/** Install the cavity wall finish in a material (idempotent). */
-export function cavityWallFinish(material: THREE.MeshStandardMaterial) {
+/** The cavity field the obscurance is read from (`CavityClip.uniforms`: > level is cavity). */
+export type CavityFieldUniforms = {uCavityOn: {value: boolean}; uCavity: {value: THREE.Data3DTexture | null}; uCavityOrigin: {value: THREE.Vector3};
+  uCavityStep: {value: number}; uCavityLevel: {value: number}};
+
+const f = (v: number) => v.toFixed(3);
+const v3 = (a: readonly number[]) => `vec3(${a.map(f).join(',')})`;
+const v4 = (a: readonly number[]) => `vec4(${a.slice(0, 4).map(f).join(',')})`;
+
+/** Install the cavity wall finish in a material (idempotent). `field`: the cavity field for obscurance. */
+/** The engine's recorded injury on the source grid (`TissueMarks`: R contused, G lacerated cells). */
+export type WallMarkUniforms = {uMarksOn: {value: boolean}; uMarks: {value: THREE.Data3DTexture | null}; uMarksOrigin: {value: THREE.Vector3}};
+
+export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: CavityFieldUniforms, marks?: WallMarkUniforms) {
   if (material.userData.cavityWallFinish) return;
   material.userData.cavityWallFinish = true;
   const previous = material.onBeforeCompile, key = material.customProgramCacheKey();
+  const ao = !!field;
+  const fall = `smoothstep(.3,${CAVITY_DEPTH_FALLOFF_MM.toFixed(1)},vCavityDepth)`;
+  // Per-tissue parameter: weights (white, grey, rim, core) and the vessel remainder.
+  const mixP = (p: readonly number[]) => `(dot(vWallTissue,${v4(p)})+vVessel*${f(p[4])})`;
+  const mixV = (p: readonly (readonly number[])[]) => `(vWallTissue.x*${v3(p[0])}+vWallTissue.y*${v3(p[1])}+vWallTissue.z*${v3(p[2])}+vWallTissue.w*${v3(p[3])}+vVessel*${v3(p[4])})`;
   material.onBeforeCompile = (shader, renderer) => {
     previous.call(material, shader, renderer);
-    shader.vertexShader = 'attribute float cavityDepth;attribute float bloodFilm;attribute float clotFilm;attribute float cavityKeep;attribute vec3 wallTint;attribute float cavityOpen;' +
-      'varying float vCavityDepth;varying float vBlood;varying float vClot;varying float vCavityKeep;varying vec3 vWallTint;varying vec3 vWallRest;varying float vCavityOpen;\n' +
-      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvCavityDepth=cavityDepth;vBlood=bloodFilm;vClot=clotFilm;vCavityKeep=cavityKeep;vWallTint=wallTint;vWallRest=position;vCavityOpen=cavityOpen;');
-    shader.fragmentShader = 'varying float vCavityDepth;varying float vBlood;varying float vClot;varying float vCavityKeep;varying vec3 vWallTint;varying vec3 vWallRest;varying float vCavityOpen;\n' +
+    if (field) Object.assign(shader.uniforms, field);
+    if (marks) Object.assign(shader.uniforms, {uWallMarksOn: marks.uMarksOn, uWallMarks: marks.uMarks, uWallMarksOrigin: marks.uMarksOrigin});
+    shader.vertexShader = 'attribute float cavityDepth;attribute float bloodFilm;attribute float clotFilm;attribute float cavityKeep;attribute vec3 wallTint;attribute vec4 wallTissue;attribute float cavityOpen;' +
+      'varying float vCavityDepth;varying float vBlood;varying float vClot;varying float vCavityKeep;varying vec3 vWallTint;varying vec4 vWallTissue;varying vec3 vWallRest;varying vec3 vWallRestNormal;varying float vCavityOpen;\n' +
+      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvCavityDepth=cavityDepth;vBlood=bloodFilm;vClot=clotFilm;vCavityKeep=cavityKeep;vWallTint=wallTint;vWallTissue=wallTissue;vWallRest=position;vWallRestNormal=normal;vCavityOpen=cavityOpen;');
+    shader.fragmentShader = 'varying float vCavityDepth;varying float vBlood;varying float vClot;varying float vCavityKeep;varying vec3 vWallTint;varying vec4 vWallTissue;varying vec3 vWallRest;varying vec3 vWallRestNormal;varying float vCavityOpen;\n' +
+      (ao ? 'uniform bool uCavityOn;uniform highp sampler3D uCavity;uniform vec3 uCavityOrigin;uniform float uCavityStep;uniform float uCavityLevel;\n' +
+        // Tissue fraction of the cavity field at a rest voxel point (0 in the cavity, 1 in tissue).
+        'float wallTissueAt(vec3 p){vec3 uvw=((p-uCavityOrigin)/uCavityStep+.5).zyx/vec3(textureSize(uCavity,0));' +
+        'if(any(lessThan(uvw,vec3(0.)))||any(greaterThan(uvw,vec3(1.))))return 1.;return smoothstep(uCavityLevel+.03,uCavityLevel-.03,texture(uCavity,uvw).r);}\n' : '') +
+      (marks ? 'uniform bool uWallMarksOn;uniform highp sampler3D uWallMarks;uniform vec3 uWallMarksOrigin;\n' : '') +
       'float wallHash(vec3 q){q=fract(q*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}\n' +
       'float wallNoise(vec3 p){vec3 c=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mix(wallHash(c),wallHash(c+vec3(1,0,0)),f.x),mix(wallHash(c+vec3(0,1,0)),wallHash(c+vec3(1,1,0)),f.x),f.y),mix(mix(wallHash(c+vec3(0,0,1)),wallHash(c+vec3(1,0,1)),f.x),mix(wallHash(c+vec3(0,1,1)),wallHash(c+vec3(1,1,1)),f.x),f.y),f.z);}\n' +
+      // Micro relief of cut parenchyma at a physical scale (two octaves, about 0.6 and 0.25 mm), faded where a
+      // pixel spans an octave (no shimmer or static at low magnification).
+      'vec3 wallMicro(vec3 p){vec3 a=vec3(wallNoise(p*1.7),wallNoise(p*1.7+11.),wallNoise(p*1.7+23.))-.5;vec3 b=vec3(wallNoise(p*4.1+5.),wallNoise(p*4.1+17.),wallNoise(p*4.1+29.))-.5;' +
+      'float fa=1.-smoothstep(.25,.6,length(fwidth(p*1.7))),fb=1.-smoothstep(.25,.6,length(fwidth(p*4.1)));return a*fa+.55*b*fb;}\n' +
       shader.fragmentShader
         // Above the pia (the cavity's open mouth) the wall is not drawn: the pial edge is the wall's top.
-        .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\nif(vCavityKeep<0.)discard;')
+        .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\nif(vCavityKeep<0.)discard;\nfloat vVessel=clamp(1.-dot(vWallTissue,vec4(1.)),0.,1.);')
         .replace('#include <color_fragment>', `#include <color_fragment>
         {
-          // The retained tissue behind the wall, blended over about a cell (vertex colour, not the layer's).
+          // The tissue at the cut (engine label, smoothed and sharpened per vertex: cavityTissue.ts).
           diffuseColor.rgb=vWallTint;
-          float fall=smoothstep(.3,${CAVITY_DEPTH_FALLOFF_MM.toFixed(1)},vCavityDepth);
+          float fall=${fall};
           float shade=mix(1.,${CAVITY_FLOOR_BRIGHTNESS.toFixed(2)},fall);
-          diffuseColor.rgb*=mix(vec3(1.),vec3(${CAVITY_FLOOR_TINT.map(v => v.toFixed(2)).join(',')}),fall)*(.96+.08*wallNoise(vWallRest*1.1));
+          // Albedo variation of tissue: white matter nearly homogeneous; cortex faintly mottled; glioma
+          // mottled and more vascular (a fine red-purple capillary blush).
+          float mottle=wallNoise(vWallRest*1.3)-.5,blush=smoothstep(.45,.85,wallNoise(vWallRest*2.6+7.));
+          float tumour=vWallTissue.z+vWallTissue.w;
+          diffuseColor.rgb*=1.+mottle*(.04+.06*vWallTissue.y+.1*tumour);
+          diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*vec3(.86,.6,.66),blush*(.35*vWallTissue.z+.2*vWallTissue.w+.08*vWallTissue.y));
+          diffuseColor.rgb*=shade*mix(vec3(1.),${v3(CAVITY_FLOOR_TINT)},fall);
+          ${marks ? `// Recorded injury (engine cells): contused tissue dark red-purple mottling; where lacerated tissue was
+          // torn out, a ragged dark-red margin. Read just inside the wall, where the injured tissue is.
+          if(uWallMarksOn){
+            vec3 mp=vWallRest-normalize(vWallRestNormal)*.35;
+            vec3 uvw=(mp-uWallMarksOrigin+.5).zyx/vec3(textureSize(uWallMarks,0));
+            vec2 mark=all(greaterThan(uvw,vec3(0.)))&&all(lessThan(uvw,vec3(1.)))?texture(uWallMarks,uvw).rg:vec2(0.);
+            float grain=wallNoise(vWallRest*2.5),fleck=wallNoise(vWallRest*6.3+3.);
+            float bruise=smoothstep(.08,.45,mark.r)*(.55+.45*grain);
+            diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*vec3(.5,.2,.3)+vec3(.04,0.,.01),.85*bruise);
+            float torn=smoothstep(.08,.4,mark.g)*(.4+.6*smoothstep(.3,.7,grain*.6+fleck*.4));
+            diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.28,.035,.04)*shade,torn);
+          }` : ''}
           float blood=clamp(vBlood,0.,1.),clot=clamp(vClot,0.,1.);
-          // Blanched, coagulated bed with small dark-brown coagulum flecks.
-          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.62,.52,.42)*shade,clot*.55);
-          // Char flecks only where coagulated (a strong mark), never under a faint tamponade paleness.
-          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.2,.1,.06),clot*step(.8,wallNoise(vWallRest*4.7))*step(.5,clot));
+          // Coagulated bed: blanched tan-brown with small dark-brown coagulum flecks (bipolar only).
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.5,.36,.24)*shade,clot*.6);
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.16,.08,.05)*shade,clot*step(.8,wallNoise(vWallRest*4.7))*step(.5,clot));
           // Fresh blood: a thin film of whole blood over the tissue (the tissue seen through it, bright red),
           // slightly uneven in thickness.
           vec3 fresh=diffuseColor.rgb*vec3(${FRESH_FILM_TRANSMITTANCE.map(v => v.toFixed(3)).join(',')})+shade*vec3(${FRESH_FILM_BACKSCATTER.map(v => v.toFixed(3)).join(',')});
           diffuseColor.rgb=mix(diffuseColor.rgb,fresh*(.85+.25*wallNoise(vWallRest*5.)),blood*.9);
         }`)
-        // Wet but not mirror-like: a roughness floor keeps highlights small and soft.
+        // Per-tissue roughness of the broad lobe; a blood film is glossier, a coagulated bed matte.
         .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        roughnessFactor=max(mix(roughnessFactor,${CAVITY_WET_ROUGHNESS.toFixed(2)},clamp(vBlood,0.,1.)),${CAVITY_WET_ROUGHNESS.toFixed(2)});
+        roughnessFactor=max(${mixP(WALL_ROUGHNESS)},.3);
+        roughnessFactor=mix(roughnessFactor,.3,clamp(vBlood,0.,1.));
         roughnessFactor=mix(roughnessFactor,.85,clamp(vClot,0.,1.)*(1.-clamp(vBlood,0.,1.)));`)
-        // A fine, low perturbation: glints break into specks on convexities instead of long worms.
+        // Fine relief: diffuse normal lightly, the wet lobe's normal more (glints break into specks).
         .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-        {
-          vec3 jitter=vec3(wallNoise(vWallRest*1.7),wallNoise(vWallRest*1.7+11.),wallNoise(vWallRest*1.7+23.))-.5;
-          normal=normalize(normal+.09*jitter);
-        }`)
-        // The clearcoat lobe uses the unperturbed geometry normal: jitter it too, or a flat cavity
-        // floor reflects the coaxial lamp as a crisp square highlight.
+        vec3 wallRelief=wallMicro(vWallRest);
+        vec3 wetNormal=normalize(normal+.16*wallRelief);
+        normal=normalize(normal+.05*wallRelief);`)
         .replace('#include <clearcoat_normal_fragment_maps>', `#include <clearcoat_normal_fragment_maps>
         #ifdef USE_CLEARCOAT
-        clearcoatNormal=normalize(clearcoatNormal+.09*(vec3(wallNoise(vWallRest*1.7),wallNoise(vWallRest*1.7+11.),wallNoise(vWallRest*1.7+23.))-.5));
+        clearcoatNormal=normalize(clearcoatNormal+.09*wallRelief);
         #endif`)
-        // The lamp's reflection falls off with depth below the mouth like the diffuse light, more steeply,
-        // and the clearcoat lobe is kept weak (the wet coat over it is its one wet lobe).
         .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
         {
-          float specDepth=mix(1.,${CAVITY_FLOOR_SPECULAR.toFixed(2)},smoothstep(.3,${CAVITY_DEPTH_FALLOFF_MM.toFixed(1)},vCavityDepth));
+          float fall=${fall};
+          float specDepth=mix(1.,${CAVITY_FLOOR_SPECULAR.toFixed(2)},fall);
+          // The lamp alone, in its white: luminance of the irradiance (the scene's cyan fill lights add light,
+          // not colour, here).
+          vec3 alb=max(diffuseColor.rgb,vec3(1e-4));
+          const vec3 LUM=vec3(.2126,.7152,.0722);
+          vec3 lampWhite=${v3(CAVITY_LAMP_WHITE)};
+          // (Luminance over luminance: a per-channel ratio is unstable where one channel of the albedo is
+          // near zero, which drew cyan specks on dark red tissue.)
+          float albLum=max(dot(alb,LUM),1e-3);
+          reflectedLight.directDiffuse=dot(reflectedLight.directDiffuse,LUM)/albLum*lampWhite*alb;
+          reflectedLight.indirectDiffuse=dot(reflectedLight.indirectDiffuse,LUM)/albLum*lampWhite*alb;
+          reflectedLight.directSpecular=vec3(dot(reflectedLight.directSpecular,LUM))*lampWhite;
+          reflectedLight.indirectSpecular=vec3(dot(reflectedLight.indirectSpecular,LUM))*lampWhite;
           reflectedLight.directSpecular*=specDepth;reflectedLight.indirectSpecular*=specDepth;
           // Subsurface-like falloff (the lamp is near the view axis, so n.v stands for n.l): wrapped Lambert,
-          // the wrapped part warm.
-          float ndv=clamp(dot(normal,normalize(vViewPosition)),0.,1.);
-          float wrapGain=clamp(((ndv+${CAVITY_WRAP.toFixed(2)})/${(1 + CAVITY_WRAP).toFixed(2)})/max(ndv,1e-3),1.,2.);
-          reflectedLight.directDiffuse*=1.+(wrapGain-1.)*vec3(${CAVITY_SCATTER_TINT.map(v => v.toFixed(2)).join(',')});
+          // the wrapped part carrying the tint of light scattered through that tissue.
+          vec3 V=normalize(vViewPosition);
+          float ndv=clamp(dot(normal,V),0.,1.),wrap=${mixP(WALL_WRAP)};
+          float wrapGain=clamp(((ndv+wrap)/(1.+wrap))/max(ndv,1e-3),1.,2.2);
+          vec3 scatter=${mixV(WALL_SCATTER_TINT)};
+          reflectedLight.directDiffuse*=1.+(wrapGain-1.)*scatter;
+          // Corridor fill: the lamp's light scattered off the cavity's own walls (independent of the facing).
+          float lampLum=0.;
+          #if NUM_DIR_LIGHTS>0
+          for(int i=0;i<NUM_DIR_LIGHTS;i++)lampLum=max(lampLum,dot(directionalLights[i].color,LUM));
+          #endif
+          reflectedLight.indirectDiffuse+=${CORRIDOR_FILL.toFixed(2)}*lampWhite*alb*mix(1.,.75,fall)*RECIPROCAL_PI*lampLum;
           // Light from the mouth: less on steep walls and down the corridor.
           float open=clamp(vCavityOpen,0.,1.);
-          reflectedLight.indirectDiffuse*=mix(${CAVITY_STEEP_AMBIENT.toFixed(2)},1.,open)*mix(1.,${CAVITY_FLOOR_AMBIENT.toFixed(2)},smoothstep(.3,${CAVITY_DEPTH_FALLOFF_MM.toFixed(1)},vCavityDepth));
+          reflectedLight.indirectDiffuse*=mix(${CAVITY_STEEP_AMBIENT.toFixed(2)},1.,open)*mix(1.,${CAVITY_FLOOR_AMBIENT.toFixed(2)},fall);
+          ${ao ? `// Obscurance from the cavity field: the share of tissue in two shells of samples over the wall, on
+          // the cavity side. A flat wall sees none; a crease, a pit or the wall under an overhang sees more.
+          if(uCavityOn){
+            // The wall's normal attribute points into the cavity.
+            vec3 nc=normalize(vWallRestNormal);
+            vec3 t1=normalize(abs(nc.x)<.8?cross(nc,vec3(1,0,0)):cross(nc,vec3(0,1,0))),t2=cross(nc,t1);
+            float occ=0.;
+            for(int s=0;s<2;s++){
+              float R=s==0?${f(WALL_AO_RADII[0])}:${f(WALL_AO_RADII[1])};
+              vec3 p=vWallRest+nc*.15;
+              occ+=wallTissueAt(p+R*nc);
+              occ+=wallTissueAt(p+R*normalize(nc*.45+t1));occ+=wallTissueAt(p+R*normalize(nc*.45-t1));
+              occ+=wallTissueAt(p+R*normalize(nc*.45+t2));occ+=wallTissueAt(p+R*normalize(nc*.45-t2));
+            }
+            occ=clamp(occ/10.,0.,1.);
+            float aoAmb=1.-${f(WALL_AO_AMBIENT)}*smoothstep(.0,.7,occ),aoDir=1.-${f(WALL_AO_DIRECT)}*smoothstep(.1,.8,occ);
+            reflectedLight.indirectDiffuse*=aoAmb;reflectedLight.directDiffuse*=aoDir;reflectedLight.directSpecular*=aoDir;
+          }` : ''}
+          // Narrow wet lobe of the thin liquid film over cut tissue (water F0 0.02), from each directional light
+          // in the lamp's white, soft-clipped to a bounded peak.
+          float wet=${mixP(WALL_WETNESS)}*(1.-.85*clamp(vClot,0.,1.)*(1.-clamp(vBlood,0.,1.)));
+          vec3 wetSpec=vec3(0.);
+          #if NUM_DIR_LIGHTS>0
+          for(int i=0;i<NUM_DIR_LIGHTS;i++){
+            vec3 L=directionalLights[i].direction;
+            float ndl=clamp(dot(wetNormal,L),0.,1.);
+            if(ndl<=0.)continue;
+            vec3 H=normalize(L+V);
+            float a=${f(WET_LOBE_ROUGHNESS * WET_LOBE_ROUGHNESS)};
+            float D=D_GGX(a,clamp(dot(wetNormal,H),0.,1.)),Vis=V_GGX_SmithCorrelated(a,ndl,clamp(dot(wetNormal,V),1e-3,1.));
+            float F=F_Schlick(.02,1.,clamp(dot(V,H),0.,1.));
+            wetSpec+=dot(directionalLights[i].color,LUM)*lampWhite*ndl*D*Vis*F;
+          }
+          #endif
+          wetSpec*=wet*specDepth;
+          float wl=dot(wetSpec,LUM);
+          reflectedLight.directSpecular+=wetSpec/(1.+wl/${f(WET_LOBE_PEAK)});
           #ifdef USE_CLEARCOAT
           clearcoatSpecularDirect*=.35*specDepth;clearcoatSpecularIndirect*=.35*specDepth;
           #endif
         }`);
   };
-  material.customProgramCacheKey = () => key + '/cavity-wall-finish-v8';
+  material.customProgramCacheKey = () => key + '/cavity-wall-finish-v9' + (ao ? '-ao' : '') + (marks ? '-marks' : '');
   material.needsUpdate = true;
 }

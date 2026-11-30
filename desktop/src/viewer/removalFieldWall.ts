@@ -49,7 +49,13 @@ export interface FieldCells {
   brain?: (cell: number) => boolean;
 }
 /** How far (cells) below an opening sub-sample the cut is looked for. */
-export const OPENING_REACH = 2;
+export const OPENING_REACH = 3.5;
+/** Open space over the cut: cells up to `OPENING_CELLS` over a removed or partly taken brain cell along the
+ * exterior direction, through non-tissue cells (subarachnoid space, sulcal CSF) up to `OPENING_PIA_DEPTH`
+ * cells under the registered pia (deeper is a ventricle, not the mouth). At 1.5 cells and 0.5 cell the opening
+ * stopped short of pia registered 1 to 3 mm over a sulcal gap above removed tumour, and pial patches over
+ * wholly removed cells were drawn as pale capsules at the mouth. */
+export const OPENING_CELLS = 3, OPENING_PIA_DEPTH = 2.5;
 /** Whole-cell regions: the removed cells (and the open space over them) as cell occupancy blurred with this
  * σ (cells), the legacy wall's smoothing, so 1 mm cell boxes do not show as terraces. Where it applies the
  * drawn wall departs from the engine's cell-box collision surface by up to about half a cell (measured). */

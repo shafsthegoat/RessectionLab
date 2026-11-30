@@ -31,14 +31,15 @@ import {bindToBody, clipSheet, compactPart, directionToVoxel, fillSmallHoles, fo
   type BodyBinding, type HingeFold, type MeshPart} from './sourceSurfaceGeometry.ts';
 import {boneSurfaceFinish, cutFaceFinish, duraSheetFinish, type CutFaceKind} from './sourceCutFace.ts';
 import {POOL_SURFACE_MIN_CELLS} from './surgicalFieldOptics.ts';
-import {bleedingFilms, cavityDepths, cavityMouthTop, cavityTissueClass, cavityWallFinish, CAVITY_TISSUE_COLORS, type CavityTissue, type OozeSite} from './cavityWallFinish.ts';
+import {bleedingFilms, cavityDepths, cavityMouthTop, cavityWallFinish, type OozeSite} from './cavityWallFinish.ts';
+import {TissueClassField, wallTissueAttributes} from './cavityTissue.ts';
 import {ScalpIncision} from './scalpIncision.ts';
 import {alignChain, contourChains, orientTriangles, smoothContour, triangulatePolygon, zipper} from './boneCutMesh.ts';
 import {operativeJoinedBore, operativeVesselWall, ordinaryVesselSourceExterior, type VesselLumenSegment} from './operativeVesselLumen.ts';
 import {cavityField, cavitySurface, cavityWallField, columnCutField, flapKerfField, distanceToRemovedBoundary, relaxCavityWall, removalOccupancy, sampleCavity, CAVITY_LEVEL, CAVITY_STEP, type CavityField} from './sourceCavityField.ts';
 import {sameArray} from './surgicalDisplayInputs.ts';
 import {unchangedFields} from './incrementalAdmission.ts';
-import {SDF_CLAMP} from './removalFieldWall.ts';
+import {OPENING_CELLS, OPENING_PIA_DEPTH, SDF_CLAMP} from './removalFieldWall.ts';
 import {FieldClipVolume, FieldWallGeometry, type ChunkVertices} from './fieldWallGeometry.ts';
 import {FieldWallCore, type CoreResult, type FieldCoreInit, type FieldCoreUpdate} from './fieldWallCore.ts';
 import {sampleBrainShiftGrid, type BrainShiftDisplay, type BrainShiftGrid} from './brainShiftField.ts';
@@ -303,6 +304,8 @@ export const CAVITY_RELAX_ROUNDS = 24;
  * (0: at their own position; the field already includes the open space over the cut, so it crosses the
  * pia at the mouth and the pial edge and the wall's top are one curve). */
 export const CAVITY_PIA_PROBE_CELLS = 0;
+/** Arachnoid membrane left as an island by the cavity clip below this area (mm²) is not drawn (`openArachnoid`). */
+export const ARACHNOID_ISLAND_MM2 = 6;
 /** In-plane low-pass of the removed bone columns whose iso-line cuts the skull tables, and the arc-length
  * σ (mm) over which the cut edge is smoothed along the table (vertices slide along their own edges). */
 export const BONE_TABLE_CUT_SIGMA_CELLS = 0.7, BONE_RIM_SMOOTH_MM = 1.5;
@@ -310,7 +313,7 @@ export const BONE_TABLE_CUT_SIGMA_CELLS = 0.7, BONE_RIM_SMOOTH_MM = 1.5;
  * is the rim's contour, a kerf and a sloped vault away). */
 export const BONE_FLAP_BIND_REACH = 10;
 /** Cells of open space outside the brain over a removed brain cell that join the cavity field. */
-export const CAVITY_OPENING_CELLS = 1.5;
+export const CAVITY_OPENING_CELLS = OPENING_CELLS;
 /** White matter and tumour surfaces are clipped at this fraction of the cavity level, so their cut edge
  * lies just behind the wall (they never peek past the pial edge at the mouth). */
 export const CAVITY_INSIDE_LEVEL_SCALE = 0.7;
@@ -540,8 +543,9 @@ export function oozeFieldRate(bleeding: SurgicalView['vesselBleedingV1'] | undef
 }
 
 export function cavityTumourKind(name: string) { return /core/i.test(name) ? 'tumorCore' : 'tumorRim'; }
-export const CAVITY_TUMOUR_PROVENANCE = 'Cavity wall: tone from the engine label of the tissue behind it (cortex, white matter, generated tumour core), ' +
-  'blended over about a cell; the generated tumour rim is drawn between brain and core tone because an infiltrating margin is not sharply visible.';
+export const CAVITY_TUMOUR_PROVENANCE = 'Cavity wall: colour of the tissue at the cut from the engine label just inside the wall (cortex grey matter, white matter, ' +
+  'generated tumour rim and core, vessel), the labels smoothed (sigma 0.8 cell) and sharpened so a boundary is drawn where the label boundary lies, about 0.4 mm wide; ' +
+  'the generated tumour is not imaged and its optical appearance is assumed.';
 
 function geometryOf(positions: Float32Array, normals: Float32Array, indices: Uint32Array, dynamic = false) {
   const g = new THREE.BufferGeometry();
@@ -848,6 +852,7 @@ export class OperativeSourceScene {
         // A membrane thins out at its edges: no hard-edged patch where it leaves the pia.
         piece.mesh.geometry.setAttribute('color', new THREE.BufferAttribute(edgeFade(surface.triangles, positions.length / 3, 3), 4));
         (piece.mesh.material as THREE.MeshStandardMaterial).vertexColors = true;
+        piece.mesh.userData.arachnoidBaseAlpha = Float32Array.from((piece.mesh.geometry.getAttribute('color').array as Float32Array).filter((_, i) => i % 4 === 3));
       }
       if (surface.name === 'skin' && surface.bodyEdgeMm && asset.outlines.scalp?.inner && this.outwardVoxel[2] >= .99999) {
         // The first real skin draw compiles the same material its wound banks will use.
@@ -2081,6 +2086,7 @@ export class OperativeSourceScene {
       const wall = cavityWallField(occupancy, this.shape, this.cavityOpening(occupancy, removed));
       this.timings.cavityFieldMs = performance.now() - fieldStarted;
       this.cavity.set(wall?.field ?? null, wall?.level ?? CAVITY_LEVEL);
+      this.openArachnoid();
       this.cavityVolume = wall ? {cells: wall.volumeCells, level: wall.level, removedField: wall.removedField} : null;
     }
     for (const piece of this.cavityWalls) {
@@ -2138,14 +2144,12 @@ export class OperativeSourceScene {
     const sameRegions = (a: SurgicalView['scene']['regions']) => sameArray(a, regions, (x, y) => x.id === y.id && x.name === y.name && x.material === y.material);
     if (this.fieldWall && (this.fieldWall.n !== n || this.fieldWall.owner !== owner || !sameRegions(this.fieldWall.regions))) this.dropFieldWall();
     if (!this.fieldWall) {
-      const palette = Object.fromEntries(Object.entries(CAVITY_TISSUE_COLORS).map(([k, hex]) => [k, new THREE.Color(hex)])) as Record<CavityTissue, THREE.Color>;
       const pia = this.voxel.get('pial');
       const init: FieldCoreInit = {shape: this.shape, n, owner, brainIds: [...this.brainRegions], vesselIds: [...this.vesselRegions],
-        tints: regions.map(r => { const c = palette[cavityTissueClass(r.name, r.material)]; return [r.id, [c.r, c.g, c.b]]; }),
-        fallbackTint: [palette.cortex.r, palette.cortex.g, palette.cortex.b], pial: pia ? {positions: pia.positions, normals: pia.normals} : null,
+        regions: regions.map(r => ({id: r.id, name: r.name, material: r.material})), pial: pia ? {positions: pia.positions, normals: pia.normals} : null,
         outward: [...this.outwardVoxel] as [number, number, number], spacing: Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1};
       this.fieldWall = {n, owner, regions, backend: fieldBackend(init, (seq, result) => this.applyField(seq, result)),
-        gpu: new FieldWallGeometry({ownerNormal: 3, cavityDepth: 1, cavityOpen: 1, cavityKeep: 1, wallTint: 3, bloodFilm: 1, clotFilm: 1}),
+        gpu: new FieldWallGeometry({ownerNormal: 3, cavityDepth: 1, cavityOpen: 1, cavityKeep: 1, wallTint: 3, wallTissue: 4, bloodFilm: 1, clotFilm: 1}),
         clip: new FieldClipVolume(n, 8 * n), tops: new Map(), top: NaN, sent: {removed: new Set(), partial: new Map(), emptied: new Set()},
         target: null, seq: 0, inFlight: 0, sentAt: new Map()};
     }
@@ -2198,7 +2202,7 @@ export class OperativeSourceScene {
       return d;
     };
     const vertices: ChunkVertices[] = result.changed.map(c => ({key: c.key, positions: c.positions, normals: c.normals, indices: c.indices,
-      extra: {ownerNormal: c.ownerNormal, cavityDepth: depthOf(c), cavityOpen: c.open, cavityKeep: c.keep, wallTint: c.tint, bloodFilm: c.blood, clotFilm: c.clot}}));
+      extra: {ownerNormal: c.ownerNormal, cavityDepth: depthOf(c), cavityOpen: c.open, cavityKeep: c.keep, wallTint: c.tint, wallTissue: c.tissue, bloodFilm: c.blood, clotFilm: c.clot}}));
     const bytesBefore = fw.gpu.stats.bytes;
     const grown = fw.gpu.apply(vertices, result.removed);
     for (const f of result.films ?? []) { fw.gpu.writeChunk(f.key, 'bloodFilm', f.blood); fw.gpu.writeChunk(f.key, 'clotFilm', f.clot); }
@@ -2218,7 +2222,7 @@ export class OperativeSourceScene {
       const cortex = regions.find(r => /cortex/i.test(r.name)) ?? regions.find(r => this.brainRegions.has(r.id));
       const layer = cortex?.name ?? 'cavity';
       const piece = this.piece(geometry, layer, this.cavityLayerKinds.get(layer) ?? 'cortex', 'cavity', new Int32Array(), 'brain', material, false);
-      if (!material) cavityWallFinish(piece.mesh.material as THREE.MeshStandardMaterial);
+      if (!material) cavityWallFinish(piece.mesh.material as THREE.MeshStandardMaterial, this.cavity.uniforms, this.wallMarks);
       piece.mesh.name = 'source-cavity-wall';
       piece.mesh.userData.removalField = true;
       piece.mesh.userData.cavityOwnerNormals = geometry.getAttribute('ownerNormal');
@@ -2230,6 +2234,7 @@ export class OperativeSourceScene {
       this.fluidFloor = undefined;
     }
     fw.piece.mesh.userData.cavityMouth = {outwardVoxel: [...o], top, spacing};
+    if (result.changed.length || result.removed.length) this.openArachnoid();
     const done = performance.now();
     this.fieldWallStats = {cellsChanged: result.timings.cellsChanged, chunks: result.timings.chunks, workerMs: result.timings.totalMs,
       workerExtractMs: result.timings.extractMs, workerAttributesMs: result.timings.attributesMs, workerFilmsMs: result.timings.filmsMs,
@@ -2239,6 +2244,55 @@ export class OperativeSourceScene {
     this.updateBleeding(this.lastView!);
     this.sendField();
     this.onAsyncChange?.();
+  }
+  /** The assumed arachnoid where the cavity field opens it: the fragment clip alone left small islands of
+   * membrane (pale capsules about 1 x 3 mm at the cavity mouth, over retained cortex) and a hard cut edge.
+   * Components of the membrane that survive the clip and are smaller than `ARACHNOID_ISLAND_MM2` are not drawn,
+   * and the membrane thins out over three vertex rings toward the clip, as at its own edge. */
+  private openArachnoid() {
+    const mesh = this.arachnoidMesh, base = mesh?.userData.arachnoidBaseAlpha as Float32Array | undefined;
+    if (!mesh || !base) return;
+    const g = mesh.geometry, color = g.getAttribute('color') as THREE.BufferAttribute, index = g.index?.array, P = g.getAttribute('position').array as Float32Array;
+    const N = g.getAttribute('normal')?.array as Float32Array | undefined;
+    if (!index) return;
+    const n = base.length, kept = new Uint8Array(n);
+    const level = mesh.userData.cavityLevelScale ?? 1;
+    for (let v = 0; v < n; v++) {
+      const nn = N ? [N[3 * v], N[3 * v + 1], N[3 * v + 2]] : undefined, l = nn ? Math.hypot(...nn) || 1 : 1;
+      kept[v] = this.cavity.field && this.cavity.removed([P[3 * v], P[3 * v + 1], P[3 * v + 2]], nn?.map(a => a / l), level) ? 0 : 1;
+    }
+    const parent = Int32Array.from({length: n}, (_, i) => i), find = (a: number) => { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; };
+    const neighbours: number[][] = Array.from({length: n}, () => []);
+    for (let t = 0; t < index.length; t += 3) {
+      const a = index[t], b = index[t + 1], c = index[t + 2];
+      neighbours[a].push(b, c); neighbours[b].push(a, c); neighbours[c].push(a, b);
+      if (kept[a] && kept[b] && kept[c]) { parent[find(b)] = find(a); parent[find(c)] = find(a); }
+    }
+    const area = new Map<number, number>();
+    for (let t = 0; t < index.length; t += 3) {
+      const a = index[t], b = index[t + 1], c = index[t + 2];
+      if (!(kept[a] && kept[b] && kept[c])) continue;
+      const u = [0, 1, 2].map(k => P[3 * b + k] - P[3 * a + k]), w = [0, 1, 2].map(k => P[3 * c + k] - P[3 * a + k]);
+      const r = find(a);
+      area.set(r, (area.get(r) ?? 0) + .5 * Math.hypot(u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]));
+    }
+    // Rings from the clip (breadth-first over the mesh, up to three).
+    const ring = new Uint8Array(n).fill(3), queue: number[] = [];
+    for (let v = 0; v < n; v++) if (!kept[v]) { ring[v] = 0; queue.push(v); }
+    for (let head = 0; head < queue.length; head++) {
+      const v = queue[head];
+      if (ring[v] >= 2) continue;
+      for (const u of neighbours[v]) if (ring[u] > ring[v] + 1) { ring[u] = ring[v] + 1; queue.push(u); }
+    }
+    const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1, out = color.array as Float32Array;
+    let islands = 0;
+    for (let v = 0; v < n; v++) {
+      const island = kept[v] && (area.get(find(v)) ?? 0) * spacing * spacing < ARACHNOID_ISLAND_MM2;
+      if (island) islands++;
+      out[4 * v + 3] = island ? 0 : base[v] * Math.min(1, ring[v] / 3);
+    }
+    color.needsUpdate = true;
+    mesh.userData.arachnoidIslandVertices = islands;
   }
   /** Picking: the retained cell behind a wall point (a transported solid may stand there now). */
   private cavityResolver(moved: SurgicalView['moved'], removed: ReadonlySet<number>, owner: Uint16Array) {
@@ -2278,7 +2332,7 @@ export class OperativeSourceScene {
         if (index && pia) {
           const i = index.nearest(p.set(x, y, z), 3);
           // Deep under the pia (a ventricle beside the cavity), or no pia near: not the opening.
-          if (i < 0 || q.fromArray(pia.positions, 3 * i).sub(p).dot(n.fromArray(pia.normals, 3 * i).normalize()) > 0.5) break;
+          if (i < 0 || q.fromArray(pia.positions, 3 * i).sub(p).dot(n.fromArray(pia.normals, 3 * i).normalize()) > OPENING_PIA_DEPTH) break;
         }
         out.set(c, 1);
       }
@@ -2316,7 +2370,7 @@ export class OperativeSourceScene {
     const count = positions.length / 3;
     const keep = this.cavityKeep(positions, normals, removed, owner);
     lap('cavityKeepMs');
-    const tint = this.cavityTint(positions, normals, indices, removed, owner, regions);
+    const {tint, tissue} = wallTissueAttributes(this.tissueField(owner, regions), positions, normals);
     lap('cavityTintMs');
     // The field normals point out of the removed region (into retained tissue): light the side facing the cavity.
     const lightingNormals = normals.map(value => -value);
@@ -2339,12 +2393,13 @@ export class OperativeSourceScene {
     geometry.setAttribute('cavityOpen', new THREE.BufferAttribute(open, 1));
     geometry.setAttribute('cavityKeep', new THREE.BufferAttribute(keep, 1));
     geometry.setAttribute('wallTint', new THREE.BufferAttribute(tint, 3));
+    geometry.setAttribute('wallTissue', new THREE.BufferAttribute(tissue, 4));
     geometry.setAttribute('bloodFilm', blood);
     geometry.setAttribute('clotFilm', clot);
     const cortex = regions.find(r => /cortex/i.test(r.name)) ?? regions.find(r => this.brainRegions.has(r.id));
     const layer = cortex?.name ?? 'cavity';
     const piece = this.piece(geometry, layer, this.cavityLayerKinds.get(layer) ?? 'cortex', 'cavity', new Int32Array(), 'brain', undefined, false);
-    cavityWallFinish(piece.mesh.material as THREE.MeshStandardMaterial);
+    cavityWallFinish(piece.mesh.material as THREE.MeshStandardMaterial, this.cavity.uniforms, this.wallMarks);
     piece.mesh.name = 'source-cavity-wall';
     piece.mesh.userData.cavityOwnerNormals = ownerNormals;
     // The cavity mouth (voxel units along the outward direction) and the grid spacing, so liquid drawn in the
@@ -2373,35 +2428,14 @@ export class OperativeSourceScene {
   }
   private pialIndex?: ReturnType<typeof bucketPoints>;
 
-  /** Per wall vertex colour (linear RGB) from the engine labels of the retained cells behind it, weighted
-   * by distance and smoothed over the wall (about a cell) so tissue boundaries are soft curves. */
-  private cavityTint(positions: Float32Array, normals: Float32Array, indices: Uint32Array, removed: ReadonlySet<number>, owner: Uint16Array,
-    regions: SurgicalView['scene']['regions'], rounds = 8) {
-    const [nx, ny, nz] = this.shape, count = positions.length / 3, tint = new Float32Array(3 * count);
-    const palette = Object.fromEntries(Object.entries(CAVITY_TISSUE_COLORS).map(([k, hex]) => [k, new THREE.Color(hex)])) as Record<CavityTissue, THREE.Color>;
-    const classOf = new Map(regions.map(r => [r.id, cavityTissueClass(r.name, r.material)]));
-    const fallback = palette.cortex;
-    for (let v = 0; v < count; v++) {
-      let r = 0, g = 0, b = 0, w = 0;
-      for (const t of [.6, 1.1, 1.7, 2.4]) for (const [ox, oy, oz] of [[0, 0, 0], [.5, 0, 0], [-.5, 0, 0], [0, .5, 0], [0, -.5, 0], [0, 0, .5], [0, 0, -.5]]) {
-        const x = Math.round(positions[3 * v] + t * normals[3 * v] + ox), y = Math.round(positions[3 * v + 1] + t * normals[3 * v + 1] + oy),
-          z = Math.round(positions[3 * v + 2] + t * normals[3 * v + 2] + oz);
-        if (x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz) continue;
-        const cell = (x * ny + y) * nz + z;
-        if (removed.has(cell) || !this.brainRegions.has(owner[cell])) continue;
-        const c = palette[classOf.get(owner[cell]) ?? 'cortex'], weight = 1 / t;
-        r += weight * c.r; g += weight * c.g; b += weight * c.b; w += weight;
-      }
-      const c = w > 0 ? [r / w, g / w, b / w] : [fallback.r, fallback.g, fallback.b];
-      tint[3 * v] = c[0]; tint[3 * v + 1] = c[1]; tint[3 * v + 2] = c[2];
-    }
-    for (let channel = 0; channel < 3; channel++) {
-      const values = new Float32Array(count);
-      for (let v = 0; v < count; v++) values[v] = tint[3 * v + channel];
-      if (rounds) smoothAttribute(values, indices, rounds);
-      for (let v = 0; v < count; v++) tint[3 * v + channel] = values[v];
-    }
-    return tint;
+  /** Smoothed tissue-class indicators of the owner grid (labels never change; cached per owner and regions). */
+  private tissueFieldCache?: {owner: Uint16Array; key: string; field: TissueClassField};
+  private tissueField(owner: Uint16Array, regions: SurgicalView['scene']['regions']) {
+    const key = regions.map(r => `${r.id}:${r.name}:${r.material}`).join('|'), cache = this.tissueFieldCache;
+    if (cache && cache.owner === owner && cache.key === key) return cache.field;
+    const field = new TissueClassField(owner, this.shape, regions);
+    this.tissueFieldCache = {owner, key, field};
+    return field;
   }
 
   /** Spots, streaks and clots on the cavity wall from the engine's ooze cells (rest frame, like the wall). */
@@ -2521,6 +2555,14 @@ export class OperativeSourceScene {
   }
 
   /** Use the display shader's lattice for cavity picking, while preserving the source mesh for rendering and ownership. */
+  /** The engine's recorded injury (`TissueMarks` uniforms, contused and lacerated cells) for the cavity wall:
+   * the cut wall is where lacerated tissue was torn out. Values are copied into the wall's own uniforms. */
+  readonly wallMarks = {uMarksOn: {value: false}, uMarks: {value: null as THREE.Data3DTexture | null}, uMarksOrigin: {value: new THREE.Vector3()}};
+  syncInjuryMarks(source?: {uMarksOn: {value: boolean}; uMarks: {value: THREE.Data3DTexture | null}; uMarksOrigin: {value: THREE.Vector3}}) {
+    this.wallMarks.uMarksOn.value = !!source?.uMarksOn.value && !!source.uMarks.value;
+    this.wallMarks.uMarks.value = source?.uMarks.value ?? null;
+    if (source) this.wallMarks.uMarksOrigin.value.copy(source.uMarksOrigin.value);
+  }
   syncCavityShift(display?: BrainShiftDisplay) {
     if (!display) return;
     // The arachnoid shares the cortex layer but is not the layer's scenario mesh: it moves with the cortex.

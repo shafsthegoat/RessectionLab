@@ -1897,6 +1897,7 @@ export class VolumeRenderer {
     const cortex=[...scene.replaced].find(n=>/cortex/i.test(n));
     const shift=cortex&&this.scenarios?.shifts(cortex)?this.scenarios.brainShift:undefined;
     scene.syncCavityShift(shift);
+    scene.syncInjuryMarks(this.scenarios?.marks.uniforms);
     // Drawn tissue over the engine's vacancy is discarded where it is displayed (after the shift).
     // `data-source-vacancy="off"` on the document is a hidden verification A/B switch, read on the next state.
     scene.vacancyEnabled=document.documentElement.dataset.sourceVacancy!=='off';
