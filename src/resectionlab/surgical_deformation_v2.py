@@ -16,7 +16,7 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import factorized
 
-from . import native_backend, surgical_mechanical_exposure as mechanical, surgical_suction_traction as suction
+from . import native_backend, reference_paths, surgical_mechanical_exposure as mechanical, surgical_suction_traction as suction
 
 
 _diagnostics = ContextVar('surgical_deformation_diagnostics', default=None)
@@ -117,6 +117,95 @@ def _material(engine, cell):
 def _blocked(engine):
     return {tuple(sorted(map(int, e))) for name in ('cutEdges', 'transectedEdges')
             for e in engine.state.get(name, []) if isinstance(e, (list, tuple)) and len(e) == 2}
+
+
+# Engine-speed batch 3a. The lattice tick re-derived the same sets from the
+# removed and cut ledgers, the material of every active cell and the string
+# key of every node at each substep. These views keep each derived value while
+# its source is provably the same; RESECTIONLAB_REFERENCE_PATHS=lattice-tick
+# restores the original per-tick derivations.
+
+def _same(value, snapshot):
+    """``value == snapshot`` for a list snapshot; a comparison that cannot decide counts as different."""
+    try:
+        return type(value) is list and value == snapshot
+    except (TypeError, ValueError):
+        return False
+
+
+def _exact_int_pairs(edges):
+    return type(edges) is list and all(type(e) is list and len(e) == 2 and type(e[0]) is int and type(e[1]) is int
+                                       for e in edges)
+
+
+def _blocked_view(engine):
+    """``_blocked`` as a frozenset, rebuilt only when a cut ledger's contents change.
+
+    The snapshot is a deep copy of both ledgers, so list equality proves that
+    the same pairs (by value) are present; ``int`` maps equal values alike.
+    Ledgers of other shapes are derived afresh every call.
+    """
+    if reference_paths.use_reference('lattice-tick'):
+        return _blocked(engine)
+    state = engine.state
+    current = (state.get('cutEdges', []), state.get('transectedEdges', []))
+    cached = engine.__dict__.get('_lattice_blocked_view')
+    if cached is not None and _same(current[0], cached[0][0]) and _same(current[1], cached[0][1]):
+        return cached[1]
+    blocked = frozenset(_blocked(engine))
+    if all(map(_exact_int_pairs, current)):
+        engine._lattice_blocked_view = ([[a, b] for a, b in current[0]], [[a, b] for a, b in current[1]]), blocked
+    return blocked
+
+
+def _removed_view(engine):
+    """``set(state['removed'])`` and its int64 array (set order, and sorted), reused while the list is equal.
+
+    An equal list of exact ints inserts the same values in the same order, so
+    the set and its iteration order are those of a fresh ``set(removed)``.
+    """
+    removed = engine.state['removed']
+    cached = engine.__dict__.get('_lattice_removed_view')
+    if cached is not None and _same(removed, cached[0]):
+        return cached[1:]
+    values = frozenset(removed)
+    unordered = np.fromiter(values, dtype=np.int64)
+    ordered = np.sort(unordered)
+    if type(removed) is list and all(type(cell) is int for cell in removed):
+        engine._lattice_removed_view = list(removed), values, unordered, ordered
+    return values, unordered, ordered
+
+
+def _node_keys(engine, ids):
+    """``[str(c) for c in ids]``, reused for the same tuple of ids."""
+    key = tuple(ids)
+    exact = all(type(c) is int for c in key)
+    cached = engine.__dict__.get('_lattice_node_keys')
+    if exact and cached is not None and cached[0] == key:
+        return cached[1]
+    keys = [str(c) for c in ids]
+    if exact:
+        engine._lattice_node_keys = key, keys
+    return keys
+
+
+_stock_material = _material
+
+
+def _materials(engine, ids):
+    """``tuple(_material(engine, c) for c in ids)`` with one label gather and one lookup per label value."""
+    if reference_paths.use_reference('lattice-tick') or _material is not _stock_material or not len(ids):
+        return tuple(_material(engine, c) for c in ids)
+    if not all(type(c) is int for c in ids):
+        return tuple(_material(engine, c) for c in ids)
+    labels = engine.scene.labels
+    if type(labels) is not np.ndarray:
+        return tuple(_material(engine, c) for c in ids)
+    values = labels.ravel()[np.asarray(ids, dtype=np.int64)]
+    by_label = engine.by_label
+    unique, inverse = np.unique(values, return_inverse=True)
+    names = [by_label.get(int(value), {}).get('material') for value in unique]
+    return tuple(map(names.__getitem__, inverse.ravel().tolist()))
 
 
 def _neighbor_ids(shape, cell):
@@ -244,7 +333,7 @@ def _system(engine, p, ids, anchors, retained, blocked, attachment_stiffness=Non
     grid = (tuple(shape), engine.scene.affine[:3, :3].tobytes())
     material_profile = engine.scene.properties.get('gliomaMaterialsV1')
     signature = (grid, engine.scene.identity if material_profile else None,
-                 tuple(ids), tuple(_material(engine, c) for c in ids), tuple(anchors),
+                 tuple(ids), _materials(engine, ids), tuple(anchors),
                  local_cuts, tuple(sorted(held)), tuple((k, p[k]) for k in sorted(profile())))
     if attachment_stiffness:
         signature += (tuple(attachment_stiffness.items()),)
@@ -448,7 +537,7 @@ def _activate_contact_patch(engine, model, cells, excluded, max_nodes, *, reserv
     active.update(seeds)
     if len(active) > max_nodes:
         raise ValueError('VESSEL_TISSUE_NODE_LIMIT: insufficient local lattice nodes for contact')
-    blocked = _blocked(engine)
+    blocked = _blocked_view(engine)
     # Growing the lattice patch does not change which source neighbors can
     # exchange load. Cuts and excluded cells invalidate these lookups.
     topology = (frozenset(blocked), frozenset(excluded))
@@ -483,7 +572,12 @@ def _activate_contact_patch(engine, model, cells, excluded, max_nodes, *, reserv
 def tick(engine, dt, *, vessel_tool_motion=None, vessel_tool_clock_hand=None):
     initialize(engine)
     if not np.isfinite(dt) or dt < 0: raise ValueError('INVALID_DEFORMATION_TIME')
-    p = _settings(engine); model = engine.state['deformationModel']; removed = set(engine.state['removed'])
+    p = _settings(engine); model = engine.state['deformationModel']
+    reference = reference_paths.use_reference('lattice-tick')
+    if reference:
+        removed = set(engine.state['removed'])
+    else:
+        removed, removed_unordered, removed_ordered = _removed_view(engine)
     diagnostic = _diagnostics.get()
     execution = _kernel_execution.get()
     if diagnostic is not None: diagnostic['ticks'] += 1
@@ -552,15 +646,27 @@ def tick(engine, dt, *, vessel_tool_motion=None, vessel_tool_clock_hand=None):
     ids = [c for c in model['active'] if c not in removed and c not in rigid]
     model['active'] = ids
     retained = set(ids)
-    for c in list(engine.state['deformation']):
+    if reference:
+        def stale(mapping):
+            return list(mapping)
+    else:
+        # A key that is the decimal string of a retained id is kept by the
+        # checks below without raising; the others are checked as before, in
+        # the same order.
+        node_keys = _node_keys(engine, ids)
+        retained_keys = frozenset(node_keys)
+
+        def stale(mapping):
+            return [c for c in mapping if c not in retained_keys]
+    for c in stale(engine.state['deformation']):
         if int(c) not in retained and c not in vessel_displacements:
             engine.state['deformation'].pop(c)
-    for c in list(model['velocities']):
+    for c in stale(model['velocities']):
         if int(c) not in retained:
             model['velocities'].pop(c)
     if material_profile:
         memory_field = model.setdefault('maxwellMemoryMm', {})
-        for c in list(memory_field):
+        for c in stale(memory_field):
             if int(c) not in retained:
                 memory_field.pop(c)
         if not ids and 'activeReferenceVolumeMm3' in model:
@@ -576,7 +682,7 @@ def tick(engine, dt, *, vessel_tool_motion=None, vessel_tool_clock_hand=None):
         if coupled_vessels:
             model['remainderSeconds'] = engine.state[rods.FIELD]['remainderSeconds']
         return
-    blocked = _blocked(engine)
+    blocked = _blocked(engine) if reference else _blocked_view(engine)
     anchors = sorted(set(model['anchors']) & retained)
     attachment_stiffness = {cell: rods.SUPPORT_N_PER_MM * attachment_targets[cell][0]
                             for cell in ids if cell in attachment_targets}
@@ -595,7 +701,11 @@ def tick(engine, dt, *, vessel_tool_motion=None, vessel_tool_clock_hand=None):
             no_native = 'numpy-error-policy'
     strain_fallback = 'diagnostic-reference' if diagnostic is not None else no_native
     bond_scan = _bond_scan()
-    u = np.array([engine.state['deformation'].get(str(c), [0., 0., 0.]) for c in ids])
+    if reference:
+        u = np.array([engine.state['deformation'].get(str(c), [0., 0., 0.]) for c in ids])
+    else:
+        deformation = engine.state['deformation']
+        u = np.array([deformation.get(key, [0., 0., 0.]) for key in node_keys])
     if material_profile:
         from .surgical_glioma_materials import gradient_stencil
         stencil = gradient_stencil(engine, ids, edges)
@@ -666,8 +776,11 @@ def tick(engine, dt, *, vessel_tool_motion=None, vessel_tool_clock_hand=None):
         retractor_nodes = np.asarray([index[cell] for cell in retractor_cells], dtype=int)
         effective_targets = targets[retractor_nodes] * force_scale[retractor_nodes, None]
     rest = np.column_stack(np.unravel_index(ids, engine.scene.shape)) @ engine.scene.affine[:3, :3].T + engine.scene.affine[:3, 3]
-    removed_array = np.fromiter(removed, dtype=np.int64)
-    if sweep is not None: removed_array.sort()
+    if reference:
+        removed_array = np.fromiter(removed, dtype=np.int64)
+        if sweep is not None: removed_array.sort()
+    else:
+        removed_array = removed_unordered if sweep is None else removed_ordered
     blocking_labels = np.array([label for label, region in engine.by_label.items()
         if region.get('material') in ('bone', 'vessel', 'unknown')], dtype=engine.scene.labels.dtype)
     # For every bond the displacement difference is at most 2*sqrt(3)
@@ -772,8 +885,13 @@ def tick(engine, dt, *, vessel_tool_motion=None, vessel_tool_clock_hand=None):
             diagnostic['maxAbsDiscreteEnergyBalanceNmm'] = max(diagnostic['maxAbsDiscreteEnergyBalanceNmm'], abs(float(balance)))
         velocity = (u - old) / h
     if steps:
-        engine.state['deformation'] = {**vessel_displacements, **{str(c): u[i].tolist() for i, c in enumerate(ids)}}
-        model['velocities'] = {str(c): velocity[i].tolist() for i, c in enumerate(ids)}
+        if reference:
+            engine.state['deformation'] = {**vessel_displacements, **{str(c): u[i].tolist() for i, c in enumerate(ids)}}
+            model['velocities'] = {str(c): velocity[i].tolist() for i, c in enumerate(ids)}
+        else:
+            # A row of tolist() is the row's tolist(): the same Python floats.
+            engine.state['deformation'] = {**vessel_displacements, **dict(zip(node_keys, u.tolist()))}
+            model['velocities'] = dict(zip(node_keys, velocity.tolist()))
         model['elasticEnergyNmm'] = float(.5 * u.ravel() @ (K @ u.ravel()))
         if coupled_vessels:
             stretch = np.linalg.norm(u[edge_nodes[:, 1]] - u[edge_nodes[:, 0]], axis=1)
