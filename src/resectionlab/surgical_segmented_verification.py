@@ -690,6 +690,10 @@ def run_segment(task, report=None, scene=None):
         result.update(verified=False, failure=stopped.evidence)
     except SeedHistoryRead as read:
         result.update(verified=False, failure={'reason': 'history-before-segment-read', 'detail': str(read)})
+    except Exception as error:  # noqa: BLE001 - reported to the parent instead of a silent worker exit
+        import traceback
+        result.update(verified=False, failure={'reason': 'worker-error', 'error': f'{type(error).__name__}: {error}'[:500],
+                                               'traceback': traceback.format_exc()[-3000:]})
     finally:
         if writer is not None:
             writer.abort()

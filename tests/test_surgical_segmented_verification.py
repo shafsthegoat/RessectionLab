@@ -222,3 +222,14 @@ def test_plan_cuts_balances_the_recorded_cost_on_allowed_positions():
     assert cuts == [0, 3, 8, 12] and makespan == 5.
     assert sv.plan_cuts(0, 12, [], weights, 4)[0] == [0, 12]
     assert sv.plan_cuts(4, 12, [3, 6, 8], weights | {12: 20.}, 3)[0] == [4, 8, 12]
+
+
+def test_a_bridge_cache_root_gets_live_snapshots_every_50_actions_unless_disabled(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from resectionlab.surgical_bridge import _verified_cache
+    cache = _verified_cache(SimpleNamespace(surgical_cache_root=tmp_path))
+    assert cache.snapshots.directory == tmp_path / 'snapshots' and cache.snapshots.every == 50
+    assert _verified_cache(SimpleNamespace(surgical_cache_root=tmp_path, surgical_snapshot_every=0)).snapshots is None
+    monkeypatch.setenv('RESSECTIONLAB_SEGMENT_SNAPSHOT_EVERY', '0')
+    assert _verified_cache(SimpleNamespace(surgical_cache_root=tmp_path)).snapshots is None
+    assert _verified_cache(SimpleNamespace(surgical_cache_root=None)).snapshots is None
