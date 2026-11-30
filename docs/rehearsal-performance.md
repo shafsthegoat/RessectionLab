@@ -589,6 +589,68 @@ revisioned integer raster) with a native field and lattice tick and a journaled
 rollback: that removes the 31 ms Python world tick (target under 3 ms, allowing
 20–40 Hz) and the per-substep checkpoint, and is what a 10× margin needs.
 
+### Resident world state and native field tick (November 30)
+
+Stage 2 (`surgical_world_state.py`, `world_native.cpp`; design, sync and
+exactness contracts in
+[surgical physics V2](surgical-physics-v2.md#resident-world-state-and-native-field-tick),
+build in [C++ acceleration](cpp-acceleration.md#native-world-tick-of-stepping-revision-2-_world_cpp-november-30)).
+Matched runs on forks of the same checkpoints, revision 2 declared on the
+fork, the Python tick (`RESECTIONLAB_REFERENCE_PATHS=world-tick-native,world-state-resident`)
+against the resident arrays and native kernel, run back to back
+(`testcases/outputs/engine-speed-20261130/world-state/run-matched.sh`,
+`matched_ws.py`, `compare_ws.py`, `compare.txt`). The state id after every
+action is the same at 10 Hz on all 54 actions; the differential tests compare
+it after every world tick.
+
+| Workload | Wall s | Median / p95 / max per action (s) | Simulated s per wall s | ms per world tick | ms per contact substep | Broad phase ms per run | Peak RSS MB |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| B debulk | 22.6 → 18.6 | 1.05/3.09/3.25 → 0.92/2.67/2.93 | 1.54 → 1.88 | 35.4 → 23.7 | 23.4 → 23.6 | – | 660 / 680 |
+| C field | 5.0 → 4.0 | 0.36/0.59/0.68 → 0.26/0.48/0.63 | 1.30 → 1.64 | 37.7 → 24.3 | 9.9 → 9.9 | 10.6 → 7.3 | 647 / 646 |
+| D late park | 8.7 → 7.9 | 0.47/1.24/1.26 → 0.44/1.23/1.27 | 1.27 → 1.40 | 32.0 → 21.4 | 4.6 → 5.0 | 8.6 → 8.6 | 656 / 680 |
+| E haemostasis | 4.4 → 4.2 | 0.49/0.88/0.95 → 0.39/0.90/0.92 | 0.93 → 0.98 | 28.0 → 21.2 | 9.8 → 10.3 | 20.3 → 16.4 | 637 / 630 |
+
+(Walls include about 3 % timer overhead; machine-to-session variance is about
+10 %, so the stage-1 table above is not directly comparable.) Of the world tick
+the field part fell from 10–14 to 5–7 ms (the kernel itself 1.4 ms; the rest is
+ooze and the vascular graph interval) and the lattice from 12–13 to 6–7 ms (the
+obstacle test). Under cProfile (D) the remaining 16.5 ms tick is the lattice
+7.4 ms (solve, exposed-patch activation, system), the post-deformation shaft
+recheck 5.1 ms (`touched`, which recomputes the occupancy key per envelope),
+fields 2.6 ms and the vessel graph 0.8 ms. A contact substep is unchanged
+(4.6–23 ms; its rollback checkpoint 2.5 ms). The broad phase memo of section
+geometry helps where many sections are in reach (C, E) and not in D, where the
+per-capsule `refine_contacts` calls (0.17 ms each, 3,676 in D) remain.
+
+World rate. Delivering the same actions at 20, 40, 80 and 160 Hz:
+
+| Workload | Simulated s per wall s at 10 / 20 / 40 / 80 / 160 Hz | ms per tick at 10 / 40 / 160 Hz |
+| --- | --- | --- |
+| B | 1.88 / 1.37 / 0.91 / 0.54 / 0.32 | 23.7 / 19.7 / 17.7 |
+| C | 1.64 / 1.23 / 0.75 / 0.50 / 0.27 | 24.3 / 21.6 / 18.9 |
+| D | 1.40 / 1.14 / 0.79 / 0.50 / 0.28 | 21.4 / 17.8 / 17.2 |
+| E | 0.98 / 0.87 / 0.62 / 0.43 / 0.25 | 21.2 / 18.1 / 16.9 |
+
+Against 160 Hz every rate gives the same statuses, reasons, end poses, removed
+cells, injury events and deformation (0.0000 mm), ooze entries within 6·10⁻¹¹
+relative, and liquid within 0.01 % (L1; B 0.35 mm³ at 10 Hz, 0.08 at 40 Hz of
+2,912 mm³; D and E identical): on these workloads the liquid is near its
+structural steady state, so the rate barely matters. The generated released
+slug is the binding transient (13.7 / 5.6 / 2.3 / 0.7 % at 10 / 20 / 40 / 80 Hz),
+so the lowest rate under 3 % on every comparison is 40 Hz, and at 40 Hz all
+four workloads fall below real time (0.62–0.91). The default therefore stays
+10 Hz pending a decision; the rate is now a declared parameter (`configure`
+with `steppingRevision: 2, worldClockHz: N`, 1–1000) recorded in the state, so
+a recording replays at its own rate. The per-tick cost no longer falls with a
+faster kernel: about 17 ms remains at any rate, almost all outside the field
+laws.
+
+Unchanged by stage 2: recorded revision-1 ids (A 120 of 120 from source, B 15,
+D 15, `*-legacy-ids.json`); clone of the haemostasis checkpoint 71 → 78 ms
+(noise), a fresh engine over a decoded state 73 → 73 ms, a JSON reset 48 → 49 ms
+(`forkbench.py`, `fork-*.json`). A fork's first tick costs 1.4 ms more than its
+second (its key cache); the 14.5 MB occupancy memo is per scene, not per fork.
+
 ### EDEN1277 operative material queries on November 28
 
 Opening moves the scalp, bone flap and dura. The CUSA and suction need to

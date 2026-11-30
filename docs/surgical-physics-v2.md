@@ -128,7 +128,7 @@ Implementation: `src/resectionlab/surgical_world_clock.py`, reached from
   and refusals, injury admission (blunt dose `force·dt`, laceration by travel),
   tool effects, contact seconds, material exposure, drill and bipolar heat
   (powers queued by a contact must be integrated over that substep's `dt`).
-- **World clock**, 10 Hz in simulated time from the declaration (integer tick
+- **World clock**, at the declared `worldClockHz` (default 10 Hz) in simulated time from the declaration (integer tick
   count in `state.worldClockV2`, so replay is deterministic): brain shift, the
   tissue lattice (still its own 1/120 s fixed step with remainder), suction
   support, occupancy and the post-deformation shaft recheck, the vascular graph
@@ -182,6 +182,66 @@ any higher rate makes CUSA holds slower than revision 1 while the world tick
 costs about 31 ms in Python. The rate is an assumed-research discretisation.
 Measured speed and the matched real-case comparison are in
 [rehearsal performance](rehearsal-performance.md#stepping-revision-2-a-world-clock-beside-the-motion-clock-november-30).
+
+### Resident world state and native field tick
+
+Active only under stepping revision 2 (`src/resectionlab/surgical_world_state.py`,
+kernel `world_native.cpp`). Layout:
+
+- **Per scene, shared by every engine and fork:** grid shape and integer
+  strides (face neighbours in the laws' order −x, +x, −y, +y, −z, +z), a label
+  table for the lattice obstacle test, and an occupancy memo raster (one
+  `uint32` per cell, `tag << 1 | occupied`). Each occupancy owner the engine
+  returns gets a tag (revision counter) when first seen; an owner's values are
+  fixed at construction (the engine replaces it whenever its cache key
+  changes), so an entry is valid exactly while its tag is the owner's. Misses
+  are filled from the owner's vectorised `values_many` (the wet cells and their
+  face neighbours before each tick, single cells from inside the kernel).
+- **Per engine:** the liquid and debris fields as cell (`int64`) and volume
+  (`float64`) arrays in the JSON dicts' insertion order, which relocation's
+  walk and the `debrisMm3` sum depend on, and the cell↔key caches.
+
+Synchronisation. The JSON graph stays canonical everywhere except inside one
+call: at the field tick, after the sources loop, the arrays are loaded from
+`fluid`/`debris`, the kernel runs relocation, overflow and relaxation, and the
+dicts are rewritten in place in the kernel's insertion order before any other
+code runs. Readers and writers of these fields run at contact substeps
+between world ticks (suction, irrigation, kerf, CUSA uptake, drilling debris,
+bipolar wetting, per-substep telemetry, rollback checkpoints and the restore
+`engine.state = old`) and at action level (metrics, `view`, field film and
+pools, assessments, closure readiness, milling and cleanup planning, RL
+observations, snapshots, forks, state ids); none can observe a value the
+kernel holds, because the kernel holds none between calls. The price is a
+load and write-back per tick (part of the kernel's 1.4 ms on D). Tests cover
+in-place updates, pops, inserts, a replaced dict and a whole-state rollback
+between ticks. A resident state that is canonical across ticks would need
+every one of those writers to go through the arrays (several are in files
+other work owns) or a dict watcher; it would save the load and write-back,
+not the tick.
+
+Exactness contract. The Python laws are the reference and remain callable:
+`RESECTIONLAB_REFERENCE_PATHS=world-tick-native` runs them instead of the
+kernel; `world-state-resident` also turns off the label table of the lattice
+obstacle test and the per-run vessel-lumen geometry memo of the broad phase.
+The kernel repeats `_relocate_keys`, `_overflow_reference` and
+`_relax_fluid_reference` expression for expression in binary64 (Python's
+`max(0., x)` and `min(a, b)` argument rules, the same accumulation order,
+dicts modelled as insertion-ordered entries); anything outside its domain
+(non-float volumes, non-canonical keys, an active flow display trace, a
+replaced `relax_fluid`, no extension) takes the reference. Evidence: state ids
+equal after every world tick on the full workloads B, C, D and E and on
+generated wet fields with relocation, overflow, boundary escape and suction;
+equal in a second process; forks isolated; revision 1 never reaches the module
+(`tests/test_surgical_world_state.py`).
+
+World rate. On the real workloads every rate from 10 to 160 Hz gives the same
+outcome within 0.01 % of the liquid and 6·10⁻¹¹ of the ooze; the generated slug
+needs 40 Hz for 3 %. 40 Hz is below real time on all four workloads after this
+stage, so 10 Hz remains the default (measurements in
+[rehearsal performance](rehearsal-performance.md#resident-world-state-and-native-field-tick-november-30)).
+No recording yet declares revision 2, so changing the default is still free;
+once one exists, a new default needs a new declaration, because a recording
+that omits `worldClockHz` takes the default.
 
 The focused drilling tests exercise zero-input behavior, force/RPM response, persistent work, conservative contact power, exact debris volume, energy balance, deterministic caps, frontier stopping, thermal partition invariance, and simultaneous-source thermal integration. End-to-end patient receipts are required in addition to these module-level tests.
 

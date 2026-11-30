@@ -1092,3 +1092,27 @@ C++ engine still needs the deferred native physics port and Mac verification.
 A vascular right-hand-side path was measured at no gain and dropped. These
 numbers are Linux-only; the Mac (Accelerate, arm64) paths and the resident
 engine were not run. Tests: `tests/test_acceleration_*.py`.
+
+## Native world tick of stepping revision 2 (`_world_cpp`), November 30
+
+A second optional extension, `resectionlab._world_cpp` (`world_native.cpp`),
+holds the field laws of the revision-2 world tick: relocation, overflow and
+posture relaxation over the resident arrays of `surgical_world_state.py`.
+Build: `.venv/bin/python -m resectionlab.build_world_native` (pybind11, C++17,
+`-O3 -fno-fast-math -ffp-contract=off`, about 2 s; writes
+`_world_cpp.build.json`; binary and manifest are git-ignored). It is separate
+from `_geometry_cpp` for the same reason as `_accel_cpp`: the qualified
+binary's identity, its live integrity checks and every verified-cache
+namespace keyed on it stay unchanged, and other processes importing the
+installed extension are not disturbed by a rebuild. Without the build the
+Python reference tick runs and every state id is the same.
+
+Exactness: same operations in the same order in binary64; the differential
+tests (`tests/test_surgical_world_state.py`) compare canonical state ids
+after every world tick against `RESECTIONLAB_REFERENCE_PATHS=world-tick-native,world-state-resident`.
+Measured on the Mac (Apple M2 Pro): the kernel call with its load and
+write-back is 1.4 ms per tick on the late checkpoint (2,000 wet cells), where
+the Python relocation, overflow and relaxation took 5–6 ms; the whole world
+tick fell from 28–38 to 21–24 ms on the four real workloads. Details in
+[rehearsal performance](rehearsal-performance.md#resident-world-state-and-native-field-tick-november-30).
+
