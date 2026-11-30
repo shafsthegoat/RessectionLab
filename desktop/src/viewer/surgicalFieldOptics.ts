@@ -613,7 +613,10 @@ export class SurgicalFieldResources {
       }
       if(this.fluid||this.debris||this.coat||this.pool){
         const group=this.current?.group??new THREE.Group();
-        group.name='effect:retained-field';group.clear().add(...(this.fluid?.objects??[]),...(this.debris?.objects??[]),...(this.coat?[this.coat.mesh]:[]),...(this.pool?[this.pool]:[]));
+        // Where the liquid bodies draw every wet cell the wet coat is not drawn: it would draw the same liquid
+        // again, and its outline follows the floor triangles it copies (saw-teeth at a steep wall).
+        const bodies=!!(this.pool?.userData.bodies as {drawnMm3:number}[]|undefined)?.some(b=>b.drawnMm3>0);
+        group.name='effect:retained-field';group.clear().add(...(this.fluid?.objects??[]),...(this.debris?.objects??[]),...(this.coat&&!bodies?[this.coat.mesh]:[]),...(this.pool?[this.pool]:[]));
         if(this.film){
           group.add(this.film.mesh,...(this.filmRemainder?.objects??[]));
           if(updateFilm){
