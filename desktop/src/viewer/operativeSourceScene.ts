@@ -2070,6 +2070,7 @@ export class OperativeSourceScene {
     }
     fw.gpu.geometry.dispose();
     this.fieldWall = undefined;
+    this.filmInputs = undefined;
     this.cavityFilms = undefined;
     this.fluidFloor = undefined;
   }
@@ -2122,6 +2123,12 @@ export class OperativeSourceScene {
       return d;
     };
     for (const chunk of vertices) chunk.extra.cavityDepth = depthOf(chunk);
+    // Films of the re-extracted chunks from the last drawn ooze sites (the rest keep theirs).
+    const film = this.filmInputs;
+    if (film) for (const chunk of vertices) {
+      const {blood, clot} = bleedingFilms(chunk.positions, film.sites, film.down, film.spacing);
+      chunk.extra.bloodFilm = blood; chunk.extra.clotFilm = clot;
+    }
     const bytesBefore = fw.gpu.stats.bytes;
     const grown = fw.gpu.apply(vertices, update.removed);
     if (top !== fw.top) { fw.gpu.rewrite('cavityDepth', depthOf); fw.top = top; }
@@ -2147,7 +2154,7 @@ export class OperativeSourceScene {
     fw.piece = piece;
     this.cavityWalls.push(piece);
     this.cavityFilms = {positions: geometry.getAttribute('position').array as Float32Array, blood: geometry.getAttribute('bloodFilm') as THREE.BufferAttribute,
-      clot: geometry.getAttribute('clotFilm') as THREE.BufferAttribute, key: ''};
+      clot: geometry.getAttribute('clotFilm') as THREE.BufferAttribute, key: film && previous ? film.key : ''};
     this.fluidFloor = undefined;
     const done = performance.now();
     this.fieldWallStats = {...update.timings, clipMs: clipped - extracted, attributesAndUploadMs: done - clipped, totalMs: done - started,
@@ -2387,10 +2394,21 @@ export class OperativeSourceScene {
     // Gravity of the declared patient position (the engine's shift direction); else into the opening.
     const down = gravity ? directionToVoxel(gravity as Point3, this.affine) : this.outwardVoxel.map(v => -v);
     const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1;
+    this.filmInputs = {key, sites, down, spacing};
+    if (this.fieldWall?.piece) {
+      // Field wall: per chunk, so a later local wall update recomputes films only for the chunks it re-extracts.
+      const cache = new Map<number, {blood: Float32Array; clot: Float32Array}>();
+      const of = (chunk: ChunkVertices) => cache.get(chunk.key) ?? cache.set(chunk.key, bleedingFilms(chunk.positions, sites, down, spacing)).get(chunk.key)!;
+      this.fieldWall.gpu.rewrite('bloodFilm', chunk => of(chunk).blood);
+      this.fieldWall.gpu.rewrite('clotFilm', chunk => of(chunk).clot);
+      return;
+    }
     const {blood, clot} = bleedingFilms(films.positions, sites, down, spacing);
     (films.blood.array as Float32Array).set(blood); (films.clot.array as Float32Array).set(clot);
     films.blood.needsUpdate = films.clot.needsUpdate = true;
   }
+  /** The ooze sites the wall films were last drawn from (a local wall update reuses them per chunk). */
+  private filmInputs?: {key: string; sites: OozeSite[]; down: number[]; spacing: number};
 
   private cavitySideCell(point: THREE.Vector3, outward: THREE.Vector3) {
     const [nx, ny, nz] = this.shape;

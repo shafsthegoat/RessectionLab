@@ -70,3 +70,32 @@ test('a wall where every site is bleeding reads wet red; the same wall after tam
   assert.ok(mean(pressed.blood) === 0 && Math.max(...pressed.clot) <= .3 + 1e-6, 'tamponade leaves a faint mark below the char threshold');
   assert.ok(mean(burnt.clot) > .9, 'bipolar coagulation marks the bed');
 });
+
+test('the indexed films equal a brute-force sum over every site within the stated reach (0.01)', async () => {
+  const m = await import('./cavityWallFinish.ts');
+  let seed = 11; const r = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const pos = new Float32Array(3 * 3000).map(() => r() * 30 - 15);
+  const sites = Array.from({length: 300}, () => ({point: [r() * 30 - 15, r() * 30 - 15, r() * 30 - 15], active: r() > .3, rate: r() * .02,
+    stop: r() > .5 ? 1 : 3, ...(r() > .5 ? {runMm: r() * 6 - 1} : {})}));
+  const {blood, clot} = m.bleedingFilms(pos, sites, [0, 0, -1]);
+  const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const norm = 1 / (2 * Math.PI * m.OOZE_DENSITY_SIGMA_MM ** 2), strongest = Math.max(0, ...sites.filter(s => !s.active).map(s => m.STOP_MARK[s.stop] ?? 1));
+  let worst = 0;
+  for (let v = 0; v < 3000; v++) {
+    let film = 0, active = 0, stopped = 0, dry = 0;
+    for (const s of sites) {
+      const d = [0, 1, 2].map(a => pos[3 * v + a] - s.point[a]), dist2 = d[0] ** 2 + d[1] ** 2 + d[2] ** 2, w = norm * Math.exp(-dist2 / (2 * m.OOZE_DENSITY_SIGMA_MM ** 2));
+      if (!s.active) { const mark = m.STOP_MARK[s.stop] ?? 1; stopped += w * mark; dry = Math.max(dry, mark * Math.exp(-dist2 / (m.CLOT_PATCH_MM ** 2))); continue; }
+      active += w;
+      const along = -d[2], across = Math.sqrt(Math.max(0, dist2 - along * along)), strength = Math.min(1, .45 + .55 * s.rate / m.OOZE_FULL_RATE_MM3_PER_S);
+      const lateral = along > 0 ? Math.exp(-(across ** 2) / m.OOZE_STREAK_HALF_WIDTH_MM ** 2) : 0;
+      const streak = !lateral ? 0 : s.runMm === undefined ? lateral * Math.exp(-along / m.OOZE_STREAK_LENGTH_MM)
+        : s.runMm > 0 ? lateral * (1 - .35 * Math.min(1, along / s.runMm)) * smooth(s.runMm + .3, s.runMm, along) : 0;
+      film = Math.max(film, strength * Math.max(Math.exp(-dist2 / m.OOZE_SPOT_MM ** 2), .8 * streak));
+    }
+    const sheen = smooth(m.OOZE_SHEEN_DENSITY * .4, m.OOZE_SHEEN_DENSITY * 2, active);
+    worst = Math.max(worst, Math.abs(blood[v] - Math.max(.75 * sheen, film * (1 - sheen))),
+      Math.abs(clot[v] - Math.max(dry, strongest * smooth(m.OOZE_SHEEN_DENSITY * .2, m.OOZE_SHEEN_DENSITY, stopped))));
+  }
+  assert.ok(worst < .01, 'worst ' + worst);
+});

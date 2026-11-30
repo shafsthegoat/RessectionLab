@@ -92,48 +92,70 @@ export function bleedingFilms(positions: Float32Array, sites: readonly OozeSite[
   const count = positions.length / 3, blood = new Float32Array(count), clot = new Float32Array(count);
   if (!sites.length) return {blood, clot};
   const g = new THREE.Vector3(...down).normalize();
-  const reach = Math.max(OOZE_STREAK_LENGTH_MM * 2 + 1, 3 * OOZE_DENSITY_SIGMA_MM) / mm, cell = Math.max(reach, 2);
-  // Numeric bucket keys (cells of `cell` voxels, offset so negative indices stay distinct); a vertex with no
-  // site in its 27 neighbouring buckets keeps zero films without any per-site work.
-  const buckets = new Map<number, number[]>(), B = 4096, O = 2048;
-  const bucketOf = (x: number, y: number, z: number) => ((x + O) * B + y + O) * B + z + O;
-  sites.forEach((s, i) => { const k = bucketOf(Math.floor(s.point[0] / cell), Math.floor(s.point[1] / cell), Math.floor(s.point[2] / cell)); (buckets.get(k) ?? buckets.set(k, []).get(k)!).push(i); });
-  const near = new Set<number>();
-  for (const k of buckets.keys()) {
-    const z = k % B - O, y = Math.floor(k / B) % B - O, x = Math.floor(k / (B * B)) - O;
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) near.add(bucketOf(x + dx, y + dy, z + dz));
-  }
+  // Two indices instead of one 10 mm bucket per site. Round terms (wet density, spot, clot patch) reach
+  // `NEAR_MM`, where the density weight has fallen below 2·10⁻⁴ of its peak; a streak reaches
+  // `STREAK_REACH_MM` downhill but only `LATERAL_MM` sideways, so it is found in a grid across gravity.
+  const near = NEAR_MM / mm, lateral = LATERAL_MM / mm;
+  const B = 4096, O = 2048, key3 = (x: number, y: number, z: number) => ((x + O) * B + y + O) * B + z + O;
+  const round = new Map<number, number[]>();
+  const put = (map: Map<number, number[]>, k: number, i: number) => (map.get(k) ?? map.set(k, []).get(k)!).push(i);
+  sites.forEach((s, i) => put(round, key3(Math.floor(s.point[0] / near), Math.floor(s.point[1] / near), Math.floor(s.point[2] / near)), i));
+  // Across-gravity frame (u, v) for the streak grid.
+  const u = new THREE.Vector3(1, 0, 0);
+  if (Math.abs(g.x) > .9) u.set(0, 1, 0);
+  u.sub(g.clone().multiplyScalar(u.dot(g))).normalize();
+  const w = new THREE.Vector3().crossVectors(g, u);
+  const key2 = (a: number, b: number) => (a + O) * B + b + O;
+  const streaks = new Map<number, number[]>();
+  sites.forEach((s, i) => {
+    if (!s.active) return;
+    const a = s.point[0] * u.x + s.point[1] * u.y + s.point[2] * u.z, b = s.point[0] * w.x + s.point[1] * w.y + s.point[2] * w.z;
+    put(streaks, key2(Math.floor(a / lateral), Math.floor(b / lateral)), i);
+  });
   const d = new THREE.Vector3(), norm = 1 / (2 * Math.PI * OOZE_DENSITY_SIGMA_MM ** 2);
-  const list: number[] = [], strongest = maxMark(sites);
+  const strongest = maxMark(sites), seen = new Uint32Array(sites.length);
+  let stamp = 0;
+  const list: number[] = [];
   for (let v = 0; v < count; v++) {
-    const p = [positions[3 * v], positions[3 * v + 1], positions[3 * v + 2]], b = [Math.floor(p[0] / cell), Math.floor(p[1] / cell), Math.floor(p[2] / cell)];
-    if (!near.has(bucketOf(b[0], b[1], b[2]))) continue;
-    let film = 0, active = 0, stopped = 0, dry = 0;
-    list.length = 0;
+    const p = [positions[3 * v], positions[3 * v + 1], positions[3 * v + 2]];
+    list.length = 0; stamp++;
+    const bx = Math.floor(p[0] / near), by = Math.floor(p[1] / near), bz = Math.floor(p[2] / near);
     for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
-      const found = buckets.get(bucketOf(b[0] + dx, b[1] + dy, b[2] + dz));
-      if (found) for (const i of found) list.push(i);
+      const found = round.get(key3(bx + dx, by + dy, bz + dz));
+      if (found) for (const i of found) { seen[i] = stamp; list.push(i); }
     }
+    const pa = Math.floor((p[0] * u.x + p[1] * u.y + p[2] * u.z) / lateral), pb = Math.floor((p[0] * w.x + p[1] * w.y + p[2] * w.z) / lateral);
+    for (let da = -1; da <= 1; da++) for (let db = -1; db <= 1; db++) {
+      const found = streaks.get(key2(pa + da, pb + db));
+      if (found) for (const i of found) if (seen[i] !== stamp) { seen[i] = stamp; list.push(i); }
+    }
+    if (!list.length) continue;
+    let film = 0, active = 0, stopped = 0, dry = 0;
     for (const i of list) {
-        const s = sites[i];
-        d.set(p[0] - s.point[0], p[1] - s.point[1], p[2] - s.point[2]).multiplyScalar(mm);
-        const dist2 = d.lengthSq(), weight = norm * Math.exp(-dist2 / (2 * OOZE_DENSITY_SIGMA_MM ** 2));
+      const s = sites[i];
+      d.set(p[0] - s.point[0], p[1] - s.point[1], p[2] - s.point[2]).multiplyScalar(mm);
+      const dist2 = d.lengthSq();
+      if (dist2 <= NEAR_MM * NEAR_MM) {
+        const weight = norm * Math.exp(-dist2 / (2 * OOZE_DENSITY_SIGMA_MM ** 2));
         if (!s.active) {
           const mark = STOP_MARK[s.stop ?? 1] ?? 1;
           stopped += weight * mark; dry = Math.max(dry, mark * Math.exp(-dist2 / (CLOT_PATCH_MM * CLOT_PATCH_MM)));
           continue;
         }
         active += weight;
-        const along = d.dot(g), across = Math.sqrt(Math.max(0, dist2 - along * along));
-        const strength = Math.min(1, .45 + .55 * Math.max(0, s.rate) / OOZE_FULL_RATE_MM3_PER_S);
-        const spot = Math.exp(-dist2 / (OOZE_SPOT_MM * OOZE_SPOT_MM));
-        // Downhill only (along gravity). With a recorded pool below, the rivulet runs to its free surface and
-        // ends there (a submerged site has none); with no pool below it thins and fades with run length.
-        const lateral = along > 0 ? Math.exp(-(across * across) / (OOZE_STREAK_HALF_WIDTH_MM * OOZE_STREAK_HALF_WIDTH_MM)) : 0;
-        const streak = !lateral ? 0 : s.runMm === undefined ? lateral * Math.exp(-along / OOZE_STREAK_LENGTH_MM)
-          : s.runMm > 0 ? lateral * (1 - .35 * Math.min(1, along / s.runMm)) * smooth(s.runMm + .3, s.runMm, along) : 0;
-        film = Math.max(film, strength * Math.max(spot, .8 * streak));
-      }
+      } else if (!s.active) continue;
+      const alongMm = d.dot(g);
+      if (alongMm > STREAK_REACH_MM) continue;
+      const across = Math.sqrt(Math.max(0, dist2 - alongMm * alongMm));
+      const strength = Math.min(1, .45 + .55 * Math.max(0, s.rate) / OOZE_FULL_RATE_MM3_PER_S);
+      const spot = Math.exp(-dist2 / (OOZE_SPOT_MM * OOZE_SPOT_MM));
+      // Downhill only (along gravity). With a recorded pool below, the rivulet runs to its free surface and
+      // ends there (a submerged site has none); with no pool below it thins and fades with run length.
+      const sideways = alongMm > 0 ? Math.exp(-(across * across) / (OOZE_STREAK_HALF_WIDTH_MM * OOZE_STREAK_HALF_WIDTH_MM)) : 0;
+      const streak = !sideways ? 0 : s.runMm === undefined ? sideways * Math.exp(-alongMm / OOZE_STREAK_LENGTH_MM)
+        : s.runMm > 0 ? sideways * (1 - .35 * Math.min(1, alongMm / s.runMm)) * smooth(s.runMm + .3, s.runMm, alongMm) : 0;
+      film = Math.max(film, strength * Math.max(spot, .8 * streak));
+    }
     const sheen = smooth(OOZE_SHEEN_DENSITY * .4, OOZE_SHEEN_DENSITY * 2, active);
     blood[v] = Math.max(.75 * sheen, film * (1 - sheen));
     // Blanching where stopped sites are dense (coagulated bed), or a small patch round a lone stopped site.
@@ -142,6 +164,11 @@ export function bleedingFilms(positions: Float32Array, sites: readonly OozeSite[
   }
   return {blood, clot};
 }
+/** Reach of the round film terms (mm): the wet-density Gaussian (σ 1.2 mm) is below 2·10⁻⁴ of its peak. */
+const NEAR_MM = 5;
+/** A streak runs at most this far downhill (mm; five streak lengths) and is found within this lateral
+ * distance (mm; three half-widths). Beyond 5 streak lengths a streak is below 0.7 % of its start. */
+const STREAK_REACH_MM = OOZE_STREAK_LENGTH_MM * 5, LATERAL_MM = 3 * OOZE_STREAK_HALF_WIDTH_MM;
 const maxMark = (sites: readonly OozeSite[]) => sites.reduce((m, s) => s.active ? m : Math.max(m, STOP_MARK[s.stop ?? 1] ?? 1), 0);
 const smooth = (a: number, b: number, x: number) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
