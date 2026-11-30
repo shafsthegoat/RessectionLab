@@ -6,6 +6,8 @@ annotation membership. Names never determine a tool's mechanical behavior.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import contextlib
+import contextvars
 import copy
 import marshal
 from types import MappingProxyType
@@ -24,6 +26,58 @@ def explicitly_protected(declaration):
         if flag in declaration and type(declaration[flag]) is not bool:
             raise ValueError('Explicit anatomical protection flags must be boolean')
     return any(declaration.get(flag) is True for flag in ('protected', 'critical'))
+
+
+_metadata_scope = contextvars.ContextVar('surgical_scene_metadata_scope', default=None)
+_SCENE_CHANGED = 'Source scene changed; construct a newly versioned scene before cached replay'
+
+
+@contextlib.contextmanager
+def metadata_scope():
+    """Prove each scene's metadata unchanged once per engine action instead of at every check.
+
+    ``require_cache_source`` re-encodes a scene's regions, source and properties (2.6 ms for a real
+    head, called eight times in a held 0.1 s step at 40 Hz). Inside this scope the first proof of a scene
+    stands for its later checks. Before control passes to a caller's ``check`` callback (the one place
+    foreign code runs mid-action; ``metadata_scope_boundary``) and at the end of the scope, every scene
+    whose check was answered from that proof is proved again and an edited one raises the same
+    ``Source scene changed`` error. So an edit made by engine code during the action still fails the
+    action before its result leaves the scope, and an edit made by a callback is caught at the next
+    check, before the source is used, as before. What differs is only where an edit made by engine code
+    is reported: at the next boundary or the end of the action rather than at the next check. Scopes
+    nest; an inner one shares the outer one's proofs. ``RESECTIONLAB_REFERENCE_PATHS=scene-check-scope``
+    proves at every check.
+    """
+    if reference_paths.use_reference('scene-check-scope') or _metadata_scope.get() is not None:
+        yield
+        return
+    scope = {}
+    token = _metadata_scope.set(scope)
+    failed = False
+    try:
+        yield
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        _metadata_scope.reset(token)
+        if not failed:
+            _reprove(scope)
+
+
+def _reprove(scope):
+    rows = list(scope.values())
+    scope.clear()
+    for scene, answered in rows:
+        if answered[0] and not scene._metadata_proof([scene.regions, scene.source, scene.properties]):
+            raise ValueError(_SCENE_CHANGED)
+
+
+def metadata_scope_boundary():
+    """Re-prove every scene answered from an earlier proof and forget the proofs (see metadata_scope)."""
+    scope = _metadata_scope.get()
+    if scope:
+        _reprove(scope)
 
 
 @dataclass
@@ -109,6 +163,17 @@ class SurgicalScene:
         value = [self.regions, self.source, self.properties]
         if reference_paths.use_reference('scene-metadata'):
             return semantic_digest(value) == self._cache_metadata
+        scope = _metadata_scope.get()
+        row = scope.get(id(self)) if scope is not None else None
+        if row is not None and row[0] is self:
+            row[1][0] = True  # Answered from this scope's proof; proved again later (metadata_scope).
+            return True
+        unchanged = self._metadata_proof(value)
+        if unchanged and scope is not None:
+            scope[id(self)] = (self, [False])
+        return unchanged
+
+    def _metadata_proof(self, value):
         try:
             encoded = marshal.dumps(value, 2)
         except (ValueError, TypeError, RecursionError):

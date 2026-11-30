@@ -167,17 +167,18 @@ export class FieldClipVolume {
   low: [number, number, number] = [0, 0, 0];
   size: [number, number, number] = [0, 0, 0];
   texture: THREE.Data3DTexture | null = null;
-  private readonly blocks = new Map<number, {low: [number, number, number]; size: [number, number, number]; values: Float32Array}>();
+  private readonly blocks = new Map<number, {low: [number, number, number]; size: [number, number, number]; values: Float32Array; half?: Uint16Array}>();
   readonly n: number;
   readonly margin: number;
   constructor(n: number, margin: number) { this.n = n; this.margin = margin; }
   get field() { return {values: this.values, size: this.size, origin: this.low.map(l => (l + .5) / this.n - .5) as [number, number, number], step: 1 / this.n}; }
   /** Apply chunk blocks; returns true when the box was reallocated (a new texture). */
-  apply(changed: Array<{key: number; low: [number, number, number]; size: [number, number, number]; values: Float32Array}>, removed: number[], clamp: number) {
+  apply(changed: Array<{key: number; low: [number, number, number]; size: [number, number, number]; values: Float32Array; half?: Uint16Array}>, removed: number[], clamp: number) {
     for (const key of removed) { const b = this.blocks.get(key); if (b) { this.write(b, null, clamp); this.blocks.delete(key); } }
+    // Changed blocks: the texture is updated in sub-ranges below unless the box grows.
     let grow = false;
     for (const c of changed) for (let a = 0; a < 3; a++) if (c.low[a] < this.low[a] || c.low[a] + c.size[a] > this.low[a] + this.size[a]) grow = true;
-    for (const c of changed) this.blocks.set(c.key, {low: c.low, size: c.size, values: c.values});
+    for (const c of changed) this.blocks.set(c.key, {low: c.low, size: c.size, values: c.values, half: c.half});
     if (grow || !this.texture) {
       const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
       for (const b of this.blocks.values()) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], b.low[a]); hi[a] = Math.max(hi[a], b.low[a] + b.size[a]); }
@@ -188,7 +189,7 @@ export class FieldClipVolume {
       this.half = new Uint16Array(this.values.length);
       const zero = THREE.DataUtils.toHalfFloat(0);
       if (zero) this.half.fill(zero);
-      for (const b of this.blocks.values()) this.write(b, b.values, clamp);
+      for (const b of this.blocks.values()) this.write(b, b.values, clamp, b.half);
       this.texture?.dispose();
       const texture = new THREE.Data3DTexture(this.half, this.size[2], this.size[1], this.size[0]);
       texture.format = THREE.RedFormat; texture.type = THREE.HalfFloatType; texture.unpackAlignment = 1;
@@ -196,20 +197,34 @@ export class FieldClipVolume {
       this.texture = texture;
       return true;
     }
-    for (const c of changed) this.write(this.blocks.get(c.key)!, c.values, clamp);
+    for (const c of changed) this.write(this.blocks.get(c.key)!, c.values, clamp, c.half);
     this.texture.needsUpdate = true;
     return false;
   }
-  private write(b: {low: [number, number, number]; size: [number, number, number]}, values: Float32Array | null, clamp: number) {
+  /** Write a block (`half`: its values already as half floats, from the worker; else converted here). */
+  private write(b: {low: [number, number, number]; size: [number, number, number]}, values: Float32Array | null, clamp: number, half?: Uint16Array) {
     const [sx, sy, sz] = this.size, o = [0, 1, 2].map(a => b.low[a] - this.low[a]);
+    const zero = THREE.DataUtils.toHalfFloat(0);
     for (let x = 0; x < b.size[0]; x++) for (let y = 0; y < b.size[1]; y++) {
       const dst = ((x + o[0]) * sy + y + o[1]) * sz + o[2], src = (x * b.size[1] + y) * b.size[2];
       if (x + o[0] < 0 || x + o[0] >= sx) continue;
+      if (values && half) {
+        for (let z = 0; z < b.size[2]; z++) this.values[dst + z] = .5 + values[src + z] / (4 * clamp);
+        this.half.set(half.subarray(src, src + b.size[2]), dst);
+        continue;
+      }
       for (let z = 0; z < b.size[2]; z++) {
         const v = values ? .5 + values[src + z] / (4 * clamp) : 0;
-        this.values[dst + z] = v; this.half[dst + z] = THREE.DataUtils.toHalfFloat(Math.max(0, Math.min(1, v)));
+        this.values[dst + z] = v; this.half[dst + z] = values ? THREE.DataUtils.toHalfFloat(Math.max(0, Math.min(1, v))) : zero;
       }
     }
   }
   dispose() { this.texture?.dispose(); this.texture = null; }
+}
+
+/** Half-float clip values of a chunk (0.5 + φ / (4·clamp), clamped to [0, 1]), computed off the main thread. */
+export function halfClipValues(values: Float32Array, clamp: number) {
+  const out = new Uint16Array(values.length);
+  for (let i = 0; i < values.length; i++) out[i] = THREE.DataUtils.toHalfFloat(Math.max(0, Math.min(1, .5 + values[i] / (4 * clamp))));
+  return out;
 }

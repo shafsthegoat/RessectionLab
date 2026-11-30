@@ -6,6 +6,8 @@ This deliberately coarse deformation model is not FEM or measured mechanics.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import copy
 import builtins as _removed_builtins
 import _operator as _removed_operator
@@ -13,6 +15,7 @@ import hashlib
 import json
 import math
 import os
+import sys
 import itertools
 from array import array
 from itertools import repeat as _strict_int_repeat
@@ -251,7 +254,50 @@ _STOCK_JSON_DUMPS = json.dumps
 _CHUNK_DEPTH = 64
 
 
-def _canonical_chunk(value, depth, whole=True):
+# Canonical bytes of the append-only ledgers' entries from the previous live step, by ledger index
+# (_append_only_ledgers order): (entries, parts). Used only inside _ledger_digest_scope.
+_ledger_digest_bytes = {}
+_ledger_digest_active = contextvars.ContextVar('surgical_ledger_digest_active', default=False)
+
+
+@contextlib.contextmanager
+def _ledger_digest_scope():
+    """Reuse the canonical bytes of ledger entries already encoded by an earlier live step.
+
+    Opened by ``step`` only for the bridge's sole-writer live steps. An entry of an append-only ledger
+    (``_append_only_ledgers``) is never edited after it is appended, and the engine and its forks share
+    the entry objects, so an entry that is the very object encoded before has the same canonical bytes.
+    A ledger whose cached entries are not, by identity, a prefix of its current entries is encoded
+    whole. The bytes hashed are the bytes the full encoding gives (observations were 15 of the 22 ms of
+    a late real-head state id). ``RESECTIONLAB_REFERENCE_PATHS=digest-ledger-cache`` encodes every entry.
+    """
+    if reference_paths.use_reference('digest-ledger-cache') or _ledger_digest_active.get():
+        yield
+        return
+    token = _ledger_digest_active.set(True)
+    try:
+        yield
+    finally:
+        _ledger_digest_active.reset(token)
+
+
+def _ledger_chunk(value, slot, depth):
+    """Canonical bytes of a split ledger list, reusing the bytes of its cached entry prefix."""
+    cached = _ledger_digest_bytes.get(slot)
+    count = 0
+    if cached is not None and len(cached[0]) <= len(value) and all(map(_flat_is, cached[0], value)):
+        count = len(cached[0])
+    parts = cached[1][:count] if count else []
+    for item in value[count:]:
+        part = _canonical_chunk(item, depth + 1)
+        if part is None:
+            return None
+        parts.append(part)
+    _ledger_digest_bytes[slot] = (value[:], parts)
+    return b'[' + b','.join(parts) + b']'
+
+
+def _canonical_chunk(value, depth, whole=True, ledgers=None):
     """Canonical bytes of one subgraph, exactly as the whole-state reference encodes it.
 
     Canonical JSON with sorted keys composes: a dict is '{' + ','.join(key:value)
@@ -276,15 +322,17 @@ def _canonical_chunk(value, depth, whole=True):
         parts = []
         for key in sorted(value):
             # The top-level 'state' dict is known to exceed the writer's budget.
-            part = _canonical_chunk(value[key], depth + 1, whole=depth > 0)
+            part = _canonical_chunk(value[key], depth + 1, whole=depth > 0, ledgers=ledgers)
             if part is None:
                 return None
             parts.append(_STOCK_JSON_DUMPS(key).encode() + b':' + part)
         return b'{' + b','.join(parts) + b'}'
     if kind is list or kind is tuple:
+        if split and ledgers and id(value) in ledgers:
+            return _ledger_chunk(value, ledgers[id(value)], depth)
         parts = []
         for item in value:
-            part = _canonical_chunk(item, depth + 1)
+            part = _canonical_chunk(item, depth + 1, ledgers=ledgers)
             if part is None:
                 return None
             parts.append(part)
@@ -309,7 +357,10 @@ def _chunked_owned_digest(value):
     if (type(value) is not dict or semantic_digest is not _STOCK_SEMANTIC_DIGEST
             or json.dumps is not _STOCK_JSON_DUMPS or not native_backend.canonical_bytes_available()):
         return None
-    payload = _canonical_chunk(value, 0, whole=False)
+    ledgers = None
+    if _ledger_digest_active.get() and type(value.get('state')) is dict:
+        ledgers = {id(ledger): index for index, ledger in enumerate(_append_only_ledgers(value['state']))}
+    payload = _canonical_chunk(value, 0, whole=False, ledgers=ledgers)
     if payload is None:
         return None
     return 'sha256:' + hashlib.sha256(payload).hexdigest()
@@ -502,6 +553,75 @@ def _checked_operation(check):
         check()
     except BaseException as cause:
         raise _OperationCheckFailed(cause) from None
+
+
+_sequential_sums = {}
+
+
+def _sequential_sum(value, count):
+    """``0.`` plus ``value`` added ``count`` times in sequence, with the rounding of each addition."""
+    table = _sequential_sums.setdefault(value, [0.])
+    while len(table) <= count:
+        table.append(table[-1] + value)
+    return table[count]
+
+
+def _removal_volumes(engine, lacerated):
+    """``metrics()``'s removed volume by label name and its target volume, exactly as the per-cell sums.
+
+    Each per-name total and the target total add the same voxel volume once per cell, so each depends
+    only on its cell count; the counts come from one vectorised label lookup and the sums from a table
+    of the sequential additions (bit-identical, including the integer 0 of an empty target sum). Names
+    keep the order of their first cell. ``RESECTIONLAB_REFERENCE_PATHS=metrics-counts`` sums per cell.
+    """
+    removed, volume = engine.state['removed'], engine.scene.voxel_mm3
+    labels = engine.scene.labels.ravel()
+    if (reference_paths.use_reference('metrics-counts') or type(removed) is not list or type(volume) is not float
+            or not all(type(cell) is int for cell in removed)):
+        by_label = {}
+        for i in removed:
+            name = engine.by_label[int(labels[i])]['name']
+            by_label[name] = by_label.get(name, 0.) + volume
+        return by_label, sum(volume for i in removed if i not in lacerated and engine.by_label[int(labels[i])].get('target'))
+    if not removed:
+        return {}, 0
+    ids = np.asarray(removed, dtype=np.int64)
+    cell_labels = labels[ids]
+    found, first, counts = np.unique(cell_labels, return_index=True, return_counts=True)
+    named = {}
+    for k in np.argsort(first, kind='stable').tolist():
+        name = engine.by_label[int(found[k])]['name']
+        named[name] = named.get(name, 0) + int(counts[k])
+    by_label = {name: _sequential_sum(volume, count) for name, count in named.items()}
+    targets = [int(label) for label in found.tolist() if engine.by_label[int(label)].get('target')]
+    chosen = np.isin(cell_labels, targets)
+    if lacerated:
+        chosen &= ~np.isin(ids, np.fromiter(lacerated, dtype=np.int64, count=len(lacerated)))
+    count = int(np.count_nonzero(chosen))
+    return by_label, (_sequential_sum(volume, count) if count else 0)
+
+
+def _scene_bounded_check(check):
+    """``check`` preceded by the scene metadata scope boundary (surgical_scene.metadata_scope).
+
+    A caller callback is foreign code that may edit the scene; every scene check answered from an
+    earlier proof is proved again before it runs, and the next check after it proves anew. A native
+    stop token wrapper keeps its token and deadline.
+    """
+    if check is None or reference_paths.use_reference('scene-check-scope'):
+        return check
+    bridge = sys.modules.get(__package__ + '.desktop_bridge')
+    if bridge is not None and bridge._stock_request_cancellation(check):
+        return check  # The desktop's own cancellation check (exact code identity) edits nothing.
+    from .surgical_scene import metadata_scope_boundary
+    from .surgical_native_control import NativeCheck
+
+    def bounded():
+        metadata_scope_boundary()
+        return check()
+    if type(check) is NativeCheck:
+        return NativeCheck(bounded, check._token, deadline=check._deadline)
+    return bounded
 
 
 def finite(value, size=None):
@@ -1339,7 +1459,12 @@ class SurgicalEngine:
         known = self.__dict__.pop('_step_base_state_id', None)
         # The compiled backend's files are checked on disk at entry and exit of the action
         # (native_backend.action_scope; RESECTIONLAB_REFERENCE_PATHS=native-file-check keeps per-call checks).
-        with native_backend.action_scope():
+        # The scene's metadata is proved once per action and again before each caller callback and at the
+        # end (surgical_scene.metadata_scope; RESECTIONLAB_REFERENCE_PATHS=scene-check-scope proves per check).
+        from .surgical_scene import metadata_scope
+        with native_backend.action_scope(), metadata_scope(), (
+                _ledger_digest_scope() if known is not None else contextlib.nullcontext()):
+            check = _scene_bounded_check(check)
             candidate, result = (self._prepare_step(action, check=check) if known is None else
                                  self._prepare_step(action, check=check, _before_state_id=known))
         if candidate is None:
@@ -2244,13 +2369,9 @@ class SurgicalEngine:
                 return native_backend._module.simulation_data(self.__dict__['_resident'], 'metrics')
         from .surgical_physics import physics_metrics
         from .surgical_physics_v2 import metrics as v2_metrics
-        by_label = {}
-        for i in self.state['removed']:
-            name = self.by_label[int(self.scene.labels.ravel()[i])]['name']
-            by_label[name] = by_label.get(name, 0.) + self.scene.voxel_mm3
         # Injury mode: lacerated cells stay removed (cavity) but earn no treatment credit.
         lacerated, injury_share = injury.removal_share(self) if 'injuryV1' in self.state else (frozenset(), {})
-        target = sum(self.scene.voxel_mm3 for i in self.state['removed'] if i not in lacerated and self.by_label[int(self.scene.labels.ravel()[i])].get('target'))
+        by_label, target = _removal_volumes(self, lacerated)
         from .surgical_cusa_v3 import metrics as cusa_metrics
         from .surgical_vessel_bleeding import metrics as bleeding_metrics
         return {**physics_metrics(self), **v2_metrics(self), **(cusa_metrics(self) if 'cusaV3' in self.state else {}), **(bleeding_metrics(self) if 'vesselBleedingV1' in self.state else {}),

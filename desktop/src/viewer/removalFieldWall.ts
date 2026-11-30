@@ -146,7 +146,11 @@ function blur3(values: Float32Array, size: [number, number, number]) {
 }
 
 /** Smoothed signed distance (lattice steps, positive in the cavity) on the lattice box [low, low + size). */
-export function fieldWindow(state: FieldCells, shape: Shape3, low: readonly number[], size: [number, number, number]) {
+/** Whether the last `fieldWindow` call found any cavity sub-sample in its window. */
+export let lastWindowAny = false;
+/** `always`: return the field even with no cavity (no null); `blend`: apply the whole-cell blend (on the window
+ * inset by HALO − 1). */
+export function fieldWindow(state: FieldCells, shape: Shape3, low: readonly number[], size: [number, number, number], always = false, blend = true) {
   const n = state.n, [nx, ny, nz] = shape, [sx, sy, sz] = size;
   const cavity = new Uint8Array(sx * sy * sz);
   let any = 0;
@@ -202,10 +206,13 @@ export function fieldWindow(state: FieldCells, shape: Shape3, low: readonly numb
       }
     }
   }
+  lastWindowAny = any > 0;
   if (!any) {
     // No sub-sample cavity here, but the whole-cell display field of a cavity just outside may still cross.
     const phi = new Float32Array(sx * sy * sz).fill(-SDF_CLAMP);
+    if (!blend) return phi;
     wholeCellBlend(state, shape, low, size, phi, HALO - 1);
+    if (always) return phi;
     for (let i = 0; i < phi.length; i++) if (phi[i] > 0) return phi;
     return null;
   }
@@ -234,7 +241,7 @@ export function fieldWindow(state: FieldCells, shape: Shape3, low: readonly numb
     const dst = ((x + b0[0]) * sy + y + b0[1]) * sz + b0[2], src = (x * by + y) * bz;
     for (let z = 0; z < bz; z++) phi[dst + z] = local[src + z];
   }
-  wholeCellBlend(state, shape, low, size, phi, HALO - 1);
+  if (blend) wholeCellBlend(state, shape, low, size, phi, HALO - 1);
   return phi;
 }
 
@@ -391,7 +398,36 @@ function dist2(p: number[], a: number, b: number) {
   return dx * dx + dy * dy + dz * dz;
 }
 
-/** The chunked wall: keeps the last cell state and each chunk's mesh, re-extracting only what changed. */
+/** Largest narrow-band window (lattice points) worth computing as one box; beyond it the dirty chunks are
+ * re-extracted whole. */
+const NARROW_MAX_POINTS = 96 ** 3;
+/** Reach (lattice steps) of the whole-cell blend from a changed cell: the cell blur (3σ, 3 cells) and the
+ * trilinear upsampling (1 cell). */
+const WHOLE_REACH_CELLS = Math.ceil(3 * WHOLE_CELL_SIGMA) + 1;
+
+/** Copy the box [a0, a1) between two lattice boxes (low/size each). */
+function copyBox(src: Float32Array, sLow: readonly number[], sSize: readonly number[], dst: Float32Array, dLow: readonly number[], dSize: readonly number[]) {
+  const a0 = [0, 1, 2].map(a => Math.max(sLow[a], dLow[a])), a1 = [0, 1, 2].map(a => Math.min(sLow[a] + sSize[a], dLow[a] + dSize[a]));
+  if (a0.some((v, a) => v >= a1[a])) return false;
+  for (let x = a0[0]; x < a1[0]; x++) for (let y = a0[1]; y < a1[1]; y++) {
+    const s = ((x - sLow[0]) * sSize[1] + y - sLow[1]) * sSize[2] + a0[2] - sLow[2], d = ((x - dLow[0]) * dSize[1] + y - dLow[1]) * dSize[2] + a0[2] - dLow[2];
+    dst.set(src.subarray(s, s + a1[2] - a0[2]), d);
+  }
+  return true;
+}
+const overlaps = (lo: readonly number[], hi: readonly number[], low: readonly number[], size: readonly number[]) =>
+  [0, 1, 2].every(a => low[a] < hi[a] && low[a] + size[a] > lo[a]);
+
+/** The chunked wall: keeps the last cell state and each chunk's mesh, re-extracting only what changed.
+ *
+ * NARROW BAND: each live chunk keeps, on its surface-net region (its own lattice points plus one ring), the
+ * smoothed signed distance before the whole-cell blend (`pre`) and after it (`phi`). A step that changes a few
+ * cells recomputes `pre` only on the box those cells influence (the clamped distance and its blur reach 7
+ * lattice steps; the opening over the cut reaches `OPENING_REACH` cells further along the exterior direction),
+ * on one window around that box, and writes it into the resident fields it overlaps. Chunks within the
+ * whole-cell blend's reach (4 cells) are re-blended from their resident `pre` (cheap: cell level), and a chunk
+ * is re-meshed only when its `phi` changed. Every value is the one a full window gives (the same exact distance
+ * transform, blur and blend, at least the reach from any window face), so the mesh equals a full rebuild's. */
 export class RemovalFieldWall {
   readonly shape: Shape3;
   readonly n: number;
@@ -399,8 +435,14 @@ export class RemovalFieldWall {
   private readonly grid: [number, number, number];
   private keys = new Map<number, string>();
   readonly chunks = new Map<number, ChunkMesh>();
+  /** Chunk key → resident fields on the chunk's surface-net region [own0 − 1, own1 + 1). */
+  private readonly resident = new Map<number, {pre: Float32Array; phi: Float32Array}>();
   /** Surface-net lattice in sub-samples (1: every sub-sample; 2: every other, a quarter of the triangles). */
   readonly stride: number;
+  /** Narrow-band updates (false: every dirty chunk is re-extracted whole, the reference behaviour). */
+  narrow = true;
+  /** Last update's narrow-band measurements (band lattice points, chunks re-blended and re-meshed). */
+  bandStats: {points: number; blended: number; meshed: number; bandMs: number} | null = null;
   constructor(shape: Shape3, n: number, chunkCells = 8, stride = 1) {
     this.shape = shape; this.n = n; this.chunkCells = chunkCells; this.stride = stride;
     if (HALO % stride || (chunkCells * n) % stride) throw Error('stride must divide the halo and the chunk lattice');
@@ -419,10 +461,34 @@ export class RemovalFieldWall {
       const k = (x * ny + y) * nz + z;
       if (state.cavity.has(k) && !state.emptied?.has(k)) { reach = Math.max(reach, far); break search; }
     }
-    const C = this.chunkCells, [gx, gy, gz] = this.grid;
+    const C = this.chunkCells, [, gy, gz] = this.grid;
     const lo = c.map(v => Math.max(0, Math.floor((v - reach) / C))), hi = c.map((v, a) => Math.min(this.grid[a] - 1, Math.floor((v + reach) / C)));
     for (let x = lo[0]; x <= hi[0]; x++) for (let y = lo[1]; y <= hi[1]; y++) for (let z = lo[2]; z <= hi[2]; z++) out.add((x * gy + y) * gz + z);
-    void gx;
+  }
+  private ownBox(key: number) {
+    const [, gy, gz] = this.grid, C = this.chunkCells, n = this.n;
+    const k = [Math.floor(key / (gy * gz)), Math.floor(key / gz) % gy, key % gz];
+    const own0 = k.map(v => v * C * n), own1 = k.map((v, a) => Math.min(this.shape[a], (v + 1) * C) * n);
+    const rlow = own0.map(v => v - 1), rsize = own1.map((v, a) => v + 1 - rlow[a]) as [number, number, number];
+    return {own0, own1, rlow, rsize};
+  }
+  /** Extract a chunk from its resident field (surface nets on [own0 − 1, own1 + 1), its own values). */
+  private meshResident(key: number, phi: Float32Array) {
+    const {own0, own1, rlow, rsize} = this.ownBox(key), n = this.n;
+    const mesh = fieldNets(phi, rlow, rsize, own0, own1, n, 1);
+    const ownSize = own1.map((v, a) => v - own0[a]) as [number, number, number];
+    const values = new Float32Array(ownSize[0] * ownSize[1] * ownSize[2]);
+    for (let x = 0; x < ownSize[0]; x++) for (let y = 0; y < ownSize[1]; y++) for (let z = 0; z < ownSize[2]; z++)
+      values[(x * ownSize[1] + y) * ownSize[2] + z] = phi[((x + 1) * rsize[1] + y + 1) * rsize[2] + z + 1];
+    const chunk: ChunkMesh = {key, ...mesh, values, low: own0 as [number, number, number], size: ownSize};
+    this.chunks.set(key, chunk);
+    return chunk;
+  }
+  /** The whole-cell blend of a resident `pre` over the chunk's surface-net region (as a full window's inset). */
+  private blended(state: FieldCells, key: number, pre: Float32Array) {
+    const {rlow, rsize} = this.ownBox(key), phi = pre.slice();
+    wholeCellBlend(state, this.shape, rlow, rsize, phi, 0);
+    return phi;
   }
   /** Bring the wall to `state`; returns the chunks that changed. `force` re-extracts every live chunk. */
   update(state: FieldCells, force = false): FieldWallUpdate {
@@ -432,28 +498,97 @@ export class RemovalFieldWall {
     for (const cell of state.cavity) next.set(cell, state.emptied?.has(cell) ? 'e' : 'c');
     for (const cell of state.partial.keys()) if (!next.has(cell)) next.set(cell, cellKey(state, cell)!);
     if (state.opening) for (const cell of state.opening) if (!next.has(cell)) next.set(cell, 'o');
-    const dirty = new Set<number>();
-    let cellsChanged = 0;
-    for (const [cell, key] of next) if (force || this.keys.get(cell) !== key) { this.chunksOf(cell, dirty, state); cellsChanged++; }
-    for (const cell of this.keys.keys()) if (!next.has(cell)) { this.chunksOf(cell, dirty, state); cellsChanged++; }
+    const dirty = new Set<number>(), changedCells: number[] = [];
+    const touch = (cell: number) => { this.chunksOf(cell, dirty, state); changedCells.push(cell); };
+    for (const [cell, key] of next) if (force || this.keys.get(cell) !== key) touch(cell);
+    for (const cell of this.keys.keys()) if (!next.has(cell)) touch(cell);
     if (force) for (const key of this.chunks.keys()) dirty.add(key);
     this.keys = next;
     const t1 = performance.now();
     const changed: ChunkMesh[] = [], removed: number[] = [];
-    const [, gy, gz] = this.grid, C = this.chunkCells, n = this.n;
+    const n = this.n, [, ny, nz] = this.shape;
+    // Narrow band: the box whose `pre` the changed cells influence, and the wider box of the whole-cell blend.
+    let band: {low: number[]; size: number[]; pre: Float32Array; wlo: number[]; whi: number[]; phiW: Float32Array; wsize: number[]} | null = null;
+    this.bandStats = null;
+    if (this.narrow && !force && this.stride === 1 && changedCells.length) {
+      const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity], wlo = [Infinity, Infinity, Infinity], whi = [-Infinity, -Infinity, -Infinity];
+      const o = state.outward, len = o ? Math.hypot(o[0], o[1], o[2]) || 1 : 1;
+      for (const cell of changedCells) {
+        const c = [Math.floor(cell / (ny * nz)), Math.floor(cell / nz) % ny, cell % nz];
+        for (let a = 0; a < 3; a++) {
+          // Opening sub-samples up to OPENING_REACH cells over the cell (along the exterior direction) read it.
+          const u = o ? o[a] / len : 0, up = Math.ceil(Math.abs(u) * (OPENING_REACH + .5) * n) + 1;
+          lo[a] = Math.min(lo[a], c[a] * n - (HALO - 1) - (u < 0 ? up : 0));
+          hi[a] = Math.max(hi[a], (c[a] + 1) * n + (HALO - 1) + (u > 0 ? up : 0));
+          wlo[a] = Math.min(wlo[a], (c[a] - WHOLE_REACH_CELLS) * n - (u < 0 ? up : 0));
+          whi[a] = Math.max(whi[a], (c[a] + 1 + WHOLE_REACH_CELLS) * n + (u > 0 ? up : 0));
+        }
+      }
+      for (let a = 0; a < 3; a++) { wlo[a] = Math.min(wlo[a], lo[a]); whi[a] = Math.max(whi[a], hi[a]); }
+      const size = [0, 1, 2].map(a => hi[a] - lo[a]) as [number, number, number];
+      const window = size.map(v => v + 2 * HALO) as [number, number, number];
+      if (window[0] * window[1] * window[2] <= NARROW_MAX_POINTS) {
+        const full = fieldWindow(state, this.shape, lo.map(v => v - HALO), window, true, false)!;
+        const pre = new Float32Array(size[0] * size[1] * size[2]);
+        copyBox(full, lo.map(v => v - HALO), window, pre, lo, size);
+        const wsize = [0, 1, 2].map(a => whi[a] - wlo[a]) as [number, number, number];
+        if (wsize[0] * wsize[1] * wsize[2] <= 2 * NARROW_MAX_POINTS) {
+          // The new `pre` into every live chunk the blend's box reaches (dirty by the cell rule or not), gathered
+          // into that box, blended once there (pointwise; window-independent), to be scattered back per chunk.
+          const phiW = new Float32Array(wsize[0] * wsize[1] * wsize[2]).fill(-SDF_CLAMP);
+          for (const key of this.chunks.keys()) {
+            const {rlow, rsize} = this.ownBox(key), r = this.resident.get(key);
+            if (!r || !overlaps(wlo, whi, rlow, rsize)) continue;
+            dirty.add(key);
+            copyBox(pre, lo, size, r.pre, rlow, rsize);
+            copyBox(r.pre, rlow, rsize, phiW, wlo, wsize);
+          }
+          wholeCellBlend(state, this.shape, wlo, wsize, phiW, 0);
+          band = {low: lo, size, pre, wlo, whi, phiW, wsize};
+          this.bandStats = {points: window[0] * window[1] * window[2], blended: wsize[0] * wsize[1] * wsize[2], meshed: 0, bandMs: performance.now() - t1};
+        }
+      }
+    }
     for (const key of dirty) {
-      const k = [Math.floor(key / (gy * gz)), Math.floor(key / gz) % gy, key % gz];
-      const own0 = k.map(v => v * C * n), own1 = k.map((v, a) => Math.min(this.shape[a], (v + 1) * C) * n);
-      const low = own0.map(v => v - HALO) as [number, number, number];
-      const size = own1.map((v, a) => v + HALO - low[a]) as [number, number, number];
-      const phi = fieldWindow(state, this.shape, low, size);
-      if (!phi) {
-        if (this.chunks.delete(key)) removed.push(key);
+      const {own0, own1, rlow, rsize} = this.ownBox(key);
+      const resident = this.resident.get(key);
+      if (band && resident && this.chunks.has(key)) {
+        if (!overlaps(band.wlo, band.whi, rlow, rsize)) continue;
+        const phi = resident.phi.slice();
+        copyBox(band.phiW, band.wlo, band.wsize, phi, rlow, rsize);
+        let same = true;
+        for (let i = 0; i < phi.length; i++) if (phi[i] !== resident.phi[i]) { same = false; break; }
+        if (same) continue;
+        resident.phi = phi;
+        let positive = false;
+        for (let i = 0; i < phi.length && !positive; i++) if (phi[i] > 0) positive = true;
+        if (!positive) {
+          fieldWindow(state, this.shape, own0.map(v => v - HALO), own1.map((v, a) => v + 2 * HALO - own0[a]) as [number, number, number], true, false);
+          if (!lastWindowAny) { if (this.chunks.delete(key)) removed.push(key); this.resident.delete(key); continue; }
+        }
+        this.bandStats!.meshed++;
+        changed.push(this.meshResident(key, phi));
         continue;
       }
-      // A chunk with cavity in its window is kept even with no wall in it (the interior of a large
-      // cavity), so the clip field covers it.
-      const st = this.stride, coarse = st === 1 ? {values: phi, size} : strideWindow(phi, size, st);
+      const low = own0.map(v => v - HALO) as [number, number, number];
+      const size = own1.map((v, a) => v + HALO - low[a]) as [number, number, number];
+      if (this.stride === 1) {
+        const full = fieldWindow(state, this.shape, low, size, true, false)!, any = lastWindowAny;
+        const pre = new Float32Array(rsize[0] * rsize[1] * rsize[2]);
+        copyBox(full, low, size, pre, rlow, rsize);
+        const phi = this.blended(state, key, pre);
+        let positive = false;
+        for (let i = 0; i < phi.length && !positive; i++) if (phi[i] > 0) positive = true;
+        // No cavity in the window and no whole-cell surface: no chunk. A chunk with cavity in its window is kept
+        // even with no wall in it (the interior of a large cavity), so the clip field covers it.
+        if (!any && !positive) { if (this.chunks.delete(key)) removed.push(key); this.resident.delete(key); continue; }
+        this.resident.set(key, {pre, phi});
+        changed.push(this.meshResident(key, phi));
+        continue;
+      }
+      const phi = fieldWindow(state, this.shape, low, size);
+      if (!phi) { if (this.chunks.delete(key)) removed.push(key); continue; }
+      const st = this.stride, coarse = strideWindow(phi, size, st);
       const mesh = fieldNets(coarse.values, low.map(v => v / st), coarse.size, own0.map(v => v / st), own1.map(v => Math.ceil(v / st)), n, st);
       // The chunk's own lattice values (for the clip texture).
       const ownSize = own1.map((v, a) => v - own0[a]) as [number, number, number];
@@ -464,7 +599,7 @@ export class RemovalFieldWall {
       this.chunks.set(key, chunk);
       changed.push(chunk);
     }
-    return {changed, removed, timings: {diffMs: t1 - t0, extractMs: performance.now() - t1, chunks: dirty.size, cellsChanged}};
+    return {changed, removed, timings: {diffMs: t1 - t0, extractMs: performance.now() - t1, chunks: changed.length + removed.length, cellsChanged: changedCells.length}};
   }
 }
 

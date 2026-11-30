@@ -704,7 +704,8 @@ def dispatch(session, operation, args, request, progress):
         # One interactive action: the compiled backend's files are checked at its entry and exit
         # (native_backend.action_scope); its loaded code and bindings are still checked at every call.
         from . import native_backend
-        with native_backend.action_scope():
+        from .surgical_scene import metadata_scope
+        with native_backend.action_scope(), metadata_scope():
             return _dispatch(session, operation, args, request, progress)
     return _dispatch(session, operation, args, request, progress)
 
@@ -744,6 +745,8 @@ def _dispatch(session, operation, args, request, progress):
                                   request, progress)
     if operation == 'openBoundSurgicalReplay':
         _keys(args, {'collectionId', 'snapshotId', 'targetLayerId', 'approachId', 'path'})
+        # The scene's metadata is proved at its first check and again at the end, before the reply leaves
+        # (surgical_scene.metadata_scope); the bridge runs no foreign code in between.
         from .desktop_bridge import _path
         from .workspace_bundle import load_workspace
         from .surgical_study_replay import validate_saved_binding, verify_recording

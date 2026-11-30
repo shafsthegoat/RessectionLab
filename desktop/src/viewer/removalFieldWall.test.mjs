@@ -129,3 +129,24 @@ test('partly taken cells are drawn at their source cells (rest frame, as removed
   assert.deepEqual([...cells.partial.keys()], [id(5, 5, 5)]);
   assert.ok(fieldWindow(cells, shape, [20, 16, 16], [12, 12, 12]));
 });
+
+test('narrow-band steps equal whole-chunk re-extraction, beside cells removed whole and under an opening', () => {
+  const first = carve(strokes);
+  // Half the first cavity was removed whole (before the field was declared): the whole-cell blend applies.
+  let k = 0;
+  const whole = new Set([...first.cavity].filter(() => k++ % 2 === 0));
+  const withWhole = s => ({...s, emptied: new Set([...s.emptied].filter(c => !whole.has(c))), outward: [0, 0, 1]});
+  const narrow = new RemovalFieldWall(shape, n), reference = new RemovalFieldWall(shape, n);
+  reference.narrow = false;
+  const steps = [strokes, [...strokes, [[24, 20, 26], [27, 22, 27], 1.2]], [...strokes, [[24, 20, 26], [27, 22, 27], 1.6], [[13, 18, 15], [14, 19, 15], .9]]];
+  for (const s of steps) {
+    const state = withWhole(carve(s));
+    narrow.update(state); reference.update(state);
+    const a = concat([...narrow.chunks.entries()].sort((x, y) => x[0] - y[0]).map(e => e[1]));
+    const b = concat([...reference.chunks.entries()].sort((x, y) => x[0] - y[0]).map(e => e[1]));
+    assert.deepEqual(a.pos, b.pos);
+    assert.deepEqual(a.tri, b.tri);
+    for (const [key, chunk] of narrow.chunks) assert.deepEqual([...chunk.values], [...reference.chunks.get(key).values]);
+  }
+  assert.ok(narrow.bandStats && narrow.bandStats.points > 0, 'the last step used the narrow band');
+});
