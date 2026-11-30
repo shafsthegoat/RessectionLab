@@ -917,7 +917,11 @@ def cmd_summarize(args):
             case['negativeControl'] = {}
             for n in names:
                 rows_ = [c[n] for c in controls.values() if n in c]
-                spread = max(abs(r['medianDifference']) for r in rows_)
+                # Conservative reading of the frozen rule: the larger of the shift in medians between disjoint
+                # seed sets and the interquartile bound of their seed-by-seed differences, over both arms.
+                spread = max(max(abs(r['medianDifference']),
+                                 *([abs(r['pairedLikeDifference']['q1']), abs(r['pairedLikeDifference']['q3'])]
+                                   if r['pairedLikeDifference'] else [0.])) for r in rows_)
                 lows = [r['pairedLikeDifference']['min'] for r in rows_ if r['pairedLikeDifference']]
                 highs = [r['pairedLikeDifference']['max'] for r in rows_ if r['pairedLikeDifference']]
                 paired = case['pairedDifferenceBminusA'].get(n)

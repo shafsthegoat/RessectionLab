@@ -12,6 +12,7 @@ working-branch package and build snapshot, with checked restore instructions.
 | Generated procedure | Cold engine replay and hidden Electron verified | `procedure-attempt-02/report.json` records the two checked STOPs, source quantities and the inferior/posterior native protection refusal. The superior approach treated 54 of 108 mm³, retained 54 mm³ and exited with checked STOP and zero source neural or bone removal. `procedure-ui-04/report.json` and its captures show the accepted replay and the renderer's live refusal on unchanged state. |
 | Generated baseline | 40 of 40 executed traces replay-verified | `baseline-v1/report.json` records five development conditions from four generated groups, four methods and two declared budget tiers. The completed rows used 1,355 physical requests. The 1,384.37 s campaign charge includes two interruption reservations. |
 | Gated learning | Closed at the reward/evaluation gate | This campaign made zero optimizer updates. Low-budget greedy and search reached the same overlap state and reward with 23 and 40 billed requests respectively. |
+| Corridors under hidden truth (Nov 30) | Real-head post-exposure comparison run on CTRL_1277; held-out host not run | [Section below](#two-corridors-under-sampled-hidden-truth-november-30-2026) and `artifacts/approach-comparison-uncertainty-v1/RESULT.md`. 32 engine runs, 69 minutes. |
 
 ## Hidden EDEN verification
 
@@ -659,3 +660,101 @@ instrument use, intraoperative function and flow, and tissue response.
 Domain-specific outcome validation requires linked baseline, severity, timing
 and follow-up, with independent patient-level evaluation. Clinical deficit
 probabilities remain unavailable.
+## Two corridors under sampled hidden truth (November 30, 2026)
+
+Protocol `manifests/experiments/approach-comparison-uncertainty-v1.json`,
+frozen in commit `924e5101` before any comparison outcome was computed;
+numbers in [`artifacts/approach-comparison-uncertainty-v1/RESULT.md`](../artifacts/approach-comparison-uncertainty-v1/RESULT.md).
+A research comparison of simulated consequences, not a recommendation.
+
+**Read the limits first.**
+
+- One host. CTRL_1277 is a healthy volunteer's head with a generated right
+  frontal tumour (13,696 mm³) and estimated skull, cortex, vessels and tracts.
+  The planned held-out host was **not run**: the only scripted opening was
+  refused on CTRL_0866 (craniotome footplate course) and CTRL_0933 (foot
+  seating, `SHAFT_COLLISION`) before the protocol was frozen.
+- Post-exposure only. Both arms start from the recorded operation at action
+  374 (scalp, bone and dura opened; the recorded corticotomy made; 8 mm³ of
+  tumour removed). Both corridors pass through that one craniotomy and its
+  18 mm dural opening, so the entries are 12.2 mm apart, not 25 mm: no second
+  opening was simulated, and its cost would be unknown. Arm A inherits the
+  recorded corticotomy; arm B must make its own. That asymmetry is part of
+  what is being compared.
+- Short horizon. Each arm had 200 engine actions (about 1.5–3 simulated
+  minutes, 600 s and 3,000 mm³ caps never reached). That removes 0–3.5 % of the
+  tumour: this compares how each corridor starts the debulking, not a complete
+  resection.
+- Assumed error. Hidden truth is the operator-environment distribution reused
+  unchanged (lesion and tract estimate ±1 mm along the depth axis, rigid
+  registration error SD 1.5 mm, capped at 3 mm), labelled assumed-research.
+  Vessel estimates are used as segmented; their error is not modelled.
+- Tract figures are removal of tract-estimate membership (`membership_harm`,
+  accounting revision 2, provenance estimated). They are not function and
+  carry no deficit probability.
+
+**What was compared.** The same scripted controller, through the engine's
+public actions, with the same 200-action budget and margins (3 mm tract band,
+2.4 mm vessel clearance), worked a pivot fan along each corridor:
+
+- **A, entry-column corridor:** the recorded corticotomy column, straight down
+  the outward normal (the shortest convexity corridor the scene was built on).
+- **B, tract-distal offset corridor:** a new cortical entry 12.2 mm away, 4 mm
+  inside the dural rim, tilted 15° toward the lesion centre. The frozen rule
+  picked it as the corridor farthest (4.9 mm) from the tract estimate outside
+  the lesion, with no vessel estimate within 4.5 mm.
+
+Each arm ran on the same eight seeded truth samples (paired). As a negative
+control, each arm ran again on eight other samples. That shows how much one
+approach's results move by chance alone.
+
+**Results** (median, with the worst run in brackets; full distributions in the
+artifact):
+
+| | A: recorded column | B: offset 12 mm | Larger than chance? |
+| --- | ---: | ---: | --- |
+| Tumour removed in the window, mm³ | 192 (122) | 75 (0) | No: the same approach moved 156 mm³ between sample sets |
+| Cortex removed, mm³ | 69 (118) | 163 (220) | **Yes**: B's own corticotomy |
+| Language-tract estimate removed inside the lesion, mm³ | 22 (81) | 0 (37) | No |
+| Tract estimate removed outside the lesion, mm³ | 0 (5) | 0 (4) | No |
+| Runs stopped by a vessel wall event | 2 of 8 | 0 of 8 | Not established (4 of 16 vs 0 of 16 over both sample sets) |
+| Modelled blood loss, mm³ | 78 (623) | 28 (58) | No |
+| Lines ended by the shaft meeting the exposure | 0 (0) | 4.5 (43) | Only under the looser reading |
+
+**The tradeoff in plain words.** A begins in a corticotomy that already exists.
+It reaches tumour at once and goes deeper (median 13 mm, at most 27 mm). It
+passes through the arcuate estimate that lies inside the tumour, and in a
+quarter of runs it met a vessel. In one of those runs the wound stayed open,
+with 623 mm³ of modelled blood loss. B stays clear of the tract and vessel
+estimates early on. It pays with about 80 mm³ more cortex for a second
+corticotomy. Near the rim, 1–3 mm of registration error pushes its shaft onto
+the cranial layer, so it removed little tumour in this window. Neither corridor
+came near the 9,329 mm³ planned extent: every run left more than 13,200 mm³ of
+tumour. Eight samples of this error distribution cannot separate the two
+corridors on resection, blood loss or tract-membership removal.
+
+**Unknown.**
+- Function after any tract-membership removal.
+- Vascular territory and perfusion.
+- True vessel positions (the vessel-estimate error is not modelled).
+- The cost of any opening other than the recorded one.
+- Tissue mechanics calibration.
+- Behaviour beyond 200 actions.
+- Any second host.
+
+**Reproduce.** Restore the action-374 checkpoint from the drive archive named
+in the manifest into
+`testcases/outputs/approach-comparison-20261130/source/replay-07a/`. Then run,
+one job at a time:
+
+```sh
+S=testcases/outputs/approach-comparison-20261130/study
+.venv/bin/python scripts/compare_approaches_under_uncertainty.py select CTRL_1277 --output $S
+.venv/bin/python scripts/dev_job.py run --name approach-A-1-8 --kind replay --wait -- \
+  .venv/bin/python scripts/compare_approaches_under_uncertainty.py run CTRL_1277 --arm A --seeds 1-8 --output $S
+# likewise: --arm B --seeds 1-8, --arm A --seeds 9-16, --arm B --seeds 9-16
+.venv/bin/python scripts/compare_approaches_under_uncertainty.py summarize --output $S
+```
+
+Each run records its action list and `finalStateId`. A repeat on the same code
+should reproduce them. No repeat was run here.
