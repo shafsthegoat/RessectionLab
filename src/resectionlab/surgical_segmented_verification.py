@@ -300,6 +300,11 @@ class SnapshotStore:
         """Write one snapshot; returns its path and size. ``history`` rows are from ``history_from`` to ``position``."""
         folder = self._folder(engine.scene.identity)
         folder.mkdir(parents=True, exist_ok=True)
+        name = f'{position:06d}-{state_id.split(":")[-1][:16]}.json.gz'
+        existing = _snapshot_header(folder / name) if (folder / name).exists() else None
+        if existing is not None and existing.get('historyFrom', position) <= history_from:
+            # The same state is already held with at least as much exact history.
+            return folder / name, (folder / name).stat().st_size, None
         rows = engine.history[history_from:position] if history is None else history
         payload = {'schema': SNAPSHOT_SCHEMA, 'sceneId': engine.scene.identity, 'position': position,
                    'stateId': state_id,
@@ -307,7 +312,6 @@ class SnapshotStore:
                    'historyFrom': history_from, 'history': rows, 'state': engine.state}
         raw = json.dumps(payload, separators=(',', ':'), allow_nan=False).encode()
         data = gzip.compress(raw, compresslevel=6, mtime=0)
-        name = f'{position:06d}-{state_id.split(":")[-1][:16]}.json.gz'
         temporary = folder / ('.' + name + f'.{os.getpid()}.tmp')
         temporary.write_bytes(data)
         os.replace(temporary, folder / name)
