@@ -491,6 +491,23 @@ The remaining cost is mostly in these places:
 - The microstep rollback copy.
 - File-integrity checks on native calls made outside the substep guard.
 
+### Real-head field tick on November 30
+
+On the paused EDEN2020 CTRL_1277 operation, cProfile put 58–78 percent of
+substep time in `tick_fields`: per-cell scalar shifted-occupancy lookups (7.2
+million in 15 late actions) and NumPy neighbour generation in the fluid
+overflow pass, and a Python choice loop in posture relaxation. Engine-speed
+batch 2 visits only overflowing cells in the same order with stride
+neighbours and one batched occupancy query per substep, decides relaxation
+choices in arrays, and keeps a long-lived shifted occupancy's value array.
+The original paths stay selectable (`RESECTIONLAB_REFERENCE_PATHS`), a
+differential test compares the state after every substep, and every recorded
+state id is reproduced. Segment wall time: debulking 60.6 → 24.0 s, field
+control 58.5 → 15.3 s, late suction and parking 237.2 → 42.2 s, haemostasis
+103.5 → 14.6 s (the last two also include the concurrent rollback-copy work;
+the table and the attribution are in the
+[engine speed handoff](operative-rehearsal-resume.md#engine-speed-handoff)).
+
 ### EDEN1277 operative material queries on November 28
 
 Opening moves the scalp, bone flap and dura. The CUSA and suction need to

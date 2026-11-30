@@ -195,12 +195,13 @@ by a function-level profile on the real case):
    `surgical_brain_shift.py` `occupancy`). The key includes the deformation,
    which changes each substep. Build incrementally; a whole-substep C++
    candidate.
-3. Per-substep field work (`surgical_effects.py` `tick_fields`,
-   `surgical_vessel_bleeding.py` tick): Python loops over wounds, ooze keys and
-   covered cells. Cache cover and contact sets per state revision, vectorise
-   over active cells; the one candidate for moving a complete substep
-   (bleeding, overflow, fluid relaxation) to C++ with the Python path kept as
-   the reference.
+3. Per-substep field work (`surgical_effects.py` `tick_fields`). The profile
+   showed scalar shifted-occupancy lookups and NumPy neighbour generation in
+   the overflow pass, not the bleeding model (dressing cover and ooze scan were
+   under 1 percent in B, D and E). Batch 2 (November 30) batched those lookups
+   and shortened the overflow and posture-relaxation passes; see below. What
+   remains is O(fluid cells) Python per substep, the candidate for a resident
+   C++ field stage.
 4. Collision checks against placed objects every substep
    (`surgical_operative_exposure.py` `check_motion`,
    `surgical_field_dressing.py` `check_loaded_step`). Cache object envelopes per
@@ -209,6 +210,33 @@ by a function-level profile on the real case):
 5. Fixed cost per action: two state-id digests (about 55 ms each), a transition
    clone (about 100 ms) and the cache writer re-encoding the whole state.
 6. `view()` and `observe()` deep-copy observations (live runs only).
+
+**Batch 2: field tick and occupancy lookups (November 30).** The overflow pass
+visits only cells over capacity (plus later cells that received fluid), in
+the original order, with stride neighbours and one batched occupancy query
+per substep; posture relaxation decides its choices in arrays; the exposed
+patch uses stride neighbours; a shifted occupancy that has answered a grid's
+worth of cells keeps its whole value array. Every original stays selectable
+with `RESECTIONLAB_REFERENCE_PATHS=fields,occupancy-lookup,fluid-relax,exposed-patch`
+(`src/resectionlab/reference_paths.py`), and `tests/test_surgical_field_tick_speed.py`
+compares the two paths substep by substep, on generated scenes and on the
+real checkpoints. Benchmarks on the same workloads (outputs in
+`testcases/outputs/engine-speed-20261130/batch2/`; the tree also held the
+concurrent engine-core work, so "reference" switches only these paths back):
+
+| Workload | Baseline | Batch 2 paths on reference | After | Simulated s per wall s |
+| --- | ---: | ---: | ---: | ---: |
+| B debulk, 15 actions from 1,184 | 60.6 s | not run | 24.0 s | 0.58 → 1.45 |
+| C field, 15 from 1,243 | 58.5 s | 57.5 s | 15.3 s | 0.11 → 0.43 |
+| D late park, 15 from 1,513 | 237.2 s | 209.5 s | 42.2 s | 0.047 → 0.26 |
+| E haemostasis, 9 from 1,807 | 103.5 s | not run | 14.6 s | 0.040 → 0.28 |
+
+All 54 recorded state ids matched; peak RSS stayed at 660–715 MB. In the D
+profile after both batches (64 s), the field tick is 31 percent (overflow pass
+16, posture relaxation 11); `touched` 19, the lattice tick 18, the rollback
+checkpoint 11 and the occupancy cache key 10 percent. The shifted occupancy
+rebuild (`surgical_brain_shift.py` `occupancy`, 16 percent of B) still loops in
+Python over the 17,700 locally displaced cells.
 
 **Tools that exist and are tested:**
 
