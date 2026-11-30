@@ -79,7 +79,13 @@ def publish_saved_checkpoint(session, toolbox):
 
 def _verified_cache(session):
     from .surgical_verified_cache import VerifiedSurgicalCache
-    return VerifiedSurgicalCache(directory=_cache_directory(session, 'verified'))
+    from .surgical_segmented_verification import configured_snapshots
+    cache = VerifiedSurgicalCache(directory=_cache_directory(session, 'verified'))
+    # A followed live engine writes a compact snapshot every N actions (default 50) beside the cache, so a later
+    # verification of the recording can run in segments. session.surgical_snapshot_every = 0 disables it.
+    cache.snapshots = configured_snapshots(_cache_directory(session, 'snapshots'),
+                                           getattr(session, 'surgical_snapshot_every', None))
+    return cache
 
 
 def _replay_progress(progress, *, interval=0.5, clock=time.monotonic):

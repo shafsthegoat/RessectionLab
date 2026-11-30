@@ -1,7 +1,10 @@
 """Disposable local acceleration for independently replay-verified archives.
 
 Native checkpoints are never trusted by this module on their own. Only the
-engine's successful canonical restore path can publish a signed cache entry.
+engine's successful canonical restore path, or a segmented verification whose
+every segment and seam passed (``surgical_segmented_verification``, the same
+step loop), can publish a signed cache entry; partial heads of such a run are
+published as ``canonical-replay-partial`` entries.
 The private local key authenticates cached history and every state blob; source,
 complete native snapshot and loaded implementation identities bind each entry.
 No pickle or executable serialization is used. Missing/invalid entries fall back
@@ -369,6 +372,7 @@ class VerifiedSurgicalCache:
         self.directory = Path(directory) if directory is not None else DEFAULT_DIRECTORY
         self.max_disk_bytes = max_disk_bytes
         self.hits = self.misses = self.publications = 0
+        self.snapshots = None  # Optional SnapshotStore written by followed live engines.
         self.last_skip = None
         self.last_miss = None
         self.last_hit = None
@@ -663,11 +667,87 @@ class VerifiedSurgicalCache:
                 if pending.stat().st_mtime < time.time() - 86400:
                     shutil.rmtree(pending, ignore_errors=True)
 
-    def _pending(self):
+    def _pending(self, owner_pid=None):
+        """A private staging directory, swept once its owner process has gone (a verifier's parent owns its workers')."""
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         pending = Path(tempfile.mkdtemp(prefix='.pending-', dir=self.directory))
         pending.chmod(0o700)
-        (pending / 'owner.pid').write_text(str(os.getpid()))
+        (pending / 'owner.pid').write_text(str(owner_pid or os.getpid()))
         return pending
+
+    # -- reading entries for segmented verification ----------------------------------------------
+
+    def _manifest(self, name, key=None):
+        """The authenticated manifest of a published entry."""
+        key = key or self._key()
+        entry = self.directory / name
+        if not name.startswith('entry-') or entry.is_symlink() or not entry.is_dir():
+            raise ValueError('Unknown verified cache entry')
+        compressed = _read(entry / 'manifest.json.gz', self.max_file_bytes)
+        signature = _read(entry / 'manifest.mac', 64)
+        if not hmac.compare_digest(signature, hmac.digest(key, compressed, 'sha256').hex().encode()):
+            raise ValueError('Verified cache manifest authentication failed')
+        manifest = _decode(compressed)
+        if manifest.get('schema') != SCHEMA or len(manifest['states']) != len(manifest['history']) + 1:
+            raise ValueError('Verified cache manifest differs')
+        return entry, manifest
+
+    def read_entry_position(self, name, position):
+        """(state, stateId, history[:position], implementation) at ``position`` of an authenticated entry, of any
+        implementation. The caller must still check the state's digest against its own recorded id."""
+        entry, manifest = self._manifest(name)
+        if type(position) is not int or not 0 <= position < len(manifest['states']):
+            raise ValueError('Invalid verified history position')
+        blob = manifest['states'][position]
+        compressed = _read(entry / blob['file'], self.max_file_bytes)
+        if hashlib.sha256(compressed).hexdigest() != blob['sha256']:
+            raise ValueError('Verified cache state authentication failed')
+        state = _restore_state(entry, _decode(compressed), self.max_file_bytes)
+        return state, blob['stateId'], manifest['history'][:position], manifest['implementation']
+
+    def read_entry_history(self, name, count):
+        """The first ``count`` authenticated history rows of an entry."""
+        return self._manifest(name)[1]['history'][:count]
+
+    def link_entry_states(self, *, source_entry, count, destination):
+        """Hard-link an entry's parts and state descriptors 0..count into ``destination``; returns their blobs."""
+        entry, manifest = self._manifest(source_entry)
+        for path in entry.iterdir():
+            if path.name.startswith('part-') and not (destination / path.name).exists():
+                os.link(path, destination / path.name)
+        blobs = []
+        for position, blob in enumerate(manifest['states'][:count + 1]):
+            name = f'head-{position}.json.gz'
+            os.link(entry / blob['file'], destination / name)
+            blobs.append({'file': name, 'sha256': blob['sha256'], 'stateId': blob['stateId']})
+        return blobs
+
+    def remove_partial(self, name):
+        """Delete a partial head entry (and its proof) once a longer seal of the same run supersedes it."""
+        summary = self.summaries().get(name, {})
+        if (summary.get('provenance') or {}).get('provenance') != 'canonical-replay-partial':
+            return False
+        with self._locked():
+            shutil.rmtree(self.directory / name, ignore_errors=True)
+            (self.directory / f'proof-{name}.json').unlink(missing_ok=True)
+        return True
+
+    def remove_partials(self, scene_identity, record, keep=None):
+        """Delete this implementation's partial heads of ``record`` once ``keep`` holds all of it."""
+        fingerprint = implementation_fingerprint()
+        context = record_context(record)
+        chain = None
+        removed = []
+        for name, summary in self.summaries().items():
+            if (name == keep or 'unreadable' in summary or summary.get('sceneId') != scene_identity
+                    or summary.get('contextDigest') != context or summary.get('implementation') != fingerprint
+                    or (summary.get('provenance') or {}).get('provenance') != 'canonical-replay-partial'):
+                continue
+            count = len(summary['stateIds']) - 1
+            chain = chain or action_chain(record, context)
+            if count < len(chain) and summary['chain'][count] == chain[count] and self.remove_partial(name):
+                removed.append(name)
+        return removed
 
     def _begin_replay(self, engine, record, check=None):
         """Internal staging only. No signature exists before restore validates."""
@@ -903,6 +983,11 @@ class _ReplayWriter:
             return  # Not a continuation of a captured state, or already captured.
         # The committed step's stateAfter is the id of this unchanged state.
         self.capture(engine, state_id=engine.history[-1].get('stateAfter'))
+        snapshots = getattr(self.owner, 'snapshots', None)
+        if snapshots is not None and not self.closed:
+            # Compact periodic snapshots let any later verification of this recording run in segments
+            # (surgical_segmented_verification); they are untrusted until a verifier checks them.
+            snapshots.after_live_step(engine)
 
     def publish_live(self, engine, record):
         """Publish the followed engine's current history for a saved checkpoint record. Returns the entry or None."""
