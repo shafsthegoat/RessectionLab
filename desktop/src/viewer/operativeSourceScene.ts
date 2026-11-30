@@ -685,17 +685,24 @@ type FieldWallState = {n: number; owner: Uint16Array; regions: SurgicalView['sce
   sent: {removed: Set<number>; partial: Map<number, string>; emptied: Set<number>};
   target: {removed: ReadonlySet<number>; partial: Map<number, string>; rows: Record<string, number[]>; emptied: Set<number>} | null;
   pendingFilms?: {sites: OozeSite[]; down: number[]}; seq: number; inFlight: number; sentAt: Map<number, {at: number; diffMs: number; cells: number}>};
-type FieldBackend = {update(seq: number, change: FieldCoreUpdate): void; dispose(): void};
+type FieldBackend = {update(seq: number, change: FieldCoreUpdate, sync?: boolean): void; dispose(): void};
 /** The field wall's worker in a browser; the same core run synchronously where there is no Worker (tests). */
 function fieldBackend(init: FieldCoreInit, onResult: (seq: number, result: CoreResult) => void): FieldBackend {
   if (typeof Worker !== 'undefined' && typeof window !== 'undefined') {
     const worker = new Worker(new URL('./removalFieldWall.worker.ts', import.meta.url), {type: 'module'});
+    worker.postMessage({type: 'init', init});
+    // The first build of a wall is synchronous (part of opening the state, so the pool and wet coat are built on
+    // it); the worker builds the same resident state and its reply to that request is dropped.
+    let first: FieldWallCore | null = new FieldWallCore(init), dropped = -1;
     worker.onmessage = (event: MessageEvent<{seq: number; result?: CoreResult; error?: string}>) => {
       if (event.data.error) { console.error('removal-field wall worker:', event.data.error); return; }
+      if (event.data.seq === dropped) return;
       onResult(event.data.seq, event.data.result!);
     };
-    worker.postMessage({type: 'init', init});
-    return {update: (seq, change) => worker.postMessage({type: 'update', seq, change}), dispose: () => worker.terminate()};
+    return {update: (seq, change, sync) => {
+      worker.postMessage({type: 'update', seq, change});
+      if (sync && first) { dropped = seq; const result = first.update(change); first = null; onResult(seq, result); }
+    }, dispose: () => worker.terminate()};
   }
   const core = new FieldWallCore(init);
   return {update: (seq, change) => onResult(seq, core.update(change)), dispose: () => {}};
@@ -2171,7 +2178,7 @@ export class OperativeSourceScene {
     const seq = ++fw.seq;
     fw.inFlight++;
     fw.sentAt.set(seq, {at: performance.now(), diffMs: performance.now() - t0, cells: removedAdded.length + removedDropped.length + rows.length});
-    fw.backend.update(seq, {removedAdded, removedDropped, partial: rows, emptiedAdded, emptiedDropped, ...(films ? {films} : {})});
+    fw.backend.update(seq, {removedAdded, removedDropped, partial: rows, emptiedAdded, emptiedDropped, ...(films ? {films} : {})}, !fw.piece);
   }
   /** Apply a worker result: GPU sub-ranges of the changed chunks, the clip blocks, depth when the mouth moved. */
   private applyField(seq: number, result: CoreResult) {
