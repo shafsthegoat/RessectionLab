@@ -200,6 +200,73 @@ def write_frozen_display_state(session, out_dir, position=None, *, case_path, re
     return identity
 
 
+ASSEMBLED_LABEL = ('Frozen display state assembled from an engine-state dump, not recorded bridge replies, '
+                   'not replay-verified')
+
+
+def assemble_frozen_display_state(package, out_dir, *, requests=None):
+    """A frozen display state of a saved package's own checkpoint, with no replay.
+
+    ``loadCase``, ``ping``, ``listRuns`` and ``operativeSourceSurfaces`` are the bridge's own replies from a
+    short-lived session (none of them replays). The rehearsal ``inspect`` reply is ASSEMBLED: the view of
+    the engine state restored from the package checkpoint, with the bridge's display fields, a practice
+    timeline indexed from the package receipt (``<package>.json``), and the bridge's own fields
+    (planning admission, practice episode, practice metrics). It is labelled as assembled throughout.
+    """
+    from resectionlab.desktop_bridge import BridgeSession, _Request
+    from resectionlab.imaging import load_case, read_case_artifacts
+    from resectionlab import surgical_practice as practice
+    from resectionlab.surgical_bridge import _practice_timeline
+    from resectionlab.surgical_planning_admission import planning_admission
+    from resectionlab.surgical_verified_cache import implementation_fingerprint
+    package = Path(package).resolve()
+    out = Path(out_dir).resolve()
+    if out.exists() and any(out.iterdir()):
+        raise ValueError(f'Choose an empty frozen state directory: {out}')
+    recorder = _Recorder(out)
+    template = json.loads((Path(requests) if requests else FROZEN_REQUESTS).read_text())
+    with tempfile.TemporaryDirectory(prefix='frozen-assemble-') as scratch:
+        session = BridgeSession(Path(scratch))
+        try:
+            loaded = recorder.run(session, 'loadCase', {'path': str(package)})
+            context = {'caseHash': loaded['caseHash'], 'casePath': str(package)}
+            for request in template['requests']:
+                recorder.run(session, request['op'], _substitute(request['args'], context))
+        finally:
+            session.close()
+    engine, position = _restore(package, None)
+    record = read_case_artifacts(package)['surgical_toolbox']
+    receipt = json.loads(package.with_suffix('.json').read_text())
+    if receipt['finalId'] != engine.state_id or receipt['position'] != position:
+        raise ValueError('The package receipt does not describe its checkpoint')
+    history = [{k: row[k] for k in ('stateBefore', 'stateAfter', 'status', 'reason', 'completedFraction', 'elapsedSeconds',
+                                    'action', 'events') if k in row} for row in receipt['actions']]
+    timeline = _practice_timeline(history, position)
+    view = _with_display_fields(engine, engine.view(include_history=False))
+    view['history'] = timeline[:position]
+    branch = record['branchId']
+    result = {'caseHash': loaded['caseHash'], 'view': view, 'outcome': None,
+              'planningAdmission': planning_admission(engine.scene, engine.protection), 'changed': False,
+              'timeline': timeline, 'previousScenes': [], 'branchId': branch, 'position': position, 'fullCase': None,
+              'branches': [{'id': k, 'steps': len(v['actions']), 'parent': record.get('parents', {}).get(k)}
+                           for k, v in record['branches'].items()],
+              'practiceAdmission': practice.refusal(ASSEMBLED_LABEL)}
+    if branch in record.get('practiceEpisodes', {}):
+        result['practiceEpisode'] = record['practiceEpisodes'][branch]
+        result['practiceMetrics'] = practice.metrics(engine, load_case(package))
+    wire = json.loads(json.dumps(result, allow_nan=False))
+    inspect_args = _substitute(template['inspect'], {'caseHash': loaded['caseHash']})
+    recorder.replies.append({'op': 'surgicalRehearsal', 'args': inspect_args, 'events': [{'event': 'started'}, {'event': 'result', 'result': wire}]})
+    identity = {'caseHash': loaded['caseHash'], 'stateId': engine.state_id, 'position': position, 'branchId': branch,
+                'sceneId': engine.scene.identity, 'implementation': implementation_fingerprint(), 'assembled': True,
+                'provenance': f'{ASSEMBLED_LABEL}: checkpoint of {package} restored without replay on '
+                              f'{datetime.datetime.now(datetime.timezone.utc).isoformat()}'}
+    manifest = {'schema': FROZEN_SCHEMA, 'label': ASSEMBLED_LABEL, **identity, 'replies': recorder.replies}
+    (out / 'manifest.json').write_text(json.dumps(manifest, allow_nan=False) + '\n')
+    (out / 'case.ressectionlab').write_text('frozen display state stub; see manifest.json\n')
+    return identity
+
+
 def _frozen_cli(args):
     """One open of PACKAGE, then one frozen state per position (``--positions`` writes DIR/action-N)."""
     from resectionlab.desktop_bridge import BridgeSession, _Request
@@ -231,8 +298,12 @@ def main(argv=None):
     parser.add_argument('--frozen-state', type=Path, help='write a frozen display state (bridge replies) here instead')
     parser.add_argument('--cache-root', type=Path, help='verified surgical cache root for --frozen-state (warm open)')
     parser.add_argument('--positions', help='comma-separated positions for --frozen-state (one open, DIR/action-N each)')
+    parser.add_argument('--assemble', action='store_true', help='with --frozen-state: assemble the package checkpoint (no replay, labelled assembled)')
     parser.add_argument('--allow-cold-replay', action='store_true', help='with --cache-root: replay on a cache miss')
     args = parser.parse_args(argv)
+    if args.frozen_state and args.assemble:
+        print(json.dumps(assemble_frozen_display_state(args.package, args.frozen_state)))
+        return
     if args.frozen_state:
         return _frozen_cli(args)
     if args.out is None:

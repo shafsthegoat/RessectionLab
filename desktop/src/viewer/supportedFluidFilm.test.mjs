@@ -158,6 +158,6 @@ test('a recorded pool is drawn as a level sheet at its free-surface height over 
   }
   assert.ok(area > 25 && area < 49, String(area));
   // A tenth blood is nearly opaque, darker red; a small pool is left to the wet coat.
-  assert.ok(mesh.material.opacity > .8 && mesh.material.color.r > mesh.material.color.g * 3);
+  assert.ok(mesh.material.opacity >= .75 && mesh.material.opacity <= .8 && mesh.material.color.r > mesh.material.color.g * 3);
   assert.equal(poolSurface({...view, displayFieldPoolsV1: {...view.displayFieldPoolsV1, pools: [{...view.displayFieldPoolsV1.pools[0], cells: POOL_SURFACE_MIN_CELLS - 1}]}}, .15), null);
 });

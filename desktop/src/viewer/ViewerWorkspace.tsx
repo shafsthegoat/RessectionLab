@@ -452,6 +452,8 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
         },
       );
       engine.current = renderer;
+      // Frozen-state studio only: a handle for visual bisection (see VolumeRenderer.debugHide).
+      if(document.documentElement.dataset.frozenState!==undefined)(window as unknown as {rlFrozenRenderer?:VolumeRenderer}).rlFrozenRenderer=renderer;
       setGraphicsLost(false);
       setReady(true);
       setExportStatus('');

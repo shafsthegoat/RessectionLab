@@ -267,7 +267,11 @@ count and pick:
   level free surface at its recorded height, normal to gravity, over the
   pool's top layer of wet cells (footprint low-passed and cut along its smooth
   contour), tinted by Beer-Lambert from the ledger's blood share and as opaque
-  as that share makes a few millimetres of fluid (`poolSurface`). With source surfaces the scenario layer's ooze beads
+  as that share makes a few millimetres of fluid, at most 0.8, so the wall under it stays faintly visible
+  (`poolSurface`). Its colour is darkened as seen in a deep cavity, and a fine normal ripple breaks the
+  coaxial lamp's reflection into glints. In a lateral position the sheet faces the microscope along gravity.
+  As a smooth plane it reflected the lamp as one flat cream-white region around the cavity mouth (action
+  1243, found with the frozen-state studio). With source surfaces the scenario layer's ooze beads
   are not drawn. The wet coat's opacity is averaged per vertex, deepens toward
   the lowest point along gravity, and carries a fine normal ripple so the lamp
   gives glints, not a square highlight (roughness 0.3, no clearcoat: one soft
@@ -453,7 +457,8 @@ names what it is.
   teaching audit can tint these pools by the overall share of deposited blood.
 - **Injury** (`surgicalInjuryV1`): contused cells darken toward plum and walls
   of lacerated (torn-out) cells take a ragged dark-red margin, sampled at the
-  tissue's rest position.
+  tissue's rest position. The margin's raggedness is smooth value noise. A hash of whole 0.4-cell
+  blocks drew it as a red checkerboard on the pia beside the cavity mouth (action 1243).
 - **Teaching audit tip proximity**: the nearest tract and vessel to the working tip, from the
   layer masks on the scene grid (removed cells skipped, the tip carried back
   through the displayed brain shift), within 20 mm, labelled estimated.

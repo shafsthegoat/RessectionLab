@@ -105,3 +105,18 @@ def test_frozen_state_holds_the_bridge_replies_of_one_position_and_restores_the_
                                       check=True, capture_output=True, text=True).stdout)
     assert reply['event'] == 'result' and reply['result']['view']['stateId'] == expected['view']['stateId']
     assert reply['result']['position'] == 1
+
+
+def test_assembly_refuses_a_checkpoint_it_cannot_reproduce(two_state_case, tmp_path, monkeypatch):
+    """An assembled state comes only from a checkpoint whose restored state id matches its record."""
+    session, package, case_hash = two_state_case
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from dump_drawn_material_state import ASSEMBLED_LABEL, assemble_frozen_display_state
+    assert 'not recorded bridge replies' in ASSEMBLED_LABEL and 'not replay-verified' in ASSEMBLED_LABEL
+    live = run(session, 'surgicalRehearsal', caseHash=case_hash, command='inspect', practiceHistory='selected')
+    package.with_suffix('.json').write_text(json.dumps({'finalId': live['view']['stateId'], 'position': live['position'],
+                                                        'actions': live['timeline']}))
+    # This fixture's scene is built by the test, not from the saved case, so its checkpoint cannot be restored
+    # from the package alone: the assembler must refuse rather than write a state it did not reproduce.
+    with pytest.raises(SystemExit, match='restored state id differs'):
+        assemble_frozen_display_state(package, tmp_path / 'assembled', requests=template(tmp_path))

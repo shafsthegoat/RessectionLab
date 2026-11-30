@@ -344,12 +344,16 @@ export class TissueMarks {
           float bruise=smoothstep(.08,.45,mark.r);
           diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*vec3(.5,.24,.36),.85*bruise);
           // Torn wall: a ragged dark-red margin where lacerated cells were torn out.
-          float grain=fract(sin(dot(floor(vMarkVoxel*2.5),vec3(12.9898,78.233,37.719)))*43758.5453);
+          // Smooth value noise (a hash of whole cells drew a checkerboard of 0.4-cell squares).
+          vec3 gc=floor(vMarkVoxel*2.5),gf=fract(vMarkVoxel*2.5);gf=gf*gf*(3.-2.*gf);
+          #define MARK_HASH(o) fract(sin(dot(gc+o,vec3(12.9898,78.233,37.719)))*43758.5453)
+          float grain=mix(mix(mix(MARK_HASH(vec3(0,0,0)),MARK_HASH(vec3(1,0,0)),gf.x),mix(MARK_HASH(vec3(0,1,0)),MARK_HASH(vec3(1,1,0)),gf.x),gf.y),
+                          mix(mix(MARK_HASH(vec3(0,0,1)),MARK_HASH(vec3(1,0,1)),gf.x),mix(MARK_HASH(vec3(0,1,1)),MARK_HASH(vec3(1,1,1)),gf.x),gf.y),gf.z);
           float torn=smoothstep(.08,.4,mark.g)*(.45+.55*grain);
           diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.30,.04,.04),torn);
         }`);
     };
-    material.customProgramCacheKey=()=>key+'/injury-marks-v1';material.needsUpdate=true;
+    material.customProgramCacheKey=()=>key+'/injury-marks-v2';material.needsUpdate=true;
   }
   dispose(){this.uniforms.uMarks.value?.dispose();this.uniforms.uMarks.value=null;this.uniforms.uMarksOn.value=false;this.key='';}
 }

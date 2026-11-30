@@ -126,11 +126,23 @@ export function poolSurface(view:SurgicalView,fraction:number|null){
   const geometry=new THREE.BufferGeometry();
   geometry.setAttribute('position',new THREE.BufferAttribute(voxel,3));geometry.setIndex(indices);geometry.computeVertexNormals();
   // Seen in a deep cavity under the lamp's falloff: the mixture's colour, darkened.
-  const tint=fraction===null?new THREE.Color(CLEAR_FLUID):fluidTint(fraction,2.5).multiplyScalar(.55);
+  const tint=fraction===null?new THREE.Color(CLEAR_FLUID):fluidTint(fraction,2.5).multiplyScalar(.3);
   // A few millimetres of the mixture: nearly opaque at a tenth blood, a clear sheen when clear.
-  const opacity=fraction===null?.28:Math.min(.93,1-Math.exp(-(.35+14*fraction)));
-  const material=new THREE.MeshPhysicalMaterial({color:tint,transparent:true,opacity,depthWrite:false,roughness:.22,metalness:0,clearcoat:0,
+  const opacity=fraction===null?.28:Math.min(.8,1-Math.exp(-(.35+14*fraction)));
+  const material=new THREE.MeshPhysicalMaterial({color:tint,transparent:true,opacity,depthWrite:false,roughness:.06,metalness:0,clearcoat:0,
     specularIntensity:.6,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
+  // A liquid surface is never a perfect plane: a fine ripple breaks the coaxial lamp's reflection into glints
+  // instead of one flat white sheet (the surface faces the microscope along gravity in a lateral position).
+  const previous=material.onBeforeCompile;
+  material.onBeforeCompile=(shader,renderer)=>{
+    previous.call(material,shader,renderer);
+    shader.vertexShader='varying vec3 vPoolRest;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvPoolRest=position;');
+    shader.fragmentShader='varying vec3 vPoolRest;\nfloat poolHash(vec3 q){q=fract(q*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}\n'+
+      'float poolNoise(vec3 p){vec3 c=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mix(poolHash(c),poolHash(c+vec3(1,0,0)),f.x),mix(poolHash(c+vec3(0,1,0)),poolHash(c+vec3(1,1,0)),f.x),f.y),mix(mix(poolHash(c+vec3(0,0,1)),poolHash(c+vec3(1,0,1)),f.x),mix(poolHash(c+vec3(0,1,1)),poolHash(c+vec3(1,1,1)),f.x),f.y),f.z);}\n'+
+      shader.fragmentShader.replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
+      normal=normalize(normal+.35*(vec3(poolNoise(vPoolRest*1.7),poolNoise(vPoolRest*1.7+7.),poolNoise(vPoolRest*1.7+19.))-.5));`);
+  };
+  material.customProgramCacheKey=()=>'field-pool-surface-v1';
   const mesh=new THREE.Mesh(geometry,material);
   mesh.name='field:pool-surface';mesh.raycast=()=>{};mesh.renderOrder=3;
   placeInSourceFrame(mesh,view.scene.affine);

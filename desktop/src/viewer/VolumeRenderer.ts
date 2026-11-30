@@ -371,6 +371,16 @@ export class VolumeRenderer {
     this.requestRender(false);
   });
   private readonly onLayout=()=>{this.paneBounds=null;this.requestRender();};
+  /** Frozen-state studio only (visual bisection): list the drawn objects, or hide those whose name matches
+   * `pattern` (null shows them again). No effect on the state or any engine data. */
+  debugObjects(){const names:Record<string,number>={};this.scene.traverseVisible(o=>{if((o as THREE.Mesh).isMesh||(o as THREE.Line).isLine)names[o.name||'(unnamed)']=(names[o.name||'(unnamed)']??0)+1;});return names;}
+  private debugHidden:THREE.Object3D[]=[];
+  debugHide(pattern:string|null){
+    // Layers, not visibility: the operative display rewrites `visible` every frame.
+    for(const o of this.debugHidden)o.layers.enable(0);this.debugHidden=[];
+    if(pattern){const test=new RegExp(pattern);this.scene.traverse(o=>{if(test.test(o.name)){o.layers.disable(0);this.debugHidden.push(o);}});}
+    this.requestRender();return this.debugHidden.map(o=>o.name);
+  }
   private readonly onScroll=(event:Event)=>{
     if(event.target===document||event.target===window||(event.target instanceof HTMLElement&&event.target.contains(this.container)))this.onLayout();
   };
