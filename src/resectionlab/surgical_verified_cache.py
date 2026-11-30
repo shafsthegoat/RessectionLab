@@ -774,17 +774,19 @@ class VerifiedSurgicalCache:
             return None
 
     def _follow_from_entry(self, engine, entry, manifest, count, key, fingerprint):
-        """Seed a live writer from a published entry: its first ``count + 1`` states, hard-linked."""
+        """Seed a live writer from a published entry: its first ``count + 1`` states.
+
+        They are hard-linked from the entry when the writer first publishes,
+        not at the open: linking every part of a long operation took seconds
+        of a warm open. If the entry is gone by then, that publication is
+        skipped with its reason.
+        """
         try:
             self._sweep_pending()
             pending = self._pending()
             writer = _ReplayWriter(self, pending, key, fingerprint, None)
             writer.components = last_components()
-            for path in entry.iterdir():
-                if path.name.startswith('part-'):
-                    os.link(path, pending / path.name)
-            for blob in manifest['states'][:count + 1]:
-                os.link(entry / blob['file'], pending / blob['file'])
+            writer.base = (entry, [dict(blob) for blob in manifest['states'][:count + 1]])
             writer.states = [dict(blob) for blob in manifest['states'][:count + 1]]
             writer.verified_through = min(count, manifest.get('replayVerifiedThrough', len(manifest['history'])))
             writer.follow(engine)
@@ -806,6 +808,22 @@ class _ReplayWriter:
         # thousands of part files of a long episode made capture quadratic.
         self._used = None
         self._writes_since_count = 0
+        self.base = None  # (entry, state blobs) still to be hard-linked from a published entry.
+
+    def _materialize_base(self):
+        """Hard-link the seeding entry's parts and states into this writer's directory (once)."""
+        if self.base is None:
+            return
+        entry, blobs = self.base
+        for path in entry.iterdir():
+            if path.name.startswith('part-'):
+                try:
+                    os.link(path, self.directory / path.name)
+                except FileExistsError:
+                    pass  # Content-addressed: the same bytes were captured here already.
+        for blob in blobs:
+            os.link(entry / blob['file'], self.directory / blob['file'])
+        self.base = None
 
     def abort(self, reason=None, **evidence):
         if reason is not None:
@@ -872,6 +890,7 @@ class _ReplayWriter:
         ``chain`` lists the captured state blobs of this history in order (default: the
         states captured so far); they are linked under their position names.
         """
+        self._materialize_base()
         count = len(engine.actions)
         chain = self.states[:count + 1] if chain is None else chain
         placed = [{**blob, 'file': f'{k}.json.gz'} for k, blob in enumerate(chain)]
