@@ -115,6 +115,74 @@ Actions remain the public engine operations with a slot, optional pose/path, dur
 
 Each microstep is checkpointed. An actual collision/error rolls back that microstep, retaining earlier completed microsteps. Work-limited bone dwell itself does not trigger that rollback. Preview operates on a cloned state; restore replays actions and verifies the resulting state identity and checkpoint. Fixed deformation residual time and all persistent physics ledgers are part of state. Solver tolerances and voxel approximations should be retained in any reproducibility claim.
 
+### Stepping revision 2: world clock and free flight
+
+Declared by a replayed `configure` action with `steppingRevision: 2` (needs the
+shared physical clock and this V2 profile; refused with vessel rods or the
+planar blade maneuver). Without it every recording replays unchanged.
+Implementation: `src/resectionlab/surgical_world_clock.py`, reached from
+`SurgicalEngine._execute` (trajectory loop) and the end of
+`_physical_substep_reference`.
+
+- **Motion clock** (revision 1's substeps, one per 0.333 mm or 0.1 s): guards
+  and refusals, injury admission (blunt dose `force·dt`, laceration by travel),
+  tool effects, contact seconds, material exposure, drill and bipolar heat
+  (powers queued by a contact must be integrated over that substep's `dt`).
+- **World clock**, 10 Hz in simulated time from the declaration (integer tick
+  count in `state.worldClockV2`, so replay is deterministic): brain shift, the
+  tissue lattice (still its own 1/120 s fixed step with remainder), suction
+  support, occupancy and the post-deformation shaft recheck, the vascular graph
+  and the bleeding and fluid fields. The same simulated time gives the same
+  ticks whatever the tool does. The world lags the motion clock by less than
+  one period; an action's end state shows the world at its last tick.
+- **Broad phase.** For an inactive move or withdrawal with nothing held, no
+  other active hand, no protected clearance or cranial contract, and other
+  inserted hands touching no tissue, the swept covers of every substep up to
+  the next world tick are computed in one batch (native capsule kernel) and
+  read against the current occupancy, with vessel-lumen refinement where a
+  lumen section is in reach; the tool-pair test and the placed-object and
+  bone-rest checks run as in revision 1 (objects provably clear of the whole
+  run skip to the access-depth test). The contact-free prefix advances pose,
+  elapsed time and travel per substep with the same arithmetic; idle heat is
+  cooled over the run. From the first contact the revision-1 substep runs.
+  After each world tick the rest of the path is queried again against the new
+  occupancy. Guarantee kept: between world ticks occupancy can change only
+  through a contact, which the narrow phase handles; at each tick every shaft
+  is rechecked as before. A free-flight run is checkpointed once; any refusal
+  inside it restores that state and replays the run through the narrow phase,
+  so the stop pose, reason and injury admission are revision 1's.
+
+Law classification (revision 1): rate-based — bleeding source emission
+(`surgical_effects.py:418`), ooze (exact exponential, `surgical_vessel_bleeding.py`
+`tick`), vascular graph (LSODA over each interval, `surgical_vascular_graph.py:495`),
+lattice (fixed step and remainder, `surgical_deformation_v2.py:691`), brain shift
+(elapsed time, `surgical_brain_shift.py:536`), drill heat (exact exponential,
+`surgical_drilling_v2.py:83`), bipolar heat (implicit Euler, `surgical_bipolar_thermal.py:180`),
+posture relaxation (explicit Euler fraction `4 s⁻¹·dt`, `surgical_position.py:277`);
+instantaneous projections — fluid relocation out of material and overflow of
+over-capacity cells onto free neighbours with room (`surgical_effects.py:483`,
+`:546`), idempotent within a call; motion-based — injury travel, contact and
+exposure ledgers (`surgical_clock.py:130`, `:143`). No law advances per call:
+on the saved states, one simulated second of the field laws delivered as 10,
+100 or 667 calls differs by at most 9·10⁻⁵ of the liquid (L1, `fluid_probe.py`).
+The field laws are therefore reused unchanged at the world rate. The recorded
+liquid is not level for a structural reason, not a call-count one: every
+over-capacity cell (471 cells, 1,449 mm³ of excess at action 1,513) has only
+full free neighbours, and overflow moves excess one face into a cell with room,
+so pressure is never transmitted through a full column; relaxation moves only
+downhill and only for the 2,000 lowest-numbered wet cells (314 cells, 674 mm³
+never relax at 1,243). A hydrostatic (fill-and-spill) law would be its own
+versioned change.
+
+World-rate convergence (generated slug released on a cavity wall, 0.6 s;
+L1 distance of the liquid from the 160 Hz result): 13.7 % at 10 Hz, 5.6 % at
+20 Hz, 2.3 % at 40 Hz, 0.7 % at 80 Hz, exact conservation at every rate. 10 Hz
+is revision 1's own rate for every stationary action; it was chosen because
+any higher rate makes CUSA holds slower than revision 1 while the world tick
+costs about 31 ms in Python. The rate is an assumed-research discretisation.
+Measured speed and the matched real-case comparison are in
+[rehearsal performance](rehearsal-performance.md#stepping-revision-2-a-world-clock-beside-the-motion-clock-november-30).
+
 The focused drilling tests exercise zero-input behavior, force/RPM response, persistent work, conservative contact power, exact debris volume, energy balance, deterministic caps, frontier stopping, thermal partition invariance, and simultaneous-source thermal integration. End-to-end patient receipts are required in addition to these module-level tests.
 
 ## Patient run on this Mac (18 October 2026)

@@ -50,7 +50,7 @@ import numpy as np
 
 REVISION = 2
 FIELD = 'worldClockV2'
-RATE_HZ = 20
+RATE_HZ = 10
 FREE_FLIGHT_BATCH = 256
 
 

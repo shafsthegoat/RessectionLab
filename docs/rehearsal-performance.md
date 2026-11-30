@@ -527,6 +527,68 @@ metadata without re-digesting it: debulking 24.0 → 18.1 s, field control
 14.6 → 11.8 s and the first 120 actions from source 78.8 → 67.0 s, every
 state id reproduced.
 
+### Stepping revision 2: a world clock beside the motion clock (November 30)
+
+Revision 1 advances the whole world once per spatial substep of the moving
+tool (`max(ceil((distance + 40·angle) / 0.333 mm), ceil(duration / 0.1 s))`),
+so the cost of passive physics follows tool travel, not simulated time. An
+instrumented re-execution of the frozen workloads
+(`testcases/outputs/engine-speed-20261130/world-clock/measure_step1.py`,
+`step1-summary.txt`; walls inflated about 1.7× by the instrumentation) gave:
+
+| Workload | Substeps | Simulated s | Free flight (substeps / wall) | World work | dt median | World updates at 10 / 20 / 60 Hz |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| B debulk 1,184 | 360 | 34.8 | 0 % / 0 % | 56 % | 97 ms | 349 / 697 / 2,091 |
+| C field 1,243 | 509 | 6.5 | 95 % / 78 % | 68 % | 3.9 ms | 66 / 131 / 391 |
+| D late park 1,513 | 2,537 | 11.1 | 87 % / 75 % | 67 % | 1.2 ms | 111 / 222 / 665 |
+| E haemostasis 1,807 | 837 | 4.1 | 98 % / 82 % | 63 % | 3.1 ms | 41 / 82 / 246 |
+
+"Free flight" is an inactive move or withdrawal, nothing held, no other active
+instrument and no swept contact. World work is the field tick, lattice,
+vascular graph, thermal end steps, suction support and post-deformation shaft
+recheck. B is all CUSA holds already sampled at 10 Hz, so any world rate above
+10 Hz would make it slower; that fixed the declared rate.
+
+`surgical_world_clock.py` (opt-in `configure` with `steppingRevision: 2`) keeps
+the revision-1 substeps for everything coupled to a contact and moves passive
+physics onto a 10 Hz world clock; an inactive move is tested by one batched
+swept-cover query per world interval and its contact-free prefix advances
+kinematically (design and guarantees in
+[surgical physics V2](surgical-physics-v2.md#stepping-revision-2-world-clock-and-free-flight)).
+Matched comparison on forks of the saved checkpoints, revision 2 declared on
+the fork, the same recorded actions (`matched_run.py`, `compare_matched.py`,
+`*-compare.txt`):
+
+| Workload | Wall s rev 1 → 2 | Median / p95 / max per action (s) | Simulated s per wall s | Legacy substeps → world ticks |
+| --- | ---: | --- | ---: | ---: |
+| B debulk | 18.2 → 17.8 | 0.79/2.54/2.87 → 0.75/2.48/2.82 | 1.92 → 1.95 | 360 → 348 |
+| C field | 11.0 → 3.9 | 0.38/3.00/4.08 → 0.27/0.46/0.62 | 0.59 → 1.67 | 509 → 65 |
+| D late park | 34.8 → 7.3 | 0.63/7.80/15.80 → 0.37/1.03/1.18 | 0.32 → 1.51 | 2,537 → 110 |
+| E haemostasis | 11.3 → 3.9 | 0.66/3.34/3.91 → 0.45/0.80/0.86 | 0.36 → 1.06 | 837 → 41 |
+
+Every action status, reason and end pose, every removed cell, injury event,
+deformation node (0.0000 mm difference) and material-exposure ledger matched.
+The liquid differs by at most 0.2 mm³ of about 3,000 mm³ (B, C): the world
+clock lags the motion clock by less than one 0.1 s period, so the last
+fraction of a period of ooze has not yet been emitted (B: 0.21 mm³ less added,
+every ooze entry correspondingly smaller). Liquid balance is exact in both.
+Peak RSS 658–698 MB in both. Without the declaration the recorded ids are
+unchanged (A: 120 of 120 from source, B 15, C 15, D 15, E 9).
+
+The worst workload, E, runs at 1.06 simulated seconds per wall second: real
+time is reached, without margin. Profile of D under revision 2 (9.9 s
+profiled): a world tick costs about 31 ms (field tick 13, lattice 12, the rest
+vascular graph, occupancy and shaft recheck), 35 percent of the total; a
+narrow-phase contact substep about 6–7 ms of motion work (contacts, vessel-lumen
+refinement, rollback checkpoint 2.4 ms); the broad phase 15 ms per world
+interval, most of it the per-capsule vessel-lumen refinement when a lumen
+section lies within the run's bounds; state ids 0.7 s. The next step is a
+resident typed-array world state (fluid and debris as dense float arrays over
+the free cells, lattice nodes and velocities as arrays, occupancy as a
+revisioned integer raster) with a native field and lattice tick and a journaled
+rollback: that removes the 31 ms Python world tick (target under 3 ms, allowing
+20–40 Hz) and the per-substep checkpoint, and is what a 10× margin needs.
+
 ### EDEN1277 operative material queries on November 28
 
 Opening moves the scalp, bone flap and dura. The CUSA and suction need to

@@ -137,7 +137,7 @@ def test_world_evolution_depends_on_simulated_time_not_substep_count(force_narro
         held, added = conserved(engine)
         assert held == pytest.approx(added, abs=1e-9)
         states.append(fields(engine))
-    assert states[0]['ticks'] - base.state[world_clock.FIELD]['ticks'] == 8
+    assert states[0]['ticks'] - base.state[world_clock.FIELD]['ticks'] == 4
     assert states[0] == states[1] == states[2]
 
 
@@ -186,8 +186,9 @@ def test_field_laws_converge_in_the_world_rate():
     print('world-rate L1 error / total vs 160 Hz:', [round(e / total, 5) for e in errors])
     # First-order (explicit) relaxation: the error falls with the period.
     assert errors[0] > errors[1] > errors[2] > errors[3]
-    # The declared 20 Hz keeps the transient within 8 percent of the 160 Hz result (measured 5.6).
-    assert errors[1] / total < .08
+    # The declared 10 Hz (revision 1's own rate for stationary actions) keeps the
+    # transient within 15 percent of the 160 Hz result (measured 13.7).
+    assert errors[0] / total < .15
 
 
 def stop_comparison(make, act_on, narrow_only):
