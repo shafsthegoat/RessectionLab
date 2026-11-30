@@ -280,12 +280,8 @@ def _owners(engine, cover):
         return [], []
     occupancy = engine.occupancy()
     values = values_many(occupancy, cover).tolist()
-    memberships = getattr(occupancy, 'memberships', None) or {}
     spatial, sources, seen = [], [], set()
-    for cell, value in zip(cover.tolist(), values):
-        owners = memberships.get(cell)
-        if owners is None:
-            owners = (value - 1,) if value else ()
+    for cell, owners in zip(cover.tolist(), _cell_owners(occupancy, cover.tolist(), values)):
         for owner in owners:
             owner = int(owner)
             if owner not in seen:
@@ -295,8 +291,37 @@ def _owners(engine, cover):
     return spatial, sources
 
 
+def _cell_owners(occupancy, cells, values):
+    """Source owners of each raster cell, the same sets ``material_ids`` reports for that cell.
+
+    The scenario-shift occupancy is read through its member map directly; its
+    merged ``memberships`` property is rebuilt per occupancy and is not needed.
+    """
+    from .surgical_brain_shift import ShiftedOccupancy
+    if type(occupancy) is ShiftedOccupancy:
+        overrides, moved, cleared = occupancy._overrides, occupancy.moved, occupancy.cleared
+        members = occupancy._shift.members
+        result = []
+        for cell, value in zip(cells, values):
+            if cell in overrides:
+                result.append(tuple(overrides[cell]))
+            elif cell in moved:
+                result.append((value - 1,))
+            elif cell in members:
+                result.append(tuple(c for c in members[cell] if c not in cleared))
+            else:
+                result.append((value - 1,) if value else ())
+        return result
+    memberships = getattr(occupancy, 'memberships', None) or {}
+    return [tuple(memberships[cell]) if cell in memberships else ((value - 1,) if value else ())
+            for cell, value in zip(cells, values)]
+
+
+SPARED_CODE = -2
+
+
 def _kind_table(engine):
-    """Label -> index into cusa_v4.FRAGMENTABLE, or -1 (cached per profile object)."""
+    """Label -> index into cusa_v4.FRAGMENTABLE, SPARED_CODE for V4 spared kinds, else -1 (cached per profile)."""
     from . import surgical_cusa_v4 as cusa_v4
     p = cusa_v4.profile(engine)
     cached = engine.__dict__.get('_removal_field_kinds')
@@ -308,8 +333,19 @@ def _kind_table(engine):
         kind = cusa_v4._region_kind(p, region)
         if kind in cusa_v4.FRAGMENTABLE:
             table[int(region['id'])] = cusa_v4.FRAGMENTABLE.index(kind)
+        elif kind in cusa_v4.SPARED:
+            table[int(region['id'])] = SPARED_CODE
     engine.__dict__['_removal_field_kinds'] = (p, engine.scene, table)
     return table
+
+
+def spared_cells(engine, cells):
+    """The V4 spared-kind (vessel, dura, membrane) cells among ``cells``, in their given order."""
+    cells = [int(cell) for cell in cells]
+    if not cells:
+        return []
+    codes = _kind_table(engine)[engine.scene.labels.ravel()[np.asarray(cells, dtype=np.int64)]]
+    return [cell for cell, code in zip(cells, codes.tolist()) if code == SPARED_CODE]
 
 
 def _tract_table(engine):

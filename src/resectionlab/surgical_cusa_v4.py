@@ -448,15 +448,20 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None):
     position = _position(position)
     if type(active) is not bool:
         raise ValueError('CUSA_V4_EFFECTIVE_ACTIVATION_MUST_BE_BOOLEAN')
-    ids = _ordered_contacts(engine, cells, position)
     sweep = None
     if removal_field.enabled(engine):
-        # The field carves the swept tip; V4 raster contacts keep only the spared kinds.
+        # The field carves the swept tip; V4 raster contacts keep only the spared kinds,
+        # in the V4 order (the sort key is per cell, so the subset keeps its order).
+        for cell in cells:
+            if not isinstance(cell, (int, np.integer)) or isinstance(cell, (bool, np.bool_)) or not 0 <= cell < engine.scene.labels.size:
+                raise ValueError('INVALID_CUSA_V4_SOURCE_CELL')
+        spared = removal_field.spared_cells(engine, cells)
+        ids = _ordered_contacts(engine, spared, position) if spared else []
         previous = engine.state['slots'][key]['position'] if key in engine.state['slots'] else position
         sweep = removal_field.plan(engine, previous, position)
-        protected = (sweep.cells | {cell for cell in ids if _kind(engine, p, cell) in SPARED}).intersection(
-            getattr(engine, '_protected_ids', ()))
+        protected = (sweep.cells | set(ids)).intersection(getattr(engine, '_protected_ids', ()))
     else:
+        ids = _ordered_contacts(engine, cells, position)
         protected = set(ids).intersection(getattr(engine, '_protected_ids', ()))
     if protected:
         from . import surgical_injury as injury
