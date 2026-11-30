@@ -425,6 +425,37 @@ def _stepping_declaration(args):
             **({'worldClockHz': rate} if rate is not None else {})}
 
 
+def _removal_field_declaration(args, stepping):
+    """The ``configure`` action that declares the sub-cell removal field (removalFieldV1), or None.
+
+    ``removalField`` is ``true`` (the default declaration) or a declaration (surgical_removal_field.validate).
+    Only a stepping-revision-2 episode may declare it: a legacy (revision 1) episode never switches model.
+    """
+    value = args.get('removalField')
+    if value is None or value is False:
+        return None
+    if stepping is None:
+        raise ValueError('REMOVAL_FIELD_REQUIRES_STEPPING_REVISION_2')
+    from . import surgical_removal_field as removal_field
+    if value is True:
+        value = removal_field.default_declaration()
+    elif not isinstance(value, dict):
+        raise ValueError('REMOVAL_FIELD_DECLARATION_INVALID')
+    return {'slot': 'left', 'operation': 'configure', 'removalField': copy.deepcopy(value)}
+
+
+def removal_field_display(engine):
+    """The declared removal model of this state (removalFieldV1), or None for whole-cell removal."""
+    from . import surgical_removal_field as removal_field
+    field = removal_field.state(engine) if type(getattr(engine, 'state', None)) is dict else None
+    if field is None:
+        return None
+    n = field['declaration']['subSamplesPerAxis']
+    return {'schema': 'resectionlab.removal-model.v1', 'model': removal_field.PROPERTY, 'revision': field['revision'],
+            'subSamplesPerAxis': n, 'fragmentationMarginMm': field['declaration']['fragmentationMarginMm'],
+            'label': f"Removal field · {n}×{n}×{n} sub-samples per cell"}
+
+
 def _resume_saved_engine(raw, scene_builder, resolve_branch_scene, check):
     """An engine at the saved branch endpoint, built from its embedded checkpoint state with no replay.
 
@@ -464,11 +495,18 @@ def _resume_saved_engine(raw, scene_builder, resolve_branch_scene, check):
     return engine, record, base_scene
 
 
-def _with_display_fields(engine, view, carried=frozenset()):
-    """Add the display fields; a field named in ``carried`` is the live client's unchanged value."""
+def _with_display_fields(engine, view, carried=frozenset(), reuse=None):
+    """Add the display fields; a field named in ``carried`` is the live client's unchanged value.
+
+    ``reuse`` holds the live client's values of display fields whose inputs did not change
+    (surgical_view_delta.DISPLAY_DEPENDS); they are rebuilt from those values with this view's state id.
+    """
     stepping = stepping_display(engine)
     if stepping is not None:
         view['steppingModelV1'] = stepping
+    removal = removal_field_display(engine)
+    if removal is not None:
+        view['removalModelV1'] = removal
     progress = cusa_progress_display(engine)
     if progress is not None:
         view['cusaProgressV1'] = progress
@@ -478,7 +516,9 @@ def _with_display_fields(engine, view, carried=frozenset()):
     injured = injury_display(engine)
     if injured is not None:
         view['surgicalInjuryV1'] = injured
-    vacancy = source_vacancy_display(engine, view)
+    held = (reuse or {}).get('sourceVacancyV1')
+    vacancy = ({**held, 'stateId': view['stateId']} if type(held) is dict and engine._operative and view.get('removed')
+               else source_vacancy_display(engine, view))
     if vacancy is not None:
         view['sourceVacancyV1'] = vacancy
     tip = navigation_tip_display(engine, view)
@@ -510,10 +550,11 @@ def _live_reply(session, result, delta, base, *, identity, record, engine, case,
             carried.append('timeline')
         result['viewDelta'] = {'schema': view_delta.SCHEMA, 'base': base.token, 'changed': delta['changed'],
                                'removed': delta['removed'], 'ledgers': delta['ledgers'], 'carried': carried,
-                               **{name: delta[name] for name in ('timeline', 'removedCells') if name in delta}}
+                               **{name: delta[name] for name in ('timeline', 'removedCells', 'patches',
+                                                                  'removalFieldV1Changed') if name in delta}}
     view_delta.remember(session, result, identity=identity, episode=record['branchId'], engine=engine, case=case,
                         held_view=held, observations=observations, timeline=timeline, position=record['position'],
-                        top=top)
+                        top=top, keys=delta.get('memo') if delta is not None else None)
 
 
 def display_receipt(entry):
@@ -703,6 +744,8 @@ def dispatch(session, operation, args, request, progress):
     if operation == 'surgicalRehearsal' and isinstance(args, dict) and args.get('command') in ('step', 'preview'):
         # One interactive action: the compiled backend's files are checked at its entry and exit
         # (native_backend.action_scope); its loaded code and bindings are still checked at every call.
+        # The scene's metadata is proved at its first check and again at the end, before the reply leaves
+        # (surgical_scene.metadata_scope); the bridge runs no foreign code in between.
         from . import native_backend
         from .surgical_scene import metadata_scope
         with native_backend.action_scope(), metadata_scope():
@@ -745,8 +788,6 @@ def _dispatch(session, operation, args, request, progress):
                                   request, progress)
     if operation == 'openBoundSurgicalReplay':
         _keys(args, {'collectionId', 'snapshotId', 'targetLayerId', 'approachId', 'path'})
-        # The scene's metadata is proved at its first check and again at the end, before the reply leaves
-        # (surgical_scene.metadata_scope); the bridge runs no foreign code in between.
         from .desktop_bridge import _path
         from .workspace_bundle import load_workspace
         from .surgical_study_replay import validate_saved_binding, verify_recording
@@ -849,15 +890,17 @@ def _dispatch(session, operation, args, request, progress):
         argument_keys.update({'expectedEpisodeId', 'guidedCueToken'})
     if args.get('command') == 'practice':
         argument_keys = {'caseHash', 'command', 'expectedStateId', 'branchId', 'position', 'checkpointSeal',
-                         'steppingRevision', 'worldClockHz'}
+                         'steppingRevision', 'worldClockHz', 'removalField'}
     if args.get('command') == 'resumeSavedState':
-        argument_keys = {'caseHash', 'command', 'expectedStateId', 'steppingRevision', 'worldClockHz'}
+        argument_keys = {'caseHash', 'command', 'expectedStateId', 'steppingRevision', 'worldClockHz', 'removalField'}
     if args.get('command') in (practice.MANUAL_COMMANDS - {'inspectArchive'}) | {'practice', 'resumeSavedState'}:
         argument_keys.add('practiceHistory')
     if args.get('command') in {'step', 'practice', 'resumeSavedState', 'inspect'}:
         # The live view delta (surgical_view_delta): a client that sends it receives tokened replies.
         argument_keys.add('viewBase')
     stepping_declaration = _stepping_declaration(args) if args.get('command') in {'practice', 'resumeSavedState'} else None
+    removal_declaration = (_removal_field_declaration(args, stepping_declaration)
+                           if args.get('command') in {'practice', 'resumeSavedState'} else None)
     if 'practiceHistory' in args and args['practiceHistory'] != 'selected':
         raise ValueError('Unknown practice history display mode')
     if args.get('command') == 'inspect':
@@ -1399,10 +1442,14 @@ def _dispatch(session, operation, args, request, progress):
         else:
             getattr(session, 'surgical_saved_state_resumes', {}).pop(identity, None)
         if stepping_declaration is not None:
-            # The child's first recorded action declares the model, so the episode replays under it.
+            # The child's first recorded actions declare the models, so the episode replays under them.
             outcome = engine.step(stepping_declaration, check=request.check)
             if outcome['status'] != 'accepted':
                 raise ValueError('STEPPING_DECLARATION_REFUSED: ' + str(outcome.get('reason')))
+            if removal_declaration is not None:
+                outcome = engine.step(removal_declaration, check=request.check)
+                if outcome['status'] != 'accepted':
+                    raise ValueError('REMOVAL_FIELD_DECLARATION_REFUSED: ' + str(outcome.get('reason')))
             record['branches'][record['branchId']] = engine.snapshot()
             record['position'] = len(engine.actions)
             record['timeline'][record['branchId']] = _detached(engine.history)

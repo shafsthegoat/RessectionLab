@@ -765,7 +765,7 @@ _STOCK_MICROSTEP_CHECKPOINT = _microstep_checkpoint
 _occupancy_pin_verify = [os.environ.get('RESECTIONLAB_VERIFY_OCCUPANCY_PIN', '') not in ('', '0')]
 
 
-_OBSERVE_OMIT_FIELDS = frozenset({'observations', 'protection'})
+_OBSERVE_OMIT_FIELDS = frozenset({'observations', 'protection', 'physics', 'operativeExposureV1'})
 
 
 def _append_only_ledgers(state):
@@ -849,7 +849,8 @@ class SurgicalEngine:
         'removed', 'moved', 'cuts', 'holds', 'contact', 'thermal', 'fluid', 'cutEdges', 'separatedAttachments',
         'transectedEdges', 'debris', 'sources', 'meshCutEdges', 'meshSeams', 'vesselConnections', 'vesselWounds',
         'deformation', 'deformationModel', 'drillingV2', 'vesselsV2', 'vascularGraphV1', 'bipolarThermalV1',
-        'cusaV3', 'cusaV4', 'suctionTractionV1', 'brainShiftV1'})
+        'cusaV3', 'cusaV4', 'suctionTractionV1', 'brainShiftV1', 'physics', 'operativeExposureV1',
+        'displayFieldPoolsV1', 'vesselLumenV1'})
 
     def __getattr__(self, name):
         if name in ('state', 'actions', 'history') and self.__dict__.get('_resident') is not None:
@@ -2418,30 +2419,18 @@ class SurgicalEngine:
         for slot in slots.values():
             if suction_traction.acquisition_enabled(self, slot):
                 slot['suctionMouthGeometry'] = suction_traction.mouth_descriptor()
-        from .surgical_physics import physics_descriptor
-        if self.scene.properties.get('tissuePhysicsV2'):
-            from .surgical_physics_v2 import descriptor as physics_descriptor
-        physics = physics_descriptor(self)
-        if 'cusaV3' in self.state:
-            from .surgical_cusa_v3 import descriptor
-            physics['cusaV3'] = descriptor(self)
-        for module in (cusa_v4, suction_traction):
-            if module.PROPERTY in self.state:
-                physics[module.PROPERTY] = module.descriptor(self)
+        physics = None if 'physics' in _omit_fields else self._physics_view()
         cranial = {}
         if self._cranial_access is not None:
             from .surgical_bone_transport import describe
             cranial['craniotomy'] = describe(self)
         if self._operative:
-            from .surgical_operative_exposure import summary
-            cranial['operativeExposureV1'] = summary(self)
+            if 'operativeExposureV1' not in _omit_fields:
+                cranial['operativeExposureV1'] = self._operative_exposure_view()
             if 'resectionAssessmentV1' in self.state:
                 cranial['resectionAssessmentV1'] = copy.deepcopy(self.state['resectionAssessmentV1'])
             if 'closureReadinessV1' in self.state:
                 cranial['closureReadinessV1'] = copy.deepcopy(self.state['closureReadinessV1'])
-            if hasattr(self, '_bone_rest'):
-                from .surgical_bone_rest import public_view
-                cranial['operativeExposureV1']['boneRest'] = public_view(self)
         if self._cranial_stages is not None:
             from .surgical_cranial_stages import stage_readiness
             cranial['cranialStages'] = stage_readiness(self)
@@ -2451,7 +2440,7 @@ class SurgicalEngine:
                 **({'toolMechanicsRevision': self.state['toolMechanicsRevision']} if 'toolMechanicsRevision' in self.state else {}),
                 **({'patientPosition': copy.deepcopy(self.state['patientPosition']), 'positionEffects': describe_position(self.state['patientPosition'])} if 'patientPosition' in self.state else {}),
                 **({} if 'protection' in _omit_fields else {'protection': self.guard_report()}),
-                'physics': physics,
+                **({} if physics is None else {'physics': physics}),
                 'metrics': self.metrics() if _metrics is None else _metrics,
                 **({} if 'observations' in _omit_fields else {'observations': copy.deepcopy(self.state['observations'])}),
                 'unknowns': ['unmapped anatomy', 'uncalibrated mechanics', 'clinical outcomes unknown']}
@@ -2476,7 +2465,7 @@ class SurgicalEngine:
             if self.state['fluid']:
                 from .surgical_field_film import view as field_film_view
                 operator_view.update(field_film_view(self, identity))
-        if self._operative and 'patientPosition' in self.state:
+        if self._operative and 'patientPosition' in self.state and 'displayFieldPoolsV1' not in omitted:
             # Display only (displayFieldPoolsV1): gravity and free-surface levels from the whole fluid
             # inventory, cached per state; not an operator observation and no state is written.
             from .surgical_field_pools import view as field_pools_view
@@ -2522,7 +2511,7 @@ class SurgicalEngine:
                 **({'contact': list(map(int, self.state['contact']))} if keep('contact') else {}),
                 **({'thermal': copy.deepcopy(self.state['thermal'])} if keep('thermal') else {}),
                 **({'vesselBleedingV1': bleeding_view(self)} if 'vesselBleedingV1' in self.state else {}),
-                **({'vesselLumenV1': lumen_view(self)} if 'vesselLumenV1' in self.state else {}),
+                **({'vesselLumenV1': lumen_view(self)} if 'vesselLumenV1' in self.state and keep('vesselLumenV1') else {}),
                 **({'fluid': copy.deepcopy(self.state['fluid'])} if keep('fluid') else {}),
                 'history': _detached(self.history) if include_history else [],
                 **{name: _copy_engine_data(local_deformation(self) if name == 'deformation' else self.state.get(name))
@@ -2536,6 +2525,29 @@ class SurgicalEngine:
                 **{name: copy.deepcopy(self.state[name]) for name in _REFERENCE_INSTRUMENT_PROPERTIES if name in self.state and keep(name)},
                 **(self._scenario_view() if keep('brainShiftV1') else self._scenario_view_without_brain_shift()),
                 **planar_view}
+
+    def _physics_view(self):
+        """The view's ``physics`` descriptor (``observe``)."""
+        from .surgical_physics import physics_descriptor
+        if self.scene.properties.get('tissuePhysicsV2'):
+            from .surgical_physics_v2 import descriptor as physics_descriptor
+        physics = physics_descriptor(self)
+        if 'cusaV3' in self.state:
+            from .surgical_cusa_v3 import descriptor
+            physics['cusaV3'] = descriptor(self)
+        for module in (cusa_v4, suction_traction):
+            if module.PROPERTY in self.state:
+                physics[module.PROPERTY] = module.descriptor(self)
+        return physics
+
+    def _operative_exposure_view(self):
+        """The view's ``operativeExposureV1`` summary (``observe``, operative engines only)."""
+        from .surgical_operative_exposure import summary
+        result = summary(self)
+        if hasattr(self, '_bone_rest'):
+            from .surgical_bone_rest import public_view
+            result['boneRest'] = public_view(self)
+        return result
 
     def _scenario_view_without_brain_shift(self):
         """``_scenario_view`` less ``brainShiftV1``, which is not built (the live view delta holds it)."""

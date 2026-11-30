@@ -54,6 +54,11 @@ function summarize(dir) {
     }
   }
   const heldSplit = heldIpc.map(i => split.get(i.requestId)).filter(Boolean);
+  // Renderer admission: response to GPU fence less main -> renderer IPC and the delta merge (installing the accepted
+  // state, rebuilding changed layers, submitting and drawing the frame).
+  const heldRows = new Map(run.holds.filter(h => !h.orbit).flatMap(h => h.rows).map(r => [r.requestId, r]));
+  const admission = heldIpc.map(i => { const s = split.get(i.requestId), r = heldRows.get(i.requestId);
+    return s && r && Number.isFinite(r.responseToVisibleMs) ? r.responseToVisibleMs - (s.mainToRendererMs ?? NaN) - (s.parseMergeMs ?? NaN) : NaN; });
   const rendering = run.holds.filter(h => h.rendering).map(h => h.rendering);
   const latency = {};
   const add = (kind, value) => { if (Number.isFinite(value)) (latency[kind] ??= []).push(value); };
@@ -67,7 +72,7 @@ function summarize(dir) {
   }
   const trusted = Object.entries(latency).filter(([k]) => !k.startsWith('tick:')).flatMap(([, v]) => v);
   const ticks = Object.entries(latency).filter(([k]) => k.startsWith('tick:')).flatMap(([, v]) => v);
-  return {dir, stepping: run.stepping, viewport: run.viewport, resume: run.resume, labels: run.labels,
+  return {dir, stepping: run.stepping, removalField: !!run.removalField, viewport: run.viewport, resume: run.resume, labels: run.labels,
     rendering: {holds: rendering.length, fps: stat(rendering.map(r => r.renderedFps)), gpuMs: stat(rendering.flatMap(r => r.gpuMs)),
       cpuSubmitMs: stat(rendering.flatMap(r => r.cpuSubmitMs)), frameIntervalMs: stat(rendering.flatMap(r => r.intervalsMs)),
       acceptedStatesDrawn: rendering.map(r => r.acceptedStatesDrawn)},
@@ -80,7 +85,9 @@ function summarize(dir) {
       heldResponseBytes: stat(heldSplit.map(s => s.responseBytes)), heldSerializeMs: stat(heldSplit.map(s => s.serializeMs)),
       heldViewMs: stat(heldSplit.map(s => s.viewMs)), heldElectronParseExposeForwardMs: stat(heldSplit.map(s => s.electronParseExposeForwardMs)),
       heldDeltaReplies: heldSplit.filter(s => s.viewDelta).length, heldMainToRendererMs: stat(heldSplit.map(s => s.mainToRendererMs)),
-      heldParseMergeMs: stat(heldSplit.map(s => s.parseMergeMs)),
+      heldParseMergeMs: stat(heldSplit.map(s => s.parseMergeMs)), heldAdmissionMs: stat(admission),
+      heldResponseToVisibleMs: stat([...heldRows.values()].map(r => r.responseToVisibleMs)),
+      heldRemovalFieldRows: stat(heldIpc.map(i => i.removalFieldRows ?? NaN)),
       // Beyond the engine's own step: view + encode, transport, main -> renderer IPC, renderer merge.
       heldBeyondEngineMs: stat(heldSplit.map(s => s.viewEncodeMs + s.transportMs + (s.mainToRendererMs ?? NaN) + (s.parseMergeMs ?? NaN))),
       clickEngineMs: Object.fromEntries(run.actions.map(a => [a.kind + ':' + a.label, split.get(a.requestId)?.engineMs ?? null]))},

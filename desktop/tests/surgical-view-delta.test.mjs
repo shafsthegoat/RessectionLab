@@ -44,3 +44,29 @@ test('a delta that is not of the held reply is refused, never merged onto anothe
   assert.equal(store.accept(plain,'vd1:a:1','case'),plain);assert.equal(store.base('step','case'),'vd1:b:1');
   store.accept({...full(),viewToken:undefined},'','case');assert.equal(store.base('step','case'),'');
 });
+
+test('a patched field is rebuilt on copies of the edited containers only; the base stays as it was',()=>{
+  const store=new SurgicalViewDeltaStore();
+  const first={...full(),view:{...full().view,cusaV4:{removalFieldV1:{cells:{'5':[1,2],'9':[3]},emptied:[]},other:{x:[1,2]}},
+    vesselLumenV1:{segments:[{id:'a',flow:1},{id:'b',flow:2}],source:{k:1}}}};
+  const frozen=JSON.stringify(first.view);
+  store.accept(first,'','case');
+  const reply=delta({view:{stateId:'s2',observations:[],history:[{n:2},{n:3,full:true}]},
+    viewDelta:{...delta().viewDelta,changed:['stateId','cusaV4','vesselLumenV1','observations','history'],removed:[],
+      patches:{cusaV4:[[['removalFieldV1','cells','5'],[1]],[['removalFieldV1','cells','9']],[['removalFieldV1','emptied'],[9]]],
+               vesselLumenV1:[[['segments',1,'flow'],3]]},removalFieldV1Changed:[5,9]}});
+  const merged=store.accept(reply,'vd1:a:1','case');
+  assert.deepEqual(merged.view.cusaV4,{removalFieldV1:{cells:{'5':[1]},emptied:[9]},other:{x:[1,2]}});
+  assert.deepEqual(merged.view.vesselLumenV1.segments,[{id:'a',flow:1},{id:'b',flow:3}]);
+  assert.equal(JSON.stringify(first.view),frozen);
+  // Untouched sub-objects are the base's own; edited paths are new objects.
+  assert.equal(merged.view.cusaV4.other,first.view.cusaV4.other);assert.equal(merged.view.vesselLumenV1.source,first.view.vesselLumenV1.source);
+  assert.equal(merged.view.vesselLumenV1.segments[0],first.view.vesselLumenV1.segments[0]);
+  assert.notEqual(merged.view.cusaV4,first.view.cusaV4);
+  assert.deepEqual(merged.view.removalFieldV1Changed,[5,9]);assert.deepEqual(merged.view.cusaV4.removalFieldV1Changed,[5,9]);
+  assert.equal(Object.keys(merged.view.cusaV4).includes('removalFieldV1Changed'),false);
+  for(const bad of [{cusaV4:[[['nope','deeper'],1]]},{cusaV4:'x'},{stateId:[[['a'],1]]}]){
+    const again=new SurgicalViewDeltaStore();again.accept(first,'','case');
+    assert.throws(()=>again.accept({...reply,viewDelta:{...reply.viewDelta,patches:bad}},'vd1:a:1','case'),/LIVE_VIEW_DELTA_INVALID/);
+  }
+});

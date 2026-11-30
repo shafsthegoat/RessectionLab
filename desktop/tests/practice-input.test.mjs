@@ -120,3 +120,18 @@ test('continuous inputs use one half millimeter along the accepted shaft and sto
     {outcome:{...outcome,status:'rejected'}},{outcome:{...outcome,events:[{kind:'contact_stop'}]}}])
     assert(practiceHoldStop(child,{...next,...patch}));
 });
+test('a declared removal field is the row after the stepping law and needs revision 2', () => {
+  const stepping={status:'accepted',action:{slot:'left',operation:'configure',steppingRevision:2,worldClockHz:40}};
+  const field={status:'accepted',action:{slot:'left',operation:'configure',removalField:{schema:'resectionlab.removal-field.v1',revision:1}}};
+  const model={schema:'resectionlab.stepping-model.v1',revision:2,worldClockHz:40,worldTicks:0,label:'Stepping revision 2 · world clock 40 Hz'};
+  const removal={schema:'resectionlab.removal-model.v1',model:'removalFieldV1',revision:1,subSamplesPerAxis:4,fragmentationMarginMm:1,label:'Removal field · 4×4×4 sub-samples per cell'};
+  const both={...child,position:109,timeline:Array(107).fill(null).concat([stepping,field]),view:{...child.view,stateId:'configured',steppingModelV1:model,removalModelV1:removal}};
+  assert(matchesPracticeParent(checkpoint,both,40,true));
+  assert.equal(matchesPracticeParent(checkpoint,both,40),false,'a removal-field child is not a whole-cell child');
+  assert.equal(matchesPracticeParent(checkpoint,{...both,view:{...both.view,removalModelV1:undefined}},40,true),false);
+  assert.equal(matchesPracticeParent(checkpoint,{...both,timeline:Array(107).fill(null).concat([field,stepping])},40,true),false);
+  const onlyStepping={...child,position:108,timeline:Array(107).fill(null).concat([stepping]),view:{...child.view,stateId:'configured',steppingModelV1:model}};
+  assert.equal(matchesPracticeParent(checkpoint,onlyStepping,40,true),false,'a requested field must be declared');
+  assert.deepEqual(steppingRequest('r2-40',true),{steppingRevision:2,worldClockHz:40,removalField:true});
+  assert.deepEqual(steppingRequest('legacy',true),{},'a legacy episode never declares the field');
+});

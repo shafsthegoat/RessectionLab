@@ -30,6 +30,7 @@ reconstructs the full view from its base and the delta, so every consumer sees t
 it must keep the views it receives unmodified.
 """
 import copy
+import json
 import secrets
 
 from .surgical_engine import SurgicalEngine
@@ -55,6 +56,60 @@ DEPENDS = {'scene': (), 'catalog': (), 'protection': (), 'brainShiftV1': ('brain
            'moved': ('holds', 'detachedFragments', 'removed', 'deformation', 'operativeExposureV1'),
            'deformation': ('deformation', 'operativeExposureV1'),
            **{name: (name,) for name in DIRECT}}
+# Built view fields (computed by a builder, not copied from one state key). Audited by reading each builder
+# and the functions it calls, and checked by poisoning (surgical_view_audit; tests/test_surgical_view_dependencies):
+#   displayFieldPoolsV1  surgical_field_pools.view/_pools: 'patientPosition', 'fluid', the scene. Positive.
+#   vesselLumenV1        surgical_vessel_lumen.view: 'vesselLumenV1' (cuts, lateral breaches), 'removed'
+#                        (_lost_wall_owners), 'deformation' and 'brainShiftV1' (_positions, active_map), and
+#                        'vascularGraphV1' only through surgical_vascular_graph.consequence_evidence(...)['segments'],
+#                        which also reads 'removed' and the scene. Positive, plus that segments value as its key:
+#                        when 'vascularGraphV1' is the only one of these keys that changed and the segments encode
+#                        to the same canonical JSON as the base's, the field is the base's.
+#   operativeExposureV1  surgical_operative_exposure.summary (+ surgical_bone_rest.public_view): its own state,
+#                        'removed', 'slots' (closure readiness), and, through object positions (field dressing,
+#                        topical sheet, cavity lining, clips) and occupancy, 'holds', 'detachedFragments',
+#                        'deformation', 'brainShiftV1', 'injuryV1', 'observations', 'vascularGraphV1' (vessel rods'
+#                        source points). Negative: it is carried only when every changed key is in INDEPENDENT,
+#                        keys no function it reaches reads (a key the audit has not covered forces a rebuild).
+#   physics              surgical_physics_v2.descriptor and the instrument descriptors: on the late real-head state
+#                        it needs 'slots', 'sources', 'toolMechanicsRevision', 'vascularGraphV1' and
+#                        'vesselBleedingV1'; its vascular summary changes on every held step, so it is never
+#                        carried; it is sent as a sub-field patch instead (PATCHED).
+#   sourceVacancyV1      surgical_bridge.source_vacancy_display: the view's 'removed' and 'brainShiftV1' and the
+#                        engine's occupancy, keyed by the engine on 'removed', 'holds', 'detachedFragments',
+#                        'deformation', 'brainShiftV1' and the operative exposure geometry ('operativeExposureV1').
+#                        Positive; carried with the new state id in place of the base's.
+DEPENDS.update({'displayFieldPoolsV1': ('patientPosition', 'fluid')})
+LUMEN_DEPENDS = ('vesselLumenV1', 'removed', 'deformation', 'brainShiftV1')
+HELD_UNREAD = frozenset({'elapsedSeconds', 'worldClockV2', 'fluid', 'fluidAddedMm3', 'fluidRemovedMm3',
+                         'vesselBleedingV1', 'cusaV4', 'materialExposure', 'travelMm'})
+INDEPENDENT = {'operativeExposureV1': HELD_UNREAD | {'vascularGraphV1'}}
+DISPLAY_DEPENDS = {'sourceVacancyV1': ('removed', 'holds', 'detachedFragments', 'deformation', 'brainShiftV1',
+                                       'operativeExposureV1')}
+# Fields sent as a patch of the base's value (changed paths only) when that is under half their size.
+PATCHED = ('vesselLumenV1', 'physics', 'operativeExposureV1', 'vascularGraphV1', 'vesselBleedingV1', 'cusaV4',
+           'displayFieldPoolsV1', 'metrics', 'fluid')
+
+
+def independent_of(name, engine):
+    """State keys the builder of ``name`` never reads (INDEPENDENT), for this engine."""
+    free = INDEPENDENT[name]
+    if name == 'operativeExposureV1':
+        from . import surgical_vessel_rods as rods
+        if rods.enabled(engine):
+            free = free - {'vascularGraphV1'}  # Vessel rods' source points read the graph's cut faces.
+    return free
+
+
+def lumen_key(engine):
+    """The vascular segments the lumen view reads, as canonical JSON (None without a declared graph)."""
+    from . import surgical_vascular_graph as graph
+    if not graph.enabled(engine):
+        return None
+    return json.dumps(graph.consequence_evidence(engine)['segments'], sort_keys=True, separators=(',', ':'),
+                      allow_nan=False)
+
+
 # Reply fields outside the view: surgical_planning_admission.planning_admission(scene, protection) and
 # surgical_practice.metrics(engine, case) ('removed', scene, case).
 TOP_DEPENDS = {'planningAdmission': (), 'practiceMetrics': ('removed',)}
@@ -68,11 +123,12 @@ _MISSING = object()
 class Base:
     """The last reply this session sent for one live episode, as the client holds it."""
     __slots__ = ('token', 'identity', 'episode', 'engine', 'case', 'view', 'observations', 'timeline', 'position',
-                 'top')
+                 'top', 'keys')
 
-    def __init__(self, token, identity, episode, engine, case, view, observations, timeline, position, top):
+    def __init__(self, token, identity, episode, engine, case, view, observations, timeline, position, top, keys=None):
         self.token, self.identity, self.episode, self.engine, self.case = token, identity, episode, engine, case
         self.view, self.observations, self.timeline, self.position, self.top = view, observations, timeline, position, top
+        self.keys = keys or {}
 
 
 def _same(a, b):
@@ -130,9 +186,22 @@ def build_view(base, engine, *, state_id, metrics=None, display):
     """
     prior = base.engine
     keys = changed_state_keys(prior, engine) if type(engine) is SurgicalEngine else None
-    omit = set()
+    omit, reuse, memo = set(), {}, {}
     if keys is not None and static_same(prior, engine):
         omit = {name for name, reads in DEPENDS.items() if name in base.view and not keys.intersection(reads)}
+        omit.update(name for name in INDEPENDENT if name in base.view and keys <= independent_of(name, engine))
+        if 'vesselLumenV1' in base.view and not keys.intersection(LUMEN_DEPENDS):
+            if 'vascularGraphV1' not in keys:
+                omit.add('vesselLumenV1')
+                if 'vesselLumenV1' in base.keys:
+                    memo['vesselLumenV1'] = base.keys['vesselLumenV1']
+            else:
+                memo['vesselLumenV1'] = lumen_key(engine)
+                held = base.keys['vesselLumenV1'] if 'vesselLumenV1' in base.keys else lumen_key(prior)
+                if memo['vesselLumenV1'] == held:
+                    omit.add('vesselLumenV1')
+        reuse = {name: base.view[name] for name, reads in DISPLAY_DEPENDS.items()
+                 if name in base.view and not keys.intersection(reads)}
     observations = engine.state.get('observations') if type(engine.state) is dict else None
     ledger = (keys is not None and type(observations) is list and base.observations is not None
               and _ledger_prefix(observations, len(base.observations), base.observations))
@@ -144,15 +213,20 @@ def build_view(base, engine, *, state_id, metrics=None, display):
     built = engine.view(_state_id=state_id, include_history=False, **options)
     carried = omit - {'observations'}
     full = {**built, **{name: base.view[name] for name in carried}}
-    display(engine, full, carried)
+    display(engine, full, carried, reuse)
     changed = ['stateId']
     sent = {'stateId': full['stateId']}
+    patches = {}
     for name, value in full.items():
         if name in ('stateId', 'history', 'observations') or name in carried:
             continue
         if name not in base.view or not _same(value, base.view[name]):
             changed.append(name)
-            sent[name] = value
+            patch = _patch_for(name, base.view.get(name, _MISSING), value)
+            if patch is None:
+                sent[name] = value
+            else:
+                patches[name] = patch
     removed = [name for name in base.view if name not in full and name not in ('history', 'observations')]
     ledgers = {}
     if ledger:
@@ -174,8 +248,78 @@ def build_view(base, engine, *, state_id, metrics=None, display):
     carry = set()
     if keys is not None and static_same(prior, engine):
         carry = {name for name, reads in TOP_DEPENDS.items() if name in base.top and not keys.intersection(reads)}
+    if patches:
+        extra['patches'] = patches
+    cells = _removal_field_rows(base.view.get('cusaV4'), full.get('cusaV4')) if 'cusaV4' in changed else None
+    if cells is not None:
+        extra['removalFieldV1Changed'] = cells
     return held, list(observations) if type(observations) is list else None, sent, {
-        'changed': changed, 'removed': removed, 'ledgers': ledgers, 'carry': carry, **extra}
+        'changed': changed, 'removed': removed, 'ledgers': ledgers, 'carry': carry, 'memo': memo, **extra}
+
+
+def _diff(before, after, path, ops):
+    """Append to ``ops`` the edits that turn ``before`` into ``after``: ``[path, value]`` sets, ``[path]`` deletes."""
+    if type(before) is dict and type(after) is dict:
+        for key, value in after.items():
+            if key not in before:
+                ops.append([path + [key], value])
+            elif not _same(before[key], value):
+                _diff(before[key], value, path + [key], ops)
+        ops.extend([path + [key]] for key in before if key not in after)
+        return
+    if type(before) is list and type(after) is list and len(before) == len(after) and after:
+        for index, (old, new) in enumerate(zip(before, after)):
+            if not _same(old, new):
+                _diff(old, new, path + [index], ops)
+        return
+    ops.append([path, after])
+
+
+def _patch_for(name, before, after):
+    """The ops turning the client's ``before`` into ``after``, or None when sending ``after`` whole is smaller."""
+    if name not in PATCHED or before is _MISSING or type(before) is not dict or type(after) is not dict:
+        return None
+    ops = []
+    _diff(before, after, [], ops)
+    size = lambda value: len(json.dumps(value, separators=(',', ':'), allow_nan=False))
+    if not ops or size(ops) * 2 > size(after):
+        return None
+    return ops
+
+
+def apply_patch(value, ops):
+    """``value`` with ``ops`` applied, copying only the containers on each edited path (the client's merge)."""
+    root = {'': value}
+    for op in ops:
+        path = [''] + op[0]
+        node = root
+        for key in path[:-1]:
+            child = node[key]
+            child = dict(child) if type(child) is dict else list(child)
+            node[key] = child
+            node = child
+        if len(op) == 2:
+            node[path[-1]] = op[1]
+        else:
+            del node[path[-1]]
+    return root['']
+
+
+def _removal_field_rows(before, after):
+    """Source cells whose removal-field row (membership or sub-sample mask words) differs between two views.
+
+    Requested by the viewer (render-geometry DELTA-REQUESTS 3): ``cusaV4.removalFieldV1`` rows that changed
+    since the base, including cells that left ``cells`` (emptied or taken whole). None without a field.
+    """
+    from .surgical_removal_field import PROPERTY
+    old = (before or {}).get(PROPERTY) if type(before) is dict else None
+    new = (after or {}).get(PROPERTY) if type(after) is dict else None
+    if type(old) is not dict or type(new) is not dict:
+        return None
+    a, b = _field_rows(old), _field_rows(new)
+    if a is None or b is None:
+        return None
+    return sorted(cell for cell in a.keys() | b.keys() if a.get(cell) != b.get(cell))
 
 
 def timeline_rows(base, timeline, position, project):
@@ -202,7 +346,8 @@ def new_token(session):
     return f'vd1:{nonce}:{serial}'
 
 
-def remember(session, result, *, identity, episode, engine, case, held_view, observations, timeline, position, top):
+def remember(session, result, *, identity, episode, engine, case, held_view, observations, timeline, position, top,
+             keys=None):
     """Make ``result`` (full or delta, already final) this session's base and stamp its token."""
     if type(engine) is not SurgicalEngine or engine.__dict__.get('_resident') is not None:
         session.__dict__.pop('surgical_live_view', None)
@@ -210,8 +355,15 @@ def remember(session, result, *, identity, episode, engine, case, held_view, obs
     token = new_token(session)
     result['viewToken'] = token
     session.surgical_live_view = Base(token, identity, episode, engine, case, held_view, observations,
-                                      list(timeline), position, top)
+                                      list(timeline), position, top, keys)
 
 
 def forget(session):
     session.__dict__.pop('surgical_live_view', None)
+
+
+def _field_rows(field):
+    cells = field.get('cells')
+    if type(cells) is not dict:
+        return None
+    return {int(cell): words for cell, words in cells.items()}

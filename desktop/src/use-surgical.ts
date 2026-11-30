@@ -157,10 +157,10 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       next=viewDeltas.current.accept(next,viewBase,c.source.caseHash);
       const mergedAt=performance.now();
       if(c.result?.practiceEpisode&&next&&!command.startsWith('preview'))checkPracticeReceipt(c.result,next);
-      const declaredHz=typeof extra.worldClockHz==='number'?extra.worldClockHz:undefined;
-      if(command==='practice'&&(!c.result||!next||!matchesPracticeParent(c.result,next,declaredHz)))
+      const declaredHz=typeof extra.worldClockHz==='number'?extra.worldClockHz:undefined,declaredField=extra.removalField===true;
+      if(command==='practice'&&(!c.result||!next||!matchesPracticeParent(c.result,next,declaredHz,declaredField)))
         throw Error('Practice episode does not match the selected parent checkpoint. Reopen the verified state.');
-      if(command==='resumeSavedState'&&(!next||!matchesResumedState(next,declaredHz)))
+      if(command==='resumeSavedState'&&(!next||!matchesResumedState(next,declaredHz,declaredField)))
         throw Error('The resumed episode does not match the saved checkpoint or the requested stepping law.');
       if(command==='attachProtection'&&!next)return false;
       if(next){if(prefixCommand(command)){

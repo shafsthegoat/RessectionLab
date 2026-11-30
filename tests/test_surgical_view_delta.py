@@ -35,7 +35,13 @@ def merge(base, reply):
     view = dict(base['view'])
     for name in delta['removed']:
         del view[name]
+    patches = delta.get('patches', {})
+    assert set(patches) <= set(delta['changed'])
     for name in delta['changed']:
+        if name in patches:
+            assert name not in reply['view']
+            view[name] = view_delta.apply_patch(base['view'][name], patches[name])
+            continue
         ledger = delta['ledgers'].get(name)
         view[name] = base['view'][name][:ledger['from']] + reply['view'][name] if ledger else reply['view'][name]
     merged = {name: value for name, value in reply.items() if name != 'viewDelta'}

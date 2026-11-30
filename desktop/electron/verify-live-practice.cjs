@@ -2,7 +2,7 @@
 // Hidden real-time practice measurement on a saved late state (docs/rehearsal-performance.md, "Live practice").
 //
 //   RESSECTIONLAB_REQUIRE_WARM_OPEN=1 RESSECTIONLAB_REHEARSAL_TIMING=1 RESSECTIONLAB_SOURCE_SURFACE_DIRS=ASSET_FOLDER \
-//   electron desktop/electron/verify-live-practice.cjs PACKAGE OUTPUT --stepping legacy|r2-20|r2-40 --size 1440x900 [--stills] [--allow-fallback]
+//   electron desktop/electron/verify-live-practice.cjs PACKAGE OUTPUT --stepping legacy|r2-20|r2-40 --size 1440x900 [--removal-field] [--stills] [--allow-fallback]
 //
 // The app opens PACKAGE; the warm-only open refuses the hour-long cold replay with CACHE_MISS, and the production
 // "Resume saved state for practice" control starts a new episode from the package's embedded checkpoint state
@@ -36,11 +36,14 @@ const stepping = option('--stepping') ?? 'legacy';
 const [width, height] = (option('--size') ?? '1440x900').split('x').map(Number);
 const stills = argv.includes('--stills');
 const heldTicks = Number(option('--held-ticks') ?? 8);
+// --removal-field: the episode also declares the sub-cell removal field (revision 2 only), through the same control group.
+const removalField = argv.includes('--removal-field');
 // The measurement is of the production source-surface scene; the 1 mm cell fallback is measured only when asked.
 const allowFallback = argv.includes('--allow-fallback');
 // --cpu-profile: a renderer CPU profile (Chrome DevTools protocol) of each held sequence, OUTPUT/profile-<kind>.cpuprofile.
 const cpuProfile = argv.includes('--cpu-profile');
 assert(['legacy', 'r2-20', 'r2-40'].includes(stepping), 'Choose --stepping legacy, r2-20 or r2-40');
+assert(!removalField || stepping !== 'legacy', 'The removal field needs stepping revision 2');
 assert(Number.isInteger(width) && Number.isInteger(height), 'Use --size WIDTHxHEIGHT');
 assert(output.startsWith(path.join(root, 'testcases', 'outputs') + path.sep), 'Use an ignored test output');
 assert(process.env.RESSECTIONLAB_REQUIRE_WARM_OPEN === '1', 'A warm-only open refuses the cold replay of a late state');
@@ -51,7 +54,7 @@ assert(!fs.existsSync(paper), 'Choose a fresh output directory');
 const main = path.join(__dirname, 'main.cjs');
 const sidecar = observeSidecar(main);
 const hashFile = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-const report = {schema: 'resectionlab.live-practice-measurement.v1', stepping, viewport: [width, height], source,
+const report = {schema: 'resectionlab.live-practice-measurement.v1', stepping, removalField, viewport: [width, height], source,
   sourceSha256: hashFile(source), windowShown: false, provenance: 'Resumed from a saved state, not replay-verified',
   machine: {model: os.cpus()[0].model, totalGiB: os.totalmem() / 2 ** 30, os: os.release()},
   rendererAssets: Object.fromEntries(fs.readdirSync(path.join(root, 'desktop/dist/assets')).filter(n => n.endsWith('.js'))
@@ -77,6 +80,8 @@ ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
       status: result?.outcome?.status ?? null, reason: result?.outcome?.reason ?? null,
       elapsedSeconds: result?.view?.metrics?.elapsedSeconds, worldTicks: result?.view?.steppingModelV1?.worldTicks ?? null,
       stepping: result?.view?.steppingModelV1?.label ?? null, viewDelta: !!result?.viewDelta,
+      removalModel: result?.view?.removalModelV1?.label ?? null, removalFieldRows: result?.viewDelta?.removalFieldV1Changed?.length ?? null,
+      patchedFields: result?.viewDelta?.patches ? Object.keys(result.viewDelta.patches) : null,
       viewFieldsSent: result?.view ? Object.keys(result.view).length : null};
     report.ipc.push(row); receipts.push(row);
   }
@@ -272,6 +277,7 @@ app.on('browser-window-created', (_, win) => {
       // The warm-only open refuses the cold replay; the production control resumes the saved state instead.
       await until(`!!(${byName('Resume saved state for practice')})`, 300000);
       await choose('Practice stepping law', stepping);
+      if (removalField) { await press('Practice removal field'); await until(`(${byName('Practice removal field')}).checked`); }
       const resumeAt = wall();
       await press('Resume saved state for practice');
       await wait(() => report.ipc.some(r => r.command === 'resumeSavedState' && r.stateId), 'resumed episode', 300000);
@@ -281,6 +287,7 @@ app.on('browser-window-created', (_, win) => {
       await ready(resumed.stateId);
       report.resume.clickToVisibleMs = wall() - resumeAt;
       report.labels = await js(`({stepping:document.querySelector('[aria-label="Stepping law"]')?.textContent,
+        removal:document.querySelector('[aria-label="Removal model"]')?.textContent,
         resumed:document.querySelector('[aria-label="Saved state resume"]')?.textContent})`);
       const surgeon = "document.querySelector('[aria-label=\"Surgeon microscope view\"]')?.dataset.operativeView==='surgeon'";
       if (!await js(surgeon)) await press('Surgeon / Microscope');

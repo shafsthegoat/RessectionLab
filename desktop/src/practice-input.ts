@@ -58,39 +58,48 @@ export const steppingChoices: Array<{value: SteppingChoice; label: string}> = [
   {value: 'r2-20', label: 'Revision 2 · world clock 20 Hz'},
   {value: 'r2-40', label: 'Revision 2 · world clock 40 Hz'},
 ];
-export function steppingRequest(choice: SteppingChoice): {steppingRevision?: 2; worldClockHz?: number} {
-  return choice === 'legacy' ? {} : {steppingRevision: 2, worldClockHz: choice === 'r2-20' ? 20 : 40};
+export function steppingRequest(choice: SteppingChoice, removalField = false): {steppingRevision?: 2; worldClockHz?: number; removalField?: true} {
+  if (choice === 'legacy') return {};
+  return {steppingRevision: 2, worldClockHz: choice === 'r2-20' ? 20 : 40, ...(removalField ? {removalField: true as const} : {})};
 }
+/** The opt-in sub-cell removal field, declared after the stepping law; a legacy episode never switches model. */
+export const removalFieldOption = 'Sub-cell removal field (removalFieldV1)';
 
-/** The child's first and only recorded action is the declared stepping law, when one was requested. A resumed
- * saved state has no prefix rows, so the declaration is checked as the last row of the new episode. */
-export function declaredStepping(child: SurgicalResponse, hz: number | undefined) {
-  if (hz === undefined) return !child.view.steppingModelV1;
-  const row = (child.timeline ?? child.view.history).at(-1);
-  return child.view.steppingModelV1?.revision === 2 && child.view.steppingModelV1.worldClockHz === hz &&
+/** The child's first recorded actions are the declared models, when requested: the stepping law, then the removal
+ * field. A resumed saved state has no prefix rows, so the declarations are checked as the last rows of the new episode. */
+export function declaredStepping(child: SurgicalResponse, hz: number | undefined, removalField = false) {
+  if (hz === undefined) return !child.view.steppingModelV1 && !removalField && !child.view.removalModelV1;
+  const rows = child.timeline ?? child.view.history;
+  const row = rows.at(removalField ? -2 : -1), removal = removalField ? rows.at(-1) : undefined;
+  const stepping = child.view.steppingModelV1?.revision === 2 && child.view.steppingModelV1.worldClockHz === hz &&
     row?.action.operation === 'configure' && row.action.steppingRevision === 2 && row.action.worldClockHz === hz;
+  const field = removalField
+    ? child.view.removalModelV1?.model === 'removalFieldV1' && removal?.action.operation === 'configure' && !!removal.action.removalField
+    : !child.view.removalModelV1;
+  return stepping && field;
 }
+const declarations = (hz: number | undefined, removalField: boolean) => (hz === undefined ? 0 : 1) + (removalField ? 1 : 0);
 
-export function matchesPracticeParent(parent: SurgicalResponse, child: SurgicalResponse, worldClockHz?: number) {
+export function matchesPracticeParent(parent: SurgicalResponse, child: SurgicalResponse, worldClockHz?: number, removalField = false) {
   const episode = child.practiceEpisode;
   const declared = worldClockHz !== undefined;
   return !!episode && child.caseHash === parent.caseHash && child.view.scene.sceneId === parent.view.scene.sceneId &&
     episode.schema === 'resectionlab.surgical-practice.v1' && episode.parent.caseHash === parent.caseHash &&
     episode.parent.sceneId === parent.view.scene.sceneId && episode.parent.checkpointSeal === parent.practiceAdmission?.checkpointSeal &&
-    child.position === parent.position + (declared ? 1 : 0) && child.branchId === episode.episodeId && child.branchId !== parent.branchId && !child.readOnly && !child.verification?.readOnly &&
+    child.position === parent.position + declarations(worldClockHz, removalField) && child.branchId === episode.episodeId && child.branchId !== parent.branchId && !child.readOnly && !child.verification?.readOnly &&
     !child.playback && (declared || child.view.stateId === parent.view.stateId) && episode.parent.stateId === parent.view.stateId &&
     episode.parent.branchId === parent.branchId && episode.parent.position === parent.position &&
-    declaredStepping(child, worldClockHz);
+    declaredStepping(child, worldClockHz, removalField);
 }
 
 /** A resumed saved state is a new episode whose parent is the package's own checkpoint, labelled unverified. */
-export function matchesResumedState(child: SurgicalResponse, worldClockHz?: number) {
+export function matchesResumedState(child: SurgicalResponse, worldClockHz?: number, removalField = false) {
   const episode = child.practiceEpisode, resumed = child.savedStateResume;
   return !!episode && !!resumed && resumed.replayVerified === false && resumed.episodeId === child.branchId &&
     child.branchId === episode.episodeId && episode.parent.position === resumed.position &&
     episode.parent.stateId === resumed.stateId && episode.parent.branchId === resumed.sourceBranchId &&
-    child.position === resumed.position + (worldClockHz === undefined ? 0 : 1) && !child.readOnly && !child.playback &&
-    declaredStepping(child, worldClockHz);
+    child.position === resumed.position + declarations(worldClockHz, removalField) && !child.readOnly && !child.playback &&
+    declaredStepping(child, worldClockHz, removalField);
 }
 
 /** Only routes a saved child to Rehearse. The engine replays its checkpoint

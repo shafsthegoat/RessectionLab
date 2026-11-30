@@ -151,6 +151,8 @@ RESSECTIONLAB_SOURCE_SURFACE_DIRS="$PWD/testcases/outputs/engine-speed-20261130/
 desktop/node_modules/.bin/electron desktop --case "$PWD/testcases/outputs/surgical-realism-20261129/operation/run8/stage-5-controlled.ressectionlab"
 ```
 
+With a revision-2 law chosen, **Sub-cell removal field (removalFieldV1)** in the same group also declares the opt-in CUSA removal field: tissue is taken in sub-cubes of each 1 mm cell instead of whole cells ([sub-cell removal field](cusa-contact-model.md#sub-cell-removal-field-removalfieldv1)). It needs the selective CUSA of the scene and is off for the legacy law, which never switches model. The new episode's first two recorded actions are then the stepping declaration and the removal-field declaration, so a saved episode replays under both. The practice panel shows **Removal field · 4×4×4 sub-samples per cell** (the declared resolution) under the stepping law. The bridge accepts the same option as `removalField: true` (or a declaration) on `practice` and `resumeSavedState`.
+
 Hold controls, jogs and committed moves work as above. The measured response on this state is in [rehearsal performance](rehearsal-performance.md#live-practice-on-a-late-real-head-state-november-30).
 
 ### Rehearse the generated convexity glioma
