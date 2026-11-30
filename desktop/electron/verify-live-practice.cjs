@@ -14,7 +14,8 @@
 //   rendering:      submitted frames per second and GPU timer ms per frame while a held action is stepping and the
 //                   microscope viewing angle changes every animation frame;
 //   physics:        per request, engine / view+encode / transport ms (sidecar timing), engine substeps and world
-//                   ticks, simulated seconds per wall second.
+//                   ticks, simulated seconds per wall second; reply bytes, whether it was a live view delta, and
+//                   (viewDeltaEvents) the renderer's IPC receipt, delta merge and hand-over to the view.
 // The window is never shown; show(), showInactive() and focus() throw.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -75,7 +76,8 @@ ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
       stateId: result?.view?.stateId, position: result?.position, caseHash: result?.caseHash,
       status: result?.outcome?.status ?? null, reason: result?.outcome?.reason ?? null,
       elapsedSeconds: result?.view?.metrics?.elapsedSeconds, worldTicks: result?.view?.steppingModelV1?.worldTicks ?? null,
-      stepping: result?.view?.steppingModelV1?.label ?? null};
+      stepping: result?.view?.steppingModelV1?.label ?? null, viewDelta: !!result?.viewDelta,
+      viewFieldsSent: result?.view ? Object.keys(result.view).length : null};
     report.ipc.push(row); receipts.push(row);
   }
   return result;
@@ -259,6 +261,8 @@ app.on('browser-window-created', (_, win) => {
       assert(!win.isVisible());
       await js(`(${installPerformanceEvidence.toString()})()`);
       await js('window.practicePerformance.active=true');
+      // Renderer side of each reply that took part in the live view delta: IPC receipt, merge, hand-over to the view.
+      await js("window.viewDeltaEvents=[];document.addEventListener('surgical-view-delta',e=>window.viewDeltaEvents.push(e.detail));null");
       clock = await alignRendererClock(js);
       assert(clock.valid, 'Renderer clock alignment failed');
       report.clock = {offset: clock.offset, maxErrorMs: clock.maxErrorMs};
@@ -343,6 +347,7 @@ app.on('browser-window-created', (_, win) => {
       });
       if (stills) await still('after-sequence');
       report.final = await accepted();
+      report.viewDeltaEvents = await js('window.viewDeltaEvents');
       report.stages = sidecar.stages;
       report.sidecarLifecycle = sidecar.lifecycle;
       await sidecar.stop();

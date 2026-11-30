@@ -18,6 +18,11 @@ function summarize(dir) {
   const python = new Map((run.stages ?? []).filter(row => row.process === 'python').map(row => [row.requestId, row]));
   const electron = new Map((run.stages ?? []).filter(row => row.process === 'electron').map(row => [row.requestId, row]));
   const stageFor = ipc => python.get(ipc.requestId) ?? null;
+  // Renderer side (verify-live-practice viewDeltaEvents, renderer clock): main handler end -> renderer receipt,
+  // and receipt -> merged view handed to the viewer (delta merge and response checks).
+  const offset = run.clock?.offset ?? 0, rendererEvents = new Map((run.viewDeltaEvents ?? []).map(e => [e.stateId, e]));
+  const renderer = ipc => { const e = rendererEvents.get(ipc.stateId);
+    return e ? {mainToRendererMs: e.receivedAt - (ipc.received - offset), parseMergeMs: e.handedAt - e.receivedAt, delta: e.delta} : null; };
   const ipcSteps = run.ipc.filter(row => row.command === 'step');
   const split = new Map(ipcSteps.map(ipc => {
     const t = stageFor(ipc);
@@ -27,7 +32,9 @@ function summarize(dir) {
       transportMs: (ipc.received - ipc.started) - ms(python), bridgeMs: ipc.received - ipc.started, responseBytes: t.responseBytes,
       substeps: t.calls?.engineSubstep ?? 0, worldTicks: t.calls?.worldTick ?? 0, serializeMs: ms(d.serialize ?? 0), viewMs: ms(d.view ?? 0),
       snapshotMs: ms(d.snapshot ?? 0), stateIdentityMs: ms(d.stateIdentity ?? 0),
-      electronParseExposeForwardMs: ms(['responseParse', 'exposeAssets', 'forwardEvent'].reduce((sum, k) => sum + (electron.get(ipc.requestId)?.durationsNs?.[k] ?? 0), 0))}];
+      electronParseExposeForwardMs: ms(['responseParse', 'exposeAssets', 'forwardEvent'].reduce((sum, k) => sum + (electron.get(ipc.requestId)?.durationsNs?.[k] ?? 0), 0)),
+      viewDelta: ipc.viewDelta ?? null, mainToRendererMs: renderer(ipc)?.mainToRendererMs ?? null,
+      parseMergeMs: renderer(ipc)?.parseMergeMs ?? null}];
   }));
   // Held sequences: wall time from the first tick's request to the last tick's response (main-process clock).
   const heldIpc = [], physics = {wallMs: 0, simulatedS: 0, substeps: 0, worldTicks: 0, engineMs: 0, ticks: 0};
@@ -72,6 +79,10 @@ function summarize(dir) {
       heldTransportMs: stat(heldSplit.map(s => s.transportMs)), heldBridgeMs: stat(heldSplit.map(s => s.bridgeMs)),
       heldResponseBytes: stat(heldSplit.map(s => s.responseBytes)), heldSerializeMs: stat(heldSplit.map(s => s.serializeMs)),
       heldViewMs: stat(heldSplit.map(s => s.viewMs)), heldElectronParseExposeForwardMs: stat(heldSplit.map(s => s.electronParseExposeForwardMs)),
+      heldDeltaReplies: heldSplit.filter(s => s.viewDelta).length, heldMainToRendererMs: stat(heldSplit.map(s => s.mainToRendererMs)),
+      heldParseMergeMs: stat(heldSplit.map(s => s.parseMergeMs)),
+      // Beyond the engine's own step: view + encode, transport, main -> renderer IPC, renderer merge.
+      heldBeyondEngineMs: stat(heldSplit.map(s => s.viewEncodeMs + s.transportMs + (s.mainToRendererMs ?? NaN) + (s.parseMergeMs ?? NaN))),
       clickEngineMs: Object.fromEntries(run.actions.map(a => [a.kind + ':' + a.label, split.get(a.requestId)?.engineMs ?? null]))},
     inputToVisible: {byKind: Object.fromEntries(Object.entries(latency).map(([k, v]) => [k, stat(v)])),
       trustedInputs: stat(trusted), heldTicks: stat(ticks), droppedAcceptedStates: dropped, heldAcceptedStates: heldAccepted,

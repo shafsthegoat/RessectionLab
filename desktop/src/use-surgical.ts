@@ -12,6 +12,7 @@ import {FullCaseComputation} from './full-case-computation.ts';
 import {boundFullCaseReadiness,fullCaseScenarioAvailable} from './full-case-readiness.ts';
 import {checkedPrefixResponse,checkedPrefixWireResponse,checkedPrefixStartMode,frameCommand,prefixCommand,reconstructedPrefix,replayAuthorityKey,surgicalAuthorityIssue} from './surgical-authority.ts';
 import {SurgicalTimelineStream} from './surgical-timeline-stream.ts';
+import {SurgicalViewDeltaStore,surgicalViewChange} from './surgical-view-delta.ts';
 import {SurgicalComparisonContext} from './surgical-comparison-context.ts';
 import {SurgicalReplayPrefetch} from './surgical-replay-prefetch.ts';
 import type {SurgicalReplaySelection} from './surgical-replay-prefetch';
@@ -49,6 +50,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const activeRequest=useRef<{id:string;cancel?:SurgicalApi['cancel']}|null>(null);
   const backendResult=useRef<SurgicalResponse|null>(null);
   const timelineStream=useRef(new SurgicalTimelineStream());
+  const viewDeltas=useRef(new SurgicalViewDeltaStore());
   const comparisonContext=useRef(new SurgicalComparisonContext());
   const responseSource=useRef<ViewerVolume|null>(null);
   const acceptedResponseSource=useRef<ViewerVolume|null>(null);
@@ -82,7 +84,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   function stopPlayback(){replayOwner.current=null;replayLane.current!.stop();}
   const desired=useRef({result:desiredResult,preview:desiredPreview,previewOutcome:desiredPreviewOutcome});desired.current={result:desiredResult,preview:desiredPreview,previewOutcome:desiredPreviewOutcome};
   const requestQueue=useRef<SurgicalRequestQueue<{command:string;extra:Record<string,unknown>;caseHash:string;source:ViewerVolume;generation:number;practiceStep?:PracticeStepRequest}>|null>(null);
-  useEffect(()=>{stopPlayback();replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
+  useEffect(()=>{stopPlayback();replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();viewDeltas.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
   useEffect(()=>()=>{stopPlayback();fullCaseComputation.current.pause();generation.current++;requestQueue.current?.invalidate();},[]);
   function acceptedFullCaseState(allowPreview=false){
     const c=current.current;
@@ -145,10 +147,15 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const requestExtra=prefixCommand(command)?{branchId,position:extra.position,...(prefixRestart&&Object.hasOwn(extra,'cacheOnly')?{cacheOnly:extra.cacheOnly as boolean}:{}),...(command==='seekPrefixFrame'?{frameIndex:extra.frameIndex,prefixToken:timelineToken,prefixFieldTokens:timelineStream.current.fieldTokens(c.source.caseHash,branchId,timelineToken)}:{})}:extra;
       const selectedPracticeHistory=command==='inspect'||command==='practice'||command==='resumeSavedState'||(
         c.result?.practiceEpisode&&['step','preview','seek','seekFrame','undo','redo','selectBranch'].includes(command));
+      // Live view delta: a practice start, resume or inspect asks for a token, a step names the reply it holds.
+      const viewBase=selectedPracticeHistory?viewDeltas.current.base(command,c.source.caseHash):undefined;
       let next=await c.api.surgicalRehearsal({caseHash:c.source.caseHash,command,...(!prefixCommand(command)?{expectedStateId:backendResult.current?.view.stateId}:{}),...requestExtra,...(request.cancel?{requestId:request.id}:{}),
-        ...(selectedPracticeHistory?{practiceHistory:'selected' as const}:{}),
+        ...(selectedPracticeHistory?{practiceHistory:'selected' as const}:{}),...(viewBase!==undefined?{viewBase}:{}),
         ...(command==='seekFrame'?{timelineToken,viewFieldTokens:timelineStream.current.fieldTokens(c.source.caseHash,branchId,timelineToken)}:{})});
+      const receivedAt=performance.now();
       if(token!==generation.current||!current.current.enabled||current.current.source!==c.source)return false;
+      next=viewDeltas.current.accept(next,viewBase,c.source.caseHash);
+      const mergedAt=performance.now();
       if(c.result?.practiceEpisode&&next&&!command.startsWith('preview'))checkPracticeReceipt(c.result,next);
       const declaredHz=typeof extra.worldClockHz==='number'?extra.worldClockHz:undefined;
       if(command==='practice'&&(!c.result||!next||!matchesPracticeParent(c.result,next,declaredHz)))
@@ -177,10 +184,14 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       }
       setApproachPreview(null);
       if(command==='preview'){const response=next as unknown as (SurgicalOutcome&{view:SurgicalView})|null;setDesiredPreview(response?.view??null);setDesiredPreviewOutcome(response?{status:response.status,reason:response.reason,completedFraction:response.completedFraction,events:response.events}:null);return !!response;}
-      setDesiredPreview(null);setDesiredPreviewOutcome(null);pendingPoseView.current=next?.view??null;responseSource.current=c.source;setDesiredResult(next);
+      setDesiredPreview(null);setDesiredPreviewOutcome(null);pendingPoseView.current=next?.view??null;responseSource.current=c.source;
+      if(viewBase!==undefined&&next&&typeof document!=='undefined')document.dispatchEvent(new CustomEvent('surgical-view-delta',{detail:{command,stateId:next.view.stateId,
+        delta:!!surgicalViewChange(next.view),changed:surgicalViewChange(next.view)?.changed.length??null,receivedAt,mergeMs:mergedAt-receivedAt,
+        handedAt:performance.now()}}));
+      setDesiredResult(next);
       if(practiceStep)practiceStep.receipt=next;
       return !!next;
-    }catch(e){if(token===generation.current){timelineStream.current.clear();if(!(signal?.aborted&&/cancelled/i.test(String(e))))setError(String(e));}return false;}finally{signal?.removeEventListener('abort',abortSlice);if(activeRequest.current===request){activeRequest.current=null;setCancelling(false);}if(token===generation.current){busy.current=false;setPending(false);setPendingCommand(null);}}
+    }catch(e){if(token===generation.current){timelineStream.current.clear();viewDeltas.current.clear();if(!(signal?.aborted&&/cancelled/i.test(String(e))))setError(String(e));}return false;}finally{signal?.removeEventListener('abort',abortSlice);if(activeRequest.current===request){activeRequest.current=null;setCancelling(false);}if(token===generation.current){busy.current=false;setPending(false);setPendingCommand(null);}}
   }
   async function cancelComputation(){
     const request=activeRequest.current;if(!request?.cancel||cancelling)return false;
