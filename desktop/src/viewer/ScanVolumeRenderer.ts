@@ -298,6 +298,12 @@ export class ScanVolumeRenderer {
    * rather than hidden behind the uncut signal. */
   setRemoval(cells:ArrayLike<number>|null){
     const source=this.sourceOptics.signal,count=source.length;
+    // The same cell set as the carved texture (size and an order-free checksum): nothing to do. A held tool
+    // step resends the whole removed list; sorting and comparing it cost about 7 ms per engine state.
+    if(cells&&this.carved&&this.carvedKey){
+      let a=0,b=0;for(let i=0;i<cells.length;i++){const c=cells[i];if(c<count){a=(a+c)%2147483647;b=(b+(Math.imul(c,2654435761)>>>0))%2147483647;}}
+      if(this.carvedKey===`${cells.length}:${a}:${b}`)return true;
+    }
     const next=cells&&cells.length&&source.byteLength<=CT_EXTERIOR_TEXTURE_LIMIT_BYTES
       ?Uint32Array.from(cells).filter(i=>i<count).sort():null;
     if(!next?.length){
@@ -319,12 +325,14 @@ export class ScanVolumeRenderer {
     for(const i of carved.cells)carved.signal[i]=source[i];
     for(const i of next)carved.signal[i]=this.emptyValue;
     carved.cells=next;carved.texture.needsUpdate=true;
+    {let a=0,b=0;for(let i=0;i<cells!.length;i++){const c=cells![i];if(c<count){a=(a+c)%2147483647;b=(b+(Math.imul(c,2654435761)>>>0))%2147483647;}}this.carvedKey=`${cells!.length}:${a}:${b}`;}
     // A new optical source object rebuilds any shadow cache from the carved grid.
     carved.source={...this.sourceOptics,signal:carved.signal};
     this.carved=carved;
     this.selectScalarTexture();this.cancelStaleOpticalSource();this.invalidate();
     return true;
   }
+  private carvedKey='';
   get carvedCells(){return this.carved?.cells.length??0;}
 
   private selectScalarTexture(){

@@ -93,15 +93,28 @@ export function bleedingFilms(positions: Float32Array, sites: readonly OozeSite[
   if (!sites.length) return {blood, clot};
   const g = new THREE.Vector3(...down).normalize();
   const reach = Math.max(OOZE_STREAK_LENGTH_MM * 2 + 1, 3 * OOZE_DENSITY_SIGMA_MM) / mm, cell = Math.max(reach, 2);
-  const buckets = new Map<string, number[]>();
-  const key = (p: readonly number[]) => p.map(v => Math.floor(v / cell)).join(',');
-  sites.forEach((s, i) => { const k = key(s.point); (buckets.get(k) ?? buckets.set(k, []).get(k)!).push(i); });
+  // Numeric bucket keys (cells of `cell` voxels, offset so negative indices stay distinct); a vertex with no
+  // site in its 27 neighbouring buckets keeps zero films without any per-site work.
+  const buckets = new Map<number, number[]>(), B = 4096, O = 2048;
+  const bucketOf = (x: number, y: number, z: number) => ((x + O) * B + y + O) * B + z + O;
+  sites.forEach((s, i) => { const k = bucketOf(Math.floor(s.point[0] / cell), Math.floor(s.point[1] / cell), Math.floor(s.point[2] / cell)); (buckets.get(k) ?? buckets.set(k, []).get(k)!).push(i); });
+  const near = new Set<number>();
+  for (const k of buckets.keys()) {
+    const z = k % B - O, y = Math.floor(k / B) % B - O, x = Math.floor(k / (B * B)) - O;
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) near.add(bucketOf(x + dx, y + dy, z + dz));
+  }
   const d = new THREE.Vector3(), norm = 1 / (2 * Math.PI * OOZE_DENSITY_SIGMA_MM ** 2);
+  const list: number[] = [], strongest = maxMark(sites);
   for (let v = 0; v < count; v++) {
-    const p = [positions[3 * v], positions[3 * v + 1], positions[3 * v + 2]], b = p.map(x => Math.floor(x / cell));
+    const p = [positions[3 * v], positions[3 * v + 1], positions[3 * v + 2]], b = [Math.floor(p[0] / cell), Math.floor(p[1] / cell), Math.floor(p[2] / cell)];
+    if (!near.has(bucketOf(b[0], b[1], b[2]))) continue;
     let film = 0, active = 0, stopped = 0, dry = 0;
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++)
-      for (const i of buckets.get(`${b[0] + dx},${b[1] + dy},${b[2] + dz}`) ?? []) {
+    list.length = 0;
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      const found = buckets.get(bucketOf(b[0] + dx, b[1] + dy, b[2] + dz));
+      if (found) for (const i of found) list.push(i);
+    }
+    for (const i of list) {
         const s = sites[i];
         d.set(p[0] - s.point[0], p[1] - s.point[1], p[2] - s.point[2]).multiplyScalar(mm);
         const dist2 = d.lengthSq(), weight = norm * Math.exp(-dist2 / (2 * OOZE_DENSITY_SIGMA_MM ** 2));
@@ -125,7 +138,7 @@ export function bleedingFilms(positions: Float32Array, sites: readonly OozeSite[
     blood[v] = Math.max(.75 * sheen, film * (1 - sheen));
     // Blanching where stopped sites are dense (coagulated bed), or a small patch round a lone stopped site.
     // Dense stopped sites mark the bed up to the strongest mark among them (tamponade stays faint).
-    clot[v] = Math.max(dry, maxMark(sites) * smooth(OOZE_SHEEN_DENSITY * .2, OOZE_SHEEN_DENSITY, stopped));
+    clot[v] = Math.max(dry, strongest * smooth(OOZE_SHEEN_DENSITY * .2, OOZE_SHEEN_DENSITY, stopped));
   }
   return {blood, clot};
 }

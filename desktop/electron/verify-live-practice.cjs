@@ -37,6 +37,8 @@ const stills = argv.includes('--stills');
 const heldTicks = Number(option('--held-ticks') ?? 8);
 // The measurement is of the production source-surface scene; the 1 mm cell fallback is measured only when asked.
 const allowFallback = argv.includes('--allow-fallback');
+// --cpu-profile: a renderer CPU profile (Chrome DevTools protocol) of each held sequence, OUTPUT/profile-<kind>.cpuprofile.
+const cpuProfile = argv.includes('--cpu-profile');
 assert(['legacy', 'r2-20', 'r2-40'].includes(stepping), 'Choose --stepping legacy, r2-20 or r2-40');
 assert(Number.isInteger(width) && Number.isInteger(height), 'Use --size WIDTHxHEIGHT');
 assert(output.startsWith(path.join(root, 'testcases', 'outputs') + path.sep), 'Use an ignored test output');
@@ -173,6 +175,7 @@ app.on('browser-window-created', (_, win) => {
       const p = await point(byName(label));
       await js(`window.practicePerformance.input={expected:'pointerdown',label:${q(label)}};null`);
       const mark = receipts.length;
+      if (cpuProfile) { await wc.debugger.sendCommand('Profiler.enable'); await wc.debugger.sendCommand('Profiler.setSamplingInterval', {interval: 500}); await wc.debugger.sendCommand('Profiler.start'); }
       let orbitRun = null;
       if (orbit) orbitRun = js(orbitScript(360));
       await send('dispatchMouseEvent', {type: 'mouseMoved', x: p.x, y: p.y});
@@ -189,6 +192,7 @@ app.on('browser-window-created', (_, win) => {
       await wait(() => js("document.querySelector('[data-practice-hold]')?.dataset.practiceHold!=='active'"), label + ' release', 300000).catch(() => {});
       await delay(400);
       const rendering = orbitRun ? await orbitRun : null;
+      if (cpuProfile) fs.writeFileSync(path.join(output, `profile-${kind}.cpuprofile`), JSON.stringify((await wc.debugger.sendCommand('Profiler.stop')).profile));
       const input = await js('window.practicePerformance.input?.trusted');
       const rows = [];
       let skipped = 0;

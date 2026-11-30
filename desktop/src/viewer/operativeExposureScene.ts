@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {unchangedFields} from './incrementalAdmission.ts';
 import type {ExposureBodyName, OperativeExposureBody, OperativeExposureObject} from '../operative-exposure-types';
 import type {SurgicalView} from '../surgical-types';
 import type {ViewerVolume} from './contracts';
@@ -215,6 +216,7 @@ export class OperativeExposureScene {
   private outward = up.clone();
   /** Source surfaces draw the flaps, seams and planned outline themselves; only fixtures stay here. */
   private sourceActive = false;
+  private inputs?: {state: unknown; removed: unknown; moved: unknown; volume: ViewerVolume; owner: Uint16Array};
   setSourceSurfaces(active: boolean) {
     if (this.sourceActive === active) return;
     this.sourceActive = active;
@@ -275,6 +277,7 @@ export class OperativeExposureScene {
     this.group.add(this.markers);
     this.source = undefined;
     this.view = undefined;
+    this.inputs = undefined;
   }
   update(view: SurgicalView, volume: ViewerVolume, owner: Uint16Array) {
     const state = view.operativeExposureV1;
@@ -365,6 +368,15 @@ export class OperativeExposureScene {
       this.outline.mesh.visible = this.outline.intact && this.outline.shown && !this.sourceActive;
     }
     if (this.view === view && this.volume === volume) return;
+    // Incremental admission: with the bridge's field-level delta (`changedFields`, unchanged fields kept as the
+    // same objects), a state whose exposure, removed and moved fields did not change changes nothing here.
+    const inputs = this.inputs;
+    this.inputs = {state, removed: view.removed, moved: view.moved, volume, owner};
+    if (inputs && inputs.volume === volume && inputs.owner === owner && unchangedFields(view, ['operativeExposureV1', 'removed', 'moved']) &&
+      inputs.state === state && inputs.removed === view.removed && inputs.moved === view.moved) {
+      this.view = view;
+      return;
+    }
     this.source = owner;
     this.view = view;
     this.volume = volume;

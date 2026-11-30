@@ -253,6 +253,24 @@ count and pick:
   so they never show through the pia as pale ovals. In the ordinary microscope
   the tumour's outer surface is drawn only beside removed tissue
   (`UNDER_PIA_GATE`); its cut faces are the cavity wall.
+- Under `removalFieldV1` (`view.cusaV4.removalFieldV1`) the cavity wall is the field's own surface
+  (`removalFieldWall.ts`), not the whole-cell field: the cavity indicator on the sub-sample lattice
+  (removed cells, each partly taken cell by its mask, drawn at its source cell like removed cells), its
+  exact signed distance (±½ sub-sample at the faces, as the engine's `wall_surface`), Gaussian σ 1.0
+  sub-sample (0.6 left the 0.25 mm terraces of the collision staircase lit as rows of facets), surface nets
+  at zero. Cells removed whole (the legacy law before the field was declared, other instruments) are
+  1 mm boxes in the engine; near them the field blends to the whole-cell display field (σ 0.7 cell,
+  `WHOLE_CELL_SIGMA`), so they keep today's look and its up-to-half-cell departure. The open space over
+  the cut is the sub-sample cross-section carried out along the exterior normal (`OPENING_REACH`), not
+  whole cells. The source surfaces are clipped by the same signed distance (`fieldClipVolume`, value
+  0.5 + φ/12), so the pial edge meets the wall. Updates are LOCAL: 12-cell chunks are re-extracted only
+  when a cell within their halo changed, bit-identical at chunk seams (crack-free), and written into
+  their own slots of one geometry (`fieldWallGeometry.ts`, `addUpdateRange`; a full re-upload only when
+  the buffers grow). A legacy recording (no field) draws exactly as before. A hidden A/B switch,
+  `localStorage['rl.removalFieldWall'] = 'off'`, draws a field state with the legacy wall. Measured on
+  the 58-action stage-4 fork (`render-geometry/field-steps`): wall to collision surface p95 0.10 mm,
+  max 0.17 mm in field-carved parts; 83 000 triangles; localised update median 86 ms (4 chunks, 1.2 MB)
+  against 420 ms (4.1 MB) for a full rebuild; GPU 8.0 / 10.2 ms median / p95 at 1440 × 900.
 - The cavity wall (`cavityWallFinish.ts`) darkens with depth below the cavity
   mouth (the rim shadows the floor; 42 % of the rim brightness 7 mm down, warm
   `CAVITY_FLOOR_TINT` rather than grey: the light left down a tissue corridor is

@@ -50,7 +50,9 @@ import {applyCtaVesselFinish,ctaDisplayKind,applyVesselDepthMaterial,setVesselDe
 import {microscopeFov} from './microscope';
 import {applyOperativeSurface,ARACHNOID_OPACITY,neutralLesionAppearance} from './operativeMaterial';
 /** The wet coat follows cavity floors of up to this many displayed triangles (a large debulking cavity). */
-const WET_COAT_TRIANGLES=60000;
+/** Floor triangles the wet coat copies at most: a removal-field wall (sub-sample lattice) of a stage-4 cavity has
+ * about 90 000; a whole-cell wall about 20 000. */
+const WET_COAT_TRIANGLES=150000;
 import {surfaceKind} from './surfacePolicy';
 import {packAnatomyLabels,materializeLayerMask,MAX_ANATOMY_LAYERS} from './labelPacking';
 import {checkedPublicGoal,PUBLIC_GOAL_COLOR} from './publicGoal';
