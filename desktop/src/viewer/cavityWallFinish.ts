@@ -50,7 +50,17 @@ export const CAVITY_FLOOR_BRIGHTNESS = .42;
 export const CAVITY_DEPTH_FALLOFF_MM = 7;
 /** Fraction of the lamp's specular reflection kept at and beyond the falloff depth, and the wall's
  * roughness floor (wet tissue: small soft highlights, never a mirror). */
-export const CAVITY_FLOOR_SPECULAR = .15, CAVITY_WET_ROUGHNESS = .34;
+export const CAVITY_FLOOR_SPECULAR = .15, CAVITY_WET_ROUGHNESS = .42;
+/** Colour of the light left at the floor (linear, relative to the rim; mean about `CAVITY_FLOOR_BRIGHTNESS`):
+ * down a corridor walled with tissue and blood the light that remains is reddened by interreflection, so the
+ * floor darkens warm, not grey (display assumption). */
+export const CAVITY_FLOOR_TINT = [.52, .40, .36] as const;
+/** Subsurface-like falloff of wet parenchyma under the near-coaxial lamp: Lambert wrapped by `CAVITY_WRAP`,
+ * the wrapped part carrying the warm tint of light scattered in tissue (`CAVITY_SCATTER_TINT`). */
+export const CAVITY_WRAP = .3, CAVITY_SCATTER_TINT = [1, .45, .38] as const;
+/** Light from the cavity mouth (the ambient term): a face turned toward the opening sees more of it than a
+ * steep wall (`CAVITY_STEEP_AMBIENT` of it edge-on to the opening), and the floor less (`CAVITY_FLOOR_AMBIENT`). */
+export const CAVITY_STEEP_AMBIENT = .45, CAVITY_FLOOR_AMBIENT = .5;
 /** Streak geometry (mm): spot radius, streak half-width and the length over which a streak thins out. */
 export const OOZE_SPOT_MM = .45, OOZE_STREAK_HALF_WIDTH_MM = .28, OOZE_STREAK_LENGTH_MM = 4.5, CLOT_PATCH_MM = .6;
 
@@ -129,10 +139,10 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial) {
   const previous = material.onBeforeCompile, key = material.customProgramCacheKey();
   material.onBeforeCompile = (shader, renderer) => {
     previous.call(material, shader, renderer);
-    shader.vertexShader = 'attribute float cavityDepth;attribute float bloodFilm;attribute float clotFilm;attribute float cavityKeep;attribute vec3 wallTint;' +
-      'varying float vCavityDepth;varying float vBlood;varying float vClot;varying float vCavityKeep;varying vec3 vWallTint;varying vec3 vWallRest;\n' +
-      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvCavityDepth=cavityDepth;vBlood=bloodFilm;vClot=clotFilm;vCavityKeep=cavityKeep;vWallTint=wallTint;vWallRest=position;');
-    shader.fragmentShader = 'varying float vCavityDepth;varying float vBlood;varying float vClot;varying float vCavityKeep;varying vec3 vWallTint;varying vec3 vWallRest;\n' +
+    shader.vertexShader = 'attribute float cavityDepth;attribute float bloodFilm;attribute float clotFilm;attribute float cavityKeep;attribute vec3 wallTint;attribute float cavityOpen;' +
+      'varying float vCavityDepth;varying float vBlood;varying float vClot;varying float vCavityKeep;varying vec3 vWallTint;varying vec3 vWallRest;varying float vCavityOpen;\n' +
+      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvCavityDepth=cavityDepth;vBlood=bloodFilm;vClot=clotFilm;vCavityKeep=cavityKeep;vWallTint=wallTint;vWallRest=position;vCavityOpen=cavityOpen;');
+    shader.fragmentShader = 'varying float vCavityDepth;varying float vBlood;varying float vClot;varying float vCavityKeep;varying vec3 vWallTint;varying vec3 vWallRest;varying float vCavityOpen;\n' +
       'float wallHash(vec3 q){q=fract(q*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}\n' +
       'float wallNoise(vec3 p){vec3 c=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mix(wallHash(c),wallHash(c+vec3(1,0,0)),f.x),mix(wallHash(c+vec3(0,1,0)),wallHash(c+vec3(1,1,0)),f.x),f.y),mix(mix(wallHash(c+vec3(0,0,1)),wallHash(c+vec3(1,0,1)),f.x),mix(wallHash(c+vec3(0,1,1)),wallHash(c+vec3(1,1,1)),f.x),f.y),f.z);}\n' +
       shader.fragmentShader
@@ -142,8 +152,9 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial) {
         {
           // The retained tissue behind the wall, blended over about a cell (vertex colour, not the layer's).
           diffuseColor.rgb=vWallTint;
-          float shade=mix(1.,${CAVITY_FLOOR_BRIGHTNESS.toFixed(2)},smoothstep(.3,${CAVITY_DEPTH_FALLOFF_MM.toFixed(1)},vCavityDepth));
-          diffuseColor.rgb*=shade*(.9+.2*wallNoise(vWallRest*2.3));
+          float fall=smoothstep(.3,${CAVITY_DEPTH_FALLOFF_MM.toFixed(1)},vCavityDepth);
+          float shade=mix(1.,${CAVITY_FLOOR_BRIGHTNESS.toFixed(2)},fall);
+          diffuseColor.rgb*=mix(vec3(1.),vec3(${CAVITY_FLOOR_TINT.map(v => v.toFixed(2)).join(',')}),fall)*(.94+.12*wallNoise(vWallRest*2.3));
           float blood=clamp(vBlood,0.,1.),clot=clamp(vClot,0.,1.);
           // Blanched, coagulated bed with small dark-brown coagulum flecks.
           diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.62,.52,.42)*shade,clot*.55);
@@ -162,13 +173,13 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial) {
         .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         {
           vec3 jitter=vec3(wallNoise(vWallRest*4.2),wallNoise(vWallRest*4.2+11.),wallNoise(vWallRest*4.2+23.))-.5;
-          normal=normalize(normal+.2*jitter);
+          normal=normalize(normal+.12*jitter);
         }`)
         // The clearcoat lobe uses the unperturbed geometry normal: jitter it too, or a flat cavity
         // floor reflects the coaxial lamp as a crisp square highlight.
         .replace('#include <clearcoat_normal_fragment_maps>', `#include <clearcoat_normal_fragment_maps>
         #ifdef USE_CLEARCOAT
-        clearcoatNormal=normalize(clearcoatNormal+.2*(vec3(wallNoise(vWallRest*4.2),wallNoise(vWallRest*4.2+11.),wallNoise(vWallRest*4.2+23.))-.5));
+        clearcoatNormal=normalize(clearcoatNormal+.12*(vec3(wallNoise(vWallRest*4.2),wallNoise(vWallRest*4.2+11.),wallNoise(vWallRest*4.2+23.))-.5));
         #endif`)
         // The lamp's reflection falls off with depth below the mouth like the diffuse light, more steeply,
         // and the clearcoat lobe is kept weak (the wet coat over it is its one wet lobe).
@@ -176,11 +187,19 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial) {
         {
           float specDepth=mix(1.,${CAVITY_FLOOR_SPECULAR.toFixed(2)},smoothstep(.3,${CAVITY_DEPTH_FALLOFF_MM.toFixed(1)},vCavityDepth));
           reflectedLight.directSpecular*=specDepth;reflectedLight.indirectSpecular*=specDepth;
+          // Subsurface-like falloff (the lamp is near the view axis, so n.v stands for n.l): wrapped Lambert,
+          // the wrapped part warm.
+          float ndv=clamp(dot(normal,normalize(vViewPosition)),0.,1.);
+          float wrapGain=clamp(((ndv+${CAVITY_WRAP.toFixed(2)})/${(1 + CAVITY_WRAP).toFixed(2)})/max(ndv,1e-3),1.,2.);
+          reflectedLight.directDiffuse*=1.+(wrapGain-1.)*vec3(${CAVITY_SCATTER_TINT.map(v => v.toFixed(2)).join(',')});
+          // Light from the mouth: less on steep walls and down the corridor.
+          float open=clamp(vCavityOpen,0.,1.);
+          reflectedLight.indirectDiffuse*=mix(${CAVITY_STEEP_AMBIENT.toFixed(2)},1.,open)*mix(1.,${CAVITY_FLOOR_AMBIENT.toFixed(2)},smoothstep(.3,${CAVITY_DEPTH_FALLOFF_MM.toFixed(1)},vCavityDepth));
           #ifdef USE_CLEARCOAT
           clearcoatSpecularDirect*=.35*specDepth;clearcoatSpecularIndirect*=.35*specDepth;
           #endif
         }`);
   };
-  material.customProgramCacheKey = () => key + '/cavity-wall-finish-v6';
+  material.customProgramCacheKey = () => key + '/cavity-wall-finish-v7';
   material.needsUpdate = true;
 }

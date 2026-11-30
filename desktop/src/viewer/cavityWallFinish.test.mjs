@@ -47,13 +47,16 @@ test('the wall darkens with depth below the cavity mouth and its finish is insta
   material.onBeforeCompile(shader, null);
   assert.equal(shader.vertexShader.match(/attribute float bloodFilm/g).length, 1);
   assert.match(shader.fragmentShader, /smoothstep\(\.3,7\.0,vCavityDepth\)/);
-  assert.match(shader.fragmentShader, /normal=normalize\(normal\+\.2\*jitter\)/);
+  assert.match(shader.fragmentShader, /normal=normalize\(normal\+\.12\*jitter\)/);
   // Highlights: a roughness floor, and the specular falling off with depth (to 0.15 by 7 mm).
   assert.match(shader.fragmentShader, /roughnessFactor=max\(/);
   assert.match(shader.fragmentShader, /reflectedLight\.directSpecular\*=specDepth/);
   assert.match(shader.fragmentShader, /mix\(1\.,0\.15,smoothstep\(\.3,7\.0,vCavityDepth\)\)/);
   // The clearcoat lobe is jittered too (it otherwise uses the flat geometry normal: a square glint).
-  assert.match(shader.fragmentShader, /clearcoatNormal=normalize\(clearcoatNormal\+\.2\*/);
+  assert.match(shader.fragmentShader, /clearcoatNormal=normalize\(clearcoatNormal\+\.12\*/);
+  // Wet parenchyma: wrapped (subsurface-like) falloff and less light from the mouth on steep walls.
+  assert.match(shader.fragmentShader, /wrapGain/);
+  assert.match(shader.fragmentShader, /reflectedLight\.indirectDiffuse\*=mix\(/);
 });
 
 test('a wall where every site is bleeding reads wet red; the same wall after tamponade is dry with no char; bipolar chars', () => {

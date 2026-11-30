@@ -2079,6 +2079,14 @@ export class OperativeSourceScene {
     this.cavityFilms = {positions, blood, clot, key: ''};
     const geometry = geometryOf(positions, lightingNormals, indices);
     geometry.setAttribute('cavityDepth', new THREE.BufferAttribute(depths, 1));
+    // How far each wall vertex faces the cavity mouth (cosine of its cavity-side normal with the outward
+    // direction): steep walls see less of the opening (shading only; positions are unchanged).
+    const open = new Float32Array(count), out = new THREE.Vector3(...this.outwardVoxel).normalize();
+    for (let v = 0; v < count; v++) {
+      const nx = lightingNormals[3 * v], ny = lightingNormals[3 * v + 1], nz = lightingNormals[3 * v + 2], m = Math.hypot(nx, ny, nz) || 1;
+      open[v] = (nx * out.x + ny * out.y + nz * out.z) / m;
+    }
+    geometry.setAttribute('cavityOpen', new THREE.BufferAttribute(open, 1));
     geometry.setAttribute('cavityKeep', new THREE.BufferAttribute(keep, 1));
     geometry.setAttribute('wallTint', new THREE.BufferAttribute(tint, 3));
     geometry.setAttribute('bloodFilm', blood);
