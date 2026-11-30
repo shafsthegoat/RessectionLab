@@ -178,6 +178,25 @@ test('a recorded pool is drawn as a level sheet at its free-surface height over 
   assert.equal(poolSurface({...view, displayFieldPoolsV1: {...view.displayFieldPoolsV1, pools: [{...view.displayFieldPoolsV1.pools[0], cells: POOL_SURFACE_MIN_CELLS - 1}]}}, .15), null);
 });
 
+test('the pool reflects a lamp a few degrees off the view axis with a bounded peak, screen-blended', async () => {
+  const {poolSurface, poolLampHighlight, poolLampDirection, POOL_HIGHLIGHT_PEAK, POOL_LAMP_OFF_AXIS_DEG} = await import('./surgicalFieldOptics.ts');
+  const eye = new THREE.Vector3(0, 0, 160), target = new THREE.Vector3(), lamp = poolLampDirection(eye, target, new THREE.Vector3(0, 1, 0));
+  assert.ok(Math.abs(THREE.MathUtils.radToDeg(lamp.angleTo(new THREE.Vector3(0, 0, 1))) - POOL_LAMP_OFF_AXIS_DEG) < 1e-6);
+  assert.ok(lamp.x > 0, 'toward the camera right, the side the scene lamp is offset to');
+  // At the mirror direction, at the default lamp, the reflection is the bounded peak; it is a small spot: at
+  // 0.6 degrees off the mirror (about 1.7 mm across the focus plane at 160 mm) it is under a tenth of it.
+  const peak = poolLampHighlight(1, 1, 2.1, 160);
+  assert.ok(Math.abs(peak - POOL_HIGHLIGHT_PEAK) < 1e-9, String(peak));
+  assert.ok(poolLampHighlight(Math.cos(THREE.MathUtils.degToRad(.6)), 1, 2.1, 160) < .1 * peak);
+  const shape = [12, 12, 12], fluid = {};
+  for (let x = 3; x < 9; x++) for (let y = 3; y < 9; y++) for (let z = 0; z < 4; z++) fluid[String((x * 12 + y) * 12 + z)] = 1;
+  const material = poolSurface({stateId: 's', scene: {shape, affine: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]}, fluid,
+    displayFieldPoolsV1: {gravityRasUnit: [0, 0, -1], pools: [{cells: 144, volumeMm3: 144, topCellRasMm: [5, 5, 3], freeSurfaceHeightMm: 3.4}]}}, .15)
+    .getObjectByName('field:pool-surface').material;
+  assert.equal(material.blending, THREE.CustomBlending);
+  assert.equal(material.blendDst, THREE.OneMinusSrcColorFactor);
+});
+
 test('free liquid is tinted by the ledger share, never near-white, and pooled cells are left to the pool sheet', async () => {
   const {depositColor, poolSurface} = await import('./surgicalFieldOptics.ts');
   // A 13.5 % blood deposit one 1 mm cell deep: red, not the old near-white clear-fluid tone.

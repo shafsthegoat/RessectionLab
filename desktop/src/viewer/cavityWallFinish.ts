@@ -49,15 +49,20 @@ export const OOZE_SPOT_MM = .45, OOZE_STREAK_HALF_WIDTH_MM = .28, OOZE_STREAK_LE
 /** Depth of each vertex below the highest drawn wall vertex along `outward` (voxel units, spacing `mm`);
  * `keep` (when given) marks the drawn vertices (≥ 0). */
 export function cavityDepths(positions: Float32Array, outward: readonly number[], mm = 1, keep?: Float32Array) {
-  const count = positions.length / 3, h = new Float32Array(count);
-  let top = -Infinity;
-  for (let v = 0; v < count; v++) {
-    h[v] = positions[3 * v] * outward[0] + positions[3 * v + 1] * outward[1] + positions[3 * v + 2] * outward[2];
-    if (!keep || keep[v] >= 0) top = Math.max(top, h[v]);
-  }
-  if (!Number.isFinite(top)) for (let v = 0; v < count; v++) top = Math.max(top, h[v]);
-  for (let v = 0; v < count; v++) h[v] = (top - h[v]) * mm;
+  const count = positions.length / 3, h = new Float32Array(count), top = cavityMouthTop(positions, outward, keep);
+  for (let v = 0; v < count; v++) h[v] = (top - (positions[3 * v] * outward[0] + positions[3 * v + 1] * outward[1] + positions[3 * v + 2] * outward[2])) * mm;
   return h;
+}
+/** Height of the cavity mouth along `outward` (voxel units): the highest drawn wall vertex (`keep` ≥ 0). */
+export function cavityMouthTop(positions: Float32Array, outward: readonly number[], keep?: Float32Array) {
+  const count = positions.length / 3;
+  let top = -Infinity, any = -Infinity;
+  for (let v = 0; v < count; v++) {
+    const h = positions[3 * v] * outward[0] + positions[3 * v + 1] * outward[1] + positions[3 * v + 2] * outward[2];
+    any = Math.max(any, h);
+    if (!keep || keep[v] >= 0) top = Math.max(top, h);
+  }
+  return Number.isFinite(top) ? top : any;
 }
 
 /** Blood and clot films on wall vertices from ooze sites (voxel units; `down` is gravity in voxel space).

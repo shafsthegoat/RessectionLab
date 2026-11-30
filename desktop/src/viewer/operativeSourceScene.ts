@@ -30,7 +30,7 @@ import {tractColor} from './tractDisplay.ts';
 import {bindToBody, clipSheet, compactPart, directionToVoxel, fillSmallHoles, foldVertices, hingeFoldProfile, kerfWall, normalsToVoxel, PlanarLoop, partAttribute, rasToVoxel, sheetEdgeWall, splitSheet, transportVertices, voxelToRas,
   type BodyBinding, type HingeFold, type MeshPart} from './sourceSurfaceGeometry.ts';
 import {boneSurfaceFinish, cutFaceFinish, duraSheetFinish, type CutFaceKind} from './sourceCutFace.ts';
-import {bleedingFilms, cavityDepths, cavityTissueClass, cavityWallFinish, CAVITY_TISSUE_COLORS, type CavityTissue, type OozeSite} from './cavityWallFinish.ts';
+import {bleedingFilms, cavityDepths, cavityMouthTop, cavityTissueClass, cavityWallFinish, CAVITY_TISSUE_COLORS, type CavityTissue, type OozeSite} from './cavityWallFinish.ts';
 import {ScalpIncision} from './scalpIncision.ts';
 import {alignChain, contourChains, orientTriangles, smoothContour, triangulatePolygon, zipper} from './boneCutMesh.ts';
 import {operativeJoinedBore, operativeVesselWall, ordinaryVesselSourceExterior, type VesselLumenSegment} from './operativeVesselLumen.ts';
@@ -2088,6 +2088,9 @@ export class OperativeSourceScene {
     cavityWallFinish(piece.mesh.material as THREE.MeshStandardMaterial);
     piece.mesh.name = 'source-cavity-wall';
     piece.mesh.userData.cavityOwnerNormals = ownerNormals;
+    // The cavity mouth (voxel units along the outward direction) and the grid spacing, so liquid drawn in the
+    // cavity takes the same depth law as the wall (`cavityMouth`).
+    piece.mesh.userData.cavityMouth = {outwardVoxel: [...this.outwardVoxel], top: cavityMouthTop(positions, this.outwardVoxel, keep), spacing};
     // A deep narrow pit self-shadows into dark seams under the near-coaxial lamp; the depth term shades it.
     piece.mesh.castShadow = false;
     this.cavityWalls.push(piece);

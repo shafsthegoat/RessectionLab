@@ -5,6 +5,7 @@ import type {Point3} from './coordinates';
 import {placeInSourceFrame} from './sceneGeometry.ts';
 import {clipSheet,partAttribute} from './sourceSurfaceGeometry.ts';
 import {sameSurgicalGrid,sameFieldEntries} from './surgicalDisplayInputs.ts';
+import {CAVITY_DEPTH_FALLOFF_MM,CAVITY_FLOOR_BRIGHTNESS,CAVITY_FLOOR_SPECULAR} from './cavityWallFinish.ts';
 import {SupportedFluidGeometry,withinFluidIncidence,type FluidFloorSource,type FluidFloorTriangle} from './supportedFluidFilm.ts';
 
 /** Display the current native free-cell inventories. Reservoirs have no spatial
@@ -81,10 +82,13 @@ export function fluidCaption(view:SurgicalView){
  *   under each point is the liquid volume the engine records in the cells of that column divided by the
  *   column's area, so a shallow margin leaves the wall visible through a pink film and a deep part goes
  *   dark; it falls to zero at the contact line;
- * - surface (`field:pool-surface`, added): the liquid's own reflection of the microscope lamp (water,
- *   F0 0.02; Gaussian slopes with `POOL_ROUGHNESS`, widened by the lamp's angular size, so a flat pool facing
- *   the scope shows one lamp-sized highlight, not glints), a meniscus where the liquid climbs the wall at the contact
- *   line, and the light the blood cells scatter back out of the turbid mixture.
+ * - surface (`field:pool-surface`, screen-blended): the liquid's own reflection of the microscope lamp (water,
+ *   F0 0.02) from a lamp `POOL_LAMP_OFF_AXIS_DEG` off the viewing axis: the lamp's image, a Gaussian spot in the
+ *   half-vector angle whose width is the lamp's angular radius and the liquid's slope spread (`POOL_ROUGHNESS`),
+ *   tone-mapped to a bounded peak (`POOL_HIGHLIGHT_PEAK`, the camera's highlight compression), so a pool facing
+ *   the scope shows a small soft lamp reflection, not a blown-out disc or a veil; a meniscus
+ *   where the liquid climbs the wall at the contact line, and the light the blood cells scatter back out of the
+ *   turbid mixture.
  * With an unknown share the liquid is drawn clear (no attenuation, no scatter): only the surface remains.
  * Pools of fewer than `POOL_SURFACE_MIN_CELLS` cells are left to the wet coat. */
 export const POOL_SURFACE_MIN_CELLS=20;
@@ -93,9 +97,40 @@ export const POOL_SURFACE_MIN_CELLS=20;
 export const WHOLE_BLOOD_SCATTERING_PER_MM=1.5;
 /** Diffuse reflectance of an optically thick layer of whole blood (display red, green, blue). */
 export const WHOLE_BLOOD_REFLECTANCE=[.3,.015,.015] as const;
-/** Free-surface roughness (GGX, perceptual) of a resting liquid in an open field, the lamp's radius (mm) and
- * the meniscus height (mm) at the contact line. */
-export const POOL_ROUGHNESS=.02,POOL_LAMP_RADIUS_MM=1.5,POOL_MENISCUS_MM=.35;
+/** Free-surface roughness (GGX, perceptual) of a liquid in an open field (capillary ripples from irrigation,
+ * suction and pulsation; assumed research parameter), the lamp's radius (mm: the illumination aperture of the
+ * objective, assumed) and the meniscus height (mm) at the contact line. */
+export const POOL_ROUGHNESS=.05,POOL_LAMP_RADIUS_MM=1.5,POOL_MENISCUS_MM=.35;
+/** Angle (degrees) between the microscope's illumination and observation axes: a stereo operating microscope
+ * lights through the objective a few degrees off each observation path (assumed research optical parameter).
+ * The pool's lamp reflection uses it; the scene lamp is unchanged. */
+export const POOL_LAMP_OFF_AXIS_DEG=4;
+/** Bounded peak (linear radiance, before tone mapping, at a lamp irradiance of 2.1) of the lamp's image in the
+ * pool: the camera's highlight compression, so the reflection never clips to white over the field. */
+export const POOL_HIGHLIGHT_PEAK=.45;
+/** Radiance (linear) of what a pool surface mirrors besides the lamp: the dim corridor walls and the
+ * microscope housing (assumed). Weighted by Fresnel, so it shows only toward grazing views. */
+export const POOL_SURROUND_RADIANCE=.12;
+/** The pool's lamp reflection (linear radiance) for the cosines of the half vector with the normal (`ndh`) and
+ * the view with the half vector (`vdh`), lamp irradiance `irradiance` and distance `distMm`: the lamp's image,
+ * a Gaussian in the half-vector angle of width the lamp's angular radius (half of it in half-vector space) and
+ * the liquid's slope spread, Fresnel-weighted (Schlick, F0 0.02) and tone-mapped to the bounded peak. The
+ * lamp's true radiance clips any camera; its image's size and place are kept, its peak is not. The shader
+ * evaluates the same expression. */
+export function poolLampHighlight(ndh:number,vdh:number,irradiance:number,distMm:number){
+  const a=POOL_ROUGHNESS*POOL_ROUGHNESS,al=POOL_LAMP_RADIUS_MM/(2*Math.max(distMm,1)),a2=a*a+al*al;
+  const t=Math.acos(Math.min(1,Math.max(-1,ndh))),F=(.02+.98*Math.pow(1-Math.max(vdh,0),5))/.02;
+  return POOL_HIGHLIGHT_PEAK*irradiance/2.1*Math.min(1,F)*Math.exp(-t*t/a2);
+}
+/** Lamp direction for the pool (unit, toward the lamp): the viewing axis turned `POOL_LAMP_OFF_AXIS_DEG` toward
+ * the side the scene lamp is offset to (the camera's right). */
+export function poolLampDirection(cameraPosition:THREE.Vector3,target:THREE.Vector3,cameraUp:THREE.Vector3,out=new THREE.Vector3()){
+  const axis=cameraPosition.clone().sub(target).normalize(),right=new THREE.Vector3().crossVectors(cameraUp,axis);
+  if(right.lengthSq()<1e-12)right.set(1,0,0).cross(axis);
+  right.normalize();
+  const t=THREE.MathUtils.degToRad(POOL_LAMP_OFF_AXIS_DEG);
+  return out.copy(axis).multiplyScalar(Math.cos(t)).addScaledVector(right,Math.sin(t)).normalize();
+}
 /** Transmittance of liquid `thicknessMm` thick holding a blood fraction, down and back up (linear RGB). */
 export function poolTransmittance(fraction:number|null,thicknessMm:number){
   if(fraction===null)return [1,1,1];
@@ -176,11 +211,21 @@ export function poolSurface(view:SurgicalView,fraction:number|null){
   const surface=new THREE.Mesh(geometry,poolSurfaceMaterial(up,fraction));
   surface.name='field:pool-surface';surface.raycast=()=>{};surface.renderOrder=4;
   // The lamp: the operative light the renderer keeps at the microscope (a direct child of the scene).
-  surface.onBeforeRender=(_renderer,scene)=>{
+  const eye=new THREE.Vector3();
+  let wall:THREE.Object3D|undefined;
+  surface.onBeforeRender=(_renderer,scene,camera)=>{
     const uniforms=(surface.material as THREE.ShaderMaterial).uniforms;
+    // The cavity mouth of the drawn wall: the pool's light falls off with depth by the wall's own law.
+    if(!wall?.parent)wall=scene.getObjectByName('source-cavity-wall');
+    const mouth=wall?.userData.cavityMouth as {outwardVoxel:number[];top:number;spacing:number}|undefined;
+    if(mouth){uniforms.uMouthOutward.value.fromArray(mouth.outwardVoxel);uniforms.uMouthTop.value=mouth.top;uniforms.uSpacing.value=mouth.spacing;}
+    else uniforms.uSpacing.value=0;
     const lamp=scene.children.find(o=>o instanceof THREE.DirectionalLight&&o.name==='operative:lamp') as THREE.DirectionalLight|undefined;
-    if(lamp){uniforms.uLampPosition.value.copy(lamp.position);uniforms.uLampIrradiance.value.copy(lamp.color).multiplyScalar(lamp.intensity);}
-    else uniforms.uLampIrradiance.value.setScalar(0);
+    if(lamp){
+      camera.getWorldPosition(eye);
+      poolLampDirection(eye,lamp.target.position,camera.up,uniforms.uLampDir.value);
+      uniforms.uLampIrradiance.value.copy(lamp.color).multiplyScalar(lamp.intensity);
+    }else uniforms.uLampIrradiance.value.setScalar(0);
   };
   const group=new THREE.Group();group.name='field:pool';group.add(absorption,surface);group.userData.covered=covered;
   placeInSourceFrame(absorption,view.scene.affine);placeInSourceFrame(surface,view.scene.affine);
@@ -189,22 +234,27 @@ export function poolSurface(view:SurgicalView,fraction:number|null){
 function poolSurfaceMaterial(up:THREE.Vector3,fraction:number|null){
   const f=fraction===null?0:Math.max(0,Math.min(1,fraction));
   return new THREE.ShaderMaterial({
-    uniforms:{uUp:{value:up.clone()},uLampPosition:{value:new THREE.Vector3()},uLampIrradiance:{value:new THREE.Color(0,0,0)},
-      uLampRadius:{value:POOL_LAMP_RADIUS_MM},uRoughness:{value:POOL_ROUGHNESS},uMeniscus:{value:POOL_MENISCUS_MM},
+    uniforms:{uUp:{value:up.clone()},uLampDir:{value:new THREE.Vector3(0,0,1)},uLampIrradiance:{value:new THREE.Color(0,0,0)},
+      uLampRadius:{value:POOL_LAMP_RADIUS_MM},uRoughness:{value:POOL_ROUGHNESS},uMeniscus:{value:POOL_MENISCUS_MM},uPeak:{value:POOL_HIGHLIGHT_PEAK},
+      uSurround:{value:POOL_SURROUND_RADIANCE},uMouthOutward:{value:new THREE.Vector3()},uMouthTop:{value:0},uSpacing:{value:0},
       uScatter:{value:new THREE.Vector3(...WHOLE_BLOOD_REFLECTANCE)},uTurbidity:{value:f*WHOLE_BLOOD_SCATTERING_PER_MM}},
-    transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,side:THREE.DoubleSide,clipping:true,
+    // Screen blending (a + b - ab): light added over the transmitted field never pushes it past white.
+    transparent:true,depthWrite:false,blending:THREE.CustomBlending,blendEquation:THREE.AddEquation,
+    blendSrc:THREE.OneFactor,blendDst:THREE.OneMinusSrcColorFactor,side:THREE.DoubleSide,clipping:true,
     polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2,
-    vertexShader:`attribute float poolThickness;attribute float poolEdge;
-      varying vec3 vWorld;varying float vThickness;varying float vEdge;
+    vertexShader:`attribute float poolThickness;attribute float poolEdge;uniform vec3 uMouthOutward;uniform float uMouthTop;uniform float uSpacing;
+      varying vec3 vWorld;varying float vThickness;varying float vEdge;varying float vDepth;
       #include <clipping_planes_pars_vertex>
       void main(){
         vec4 world=modelMatrix*vec4(position,1.);vWorld=world.xyz;vThickness=poolThickness;vEdge=poolEdge;
+        // Depth below the cavity mouth (mm; the position is in voxels, like the wall's).
+        vDepth=uSpacing>0.?(uMouthTop-dot(position,uMouthOutward))*uSpacing:0.;
         vec4 mvPosition=viewMatrix*world;gl_Position=projectionMatrix*mvPosition;
         #include <clipping_planes_vertex>
       }`,
-    fragmentShader:`uniform vec3 uUp;uniform vec3 uLampPosition;uniform vec3 uLampIrradiance;uniform float uLampRadius;
-      uniform float uRoughness;uniform float uMeniscus;uniform vec3 uScatter;uniform float uTurbidity;
-      varying vec3 vWorld;varying float vThickness;varying float vEdge;
+    fragmentShader:`uniform vec3 uUp;uniform vec3 uLampDir;uniform vec3 uLampIrradiance;uniform float uLampRadius;
+      uniform float uRoughness;uniform float uMeniscus;uniform float uPeak;uniform vec3 uScatter;uniform float uTurbidity;uniform float uSurround;
+      varying vec3 vWorld;varying float vThickness;varying float vEdge;varying float vDepth;
       #include <clipping_planes_pars_fragment>
       void main(){
         #include <clipping_planes_fragment>
@@ -216,18 +266,24 @@ function poolSurfaceMaterial(up:THREE.Vector3,fraction:number|null){
         vec3 dx=dFdx(vWorld),dy=dFdy(vWorld),r1=cross(dy,n),r2=cross(n,dx);
         float det=dot(dx,r1);
         if(abs(det)>1e-12)n=normalize(abs(det)*n-sign(det)*(dFdx(H)*r1+dFdy(H)*r2));
-        vec3 toLamp=uLampPosition-vWorld;float dist=max(length(toLamp),1.);vec3 l=toLamp/dist,h=normalize(l+v);
+        float dist=max(length(cameraPosition-vWorld),1.);
+        vec3 l=normalize(uLampDir),h=normalize(l+v);
         float ndl=max(dot(n,l),0.),ndv=max(dot(n,v),1e-3),ndh=max(dot(n,h),0.),vdh=max(dot(v,h),0.);
-        // Gaussian slopes (Beckmann; Cox and Munk's law for a liquid surface), widened by the lamp's angular
-        // size: the lamp's image in a flat pool is a disc about half the lamp's radius across, not a sheet.
-        float a=uRoughness*uRoughness+uLampRadius/(2.*dist),a2=a*a,c2=max(ndh*ndh,1e-4);
-        float D=exp((c2-1.)/(c2*a2))/(3.14159265*a2*c2*c2);
-        float F=.02+.98*pow(1.-vdh,5.);
-        float k=a*.8,G=(ndl/(ndl*(1.-k)+k))*(ndv/(ndv*(1.-k)+k));
-        vec3 specular=uLampIrradiance*F*D*G/(4.*ndv);
+        // The lamp's image (poolLampHighlight): a Gaussian spot in the half-vector angle, its width the lamp's
+        // angular radius and the liquid's slope spread, tone-mapped to a bounded peak.
+        float a=uRoughness*uRoughness,al=uLampRadius/(2.*dist),a2=a*a+al*al;
+        float t=acos(clamp(ndh,-1.,1.)),F=.02+.98*pow(1.-vdh,5.);
+        vec3 specular=uPeak*uLampIrradiance/2.1*min(1.,F/.02)*exp(-t*t/a2);
+        // The wall's depth law (cavityWallFinish): down the corridor the rim shadows the liquid and the lamp
+        // falls off like the wall beside it, so a deep pool is darker, not a uniform lit red.
+        float fall=smoothstep(.3,${CAVITY_DEPTH_FALLOFF_MM.toFixed(1)},vDepth);
+        float shade=mix(1.,${CAVITY_FLOOR_BRIGHTNESS.toFixed(2)},fall),specShade=mix(1.,${CAVITY_FLOOR_SPECULAR.toFixed(2)},fall);
         // Light the red cells scatter back out of the mixture before reaching the wall (thin film: none).
-        vec3 body=uLampIrradiance*ndl*uScatter*(1.-exp(-2.*uTurbidity*vThickness))*(1.-F)/3.14159265;
-        gl_FragColor=vec4(specular+body,1.);
+        vec3 body=shade*uLampIrradiance*ndl*uScatter*(1.-exp(-2.*uTurbidity*vThickness))*(1.-F)/3.14159265;
+        // The surface mirrors the dim corridor too (Fresnel: a faint sheen toward grazing views only).
+        float Fv=.02+.98*pow(1.-ndv,5.);
+        vec3 surround=vec3(shade*uSurround*Fv);
+        gl_FragColor=vec4(specShade*specular+body+surround,1.);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`});
