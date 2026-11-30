@@ -1,8 +1,8 @@
 """Engine-speed batch 3a: the optimised per-substep paths are bit-exact with their references.
 
 Each optimised path keeps its original implementation reachable through
-``reference_paths.use_reference`` (``RESECTIONLAB_REFERENCE_PATHS=lattice-tick``
-in a fresh process).
+``reference_paths.use_reference`` (``RESECTIONLAB_REFERENCE_PATHS=lattice-tick,
+scene-metadata,cusa-contacts,material-ids`` in a fresh process).
 
 Two oracles, as in batch 2:
 
@@ -38,7 +38,7 @@ import test_surgical_vessel_rods as rod_tests
 from test_surgical_brain_shift import case, realism  # noqa: F401  (fixtures)
 from test_surgical_field_tick_speed import identical
 
-BATCH3A = frozenset({'lattice-tick', 'scene-metadata', 'cusa-contacts'})
+BATCH3A = frozenset({'lattice-tick', 'scene-metadata', 'cusa-contacts', 'material-ids'})
 
 
 @contextlib.contextmanager
@@ -214,6 +214,68 @@ def test_cusa_scenarios_reach_both_optimised_paths(dual):
     for scenario in CUSA_SCENARIOS:
         scenario()
     assert dual.calls['limiter'] and dual.calls['free']
+
+
+def test_unchanged_state_scope_is_bound_to_its_engine():
+    from resectionlab import surgical_vessel_lumen as lumen
+    engine = object()
+    with lumen.unchanged_state(engine):
+        scope = lumen._unchanged_sections.get()
+        assert scope[0] is engine and scope[1] == {}
+        with reference():
+            with lumen.unchanged_state(engine):
+                assert lumen._unchanged_sections.get() is scope
+    assert lumen._unchanged_sections.get() is None
+
+
+def _lumen_engines():
+    engine, _, cell = lumen_tests.fixture(local_support=True, local_ends=True)
+    removed = copy.copy(engine)
+    removed.state = copy.deepcopy(engine.state)
+    removed.state['removed'] = sorted([cell(6), cell(9)])
+    yield engine
+    yield removed
+    yield lumen_tests.fixture()[0]
+    yield lumen_tests.return_bend_fixture(True)
+    yield lumen_tests.return_bend_fixture(False)
+
+
+@pytest.mark.parametrize('index', range(5))
+def test_refined_contacts_in_an_unchanged_state_scope_equal_unscoped(index):
+    """Repeated capsule queries share section geometry inside the scope; every answer is unchanged."""
+    from resectionlab import surgical_vessel_lumen as lumen
+    engine = list(_lumen_engines())[index]
+    rng = np.random.default_rng(index)
+    low, high = np.zeros(3), np.asarray(engine.scene.shape, float) - 1
+    queries = [(rng.uniform(low, high), rng.uniform(low, high), float(rng.uniform(.05, 1.2))) for _ in range(40)]
+    queries += [(a, a, r) for a, _, r in queries[:10]] + queries[:5]
+    expected = []
+    with reference():
+        for a, b, r in queries:
+            expected.append(engine.touched(a, b, r))
+    state = copy.deepcopy(engine.state)
+    with lumen.unchanged_state(engine):
+        result = [engine.touched(a, b, r) for a, b, r in queries]
+        assert lumen._unchanged_sections.get()[1]
+    identical(expected, result, 'contacts')
+    identical(state, engine.state)
+
+
+def test_shifted_material_ids_equal_the_sparse_lookup(realism):  # noqa: F811
+    from resectionlab import surgical_brain_shift
+    engine = brain_shift_tests.settled_engine(realism)
+    owner = engine.occupancy()
+    assert isinstance(owner, surgical_brain_shift.ShiftedOccupancy)
+    size = len(owner.labels)
+    rng = np.random.default_rng(5)
+    covers = [rng.integers(0, size, n) for n in (1, 7, 300, 5000)] * 3 + [np.arange(size), np.zeros(0, np.int64)]
+    shared = owner._shift.member_locations[:50]
+    covers.append(np.concatenate([shared, list(owner.moved)[:50], list(owner._overrides)[:50]]).astype(np.int64))
+    for index, cover in enumerate(covers):  # the whole-grid cover makes the owner keep its value array
+        with reference():
+            expected = owner.material_ids(cover)
+        identical(expected, owner.material_ids(cover), f'cover {index}')
+    assert owner._dense is not None
 
 
 # ---------------------------------------------------------------------------

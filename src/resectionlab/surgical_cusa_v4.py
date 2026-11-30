@@ -32,7 +32,8 @@ from fractions import Fraction
 import math
 
 import numpy as np
-from . import surgical_field_composition as fluid_source
+from . import reference_paths, surgical_field_composition as fluid_source
+from .surgical_occupancy import values_many
 
 PROPERTY = 'cusaV4'
 SCHEMA = 'resectionlab.cusa-selective.v4'
@@ -261,8 +262,12 @@ def _position(value):
     return point
 
 
-def _ordered_contacts(engine, cells, position):
-    """Reachable fragmentable and spared tip contacts, nearest first (V3 order)."""
+def _ordered_contacts(engine, cells, position, *, touched=None):
+    """Reachable fragmentable and spared tip contacts, nearest first (V3 order).
+
+    ``touched`` may supply ``engine.touched(position, position, TIP_RADIUS_MM)``
+    already computed on the same unchanged state.
+    """
     p = profile(engine)
     labels = engine.scene.labels.ravel()
     ids = set()
@@ -270,7 +275,7 @@ def _ordered_contacts(engine, cells, position):
         if not isinstance(cell, (int, np.integer)) or isinstance(cell, (bool, np.bool_)) or not 0 <= cell < labels.size:
             raise ValueError('INVALID_CUSA_V4_SOURCE_CELL')
         ids.add(int(cell))
-    ids.intersection_update(engine.touched(position, position, TIP_RADIUS_MM))
+    ids.intersection_update(engine.touched(position, position, TIP_RADIUS_MM) if touched is None else touched)
     ids.difference_update(engine.state['removed'])
     ids = [cell for cell in ids if labels[cell] and _kind(engine, p, cell) in FRAGMENTABLE + SPARED]
     if p.get('contactFrame') == CURRENT_MATERIAL_FRAME and ids:
@@ -288,6 +293,9 @@ def _ordered_contacts(engine, cells, position):
         if displacement is not None:
             positions[cell] = engine.scene.points([cell])[0] + np.asarray(displacement)
     return sorted(ids, key=lambda cell: (float(np.sum((positions[cell] - position) ** 2)), cell))
+
+
+_stock_ordered_contacts = _ordered_contacts
 
 
 def _current_contact_centres(engine, ids):
@@ -394,7 +402,12 @@ def _free_cell(engine, position):
     """Nearest free spatial cell in the tip sphere, or None."""
     occupancy = engine.occupancy()
     cells = sorted(map(int, engine.cells(position, position, TIP_RADIUS_MM)))
-    free = [cell for cell in cells if occupancy[cell] == 0]
+    if reference_paths.use_reference('cusa-contacts'):
+        free = [cell for cell in cells if occupancy[cell] == 0]
+    else:
+        # values_many answers element for element as occupancy[cell].
+        values = values_many(occupancy, np.asarray(cells, dtype=np.int64)).tolist() if cells else []
+        free = [cell for cell, value in zip(cells, values) if value == 0]
     if not free:
         return None
     points = engine.scene.points(free)
@@ -594,13 +607,25 @@ def contact_limited_pose(engine, start, requested, radius=TIP_RADIUS_MM):
     validate_parameters({'radiusMm': radius})
     start, requested = _position(start), _position(requested)
 
+    reference = reference_paths.use_reference('cusa-contacts')
+
     def contacts(point):
-        return _ordered_contacts(engine, engine.touched(point, point, TIP_RADIUS_MM), point)
+        touched = engine.touched(point, point, TIP_RADIUS_MM)
+        # The stock _ordered_contacts would repeat this very query on the unchanged state.
+        if reference or _ordered_contacts is not _stock_ordered_contacts:
+            return _ordered_contacts(engine, touched, point)
+        return _ordered_contacts(engine, touched, point, touched=touched)
+    from .surgical_vessel_lumen import unchanged_state
+    with unchanged_state(engine):
+        return _limited_pose(contacts, start, requested, float(engine.scene.spacing.min()))
+
+
+def _limited_pose(contacts, start, requested, spacing):
     initial = contacts(start)
     if initial:
         return start.copy(), initial
     distance = float(np.linalg.norm(requested - start))
-    steps = max(1, math.ceil(distance / (float(engine.scene.spacing.min()) / 4)))
+    steps = max(1, math.ceil(distance / (spacing / 4)))
     low = start.copy()
     for index in range(1, steps + 1):
         high = start + (requested - start) * (index / steps)

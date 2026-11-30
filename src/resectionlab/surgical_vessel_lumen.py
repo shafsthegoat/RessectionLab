@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import copy
 from bisect import bisect_left
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import math
 
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from . import native_backend
+from . import native_backend, reference_paths
 from .geometry import segment_segment_distance
 from .vessel_tubes import _round_cone
 
@@ -568,8 +570,48 @@ def points_in_lumen(engine, world_points, owners):
     return answer
 
 
+_unchanged_sections = ContextVar('surgical_vessel_lumen_unchanged_sections', default=None)
+
+
+@contextmanager
+def unchanged_state(engine):
+    """Reuse each section's current wall geometry across contact queries on an unchanged state.
+
+    A caller that only queries (for example a contact search that bisects one
+    tool path) may wrap its queries in this scope. Each section's lost owners,
+    missing spans, pieces, bounds, junction pieces and opening are functions
+    of the engine state alone, so within the scope they are derived once per
+    section and shared; nothing derived from them is modified in place.
+    Engine-speed batch 3a; ``RESECTIONLAB_REFERENCE_PATHS=cusa-contacts``
+    derives them at every query.
+    """
+    if reference_paths.use_reference('cusa-contacts'):
+        yield
+        return
+    token = _unchanged_sections.set((engine, {}))
+    try:
+        yield
+    finally:
+        _unchanged_sections.reset(token)
+
+
+def _section_geometry(engine, section, memo):
+    key = section.row['id']
+    if memo is not None and key in memo:
+        return memo[key]
+    lost = _lost_wall_owners(engine, section)
+    missing = _missing_spans(engine, section, lost)
+    pieces = _pieces(engine, section, missing=missing)
+    value = [lost, missing, pieces, None, None]
+    if memo is not None:
+        memo[key] = value
+    return value
+
+
 def refine_contacts(engine, a, b, radius, contacts):
     """Keep unbound host solids and replace broad vessel owners with their annuli."""
+    scope = _unchanged_sections.get()
+    memo = scope[1] if scope is not None and scope[0] is engine else None
     owner = wall_owners(engine)
     low, high = np.minimum(a, b), np.maximum(a, b)
     candidates = {section.row['id']: section for section in _candidate_sections(engine, low, high, radius)}
@@ -581,19 +623,21 @@ def refine_contacts(engine, a, b, radius, contacts):
     protected = engine._protected_ids
     revised = engine.scene._vessel_lumen_local_support
     for section in candidates.values():
-        lost = _lost_wall_owners(engine, section)
-        missing = _missing_spans(engine, section, lost)
-        pieces = _pieces(engine, section, missing=missing)
+        geometry = _section_geometry(engine, section, memo)
+        lost, missing, pieces = geometry[:3]
         if missing:
             result.update(unresolved_raster_owners(engine, section, original, lost=lost, missing=missing))
         if not pieces:
             continue
         thickness = section.row['wallThicknessMm']
-        minimum, maximum = _physical_bounds(pieces, thickness)
+        if geometry[3] is None:
+            geometry[3] = _physical_bounds(pieces, thickness)
+        minimum, maximum = geometry[3]
         if np.any(minimum-radius > high) or np.any(maximum+radius < low):
             continue
-        junction = _joint_pieces(engine, section)
-        opening = _opening(engine, section)
+        if geometry[4] is None:
+            geometry[4] = _joint_pieces(engine, section), _opening(engine, section)
+        junction, opening = geometry[4]
         def distance(p):
             return _distance(p, pieces, thickness, junction, opening)[1]
 

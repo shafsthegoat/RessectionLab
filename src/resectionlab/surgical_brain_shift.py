@@ -757,7 +757,10 @@ class ShiftedOccupancy(MaterialOccupancy):
 
     def material_ids(self, indices):
         ids = np.unique(np.asarray(indices, dtype=np.int64).ravel())
-        values = self._values(ids)
+        # values_many equals _values element for element and reads the whole
+        # value array once this owner keeps one (engine-speed batch 3a;
+        # RESECTIONLAB_REFERENCE_PATHS=material-ids restores _values).
+        values = self._values(ids) if reference_paths.use_reference('material-ids') else self.values_many(ids)
         result = set()
         members = self._shift.members
         for cell, value in zip(ids.tolist(), values.tolist()):
