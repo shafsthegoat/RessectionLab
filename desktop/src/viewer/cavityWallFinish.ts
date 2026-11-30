@@ -30,7 +30,7 @@ export const FRESH_FILM_TRANSMITTANCE = [.966, .074, .05] as const, FRESH_FILM_B
 export const STOP_MARK: Record<number, number> = {1: 1, 2: .3, 3: .3};
 
 /** Wall colours (sRGB) by the class of the retained tissue behind the wall. */
-export const CAVITY_TISSUE_COLORS = {cortex: '#b88f8c', white: '#e1d5bd', tumour: '#8e7e88', tumourRim: '#a3868a'} as const;
+export const CAVITY_TISSUE_COLORS = {cortex: '#b88f8c', white: '#e6d3c2', tumour: '#9c727a', tumourRim: '#ad8588'} as const;
 export type CavityTissue = keyof typeof CAVITY_TISSUE_COLORS;
 /** Class of a region (by name and material) for the cavity wall colour. The generated tumour core has its
  * own duller grey-purple; the infiltrating rim lies between it and brain tone (`CAVITY_TUMOUR_PROVENANCE`). */
@@ -46,7 +46,7 @@ export const OOZE_SHEEN_DENSITY = 0.25;
 export const OOZE_DENSITY_SIGMA_MM = 1.2;
 
 /** Darkening at depth: fraction of the rim brightness kept at and beyond `CAVITY_DEPTH_FALLOFF_MM`. */
-export const CAVITY_FLOOR_BRIGHTNESS = .42;
+export const CAVITY_FLOOR_BRIGHTNESS = .6;
 export const CAVITY_DEPTH_FALLOFF_MM = 7;
 /** Fraction of the lamp's specular reflection kept at and beyond the falloff depth, and the wall's
  * roughness floor (wet tissue: small soft highlights, never a mirror). */
@@ -54,13 +54,13 @@ export const CAVITY_FLOOR_SPECULAR = .15, CAVITY_WET_ROUGHNESS = .42;
 /** Colour of the light left at the floor (linear, relative to the rim; mean about `CAVITY_FLOOR_BRIGHTNESS`):
  * down a corridor walled with tissue and blood the light that remains is reddened by interreflection, so the
  * floor darkens warm, not grey (display assumption). */
-export const CAVITY_FLOOR_TINT = [.52, .40, .36] as const;
+export const CAVITY_FLOOR_TINT = [.74, .6, .55] as const;
 /** Subsurface-like falloff of wet parenchyma under the near-coaxial lamp: Lambert wrapped by `CAVITY_WRAP`,
  * the wrapped part carrying the warm tint of light scattered in tissue (`CAVITY_SCATTER_TINT`). */
 export const CAVITY_WRAP = .3, CAVITY_SCATTER_TINT = [1, .45, .38] as const;
 /** Light from the cavity mouth (the ambient term): a face turned toward the opening sees more of it than a
  * steep wall (`CAVITY_STEEP_AMBIENT` of it edge-on to the opening), and the floor less (`CAVITY_FLOOR_AMBIENT`). */
-export const CAVITY_STEEP_AMBIENT = .45, CAVITY_FLOOR_AMBIENT = .5;
+export const CAVITY_STEEP_AMBIENT = .7, CAVITY_FLOOR_AMBIENT = .72;
 /** Streak geometry (mm): spot radius, streak half-width and the length over which a streak thins out. */
 export const OOZE_SPOT_MM = .45, OOZE_STREAK_HALF_WIDTH_MM = .28, OOZE_STREAK_LENGTH_MM = 4.5, CLOT_PATCH_MM = .6;
 
@@ -154,7 +154,7 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial) {
           diffuseColor.rgb=vWallTint;
           float fall=smoothstep(.3,${CAVITY_DEPTH_FALLOFF_MM.toFixed(1)},vCavityDepth);
           float shade=mix(1.,${CAVITY_FLOOR_BRIGHTNESS.toFixed(2)},fall);
-          diffuseColor.rgb*=mix(vec3(1.),vec3(${CAVITY_FLOOR_TINT.map(v => v.toFixed(2)).join(',')}),fall)*(.94+.12*wallNoise(vWallRest*2.3));
+          diffuseColor.rgb*=mix(vec3(1.),vec3(${CAVITY_FLOOR_TINT.map(v => v.toFixed(2)).join(',')}),fall)*(.96+.08*wallNoise(vWallRest*1.1));
           float blood=clamp(vBlood,0.,1.),clot=clamp(vClot,0.,1.);
           // Blanched, coagulated bed with small dark-brown coagulum flecks.
           diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.62,.52,.42)*shade,clot*.55);
@@ -172,14 +172,14 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial) {
         // A fine, low perturbation: glints break into specks on convexities instead of long worms.
         .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         {
-          vec3 jitter=vec3(wallNoise(vWallRest*4.2),wallNoise(vWallRest*4.2+11.),wallNoise(vWallRest*4.2+23.))-.5;
-          normal=normalize(normal+.12*jitter);
+          vec3 jitter=vec3(wallNoise(vWallRest*1.7),wallNoise(vWallRest*1.7+11.),wallNoise(vWallRest*1.7+23.))-.5;
+          normal=normalize(normal+.09*jitter);
         }`)
         // The clearcoat lobe uses the unperturbed geometry normal: jitter it too, or a flat cavity
         // floor reflects the coaxial lamp as a crisp square highlight.
         .replace('#include <clearcoat_normal_fragment_maps>', `#include <clearcoat_normal_fragment_maps>
         #ifdef USE_CLEARCOAT
-        clearcoatNormal=normalize(clearcoatNormal+.12*(vec3(wallNoise(vWallRest*4.2),wallNoise(vWallRest*4.2+11.),wallNoise(vWallRest*4.2+23.))-.5));
+        clearcoatNormal=normalize(clearcoatNormal+.09*(vec3(wallNoise(vWallRest*1.7),wallNoise(vWallRest*1.7+11.),wallNoise(vWallRest*1.7+23.))-.5));
         #endif`)
         // The lamp's reflection falls off with depth below the mouth like the diffuse light, more steeply,
         // and the clearcoat lobe is kept weak (the wet coat over it is its one wet lobe).
@@ -200,6 +200,6 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial) {
           #endif
         }`);
   };
-  material.customProgramCacheKey = () => key + '/cavity-wall-finish-v7';
+  material.customProgramCacheKey = () => key + '/cavity-wall-finish-v8';
   material.needsUpdate = true;
 }
