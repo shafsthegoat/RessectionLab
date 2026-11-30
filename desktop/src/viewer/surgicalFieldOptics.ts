@@ -90,8 +90,11 @@ export function fluidCaption(view:SurgicalView){
  *   where the liquid climbs the wall at the contact line, and the light the blood cells scatter back out of the
  *   turbid mixture.
  * With an unknown share the liquid is drawn clear (no attenuation, no scatter): only the surface remains.
- * Pools of fewer than `POOL_SURFACE_MIN_CELLS` cells are left to the wet coat. */
-export const POOL_SURFACE_MIN_CELLS=20;
+ * A pool of a single cell is left to the free deposit display. Each pool is drawn over its own connected cells,
+ * found from its recorded top cell, so its sheet never reaches over a neighbouring pool (all wet cells at its
+ * level when the component cannot be reproduced; a small pool, under `POOL_COMPONENT_CELLS`, is then not
+ * drawn), and a small pool's drawn liquid integrates to the recorded volume of its cells. */
+export const POOL_SURFACE_MIN_CELLS=2,POOL_COMPONENT_CELLS=20;
 /** Reduced scattering coefficient of whole blood (1/mm) in the display's red, green and blue; illustrative
  * round figures with the absorption above (red cells scatter strongly and nearly evenly). */
 export const WHOLE_BLOOD_SCATTERING_PER_MM=1.5;
@@ -137,6 +140,7 @@ export function poolTransmittance(fraction:number|null,thicknessMm:number){
   const f=Math.max(0,Math.min(1,fraction)),d=2*Math.max(0,thicknessMm);
   return WHOLE_BLOOD_ABSORPTION_PER_MM.map(mu=>Math.exp(-(mu+WHOLE_BLOOD_SCATTERING_PER_MM)*f*d));
 }
+type Mat16=[number,number,number,number,number,number,number,number,number,number,number,number,number,number,number,number];
 export function poolSurface(view:SurgicalView,fraction:number|null){
   const pools=view.displayFieldPoolsV1,fluid=view.fluid;
   if(!pools?.pools?.length||!fluid||!Array.isArray(pools.gravityRasUnit))return null;
@@ -151,12 +155,34 @@ export function poolSurface(view:SurgicalView,fraction:number|null){
   const covered=new Set<number>();
   const positions:number[]=[],indices:number[]=[],thickness:number[]=[],edges:number[]=[];
   const step=.5,sigma=.6,half=.5*spacing;
+  const byId=new Map(cells.map(c=>[c.id,c])),inverse=new THREE.Matrix4().set(...A.flat() as Mat16).invert();
+  // The connected wet cells of a pool from its recorded top cell (the engine's pools are face-connected
+  // components; all 26 neighbours when that does not reproduce the recorded count).
+  const component=(pool:{cells:number;topCellRasMm?:number[]})=>{
+    if(!Array.isArray(pool.topCellRasMm))return null;
+    const q=new THREE.Vector3(...pool.topCellRasMm as [number,number,number]).applyMatrix4(inverse);
+    const [nx]=view.scene.shape,start=(Math.round(q.x)*ny+Math.round(q.y))*nz+Math.round(q.z);
+    if(!byId.has(start))return null;
+    for(const reach of [1,3]){
+      const seen=new Set([start]),queue=[start];
+      while(queue.length){const id=queue.pop()!,x=Math.floor(id/(ny*nz)),y=Math.floor(id/nz)%ny,z=id%nz;
+        for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++)for(let c=-1;c<=1;c++){
+          if(Math.abs(a)+Math.abs(b)+Math.abs(c)>reach||!(a||b||c))continue;
+          const X=x+a,Y=y+b,Z=z+c;if(X<0||Y<0||Z<0||X>=nx||Y>=ny||Z>=nz)continue;
+          const n=(X*ny+Y)*nz+Z;if(!seen.has(n)&&byId.has(n)){seen.add(n);queue.push(n);}}}
+      if(seen.size===pool.cells)return seen;
+    }
+    return null;
+  };
   for(const pool of pools.pools){
     if(!(pool.cells>=POOL_SURFACE_MIN_CELLS)||!Number.isFinite(pool.freeSurfaceHeightMm))continue;
     const h=pool.freeSurfaceHeightMm;
+    const own=component(pool),small=pool.cells<POOL_COMPONENT_CELLS;
+    if(small&&!own)continue;
+    const mine=own?[...own].map(id=>byId.get(id)!):cells;
     // The pool's top layer: wet cells within a cell and a half under its free surface.
-    const top=cells.filter(c=>{const d=h-c.h;return d>-.6&&d<1.6;});
-    if(top.length<3)continue;
+    const top=mine.filter(c=>{const d=h-c.h;return d>-.6&&d<1.6;});
+    if(top.length<(small?1:3))continue;
     let u0=Infinity,u1=-Infinity,v0=Infinity,v1=-Infinity;
     for(const {u,v} of top){u0=Math.min(u0,u);u1=Math.max(u1,u);v0=Math.min(v0,v);v1=Math.max(v1,v);}
     u0-=3;v0-=3;u1+=3;v1+=3;
@@ -171,12 +197,13 @@ export function poolSurface(view:SurgicalView,fraction:number|null){
     for(const {u,v} of top)footprint(u,v,k=>{mask[k]=1;});
     // Liquid thickness under each point: the recorded liquid volume of the column under the free surface
     // (cells below it, down to 12 mm) spread over the column's area.
-    for(const c of cells){const below=h-c.h;if(below>-.6&&below<12)footprint(c.u,c.v,(k,n)=>{volume[k]+=c.amount/(n*step*step);});}
+    for(const c of mine){const below=h-c.h;if(below>-.6&&below<12)footprint(c.u,c.v,(k,n)=>{volume[k]+=c.amount/(n*step*step);});}
     for(let k=0;k<volume.length;k++)if(!(mask[k]>0))volume[k]=0;
     blurPlane(mask,su,sv,sigma/step);blurPlane(volume,su,sv,sigma/step);
     // Wet cells of the column under the drawn sheet are the pool's: the sheet and its thickness draw them.
-    for(const c of cells){const below=h-c.h,i=Math.round((c.u-u0)/step),j=Math.round((c.v-v0)/step);
-      if(below>-.6&&below<12&&i>=0&&j>=0&&i<su&&j<sv&&mask[i*sv+j]>=.4)covered.add(c.id);}
+    let target=0;
+    for(const c of mine){const below=h-c.h,i=Math.round((c.u-u0)/step),j=Math.round((c.v-v0)/step);
+      if(below>-.6&&below<12&&i>=0&&j>=0&&i<su&&j<sv&&mask[i*sv+j]>=.4&&!covered.has(c.id)){covered.add(c.id);target+=c.amount;}}
     // A level grid over the box, cut along the mask's 0.4 line (marching triangles: smooth outline).
     const base=positions.length/3,grid=new Float32Array(su*sv*3),value=new Float32Array(su*sv),tris:number[]=[];
     for(let i=0;i<su;i++)for(let j=0;j<sv;j++){
@@ -190,11 +217,20 @@ export function poolSurface(view:SurgicalView,fraction:number|null){
     for(let k=0;k<part.positions.length;k++)positions.push(part.positions[k]);
     for(let k=0;k<part.indices.length;k++)indices.push(base+part.indices[k]);
     // The film thins to nothing at the contact line (mask 0.4) over about a cell.
+    const first=thickness.length;
     for(let k=0;k<partVolume.length;k++){const e=Math.min(1,Math.max(0,(partEdge[k]-.4)/.45));thickness.push(partVolume[k]*e);edges.push(1-e);}
+    // A small pool's drawn liquid holds the recorded volume of its cells (the low-pass and the taper to the
+    // contact line otherwise lose much of it); a larger pool keeps each column's recorded depth inside.
+    let drawn=0;
+    for(let t=0;t<part.indices.length;t+=3){
+      const [a,b,c]=[part.indices[t],part.indices[t+1],part.indices[t+2]],P=part.positions;
+      const ab=new THREE.Vector3(P[3*b]-P[3*a],P[3*b+1]-P[3*a+1],P[3*b+2]-P[3*a+2]),ac=new THREE.Vector3(P[3*c]-P[3*a],P[3*c+1]-P[3*a+1],P[3*c+2]-P[3*a+2]);
+      drawn+=ab.cross(ac).length()/2*(thickness[first+a]+thickness[first+b]+thickness[first+c])/3;
+    }
+    if(small&&drawn>0&&target>0){const scale=target/drawn;for(let k=first;k<thickness.length;k++)thickness[k]*=scale;}
   }
   if(!indices.length)return null;
   // To the source frame (the field's meshes are placed in it): RAS -> voxel.
-  const inverse=new THREE.Matrix4().set(...A.flat() as [number,number,number,number,number,number,number,number,number,number,number,number,number,number,number,number]).invert();
   const voxel=new Float32Array(positions.length),q=new THREE.Vector3();
   for(let k=0;k<positions.length;k+=3){q.set(positions[k],positions[k+1],positions[k+2]).applyMatrix4(inverse);voxel.set([q.x,q.y,q.z],k);}
   const geometry=new THREE.BufferGeometry();

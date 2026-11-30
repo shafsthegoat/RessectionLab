@@ -178,6 +178,32 @@ test('a recorded pool is drawn as a level sheet at its free-surface height over 
   assert.equal(poolSurface({...view, displayFieldPoolsV1: {...view.displayFieldPoolsV1, pools: [{...view.displayFieldPoolsV1.pools[0], cells: POOL_SURFACE_MIN_CELLS - 1}]}}, .15), null);
 });
 
+test('a small recorded pool is a smooth sheet over its own cells holding their recorded volume', async () => {
+  const {poolSurface} = await import('./surgicalFieldOptics.ts');
+  // A 2 x 2 x 1 pocket of 0.8 mm3 cells (3.2 mm3) beside a large pool at a similar height.
+  const shape = [16, 16, 8], fluid = {}, id = (x, y, z) => String((x * 16 + y) * 8 + z);
+  for (const [x, y] of [[3, 3], [3, 4], [4, 3], [4, 4]]) fluid[id(x, y, 2)] = .8;
+  for (let x = 9; x < 15; x++) for (let y = 9; y < 15; y++) for (let z = 0; z < 3; z++) fluid[id(x, y, z)] = 1;
+  const view = {stateId: 's', scene: {shape, affine: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]}, fluid,
+    displayFieldPoolsV1: {gravityRasUnit: [0, 0, -1], pools: [
+      {cells: 108, volumeMm3: 108, topCellRasMm: [12, 12, 2], freeSurfaceHeightMm: 2.4},
+      {cells: 4, volumeMm3: 3.2, topCellRasMm: [3, 3, 2], freeSurfaceHeightMm: 2.3}]}};
+  const pool = poolSurface(view, .15), mesh = pool.getObjectByName('field:pool-surface');
+  const p = mesh.geometry.getAttribute('position'), t = mesh.geometry.getAttribute('poolThickness'), index = mesh.geometry.getIndex().array;
+  let volume = 0, levels = new Set();
+  for (let k = 0; k < index.length; k += 3) {
+    const [a, b, c] = [index[k], index[k + 1], index[k + 2]];
+    if (p.getX(a) > 7) continue; // the small pool only
+    levels.add(p.getZ(a).toFixed(4));
+    const area = Math.abs((p.getX(b) - p.getX(a)) * (p.getY(c) - p.getY(a)) - (p.getX(c) - p.getX(a)) * (p.getY(b) - p.getY(a))) / 2;
+    volume += area * (t.getX(a) + t.getX(b) + t.getX(c)) / 3;
+  }
+  assert.ok(Math.abs(volume - 3.2) < 1e-3, String(volume));
+  assert.deepEqual([...levels], ['2.3000']);
+  // Its cells are drawn by the sheet, not again as stair-stepped free liquid.
+  for (const [x, y] of [[3, 3], [3, 4], [4, 3], [4, 4]]) assert.ok(pool.userData.covered.has((x * 16 + y) * 8 + 2));
+});
+
 test('the pool reflects a lamp a few degrees off the view axis with a bounded peak, screen-blended', async () => {
   const {poolSurface, poolLampHighlight, poolLampDirection, POOL_HIGHLIGHT_PEAK, POOL_LAMP_OFF_AXIS_DEG} = await import('./surgicalFieldOptics.ts');
   const eye = new THREE.Vector3(0, 0, 160), target = new THREE.Vector3(), lamp = poolLampDirection(eye, target, new THREE.Vector3(0, 1, 0));

@@ -124,23 +124,30 @@ Renderer work no longer needs a replay (see
 
 - **Pool optics.** Redrawn on November 30 from the recorded state: Beer–Lambert
   transmission over the liquid thickness the engine records per column (zero at
-  the contact line), the turbid mixture's backscatter, and one lamp-sized
-  highlight from the water surface (Gaussian slopes, 1.5 mm lamp) instead of
-  snowflake and worm glints. Still wrong: a deep 15 % blood pool is a uniform
-  saturated red with no structure, and where the pool faces the scope exactly
-  the lamp highlight is a white patch about 5 mm across (physically expected
-  for a flat pool under a coaxial lamp, but it hides the field).
+  the contact line) and the turbid mixture's backscatter. Pass 3: the lamp is
+  taken 4° off the viewing axis (assumed) and its image is a small Gaussian spot
+  tone-mapped to a bounded peak, screen-blended; backscatter and reflection
+  follow the wall's depth law, so a deep pool is dark red. No pool pixel is
+  saturated in any of the 26 pool stills (before: up to 17 %, regions 2.8 mm
+  across). Still wrong: the deep pool now reads dark and mottled where its
+  recorded column depth varies over the olive-grey tumour wall beneath, and
+  red stair-stepped blocks remain where pool cells lie outside the sheet's
+  top-layer footprint (drawn as free liquid).
 - **Open-order race.** Fixed: when the source surfaces arrived after the state,
   bed ooze beads and a white free-field lattice were drawn instead of the pool
   (3 of 29 studio opens); 56 opens after the fix showed none. Two opens still
   differed from their reopen by at most 17 levels in the cavity (cause open).
 - **White disc mid-cavity.** Fixed: free liquid is tinted by the ledger share
-  and cells under a pool sheet are not drawn again. The block at action 1,577
-  is now red but keeps its stair-stepped voxel outline (a 4-cell pool, below
-  the sheet's 20-cell minimum).
-- **Grey rectangle on the cavity floor.** It is exposed white matter beside the
-  generated tumour rim, so its straight edges are label geometry. Reconsider
-  the floor shade and white-matter tone, not the geometry.
+  and cells under a pool sheet are not drawn again. Every recorded pool of 2
+  cells or more is now a sheet over its own face-connected cells (the 4-cell
+  pool at action 1,577 included). The stair-stepped red block there is not
+  that pool: it is big-pool cells outside the sheet's footprint (above).
+- **Grey rectangle on the cavity floor.** It is the cavity wall where the
+  retained tissue behind it is the generated tumour core (`tumour` class, a
+  box-shaped label), above the pool level, so its straight edges are label
+  geometry. Pass 3 changed the wall's shading (warm floor, wrap, less
+  ambient on steep walls, weaker jitter); the rectangle still reads as a grey
+  patch. Its tone is the next thing to change.
 - **Torn pia beside the mouth.** Decision: where the engine records lacerated
   pial cells, draw contused cortex, not smooth pia with a stain. Not done.
 - **Earlier passes.** The burr hole joins the rim as a pointed notch (the
@@ -148,11 +155,18 @@ Renderer work no longer needs a replay (see
   the cavity mouth (the gap between the pial clip and the wall keep is the next
   hypothesis); the lifted flap edge is not yet checked in stills.
 - Wet and controlled stills must be distinguishable without captions before any
-  film is made. After the pool work they are only slightly more different (top
-  view: 6.9 % of pixels differ by more than 10 levels, 6.2 % before); the wet
-  wall shows more blood film, the controlled pool is larger. Not yet enough.
-- **Cavity wall reading** (flat grey white-matter slab, little depth cue at the
-  floor): not started.
+  film is made. Not met: after pass 3 they differ less (top view: 4.1 % of
+  pixels by more than 10 levels, 6.9 % after pass 2), because the darker pool
+  compresses the difference. The bundles explain why: 1,174 of the 1,184
+  active sites at action 1,243 lie under the pool's free surface (median
+  11.5 mm deep), where the uniformly mixed 13.5 % pool hides them beyond
+  about 2 mm; only 10 sites are above it and draw rivulets to the pool level.
+  The engine records no local composition or flow in the pool, so fresh blood
+  welling from a submerged site cannot be drawn from recorded state.
+- **Cavity wall reading.** Pass 3 shading (wrap, ambient from the mouth,
+  warm floor); vertex positions unchanged. At 45° the steep near wall is now
+  dark brown instead of a grey specular wash: orientation reads, tissue
+  identity is lost there (too dark).
 
 ### 3. Final verification, once
 

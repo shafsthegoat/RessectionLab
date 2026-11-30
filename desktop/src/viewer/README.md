@@ -254,11 +254,20 @@ count and pick:
   the tumour's outer surface is drawn only beside removed tissue
   (`UNDER_PIA_GATE`); its cut faces are the cavity wall.
 - The cavity wall (`cavityWallFinish.ts`) darkens with depth below the cavity
-  mouth (the rim shadows the floor; 42 % of the rim brightness 7 mm down), has
-  a fine normal perturbation (wet, slightly irregular parenchyma, no flat
-  facets), and shows the engine's bed ooze: an active ooze cell is a small
-  glistening red spot feeding a thin streak down the wall along gravity (the
-  engine's shift direction from the patient position). Where active sites are
+  mouth (the rim shadows the floor; 42 % of the rim brightness 7 mm down, warm
+  `CAVITY_FLOOR_TINT` rather than grey: the light left down a tissue corridor is
+  reddened by interreflection), has a fine normal perturbation (0.12; wet,
+  slightly irregular parenchyma, no flat facets), wraps its diffuse light past
+  the terminator with a warm scattered tint (`CAVITY_WRAP` 0.3, subsurface-like),
+  and takes less ambient light on steep walls and down the corridor (a per-vertex
+  `cavityOpen`, the wall's facing to the outward direction). Shading only: the
+  drawn vertex positions are unchanged. It shows the engine's bed ooze: an active ooze cell is a small
+  spot of fresh blood (a thin whole-blood film over the tissue, bright red) feeding a rivulet down the wall
+  along gravity (the engine's shift direction from the patient position). Each site's strength is its rate:
+  the engine's per-area ooze law, so the recorded field rate shared by the sites' open area
+  (`OOZE_FULL_RATE_MM3_PER_S`). A site above a drawn pool runs its rivulet to that pool's free surface and
+  ends there; a submerged site keeps only its spot (under the uniformly mixed pool it is hidden beyond about
+  2 mm of liquid). Where active sites are
   denser than `OOZE_SHEEN_DENSITY` (0.25 per mm², measured with σ 1.2 mm) the
   streaks give way to a diffuse wet red sheen following the local density.
   A stopped site's mark follows how the engine stopped it (`vesselBleedingV1`
@@ -266,18 +275,28 @@ count and pick:
   char flecks; tamponade (a pressed cottonoid) and a lining leave only a faint
   paleness, no char. The engine zeroes a stopped site's area, so stopped sites
   are kept by their stop code; a site that dried out on its own leaves nothing.
-- Each pool the engine records (`displayFieldPoolsV1`, 20 cells or more) is drawn as a
-  level free surface at its recorded height, normal to gravity, over the
-  pool's top layer of wet cells (footprint low-passed and cut along its smooth
-  contour) with two layers (`poolSurface`). The transmission layer multiplies what is drawn under the
+- Each pool the engine records (`displayFieldPoolsV1`, 2 cells or more) is drawn as a
+  level free surface at its recorded height, normal to gravity, over the top layer of the pool's own
+  cells (its face-connected component, found from its recorded top cell; this reproduces every recorded
+  pool size in the seven frozen states), footprint low-passed and cut along its smooth contour, with two
+  layers (`poolSurface`). A pool under 20 cells has its drawn thickness scaled so the sheet holds the
+  recorded volume of its cells; a larger pool keeps each column's recorded depth. The transmission layer multiplies what is drawn under the
   sheet by the Beer-Lambert transmittance of the ledger's blood share (absorption plus the red cells'
   reduced scattering, `WHOLE_BLOOD_SCATTERING_PER_MM`) over the local liquid thickness, down and back up.
   The thickness under each point is the liquid volume the engine records in that column divided by its
   area, and it falls to zero at the contact line: shallow margins show the wall through a pink film, a
-  deep part goes dark red. The surface layer adds only light: the turbid mixture's backscatter and the
-  water surface's reflection of the microscope lamp (`operative:lamp`; F0 0.02, Gaussian slopes as for a
-  resting liquid, roughness 0.02, widened by a 1.5 mm lamp), so a flat pool facing the scope shows one
-  lamp-sized highlight, and a meniscus over the last cell before the contact line catches small glints.
+  deep part goes dark red. The surface layer is screen-blended (it never pushes the field past white) and
+  adds the turbid mixture's backscatter, the water surface's reflection of the microscope lamp and a faint
+  Fresnel reflection of the dim corridor (`POOL_SURROUND_RADIANCE`). The lamp is taken
+  `POOL_LAMP_OFF_AXIS_DEG` (4, an assumed illumination-to-observation angle of a stereo microscope) off the
+  viewing axis; the scene lamp itself is unchanged. Its image is a Gaussian spot in the half-vector angle,
+  its width the lamp's angular radius (1.5 mm lamp) and the liquid's slope spread (`POOL_ROUGHNESS` 0.05),
+  Fresnel-weighted and tone-mapped to a bounded peak (`POOL_HIGHLIGHT_PEAK`): the lamp's true radiance clips
+  any camera, so the spot's size and place are kept and its peak is not. A meniscus over the last cell before
+  the contact line catches small glints. Backscatter and reflection follow the wall's depth law below the
+  cavity mouth (the wall exposes `userData.cavityMouth`), so a deep pool is dark red, not a uniform lit red.
+  Before, the lamp's image was a blown-out disc about 5 mm across (13–17 % of pool pixels saturated at
+  actions 1,807 and 1,897); a GGX lobe with a highlight shoulder drew a pale veil over the pool instead.
   An unknown share is drawn clear (no attenuation). The earlier single sheet with a normal ripple drew an
   opaque red sheet with snowflake and worm-shaped glints. Cells under a drawn sheet are not drawn again as
   free liquid; isolated free deposits are tinted by the same optics for one cell of liquid on cavity
@@ -287,7 +306,7 @@ count and pick:
   studio opens). The wet coat's opacity is averaged per vertex, deepens toward
   the lowest point along gravity, and carries a gentle normal ripple (`WET_COAT_RIPPLE`) so the lamp
   gives glints, not a square highlight (roughness 0.3, no clearcoat: one soft
-  wet lobe over the wall, whose own roughness floor is 0.34 and whose specular
+  wet lobe over the wall, whose own roughness floor is 0.42 and whose specular
   falls to 15 % at 7 mm below the mouth). The ripple and the wall jitter are
   applied to the clearcoat normal too: three.js lights the clearcoat lobe with
   the unperturbed geometry normal, so a flat floor facet otherwise mirrors the
