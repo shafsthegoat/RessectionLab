@@ -63,6 +63,7 @@ transported by this law.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import heapq
 import math
@@ -266,10 +267,10 @@ class Geometry:
 
 
 def geometry(engine):
-    key = (id(engine.scene), repr(engine.state['patientPosition']))
+    position = engine.state['patientPosition']
     found = engine.__dict__.get('_fluid_law_geometry')
-    if found is None or found[0] != key:
-        found = (key, Geometry(engine))
+    if found is None or found[0][0] is not engine.scene or found[0][1] != position:
+        found = ((engine.scene, copy.deepcopy(position)), Geometry(engine))
         engine.__dict__['_fluid_law_geometry'] = found
     return found[1]
 
@@ -279,12 +280,12 @@ def object_cells(engine):
     exposure = engine.state.get('operativeExposureV1')
     if not isinstance(exposure, dict) or not exposure.get('objects'):
         return np.zeros(0, dtype=np.int64)
-    key = repr((exposure['objects'], exposure.get('bodies')))
+    key = (exposure['objects'], exposure.get('bodies'))
     found = engine.__dict__.get('_fluid_law_objects')
     if found is not None and found[0] == key:
         return found[1]
     cells = _object_cells(engine, exposure)
-    engine.__dict__['_fluid_law_objects'] = (key, cells)
+    engine.__dict__['_fluid_law_objects'] = (copy.deepcopy(key), cells)
     return cells
 
 
@@ -382,7 +383,8 @@ def _descend(geo, cell, free_at):
         best = None
         for n in (cell - sx, cell + sx, cell - sy, cell + sy, cell - 1, cell + 1):
             h = height(n)
-            if h < z - EPS and free_at(n) and (best is None or (h, n) < best):
+            # Lower, or level within EPS and a smaller cell: a flat drains to one point.
+            if (h < z - EPS or (h <= z + EPS and n < cell)) and free_at(n) and (best is None or (h, n) < best):
                 best = (h, n)
         if best is None:
             return cell, False
@@ -630,7 +632,7 @@ def _flood_for(engine, geo, lookup, seed, need_q, capacity_q):
     flood.valid_for = lookup.key
     _counters['floods'] += 1
     _flood_cache[key] = flood
-    while len(_flood_cache) > 64:
+    while len(_flood_cache) > 512:
         _flood_cache.popitem(last=False)
     return flood
 
@@ -814,7 +816,9 @@ def _drain(geo, lookup, cells):
     heights = geo.heights(cells)
     nh = geo.heights(neighbours.ravel()).reshape(n, 6)
     free = lookup.many(neighbours.ravel()).reshape(n, 6)
-    lower = inside & free & (nh < heights[:, None] - EPS)
+    # Lower, or level within EPS and a smaller cell (the same rule as ``_descend``): a flat drains to one point.
+    lower = inside & free & ((nh < heights[:, None] - EPS)
+                             | ((nh <= heights[:, None] + EPS) & (neighbours < cells[:, None])))
     key_h = np.where(lower, nh, np.inf)
     best_h = key_h.min(axis=1)
     tie = lower & (key_h == best_h[:, None])
@@ -888,6 +892,18 @@ def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bo
     # component split between basins (a sheet over a ridge) divides there; its blood
     # divides by volume. Parts that drain to the same point pour together.
     dest = _drain(geo, lookup, unique)
+    # Cells draining to a wet cell of their own component are one pool: they pour together from
+    # the lowest such destination. Only drainage that leaves the component divides it.
+    at = np.minimum(np.searchsorted(unique, dest), len(unique) - 1)
+    inside = (unique[at] == dest) & (comp_of_cell[at] == comp_of_cell)
+    if inside.any():
+        rows = np.flatnonzero(inside)
+        dz = geo.heights(dest[rows])
+        order = rows[np.lexsort((dest[rows], dz, comp_of_cell[rows]))]
+        first = np.concatenate([[True], comp_of_cell[order][1:] != comp_of_cell[order][:-1]])
+        lowest = np.full(count, -1, dtype=np.int64)
+        lowest[comp_of_cell[order[first]]] = dest[order[first]]
+        dest = np.where(inside, lowest[comp_of_cell], dest)
     part_keys, part_of_cell = np.unique(comp_of_cell.astype(np.int64) * (1 << 32) + np.searchsorted(np.unique(dest), dest),
                                         return_inverse=True)
     n_parts = len(part_keys)

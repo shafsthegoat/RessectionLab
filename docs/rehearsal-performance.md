@@ -651,6 +651,16 @@ D 15, `*-legacy-ids.json`); clone of the haemostasis checkpoint 71 → 78 ms
 (`forkbench.py`, `fork-*.json`). A fork's first tick costs 1.4 ms more than its
 second (its key cache); the 14.5 MB occupancy memo is per scene, not per fork.
 
+### Fluid law revision 2 tick cost (November 30)
+
+The opt-in hydrostatic fluid law (`fluidLawRevision: 2`; law and evidence in
+[surgical physics V2](surgical-physics-v2.md#fluid-law-revision-2-hydrostatic-fill-and-spill-per-body))
+replaces the native field kernel's relocation, overflow and relaxation. Its
+Python tick on settled real states is 2.9 / 3.0–3.2 / 1.8 ms (C / D / E)
+against the kernel's 1.0 / 0.8 / 0.4 ms; on D the recorded actions run at 1.99
+and 1.46 simulated s per wall s at 20 and 40 Hz, against 2.37 and 1.85 without
+the law. A native kernel is not built yet.
+
 ### Stage 3: unchanged-world scopes, journaled rollback and forks (November 30)
 
 Revision 2 only (design and safety arguments in

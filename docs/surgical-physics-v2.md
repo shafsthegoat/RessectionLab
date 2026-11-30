@@ -335,6 +335,165 @@ engine. `clone()` now offers each state field, not the whole state, to the
 native copy (the whole was always declined after a costly attempt);
 `RESECTIONLAB_REFERENCE_PATHS=clone-split` restores the whole-graph copy.
 
+### Fluid law revision 2: hydrostatic fill-and-spill per body
+
+Opt-in (`src/resectionlab/surgical_fluid_hydrostatic.py`): a replayed
+`configure` with `fluidLawRevision: 2`, refused unless stepping revision 2 and a
+patient position are declared. Without it nothing runs (every recorded id is
+unchanged, see below). It replaces relocation, overflow and posture relaxation
+inside `tick_fields`; sources, ooze and the vascular graph still deposit first.
+It exists because the revision-1 laws leave liquid unphysical (above):
+open-top columns 1.5–21.5 mm under the pool level and half the liquid as excess
+in over-capacity cells.
+
+Law, per world tick of `dt`:
+
+- **Integer volumes.** Each cell holds whole quanta of 2⁻²⁰ mm³, at most
+  `floor(voxel_mm3 · 2²⁰)`; the `fluid` dict holds the exact binary64 value,
+  so every reader works unchanged and sums are exact. Writers between ticks
+  (suction, irrigation, CUSA, bleeding) change floats; at the tick each change is
+  booked once, in whole quanta, to the body it touched: declared inflow (blood or
+  irrigant, noted by the writers), unattributed gain (counted as non-blood: CUSA
+  irrigation, scripted edits) or removal. The sub-quantum residual is recorded
+  (`quantizationResidualMm3`). The integer ledger (`fluidLawV2.ledger`) then
+  balances exactly: held = initial + blood in + irrigant in + unattributed in −
+  removed − spilled − displaced out, and the same for blood.
+- **Free cells.** Unoccupied tissue (`occupancy()`) outside the envelopes of
+  placed operative objects (patties, clips; not the conforming lining or the
+  topical sheet, and not instruments). Liquid found in a cell that is no longer
+  free moves to its first free face neighbour, or leaves the field as displaced.
+- **Drainage and bodies.** Each wet cell drains along steepest descent (along
+  `up`, minus the gravity unit of the patient position) to a basin bottom; liquid
+  draining to one bottom pours together, so a sheet over a ridge divides.
+  Blood mixes per connected component and divides by volume where a component
+  splits. Groups whose equilibria reach each other's liquid merge.
+- **Equilibrium (fill-and-spill).** A priority flood from the basin bottom
+  orders its free cells; a cell enters at the running maximum height minus half
+  its vertical extent `t`. The level `h` holds `Σ capacity·clip((h−z)/t + ½, 0, 1)`
+  over entered cells, solved exactly on the piecewise-linear breakpoints
+  (sub-cell fill in the surface layer). When the flood passes a saddle and
+  descends, the lake stays at the saddle and the excess fills the lower basin
+  from its bottom at its own level; nested sub-basins below one saddle fill as
+  one level. When the flood reaches the grid border, or the descent beyond a
+  saddle runs off the head, that saddle is an outlet: the level stops there and
+  the rest leaves the field, recorded in `ledger.spilledQ` and added to
+  `fluidEscapedMm3`. Floods are cached per basin bottom and reused while every
+  cell they inspected is as free as it was.
+- **Settling.** Every cell moves `1 − exp(−dt/τ)` of its difference from the
+  equilibrium per tick, in whole quanta (surplus cells give the ceiling of that,
+  and at least their excess over capacity; deficits and the outlet receive in
+  proportion, largest remainder). Exact in `dt`, so the world rate only matters
+  where the equilibrium itself changes. No cell ever exceeds capacity.
+- **Composition.** Integer blood quanta per body, well mixed within it. Within an
+  interval inflow mixes before removal; removal, spill and displacement take
+  blood at the body's share rounded up (blood never exceeds liquid); merges add;
+  splits divide by volume. Liquid present at the declaration is adopted at the
+  field-wide estimate (vessel-bleeding blood deposited ÷ all liquid added).
+- **Suction.** Rate law unchanged: the mouth's own cells first as before, then
+  the rest of the budget draws down the surface (highest liquid first) of each
+  body the mouth is in; the tick books it at that body's share.
+
+| Parameter | Value | Source |
+| --- | --- | --- |
+| Settling time constant τ | 0.2 s | assumed-research (no measurement of free blood/irrigant settling in a resection cavity; sensitivity below) |
+| Quantum | 2⁻²⁰ mm³ | numerical choice (exactness) |
+| Cell vertical extent `t` | Σ\|a_i·up\| (1 mm on CTRL_1277) | voxel geometry; the linear sub-cell fill of a tilted voxel is an approximation |
+| Adopted blood share | blood deposited ÷ liquid added at the declaration | field-wide estimate, not a measurement |
+
+Not modelled (named, not approximated): surface tension and menisci, wetting
+films on walls, clot formation in the pool, travel time and flow resistance
+through narrow channels (liquid fades from where it is and appears where it
+settles over τ), turbulence and splashing, instrument displacement, absorption
+by patties, debris transport (sediment stays where it was deposited), and mixing
+gradients within a body. A tiny ooze deposit on a wall above the pool is drawn
+as a near-empty cell until it settles; that is the absence of a film model, not
+a film. Blood share is a modelled mixture, not a measurement.
+
+Readers and writers made aware of the law (all only under the declaration):
+writers `surgical_effects` (`tick_fields` source deposits, suction, irrigation),
+`surgical_vessel_bleeding` (wound and ooze deposits note blood inflow);
+readers `surgical_resection_assessment` (field-inspection pools carry the
+column's `bloodShare`), `surgical_operator_observation` (passes it through),
+`surgical_closure_readiness` (opacity uses each cell's body share as the
+blood-equivalent thickness, and the visible blood content is per body, recorded
+as `visibleBloodMm3`; readiness revisions 1–3 are unchanged otherwise),
+`surgical_field_pools` (adds `fluidBodiesV2` to the display view). CUSA v4
+irrigation and aspiration, telemetry, field film, the field composition flag,
+cleanup and planning helpers and RL observations read or write the `fluid` dict
+unchanged; their writes are booked at the next tick as above. Bypassed:
+`surgical_world_state.field_laws` and `surgical_position.relax_fluid`.
+
+Per-body view contract (`fluidBodiesV2`, display path of `displayFieldPoolsV1`):
+`upRasUnit`, `cellCapacityMm3`, `cellVerticalExtentMm`, `spilledMm3`, and per
+body `id` (stable while the body persists; the largest contributor keeps it),
+`cells`, `volumeMm3`, `bloodShare`, `levelMm` (free-surface height `up·x` of the
+equilibrium), `subLevelMm` (a lower basin being filled over a saddle),
+`surfaceSpreadMm`, `settled`, `contactLineCells` (surface-layer cells touching
+tissue), `bloodInflowCells` and `bloodInflowMm3PerSecond`. Renderer notes and a
+frozen settled bundle:
+`testcases/outputs/engine-speed-20261130/render-geometry/FLUID-LAW-FOR-RENDERER.txt`.
+
+Evidence (generated fixtures, `tests/test_surgical_fluid_hydrostatic.py`, 14
+tests): a U-shaped cavity filled from one arm stands level in both (open-top
+spread < 10⁻³ mm); a slug released at the high end of a tilted cavity descends
+over simulated time, collects at the low end with a level surface and stays;
+a source filling basin A spills over the saddle into B, then out of the mouth
+with `spilledQ` equal to `fluidEscapedMm3` and the level at the sill; capacity
+never exceeded and exact integer conservation over 10⁵ ticks with blood and
+irrigant inflow and suction (`RESECTIONLAB_FLUID_LAW_LONG=1`, 9 min; 10⁴ by
+default); per-body blood share under bleeding, irrigation, merge (exact sum) and
+split (equal shares); suction removes at the body share and lowers its level;
+prone/supine reverses where the liquid lies; a submerged obstacle raises the
+level by displaced volume ÷ water-plane area (0.38 mm, within 0.02); removal
+lowers it; identical state ids in two runs and a second process; and the view
+contract. Released-slug convergence against 160 Hz (L1 of liquid plus escaped,
+the stage-1 fixture with its wall ooze, whose sideways-open cavity now drains):
+2.0 / 1.1 / 0.43 / 0.14 % at 10 / 20 / 40 / 80 Hz, against 13.7 / 5.6 / 2.3 /
+0.7 % under the revision-1 laws; on a closed tilted cavity with no source,
+2.5·10⁻⁵ at 10 Hz (exponential settling is exact in `dt`).
+
+Legacy isolation (commit `bbe449e0`; later changes are inside the law module):
+recorded revision-1 ids equal on A (120 actions), B and D (15 each); revision-2
+ids without the fluid law equal to the stage-3 ids at 10, 20 and 40 Hz on B, C,
+D and E (162 states).
+
+Real case (CTRL_1277 forks; stepping revision 2 alone versus with the fluid
+law; 3 s of world ticks with no tool action, then the recorded actions;
+`testcases/outputs/engine-speed-20261130/fluid-law/`, `fluid_real.py`,
+`real/compare.py`; measured at 20 Hz, the same at 40 Hz):
+
+| Fork | Open-top surface spread, max / p95−p5 (mm), law off → on | Over-capacity cells off → on | Suction removed over the actions (mm³), off → on | Statuses |
+| --- | --- | --- | --- | --- |
+| C 1,243 wet (15 actions) | 21.4 / 17.4 → 4·10⁻⁵ / 3·10⁻⁵ | 486 → 0 | 0.48 → 24.0 | unchanged |
+| 1,309 controlled (settle only) | 21.0 / 17.0 → 0 / 0 | 598 → 0 | – | – |
+| D 1,513 (15 actions) | 20.9 / 17.0 → 10⁻⁶; 0.86 / 2.5·10⁻⁴ just after suction | 471 → 0 | 37.2 → 282.1 | unchanged |
+| E 1,807 haemostasis (9 actions) | 12.0 / 8.1 → 10⁻⁶ | 53 → 0 | 2.0 → 12.0 | unchanged |
+
+Integer volume and blood ledgers balance to the quantum on every fork, and the
+`fluid` dict equals the bodies' quanta exactly. Each suction now draws on the
+whole body its mouth is in, so the same actions remove 6–50 times more liquid
+(D's last two actions reach their full 150 mm³ budget); no status, reason or
+completed fraction changes, because no guard reads the liquid. Blood share: the
+liquid present at the declaration has no per-body history and is adopted at the
+field-wide estimate, so the wet (1,243) and controlled (1,309) forks start at
+0.140 and 0.150 and stay one dominant body each; shares diverge only for liquid
+that enters after the declaration (C's body rose to 0.151 over its actions;
+the generated tests show bodies at 1.0 and 0.0). The wet/controlled difference
+of the recordings is therefore not recoverable from their saved states.
+Settling time sensitivity (D, 20 Hz): suction over the actions 283.5 / 282.1 /
+223.5 / 187.5 mm³ at τ = 0.05 / 0.2 / 0.5 / 1.0 s, statuses unchanged; τ
+matters where suction outpaces refilling of the mouth's surroundings.
+
+Cost. Measured in isolation on settled real states (`tickbench.py`), the law's
+tick is 2.9 ms (C), 3.0–3.2 ms (D) and 1.8 ms (E) against the native
+revision-1 field kernel's 1.0 / 0.8 / 0.4 ms, i.e. 1.4–2.3 ms more per world
+tick. The ~1 ms budget is not met: what remains is NumPy call overhead spread
+over ingestion, drainage, labelling, the solve and the write-back (floods are
+cached and rerun only when a cell they inspected changes). A native kernel in
+`_world_cpp` is the next step; it was not built. On D the actions run at 1.99
+simulated s per wall s at 20 Hz and 1.46 at 40 Hz with the law, 2.37 and 1.85
+without it.
+
 The focused drilling tests exercise zero-input behavior, force/RPM response, persistent work, conservative contact power, exact debris volume, energy balance, deterministic caps, frontier stopping, thermal partition invariance, and simultaneous-source thermal integration. End-to-end patient receipts are required in addition to these module-level tests.
 
 ## Patient run on this Mac (18 October 2026)
