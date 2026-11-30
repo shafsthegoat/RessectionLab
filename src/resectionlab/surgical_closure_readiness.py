@@ -42,6 +42,34 @@ time. In guarded mode every closure transition taken while the dural opening
 is still uncovered is refused unless the latest record passed, its binding is
 unchanged and it is still valid. Unguarded, closure proceeds and each check
 states whether haemostasis was resolved by recorded criteria.
+
+Revision 2 (opt-in per record and per window; revision 1 is unchanged) judges
+the cavity WALL along declared microscope directions instead of axial columns:
+
+* A readiness window is an ``inspect`` action carrying ``closureReadiness:
+  {'revision': 2, 'viewDirectionRas': d}`` with the hardware-aware optics and a
+  declared field radius. ``d`` points from the microscope into the field and
+  lies within ``VIEW_TILT_LIMIT_DEG`` of the entry normal (assumed-research).
+  At both ends of the window the engine records which wall cells are seen
+  along ``d``: the ray from the wall cell toward the microscope passes through
+  vacated cells only, crosses the aim plane inside the declared field disc,
+  meets no instrument or placed object, and the liquid it crosses is clear.
+* Clear liquid follows the occlusion law the operator observation already
+  uses (one voxel-equivalent of blood-tinted liquid per column hides tissue),
+  applied to the blood-equivalent thickness along the ray: the liquid's
+  thickness times the field's blood share. The fluid ledger records one
+  field-wide mixture, so the share is a field-wide tint, not a local
+  composition; it is an upper bound under that uniform mixture
+  (``_update_tint``), so an unknown mixture reads as whole blood.
+* The record consumes the matched window pairs immediately before it (one pair
+  per direction, at most ``MAX_VIEW_DIRECTIONS``), all bound to one state
+  digest. Coverage applies to the union of wall cells seen at all four ends of
+  some pair. Wall that no admissible direction can see (sampled directions
+  within the tilt limit, geometry only) is listed as ``unseeableWallCells`` and
+  may be at most ``MAX_UNSEEABLE_WALL_FRACTION`` of the wall.
+* A pair fails when the visible liquid's level rises (the revision-1 return
+  thresholds over the liquid on unblocked sightlines) or its blood content
+  (share times visible volume) rises by ``BLOOD_RISE_TOLERANCE_MM3`` or more.
 """
 from __future__ import annotations
 
@@ -81,16 +109,39 @@ STOP_REASONS = {
 _KEYS = {'revision', 'guarded', 'residualEstimateMm3', 'note'}
 _intracranial_memo = {}
 
+# Revision 2: angled readiness windows over the cavity wall and clear irrigation.
+REVISION_2 = 2
+REVISIONS = (REVISION, REVISION_2)
+# assumed-research: a re-angled operating microscope looks into the cavity within this angle of the
+# entry normal (the declared outward grid direction).
+VIEW_TILT_LIMIT_DEG = 30.
+# One matched window pair per direction; at most this many directions per record (the axial one included).
+MAX_VIEW_DIRECTIONS = 4
+# assumed-research: wall no admissible direction can see may be at most this fraction of the wall cells.
+MAX_UNSEEABLE_WALL_FRACTION = .02
+# assumed-research: rise of the visible liquid's blood content (mm3 of blood) within one window that
+# counts as new blood, the same magnitude as the drain tolerance.
+BLOOD_RISE_TOLERANCE_MM3 = .1
+# Sampled admissible directions for the geometric unseeable-wall test: (tilt degrees, azimuths).
+ADMISSIBLE_SAMPLES = ((0., 1), (10., 8), (20., 12), (30., 16))
+# Ray march step along a sightline, in voxels of the smallest grid spacing.
+RAY_STEP_VOXELS = .5
+WINDOW_KEYS = {'revision', 'viewDirectionRas'}
+TINT_PROPERTY = 'closureFieldTintV1'
+
 
 def validate(engine, action):
     if not engine._operative:
         raise ValueError('CLOSURE_READINESS_REQUIRES_OPERATIVE_SCENE')
+    if action.get('operation') == 'inspect':
+        validate_window(engine, action)
+        return
     if (set(action) != {'slot', 'operation', 'duration', 'closureReadiness'} or action['operation'] != OPERATION
             or type(action['duration']) not in (int, float) or action['duration'] != 0):
         raise ValueError('CLOSURE_READINESS_REQUIRES_STATIONARY_ZERO_TIME_ACTION')
     request = action['closureReadiness']
     if (type(request) is not dict or set(request) - _KEYS or type(request.get('revision')) is not int
-            or request['revision'] != REVISION or type(request.get('guarded')) is not bool):
+            or request['revision'] not in REVISIONS or type(request.get('guarded')) is not bool):
         raise ValueError('INVALID_CLOSURE_READINESS_REQUEST')
     residual = request.get('residualEstimateMm3', 'UNKNOWN')
     if residual != 'UNKNOWN' and (type(residual) not in (int, float) or not math.isfinite(residual) or residual < 0):
@@ -101,6 +152,46 @@ def validate(engine, action):
     state = engine.state.get(PROPERTY)
     if state is not None and state['guarded'] and not request['guarded']:
         raise ValueError('CLOSURE_READINESS_GUARD_CANNOT_BE_RELAXED')
+    if state is not None and state.get('closureBegan') is not None:
+        raise ValueError('CLOSURE_READINESS_AFTER_CLOSURE_BEGAN')
+
+
+def view_direction(engine, request):
+    """Unit view direction (microscope into the field) and its tilt from the entry normal, in degrees."""
+    direction = request.get('viewDirectionRas') if type(request) is dict else None
+    if (type(direction) is not list or len(direction) != 3
+            or any(type(v) not in (int, float) or not math.isfinite(v) for v in direction)):
+        raise ValueError('CLOSURE_WINDOW_REQUIRES_VIEW_DIRECTION')
+    vector = np.asarray(direction, dtype=float)
+    norm = float(np.linalg.norm(vector))
+    if norm < 1e-9:
+        raise ValueError('CLOSURE_WINDOW_REQUIRES_VIEW_DIRECTION')
+    vector /= norm
+    normal = np.asarray(engine.scene.affine[:3, 2], dtype=float) / engine.scene.spacing[2]
+    tilt = math.degrees(math.acos(min(1., max(-1., float(-vector @ normal)))))
+    return vector, tilt
+
+
+def validate_window(engine, action):
+    """An opted-in readiness window: a hardware-aware, footprint-declaring inspection along a declared direction."""
+    from .surgical_resection_assessment import validate_field_inspection
+    allowed = {'slot', 'operation', 'duration', 'bedSiteRasMm', 'fieldOpticsRevision', 'fieldRadiusMm',
+               'closureReadiness'}
+    if set(action) != allowed:
+        raise ValueError('CLOSURE_WINDOW_REQUIRES_DECLARED_FOOTPRINT_AND_OPTICS')
+    request = action['closureReadiness']
+    if type(request) is not dict or set(request) != WINDOW_KEYS or request.get('revision') != REVISION_2 \
+            or type(request['revision']) is not int:
+        raise ValueError('INVALID_CLOSURE_WINDOW_REQUEST')
+    _, tilt = view_direction(engine, request)
+    if tilt > VIEW_TILT_LIMIT_DEG + 1e-9:
+        raise ValueError('CLOSURE_WINDOW_DIRECTION_OUTSIDE_ADMISSIBLE_CONE')
+    duration = action['duration']
+    # The engine's readiness route skips its generic duration check; it is repeated here.
+    if type(duration) not in (int, float) or not math.isfinite(duration) or not 0 < duration <= 30:
+        raise ValueError('Duration must be in (0, 30] seconds')
+    validate_field_inspection(engine, {k: v for k, v in action.items() if k != 'closureReadiness'})
+    state = engine.state.get(PROPERTY)
     if state is not None and state.get('closureBegan') is not None:
         raise ValueError('CLOSURE_READINESS_AFTER_CLOSURE_BEGAN')
 
@@ -118,20 +209,346 @@ def _intracranial(scene):
     return _intracranial_memo[key]
 
 
-def cavity_columns(engine):
-    """(i, j) columns of the current resection cavity: removed intracranial tissue at its current position."""
+def cavity_cells(engine):
+    """Current raster cells of the resection cavity: removed intracranial tissue at its current position."""
     scene = engine.scene
     removed = np.asarray(engine.state['removed'], dtype=np.int64)
     if not len(removed):
-        return set()
+        return np.zeros(0, dtype=np.int64)
     removed = removed[np.isin(scene.labels.ravel()[removed], _intracranial(scene))]
     bodies = engine._operative_body_for_cell
     removed = np.asarray([c for c in removed.tolist() if c not in bodies], dtype=np.int64)
     if not len(removed):
-        return set()
+        return np.zeros(0, dtype=np.int64)
     from .surgical_brain_shift import current_cells
-    i, j, _ = np.unravel_index(current_cells(engine, removed), scene.shape)
+    return np.asarray(current_cells(engine, removed), dtype=np.int64)
+
+
+def cavity_columns(engine):
+    """(i, j) columns of the current resection cavity: removed intracranial tissue at its current position."""
+    cells = cavity_cells(engine)
+    if not len(cells):
+        return set()
+    i, j, _ = np.unravel_index(cells, engine.scene.shape)
     return set(zip(i.tolist(), j.tolist()))
+
+
+# ---------------------------------------------------------------------------
+# Revision 2: the cavity wall seen along declared directions
+# ---------------------------------------------------------------------------
+
+def _occupied(engine):
+    """Dense current occupancy (True where tissue, bone, membrane or a moved flap lies)."""
+    count = int(np.prod(engine.scene.shape))
+    return np.asarray(engine.occupancy()[np.arange(count, dtype=np.int64)]) != 0
+
+
+def wall_cells(engine, occupied):
+    """Occupied current cells face-adjacent to a vacated cavity cell, sorted."""
+    shape = engine.scene.shape
+    cavity = cavity_cells(engine)
+    cavity = cavity[~occupied[cavity]] if len(cavity) else cavity
+    if not len(cavity):
+        return np.zeros(0, dtype=np.int64)
+    ijk = np.column_stack(np.unravel_index(cavity, shape))
+    found = []
+    for axis in range(3):
+        for offset in (-1, 1):
+            moved = ijk.copy()
+            moved[:, axis] += offset
+            inside = (moved[:, axis] >= 0) & (moved[:, axis] < shape[axis])
+            found.append(np.ravel_multi_index(tuple(moved[inside].T), shape))
+    near = np.unique(np.concatenate(found))
+    return near[occupied[near]]
+
+
+def runs(cells):
+    """Sorted integer ids as [start, count] runs (compact for recorded sets)."""
+    cells = np.unique(np.asarray(cells, dtype=np.int64))
+    if not len(cells):
+        return []
+    breaks = np.flatnonzero(np.diff(cells) != 1) + 1
+    starts = np.concatenate(([0], breaks))
+    ends = np.concatenate((breaks, [len(cells)]))
+    return [[int(cells[a]), int(b - a)] for a, b in zip(starts, ends)]
+
+
+def from_runs(rows):
+    if not rows:
+        return np.zeros(0, dtype=np.int64)
+    return np.concatenate([np.arange(start, start + count, dtype=np.int64) for start, count in rows])
+
+
+_FACE_NORMALS = np.array([(-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)], dtype=np.int64)
+
+
+def exposed_faces(engine, occupied, wall):
+    """Faces of wall cells toward an unoccupied cell: (owner index into ``wall``, index-space face normal)."""
+    shape = np.asarray(engine.scene.shape)
+    ijk = np.column_stack(np.unravel_index(np.asarray(wall, dtype=np.int64), engine.scene.shape))
+    owners, normals = [], []
+    for normal in _FACE_NORMALS:
+        moved = ijk + normal
+        inside = ((moved >= 0) & (moved < shape)).all(axis=1)
+        index = np.flatnonzero(inside)
+        flat = np.ravel_multi_index(tuple(moved[index].T), engine.scene.shape)
+        index = index[~occupied[flat]]
+        owners.append(index)
+        normals.append(np.broadcast_to(normal, (len(index), 3)))
+    if not owners:
+        return np.zeros(0, dtype=np.int64), np.zeros((0, 3), dtype=np.int64)
+    return np.concatenate(owners), np.concatenate(normals)
+
+
+def face_starts(engine, wall, owners, normals):
+    """Index-space start points just outside each exposed face."""
+    ijk = np.column_stack(np.unravel_index(np.asarray(wall, dtype=np.int64)[owners], engine.scene.shape))
+    return ijk.astype(float) + (.5 + 1e-6) * normals
+
+
+def march(engine, occupied, starts, outward, *, liquid=None):
+    """Sightlines from index-space ``starts`` along ``outward`` (unit RAS) through vacated cells only.
+
+    Returns ``blocked`` (the line met an occupied cell before leaving the grid),
+    the liquid thickness crossed (mm, from per-cell fill fractions) and the
+    (ray, cell) pairs of liquid cells crossed. ``liquid`` is a pair of sorted
+    cell ids and fill fractions, or None to march geometry only.
+    """
+    scene = engine.scene
+    shape = np.asarray(scene.shape)
+    origin = np.asarray(starts, dtype=float).reshape(-1, 3)
+    step_mm = RAY_STEP_VOXELS * float(np.min(scene.spacing))
+    delta = (np.asarray(scene.inverse, dtype=float)[:3, :3] @ np.asarray(outward, dtype=float)) * step_mm
+    blocked = np.zeros(len(origin), dtype=bool)
+    thickness = np.zeros(len(origin))
+    pairs = []
+    active = np.arange(len(origin))
+    limit = int(math.ceil(float(np.linalg.norm(shape)) / max(float(np.linalg.norm(delta)), 1e-9))) + 2
+    for n in range(0, limit + 1):
+        if not len(active):
+            break
+        index = np.rint(origin[active] + n * delta).astype(np.int64)
+        outside = ((index < 0) | (index >= shape)).any(axis=1)
+        active = active[~outside]
+        index = index[~outside]
+        if not len(active):
+            break
+        flat = np.ravel_multi_index(tuple(index.T), scene.shape)
+        hit = occupied[flat]
+        blocked[active[hit]] = True
+        keep = ~hit
+        active, flat = active[keep], flat[keep]
+        if liquid is not None and len(liquid[0]) and len(active):
+            ids, fill = liquid
+            where = np.clip(np.searchsorted(ids, flat), 0, len(ids) - 1)
+            wet = ids[where] == flat
+            if wet.any():
+                thickness[active[wet]] += fill[where[wet]] * step_mm
+                pairs.append(np.column_stack((active[wet], flat[wet])))
+    pairs = np.unique(np.concatenate(pairs), axis=0) if pairs else np.zeros((0, 2), dtype=np.int64)
+    return blocked, thickness, pairs
+
+
+def _in_field(engine, starts, outward, aim, radius):
+    """Whether each sightline crosses the aim plane (normal to the grid's outward axis) inside the field disc."""
+    scene = engine.scene
+    inverse = np.asarray(scene.inverse, dtype=float)
+    start = np.asarray(starts, dtype=float).reshape(-1, 3)
+    target = inverse[:3, :3] @ np.asarray(aim, dtype=float) + inverse[:3, 3]
+    velocity = inverse[:3, :3] @ np.asarray(outward, dtype=float)
+    rise = target[2] - start[:, 2]
+    along = np.where((rise > 0) & (velocity[2] > 1e-12), rise / max(velocity[2], 1e-12), 0.)
+    at = start[:, :2] + along[:, None] * velocity[:2]
+    offset = (at - target[:2]) * np.asarray(scene.spacing[:2], dtype=float)
+    return np.hypot(offset[:, 0], offset[:, 1]) <= radius + 1e-9
+
+
+def _segment_ray_distance(origins, outward, a, b):
+    """Distance from each half-line origin + t * outward (t >= 0) to the segment ab."""
+    e = np.asarray(b, dtype=float) - np.asarray(a, dtype=float)
+    w0 = origins - np.asarray(a, dtype=float)
+    u = np.asarray(outward, dtype=float)
+    B, C = float(u @ e), float(e @ e)
+    D, E = w0 @ u, w0 @ e
+    denom = C - B * B
+    if C <= 1e-18:
+        s = np.zeros(len(origins))
+        t = np.maximum(0., -D)
+    elif denom > 1e-12:
+        t = np.maximum(0., (B * E - C * D) / denom)
+        s = np.clip((E + t * B) / C, 0., 1.)
+    else:
+        t = np.zeros(len(origins))
+        s = np.clip(E / C, 0., 1.)
+    for _ in range(3):
+        t = np.maximum(0., s * B - D)
+        if C > 1e-18:
+            s = np.clip((E + t * B) / C, 0., 1.)
+    gap = w0 + t[:, None] * u - s[:, None] * e
+    return np.linalg.norm(gap, axis=1)
+
+
+def hardware_blocked(engine, origins, outward):
+    """Sightlines from RAS ``origins`` along ``outward`` that meet an instrument or a placed object."""
+    from .surgical_motion import envelopes
+    from .surgical_operative_exposure import object_envelopes
+    origins = np.asarray(origins, dtype=float).reshape(-1, 3)
+    blocked = np.zeros(len(origins), dtype=bool)
+    capsules = []
+    for obj in engine.state['operativeExposureV1']['objects']:
+        if obj['status'] == 'retrieved' or obj.get('fieldDressingRevision') == 3:
+            continue  # A lining hides the tissue beneath it, not the sightline above it.
+        if obj.get('fieldDressingRevision') == 2 and obj['kind'] == 'hemostat':
+            from .surgical_topical_sheet import blocked_columns
+            blocked |= blocked_columns(engine, obj, origins, np.asarray(outward, dtype=float))
+        else:
+            capsules.extend(object_envelopes(engine, obj))
+    for slot in engine.state['slots'].values():
+        if slot['inserted']:
+            capsules.extend(envelopes(engine.tools[slot['instrument']], engine.parameters(slot),
+                                      slot['position'], slot['quaternion']))
+    for a, b, radius, _ in capsules:
+        blocked |= _segment_ray_distance(origins, outward, a, b) <= radius + 1e-9
+    return blocked
+
+
+def _ledger_totals(engine):
+    """Fluid ledger totals for the field-wide tint: blood deposited into free liquid, added, removed, present."""
+    state = engine.state
+    bleeding = state.get('vesselBleedingV1') or {}
+    return {'depositedBloodMm3': float(bleeding.get('depositedMm3', 0.)),
+            'addedMm3': float(state['fluidAddedMm3']),
+            'removedMm3': float(state['fluidRemovedMm3']) + float(state['fluidEscapedMm3']),
+            'presentMm3': math.fsum(state['fluid'].values())}
+
+
+def _update_tint(engine):
+    """Upper bound of the blood share of the free liquid under the ledger's one uniform mixture.
+
+    Between two samples the ledger gives blood deposited (dB), other liquid
+    added (dI), liquid removed or escaped (dR) and present liquid. Whatever the
+    order of events, blood present before keeps at most exp(-dR / Vmax) of
+    itself, where Vmax is the most liquid present at any moment (the earlier
+    present volume plus all additions); new blood keeps at most all of itself;
+    and blood never exceeds the present liquid. An unexplained gain of liquid
+    counts as blood. The first sample knows nothing and bounds the blood by all
+    blood ever deposited. Other bleeding sources leave the tint UNKNOWN (opaque).
+    """
+    totals = _ledger_totals(engine)
+    present = totals['presentMm3']
+    previous = engine.state.get(TINT_PROPERTY)
+    if engine.state.get('sources'):
+        bound, basis = present, 'UNKNOWN: a bleeding source outside the vessel-bleeding ledger; read as whole blood'
+    elif previous is None:
+        bound, basis = min(present, totals['depositedBloodMm3']), 'first sample: all blood ever deposited'
+    else:
+        blood = max(0., totals['depositedBloodMm3'] - previous['depositedBloodMm3'])
+        other = max(0., totals['addedMm3'] - previous['addedMm3'] - blood)
+        removed = max(0., totals['removedMm3'] - previous['removedMm3'])
+        unexplained = max(0., present - previous['presentMm3'] - (blood + other - removed))
+        largest = previous['presentMm3'] + blood + other + unexplained
+        kept = previous['bloodBoundMm3'] * (math.exp(-removed / largest) if largest > 1e-12 else 1.)
+        bound, basis = min(present, kept + blood + unexplained), 'uniform-mixture upper bound since the last sample'
+    bound = max(0., bound)
+    engine.state[TINT_PROPERTY] = {**totals, 'revision': 1, 'bloodBoundMm3': bound,
+                                   'samples': (previous or {}).get('samples', 0) + 1}
+    share = bound / present if present > 1e-12 else 0.
+    return {'bloodShareUpperBound': float(min(1., share)), 'basis': basis,
+            'meaning': 'Field-wide tint from the fluid ledger (one uniform mixture); not a local composition.'}
+
+
+def opaque_thickness_mm(scene):
+    """The operator observation's occlusion law as a thickness: one voxel-equivalent over one column."""
+    return float(scene.voxel_mm3) / float(scene.spacing[0] * scene.spacing[1])
+
+
+def window_sample(engine, aim, radius, direction):
+    """Which wall cells are seen along ``direction`` now, and the liquid on the unblocked sightlines."""
+    scene = engine.scene
+    view = np.asarray(direction, dtype=float) / np.linalg.norm(direction)
+    outward = -view
+    occupied = _occupied(engine)
+    wall = wall_cells(engine, occupied)
+    fluid = engine.state['fluid']
+    keys = np.asarray(sorted(int(k) for k, v in fluid.items() if v > 0.), dtype=np.int64)
+    amounts = np.asarray([fluid[str(k)] for k in keys.tolist()], dtype=float)
+    fill = np.minimum(1., amounts / float(scene.voxel_mm3))
+    owners, normals = exposed_faces(engine, occupied, wall)
+    velocity = np.asarray(scene.inverse, dtype=float)[:3, :3] @ outward
+    front = normals @ velocity > 1e-9  # A face is seen only from in front of it.
+    owners, normals = owners[front], normals[front]
+    starts = face_starts(engine, wall, owners, normals)
+    blocked, thickness, pairs = march(engine, occupied, starts, outward, liquid=(keys, fill))
+    inside = _in_field(engine, starts, outward, aim, radius)
+    candidates = ~blocked & inside
+    hardware = np.zeros(len(starts), dtype=bool)
+    if candidates.any():
+        points = starts[candidates] @ np.asarray(scene.affine, dtype=float)[:3, :3].T + np.asarray(scene.affine)[:3, 3]
+        hardware[candidates] = hardware_blocked(engine, points, outward)
+    tint = _update_tint(engine)
+    sightline = candidates & ~hardware
+    opaque = sightline & (tint['bloodShareUpperBound'] * thickness >= opaque_thickness_mm(scene) - 1e-12)
+    clear_face = sightline & ~opaque
+
+    def any_face(mask):
+        result = np.zeros(len(wall), dtype=bool)
+        result[owners[mask]] = True
+        return result
+    geometric, in_field, unhindered, seen_cells = (any_face(~blocked), any_face(candidates), any_face(sightline),
+                                                   any_face(clear_face))
+    seen = seen_cells
+    # Liquid on unblocked sightlines is what the view attributes, whether or not it is clear.
+    on_sight = pairs[sightline[pairs[:, 0]]] if len(pairs) else pairs
+    liquid_cells = np.unique(on_sight[:, 1]) if len(on_sight) else np.zeros(0, dtype=np.int64)
+    columns = {}
+    if len(liquid_cells):
+        i, j, _ = np.unravel_index(liquid_cells, scene.shape)
+        for a, b, cell in zip(i.tolist(), j.tolist(), liquid_cells.tolist()):
+            columns[(a, b)] = columns.get((a, b), 0.) + float(fluid[str(cell)])
+    visible = math.fsum(columns.values())
+    return {'elapsedSeconds': engine.state['elapsedSeconds'], 'bindingDigest': binding(engine),
+            'wallCells': int(len(wall)), 'wallRuns': runs(wall), 'seenRuns': runs(wall[seen]),
+            'seenCells': int(seen.sum()), 'hiddenByGeometry': int((~geometric).sum()),
+            'outsideField': int((geometric & ~in_field).sum()), 'hiddenByHardware': int((in_field & ~unhindered).sum()),
+            'hiddenByLiquid': int((unhindered & ~seen).sum()), 'visibleLiquidMm3': visible,
+            'liquidColumns': [[a, b, v] for (a, b), v in sorted(columns.items())],
+            'tint': tint, 'opaqueBloodThicknessMm': opaque_thickness_mm(scene)}
+
+
+def window(engine, action):
+    """The revision-2 block recorded with a readiness window's axial samples; ``sample`` is taken at each end."""
+    vector, tilt = view_direction(engine, action['closureReadiness'])
+    # Field-tint and window state are checked by the reference step only.
+    engine.__dict__['_native_disabled'] = 'closure-readiness-v2'
+    return {'revision': REVISION_2, 'viewDirectionRas': vector.tolist(), 'tiltDeg': tilt}
+
+
+def unseeable(engine, occupied, wall):
+    """Wall cells that no sampled admissible direction sees (geometry only: liquid and hardware can be cleared)."""
+    if not len(wall):
+        return np.zeros(0, dtype=bool)
+    normal = np.asarray(engine.scene.affine[:3, 2], dtype=float) / engine.scene.spacing[2]
+    helper = np.array([1., 0., 0.]) if abs(normal[0]) < .9 else np.array([0., 1., 0.])
+    first = np.cross(normal, helper)
+    first /= np.linalg.norm(first)
+    second = np.cross(normal, first)
+    owners, normals = exposed_faces(engine, occupied, wall)
+    starts = face_starts(engine, wall, owners, normals)
+    inverse = np.asarray(engine.scene.inverse, dtype=float)[:3, :3]
+    hidden = np.ones(len(wall), dtype=bool)
+    for tilt, count in ADMISSIBLE_SAMPLES:
+        for n in range(count):
+            azimuth = 2 * math.pi * n / count
+            t = math.radians(tilt)
+            outward = (math.cos(t) * normal + math.sin(t) * (math.cos(azimuth) * first + math.sin(azimuth) * second))
+            todo = np.flatnonzero(hidden[owners] & (normals @ (inverse @ outward) > 1e-9))
+            if not hidden.any():
+                return hidden
+            if not len(todo):
+                continue
+            blocked, _, _ = march(engine, occupied, starts[todo], outward)
+            hidden[owners[todo[~blocked]]] = False
+    return hidden
 
 
 def _windows(engine):
@@ -243,6 +660,171 @@ def _field_criteria(engine):
     return coverage, visibility, return_record
 
 
+def _windows_v2(engine):
+    """The readiness windows that are the actions immediately before this record, grouped in pairs.
+
+    A window lasts at least ``WINDOW_SECONDS``; a shorter revision-2 look (for
+    example during irrigation) ends the run of windows and is not judged.
+    """
+    rows = {row['actionNumber']: (index, row) for index, row in enumerate(engine.state['observations'])
+            if row.get('kind') == 'surface-fluid-inspection' and 'closureWindow' in row
+            and row['after']['elapsedSeconds'] - row['before']['elapsedSeconds'] >= WINDOW_SECONDS - 1e-6}
+    found = []
+    number = len(engine.actions)
+    while number in rows and len(found) < 2 * MAX_VIEW_DIRECTIONS + 1:
+        found.append(rows[number])
+        number -= 1
+    found.reverse()
+    if len(found) < 2:
+        return None, 'At least one matched pair of readiness windows must immediately precede this record.'
+    if len(found) % 2:
+        found = found[1:]  # An unpaired earlier window is not part of this record.
+    if len(found) > 2 * MAX_VIEW_DIRECTIONS:
+        found = found[-2 * MAX_VIEW_DIRECTIONS:]
+    return [found[n:n + 2] for n in range(0, len(found), 2)], None
+
+
+def _pair_problem(first, second):
+    a, b = first['closureWindow'], second['closureWindow']
+    durations = [first['after']['elapsedSeconds'] - first['before']['elapsedSeconds'],
+                 second['after']['elapsedSeconds'] - second['before']['elapsedSeconds']]
+    if first.get('fieldOpticsRevision') != 2 or second.get('fieldOpticsRevision') != 2:
+        return 'Both windows need the hardware-aware field optics.'
+    if (first['aimRasMm'] != second['aimRasMm'] or first['radiusMm'] != second['radiusMm']
+            or a['viewDirectionRas'] != b['viewDirectionRas']):
+        return 'The two windows of a pair do not share one aim, footprint and direction.'
+    if min(durations) < WINDOW_SECONDS - 1e-6:
+        return f'Each window must last at least {WINDOW_SECONDS:g} s.'
+    return None
+
+
+def _column_change_v2(before, after):
+    old = {(a, b): v for a, b, v in before['liquidColumns']}
+    new = {(a, b): v for a, b, v in after['liquidColumns']}
+    return {ij: new.get(ij, 0.) - old.get(ij, 0.) for ij in sorted(old.keys() | new.keys())}
+
+
+def _field_criteria_v2(engine):
+    """Criteria (b), (c), (d) and the unseeable-wall cap from angled window pairs bound to one state digest."""
+    pairs, problem = _windows_v2(engine)
+    names = ('footprintCoversCavity', 'fieldVisible', 'visibleReturn', 'wallSeeable')
+    if pairs is None:
+        return {name: {'passed': False, 'reason': problem} for name in names}
+    windows = [row for pair in pairs for _, row in pair]
+    evidence = {'observationIndices': [index for pair in pairs for index, _ in pair],
+                'actionNumbers': [row['actionNumber'] for row in windows],
+                'directions': [{'viewDirectionRas': pair[0][1]['closureWindow']['viewDirectionRas'],
+                                'tiltDeg': pair[0][1]['closureWindow']['tiltDeg'],
+                                'aimRasMm': pair[0][1]['aimRasMm'], 'radiusMm': pair[0][1]['radiusMm']}
+                               for pair in pairs]}
+    digest = binding(engine)
+    samples = [row['closureWindow'][phase] for row in windows for phase in ('before', 'after')]
+    directions = [tuple(pair[0][1]['closureWindow']['viewDirectionRas']) for pair in pairs]
+    problem = next((p for p in (_pair_problem(pair[0][1], pair[1][1]) for pair in pairs) if p), None)
+    if problem is None and len(set(directions)) != len(directions):
+        problem = 'Each direction contributes one matched pair.'
+    if problem is None and any(abs(later['before']['elapsedSeconds'] - earlier['after']['elapsedSeconds']) > 1e-6
+                               for earlier, later in zip(windows, windows[1:])):
+        problem = 'The windows are not consecutive in time.'
+    if problem is None and any(sample['bindingDigest'] != digest for sample in samples):
+        problem = 'The windows were not all taken on the tissue and vessel state this record assesses.'
+    if problem is not None:
+        return {name: {'passed': False, 'reason': problem, **evidence} for name in names}
+    occupied = _occupied(engine)
+    wall = wall_cells(engine, occupied)
+    total = len(wall)
+    # (b) Every cavity column lies inside some declared field disc (the ray test decides what is seen).
+    cavity = cavity_cells(engine)
+    outside = 0
+    if len(cavity):
+        ijk = np.column_stack(np.unravel_index(cavity, engine.scene.shape))
+        xy = np.unique(ijk[:, :2], axis=0)
+        covered = np.zeros(len(xy), dtype=bool)
+        for pair in pairs:
+            row = pair[0][1]
+            at = engine.scene.inverse[:2, :3] @ np.asarray(row['aimRasMm'], dtype=float) + engine.scene.inverse[:2, 3]
+            gap = (xy - at) * np.asarray(engine.scene.spacing[:2], dtype=float)
+            covered |= np.hypot(gap[:, 0], gap[:, 1]) <= row['radiusMm'] + 1e-9
+        outside = int((~covered).sum())
+    coverage = {'passed': outside == 0, 'cavityColumnsOutsideFields': outside, **evidence,
+                'definition': 'Every column of removed intracranial tissue at its current position lies inside a '
+                              'declared field disc; what is actually seen is decided by the wall sightlines.',
+                'reason': None if outside == 0 else f'{outside} cavity columns lie outside every declared field.'}
+    # Union of wall cells seen at all four ends of some pair.
+    union = np.zeros(0, dtype=np.int64)
+    per_direction = []
+    for pair in pairs:
+        sets = [from_runs(row['closureWindow'][phase]['seenRuns']) for _, row in pair for phase in ('before', 'after')]
+        common = sets[0]
+        for other in sets[1:]:
+            common = np.intersect1d(common, other, assume_unique=True)
+        common = np.intersect1d(common, wall, assume_unique=True)
+        per_direction.append({'tiltDeg': pair[0][1]['closureWindow']['tiltDeg'], 'seenAtAllEnds': int(len(common)),
+                              'hiddenByLiquid': [row['closureWindow'][p]['hiddenByLiquid'] for _, row in pair
+                                                 for p in ('before', 'after')],
+                              'hiddenByHardware': [row['closureWindow'][p]['hiddenByHardware'] for _, row in pair
+                                                   for p in ('before', 'after')],
+                              'tintShare': [row['closureWindow'][p]['tint']['bloodShareUpperBound'] for _, row in pair
+                                            for p in ('before', 'after')]})
+        union = np.union1d(union, common)
+    fraction = len(union) / total if total else 1.
+    seen_ok = fraction >= MIN_ASSESSABLE_FRACTION - 1e-12
+    visibility = {'passed': bool(seen_ok), **evidence, 'minimumAssessableFraction': MIN_ASSESSABLE_FRACTION,
+                  'wallCells': total, 'wallSeenFraction': fraction, 'byDirection': per_direction,
+                  'definition': 'Wall cells (occupied, face-adjacent to the vacated cavity) seen at all four window '
+                                'ends of at least one direction: sightline through vacated cells only, inside the '
+                                'field disc, clear of hardware, crossing clear liquid.',
+                  'reason': (None if seen_ok else
+                             f'Only {fraction:.2f} of the wall was seen; geometry, hardware or tinted liquid hid the '
+                             'rest. Clear the field, irrigate until clear or add a direction.')}
+    hidden = unseeable(engine, occupied, wall)
+    lost = wall[hidden]
+    share = len(lost) / total if total else 0.
+    cap_ok = share <= MAX_UNSEEABLE_WALL_FRACTION + 1e-12
+    seeable = {'passed': bool(cap_ok), 'wallCells': total, 'unseeableWallCells': lost[:500].tolist(),
+               'unseeableCount': int(len(lost)), 'unseeableFraction': share,
+               'capFraction': MAX_UNSEEABLE_WALL_FRACTION, 'tiltLimitDeg': VIEW_TILT_LIMIT_DEG,
+               'sampledDirections': sum(count for _, count in ADMISSIBLE_SAMPLES),
+               'meaning': 'Wall no sampled admissible microscope direction can see (geometry only).',
+               'reason': (None if cap_ok else
+                          f'{len(lost)} wall cells ({share:.3f}) cannot be seen from any admissible direction.')}
+    # (d) Level and blood content of the liquid on unblocked sightlines, per window.
+    rows = []
+    for row in windows:
+        before, after = row['closureWindow']['before'], row['closureWindow']['after']
+        changes = _column_change_v2(before, after)
+        gain = math.fsum(max(0., v) for v in changes.values())
+        loss = math.fsum(max(0., -v) for v in changes.values())
+        blood_before = before['tint']['bloodShareUpperBound'] * before['visibleLiquidMm3']
+        blood_after = after['tint']['bloodShareUpperBound'] * after['visibleLiquidMm3']
+        rows.append({'actionNumber': row['actionNumber'], 'tiltDeg': row['closureWindow']['tiltDeg'],
+                     'grossGainMm3': gain, 'grossLossMm3': loss, 'netMm3': gain - loss,
+                     'drainedOutOfViewMm3': max(0., loss - gain),
+                     'largestColumnGainMm3': max([0., *changes.values()]), 'attributedColumns': len(changes),
+                     'visibleLiquidMm3': [before['visibleLiquidMm3'], after['visibleLiquidMm3']],
+                     'tintShare': [before['tint']['bloodShareUpperBound'], after['tint']['bloodShareUpperBound']],
+                     'bloodContentRiseMm3': blood_after - blood_before})
+    quiet = all(w['grossGainMm3'] < RETURN_THRESHOLD_MM3 and w['largestColumnGainMm3'] < RETURN_THRESHOLD_MM3
+                for w in rows)
+    retained = all(w['drainedOutOfViewMm3'] < DRAIN_TOLERANCE_MM3 for w in rows)
+    clean = all(w['bloodContentRiseMm3'] < BLOOD_RISE_TOLERANCE_MM3 for w in rows)
+    passed = bool(quiet and retained and clean)
+    liquid = {'passed': passed, 'windows': rows, 'thresholdMm3PerWindow': RETURN_THRESHOLD_MM3,
+              'impliedRateMm3PerSecond': IMPLIED_RATE_MM3_PER_S, 'drainToleranceMm3PerWindow': DRAIN_TOLERANCE_MM3,
+              'bloodRiseToleranceMm3PerWindow': BLOOD_RISE_TOLERANCE_MM3,
+              'thresholdProvenance': 'assumed-research: one voxel-equivalent per 20 s window; blood rise tolerance '
+                                     'equal to the drain tolerance',
+              'tintProvenance': 'fluid ledger, one field-wide uniform mixture (upper bound); a declared observation '
+                                'model, not a local composition',
+              'method': 'Signed change per column of the liquid on unblocked sightlines; the visible blood content is '
+                        'the field-wide share times that liquid.',
+              'reason': (None if passed else 'Visible return reached the threshold.' if not quiet else
+                         'Liquid drained from the seen columns into volume the view cannot see.' if not retained else
+                         'The visible liquid\'s blood content rose.')}
+    return {'footprintCoversCavity': coverage, 'fieldVisible': visibility, 'visibleReturn': liquid,
+            'wallSeeable': seeable}
+
+
 def _ledger(engine):
     """Engine-ledger bleeding state. Never gates closure and never reaches the operator."""
     state = engine.state.get('vesselBleedingV1')
@@ -307,17 +889,27 @@ def record(engine, action):
                 'residualEstimateMm3': request.get('residualEstimateMm3', 'UNKNOWN')}
     if not stopped:
         decision['problem'] = 'No recorded stop decision precedes this assessment.'
-    coverage, visibility, liquid = _field_criteria(engine)
+    revision = request['revision']
+    if revision == REVISION_2:
+        field = _field_criteria_v2(engine)
+    else:
+        coverage, visibility, liquid = _field_criteria(engine)
+        field = {'footprintCoversCavity': coverage, 'fieldVisible': visibility, 'visibleReturn': liquid}
     haemostats, items = _objects(engine)
-    criteria = {'stopDecision': decision, 'footprintCoversCavity': coverage, 'fieldVisible': visibility,
-                'visibleReturn': liquid, 'retainedHaemostats': haemostats, 'itemsCounted': items}
+    criteria = {'stopDecision': decision, **field, 'retainedHaemostats': haemostats, 'itemsCounted': items}
     passed = all(row['passed'] for row in criteria.values())
     elapsed = engine.state['elapsedSeconds']
-    entry = {'revision': REVISION, 'provenance': 'engine-assessment-of-recorded-evidence',
+    ledger = _ledger(engine)
+    if revision == REVISION_2 and TINT_PROPERTY in engine.state:
+        ledger['fieldTintLedger'] = copy.deepcopy(engine.state[TINT_PROPERTY])
+    entry = {'revision': revision, 'provenance': 'engine-assessment-of-recorded-evidence',
              'actionNumber': len(engine.actions) + 1, 'elapsedSeconds': elapsed,
+             **({'limitations': 'Gates on observable criteria only; the field tint is the fluid ledger\'s one '
+                                'uniform mixture (an upper bound), not a local composition.'}
+                if revision == REVISION_2 else {}),
              'guarded': request['guarded'], 'passed': passed, 'criteria': criteria,
              'bindingDigest': binding(engine), 'validUntilElapsedSeconds': elapsed + VALIDITY_SECONDS,
-             'engineLedger': _ledger(engine),
+             'engineLedger': ledger,
              'functionalMargin': 'UNKNOWN', 'patientOutcome': 'UNKNOWN'}
     if 'note' in request:
         entry['note'] = request['note']

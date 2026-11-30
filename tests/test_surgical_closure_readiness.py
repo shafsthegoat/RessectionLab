@@ -213,7 +213,7 @@ def test_missing_bleeding_model_makes_the_ledger_unknown():
 def test_invalid_requests_are_atomic(scene):
     engine = OpenCoupon(scene)
     before = engine.state_id
-    for request in ({'revision': 2, 'guarded': True}, {'revision': 1}, {'revision': 1, 'guarded': 1},
+    for request in ({'revision': 3, 'guarded': True}, {'revision': 1}, {'revision': 1, 'guarded': 1},
                     {'revision': 1, 'guarded': True, 'residualEstimateMm3': -1.},
                     {'revision': 1, 'guarded': True, 'extra': 0}):
         assert engine.step({'slot': 'right', 'operation': 'assessClosure', 'duration': 0,
