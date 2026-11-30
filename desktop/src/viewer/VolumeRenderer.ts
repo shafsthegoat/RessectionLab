@@ -1,3 +1,4 @@
+import {CachedSequentialWorker, CachedSurfaceWorker, surfaceCacheEnabled} from './surfaceWorkerCache';
 import type {SurgicalView} from '../surgical-types';
 import {effectsOutsideExposure,sourceCenter} from './exposureAnatomy';
 import {generatedTissueFinish} from './generatedTissueFinish';
@@ -209,6 +210,23 @@ function sourceSignalFingerprint(data:Float32Array):string {
   const bits=new Uint32Array(data.buffer,data.byteOffset,data.length),count=Math.min(4096,data.length);
   let hash=2166136261;for(let i=0;i<count;i++){const index=count>1?Math.floor(i*(data.length-1)/(count-1)):0;hash=Math.imul(hash^bits[index],16777619)>>>0;}
   const value=`sampled-f32:${data.length}:${hash.toString(16).padStart(8,'0')}`;sourceSignalSamples.set(data,value);return value;
+}
+
+/** The source-surface worker. In a frozen-state studio its results persist across renderer reloads
+ * (surfaceWorkerCache.ts); everywhere else it is the plain worker. */
+function modeledSurfaceWorker(): Worker {
+  let scriptUrl = '';
+  const Worker = class extends globalThis.Worker { constructor(url: string | URL, options?: WorkerOptions) { super(url, options); scriptUrl = String(url); } };
+  const worker = new Worker(new URL('./incrementalSurface.worker.ts', import.meta.url), {type: 'module'});
+  return surfaceCacheEnabled(scriptUrl) ? new CachedSequentialWorker(worker, scriptUrl) as unknown as globalThis.Worker : worker;
+}
+function sourceSurfaceWorker(): Worker {
+  let scriptUrl = '';
+  // The local subclass only records the bundled script URL; the `new Worker(new URL(...))` form is what
+  // the bundler recognises.
+  const Worker = class extends globalThis.Worker { constructor(url: string | URL, options?: WorkerOptions) { super(url, options); scriptUrl = String(url); } };
+  const worker = new Worker(new URL("./surface.worker.ts", import.meta.url), {type: "module"});
+  return surfaceCacheEnabled(scriptUrl) ? new CachedSurfaceWorker(worker, scriptUrl) as unknown as globalThis.Worker : worker;
 }
 
 export class VolumeRenderer {
@@ -631,9 +649,7 @@ export class VolumeRenderer {
     panes.anatomy.addEventListener('pointercancel',this.onControlsEnd);
     this.observer.observe(container);
     Object.values(panes).forEach((pane) => this.observer.observe(pane));
-    this.worker = new Worker(new URL("./surface.worker.ts", import.meta.url), {
-      type: "module",
-    });
+    this.worker = sourceSurfaceWorker();
     const reference=modeledAnatomy(volume)?.surfaceReference;
     const sourceRequests=new Map<string,number>();
     this.displayWork.sourceWorkerBuilds++;
@@ -1153,7 +1169,7 @@ export class VolumeRenderer {
   private sendModelJob(){
     const stage=this.modelStage;if(!stage)return;
     const job=stage.jobs.shift();if(!job&&!stage.pack){stage.ready=true;this.requestRender();return;}
-    if(!this.modelWorker){this.modelWorker=new Worker(new URL('./incrementalSurface.worker.ts',import.meta.url),{type:'module'});this.displayWork.modelWorkerBuilds++;}
+    if(!this.modelWorker){this.modelWorker=modeledSurfaceWorker();this.displayWork.modelWorkerBuilds++;}
     const worker=this.modelWorker;
     worker.onerror=()=>{
       if(this.disposed||this.modelWorker!==worker)return;

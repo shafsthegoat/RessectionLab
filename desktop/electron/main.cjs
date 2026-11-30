@@ -64,6 +64,12 @@ function rememberReplayMode(result) {
   }
 }
 const cliValue = name => { const index = process.argv.indexOf(name); return index >= 0 ? process.argv[index + 1] : undefined; };
+// Development only: draw a frozen recorded display state (exact recorded bridge replies; no engine, no replay).
+const frozenStateDir = !app.isPackaged && cliValue('--frozen-state') ? path.resolve(cliValue('--frozen-state')) : undefined;
+let frozenManifest, frozenStartup;
+// Nothing in a frozen state can be unsaved: its actions are refused, and a seek only reads recorded replies.
+if (frozenStateDir) rehearsalUnsaved.changed = () => {};
+const startupCasePath = () => cliValue('--case') ?? (frozenStateDir ? path.join(frozenStateDir, 'case.ressectionlab') : undefined);
 
 async function startEngine() {
   const bundled = path.join(process.resourcesPath, 'research-engine', 'ressectionlab-engine');
@@ -72,12 +78,19 @@ async function startEngine() {
     preparedRoot:app.isPackaged?path.join(app.getPath('userData'),'prepared-cases'):path.join(repo,'outputs/poc-cases'),nativePaths:[path.join(app.getPath('downloads'),'RessectionLab-Native-Anatomy-sub-06/patient-anatomy.json')]});
   await caseLibrary.restore();
   const runDir = path.join(app.getPath('userData'), 'research-runs');
-  const config = app.isPackaged
+  let config = app.isPackaged
     ? { executable: bundled, cwd: app.getPath('userData'), runDir }
     : { python: path.join(repo, '.venv/bin/python'), cwd: repo, sourcePath: path.join(repo, 'src'), runDir };
+  if (frozenStateDir) {
+    // The stand-in bridge answers from the recorded replies only; Electron's own Node runs it.
+    frozenManifest = require('./frozen-state.cjs').readManifest(frozenStateDir);
+    process.env.RL_FROZEN_STATE = frozenStateDir; process.env.RL_FROZEN_NODE = process.execPath;
+    config = { executable: path.join(__dirname, 'frozen-bridge.sh'), cwd: app.getPath('userData'), runDir };
+    log(`${frozenManifest.label} · action ${frozenManifest.position} · ${frozenManifest.provenance}`);
+  }
   // Existing packaged engines do not accept the new argument. They remain
   // startable and refuse the unsupported observation operation independently.
-  if (!app.isPackaged) config.observedSourceRoot = repo;
+  if (!app.isPackaged && !frozenStateDir) config.observedSourceRoot = repo;
   await fs.mkdir(app.getPath('userData'), { recursive: true });
   await fs.access(config.executable || config.python);
   const createWorker = async ({prefixWorker} = {}) => {
@@ -149,8 +162,11 @@ function bindOperations() {
   });
   handle('openListedWorkspace',async id=>openWorkspace(await caseLibrary.resolve(id)));
   handle('startupWorkspace',async()=>{
+    // A frozen state answers every startup request of one renderer load with the same open (a development
+    // renderer mounts twice); a reload opens it again. It holds no engine session to lose.
+    if(frozenStateDir)return frozenStartup??=openWorkspace(startupCasePath());
     if(startupConsumed)return null;startupConsumed=true;
-    const filename=pendingOpenPath||cliValue('--anatomy')||cliValue('--case');pendingOpenPath=null;
+    const filename=pendingOpenPath||cliValue('--anatomy')||startupCasePath();pendingOpenPath=null;
     if(filename)return openWorkspace(path.resolve(filename));
     const cases=await caseLibrary.list();return cases.length?openWorkspace(await caseLibrary.resolve(cases[0].id)):null;
   });
@@ -420,9 +436,10 @@ function bindOperations() {
   });
   handle('openListedCase', async id => openSaved(await caseLibrary.resolve(id)));
   handle('startupCase', async () => {
+    if (frozenStateDir) return frozenStartup ??= openSaved(startupCasePath());
     if (startupConsumed) return null;
     startupConsumed = true;
-    const casePath = cliValue('--case');
+    const casePath = startupCasePath();
     if (casePath) return openSaved(path.resolve(casePath));
     if (process.argv.includes('--demo')) return engine.request('createSyntheticCase');
     const cases = await caseLibrary.list();
@@ -514,9 +531,11 @@ async function createWindow() {
     'Content-Security-Policy': ["default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'" + (devUrl ? ' ws://127.0.0.1:5173' : '') + "; object-src 'none'; base-uri 'none'; frame-src 'none'"],
   } }));
   window = new BrowserWindow({ width: 1460, height: 980, minWidth: 1050, minHeight: 720, ...secondary?.options, title: 'RessectionLab', backgroundColor: '#080909', show: false,
-    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, allowRunningInsecureContent: false, devTools: !app.isPackaged },
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, allowRunningInsecureContent: false, devTools: !app.isPackaged,
+      ...(frozenManifest ? {additionalArguments: ['--rl-frozen-state=' + encodeURIComponent(JSON.stringify({label: frozenManifest.label, position: frozenManifest.position, stateId: frozenManifest.stateId}))]} : {}) },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  if (frozenStateDir) window.webContents.on('did-start-loading', () => { frozenStartup = undefined; });
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.on('will-attach-webview', event => event.preventDefault());
   window.webContents.on('console-message', (_event, details) => { if (details.level === 'error' || details.level === 'warning') log(`Renderer ${details.level}: ${details.message}`); });

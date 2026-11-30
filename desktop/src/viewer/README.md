@@ -74,6 +74,10 @@ An already-modeled vessel keeps its score-derived lighting and the gray source-v
 
 ## Operative rehearsal on a host head
 
+To iterate on how a recorded state is drawn without replaying it, use a frozen recorded state and the
+hidden studio ([renderer contracts › Frozen recorded states](../README.md#frozen-recorded-states-for-visual-development)).
+Those stills show renderer changes only; engine changes need a replay-verified open.
+
 A rehearsal scene built on a prepared head study (`hostRehearsalV1`) uses the
 same operative renderer as the generated phantoms. Its layer kinds add
 `extracranial` (declared as `tissue`: muscle, fat and fascia between scalp and
