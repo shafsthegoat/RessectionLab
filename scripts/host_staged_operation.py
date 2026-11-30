@@ -1950,7 +1950,9 @@ def irrigate_until_clear(live, left, right, aim, radius, aspirator, *, rounds=IR
                                      aspirator=aspirator)
         look = readiness_look(live, right, aim, radius, axial, .1, 'Look whether the irrigation runs clear')
         summary = _look_summary(look)
-        clear = summary['hiddenByLiquid'] <= CLEAR_HIDDEN_FRACTION * max(1, summary['wallCells'])
+        # Judged over the wall the look has an unhindered sightline to (seen or hidden by liquid only).
+        open_wall = summary['seenCells'] + summary['hiddenByLiquid']
+        clear = summary['hiddenByLiquid'] <= CLEAR_HIDDEN_FRACTION * max(1, open_wall)
         record.append({'round': number, 'suctionBeforeMm3': removed, 'suctionAfterMm3': again,
                        'unreachablePools': [list(ij) for ij in still], 'lookAfterSuction': _look_summary(low),
                        'look': summary, 'irrigantMm3': IRRIGATION_VOLUME_MM3, 'runsClear': bool(clear)})
@@ -2065,8 +2067,11 @@ def closure_readiness(live, left, right, *, attempts=READINESS_ATTEMPTS):
         if readiness['passed'] or attempt == attempts:
             break
         if 'wallSeeable' in failed:
-            entry['ended'] = 'Wall no admissible direction can see is a property of the cavity; no tail action changes it.'
-            break
+            entry['wallUnseeable'] = ('Wall no admissible direction can see is a property of the cavity; no tail '
+                                      'action changes it.')
+            if 'visibleReturn' not in failed:
+                entry['ended'] = 'Only failures the tail cannot change remain.'
+                break
         if 'footprintCoversCavity' in failed:
             extra += READINESS_WIDEN_MM
         if 'visibleReturn' in failed:

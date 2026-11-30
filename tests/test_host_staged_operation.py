@@ -375,3 +375,26 @@ def test_window_notes_quote_the_recorded_window():
               'footprintSeenFraction': [.8, .9]}
     assert op._window_note(window, 'Review window') == (
         'Review window (action 1622) 0.25 mm3 gross gain in 5 s (0.80 of the footprint seen).')
+
+
+def test_irrigation_runs_clear_only_over_the_wall_the_look_can_reach(monkeypatch):
+    looks = iter([{'seenCells': 139, 'hiddenByLiquid': 38}, {'seenCells': 170, 'hiddenByLiquid': 5}])
+    sample = lambda: {'actionNumber': 1, 'closureWindow': {'tiltDeg': 0., 'after': {
+        'wallCells': 1637, 'hiddenByGeometry': 1460, 'hiddenByHardware': 0, 'outsideField': 0,
+        'visibleLiquidMm3': 1., 'tint': {'bloodShareUpperBound': .5}, **next(looks)}}}
+    low = {'actionNumber': 1, 'closureWindow': {'tiltDeg': 0., 'after': {
+        'wallCells': 1637, 'hiddenByGeometry': 1460, 'hiddenByHardware': 0, 'outsideField': 0, 'seenCells': 0,
+        'hiddenByLiquid': 0, 'visibleLiquidMm3': 0., 'tint': {'bloodShareUpperBound': 1.}}}}
+    calls = []
+
+    def look(live, hand, aim, radius, direction, seconds, label):
+        calls.append(label)
+        return low if 'suctioned' in label else sample()
+    monkeypatch.setattr(op, 'readiness_look', look)
+    monkeypatch.setattr(op, 'suction_field', lambda *a, **k: (0., []))
+    monkeypatch.setattr(op, 'irrigate', lambda *a, **k: None)
+    live = SimpleNamespace(step=lambda *a, **k: None)
+    hand = SimpleNamespace(side='right')
+    record = op.irrigate_until_clear(live, hand, hand, np.zeros(3), 10., None)
+    # 38 of 177 reachable wall cells under tinted liquid is not clear; 5 of 175 is.
+    assert [r['runsClear'] for r in record] == [False, True]

@@ -170,6 +170,10 @@ class DirectEpisode:
             name = f'last-accepted-{len(self.engine.actions)}'
         path = self.output / (name + '.ressectionlab')
         if path.exists():
+            # A witness saved again by a later staged run (for example first-bipolar) keeps its position.
+            name = f'{name}-{len(self.engine.actions)}'
+            path = self.output / (name + '.ressectionlab')
+        if path.exists():
             raise ValueError(f'{path.name} exists; a staged run never overwrites a package')
         artifacts = copy.copy(self.artifacts)
         toolbox = dict(artifacts['surgical_toolbox'])
