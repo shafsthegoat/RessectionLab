@@ -47,7 +47,8 @@ from .surgical_engine import SurgicalEngine, MAX_STEPS
 from .surgical_tools import TOOLS
 from .surgical_scene import MATERIALS
 from .surgical_rl_protection import ProtectionSet, GuardConfig
-from .surgical_rl_rewards import GeneratedGraphRewardConfig, RewardConfig, RewardTracker, compute_reward
+from .surgical_rl_rewards import (GeneratedGraphRewardConfig, MembershipRewardConfig, RewardConfig, RewardTracker,
+    compute_reward)
 
 # v2 deliberately invalidates v1 episode snapshots: success now includes
 # cleanup, and the observation declares the remaining episode budgets.
@@ -318,7 +319,8 @@ class SurgicalRLEnv(gym.Env):
         self.engine = _ProtectedEngine(self.scene,self.protection,self.config,
             cranial_stages=copy.deepcopy(self._cranial_stage_record))
         self.tracker = RewardTracker(self.engine,protected_source_ids=self.protection.cells,
-            procedure_evaluation=self.procedure_enabled, graph_evaluation=self.graph_evaluation)
+            procedure_evaluation=self.procedure_enabled, graph_evaluation=self.graph_evaluation,
+            membership_accounting=isinstance(self.reward_config, MembershipRewardConfig))
         if self.graph_evaluation:
             # Commit the same recorded setup at reset, restore and every branch.
             setup = self.engine.step({'slot': 'left', 'operation': 'configure', 'mechanicsRevision': 2})

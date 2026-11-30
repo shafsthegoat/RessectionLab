@@ -549,6 +549,7 @@ class StagedPlan:
         tracts = scene.properties.get('hostTractMembershipV1', {}).get('regions', {})
         outside = np.zeros(labels.size, dtype=bool)
         overlap = {}
+        inside = {}
         from scipy import ndimage
         # Unlabelled pockets enclosed by the contour (for example intralesional vessel
         # estimates) belong to the lesion envelope, not to tract outside it.
@@ -557,6 +558,7 @@ class StagedPlan:
             cells = np.concatenate([np.arange(start, start + count) for start, count in runs])
             outside[cells[~flat[cells]]] = True
             overlap[name] = int(np.count_nonzero(flat[cells]))
+            inside[name] = cells[flat[cells]]
         self.tract_overlap = overlap
         outside = outside.reshape(labels.shape)
         vessel = np.isin(labels, [i for i, m in materials.items() if m == 'vessel'])
@@ -569,6 +571,11 @@ class StagedPlan:
         self.d_tract = _edt(~outside, scene.spacing)
         self.d_vessel = _edt(~vessel, scene.spacing)
         self.extent = tumour & (self.d_tract > STOP_BAND_MM) & ~vessel
+        # Reported only: tract estimate inside the lesion that the planned extent removes.
+        # The plan treats it as lesion; the structure-harm v2 ledger charges it as tract too.
+        extent = self.extent.ravel()
+        self.planned_intratumoural_tract_mm3 = {name: float(np.count_nonzero(extent[cells])) * float(scene.voxel_mm3)
+                                                for name, cells in inside.items()}
         # Shift the preoperative masks by the estimated sag (an integer number of cells along -z).
         self.sag_cells = int(round(sag_mm * DEPTH_SAG_FRACTION / scene.spacing[2]))
         self.sag_mm = float(sag_mm)
@@ -700,6 +707,7 @@ class StagedPlan:
                 'observedSurfaceSagMm': self.sag_mm, 'appliedSagMm': self.sag_cells * float(self.scene.spacing[2]),
                 'pivotTableMm': self.pivot.tolist(), 'lesionRoofTableMm': self.roof_z,
                 'tractOverlapWithLesionCells': self.tract_overlap,
+                'plannedIntratumouralTractRemovalMm3': self.planned_intratumoural_tract_mm3,
                 'provenance': "the case's exact segmentation (lesion contour, tract and vessel labels) with no "
                               'segmentation error, registered readings and the observed surface sag; only '
                               'registration error and intra-operative shift are modelled; assumed-research margins'}

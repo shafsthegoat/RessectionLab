@@ -107,7 +107,30 @@ class StructureRewardConfig(RewardConfig):
     vessel_unclassified_weight: float = 6.
 
 
+@dataclass(frozen=True)
+class MembershipRewardConfig(StructureRewardConfig):
+    """Accounting revision 2: overlapping tract memberships (``functionalMappingV1`` plus overlap masks).
+
+    Revision 1 (``StructureRewardConfig``) costs tract removal by categorical owner
+    and so never charges a removed cell that is both target and tract. Revision 2
+    keeps that cell's target credit and also charges it at its tract family
+    weight, once per family. It requires an overlap mask for every declared
+    tract (``MEMBERSHIP_ACCOUNTING_REQUIRES_OVERLAP_MASK``). Torn (lacerated)
+    cells keep their laceration cost only, as in revision 1. Tracts are
+    estimates, not patient function; weights are assumed research values.
+    """
+    accounting_revision: int = 2
+
+    def __post_init__(self):
+        super().__post_init__()
+        if type(self.accounting_revision) is not int or self.accounting_revision != 2:
+            raise ValueError('MembershipRewardConfig is accounting revision 2')
+
+
 INJURY_METRICS = ('injury_contused_mm3', 'injury_lacerated_mm3', 'injury_vessel_cells', 'injury_avulsions')
+# Revision-2 keys; the families match surgical_functional_mapping.FAMILIES + ('unclassified',).
+MEMBERSHIP_METRICS = tuple(f'structure_tract_{family}_intratarget_removed_mm3'
+                           for family in ('motor', 'language', 'vision', 'other', 'unclassified'))
 # Progress stops are expected dwell at a hard contact, not a physical refusal.
 _PROGRESS_STOPS = ('TISSUE_ASPIRATION_IN_PROGRESS', 'BONE_CUTTING_IN_PROGRESS')
 
@@ -125,7 +148,8 @@ class RewardTracker:
     and near_contact_exposure_mm3_seconds from a separate anatomical evaluator.
     deformation_cell_peaks accepts cumulative microstep maxima by source ID.
     """
-    def __init__(self, engine, protected_source_ids=(), *, procedure_evaluation=False, graph_evaluation=False):
+    def __init__(self, engine, protected_source_ids=(), *, procedure_evaluation=False, graph_evaluation=False,
+                 membership_accounting=False):
         if 'brainContinuumV1' in engine.scene.properties:
             raise ValueError('CONTINUUM_RL_HOLD: material/contact, artificial boundaries and cumulative exposure reward remain unqualified')
         if 'bipolarThermalV1' in engine.scene.properties:
@@ -151,6 +175,11 @@ class RewardTracker:
         self._ledger = {}
         self._history_position = 0
         self._irrigation = 0.
+        # Revision 2 only (MembershipRewardConfig); None keeps the revision-1 ledger exactly.
+        self._membership = None
+        if membership_accounting:
+            from .surgical_functional_mapping import membership_family_masks
+            self._membership = membership_family_masks(self.scene)
 
     def clone(self):
         """Detach a preview ledger while retaining the immutable source owner."""
@@ -276,6 +305,12 @@ class RewardTracker:
         for family, (near, far) in band_volumes(engine).items():
             result[f'structure_tract_{family}_band_0_2mm_mm3'] = near
             result[f'structure_tract_{family}_band_2_5mm_mm3'] = far
+        if self._membership is not None:
+            # Revision 2: credited target cells that also lie in a declared tract membership.
+            targets = np.fromiter((c for c in removed if self._target(engine, c)), np.int64)
+            for family, mask in self._membership.items():
+                result[f'structure_tract_{family}_intratarget_removed_mm3'] = (
+                    float(np.count_nonzero(mask[targets])) * volume)
         return result
 
 
@@ -385,6 +420,15 @@ def compute_reward(before, after, outcome, config=None):
         specifications += tuple((f'vessel_removal:{kind}', f'structure_vessel_{kind}_removed_mm3',
                                  -getattr(config, f'vessel_{kind}_weight'), config.volume_scale_mm3)
                                 for kind in VESSEL_KINDS)
+    if isinstance(config, MembershipRewardConfig):
+        if not all(key in before and key in after for key in MEMBERSHIP_METRICS):
+            raise ValueError('MEMBERSHIP_ACCOUNTING_REQUIRES_OVERLAP_MASK: revision-2 membership measurements required')
+        specifications += tuple(
+            (f'tract_intratarget_removal:{family}', key, -getattr(config, f'tract_{family}_weight'),
+             config.volume_scale_mm3)
+            for family, key in zip(('motor', 'language', 'vision', 'other', 'unclassified'), MEMBERSHIP_METRICS))
+    elif any(key in before or key in after for key in MEMBERSHIP_METRICS):
+        raise ValueError('MEMBERSHIP_REWARD_WEIGHTS_REQUIRED: revision-2 measurements need MembershipRewardConfig')
     from .surgical_vascular_graph import DEFICIT_METRICS
     if isinstance(config, GeneratedGraphRewardConfig):
         if not all(key in before and key in after for key in DEFICIT_METRICS):

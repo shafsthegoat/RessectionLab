@@ -52,6 +52,27 @@ def test_plan_fan_stays_in_the_inset_extent_or_the_corridor_cone(table):
     assert plan.summary()['stopBandMm'] == op.STOP_BAND_MM
 
 
+def test_plan_reports_the_intratumoural_tract_it_removes_without_changing_the_extent(table):
+    import copy
+    from host_resection_plan import PreoperativeAnatomy
+    from resectionlab.surgical_vessel_bleeding import _runs
+    anatomy = PreoperativeAnatomy(table.scene)
+    centre = np.rint(table.scene.inverse[:3, :3] @ anatomy.centroid + table.scene.inverse[:3, 3]).astype(int)
+    surface = np.array([table.scene.affine[0, 3] + centre[0] * table.scene.spacing[0],
+                        table.scene.affine[1, 3] + centre[1] * table.scene.spacing[1],
+                        anatomy.cerebral_top[centre[0], centre[1]] + .75])
+    plain = op.StagedPlan(table, surface, 0.)
+    assert plain.summary()['plannedIntratumouralTractRemovalMm3'] == {}
+    # A tract estimate wholly inside the lesion: the plan still treats it as lesion.
+    scene = copy.copy(table.scene)
+    scene.properties = {**table.scene.properties, 'hostTractMembershipV1': {
+        'frame': 'source-working-grid', 'regions': {'Arcuates (tract)': _runs(np.flatnonzero(anatomy.target))}}}
+    plan = op.StagedPlan(SimpleNamespace(scene=scene, frame=table.frame, rows=[]), surface, 0.)
+    assert np.array_equal(plan.extent, plain.extent)
+    assert plan.summary()['plannedIntratumouralTractRemovalMm3'] == {
+        'Arcuates (tract)': float(plain.extent.sum()) * float(scene.voxel_mm3)}
+
+
 def test_tract_estimate_uses_the_registered_point_and_ignores_unregistered_readings():
     plan = SimpleNamespace(scene=SimpleNamespace(inverse=np.eye(4), shape=(4, 4, 4)),
                            d_tract=np.arange(64, dtype=float).reshape(4, 4, 4))
