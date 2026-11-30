@@ -394,3 +394,27 @@ def test_replay_and_snapshot_restore_are_deterministic():
     replayed = SurgicalEngine.restore(a.scene, {k: v for k, v in a.snapshot().items() if k != 'checkpoint'})
     assert replayed.state_id == a.state_id
     assert a.observe()['physics']['vessel'][vb.PROPERTY]['model'] == vb.SCHEMA
+
+
+def test_view_splits_the_field_rate_into_wound_and_ooze_parts_without_changing_state():
+    """An open wound beside bed ooze: the view's ooze rate excludes the wound's flow (the renderer shares
+    only it among ooze sites); the split is view-only, so the state id is unchanged."""
+    e = SurgicalEngine(scene(tumour=True))
+    tool(e, 'cusa', (4., 8., 1.)); act(e, 'apply', [4., 8., 4.5])
+    tool(e, 'micro_scissors'); act(e, 'apply', CUT, duration=1.)
+    act(e, 'withdraw'); act(e, 'inspect', duration=.1)
+    s = e.state[vb.PROPERTY]
+    assert wound(e)['rateMm3PerSecond'] > 0 and any(entry[1] > 0 and not entry[3] for entry in s['oozeCells'].values())
+    before = e.state_id
+    view = e.view()['vesselBleedingV1']
+    assert e.state_id == before and 'oozeRateMm3PerSecond' not in s and 'woundRateMm3PerSecond' not in s
+    area = sum(entry[1] for entry in s['oozeCells'].values() if not entry[3])
+    expected_ooze = .004 * area * math.exp(.1 / 1800.) * 1800 / .1 * (1 - math.exp(-.1 / 1800.))
+    assert view['woundRateMm3PerSecond'] == wound(e)['rateMm3PerSecond']
+    assert view['oozeRateMm3PerSecond'] == pytest.approx(expected_ooze, rel=1e-6)
+    assert view['oozeRateMm3PerSecond'] < .01 * view['rateMm3PerSecond']
+    assert view['woundRateMm3PerSecond'] + view['oozeRateMm3PerSecond'] == pytest.approx(view['rateMm3PerSecond'])
+    alone = SurgicalEngine(scene(tumour=True))
+    tool(alone, 'cusa', (4., 8., 1.)); act(alone, 'apply', [4., 8., 4.5]); act(alone, 'inspect', duration=.1)
+    split = alone.view()['vesselBleedingV1']
+    assert split['woundRateMm3PerSecond'] == 0. and split['oozeRateMm3PerSecond'] == split['rateMm3PerSecond'] > 0

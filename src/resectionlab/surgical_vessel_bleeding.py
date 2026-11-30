@@ -705,7 +705,26 @@ def view(engine):
     state = copy.deepcopy(engine.state[PROPERTY])
     active = [int(c) for c, entry in state['oozeCells'].items() if entry[1] > 0 and not entry[3]]
     state['oozeSourceRasMm'] = {str(c): point.tolist() for c, point in retained_points(engine, active).items()}
+    state.update(rate_split(state, bool(active)))
     return state
+
+
+def rate_split(state, ooze_active):
+    """The last tick's field rate split into vessel-wound and bed-ooze parts (view only, not state).
+
+    ``rateMm3PerSecond`` sums every wound's rate and then the ooze sites'
+    amounts, in that order (``tick``). The wound part is re-summed in the same
+    order, so the ooze part is the remainder; it is zero when no ooze site is
+    active. A renderer that shares a rate among ooze sites by open area must
+    use ``oozeRateMm3PerSecond``: the total holds arterial and venous flow the
+    engine recorded at wound sites, not at the bed.
+    """
+    wounds = state.get('wounds', {})
+    wound_rate = 0.
+    for identifier in sorted(wounds, key=lambda k: int(k.split(':')[1])):
+        wound_rate += wounds[identifier].get('rateMm3PerSecond', 0.)
+    ooze_rate = max(0., state.get('rateMm3PerSecond', 0.) - wound_rate) if ooze_active else 0.
+    return {'woundRateMm3PerSecond': wound_rate, 'oozeRateMm3PerSecond': ooze_rate}
 
 
 def _flow_caps(q, s, order, means):

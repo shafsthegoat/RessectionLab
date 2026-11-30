@@ -511,6 +511,17 @@ export function boneCutColumns(removed: ReadonlySet<number>, flapCells: readonly
   return {through, remnants};
 }
 
+/** Shown when a view carries active ooze sites but no ooze-only rate (`vesselBleedingV1.oozeRateMm3PerSecond`). */
+export const OOZE_RATE_MISSING_NOTE = 'Bed ooze: this state predates the engine\'s ooze-only rate; active ooze sites are ' +
+  'drawn without a film because the recorded field rate also holds vessel-wound flow.';
+
+/** The bed-ooze rate shared among active ooze sites (mm³/s), or null with a note when the view lacks it.
+ * `rateMm3PerSecond` sums wound and ooze flow and is never used for ooze sites. */
+export function oozeFieldRate(bleeding: SurgicalView['vesselBleedingV1'] | undefined): {rate: number | null; note: string | null} {
+  const rate = (bleeding as {oozeRateMm3PerSecond?: unknown} | undefined)?.oozeRateMm3PerSecond;
+  return typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 ? {rate, note: null} : {rate: null, note: OOZE_RATE_MISSING_NOTE};
+}
+
 export function cavityTumourKind(name: string) { return /core/i.test(name) ? 'tumorCore' : 'tumorRim'; }
 export const CAVITY_TUMOUR_PROVENANCE = 'Cavity wall: tone from the engine label of the tissue behind it (cortex, white matter, generated tumour core), ' +
   'blended over about a cell; the generated tumour rim is drawn between brain and core tone because an infiltrating margin is not sharply visible.';
@@ -668,6 +679,8 @@ export class OperativeSourceScene {
   private tracts: Array<{lines: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>; layer: string}> = [];
   private readonly cavityWalls: Piece[] = [];
   private cavityFilms?: {positions: Float32Array; blood: THREE.BufferAttribute; clot: THREE.BufferAttribute; key: string};
+  /** Why active ooze sites are drawn without a film (an older bundle without the ooze-only rate); else null. */
+  oozeRateNote: string | null = null;
   private pialMesh?: THREE.Mesh;
   /** The assumed arachnoid over sulci the engine's grid fills (asset surface `arachnoid`). */
   private arachnoidMesh?: THREE.Mesh;
@@ -2164,10 +2177,13 @@ export class OperativeSourceScene {
     if (key === films.key) return;
     films.key = key;
     // Each site's rate: the engine's ooze law is a per-area rate (`tumourOozeMm3PerSecondPerMm2`), so the
-    // recorded field rate is shared among the active sites by their recorded open area.
+    // recorded bed-ooze rate is shared among the active sites by their recorded open area. Vessel-wound flow
+    // is not drawn here (it belongs at the recorded wound sites). A bundle without the ooze-only rate draws
+    // no film at active sites rather than share wound flow among them (`oozeRateNote`).
     const rows = Object.entries(ooze).map(([cell, row]) => [cell, row as number[]] as const);
     const openArea = rows.reduce((sum, [, row]) => sum + (row[1] > 0 && !row[3] ? row[1] : 0), 0);
-    const fieldRate = view.vesselBleedingV1?.rateMm3PerSecond ?? 0;
+    const {rate: fieldRate, note} = oozeFieldRate(view.vesselBleedingV1);
+    this.oozeRateNote = rows.some(([, row]) => row[1] > 0 && !row[3]) ? note : null;
     // The drawn pools' free surfaces (mm along the upward unit): a rivulet runs down to the highest one below it.
     const pools = view.displayFieldPoolsV1, up = pools?.gravityRasUnit ? new THREE.Vector3(...pools.gravityRasUnit).negate().normalize() : null;
     const surfaces = (pools?.pools ?? []).filter(p => p.cells >= POOL_SURFACE_MIN_CELLS && Number.isFinite(p.freeSurfaceHeightMm)).map(p => p.freeSurfaceHeightMm);
@@ -2190,7 +2206,8 @@ export class OperativeSourceScene {
         const h = ras.dot(up);
         runMm = surfaces.reduce((best, s) => Math.abs(h - s) < Math.abs(best) ? h - s : best, Infinity);
       }
-      sites.push({point, active, rate: active && openArea > 0 ? fieldRate * area / openArea : 0, stop: stopped, ...(runMm === undefined ? {} : {runMm})});
+      if (active && fieldRate === null) continue;
+      sites.push({point, active, rate: active && openArea > 0 && fieldRate !== null ? fieldRate * area / openArea : 0, stop: stopped, ...(runMm === undefined ? {} : {runMm})});
     }
     // Gravity of the declared patient position (the engine's shift direction); else into the opening.
     const down = gravity ? directionToVoxel(gravity as Point3, this.affine) : this.outwardVoxel.map(v => -v);

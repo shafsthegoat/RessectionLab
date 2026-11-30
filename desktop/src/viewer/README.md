@@ -264,8 +264,11 @@ count and pick:
   drawn vertex positions are unchanged. It shows the engine's bed ooze: an active ooze cell is a small
   spot of fresh blood (a thin whole-blood film over the tissue, bright red) feeding a rivulet down the wall
   along gravity (the engine's shift direction from the patient position). Each site's strength is its rate:
-  the engine's per-area ooze law, so the recorded field rate shared by the sites' open area
-  (`OOZE_FULL_RATE_MM3_PER_S`). A site above a drawn pool runs its rivulet to that pool's free surface and
+  the engine's per-area ooze law, so the recorded bed-ooze rate (`vesselBleedingV1.oozeRateMm3PerSecond`,
+  a view-only key) shared by the sites' open area (`OOZE_FULL_RATE_MM3_PER_S`). The field total
+  `rateMm3PerSecond` also holds vessel-wound flow and is never shared among ooze sites; wound flow
+  (`woundRateMm3PerSecond`) is not drawn on the wall. A frozen bundle written before that key existed draws
+  no film at active sites and sets `oozeRateNote` (`OOZE_RATE_MISSING_NOTE`); stopped marks are unaffected. A site above a drawn pool runs its rivulet to that pool's free surface and
   ends there; a submerged site keeps only its spot (under the uniformly mixed pool it is hidden beyond about
   2 mm of liquid). Where active sites are
   denser than `OOZE_SHEEN_DENSITY` (0.25 per mm², measured with σ 1.2 mm) the
