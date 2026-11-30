@@ -1,0 +1,313 @@
+{
+ "actions": [
+  "advance-0",
+  "advance-1",
+  "advance-2",
+  "advance-3",
+  "probe-last",
+  "stop"
+ ],
+ "baselines": {
+  "observation-greedy": "operator features; probe before advancing near the estimated tract",
+  "privileged-beam": "PRIVILEGED beam search over forks (upper bound)",
+  "privileged-oracle": "PRIVILEGED one-step fork on the true reward (upper bound)",
+  "scripted-band": "operator features; 3 mm band (host_staged_operation STOP_BAND_MM)"
+ },
+ "budgets": {
+  "full": {
+   "beam": {
+    "depth": 2,
+    "width": 2
+   },
+   "epochs": 6,
+   "heldoutParents": [
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55
+   ],
+   "leakagePairs": 16,
+   "maxPrimitiveTransitions": 400000,
+   "maxWallSeconds": 10800,
+   "seeds": [
+    17,
+    43,
+    71
+   ],
+   "trainParents": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31
+   ],
+   "truthsPerHeldoutParent": 2,
+   "truthsPerTrainParent": 1,
+   "truthsPerValidationParent": 2,
+   "validationParents": [
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39
+   ]
+  },
+  "smoke": {
+   "beam": {
+    "depth": 2,
+    "width": 2
+   },
+   "epochs": 1,
+   "heldoutParents": [
+    40
+   ],
+   "leakagePairs": 1,
+   "maxPrimitiveTransitions": 20000,
+   "maxWallSeconds": 300,
+   "seeds": [
+    17
+   ],
+   "trainParents": [
+    0,
+    1
+   ],
+   "truthsPerHeldoutParent": 1,
+   "truthsPerTrainParent": 1,
+   "truthsPerValidationParent": 1,
+   "validationParents": [
+    32
+   ]
+  }
+ },
+ "experiment": "wall-stop-skill-v1",
+ "grid": {
+  "roof": 3,
+  "sectors": [
+   [
+    3,
+    3
+   ],
+   [
+    6,
+    3
+   ],
+   [
+    3,
+    6
+   ],
+   [
+    6,
+    6
+   ]
+  ],
+  "shape": [
+   10,
+   10,
+   16
+  ],
+  "voxelMm": 3.0
+ },
+ "learner": {
+  "architecture": "Selector: candidate actor F->32->1 tanh, critic F->32->1 on mean features",
+  "discount": 1.0,
+  "entropyWeight": 0.02,
+  "features": 20,
+  "gradientClip": 1.0,
+  "optimizer": "Adam lr 0.003",
+  "valueLoss": "smooth L1 x 0.5",
+  "warmStart": null
+ },
+ "maxDecisions": 16,
+ "negativeResultCriteria": [
+  "Mean held-out paired difference (learned minus scripted 3 mm band) in total revision-2 reward is <= 0, or its paired bootstrap 95% interval (2,000 resamples, seed 0) includes 0.",
+  "The learned selector beats the scripted rule (seed-mean paired difference > 0) in fewer than 2 of 3 seeds.",
+  "Learned mean tract-membership removal (intratumoural included) exceeds the scripted rule: any reward gain is then reported as bought with tract harm, not as a safer stopping skill.",
+  "Learned constraint-failure (damage budget) rate exceeds the scripted rule.",
+  "controller_leakage reports a leak for any selected checkpoint on the declared counterfactual pairs: the run is invalid, not merely negative.",
+  "No parameter sweep, no best-seed selection; checkpoints are selected on validation only and held-out truths never select anything."
+ ],
+ "primaryComparison": "learned (each seed) minus scripted-band, paired by held-out (parent, truth seed)",
+ "reward": "MembershipRewardConfig() defaults (accounting revision 2)",
+ "rlConfig": {
+  "critical_max_displacement_mm": 0.0,
+  "local_spacing_mm": 2.0,
+  "max_action_seconds": 5.0,
+  "max_bleeding_mm3": 10.0,
+  "max_healthy_removed_mm3": 162.0,
+  "max_invalid_actions": 16,
+  "max_seconds": 240.0,
+  "max_steps": 256,
+  "max_success_debris_mm3": 0.0,
+  "max_success_fluid_mm3": 0.0,
+  "max_vessel_damage_mm2": 0.5,
+  "near_margin_mm": 0.0,
+  "require_critical_coverage": false,
+  "success_fraction": 1.0
+ },
+ "schema": "resectionlab.experiment-declaration.v1",
+ "selection": "Validation mean total reward; ties by fewer constraint failures; held-out never selects.",
+ "sourceSha256": {
+  "src/resectionlab/surgical_action_contract.py": "7afd628fcceff76eee66a3c6bbbcfe9fd3d5341290e6a0ef9ae6490926b0e10c",
+  "src/resectionlab/surgical_functional_mapping.py": "bf79e35a3bb63a58fb1738281917b25560f466603eccf24dc1f6b377542900fe",
+  "src/resectionlab/surgical_operator_env.py": "f909cfd7d97cefc8094b57ca0efdfcf5b55f3b020382e4f3589ae13fd54ed9aa",
+  "src/resectionlab/surgical_rl_env.py": "c64f2491cd32e4eb31bdc099b8415232460f48582bef1611f96f57f8ec7a96e6",
+  "src/resectionlab/surgical_rl_rewards.py": "a28b9375e70dd54680101957a8c1c4abc4c14aef44ecb21f4ca30d6ebaed795e",
+  "src/resectionlab/surgical_wall_stop_task.py": "83840028c30ec04a01829828c932b257496c9cc3afb71ddf94763a72fbdfed6e"
+ },
+ "split": {
+  "heldout": [
+   40,
+   41,
+   42,
+   43,
+   44,
+   45,
+   46,
+   47,
+   48,
+   49,
+   50,
+   51,
+   52,
+   53,
+   54,
+   55
+  ],
+  "train": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7,
+   8,
+   9,
+   10,
+   11,
+   12,
+   13,
+   14,
+   15,
+   16,
+   17,
+   18,
+   19,
+   20,
+   21,
+   22,
+   23,
+   24,
+   25,
+   26,
+   27,
+   28,
+   29,
+   30,
+   31
+  ],
+  "validation": [
+   32,
+   33,
+   34,
+   35,
+   36,
+   37,
+   38,
+   39
+  ]
+ },
+ "stimulation": {
+  "amplitudeMa": 5.0,
+  "frequencyHz": 400.0,
+  "pulseWidthUs": 500.0
+ },
+ "task": "resectionlab.wall-stop-task.v1",
+ "truthDistribution": {
+  "axis": 2,
+  "background_label": 1,
+  "lesion_labels": [
+   3
+  ],
+  "lesion_shift": [
+   [
+    -1,
+    0.25
+   ],
+   [
+    0,
+    0.5
+   ],
+   [
+    1,
+    0.25
+   ]
+  ],
+  "provenance": "assumed-research: whole-cell lesion and tract-estimate errors and a rigid registration offset; not a measured error model",
+  "registration_max_mm": 3.0,
+  "registration_sd_mm": 1.5,
+  "schema": "resectionlab.hidden-truth-distribution.v1",
+  "tract_shift": [
+   [
+    -1,
+    0.25
+   ],
+   [
+    0,
+    0.5
+   ],
+   [
+    1,
+    0.25
+   ]
+  ]
+ },
+ "truthSeedBase": {
+  "heldout": 2000000,
+  "train": 0,
+  "validation": 1000000
+ }
+}
