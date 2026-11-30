@@ -62,7 +62,11 @@ PARAMETERS = {
     # Depth beyond the 1.5 mm tip sphere that one fragmentation reaches.
     # Ultrasonic tips fragment tissue drawn against the tip face; the depth is
     # not measured here. Must exceed half a sub-cube diagonal so the tissue the
-    # tip touches is always within reach.
+    # tip touches is always within reach. The reach applies per substep, so it
+    # also caps the advance into solid tissue at about (margin - half a
+    # sub-cube) per 0.1 s substep; 0.5 mm keeps that cap (3.75 mm/s) above the
+    # capacity-limited advance into tumour core (40 mm3/s / (pi 2^2 mm2) =
+    # 3.2 mm/s), so the V4 rate, not the substep geometry, limits debulking.
     'fragmentationMarginMm': (.5, ASSUMED),
 }
 LIMITS = (

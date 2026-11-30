@@ -1,8 +1,11 @@
-# Optional CUSA contact models v3 and v4
+# Optional CUSA contact models v3 and v4, and the sub-cell removal field
 
 Version 3 (below) is a contact- and time-limited removal law. Version 4
-(`cusaV4`, [last section](#tissue-selective-cusa-v4)) adds amplitude, aspiration,
+(`cusaV4`, [section](#tissue-selective-cusa-v4)) adds amplitude, aspiration,
 irrigation and tissue selectivity on top of the same exact-progress scheme.
+The opt-in removal field (`removalFieldV1`,
+[last section](#sub-cell-removal-field-removalfieldv1)) replaces V4's whole-cell
+removal and raster tip contact with an exact sub-cell field.
 
 The historical CUSA law removes every compatible source cell intersected by an
 active swept tip immediately. That remains the law for every existing scene
@@ -273,7 +276,8 @@ permit in that module.
 - Fixed generic 1.5 mm tip; no tip catalogue, frequency or tip angle.
 - Rates, selectivity, sparing amplitude, failure doses, aspiration capacity and
   tip heat are uncalibrated; the ordering is the only claim.
-- Whole source voxels; no partial cell, cavity wall smoothing or tissue tags.
+- Whole source voxels; no partial cell, cavity wall smoothing or tissue tags
+  (the opt-in `removalFieldV1` below removes this limit for the CUSA).
 - No acoustics, cavitation, tissue temperature or thermal injury.
 - Calibre is a grid estimate; vessels thinner than a voxel read as one voxel.
 - Spared tissue below the sparing amplitude never fails, however long the dwell;
@@ -284,3 +288,345 @@ permit in that module.
 kind scaling, sparing and calibre-dependent failure, the aspiration cap and
 debris, irrigation and tip heat, exact progress, protected contact, replay and
 snapshot restore, and V4 with `vesselBleedingV1` and `surgicalInjuryV1` together.
+
+## Sub-cell removal field (`removalFieldV1`)
+
+Module `surgical_removal_field.py`, dispatched from `surgical_cusa_v4.py`. It is
+the first versioned, opt-in replacement of a physically limited subsystem; the
+whole-cell V4 law stays the bit-exact reference for every existing recording.
+
+**Why.** On the EDEN2020 CTRL_1277 rehearsal (stage 3, 264 recorded CUSA
+strokes, 2,276 mm³) whole 1 mm cells removed 72 % of their volume outside the
+swept tip, 3.7 × the tissue actually swept; removed cells reached 2.36 mm from a
+1.5 mm tip; 72 % of substeps removed nothing and then cells vanished whole;
+raster contact gave 6.3 % false contacts (gap p95 0.82 mm) and 2.3 % missed
+contacts (penetration to 0.50 mm), and cavities kept one- and two-cell septa.
+A sub-cell prototype kept the volume ledger within 0.49 % p95 per stroke with
+exact integer conservation (evaluation scripts and `results.json` keys E1/E2
+under `testcases/outputs/engine-speed-20261130/mechanics-eval/`, git-ignored).
+
+### Declaration
+
+A scene declares `scene.properties['removalFieldV1']` together with `cusaV4`
+(alone it is refused with `REMOVAL_FIELD_REQUIRES_CUSA_V4`):
+
+```json
+{"schema": "resectionlab.removal-field.v1", "revision": 1,
+ "subSamplesPerAxis": 4, "fragmentationMarginMm": 0.5,
+ "provenance": {"kind": "assumed-research", "description": "..."}}
+```
+
+Omitted fields take these defaults (`surgical_removal_field.default_declaration()`).
+`subSamplesPerAxis` is 2, 4 or 8; the margin must exceed half a sub-cube
+diagonal (so the tissue the tip touches is always within reach) and be at most
+2 mm. `surgical_removal_field.configure(engine, declaration)` enables the same
+state on an existing engine; it is what a future `configure` action field
+would call (that action needs an engine change, not yet made). Without the
+declaration no code path runs, no state changes and every recorded id is
+equal (below).
+
+| Parameter | Value | Provenance |
+| --- | ---: | --- |
+| `subSamplesPerAxis` | 4 (64 per cell) | numerical: chosen from the convergence table below |
+| `fragmentationMarginMm` | 0.5 mm beyond the 1.5 mm tip sphere | assumed-research: ultrasonic tips fragment tissue drawn against the tip face; the depth is UNKNOWN (no device or tissue measurement). The reach applies per 0.1 s substep, so it caps advance into solid tissue at about (margin − half a sub-cube) per substep; 0.5 mm is the smallest value whose cap (3.75 mm/s) exceeds the capacity-limited advance into tumour core (40 mm³/s ÷ π·2² mm² = 3.2 mm/s). Removed volume depends strongly on it (real case below: 158, 225 and 368 mm³ at 0.25, 0.5 and 1.0 mm) |
+| tip geometry | V4 sphere, radius 1.5 mm, swept from the previous to the current substep pose | V4 catalogue geometry |
+
+### State
+
+Under `state['cusaV4']['removalFieldV1']` (so `view()` and the frozen bundle
+already carry it with the `cusaV4` state):
+
+- `cells`: `{source cell: [uint32 words]}` for partly taken cells only. Bit
+  `k = (a·n + b)·n + c` (offsets a, b, c along voxel axes i, j, k) is bit
+  `k mod 32` of word `k div 32`, least significant first; a set bit is
+  remaining tissue. Untouched cells are absent and count as full.
+- `emptied`: sorted cells the field emptied (also in the legacy `removed`).
+- Integer ledgers: `removedSubSamples`, `removedByLabel` (label id → count),
+  `removedByTract` (tract id → count, when `functionalMappingV1` declares
+  tracts; a cell in two tracts counts in both), `reconciledSubSamples` and
+  `reconciledCells` (sub-samples of partly taken cells that another mechanism
+  removed whole), and the exact capacity carry `carryExact` (`carryMm3`).
+
+Conservation is exact in integers: for every partly taken cell, remaining plus
+taken sub-samples is `n³`, and
+`removedSubSamples = Σ_label = Σ_partial taken + n³·(emptied + reconciledCells) − reconciledSubSamples`
+(`check_conservation`). A cell enters `removed` exactly when its last
+sub-sample goes, so occupancy, injury, bleeding, fluid, assessment and the
+renderer keep their whole-cell consumers. Configuring the field on an engine
+with pending V4 whole-cell progress moves that progress to
+`discardedCapacityMm3` (`convertedPendingMm3`).
+
+### Law
+
+Per substep with the tip active and positive V4 capacity:
+
+1. **Reach.** Eligible sub-samples are those of V4-fragmentable cells (by the
+   owning cell's kind) whose centres lie within tip radius + margin of the
+   segment from the previous to the current tip position. Cells are found in
+   the current raster (brain shift, holds, local deformation and exposure
+   bodies move a cell rigidly with its raster cell).
+2. **Rate.** The V4 capacity of the substep, `40 mm³/s × amplitude × duty × dt / (1 + tipHeat)`,
+   plus the carry, pays for sub-samples nearest the swept axis first (ties by
+   source cell, then sub-sample index). A sub-sample of kind `k` costs
+   `(voxel / n³) / relativeRate[k]`: the V4 whole-cell law at sub-sample
+   granularity, so per unit of capacity the same tissue volume goes as in V4.
+   Capacity left that cannot pay for the next sub-sample is carried exactly to
+   the next substep; with no tissue in reach it is unused. Allocation is exact
+   rational arithmetic; every geometric test is elementwise IEEE arithmetic in
+   a fixed order, so results are identical across runs and processes.
+3. **Selectivity.** Vessel walls, dura and membranes are not carved; they keep
+   V4's dwell dose and whole-cell failure, in V4's contact order. Bone and
+   other materials are untouched by the field.
+4. **Accounting.** Fragmented solid is the carved volume (fractional);
+   aspiration, debris, irrigation and tip heat follow V4. Excess debris from a
+   substep that empties no cell settles in the nearest free cell at the tip.
+   The V4 partition becomes
+   `inputCapacityMm3 = fragmentedSolidMm3 + selectivityCapacityMm3 + unusedCapacityMm3 + discardedCapacityMm3 + carryMm3`.
+
+Nothing outside the swept tip plus margin can be removed (tested per substep).
+The assumed debulking rate is preserved per unit of contact capacity; the
+realized rate per simulated minute depends on how much tissue is within reach
+(below).
+
+### Contact
+
+CUSA `contact_limited_pose` keeps V4's raster contacts and drops a partly taken
+cell unless one of its remaining sub-cubes lies within the tip radius
+(`refine_contacts`, exact box distance). Untouched cells keep their whole cell
+box, which is the raster test itself. The field never adds a contact. Against
+the field's own surface the tip stops with zero gap and zero penetration;
+against the analytic carved wall the stop error is a gap of at most half a
+sub-cube diagonal (0.22 mm at n = 4), never a penetration (convergence table).
+The pial surface of untouched tissue is still the 1 mm cell-box surface: the
+field does not change the 6 % false / 2 % missed raster contacts measured
+against the drawn pia, which come from the source segmentation.
+
+Other instruments, and the engine's own raster checks of the CUSA body and
+shaft, still see a partly taken cell as occupying its whole cell until it is
+emptied. The error this leaves: up to one cell (1 mm) of phantom tissue at a
+carved wall for every raster consumer. On the real case it produced injury-mode
+contusion and laceration records from the CUSA shaft brushing partly taken
+cells (table below). `refine_contacts(engine, a, b, radius, contacts)` is the
+same test for any capsule; the engine hook that applies it to every
+`touched`/`touched_many` capsule removes these records (run *field + hook*).
+
+### Convergence and the default resolution
+
+A grid-aligned tumour-core slab (its initial cell-box face is exact) carved by
+30 fixed random strokes of the tip-plus-margin capsule (radius 2.0 mm, up to
+6 mm long) with unlimited capacity, through the module's own plan/carve code.
+References: removed volume by 0.025 mm midpoint quadrature (within 3·10⁻⁵ of
+0.0125 mm), the analytic wall (slab minus capsules) sampled densely. Wall
+error is from the extracted display wall; contact error is the stop of the
+1.5 mm tip approaching carved walls from the stroke axis, against the analytic
+wall (positive is a gap).
+
+| Sub-samples per axis | 2 | **4 (default)** | 8 |
+| --- | ---: | ---: | ---: |
+| Volume error per stroke, p50 / p95 | 0.8 % / 11.8 % | 0.38 % / 1.6 % | 0.18 % / 0.66 % |
+| Volume error, 30-stroke total | 0.35 % | 0.078 % | 0.021 % |
+| Display wall to analytic wall, p95 / max | 0.16 / 0.29 mm | 0.085 / 0.17 mm | 0.070 / 0.20 mm |
+| Display wall to collision surface, p95 / max | 0.19 / 0.25 mm | 0.078 / 0.125 mm | 0.035 / 0.063 mm |
+| Contact stop vs analytic wall, p50 / max gap; max penetration | 0.32 / 0.42 mm; 0 | 0.16 / 0.21 mm; 0 | 0.084 / 0.106 mm; 0 |
+| Plan + carve per 0–6 mm stroke, p50 / p95 | 1.0 / 1.3 ms | 2.4 / 6.7 ms | 72 / 326 ms |
+| State per partly taken cell | 4 bytes | 8 bytes | 64 bytes |
+
+Four per axis is the default: per-stroke volume within 1.6 % p95, the wall
+within 0.09 mm p95 of the analytic surface and the contact gap below 0.21 mm,
+at a few milliseconds per stroke in NumPy. Eight per axis improves the wall by
+only 0.015 mm p95 (the display smoothing and creases dominate) at about 30×
+the carve cost and 8× the state. Two per axis leaves a 0.42 mm contact gap and
+12 % per-stroke volume error. Script and `convergence.json`:
+`testcases/outputs/engine-speed-20261130/removal-field/` (git-ignored).
+
+### Display wall and renderer data contract
+
+`wall_surface(engine)` extracts the cavity wall from the same field the
+collision uses: occupancy on the sub-sample lattice around the partly taken
+and emptied cells (untouched cells full, partly taken cells by their masks,
+the cavity empty), a signed distance (Euclidean distance transform, ±half a
+sub-sample at the faces), Gaussian smoothing σ = 0.6 sub-sample, marching cubes
+at zero. It returns RAS `verticesRas`, `faces`, and per vertex the owning
+source cell and label (nearest remaining sub-sample) and its signed distance to
+the collision surface (union of remaining sub-cubes and untouched cell boxes).
+
+Contract for a renderer follow-up (no renderer change is made here):
+
+- Input: `view()['cusaV4']['removalFieldV1']` (present only under the model;
+  the cache key is the view's `geometryRevision`). Fields as in *State*;
+  `declaration.subSamplesPerAxis` gives `n`.
+- `export(engine)` (frozen-bundle form) gives
+  `cells: [[source cell, current raster cell, label, words], ...]`, the grid
+  `affine` and `shape`, `bitOrder`, `wordBits` and `subSampleVolumeMm3`, so a
+  renderer needs no occupancy logic. The current raster cell already composes
+  brain shift, holds, local deformation and exposure bodies.
+- Sub-sample `(a, b, c)` of a cell drawn in raster cell `s` has its centre at
+  voxel index `ijk(s) + ((a + ½)/n − ½, (b + ½)/n − ½, (c + ½)/n − ½)`, mapped to
+  RAS by `affine`; it stands for a cube of side `spacing / n`.
+- Draw the wall as `wall_surface` does (or call it); colour by the vertex label.
+  Cells in `removed` (including `emptied`) are cavity; untouched cells are whole.
+- Measured on the real case below: display wall to collision surface p50
+  0.008 mm, p95 0.069 mm, max 0.125 mm (half a sub-sample spacing), 73,733
+  vertices extracted in 0.9 s for the whole stage-4 cavity.
+
+### Matched real-case comparison
+
+EDEN2020 CTRL_1277, from the saved checkpoint `run8/first-cusa-contact`
+(action 1,184), the 58 recorded stage-4 actions to the aspirator's withdrawal
+(55 CUSA applications at amplitude 1, aspiration 0.5, irrigation 2 mL/min),
+re-executed (a) on the legacy law, whose every state id equals the recording,
+and (b) on a fork with `removalFieldV1` configured at the checkpoint. The
+comparison is not id-equal by design. *Field + hook* applies the proposed
+engine change (every capsule contact refined by the field) through an engine
+subclass in the analysis script; the margin columns vary the one assumed
+parameter.
+
+**Legacy isolation.** Without the declaration every recorded id is equal: the
+frozen engine-speed workloads B, C, D and E (15, 15, 15 and 9 actions from
+their checkpoints) and the 58-action stage below reproduce every recorded
+state id on this code, and a V4 coupon episode keeps the ids captured from
+HEAD 6ed42088 before the field existed (pinned in the tests).
+
+"Swept" is the tip sphere plus 0.5 mm along each substep path; no
+retained tissue is ever inside the bare 1.5 mm sphere under either contact
+law, so the earlier 3.7 × (stage 3, bare sphere on an approximate raster) is
+not directly comparable.
+
+| | Legacy V4 (whole cells) | Field | Field + engine hook | Hook, margin 0.25 | Hook, margin 1.0 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Actions accepted / partial | 38 / 20 | 58 / 0 | 58 / 0 | 29 / 29 | 58 / 0 |
+| Recorded ids equal | 58/58 | n/a (fork) | n/a (fork) | n/a (fork) | n/a (fork) |
+| Removed, mm³ (whole cells + partial) | 271.0 (271 + 0) | 225.0 (120 + 105) | 225.0 (120 + 105) | 158.5 (78 + 80) | 367.8 (216 + 152) |
+| Removed by label, mm³ | rim 140, cortex 69, core 48, WM 14 | rim 124, cortex 53, core 39, WM 9 | rim 124, cortex 53, core 39, WM 9 | rim 86, cortex 38, core 29, WM 6 | rim 194, cortex 90, core 66, WM 18 |
+| Target / non-target, mm³ | 188 / 83 | 163 / 62 | 163 / 62 | 115 / 44 | 260 / 108 |
+| Removed outside tip + margin (legacy: + 0.5 mm) | 76 % | 0 % | 0 % | 0 % | 0 % |
+| Farthest removed tissue from tip axis | 3.01 mm | 2.00 mm | 2.00 mm | 1.75 mm | 2.50 mm |
+| Removed / swept tissue (tip + 0.5 mm) | 2.10 | 0.99 | 0.99 | — | — |
+| Active substeps removing nothing | 78 % | 69 % | 69 % | 44 % | 67 % |
+| … of those with tissue in reach | 21 of 271 | 0 of 560 | 0 of 561 | 0 of 565 | 0 of 606 |
+| Capacity-limited substeps | 0 | 4 | 4 | 0 | 16 |
+| Septa near the stage path, 1- / 2-cell | 17 / 6 | 15 / 7 | 15 / 7 | 17 / 8 | 12 / 12 |
+| … counting cells ≥ half carved as removed | — | 13 / 11 | 13 / 11 | 13 / 10 | 21 / 5 |
+| Tract removal (membership_harm, whole cells), mm³ | Arcuates 18, IFOFs 20 | Arcuates 4, IFOFs 10 | Arcuates 4, IFOFs 10 | Arcuates 4, IFOFs 3 | Arcuates 14, IFOFs 15 |
+| Tract removal (field ledger, fractional), mm³ | — | Arcuates 14.1, IFOFs 16.0 | Arcuates 14.1, IFOFs 16.0 | Arcuates 10.2, IFOFs 7.8 | Arcuates 23.3, IFOFs 25.3 |
+| Tip travel / contact stops | 310 mm / 271 | 409 mm / 0 | 409 mm / 0 | 308 mm / 346 | 409 mm / 0 |
+| Simulated time; realized rate | 94 s; 174 mm³/min | 156 s; 87 mm³/min | 156 s; 87 mm³/min | 86 s; 110 mm³/min | 156 s; 141 mm³/min |
+| Ooze sites created; spared failures | 111; 0 | 55; 0 | 55; 0 | 43; 0 | 88; 0 |
+| Injury records | none | contusion:SHAFT_COLLISION 5, laceration:SHAFT_COLLISION 1 | none | none | none |
+| CUSA substeps; apply + contact mean | 1138; 10.4 ms | 1834; 3.9 ms | 1834; 3.8 ms | 1007; 11.1 ms | 1834; 4.7 ms |
+| apply p50 / p95; contact mean | 0.95 / 50.6 ms; 3.02 ms | 0.80 / 1.6 ms; 1.68 ms | 0.77 / 1.1 ms; 1.55 ms | 0.84 / 22.3 ms; 8.37 ms | 0.86 / 22.8 ms; 1.24 ms |
+| Engine wall time; per substep | 69 s; 61 ms | 85 s; 47 ms | 112 s; 61 ms | 84 s; 84 ms | 115 s; 63 ms |
+
+What the differences mean physically:
+
+- **Reach.** Legacy removed 76 % of its volume outside the tip-plus-margin
+  tube, up to 3.0 mm from the tip axis (2.1 × the tissue in the tube): a cell
+  goes whole once its dose is paid, whatever part of it the tip touched. The
+  field removes only inside the tube (by construction) and 0.99 × what the
+  tube swept; the shortfall is four capacity-limited substeps.
+- **Less tissue, same strokes.** The field took 17 % less tissue (225 vs
+  271 mm³), 25 % less non-target cortex and white matter (62 vs 83 mm³) and
+  21 % less tract-estimate tissue (30 vs 38 mm³ of Arcuates and IFOF cells),
+  although the tip travelled further. The lines were planned and recorded under
+  the legacy over-reach; under the field the same lines leave tissue between them.
+- **No stall at 0.5 mm.** The recorded script did not stall: every action ran
+  to its requested pose (legacy: 20 partial actions, 271 contact stops). The
+  field clears the 0.5 mm zone ahead of the tip within each substep, and the
+  recorded strokes (2.6 mm/s mean) stay below the geometric advance cap, so
+  the tip never meets uncarved tissue; legacy stops whenever a 1 mm cell box
+  enters the sphere and waits for the whole cell. Simulated time is therefore
+  longer (156 vs 94 s: no stroke ends early) and the realized rate lower
+  (87 vs 174 mm³ per simulated minute).
+- **Stall at 0.25 mm.** With a 0.25 mm margin the tip can advance only about
+  0.13 mm per 0.1 s substep before touching tissue it has not yet reached, so
+  29 of 58 actions end partial (`TISSUE_ASPIRATION_IN_PROGRESS`, 346 contact
+  stops): the wall is where the tip really is, and a thinner fragmentation
+  zone is a slower tool. The margin therefore sets the maximum advance speed;
+  0.5 mm is the smallest value at which the V4 capacity, not the substep
+  geometry, limits advance into solid tumour core (below).
+- **Rate law.** Where capacity binds, the field realizes the V4 rate: a tip
+  pushed at 6 or 12 mm/s into a solid tumour-core coupon removes 39.9 mm³/s of
+  the 40 mm³/s capacity (legacy 31.8 mm³/s, losing capacity to whole-cell
+  contact waits); at 2 mm/s both are geometry-limited (27.0 vs 27.3 mm³/s)
+  (`ratecheck.py`). The about-94 mm³/min stage-3 figure is a realized average
+  of the legacy law, inflated by its over-reach; it is not a law parameter.
+- **Zero-removal substeps** remain frequent (69 % vs 78 %) because most
+  substeps move the running tip through cavity already cleared (retrace
+  strokes). Under the field no substep with tissue in reach removes nothing
+  (0 of 560); legacy had 21 such dose-accumulating substeps of 271.
+- **Septa** near the stage path barely change (15/7 vs 17/6 one/two-cell
+  septa); the whole-cell measure cannot see thinning inside a cell, and
+  counting cells at least half carved as removed gives 13/11.
+- **Ooze.** The field opened 55 new tumour ooze sites vs 111: ooze is a
+  whole-cell consumer and sees only emptied cells (a limit, below).
+- **Raster consumers.** Without the engine hook the CUSA shaft's raster check
+  brushed partly taken cells and injury mode recorded 5 contusions and
+  1 laceration (`SHAFT_COLLISION`) that are phantoms of the whole-cell
+  stand-in; with the hook there are none and the removal is unchanged.
+- **Wall.** The extracted display wall for the whole stage-4 cavity is within
+  0.069 mm p95 (0.125 mm max) of the collision surface.
+
+### Performance
+
+Measured on this Mac (NumPy, Python reference engine), CUSA `apply` plus
+`contact_limited_pose` per substep. Stage-4 field timings are from commit
+ea1c017b; b3bef0a8 changed only how the contact search gathers sub-cubes
+(same decisions; the coupon row and same-state row are on b3bef0a8). Runs,
+scripts and JSON: `testcases/outputs/engine-speed-20261130/removal-field/`
+(git-ignored).
+
+| | Legacy V4 | Field | Field + hook |
+| --- | ---: | ---: | ---: |
+| Same state (checkpoint 1,184, first five substeps): contact / apply, median | 1.59 / 1.52 ms | 1.58 / 1.68 ms | — |
+| Stage 4: apply + contact, mean | 10.4 ms | 3.9 ms | 3.8 ms |
+| Stage 4: apply p50 / p95 | 0.95 / 50.6 ms | 0.80 / 1.6 ms | 0.77 / 1.1 ms |
+| Stage 4: whole engine per substep | 61 ms | 47 ms | 61 ms |
+| Solid tumour-core coupon pushed at 6 mm/s (capacity-limited), whole substep | 19.5 ms | 24.7 ms | — |
+
+On the same state the field substep costs the same contact time and about
+0.15 ms more in `apply` (one more `engine.occupancy()` key evaluation, 0.33 ms
+per call, engine-side, partly offset by ordering only spared V4 contacts).
+Over the real stage it is faster: legacy `apply` spikes to tens of
+milliseconds whenever whole cells leave and the shifted occupancy is rebuilt,
+and the field empties fewer cells. Pushing into solid tissue the field is
+slower, because its tip really advances every substep and V4's fixed 0.25 mm
+contact search re-runs the raster test along the lag, while the legacy tip
+waits in contact and returns after one test. Working data are cover-sized
+NumPy arrays per substep (about 100–250 cells × 64 sub-samples); no grid-sized
+array or dictionary is rebuilt, and only carved cells are re-encoded into the
+JSON state (8 bytes of words per partly taken cell at n = 4). The engine hook
+costs about 14 ms per substep on top, because every capsule query of every
+check is refined.
+
+A compiled kernel would need: the owner lookup for a cover without the
+occupancy cache-key digest; the contact search along the substep segment as
+one call with an analytic first contact against cell boxes and remaining
+sub-cubes instead of stepped raster tests; the sub-cube distance test and the
+nearest-first allocation with exact integer costs (rational costs over a
+common denominator, 128-bit integers); and mask decode/encode. Determinism
+needs the same elementwise IEEE operations without fused multiply-add.
+
+### Limits
+
+- The source segmentation is 1 mm cells: untouched tissue keeps its cell-box
+  surface and raster contact, so the pial and tumour surfaces are unchanged.
+- The fragmentation margin is assumed; it sets how deep one pass reaches and
+  therefore the realized debulking rate (sensitivity below).
+- Only the CUSA carves sub-samples. Suction, scissors, drilling, injury and
+  spared-structure failure remove whole cells; without the engine hook every
+  raster consumer sees a partly taken cell as whole (up to 1 mm of phantom
+  tissue at a carved wall).
+- Fluid, debris, ooze and bleeding see a cell only when it is emptied; carved
+  space inside a partly taken cell holds no fluid and exposes no ooze face.
+- A partly taken cell moves rigidly with its raster cell; sub-cell deformation
+  is not modelled. A spatial cell shared by several sources carves each owner
+  at that location.
+- No acoustics, cavitation or tissue mechanics; the law is V4's capacity law.
+
+`tests/test_surgical_removal_field.py` covers the declaration, legacy ids
+captured from HEAD 6ed42088, the exact rate mapping and carry, conservation,
+determinism across runs and processes, monotone removal, selectivity and
+spared dose, reach (nothing outside the swept tip plus margin), contact at the
+true wall, the whole-cell transition, reconciliation, capsule refinement,
+snapshot/restore/clone/fork and replay, metrics, the display wall and export,
+and the raster error left without the engine hook.
