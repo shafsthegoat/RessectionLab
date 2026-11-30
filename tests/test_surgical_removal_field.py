@@ -384,3 +384,36 @@ def test_wall_surface_matches_the_collision_field():
     exported = rf.export(engine)
     assert exported['subSamplesPerAxis'] == 4 and len(exported['cells']) == len(rf.state(engine)['cells'])
     assert all(row[1] == row[0] for row in exported['cells'])  # no displacement in this coupon
+
+
+ENGINE_HOOK = 'removalField' in __import__('inspect').getsource(SurgicalEngine._validate)
+
+
+def test_without_the_engine_hook_the_cusa_body_still_sees_partly_taken_cells():
+    """Documents the error the field leaves for raster consumers until the engine hook lands."""
+    if ENGINE_HOOK:
+        pytest.skip('the engine applies the field to every capsule contact')
+    engine = block(field=declaration())
+    outcomes = [engine.step(action) for action in episode_actions()]
+    advance = engine.step({'slot': 'left', 'operation': 'apply', 'duration': 1.,
+                           'pose': {'position': [12., 12., 13.], 'quaternion': Q}})
+    assert advance['status'] == 'rejected' and 'RETAINED_TISSUE_COLLISION' in advance['reason']
+    assert all(o['status'] != 'rejected' for o in outcomes)
+
+
+@pytest.mark.skipif(not ENGINE_HOOK, reason='needs the proposed engine hook (touched refinement and configure field)')
+def test_engine_hook_refines_every_capsule_and_configures_by_action():
+    engine = block(field=declaration())
+    for action in episode_actions():
+        engine.step(action)
+    advance = engine.step({'slot': 'left', 'operation': 'apply', 'duration': 1.,
+                           'pose': {'position': [12., 12., 13.], 'quaternion': Q}})
+    assert advance['status'] == 'accepted'
+    plain = block()
+    actions = [{'slot': 'left', 'operation': 'configure', 'removalField': declaration()}, *episode_actions()]
+    ids = [plain.step(action)['stateId'] for action in actions]
+    assert rf.enabled(plain) and rf.state(plain)['removedSubSamples'] > 0
+    replay = block()
+    assert [replay.step(action)['stateId'] for action in actions] == ids
+    assert block().step({'slot': 'left', 'operation': 'apply', 'removalField': declaration(),
+                         'duration': .1})['status'] == 'rejected'
