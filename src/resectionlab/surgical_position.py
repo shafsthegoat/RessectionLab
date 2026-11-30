@@ -95,12 +95,29 @@ def _rotation(axis, degrees):
     return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.]])
 
 
-def _frames(position):
+def _body_frame(position):
     # Room Y points upward when supine; room Z is the horizontal head direction.
-    body = _rotation(0, -position['bodyTiltDeg']) @ _rotation(2, PRESETS[position['preset']][0])
+    return _rotation(0, -position['bodyTiltDeg']) @ _rotation(2, PRESETS[position['preset']][0])
+
+
+def _frames(position):
+    body = _body_frame(position)
     x, y, z = position['headRotationRasDeg']
     head = body @ _rotation(2, z) @ _rotation(1, y) @ _rotation(0, x)
     return body, head
+
+
+def _site_height_and_pressure(position, body):
+    height = position.get('siteHeightAboveHeartMm', float((body @ position['heartToSiteRasMm'])[1]))
+    # p_site - p_heart = -rho*g*height; height mm -> m, pressure Pa.
+    pressure = -position['fluidDensityKgPerM3'] * GRAVITY_M_PER_S2 * height * .001
+    return height, pressure
+
+
+def hydrostatic_site_minus_heart_pa(position):
+    """Evaluate the existing posture-dependent pressure without constructing the view."""
+    position = validate_position(position)
+    return _site_height_and_pressure(position, _body_frame(position))[1]
 
 
 def describe_position(position):
@@ -108,9 +125,7 @@ def describe_position(position):
     position = validate_position(position)
     body, head = _frames(position); down = np.array([0., -GRAVITY_M_PER_S2, 0.])
     g = head.T @ down; body_g = body.T @ down
-    height = position.get('siteHeightAboveHeartMm', float((body @ position['heartToSiteRasMm'])[1]))
-    # p_site - p_heart = -rho*g*height; height mm -> m, pressure Pa.
-    pressure = -position['fluidDensityKgPerM3'] * GRAVITY_M_PER_S2 * height * .001
+    height, pressure = _site_height_and_pressure(position, body)
     return {**copy.deepcopy(position), 'coordinateFrame': 'patient physical RAS: +R right, +A anterior, +S superior',
             'bodyRasToRoom': body.tolist(), 'headRasToRoom': head.tolist(),
             'gravityRasMPerS2': g.tolist(), 'bodyGravityRasMPerS2': body_g.tolist(),
@@ -221,13 +236,34 @@ def relax_fluid(engine, dt, *, mobility_per_second=4., max_cells=2000):
     capacity = abs(float(np.linalg.det(engine.scene.affine[:3, :3])))
     initial = {int(k): float(v) for k, v in fluid.items() if v > 0}; outgoing = {}; incoming = {}; sediment_out = {}; sediment_in = {}; transfers = []
     fraction = min(1., mobility_per_second * dt)
-    for c in sorted(initial)[:max_cells]:
-        if initial[c] <= 0 or occupancy[c]: continue
-        ijk = np.array(np.unravel_index(c, engine.scene.shape)); choices = []
-        for n, length in _neighbors(engine, c):
-            if occupancy[n]: continue
-            delta = (np.array(np.unravel_index(n, engine.scene.shape)) - ijk) @ engine.scene.affine[:3, :3].T
-            descent = float(delta @ down)
+    shape = engine.scene.shape
+    order = sorted(initial)[:max_cells]
+    # One batched occupancy query for the selected cells and their face
+    # neighbours. Each value, neighbour order and descent expression is the
+    # same as the per-cell form, so transfers are unchanged.
+    steps = []
+    for axis in range(3):
+        for sign in (-1, 1):
+            unit = np.zeros(3, dtype=int); unit[axis] = sign
+            delta = unit @ engine.scene.affine[:3, :3].T
+            steps.append((axis, sign, float(delta @ down), float(np.linalg.norm(engine.scene.affine[:3, axis]))))
+    ijk_all = np.column_stack(np.unravel_index(np.asarray(order, dtype=np.int64), shape)) if order else np.zeros((0, 3), int)
+    queries = [np.asarray(order, dtype=np.int64)]
+    for axis, sign, _, _ in steps:
+        moved = ijk_all.copy(); moved[:, axis] += sign
+        inside = (moved[:, axis] >= 0) & (moved[:, axis] < shape[axis])
+        queries.append(np.ravel_multi_index(np.where(inside[:, None], moved, 0).T, shape) if len(order) else
+                       np.zeros(0, dtype=np.int64))
+        queries.append(inside)
+    lookup = np.concatenate([queries[0]] + queries[1::2]) if order else np.zeros(0, dtype=np.int64)
+    occupied = dict(zip(lookup.tolist(), (np.asarray(occupancy[lookup]) != 0).tolist())) if len(lookup) else {}
+    for row, c in enumerate(order):
+        if initial[c] <= 0 or occupied[c]: continue
+        choices = []
+        for index, (axis, sign, descent, length) in enumerate(steps):
+            if not queries[2 + 2 * index][row]: continue
+            n = int(queries[1 + 2 * index][row])
+            if occupied[n]: continue
             if descent > 1e-10: choices.append((-descent / length, n))
         for direction, n in sorted(choices):
             available = initial[c] * fraction - outgoing.get(c, 0.)

@@ -1,0 +1,36 @@
+{
+ "schema": "resectionlab.frozen-display-requests.v1",
+ "source": "recorded live app traffic (desktop/electron/frozen-studio.cjs, plan.record) opening edition-06 ed06r/complete and seeking to action 350; regenerate with desktop/scripts/frozen-request-template.mjs",
+ "inspect": {
+  "caseHash": "$caseHash",
+  "command": "inspect",
+  "practiceHistory": "selected"
+ },
+ "seek": {
+  "branchId": "$branchId",
+  "caseHash": "$caseHash",
+  "command": "seek",
+  "expectedStateId": "$stateId",
+  "position": "$position",
+  "practiceHistory": "selected"
+ },
+ "requests": [
+  {
+   "op": "ping",
+   "args": {}
+  },
+  {
+   "op": "listRuns",
+   "args": {
+    "caseHash": "$caseHash"
+   }
+  },
+  {
+   "op": "operativeSourceSurfaces",
+   "args": {
+    "caseHash": "$caseHash",
+    "casePath": "$casePath"
+   }
+  }
+ ]
+}

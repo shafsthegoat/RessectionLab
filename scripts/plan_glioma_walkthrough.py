@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 
@@ -139,21 +140,128 @@ def plan(history, seconds):
             'phaseWeights': {'approach': 5, 'scalp': 18, 'bone': 19, 'dura': 14, 'treatment': 26, 'closure': 17, 'inspection': 1}}
 
 
+def aim_treatment_shots(plan, history, pairs):
+    """Aim an excerpt at its observed bed site or a named, accepted contact pose."""
+    selected = plan.get('captureActions', [])
+    seen = set()
+    for boundary, reference in pairs:
+        if boundary not in selected or boundary in seen or not 1 <= reference <= boundary:
+            raise ValueError('Choose one earlier or current focal action per selected treatment shot')
+        seen.add(boundary)
+        shot = next(c for c in plan['chapters'] if c['first'] <= boundary-1 <= c['last'])
+        if shot['phase'] != 'treatment' or sum(shot['first'] <= n-1 <= shot['last'] for n in selected) != 1:
+            raise ValueError('The treatment close field needs its own optical chapter')
+        row = history['actions'][reference-1]
+        if row['phase'] != 'treatment' or row['status'] not in ('accepted', 'partial'):
+            raise ValueError('The focal action must be a recorded treatment action')
+        point = row['action'].get('bedSiteRasMm')
+        origin = 'inspected field site'
+        if point is None:
+            if row['action']['operation'] not in ('apply', 'move'):
+                raise ValueError('Choose an inspected bed site or an accepted in-field contact or movement')
+            point = (row.get('acceptedPose') or {}).get('position')
+            origin = 'accepted instrument tip'
+        if not isinstance(point, list) or len(point) != 3 or not all(type(v) in (float, int) and math.isfinite(v) for v in point):
+            raise ValueError('The recorded focal action has no finite physical location')
+        # Look down the open corridor for inspection. Obliquity is useful for the
+        # active shaft but can put the cortical lip in front of a deep bed site.
+        inspection = history['actions'][boundary-1]['action']['operation'] in ('inspect', 'withdraw', 'assessResection')
+        shot.update(focusPoint=point, focusSourceState=row['stateAfter'], focusAction=reference,
+                    focusSource=origin, fieldMm=22 if inspection else 30,
+                    angleDeg=0 if inspection else 15, azimuthDeg=45, clearParked=True)
+        shot.pop('focus', None)
+        shot.pop('focusHand', None)
+
+
+def pair_microscope_sweeps(plan, history, before, after):
+    """Keep both looks centred on the earlier operator-inspected bed site."""
+    positions = (before, after)
+    if not 1 <= before < after <= len(history['actions']):
+        raise ValueError('Choose two ordered inspection boundaries in the saved history')
+    if plan.get('captureActions') and not all(n in plan['captureActions'] for n in positions):
+        raise ValueError('Include both inspection boundaries in the selected film actions')
+    boundaries = []
+    for n in positions:
+        row = history['actions'][n - 1]
+        point = row['action'].get('bedSiteRasMm')
+        if (row['phase'] != 'treatment' or row['status'] != 'accepted'
+                or row['action']['operation'] != 'inspect' or not isinstance(point, list)
+                or len(point) != 3 or not all(type(v) in (float, int) and math.isfinite(v) for v in point)):
+            raise ValueError('Both boundaries must be accepted treatment inspections with a public bed site')
+        boundaries.append({'action': n, 'stateId': row['stateAfter']})
+    plan['pairedMicroscopeSweep'] = {
+        'before': boundaries[0], 'after': boundaries[1],
+        'focusRasMm': history['actions'][before - 1]['action']['bedSiteRasMm'],
+    }
+    plan['stills'] = sorted(set(plan.get('stills', ())) | {before - 1, after - 1})
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('history', type=Path, help='The episode policy JSON stored beside the .ressectionlab')
     parser.add_argument('output', type=Path)
     parser.add_argument('--seconds', type=float, default=96)
     parser.add_argument('--landmarks', type=Path, help='Optional source-specific physical camera landmarks')
+    parser.add_argument('--preoperative-section', action='store_true',
+                        help='Save a separate normal-UI longitudinal MRI inspection on the registered entry-to-target axis')
+    parser.add_argument('--film-preoperative-section', action='store_true',
+                        help='Also include the actual registered boundary-zero planning window as a static film chapter')
+    parser.add_argument('--decision-actions', type=int, nargs='+',
+                        help='Also save the normal assessment panel at these recorded decision boundaries')
+    parser.add_argument('--window-size', type=int, nargs=2, metavar=('WIDTH', 'HEIGHT'))
+    parser.add_argument('--capture-actions', type=int, nargs='+', help='Film every observed microstep of these one-based actions')
+    parser.add_argument('--site-focus', type=int, nargs=2, action='append', default=[],
+                        metavar=('SHOT_ACTION','FOCAL_ACTION'), help='Centre the microscope on the recorded inspection site or accepted tip')
+    parser.add_argument('--paired-microscope-sweep', type=int, nargs=2, metavar=('BEFORE_INSPECT', 'AFTER_INSPECT'),
+                        help='Film matched opaque camera sweeps at two accepted public inspection boundaries')
     parser.add_argument('--match-before', type=Path, help='An earlier verified native review directory')
     parser.add_argument('--match-boundaries', type=int, nargs='+', default=[21,144])
     args = parser.parse_args()
+    if (args.preoperative_section or args.film_preoperative_section) and not args.landmarks:
+        parser.error('A registered source landmark file is required for the section')
     history = json.loads(args.history.read_text())
     result = plan(history, args.seconds)
+    if args.decision_actions:
+        for n in args.decision_actions:
+            if not 1 <= n <= history['position'] or history['actions'][n-1]['action']['operation'] != 'assessResection':
+                parser.error('Each decision boundary must be a recorded margin assessment')
+        result['decisionActions'] = args.decision_actions
+    if args.window_size:
+        if tuple(args.window_size) not in {(1920, 1080), (1440, 900), (1050, 720)}:
+            parser.error('Choose a supported film window')
+        result['windowSize'] = args.window_size
+    if args.capture_actions:
+        selected = args.capture_actions
+        if sorted(set(selected)) != selected or selected[0] < 1 or selected[-1] > history['position']:
+            parser.error('Choose recorded actions in strictly increasing order')
+        result['captureActions'] = selected
+        result['stills'] = [n-1 for n in selected]
     if args.landmarks:
         landmarks = json.loads(args.landmarks.read_text())
         if landmarks['caseHash'] != result['caseHash']:
             raise ValueError('The field and the external support must be registered to the same case.')
+        if args.preoperative_section or args.film_preoperative_section:
+            result['preoperativeSection'] = {'entryRasMm': landmarks['entryCenterRasMm'],
+                                             'targetRasMm': landmarks['targetRasMm']}
+            if args.film_preoperative_section:
+                result['filmPreoperativeSection'] = True
+        if 'sourceCaseId' in landmarks and 'tumourMm3' in landmarks:
+            result.update(anatomyLabel=landmarks['sourceCaseId'], requireSourceSurfaces=True,
+                          overviewLabel='Acquired host head, generated tumour and assumed dura')
+            if args.capture_actions:
+                # Keep the opening centred between excerpts. Use the accepted action label
+                # for each shot, even when the next cut skips forward within a stage.
+                result.pop('approachZoom', None)
+                result.pop('holdSecondsAtAction', None)
+                result.pop('phaseWeights', None)
+                ends = [n-1 for n in args.capture_actions]
+                result['chapters'] = [
+                    {'first': ends[i-1]+1 if i else 0, 'last': end, 'phase': row['phase'],
+                     'title': row['label'].replace('_', ' '), 'focus': 'opening',
+                     'angleDeg': 20, 'azimuthDeg': 20,
+                     'fieldMm': 52 if row['phase'] == 'treatment' else 72}
+                    for i, end in enumerate(ends) for row in [history['actions'][end]]
+                ]
         entry, rest = landmarks['entryCenterRasMm'], landmarks['boneParkRasMm']
         for c in result['chapters']:
             if c['title'] in ('Transfer the held flap to its support', 'Parked bone flap', 'Replace the supported flap'):
@@ -163,6 +271,9 @@ if __name__ == '__main__':
                 c['azimuthDeg'] = -35
                 c['fieldMm'] = 66
                 c['supportPair'] = [entry, rest]
+    aim_treatment_shots(result, history, args.site_focus)
+    if args.paired_microscope_sweep:
+        pair_microscope_sweeps(result, history, *args.paired_microscope_sweep)
     if args.match_before:
         previous = json.loads((args.match_before / 'capture.json').read_text())
         if not previous['passed'] or previous['sourceCaseHash'] != result['caseHash']:

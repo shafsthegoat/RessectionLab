@@ -25,8 +25,8 @@ TOOLS = {
 }
 
 
-from .surgical_tool_profiles import (ASSEMBLIES, PROFILE_INDEX, assembly_geometry_hash,
-                                    assembly_segments, profile_geometry_hash)
+from .surgical_tool_profiles import (ASSEMBLIES, PROFILE_IDS, PROFILE_INDEX, assembly_geometry_hash,
+                                    assembly_segments, operative_profile, profile_geometry_hash)
 
 
 OPERATIVE_TOOLS = {**TOOLS,
@@ -45,25 +45,44 @@ def tools_for_operative_profile(enabled):
 
 
 def operative_tool_parameters(instrument, params, revision=1):
+    # Revision 3 is the revision 2 whole-device assembly with anatomy-scale
+    # distal profiles for the scalpel and craniotome.
     return {**params, 'radiusMm': OPERATIVE_TOOLS[instrument]['radiusMm'],
-            'operativeToolProfileV1': PROFILE_INDEX[instrument],
-            **({'operativeToolAssemblyRevision':2} if revision==2 else {})}
+            'operativeToolProfileV1': operative_profile(instrument, revision),
+            **({'operativeToolAssemblyRevision':2} if revision in (2, 3) else {})}
 
 
 def catalog(operative=False):
     if operative:
-        revision = 2 if operative==2 else 1
+        revision = operative if operative in (2, 3) and operative is not True else 1
         rows = []
         for name,tool in OPERATIVE_TOOLS.items():
-            index = PROFILE_INDEX[name]
+            index = operative_profile(name, revision)
+            assembly = 1 if revision == 1 else 2
             profile = {'revision':revision,
-                       'geometryHash':assembly_geometry_hash(index) if revision==2 else profile_geometry_hash(index),
-                       'parts':[part[4] for part in assembly_segments(index,2.,revision)]}
-            if revision==2:
-                total,working,*_ = ASSEMBLIES[name]
+                       'geometryHash':assembly_geometry_hash(index) if assembly==2 else profile_geometry_hash(index),
+                       'parts':[part[4] for part in assembly_segments(index,2.,assembly)]}
+            if revision == 3:
+                profile['profileId'] = PROFILE_IDS[index-1]
+            if assembly==2:
+                total,working,*_ = ASSEMBLIES[PROFILE_IDS[index-1]]
                 profile['totalLengthMm'] = total
                 rows.append(dict(tool,id=name,workingLengthMm=working,approximation='fixed whole-instrument research profile in mm',physicalProfile=profile))
             else:
                 rows.append(dict(tool,id=name,workingLengthMm=40.,approximation='fixed distal research profile in mm',physicalProfile=profile))
         return rows
     return [dict(v, id=k, workingLengthMm=40., approximation='generic research geometry') for k, v in TOOLS.items()]
+
+
+# Appended for the opt-in ``navigationV1`` scenario only. TOOLS, OPERATIVE_TOOLS
+# and every catalogue hash are unchanged; an engine adds this instrument to its
+# own table when the scene declares navigation. assumed-research: a blunt 1 mm
+# tracked pointer tip that reads position and never treats tissue.
+NAVIGATION_POINTER = _tool('Navigation pointer', 'Navigation', 'probe', [], 'navigate', 1.)
+
+
+def navigation_pointer_parameters(params, revision=1):
+    """Operative geometry of the pointer: the existing slender probe profile."""
+    return {**params, 'radiusMm': NAVIGATION_POINTER['radiusMm'],
+            'operativeToolProfileV1': operative_profile('cortical_probe', revision),
+            **({'operativeToolAssemblyRevision': 2} if revision in (2, 3) else {})}

@@ -217,8 +217,9 @@ def summarize_engine_outcomes(engine: SurgicalEngine, *, baseline: SurgicalEngin
     metrics=engine.metrics()
     baseline_metrics=base.metrics()
     target=_target_distribution(scene,target_ids,removed,baseline_removed,use_cache=use_geometry_cache)
+    # Removed target source cells are all-cause; injury mode reports lacerated ones apart from treatment.
     if target['status']=='measured' and not math.isclose(target['removedMm3'],
-            metrics['targetRemovedMm3'],abs_tol=1e-7):
+            metrics['targetRemovedMm3']+metrics.get('injuryLaceratedTargetMm3',0.),abs_tol=1e-7):
         raise ValueError('Target source cells disagree with authoritative engine metrics')
     non_volume=sum(row['removedMm3'] for row in non_target)
     if not math.isclose(non_volume,metrics['nonTargetRemovedMm3'],abs_tol=1e-7):
@@ -299,6 +300,18 @@ def summarize_engine_outcomes(engine: SurgicalEngine, *, baseline: SurgicalEngin
     else:
         vessel={'status':'unavailable','reason':'mapped_vessels_and_tissue_physics_v2_required',
                 'value':None}
+    injury = None
+    if 'injuryV1' in engine.state:
+        # Opt-in injury mode only: recorded unsafe-motion injury, assumed thresholds.
+        injury = {name: {'endpoint': _measured(metrics[name], unit), 'baseline': _measured(baseline_metrics[name], unit),
+                         'delta': _measured(metrics[name] - baseline_metrics[name], unit)}
+                  for name, unit in (('injuryContusedMm3', 'mm3'), ('injuryLaceratedMm3', 'mm3'),
+                                     ('injuryVesselCells', 'cells'), ('injuryAvulsions', 'count'),
+                                     ('injuryEvents', 'count'))}
+        injury.update(status='recorded_assumed_thresholds_model_only',
+                      protectedStructures=list(metrics['injuryProtectedStructures']),
+                      meaning='Contusion, laceration, vessel injury and avulsion recorded from unsafe instrument motion; '
+                              'assumed research thresholds, no oedema, delayed deficit or functional outcome.')
     from .surgical_sequence_outcomes import sequence_ledger
     sequence = sequence_ledger(engine, base, target=target, metrics=metrics,
                                baseline_metrics=baseline_metrics, mapped_materials=mapped_materials)
@@ -333,6 +346,7 @@ def summarize_engine_outcomes(engine: SurgicalEngine, *, baseline: SurgicalEngin
                 'meaning': 'Assumed delivered heat and passive conduction; not calibrated device temperature, patency or injury.'}}
                 if 'bipolarThermalV1' in engine.state else {})},
         'fluid':fluid,'localVessels':vessel,
+        **({'injury':injury} if injury is not None else {}),
         'globalPerfusion':_unavailable('no_anatomical_perfusion_network',status='unknown'),
         'neurologicalRisk':_unavailable('no_calibrated_neurological_outcome_model',status='unknown'),
         'limitations':['Whole-cell removal and source-estimate anatomy; missing structures stay unknown.',

@@ -1,4 +1,5 @@
 """Desktop transaction/persistence boundary for the general instrument engine."""
+import base64
 import copy
 import hashlib
 import json
@@ -10,11 +11,11 @@ from types import MappingProxyType
 import numpy as np
 from .core import CaseData, SourceRef, freeze_json, thaw_json, semantic_digest
 from .surgical_scene import from_case, engineering_scene
-from .surgical_engine import SurgicalEngine
+from .surgical_engine import SurgicalEngine, _detached
 from . import surgical_practice as practice
 from .surgical_replay_cache import SurgicalReplayCache
 
-OPERATIONS = frozenset({'surgicalRehearsal', 'createSurgicalFixture', 'importSurgicalScene', 'prepareSurgicalEnvironment', 'compareSurgicalAnatomy', 'compareBoundSurgicalReplays', 'openBoundSurgicalReplay', 'inspectNativeWallSource', 'closeNativeWallSource'})
+OPERATIONS = frozenset({'surgicalRehearsal', 'inspectMaterialSection', 'createSurgicalFixture', 'importSurgicalScene', 'prepareSurgicalEnvironment', 'compareSurgicalAnatomy', 'compareBoundSurgicalReplays', 'openBoundSurgicalReplay', 'inspectNativeWallSource', 'closeNativeWallSource'})
 ARTIFACT = 'surgical_toolbox'
 RESULT_BYTES = 32 * 1024**2 - 4096  # Reserve the bounded JSONL envelope.
 _NATIVE_PREVIEW = SurgicalEngine.preview
@@ -26,9 +27,78 @@ def _cache_directory(session, name):
     return root / name if root is not None else None
 
 
+def _open_options(session, signed_replay):
+    """Cache policy for opening a package (verified cache module docstring).
+
+    ``session.surgical_require_warm_open`` (or RESSECTIONLAB_REQUIRE_WARM_OPEN=1)
+    refuses a cold replay with CACHE_MISS; ``session.surgical_allow_provisional``
+    (or RESSECTIONLAB_ALLOW_PROVISIONAL=1) admits an entry verified under a different implementation, labelled
+    provisional. A signed open keeps capturing its later steps so each saved
+    checkpoint can be published.
+    """
+    if not signed_replay:
+        return {}
+    return {'require_warm': getattr(session, 'surgical_require_warm_open', None),
+            'provisional': bool(getattr(session, 'surgical_allow_provisional', False)
+                                or os.environ.get('RESSECTIONLAB_ALLOW_PROVISIONAL') == '1'),
+            'continue_capture': getattr(session, 'surgical_cache_root', None) is not None}
+
+
+def _open_report(cache, engine):
+    if cache is None or cache is False:
+        return None
+    return {'hit': cache.last_hit, 'miss': cache.last_miss, 'skip': cache.last_skip,
+            'provisional': engine.__dict__.get('_provisional'),
+            'liveCapture': engine.__dict__.get('_verified_writer') is not None}
+
+
+def _carry_open_labels(full, engine):
+    """The displayed engine of an exact endpoint keeps the provisional label and the live capture."""
+    if engine is full or engine.actions != full.actions or engine.state_id != full.state_id:
+        return
+    if '_provisional' in full.__dict__:
+        engine.__dict__['_provisional'] = full.__dict__['_provisional']
+    writer = full.__dict__.pop('_verified_writer', None)
+    if writer is not None:
+        writer.follow(engine)
+
+
+def publish_saved_checkpoint(session, toolbox):
+    """After saveCase: publish the saved branch from the live engine that produced it, when it is being captured."""
+    from .surgical_verified_cache import publish_live
+    if not isinstance(toolbox, dict) or toolbox.get('branchId') not in toolbox.get('branches', {}):
+        return None
+    record = toolbox['branches'][toolbox['branchId']]
+    for cached in getattr(session, 'surgical_sessions', {}).values():
+        engine = cached[1] if isinstance(cached, (list, tuple)) and len(cached) > 1 else None
+        if (engine is not None and engine.actions == record['actions']
+                and ('_verified_writer' in engine.__dict__ or '_provisional' in engine.__dict__)):
+            return publish_live(engine, record)
+    return {'published': False, 'reason': 'no-live-capture'}
+
+
 def _verified_cache(session):
     from .surgical_verified_cache import VerifiedSurgicalCache
     return VerifiedSurgicalCache(directory=_cache_directory(session, 'verified'))
+
+
+def _replay_progress(progress, *, interval=0.5, clock=time.monotonic):
+    """Report canonical replay position at most every ``interval`` seconds.
+
+    Each event also tells Electron and the sidecar that the admission is still
+    advancing, so a long verification is bounded by stalls, not a fixed hour.
+    """
+    last = [None]
+
+    def report(done, total):
+        now = clock()
+        if done not in (0, total) and last[0] is not None and now - last[0] < interval:
+            return
+        last[0] = now
+        progress(.05 + .9 * done / max(total, 1),
+                 f'Verifying saved actions by replay: {done} of {total}',
+                 {'replayVerified': done, 'replayTotal': total})
+    return report
 
 
 def cache_directories(session):
@@ -81,13 +151,305 @@ def display_timeline(history):
     return result
 
 
+def cusa_progress_display(engine):
+    """Display-only CUSA V3 progress of each pending cell, as a fraction of its removal threshold.
+
+    The engine removes whole cells and keeps exact pending work in
+    ``cusaV3.progressExact``. A renderer may use these fractions to draw a
+    partly worked cell as partly occupied; removal, counts and picking stay
+    with the engine. Returns None when no cell is pending.
+    """
+    from fractions import Fraction
+    state = getattr(engine, 'state', None)
+    if not isinstance(state, dict):
+        return None
+    # cusaV4, when declared, replaces V3 with the same per-cell progress layout.
+    v4 = state.get('cusaV4')
+    pending = ((v4 if v4 is not None else state.get('cusaV3')) or {}).get('progressExact') or {}
+    if not pending:
+        return None
+    cells = sorted(int(key) for key in pending)
+    volume = Fraction.from_float(float(engine.scene.voxel_mm3))
+    if v4 is not None:
+        from . import surgical_cusa_v4 as cusa_v4
+        profile = cusa_v4.profile(engine)
+        thresholds = []
+        for cell in cells:
+            rate = profile['relativeRate'].get(cusa_v4._kind(engine, profile, cell) or '', 0.)
+            thresholds.append(volume / Fraction.from_float(float(rate)) if rate > 0 else None)
+    else:
+        resistance = None
+        if 'gliomaMaterialsV1' in engine.scene.properties:
+            from .surgical_glioma_materials import material_values
+            resistance = material_values(engine, cells, 'referenceCapacityPerSolidVolume')
+        thresholds = [volume if resistance is None else volume * Fraction.from_float(float(resistance[index]))
+                      for index in range(len(cells))]
+    fractions = []
+    for cell, threshold in zip(cells, thresholds):
+        value = 0. if threshold is None else float(Fraction(*pending[str(cell)]) / threshold)
+        fractions.append(round(min(1., max(0., value)), 4))
+    return {'schema': 'resectionlab.cusa-progress-display.v1', 'cells': cells, 'fraction': fractions,
+            'model': 'cusaV4' if v4 is not None else 'cusaV3'}
+
+
+def brain_shift_display(engine):
+    """Resolved scenario geometry the renderer needs to evaluate the engine's analytic field per vertex.
+
+    ``view()['brainShiftV1']`` already carries the declaration, opening frame
+    and lattice samples; this adds the declared shifting region ids and the
+    resolved cortical surface depth of the same cached field. Display only.
+    """
+    declared = engine.__dict__.get('_brain_shift')
+    if declared is None:
+        return None
+    from .surgical_brain_shift import geometry
+    geo = geometry(engine.scene, declared)
+    shown = {'regionIds': list(declared['regionIds']), 'surfaceDepthMm': float(geo.surface),
+             'cellMm': float(geo.cell_mm)}
+    lattice = brain_shift_lattice(engine, geo)
+    if lattice is not None:
+        shown['lattice'] = lattice
+    return shown
+
+
+# Dense engine displacement under and around the opening: lateral margin past the dural opening and
+# depth below the exposed cortex (mm). The renderer's coarse samples smooth the engine's taper at the
+# dural rim over several millimetres; inside this box it draws the engine's own field.
+SHIFT_LATTICE_LATERAL_MM = 8.
+SHIFT_LATTICE_DEPTH_MM = (-3., 22.)
+_SHIFT_LATTICES = {}
+
+
+def brain_shift_lattice(engine, geo):
+    """The engine's current displacement magnitude along its shift direction on every working cell of
+    a box under the opening (taper toward rigid support and pull-back from obstacles included), as
+    uint8 quanta of ``quantumVox`` voxels in C order. Cached per settling level. Display only."""
+    from .surgical_brain_shift import active_map
+    shift = active_map(engine)
+    if shift is None:
+        return None
+    key = (id(geo), id(shift), float(shift.scale))
+    cached = _SHIFT_LATTICES.get(key)
+    if cached is not None:
+        return cached
+    scene = engine.scene
+    shape = np.asarray(scene.shape)
+    depth, lateral = geo._frame(scene.points(geo.cells))
+    near = (lateral <= geo.radius + SHIFT_LATTICE_LATERAL_MM) & (depth >= geo.surface + SHIFT_LATTICE_DEPTH_MM[0]) & (
+        depth <= geo.surface + SHIFT_LATTICE_DEPTH_MM[1])
+    if not near.any():
+        return None
+    ijk = geo.ijk[near]
+    low = np.maximum(ijk.min(0) - 2, 0)
+    high = np.minimum(ijk.max(0) + 3, shape)
+    grid = np.stack(np.meshgrid(*(np.arange(a, b) for a, b in zip(low, high)), indexing='ij'), axis=-1).reshape(-1, 3)
+    flat = np.ravel_multi_index(grid.T, scene.shape)
+    # Continuous engine amplitude at every cell (CSF and pia included), with the pull-back of cells
+    # that could not move their full distance.
+    magnitude = geo.evaluate(grid) * shift.scale
+    position = np.minimum(np.searchsorted(geo.cells, flat), len(geo.cells) - 1)
+    domain = geo.cells[position] == flat
+    magnitude[domain] *= shift.factor[position[domain]]
+    unit = np.asarray(shift.unit_vox, float)
+    length = float(np.linalg.norm(unit)) or 1.
+    peak = float(magnitude.max()) * length
+    quantum = max(peak / 255., 1e-6)
+    data = np.clip(np.rint(magnitude * length / quantum), 0, 255).astype(np.uint8)
+    result = {'schema': 'resectionlab.brain-shift-lattice.v1', 'low': low.tolist(), 'shape': (high - low).tolist(),
+              'directionVox': (unit / length).tolist(), 'quantumVox': quantum,
+              'magnitudeU8': base64.b64encode(data.tobytes()).decode('ascii'),
+              'provenance': 'engine displacement (taper and pull-back included) before rounding to whole cells'}
+    _SHIFT_LATTICES.clear()
+    _SHIFT_LATTICES[key] = result
+    return result
+
+
+def injury_display(engine):
+    """Contused and lacerated source cells of ``surgicalInjuryV1`` for drawing; counts stay with the engine."""
+    state = getattr(engine, 'state', None)
+    record = state.get('injuryV1') if isinstance(state, dict) else None
+    if record is None:
+        return None
+    return {'schema': 'resectionlab.surgical-injury-display.v1', 'contused': sorted(map(int, record['contused'])),
+            'lacerated': sorted(map(int, record['lacerated'])), 'vesselInjured': sorted(map(int, record['vesselInjured'])),
+            'totalsMm3': copy.deepcopy(record['totalsMm3']), 'avulsions': len(record['avulsions']),
+            'events': [{k: copy.deepcopy(v) for k, v in event.items() if k != 'cellIds'} for event in record['events'][-6:]],
+            'eventCount': len(record['events'])}
+
+
+SOURCE_VACANCY_SCHEMA = 'resectionlab.source-vacancy.v1'
+
+
+def _surface_tissue_regions(scene):
+    """Regions drawn as source surfaces that removal can expose: brain, tumour, vessels and the dura."""
+    out = []
+    for region in scene.regions:
+        name, material = region['name'].lower(), region['material']
+        if material in ('tumor', 'vessel', 'membrane', 'functional_region') or (
+                material == 'soft_tissue' and not any(word in name for word in ('scalp', 'galea', 'subcutaneous', 'head tissue', 'skin'))):
+            out.append(int(region['id']))
+    return out
+
+
+def encode_runs(vacant):
+    """Run lengths of a flat boolean array, the first run occupied (it may be empty), as base64 LEB128."""
+    flags = np.asarray(vacant, dtype=bool).ravel()
+    if not flags.size:
+        return ''
+    edges = np.flatnonzero(flags[1:] != flags[:-1]) + 1
+    bounds = np.concatenate(([0], edges, [flags.size]))
+    runs = np.diff(bounds)
+    if flags[0]:
+        runs = np.concatenate(([0], runs))
+    out = bytearray()
+    for value in runs.tolist():
+        while True:
+            byte = value & 0x7f
+            value >>= 7
+            if value:
+                out.append(byte | 0x80)
+            else:
+                out.append(byte)
+                break
+    return base64.b64encode(bytes(out)).decode('ascii')
+
+
+def decode_runs(text, count):
+    """Inverse of :func:`encode_runs` for a box of ``count`` cells."""
+    data = base64.b64decode(text, validate=True)
+    runs, value, shift = [], 0, 0
+    for byte in data:
+        value |= (byte & 0x7f) << shift
+        shift += 7
+        if not byte & 0x80:
+            runs.append(value)
+            value, shift = 0, 0
+    if shift or sum(runs) != count:
+        raise ValueError('vacancy runs do not cover the box')
+    return np.repeat(np.arange(len(runs)) % 2 == 1, runs)
+
+
+def source_vacancy_display(engine, view):
+    """Publish exact current vacancy around removed surface tissue for source-surface clipping.
+
+    The box covers every removed cell of a drawn tissue (brain, tumour, vessel, dura), padded by
+    two cells and the declared brain shift. Vacancy is the engine's current occupancy (so tissue
+    transported into the box stays solid), sent as alternating run lengths in C order. Any
+    resection size is sent; payload grows with the number of runs, not the box volume. Display only.
+    """
+    removed = view.get('removed')
+    if not engine._operative or not removed:
+        return None
+    scene = engine.scene
+    tissue = _surface_tissue_regions(scene)
+    if not tissue:
+        return None
+    indices = np.asarray(removed, dtype=np.int64)
+    seeds = indices[np.isin(scene.labels.ravel()[indices], tissue)]
+    if not len(seeds):
+        return None
+    points = np.column_stack(np.unravel_index(seeds, scene.shape))
+    extent = np.asarray(scene.shape, dtype=np.int64)
+    peak = float((view.get('brainShiftV1') or {}).get('currentPeakMm', 0.))
+    padding = np.minimum(extent, 2 + np.ceil(peak * np.linalg.norm(scene.inverse[:3, :3], axis=1))).astype(np.int64)
+    low = np.maximum(0, points.min(axis=0) - padding)
+    high = np.minimum(extent, points.max(axis=0) + padding + 1)
+    # Index only the box: the shifted occupancy is lazy and materialising the grid costs ~0.1 s.
+    x, y, z = (np.arange(a, b, dtype=np.int64) for a, b in zip(low, high))
+    flat = ((x[:, None, None] * extent[1] + y[None, :, None]) * extent[2] + z[None, None, :]).ravel()
+    vacant = np.asarray(engine.occupancy()[flat]) == 0
+    return {'schema': SOURCE_VACANCY_SCHEMA, 'sceneId': scene.identity, 'stateId': view['stateId'],
+            'low': low.tolist(), 'shape': (high - low).tolist(), 'vacantRunsLE128': encode_runs(vacant)}
+
+
+def navigation_tip_display(engine, view):
+    """The engine tissue under the navigation pointer tip at its latest reading (or UNKNOWN).
+
+    The tip touches what the operator sees through the microscope; the screen's image label is the
+    preoperative image at the reported (registered, unshifted) position and is kept separate."""
+    record = engine.state.get('navigationV1') if isinstance(getattr(engine, 'state', None), dict) else None
+    readings = (record or {}).get('readings') or []
+    if not readings:
+        return None
+    tissue = readings[-1].get('tissueUnderTip')
+    return {'schema': 'resectionlab.navigation-tip.v1', 'stateId': view.get('stateId'), 'reading': len(readings),
+            'tissue': None if not tissue else {'name': tissue['name'], 'material': tissue['material']},
+            'provenance': 'engine tissue within the pointer tip reach at the reading; none is UNKNOWN'}
+
+
+def field_blood_fraction_display(view):
+    """Whole-case blood share of the field fluid ledger (deposited blood over all fluid added).
+
+    A uniform-mixture estimate with its provenance, never a per-cell composition; display only."""
+    metrics = view.get('metrics') or {}
+    added, blood = metrics.get('fluidAddedMm3'), metrics.get('depositedBloodMm3')
+    if not isinstance(added, (int, float)) or not isinstance(blood, (int, float)) or added <= 0:
+        return None
+    return {'schema': 'resectionlab.field-blood-fraction.v1', 'stateId': view.get('stateId'),
+            'fraction': float(min(1., max(0., blood / added))), 'depositedBloodMm3': float(blood), 'fluidAddedMm3': float(added),
+            'fluidPresentMm3': metrics.get('fluidPresentMm3'),
+            'provenance': 'fluid ledger: deposited blood over all fluid added this case; assumes the pool is uniformly mixed'}
+
+
+def _with_display_fields(engine, view):
+    progress = cusa_progress_display(engine)
+    if progress is not None:
+        view['cusaProgressV1'] = progress
+    shift = brain_shift_display(engine)
+    if shift is not None and isinstance(view.get('brainShiftV1'), dict):
+        view['brainShiftV1'] = {**view['brainShiftV1'], 'display': shift}
+    injured = injury_display(engine)
+    if injured is not None:
+        view['surgicalInjuryV1'] = injured
+    vacancy = source_vacancy_display(engine, view)
+    if vacancy is not None:
+        view['sourceVacancyV1'] = vacancy
+    tip = navigation_tip_display(engine, view)
+    if tip is not None:
+        view['navigationTipV1'] = tip
+    blood = field_blood_fraction_display(view)
+    if blood is not None:
+        view['fieldBloodFractionV1'] = blood
+    return view
+
+
 def display_receipt(entry):
     """Row-local prefix display projection; canonical receipt stays complete."""
     return display_timeline((entry,))[0]
 
 
+def _practice_timeline(history, position=None):
+    """Index every recorded boundary. Include the complete receipt at the requested cursor.
+
+    This display index is rebuilt from the selected authoritative branch on each request.
+    An earlier action's events and waypoints are available by seeking to its boundary.
+    Preserve exterior placement poses for the desktop's checked withdrawal command.
+    """
+    rows = []
+    for boundary, receipt in enumerate(history, 1):
+        if boundary == position:
+            rows.append(receipt)
+            continue
+        action = receipt['action']
+        path = action.get('path')
+        indexed_action = {name: value for name, value in action.items() if name != 'path'}
+        row = {name: receipt[name] for name in ('stateBefore', 'stateAfter', 'status', 'reason',
+               'completedFraction', 'elapsedSeconds') if name in receipt}
+        if path is not None:
+            row['recordedPathPoseCount'] = len(path)
+            if action['operation'] == 'place' and len(path) == 1:
+                indexed_action['path'] = path
+        row.update(action=indexed_action, events=[], recordedEventCount=len(receipt['events']),
+                   receiptDetail='index')
+        rows.append(row)
+    # Frame admissions hold recursively frozen receipts; thaw only the selected fields.
+    if isinstance(history, tuple):
+        return [thaw_json(row) for row in rows]
+    return _detached(rows)
+
+
 def _frame_admission(session, frames, engine, snapshot, history, replay_cache,
-                     identity, branch_id, check):
+                     identity, branch_id, check, *, indexed_practice=False):
     """Private immutable playback input for one admitted branch generation."""
     admissions = getattr(session, 'surgical_frame_admissions', {})
     key = (identity, branch_id)
@@ -95,13 +457,14 @@ def _frame_admission(session, frames, engine, snapshot, history, replay_cache,
     # Both references belong to the canonical private session record, never
     # request JSON. Workspace replacement and cursor reconstruction replace
     # those objects and require a new admission.
-    if item is None or item[0] is not snapshot or item[1] is not history or item[2] is not engine.scene:
+    if (item is None or item[0] is not snapshot or item[1] is not history or item[2] is not engine.scene
+            or item[7] != indexed_practice):
         token = frames.admit(engine, snapshot, replay_cache, verified_history=history, check=check)
-        shown = display_timeline(thaw_json(token.history))
+        shown = (_practice_timeline(token.history) if indexed_practice else display_timeline(thaw_json(token.history)))
         serial = getattr(session, 'surgical_frame_serial', 0) + 1
         session.surgical_frame_serial = serial
         stream_token = token.snapshot_hash + '/' + token.history_hash + '/' + str(serial)
-        item = (snapshot, history, engine.scene, token, shown, stream_token, engine)
+        item = (snapshot, history, engine.scene, token, shown, stream_token, engine, indexed_practice)
         admissions.pop(key, None)
         admissions[key] = item
         session.surgical_frame_admissions = dict(list(admissions.items())[-4:])
@@ -137,16 +500,11 @@ def _cranial_critical_blockers(record, root_ids=None):
 
 
 def _cranial_context_availability(case, record, available):
-    if available is None or _cranial_generated_control(case):
+    """Apply the critical-anatomy evidence floor to every source; label, never refuse, by class."""
+    if available is None:
         return available
     result = copy.deepcopy(available)
-    qualification = {'code': 'PROCEDURE_ACQUIRED_SOURCE_QUALIFICATION_UNAVAILABLE',
-        'message': 'The supratentorial task requires trusted complete intracranial, brainstem and cerebellar source review; existing acquired cases have no qualified receipt.'}
-    result['available'] = False
-    result.setdefault('blockers', []).append(qualification)
-    for row in result.get('roots', []):
-        row['available'] = False
-        row.setdefault('blockers', []).append(copy.deepcopy(qualification))
+    result['sourceClass'] = 'generated-control' if _cranial_generated_control(case) else 'patient-or-unverified'
     blockers = _cranial_critical_blockers(record)
     for row in result.get('roots', []):
         failed = [b for b in blockers if b['rootId'] == row['rootId']]
@@ -160,34 +518,40 @@ def _cranial_context_availability(case, record, available):
 
 
 def _cranial_source_role(session, case):
-    """Use trusted app-owned role evidence; metadata cannot promote a patient."""
+    """Return the recorded source role as a provenance label; it never authorizes or refuses.
+
+    App-owned role evidence still decides whether TRAIN or DEVELOPMENT is
+    verified. A role that cannot be verified is reported as recorded, with an
+    ``-UNVERIFIED`` suffix, rather than raising.
+    """
     from .surgical_patient_role import patient_role_evidence
     data = case.metadata.get('data_case', {})
     role = data.get('role')
     split = data.get('split')
-    if role not in (None, 'TRAIN', 'DEVELOPMENT') or (
-            split is not None and split != role):
-        raise ValueError('SOURCE_ROLE: reserved or conflicting source role')
-    # This root is application/session configuration, never a path in case data
-    # or request JSON. Without it acquired TRAIN remains explicitly unavailable.
     evidence = patient_role_evidence(case, getattr(session, 'surgical_patient_role_root', None))
     if (evidence.get('status') == 'generated_control' and role is None and
             split is None and not data.get('family_id')):
         return 'GENERATED_CONTROL'
+    if role not in (None, 'TRAIN', 'DEVELOPMENT') or (split is not None and split != role):
+        return f'{role or split}-UNVERIFIED'
     if role == 'TRAIN':
-        if data.get('split') != 'TRAIN' or evidence.get('status') != 'verified_train_source':
-            raise ValueError('SOURCE_ROLE: trusted original TRAIN evidence is required')
-        return 'TRAIN'
+        return 'TRAIN' if evidence.get('status') == 'verified_train_source' else 'TRAIN-UNVERIFIED'
     from .surgical_source_roles import development_role
-    development_role(thaw_json(case.metadata.get('surgical_adapter', {})), declarations_root=getattr(
-        session, 'surgical_development_declarations_root',
-        Path(__file__).resolve().parents[2]/'testcases/downloaded-datasets'))
+    try:
+        development_role(thaw_json(case.metadata.get('surgical_adapter', {})), declarations_root=getattr(
+            session, 'surgical_development_declarations_root',
+            Path(__file__).resolve().parents[2]/'testcases/downloaded-datasets'))
+    except ValueError:
+        return f'{role}-UNVERIFIED' if role else 'UNVERIFIED'
     return 'DEVELOPMENT'
 
 
 def dispatch(session, operation, args, request, progress):
     command_started = time.monotonic()
     from .desktop_bridge import BridgeError, _keys, _require_json_budget
+    if operation == 'inspectMaterialSection':
+        from .surgical_material_section import inspect
+        return inspect(session, args, request)
     if operation == 'compareSurgicalAnatomy':
         _keys(args, {'beforeCaseHash', 'afterCaseHash', 'changedLayers', 'prefix', 'decisions'})
         _require_json_budget(args, 256 * 1024, 'SURGICAL_REQUEST_LIMIT', 'Comparison request exceeds budget')
@@ -316,9 +680,13 @@ def dispatch(session, operation, args, request, progress):
             'anatomy-staged-strategy', 'anatomy-cranial-strategy'):
         argument_keys.update({'planningHorizon', 'beamWidth'})
     if args.get('command') in {'step', 'preview'}:
-        argument_keys.add('expectedEpisodeId')
+        argument_keys.update({'expectedEpisodeId', 'guidedCueToken'})
     if args.get('command') == 'practice':
         argument_keys = {'caseHash', 'command', 'expectedStateId', 'branchId', 'position', 'checkpointSeal'}
+    if args.get('command') in (practice.MANUAL_COMMANDS - {'inspectArchive'}) | {'practice'}:
+        argument_keys.add('practiceHistory')
+    if 'practiceHistory' in args and args['practiceHistory'] != 'selected':
+        raise ValueError('Unknown practice history display mode')
     if args.get('command') == 'inspect':
         argument_keys.add('includeSequenceOutcome')
     if args.get('command') == 'seekPrefixFrame':
@@ -431,11 +799,6 @@ def dispatch(session, operation, args, request, progress):
     timing = getattr(request, 'rehearsal_timing', None)
     if timing is not None and raw is not None:
         timing.bind_source(raw.get('branchId'), raw.get('position'))
-    source_role = (entry.case.metadata.get('data_case') or {}) if entry is not None else {}
-    practice_role_allowed = isinstance(source_role, (dict, MappingProxyType)) and not any(
-        source_role.get(k) for k in ('role', 'split', 'family_id'))
-    if command == 'practice' and not practice_role_allowed:
-        raise ValueError('Reserved or attributed cohort sources have no manual practice authorization.')
     if command == 'practice' and (entry is None or not raw):
         raise ValueError('Open a verified case checkpoint to start a separate practice episode.')
     practice_child = raw is not None and ('practiceEpisodes' in raw or str(raw.get('branchId', '')).startswith('practice-'))
@@ -443,7 +806,7 @@ def dispatch(session, operation, args, request, progress):
             and (not practice_child or args.get('expectedEpisodeId') != raw['branchId'])):
         raise ValueError('The displayed practice episode changed. Refresh before applying another action.')
     if practice_child:
-        if not practice_role_allowed or 'practiceEpisodes' not in raw or command not in practice.MANUAL_COMMANDS:
+        if 'practiceEpisodes' not in raw or command not in practice.MANUAL_COMMANDS:
             raise ValueError('Practice episodes permit manual actions at the accepted endpoint and read-only replay.')
         if args.get('branchId', raw['branchId']) != raw['branchId']:
             raise ValueError('This practice workspace contains only its own episode.')
@@ -452,15 +815,6 @@ def dispatch(session, operation, args, request, progress):
     from .surgical_environment import (
         standardize, default_target_names, resolve_branch_scene, SCHEMA as ENVIRONMENT_SCHEMA)
     original_builder = scene_builder
-    # Source-only Case inspection is useful before any native qualification.
-    # Its presence must not fall back to an exposed-brain/legacy planner.
-    if entry is not None:
-        from .surgical_source_inspection import PROPERTY as INSPECTION_PROPERTY, REASON as INSPECTION_REASON
-        if INSPECTION_PROPERTY in entry.case.metadata.get('surgical_properties', {}) and command not in {
-                'create', 'inspect', 'inspectArchive', 'seek', 'seekFrame',
-                'seekPrefix', 'seekPrefixFrame', 'selectBranch', 'selectScene'}:
-            raise BridgeError(INSPECTION_REASON,
-                'This source project retains annotations for inspection only; native actions and plan generation require separate qualification.')
     scene_builder = lambda mapping=None: standardize(original_builder(mapping), default_target_names(entry.case) if entry is not None and mapping is None else None,
         raw.get('physicsProfile') if raw and command != 'create' else None) if (
         command == 'create' or raw and raw.get('environmentSchema') == ENVIRONMENT_SCHEMA) else original_builder(mapping)
@@ -584,13 +938,17 @@ def dispatch(session, operation, args, request, progress):
         artifacts[ARTIFACT] = raw
     cache = getattr(session, 'surgical_sessions', {})
     replay_cache = getattr(session, 'surgical_replay_cache', None)
+    # Full cases and practice episodes may admit a signed local entry that
+    # this machine published after its own complete canonical replay.
+    signed_replay = bool(raw and (raw.get('fullCase') or practice_child))
     if replay_cache is None:
         replay_cache = SurgicalReplayCache(verified_cache=_verified_cache(session)
-            if raw and raw.get('fullCase') else False)
+            if signed_replay else False)
         session.surgical_replay_cache = replay_cache
-    elif raw and raw.get('fullCase') and replay_cache.verified_cache is None:
+    elif signed_replay and replay_cache.verified_cache is None:
         replay_cache.verified_cache = _verified_cache(session)
     cached = cache.get(identity)
+    open_report = getattr(session, 'surgical_open_reports', {}).get(identity)
     # Bundle artifacts are recursively immutable and privately constructed by
     # freeze_json at this boundary. Only an exact object we installed may reuse
     # hot admission. Replacement (even equal bytes) and scene exchange require
@@ -606,8 +964,11 @@ def dispatch(session, operation, args, request, progress):
         scene = scene_builder(args.get('mapping'))
         base_scene = scene
         from .surgical_rl_protection import GuardConfig
-        from .surgical_source_inspection import inspection_only
-        engine = (SurgicalEngine(scene) if inspection_only(scene) else
+        from .surgical_source_inspection import legacy_marker
+        # A marked exact-grid source keeps its unguarded intact view (the
+        # desktop source display binds it); declared protection still applies.
+        # Neither form refuses any action.
+        engine = (SurgicalEngine(scene) if legacy_marker(scene) else
                   SurgicalEngine(scene, guard_config=GuardConfig(require_critical_coverage=False)))
         record = {'environmentSchema': ENVIRONMENT_SCHEMA, 'physicsProfile': copy.deepcopy(scene.properties['tissuePhysicsV2']), 'mapping': scene.regions, 'branches': {'main': engine.snapshot()}, 'branchId': 'main', 'position': 0, 'parents': {'main': None}, 'timeline': {'main': []}}
     elif raw is None:
@@ -633,8 +994,12 @@ def dispatch(session, operation, args, request, progress):
         scene = (resolve_branch_scene(base_scene, record, record['branchId'])
             if record.get('cranialPlanningRoots') is not None else base_scene)
         full = SurgicalEngine.restore(scene, record['branches'][record['branchId']], check=request.check,
-            use_cache=bool(record.get('fullCase')), verified_cache=replay_cache.verified_cache
-            if getattr(session, 'surgical_cache_root', None) is not None else None)
+            use_cache=signed_replay, verified_cache=replay_cache.verified_cache
+            if getattr(session, 'surgical_cache_root', None) is not None else None,
+            progress=_replay_progress(progress), **_open_options(session, signed_replay))
+        open_report = _open_report(replay_cache.verified_cache, full)
+        if open_report is not None:
+            session.__dict__.setdefault('surgical_open_reports', {})[identity] = open_report
         if practice_child:
             practice.verify_episode(full, record, identity)
         if record.get('sequentialEpisodes') is not None:
@@ -644,6 +1009,7 @@ def dispatch(session, operation, args, request, progress):
             from .surgical_planning_evidence import verify_planning_replay
             verify_planning_replay(scene, record, full, check=request.check)
         engine, timeline = replay_cache.seek(full, record['branches'][record['branchId']], record['position'], check=request.check, include_history=True)
+        _carry_open_labels(full, engine)
         record.setdefault('timeline', {})[record['branchId']] = timeline
     def owner_for_branch(branch_id, current_engine):
         snapshot = record['branches'][branch_id]
@@ -691,18 +1057,43 @@ def dispatch(session, operation, args, request, progress):
         engine = engine.clone()
     if command not in ('create', 'inspect', 'selectScene') and args.get('expectedStateId') != engine.state_id:
         raise BridgeError('SURGICAL_STATE_STALE', 'The scene changed. Refresh before applying this action.')
+    if command in ('step', 'preview'):
+        if 'guidedCueToken' in args:
+            if not isinstance(args.get('action'), dict) or not isinstance(args['guidedCueToken'], str) or not practice_child or entry is None:
+                raise ValueError('A recorded maneuver requires the displayed action and its guide token from the accepted practice episode.')
+            from .surgical_walkthrough_guide import KEY, matches_displayed_action, next_cue
+            cue = next_cue(entry.artifacts.get(KEY), engine, record['branchId'], identity, owner=entry)
+            if cue is None or cue['status'] != 'ready' or cue['token'] != args['guidedCueToken']:
+                raise BridgeError('SURGICAL_GUIDE_STALE', 'The recorded maneuver changed. Refresh the practice guide.')
+            if not matches_displayed_action(cue['action'], args['action']):
+                raise BridgeError('SURGICAL_GUIDE_ACTION_CHANGED', 'The submitted action differs from the recorded maneuver.')
+            action = cue['action']
+        else:
+            action = args['action']
     if 'planarBladeManeuverV1' in engine.scene.properties and command in ('plan', 'fullCase', 'recoverExit', 'attachProtection', 'generateApproaches', 'previewApproach', 'applyApproach', 'generateStrategies', 'previewStrategy', 'applyStrategy', 'analyzeStrategySensitivity',
         'suggestPreparation','generatePreparations','previewPreparation','applyPreparation'):
         raise ValueError('PLANAR_MANEUVER_ONLY: this opt-in scene admits only the declared blade actions and supported replay')
     outcome = None
     verified_display_state_id = None
+    indexed_practice = args.get('practiceHistory') == 'selected' and (practice_child or command == 'practice')
     unchanged_tool = False
     approach_preview = None
     preparation_suggestion = None
     if command == 'preview':
-        refusal = action_rejection(engine, args['action'], domain=task_domain, check=request.check) if task_domain is not None else None
-        preview = ({**refusal, 'preview': True, 'view': engine.view(_state_id=refusal['stateId'], include_history=not bool(record.get('fullCase')))}
-                   if refusal is not None else engine.preview(args['action'], check=request.check, include_history=not bool(record.get('fullCase'))))
+        refusal = action_rejection(engine, action, domain=task_domain, check=request.check) if task_domain is not None else None
+        include_history = not bool(record.get('fullCase'))
+        if refusal is not None:
+            view = engine.view(_state_id=refusal['stateId'], include_history=include_history and not indexed_practice)
+            if indexed_practice and include_history:
+                view['history'] = _practice_timeline(engine.history, len(engine.history))
+            preview = {**refusal, 'preview': True, 'view': _with_display_fields(engine, view)}
+        else:
+            projection = {'_history_projection': _practice_timeline} if indexed_practice and pure_preview else {}
+            preview = engine.preview(action, check=request.check, include_history=include_history, **projection)
+            if indexed_practice and not pure_preview:
+                # Extension preview methods retain the original call signature.
+                history = preview['view']['history']
+                preview['view']['history'] = _practice_timeline(history, len(history))
         result = {**preview, 'caseHash': identity}
         _require_json_budget(result, RESULT_BYTES, 'SURGICAL_RESULT_LIMIT', 'Preview exceeds the display budget')
         return result
@@ -720,7 +1111,7 @@ def dispatch(session, operation, args, request, progress):
             owned[0] is snapshot and owned[1] is history else owner_for_branch(branch_id, engine))
         token, shown_timeline, timeline_token = _frame_admission(session, frames, playback_engine,
             record['branches'][branch_id], record.get('timeline', {}).get(branch_id), replay_cache,
-            identity, branch_id, request.check)
+            identity, branch_id, request.check, indexed_practice=indexed_practice)
         displayed, _, playback = frames.seek(playback_engine, token.snapshot, args.get('position'),
             args.get('frameIndex'), replay_cache, check=request.check,
             verified_history=token.history, admission=token, display_only=True)
@@ -747,8 +1138,10 @@ def dispatch(session, operation, args, request, progress):
         # Current engines avoid detaching an acknowledged heavy value at all.
         # Older replay adapters still produce a full view and discard it below.
         view_options = {'_omit_fields': omitted} if getattr(displayed, '_view_omit_fields', None) else {}
-        shown_view = displayed.view(_state_id=playback['frameStateId'], include_history=False, **view_options)
+        shown_view = _with_display_fields(displayed, displayed.view(_state_id=playback['frameStateId'], include_history=False, **view_options))
         if not compact:
+            if indexed_practice:
+                shown_timeline = _detached(shown_timeline)
             shown_view['history'] = shown_timeline[:len(displayed.actions)]
         else:
             # Resident source/catalog/guard descriptors share this immutable
@@ -762,9 +1155,13 @@ def dispatch(session, operation, args, request, progress):
             'timelineToken': timeline_token, 'timelineOmitted': compact,
             'viewFieldTokens': field_tokens, 'viewFieldsOmitted': omitted,
             'playback': playback, 'branchId': branch_id, 'position': record['position'],
+            **({'verifiedCache': open_report} if open_report is not None else {}),
+            **({'provisional': copy.deepcopy(engine.__dict__['_provisional'])} if '_provisional' in engine.__dict__ else {}),
             **({} if compact else {'fullCase': copy.deepcopy(record.get('fullCase', {}).get(branch_id))}),
             'branches': [{'id': k, 'steps': len(v['actions']), 'parent': record.get('parents', {}).get(k)} for k,v in record['branches'].items()]}
         if practice_child:
+            if indexed_practice and playback['frameIndex'] == playback['frameCount'] - 1:
+                result['outcome'] = thaw_json(token.history[playback['actionIndex']])
             result['practiceEpisode'] = copy.deepcopy(record['practiceEpisodes'][branch_id])
             result['practiceMetrics'] = practice.metrics(displayed, entry.case)
             result['readOnly'] = True
@@ -772,6 +1169,11 @@ def dispatch(session, operation, args, request, progress):
             result['branches'] = [row for row in result['branches'] if row['id'] == branch_id]
             result['readOnly'] = True
         _require_json_budget(result, RESULT_BYTES, 'SURGICAL_RESULT_LIMIT', 'Playback frame exceeds the display budget')
+        if entry is not None and 'hostRehearsalV1' in displayed.scene.properties:
+            from .surgical_material_section import remember_frame
+            section_key = (identity, displayed.scene.identity, playback['frameStateId'], branch_id,
+                           playback['position'], playback['frameIndex'])
+            remember_frame(session, section_key, entry.artifacts, displayed)
         return result
     if command == 'practice':
         record = practice.start(engine, record, identity, args, base_scene)
@@ -967,10 +1369,9 @@ def dispatch(session, operation, args, request, progress):
             raise ValueError('Save a trusted unreserved source before complete cranial planning')
         if args.get('acknowledgeResearchUnknowns') is not True:
             raise ValueError('Acknowledge the complete cranial sequence research assumptions and missing evidence')
+        # The role is a provenance label on the outcome; the planner's own root
+        # qualification decides what runs, the same for every source class.
         source_role = _cranial_source_role(session, entry.case)
-        if source_role != 'GENERATED_CONTROL':
-            raise BridgeError('PROCEDURE_ACQUIRED_SOURCE_QUALIFICATION_UNAVAILABLE',
-                'No existing acquired case has trusted complete intracranial and critical-anatomy coverage for the supported supratentorial task.')
         if (record['position'] != 0 or engine.actions or engine.scene.identity != base_scene.identity or
                 record['branches'][record['branchId']]['actions'] or
                 record.get('cranialPlanningRoots', {}).get('branchRoots', {}).get(record['branchId']) is not None):
@@ -985,7 +1386,7 @@ def dispatch(session, operation, args, request, progress):
                 len(candidate.actions), check=request.check)
         cranial_computation['budget'].check()
         outcome = {'status': 'accepted', 'reason': 'complete_cranial_comparison_recorded',
-                   'completedFraction': 1., 'events': []}
+                   'completedFraction': 1., 'events': [], 'sourceRole': source_role}
     elif command == 'plan' and args.get('opponent') == 'anatomy-staged-strategy':
         from .surgical_staged_planning import (
             compare_staged_strategies, install_staged_comparison,
@@ -1148,7 +1549,6 @@ def dispatch(session, operation, args, request, progress):
             'reason': 'checked_withdrawal_'+str(recovery.get('mode') or recovery.get('reason')),
             'completedFraction': 1. if recovery['status'] == 'accepted' else 0., 'events': []}
     elif command == 'step':
-        action = args['action']
         source_branch_id = record['branchId']
         unchanged_tool = action.get('operation') == 'exchange' and engine.state['slots'].get(action.get('slot'), {}).get('instrument') == action.get('instrument')
         refusal = action_rejection(engine, action, domain=task_domain, check=request.check) if task_domain is not None else None
@@ -1194,7 +1594,7 @@ def dispatch(session, operation, args, request, progress):
             if record['branchId'] != source_branch_id:
                 inherit_root(record['branchId'], source_branch_id)
             record['position'] = len(engine.actions)
-            record.setdefault('timeline', {})[record['branchId']] = copy.deepcopy(engine.history)
+            record.setdefault('timeline', {})[record['branchId']] = _detached(engine.history)
     elif command in ('undo', 'redo', 'seek', 'selectBranch'):
         if command == 'selectBranch':
             if args['branchId'] not in record['branches']: raise ValueError('Unknown branch')
@@ -1231,10 +1631,12 @@ def dispatch(session, operation, args, request, progress):
         from .surgical_recorded_sequential import validate_episode_boundary
         validate_episode_boundary(engine, record)
     full_case = bool(record.get('fullCase'))
-    shown_view = engine.view(_state_id=verified_display_state_id, include_history=not full_case)
+    shown_view = _with_display_fields(engine, engine.view(_state_id=verified_display_state_id,
+        include_history=not (full_case or indexed_practice)))
     shown_timeline = record.get('timeline', {}).get(record['branchId'], engine.history)
-    if full_case:
-        shown_timeline = display_timeline(shown_timeline)
+    if full_case or indexed_practice:
+        shown_timeline = (_practice_timeline(shown_timeline, record['position']) if indexed_practice
+                          else display_timeline(shown_timeline))
         shown_view['history'] = shown_timeline[:len(engine.actions)]
     result = {'caseHash': identity, 'view': shown_view, 'outcome': outcome,
               'planningAdmission': planning_admission(engine.scene, engine.protection),
@@ -1244,12 +1646,16 @@ def dispatch(session, operation, args, request, progress):
               'branchId': record['branchId'], 'position': record['position'],
               'fullCase': copy.deepcopy(record.get('fullCase', {}).get(record['branchId'])),
               'branches': [{'id': k, 'steps': len(v['actions']), 'parent': record.get('parents', {}).get(k)} for k, v in record['branches'].items()]}
+    if open_report is not None:
+        result['verifiedCache'] = open_report
+    if '_provisional' in engine.__dict__:
+        result['provisional'] = copy.deepcopy(engine.__dict__['_provisional'])
     if (engine.scene.source.get('adapter') or {}).get('selectedApproach'):
         from .surgical_selected_decision import selected_plan_decision
         decision = selected_plan_decision(engine, result['planningAdmission'], branch_id=record['branchId'])
         if decision is not None:
+            # A receipt of the planned route at the intact state; the scene stays operable.
             result['selectedPlanDecision'] = decision
-            result['readOnly'] = True
     if study_replay:
         result['readOnly'] = True
         result['branches'] = [b for b in result['branches'] if b['id'] == study_replay['branchId']]
@@ -1265,8 +1671,6 @@ def dispatch(session, operation, args, request, progress):
             result['readOnly'] = True
     if study_replay:
         result['practiceAdmission'] = practice.refusal('This source-bound imported recording permits replay only.')
-    elif not practice_role_allowed:
-        result['practiceAdmission'] = practice.refusal('Reserved or attributed cohort sources have no manual practice authorization.')
     elif entry is None:
         result['practiceAdmission'] = practice.refusal('Open a verified case checkpoint to start practice.')
     else:
@@ -1426,7 +1830,7 @@ def dispatch(session, operation, args, request, progress):
         # outcomes only to discard them repeats the original ancestry cost.
         persisted_record = copy.deepcopy({name: value for name, value in record.items() if name != 'timeline'})
     else:
-        persisted_record = copy.deepcopy(record)
+        persisted_record = _detached(record)
     artifacts[ARTIFACT] = persisted_record
     if destination:
         artifacts['sourceIdentity'] = identity

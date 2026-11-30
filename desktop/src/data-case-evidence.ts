@@ -9,6 +9,20 @@ export function caseImageEvidence(metadata:Record<string,unknown>|undefined){
   return {synthetic,onAcquiredHost,geometryOnly,generatedImage:synthetic&&!geometryOnly};
 }
 
+/** The primary pixels encode a generated lesion appearance on an acquired host. */
+export function hasSyntheticLesionSignal(metadata:Record<string,unknown>|undefined):boolean {
+  const {onAcquiredHost,geometryOnly}=caseImageEvidence(metadata);
+  if(!onAcquiredHost||geometryOnly)return false;
+  const data=metadata?.data_case as Record<string,unknown>|undefined;
+  const observations=data?.observations as Record<string,unknown>|undefined;
+  const primary=observations?.primary_image??observations?.primary_T1;
+  if(primary==='synthetic_appearance'||primary==='synthetic_appearance_and_deformation')return true;
+  const recipe=data?.recipe as Record<string,unknown>|undefined;
+  const appearance=recipe?.appearance as Record<string,unknown>|undefined;
+  const count=appearance?.modified_voxels;
+  return typeof count==='number'&&Number.isSafeInteger(count)&&count>0;
+}
+
 /** Display the exposure assumption for the case's declared research task. */
 export function conditionalRehearsalNotice(metadata:Record<string,unknown>|undefined){
   const rehearsal=metadata?.integrated_rehearsal as Record<string,unknown>|undefined;

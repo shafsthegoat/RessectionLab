@@ -64,6 +64,24 @@ test('one outcome readout distinguishes unknown from measured zero and follows p
   const c=controller();let tree=Outcome({c});assert.equal(text(find(tree,'strong','0.00')),'0.00');let fluid=nodes(tree).find(n=>n.props['data-surgical-metric']==='fluidPresentMm3');assert.equal(text(fluid),'Unknown');
   c.preview={...c.view,stateId:'preview',originalTargetResidualMm3:11.5,metrics:{...c.view.metrics,targetRemovedMm3:1.5,fluidPresentMm3:0}};tree=Outcome({c});assert(text(tree).includes('Preview modeled outcome'));assert.equal(text(nodes(tree).find(n=>n.props['data-surgical-metric']==='targetRemovedMm3')),'1.50');assert.equal(text(nodes(tree).find(n=>n.props['data-surgical-metric']==='fluidPresentMm3')),'0.00');assert.equal(c.view.metrics.targetRemovedMm3,0);
 });
+
+test('accepted repeat contact reports the observed effect and keeps the raw event in its audit',()=>{
+  const c=controller(),diagnostic='No compatible structure intersected by the working tip';
+  const receipt={status:'accepted',reason:null,completedFraction:1,events:[
+    {kind:'apply',instrument:'Scalpel',slot:'right'},{kind:'no_material_effect',reason:diagnostic}]};
+  c.result.outcome=receipt;
+  const note='No additional tissue change was recorded.';
+  let tree=render(c);
+  assert(find(tree,'summary',`Last action result · accepted · ${note}`));
+  const result=nodes(tree).find(n=>n.type?.name==='ActionResult');
+  const rows=[...walk(result.type(result.props))];
+  const raw=rows.find(({node})=>node.type==='li'&&text(node).includes(diagnostic));
+  assert(raw?.parents.some(n=>n.type==='details'&&!n.props.open));
+  c.result.outcome={...receipt,events:[{kind:'apply'},{kind:'incision',edges:2}]};
+  tree=render(c);assert(find(tree,'summary','Last action result · accepted'));
+  assert(!text(tree).includes(note));
+  assert.equal(receipt.events.at(-1).reason,diagnostic);
+});
 test('native bone opening summary uses aperture and withdrawal flags independently of bone count',()=>{
   const c=controller();
   assert.equal(find(Outcome({c}),'div','Native bone opening'),undefined);

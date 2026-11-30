@@ -90,6 +90,7 @@ contextBridge.exposeInMainWorld('resectionApi', Object.freeze({
   createSurgicalFixture: () => ipcRenderer.invoke('research:createSurgicalFixture'),
   compareSurgicalAnatomy: args => ipcRenderer.invoke('research:compareSurgicalAnatomy', args),
   surgicalRehearsal,
+  inspectMaterialSection: args => ipcRenderer.invoke('research:inspectMaterialSection', args),
   recordEngineMovie: args => ipcRenderer.invoke('research:recordEngineMovie',args),
   executeFrozenCusa: args => ipcRenderer.invoke('research:executeFrozenCusa',args),
   finishFrozenCusa: args => ipcRenderer.invoke('research:finishFrozenCusa',args),
@@ -131,6 +132,7 @@ contextBridge.exposeInMainWorld('resectionApi', Object.freeze({
   inspectAxisPlanning: args => ipcRenderer.invoke('research:inspectAxisPlanning', args || {}),
   inspectObservedLandmarkUpdate: args => ipcRenderer.invoke('research:inspectObservedLandmarkUpdate', args || {}),
   inspectEvidence: args => ipcRenderer.invoke('research:inspectEvidence', args || {}),
+  operativeSourceSurfaces: args => ipcRenderer.invoke('research:operativeSourceSurfaces', args || {}),
   trainPatient: args => ipcRenderer.invoke('research:trainPatient', args || {}),
   listRuns: args => ipcRenderer.invoke('research:listRuns', args || {}),
   replayTraining: args => ipcRenderer.invoke('research:replayTraining', args || {}),
@@ -144,3 +146,25 @@ contextBridge.exposeInMainWorld('resectionApi', Object.freeze({
     return () => ipcRenderer.removeListener('research:event', handler);
   },
 }));
+
+// Development frozen recorded state (main's --frozen-state): a permanent, unmissable label. Such a view is
+// not replay-verified and cannot validate engine or physics changes.
+const frozenArgument = typeof process === 'undefined' ? undefined : process?.argv?.find?.(a => a.startsWith('--rl-frozen-state='));
+if (frozenArgument) {
+  const frozen = JSON.parse(decodeURIComponent(frozenArgument.slice('--rl-frozen-state='.length)));
+  const text = `${frozen.label} · action ${frozen.position}`;
+  window.addEventListener('DOMContentLoaded', () => {
+    document.documentElement.dataset.frozenState = String(frozen.position);
+    const banner = document.createElement('div');
+    banner.setAttribute('role', 'status');banner.setAttribute('aria-label', 'Frozen recorded state');banner.textContent = text;
+    banner.style.cssText = 'position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:2147483647;pointer-events:none;'
+      + 'padding:4px 10px;border-radius:4px;background:rgba(120,20,20,.88);color:#fff;font:600 12px/1.3 system-ui,sans-serif;';
+    document.body.appendChild(banner);
+    // A bundle may hold more than one recorded state: name the one on the timeline.
+    setInterval(() => {
+      const shown = document.querySelector('[aria-label="Surgical timeline"]')?.value;
+      const next = shown === undefined || shown === '' ? text : `${frozen.label} · action ${shown}`;
+      if (banner.textContent !== next) { banner.textContent = next; document.documentElement.dataset.frozenState = String(shown ?? frozen.position); }
+    }, 250);
+  });
+}

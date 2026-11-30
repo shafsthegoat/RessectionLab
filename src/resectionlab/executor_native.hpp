@@ -975,12 +975,65 @@ inline py::object occupancy_values(py::object labels, py::object ids, py::object
     return result;
 }
 
+// The RAS transform and nearest-cell rounding have already happened in NumPy.
+// Flatten these exact grid coordinates and retain every transferred material
+// identity in source order, including multiple sources at the same target.
+inline py::object exposure_moved_pairs(py::object sources, py::object ijk, py::object shape,
+                                       py::object removed, py::handle array_type) {
+    if (!PyList_CheckExact(sources.ptr()) || !PySet_CheckExact(removed.ptr()) ||
+            !PyTuple_CheckExact(shape.ptr()) || PyTuple_GET_SIZE(shape.ptr()) != 3 ||
+            Py_TYPE(ijk.ptr()) != reinterpret_cast<PyTypeObject*>(array_type.ptr())) return py::none();
+    const auto coords = py::reinterpret_borrow<py::array>(ijk);
+    const auto count = PyList_GET_SIZE(sources.ptr());
+    if (coords.ndim() != 2 || coords.shape(0) != count || coords.shape(1) != 3 ||
+            !coords.dtype().is(py::dtype::of<std::int64_t>()) ||
+            !(coords.flags() & py::array::c_style)) return py::none();
+    std::int64_t dims[3];
+    std::int64_t volume = 1;
+    for (int axis = 0; axis < 3; ++axis) {
+        auto* dim = PyTuple_GET_ITEM(shape.ptr(), axis);
+        if (!integer64(dim)) return py::none();
+        dims[axis] = PyLong_AsLongLong(dim);
+        // SurgicalScene caps the complete grid at 128 million cells.
+        if (dims[axis] <= 0 || dims[axis] > 128000000 / volume) return py::none();
+        volume *= dims[axis];
+    }
+    // Subclass callbacks and invalid inputs keep the Python query's order
+    // and errors. Do no comparisons or membership queries before admission.
+    for (py::handle key : removed)
+        if (!PyLong_CheckExact(key.ptr())) return py::none();
+    // Keep source references stable across allocations of the output tuples.
+    auto source_ids = owned(PyList_AsTuple(sources.ptr()));
+
+    const auto* data = static_cast<const unsigned char*>(coords.data());
+    py::list result;
+    for (Py_ssize_t index = 0; index < count; ++index) {
+        std::int64_t xyz[3];
+        std::memcpy(xyz, data + index * sizeof(xyz), sizeof(xyz));
+        for (int axis = 0; axis < 3; ++axis)
+            if (xyz[axis] < 0 || xyz[axis] >= dims[axis]) return py::none();
+        const auto target = (xyz[0] * dims[1] + xyz[1]) * dims[2] + xyz[2];
+        auto source = py::handle(PyTuple_GET_ITEM(source_ids.ptr(), index));
+        if (!integer64(source.ptr())) return py::none();
+        if (PyLong_AsLongLong(source.ptr()) == target) continue;
+        const int erased = PySet_Contains(removed.ptr(), source.ptr());
+        if (erased < 0) throw py::error_already_set();
+        if (!erased) result.append(py::make_tuple(source, target));
+    }
+    return std::move(result);
+}
+
 }  // namespace resectionlab_executor_occupancy
 
 inline void bind_executor_occupancy(pybind11::module_& module) {
     namespace py = pybind11;
     // Obtain the genuine ndarray type through the existing native NumPy interface.
     py::type array_type = py::type::of(py::array_t<std::int64_t>(std::vector<py::ssize_t>{0}));
+    module.def("exposure_moved_pairs", [array_type](py::object sources, py::object ijk, py::object shape,
+                                                   py::object removed) {
+        return resectionlab_executor_occupancy::exposure_moved_pairs(
+            sources, ijk, shape, removed, array_type);
+    });
     module.def("occupancy_values", [array_type](py::object labels, py::object ids, py::object cleared,
                                                py::object moved, py::object fallback) {
         return resectionlab_executor_occupancy::occupancy_values(

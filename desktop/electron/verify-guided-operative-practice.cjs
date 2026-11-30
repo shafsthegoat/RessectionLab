@@ -21,12 +21,12 @@ ipcMain.handle=(channel,handler)=>nativeHandle(channel,async(...args)=>{
   const result=await handler(...args);
   if(channel==='research:surgicalRehearsal'&&result?.view){
     if(args[1].command==='preview'){
-      record.preview={status:result.status,stateId:result.view.stateId,request:args[1].action};
+      record.preview={status:result.status,stateId:result.view.stateId,request:args[1].action,guidedCueToken:args[1].guidedCueToken};
       record.previews.push(record.preview);
     }
     else if(!result.playback){
       latest=result;
-      if(args[1].command==='step')record.actions.push({request:args[1].action,
+      if(args[1].command==='step')record.actions.push({request:args[1].action,guidedCueToken:args[1].guidedCueToken,
         status:result.outcome?.status,stateId:result.view.stateId,cue:result.walkthroughCue});
     }
   }
@@ -104,6 +104,7 @@ app.on('browser-window-created',(_,window)=>{
       await clickExpr(byText('Discard'));await clickExpr(byText('Preview maneuver'));
       await wait(()=>!!record.preview,'native preview');assert.equal(latest.view.stateId,initial);
       assert.deepEqual(record.preview.request,guide.action);assert.equal(record.preview.status,'accepted');
+      assert.equal(typeof guide.token,'string');assert.equal(record.preview.guidedCueToken,guide.token);
       await wait(()=>js(`!!(${byText('Dismiss preview')})`),'visible preview');
       record.performEnabledDuringPreview=await js(`!(${byText('Perform maneuver')}).disabled`);
       assert.equal(record.performEnabledDuringPreview,false);
@@ -111,6 +112,7 @@ app.on('browser-window-created',(_,window)=>{
       await clickExpr(byText('Dismiss preview'));await wait(ready,'dismissed preview');
       await clickExpr(byText('Perform maneuver'));await wait(()=>record.actions.length===1,'recorded guided action');
       await wait(ready,'committed geometry');assert.deepEqual(record.actions[0].request,guide.action);
+      assert.equal(record.actions[0].guidedCueToken,guide.token);
       assert.equal(record.actions[0].stateId,record.preview.stateId);assert.equal(latest.walkthroughCue.position,guide.position+1);
       await displayed(record.actions[0].stateId);await capture('02-guided-next');
       let cue=latest.walkthroughCue;
@@ -119,7 +121,7 @@ app.on('browser-window-created',(_,window)=>{
         const count=record.actions.length;
         await clickExpr(byText('Perform maneuver'));await wait(()=>record.actions.length===count+1,'next exact cue');
         await wait(ready,'next accepted surface');
-        assert.deepEqual(record.actions.at(-1).request,cue.action);cue=latest.walkthroughCue;
+        assert.deepEqual(record.actions.at(-1).request,cue.action);assert.equal(record.actions.at(-1).guidedCueToken,cue.token);cue=latest.walkthroughCue;
       }
       assert.equal(cue.status,'ready');
       const tip=cue.action.path?.at(-1)??cue.action.pose;
@@ -136,11 +138,13 @@ app.on('browser-window-created',(_,window)=>{
       assert.deepEqual(revised.quaternion,tip.quaternion);
       assert.deepEqual(record.preview.request.path?.slice(0,-1),cue.action.path?.slice(0,-1));
       assert.equal(record.preview.status,'accepted');assert.equal(latest.view.stateId,prior);
+      assert.equal(record.preview.guidedCueToken,undefined);
       assert.equal(actionCount,record.actions.length);
       await displayed(record.preview.stateId);
       await clickExpr(byText('Dismiss preview'));await wait(ready,'dismiss edited preview');
       await clickExpr(byText('Perform maneuver'));await wait(()=>record.actions.length===actionCount+1,'edited native action');
       assert.equal(record.actions.at(-1).status,'accepted');assert.deepEqual(record.actions.at(-1).request,record.preview.request);
+      assert.equal(record.actions.at(-1).guidedCueToken,undefined);
       assert.equal(record.actions.at(-1).stateId,record.preview.stateId);
       assert.equal(record.actions.at(-1).cue.status,'modified');await wait(ready,'edited geometry');
       assert(await js("document.body.innerText.includes('Your episode follows a different path')"));

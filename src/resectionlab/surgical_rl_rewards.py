@@ -43,6 +43,10 @@ class RewardConfig:
     def __post_init__(self):
         for field in fields(self):
             value = getattr(self, field.name)
+            if field.type in (bool, 'bool'):
+                if type(value) is not bool:
+                    raise ValueError(field.name + ' must be a boolean')
+                continue
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
                 raise ValueError(field.name + ' must be finite')
             if value < 0 or ('scale' in field.name and value == 0):
@@ -62,6 +66,57 @@ class GeneratedGraphRewardConfig(RewardConfig):
             raise ValueError('Both declared vascular mechanisms require positive costs')
 
 
+@dataclass(frozen=True)
+class InjuryRewardConfig(RewardConfig):
+    """Explicit injury-mode costs (scenes declaring ``surgicalInjuryV1``).
+
+    All weights are assumed research values, not calibrated harm. Contused and
+    lacerated volume use ``volume_scale_mm3``; vessel injury is per source cell
+    and avulsion per torn attachment. A partial action stopped by a remaining
+    physical refusal costs ``invalid_action_cost`` like a rejection.
+    """
+    injury_contused_weight: float = 1.
+    injury_lacerated_weight: float = 4.
+    injury_vessel_cell_weight: float = .05
+    injury_avulsion_weight: float = .5
+    penalize_physical_stops: bool = True
+
+
+@dataclass(frozen=True)
+class StructureRewardConfig(RewardConfig):
+    """Opt-in structure-aware costs (scenes declaring ``functionalMappingV1``).
+
+    Replaces the flat healthy-removal weight: declared tract cells are costed by
+    function family, vessel cells by kind and the remaining healthy tissue by
+    ``healthy_removal_weight``. Retained tract volume within 0-2 mm and 2-5 mm of
+    the resection cavity costs a fraction of its family weight (a high-water
+    ledger, so it is never refunded). All defaults are assumed-research values;
+    tracts are estimates from a published baseline tract, not patient function,
+    and no weight is a clinical deficit probability. Volumes use
+    ``volume_scale_mm3``.
+    """
+    tract_motor_weight: float = 10.
+    tract_language_weight: float = 8.
+    tract_vision_weight: float = 6.
+    tract_other_weight: float = 3.
+    tract_unclassified_weight: float = 3.
+    band_0_2mm_fraction: float = .25
+    band_2_5mm_fraction: float = .05
+    vessel_artery_weight: float = 8.
+    vessel_vein_weight: float = 6.
+    vessel_unclassified_weight: float = 6.
+
+
+INJURY_METRICS = ('injury_contused_mm3', 'injury_lacerated_mm3', 'injury_vessel_cells', 'injury_avulsions')
+# Progress stops are expected dwell at a hard contact, not a physical refusal.
+_PROGRESS_STOPS = ('TISSUE_ASPIRATION_IN_PROGRESS', 'BONE_CUTTING_IN_PROGRESS')
+
+
+def reward_config_for(engine):
+    """Injury scenes get the explicit injury config; every other scene keeps RewardConfig."""
+    return InjuryRewardConfig() if 'injuryV1' in engine.state else RewardConfig()
+
+
 class RewardTracker:
     """Source-identity based ledger with per-source deformation high-water marks.
 
@@ -78,10 +133,11 @@ class RewardTracker:
         graph = engine.scene.properties.get('vascularGraphV1')
         self.graph_evaluation = graph_evaluation
         if graph_evaluation:
-            from .surgical_planning_admission import source_classification
-            if (not graph or source_classification(engine.scene) != 'generated-engineering'
-                    or graph['coverage']['status'] != 'generated-control' or not graph['regions']):
-                raise ValueError('VASCULAR_GRAPH_RL_HOLD: generated anatomy and declared supply/drainage interfaces required')
+            # Any source class with a declared graph and supply/drainage regions;
+            # the graph's own coverage status (generated-control or
+            # partial-acquired) stays its provenance label.
+            if not graph or not graph['regions']:
+                raise ValueError('VASCULAR_GRAPH_RL_HOLD: a declared vascular graph with supply/drainage interfaces is required')
         elif graph is not None:
             raise ValueError('VASCULAR_GRAPH_RL_HOLD: this consumer requires the generated graph reward contract')
         if 'surgicalProcedurePolicyV1' in engine.scene.properties and procedure_evaluation is not True:
@@ -129,6 +185,11 @@ class RewardTracker:
         state = engine.state
         volume = self.scene.voxel_mm3
         removed = set(map(int, state['removed']))
+        injury = state.get('injuryV1')
+        if injury is not None:
+            # Tissue torn by an unsafe move is injury, not resection: it earns no
+            # tumour credit and is costed by the laceration term instead.
+            removed -= set(map(int, injury['lacerated']))
         tumor = sum(self._target(engine, c) for c in removed) * volume
         bone = sum(engine.by_label.get(int(self.scene.labels.flat[c]), {}).get('material') == 'bone'
                    for c in removed) * volume
@@ -175,6 +236,13 @@ class RewardTracker:
                        protected_damage_mm3=float(protection.get('protected_damage_mm3', 0.)),
                        near_contact_exposure_mm3_seconds=float(protection.get('near_contact_exposure_mm3_seconds', 0.)),
                        elapsed_seconds=float(state['elapsedSeconds']))
+        if injury is not None:
+            current.update(injury_contused_mm3=len(injury['contused']) * volume,
+                           injury_lacerated_mm3=len(injury['lacerated']) * volume,
+                           injury_vessel_cells=float(len(injury['vesselInjured'])),
+                           injury_avulsions=float(len(injury['avulsions'])))
+        if 'functionalMappingV1' in self.scene.properties:
+            current.update(self._structure(engine, removed, volume))
         if self.graph_evaluation:
             from .surgical_vascular_graph import maximum_interface_deficits
             if state.get('toolMechanicsRevision') != 2 or 'vascularGraphV1' not in state:
@@ -187,6 +255,28 @@ class RewardTracker:
                 raise ValueError('Invalid reward measurement: ' + key)
             self._ledger[key] = max(self._ledger.get(key, 0.), value)
         return dict(self._ledger)
+
+
+    def _structure(self, engine, removed, volume):
+        """Split healthy removal by declared tract family and vessel kind, plus band volumes."""
+        from .surgical_functional_mapping import STRUCTURE_METRICS, band_volumes, label_classes
+        classes = label_classes(self.scene)
+        result = dict.fromkeys(STRUCTURE_METRICS, 0.)
+        for cell in removed:
+            if not self._occupied(cell) or self._target(engine, cell):
+                continue
+            label = int(self.scene.labels.flat[cell])
+            if engine.by_label[label]['material'] == 'bone':
+                continue
+            kind = classes.get(label)
+            key = ('structure_other_healthy_removed_mm3' if kind is None else
+                   f'structure_tract_{kind[1]}_removed_mm3' if kind[0] == 'tract' else
+                   f'structure_vessel_{kind[1]}_removed_mm3')
+            result[key] += volume
+        for family, (near, far) in band_volumes(engine).items():
+            result[f'structure_tract_{family}_band_0_2mm_mm3'] = near
+            result[f'structure_tract_{family}_band_2_5mm_mm3'] = far
+        return result
 
 
 def _neighbors(scene, cell):
@@ -276,6 +366,25 @@ def compute_reward(before, after, outcome, config=None):
         ('protected_damage', 'protected_damage_mm3', -config.protected_damage_weight, config.volume_scale_mm3),
         ('near_contact', 'near_contact_exposure_mm3_seconds', -config.near_contact_weight, config.near_contact_scale_mm3_seconds),
         ('time', 'elapsed_seconds', -config.time_cost, config.time_scale_seconds))
+    if isinstance(config, StructureRewardConfig):
+        from .surgical_functional_mapping import FAMILIES, STRUCTURE_METRICS, VESSEL_KINDS
+        if not all(key in before and key in after for key in STRUCTURE_METRICS):
+            raise ValueError('STRUCTURE_REWARD_REQUIRES_FUNCTIONAL_MAPPING: declare functionalMappingV1 on the scene')
+        # Remaining healthy tissue keeps the flat weight; declared structures replace it.
+        specifications = tuple(
+            ('healthy_removal', 'structure_other_healthy_removed_mm3', -config.healthy_removal_weight, config.volume_scale_mm3)
+            if name == 'healthy_removal' else (name, key, weight, scale) for name, key, weight, scale in specifications)
+        for family in FAMILIES + ('unclassified',):
+            weight = getattr(config, f'tract_{family}_weight')
+            specifications += (
+                (f'tract_removal:{family}', f'structure_tract_{family}_removed_mm3', -weight, config.volume_scale_mm3),
+                (f'tract_band_0_2mm:{family}', f'structure_tract_{family}_band_0_2mm_mm3',
+                 -weight * config.band_0_2mm_fraction, config.volume_scale_mm3),
+                (f'tract_band_2_5mm:{family}', f'structure_tract_{family}_band_2_5mm_mm3',
+                 -weight * config.band_2_5mm_fraction, config.volume_scale_mm3))
+        specifications += tuple((f'vessel_removal:{kind}', f'structure_vessel_{kind}_removed_mm3',
+                                 -getattr(config, f'vessel_{kind}_weight'), config.volume_scale_mm3)
+                                for kind in VESSEL_KINDS)
     from .surgical_vascular_graph import DEFICIT_METRICS
     if isinstance(config, GeneratedGraphRewardConfig):
         if not all(key in before and key in after for key in DEFICIT_METRICS):
@@ -285,6 +394,19 @@ def compute_reward(before, after, outcome, config=None):
             ('drainage_deficit', 'drainageDeficitSeconds', -config.drainage_deficit_weight, config.time_scale_seconds))
     elif any(key in before or key in after for key in DEFICIT_METRICS):
         raise ValueError('VASCULAR_GRAPH_RL_HOLD: graph reward weights required')
+    # Injury terms exist only for injury-mode ledgers. A plain RewardConfig on
+    # such a scene uses the documented InjuryRewardConfig defaults.
+    injured = any(key in before or key in after for key in INJURY_METRICS)
+    if injured:
+        if not all(key in before and key in after for key in INJURY_METRICS):
+            raise ValueError('Injury-mode measurements required before and after')
+        weights = config if isinstance(config, InjuryRewardConfig) else InjuryRewardConfig()
+        specifications += (
+            ('injury_contused', 'injury_contused_mm3', -weights.injury_contused_weight, config.volume_scale_mm3),
+            ('injury_lacerated', 'injury_lacerated_mm3', -weights.injury_lacerated_weight, config.volume_scale_mm3),
+            ('injury_vessel', 'injury_vessel_cells', -weights.injury_vessel_cell_weight, 1.),
+            ('injury_avulsion', 'injury_avulsions', -weights.injury_avulsion_weight, 1.))
+    penalize_stops = (config.penalize_physical_stops if isinstance(config, InjuryRewardConfig) else injured)
     terms = {name: weight * delta(key) / scale for name, key, weight, scale in specifications}
     # Feasibility is authoritative. A rejected proposal never buys treatment
     # credit, even if a caller supplies a speculative endpoint as ``after``.
@@ -294,6 +416,11 @@ def compute_reward(before, after, outcome, config=None):
     terms['invalid_action'] = -config.invalid_action_cost if outcome.get('status') == 'rejected' else 0.
     blocked = str(outcome.get('reasonCode') or outcome.get('reason') or '').startswith('PROTECTED_STRUCTURE')
     terms['protected_blocked'] = -config.protected_blocked_weight if blocked else 0.
+    if penalize_stops:
+        # A partial cut short by a physical refusal is no longer free.
+        reason = str(outcome.get('reasonCode') or outcome.get('reason') or '').split(':')[0]
+        stopped = outcome.get('status') == 'partial' and bool(reason) and reason not in _PROGRESS_STOPS
+        terms['physical_stop'] = -config.invalid_action_cost if stopped else 0.
     reward = math.fsum(terms.values())
     if not math.isfinite(reward):
         raise ValueError('Reward overflow; choose representable weights and scales')

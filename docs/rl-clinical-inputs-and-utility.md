@@ -91,3 +91,10 @@ Neither result proves a surgical benefit.
 All tests retain the existing optimization/selection/evaluation split and frozen
 reward/world contracts. Any gain is a simulator result, not clinical injury
 prediction or proof that more tissue should be removed.
+
+
+## Testing what a camera reveals about bimanual contact
+
+SuFIA-BC evaluated simulated needle handover over 50 trials per policy. An action-chunking transformer succeeded in 14% of trials with a single camera and 42% with multiple cameras. Its marked-point retraction task used skin over a liver. These experiments motivate testing what a camera reveals about tool contact. Their loads and task scores have no established applicability to intracranial suction. [SuFIA-BC, Table I and sections V-D and V-H](https://arxiv.org/html/2504.14857v1)
+
+For the CTRL_1277 suction-supported CUSA stroke, a paired view can test whether a reviewer can locate both tips, identify the supported lip and distinguish an engaged grip from a released grip. Bind each overhead and oblique view to the same recorded state and tool poses. Give the reviewer the same public observations a policy could receive. Score visual interpretation separately from the accepted engine outcome. For a future policy comparison, reserve camera poses and patients before training and report failures to respond after grip loss. One scripted operation supplies an engineering check. Independent demonstrations and held-out cases are still needed to measure learned behaviour.

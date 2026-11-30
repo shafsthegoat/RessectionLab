@@ -67,6 +67,22 @@ test("valid anisotropic affine preserves C-order arrays and physical cursor", as
   assert.deepEqual(initialCursor(data), [12, -2, 11]);
   assert.deepEqual(data.affine, fixture().affine);
 });
+test("declared synthetic lesion contrast travels with the original primary pixels", async () => {
+  const input = fixture();
+  assert.equal((await hydrateCase(input, api())).syntheticLesionSignal, undefined);
+  const data = {classification: "synthetic_scenario_on_acquired_host"};
+  input.metadata.data_case = data;
+  data.recipe = {appearance: {modality: "T1", modified_voxels: 3}};
+  const synthetic = await hydrateCase(input, api());
+  assert.equal(synthetic.syntheticLesionSignal, true);
+  assert.deepEqual([...synthetic.mri], [0, 1, 2, 3, 4, 5, 6, 7]);
+  data.recipe.appearance.modified_voxels = 0;
+  assert.equal((await hydrateCase(input, api())).syntheticLesionSignal, undefined);
+  data.observations = {primary_T1: "synthetic_appearance_and_deformation"};
+  assert.equal((await hydrateCase(input, api())).syntheticLesionSignal, true);
+  data.observations.primary_T1 = "baseline_acquired_background_geometry_only";
+  assert.equal((await hydrateCase(input, api())).syntheticLesionSignal, undefined);
+});
 test("native vessel score lighting is optional and must match the declared vertices", async () => {
   const input=fixture(), layer=input.compartments[0];
   input.metadata.anatomy_layers={enhancing_target:{kind:'vessel'}};
@@ -406,7 +422,7 @@ test('segmentation-only import retains zero source intensities with a usable dis
  input.metadata={};assert.throws(()=>validateCaseDescriptor(input),/intensity range/);
 });
 
-test("planned inspection hydrates sampled material and rejects a mismatched target or source declaration", async () => {
+test("planned derivative hydrates with or without the legacy marker and rejects a mismatched route binding", async () => {
   const input = fixture();
   input.compartments[0].name = 'tumor';
   const marker = {schema:'resectionlab.planned-derivative-inspection.v1', status:'inspection-only',
@@ -420,10 +436,15 @@ test("planned inspection hydrates sampled material and rejects a mismatched targ
   const volume = await hydrateCase(input, api());
   assert.equal(volume.compartments[0].kind, 'tumor');
   route.targetLayerId = 'other-lesion';
-  await assert.rejects(hydrateCase(input, api()), /planned derivative inspection binding/);
+  await assert.rejects(hydrateCase(input, api()), /planned derivative route binding/);
   route.targetLayerId = 'lesion';
+  marker.approachId = 'route-B';
+  await assert.rejects(hydrateCase(input, api()), /planned derivative route binding/);
+  marker.approachId = 'route-A';
   marker.schema = 'resectionlab.cranial-planning-candidate.v1';
   await assert.rejects(hydrateCase(input, api()), /Invalid source-owned inspection declaration/);
+  // Owner decision 2026-11-27: a new derivative carries no inspection-only marker.
   delete input.metadata.surgical_properties.cranialPlanningCandidateV1;
-  await assert.rejects(hydrateCase(input, api()), /Missing planned derivative inspection binding/);
+  delete input.metadata.anatomy_workbench_only;
+  assert.equal((await hydrateCase(input, api())).compartments[0].kind, 'tumor');
 });

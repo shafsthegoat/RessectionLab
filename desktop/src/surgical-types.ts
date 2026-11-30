@@ -5,10 +5,56 @@ import type {InteractivePlanningAvailability,InteractivePlanningConstraints,Inte
 import type {Point3, Affine, Shape3} from './viewer/coordinates';
 export type SurgicalPose = {position:Point3;quaternion:[number,number,number,number]};
 export interface PlanarBladeGeometry {sizeMm:Point3;centerLocalMm:Point3;shaft:{a:Point3;b:Point3;radiusMm:number};inContact:boolean}
-export type SurgicalSlot = SurgicalPose & {instrument:string;active:boolean;inserted:boolean;grip:number[];parameters:Record<string,number>;contactGeometry?:Array<{a:Point3;b:Point3;radiusMm:number;part:string}>;planarBladeGeometry?:PlanarBladeGeometry};
-export interface SurgicalTool {physicalProfile?:{revision:1|2;parts:string[];geometryHash:string;totalLengthMm?:number};id:string;name:string;category:string;geometry:string;materials:string[];effect:string;radiusMm:number;shaftRadiusMm:number;workingLengthMm:number;parameters?:Record<string,{min:number;max:number;default:number;unit?:string}>;approximation?:string}
+export type SuctionMouthGeometry = {startMm:Point3;endMm:Point3;innerRadiusMm:number;outerRadiusMm:number};
+export type SurgicalSlot = SurgicalPose & {instrument:string;active:boolean;inserted:boolean;grip:number[];parameters:Record<string,number>;contactGeometry?:Array<{a:Point3;b:Point3;radiusMm:number;part:string}>;planarBladeGeometry?:PlanarBladeGeometry;suctionMouthGeometry?:SuctionMouthGeometry};
+export interface SurgicalTool {physicalProfile?:{revision:1|2|3;profileId?:string;parts:string[];geometryHash:string;totalLengthMm?:number};id:string;name:string;category:string;geometry:string;materials:string[];effect:string;radiusMm:number;shaftRadiusMm:number;workingLengthMm:number;parameters?:Record<string,{min:number;max:number;default:number;unit?:string}>;approximation?:string}
 export interface SurgicalRegion {id:number;name:string;material:string;target:boolean;color:string}
-export interface SurgicalAction {slot:string;operation:string;maneuverPhase?:'approach'|'indent'|'hold'|'withdraw';mechanicsRevision?:1|2;clockRevision?:1;instrument?:string;pose?:SurgicalPose;path?:SurgicalPose[];parameters?:Record<string,number>;position?:PatientPosition;duration:number}
+export interface ResectionChoice {
+  decision:'stop'|'pause'|'redirect'|'continue';
+  reason:'uncertain-margin'|'functional-risk'|'vascular-risk'|'limited-exposure'|'field-visibility'|'planned-accessible-tissue'|'other';
+  note?:string;
+}
+export interface ResectionAssessment extends ResectionChoice {
+  provenance:'operator-decision';actionNumber:number;elapsedSeconds:number;
+  navigationObservationIndex:number|null;mappingObservationIndices:Record<string,number>;
+  fieldObservationIndex:number|null;residualEstimateMm3:null;functionalMargin:'UNKNOWN';patientOutcome:'UNKNOWN';
+}
+export interface OperatorNavigation {
+  kind:'navigation'; observationIndex:number; reportedImageRasMm:Point3;
+  imageRegion:{name:string;material:string|null}|null; distanceToPlannedTumourMm:number|null;
+  registration:{declaredTargetErrorRmsMm:number;evidenceClass:string}|null; shiftCompensation:string;
+}
+export interface OperatorMapping {
+  kind:'mapping'|'model-estimate'; category:'mapping'; probe:string; observationIndex:number;
+  position:Point3|null; imageAssociation:'registered-preoperative'|'outside-image'|'unregistered';
+  contactDetected:boolean|null; parameters:Record<string,number>; result:'supplied_evidence'|'unknown';
+  evidence:Array<Record<string,string|number|boolean>>;
+  tracts:Array<{id:string;regionName:string;family:string;estimatedDistanceMm:number|null;provenance:string}>;
+  unknownFamilies:string[];
+}
+export interface SurfacePool {ij:[number,number];topRasMm:Point3;mixedFluidMm3:number}
+export interface SurfaceSample {elapsedSeconds:number;surfaceRasMm:Point3|null;visibleColumns:number;obscuredColumns:number;
+  assessableColumns?:Array<[number,number,number|null]>;
+  centerObscured:boolean;hardwareOccludedColumns?:number;centerHardwareOccluded?:boolean;mixedFluidMm3:number|null;pools:SurfacePool[]}
+export interface SurfaceInspection {kind:'surface-fluid-inspection';actionNumber:number;observationIndex:number;
+  aimRasMm:Point3;radiusMm:number;sampleColumns:number;fieldOpticsRevision:1|2;before:SurfaceSample;after:SurfaceSample;
+  sameSightlineDepth?:{priorActionNumber:number;deeperMm:number}}
+export interface OperatorEvidence {navigation:OperatorNavigation|null;mapping:Record<string,OperatorMapping>;
+  fieldInspection:SurfaceInspection|null}
+export interface ObservedDressingSite {observationIndex:number;faceRasMm:Point3;approachPose:SurgicalPose}
+export interface OperatorObservation extends OperatorEvidence {
+  dressingSite?:ObservedDressingSite|null;
+  intendedRetainedHemostats?:number;
+  bipolarContact?:{slot:string;actionNumber:number;contactDetected:boolean}|null;
+  suctionGrip?:Record<string,{engaged:boolean;release?:{reason:'hold-force-exceeded'|'vacuum-off'|'vacuum-reduced'|'support-removed';
+    actionNumber:number;elapsedSeconds:number}}>;
+  schema:'resectionlab.operator-observation.v1';stateId:string;elapsedSeconds:number;
+  frames:{toolAndField:'physical-RAS-mm';navigationAndRegisteredMapping:'preoperative-image-RAS-mm';rigidRegistrationErrorBlinded:false};
+  slots:Record<string, Pick<SurgicalSlot,'instrument'|'position'|'quaternion'|'active'|'inserted'|'parameters'>>;
+  surfaceSurvey:{actionNumber:number;elapsedSeconds:number;columns:Array<[number,number,number|null]>;pools:SurfacePool[]}|null;
+  decisionEvidence:OperatorEvidence|null; residualEstimateMm3:null;functionalMargin:'UNKNOWN';patientOutcome:'UNKNOWN';
+}
+export interface SurgicalAction {slot:string;operation:string;assessment?:ResectionChoice;fieldDressingRevision?:1;fieldObservationIndex?:number;bedSiteRasMm?:Point3;fieldOpticsRevision?:2;maneuverPhase?:'approach'|'indent'|'hold'|'withdraw';mechanicsRevision?:1|2;clockRevision?:1;instrument?:string;pose?:SurgicalPose;path?:SurgicalPose[];parameters?:Record<string,number>;position?:PatientPosition;duration:number}
 export interface PlanarBladeManeuver {schema:'resectionlab.planar-blade-maneuver-view.v1';declarationId:string;phase:'ready'|'approached'|'indented'|'held'|'withdrawn';activePhase:string|null;available:boolean;refusal:string|null;inContact:boolean;normalReactionN:number|null;contactAreaMm2:number|null;maxDisplacementMm:number|null;offsetMm:number|null;nextActions:Array<{label:string;action:SurgicalAction}>;details:Record<string,unknown>;contactSurface:{positionsMm:Point3[];triangles:Array<[number,number,number]>;sourceIds:number[]}|null;opticalFrame?:{targetMm:Point3;outward:Point3}}
 export interface PatientPosition {preset:string;bodyTiltDeg?:number;headRotationRasDeg?:Point3;heartToSiteRasMm?:Point3;siteHeightAboveHeartMm?:number;heightEstimateSource?:string}
 export interface PositionEffects extends PatientPosition {bodyRasToRoom?:[Point3,Point3,Point3];headRasToRoom?:[Point3,Point3,Point3];gravityRasMPerS2:Point3;siteHeightAboveHeartEstimateMm:number;hydrostaticSiteMinusHeartPa:number;hydrostaticSiteMinusHeartMmHg:number;qualitativeContext:string[];mechanicsAssumptions:string}
@@ -34,11 +80,30 @@ export interface SurgicalVesselMechanics {
   geometryModeByLabel?:Record<string,'native-probability-wall'|'edited-native-wall'|'accepted-source-cuboids'>;
   editedWallsByLabel?:Record<string,{identity:string;positionsIJK:Point3[];triangles:[number,number,number][];sourceCells:number[];cuboidSourceCells?:number[];vesselClasses?:number[];tubeRemovedCells?:number[];tubeModelDigest?:string}>;
 }
-export interface SurgicalView {vesselMechanics?:SurgicalVesselMechanics}
+export interface SurgicalView {vesselMechanics?:SurgicalVesselMechanics;resectionAssessmentV1?:ResectionAssessment;operatorObservationV1?:OperatorObservation}
+export interface SurgicalView {
+  /** Current engine vacancy around removed drawn tissue: alternating LEB128 run lengths (first occupied), C order. */
+  /** Engine tissue under the navigation pointer tip at its latest reading (null tissue: UNKNOWN). */
+  navigationTipV1?:{schema:'resectionlab.navigation-tip.v1';stateId:string;reading:number;tissue:{name:string;material:string}|null;provenance:string};
+  /** Whole-case blood share of the field fluid ledger (uniform-mixture estimate, with provenance). */
+  fieldBloodFractionV1?:{schema:'resectionlab.field-blood-fraction.v1';stateId:string;fraction:number;depositedBloodMm3:number;fluidAddedMm3:number;fluidPresentMm3?:number|null;provenance:string};
+  /** Connected pools of the fluid ledger and the height of each free surface (mm along the upward unit). */
+  displayFieldPoolsV1?:{gravityRasUnit:number[];frame?:string;pools:Array<{cells:number;volumeMm3:number;topCellRasMm:number[];freeSurfaceHeightMm:number}>};
+  sourceVacancyV1?:{schema:'resectionlab.source-vacancy.v1';sceneId:string;stateId:string;low:Point3;shape:Shape3;vacantRunsLE128:string};
+  fieldCompositionV1?:{revision:1;sceneId:string;stateId:string;source:'modeled-blood'|null};
+  fieldFilmSupportV1?:{sceneId:string;stateId:string;outwardRas:Point3;cells:Array<[number,number|null,
+    'supported'|'unsupported'|'unsupported-material'|'ambiguous-owner'|'canopy'|'hardware'|'overflow']>};
+  vesselLumenV1?:{sourceCentrelineSha256:string;localizedEndClippingRevision?:1;coverage:{sourcePaths:number;boundPaths:number;excludedPaths:number};
+    segments:Array<import('./viewer/operativeVesselLumen').VesselLumenSegment & {
+      hydraulicArcMm:[number,number]|null;flowStatus:'unknown'|'assumed-research';
+      signedFlowMm3PerSecond:number|null;
+      openPorts:Array<{id:string;generatedMm3:number;modeledFlowMm3PerSecond:number|null;sealFraction:number}>;
+    }>};
+}
 export interface SurgicalProtection {configured:boolean;mode:string;contractId:string|null;status:string;missingRequired:string[];clearanceMm?:number;criticalMaxDisplacementMm?:number;anatomicalCompleteness:string;clinicalValidation:string;structures:Array<{id:string;name:string;sourceCells:number;provenance:unknown;reviewStatus:string}>;unknownStructures:string[]}
 export interface SurgicalCraniotomySummary {contractHash:string;phase:string;method?:'milling';kerfRemovedMm3:number;flapEvacuatedMm3:number;declaredBoneRemovedMm3:number;milledBoneMm3?:number;milling?:{debrisRemovedMm3:number|null;debrisPresentMm3:number|null;debrisEscapedMm3:number|null;treatmentEntrySupported:false};apertureEvacuated:boolean;openingComplete:boolean;transport:string;clinicalValidation:string}
 export interface SurgicalCranialStagesSummary {schema:'resectionlab.cranial-stages.v1';contractHash:string;stateId:string;sceneId:string;phase:string;assessmentCurrent:boolean;startingExposure:string;sourceUnknowns:string[];patchCells:number;requiredBoundaryEdges:number;cutBoundaryEdges:number;boundaryCutComplete:boolean;patchHeld:boolean;patchDetached:boolean;patchExtracted:boolean;bonePrefixVerified:boolean;duraCleared:boolean;workEntrySupported:boolean;wholeExitComplete:boolean;clinicalValidation:string;reason:string|null;membrane?:{removedMembraneMm3:number;actualNativeExtractionEvents:number;retainedRimIntact:boolean}}
-export interface SurgicalView {operativeExposureV1?:import('./operative-exposure-types').OperativeExposure;originalTargetResidualMm3?:number|null;cranialStages?:SurgicalCranialStagesSummary;craniotomy?:SurgicalCraniotomySummary;physicalClock?:{revision:1;maxStepSeconds:number;effectOrder:string[];coupling:string;activation:string;scope:string};planarBladeManeuver?:PlanarBladeManeuver;toolMechanicsRevision?:number;patientPosition?:PatientPosition;positionEffects?:PositionEffects;holds?:Record<string,{cells:number[]}>;protection?:SurgicalProtection;deformation?:Record<string,Point3>;deformationModel?:SurgicalDeformationModel;drillingV2?:SurgicalDrillingV2;vesselsV2?:SurgicalVesselsV2;vesselConnections?:Record<string,Record<string,unknown>>;vesselWounds?:Record<string,Record<string,unknown>>;schema:string;stateId:string;physics?:SurgicalPhysicsDescriptor;scene:{environment?:SurgicalEnvironment;source?:SurgicalSceneSource;physics?:SurgicalPhysicsDescriptor;sceneId:string;shape:Shape3;affine:Affine;regions:SurgicalRegion[];resolutionMm:Point3;approximations:string[]};catalog:SurgicalTool[];slots:Record<string,SurgicalSlot>;removed:number[];moved:Array<[number,number]>;cuts:Array<{tool:string;cells:number[];edges?:Array<[number,number]>;normal?:Point3}>;cutEdges?:Array<[number,number]>;meshCutEdges?:Array<[number,number]>;meshSeams?:SurgicalMeshSeam[];transectedEdges?:Array<[number,number]>;separatedAttachments?:string[];flapComponents?:Array<{cells:number[];separable:boolean|null}>;debris?:Record<string,number>;sources?:Array<Record<string,unknown>>;observations?:Array<Record<string,unknown>>;contact:number[];thermal:Record<string,number>;fluid:Record<string,number>;metrics:Record<string,number|string|Record<string,number>>;history:Array<{action:SurgicalAction;elapsedSeconds?:number;status:string;reason:string|null;completedFraction?:number;events:Array<Record<string,unknown>>}>}
+export interface SurgicalView {cusaProgressV1?:{schema:string;cells:number[];fraction:number[];model?:'cusaV3'|'cusaV4'};brainShiftV1?:import('./viewer/brainShiftField').BrainShiftViewV1;navigationV1?:{instrument?:SurgicalTool;privilegedTruth?:{readings?:import('./operative-scenarios').NavigationTruth[]}};vesselBleedingV1?:import('./operative-scenarios').VesselBleedingState;surgicalInjuryV1?:import('./operative-scenarios').InjuryDisplay;operativeExposureV1?:import('./operative-exposure-types').OperativeExposure;originalTargetResidualMm3?:number|null;cranialStages?:SurgicalCranialStagesSummary;craniotomy?:SurgicalCraniotomySummary;physicalClock?:{revision:1;maxStepSeconds:number;effectOrder:string[];coupling:string;activation:string;scope:string};planarBladeManeuver?:PlanarBladeManeuver;toolMechanicsRevision?:number;patientPosition?:PatientPosition;positionEffects?:PositionEffects;holds?:Record<string,{cells:number[]}>;protection?:SurgicalProtection;deformation?:Record<string,Point3>;deformationModel?:SurgicalDeformationModel;drillingV2?:SurgicalDrillingV2;vesselsV2?:SurgicalVesselsV2;vesselConnections?:Record<string,Record<string,unknown>>;vesselWounds?:Record<string,Record<string,unknown>>;schema:string;stateId:string;physics?:SurgicalPhysicsDescriptor;scene:{environment?:SurgicalEnvironment;source?:SurgicalSceneSource;physics?:SurgicalPhysicsDescriptor;sceneId:string;shape:Shape3;affine:Affine;regions:SurgicalRegion[];resolutionMm:Point3;approximations:string[]};catalog:SurgicalTool[];slots:Record<string,SurgicalSlot>;removed:number[];moved:Array<[number,number]>;cuts:Array<{tool:string;cells:number[];edges?:Array<[number,number]>;normal?:Point3}>;cutEdges?:Array<[number,number]>;meshCutEdges?:Array<[number,number]>;meshSeams?:SurgicalMeshSeam[];transectedEdges?:Array<[number,number]>;separatedAttachments?:string[];flapComponents?:Array<{cells:number[];separable:boolean|null}>;debris?:Record<string,number>;sources?:Array<Record<string,unknown>>;observations?:Array<Record<string,unknown>>;contact:number[];thermal:Record<string,number>;fluid:Record<string,number>;metrics:Record<string,number|string|Record<string,number>>;history:Array<{action:SurgicalAction;receiptDetail?:'index';recordedEventCount?:number;recordedPathPoseCount?:number;elapsedSeconds?:number;status:string;reason:string|null;completedFraction?:number;events:Array<Record<string,unknown>>}>}
 export interface PlanningAvailability {accessAvailable?:boolean;accessReason?:string;skullAvailable?:boolean;modeledBrainLayerAvailable?:boolean;rescueAvailable?:boolean;rescueReason?:string;available:boolean;reasons:string[];checkpointAvailable:boolean;checkpointReason:string|null;sourceRole:string;unknown:string[];scope:string}
 export interface PlanningEndpoints {tumor_removed_mm3:number;healthy_removed_mm3:number;vessel_damage_mm2:number;protected_damage_mm3:number;elapsed_seconds:number;[key:string]:number|null}
 export interface SurgicalAccessRoute {id:string;nativeAxis:number;entryPose?:SurgicalPose;surfacePose?:SurgicalPose;outsidePose?:SurgicalPose;drillRadiusMm?:number|null;corridorRadiusMm?:number;accessCompleteness?:string;sourceSceneId?:string;geometricTargetCapacityCells?:number;evidence?:unknown}
@@ -61,12 +126,12 @@ export interface SurgicalPrefixOrigin {schema:'resectionlab.prefix-origin.v1';ki
 export interface SurgicalPrefixVerification {readOnly:true;status:'reconstructed-prefix';verifiedThrough:number;totalActions:number;archiveEndpointVerified:boolean;originSnapshotHash:string;actionLogHash:string;implementation:string|Record<string,unknown>;protectionContractHash?:string;prefixImplementation?:string|Record<string,unknown>;preparedCache?:SurgicalPreparedCache;endpointValidationError?:string|null;failure?:{actionIndex?:number;type?:string;reason?:string}|null;requestedPosition?:number;budgetStopped?:boolean;limitations?:string[]}
 export interface SurgicalExitRecovery {schema:'resectionlab.checked-cusa-recovery.v1';sourceSceneId:string;sourceStateId:string;sourceBranchId:string;finalBranchId:string;finalStateId:string;sourceNativeActions:number;finalNativeActions:number;status:'accepted'|'refused';mode:string|null;reason:string|null;cleanupPending:string[];exactNativeReplay:true;sourceMetrics:{targetRemovedMm3:number;nonTargetRemovedMm3:number};finalMetrics:{targetRemovedMm3:number;nonTargetRemovedMm3:number};cost:{physicalCalls:number;maxPhysicalCalls:number};wallSeconds:number;scope:string;comparisonSeal:string}
 export interface SurgicalResponse {planningEvidence?:import('./PlanningEvidencePanel').PlanningEvidence;cranialPlanningAvailability?:CranialPlanningAvailability|null;cranialPlanning?:CranialPlanningComparison|null;preparationPlanningAvailability?:PreparationAvailability;preparationSuggestion?:PreparationSuggestion|null;preparationPlanning?:PreparationComparison|null;strategyPlanningAvailability?:TwoToolAvailability;strategyPlanning?:TwoToolComparison|null;interactivePlanningAvailability?:InteractivePlanningAvailability;interactivePlanning?:InteractivePlanningReport|null;approachPreview?:{kind?:'strategy'|'preparation';phaseId?:string;view:SurgicalView;outcome:SurgicalOutcome|null;candidateId:string;reportSeal:string;receipt?:Record<string,unknown>}|null;fullCaseReadiness?:FullCaseReadiness;consequenceComparison?:unknown|null;consequenceAnalysis?:unknown|null;researchSetup?:{description:string;finiteCusaStart:number;finiteCusaEnd:number;kind:string};prefixOrigin?:SurgicalPrefixOrigin;requestedPosition?:number;budgetStopped?:boolean;readOnly?:boolean;caseHash:string;view:SurgicalView;outcome:SurgicalOutcome|null;position:number;branchId:string;branches:Array<{id:string;steps:number}>;verification?:{readOnly:true;status:'unverified-import';causalReplayVerified:false;limitations:string[]}|SurgicalPrefixVerification;timeline?:SurgicalView['history'];timelineToken?:string;timelineOmitted?:boolean;viewFieldTokens?:SurgicalViewFieldTokens;viewFieldsOmitted?:Array<keyof SurgicalViewFieldTokens>;fullCase?:FullCaseRehearsal|null;playback?:SurgicalPlayback|null;previousScenes?:Array<{index:number;label:string;branches:number}>;planningAvailability?:PlanningAvailability;planning?:SurgicalPlanComparison|null;sectorPlanning?:SurgicalSectorComparison|null;jointPlanning?:unknown|null;jointBaselineHistory?:unknown[]|null;stagedPlanning?:unknown|null;precisionPlanning?:unknown|null;exitRecovery?:SurgicalExitRecovery|null;retractionStudy?:unknown|null}
-export interface SurgicalRequest {phase?:string;constraints?:InteractivePlanningConstraints|TwoToolControls|PreparationControls;expectedPlanSeal?:string;candidateId?:string;expectedComparisonSeal?:string;policyInput?:import('./consequence-comparison-data').ConsequencePolicyInput;cumulativeReentry?:boolean;initialAccessRadiusMm?:.6;exploreExteriorFaces?:boolean;caseHash:string;source?:{collectionId:string;snapshotId:string;seriesId:string};command:string;expectedStateId?:string;action?:SurgicalAction;mapping?:SurgicalRegion[];position?:number;frameIndex?:number;cacheOnly?:boolean;timelineToken?:string;viewFieldTokens?:SurgicalViewFieldTokens;prefixToken?:string;prefixFieldTokens?:SurgicalViewFieldTokens;branchId?:string;sceneIndex?:number;acknowledgeResearchUnknowns?:boolean;opponent?:'stop'|'checkpoint'|'vascular-rescue'|'anatomy-access'|'anatomy-strategy'|'anatomy-joint-strategy'|'anatomy-staged-strategy'|'anatomy-precision-reentry'|'anatomy-cranial-strategy';allowModeledBrainCorridor?:boolean;scenario?:'primary'|'vascular';maxActions?:number}
+export interface SurgicalRequest {practiceHistory?:'selected';phase?:string;constraints?:InteractivePlanningConstraints|TwoToolControls|PreparationControls;expectedPlanSeal?:string;candidateId?:string;expectedComparisonSeal?:string;policyInput?:import('./consequence-comparison-data').ConsequencePolicyInput;cumulativeReentry?:boolean;initialAccessRadiusMm?:.6;exploreExteriorFaces?:boolean;caseHash:string;source?:{collectionId:string;snapshotId:string;seriesId:string};command:string;expectedStateId?:string;action?:SurgicalAction;mapping?:SurgicalRegion[];position?:number;frameIndex?:number;cacheOnly?:boolean;timelineToken?:string;viewFieldTokens?:SurgicalViewFieldTokens;prefixToken?:string;prefixFieldTokens?:SurgicalViewFieldTokens;branchId?:string;sceneIndex?:number;acknowledgeResearchUnknowns?:boolean;opponent?:'stop'|'checkpoint'|'vascular-rescue'|'anatomy-access'|'anatomy-strategy'|'anatomy-joint-strategy'|'anatomy-staged-strategy'|'anatomy-precision-reentry'|'anatomy-cranial-strategy';allowModeledBrainCorridor?:boolean;scenario?:'primary'|'vascular';maxActions?:number}
 export interface SequenceQuantity {unit:string;status:string;aggregation?:string;cumulative:number|null;baseline:number|null;incremental:number|null;reason?:string}
 export interface SurgicalSequenceOutcome {schema:'resectionlab.sequence-outcome.v1'|'resectionlab.sequence-outcome.v2';sceneId:string;stateId:string;baselineStateId:string;target:{sourceVolumeMm3?:number;removedMm3?:number;residualMm3?:number;fractionRemoved?:number;residualCentroidRasMm?:Point3|null;octants?:Array<{region:string;residualMm3:number}>};dimensions:{targetRemovedMm3:SequenceQuantity;nonTargetRemovedMm3:SequenceQuantity;elapsedSeconds:SequenceQuantity;toolExchanges:SequenceQuantity;acceptedActions:SequenceQuantity;[key:string]:SequenceQuantity|Record<string,SequenceQuantity>};withdrawalComplete:boolean;protection:{contractId:string|null;status:string;missingRequired:string[]};missingEvidence:string[];accounting:string;limitations:string[]}
 export interface SurgicalSequenceOutcome {targetScope:string;originalTarget:{status:string;sourceVolumeMm3:number|null;removedMm3:number|null;residualMm3:number|null;fractionRemoved:number|null;residualCentroidRasMm?:Point3|null;reason?:string}}
 export interface SurgicalResponse {planningEvidence?:import('./PlanningEvidencePanel').PlanningEvidence;sequenceOutcome?:SurgicalSequenceOutcome}
-export interface SurgicalResponse {planningEvidence?:import('./PlanningEvidencePanel').PlanningEvidence;planningAdmission?:{schema:string;available:boolean;scope:string;sourceClass:string;policyHash:string|null;clinicalValidation:false;blockers:Array<{code:string;message:string}>}}
+export interface SurgicalResponse {planningEvidence?:import('./PlanningEvidencePanel').PlanningEvidence;planningAdmission?:{schema:string;available:boolean;scope:string;sourceClass:string;sourceRole?:string|null;policyHash:string|null;clinicalValidation:false;blockers:Array<{code:string;message:string}>}}
 export interface SurgicalRequest {requestId?:string;planningHorizon?:1|2|3|4|5;beamWidth?:2|3|4;includeSequenceOutcome?:boolean}
 export interface SurgicalApi {surgicalRehearsal(input:SurgicalRequest):Promise<SurgicalResponse|null>;createSurgicalFixture():Promise<import('./types').CasePayload|null>;cancel?(requestId:string):Promise<unknown>}
 export interface SurgicalInteraction {insertedInstrumentsOnly?:boolean;planningOverlay?:InteractivePlanningOverlay;playbackDisplay?:{playing:boolean;speed:number;startSeconds:number;endSeconds:number};view:SurgicalView|null;preview?:SurgicalView|null;outcome?:SurgicalOutcome|null;readOnly?:boolean;recordedFrame?:{branchId:string;position:number;frameIndex:number};flowDisplay?:SurgicalFlowDisplay;effectiveActivation?:Record<string,boolean>;parameters?:Record<string,number>;pose:SurgicalPose;path:SurgicalPose[];selectedSlot:string;mode:'navigate'|'draw'|'translate'|'rotate';onPose:(pose:SurgicalPose)=>void;onStroke:(point:Point3,phase:'start'|'move'|'end')=>void;onDisplayReady?:(view:SurgicalView|null)=>void;onDisplayError?:(view:SurgicalView|null,message:string)=>void}
@@ -122,7 +187,27 @@ export interface SurgicalResponse {
   practiceEpisode?:SurgicalPracticeEpisode;
   practiceMetrics?:{originalTargetVolumeMm3:number|null;nonTargetBrainRemovedMm3:number|null};
 }
-export interface SurgicalRequest {checkpointSeal?:string;expectedEpisodeId?:string}
+export interface SurgicalRequest {checkpointSeal?:string;expectedEpisodeId?:string;guidedCueToken?:string}
 export interface SurgicalInteraction {
   practiceHud?:{episodeId:string;originalTargetVolumeMm3?:number|null;nonTargetBrainRemovedMm3?:number|null};
+  materialSection?:{
+    identity:MaterialSectionIdentity;
+    read:(request:MaterialSectionRequest)=>Promise<MaterialSectionResponse>;
+  };
+}
+
+export interface MaterialSectionIdentity {
+  caseHash:string;sceneId:string;stateId:string;branchId:string;position:number;frameIndex?:number;
+}
+export interface MaterialSectionRequest extends MaterialSectionIdentity {
+  plane:import('./viewer/operativeSection').SectionPlane;
+}
+export type MaterialSectionResponse={status:'unavailable'}|(Omit<MaterialSectionIdentity,'frameIndex'>&{
+  status:'ready';frameIndex:number|null;width:number;height:number;regionIdsU16LE:string;
+  plane:MaterialSectionRequest['plane'];
+  vascularCoverage?:{annularWallSamples:number;unboundVesselSamples:number};
+  unresolvedVesselMaskBitsLE?:string;
+});
+export interface SurgicalApi {
+  inspectMaterialSection?(input:MaterialSectionRequest):Promise<MaterialSectionResponse>;
 }

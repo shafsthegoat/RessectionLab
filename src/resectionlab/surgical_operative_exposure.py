@@ -6,8 +6,10 @@ import math
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from . import surgical_bone_holder_contact as bone_holder
 from .surgical_exposure_geometry import (
     BODIES,
+    EXCLUSIVE_BODY_MOTION,
     PROPERTY,
     SCHEMA,
     centers,
@@ -25,6 +27,16 @@ from .surgical_motion import envelopes, pair_conflict, swept_envelopes
 def initialize(engine):
     config = engine.scene.properties[PROPERTY]
     if config.get('schema') != SCHEMA or set(config.get('bodies', {})) != set(BODIES):
+        raise ValueError('OPERATIVE_EXPOSURE_INVALID_DECLARATION')
+    if 'bodyDisplacementModel' in config and config['bodyDisplacementModel'] != EXCLUSIVE_BODY_MOTION:
+        raise ValueError('OPERATIVE_EXPOSURE_INVALID_BODY_DISPLACEMENT_MODEL')
+    if bone_holder.REVISION in config and (type(config[bone_holder.REVISION]) is not int
+                                           or config[bone_holder.REVISION] != 1
+                                           or engine.grid._orthogonal_spacing is None):
+        raise ValueError('OPERATIVE_EXPOSURE_INVALID_BONE_HOLDER_CONTACT')
+    footprint = config.get('accessDepthFootprintMm')
+    if footprint is not None and (type(footprint) not in (int, float) or not math.isfinite(footprint)
+                                  or footprint <= 0):
         raise ValueError('OPERATIVE_EXPOSURE_INVALID_DECLARATION')
     seen = set()
     bodies = {}
@@ -83,7 +95,10 @@ def initialize(engine):
             distance = cKDTree(engine.scene.points(sorted(ring))).query(
                 engine.scene.points(sorted(corridor))
             )[0]
-            if distance.max() > 2.55:
+            # A thick, curved skull can reach below a thin flap edge; such a
+            # scene declares how far from the ring its cutter trough extends.
+            reach = declaration.get('bladeCorridorReachMm', 2.55)
+            if type(reach) not in (int, float) or not 0 < reach <= 5.0 or distance.max() > reach:
                 raise ValueError('OPERATIVE_EXPOSURE_OFF_PATH_BONE_CORRIDOR')
         for left, right in declaration['seamEdges'] + declaration['hingeEdges']:
             if (
@@ -327,6 +342,11 @@ def _grasp(engine, key, name, p, q, contacts):
     local = [i for i in contacts if i in lookup and np.linalg.norm(xyz[lookup[i]] - grip) <= 2.5]
     if not local:
         return []
+    purchase = bone_holder.jaw_contacts(engine, key, body, p, q, local) if name == 'bone' and bone_holder.enabled(engine) else None
+    if purchase is not None:
+        if not purchase:
+            return []
+        local = sorted({cell for jaw in purchase for cell in jaw})
     if body['heldBy']:
         raise ValueError('OPERATIVE_BODY_ALREADY_HELD')
     if set(cfg['cells']) & getattr(engine, '_protected_ids', set()):
@@ -356,7 +376,8 @@ def _grasp(engine, key, name, p, q, contacts):
     }
     body['heldBy'] = key
     body['status'] = 'held'
-    return [_event('exposure_body_grasped', name, sourceCells=sorted(local), slot=key)]
+    contact = {'jawSourceCells': purchase, 'contactBasis': 'opposed-stock-cups-across-owned-bone'} if purchase else {}
+    return [_event('exposure_body_grasped', name, sourceCells=sorted(local), slot=key, **contact)]
 
 
 def _distance(xyz, a, b):
@@ -377,6 +398,9 @@ def _surface_normal(engine, name, cell, state=None):
 
 
 def _object_position(engine, o, state=None):
+    if 'fieldDressingRevision' in o:
+        from .surgical_field_dressing import position
+        return position(engine, o)
     if o['kind'] == 'raney-clip' and o['status'] == 'placed':
         from .surgical_operative_clip import rest as clip_rest
 
@@ -406,6 +430,15 @@ def _object_envelope(engine, obj):
 
 
 def object_envelopes(engine, obj):
+    if obj.get('fieldDressingRevision') == 3:
+        return []  # A conforming lining follows the wall; it adds no rigid obstacle.
+    if obj.get('fieldDressingRevision') == 2:
+        from .surgical_topical_sheet import parts
+        # Compatibility cover for whole-body guards. Surgical-tool contact and
+        # field observation use the finite boxes directly.
+        return [(center-axes[:,0]*half[0], center+axes[:,0]*half[0],
+                 float(np.hypot(half[1],half[2])), 'fixture')
+                for center,axes,half in parts(engine,obj)]
     if obj['kind'] == 'raney-clip':
         from .surgical_operative_clip import segments
 
@@ -503,9 +536,12 @@ def _carry(engine, key, name, p, q, dt):
     grip = body['grip']
     cfg = _source(engine, name)
     oldpose = engine.state['slots'][key]
+    check_purchase = name == 'bone' and bone_holder.enabled(engine)
     if np.allclose(p, oldpose['position'], rtol=0, atol=1e-10) and np.allclose(
         q, oldpose['quaternion'], rtol=0, atol=1e-10
     ):
+        if check_purchase and not bone_holder.jaw_contacts(engine, key, body, p, q, grip['cells']):
+            raise ValueError('BONE_FLAP_HOLDER_PURCHASE_LOST')
         if name != 'bone':
             body['momentNmm'] = (
                 engine.scene.properties[PROPERTY]['materials'][name]['bendingStiffnessNmmPerRad']
@@ -545,6 +581,8 @@ def _carry(engine, key, name, p, q, dt):
         np.any(_distance(witness, a, b) <= r + tolerance) for a, b, r, part in working if part != 'shaft'
     ):
         raise ValueError('OPERATIVE_REGISTERED_GRIP_CONTACT_LOST')
+    if check_purchase and not bone_holder.jaw_contacts(engine, key, proposed, p, q, grip['cells']):
+        raise ValueError('BONE_FLAP_HOLDER_PURCHASE_LOST')
     _clear_body(engine, name, key, body, proposed, p, q)
     body.update(proposed)
     return []
@@ -607,6 +645,9 @@ def _portable(engine, key):
     return next((o for o in engine.state[PROPERTY]['objects'] if o.get('heldBy') == key), None)
 
 
+HEMOSTAT_RADIUS_MM = .95  # Existing assumed-research field material geometry.
+
+
 def _place_object(engine, name, kind, position, *, cell=None, intended=False):
     objects = engine.state[PROPERTY]['objects']
     item = {
@@ -618,7 +659,7 @@ def _place_object(engine, name, kind, position, *, cell=None, intended=False):
         'heldBy': None,
         'radiusMm': {
             'cottonoid': 1.45,
-            'hemostat': 0.95,
+            'hemostat': HEMOSTAT_RADIUS_MM,
             'raney-clip': 0.58,
             'retaining-stay': 0.9,
             'bone-anchor': 0.20,
@@ -822,6 +863,9 @@ def check_motion(engine, key, op, p, q):
     p = np.asarray(p)
     slot = engine.state['slots'][key]
     tool = slot['instrument']
+    if tool == 'dressing_forceps' and key == getattr(engine, '_field_dressing_hand', None):
+        from .surgical_field_dressing import check_loaded_step
+        check_loaded_step(engine, key, p)
     if tool == 'craniotome' and (op == 'apply' or op == 'move' and slot['active']):
         _guard_side_cutter_feed(engine, slot, p, q)
     if tool in (
@@ -838,15 +882,27 @@ def check_motion(engine, key, op, p, q):
         'scalpel',
     ):
         dura = _source(engine, 'dura')
-        depth = (p - dura['restCenterMm']) @ np.asarray(dura['outward'])
+        outward = np.asarray(dura['outward'])
+        offset = p - dura['restCenterMm']
+        depth = offset @ outward
         if depth < -0.5 and not _access(engine):
-            raise ValueError('OPERATIVE_INTRACRANIAL_ACCESS_CLOSED')
+            # On a curved head the scalp beyond the craniotomy lies below the
+            # dural plane. A scene may bound the depth test to the footprint
+            # of the craniotomy, where intact bone is the only barrier.
+            footprint = engine.scene.properties[PROPERTY].get('accessDepthFootprintMm')
+            if footprint is None or np.linalg.norm(offset - depth * outward) <= footprint:
+                raise ValueError('OPERATIVE_INTRACRANIAL_ACCESS_CLOSED')
     objs = [o for o in engine.state[PROPERTY]['objects'] if o['status'] != 'retrieved']
     if not objs:
         return
     end = {'position': p, 'quaternion': q}
     swept = swept_envelopes(engine.tools[tool], engine._sweep_parameters(key, slot), slot, end)
     for obj in objs:
+        if obj.get('fieldDressingRevision') == 2:
+            from .surgical_topical_sheet import parts, tool_boxes_clear
+            if key != getattr(engine,'_field_sheet_hand',None) and not tool_boxes_clear(swept,parts(engine,obj)):
+                raise ValueError('OPERATIVE_PLACED_OBJECT_COLLISION:hemostat')
+            continue
         obstacles = object_envelopes(engine, obj)
         allowed = _tool_may_touch_object(engine, key, op, obj, p)
         for a, b, r, part in swept:
@@ -860,6 +916,8 @@ def interact(engine, key, op, p, q, active, dt, cells):
     tool = engine.state['slots'][key]['instrument']
     p = np.asarray(p, dtype=float)
     q = np.asarray(q, dtype=float)
+    if tool=='dressing_forceps' and key==getattr(engine,'_field_sheet_hand',None):
+        return []  # The versioned action owns the single sheet transfer.
     carried = _portable(engine, key)
     name = _held(engine, key)
     if (carried or name) and engine.parameters(engine.state['slots'][key])['jawOpeningMm'] > 0.5:
@@ -990,6 +1048,8 @@ def interact(engine, key, op, p, q, active, dt, cells):
     if tool in ('raney_clip_applier', 'dressing_forceps') and op == 'grasp':
         return _pick(engine, key, tool, p, q)
     if tool == 'dressing_forceps':
+        if key == getattr(engine, '_field_dressing_hand', None):
+            return []
         return _dress(engine, p, contacts)
     if tool in ('raney_clip_applier', 'fixation_driver', 'needle_driver') and op != 'grasp':
         for name in ('bone',) if tool == 'fixation_driver' else ('scalp', 'dura'):
@@ -1030,6 +1090,13 @@ def summary(engine):
     objects = []
     for obj in state['objects']:
         row = {**deepcopy(obj), 'positionMm': _object_position(engine, obj).tolist()}
+        if obj.get('fieldDressingRevision') == 2:
+            from .surgical_topical_sheet import view as sheet_view
+            row['sheetParts'] = sheet_view(engine,obj)
+            row.pop('sourceCell',None)
+        if obj.get('fieldDressingRevision') in (3, 4, 5) and obj['status'] in ('placed', 'intended-retained'):
+            from .surgical_cavity_lining import view_cells
+            row['coveredCellsRasMm'] = view_cells(engine, obj)
         if 'surfaceOffsetMm' in obj and obj['status'] not in ('carried', 'retrieved'):
             row['normal'] = _surface_normal(engine, obj['body'], obj['sourceCell']).tolist()
         if obj['kind'] == 'raney-clip':

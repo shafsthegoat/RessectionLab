@@ -46,12 +46,16 @@ export function SurgicalMovieExport({controller,disabled}:{controller:SurgicalCo
     task.signal.addEventListener('abort',cancel,{once:true});
     try {
       const opened=await record({command:'begin',caseHash:initial.caseHash,branchId:initial.branchId});
-      if(typeof opened!=='string'){setMessage('');return;}
-      id=opened;check();
+      if(!opened||typeof opened==='object'&&!('positions' in opened)){setMessage('');return;}
+      id=typeof opened==='string'?opened:opened.id;
+      const positions=typeof opened==='string'?Array.from({length:steps},(_,i)=>i):opened.positions;
+      if(!positions.length||positions.some((n,i)=>!Number.isInteger(n)||n<0||n>=steps||(i>0&&n<=positions[i-1])))
+        throw Error('The requested movie actions are outside this branch or out of order.');
+      check();
       // Seed the recorder with a full timeline before compact frame responses.
       moved=true;
       if(!await latest.current.run('seek',{branchId:branch,position:0})) throw Error('Unable to open the initial recorded state.');
-      for(let position=0;position<steps;position++) {
+      for(const position of positions) {
         let frameCount=1;
         for(let frameIndex=0;frameIndex<frameCount;frameIndex++) {
           check();
@@ -79,7 +83,7 @@ export function SurgicalMovieExport({controller,disabled}:{controller:SurgicalCo
       check();setMessage('Encoding the observed replay…');
       const result=await record({command:'finish',id});
       id=null;
-      setMessage(typeof result==='object'&&result?'Exported '+result.captured+' engine observations · '+result.simulatedSeconds.toFixed(2)+' simulated s.':'Exported observed replay.');
+      setMessage(typeof result==='object'&&result&&'captured' in result?'Exported '+result.captured+' engine observations · '+result.simulatedSeconds.toFixed(2)+' simulated s.':'Exported observed replay.');
     } catch(error) {
       setMessage(task.signal.aborted?'Export cancelled.':String(error));
     } finally {

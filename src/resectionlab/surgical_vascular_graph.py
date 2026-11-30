@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import copy
 import math
+import sys
+from contextlib import contextmanager
+from contextvars import ContextVar
 import numpy as np
 from scipy.integrate import solve_ivp
 
@@ -16,10 +19,36 @@ PROPERTY = 'vascularGraphV1'
 SCHEMA = 'resectionlab.vascular-graph.v1'
 MODEL_VERSION = 'vascular-graph-v1'
 KINDS = ('artery', 'vein', 'sinus', 'uncertain', 'assumed-link')
+_VERIFIED_TRANSITION_SOURCE = ContextVar('vascular_transition_source', default=None)
 
 
 def enabled(engine):
     return PROPERTY in engine.scene.properties
+
+
+@contextmanager
+def _checked_transition_source(engine, check):
+    """Share source verification only inside one private transition candidate."""
+    if check is not None:
+        bridge = sys.modules.get(__package__ + '.desktop_bridge')
+        stock = getattr(bridge, '_stock_request_cancellation', None)
+        if stock is None or not stock(check):
+            token = _VERIFIED_TRANSITION_SOURCE.set(None)
+            try:
+                yield
+            finally:
+                _VERIFIED_TRANSITION_SOURCE.reset(token)
+            return
+    scene = engine.scene
+    scene.require_cache_source()
+    token = _VERIFIED_TRANSITION_SOURCE.set((engine, scene))
+    try:
+        yield
+    finally:
+        _VERIFIED_TRANSITION_SOURCE.reset(token)
+        if engine.scene is not scene:
+            raise ValueError('Source scene changed; construct a newly versioned scene before cached replay')
+        scene.require_cache_source()
 
 
 def _number(value, name, positive=False):
@@ -141,7 +170,9 @@ def validate(scene):
 
 def initialize(engine):
     if not enabled(engine): return None
-    engine.scene.require_cache_source()
+    owned = _VERIFIED_TRANSITION_SOURCE.get()
+    if owned is None or owned[0] is not engine or owned[1] is not engine.scene:
+        engine.scene.require_cache_source()
     if PROPERTY in engine.state: return engine.state[PROPERTY]
     validate(engine.scene); p = engine.scene.properties[PROPERTY]
     state = {'storageMm3': {n['id']: float(n['initialStorageMm3']) for n in p['nodes']},
@@ -174,7 +205,7 @@ def contact(engine, cells, dt, force_n, temperature=None):
                 row['contactedSourceCells'] = sorted(set(row.get('contactedSourceCells', ())) | mapped)
 
 
-def damage(engine, faces, dt=0., kind='transection'):
+def damage(engine, faces, dt=0., kind='transection', *, lumen_ports=None):
     _number(dt, 'damageDuration')
     if kind != 'transection': raise ValueError('VASCULAR_GRAPH_UNQUALIFIED_DAMAGE_KIND')
     s = initialize(engine); _idle(s); p = engine.scene.properties[PROPERTY]
@@ -199,33 +230,91 @@ def damage(engine, faces, dt=0., kind='transection'):
     # Validate the whole set before mutation. One oriented face per lumped edge.
     if len({edge['id'] for edge, _ in changes}) != len(changes):
         raise ValueError('VASCULAR_GRAPH_ONE_WOUND_FACE_PER_EDGE')
+    if lumen_ports is not None:
+        if len(changes) != 1 or len(lumen_ports) != 2:
+            raise ValueError('VASCULAR_GRAPH_REQUIRES_TWO_PORTS_FOR_ACCEPTED_LUMEN_CUT')
+        edge, _ = changes[0]
+        segment = next((r for r in engine.scene.properties.get('vesselLumenV1', {}).get('segments', [])
+                        if r['flowEdgeId'] == edge['id']), None)
+        if (segment is None or segment['id'] not in engine.state['vesselLumenV1']['cuts']
+                or any(port['lumenSegment'] != segment['id'] or port['lumenSide'] != i
+                       or port['cell'] not in segment['wallOwnerCells'] for i, port in enumerate(lumen_ports))):
+            raise ValueError('VASCULAR_GRAPH_UNBOUND_LUMEN_PORTS')
     identifiers = {'vascular:' + e['id'] + ':' + str(side) for e, _ in changes for side in (0, 1)}
     if identifiers.intersection(source['id'] for source in engine.state['sources']):
         raise ValueError('VASCULAR_GRAPH_SOURCE_ID_COLLISION')
+    bleeding = 'vesselBleedingV1' in engine.scene.properties
+    explicit_lumens = {row['flowEdgeId'] for row in engine.scene.properties.get('vesselLumenV1', {}).get('segments', [])}
     for e, face in changes:
         s['edges'][e['id']]['cutFace'] = list(face)
         for side, (node, cell, leak) in enumerate(zip((e['from'], e['to']), face, e['woundConductanceMm3PerPaS'])):
+            physical = {} if lumen_ports is None else lumen_ports[side]
+            cell = physical.get('cell', cell)
+            leak = physical.get('conductanceMm3PerPaS', leak)
             identifier = 'vascular:' + e['id'] + ':' + str(side)
             s['ports'][identifier] = {'edge': e['id'], 'node': node, 'cell': cell, 'conductanceMm3PerPaS': float(leak),
                 'sealFraction': 0., 'compressionFraction': 0., 'coagulationDose': 0.,
-                'openedAtSeconds': s['elapsedSeconds'], 'generatedMm3': 0.}
+                'openedAtSeconds': s['elapsedSeconds'], 'generatedMm3': 0., **physical}
+            if bleeding and e['id'] not in explicit_lumens:
+                from .surgical_vessel_bleeding import segment_of
+                if segment_of(engine.scene, [cell])[0] >= 0:
+                    # vesselBleedingV1 bleeds this segment; the port must not emit twice.
+                    s['ports'][identifier].update(conductanceMm3PerPaS=0., supersededBy='vesselBleedingV1')
             engine.state['sources'].append({'id': identifier, 'kind': 'modeled-vessel-wound', 'modelVersion': MODEL_VERSION,
                 'cell': cell, 'rateMm3PerSecond': 0., 'emittedMm3': 0., 'reservoirMm3': 0.,
-                'bleedingActive': True, 'patent': False, 'exposure': 0.})
+                'bleedingActive': True, 'patent': False, 'exposure': 0.,
+                **({'lumenSegment': physical['lumenSegment'], 'lumenSide': side} if physical else {})})
+        lateral = s['ports'].get('vascular:' + e['id'] + ':lateral')
+        if lateral is not None and lumen_ports is not None:
+            from .surgical_vessel_lumen import lateral_kerf_side
+            side = lateral_kerf_side(engine, lateral['lumenSegment'])
+            lateral['stumpSide'] = side
+            if side is not None:
+                lateral['node'] = (e['from'], e['to'])[side]
 
 
-def coagulate(engine, cells, power, dt):
+def open_lateral_port(engine, edge_id, segment, cell, upstream, downstream, leak):
+    """A single outward aperture on an anatomically checked source lumen."""
+    s = initialize(engine); _idle(s)
+    edge = next(e for e in engine.scene.properties[PROPERTY]['edges'] if e['id'] == edge_id)
+    binding = next(r for r in engine.scene.properties['vesselLumenV1']['segments'] if r['id'] == segment)
+    geometry = engine.state['vesselLumenV1']['lateralBreaches'][segment]
+    identifier = 'vascular:' + edge_id + ':lateral'
+    if (binding['flowEdgeId'] != edge_id or geometry['cell'] != cell or cell not in binding['wallOwnerCells']
+            or s['edges'][edge_id]['cutFace'] is not None
+            or identifier in s['ports'] or any(src['id'] == identifier for src in engine.state['sources'])):
+        raise ValueError('VASCULAR_GRAPH_UNBOUND_LATERAL_PORT')
+    upstream, downstream, leak = (_number(v, 'lateralConductance', positive=True) for v in (upstream, downstream, leak))
+    physical = {'lumenSegment': segment, 'lumenLateral': True}
+    s['ports'][identifier] = {'edge': edge_id, 'node': edge['from'], 'cell': cell, 'conductanceMm3PerPaS': leak,
+        'endResistancePaSPerMm3': [upstream, downstream], 'sealFraction': 0., 'compressionFraction': 0.,
+        'coagulationDose': 0., 'openedAtSeconds': s['elapsedSeconds'], 'generatedMm3': 0., **physical}
+    engine.state['sources'].append({'id': identifier, 'kind': 'modeled-vessel-wound', 'modelVersion': MODEL_VERSION,
+        'cell': cell, 'rateMm3PerSecond': 0., 'emittedMm3': 0., 'reservoirMm3': 0., 'bleedingActive': True,
+        'patent': False, 'exposure': 0., **physical})
+
+
+def coagulate(engine, cells, power, dt, *, lateral=()):
     s = initialize(engine); _idle(s); p = engine.scene.properties[PROPERTY]
     dose = _number(power, 'power') * _number(dt, 'duration'); cells = set(cells)
+    side_edges = {row['edge'] for row in s['ports'].values() if row.get('lumenLateral') and row['lumenSegment'] in lateral}
     for edge in p['edges']:
-        if cells.intersection(edge['sourceCells']):
+        if edge['id'] not in side_edges and cells.intersection(edge['sourceCells']):
             row = s['edges'][edge['id']]; row['coagulationDose'] += dose
             row['occlusionFraction'] = min(1., row['coagulationDose'] / p['coagulationDose'])
     # Only a contacted stump is sealed; distal backbleeding remains possible.
     for port in s['ports'].values():
-        if port['cell'] in cells:
+        if _port_contact(port, cells, lateral, side_edges):
             port['coagulationDose'] += dose
             port['sealFraction'] = min(1., port['coagulationDose'] / p['coagulationDose'])
+
+
+def _port_contact(port, cells, lateral, side_edges):
+    if port.get('lumenLateral'):
+        return port['lumenSegment'] in lateral
+    # An exact sidewall contact takes priority over the shared coarse stump
+    # owner. A separate engagement remains available at that stump.
+    return port['edge'] not in side_edges and port['cell'] in cells
 
 
 def refresh_compression(engine):
@@ -271,18 +360,24 @@ def refresh_compression(engine):
             continue  # Passive compression already uses the accepted section.
         if params['jawOpeningMm'] > .5 or params['forceN'] == 0: continue
         cells = set()
-        for a, b, radius, part in envelopes(getattr(engine, 'tools', TOOLS)[slot['instrument']], params, slot['position'], slot['quaternion']):
+        capsules = envelopes(getattr(engine, 'tools', TOOLS)[slot['instrument']], params, slot['position'], slot['quaternion'])
+        for a, b, radius, part in capsules:
             if part != 'shaft': cells.update(engine.touched(a, b, radius))
         cells = sorted(cells)
         local = Rotation.from_quat(slot['quaternion']).inv().apply(_current_points(engine, cells) - slot['position']) if cells else []
         contacts = {c for c, v in zip(cells, local) if abs(v[0]) <= .35 + params['jawOpeningMm']/2
                     and abs(v[1]) <= .35 and -params['depthMm']-.35 <= v[2] <= .35}
+        lateral = ()
+        if any(port.get('lumenLateral') for port in s['ports'].values()):
+            from .surgical_vessel_lumen import lateral_electrode_contacts
+            lateral = lateral_electrode_contacts(engine, capsules)
+        side_edges = {row['edge'] for row in s['ports'].values() if row.get('lumenLateral') and row['lumenSegment'] in lateral}
         for e in p['edges']:
-            if contacts.intersection(e['sourceCells']):
+            if e['id'] not in side_edges and contacts.intersection(e['sourceCells']):
                 fraction = min(1., params['forceN'] / closing_force.get(e['id'], p['compressionForceN']))
                 row = s['edges'][e['id']]; row['compressionFraction'] = max(row['compressionFraction'], fraction)
         for port in s['ports'].values():
-            if port['cell'] in contacts:
+            if _port_contact(port, contacts, lateral, side_edges):
                 fraction = min(1., params['forceN'] / closing_force.get(port['edge'], p['compressionForceN']))
                 port['compressionFraction'] = max(port['compressionFraction'], fraction)
 
@@ -308,19 +403,57 @@ def _wound_flow(port, pressure, clot_rate, time):
             * math.exp(-clot_rate * (time-port['openedAtSeconds'])) * max(0., pressure))
 
 
+def _lateral_fluxes(port, pressure_a, pressure_b, axial_g, clot_rate, time, stump=None):
+    """Eliminate the pressure of a zero-storage junction using flow balance."""
+    leak_g = _wound_flow(port, 1., clot_rate, time)
+    ru, rd = port['endResistancePaSPerMm3']
+    if 'stumpSide' in port:
+        side = port['stumpSide']
+        if side is None:   # The transection kerf has physically consumed this outlet.
+            return 0., 0., None
+        local_r = (ru, rd)[side]
+        terminal_pa = (pressure_a, pressure_b)[side]
+        # Recover the downstream branch of the stump's effective conductance
+        # with its independently applied treatment factors. A closed stump
+        # still permits outflow at the earlier side opening.
+        total_g = _wound_flow(stump, 1., clot_rate, time)
+        distal_g = total_g/(1.-total_g*local_r)
+        local_pa = terminal_pa/(1.+local_r*(distal_g+leak_g))
+        return 0., leak_g*local_pa, distal_g*local_pa
+    if axial_g == 0.:
+        return 0., 0., None
+    proximal_g = axial_g*(ru+rd)/ru
+    distal_g = axial_g*(ru+rd)/rd
+    local_pa = (proximal_g*pressure_a+distal_g*pressure_b)/(proximal_g+distal_g+leak_g)
+    return distal_g*(local_pa-pressure_b), leak_g*local_pa, None
+
+
+def _lateral_outlets(ports, edge_ids):
+    """Pre-bind at most one lateral outlet per axial flow edge."""
+    indices = {key: i for i, key in enumerate(ports)}
+    return [(indices[key], row, edge_ids[row['edge']],
+             indices[key.rsplit(':', 1)[0] + ':' + str(row['stumpSide'])]
+             if row.get('stumpSide') is not None else None)
+            for key, row in ports.items() if row.get('lumenLateral')]
+
+
 def tick(engine, dt):
     s = initialize(engine); _idle(s); p = engine.scene.properties[PROPERTY]
     _checked_sources(engine, s)
     dt = _number(dt, 'duration')
     if dt == 0: return
     nodes = p['nodes']; edges = p['edges']; bounds = p['boundaries']; regions = p['regions']
+    from .surgical_vessel_lumen import unsupported_flow_edges
+    unsupported = unsupported_flow_edges(engine)
     ids = {n['id']: i for i, n in enumerate(nodes)}; n = len(nodes)
     compliance = np.array([r['complianceMm3PerPa'] for r in nodes])
-    conductance = np.array([_edge_conductance(e, s['edges'][e['id']]) for e in edges])
+    conductance = np.array([0. if e['id'] in unsupported else _edge_conductance(e, s['edges'][e['id']]) for e in edges])
     a = np.array([ids[e['from']] for e in edges], int); b = np.array([ids[e['to']] for e in edges], int)
     edge_ids = {e['id']: i for i, e in enumerate(edges)}
     ports = sorted(s['ports']); port_rows = [s['ports'][k] for k in ports]
     port_nodes = np.array([ids[r['node']] for r in port_rows], int)
+    lateral = _lateral_outlets(dict(zip(ports, port_rows)), edge_ids)
+    unavailable_ports = [i for i, row in enumerate(port_rows) if row['edge'] in unsupported]
     # State: storage, signed boundary in/out, each wound integral, each region's
     # supply/drainage deficit. All ledgers are integrated with the same solution.
     wound_start = n+2; region_start = wound_start+len(ports)
@@ -328,8 +461,18 @@ def tick(engine, dt):
 
     def fluxes(t, y):
         pressure = y[:n] / compliance; q = conductance * (pressure[a]-pressure[b])
-        wound = np.array([_wound_flow(r, pressure[i], p['clotRatePerSecond'], s['elapsedSeconds']+t)
+        time = s['elapsedSeconds']+t
+        wound = np.array([_wound_flow(r, pressure[i], p['clotRatePerSecond'], time)
                           for r, i in zip(port_rows, port_nodes)])
+        for port_i, port, edge_i, stump_i in lateral:
+            if port['edge'] in unsupported:
+                continue
+            q[edge_i], wound[port_i], stump_flow = _lateral_fluxes(port, pressure[a[edge_i]], pressure[b[edge_i]],
+                conductance[edge_i], p['clotRatePerSecond'], time, port_rows[stump_i] if stump_i is not None else None)
+            if stump_i is not None:
+                wound[stump_i] = stump_flow
+        if unavailable_ports:
+            wound[unavailable_ports] = 0.
         return pressure, q, wound
 
     def derivative(t, y):
@@ -341,6 +484,8 @@ def tick(engine, dt):
         np.add.at(out, port_nodes, -wound); out[wound_start:region_start] = wound
         for k, r in enumerate(regions):
             for j, key in enumerate(('supply', 'drainage')):
+                if unsupported and any(item['edge'] in unsupported for item in r[key]):
+                    continue
                 delivery = sum(item['direction'] * q[edge_ids[item['edge']]] for item in r[key])
                 target = r['referenceSupplyMm3PerSecond' if j == 0 else 'referenceDrainageMm3PerSecond']
                 out[region_start+2*k+j] = max(0., target-max(0., delivery))
@@ -373,6 +518,9 @@ def tick(engine, dt):
     for k, r in enumerate(regions):
         row = s['regions'][r['id']]
         for j, key in enumerate(('supply', 'drainage')):
+            if unsupported and any(item['edge'] in unsupported for item in r[key]):
+                row[key+'Mm3PerSecond'] = None
+                continue
             amount = max(0., float(y[region_start+2*k+j])); title = key + 'Deficit'
             row[title+'Mm3'] += amount
             row[title+'Seconds'] += amount / r['referenceSupplyMm3PerSecond' if j == 0 else 'referenceDrainageMm3PerSecond']
@@ -457,23 +605,28 @@ def consequence_evidence(engine):
                 'territoryStatus': 'unknown', 'regions': {}, 'segments': {}}
 
     state = initialize(engine)
+    from .surgical_vessel_lumen import unsupported_flow_edges
+    unsupported = unsupported_flow_edges(engine)
     profile = engine.scene.properties[PROPERTY]
     storage = state['storageMm3']
     initial_storage = {node['id']: node['initialStorageMm3'] for node in profile['nodes']}
     pressure = {node['id']: storage[node['id']] / node['complianceMm3PerPa'] for node in profile['nodes']}
     elapsed = state['elapsedSeconds']
     segments = {}
+    conductance = {}
     for edge in profile['edges']:
         edge_id = edge['id']
         row = state['edges'][edge_id]
+        hydraulic = edge_id not in unsupported
+        conductance[edge_id] = _edge_conductance(edge, row) if hydraulic else 0.
         segments[edge_id] = {
             'kind': edge['kind'], 'source': edge['source'],
             'sourceCells': list(edge['sourceCells']), 'sourceFace': list(edge['sourceFace']),
             'from': edge['from'], 'to': edge['to'],
             'supplyRole': 'unknown',
-            'continuity': 'intact' if row['cutFace'] is None else 'severed',
+            'continuity': ('intact' if row['cutFace'] is None else 'severed') if hydraulic else 'source-wall-support-incomplete',
             'compressionFraction': row['compressionFraction'], 'occlusionFraction': row['occlusionFraction'],
-            'signedFlowMm3PerSecond': _edge_conductance(edge, row) * (pressure[edge['from']]-pressure[edge['to']]),
+            'signedFlowMm3PerSecond': conductance[edge_id] * (pressure[edge['from']]-pressure[edge['to']]) if hydraulic else None,
             'wounds': [],
         }
         if engine.scene.properties.get('gliomaMaterialsV1', {}).get('vesselMotionModel'):
@@ -481,14 +634,36 @@ def consequence_evidence(engine):
                         'stretchResistanceRatio', 'acceptedLumenResistanceRatio', 'contactedSourceCells'):
                 if key in row:
                     segments[edge_id][key] = copy.deepcopy(row[key])
+    clot = profile['clotRatePerSecond']
+    wound_flows = {key: (_wound_flow(port, pressure[port['node']], clot, elapsed) if port['edge'] not in unsupported else None)
+                   for key, port in state['ports'].items()}
+    for key, port in state['ports'].items():
+        if not port.get('lumenLateral') or port['edge'] in unsupported:
+            continue
+        edge_id = port['edge']
+        view = segments[edge_id]
+        side = port.get('stumpSide')
+        stump_id = key.rsplit(':', 1)[0]+':'+str(side) if side is not None else None
+        q, lateral_flow, stump_flow = _lateral_fluxes(port, pressure[view['from']], pressure[view['to']],
+            conductance[edge_id], clot, elapsed, state['ports'].get(stump_id))
+        wound_flows[key] = lateral_flow
+        view['signedFlowMm3PerSecond'] = q
+        if 'stumpSide' not in port:
+            view['proximalSignedFlowMm3PerSecond'] = q+lateral_flow
+        elif stump_id is not None:
+            wound_flows[stump_id] = stump_flow
     for port_id, port in sorted(state['ports'].items()):
         segments[port['edge']]['wounds'].append({
             'id': port_id, 'node': port['node'], 'cell': port['cell'],
             'sealFraction': port['sealFraction'], 'compressionFraction': port['compressionFraction'],
             'generatedMm3': port['generatedMm3'],
+            **({'outletRasMm': list(port['outletRasMm']), 'lumenSide': port['lumenSide']}
+               if 'outletRasMm' in port else {}),
             **({'acceptedLumenOpeningFraction': port['acceptedLumenOpeningFraction']}
                if 'acceptedLumenOpeningFraction' in port else {}),
-            'modeledFlowMm3PerSecond': _wound_flow(port, pressure[port['node']], profile['clotRatePerSecond'], elapsed),
+            **({'lumenLateral': True} if port.get('lumenLateral') else {}),
+            **({'mergedIntoTransection': True} if 'stumpSide' in port and port['stumpSide'] is None else {}),
+            'modeledFlowMm3PerSecond': wound_flows[port_id],
         })
 
     regions = {}
@@ -496,8 +671,9 @@ def consequence_evidence(engine):
         region_id = region['id']
         row = {**state['regions'][region_id], **copy.deepcopy(region)}
         for interface in ('supply', 'drainage'):
-            row[interface+'Mm3PerSecond'] = sum(
-                term['direction'] * segments[term['edge']]['signedFlowMm3PerSecond'] for term in region[interface])
+            flows = [(term['direction'], segments[term['edge']]['signedFlowMm3PerSecond']) for term in region[interface]]
+            row[interface+'Mm3PerSecond'] = (None if any(flow is None for _, flow in flows) else
+                                            sum(sign*flow for sign, flow in flows))
         row['storageMm3'] = sum(storage[node] for node in region['storageNodes'])
         row['storageChangeMm3'] = row['storageMm3'] - sum(initial_storage[node] for node in region['storageNodes'])
         regions[region_id] = row

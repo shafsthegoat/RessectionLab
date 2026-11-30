@@ -70,6 +70,21 @@ def _convexity_target(scene, memberships, targets):
     return {'name': 'Glioma core and margin', 'regions': parts, 'annotationHash': semantic_digest(parts)}
 
 
+def _operative_target(scene, memberships, targets):
+    # Any other operative scene binds its own tumour target regions, whatever
+    # its source class. Each region must still own exactly its source mask.
+    names = [region['name'] for region in targets]
+    if not names or memberships is None or not set(names) <= set(memberships):
+        raise ValueError('An operative practice target needs tumour target regions with source memberships.')
+    parts = []
+    for region in targets:
+        name = region['name']
+        if not np.array_equal(memberships[name], np.flatnonzero(scene.labels.ravel() == region['id'])):
+            raise ValueError('A tumour target mask differs from its engine membership.')
+        parts.append({'regionId': region['id'], 'name': name, 'annotationHash': scene.source['annotationHashes'][name]})
+    return {'name': ' and '.join(names), 'regions': parts, 'annotationHash': semantic_digest(parts)}
+
+
 def source_binding(engine, case_hash, snapshot, record):
     scene = engine.scene
     from .surgical_procedure_policy import PROPERTY, procedure_admission
@@ -97,7 +112,10 @@ def source_binding(engine, case_hash, snapshot, record):
     memberships = original_target_memberships(scene)
     targets = [r for r in scene.regions if r.get('target') and r['material'] == 'tumor']
     if engine._operative:
-        target_binding = _convexity_target(scene, memberships, targets)
+        # Only the frozen convexity phantoms keep their legacy binding, so
+        # their recorded practice checkpoints still verify.
+        target_binding = (_convexity_target if case_hash in CONVEXITY_CASES else _operative_target)(
+            scene, memberships, targets)
     else:
         if memberships is None or len(targets) != 1 or len(memberships) != 1:
             raise ValueError('Practice requires one bound treatment target.')
@@ -198,7 +216,7 @@ def metrics(engine, case):
         names = [r['name'] for r in engine.scene.regions if layers.get(r['name'], {}).get('kind') == 'brain']
         if engine._operative:
             brain = np.isin(engine.scene.labels, [r['id'] for r in engine.scene.regions
-                if layers.get(r['name'], {}).get('kind') in ('grayMatter', 'whiteMatter')])
+                if layers.get(r['name'], {}).get('kind') in ('grayMatter', 'whiteMatter', 'tract')])
         elif len(names) == 1:
             brain = case.compartments.get(names[0])
         elif case.semantic_hash == THERMAL and engine.scene.identity == CONTROLS[THERMAL][0]:

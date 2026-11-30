@@ -38,6 +38,359 @@ study keeps eight synthetic targets separate from its healthy anatomy.
 [Reproduce the desktop checks](fresh-patient-reproduction.md#desktop-workflow-and-smoke-test) ·
 [Resume the versioned migration](data-rebuild.md#native-study-migration).
 
+## Operative realism gap ledger
+
+**Paused on November 30, 2026.** The owner paused this work to speed up the engine first: a cold replay of the
+recorded 1,897-action operation takes more than four hours. The operation is incomplete: 22.7 percent of the tumour is
+removed, haemostasis is recorded to action 1,897, and the engine's readiness law refuses closure. No gap below has been
+accepted or deferred by the owner, and the final films, latency gate and attending review have not been run. The
+[resume guide](operative-rehearsal-resume.md) gives the exact state, the gap ledger as of the pause, the specified next
+engine batch, the engine-speed evidence and where the files are. The dated ledgers below record earlier iterations and
+are true only of the runs they name.
+
+Work on branch `shaf/surgical-realism` aims at one complete, realistic rehearsal,
+positioning to closure. The needs it serves (N1–N7) are listed in the
+[surgeon rehearsal guide](surgeon-rehearsal.md#what-the-surgeon-needs-the-night-before).
+The integration case is EDEN2020 CTRL_1277, synthetic tumour 02 on an acquired
+healthy host. The healthy T1 is acquired. The rehearsal changes the T1 signal
+inside generated compartments and resamples the image on a 1 mm grid. The
+skull, cortex, vessel candidates and tract memberships are estimates. The tumour
+is generated and the dura and epidural
+plane are assumed. No reviewed tumour-patient procedure declaration was found.
+The 368-row integrated catalog reports no subject with matched tumour MRI, skull
+CT and dedicated angiography. The newer restricted EDEN collection has tumour
+imaging and 29 native TOFs, but its 30 native study manifests have no procedure
+declaration. See the [admission contract](supratentorial-procedure-policy.md).
+The November 27 owner decision allows manual practice on prepared reconstructions
+and removes the source-class blanket refusal for search. The procedure-specific
+bindings and evidence checks still apply. [Iteration 06 results and outstanding gates](#solid-tissue-and-vessel-wall-inspection)
+
+**Recovered comparison, November 28, 2026.** The `run-z12` job continued after
+the last progress message in Claude. The portable package under
+`testcases/outputs/surgical-realism-20261127/run-z12/` has SHA-256
+`8434939893ad69848f917b513e2d6a5ea5007c3803fdcc7bcab259310ca78723`.
+Its recorded uncached replay reproduced 2,928 actions and its closed endpoint
+`b1baa10ae5cd93c18465bba57555655a2887b80a93f2b92219d39d8557c9fbcb`.
+A fresh bridge process returned that same endpoint in 20 min 59 s. The reopen
+script shared the development verifier's disk cache. The case begins with
+inspection of an already positioned head. It ends with both tools outside,
+the cottonoid retrieved, dura and scalp closed, and the bone fixed.
+A separate hidden 1440 × 900 desktop subsequently opened the same saved
+episode from a verified empty cache. Launch to its first rendered overview
+took 23 min 41 s. This includes desktop and rendering startup.
+
+| Gap and surgeon need | Implementation and tests before continuation | Enabled and exercised in the recovered episode | Visual evidence and open issue |
+| --- | --- | --- | --- |
+| 1. Injury and guards (N4, N7) | Opt-in injury events and guarded controls have focused tests. | The host records 910 partial actions. No injury profile is declared. | Separate scenario captures exist. Injury and guarded refusal still need a matched demonstration on this host. |
+| 2. Observations (N6, N7) | The engine supports a navigation pointer and a privileged evaluation channel. | No pointer profile. The treatment script read exact residual material labels. | Earlier scenario stills do not establish operator-visible uncertainty here. |
+| 3. Operative shift (N6) | An opening-dependent shift scenario is implemented separately from local deformation. | No shift profile or recorded patient-position action. | There is no shift observation in this episode. Corresponding intraoperative scans for this synthetic tumour do not exist. |
+| 4. Bleeding and haemostasis (N5) | Separate scenario tests cover perfused vessel segments, wound flow and tumour-bed ooze. | No bleeding profile, wound or generated blood. The 20 mm³ added to the field was irrigant. | Cottonoid and suction actions can be verified. The recorded episode lacks an active bleed. |
+| 5. Functional risk and stopping (N2, N7) | Named tract estimates, stimulation observations and structure-specific harm accounting exist. | Mapping was UNKNOWN. Aspiration included 456 mm³ assigned to four tract estimates. A response-size budget skipped 125 planned strokes. | No observed functional stopping decision was recorded. Neurological outcome and vascular territory remain UNKNOWN. |
+| 6. Complete workflow and removal (N1–N3) | Source-resolution scalp, skull and brain surfaces, cut faces, tool actions and closure exist. | Of 13,696 mm³ of tumour, 9,522 mm³ was aspirated and 4,174 mm³ remained. Non-target removal was 2,680 mm³ aspirated and 1,361 mm³ drilled. | The polished microscope stills show an earlier opening. The dural edge is continuous, the leaf sits upright, and the field is dry. Progressive bone rendering and picking need verification before lift. |
+| 7. Instruments and bimanual work (N4, N5) | Selective CUSA and suction traction exist in opt-in profiles. | This scene uses CUSA V3. Low-power wall passes removed 229 mm³ target and 1 mm³ non-target. The assistant was parked through aspiration. | Pressure-dependent release and bimanual counter-traction remain unverified here. |
+| 8. Interaction and native execution (all) | Verified reopen and compiled numerical kernels support the Python-authoritative operative scene. | Total tool travel was 25,289 mm. The recorded script spent 7,348 s inside bridge steps. | The historical 89.9/247.1 ms median/p95 is input-to-visible on a smaller control. The host's 647/1,732 ms is bridge-step timing on an earlier action set. |
+
+On November 28, a fresh hidden 1440 × 900 desktop measured a median/p95 of
+264.25/969.60 ms from 24 trusted guided-action clicks to the GPU fence of the
+matching accepted frame on the intact host. Seventeen scalp-cut commands took
+258.90/1,039.70 ms. The initial observation and tool preparation account for the
+other seven commands. All 24 state IDs matched the recovered sequence. This is
+a capture-free opening-prefix benchmark on an M2 Pro with 16 GiB, DPR 1.
+Its receipt is under `testcases/outputs/surgical-realism-20261128-continuation/interaction/`.
+
+The November 21 package has a separate 427-action audit and 28 of 523 mm³ target
+removed. Its scalp-scout film shows the stepped incision through the last 12
+seconds. Its contact-preflight film shows a retractor against a separate block
+control. Neither film depicts the entire saved operation. The HDD timeline is
+`qc/surgical-realism-20261127/`. Entry 02 contains stills at both sizes.
+Its promised short film is absent.
+
+**Tests on the November 28 integration source.** The new scene uses the same
+entry and tumour. Its case hash is
+`be9ac282dc8aeeb73d30a54f9baeb6c1535e98d9b71e29f16d34106ca8276a0d`.
+The eight gaps above describe the recovered episode. On the new scene:
+
+- **Injury and guards (N4, N7).** A separate matched control replayed the
+  first eight opening actions and reused the first incision path with an
+  inactive instrument. Guarded mode stopped at 10.8% with zero damage.
+  Injury mode accepted the motion and charged 53 mm³ of laceration and
+  5 mm³ of contusion, with zero target treatment credit. Each arm reproduced
+  its own endpoint. These are model outputs on the same anatomy under the
+  respective injury declarations. They are separate from the main operation.
+- **Corridor and exposure (N1–N3).** The new anatomical mask includes 3,057
+  intratumoural working-grid cells in the arcuate estimate. A registered
+  probe over one such cell reports zero anatomical distance and UNKNOWN
+  function. In the new opening the surgeon actually positions the head and
+  raises the bone flap. A previous attempt halted because local deformation
+  put reflected scalp back into the kerf. Correcting transformed-body ownership
+  completed the same stroke in both numerical backends. The original placement
+  and the absent-revision replay are covered by a regression control.
+
+**Iteration 04 material-frame rehearsal and controls.** This CTRL_1277 source uses
+case hash `5396f6c055c45a60a20e34e6f836eec6bbecb898d93d0a4a180e38f56e457161`.
+The earlier exclusive-body scene above and the recovered closed episode are
+separate recordings. The new branch reached its closed and counted endpoint at action 459. Its saved package hash is
+`c4b9a191fb2f30a7e67b5ff3321c703629e6ed991d11e3a117a66c27fe83941a` and endpoint is
+`abcddd630efdd6fac44d691d814e69bd595c8679c8b48b3eb00dc6cebf801310`.
+A fresh desktop bridge replayed all 459 inputs from an empty verification cache
+in 892.54 s. A separate process loaded the signed result in 4.84 s. Both
+returned the same ordered history digest
+`6ceec3ec151af3792a9f6fb896b1ab46395bd46ad3846930fceeab751ecfcde0`.
+The times cover case loading and surgical inspection on the local SSD. A forced-reference numerical replay matched all 460 boundary states, accepted and partial actions, events and the full terminal snapshot against the recording made with compiled geometry.
+
+The following evidence has been checked on November 28.
+
+| Gap | Implemented and exercised | Inspection and outstanding evidence |
+| --- | --- | --- |
+| 1. Consequences | The inactive-tool control above gives different physical outcomes in guarded and injury mode. The treatment probes also expose harm from inactive travel. | An earlier Frazier approach to the tumour bed caused 40 mm³ of new modeled laceration on its first descent. A later route on that identical state approached a reachable surface without new injury. In the complete operation, suction countertraction at action 351 produced 1 mm³ of modeled cortical contusion, with no laceration or vessel injury. |
+| 2. Observations | The operative HUD and the entry and margin policy use measured surface columns, the reported preoperative pointer position and registered tract estimates. The exact state stays available for replay and teaching audit. | In the opaque microscope, a genuinely exposed simulated rim preserves its surface geometry. Ordinary optics withhold its planning colour and the derivative MRI’s synthetic lesion brightness across the cortical field and cavity. Both remain inspectable in the registered source views. The true residual and local shift are unavailable to the operator. Commanded physical coordinates and reported image coordinates reveal the rigid discrepancy at a sampled point. The generated host is ineligible for the acquired-case RL benchmark because a required brainstem annotation is missing. |
+| 3. Shift | At action 286 the same two visible columns had moved 1 mm over 7.15 s. The repeated survey, pointer and stimulation sampled the revised entry before the first aspiration. The observed difference was then 0 mm over 6.45 s. | This is a change in cortical height at two fixed columns. CSF loss and the patient's response remain UNKNOWN. The opening-driven scenario also shifts with zero fluid removal. |
+| 4. Bleeding | Tumour-bed ooze and mixed-fluid optics are active. In a failed earlier treatment, four bipolar attempts delivered no tissue effect. The last 20 s observation rose from 6.85 to 9.86 mm³ within the inspection patch. The branch stopped before closure. | The modeled tissue bled despite the treatment labels. Discrete source perfusion, patient-specific flow and the amount of blood in any mixed-fluid collection remain unmeasured. At action 372 the surgeon placed one retained topical haemostat at an observed site. It controlled 5 of 17 ooze sites. The exposed patch still gained 0.850 and 0.830 mm³ in successive 20 s observations. At closure cumulative modeled loss was 10.03 mm³ and the remaining rate was 0.0551 mm³/s. Bleeding under the pad was UNKNOWN to the operator. A separate matched scissors control at action 286 divided an exposed but unclassified angiographic component. Three of 24 sampled columns became obscured on the active arm. The inactive arm remained clear. Modeled active loss was 353.89 mm³ under the assumed arterial law and 40.36 mm³ under its venous alternative. Almost all observed fluid concentrated in one model column. |
+| 5. Function and stopping | The new entry decision records redirection after movement and continuation after repeat navigation and stimulation. The predicted rim depth changed from 6.5 to 5.5 mm. | A registered proximity is an anatomical estimate. Stimulation supplies no patient language or motor response on this host. The recorded stop at action 380 cites the sampled inner wall, uncompensated navigation, absent functional evidence and observed fluid gain. Neurological outcome is UNKNOWN. |
+| 6. Full workflow | The new branch starts with actual head positioning. Two-size matched films of the recovered anatomy show accepted scalp edges, the progressive burr hole and the kerf before lifting the flap. | The older full film has an upright dural leaf and a poorly visible cavity wall. The new branch sampled 8 mm³ of rim and 71 mm³ of non-target brain, left 13,688 mm³ of generated tumour, and reclosed dura, bone and scalp. An independent review of both complete 118 s edits found a small angular cavity, poor visual depth cues and a stiff reflected dural leaf. The uncached reference replay matched all 460 states. |
+| 7. Instruments | Material-frame selective CUSA, suction hold and zero-vacuum release have matched source controls. A dedicated withdrawal avoided collateral damage caused by passive motion through tissue. The new operator contact test reports simulated bilateral bipolar engagement at zero power. | A one-cell suction hold changes a local displacement in the control. It supplies no measured tactile feedback or validated patient tissue response. The older placement failed contact at each of its four candidate sites. In the new branch, the left hand held two cells during the right CUSA pass, peak modeled reaction 0.943 mN. Zero vacuum released both. The low-power pass earned no additional tumour removal. A boundary-by-boundary check placed the stationary left and working right tips 7.22 mm apart in their recorded positions. The suction spring on this branch counts local displacement only. Its recorded load omits the last increment of global settling during action 356. Applying that increment to the recorded configuration gives 31.72 mN against a 16.75 mN vacuum limit. Release in a re-solved configuration requires a separate control. |
+| 8. Interaction | With 18 trusted manual initiations per arm on the same recorded host, median/p95 input-to-visible was 199.7/238.5 ms before and 199.7/238.8 ms after the incision rendering change. On the new source the paired 25-input sequence measured 340.4/941.6 and 339.2/929.8 ms. | Held-proposal p95 rose from 216.4 to 310.1 ms. The 17 new-source scalp inputs rose from 327.5/1,249.0 to 329.3/1,341.9 ms. These intermediate regressions remain in the comparison. The delivered transport brought held-proposal p95 to 210.2 ms. The new-source 25-input and 17-scalpel median/p95 were 319.0/871.7 and 309.7/1,222.7 ms. A separate recovered-host 24-input p95 was 760.0 ms against frozen controls of 969.6 and 750.5 ms. The authoritative solver uses Python with C++ geometry on supported paths. [Rehearsal performance](rehearsal-performance.md) |
+
+The drive timeline `qc/surgical-realism-20261127/` preserves the recovered
+2,928-action episode under `2026-11-28-03-recovered-episode/`. The complete
+459-action episode, paired 36-excerpt films, source MRI key, three recorded
+decisions with readable evidence, clinician packet and independent AI proxy
+review are under `2026-11-28-04-corridor-rehearsal/`. All 331 payload files
+were read back and hashed after copying. The manifest SHA-256 is
+`76262a69ddacbbedac6590e7de977cc586f1df25f2dd25daf9662d865644e0ad`.
+The proxy scored opening 3, resection 3, haemostasis 2, tissue behaviour 2
+and instruments 3 out of 5. The two visible shafts give little evidence of
+the assistant's tissue purchase, and the exposed rim alone gives little
+evidence about bleeding under the dressing. The compact preoperative scan
+has overlapping provenance and scale labels.
+
+**Shift-aware suction on the same operation.** Iteration 05 shares every
+action and state through 349 with iteration 04. The new left-hand grip at 350
+continues to load its spring when the tissue settles during the right-hand
+CUSA stroke. The operator can see the simulated grip and its release reason
+in the observed readout. Force, hidden cell identities and the exact
+remaining target belong to the simulator debrief. The head and gravity
+setting, generated lesion, healthy anatomy and public mapping evidence stay
+the same across the comparison. Only the structural T1 is an observed image
+reference inside this portable package. Its MRA-derived vessel references
+are estimates. The synthetic case has no tumour-patient procedure declaration
+or training admission.
+
+Under the same movement, the revised 20% vacuum grip reached 5.265 mN
+against its assumed 16.754 mN limit and remained engaged. The operator
+deactivated the suction at 357 and withdrew both tools. In a separately saved
+control, changing only aspiration to 5% lowered the limit to 4.188 mN. The
+grip released during action 356 and the engine assigned a two-cell cortical
+avulsion. The scripted operator received the completed action about 9.85
+simulated seconds later. The observed release and model injury describe the
+assumed suction law. A patient's tissue-failure load is unknown.
+
+The operator inspected the covered centre, then twice measured the exposed
+edge before stopping resection at action 379. The two 20 s intervals gained
+0.850 and 0.831 mm³. The 458-action branch then completed closure. Twelve of seventeen
+tumour-bed ooze sites still emitted at closure, with 9.957 mm³ cumulative
+model blood loss and a final rate of 0.0551 mm³/s. Haemostasis beneath the
+dressing remained unknown. The episode sampled 8 mm³ of generated rim and
+removed 71 mm³ of access brain. Neither the unchanged 13,688 mm³ residual
+nor the hidden flow rate was available to the operator. The saved case
+SHA-256 is `438617888d964db360f161a385340955031f4b86768e22e1d45544dbb7dd74b0`.
+
+The forced-reference replay reproduced all 459 boundary states, the ordered
+actions and the complete closure snapshot. The two 118 s native recordings
+show 47 excerpts from positioning through closure at 1440 × 900 and 1050 × 720.
+The oblique view of action 356 shows both shafts and the sampled cortical lip.
+The 20% and 5% fields appear nearly identical. The visible grip readout reports
+the different outcomes. The two contused cells in the lower-vacuum trial can
+be identified in the simulator debrief. On the compact view the grip readout
+obscures the end of the previous surface observation at actions 350, 351, 356
+and 357. The separately captured stop panel at 379 shows the covered centre,
+recurrent edge fluid and uncertainty under the dressing.
+
+Iteration 05 is on the research drive under
+`qc/surgical-realism-20261127/2026-11-28-05-shift-aware-rehearsal/`.
+All 360 payload files passed readback. The independent AI proxy scored
+opening 3, resection 2, haemostasis 2, tissue behaviour 2 and instruments 3
+out of five. It could follow the bone lift and the decision to stop, but
+could not identify the inner-wall tissue, verify suction purchase or judge
+refill directly from the field. No clinician score is available. The
+pooled guided median and p95 improved against the contemporaneous control,
+while the scalp-only p95 rose 9.5 ms. The latency and face-validity gates
+remain open. [Timing protocol and results](rehearsal-performance.md)
+
+### Solid tissue and vessel wall inspection
+
+Iteration 06 uses the same
+healthy host and generated tumour. Its material section samples accepted
+occupancy in RAS millimetres. A through-hole exposes the material behind it.
+In the hidden desktop at both review sizes, the pilot centre picked cortical
+bone at action 106 and became an open sample at 119. The engine had removed
+58 mm³ of bone by that point. The preoperative MRI still shows the source
+anatomy. The corrected 1050 × 720 layout keeps the inset above the hole.
+On the accepted deep section at actions 267 and 325, 171 sample points
+changed from solid to open while 26 neighbouring points remained solid.
+The operation removed 60 mm³ of cortex, 11 mm³ of white matter and 8 mm³
+of generated tumour rim. Returning the flap did not refill the burr hole.
+
+The registered angiographic fit contains 536 paths. The first derivative
+assigned a model bore and an assumed wall to 260 paths. A shaft brushing
+the distal end of path 521 at action 123 recorded a contusion in a source
+cell more than 4.6 mm away. The fitted end had no local wall owner. That
+459-action run is retained as a regression control. The corrected derivative
+declares `localWallSupportRevision: 1` and has case hash
+`f2a8b3b38efc8d1e154fe3797942e188c5d9a7cfe78c5b592787117332668ccd`.
+The anatomy, physical frame and selected pressure experiment are identical.
+The corrected operation finished at action 459, with 447 fully accepted
+and 12 partial actions. Its package SHA-256 is
+`8f0d2d05f9f89e163f9b9e3edc4e8f5a21d4258075e9e34c14bdccc0d2b13d4f`.
+Its terminal state is `b7c7eb9707fde1174e913fc1e871800879d25b27e1a5ea837ceaec5a01cf6ca2`.
+No fitted vessel was wounded in that operation. Local source evidence
+supports a modeled bore on portions of 258 paths. Only path 494 has assigned
+pressures, over an interval of 2.932 mm. In a separate control, opening its
+sidewall delivered 0.585 mm³ into the visible field while downstream flow
+continued. A differently aimed cut divided the same vessel and stopped axial
+flow. Both cut ends faced occupied tissue, so their combined 65.375 mm³
+remained in outlet reservoirs. The inactive sidewall control injured a
+neighbouring coarse vessel cell and cannot establish an injury-free field.
+Patient blood flow, wall thickness and downstream territory remain unknown.
+The forced-reference replay matched the signed actions, all 460 boundary
+states and the full terminal snapshot. A fresh C++ desktop bridge reproduced
+the ordered history `1b8ff2bfbedd18d85d6b76d03c25cf48a97352a34826a27b5424fc5c326ec087`
+from an empty cache in 993.84 s. A second process reopened the same case in
+5.51 s with two authenticated cache hits. The two 118 s films show 48
+matching excerpts. Both reviewers inspected the entire sequence. In the
+ordinary microscope the source-bound vessel has a continuous exterior
+across the coverage transition at actions 304 and 332. A detached distal
+source estimate remains unresolved. In the separate inspection plane,
+eight wall picks surround an open centre. The drilled skull and excavated
+brain likewise retain a pickable floor or neighbouring material. The
+microscope at the sampled inner wall still gives little indication of which
+tissue is present, whether the suction tip has purchase, or how much fluid
+is returning at the dressing edge.
+[Vessel geometry and pressure experiment](vascular-graph.md#hollow-vessels-in-the-ctrl_1277-research-rehearsal)
+
+Two contact checks qualify those images. During flap transport at actions
+182–185 the visible holder remains at least 1.08 mm from the transported
+bone surface. At action 182 the separation projects to 13.6 pixels in the
+wide film and 10.9 in the compact film. The broader collision envelope
+admits the recorded grasp. At actions 304 and 327 the same unobscured axial
+sightline through the planned corridor reaches solid material 9 mm deeper
+after excavation. That comparison includes any tissue motion. The separate
+pale disc in the ordinary 327 image is retained generated rim. At 332
+the folded dura occludes the disc from the new camera angle.
+[Flap and jaw measurements](../testcases/outputs/surgical-realism-20261128-continuation/material-followup/bone-holder/renderer-geometry.json) · [Native depth readback](../testcases/outputs/surgical-realism-20261128-continuation/cavity-disc-audit/readback.json)
+
+| Gap | Evidence on the corrected rehearsal | Remaining limit |
+| --- | --- | --- |
+| 1. Injury and guards | A shaft contact at 123 no longer assigns an injury several millimetres from the tool. Suction countertraction at 351 produced a 1 mm³ cortical contusion. The earlier matched guarded/injury control above used the same host anatomy. | Tissue failure loads and clinical injury severity are unknown. |
+| 2. Observations | The operator surveyed the covered centre and the exposed edge independently. The stop record carries the measured edge fluid gain and identifies the covered field as unknown. The registered MRI and intraoperative material section remain individually labelled. | The surface observation cannot identify the blood fraction in mixed fluid or see through the dressing. |
+| 3. Brain shift | The complete operation uses opening-dependent shift. The pointer at 332 reported preoperative coordinates. Ray tests on the operated cavity recover shifted source tissue at both window sizes. | The host has no corresponding intraoperative scan for this generated tumour. |
+| 4. Bleeding and haemostasis | The ordinary operation ended with 10.032 mm³ cumulative modeled blood loss and 12 active bed-ooze sites. The separate sidewall opening and complete cut above exercise different vascular outlets under assumed pressure. | Twelve sites still emitted a combined 0.0551 mm³/s at closure. The visible measurements establish neither haemostasis under the dressing nor individual vessel pressures. |
+| 5. Functional risk and stopping | Cortical and subcortical stimulation returned anatomy-only evidence. At 380 the operator stopped at the sampled inner wall after two 20 s observations of recurrent fluid. The exact residual was available in the debrief. | Local function, the true tumour boundary and the patient's neurological outcome remain unknown. |
+| 6. Opening, removal and closure | The signed history records positioning, incision, 1,361 mm³ drilled bone, transport and return of the flap, dural opening, corticotomy, aspiration, margin sampling and layered closure. The final count includes one dressing, four sutures and two anchors. | Bone and tissue occupy a 1 mm material grid. Interfaces in the magnified section are visibly stepped. The tumour and dura are synthetic. |
+| 7. Instruments and bimanual work | CUSA fragmented and aspirated 79 mm³. The left suction's spherical query created a modeled hold during the low-power pass. The assumed spring load reached 5.265 mN before release. The hands travelled 9,940.7 mm in aggregate across the operation. | At hold creation (#350), the closest corners of the two held cortical cells were 0.648 and 1.049 mm beyond the displayed suction mouth after continuous displacement. No adjacent retained cell intersected the bore or rim, either in continuously displaced geometry or on the accepted raster. The spherical query therefore recorded a hold across a gap. The spring force lacks patient-specific calibration. |
+| 8. Interaction and replay | The compiled annulus kernel and reference implementation agree on the three vascular control branches. In two hidden apps, seven actual guided clicks per arm reproduced the signed action and state and reached the matching microscope frame. Unedited guide actions preserve signed numeric types. | The geometry kernel uses C++, the procedure loop uses Python and the hydraulic solver uses SciPy. Cold verification of this 459-action package takes 16 min 34 s. |
+
+The fresh independent AI proxy scored opening **3/5**, resection **2/5**,
+haemostasis **2/5**, tissue behaviour **3/5** and instruments **3/5**.
+Tissue behaviour rose one point from iteration 05. The opening transferred
+a solid bone flap and exposed cortex. The clinical limitations were most
+apparent at the angular cavity wall, during suction contact, and during
+refill under partial occlusion. All five domains remain below the owner’s
+4/5 threshold. Patient-specific wall strength, intraoperative shift, functional
+margin and haemostasis beneath the dressing remain unmeasured. The five-page
+surgeon packet includes ten questions to assess those limits on the two films.
+[Rehearsal evidence](local-storage-ledger.md)
+
+The 96 matched opening clicks per build improved from 244.7/909.6 ms to
+229.9/852.4 ms median/p95. The scalp-only p95 increased 11.4 ms. The
+separate 25-click canonical control rose from 959.7 to 1,019.6 ms at p95.
+On the separate exposed-vessel comparison, the same seven requests on the
+05 and 06 material models took 1.061/8.994 s and 1.440/9.727 s median/p95.
+The physical outcome changed on one scissors application. Both the focal cost
+and the opening-tail increases remain open. A follow-up optimization of the
+06 wall-owner calculation reduced the exposed-vessel median/p95 from
+1.301/8.724 s to 1.144/8.074 s on a clean matched comparison and reproduced
+the same 293-action snapshot. The owner retained both the
+4/5 minimum in each realism domain and the input-to-visible no-regression gate.
+[Opening and exposed-vessel measurements](rehearsal-performance.md#opening-response-on-the-source-supported-lumen-release)
+
+The subsequently qualified capsule and JSON changes brought the recovered
+opening to 170.1 / 739.5 ms median / p95, versus 233.9 / 819.6 ms in the
+matched baseline. The scalp subset reached 169.3 / 1,011.1 ms versus
+220.5 / 1,069.9 ms. Both cleared their historical tail thresholds. The
+25-input canonical control still exceeded its best historical p95 by
+29.7 ms overall and 7.2 ms for scalp applications. At the same accepted
+excavation, a separate renderer correction turned the wall's lighting
+normals toward the cavity. The margin remained difficult to identify in
+the ordinary microscope at both sizes.
+[Matched opening measurements](rehearsal-performance.md#opening-response-on-the-source-supported-lumen-release) · [Cavity images](../testcases/outputs/surgical-realism-20261128-continuation/material-followup/cavity-lighting-ab/native-optical-review/native-cavity-crop-pairs.png)
+
+The next run uses the same acquired CTRL_1277 anatomy, estimated skull and
+generated lesion. Its intact case hash is
+`4607feffcbc45eb6ac2d97b6cc3aff701e1fa7e81ee9973f23ccd42d23251d44`.
+The 83 source surface arrays and the volume archive match iteration 06.
+The release enables opposed bone-holder contact, finite suction-mouth contact
+and source tracking for deposited liquid. The ordinary operator reflected the
+scalp at action 106, completed the kerf at 176, and closed both holder cups
+around opposite faces of retained bone at 181. It transported the level flap
+and withdrew from the parked bone at 187. The edge route was planned from the
+simulated bone geometry and checked against the complete assembly during
+execution. The first 07 run paused at action 374 with an unresolved field; its
+continuation is described below.
+
+**Iteration 07 continuation, November 29.** The paused 374-action branch
+replays to its saved identity on the current tree, as does the 459-action
+iteration 06 package (all boundaries and terminal snapshots identical). The
+continuation is driven by `scripts/host_staged_operation.py` through the
+desktop bridge. At the pause the Frazier could not reach the visible pool in
+the 3 mm corticotomy, so the operator recorded a redirect (its note at action
+376 quotes "about 1.2 mm³" per 20 s from an earlier driver's canned text, not
+from this run's windows; the driver now quotes only recorded windows),
+re-registered (the visible cortex lay 5.0 mm below its preoperative position
+over 248 columns; the plan applies 4 mm, four 1 mm cells, at depth), opened
+the corridor with the running aspirator, then cleared the field and
+coagulated recurring columns wet. Resection continued in stages through the
+existing corticotomy: two pivot-fan stages for the core, then target-driven
+extent stages through a corticotomy widened to an 8 mm cone after the first
+of them. The scripted operator plans from the case's exact segmentation with
+no segmentation error; only registration error and intra-operative shift are
+modelled, so its residual estimate is close to the hidden truth. After three extent stages (3 to 5) a probe reading inside the 3 mm band closed a third wall sector and the operator stopped for functional risk at action 1,577. Removal events record 3,108 of 13,696 mm³ of generated tumour (core 1,223 of 2,542, rim 1,885 of 11,154), 3,023 of the 9,329 mm³ planned extent (6,306 mm³ left), 497 mm³ of cortex and white matter and no tract-estimate cell outside the lesion beyond the 23 skull-kerf cells. The cavity is one component with 46 one-cell septa left inside the extent.
+
+Engine additions are opt-in by action field; episodes without them, and
+revision 2 dressings, keep their committed law and identities. They are a
+conforming haemostatic lining (field dressing revision 3) and a pressed
+cottonoid patty (revision 5) that spread only through vacated cells from the
+delivery face (at most 30 mm along that open path) with an assumed-research
+ooze response, the superseded patty walk (revision 4, kept so the recorded
+stage patties replay), an opt-in wider axial look (`fieldRadiusMm`, up to
+20 mm) that records its column footprint, and the `assessClosure` readiness
+record. The record gates closure on observable criteria only: a recorded stop
+decision and the operator's residual estimate; a footprint containing every
+current cavity column; at every end of two matched 20 s windows at least 0.9
+of the footprint and of the cavity seen (hardware and pooled liquid count
+against it); per-column signed return with gross gain under 1 mm³ per window
+(an implied 0.05 mm³/s) and under 0.1 mm³ lost out of view; retained
+haemostats with the bed beneath UNKNOWN; removable items counted out. It is
+bound to a digest of the removed cells and wound identifiers and valid for
+120 s; in guarded mode every closure transition taken while the dura is open
+is refused without a current passing record. The engine ledger (wounds,
+reservoirs, active ooze) is recorded beside it but never gates closure or
+reaches the operator; closure over it is recorded as unseen bleeding, a
+postoperative haematoma risk. In run 9 (resumed from that stop; the cold replay reached the recorded identity) the tail lined 1,611 mm³ of wall, pressed and retrieved a patty for 6 min and swept 44 tunnels. Six guarded records then failed on observable criteria while visible return was zero: three cavity columns of tumour rim removed at action 1,043 lie under the retained dural margin, outside any axial footprint, and 88 cavity columns stayed under static liquid one re-angled suction pass could not clear (0.80 of the cavity seen). Closure was refused by the engine; the episode ends at action 1,897 without closure.
+
+On this intact case both backends found solid interior contact in the skull,
+cortex, white matter and generated tumour rim and core. At the middle of the
+short pressure-assigned interval on path 494, eight radial samples passed
+from a clear bore into vessel wall. Its model flow was 0.3998 mm³/s under
+the assigned pressures. No other path has assigned flow. Reinspection of
+iteration 06 identified 1.680 mm³ of exposed liquid return in two separate
+20 s windows, 22 s apart. Each window fell below the earlier operator's
+single-window threshold. Four of the same columns refilled. The revised
+operator must account for that recurrence before closing. A dressing can
+hide the bed beneath it, so even a stable exposed edge leaves central
+haemostasis unknown.
+[Intact-material readback](../testcases/outputs/surgical-realism-20261128-continuation/material-followup/intact-material-cpp.json) · [Exposed-field readback](../testcases/outputs/surgical-realism-20261128-continuation/material-followup/exposed-return-f3-audit.json)
+
 ## Interactive operative practice
 
 A verified generated checkpoint can start a separate editable episode. The child retains its source, target, physical model, action prefix and original target volume. In Rehearse, mouse or keyboard input proposes an instrument pose. Place, move, activate, apply and withdraw send checked actions to the engine. A contact-limited advance leaves the instrument at its accepted endpoint. Saving and reopening restores the independent episode. [Practice from an accepted state](desktop-workflow.md#practice-from-an-accepted-engine-state)
@@ -198,15 +551,16 @@ and second functional maps qualify this case.
 | Acquired engine recording | The separate UCSF preparation on `prepared-task-1` replayed 53 actions over 43.2 simulated seconds. It removed 66 mm³ of mapped non-target tissue and 0 mm³ of target. Both instruments withdrew. All 15,672 mm³ of the original engine-grid target remained. | The comparison stopped because no tested two-tool continuation was admissible. The newly inspected left-superior window has no executed trajectory. |
 | Controlled treatment and refusal | A generated post-access superior route treated 54 of 108 mm³ and withdrew. The inferior/posterior attempt hit protected clearance. The rejected preview retained its state. | This control starts after access. Acquired exterior-to-target treatment remains open. |
 | Opening through treatment | A separate generated, post-scalp alternative replayed 119 actions. Bone and membrane opening cost 285 mm³ bone and 49 mm³ other tissue. It removed 27/27 mm³ of target and mechanically withdrew. The hidden desktop verified all 120 boundaries and matched all 42 states in the cutaway-off film. | The current planner recommended STOP. The alternative retained 236 mm³ of debris and failed the canonical withdrawal endpoint. Scalp exposure cost was unknown. |
-| Vascular consequences | On a generated arterial-occlusion control, the shared evaluator recorded 2.319 supply-deficit seconds and 0.244 drainage-deficit seconds with zero bleeding. Venous occlusion reversed the values. | The reward requires a declared generated graph and regional coverage. The acquired preparations lack qualified vascular and functional outcome evidence. |
+| Vascular consequences | On a generated arterial-occlusion control, the shared evaluator recorded 2.319 supply-deficit seconds and 0.244 drainage-deficit seconds with zero bleeding. Venous occlusion reversed the values. | The reward requires a declared graph with supply/drainage regions; since 2026-11-27 any source class is admitted and labelled. The acquired preparations lack vascular and functional outcome evidence. |
 | Matched RL and search | On previously evaluated generated parent 200, the frozen seed-17 actor treated 243/243 mm³ in 14 physical calls. One-ply search treated 27/243 in eight calls with two refusals. Both stopped and withdrew. Each had 56 calls and 25 s available and saw the same 28 features and legal-action mask. | This single result establishes no patient-level advantage. Acquired policy inference was refused. |
 
 Full acquired completion remains **0**. It requires an independently reviewed
 procedure contract with intracranial coverage, brainstem and cerebellar exclusion,
 permitted entry and compartment, treatment and work domains, operative
-prerequisites and swept instrument access. The current supratentorial policy
-admits generated controls. Adding labels alone cannot lift its acquired-source
-qualification hold. Postoperative deficits, perfusion and outcome probabilities
+prerequisites and swept instrument access. Since the owner decision of
+2026-11-27, the policy, planners, search and RL environment admit acquired
+sources under the same structural checks and report the source class and role;
+no acquired case has that declaration yet. Postoperative deficits, perfusion and outcome probabilities
 remain unvalidated. The source build passed 277 integrated Python tests
 and 1,460 desktop tests. A forward-scrub repair also passed 64 stage and
 replay tests and 60 integration checks. [Demonstration files](local-storage-ledger.md) ·

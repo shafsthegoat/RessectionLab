@@ -3,7 +3,7 @@ import {Vector3} from 'three';
 import type {Point3} from './viewer/coordinates';
 import type {SurgicalController} from './use-surgical';
 import type {ViewerWorkspaceSettings,MicroscopeSettings} from './viewer/workspaceSettings';
-import {defaultSurgeonView,exposureMicroscope,microscopeCamera} from './viewer/microscope';
+import {defaultSurgeonView,exposureMicroscope,exposureOverviewCamera,microscopeCamera} from './viewer/microscope';
 
 /** Surface inspection is display state, never a claim of operative exposure. */
 export function inspectionNotice(settings:ViewerWorkspaceSettings):string|null {
@@ -47,10 +47,12 @@ export function SurgeonViewControls({c,settings,onSettings,onFitAnatomy}:{onFitA
   }
   function scalpOverview(){
     if(!c.view?.operativeExposureV1)return;
-    onSettings({...settings,operativeView:'external',camera:null,showPlane:false,clipping:undefined,clipBox:undefined,obliqueClip:undefined,
+    // Look at the operative site from outside along the declared exterior normal.
+    const camera=exposureOverviewCamera(c.view)??null;
+    onSettings({...settings,operativeView:'external',camera,showPlane:false,clipping:undefined,clipBox:undefined,obliqueClip:undefined,
       layerOpacity:Object.fromEntries(c.view.scene.regions.map(region=>[region.name,1])),
       layerColor:Object.fromEntries(c.view.scene.regions.map(region=>[region.name,region.color]))});
-    onFitAnatomy?.();
+    if(!camera)onFitAnatomy?.();
   }
   function update(patch:Partial<MicroscopeSettings>){if(!m)return;const next={...m,...patch};onSettings({...settings,microscope:next,camera:microscopeCamera(next)});}
   return <section className="surgeon-view" aria-label="Surgeon microscope view" data-operative-view={enabled?'surgeon':'external'}>
@@ -68,7 +70,7 @@ export function SurgeonViewControls({c,settings,onSettings,onFitAnatomy}:{onFitA
       <label>Surface material<select aria-label="Operative surface material" value={m.tissueStyle??'operative'} onChange={e=>update({tissueStyle:e.target.value as 'operative'|'labels'})}><option value="operative">Illustrative tissue material</option><option value="labels">Source segmentation colours</option></select></label>
       <p className="surgical-note">{m.tissueStyle==='labels'
         ?'Source colours identify labels. Cyan marks cumulative contact and orange marks heat.'
-        :c.view?.operativeExposureV1?'Wound-only output appears red until another fluid enters the simulation. Mixed fluid has neutral translucent shading. Granular deposits show retained debris.':'Retained mixed fluid appears as translucent patches and local sheen. Granular material marks debris. Read the field ledger for volumes in mm³.'} Linked slices retain source label colours.</p>
+        :c.view?.operativeExposureV1?'Active bleeding can appear red at an exposed source. Fluid pooling over the field obscures deeper tissue. Its local blood content is unknown. Granular deposits show retained debris.':'Retained mixed fluid appears as translucent patches and local sheen. Granular material marks debris. Read the field ledger for volumes in mm³.'} Linked slices retain source label colours.</p>
       {([
         ['angleDeg','Viewing angle',-70,70,1,'°'],['azimuthDeg','Angle direction',-180,180,5,'°'],['workingDistanceMm','Working distance',60,350,5,'mm'],['fieldMm','Field / magnification',12,120,1,'mm'],['focusOffsetMm','Focus plane offset',-30,30,.5,'mm'],['light','Operative light',0,6,.1,'']
       ] as const).map(([key,label,min,max,step,unit])=><label key={key}>{label} <input aria-label={label} type="range" min={min} max={max} step={step} value={m[key]} onChange={e=>update({[key]:Number(e.target.value)})}/><output>{m[key]} {unit}</output></label>)}

@@ -51,6 +51,21 @@ See [paired backend measurements](shared-surgical-guards.md#preview-candidate-ow
 
 Release removes the reversible hold. It does not restore cells that another instrument has removed. Two holds cannot own the same source cells. Extraction requires a held fragment with no remaining nonbreakable declared attachment.
 
+In an `operativeExposureV1` scene, **Assess resection margin** records the operator's choice to stop, pause, change corridor, or continue. The engine accepts
+`{slot: 'right', operation: 'assessResection', duration: 0, assessment: {decision: 'stop', reason: 'uncertain-margin', note: 'Deep margin remains indistinct.'}}`.
+Either slot can submit the decision. The note is optional for a listed reason and required for “Other.”
+`resectionAssessmentV1` binds the latest public pointer reading, last stimulation sample from each probe and latest local field inspection to their observation indices at that action. The sidebar shows the recorded reason and can expand its evidence on exact replay. A decision takes no physical time. A later action can revise it. Residual volume, functional clearance and patient outcome remain unknown.
+
+With both hands inactive, `{slot: 'right', operation: 'inspect', duration: 2, bedSiteRasMm: [x,y,z], fieldOpticsRevision: 2}` observes a surface patch over an actual interval of simulated time. The source must declare an outward +k working direction on an orthogonal grid. The selected physical RAS point aims at a column in the declared dural footprint. At both ends of the interval the panel reports the mixed-fluid volume in free space above the first occupied cell of each assessable column. A placed fixture or inserted instrument in that sightline makes the entire column unassessed, including its fluid. When all columns are blocked, the volume is unknown. The 3 mm radius and opacity threshold of one voxel-equivalent of fluid are assumed-research. The observation records time, coverage and, when visible, the central tissue cell's RAS center. Blood fraction, deeper bleeding and the rest of the cavity remain unknown. Archived actions without `fieldOpticsRevision` reproduce their original tissue and mixed-fluid projection. Those readings do not account for instruments and pads.
+
+The anatomy-only host scenario and committed field or margin assessments expose `view.operatorObservationV1` to the operator controller and default HUD. It identifies the displayed state, elapsed time, accepted tool poses and effective settings. It projects reported preoperative navigation, site-associated tract estimates, declared stimulation response fields, local fluid measurements and the observations bound to a recorded choice. A field inspection with `surveyDuralOpening: true` also returns the outward surface heights and visible pool tops over the declared opening. An obscured surface has a null height. The survey is available at its own boundary. Simulator truth remains in the full evaluation view. Historical RL inputs use their existing observation contract.
+
+The `frames` field labels commands, accepted tool poses and observed surfaces in physical case RAS, and pointer or registered stimulation coordinates in preoperative image RAS. Comparing the coordinates of a common tip can reveal its simulated rigid registration displacement. The declared RMS is a scenario assumption, and local deformation remains unmeasured. The host script uses selected image labels and registered anatomical distances for planning. It does not derive registration error from coordinate pairs. Use `stateId` to bind the displayed frame and its receipt. It is an opaque identifier for the full simulator state and must stay outside a learned feature vector.
+
+In an open operative field with the vessel bleeding model, a clear revision-2 inspection offers `operatorObservationV1.dressingSite`. It contains the inspection index and physical RAS point on the exposed face. With closed dressing forceps aligned outside the opening, submit `apply` with `fieldDressingRevision: 1`, `fieldObservationIndex`, duration, and a pose at that point using the accepted axial forceps orientation. The engine sweeps the loaded forceps down to the wall, checks current visibility and jaw contact, and records one intended-retained haemostat. Placement on nonbleeding retained soft tissue follows the same rules. The existing assumed 0.95 mm material radius and local dressing law apply from the next physical tick. Covered tumour ooze stops in this model. Pressure, contact time, chemical kinetics and clinical efficacy remain unmeasured. The pad and active tumour walls follow the same current material raster under local deformation and opening shift. The full scene exposes those active walls for rendering in `vesselBleedingV1.oozeSourceRasMm`. Optical samples through the dressing are unknown. Uncovered neighbouring columns can be inspected after withdrawal. The Python engine performs the versioned placement, field inspection and margin decision. A resident C++ actor detaches for these actions. Supported geometry queries can still use the compiled backend.
+
+After closing the jaws, a stationary zero-power bipolar apply lasting at most 0.1 s and omitting the jaw setting may return `operatorObservationV1.bipolarContact`. At that action boundary the recorded value indicates whether the model's bilateral electrode test detected contact. Treatment effect and patient physiology remain separate quantities.
+
 | Parameter | Allowed range | Interpretation |
 | --- | --- | --- |
 | `radiusMm` | 0.1–12 | Working neighborhood |
@@ -202,6 +217,95 @@ See [supported domain, measured results and reproduction](planar-blade-maneuver.
 This integration retains the standalone kernel's failed 5% cycle-work sensitivity
 gates and establishes no physiological or patient-prediction qualification.
 
+## Opt-in selective CUSA and suction traction
+
+Two scene properties make the CUSA and the Frazier suction behave more like the
+instruments a neurosurgeon holds. Each is opt-in; scenes without them keep
+identical state ids, events and refusals. Scenes with either run the Python
+reference transition. Both add the action parameters `amplitude` (0–1),
+`aspiration` (0–1), `irrigation` (0–30 mL/min) and `duty` (0–1); other scenes
+still refuse them as unsupported.
+
+**`cusaV4`** (`surgical_cusa_v4.py`) replaces CUSA V3 when declared: amplitude-,
+aspiration- and irrigation-dependent fragmentation that is fastest in tumour
+core and slowest in white matter and tracts, spares vessel walls and membranes
+below a sparing amplitude and breaches them after a calibre-dependent dwell
+above it, leaves debris when aspiration cannot keep up and loses efficiency
+when the tip runs dry. Constants, provenance, the law and its limits are in
+[the CUSA contact model](cusa-contact-model.md#tissue-selective-cusa-v4).
+
+**`suctionTractionV1`** (`surgical_suction_traction.py`, requires
+`tissuePhysicsV2`) lets an active `frazier_suction` work as the second hand.
+
+- When the active tip touches soft tissue or tumour, and no placed cottonoid
+  covers it, the touched (unprotected, unheld) cells become a coupled hold
+  through `surgical_deformation_v2.begin_hold`, the brain retractor's mechanism.
+  Moving the active suction (`move` with the switch on) moves the hold target, so
+  the gripped patch follows as gentle traction or counter-traction.
+- Hold force = `aspiration × maxVacuumMmHg × 133.322 Pa/mmHg × π (tipLumenDiameterMm/2)²`:
+  0.084 N at full aspiration, 0.042 N at the default 0.5.
+- New scenes declare profile `resectionlab.suction-traction.v2`. Under
+  **Pose, stroke and tool settings**, the Frazier's vacuum fraction adjusts the
+  maximum hold force at the next accepted action. Setting it to zero releases
+  the patch before moving the instrument, even with its switch on. A lower
+  positive setting releases a patch already under more load than the new
+  limit (`vacuum-reduced`). The tissue can then relax without an assigned
+  traction injury. When the selected instrument is a V4 CUSA, the same panel
+  exposes its amplitude, vacuum, irrigation (mL/min) and duty fraction.
+- After each lattice step the hold load is the hold-spring load,
+  `holdStiffnessNPerMm × Σ(asked − current displacement)` over the held cells.
+  It releases the patch with `suction_hold_released` when the load exceeds the
+  hold force (`hold-force-exceeded`) or the switch is off (`vacuum-off`). A torn-off
+  patch is not re-gripped in the same action until the tip has lost contact.
+  `release` also lets go, and `withdraw` requires it first.
+- On a v2 profile, `holdFrameRevision: 1` records global scenario displacement
+  at the instant each patch is gripped. An individual new Frazier activation
+  or application can request the same behavior with the integer parameter
+  `suctionTractionShiftRevision: 1`. The spring then accounts for movement
+  of the tip, local tissue deformation and subsequent scenario settling.
+  The lattice and continuum solvers apply the relative displacement to their
+  mechanical target before testing the vacuum limit on the shared clock.
+  When displacement or forcing reaches a lattice limit, the grip load uses
+  the spring target that the solver actually applied.
+  Global movement during the other hand’s action can therefore release a
+  stationary suction. Historic actions and scenes retain the interpretation
+  under which they were recorded. Vacuum and stiffness are research assumptions.
+- In `surgicalInjuryV1` injury mode a `hold-force-exceeded` release records a
+  traction avulsion (`surgical_injury.tear`, code `SUCTION_HOLD_EXCEEDED`,
+  attachment `suction-patch:<slot>`) and marks the gripped cells contused.
+- Over a placed cottonoid (an `operativeExposureV1` object of kind `cottonoid`,
+  not held, within its radius plus half a voxel diagonal) the suction takes
+  fluid and debris through it and holds nothing (`suction_through_cottonoid`).
+- At positive vacuum the flow budget for fluid and debris remains
+  `flowMm3PerSecond × duration`. At zero vacuum the V2 profile removes neither.
+  Older episodes that declare `resectionlab.suction-traction.v1` replay their
+  original engagement force and flow semantics.
+- **Reaction estimates.** On these scenes every action ends with one read-only
+  `tissue_reaction_estimate` event per coupled hold (retractor or suction):
+  `reactionN` (vector), `magnitudeN`, the slot's `inputForceN` and the basis.
+  It reads the hold-spring load and changes no dynamics or state. Tools whose
+  force is only an input (`forceN` for dissector, bipolar or vessel contact) have
+  no lattice reaction to report, so they get no estimate.
+
+| Constant | Value | Provenance |
+| --- | ---: | --- |
+| `maxVacuumMmHg` | 200 mmHg at full aspiration | assumed-research; not a device specification |
+| `tipLumenDiameterMm` | 2 mm (fine, about 10 French, Frazier lumen) | assumed-research |
+| `defaultAspiration` | 0.5 | assumed-research |
+| Hold stiffness, lattice and caps | `tissuePhysicsV2.brain` profile | existing uncalibrated lattice (`holdStiffnessNPerMm` 0.02, `maxDisplacementMm` 3) |
+
+State lives in `state['suctionTractionV1']` (`holds`, `releases`,
+`regripBlocked`, `throughCottonoidSeconds`, `peakLoadN`); metrics add
+`suctionHolds`, `suctionReleases`, `suctionThroughCottonoidSeconds` and
+`suctionPeakLoadN`. Limits: no seal quality, porosity or tip angle; the suction
+never aspirates brain itself; release is a force threshold on the lattice load,
+not pial tearing mechanics; on the generated lattice the load rises steeply once
+the patch nears its strain limit, so release is close to a traction distance of
+about 1.5 mm and full vacuum holds only slightly further than half vacuum; a
+cottonoid is a centre and radius with no absorbency. The reaction estimate
+describes the action's end state, not its peak (`peakLoadN` keeps the suction
+peak).
+
 ## Current limits
 
 Mechanics are conservative capsule contact, whole-cell removal, graph cuts, and lattice displacement. Energy is a local scalar, not a calibrated thermal or physiological model. Mesh seams retain connectivity records without remeshing faces or opening a physical aperture. Native mesh seam cutting after lattice displacement rejects explicitly because vertices are not remapped by that deformation model. These outputs support inspection and deterministic engineering tests, not clinical safety or outcome estimates.
@@ -216,6 +320,8 @@ The Frazier suction cannula has a 3 mm outer diameter. The bipolar profile has t
 
 The numerical seal binds the local coordinates, radii, contact roles and render forms at both ends of the permitted jaw range. A revision 2 angular sweep uses the reach of each individual capsule from the rotation center. Opposing handles, finger loops, and insulated limbs can obstruct a motion while both tips remain in free space. Rings use conservative filled capsule envelopes. A bent suction shank and paired spring grips move rigidly with the instrument.
 
+An operative scene can opt into `boneHolderContactRevision: 1` on an orthogonal source grid. The stock holder must span a retained section of the flap between its two steel cups and reach opposite exposed faces along the closing direction. It samples transverse sections at intervals of at most 0.125 mm and requires an absolute face-normal projection of at least 0.5 onto the closing axis. Both thresholds are research assumptions. The simulator checks the same retained source ownership during carry. It retests apparent contacts with the carried flap against the separate swept cup and shaft envelopes and a bound on the flap’s continuous travel. Uncertain contacts stay guarded. The accepted flap follows a rigid grip transform. Measured clamp force, friction and slip remain unknown.
+
 | Instrument | Modeled axial extent, mm | Nominal measurement or assignment |
 | --- | ---: | --- |
 | Frazier suction | 180 | B. Braun GF923R specifies 180 mm total, 100 mm working length and 3 mm outer diameter. The proximal bend is assigned. [GF923R](https://surgical-instruments.bbraun.com/en-01/p/GF923R/frazier-suction-cannula-180-mm-7-curved-9fr-3-mm-work-length-100-mm) |
@@ -229,6 +335,8 @@ The numerical seal binds the local coordinates, radii, contact roles and render 
 | Irrigator, cortical and subcortical probes | 155, 165, 165 | Assigned valve grip or pencil grip. |
 | Scalp clip applier and bone fixation driver | 165, 136 | Assigned ring applier and driver grip. |
 
+Instrument geometry revision 3 is the revision 2 whole-device catalogue with two anatomy-scale distal profiles, appended as profile ids `scalpel_long_blade` and `craniotome_router` so revisions 1 and 2 keep their profile indices, catalogue rows and `operativeInstrumentCatalogHash`. Host rehearsals declare it. The long scalpel blade carries a 22 mm cutting edge (assumed-research: a No. 10 or No. 22 class blade presents roughly 20-30 mm of edge; 22 mm puts the full host scalp, up to 11 mm on the 1 mm grid, on the edge with the shaft outside tissue); its bevel pair is the revision 1 pair scaled along the edge. The craniotome router carries a 14 mm side-cutting flute with its guard post lengthened to match and the unchanged 0.7 mm foot (assumed-research: footed routers are long enough for the full calvarial thickness; 14 mm clears the 3-10 mm host skull with the post inside the cut trough). Both keep the revision 2 handle and handpiece. The catalogue row of a revision 3 tool names its `profileId`, and the desktop draws the same capsules, with one flute band per 1.6 mm of cutter.
+
 The guard offset, gripping faces, bevels, shaft bends, hinges, insulation and handle transverse dimensions are engineering assumptions. Dimensions stay fixed when the camera or opening changes. The rigid collision model ends at the proximal connector and excludes external hoses, cables, console and operator hands. Conservative capsules can report obstruction before the displayed metal surfaces touch. The closure instruments apply scenario-declared approximation or fixation constraints. Thread passage and screw torque are outside this model.
 
 ### Generated scalp, bone and dura exposure
@@ -240,6 +348,8 @@ A scalpel or closed dural-scissor edge must intersect an actual material bond in
 A second hand can secure a reflected margin with a temporary retaining stay. Its fixed RAS point and reaction moment represent local external support. The first hand must regrasp the sheet before the stay comes out. The model resolves one folding degree of freedom and omits full membrane strain, thread routing, tear propagation and a surgical frame.
 
 A small, uncalibrated scalp clip applies pressure to the wounded arterial stump. Its pressure jaw, neck and external backing have the same geometry in the collision checks and the public display. The operator regrasps the backing with the scalp reflected, disengages the jaw through the divided margin and carries the entire clip outside for counting. Removing pressure can restore local flow. Durable sealing requires a separate bipolar dose on the registered stump.
+
+A host rehearsal (`hostRehearsalV1`, built by `scripts/build_host_glioma_rehearsal.py` from any prepared study with scalp or skin, skull, cortex, white matter and tumour layers) declares three opt-in additions. Each scalp and dural body may set `foldReference: hinge-deep-face-v1`: each slice across the hinge bends about the deep-face height of its own hinge column, so a thick sheet on a curved head rolls back with its curvature instead of driving deep layers into bone, and the flap is first lifted 2 mm off its bed over the first 6 degrees (assumed-research). The host scalp declares a 25 mm roll and the dura 6 mm. `accessDepthFootprintMm` bounds the closed-access depth test to the craniotomy footprint, since the curved scalp beyond it lies below the dural plane. The bone body's `bladeCorridorReachMm` (4.05 mm on the host, default 2.55) lets the cutter trough reach outer bone lying below a thin flap edge. The host source also carries assumed anatomy, each recorded in the declaration: a one-cell dura, a two-cell epidural plane in the annulus under the kerf and burr hole (from 2.5 mm inside to 6.5 mm outside the 22 mm flap, following the locally deepest bone within 3 mm) and a one-cell plane inside it, the dura stripped from the flap's inner table so that dural sutures clear the replaced flap (the cortex there sits one cell deeper than estimated), a subgaleal dissection plane under the scalp flap, the outer 10 mm of scalp in the flap, filled dropouts and pockets of the T1 skull estimate under the craniotomy and reassigned bone flecks inside the scalp. Its CUSA V3 profile declares 40 mm³/s (assumed-research: clinical ultrasonic aspirators debulk soft glioma on the order of cm³ per minute; the 2 mm³/s default would take about two simulated hours for 14 cm³). Operative exposure no longer depends on source class; only an inspection-only source is refused.
 
 The burr must create a local through-perforation before the guarded side cutter extends a connected kerf. Both tools spend finite cutting work and account for heat and debris. Outer table, diploë and inner table are separately identified in the source and use the same drilling-energy coefficients. The rigid flap releases only when every load-bearing perimeter bond is open. Its exterior parking rest supports three inferior contact points. Replacement requires seating in the original pose and local fixation bridging the kerf to retained skull.
 

@@ -1,7 +1,29 @@
 import {Vector3,Quaternion,Ray} from 'three';
 
 const point=values=>new Vector3(...values);
+
+/** The standard microscope looks at a resection cavity (focus on the cavity, field 22 mm unless wide):
+ * straight down, a 20 degree look and a 45 degree second look. At 45 degrees the camera must look down the
+ * long axis of the dural opening, away from the reflected dural leaf: azimuth 75 was the clear direction on
+ * both edition-06 (action 350) and the run-3 resected state (the share of a 3 mm disk at the cavity mouth
+ * seen directly peaks there; at azimuth -45 to 45 the leaf and the bone edge hide it entirely). */
+export const STANDARD_MICROSCOPE_LOOKS=Object.freeze({
+  top:Object.freeze({angleDeg:0,azimuthDeg:45,fieldMm:22}),
+  tilt20:Object.freeze({angleDeg:20,azimuthDeg:45,fieldMm:22}),
+  tilt45:Object.freeze({angleDeg:45,azimuthDeg:75,fieldMm:22}),
+  wide:Object.freeze({angleDeg:0,azimuthDeg:45,fieldMm:40}),
+});
 const radians=degrees=>degrees*Math.PI/180;
+
+// Independently check the public microscope control pose at every captured degree.
+export function microscopeSweepCamera(focus, exterior, angleDeg, azimuthDeg) {
+  const target=point(focus), outward=point(exterior).normalize();
+  const reference=Math.abs(outward.z)>.95?new Vector3(0,1,0):new Vector3(0,0,1);
+  const tilt=reference.clone().cross(outward).normalize().applyAxisAngle(outward,radians(azimuthDeg));
+  const direction=outward.clone().applyAxisAngle(tilt,radians(angleDeg));
+  const up=reference.addScaledVector(direction,-reference.dot(direction)).normalize();
+  return {target:target.toArray(),position:target.addScaledVector(direction,160).toArray(),up:up.toArray()};
+}
 
 // Select only the optical azimuth. The same accepted capsules used by native
 // collision and drawing determine whether a parked instrument masks the work.

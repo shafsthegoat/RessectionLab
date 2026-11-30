@@ -27,3 +27,27 @@ test('a clear field retains the authored camera and both support sites',async()=
   assert.equal(result.azimuthDeg,0);assert.equal(result.parkedClearanceMm,null);
   assert(Math.abs(result.supportSeparationMm-26)<1e-9);assert(result.frameMargin>.5);
 });
+
+test('the oblique microscope path keeps the accepted RAS aim and working distance',async()=>{
+  const {microscopeSweepCamera}=await import('./walkthrough-camera.mjs');
+  const target=[12,-7,36];
+  const start=microscopeSweepCamera(target,[0,0,1],0,45);
+  assert.deepEqual(start,microscopeSweepCamera(target,[0,0,1],0,-135));
+  const end=microscopeSweepCamera(target,[0,0,1],20,-135);
+  const offset=end.position.map((v,i)=>v-target[i]);
+  assert.deepEqual(end.target,target);
+  assert(offset[0]<0&&offset[1]>0&&offset[2]>0);
+  assert(Math.abs(Math.hypot(...offset)-160)<1e-9);
+  assert(Math.abs(Math.acos(offset[2]/160)-20*Math.PI/180)<1e-9);
+  assert(Math.abs(end.up.reduce((sum,v,i)=>sum+v*offset[i],0))<1e-9);
+});
+
+test('the standard looks include a 45 degree second look down the dural opening (azimuth 75)',async()=>{
+  const {STANDARD_MICROSCOPE_LOOKS,microscopeSweepCamera}=await import('./walkthrough-camera.mjs');
+  assert.deepEqual(Object.keys(STANDARD_MICROSCOPE_LOOKS),['top','tilt20','tilt45','wide']);
+  const look=STANDARD_MICROSCOPE_LOOKS.tilt45;
+  assert.equal(look.angleDeg,45);assert.equal(look.azimuthDeg,75);
+  const camera=microscopeSweepCamera([0,0,0],[0,0,1],look.angleDeg,look.azimuthDeg);
+  const d=Math.hypot(...camera.position);
+  assert.ok(Math.abs(camera.position[2]/d-Math.cos(45*Math.PI/180))<1e-9);
+});

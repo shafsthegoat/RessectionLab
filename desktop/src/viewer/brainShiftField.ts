@@ -1,0 +1,299 @@
+/** Display of the engine's opt-in brain-shift scenario (`brainShiftV1`).
+ *
+ * The engine moves tissue by an analytic field that it describes compactly in
+ * its view: opening frame, decay lengths, current peak and up to 512 lattice
+ * samples. The field is
+ *
+ *   d(p) = peak · 2^(-max(depth(p) - surface, 0) / halfDepth)
+ *               · exp(-max(lateral(p) - radius, 0) / lateralDecay)
+ *               · taper(p) · gravity,
+ *
+ * with depth and lateral measured from the dural opening (`surgical_brain_shift.py`,
+ * `_Geometry.evaluate`). The taper toward rigid supports and the engine's
+ * pull-back away from rigid cells depend on the full label grid, so the renderer
+ * evaluates the analytic part exactly and recovers taper·pull-back from the
+ * samples (their ratio to the analytic value), interpolated with a Gaussian
+ * kernel that falls to zero beyond the sampled domain.
+ *
+ * Display only: the drawn brain moves while source cells, counts and the
+ * linked preoperative slices keep their original coordinates. */
+import * as THREE from 'three';
+import type {Affine, Point3} from './coordinates';
+import {inverseAffine} from './coordinates.ts';
+
+export interface BrainShiftSample {positionRasMm:Point3;displacementMm:Point3}
+export interface BrainShiftViewV1 {
+  schema:string;scenario:string;evidenceClass:string;
+  declaration:{gravityRasUnit:Point3|string;peakSagMm:number;depthHalfLengthMm:number|string;lateralDecayMm:number;boundaryTaperMm:number;
+    settlingSeconds:number;settlingSteps:number;onset:string;limits?:string[]};
+  resolved:{depthHalfLengthMm:number;openingCenterRasMm:Point3;openingInwardRas:Point3;openingRadiusMm:number};
+  state:{gravityRasUnit:Point3;level:number;settlingSteps:number;peakSagMm:number;onsetSeconds:number;directionSource?:string}|null;
+  started:boolean;currentPeakMm:number;latticeSamples:BrainShiftSample[];
+  plannedTargetRasMm:Point3|null;shiftedTargetRasMm:Point3|null;
+  /** Added by the desktop bridge from the engine's cached field geometry. */
+  display?:{regionIds:number[];surfaceDepthMm:number;cellMm:number;lattice?:BrainShiftLattice};
+}
+
+/** The engine's own displacement under the opening (bridge `brainShiftV1.display.lattice`): magnitude
+ * along `directionVox` on every working cell of a box, uint8 quanta of `quantumVox` voxels, C order. */
+export interface BrainShiftLattice {schema:string;low:Point3;shape:[number,number,number];directionVox:Point3;quantumVox:number;magnitudeU8:string;provenance:string}
+function decodeLattice(lattice:BrainShiftLattice|undefined){
+  if(!lattice||lattice.schema!=='resectionlab.brain-shift-lattice.v1')return null;
+  const count=lattice.shape[0]*lattice.shape[1]*lattice.shape[2];
+  let bytes:string;try{bytes=atob(lattice.magnitudeU8);}catch{return null;}
+  if(bytes.length!==count||!(lattice.quantumVox>0))return null;
+  const values=new Float32Array(count);
+  for(let i=0;i<count;i++)values[i]=bytes.charCodeAt(i)*lattice.quantumVox;
+  return {values,low:lattice.low,shape:lattice.shape,direction:lattice.directionVox};
+}
+export interface AnalyticShift {
+  center:Point3;inward:Point3;radius:number;surface:number;halfDepth:number;lateralDecay:number;peak:number;direction:Point3;
+}
+
+const dot=(a:readonly number[],b:readonly number[])=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+
+/** Analytic parameters of the active field, or null before onset, at level 0 or without the bridge's display geometry. */
+export function analyticShift(view:BrainShiftViewV1|undefined|null):AnalyticShift|null {
+  if(!view?.started||!view.state||!view.display||!(view.currentPeakMm>0))return null;
+  const direction=view.state.gravityRasUnit,inward=view.resolved.openingInwardRas;
+  if(!Array.isArray(direction)||direction.length!==3||!direction.every(Number.isFinite))return null;
+  return {center:view.resolved.openingCenterRasMm,inward,radius:view.resolved.openingRadiusMm,surface:view.display.surfaceDepthMm,
+    halfDepth:view.resolved.depthHalfLengthMm,lateralDecay:view.declaration.lateralDecayMm,peak:view.currentPeakMm,direction};
+}
+
+/** Unit-peak analytic amplitude at a RAS point, before the rigid-support taper. */
+export function analyticAmplitude(shift:AnalyticShift,point:readonly number[]):number {
+  const offset=[point[0]-shift.center[0],point[1]-shift.center[1],point[2]-shift.center[2]];
+  const depth=dot(offset,shift.inward);
+  const lateral=Math.hypot(offset[0]-depth*shift.inward[0],offset[1]-depth*shift.inward[1],offset[2]-depth*shift.inward[2]);
+  return 2**(-Math.max(depth-shift.surface,0)/shift.halfDepth)*Math.exp(-Math.max(lateral-shift.radius,0)/shift.lateralDecay);
+}
+
+/** Taper·pull-back of each sample: its displacement over the analytic value, in [0, 1]. */
+export function sampleRatios(shift:AnalyticShift,samples:readonly BrainShiftSample[]):number[] {
+  return samples.map(s=>{
+    const expected=analyticAmplitude(shift,s.positionRasMm)*shift.peak;
+    const along=dot(s.displacementMm,shift.direction);
+    return expected>1e-9?Math.min(1,Math.max(0,along/expected)):0;
+  });
+}
+
+/** Typical spacing of the engine's sample lattice (its stride in millimetres). */
+export function sampleSpacingMm(samples:readonly BrainShiftSample[]):number {
+  let best=Infinity;
+  const n=Math.min(samples.length,512);
+  for(let i=0;i<n;i++)for(let j=i+1;j<n;j++){
+    const a=samples[i].positionRasMm,b=samples[j].positionRasMm,d=Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
+    if(d>1e-6&&d<best)best=d;
+  }
+  return Number.isFinite(best)?best:4;
+}
+
+/** Interpolated taper ratio at a point: Gaussian-weighted mean of the sample
+ * ratios, fading to zero where fewer samples support the point than one at the
+ * lattice spacing would. */
+export class TaperInterpolator {
+  private readonly sigma:number;private readonly cell:number;private readonly buckets=new Map<string,number[]>();
+  private readonly samples:readonly BrainShiftSample[];private readonly ratios:readonly number[];
+  constructor(samples:readonly BrainShiftSample[],ratios:readonly number[],spacingMm=sampleSpacingMm(samples)){
+    this.samples=samples;this.ratios=ratios;
+    this.sigma=Math.max(spacingMm,1e-3);this.cell=2.5*this.sigma;
+    samples.forEach((s,i)=>{const key=this.key(s.positionRasMm);(this.buckets.get(key)??this.buckets.set(key,[]).get(key)!).push(i);});
+  }
+  private key(p:readonly number[]){return p.map(v=>Math.floor(v/this.cell)).join(',');}
+  at(point:readonly number[]):number {
+    const base=point.map(v=>Math.floor(v/this.cell)),limit=this.cell*this.cell,inv=-.5/(this.sigma*this.sigma);
+    let sum=0,weight=0;
+    for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++)for(let dz=-1;dz<=1;dz++){
+      const list=this.buckets.get(`${base[0]+dx},${base[1]+dy},${base[2]+dz}`);if(!list)continue;
+      for(const i of list){
+        const p=this.samples[i].positionRasMm,d2=(p[0]-point[0])**2+(p[1]-point[1])**2+(p[2]-point[2])**2;
+        if(d2>limit)continue;const w=Math.exp(d2*inv);sum+=w*this.ratios[i];weight+=w;
+      }
+    }
+    return weight>0?sum/Math.max(weight,Math.exp(-.5)):0;
+  }
+}
+
+/** Displacement (RAS mm) of the displayed tissue at a point. */
+export function shiftAt(shift:AnalyticShift,taper:TaperInterpolator,point:readonly number[]):Point3 {
+  const magnitude=shift.peak*analyticAmplitude(shift,point)*taper.at(point);
+  return [shift.direction[0]*magnitude,shift.direction[1]*magnitude,shift.direction[2]*magnitude];
+}
+
+export interface BrainShiftGrid {
+  /** RGBA8, displacement in source voxel units encoded as (d/scale + 1)/2. */
+  data:Uint8Array;size:[number,number,number];origin:Point3;step:number;scale:number;maxMm:number;
+  /** The engine's own field under the opening (1-voxel lattice): R8 magnitude along `direction`, times `scale`. */
+  dense?:{data:Uint8Array;size:[number,number,number];origin:Point3;direction:Point3;scale:number};
+}
+/** Weight of the dense engine field at a voxel: 1 inside its box, falling to 0 over the outer two voxels. */
+function denseWeight(dense:NonNullable<BrainShiftGrid['dense']>,voxel:THREE.Vector3){
+  const p=[voxel.x,voxel.y,voxel.z];
+  let w=1;
+  for(let a=0;a<3;a++){const d=Math.min(p[a]-dense.origin[a],dense.origin[a]+dense.size[a]-1-p[a]);w=Math.min(w,THREE.MathUtils.clamp(d/2,0,1));}
+  return w;
+}
+function sampleDense(dense:NonNullable<BrainShiftGrid['dense']>,voxel:THREE.Vector3){
+  const [nx,ny,nz]=dense.size;
+  const x=THREE.MathUtils.clamp(voxel.x-dense.origin[0],0,nx-1),y=THREE.MathUtils.clamp(voxel.y-dense.origin[1],0,ny-1),z=THREE.MathUtils.clamp(voxel.z-dense.origin[2],0,nz-1);
+  const ix=Math.min(Math.floor(x),nx-2),iy=Math.min(Math.floor(y),ny-2),iz=Math.min(Math.floor(z),nz-2),lx=x-ix,ly=y-iy,lz=z-iz;
+  let m=0;
+  for(let dx=0;dx<=1;dx++)for(let dy=0;dy<=1;dy++)for(let dz=0;dz<=1;dz++)
+    m+=(dx?lx:1-lx)*(dy?ly:1-ly)*(dz?lz:1-lz)*dense.data[((ix+dx)*ny+iy+dy)*nz+iz+dz];
+  return m/255*dense.scale;
+}
+
+/** Sample the same linear, clamp-to-edge RGBA8 field as the display vertex shader. */
+export function sampleBrainShiftGrid(grid:BrainShiftGrid,voxel:THREE.Vector3,target:THREE.Vector3) {
+  const [nx,ny,nz]=grid.size;
+  const x=THREE.MathUtils.clamp((voxel.x-grid.origin[0])/grid.step,0,nx-1);
+  const y=THREE.MathUtils.clamp((voxel.y-grid.origin[1])/grid.step,0,ny-1);
+  const z=THREE.MathUtils.clamp((voxel.z-grid.origin[2])/grid.step,0,nz-1);
+  const ix=Math.floor(x),iy=Math.floor(y),iz=Math.floor(z);
+  const lx=x-ix,ly=y-iy,lz=z-iz;
+  target.set(0,0,0);
+  for(let dx=0;dx<=1;dx++)for(let dy=0;dy<=1;dy++)for(let dz=0;dz<=1;dz++){
+    const weight=(dx?lx:1-lx)*(dy?ly:1-ly)*(dz?lz:1-lz);
+    if(!weight)continue;
+    // Data3DTexture width is z. The shader swizzles the voxel coordinates to zyx.
+    const i=4*(((ix+dx)*ny+iy+dy)*nz+iz+dz);
+    target.x+=weight*grid.data[i];
+    target.y+=weight*grid.data[i+1];
+    target.z+=weight*grid.data[i+2];
+  }
+  target.multiplyScalar(2/255).addScalar(-1).multiplyScalar(grid.scale);
+  const dense=grid.dense;
+  if(dense){
+    const w=denseWeight(dense,voxel);
+    if(w>0){const m=sampleDense(dense,voxel);target.multiplyScalar(1-w).add(new THREE.Vector3(...dense.direction).multiplyScalar(w*m));}
+  }
+  return target;
+}
+
+/** Displacement on a coarse lattice in source voxel space, covering the samples
+ * with a margin; trilinear texture interpolation reproduces the smooth field. */
+export function brainShiftGrid(view:BrainShiftViewV1,affine:Affine,step=2):BrainShiftGrid|null {
+  const shift=analyticShift(view);
+  if(!shift||!view.latticeSamples.length)return null;
+  const samples=view.latticeSamples,ratios=sampleRatios(shift,samples),spacing=sampleSpacingMm(samples);
+  const taper=new TaperInterpolator(samples,ratios,spacing),inverse=inverseAffine(affine);
+  const toIjk=(p:readonly number[])=>[0,1,2].map(a=>inverse[a][0]*p[0]+inverse[a][1]*p[1]+inverse[a][2]*p[2]+inverse[a][3]);
+  const voxelMm=Math.max(...[0,1,2].map(c=>Math.hypot(affine[0][c],affine[1][c],affine[2][c])));
+  const margin=Math.ceil((2.5*spacing+shift.peak)/voxelMm);
+  const low=[Infinity,Infinity,Infinity],high=[-Infinity,-Infinity,-Infinity];
+  for(const s of samples){const ijk=toIjk(s.positionRasMm);for(let a=0;a<3;a++){low[a]=Math.min(low[a],ijk[a]);high[a]=Math.max(high[a],ijk[a]);}}
+  const origin=low.map(v=>Math.floor(v)-margin) as Point3;
+  const size=high.map((v,a)=>Math.min(160,Math.ceil((Math.ceil(v)+margin-origin[a])/step)+1)) as [number,number,number];
+  const count=size[0]*size[1]*size[2],vectors=new Float32Array(count*3);
+  // Linear part of the inverse affine maps a RAS displacement to voxel units.
+  const toVoxel=(d:Point3)=>[0,1,2].map(a=>inverse[a][0]*d[0]+inverse[a][1]*d[1]+inverse[a][2]*d[2]);
+  let scale=0,maxMm=0;
+  for(let x=0;x<size[0];x++)for(let y=0;y<size[1];y++)for(let z=0;z<size[2];z++){
+    const ijk=[origin[0]+x*step,origin[1]+y*step,origin[2]+z*step];
+    const ras=[0,1,2].map(a=>affine[a][0]*ijk[0]+affine[a][1]*ijk[1]+affine[a][2]*ijk[2]+affine[a][3]);
+    const d=shiftAt(shift,taper,ras),v=toVoxel(d),index=((x*size[1]+y)*size[2]+z)*3;
+    vectors.set(v,index);
+    scale=Math.max(scale,Math.abs(v[0]),Math.abs(v[1]),Math.abs(v[2]));maxMm=Math.max(maxMm,Math.hypot(...d));
+  }
+  if(!(scale>0))return null;
+  const data=new Uint8Array(count*4);
+  for(let i=0;i<count;i++){
+    for(let c=0;c<3;c++)data[i*4+c]=Math.round(255*(vectors[i*3+c]/scale+1)/2);
+    data[i*4+3]=255;
+  }
+  const lattice=view.display?.lattice,decoded=decodeLattice(lattice);
+  const dense=decoded&&lattice?{data:Uint8Array.from(atob(lattice.magnitudeU8),c=>c.charCodeAt(0)),size:lattice.shape,origin:lattice.low,
+    direction:lattice.directionVox,scale:255*lattice.quantumVox}:undefined;
+  return {data,size,origin,step,scale,maxMm,...(dense?{dense}:{})};
+}
+
+/** Shared uniforms for every shifted material; one texture per accepted state. */
+export class BrainShiftDisplay {
+  readonly uniforms={uShiftOn:{value:false},uShiftField:{value:null as THREE.Data3DTexture|null},uShiftOrigin:{value:new THREE.Vector3()},
+    uShiftStep:{value:1},uShiftScale:{value:0},uShiftDenseOn:{value:false},uShiftDense:{value:null as THREE.Data3DTexture|null},
+    uShiftDenseOrigin:{value:new THREE.Vector3()},uShiftDenseSize:{value:new THREE.Vector3(1,1,1)},uShiftDenseDirection:{value:new THREE.Vector3()},uShiftDenseScale:{value:0}};
+  private readonly active=this.uniforms.uShiftOn;
+  private readonly field=this.uniforms.uShiftField;
+  private readonly origin=this.uniforms.uShiftOrigin;
+  private readonly step=this.uniforms.uShiftStep;
+  private readonly scale=this.uniforms.uShiftScale;
+  private readonly installed=new WeakSet<THREE.Material>();
+  private key='';
+  grid:BrainShiftGrid|null=null;
+
+  /** Rebuild the lattice when the field changes; returns whether anything is displaced. */
+  update(view:BrainShiftViewV1|undefined|null,affine:Affine):boolean {
+    const key=view?JSON.stringify([view.state,view.currentPeakMm,view.latticeSamples.length,view.latticeSamples[0],view.latticeSamples.at(-1),
+      view.display&&{...view.display,lattice:view.display.lattice&&[view.display.lattice.low,view.display.lattice.shape,view.display.lattice.quantumVox,view.display.lattice.magnitudeU8.length,view.display.lattice.magnitudeU8.slice(0,64),view.display.lattice.magnitudeU8.slice(-64)]},affine]):'';
+    if(key!==this.key){
+      this.key=key;this.field.value?.dispose();this.field.value=null;
+      const u=this.uniforms;u.uShiftDense.value?.dispose();u.uShiftDense.value=null;u.uShiftDenseOn.value=false;
+      this.grid=view?brainShiftGrid(view,affine):null;
+      if(this.grid){
+        const [nx,ny,nz]=this.grid.size,texture=new THREE.Data3DTexture(this.grid.data,nz,ny,nx);
+        texture.format=THREE.RGBAFormat;texture.type=THREE.UnsignedByteType;texture.unpackAlignment=1;
+        texture.minFilter=texture.magFilter=THREE.LinearFilter;texture.needsUpdate=true;
+        this.field.value=texture;this.origin.value.set(...this.grid.origin);this.step.value=this.grid.step;this.scale.value=this.grid.scale;
+        const dense=this.grid.dense;
+        if(dense){
+          const t=new THREE.Data3DTexture(dense.data,dense.size[2],dense.size[1],dense.size[0]);
+          t.format=THREE.RedFormat;t.type=THREE.UnsignedByteType;t.unpackAlignment=1;t.minFilter=t.magFilter=THREE.LinearFilter;t.needsUpdate=true;
+          u.uShiftDense.value=t;u.uShiftDenseOn.value=true;u.uShiftDenseOrigin.value.set(...dense.origin);u.uShiftDenseSize.value.set(...dense.size);
+          u.uShiftDenseDirection.value.set(...dense.direction);u.uShiftDenseScale.value=dense.scale;
+        }
+      }
+    }
+    this.active.value=!!this.field.value;
+    return this.active.value;
+  }
+
+  /** Displace a source-voxel-space surface and its shadow caster by the field. */
+  installMesh(mesh:THREE.Mesh){
+    for(const material of Array.isArray(mesh.material)?mesh.material:[mesh.material])this.install(material);
+    if(!mesh.customDepthMaterial){
+      mesh.customDepthMaterial=new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking});
+      mesh.userData.brainShiftDepthMaterial=true;
+    }
+    if(mesh.userData.brainShiftDepthMaterial)this.install(mesh.customDepthMaterial);
+  }
+
+  /** Displace a source-voxel-space surface material by the field (vertex stage only). */
+  install(material:THREE.Material){
+    if(this.installed.has(material))return;
+    this.installed.add(material);
+    const previous=material.onBeforeCompile,key=material.customProgramCacheKey();
+    material.onBeforeCompile=(shader,renderer)=>{
+      previous.call(material,shader,renderer);
+      Object.assign(shader.uniforms,this.uniforms);
+      shader.vertexShader='uniform bool uShiftOn;uniform highp sampler3D uShiftField;uniform vec3 uShiftOrigin;uniform float uShiftStep;uniform float uShiftScale;'+
+        'uniform bool uShiftDenseOn;uniform highp sampler3D uShiftDense;uniform vec3 uShiftDenseOrigin;uniform vec3 uShiftDenseSize;uniform vec3 uShiftDenseDirection;uniform float uShiftDenseScale;\n'+
+        shader.vertexShader.replace('#include <project_vertex>',`if(uShiftOn){
+          vec3 uvw=((transformed-uShiftOrigin)/uShiftStep+.5).zyx/vec3(textureSize(uShiftField,0));
+          vec3 shiftCoarse=(texture(uShiftField,uvw).xyz*2.-1.)*uShiftScale;
+          if(uShiftDenseOn){
+            vec3 local=transformed-uShiftDenseOrigin;
+            vec3 edge=min(local,uShiftDenseSize-1.-local);
+            float w=clamp(min(edge.x,min(edge.y,edge.z))/2.,0.,1.);
+            vec3 duvw=((clamp(local,vec3(0.),uShiftDenseSize-1.))+.5).zyx/uShiftDenseSize.zyx;
+            shiftCoarse=mix(shiftCoarse,uShiftDenseDirection*texture(uShiftDense,duvw).r*uShiftDenseScale,w);
+          }
+          transformed+=shiftCoarse;
+        }
+        #include <project_vertex>`);
+    };
+    material.customProgramCacheKey=()=>key+'/brain-shift-scenario-v2';material.needsUpdate=true;
+  }
+
+  dispose(){this.field.value?.dispose();this.field.value=null;this.uniforms.uShiftDense.value?.dispose();this.uniforms.uShiftDense.value=null;
+    this.uniforms.uShiftDenseOn.value=false;this.active.value=false;this.key='';this.grid=null;}
+}
+
+/** Readout values: the scenario peak and how far the target centroid moved. */
+export function brainShiftSummary(view:BrainShiftViewV1|undefined|null) {
+  if(!view)return null;
+  const planned=view.plannedTargetRasMm,shifted=view.shiftedTargetRasMm;
+  const moved=planned&&shifted?Math.hypot(shifted[0]-planned[0],shifted[1]-planned[1],shifted[2]-planned[2]):null;
+  return {started:view.started,peakMm:view.currentPeakMm,declaredPeakMm:view.declaration.peakSagMm,targetMovedMm:moved,
+    level:view.state?.level??0,steps:view.state?.settlingSteps??view.declaration.settlingSteps};
+}

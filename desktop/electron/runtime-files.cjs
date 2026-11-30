@@ -11,7 +11,7 @@ const runtimeFiles = Object.freeze([
   'contact-family-authority.cjs', 'contact-family.cjs', 'development-episode.cjs',
   'diagnostic-contract.cjs', 'diagnostic-import.cjs', 'display-series-import.cjs',
   'episode-authority.cjs', 'episode-comparison.cjs', 'episode-vascular.cjs',
-  'external-case-catalog.cjs', 'frozen-cusa.cjs', 'logging.cjs', 'main.cjs',
+  'external-case-catalog.cjs', 'frozen-cusa.cjs', 'frozen-state.cjs', 'logging.cjs', 'main.cjs',
   'observed-landmark-contract.cjs', 'patient-catalog.cjs', 'persistent-passive.cjs',
   'prefix-assets.cjs', 'prefix-engine.cjs', 'prefix-pipeline.cjs', 'prefix-resources.cjs',
   'preload.cjs', 'public-contact-authority.cjs', 'public-contact.cjs',

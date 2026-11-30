@@ -7,6 +7,7 @@ from __future__ import annotations
 import copy
 import numpy as np
 from scipy.spatial.transform import Rotation
+from . import surgical_field_composition as fluid_source
 from .surgical_tools import TOOLS
 
 
@@ -24,6 +25,10 @@ def initialize_effect_state(engine):
         source.setdefault('patent', None)
         source.setdefault('exposure', 0.)
         source.setdefault('bleedingActive', True)
+    if 'vesselBleedingV1' in engine.scene.properties:
+        from .surgical_vessel_bleeding import initialize as initialize_bleeding
+        initialize_bleeding(engine)
+    fluid_source.initialize(engine)
 
 
 def _neighbors(engine, cell):
@@ -193,19 +198,43 @@ def apply_effect(engine, key, op, cells, p, q, dt):
         if not rods.enabled(engine):
             edges = [edge for edge in edges
                      if (lambda side: side.min() <= 0 < side.max())((_current_points(engine, edge) - p) @ normal)]
-        count = _record_edges(engine, 'transectedEdges', edges)
+        revised_breach = getattr(engine, '_lumen_breach_hand', None) == key
+        count = 0 if revised_breach else _record_edges(engine, 'transectedEdges', edges)
         soft_count = 0
         if state.get('toolMechanicsRevision') in (1, 2):
             soft = [i for i in cells if engine.by_label[int(engine.scene.labels.flat[i])]['material'] in ('soft_tissue', 'tumor')]
             soft_edges = [edge for edge in _blade_edges(engine,soft,p,orientation,params,name)
                           if all(engine.by_label[int(engine.scene.labels.flat[c])]['material'] in ('soft_tissue','tumor') for c in edge)]
             soft_count = _record_edges(engine, 'cutEdges', soft_edges)
-        if engine.scene.properties.get('tissuePhysicsV2'):
+        lumen_events = []
+        if 'vesselLumenV1' in engine.state:
+            from . import surgical_vascular_graph as graph, surgical_vessel_lumen as lumen
+            from .surgical_motion import envelopes
+            bindings = {e['id']: e['sourceFace'] for e in engine.scene.properties.get(graph.PROPERTY, {}).get('edges', [])}
+            working = [capsule for capsule in envelopes(engine.tools[name], params, p, q) if capsule[3] == 'working']
+            cuts = lumen.cut_from_faces(engine, edges, p, normal, working)
+            if revised_breach:
+                owners = lumen.wall_owners(engine)
+                edges = [face for face in edges if face[0] not in owners or owners.get(face[1]) is not owners[face[0]]]
+                edges.extend(face for _, face in cuts)
+            for section, face in cuts:
+                flow_edge = section.row['flowEdgeId']
+                ports = lumen.hydraulic_ports(engine, section, face)
+                if ports is not None:
+                    graph.damage(engine, [bindings[flow_edge]], lumen_ports=ports)
+                lumen_events.append({'kind': 'vessel_lumen_transection', 'segment': section.row['id'],
+                                     'flowStatus': 'assumed-research' if ports is not None else 'unknown'})
+            lumen_events.extend(lumen.breach_from_contact(engine, key, p, q, working, cells))
+        elif engine.scene.properties.get('tissuePhysicsV2'):
             from .surgical_vessels_v2 import damage
             damage(engine, edges)
         else: record_vessel_transections(engine, edges)
+        if revised_breach:
+            count = _record_edges(engine, 'transectedEdges', edges)
         mesh_count = _mesh_seam(engine, p, orientation, params) if _source_geometry(engine).get('topology') == 'strand' else 0
-        return [{'kind': 'strand_transection', 'edges': count, 'softEdges': soft_count, 'meshEdges': mesh_count, 'piecesRetained': True}] if count or mesh_count or soft_count else []
+        events = [{'kind': 'strand_transection', 'edges': count, 'softEdges': soft_count,
+                   'meshEdges': mesh_count, 'piecesRetained': True}] if count or mesh_count or soft_count else []
+        return events + lumen_events
     if effect == 'grasp':
         if op == 'extract':
             held = state['holds'].get(key)
@@ -293,6 +322,8 @@ def apply_effect(engine, key, op, cells, p, q, dt):
             destination = _free_outlet(engine, cell)
             if destination is None: raise ValueError('FLUID_OUTLET_BLOCKED')
             k = str(destination)
+            if budget > 0 and fluid_source.PROPERTY in state:
+                fluid_source.deposit_unclassified(state)
             state['fluid'][k] = state['fluid'].get(k, 0.) + budget
             if flow is not None: flow.record('deposit', 'fluid', 'irrigation', None, destination, budget)
         state['fluidAddedMm3'] += budget
@@ -300,7 +331,8 @@ def apply_effect(engine, key, op, cells, p, q, dt):
     if effect == 'coagulate':
         if 'bipolarThermalV1' in engine.scene.properties and state.get('toolMechanicsRevision') not in (1, 2):
             raise ValueError('BIPOLAR_THERMAL_REQUIRES_ELECTRODE_GEOMETRY')
-        if state.get('toolMechanicsRevision') in (1, 2):
+        revised = state.get('toolMechanicsRevision') in (1, 2)
+        if revised:
             # A bipolar circuit requires approximation of the two electrodes.
             # The 0.5-mm closure is the declared discretized contact convention,
             # shared with scissors/grasp; it is not a clinical force threshold.
@@ -308,7 +340,12 @@ def apply_effect(engine, key, op, cells, p, q, dt):
             local = orientation.inv().apply(_current_points(engine, cells) - p) if cells else []
             cells = [i for i, v in zip(cells, local) if abs(v[0]) <= .35 + params['jawOpeningMm']/2
                      and abs(v[1]) <= .35 and -params['depthMm']-.35 <= v[2] <= .35]
-            if not cells: return []
+        lateral = ()
+        if params['jawOpeningMm'] <= .5 and state.get('vesselLumenV1', {}).get('lateralBreaches'):
+            from .surgical_motion import envelopes
+            from .surgical_vessel_lumen import lateral_electrode_contacts
+            lateral = lateral_electrode_contacts(engine, envelopes(engine.tools[name], params, p, q))
+        if revised and not cells and not lateral: return []
         from .surgical_bipolar_thermal import deposit
         heat_events = deposit(engine, cells, params['power'])
         exposure = params['power'] * dt
@@ -316,7 +353,11 @@ def apply_effect(engine, key, op, cells, p, q, dt):
         changed = []
         if engine.scene.properties.get('tissuePhysicsV2'):
             from .surgical_vessels_v2 import coagulate
-            coagulate(engine, cells, params['power'], dt)
+            coagulate(engine, cells, params['power'], dt, lateral=lateral)
+        bleeding = []
+        if 'vesselBleedingV1' in engine.scene.properties:
+            from .surgical_vessel_bleeding import coagulate as coagulate_wounds
+            bleeding = coagulate_wounds(engine, key, cells, p, params['power'], dt)
         for source in state['sources']:
             if source.get('modelVersion') in (2, 'vascular-graph-v1'): continue
             if source['cell'] in cells:
@@ -324,15 +365,21 @@ def apply_effect(engine, key, op, cells, p, q, dt):
                 source['exposure'] += exposure
                 if source['exposure'] >= source['coagulationExposure'] and source.get('bleedingActive', True):
                     source['bleedingActive'] = False; changed.append(source['id'])
-        return [{'kind': 'local_energy', 'exposure': exposure, 'controlledBleedingSources': changed}, *heat_events]
+        return [{'kind': 'local_energy', 'exposure': exposure, 'controlledBleedingSources': changed}, *heat_events, *bleeding]
     if effect == 'probe':
         probe = name.removesuffix('_probe')
         evidence = [e for e in engine.scene.properties.get('functionalEvidence', []) if e['probe'] == probe and e['cell'] in cells]
-        observation = {'kind': 'mapping', 'probe': probe, 'position': p.tolist(), 'cells': sorted(cells),
-                       'parameters': {k: params[k] for k in ('amplitudeMa', 'frequencyHz', 'pulseWidthUs') if k in params},
-                       'coverage': 'supplied sites only' if evidence else 'unknown',
-                       'evidence': copy.deepcopy(evidence), 'result': 'supplied_evidence' if evidence else 'unknown',
-                       'uncertainty': 'source supplied' if evidence else 'no matching supplied functional evidence'}
+        stimulus = {k: params[k] for k in ('amplitudeMa', 'frequencyHz', 'pulseWidthUs') if k in params}
+        if not evidence and 'functionalMappingV1' in engine.scene.properties:
+            # Opt-in labelled model estimate; supplied site evidence still wins.
+            from .surgical_functional_mapping import stimulation_observation
+            observation = stimulation_observation(engine, probe, p, cells, stimulus)
+        else:
+            observation = {'kind': 'mapping', 'probe': probe, 'position': p.tolist(), 'cells': sorted(cells),
+                           'parameters': stimulus,
+                           'coverage': 'supplied sites only' if evidence else 'unknown',
+                           'evidence': copy.deepcopy(evidence), 'result': 'supplied_evidence' if evidence else 'unknown',
+                           'uncertainty': 'source supplied' if evidence else 'no matching supplied functional evidence'}
         if not state['observations'] or state['observations'][-1] != observation: state['observations'].append(observation)
         return [observation]
     raise ValueError('UNSUPPORTED_MECHANISM')
@@ -352,7 +399,14 @@ def tick_fields(engine, dt):
     opened. This avoids placing fluid inside solid tissue or losing mass.
     """
     from . import surgical_vascular_graph as graph
-    if graph.enabled(engine) and not graph.consume_field_interval(engine, dt): return
+    vascular_graph = graph.enabled(engine)
+    if vascular_graph and not graph.consume_field_interval(engine, dt): return
+    track_composition = fluid_source.PROPERTY in engine.state
+    if 'vesselBleedingV1' in engine.scene.properties:
+        # Opt-in cut-vessel and tumour-bed bleeding enters the same inventory
+        # before overflow and gravity relaxation below.
+        from .surgical_vessel_bleeding import tick as bleed
+        bleed(engine, dt)
     flow = getattr(engine, '_flow_display_trace', None)
     if flow is not None and not flow.active: flow = None
     for source in engine.state['sources']:
@@ -363,6 +417,11 @@ def tick_fields(engine, dt):
             source['reservoirMm3'] = source.get('reservoirMm3', 0.) + amount
             engine.state['fluidAddedMm3'] += amount
         outlet = source['cell']
+        if 'lumenSegment' in source:
+            from .surgical_vessel_lumen import outlet_cell
+            outlet = outlet_cell(engine, source)
+            if outlet is None:
+                continue
         if source.get('modelVersion') == graph.MODEL_VERSION and 'gliomaMaterialsV1' in engine.scene.properties:
             from .surgical_glioma_materials import outlet_cell
             outlet = outlet_cell(engine, outlet)
@@ -370,6 +429,12 @@ def tick_fields(engine, dt):
         if destination is not None:
             amount = source.get('reservoirMm3', 0.)
             if amount:
+                if track_composition:
+                    if vascular_graph and source.get('modelVersion') == graph.MODEL_VERSION:
+                        # The graph handoff checked the exact wound port and its reservoir.
+                        fluid_source.deposit_blood(engine.state)
+                    else:
+                        fluid_source.deposit_unclassified(engine.state)
                 k = str(destination); engine.state['fluid'][k] = engine.state['fluid'].get(k, 0.) + amount
                 if flow is not None:
                     flow.record('deposit', 'fluid', 'wound' if source.get('kind') == 'modeled-vessel-wound'
@@ -379,8 +444,12 @@ def tick_fields(engine, dt):
     # voxel-volume before overflow wets neighboring free cells. Boundary overflow
     # enters an explicit escaped reservoir; no unaccounted fluid disappears.
     occupancy = engine.occupancy(); capacity = engine.scene.voxel_mm3
-    for key in list(engine.state['fluid']):
-        if occupancy[int(key)]:
+    keys = list(engine.state['fluid'])
+    # The occupancy is fixed during this tick: one batched query gives each
+    # key's value in the same order as the per-key form.
+    occupied_keys = (np.asarray(occupancy[np.asarray([int(k) for k in keys], dtype=np.int64)]) != 0).tolist() if keys else []
+    for key, occupied_key in zip(keys, occupied_keys):
+        if occupied_key:
             destination = _free_outlet(engine, int(key))
             amount = engine.state['fluid'].pop(key)
             if destination is None:
@@ -391,6 +460,8 @@ def tick_fields(engine, dt):
                 if flow is not None: flow.record('deposit', 'fluid', 'mixed', None, destination, amount)
     for key, amount in sorted(list(engine.state['fluid'].items()), key=lambda item: int(item[0])):
         cell = int(key); excess = max(0., engine.state['fluid'].get(key, 0.) - capacity)
+        if not excess:
+            continue  # Neither overflow nor boundary escape can occur.
         for neighbor in _neighbors(engine, cell):
             if not excess: break
             if occupancy[neighbor]: continue
@@ -424,6 +495,8 @@ def tick_fields(engine, dt):
     if 'patientPosition' in engine.state:
         from .surgical_position import relax_fluid
         relax_fluid(engine, dt)
+    if track_composition:
+        fluid_source.clear_dry(engine.state)
 
 
 def fixture_properties(labels):
@@ -545,12 +618,19 @@ def _source_geometry(engine):
     return adapter if isinstance(adapter, dict) and adapter.get('type') in ('mesh', 'surface_buffers') else source
 
 
-def _current_points(engine, cells):
+def _current_points(engine, cells, *, owner_subset=False):
     """Blade geometry follows persistent source cells through lattice holds."""
     ids = list(cells)
     if engine.scene.properties.get('tissuePhysicsV2'):
         from .surgical_physics_v2 import raster
-        positions = dict(raster(engine))
+        if owner_subset:
+            # Resolve the requested scenario destinations directly. The full
+            # local raster preserves deformation validation and precedence.
+            from .surgical_brain_shift import forward_pairs
+            positions = dict(forward_pairs(engine, ids))
+            positions.update(raster(engine, brain_shift='local'))
+        else:
+            positions = dict(raster(engine))
         points = engine.scene.points([positions.get(i, i) for i in ids])
         if engine.scene.properties.get('gliomaMaterialsV1', {}).get('vesselMotionModel'):
             from .surgical_glioma_materials import vessel_displacements

@@ -139,7 +139,9 @@ The [local storage ledger](local-storage-ledger.md) locates the frozen sources, 
 
 ### Rehearse the generated convexity glioma
 
-Open the guided start workspace in the desktop app and choose **Rehearse**. Each cue identifies the hand, tool and purpose. **Preview maneuver** displays the proposed action without advancing the episode. Select **Dismiss preview**, then **Perform maneuver** to commit it. Under **Maneuver settings** you can edit its duration and the final tool-tip position in RAS millimeters. The manual pose, jaw, power and path controls are also available. A different resulting state leaves the remaining practice under manual control. The complete saved episode supports ordinary observed playback, pause and seek.
+Open the guided start workspace in the desktop app and choose **Rehearse**. Instrument cues identify the hand, tool and purpose. **Preview maneuver** displays the proposed action without advancing the episode. Select **Dismiss preview**, then **Perform maneuver** to commit it. An unedited cue uses the original recorded action. A resection assessment records the decision at the current instant, so it has no duration or tip controls.
+
+Under **Maneuver settings** you can edit a timed action's duration and final tool-tip position in RAS millimeters. The manual pose, jaw, power and path controls are also available. A different resulting state leaves the remaining practice under manual control. The complete saved episode supports ordinary observed playback, pause and seek.
 
 **Operative exposure** shows which layer is held, reflected, parked or closed, the severed edge count and placed or retrieved materials. Select a grip or closure landmark to copy its RAS position into the proposed tool pose. A bone flap travels with the holder, rests on three declared external supports and returns to its seat for fixation. Stay removal, pad retrieval and tissue approximation are explicit actions. Cortical probing records the available functional evidence. The generated case has no physiological mapping observations.
 

@@ -237,15 +237,12 @@ double squared_norm(const Triple& value) {
     return (value[0] * value[0] + value[1] * value[1]) + value[2] * value[2];
 }
 
-double point_distance(const Triple& point, const double* query, double eps) {
-    Triple delta, relative;
-    for (int axis = 0; axis < 3; ++axis) {
-        delta[axis] = query[3 + axis] - query[axis];
-        relative[axis] = point[axis] - query[axis];
-    }
-    const double length2 = squared_norm(delta);
+double point_distance(const Triple& point, const double* query, const Triple& delta,
+                      double length2, bool project) {
+    Triple relative;
+    for (int axis = 0; axis < 3; ++axis) relative[axis] = point[axis] - query[axis];
     double fraction = 0.;
-    if (length2 > eps * eps) {
+    if (project) {
         const double dot = (relative[0] * delta[0] + relative[1] * delta[1]) + relative[2] * delta[2];
         fraction = std::clamp(dot / length2, 0., 1.);
     }
@@ -255,25 +252,45 @@ double point_distance(const Triple& point, const double* query, double eps) {
     return std::sqrt(squared_norm(residual));
 }
 
-double box_distance(const Cell& cell, const double* query, const std::vector<double>& spacing,
-                    double eps) {
-    Triple origin, half, delta;
-    int changing = 0, changing_axis = 0;
-    for (int axis = 0; axis < 3; ++axis) {
-        origin[axis] = (query[6 + axis] - static_cast<double>(cell[axis])) * spacing[axis];
-        half[axis] = spacing[axis] / 2.;
-        delta[axis] = query[9 + axis];
-        if (delta[axis] != 0.) { ++changing; changing_axis = axis; }
+double point_distance(const Triple& point, const double* query, double eps) {
+    Triple delta;
+    for (int axis = 0; axis < 3; ++axis) delta[axis] = query[3 + axis] - query[axis];
+    const double length2 = squared_norm(delta);
+    return point_distance(point, query, delta, length2, length2 > eps * eps);
+}
+
+struct BoxSweep {
+    Triple half, delta, squared_delta;
+    int changing = 0;
+    int changing_axis = 0;
+
+    BoxSweep(const double* query, const std::vector<double>& spacing) {
+        for (int axis = 0; axis < 3; ++axis) {
+            half[axis] = spacing[axis] / 2.;
+            delta[axis] = query[9 + axis];
+            squared_delta[axis] = delta[axis] * delta[axis];
+            if (delta[axis] != 0.) { ++changing; changing_axis = axis; }
+        }
     }
+};
+
+double box_distance(const Cell& cell, const double* query, const std::vector<double>& spacing,
+                    const BoxSweep& sweep, double eps, double uncertainty) {
+    Triple origin;
+    for (int axis = 0; axis < 3; ++axis)
+        origin[axis] = (query[6 + axis] - static_cast<double>(cell[axis])) * spacing[axis];
+    const auto& half = sweep.half;
+    const auto& delta = sweep.delta;
     auto at = [&](double time) {
         Triple excess;
         for (int axis = 0; axis < 3; ++axis)
             excess[axis] = std::max(std::abs(origin[axis] + time * delta[axis]) - half[axis], 0.);
         return squared_norm(excess);
     };
-    if (!changing) return std::sqrt(at(0.));
-    if (changing == 1 && std::abs(delta[changing_axis]) > eps)
-        return std::sqrt(at(std::clamp(-origin[changing_axis] / delta[changing_axis], 0., 1.)));
+    if (!sweep.changing) return std::sqrt(at(0.));
+    const auto axis = sweep.changing_axis;
+    if (sweep.changing == 1 && std::abs(delta[axis]) > eps)
+        return std::sqrt(at(std::clamp(-origin[axis] / delta[axis], 0., 1.)));
     std::array<double, 8> times{0., 0., 0., 0., 0., 0., 0., 1.};
     for (int axis = 0; axis < 3; ++axis) {
         if (std::abs(delta[axis]) > eps) {
@@ -282,8 +299,16 @@ double box_distance(const Cell& cell, const double* query, const std::vector<dou
         }
     }
     std::sort(times.begin(), times.end());
+    const double hit_limit = std::max(query[12] - uncertainty, 0.);
+    const double hit_limit2 = hit_limit * hit_limit;
     double minimum = std::numeric_limits<double>::infinity();
     for (int interval = 0; interval < 7; ++interval) {
+        // Consecutive identical singleton intervals repeat the same predicate.
+        // Keep signed zero distinct when face crossings land exactly at zero.
+        if (interval && times[interval - 1] == times[interval] && times[interval] == times[interval + 1]
+                && std::signbit(times[interval - 1]) == std::signbit(times[interval])
+                && std::signbit(times[interval]) == std::signbit(times[interval + 1]))
+            continue;
         const double midpoint = (times[interval] + times[interval + 1]) / 2.;
         Triple numerators{}, denominators{};
         for (int axis = 0; axis < 3; ++axis) {
@@ -291,15 +316,30 @@ double box_distance(const Cell& cell, const double* query, const std::vector<dou
             if (std::abs(position) > half[axis]) {
                 const double offset = origin[axis] - (position > half[axis] ? half[axis] : -half[axis]);
                 numerators[axis] = offset * delta[axis];
-                denominators[axis] = delta[axis] * delta[axis];
+                denominators[axis] = sweep.squared_delta[axis];
             }
         }
         const double numerator = (numerators[0] + numerators[1]) + numerators[2];
         const double denominator = (denominators[0] + denominators[1]) + denominators[2];
         const double optimum = denominator > eps * eps ? -numerator / denominator : midpoint;
         minimum = std::min(minimum, at(std::clamp(optimum, times[interval], times[interval + 1])));
+        // Later intervals can only lower this distance. The squared cutoff
+        // avoids a square root for misses, and the original unsquared test
+        // keeps every threshold-adjacent result on the full path.
+        if (minimum < hit_limit2) {
+            const double distance = std::sqrt(minimum);
+            if (distance <= query[12] && std::abs(distance - query[12]) > uncertainty) return distance;
+        }
     }
     return std::sqrt(minimum);
+}
+
+void advance_cell(Cell& cell, const std::int64_t* span) {
+    if (++cell[2] <= span[5]) return;
+    cell[2] = span[2];
+    if (++cell[1] <= span[4]) return;
+    cell[1] = span[1];
+    ++cell[0];
 }
 
 py::array_t<std::int64_t> owned_cells(const std::vector<Cell>& cells) {
@@ -364,11 +404,14 @@ py::tuple capsule_chunk(const py::array& query_array, const py::array& span_arra
             Triple delta;
             for (int axis = 0; axis < 3; ++axis) delta[axis] = query[3 + axis] - query[axis];
             const double length2 = squared_norm(delta);
+            const bool project = length2 > eps * eps;
+            const BoxSweep sweep(query, spacing);
             const bool degenerate_boundary = std::abs(length2 - eps * eps) <=
                 128. * std::numeric_limits<double>::epsilon() * std::max(length2, eps * eps);
-            for (std::int64_t offset = span[6]; offset < span[6] + span[7]; ++offset) {
-                Cell cell{span[0] + offset / plane, span[1] + (offset % plane) / width_z,
-                          span[2] + offset % width_z};
+            if (!span[7]) continue;
+            Cell cell{span[0] + span[6] / plane, span[1] + (span[6] % plane) / width_z,
+                      span[2] + span[6] % width_z};
+            for (std::int64_t offset = span[6]; offset < span[6] + span[7]; ++offset, advance_cell(cell, span)) {
                 if (degenerate_boundary) { ambiguous[item].push_back(cell); continue; }
                 Triple world;
                 double magnitude = 1.;
@@ -383,13 +426,13 @@ py::tuple capsule_chunk(const py::array& query_array, const py::array& span_arra
                 // Different BLAS dot evaluation is resolved by the unchanged
                 // reference predicates only for cells near either threshold.
                 const double uncertainty = 512. * std::numeric_limits<double>::epsilon() * magnitude;
-                const double broad = point_distance(world, query, eps);
+                const double broad = point_distance(world, query, delta, length2, project);
                 if (!std::isfinite(broad)) throw std::runtime_error("native geometry distance overflow");
                 if (std::abs(broad - query[13]) <= uncertainty) {
                     ambiguous[item].push_back(cell); continue;
                 }
                 if (broad > query[13]) continue;
-                const double fine = shear ? broad - cell_radius : box_distance(cell, query, spacing, eps);
+                const double fine = shear ? broad - cell_radius : box_distance(cell, query, spacing, sweep, eps, uncertainty);
                 if (!std::isfinite(fine)) throw std::runtime_error("native geometry distance overflow");
                 if (std::abs(fine - query[12]) <= uncertainty) ambiguous[item].push_back(cell);
                 else if (fine <= query[12]) hits[item].push_back(cell);
@@ -498,6 +541,117 @@ std::tuple<int, int, int> segment_predicate_batch(
     return std::make_tuple(first, status, examined);
 }
 
+double lumen_sign(double value) {
+    return (value > 0.) - (value < 0.);
+}
+
+bool lumen_unresolved(double a, double b) {
+    constexpr double guard = 64. * std::numeric_limits<double>::epsilon();
+    return std::abs(a - b) <= guard * (1. + std::abs(a) + std::abs(b));
+}
+
+// Match the NumPy round-cone operation order, including nested/degenerate
+// endpoint balls. The Python predicates resolve close arithmetic branches.
+double lumen_round_cone(const double* point, const double* segment, double offset,
+                        bool& ambiguous) {
+    Triple ba{}, pa{}, pb{};
+    for (int axis = 0; axis < 3; ++axis) {
+        ba[axis] = segment[axis + 3] - segment[axis];
+        pa[axis] = point[axis] - segment[axis];
+        pb[axis] = point[axis] - segment[axis + 3];
+    }
+    const double ra = segment[6] + offset, rb = segment[7] + offset;
+    const double l2 = squared_norm(ba), rr = ra - rb, a2 = l2 - rr * rr;
+    const double cone_threshold = 1e-12 * std::max(l2, 1e-12);
+    if (l2 > 0.) ambiguous |= lumen_unresolved(a2, cone_threshold);
+    if (a2 <= cone_threshold)
+        return std::min(std::sqrt(squared_norm(pa)) - ra, std::sqrt(squared_norm(pb)) - rb);
+    const double y = (pa[0] * ba[0] + pa[1] * ba[1]) + pa[2] * ba[2];
+    const double z = y - l2;
+    Triple transverse{};
+    for (int axis = 0; axis < 3; ++axis)
+        transverse[axis] = pa[axis] * l2 - ba[axis] * y;
+    const double x2 = squared_norm(transverse);
+    const double y2 = y * y * l2, z2 = z * z * l2;
+    const double k = lumen_sign(rr) * rr * rr * x2;
+    const double top = lumen_sign(z) * a2 * z2;
+    const double bottom = lumen_sign(y) * a2 * y2;
+    const double il2 = 1. / l2;
+    ambiguous |= lumen_unresolved(top, k) || lumen_unresolved(bottom, k);
+    if (top > k) return std::sqrt(x2 + z2) * il2 - rb;
+    if (bottom < k) return std::sqrt(x2 + y2) * il2 - ra;
+    return (std::sqrt(std::max(x2 * a2 * il2, 0.)) + y * rr) * il2 - ra;
+}
+
+py::tuple lumen_annulus_fields(const py::array& point_array, const py::array& segment_array,
+                              const py::array& piece_array, const py::array& clip_array,
+                              py::ssize_t main_pieces, double thickness) {
+    if (point_array.ndim() != 2 || segment_array.ndim() != 2 || piece_array.ndim() != 2)
+        throw py::value_error("native lumen points, segments and pieces must be matrices");
+    const auto n = point_array.shape(0), s = segment_array.shape(0), p = piece_array.shape(0);
+    if (n < 1 || s < 1 || s > max_primitives / n || p > max_items ||
+            main_pieces < 1 || main_pieces > p || !std::isfinite(thickness) || thickness <= 0.)
+        throw py::value_error("native lumen geometry primitive limit or invalid thickness");
+    const auto points = checked_array<double>(point_array, {n, 3}, "lumen points");
+    const auto segments = checked_array<double>(segment_array, {s, 8}, "lumen segments");
+    const auto pieces = checked_array<std::int64_t>(piece_array, {p, 2}, "lumen pieces");
+    const auto clips = checked_array<double>(clip_array, {p, n}, "lumen clipping");
+    finite_values(points);
+    finite_values(segments);
+    const double infinity = std::numeric_limits<double>::infinity();
+    for (auto value : clips)
+        if (value != -infinity && !std::isfinite(value))
+            throw py::value_error("native lumen clipping must be finite or inactive");
+    std::int64_t next = 0;
+    for (py::ssize_t i = 0; i < p; ++i) {
+        const auto first = pieces[2*i], count = pieces[2*i+1];
+        if (first != next || count < 1 || count > s - next)
+            throw py::value_error("native lumen pieces must partition ordered segments");
+        next += count;
+    }
+    if (next != s) throw py::value_error("native lumen pieces do not cover ordered segments");
+    for (py::ssize_t i = 0; i < s; ++i)
+        if (segments[8*i+6] <= 0. || segments[8*i+7] <= 0.)
+            throw py::value_error("native lumen radii must be positive");
+    py::array_t<double> values({n, py::ssize_t(3)});
+    py::array_t<std::uint8_t> ambiguous_rows(n);
+    double* values_out = values.mutable_data();
+    auto* ambiguous_out = ambiguous_rows.mutable_data();
+    {
+        py::gil_scoped_release release;
+        for (py::ssize_t i = 0; i < n; ++i) {
+            const auto* point = points.data() + 3*i;
+            double inner = infinity, outer = infinity, wall = infinity;
+            bool ambiguous = false;
+            for (py::ssize_t piece = 0; piece < p; ++piece) {
+                double radial_inner = infinity, radial_outer = infinity;
+                const auto first = pieces[2*piece], count = pieces[2*piece+1];
+                for (auto j = first; j < first + count; ++j) {
+                    const double* segment = segments.data() + 8*j;
+                    radial_inner = std::min(radial_inner, lumen_round_cone(point, segment, 0., ambiguous));
+                    if (piece < main_pieces)
+                        radial_outer = std::min(radial_outer, lumen_round_cone(point, segment, thickness, ambiguous));
+                }
+                const double clip = clips[piece*n+i];
+                if (piece < main_pieces) {
+                    inner = std::min(inner, std::max(radial_inner, clip));
+                    outer = std::min(outer, std::max(radial_outer, clip));
+                    wall = std::min(wall, std::max(std::max(radial_outer, -radial_inner), clip));
+                } else {
+                    wall = std::max(wall, -std::max(radial_inner, clip));
+                }
+            }
+            values_out[3*i] = inner;
+            values_out[3*i+1] = wall;
+            values_out[3*i+2] = outer;
+            ambiguous_out[i] = ambiguous || !std::isfinite(inner) || !std::isfinite(wall) ||
+                !std::isfinite(outer) || lumen_unresolved(inner, 0.) || lumen_unresolved(wall, 0.) ||
+                lumen_unresolved(outer, 0.);
+        }
+    }
+    return py::make_tuple(values, ambiguous_rows);
+}
+
 }  // namespace
 
 PYBIND11_MODULE(_geometry_cpp, module) {
@@ -509,6 +663,7 @@ PYBIND11_MODULE(_geometry_cpp, module) {
     module.attr("MAX_PRIMITIVES") = max_primitives;
     module.attr("MAX_BATCH_ITEMS") = max_items;
     module.attr("WALL_SWEEP_VERSION") = 2;
+    module.attr("LUMEN_ANNULUS_VERSION") = 1;
     module.def("displacement_snapshot", &displacement_snapshot);
     module.def("make_wall_sweep", &make_wall_sweep, py::arg("rest").noconvert(),
                py::arg("vertices").noconvert(), py::arg("owners").noconvert(), py::arg("owner_count"),
@@ -524,6 +679,9 @@ PYBIND11_MODULE(_geometry_cpp, module) {
                py::arg("threshold"), py::arg("eps"));
     module.def("segment_predicate_batch", &segment_predicate_batch,
                py::arg("endpoints").noconvert(), py::arg("thresholds").noconvert(), py::arg("eps"));
+    module.def("lumen_annulus_fields", &lumen_annulus_fields, py::arg("points").noconvert(),
+               py::arg("segments").noconvert(), py::arg("pieces").noconvert(), py::arg("clips").noconvert(),
+               py::arg("main_pieces"), py::arg("thickness"));
     bind_state_native(module);
     bind_executor_physical(module);
     bind_executor_trajectory(module);

@@ -26,6 +26,9 @@ class NativeCheck:
         return self._check()
 
 
+_STOCK_NATIVE_CHECK_CALL = (NativeCheck.__call__, NativeCheck.__call__.__code__)
+
+
 def derive_native_check(parent, check, *, deadline=None):
     """Explicitly bind a known guard; never inspect arbitrary callbacks."""
     if type(parent) is not NativeCheck:

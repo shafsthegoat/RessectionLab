@@ -6,6 +6,7 @@ import type {SurfaceDiagnostics} from './surfacePolicy';
 import {surfaceKind} from './surfacePolicy.ts';
 import {indexedSurfaceNormals} from './surfaceNormals.ts';
 import {fairNativeBrainSurface,NATIVE_BRAIN_SURFACE_POLICY} from './operativeBrainFairing.ts';
+import {fairHostSurface,hostFairingMobility,HOST_FAIRING_POLICY} from './hostSurfaceFairing.ts';
 
 /** The undeformed material partition is shared across every frame of an
  * accepted engine mapping. Fields derived from it are for drawing only. */
@@ -16,6 +17,10 @@ export interface EngineSurfaceReference {
   nativeBrainRegion?:number;
   layerRegion?:number;
   cavity?:AcceptedCavity;
+  /** A host-head rehearsal layer: relax its free surface in 3D within half a cell (display only). */
+  hostFairing?:boolean;
+  /** Region ids of the brain parenchyma and head-wall groups; interfaces inside a group stay shared. */
+  hostGroups?:number[][];
 }
 export const ENGINE_SURFACE_POLICY = 'engine-shared-implicit-v1';
 export const MAX_ENGINE_REFERENCE_BYTES = 32 * 1024 ** 2;
@@ -99,6 +104,9 @@ export function engineImplicitSurface(points:Float32Array,indices:Uint32Array,no
     const interior=x>=2&&x<nx-2&&y>=2&&y<ny-2&&z>=2&&z<nz-2;
     let same=0,px=0,py=0,pz=0,filled=0,fx=0,fy=0,fz=0,guarded=false;
     const nearCut=cavity?.near.has(i)&&label===cavity.region;
+    // Pending CUSA work makes a retained cell partly occupied for display.
+    const progress=nearCut?cavity!.progress:undefined;
+    const own=valid&&mask[i]?1-(progress?.get(i)??0):0;
     let materialMass=0,activeSame=0;
     let peerNearby=false;
     let pin=x<=0||x>=nx-1||y<=0||y>=ny-1||z<=0||z>=nz-1;
@@ -118,7 +126,10 @@ export function engineImplicitSurface(points:Float32Array,indices:Uint32Array,no
       }
       if(nearCut&&other===label){
         materialMass+=k.weight;
-        if(!!mask[j]===!!mask[i])activeSame+=k.weight;
+        if(progress){
+          const occupied=mask[j]?1-(progress.get(j)??0):0;
+          activeSame+=k.weight*(own*occupied+(1-own)*(1-occupied));
+        }else if(!!mask[j]===!!mask[i])activeSame+=k.weight;
       }
       if(other===label){
         same+=k.weight;
@@ -242,12 +253,23 @@ export function engineImplicitSurface(points:Float32Array,indices:Uint32Array,no
     diagnostics.maxDisplacementMm=refined.maximum;
     diagnostics.displacementLimitMm=refined.limit;
   }
+  // A host head is a real 1 mm reconstruction: its gentle slopes, vessels and
+  // assumed membrane would otherwise keep whole-cell terraces in the display.
+  const setup=!refined&&reference.hostFairing?hostFairingMobility(points,display.positions,owner,mask,shape,protectedIds,reference.hostGroups,affine,.9*cap):undefined;
+  const host=setup?fairHostSurface(points,setup.start,display.smoothIndices??indices,setup.mobile,affine,
+    {limitMm:(kind==='vessel'?.8:.98)*cap,vessel:kind==='vessel'}):undefined;
+  if(host){
+    diagnostics.policy=HOST_FAIRING_POLICY;
+    diagnostics.backedOffVertices=host.backedOffVertices;
+    diagnostics.maxDisplacementMm=Math.max(diagnostics.maxDisplacementMm,host.maximumMm);
+    if(diagnostics.maxDisplacementMm>cap)throw Error(`Host display fairing exceeded the physical source bound (${host.maximumMm} > ${cap} mm)`);
+  }
   diagnostics.preparationMs=performance.now()-started;
-  return {positions:refined?.positions??display.positions,smoothNormals:refined?.smoothNormals??display.smoothNormals,
+  return {positions:host?.positions??refined?.positions??display.positions,smoothNormals:host?.normals??refined?.smoothNormals??display.smoothNormals,
     smoothIndices:display.smoothIndices,diagnostics};
 }
 
-export interface EnginePartitionRequest {key:string;reference?:EngineSurfaceReference|null;cavity?:AcceptedCavity;layerRegion?:number}
+export interface EnginePartitionRequest {key:string;reference?:EngineSurfaceReference|null;cavity?:AcceptedCavity;layerRegion?:number;hostFairing?:boolean;hostGroups?:number[][]}
 export class WorkerSurfacePartition {
   private key?:string;
   private value?:EngineSurfaceReference|null;
@@ -259,8 +281,8 @@ export class WorkerSurfacePartition {
       this.value=request.reference&&request.reference.owner.byteLength>maxBytes?null:request.reference;
     }
     if(request.key!==this.key||this.value===undefined)throw Error('Missing shared engine display partition');
-    return this.value&&(request.cavity||request.layerRegion!==undefined)?
-      {...this.value,cavity:request.cavity,layerRegion:request.layerRegion}:this.value;
+    return this.value&&(request.cavity||request.layerRegion!==undefined||request.hostFairing)?
+      {...this.value,cavity:request.cavity,layerRegion:request.layerRegion,...(request.hostFairing?{hostFairing:true,hostGroups:request.hostGroups}:{})}:this.value;
   }
   get retainedBytes(){return this.value?.owner.byteLength??0;}
 }

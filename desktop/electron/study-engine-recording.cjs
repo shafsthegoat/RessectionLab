@@ -30,6 +30,85 @@ async function ffmpeg(args,options={}) {
 function subtitleTime(ms) {return new Date(ms).toISOString().slice(11,23).replace('.',',');}
 function caption(value) {return String(value).replace(/[\r\n<>{}\\]/g,' ').slice(0,160);}
 
+const teachingDisclosure='Teaching audit · simulator truth visible';
+
+// This function also runs in the renderer through executeJavaScript. The
+// authenticated source and engine state must belong to the pixels being saved.
+function displayedMovieMode(rect,caseHash,stateId){
+  const intersects=r=>r.width>0&&r.height>0&&r.right>rect.x&&r.bottom>rect.y&&
+    r.left<rect.x+rect.width&&r.top<rect.y+rect.height;
+  const modes=[];
+  for(const pane of document.querySelectorAll('[data-accepted-tools]')){
+    if(!intersects(pane.getBoundingClientRect()))continue;
+    const viewer=pane.closest('.rl-viewer');
+    if(pane.dataset.surgicalStateId!==stateId||viewer?.dataset.sourceCaseHash!==caseHash||
+       !['true','false'].includes(viewer.dataset.teachingAudit))return null;
+    modes.push(viewer.dataset.teachingAudit==='true');
+  }
+  return modes.length?{teachingAudit:modes.includes(true)}:null;
+}
+
+// Runs in the renderer. The accepted decision card can lag the engine seek.
+function displayedDecisionPanel(actionNumber,choice,evidence,scroll=false){
+  const panel=document.querySelector('[aria-label="Resection assessment"]');
+  const card=panel?.querySelector('.rehearsal-state');
+  if(card?.dataset.recordedAction!==String(actionNumber)||card.dataset.recordedChoice!==choice)return null;
+  const headline=[...card.querySelectorAll(':scope > strong, :scope > p')];
+  if(!headline[0]?.innerText.startsWith('Recorded choice · ')||
+    !headline[1]?.innerText.startsWith('Action '+actionNumber+' · '))return null;
+  if(evidence===null)return true;
+
+  const details=card.querySelector(':scope > details'),summary=details.querySelector('summary');
+  if(scroll&&details.open!==evidence)summary.click();
+  if(details.open!==evidence)return null;
+  const rail=panel.closest('.case-panel'),heading=rail.querySelector('.inspector-title');
+  const items=evidence?[details]:headline;
+  const visibleTop=Math.max(rail.getBoundingClientRect().top,heading.getBoundingClientRect().bottom);
+  const visibleBottom=Math.min(innerHeight,rail.getBoundingClientRect().bottom);
+  const height=items.at(-1).getBoundingClientRect().bottom-items[0].getBoundingClientRect().top;
+  const inset=Math.min(12,Math.max(0,Math.floor((visibleBottom-visibleTop-height)/2)));
+  const top=visibleTop+inset,bottom=visibleBottom-inset;
+  if(scroll)rail.scrollBy({top:items[0].getBoundingClientRect().top-top,behavior:'instant'});
+  const bounds=items.map(e=>e.getBoundingClientRect().toJSON());
+  const fullyVisible=bounds.every(r=>r.top>=top-1&&r.bottom<=bottom+1&&r.width>0);
+  const headlineText=[...headline,summary].map(e=>e.innerText).join('\n\n');
+  return {bounds,viewport:{top,bottom},fullyVisible,evidenceOpen:details.open,headlineText,
+    displayedText:evidence?card.innerText:headlineText,evidenceText:evidence?details.innerText:null};
+}
+
+// Text ranges follow visible line breaks. Span bounds can be much wider than
+// the glyphs and do not show which line would be hidden by the HUD backdrop.
+function fieldHudLayout(pane){
+  const hud=pane.querySelector('.practice-hud > summary');
+  if(!hud)return null;
+  const summary=hud.getBoundingClientRect();
+  if(!summary.width||!summary.height)return null;
+  const overlaps=rect=>rect.left<summary.right&&rect.right>summary.left&&rect.top<summary.bottom&&rect.bottom>summary.top;
+  const observations=[...pane.querySelectorAll('.field-presentation-readout .field-observation')].map(line=>{
+    const range=document.createRange();
+    range.selectNodeContents(line);
+    const rects=[...range.getClientRects()].filter(rect=>rect.width>0&&rect.height>0);
+    return {text:line.innerText,rects:rects.map(rect=>rect.toJSON()),overlap:rects.some(overlaps)};
+  });
+  return observations.length?{summary:summary.toJSON(),observations}:null;
+}
+
+function replayCaption(sample,source,completion){
+  const quantity=value=>Number.isFinite(value)?value.toFixed(1)+' mm³':'unavailable';
+  const operator=sample.operatorObservation;
+  const boundary=(!operator&&sample.endpoint)||completion;
+  const outcome=operator
+    ? 'Residual estimate '+(Number.isFinite(operator.residualEstimateMm3)?quantity(operator.residualEstimateMm3):'UNKNOWN')+
+      ' · Functional margin '+caption(operator.functionalMargin)+' · Patient outcome '+caption(operator.patientOutcome)
+    : 'Target removed '+quantity(sample.targetRemoved)+'  ·  Residual '+quantity(sample.originalResidual)+
+      '  ·  Other tissue removed '+quantity(sample.nonTargetRemoved);
+  return [
+    caption(source)+'  |  '+(sample.teachingAudit?teachingDisclosure:operator?'Operative replay':caption(sample.branchId))+'  |  '+sample.time.toFixed(2)+' simulated s',
+    'Action '+(sample.position+1)+'/'+sample.steps+'  ·  '+caption(sample.operation)+'  ·  '+caption(sample.kind.replaceAll('_',' '))+
+      (boundary?'  ·  '+caption(boundary):''),
+    outcome];
+}
+
 // Subtitle rendering has its own image strip, so wrapped text cannot cover
 // source pixels. Reserve space for the longest authenticated cue in the movie.
 function captionLayout(width,rows) {
@@ -67,13 +146,7 @@ async function encodeStudyReplay(directory,samples,source,rect,signal) {
   for(const {index,milliseconds,duration} of intervals) {
     const s=samples[index];
     frames.push("file '"+index+".png'",'option framerate 1000','duration '+duration/1000);
-    const quantity=value=>Number.isFinite(value)?value.toFixed(1)+' mm³':'unavailable';
-    const boundary=s.endpoint??completions.get(milliseconds);
-    rows.push([
-      caption(source)+'  |  '+caption(s.branchId)+'  |  '+s.time.toFixed(2)+' simulated s',
-      'Action '+(s.position+1)+'/'+s.steps+'  ·  '+caption(s.operation)+'  ·  '+caption(s.kind.replaceAll('_',' '))+
-        (boundary?'  ·  '+caption(boundary):''),
-      'Target removed '+quantity(s.targetRemoved)+'  ·  Residual '+quantity(s.originalResidual)+'  ·  Other tissue removed '+quantity(s.nonTargetRemoved)]);
+    rows.push(replayCaption(s,source,completions.get(milliseconds)));
   }
   const layout=captionLayout(rect.width,rows);
   const titles=intervals.flatMap(({milliseconds,duration},i)=>[String(i+1),subtitleTime(milliseconds)+' --> '+subtitleTime(milliseconds+duration),...layout.cues[i],'']);
@@ -84,7 +157,9 @@ async function encodeStudyReplay(directory,samples,source,rect,signal) {
   await ffmpeg(['-nostdin','-hide_banner','-loglevel','error','-f','concat','-safe','0','-i','frames.txt',
     '-filter_complex',`[0:v]fps=50:round=up,pad=${layout.width}:ceil(ih/2)*2:0:0:color=0x101619[field];color=c=0x101619:s=${layout.width}x${layout.height}:r=50,subtitles=titles.srt:force_style='FontName=Menlo,FontSize=${layout.fontSize},MarginL=2,MarginR=2,MarginV=10,Outline=0,Shadow=0'[caption];[field][caption]vstack=inputs=2:shortest=1[output]`,'-map','[output]',
     '-t',String((last.milliseconds+last.duration)/1000),'-c:v','libx264','-pix_fmt','yuv420p','-preset','fast','-crf','16','-movflags','+faststart','movie.mp4'],{cwd:directory,signal});
-  return {captured:samples.length,timedImages:intervals.length,simulatedSeconds:last.milliseconds/1000,terminalHoldSeconds:1,captionBandPixels:layout.height};
+  return {captured:samples.length,timedImages:intervals.length,simulatedSeconds:last.milliseconds/1000,terminalHoldSeconds:1,captionBandPixels:layout.height,
+    teachingAuditFrames:samples.flatMap((s,index)=>s.teachingAudit?[{index,stateId:s.stateId,position:s.position,
+      frameIndex:s.frameIndex,sourceCaseHash:s.sourceCaseHash,disclosure:teachingDisclosure}]:[])};
 }
 
 function observeStudyFrame(s,response) {
@@ -92,7 +167,11 @@ function observeStudyFrame(s,response) {
   const p=response?.playback,v=response?.view;
   s.receipt=null;
   if(response?.caseHash!==s.caseHash || response.branchId!==s.branchId) return;
-  s.source??=v?.scene?.source?.caseId??v?.scene?.sceneId?.slice(0,19)??'Recorded engine episode';
+  s.operator ||= !!(v?.operativeExposureV1||v?.operatorObservationV1||response.practiceEpisode?.episodeId===s.branchId);
+  if(s.operator){
+    s.operatorSource??=v?.scene?.source?.caseId;
+    s.source=s.operatorSource??'Recorded operative episode';
+  }else s.source??=v?.scene?.source?.caseId??v?.scene?.sceneId?.slice(0,19)??'Recorded engine episode';
   if(response.timeline) s.actions=response.timeline;
   const comparison=response.cranialPlanning;
   if(comparison?.selectedBranchId===s.branchId) {
@@ -106,13 +185,16 @@ function observeStudyFrame(s,response) {
   if((p.frameIndex===0 && v.stateId!==action.stateBefore) ||
      (p.frameIndex===p.frameCount-1 && v.stateId!==action.stateAfter))
     throw Error('Observed recording boundary differs from the archived action.');
+  const observation=v.operatorObservationV1?.stateId===v.stateId?v.operatorObservationV1:null;
   s.receipt={position:p.position,frameIndex:p.frameIndex,frameCount:p.frameCount,time:p.observedTimeSeconds,
     stateId:v.stateId,branchId:s.branchId,steps:s.steps,kind:p.frames[p.frameIndex].kind,operation:action.action.operation,
-    endpoint:p.frameIndex===p.frameCount-1 && p.position===s.steps-1 && s.endpoint?.stateId===v.stateId?
+    endpoint:!s.operator&&p.frameIndex===p.frameCount-1 && p.position===s.steps-1 && s.endpoint?.stateId===v.stateId?
       s.endpoint.rootId+' · '+s.endpoint.reason.replaceAll('_',' ').toLowerCase():null,
-    status:action.status,removedCells:v.removed.length,targetRemoved:v.metrics.targetRemovedMm3,
-    nonTargetRemoved:v.metrics.nonTargetRemovedMm3,originalResidual:v.originalTargetResidualMm3??null,
-    contactCells:v.contact.length,tools:Object.fromEntries(Object.entries(v.slots).map(([k,t])=>[k,{
+    status:action.status,...(s.operator?{operatorObservation:{
+      residualEstimateMm3:observation?.residualEstimateMm3??null,functionalMargin:observation?.functionalMargin??'UNKNOWN',
+      patientOutcome:observation?.patientOutcome??'UNKNOWN'}}:{removedCells:v.removed.length,targetRemoved:v.metrics.targetRemovedMm3,
+      nonTargetRemoved:v.metrics.nonTargetRemovedMm3,originalResidual:v.originalTargetResidualMm3??null,contactCells:v.contact.length}),
+    tools:Object.fromEntries(Object.entries(v.slots).map(([k,t])=>[k,{
       instrument:t.instrument,position:t.position,quaternion:t.quaternion,inserted:t.inserted}]))};
 }
 
@@ -162,10 +244,15 @@ class StudyReplayRecorder {
         throw Error('Keep the operative field visible while exporting.');
       if(s.rect && Object.keys(rect).some(key=>rect[key]!==s.rect[key])) throw Error('The operative field changed size during export.');
       s.rect={...rect};
+      const modeScript='('+displayedMovieMode.toString()+')('+[rect,s.caseHash,r.stateId].map(arg=>JSON.stringify(arg)).join(',')+')';
+      const mode=await win.webContents.executeJavaScript(modeScript);
+      if(!mode)throw Error('The displayed recording mode does not match the verified source and observation.');
       const image=await win.webContents.capturePage(rect,{stayHidden:true,stayAwake:true});
-      if(image.isEmpty() || s!==this.session || s.receipt!==r) throw Error('The displayed state changed during capture.');
+      const after=await win.webContents.executeJavaScript(modeScript);
+      if(image.isEmpty() || s!==this.session || s.receipt!==r||after?.teachingAudit!==mode.teachingAudit)
+        throw Error('The displayed state or teaching audit changed during capture.');
       await fs.writeFile(path.join(s.directory,s.samples.length+'.png'),image.resize({width:rect.width,height:rect.height}).toPNG());
-      s.samples.push(r);
+      s.samples.push({...r,sourceCaseHash:s.caseHash,teachingAudit:mode.teachingAudit});
     } finally {s.busy=false;}
   }
   async clear(s=this.session) {
@@ -174,4 +261,4 @@ class StudyReplayRecorder {
     if(s.directory) await fs.rm(s.directory,{recursive:true,force:true});
   }
 }
-module.exports={observeStudyFrame,captionLayout,movieIntervals,StudyReplayRecorder};
+module.exports={displayedMovieMode,displayedDecisionPanel,fieldHudLayout,observeStudyFrame,replayCaption,captionLayout,movieIntervals,StudyReplayRecorder};

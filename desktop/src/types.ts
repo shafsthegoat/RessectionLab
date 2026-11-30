@@ -187,6 +187,7 @@ export interface ViewerCase {
   spacingMm?: Vec3;
   intensityRange?: [number, number];
   mri: Float32Array;
+  syntheticLesionSignal?: true;
   compartments: {
     name: string;
     volumeMm3: number;
@@ -482,8 +483,9 @@ export type CaseLibraryFolder = {folder:string|null;error?:string};
 export interface ResectionApi extends TrainingApi {
   importSurgicalScene?(args:{frame:string;units:string;material:string;resolution:number;topology:string;thicknessMm?:number}):Promise<CasePayload|null>;
   compareSurgicalAnatomy?(args:{beforeCaseHash:string;afterCaseHash:string;changedLayers?:string[];prefix?:Record<string,unknown>[];decisions?:number}):Promise<import('./surgical-types').AnatomyComparisonResult>;
-  recordEngineMovie?(args:{command:'begin';caseHash:string;branchId:string}|{command:'cancel'|'finish';id:string}|{command:'capture';id:string;stateId:string;rect:{x:number;y:number;width:number;height:number}}):Promise<string|{captured:number;simulatedSeconds:number}|null|void>;
+  recordEngineMovie?(args:{command:'begin';caseHash:string;branchId:string}|{command:'cancel'|'finish';id:string}|{command:'capture';id:string;stateId:string;rect:{x:number;y:number;width:number;height:number}}):Promise<string|{id:string;positions:number[]}|{captured:number;simulatedSeconds:number}|null|void>;
   surgicalRehearsal?: import("./surgical-types").SurgicalApi["surgicalRehearsal"];
+  inspectMaterialSection?: import("./surgical-types").SurgicalApi["inspectMaterialSection"];
   executeFrozenCusa?(args:{caseHash:string;branchId:string;kind?:'cusa'|'sector'}):Promise<{case:CasePayload;workspacePath:string;receiptPath:string;admissionId:string;status:string;taskGateMet:boolean;cleanupComplete:boolean;deltaTargetMm3:number;deltaNonTargetMm3:number}|null>;
   finishFrozenCusa?(args:{admissionId:string;accepted:boolean}):Promise<boolean>;
   cancelFrozenCusa?():Promise<boolean>;
@@ -533,6 +535,8 @@ export interface ResectionApi extends TrainingApi {
   inspectAxisPlanning?(args: InspectAxisPlanningRequest): Promise<InspectAxisPlanningResult>;
   inspectObservedLandmarkUpdate?(args: InspectObservedLandmarkRequest): Promise<ObservedLandmarkResult>;
   inspectEvidence(args?: Record<string, unknown>): Promise<unknown>;
+  /** Read-only source-resolution display surfaces beside the opened host-rehearsal case. */
+  operativeSourceSurfaces?(args: { caseHash: string }): Promise<unknown>;
   cancel(requestId: string): Promise<unknown>;
   readAsset(assetId: string): Promise<Uint8Array>;
   onEvent(callback: (event: BridgeEvent) => void): () => void;

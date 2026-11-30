@@ -61,6 +61,40 @@ test('activation updates material and recorded transform; parameter and tool exc
   r.setSurgical({...input,view,parameters:{radiusMm:3}});assert.notEqual(r.surgicalGhost.children[0],ghost);assert.equal(r.surgicalSlots.get('left').group,left);
   r.setSurgical({...input,view,selectedSlot:'right'});assert.equal(r.surgicalGhost.children[0].name,'instrument:micro_scissors');assert.equal(r.surgicalSlots.get('right').group,right);
 });
+test('scene navigation pointer uses accepted capsules and stays hidden when withdrawn from the operative field',()=>{
+  const r=renderer(),input=interaction(),id='navigation_pointer';
+  const pointer={...tool(id),radiusMm:1};
+  const contactGeometry=[
+    {a:[0,0,-40],b:[0,0,-2],radiusMm:.5,part:'shaft'},
+    {a:[0,0,-2],b:[0,0,0],radiusMm:1,part:'working'},
+  ];
+  const accepted={...slot(id),inserted:true,contactGeometry,quaternion:[0,Math.SQRT1_2,0,Math.SQRT1_2]};
+  const view={...input.view,navigationV1:{instrument:pointer},slots:{...input.view.slots,right:accepted}};
+  const before=structuredClone(view);
+  r.setSurgical({...input,view,selectedSlot:'right',insertedInstrumentsOnly:true,readOnly:true});
+  const mesh=r.surgicalSlots.get('right').group;
+  assert.equal(mesh.name,'instrument:'+id);
+  assert.equal(mesh.userData.physicsContactGeometry,true);
+  assert.deepEqual(mesh.position.toArray(),accepted.position);
+  assert.deepEqual(mesh.quaternion.toArray(),accepted.quaternion);
+  mesh.updateMatrixWorld(true);
+  for(const envelope of contactGeometry){
+    const capsule=mesh.getObjectByName('instrument:'+envelope.part).children[0];
+    const a=new THREE.Vector3(...envelope.a),b=new THREE.Vector3(...envelope.b);
+    assert.equal(capsule.geometry.parameters.radius,envelope.radiusMm);
+    assert.equal(capsule.geometry.parameters.height,a.distanceTo(b));
+    assert(capsule.getWorldPosition(new THREE.Vector3()).distanceTo(mesh.localToWorld(a.lerp(b,.5)))<1e-9);
+    assert.equal(capsule.material.depthTest,true);
+  }
+  assert.equal(r.surgicalGhost.visible,false);
+  assert.equal(r.surgicalGhost.children[0].name,'instrument:'+id);
+  assert.deepEqual(view,before);
+  r.setSurgical({...input,view:{...view,navigationV1:undefined},insertedInstrumentsOnly:true,readOnly:true});
+  assert.equal(r.surgicalSlots.has('right'),false);
+  const withdrawn={...view,slots:{...view.slots,right:{...accepted,inserted:false}}};
+  r.setSurgical({...input,view:withdrawn,insertedInstrumentsOnly:true,readOnly:true});
+  assert.equal(r.surgicalSlots.has('right'),false);
+});
 test('observed effective activation colors both tools without mutating latched state and hides the editable ghost',()=>{
   const r=renderer(),input=interaction(),before=structuredClone(input.view);
   r.setSurgical({...input,readOnly:true,effectiveActivation:{left:true,right:false}});
@@ -240,6 +274,52 @@ test('source-surface picking restores smoothed geometry and accepts the first hi
   // Independent plane-distance comparator, retaining deeper hits after clipping.
   const expected=hits.find(h=>h.point.x>=0&&h.point.y>=0).point.toArray();assert.deepEqual(r.pick(50,50),expected);
 });
+test('an exposed lesion keeps its physical depth in either surface path and discloses its label in inspection',()=>{
+  const r=Object.create(VolumeRenderer.prototype),camera=new THREE.PerspectiveCamera(30,1,.1,30);
+  camera.position.z=8;camera.updateMatrixWorld();
+  const plane=(name,z)=>{
+    const mesh=new THREE.Mesh(new THREE.PlaneGeometry(4,4),new THREE.MeshStandardMaterial());
+    mesh.userData.compartment=name;mesh.position.z=z;mesh.updateMatrixWorld();
+    return mesh;
+  };
+  const rim=plane('Generated rim',2),pial=plane('Pial estimate',0);
+  Object.assign(r,{panes:{anatomy:{getBoundingClientRect:()=>({left:0,top:0,width:100,height:100})}},camera,
+    sourcePlane:{visible:false},anatomy:{visible:true},surfaceGeometry:new Map(),replayGroup:{children:[]},pickRay:new THREE.Raycaster(),
+    volume:{syntheticLesionSignal:true,compartments:[{name:'Generated rim',kind:'tumor'},{name:'Pial estimate',kind:'soft_tissue'}]}});
+  for(const source of [false,true]){
+    const cellEvents=[];
+    r.canvas={dispatchEvent(event){if(event.type==='anatomy-pick-cell')cellEvents.push(event.detail);}};
+    r.surfaces=source?new Map():new Map([['Generated rim',rim],['Pial estimate',pial]]);
+    rim.userData.sourceSurface=pial.userData.sourceSurface=source;
+    r.sourceScene=source?{picks:[rim,pial],resolve:hit=>({cell:17,layer:hit.object.userData.compartment,point:hit.point.toArray()})}:undefined;
+    let label;
+    const pick=()=>r.pick(50,50,value=>{label=value;});
+    r.workspaceSettings={operativeView:'surgeon',microscope:{tissueStyle:'operative'}};
+    assert.deepEqual(pick(),[0,0,2]);assert.equal(label,null);
+    r.pick(50,50);
+    assert.deepEqual(cellEvents,[]);
+    r.scenarioAudit=true;
+    assert.deepEqual(pick(),[0,0,2]);assert.equal(label,'Generated rim');
+    if(source)assert.equal(cellEvents.at(-1).cell,17);
+    r.scenarioAudit=false;
+    r.workspaceSettings.microscope.inspectionCutaway=true;
+    assert.deepEqual(pick(),[0,0,2]);assert.equal(label,'Generated rim');
+    r.workspaceSettings.microscope={tissueStyle:'operative'};
+    r.volume.compartments[0].kind='vessel';
+    assert.deepEqual(pick(),[0,0,2]);assert.equal(label,'Generated rim','eligible non-lesion material is unchanged');
+    r.volume.compartments[0].kind='tumor';
+  }
+  r.volume.compartments=[];
+  r.surgicalInteraction={view:{scene:{regions:[{name:'Generated rim',material:'tumor'}]}}};
+  let event;
+  r.canvas={dispatchEvent(e){if(e.type==='anatomy-pick-cell')event=e.detail;}};
+  let layer;
+  assert.deepEqual(r.pick(50,50,name=>{layer=name;}),[0,0,2]);
+  assert.equal(layer,null);
+  assert.equal(event,undefined);
+  for(const mesh of [pial,rim]){mesh.geometry.dispose();mesh.material.dispose();}
+});
+
 test('graphics retry uses the cached recovery extension after the lost context stops exposing extensions',()=>{
   const r=Object.create(VolumeRenderer.prototype);let restored=0,ready=0,lookups=0;
   Object.assign(r,{disposed:false,graphicsRecovery:{restoreContext(){restored++}},renderer:{getContext:()=>({isContextLost:()=>true,getExtension(){lookups++;return null;}})},onGraphicsStatus:()=>ready++});
@@ -796,6 +876,60 @@ test('a local accepted movement preserves registered microscope contrast on the 
   r.workspaceSettings.microscope.tissueStyle='labels';assert.equal(r.showCorticalSignal(mesh),false);
   r.workspaceSettings={presentation:'segmentation'};assert.equal(r.showCorticalSignal(mesh),false);
   mesh.userData.nativeCortex=true;assert.equal(r.showCorticalSignal(mesh),true);
+});
+test('declared synthetic MRI contrast stays off retained and cut tissue in the opaque microscope',()=>{
+  const r=renderer(),shape=[8,8,8],affine=interaction().view.scene.affine;
+  const mri=Float32Array.from({length:512},(_,index)=>index);
+  const mriTexture=new THREE.Data3DTexture(mri,...shape);
+  const mask=new Uint8Array(mri.length).fill(1);
+  const layers=['grayMatter','whiteMatter','tract','tumor'].map(kind=>
+    ({name:kind,kind,displayKind:kind,mask,color:'#996666',generatedFinish:true}));
+  const bound= {name:'bound cortex',kind:'brain',displayKind:'cerebral-cortex',mask,color:'#996666',
+    appearanceSource:{seriesId:'legacy-t1',modality:'T1',data:mri,shape,affine}};
+  const volume={syntheticLesionSignal:true,shape,affine,mri,compartments:[...layers,bound]};
+  const buffers={positions:new Float32Array([0,0,0,1,0,0,0,1,0]),normals:new Float32Array([0,0,1,0,0,1,0,0,1]),smoothingPrepared:false};
+  const settings={operativeView:'surgeon',microscope:{tissueStyle:'operative'}};
+  Object.assign(r,{volume,affine,mriTexture,defaultWindow:[0,511],corticalSignals:new Map(),extraClipPlanes:[],
+    workspaceSettings:settings,scenarioAudit:false});
+  r.surfaces=new Map(volume.compartments.map(layer=>[layer.name,r.makeSurface(layer,buffers).mesh]));
+  const sourcePieces=[
+    ['grayMatter','grayMatter',new THREE.Mesh(undefined,r.sourceMaterial('grayMatter','grayMatter','surface'))],
+    ['tumor','tumor',new THREE.Mesh(undefined,r.sourceMaterial('tumor','tumor','surface'))],
+    ['grayMatter','soft_tissue',new THREE.Mesh(undefined,r.sourceMaterial('grayMatter','soft_tissue','cavity'))],
+  ];
+  r.sourceScene={appearance(_visible,apply){for(const [name,kind,mesh] of sourcePieces)apply(mesh,name,kind);}};
+  const compileSignal=material=>{
+    const shader={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};
+    material.onBeforeCompile(shader,{});
+    assert.equal(shader.uniforms.uCorticalScan.value,mriTexture);
+    assert.match(shader.fragmentShader,/if\(uCorticalSignalEnabled&&/);
+    return shader.uniforms.uCorticalSignalEnabled;
+  };
+  const voxelMeshes=[...r.surfaces.values()],sourceMeshes=sourcePieces.map(([, ,mesh])=>mesh);
+  const meshes=[...voxelMeshes,...sourceMeshes], geometries=meshes.map(mesh=>mesh.geometry);
+  const uniforms=meshes.map(mesh=>compileSignal(mesh.material));
+  const refresh=()=>{r.updateCorticalSignalAppearance();r.applySourceAppearance();};
+  const check=expected=>assert.deepEqual(uniforms.map(uniform=>uniform.value),uniforms.map(()=>expected));
+  try{
+    check(false);
+    for(const key of ['inspectionCutaway','inspectionTransparency']){
+      settings.microscope[key]=true;refresh();check(true);
+      settings.microscope[key]=false;refresh();check(false);
+    }
+    r.setScenarioAudit(true);check(true);
+    settings.microscope.tissueStyle='labels';refresh();check(false);
+    settings.microscope.tissueStyle='operative';
+    r.setScenarioAudit(false);check(false);
+    r.workspaceSettings={presentation:'segmentation'};refresh();
+    assert.equal(uniforms[4].value,true,'source-bound cortex remains available outside operative optics');
+    r.workspaceSettings=settings;
+    delete volume.syntheticLesionSignal;refresh();check(true);
+    assert.deepEqual(meshes.map(mesh=>mesh.geometry),geometries);
+    assert.equal(r.volume.mri,mri);
+  }finally{
+    for(const mesh of meshes){mesh.material.dispose();mesh.geometry.dispose();}
+    mriTexture.dispose();
+  }
 });
 test('the submitted conditioned vessel surface keeps accepted displacement after support removal',()=>{
   const r=renderer(),input=interaction(),shape=[3,3,3],name='TOF candidate vessel';

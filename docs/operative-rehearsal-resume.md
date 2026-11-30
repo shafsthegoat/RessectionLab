@@ -1,0 +1,331 @@
+# Operative rehearsal: paused state and how to resume
+
+Work toward one complete, realistic operative rehearsal on a real head
+(positioning to closure) was paused by the owner on November 30, 2026. The
+reason is engine speed: one cold replay of the recorded operation takes more
+than four hours, so each engine change costs hours to verify. The owner is
+working on engine speed first. This guide records what exists, what is
+incomplete, and the order in which to continue. It is a research prototype
+record, not a medical device claim.
+
+Read this with [current status](current-status.md#operative-realism-gap-ledger),
+the [surgeon rehearsal guide](surgeon-rehearsal.md) and
+[rehearsal performance](rehearsal-performance.md#development-workflow-warm-opens-and-long-jobs).
+
+## Where the operation stands
+
+The case is EDEN2020 CTRL_1277 (acquired healthy head, generated right frontal
+tumour of 13,696 mm³, estimated skull, cortex, vessels and tracts, assumed
+dura). The scripted operator works through the desktop bridge's public actions
+(`scripts/rehearse_host_glioma.py`, continuation stages in
+`scripts/host_staged_operation.py`).
+
+| Stage | State |
+| --- | --- |
+| Positioning, incision, craniotomy, dural opening, corticotomy | Recorded and replayed. Iteration 06 (459 actions) is the only run that reaches closure; it removed 79 mm³ and is on the drive timeline. |
+| Debulking and margin work | Recorded to action 1,577. The operator stopped for functional risk after a third wall sector read inside the 3 mm tract band. 3,108 of 13,696 mm³ of tumour removed (22.7 percent); 3,023 of the 9,329 mm³ planned extent, 6,306 mm³ left. One connected cavity with 46 one-cell and 103 two-cell septa. |
+| Haemostasis | Recorded to action 1,897: lining over 1,611 mm³ of wall, one patty pressed for 360 s and retrieved, 44 tunnels swept. Visible return was 0.00 mm³ in every window. |
+| Closure | **Not reached.** The engine's readiness law refused six times. Three cavity columns lie under the retained dural margin where no straight-down view sees them, and only 0.80 of the cavity was seen because 88 columns stayed under still liquid. |
+| Exact replay, cold and warm reopen of the full operation | Not run, because the operation is incomplete. The cold replay of `run8/resected` did reach its recorded identity at action 1,577. |
+| Final films at both sizes, latency gate, independent attending review, surgeon packet | Not run. |
+
+Checkpoints kept locally under
+`testcases/outputs/surgical-realism-20261129/operation/`: `run8/` (stage 4 and
+5 wet and controlled pairs, `resected` at 1,577), `run9/` (`haemostasis` at
+1,807, `last-accepted` at 1,897), `replay-06/` (the complete 459-action
+operation), `replay-07a/landmarks.json` and `OPERATION.md`. Everything else is
+on the drive (see [storage](#where-the-files-are)).
+
+**There is no sealed verified-cache entry for this operation.** After the
+fingerprint fix, one cold replay of the 1,897 actions ran for 4 h 32 min and was
+stopped by the owner's instruction at position 1,806 before it could seal, so
+its pending data was discarded. Opening `run9/last-accepted` through the bridge
+is therefore still a cold replay; saved checkpoints load directly (below).
+
+## Exit criteria
+
+| Criterion | State |
+| --- | --- |
+| One rehearsal from positioning to closure in the app, replaying exactly and reopening cold | Open. Resection is 22.7 percent and closure is refused. |
+| Gaps 1–5 closed or accepted by the owner; 6–8 improved or deferred with agreement | Open. No acceptance or deferral is recorded. The table below gives the honest state. |
+| Attending-neurosurgeon review of the final films, at least 4 of 5 in each domain | Not run. |
+| Input-to-visible latency no worse than baseline | Not re-run. The last canonical p95 was 901.4 ms against 871.7 ms; the gate is predeclared in `interaction-canonical-final-gate/predeclared.json` (archived). |
+| Dated still-and-film timeline on the drive | Entries 00–06 exist; entry 07 holds stills and records only, no film. |
+
+## Gap ledger as of the pause
+
+| Gap | State | Largest remaining item |
+| --- | --- | --- |
+| 1. Injury in place of refusal | Partly closed | Many refusals remain, including the new field-cover refusals. |
+| 2. Honest observation | Partly closed | The scripted operator plans from the case's exact segmentation with no segmentation error; only registration error and intra-operative shift are modelled. The RL environment still reads exact labels (`surgical_rl_env.py`, `surgical_sequential_task.py`). No 5-ALA or ultrasound. |
+| 3. Brain shift | Partly closed | A fixed assumed sag (5 mm) applied by the engine's lattice; not patient-specific. |
+| 4. Bleeding and haemostasis | Partly closed | Vessel flow is a scaled surrogate on one assigned path; tumour-bed ooze, lining and patty laws are assumed-research. |
+| 5. Functional harm and stimulation | Partly closed | Accounting only; the stimulation response law has no confirmed source, and RL weights are unchanged. |
+| 6. Full procedure on an acquired head | Partly closed | One host only; arachnoid is display-only; the cortex is drawn about 2.0 mm (p95) from the engine surface because of 1 mm grid registration. |
+| 7. Instruments | Partly closed | The debulking rate (94 mm³ per simulated minute) is assumed; straight tools through a small corticotomy leave most of the extent unreachable. |
+| 8. Interaction and speed | **Blocking** | The engine runs about 7 times slower than simulated time and the cost grows with depth. See [engine speed](#engine-speed-handoff). |
+
+## Continue in this order
+
+### 0. Prerequisite: engine speed
+
+Do not resume the operation until a cold verification of the 1,897-action
+recording is practical. The owner's targets are a full cold verification under
+15 minutes, an authenticated checkpoint reopen under 10 seconds at the bridge,
+and 5–10 times on the dominant bottlenecks, with identical state ids and no
+loss of physical fidelity. The evidence and tools are in
+[engine speed](#engine-speed-handoff).
+
+### 1. Second engine batch for closure (specified, not started)
+
+Decisions already taken by the lead, with their reasons:
+
+- **Angled views count toward readiness.** A surgeon inspects an undercut by
+  re-angling the microscope; excluding the cavity under the dural margin would
+  hide the place bleeding collects. In `surgical_closure_readiness.py`,
+  generalise the axial column test to visibility along a declared microscope
+  direction (ray through vacated cells only). A record accumulates matched
+  window pairs from up to four directions within 30° of the entry normal
+  (assumed-research), bound to one state digest; coverage applies to the union.
+  Wall no admissible direction can see is listed as `unseeableWallCells`, capped
+  at 2 percent of wall cells and named in the debrief.
+- **The standard is clear irrigation, not a dry cavity.** A column under liquid
+  is assessable when the liquid over it is clear by the occlusion law the
+  operator observation already uses, and the pair fails if the visible liquid's
+  blood content or level rises. The fluid ledger has one field-wide mixture; use
+  it as a field-wide tint and say so. Irrigant counters are in
+  `surgical_effects.py` and `surgical_cusa_v4.py`.
+- **A closed sector stops work in that sector only.** Resume the resection from
+  `run8/stage-5-controlled.ressectionlab` (action 1,513, before the stop;
+  `resume_index` accepts it). End when no admissible line opens at least
+  12 mm³ of planned extent, when every sector with remaining extent is closed,
+  on vascular risk or uncontrolled bleeding, or when a budget of 14 extent
+  stages is spent (recorded as `declared-budget-spent`). Take thin septa first.
+  If straight-tool access ends early with most of the extent left, extend the
+  corticotomy within the planned entry zone and record the decision.
+- **Tail.** Irrigate until clear as a bounded loop, lining and patty as before,
+  readiness with the axial pair first and angled pairs only for wall it cannot
+  see, then closure. Do not loosen the readiness law to pass it.
+
+Files: `scripts/host_staged_operation.py` (`extent_stages`, the closure
+readiness stage), `src/resectionlab/surgical_closure_readiness.py`,
+`src/resectionlab/surgical_resection_assessment.py`.
+
+Open items from the independent code review of November 29 that were recorded
+and not fixed: the operator's exact-segmentation planning (gap 2 above), the
+canned note that remains in the recording at action 376, and the field-cover
+refusals that reject an injuring delivery instead of recording the injury.
+
+### 2. Display defects, using the frozen-state workflow
+
+Renderer work no longer needs a replay (see
+[the workflow](#fast-renderer-workflow)). Still wrong on the stage 4 states
+(actions 1,243 wet and 1,309 controlled):
+
+- **Pool optics.** The pool reads as an opaque dark-red sheet with worm-shaped
+  highlights. An unfinished two-layer version (Beer–Lambert over local liquid
+  depth, plus a specular layer with a ripple) looked better but left one large
+  mirror patch and fails the pool-sheet test; it is saved as a patch (see
+  storage). Next: a larger ripple amplitude or a lamp-sized highlight cap.
+- **White disc mid-cavity.** It is `field:free-surface`, drawn near-white.
+  Tint it like the pool or drop it where the pool sheet covers its cells.
+- **Grey rectangle on the cavity floor.** It is exposed white matter beside the
+  generated tumour rim, so its straight edges are label geometry. Reconsider
+  the floor shade and white-matter tone, not the geometry.
+- **Torn pia beside the mouth.** Decision: where the engine records lacerated
+  pial cells, draw contused cortex, not smooth pia with a stain. Not done.
+- **Earlier passes.** The burr hole joins the rim as a pointed notch (the
+  engine records no perforator circle); a few teeth remain on the pial edge at
+  the cavity mouth (the gap between the pial clip and the wall keep is the next
+  hypothesis); the lifted flap edge is not yet checked in stills.
+- Wet and controlled stills must be distinguishable without captions before any
+  film is made.
+
+### 3. Final verification, once
+
+Exact independent replay, cold and warm reopen, hidden-app inspection at
+1440 × 900 and 1050 × 720, the latency gate on a quiet machine, films at both
+sizes, a fresh attending-neurosurgeon review, the surgeon packet, drive
+timeline entry, and the gap ledger with the owner's acceptance decisions.
+
+## Engine speed handoff
+
+**Cost model** (recorded live times of the 1,897 actions and cold-replay times
+of positions 1–1,670; tables in
+`testcases/outputs/surgical-realism-20261129/perf/`):
+
+- Live total 4.85 h, median 4.67 s per action, p95 38.4 s. Cold replay is about
+  0.75 of live. Mean cost per action rises from 0.8 s (actions 1–100) to 14.7 s
+  (1,301–1,400) and 27.4 s (1,601–1,700).
+- Cost follows the number of substeps and the state present, not simulated
+  time. Substeps per segment are `max(ceil((distance + 40·angle) / 0.333 mm),
+  ceil(duration / 0.1 s))` (`surgical_engine.py`, near line 1355): a 50 mm
+  withdrawal is about 150 substeps at about 0.9 s each, a 30 s hold is 300
+  substeps at about 0.22 s each. Every action also carries a fixed 4–6 s.
+- Eight action kinds hold 77 percent of live time: Frazier withdrawals
+  (15.6 percent, median 62 s), fragmenting CUSA (15.2), suction-only CUSA
+  (14.4), tamponade holds (10.5), CUSA moves (7.2), Frazier moves (6.7), CUSA
+  withdrawals (5.0), Frazier inspections (2.6). The single costliest action is
+  parking the idle assistant: 1.5 simulated seconds at 134–244 s of wall time.
+- Correlation with wall time is weak for any single quantity (action index
+  0.37, removed volume 0.36, fluid present 0.35, simulated seconds 0.31); the
+  action kind dominates.
+
+**Ranked hotspots** (from code reading and state measurements; none confirmed
+by a function-level profile on the real case):
+
+1. Rollback copy every substep (`surgical_engine.py`, `_microstep_checkpoint`,
+   about 123 ms on the final state). Most of it is the append-only
+   `observations` list. Share it and rerun the action from the source engine on
+   a rollback; no substep rolled back in this recording.
+2. Occupancy rebuilt every substep (`surgical_engine.py` lines 786–831,
+   `surgical_brain_shift.py` `occupancy`). The key includes the deformation,
+   which changes each substep. Build incrementally; a whole-substep C++
+   candidate.
+3. Per-substep field work (`surgical_effects.py` `tick_fields`,
+   `surgical_vessel_bleeding.py` tick): Python loops over wounds, ooze keys and
+   covered cells. Cache cover and contact sets per state revision, vectorise
+   over active cells; the one candidate for moving a complete substep
+   (bleeding, overflow, fluid relaxation) to C++ with the Python path kept as
+   the reference.
+4. Collision checks against placed objects every substep
+   (`surgical_operative_exposure.py` `check_motion`,
+   `surgical_field_dressing.py` `check_loaded_step`). Cache object envelopes per
+   deformation revision. This is the likely cause of 45–90 s forceps actions
+   once a patty or lining is placed.
+5. Fixed cost per action: two state-id digests (about 55 ms each), a transition
+   clone (about 100 ms) and the cache writer re-encoding the whole state.
+6. `view()` and `observe()` deep-copy observations (live runs only).
+
+**Tools that exist and are tested:**
+
+- `scripts/engine_segment_bench.py PACKAGE (--count K [--start N] | --segments
+  S:K,...) [--from source|checkpoint|cache] [--cache ROOT] [--profile OUT.prof]`
+  re-executes recorded actions, times each and exits 1 on any state id that
+  differs from the recording. This is the correctness oracle for every
+  optimisation.
+- `scripts/verified_cache_status.py PACKAGE --cache DIR` reports hit or miss and
+  why, without replaying.
+- `scripts/dev_job.py run --name N --kind replay|capture|test -- CMD` allows one
+  expensive job at a time and keeps `testcases/outputs/dev-jobs/status.jsonl`;
+  `dev_job.py status` prints the table.
+
+**First experiments** (with `P=testcases/outputs/surgical-realism-20261129/operation`).
+No cache entry exists, so start segments from saved checkpoints, which load in
+about 3 s. `--from checkpoint` needs a checkpoint on the same branch whose
+action count equals `--start`: `run8/stage-4-wet` (1,243), `stage-4-controlled`
+(1,309), `resection-stage-4` (1,374), `stage-5-wet` (1,392),
+`stage-5-controlled` (1,513), `resected` (1,577) and `run9/haemostasis` (1,807).
+This command was run at the pause and reproduced both recorded state ids
+(1.0 s and 26.3 s for the two actions):
+
+```bash
+.venv/bin/python scripts/engine_segment_bench.py $P/run9/last-accepted.ressectionlab --from checkpoint --checkpoint $P/run8/resection-stage-4.ressectionlab --start 1374 --count 2
+```
+
+Baselines with profiles for late resection, field control and the closure
+windows (add `--profile OUT.prof --json OUT.json`; run one at a time through
+`dev_job.py`):
+
+```bash
+.venv/bin/python scripts/engine_segment_bench.py $P/run9/last-accepted.ressectionlab --from checkpoint --checkpoint $P/run8/stage-5-controlled.ressectionlab --start 1513 --count 12 --profile testcases/outputs/surgical-realism-20261129/perf/base-1513.prof
+```
+
+```bash
+.venv/bin/python scripts/engine_segment_bench.py $P/run9/last-accepted.ressectionlab --from checkpoint --checkpoint $P/run9/haemostasis.ressectionlab --start 1807 --count 9 --profile testcases/outputs/surgical-realism-20261129/perf/base-1807.prof
+```
+
+The costliest single action, parking the assistant, is at position 1,671 and
+has no checkpoint beside it; reach it with `--from checkpoint --checkpoint
+$P/run8/resected.ressectionlab --start 1577 --count 95` or after a sealed entry
+exists (`--from cache --cache $P/bridge-cache --start 1670 --count 1`).
+
+**Prepared and not applied** (saved under
+`testcases/outputs/surgical-realism-20261129/perf/handoff/`):
+
+- `batch3-unapplied-cache-resume/`: partial sealed entries every K actions,
+  resume from the longest sealed head, an early stop when the fingerprint
+  changes, and the disk-source fingerprint narrowed to the engine's import
+  closure (317 of 428 modules). Its own tests passed in a copy of the tree; it
+  has not been applied or reviewed.
+- `segmented_verify.py`: parallel segmented verification. Each segment restores
+  a recorded snapshot, replays to the next and must reach the recorded state
+  id; the chain proves the whole trajectory across several cores. Untested and
+  dependent on the batch above.
+- `replay_publish_profile.py`: the script that ran the long replay. Its
+  `bridge-warm` mode was never run, and its replay never completed.
+
+**A hazard to remove early.** The cache fingerprint hashes every
+`src/resectionlab/*.py` on disk and rechecks it at publication, so editing any
+file in that directory during a replay discards the entry at the end. Until
+partial sealing lands, do not edit that directory while a replay is running.
+
+## Fast renderer workflow
+
+A recorded state is written once as the replies the renderer consumed and then
+drawn by the production renderer with no engine session. It is labelled
+"Frozen recorded state · not replay-verified" and its actions are refused. A
+frozen capture is display evidence only; it never validates changed physics.
+
+- Verbatim bundle from a warm session: `scripts/dump_drawn_material_state.py
+  PACKAGE --frozen-state DIR [--position N | --positions a,b,c] --cache-root ROOT`.
+  A cache miss stops with `CACHE_MISS` unless `--allow-cold-replay` is given.
+- Assembled bundle from a saved checkpoint, no replay, about 8 s: add
+  `--assemble`. Its label says it is assembled and not recorded replies.
+- Draw it: `electron . --frozen-state DIR` from `desktop/`.
+- Persistent studio: `electron desktop/electron/frozen-studio.cjs PLAN.json`,
+  driven by `desktop/scripts/frozen-studio-client.mjs` (`reload`, `baseline`,
+  `compare`, `compareDirs`, `eval`).
+
+Measured on the stage 4 states: a renderer edit reaches a compared still in
+15–17 s (before: a 76–90 minute cold open), and a matched three-look set with
+difference images takes 5–6 s. Details are in the
+[viewer contracts](../desktop/src/viewer/README.md).
+
+## What went wrong, so it is not repeated
+
+- **The verified cache never held an entry for this operation.** A runtime memo
+  named like a constant changed the implementation fingerprint mid-replay, and
+  every publication was dropped silently. Every resume and every app open was a
+  cold replay. Fixed, with a regression test and explicit miss reasons.
+- **Renderer changes were inspected through cold opens** of 65–90 minutes per
+  state, and a backward seek hung a capture for hours. The frozen-state
+  workflow replaces this.
+- **Closure was first justified by a law that could pass on a bleeding field.**
+  An independent review found a fixed 8 mm footprint, silently dropped hidden
+  columns, drainage read as zero gain, and a hidden wound ledger steering the
+  operator. All fixed; the corrected law then refused closure, which is the
+  current blocker and the reason for the second batch above.
+- **A haemostatic lining spread through solid tissue** and a committed dressing
+  revision was changed in place. Both fixed.
+- **The resection stopped early twice** (9 percent as "goal reached", then
+  22.7 percent on a three-sector rule). The stop rules above replace both.
+- **Long jobs gave no progress signal** and agents polled logs. Progress
+  receipts exist in `dev_job.py`; partial sealing is prepared, not applied.
+
+## Where the files are
+
+Kept locally (git-ignored) under `testcases/outputs/surgical-realism-20261129/`:
+the operation checkpoints listed above, `operation/bridge-cache/` (key only, no
+entry), `perf/` (cost model and the handoff material) and
+`testcases/outputs/dev-jobs/`.
+
+On the owner's drive (not available to collaborators):
+
+- `qc/surgical-realism-20261127/` is the dated timeline; entry
+  `2026-11-30-07-staged-resection-and-throughput/` holds the stills, the
+  operation record and the handoff material from this pause.
+- `archive/closed-evidence/surgical-realism-local-outputs-20261130/` holds the
+  local output folders of November 27–29 as verified tar archives with member
+  checksums, receipts and restore commands. Paths cited elsewhere in the docs
+  under `testcases/outputs/surgical-realism-20261127/`,
+  `surgical-realism-20261128-continuation/` and
+  `surgical-realism-20261129/display*` restore from there.
+
+See the [local storage ledger](local-storage-ledger.md).
+
+## Decisions that are the owner's
+
+- Accept or defer each of gaps 1–5, and defer or continue 6–8.
+- The source for the stimulation response law.
+- Which head the final rehearsal uses.

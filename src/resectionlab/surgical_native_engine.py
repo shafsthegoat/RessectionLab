@@ -84,7 +84,9 @@ def _stock(engine):
     if type(engine.scene.properties) is dict and any(name in engine.scene.properties
             for name in ('tissuePhysicsV2', 'brainContinuumV1', 'vascularGraphV1',
                          'bipolarThermalV1', 'planarBladeManeuverV1', 'retractorSurfaceContactV1',
-                         'surgicalProcedurePolicyV1', 'operativeExposureV1', 'gliomaMaterialsV1')):
+                         'surgicalProcedurePolicyV1', 'operativeExposureV1', 'gliomaMaterialsV1',
+                         'surgicalInjuryV1', 'brainShiftV1', 'navigationV1', 'functionalMappingV1',
+                         'cusaV4', 'suctionTractionV1')):
         return False
     if not _numeric_qualified():
         return False
@@ -185,6 +187,19 @@ def create(engine):
     scene = engine.scene
     if 'operativeExposureV1' in scene.properties or 'gliomaMaterialsV1' in scene.properties:
         return None, 'advanced-operative-profile'
+    if 'surgicalInjuryV1' in scene.properties:
+        # The compiled actor has no injury ledger (simulation_effects_native.hpp
+        # cannot list it without a rebuild); injury scenes run the reference.
+        return None, 'surgical-injury-reference'
+    if any(name in scene.properties for name in ('brainShiftV1', 'navigationV1', 'functionalMappingV1')):
+        # Brain-shift scenarios, navigation readings and functional mapping have
+        # no compiled ledger; such scenes run the Python reference transition.
+        return None, 'scenario-reference'
+    from .surgical_source_inspection import legacy_marker
+    if legacy_marker(scene):
+        # The compiled admission still binds this provenance marker to its
+        # retired no-action contract. Such a scene runs on the reference path.
+        return None, 'legacy-source-marker'
     scene.require_cache_source()
     from .surgical_craniotomy import _original_targets, validate_contract
     access = validate_contract(scene) if engine._cranial_access is not None else None
@@ -201,7 +216,7 @@ def create(engine):
         'protectedCells': sorted(engine._protected_ids),
         'originalTargetMemberships': None if scene._original_target_memberships is None else {
             key: value.tolist() for key, value in scene._original_target_memberships.items()},
-        'inspectionOnly': engine._source_inspection_only,
+        'inspectionOnly': False,
         'initialStateId': getattr(engine, '_native_initial_state_id', engine.state_id)}
     if access is not None:
         metadata['originalTargetCells'] = sorted(_original_targets(scene))
@@ -309,6 +324,14 @@ def clone(engine):
 
 def prepare(engine, action, check):
     if native_backend._module is None:
+        return NotImplemented
+    # The resident actor predates clinician assessments. Use one reference
+    # contract for recording them and rejecting malformed/nonoperative requests.
+    if isinstance(action, dict) and (action.get('operation') in ('assessResection', 'assessClosure')
+            or any(key in action for key in ('assessment', 'bedSiteRasMm', 'surveyDuralOpening', 'fieldOpticsRevision',
+                                             'fieldDressingRevision', 'fieldObservationIndex', 'fieldRadiusMm',
+                                             'closureReadiness', 'sheetAreaMm2'))):
+        detach(engine)
         return NotImplemented
     from .surgical_native_control import native_stop_token, translate_native_stop
     token = native_stop_token(check) if check is not None else None

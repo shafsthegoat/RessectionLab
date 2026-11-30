@@ -19,7 +19,7 @@ Source binary annotations produce display surfaces in a worker. The 0.5 isosurfa
 
 The **Scan volume** control composites CT or MRI scalar data by GPU ray marching, independently of annotation surfaces. CT bone, CT soft tissue, CTA and sequence-aware MRI presets map the source values to linear color and extinction per millimetre. The primary ray uses linear source interpolation, affine-correct gradients and ray steps, and front-to-back Beer–Lambert compositing. Explicitly styled CT skull context combines the configured color with the underlying HU to retain variation inside the bone. Opaque scene depth stops rays at anatomy and instruments. Depth peeling retains four foreground translucent mesh boundaries at rest, using the mesh materials and clipping. The remaining transparent fragments are composited as a tail at its nearest depth, with approximate ordering inside the tail. Interaction uses that bounded tail alone, and release restores the foreground peels. Colors are tone mapped once at final display.
 
-The same RAS cutaway clips the scalar volume and surfaces, exposing the acquired intensity field at the cut. Camera movement uses coarser ray steps and a smaller framebuffer. Pointer release restores four progressively jittered samples accumulated in linear space. A camera, geometry, appearance, instrument, clipping or layout change invalidates accumulation. Static refinement reuses the mesh/depth passes. The volume framebuffer's long edge is capped at 1024 pixels when settled. During interaction it ranges from 240 to 720 pixels, adjusted from asynchronous GPU completion. Drag and final-quality render targets are cached separately and disposed on case replacement with the volume textures. The shared drawing buffer and linked slices retain their display resolution throughout gestures. Wheel bursts, slice navigation, and appearance changes stay in interaction mode until 150 ms of quiet. A single GPU frame may be in flight, with later input coalesced to its latest state. Scan-volume settings persist per source. Modeled removal and passive replay hide the original scalar volume so accepted cavities remain visible. Scan volume and annotation visibility have independent controls.
+The same RAS cutaway clips the scalar volume and surfaces, exposing the acquired intensity field at the cut. Camera movement uses coarser ray steps and a smaller framebuffer. Pointer release restores four progressively jittered samples accumulated in linear space. A camera, geometry, appearance, instrument, clipping or layout change invalidates accumulation. Static refinement reuses the mesh/depth passes. The volume framebuffer's long edge is capped at 1024 pixels when settled. During interaction it ranges from 240 to 720 pixels, adjusted from asynchronous GPU completion. Drag and final-quality render targets are cached separately and disposed on case replacement with the volume textures. The shared drawing buffer and linked slices retain their display resolution throughout gestures. Wheel bursts, slice navigation, and appearance changes stay in interaction mode until 150 ms of quiet. A single GPU frame may be in flight, with later input coalesced to its latest state. Scan-volume settings persist per source. Accepted removal carves the displayed scalar volume: a display-only copy of the grid draws removed cells, and operative bodies that have left their bed, at the scan's lowest value, so the cavity is empty instead of hidden. The source texture, linked slices and the engine's counts are unchanged. Passive replay, which removes nothing, still hides the volume. Scan volume and annotation visibility have independent controls.
 
 Camera persistence does not reapply unchanged layer materials. Cursor, visibility and opacity updates independently invalidate their own uniforms. The volume pass visits visible layer indices in original order, preserving overlap compositing and isolation behavior, including opaque and zero-opacity selections. Native visibility loads retain previously admitted layers from the same scan in document order, so hiding one while loading another does not evict its masks and meshes. Scan changes, revisions, corrections and original/preview changes still hydrate their own view.
 
@@ -71,6 +71,405 @@ existing geometry.
 A local wall prepared with the centerline-tube geometry sends the tube mesh through the same `vesselSurface` arrays (index-space positions, field-gradient normals, one source cell per vertex) and adds `vesselTags`, a float32 volume on the case grid with values in [0, 1] from the same stored model. Hydration rejects tags of another shape or outside [0, 1]. It also sends `vesselClasses`, one byte per wall vertex (1 vein, 0 artery or unclassified) from the stored model's edge classes. The operative wall of such a vessel uses the wet finish in `surgicalFieldOptics.ts` (a broad soft clear-coat band over a faint tighter glint) and one tube colour for every class: the volume-lighting vessel albedo `#c4553a` (the rooted display's `#aa352b` lifted). An edited tube wall carries its own per-vertex classes in its edit packet; classes that do not match a wall's vertices are not applied (artery colour). A user layer colour still wins. Displayed tube normals are smoothed on the mesh (`smoothTubeNormals`: 20 passes, neighbours averaged only within 30 degrees, so cut caps and junction creases stay sharp) so the highlight runs along the vessel; positions, the collision wall and the stored model are unchanged. Also, **Volume lighting** tags the vessel from `vesselTags` (the `'probability'` tag source) instead of its binary mask. Tube walls carry no score lighting.
 
 An already-modeled vessel keeps its score-derived lighting and the gray source-volume boundary markers when the viewer starts or rebuilds. The local matched anatomy and microscope record checks the indexed position, triangle, and owner binding when the case supplies that binding.
+
+## Operative rehearsal on a host head
+
+To iterate on how a recorded state is drawn without replaying it, use a frozen recorded state and the
+hidden studio ([renderer contracts › Frozen recorded states](../README.md#frozen-recorded-states-for-visual-development)).
+Those stills show renderer changes only; engine changes need a replay-verified open.
+
+A rehearsal scene built on a prepared head study (`hostRehearsalV1`) uses the
+same operative renderer as the generated phantoms. Its layer kinds add
+`extracranial` (declared as `tissue`: muscle, fat and fascia between scalp and
+bone) and `tract` (a published bundle, drawn as the white matter it belongs to
+in the illustrative material and in its own colour with source labels). The
+field readout names what each layer is from its declared provenance, for
+example **Estimated anatomy · assumed dura · generated tumour**; the
+inventory leads each row with the same provenance and review status. An
+acquired image with an inserted lesion signal is labelled **acquired image ·
+generated tumour signal**.
+
+In the illustrative material, a tissue face that meets free space in the
+undeformed head takes its covering layer's colour: soft tissue or bone under
+exterior air reads as skin where the scalp estimate has gaps, and white matter
+under CSF, dura or a surface vessel reads as cortex where the cortex estimate
+is thin. Faces exposed later by a cut keep their own material. Source labels,
+contours, picking and the engine's ownership are unchanged.
+
+**External scalp overview** looks at the opening from outside along the scene's
+declared exterior normal, tilted toward the patient's superior side, and fits
+the working grid. Brain and lesion walls in the microscope are shaded by the
+case scan's intensity (5th to 95th percentile over brain and lesion cells), so
+cortex, white matter and tumour read differently wherever a cut exposes them.
+
+A host head is a real reconstruction on a 1 mm grid, so its display surfaces
+take one more conditioning step (`hostSurfaceFairing.ts`). After the shared
+implicit field, the free surface of each layer (against free space, a vessel
+or membrane, or the other group: brain against the head wall) relaxes in 3D
+with a bounded Laplacian; every vertex stays within 0.49 mm of its source
+vertex. Faces shared by two layers of one group (cortex and white matter,
+scalp and galea) keep one position, and where such an interface reaches the
+free surface its vertex is lifted by a fixed amount computed from the owner
+grid alone, so both layers stay joined. Vessels use a volume-preserving λ|μ
+pair. Crop faces stay flat. Free cells walled by brain on four or more faces,
+and enclosed free pockets of at most 12 cells, are closed for display only;
+the picking surface, contours and the engine's cells keep the source. The
+native scalp is the exterior surface (the rectangular intact-face mesh is not
+drawn), and subarachnoid space reaching a crop face is not exterior air, so
+white matter under it takes the cortex cover. The fairing adds about 1.5 s of
+worker time for a 1-million-vertex cortex.
+
+### Source-resolution surfaces
+
+An attached scalp opens along successive severed skin attachments. A cut
+confined to the galea leaves the surface intact. The exposed banks use the
+source skin and the skin-to-base thickness. Seeking backwards or placing
+the first local stitch restores the appropriate surface and pick geometry.
+In the recovered host episode, action 11 left the surface intact, action 38
+exposed the left arc up to the blade, and action 90 exposed the full U.
+The 1 mm edges are stepped and the source has no scalp vessels. The intact
+skin and wound banks share an initialized material for the first incision.
+
+As the burr cuts the outer and inner tables, the source skull is clipped
+against the accepted bone removal. The new walls meet surviving material on
+both the fixed skull and the transported flap. At recovered EDEN1277 actions
+114, 156 and 182, matched microscope views at 1440 × 900 and 1050 × 720
+show the pilot hole under the burr, the incomplete kerf, then both sides of
+the lifted flap. The cut edges retain the 1 mm working-grid steps.
+
+When the opened host-rehearsal case has an `operative-source-surfaces.npz`
+beside its file (built by `scripts/build_operative_source_surfaces.py` for that
+exact case version), Rehearse reads it through the read-only
+`operativeSourceSurfaces` operation (`../operative-source-surfaces.ts`; the
+engine checks case, host, grid and every array digest and keeps the arrays'
+transfer files until the next case install, and the renderer reads each as a
+transfer asset whose bytes the main process checks against that digest) and
+draws skin, outer and inner skull, dura, cortex, white matter, tumour, vessel
+tube walls and tract streamlines from it instead of the voxel meshes of those
+layers (`operativeSourceScene.ts`). The meshes stay in source-voxel
+coordinates of the working grid, so materials, the scan-intensity shading,
+brain shift and injury marks apply unchanged. The engine keeps every cell,
+count and pick:
+
+- Inside a body outline (`bodyEdgeMm` > 0) the scalp, bone and dura vertices
+  move with that body's engine cells by the per-cell rigid transforms of the
+  voxel flap (`ExposureBodyTransport`, tent-weighted over the eight
+  surrounding body cells, else the nearest within 4 cells). Once a body has
+  moved, its sheet is split along the outline with a kerf of 2.2 mm (scalp:
+  the wound edge's retraction), 2 mm (bone) or 0.6 mm (dura); vertices near
+  the outline's hinge points are not split, so a hinged flap stays joined to
+  its base. Scalp and bone cut faces are closed by a smooth wall from the
+  outer surface's cut edge straight down the exterior normal to the inner
+  outline; the fixed scalp edge slopes 0.8 mm (skin retracts more than galea).
+  Each wall carries its depth below the cut (`cutDepth`, `cutTotal`) and
+  `sourceCutFace.ts` draws its layers from it: on bone two pale cortical
+  bands (outer table about a third, inner about a fifth of the measured
+  thickness) round a red-brown cancellous diploe; on scalp epidermis, dermis,
+  lobulated fat, a white galea and pericranium. These are illustrative
+  proportions, not segmented layers. The dura's cut edge is a 0.6 mm wall
+  (the asset's assumed thickness) down its normal. Bone surfaces carry a
+  subtle mottling and foramina in rest coordinates (the parked flap keeps
+  them); the dura is pale with a fine grain and its back face (the inner
+  surface of a reflected leaf) paler still. The scalp flap's underside is the
+  outer table under its outline, carried with it in a galeal tone. Before a body moves, its outline shows the planned incision or
+  craniotomy (violet) and, as the engine reports seam edges, the cut part in a
+  dark seam line. Per-cell bone dust is not drawn over the kerf wall.
+- The brain-shift display draws the engine's own displacement under the opening:
+  the bridge publishes it on every working cell of a box under the dural opening
+  (`brainShiftV1.display.lattice`, taper toward rigid support and pull-back
+  included, before the engine's rounding to whole cells), and the shader blends
+  it with the coarse sample field over two cells at the box faces. Without it
+  the coarse samples smoothed the taper at the dural rim and drew the cortex
+  up to several millimetres off the engine's tissue in a ring there.
+- The resection cavity is one scalar field (`cavityWallField`): removed brain,
+  tumour and vessel cells, plus CUSA's pending fraction, plus the open space
+  straight above the cut outside the brain (up to 1.5 cells along the exterior
+  normal, `CAVITY_OPENING_CELLS`), sampled on the half-cell lattice and
+  low-passed with σ = 0.7 cell, so corners round and no cell face or terrace
+  survives. Its level is chosen (within 0.38 to 0.62) so the field of the
+  removed cells alone encloses the engine's removed volume. The wall is that
+  one isosurface (surface nets, one mesh, no per-cell or per-triangle
+  selection): on the run-3 resected state (1,470 cells) the drawn wall is
+  within 0.38 mm p95 and 1.0 mm max of the engine's cell faces, rebuilt once
+  per state change (about 190 ms there, 150 ms on the earlier stages). A
+  two-cell septum keeps its sign; a one-cell slot stays open. Pia and
+  arachnoid are discarded per fragment where the *same* field exceeds the
+  *same* level (a half-float 3-D texture, since byte steps cut the pial edge into teeth where it runs
+  nearly along the level set; rest frame, displaced by the same brain-shift
+  lattice as the wall); white matter and tumour at 0.7 of it
+  (`CAVITY_INSIDE_LEVEL_SCALE`), so their cut edges lie just behind the wall.
+  Because the field continues through the pia, the wall is drawn per fragment
+  only under the pia (`cavityKeep`, its signed depth along the nearest pial
+  normal) and the pial edge and the wall's top are one curve; with no pia
+  nearby, faces whose far side is not retained brain are not drawn. Wall tone
+  is per vertex from the engine labels of the retained cells behind it (cortex
+  grey-pink, white matter cream, generated tumour core grey-purple, rim between
+  brain and core tone), blended over about a cell
+  (`CAVITY_TUMOUR_PROVENANCE`). The wall casts no shadow (a narrow pit
+  self-shadowed into dark seams); its depth term shades it.
+- The dura is also withheld where the engine's *current* occupancy holds nothing
+  (`VacancyClip`; brain surfaces keep only its under-pia rule, the cavity field
+  clips them): the bridge sends `sourceVacancyV1`,
+  the vacancy of a box around removed drawn tissue as LEB128 run lengths (any
+  resection size; about 1 to 3 kB and 1 ms on the edition-06 episode). A
+  fragment is discarded where, displayed (after the brain shift), the point
+  half a cell under it lies in the smoothed vacancy (σ 0.5) and its rest
+  position lies on or beside removed tissue (gate field σ 0.6, level 0.12).
+  `data-source-vacancy="off"` on the document is a hidden A/B switch for
+  verification, read on the next state. Only vacated cells count (tissue at
+  rest, empty now): a cell the grid holds as CSF or air never opens a surface.
+- Accepted bone removal is drawn by cutting the skull meshes (`boneCutMesh.ts`), not by discarding
+  fragments. At each bone state change the outer and inner tables (the intact sheets before the flap
+  moves; afterwards the whole fixed table, with the flap's columns open) are clipped exactly along the
+  iso-line of the engine's removed bone columns low-passed in plane (σ 0.7 cell, `columnCutField`,
+  open from the removed bottom up; marching triangles, `clipSheet`, contour vertices shared). The engine
+  cuts columns along the grid's third axis (the exterior normal at the craniotomy), so both tables are
+  read along that axis: the outer half a cell into the vault, the inner in plane from the columns cut
+  through the whole vault, so the inner edge lies under the outer edge and a partial cut leaves the inner
+  table whole. Around the cut the registered tables are relaxed (Laplacian, 20 rounds, tapering out four
+  cells beyond the field's box) and the contour is smoothed along the sheet (vertices slide along their
+  own edges toward a twice-applied arc-length Gaussian, σ 1.5 mm). The wall is a ruled strip zipping the
+  outer contour to the inner contour under it (every vertex of both used, so the rim is watertight), or,
+  under a cut that stops in the vault, down to the field's floor with a flat floor across (ear clipping,
+  open over through-cut holes); three bands by depth through the vault. The lifted flap is cut as the
+  complementary side of the same contour (same field, relaxed tables and smoothing), so its edge and the
+  rim fit back together, with its own edge strip (`source-drilled-wall:flap`). The same clip also bounds
+  it to a smooth band within three cells of the flap's columns (`columnBand`, a union of discs), so it
+  stops short of the far side of a burr hole without stepped triangle edges, and the unused skull
+  vertices are dropped (`compactPart`). Its vertices bind to flap cells up to 10 cells away
+  (`BONE_FLAP_BIND_REACH`: at 4 cells some edge vertices stayed at rest and stretched triangles over the
+  opening); `bindToBody` searches outward shell by shell, so the reach costs time only where the body is
+  far (the bone split is about 0.6 s at stage 4 of run 8, not 74 s). A hole drilled on the flap itself is the only fragment clip left. On edition 06 at 185 and 350 the rim's
+  RMS deviation from its 5 mm moving average is 0.09 mm (outer) and 0.14 mm (inner), against 0.19 and
+  0.44 mm for the earlier per-fragment clip; the outer contour lies within 0.35 mm p95 and 0.57 mm max of
+  the engine's removed columns. Bone dust the ledger keeps in the drilled-out cells is not drawn in the
+  ordinary microscope (the teaching audit keeps it).
+- White matter and the generated tumour are drawn 0.6 mm under their source
+  positions (`UNDER_PIA_INSET_MM`, kept 1 mm inside the brain and 0.5 mm under
+  the registered pia by the registration, the coarse tumour mesh refined first)
+  so they never show through the pia as pale ovals. In the ordinary microscope
+  the tumour's outer surface is drawn only beside removed tissue
+  (`UNDER_PIA_GATE`); its cut faces are the cavity wall.
+- The cavity wall (`cavityWallFinish.ts`) darkens with depth below the cavity
+  mouth (the rim shadows the floor; 42 % of the rim brightness 7 mm down), has
+  a fine normal perturbation (wet, slightly irregular parenchyma, no flat
+  facets), and shows the engine's bed ooze: an active ooze cell is a small
+  glistening red spot feeding a thin streak down the wall along gravity (the
+  engine's shift direction from the patient position). Where active sites are
+  denser than `OOZE_SHEEN_DENSITY` (0.25 per mm², measured with σ 1.2 mm) the
+  streaks give way to a diffuse wet red sheen following the local density.
+  A stopped site's mark follows how the engine stopped it (`vesselBleedingV1`
+  stop code): bipolar coagulation blanches the bed tan with small dark-brown
+  char flecks; tamponade (a pressed cottonoid) and a lining leave only a faint
+  paleness, no char. The engine zeroes a stopped site's area, so stopped sites
+  are kept by their stop code; a site that dried out on its own leaves nothing.
+- Each pool the engine records (`displayFieldPoolsV1`, 20 cells or more) is drawn as a
+  level free surface at its recorded height, normal to gravity, over the
+  pool's top layer of wet cells (footprint low-passed and cut along its smooth
+  contour), tinted by Beer-Lambert from the ledger's blood share and as opaque
+  as that share makes a few millimetres of fluid, at most 0.8, so the wall under it stays faintly visible
+  (`poolSurface`). Its colour is darkened as seen in a deep cavity, and a fine normal ripple breaks the
+  coaxial lamp's reflection into glints. In a lateral position the sheet faces the microscope along gravity.
+  As a smooth plane it reflected the lamp as one flat cream-white region around the cavity mouth (action
+  1243, found with the frozen-state studio). With source surfaces the scenario layer's ooze beads
+  are not drawn. The wet coat's opacity is averaged per vertex, deepens toward
+  the lowest point along gravity, and carries a fine normal ripple so the lamp
+  gives glints, not a square highlight (roughness 0.3, no clearcoat: one soft
+  wet lobe over the wall, whose own roughness floor is 0.34 and whose specular
+  falls to 15 % at 7 mm below the mouth). The ripple and the wall jitter are
+  applied to the clearcoat normal too: three.js lights the clearcoat lobe with
+  the unperturbed geometry normal, so a flat floor facet otherwise mirrors the
+  coaxial lamp as a crisp square. The coat is offset along each vertex's own
+  normal, so shared vertices coincide and no triangle edges show.
+- Pooled fluid in the cavity is a thin clear wet coat on the displayed floor and
+  wall (`fluidCoat`): opacity and darkening grow with each cell's fill, tinted
+  by Beer-Lambert from the ledger's whole-case blood share
+  (`fieldBloodFractionV1`, a uniform-mixture estimate named in the caption) or
+  clear when unknown. It is rebuilt only with the local fluid, so remote
+  bleeding never retints an unchanged pool.
+- A pick on a source surface resolves to the engine cell of the nearest vertex
+  of the hit triangle (`ownerCells`, else `cells`): the cursor goes to that
+  cell's current centre and the layer is the engine owner of that cell. Hits
+  in removed tissue fall through to the next surface.
+- Wound markers sit on the nearest tube centreline point, and the tip
+  proximity readout measures to the tube walls and streamlines of the asset.
+  Vessels of unknown kind (most of the vessel model) keep the kind UNKNOWN in
+  the legend (**Vessel · kind UNKNOWN**) and the field readout but are drawn in
+  a muted red-violet, distinct from classified arteries (red) and veins
+  (blue), so the cortical vessels read as vessels.
+
+Assets are registered to the case's working grid
+(`surgical_source_surfaces.register_asset`; `build_operative_source_surfaces.py
+--register-asset` for an existing asset): a vertex further than 0.5 mm from
+the smoothed working-grid boundary of its cells is moved into that band
+(dura onto the engine's dura, white matter kept 0.3 mm inside the brain), so
+the drawn surface is the engine's material. `desktop/scripts/drawn-material-audit.mjs`
+measures that on a state dumped by `scripts/dump_drawn_material_state.py`:
+first drawn surface versus first engine cell of the same tissue along a grid of
+microscope-axis and oblique rays over the bone flap footprint
+(`drawnMaterialAudit.ts`). The registration keeps the pia where the source has
+it inside the engine's brain (sulci the 1 mm grid fills) and adds an assumed
+**arachnoid**: the smoothed engine brain envelope over and around the
+craniotomy wherever the pia lies more than 0.6 mm beneath it along the
+exterior normal, drawn as a translucent glistening membrane (22 % opacity, fading to nothing over its last three edge rings),
+moved by the brain shift and opened by the vacancy and cavity clips. The engine
+has no arachnoid or pia opening state. `desktop/scripts/vessel-lumen-readback.mjs`
+reports, per vessel path, the engine continuity and whether every span has a
+drawn bore.
+
+The assumed dura is one continuous sheet (the near inner table within 12 mm
+of the bone and dural flap footprints, interior holes closed, outer face
+0.1 mm inside the table, 0.6 mm thick, all declared in the asset); its flap is
+split by the dura body's footprint outline and folds with the engine's per-cell
+transforms like the scalp flap. It is drawn 0.2 mm outward to clear the
+cortical vessels on the pia; any gap under 40 mm in perimeter (older assets)
+is closed for display. The skin covers the whole head the T1 shows, so the
+external overview is a complete head; only vertices inside the working grid
+are bound to engine cells. Tract streamlines show only with source-label colours or
+inspection transparency; the large static sheets (skin, skull, white matter)
+cast no shadow under the near-coaxial lamp, which keeps the settled
+microscope frame near 30 ms at 1440 × 900.
+
+The opaque microscope uses a parenchymal finish on a visible segmented lesion.
+A reconstructed tumour surface can be physically exposed through a cortical
+recess. It keeps its depth and contact geometry. Its segmentation does not
+supply an optical tissue diagnosis. Source-label and cutaway inspection expose
+the original planning classes. If the case declares generated T1 lesion
+contrast on an acquired host, ordinary cortical and cavity surfaces omit the
+MRI brightness modulation across the entire field. The surgeon can still
+inspect the registered T1 and its generated signal in the explicit image views.
+
+Without the asset, or when it belongs to another case version or grid, the
+field readout says **Source surfaces unavailable** with the reason and the
+voxel drawing is used.
+
+The settled microscope image falls off darker beyond
+1.08 radii of the bone flap outline (to 40% before tone mapping by about two
+radii), so scalp and drapes recede and the eye goes to the opening.
+
+The working grid's crop faces are drawn in one neutral section colour. The
+planned bone flap outline is marked on the intact skin in violet until the
+scalp is incised. **Head axes** above the body guide show R, A and S of the
+scene frame as the camera sees them. Parked (not inserted) instruments are
+hidden in the microscope and in the external views; **External scalp
+overview** turns about the exterior normal away from an inserted handpiece so
+it does not fill the foreground. **Inspection cutaway** samples the accepted
+engine occupancy on a 170 × 170 mm RAS plane at 0.5 mm intervals. At high
+magnification it samples a narrower area, down to 0.0625 mm intervals.
+Bone, scalp, dura and parenchyma take their material colours where they
+occupy the plane. A registered vessel has a source-bound annulus, with
+the assumed research wall thickness and an open bore. Coarse vessel
+samples whose walls are unresolved are disclosed on the cap. Double-click an
+unresolved sample for **Vessel estimate · wall unresolved**.
+Unowned space, burr holes, vacated flap beds and the resection cavity stay
+transparent. Parked tissue and brain shift follow their accepted location.
+In the opaque microscope, an intact path with partial wall coverage keeps its
+continuous registered source exterior and the supported analytic lining. The
+source exterior follows the current fitted path, and unresolved faces retain
+their source-estimate status for picking. Inspection and accepted openings
+use the analytic wall geometry.
+The cap uses the preoperative scan only for brightness. Click a solid part
+of the cap to select its layer. The adjacent longitudinal image is a separate
+preoperative source section. The material cap reports when an accepted state
+or recorded frame is unavailable for inspection.
+
+`desktop/electron/verify-material-sections.cjs` checks the application at
+1440 × 900 and 1050 × 720. Set `MATERIAL_SECTION_CASE` to a saved host
+rehearsal and `MATERIAL_SECTION_RECEIPT` to its accepted action receipt.
+The default positions and microscope focus points use EDEN2020 CTRL_1277
+lesion 02. In `MATERIAL_SECTION_CHECKS`, `compareOrdinary: true` captures
+the ordinary microscope image at the same lens and accepted state. A custom
+vessel check can use `vesselLumen: {segmentId, mode: 'intact', stationIndex, regionId}`
+for a transverse annulus, `{segmentId, rim}` for a severed stump or
+`{segmentId, mode: 'lateral'}` for a side opening. Use `mode: 'lateral-material'`
+with its `regionId` to slice the shell through that opening. In the paired
+inactive case, supply the accepted arm's `referenceBreach` and
+`sourceCentrelineSha256` to test the same plane. The verifier compares the
+native material raster with the installed opacity, samples the screenshot
+and checks rays against the registered wall meshes.
+
+CUSA V3 keeps exact pending work on cells it has not yet removed. The bridge
+sends it as `cusaProgressV1` (pending cells and the fraction of each cell's
+removal threshold); views without it are unchanged. The cavity field treats a
+worked cell as partly occupied, so the displayed wall recedes into it within
+the existing half-cell display bound instead of stepping a whole cell at a
+time. Removal, counts and picking stay with the engine's whole cells.
+
+CUSA V4 (`cusaV4`) keeps the same per-cell pending layout; the bridge sends
+its progress through the same `cusaProgressV1` field, with each cell's
+threshold set by its tissue kind's relative rate.
+
+The practice HUD (`PracticeHud.tsx`) starts with the modeled clock, unmeasured
+residual and any obscuration at the last local field inspection. Opening it shows
+the reported navigation reading, registered preoperative tract estimates and the
+most recent sampled surface fluid. The host rehearsal uses the displayed state's
+`operatorObservationV1` projection. Missing or stale readings remain UNKNOWN.
+The expanded field shows the latest observed reading for filming. **Teaching
+audit** in the ordinary workspace enables the full simulator accounting and
+diagnostic overlays. In the microscope, **Layers** and **Source extent** fold the
+layer keys and the source locator into two chips; a picked layer's inspection
+stays outside the fold.
+
+### Opt-in operative scenarios
+
+Scenes that declare the engine's scenario properties are drawn from the view
+fields those properties add; nothing here changes cells, counts or picking
+(`operativeScenarioScene.ts`, `brainShiftField.ts`, `../operative-scenarios.ts`).
+Their lines join the existing operative readout (or the practice HUD) and each
+names what it is.
+
+- **Brain shift** (`brainShiftV1`): the shifting layers (the declaration's
+  region ids, sent by the bridge with the resolved cortical surface depth) are
+  displaced in the vertex stage, shadows included, by the engine's analytic
+  field. The renderer evaluates the depth and lateral decay exactly and takes
+  the rigid-support taper and pull-back from the engine's lattice samples
+  (Gaussian-weighted, fading outside the sampled domain), on a 2-voxel lattice
+  texture. On the generated convexity case the field is within 0.06 mm of the
+  engine at the median cell and 0.5 mm at the 90th percentile; the largest
+  error is at cells the engine pulled back from rigid material. Dura and bone
+  stay put, so the CSF gap opens under the dura. In the teaching audit the planned target (violet)
+  and the target where the scenario moved it (amber) are drawn as outlines
+  through tissue. Linked slices keep the preoperative image.
+- **Navigation** (`navigationV1`): a new pointer reading moves the linked
+  cursor to the position the navigation system reports. The readout names the
+  engine tissue under the pointer tip (`navigationTipV1`; UNKNOWN when none is
+  within the tip's reach) and, separately, the preoperative image label at the
+  reported coordinate and the distance to the nearest voxel centre in the preoperative tumour mask,
+  with declared registration uncertainty when supplied. The teaching audit
+  adds the true navigation error and distance the target moved. The operator
+  can inspect the preoperative slices independently. Double-click transfer of
+  an exact live 3-D location to MRI is available in the teaching audit.
+- **Mapping** (`functionalMappingV1`): the operator sees stimulation evidence
+  with registered preoperative distances. Patient functional response remains
+  UNKNOWN without matching supplied evidence. In the teaching audit each site gets a tag (amber
+  where the model estimates a response, grey otherwise, a hollow ring for
+  UNKNOWN) and the latest carries its estimated reach. The readout states
+  "Model estimate … response likely, CST within ~X mm (±U)", or that no
+  response is not evidence of safety, or UNKNOWN with the engine's reason.
+- **Bleeding** (`vesselBleedingV1`): open arterial wounds (and wounds of
+  UNKNOWN kind, which the engine bleeds at the arterial law) show a jet that
+  pulses at the model's heart rate (about 9 frames a second while one is open
+  in the microscope; static with reduced motion); every open wound shows
+  welling blood when flow is positive. In the operative view tissue occludes
+  wound emitters. A thin wet film marks actively oozing faces after emission
+  begins. A broad, dimmer illustrative highlight helps keep the red source and its wall visible under the coaxial lamp. Retained pools have a neutral tint because their local blood
+  fraction is unknown. Opacity increases with the local cell fill. The
+  teaching audit can tint these pools by the overall share of deposited blood.
+- **Injury** (`surgicalInjuryV1`): contused cells darken toward plum and walls
+  of lacerated (torn-out) cells take a ragged dark-red margin, sampled at the
+  tissue's rest position. The margin's raggedness is smooth value noise. A hash of whole 0.4-cell
+  blocks drew it as a red checkerboard on the pia beside the cavity mouth (action 1243).
+- **Teaching audit tip proximity**: the nearest tract and vessel to the working tip, from the
+  layer masks on the scene grid (removed cells skipped, the tip carried back
+  through the displayed brain shift), within 20 mm, labelled estimated.
+
+The settled surgeon view in the illustrative material adds microscope optics:
+the lamp sits close to the viewing axis, brain, tumour and dura carry a moist
+glint toward the eyepiece, the image keeps sharp within 5 mm of the focus
+plane and blurs with defocus (at most 6 pixels), and brightness falls off
+gently toward the edge of the field circle. These are display conventions, not
+a model of a particular microscope; source-label colours, external views and
+interaction frames are drawn without them.
 
 ## Estimated envelope inspection
 

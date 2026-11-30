@@ -170,7 +170,7 @@ test('blood color requires a generated empty-origin field with exclusively model
   });
   const wet = () => {
     const resources = new SurgicalFieldResources(),
-      origin = resources.update(view).group.userData.fieldSummary.fluidOrigin;
+      origin = resources.update(view,undefined,true).group.userData.fieldSummary.fluidOrigin;
     resources.clear();
     return origin;
   };

@@ -279,19 +279,24 @@
   left: 50%;
   top: 7px;
 }
+.rl-viewer-slice-footer {
+  position: absolute;
+  inset-inline: 10px;
+  bottom: 7px;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: end;
+  column-gap: 8px;
+  pointer-events: none;
+}
 .rl-orientation-bottom {
   left: 50%;
-  bottom: 18px;
+  bottom: calc(100% + 3px);
 }
 .rl-viewer-scale {
-  position: absolute;
-  left: 11px;
-  bottom: 8px;
   font-size: 7px;
   color: #6f8c9c;
-  pointer-events: none;
   text-align: center;
-  height: 11px;
   line-height: 10px;
   white-space: nowrap;
 }
@@ -304,9 +309,7 @@
   border-right: 1px solid #5d7787;
 }
 .rl-viewer-slice-note {
-  position: absolute;
-  right: 9px;
-  bottom: 7px;
+  text-align: right;
   color: #577080;
   font-size: 6px;
   letter-spacing: 0.12em;
@@ -505,8 +508,35 @@
 @media(max-width:1100px){.rl-primary-tools{gap:5px}.rl-primary-tools button{padding:7px 8px;font-size:11px}}
 .operative-readout{position:absolute;left:14px;bottom:34px;z-index:4;display:grid;gap:3px;padding:9px 12px;background:rgba(12,17,17,.82);border:1px solid rgba(225,214,190,.25);border-radius:6px;color:#e8e2d3;font-size:10px;line-height:1.4;pointer-events:none;font-variant-numeric:tabular-nums}
 .operative-readout strong{font-size:11px;color:#f1e1be}
-.rl-viewer-anatomy-image:has(.rl-body-guide:not([hidden])) .operative-readout{left:calc(clamp(104px,20%,144px) + 24px);right:14px;max-width:430px;box-sizing:border-box}
-.operative-source-locator { position:absolute; top:12px; right:12px; z-index:3; width:clamp(88px,16%,140px); margin:0; padding:4px; border:1px solid #58655c; border-radius:5px; background:#101715ed; color:#dee6dc; font:10px/1.25 system-ui; text-align:center; pointer-events:none; }
+.operative-material-pick-readout {
+  position:absolute;
+  z-index:3;
+  top:60px;
+  left:12px;
+  box-sizing:border-box;
+  max-width:min(200px,calc(100% - 24px));
+  padding:4px 8px;
+  border:1px solid #405051;
+  border-radius:4px;
+  background:rgba(14,21,22,.94);
+  color:#dee6dc;
+  font:10px/1.3 system-ui;
+  pointer-events:none;
+}
+.operative-scenarios{display:grid;gap:2px;margin-top:2px;padding-top:4px;border-top:1px solid rgba(225,214,190,.18)}
+.operative-scenarios [data-tone=truth]{color:#cdbb98;font-style:italic}
+.operative-scenarios [data-tone=unknown]{color:#bfc4c3}
+.operative-scenarios [data-tone=bleeding]{color:#eaa79c}
+.operative-scenarios [data-tone=injury]{color:#d9a0c0}
+.rl-viewer-anatomy-image:has(.rl-body-guide:not([hidden])) .operative-readout:not(.practice-hud){left:calc(clamp(104px,20%,144px) + 24px);right:14px;max-width:430px;box-sizing:border-box}
+.operative-source-locator-fold { position:absolute; top:12px; right:12px; z-index:3; display:grid; justify-items:end; gap:3px; max-width:clamp(88px,16%,140px); }
+.operative-source-locator-fold[open] { width:clamp(88px,16%,140px); }
+.operative-source-locator-fold > summary, .engine-anatomy-fold > summary { pointer-events:auto; cursor:pointer; list-style:none; width:fit-content; padding:3px 8px; border:1px solid #405051; border-radius:4px; background:rgba(14,21,22,.78); color:#cfdcd8; font:10px/1.3 system-ui; }
+.operative-source-locator-fold > summary::-webkit-details-marker, .engine-anatomy-fold > summary::-webkit-details-marker { display:none; }
+.operative-source-locator-fold[open] > summary, .engine-anatomy-fold[open] > summary { border-color:#85b8a9; color:#d9f4ea; }
+:is(.operative-source-locator-fold, .engine-anatomy-fold) > summary:focus-visible { outline:2px solid #8effc6; outline-offset:1px; }
+.engine-anatomy-fold > summary { margin-bottom:3px; }
+.operative-source-locator { position:relative; width:100%; box-sizing:border-box; margin:0; padding:4px; border:1px solid #58655c; border-radius:5px; background:#101715ed; color:#dee6dc; font:10px/1.25 system-ui; text-align:center; pointer-events:none; }
 .operative-source-locator div { position:relative; }
 .operative-source-locator canvas { display:block; width:100%; height:auto; }
 .operative-source-locator svg { position:absolute; inset:0; width:100%; height:100%; fill:none; stroke:#8effc6; stroke-width:1.3; filter:drop-shadow(0 0 1px black); }
@@ -521,3 +551,34 @@
 .operative-layer-inspection {width:fit-content; max-width:100%; display:grid; gap:2px; padding:7px; border-radius:4px; background:rgba(14,21,22,.94); overflow-wrap:anywhere}
 
 .engine-source-swatch {display:inline-flex; align-items:center; margin-left:5px; padding-left:5px; border-left:1px solid #627572; font-size:9px; color:#afc1bb}
+/* Host-head operative scenes: head axes above the body guide, and the depth section of the inspection cutaway. */
+.rl-body-guide .rl-head-axes { position: absolute; left: 0; bottom: calc(100% + 2px); width: 64px; text-align: center; pointer-events: none; }
+.rl-body-guide .rl-head-axes svg { display: block; width: 64px; height: 64px; overflow: visible; }
+.rl-body-guide .rl-head-axes line { stroke-width: 2; stroke-linecap: round; }
+.rl-body-guide .rl-head-axes text { font: 700 10px system-ui; text-anchor: middle; dominant-baseline: central; paint-order: stroke; stroke: #0b1110; stroke-width: 2.5px; }
+.rl-body-guide .rl-head-axes small { display: block; margin-top: 8px; font: 8px system-ui; color: #839d8d; }
+.rl-head-axes .axis-R line { stroke: #e2836f; } .rl-head-axes .axis-R text { fill: #f0a594; }
+.rl-head-axes .axis-A line { stroke: #84cf8c; } .rl-head-axes .axis-A text { fill: #a8e3ad; }
+.rl-head-axes .axis-S line { stroke: #84aee6; } .rl-head-axes .axis-S text { fill: #a9c8f0; }
+.operative-depth-section { position:absolute; top:clamp(118px,22%,190px); right:12px; z-index:3; width:clamp(230px,30%,340px); margin:0; padding:6px; border:1px solid #58655c; border-radius:5px; background:#101715f0; color:#dee6dc; font:10px/1.3 system-ui; pointer-events:none; box-sizing:border-box; }
+.operative-source-locator-fold[open] { anchor-name:--source-locator; }
+.operative-source-locator-fold[open] + .operative-depth-section { position-anchor:--source-locator; top:calc(anchor(bottom) + 6px); }
+@media (max-width: 1100px) {
+  .operative-depth-section { top:40px; }
+}
+.operative-depth-section figcaption { margin-bottom:4px; font-weight:600; }
+.operative-depth-body { display:flex; gap:6px; align-items:flex-start; }
+.operative-depth-image { position:relative; flex:0 0 46%; }
+.operative-depth-image canvas { display:block; width:100%; height:100%; image-rendering:auto; background:#050807; }
+.operative-depth-image svg { position:absolute; inset:0; width:100%; height:100%; }
+.operative-depth-image .axis { stroke:#8effc6; stroke-width:.8; stroke-dasharray:3 3; vector-effect:non-scaling-stroke; }
+.operative-depth-image .focus { stroke:#ffd27a; stroke-width:1.4; vector-effect:non-scaling-stroke; }
+.operative-depth-image .tick { stroke:#e7efe9; stroke-width:1; vector-effect:non-scaling-stroke; }
+.operative-depth-image .depth-label { position:absolute; left:10px; transform:translateY(-50%); font:600 9px system-ui; color:#f3f6f2; text-shadow:0 0 2px #000,0 0 2px #000; }
+.operative-depth-key { flex:1; min-width:0; max-height:clamp(138px,19vh,200px); overflow-y:auto; overscroll-behavior:contain; pointer-events:auto; margin:0; padding:0; list-style:none; }
+.operative-depth-key li { display:grid; grid-template-columns:9px minmax(0,1fr) auto; gap:4px; align-items:center; padding:1px 0; }
+.operative-depth-key li[aria-current] { color:#ffdd90; }
+.operative-depth-key span { overflow-wrap:anywhere; }
+.operative-depth-key i { width:9px; height:9px; border-radius:2px; }
+.operative-depth-key small { color:#a9b8ae; font-variant-numeric:tabular-nums; }
+.operative-depth-note { display:block; margin-top:4px; color:#a9b8ae; font-size:9px; }

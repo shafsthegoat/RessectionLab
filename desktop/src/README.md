@@ -66,6 +66,59 @@ Saved view settings can reopen. Scientific route results are restored only when 
 
 Run renderer boundary checks with `npm run test:renderer`; run `npm run build` for the strict TypeScript and production bundle checks. Native Electron workflow checks are documented in the repository's packaging and experiment records.
 
+## Frozen recorded states for visual development
+
+A renderer-only change should not replay a surgical case. A *frozen recorded state* holds the bridge's own
+replies to the requests the renderer makes when it opens one rehearsal state. The replies are stored verbatim
+in `manifest.json`, and the transfer arrays are stored by sha256 under `assets/`. The production renderer
+draws that state again with no engine and no replay.
+
+- **Dump.** `scripts/dump_drawn_material_state.py` provides `write_frozen_display_state(session, out_dir, position=…, case_path=…)`.
+  `session` is a `BridgeSession` whose rehearsal is already admitted, warm from a verified cache entry or
+  after one replay. The function seeks to `position`, records the replies and seeks back. The CLI form,
+  `PACKAGE --frozen-state DIR --position N --cache-root ROOT`, writes one state. The request list,
+  `scripts/frozen_display_requests.json`, was recorded from live app traffic. Regenerate it with
+  `desktop/scripts/frozen-request-template.mjs` when the renderer's opening requests change.
+- **Load.** `electron . --frozen-state DIR` is a development-only flag. Main runs
+  `electron/frozen-bridge.cjs` in place of the Python bridge. It answers recorded requests verbatim and
+  refuses any action (`FROZEN_STATE_READ_ONLY`) or any request that was not recorded
+  (`FROZEN_STATE_NOT_RECORDED`). The preload pins the banner *Frozen recorded state · not replay-verified ·
+  action N* over the window.
+- **Iterate.** `electron electron/frozen-studio.cjs PLAN.json` keeps one hidden window alive. Send it JSON
+  commands with `node scripts/frozen-studio-client.mjs SOCKET '{…}'`; the socket path is in
+  `OUTPUT/socket.txt`. The commands are:
+  - `capture`: stills of the plan's named looks.
+  - `reload`: rebuilds the production bundle (about 1 s) unless the plan uses the dev server, reloads the
+    renderer and reopens the state.
+  - `baseline` then `compare`: a matched look set with side-by-side and difference images and
+    `compare.json` changed-pixel fractions.
+  - `compareDirs`: compares any two still sets.
+  - `freeze`: from a live session recorded with `plan.record`.
+
+  A live plan must name a warm route (`cacheRoot` with a verified entry) or set `allowColdReplay`. Without
+  `allowColdReplay` the sidecar runs with `RESSECTIONLAB_REQUIRE_WARM_OPEN=1`, so a cache miss raises
+  `CACHE_MISS` instead of replaying. The dump CLI does the same with `--cache-root` and replays only with
+  `--allow-cold-replay`. Every wait has a hard timeout, and an idle studio exits.
+- **Jobs.** Start a live studio or a dump through
+  `scripts/dev_job.py run --kind capture --name NAME -- …`, because these take the machine-wide
+  expensive-job lock. A frozen studio runs no engine; start it with `--kind test`. Read
+  `dev_job.py status` instead of tailing logs.
+- **What it does not prove.** A frozen state is recorded engine output. It can show how a renderer change
+  draws that output. It cannot validate an engine, physics or bridge change, and its stills and `set.json`
+  say so. Check those changes with a replay-verified live open.
+
+In a frozen state, the anatomy surface workers' results also persist across reloads in IndexedDB
+(`viewer/surfaceWorkerCache.ts`). Each result is keyed by the hashed production worker script and a SHA-256
+of the request. For the stateful modelled-surface worker, the key chains over that worker's whole request
+history. A miss runs the worker as usual, and ordinary sessions never use the cache. Re-meshing was about
+20 s of each reopen; the IPC transfer of about 193 MB of arrays takes only about 2 s.
+
+On edition 06, action 350, the frozen and live renders are pixel-identical apart from the banner and a lifted
+flap edge. The edge differs because the flap code changed between the two builds. Dev-server,
+production-bundle and cached renders of the frozen state are identical. With a warm surface cache, the
+studio is ready about 9 s after starting. A renderer edit is rebuilt (about 1 s) and reopened in about 9.5 s,
+and the first still is ready about 17 s after the edit. A matched three-look comparison takes about 6 s.
+
 ## Hydration microbenchmark
 
 `node --experimental-strip-types desktop/tests/benchmark-hydration.mjs <report.json>` (from repository root) requires the optional local public-case preview export. It checks all recorded source checksums outside the timed renderer work and reports three sequential warm-cache Node/V8 runs. This is a CPU/filesystem microbenchmark, not GPU or application responsiveness evidence.

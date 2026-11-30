@@ -7,6 +7,12 @@ IDs. Every geometry operation names a cached immutable case version.
 
 from __future__ import annotations
 
+if __name__ == '__main__':
+    # -m must use the same request classes as the bridge helpers, workers and
+    # packaged entry point. Do not create a second runtime under __main__.
+    from resectionlab.desktop_bridge import main
+    raise SystemExit(main())
+
 from .data_policy import DataPolicyError, LEGACY_OPERATION_EXCLUSIONS, historical_only
 
 import argparse
@@ -50,11 +56,13 @@ MAX_CASE_BYTES = 1024 * 1024 * 1024
 MAX_COMPARTMENTS = 80
 MAX_WORKSPACE_BYTES = 512 * 1024
 MAX_PENDING = 8
+# Absolute bound on a progress-renewed replay admission (matches surgical-timeout.cjs).
+ADMISSION_CEILING_SECONDS = 24 * 3600
 MAX_PRIOR_PROPOSALS = 16
 MAX_AXIS_INSPECTION_VOXELS = 16_000_000
 MAX_AXIS_INSPECTION_METADATA_BYTES = 256 * 1024
 MAX_AXIS_INSPECTION_RESULT_BYTES = 2 * 1024 * 1024
-OPERATIONS = frozenset({'anatomyInspectIntake','anatomyImportBatch','anatomyDiffusionBaseline','anatomyCtaArterialCoverage','anatomyPrepare','anatomySavePackage','anatomySaveView','anatomyComponents','anatomyAttachedVesselReview','anatomyVesselGapReview','anatomyGraph','anatomyCreate','anatomyReconstruct','anatomyPlan','anatomyRemoval','anatomySection','anatomyLocalAlignment','anatomyOpen','anatomyView','anatomyEdit','anatomySample','anatomyRegister','anatomyImport','anatomyExport',"ping", "executeDevelopmentEpisode", "executePersistentPassiveEpisode", "executePublicSurfaceContactEpisode", "publicContactFamilyAvailability", "executePublicContactFamilyEpisode", "inspectDevelopmentEpisodeComparison", "evaluateDevelopmentEpisodeVascular", "loadCase", "importNifti", "importDisplaySeries", "importDiagnosticLayer", "importStructuralEvidence", "importPriorProposals", "saveCase", "generateRoutes", "generateNativeRoutes", "inspectRefinement", "inspectAxisPlanning", "inspectObservedLandmarkUpdate", "cancel", "inspectEvidence", "createSyntheticCase", "nativeTraining", "trainPatient", "listRuns", "replayTraining", "evaluateCandidate", "exportCandidate", "shutdown"})
+OPERATIONS = frozenset({'anatomyInspectIntake','anatomyImportBatch','anatomyDiffusionBaseline','anatomyCtaArterialCoverage','anatomyPrepare','anatomySavePackage','anatomySaveView','anatomyComponents','anatomyAttachedVesselReview','anatomyVesselGapReview','anatomyGraph','anatomyCreate','anatomyReconstruct','anatomyPlan','anatomyRemoval','anatomySection','anatomyLocalAlignment','anatomyOpen','anatomyView','anatomyEdit','anatomySample','anatomyRegister','anatomyImport','anatomyExport',"ping", "executeDevelopmentEpisode", "executePersistentPassiveEpisode", "executePublicSurfaceContactEpisode", "publicContactFamilyAvailability", "executePublicContactFamilyEpisode", "inspectDevelopmentEpisodeComparison", "evaluateDevelopmentEpisodeVascular", "loadCase", "importNifti", "importDisplaySeries", "importDiagnosticLayer", "importStructuralEvidence", "importPriorProposals", "saveCase", "generateRoutes", "generateNativeRoutes", "inspectRefinement", "inspectAxisPlanning", "inspectObservedLandmarkUpdate", "cancel", "inspectEvidence", "operativeSourceSurfaces", "createSyntheticCase", "nativeTraining", "trainPatient", "listRuns", "replayTraining", "evaluateCandidate", "exportCandidate", "shutdown"})
 from .surgical_bridge import OPERATIONS as SURGICAL_OPERATIONS
 OPERATIONS = OPERATIONS | REHEARSAL_OPERATIONS | SURGICAL_OPERATIONS
 MAX_RUN_JSON_BYTES = 32 * 1024 * 1024
@@ -404,6 +412,8 @@ class _Request:
     cancelled: threading.Event = field(default_factory=threading.Event)
     terminal: bool = False
     timer: threading.Timer | None = None
+    # (stall window seconds, monotonic ceiling) for progress-renewed replay admission.
+    renewal: tuple[float, float] | None = None
     committing: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
     _native_stop: Any = field(default=None, init=False, repr=False, compare=False)
@@ -437,6 +447,36 @@ class _Request:
 
 
 _NATIVE_REQUEST_CHECK = (_Request.check, _Request.check.__code__)
+_REQUEST_EVENT_CHECK = (threading.Event.is_set, threading.Event.is_set.__code__)
+
+
+def _stock_request_cancellation(check):
+    """Recognize the production cancellation callback, including its native wrapper."""
+    from types import MethodType
+    from .surgical_native_control import NativeCheck, _STOCK_NATIVE_CHECK_CALL
+
+    wrapper = check if type(check) is NativeCheck else None
+    if wrapper is not None:
+        if (NativeCheck.__getattribute__ is not object.__getattribute__ or
+                NativeCheck.__call__ is not _STOCK_NATIVE_CHECK_CALL[0] or
+                NativeCheck.__call__.__code__ is not _STOCK_NATIVE_CHECK_CALL[1]):
+            return False
+        check = wrapper._check
+    if (type(check) is not MethodType or type(check.__self__) is not _Request or
+            _Request.__getattribute__ is not object.__getattribute__ or
+            check.__func__ is not _NATIVE_REQUEST_CHECK[0] or
+            check.__func__.__code__ is not _NATIVE_REQUEST_CHECK[1]):
+        return False
+    request = check.__self__
+    if wrapper is not None and (wrapper._token is not request._native_stop or wrapper._deadline is not None):
+        return False
+    event = request.cancelled
+    if (type(event) is not threading.Event or threading.Event.__getattribute__ is not object.__getattribute__ or
+            type(event._flag) is not bool):
+        return False
+    is_set = event.is_set
+    return (type(is_set) is MethodType and is_set.__self__ is event and
+            is_set.__func__ is _REQUEST_EVENT_CHECK[0] and is_set.__func__.__code__ is _REQUEST_EVENT_CHECK[1])
 
 
 class BridgeSession:
@@ -573,6 +613,7 @@ class BridgeSession:
             request.begin_commit()
             self.cases[case.semantic_hash]=entry
             self.cases.move_to_end(case.semantic_hash)
+            self.source_surface_transfer_paths = ()
             self.prune_transfers()
             return {**entry.descriptor,"artifacts":self._display_artifacts(entry),**extra}
         # Native voxels stay unchanged. The affine explicitly declares RAS or
@@ -664,6 +705,7 @@ class BridgeSession:
         self.cases[case.semantic_hash] = entry
         while len(self.cases) > self.max_cases:
             self.cases.popitem(last=False)
+        self.source_surface_transfer_paths = ()
         self.prune_transfers()
         return {**descriptor, "artifacts": self._display_artifacts(entry),**extra}
 
@@ -671,6 +713,8 @@ class BridgeSession:
         """Discard generated arrays belonging to failed or cancelled imports."""
         retained = set(getattr(self, 'anatomy_transfer_paths', ()))
         retained.update(getattr(self, 'anatomy_vessel_field_paths', ()))
+        # Source-surface arrays of the last reply, released at the next case install.
+        retained.update(getattr(self, 'source_surface_transfer_paths', ()))
         inspection = getattr(self, 'native_wall_source', None)
         if inspection:
             retained.update(inspection.transfer_paths)
@@ -1613,6 +1657,20 @@ class BridgeSession:
                     "criticalEvidence": thaw_json(resolve_critical_evidence(case).receipt),
                     "priorProposals": [item.to_manifest() for _, item in sorted(case.prior_proposals.items())],
                     "clinicalDeficitProbability": None, "clinicalRiskReason": "no_validated_clinical_outcome_model"}
+        if operation == "operativeSourceSurfaces":
+            # Read-only display surfaces of this exact case version (surgical_source_surfaces); never an engine input.
+            _keys(args, {"caseHash", "casePath", "assetPath"})
+            entry = self._get_case(args.get("caseHash"))
+            paths = {key: Path(_string(args[key], key)).expanduser() for key in ("casePath", "assetPath")
+                     if args.get(key) is not None}
+            if any(not path.is_absolute() for path in paths.values()):
+                raise BridgeError("INVALID_PATH", "File paths must be absolute")
+            from .surgical_source_surfaces import bridge_result
+            result = bridge_result(entry.case, encode=self.transfers.array, case_path=paths.get("casePath"),
+                                   asset_path=paths.get("assetPath"), check=request.check)
+            # The renderer reads these arrays after the reply: keep them until the next case install.
+            self.source_surface_transfer_paths = tuple(array["path"] for array in (result.get("arrays") or {}).values())
+            return result
         if operation == "importStructuralEvidence":
             _keys(args, {"caseHash", "sourceImagePath", "maskPath", "reportPath", "variant"})
             entry = self._get_case(args.get("caseHash"))
@@ -1735,9 +1793,8 @@ class BridgeSession:
             entry = self._get_case(args.get("caseHash"))
             toolbox = entry.artifacts.get("surgical_toolbox", {})
             practice = toolbox.get("practiceEpisodes") if isinstance(toolbox, Mapping) else None
-            if args.get("forFrozenExecution") and ('nativeStudyReplay' in entry.artifacts or
-                    'cranialPlanningCandidateV1' in entry.case.metadata.get('surgical_properties', {}) or practice):
-                raise BridgeError('STUDY_REPLAY_ONLY', 'Recordings, inspection workspaces and manual practice episodes cannot start a frozen policy.')
+            if args.get("forFrozenExecution") and ('nativeStudyReplay' in entry.artifacts or practice):
+                raise BridgeError('STUDY_REPLAY_ONLY', 'Recordings and manual practice episodes cannot start a frozen policy.')
             if entry.public_surface_contact_active:
                 raise BridgeError("CONTACT_EPISODE_TRANSIENT",
                                   "The current public contact episode cannot yet be saved as a workspace")
@@ -1814,7 +1871,13 @@ class BridgeSession:
             entry.imaging_state=imaging
             entry.episode_selection=selection;entry.workspace_hash=workspace_hash
             entry.surgical_environment_dirty = False
-            return {"caseHash":entry.case.semantic_hash,"path":str(destination),"saved":True,"sessionHash":workspace_hash}
+            published = None
+            if isinstance(saved_artifacts.get("surgical_toolbox"), Mapping):
+                # A saved checkpoint of a captured live engine becomes a warm, verified-cache entry.
+                from .surgical_bridge import publish_saved_checkpoint
+                published = publish_saved_checkpoint(self, thaw_json(saved_artifacts["surgical_toolbox"]))
+            return {"caseHash":entry.case.semantic_hash,"path":str(destination),"saved":True,"sessionHash":workspace_hash,
+                    **({"verifiedCachePublication": published} if published is not None else {})}
         if operation in {"nativeTraining", "trainPatient"}:
             return self._train_patient(args, request, progress)
         if operation == "listRuns":
@@ -2045,6 +2108,9 @@ class BridgeRuntime:
                 if self._rehearsal_timing is not None:
                     request.rehearsal_timing = RequestTiming.for_operation(request_id, operation, copied_args)
                 self._requests[request_id] = request
+                if replay_admission:
+                    # Replay admission: timeoutMs is a stall window renewed by progress.
+                    request.renewal = (timeout / 1000, time.monotonic() + ADMISSION_CEILING_SECONDS)
                 request.timer = threading.Timer(timeout / 1000, self._timeout, args=(request,))
                 request.timer.daemon = True
                 request.timer.start()
@@ -2068,6 +2134,15 @@ class BridgeRuntime:
         def progress(fraction: float, message: str, details: dict | None = None) -> None:
             with self._lock:
                 if not request.terminal and not request.cancelled.is_set():
+                    if request.renewal is not None:
+                        # An advancing replay renews its stall window up to the ceiling.
+                        window, ceiling = request.renewal
+                        if request.timer:
+                            request.timer.cancel()
+                        request.timer = threading.Timer(max(0., min(window, ceiling - time.monotonic())),
+                                                        self._timeout, args=(request,))
+                        request.timer.daemon = True
+                        request.timer.start()
                     self.emit({"id": request.request_id, "event": "progress", "progress": {"fraction": float(fraction), "message": message, **(details or {})}})
         try:
             if timing is None:
@@ -2179,7 +2254,3 @@ def main() -> int:
             if timings is not None:
                 timings.close()
     return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

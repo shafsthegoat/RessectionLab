@@ -5,10 +5,20 @@ import math
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from . import native_backend
+
 PROPERTY = 'operativeExposureV1'
 SCHEMA = 'resectionlab.operative-exposure.v1'
 BODIES = ('scalp', 'bone', 'dura')
 MAX_ANGLE = math.radians(115)
+# Opt-in fold reference of a scalp or dural body: the deep face at the hinge.
+FOLD_REFERENCE = 'hinge-deep-face-v1'
+EXCLUSIVE_BODY_MOTION = 'transformed-body-exclusive-v1'
+# assumed-research: with that reference the flap is first lifted this far off
+# its bed over the first degrees of reflection, as when it is elevated in the
+# subgaleal or subdural plane before it is turned back.
+FOLD_ELEVATION_MM = 2.0
+FOLD_ELEVATION_RAD = math.radians(6.)
 
 
 def exposure_declaration(
@@ -24,6 +34,7 @@ def exposure_declaration(
     hemostat_site,
     hinge_axis=(1, 0, 0),
     outward=(0, 0, 1),
+    max_body_cells=20000,
 ):
     """Derive true face-neighbor attachments and immutable gripping/closure landmarks."""
     shape = tuple(shape)
@@ -41,7 +52,7 @@ def exposure_declaration(
     bodies = {}
     for name, source in zip(BODIES, (scalp, bone, dura)):
         ids = sorted(set(map(int, source['cells'])))
-        if len(ids) < 4 or len(ids) > 20000:
+        if len(ids) < 4 or len(ids) > max_body_cells:
             raise ValueError('EXPOSURE_BODY_SIZE')
         layer = set(map(int, bone_material if name == 'bone' else source['layerCells']))
         owned = set(ids)
@@ -170,6 +181,21 @@ def rest(engine, name):
             exterior = levels[inverse]
         lookup = {int(i): k for k, i in enumerate(ids)}
         hinge_band = max((along[lookup[c]] for c, _ in config['hingeEdges']), default=0.0)
+        if name != 'bone' and config.get('foldReference') == FOLD_REFERENCE:
+            # A thick sheet on a curved head rolls about its attached deep face.
+            # Each slice across the hinge bends about the deep-face height of
+            # its own hinge column, so the flap's curvature and thickness turn
+            # with the roll: the deep layer lifts away from the calvarium and
+            # the outer layers stay forward of the hinge when the bend length
+            # exceeds the thickness times the reflection angle.
+            hinge = np.asarray(sorted({lookup[c] for c, _ in config['hingeEdges']}), dtype=np.int64)
+            slices, inverse = np.unique(np.round(across[hinge], 7), return_inverse=True)
+            base = np.full(len(slices), np.inf)
+            np.minimum.at(base, inverse, heights[hinge])
+            # The hinge line follows the head's curvature across the flap; a
+            # quadratic fit keeps a single voxel step from tilting one slice.
+            degree = min(2, len(slices) - 1)
+            exterior = np.polyval(np.polyfit(slices, base, degree), across) if degree > 0 else np.full(len(ids), base[0])
         cache[name] = (
             ids,
             pos,
@@ -216,6 +242,12 @@ def centers(engine, name, state=None, indices=None):
     layer_theta = theta * fraction**2 * (3.0 - 2.0 * fraction)
     radial = hinge_band + length / a * sn + tail * cs - z * np.sin(layer_theta)
     height = length / a * (1 - cs) + tail * sn + z * np.cos(layer_theta) + exterior
+    if cfg.get('foldReference') == FOLD_REFERENCE:
+        # The flap is first elevated off its bed in the dissection plane, then
+        # rolled: a lift that grows over the first degrees and tapers to zero
+        # at the attached hinge, so no cell slides along a bump of its bed.
+        ramp = fraction**2 * (3.0 - 2.0 * fraction)
+        height = height + FOLD_ELEVATION_MM * min(1.0, abs(a) / FOLD_ELEVATION_RAD) * ramp
     return origin + np.outer(x, axis) + np.outer(radial, f) + np.outer(height, n)
 
 
@@ -260,20 +292,44 @@ def geometry_key(engine):
     return tuple(transform_key(engine.state[PROPERTY]['bodies'][name]) for name in BODIES)
 
 
+def _at_rest(body):
+    return (body['angleRad'] == 0 and body['translationMm'] == [0., 0., 0.]
+            and body['quaternion'] == [0., 0., 0., 1.])
+
+
+def local_deformation(engine):
+    """Local motion visible in the raster after an exposure body takes its material with it.
+
+    The lattice keeps its mechanical state. While a body is transformed, its
+    fold or rigid motion alone locates its sources, including at the hinge.
+    Older declarations retain their recorded composition of both rasters.
+    """
+    field = engine.state.get('deformation')
+    if (not field or PROPERTY not in engine.state
+            or engine.scene.properties[PROPERTY].get('bodyDisplacementModel') != EXCLUSIVE_BODY_MOTION):
+        return field
+    bodies = engine.state[PROPERTY]['bodies']
+    transformed = {name for name in BODIES if not _at_rest(bodies[name])}
+    if not transformed:
+        return field
+    owners = engine._operative_body_for_cell
+    return {key: value for key, value in field.items() if owners.get(int(key)) not in transformed}
+
+
 def moved(engine):
     config = engine.scene.properties[PROPERTY]['bodies']
     out = []
     removed = set(engine.state['removed'])
     for name in BODIES:
         row = engine.state[PROPERTY]['bodies'][name]
-        if (
-            row['angleRad'] == 0
-            and row['translationMm'] == [0.0, 0.0, 0.0]
-            and row['quaternion'] == [0.0, 0.0, 0.0, 1.0]
-        ):
+        if _at_rest(row):
             continue
         loc = centers(engine, name)
         ijk = np.rint(loc @ engine.scene.inverse[:3, :3].T + engine.scene.inverse[:3, 3]).astype(int)
+        pairs = native_backend.exposure_moved_pairs(config[name]['cells'], ijk, engine.scene.shape, removed)
+        if pairs is not None:
+            out.extend(pairs)
+            continue
         to = np.ravel_multi_index(ijk.T, engine.scene.shape)
         out.extend((i, int(j)) for i, j in zip(config[name]['cells'], to) if i != j and i not in removed)
     return out

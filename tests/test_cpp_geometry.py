@@ -60,6 +60,32 @@ def test_large_query_chunks_and_cancellation_publish_no_results():
     assert stats['maxBatchItems'] == 2
 
 
+def test_capsule_chunks_preserve_lexicographic_hits_and_ambiguous_at_partial_rows():
+    if not native_backend.cpp_enabled():
+        pytest.skip('compiled extension unavailable or reference selected')
+    affine = np.eye(4)
+    spacing = np.ones(3)
+    radius = np.sqrt(3.) / 2.
+    endpoints = [0., 0., 0., 4., 4., 4., 0., 0., 0., 4., 4., 4.]
+    queries = np.array([endpoints + [.35, .35 + radius], endpoints + [0., radius]])
+    bounds = [0, 0, 0, 4, 4, 4]
+
+    def chunk(first, stop):
+        spans = np.array([bounds + [first, stop - first]] * len(queries), dtype=np.int64)
+        return native_backend.capsule_chunk(queries, spans, affine, spacing, radius, geometry._EPS)
+
+    whole = chunk(0, 125)
+    splits = (0, 3, 17, 26, 57, 103, 125)
+    partitions = [chunk(first, stop) for first, stop in zip(splits, splits[1:])]
+    assert (2, 2, 2) in map(tuple, whole[0][0])
+    assert (2, 2, 2) in map(tuple, whole[1][1])
+    assert (0, 4, 0) not in map(tuple, np.concatenate(whole[0]))
+    for item, outputs in enumerate(whole):
+        for output, expected in enumerate(outputs):
+            actual = np.concatenate([part[item][output] for part in partitions])
+            np.testing.assert_array_equal(actual, expected)
+
+
 def test_invalid_batch_items_and_coordinates_reject_before_native_work():
     scene = geometry.GeometryScene(np.zeros((3, 3, 3), bool), np.eye(4))
     with pytest.raises(ValueError):

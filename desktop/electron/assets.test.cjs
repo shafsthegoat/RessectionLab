@@ -138,3 +138,21 @@ test('invalid checksum syntax is rejected and a valid but wrong checksum fails o
   const exposed = await registry.register({ ...descriptor, sha256: '0'.repeat(64) });
   await assert.rejects(registry.read(exposed.assetId), /checksum mismatch/);
 });
+
+test('exposure preserves ordered fields and detaches JSON around each descriptor occurrence', async t => {
+  const { descriptor, registry } = await fixture(t);
+  const input = JSON.parse('{"last":[[1,2],null],"__proto__":{"first":[],"second":[]},"first":true}');
+  input.__proto__.first.push(descriptor);
+  input.__proto__.second.push(descriptor);
+  const exposed = await registry.expose(input);
+  assert.deepEqual(Object.keys(exposed), Object.keys(input));
+  assert.equal(Object.getPrototypeOf(exposed), Object.prototype);
+  assert.equal(Object.hasOwn(exposed, '__proto__'), true);
+  assert.notEqual(exposed.__proto__.first[0].assetId, exposed.__proto__.second[0].assetId);
+  assert.equal(Object.hasOwn(exposed.__proto__.first[0], 'path'), false);
+  assert.equal(input.__proto__.first[0], descriptor);
+  exposed.last[0][1] = 99;
+  assert.deepEqual(input.last, [[1, 2], null]);
+  assert.equal(Object.hasOwn(await registry.expose(descriptor), 'path'), false);
+  await assert.rejects(registry.expose({ nested: [[{ ...descriptor, shape: [0] }]] }), /Invalid transfer array/);
+});

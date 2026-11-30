@@ -38,6 +38,12 @@ def builtin_json_fits(value, limit):
     """
     if type(limit) is not int or limit < 0:
         return False
+    # The optional native proof is qualified for these exact bounds. A
+    # decline keeps the Python proof and ordinary streaming encoder fallback.
+    if (MAX_DEPTH, MAX_NODES, MAX_INT_BITS) == (64, 1_000_000, 4096):
+        from .native_backend import native_json_budget_fits
+        if native_json_budget_fits(value, limit):
+            return True
     total = nodes = 0
     active = set()
     stack = [(None, iter((value,)), False)]

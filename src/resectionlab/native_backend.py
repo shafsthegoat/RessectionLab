@@ -62,6 +62,9 @@ if _requested not in ('reference', 'cpp', 'auto'):
 _module = None
 _entry_points = ()
 _displacement_snapshot_index = None
+_has_exposure_moved_pairs = False
+_has_lumen_annulus = False
+_has_json_budget = False
 _hinge_separation_index = None
 _embedded_identity = None
 _binary_path = None
@@ -80,7 +83,8 @@ _identity = {'schema': 'resectionlab-numerical-backend-v1', 'requested': _reques
 
 def _load():
     global _module, _entry_points, _embedded_identity, _binary_path, _file_helpers, _file_methods
-    global _displacement_snapshot_index, _hinge_separation_index
+    global _displacement_snapshot_index, _hinge_separation_index, _has_exposure_moved_pairs
+    global _has_lumen_annulus, _has_json_budget
     if _requested == 'reference':
         return
     if importlib.util.find_spec(_MODULE_NAME) is None:
@@ -137,8 +141,27 @@ def _load():
                                'simulation_prepare', 'simulation_query', 'simulation_json', 'simulation_stats',
                                'simulation_json_guard', 'bindings_unchanged')
         capabilities = _WALL_SWEEP_ENTRY_POINTS if sweep_version is not None else ()
+        lumen_version = build.get('lumenAnnulusVersion')
+        if (lumen_version is not None and (type(lumen_version) is not int or lumen_version != 1)
+                or getattr(module, 'LUMEN_ANNULUS_VERSION', None) != lumen_version
+                or ((lumen_version is None) == hasattr(module, 'lumen_annulus_fields'))):
+            raise ValueError('lumen annulus capability differs from build manifest')
+        _has_lumen_annulus = lumen_version is not None
+        if _has_lumen_annulus:
+            capabilities += ('lumen_annulus_fields',)
         if hasattr(module, 'wall_hinges_separated'):
             capabilities += ('wall_hinges_separated',)
+        _has_exposure_moved_pairs = hasattr(module, 'exposure_moved_pairs')
+        if _has_exposure_moved_pairs:
+            capabilities += ('exposure_moved_pairs',)
+        budget_version = build.get('jsonBudgetVersion')
+        if (budget_version is not None and (type(budget_version) is not int or budget_version != 1)
+                or getattr(module, 'JSON_BUDGET_VERSION', None) != budget_version
+                or ((budget_version is None) == hasattr(module, 'builtin_json_budget_fits'))):
+            raise ValueError('JSON budget capability differs from build manifest')
+        _has_json_budget = budget_version is not None
+        if _has_json_budget:
+            capabilities += ('builtin_json_budget_fits',)
         snapshot_entry = getattr(module, 'displacement_snapshot', None)
         if snapshot_entry is not None:
             capabilities += ('displacement_snapshot',)
@@ -176,8 +199,11 @@ def reset_counters():
                      referenceCalls=0, unsupportedCalls=0, jsonCopyCalls=0, jsonCopyFallbackCalls=0,
                      engineCopyCalls=0, engineCopyFallbackCalls=0, trajectoryCalls=0,
                      physicalSubstepCalls=0, ownedDigestCalls=0, cacheIdentityCalls=0,
-                     occupancyCalls=0, canonicalDigestCalls=0, canonicalDigestFallbackCalls=0,
-                     motionEnvelopeCalls=0, cranialCellsCalls=0, batchSizes={})
+                     occupancyCalls=0, exposureMovedPairCalls=0, exposureMovedPairAdmissions=0,
+                     canonicalDigestCalls=0, canonicalDigestFallbackCalls=0,
+                     motionEnvelopeCalls=0, cranialCellsCalls=0, lumenAnnulusCalls=0,
+                     lumenAnnulusPoints=0, lumenAnnulusRefinements=0,
+                     jsonBudgetCalls=0, jsonBudgetAdmissions=0, batchSizes={})
     _counters['residentActionCalls'] = 0
     if _module is not None:
         _module.simulation_stats(True)
@@ -345,6 +371,38 @@ def capsule_chunk(queries, spans, affine, spacing, cell_radius, eps):
     return result
 
 
+def lumen_annulus_available():
+    return _has_lumen_annulus
+
+
+def lumen_annulus_fields(points, segments, pieces, clips, main_pieces, thickness):
+    _check_live()
+    if not _has_lumen_annulus:
+        raise NativeUnavailableError('C++ lumen annulus kernel unavailable')
+    fields, ambiguous = _module.lumen_annulus_fields(points, segments, pieces, clips, main_pieces, thickness)
+    _counters['bindingCalls'] += 1
+    _counters['geometryBindingCalls'] += 1
+    _counters['lumenAnnulusCalls'] += 1
+    _counters['lumenAnnulusPoints'] += len(points)
+    if np.any(ambiguous):
+        _counters['lumenAnnulusRefinements'] += len(points)
+        return None
+    return fields
+
+
+def native_json_budget_fits(value, limit):
+    """Prove a conservative stock-encoder bound using a validated optional kernel."""
+    if not _has_json_budget:
+        return False
+    _check_live()
+    _counters['bindingCalls'] += 1
+    _counters['jsonBudgetCalls'] += 1
+    fits = _module.builtin_json_budget_fits(value, limit)
+    if fits:
+        _counters['jsonBudgetAdmissions'] += 1
+    return fits
+
+
 def native_json_copy(value, fallback_marker, depth=0):
     _check_live()
     if _module is None:
@@ -461,6 +519,19 @@ def occupancy_values(labels, ids, cleared, moved, fallback):
     _counters['bindingCalls'] += 1
     _counters['occupancyCalls'] += 1
     return _module.occupancy_values(labels, ids, cleared, moved, fallback)
+
+
+def exposure_moved_pairs(sources, ijk, shape, removed):
+    """Return ordered source/destination pairs, or None for the NumPy path."""
+    if not _has_exposure_moved_pairs:
+        return None
+    _check_live()
+    _counters['bindingCalls'] += 1
+    _counters['exposureMovedPairCalls'] += 1
+    result = _module.exposure_moved_pairs(sources, ijk, shape, removed)
+    if result is not None:
+        _counters['exposureMovedPairAdmissions'] += 1
+    return result
 
 
 def _capture_json_encoder():

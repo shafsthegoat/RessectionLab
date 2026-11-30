@@ -476,16 +476,17 @@ def capsule_voxel_indices_batch(scene: GeometryScene, queries, *, check=None,
         if check is not None: check()
         return result
     prepared = []
+    inverse_axis_norms = np.linalg.norm(scene._inverse[:3, :3], axis=1)
+    last_cell = np.array(scene.shape) - 1
     for first, last, radius_mm in queries:
         start, end = _vector(first, 'start_mm'), _vector(last, 'end_mm')
         if not np.isfinite(radius_mm) or radius_mm < 0:
             raise ValueError('radius_mm must be finite and nonnegative')
         radius = radius_mm + scene._cell_radius_mm
-        extent = np.linalg.norm(scene._inverse[:3, :3], axis=1) * radius
+        extent = inverse_axis_norms * radius
         endpoints = scene.world_to_voxel(np.stack([start, end]))
-        lo = np.maximum(0, np.ceil(endpoints.min(axis=0) - extent - _EPS).astype(np.int64))
-        hi = np.minimum(np.array(scene.shape) - 1,
-                        np.floor(endpoints.max(axis=0) + extent + _EPS).astype(np.int64))
+        lo = np.maximum(0, np.ceil(np.minimum(endpoints[0], endpoints[1]) - extent - _EPS).astype(np.int64))
+        hi = np.minimum(last_cell, np.floor(np.maximum(endpoints[0], endpoints[1]) + extent + _EPS).astype(np.int64))
         start_voxel = scene.world_to_voxel(start)
         delta = (scene.world_to_voxel(end) - start_voxel)
         if scene._orthogonal_spacing is not None:
@@ -496,7 +497,8 @@ def capsule_voxel_indices_batch(scene: GeometryScene, queries, *, check=None,
             native_backend.reference_call(len(queries), unsupported=True)
             return tuple(_capsule_voxel_indices_reference(scene, a, b, radius,
                          _candidate_grid=_candidate_grid, check=check) for a, b, radius in queries)
-        count = 0 if np.any(lo > hi) else int(np.prod(hi - lo + 1, dtype=object))
+        nx, ny, nz = (int(upper) - int(lower) + 1 for lower, upper in zip(lo, hi))
+        count = nx * ny * nz if min(nx, ny, nz) > 0 else 0
         prepared.append((metadata, lo, hi, count, start, end, radius_mm))
     spacing = np.zeros(3) if scene._orthogonal_spacing is None else np.array(scene._orthogonal_spacing)
     affine = np.array(scene.affine)
@@ -532,8 +534,18 @@ def capsule_voxel_indices_batch(scene: GeometryScene, queries, *, check=None,
             cursors[index] += span[7]
         active = [index for index in active if cursors[index] < prepared[index][3]]
     if check is not None: check()
-    result = tuple(_immutable(np.concatenate(items) if items else np.empty((0, 3), np.int64))
-                   for items in found)
+    # The immutable result owns its final bytes even when a single native
+    # chunk supplies all the hits. Joining such a chunk would copy it twice.
+    covers = []
+    for items in found:
+        if len(items) == 1:
+            hits = items[0]
+        elif items:
+            hits = np.concatenate(items)
+        else:
+            hits = np.empty((0, 3), np.int64)
+        covers.append(_immutable(hits))
+    result = tuple(covers)
     if check is not None: check()
     return result
 
