@@ -422,6 +422,9 @@ export class VolumeRenderer {
     private readonly onCameraChange?: (camera: ViewerCameraState) => void,
     private readonly onGraphicsStatus?: (status:'lost'|'ready') => void,
   ) {
+    // Frozen recorded states only (development): the hidden studio inspects the scene graph, e.g. to measure
+    // which pixels the cavity and field layers cover. Ordinary sessions never expose the renderer.
+    if(typeof document!=='undefined'&&document.documentElement.dataset.frozenState!==undefined)(globalThis as {rlFrozenRenderer?:unknown}).rlFrozenRenderer=this;
     const count = volume.shape.reduce((a, b) => a * b, 1);
     if (
       volume.shape.some((x) => !Number.isInteger(x) || x < 2) ||
@@ -1835,8 +1838,26 @@ export class VolumeRenderer {
     if(this.exposure)this.exposure.appearance(this.volume,this.workspaceSettings,name=>this.surfaceVisible(name));
     if(this.panes?.anatomy&&!this.sourceScene)delete this.panes.anatomy.dataset.sourceSurfaces;
     this.surgicalEffects?.traverse(object=>{if(object.name==='field:debris'||object.name==='effect:debris'){object.userData.sourceHidden=!!this.sourceScene;if(object.name==='field:debris')object.visible=!this.sourceScene;}});
+    this.syncSourceDependentLayers();
     this.updateFieldAppearance();
     this.requestRender();
+  }
+  /** Layers chosen by whether source surfaces exist (bed ooze beads, the pool and wet coat on the displayed
+   * cavity floor) are rebuilt when the source scene arrives or leaves. Without this the order of the asset
+   * reply and the first rehearsal state decided the picture: a state installed before the source scene kept
+   * its voxel-era beads and free-field fluid until some later state change. */
+  private syncSourceDependentLayers(){
+    const interaction=this.surgicalInteraction,view=interaction?.preview??interaction?.view;
+    if(!view)return;
+    if(this.scenarios)this.updateScenarios(view);
+    const accepted=interaction?.view;
+    if(!accepted||interaction?.preview||!this.surgicalFieldResources||!this.surgicalEffects)return;
+    const field=this.surgicalFieldResources.update(accepted,this.volume?.caseHash,this.scenarioAudit,
+      !this.scenarioAudit&&accepted.fieldFilmSupportV1?this.sourceScene?.fluidFloorGeometry():undefined,
+      !this.scenarioAudit?this.sourceScene?.fluidFloorGeometry(WET_COAT_TRIANGLES):undefined);
+    if(this.fieldOptics&&this.fieldOptics.group!==field?.group)this.fieldOptics.group.removeFromParent();
+    if(field&&field.group.parent!==this.surgicalEffects)this.surgicalEffects.add(field.group);
+    this.fieldOptics=field;
   }
   get sourceSurfaceSummary(){return this.sourceScene?.summary()??null;}
   private sourceMaterial(layerName:string,kind:string,role:SourceRole):THREE.MeshStandardMaterial{
