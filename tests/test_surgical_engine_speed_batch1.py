@@ -218,3 +218,26 @@ def test_chunked_digest_declines_a_replaced_json_encoder_without_touching_it(mon
     value = {'scene': 's', 'state': {'observations': [{'n': n} for n in range(70)]}}
     assert module._chunked_owned_digest(value) is None
     assert calls == []
+
+
+def test_transition_clone_shares_ledger_entries_but_not_the_ledger():
+    engine = prepared()
+    ledger = engine.state['observations']; entries = list(ledger)
+    candidate = engine._transition_clone()
+    assert candidate.state['observations'] is not ledger
+    assert all(a is b for a, b in zip(candidate.state['observations'], entries))
+    candidate.state['observations'].append({'kind': 'candidate-only'})
+    assert len(ledger) == len(entries)
+    detached = engine.clone()  # The public clone still detaches every entry.
+    assert all(a is not b for a, b in zip(detached.state['observations'], entries))
+    assert encoded(detached.state) == encoded(engine.state)
+
+
+def test_operative_body_owner_map_is_built_once_per_scene():
+    from resectionlab.surgical_engine import _operative_body_owners
+    bodies = {'scalp': {'cells': [3, 1]}, 'bone': {'cells': [7]}}
+    class Scene:
+        properties = {'operativeExposureV1': {'bodies': bodies}}
+    first = _operative_body_owners(Scene)
+    assert first == {3: 'scalp', 1: 'scalp', 7: 'bone'}
+    assert _operative_body_owners(Scene) is first

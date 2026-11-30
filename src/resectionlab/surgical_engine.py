@@ -692,6 +692,17 @@ def _restore_ledgers(restore):
         ledger[:] = entries
 
 
+def _operative_body_owners(scene):
+    """Exposure body of each source cell, built once per scene declaration (read-only for engines)."""
+    declaration = scene.properties['operativeExposureV1']
+    cached = getattr(scene, '_operative_body_owner_cache', None)
+    if cached is None or cached[0] is not declaration:
+        cached = (declaration, {cell: name for name, body in declaration['bodies'].items()
+                                for cell in body['cells']})
+        scene._operative_body_owner_cache = cached
+    return cached[1]
+
+
 class SurgicalEngine:
     # Display adapters may reuse only fields with an authenticated resident
     # value. This advertises optional copy omission to older replay adapters;
@@ -842,9 +853,7 @@ class SurgicalEngine:
             exposure.initialize(self)
             from . import surgical_bone_rest
             surgical_bone_rest.initialize(self)
-            self._operative_body_for_cell = {
-                cell: name for name, body in scene.properties['operativeExposureV1']['bodies'].items()
-                for cell in body['cells']}
+            self._operative_body_for_cell = _operative_body_owners(scene)
             self.state['operativeInstrumentCatalogHash'] = semantic_digest(catalog(operative=self._operative_tool_revision))
         if vessel_rods.wall_sweep_enabled(self):
             vessel_rods.check_wall_topology(self)
@@ -916,6 +925,15 @@ class SurgicalEngine:
         """
         if self.__dict__.get('_resident') is not None:
             return self.clone()
+        if (type(self).clone is SurgicalEngine.clone and type(self.state) is dict
+                and not reference_paths.use_reference('shared-observations')):
+            # The stock clone, with the append-only ledger entries shared
+            # (each ledger is still a new list, so the candidate's appends
+            # stay its own). See _append_only_ledgers for the invariant.
+            other = copy.copy(self)
+            other.state = _copy_engine_data(self.state, _ledger_entry_seed(self.state))
+            other.actions, other.history = self.actions[:], self.history[:]
+            return other
         shell = copy.copy(self)
         shell.actions, shell.history = [], []
         other = shell.clone()
