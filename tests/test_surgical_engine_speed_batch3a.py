@@ -38,7 +38,7 @@ import test_surgical_vessel_rods as rod_tests
 from test_surgical_brain_shift import case, realism  # noqa: F401  (fixtures)
 from test_surgical_field_tick_speed import identical
 
-BATCH3A = frozenset({'lattice-tick', 'cusa-contacts'})
+BATCH3A = frozenset({'lattice-tick', 'scene-metadata', 'cusa-contacts'})
 
 
 @contextlib.contextmanager
@@ -214,6 +214,63 @@ def test_cusa_scenarios_reach_both_optimised_paths(dual):
     for scenario in CUSA_SCENARIOS:
         scenario()
     assert dual.calls['limiter'] and dual.calls['free']
+
+
+# ---------------------------------------------------------------------------
+# Scene metadata proof.
+
+@pytest.mark.parametrize('edit', ['none', 'int-to-float', 'float-to-int', 'bool', 'nested', 'reorder', 'tuple',
+                                  'add', 'region', 'negative-zero', 'restore', 'properties'])
+def test_scene_metadata_edits_are_refused_exactly_as_by_the_digest(edit):
+    from resectionlab.surgical_physics_v2 import default_profile
+    from resectionlab.surgical_scene import SurgicalScene
+    labels = np.zeros((4, 4, 4), np.uint16)
+    labels[1, 1, 1] = 1
+    scene = SurgicalScene(labels, np.eye(4), [{'id': 1, 'name': 'cortex', 'material': 'soft_tissue'}],
+                          {'caseId': 'metadata-proof', 'count': 1, 'scale': 2.5, 'zero': 0., 'flag': 1,
+                           'nest': {'k': [1, 2.]}}, {'tissuePhysicsV2': default_profile()})
+    scene.require_cache_source()
+    scene.require_cache_source()  # the encoding is now remembered
+    source = scene.source
+    if edit == 'int-to-float':
+        source['count'] = 1.
+    elif edit == 'float-to-int':
+        source['nest']['k'][1] = 2
+    elif edit == 'bool':
+        source['flag'] = True
+    elif edit == 'nested':
+        source['nest']['k'][1] = 2. + 1e-15
+    elif edit == 'reorder':
+        scene.source = dict(reversed(list(source.items())))
+    elif edit == 'tuple':
+        source['nest']['k'] = (1, 2.)
+    elif edit == 'add':
+        source['new'] = None
+    elif edit == 'region':
+        scene.regions[0]['name'] = 'changed'
+    elif edit == 'negative-zero':
+        source['zero'] = -0.
+    elif edit == 'restore':
+        source['scale'] = 3.5
+        with pytest.raises(ValueError):
+            scene.require_cache_source()
+        source['scale'] = 2.5
+    elif edit == 'properties':
+        scene.properties['tissuePhysicsV2'] = copy.deepcopy(scene.properties['tissuePhysicsV2'])
+        scene.properties['extra'] = 1
+    with reference():
+        try:
+            scene.require_cache_source()
+            expected = None
+        except ValueError as error:
+            expected = str(error)
+    try:
+        scene.require_cache_source()
+        result = None
+    except ValueError as error:
+        result = str(error)
+    assert result == expected
+    assert (expected is None) == (edit in ('none', 'reorder', 'restore', 'tuple'))
 
 
 # ---------------------------------------------------------------------------

@@ -7,8 +7,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import copy
+import marshal
 from types import MappingProxyType
 import numpy as np
+from . import reference_paths
 from .core import array_digest, immutable_array, semantic_digest, thaw_json
 
 MATERIALS = ('unknown', 'bone', 'soft_tissue', 'tumor', 'membrane', 'vessel', 'fluid', 'functional_region')
@@ -80,7 +82,7 @@ class SurgicalScene:
         if (self.identity != self._cache_identity or self.voxel_mm3 != self._cache_voxel_mm3 or any(
                 current is not original or current.shape != shape or current.dtype.str != dtype or current.strides != strides
                 for current, (original, shape, dtype, strides) in zip(arrays, self._cache_arrays))
-                or semantic_digest([self.regions, self.source, self.properties]) != self._cache_metadata):
+                or not self._metadata_unchanged()):
             raise ValueError('Source scene changed; construct a newly versioned scene before cached replay')
         proof = self._original_target_proof
         if proof is None:
@@ -92,6 +94,31 @@ class SurgicalScene:
                     or ids.flags.writeable or (ids.shape, ids.dtype.str, ids.strides) != layout
                     for name, mask_hash, ids, layout in proof[2])):
             raise ValueError('Original target source membership binding changed')
+
+    def _metadata_unchanged(self):
+        """``semantic_digest([regions, source, properties]) == _cache_metadata``, proved cheaply when possible.
+
+        The metadata is re-encoded with ``marshal`` format 2, which writes every
+        builtin value with its exact type and bits, refuses anything else, and
+        (unlike format 3+) writes no reference-count-dependent back-references.
+        Bytes equal to an encoding whose digest was already verified decode to
+        the same values, so their digest is the same; any difference (including
+        mere reordering) falls back to the digest itself.
+        ``RESECTIONLAB_REFERENCE_PATHS=scene-metadata`` always digests.
+        """
+        value = [self.regions, self.source, self.properties]
+        if reference_paths.use_reference('scene-metadata'):
+            return semantic_digest(value) == self._cache_metadata
+        try:
+            encoded = marshal.dumps(value, 2)
+        except (ValueError, TypeError, RecursionError):
+            encoded = None
+        if encoded is not None and encoded == self.__dict__.get('_cache_metadata_encoding'):
+            return True
+        unchanged = semantic_digest(value) == self._cache_metadata
+        if unchanged and encoded is not None:
+            self._cache_metadata_encoding = encoded
+        return unchanged
 
     def _validate_properties(self):
         """Reject invalid explicit physics before any transition can run."""
