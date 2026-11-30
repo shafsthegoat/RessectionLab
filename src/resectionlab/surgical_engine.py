@@ -34,6 +34,7 @@ from . import surgical_injury as injury
 from . import surgical_cusa_v4 as cusa_v4
 from . import surgical_suction_traction as suction_traction
 from . import surgical_removal_field as removal_field
+from . import surgical_world_clock as world_clock
 
 # Opt-in instrument laws with no compiled ledger; such scenes run the reference.
 _REFERENCE_INSTRUMENT_PROPERTIES = (cusa_v4.PROPERTY, suction_traction.PROPERTY)
@@ -1169,8 +1170,11 @@ class SurgicalEngine:
         return result
 
     def _validate(self, action):
-        if not isinstance(action, dict) or set(action) - {'slot', 'operation', 'instrument', 'pose', 'path', 'parameters', 'duration', 'position', 'mechanicsRevision', 'clockRevision', 'maneuverPhase', 'assessment', 'bedSiteRasMm', 'surveyDuralOpening', 'fieldOpticsRevision', 'fieldDressingRevision', 'fieldObservationIndex', 'vesselLumenBreachRevision', 'fieldRadiusMm', 'closureReadiness', 'sheetAreaMm2', 'removalField'}:
+        if not isinstance(action, dict) or set(action) - {'slot', 'operation', 'instrument', 'pose', 'path', 'parameters', 'duration', 'position', 'mechanicsRevision', 'clockRevision', 'maneuverPhase', 'assessment', 'bedSiteRasMm', 'surveyDuralOpening', 'fieldOpticsRevision', 'fieldDressingRevision', 'fieldObservationIndex', 'vesselLumenBreachRevision', 'fieldRadiusMm', 'closureReadiness', 'sheetAreaMm2', 'removalField', 'steppingRevision'}:
             raise ValueError('Unsupported action fields')
+        if 'steppingRevision' in action and (action.get('operation') != 'configure' or type(action['steppingRevision']) is not int
+                                             or action['steppingRevision'] != world_clock.REVISION):
+            raise ValueError('INVALID_STEPPING_REVISION')
         if 'removalField' in action and action.get('operation') != 'configure':
             raise ValueError('REMOVAL_FIELD_REQUIRES_CONFIGURE')
         if action.get('slot') not in self.state['slots']: raise ValueError('Choose left or right instrument slot')
@@ -1402,7 +1406,8 @@ class SurgicalEngine:
             if op == 'configure':
                 if self._operative and action.get('mechanicsRevision', 2) != 2:
                     raise ValueError('OPERATIVE_EXPOSURE_REQUIRES_MECHANICS_REVISION_2')
-                if 'mechanicsRevision' in action or ('clockRevision' not in action and 'removalField' not in action):
+                if 'mechanicsRevision' in action or ('clockRevision' not in action and 'removalField' not in action
+                                                     and 'steppingRevision' not in action):
                     self.state['toolMechanicsRevision'] = action.get('mechanicsRevision', 2 if self._operative else 1)
                     from .surgical_cusa_v3 import initialize
                     initialize(self)
@@ -1411,6 +1416,8 @@ class SurgicalEngine:
                     events.append(surgical_clock.configure(self))
                 if 'removalField' in action:
                     events.append(removal_field.configure(self, action['removalField']))
+                if 'steppingRevision' in action:
+                    events.append(world_clock.configure(self))
             else:
                 from .surgical_position import apply_position
                 if not self.scene.properties.get('tissuePhysicsV2'): raise ValueError('POSITION_REQUIRES_V2_MECHANICS')
@@ -1525,7 +1532,12 @@ class SurgicalEngine:
         if total > 20000: raise ValueError('PATH_TOO_LONG: split this stroke into shorter actions')
         if any(np.linalg.norm(np.subtract(q['position'], p['position'])) > 250 for p, q, _ in segments):
             raise ValueError('PATH_TOO_LONG')
-        if (native_backend._module is not None and not self._operative and not vessel_rods.enabled(self)
+        if world_clock.FIELD in self.state:
+            # Stepping revision 2: broad-phase free flight, world clock for passive physics.
+            done, reason, contact_position, path_fraction = world_clock.run_trajectory(
+                self, key, op, segments, active, duration, total, articulate,
+                jaw_target, previous_jaw, progress_reason, cusa_v3, check, events)
+        elif (native_backend._module is not None and not self._operative and not vessel_rods.enabled(self)
                 and self.__dict__.get('_injury') is None and self.__dict__.get('_navigation') is None
                 and 'vesselLumenV1' not in self.state
                 and not any(name in self.scene.properties for name in _REFERENCE_INSTRUMENT_PROPERTIES)):
@@ -1745,7 +1757,7 @@ class SurgicalEngine:
                 return native_backend.operative_python_substep(self._physical_substep_reference, key, op, p, q, active, dt)
             # Injury mode has no compiled ledger; it runs the reference substep.
             if (vessel_rods.enabled(self) or self.__dict__.get('_injury') is not None
-                    or self.__dict__.get('_navigation') is not None
+                    or self.__dict__.get('_navigation') is not None or world_clock.FIELD in self.state
                     or 'vesselLumenV1' in self.state
                     or any(name in self.scene.properties for name in _REFERENCE_INSTRUMENT_PROPERTIES)):
                 return self._physical_substep_reference(key, op, p, q, active, dt)
@@ -2002,6 +2014,9 @@ class SurgicalEngine:
         if op not in ('place', 'exchange', 'release', 'inspect', 'deactivate'): slot['inserted'] = True
         self.state['elapsedSeconds'] += dt
         self.state['travelMm'] += float(np.linalg.norm(p - previous))
+        if world_clock.FIELD in self.state:
+            # Stepping revision 2: heat on this substep's dt, passive physics on the world clock.
+            return world_clock.close_substep(self, key, dt, events, injury_events if injured else None)
         if self.__dict__.get('_brain_shift') is not None:
             from .surgical_brain_shift import advance as advance_brain_shift
             events.extend(advance_brain_shift(self))
