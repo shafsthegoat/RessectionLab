@@ -218,6 +218,16 @@ Renderer work no longer needs a replay (see
   warm floor); vertex positions unchanged. At 45° the steep near wall is now
   dark brown instead of a grey specular wash: orientation reads, tissue
   identity is lost there (too dark).
+- **Cavity wall under the removal field.** Done November 30 (`removalFieldWall.ts`): a state with
+  `removalFieldV1` draws its wall from the field's sub-samples (p95 0.13 mm from the collision surface where
+  the field carved). Still wrong there: the part of the cavity removed before the field was declared is
+  1 mm cell boxes in the engine and is drawn smoothed (p95 0.35, max 0.57 mm off its collision surface);
+  white free-liquid discs show on the pool in the top view; a local wall update takes about 250 ms on the
+  main thread (a worker is the next step).
+- **The 1 mm cell fallback.** The operative view draws engine cells when the source-surface asset is
+  missing, refused (another working grid, a construction error) or not yet built; the first two now carry
+  the "Source surfaces unavailable" notice. Layers the asset does not replace (deep grey matter,
+  cerebellum, brainstem) are still drawn from cells when a cavity exposes them.
 
 ### 3. Final verification, once
 

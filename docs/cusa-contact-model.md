@@ -453,7 +453,8 @@ at zero. It returns RAS `verticesRas`, `faces`, and per vertex the owning
 source cell and label (nearest remaining sub-sample) and its signed distance to
 the collision surface (union of remaining sub-cubes and untouched cell boxes).
 
-Contract for a renderer follow-up (no renderer change is made here):
+Contract for the renderer (implemented in `desktop/src/viewer/removalFieldWall.ts` on November 30;
+see the viewer README):
 
 - Input: `view()['cusaV4']['removalFieldV1']` (present only under the model;
   the cache key is the view's `geometryRevision`). Fields as in *State*;
@@ -471,6 +472,20 @@ Contract for a renderer follow-up (no renderer change is made here):
 - Measured on the real case below: display wall to collision surface p50
   0.008 mm, p95 0.069 mm, max 0.125 mm (half a sub-sample spacing), 73,733
   vertices extracted in 0.9 s for the whole stage-4 cavity.
+- The desktop renderer extracts the wall itself from the view's sparse rows (no
+  mesh is shipped): partly taken cells are drawn at their SOURCE cell, like
+  removed cells, because the renderer works in the rest frame and displays brain
+  shift on top (`export()`'s current raster cell would shift them twice). It
+  smooths the signed distance with σ 1.0 sub-sample, not 0.6: at 0.6 the
+  0.25 mm terraces of the collision staircase show as rows of lit facets. Cells
+  removed whole (before the field was declared, or by another instrument) are
+  1 mm boxes in the collision geometry; the renderer draws them with the
+  whole-cell smoothing (σ 0.7 cell), blended into the field within a cell or two.
+  Measured on the 58-action fork: field-carved wall to collision p95 0.13 mm,
+  max 0.25 mm; beside cells removed whole p95 0.35 mm, max 0.57 mm (the
+  disagreement that smoothing leaves; the engine change that removes it is to
+  declare the field from the first CUSA contact of an operation). Localised
+  update median 246 ms (8 of 24 chunks) against 755 ms for the full wall.
 
 ### Matched real-case comparison
 

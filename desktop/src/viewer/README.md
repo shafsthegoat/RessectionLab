@@ -268,9 +268,18 @@ count and pick:
   their own slots of one geometry (`fieldWallGeometry.ts`, `addUpdateRange`; a full re-upload only when
   the buffers grow). A legacy recording (no field) draws exactly as before. A hidden A/B switch,
   `localStorage['rl.removalFieldWall'] = 'off'`, draws a field state with the legacy wall. Measured on
-  the 58-action stage-4 fork (`render-geometry/field-steps`): wall to collision surface p95 0.10 mm,
-  max 0.17 mm in field-carved parts; 83 000 triangles; localised update median 86 ms (4 chunks, 1.2 MB)
-  against 420 ms (4.1 MB) for a full rebuild; GPU 8.0 / 10.2 ms median / p95 at 1440 × 900.
+  the 58-action stage-4 fork (`render-geometry/field-steps`): wall to collision surface p95 0.13 mm,
+  max 0.25 mm in field-carved parts, p95 0.35 / max 0.57 mm beside cells removed whole; a closed manifold
+  (no boundary or non-manifold edges); 78 000 triangles; localised update median 246 ms (8 chunks,
+  1.4 MB) against 755 ms (3.6 MB) for a full rebuild, on the main thread; GPU 8.0 / 10.2 ms median / p95
+  at 1440 × 900.
+- Admission of an accepted state is incremental where its inputs allow: the bleeding films are keyed by
+  their inputs (sites, rates, gravity, pool levels), not the state id; the vacancy fields by the vacant runs
+  and removed cells; the scan carve by a checksum of the removed cells; a flap's removed cells by value.
+  With the bridge's field-level delta (`view.changedFields`, unchanged fields kept as the same objects;
+  `incrementalAdmission.ts`) the exposure bodies, flaps and vessel lumens are skipped when unchanged;
+  identity alone never skips. Live harness, held CUSA on the late real-head state: renderer admission
+  380 → 27 ms per accepted state.
 - The cavity wall (`cavityWallFinish.ts`) darkens with depth below the cavity
   mouth (the rim shadows the floor; 42 % of the rim brightness 7 mm down, warm
   `CAVITY_FLOOR_TINT` rather than grey: the light left down a tissue corridor is
