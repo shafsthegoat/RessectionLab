@@ -273,21 +273,29 @@ def box_distance_squared(centres, point, half):
     return (q0 * q0 + q1 * q1) + q2 * q2
 
 
-def _owners(engine, cover):
-    """(spatial, source) pairs of the current raster in cover order, each source once (first location)."""
+def _pairs(engine, cover):
+    """Every (raster cell, source) pair of the current raster in cover order."""
     cover = np.asarray(cover, dtype=np.int64)
     if not cover.size:
         return [], []
     occupancy = engine.occupancy()
     values = values_many(occupancy, cover).tolist()
-    spatial, sources, seen = [], [], set()
+    spatial, sources = [], []
     for cell, owners in zip(cover.tolist(), _cell_owners(occupancy, cover.tolist(), values)):
         for owner in owners:
-            owner = int(owner)
-            if owner not in seen:
-                seen.add(owner)
-                spatial.append(cell)
-                sources.append(owner)
+            spatial.append(cell)
+            sources.append(int(owner))
+    return spatial, sources
+
+
+def _owners(engine, cover):
+    """(spatial, source) pairs in cover order, each source once at its first location (carving)."""
+    spatial, sources, seen = [], [], set()
+    for cell, owner in zip(*_pairs(engine, cover)):
+        if owner not in seen:
+            seen.add(owner)
+            spatial.append(cell)
+            sources.append(owner)
     return spatial, sources
 
 
@@ -536,12 +544,41 @@ def segment_box_distance_squared(centres, a, b, half):
     return np.minimum(np.minimum(at(low), at(high)), np.minimum(at(np.zeros_like(low)), at(np.ones_like(low))))
 
 
+class _Remaining:
+    """Remaining sub-cube centres of the partly taken sources found in a cover, grouped by source."""
+
+    def __init__(self, engine, frame, cover):
+        partial = state(engine)['cells']
+        spatial, sources = _pairs(engine, cover)
+        chosen = [(cell, source) for cell, source in zip(spatial, sources) if str(source) in partial]
+        self.rows = {}
+        if not chosen:
+            self.centres = np.empty((0, 3))
+            self.owner = np.empty(0, dtype=np.int64)
+            return
+        masks = np.stack([_unpack(partial[str(source)], frame.count) for _, source in chosen])
+        centres = frame.samples([cell for cell, _ in chosen])
+        self.centres = centres[masks]
+        counts = masks.sum(axis=1)
+        self.owner = np.repeat(np.asarray([source for _, source in chosen], dtype=np.int64), counts)
+        for source in {source for _, source in chosen}:
+            self.rows[source] = True
+
+    def far(self, candidates, distance_squared, limit):
+        """Candidates none of whose remaining sub-cubes is within ``limit`` (squared distances given)."""
+        near = set(self.owner[distance_squared <= limit].tolist())
+        return {cell for cell in candidates if cell in self.rows and cell not in near}
+
+
 def refine_contacts(engine, a, b, radius, ids):
     """Drop partly taken cells none of whose remaining sub-cubes lies within ``radius`` of segment a-b.
 
     ``ids`` are raster contacts of that capsule (cell boxes); untouched cells
-    and every other cell pass unchanged, so the field never adds a contact.
-    This is the CUSA tip test and the proposed engine hook for every capsule.
+    and every other cell pass unchanged, so the field never adds a contact. A
+    source drawn in several raster cells is tested at every location in reach;
+    a partly taken contact with no raster location in reach keeps its raster
+    contact (conservative). This is the CUSA tip test and the proposed engine
+    hook for every capsule.
     """
     field = state(engine)
     partial = field['cells']
@@ -550,22 +587,47 @@ def refine_contacts(engine, a, b, radius, ids):
         return ids
     frame = _frame(engine, field['declaration']['subSamplesPerAxis'])
     a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
-    spatial, sources = _owners(engine, np.sort(np.asarray(engine.cells(a, b, radius), dtype=np.int64)))
-    location = dict(zip(sources, spatial))
-    first, last = frame.scaled_point(a), frame.scaled_point(b)
-    limit = float(radius) * float(radius)
-    dropped = set()
-    for cell in candidates:
-        where = location.get(cell)
-        if where is None:
-            continue  # no raster location in reach: keep the raster contact (conservative)
-        centres = frame.samples([where])[0][_unpack(partial[str(cell)], frame.count)]
-        if not (segment_box_distance_squared(centres, first, last, frame.half) <= limit).any():
-            dropped.add(cell)
+    remaining = _Remaining(engine, frame, np.sort(np.asarray(engine.cells(a, b, radius), dtype=np.int64)))
+    keep = np.isin(remaining.owner, candidates)
+    distance = np.full(remaining.owner.size, np.inf)
+    distance[keep] = segment_box_distance_squared(remaining.centres[keep], frame.scaled_point(a),
+                                                  frame.scaled_point(b), frame.half)
+    dropped = remaining.far(candidates, distance, float(radius) * float(radius))
     if not dropped:
         return ids
-    return type(ids)(cell for cell in ids if int(cell) not in dropped) if isinstance(ids, (list, tuple)) else \
-        [cell for cell in ids if int(cell) not in dropped]
+    return [cell for cell in ids if int(cell) not in dropped]
+
+
+def point_refiner(engine, start, end, radius):
+    """``refine_contacts`` for spheres centred on the segment start-end, prepared once.
+
+    Every point the contact search evaluates lies on that segment, so the
+    capsule cover holds every raster cell any of those spheres reaches; owners
+    and remaining sub-cubes are gathered once (the state is unchanged meanwhile).
+    """
+    field = state(engine)
+    if not field['cells']:
+        return lambda point, ids: ids
+    partial = field['cells']
+    frame = _frame(engine, field['declaration']['subSamplesPerAxis'])
+    start, end = np.asarray(start, dtype=float), np.asarray(end, dtype=float)
+    limit = float(radius) * float(radius)
+    prepared = []
+
+    def refine(point, ids):
+        if not any(str(cell) in partial for cell in ids):
+            return ids
+        if not prepared:  # gathered at the first point that touches a partly taken cell
+            prepared.append(_Remaining(engine, frame, np.sort(np.asarray(engine.cells(start, end, radius),
+                                                                         dtype=np.int64))))
+        remaining = prepared[0]
+        candidates = [int(cell) for cell in ids if int(cell) in remaining.rows]
+        if not candidates:
+            return ids
+        distance = box_distance_squared(remaining.centres, frame.scaled_point(point), frame.half)
+        dropped = remaining.far(candidates, distance, limit)
+        return [cell for cell in ids if int(cell) not in dropped] if dropped else ids
+    return refine
 
 
 def partial_contacts(engine, point, ids):

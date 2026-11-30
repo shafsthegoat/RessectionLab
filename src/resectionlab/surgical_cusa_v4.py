@@ -659,10 +659,11 @@ def contact_limited_pose(engine, start, requested, radius=TIP_RADIUS_MM):
         return _ordered_contacts(engine, touched, point, touched=touched)
     if removal_field.enabled(engine):
         raster_contacts = contacts
+        refine = removal_field.point_refiner(engine, start, requested, TIP_RADIUS_MM)
 
         def contacts(point):
             # Partly taken cells touch the tip only through their remaining sub-cubes.
-            return removal_field.partial_contacts(engine, point, raster_contacts(point))
+            return refine(point, raster_contacts(point))
     from .surgical_vessel_lumen import unchanged_state
     with unchanged_state(engine):
         return _limited_pose(contacts, start, requested, float(engine.scene.spacing.min()))
