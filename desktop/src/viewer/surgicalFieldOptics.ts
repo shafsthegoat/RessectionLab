@@ -3,6 +3,7 @@ import {joinedFreeField,type FieldSample} from './freeFieldSurface.ts';
 import type {SurgicalView} from '../surgical-types';
 import type {Point3} from './coordinates';
 import {placeInSourceFrame} from './sceneGeometry.ts';
+import {clipSheet} from './sourceSurfaceGeometry.ts';
 import {sameSurgicalGrid,sameFieldEntries} from './surgicalDisplayInputs.ts';
 import {SupportedFluidGeometry,withinFluidIncidence,type FluidFloorSource,type FluidFloorTriangle} from './supportedFluidFilm.ts';
 
@@ -69,6 +70,80 @@ export function fluidCaption(view:SurgicalView){
   const fraction=knownBloodFraction(view);
   return fraction===null?'pool composition unknown · drawn clear':
     `pool tinted as a uniform mixture, ${(100*fraction).toFixed(1)}% blood (fluid ledger)`;
+}
+
+/** The free surface of each connected pool the engine records (`displayFieldPoolsV1`): a level sheet, normal to
+ * gravity at the pool's free-surface height, over the pool's top layer of wet cells (their in-plane
+ * footprint low-passed, cut along its smooth contour), tinted by Beer-Lambert from the ledger's blood
+ * share and as opaque as that share makes a few millimetres of fluid. Pools of fewer than
+ * `POOL_SURFACE_MIN_CELLS` cells are left to the wet coat. */
+export const POOL_SURFACE_MIN_CELLS=20;
+export function poolSurface(view:SurgicalView,fraction:number|null){
+  const pools=view.displayFieldPoolsV1,fluid=view.fluid;
+  if(!pools?.pools?.length||!fluid||!Array.isArray(pools.gravityRasUnit))return null;
+  const up=new THREE.Vector3(...pools.gravityRasUnit).negate().normalize();
+  const reference=Math.abs(up.z)>.9?new THREE.Vector3(1,0,0):new THREE.Vector3(0,0,1);
+  const e1=reference.clone().cross(up).normalize(),e2=up.clone().cross(e1);
+  const [nx,ny,nz]=view.scene.shape,A=view.scene.affine;
+  const ras=(cell:number)=>{const x=Math.floor(cell/(ny*nz)),y=Math.floor(cell/nz)%ny,z=cell%nz;
+    return new THREE.Vector3(A[0][0]*x+A[0][1]*y+A[0][2]*z+A[0][3],A[1][0]*x+A[1][1]*y+A[1][2]*z+A[1][3],A[2][0]*x+A[2][1]*y+A[2][2]*z+A[2][3]);};
+  const cells=Object.entries(fluid).filter(([,v])=>v>0).map(([k])=>ras(Number(k)));
+  const positions:number[]=[],indices:number[]=[];
+  const step=.5,sigma=.6;
+  for(const pool of pools.pools){
+    if(!(pool.cells>=POOL_SURFACE_MIN_CELLS)||!Number.isFinite(pool.freeSurfaceHeightMm))continue;
+    const h=pool.freeSurfaceHeightMm;
+    // The pool's top layer: wet cells within a cell and a half under its free surface.
+    const top=cells.filter(p=>{const d=h-p.dot(up);return d>-.6&&d<1.6;}).map(p=>[p.dot(e1),p.dot(e2)]);
+    if(top.length<3)continue;
+    let u0=Infinity,u1=-Infinity,v0=Infinity,v1=-Infinity;
+    for(const [u,v] of top){u0=Math.min(u0,u);u1=Math.max(u1,u);v0=Math.min(v0,v);v1=Math.max(v1,v);}
+    u0-=3;v0-=3;u1+=3;v1+=3;
+    const su=Math.ceil((u1-u0)/step)+1,sv=Math.ceil((v1-v0)/step)+1,mask=new Float32Array(su*sv);
+    for(const [u,v] of top){
+      const i0=Math.max(0,Math.floor((u-.7-u0)/step)),i1=Math.min(su-1,Math.ceil((u+.7-u0)/step));
+      const j0=Math.max(0,Math.floor((v-.7-v0)/step)),j1=Math.min(sv-1,Math.ceil((v+.7-v0)/step));
+      for(let i=i0;i<=i1;i++)for(let j=j0;j<=j1;j++)if(Math.abs(u0+i*step-u)<=.5+1e-6&&Math.abs(v0+j*step-v)<=.5+1e-6)mask[i*sv+j]=1;
+    }
+    blurPlane(mask,su,sv,sigma/step);
+    // A level grid over the box, cut along the mask's 0.4 line (marching triangles: smooth outline).
+    const base=positions.length/3,grid=new Float32Array(su*sv*3),value=new Float32Array(su*sv),tris:number[]=[];
+    for(let i=0;i<su;i++)for(let j=0;j<sv;j++){
+      const p=up.clone().multiplyScalar(h).addScaledVector(e1,u0+i*step).addScaledVector(e2,v0+j*step);
+      grid.set([p.x,p.y,p.z],3*(i*sv+j));value[i*sv+j]=mask[i*sv+j]-.4;
+    }
+    for(let i=0;i+1<su;i++)for(let j=0;j+1<sv;j++){const a=i*sv+j,b=a+sv,c=a+1,d=b+1;tris.push(a,b,c,c,b,d);}
+    const normals=new Float32Array(grid.length);for(let k=0;k<normals.length;k+=3)normals.set([up.x,up.y,up.z],k);
+    const part=clipSheet(grid,normals,tris,value);
+    for(let k=0;k<part.positions.length;k++)positions.push(part.positions[k]);
+    for(let k=0;k<part.indices.length;k++)indices.push(base+part.indices[k]);
+  }
+  if(!indices.length)return null;
+  // To the source frame (the field's meshes are placed in it): RAS -> voxel.
+  const inverse=new THREE.Matrix4().set(...A.flat() as [number,number,number,number,number,number,number,number,number,number,number,number,number,number,number,number]).invert();
+  const voxel=new Float32Array(positions.length),q=new THREE.Vector3();
+  for(let k=0;k<positions.length;k+=3){q.set(positions[k],positions[k+1],positions[k+2]).applyMatrix4(inverse);voxel.set([q.x,q.y,q.z],k);}
+  const geometry=new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.BufferAttribute(voxel,3));geometry.setIndex(indices);geometry.computeVertexNormals();
+  // Seen in a deep cavity under the lamp's falloff: the mixture's colour, darkened.
+  const tint=fraction===null?new THREE.Color(CLEAR_FLUID):fluidTint(fraction,2.5).multiplyScalar(.55);
+  // A few millimetres of the mixture: nearly opaque at a tenth blood, a clear sheen when clear.
+  const opacity=fraction===null?.28:Math.min(.93,1-Math.exp(-(.35+14*fraction)));
+  const material=new THREE.MeshPhysicalMaterial({color:tint,transparent:true,opacity,depthWrite:false,roughness:.22,metalness:0,clearcoat:0,
+    specularIntensity:.6,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
+  const mesh=new THREE.Mesh(geometry,material);
+  mesh.name='field:pool-surface';mesh.raycast=()=>{};mesh.renderOrder=3;
+  placeInSourceFrame(mesh,view.scene.affine);
+  return mesh;
+}
+function blurPlane(values:Float32Array,su:number,sv:number,sigma:number){
+  const radius=Math.max(1,Math.ceil(3*sigma)),kernel:number[]=[];let total=0;
+  for(let k=-radius;k<=radius;k++){const w=Math.exp(-k*k/(2*sigma*sigma));kernel.push(w);total+=w;}
+  const line=new Float32Array(Math.max(su,sv));
+  for(let i=0;i<su;i++){for(let j=0;j<sv;j++)line[j]=values[i*sv+j];
+    for(let j=0;j<sv;j++){let a=0;for(let k=-radius;k<=radius;k++){const m=j+k;if(m>=0&&m<sv)a+=kernel[k+radius]*line[m];}values[i*sv+j]=a/total;}}
+  for(let j=0;j<sv;j++){for(let i=0;i<su;i++)line[i]=values[i*sv+j];
+    for(let i=0;i<su;i++){let a=0;for(let k=-radius;k<=radius;k++){const m=i+k;if(m>=0&&m<su)a+=kernel[k+radius]*line[m];}values[i*sv+j]=a/total;}}
 }
 
 /** A thin film of pooled fluid coating the displayed cavity floor and wall where the engine holds
@@ -293,6 +368,7 @@ export class SurgicalFieldResources {
   private film?:SupportedField;
   private filmRemainder:FieldComponent=null;
   private coat?:{mesh:THREE.Mesh<THREE.BufferGeometry,THREE.MeshPhysicalMaterial>;attached:Set<number>};
+  private pool?:THREE.Mesh<THREE.BufferGeometry,THREE.MeshPhysicalMaterial>;
   private coatFloor?:FluidFloorSource;
   private filmAuthority?:FluidFloorSource;
   private filmBinding='';
@@ -330,6 +406,8 @@ export class SurgicalFieldResources {
       const grid=new THREE.Matrix4().fromArray(view.scene.affine.flat()).transpose();
       const capacity=Math.abs(grid.determinant());
       this.coat=coat&&Number.isFinite(capacity)&&capacity>1e-12?fluidCoat(view,coat,capacity,knownBloodFraction(view))??undefined:undefined;
+      // The pool's free surface goes with the wet coat (ordinary microscope).
+      this.pool=coat?poolSurface(view,knownBloodFraction(view))??undefined:undefined;
       this.coatFloor=coat;
     }
     if(updateFluid||updateDebris||updateFilm||updateCoat){
@@ -386,9 +464,9 @@ export class SurgicalFieldResources {
         releaseComponent(this.debris);this.debris=newDebris;
         if(newDebris)this.work.debrisBuilds++;
       }
-      if(this.fluid||this.debris||this.coat){
+      if(this.fluid||this.debris||this.coat||this.pool){
         const group=this.current?.group??new THREE.Group();
-        group.name='effect:retained-field';group.clear().add(...(this.fluid?.objects??[]),...(this.debris?.objects??[]),...(this.coat?[this.coat.mesh]:[]));
+        group.name='effect:retained-field';group.clear().add(...(this.fluid?.objects??[]),...(this.debris?.objects??[]),...(this.coat?[this.coat.mesh]:[]),...(this.pool?[this.pool]:[]));
         if(this.film){
           group.add(this.film.mesh,...(this.filmRemainder?.objects??[]));
           if(updateFilm){
@@ -427,7 +505,8 @@ export class SurgicalFieldResources {
 
   private releaseCoat(){
     if(this.coat){this.coat.mesh.removeFromParent();this.coat.mesh.geometry.dispose();this.coat.mesh.material.dispose();}
-    this.coat=undefined;
+    if(this.pool){this.pool.removeFromParent();this.pool.geometry.dispose();this.pool.material.dispose();}
+    this.coat=undefined;this.pool=undefined;
   }
 
   private releaseFilm(){

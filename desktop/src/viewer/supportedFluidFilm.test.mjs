@@ -138,3 +138,26 @@ test('a remote change of the ledger blood share does not retint an unchanged loc
   assert.equal(optical.group.getObjectByName('field:fluid'),undefined);
   resources.clear();
 });
+
+test('a recorded pool is drawn as a level sheet at its free-surface height over its top layer of cells', async () => {
+  const {poolSurface, POOL_SURFACE_MIN_CELLS} = await import('./surgicalFieldOptics.ts');
+  // A 6 x 6 x 4 block of wet cells on an identity grid, gravity -z: free surface at the top layer (z = 3).
+  const shape = [12, 12, 12], fluid = {};
+  for (let x = 3; x < 9; x++) for (let y = 3; y < 9; y++) for (let z = 0; z < 4; z++) fluid[String((x * 12 + y) * 12 + z)] = 1;
+  const view = {stateId: 's', scene: {shape, affine: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]}, fluid,
+    displayFieldPoolsV1: {gravityRasUnit: [0, 0, -1], pools: [{cells: 144, volumeMm3: 144, topCellRasMm: [5, 5, 3], freeSurfaceHeightMm: 3.4}]}};
+  const mesh = poolSurface(view, .15);
+  const p = mesh.geometry.getAttribute('position');
+  let area = 0, lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < p.count; i++) { lo = Math.min(lo, p.getZ(i)); hi = Math.max(hi, p.getZ(i)); }
+  assert.ok(Math.abs(lo - 3.4) < 1e-5 && Math.abs(hi - 3.4) < 1e-5, 'level at the free surface');
+  const index = mesh.geometry.getIndex().array;
+  for (let t = 0; t < index.length; t += 3) {
+    const [a, b, c] = [index[t], index[t + 1], index[t + 2]];
+    area += Math.abs((p.getX(b) - p.getX(a)) * (p.getY(c) - p.getY(a)) - (p.getX(c) - p.getX(a)) * (p.getY(b) - p.getY(a))) / 2;
+  }
+  assert.ok(area > 25 && area < 49, String(area));
+  // A tenth blood is nearly opaque, darker red; a small pool is left to the wet coat.
+  assert.ok(mesh.material.opacity > .8 && mesh.material.color.r > mesh.material.color.g * 3);
+  assert.equal(poolSurface({...view, displayFieldPoolsV1: {...view.displayFieldPoolsV1, pools: [{...view.displayFieldPoolsV1.pools[0], cells: POOL_SURFACE_MIN_CELLS - 1}]}}, .15), null);
+});

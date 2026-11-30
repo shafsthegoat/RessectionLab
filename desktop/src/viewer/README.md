@@ -190,7 +190,8 @@ count and pick:
   per state change (about 190 ms there, 150 ms on the earlier stages). A
   two-cell septum keeps its sign; a one-cell slot stays open. Pia and
   arachnoid are discarded per fragment where the *same* field exceeds the
-  *same* level (a 3-D texture, rest frame, displaced by the same brain-shift
+  *same* level (a half-float 3-D texture, since byte steps cut the pial edge into teeth where it runs
+  nearly along the level set; rest frame, displaced by the same brain-shift
   lattice as the wall); white matter and tumour at 0.7 of it
   (`CAVITY_INSIDE_LEVEL_SCALE`), so their cut edges lie just behind the wall.
   Because the field continues through the pia, the wall is drawn per fragment
@@ -226,9 +227,15 @@ count and pick:
   own edges toward a twice-applied arc-length Gaussian, σ 1.5 mm). The wall is a ruled strip zipping the
   outer contour to the inner contour under it (every vertex of both used, so the rim is watertight), or,
   under a cut that stops in the vault, down to the field's floor with a flat floor across (ear clipping,
-  open over through-cut holes); three bands by depth through the vault. The lifted flap keeps the sheets
-  split at the planned outline and its own edge strip (`source-drilled-wall:flap`, carried with it); a
-  hole drilled on the flap itself is the only fragment clip left. On edition 06 at 185 and 350 the rim's
+  open over through-cut holes); three bands by depth through the vault. The lifted flap is cut as the
+  complementary side of the same contour (same field, relaxed tables and smoothing), so its edge and the
+  rim fit back together, with its own edge strip (`source-drilled-wall:flap`). The same clip also bounds
+  it to a smooth band within three cells of the flap's columns (`columnBand`, a union of discs), so it
+  stops short of the far side of a burr hole without stepped triangle edges, and the unused skull
+  vertices are dropped (`compactPart`). Its vertices bind to flap cells up to 10 cells away
+  (`BONE_FLAP_BIND_REACH`: at 4 cells some edge vertices stayed at rest and stretched triangles over the
+  opening); `bindToBody` searches outward shell by shell, so the reach costs time only where the body is
+  far (the bone split is about 0.6 s at stage 4 of run 8, not 74 s). A hole drilled on the flap itself is the only fragment clip left. On edition 06 at 185 and 350 the rim's
   RMS deviation from its 5 mm moving average is 0.09 mm (outer) and 0.14 mm (inner), against 0.19 and
   0.44 mm for the earlier per-fragment clip; the outer contour lies within 0.35 mm p95 and 0.57 mm max of
   the engine's removed columns. Bone dust the ledger keeps in the drilled-out cells is not drawn in the
@@ -247,8 +254,16 @@ count and pick:
   engine's shift direction from the patient position). Where active sites are
   denser than `OOZE_SHEEN_DENSITY` (0.25 per mm², measured with σ 1.2 mm) the
   streaks give way to a diffuse wet red sheen following the local density.
-  Stopped sites blanch the wall to tan with small dark-brown coagulum flecks, so
-  after haemostasis the bed reads drier and paler. With source surfaces the scenario layer's ooze beads
+  A stopped site's mark follows how the engine stopped it (`vesselBleedingV1`
+  stop code): bipolar coagulation blanches the bed tan with small dark-brown
+  char flecks; tamponade (a pressed cottonoid) and a lining leave only a faint
+  paleness, no char. The engine zeroes a stopped site's area, so stopped sites
+  are kept by their stop code; a site that dried out on its own leaves nothing.
+- Each pool the engine records (`displayFieldPoolsV1`, 20 cells or more) is drawn as a
+  level free surface at its recorded height, normal to gravity, over the
+  pool's top layer of wet cells (footprint low-passed and cut along its smooth
+  contour), tinted by Beer-Lambert from the ledger's blood share and as opaque
+  as that share makes a few millimetres of fluid (`poolSurface`). With source surfaces the scenario layer's ooze beads
   are not drawn. The wet coat's opacity is averaged per vertex, deepens toward
   the lowest point along gravity, and carries a fine normal ripple so the lamp
   gives glints, not a square highlight (roughness 0.3, no clearcoat: one soft

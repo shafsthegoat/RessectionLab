@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {ExposureBodyTransport} from './exposureBodySurface.ts';
 import {sourceCenter} from './exposureAnatomy.ts';
-import {bindToBody, kerfWall, normalsToVoxel, PlanarLoop, rasToVoxel, splitSheet, transportVertices, voxelToRas} from './sourceSurfaceGeometry.ts';
+import {bindToBody, compactPart, kerfWall, normalsToVoxel, PlanarLoop, rasToVoxel, splitSheet, transportVertices, voxelToRas} from './sourceSurfaceGeometry.ts';
 import {CAVITY_LEVEL, cavityField, cavitySurface, columnCutField, flapKerfField, sampleCavity as sampleCut, THROUGH_CUT_EXTRA_CELLS, distanceToRemovedBoundary, relaxCavityWall, removalOccupancy, sampleCavity} from './sourceCavityField.ts';
-import {boneCutColumns, cutOutlinePoints, OperativeSourceScene} from './operativeSourceScene.ts';
+import {boneCutColumns, columnBand, cutOutlinePoints, OperativeSourceScene} from './operativeSourceScene.ts';
 import {checkedDescriptor, validateSourceAsset} from '../operative-source-surfaces.ts';
 import {cutFaceBands} from './sourceCutFace.ts';
 import {contourChains} from './boneCutMesh.ts';
@@ -866,4 +866,32 @@ test('a column cut through the vault opens below its last removed cell; a one-ce
   const open = columnCutField([...removed].filter(c => c !== at(0, 0, 5)), shape, .01, undefined, through);
   assert.ok(THROUGH_CUT_EXTRA_CELLS > 1);
   assert.ok(sampleCut(open, [1, 1, 1.2]) > sampleCut(plain, [1, 1, 1.2]));
+});
+
+test('a far vertex binds to the nearest body cell whatever the reach; a compacted part keeps only drawn vertices', () => {
+  const shape = [40, 40, 40], byId = new Map([[(5 * 40 + 5) * 40 + 5, 0], [(12 * 40 + 5) * 40 + 5, 1], [(5 * 40 + 14) * 40 + 5, 2]]);
+  const points = new Float32Array([9.2, 5.4, 5.1, 5.3, 11.6, 5, 30, 30, 30]);
+  const near = bindToBody(points, () => true, byId, shape, 10);
+  // Brute force over every body cell: the nearest one, never a farther cell found first.
+  const nearest = p => [...byId].map(([c, id]) => [Math.hypot(Math.floor(c / 1600) - p[0], Math.floor(c / 40) % 40 - p[1], c % 40 - p[2]), id]).sort((a, b) => a[0] - b[0])[0][1];
+  assert.deepEqual([...near.anchors], [nearest([9.2, 5.4, 5.1]), nearest([5.3, 11.6, 5])]);
+  assert.equal(near.unbound, 1);
+  const part = {positions: Float32Array.from({length: 15}, (_, i) => i), normals: new Float32Array(15), indices: new Uint32Array([0, 1, 2, 2, 3, 4]),
+    source: new Int32Array([0, 1, 2, 3, 4]), between: Float32Array.from({length: 15}, (_, i) => Math.floor(i / 3)), cutEdges: new Uint32Array([1, 2, 3, 4])};
+  const kept = compactPart(part, [2, 3, 4]);
+  assert.deepEqual([...kept.indices], [0, 1, 2]);
+  assert.deepEqual([...kept.source], [2, 3, 4]);
+  assert.deepEqual([...kept.positions.slice(0, 3)], [6, 7, 8]);
+  assert.deepEqual([...kept.cutEdges], [1, 2]);
+});
+
+test('the flap band is a smooth union of discs around its columns, zero on its edge', () => {
+  const ny = 50, columns = new Set([10 * ny + 10, 11 * ny + 10, 12 * ny + 10]), band = columnBand(columns, ny, 3);
+  assert.ok(Math.abs(band(11, 10) - 3) < 1e-6);
+  assert.ok(Math.abs(band(11, 13)) < .05, 'three cells beside the middle column is the edge');
+  assert.ok(Math.abs(band(15, 10)) < 1e-6 && band(16, 10) < 0 && band(14.5, 10) > 0);
+  // Along the edge the band varies smoothly: no cell steps.
+  const edge = [];
+  for (let x = 10; x <= 12; x += .25) { let lo = 10, hi = 16; for (let k = 0; k < 30; k++) { const m = (lo + hi) / 2; band(x, m) > 0 ? lo = m : hi = m; } edge.push(lo); }
+  assert.ok(Math.max(...edge) - Math.min(...edge) < .1);
 });

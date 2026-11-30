@@ -43,3 +43,15 @@ test('the wall darkens with depth below the cavity mouth and its finish is insta
   // The clearcoat lobe is jittered too (it otherwise uses the flat geometry normal: a square glint).
   assert.match(shader.fragmentShader, /clearcoatNormal=normalize\(clearcoatNormal\+\.2\*/);
 });
+
+test('a wall where every site is bleeding reads wet red; the same wall after tamponade is dry with no char; bipolar chars', () => {
+  // A 10 x 10 mm wall patch with a site every 0.5 mm (denser than the sheen threshold).
+  const pts = [], sites = [];
+  for (let x = 0; x <= 10; x += .5) for (let y = 0; y <= 10; y += .5) { pts.push(x, y, 0); sites.push([x, y, 0]); }
+  const positions = Float32Array.from(pts), at = (stop) => sites.map(point => ({point, active: stop === 0, rate: 1, stop}));
+  const wet = bleedingFilms(positions, at(0), [0, -1, 0]), pressed = bleedingFilms(positions, at(3), [0, -1, 0]), burnt = bleedingFilms(positions, at(1), [0, -1, 0]);
+  const mean = a => a.reduce((s, v) => s + v, 0) / a.length;
+  assert.ok(mean(wet.blood) > .6 && mean(wet.clot) === 0);
+  assert.ok(mean(pressed.blood) === 0 && Math.max(...pressed.clot) <= .3 + 1e-6, 'tamponade leaves a faint mark below the char threshold');
+  assert.ok(mean(burnt.clot) > .9, 'bipolar coagulation marks the bed');
+});

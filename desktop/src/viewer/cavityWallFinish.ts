@@ -14,7 +14,12 @@
  *   dark-brown patch (`clotFilm`). Nothing is drawn where the engine reports no site. */
 import * as THREE from 'three';
 
-export type OozeSite = {point: readonly number[]; active: boolean; rate: number};
+/** An engine ooze site: where, whether still bleeding, how much it has emitted, and how it was stopped
+ * (`vesselBleedingV1` stop code: 1 bipolar, 2 haemostatic lining, 3 tamponade; 0 or absent: not stopped). */
+export type OozeSite = {point: readonly number[]; active: boolean; rate: number; stop?: number};
+/** Strength of the mark a stopped site leaves: coagulation (bipolar) blanches and chars the bed; a lining
+ * covers it (drawn as its own sheet); tamponade leaves only a faint pressed paleness (no char). */
+export const STOP_MARK: Record<number, number> = {1: 1, 2: .3, 3: .3};
 
 /** Wall colours (sRGB) by the class of the retained tissue behind the wall. */
 export const CAVITY_TISSUE_COLORS = {cortex: '#b88f8c', white: '#e1d5bd', tumour: '#8e7e88', tumourRim: '#a3868a'} as const;
@@ -77,7 +82,11 @@ export function bleedingFilms(positions: Float32Array, sites: readonly OozeSite[
         const s = sites[i];
         d.set(p[0] - s.point[0], p[1] - s.point[1], p[2] - s.point[2]).multiplyScalar(mm);
         const dist2 = d.lengthSq(), weight = norm * Math.exp(-dist2 / (2 * OOZE_DENSITY_SIGMA_MM ** 2));
-        if (!s.active) { stopped += weight; dry = Math.max(dry, Math.exp(-dist2 / (CLOT_PATCH_MM * CLOT_PATCH_MM))); continue; }
+        if (!s.active) {
+          const mark = STOP_MARK[s.stop ?? 1] ?? 1;
+          stopped += weight * mark; dry = Math.max(dry, mark * Math.exp(-dist2 / (CLOT_PATCH_MM * CLOT_PATCH_MM)));
+          continue;
+        }
         active += weight;
         const along = d.dot(g), across = Math.sqrt(Math.max(0, dist2 - along * along));
         const strength = Math.min(1, .55 + .15 * Math.log1p(Math.max(0, s.rate)));
@@ -89,10 +98,12 @@ export function bleedingFilms(positions: Float32Array, sites: readonly OozeSite[
     const sheen = smooth(OOZE_SHEEN_DENSITY * .4, OOZE_SHEEN_DENSITY * 2, active);
     blood[v] = Math.max(.75 * sheen, film * (1 - sheen));
     // Blanching where stopped sites are dense (coagulated bed), or a small patch round a lone stopped site.
-    clot[v] = Math.max(dry, smooth(OOZE_SHEEN_DENSITY * .2, OOZE_SHEEN_DENSITY, stopped));
+    // Dense stopped sites mark the bed up to the strongest mark among them (tamponade stays faint).
+    clot[v] = Math.max(dry, maxMark(sites) * smooth(OOZE_SHEEN_DENSITY * .2, OOZE_SHEEN_DENSITY, stopped));
   }
   return {blood, clot};
 }
+const maxMark = (sites: readonly OozeSite[]) => sites.reduce((m, s) => s.active ? m : Math.max(m, STOP_MARK[s.stop ?? 1] ?? 1), 0);
 const smooth = (a: number, b: number, x: number) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
 /** Install the cavity wall finish in a material (idempotent). */
@@ -120,7 +131,8 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial) {
           float blood=clamp(vBlood,0.,1.),clot=clamp(vClot,0.,1.);
           // Blanched, coagulated bed with small dark-brown coagulum flecks.
           diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.62,.52,.42)*shade,clot*.55);
-          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.2,.1,.06),clot*step(.8,wallNoise(vWallRest*4.7)));
+          // Char flecks only where coagulated (a strong mark), never under a faint tamponade paleness.
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.2,.1,.06),clot*step(.8,wallNoise(vWallRest*4.7))*step(.5,clot));
           // Fresh blood: a wet red film over the tissue, deeper red where it is thicker.
           diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.42,.035,.03)*(.75+.35*wallNoise(vWallRest*5.))*mix(1.,.8,blood),blood*.85);
         }`)
@@ -151,6 +163,6 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial) {
           #endif
         }`);
   };
-  material.customProgramCacheKey = () => key + '/cavity-wall-finish-v4';
+  material.customProgramCacheKey = () => key + '/cavity-wall-finish-v5';
   material.needsUpdate = true;
 }

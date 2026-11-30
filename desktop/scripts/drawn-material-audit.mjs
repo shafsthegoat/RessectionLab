@@ -231,7 +231,10 @@ if (flag('--bone-rim') && scene.boneRim) {
       const k = [0, 1, 2].map(a => part.positions[3 * v + a].toFixed(4)).join(); if (!wallKeys.has(k)) worst = Math.max(worst, 1); } return worst; };
     gap = Math.max(contourGap(outer));
   }
-  boneRim = {displaced, outer: rough(outer), inner: rough(inner), beforeOuter: before('skullOuter'), beforeInner: before('skullInner'),
+  // The lifted flap's edge (complementary side of the same cut): only its chains along the cut count (a
+  // chain that runs along the kept piece's own reach limit is not a cut edge).
+  const flapRough = part => part ? rough({...part, cutEdges: part.cutEdges}) : null;
+  boneRim = {displaced, outer: rough(outer), inner: rough(inner), flapOuter: flapRough(scene.flapRim?.outer), flapInner: flapRough(scene.flapRim?.inner), beforeOuter: before('skullOuter'), beforeInner: before('skullInner'),
     outerToRemovedColumns: {median: ds[ds.length >> 1], p95: ds[Math.floor(.95 * ds.length)], max: ds.at(-1)}, wallFlippedEdges: flipped, outerContourMissingInWall: gap,
     rebuildMs: scene.timings.boneCutMs};
   console.log('BONE_RIM', JSON.stringify(boneRim));

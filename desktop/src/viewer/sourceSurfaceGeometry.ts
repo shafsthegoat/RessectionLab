@@ -185,6 +185,27 @@ export function splitSheet(positions: Float32Array, normals: Float32Array, trian
   return {flap: flap.finish(), fixed: fixed.finish()};
 }
 
+/** The part drawn by `indices` alone: unreferenced vertices dropped and the rest renumbered (positions,
+ * normals, source and between rows follow their vertex; cut edges keep only kept vertices). */
+export function compactPart(part: MeshPart, indices: ArrayLike<number>): MeshPart {
+  const map = new Int32Array(part.source.length).fill(-1);
+  let n = 0;
+  for (let i = 0; i < indices.length; i++) if (map[indices[i]] < 0) map[indices[i]] = n++;
+  const positions = new Float32Array(3 * n), normals = new Float32Array(3 * n), source = new Int32Array(n), between = new Float32Array(3 * n);
+  for (let v = 0; v < map.length; v++) {
+    const o = map[v];
+    if (o < 0) continue;
+    for (let a = 0; a < 3; a++) { positions[3 * o + a] = part.positions[3 * v + a]; normals[3 * o + a] = part.normals[3 * v + a]; between[3 * o + a] = part.between[3 * v + a]; }
+    source[o] = part.source[v];
+  }
+  const cut: number[] = [];
+  for (let e = 0; e + 1 < part.cutEdges.length; e += 2) {
+    const a = map[part.cutEdges[e]], b = map[part.cutEdges[e + 1]];
+    if (a >= 0 && b >= 0) cut.push(a, b);
+  }
+  return {positions, normals, indices: Uint32Array.from(indices, (v) => map[v]), source, between, cutEdges: Uint32Array.from(cut)};
+}
+
 /** Interpolate a per-source-vertex attribute onto a clipped part. */
 export function partAttribute(part: MeshPart, values: ArrayLike<number>): Float32Array {
   const out = new Float32Array(part.source.length);
@@ -365,11 +386,17 @@ export function bindToBody(voxel: Float32Array, bound: (vertex: number) => boole
     }
     let best = Infinity, bestAnchor = -1;
     const r = [0, 1, 2].map((a) => Math.round(p[a]));
-    for (let dx = -reach; dx <= reach; dx++) for (let dy = -reach; dy <= reach; dy++) for (let dz = -reach; dz <= reach; dz++) {
-      const x = r[0] + dx, y = r[1] + dy, z = r[2] + dz, anchor = cell(x, y, z);
-      if (anchor === undefined) continue;
-      const d = (x - p[0]) ** 2 + (y - p[1]) ** 2 + (z - p[2]) ** 2;
-      if (d < best) { best = d; bestAnchor = anchor; }
+    // Search outward shell by shell (Chebyshev radius k): every cell of shell k + 1 is at least k + 0.5
+    // away, so a nearer hit ends the search (a large reach costs only where the body is far).
+    for (let k = 0; k <= reach; k++) {
+      for (let dx = -k; dx <= k; dx++) for (let dy = -k; dy <= k; dy++) for (let dz = -k; dz <= k; dz++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) !== k) continue;
+        const x = r[0] + dx, y = r[1] + dy, z = r[2] + dz, anchor = cell(x, y, z);
+        if (anchor === undefined) continue;
+        const d = (x - p[0]) ** 2 + (y - p[1]) ** 2 + (z - p[2]) ** 2;
+        if (d < best) { best = d; bestAnchor = anchor; }
+      }
+      if (best <= (k + 0.5) ** 2) break;
     }
     if (bestAnchor >= 0) { anchors.push(bestAnchor); weights.push(1); }
     else unbound++;
