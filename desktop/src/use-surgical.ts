@@ -1,4 +1,4 @@
-import {checkPracticeReceipt,matchesPracticeParent,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
+import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
 import {cranialGenerationIssue} from './cranial-workflow-data.ts';
 import {planningOverlayForView} from './interactive-planning-data.ts';
@@ -143,15 +143,18 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       if(prefixRestart)timelineStream.current.clear();
       const branchId=String(extra.branchId??c.result?.branchId??''),timelineToken=frameCommand(command)?timelineStream.current.token(c.source.caseHash,branchId):undefined;
       const requestExtra=prefixCommand(command)?{branchId,position:extra.position,...(prefixRestart&&Object.hasOwn(extra,'cacheOnly')?{cacheOnly:extra.cacheOnly as boolean}:{}),...(command==='seekPrefixFrame'?{frameIndex:extra.frameIndex,prefixToken:timelineToken,prefixFieldTokens:timelineStream.current.fieldTokens(c.source.caseHash,branchId,timelineToken)}:{})}:extra;
-      const selectedPracticeHistory=command==='inspect'||command==='practice'||(
+      const selectedPracticeHistory=command==='inspect'||command==='practice'||command==='resumeSavedState'||(
         c.result?.practiceEpisode&&['step','preview','seek','seekFrame','undo','redo','selectBranch'].includes(command));
       let next=await c.api.surgicalRehearsal({caseHash:c.source.caseHash,command,...(!prefixCommand(command)?{expectedStateId:backendResult.current?.view.stateId}:{}),...requestExtra,...(request.cancel?{requestId:request.id}:{}),
         ...(selectedPracticeHistory?{practiceHistory:'selected' as const}:{}),
         ...(command==='seekFrame'?{timelineToken,viewFieldTokens:timelineStream.current.fieldTokens(c.source.caseHash,branchId,timelineToken)}:{})});
       if(token!==generation.current||!current.current.enabled||current.current.source!==c.source)return false;
       if(c.result?.practiceEpisode&&next&&!command.startsWith('preview'))checkPracticeReceipt(c.result,next);
-      if(command==='practice'&&(!c.result||!next||!matchesPracticeParent(c.result,next)))
+      const declaredHz=typeof extra.worldClockHz==='number'?extra.worldClockHz:undefined;
+      if(command==='practice'&&(!c.result||!next||!matchesPracticeParent(c.result,next,declaredHz)))
         throw Error('Practice episode does not match the selected parent checkpoint. Reopen the verified state.');
+      if(command==='resumeSavedState'&&(!next||!matchesResumedState(next,declaredHz)))
+        throw Error('The resumed episode does not match the saved checkpoint or the requested stepping law.');
       if(command==='attachProtection'&&!next)return false;
       if(next){if(prefixCommand(command)){
         (command==='seekPrefixFrame'?checkedPrefixWireResponse:checkedPrefixResponse)(next);

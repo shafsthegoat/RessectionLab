@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {checkPracticeReceipt, jogPracticePose, matchesPracticeParent, practiceHoldPose, practiceHoldStop, practiceDrag, practiceJogKey, practiceStartIssue, practiceViewportMode, practiceWithdrawalPose, savedPracticeEpisode} from '../src/practice-input.ts';
+import {checkPracticeReceipt, jogPracticePose, matchesPracticeParent, matchesResumedState, steppingRequest, practiceHoldPose, practiceHoldStop, practiceDrag, practiceJogKey, practiceStartIssue, practiceViewportMode, practiceWithdrawalPose, savedPracticeEpisode} from '../src/practice-input.ts';
 
 const pose = {position:[2,3,4], quaternion:[0,0,0,1]};
 test('jogs follow instrument axes, depth, angle and a bounded drag without changing the input pose', () => {
@@ -38,6 +38,35 @@ test('child publication requires the bound original source, parent, checkpoint s
     assert.equal(matchesPracticeParent(checkpoint,{...child,practiceEpisode:{...child.practiceEpisode,
       parent:{...child.practiceEpisode.parent,...patch}}}),false);
   }
+});
+
+test('a declared stepping law is the child\'s first recorded action and is never silently assumed', () => {
+  const declaration={status:'accepted',action:{slot:'left',operation:'configure',steppingRevision:2,worldClockHz:40}};
+  const model={schema:'resectionlab.stepping-model.v1',revision:2,worldClockHz:40,worldTicks:0,label:'Stepping revision 2 · world clock 40 Hz'};
+  const declared={...child,position:108,timeline:Array(107).fill(null).concat([declaration]),view:{...child.view,stateId:'configured',steppingModelV1:model}};
+  assert(matchesPracticeParent(checkpoint,declared,40));
+  assert.equal(matchesPracticeParent(checkpoint,declared),false,'a revision-2 child is not a legacy child');
+  assert.equal(matchesPracticeParent(checkpoint,declared,20),false,'the declared rate must match the request');
+  assert.equal(matchesPracticeParent(checkpoint,child,40),false,'a legacy child cannot satisfy a revision-2 request');
+  assert.equal(matchesPracticeParent(checkpoint,{...declared,timeline:Array(108).fill(declaration).fill(null,107)},40),false);
+  assert.deepEqual(steppingRequest('legacy'),{});
+  assert.deepEqual(steppingRequest('r2-20'),{steppingRevision:2,worldClockHz:20});
+});
+test('a resumed saved state is accepted only with its unverified label and its own checkpoint', () => {
+  const resumed={schema:'resectionlab.saved-state-resume.v1',replayVerified:false,sourceBranchId:'recorded',position:107,
+    stateId:'state',episodeId:'practice-unique',label:'Resumed from a saved state, not replay-verified'};
+  const legacy={...child,savedStateResume:resumed};
+  assert(matchesResumedState(legacy));
+  for (const patch of [{savedStateResume:undefined},{savedStateResume:{...resumed,replayVerified:true}},
+    {savedStateResume:{...resumed,episodeId:'other'}},{savedStateResume:{...resumed,stateId:'other'}},{readOnly:true},{position:108}])
+    assert.equal(matchesResumedState({...legacy,...patch}),false);
+  assert.equal(matchesResumedState(legacy,20),false);
+  const model={schema:'resectionlab.stepping-model.v1',revision:2,worldClockHz:20,worldTicks:0,label:'Stepping revision 2 · world clock 20 Hz'};
+  const declared={...legacy,position:108,timeline:[{status:'accepted',action:{slot:'left',operation:'configure',steppingRevision:2,worldClockHz:20}}],
+    view:{...legacy.view,stateId:'configured',steppingModelV1:model}};
+  assert(matchesResumedState(declared,20));
+  assert.equal(matchesResumedState(declared),false);
+  assert.equal(matchesResumedState(declared,40),false);
 });
 
 test('saved child navigation is limited to its active branch and cannot grant write authority', () => {
