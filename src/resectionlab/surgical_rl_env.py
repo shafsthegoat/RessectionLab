@@ -49,6 +49,7 @@ from .surgical_scene import MATERIALS
 from .surgical_rl_protection import ProtectionSet, GuardConfig
 from .surgical_rl_rewards import (GeneratedGraphRewardConfig, MembershipRewardConfig, RewardConfig, RewardTracker,
     compute_reward)
+from .surgical_action_contract import admit, check_radius, decode, encode, rl_profile
 
 # v2 deliberately invalidates v1 episode snapshots: success now includes
 # cleanup, and the observation declares the remaining episode budgets.
@@ -143,6 +144,9 @@ class _ProtectedEngine(SurgicalEngine):
 
 class SurgicalRLEnv(gym.Env):
     metadata = {'render_modes':['ansi']}
+    # Exact labels, metrics and memberships: annotation-assisted research only.
+    # See surgical_operator_env.OperatorSurgicalEnv for the operator observation.
+    observation_mode = 'privileged-annotation-assisted'
     def __init__(self,scene,*,protection=None,config=None,reward_config=None,render_mode=None,
             cranial_stages=None):
         from .surgical_planning_admission import require_planning_admission
@@ -207,6 +211,8 @@ class SurgicalRLEnv(gym.Env):
         self._radius_caps = {name:float(tool['radiusMm']) for name,tool in TOOLS.items()}
         self.action_contract = {'id':ACTION_CONTRACT,'radiusCapsMm':self._radius_caps.copy(),
             'radiusChanges':'withdrawn, inactive and released only'}
+        self._admission_profile = rl_profile(self.config, self._radius_caps,
+            procedure=self.procedure_enabled, graph=self.graph_evaluation)
         if self.graph_evaluation:
             coverage = (scene.properties.get('vascularGraphV1') or {}).get('coverage', {}).get('status')
             generated_graph = self.source_class == 'generated-engineering' and coverage == 'generated-control'
@@ -437,39 +443,19 @@ class SurgicalRLEnv(gym.Env):
         return outcome
 
     def encode_action(self,action):
+        """Encode a primitive of the shared action contract into the fixed space."""
         if self.engine is None: raise RuntimeError('Call reset before encoding actions')
-        slot = ('left','right').index(action['slot'])
-        operation = self.operations.index(action['operation'])
-        if action['operation'] == 'stop' and set(action) - {'slot', 'operation', 'reason'}:
-            raise ValueError('PROCEDURE_STOP_CANNOT_MOVE_OR_CHANGE_TOOLS')
-        if action['operation'] == 'stop' and action.get('reason', FIXED_SPACE_STOP_REASON) != FIXED_SPACE_STOP_REASON:
-            raise ValueError('Fixed-space STOP uses its declared reason; use stop(reason) for a narrative reason')
-        points = action.get('path',[action['pose']] if 'pose' in action else [])
-        if len(points)>1: raise ValueError('Fixed-space actions contain one endpoint; use step_action for checked paths')
-        pose = points[0] if points else self.engine.state['slots'][action['slot']]
-        parameters=PARAMETER_LOW.copy(); mask=np.zeros(len(PARAMETERS),np.int8)
-        for k,v in action.get('parameters',{}).items():
-            i=PARAMETERS.index(k);parameters[i]=v;mask[i]=1
-        return dict(slot=slot,operation=operation,instrument=INSTRUMENTS.index(action.get('instrument',self.engine.state['slots'][action['slot']]['instrument'])),
-            pose=np.array([*pose['position'],*pose['quaternion']],np.float64),use_pose=int(bool(points)),parameters=parameters,
-            parameter_mask=mask,duration=np.array([.01 if action['operation']=='stop' else action.get('duration',1.)],np.float64))
+        ('left','right').index(action['slot'])
+        return encode(action, operations=self.operations, instruments=INSTRUMENTS, parameters=PARAMETERS,
+            parameter_low=PARAMETER_LOW, current_slot=self.engine.state['slots'][action['slot']],
+            stop_reason=FIXED_SPACE_STOP_REASON)
 
     def decode_action(self,action):
         if not self.action_space.contains(action): raise ValueError('Action is outside its declared space')
-        op=self.operations[int(action['operation'])]
-        if op == 'stop':
-            # Other fixed-space fields are unused for STOP. They cannot move a
-            # tool, change its parameters, advance time or add treatment credit.
-            return {'slot': ('left','right')[int(action['slot'])], 'operation': 'stop',
-                'reason': FIXED_SPACE_STOP_REASON}
-        result={'slot':('left','right')[int(action['slot'])],'operation':op,'duration':float(action['duration'][0]),
-            'parameters':{k:float(v) for k,v,used in zip(PARAMETERS,action['parameters'],action['parameter_mask']) if used}}
-        if op=='exchange': result['instrument']=INSTRUMENTS[int(action['instrument'])]
-        if action['use_pose']:
-            q=np.asarray(action['pose'][3:],float);norm=np.linalg.norm(q)
-            if norm<1e-12: raise ValueError('Quaternion cannot be zero')
-            result['pose']={'position':np.asarray(action['pose'][:3],float).tolist(),'quaternion':(q/norm).tolist()}
-        return result
+        # Other fixed-space fields are unused for STOP. They cannot move a
+        # tool, change its parameters, advance time or add treatment credit.
+        return decode(action, operations=self.operations, instruments=INSTRUMENTS, parameters=PARAMETERS,
+            stop_reason=FIXED_SPACE_STOP_REASON)
 
     def step(self,action):
         try: action=self.decode_action(action)
@@ -516,16 +502,7 @@ class SurgicalRLEnv(gym.Env):
             'elapsedSeconds': 0., 'stateId': self.engine.state_id, 'events': [], 'deltas': {}}
 
     def _validate_action_radius(self,action):
-        slot=self.engine.state['slots'][action['slot']]
-        exchange=action['operation']=='exchange'
-        instrument=action.get('instrument',slot['instrument']) if exchange else slot['instrument']
-        if instrument not in self._radius_caps:raise ValueError('UNKNOWN_INSTRUMENT')
-        current=self.engine.parameters(slot)['radiusMm']
-        radius=action.get('parameters',{}).get('radiusMm',self._radius_caps[instrument] if exchange else current)
-        if radius>self._radius_caps[instrument]:
-            raise ValueError('INSTRUMENT_RADIUS_EXCEEDS_CATALOG: select a declared compatible tip while withdrawn')
-        if radius!=current and (slot['inserted'] or slot['active'] or slot['grip'] or action['slot'] in self.engine.state['holds']):
-            raise ValueError('WITHDRAW_BEFORE_RADIUS_CHANGE: an inserted or active instrument cannot resize')
+        check_radius(self.engine, action, self._radius_caps)
 
     def _transition(self,action,error=None,*,check=None):
         if check is not None: check()
@@ -541,28 +518,17 @@ class SurgicalRLEnv(gym.Env):
         self.constraint_violations = []
         try:
             if error: raise ValueError(error)
-            if not isinstance(action,dict) or not isinstance(action.get('parameters',{}),dict):
-                raise ValueError('INVALID_ACTION: action and parameters must be objects')
-            if self.graph_evaluation and action.get('operation') == 'configure':
-                raise ValueError('GENERATED_GRAPH_MECHANICS_FIXED_AT_RESET')
-            if self.procedure_enabled and action.get('operation')=='stop':
+            if (self.procedure_enabled and isinstance(action,dict) and isinstance(action.get('parameters',{}),dict)
+                    and action.get('operation')=='stop'):
                 outcome=self._stop_outcome(action)
-                duration,points=0.,[]
+                if 0.>self.config.max_seconds-self.engine.state['elapsedSeconds']+1e-9:
+                    raise ValueError('EPISODE_TIME_REMAINING: action duration exceeds remaining simulated time')
             else:
-                duration,points=self.engine._validate(action)
-                self._validate_action_radius(action)
-            if duration>self.config.max_action_seconds: raise ValueError('Action exceeds RL duration limit')
-            # The supported task supplies observed exterior space inside its
-            # work grid. Native place checks the entire instrument against
-            # material, and the procedure guard excludes unknown/domain cells.
-            if not self.procedure_enabled and action['operation']=='place' and len(points)==1:
-                p=np.asarray(points[0]['position']);ijk=self.scene.inverse[:3,:3]@p+self.scene.inverse[:3,3]
-                radius=action.get('parameters',{}).get('radiusMm',self.engine.parameters(self.engine.state['slots'][action['slot']])['radiusMm'])
-                pad=radius*np.linalg.norm(self.scene.inverse[:3,:3],axis=1)
-                if np.all((ijk>=-.5-pad)&(ijk<=np.array(self.scene.shape)-.5+pad)):
-                    raise ValueError('EXTERIOR_PLACEMENT_REQUIRED: use checked movement to enter anatomy')
-            remaining=self.config.max_seconds-self.engine.state['elapsedSeconds']
-            if duration>remaining+1e-9: raise ValueError('EPISODE_TIME_REMAINING: action duration exceeds remaining simulated time')
+                # Shared contract: same checks, order and messages as before.
+                # The supported task supplies observed exterior space inside its
+                # work grid. Native place checks the entire instrument against
+                # material, and the procedure guard excludes unknown/domain cells.
+                admit(self.engine, action, self._admission_profile)
             if outcome is None:
                 if self.procedure_enabled:
                     outcome=self._prepare_procedure_transition(action, None if check is None else operation_check)
@@ -679,7 +645,7 @@ class SurgicalRLEnv(gym.Env):
 
     def _info(self,outcome=None,terms=None):
         return {'schema':self.schema,'environmentId':self.environment_id,'stateId':self.engine.state_id,
-            'source_class':self.source_class,'source_role':copy.deepcopy(self.source_role),
+            'observation_mode':self.observation_mode,'source_class':self.source_class,'source_role':copy.deepcopy(self.source_role),
             'target_basis':self.target_basis,
             'action_contract':copy.deepcopy(self.action_contract),
             'config':asdict(self.config),'reward_config':asdict(self.reward_config),
@@ -777,6 +743,36 @@ class SurgicalRLEnv(gym.Env):
         for k,state in record['actionRng'].items():candidate.action_space[k].np_random.bit_generator.state=copy.deepcopy(state)
         self.__dict__.update(candidate.__dict__)
         return self._observe(),self._info()
+
+    def fork(self):
+        """Independent in-memory copy of the current episode without replaying its prefix.
+
+        Shares only immutable inputs (scene, protection, configuration). The
+        engine (native resident included) and reward tracker are cloned;
+        episode ledgers, spaces and random streams are copied. A fork is a
+        rollout branch, not a saved artifact: use snapshot() for JSON replay.
+        """
+        if self.engine is None: raise RuntimeError('Call reset first')
+        other = copy.copy(self)
+        other.engine = self.engine.clone()
+        other.tracker = self.tracker.clone()
+        for name in self._FORK_COPIED:
+            if name in self.__dict__:
+                other.__dict__[name] = copy.deepcopy(self.__dict__[name])
+        return other
+
+    _FORK_COPIED = ('attempts', 'measurements', 'computation', 'constraint_violations', 'procedure_evaluation',
+        'progress_assessment', 'completion_assessment', 'action_space', 'observation_space', '_np_random')
+
+    def checkpoint(self):
+        """An in-memory restore point (a fork); restore_checkpoint() can reuse it many times."""
+        return self.fork()
+
+    def restore_checkpoint(self, point):
+        if type(point) is not type(self) or point.environment_id != self.environment_id:
+            raise ValueError('Checkpoint belongs to a different environment')
+        self.__dict__.update(point.fork().__dict__)
+        return self._observe(), self._info()
 
     def branch(self,position):
         """Replay a physical prefix and fork the caller's current random streams."""
