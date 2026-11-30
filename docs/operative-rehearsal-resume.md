@@ -204,10 +204,11 @@ of positions 1–1,670; tables in
 **Ranked hotspots** (from code reading and state measurements; none confirmed
 by a function-level profile on the real case):
 
-1. Rollback copy every substep (`surgical_engine.py`, `_microstep_checkpoint`,
-   about 123 ms on the final state). Most of it is the append-only
-   `observations` list. Share it and rerun the action from the source engine on
-   a rollback; no substep rolled back in this recording.
+1. Rollback copy every substep (`surgical_engine.py`, `_microstep_checkpoint`).
+   Most of it was the append-only `observations` list, and from about action
+   1,800 the state exceeded the native copier's budget, so every substep fell
+   back to Python deepcopy (89 percent of the E profile). Batch 1 (below)
+   shares the append-only ledgers with the live state.
 2. Occupancy rebuilt every substep (`surgical_engine.py` lines 786–831,
    `surgical_brain_shift.py` `occupancy`). The key includes the deformation,
    which changes each substep. Build incrementally; a whole-substep C++
@@ -224,8 +225,10 @@ by a function-level profile on the real case):
    `surgical_field_dressing.py` `check_loaded_step`). Cache object envelopes per
    deformation revision. This is the likely cause of 45–90 s forceps actions
    once a patty or lining is placed.
-5. Fixed cost per action: two state-id digests (about 55 ms each), a transition
-   clone (about 100 ms) and the cache writer re-encoding the whole state.
+5. Fixed cost per action: measured on the 1,807 state at 42 ms per state id,
+   73 ms per transition clone and 32 ms for `metrics()`, so under 1 percent of a
+   late action; batch 1 cut the first two. The "fixed 4–6 s" per action above
+   is the substep floor `ceil(duration / 0.1 s)`, not bookkeeping.
 6. `view()` and `observe()` deep-copy observations (live runs only).
 
 **Batch 2: field tick and occupancy lookups (November 30).** The overflow pass
@@ -289,6 +292,33 @@ owner's sorted arrays. A vectorised rebuild that kept the loops' exception
 and insertion order measured 25 ms, so it was not kept; the gain must come
 from not rebuilding (a revision key in `SurgicalEngine.occupancy`) or from
 caching each body's moved pairs by pose.
+
+**Batch 1: engine bookkeeping (November 30).** The substep rollback shares
+`observations`, `injuryV1.events` and `navigationV1.readings` with the live
+state and restores exactly the entries they held; the state id is encoded by
+the native writer in chunks (each field, each observation entry) and hashed
+once, with the reference path for anything unusual; the verified-cache writer
+reuses the step's id; the transition clone shares those ledgers' entries in
+new lists; the exposure body map is built once per scene. Reference names:
+`rollback,digest,shared-observations` (`tests/test_surgical_engine_speed_batch1.py`
+forces mid-stroke rollbacks and compares both paths). Benchmarks ran on one
+isolated copy of the source (other agents' uncommitted files at `HEAD`),
+reference names on and off (outputs in
+`testcases/outputs/engine-speed-20261130/batch1/`):
+
+| Workload | Reference | Batch 1 | Max action | Simulated s per wall s |
+| --- | ---: | ---: | ---: | ---: |
+| A early, 120 from source | 73.0 s | 73.3 s | 3.2 → 3.0 s | 2.30 → 2.29 |
+| B debulk, 15 from 1,184 | 33.3 s | 23.9 s | 6.0 → 3.5 s | 1.05 → 1.46 |
+| C field, 15 from 1,243 | 23.2 s | 15.6 s | 7.7 → 4.8 s | 0.28 → 0.42 |
+| D late park, 15 from 1,513 | 88.7 s | 45.3 s | 39.2 → 20.2 s | 0.13 → 0.24 |
+| E haemostasis, 9 from 1,807 | 103.2 s | 13.3 s | 38.7 → 4.4 s | 0.040 → 0.31 |
+
+All recorded ids matched; peak RSS 680–720 MB. On the 1,807 state (221,105
+items, 178,484 of them observations): substep checkpoint 118 → 2 ms,
+transition clone 73 → 2 ms, state id 42 → 26 ms; `clone()` stays 79–104 ms
+(it detaches every entry), `fresh()` about 70 ms and a fork from scratch
+about 175 ms. Caching `metrics()` showed no gain and was not kept.
 
 **Tools that exist and are tested:**
 
