@@ -1404,7 +1404,7 @@ export class VolumeRenderer {
       if(this.camera.fov!==fov){this.camera.fov=fov;this.camera.updateProjectionMatrix();this.requestRender();}
     }
     if(this.scene&&surgeon&&!this.operativeLight){
-      this.operativeLight=new THREE.DirectionalLight(0xfff3e5,0);
+      this.operativeLight=new THREE.DirectionalLight(0xfff3e5,0);this.operativeLight.name='operative:lamp';
       this.operativeLight.shadow.mapSize.set(1024,1024);this.operativeLight.shadow.bias=-.0002;this.operativeLight.shadow.normalBias=.04;
       this.scene.add(this.operativeLight,this.operativeLight.target);
     }

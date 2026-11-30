@@ -76,7 +76,10 @@ An already-modeled vessel keeps its score-derived lighting and the gray source-v
 
 To iterate on how a recorded state is drawn without replaying it, use a frozen recorded state and the
 hidden studio ([renderer contracts › Frozen recorded states](../README.md#frozen-recorded-states-for-visual-development)).
-Those stills show renderer changes only; engine changes need a replay-verified open.
+Those stills show renderer changes only; engine changes need a replay-verified open. In a frozen state
+only, the renderer is reachable from the page as `globalThis.rlFrozenRenderer`, so a studio `eval` can
+inspect the scene graph (for example, hide the cavity and field materials to measure which pixels they
+cover). Ordinary sessions never expose it.
 
 A rehearsal scene built on a prepared head study (`hostRehearsalV1`) uses the
 same operative renderer as the generated phantoms. Its layer kinds add
@@ -266,14 +269,23 @@ count and pick:
 - Each pool the engine records (`displayFieldPoolsV1`, 20 cells or more) is drawn as a
   level free surface at its recorded height, normal to gravity, over the
   pool's top layer of wet cells (footprint low-passed and cut along its smooth
-  contour), tinted by Beer-Lambert from the ledger's blood share and as opaque
-  as that share makes a few millimetres of fluid, at most 0.8, so the wall under it stays faintly visible
-  (`poolSurface`). Its colour is darkened as seen in a deep cavity, and a fine normal ripple breaks the
-  coaxial lamp's reflection into glints. In a lateral position the sheet faces the microscope along gravity.
-  As a smooth plane it reflected the lamp as one flat cream-white region around the cavity mouth (action
-  1243, found with the frozen-state studio). With source surfaces the scenario layer's ooze beads
-  are not drawn. The wet coat's opacity is averaged per vertex, deepens toward
-  the lowest point along gravity, and carries a fine normal ripple so the lamp
+  contour) with two layers (`poolSurface`). The transmission layer multiplies what is drawn under the
+  sheet by the Beer-Lambert transmittance of the ledger's blood share (absorption plus the red cells'
+  reduced scattering, `WHOLE_BLOOD_SCATTERING_PER_MM`) over the local liquid thickness, down and back up.
+  The thickness under each point is the liquid volume the engine records in that column divided by its
+  area, and it falls to zero at the contact line: shallow margins show the wall through a pink film, a
+  deep part goes dark red. The surface layer adds only light: the turbid mixture's backscatter and the
+  water surface's reflection of the microscope lamp (`operative:lamp`; F0 0.02, Gaussian slopes as for a
+  resting liquid, roughness 0.02, widened by a 1.5 mm lamp), so a flat pool facing the scope shows one
+  lamp-sized highlight, and a meniscus over the last cell before the contact line catches small glints.
+  An unknown share is drawn clear (no attenuation). The earlier single sheet with a normal ripple drew an
+  opaque red sheet with snowflake and worm-shaped glints. Cells under a drawn sheet are not drawn again as
+  free liquid; isolated free deposits are tinted by the same optics for one cell of liquid on cavity
+  tissue (`depositColor`), never the near-white of clear fluid. With source surfaces the scenario layer's
+  ooze beads are not drawn; when the source surfaces arrive after the state, the bead, pool and wet-coat
+  layers are rebuilt (`syncSourceDependentLayers`; before, the reply order decided the picture in 3 of 29
+  studio opens). The wet coat's opacity is averaged per vertex, deepens toward
+  the lowest point along gravity, and carries a gentle normal ripple (`WET_COAT_RIPPLE`) so the lamp
   gives glints, not a square highlight (roughness 0.3, no clearcoat: one soft
   wet lobe over the wall, whose own roughness floor is 0.34 and whose specular
   falls to 15 % at 7 mm below the mouth). The ripple and the wall jitter are

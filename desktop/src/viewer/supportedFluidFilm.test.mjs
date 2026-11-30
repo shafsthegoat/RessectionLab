@@ -140,13 +140,14 @@ test('a remote change of the ledger blood share does not retint an unchanged loc
 });
 
 test('a recorded pool is drawn as a level sheet at its free-surface height over its top layer of cells', async () => {
-  const {poolSurface, POOL_SURFACE_MIN_CELLS} = await import('./surgicalFieldOptics.ts');
+  const {poolSurface, poolTransmittance, POOL_SURFACE_MIN_CELLS} = await import('./surgicalFieldOptics.ts');
   // A 6 x 6 x 4 block of wet cells on an identity grid, gravity -z: free surface at the top layer (z = 3).
   const shape = [12, 12, 12], fluid = {};
   for (let x = 3; x < 9; x++) for (let y = 3; y < 9; y++) for (let z = 0; z < 4; z++) fluid[String((x * 12 + y) * 12 + z)] = 1;
   const view = {stateId: 's', scene: {shape, affine: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]}, fluid,
     displayFieldPoolsV1: {gravityRasUnit: [0, 0, -1], pools: [{cells: 144, volumeMm3: 144, topCellRasMm: [5, 5, 3], freeSurfaceHeightMm: 3.4}]}};
-  const mesh = poolSurface(view, .15);
+  const pool = poolSurface(view, .15), mesh = pool.getObjectByName('field:pool-surface'), absorption = pool.getObjectByName('field:pool-absorption');
+  assert.equal(mesh.geometry, absorption.geometry);
   const p = mesh.geometry.getAttribute('position');
   let area = 0, lo = Infinity, hi = -Infinity;
   for (let i = 0; i < p.count; i++) { lo = Math.min(lo, p.getZ(i)); hi = Math.max(hi, p.getZ(i)); }
@@ -157,7 +158,49 @@ test('a recorded pool is drawn as a level sheet at its free-surface height over 
     area += Math.abs((p.getX(b) - p.getX(a)) * (p.getY(c) - p.getY(a)) - (p.getX(c) - p.getX(a)) * (p.getY(b) - p.getY(a))) / 2;
   }
   assert.ok(area > 25 && area < 49, String(area));
-  // A tenth blood is nearly opaque, darker red; a small pool is left to the wet coat.
-  assert.ok(mesh.material.opacity >= .75 && mesh.material.opacity <= .8 && mesh.material.color.r > mesh.material.color.g * 3);
+  // The sheet's opacity is no longer one number: it is the Beer-Lambert transmittance of the liquid the engine
+  // records under each point (four 1 mm3 cells per 1 mm2 column: 4 mm), so the deep centre of a 15 % blood
+  // pool is opaque in green and blue and dark red, and the film thins to nothing at the contact line.
+  const thick = mesh.geometry.getAttribute('poolThickness'), edge = mesh.geometry.getAttribute('poolEdge');
+  let centre = 0, rim = Infinity;
+  for (let i = 0; i < p.count; i++) {
+    if (Math.hypot(p.getX(i) - 5.5, p.getY(i) - 5.5) < .8) centre = Math.max(centre, thick.getX(i));
+    if (edge.getX(i) > .99) rim = Math.min(rim, thick.getX(i));
+  }
+  assert.ok(centre > 3.5 && centre < 4.3, String(centre));
+  assert.ok(rim < 1e-6, 'no liquid thickness at the contact line');
+  const [r, g, b] = poolTransmittance(.15, centre);
+  assert.ok(g < .01 && b < .01 && r > 20 * g && r < .6, String([r, g, b]));
+  assert.deepEqual(poolTransmittance(.15, 0), [1, 1, 1]);
+  assert.equal(absorption.material.blending, THREE.MultiplyBlending);
+  // Unknown composition is drawn clear: no attenuation, only the surface.
+  assert.equal(poolSurface(view, null).getObjectByName('field:pool-absorption').visible, false);
   assert.equal(poolSurface({...view, displayFieldPoolsV1: {...view.displayFieldPoolsV1, pools: [{...view.displayFieldPoolsV1.pools[0], cells: POOL_SURFACE_MIN_CELLS - 1}]}}, .15), null);
+});
+
+test('free liquid is tinted by the ledger share, never near-white, and pooled cells are left to the pool sheet', async () => {
+  const {depositColor, poolSurface} = await import('./surgicalFieldOptics.ts');
+  // A 13.5 % blood deposit one 1 mm cell deep: red, not the old near-white clear-fluid tone.
+  const c = depositColor(.135, 1);
+  assert.ok(c.r > 3 * c.g && c.r > 3 * c.b && Math.max(c.r, c.g, c.b) < .7, String(c.toArray()));
+  // Clear liquid shows the tissue under it (no white liquid surface).
+  const clear = depositColor(0, 1);
+  assert.ok(Math.min(clear.r, clear.g, clear.b) < .6);
+  // The resources do not draw a free-field volume for cells under a drawn pool sheet.
+  const shape = [12, 12, 12], fluid = {};
+  for (let x = 3; x < 9; x++) for (let y = 3; y < 9; y++) for (let z = 0; z < 4; z++) fluid[String((x * 12 + y) * 12 + z)] = 1;
+  fluid[String((10 * 12 + 10) * 12 + 1)] = .5; // an isolated deposit away from the pool
+  const stateId = 's', sceneId = 'scene';
+  const view = {stateId, scene: {sceneId, shape, affine: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]}, fluid, metrics: {},
+    fieldBloodFractionV1: {stateId, fraction: .135},
+    displayFieldPoolsV1: {gravityRasUnit: [0, 0, -1], pools: [{cells: 144, volumeMm3: 144, topCellRasMm: [5, 5, 3], freeSurfaceHeightMm: 3.4}]}};
+  const covered = poolSurface(view, .135).userData.covered;
+  assert.equal(covered.size, 144);
+  const floor = {triangles: [], destination: () => null};
+  const resources = new SurgicalFieldResources();
+  const field = resources.update(view, 'h', false, undefined, floor);
+  const free = field.group.getObjectByName('field:fluid');
+  assert.equal(free.count, 1, 'only the isolated deposit is drawn as free liquid');
+  assert.ok(free.material.color.r > 3 * free.material.color.g);
+  resources.clear();
 });

@@ -122,13 +122,22 @@ Renderer work no longer needs a replay (see
 [the workflow](#fast-renderer-workflow)). Still wrong on the stage 4 states
 (actions 1,243 wet and 1,309 controlled):
 
-- **Pool optics.** The pool reads as an opaque dark-red sheet with worm-shaped
-  highlights. An unfinished two-layer version (Beer–Lambert over local liquid
-  depth, plus a specular layer with a ripple) looked better but left one large
-  mirror patch and fails the pool-sheet test; it is saved as a patch (see
-  storage). Next: a larger ripple amplitude or a lamp-sized highlight cap.
-- **White disc mid-cavity.** It is `field:free-surface`, drawn near-white.
-  Tint it like the pool or drop it where the pool sheet covers its cells.
+- **Pool optics.** Redrawn on November 30 from the recorded state: Beer–Lambert
+  transmission over the liquid thickness the engine records per column (zero at
+  the contact line), the turbid mixture's backscatter, and one lamp-sized
+  highlight from the water surface (Gaussian slopes, 1.5 mm lamp) instead of
+  snowflake and worm glints. Still wrong: a deep 15 % blood pool is a uniform
+  saturated red with no structure, and where the pool faces the scope exactly
+  the lamp highlight is a white patch about 5 mm across (physically expected
+  for a flat pool under a coaxial lamp, but it hides the field).
+- **Open-order race.** Fixed: when the source surfaces arrived after the state,
+  bed ooze beads and a white free-field lattice were drawn instead of the pool
+  (3 of 29 studio opens); 56 opens after the fix showed none. Two opens still
+  differed from their reopen by at most 17 levels in the cavity (cause open).
+- **White disc mid-cavity.** Fixed: free liquid is tinted by the ledger share
+  and cells under a pool sheet are not drawn again. The block at action 1,577
+  is now red but keeps its stair-stepped voxel outline (a 4-cell pool, below
+  the sheet's 20-cell minimum).
 - **Grey rectangle on the cavity floor.** It is exposed white matter beside the
   generated tumour rim, so its straight edges are label geometry. Reconsider
   the floor shade and white-matter tone, not the geometry.
@@ -139,7 +148,11 @@ Renderer work no longer needs a replay (see
   the cavity mouth (the gap between the pial clip and the wall keep is the next
   hypothesis); the lifted flap edge is not yet checked in stills.
 - Wet and controlled stills must be distinguishable without captions before any
-  film is made.
+  film is made. After the pool work they are only slightly more different (top
+  view: 6.9 % of pixels differ by more than 10 levels, 6.2 % before); the wet
+  wall shows more blood film, the controlled pool is larger. Not yet enough.
+- **Cavity wall reading** (flat grey white-matter slab, little depth cue at the
+  floor): not started.
 
 ### 3. Final verification, once
 

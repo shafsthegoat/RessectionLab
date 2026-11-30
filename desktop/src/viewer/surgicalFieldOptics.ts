@@ -3,7 +3,7 @@ import {joinedFreeField,type FieldSample} from './freeFieldSurface.ts';
 import type {SurgicalView} from '../surgical-types';
 import type {Point3} from './coordinates';
 import {placeInSourceFrame} from './sceneGeometry.ts';
-import {clipSheet} from './sourceSurfaceGeometry.ts';
+import {clipSheet,partAttribute} from './sourceSurfaceGeometry.ts';
 import {sameSurgicalGrid,sameFieldEntries} from './surgicalDisplayInputs.ts';
 import {SupportedFluidGeometry,withinFluidIncidence,type FluidFloorSource,type FluidFloorTriangle} from './supportedFluidFilm.ts';
 
@@ -72,40 +72,76 @@ export function fluidCaption(view:SurgicalView){
     `pool tinted as a uniform mixture, ${(100*fraction).toFixed(1)}% blood (fluid ledger)`;
 }
 
-/** The free surface of each connected pool the engine records (`displayFieldPoolsV1`): a level sheet, normal to
- * gravity at the pool's free-surface height, over the pool's top layer of wet cells (their in-plane
- * footprint low-passed, cut along its smooth contour), tinted by Beer-Lambert from the ledger's blood
- * share and as opaque as that share makes a few millimetres of fluid. Pools of fewer than
- * `POOL_SURFACE_MIN_CELLS` cells are left to the wet coat. */
+/** Each connected pool the engine records (`displayFieldPoolsV1`) as liquid optics over the drawn cavity. The
+ * free surface is a level sheet normal to gravity at the pool's recorded height, over the pool's top layer of
+ * wet cells (in-plane footprint low-passed, cut along its smooth contour, where it meets the wall). Two layers
+ * share the sheet:
+ * - transmission (`field:pool-absorption`, multiplied over the wall and floor drawn under it): Beer-Lambert
+ *   attenuation of the ledger's blood share over the local liquid thickness, down and back up. The thickness
+ *   under each point is the liquid volume the engine records in the cells of that column divided by the
+ *   column's area, so a shallow margin leaves the wall visible through a pink film and a deep part goes
+ *   dark; it falls to zero at the contact line;
+ * - surface (`field:pool-surface`, added): the liquid's own reflection of the microscope lamp (water,
+ *   F0 0.02; Gaussian slopes with `POOL_ROUGHNESS`, widened by the lamp's angular size, so a flat pool facing
+ *   the scope shows one lamp-sized highlight, not glints), a meniscus where the liquid climbs the wall at the contact
+ *   line, and the light the blood cells scatter back out of the turbid mixture.
+ * With an unknown share the liquid is drawn clear (no attenuation, no scatter): only the surface remains.
+ * Pools of fewer than `POOL_SURFACE_MIN_CELLS` cells are left to the wet coat. */
 export const POOL_SURFACE_MIN_CELLS=20;
+/** Reduced scattering coefficient of whole blood (1/mm) in the display's red, green and blue; illustrative
+ * round figures with the absorption above (red cells scatter strongly and nearly evenly). */
+export const WHOLE_BLOOD_SCATTERING_PER_MM=1.5;
+/** Diffuse reflectance of an optically thick layer of whole blood (display red, green, blue). */
+export const WHOLE_BLOOD_REFLECTANCE=[.3,.015,.015] as const;
+/** Free-surface roughness (GGX, perceptual) of a resting liquid in an open field, the lamp's radius (mm) and
+ * the meniscus height (mm) at the contact line. */
+export const POOL_ROUGHNESS=.02,POOL_LAMP_RADIUS_MM=1.5,POOL_MENISCUS_MM=.35;
+/** Transmittance of liquid `thicknessMm` thick holding a blood fraction, down and back up (linear RGB). */
+export function poolTransmittance(fraction:number|null,thicknessMm:number){
+  if(fraction===null)return [1,1,1];
+  const f=Math.max(0,Math.min(1,fraction)),d=2*Math.max(0,thicknessMm);
+  return WHOLE_BLOOD_ABSORPTION_PER_MM.map(mu=>Math.exp(-(mu+WHOLE_BLOOD_SCATTERING_PER_MM)*f*d));
+}
 export function poolSurface(view:SurgicalView,fraction:number|null){
   const pools=view.displayFieldPoolsV1,fluid=view.fluid;
   if(!pools?.pools?.length||!fluid||!Array.isArray(pools.gravityRasUnit))return null;
   const up=new THREE.Vector3(...pools.gravityRasUnit).negate().normalize();
   const reference=Math.abs(up.z)>.9?new THREE.Vector3(1,0,0):new THREE.Vector3(0,0,1);
   const e1=reference.clone().cross(up).normalize(),e2=up.clone().cross(e1);
-  const [nx,ny,nz]=view.scene.shape,A=view.scene.affine;
+  const [,ny,nz]=view.scene.shape,A=view.scene.affine;
+  const spacing=Math.cbrt(Math.abs(new THREE.Matrix3().set(A[0][0],A[0][1],A[0][2],A[1][0],A[1][1],A[1][2],A[2][0],A[2][1],A[2][2]).determinant()))||1;
   const ras=(cell:number)=>{const x=Math.floor(cell/(ny*nz)),y=Math.floor(cell/nz)%ny,z=cell%nz;
     return new THREE.Vector3(A[0][0]*x+A[0][1]*y+A[0][2]*z+A[0][3],A[1][0]*x+A[1][1]*y+A[1][2]*z+A[1][3],A[2][0]*x+A[2][1]*y+A[2][2]*z+A[2][3]);};
-  const cells=Object.entries(fluid).filter(([,v])=>v>0).map(([k])=>ras(Number(k)));
-  const positions:number[]=[],indices:number[]=[];
-  const step=.5,sigma=.6;
+  const cells=Object.entries(fluid).filter(([,v])=>v>0).map(([k,amount])=>{const p=ras(Number(k));return {id:Number(k),u:p.dot(e1),v:p.dot(e2),h:p.dot(up),amount};});
+  const covered=new Set<number>();
+  const positions:number[]=[],indices:number[]=[],thickness:number[]=[],edges:number[]=[];
+  const step=.5,sigma=.6,half=.5*spacing;
   for(const pool of pools.pools){
     if(!(pool.cells>=POOL_SURFACE_MIN_CELLS)||!Number.isFinite(pool.freeSurfaceHeightMm))continue;
     const h=pool.freeSurfaceHeightMm;
     // The pool's top layer: wet cells within a cell and a half under its free surface.
-    const top=cells.filter(p=>{const d=h-p.dot(up);return d>-.6&&d<1.6;}).map(p=>[p.dot(e1),p.dot(e2)]);
+    const top=cells.filter(c=>{const d=h-c.h;return d>-.6&&d<1.6;});
     if(top.length<3)continue;
     let u0=Infinity,u1=-Infinity,v0=Infinity,v1=-Infinity;
-    for(const [u,v] of top){u0=Math.min(u0,u);u1=Math.max(u1,u);v0=Math.min(v0,v);v1=Math.max(v1,v);}
+    for(const {u,v} of top){u0=Math.min(u0,u);u1=Math.max(u1,u);v0=Math.min(v0,v);v1=Math.max(v1,v);}
     u0-=3;v0-=3;u1+=3;v1+=3;
-    const su=Math.ceil((u1-u0)/step)+1,sv=Math.ceil((v1-v0)/step)+1,mask=new Float32Array(su*sv);
-    for(const [u,v] of top){
-      const i0=Math.max(0,Math.floor((u-.7-u0)/step)),i1=Math.min(su-1,Math.ceil((u+.7-u0)/step));
-      const j0=Math.max(0,Math.floor((v-.7-v0)/step)),j1=Math.min(sv-1,Math.ceil((v+.7-v0)/step));
-      for(let i=i0;i<=i1;i++)for(let j=j0;j<=j1;j++)if(Math.abs(u0+i*step-u)<=.5+1e-6&&Math.abs(v0+j*step-v)<=.5+1e-6)mask[i*sv+j]=1;
-    }
-    blurPlane(mask,su,sv,sigma/step);
+    const su=Math.ceil((u1-u0)/step)+1,sv=Math.ceil((v1-v0)/step)+1,mask=new Float32Array(su*sv),volume=new Float32Array(su*sv);
+    const footprint=(u:number,v:number,visit:(k:number,n:number)=>void)=>{
+      const i0=Math.max(0,Math.floor((u-half-u0)/step)),i1=Math.min(su-1,Math.ceil((u+half-u0)/step));
+      const j0=Math.max(0,Math.floor((v-half-v0)/step)),j1=Math.min(sv-1,Math.ceil((v+half-v0)/step));
+      const hit:number[]=[];
+      for(let i=i0;i<=i1;i++)for(let j=j0;j<=j1;j++)if(Math.abs(u0+i*step-u)<=half+1e-6&&Math.abs(v0+j*step-v)<=half+1e-6)hit.push(i*sv+j);
+      for(const k of hit)visit(k,hit.length);
+    };
+    for(const {u,v} of top)footprint(u,v,k=>{mask[k]=1;});
+    // Liquid thickness under each point: the recorded liquid volume of the column under the free surface
+    // (cells below it, down to 12 mm) spread over the column's area.
+    for(const c of cells){const below=h-c.h;if(below>-.6&&below<12)footprint(c.u,c.v,(k,n)=>{volume[k]+=c.amount/(n*step*step);});}
+    for(let k=0;k<volume.length;k++)if(!(mask[k]>0))volume[k]=0;
+    blurPlane(mask,su,sv,sigma/step);blurPlane(volume,su,sv,sigma/step);
+    // Wet cells of the column under the drawn sheet are the pool's: the sheet and its thickness draw them.
+    for(const c of cells){const below=h-c.h,i=Math.round((c.u-u0)/step),j=Math.round((c.v-v0)/step);
+      if(below>-.6&&below<12&&i>=0&&j>=0&&i<su&&j<sv&&mask[i*sv+j]>=.4)covered.add(c.id);}
     // A level grid over the box, cut along the mask's 0.4 line (marching triangles: smooth outline).
     const base=positions.length/3,grid=new Float32Array(su*sv*3),value=new Float32Array(su*sv),tris:number[]=[];
     for(let i=0;i<su;i++)for(let j=0;j<sv;j++){
@@ -115,8 +151,11 @@ export function poolSurface(view:SurgicalView,fraction:number|null){
     for(let i=0;i+1<su;i++)for(let j=0;j+1<sv;j++){const a=i*sv+j,b=a+sv,c=a+1,d=b+1;tris.push(a,b,c,c,b,d);}
     const normals=new Float32Array(grid.length);for(let k=0;k<normals.length;k+=3)normals.set([up.x,up.y,up.z],k);
     const part=clipSheet(grid,normals,tris,value);
+    const partVolume=partAttribute(part,volume),partEdge=partAttribute(part,mask);
     for(let k=0;k<part.positions.length;k++)positions.push(part.positions[k]);
     for(let k=0;k<part.indices.length;k++)indices.push(base+part.indices[k]);
+    // The film thins to nothing at the contact line (mask 0.4) over about a cell.
+    for(let k=0;k<partVolume.length;k++){const e=Math.min(1,Math.max(0,(partEdge[k]-.4)/.45));thickness.push(partVolume[k]*e);edges.push(1-e);}
   }
   if(!indices.length)return null;
   // To the source frame (the field's meshes are placed in it): RAS -> voxel.
@@ -124,29 +163,74 @@ export function poolSurface(view:SurgicalView,fraction:number|null){
   const voxel=new Float32Array(positions.length),q=new THREE.Vector3();
   for(let k=0;k<positions.length;k+=3){q.set(positions[k],positions[k+1],positions[k+2]).applyMatrix4(inverse);voxel.set([q.x,q.y,q.z],k);}
   const geometry=new THREE.BufferGeometry();
-  geometry.setAttribute('position',new THREE.BufferAttribute(voxel,3));geometry.setIndex(indices);geometry.computeVertexNormals();
-  // Seen in a deep cavity under the lamp's falloff: the mixture's colour, darkened.
-  const tint=fraction===null?new THREE.Color(CLEAR_FLUID):fluidTint(fraction,2.5).multiplyScalar(.3);
-  // A few millimetres of the mixture: nearly opaque at a tenth blood, a clear sheen when clear.
-  const opacity=fraction===null?.28:Math.min(.8,1-Math.exp(-(.35+14*fraction)));
-  const material=new THREE.MeshPhysicalMaterial({color:tint,transparent:true,opacity,depthWrite:false,roughness:.06,metalness:0,clearcoat:0,
-    specularIntensity:.6,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
-  // A liquid surface is never a perfect plane: a fine ripple breaks the coaxial lamp's reflection into glints
-  // instead of one flat white sheet (the surface faces the microscope along gravity in a lateral position).
-  const previous=material.onBeforeCompile;
-  material.onBeforeCompile=(shader,renderer)=>{
-    previous.call(material,shader,renderer);
-    shader.vertexShader='varying vec3 vPoolRest;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvPoolRest=position;');
-    shader.fragmentShader='varying vec3 vPoolRest;\nfloat poolHash(vec3 q){q=fract(q*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}\n'+
-      'float poolNoise(vec3 p){vec3 c=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mix(poolHash(c),poolHash(c+vec3(1,0,0)),f.x),mix(poolHash(c+vec3(0,1,0)),poolHash(c+vec3(1,1,0)),f.x),f.y),mix(mix(poolHash(c+vec3(0,0,1)),poolHash(c+vec3(1,0,1)),f.x),mix(poolHash(c+vec3(0,1,1)),poolHash(c+vec3(1,1,1)),f.x),f.y),f.z);}\n'+
-      shader.fragmentShader.replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
-      normal=normalize(normal+.35*(vec3(poolNoise(vPoolRest*1.7),poolNoise(vPoolRest*1.7+7.),poolNoise(vPoolRest*1.7+19.))-.5));`);
+  geometry.setAttribute('position',new THREE.BufferAttribute(voxel,3));geometry.setIndex(indices);
+  geometry.setAttribute('poolThickness',new THREE.BufferAttribute(new Float32Array(thickness),1));
+  geometry.setAttribute('poolEdge',new THREE.BufferAttribute(new Float32Array(edges),1));
+  // Transmission, multiplied over the framebuffer (display-encoded, hence the 1/2.2 power).
+  const transmit=new Float32Array(thickness.length*3);
+  thickness.forEach((d,k)=>transmit.set(poolTransmittance(fraction,d).map(t=>Math.pow(t,1/2.2)),3*k));
+  geometry.setAttribute('color',new THREE.BufferAttribute(transmit,3));
+  const absorption=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({vertexColors:true,transparent:true,depthWrite:false,
+    blending:THREE.MultiplyBlending,premultipliedAlpha:true,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1,toneMapped:false}));
+  absorption.name='field:pool-absorption';absorption.raycast=()=>{};absorption.renderOrder=3;absorption.visible=fraction!==null;
+  const surface=new THREE.Mesh(geometry,poolSurfaceMaterial(up,fraction));
+  surface.name='field:pool-surface';surface.raycast=()=>{};surface.renderOrder=4;
+  // The lamp: the operative light the renderer keeps at the microscope (a direct child of the scene).
+  surface.onBeforeRender=(_renderer,scene)=>{
+    const uniforms=(surface.material as THREE.ShaderMaterial).uniforms;
+    const lamp=scene.children.find(o=>o instanceof THREE.DirectionalLight&&o.name==='operative:lamp') as THREE.DirectionalLight|undefined;
+    if(lamp){uniforms.uLampPosition.value.copy(lamp.position);uniforms.uLampIrradiance.value.copy(lamp.color).multiplyScalar(lamp.intensity);}
+    else uniforms.uLampIrradiance.value.setScalar(0);
   };
-  material.customProgramCacheKey=()=>'field-pool-surface-v1';
-  const mesh=new THREE.Mesh(geometry,material);
-  mesh.name='field:pool-surface';mesh.raycast=()=>{};mesh.renderOrder=3;
-  placeInSourceFrame(mesh,view.scene.affine);
-  return mesh;
+  const group=new THREE.Group();group.name='field:pool';group.add(absorption,surface);group.userData.covered=covered;
+  placeInSourceFrame(absorption,view.scene.affine);placeInSourceFrame(surface,view.scene.affine);
+  return group;
+}
+function poolSurfaceMaterial(up:THREE.Vector3,fraction:number|null){
+  const f=fraction===null?0:Math.max(0,Math.min(1,fraction));
+  return new THREE.ShaderMaterial({
+    uniforms:{uUp:{value:up.clone()},uLampPosition:{value:new THREE.Vector3()},uLampIrradiance:{value:new THREE.Color(0,0,0)},
+      uLampRadius:{value:POOL_LAMP_RADIUS_MM},uRoughness:{value:POOL_ROUGHNESS},uMeniscus:{value:POOL_MENISCUS_MM},
+      uScatter:{value:new THREE.Vector3(...WHOLE_BLOOD_REFLECTANCE)},uTurbidity:{value:f*WHOLE_BLOOD_SCATTERING_PER_MM}},
+    transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,side:THREE.DoubleSide,clipping:true,
+    polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2,
+    vertexShader:`attribute float poolThickness;attribute float poolEdge;
+      varying vec3 vWorld;varying float vThickness;varying float vEdge;
+      #include <clipping_planes_pars_vertex>
+      void main(){
+        vec4 world=modelMatrix*vec4(position,1.);vWorld=world.xyz;vThickness=poolThickness;vEdge=poolEdge;
+        vec4 mvPosition=viewMatrix*world;gl_Position=projectionMatrix*mvPosition;
+        #include <clipping_planes_vertex>
+      }`,
+    fragmentShader:`uniform vec3 uUp;uniform vec3 uLampPosition;uniform vec3 uLampIrradiance;uniform float uLampRadius;
+      uniform float uRoughness;uniform float uMeniscus;uniform vec3 uScatter;uniform float uTurbidity;
+      varying vec3 vWorld;varying float vThickness;varying float vEdge;
+      #include <clipping_planes_pars_fragment>
+      void main(){
+        #include <clipping_planes_fragment>
+        vec3 v=normalize(cameraPosition-vWorld),n=normalize(uUp);
+        if(dot(n,v)<0.)n=-n;
+        // Meniscus: the liquid climbs the wall over the last cell before the contact line (a height field
+        // whose gradient tilts the normal; surface-gradient bump mapping).
+        float H=uMeniscus*vEdge*vEdge;
+        vec3 dx=dFdx(vWorld),dy=dFdy(vWorld),r1=cross(dy,n),r2=cross(n,dx);
+        float det=dot(dx,r1);
+        if(abs(det)>1e-12)n=normalize(abs(det)*n-sign(det)*(dFdx(H)*r1+dFdy(H)*r2));
+        vec3 toLamp=uLampPosition-vWorld;float dist=max(length(toLamp),1.);vec3 l=toLamp/dist,h=normalize(l+v);
+        float ndl=max(dot(n,l),0.),ndv=max(dot(n,v),1e-3),ndh=max(dot(n,h),0.),vdh=max(dot(v,h),0.);
+        // Gaussian slopes (Beckmann; Cox and Munk's law for a liquid surface), widened by the lamp's angular
+        // size: the lamp's image in a flat pool is a disc about half the lamp's radius across, not a sheet.
+        float a=uRoughness*uRoughness+uLampRadius/(2.*dist),a2=a*a,c2=max(ndh*ndh,1e-4);
+        float D=exp((c2-1.)/(c2*a2))/(3.14159265*a2*c2*c2);
+        float F=.02+.98*pow(1.-vdh,5.);
+        float k=a*.8,G=(ndl/(ndl*(1.-k)+k))*(ndv/(ndv*(1.-k)+k));
+        vec3 specular=uLampIrradiance*F*D*G/(4.*ndv);
+        // Light the red cells scatter back out of the mixture before reaching the wall (thin film: none).
+        vec3 body=uLampIrradiance*ndl*uScatter*(1.-exp(-2.*uTurbidity*vThickness))*(1.-F)/3.14159265;
+        gl_FragColor=vec4(specular+body,1.);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`});
 }
 function blurPlane(values:Float32Array,su:number,sv:number,sigma:number){
   const radius=Math.max(1,Math.ceil(3*sigma)),kernel:number[]=[];let total=0;
@@ -162,6 +246,9 @@ function blurPlane(values:Float32Array,su:number,sv:number,sigma:number){
  * fluid: each floor triangle whose cavity-side cell is wet is copied 0.12 cell into the cavity, with an
  * opacity and darkening growing with that cell's fill and a Beer-Lambert tint of the known blood
  * fraction (clear when unknown). No volume, no flat faces: a wet meniscus on the tissue. */
+/** Normal ripple of the wet coat: enough to break a flat facet's highlight, not the wall's own shading (a
+ * stronger ripple drew worm-shaped glints over the cavity). */
+export const WET_COAT_RIPPLE=.08;
 export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:number,fraction:number|null){
   const [nx,ny,nz]=view.scene.shape;
   const amount=(p:number[])=>{
@@ -228,18 +315,18 @@ export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:numb
   material.onBeforeCompile=(shader,renderer)=>{
     previous.call(material,shader,renderer);
     shader.vertexShader='varying vec3 vCoatRest;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvCoatRest=position;');
-    shader.fragmentShader='varying vec3 vCoatRest;\nfloat coatHash(vec3 q){q=fract(q*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}\n'+
+    shader.fragmentShader=`#define COAT_RIPPLE ${WET_COAT_RIPPLE.toFixed(3)}\n`+'varying vec3 vCoatRest;\nfloat coatHash(vec3 q){q=fract(q*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}\n'+
       'float coatNoise(vec3 p){vec3 c=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mix(coatHash(c),coatHash(c+vec3(1,0,0)),f.x),mix(coatHash(c+vec3(0,1,0)),coatHash(c+vec3(1,1,0)),f.x),f.y),mix(mix(coatHash(c+vec3(0,0,1)),coatHash(c+vec3(1,0,1)),f.x),mix(coatHash(c+vec3(0,1,1)),coatHash(c+vec3(1,1,1)),f.x),f.y),f.z);}\n'+
       shader.fragmentShader.replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
-      normal=normalize(normal+.3*(vec3(coatNoise(vCoatRest*4.5),coatNoise(vCoatRest*4.5+7.),coatNoise(vCoatRest*4.5+19.))-.5));`)
+      normal=normalize(normal+COAT_RIPPLE*(vec3(coatNoise(vCoatRest*4.5),coatNoise(vCoatRest*4.5+7.),coatNoise(vCoatRest*4.5+19.))-.5));`)
       // The clearcoat lobe uses the unperturbed geometry normal: ripple it too, or a flat floor facet
       // reflects the lamp as a crisp square highlight.
       .replace('#include <clearcoat_normal_fragment_maps>',`#include <clearcoat_normal_fragment_maps>
       #ifdef USE_CLEARCOAT
-      clearcoatNormal=normalize(clearcoatNormal+.3*(vec3(coatNoise(vCoatRest*4.5),coatNoise(vCoatRest*4.5+7.),coatNoise(vCoatRest*4.5+19.))-.5));
+      clearcoatNormal=normalize(clearcoatNormal+COAT_RIPPLE*(vec3(coatNoise(vCoatRest*4.5),coatNoise(vCoatRest*4.5+7.),coatNoise(vCoatRest*4.5+19.))-.5));
       #endif`);
   };
-  material.customProgramCacheKey=()=>'field-wet-coat-v5';
+  material.customProgramCacheKey=()=>'field-wet-coat-v6';
   const mesh=new THREE.Mesh(geometry,material);
   mesh.name='field:wet-coat';mesh.raycast=()=>{};mesh.renderOrder=2;
   placeInSourceFrame(mesh,view.scene.affine);
@@ -280,8 +367,18 @@ export function applyTubeVesselColor(mesh:THREE.Mesh,classes?:Uint8Array){
   if(material.vertexColors!==mixed){material.vertexColors=mixed;material.needsUpdate=true;}
 }
 
+/** Diffuse colour of a small free deposit of liquid of blood fraction `fraction` one cell (`depthMm`) deep
+ * on cavity tissue: the light its red cells scatter back plus the tissue seen through it, down and back
+ * (the pool's optics in one colour). Never near-white: clear liquid shows the tissue under it. */
+export function depositColor(fraction:number,depthMm:number){
+  const t=poolTransmittance(fraction,depthMm),tissue=new THREE.Color(CAVITY_UNDER_LIQUID);
+  const turbid=1-Math.exp(-2*Math.max(0,Math.min(1,fraction))*WHOLE_BLOOD_SCATTERING_PER_MM*Math.max(0,depthMm));
+  return new THREE.Color(...[tissue.r,tissue.g,tissue.b].map((c,i)=>WHOLE_BLOOD_REFLECTANCE[i]*turbid+c*t[i]) as [number,number,number]);
+}
+/** Cavity tissue (linear) under a free deposit: the cut-wall tone between cortex and white matter. */
+export const CAVITY_UNDER_LIQUID='#b8968e';
 function fieldComponent(scene:SurgicalView['scene'],entries:FieldSample[],capacity:number,liquid:boolean,
-                        share:number|null=null,modeledBlood=false) {
+                        share:number|null=null,modeledBlood=false,fraction?:number|null) {
   if(!entries.length)return null;
   const joined=liquid?joinedFreeField(entries,scene.shape,capacity):null;
   const [,ny,nz]=scene.shape;
@@ -291,7 +388,7 @@ function fieldComponent(scene:SurgicalView['scene'],entries:FieldSample[],capaci
   const look=fieldLiquidAppearance(share);
   // Ordinary modeled blood uses the existing sample geometry and opacity. No
   // fraction is assigned to mixed fluid or to tissue behind the surface.
-  const liquidColor=modeledBlood?'#7e1f1a':look.color;
+  const liquidColor=modeledBlood?'#7e1f1a':liquid&&fraction!==undefined&&fraction!==null&&share===null?depositColor(fraction,Math.cbrt(capacity)):look.color;
   const material=new THREE.MeshStandardMaterial({color:liquid?liquidColor:'#bbaa8b',roughness:liquid?.14:.86,
     metalness:0,transparent:liquid&&!look.opaque,opacity:liquid?look.opacity:1,depthWrite:!liquid||look.opaque});
   if(liquid&&share===null){
@@ -380,7 +477,7 @@ export class SurgicalFieldResources {
   private film?:SupportedField;
   private filmRemainder:FieldComponent=null;
   private coat?:{mesh:THREE.Mesh<THREE.BufferGeometry,THREE.MeshPhysicalMaterial>;attached:Set<number>};
-  private pool?:THREE.Mesh<THREE.BufferGeometry,THREE.MeshPhysicalMaterial>;
+  private pool?:THREE.Group;
   private coatFloor?:FluidFloorSource;
   private filmAuthority?:FluidFloorSource;
   private filmBinding='';
@@ -439,8 +536,9 @@ export class SurgicalFieldResources {
           for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++)for(let c=-1;c<=1;c++)if(attached.has(((i+a)*ny+j+b)*nz+k+c))return true;
           return false;
         };
-        const free=fluid&&attached?fluid.filter(({cell:[i,j,k]})=>!lined(i,j,k)):fluid;
-        if(free?.length){newFluid=fieldComponent(view.scene,free,capacity,true,share,modeledBlood);}
+        const pooled=this.pool?.userData.covered as Set<number>|undefined;
+        const free=fluid&&(attached||pooled)?fluid.filter(({cell:[i,j,k]})=>!lined(i,j,k)&&!pooled?.has((i*ny+j)*nz+k)):fluid;
+        if(free?.length){newFluid=fieldComponent(view.scene,free,capacity,true,share,modeledBlood,audit?undefined:knownBloodFraction(view));}
         if(fluid?.length)wet=wetTexture(fluid,capacity);
         // In the ordinary microscope the ledger's bone dust standing in the drilled-out bone cells themselves
         // (one full cell per removed cell) is not drawn as blobs filling the kerf; the teaching audit keeps it.
@@ -517,7 +615,7 @@ export class SurgicalFieldResources {
 
   private releaseCoat(){
     if(this.coat){this.coat.mesh.removeFromParent();this.coat.mesh.geometry.dispose();this.coat.mesh.material.dispose();}
-    if(this.pool){this.pool.removeFromParent();this.pool.geometry.dispose();this.pool.material.dispose();}
+    if(this.pool){this.pool.removeFromParent();this.pool.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(o.material as THREE.Material).dispose();}});}
     this.coat=undefined;this.pool=undefined;
   }
 
