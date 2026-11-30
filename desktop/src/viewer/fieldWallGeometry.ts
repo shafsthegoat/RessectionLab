@@ -145,5 +145,71 @@ export class FieldWallGeometry {
     attribute.clearUpdateRanges(); attribute.needsUpdate = true;
     this.stats.bytes += (attribute.array as Float32Array).byteLength;
   }
+  /** Replace one attribute of one live chunk in place (a sub-range upload). */
+  writeChunk(key: number, name: string, data: Float32Array) {
+    const slot = this.slots.get(key), chunk = this.chunks.get(key);
+    if (!slot || !chunk) return;
+    const attribute = this.geometry.getAttribute(name) as THREE.BufferAttribute, size = attribute.itemSize;
+    chunk.extra[name] = data;
+    (attribute.array as Float32Array).set(data, slot.vertex * size);
+    attribute.addUpdateRange(slot.vertex * size, data.length); attribute.needsUpdate = true;
+    this.stats.bytes += 4 * data.length;
+  }
   get liveChunks() { return this.chunks; }
+}
+
+/** The source-surface clip field of the chunked wall as one resident lattice box (half floats, values
+ * 0.5 + φ/12 as `fieldClipVolume`): a chunk update rewrites only that chunk's block; the box grows with a
+ * margin of one chunk when the cavity leaves it (then it is rebuilt). */
+export class FieldClipVolume {
+  values: Float32Array = new Float32Array(0);
+  half: Uint16Array = new Uint16Array(0);
+  low: [number, number, number] = [0, 0, 0];
+  size: [number, number, number] = [0, 0, 0];
+  texture: THREE.Data3DTexture | null = null;
+  private readonly blocks = new Map<number, {low: [number, number, number]; size: [number, number, number]; values: Float32Array}>();
+  readonly n: number;
+  readonly margin: number;
+  constructor(n: number, margin: number) { this.n = n; this.margin = margin; }
+  get field() { return {values: this.values, size: this.size, origin: this.low.map(l => (l + .5) / this.n - .5) as [number, number, number], step: 1 / this.n}; }
+  /** Apply chunk blocks; returns true when the box was reallocated (a new texture). */
+  apply(changed: Array<{key: number; low: [number, number, number]; size: [number, number, number]; values: Float32Array}>, removed: number[], clamp: number) {
+    for (const key of removed) { const b = this.blocks.get(key); if (b) { this.write(b, null, clamp); this.blocks.delete(key); } }
+    let grow = false;
+    for (const c of changed) for (let a = 0; a < 3; a++) if (c.low[a] < this.low[a] || c.low[a] + c.size[a] > this.low[a] + this.size[a]) grow = true;
+    for (const c of changed) this.blocks.set(c.key, {low: c.low, size: c.size, values: c.values});
+    if (grow || !this.texture) {
+      const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+      for (const b of this.blocks.values()) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], b.low[a]); hi[a] = Math.max(hi[a], b.low[a] + b.size[a]); }
+      if (!this.blocks.size) return false;
+      this.low = lo.map(v => v - this.margin) as [number, number, number];
+      this.size = hi.map((v, a) => v + this.margin - this.low[a]) as [number, number, number];
+      this.values = new Float32Array(this.size[0] * this.size[1] * this.size[2]);
+      this.half = new Uint16Array(this.values.length);
+      const zero = THREE.DataUtils.toHalfFloat(0);
+      if (zero) this.half.fill(zero);
+      for (const b of this.blocks.values()) this.write(b, b.values, clamp);
+      this.texture?.dispose();
+      const texture = new THREE.Data3DTexture(this.half, this.size[2], this.size[1], this.size[0]);
+      texture.format = THREE.RedFormat; texture.type = THREE.HalfFloatType; texture.unpackAlignment = 1;
+      texture.minFilter = texture.magFilter = THREE.LinearFilter; texture.needsUpdate = true;
+      this.texture = texture;
+      return true;
+    }
+    for (const c of changed) this.write(this.blocks.get(c.key)!, c.values, clamp);
+    this.texture.needsUpdate = true;
+    return false;
+  }
+  private write(b: {low: [number, number, number]; size: [number, number, number]}, values: Float32Array | null, clamp: number) {
+    const [sx, sy, sz] = this.size, o = [0, 1, 2].map(a => b.low[a] - this.low[a]);
+    for (let x = 0; x < b.size[0]; x++) for (let y = 0; y < b.size[1]; y++) {
+      const dst = ((x + o[0]) * sy + y + o[1]) * sz + o[2], src = (x * b.size[1] + y) * b.size[2];
+      if (x + o[0] < 0 || x + o[0] >= sx) continue;
+      for (let z = 0; z < b.size[2]; z++) {
+        const v = values ? .5 + values[src + z] / (4 * clamp) : 0;
+        this.values[dst + z] = v; this.half[dst + z] = THREE.DataUtils.toHalfFloat(Math.max(0, Math.min(1, v)));
+      }
+    }
+  }
+  dispose() { this.texture?.dispose(); this.texture = null; }
 }

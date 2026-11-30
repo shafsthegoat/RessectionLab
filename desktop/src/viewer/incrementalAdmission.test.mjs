@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import {OperativeSourceScene} from './operativeSourceScene.ts';
+import {sampleCavity} from './sourceCavityField.ts';
 
 // Incremental admission must never drift: after a sequence of engine states the scene drawn by local
 // updates equals a scene built once from the final state.
@@ -56,20 +57,20 @@ function drawn(s) {
 test('a field state admitted step by step draws exactly the wall and clip field of a fresh full build', () => {
   const live = scene();
   for (let k = 0; k <= 4; k++) live.update(view(k));
-  assert.ok(live.fieldWallStats && live.fieldWallStats.changedChunks > 0);
-  assert.ok(live.fieldWallStats.changedChunks < live.fieldWallStats.liveChunks, 'the last stroke re-extracts only some chunks');
+  assert.ok(live.fieldWallStats && live.fieldWallStats.chunks > 0);
+  assert.ok(live.fieldWallStats.chunks < live.fieldWallStats.liveChunks, 'the last stroke re-extracts only some chunks');
   const fresh = scene();
   fresh.update(view(4));
   const a = drawn(live), b = drawn(fresh);
   assert.equal(a.length, b.length);
   assert.deepEqual(a, b);
-  // The source-surface clip field is the same.
-  assert.deepEqual([...live.cavity.field.size], [...fresh.cavity.field.size]);
-  assert.deepEqual(Array.from(live.cavity.field.values), Array.from(fresh.cavity.field.values));
-  // A repeated state (a held tool step with no removal) changes nothing.
-  const before = live.fieldWallStats.unchangedUpdates ?? 0;
+  // The source-surface clip field is the same wherever it is sampled.
+  for (let x = 8; x < 28; x += .37) for (const y of [12.3, 18, 21.6]) for (const z of [14.2, 19, 22.4, 24.1])
+    assert.equal(sampleCavity(live.cavity.field, [x, y, z]), sampleCavity(fresh.cavity.field, [x, y, z]), `${x} ${y} ${z}`);
+  // A repeated state (a held tool step with no removal) sends nothing and changes nothing.
+  const before = live.fieldWallStats.updates;
   live.update({...view(4), stateId: 'held'});
-  assert.equal(live.fieldWallStats.unchangedUpdates, before + 1);
+  assert.equal(live.fieldWallStats.updates, before);
   live.dispose(); fresh.dispose();
 });
 

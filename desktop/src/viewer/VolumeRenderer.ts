@@ -1831,6 +1831,9 @@ export class VolumeRenderer {
       this.sourceScene=new OperativeSourceScene(asset,this.volume.compartments,outward,(layer,kind,role)=>this.sourceMaterial(layer,kind,role));
     }catch(cause){this.sourceRefusal=cause instanceof Error?cause.message:String(cause);return;}
     this.scene.add(this.sourceScene.group);
+    // The removal-field wall arrives from its worker after the state is admitted: redraw, and re-sync the
+    // layers drawn on the cavity floor (pool, wet coat).
+    this.sourceScene.onAsyncChange=()=>{this.syncSourceDependentLayers();this.requestRender();};
     this.afterSourceSceneChange();
   }
   private afterSourceSceneChange(){

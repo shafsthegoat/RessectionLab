@@ -401,16 +401,25 @@ export class RemovalFieldWall {
   readonly chunks = new Map<number, ChunkMesh>();
   /** Surface-net lattice in sub-samples (1: every sub-sample; 2: every other, a quarter of the triangles). */
   readonly stride: number;
-  constructor(shape: Shape3, n: number, chunkCells = 12, stride = 1) {
+  constructor(shape: Shape3, n: number, chunkCells = 8, stride = 1) {
     this.shape = shape; this.n = n; this.chunkCells = chunkCells; this.stride = stride;
     if (HALO % stride || (chunkCells * n) % stride) throw Error('stride must divide the halo and the chunk lattice');
     this.grid = shape.map(s => Math.ceil(s / chunkCells)) as [number, number, number];
   }
   /** Chunks whose window can see `cell` (its halo reaches HALO lattice steps beyond the chunk). */
-  private chunksOf(cell: number, out: Set<number>) {
-    const [, ny, nz] = this.shape, c = [Math.floor(cell / (ny * nz)), Math.floor(cell / nz) % ny, cell % nz];
-    // The halo, the whole-cell blur (3σ) and the opening march all read cells this far beyond a chunk.
-    const reach = Math.max(Math.ceil(HALO / this.n) + 1, Math.ceil(3 * WHOLE_CELL_SIGMA) + 2, OPENING_REACH + 1), C = this.chunkCells, [gx, gy, gz] = this.grid;
+  private chunksOf(cell: number, out: Set<number>, state: FieldCells) {
+    const [nx, ny, nz] = this.shape, c = [Math.floor(cell / (ny * nz)), Math.floor(cell / nz) % ny, cell % nz];
+    // The halo and the opening march read cells 3 beyond a chunk; the whole-cell blur (3σ) reaches 5, but it
+    // only acts within a few cells of a cavity cell removed whole, so a change far from those reaches 3.
+    let reach = Math.max(Math.ceil(HALO / this.n) + 1, OPENING_REACH + 1);
+    const far = Math.ceil(3 * WHOLE_CELL_SIGMA) + 2;
+    search: for (let dx = -far; dx <= far; dx++) for (let dy = -far; dy <= far; dy++) for (let dz = -far; dz <= far; dz++) {
+      const x = c[0] + dx, y = c[1] + dy, z = c[2] + dz;
+      if (x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz) continue;
+      const k = (x * ny + y) * nz + z;
+      if (state.cavity.has(k) && !state.emptied?.has(k)) { reach = Math.max(reach, far); break search; }
+    }
+    const C = this.chunkCells, [gx, gy, gz] = this.grid;
     const lo = c.map(v => Math.max(0, Math.floor((v - reach) / C))), hi = c.map((v, a) => Math.min(this.grid[a] - 1, Math.floor((v + reach) / C)));
     for (let x = lo[0]; x <= hi[0]; x++) for (let y = lo[1]; y <= hi[1]; y++) for (let z = lo[2]; z <= hi[2]; z++) out.add((x * gy + y) * gz + z);
     void gx;
@@ -425,8 +434,8 @@ export class RemovalFieldWall {
     if (state.opening) for (const cell of state.opening) if (!next.has(cell)) next.set(cell, 'o');
     const dirty = new Set<number>();
     let cellsChanged = 0;
-    for (const [cell, key] of next) if (force || this.keys.get(cell) !== key) { this.chunksOf(cell, dirty); cellsChanged++; }
-    for (const cell of this.keys.keys()) if (!next.has(cell)) { this.chunksOf(cell, dirty); cellsChanged++; }
+    for (const [cell, key] of next) if (force || this.keys.get(cell) !== key) { this.chunksOf(cell, dirty, state); cellsChanged++; }
+    for (const cell of this.keys.keys()) if (!next.has(cell)) { this.chunksOf(cell, dirty, state); cellsChanged++; }
     if (force) for (const key of this.chunks.keys()) dirty.add(key);
     this.keys = next;
     const t1 = performance.now();
