@@ -819,9 +819,8 @@ Bridge-only probe (`delta-probe.log`): a field-level delta would be 0.21 MB
 and encode in 2.4 ms instead of 64.7 ms. It would also save most of the
 37 ms write and 31 ms Electron parse/forward. The view could skip building
 the 40 unchanged fields: `observations` at 2.5 MB, `operativeExposureV1` at
-1.7 MB, `vesselLumenV1` at 0.46 MB and `moved` at 0.42 MB. A binary delta
-protocol is not built here. It needs an engine hook to omit acknowledged
-fields and a renderer that keeps unchanged meshes.
+1.7 MB, `vesselLumenV1` at 0.46 MB and `moved` at 0.42 MB. The field-level
+delta that followed is described below; no binary protocol was needed.
 
 Bridge changes measured headless on the same state, revision 2 at 40 Hz,
 median per held step (`ab-*.log`). Deferring the per-step snapshot and
@@ -852,6 +851,97 @@ can reach this state only by a cold replay of 1,513 actions, more than an
 hour on current code and several hours on that code. No older number is
 substituted. Evidence: `testcases/outputs/engine-speed-20261130/live/`
 (`run-arms.sh`, `source/summary.json`).
+
+### Live view delta (November 30)
+
+A live practice step now answers with only what changed
+(`resectionlab.view-delta.v1`; `src/resectionlab/surgical_view_delta.py`,
+`desktop/src/surgical-view-delta.ts`). The desktop sends `viewBase` with a
+practice start, resume, inspect and step. Every reply to such a request carries
+a `viewToken`. A step that names the token of the reply the session last sent
+receives:
+
+- the changed top-level view fields, always including `stateId`;
+- `observations`, `history` and the reply's `timeline` as tails after the
+  base's first `from` entries;
+- `viewDelta`: the `changed`, `removed`, `ledgers` and `carried` reply fields
+  (`planningAdmission`, `practiceMetrics`, `timeline`), plus `removedCells`
+  (`added`, `dropped`) when `removed` changed.
+
+The renderer rebuilds the complete response before any check or consumer reads
+it. Unchanged fields stay the base's own objects, and the view gains
+non-enumerable `changedFields`. Anything else gets a full reply with a new
+token. That includes another token, a request in between (`flush_before` drops
+the base), a reconnect (tokens carry a random per-session nonce), another case
+or episode, a subclassed or resident engine, or a ledger whose prefix is not the
+base's. A client that does not send `viewBase` gets the same replies as before.
+Saved packages are unchanged.
+
+The bridge does not build what it will not send. It compares each top-level
+state key of the new state with the base engine's (identity first, then value:
+0.2–0.4 ms). It then omits from `SurgicalEngine.view` every field whose audited
+state keys did not change, when the scene, guards and scenario declarations are
+the same objects. These are the direct state copies, `scene`, `catalog`,
+`protection`, `brainShiftV1`, `moved`, `deformation` and
+`originalTargetResidualMm3`. Other fields are built and compared with the
+client's value; only unequal ones are sent. The step forks the cached engine
+(1.8 ms, against 42 ms for `clone()`). It passes `step()` the previous step's
+own state id under the bridge's sole-writer flag, and reuses the step's metrics
+for the view. `step()` now runs inside `native_backend.action_scope` for every
+caller. Exactness checks:
+
+- a 40-step generated-case test with removal, bleeding, mapping, a refusal and
+  injury (`tests/test_surgical_view_delta.py`);
+- every step of the 27-step late-state probe (`delta/probe-verify.log`): the
+  rebuilt view equals, field for field, the view built without deltas;
+- frozen workloads A, B and D: every recorded state id is unchanged.
+
+Headless, late state, revision 2 at 40 Hz, median of 18 held steps
+(`delta/time-1.log` before, `delta/probe-delta-3.log` after): bridge dispatch
+fell from 399 to 159 ms. The engine step fell from 119 to 91 ms (one digest
+instead of two). The reply fell from 5.71 to 0.18 MB, and encoding from 64 to
+2.3 ms.
+
+Hidden harness after the change (`delta/live/`, `run-arms.sh`,
+`summary.json`), same protocol as above. Every held tick was a delta reply
+(32 of 32 per arm). Values are median / p95 ms. The "before" rows are the table
+above, taken before both this change and the viewer's incremental admission
+(`76d83641`). Its transport column did not include the main-to-renderer IPC.
+
+| Arm, size | Engine | View + encode | Transport | Main → renderer | Merge | Reply MB | Beyond engine | Held tick input-to-visible |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Legacy, 1440 × 900, before | 110 / 129 | 397 / 490 | 36 / 46 | — | — | 5.7 | — | 1,077 / 1,279 |
+| Legacy, 1440 × 900 | 72 / 130 | 71 / 107 | 4.1 / 5.3 | 14.6 / 25.3 | < 0.1 | 0.60 | 90 / 127 | 203 / 244 |
+| R2 40 Hz, 1440 × 900, before | 105 / 117 | 373 / 393 | 32 / 37 | — | — | 5.7 | — | 1,010 / 1,089 |
+| R2 40 Hz, 1440 × 900 | 76 / 97 | 59 / 100 | 2.1 / 2.8 | 5.7 / 14.5 | < 0.1 | 0.14 | 67 / 109 | 184 / 224 |
+| Legacy, 1050 × 720, before | 96 / 132 | 357 / 376 | 32 / 35 | — | — | 5.7 | — | 989 / 1,021 |
+| Legacy, 1050 × 720 | 72 / 130 | 70 / 108 | 4.0 / 5.4 | 14.6 / 25.3 | < 0.1 | 0.60 | 90 / 126 | 203 / 234 |
+| R2 40 Hz, 1050 × 720, before | 103 / 156 | 362 / 391 | 35 / 36 | — | — | 5.7 | — | 1,018 / 1,119 |
+| R2 40 Hz, 1050 × 720 | 80 / 87 | 60 / 104 | 2.2 / 2.8 | 5.9 / 15.2 | < 0.1 | 0.14 | 69 / 112 | 184 / 223 |
+
+Response to fence is now 39–52 ms (median). The held sequences ran
+0.32–0.34 simulated seconds per wall second end to end, against 0.08–0.09
+before. The engine alone ran 1.24–1.25. That is 4.0–4.2 substeps per wall
+second, and 13.4 world ticks per wall second at 40 Hz. Trusted clicks and hold
+starts were 409 / 1,100 ms (revision 2) and 916–926 / 3,423–3,511 ms (legacy).
+Rendering while stepping was 52–53 fps for revision 2 and 65–69 fps for legacy.
+
+Gates:
+
+- **Reply under 0.3 MB:** met for revision 2. Not met for legacy:
+  `vesselLumenV1` (0.49 MB) changes on every legacy held step, so it is sent
+  whole.
+- **View, encode, transport and merge under 40 ms median and 60 ms p95 beyond
+  the engine step:** not met (67–90 / 109–127 ms).
+- **Held-tick input-to-visible under 100 ms p95:** not met (223–244 ms).
+
+The remaining Python time is the fields that are rebuilt every step and then
+compared. On the late state these are `displayFieldPoolsV1` (14 ms),
+`vesselLumenV1` (13 ms; it reads `vascularGraphV1`, which changes on every held
+step), the physics descriptor (9 ms) and the `operativeExposureV1` summary
+(7 ms). The display fields take another 6 ms. Skipping those would need audited
+dependencies inside the lumen, pool and exposure modules. Each held tick still
+waits for its accepted frame before the next request.
 
 ### EDEN1277 operative material queries on November 28
 
