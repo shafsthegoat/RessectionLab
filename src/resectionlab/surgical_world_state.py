@@ -54,6 +54,7 @@ from __future__ import annotations
 import importlib
 import itertools
 import math
+from contextlib import contextmanager
 
 import numpy as np
 
@@ -64,7 +65,7 @@ NATIVE = 'world-tick-native'
 
 _module = [None, False]
 _tags = itertools.count(1)
-_counters = {'nativeTicks': 0, 'referenceTicks': 0, 'memoMisses': 0, 'kernelMisses': 0}
+_counters = {'nativeTicks': 0, 'referenceTicks': 0, 'memoMisses': 0, 'kernelMisses': 0, 'scopes': 0}
 
 
 def native_module():
@@ -120,6 +121,48 @@ def tables(scene):
     if found is None:
         found = scene.__dict__['_world_state_tables'] = SceneTables(scene)
     return found
+
+
+PIN = 'occupancy-scope'
+
+
+@contextmanager
+def unchanged_world(engine):
+    """Scope in which the engine's occupancy inputs cannot change: one keyed owner answers every query.
+
+    The caller guarantees that no writer runs inside the scope (the scopes are
+    the broad-phase query of a free-flight run and the shaft recheck of a
+    world tick up to its first injury admission, which calls ``release``).
+    The first ``occupancy()`` inside builds or validates the owner with the
+    full key exactly as before; later calls return that owner for the same
+    state object without re-deriving the key. Replacing ``engine.state``
+    ends the pin implicitly. Revision 2 only (``active``); nested scopes join
+    the outer one. ``RESECTIONLAB_REFERENCE_PATHS=occupancy-scope`` keys every
+    call; ``RESECTIONLAB_VERIFY_OCCUPANCY_PIN=1`` re-keys every pinned answer
+    and raises if the owner would differ.
+    """
+    previous = engine.__dict__.get('_occupancy_pin')
+    if (not active(engine) or reference_paths.use_reference(PIN)
+            or (previous is not None and previous[0] is engine.state)):
+        yield
+        return
+    # A pin copied with an engine fork names the parent's state and is inert here.
+    engine.__dict__['_occupancy_pin'] = [engine.state, None]
+    _counters['scopes'] += 1
+    try:
+        yield
+    finally:
+        if previous is None:
+            engine.__dict__.pop('_occupancy_pin', None)
+        else:
+            engine.__dict__['_occupancy_pin'] = previous
+
+
+def release(engine):
+    """End the current unchanged-world scope's pin (a writer is about to run inside it)."""
+    pin = engine.__dict__.get('_occupancy_pin')
+    if pin is not None:
+        pin[0] = None
 
 
 def owner_tag(owner):

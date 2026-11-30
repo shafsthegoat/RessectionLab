@@ -120,9 +120,67 @@ def world_tick(engine, key):
     brain.tick(engine, dt)
     if suction_traction.enabled(engine):
         events.extend(suction_traction.after_tick(engine, key))
-    engine.occupancy()
-    if engine.state.get('deformation'):
-        removed_before = len(engine.state['removed'])
+    from . import surgical_world_state as world_state
+    removed_before = None
+    with world_state.unchanged_world(engine):
+        # No writer runs here before the first shaft admission (which releases the pin).
+        engine.occupancy()
+        if engine.state.get('deformation'):
+            removed_before = len(engine.state['removed'])
+            _shaft_recheck(engine, dt)
+    if removed_before is not None and len(engine.state['removed']) != removed_before:
+        events.extend(suction_traction.reconcile_late_removal(engine))
+    vessel.tick(engine, dt)
+    tick_fields(engine, dt)
+    state['ticks'] += 1
+    return events
+
+
+def _shaft_plan(engine, items):
+    """Envelopes of each slot in ``items`` and the contacts of every shaft envelope, in one batched query.
+
+    ``touched`` is a pure query, so evaluating every shaft envelope of an
+    unchanged state at once gives exactly the contacts the per-envelope loop
+    would read. One ``touched_many`` builds the occupancy key once instead of
+    once per envelope, and the vessel-lumen wall geometry is derived once per
+    section (``unchanged_state``) instead of once per capsule.
+    """
+    from contextlib import nullcontext
+    from .surgical_motion import envelopes
+    from . import surgical_world_state as world_state
+    plan, queries, owners = {}, [], []
+    for shaft_key, shaft_slot in items:
+        rows = list(envelopes(engine.tools[shaft_slot['instrument']], engine.parameters(shaft_slot),
+                              shaft_slot['position'], shaft_slot['quaternion']))
+        plan[shaft_key] = rows
+        for index, (a, b, radius, part) in enumerate(rows):
+            if part == 'shaft':
+                queries.append((a, b, radius)); owners.append((shaft_key, index))
+    scope = nullcontext()
+    if 'vesselLumenV1' in engine.state:
+        from .surgical_vessel_lumen import unchanged_state
+        scope = unchanged_state(engine)
+    with scope:
+        found = engine.touched_many(tuple(queries)) if queries else ()
+    return plan, dict(zip(owners, found, strict=True))
+
+
+def _shaft_recheck(engine, dt):
+    """The post-deformation shaft recheck of revision 1's substep, on one batched query per tick.
+
+    Exactly the per-envelope loop: slots in state order, each slot's own held
+    cells and envelopes taken when its turn comes, ``touched`` per shaft
+    envelope. The contacts are read from one batched query of the unchanged
+    state; an admission can change the state (injury mode records, removes or
+    displaces), so after one every later envelope is queried afresh, as the
+    loop would. ``RESECTIONLAB_REFERENCE_PATHS=shaft-recheck`` runs the loop.
+    """
+    from . import reference_paths
+    from . import surgical_injury as injury
+    from . import surgical_world_state as world_state
+    from .surgical_motion import envelopes
+    if reference_paths.use_reference('shaft-recheck'):
+        world_state.release(engine)
         for shaft_key, shaft_slot in engine.state['slots'].items():
             own_held = engine._shaft_held_cells(shaft_key)
             shaft_tool = engine.tools[shaft_slot['instrument']]
@@ -132,12 +190,29 @@ def world_tick(engine, key):
                 if pressed:
                     injury.admit(engine, 'POST_DEFORMATION_SHAFT_COLLISION:' + shaft_key, pressed,
                                  shaft_key, 'inspect', dt, engine.parameters(shaft_slot))
-        if len(engine.state['removed']) != removed_before:
-            events.extend(suction_traction.reconcile_late_removal(engine))
-    vessel.tick(engine, dt)
-    tick_fields(engine, dt)
-    state['ticks'] += 1
-    return events
+        return
+    slots = engine.state['slots']
+    plan = contacts = None
+    for position, (shaft_key, shaft_slot) in enumerate(slots.items()):
+        own_held = engine._shaft_held_cells(shaft_key)
+        if plan is None:
+            plan, contacts = _shaft_plan(engine, list(slots.items())[position:])
+        rows = plan[shaft_key]
+        for index, (a, b, radius, part) in enumerate(rows):
+            if part != 'shaft':
+                continue
+            cells = contacts.get((shaft_key, index)) if contacts is not None else None
+            if cells is None:
+                cells = engine.touched(a, b, radius)
+            pressed = set(cells) - own_held
+            if pressed:
+                world_state.release(engine)
+                injury.admit(engine, 'POST_DEFORMATION_SHAFT_COLLISION:' + shaft_key, pressed,
+                             shaft_key, 'inspect', dt, engine.parameters(shaft_slot))
+                # The state may have changed: no precomputed contact is valid now.
+                contacts = None
+        if contacts is None:
+            plan = None
 
 
 def _post_checks(engine):
@@ -449,11 +524,26 @@ def run_trajectory(engine, key, op, segments, active, duration, total, articulat
     dt = duration / total
     flight = _flight_allowed(engine, key, op, active, articulate)
     world = engine.state[FIELD]
+    from . import surgical_rollback_journal as rollback_journal
+    from . import surgical_world_state as world_state
+    # Sparse rollback copies and a redo journal (surgical_rollback_journal);
+    # the reference keeps one copy per substep and per free-flight run.
+    journal = rollback_journal.Journal(engine) if rollback_journal.enabled(shared_rollback) else None
 
     def checkpoint():
+        if journal is not None:
+            journal.before()
+            return None, ()
         if shared_rollback:
             return se._shared_ledger_checkpoint(engine.state)
         return se._microstep_checkpoint(engine.state), ()
+
+    def roll_back(old, restore):
+        if journal is not None:
+            journal.rollback()
+            return
+        engine.state = old
+        se._restore_ledgers(restore)
 
     def stop_now(error):
         code = str(error).split(':', 1)[0]
@@ -461,29 +551,35 @@ def run_trajectory(engine, key, op, segments, active, duration, total, articulat
                 or engine._cranial_access is not None
                 or code.startswith(('CRANIAL_ACCESS_', 'CRANIOTOMY_', 'BONE_FLAP_', 'VESSEL_WALL_SWEEP_')))
 
-    def narrow(p, quat):
-        nonlocal done, reason, contact_position
-        if check is not None: se._checked_operation(check)
-        old, restore = checkpoint()
+    def substep(p, quat, index):
+        """One narrow-phase substep, the ``index``-th of the action (also its journal replay)."""
         try:
             if articulate and engine._operative:
                 engine._operative_prior_jaw = (key, engine.parameters(engine.state['slots'][key])['jawOpeningMm'])
             if articulate:
                 engine.state['slots'][key]['parameters']['jawOpeningMm'] = (
-                    jaw_target if done + 1 == total else previous_jaw + (jaw_target - previous_jaw) * (done + 1) / total)
-            delta_events = engine._substep(key, op, p, quat, active, dt)
+                    jaw_target if index + 1 == total else previous_jaw + (jaw_target - previous_jaw) * (index + 1) / total)
+            return engine._substep(key, op, p, quat, active, dt)
+        finally:
+            if articulate and engine._operative:
+                engine.__dict__.pop('_operative_prior_jaw', None)
+
+    def narrow(p, quat):
+        nonlocal done, reason, contact_position
+        if check is not None: se._checked_operation(check)
+        old, restore = checkpoint()
+        try:
+            delta_events = substep(p, quat, done)
         except ValueError as error:
             if check is not None: se._checked_operation(check)
             if stop_now(error):
                 raise
-            engine.state = old
-            se._restore_ledgers(restore)
+            roll_back(old, restore)
             reason = str(error)
             contact_position = p.tolist()
             return False
-        finally:
-            if articulate and engine._operative:
-                engine.__dict__.pop('_operative_prior_jaw', None)
+        if journal is not None:
+            journal.record(lambda index=done: substep(p, quat, index))
         events.extend(delta_events)
         done += 1
         _flight_counters['narrowSubsteps'] += 1
@@ -515,23 +611,27 @@ def run_trajectory(engine, key, op, segments, active, duration, total, articulat
                 stop += 1
             run = poses[j:stop + 1]
             first, sweeps = len(run), []
-            if _others_clear(engine, key):
-                slot = engine.state['slots'][key]
-                first, sweeps = _first_contact(engine, key, run, {'position': slot['position'], 'quaternion': slot['quaternion']})
-                _flight_counters['broadQueries'] += 1
-            else:
-                first = 0
+            with world_state.unchanged_world(engine):
+                # The broad phase only queries: one keyed occupancy owner serves it all.
+                if _others_clear(engine, key):
+                    slot = engine.state['slots'][key]
+                    first, sweeps = _first_contact(engine, key, run, {'position': slot['position'], 'quaternion': slot['quaternion']})
+                    _flight_counters['broadQueries'] += 1
+                else:
+                    first = 0
             if first:
                 old, restore = checkpoint()
+                ticks_before = engine.state[FIELD]['ticks']
                 try:
                     events_before = len(events)
                     events.extend(_free_flight(engine, key, op, run[:first], sweeps[:first], dt, check))
                 except ValueError:
                     # Any refusal inside free flight replays the run through the
                     # narrow phase, which stops (or raises) exactly as revision 1.
+                    # (``world`` keeps naming the pre-rollback clock dict, as it
+                    # always has; it only shapes how later runs are split.)
                     if check is not None: se._checked_operation(check)
-                    engine.state = old
-                    se._restore_ledgers(restore)
+                    roll_back(old, restore)
                     del events[events_before:]
                     _flight_counters['replays'] += 1
                     for p, quat in run[:first]:
@@ -539,6 +639,11 @@ def run_trajectory(engine, key, op, segments, active, duration, total, articulat
                             break
                     j += first
                     continue
+                if journal is not None:
+                    # A free-flight run replays as itself; it costs its world ticks.
+                    journal.record(lambda poses=run[:first], swept=sweeps[:first]:
+                                   _free_flight(engine, key, op, poses, swept, dt, check),
+                                   1 + engine.state[FIELD]['ticks'] - ticks_before)
                 done += first
                 _flight_counters['freeSubsteps'] += first
                 j += first

@@ -12,6 +12,7 @@ import _operator as _removed_operator
 import hashlib
 import json
 import math
+import os
 import itertools
 from array import array
 from itertools import repeat as _strict_int_repeat
@@ -636,6 +637,10 @@ def _microstep_checkpoint(state, _seed=None):
 
 _STOCK_MICROSTEP_CHECKPOINT = _microstep_checkpoint
 
+# Verification of unchanged-world scopes: every pinned occupancy answer is
+# re-keyed and must be the same owner (tests and RESECTIONLAB_VERIFY_OCCUPANCY_PIN=1).
+_occupancy_pin_verify = [os.environ.get('RESECTIONLAB_VERIFY_OCCUPANCY_PIN', '') not in ('', '0')]
+
 
 def _append_only_ledgers(state):
     """State lists the engine only ever appends to.
@@ -910,10 +915,34 @@ class SurgicalEngine:
             if result is not None:
                 return result
         other = copy.copy(self)
-        other.state = _copy_engine_data(self.state)
-        other.actions = _copy_engine_data(self.actions)
-        other.history = _copy_engine_data(self.history)
+        # A real-head state is declined whole by the bounded native copy (its
+        # size, a few NumPy scalars), which sent all of it through the Python
+        # reference copy (about 60 ms late in the operation). The split copy
+        # rebuilds the same containers with the same memo and offers each child
+        # to the native copy; the result is the reference result.
+        detach = (_copy_engine_data_split if _engine_copy_hooks_unchanged()
+                  and not reference_paths.use_reference('clone-split') else _copy_engine_data)
+        other.state = detach(self.state)
+        other.actions = detach(self.actions)
+        other.history = detach(self.history)
         return other
+
+    def fork(self):
+        """A cheap engine fork: detached for every engine transition and every container edit.
+
+        Every mutable container of the state is copied; the entries of the
+        three append-only ledgers (``_append_only_ledgers``: observations,
+        injury events, navigation readings) and of the committed ``actions``
+        and ``history`` are shared, because the engine only ever appends a
+        freshly built entry and never edits one. Each ledger is its own list
+        in each engine, so appends, truncation and replacement in either stay
+        its own, and a step, rollback or field edit of either never shows in
+        the other. Editing a shared ledger entry in place is the one edit a
+        fork does not detach; use ``clone()`` for a fully detached editable
+        copy. Scene data (labels, prepared tables, the occupancy memo) is per
+        scene and shared by both, as for any engine of that scene.
+        """
+        return self._transition_clone()
 
     def _transition_clone(self):
         """Transactional state copy with append-only committed ancestry.
@@ -943,6 +972,19 @@ class SurgicalEngine:
         return other
 
     def occupancy(self):
+        # An unchanged-world scope (surgical_world_state.unchanged_world, revision 2
+        # only) pins the first owner built inside it to this exact state object;
+        # no writer runs inside such a scope, so the owner stays the keyed one.
+        pin = self.__dict__.get('_occupancy_pin')
+        if pin is not None and pin[0] is self.state:
+            if pin[1] is None:
+                pin[1] = self._keyed_occupancy()
+            elif _occupancy_pin_verify[0] and self._keyed_occupancy() is not pin[1]:
+                raise RuntimeError('OCCUPANCY_PIN_STALE')
+            return pin[1]
+        return self._keyed_occupancy()
+
+    def _keyed_occupancy(self):
         changes = {'holds': self.state['holds'], **({'detachedFragments': self.state['detachedFragments']} if 'detachedFragments' in self.state else {}), **({'deformation': self.state['deformation']} if 'deformation' in self.state else {})}
         if 'brainShiftV1' in self.state:
             changes['brainShiftV1'] = self.state['brainShiftV1']
