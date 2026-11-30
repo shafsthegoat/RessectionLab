@@ -30,6 +30,7 @@ import {tractColor} from './tractDisplay.ts';
 import {bindToBody, clipSheet, compactPart, directionToVoxel, fillSmallHoles, foldVertices, hingeFoldProfile, kerfWall, normalsToVoxel, PlanarLoop, partAttribute, rasToVoxel, sheetEdgeWall, splitSheet, transportVertices, voxelToRas,
   type BodyBinding, type HingeFold, type MeshPart} from './sourceSurfaceGeometry.ts';
 import {boneSurfaceFinish, cutFaceFinish, duraSheetFinish, type CutFaceKind} from './sourceCutFace.ts';
+import {POOL_SURFACE_MIN_CELLS} from './surgicalFieldOptics.ts';
 import {bleedingFilms, cavityDepths, cavityMouthTop, cavityTissueClass, cavityWallFinish, CAVITY_TISSUE_COLORS, type CavityTissue, type OozeSite} from './cavityWallFinish.ts';
 import {ScalpIncision} from './scalpIncision.ts';
 import {alignChain, contourChains, orientTriangles, smoothContour, triangulatePolygon, zipper} from './boneCutMesh.ts';
@@ -2154,16 +2155,34 @@ export class OperativeSourceScene {
     const key = JSON.stringify([view.stateId, Object.keys(ooze).length, gravity]);
     if (key === films.key) return;
     films.key = key;
+    // Each site's rate: the engine's ooze law is a per-area rate (`tumourOozeMm3PerSecondPerMm2`), so the
+    // recorded field rate is shared among the active sites by their recorded open area.
+    const rows = Object.entries(ooze).map(([cell, row]) => [cell, row as number[]] as const);
+    const openArea = rows.reduce((sum, [, row]) => sum + (row[1] > 0 && !row[3] ? row[1] : 0), 0);
+    const fieldRate = view.vesselBleedingV1?.rateMm3PerSecond ?? 0;
+    // The drawn pools' free surfaces (mm along the upward unit): a rivulet runs down to the highest one below it.
+    const pools = view.displayFieldPoolsV1, up = pools?.gravityRasUnit ? new THREE.Vector3(...pools.gravityRasUnit).negate().normalize() : null;
+    const surfaces = (pools?.pools ?? []).filter(p => p.cells >= POOL_SURFACE_MIN_CELLS && Number.isFinite(p.freeSurfaceHeightMm)).map(p => p.freeSurfaceHeightMm);
+    const A = this.affine, ras = new THREE.Vector3();
     const sites: OozeSite[] = [];
-    for (const [cell, row] of Object.entries(ooze)) {
-      const [, area, source, stopped, , emitted] = row as number[];
+    for (const [cell, row] of rows) {
+      const [, area, source, stopped] = row;
       const removedCell = Number(cell);
       // Active as the engine counts it (open area, not stopped); a stopped site keeps its mark (the engine
       // zeroes its area when it stops it); a site that dried out on its own leaves nothing.
       if (!Number.isSafeInteger(removedCell) || !Number.isSafeInteger(source) || !(area > 0 || stopped)) continue;
       // The site is the exposed face between the source (retained) cell and the removed cell.
       const a = sourceVoxel(source, this.shape), b = sourceVoxel(removedCell, this.shape);
-      sites.push({point: [0, 1, 2].map(i => (a[i] + b[i]) / 2), active: !stopped && area > 0, rate: emitted, stop: stopped});
+      const point = [0, 1, 2].map(i => (a[i] + b[i]) / 2), active = !stopped && area > 0;
+      let runMm: number | undefined;
+      if (active && up && surfaces.length) {
+        ras.set(A[0][0] * point[0] + A[0][1] * point[1] + A[0][2] * point[2] + A[0][3], A[1][0] * point[0] + A[1][1] * point[1] + A[1][2] * point[2] + A[1][3],
+          A[2][0] * point[0] + A[2][1] * point[1] + A[2][2] * point[2] + A[2][3]);
+        // The pool whose level is nearest the site's height (a site under a level is submerged: runMm < 0).
+        const h = ras.dot(up);
+        runMm = surfaces.reduce((best, s) => Math.abs(h - s) < Math.abs(best) ? h - s : best, Infinity);
+      }
+      sites.push({point, active, rate: active && openArea > 0 ? fieldRate * area / openArea : 0, stop: stopped, ...(runMm === undefined ? {} : {runMm})});
     }
     // Gravity of the declared patient position (the engine's shift direction); else into the opening.
     const down = gravity ? directionToVoxel(gravity as Point3, this.affine) : this.outwardVoxel.map(v => -v);

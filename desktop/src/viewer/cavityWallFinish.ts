@@ -14,9 +14,17 @@
  *   dark-brown patch (`clotFilm`). Nothing is drawn where the engine reports no site. */
 import * as THREE from 'three';
 
-/** An engine ooze site: where, whether still bleeding, how much it has emitted, and how it was stopped
- * (`vesselBleedingV1` stop code: 1 bipolar, 2 haemostatic lining, 3 tamponade; 0 or absent: not stopped). */
-export type OozeSite = {point: readonly number[]; active: boolean; rate: number; stop?: number};
+/** An engine ooze site: where, whether still bleeding, its current rate (mm³/s), how it was stopped
+ * (`vesselBleedingV1` stop code: 1 bipolar, 2 haemostatic lining, 3 tamponade; 0 or absent: not stopped) and,
+ * when a recorded pool lies below it, how far (mm along gravity) its rivulet runs down the wall to that pool's
+ * free surface (0 or less: the site is under the liquid; absent: no pool below). */
+export type OozeSite = {point: readonly number[]; active: boolean; rate: number; stop?: number; runMm?: number};
+/** Site rate (mm³/s) drawn at full strength; slower sites draw fainter films (from 45 %). */
+export const OOZE_FULL_RATE_MM3_PER_S = .012;
+/** Transmittance of a fresh film of whole blood 0.05 mm thick, down and back (Beer-Lambert with the field
+ * optics' whole-blood absorption, 0.35, 26 and 30 per mm), and its own backscatter: fresh ooze on a pale wall
+ * reads bright red, the tissue showing through. */
+export const FRESH_FILM_TRANSMITTANCE = [.966, .074, .05] as const, FRESH_FILM_BACKSCATTER = [.04, .002, .002] as const;
 /** Strength of the mark a stopped site leaves: coagulation (bipolar) blanches and chars the bed; a lining
  * covers it (drawn as its own sheet); tamponade leaves only a faint pressed paleness (no char). */
 export const STOP_MARK: Record<number, number> = {1: 1, 2: .3, 3: .3};
@@ -94,10 +102,13 @@ export function bleedingFilms(positions: Float32Array, sites: readonly OozeSite[
         }
         active += weight;
         const along = d.dot(g), across = Math.sqrt(Math.max(0, dist2 - along * along));
-        const strength = Math.min(1, .55 + .15 * Math.log1p(Math.max(0, s.rate)));
+        const strength = Math.min(1, .45 + .55 * Math.max(0, s.rate) / OOZE_FULL_RATE_MM3_PER_S);
         const spot = Math.exp(-dist2 / (OOZE_SPOT_MM * OOZE_SPOT_MM));
-        // Downhill only (along gravity), thinning and fading with run length.
-        const streak = along > 0 ? Math.exp(-(across * across) / (OOZE_STREAK_HALF_WIDTH_MM * OOZE_STREAK_HALF_WIDTH_MM)) * Math.exp(-along / OOZE_STREAK_LENGTH_MM) : 0;
+        // Downhill only (along gravity). With a recorded pool below, the rivulet runs to its free surface and
+        // ends there (a submerged site has none); with no pool below it thins and fades with run length.
+        const lateral = along > 0 ? Math.exp(-(across * across) / (OOZE_STREAK_HALF_WIDTH_MM * OOZE_STREAK_HALF_WIDTH_MM)) : 0;
+        const streak = !lateral ? 0 : s.runMm === undefined ? lateral * Math.exp(-along / OOZE_STREAK_LENGTH_MM)
+          : s.runMm > 0 ? lateral * (1 - .35 * Math.min(1, along / s.runMm)) * smooth(s.runMm + .3, s.runMm, along) : 0;
         film = Math.max(film, strength * Math.max(spot, .8 * streak));
       }
     const sheen = smooth(OOZE_SHEEN_DENSITY * .4, OOZE_SHEEN_DENSITY * 2, active);
@@ -138,8 +149,10 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial) {
           diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.62,.52,.42)*shade,clot*.55);
           // Char flecks only where coagulated (a strong mark), never under a faint tamponade paleness.
           diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.2,.1,.06),clot*step(.8,wallNoise(vWallRest*4.7))*step(.5,clot));
-          // Fresh blood: a wet red film over the tissue, deeper red where it is thicker.
-          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.42,.035,.03)*(.75+.35*wallNoise(vWallRest*5.))*mix(1.,.8,blood),blood*.85);
+          // Fresh blood: a thin film of whole blood over the tissue (the tissue seen through it, bright red),
+          // slightly uneven in thickness.
+          vec3 fresh=diffuseColor.rgb*vec3(${FRESH_FILM_TRANSMITTANCE.map(v => v.toFixed(3)).join(',')})+shade*vec3(${FRESH_FILM_BACKSCATTER.map(v => v.toFixed(3)).join(',')});
+          diffuseColor.rgb=mix(diffuseColor.rgb,fresh*(.85+.25*wallNoise(vWallRest*5.)),blood*.9);
         }`)
         // Wet but not mirror-like: a roughness floor keeps highlights small and soft.
         .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
@@ -168,6 +181,6 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial) {
           #endif
         }`);
   };
-  material.customProgramCacheKey = () => key + '/cavity-wall-finish-v5';
+  material.customProgramCacheKey = () => key + '/cavity-wall-finish-v6';
   material.needsUpdate = true;
 }

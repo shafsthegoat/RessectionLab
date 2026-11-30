@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
-import {bleedingFilms, cavityDepths, cavityWallFinish, OOZE_STREAK_LENGTH_MM} from './cavityWallFinish.ts';
+import {bleedingFilms, cavityDepths, cavityWallFinish, OOZE_FULL_RATE_MM3_PER_S, OOZE_STREAK_LENGTH_MM} from './cavityWallFinish.ts';
 
 // A vertical wall (x = 0) sampled every 0.25 mm in y and z; gravity is -z.
 const wall = [];
@@ -16,6 +16,18 @@ test('an active ooze site is a glistening spot feeding a thin streak down the wa
   assert.ok(blood[at(0, -2 * OOZE_STREAK_LENGTH_MM / 1.5)] < blood[at(0, -2)]);
   assert.ok(blood[at(0, 1.5)] < .01 && blood[at(1.5, -2)] < .01);
   assert.ok(clot.every(v => v === 0));
+});
+
+test('a rivulet runs from an active site down to the recorded pool level and stops there; a submerged site has none', () => {
+  const {blood} = bleedingFilms(positions, [{point: [0, 0, 0], active: true, rate: OOZE_FULL_RATE_MM3_PER_S, runMm: 6}], [0, 0, -1]);
+  // Still wet 5 mm down (past the free-standing streak's fade), dry under the pool's level.
+  assert.ok(blood[at(0, -5)] > .4, String(blood[at(0, -5)]));
+  assert.ok(blood[at(0, -7)] < .01);
+  const under = bleedingFilms(positions, [{point: [0, 0, 0], active: true, rate: OOZE_FULL_RATE_MM3_PER_S, runMm: -2}], [0, 0, -1]).blood;
+  assert.ok(under[at(0, 0)] > .5 && under[at(0, -2)] < .01, 'only the spot at the site under the liquid');
+  // A slower site draws a fainter film.
+  const slow = bleedingFilms(positions, [{point: [0, 0, 0], active: true, rate: OOZE_FULL_RATE_MM3_PER_S / 10, runMm: 6}], [0, 0, -1]).blood;
+  assert.ok(slow[at(0, -3)] < .7 * blood[at(0, -3)]);
 });
 
 test('a stopped site is a small dull patch, not a streak; no site draws nothing', () => {
