@@ -349,3 +349,21 @@ def test_real_checkpoint_substeps_have_identical_state_ids(recorded, name):
     for field in ('fluid', 'debris', 'vesselBleedingV1', 'deformationModel', 'fluidEscapedMm3', 'debrisMm3'):
         if field in reference_engine.state:
             identical(reference_engine.state[field], optimised_engine.state[field], field)
+
+
+def test_shifted_occupancy_dense_values_equal_sparse_queries(realism):  # noqa: F811
+    engine = brain_shift_tests.settled_engine(realism)
+    owner = engine.occupancy()
+    assert isinstance(owner, surgical_brain_shift.ShiftedOccupancy)
+    size = len(owner.labels)
+    rng = np.random.default_rng(1)
+    queries = [rng.integers(0, size, 1000), np.arange(size), rng.integers(0, size, (7, 9)),
+               np.array([size - 1, 0, 0]), np.array([-1, 3]), np.zeros(0, np.int64)]
+    for ids in queries:  # The second query builds the dense array; the fourth reads it; -1 stays sparse.
+        result = owner.values_many(ids)
+        expected = owner._values(np.asarray(ids, dtype=np.int64))
+        assert result.dtype == expected.dtype == np.int64 and result.shape == expected.shape
+        assert np.array_equal(result, expected)
+    assert owner._dense is not None
+    for cell in rng.integers(0, size, 200).tolist():
+        assert owner.values_many([cell])[0] == owner[cell]

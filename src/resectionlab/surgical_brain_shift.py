@@ -666,6 +666,8 @@ class ShiftedOccupancy(MaterialOccupancy):
         # The override mapping is built once by occupancy() and never edited.
         self._moved_keys = np.array(sorted(self.moved), dtype=np.int64)
         self._moved_owners = np.array([self.moved[int(k)] for k in self._moved_keys], dtype=np.int64)
+        self._queried = 0
+        self._dense = None
 
     @property
     def memberships(self):
@@ -729,6 +731,21 @@ class ShiftedOccupancy(MaterialOccupancy):
         ids = np.asarray(ids, dtype=np.int64)
         if reference_paths.use_reference('occupancy-lookup'):
             return np.array([self[cell] for cell in ids.ravel().tolist()], dtype=np.int64).reshape(ids.shape)
+        if not ids.size:
+            return self._values(ids)
+        # Every input of _values is fixed at construction, so once this owner
+        # has answered as many cells as the grid holds, its whole value array
+        # (one _values pass) is cheaper than further sparse passes. Amortised,
+        # this at most doubles the lookup work of a short-lived owner.
+        dense = self._dense
+        if dense is None:
+            self._queried += ids.size
+            if self._queried >= len(self.labels):
+                every = self._values(np.arange(len(self.labels), dtype=np.int64))
+                self._dense = dense = (every.astype(np.int32) if not len(every) or every.max() < 2**31
+                                       else every)
+        if dense is not None and ids.min() >= 0 and ids.max() < len(dense):
+            return dense[ids].astype(np.int64)
         return self._values(ids)
 
     def material_ids(self, indices):
