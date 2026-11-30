@@ -40,6 +40,14 @@ study keeps eight synthetic targets separate from its healthy anatomy.
 
 ## Operative realism gap ledger
 
+**Paused on November 30, 2026.** The owner paused this work to speed up the engine first: a cold replay of the
+recorded 1,897-action operation takes more than four hours. The operation is incomplete: 22.7 percent of the tumour is
+removed, haemostasis is recorded to action 1,897, and the engine's readiness law refuses closure. No gap below has been
+accepted or deferred by the owner, and the final films, latency gate and attending review have not been run. The
+[resume guide](operative-rehearsal-resume.md) gives the exact state, the gap ledger as of the pause, the specified next
+engine batch, the engine-speed evidence and where the files are. The dated ledgers below record earlier iterations and
+are true only of the runs they name.
+
 Work on branch `shaf/surgical-realism` aims at one complete, realistic rehearsal,
 positioning to closure. The needs it serves (N1–N7) are listed in the
 [surgeon rehearsal guide](surgeon-rehearsal.md#what-the-surgeon-needs-the-night-before).
