@@ -11,7 +11,7 @@ from types import MappingProxyType
 import numpy as np
 from .core import CaseData, SourceRef, freeze_json, thaw_json, semantic_digest
 from .surgical_scene import from_case, engineering_scene
-from .surgical_engine import SurgicalEngine, _detached
+from .surgical_engine import SCHEMA as ENGINE_SCHEMA, SurgicalEngine, _detached
 from . import surgical_practice as practice
 from .surgical_replay_cache import SurgicalReplayCache
 
@@ -397,7 +397,76 @@ def field_blood_fraction_display(view):
             'provenance': 'fluid ledger: deposited blood over all fluid added this case; assumes the pool is uniformly mixed'}
 
 
+def stepping_display(engine):
+    """The declared stepping law of this state, or None for the legacy revision-1 reference law."""
+    from . import surgical_world_clock as world_clock
+    declared = engine.state.get(world_clock.FIELD)
+    if not declared:
+        return None  # The legacy law; the desktop labels its absence as revision 1.
+    return {'schema': 'resectionlab.stepping-model.v1', 'revision': declared['revision'],
+            'worldClockHz': declared['rateHz'], 'worldTicks': declared['ticks'],
+            'label': f"Stepping revision {declared['revision']} · world clock {declared['rateHz']} Hz"}
+
+
+def _stepping_declaration(args):
+    """The ``configure`` action a new practice episode records first, or None for the legacy law."""
+    from . import surgical_world_clock as world_clock
+    revision, rate = args.get('steppingRevision'), args.get('worldClockHz')
+    if revision is None:
+        if rate is not None:
+            raise ValueError('A world-clock rate requires steppingRevision 2')
+        return None
+    if type(revision) is not int or revision != world_clock.REVISION:
+        raise ValueError('INVALID_STEPPING_REVISION')
+    if rate is not None and (type(rate) is not int or not 1 <= rate <= 1000):
+        raise ValueError('INVALID_WORLD_RATE')
+    return {'slot': 'left', 'operation': 'configure', 'steppingRevision': revision,
+            **({'worldClockHz': rate} if rate is not None else {})}
+
+
+def _resume_saved_engine(raw, scene_builder, resolve_branch_scene, check):
+    """An engine at the saved branch endpoint, built from its embedded checkpoint state with no replay.
+
+    Built as a verified-cache restore builds it (same scene, protection and stage contracts), but the
+    state is only checked against its own recorded identity: it is NOT replay-verified.
+    """
+    record = thaw_json(raw)
+    branch_id = record['branchId']
+    snapshot = record['branches'][branch_id]
+    saved = snapshot.get('checkpoint')
+    count = len(snapshot['actions'])
+    if (not isinstance(saved, dict) or saved.get('position') != count or saved.get('stateId') != snapshot['stateId']
+            or record.get('position') != count or not isinstance(saved.get('state'), dict)):
+        raise ValueError('SAVED_STATE_UNAVAILABLE: the saved branch has no embedded checkpoint state at its endpoint')
+    base_scene = scene_builder(record['mapping'])
+    scene = (resolve_branch_scene(base_scene, record, branch_id)
+             if record.get('cranialPlanningRoots') is not None else base_scene)
+    if snapshot.get('sceneId') != scene.identity or snapshot.get('schema') != ENGINE_SCHEMA:
+        raise ValueError('SAVED_STATE_UNAVAILABLE: the saved scene or engine version differs')
+    options = {}
+    if 'protectionContract' in snapshot:
+        from .surgical_rl_protection import restore_protection_contract
+        protection, config = restore_protection_contract(scene, snapshot['protectionContract'])
+        options = {'protection': protection, 'guard_config': config}
+    if 'cranialStagesContract' in snapshot:
+        options['cranial_stages'] = snapshot['cranialStagesContract']
+    if check is not None:
+        check()
+    engine = SurgicalEngine(scene, **options)
+    engine.state = saved.pop('state')
+    engine.actions = snapshot['actions']
+    engine.history = []
+    engine._legacy_guard_partial_actions = frozenset(snapshot.get('legacyGuardPartialActions', ()))
+    if engine.state_id != saved['stateId']:
+        raise ValueError('SAVED_STATE_IDENTITY_DIFFERS: the embedded state does not hash to its recorded id')
+    snapshot['checkpoint'] = {**saved, 'state': None}
+    return engine, record, base_scene
+
+
 def _with_display_fields(engine, view):
+    stepping = stepping_display(engine)
+    if stepping is not None:
+        view['steppingModelV1'] = stepping
     progress = cusa_progress_display(engine)
     if progress is not None:
         view['cusaProgressV1'] = progress
@@ -552,7 +621,64 @@ def _cranial_source_role(session, case):
     return 'DEVELOPMENT'
 
 
+def _pending_branch(engine, state_id):
+    """The branch record of an uncommitted interactive step: its actions and identity, no state snapshot."""
+    return {'schema': ENGINE_SCHEMA, 'sceneId': engine.scene.identity, 'actions': list(engine.actions),
+            'stateId': state_id, 'pendingCommit': True}
+
+
+def flush_pending_commit(session):
+    """Write the deferred snapshot of the last interactive practice step into the case archive.
+
+    Practice steps answer with the new view first; the full engine snapshot and the frozen archive are
+    written here, before any request other than another step or preview of the same episode
+    (desktop_bridge.BridgeSession.execute calls this first). Saving, seeking and reopening read the archive.
+    """
+    identity = session.__dict__.pop('surgical_pending_commit', None)
+    if identity is None:
+        return False
+    cached = getattr(session, 'surgical_sessions', {}).get(identity)
+    entry = getattr(session, 'cases', {}).get(identity)
+    if cached is None or entry is None or len(cached) < 4 or cached[3] is not entry.artifacts:
+        return False
+    engine, record = cached[1], cached[2]
+    branch = record['branches'].get(record['branchId'])
+    if not isinstance(branch, dict) or not branch.get('pendingCommit'):
+        return False
+    snapshot = engine.snapshot()
+    if snapshot['stateId'] != branch['stateId'] or len(snapshot['actions']) != len(branch['actions']):
+        raise ValueError('PRACTICE_COMMIT_DIFFERS: the cached engine moved past its displayed step')
+    record['branches'][record['branchId']] = snapshot
+    compact = {k: v for k, v in record.items() if k != 'timeline'}
+    entry.artifacts = MappingProxyType({**dict(entry.artifacts), ARTIFACT: freeze_json(compact)})
+    session.surgical_sessions[identity] = (cached[0], engine, record, entry.artifacts, *cached[4:])
+    return True
+
+
+def flush_before(session, operation, args):
+    """Flush a deferred practice commit unless this request is another step or preview of that episode."""
+    pending = session.__dict__.get('surgical_pending_commit')
+    interactive = (operation == 'surgicalRehearsal' and isinstance(args, dict)
+                   and args.get('command') in ('step', 'preview'))
+    if pending is not None and operation != 'inspectMaterialSection' and not (
+            interactive and args.get('caseHash') == pending):
+        flush_pending_commit(session)
+    if not interactive and operation != 'inspectMaterialSection':
+        session.__dict__.pop('surgical_step_identity', None)
+
+
 def dispatch(session, operation, args, request, progress):
+    flush_before(session, operation, args)
+    if operation == 'surgicalRehearsal' and isinstance(args, dict) and args.get('command') in ('step', 'preview'):
+        # One interactive action: the compiled backend's files are checked at its entry and exit
+        # (native_backend.action_scope); its loaded code and bindings are still checked at every call.
+        from . import native_backend
+        with native_backend.action_scope():
+            return _dispatch(session, operation, args, request, progress)
+    return _dispatch(session, operation, args, request, progress)
+
+
+def _dispatch(session, operation, args, request, progress):
     command_started = time.monotonic()
     from .desktop_bridge import BridgeError, _keys, _require_json_budget
     if operation == 'inspectMaterialSection':
@@ -688,9 +814,13 @@ def dispatch(session, operation, args, request, progress):
     if args.get('command') in {'step', 'preview'}:
         argument_keys.update({'expectedEpisodeId', 'guidedCueToken'})
     if args.get('command') == 'practice':
-        argument_keys = {'caseHash', 'command', 'expectedStateId', 'branchId', 'position', 'checkpointSeal'}
-    if args.get('command') in (practice.MANUAL_COMMANDS - {'inspectArchive'}) | {'practice'}:
+        argument_keys = {'caseHash', 'command', 'expectedStateId', 'branchId', 'position', 'checkpointSeal',
+                         'steppingRevision', 'worldClockHz'}
+    if args.get('command') == 'resumeSavedState':
+        argument_keys = {'caseHash', 'command', 'expectedStateId', 'steppingRevision', 'worldClockHz'}
+    if args.get('command') in (practice.MANUAL_COMMANDS - {'inspectArchive'}) | {'practice', 'resumeSavedState'}:
         argument_keys.add('practiceHistory')
+    stepping_declaration = _stepping_declaration(args) if args.get('command') in {'practice', 'resumeSavedState'} else None
     if 'practiceHistory' in args and args['practiceHistory'] != 'selected':
         raise ValueError('Unknown practice history display mode')
     if args.get('command') == 'inspect':
@@ -789,7 +919,8 @@ def dispatch(session, operation, args, request, progress):
                         and not (args.get('command') == 'inspect' and args.get('branchId') is not None))
         artifacts = entry.artifacts if hot_frame or hot_practice or args.get('command') in PREFIX_COMMANDS else thaw_json(entry.artifacts)
     command = args.get('command', 'inspect')
-    if command not in {'practice', 'create', 'inspect', 'inspectArchive', 'preview', 'step', 'recoverExit', 'undo', 'redo', 'seek', 'branch', 'selectBranch', 'reset', 'selectScene', 'plan', 'fullCase', 'attachProtection', 'reevaluateConsequences', 'generateApproaches', 'previewApproach', 'applyApproach', 'generateStrategies', 'previewStrategy', 'applyStrategy', 'analyzeStrategySensitivity',
+    resume_saved = command == 'resumeSavedState'
+    if command not in {'practice', 'resumeSavedState', 'create', 'inspect', 'inspectArchive', 'preview', 'step', 'recoverExit', 'undo', 'redo', 'seek', 'branch', 'selectBranch', 'reset', 'selectScene', 'plan', 'fullCase', 'attachProtection', 'reevaluateConsequences', 'generateApproaches', 'previewApproach', 'applyApproach', 'generateStrategies', 'previewStrategy', 'applyStrategy', 'analyzeStrategySensitivity',
                        'suggestPreparation','generatePreparations','previewPreparation','applyPreparation','seekFrame', *PREFIX_COMMANDS}:
         raise ValueError('Unsupported surgical command')
     study_replay = artifacts.get('nativeStudyReplay')
@@ -805,9 +936,11 @@ def dispatch(session, operation, args, request, progress):
     timing = getattr(request, 'rehearsal_timing', None)
     if timing is not None and raw is not None:
         timing.bind_source(raw.get('branchId'), raw.get('position'))
-    if command == 'practice' and (entry is None or not raw):
+    if command in {'practice', 'resumeSavedState'} and (entry is None or not raw):
         raise ValueError('Open a verified case checkpoint to start a separate practice episode.')
-    practice_child = raw is not None and ('practiceEpisodes' in raw or str(raw.get('branchId', '')).startswith('practice-'))
+    # A resumed saved state starts a new episode whatever the saved branch was.
+    practice_child = not resume_saved and raw is not None and (
+        'practiceEpisodes' in raw or str(raw.get('branchId', '')).startswith('practice-'))
     if (command in {'step', 'preview'} and (practice_child or 'expectedEpisodeId' in args)
             and (not practice_child or args.get('expectedEpisodeId') != raw['branchId'])):
         raise ValueError('The displayed practice episode changed. Refresh before applying another action.')
@@ -818,6 +951,11 @@ def dispatch(session, operation, args, request, progress):
             raise ValueError('This practice workspace contains only its own episode.')
         if command in {'step', 'preview'} and raw['position'] != len(raw['branches'][raw['branchId']]['actions']):
             raise ValueError('Return to the practice episode endpoint before applying another instrument action.')
+        resumed = getattr(session, 'surgical_saved_state_resumes', {}).get(identity)
+        if (resumed is not None and resumed['episodeId'] == raw['branchId']
+                and command in {'seek', 'seekFrame', 'undo', 'redo', 'selectBranch'}):
+            raise ValueError('SAVED_STATE_RESUME_NO_REPLAY: an episode resumed from a saved state has no verified '
+                             'history to seek; save it and reopen it to replay-verify its actions.')
     from .surgical_environment import (
         standardize, default_target_names, resolve_branch_scene, SCHEMA as ENVIRONMENT_SCHEMA)
     original_builder = scene_builder
@@ -979,6 +1117,12 @@ def dispatch(session, operation, args, request, progress):
         record = {'environmentSchema': ENVIRONMENT_SCHEMA, 'physicsProfile': copy.deepcopy(scene.properties['tissuePhysicsV2']), 'mapping': scene.regions, 'branches': {'main': engine.snapshot()}, 'branchId': 'main', 'position': 0, 'parents': {'main': None}, 'timeline': {'main': []}}
     elif raw is None:
         return None
+    elif resume_saved:
+        engine, record, base_scene = _resume_saved_engine(raw, scene_builder, resolve_branch_scene, request.check)
+        resumed_label = {'schema': 'resectionlab.saved-state-resume.v1', 'replayVerified': False,
+                         'sourceBranchId': record['branchId'], 'position': len(engine.actions),
+                         'stateId': engine.state_id,
+                         'label': 'Resumed from a saved state, not replay-verified'}
     elif admitted_bundle or admitted_native:
         # Microstep reads return before persistence and never mutate record or
         # the editable engine. Avoid copying the entire long archive twice.
@@ -1017,6 +1161,10 @@ def dispatch(session, operation, args, request, progress):
         engine, timeline = replay_cache.seek(full, record['branches'][record['branchId']], record['position'], check=request.check, include_history=True)
         _carry_open_labels(full, engine)
         record.setdefault('timeline', {})[record['branchId']] = timeline
+        # A replay-verified admission replaces any earlier resumed (unverified) label.
+        getattr(session, 'surgical_saved_state_resumes', {}).pop(identity, None)
+    if resume_saved:
+        command = 'practice'  # The resumed engine starts a new practice child below.
     def owner_for_branch(branch_id, current_engine):
         snapshot = record['branches'][branch_id]
         if snapshot['sceneId'] == current_engine.scene.identity:
@@ -1059,9 +1207,13 @@ def dispatch(session, operation, args, request, progress):
     # preview owns its transaction candidate and returns before persistence.
     pure_preview = (command == 'preview' and type(engine) is SurgicalEngine
                     and getattr(engine.preview, '__func__', None) is _NATIVE_PREVIEW)
-    if command not in cursor_commands and command != 'seekFrame' and not pure_preview:
+    known = getattr(session, 'surgical_step_identity', None)
+    # The previous step's own id of this cached, unmutated engine; anything else hashes the state.
+    known_state_id = known[2] if known is not None and known[0] == identity and known[1] is engine else None
+    if command not in cursor_commands and command != 'seekFrame' and not pure_preview and not resume_saved:
         engine = engine.clone()
-    if command not in ('create', 'inspect', 'selectScene') and args.get('expectedStateId') != engine.state_id:
+    if (command not in ('create', 'inspect', 'selectScene') and not resume_saved
+            and args.get('expectedStateId') != (known_state_id or engine.state_id)):
         raise BridgeError('SURGICAL_STATE_STALE', 'The scene changed. Refresh before applying this action.')
     if command in ('step', 'preview'):
         if 'guidedCueToken' in args:
@@ -1081,6 +1233,7 @@ def dispatch(session, operation, args, request, progress):
         raise ValueError('PLANAR_MANEUVER_ONLY: this opt-in scene admits only the declared blade actions and supported replay')
     outcome = None
     verified_display_state_id = None
+    deferred_commit = False
     indexed_practice = args.get('practiceHistory') == 'selected' and (practice_child or command == 'practice')
     unchanged_tool = False
     approach_preview = None
@@ -1182,8 +1335,28 @@ def dispatch(session, operation, args, request, progress):
             remember_frame(session, section_key, entry.artifacts, displayed)
         return result
     if command == 'practice':
-        record = practice.start(engine, record, identity, args, base_scene)
+        start_args = args
+        if resume_saved:
+            # The saved state is the parent checkpoint; it is sealed here, not by an earlier verified inspect.
+            binding = practice.source_binding(engine, identity, record['branches'][record['branchId']], record)
+            seal = practice.checkpoint(binding, record['branchId'], len(engine.actions), engine.state_id,
+                                       engine.actions)['checkpointSeal']
+            start_args = {'branchId': record['branchId'], 'position': len(engine.actions), 'checkpointSeal': seal}
+        record = practice.start(engine, record, identity, start_args, base_scene)
         practice_child = True
+        if resume_saved:
+            session.__dict__.setdefault('surgical_saved_state_resumes', {})[identity] = {
+                **resumed_label, 'episodeId': record['branchId']}
+        else:
+            getattr(session, 'surgical_saved_state_resumes', {}).pop(identity, None)
+        if stepping_declaration is not None:
+            # The child's first recorded action declares the model, so the episode replays under it.
+            outcome = engine.step(stepping_declaration, check=request.check)
+            if outcome['status'] != 'accepted':
+                raise ValueError('STEPPING_DECLARATION_REFUSED: ' + str(outcome.get('reason')))
+            record['branches'][record['branchId']] = engine.snapshot()
+            record['position'] = len(engine.actions)
+            record['timeline'][record['branchId']] = _detached(engine.history)
     elif command in ('suggestPreparation','generatePreparations'):
         if args.get('acknowledgeResearchUnknowns') is not True:
             raise ValueError('Acknowledge the intracerebral preparation costs, assumed mechanics and missing anatomy')
@@ -1596,11 +1769,25 @@ def dispatch(session, operation, args, request, progress):
                 parent = {'branchId': record['branchId'], 'position': record['position']}
                 record['branchId'] = 'branch-' + str(len(record['branches']))
                 record.setdefault('parents', {})[record['branchId']] = parent
-            record['branches'][record['branchId']] = engine.snapshot()
+            deferred_commit = (practice_child and admitted_bundle and isinstance(outcome.get('stateId'), str)
+                               and getattr(session, 'surgical_defer_practice_commit', True))
+            if deferred_commit:
+                # An interactive frame needs the action count and identity, not the full state snapshot;
+                # flush_pending_commit writes the snapshot before any request that reads the archive.
+                record['branches'][record['branchId']] = _pending_branch(engine, outcome['stateId'])
+                verified_display_state_id = outcome['stateId']
+            else:
+                record['branches'][record['branchId']] = engine.snapshot()
             if record['branchId'] != source_branch_id:
                 inherit_root(record['branchId'], source_branch_id)
             record['position'] = len(engine.actions)
-            record.setdefault('timeline', {})[record['branchId']] = _detached(engine.history)
+            prior_timeline = record.get('timeline', {}).get(record['branchId'])
+            if (practice_child and type(prior_timeline) is list and engine.history
+                    and len(prior_timeline) == len(engine.history) - 1):
+                # Earlier rows are already detached; copy only the new receipt.
+                record['timeline'][record['branchId']] = [*prior_timeline, _detached(engine.history[-1])]
+            else:
+                record.setdefault('timeline', {})[record['branchId']] = _detached(engine.history)
     elif command in ('undo', 'redo', 'seek', 'selectBranch'):
         if command == 'selectBranch':
             if args['branchId'] not in record['branches']: raise ValueError('Unknown branch')
@@ -1667,6 +1854,9 @@ def dispatch(session, operation, args, request, progress):
         result['branches'] = [b for b in result['branches'] if b['id'] == study_replay['branchId']]
     if practice_child:
         result['practiceEpisode'] = copy.deepcopy(record['practiceEpisodes'][record['branchId']])
+        resumed = getattr(session, 'surgical_saved_state_resumes', {}).get(identity)
+        if resumed is not None and resumed['episodeId'] == record['branchId']:
+            result['savedStateResume'] = dict(resumed)
         if engine._operative:
             from .surgical_walkthrough_guide import KEY, next_cue
             guide = (entry.artifacts if entry is not None else artifacts).get(KEY)
@@ -1705,6 +1895,13 @@ def dispatch(session, operation, args, request, progress):
         _require_json_budget(result, RESULT_BYTES, 'SURGICAL_RESULT_LIMIT',
                              'Practice response exceeds the display budget', _builtin_fast=True)
         request.begin_commit()
+        if deferred_commit:
+            # The archive keeps its last full commit until the next request that reads it.
+            cache[identity] = (None, engine, record, entry.artifacts, base_scene)
+            session.surgical_sessions = dict(list(cache.items())[-4:])
+            session.surgical_pending_commit = identity
+            session.surgical_step_identity = (identity, engine, outcome['stateId'])
+            return result
         if result['changed'] or not admitted_bundle:
             compact = {k: v for k, v in record.items() if k != 'timeline'}
             preserved = dict(entry.artifacts)

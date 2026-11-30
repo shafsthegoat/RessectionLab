@@ -1233,6 +1233,10 @@ class BridgeSession:
             raise
 
     def execute(self, operation: str, args: dict, request: _Request, progress: Callable[[float, str], None]) -> Any:
+        if self.__dict__.get('surgical_pending_commit') is not None:
+            # A deferred interactive practice step is written to the archive before anything else reads it.
+            from .surgical_bridge import flush_before
+            flush_before(self, operation, args)
         if operation.startswith('anatomy'):
             from .anatomy_bridge import dispatch
             return dispatch(self, operation, args, request, progress)
