@@ -602,7 +602,7 @@ def _section_geometry(engine, section, memo):
     lost = _lost_wall_owners(engine, section)
     missing = _missing_spans(engine, section, lost)
     pieces = _pieces(engine, section, missing=missing)
-    value = [lost, missing, pieces, None, None]
+    value = [lost, missing, pieces, None, None, None]
     if memo is not None:
         memo[key] = value
     return value
@@ -642,7 +642,8 @@ def refine_contacts(engine, a, b, radius, contacts):
             return _distance(p, pieces, thickness, junction, opening)[1]
 
         if revised:
-            reached = _local_contact_owners(engine, section, lost, a, b, radius, distance)
+            reached = _local_contact_owners(engine, section, lost, a, b, radius, distance,
+                                            geometry if memo is not None else None)
             wall_contact = bool(reached)
         else:
             wall_contact = _capsule(a, b, radius, distance, inside=False) is not None
@@ -659,13 +660,25 @@ def refine_contacts(engine, a, b, radius, contacts):
     return sorted(result)
 
 
-def _local_contact_owners(engine, section, lost, a, b, radius, distance):
-    """Look for wall inside each source owner's local portion of the capsule."""
+def _local_contact_owners(engine, section, lost, a, b, radius, distance, geometry=None):
+    """Look for wall inside each source owner's local portion of the capsule.
+
+    Inside ``unchanged_state`` the section's memo entry (``geometry``) also
+    keeps the support owners and their current points, a function of the
+    state alone, so they are derived once per section instead of per capsule.
+    """
     from .surgical_effects import _current_points
-    support = sorted(section.owners-lost)
+    if geometry is not None and geometry[5] is not None:
+        support, current = geometry[5]
+    else:
+        support = sorted(section.owners-lost)
+        current = _current_points(engine, support, owner_subset=True)
+        if geometry is not None:
+            current.flags.writeable = False
+            geometry[5] = support, current
     limit = float(np.linalg.norm(engine.scene.spacing))*.5+radius+CONTACT_TOLERANCE_MM
     a, b = np.asarray(a), np.asarray(b)
-    offsets = _current_points(engine, support, owner_subset=True)-a
+    offsets = current-a
     length = np.linalg.norm(b-a)
     if length <= 1e-12:
         local = [c for c, offset in zip(support, offsets) if np.linalg.norm(offset) <= limit]

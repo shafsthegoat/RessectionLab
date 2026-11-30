@@ -236,12 +236,94 @@ equal in a second process; forks isolated; revision 1 never reaches the module
 
 World rate. On the real workloads every rate from 10 to 160 Hz gives the same
 outcome within 0.01 % of the liquid and 6·10⁻¹¹ of the ooze; the generated slug
-needs 40 Hz for 3 %. 40 Hz is below real time on all four workloads after this
-stage, so 10 Hz remains the default (measurements in
-[rehearsal performance](rehearsal-performance.md#resident-world-state-and-native-field-tick-november-30)).
+needs 40 Hz for 3 %. The stage-2 measurement put 40 Hz below real time, but its
+timing harness disabled the per-transition scene verification share (see
+[stage 3](rehearsal-performance.md#stage-3-unchanged-world-scopes-journaled-rollback-and-forks-november-30));
+measured correctly, after stage 3, 40 Hz runs at 1.12–1.73 simulated seconds
+per wall second on B–E. 10 Hz remains the default until the owner decides.
 No recording yet declares revision 2, so changing the default is still free;
 once one exists, a new default needs a new declaration, because a recording
 that omits `worldClockHz` takes the default.
+
+### Unchanged-world scopes, journaled rollback and forks
+
+Stage 3 of the real-time engine, again revision 2 only (revision 1 never
+enters these paths; its recorded ids are unchanged). Measurements in
+[rehearsal performance](rehearsal-performance.md#stage-3-unchanged-world-scopes-journaled-rollback-and-forks-november-30).
+
+**Occupancy without re-keying.** `SurgicalEngine.occupancy()` derives its
+cache key from the whole of its inputs (removed cells, holds, detached
+fragments, deformation, brain-shift state, operative exposure geometry) on
+every call. Revision counters bumped at each write site cannot be made safe:
+the writers are spread over dozens of modules and many write through aliases
+(`removed = state['removed']`, `hold['offset'] = …`, `field = state['deformation']`)
+or replace containers, so a grep inventory (78 sites matched by pattern in 29 modules,
+`testcases/outputs/engine-speed-20261130/stage3/writer-inventory.txt`) is
+known to be incomplete and a missed counter would return a stale owner. The
+validity is therefore scope-based: `surgical_world_state.unchanged_world(engine)`
+pins the first owner built inside it (with the full key, exactly as before) to
+the current state object, and later `occupancy()` calls in the scope return it.
+The scopes are placed only around code that provably calls no writer: the
+broad-phase query of a free-flight run (`_others_clear`, `_first_contact`,
+`_covers`: capsule covers, sweeps, owner lookups, vessel-lumen refinement) and
+the world tick's post-deformation shaft recheck up to its first injury
+admission (`release` drops the pin before `injury.admit` runs). Replacing
+`engine.state` (rollback, restore, a fork) ends a pin implicitly, a fork never
+inherits its parent's pin, and writers outside the scopes are seen by the full
+key as before. `RESECTIONLAB_VERIFY_OCCUPANCY_PIN=1` re-keys every pinned
+answer and raises `OCCUPANCY_PIN_STALE` if the owner would differ (it held on
+every query of B–E); `RESECTIONLAB_REFERENCE_PATHS=occupancy-scope` turns the
+scopes off. Tests edit each input through the public state graph inside and
+outside a scope (`tests/test_surgical_world_revisions.py`).
+
+**Batched shaft recheck.** The world tick's recheck of every inserted shaft
+against the updated occupancy is one `touched_many` per tick (one owner, the
+native batched capsule cover, the lumen section memo) instead of a `touched`
+call per envelope; after an admission every later envelope is queried afresh,
+exactly as the loop. `RESECTIONLAB_REFERENCE_PATHS=shaft-recheck` runs the
+loop. Inside a `touched_many` batch and the broad phase, each vessel-lumen
+section's support owners and their current points are also derived once per
+section (state-only functions under `unchanged_state`).
+
+**Journaled rollback.** A refusal ends the action, so at most one rollback
+copy per action is ever restored, yet revision 1 copies the state before every
+contact substep. `surgical_rollback_journal` keeps one shared-ledger copy per
+eight cost units (a narrow substep is one unit, a free-flight run one plus its
+world ticks) and journals what ran since; a refusal restores the copy and
+re-executes the journal. This is a *redo* journal, not an undo log of writes:
+an undo log must see every write a substep makes, through more than ninety
+modules and their aliases, and one it missed would silently corrupt the
+restored state. The redo journal needs no write inventory; its premise is
+determinism of a substep given the state and its journaled arguments (pose,
+orientation, articulation index; a free-flight run's poses and sweeps), the
+same premise every recorded state id rests on. After the replay the engine's
+attributes are put back exactly as the refused substep left them, which is
+what the copy-based rollback leaves (per-substep heat queues, injury dedupe
+sets, keyed caches). No substep kind falls back to the copy under revision 2;
+the copy per substep remains under revision 1, with a replaced checkpoint
+helper, with `RESECTIONLAB_REFERENCE_PATHS=rollback` or `rollback-journal`.
+Verification: `RESECTIONLAB_VERIFY_ROLLBACK_JOURNAL=1` takes the reference
+copy at every journaled step, forces a journal rollback on the live engine and
+requires the journal-restored state id to equal the copy's; tests force real
+refusals (tissue contact, tool collision, protected structure through a legacy
+guard-partial restore, injury mode with rigid refusals) in narrow-only and
+free-flight runs at intervals 1, 3, 8 and unbounded. A latent quirk is kept
+as it was: after a free-flight refusal the trajectory loop keeps reading the
+pre-rollback world-clock dict to split later runs at tick boundaries (it only
+decides where broad-phase runs end; changing it would change revision-2 ids).
+
+**Forks.** `fork()` is the transition clone made public: every container of
+the state is the fork's own, while the entries of the append-only ledgers
+(observations, injury events, navigation readings; invariant in
+`_append_only_ledgers`) and of the committed actions and history are shared,
+because the engine only ever appends a freshly built entry. A step, rollback,
+append, truncation, replacement or field edit in either engine never shows in
+the other; editing a shared ledger entry in place is the one edit a fork does
+not detach, and `clone()` remains the fully detached editable copy. Scene data
+(labels, prepared tables, the occupancy memo raster) is per scene for every
+engine. `clone()` now offers each state field, not the whole state, to the
+native copy (the whole was always declined after a costly attempt);
+`RESECTIONLAB_REFERENCE_PATHS=clone-split` restores the whole-graph copy.
 
 The focused drilling tests exercise zero-input behavior, force/RPM response, persistent work, conservative contact power, exact debris volume, energy balance, deterministic caps, frontier stopping, thermal partition invariance, and simultaneous-source thermal integration. End-to-end patient receipts are required in addition to these module-level tests.
 

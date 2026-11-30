@@ -651,6 +651,81 @@ D 15, `*-legacy-ids.json`); clone of the haemostasis checkpoint 71 → 78 ms
 (`forkbench.py`, `fork-*.json`). A fork's first tick costs 1.4 ms more than its
 second (its key cache); the 14.5 MB occupancy memo is per scene, not per fork.
 
+### Stage 3: unchanged-world scopes, journaled rollback and forks (November 30)
+
+Revision 2 only (design and safety arguments in
+[surgical physics V2](surgical-physics-v2.md#unchanged-world-scopes-journaled-rollback-and-forks)):
+occupancy owners pinned inside provably write-free scopes instead of re-keyed
+per query, a batched post-deformation shaft recheck, one rollback copy per
+eight journaled steps with a redo journal, per-section lumen support points,
+a cheaper `clone()` and a public `fork()`. Evidence under
+`testcases/outputs/engine-speed-20261130/stage3/` (`run-*.sh`, `matched_s3.py`,
+`compare_s3.py`, `compare-*.txt`).
+
+Harness correction. The matched-run harness of stages 1 and 2 timed
+`SurgicalEngine._substep` by replacing it, which made `_stock_graph_transition`
+false, so the vascular-graph helpers re-verified the scene metadata (a 2.5 ms
+`marshal` encoding of the properties) four times per world tick and per
+substep: 3.6 s of a 22 s profile of B. Production steps were never affected.
+`matched_s3.py` admits its timer as stock; every number below uses it.
+A second, environmental bias: `native_backend._check_live` stats 34 backend
+files on each native call outside the bounded executor, 0.04 ms from a copied
+tree and 0.10 ms from `src/` on this Mac. The before/after table therefore runs
+both versions from copied trees (`before-src`, `final-src`), interleaved.
+
+Identity. Revision-2 state ids equal to the previous implementation after
+every action of B, C, D and E at 10, 20 and 40 Hz (162 of 162). Recorded
+revision-1 ids equal on A (120 from source), B, C, D and E. Dual-run journal
+check (`RESECTIONLAB_VERIFY_ROLLBACK_JOURNAL=1`, with
+`RESECTIONLAB_VERIFY_OCCUPANCY_PIN=1`) on B–E at 10 Hz: a forced journal
+rollback at every journaled step, 862 rollbacks replaying 2,569 steps, every
+journal-restored id equal to the copy's and every action id equal; every
+pinned occupancy answer equal to the re-keyed owner. The real workloads
+contain no narrow-phase refusal, so the tests force them (tissue contact, tool
+collision, protected structure, injury mode, narrow and free flight).
+
+Simulated seconds per wall second, before → after (fair A/B, copied trees):
+
+| Workload | 10 Hz | 20 Hz | 40 Hz | ms per world tick at 10 / 40 Hz (after) | ms per contact substep (after) | Rollback copies at 10 Hz |
+| --- | --- | --- | --- | --- | ---: | --- |
+| B debulk | 2.45 → 2.51 | 2.06 → 2.09 | 1.52 → 1.73 | 15.9 / 8.8 | 20.1 | 360 → 53 (0.69 → 0.11 s) |
+| C field | 2.19 → 2.33 | 1.79 → 1.89 | 1.20 → 1.33 | 11.3 / 9.7 | 4.2 | 64 → 19 |
+| D late park | 1.88 → 2.19 | 1.59 → 1.95 | 1.27 → 1.56 | 10.2 / 6.7 | 3.5 | 397 → 64 (0.86 → 0.16 s) |
+| E haemostasis | 1.44 → 1.51 | 1.26 → 1.35 | 1.02 → 1.12 | 10.4 / 6.8 | 5.9 | 41 → 12 |
+
+Run from `src/` (the production layout on this Mac, slower file stats) the
+after column at 40 Hz is B 1.68, C 1.39, D 1.41, E 0.95. The shaft recheck is
+2.0–2.5 ms of the tick (5.1 ms before, under cProfile).
+
+World rate decision. 40 Hz, the lowest rate whose released-slug error is under
+3 %, is now real time on all four workloads (1.12–1.73), with a margin of 12 %
+on E, which falls just below real time (0.95) when the integrity check stats
+from `src/`. Recommendation: make 40 Hz the default for new revision-2
+declarations (no recording declares revision 2 yet, so the change is free)
+once the per-call integrity stat is batched, which on its own restores E's
+margin; until then 20 Hz (5.6 % slug error, 1.35–2.09) is the safe real-time
+choice. The default stays 10 Hz until the owner decides.
+
+Forks (haemostasis checkpoint, median of 7, from `src/`, `forkbench.py`,
+`fork-*.json`): `clone()` 73 → 46 ms (the whole-state native attempt that was
+always declined is skipped; the rest is the observation entries and one
+integrity check per native call); `fork()` 1.75 ms (target under 10 ms; it is
+the transition clone, 1.7 ms before and after); a fresh engine over a decoded
+state 75 → 74 ms and a JSON reset 48 → 49 ms, unchanged (both rebuild from
+JSON).
+
+Profile at 40 Hz after stage 3 (final tree, cProfile). B (29.6 s): world ticks
+17.8 s, 12.8 ms each = field laws 5.1 ms (the ooze/bleeding tick alone 3.6 ms,
+Python), lattice 4.5 ms (of which exposed-patch activation 1.4 ms), shaft
+recheck 2.7 ms; the brain-shift occupancy owner is rebuilt after every CUSA
+removal (116 rebuilds, 46 ms each, 5.3 s); CUSA instrument advance 5.7 s.
+D (10.1 s): ticks 8.7 ms (lattice 3.9, shaft 2.4, fields 1.8), free flight
+3.0 s, drilling heat integration 1.5 ms per call (0.9 s), integrity checks
+0.6 s, state ids for the harness 1.1 s. Next: an incremental brain-shift owner
+(update for removed cells instead of rebuilding), the ooze tick and the lattice
+step in the world kernel, and one integrity check per tick instead of per
+native call.
+
 ### EDEN1277 operative material queries on November 28
 
 Opening moves the scalp, bone flap and dura. The CUSA and suction need to

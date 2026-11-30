@@ -1116,3 +1116,18 @@ the Python relocation, overflow and relaxation took 5–6 ms; the whole world
 tick fell from 28–38 to 21–24 ms on the four real workloads. Details in
 [rehearsal performance](rehearsal-performance.md#resident-world-state-and-native-field-tick-november-30).
 
+
+Stage 3 (same day) adds no compiled code. The batched post-deformation shaft
+recheck and the broad phase reuse `_geometry_cpp`'s batched capsule cover
+through `touched_many`, and the rollback journal replaces copies rather than
+speeding them up (design in
+[surgical physics V2](surgical-physics-v2.md#unchanged-world-scopes-journaled-rollback-and-forks)).
+Its profiles expose one native-side cost: `native_backend._check_live` stats
+the 34 backend source and binary files on every native call made outside the
+bounded executor (55,000 calls in B at 40 Hz, 23,000 in D), 0.04 ms per call
+from a copied tree and 0.10 ms from `src/` on this Mac, which is 0.3–0.6 s of a
+profiled run and about 10 % of E's wall. Checking file identity once per world
+tick or action instead would keep the guarantee at those boundaries; that is a
+change to the qualified backend's integrity contract and is left to its owner.
+Measurements in
+[rehearsal performance](rehearsal-performance.md#stage-3-unchanged-world-scopes-journaled-rollback-and-forks-november-30).

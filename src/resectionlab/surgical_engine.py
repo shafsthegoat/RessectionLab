@@ -401,7 +401,7 @@ def _copy_engine_data(value, memo=None):
     return _copy_engine_data_reference(value, memo) if copied is _engine_copy_fallback else copied
 
 
-def _copy_engine_data_split(value, memo=None):
+def _copy_engine_data_split(value, memo=None, _whole=True):
     """``_copy_engine_data`` for a large graph the bounded native copy declines as a whole.
 
     A saved record or a real-head state is declined for its size or for a few
@@ -409,6 +409,9 @@ def _copy_engine_data_split(value, memo=None):
     Containers are rebuilt here exactly as the reference rebuilds them (same
     memo entries, same order), and each child is again offered to the native
     copy, whose result for an admitted child is the reference result.
+    ``_whole=False`` skips the native attempt on ``value`` itself (a caller
+    that knows it would be declined; a declined attempt costs about as much
+    as the copy it abandons), never on its children.
     """
     memo = {} if memo is None else memo
     kind = type(value)
@@ -416,7 +419,7 @@ def _copy_engine_data_split(value, memo=None):
         return value
     if id(value) in memo:
         return memo[id(value)]
-    copied = native_engine_copy(value, memo, _engine_copy_fallback)
+    copied = native_engine_copy(value, memo, _engine_copy_fallback) if _whole else _engine_copy_fallback
     if copied is not _engine_copy_fallback:
         return copied
     if kind is list and not all(_copy_atomic_type(type(item)) for item in value) and not (
@@ -920,11 +923,16 @@ class SurgicalEngine:
         # reference copy (about 60 ms late in the operation). The split copy
         # rebuilds the same containers with the same memo and offers each child
         # to the native copy; the result is the reference result.
-        detach = (_copy_engine_data_split if _engine_copy_hooks_unchanged()
-                  and not reference_paths.use_reference('clone-split') else _copy_engine_data)
-        other.state = detach(self.state)
-        other.actions = detach(self.actions)
-        other.history = detach(self.history)
+        if _engine_copy_hooks_unchanged() and not reference_paths.use_reference('clone-split'):
+            # The whole state is declined, so it is not offered (that attempt
+            # alone cost 35 ms on the haemostasis checkpoint); its fields are.
+            other.state = _copy_engine_data_split(self.state, _whole=type(self.state) is not dict)
+            other.actions = _copy_engine_data_split(self.actions)
+            other.history = _copy_engine_data_split(self.history)
+        else:
+            other.state = _copy_engine_data(self.state)
+            other.actions = _copy_engine_data(self.actions)
+            other.history = _copy_engine_data(self.history)
         return other
 
     def fork(self):
@@ -1141,6 +1149,14 @@ class SurgicalEngine:
         owner = self.occupancy()
         if lumen:
             from .surgical_vessel_lumen import refine_contacts
+            from . import surgical_world_state as world_state
+            if world_state.active(self):
+                # Revision 2: the batch is one query of one state, so each
+                # section's wall geometry is derived once for all its capsules.
+                from .surgical_vessel_lumen import unchanged_state
+                with unchanged_state(self):
+                    return tuple(refine_contacts(self, *query, owner.material_ids(cells))
+                                 for query, cells in zip(queries, covers, strict=True))
             return tuple(refine_contacts(self, *query, owner.material_ids(cells))
                          for query, cells in zip(queries, covers, strict=True))
         return tuple(owner.material_ids(cells) for cells in covers)
