@@ -24,8 +24,17 @@ Stages (each saves a named checkpoint):
   the cavity wall toward the nearest tract, and decide to continue or stop.
 * ``haemostasis``: final field control, conforming lining (revision 3),
   pressed patty (revision 5), timed tamponade, retrieval and matched windows.
-* ``closure-ready``: the recorded stop decision and the engine's guarded
-  closure readiness record.
+* ``closure-ready``: irrigate until clear (bounded), the axial readiness pair,
+  angled pairs only for wall it cannot see, and the engine's guarded closure
+  readiness record (revision 2). A refusal stops the run before closure.
+
+Second engine batch (extent stages from stage 3): a closed sector stops work in
+that sector only; thin septa are taken first; the corticotomy is extended
+within the opened dura when straight access ends with most of the extent left;
+the run ends on no admissible line, every remaining sector closed, vascular
+risk, uncontrolled bleeding or a budget of ``EXTENT_STAGE_LIMIT`` extent stages.
+Each extent stage records a debrief ledger (``stageLedger``), including
+tract-membership removal from ``membership_harm`` (estimated, function UNKNOWN).
 """
 from __future__ import annotations
 
@@ -1182,6 +1191,8 @@ def _window_note(window, name):
     """A recorded window in words: its gross gain when measured, and how much of the footprint was seen."""
     seen = window.get('footprintSeenFraction')
     seen = f" ({min(seen):.2f} of the footprint seen)" if seen else ''
+    if window.get('inspection') is not None:
+        name = f"{name} (action {window['inspection']})"
     if window.get('grossGainMm3') is None and window.get('visibleGainMm3') is None:
         return f'{name}: no liquid measured{seen}.'
     gain = window.get('grossGainMm3', window.get('visibleGainMm3'))
@@ -1373,8 +1384,113 @@ EXTENT_TARGET_SPACING_MM = 2.
 # A line is worked only if it would open at least this much of the planned extent (mm3, assumed-research).
 EXTENT_MIN_GAIN_MM3 = 12.
 # Declared budget: lines per extent stage and extent stages per operation (a time budget, not a stop rule).
+# Extent stages are numbered from 3; the budget counts them all, those already recorded included.
 EXTENT_LINES_PER_STAGE = 18
-EXTENT_STAGE_LIMIT = 4
+EXTENT_STAGE_LIMIT = 14
+# assumed-research: corticotomy extensions within the planned entry zone, applied in order when no straight
+# line opens EXTENT_MIN_GAIN_MM3 while more than EXTEND_WHEN_REMAINING of the planned extent is left:
+# (corridor cone radius through cortex above the lesion, line-origin disc radius), mm.
+CORTICOTOMY_EXTENSIONS_MM = ((10., 7.), (12., 9.))
+EXTEND_WHEN_REMAINING = .5
+# Clearance kept between an extended corridor and the edge of the dural opening (mm, assumed-research).
+ENTRY_ZONE_MARGIN_MM = 1.
+
+
+class WallBudgetSpent(Exception):
+    """The declared engine wall-time budget ended; the run stops at its last saved stage checkpoint."""
+
+
+def check_wall_budget(live, where):
+    from time import perf_counter
+    deadline = getattr(live, 'wall_deadline', None)
+    if deadline is not None and perf_counter() > deadline:
+        raise WallBudgetSpent(f'before {where} at action {live.rows[-1]["index"]}')
+
+
+def _engine(live):
+    """The in-process engine of a direct run, for the debrief ledger only (never for operator decisions)."""
+    return getattr(live, 'engine', None)
+
+
+def debrief_ledger(live, plan):
+    """Hidden-truth and ledger quantities for the debrief. Never read by the operator's decisions."""
+    view = live.view
+    metrics = view['metrics']
+    row = {'actionNumber': live.rows[-1]['index'], 'simulatedSeconds': metrics['elapsedSeconds'],
+           'tumourRemovedMm3': metrics.get('targetRemovedMm3'), 'tumourTotalMm3': None,
+           'nonTargetRemovedMm3': metrics.get('nonTargetRemovedMm3'),
+           'bloodLossMm3': metrics.get('bloodLossMm3'), 'depositedBloodMm3': metrics.get('depositedBloodMm3'),
+           'vesselEncounters': metrics.get('vesselEncounters'),
+           'openVesselWoundsByKind': metrics.get('openVesselWoundsByKind'),
+           'oozingTumourCells': metrics.get('oozingTumourCells'),
+           'injury': {k: v for k, v in metrics.items() if 'njury' in k}}
+    engine = _engine(live)
+    if engine is None:
+        row['ledger'] = 'UNKNOWN: bridge run, no in-process engine for the debrief ledger'
+        return row
+    scene = engine.scene
+    target = {r['id'] for r in scene.regions if engine.by_label[r['id']].get('target')}
+    labels = scene.labels.ravel()
+    row['tumourTotalMm3'] = float(np.isin(labels, list(target)).sum()) * float(scene.voxel_mm3)
+    removed = np.asarray(engine.state['removed'], dtype=np.int64)
+    extent = plan.extent.ravel()
+    row['plannedExtentMm3'] = float(extent.sum()) * float(scene.voxel_mm3)
+    row['plannedExtentRemovedMm3'] = float(extent[removed].sum()) * float(scene.voxel_mm3)
+    row['nonTargetByRegionMm3'] = {name: value for name, value in sorted(metrics['removedByLabelMm3'].items())
+                                   if not any(engine.by_label[t]['name'] == name for t in target)}
+    from resectionlab.surgical_functional_mapping import membership_harm
+    try:
+        harm = membership_harm(engine)
+        row['tractMembershipRemoval'] = {
+            'provenance': 'estimated', 'function': 'UNKNOWN',
+            'meaning': 'Removal of tract-estimate membership cells; inside-lesion cells count as tract-membership '
+                       'removal, not as known function.',
+            'tracts': {name: {k: t[k] for k in ('regionName', 'family', 'removedMm3', 'insideTargetMm3',
+                                                 'outsideTargetMm3')}
+                       for name, t in harm['tracts'].items() if t['removedMm3'] > 0}}
+    except ValueError as error:
+        row['tractMembershipRemoval'] = {'status': 'UNKNOWN', 'reason': str(error)[:160]}
+    bleeding = engine.state.get('vesselBleedingV1') or {}
+    row['vesselWounds'] = len(bleeding.get('wounds', {}))
+    return row
+
+
+def entry_zone_radius(plan):
+    """Largest disc about the pivot that lies inside the opened dura (the planned entry zone), less a margin."""
+    scene = plan.scene
+    dura = np.asarray(scene.properties['operativeExposureV1']['bodies']['dura']['cells'], dtype=np.int64)
+    aperture = np.zeros(scene.shape[:2], dtype=bool)
+    aperture.ravel()[np.unique(dura // scene.shape[2])] = True
+    i, j = np.indices(scene.shape[:2])
+    x = scene.affine[0, 3] + i * scene.spacing[0]
+    y = scene.affine[1, 3] + j * scene.spacing[1]
+    gap = np.hypot(x - plan.pivot[0], y - plan.pivot[1])
+    outside = gap[~aperture]
+    return float(outside.min() - .5 * scene.spacing[0] - ENTRY_ZONE_MARGIN_MM) if len(outside) else math.inf
+
+
+def remaining_targets(plan, aspirator):
+    """Uncovered planned extent the tip can reach (inset cells not yet swept), as grid indices."""
+    return np.argwhere((plan.inset >= EXTENT_INSET_MM) & ~aspirator.swept)
+
+
+def all_remaining_sectors_closed(plan, aspirator, closed):
+    """True when uncovered extent remains and every part of it lies in a closed azimuth sector."""
+    if not closed:
+        return False
+    picks = remaining_targets(plan, aspirator)
+    if not len(picks):
+        return False
+    points = picks @ plan.scene.affine[:3, :3].T + plan.scene.affine[:3, 3]
+    lateral = points[:, :2] - plan.pivot[:2]
+    radial = np.hypot(lateral[:, 0], lateral[:, 1])
+    if np.any(radial <= 1.):
+        return False  # Extent under the pivot belongs to no sector.
+    azimuth = np.arctan2(lateral[:, 1], lateral[:, 0])
+    inside = np.zeros(len(points), dtype=bool)
+    for a in closed:
+        inside |= np.abs((azimuth - a + math.pi) % (2 * math.pi) - math.pi) <= SECTOR_HALF_WIDTH_RAD
+    return bool(inside.all())
 # Between-stage tamponade (s, assumed-research): long enough for pressed ooze faces to stop under the patty law.
 STAGE_TAMPONADE_SECONDS = 360.
 
@@ -1450,31 +1566,53 @@ def extent_candidates(plan, aspirator, closed=(), neck_radius=EXTENT_NECK_RADIUS
             continue
         cells = _ball_mask_cells(plan, aspirator.h_point(row['direction'], row['origin']), row['end'])
         gain = float(np.count_nonzero(plan.extent_now[cells] & ~swept[cells])) * scene.voxel_mm3
-        cost = float(np.count_nonzero(aspirator.tissue[cells] & ~plan.tumour_now[cells] & ~swept[cells])) * scene.voxel_mm3
-        row.update(gainMm3=gain, nonTargetMm3=cost, radialMm=radial,
+        spent = aspirator.tissue[cells] & ~plan.tumour_now[cells] & ~swept[cells]
+        corridor = np.zeros_like(spent)
+        if getattr(plan, 'corticotomy_accepted', False):
+            # Under a recorded corticotomy extension, tissue in the widened cone above the lesion is the
+            # decided corticotomy; it is reported, not weighed against the line.
+            points = np.column_stack(cells) @ scene.affine[:3, :3].T + scene.affine[:3, 3]
+            corridor = spent & (points[:, 2] >= plan.roof_z - EXTENT_INSET_MM - .5) & (
+                np.hypot(points[:, 0] - plan.pivot[0], points[:, 1] - plan.pivot[1]) <= plan.corridor_radius)
+        cost = float(np.count_nonzero(spent & ~corridor)) * scene.voxel_mm3
+        row.update(gainMm3=gain, nonTargetMm3=cost, corticotomyMm3=float(np.count_nonzero(corridor)) * scene.voxel_mm3,
+                   radialMm=radial,
                    septum=bool(np.count_nonzero(septum[cells])))
         rows.append((row, cells))
     return rows
 
 
 def select_extent_lines(plan, aspirator, closed=(), limit=EXTENT_LINES_PER_STAGE, neck_radius=EXTENT_NECK_RADIUS_MM):
-    """Greedy: most opened extent per line (septa first), then worked centre-out."""
+    """Greedy: most opened extent per line, thin septa first; septum lines are worked first, then centre-out.
+
+    With ``septa_first`` (the second engine batch) every admissible septum line is chosen and worked before
+    any other line; without it the historical +20 mm3 septum bonus applies.
+    """
     rows = extent_candidates(plan, aspirator, closed, neck_radius)
     swept = aspirator.swept.copy()
     chosen = []
+    septa_first = getattr(plan, 'septa_first', False)
     while rows and len(chosen) < limit:
-        best, best_score = None, 0.
+        best, best_score = None, None
         for index, (row, cells) in enumerate(rows):
             gain = float(np.count_nonzero(plan.extent_now[cells] & ~swept[cells])) * plan.scene.voxel_mm3
-            score = gain - 2. * row['nonTargetMm3'] + (20. if row['septum'] else 0.)
-            if gain >= EXTENT_MIN_GAIN_MM3 and score > best_score:
+            if septa_first:
+                score = (bool(row['septum']), gain - 2. * row['nonTargetMm3'])
+                admissible = gain >= EXTENT_MIN_GAIN_MM3 and score[1] > 0.
+            else:
+                score = gain - 2. * row['nonTargetMm3'] + (20. if row['septum'] else 0.)
+                admissible = gain >= EXTENT_MIN_GAIN_MM3 and score > 0.
+            if admissible and (best_score is None or score > best_score):
                 best, best_score = index, score
         if best is None:
             break
         row, cells = rows.pop(best)
         swept[cells] = True
         chosen.append(row)
-    chosen.sort(key=lambda row: (row['radialMm'], row['azimuthRad']))
+    if septa_first:
+        chosen.sort(key=lambda row: (not row['septum'], row['radialMm'], row['azimuthRad']))
+    else:
+        chosen.sort(key=lambda row: (row['radialMm'], row['azimuthRad']))
     return chosen
 
 
@@ -1497,21 +1635,73 @@ def stage_field_control(live, left, right, plan, aspirator, state, number):
     return record
 
 
+def _corticotomy(state, number, first):
+    """Corridor cone and origin-disc radii in force for an extent stage (mm)."""
+    if state.get('corticotomyLevel', 0):
+        return tuple(state['corticotomyRadiiMm'])
+    return (WIDENED_CORRIDOR_MM, WIDENED_NECK_RADIUS_MM) if number > first else (EXTENT_CORRIDOR_MM,
+                                                                                EXTENT_NECK_RADIUS_MM)
+
+
+def _select_or_extend(live, plan, aspirator, state, number, first):
+    """Lines for this stage; when none opens enough extent and most of it is left, extend the corticotomy."""
+    while True:
+        corridor, neck = _corticotomy(state, number, first)
+        plan.corridor_radius = corridor
+        plan.corticotomy_accepted = bool(state.get('corticotomyLevel', 0))
+        rows = select_extent_lines(plan, aspirator, state['closedSectors'], neck_radius=neck)
+        if rows:
+            return rows
+        level = state.get('corticotomyLevel', 0)
+        remaining = float(np.count_nonzero(plan.extent_now & ~aspirator.swept)) * plan.scene.voxel_mm3
+        planned = plan.extent_cells * plan.scene.voxel_mm3
+        zone = entry_zone_radius(plan)
+        if level >= len(CORTICOTOMY_EXTENSIONS_MM) or remaining <= EXTEND_WHEN_REMAINING * planned:
+            return []
+        wanted = CORTICOTOMY_EXTENSIONS_MM[level]
+        reach = min(wanted[0], zone)  # Never beyond the planned entry zone.
+        to = [reach, min(wanted[1], reach)]
+        decision = {'stage': number, 'actionNumber': live.rows[-1]['index'], 'fromMm': [corridor, neck],
+                    'toMm': to, 'requestedMm': list(wanted), 'entryZoneRadiusMm': zone,
+                    'operatorRemainingExtentMm3': remaining, 'operatorPlannedExtentMm3': planned,
+                    'reason': 'straight-tool access ended with most of the planned extent left; cortex and white '
+                              'matter in the widened corridor cone are removed by decision and charged in the debrief'}
+        if reach <= corridor + 1e-9:
+            decision['refused'] = 'no wider corridor fits inside the planned entry zone (the opened dura)'
+            state.setdefault('corticotomyExtensions', []).append(decision)
+            return []
+        state['corticotomyLevel'] = level + 1
+        state['corticotomyRadiiMm'] = to
+        state.setdefault('corticotomyExtensions', []).append(decision)
+
+
 def extent_stages(live, left, right, plan, aspirator, state):
-    """Work the uncovered planned extent until a stop rule fires, gain runs out or the declared budget is spent."""
+    """Work the uncovered planned extent until a stop rule fires, gain runs out or the declared budget is spent.
+
+    Stop rules (second engine batch): a closed sector stops work in that sector only; the run ends when no
+    admissible line opens EXTENT_MIN_GAIN_MM3 (after any corticotomy extension within the planned entry
+    zone), when every sector with remaining extent is closed, on vascular risk or uncontrolled bleeding,
+    or when EXTENT_STAGE_LIMIT extent stages are spent. Thin septa are taken first.
+    """
+    from time import perf_counter
     first = len(STAGES) + 1
+    plan.septa_first = True
+    ledger = state.setdefault('stageLedger', [])
     for number in range(first, first + EXTENT_STAGE_LIMIT):
         progress = stage_progress(state, number)
         if progress == 'completed':
             continue
-        widened = number > first
-        plan.corridor_radius = WIDENED_CORRIDOR_MM if widened else EXTENT_CORRIDOR_MM
+        check_wall_budget(live, f'extent stage {number}')
+        began = {'stage': number, 'resumedFrom': progress, 'firstAction': live.rows[-1]['index'] + 1,
+                 'startSimulatedSeconds': live.view['metrics']['elapsedSeconds'], '_wall': perf_counter()}
         if progress == 'not-started':
-            rows = select_extent_lines(plan, aspirator, state['closedSectors'],
-                                       neck_radius=WIDENED_NECK_RADIUS_MM if widened else EXTENT_NECK_RADIUS_MM)
+            rows = _select_or_extend(live, plan, aspirator, state, number, first)
             if not rows:
                 return ('limited-exposure', f'Stage {number}: no straight line through the corticotomy opens at least '
-                        f'{EXTENT_MIN_GAIN_MM3:g} mm3 of the planned extent; the rest is beyond straight-tool access.')
+                        f'{EXTENT_MIN_GAIN_MM3:g} mm3 of the planned extent'
+                        + (' after extending the corticotomy within the planned entry zone'
+                           if state.get('corticotomyExtensions') else '')
+                        + '; the rest is beyond straight-tool access.')
             if max(row['tiltDeg'] for row in rows) > ASSISTANT_CLEAR_TILT_DEG:
                 park_assistant_far(live, left, aspirator=aspirator)
             worked = []
@@ -1522,13 +1712,16 @@ def extent_stages(live, left, right, plan, aspirator, state):
                 if entry['status'] == 'worked':
                     line = {'direction': row['direction'], 'origin': row['origin'], 'tipMm': entry['tipMm'],
                             'tiltDeg': row['tiltDeg'], 'azimuthRad': row['azimuthRad'], 'stage': number,
-                            'reachedFraction': entry['reachedPoses'] / entry['plannedPoses']}
+                            'reachedFraction': entry['reachedPoses'] / entry['plannedPoses'],
+                            'septum': bool(row.get('septum'))}
                     state['lines'].append(line)
                     worked.append(line)
             aspirator.leave('Withdraw the aspirator along the line after the stage')
         else:
             # Resumed inside this stage: its lines are already in the saved state.
             worked = [line for line in state['lines'] if line.get('stage') == number]
+            plan.corridor_radius = _corticotomy(state, number, first)[0]
+            plan.corticotomy_accepted = bool(state.get('corticotomyLevel', 0))
         if getattr(aspirator, 'vessel_injury', None) is not None:
             state['vesselInjuryAction'] = aspirator.vessel_injury
         shape = cavity_shape(plan, aspirator.swept)
@@ -1543,15 +1736,38 @@ def extent_stages(live, left, right, plan, aspirator, state):
         distance = probe.get('estimatedDistanceOutsideLesionMm')
         if distance is not None and distance <= STOP_BAND_MM:
             state['closedSectors'].append(probe['sectorAzimuthRad'])
-        note = (f"Stage {number}: {len(worked)} lines toward uncovered planned extent. Operator cavity: "
-                f"{shape['connectedComponents']} component(s), {shape['septumCellsUnder3']} septum cells under 3. "
-                f"Tract estimate outside the lesion {'unknown' if distance is None else f'{distance:.1f} mm'}. "
-                + _window_note(control['window'], 'Tamponade window'))
-        _save_state(live, state, locals().get('aspirator'))
+        # Notes quote only recorded windows: the tamponade window and the review window of this stage.
+        note = (f"Stage {number}: {len(worked)} lines ({sum(bool(line.get('septum')) for line in worked)} septa). "
+                f"Cavity {shape['connectedComponents']} component(s), {shape['septumCellsUnder3']} septum cells. "
+                f"Tract outside lesion {'unknown' if distance is None else f'{distance:.1f} mm'}; "
+                f"{len(state['closedSectors'])} sector(s) closed. "
+                + _window_note(control['window'], 'Tamponade window') + ' '
+                + _window_note(review['window'], 'Review window'))
+        stop = None
+        gain = review['window'].get('visibleGainMm3')
         if state.get('vesselInjuryAction') is not None:
-            return ('vascular-risk', note + f" A vessel wall failed at action {state['vesselInjuryAction']}.")
-        if len(state['closedSectors']) >= 3:
-            return ('functional-risk', note + ' Three wall sectors reached the tract stop band.')
+            stop = ('vascular-risk', note + f" A vessel wall failed at action {state['vesselInjuryAction']}.")
+        elif gain is not None and gain >= UNCONTROLLED_RETURN_MM3 and review['suction']['unreachablePools']:
+            stop = ('uncontrolled-bleeding', note + ' Brisk return refills the bed beyond suction reach.')
+        elif all_remaining_sectors_closed(plan, aspirator, state['closedSectors']):
+            stop = ('functional-risk', note + ' Every sector with uncovered planned extent is closed at the tract '
+                    'stop band.')
+        entry = {k: v for k, v in began.items() if not k.startswith('_')}
+        entry.update(lastAction=live.rows[-1]['index'],
+                     actions=live.rows[-1]['index'] - began['firstAction'] + 1,
+                     simulatedSeconds=live.view['metrics']['elapsedSeconds'] - began['startSimulatedSeconds'],
+                     wallSeconds=perf_counter() - began['_wall'], linesWorked=len(worked),
+                     septumLines=sum(bool(line.get('septum')) for line in worked),
+                     corticotomyMm=list(_corticotomy(state, number, first)),
+                     closedSectorsRad=list(state['closedSectors']),
+                     tamponadeWindow=_window_note(control['window'], 'Tamponade window'),
+                     reviewWindow=_window_note(review['window'], 'Review window'),
+                     reviewVisibleGainMm3=gain, stop=stop[0] if stop else None,
+                     debrief=debrief_ledger(live, plan))
+        ledger.append(entry)
+        _save_state(live, state, locals().get('aspirator'))
+        if stop is not None:
+            return stop
         assess(live, right, 'continue', 'planned-accessible-tissue', note)
         _save_state(live, state, locals().get('aspirator'))
         live.save(f'resection-stage-{number}')
@@ -1664,67 +1880,225 @@ def readiness_footprint(live, plan, aspirator, extra=0.):
     return np.array([centre[0], centre[1], plan.surface[2]]), float(radius)
 
 
-def closure_readiness(live, left, right, *, attempts=6):
-    """Suction, two matched windows and the engine's guarded readiness record, looped on observable criteria only.
+# assumed-research: the irrigate-until-clear loop: rounds, irrigant per round, settling time before the
+# look, and the operator's "runs clear" judgement (wall hidden by liquid in a look, as a fraction of the wall).
+IRRIGATION_ROUNDS = 4
+IRRIGATION_VOLUME_MM3 = 400.
+IRRIGATION_SETTLE_SECONDS = 5.
+CLEAR_HIDDEN_FRACTION = .05
+# Readiness attempts in the tail; each is irrigation, the axial pair, angled pairs as needed, and one record.
+READINESS_ATTEMPTS = 3
+# assumed-research: microscope tilt used for an angled pair (the admissible limit, to see under the margin).
+ANGLED_TILT_DEG = 30.
 
-    The record's operator view (no engine ledger) says which criterion failed:
-    a footprint short of the cavity is widened; a field not seen enough is
-    suctioned again and the tunnels swept; visible return is coagulated wet
-    where it recurs, then an extending lining and a pressed patty are placed
-    over it; liquid draining out of view is chased by a tunnel sweep. The law
-    is never relaxed: after the last attempt the run stops with what the field
-    still shows.
+
+class ClosureRefused(ValueError):
+    """The engine's guarded readiness record did not pass; the run stops before closure with its reasons."""
+
+
+def _ras_vector(live, vector):
+    return (live.frame.rotation @ np.asarray(vector, dtype=float)).tolist()
+
+
+def readiness_look(live, hand, aim, radius, direction, seconds, label):
+    """One opted-in readiness window (or a short look) along a table-frame view direction."""
+    from resectionlab.surgical_closure_readiness import REVISION_2
+    action = {'slot': hand.side, 'operation': 'inspect', 'duration': float(seconds),
+              'bedSiteRasMm': live.frame.ras_point(aim), 'fieldOpticsRevision': 2, 'fieldRadiusMm': float(radius),
+              'closureReadiness': {'revision': REVISION_2, 'viewDirectionRas': _ras_vector(live, direction)}}
+    live.step(label, action)
+    row = live.view['observations'][-1]
+    if row.get('actionNumber') != live.rows[-1]['index'] or 'closureWindow' not in row:
+        raise ValueError('The readiness window was not recorded')
+    return row
+
+
+def _look_summary(row):
+    sample = row['closureWindow']['after']
+    return {'actionNumber': row['actionNumber'], 'tiltDeg': row['closureWindow']['tiltDeg'],
+            'wallCells': sample['wallCells'], 'seenCells': sample['seenCells'],
+            'hiddenByGeometry': sample['hiddenByGeometry'], 'hiddenByLiquid': sample['hiddenByLiquid'],
+            'hiddenByHardware': sample['hiddenByHardware'], 'outsideField': sample['outsideField'],
+            'visibleLiquidMm3': sample['visibleLiquidMm3'], 'tintShare': sample['tint']['bloodShareUpperBound']}
+
+
+def irrigate(live, hand, aim, volume=IRRIGATION_VOLUME_MM3):
+    """Fill the cavity from the irrigation nozzle held above the corticotomy."""
+    above = np.asarray(aim, dtype=float) + [0., 0., 3.]
+    hand.prepare('irrigation', above + [0., 0., 6.])
+    hand.action('Bring the irrigation nozzle over the cavity', 'move', .5, at=above)
+    hand.action('Irrigate the cavity', 'apply', 1., parameters={'flowMm3PerSecond': float(volume), 'depthMm': 2.})
+    hand.withdraw('Withdraw the irrigation nozzle')
+
+
+def irrigate_until_clear(live, left, right, aim, radius, aspirator, *, rounds=IRRIGATION_ROUNDS):
+    """Bounded loop: suction, look, irrigate, settle, suction, look; stop when the look runs clear.
+
+    The looks are short readiness looks (not windows). The look after suction bounds the blood left in the
+    field before the irrigant dilutes it; the judgement reads only the look's own record.
     """
+    axial = [0., 0., -1.]
+    record = []
+    for number in range(1, rounds + 1):
+        removed, unreachable = suction_field(live, left, aim, radius=radius, label='lined resection bed',
+                                             aspirator=aspirator)
+        low = readiness_look(live, right, aim, radius, axial, .1, 'Look into the suctioned cavity')
+        irrigate(live, left, aim)
+        live.step('Let the irrigant settle', {'slot': right.side, 'operation': 'inspect',
+                                              'duration': IRRIGATION_SETTLE_SECONDS})
+        again, still = suction_field(live, left, aim, radius=radius, label='irrigated resection bed',
+                                     aspirator=aspirator)
+        look = readiness_look(live, right, aim, radius, axial, .1, 'Look whether the irrigation runs clear')
+        summary = _look_summary(look)
+        clear = summary['hiddenByLiquid'] <= CLEAR_HIDDEN_FRACTION * max(1, summary['wallCells'])
+        record.append({'round': number, 'suctionBeforeMm3': removed, 'suctionAfterMm3': again,
+                       'unreachablePools': [list(ij) for ij in still], 'lookAfterSuction': _look_summary(low),
+                       'look': summary, 'irrigantMm3': IRRIGATION_VOLUME_MM3, 'runsClear': bool(clear)})
+        if clear:
+            break
+    return record
+
+
+def _seen_by_pair(pair):
+    from resectionlab.surgical_closure_readiness import from_runs
+    sets = [from_runs(row['closureWindow'][phase]['seenRuns']) for row in pair for phase in ('before', 'after')]
+    common = sets[0]
+    for other in sets[1:]:
+        common = np.intersect1d(common, other)
+    return common
+
+
+def observe_readiness_pair(live, hand, aim, radius, direction, label):
+    from resectionlab.surgical_closure_readiness import WINDOW_SECONDS
+    return [readiness_look(live, hand, aim, radius, direction, WINDOW_SECONDS, label) for _ in range(2)]
+
+
+def angled_directions(live, aim, unseen, *, count=3):
+    """View directions tilted toward the azimuths where the axial pair left wall unseen (table frame)."""
+    if not len(unseen):
+        return []
+    scene = live.scene
+    points = scene.points(unseen)
+    lateral = points[:, :2] - np.asarray(aim, dtype=float)[:2]
+    azimuth = np.arctan2(lateral[:, 1], lateral[:, 0])
+    bins = ((azimuth + math.pi) / (2 * math.pi) * 12).astype(int) % 12
+    weight = np.bincount(bins, minlength=12).astype(float)
+    chosen = []
+    for _ in range(count):
+        smoothed = weight + np.roll(weight, 1) + np.roll(weight, -1)  # A 90-degree sector about each bin.
+        best = int(np.argmax(smoothed))
+        if smoothed[best] <= 0:
+            break
+        near = [(best + k) % 12 for k in (-1, 0, 1)]
+        members = np.isin(bins, near)
+        angle = math.atan2(np.sin(azimuth[members]).sum(), np.cos(azimuth[members]).sum())
+        t = math.radians(ANGLED_TILT_DEG)
+        chosen.append({'azimuthRad': angle, 'unseenCells': int(members.sum()),
+                       'direction': [math.sin(t) * math.cos(angle), math.sin(t) * math.sin(angle), -math.cos(t)]})
+        for k in near:
+            weight[k] = 0.
+    return chosen
+
+
+def _pair_gains(pair):
+    rows = []
+    for row in pair:
+        before = {(a, b): v for a, b, v in row['closureWindow']['before']['liquidColumns']}
+        after = {(a, b): v for a, b, v in row['closureWindow']['after']['liquidColumns']}
+        rows.append({ij: max(0., after.get(ij, 0.) - before.get(ij, 0.)) for ij in before.keys() | after.keys()})
+    return {ij: rows[0][ij] + rows[1][ij] for ij in rows[0].keys() & rows[1].keys() if rows[0][ij] > 0 and rows[1][ij] > 0}
+
+
+def closure_readiness(live, left, right, *, attempts=READINESS_ATTEMPTS):
+    """Irrigate until clear, the axial pair, angled pairs only for wall it cannot see, then the guarded record.
+
+    Revision 2 of the engine's readiness law. The operator reads only its own looks and the record's
+    operator view; the engine ledger stays hidden. A failure the tail cannot change (wall no admissible
+    direction sees) ends the attempts. The law is never relaxed: the run stops with the record's reasons.
+    """
+    from time import perf_counter
+    from resectionlab.surgical_closure_readiness import MIN_ASSESSABLE_FRACTION, MAX_VIEW_DIRECTIONS, from_runs
     state = _state(live)
     plan, aspirator = _rebuild(live, right, state, left)
     residual = residual_estimate(plan, aspirator)
     history = []
     treated = set()
     extra = 0.
-    for attempt in range(attempts):
+    began = perf_counter()
+    for attempt in range(1, attempts + 1):
         aim, radius = readiness_footprint(live, plan, aspirator, extra)
-        for _ in range(SUCTION_ROUNDS):
-            removed, unreachable = suction_field(live, left, aim, radius=radius,
-                                                 label='lined resection bed', aspirator=aspirator)
-            if not unreachable and removed < SUCTION_MIN_POOL_MM3:
-                break
-        summary, recurring, _ = observe_pair(live, right, aim, history, radius=radius)
+        entry = {'attempt': attempt, 'aimTableMm': aim.tolist(), 'radiusMm': radius,
+                 'irrigation': irrigate_until_clear(live, left, right, aim, radius, aspirator)}
+        axial = observe_readiness_pair(live, right, aim, radius, [0., 0., -1.], 'Axial readiness window')
+        seen = _seen_by_pair(axial)
+        wall = from_runs(axial[-1]['closureWindow']['after']['wallRuns'])
+        fraction = len(np.intersect1d(seen, wall)) / max(1, len(wall))
+        entry['axialPair'] = {'actions': [row['actionNumber'] for row in axial], 'wallCells': int(len(wall)),
+                              'seenAtAllEnds': int(len(np.intersect1d(seen, wall))), 'seenFraction': fraction,
+                              'ends': [_look_summary(row) for row in axial]}
+        angled = []
+        if fraction < MIN_ASSESSABLE_FRACTION:
+            unseen = np.setdiff1d(wall, seen)
+            for choice in angled_directions(live, aim, unseen, count=MAX_VIEW_DIRECTIONS - 1):
+                pair = observe_readiness_pair(live, right, aim, radius, choice['direction'],
+                                              f"Angled readiness window, {ANGLED_TILT_DEG:g} degrees")
+                got = _seen_by_pair(pair)
+                angled.append({**choice, 'actions': [row['actionNumber'] for row in pair],
+                               'seenAtAllEnds': int(len(got)), 'newlySeen': int(len(np.setdiff1d(got, seen))),
+                               'ends': [_look_summary(row) for row in pair]})
+                seen = np.union1d(seen, got)
+        entry['angledPairs'] = angled
         note = (f"Stop: {state['stop']['reason']}. Operator residual estimate {residual:.0f} mm3 from the case's exact "
                 "segmentation and its own tool path; the true residual is not observed.")
         live.step('Request the closure readiness record', {
             'slot': right.side, 'operation': 'assessClosure', 'duration': 0,
-            'closureReadiness': {'revision': 1, 'guarded': True, 'residualEstimateMm3': round(residual, 1), 'note': note}})
+            'closureReadiness': {'revision': 2, 'guarded': True, 'residualEstimateMm3': round(residual, 1),
+                                 'note': note}})
         readiness = live.view['operatorObservationV1']['closureReadiness']['records'][-1]
         failed = sorted(k for k, v in readiness['criteria'].items() if not v['passed'])
-        history[-1]['readiness'] = {'actionNumber': readiness['actionNumber'], 'passed': readiness['passed'],
-                                    'failed': failed, 'aimTableMm': aim.tolist(), 'radiusMm': radius,
-                                    'reasons': {k: readiness['criteria'][k].get('reason') for k in failed}}
-        if readiness['passed'] or attempt == attempts - 1:
+        entry['readiness'] = {'actionNumber': readiness['actionNumber'], 'passed': readiness['passed'],
+                              'failed': failed, 'reasons': {k: readiness['criteria'][k].get('reason') for k in failed},
+                              'criteria': _criteria_digest(readiness['criteria'])}
+        history.append(entry)
+        state['readiness'] = history
+        _save_state(live, state, aspirator)
+        if readiness['passed'] or attempt == attempts:
+            break
+        if 'wallSeeable' in failed:
+            entry['ended'] = 'Wall no admissible direction can see is a property of the cavity; no tail action changes it.'
             break
         if 'footprintCoversCavity' in failed:
             extra += READINESS_WIDEN_MM
         if 'visibleReturn' in failed:
-            windows = readiness['criteria']['visibleReturn'].get('windows') or []
-            if any(w['grossGainMm3'] > 0. or w['largestColumnGainMm3'] > 0. for w in windows):
+            recurring = _pair_gains(axial)
+            if recurring:
                 done = coagulate_recurring(live, left, right, aim, recurring, treated)
-                history[-1]['bipolar'] = done
+                entry['bipolar'] = done
                 if not done:
-                    # Return the operator cannot coagulate: an extending sheet at the recurring site, pressed.
-                    site = recurring_site(live, right, aim, recurring) if recurring else None
+                    site = recurring_site(live, right, aim, recurring)
                     area = lining_max()
-                    history[-1]['extendingLining'] = place_lining(live, right, aim if site is None else site, area)
-                    history[-1]['tamponade'] = press_patty(live, right, aim if site is None else site, area,
-                                                           label='newly lined bed', seconds=FINAL_TAMPONADE_SECONDS)
+                    entry['extendingLining'] = place_lining(live, right, aim if site is None else site, area)
+                    entry['tamponade'] = press_patty(live, right, aim if site is None else site, area,
+                                                     label='newly lined bed', seconds=FINAL_TAMPONADE_SECONDS)
         if {'fieldVisible', 'visibleReturn'} & set(failed):
-            history[-1]['tunnelSweep'] = sweep_tunnels(live, aspirator)
+            entry['tunnelSweep'] = sweep_tunnels(live, aspirator)
     state['readiness'] = history
-    _save_state(live, state, locals().get('aspirator'))
+    state['readinessWallSeconds'] = perf_counter() - began
+    state['readinessLimitations'] = ('The scripted operator plans from the case\'s exact segmentation (no segmentation '
+                                     'error); the record gates on observable criteria only, and the engine ledger is '
+                                     'kept beside it for the debrief.')
+    _save_state(live, state, aspirator)
     final = live.view['operatorObservationV1']['closureReadiness']['records'][-1]
     if not final['passed']:
-        raise ValueError('The guarded closure readiness record did not pass after '
-                         f'{len(history)} attempts; failed: {history[-1]["readiness"]["failed"]}; '
-                         f'{history[-1]["readiness"]["reasons"]}')
+        raise ClosureRefused('The guarded closure readiness record did not pass after '
+                             f'{len(history)} attempts; failed: {history[-1]["readiness"]["failed"]}; '
+                             f'{history[-1]["readiness"]["reasons"]}')
     return history
+
+
+def _criteria_digest(criteria):
+    """The record's criteria for the operation record, with the per-cell list replaced by its count."""
+    return {name: {k: v for k, v in row.items() if k != 'unseeableWallCells'} for name, row in criteria.items()}
 
 
 # ---------------------------------------------------------------------------

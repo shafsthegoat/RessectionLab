@@ -272,3 +272,106 @@ def test_each_worked_line_is_swept_once_per_tail():
     aspirator = SimpleNamespace(lines=[line], swept_lines={op._line_key(line)})
     record = op.sweep_tunnels(SimpleNamespace(view={'metrics': {'fluidRemovedMm3': 0.}}), aspirator)
     assert record == {'lines': 0, 'swept': 0, 'fluidRemovedMm3': 0., 'alreadySwept': 1}
+
+
+# --- Second engine batch: sector-local closing, stop rules, budget, septa first, angled readiness pairs ---
+
+def _flat_plan(shape=(21, 21, 5)):
+    """A plan stand-in on a unit grid centred at the pivot; every cell is deep inside the planned extent."""
+    affine = np.eye(4)
+    affine[:3, 3] = [-10., -10., -2.]
+    scene = SimpleNamespace(shape=shape, spacing=np.ones(3), affine=affine, inverse=np.linalg.inv(affine),
+                            voxel_mm3=1.)
+    extent = np.ones(shape, dtype=bool)
+    return SimpleNamespace(scene=scene, pivot=np.zeros(3), inset=np.full(shape, 9.), extent_now=extent,
+                           extent_cells=int(extent.sum())), SimpleNamespace(swept=np.zeros(shape, dtype=bool))
+
+
+def test_a_closed_sector_stops_only_while_open_extent_remains_elsewhere():
+    plan, aspirator = _flat_plan()
+    assert not op.all_remaining_sectors_closed(plan, aspirator, [])
+    assert not op.all_remaining_sectors_closed(plan, aspirator, [0.])  # Extent remains in other sectors.
+    # Sweep everything except a wedge at azimuth 0 (beyond the pivot): every remaining part is closed.
+    points = np.indices(plan.scene.shape).reshape(3, -1).T + plan.scene.affine[:3, 3]
+    azimuth = np.arctan2(points[:, 1], points[:, 0])
+    radial = np.hypot(points[:, 0], points[:, 1])
+    keep = (np.abs(azimuth) <= math.radians(20.)) & (radial > 2.)
+    aspirator.swept = ~keep.reshape(plan.scene.shape)
+    assert op.all_remaining_sectors_closed(plan, aspirator, [0.])
+    assert not op.all_remaining_sectors_closed(plan, aspirator, [math.pi])
+    aspirator.swept[:] = True  # Nothing left: that is the no-line rule, not a closed-sector stop.
+    assert not op.all_remaining_sectors_closed(plan, aspirator, [0.])
+
+
+def test_septum_lines_are_chosen_and_worked_first(monkeypatch):
+    plan, aspirator = _flat_plan()
+    plan.septa_first = True
+    cells = [tuple(np.array([[a, 0, 0], [a, 1, 0]]).T) for a in range(4)]
+    rows = [({'gainMm3': 0., 'nonTargetMm3': 0., 'radialMm': r, 'azimuthRad': 0., 'septum': s}, c)
+            for r, s, c in ((1., False, cells[0]), (5., True, cells[1]), (2., False, cells[2]), (9., True, cells[3]))]
+    monkeypatch.setattr(op, 'EXTENT_MIN_GAIN_MM3', 1.)
+    monkeypatch.setattr(op, 'extent_candidates', lambda *args: [(dict(r), c) for r, c in rows])
+    chosen = op.select_extent_lines(plan, aspirator)
+    assert [row['septum'] for row in chosen] == [True, True, False, False]
+    assert [row['radialMm'] for row in chosen] == [5., 9., 1., 2.]
+
+
+def test_the_corticotomy_is_extended_within_the_entry_zone_and_the_decision_recorded(monkeypatch):
+    plan, aspirator = _flat_plan()
+    live = SimpleNamespace(rows=[{'index': 1600}])
+    state = {'closedSectors': []}
+    calls = []
+
+    def select(plan_, aspirator_, closed, neck_radius):
+        calls.append((plan_.corridor_radius, neck_radius))
+        return [{'line': 1}] if neck_radius == op.CORTICOTOMY_EXTENSIONS_MM[0][1] else []
+    monkeypatch.setattr(op, 'select_extent_lines', select)
+    monkeypatch.setattr(op, 'entry_zone_radius', lambda plan_: 20.)
+    rows = op._select_or_extend(live, plan, aspirator, state, 6, 3)
+    assert rows == [{'line': 1}] and state['corticotomyLevel'] == 1
+    assert calls == [(op.WIDENED_CORRIDOR_MM, op.WIDENED_NECK_RADIUS_MM), op.CORTICOTOMY_EXTENSIONS_MM[0]]
+    assert plan.corticotomy_accepted
+    assert state['corticotomyExtensions'][0]['reason'].startswith('straight-tool access ended')
+    # Beyond the opened dura the extension is refused and recorded; the stage then has no line.
+    state = {'closedSectors': []}
+    monkeypatch.setattr(op, 'select_extent_lines', lambda *args, **kwargs: [])
+    monkeypatch.setattr(op, 'entry_zone_radius', lambda plan_: op.WIDENED_CORRIDOR_MM)
+    assert op._select_or_extend(live, plan, aspirator, state, 6, 3) == []
+    assert 'refused' in state['corticotomyExtensions'][0] and 'corticotomyLevel' not in state
+    # A zone narrower than the requested extension caps it at the zone.
+    state = {'closedSectors': []}
+    monkeypatch.setattr(op, 'entry_zone_radius', lambda plan_: 9.)
+    assert op._select_or_extend(live, plan, aspirator, state, 6, 3) == []
+    assert state['corticotomyExtensions'][0]['toMm'] == [9., 7.] and state['corticotomyRadiiMm'] == [9., 7.]
+    # With less than half the planned extent left there is no extension.
+    state = {'closedSectors': []}
+    aspirator.swept[:, :15] = True
+    monkeypatch.setattr(op, 'entry_zone_radius', lambda plan_: 20.)
+    assert op._select_or_extend(live, plan, aspirator, state, 6, 3) == [] and 'corticotomyExtensions' not in state
+
+
+def test_the_declared_budget_and_wall_budget():
+    assert op.EXTENT_STAGE_LIMIT == 14
+    live = SimpleNamespace(rows=[{'index': 7}], wall_deadline=0.)
+    with pytest.raises(op.WallBudgetSpent):
+        op.check_wall_budget(live, 'extent stage 9')
+    op.check_wall_budget(SimpleNamespace(rows=[{'index': 7}]), 'extent stage 9')
+
+
+def test_angled_pairs_tilt_toward_the_wall_the_axial_pair_left_unseen():
+    scene = SimpleNamespace(points=lambda ids: np.asarray(ids, dtype=float))
+    live = SimpleNamespace(scene=scene)
+    unseen = np.array([[6., .5, 0.], [6., -.5, 0.], [-6., 0., 0.]])
+    picks = op.angled_directions(live, np.zeros(3), unseen, count=3)
+    assert len(picks) == 2 and picks[0]['unseenCells'] == 2
+    d = np.asarray(picks[0]['direction'])
+    assert d[0] > 0 and d[2] < 0  # The view leans toward +x to see the wall on that side.
+    assert math.degrees(math.acos(-d[2])) == pytest.approx(op.ANGLED_TILT_DEG)
+    assert op.angled_directions(live, np.zeros(3), np.zeros((0, 3))) == []
+
+
+def test_window_notes_quote_the_recorded_window():
+    window = {'inspection': 1622, 'grossGainMm3': .25, 'startElapsedSeconds': 10., 'endElapsedSeconds': 15.,
+              'footprintSeenFraction': [.8, .9]}
+    assert op._window_note(window, 'Review window') == (
+        'Review window (action 1622) 0.25 mm3 gross gain in 5 s (0.80 of the footprint seen).')
