@@ -24,6 +24,7 @@ from scipy.spatial.transform import Rotation, Slerp
 from .core import semantic_digest
 from .native_backend import native_engine_copy
 from . import native_backend
+from . import reference_paths
 from . import surgical_vessel_rods as vessel_rods
 from .geometry import GeometryScene, capsule_voxel_indices, segment_segment_distance
 from .surgical_tools import TOOLS, catalog
@@ -495,8 +496,11 @@ def _flat_scalar_map(value):
             + sum(map(_flat_is, map(type, amounts), _flat_repeat(float)))) == len(value)
 
 
-def _microstep_checkpoint(state):
+def _microstep_checkpoint(state, _seed=None):
     """Copy rollback state, preserving aliases and independently owned fields.
+
+    ``_seed`` (used only by ``_shared_ledger_checkpoint``) pre-fills the copy
+    memo with objects the checkpoint shares instead of copying.
 
     Surgical state is a JSON data graph with built-in scalar leaves. Exact
     flat removed/debris containers and three scalar drilling maps can be copied
@@ -512,6 +516,8 @@ def _microstep_checkpoint(state):
     """
     components = state.get('flapComponents')
     memo = {id(components): components} if components is not None else {}
+    if _seed:
+        memo = {**_seed, **memo}
     for name in ('removed', 'debris'):
         value = state.get(name)
         if id(value) in memo:
@@ -556,6 +562,66 @@ def _microstep_checkpoint(state):
         if type(value) is dict and id(value) not in memo:
             _copy_engine_data(value, memo)
     return copy.deepcopy(state, memo)
+
+
+_STOCK_MICROSTEP_CHECKPOINT = _microstep_checkpoint
+
+
+def _append_only_ledgers(state):
+    """State lists the engine only ever appends to.
+
+    Invariant (relied on by the shared rollback and the transition clone): an
+    entry of ``observations``, ``injuryV1.events`` or ``navigationV1.readings``
+    is a freshly built dict that no code edits after appending it. The append
+    sites are surgical_effects (mapping), surgical_navigation and
+    surgical_resection_assessment (surface-fluid inspection) for observations,
+    surgical_injury._event for events and surgical_navigation for readings.
+    """
+    if type(state) is not dict:
+        return []
+    found = []
+    observations = state.get('observations')
+    if type(observations) is list:
+        found.append(observations)
+    for field, name in (('injuryV1', 'events'), ('navigationV1', 'readings')):
+        owner = state.get(field)
+        if type(owner) is dict and type(owner.get(name)) is list:
+            found.append(owner[name])
+    return found
+
+
+def _ledger_entry_seed(state, seed=None):
+    """Copy memo entries that share each ledger entry instead of copying it."""
+    seed = {} if seed is None else seed
+    for ledger in _append_only_ledgers(state):
+        for entry in ledger:
+            if type(entry) is dict or type(entry) is list:
+                seed.setdefault(id(entry), entry)
+    return seed
+
+
+def _shared_ledger_checkpoint(state):
+    """``_microstep_checkpoint`` that shares the append-only ledgers with the live state.
+
+    The ledgers dominate a late real-head state (observations were 78 percent
+    of its items) and a substep only appends to them, so the rollback keeps
+    each ledger object and its entries and records the entries it held. A
+    rollback restores exactly those entries (``_restore_ledgers``); every other
+    field is the ordinary checkpoint copy.
+    """
+    seed, restore = {}, []
+    for ledger in _append_only_ledgers(state):
+        if id(ledger) in seed:
+            continue
+        seed[id(ledger)] = ledger
+        restore.append((ledger, tuple(ledger)))
+    _ledger_entry_seed(state, seed)
+    return _microstep_checkpoint(state, seed), restore
+
+
+def _restore_ledgers(restore):
+    for ledger, entries in restore:
+        ledger[:] = entries
 
 
 class SurgicalEngine:
@@ -1374,6 +1440,10 @@ class SurgicalEngine:
             path_fraction = None
             completed_length = 0.
             from .surgical_motion import _trajectory_quaternion
+            # A replaced checkpoint helper, or the 'rollback' reference path,
+            # keeps the full copy of every field at every substep.
+            shared_rollback = (_microstep_checkpoint is _STOCK_MICROSTEP_CHECKPOINT
+                               and not reference_paths.use_reference('rollback'))
             for start, end, n in segments:
                 interpolation = Slerp([0, 1], Rotation.from_quat([start['quaternion'], end['quaternion']]))
                 quaternion_chunk = None
@@ -1385,7 +1455,10 @@ class SurgicalEngine:
                         interpolation, j, n, quaternion_chunk, Rotation, Slerp)
                     if quat is None:
                         quat = interpolation(t).as_quat()
-                    old = _microstep_checkpoint(self.state)
+                    if shared_rollback:
+                        old, restore = _shared_ledger_checkpoint(self.state)
+                    else:
+                        old, restore = _microstep_checkpoint(self.state), ()
                     try:
                         if articulate and self._operative:
                             self._operative_prior_jaw = (key, self.parameters(self.state['slots'][key])['jawOpeningMm'])
@@ -1401,6 +1474,7 @@ class SurgicalEngine:
                             # safe treatment earlier in this same drawn stroke.
                             raise
                         self.state = old
+                        _restore_ledgers(restore)
                         reason = str(error)
                         contact_position = p.tolist()
                         break
