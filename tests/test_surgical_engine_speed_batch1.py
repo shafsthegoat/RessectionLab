@@ -207,3 +207,14 @@ def test_state_ids_and_previews_match_reference_across_a_fixture(monkeypatch, in
         assert fast.state_id == expected_id == actual['stateId']
         assert encoded(fast.snapshot()) == encoded(slow.snapshot())
         assert encoded(fast.metrics()) == encoded(slow.metrics())
+
+
+def test_chunked_digest_declines_a_replaced_json_encoder_without_touching_it(monkeypatch):
+    calls = []
+    def changed_default(self):
+        calls.append('default lookup')
+        return lambda value: None
+    monkeypatch.setattr(json.JSONEncoder, 'default', property(changed_default))
+    value = {'scene': 's', 'state': {'observations': [{'n': n} for n in range(70)]}}
+    assert module._chunked_owned_digest(value) is None
+    assert calls == []

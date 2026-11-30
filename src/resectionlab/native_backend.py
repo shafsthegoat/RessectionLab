@@ -634,6 +634,9 @@ def canonical_digest(value, dumps, sha256, fallback, *, owned=False):
     return result
 
 
+_canonical_probe_fallback = object()
+
+
 class _CanonicalCapture:
     """Stands in for hashlib.sha256 to keep the canonical bytes the native writer hashes."""
     __slots__ = ('payload',)
@@ -651,7 +654,9 @@ def canonical_bytes_available():
     if _module is None or _json_encoder_guard is None:
         return False
     _check_live()
-    return True
+    # The writer verifies the stock JSON encoder before it writes anything; a
+    # replaced encoder or default descriptor makes even an empty dict decline.
+    return canonical_bytes({}, _canonical_probe_fallback) is not _canonical_probe_fallback
 
 
 def canonical_bytes(value, fallback):
