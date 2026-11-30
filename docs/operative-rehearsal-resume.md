@@ -249,8 +249,43 @@ All 54 recorded state ids matched; peak RSS stayed at 660–715 MB. In the D
 profile after both batches (64 s), the field tick is 31 percent (overflow pass
 16, posture relaxation 11); `touched` 19, the lattice tick 18, the rollback
 checkpoint 11 and the occupancy cache key 10 percent. The shifted occupancy
-rebuild (`surgical_brain_shift.py` `occupancy`, 16 percent of B) still loops in
-Python over the 17,700 locally displaced cells.
+rebuild (`surgical_brain_shift.py` `occupancy`) is described under batch 3a.
+
+**Batch 3a: lattice tick, CUSA contact search, scene metadata (November 30).**
+The lattice tick keeps its removed, cut-bond, material and node-key views
+while their sources are provably unchanged and writes its maps from one
+`tolist()` per array; a CUSA contact search asks `touched` once per point
+(not twice) and shares each lumen section's wall geometry across its
+bisection (`surgical_vessel_lumen.unchanged_state`); the free-cell and
+shifted `material_ids` lookups read occupancy in one batched call; and
+`require_cache_source` proves unchanged scene metadata from a marshal encoding
+before falling back to the digest. Originals:
+`RESECTIONLAB_REFERENCE_PATHS=lattice-tick,cusa-contacts,material-ids,scene-metadata`;
+`tests/test_surgical_engine_speed_batch3a.py` holds the dual-run and
+checkpoint tests. Outputs in `testcases/outputs/engine-speed-20261130/batch3a/`
+(`summary.py`); the tree again held concurrent engine-core work, so "paths on
+reference" switches only these paths back:
+
+| Workload | Batch 2 | Batch 3a paths on reference | After | Simulated s per wall s |
+| --- | ---: | ---: | ---: | ---: |
+| A early, 120 from source | 78.8 s (baseline) | 72.7 s | 67.0 s | 2.13 → 2.51 |
+| B debulk | 24.0 s | 22.6 s | 18.1 s | 1.45 → 1.93 |
+| C field | 15.3 s | not run | 13.0 s | 0.43 → 0.50 |
+| D late park | 42.2 s | 39.4 s | 35.2 s | 0.26 → 0.32 |
+| E haemostasis | 14.6 s | not run | 11.8 s | 0.28 → 0.35 |
+
+All 174 recorded state ids matched. Profiles after batch 3a: D (55 s) field
+tick 34 percent (overflow 18, relaxation 12), `touched` 20, lattice tick 12,
+rollback checkpoint 11, engine occupancy key and rebuild 11, cell-cover query
+6; B (26 s) field tick 28, engine occupancy 24 (the shifted rebuild 19 of it,
+mostly reached from `_free_cell`), lattice tick 20, `touched` 20, contact
+search 9. The shifted rebuild costs about 21 ms on the real state: roughly
+5,600 local soft pairs and 23,000 exposure-body pairs, of which the Python
+loops are about 10 ms and the rest is `exposure.moved`, set updates and the
+owner's sorted arrays. A vectorised rebuild that kept the loops' exception
+and insertion order measured 25 ms, so it was not kept; the gain must come
+from not rebuilding (a revision key in `SurgicalEngine.occupancy`) or from
+caching each body's moved pairs by pose.
 
 **Tools that exist and are tested:**
 

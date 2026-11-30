@@ -507,6 +507,13 @@ control 58.5 → 15.3 s, late suction and parking 237.2 → 42.2 s, haemostasis
 103.5 → 14.6 s (the last two also include the concurrent rollback-copy work;
 the table and the attribution are in the
 [engine speed handoff](operative-rehearsal-resume.md#engine-speed-handoff)).
+Batch 3a (same day) kept the lattice tick's ledger and material views between
+substeps, halved the CUSA contact search's `touched` calls and shared each
+lumen section's geometry across that search, and proved unchanged scene
+metadata without re-digesting it: debulking 24.0 → 18.1 s, field control
+15.3 → 13.0 s, late suction and parking 42.2 → 35.2 s, haemostasis
+14.6 → 11.8 s and the first 120 actions from source 78.8 → 67.0 s, every
+state id reproduced.
 
 ### EDEN1277 operative material queries on November 28
 
