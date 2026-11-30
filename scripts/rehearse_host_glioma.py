@@ -63,6 +63,10 @@ def main():
     run.add_argument('--through', choices=STAGES, default='closure')
     run.add_argument('--resume', action='store_true', help='Continue a named checkpoint on its own practice branch')
     run.add_argument('--cache', type=Path, help='Persistent verified-cache directory under testcases/outputs for resumed runs')
+    run.add_argument('--allow-cold-replay', action='store_true',
+                     help='Replay the checkpoint when the cache has no entry for it (default with --cache: refuse with CACHE_MISS)')
+    run.add_argument('--provisional', action='store_true',
+                     help='Development only: admit an entry verified under different code, labelled provisional')
     verify = commands.add_parser('audit')
     verify.add_argument('package', type=Path)
     verify.add_argument('--require-complete', action='store_true')
@@ -92,6 +96,9 @@ def main():
                 parser.error('Choose a cache directory under testcases/outputs')
             cache.mkdir(parents=True, exist_ok=True)
             bridge.surgical_cache_root = cache
+            # A resumed run is warm or refuses with the cache's reason; a cold replay is an explicit choice.
+            bridge.surgical_require_warm_open = args.resume and not args.allow_cold_replay
+            bridge.surgical_allow_provisional = args.provisional
         live = TableEpisode(DesktopEpisode(bridge, args.source, output, landmarks, args.resume))
         try:
             perform(live, landmarks, args.through)

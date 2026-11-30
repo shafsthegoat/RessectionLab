@@ -1098,6 +1098,10 @@ class SurgicalEngine:
             for name in ('state', 'actions', 'history'):
                 self.__dict__.pop(name, None)
         self.__dict__.update(candidate.__dict__)
+        writer = self.__dict__.get('_verified_writer')
+        if writer is not None:
+            # Opt-in live capture for checkpoint publication (surgical_verified_cache); no state is written.
+            writer.after_step(self, None)
         # Keep committed-step metrics after publication, including subclass hooks.
         return {**result, 'metrics': self.metrics()}
 
@@ -2149,15 +2153,26 @@ class SurgicalEngine:
                    if self._protected_ids else {}),
                 **({'protectionContract': copy.deepcopy(self._protection_contract)} if self._protection_contract else {}),
                 **({'cranialStagesContract': self._cranial_stages.as_dict()} if self._cranial_stages is not None else {}),
+                **({'provisional': copy.deepcopy(self.__dict__['_provisional'])} if '_provisional' in self.__dict__ else {}),
                 'checkpoint': {'position': len(self.actions), 'stateId': state_id, 'state': _detached(self.state)}}
 
     @classmethod
     def restore(cls, scene, record, *, check=None, use_cache=False, force_verify=False, verified_cache=None, on_boundary=None,
-                progress=None):
+                progress=None, require_warm=None, provisional=False, continue_capture=False, observe=None):
         """Replay a saved snapshot from its intact start, or admit a signed local cache entry.
 
         ``progress(done, total)`` is called after each replayed action. It only
         reports; it cannot alter, skip or reorder any verification step.
+
+        With ``use_cache``: ``require_warm`` (default: environment
+        RESSECTIONLAB_REQUIRE_WARM_OPEN=1 unless RESSECTIONLAB_ALLOW_COLD_REPLAY=1)
+        raises ``CACHE_MISS`` with the cache's reason instead of replaying;
+        ``provisional`` admits an authenticated entry of a different
+        implementation, labelled provisional and never published;
+        ``continue_capture`` keeps capturing this engine's later steps so a
+        saved checkpoint can be published (``surgical_verified_cache.publish_live``).
+        ``observe(engine, position)`` is called after each replayed step has been
+        captured; it reads only (for dumps and timing) and must not change the engine.
         """
         if check is not None: check()
         if record['schema'] != SCHEMA or record['sceneId'] != scene.identity: raise ValueError('Saved scene or engine version differs')
@@ -2177,10 +2192,20 @@ class SurgicalEngine:
             from .surgical_verified_cache import VerifiedSurgicalCache
             scene.require_cache_source()
             cache = verified_cache if verified_cache is not None else VerifiedSurgicalCache()
+            if require_warm is None:
+                import os
+                require_warm = (os.environ.get('RESSECTIONLAB_REQUIRE_WARM_OPEN') == '1'
+                                and os.environ.get('RESSECTIONLAB_ALLOW_COLD_REPLAY') != '1')
             if not force_verify:
-                cached = cache.restore(cls, scene, record, check=check)
+                cached = cache.restore(cls, scene, record, check=check, provisional=provisional,
+                                       continue_capture=continue_capture)
                 if cached is not None:
                     return cached
+                if require_warm:
+                    import json as _json
+                    raise ValueError('CACHE_MISS: ' + _json.dumps(cache.last_miss, sort_keys=True, default=str))
+        elif require_warm:
+            raise ValueError('CACHE_MISS: ' + ('{"reason": "cache-not-admitted-for-this-open"}'))
         options = {}
         if 'protectionContract' in record:
             from .surgical_rl_protection import restore_protection_contract
@@ -2219,6 +2244,8 @@ class SurgicalEngine:
                     on_boundary(result)
                 if writer is not None:
                     writer.capture(result, check)
+                if observe is not None:
+                    observe(result, index + 1)
                 if progress is not None:
                     progress(index + 1, total)
             if result.state_id != record['stateId']: raise ValueError('Replay state identity differs')
@@ -2227,7 +2254,10 @@ class SurgicalEngine:
                 raise ValueError('Checkpoint differs from verified replay')
             if check is not None: check()
             if writer is not None:
-                writer.publish(result, record, check)
+                writer.publish(result, record, check, keep=continue_capture)
+                if continue_capture and not writer.closed:
+                    writer.follow(result)
+                    writer = None  # It now follows the live engine.
         finally:
             if writer is not None:
                 writer.abort()

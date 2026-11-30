@@ -79,7 +79,7 @@ STOP_REASONS = {
     'declared-budget-spent': 'operator time budget', 'other': 'other',
 }
 _KEYS = {'revision', 'guarded', 'residualEstimateMm3', 'note'}
-_INTRACRANIAL = {}
+_intracranial_memo = {}
 
 
 def validate(engine, action):
@@ -107,15 +107,15 @@ def validate(engine, action):
 
 def _intracranial(scene):
     key = scene.identity
-    if key not in _INTRACRANIAL:
+    if key not in _intracranial_memo:
         from .surgical_brain_shift import intracranial_region_ids
         try:
             ids = intracranial_region_ids(scene)
         except ValueError:
             ids = [r['id'] for r in scene.regions if r['material'] in ('soft_tissue', 'tumor', 'vessel')]
-        _INTRACRANIAL.clear()
-        _INTRACRANIAL[key] = np.asarray(ids, dtype=np.int64)
-    return _INTRACRANIAL[key]
+        _intracranial_memo.clear()
+        _intracranial_memo[key] = np.asarray(ids, dtype=np.int64)
+    return _intracranial_memo[key]
 
 
 def cavity_columns(engine):

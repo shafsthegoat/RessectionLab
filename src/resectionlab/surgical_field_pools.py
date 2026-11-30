@@ -16,7 +16,7 @@ from collections import OrderedDict
 
 MAX_POOL_CELLS = 20000
 KEY = 'displayFieldPoolsV1'
-_CACHE = OrderedDict()
+_view_memo = OrderedDict()
 
 
 def view(engine, identity):
@@ -24,14 +24,14 @@ def view(engine, identity):
     if 'patientPosition' not in engine.state:
         return {}
     key = (engine.scene.identity, identity)
-    if key not in _CACHE:
-        _CACHE[key] = {KEY: _pools(engine)}
-        while len(_CACHE) > 8:
-            _CACHE.popitem(last=False)
+    if key not in _view_memo:
+        _view_memo[key] = {KEY: _pools(engine)}
+        while len(_view_memo) > 8:
+            _view_memo.popitem(last=False)
     else:
-        _CACHE.move_to_end(key)
+        _view_memo.move_to_end(key)
     import copy
-    return copy.deepcopy(_CACHE[key])
+    return copy.deepcopy(_view_memo[key])
 
 
 def _pools(engine):

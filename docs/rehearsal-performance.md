@@ -1,5 +1,65 @@
 # Rehearsal performance and remaining gates
 
+## Development workflow: warm opens and long jobs
+
+**Verified cache.** Opening a saved practice package with a cache root
+(`BridgeSession.surgical_cache_root`, `rehearse_host_glioma.py run --cache DIR`)
+either restores a signed entry (warm) or replays every action (cold) and then
+seals one. An entry is bound to the package's branch record, the scene and the
+implementation fingerprint: the source of every `src/resectionlab/*.py`, the
+loaded code and the uppercase module constants of the engine modules, and the
+numerical dependencies. A saved checkpoint whose actions are a prefix of a
+sealed history is restored from that history, through the chained action
+digests and per-position state ids in the entry's signed summary. Until
+November 30 nothing was ever sealed for the host operation: a runtime memo in
+`surgical_brain_shift.py` was named like a constant, filled after the dural
+opening, and changed the fingerprint between the start and the end of every
+replay, so each publish was dropped without a message. Runtime memos now use
+lowercase names, and a test checks that no fingerprinted module mutates an
+uppercase container.
+
+**Why an open was cold.** `scripts/verified_cache_status.py PACKAGE --cache DIR`
+answers hit or miss without replaying. A hit is exact or a prefix. A miss names
+its reason: no entry, scene differs, or implementation differs, listing the
+modules and whether code changed or a module-level container changed at
+runtime. The status also lists the entries, their sizes and the disk budget.
+Bridge replies carry the same report as `verifiedCache`, and every abandoned
+capture or publication leaves a reason (`last_skip`): the budget with its sizes,
+an oversized state, or a code change during the run.
+
+**Fail-fast.** With `RESSECTIONLAB_REQUIRE_WARM_OPEN=1` (or
+`session.surgical_require_warm_open = True`), an open that would replay raises
+`CACHE_MISS: {reason}` instead. `RESSECTIONLAB_ALLOW_COLD_REPLAY=1` or
+`rehearse_host_glioma.py run --allow-cold-replay` is the explicit opt-in. A
+resumed `rehearse_host_glioma.py run --resume --cache DIR` fails fast by default.
+
+**Checkpoints are warm.** A signed open keeps capturing each later canonical
+step of that history. Every `saveCase`, including the driver's named
+checkpoints and its `last-accepted` after a crash, then seals the saved record
+(reply field `verifiedCachePublication`). Such an entry records
+`replayVerifiedThrough`: the states after it are this process's canonical
+steps of the same recorded actions, checked against the engine's own receipts.
+
+**Provisional restores (development only).** When only the implementation
+differs, `RESSECTIONLAB_ALLOW_PROVISIONAL=1` (`session.surgical_allow_provisional`,
+`rehearse_host_glioma.py run --provisional`) loads the authenticated state
+under the label `provisional: implementation changed since verification`, with
+the changed modules. Bridge replies show it, and snapshots and saved packages
+carry it. It is never sealed. A real replay of the actions removes it. A
+provisional state shows what the new code does from the old code's state. It
+does not show that the new code reproduces that state, and it is never a
+validation result. Every change to a source file in `src/resectionlab` changes
+the fingerprint, including bridge and display modules: the engine's import
+closure reaches `desktop_bridge` and `surgical_bridge`, so no narrower sound
+scope exists today.
+
+**One expensive job at a time.** Launch replays and captures through
+`scripts/dev_job.py run --name NAME --kind replay|capture|test -- CMD ...`. A
+second expensive job refuses and names the holder; `--wait` queues it instead.
+Each start and end is one line in `testcases/outputs/dev-jobs/status.jsonl`
+(wall time, peak RSS, CPU and the last log lines). Read
+`scripts/dev_job.py status` instead of tailing logs.
+
 ## Manual rehearsal on Apple M2 Pro
 
 This work is merged onto the vascular parity line (`shaf/medivis-vascular-parity-20261125`, merge `bcf3be83` on `f2562cae`). The parity line changed the same engine and renderer code after the performance branch was frozen, so the merge re-applies the performance work onto the current code. The sections below retain the EDEN1277 operative measurements, the merged-line benchmarks and the original November 21 comparison on the performance branch.

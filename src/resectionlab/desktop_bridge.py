@@ -1871,7 +1871,13 @@ class BridgeSession:
             entry.imaging_state=imaging
             entry.episode_selection=selection;entry.workspace_hash=workspace_hash
             entry.surgical_environment_dirty = False
-            return {"caseHash":entry.case.semantic_hash,"path":str(destination),"saved":True,"sessionHash":workspace_hash}
+            published = None
+            if isinstance(saved_artifacts.get("surgical_toolbox"), Mapping):
+                # A saved checkpoint of a captured live engine becomes a warm, verified-cache entry.
+                from .surgical_bridge import publish_saved_checkpoint
+                published = publish_saved_checkpoint(self, thaw_json(saved_artifacts["surgical_toolbox"]))
+            return {"caseHash":entry.case.semantic_hash,"path":str(destination),"saved":True,"sessionHash":workspace_hash,
+                    **({"verifiedCachePublication": published} if published is not None else {})}
         if operation in {"nativeTraining", "trainPatient"}:
             return self._train_patient(args, request, progress)
         if operation == "listRuns":

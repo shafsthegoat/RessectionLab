@@ -318,7 +318,7 @@ def position(engine, obj):
     return point + np.asarray(obj['anchorOffsetRasMm'])
 
 
-_REACH = {}
+_reach_memo = {}
 
 
 def _reach(engine, obj):
@@ -332,7 +332,7 @@ def _reach(engine, obj):
         return frozenset(obj['coveredCells'])
     digest = hashlib.sha256(np.asarray(obj['coveredCells'], dtype=np.int64).tobytes()).hexdigest()
     key = (engine.scene.identity, obj['id'], digest)
-    found = _REACH.get(key)
+    found = _reach_memo.get(key)
     if found is None:
         cells = np.asarray(obj['coveredCells'], dtype=np.int64)
         shape = np.asarray(engine.scene.shape)
@@ -343,9 +343,9 @@ def _reach(engine, obj):
             inside = np.all((moved >= 0) & (moved < shape), axis=1)
             near.append(np.ravel_multi_index(moved[inside].T, engine.scene.shape))
         found = frozenset(np.concatenate(near).tolist())
-        _REACH[key] = found
-        while len(_REACH) > 32:
-            _REACH.pop(next(iter(_REACH)))
+        _reach_memo[key] = found
+        while len(_reach_memo) > 32:
+            _reach_memo.pop(next(iter(_reach_memo)))
     return found
 
 

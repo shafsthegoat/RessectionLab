@@ -544,7 +544,7 @@ def peak_mm(current):
 
 
 # Serialized map keys by declaration object; the stored reference guards against id reuse.
-_ACTIVE_KEYS = {}
+_active_keys = {}
 
 
 def active_map(engine):
@@ -559,14 +559,14 @@ def active_map(engine):
     decl = getattr(engine, '_brain_shift', None) or declaration(scene)
     peak = peak_mm(current)
     memo = (id(decl), json.dumps(current['gravityRasUnit']), peak)
-    cached = _ACTIVE_KEYS.get(memo)
+    cached = _active_keys.get(memo)
     if cached is not None and cached[0] is decl:
         key = cached[1]
     else:
         key = _key([decl, current['gravityRasUnit'], peak])
-        _ACTIVE_KEYS[memo] = (decl, key)
-        while len(_ACTIVE_KEYS) > 16:
-            _ACTIVE_KEYS.pop(next(iter(_ACTIVE_KEYS)))
+        _active_keys[memo] = (decl, key)
+        while len(_active_keys) > 16:
+            _active_keys.pop(next(iter(_active_keys)))
     maps = _cache(scene)['maps']
     if key in maps:
         maps.move_to_end(key)

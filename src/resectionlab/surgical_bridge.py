@@ -27,6 +27,56 @@ def _cache_directory(session, name):
     return root / name if root is not None else None
 
 
+def _open_options(session, signed_replay):
+    """Cache policy for opening a package (verified cache module docstring).
+
+    ``session.surgical_require_warm_open`` (or RESSECTIONLAB_REQUIRE_WARM_OPEN=1)
+    refuses a cold replay with CACHE_MISS; ``session.surgical_allow_provisional``
+    (or RESSECTIONLAB_ALLOW_PROVISIONAL=1) admits an entry verified under a different implementation, labelled
+    provisional. A signed open keeps capturing its later steps so each saved
+    checkpoint can be published.
+    """
+    if not signed_replay:
+        return {}
+    return {'require_warm': getattr(session, 'surgical_require_warm_open', None),
+            'provisional': bool(getattr(session, 'surgical_allow_provisional', False)
+                                or os.environ.get('RESSECTIONLAB_ALLOW_PROVISIONAL') == '1'),
+            'continue_capture': getattr(session, 'surgical_cache_root', None) is not None}
+
+
+def _open_report(cache, engine):
+    if cache is None or cache is False:
+        return None
+    return {'hit': cache.last_hit, 'miss': cache.last_miss, 'skip': cache.last_skip,
+            'provisional': engine.__dict__.get('_provisional'),
+            'liveCapture': engine.__dict__.get('_verified_writer') is not None}
+
+
+def _carry_open_labels(full, engine):
+    """The displayed engine of an exact endpoint keeps the provisional label and the live capture."""
+    if engine is full or engine.actions != full.actions or engine.state_id != full.state_id:
+        return
+    if '_provisional' in full.__dict__:
+        engine.__dict__['_provisional'] = full.__dict__['_provisional']
+    writer = full.__dict__.pop('_verified_writer', None)
+    if writer is not None:
+        writer.follow(engine)
+
+
+def publish_saved_checkpoint(session, toolbox):
+    """After saveCase: publish the saved branch from the live engine that produced it, when it is being captured."""
+    from .surgical_verified_cache import publish_live
+    if not isinstance(toolbox, dict) or toolbox.get('branchId') not in toolbox.get('branches', {}):
+        return None
+    record = toolbox['branches'][toolbox['branchId']]
+    for cached in getattr(session, 'surgical_sessions', {}).values():
+        engine = cached[1] if isinstance(cached, (list, tuple)) and len(cached) > 1 else None
+        if (engine is not None and engine.actions == record['actions']
+                and ('_verified_writer' in engine.__dict__ or '_provisional' in engine.__dict__)):
+            return publish_live(engine, record)
+    return {'published': False, 'reason': 'no-live-capture'}
+
+
 def _verified_cache(session):
     from .surgical_verified_cache import VerifiedSurgicalCache
     return VerifiedSurgicalCache(directory=_cache_directory(session, 'verified'))
@@ -898,6 +948,7 @@ def dispatch(session, operation, args, request, progress):
     elif signed_replay and replay_cache.verified_cache is None:
         replay_cache.verified_cache = _verified_cache(session)
     cached = cache.get(identity)
+    open_report = getattr(session, 'surgical_open_reports', {}).get(identity)
     # Bundle artifacts are recursively immutable and privately constructed by
     # freeze_json at this boundary. Only an exact object we installed may reuse
     # hot admission. Replacement (even equal bytes) and scene exchange require
@@ -945,7 +996,10 @@ def dispatch(session, operation, args, request, progress):
         full = SurgicalEngine.restore(scene, record['branches'][record['branchId']], check=request.check,
             use_cache=signed_replay, verified_cache=replay_cache.verified_cache
             if getattr(session, 'surgical_cache_root', None) is not None else None,
-            progress=_replay_progress(progress))
+            progress=_replay_progress(progress), **_open_options(session, signed_replay))
+        open_report = _open_report(replay_cache.verified_cache, full)
+        if open_report is not None:
+            session.__dict__.setdefault('surgical_open_reports', {})[identity] = open_report
         if practice_child:
             practice.verify_episode(full, record, identity)
         if record.get('sequentialEpisodes') is not None:
@@ -955,6 +1009,7 @@ def dispatch(session, operation, args, request, progress):
             from .surgical_planning_evidence import verify_planning_replay
             verify_planning_replay(scene, record, full, check=request.check)
         engine, timeline = replay_cache.seek(full, record['branches'][record['branchId']], record['position'], check=request.check, include_history=True)
+        _carry_open_labels(full, engine)
         record.setdefault('timeline', {})[record['branchId']] = timeline
     def owner_for_branch(branch_id, current_engine):
         snapshot = record['branches'][branch_id]
@@ -1100,6 +1155,8 @@ def dispatch(session, operation, args, request, progress):
             'timelineToken': timeline_token, 'timelineOmitted': compact,
             'viewFieldTokens': field_tokens, 'viewFieldsOmitted': omitted,
             'playback': playback, 'branchId': branch_id, 'position': record['position'],
+            **({'verifiedCache': open_report} if open_report is not None else {}),
+            **({'provisional': copy.deepcopy(engine.__dict__['_provisional'])} if '_provisional' in engine.__dict__ else {}),
             **({} if compact else {'fullCase': copy.deepcopy(record.get('fullCase', {}).get(branch_id))}),
             'branches': [{'id': k, 'steps': len(v['actions']), 'parent': record.get('parents', {}).get(k)} for k,v in record['branches'].items()]}
         if practice_child:
@@ -1589,6 +1646,10 @@ def dispatch(session, operation, args, request, progress):
               'branchId': record['branchId'], 'position': record['position'],
               'fullCase': copy.deepcopy(record.get('fullCase', {}).get(record['branchId'])),
               'branches': [{'id': k, 'steps': len(v['actions']), 'parent': record.get('parents', {}).get(k)} for k, v in record['branches'].items()]}
+    if open_report is not None:
+        result['verifiedCache'] = open_report
+    if '_provisional' in engine.__dict__:
+        result['provisional'] = copy.deepcopy(engine.__dict__['_provisional'])
     if (engine.scene.source.get('adapter') or {}).get('selectedApproach'):
         from .surgical_selected_decision import selected_plan_decision
         decision = selected_plan_decision(engine, result['planningAdmission'], branch_id=record['branchId'])
