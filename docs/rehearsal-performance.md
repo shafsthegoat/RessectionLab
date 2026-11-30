@@ -726,6 +726,133 @@ D (10.1 s): ticks 8.7 ms (lattice 3.9, shaft 2.4, fields 1.8), free flight
 step in the world kernel, and one integrity check per tick instead of per
 native call.
 
+### Live practice on a late real-head state (November 30)
+
+The live desktop can now start a practice episode on a late state with
+stepping revision 2 ([how to start one](desktop-workflow.md#start-a-real-time-practice-episode-from-a-saved-late-state)).
+The workload is CTRL_1277 run 8 `stage-5-controlled` (action 1,513). The
+episode is resumed from the package's embedded engine state. It is **resumed
+from a saved state, not replay-verified**. The scene draws the production
+operative source surfaces from `baseline-images/source-asset-run8` (found
+through `RESSECTIONLAB_SOURCE_SURFACE_DIRS`, with a case-hash check).
+
+Protocol (`desktop/electron/verify-live-practice.cjs`, summary
+`desktop/scripts/summarize-live-practice.mjs`). Each arm used a fresh hidden
+Electron at DPR 1 with the window never shown, run through `dev_job.py`. The
+same trusted CDP inputs on the production controls ran in this order:
+
+1. Suction: place, align, lower, hold to apply ×8, then a second hold while
+   the viewing angle changes every animation frame (the rendering
+   measurement), lift and withdraw.
+2. CUSA: place on the planned line, descend (2.94 s), activate, hold to
+   advance ×8, hold to apply ×8, deactivate, withdraw, re-place and re-enter.
+
+The control's own eight-second limit ends a hold early, so each held sequence
+had 6–8 ticks. Input-to-visible ends at the completed GPU fence of the frame
+that published the matching accepted state. It starts at the trusted input
+for clicks and the first held tick, and at the tick's request for later held
+ticks. The rendering hold is excluded from latency.
+
+Rendering, while a hold is stepping and the camera moves every frame. The
+hidden window drives requestAnimationFrame at about 100 Hz.
+
+| Arm | 1440 × 900 fps | GPU ms median / p95 | 1050 × 720 fps | GPU ms median / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Legacy | 62.7 | 7.0 / 8.7 | 69.0 | 6.9 / 8.7 |
+| Revision 2, 20 Hz | 66.6 | 7.0 / 8.4 | 68.2 | 6.9 / 8.4 |
+| Revision 2, 40 Hz | 64.8 | 7.0 / 8.1 | 69.1 | 6.9 / 8.3 |
+
+Physics, during the held ticks. Rates are per wall second of the held
+sequences, end to end, with the engine-only rate in brackets. Bridge-step ms
+are median / p95, split into the engine (`simulationStep`), Python view,
+display fields and encoding (dispatch minus engine, plus serialize and write),
+and transport (main-process handler minus Python time).
+
+| Arm, size | Substeps / s | World ticks / s | Simulated s / wall s | Engine ms | View + encode ms | Transport ms | Whole bridge ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Legacy, 1440 × 900 | 1.06 [11.6] | — | 0.08 [0.90] | 110 / 129 | 397 / 490 | 36 / 46 | 550 / 631 |
+| R2 20 Hz, 1440 × 900 | 1.15 [12.8] | 1.79 [20.0] | 0.09 [1.00] | 96 / 143 | 379 / 401 | 32 / 37 | 508 / 536 |
+| R2 40 Hz, 1440 × 900 | 1.16 [12.3] | 3.58 [37.9] | 0.09 [0.95] | 105 / 117 | 373 / 393 | 32 / 37 | 510 / 534 |
+| Legacy, 1050 × 720 | 1.19 [12.6] | — | 0.09 [0.98] | 96 / 132 | 357 / 376 | 32 / 35 | 488 / 511 |
+| R2 20 Hz, 1050 × 720 | 1.18 [13.2] | 1.83 [20.4] | 0.09 [1.02] | 94 / 138 | 366 / 384 | 32 / 36 | 498 / 513 |
+| R2 40 Hz, 1050 × 720 | 1.17 [11.7] | 3.64 [36.3] | 0.09 [0.91] | 103 / 156 | 362 / 391 | 35 / 36 | 501 / 530 |
+
+Substeps are `SurgicalEngine._substep` calls. Free-flight motion substeps of
+revision 2 are not counted. A held 0.1 s tick is one substep. In the engine,
+40 Hz gives 4 world ticks per 0.1 s tick, whatever the time spent. The
+committed long moves differ much more. The CUSA re-entry down the line
+(2.94 s) took 3.19 s of engine time under the legacy law, against 0.69 s at
+20 Hz and 1.04 s at 40 Hz. The CUSA withdrawal took 3.30 s, against 0.35 s
+at 20 Hz and 0.51 s at 40 Hz (all at 1440 × 900). Click-to-visible for moves was 4.25 / 4.32 s (legacy) against 1.41 /
+1.97 s (40 Hz). For withdrawal it was 4.37 / 4.39 s against 1.39 / 1.41 s.
+
+Input-to-visible (ms, median / p95). No accepted state was dropped or
+skipped: every accepted held state reached a GPU fence (21–24 per arm).
+
+| Arm, size | Trusted inputs (clicks and hold starts) | Held ticks | Response to fence | Held CUSA advance tick | Held suction tick |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Legacy, 1440 × 900 | 1,530 / 4,391 | 1,077 / 1,279 | 557 / 723 | 1,039 / 1,208 | 1,076 / 1,279 |
+| R2 20 Hz, 1440 × 900 | 1,219 / 1,760 | 1,020 / 1,079 | 515 / 664 | 1,019 / 1,020 | 1,070 / 1,180 |
+| R2 40 Hz, 1440 × 900 | 1,331 / 1,970 | 1,010 / 1,089 | 505 / 683 | 1,010 / 1,079 | 1,059 / 1,159 |
+| Legacy, 1050 × 720 | 1,429 / 4,301 | 989 / 1,021 | 505 / 631 | 991 / 1,021 | 989 / 1,118 |
+| R2 20 Hz, 1050 × 720 | 1,230 / 1,690 | 1,000 / 1,069 | 532 / 641 | 999 / 1,010 | 1,031 / 1,139 |
+| R2 40 Hz, 1050 × 720 | 1,300 / 1,983 | 1,018 / 1,119 | 507 / 655 | 1,011 / 1,050 | 1,030 / 1,160 |
+
+Gates. **Rendering at least 30 fps: met** (62.7–69.1 fps while stepping).
+**Input-to-visible p95 under 100 ms: not met.** It is 10–20 times too slow.
+**At least 30 physical updates per wall second: not met** end to end, at
+1.1–1.2 substeps and 1.8–3.6 world ticks per second. The engine alone
+reaches 37.9 world ticks per engine second at 40 Hz, so the stepping itself
+is not the limit. A held tick waits for its accepted frame before the next is
+sent. Each 0.1 s tick then costs about 1.0 s:
+
+- Python view, display fields and encoding: about 375 ms. This includes
+  `engine.view` at 216 ms, with 76 ms for the `observations` deep copy alone,
+  JSON serialization at 64 ms and the pipe write at 37 ms.
+- Renderer from response to fence: about 510 ms, mostly admission and
+  source-surface rebuild. CPU frame submission is 1.5 ms and GPU time is 7 ms.
+- Engine: about 100 ms, including two state digests at 51 ms.
+- Transport: about 34 ms (Electron parse, asset exposure and forwarding).
+
+Each reply is 5.7 MB. Only 16 of its 56 view fields change per held step.
+Bridge-only probe (`delta-probe.log`): a field-level delta would be 0.21 MB
+and encode in 2.4 ms instead of 64.7 ms. It would also save most of the
+37 ms write and 31 ms Electron parse/forward. The view could skip building
+the 40 unchanged fields: `observations` at 2.5 MB, `operativeExposureV1` at
+1.7 MB, `vesselLumenV1` at 0.46 MB and `moved` at 0.42 MB. A binary delta
+protocol is not built here. It needs an engine hook to omit acknowledged
+fields and a renderer that keeps unchanged meshes.
+
+Bridge changes measured headless on the same state, revision 2 at 40 Hz,
+median per held step (`ab-*.log`). Deferring the per-step snapshot and
+archive freeze to the next reader cut 596–669 ms to 397–422 ms. The same
+31-action sequence fell from 24.55 to 17.59 s. Checking the backend files once
+per bridge action instead of per native call was 17.59 s against 18.74 s with
+`RESECTIONLAB_REFERENCE_PATHS=native-file-check`. That difference is within
+run-to-run noise on held steps.
+
+Stills. Each arm and size wrote before, after-suction and after-sequence
+stills (`source/<arm>-<size>/*.png`). The revision-2 and legacy stills are
+pixel-identical at both sizes. At the default microscope camera, the
+reflected dural flap hides the cavity, so the liquid step is not visible in
+these stills. They confirm the same field and camera, not the pool. The
+episodes differ in state: each arm reached its own final state id and 0.3–0.4
+simulated seconds more or fewer, because the hold limit gives different tick
+counts.
+
+Footnote, the earlier fallback: before the asset was resolved, the legacy
+arm at 1440 × 900 drew the 1 mm engine-cell fallback. Its figures were
+39.1 fps, GPU 16 / 21 ms, held ticks 834 / 1,164 ms, response to fence
+269 / 579 ms. They are not the operative scene and are kept only under
+`live/fallback/`.
+
+Not done: a pre-change latency baseline from a `git archive` export of
+`84309f3e`. That code has neither the saved-state resume nor the control. It
+can reach this state only by a cold replay of 1,513 actions, more than an
+hour on current code and several hours on that code. No older number is
+substituted. Evidence: `testcases/outputs/engine-speed-20261130/live/`
+(`run-arms.sh`, `source/summary.json`).
+
 ### EDEN1277 operative material queries on November 28
 
 Opening moves the scalp, bone flap and dura. The CUSA and suction need to

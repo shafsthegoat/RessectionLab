@@ -137,6 +137,22 @@ Choose **Withdraw tool**, then **Save** to write the practice episode to its own
 
 The [local storage ledger](local-storage-ledger.md) locates the frozen sources, recordings, state checks and measured response times. [Recreate the cranial control](#reproduce-continuous-rehearsal).
 
+### Start a real-time practice episode from a saved late state
+
+Next to **Practice from this verified state**, **Stepping law** chooses the physical stepping of the new episode: **Revision 1 · legacy reference law** (the default, and the law of every existing recording), or stepping revision 2 with a 20 Hz or 40 Hz world clock. Revision 2 advances passive physics (brain shift, tissue lattice, bleeding and fluids) on a fixed simulated-time clock and batches contact-free tool motion; see [surgical physics V2](surgical-physics-v2.md). The new episode's first recorded action is the declaration, so it replays under the law it was recorded with. The practice panel shows the law of the displayed state, and nothing ever switches an existing episode's law. Both tools must be withdrawn when the episode starts.
+
+A late state of a long operation usually has no verified replay on this Mac, and opening it replays every action (an hour or more for the CTRL_1277 operation). Launch the app with `RESSECTIONLAB_REQUIRE_WARM_OPEN=1` so that opening such a package stops with `CACHE_MISS` instead. **Rehearse** then offers **Resume saved state for practice**. It starts a new episode from the engine state embedded in the package, in about 3 s, with the chosen stepping law. The episode is labelled **Resumed from a saved state, not replay-verified**. Its prefix is not checked, so it cannot seek or undo into the saved actions. **Save** writes it as an ordinary practice episode; opening that file in a fresh process replays and verifies it like any other recording. For example:
+
+A late package copied away from its `operative-source-surfaces.npz` would otherwise be drawn from 1 mm engine cells. The 3D view says so explicitly. Name the folder that holds the asset in `RESSECTIONLAB_SOURCE_SURFACE_DIRS` (separate several folders with `:`). An asset there is used only if it was built for the same case. For example:
+
+```sh
+RESSECTIONLAB_REQUIRE_WARM_OPEN=1 \
+RESSECTIONLAB_SOURCE_SURFACE_DIRS="$PWD/testcases/outputs/engine-speed-20261130/baseline-images/source-asset-run8" \
+desktop/node_modules/.bin/electron desktop --case "$PWD/testcases/outputs/surgical-realism-20261129/operation/run8/stage-5-controlled.ressectionlab"
+```
+
+Hold controls, jogs and committed moves work as above. The measured response on this state is in [rehearsal performance](rehearsal-performance.md#live-practice-on-a-late-real-head-state-november-30).
+
 ### Rehearse the generated convexity glioma
 
 Open the guided start workspace in the desktop app and choose **Rehearse**. Instrument cues identify the hand, tool and purpose. **Preview maneuver** displays the proposed action without advancing the episode. Select **Dismiss preview**, then **Perform maneuver** to commit it. An unedited cue uses the original recorded action. A resection assessment records the decision at the current instant, so it has no duration or tip controls.
