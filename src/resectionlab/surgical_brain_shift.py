@@ -722,6 +722,15 @@ class ShiftedOccupancy(MaterialOccupancy):
             return int(self._values(np.asarray([int(indices)]))[0])
         return self._values(np.asarray(indices, dtype=np.int64))
 
+    def _dense_values(self, chunk=1 << 18):
+        """``_values`` of every cell, filled in chunks to bound the temporaries; int32 when it fits."""
+        size = len(self.labels)
+        dtype = np.int32 if size < 2**31 - 1 else np.int64  # Values are at most a cell id + 1.
+        dense = np.empty(size, dtype=dtype)
+        for start in range(0, size, chunk):
+            dense[start:start + chunk] = self._values(np.arange(start, min(start + chunk, size), dtype=np.int64))
+        return dense
+
     def values_many(self, ids):
         """Values of a cover in one vectorised pass; ``_values`` is element-wise, so each equals ``self[int(i)]``.
 
@@ -741,9 +750,7 @@ class ShiftedOccupancy(MaterialOccupancy):
         if dense is None:
             self._queried += ids.size
             if self._queried >= len(self.labels):
-                every = self._values(np.arange(len(self.labels), dtype=np.int64))
-                self._dense = dense = (every.astype(np.int32) if not len(every) or every.max() < 2**31
-                                       else every)
+                self._dense = dense = self._dense_values()
         if dense is not None and ids.min() >= 0 and ids.max() < len(dense):
             return dense[ids].astype(np.int64)
         return self._values(ids)
