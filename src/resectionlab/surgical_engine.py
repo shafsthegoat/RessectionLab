@@ -645,6 +645,9 @@ _STOCK_MICROSTEP_CHECKPOINT = _microstep_checkpoint
 _occupancy_pin_verify = [os.environ.get('RESECTIONLAB_VERIFY_OCCUPANCY_PIN', '') not in ('', '0')]
 
 
+_OBSERVE_OMIT_FIELDS = frozenset({'observations', 'protection'})
+
+
 def _append_only_ledgers(state):
     """State lists the engine only ever appends to.
 
@@ -718,8 +721,15 @@ def _operative_body_owners(scene):
 class SurgicalEngine:
     # Display adapters may reuse only fields with an authenticated resident
     # value. This advertises optional copy omission to older replay adapters;
-    # ordinary/public views retain the complete detached payload.
-    _view_omit_fields = frozenset({'flapComponents'})
+    # ordinary/public views retain the complete detached payload. The live
+    # view delta (surgical_view_delta) omits the fields its client already
+    # holds unchanged; nothing is omitted unless a caller names it.
+    _view_omit_fields = frozenset({
+        'flapComponents', 'observations', 'protection', 'scene', 'catalog', 'originalTargetResidualMm3',
+        'removed', 'moved', 'cuts', 'holds', 'contact', 'thermal', 'fluid', 'cutEdges', 'separatedAttachments',
+        'transectedEdges', 'debris', 'sources', 'meshCutEdges', 'meshSeams', 'vesselConnections', 'vesselWounds',
+        'deformation', 'deformationModel', 'drillingV2', 'vesselsV2', 'vascularGraphV1', 'bipolarThermalV1',
+        'cusaV3', 'cusaV4', 'suctionTractionV1', 'brainShiftV1'})
 
     def __getattr__(self, name):
         if name in ('state', 'actions', 'history') and self.__dict__.get('_resident') is not None:
@@ -1320,7 +1330,15 @@ class SurgicalEngine:
         return duration, points
 
     def step(self, action, *, check=None):
-        candidate, result = self._prepare_step(action, check=check)
+        # A caller that is the sole writer of this engine since it computed the state's identity may hand
+        # it over (surgical_bridge does so between consecutive live steps of one session); it is consumed
+        # here so it never reaches a candidate, a clone or a later step.
+        known = self.__dict__.pop('_step_base_state_id', None)
+        # The compiled backend's files are checked on disk at entry and exit of the action
+        # (native_backend.action_scope; RESECTIONLAB_REFERENCE_PATHS=native-file-check keeps per-call checks).
+        with native_backend.action_scope():
+            candidate, result = (self._prepare_step(action, check=check) if known is None else
+                                 self._prepare_step(action, check=check, _before_state_id=known))
         if candidate is None:
             return result
         if candidate.__dict__.get('_resident') is not None:
@@ -1334,11 +1352,12 @@ class SurgicalEngine:
         # Keep committed-step metrics after publication, including subclass hooks.
         return {**result, 'metrics': self.metrics()}
 
-    def _prepare_step(self, action, *, check=None):
+    def _prepare_step(self, action, *, check=None, _before_state_id=None):
         """Evaluate one transaction without publishing its detached candidate.
 
         A rejected candidate is discarded. Only public step publishes a valid
         candidate; preview consumes it without changing the authoritative owner.
+        ``_before_state_id`` is this exact state's identity, supplied only by ``step`` (see there).
         """
         if check is not None: check()
         if ('vesselLumenV1' in self.scene.properties and
@@ -1355,7 +1374,7 @@ class SurgicalEngine:
         prepared = prepare(self, action, check)
         if prepared is not NotImplemented:
             return prepared
-        before = self.state_id
+        before = self.state_id if _before_state_id is None else _before_state_id
         after = before
         before_time = self.state['elapsedSeconds']
         before_removed = set(self.state['removed'])
@@ -2259,7 +2278,9 @@ class SurgicalEngine:
             result.update(navigation_metrics(self))
         return result
 
-    def observe(self, *, _state_id=None):
+    def observe(self, *, _state_id=None, _omit_fields=(), _metrics=None):
+        """The public observation. ``_omit_fields`` (``observations``, ``protection``) and ``_metrics`` (this
+        exact state's ``metrics()``, already computed by the caller) serve the live view delta only."""
         from .surgical_position import describe_position
         slots = copy.deepcopy(self.state['slots'])
         if self.state.get('toolMechanicsRevision') in (1, 2) or vessel_rods.working_axis_constraint_enabled(self):
@@ -2302,12 +2323,17 @@ class SurgicalEngine:
                 **({'physicalClock': surgical_clock.descriptor()} if surgical_clock.enabled(self) else {}),
                 **({'toolMechanicsRevision': self.state['toolMechanicsRevision']} if 'toolMechanicsRevision' in self.state else {}),
                 **({'patientPosition': copy.deepcopy(self.state['patientPosition']), 'positionEffects': describe_position(self.state['patientPosition'])} if 'patientPosition' in self.state else {}),
-                'protection': self.guard_report(),
+                **({} if 'protection' in _omit_fields else {'protection': self.guard_report()}),
                 'physics': physics,
-                'metrics': self.metrics(), 'observations': copy.deepcopy(self.state['observations']),
+                'metrics': self.metrics() if _metrics is None else _metrics,
+                **({} if 'observations' in _omit_fields else {'observations': copy.deepcopy(self.state['observations'])}),
                 'unknowns': ['unmapped anatomy', 'uncalibrated mechanics', 'clinical outcomes unknown']}
 
-    def view(self, *, _state_id=None, include_history=True, _omit_fields=(), _include_operator=True):
+    def view(self, *, _state_id=None, include_history=True, _omit_fields=(), _include_operator=True, _metrics=None):
+        """The public view. ``_omit_fields`` (any of ``_view_omit_fields``) leaves those fields out without
+        building them; the result is otherwise the same dict, field for field. ``_metrics`` is this exact
+        state's ``metrics()`` when the caller already has it. Both serve display adapters (recorded frames,
+        the live view delta of surgical_view_delta), which hold the omitted values themselves."""
         planar_view = {}
         if 'planarBladeManeuverV1' in self.scene.properties:
             from .surgical_planar_maneuver import view as describe_planar_maneuver
@@ -2334,43 +2360,62 @@ class SurgicalEngine:
             from .surgical_operator_observation import project
             operator_view['operatorObservationV1'] = project(self, identity)
         moved = []
-        removed = set(self.state['removed'])
-        for hold in [*self.state['holds'].values(), *self.state.get('detachedFragments', [])]:
-            if not any(hold['offset']): continue
-            for i in hold['cells']:
-                if i in removed: continue
-                target = np.asarray(np.unravel_index(i, self.scene.shape)) + hold['offset']
-                moved.append([i, int(np.ravel_multi_index(target, self.scene.shape))])
-        if 'deformation' in self.state:
-            from .surgical_physics_v2 import raster
-            # A scenario brain shift is described compactly below, not per cell.
-            moved.extend(raster(self, brain_shift=False))
-        if self._operative:
-            from . import surgical_operative_exposure as exposure
-            moved.extend([int(a), int(b)] for a, b in exposure.moved(self))
+        if 'moved' not in omitted:
+            removed = set(self.state['removed'])
+            for hold in [*self.state['holds'].values(), *self.state.get('detachedFragments', [])]:
+                if not any(hold['offset']): continue
+                for i in hold['cells']:
+                    if i in removed: continue
+                    target = np.asarray(np.unravel_index(i, self.scene.shape)) + hold['offset']
+                    moved.append([i, int(np.ravel_multi_index(target, self.scene.shape))])
+            if 'deformation' in self.state:
+                from .surgical_physics_v2 import raster
+                # A scenario brain shift is described compactly below, not per cell.
+                moved.extend(raster(self, brain_shift=False))
+            if self._operative:
+                from . import surgical_operative_exposure as exposure
+                moved.extend([int(a), int(b)] for a, b in exposure.moved(self))
         from .surgical_exposure_geometry import local_deformation
         from .surgical_sequence_outcomes import original_target_residual_mm3
         from .surgical_vessel_bleeding import view as bleeding_view
         from .surgical_vessel_lumen import view as lumen_view
-        return {**self.observe(_state_id=identity), **operator_view, 'scene': self.scene.descriptor(), 'catalog': catalog(operative=self._operative_tool_revision) if self._operative else catalog(),
-                'originalTargetResidualMm3': original_target_residual_mm3(self),
-                'geometryRevision': identity, 'removed': self.state['removed'][:], 'moved': moved, 'cuts': copy.deepcopy(self.state['cuts']),
-                'holds': copy.deepcopy(self.state['holds']),
-                'contact': list(map(int, self.state['contact'])), 'thermal': copy.deepcopy(self.state['thermal']),
+        keep = lambda name: name not in omitted
+        observe_omitted = omitted & _OBSERVE_OMIT_FIELDS
+        observed = (self.observe(_state_id=identity) if not observe_omitted and _metrics is None else
+                    self.observe(_state_id=identity, _omit_fields=observe_omitted, _metrics=_metrics))
+        return {**observed, **operator_view,
+                **({'scene': self.scene.descriptor()} if keep('scene') else {}),
+                **({'catalog': catalog(operative=self._operative_tool_revision) if self._operative else catalog()} if keep('catalog') else {}),
+                **({'originalTargetResidualMm3': original_target_residual_mm3(self)} if keep('originalTargetResidualMm3') else {}),
+                'geometryRevision': identity,
+                **({'removed': self.state['removed'][:]} if keep('removed') else {}),
+                **({'moved': moved} if keep('moved') else {}),
+                **({'cuts': copy.deepcopy(self.state['cuts'])} if keep('cuts') else {}),
+                **({'holds': copy.deepcopy(self.state['holds'])} if keep('holds') else {}),
+                **({'contact': list(map(int, self.state['contact']))} if keep('contact') else {}),
+                **({'thermal': copy.deepcopy(self.state['thermal'])} if keep('thermal') else {}),
                 **({'vesselBleedingV1': bleeding_view(self)} if 'vesselBleedingV1' in self.state else {}),
                 **({'vesselLumenV1': lumen_view(self)} if 'vesselLumenV1' in self.state else {}),
-                'fluid': copy.deepcopy(self.state['fluid']), 'history': _detached(self.history) if include_history else [],
+                **({'fluid': copy.deepcopy(self.state['fluid'])} if keep('fluid') else {}),
+                'history': _detached(self.history) if include_history else [],
                 **{name: _copy_engine_data(local_deformation(self) if name == 'deformation' else self.state.get(name))
                     for name in ('cutEdges', 'separatedAttachments',
                     'transectedEdges', 'flapComponents', 'debris', 'sources', 'meshCutEdges', 'meshSeams',
                     'vesselConnections', 'vesselWounds', 'deformation', 'deformationModel', 'drillingV2', 'vesselsV2') if name not in omitted},
-                **({'vascularGraphV1': copy.deepcopy(self.state['vascularGraphV1'])} if 'vascularGraphV1' in self.state else {}),
+                **({'vascularGraphV1': copy.deepcopy(self.state['vascularGraphV1'])} if 'vascularGraphV1' in self.state and keep('vascularGraphV1') else {}),
                 **({vessel_rods.FIELD: vessel_rods.view(self)} if vessel_rods.enabled(self) else {}),
-                **({'bipolarThermalV1': copy.deepcopy(self.state['bipolarThermalV1'])} if 'bipolarThermalV1' in self.state else {}),
-                **({'cusaV3': copy.deepcopy(self.state['cusaV3'])} if 'cusaV3' in self.state else {}),
-                **{name: copy.deepcopy(self.state[name]) for name in _REFERENCE_INSTRUMENT_PROPERTIES if name in self.state},
-                **self._scenario_view(),
+                **({'bipolarThermalV1': copy.deepcopy(self.state['bipolarThermalV1'])} if 'bipolarThermalV1' in self.state and keep('bipolarThermalV1') else {}),
+                **({'cusaV3': copy.deepcopy(self.state['cusaV3'])} if 'cusaV3' in self.state and keep('cusaV3') else {}),
+                **{name: copy.deepcopy(self.state[name]) for name in _REFERENCE_INSTRUMENT_PROPERTIES if name in self.state and keep(name)},
+                **(self._scenario_view() if keep('brainShiftV1') else self._scenario_view_without_brain_shift()),
                 **planar_view}
+
+    def _scenario_view_without_brain_shift(self):
+        """``_scenario_view`` less ``brainShiftV1``, which is not built (the live view delta holds it)."""
+        if self.__dict__.get('_navigation') is None:
+            return {}
+        from .surgical_navigation import view as navigation_view
+        return {'navigationV1': navigation_view(self)}
 
     def _scenario_view(self):
         result = {}

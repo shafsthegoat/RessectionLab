@@ -149,7 +149,7 @@ def test_view_effect_fields_stay_exact_and_detached():
     assert compact == {name: value for name, value in complete.items() if name != 'flapComponents'}
     assert engine.state['flapComponents'] == expected
     with pytest.raises(ValueError, match='Unsupported display field omission'):
-        engine.view(_omit_fields=['removed'])
+        engine.view(_omit_fields=['metrics'])
 
 
 @pytest.mark.parametrize('raise_error', [False, True])

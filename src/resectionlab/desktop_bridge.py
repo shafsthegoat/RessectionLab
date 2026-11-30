@@ -1233,8 +1233,10 @@ class BridgeSession:
             raise
 
     def execute(self, operation: str, args: dict, request: _Request, progress: Callable[[float, str], None]) -> Any:
-        if self.__dict__.get('surgical_pending_commit') is not None:
-            # A deferred interactive practice step is written to the archive before anything else reads it.
+        if (self.__dict__.get('surgical_pending_commit') is not None or self.__dict__.get('surgical_live_view') is not None
+                or self.__dict__.get('surgical_step_identity') is not None):
+            # A deferred interactive practice step is written to the archive before anything else reads it, and
+            # any request other than another step drops the live view base and the reused step identity.
             from .surgical_bridge import flush_before
             flush_before(self, operation, args)
         if operation.startswith('anatomy'):
