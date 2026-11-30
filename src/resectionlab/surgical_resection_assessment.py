@@ -228,12 +228,18 @@ def _visible_field(engine, columns, center, *, survey=False, hardware=False, ign
             tops[index] = max(level, tops.get(index, -1))
     volumes = np.zeros(len(columns))
     pools = []
-    for index in sorted(totals):
+    # Fluid law revision 2 only: the blood share of the body whose liquid tops each column
+    # (its visible tint; a modelled mixture, not a measurement).
+    from .surgical_fluid_hydrostatic import share_of_cells
+    top_cells = [int(columns[index, tops[index]]) for index in sorted(totals)]
+    shares = share_of_cells(engine, top_cells)
+    for n, index in enumerate(sorted(totals)):
         volumes[index] = math.fsum(totals[index])
         cell = columns[index, tops[index]]
         ijk = np.unravel_index(cell, engine.scene.shape)
         pools.append({'ij': list(map(int, ijk[:2])), 'topRasMm': engine.scene.points([cell])[0].tolist(),
-                      'mixedFluidMm3': float(volumes[index])})
+                      'mixedFluidMm3': float(volumes[index]),
+                      **({'bloodShare': float(shares[n])} if shares is not None else {})})
     # Assumed-research opacity of one voxel-equivalent of mixed fluid in the
     # line of sight. A pooled column still contributes fluid, but hides tissue.
     obscured = blocked | (assessable & (volumes >= engine.scene.voxel_mm3))

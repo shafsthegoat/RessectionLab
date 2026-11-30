@@ -511,6 +511,12 @@ def window_sample(engine, aim, radius, direction, revision=REVISION_2):
     keys = np.asarray(sorted(int(k) for k, v in fluid.items() if v > 0.), dtype=np.int64)
     amounts = np.asarray([fluid[str(k)] for k in keys.tolist()], dtype=float)
     fill = np.minimum(1., amounts / float(scene.voxel_mm3))
+    # Fluid law revision 2 only: each cell's liquid counts at its body's blood share, so the
+    # march returns the blood-equivalent thickness directly (no field-wide tint applies).
+    from .surgical_fluid_hydrostatic import share_of_cells
+    body_shares = share_of_cells(engine, keys)
+    if body_shares is not None:
+        fill = fill * body_shares
     owners, normals = exposed_faces(engine, occupied, wall)
     velocity = np.asarray(scene.inverse, dtype=float)[:3, :3] @ outward
     front = normals @ velocity > 1e-9  # A face is seen only from in front of it.
@@ -525,7 +531,8 @@ def window_sample(engine, aim, radius, direction, revision=REVISION_2):
         hardware[candidates] = hardware_blocked(engine, points, outward)
     tint = _update_tint(engine)
     sightline = candidates & ~hardware
-    opaque = sightline & (tint['bloodShareUpperBound'] * thickness >= opaque_thickness_mm(scene) - 1e-12)
+    blood_thickness = thickness if body_shares is not None else tint['bloodShareUpperBound'] * thickness
+    opaque = sightline & (blood_thickness >= opaque_thickness_mm(scene) - 1e-12)
     clear_face = sightline & ~opaque
 
     def any_face(mask):
@@ -555,6 +562,10 @@ def window_sample(engine, aim, radius, direction, revision=REVISION_2):
               'hiddenByLiquid': int((unhindered & ~seen_cells).sum()), 'visibleLiquidMm3': visible,
               'liquidColumns': [[a, b, v] for (a, b), v in sorted(columns.items())],
               'tint': tint, 'opaqueBloodThicknessMm': opaque_thickness_mm(scene)}
+    if body_shares is not None:
+        cell_share = dict(zip(keys.tolist(), body_shares.tolist()))
+        sample['visibleBloodMm3'] = math.fsum(float(fluid[str(c)]) * cell_share.get(int(c), 0.) for c in liquid_cells.tolist())
+        sample['tintBasis'] = 'per-body blood share (fluid law revision 2)'
     if covered is not None:
         sample.update(coveredWallCells=int(covered.sum()), coveredRuns=runs(wall[covered]),
                       bedBeneathCovered='UNKNOWN')
@@ -854,8 +865,9 @@ def _field_criteria_v2(engine, revision=REVISION_2):
         changes = _column_change_v2(before, after)
         gain = math.fsum(max(0., v) for v in changes.values())
         loss = math.fsum(max(0., -v) for v in changes.values())
-        blood_before = before['tint']['bloodShareUpperBound'] * before['visibleLiquidMm3']
-        blood_after = after['tint']['bloodShareUpperBound'] * after['visibleLiquidMm3']
+        # Fluid law revision 2 samples carry the per-body blood content; others the field-wide tint.
+        blood_before = before.get('visibleBloodMm3', before['tint']['bloodShareUpperBound'] * before['visibleLiquidMm3'])
+        blood_after = after.get('visibleBloodMm3', after['tint']['bloodShareUpperBound'] * after['visibleLiquidMm3'])
         rows.append({'actionNumber': row['actionNumber'], 'tiltDeg': row['closureWindow']['tiltDeg'],
                      'grossGainMm3': gain, 'grossLossMm3': loss, 'netMm3': gain - loss,
                      'drainedOutOfViewMm3': max(0., loss - gain),

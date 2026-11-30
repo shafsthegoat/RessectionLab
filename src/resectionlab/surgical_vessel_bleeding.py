@@ -48,6 +48,7 @@ from collections import OrderedDict
 import numpy as np
 from scipy import ndimage
 from . import surgical_field_composition as fluid_source
+from . import surgical_fluid_hydrostatic as hydrostatic
 
 PROPERTY = 'vesselBleedingV1'
 SCHEMA = 'resectionlab.vessel-bleeding.v1'
@@ -647,6 +648,8 @@ def _deposit(engine, s, key, cells, amount, occupancy, flow):
     engine.state['fluid'][k] = engine.state['fluid'].get(k, 0.) + total
     engine.state['fluidAddedMm3'] += total
     s['depositedMm3'] += total
+    if hydrostatic.FIELD in engine.state:
+        hydrostatic.note_inflow(engine.state, destination, total, 'blood')
     if flow is not None:
         flow.record('deposit', 'fluid', 'wound', None, destination, total)
 
@@ -859,6 +862,7 @@ def tick(engine, dt):
         # the per-outlet form; neither changes while blood is deposited.
         outlets = current_cells(engine, [source_outlet for (source_outlet, _), _ in ordered]).tolist() if ordered else []
         filled = (np.asarray(occupancy[np.asarray(outlets, dtype=np.int64)]) != 0).tolist() if outlets else []
+        noted = [] if hydrostatic.FIELD in engine.state else None
         for ((source_outlet, cell), amount), outlet, blocked in zip(ordered, outlets, filled):
             # The recorded outlet is the removed source cell; blood appears where it lies now.
             outlet = int(outlet)
@@ -868,10 +872,14 @@ def tick(engine, dt):
                     fluid_source.deposit_blood(engine.state)
                 engine.state['fluid'][k] = engine.state['fluid'].get(k, 0.) + amount
                 engine.state['fluidAddedMm3'] += amount; s['depositedMm3'] += amount
+                if noted is not None and amount > 0.:
+                    noted.append((k, amount))
                 if flow is not None:
                     flow.record('deposit', 'fluid', 'wound', None, outlet, amount)
             else:
                 _deposit(engine, s, 'ooze:' + str(cell), [cell], amount, occupancy, flow)
+        if noted:
+            hydrostatic.note_inflow_many(engine.state, noted, 'blood')
     s['rateMm3PerSecond'] = rate
     s['elapsedSeconds'] = t1
 

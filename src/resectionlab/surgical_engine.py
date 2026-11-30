@@ -1240,13 +1240,16 @@ class SurgicalEngine:
         return result
 
     def _validate(self, action):
-        if not isinstance(action, dict) or set(action) - {'slot', 'operation', 'instrument', 'pose', 'path', 'parameters', 'duration', 'position', 'mechanicsRevision', 'clockRevision', 'maneuverPhase', 'assessment', 'bedSiteRasMm', 'surveyDuralOpening', 'fieldOpticsRevision', 'fieldDressingRevision', 'fieldObservationIndex', 'vesselLumenBreachRevision', 'fieldRadiusMm', 'closureReadiness', 'sheetAreaMm2', 'removalField', 'steppingRevision', 'worldClockHz'}:
+        if not isinstance(action, dict) or set(action) - {'slot', 'operation', 'instrument', 'pose', 'path', 'parameters', 'duration', 'position', 'mechanicsRevision', 'clockRevision', 'maneuverPhase', 'assessment', 'bedSiteRasMm', 'surveyDuralOpening', 'fieldOpticsRevision', 'fieldDressingRevision', 'fieldObservationIndex', 'vesselLumenBreachRevision', 'fieldRadiusMm', 'closureReadiness', 'sheetAreaMm2', 'removalField', 'steppingRevision', 'worldClockHz', 'fluidLawRevision'}:
             raise ValueError('Unsupported action fields')
         if 'steppingRevision' in action and (action.get('operation') != 'configure' or type(action['steppingRevision']) is not int
                                              or action['steppingRevision'] != world_clock.REVISION):
             raise ValueError('INVALID_STEPPING_REVISION')
         if 'worldClockHz' in action and 'steppingRevision' not in action:
             raise ValueError('INVALID_STEPPING_REVISION')
+        if 'fluidLawRevision' in action and (action.get('operation') != 'configure' or type(action['fluidLawRevision']) is not int
+                                             or action['fluidLawRevision'] != 2):
+            raise ValueError('INVALID_FLUID_LAW_REVISION')
         if 'removalField' in action and action.get('operation') != 'configure':
             raise ValueError('REMOVAL_FIELD_REQUIRES_CONFIGURE')
         if action.get('slot') not in self.state['slots']: raise ValueError('Choose left or right instrument slot')
@@ -1488,7 +1491,7 @@ class SurgicalEngine:
                 if self._operative and action.get('mechanicsRevision', 2) != 2:
                     raise ValueError('OPERATIVE_EXPOSURE_REQUIRES_MECHANICS_REVISION_2')
                 if 'mechanicsRevision' in action or ('clockRevision' not in action and 'removalField' not in action
-                                                     and 'steppingRevision' not in action):
+                                                     and 'steppingRevision' not in action and 'fluidLawRevision' not in action):
                     self.state['toolMechanicsRevision'] = action.get('mechanicsRevision', 2 if self._operative else 1)
                     from .surgical_cusa_v3 import initialize
                     initialize(self)
@@ -1499,6 +1502,9 @@ class SurgicalEngine:
                     events.append(removal_field.configure(self, action['removalField']))
                 if 'steppingRevision' in action:
                     events.append(world_clock.configure(self, action.get('worldClockHz')))
+                if 'fluidLawRevision' in action:
+                    from .surgical_fluid_hydrostatic import configure as configure_fluid_law
+                    events.append(configure_fluid_law(self))
             else:
                 from .surgical_position import apply_position
                 if not self.scene.properties.get('tissuePhysicsV2'): raise ValueError('POSITION_REQUIRES_V2_MECHANICS')

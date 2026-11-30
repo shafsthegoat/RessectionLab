@@ -1,0 +1,1137 @@
+"""Fluid law revision 2: hydrostatic fill-and-spill of the free liquid, per connected body.
+
+Opt-in. Declared by a replayed ``configure`` action with ``fluidLawRevision: 2``
+after stepping revision 2 (``surgical_world_clock``) and a patient position.
+Without the declaration nothing here runs and every recorded state id is
+unchanged; with it, this module replaces relocation, overflow and posture
+relaxation in ``surgical_effects.tick_fields`` (sources, ooze and the vascular
+graph are unchanged and still deposit first).
+
+Law (one world tick of ``dt`` seconds)
+--------------------------------------
+* **Volumes are integers.** Every cell holds a whole number of quanta of
+  ``2**-QUANTUM_BITS`` mm^3; the ``fluid`` dict carries the exact binary64 value
+  ``quanta * 2**-QUANTUM_BITS``, so every reader keeps working and every sum is
+  exact. A cell never holds more than ``capacityQ = floor(voxel_mm3 * 2**B)``.
+  Other modules (suction, irrigation, CUSA, bleeding) write floats between
+  ticks; at the tick each change is booked to the body it touched as a
+  declared inflow (blood or irrigant, noted by the writers through
+  ``note_inflow``), an unattributed gain (counted as non-blood: CUSA irrigation,
+  scripted edits) or a removal, rounded once to whole quanta; the sub-quantum
+  residual is recorded (``quantizationResidualMm3``). From there the ledger is
+  exact integer arithmetic.
+* **Bodies.** A body is a connected (6-neighbour) set of wet free cells, or
+  several of them that drain into one basin or spill into each other. Free
+  means unoccupied by tissue (``engine.occupancy()``) and outside every placed
+  operative object's envelope (patties, clips; not the conforming lining or the
+  topical sheet, and not instruments). Liquid found in a cell that became
+  occupied moves to its first free face neighbour or, with none, leaves the
+  field as displaced liquid (ledger).
+* **Equilibrium.** Under gravity (patient position; ``up`` is minus the
+  gravity unit, height ``z = up . x`` in physical RAS mm), a body settles in the
+  basin its lowest cell drains into (steepest descent). A priority flood from
+  that basin's lowest cell orders its free cells; each cell's entry level is
+  the running maximum of heights popped (the lowest level at which it connects
+  to the basin) less half the cell's vertical extent ``t``. The level ``h``
+  holds ``capacityQ * sum clip((h - z_i)/t + 1/2, 0, 1)`` over the cells that
+  have entered, solved exactly by bisection on sorted heights (sub-cell fill in
+  the surface layer). When the level reaches a saddle beyond which the flood
+  descends (fill-and-spill), the lake stays at the saddle and the excess fills
+  the lower basin from its own bottom at its own level; when the flood reaches
+  the grid border or the descent past a saddle runs off the head, that saddle
+  is an outlet: the level stops there and the rest leaves the field (spill
+  ledger). Nested sub-basins below one saddle fill as one level.
+* **Dynamics.** Each tick every cell moves a fraction ``1 - exp(-dt/tau)`` of
+  its difference from the equilibrium (``tau = SETTLING_TIME_SECONDS``,
+  assumed-research), in whole quanta: surplus cells give ``ceil`` of it (and
+  at least their excess over capacity), and what they give goes to the deficit
+  cells and the outlet in proportion to their deficits (largest remainder,
+  ties by cell). Exponential relaxation is exact in ``dt``, so the world rate
+  changes only when the target changes. The path the liquid takes is not
+  modelled: liquid fades from where it is and appears where it settles.
+* **Composition.** Each body carries integer blood quanta, well mixed within
+  the body. Within one interval inflow mixes into the body before any removal;
+  removal and spill take blood at the body's share (rounded up, so blood never
+  exceeds liquid); merges add, splits divide by volume (largest remainder).
+  Liquid present at the declaration is adopted with the field-wide estimate
+  (vessel-bleeding blood deposited / all liquid added, capped at 1).
+
+Exactness: integer quanta, ``floor``/``ceil`` integer arithmetic, a sorted
+deterministic order everywhere; the only floats are heights and the solved
+levels (binary64, the same expressions every run). Debris (sediment) is not
+transported by this law.
+"""
+from __future__ import annotations
+
+import hashlib
+import heapq
+import math
+from collections import OrderedDict
+
+import numpy as np
+
+REVISION = 2
+FIELD = 'fluidLawV2'
+QUANTUM_BITS = 20
+SCALE = float(1 << QUANTUM_BITS)
+# assumed-research: first-order settling time constant of free liquid in a
+# millimetre-scale cavity (no measured value; sensitivity reported in
+# docs/surgical-physics-v2.md).
+SETTLING_TIME_SECONDS = 0.2
+DESCENT_LIMIT = 4096
+FLOOD_LIMIT = 400_000
+EPS = 1e-9
+INFLOW_KINDS = ('blood', 'irrigant')
+
+_flood_cache = OrderedDict()   # module-level, lowercase: (scene id, key) -> flood
+_counters = {'ticks': 0, 'floods': 0, 'floodHits': 0}
+
+
+def counters():
+    return dict(_counters)
+
+
+def enabled(engine):
+    return FIELD in engine.state
+
+
+def descriptor(engine=None):
+    law = engine.state.get(FIELD) if engine is not None else None
+    return {'revision': REVISION, 'quantumMm3': 2. ** -QUANTUM_BITS,
+            'settlingTimeSeconds': law['settlingTimeSeconds'] if law else SETTLING_TIME_SECONDS,
+            'law': 'per-body hydrostatic fill-and-spill equilibrium with first-order settling',
+            'parameterSource': 'assumed-research',
+            'notModelled': ['surface tension and menisci', 'wetting films on walls', 'clot formation in the pool',
+                            'flow resistance and travel time through narrow channels', 'turbulence and splashing',
+                            'instrument displacement', 'absorption into patties', 'debris transport',
+                            'mixing gradients within one body']}
+
+
+# ---------------------------------------------------------------------------
+# Declaration and writer hooks
+
+
+def configure(engine):
+    from .surgical_world_clock import FIELD as CLOCK
+    state = engine.state
+    if FIELD in state:
+        raise ValueError('FLUID_LAW_ALREADY_DECLARED')
+    if CLOCK not in state:
+        raise ValueError('FLUID_LAW_2_REQUIRES_STEPPING_REVISION_2')
+    if 'patientPosition' not in state:
+        raise ValueError('FLUID_LAW_2_REQUIRES_PATIENT_POSITION')
+    if len(engine.scene.shape) != 3:
+        raise ValueError('FLUID_LAW_2_REQUIRES_3D_GRID')
+    capacity_q = int(math.floor(float(engine.scene.voxel_mm3) * SCALE))
+    if capacity_q < 1:
+        raise ValueError('FLUID_LAW_2_INVALID_CAPACITY')
+    fluid = state['fluid']
+    cells, quanta, residual = _quantize(fluid)
+    total = int(quanta.sum())
+    bleeding = state.get('vesselBleedingV1') if isinstance(state.get('vesselBleedingV1'), dict) else {}
+    deposited = float(bleeding.get('depositedMm3', 0.) or 0.)
+    added = float(state.get('fluidAddedMm3', 0.) or 0.)
+    share = min(1., deposited / added) if added > 1e-12 else 0.
+    blood = min(total, int(math.floor(share * total)))
+    order = np.argsort(cells, kind='stable')
+    fluid.clear()
+    fluid.update((str(int(c)), int(n) / SCALE) for c, n in zip(cells[order].tolist(), quanta[order].tolist()) if n > 0)
+    bodies = []
+    wet = sorted(int(c) for c, n in zip(cells.tolist(), quanta.tolist()) if n > 0)
+    if wet:
+        bodies.append({'id': 1, 'cells': wet, 'volumeQ': total, 'bloodQ': blood})
+    state[FIELD] = {
+        'revision': REVISION, 'quantumBits': QUANTUM_BITS, 'capacityQ': capacity_q,
+        'settlingTimeSeconds': SETTLING_TIME_SECONDS, 'ticks': 0, 'nextBodyId': 2,
+        'adoptedBloodShare': share, 'bodies': bodies,
+        'inflow': {kind: {} for kind in INFLOW_KINDS},
+        'ledger': {'initialQ': total, 'initialBloodQ': blood, 'bloodInQ': 0, 'irrigantInQ': 0,
+                   'unattributedInQ': 0, 'removedQ': 0, 'removedBloodQ': 0, 'spilledQ': 0,
+                   'spilledBloodQ': 0, 'displacedOutQ': 0, 'displacedOutBloodQ': 0},
+        'quantizationResidualMm3': float(residual)}
+    return {'kind': 'fluid_law_enabled', 'revision': REVISION, 'adoptedMm3': total / SCALE,
+            'adoptedBloodShare': share, 'settlingTimeSeconds': SETTLING_TIME_SECONDS}
+
+
+def note_inflow(state, cell, amount, kind):
+    """Writers call this at a positive deposit into ``fluid`` (kind ``blood`` or ``irrigant``)."""
+    law = state.get(FIELD)
+    if law is None or not amount > 0.:
+        return
+    row = law['inflow'][kind]
+    key = str(int(cell))
+    row[key] = row.get(key, 0.) + float(amount)
+
+
+def aspirate(engine, mouth, budget, flow=None):
+    """Suction past the mouth's own cells: draw down the surface of each body the mouth is in.
+
+    ``mouth`` is the suction's spatial cell set (the cells it already emptied
+    stay in their body's last cell list). Bodies in id order; within a body the
+    highest liquid goes first, so the free surface falls level (no drawdown
+    cone is modelled). Returns (taken, remaining budget). The tick books the
+    removal at the body's blood share.
+    """
+    law = engine.state[FIELD]
+    fluid = engine.state['fluid']
+    mouth = {int(c) for c in mouth}
+    taken = 0.
+    geo = geometry(engine)
+    for body in law['bodies']:
+        if budget <= 0.:
+            break
+        if mouth.isdisjoint(body['cells']):
+            continue
+        cells = np.asarray(body['cells'], dtype=np.int64)
+        z = geo.heights(cells)
+        for cell in cells[np.lexsort((cells, -z))].tolist():
+            if budget <= 0.:
+                break
+            k = str(cell)
+            take = min(budget, fluid.get(k, 0.))
+            if take:
+                fluid[k] -= take; taken += take; budget -= take
+                if flow is not None:
+                    flow.record('uptake', 'fluid', 'mixed', cell, None, take)
+                if fluid[k] <= 1e-12:
+                    del fluid[k]
+    return taken, budget
+
+
+def note_inflow_many(state, rows, kind):
+    """``note_inflow`` for many ``(key, amount)`` rows (canonical cell keys, positive amounts)."""
+    law = state.get(FIELD)
+    if law is None or not rows:
+        return
+    row = law['inflow'][kind]
+    get = row.get
+    for key, amount in rows:
+        row[key] = get(key, 0.) + amount
+
+
+def _quantize(fluid):
+    cells = np.fromiter((int(k) for k in fluid), dtype=np.int64, count=len(fluid))
+    values = np.fromiter((float(v) for v in fluid.values()), dtype=np.float64, count=len(fluid))
+    scaled = values * SCALE
+    quanta = np.rint(scaled)
+    quanta = np.maximum(quanta, 0.).astype(np.int64)
+    residual = math.fsum((values - quanta / SCALE).tolist()) if len(values) else 0.
+    return cells, quanta, residual
+
+
+# ---------------------------------------------------------------------------
+# Geometry: heights, free cells, objects
+
+
+class Geometry:
+    """Heights along ``up`` and grid helpers for one scene and posture."""
+
+    def __init__(self, engine):
+        from .surgical_position import _frames, validate_position
+        scene = engine.scene
+        _, head = _frames(validate_position(engine.state['patientPosition']))
+        down = head.T @ np.array([0., -1., 0.])
+        up = -down / np.linalg.norm(down)
+        affine = np.asarray(scene.affine, dtype=float)
+        self.up = up
+        self.shape = tuple(int(n) for n in scene.shape)
+        X, Y, Z = self.shape
+        self.strides = (Y * Z, Z, 1)
+        hx, hy, hz = (float(affine[:3, a] @ up) for a in range(3))
+        self.h0 = float(affine[:3, 3] @ up)
+        self.zi = np.arange(X, dtype=np.float64) * hx
+        self.zj = np.arange(Y, dtype=np.float64) * hy
+        self.zk = np.arange(Z, dtype=np.float64) * hz
+        self.thickness = abs(hx) + abs(hy) + abs(hz)
+        self.key = (tuple(up.tolist()), self.shape, tuple(affine.ravel().tolist()))
+        # Python lists for the scalar form: the same binary64 sums in the same order.
+        self._zi, self._zj, self._zk = self.zi.tolist(), self.zj.tolist(), self.zk.tolist()
+
+    def height(self, cell):
+        Y, Z = self.shape[1], self.shape[2]
+        i, rest = divmod(cell, Y * Z); j, k = divmod(rest, Z)
+        return ((self._zi[i] + self._zj[j]) + self._zk[k]) + self.h0
+
+    def heights(self, cells):
+        cells = np.asarray(cells, dtype=np.int64)
+        X, Y, Z = self.shape
+        i = cells // (Y * Z); j = cells // Z % Y; k = cells % Z
+        return ((self.zi[i] + self.zj[j]) + self.zk[k]) + self.h0
+
+    def on_border(self, cells):
+        cells = np.asarray(cells, dtype=np.int64)
+        X, Y, Z = self.shape
+        i = cells // (Y * Z); j = cells // Z % Y; k = cells % Z
+        return (i == 0) | (j == 0) | (k == 0) | (i == X - 1) | (j == Y - 1) | (k == Z - 1)
+
+
+def geometry(engine):
+    key = (id(engine.scene), repr(engine.state['patientPosition']))
+    found = engine.__dict__.get('_fluid_law_geometry')
+    if found is None or found[0] != key:
+        found = (key, Geometry(engine))
+        engine.__dict__['_fluid_law_geometry'] = found
+    return found[1]
+
+
+def object_cells(engine):
+    """Cells inside the envelopes of placed operative objects that displace liquid (sorted)."""
+    exposure = engine.state.get('operativeExposureV1')
+    if not isinstance(exposure, dict) or not exposure.get('objects'):
+        return np.zeros(0, dtype=np.int64)
+    key = repr((exposure['objects'], exposure.get('bodies')))
+    found = engine.__dict__.get('_fluid_law_objects')
+    if found is not None and found[0] == key:
+        return found[1]
+    cells = _object_cells(engine, exposure)
+    engine.__dict__['_fluid_law_objects'] = (key, cells)
+    return cells
+
+
+def _object_cells(engine, exposure):
+    from .surgical_operative_exposure import object_envelopes
+    parts = []
+    for obj in exposure['objects']:
+        if obj.get('status') == 'retrieved' or obj.get('fieldDressingRevision') in (2, 3):
+            continue
+        for a, b, radius, _ in object_envelopes(engine, obj):
+            parts.append(np.asarray(engine.cells(np.asarray(a, float), np.asarray(b, float), float(radius)),
+                                    dtype=np.int64).ravel())
+    if not parts:
+        return np.zeros(0, dtype=np.int64)
+    return np.unique(np.concatenate(parts))
+
+
+class FreeLookup:
+    """Free status of grid cells at one tick: unoccupied and outside every displacing object.
+
+    Occupancy is read through the scene's shared memo raster of stepping
+    revision 2 (``surgical_world_state``), so repeated queries of an unchanged
+    occupancy owner cost one array read.
+    """
+
+    def __init__(self, engine, occupancy, blocked):
+        from . import surgical_world_state as world_state
+        self.occupancy = occupancy
+        self.blocked = blocked
+        self.blocked_set = set(blocked.tolist())
+        self.table = world_state.tables(engine.scene)
+        self.tag = world_state.owner_tag(occupancy)
+        self.memo = self.table.memo()
+        self.key = (self.tag, hashlib.blake2b(blocked.tobytes(), digest_size=16).digest())
+
+    def many(self, cells):
+        from . import surgical_world_state as world_state
+        cells = np.asarray(cells, dtype=np.int64)
+        if not len(cells):
+            return np.zeros(0, dtype=bool)
+        world_state.prefill(self.table, self.occupancy, self.tag, cells)
+        free = (self.memo[cells] & 1) == 0
+        if len(self.blocked):
+            at = np.minimum(np.searchsorted(self.blocked, cells), len(self.blocked) - 1)
+            free &= self.blocked[at] != cells
+        return free
+
+    def prefill_box(self, geo, cells, margin):
+        """Answer every cell of the bounding box of ``cells`` dilated by ``margin`` in one query."""
+        from . import surgical_world_state as world_state
+        X, Y, Z = geo.shape
+        cells = np.asarray(cells, dtype=np.int64)
+        ijk = np.column_stack([cells // (Y * Z), cells // Z % Y, cells % Z])
+        lo = np.maximum(ijk.min(axis=0) - margin, 0); hi = np.minimum(ijk.max(axis=0) + margin, np.array([X, Y, Z]) - 1)
+        ii, jj, kk = (np.arange(lo[a], hi[a] + 1, dtype=np.int64) for a in range(3))
+        cover = ((ii[:, None, None] * (Y * Z)) + (jj[None, :, None] * Z) + kk[None, None, :]).ravel()
+        world_state.prefill(self.table, self.occupancy, self.tag, cover)
+
+    def scalar(self, trace=None):
+        """A scalar ``free_at(cell)``; with ``trace`` (a list) every queried cell is appended."""
+        from . import surgical_world_state as world_state
+        memo, tag, blocked = self.memo, self.tag, self.blocked_set
+        table, occupancy = self.table, self.occupancy
+
+        def free_at(cell):
+            if trace is not None:
+                trace.append(cell)
+            value = int(memo[cell])
+            if value >> 1 != tag:
+                world_state.prefill(table, occupancy, tag, np.array([cell], dtype=np.int64))
+                value = int(memo[cell])
+            return not value & 1 and cell not in blocked
+        return free_at
+
+
+# ---------------------------------------------------------------------------
+# Flood and level solve
+
+
+class Flood:
+    """Priority flood of one basin: cells in pop order, heights and entry levels."""
+    __slots__ = ('seed', 'cells', 'z', 'theta', 'end', 'end_level', 'needs', 'inspected', 'inspected_free', 'valid_for')
+
+
+def _descend(geo, cell, free_at):
+    """Steepest descent through free cells from ``cell``: (local minimum, ran off the grid border)."""
+    X, Y, Z = geo.shape
+    sx, sy = Y * Z, Z
+    height = geo.height
+    z = height(cell)
+    for _ in range(DESCENT_LIMIT):
+        i, rest = divmod(cell, sx); j, k = divmod(rest, sy)
+        if i == 0 or j == 0 or k == 0 or i == X - 1 or j == Y - 1 or k == Z - 1:
+            return cell, True
+        best = None
+        for n in (cell - sx, cell + sx, cell - sy, cell + sy, cell - 1, cell + 1):
+            h = height(n)
+            if h < z - EPS and free_at(n) and (best is None or (h, n) < best):
+                best = (h, n)
+        if best is None:
+            return cell, False
+        z, cell = best
+    return cell, True
+
+
+def _flood(geo, seed, need_q, capacity_q, free_at):
+    """Flood from ``seed`` until the popped cells can hold ``need_q`` (or an outlet stops it)."""
+    X, Y, Z = geo.shape
+    sx, sy = Y * Z, Z
+    half = geo.thickness / 2.
+    need_cells = int(need_q // capacity_q) + 1
+    target = int(need_cells * 1.25) + 64
+    height = geo.height
+    heap = [(height(seed), seed)]
+    seen = {seed}
+    cells, zs, thetas = [], [], []
+    running = -math.inf
+    checked = set()
+    flood = Flood()
+    flood.seed = seed
+    flood.end = 'valid'; flood.end_level = math.inf; flood.needs = need_q
+    while heap:
+        zc, c = heap[0]
+        if len(cells) >= target and zc > running + EPS:
+            flood.end = 'valid'
+            flood.end_level = zc - half
+            break
+        if len(cells) >= FLOOD_LIMIT:
+            flood.end = 'outlet'; flood.end_level = running - half
+            break
+        heapq.heappop(heap)
+        if zc > running:
+            running = zc
+        elif zc < running - EPS and running not in checked:
+            checked.add(running)
+            _, off = _descend(geo, c, free_at)
+            if off:
+                flood.end = 'outlet'; flood.end_level = running - half
+                break
+        i, rest = divmod(c, sx); j, k = divmod(rest, sy)
+        if i == 0 or j == 0 or k == 0 or i == X - 1 or j == Y - 1 or k == Z - 1:
+            flood.end = 'outlet'; flood.end_level = max(running, zc) - half
+            break
+        cells.append(c); zs.append(zc); thetas.append(running - half)
+        for n in (c - sx, c + sx, c - sy, c + sy, c - 1, c + 1):
+            if n not in seen:
+                seen.add(n)
+                if free_at(n):
+                    heapq.heappush(heap, (height(n), n))
+    else:
+        flood.end = 'valid'; flood.end_level = math.inf if len(cells) < target else running - half
+        if not heap:
+            # A closed region: nothing beyond the popped cells.
+            flood.end = 'closed'; flood.end_level = math.inf
+    flood.cells = np.asarray(cells, dtype=np.int64)
+    flood.z = np.asarray(zs, dtype=np.float64)
+    flood.theta = np.asarray(thetas, dtype=np.float64)
+    return flood
+
+
+def _held(z, h, t, capacity_q):
+    """Quanta (float) held by cells of heights ``z`` at level ``h``."""
+    if not len(z):
+        return 0.
+    return capacity_q * float(np.clip((h - z) / t + .5, 0., 1.).sum())
+
+
+def _solve_level(z_sorted, prefix, volume, t, capacity_q, lo, hi):
+    """Level in [lo, hi] at which cells with sorted heights ``z_sorted`` hold ``volume`` quanta.
+
+    The held volume is piecewise linear in the level with breakpoints at each
+    cell's bottom and top (``z -+ t/2``): a binary search over the breakpoints
+    finds the segment, which is solved exactly.
+    """
+    half = t / 2.
+
+    def counts(h):
+        return (int(np.searchsorted(z_sorted, h - half, 'right')),   # full cells: z <= h - t/2
+                int(np.searchsorted(z_sorted, h + half, 'left')))    # partial cells: h - t/2 < z < h + t/2
+
+    def held(h):
+        a, b = counts(h)
+        return capacity_q * (a + (b - a) * (h / t + .5) - (prefix[b] - prefix[a]) / t)
+    if held(hi) <= volume:
+        return hi
+    if held(lo) >= volume:
+        return lo
+    points = np.concatenate([z_sorted - half, z_sorted + half])
+    points = np.unique(points[(points > lo) & (points < hi)])
+    left, right = 0, len(points)          # the segment lies between points[left-1] and points[right]
+    while left < right:
+        mid = (left + right) // 2
+        if held(float(points[mid])) < volume:
+            left = mid + 1
+        else:
+            right = mid
+    x0 = float(points[left - 1]) if left > 0 else lo
+    x1 = float(points[left]) if left < len(points) else hi
+    a, b = counts((x0 + x1) / 2.)
+    if b == a:
+        return x1
+    h = ((volume / capacity_q - a + (prefix[b] - prefix[a]) / t) / (b - a) - .5) * t
+    return min(max(h, x0), x1)
+
+
+def _distribute(f, total, capacity_q, cells):
+    """Whole quanta from float targets ``f`` summing exactly to ``total``.
+
+    Floors first; a positive remainder goes one quantum at a time to the cells
+    with the largest fractional parts (ties by cell), then, if the targets were
+    short by more than the partial cells can take, fills cells with room in
+    that order; a negative remainder is taken back from the partly filled
+    cells, smallest fractional part first, before any full cell.
+    """
+    base = np.clip(np.floor(f).astype(np.int64), 0, capacity_q)
+    rest = int(total - int(base.sum()))
+    if rest == 0 or not len(base):
+        return base
+    frac = f - np.floor(f)
+    if rest > 0:
+        room = np.flatnonzero(base < capacity_q)
+        order = room[np.lexsort((cells[room], -frac[room]))]
+        one = order[:rest]
+        base[one] += 1
+        rest -= len(one)
+        if rest > 0:
+            order = order[np.lexsort((cells[order], -frac[order]))]
+            space = capacity_q - base[order]
+            used = np.minimum(space, np.maximum(rest - (np.cumsum(space) - space), 0))
+            base[order] += used
+            rest -= int(used.sum())
+            if rest > 0:
+                raise RuntimeError('FLUID_LAW_CAPACITY_EXHAUSTED')
+    else:
+        need = -rest
+        have = np.flatnonzero(base > 0)
+        # The surface layer (partly filled cells) gives first, smallest fractional part first.
+        order = have[np.lexsort((cells[have], frac[have], base[have] == capacity_q))]
+        one = order[:need]
+        base[one] -= 1
+        need -= len(one)
+        if need > 0:
+            space = base[order]
+            used = np.minimum(space, np.maximum(need - (np.cumsum(space) - space), 0))
+            base[order] -= used
+    return base
+
+
+def solve(flood, volume_q, geo, capacity_q):
+    """Equilibrium of ``volume_q`` quanta in a flood: (cells, quanta, spill, level, sub_level) or None."""
+    t = geo.thickness
+    z, theta, n = flood.z, flood.theta, len(flood.cells)
+    if volume_q <= 0 or not n:
+        return np.zeros(0, np.int64), np.zeros(0, np.int64), int(max(volume_q, 0)), None, None
+    starts = np.flatnonzero(np.concatenate([[True], theta[1:] != theta[:-1]]))
+    bounds = list(starts[1:].tolist()) + [n]
+    end_level = flood.end_level if flood.end != 'closed' else math.inf
+
+    def level_of(b):
+        return float(theta[b]) if b < n else end_level
+
+    def held_at(b):
+        level = level_of(b)
+        if level == math.inf:
+            return math.inf
+        return _held(z[:b], level, t, capacity_q)
+    # Smallest boundary whose filled prefix holds the volume.
+    lo_i, hi_i = 0, len(bounds) - 1
+    if held_at(bounds[hi_i]) < volume_q:
+        if flood.end == 'valid':
+            return None   # the flood must be extended
+        found = None
+    else:
+        while lo_i < hi_i:
+            mid = (lo_i + hi_i) // 2
+            if held_at(bounds[mid]) >= volume_q:
+                hi_i = mid
+            else:
+                lo_i = mid + 1
+        found = lo_i
+    if found is None:
+        # Outlet: everything the basin holds at the outlet level stays; the rest spills.
+        b = n
+        level = end_level
+        f = capacity_q * np.clip((level - z) / t + .5, 0., 1.)
+        q = np.clip(np.floor(f).astype(np.int64), 0, capacity_q)
+        kept = int(q.sum())
+        keep = q > 0
+        return flood.cells[keep], q[keep], int(volume_q - kept), level, None
+    b = bounds[found]
+    g = int(starts[found])          # first cell of the last-entered group
+    theta_g = float(theta[g])
+    before = _held(z[:g], theta_g, t, capacity_q) if g else 0.
+    jump = _held(z[:b], theta_g, t, capacity_q)
+    if volume_q <= jump and jump > before + 1e-6 * capacity_q:
+        # Fill-and-spill: the lake stays at the saddle, the excess fills the lower basin from its bottom.
+        main = np.clip(np.floor(capacity_q * np.clip((theta_g - z[:g]) / t + .5, 0., 1.)).astype(np.int64), 0, capacity_q)
+        main_q = int(main.sum())
+        sub_z = z[g:b]
+        order = np.argsort(sub_z, kind='stable')
+        zs = sub_z[order]
+        prefix = np.concatenate([[0.], np.cumsum(zs)])
+        sub_volume = volume_q - main_q
+        h2 = _solve_level(zs, prefix, float(sub_volume), t, capacity_q, float(zs[0]) - t, theta_g)
+        f = capacity_q * np.clip((h2 - sub_z) / t + .5, 0., 1.)
+        sub = _distribute(f, sub_volume, capacity_q, flood.cells[g:b])
+        q = np.concatenate([main, sub])
+        keep = q > 0
+        return flood.cells[:b][keep], q[keep], 0, theta_g, h2
+    zs = np.sort(z[:b], kind='stable')
+    prefix = np.concatenate([[0.], np.cumsum(zs)])
+    upper = level_of(b) if level_of(b) != math.inf else float(zs[-1]) + t
+    h = _solve_level(zs, prefix, float(volume_q), t, capacity_q, theta_g, upper)
+    f = capacity_q * np.clip((h - z[:b]) / t + .5, 0., 1.)
+    q = _distribute(f, volume_q, capacity_q, flood.cells[:b])
+    keep = q > 0
+    return flood.cells[:b][keep], q[keep], 0, h, None
+
+
+def _flood_for(engine, geo, lookup, seed, need_q, capacity_q):
+    """The cached flood from ``seed`` if every cell it inspected is still as free as it was, else a new one."""
+    key = (engine.scene.identity, geo.key, seed)
+    found = _flood_cache.get(key)
+    if found is not None:
+        _flood_cache.move_to_end(key)
+        if found.valid_for != lookup.key:
+            if np.array_equal(lookup.many(found.inspected), found.inspected_free):
+                found.valid_for = lookup.key
+            else:
+                found.valid_for = None
+    if found is not None and found.valid_for is not None and (found.end != 'valid' or found.needs >= need_q):
+        _counters['floodHits'] += 1
+        return found
+    trace = [seed]
+    # One batched occupancy query over the region the flood is about to read.
+    lookup.prefill_box(geo, found.inspected if found is not None else np.asarray([seed], dtype=np.int64),
+                       2 if found is not None else max(8, int(round((need_q / capacity_q) ** (1 / 3))) + 4))
+    grow = found is not None and found.valid_for is not None
+    flood = _flood(geo, seed, max(need_q, found.needs * 2 if grow else 0), capacity_q,
+                   lookup.scalar(trace))
+    flood.inspected = np.unique(np.asarray(trace, dtype=np.int64))
+    flood.inspected_free = lookup.many(flood.inspected)
+    flood.valid_for = lookup.key
+    _counters['floods'] += 1
+    _flood_cache[key] = flood
+    while len(_flood_cache) > 64:
+        _flood_cache.popitem(last=False)
+    return flood
+
+
+# ---------------------------------------------------------------------------
+# The tick
+
+
+def _lookup(sorted_cells, owners, cells):
+    """Owner index of each cell (``-1`` when absent) from a sorted cell array."""
+    cells = np.asarray(cells, dtype=np.int64)
+    if not len(sorted_cells) or not len(cells):
+        return np.full(len(cells), -1, dtype=np.int64)
+    at = np.minimum(np.searchsorted(sorted_cells, cells), len(sorted_cells) - 1)
+    return np.where(sorted_cells[at] == cells, owners[at], -1)
+
+
+def _ceil_div(a, b):
+    return -((-a) // b)
+
+
+def _split(total, weights, keys):
+    """Divide integer ``total`` in proportion to integer ``weights`` (largest remainder, ties by key)."""
+    weights = [int(w) for w in weights]
+    whole = sum(weights)
+    if total == 0 or whole == 0:
+        return [0] * len(weights)
+    shares = [total * w // whole for w in weights]
+    rest = total - sum(shares)
+    order = sorted(range(len(weights)), key=lambda i: (-(total * weights[i] % whole), keys[i]))
+    for i in order[:rest]:
+        shares[i] += 1
+    return shares
+
+
+def _load(engine, fluid):
+    """Cells, quanta and the loaded tuple (for the in-place write-back) of the ``fluid`` dict."""
+    from . import surgical_world_state as world_state
+    store = world_state.resident(engine)
+    loaded = store.load(fluid)
+    if loaded is None:
+        cells, quanta, residual = _quantize(fluid)
+        return cells, quanta, residual, None
+    cells, values = loaded[0], loaded[1]
+    quanta = np.maximum(np.rint(values * SCALE), 0.)
+    exact = quanta / SCALE
+    residual = math.fsum((values - exact).tolist()) if not np.array_equal(values, exact) else 0.
+    return cells, quanta.astype(np.int64), residual, loaded
+
+
+def _store(engine, fluid, loaded, cells, quanta):
+    from . import surgical_world_state as world_state
+    values = quanta / SCALE
+    if loaded is not None:
+        world_state.resident(engine).store(fluid, loaded, cells, values)
+    else:
+        fluid.clear()
+        fluid.update(zip(map(str, cells.tolist()), values.tolist()))
+
+
+def tick(engine, dt):
+    """One world tick of the law (called from ``tick_fields`` after the sources)."""
+    state = engine.state
+    law = state[FIELD]
+    capacity_q = law['capacityQ']
+    ledger = law['ledger']
+    fluid = state['fluid']
+    _counters['ticks'] += 1
+    law['ticks'] += 1
+    if not fluid and not law['bodies'] and not any(law['inflow'].values()):
+        state['debrisMm3'] = sum(state['debris'].values())
+        return
+
+    geo = geometry(engine)
+    occupancy = engine.occupancy()
+    # 1. Ingest the dict: quanta per cell and what the writers did since the last tick.
+    cells, quanta, residual, loaded = _load(engine, fluid)
+    if residual:
+        law['quantizationResidualMm3'] += residual
+    bodies = law['bodies']
+    n_origin = len(bodies) + 1          # the last origin is liquid outside every body
+    if bodies:
+        body_cells = np.concatenate([np.asarray(b['cells'], dtype=np.int64) for b in bodies])
+        body_index = np.repeat(np.arange(len(bodies), dtype=np.int64), [len(b['cells']) for b in bodies])
+        order = np.argsort(body_cells, kind='stable')
+        body_cells, body_index = body_cells[order], body_index[order]
+    else:
+        body_cells = body_index = np.zeros(0, dtype=np.int64)
+    origin = _lookup(body_cells, body_index, cells)
+    origin[origin < 0] = n_origin - 1
+    current = np.zeros(n_origin, dtype=np.int64)
+    np.add.at(current, origin, quanta)
+    inflow = {}
+    blood_cells = np.asarray(sorted(map(int, law['inflow']['blood'])), dtype=np.int64)
+    for kind in INFLOW_KINDS:
+        rows = law['inflow'][kind]
+        per = np.zeros(n_origin, dtype=np.int64)
+        if rows:
+            in_cells = np.fromiter(map(int, rows), dtype=np.int64, count=len(rows))
+            amounts = np.rint(np.fromiter(rows.values(), dtype=np.float64, count=len(rows)) * SCALE).astype(np.int64)
+            owners = _lookup(body_cells, body_index, in_cells)
+            owners[owners < 0] = n_origin - 1
+            np.add.at(per, owners, amounts)
+            law['inflow'][kind] = {}
+        inflow[kind] = per
+    blood_after = [0] * n_origin
+    for o in range(n_origin):
+        old_v = int(bodies[o]['volumeQ']) if o < len(bodies) else 0
+        old_b = int(bodies[o]['bloodQ']) if o < len(bodies) else 0
+        in_b, in_i = int(inflow['blood'][o]), int(inflow['irrigant'][o])
+        available = old_v + in_b + in_i
+        removal = available - int(current[o])
+        if removal < 0:
+            ledger['unattributedInQ'] += -removal
+            available += -removal
+            removal = 0
+        blood_available = old_b + in_b
+        removed_blood = _ceil_div(removal * blood_available, available) if available else 0
+        blood_after[o] = blood_available - removed_blood
+        ledger['bloodInQ'] += in_b; ledger['irrigantInQ'] += in_i
+        ledger['removedQ'] += removal; ledger['removedBloodQ'] += removed_blood
+
+    # 2. Liquid in cells that are no longer free moves to the first free face neighbour.
+    lookup = FreeLookup(engine, occupancy, object_cells(engine))
+    keep = quanta > 0
+    cells, quanta, origin = cells[keep], quanta[keep], origin[keep]
+    if len(cells):
+        occupied = ~lookup.many(cells)
+        if occupied.any():
+            X, Y, Z = geo.shape
+            moved_cells, moved_q, moved_o = [], [], []
+            for c, n, o in zip(cells[occupied].tolist(), quanta[occupied].tolist(), origin[occupied].tolist()):
+                i, rest = divmod(c, Y * Z); j, k = divmod(rest, Z)
+                options = [m for m, ok in ((c - Y * Z, i > 0), (c + Y * Z, i < X - 1), (c - Z, j > 0),
+                                           (c + Z, j < Y - 1), (c - 1, k > 0), (c + 1, k < Z - 1)) if ok]
+                free = [m for m, ok in zip(options, lookup.many(options).tolist()) if ok]
+                if free:
+                    moved_cells.append(free[0]); moved_q.append(n); moved_o.append(o)
+                else:
+                    share = _ceil_div(n * blood_after[o], int(current[o])) if current[o] else 0
+                    blood_after[o] -= share; current[o] -= n
+                    ledger['displacedOutQ'] += n; ledger['displacedOutBloodQ'] += share
+                    state['fluidEscapedMm3'] += n / SCALE
+            stay = ~occupied
+            cells = np.concatenate([cells[stay], np.asarray(moved_cells, np.int64)])
+            quanta = np.concatenate([quanta[stay], np.asarray(moved_q, np.int64)])
+            origin = np.concatenate([origin[stay], np.asarray(moved_o, np.int64)])
+
+    # 3. Components, equilibria and settling.
+    if not len(cells):
+        law['bodies'] = []
+        fluid.clear()
+        state['debrisMm3'] = sum(state['debris'].values())
+        return
+    new_cells, new_q, records, spilled, spilled_blood = _settle(
+        engine, geo, lookup, cells, quanta, origin, blood_after, current, bodies, capacity_q, dt, law,
+        inflow['blood'], blood_cells)
+    ledger['spilledQ'] += spilled; ledger['spilledBloodQ'] += spilled_blood
+    if spilled:
+        state['fluidEscapedMm3'] += spilled / SCALE
+    law['bodies'] = records
+    _store(engine, fluid, loaded, new_cells, new_q)
+    state['debrisMm3'] = sum(state['debris'].values())
+
+
+def _drain(geo, lookup, cells):
+    """Steepest-descent destination of every cell of ``cells`` (sorted unique, all free).
+
+    One vectorised step per cell (the lowest strictly lower free face
+    neighbour, ties by cell), pointer jumping through the set, and a scalar
+    descent for the few paths that leave it. A cell on the grid border is its
+    own destination (an outlet). The same rule as ``_descend``.
+    """
+    X, Y, Z = geo.shape
+    n = len(cells)
+    i = cells // (Y * Z); j = cells // Z % Y; k = cells % Z
+    offsets = np.array([-Y * Z, Y * Z, -Z, Z, -1, 1], dtype=np.int64)
+    inside = np.column_stack([i > 0, i < X - 1, j > 0, j < Y - 1, k > 0, k < Z - 1])
+    border = ~inside.all(axis=1)
+    neighbours = np.where(inside, cells[:, None] + offsets[None, :], cells[:, None])
+    heights = geo.heights(cells)
+    nh = geo.heights(neighbours.ravel()).reshape(n, 6)
+    free = lookup.many(neighbours.ravel()).reshape(n, 6)
+    lower = inside & free & (nh < heights[:, None] - EPS)
+    key_h = np.where(lower, nh, np.inf)
+    best_h = key_h.min(axis=1)
+    tie = lower & (key_h == best_h[:, None])
+    best = np.where(tie, neighbours, np.iinfo(np.int64).max).min(axis=1)
+    has = lower.any(axis=1) & ~border
+    step = np.where(has, best, cells)
+    at = np.minimum(np.searchsorted(cells, step), n - 1)
+    in_set = cells[at] == step
+    pointer = np.where(has & in_set, at, np.arange(n))
+    for _ in range(64):
+        nxt = pointer[pointer]
+        if np.array_equal(nxt, pointer):
+            break
+        pointer = nxt
+    dest = cells[pointer].copy()
+    # Paths that step out of the set continue by scalar descent from the first outside cell.
+    leaving = np.flatnonzero(has & ~in_set)
+    if len(leaving):
+        free_at = lookup.scalar()
+        memo = {}
+        for r in leaving.tolist():
+            start = int(step[r])
+            if start not in memo:
+                memo[start] = _descend(geo, start, free_at)[0]
+        exits = np.asarray([memo[int(step[r])] for r in leaving.tolist()], dtype=np.int64)
+        resolved = dict(zip(leaving.tolist(), exits.tolist()))
+        # A cell whose path ends at a leaving cell takes that cell's continuation.
+        terminal = pointer
+        dest = np.asarray([resolved.get(int(t), int(cells[t])) for t in terminal.tolist()], dtype=np.int64)
+    return dest
+
+
+def _components(geo, cells):
+    """6-connected components of ``cells`` (sorted unique): component index per cell and the count."""
+    from scipy import ndimage
+    X, Y, Z = geo.shape
+    i = cells // (Y * Z); j = cells // Z % Y; k = cells % Z
+    lo = np.array([i.min(), j.min(), k.min()]); hi = np.array([i.max(), j.max(), k.max()])
+    dims = tuple(int(n) for n in hi - lo + 1)
+    local = ((i - lo[0]) * dims[1] + (j - lo[1])) * dims[2] + (k - lo[2])
+    mask = np.zeros(dims, dtype=bool)
+    mask.ravel()[local] = True
+    labels, count = ndimage.label(mask)
+    return labels.ravel()[local] - 1, count
+
+
+def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bodies, capacity_q, dt, law,
+            blood_inflow, blood_cells):
+    unique, inverse = np.unique(cells, return_inverse=True)
+    per_cell = np.zeros(len(unique), dtype=np.int64)
+    np.add.at(per_cell, inverse, quanta)
+    comp_of_cell, count = _components(geo, unique)
+    n_origin = len(current)
+    pair_q = np.zeros(count * n_origin, dtype=np.int64)
+    np.add.at(pair_q, comp_of_cell[inverse] * n_origin + origin, quanta)
+    pair_q = pair_q.reshape(count, n_origin)
+    comp_volume = pair_q.sum(axis=1)
+    comp_first = np.full(count, np.iinfo(np.int64).max, dtype=np.int64)
+    np.minimum.at(comp_first, comp_of_cell, unique)
+    comp_blood = [0] * count
+    for o in range(n_origin):
+        rows = np.flatnonzero(pair_q[:, o])
+        if not len(rows):
+            continue
+        if len(rows) == 1:
+            comp_blood[int(rows[0])] += blood_after[o]
+            continue
+        for r, part in zip(rows.tolist(), _split(blood_after[o], pair_q[rows, o].tolist(), comp_first[rows].tolist())):
+            comp_blood[r] += part
+    # Drainage: each cell's liquid settles in the basin its steepest descent reaches. A
+    # component split between basins (a sheet over a ridge) divides there; its blood
+    # divides by volume. Parts that drain to the same point pour together.
+    dest = _drain(geo, lookup, unique)
+    part_keys, part_of_cell = np.unique(comp_of_cell.astype(np.int64) * (1 << 32) + np.searchsorted(np.unique(dest), dest),
+                                        return_inverse=True)
+    n_parts = len(part_keys)
+    part_comp = np.zeros(n_parts, dtype=np.int64); part_comp[part_of_cell] = comp_of_cell
+    part_seed = np.zeros(n_parts, dtype=np.int64); part_seed[part_of_cell] = dest
+    part_volume = np.zeros(n_parts, dtype=np.int64); np.add.at(part_volume, part_of_cell, per_cell)
+    part_first = np.full(n_parts, np.iinfo(np.int64).max, dtype=np.int64); np.minimum.at(part_first, part_of_cell, unique)
+    part_blood = [0] * n_parts
+    for c in range(count):
+        rows = np.flatnonzero(part_comp == c)
+        if len(rows) == 1:
+            part_blood[int(rows[0])] = comp_blood[c]
+        else:
+            for r, share in zip(rows.tolist(), _split(comp_blood[c], part_volume[rows].tolist(), part_first[rows].tolist())):
+                part_blood[r] = share
+    part_pair = np.zeros(n_parts * n_origin, dtype=np.int64)
+    np.add.at(part_pair, part_of_cell[inverse] * n_origin + origin, quanta)
+    comp_of_cell, count, comp_volume, comp_blood = part_of_cell, n_parts, part_volume, part_blood
+    pair_q = part_pair.reshape(n_parts, n_origin)
+    groups = {}
+    for part, seed in enumerate(part_seed.tolist()):
+        groups.setdefault(seed, []).append(part)
+    groups = sorted(groups.items())
+    # Groups merge while one body's equilibrium reaches another's liquid or equilibrium.
+    while True:
+        solutions = []
+        for seed, members in groups:
+            volume = int(comp_volume[members].sum())
+            if geo.on_border([seed])[0]:
+                # The liquid runs off the grid border (off the head): it all leaves the field.
+                solutions.append((np.zeros(0, np.int64), np.zeros(0, np.int64), volume, None, None))
+                continue
+            need = volume
+            while True:
+                flood = _flood_for(engine, geo, lookup, seed, need, capacity_q)
+                solution = solve(flood, volume, geo, capacity_q)
+                if solution is not None:
+                    break
+                need = max(need * 2, flood.needs * 2 + capacity_q * 64)
+            solutions.append(solution)
+        merged = _merge(groups, solutions, comp_of_cell, unique, count)
+        if merged is None:
+            break
+        groups = merged
+    group_of_comp = np.zeros(count, dtype=np.int64)
+    for g, (_, members) in enumerate(groups):
+        group_of_comp[members] = g
+    # Blood noted this tick, per group: each origin's inflow goes with the bulk of that origin's liquid.
+    group_blood_in = [0] * len(groups)
+    for o in np.flatnonzero(np.asarray(blood_inflow)).tolist():
+        if pair_q[:, o].any():
+            group_blood_in[int(group_of_comp[int(np.argmax(pair_q[:, o]))])] += int(blood_inflow[o])
+    # Where blood entered each group this tick (the deposit cells; renderers draw fresh blood there).
+    group_inflow_cells = [[] for _ in groups]
+    if len(blood_cells):
+        at = np.minimum(np.searchsorted(unique, blood_cells), len(unique) - 1)
+        hit = unique[at] == blood_cells
+        for c, g in zip(blood_cells[hit].tolist(), group_of_comp[comp_of_cell[at[hit]]].tolist()):
+            group_inflow_cells[g].append(c)
+    # Dynamics toward each group's equilibrium.
+    alpha = -math.expm1(-dt / law['settlingTimeSeconds'])
+    cell_group = group_of_comp[comp_of_cell]
+    out_cells, out_q, candidates = [], [], []
+    spilled_total = spilled_blood_total = 0
+    for g, ((seed, members), (t_cells, t_q, spill, level, sub_level)) in enumerate(zip(groups, solutions)):
+        mine = cell_group == g
+        c_cells = unique[mine]; c_q = per_cell[mine]
+        all_cells = np.union1d(c_cells, t_cells)
+        cur = np.zeros(len(all_cells), dtype=np.int64)
+        cur[np.searchsorted(all_cells, c_cells)] = c_q
+        tgt = np.zeros(len(all_cells), dtype=np.int64)
+        tgt[np.searchsorted(all_cells, t_cells)] = t_q
+        diff = cur - tgt
+        # ceil: any surplus moves by at least one quantum, so no stranded film remains.
+        give = np.where(diff > 0, np.maximum(np.ceil(alpha * diff).astype(np.int64), cur - capacity_q), 0)
+        give = np.minimum(np.maximum(give, 0), np.maximum(diff, 0))
+        pool = int(give.sum())
+        deficit = np.maximum(-diff, 0)
+        new = cur - give
+        spilled = 0
+        if pool:
+            receivers = np.flatnonzero(deficit)
+            shares = _split(pool, deficit[receivers].tolist() + [int(spill)], all_cells[receivers].tolist() + [-1])
+            new[receivers] += np.asarray(shares[:-1], dtype=np.int64)
+            spilled = shares[-1]
+        volume = int(comp_volume[members].sum())
+        blood = sum(comp_blood[m] for m in members)
+        spilled_blood = _ceil_div(spilled * blood, volume) if volume else 0
+        volume -= spilled; blood -= spilled_blood
+        spilled_total += spilled; spilled_blood_total += spilled_blood
+        keep = new > 0
+        if int(new.sum()) != volume or (new > capacity_q).any() or (new < 0).any():
+            raise RuntimeError('FLUID_LAW_INVARIANT')
+        out_cells.append(all_cells[keep]); out_q.append(new[keep])
+        if volume <= 0:
+            continue
+        wet = all_cells[keep]
+        frac = new[keep] / capacity_q
+        partial = (frac >= .01) & (frac <= .99)       # the surface layer, without films of fresh deposits
+        surface = (geo.heights(wet[partial]) + (frac[partial] - .5) * geo.thickness) if partial.any() else np.zeros(0)
+        candidates.append((volume, pair_q[members].sum(axis=0)[:len(bodies)], {
+            'cells': wet.tolist(), 'volumeQ': volume, 'bloodQ': blood, 'seedCell': int(seed),
+            'levelMm': None if level is None or not math.isfinite(level) else float(level),
+            'subLevelMm': None if sub_level is None else float(sub_level),
+            'surfaceSpreadMm': float(surface.max() - surface.min()) if len(surface) else 0.,
+            'spilledQ': int(spilled), 'equilibriumGapQ': int(np.abs(new - tgt).sum() // 2),
+            'bloodInflowMm3PerSecond': group_blood_in[g] / SCALE / dt if dt else 0.,
+            'bloodInflowCells': group_inflow_cells[g]}))
+    # Body identity: the old body that contributed most of a group's liquid keeps its id.
+    claimed, records = set(), []
+    for volume, contrib, record in sorted(candidates, key=lambda row: (-row[0], row[2]['seedCell'])):
+        ranked = sorted((i for i in range(len(contrib)) if contrib[i] > 0), key=lambda i: (-int(contrib[i]), bodies[i]['id']))
+        identity = next((bodies[i]['id'] for i in ranked if bodies[i]['id'] not in claimed), None)
+        if identity is None:
+            identity = law['nextBodyId']; law['nextBodyId'] += 1
+        claimed.add(identity)
+        records.append({'id': identity, **record})
+    records.sort(key=lambda r: r['id'])
+    new_cells = np.concatenate(out_cells)
+    new_q = np.concatenate(out_q)
+    order = np.argsort(new_cells, kind='stable')
+    new_cells, new_q = new_cells[order], new_q[order]
+    if len(new_cells) > 1 and (new_cells[1:] == new_cells[:-1]).any():
+        raise RuntimeError('FLUID_LAW_BODIES_OVERLAP')
+    return new_cells, new_q, records, spilled_total, spilled_blood_total
+
+
+def _merge(groups, solutions, comp_of_cell, unique, count):
+    """Groups merged when one equilibrium reaches another group's liquid or equilibrium; None if stable.
+
+    The group whose equilibrium reached the other's liquid pours the union (its
+    spill fills the other's basin on top of the liquid already there); groups
+    whose equilibria overlap pour from the first group's seed.
+    """
+    group_of_comp = np.zeros(count, dtype=np.int64)
+    for g, (_, members) in enumerate(groups):
+        group_of_comp[members] = g
+    cell_group = group_of_comp[comp_of_cell]
+    parent = list(range(len(groups)))
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]; a = parent[a]
+        return a
+    changed = False
+    for g, solution in enumerate(solutions):
+        hit = _lookup(unique, cell_group, solution[0])
+        for h in np.unique(hit[hit >= 0]).tolist():
+            if find(h) != find(g):
+                a, b = find(g), find(h)
+                parent[b] = a
+                changed = True
+    targets = [solution[0] for solution in solutions]
+    if len(targets) > 1:
+        cells = np.concatenate(targets)
+        owner = np.repeat(np.arange(len(targets)), [len(t) for t in targets])
+        order = np.lexsort((owner, cells))
+        cells, owner = cells[order], owner[order]
+        same = np.flatnonzero(cells[1:] == cells[:-1])
+        for x in same.tolist():
+            a, b = find(int(owner[x])), find(int(owner[x + 1]))
+            if a != b:
+                parent[b] = a
+                changed = True
+    if not changed:
+        return None
+    merged = {}
+    for g in range(len(groups)):
+        merged.setdefault(find(g), []).append(g)
+    return [(groups[root][0], sorted(m for g in members for m in groups[g][1])) for root, members in sorted(merged.items())]
+
+
+# ---------------------------------------------------------------------------
+# Readers
+
+
+def body_share_by_cell(engine):
+    """Blood share of the body holding each wet cell: (sorted cells, shares) or None without the law."""
+    law = engine.state.get(FIELD)
+    if law is None:
+        return None
+    cells, shares = [], []
+    for body in law['bodies']:
+        share = body['bloodQ'] / body['volumeQ'] if body['volumeQ'] else 0.
+        cells.extend(body['cells']); shares.extend([share] * len(body['cells']))
+    cells = np.asarray(cells, dtype=np.int64)
+    shares = np.asarray(shares, dtype=float)
+    order = np.argsort(cells, kind='stable')
+    return cells[order], shares[order]
+
+
+def share_of_cells(engine, cells):
+    """Per-cell blood share for ``cells`` (0 where no body holds the cell), or None without the law."""
+    table = body_share_by_cell(engine)
+    if table is None:
+        return None
+    sorted_cells, shares = table
+    cells = np.asarray(cells, dtype=np.int64)
+    if not len(sorted_cells) or not len(cells):
+        return np.zeros(len(cells))
+    at = np.minimum(np.searchsorted(sorted_cells, cells), len(sorted_cells) - 1)
+    return np.where(sorted_cells[at] == cells, shares[at], 0.)
+
+
+def view(engine):
+    """``fluidBodiesV2``: per-body records for drawing (simulator state; see the module docstring)."""
+    law = engine.state.get(FIELD)
+    if law is None:
+        return {}
+    geo = geometry(engine)
+    capacity_q = law['capacityQ']
+    bodies = []
+    occupancy = engine.occupancy()
+    fluid = engine.state['fluid']
+    from .surgical_occupancy import values_many
+    X, Y, Z = geo.shape
+    offsets = np.array([-Y * Z, Y * Z, -Z, Z, -1, 1], dtype=np.int64)
+    for body in law['bodies']:
+        cells = np.asarray(body['cells'], dtype=np.int64)
+        fill = np.asarray([fluid.get(str(c), 0.) for c in cells.tolist()]) * SCALE / capacity_q
+        surface = cells[(fill > 0.) & (fill < 1.)]
+        contact = []
+        if len(surface):
+            i = surface // (Y * Z); j = surface // Z % Y; k = surface % Z
+            inside = np.column_stack([i > 0, i < X - 1, j > 0, j < Y - 1, k > 0, k < Z - 1])
+            around = np.where(inside, surface[:, None] + offsets, surface[:, None])
+            solid = (np.asarray(values_many(occupancy, around.ravel())).reshape(around.shape) != 0) & inside
+            contact = surface[solid.any(axis=1)].tolist()
+        body = {**body, 'contactLineCells': contact}
+        bodies.append({'id': body['id'], 'cells': body['cells'][:], 'volumeMm3': body['volumeQ'] / SCALE,
+                       'bloodShare': body['bloodQ'] / body['volumeQ'] if body['volumeQ'] else 0.,
+                       'levelMm': body['levelMm'], 'subLevelMm': body['subLevelMm'],
+                       'surfaceSpreadMm': body['surfaceSpreadMm'], 'seedCell': body['seedCell'],
+                       'bloodInflowMm3PerSecond': body['bloodInflowMm3PerSecond'],
+                       'bloodInflowCells': body['bloodInflowCells'][:],
+                       'contactLineCells': body['contactLineCells'],
+                       'settled': body['equilibriumGapQ'] * 1000 <= body['volumeQ']})
+    ledger = law['ledger']
+    return {'fluidBodiesV2': {
+        'revision': REVISION, 'frame': 'physical-RAS-mm', 'upRasUnit': geo.up.tolist(),
+        'levelMeaning': 'free-surface height along upRasUnit (mm, up . x in physical RAS) of the body\'s '
+                        'equilibrium; cells of the body hold quanta/capacity of a voxel, the surface layer partly',
+        'cellCapacityMm3': capacity_q / SCALE, 'cellVerticalExtentMm': geo.thickness,
+        'bodies': bodies,
+        'spilledMm3': ledger['spilledQ'] / SCALE,
+        'audience': 'simulator state (display and teaching); blood share is a modelled mixture, not a measurement',
+        'notModelled': descriptor(engine)['notModelled']}}

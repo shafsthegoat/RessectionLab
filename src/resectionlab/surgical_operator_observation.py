@@ -48,7 +48,8 @@ def _mapping(row):
 
 
 def _pools(rows):
-    return [_fields(row, ('ij', 'topRasMm', 'mixedFluidMm3')) for row in rows]
+    # ``bloodShare`` exists only in readings taken under fluid law revision 2 (the pool's tint).
+    return [_fields(row, ('ij', 'topRasMm', 'mixedFluidMm3', 'bloodShare')) for row in rows]
 
 
 def _field(row):

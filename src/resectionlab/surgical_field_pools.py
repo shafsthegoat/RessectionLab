@@ -25,7 +25,9 @@ def view(engine, identity):
         return {}
     key = (engine.scene.identity, identity)
     if key not in _view_memo:
-        _view_memo[key] = {KEY: _pools(engine)}
+        from .surgical_fluid_hydrostatic import view as fluid_bodies
+        # ``fluidBodiesV2`` (fluid law revision 2 only): per-body records for drawing level pools.
+        _view_memo[key] = {KEY: _pools(engine), **fluid_bodies(engine)}
         while len(_view_memo) > 8:
             _view_memo.popitem(last=False)
     else:

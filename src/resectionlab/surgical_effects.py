@@ -10,6 +10,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 from . import reference_paths
 from . import surgical_field_composition as fluid_source
+from . import surgical_fluid_hydrostatic as hydrostatic
 from . import surgical_world_state as world_state
 from .surgical_occupancy import values_many
 from .surgical_tools import TOOLS
@@ -311,6 +312,11 @@ def apply_effect(engine, key, op, cells, p, q, dt):
                         if flow is not None:
                             flow.record('uptake', field, 'mixed' if field == 'fluid' else 'debris', i, None, take)
                         if state[field][k] <= 1e-12: del state[field][k]
+                if field == 'fluid' and hydrostatic.FIELD in state and budget > 0.:
+                    # Fluid law revision 2: the rest of the budget draws down the
+                    # surface of every body the mouth is in (same rate law).
+                    taken, budget = hydrostatic.aspirate(engine, spatial, budget, flow)
+                    total += taken
                 amounts[field] = total
             state['fluidRemovedMm3'] += amounts['fluid']; state['debrisMm3'] = sum(state['debris'].values())
             if amounts['debris']: state['debrisRemovedMm3'] = state.get('debrisRemovedMm3', 0.) + amounts['debris']
@@ -329,6 +335,8 @@ def apply_effect(engine, key, op, cells, p, q, dt):
             if budget > 0 and fluid_source.PROPERTY in state:
                 fluid_source.deposit_unclassified(state)
             state['fluid'][k] = state['fluid'].get(k, 0.) + budget
+            if hydrostatic.FIELD in state:
+                hydrostatic.note_inflow(state, destination, budget, 'irrigant')
             if flow is not None: flow.record('deposit', 'fluid', 'irrigation', None, destination, budget)
         state['fluidAddedMm3'] += budget
         return [{'kind': 'irrigation', 'volumeMm3': budget, 'outlet': outlet.tolist()}]
@@ -407,6 +415,7 @@ def tick_fields(engine, dt):
     vascular_graph = graph.enabled(engine)
     if vascular_graph and not graph.consume_field_interval(engine, dt): return
     track_composition = fluid_source.PROPERTY in engine.state
+    hydrostatic_law = hydrostatic.FIELD in engine.state
     if 'vesselBleedingV1' in engine.scene.properties:
         # Opt-in cut-vessel and tumour-bed bleeding enters the same inventory
         # before overflow and gravity relaxation below.
@@ -441,6 +450,8 @@ def tick_fields(engine, dt):
                     else:
                         fluid_source.deposit_unclassified(engine.state)
                 k = str(destination); engine.state['fluid'][k] = engine.state['fluid'].get(k, 0.) + amount
+                if hydrostatic_law:
+                    hydrostatic.note_inflow(engine.state, destination, amount, 'blood')
                 if flow is not None:
                     flow.record('deposit', 'fluid', 'wound' if source.get('kind') == 'modeled-vessel-wound'
                                 else 'declared-source', None, destination, amount)
@@ -448,6 +459,13 @@ def tick_fields(engine, dt):
     # One bounded nearest-neighbor relaxation per microstep. A cell holds one
     # voxel-volume before overflow wets neighboring free cells. Boundary overflow
     # enters an explicit escaped reservoir; no unaccounted fluid disappears.
+    if hydrostatic_law:
+        # Fluid law revision 2 (surgical_fluid_hydrostatic) replaces relocation,
+        # overflow and posture relaxation; the sources above are unchanged.
+        hydrostatic.tick(engine, dt)
+        if track_composition:
+            fluid_source.clear_dry(engine.state)
+        return
     occupancy = engine.occupancy(); capacity = engine.scene.voxel_mm3
     if world_state.active(engine) and not reference_paths.use_reference('fields') and world_state.field_laws(
             engine, occupancy, capacity, dt):
