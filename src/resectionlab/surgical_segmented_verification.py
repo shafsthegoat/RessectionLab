@@ -97,11 +97,14 @@ def order_digest(value):
     return hashlib.sha256(json.dumps(value, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
 
 
-def json_exact(value):
+def json_exact(value, scalars=None):
     """None when a JSON round trip returns ``value`` unchanged as a Python value, else (path, why).
 
     Unchanged means exact dict/list/str/int/bool/None/finite float types and no
-    container reached twice (aliasing does not survive a round trip).
+    container reached twice (aliasing does not survive a round trip). With a
+    ``scalars`` list, a finite NumPy float64 (a ``float`` subclass with the same
+    IEEE value, which JSON loads as a plain float) is accepted and its path is
+    appended to ``scalars`` instead.
     """
     seen = set()
     stack = [(value, None, None)]
@@ -124,6 +127,9 @@ def json_exact(value):
         elif kind is float:
             if not math.isfinite(item):
                 return _path(parents, parent, key), 'non-finite float'
+        elif (scalars is not None and isinstance(item, float) and kind.__name__ == 'float64'
+              and kind.__module__ == 'numpy' and math.isfinite(item)):
+            scalars.append(_path(parents, parent, key))
         elif not (kind is str or kind is int or kind is bool or item is None):
             return _path(parents, parent, key), kind.__name__
     return None
@@ -139,7 +145,7 @@ def _path(parents, parent, key):
 
 
 def _value_digest(value):
-    problem = json_exact(value)
+    problem = json_exact(value, [])
     return 'inexact:' + problem[1] + ' at ' + problem[0] if problem else order_digest(value)
 
 
@@ -664,8 +670,10 @@ def run_segment(task, report=None, scene=None):
         end_id = engine.state_id
         if end_id != ids.get(end, end_id) or (expected.get(end) is not None and end_id != expected[end]):
             raise VerificationStopped('end-state-id-differs', position=end, recorded=expected.get(end), replayed=end_id)
-        exact = json_exact(engine.state)
+        scalars = []
+        exact = json_exact(engine.state, scalars)
         result.update(endStateId=end_id, endOrderDigest=order_digest(engine.state), endJsonExact=exact,
+                      endNumpyFloat64={'count': len(scalars), 'paths': sorted(scalars)[:20]},
                       endSemanticDigest=semantic_digest(engine.state) if end == len(record['actions']) else None,
                       idsChecked=checked[0], stateIds={str(p): v for p, v in ids.items()})
         overlap = []

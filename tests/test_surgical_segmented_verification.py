@@ -194,6 +194,10 @@ def test_json_exact_names_types_and_aliasing_a_round_trip_would_change():
     assert sv.json_exact({'a': [1, 2.5, 'x', None, True], 'b': {}}) is None
     assert sv.json_exact({'a': (1,)}) == ('/a', 'tuple')
     assert sv.json_exact({'a': [np.float64(1.)]}) == ('/a/0', 'float64')
+    scalars = []
+    assert sv.json_exact({'a': [np.float64(1.)], 'b': np.float32(1.)}, scalars) == ('/b', 'float32')
+    scalars = []
+    assert sv.json_exact({'a': [np.float64(1.)]}, scalars) is None and scalars == ['/a/0']
     assert sv.json_exact({'a': shared, 'b': shared})[1] == 'shared list'
 
 
