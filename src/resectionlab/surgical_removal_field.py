@@ -21,11 +21,15 @@ contact and the removed-volume ledgers come from the same geometry.
 * Selectivity is V4's: only V4-fragmentable kinds are carved, by the owning
   cell's kind. Vessel walls and membranes keep V4's dwell dose and whole-cell
   failure, and the other materials are untouched by the field.
-* CUSA contact under this model filters the V4 raster contacts: a partly taken
-  cell touches the tip only when one of its remaining sub-cubes lies within the
-  tip radius. Untouched cells keep their whole cell box (the raster test).
-  Other instruments keep raster contact: a partly taken cell occupies its whole
-  cell for them until it is emptied.
+* Contact under this model filters the raster contacts: a partly taken cell
+  touches a capsule only when one of its remaining sub-cubes lies within the
+  capsule radius. Untouched cells keep their whole cell box (the raster test).
+  The CUSA tip uses this test directly; the engine applies the same test
+  (``refine_contacts``) to every capsule of ``touched``/``touched_many`` while
+  the field is enabled (``surgical_engine``), so every instrument body, the
+  CUSA shaft and placed objects see a partly taken cell only where tissue
+  remains. Consumers that read occupancy or the ``removed`` list directly
+  (rather than capsule contact) still see the whole cell until it is emptied.
 
 Every geometric test is elementwise IEEE arithmetic in a fixed order (no
 reductions, dot products or square roots); allocation is exact rational
@@ -73,7 +77,9 @@ LIMITS = (
     'The source segmentation is still 1 mm cells: untouched tissue keeps its cell-box surface and raster contact.',
     'The fragmentation margin is an assumed research value; no device or tissue measurement sets it.',
     'Only the selective CUSA carves sub-samples; other instruments, suction, injury and spared-structure '
-    'failure still remove whole cells, and see a partly taken cell as occupying its whole cell.',
+    'failure still remove whole cells. Every capsule contact (touched/touched_many: instrument bodies and '
+    'shafts, placed objects) sees a partly taken cell only through its remaining sub-cubes; consumers that '
+    'read occupancy or the removed list directly see it as occupying its whole cell until it is emptied.',
     'Fluid, debris, ooze and bleeding consumers see a cell only when it is emptied; carved space inside a '
     'partly taken cell holds no fluid.',
     'A partly taken cell moves rigidly with its raster cell under brain shift, holds and local deformation.',
@@ -581,8 +587,8 @@ def refine_contacts(engine, a, b, radius, ids):
     and every other cell pass unchanged, so the field never adds a contact. A
     source drawn in several raster cells is tested at every location in reach;
     a partly taken contact with no raster location in reach keeps its raster
-    contact (conservative). This is the CUSA tip test and the proposed engine
-    hook for every capsule.
+    contact (conservative). This is the CUSA tip test; ``SurgicalEngine.touched``
+    and ``touched_many`` apply it to every capsule while the field is enabled.
     """
     field = state(engine)
     partial = field['cells']

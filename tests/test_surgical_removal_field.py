@@ -386,22 +386,27 @@ def test_wall_surface_matches_the_collision_field():
     assert all(row[1] == row[0] for row in exported['cells'])  # no displacement in this coupon
 
 
-ENGINE_HOOK = 'removalField' in __import__('inspect').getsource(SurgicalEngine._validate)
-
-
-def test_without_the_engine_hook_the_cusa_body_still_sees_partly_taken_cells():
-    """Documents the error the field leaves for raster consumers until the engine hook lands."""
-    if ENGINE_HOOK:
-        pytest.skip('the engine applies the field to every capsule contact')
+def test_any_instrument_capsule_meets_a_partly_taken_cell_only_at_its_remaining_tissue():
+    """The engine hook: ``touched``/``touched_many`` (every instrument body, shaft and object capsule, not only
+    the CUSA tip) see a partly taken cell through its remaining sub-cubes; the raster cell box would hit it."""
     engine = block(field=declaration())
-    outcomes = [engine.step(action) for action in episode_actions()]
-    advance = engine.step({'slot': 'left', 'operation': 'apply', 'duration': 1.,
-                           'pose': {'position': [12., 12., 13.], 'quaternion': Q}})
-    assert advance['status'] == 'rejected' and 'RETAINED_TISSUE_COLLISION' in advance['reason']
-    assert all(o['status'] != 'rejected' for o in outcomes)
+    for action in episode_actions():
+        engine.step(action)
+    masks = remaining_masks(engine)
+    frame = rf._frame(engine, rf.state(engine)['declaration']['subSamplesPerAxis'])
+    cell, mask = next((c, m) for c, m in sorted(masks.items()) if 0 < m.sum() < m.size)
+    centres = frame.samples([cell])[0]  # identity affine, unit spacing: scaled voxel coordinates are RAS
+    taken, left = centres[np.flatnonzero(~mask)[0]], centres[np.flatnonzero(mask)[0]]
+    radius = .05  # Well inside one sub-cube (half side 0.125 mm): only that sub-cube can be within reach.
+    owner = engine.occupancy()
+    assert cell in set(owner.material_ids(engine.cells(taken, taken, radius)))  # The whole-cell raster answer.
+    assert cell not in set(engine.touched(taken, taken, radius))
+    assert cell in set(engine.touched(left, left, radius))
+    shaft = (taken - [0., 0., 6.], taken)  # A shaft reaching down into the carved space ends at the taken sub-cube.
+    many = engine.touched_many([(shaft[0], shaft[1], radius), (left, left, radius)])
+    assert cell not in set(many[0]) and cell in set(many[1])
 
 
-@pytest.mark.skipif(not ENGINE_HOOK, reason='needs the proposed engine hook (touched refinement and configure field)')
 def test_engine_hook_refines_every_capsule_and_configures_by_action():
     engine = block(field=declaration())
     for action in episode_actions():

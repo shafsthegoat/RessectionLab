@@ -401,14 +401,17 @@ The pial surface of untouched tissue is still the 1 mm cell-box surface: the
 field does not change the 6 % false / 2 % missed raster contacts measured
 against the drawn pia, which come from the source segmentation.
 
-Other instruments, and the engine's own raster checks of the CUSA body and
-shaft, still see a partly taken cell as occupying its whole cell until it is
-emptied. The error this leaves: up to one cell (1 mm) of phantom tissue at a
-carved wall for every raster consumer. On the real case it produced injury-mode
-contusion and laceration records from the CUSA shaft brushing partly taken
-cells (table below). `refine_contacts(engine, a, b, radius, contacts)` is the
-same test for any capsule; the engine hook that applies it to every
-`touched`/`touched_many` capsule removes these records (run *field + hook*).
+The engine applies the same test (`refine_contacts(engine, a, b, radius,
+contacts)`) to every capsule of `touched` and `touched_many` while the field is
+enabled (commit `639a79ad`): every instrument body, the CUSA shaft, other
+instruments' shafts and placed objects meet a partly taken cell only where one
+of its remaining sub-cubes lies within the capsule radius
+(`tests/test_surgical_removal_field.py`). Before that hook the shaft's raster
+check brushed partly taken cells and injury mode recorded phantom contusions
+and a laceration on the real case (table below). Consumers that read occupancy
+or the `removed` list directly, rather than capsule contact, still see a partly
+taken cell as whole until it is emptied (up to 1 mm of phantom tissue at a
+carved wall for them).
 
 ### Convergence and the default resolution
 
@@ -476,10 +479,17 @@ EDEN2020 CTRL_1277, from the saved checkpoint `run8/first-cusa-contact`
 (55 CUSA applications at amplitude 1, aspiration 0.5, irrigation 2 mL/min),
 re-executed (a) on the legacy law, whose every state id equals the recording,
 and (b) on a fork with `removalFieldV1` configured at the checkpoint. The
-comparison is not id-equal by design. *Field + hook* applies the proposed
-engine change (every capsule contact refined by the field) through an engine
-subclass in the analysis script; the margin columns vary the one assumed
-parameter.
+comparison is not id-equal by design. Re-measured on November 30 after commit
+`639a79ad` put the contact hook in the engine (`touched`/`touched_many` refine
+every capsule while the field is enabled): the field columns run on the plain
+`SurgicalEngine`. *Before the engine hook* is the earlier run without it (the
+CUSA tip alone saw the field). The earlier script-applied hook (an engine
+subclass in the analysis script) reached the same end state ids as the engine
+hook at margins 0.5, 0.25 and 1.0, so every physical row of those columns is
+unchanged; only the timings were re-measured. The margin columns vary the one
+assumed parameter (with the engine hook). Script and outputs:
+`testcases/outputs/engine-speed-20261130/review-fixes/` (`removal.sh`,
+`rf-*.json`).
 
 **Legacy isolation.** Without the declaration every recorded id is equal: the
 frozen engine-speed workloads B, C, D and E (15, 15, 15 and 9 actions from
@@ -492,7 +502,7 @@ retained tissue is ever inside the bare 1.5 mm sphere under either contact
 law, so the earlier 3.7 × (stage 3, bare sphere on an approximate raster) is
 not directly comparable.
 
-| | Legacy V4 (whole cells) | Field | Field + engine hook | Hook, margin 0.25 | Hook, margin 1.0 |
+| | Legacy V4 (whole cells) | Field, before the engine hook | Field (engine hook) | Margin 0.25 | Margin 1.0 |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Actions accepted / partial | 38 / 20 | 58 / 0 | 58 / 0 | 29 / 29 | 58 / 0 |
 | Recorded ids equal | 58/58 | n/a (fork) | n/a (fork) | n/a (fork) | n/a (fork) |
@@ -513,9 +523,7 @@ not directly comparable.
 | Simulated time; realized rate | 94 s; 174 mm³/min | 156 s; 87 mm³/min | 156 s; 87 mm³/min | 86 s; 110 mm³/min | 156 s; 141 mm³/min |
 | Ooze sites created; spared failures | 111; 0 | 55; 0 | 55; 0 | 43; 0 | 88; 0 |
 | Injury records | none | contusion:SHAFT_COLLISION 5, laceration:SHAFT_COLLISION 1 | none | none | none |
-| CUSA substeps; apply + contact mean | 1138; 10.4 ms | 1834; 3.9 ms | 1834; 3.8 ms | 1007; 11.1 ms | 1834; 4.7 ms |
-| apply p50 / p95; contact mean | 0.95 / 50.6 ms; 3.02 ms | 0.80 / 1.6 ms; 1.68 ms | 0.77 / 1.1 ms; 1.55 ms | 0.84 / 22.3 ms; 8.37 ms | 0.86 / 22.8 ms; 1.24 ms |
-| Engine wall time; per substep | 69 s; 61 ms | 85 s; 47 ms | 112 s; 61 ms | 84 s; 84 ms | 115 s; 63 ms |
+| CUSA substeps; apply + contact mean | 1138; 10.7 ms | 1834; 3.9 ms | 1834; 3.5 ms | 1007; 10.9 ms | 1834; 5.0 ms |
 
 What the differences mean physically:
 
@@ -559,10 +567,10 @@ What the differences mean physically:
   counting cells at least half carved as removed gives 13/11.
 - **Ooze.** The field opened 55 new tumour ooze sites vs 111: ooze is a
   whole-cell consumer and sees only emptied cells (a limit, below).
-- **Raster consumers.** Without the engine hook the CUSA shaft's raster check
+- **Raster consumers.** Before the engine hook the CUSA shaft's raster check
   brushed partly taken cells and injury mode recorded 5 contusions and
   1 laceration (`SHAFT_COLLISION`) that are phantoms of the whole-cell
-  stand-in; with the hook there are none and the removal is unchanged.
+  stand-in; with the engine hook there are none and the removal is unchanged.
 - **Wall.** The extracted display wall for the whole stage-4 cavity is within
   0.069 mm p95 (0.125 mm max) of the collision surface.
 
@@ -575,13 +583,13 @@ ea1c017b; b3bef0a8 changed only how the contact search gathers sub-cubes
 scripts and JSON: `testcases/outputs/engine-speed-20261130/removal-field/`
 (git-ignored).
 
-| | Legacy V4 | Field | Field + hook |
-| --- | ---: | ---: | ---: |
-| Same state (checkpoint 1,184, first five substeps): contact / apply, median | 1.59 / 1.52 ms | 1.58 / 1.68 ms | — |
-| Stage 4: apply + contact, mean | 10.4 ms | 3.9 ms | 3.8 ms |
-| Stage 4: apply p50 / p95 | 0.95 / 50.6 ms | 0.80 / 1.6 ms | 0.77 / 1.1 ms |
-| Stage 4: whole engine per substep | 61 ms | 47 ms | 61 ms |
-| Solid tumour-core coupon pushed at 6 mm/s (capacity-limited), whole substep | 19.5 ms | 24.7 ms | — |
+| | Legacy V4 | Field, before the engine hook | Field + script-applied hook (before the engine hook) | Field, engine hook (re-measured) | Legacy V4, re-run |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Same state (checkpoint 1,184, first five substeps): contact / apply, median | 1.59 / 1.52 ms | 1.58 / 1.68 ms | — | — | — |
+| Stage 4: apply + contact, mean | 10.4 ms | 3.9 ms | 3.8 ms | 3.5 ms | 10.7 ms |
+| Stage 4: apply p50 / p95 | 0.95 / 50.6 ms | 0.80 / 1.6 ms | 0.77 / 1.1 ms | 0.76 / 1.2 ms | 0.96 / 52.0 ms |
+| Stage 4: whole engine per substep | 61 ms | 47 ms | 61 ms | 46 ms | 66 ms |
+| Solid tumour-core coupon pushed at 6 mm/s (capacity-limited), whole substep | 19.5 ms | 24.7 ms | — | — | — |
 
 On the same state the field substep costs the same contact time and about
 0.15 ms more in `apply` (one more `engine.occupancy()` key evaluation, 0.33 ms
@@ -594,9 +602,11 @@ contact search re-runs the raster test along the lag, while the legacy tip
 waits in contact and returns after one test. Working data are cover-sized
 NumPy arrays per substep (about 100–250 cells × 64 sub-samples); no grid-sized
 array or dictionary is rebuilt, and only carved cells are re-encoded into the
-JSON state (8 bytes of words per partly taken cell at n = 4). The engine hook
-costs about 14 ms per substep on top, because every capsule query of every
-check is refined.
+JSON state (8 bytes of words per partly taken cell at n = 4). The
+script-applied hook cost about 14 ms per substep on top (it refined every
+capsule a second time after the engine's own contact path); the engine hook,
+re-measured on the same 58 actions, costs nothing measurable over the field
+before the hook (46 vs 47 ms per substep; one run each on a shared machine).
 
 A compiled kernel would need: the owner lookup for a cover without the
 occupancy cache-key digest; the contact search along the substep segment as
@@ -613,9 +623,10 @@ needs the same elementwise IEEE operations without fused multiply-add.
 - The fragmentation margin is assumed; it sets how deep one pass reaches and
   therefore the realized debulking rate (sensitivity below).
 - Only the CUSA carves sub-samples. Suction, scissors, drilling, injury and
-  spared-structure failure remove whole cells; without the engine hook every
-  raster consumer sees a partly taken cell as whole (up to 1 mm of phantom
-  tissue at a carved wall).
+  spared-structure failure remove whole cells. Capsule contact of every
+  instrument and object goes through the field (engine hook); consumers that
+  read occupancy or the `removed` list directly see a partly taken cell as
+  whole until it is emptied (up to 1 mm of phantom tissue at a carved wall).
 - Fluid, debris, ooze and bleeding see a cell only when it is emptied; carved
   space inside a partly taken cell holds no fluid and exposes no ooze face.
 - A partly taken cell moves rigidly with its raster cell; sub-cell deformation
@@ -629,4 +640,5 @@ determinism across runs and processes, monotone removal, selectivity and
 spared dose, reach (nothing outside the swept tip plus margin), contact at the
 true wall, the whole-cell transition, reconciliation, capsule refinement,
 snapshot/restore/clone/fork and replay, metrics, the display wall and export,
-and the raster error left without the engine hook.
+and capsule contact of any instrument (shaft included) against a partly taken
+cell through the engine hook.
