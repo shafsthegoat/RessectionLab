@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Quaternion, Vector3} from 'three';
 import {defaultPivot, heldDirections, leash, microscopeBasis, millimetresPerPixel, steerGap, steerIntent, steerLimits, steerTarget, throughPivot} from '../src/live-manipulation.ts';
-import {checkedLiveEndpoint, needsLiveEndpointInspection} from '../src/surgical-live-loop.ts';
+import {checkedLiveEndpoint, liveState, LIVE_LOOP_SCHEMA, needsLiveEndpointInspection} from '../src/surgical-live-loop.ts';
 
 // A microscope looking down -S at a focus 160 mm below it, image up = +A, image right = +R.
 const camera = {position: [0, 0, 160], target: [0, 0, 0], up: [0, 1, 0]};
@@ -87,4 +87,15 @@ test('a lost final refusal requires inspection even though its state ID stayed t
   assert(!needsLiveEndpointInspection('same', 1, summary));
   assert(needsLiveEndpointInspection('older', 1, summary));
   assert(!needsLiveEndpointInspection('same', undefined, {...summary,quanta:[]}));
+});
+
+test('a new live packet cannot replace an earlier request that has no GPU fence', () => {
+  const latest = {schema:LIVE_LOOP_SCHEMA,loopId:'run',stateId:'final',quantum:4,inputSeq:3,reply:{view:{stateId:'final'}}};
+  const event = {id:'run',event:'live',live:latest};
+  assert.equal(liveState(event,'run'), latest);
+  assert.equal(liveState(event,'different-run',0), null);
+  assert.throws(() => liveState(event,'run',0), /quantum 0 still awaits a GPU fence/);
+  const summary = {stateId:'final',quanta:[{quantum:4}],display:{status:'timeout',pending:{quantum:4,stateId:'final'}}};
+  assert(needsLiveEndpointInspection('final',undefined,summary), 'decoding the endpoint does not certify its display');
+  assert(!needsLiveEndpointInspection('final',4,summary), 'an actual GUI fence can precede a delayed mailbox acknowledgement');
 });

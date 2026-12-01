@@ -24,6 +24,8 @@ the states to the desktop, which shows the newest one it can.
   newer states replace the pending one instead of queueing. The delta is computed directly against the state the
   desktop holds, so the view it reconstructs equals the full view of the newest state field for field, and its
   ``changedFields`` are every field that differs from what the desktop holds, whatever was skipped.
+  Ending a gesture stops physical steps before draining this same display lane. A disconnected or stalled viewer
+  gets a terminal receipt identifying any outstanding packet, without a second unacknowledged state.
 * **One writer.** The loop runs as one job on the bridge's single numerical worker (``BridgeRuntime``); every
   engine read and write of the loop happens on that thread. Input, acknowledgements and stop requests only touch
   this object's mailbox under its lock. Any other numerical request first stops the loop and runs after the loop's
@@ -80,7 +82,8 @@ STEER_POSITION_EPS_MM, STEER_ANGLE_EPS_RAD = 1e-3, 1e-4
 STEER_IDLE_LIMIT_S = 5.0
 MIN_QUANTUM, MAX_QUANTUM = 0.025, 0.2
 MAX_SECONDS = 60.0
-FINAL_ACK_WAIT_S = 3.0
+FINAL_ACK_WAIT_S = 12.0  # Terminal drain budget for each of the at most two outstanding frames.
+HOLD_RELEASED = 'Hold released.'
 # Building a shown state's view runs on the simulation's own thread (the engine holds the GIL). While the loop is
 # behind real time, an acknowledged desktop is sent a new state at most this often, so showing states cannot starve
 # the simulation; the first state that sampled a new input is always sent as soon as the desktop is ready.
@@ -355,7 +358,8 @@ class LiveLoop:
         if type(seq) is not int or not 0 <= seq <= 2**53 - 1:
             raise ValueError('LIVE_LOOP_INVALID: seq')
         self._seq = seq
-        self._ack = None
+        self._display_token = None
+        self._display_stop = None
         self._stop = None
         self._script = sorted(self._checked_script(script or []), key=lambda row: row[0])
         self.current_request = None
@@ -379,6 +383,8 @@ class LiveLoop:
         """Record the newest input (``intent`` None is a release), an acknowledgement, or a stop request."""
         checked = validate_intent(intent) if intent is not ... else ...
         with self._cond:
+            if ack is not None and ack != self._display_token:
+                return False
             if checked is not ... and checked is not None and checked['kind'] == 'grip' and self._grip_slot is None:
                 return False
             if self._steer_slot is not None and checked is not ...:
@@ -399,9 +405,14 @@ class LiveLoop:
                 if checked is not None and self._grip_slot is not None and self.real_time:
                     self._grip_deadline = self.clock() + GRIP_LEASE_S
             if ack is not None:
-                self._ack = ack
-            if stop is not None and self._stop is None:
-                self._stop = str(stop)[:200]
+                self._display_token = None
+            if stop is not None:
+                stop = str(stop)[:200]
+                if self._stop is None:
+                    self._stop = stop
+                # The desktop uses this soft stop only if its sequenced release could not be delivered.
+                if stop != HOLD_RELEASED and self._display_stop is None:
+                    self._display_stop = stop
             self._cond.notify_all()
         return True
 
@@ -467,7 +478,6 @@ class LiveLoop:
         quantum, quanta, shown = self.quantum, [], []
         newest = None          # the newest state not yet shown: a QuietStep, or a reply already built
         newest_meta = None
-        unacked = None         # the token of the state sent and not yet acknowledged
         skipped = 0
         shown_seq, shown_at, due = self._seq, -math.inf, -math.inf
         reason, final_outcome, failure = None, None, None
@@ -483,28 +493,46 @@ class LiveLoop:
         index = 0
 
         def show():
-            nonlocal newest, unacked, token, skipped, shown_seq, shown_at
-            started = shown_at = self.clock()
-            shown_seq = newest_meta['inputSeq']
+            nonlocal newest, token, skipped, shown_seq, shown_at
+            with self._cond:
+                if self._display_stop is not None:
+                    return False
+            started = self.clock()
             reply = newest.reply(token) if hasattr(newest, 'reply') else newest
             built = self.clock()
-            token = reply.get('viewToken') or ''
-            unacked = token
+            with self._cond:
+                if self._display_stop is not None:
+                    return False
+                if not acknowledged():
+                    raise RuntimeError('LIVE_DISPLAY_SEQUENCE: an earlier live packet still awaits acknowledgement')
+                token = reply.get('viewToken') or ''
+                self._display_token = token
+            shown_at, shown_seq = started, newest_meta['inputSeq']
             meta = {**newest_meta, 'skippedBefore': skipped, 'buildMs': (built - started) * 1000,
                     'sentAtS': built - t0, 'delta': 'viewDelta' in reply}
             shown.append(meta)
             emit({'schema': SCHEMA, 'loopId': self.loop_id, **meta, 'reply': reply})
             newest, skipped = None, 0
+            return True
 
         def acknowledged():
-            nonlocal unacked
-            if unacked is not None and self._ack == unacked:
-                unacked = None
-            return unacked is None
+            return self._display_token is None
+
+        def wait_for_display():
+            deadline = self.clock() + FINAL_ACK_WAIT_S
+            with self._cond:
+                while not acknowledged():
+                    if self._display_stop is not None:
+                        return 'interrupted'
+                    remaining = deadline - self.clock()
+                    if remaining <= 0:
+                        return 'timeout'
+                    self._cond.wait(remaining)
+            return 'acknowledged'
 
         def wanted():
             # Under the mailbox lock: the newest state may be sent now (DEFAULT_DISPLAY_INTERVAL_S).
-            if newest is None or not acknowledged():
+            if newest is None or self._display_stop is not None or not acknowledged():
                 return False
             now = self.clock()
             return (newest_meta['inputSeq'] != shown_seq or not self.real_time or now < due
@@ -583,7 +611,7 @@ class LiveLoop:
                         break
                     intent, seq = self._intent, self._seq
                 if intent is None:
-                    reason = 'Hold released.'
+                    reason = HOLD_RELEASED
                     break
                 neutral_seconds = quantum if grip_hand is not None else 0.
                 if stepped * quantum + quantum + neutral_seconds > self.max_seconds + 1e-9:
@@ -727,22 +755,19 @@ class LiveLoop:
                     grip_neutralized = _neutral_grip(engine, grip_hand)
                     if not grip_neutralized:
                         reason = 'Grip deactivation was refused: ' + str(final_outcome.get('reason'))
-            if newest is not None:
-                # The final state is always shown: after the pending one is acknowledged, or after a bounded wait.
-                # The desktop merges every state it receives in order, so the delta stays exact either way.
-                deadline = self.clock() + FINAL_ACK_WAIT_S
+            if failure is None:
+                # The engine is already stopped, including an owned grip's recorded deactivation. The display
+                # holds its prior submission until that exact fence is acknowledged or the stream is abandoned.
+                display_status = wait_for_display()
+                if display_status == 'acknowledged' and newest is not None:
+                    display_status = wait_for_display() if show() else 'interrupted'
                 with self._cond:
-                    # A stop (another request, a cancel) sends it at once: that request must not wait on the display.
-                    while self._stop is None and not acknowledged() and (remaining := deadline - self.clock()) > 0:
-                        self._cond.wait(remaining)
-                show()
-            if self.real_time:
-                # Keep the renderer's live subscription open through admission of the final state. The IPC
-                # completion can otherwise reach it before the last streamed event has been handed to React.
-                deadline = self.clock() + FINAL_ACK_WAIT_S
-                with self._cond:
-                    while self._stop is None and not acknowledged() and (remaining := deadline - self.clock()) > 0:
-                        self._cond.wait(remaining)
+                    pending = None if acknowledged() else {key: shown[-1][key] for key in ('quantum', 'stateId')}
+                    display_reason = self._display_stop if display_status == 'interrupted' else None
+                if display_status == 'timeout':
+                    display_reason = 'LIVE_DISPLAY_ACK_TIMEOUT'
+                display = {'status': display_status, 'reason': display_reason, 'pending': pending,
+                           'ackTimeoutSeconds': FINAL_ACK_WAIT_S}
         except Exception as error:  # noqa: BLE001 - reported in the summary, then re-raised by the caller
             failure = error
         finally:
@@ -757,5 +782,5 @@ class LiveLoop:
         return {'schema': SCHEMA, 'loopId': self.loop_id, 'reason': reason, 'outcome': final_outcome,
                 'stateId': state_id, 'quantumSeconds': quantum, 'realTime': self.real_time,
                 'quanta': quanta, 'shown': shown, 'wallSeconds': wall, 'simulatedSeconds': sim - sim0,
-                'worldTicks': ticks - ticks0, 'viewToken': token, 'idle': idle_waits,
+                'worldTicks': ticks - ticks0, 'viewToken': token, 'idle': idle_waits, 'display': display,
                 **({'gripNeutralized': grip_neutralized} if grip_hand is not None else {})}

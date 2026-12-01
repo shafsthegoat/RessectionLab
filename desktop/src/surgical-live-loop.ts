@@ -26,17 +26,19 @@ export interface LiveQuantum {quantum:number;inputSeq:number;kind:LiveIntentKind
 export interface LiveShown {quantum:number;inputSeq:number;stateId:string;simulatedS:number;lagS:number;status:string;startEpochMs:number;
   skippedBefore:number;buildMs:number;sentAtS:number;delta:boolean;stop?:string|null;committedEpochMs?:number;operation?:string}
 export interface LiveLoopState extends LiveShown {schema:string;loopId:string;reply:SurgicalResponse}
+export interface LiveDisplayReceipt {status:'acknowledged'|'timeout'|'interrupted';reason:string|null;pending:{quantum:number;stateId:string}|null;
+  ackTimeoutSeconds:number}
 export interface LiveLoopSummary {schema:string;loopId:string;reason:string|null;outcome:SurgicalOutcome|null;stateId:string;
   quantumSeconds:number;realTime:boolean;quanta:LiveQuantum[];shown:LiveShown[];wallSeconds:number;simulatedSeconds:number;
-  worldTicks:number;viewToken:string;idle?:Array<{afterQuantum:number;inputSeq:number;wallS:number;reason:string}>;gripNeutralized?:boolean}
+  worldTicks:number;viewToken:string;idle?:Array<{afterQuantum:number;inputSeq:number;wallS:number;reason:string}>;gripNeutralized?:boolean;display?:LiveDisplayReceipt}
 export interface LiveLoopRequest {requestId:string;caseHash:string;expectedStateId?:string;expectedEpisodeId:string;viewBase:string;
   practiceHistory:'selected';quantumSeconds:number;maxSeconds:number;intent:LiveIntent;seq:number;displayIntervalSeconds:number}
 export interface LiveInputRequest {loopId:string;seq?:number;intent?:LiveIntent;release?:true;ack?:string;stop?:string}
 export interface LiveEvent {id:string;event:string;live?:LiveLoopState}
 
-export function needsLiveEndpointInspection(stateId:string|undefined, quantum:number|undefined, summary:LiveLoopSummary|null):boolean {
-  // A refusal can leave the state ID unchanged and still be missing its final receipt.
-  return !summary||stateId!==summary.stateId||quantum!==summary.quanta.at(-1)?.quantum;
+export function needsLiveEndpointInspection(stateId:string|undefined, fencedQuantum:number|undefined, summary:LiveLoopSummary|null):boolean {
+  // A decoded state is not necessarily displayed. A refusal can preserve the state ID and still have its own fence.
+  return !summary||stateId!==summary.stateId||fencedQuantum!==summary.quanta.at(-1)?.quantum;
 }
 
 /** A full inspect can recover the committed endpoint if the final streamed state was lost. */
@@ -50,8 +52,9 @@ export function checkedLiveEndpoint(origin:SurgicalResponse, next:SurgicalRespon
 }
 
 /** Checked live state of loop `loopId`, or null for any other event. */
-export function liveState(event:LiveEvent,loopId:string):LiveLoopState|null {
+export function liveState(event:LiveEvent,loopId:string,pendingQuantum?:number):LiveLoopState|null {
   if(event?.event!=='live'||event.id!==loopId)return null;
+  if(pendingQuantum!==undefined)throw Error(`LIVE_DISPLAY_SEQUENCE: quantum ${pendingQuantum} still awaits a GPU fence`);
   const live=event.live;
   if(!live||live.schema!==LIVE_LOOP_SCHEMA||live.loopId!==loopId||!live.reply||typeof live.stateId!=='string'||
     !Number.isInteger(live.inputSeq)||live.reply.view?.stateId!==live.stateId&&!(live.reply as {viewDelta?:unknown}).viewDelta)

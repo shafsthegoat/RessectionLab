@@ -8,6 +8,7 @@ import json
 import random
 import threading
 import time
+from unittest.mock import patch
 
 import pytest
 
@@ -68,7 +69,12 @@ def run_loop(client, script, *, quantum=.05, delay=lambda n: 0, max_seconds=8.):
     held = client.held
     args = {'caseHash': client.case_hash, 'expectedStateId': held['view']['stateId'],
             'expectedEpisodeId': held['branchId'], 'practiceHistory': 'selected', 'viewBase': held['viewToken']}
-    summary = loop.run(client.session, args, display.make_request, display.emit)
+    def finish_pending(_):
+        _, token = display.pending.pop(0)
+        assert loop.post(ack=token)
+
+    with patch.object(loop._cond, 'wait', side_effect=finish_pending):
+        summary = loop.run(client.session, args, display.make_request, display.emit)
     return summary, display
 
 
@@ -596,6 +602,120 @@ def test_grip_lease_cannot_be_renewed_by_old_or_other_hand_input(grip_client):
     assert summary['reason'] == 'Grip input expired.' and summary['gripNeutralized']
     assert [row['operation'] for row in summary['quanta']] == ['activate', 'deactivate']
     assert not client.held['view']['slots']['left']['active']
+
+
+def test_stationary_grip_records_release_when_live_input_stops(grip_client, monkeypatch):
+    client = grip_client
+    held = client.held
+    intent = grip_intent(client)
+    intent['target']['position'] = held['view']['slots']['left']['position'][:]
+    clock = [0.]
+    loop = live_loop.LiveLoop('test-grip-stationary', quantum=.1, max_seconds=4., seq=1, intent=intent,
+                             clock=lambda: clock[0])
+    display = Display(client)
+    display.loop = loop
+
+    def advance_wall(seconds):
+        clock[0] += seconds
+
+    def emit(payload):
+        display.emit(payload)
+        assert loop.post(ack=payload['reply']['viewToken'])
+
+    monkeypatch.setattr(loop._cond, 'wait', advance_wall)
+    args = {'caseHash': client.case_hash, 'expectedStateId': held['view']['stateId'], 'expectedEpisodeId': held['branchId'],
+            'practiceHistory': 'selected', 'viewBase': held['viewToken']}
+    summary = loop.run(client.session, args, display.make_request, emit)
+
+    assert summary['wallSeconds'] == pytest.approx(live_loop.GRIP_LEASE_S)
+    assert summary['reason'] == 'Grip input expired.' and summary['gripNeutralized']
+    quanta = summary['quanta']
+    assert len(quanta) > 2 and all(row['status'] == 'accepted' for row in quanta)
+    assert (quanta[0]['operation'], quanta[-1]['operation']) == ('activate', 'deactivate')
+    assert all(row['operation'] == 'move' for row in quanta[1:-1])
+    engine = client.session.surgical_sessions[client.case_hash][1]
+    history = engine.history[-len(quanta):]
+    assert any(event['kind'] == 'suction_hold_created' for event in history[0]['events'])
+    assert all(row['action']['path'][-1]['position'] == intent['target']['position'] for row in history[1:-1])
+    assert any(event['kind'] == 'suction_hold_released' and event['reason'] == 'vacuum-off' for event in history[-1]['events'])
+    assert live_loop._neutral_grip(engine, 'left') and client.held['view']['stateId'] == engine.state_id
+
+
+@pytest.mark.parametrize('mode', ['release', 'release-fallback', 'timeout', 'terminal-timeout', 'unload', 'cancel-during-drain'])
+def test_grip_neutralizes_before_ordered_terminal_display_drain(grip_client, monkeypatch, mode):
+    client = grip_client
+    held = client.held
+    clock = [0.]
+    loop = live_loop.LiveLoop('terminal-drain', quantum=.1, max_seconds=2., seq=1, intent=grip_intent(client),
+                             clock=lambda: clock[0])
+    display = Display(client)
+    display.loop = loop
+    waits = []
+
+    def emit(payload):
+        display.emit(payload)
+        if payload['operation'] == 'activate':
+            if mode == 'unload':
+                loop.stop('Practice closed')
+            elif mode in ('release-fallback', 'cancel-during-drain'):
+                assert loop.post(stop=live_loop.HOLD_RELEASED)
+            else:
+                assert loop.post(seq=2, intent=None)
+        else:
+            assert waits and waits[0] > 3.
+            assert not loop.post(ack=display.shown[0]['reply']['viewToken'])  # Late duplicate of the earlier frame.
+            if mode != 'terminal-timeout':
+                assert loop.post(ack=payload['reply']['viewToken'])
+
+    def wait_for_fence(budget):
+        engine = client.session.surgical_sessions[client.case_hash][1]
+        assert live_loop._neutral_grip(engine, 'left')
+        assert engine.history[-1]['action']['operation'] == 'deactivate'
+        if mode == 'cancel-during-drain':
+            assert len(display.shown) == 1
+            waits.append(.1)
+            clock[0] += .1
+            loop.stop('Superseded by cancel')
+        elif mode == 'timeout' or len(display.shown) == 2:
+            waits.append(budget)
+            clock[0] += budget
+        else:
+            waits.append(6.5)
+            clock[0] += 6.5
+            assert 3. < waits[0] < budget and len(display.shown) == 1
+            assert loop.post(ack=display.shown[0]['reply']['viewToken'])
+
+    monkeypatch.setattr(loop._cond, 'wait', wait_for_fence)
+    args = {'caseHash': client.case_hash, 'expectedStateId': held['view']['stateId'], 'expectedEpisodeId': held['branchId'],
+            'practiceHistory': 'selected', 'viewBase': held['viewToken']}
+    summary = loop.run(client.session, args, lambda index: _Request(f'drain:{index}'), emit)
+
+    assert summary['gripNeutralized'] is True
+    assert [row['operation'] for row in summary['quanta']] == ['activate', 'deactivate']
+    receipt = summary['display']
+    assert receipt['ackTimeoutSeconds'] == live_loop.FINAL_ACK_WAIT_S
+    if mode in ('release', 'release-fallback'):
+        assert waits == [6.5] and len(display.shown) == 2
+        assert receipt['status'] == 'acknowledged' and receipt['reason'] is None and receipt['pending'] is None
+        assert client.held['view']['stateId'] == summary['stateId']
+        return
+    assert len(display.shown) == (2 if mode == 'terminal-timeout' else 1)
+    pending = {key: display.shown[-1][key] for key in ('quantum', 'stateId')}
+    status = 'timeout' if mode.endswith('timeout') else 'interrupted'
+    assert receipt['status'] == status and receipt['pending'] == pending
+    assert receipt['reason'] == {'unload': 'Practice closed', 'cancel-during-drain': 'Superseded by cancel'}.get(mode, 'LIVE_DISPLAY_ACK_TIMEOUT')
+    if mode == 'unload':
+        assert not waits
+    if mode == 'timeout':
+        assert waits == [live_loop.FINAL_ACK_WAIT_S]
+    if mode == 'terminal-timeout':
+        assert waits == [6.5, live_loop.FINAL_ACK_WAIT_S]
+    if mode == 'cancel-during-drain':
+        assert waits == [.1] and summary['reason'] == 'Hold released.'
+    recovered = request(client.session, 'surgicalRehearsal', caseHash=client.case_hash, command='inspect',
+                        viewBase='', practiceHistory='selected')
+    assert recovered['view']['stateId'] == summary['stateId'] and not recovered['view']['slots']['left']['active']
+    assert recovered['branchId'] == held['branchId'] and 'viewDelta' not in recovered
 
 
 def test_grip_reserves_the_last_action_to_deactivate(grip_client, monkeypatch):
