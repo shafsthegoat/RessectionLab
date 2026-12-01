@@ -409,3 +409,34 @@ stage took 297.9 s of wall time. The branch package, optic observations,
 and delta ledger are in `CTRL_1686-C01-pilot-neg110/stage2-guarded-child/`.
 The action-476 parent has exact intact-source verification. The
 96-action stage-2 suffix awaits its checkpoint replay.
+
+## Source surfaces and native desktop views
+
+The exact stage-2 case uses the acquired CTRL_1686 structural T1
+(320 × 320 × 236 voxels at approximately 0.8 mm isotropic), the
+estimated head labels at approximately 1 mm, estimated vessels at
+0.6 mm, the 1.3 mm generated lesion source, and the available
+registered tractography. The case uses a 151 × 151 × 167 working
+grid at 1 mm in RAS+. Dura is assumed, and the displayed anatomy
+retains the source and model provenance above.
+
+The ordinary builder produced one 54,723,444-byte companion with
+nine displayed surfaces in 168.031 s including ownership and bridge
+validation. Surface array hashes, registered grid and each bound
+vertex's layer owner were checked against this operative case. The
+production app resumed action 572 under its recorded laws and saved
+an exterior overview and microscope frame at 1440 × 900 and
+1050 × 720. Each settled frame showed the exact saved state ID. The
+microscope retained opaque foreground tissue and the operator display
+kept the residual unknown. The capture session issued zero treatment
+actions. Frames, hashes, camera settings and timing are under
+`CTRL_1686-C01-pilot-neg110/source-render-probe/`.
+
+To open the exact stage manually, use the app's **Open** command and
+choose `qc/engine-continuation-20261201/access/CTRL_1686-C01-pilot-neg110/stage2-guarded-child/resection-stage-2.ressectionlab`
+on the owner data drive. The same folder contains the validated
+`operative-source-surfaces.npz`. The standard adjacent-file lookup
+returned `available` with the original package bytes. The data drive
+required a checked copy of the companion because hard links are
+unsupported there. `source-render-probe/manual-adjacent-companion.json`
+holds the binding and checksums.
