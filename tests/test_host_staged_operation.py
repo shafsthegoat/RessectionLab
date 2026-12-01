@@ -427,3 +427,67 @@ def test_irrigation_runs_clear_only_over_the_wall_the_look_can_reach(monkeypatch
     record = op.irrigate_until_clear(live, hand, hand, np.zeros(3), 10., None)
     # 38 of 177 reachable wall cells under tinted liquid is not clear; 5 of 175 is.
     assert [r['runsClear'] for r in record] == [False, True]
+
+
+def test_access_demonstration_resumes_the_same_readiness_and_closure_pipeline(monkeypatch):
+    import host_rehearsal_actions as opening
+    import rehearse_host_glioma as driver
+
+    ran, saved = [], []
+    live = SimpleNamespace(scene=SimpleNamespace(identity='scene'), resume='after-cusa', save=saved.append,
+                           rows=[{'action': {'operation': 'configure', 'fluidLawRevision': 2}}],
+                           view={'operativeExposureV1': {'complete': False}})
+    landmarks = {'sceneId': 'scene', 'accessStrategyV1': {'candidateId': 'C01'}}
+    real_checkpoints = op.continuation_checkpoints
+
+    def record(name):
+        def work(*_):
+            ran.append(name)
+            if name == 'scalp-closed':
+                live.view['operativeExposureV1']['complete'] = True
+        return work
+
+    monkeypatch.setattr(opening, 'CHECKPOINTS', [('after-cusa', 'treatment', record('after-cusa')),
+                                               ('after-repass', 'treatment', record('after-repass'))])
+    monkeypatch.setattr(op, 'continuation_checkpoints', lambda **kwargs: [
+        (name, phase, record(name)) for name, phase, _ in real_checkpoints(**kwargs)])
+    driver.perform(live, landmarks, 'closure', stop_after='corridor-opened')
+    driver.save_run_endpoint(live, 'closure', stop_after='corridor-opened')
+    assert ran == saved == ['re-registered', 'corridor-opened']
+
+    ran.clear()
+    saved.clear()
+    live.resume = 'corridor-opened'
+    with pytest.raises(ValueError, match='engine completion gate'):
+        driver.save_run_endpoint(live, 'closure', stop_after=None)
+    assert saved == []
+    driver.perform(live, landmarks, 'closure')
+    driver.save_run_endpoint(live, 'closure', stop_after=None)
+    assert ran == ['field-cleared', 'resected', 'haemostasis', 'closure-ready',
+                   'dura-closed', 'bone-fixed', 'scalp-closed']
+    assert saved == [*ran, 'complete']
+
+
+def test_access_resume_stops_on_the_existing_closure_readiness_refusal(monkeypatch):
+    import host_rehearsal_actions as opening
+    import rehearse_host_glioma as driver
+
+    saved = []
+    live = SimpleNamespace(scene=SimpleNamespace(identity='scene'), resume='haemostasis', save=saved.append,
+                           rows=[], view={'operativeExposureV1': {'complete': False}})
+    landmarks = {'sceneId': 'scene', 'accessStrategyV1': {'candidateId': 'C01'}}
+    real_checkpoints = op.continuation_checkpoints
+
+    def refuse(*_):
+        raise op.ClosureRefused('wall visibility')
+
+    def no_closure(*_):
+        pytest.fail('The closure must stop at the readiness refusal')
+
+    monkeypatch.setattr(opening, 'CHECKPOINTS', [('after-cusa', 'treatment', no_closure)])
+    monkeypatch.setattr(op, 'continuation_checkpoints', lambda **kwargs: [
+        (name, phase, refuse if name == 'closure-ready' else no_closure)
+        for name, phase, _ in real_checkpoints(**kwargs)])
+    with pytest.raises(op.ClosureRefused, match='wall visibility'):
+        driver.perform(live, landmarks, 'closure')
+    assert saved == []

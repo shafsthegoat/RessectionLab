@@ -20,12 +20,11 @@ takes. Packages are written in the bridge's format on the same branch, so
 checks every recorded state id. With ``--direct`` the output directory may
 already exist (staged runs resume into it); a package is never overwritten.
 
-``--declare-models integrated`` (with ``--direct``) forks the checkpoint into a
-new practice episode whose first recorded actions are the ``configure``
+``--declare-models integrated`` (with ``--direct``) records the ``configure``
 declarations of stepping revision 2 (40 Hz world clock), the sub-cell removal
-field and fluid law revision 2, in that order (see ``integrated_declarations``).
-The fork is labelled as resumed from a saved state, not replay-verified, and
-under different laws from its parent.
+field and fluid law revision 2, in that order. An intact run positions the
+head before declaring the models. A resumed run forks the saved state into
+a new practice episode and declares the models as its first new actions.
   rehearse_host_glioma.py reopen CHECKPOINT --output NEW_DIRECTORY
 """
 from __future__ import annotations
@@ -81,22 +80,51 @@ def perform(live, landmarks, through, stop_after=None):
         raise ValueError('Source geometry and landmarks differ')
     left, right = hands(live)
     checkpoints = CHECKPOINTS
-    names = [name for name, *_ in CHECKPOINTS]
+    pending = getattr(live, 'opening_declarations', None) or ()
+    field_clearing = ('fluidLawRevision' in declared_models(live.rows)
+                      or any('fluidLawRevision' in action for action in pending))
+    if landmarks.get('accessStrategyV1'):
+        from host_rehearsal_actions import _seat_planned_kerf, planned_kerf
+        from host_staged_operation import continuation_checkpoints
+        through_corticotomy = next(i + 1 for i, item in enumerate(checkpoints) if item[0] == 'after-cusa')
+        continuation = continuation_checkpoints(field_clearing=field_clearing)
+        registration = next(i for i, item in enumerate(continuation) if item[0] == 're-registered')
+        checkpoints = checkpoints[:through_corticotomy] + continuation[registration:]
+        if landmarks['accessStrategyV1'].get('kerfPlanner') == 'interpolated-window-v1':
+            after_pilot = next(i + 1 for i, item in enumerate(checkpoints) if item[0] == 'bone-pilot')
+            checkpoints.insert(after_pilot, ('bone-guard-seated', 'bone', _seat_planned_kerf))
+            if live.resume is None:
+                planned_kerf(live, landmarks)
+    names = [name for name, *_ in checkpoints]
     if live.resume is not None and live.resume not in names:
         from host_staged_operation import continuation_checkpoints, resume_index
         # Under fluid law 2 the operator clears the field before resecting and again after haemostasis.
-        checkpoints = continuation_checkpoints(field_clearing='fluidLawRevision' in declared_models(live.rows))
+        checkpoints = continuation_checkpoints(field_clearing=field_clearing)
         first = resume_index(live, checkpoints)
     else:
         first = 0 if live.resume is None else names.index(live.resume) + 1
     for name, phase, work in checkpoints[first:]:
         if STAGES.index(phase) > STAGES.index(through):
             return
+        if getattr(live, 'wall_deadline', None) is not None and live.rows:
+            from host_staged_operation import check_wall_budget
+            check_wall_budget(live, name)
         live.phase = phase
         work(live, landmarks, left, right)
         live.save(name)
         if name == stop_after:
             return
+
+
+def save_run_endpoint(live, through, *, stop_after):
+    if stop_after is not None:
+        return
+    if through == 'closure':
+        if not live.view['operativeExposureV1'].get('complete'):
+            raise ValueError('Closure has not reached the engine completion gate')
+        live.save('complete')
+    else:
+        live.save('early-' + through)
 
 
 class DirectEpisode:
@@ -138,19 +166,29 @@ class DirectEpisode:
         self.attempts = list(self.rows)
         self.parent, self.phase = witness['parent'], witness['stage']
         self.case_hash, self.episode = witness['caseHash'], self.branch
-        self.resume = source.stem
+        self.resume = source.stem if position or source.stem != 'editable-start' else None
         self.case = load_case(source)
         self.artifacts = read_case_artifacts(source)
         self._view = None
         self.removal_debrief = None
-        if declarations:
+        self.opening_declarations = declarations if self.resume is None else None
+        if declarations and self.resume is not None:
             self._fork(declarations, witness)
+        self._prepare_removal_debrief()
+        self.loadSeconds = perf_counter() - begin
+        print(f'direct resume {source.name} at {position} in {self.loadSeconds:.1f} s', flush=True)
+
+    def _prepare_removal_debrief(self):
         from resectionlab import surgical_removal_field as removal_field
         if removal_field.enabled(self.engine):
             from removal_debrief import RemovalDebrief
             self.removal_debrief = RemovalDebrief(self.engine)
-        self.loadSeconds = perf_counter() - begin
-        print(f'direct resume {source.name} at {position} in {self.loadSeconds:.1f} s', flush=True)
+
+    def declare_intact_models(self):
+        for action in self.opening_declarations or ():
+            names = sorted(k for k in action if k not in ('slot', 'operation'))
+            self.step('Declare the model: ' + ', '.join(names), action)
+        self._prepare_removal_debrief()
 
     def _fork(self, declarations, witness):
         """A new practice episode from this saved state whose first recorded actions declare the models.
@@ -310,9 +348,9 @@ def main():
     run.add_argument('--wall-budget-seconds', type=float,
                      help='Stop at the next stage checkpoint once this much wall time is spent (direct runs)')
     run.add_argument('--direct', action='store_true',
-                     help='With --resume: start from the embedded checkpoint state in process (no prefix replay)')
+                     help='Use the in-process engine from an intact source or an embedded checkpoint')
     run.add_argument('--declare-models', choices=('integrated',),
-                     help='With --direct: fork a new episode whose first actions declare the integrated models')
+                     help='With --direct: declare the integrated models after positioning or in a continuation fork')
     run.add_argument('--cache', type=Path, help='Persistent verified-cache directory under testcases/outputs for resumed runs')
     run.add_argument('--allow-cold-replay', action='store_true',
                      help='Replay the checkpoint when the cache has no entry for it (default with --cache: refuse with CACHE_MISS)')
@@ -333,23 +371,29 @@ def main():
     if args.command == 'audit':
         audit(args.package, require_complete=args.require_complete)
         return
-    output = args.output.absolute()
-    if '..' in output.parts or not output.is_relative_to(ROOT / 'testcases' / 'outputs'):
-        parser.error('Choose a new directory under testcases/outputs')
+    from plan_host_access import _output
+    output = _output(args.output)
     from host_rehearsal_frame import TableEpisode
     landmarks = json.loads(args.landmarks.read_text())
     if args.direct:
-        if not args.resume or args.cache is not None:
-            parser.error('--direct resumes a checkpoint package and uses no bridge cache')
-        output.mkdir(parents=True, exist_ok=True)
+        if args.cache is not None:
+            parser.error('--direct uses no bridge cache')
+        output.mkdir(parents=True, exist_ok=args.resume)
+        source = args.source.absolute()
+        if not args.resume:
+            from resectionlab.desktop_bridge import BridgeSession
+            with TemporaryDirectory() as scratch, closing(BridgeSession(Path(scratch))) as bridge:
+                DesktopEpisode(bridge, source, output, landmarks, False)
+            source = output / 'editable-start.ressectionlab'
         declarations = integrated_declarations() if args.declare_models == 'integrated' else None
-        live = TableEpisode(DirectEpisode(args.source.absolute(), output, landmarks, declarations))
+        live = TableEpisode(DirectEpisode(source, output, landmarks, declarations))
         if args.wall_budget_seconds is not None:
             from time import perf_counter
             live.live.wall_deadline = perf_counter() + args.wall_budget_seconds
         from host_staged_operation import ClosureRefused, WallBudgetSpent
         try:
             perform(live, landmarks, args.through, args.stop_after)
+            save_run_endpoint(live, args.through, stop_after=args.stop_after)
         except WallBudgetSpent as spent:
             print('WALL_BUDGET_SPENT:', spent, flush=True)
             raise SystemExit(3)
@@ -361,9 +405,6 @@ def main():
         except Exception:
             live.save('last-accepted')
             raise
-        if args.stop_after is not None:
-            return
-        live.save('complete' if args.through == 'closure' else 'early-' + args.through)
         return
     output.mkdir(parents=True, exist_ok=False)
     from resectionlab.desktop_bridge import BridgeSession
@@ -381,11 +422,11 @@ def main():
             bridge.surgical_allow_provisional = args.provisional
         live = TableEpisode(DesktopEpisode(bridge, args.source, output, landmarks, args.resume))
         try:
-            perform(live, landmarks, args.through)
+            perform(live, landmarks, args.through, args.stop_after)
+            save_run_endpoint(live, args.through, stop_after=args.stop_after)
         except Exception:
             live.save('last-accepted')
             raise
-        live.save('complete' if args.through == 'closure' else 'early-' + args.through)
 
 
 if __name__ == '__main__':

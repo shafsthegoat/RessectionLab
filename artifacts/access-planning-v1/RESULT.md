@@ -1,0 +1,252 @@
+# Access planning v1
+
+[Frozen protocol](../../manifests/experiments/access-planning-v1.json). The
+experiment concerns simulated surgery on scan-derived heads with generated
+tumours. Cortex, white matter, skull, scalp, vessels and tracts are estimates.
+Dura is assumed. Patient function, actual lesion boundaries, venous anatomy,
+vascular territory and perfusion, and calibrated tissue response remain
+unknown.
+
+## Frozen selection and historical failures
+
+The frozen rule visits tumour-02 hosts in catalogue order after CTRL_1277
+and wraps around. It selects the first with at most 1% infratentorial
+overlap, a centroid nearest cerebral tissue, skull, vessel and tract
+estimate layers, and a successful default operative build. Missing or empty
+hindbrain estimates leave the overlap unknown. Ranking requires represented
+vessel cells and nonempty declared tract membership.
+
+The first eligible host was CTRL_1686. The native source mask had 7,115 lesion cells, zero
+overlap with estimated cerebellum or brainstem, and a nearest brain-role
+cell in cerebral white matter. The preparation supplied skull, vessels,
+and seven tract-estimate layers. The first nominal build succeeded.
+Resampling the source produced 15,629 mm³ of lesion on the 1 mm working
+grid, with scene ID
+`sha256:07fdd43fdd5dbad5a385e15fc8df5a570f56de2607240136353d2e2d33475333`.
+
+- **CTRL_0866, historical opening.** The rebuilt nominal scene matches the
+  historical scene. The original course reproduces `Footplate course leaves
+  its window at [-3.16 -22.98]`. The 720 sampled positions around the circle
+  have a positive local window, with a minimum of 0.28 mm. Fitting the
+  interpolated heights together on the actual chords and roll transitions
+  produces a 513-pose course that passes the geometric window and stock
+  checks. This is a geometric result.
+- **CTRL_0933, historical opening.** The rebuilt nominal scene matches the
+  historical scene. From the intact source, all 95 preceding actions
+  reproduce their archived IDs. Preview of action 96 reproduces the
+  `SHAFT_COLLISION` partial at fraction 0.9174311927. Two remaining skull
+  cells at table coordinates `[25,-2,-9]` and `[26,-2,-9]` mm touch the
+  guard at the requested pose. Both cells are inside the declared burr
+  port. The adapted operator plans additional drill passes over residual
+  stock in the guard's deployment footprint, using the declared port and
+  the existing drill and cutter guards.
+
+Raw receipts are under
+`qc/engine-continuation-20261201/access/` on the owner's data drive.
+`selection.json` records the eligibility check and nominal build.
+`geometry-smoke.log`, `footplate-0866-fitted.json` and
+`seating-0933/seating.json` preserve the failure measurements.
+
+## What stopped the recorded CTRL_1277 operation
+
+The staged operator inherited a nominal extent of 9,329 mm³ from the
+13,696 mm³ generated lesion contour. The extent rule excludes represented
+vessel cells and lesion within 3 mm of the outside-lesion tract estimate.
+It leaves 4,367 mm³ of the contour outside the plan. The recorded run with
+the three integrated models stopped at action 1,753, after three sectors
+had closed, at 3,147 mm³ of whole-cell tumour removal (23.0%). It widened
+the entry cone to the 11.5 mm limit of its opened dura. No remaining
+straight line through that entry met its 12 mm³ gain requirement. The
+preceding run under the original laws stopped on the same criterion at
+3,218 mm³ (23.5%). These runs share their opening and early operator
+history. They show that changing the resection and liquid laws at the saved
+checkpoint did not remove the observed access limit.
+
+Raw run-11 results and removal-field accounting are in
+`qc/engine-speed-20261130/integrated-20261130.tar`. The maintained
+[operative rehearsal resume guide](../../docs/operative-rehearsal-resume.md)
+records the stopping and closure assessments.
+
+### Frozen geometric comparison
+
+The original scene yielded 18 candidate geometries and seven Pareto
+refinements. The shallowest-point and long axes were 82° and 67° from
+the working-grid normal, outside this screen. The full table and
+fixed-entry ablations ran in 83.8 s and are in `table-1277-final/`.
+
+The fixed-entry ablations kept the recorded craniotomy and estimated
+cortical entry. They used the preoperative geometry, with the same
+vessel and tract buffers across rows. The opened cavities are planning
+estimates with the intended tissue already cleared.
+
+| Corticotomy radius | Reach with recorded-style pivot constraint | Reach with independent straight rays | Hypothetical angled-tip upper bound |
+| --- | ---: | ---: | ---: |
+| 4 mm | 4,366 mm³ | 4,482 mm³ | 8,233 mm³ |
+| 11.5 mm | 5,027 mm³ | 6,533 mm³ | 8,908 mm³ |
+
+The wider corticotomy adds 661 mm³ of nominal pivot-fan reach and
+requires 928 mm³ more represented cortex and white matter in the
+access cavity. At 11.5 mm, allowing independent straight approaches
+adds 1,506 mm³ of reach over the pivot constraint. An assumed 8 mm
+angled tip increases the geometric upper bound by a further
+2,375 mm³. These comparisons isolate geometric aperture and tool-path
+constraints. The gap from 3,045 mm³ of planned extent actually emptied
+in run 11 includes effects from the observed field, staged decisions
+and simulated tissue changes. The static comparison cannot allocate
+that gap across mechanisms.
+
+CTRL_1277 C04 is the 22 mm craniotomy with a 4 mm dural margin,
+shortest-corridor axis and axial cone. In the full-resolution screen
+it reaches 6,651 of 9,329 mm³ of planned extent, with 989 mm³ of
+modeled cortical removal and 160 mm³ of modeled white-matter removal.
+Its cavity approaches the vessel estimate within 1 mm and contains
+1,971 mm³ of tract-estimate membership. The static Frazier model
+reaches 64.3% of the assumed dependent pool with the axis uppermost
+and 95.7% in the most favorable tilt examined. The geometry leaves
+42.5% of the modeled wall unseeable, above the readiness-law cap of
+2%. The archived intact-to-stop actions took 183 minutes under their
+original mixed historical execution. The new exposure remains a
+geometric plan because an intact run under the 60-minute gate has
+not been established.
+
+## CTRL_1686 plan
+
+The candidate screen evaluated 54 combinations of axis, bone radius,
+dural margin, and cortical entry and shape. Fifteen were Pareto candidates.
+The fine pass measured those at 1 mm and evaluated 16 draws from the
+declared, assumed-research truth distribution. The table retains all five
+gravity choices for every geometry. See `table-1686-final/TABLE.md` and
+`candidates.json` on the data drive.
+
+C22 is the shallowest-point axis with a 22 mm craniotomy radius, a 4 mm
+dural margin, a modeled axis-entry cone, and the entry uppermost. C22 and
+C28 had the largest straight reach among the axial-cone candidates on
+the Pareto front. Both reached 3,244 of 11,524 mm³ of the nominal planned
+extent and represented 1,037 mm³ of cortex and 189 mm³ of white matter in
+the planned access cavity. C22 opens an estimated 4,746 mm³ less bone
+than C28. The nearest estimated vessel to the C22 cavity was 13.6 mm.
+The readiness-law geometric test found 65.0% of the candidate wall
+unseeable, and the Frazier model reached none of the hypothetical
+dependent 300 mm³ pool under any sampled gravity. These figures limit the
+interpretation of the initial-opening demonstration.
+
+In the privileged sensitivity calculation for C22, estimated lesion
+removal was 2,376 mm³ at the median and 1,288 mm³ in the least-removal
+draw. Estimated non-target removal was 943 mm³ at the median and
+1,375 mm³ in the highest-removal draw. Nominal straight and angled-tool
+figures are geometric access measurements. The 8 mm angled-tip model
+upper bound was 8,581 mm³ and represents a hypothetical tool.
+
+The intact C22 build succeeded, but its guarded craniotome had no
+interpolated footplate course that cleared the sampled inner table
+and dura from its pilot. The pilot lies 29 mm below the table origin.
+No engine actions were submitted on C22. The fallback, C40, is the
+long-axis entry with the same 22 mm bone radius and 4 mm dural margin.
+It passed the geometric fit and stock checks with 513 poses on its own
+intact scene. The C40 geometry reaches 1,224 mm³ of the planned extent
+through a modeled corticotomy of 301 mm³ cortex and 12 mm³ white
+matter. The fitted course is an input to the guarded engine run.
+
+## CTRL_1686 guarded execution
+
+The intact C40 source has scene ID
+`sha256:bc7e06d8a69aa62c1bf2cd65132a4a16b883346d86c105639ef7c56450aa43f7`.
+The operator positioned the head at action 1, then declared stepping
+revision 2 at 40 Hz, the sub-cell removal field and fluid law revision 2
+at actions 2–4. The public actions reached reflected scalp at action 100
+and saved the completed burr at action 122.
+
+The first C40 seat attempt stopped at action 126 with a
+`SHAFT_COLLISION` partial at fraction 0.90323. The end of the fitted tool pose was clear in
+the saved material field. During descent the guard foot swept into two
+retained skull cells outside the declared port at `[25,1,-22]` and
+`[26,0,-22]` mm in the table frame. The repeat restores the saved burr
+checkpoint and previews alternate insertion rolls through the same
+port, before returning to the same fitted tip location and roll. All
+45 alternatives refused in preview. The retry saved the exterior
+approach at action 125 without advancing the cutter into the burr.
+The two witnesses are `CTRL_1686-C40/opening/last-accepted-126.json`
+and `CTRL_1686-C40/reseat/last-accepted-125.json`.
+
+The +50° C40 pilot geometry clears the modeled full-tool deployment
+sweep on the reflected-scalp checkpoint. The full kerf still sweeps
+three fixed vein-estimate cells at 0.03 mm sampling. Two of those
+contacts have no clear height among the samples inside their
+footplate windows (64 and 14 heights tested, respectively). The
+alternate pilot was screened in geometry only.
+
+C28 stopped during scene preparation because its fixed 2 mm dural
+purchase neighborhood has no flap member. The same neighborhood at
+−5° around the predeclared free rim contains a represented member and
+admits the stock forceps in the ideal opened exposure. The geometry-only
+case with that purchase still failed the fitted kerf at its top
+locally admissible pilot. C22's alternate −100°, +90°, and +110° pilots
+also failed the full-course fit.
+
+The exploratory secondary exposure arm C01 keeps its nominal axial
+entry, 22 mm bone radius, and 7 mm dural margin. It was chosen for a
+guarded exposure attempt after the higher-reach candidates encountered
+the limits above. Its predicted straight-tool reach at the fixed axial
+entry was **0 mm³** before any engine actions. The
++61° pilot changes the burr location to `[12,22]` mm in the table
+plane. The intact source labels, affine, and all other operative
+properties match the default C01 build. The complete fitted route
+has 513 poses and its 6,216 full-tool guard sweeps at 0.03 mm sampling
+clear retained non-bone tissue in the ideal opened geometry. The
+working cutter can overlap the modeled flap, which remains outside
+the declared removable stock. The canonical engine's expected
+intact state is
+`sha256:50cfa48772895fe6ad530ff6ac0d17316b943d9c298cb1faf258a3afc7f402cd`.
+The data-drive directory `CTRL_1686-C01-pilot61/` contains the
+isolated builder diff, source and package hashes, and case and scene
+bindings.
+
+The canonical engine executed the C01 scalp opening and completed the
+alternate burr at action 90. The operator saved the exterior cutter
+approach at action 93. Its direct seating preview refused with
+`SHAFT_COLLISION` at fraction 0.94118. The swept contact was one
+retained cortical skull cell outside the port at `[12,23,-18]` mm.
+The 45 alternate deployments also refused. Finer feed previews with
+54, 80, and 128 waypoints refused with
+`OPERATIVE_BONE_OUTSIDE_AUTHORED_CUT`. The public actions leave a
+recorded bound at the burr and exterior approach for the +61° arm.
+
+The full-tool stock screen reproduced the two +61° seating failure
+classes in the estimated source geometry. It evaluates the guard
+before each idealized removal and credits only contacted kerf stock
+adjacent to prior clearance. Its bounded bearing search found no
+seating route at +40°, +50°, +60°, +61°, or +62° under this check.
+The −110° C01 route passed in both the source geometry and a
+projection of the +61° arm's accepted reflected scalp. That
+projection reuses action 68 on the identical label grid and flap
+declaration. The new route passed 122 seating and 6,244 cutter
+sweeps with zero blocked shaft, foreign working-bone or retained
+non-bone contacts. The package and check are under
+`CTRL_1686-C01-pilot-neg110/`.
+
+The −110° arm ran from intact anatomy and completed guarded seating
+at action 92 and the circumferential kerf at action 145. The engine
+reported the bone flap free after the kerf. The transfer stopped at
+action 150 with an `OPERATIVE_REGISTERED_GRIP_CONTACT_LOST` partial
+during the continuous descent-and-grasp. The final state ID is
+`sha256:ad7801c63ba60abe158811bbc7f85e36bdaa62ca86bda8e4e9d668da12aa2fed`.
+The record includes the initial grip event and the subsequent contact
+loss. The guarded episode spent 192.3 s of wall time. The saved
+`bone-kerf` prefix preceded the local replan.
+
+The local resume separated active holder approach from stationary
+grasp. The grip and 1 mm lift passed. The original tilted carrier
+then hit the external rest guard at action 154. From that saved held
+state, a raised level transfer passed six guarded actions with
+matching preview and committed state IDs. It physically released
+the flap at the three-point rest and saved `bone-parked` at action
+160, state `sha256:b113561af409c9b440caad737489b360c28119ba1b6c3002f1e56dcad679d8dd`.
+
+The ensuing guarded scissors completed `dura-incised` at action 206,
+state `sha256:b0f9768d417226a90432a3ba3f9b6358379048ff894ce3eed5e2ed7c50d21e5e`.
+Fixed-roll reflection stopped on registered grip contact at 34.17°
+and saved the held flap at action 212, state
+`sha256:c0eb177db9a0ee8fa7deab6881bc4bd5b327e7b2cea0e68c1575e9233b43ab4e`.
+A bounded scratch trial from that state passed a 30° forceps
+reorientation and 2.5° further fold. Full reflection and first
+resection remain unverified.

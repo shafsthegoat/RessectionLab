@@ -475,7 +475,8 @@ def subgaleal_plane(role, shape, centre, *, spacing_mm, bone_radius_mm):
     return plane
 
 
-def opening_bodies(role, shape, centre, *, spacing_mm, bone_radius_mm=22., scalp_margin_mm=SCALP_MARGIN_MM):
+def opening_bodies(role, shape, centre, *, spacing_mm, bone_radius_mm=22., dural_margin_mm=7.,
+                   scalp_margin_mm=SCALP_MARGIN_MM):
     """Scalp, bone and dural bodies of one circular craniotomy under a horseshoe scalp flap.
 
     The scalp flap and the dural flap are horseshoes whose straight bases are
@@ -486,7 +487,7 @@ def opening_bodies(role, shape, centre, *, spacing_mm, bone_radius_mm=22., scalp
     bone = role['cortical_bone'] | role['cancellous_bone']
     scalp = role['skin'] | role['subcutaneous']
     # The dural flap lies inside the epidural annulus, on undisturbed cortex.
-    dural_radius = (bone_radius_mm - 7.) * scale
+    dural_radius = (bone_radius_mm - dural_margin_mm) * scale
     members = {
         'scalp': scalp & _scalp_flap(role, shape, centre, spacing_mm=spacing_mm, bone_radius_mm=bone_radius_mm,
                                      scalp_margin_mm=scalp_margin_mm),
@@ -636,19 +637,21 @@ def _rim_grip(member, shape, centre, rim_mm, spacing_mm, inset_mm=GRIP_INSET_MM)
     return int(np.ravel_multi_index(best, shape))
 
 
-def burr_hole(role, shape, affine, centre, flap_cells, *, spacing_mm, bone_radius_mm):
-    """Pilot burr hole beside the bone flap, on its lateral (+i) side, through the full local skull thickness.
+def burr_hole(role, shape, affine, centre, flap_cells, *, spacing_mm, bone_radius_mm, pilot_azimuth_deg=0.):
+    """Pilot burr hole beside the bone flap, through the full local skull thickness.
 
     The hole is centred ``PILOT_OFFSET_MM`` outside the flap radius so the
-    4 mm burr never touches the flap, on the side where the scalp opening
-    extends furthest beyond the bone flap, and its port is every non-flap bone cell
+    4 mm burr can clear beside the flap. The default bearing is lateral (+i).
+    The azimuth turns that bearing toward +j. The port includes non-flap bone
     the burr can reach between the outer surface and 1 mm above the inner
     table, so the contact-limited burr can always clear what it touches.
     """
     from .geometry import GeometryScene, capsule_voxel_indices
     bone = role['cortical_bone'] | role['cancellous_bone']
-    i = int(round(centre[0] + (bone_radius_mm + PILOT_OFFSET_MM) / spacing_mm))
-    j = int(round(centre[1]))
+    azimuth = math.radians(pilot_azimuth_deg)
+    offset = (bone_radius_mm + PILOT_OFFSET_MM) / spacing_mm
+    i = int(round(centre[0] + offset * math.cos(azimuth)))
+    j = int(round(centre[1] + offset * math.sin(azimuth)))
     column = np.flatnonzero(bone[i, j])
     if not len(column):
         raise ValueError('HOST_REHEARSAL_PILOT_WITHOUT_BONE')
@@ -711,9 +714,9 @@ def fixation_anchors(bone_body, bone, shape, affine, centre, *, spacing_mm, bone
     return [best[-1][1], best[1][1]]
 
 
-def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22., half_width_mm=75.,
+def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22., dural_margin_mm=7., half_width_mm=75.,
                          depth_mm=110., above_mm=56., epidural_mm=EPIDURAL_PLANE_MM,
-                         operative_scenario=False):
+                         operative_scenario=False, pilot_azimuth_deg=0.):
     """Return the derived working-grid case, its region mapping and the operative landmarks.
 
     The study needs layers declaring scalp or skin, skull, cerebral cortex,
@@ -725,6 +728,11 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
     from .surgical_bone_rest import rest_declaration
     from .surgical_scene import from_case
 
+    if not (math.isfinite(bone_radius_mm) and math.isfinite(dural_margin_mm)
+            and 0. < dural_margin_mm < bone_radius_mm):
+        raise ValueError('HOST_REHEARSAL_INVALID_OPENING_RADII')
+    if not math.isfinite(pilot_azimuth_deg) or abs(pilot_azimuth_deg) > 180.:
+        raise ValueError('HOST_REHEARSAL_INVALID_PILOT_AZIMUTH')
     host = thaw_json(case.metadata)
     roles, tracts, provenance = host_roles(case, include_source_tracts=operative_scenario)
     entry = plan_entry(case, roles, outward=outward)
@@ -764,7 +772,8 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
     final_role = {'skin': owner['Scalp skin'], 'subcutaneous': owner.get('Subcutaneous tissue and galea', absent),
                   'cortical_bone': owner['Skull cortical bone'],
                   'cancellous_bone': owner.get('Diploe', absent), 'dura': owner['Dura (assumed)']}
-    bodies, members = opening_bodies(final_role, shape, centre, spacing_mm=spacing_mm, bone_radius_mm=bone_radius_mm)
+    bodies, members = opening_bodies(final_role, shape, centre, spacing_mm=spacing_mm,
+                                     bone_radius_mm=bone_radius_mm, dural_margin_mm=dural_margin_mm)
     bone_layer = bodies['bone']['layerCells']
     rotation = affine[:3, :3] / spacing_mm
     lateral, toward_hinge, outward_unit = rotation[:, 0], rotation[:, 1], rotation[:, 2]
@@ -791,7 +800,7 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
     # The thick scalp is gripped 4 mm inside its rim. The thin dura is gripped at
     # its rim, so after it is folded back the rim is what a closing jaw meets first.
     for name, bend, rim, inset in (('scalp', SCALP_BEND_MM, bone_radius_mm + SCALP_MARGIN_MM - 2., GRIP_INSET_MM),
-                                   ('dura', DURAL_BEND_MM, bone_radius_mm - 7., 0.)):
+                                   ('dura', DURAL_BEND_MM, bone_radius_mm - dural_margin_mm, 0.)):
         exposure['bodies'][name].update(foldReference=FOLD_REFERENCE, bendLengthMm=bend,
                                         gripCell=_rim_grip(members[name], shape, centre, rim, spacing_mm, inset))
     bone_body = exposure['bodies']['bone']
@@ -804,7 +813,7 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
     bone_body['bladeCorridorCells'] = np.flatnonzero(corridor).tolist()
     bone_body['bladeCorridorReachMm'] = BLADE_CORRIDOR_MM + .05
     bone_body.update(burr_hole(final_role, shape, affine, centre, bone_body['cells'], spacing_mm=spacing_mm,
-                               bone_radius_mm=bone_radius_mm))
+                               bone_radius_mm=bone_radius_mm, pilot_azimuth_deg=pilot_azimuth_deg))
     bone_body['anchorCells'] = fixation_anchors(
         bone_body, final_role['cortical_bone'] | final_role['cancellous_bone'], shape, affine, centre,
         spacing_mm=spacing_mm, bone_radius_mm=bone_radius_mm)
@@ -904,6 +913,10 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
         'bodyCells': {name: int(mask.sum()) for name, mask in members.items()},
         'epiduralPlaneCells': int(plane.sum()),
     }
+    if dural_margin_mm != 7.:
+        landmarks['duralMarginMm'] = float(dural_margin_mm)
+    if pilot_azimuth_deg:
+        landmarks['pilotPlanV1'] = {'azimuthDeg': float(pilot_azimuth_deg)}
     return derived, scene, landmarks
 
 

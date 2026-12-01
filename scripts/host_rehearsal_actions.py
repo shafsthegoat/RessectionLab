@@ -327,6 +327,8 @@ def _approach(live, landmarks, left, right):
         live.step('Position the head with the selected craniotomy uppermost',
                   {'slot': 'right', 'operation': 'position', 'duration': .1,
                    'position': site_up_position(landmarks['outwardRasUnit'])})
+    if getattr(live, 'opening_declarations', None):
+        live.declare_intact_models()
     right.action('Inspect the positioned head and the planned approach', 'inspect')
     # The assistant's idle instrument starts beside the entry; park it clear of the incision.
     left.withdraw('Park the idle left instrument clear of the planned incision')
@@ -427,14 +429,17 @@ BURR = {'rpm': 60000., 'forceN': 7., 'duty': .8}
 ROUTER = {'rpm': 80000., 'forceN': 20., 'duty': 1.}
 
 
-def perforate(live, hand):
-    """Burr the pilot hole through the full local skull thickness in contact-limited stations."""
-    scene = live.scene
+def _pilot_bounds(scene):
     cfg = scene.properties['operativeExposureV1']['bodies']['bone']
     pilot = np.asarray(cfg['pilotCenterMm'])
     port = scene.points(cfg['portCells'])
     column = port[np.hypot(*(port[:, :2] - pilot[:2]).T) < .6]
-    top, bottom = float(column[:, 2].max()), float(column[:, 2].min())
+    return pilot, float(column[:, 2].max()), float(column[:, 2].min())
+
+
+def perforate(live, hand):
+    """Burr the pilot hole through the full local skull thickness in contact-limited stations."""
+    pilot, top, bottom = _pilot_bounds(live.scene)
     hand.prepare('cranial_drill', [pilot[0], pilot[1], top + 8.], parameters=BURR)
     stations = [*np.arange(top + 1.8, bottom + 1.0, -1.5), bottom + 1.0]
     for z in stations:
@@ -446,6 +451,69 @@ def perforate(live, hand):
         else:
             raise ValueError('The burr did not clear the pilot contact with bounded work')
     hand.withdraw('Disengage and withdraw the burr')
+
+
+def _clear_guard_pilot(live, hand, course, top, bottom):
+    """Clear represented port stock intersecting the planned guard, using drill poses inside the declared port."""
+    from scipy.spatial.transform import Rotation
+    from resectionlab.geometry import GeometryScene, capsule_voxel_indices
+    from resectionlab.surgical_tool_profiles import PROFILE_IDS, profile_segments
+
+    scene = live.scene
+    cfg = scene.properties['operativeExposureV1']['bodies']['bone']
+    port = set(cfg['portCells'])
+    bone = Field(live).mask('bone').ravel()
+    pilot = np.asarray(cfg['pilotCenterMm'])
+    tip = np.asarray(course[0])
+    q = edge_quaternion(course[1], course[0])
+    rotate = Rotation.from_quat(q)
+    grid = GeometryScene(np.zeros(scene.shape, dtype=bool), scene.affine)
+
+    def cover(a, b, radius):
+        return set(np.ravel_multi_index(capsule_voxel_indices(grid, a, b, radius).T, scene.shape))
+
+    needed = set()
+    profile = PROFILE_IDS.index('craniotome_router') + 1
+    for a, b, radius, _, form in profile_segments(profile, 0.):
+        if form not in ('guard-foot', 'guard-post'):
+            continue
+        start, end = rotate.apply((a, b)) + tip
+        for h in np.arange(0., max(1., top - tip[2] + 2.), .25):
+            needed.update(cover(start + [0., 0., h], end + [0., 0., h], radius))
+    needed &= {cell for cell in port if bone[cell]}
+    if not needed:
+        return
+
+    passes = []
+    for dx in (-.5, -.25, 0., .25, .5):
+        for dy in (-.5, -.25, 0., .25, .5):
+            xy = pilot[:2] + [dx, dy]
+            for extra in (0., .25, .5):
+                a = np.r_[xy, top + 2.]
+                b = np.r_[xy, bottom + 1. - extra]
+                touched = {i for i in cover(a, b, 2.) if bone[i]}
+                if touched <= port and touched & needed:
+                    passes.append((-(len(touched & needed)), math.hypot(dx, dy), extra, b.tolist()))
+    if not passes:
+        raise ValueError('The planned guard crosses retained bone that the declared pilot does not admit')
+    for _, _, _, target in sorted(passes):
+        if not needed:
+            break
+        a = np.r_[target[:2], top + 2.]
+        if not (cover(a, target, 2.) & needed):
+            continue
+        hand.prepare('cranial_drill', a, parameters=BURR)
+        for _ in range(40):
+            outcome = hand.action('Clear residual pilot stock in the guard footprint', 'apply', 1.,
+                                  at=target, allowed_partial=('BONE_CUTTING_IN_PROGRESS',))
+            if outcome['status'] == 'accepted':
+                break
+        else:
+            raise ValueError('The burr did not clear the planned guard footprint with bounded work')
+        hand.withdraw('Withdraw the burr from the prepared guard footprint')
+        needed.difference_update(live.view['removed'])
+    if needed:
+        raise ValueError('Retained bone remains inside the planned guard footprint')
 
 
 def _foot_window(scene, p, back, bone_ids, dura_ids):
@@ -477,7 +545,36 @@ def _foot_window(scene, p, back, bone_ids, dura_ids):
     return dura_high, bone_low - .16
 
 
-def kerf_course(scene, *, radius=23.2, spacing=.3, lead=math.radians(20.), sample=.075):
+def _fit_footplate_heights(travel, fine, windows):
+    """Choose piecewise-linear heights with positive clearance over the sampled footplate windows."""
+    from scipy.optimize import linprog
+    from scipy.sparse import csr_matrix
+    index = np.clip(np.searchsorted(travel, fine, side='right') - 1, 0, len(travel) - 2)
+    weight = (fine - travel[index]) / (travel[index + 1] - travel[index])
+    peak = len(travel)
+    constraints, rhs = [], []
+    for side, sign in ((0, -1.), (1, 1.)):
+        finite = np.isfinite(windows[:, side])
+        columns = np.column_stack((index[finite], index[finite] + 1, np.full(finite.sum(), peak)))
+        coeff = np.column_stack((sign * (1 - weight[finite]), sign * weight[finite], np.ones(finite.sum())))
+        rows = np.repeat(np.arange(finite.sum()), 3)
+        constraints.append((rows, columns.ravel(), coeff.ravel()))
+        rhs.append(sign * windows[finite, side])
+    (r_low, c_low, a_low), (r_high, c_high, a_high) = constraints
+    matrix = csr_matrix((np.r_[a_low, a_high], (np.r_[r_low, r_high + len(rhs[0])], np.r_[c_low, c_high])),
+                        shape=(len(rhs[0]) + len(rhs[1]), peak + 1))
+    finite_heights = windows[np.isfinite(windows)]
+    if not len(finite_heights):
+        raise ValueError('The footplate course does not cross a represented inner table')
+    limits = float(finite_heights.min()), float(finite_heights.max())
+    fit = linprog(np.r_[np.zeros(peak), -1.], A_ub=matrix, b_ub=np.concatenate(rhs),
+                  bounds=[limits] * peak + [(0., .5)], method='highs')
+    if not fit.success or fit.x[-1] <= 1e-5:
+        raise ValueError('No interpolated footplate course clears the sampled inner table and dura')
+    return fit.x[:-1]
+
+
+def kerf_course(scene, *, radius=23.2, spacing=.3, lead=math.radians(20.), sample=.075, fit_height=False):
     """Cutter axis points around the flap, from the burr hole, with the foot under the inner table.
 
     The guard foot runs .7 mm below the cutter tip, 1.55 mm behind and .55 mm
@@ -500,15 +597,26 @@ def kerf_course(scene, *, radius=23.2, spacing=.3, lead=math.radians(20.), sampl
     back = -tangent / np.linalg.norm(tangent, axis=1)[:, None]
     bone_ids = {r['id'] for r in scene.regions if r['material'] == 'bone'}
     dura_ids = {r['id'] for r in scene.regions if r['material'] == 'membrane'}
-    windows = np.array([_foot_window(scene, p, b, bone_ids, dura_ids) for p, b in zip(dense, back)])
     travel = np.linspace(0., sweep, int(math.ceil(sweep * radius / spacing)))
-    course = []
-    for t, p in zip(travel, axis(travel)):
-        near = np.abs(fine - t) * radius <= spacing
-        low, high = windows[near, 0].max(), windows[near, 1].min()
-        if not low < high:
-            raise ValueError(f'No footplate height between the inner table and the dura at {np.round(p, 2)}')
-        course.append([float(p[0]), float(p[1]), float((low + high) / 2.)])
+    points = axis(travel)
+    if fit_height:
+        # The tool moves on chords between supplied poses, not on the analytic spiral.
+        dense = np.column_stack([np.interp(fine, travel, points[:, coord]) for coord in (0, 1)])
+        segment_back = -np.diff(points, axis=0)
+        yaw = np.unwrap(np.arctan2(segment_back[:, 1], segment_back[:, 0]))
+        fine_yaw = np.interp(fine, travel, np.r_[yaw[0], yaw])
+        back = np.column_stack((np.cos(fine_yaw), np.sin(fine_yaw)))
+    windows = np.array([_foot_window(scene, p, b, bone_ids, dura_ids) for p, b in zip(dense, back)])
+    if fit_height:
+        course = np.column_stack((points, _fit_footplate_heights(travel, fine, windows))).tolist()
+    else:
+        course = []
+        for t, p in zip(travel, points):
+            near = np.abs(fine - t) * radius <= spacing
+            low, high = windows[near, 0].max(), windows[near, 1].min()
+            if not low < high:
+                raise ValueError(f'No footplate height between the inner table and the dura at {np.round(p, 2)}')
+            course.append([float(p[0]), float(p[1]), float((low + high) / 2.)])
     # The tip moves linearly between course points; every sample between them
     # must stay inside its own window.
     heights = np.interp(fine, travel, [c[2] for c in course])
@@ -571,26 +679,64 @@ def kerf_course(scene, *, radius=23.2, spacing=.3, lead=math.radians(20.), sampl
     return course
 
 
-def cut_kerf(live, hand, *, speed=.3, chunk=10):
-    """Seat the guarded router in the burr hole and cut the full circumference with the foot under the table."""
-    course = kerf_course(live.scene)
+def _seat_guarded_cutter(live, hand, target, orientation):
+    """Preview the vertical seat first, then alternate deployment rolls through the same port."""
+    from scipy.spatial.transform import Rotation
 
-    def trailing(a, b):
-        return edge_quaternion(b, a)
-    first = trailing(course[0], course[1])
+    action = {'slot': hand.side, 'operation': 'apply', 'duration': 1., 'pose': pose(target, orientation)}
+    original = live.command('preview', action=action)
+    if original['status'] == 'accepted':
+        hand.contact('Seat the guarded foot in the burr hole', target, orientation=orientation, duration=1.)
+        return
+    if original.get('reasonCode') != 'SHAFT_COLLISION':
+        raise ValueError(f"Guarded cutter seating preview refused: {original['reason']}")
+
+    tip = np.asarray(target)
+    exterior = np.asarray(hand.slot['position'])
+    final_roll = Rotation.from_quat(orientation)
+    rolls = (-30, 30, -60, 60, -90, 90, -120, 120, 180)
+    offsets = ((0., 0.), (0., -.45), (-.45, 0.), (0., .45), (.45, 0.))
+    for dx, dy in offsets:
+        shift = np.array([dx, dy, 0.])
+        for angle in rolls:
+            insert = (Rotation.from_euler('z', angle, degrees=True) * final_roll).as_quat()
+            path = [pose(exterior + shift, insert), pose(tip + shift, insert), pose(tip, orientation)]
+            preview = live.command('preview', action={'slot': hand.side, 'operation': 'apply',
+                                                      'duration': 1.5, 'path': path})
+            if preview['status'] == 'accepted':
+                hand.action('Seat the guarded foot with a previewed deployment roll', 'apply', 1.5, path=path)
+                return
+    raise ValueError('No previewed guarded cutter seating path clears the declared burr port')
+
+
+def _deploy_kerf(live, hand, course, *, fit_height):
+    first = edge_quaternion(course[1], course[0])
     pilot = live.scene.properties['operativeExposureV1']['bodies']['bone']['pilotCenterMm']
     hand.prepare('craniotome', [pilot[0], pilot[1], course[0][2] + 20.], orientation=first, parameters=ROUTER)
-    hand.contact('Seat the guarded foot in the burr hole', course[0], orientation=first, duration=1.)
+    if fit_height:
+        _seat_guarded_cutter(live, hand, course[0], first)
+    else:
+        hand.contact('Seat the guarded foot in the burr hole', course[0], orientation=first, duration=1.)
+
+
+def cut_kerf(live, hand, *, speed=.3, chunk=10, course=None, seated=False):
+    """Cut the full circumference with the guarded router's foot under the inner table."""
+    if course is None:
+        course = kerf_course(live.scene)
+    if not seated:
+        _deploy_kerf(live, hand, course, fit_height=False)
     dwell = 'OPERATIVE_KERF_FEED_REQUIRES_CUTTING_DWELL'
     index = 1
+    stalled = 0
     while index < len(course):
         points = course[index - 1:index + chunk]
         travel = sum(math.dist(a, b) for a, b in zip(points, points[1:]))
-        frames = [pose(b, trailing(a, b)) for a, b in zip(points, points[1:])]
+        frames = [pose(b, edge_quaternion(b, a)) for a, b in zip(points, points[1:])]
         outcome = hand.action('Cut the guarded circumferential kerf', 'apply', max(.2, travel / speed), path=frames,
                               allowed_partial=(dwell,))
         if outcome['status'] == 'accepted':
             index += chunk
+            stalled = 0
             continue
         # Thick bone ahead: hold the rotating cutter where it stopped until the
         # stock in front of its axis is cut, then go on from the next point.
@@ -598,6 +744,9 @@ def cut_kerf(live, hand, *, speed=.3, chunk=10):
         hand.action('Dwell while the cutter clears thick bone ahead', 'apply', 1.5,
                     at=tip, orientation=hand.slot['quaternion'])
         reached = int(np.argmin([math.dist(tip, c) for c in course[index - 1:index + chunk]])) + index - 1
+        stalled = stalled + 1 if reached < index and math.dist(tip, points[0]) < .02 else 0
+        if seated and stalled >= 8:
+            raise ValueError('The guarded cutter made no progress after eight dwells at the same point')
         course[reached] = tip.tolist()
         index = reached + 1
     if body(hand.live, 'bone')['status'] != 'free':
@@ -609,8 +758,27 @@ def _burr(live, landmarks, left, right):
     perforate(live, right)
 
 
+def _seat_planned_kerf(live, landmarks, left, right):
+    course = planned_kerf(live, landmarks)
+    _, top, bottom = _pilot_bounds(live.scene)
+    _clear_guard_pilot(live, right, course, top, bottom)
+    _deploy_kerf(live, right, course, fit_height=True)
+
+
+def planned_kerf(live, landmarks):
+    course = getattr(live, 'guarded_kerf_course', None)
+    if course is None:
+        course = kerf_course(live.scene, radius=float(landmarks['boneRadiusMm']) + 1.2, fit_height=True)
+        live.guarded_kerf_course = course
+    return course
+
+
 def _kerf(live, landmarks, left, right):
-    cut_kerf(live, right)
+    strategy = landmarks.get('accessStrategyV1', {})
+    if strategy.get('kerfPlanner') == 'interpolated-window-v1':
+        cut_kerf(live, right, course=planned_kerf(live, landmarks), seated=True)
+    else:
+        cut_kerf(live, right)
 
 
 def first_contact(hand, site, q, centres, *, above=8.):
@@ -707,15 +875,24 @@ def move_bone(live, hand, *, closing=False, landmarks=None):
     })
     flap = body(live, 'bone')
     opposed = exposure.get('boneHolderContactRevision') == 1
+    stationary = not closing and bool(landmarks and landmarks.get('accessStrategyV1')) and not opposed
     if opposed:
         orientation, axis = opposed_bone_purchase(live, hand, flap, cfg, landmarks or {})
     else:
         site = np.asarray(flap['gripMm'])
         hand.prepare('bone_flap_holder', site + [0., 0., 8.], parameters={'jawOpeningMm': 0., 'forceN': 1.5})
         contact = first_contact(hand, site, DOWN, np.asarray(flap['centersMm']))
-        hand.contact('Grasp ' + ('parked' if closing else 'freed') + ' bone flap', contact, operation='grasp')
+        if stationary:
+            hand.action('Approach the free flap with the holder active', 'apply', .8,
+                        path=[pose(hand.slot['position'], DOWN), pose(contact, DOWN)])
+            hand.action('Register the stationary bone flap grip', 'grasp', .1)
+        else:
+            hand.contact('Grasp ' + ('parked' if closing else 'freed') + ' bone flap', contact, operation='grasp')
     if body(live, 'bone')['heldBy'] != hand.side:
         raise ValueError('Bone holder has no measured material grip')
+    if stationary:
+        hand.action('Lift the held flap one millimetre along the table normal', 'move', .4,
+                    at=np.asarray(hand.slot['position']) + [0., 0., 1.], orientation=DOWN)
     rest = np.asarray(cfg['restCenterMm'])
     park = np.asarray(cfg['parkCenterMm'])
     start, finish = (park, rest) if closing else (rest, park)
