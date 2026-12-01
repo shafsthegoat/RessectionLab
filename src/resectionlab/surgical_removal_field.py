@@ -412,6 +412,13 @@ def plan(engine, start, end):
     spatial = np.asarray(spatial, dtype=np.int64)
     kinds = table[labels[sources]] if sources.size else np.empty(0, dtype=np.int64)
     keep = kinds >= 0
+    if 'sourcePialBoundaryV1' in engine.state and np.any(keep):
+        # The intact pial surface can establish that a source-cell carrier
+        # along this sweep is exterior. After a cut the remaining sub-samples
+        # still own carving, including near the pial/cavity join.
+        from .surgical_pial_boundary import refine_contacts
+        touched = refine_contacts(engine, start, end, radius, sources.tolist(), cover)
+        keep &= np.isin(sources, touched)
     sources, spatial, kinds = sources[keep], spatial[keep], kinds[keep]
     a, b = frame.scaled_point(start), frame.scaled_point(end)
     points = frame.samples(spatial)

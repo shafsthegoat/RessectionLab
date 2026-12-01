@@ -3,6 +3,7 @@
 
   build_operative_source_surfaces.py OPERATIVE_CASE --host HOST_STUDY --output DIR [--data-root ROOT]
   build_operative_source_surfaces.py OPERATIVE_CASE --register-asset ASSET.npz --output DIR
+  build_operative_source_surfaces.py OPERATIVE_CASE --bind-pial-boundary ASSET.npz --output DIR
 
 
 Writes DIR/operative-source-surfaces.npz (the asset; schema
@@ -14,10 +15,13 @@ The host's sources are found from the record the operative case carries (an
 EDEN2020 v2 host on the data drive). Sources are only read. Every built asset
 is registered to the case's working grid (surgical_source_surfaces.register_asset);
 --register-asset registers an existing asset without the host sources.
+--bind-pial-boundary makes a new intact case with opt-in pial contact and saves
+its matching companion beside it. The original case and recordings stay intact.
 """
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
@@ -26,7 +30,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from resectionlab.imaging import load_case
+from resectionlab.imaging import load_case, save_case
 from resectionlab import surgical_source_surfaces as sources
 
 COLOURS = {'skin': (.86, .66, .57), 'skullOuter': (.91, .87, .77), 'skullInner': (.85, .80, .70),
@@ -257,11 +261,36 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('case', type=Path, help='Operative rehearsal case (host-rehearsal.ressectionlab)')
     parser.add_argument('--host', type=Path, help='Prepared host study the case was built from')
-    parser.add_argument('--register-asset', type=Path, help='Register this existing asset to the working grid instead of building')
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument('--register-asset', type=Path, help='Register this existing asset to the working grid instead of building')
+    action.add_argument('--bind-pial-boundary', type=Path, help='Prepare a new intact case using already registered pia for contact')
     parser.add_argument('--output', type=Path, required=True, help='Output directory')
     parser.add_argument('--data-root', type=Path, help='Data root holding the host sources (default: from --host)')
     parser.add_argument('--no-preview', action='store_true')
     args = parser.parse_args()
+    if args.bind_pial_boundary:
+        from resectionlab.core import thaw_json
+        from resectionlab.surgical_pial_boundary import PROPERTY, declaration
+        from resectionlab.surgical_scene import from_case
+        case = load_case(args.case)
+        asset = sources.read_asset(args.bind_pial_boundary, case_hash=case.semantic_hash)
+        metadata = thaw_json(case.metadata)
+        properties = metadata['surgical_properties']
+        if PROPERTY in properties:
+            parser.error('the source case already has a pial contact declaration')
+        destination = args.output / 'source-pial-boundary.ressectionlab'
+        companion = args.output / sources.ASSET_NAME
+        if destination.exists() or companion.exists():
+            parser.error('choose an output directory without an existing case or surface companion')
+        properties[PROPERTY] = declaration(asset, from_case(case))
+        updated = replace(case, revision=case.revision + 1, metadata=metadata)
+        from_case(updated)
+        asset['header']['operativeCaseHash'] = updated.semantic_hash
+        save_case(updated, destination)
+        sources.write_asset(asset, companion)
+        print(json.dumps({'case': str(destination), 'asset': str(companion), 'caseHash': updated.semantic_hash,
+                          'boundary': PROPERTY}))
+        return
     if args.register_asset:
         case = load_case(args.case)
         asset = sources.register_asset(sources.read_asset(args.register_asset, case_hash=case.semantic_hash), case,

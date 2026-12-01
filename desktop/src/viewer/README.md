@@ -456,6 +456,49 @@ has no arachnoid or pia opening state. `desktop/scripts/vessel-lumen-readback.mj
 reports, per vessel path, the engine continuity and whether every span has a
 drawn bore.
 
+### Shared source pial contact
+
+`sourcePialBoundaryV1` is an opt-in model for a new host rehearsal. The build
+command takes the exact case and its registered source companion.
+
+```sh
+.venv/bin/python scripts/build_operative_source_surfaces.py CASE.ressectionlab \
+  --bind-pial-boundary operative-source-surfaces.npz --output NEW_DIRECTORY
+```
+
+Open `source-pial-boundary.ressectionlab` next to the newly bound companion.
+Its case and scene identities include the original source receipt, working-grid
+binding, geometry digests and immutable geometry bytes. The companion's pial
+positions, triangles and owners must match the case. The new case starts with
+intact anatomy and supports replay from its embedded geometry.
+
+The engine tests capsules against the source triangles in RAS millimetres.
+Retained parenchyma contacts can move to the actual cortical boundary on
+supported intact faces. Capsule contacts with other material, contacts inside
+the retained cortex, and explicit protection continue to use their source
+ownership and guards. Each raster occurrence must have a supported exterior
+witness before its contact can be dropped. The removal field applies that same
+intact-pia check to the swept CUSA eligibility, then uses its existing
+sub-sample ledger to carve admitted cells. Open or unsupported surface regions,
+declared overlapping tracts and the join near resection keep their ordinary
+occupancy and removal checks. The pia is a source estimate. Missing anatomy
+and incomplete functional coverage remain UNKNOWN.
+
+The same float32 voxel positions drive collision and the pial mesh. The engine
+maps its accepted continuous brain shift and local deformation through the
+surrounding source-cell weights, then supplies absolute vertex updates keyed
+to the source mesh. The renderer keeps separate rest coordinates for cavity
+clipping and applies that mesh motion once. The pia continues to carry source
+owners for picking, while the cavity wall follows the declared removal field.
+
+On the CTRL_1277 rehearsal, capsule probes hit all 50 sampled pial triangle
+centroids near the dural window, at rest and after a 0.354 mm imposed local
+displacement. Probes 0.25 mm outward reported 18 contacts with the raster and
+one with the shared surface. All 9,515 displaced renderer vertices matched the
+engine's float32 voxel positions exactly. The bounded probe, its receipt and the
+independent package are in `qc/engine-speed-20261130/pial-boundary-20261201/` on
+the [local data drive](../../../docs/local-storage-ledger.md).
+
 The assumed dura is one continuous sheet (the near inner table within 12 mm
 of the bone and dural flap footprints, interior holes closed, outer face
 0.1 mm inside the table, 0.6 mm thick, all declared in the asset); its flap is

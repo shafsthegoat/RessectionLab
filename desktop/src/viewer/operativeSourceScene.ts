@@ -20,6 +20,7 @@
  * surfaces resolves to a retained engine cell bound to the visible surface. */
 import * as THREE from 'three';
 import type {OperativeSourceAsset, SourceBodyName, SourceOutline, SourceSurface} from '../operative-source-surfaces';
+import {sharedPialPositions, type SourcePialBoundaryView} from '../operative-source-surfaces.ts';
 import type {OperativeExposureBody} from '../operative-exposure-types';
 import type {SurgicalView} from '../surgical-types';
 import type {Affine, Point3, Shape3} from './coordinates';
@@ -834,9 +835,12 @@ export class OperativeSourceScene {
       const brain = ['pial', 'white', 'tumourRim', 'tumourCore', 'arachnoid'].includes(surface.name);
       const vacancyBound = brain || surface.name === 'dura';
       const triangles = surface.name === 'pial' ? surface.triangles.slice() : surface.triangles;
+      const sharedPia = surface.name === 'pial' && asset.pialContactBound;
+      const geometry = sharedPia ? geometryOf(positions.slice(), normals.slice(), triangles, true) : geometryOf(positions, normals, triangles);
+      if (sharedPia) geometry.setAttribute('sourcePialVoxel', new THREE.BufferAttribute(positions, 3));
       this.cavityInward = surface.name === 'pial' || surface.name === 'arachnoid';
       this.cavityInside = surface.name === 'white' || /^tumour/.test(surface.name);
-      const piece = this.piece(geometryOf(positions, normals, triangles), layer, kind, brain ? 'surface' : 'surface', surface.ownerCells.map((c, i) => (c >= 0 ? c : surface.cells[i])) as Int32Array, brain ? 'brain' : 'head');
+      const piece = this.piece(geometry, layer, kind, 'surface', surface.ownerCells.map((c, i) => (c >= 0 ? c : surface.cells[i])) as Int32Array, brain ? 'brain' : 'head');
       this.cavityInward = false; this.cavityInside = false;
       piece.mesh.name = 'source-surface:' + surface.name;
       if (UNDER_PIA_SURFACES.has('source-surface:' + surface.name)) {
@@ -939,7 +943,8 @@ export class OperativeSourceScene {
       if (attribute.count < count || top >= attribute.count) console.error(`source surface ${layer}/${kind}/${role}: attribute ${name} has ${attribute.count} of ${count} vertices, index reaches ${top}`);
     // Surfaces inside the brain (white matter, tumour) stop a little short of the wall, behind it.
     const levelScale = this.cavityInside ? CAVITY_INSIDE_LEVEL_SCALE : 1;
-    if (group !== 'head' && clipCavity) this.cavity.install(material, undefined, this.cavityInward, levelScale);
+    const pialSource = geometry.hasAttribute('sourcePialVoxel') ? 'sourcePialVoxel' : undefined;
+    if (group !== 'head' && clipCavity) this.cavity.install(material, pialSource, this.cavityInward, levelScale);
     if (role === 'surface' && kind === 'skull') boneSurfaceFinish(material);
     if (role === 'surface' && kind === 'dura') duraSheetFinish(material);
     const mesh = new THREE.Mesh(geometry, material);
@@ -1354,6 +1359,7 @@ export class OperativeSourceScene {
   update(view: SurgicalView) {
     const started = performance.now();
     this.lastView = view;
+    this.updateSharedPia((view as SurgicalView & {sourcePialBoundaryV1?: SourcePialBoundaryView}).sourcePialBoundaryV1);
     const exposure = view.operativeExposureV1;
     const removed = new Set(view.removed);
     this.removedSourceCells = removed;
@@ -1391,6 +1397,31 @@ export class OperativeSourceScene {
     if (!(sameRemoved && last?.lumen === view.vesselLumenV1 && last.ordinary === this.ordinaryVesselExterior && unchangedFields(view, ['vesselLumenV1']))) this.updateVesselLumens(removed);
     this.refreshVisibility();
     this.timings.updateMs = performance.now() - started;
+  }
+
+  private pialBoundaryKey?: string;
+  private updateSharedPia(packet: SourcePialBoundaryView | undefined) {
+    const mesh = this.pialMesh, rest = this.voxel.get('pial');
+    if (!mesh || !rest || !this.asset.pialContactBound || (!packet && this.pialBoundaryKey === undefined)) return;
+    const key = packet && [packet.schema, packet.positionsSha256, packet.trianglesSha256, packet.ownersSha256,
+      packet.positionsByVertexLE].join(':');
+    if (key === this.pialBoundaryKey) return;
+    const positions = packet ? sharedPialPositions(packet, rest.positions, this.surfaces.get('pial')?.sourceDigests) : null;
+    this.pialBoundaryKey = key;
+    mesh.userData.sharedPialBoundary = !!positions;
+    const geometry = mesh.geometry;
+    const next = positions ?? rest.positions;
+    const attribute = geometry.getAttribute('position') as THREE.BufferAttribute;
+    attribute.set(next);
+    attribute.needsUpdate = true;
+    if (next !== rest.positions) geometry.computeVertexNormals();
+    else {
+      const normals = geometry.getAttribute('normal') as THREE.BufferAttribute;
+      normals.set(rest.normals);
+      normals.needsUpdate = true;
+    }
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
   }
 
   private updateVesselLumens(removed:ReadonlySet<number>) {
@@ -2713,7 +2744,7 @@ export class OperativeSourceScene {
     const local = mesh.worldToLocal(hit.point.clone());
     const clip = mesh.userData.removalClip as CavityClip | undefined;
     if (clip?.field) {
-      const source = mesh.geometry.getAttribute('sourceBoneVoxel');
+      const source = mesh.geometry.getAttribute('sourceBoneVoxel') ?? mesh.geometry.getAttribute('sourcePialVoxel');
       let coordinate = local;
       if (source) {
         const {a, b, c} = hit.face;
@@ -2782,6 +2813,7 @@ export class OperativeSourceScene {
       Math.min(mesh.geometry.index?.count ?? 0, mesh.geometry.drawRange.count) / 3 : 0), 0);
     const {renderedPaths,sourcePaths,openCuts,sourceExteriorPaths}=this.lumenCoverage??{};
     return {asset: this.asset.assetName, loadMs: Math.round(this.asset.loadMs), buildMs: Math.round(this.timings.buildMs ?? 0),
+      ...(this.asset.pialContactBound ? {sourcePialContact: this.pialMesh?.userData.sharedPialBoundary ? 'shared' : 'unknown'} : {}),
       bodies: Object.fromEntries([...this.bodies].map(([k, d]) => [k, {displaced: d.displaced, built: d.built}])),
       scalpIncisionSamples: this.scalpCut?.covered.reduce((count,covered)=>count+covered,0) ?? 0,
       visibleTriangles: triangles, cavityTriangles: this.cavityWalls.reduce((n, {mesh}) => n + (mesh.userData.removalField ? this.fieldWall?.gpu.stats.triangles ?? 0 : (mesh.geometry.index?.count ?? 0) / 3), 0),

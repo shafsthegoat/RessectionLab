@@ -1,0 +1,154 @@
+"""Exact pial geometry in a rotated working lattice with deliberately coarse ownership."""
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from resectionlab import surgical_pial_boundary as pial, surgical_removal_field as removal
+from resectionlab.surgical_cusa_v4 import TIP_RADIUS_MM
+from resectionlab.surgical_occupancy import MaterialOccupancy
+from resectionlab.surgical_scene import SurgicalScene, metadata_scope
+
+
+def scene_and_asset(top=5.2, *, open_top=False, distant=False):
+    labels = np.zeros((21 if distant else 9, 9, 15), np.uint16)
+    labels[2:7, 2:7, 2:6] = 1
+    if distant:
+        labels[15:18, 2:7, 4:6] = 1
+    affine = np.array([[0., -1., 0., 10.], [1.5, 0., 0., 20.], [0., 0., 1., -22.], [0., 0., 0., 1.]])
+    regions = [{'id': 1, 'name': 'cortex', 'material': 'soft_tissue'}]
+    source = {'caseHash': 'sha256:' + 'a' * 64, 'sourcePialBoundaryBaseCaseHash': 'sha256:' + 'a' * 64}
+    host = {'hostCaseHash': 'sha256:' + 'b' * 64, 'layers': [{'name': 'cortex', 'role': 'cortex'}]}
+    properties = {'hostRehearsalV1': host, 'operativeExposureV1': {'bodies': {}}}
+    legacy = SurgicalScene(labels, affine, regions, source, properties)
+    corners = [(1.5, 1.5), (6.5, 1.5), (6.5, 6.5), (1.5, 6.5)]
+    positions = np.array([(*xy, z) for z in (1.5, top) for xy in corners])
+    positions = (positions @ affine[:3, :3].T + affine[:3, 3]).astype('<f4')
+    faces = np.array([[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7],
+                      [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5],
+                      [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]], dtype='<u4')
+    if open_top:
+        faces = np.delete(faces, 2, axis=0)
+    owners = np.ravel_multi_index(np.array([(*xy, z) for z in (2, 5)
+                                            for xy in [(2, 2), (6, 2), (6, 6), (2, 6)]]).T, labels.shape).astype('<i4')
+    names = ('positions', 'triangles', 'ownerCells')
+    asset = {'header': {'operativeCaseHash': source['caseHash'], 'hostCaseHash': host['hostCaseHash'],
+                        'workingGrid': {'shape': list(labels.shape), 'affine': affine.tolist()},
+                        'surfaces': [{'name': 'pial', 'workingGridRegistration': {}, 'vertices': len(positions),
+                                      'triangles': len(faces), 'arrays': {name: name for name in names},
+                                      'provenance': {'origin': 'estimated', 'sha256': 'c' * 64}}]},
+             'arrays': dict(zip(names, (positions, faces, owners)))}
+    return legacy, asset
+
+
+def prepare(top=5.2, *, open_top=False, distant=False, tract_cell=None):
+    legacy, asset = scene_and_asset(top, open_top=open_top, distant=distant)
+    properties = {**legacy.properties, pial.PROPERTY: pial.declaration(asset, legacy)}
+    if tract_cell is not None:
+        properties['hostTractMembershipV1'] = {'regions': {'tract': [[tract_cell, 1]]}, 'frame': 'source-working-grid'}
+    scene = SurgicalScene(legacy.labels, legacy.affine, legacy.regions, legacy.source, properties)
+    engine = SimpleNamespace(scene=scene, state={'removed': [], 'holds': {}}, _protected_ids=frozenset())
+    pial.initialize(engine)
+    return engine, legacy
+
+
+def at(engine, z, contacts):
+    point = engine.scene.affine[:3, :3] @ [4.1, 3.2, z] + engine.scene.affine[:3, 3]
+    return pial.refine_contacts(engine, point, point, .04, contacts)
+
+
+def test_miss_inside_coarse_cell_and_hit_beyond_it():
+    engine, legacy = prepare()
+    owner = int(np.ravel_multi_index((4, 3, 5), engine.scene.shape))
+    assert pial.PROPERTY not in legacy.properties and legacy.identity != engine.scene.identity
+    assert at(engine, 5.35, [owner]) == []
+    assert at(engine, 5.05, [owner]) == [owner]
+    engine._protected_ids = {owner}
+    assert at(engine, 5.35, [owner]) == [owner]
+    engine, _ = prepare(5.8)
+    assert at(engine, 5.81, [])
+    assert at(engine, 5.65, [])
+    assert not at(engine, 5.95, [])
+
+
+def test_open_edges_and_local_edits_keep_the_ordinary_contact():
+    engine, _ = prepare(open_top=True)
+    owner = int(np.ravel_multi_index((4, 3, 5), engine.scene.shape))
+    assert at(engine, 5.35, [owner]) == [owner]
+    engine, _ = prepare(5.8)
+    engine.state['removed'].append(owner)
+    assert at(engine, 5.81, []) == []
+
+
+def test_exterior_witness_cannot_clear_remote_or_overlapping_contacts():
+    engine, _ = prepare(distant=True)
+    affine = engine.scene.affine
+    a, b = np.array([[4.1, 3.2, 5.35], [17., 3.2, 5.35]]) @ affine[:3, :3].T + affine[:3, 3]
+    near, remote = map(int, np.ravel_multi_index(([4, 16], [3, 3], [5, 5]), engine.scene.shape))
+    assert pial.refine_contacts(engine, a, b, .04, [near, remote]) == [remote]
+    engine, _ = prepare(tract_cell=near)
+    assert at(engine, 5.35, [near]) == [near]
+
+
+def test_removal_field_admits_true_contact_and_existing_partial_cut(monkeypatch):
+    engine, _ = prepare()
+    scene = engine.scene
+    owner = int(np.ravel_multi_index((4, 3, 5), scene.shape))
+    engine.cells = lambda *_: np.array([owner])
+    engine.occupancy = lambda: MaterialOccupancy(scene.labels, (), {})
+    monkeypatch.setattr(removal, '_kind_table', lambda _: np.array([-1, 0]))
+    config = removal.default_declaration()
+    field = removal._new_state(config)
+    engine.state['cusaV4'] = {removal.PROPERTY: field}
+    radius = TIP_RADIUS_MM + config['fragmentationMarginMm']
+
+    def sweep(height):
+        tip = scene.affine[:3, :3] @ [4., 3., height + radius] + scene.affine[:3, 3]
+        return removal.plan(engine, tip, tip).cells
+
+    receipt = engine.state.pop(pial.PROPERTY)
+    assert sweep(5.30) == {owner}
+    engine.state[pial.PROPERTY] = receipt
+    assert sweep(5.30) == set()
+    assert sweep(5.15) == {owner}
+    frame = removal._frame(engine, config['subSamplesPerAxis'])
+    mask = np.ones(frame.count, bool)
+    mask[0] = False
+    field['cells'][str(owner)] = removal._pack(mask, frame.words)
+    assert sweep(5.30) == {owner}
+
+
+def test_renderer_packet_and_contact_share_current_vertices():
+    import base64
+    engine, _ = prepare()
+    assert pial.view(engine)['positionsByVertexLE'] == ''
+    cells = np.flatnonzero(engine.scene.labels.ravel())
+    engine.state['deformation'] = {str(cell): [0., 0., .45] for cell in cells}
+    frame = pial._surface(engine.scene)
+    packet = pial.view(engine)
+    moved = np.frombuffer(base64.b64decode(packet['positionsByVertexLE']), dtype='<u4').reshape(-1, 4)
+    assert moved[:, 0].tolist() == list(range(len(frame.rest)))
+    ijk = moved[:, 1:].copy().view('<f4')
+    assert np.allclose(ijk - frame.ijk, [0., 0., .45], rtol=0, atol=1e-6)
+    assert at(engine, 5.65, [])
+    assert not at(engine, 5.9, [])
+    engine.state['deformation'].clear()
+    assert pial.view(engine)['positionsByVertexLE'] == ''
+    assert not at(engine, 5.65, [])
+
+
+def test_missing_foreign_and_replaced_sources_are_rejected():
+    legacy, asset = scene_and_asset()
+    valid = pial.declaration(asset, legacy)
+    properties = {**legacy.properties, pial.PROPERTY: {**valid, 'arrays': {**valid['arrays'], 'triangles': 'eA=='}}}
+    with pytest.raises(ValueError, match='source arrays are damaged'):
+        SurgicalScene(legacy.labels, legacy.affine, legacy.regions, legacy.source, properties)
+    engine, _ = prepare()
+    engine.scene._source_pial_arrays = tuple(array.copy() for array in engine.scene._source_pial_arrays)
+    with pytest.raises(ValueError, match='binding changed'):
+        engine.scene.require_cache_source()
+    engine, _ = prepare()
+    with pytest.raises(ValueError, match='binding changed'), metadata_scope():
+        engine.scene.require_cache_source()
+        engine.scene.require_cache_source()
+        engine.scene.properties[pial.PROPERTY]['arrays']['triangles'] = 'replaced'

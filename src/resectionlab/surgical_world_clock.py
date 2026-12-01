@@ -370,7 +370,8 @@ def _covers(engine, queries):
     from .geometry import capsule_voxel_indices_batch
     if not queries:
         return ()
-    if engine.scene.properties.get('gliomaMaterialsV1', {}).get('vesselMotionModel'):
+    if ('sourcePialBoundaryV1' in engine.state or
+            engine.scene.properties.get('gliomaMaterialsV1', {}).get('vesselMotionModel')):
         return tuple(engine.touched(*query) for query in queries)
     check = getattr(engine, '_transition_check', None)
     cache = engine._cell_cover_cache

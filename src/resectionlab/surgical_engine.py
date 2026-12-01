@@ -1006,6 +1006,9 @@ class SurgicalEngine:
         from .surgical_navigation import declaration as navigation_declaration
         self._brain_shift = brain_shift_declaration(scene)
         self._navigation = navigation_declaration(scene)
+        if 'sourcePialBoundaryV1' in scene.properties:
+            from .surgical_pial_boundary import initialize as initialize_pial_boundary
+            initialize_pial_boundary(self)
         if self._navigation is not None:
             from .surgical_tools import NAVIGATION_POINTER
             self.tools = {**self.tools, 'navigation_pointer': NAVIGATION_POINTER}
@@ -1262,12 +1265,16 @@ class SurgicalEngine:
         if removal_field.enabled(self):
             # removalFieldV1: a partly taken cell touches a capsule only through its remaining sub-cubes.
             contacts = removal_field.refine_contacts(self, a, b, radius, contacts)
+        if 'sourcePialBoundaryV1' in self.state:
+            from .surgical_pial_boundary import refine_contacts as refine_pial_contacts
+            contacts = refine_pial_contacts(self, a, b, radius, contacts, cells)
         return contacts
 
     def touched_many(self, queries):
         from .surgical_drilling_v2 import _stock_contact_queries, _stock_contact_owner
         lumen = 'vesselLumenV1' in self.state
-        if (removal_field.enabled(self) or self.scene.properties.get('gliomaMaterialsV1', {}).get('vesselMotionModel') or
+        if ('sourcePialBoundaryV1' in self.state or removal_field.enabled(self) or
+                self.scene.properties.get('gliomaMaterialsV1', {}).get('vesselMotionModel') or
                 not _stock_contact_queries(self) or self._occupancy_cache is None or
                 not _stock_contact_owner(self._occupancy_cache[1], _DRILL_CONTACT_QUERY_ORIGINALS[3][2])):
             return tuple(self.touched(*query) for query in queries)
@@ -2502,6 +2509,9 @@ class SurgicalEngine:
         from .surgical_sequence_outcomes import original_target_residual_mm3
         from .surgical_vessel_bleeding import view as bleeding_view
         from .surgical_vessel_lumen import view as lumen_view
+        if 'sourcePialBoundaryV1' in self.state:
+            from .surgical_pial_boundary import view as pial_view
+            operator_view['sourcePialBoundaryV1'] = pial_view(self)
         keep = lambda name: name not in omitted
         observe_omitted = omitted & _OBSERVE_OMIT_FIELDS
         observed = (self.observe(_state_id=identity) if not observe_omitted and _metrics is None else

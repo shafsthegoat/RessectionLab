@@ -1,0 +1,54 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import {sharedPialPositions} from '../src/operative-source-surfaces.ts';
+import {OperativeSourceScene} from '../src/viewer/operativeSourceScene.ts';
+
+const hashes = {positions: 'positions', triangles: 'triangles', ownerCells: 'owners'};
+const rest = new Float32Array([1, 2, 3, 4, 5, 6]);
+const packet = {schema: 'resectionlab.source-pial-boundary.v1', positionsSha256: hashes.positions,
+  trianglesSha256: hashes.triangles, ownersSha256: hashes.ownerCells, positionsByVertexLE: ''};
+
+function updates(rows) {
+  const buffer = Buffer.alloc(16 * rows.length);
+  rows.forEach(([index, ...position], row) => {
+    buffer.writeUInt32LE(index, row * 16);
+    position.forEach((value, axis) => buffer.writeFloatLE(value, row * 16 + (axis + 1) * 4));
+  });
+  return {...packet, positionsByVertexLE: buffer.toString('base64')};
+}
+
+test('the bound pia uses the engine voxel position without mutating the rest mesh', () => {
+  assert.equal(sharedPialPositions(packet, rest, hashes), rest);
+  const current = sharedPialPositions(updates([[1, 4.125, 5.25, 6.5]]), rest, hashes);
+  assert.deepEqual([...current], [1, 2, 3, 4.125, 5.25, 6.5]);
+  assert.deepEqual([...rest], [1, 2, 3, 4, 5, 6]);
+});
+
+test('foreign meshes and malformed vertex updates cannot move the pia', () => {
+  assert.equal(sharedPialPositions({...packet, ownersSha256: 'foreign'}, rest, hashes), null);
+  assert.equal(sharedPialPositions(updates([[2, 0, 0, 0]]), rest, hashes), null);
+  assert.equal(sharedPialPositions(updates([[1, NaN, 0, 0]]), rest, hashes), null);
+  assert.equal(sharedPialPositions(updates([[0, 0, 0, 0], [0, 1, 1, 1]]), rest, hashes), null);
+});
+
+test('the drawn pia updates its vertices while cavity clipping retains rest coordinates', () => {
+  const shape = [9, 9, 9], affine = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
+  const positions = new Float32Array([2, 2, 4, 3, 2, 4, 2, 3, 4]);
+  const pial = {name: 'pial', layers: ['cortex'], body: null, origin: 'estimated', positions,
+    normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), triangles: new Uint32Array([0, 1, 2]),
+    cells: new Int32Array([1, 2, 3]), ownerCells: new Int32Array([1, 2, 3]), sourceDigests: hashes};
+  const sourceScene = new OperativeSourceScene({assetName: 'shared pial fixture', pialContactBound: true,
+    grid: {shape, affine}, surfaces: new Map([['pial', pial]]), outlines: {}, vessels: null, tracts: [], loadMs: 0},
+    [{name: 'cortex', displayKind: 'grayMatter'}], [0, 0, 1], () => new THREE.MeshStandardMaterial());
+  const view = {scene: {shape, affine, regions: []}, removed: [], moved: []};
+  sourceScene.update({...view, sourcePialBoundaryV1: updates([[1, 3, 2, 4.5]])});
+  assert.equal(sourceScene.summary().sourcePialContact, 'shared');
+  const mesh = sourceScene.pialSourceMesh;
+  assert.equal(mesh.geometry.getAttribute('position').getZ(1), 4.5);
+  assert.equal(mesh.geometry.getAttribute('sourcePialVoxel').getZ(1), 4.0);
+  sourceScene.update({...view, sourcePialBoundaryV1: {...packet, ownersSha256: 'foreign'}});
+  assert.equal(sourceScene.summary().sourcePialContact, 'unknown');
+  assert.equal(mesh.geometry.getAttribute('position').getZ(1), 4.0);
+  sourceScene.dispose();
+});
