@@ -287,10 +287,22 @@ Renderer work no longer needs a replay (see
   varies under 2 mm of 14 % blood), the sheen is a broad gradient rather than a
   crisp lamp image, and no live state under the law can be shown yet (a state
   whose last action is the law's configure has no viewable `fluidBodiesV2`).
+- **The pial junction.** On the isolated source geometry at action 1,680, the
+  nearest pial vertex was a poor cut limit where its tangent plane missed the actual
+  registered triangle. The removal-field wall now uses the triangle distance for its
+  existing 2.5-cell pial band. At the 1,270 paired near-pia wall-edge crossings,
+  distance to the triangulated pia fell from 0.043 to 0.007 mm at p95, with identical
+  cut-wall vertices and scalar fields. Matched oblique 12 mm microscope captures at
+  1440 × 900 and 1050 × 720 showed smaller rim slivers and preserved the coarse
+  ledges. The worker benchmark on eight changed chunks measured 22–27 ms more
+  attribute work for the triangle distance. The liquid discrepancy is deeper in the
+  cavity. An isolated reconstruction placed 141.74 of 144.30 residual mm³ at least
+  5 mm from the pia. Rounding at the pre-field whole-cell cut and the difference
+  between raster vacancy and continuously displaced tissue remain evidence limits.
+  See the isolated geometry and receipts at `qc/engine-continuation-20261201/junction/`
+  on the [optional drive](local-storage-ledger.md).
 - **Earlier passes.** The burr hole joins the rim as a pointed notch (the
-  engine records no perforator circle); a few teeth remain on the pial edge at
-  the cavity mouth (the gap between the pial clip and the wall keep is the next
-  hypothesis); the lifted flap edge is not yet checked in stills.
+  engine records no perforator circle). The lifted flap edge is not yet checked in stills.
 - Wet and controlled stills must be distinguishable without captions before any
   film is made. Not met: after pass 3 they differ less (top view: 4.1 % of
   pixels by more than 10 levels, 6.9 % after pass 2), because the darker pool

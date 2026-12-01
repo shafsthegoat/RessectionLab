@@ -10,6 +10,7 @@ import {OPENING_CELLS, OPENING_PIA_DEPTH, SDF_CLAMP, RemovalFieldWall, type Chun
 import {bleedingFilms, type OozeSite} from './cavityWallFinish.ts';
 import {TissueClassField, wallTissueAttributes} from './cavityTissue.ts';
 import {halfClipValues} from './fieldWallGeometry.ts';
+import {PialDepthIndex} from './pialDepthIndex.ts';
 import type {Shape3} from './coordinates';
 
 export interface FieldCoreInit {
@@ -21,7 +22,7 @@ export interface FieldCoreInit {
   vesselIds: number[];
   /** The engine's regions: the wall's tissue identity is read from their labels (`cavityTissue.ts`). */
   regions: Array<{id: number; name: string; material: string}>;
-  pial: {positions: Float32Array; normals: Float32Array} | null;
+  pial: {positions: Float32Array; normals: Float32Array; triangles?: Uint32Array} | null;
   outward: [number, number, number];
   /** Grid spacing (mm). */
   spacing: number;
@@ -68,6 +69,7 @@ export class FieldWallCore {
   private readonly openingCount = new Map<number, number>();
   private readonly opening = new Set<number>();
   private readonly pialIndex: PointIndex | null;
+  private pialDepth?: PialDepthIndex;
   private sites: OozeSite[] = [];
   private down: number[] = [0, 0, -1];
   constructor(init: FieldCoreInit) {
@@ -170,12 +172,17 @@ export class FieldWallCore {
       const px = positions[3 * v], py = positions[3 * v + 1], pz = positions[3 * v + 2];
       const qx = normals[3 * v], qy = normals[3 * v + 1], qz = normals[3 * v + 2];
       lighting[3 * v] = -qx; lighting[3 * v + 1] = -qy; lighting[3 * v + 2] = -qz;
-      // Signed depth under the nearest registered pial vertex, along its normal (`cavityWallKeep`, probe 0).
+      // Keep the existing near-pia admission, then measure against the registered triangle surface.
+      // The same removal field still clips the pia and supplies the wall's positions.
       if (this.pialIndex && pial) {
         const i = this.pialIndex.nearest(px, py, pz, 2.5);
         if (i >= 0) {
+          if (!this.pialDepth && pial.triangles?.length) {
+            this.pialDepth = new PialDepthIndex(pial.positions, pial.normals, pial.triangles);
+          }
           const nx_ = pial.normals[3 * i], ny_ = pial.normals[3 * i + 1], nz_ = pial.normals[3 * i + 2], len = Math.hypot(nx_, ny_, nz_) || 1;
-          keep[v] = ((pial.positions[3 * i] - px) * nx_ + (pial.positions[3 * i + 1] - py) * ny_ + (pial.positions[3 * i + 2] - pz) * nz_) / len;
+          keep[v] = this.pialDepth?.depth(px, py, pz, 2.5) ??
+            ((pial.positions[3 * i] - px) * nx_ + (pial.positions[3 * i + 1] - py) * ny_ + (pial.positions[3 * i + 2] - pz) * nz_) / len;
         }
       }
       if (keep[v] >= 4) {

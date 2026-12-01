@@ -263,7 +263,11 @@ count and pick:
   `WHOLE_CELL_SIGMA`), so they keep today's look and its up-to-half-cell departure. The open space over
   the cut is the sub-sample cross-section carried out along the exterior normal (`OPENING_REACH`), not
   whole cells. The source surfaces are clipped by the same signed distance (`fieldClipVolume`, value
-  0.5 + φ/12), so the pial edge meets the wall. The open space over the cut reaches `OPENING_CELLS` (3)
+  0.5 + φ/12). Inside the existing 2.5-cell pia probe band, the wall ends at the signed distance to the
+  nearest registered pial triangle, evaluated in voxel rest coordinates (`pialDepthIndex.ts`). The same source
+  triangles supply the pial surface. The wall worker reuses one triangle index. Open or ambiguous nearest
+  features keep the previous vertex probe, and distant cut caps keep their original support rule. The open
+  space over the cut reaches `OPENING_CELLS` (3)
   over the removed cells through non-tissue cells, up to `OPENING_PIA_DEPTH` (2.5) cells under the pia: at
   1.5 and 0.5 it stopped short of pia registered 1–3 mm above a sulcal gap over removed tumour, and those
   pial patches were drawn as pale capsules at the mouth. Arachnoid islands under `ARACHNOID_ISLAND_MM2` left
@@ -355,8 +359,11 @@ count and pick:
   current cells, all vacant in `sourceVacancyV1`. Of those cells, 590 overlap original tissue labels outside the
   source removal set. At 64 quarter-cell samples per wet cell, weighted by the recorded cell fill, 698.25 mm³
   intersected the rest-space cut and 1,152.45 mm³ intersected the displayed, displaced cut. The remaining 144.18
-  mm³ reflects disagreement between the whole-cell fluid inventory and the continuously drawn cut; the renderer
-  leaves the recorded surface level alone. See the frozen receipts under `qc/engine-continuation-20261201/liquid/`
+  mm³ reflects disagreement between the whole-cell fluid inventory and the continuously drawn cut. An isolated
+  reconstruction measured 144.30 mm³ residual, with 141.74 mm³ at least 5 mm from the source pia. Inverse mapping
+  places 98.40 mm³ in cells removed before the sub-cell field and 45.90 mm³ in labelled, unremoved rest cells.
+  The old cuts provide cell boundaries and no finer geometry. The liquid level comes from the recorded state.
+  See the frozen receipts under `qc/engine-continuation-20261201/liquid/` and `junction/`
   on the [optional drive](../../../docs/local-storage-ledger.md). Bodies of a few drops
   (`LEVEL_FILM_MAX_MM3`) and unsettled half-empty wall deposits are not levels: their cells, and every recorded
   inflow cell, go to the wall's liquid film (`SurgicalWetting`, below). A level change is a uniform; a new cell

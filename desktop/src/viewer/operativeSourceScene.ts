@@ -2181,7 +2181,8 @@ export class OperativeSourceScene {
     if (!this.fieldWall) {
       const pia = this.voxel.get('pial');
       const init: FieldCoreInit = {shape: this.shape, n, owner, brainIds: [...this.brainRegions], vesselIds: [...this.vesselRegions],
-        regions: regions.map(r => ({id: r.id, name: r.name, material: r.material})), pial: pia ? {positions: pia.positions, normals: pia.normals} : null,
+        regions: regions.map(r => ({id: r.id, name: r.name, material: r.material})),
+        pial: pia ? {...pia, triangles: this.surfaces.get('pial')?.triangles} : null,
         outward: [...this.outwardVoxel] as [number, number, number], spacing: Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1};
       this.fieldWall = {n, owner, regions, backend: fieldBackend(init, (seq, result) => this.applyField(seq, result)),
         gpu: new FieldWallGeometry({ownerNormal: 3, cavityDepth: 1, cavityOpen: 1, cavityKeep: 1, wallTint: 3, wallTissue: 4, bloodFilm: 1, clotFilm: 1}),
