@@ -268,15 +268,65 @@ with the dura still held. All 25 actions passed the engine guards
 and the last state was
 `sha256:914de7d0115fa6d4ef8a2883a0662043faa4fd96908adf0a212f0efea253a320`.
 `CTRL_1686-C01-pilot-neg110/stationary-dura-regrasp-preview.json`
-contains the actions and state IDs. A retaining stay, supported
-release, corticotomy and first resection remain unverified.
+contains the actions and state IDs.
+
+The resumed guarded episode re-executed all 25 actions with matching
+preview and recorded IDs. The original anchor site admitted the retaining
+stay. The supported release at action 237 was
+`sha256:9fb5def2e1f36b84e192c2baf4606f2f9d6419ba8db9ff3a22545a6c5e8fdeb3`.
+It saved `dura-open` after withdrawing the forceps at action 238, state
+`sha256:83c1d02c015d8efd966c1cda3ad6fd473fa80f8a6d995ecb8ee0f9d6724eab47`.
+
+The operator's observed plan selected superficial rim decompression.
+Its anatomical buffers excluded the assessed central route. One repeat
+survey required reassessment. The following survey found the two sampled
+columns stable over 5.05 simulated seconds. The revised observation put
+the shallow lesion entry at `[1,1,−21.5]` mm in the table frame, 2 mm
+below the sampled cortical surface. Navigation and modeled stimulation
+preceded cutting. The evidence for local patient function, completeness
+of the estimated vascular and tract anatomy, and registration accuracy
+remains unknown.
+
+The corticotomy and first aspiration strokes completed at `after-cusa`,
+action 284, state
+`sha256:6d67e05df92f64a7c5f0e8ccfa8dc97cacee0e6ec27bb103d428c2dcc67809c0`.
+The simulator's debrief counts 22 mm³ of whole-cell generated tumour
+removal and 33 mm³ of additional whole-cell non-target removal after
+the `dura-open` checkpoint. The sub-cell debrief reports 82.13 mm³ of
+total tissue removed in the four powered strokes, with zero removed
+outside their declared tool margins. The earlier geometric prediction of
+0 mm³ was for the fixed axial entry. These actions used the observed
+superficial rim route chosen in the opened field.
+
+The staged operator re-registered at action 319 using 247 sampled
+cortical columns and estimated 2 mm of surface sag. It then worked
+13 lines in the first corridor stage. Two visible field observations
+after suction and wet bipolar measured fluid return of 1.19 and
+4.27 mm³ per 20 s. The operator recorded persistent slow ooze and the
+accepted assessment was `continue / planned-accessible-tissue`.
+Covered and deeper bleeding remain unknown. The demonstration stopped
+at its configured first stage, `corridor-opened`, action 476, state
+`sha256:1f2ba761ff7ea0d417f8b81f0a22716b9e632391b0951b45a5b2a2897206b540`.
+The package and its complete trace are in
+`CTRL_1686-C01-pilot-neg110/stationary-dura-resume/`.
+
+At that checkpoint, the simulator's whole-cell ledger counted
+103 mm³ of generated tumour removal and an additional 104 mm³ of
+non-target removal since `dura-open`. The sub-cell debrief counted
+296.141 mm³ of total tissue removal in treatment, with zero beyond
+the declared tool margins. These are simulated measurements on this
+exploratory arm. The frozen C22 selection still lacks a guarded
+opening and treatment record.
 
 The CTRL_1686 guarded attempts and the CTRL_0933 failure reproduction
 used 559.4 s of measured engine-job wall time through the incised-dura
 bound. This includes the refused attempts and held-flap continuations.
+The separate guarded dural continuation took 224.1 s through the
+first-stage checkpoint. The total measured engine-job wall time was
+783.5 s through that checkpoint.
 The two frozen geometry tables used 250.3 s separately. Exploratory
 geometry screens and the scratch fold are separate receipts. The
-complete secondary-arm trace still needs an intact-source action-ID
+completed first-stage trace awaits its intact-source action-ID
 check. The data drive holds the checkpoint-bound continuation as
 `run-1686-C01-incised-dura-resume.sh` and the intact-source checker as
 `run-1686-C01-cold-oracle.sh PACKAGE`.

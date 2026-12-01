@@ -33,6 +33,8 @@ def screen_guarded_course(scene, course, *, feed_mm=.03, seating_only=False, occ
     During the kerf, credit reachable cutter stock after each sample. The
     guard must already clear at that sample. The engine decides actual
     feed and dwell, including contact duration and incomplete removal.
+    The full-course result counts declared bone seam edges whose outer
+    cell remains after ideal clearance.
     """
     exposure = scene.properties['operativeExposureV1']
     bodies = exposure['bodies']

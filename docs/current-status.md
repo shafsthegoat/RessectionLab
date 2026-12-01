@@ -104,7 +104,7 @@ this section summarises it.
   raster geometry, and the renderer draws deep grey matter, cerebellum and brainstem from cells.
 - Patient-specific constitutive parameters, vessel anchoring and injury calibration remain unknown. The local hex model has
   been tested on a registered head and on generated controls.
-- On the second head, CTRL_1686, the engine completed a craniotomy, parked the flap on the three-point rest and incised the dura. Its fixed-roll reflection lost registered contact at action 212. The planned route comparisons and actual procedure endpoints are in the
+- On the second head, CTRL_1686, the operator parked the flap, secured the dura at 100° of reflection and reached a superficial tumour sector. At action 476 the first treatment stage had removed 103 mm³ of generated tumour and 104 mm³ of additional non-target tissue on the whole-cell ledger. Slow ooze persisted and deeper wall findings remained unknown. The route comparisons and procedure receipts are in the
   [frozen access experiment](../artifacts/access-planning-v1/RESULT.md).
 
 **Owner decisions, November 30, 2026.**
