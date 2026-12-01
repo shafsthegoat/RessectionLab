@@ -4,9 +4,12 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
+from resectionlab import reference_paths
 from resectionlab import surgical_cusa_v4 as cusa
 from resectionlab import surgical_removal_field as removal
 from resectionlab import surgical_tissue_mechanics_v3 as mechanics
+from resectionlab import surgical_world_clock as clock
+from resectionlab import surgical_world_state as world
 from resectionlab.surgical_engine import SurgicalEngine
 from resectionlab.surgical_rollback_journal import Journal
 from resectionlab.surgical_scene import SurgicalScene
@@ -161,3 +164,37 @@ def test_tetrahedra_keep_interior_contacts_and_exclude_empty_corners():
     outside = np.array([.8, .8, .8])
     assert removal._tetrahedron_contact(outside, outside, tetrahedra, .01).tolist() == [False]
     assert removal._tetrahedron_contact(outside, inside, tetrahedra, 0.).tolist() == [True]
+
+
+def test_cut_owner_patch_follows_read_only_scopes(coupon, monkeypatch):
+    engine, source = coupon
+    engine.state[clock.FIELD] = {}
+    old = np.array([4.375, 4.375, 4.375])
+    moved = old + [.35, 0., 0.]
+    queries = [(old, old, .04), (moved, moved, .04)]
+    calls = []
+    lookup = mechanics.cut_transport
+
+    def counted(e):
+        calls.append(e.state)
+        return lookup(e)
+
+    monkeypatch.setattr(mechanics, 'cut_transport', counted)
+    with world.unchanged_world(engine):
+        assert engine.touched_many(queries) == ([], [source])
+        assert len(calls) == 1
+        fork = engine.fork()
+        fork.state['testCutOffsetMm'] = 0.
+        with world.unchanged_world(fork):
+            assert fork.touched_many(queries) == ([source], [])
+        assert len(calls) == 2
+        assert engine.touched_many(queries) == ([], [source])
+        assert len(calls) == 2
+        world.release(engine)
+        engine.state['testCutOffsetMm'] = 0.
+        assert engine.touched_many(queries) == ([source], [])
+        assert len(calls) == 4
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'cut-owner-patch'}))
+    with world.unchanged_world(engine):
+        assert engine.touched_many(queries) == ([source], [])
+        assert len(calls) == 6

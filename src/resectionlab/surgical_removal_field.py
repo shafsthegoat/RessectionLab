@@ -48,6 +48,7 @@ import math
 
 import numpy as np
 
+from . import reference_paths
 from .surgical_occupancy import values_many
 
 PROPERTY = 'removalFieldV1'
@@ -588,16 +589,12 @@ def _source_indices(shape, sources):
     return np.column_stack(np.unravel_index(sources, shape))
 
 
-def _cut_transport(engine, field, a, b, radius, *, edited_only=True):
-    """Admit retained V3 owners. Contact replacement stays near the edited cut."""
+def _cut_owner_patch(engine, field, edited_only):
     from . import surgical_tissue_mechanics_v3 as mechanics
 
-    empty = np.empty(0, dtype=np.int64)
-    if not mechanics.cut_transport_enabled(engine) or (edited_only and not (field['cells'] or field['emptied'])):
-        return None, empty, empty
     transport = mechanics.cut_transport(engine)
     if transport is None or not len(transport.owner_ids):
-        return None, empty, empty
+        return None, np.empty(0, dtype=np.int64)
     patch = np.asarray(transport.owner_ids)
     if edited_only:
         from scipy.spatial import cKDTree
@@ -610,8 +607,28 @@ def _cut_transport(engine, field, a, b, radius, *, edited_only=True):
             previous = engine._cut_transport_edits = key, cKDTree(_source_indices(shape, edits))
         distance, _ = previous[1].query(_source_indices(shape, patch), p=np.inf, distance_upper_bound=1.0000001)
         patch = patch[np.isfinite(distance)]
+    return transport, patch
+
+
+def _cut_transport(engine, field, a, b, radius, *, edited_only=True):
+    """Admit retained V3 owners. Every capsule checks its own motion-expanded cover."""
+    from . import surgical_tissue_mechanics_v3 as mechanics
+
+    if not mechanics.cut_transport_enabled(engine) or (edited_only and not (field['cells'] or field['emptied'])):
+        empty = np.empty(0, dtype=np.int64)
+        return None, empty, empty
+    pin = engine.__dict__.get('_occupancy_pin')
+    if (edited_only and pin is not None and pin.state is engine.state
+            and not reference_paths.use_reference('cut-owner-patch')):
+        # Topology, positions and removed sub-samples are constant until the
+        # end of this query scope or its first call to injury admission.
+        if pin.edited_cut is None:
+            pin.edited_cut = _cut_owner_patch(engine, field, True)
+        transport, patch = pin.edited_cut
+    else:
+        transport, patch = _cut_owner_patch(engine, field, edited_only)
     if not len(patch):
-        return transport, patch, empty
+        return transport, patch, patch
     cover = engine.cells(a, b, radius + transport.motion_bound_mm + 1e-6)
     return transport, patch, np.intersect1d(patch, cover)
 

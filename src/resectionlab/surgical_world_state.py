@@ -52,6 +52,7 @@ display trace, a non-3-D grid, no extension) takes the reference path.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 import hashlib
 from importlib import import_module
 from importlib.util import find_spec
@@ -182,6 +183,14 @@ def tables(scene):
 PIN = 'occupancy-scope'
 
 
+@dataclass(slots=True)
+class _WorldPin:
+    """Derived query results for one read-only scope. Releasing the state invalidates all of them."""
+    state: dict | None
+    owner: object = None
+    edited_cut: tuple | None = None
+
+
 @contextmanager
 def unchanged_world(engine):
     """Scope in which the engine's occupancy inputs cannot change: one keyed owner answers every query.
@@ -199,11 +208,11 @@ def unchanged_world(engine):
     """
     previous = engine.__dict__.get('_occupancy_pin')
     if (not active(engine) or reference_paths.use_reference(PIN)
-            or (previous is not None and previous[0] is engine.state)):
+            or (previous is not None and previous.state is engine.state)):
         yield
         return
     # A pin copied with an engine fork names the parent's state and is inert here.
-    engine.__dict__['_occupancy_pin'] = [engine.state, None]
+    engine.__dict__['_occupancy_pin'] = _WorldPin(engine.state)
     _counters['scopes'] += 1
     try:
         yield
@@ -218,7 +227,7 @@ def release(engine):
     """End the current unchanged-world scope's pin (a writer is about to run inside it)."""
     pin = engine.__dict__.get('_occupancy_pin')
     if pin is not None:
-        pin[0] = None
+        pin.state = None
 
 
 def owner_tag(owner):

@@ -1121,12 +1121,12 @@ class SurgicalEngine:
         # only) pins the first owner built inside it to this exact state object;
         # no writer runs inside such a scope, so the owner stays the keyed one.
         pin = self.__dict__.get('_occupancy_pin')
-        if pin is not None and pin[0] is self.state:
-            if pin[1] is None:
-                pin[1] = self._keyed_occupancy()
-            elif _occupancy_pin_verify[0] and self._keyed_occupancy() is not pin[1]:
+        if pin is not None and pin.state is self.state:
+            if pin.owner is None:
+                pin.owner = self._keyed_occupancy()
+            elif _occupancy_pin_verify[0] and self._keyed_occupancy() is not pin.owner:
                 raise RuntimeError('OCCUPANCY_PIN_STALE')
-            return pin[1]
+            return pin.owner
         return self._keyed_occupancy()
 
     def _keyed_occupancy(self):
