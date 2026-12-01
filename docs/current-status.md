@@ -6,7 +6,7 @@ retire obsolete code/docs/artifacts, and archive useful history outside the trac
 The maintained application is Electron/React/TypeScript with the Python engine,
 an optional compiled C++ backend and, since November 30, 2026, a second optional
 extension for the revision-2 world tick. The next section describes the
-real-time engine work of November 30. The rest of this overview was written on
+real-time engine work of November 30 and its December 1 continuation. The rest of this overview was written on
 November 21, 2026: that tree combined the November 16 structure-aware harm and
 canonical endpoint work (`b80d2e9e`, PR #20), repository cleanup and archive
 restoration support, and the completed
@@ -45,10 +45,12 @@ study keeps eight synthetic targets separate from its healthy anatomy.
 
 Branch `shaf/the-game-engine-branch` (about 90 commits after `84309f3e`) works toward real-time simulator
 infrastructure on the paused CTRL_1277 operation: an acquired healthy head with a generated tumour and estimated
-skull, cortex, vessels and tracts. Every measurement is from one Apple M2 Pro on this one head. It is a research
+skull, cortex, vessels and tracts. The timed interactive workloads use one Apple M2 Pro and CTRL_1277. The separate access experiment also uses CTRL_1686. It is a research
 prototype, not a medical device. The authoritative statement of what is met is the
 [exit-gates table](operative-rehearsal-resume.md#exit-gates-for-the-engine-speed-and-real-time-work-set-november-30-2026);
 this section summarises it.
+
+**December 1.** The practice pad now steers an instrument in the camera plane, through depth and in rotation while the user applies it. Matched films and stills at both window sizes show a cut on the exposed CTRL_1277 cavity wall and fluid leaving under Frazier suction. The two initial CUSA gestures measured 22–23 FPS and 18–19 physical ticks per wall second. A later pair with the same 100 ms quantum measured 16–18 physical ticks per wall second. Input and geometry latency remain open. On a separate registered full-head episode the Frazier acquired cortical tissue, loaded it and released it under local hex mechanics. A 0.5 mm withdrawal moved the held cortical owner by 0.146 mm. The initial desktop grip films put the shaft in front of the measured tissue. In five additional frozen camera views a neighboring wall surface obscured it. The shared pial boundary and hex law are explicit episode declarations. [Desktop gesture measurements](rehearsal-performance.md#direct-live-manipulation-on-the-stage-6-recording-december-1) · [Local tissue mechanics](surgical-physics-v2.md#tissue-mechanics-revision-3) · [Shared source pia](../desktop/src/viewer/README.md#shared-source-pial-contact)
 
 **What exists.** Unless marked opt-in, the recorded laws are unchanged and every recorded state id is reproduced.
 - Bit-exact speedups of the reference law (engine-speed batches 1, 2 and 3a). Each replaced path stays selectable
@@ -84,7 +86,7 @@ this section summarises it.
   110.8 → 12.0 s (9.26×) ([table](rehearsal-performance.md#clean-final-comparison-of-the-reference-law-november-30)).
 - Stepping revision 2 at 40 Hz, headless, is a different stepping law: 1.12–1.73 simulated seconds per wall second
   on B–E. Under the legacy law C, D and E run at 0.30–0.56.
-- The live loop in the hidden desktop runs 35–38 world ticks per wall second and 0.88–0.94 simulated seconds per
+- The November 30 held-step workload in the hidden desktop ran 35–38 world ticks per wall second and 0.88–0.94 simulated seconds per
   wall second, at 64–83 fps. Every state the loop sends is shown, with 12–13 ms renderer admission.
 - On the 459-action package, a warm bridge open takes 4.89–5.24 s. Segmented verification takes 157–205 s with
   five workers, against 768 s sequentially.
@@ -96,13 +98,14 @@ this section summarises it.
   is 39 / 82 ms (median / p95).
 - No pre-change latency baseline exists.
 - On one liquid-heavy frozen state the GPU p95 is 13.4 ms, against the 12 ms target.
-- Full cold verification of the 1,897-action recording has not run; its estimate is 35–55 minutes.
-- Visual fidelity: terraces remain where cells were removed whole before the field was declared. The cortex is drawn
-  about 1.9 mm (p95) from the collision surface. The drawn liquid volume differs from the recorded volume. Deep grey
-  matter, cerebellum and brainstem are still drawn from cells.
-- The hex continuum is not built. The lattice law it would replace was measured 54–61% in error against the
-  repository's reference.
-- Sub-cell carving has not been shown live, and no held-out second head has been run.
+- The first segmented cold run exceeded the 15-minute limit. It signed the intact chain through action 500 before it stopped.
+- Whole-cell cuts made before the removal-field declaration retain terraces. The legacy raster missed the source cortex by about
+  1.9 mm at p95. The registered pial law uses the source triangles for intact contact. Cut-wall contact and liquid still depend on
+  raster geometry, and the renderer draws deep grey matter, cerebellum and brainstem from cells.
+- Patient-specific constitutive parameters, vessel anchoring and injury calibration remain unknown. The local hex model has
+  been tested on a registered head and on generated controls.
+- On the second head, CTRL_1686, the engine completed a craniotomy, parked the flap on the three-point rest and incised the dura. Its fixed-roll reflection lost registered contact at action 212. The planned route comparisons and actual procedure endpoints are in the
+  [frozen access experiment](../artifacts/access-planning-v1/RESULT.md).
 
 **Owner decisions, November 30, 2026.**
 - This goal is real-time simulator infrastructure, with no RL training.
@@ -121,7 +124,7 @@ four hours. The engine-speed prerequisite of the [resume guide](operative-rehear
 is only partly met (see the section above):
 - the warm open is under 10 s on the 459-action package;
 - the reference law is 5× faster or more on C, D and E, but not on A or B;
-- the full cold verification of the 1,897-action recording has not been run.
+- the first segmented verification signed 500 actions from intact before stopping above the cold-time limit.
 
 The operation has ended in honest closure refusals twice. Both runs stopped resection at about 23 percent for limited
 exposure through the corticotomy, and the readiness law refused closure on observable criteria:

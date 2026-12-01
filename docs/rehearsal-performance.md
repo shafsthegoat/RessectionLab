@@ -1432,6 +1432,98 @@ Replay a captured gesture with the same source checkpoint. Supply `--source` if 
   --output "$live/steer-1440-final/action-oracle-repeat.json"
 ```
 
+#### Same-build repeat with frame capture off
+
+The later 100 ms repeats left capture off during both gestures. Both sizes used the same renderer bundle
+(`index-Cck0BFRt.js`, SHA-256 prefix `6423de518b16`), engine and native extension digests, and implementation
+fingerprint `f23c655d15a4be9b222fe2723ef86f9800e4ef41ba77295ce9d2b52abc85e056`. The normal-size repeat is
+`steer-quantum-ab/arm-100-1/live.json` and the compact repeat is `steer-1050-clean/live.json` in the same HDD
+directory. `clean-production-summary.json` has both repeats. Raw receipt SHA-256 values are
+`980d68204b6f881bd4324f61d3f719a7e64613ca4cfefb2b5382e3ac69ca8ecf` and
+`77085adc165bfa6361fc9c36bcc3a8340989978ba7726c9fa14786cb762d04e0`, respectively.
+
+| Clean repeat | CUSA first direction p50 / p95 (ms) | CUSA FPS / ticks per wall s | CUSA sent and fenced | Frazier settled apply (ms, one press) | Frazier FPS / ticks per wall s | Frazier sim s / wall s | Frazier sent and fenced | Frazier liquid change (mm³) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1440 × 900 | 232 / 627 | 22.57 / 16.25 | 17 / 17 | 333 | 9.98 / 36.84 | 2.40 / 2.61 | 10 / 10 | −15.76 |
+| 1050 × 720 | 185 / 566 | 21.91 / 18.42 | 17 / 17 | 202 | 12.79 / 38.90 | 2.50 / 2.57 | 13 / 13 | −15.73 |
+
+CUSA removed 853 and 1,070 sub-samples and cleared 6 and 10 whole cells, respectively. Frazier passed 30
+world ticks per wall second at both sizes. The end-to-end simulated-to-wall rates were 0.92 and 0.97.
+The compact repeat exited cleanly after writing the receipt.
+
+#### 100, 50 and 25 ms steering intervals
+
+The 1440 × 900 trial used the same production renderer, engine module bytes, 40 Hz world clock,
+and CUSA starting state for each interval. It ran one pass per interval with capture off during each gesture.
+The harness revision changed after 100 ms to add separate Frazier grip recording. The CUSA input sequence
+and its starting state matched across all three passes. Eight trusted movement inputs per pass supplied
+the timing rows. Space apply has its own row in the receipts. The nearest-rank p95 in each column is the
+largest of the eight observations. The original capture timestamps time the commit and GPU fences.
+Exact replay provides the before and after tool poses that identify the first in-direction commit,
+including states that the renderer coalesced.
+
+| Quantum | First sample p50 / p95 (ms) | First directional commit p50 / p95 (ms) | First directional GPU fence p50 / p95 (ms) | Crosses pre-input pose p50 / p95 (ms) | CUSA world ticks per wall s | CUSA states sent and fenced | CUSA removed sub-samples |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 ms | 6 / 242 | 99 / 371 | 183 / 627 | 183 / 938 | 16.25 | 17 / 17 | 853 |
+| 50 ms | 5 / 117 | 63 / 194 | 152 / 800 | 152 / 960 | 13.65 | 17 / 17 | 1,147 |
+| 25 ms | 5 / 213 | 52 / 267 | 132 / 577 | 132 / 1,207 | 8.30 | 20 / 20 | 820 |
+
+The shorter intervals reduced the median movement response. The single reversal took longer to cross
+the earlier visible pose at both shorter intervals, and physical updates per wall second fell. The desktop
+keeps the 100 ms default. The verified suffix shared four ordinary setup actions and matched all 43, 32
+and 39 live quanta, including the separate Frazier run at 100 ms. At 27, 17 and 20 GPU-fenced states it
+also matched the tool pose, removal counts and liquid quantities at display precision. The replay records
+both whole-package fingerprints and the matching engine module hashes. The source checkpoint's earlier
+history remains unverified by this suffix replay. The raw receipts, exact replay script and checksums are
+in `qc/engine-continuation-20261201/live/steer-quantum-ab/`. `ab-comparison.json` links each movement to its
+first matching committed and displayed state IDs.
+
+Four capture-off 100 ms reversals reached the key listener within 0.3 ms and the mailbox within 13.9–24.8 ms.
+The first reverse samples started 27.5–242.4 ms after the keydown. In the wide same-build arm the sidecar
+sampled an older forward request after the keydown but before the new request arrived. That ordinary move
+advanced the tip 0.5 mm and took 226 ms. In the other three runs the reverse request arrived before the
+next engine sample. The two compact runs still took 426 and 442 ms from the first reverse commit to the
+first directional fence. The preceding sent cut state was admitted in each case, and three reverse states
+coalesced while it was pending. `reversal-latency.json` records the mailbox and state timestamps.
+
+#### Full-head Frazier grip and release
+
+The grip verifier used `mechanics-full-head/registered/frazier-contact-ready-v3.ressectionlab` from the
+owner's drive. It explicitly resumed action 282 (`ee15f479…`) with the registered source surfaces, the
+40 Hz world clock, the mechanics V3 lattice and legacy liquid. The right Frazier was inactive at the
+already checked contact point. G engaged grip, one trusted wheel notch withdrew the tip 0.250 mm, and
+G keyup recorded ordinary deactivation. The first displaced fence at both sizes carried 0.070126 mm of
+recorded deformation for held source cell 1,903,397. The following stationary active quantum reached
+0.073677 mm relative to the acquired position. After another 0.10 simulated seconds the released vector
+was [−0.023626, −0.006735, −0.023264] mm RAS, with a residual change of 0.008991 mm relative to acquisition.
+The terminal state had vacuum off and no held source cells.
+
+| Viewport | Sent and fenced (skipped) | Simulated s / wall s | G-down → activation fence (ms) | Wheel → first directed fence (ms) | G-up → neutral fence (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1440 × 900 | 6 / 6 (1) | 0.70 / 4.77 | 1,109 | 1,758 | 1,250 |
+| 1050 × 720 | 6 / 6 (0) | 0.60 / 5.07 | 1,199 | 1,912 | 1,397 |
+
+These filmed arms include capture overhead. The loaded full-window still shows keyboard focus on the pad,
+one held source cell, and the operative-field grip indication. The focused optical camera is identical at
+acquisition, load and release. The held and released comparison stills also have identical accepted tool
+position and orientation. The registered owner triangle projects behind the gray shaft in both comparisons.
+A neighborhood mask excluding gray shaft pixels and their three-pixel margin finds 53 and 29 material
+pixels changing by at least eight channel levels at normal and compact size. Those changes are outside
+the projected owner triangle and the films provide no direct view of that owner's displacement.
+
+Receipts, decoded frame sequences, `grip.mp4`, and the loaded and released stills are in
+`qc/engine-continuation-20261201/live/full-head-grip-{1440x900,1050x720}/` on the owner's drive.
+`grip-fixed-pose-pixel-check.json` gives the camera projection and mask counts. The optical alternatives
+in `grip-oblique-camera-candidates.json` are ranked by clearance from the same loaded tool geometry.
+The production viewer then opened the exact loaded fence (`b655dace…`) in the frozen optics harness.
+Each of five tool-clear oblique views first hit neighboring cavity owner 1,928,447, 0.266–0.323 mm
+in front of the held owner's witness. `frozen-grip-optics/loaded/witness-rays.json` records the actual
+displayed surface intersections.
+The two `action-oracle.json` receipts independently replayed seven and six live quanta from the exact
+embedded checkpoint. Each matched all six fenced views, including held source indices, projected deformation
+vectors, the released vector and the inactive neutral terminal. The terminal ordinary action is pathless
+deactivation of the owned hand, even when the release revision has no target.
+
 ### EDEN1277 operative material queries on November 28
 
 Opening moves the scalp, bone flap and dura. The CUSA and suction need to

@@ -118,6 +118,10 @@ declared, assumed-research truth distribution. The table retains all five
 gravity choices for every geometry. See `table-1686-final/TABLE.md` and
 `candidates.json` on the data drive.
 
+The projection candidates C03, C06 and C12 reach 10,000 mm³ in the fine
+geometric pass. Their projected corticotomies lie outside the staged
+operator's supported axial-cone openings.
+
 C22 is the shallowest-point axis with a 22 mm craniotomy radius, a 4 mm
 dural margin, a modeled axis-entry cone, and the entry uppermost. C22 and
 C28 had the largest straight reach among the axial-cone candidates on
@@ -131,15 +135,18 @@ dependent 300 mm³ pool under any sampled gravity. These figures limit the
 interpretation of the initial-opening demonstration.
 
 In the privileged sensitivity calculation for C22, estimated lesion
-removal was 2,376 mm³ at the median and 1,288 mm³ in the least-removal
-draw. Estimated non-target removal was 943 mm³ at the median and
+removal was 2,375.5 mm³ at the median and 1,288 mm³ in the least-removal
+draw. Estimated non-target removal was 942.5 mm³ at the median and
 1,375 mm³ in the highest-removal draw. Nominal straight and angled-tool
 figures are geometric access measurements. The 8 mm angled-tip model
 upper bound was 8,581 mm³ and represents a hypothetical tool.
 
 The intact C22 build succeeded, but its guarded craniotome had no
 interpolated footplate course that cleared the sampled inner table
-and dura from its pilot. The pilot lies 29 mm below the table origin.
+and dura from its pilot. Its 720 nominal circular samples each have
+a local opening of at least 0.28 mm. The fitted course must satisfy
+the interpolated leads and chords continuously between commanded poses.
+The pilot lies 29 mm below the table origin.
 No engine actions were submitted on C22. The fallback, C40, is the
 long-axis entry with the same 22 mm bone radius and 4 mm dural margin.
 It passed the geometric fit and stock checks with 513 poses on its own
@@ -169,11 +176,15 @@ The two witnesses are `CTRL_1686-C40/opening/last-accepted-126.json`
 and `CTRL_1686-C40/reseat/last-accepted-125.json`.
 
 The +50° C40 pilot geometry clears the modeled full-tool deployment
-sweep on the reflected-scalp checkpoint. The full kerf still sweeps
-three fixed vein-estimate cells at 0.03 mm sampling. Two of those
+sweep on the reflected-scalp checkpoint after ideal clearance of its
+declared port. The axial burr leaves two guard-contacting cells in that
+port. The tested extra full-drill sweep intersects 15 working-bone cells
+outside the new port. The full kerf sweeps three fixed vein-estimate
+cells at 0.03 mm sampling. Two of those
 contacts have no clear height among the samples inside their
-footplate windows (64 and 14 heights tested, respectively). The
-alternate pilot was screened in geometry only.
+footplate windows (64 and 14 heights tested, respectively). They lie at
+table coordinates `[−4,−24,−10]` and `[0,−24,−12]` mm. The alternate
+pilot was screened in geometry only.
 
 C28 stopped during scene preparation because its fixed 2 mm dural
 purchase neighborhood has no flap member. The same neighborhood at
@@ -248,5 +259,24 @@ Fixed-roll reflection stopped on registered grip contact at 34.17°
 and saved the held flap at action 212, state
 `sha256:c0eb177db9a0ee8fa7deab6881bc4bd5b327e7b2cea0e68c1575e9233b43ab4e`.
 A bounded scratch trial from that state passed a 30° forceps
-reorientation and 2.5° further fold. Full reflection and first
-resection remain unverified.
+reorientation and 2.5° further fold. Alternate tool angles extended
+that held grip to 39.17°. The tested angles failed before 44.17°.
+Starting again from the saved incised state, a separate scratch run
+seated the forceps actively at the same declared purchase, closed
+it while stationary, and folded in 5° increments. It reached 100°
+with the dura still held. All 25 actions passed the engine guards
+and the last state was
+`sha256:914de7d0115fa6d4ef8a2883a0662043faa4fd96908adf0a212f0efea253a320`.
+`CTRL_1686-C01-pilot-neg110/stationary-dura-regrasp-preview.json`
+contains the actions and state IDs. A retaining stay, supported
+release, corticotomy and first resection remain unverified.
+
+The CTRL_1686 guarded attempts and the CTRL_0933 failure reproduction
+used 559.4 s of measured engine-job wall time through the incised-dura
+bound. This includes the refused attempts and held-flap continuations.
+The two frozen geometry tables used 250.3 s separately. Exploratory
+geometry screens and the scratch fold are separate receipts. The
+complete secondary-arm trace still needs an intact-source action-ID
+check. The data drive holds the checkpoint-bound continuation as
+`run-1686-C01-incised-dura-resume.sh` and the intact-source checker as
+`run-1686-C01-cold-oracle.sh PACKAGE`.
