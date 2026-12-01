@@ -92,6 +92,7 @@ function SceneResearchDetails({view,preview}:{view:SurgicalView;preview:boolean}
   const source=view.scene.source,adapter=source?.adapter,physics=view.physics??view.scene.physics;
   const v2=physics?.profile?.schema==='resectionlab.tissue-physics.v2';
   const continuum=physics?.brain?.model==='resectionlab.voxel-continuum.v1';
+  const localHex=physics?.brain?.model==='tissueMechanicsV3';
   const vascular=physics?.vessel?.model==='resectionlab.vascular-graph.v1'?physics.vessel:undefined;
   const patientDerivative=adapter?.type==='native-patient-research-derivative';
   const refinement=source?.workingGridRefinement as {schema?:unknown;factor?:unknown;noNewAnatomy?:unknown}|undefined;
@@ -104,13 +105,13 @@ function SceneResearchDetails({view,preview}:{view:SurgicalView;preview:boolean}
     {adapter?.warnings?.length? <ul className="surgical-warning">{adapter.warnings.map((warning,i)=><li key={i}>{warning}</li>)}</ul>:null}
     <p className="surgical-note">Scene grid: {view.scene.resolutionMm.map(n=>+n.toFixed(3)).join(' × ')} mm · {view.scene.shape.join(' × ')} cells.</p>
     {refinement?.schema==='resectionlab.surgical-working-grid-refinement.v1'&&refinement.factor===2&&refinement.noNewAnatomy===true&&<p className="surgical-warning">Refined computational grid: each parent material cell was subdivided into eight children with the same physical bounds. The image is derived interpolation. This adds no acquired image resolution or anatomical evidence; it is a discretization study.</p>}
-    {v2&&<p className="surgical-note">{continuum?'Opted-in voxel continuum: small-gradient tissue deformation and declared stress relaxation.':'V2 research mechanics: coupled brain relaxation with an approximate volume penalty.'} {vascular?'The declared vascular graph separates compression, occlusion, transection and wound sealing.':'Work and heat based drilling and clustered bleeding retain their declared assumptions.'} Patient physiology and global perfusion are unvalidated.</p>}
+    {v2&&<p className="surgical-note">{localHex?'A local hex continuum models tissue loading and relaxation within the recorded patch.':continuum?'Opted-in voxel continuum: small-gradient tissue deformation and declared stress relaxation.':'V2 research mechanics: coupled brain relaxation with an approximate volume penalty.'} {vascular?'The declared vascular graph separates compression, occlusion, transection and wound sealing.':'Work and heat based drilling and clustered bleeding retain their declared assumptions.'} Patient physiology and global perfusion are unvalidated.</p>}
     <details><summary>Provenance, material behavior, and assumptions</summary>
       {source&&<DeclaredFields data={Object.fromEntries(Object.entries(source).filter(([key])=>key!=='adapter'))}/>}
       {adapter&&<details><summary>Source adapter and declared patient source</summary><DeclaredFields data={adapter}/></details>}
       <ul className="surgical-note">
         {mapped.has('bone')&&<li>Bone: rigid cells; {v2?'drilling accumulates work before removal and models heat generation and cooling.':'drilling and kerf cutting remove cells and produce modeled debris.'}</li>}
-        {(mapped.has('soft_tissue')||mapped.has('tumor'))&&<li>Brain / soft tissue and tumor: {continuum?'source-owned voxel elements with declared material properties, stress relaxation, cut-face separation and explicit local support. Large deformation and patient injury remain unsupported.':v2?'coupled local tissue deformation with timed relaxation after release, distinct assumed stiffness, and an approximate volume penalty.':'lattice patch displacement and compatible-tool removal; no calibrated deformation law.'}</li>}
+        {(mapped.has('soft_tissue')||mapped.has('tumor'))&&<li>Brain / soft tissue and tumor: {localHex?'A bounded hex mesh uses source tissue labels, assumed stiffness and viscoelastic relaxation. Retained, partially carved tissue contributes to the solve.':continuum?'source-owned voxel elements with declared material properties, stress relaxation, cut-face separation and explicit local support. Large deformation and patient injury remain unsupported.':v2?'coupled local tissue deformation with timed relaxation after release, distinct assumed stiffness, and an approximate volume penalty.':'lattice patch displacement and compatible-tool removal; no calibrated deformation law.'}</li>}
         {mapped.has('vessel')&&<li>Vessels: local adjacency cutting retains pieces. {vascular?'Source-bound artery, vein, sinus or uncertain edges use declared conductance, compliance and boundaries. An occluded vessel may cause modeled flow deficits without bleeding. Sealing a cut does not reconnect it.':v2?'Clustered wound outlets use assumed pressure, finite vascular reserves, and refill; the fluid budget is tracked.':physics?.capabilities?.damageTriggeredVesselWounds===true?'Declared damage-triggered wound outlets use an assumed local flow proxy.':'Damage-triggered vessel wound behavior is not declared as enabled.'} Global perfusion is unknown.</li>}
         {mapped.has('membrane')&&<li>Membranes: retained cut seams and graph separation; no fabricated physical aperture.</li>}
         {mapped.has('unknown')&&<li>Unknown material remains explicitly unmapped; no tissue behavior is inferred from its label.</li>}
@@ -122,9 +123,36 @@ function SceneResearchDetails({view,preview}:{view:SurgicalView;preview:boolean}
   </section>;
 }
 
+function LocalTissueSetup({c,disabled}:{c:SurgicalController;disabled:boolean}){
+  const [cellsPerElement,setCellsPerElement]=useState<1|2|4>(2);
+  const view=c.view, brain=view?.physics?.brain;
+  if(view?.steppingModelV1?.revision!==2 || !brain) return null;
+  const active=brain.model==='tissueMechanicsV3'?brain.declaration:undefined;
+  if(!active && (brain.assignment || brain.model==='resectionlab.voxel-continuum.v1')) return null;
+  const center=active?.centerRasMm ?? c.pose.position;
+  const location=center.map(v=>amount(v,1)).join(', ')+' mm RAS';
+  const busyTools=Object.values(view.slots).some(slot=>slot.inserted||slot.active)||Object.keys(view.holds??{}).length>0;
+  const movingLattice=Number(view.metrics.brainActiveNodes)>0||Object.keys(view.deformationModel?.velocities??{}).length>0;
+  return <details><summary>Local tissue mechanics</summary>
+    {active?<p>Hex continuum active around {location}, with a {amount(active.halfWidthMm,1)} mm half-width and {active.cellsPerElement} source {active.cellsPerElement===1?'cell':'cells'} per element edge. Tissue properties are research estimates.</p>:
+      <><p>Use the proposed tip coordinates to center a local hex continuum at {location}. The patch extends 6 mm along each source axis and uses estimated tissue properties.</p>
+        <label>Source cells per hex edge<select value={cellsPerElement} disabled={disabled} onChange={e=>setCellsPerElement(Number(e.target.value) as 1|2|4)}>
+          {[1,2,4].map(cells=><option key={cells} value={cells}>{cells}</option>)}
+        </select></label>
+        {movingLattice?<p>Start from a checkpoint with resting tissue to declare this model.</p>:
+          busyTools?<p>Withdraw both instruments and release held tissue before setup.</p>:null}
+        <button type="button" disabled={disabled||movingLattice||busyTools} onClick={()=>void c.runPracticeAction({
+          slot:c.slot,operation:'configure',duration:1,
+          tissueMechanics:{revision:3,centerRasMm:[...center],halfWidthMm:6,cellsPerElement}
+        })}>Use continuum at proposed tip</button></>}
+  </details>;
+}
+
 function MechanicsV2Details({view,preview}:{view:SurgicalView;preview:boolean}){
   const drill=view.drillingV2,brain=view.deformationModel,vessels=view.vesselsV2;
   const continuum=view.physics?.brain?.model==='resectionlab.voxel-continuum.v1'?view.physics.brain.summary:undefined;
+  const localHex=view.physics?.brain?.model==='tissueMechanicsV3';
+  const tick=localHex?view.physics?.brain?.lastTick:undefined;
   const vascular=view.physics?.vessel?.model==='resectionlab.vascular-graph.v1'?view.physics.vessel:undefined;
   const bipolar=view.physics?.bipolarThermal?.model==='resectionlab.bipolar-thermal.v1'?view.physics.bipolarThermal:undefined;
   const sum=(values:Record<string,number>|undefined)=>values?Object.values(values).reduce((a,b)=>a+b,0):undefined;
@@ -142,10 +170,16 @@ function MechanicsV2Details({view,preview}:{view:SurgicalView;preview:boolean}){
       ['Bipolar heat budget residual · J',view.metrics.bipolarHeatResidualJ],
       ['Bipolar excess temperature exposure · mm³·K·s · no injury calibration',view.metrics.bipolarExcessTemperatureVolumeTimeMm3KSeconds],
     ] as Array<[string,unknown]>:[]),
-    ['Brain elastic energy · N·mm',brain?.elasticEnergyNmm],
-    ['Active deformation cells',brain?.activeNodes??brain?.active?.length],
-    ['Maximum displacement · mm',displacement],
-    ['Maximum neighbor displacement / spacing',brain?.maxNeighborDisplacementRatio],
+    ['Brain elastic energy · N·mm',localHex?tick?.elasticEnergyNmm:brain?.elasticEnergyNmm],
+    ['Active deformation cells',localHex?view.metrics.brainActiveNodes:brain?.activeNodes??brain?.active?.length],
+    ['Maximum displacement · mm',localHex?view.metrics.brainMaxDisplacementMm:displacement],
+    ['Maximum neighbor displacement / spacing',localHex?tick?.maxNeighborDisplacementRatio:brain?.maxNeighborDisplacementRatio],
+    ...(localHex?[
+      ['Retained hex elements',tick?.retainedElements],
+      ['Retained patch volume · mm³',tick?.retainedVolumeMm3],
+      ['Supported nodes',tick?.supportedNodes],
+      ['Solver relative residual',tick?.relativeResidual],
+    ] as Array<[string,unknown]>:[]),
     ...(continuum?[
       ['Continuum active elements / DOFs',`${amount(continuum.activeElements,0)} / ${amount(continuum.activeDofs,0)}`],
       ['Modeled viscous dissipation · N·mm',continuum.dissipatedEnergyNmm],
@@ -171,9 +205,9 @@ function MechanicsV2Details({view,preview}:{view:SurgicalView;preview:boolean}){
   return <details><summary>{preview?'Preview':'Recorded'} V2 mechanics and fluid budget</summary><dl className="surgical-declared-fields">{rows.map(([label,value])=><div key={label}><dt>{label}</dt><dd>{typeof value==='number'&&Number.isFinite(value)?+value.toFixed(5):displayValue(value)}</dd></div>)}</dl>{bipolar&&<details><summary>Declared bipolar heat model and assumptions</summary><DeclaredFields data={bipolar}/><p>Delivered heat and temperature are modeled quantities. The coagulation proxy and vessel patency remain separate; temperature does not predict injury or successful hemostasis.</p></details>}{vascular&&<details><summary>Declared vascular graph and assumptions</summary><DeclaredFields data={vascular}/></details>}<p className="surgical-note">{vascular?'The graph budget compares initial pressure-supporting storage plus boundary inflow against remaining storage, boundary outflow and generated wound fluid. Zero unstressed volume and all flow coefficients are declared assumptions.':'The vascular budget compares initial reserve plus refill against remaining reserve and generated fluid.'} These modeled quantities do not estimate patient blood loss or predict tissue injury.</p></details>;
 }
 
-function SteppingSelect({value,onChange,removalField,onRemovalField,fluidLaw,onFluidLaw,disabled}:{value:SteppingChoice;onChange:(value:SteppingChoice)=>void;removalField:boolean;onRemovalField:(value:boolean)=>void;fluidLaw:boolean;onFluidLaw:(value:boolean)=>void;disabled:boolean}){
+function SteppingSelect({value,onChange,removalField,onRemovalField,fluidLaw,onFluidLaw,disabled,resume=false}:{value:SteppingChoice;onChange:(value:SteppingChoice)=>void;removalField:boolean;onRemovalField:(value:boolean)=>void;fluidLaw:boolean;onFluidLaw:(value:boolean)=>void;disabled:boolean;resume?:boolean}){
   return <><label>Stepping law<select aria-label="Practice stepping law" value={value} disabled={disabled} onChange={e=>onChange(e.target.value as SteppingChoice)}>
-    {steppingChoices.map(row=><option key={row.value} value={row.value}>{row.label}</option>)}</select></label>
+    {steppingChoices.map(row=><option key={row.value} value={row.value}>{resume&&row.value==='legacy'?'Saved checkpoint stepping law':row.label}</option>)}</select></label>
     <label title={value==='legacy'?'Revision 2 only: a legacy episode never switches model.':undefined}><input type="checkbox" aria-label="Practice removal field"
       checked={removalField&&value!=='legacy'} disabled={disabled||value==='legacy'} onChange={e=>onRemovalField(e.target.checked)}/>{removalFieldOption}</label>
     <label title={value==='legacy'?'Revision 2 only: a legacy episode never switches law.':undefined}><input type="checkbox" aria-label="Practice fluid law 2"
@@ -248,7 +282,9 @@ export function SurgicalPanel({c,studyRecording=false,onFixture,onImport,availab
     {['scissors','forceps'].includes(tool?.geometry??'')&&<div className="surgical-actions"><button onClick={()=>c.setParameters({...params,jawOpeningMm:0})}>Close jaws</button><button onClick={()=>c.setParameters({...params,jawOpeningMm:2})}>Open jaws</button><small>Cutting and grasping require a jaw opening of 0.5 mm or less.</small></div>}
     <label>Duration · s<Numeric label="Action duration" min={.01} max={30} value={duration} onChange={n=>{setDuration(n);c.clearPreview();}}/></label>
     <p>{c.path.length} stroke points{c.path.length?' · editing pose replaces this stroke':''} · {amount(observedSeconds(v))} simulated s</p>
-    </fieldset></details>;
+    </fieldset>
+    {practice&&<LocalTissueSetup c={c} disabled={c.pending||playing||readOnly||!!c.preview||position<steps||!!v.planarBladeManeuver}/>}
+    </details>;
   return <section className="surgical-panel" aria-label="Surgical instrument toolbox" data-state-id={displayed?.stateId} data-recorded-position={r?.position} data-practice-active={practice}>
     <header className="rehearsal-heading"><h2>{practice?'Operative practice':studyRecording?'Engine playback':'Case planning and rehearsal'}</h2><span className="surgical-note">Research model · uncalibrated</span></header>
     {v&&<section className="rehearsal-state" aria-label="Current rehearsal state" role="status">
@@ -290,7 +326,7 @@ export function SurgicalPanel({c,studyRecording=false,onFixture,onImport,availab
     {c.pending&&<p role="status">{c.pendingCommand==='inspect'?'Verifying saved source-bound rehearsal… First opening can take several minutes.':playing||observed||['seek','seekFrame','seekPrefix','seekPrefixFrame','selectBranch','selectScene'].includes(c.pendingCommand??'')?'Preparing an exact recorded state… Cold verification can take several minutes; the previous accepted display remains visible.':c.simulationPending?'Computing instrument action…':'Preparing accepted display… Previous anatomy and quantities remain visible.'}</p>}{c.error&&!outcomeError&&<p role="alert" className="surgical-error">{c.error}</p>}
     {!v&&!c.pending&&/CACHE_MISS|cancelled/i.test(c.error??'')&&<section className="practice-entry" aria-label="Resume saved state">
       <p>This saved state has no verified replay on this machine. It can start a practice episode from its embedded engine state without replaying its actions. The episode is labelled as not replay-verified until it is saved and reopened.</p>
-      <SteppingSelect value={stepping} onChange={setStepping} removalField={removalField} onRemovalField={setRemovalField} fluidLaw={fluidLaw} onFluidLaw={setFluidLaw} disabled={c.pending}/>
+      <SteppingSelect value={stepping} onChange={setStepping} removalField={removalField} onRemovalField={setRemovalField} fluidLaw={fluidLaw} onFluidLaw={setFluidLaw} disabled={c.pending} resume/>
       <button className="primary-button" onClick={()=>void c.run('resumeSavedState',steppingRequest(stepping,removalField,fluidLaw))}>Resume saved state for practice</button></section>}
     {!v?<button className="primary-button" disabled={!available||c.pending||importing} onClick={()=>void c.create()}>Prepare instrument scene</button>:<>
 

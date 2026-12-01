@@ -1,5 +1,5 @@
 import {Quaternion, Vector3} from 'three';
-import type {SurgicalInteraction, SurgicalPose, SurgicalResponse} from './surgical-types';
+import type {SurgicalAction, SurgicalInteraction, SurgicalPose, SurgicalResponse} from './surgical-types';
 
 type Jog = {offset: [number, number, number]} | {pitch: number; yaw: number};
 
@@ -101,11 +101,27 @@ export function matchesPracticeParent(parent: SurgicalResponse, child: SurgicalR
 /** A resumed saved state is a new episode whose parent is the package's own checkpoint, labelled unverified. */
 export function matchesResumedState(child: SurgicalResponse, worldClockHz?: number, removalField = false, fluidLaw = false) {
   const episode = child.practiceEpisode, resumed = child.savedStateResume;
-  return !!episode && !!resumed && resumed.replayVerified === false && resumed.episodeId === child.branchId &&
-    child.branchId === episode.episodeId && episode.parent.position === resumed.position &&
-    episode.parent.stateId === resumed.stateId && episode.parent.branchId === resumed.sourceBranchId &&
-    child.position === resumed.position + declarations(worldClockHz, removalField, fluidLaw) && !child.readOnly && !child.playback &&
-    declaredStepping(child, worldClockHz, removalField, fluidLaw);
+  if (!episode || !resumed || resumed.replayVerified !== false || resumed.episodeId !== child.branchId ||
+    child.branchId !== episode.episodeId || episode.parent.position !== resumed.position ||
+    episode.parent.stateId !== resumed.stateId || episode.parent.branchId !== resumed.sourceBranchId ||
+    child.readOnly || child.verification?.readOnly || child.playback) return false;
+  const n = child.position - resumed.position, v = child.view;
+  if (!Number.isInteger(n) || n < 0 || n > declarations(worldClockHz, removalField, fluidLaw)) return false;
+  if (worldClockHz !== undefined && (v.steppingModelV1?.revision !== 2 || v.steppingModelV1.worldClockHz !== worldClockHz) ||
+    removalField && v.removalModelV1?.model !== 'removalFieldV1' || fluidLaw && v.fluidLawModelV1?.revision !== 2) return false;
+  if (n === 0) return v.stateId === resumed.stateId;
+  // A requested law can be inherited or appear in the new suffix. The suffix can only contain the requested
+  // configuration rows, in order, with an accepted receipt for each action.
+  const rows = (child.timeline ?? v.history ?? []).slice(-n);
+  const declared = (action: SurgicalAction) => {
+    if (action.operation !== 'configure') return -1;
+    if (worldClockHz !== undefined && action.steppingRevision === 2 && action.worldClockHz === worldClockHz) return 0;
+    if (removalField && action.removalField) return 1;
+    if (fluidLaw && action.fluidLawRevision === 2) return 2;
+    return -1;
+  };
+  return rows.length === n && rows.every((row, i) => row?.status === 'accepted' &&
+    declared(row.action) > (i === 0 ? -1 : declared(rows[i - 1].action)));
 }
 
 /** Only routes a saved child to Rehearse. The engine replays its checkpoint

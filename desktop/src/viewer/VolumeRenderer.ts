@@ -2136,7 +2136,7 @@ export class VolumeRenderer {
       disposeObject(this.surgicalGroup);this.surgicalGroup.clear();this.surgicalSlots?.clear();
       if(this.panes?.anatomy){
         const data=this.panes.anatomy.dataset;
-        for(const key of ['renderedToolSlots','surgicalStateId','removedCells','positionEffects','maxShiftMm','acceptedTools'])delete data[key];
+        for(const key of ['renderedToolSlots','surgicalStateId','removedCells','positionEffects','maxShiftMm','acceptedTools','steerProjection'])delete data[key];
       }
       this.surgicalEffects=null;this.surgicalEffectsView=null;this.surgicalEffectsOutcome=undefined;
       this.surgicalAppearanceWork=undefined;
@@ -3334,6 +3334,13 @@ export class VolumeRenderer {
     this.gpuTimer?.end();
     this.lastSubmittedSurgicalView=renderedView;
     const interactive=this.interacting,submittedAt=performance.now(),cpuMs=submittedAt-frameStarted,cameraState=this.getCameraState(),renderedTractIds=this.tractObjects?[...this.tractObjects].filter(([,object])=>object.visible&&(object.geometry.getAttribute('position')?.count??0)>0).map(([id])=>id):[];
+    if(this.surgicalInteraction?.view){
+      const data=this.panes.anatomy.dataset;
+      if(main&&!this.resultInspection){
+        const projection=JSON.stringify({...cameraState,verticalFovDeg:this.camera.getEffectiveFOV(),heightPx:main.h});
+        if(data.steerProjection!==projection)data.steerProjection=projection;
+      }else delete data.steerProjection;
+    }
     this.canvas.dispatchEvent(new CustomEvent('anatomy-frame',{bubbles:true,detail:{serial,at:frameStarted,submittedAt,cpuMs,cpuMeasurement:'CPU-frame-submission',interactive,volume:this.scanVolume.active,sliceDraws,vesselSlabContext:!!slabContext,vesselDepthSeparation:this.vesselDepthSeparation.active,longEdge:scanQuality?Math.max(scanQuality.width,scanQuality.height):interactive?this.budget.longEdge:1300,scanQuality,
       resources:{...this.renderer.info.memory},drawCalls:this.renderer.info.render.calls,drawStatistics:{...this.renderer.info.render},gpuTimingSupported:this.gpuTimer?.supported??false,
       estimatedAllocation:this.estimateAllocation(),displayWork:{...this.displayWork},workers:{source:this.sourceWorkerActive?1:0,replay:this.replayWorker?1:0,modeled:this.modelWorker?1:0,picking:this.picking?.stats().workerLive??0},surfaceQuality,

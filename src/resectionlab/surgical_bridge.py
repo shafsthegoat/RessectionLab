@@ -481,6 +481,34 @@ def removal_field_display(engine):
             'label': f"Removal field · {n}×{n}×{n} sub-samples per cell"}
 
 
+def _already_declared(engine, declaration):
+    """Whether a resumed saved state already carries this model declaration (True), or none of it (False).
+
+    A state that carries the same model under a different declaration raises: the request would switch law.
+    """
+    from . import surgical_fluid_hydrostatic as hydrostatic
+    from . import surgical_removal_field as removal_field
+    from . import surgical_world_clock as world_clock
+    if 'steppingRevision' in declaration:
+        held = engine.state.get(world_clock.FIELD)
+        if not held:
+            return False
+        if held['revision'] != declaration['steppingRevision'] or held['rateHz'] != declaration.get('worldClockHz', world_clock.RATE_HZ):
+            raise ValueError(f"SAVED_STATE_LAW_DIFFERS: the saved state already declares stepping revision {held['revision']}"
+                             f" at {held['rateHz']} Hz")
+        return True
+    if 'removalField' in declaration:
+        held = removal_field.state(engine)
+        if held is None:
+            return False
+        if held['declaration'] != removal_field.validate(declaration['removalField'], engine.scene.spacing):
+            raise ValueError('SAVED_STATE_LAW_DIFFERS: the saved state already declares a different removal field')
+        return True
+    if 'fluidLawRevision' in declaration:
+        return hydrostatic.enabled(engine)
+    return False
+
+
 def _resume_saved_engine(raw, scene_builder, resolve_branch_scene, check):
     """An engine at the saved branch endpoint, built from its embedded checkpoint state with no replay.
 
@@ -1509,27 +1537,29 @@ def _dispatch(session, operation, args, request, progress):
             start_args = {'branchId': record['branchId'], 'position': len(engine.actions), 'checkpointSeal': seal}
         record = practice.start(engine, record, identity, start_args, base_scene)
         practice_child = True
+        declarations = [(stepping_declaration, 'STEPPING_DECLARATION_REFUSED'),
+                        (removal_declaration, 'REMOVAL_FIELD_DECLARATION_REFUSED'),
+                        (fluid_law_declaration, 'FLUID_LAW_DECLARATION_REFUSED')]
+        if resume_saved:
+            # A saved state recorded under these laws already carries them: the same request is not declared
+            # twice, and a different one is refused (a law is never switched within an episode's ancestry).
+            declarations = [(d, code) for d, code in declarations if d is not None and not _already_declared(engine, d)]
+        if any(d is not None for d, _ in declarations):
+            # The child's first recorded actions declare the models, so the episode replays under them.
+            for declaration, code in declarations:
+                if declaration is None:
+                    continue
+                outcome = engine.step(declaration, check=request.check)
+                if outcome['status'] != 'accepted':
+                    raise ValueError(code + ': ' + str(outcome.get('reason')))
+            record['branches'][record['branchId']] = engine.snapshot()
+            record['position'] = len(engine.actions)
+            record['timeline'][record['branchId']] = _detached(engine.history)
         if resume_saved:
             session.__dict__.setdefault('surgical_saved_state_resumes', {})[identity] = {
                 **resumed_label, 'episodeId': record['branchId']}
         else:
             getattr(session, 'surgical_saved_state_resumes', {}).pop(identity, None)
-        if stepping_declaration is not None:
-            # The child's first recorded actions declare the models, so the episode replays under them.
-            outcome = engine.step(stepping_declaration, check=request.check)
-            if outcome['status'] != 'accepted':
-                raise ValueError('STEPPING_DECLARATION_REFUSED: ' + str(outcome.get('reason')))
-            if removal_declaration is not None:
-                outcome = engine.step(removal_declaration, check=request.check)
-                if outcome['status'] != 'accepted':
-                    raise ValueError('REMOVAL_FIELD_DECLARATION_REFUSED: ' + str(outcome.get('reason')))
-            if fluid_law_declaration is not None:
-                outcome = engine.step(fluid_law_declaration, check=request.check)
-                if outcome['status'] != 'accepted':
-                    raise ValueError('FLUID_LAW_DECLARATION_REFUSED: ' + str(outcome.get('reason')))
-            record['branches'][record['branchId']] = engine.snapshot()
-            record['position'] = len(engine.actions)
-            record['timeline'][record['branchId']] = _detached(engine.history)
     elif command in ('suggestPreparation','generatePreparations'):
         if args.get('acknowledgeResearchUnknowns') is not True:
             raise ValueError('Acknowledge the intracerebral preparation costs, assumed mechanics and missing anatomy')

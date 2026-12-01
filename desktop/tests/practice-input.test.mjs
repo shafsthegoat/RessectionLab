@@ -67,6 +67,21 @@ test('a resumed saved state is accepted only with its unverified label and its o
   assert(matchesResumedState(declared,20));
   assert.equal(matchesResumedState(declared),false);
   assert.equal(matchesResumedState(declared,40),false);
+  // A saved state recorded under the requested laws resumes under them with no new declaration row.
+  const removalModelV1={schema:'resectionlab.removal-model.v1',model:'removalFieldV1',revision:1,subSamplesPerAxis:4,fragmentationMarginMm:.5,label:'Removal field'};
+  const fluidLawModelV1={schema:'resectionlab.fluid-law-model.v1',revision:2,label:'Fluid law 2 · hydrostatic bodies'};
+  const inherited={...legacy,view:{...legacy.view,steppingModelV1:model,removalModelV1,fluidLawModelV1}};
+  assert(matchesResumedState(inherited,20,true,true));
+  assert(matchesResumedState(inherited,20));
+  assert(matchesResumedState(inherited),'absence of a requested law retains the saved checkpoint law');
+  assert.equal(matchesResumedState(inherited,40,true,true),false,'the inherited rate must match the request');
+  assert.equal(matchesResumedState({...inherited,view:{...inherited.view,fluidLawModelV1:undefined}},20,true,true),false);
+  assert.equal(matchesResumedState({...inherited,position:108},20,true,true),false);
+  const mixed={...inherited,position:108,view:{...inherited.view,stateId:'configured'},timeline:[
+    {status:'accepted',action:{slot:'left',operation:'configure',fluidLawRevision:2}}]};
+  assert(matchesResumedState(mixed,20,true,true),'the new fluid law follows inherited stepping and removal laws');
+  assert.equal(matchesResumedState(mixed,20,true,false),false);
+  assert.equal(matchesResumedState({...mixed,timeline:[{...mixed.timeline[0],status:'rejected'}]},20,true,true),false);
 });
 
 test('saved child navigation is limited to its active branch and cannot grant write authority', () => {

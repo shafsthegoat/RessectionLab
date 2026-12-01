@@ -168,6 +168,41 @@ def test_resumed_saved_state_can_declare_fluid_law_2_after_the_stepping_law(tmp_
             session.close()
 
 
+def test_resumed_state_that_already_declares_the_laws_is_not_declared_twice(tmp_path, monkeypatch):
+    """A saved state recorded under stepping revision 2 and fluid law 2 resumes under them with no new declaration;
+    a request for a different world-clock rate is refused rather than switching law."""
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from qualify_bipolar_thermal import make_case
+    from resectionlab.imaging import save_case
+    case, scene = make_case()
+    engine = SurgicalEngine(scene)
+    for action in ({'operation': 'configure', 'mechanicsRevision': 2}, {'operation': 'configure', 'clockRevision': 1},
+                   {'operation': 'position', 'position': {'preset': 'supine'}},
+                   {'operation': 'configure', 'steppingRevision': 2, 'worldClockHz': 40},
+                   {'operation': 'configure', 'fluidLawRevision': 2}):
+        assert engine.step({'slot': 'left', 'duration': .1, **action})['status'] == 'accepted'
+    record = {'environmentSchema': SCHEMA, 'mapping': scene.regions, 'branchId': 'declared', 'position': 5,
+              'parents': {'declared': None}, 'branches': {'declared': engine.snapshot()}}
+    parent = tmp_path / 'parent.ressectionlab'
+    save_case(case, parent, artifacts={'surgical_toolbox': record})
+    sessions = []
+    try:
+        def open_session(name):
+            session = BridgeSession(tmp_path / name)
+            request(session, 'loadCase', path=str(parent))
+            sessions.append(session)
+            return session
+        for name, laws in (('same', {'steppingRevision': 2, 'worldClockHz': 40, 'fluidLawRevision': 2}), ('none', {})):
+            child = surgical(open_session(name), 'resumeSavedState', practiceHistory='selected', **laws)
+            assert child['position'] == 5 and child['savedStateResume']['position'] == 5
+            assert child['view']['steppingModelV1']['worldClockHz'] == 40 and child['view']['fluidLawModelV1']['revision'] == 2
+        with pytest.raises(ValueError, match='SAVED_STATE_LAW_DIFFERS'):
+            surgical(open_session('other-rate'), 'resumeSavedState', steppingRevision=2, worldClockHz=20, practiceHistory='selected')
+    finally:
+        for session in sessions:
+            session.close()
+
+
 def _archive_branch(session):
     toolbox = thaw_json(session._get_case(THERMAL).artifacts['surgical_toolbox'])
     return toolbox, toolbox['branches'][toolbox['branchId']]

@@ -114,6 +114,10 @@
 .practice-jog {display:grid;gap:2px;touch-action:none;user-select:none;cursor:crosshair}
 .practice-jog span,.practice-pose p {font-size:11px;line-height:1.5}
 .practice-jog span {color:#a9c1cb}
+.live-manipulation {display:grid;gap:6px}
+.live-manipulation-pad {min-height:96px;align-content:center;padding:10px;border:1px solid var(--border,#35505b);border-radius:6px;outline-offset:2px}
+.live-manipulation-pad:focus-visible {outline:2px solid var(--teal,#86cdbd)}
+.live-manipulation-pad.is-idle {cursor:default;opacity:.7}
 .practice-pose {font-variant-numeric:tabular-nums}
 .practice-pose button {padding:1px 4px;font-size:10px}
 .practice-controls details p {overflow-wrap:anywhere}

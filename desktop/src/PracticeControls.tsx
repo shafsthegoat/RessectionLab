@@ -5,6 +5,7 @@ import type {SurgicalController} from './use-surgical';
 import {WalkthroughCue} from './WalkthroughCue';
 import {CranialPracticeTask} from './CranialPracticeTask';
 import {PracticeHoldControls} from './PracticeHoldControls';
+import {LiveManipulation} from './LiveManipulation';
 import {amount} from './SurgicalOutcomeSummary';
 import {jogPracticePose, practiceDrag, practiceJogKey, practiceWithdrawalPose} from './practice-input';
 
@@ -18,11 +19,14 @@ export function PracticeControls({c, blocked, settings, params, duration}: {
   duration: number;
 }) {
   const drag = useRef<{id: number; x: number; y: number; pose: SurgicalPose; depth: boolean} | null>(null);
-  const [continuous,setContinuous] = useState(false);
+  const [inputMode,setInputMode] = useState<'jog'|'hold'|'live'>('jog');
+  const continuous = inputMode !== 'jog';
   const [request, setRequest] = useState<{action: SurgicalAction; position: number; previousOutcome: SurgicalOutcome | null} | null>(null);
   const result = c.result, view = c.view, slot = view?.slots[c.slot];
   if (!result || !view || !slot) return null;
   const tool = view.catalog.find(item => item.id === slot.instrument);
+  // Live manipulation: revision-2 episodes with the sidecar's live loop only; a legacy episode never offers it.
+  const liveAvailable = !!c.liveLoopAvailable && view.steppingModelV1?.revision === 2;
   const parent = result.practiceEpisode!.parent;
   const outcome = result.outcome;
   const actual = slot.position;
@@ -84,10 +88,13 @@ export function PracticeControls({c, blocked, settings, params, duration}: {
       </div>
     </fieldset>
     <div role="group" aria-label="Instrument control mode" className="practice-mode">
-      <button type="button" aria-pressed={!continuous} disabled={blocked} onClick={()=>setContinuous(false)}>Jog and commit</button>
-      <button type="button" aria-pressed={continuous} disabled={blocked} onClick={()=>{if(!continuous)c.cancel();setContinuous(true);}}>Hold controls</button>
+      <button type="button" aria-pressed={inputMode === 'jog'} disabled={blocked} onClick={()=>setInputMode('jog')}>Jog and commit</button>
+      <button type="button" aria-pressed={inputMode === 'hold'} disabled={blocked} onClick={()=>{if(!continuous)c.cancel();setInputMode('hold');}}>Hold controls</button>
+      {liveAvailable && <button type="button" aria-pressed={inputMode === 'live'} disabled={blocked && inputMode !== 'live'}
+        onClick={()=>{if(!continuous)c.cancel();setInputMode('live');}}>Live manipulation</button>}
     </div>
-    {continuous ? <PracticeHoldControls c={c} blocked={blocked} params={params} onRequest={(action,origin)=>{
+    {inputMode === 'live' && liveAvailable ? <LiveManipulation key={c.slot + ':' + slot.instrument + ':' + slot.active} c={c} blocked={blocked} params={params}/> :
+    continuous ? <PracticeHoldControls c={c} blocked={blocked} params={params} onRequest={(action,origin)=>{
       setRequest({action,position:origin.position,previousOutcome:origin.outcome});
     }}/> :
     <fieldset disabled={blocked} className="surgical-controls">

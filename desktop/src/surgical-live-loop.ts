@@ -1,4 +1,5 @@
 import type {SurgicalOutcome,SurgicalPose,SurgicalResponse} from './surgical-types';
+import {checkPracticeReceipt} from './practice-input.ts';
 
 // Live simulation loop (resectionlab.live-loop.v1; src/resectionlab/surgical_live_loop.py). While a held control
 // is engaged the sidecar steps the engine in quanta of simulated time, each one ordinary recorded action, and
@@ -10,21 +11,42 @@ export const LIVE_LOOP_SCHEMA='resectionlab.live-loop.v1';
 export const liveLoopQuantumSeconds=.1;
 export const liveLoopDisplayIntervalSeconds=.2;
 export const liveLoopMaxSeconds=8;
+// A live manipulation session may run longer (the loop's own limit is 60 simulated seconds).
+export const liveManipulationMaxSeconds=60;
+export interface LiveLoopOptions {quantumSeconds?:number;maxSeconds?:number;displayIntervalSeconds?:number;signal?:AbortSignal}
 
-export type LiveIntentKind='advance'|'retract'|'apply'|'pose';
-export interface LiveIntent {kind:LiveIntentKind;slot:string;parameters:Record<string,number>;speedMmPerSecond?:number;target?:SurgicalPose}
+export type LiveIntentKind='advance'|'retract'|'apply'|'pose'|'steer';
+// 'steer' (live manipulation, live-manipulation.ts): target is the REQUESTED pose; the loop moves toward it within
+// speedMmPerSecond and angularDegPerSecond; apply makes each quantum an apply; pivot is a remote centre of motion.
+export interface LiveIntent {kind:LiveIntentKind;slot:string;parameters:Record<string,number>;speedMmPerSecond?:number;target?:SurgicalPose;
+  angularDegPerSecond?:number;apply?:boolean;pivot?:number[];gesture?:number}
 export interface LiveQuantum {quantum:number;inputSeq:number;kind:LiveIntentKind;status:string;stateId:string;startS:number;endS:number;
-  stepMs:number;simulatedS:number;worldTicks:number;lagS:number;startEpochMs:number}
+  stepMs:number;simulatedS:number;worldTicks:number;lagS:number;startEpochMs:number;operation?:string;stop?:string|null;targetGapMm?:number}
 export interface LiveShown {quantum:number;inputSeq:number;stateId:string;simulatedS:number;lagS:number;status:string;startEpochMs:number;
-  skippedBefore:number;buildMs:number;sentAtS:number;delta:boolean}
+  skippedBefore:number;buildMs:number;sentAtS:number;delta:boolean;stop?:string|null;committedEpochMs?:number;operation?:string}
 export interface LiveLoopState extends LiveShown {schema:string;loopId:string;reply:SurgicalResponse}
 export interface LiveLoopSummary {schema:string;loopId:string;reason:string|null;outcome:SurgicalOutcome|null;stateId:string;
   quantumSeconds:number;realTime:boolean;quanta:LiveQuantum[];shown:LiveShown[];wallSeconds:number;simulatedSeconds:number;
-  worldTicks:number;viewToken:string}
+  worldTicks:number;viewToken:string;idle?:Array<{afterQuantum:number;inputSeq:number;wallS:number;reason:string}>}
 export interface LiveLoopRequest {requestId:string;caseHash:string;expectedStateId?:string;expectedEpisodeId:string;viewBase:string;
   practiceHistory:'selected';quantumSeconds:number;maxSeconds:number;intent:LiveIntent;seq:number;displayIntervalSeconds:number}
 export interface LiveInputRequest {loopId:string;seq?:number;intent?:LiveIntent;release?:true;ack?:string;stop?:string}
 export interface LiveEvent {id:string;event:string;live?:LiveLoopState}
+
+export function needsLiveEndpointInspection(stateId:string|undefined, quantum:number|undefined, summary:LiveLoopSummary|null):boolean {
+  // A refusal can leave the state ID unchanged and still be missing its final receipt.
+  return !summary||stateId!==summary.stateId||quantum!==summary.quanta.at(-1)?.quantum;
+}
+
+/** A full inspect can recover the committed endpoint if the final streamed state was lost. */
+export function checkedLiveEndpoint(origin:SurgicalResponse, next:SurgicalResponse|null, stateId?:string):SurgicalResponse {
+  if(!origin.practiceEpisode||!next||next.readOnly||next.verification?.readOnly||next.playback||
+    next.position<origin.position||next.position!==next.branches.find(branch=>branch.id===next.branchId)?.steps||
+    next.view.scene.sceneId!==origin.view.scene.sceneId||(stateId!==undefined&&next.view.stateId!==stateId))
+    throw Error('LIVE_ENDPOINT_UNAVAILABLE: the inspected practice endpoint does not match the live run');
+  checkPracticeReceipt(origin,next);
+  return next;
+}
 
 /** Checked live state of loop `loopId`, or null for any other event. */
 export function liveState(event:LiveEvent,loopId:string):LiveLoopState|null {
