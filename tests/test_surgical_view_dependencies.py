@@ -100,6 +100,42 @@ def test_a_changed_input_rebuilds_the_field_and_an_unread_change_carries_it(real
         client.session.close()
 
 
+def test_lumen_delta_reuses_only_when_changed_removals_spare_its_support(monkeypatch):
+    from test_surgical_vessel_lumen import fixture
+    from resectionlab import surgical_vessel_lumen as lumen
+
+    original, _, cell = fixture(local_support=True)
+    other = cell(4, 5)
+    wall = cell(4)
+    calls = []
+    read_lumen = lumen.view
+
+    def counted(engine):
+        calls.append(True)
+        return read_lumen(engine)
+
+    monkeypatch.setattr(lumen, 'view', counted)
+
+    def compare(before, after, *, carry):
+        old = before.view(include_history=False)
+        base = view_delta.Base('base', None, None, before, None, old, None, [], 0, {})
+        calls.clear()
+        full, _, _, _ = view_delta.build_view(base, after, state_id=after.state_id,
+                                              display=lambda *args: None)
+        assert bool(calls) is not carry
+        assert (full[lumen.PROPERTY] is old[lumen.PROPERTY]) is carry
+        assert canonical(full[lumen.PROPERTY]) == canonical(read_lumen(after))
+
+    cortical_cut = original.fork()
+    cortical_cut.state['removed'] = [other]
+    compare(original, cortical_cut, carry=True)
+    wall_cut = cortical_cut.fork()
+    wall_cut.state['removed'] = sorted([wall, other])
+    compare(cortical_cut, wall_cut, carry=False)
+    compare(wall_cut, cortical_cut, carry=False)
+    compare(cortical_cut, original, carry=True)
+
+
 def test_hydrostatic_bodies_survive_a_delta_without_a_fluid_inventory_change(realism_package, tmp_path):
     from resectionlab import surgical_fluid_hydrostatic as hydrostatic
 

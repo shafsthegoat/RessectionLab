@@ -33,6 +33,7 @@ import copy
 import json
 import secrets
 
+from . import reference_paths
 from .surgical_engine import SurgicalEngine
 from .surgical_fluid_hydrostatic import FIELD as FLUID_LAW
 
@@ -113,6 +114,23 @@ def lumen_key(engine):
         return None
     return json.dumps(graph.consequence_evidence(engine)['segments'], sort_keys=True, separators=(',', ':'),
                       allow_nan=False)
+
+
+def _same_lumen_geometry(prior, current, changed):
+    inputs = changed.intersection(LUMEN_DEPENDS)
+    if not inputs:
+        return True
+    if inputs != {'removed'} or reference_paths.use_reference('view-lumen-support'):
+        return False
+    # The validated sections read removal through their own wall owners.
+    # The graph's unsupported flow edges use those same owners. Other
+    # hydraulic changes are still checked separately using lumen_key.
+    from . import surgical_vessel_lumen as lumen
+    if not current.scene._vessel_lumen_local_support:
+        return True
+    edited = set(prior.state['removed']).symmetric_difference(current.state['removed'])
+    owners = lumen.wall_owners(current)
+    return not any(cell in owners for cell in edited)
 
 
 # Reply fields outside the view: surgical_planning_admission.planning_admission(scene, protection) and
@@ -209,7 +227,7 @@ def build_view(base, engine, *, state_id, metrics=None, display):
         if FLUID_LAW in engine.state:
             omit.discard('displayFieldPoolsV1')
         omit.update(name for name in INDEPENDENT if name in base.view and keys <= independent_of(name, engine))
-        if 'vesselLumenV1' in base.view and not keys.intersection(LUMEN_DEPENDS):
+        if 'vesselLumenV1' in base.view and _same_lumen_geometry(prior, engine, keys):
             if 'vascularGraphV1' not in keys:
                 omit.add('vesselLumenV1')
                 if 'vesselLumenV1' in base.keys:
@@ -296,7 +314,10 @@ def _diff(before, after, path, ops):
 
 def _patch_for(name, before, after):
     """The ops turning the client's ``before`` into ``after``, or None when sending ``after`` whole is smaller."""
-    if name not in PATCHED or before is _MISSING or type(before) is not dict or type(after) is not dict:
+    if type(before) is not dict or type(after) is not dict:
+        return None
+    if name not in PATCHED and (name not in ('sourceVacancyV1', 'operatorObservationV1', 'fluidBodiesV2')
+                                or reference_paths.use_reference('view-display-patches')):
         return None
     ops = []
     _diff(before, after, [], ops)

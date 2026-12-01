@@ -640,7 +640,11 @@ class QuietStep:
         args = {**self.args, 'viewBase': view_base}
         base = view_delta.base_for(self.session, args, self.identity, self.record['branchId'], self.engine,
                                    self.entry.case)
-        result, live_delta = self.assemble(base)
+        # Deferred views run after dispatch's action scope exits. Apply the same
+        # metadata proof across their builders and recheck before publishing.
+        from .surgical_scene import metadata_scope
+        with metadata_scope():
+            result, live_delta = self.assemble(base)
         _live_reply(self.session, result, live_delta, base, identity=self.identity, record=self.record,
                     engine=self.engine, case=self.entry.case, indexed=True)
         _require_json_budget(result, RESULT_BYTES, 'SURGICAL_RESULT_LIMIT',

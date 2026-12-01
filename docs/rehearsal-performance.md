@@ -1408,6 +1408,18 @@ by a conservative container count that excludes the shared scene labels and shif
 These timings exclude IPC and rendering. The per-action and aggregate receipts are in
 `qc/engine-continuation-20261201/live/shifted-occupancy-ab/`.
 
+**Building the next display after a cut.** The deferred reply now checks scene metadata
+once around view assembly. It reuses a vessel-lumen view when the cut spared all its
+source wall owners and the other dependencies still match. It sends changed paths for
+operator observations, displaced vacancies and hydrostatic bodies when that reduces
+the packet size. On the same two recorded stage-6 cutting updates, the median of four
+alternating builds per arm fell from 130.0 to 49.8 ms and from 133.7 to 50.0 ms.
+The packets fell from 135.0 to 85.8 kB in each case. The preceding update fell from
+36.8 to 32.5 ms and from 88.8 to 15.7 kB. Each reconstructed display matched the
+full view, including the original state ID. These timings cover view construction
+on an already accepted state. The frozen-source wrapper, per-field comparisons and
+median timings are in `qc/engine-continuation-20261201/live/cut-view/`.
+
 ```sh
 live="$HDD/qc/engine-continuation-20261201/live"
 asset="$PWD/testcases/outputs/engine-speed-20261130/integrated/run1"
