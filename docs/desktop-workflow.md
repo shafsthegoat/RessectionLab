@@ -155,6 +155,8 @@ With a revision-2 law chosen, **Sub-cell removal field (removalFieldV1)** in the
 
 Hold controls, jogs and committed moves work as above. The measured response on this state is in [rehearsal performance](rehearsal-performance.md#live-practice-on-a-late-real-head-state-november-30).
 
+On a revision-2 episode, **Hold controls** also offers **Live simulation loop** (off by default). With it ticked, a held button no longer sends one request per 0.1 s step. The sidecar steps the engine itself, back to back, in 0.1 s quanta of simulated time (4 world ticks at 40 Hz). It keeps to real time and reports any lag. Each quantum is one ordinary recorded move or apply toward the held direction, so the episode saves and replays exactly as before. The view shows the newest state it can; states it skips are still recorded and appear in the timeline. Release stops the loop at the end of the current quantum, and the field then shows the final state. A refusal, a contact limit or an engine limit stops it as a held step would, with the same reason, as do eight simulated seconds. Any other request (save, seek, another case) stops the loop first and runs after it. How it works and what it measures: [live simulation loop](rehearsal-performance.md#live-simulation-loop-november-30-later).
+
 ### Rehearse the generated convexity glioma
 
 Open the guided start workspace in the desktop app and choose **Rehearse**. Instrument cues identify the hand, tool and purpose. **Preview maneuver** displays the proposed action without advancing the episode. Select **Dismiss preview**, then **Perform maneuver** to commit it. An unedited cue uses the original recorded action. A resection assessment records the decision at the current instant, so it has no duration or tip controls.

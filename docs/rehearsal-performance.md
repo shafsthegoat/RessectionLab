@@ -1083,6 +1083,114 @@ Remaining budget, revision 2 at 40 Hz, 1440 × 900, median / p95:
 
 The engine's own p95 already exceeds 100 ms on CUSA advance ticks.
 
+### Live simulation loop (November 30, later)
+
+Before this change, each held tick was one round trip: input, bridge step, reply, viewer admission, then the next
+tick. The simulation could advance only as fast as the whole chain. The opt-in loop
+(`src/resectionlab/surgical_live_loop.py`; **Live simulation loop** under **Hold controls**, revision 2 only)
+separates simulation, input and display:
+
+- **Simulation.** While a control is held, the sidecar steps quanta of 0.1 s back to back (4 world ticks at
+  40 Hz). Each quantum is one ordinary checked `move` or `apply` toward the held direction, the action a held
+  step sends. It goes through the bridge's live step, so guards, refusals, injury, recording, state ids and the
+  deferred archive commit are unchanged in kind. No quantum starts before its simulated start on the wall clock.
+  An overrun is never shortened or dropped: the loop falls behind and records its simulated-time lag.
+  0.05 s quanta were slower, because each action has a fixed cost of about 35 ms (state digest, scene proofs,
+  metrics). Headless, with CUSA advance, they gave 17.6–24.4 world ticks per second against 32.5 for 0.1 s
+  quanta (`probe-*.log`).
+- **Input.** The desktop sends `liveInput` messages at any time: intent, release, stop and acknowledgement. The
+  sidecar's reader thread answers them while a quantum runs. Each quantum samples the newest intent at its start
+  and records that input's sequence number. Release ends the loop after the current quantum. A refusal, partial
+  action, contact stop or engine limit ends it with the held control's rule and reason (`hold_stop`). Eight
+  simulated seconds also end it.
+- **Display.** A quantum's reply is not built (`surgical_bridge.QuietStep`). When the viewer has admitted the
+  last shown state, the desktop acknowledges it. The loop then builds the newest state as a delta against that
+  state. Its base engine is an earlier engine of the loop's own lineage (`surgical_view_delta.in_lineage`).
+  States in between are recorded but not shown. At most one state is unacknowledged at a time. A newer state
+  replaces it rather than queueing. The delta is computed directly against the state the desktop holds. So the
+  reconstructed view equals the full view of the newest state for any skip pattern, and `changedFields` names
+  every field that differs from it. The view is built on the simulation's thread. While the loop is behind real
+  time, it sends a new state at most every 0.2 s. The first state that sampled a new input is sent as soon as the
+  desktop is ready. The final state is always sent, after its acknowledgement or a 3 s bound. A stop request
+  sends it at once.
+- **One writer.** The engine is Python and holds the GIL, so a second thread would only interleave. The loop
+  therefore runs as one job on the bridge's single numerical worker (`BridgeRuntime._work_live`), and every engine
+  read and write happens there. `liveInput` touches only the loop's mailbox. Any other request first stops the
+  loop, including save, seek, inspect, another case or a cancel. It is queued behind the loop's job on the same
+  one-thread executor, so it runs after the current quantum and the final state. There is no second thread that
+  calls the session. The test counts concurrent `BridgeSession.execute` calls (`tests/test_surgical_live_loop.py`).
+- **Fallbacks.** A rejected or non-deferred step is answered in full by the ordinary path and ends the loop. A
+  base the bridge cannot match gets a full reply with a new token. Any request between loops drops the base and
+  the lineage (`flush_before`).
+
+Measurement (`loop/run-arms.sh`, `loop/live/summary.json`). Hidden harness, revision 2 at 40 Hz, the late
+CTRL_1277 state as above. Both paths ran the same timed input: 2 s holds of suction apply, CUSA advance and CUSA
+apply, with the recorded run 8 CUSA settings (1, 0.5, 2 mL/min, 1). The descent ended with the tunnel apply. A
+withdrawal and re-entry followed. Each hold is a trusted press and release.
+
+- Simulation is measured from the first request to the last reply (request/response) or from loop start to end.
+  Lag is per quantum, in ms (median / p95 / max).
+- Display counts states admitted to a GPU fence per second, and states skipped.
+- Press is the trusted press to the fence of the first state that sampled it. Stop is the trusted release to
+  the fence of the final state. Sample is each shown state's quantum start (or tick request) to its fence.
+- Percentiles use the nearest rank. With three holds per arm, the press and stop p95 is the maximum.
+
+| Path, size | Quanta / s | World ticks / s | Sim s / wall s | Lag ms | States shown / s | Skipped | fps (GPU ms) | Press ms | Stop ms | Sample ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Request/response, 1440 × 900 | 4.5 | 17.8 | 0.44 | — | 4.1 | 0 | 73.1 (7.0 / 8.6) | 398 / 866 | −16 / −16 | 132 / 397 |
+| Loop, 1440 × 900 | 8.9 | 35.4 | 0.88 | 56 / 278 / 338 | 5.1 | 22 | 65.6 (6.7 / 9.7) | 368 / 440 | 245 / 337 | 132 / 438 |
+| Request/response, 1050 × 720 | 5.1 | 20.2 | 0.51 | — | 4.7 | 0 | 64.4 (6.7 / 9.2) | 350 / 447 | −5 / 36 | 115 / 363 |
+| Loop, 1050 × 720 | 8.9 | 35.8 | 0.89 | 30 / 315 / 389 | 5.1 | 23 | 65.2 (6.5 / 9.2) | 345 / 409 | 256 / 376 | 124 / 418 |
+| Loop + removal field, 1440 × 900 | 9.4 | 37.7 | 0.94 | 20 / 181 / 187 | 3.6 | 35 | 82.9 (6.9 / 8.1) | 777 / 811 | 374 / 721 | 114 / 830 |
+
+Press latency per hold (suction, CUSA advance, CUSA apply) on the loop was 128, 440 and 368 ms at 1440 × 900. With
+the field it was 119, 811 and 777 ms. The request/response stop is negative or near zero because releasing a
+held step cancels the tick in flight: the last motion shown predates the release, and the tick's work is
+discarded. The loop instead finishes its quantum and shows it. Its stop latency is that quantum plus one admission.
+
+The renderer's admission of a cutting CUSA state is the largest single cost. Reply received to fence is
+40 / 265 ms on the loop (median / p95), against 37–48 ms for suction states. It is 656 ms at p95 with the
+field declared. The loop's own view build is 19–23 ms median and 49–58 ms p95. During the rendering hold the camera
+moves every frame and live states wait for admission: 2 of 21 states were shown in 3.6 s, on both paths. That
+hold measures fps only.
+
+Replay proof (`loop/replay_saved.py`, `script-*.log`, `realtime.log`):
+
+- A scripted loop session ran headless. Its input was bound to quantum indices: release at quantum 20 of each of
+  three holds. The session had 70 actions, 60 of them quanta. It was saved, and a fresh process replayed it
+  through `engine.step`, using the reference implementation of every live-step optimisation. Every recorded
+  state id matched. The saved package's episode actions equal the recorded ones, and its endpoint is the
+  replayed final id.
+- A second run of the same script gave identical state ids.
+- A wall-clock session (66 actions, release on a 2 s timer) also replays to every id. With wall-clock input, the
+  quantum that samples a release depends on timing: that run's CUSA advance hold ran 16 quanta, against 20 in the
+  scripted runs. The recording replays, not the input timing.
+- Frozen workloads A (120 from source), B and D reproduce every recorded state id (`loop/ids-run.log`).
+
+Gates:
+
+- **At least 30 physical updates per wall second: met on the loop.** It ran 35.4–37.7 world ticks per wall second
+  in the app and 30.7–39.9 headless (`realtime.log`). Request/response ran 17.8–20.2. Simulated seconds per wall
+  second rose from 0.44–0.51 to 0.88–0.94. The loop is still behind real time on CUSA advance, where one
+  0.1 s quantum costs 93–115 ms in the engine.
+- **30 fps: met** (64–83 fps while stepping).
+- **Input-to-visible p95 under 100 ms: not met.** Press is 345–440 ms median / p95 without the field, and
+  sample-to-visible is 124–132 ms median. Three costs bound it:
+  - the first quantum, 60–115 ms of engine time (physics and engine owners);
+  - the view build of the shown state, about 20–50 ms (bridge view fields);
+  - renderer admission of a cutting state, 160–260 ms (rendering agent). A display skip cannot remove this cost.
+
+The loop removes the round trip from the simulation rate. It does not make any single state faster to show.
+
+Whole-cell removal was unchanged by the held strokes headless: 5,017 cells, and 5,018 in one scripted run. The
+field arm changed removal-field rows. Memory was short during the runs (about 4 GB free, swap in use), and engine
+quanta in the app ran slower than headless (suction 55–80 ms against 55 ms). Not done:
+
+- Direction changes during a hold. The protocol and tests cover them (scripted intent changes), but the hold
+  buttons have no in-hold direction input, so none was measured in the app.
+- A mouse or keyboard pose-target control. The loop accepts `pose` intents, but no desktop control sends them
+  yet.
+
 ### EDEN1277 operative material queries on November 28
 
 Opening moves the scalp, bone flap and dura. The CUSA and suction need to
