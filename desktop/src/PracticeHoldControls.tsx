@@ -15,6 +15,8 @@ type Hold = {
   steps: number;
   nextAt: number;
   deadline?: ReturnType<typeof setTimeout>;
+  // Live simulation loop (surgical-live-loop.ts): the sidecar steps while held; 'stopping' after the release.
+  loop?: 'running' | 'stopping';
 };
 
 const labels = {advance:'Hold to advance',retract:'Hold to retract',apply:'Hold to apply'} as const;
@@ -31,6 +33,9 @@ export function PracticeHoldControls({c, blocked, params, onRequest}: {
   latest.current = {c,blocked,params,onRequest};
   const [version,refresh] = useState(0);
   const [status,setStatus] = useState('');
+  // Opt-in: stream states from a sidecar simulation loop instead of one request per 0.1 s step (revision 2 only).
+  const [loopMode,setLoopMode] = useState(false);
+  const loopAvailable = c.liveLoopAvailable && c.view?.steppingModelV1?.revision === 2;
   function stop(hold: Hold, reason: string, discard = false) {
     if (active.current !== hold) return;
     active.current = null;
@@ -42,7 +47,24 @@ export function PracticeHoldControls({c, blocked, params, onRequest}: {
   }
   function stopInput(input?: number | string) {
     const hold=active.current;
-    if (hold && (input === undefined || input === hold.input)) stop(hold,'Hold released.',true);
+    if (!hold || (input !== undefined && input !== hold.input)) return;
+    if (hold.loop) {
+      // The loop finishes its current quantum and shows its final state; the control stays busy until then.
+      if (hold.loop === 'running') {hold.loop='stopping';latest.current.c.liveInput(null);setStatus('Stopping…');refresh(n=>n+1);}
+      return;
+    }
+    stop(hold,'Hold released.',true);
+  }
+  function startLoop(hold: Hold) {
+    const {c,params} = latest.current;
+    hold.loop='running';
+    const parameters = c.action(hold.kind === 'apply' ? 'apply' : 'move',params,.1).parameters ?? {};
+    void c.runLiveLoop({kind:hold.kind,slot:hold.slot,parameters},hold.origin).then(summary=>{
+      if (active.current !== hold) return;
+      active.current = null;
+      setStatus(summary ? summary.reason ?? 'Hold stopped.' : 'Live loop unavailable.');
+      refresh(n=>n+1);
+    });
   }
   async function step(hold: Hold) {
     if (active.current !== hold || hold.abort.signal.aborted) return;
@@ -75,9 +97,10 @@ export function PracticeHoldControls({c, blocked, params, onRequest}: {
     const hold:Hold={kind,input,slot:c.slot,instrument:slot.instrument,origin:result,receipt:null,
       abort:new AbortController(),steps:0,nextAt:0};
     active.current=hold;
-    hold.deadline=setTimeout(()=>stop(hold,'Time limit reached. Hold again to continue.',true),8000);
     setStatus(operating[kind]);
     refresh(n=>n+1);
+    if (loopMode && loopAvailable) {startLoop(hold);return;}
+    hold.deadline=setTimeout(()=>stop(hold,'Time limit reached. Hold again to continue.',true),8000);
     void step(hold);
   }
 
@@ -85,7 +108,7 @@ export function PracticeHoldControls({c, blocked, params, onRequest}: {
   // React has received that exact GPU-admitted snapshot and all work is idle.
   useEffect(()=>{
     const hold=active.current;
-    if (!hold) return;
+    if (!hold || hold.loop) return;
     if (c.slot !== hold.slot || c.result?.branchId !== hold.origin.branchId || c.result?.playback || c.result?.readOnly) {
       stop(hold,'Practice state changed.');return;
     }
@@ -116,11 +139,17 @@ export function PracticeHoldControls({c, blocked, params, onRequest}: {
       document.removeEventListener('visibilitychange',visibility);
       const hold=active.current;
       active.current=null;
+      if(hold?.loop==='running')latest.current.c.liveInput(null);
       if(hold){clearTimeout(hold.deadline);hold.abort.abort();}
     };
   },[]);
   const held=active.current?.kind;
-  return <section aria-label="Continuous instrument input" data-practice-hold={held ?? 'idle'}>
+  const phase=active.current?.loop === 'stopping' ? 'stopping' : held ? 'active' : 'idle';
+  return <section aria-label="Continuous instrument input" data-practice-hold={held ?? 'idle'} data-practice-hold-phase={phase}
+    data-live-loop={loopMode && loopAvailable ? 'on' : 'off'}>
+    {loopAvailable && <label className="surgical-note"><input type="checkbox" aria-label="Live simulation loop" checked={loopMode}
+      disabled={!!held} onChange={e=>setLoopMode(e.currentTarget.checked)}/> Live simulation loop: the engine steps in 0.1 s quanta
+      while held and the view shows the newest state it can; every quantum is recorded.</label>}
     <div className="practice-hold-buttons">{(Object.keys(labels) as PracticeHoldKind[]).map(kind=>
       <button type="button" key={kind} aria-pressed={held === kind} disabled={held ? held !== kind : blocked}
         onPointerDown={e=>{

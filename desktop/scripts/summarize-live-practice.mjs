@@ -70,9 +70,50 @@ function summarize(dir) {
     for (const r of h.rows) if (r.status !== 'rejected')
       add((r.fromTrustedInput ? 'press:' : 'tick:') + h.kind.replace('-rendering', ''), r.inputToVisibleMs);
   }
+  // Timed holds (--hold-ms, both paths; --loop for the live simulation loop): the same scripted press and release.
+  // Simulation, display and input are measured separately (docs/rehearsal-performance.md, "Live simulation loop").
+  const timed = run.holds.filter(h => h.pressedAt !== undefined);
+  let comparison = null;
+  if (timed.length) {
+    const held = timed.filter(h => !h.orbit), sim = {wallS: 0, simulatedS: 0, worldTicks: 0, quanta: 0};
+    const lag = [], sample = [], press = [], stop = [], recvToVisible = [], build = [];
+    let shownCount = 0, skipped = 0, displayWallMs = 0, dropped = 0;
+    for (const h of held) {
+      if (h.loop) {
+        sim.wallS += h.wallSeconds; sim.simulatedS += h.simulatedSeconds; sim.worldTicks += h.worldTicks; sim.quanta += h.quanta.length;
+        lag.push(...h.quanta.map(q => q.lagS * 1000));
+        const fenced = h.shown.filter(r => r.fenceAt !== null);
+        shownCount += fenced.length; skipped += h.shown.reduce((n, r) => n + r.skippedBefore, 0); dropped += h.droppedShownStates;
+        sample.push(...fenced.map(r => r.sampleToVisibleMs)); recvToVisible.push(...fenced.map(r => r.receivedToVisibleMs));
+        build.push(...h.shown.map(r => r.buildMs));
+        if (fenced.length) displayWallMs += fenced.at(-1).fenceAt - h.pressedAt;
+      } else {
+        const rows = h.rows.filter(r => r.status !== 'rejected');
+        if (!rows.length) continue;
+        const ipcRows = rows.map(r => run.ipc.find(i => i.requestId === r.requestId)).filter(Boolean);
+        const first = run.ipc.indexOf(ipcRows[0]), before = run.ipc.slice(0, first).findLast(i => Number.isFinite(i.elapsedSeconds));
+        sim.wallS += (ipcRows.at(-1).received - ipcRows[0].started) / 1000;
+        sim.simulatedS += ipcRows.at(-1).elapsedSeconds - (before?.elapsedSeconds ?? ipcRows[0].elapsedSeconds);
+        sim.worldTicks += ipcRows.reduce((n, i) => n + (split.get(i.requestId)?.worldTicks ?? 0), 0); sim.quanta += rows.length;
+        const fenced = rows.filter(r => r.fenceAt !== null && r.fenceAt !== undefined);
+        shownCount += fenced.length; dropped += rows.length - fenced.length;
+        sample.push(...fenced.map(r => r.sampleToVisibleMs));
+        if (fenced.length) displayWallMs += fenced.at(-1).fenceAt - h.pressedAt;
+      }
+      press.push(h.pressToVisibleMs); stop.push(h.stopLatencyMs);
+    }
+    comparison = {path: run.loop ? 'loop' : 'request/response', holds: held.length,
+      simulation: {quantaPerWallS: sim.quanta / sim.wallS, worldTicksPerWallS: sim.worldTicks / sim.wallS, simulatedSPerWallS: sim.simulatedS / sim.wallS,
+        simulatedS: sim.simulatedS, wallS: sim.wallS, lagMs: run.loop ? {...stat(lag), max: Math.max(...lag)} : null},
+      display: {statesAdmittedPerS: shownCount / (displayWallMs / 1000), statesAdmitted: shownCount, statesSkipped: skipped, notAdmitted: dropped,
+        receivedToVisibleMs: run.loop ? stat(recvToVisible) : null, buildMs: run.loop ? stat(build) : null},
+      input: {pressToVisibleMs: stat(press), stopLatencyMs: stat(stop), sampleToVisibleMs: stat(sample),
+        byHold: held.map(h => ({kind: h.kind, pressToVisibleMs: h.pressToVisibleMs, stopLatencyMs: h.stopLatencyMs}))}};
+  }
   const trusted = Object.entries(latency).filter(([k]) => !k.startsWith('tick:')).flatMap(([, v]) => v);
   const ticks = Object.entries(latency).filter(([k]) => k.startsWith('tick:')).flatMap(([, v]) => v);
-  return {dir, stepping: run.stepping, removalField: !!run.removalField, viewport: run.viewport, resume: run.resume, labels: run.labels,
+  return {dir, stepping: run.stepping, removalField: !!run.removalField, loop: !!run.loop, holdMs: run.holdMs ?? null, comparison,
+    viewport: run.viewport, resume: run.resume, labels: run.labels,
     rendering: {holds: rendering.length, fps: stat(rendering.map(r => r.renderedFps)), gpuMs: stat(rendering.flatMap(r => r.gpuMs)),
       cpuSubmitMs: stat(rendering.flatMap(r => r.cpuSubmitMs)), frameIntervalMs: stat(rendering.flatMap(r => r.intervalsMs)),
       acceptedStatesDrawn: rendering.map(r => r.acceptedStatesDrawn)},

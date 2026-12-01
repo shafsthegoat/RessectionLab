@@ -138,6 +138,8 @@ contextBridge.exposeInMainWorld('resectionApi', Object.freeze({
   replayTraining: args => ipcRenderer.invoke('research:replayTraining', args || {}),
   exportCandidate: args => ipcRenderer.invoke('research:exportCandidate', args || {}),
   cancel: requestId => ipcRenderer.invoke('research:cancel', requestId),
+  surgicalLiveLoop: args => ipcRenderer.invoke('research:surgicalLiveLoop', args || {}),
+  liveInput: args => ipcRenderer.invoke('research:liveInput', args || {}),
   readAsset: assetId => ipcRenderer.invoke('research:readAsset', assetId),
   onEvent: callback => {
     if (typeof callback !== 'function') throw new TypeError('Event callback required');

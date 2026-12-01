@@ -417,6 +417,16 @@ function bindOperations() {
     }
     rehearsalUnsaved.changed(args,result);replayRecorder.observe(result);return result;
   });
+  // Live simulation loop (src/resectionlab/surgical_live_loop.py): the sidecar steps quanta while a control is held
+  // and streams shown states as 'live' research events; input, acknowledgements and release are liveInput messages.
+  handle('surgicalLiveLoop', async args => {
+    args=plainArgs(args, ['requestId','caseHash','expectedStateId','expectedEpisodeId','viewBase','practiceHistory','quantumSeconds','maxSeconds','intent','seq','displayIntervalSeconds']);
+    if(studyReplaySources.has(args.caseHash))throw Error('STUDY_REPLAY_ONLY: use the recorded branch replay controls');
+    const result=await engine.request('surgicalLiveLoop',args,3600000);
+    if(result?.quanta?.some(row=>row.status!=='rejected'))rehearsalUnsaved.changed({command:'step'},{changed:true,outcome:{status:'accepted'}});
+    return result;
+  });
+  handle('liveInput', async args => engine.request('liveInput', plainArgs(args, ['loopId','seq','intent','release','ack','stop']), 10000));
   handle('inspectMaterialSection', async args => {
     args=plainArgs(args,['caseHash','sceneId','stateId','branchId','position','frameIndex','plane']);
     if(args.caseHash!==currentCaseHash)return {status:'unavailable'};

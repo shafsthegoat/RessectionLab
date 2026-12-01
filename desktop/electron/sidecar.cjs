@@ -21,7 +21,7 @@ const MAX_RESPONSE_LINE_BYTES=32*1024*1024;
 const REHEARSAL_TIMING_PREFIX = 'RESSECTIONLAB_REHEARSAL_TIMING ';
 const REHEARSAL_TIMING_SCHEMA = 'resectionlab.rehearsal-timing.v1';
 const TIMED_SIDE_OPERATIONS = new Set(['saveCase', 'loadCase', 'anatomySavePackage', 'anatomyOpen']);
-const OPERATIONS = new Set(['compareSurgicalAnatomy','prepareSurgicalEnvironment','openBoundSurgicalReplay','compareBoundSurgicalReplays','inspectNativeWallSource','closeNativeWallSource','importSurgicalScene','surgicalRehearsal','inspectMaterialSection','createSurgicalFixture','createRehearsal','inspectRehearsal','stepRehearsal','compareRehearsal','anatomySavePackage','anatomySaveView','anatomyComponents','anatomyAttachedVesselReview','anatomyVesselGapReview','anatomyGraph','anatomyCreate','anatomyReconstruct','anatomyPlan','anatomyRemoval','anatomySection','anatomyLocalAlignment','anatomyCtaArterialCoverage','anatomyOpen','anatomyView','anatomyEdit','anatomySample','anatomyRegister','anatomyImport','anatomyInspectIntake','anatomyImportBatch','anatomyPrepare','anatomyExport','ping', 'publicContactFamilyAvailability', 'executePublicContactFamilyEpisode', 'executePublicSurfaceContactEpisode', 'inspectDevelopmentEpisodeComparison', 'executeDevelopmentEpisode', 'executePersistentPassiveEpisode', 'evaluateDevelopmentEpisodeVascular', 'createSyntheticCase', 'loadCase', 'importNifti', 'importDisplaySeries', 'importDiagnosticLayer', 'importStructuralEvidence', 'saveCase', 'generateRoutes', 'generateNativeRoutes', 'inspectRefinement', 'inspectAxisPlanning', 'inspectObservedLandmarkUpdate', 'cancel', 'inspectEvidence', 'operativeSourceSurfaces', 'trainPatient', 'nativeTraining', 'listRuns', 'replayTraining', 'exportCandidate', 'shutdown']);
+const OPERATIONS = new Set(['compareSurgicalAnatomy','prepareSurgicalEnvironment','openBoundSurgicalReplay','compareBoundSurgicalReplays','inspectNativeWallSource','closeNativeWallSource','importSurgicalScene','surgicalRehearsal','surgicalLiveLoop','liveInput','inspectMaterialSection','createSurgicalFixture','createRehearsal','inspectRehearsal','stepRehearsal','compareRehearsal','anatomySavePackage','anatomySaveView','anatomyComponents','anatomyAttachedVesselReview','anatomyVesselGapReview','anatomyGraph','anatomyCreate','anatomyReconstruct','anatomyPlan','anatomyRemoval','anatomySection','anatomyLocalAlignment','anatomyCtaArterialCoverage','anatomyOpen','anatomyView','anatomyEdit','anatomySample','anatomyRegister','anatomyImport','anatomyInspectIntake','anatomyImportBatch','anatomyPrepare','anatomyExport','ping', 'publicContactFamilyAvailability', 'executePublicContactFamilyEpisode', 'executePublicSurfaceContactEpisode', 'inspectDevelopmentEpisodeComparison', 'executeDevelopmentEpisode', 'executePersistentPassiveEpisode', 'evaluateDevelopmentEpisodeVascular', 'createSyntheticCase', 'loadCase', 'importNifti', 'importDisplaySeries', 'importDiagnosticLayer', 'importStructuralEvidence', 'saveCase', 'generateRoutes', 'generateNativeRoutes', 'inspectRefinement', 'inspectAxisPlanning', 'inspectObservedLandmarkUpdate', 'cancel', 'inspectEvidence', 'operativeSourceSurfaces', 'trainPatient', 'nativeTraining', 'listRuns', 'replayTraining', 'exportCandidate', 'shutdown']);
 
 function timingText(value) {
   return typeof value === 'string' && value.length <= 128 ? value : undefined;
@@ -110,7 +110,7 @@ class Sidecar extends EventEmitter {
     }
     // Owned identities let the renderer cancel a specific run before its first
     // event. Transport metadata must not enter the Python operation arguments.
-    const requestPrefix = op === 'surgicalRehearsal' ? 'surgical' :
+    const requestPrefix = op === 'surgicalRehearsal' || op === 'surgicalLiveLoop' ? 'surgical' :
       op === 'anatomyPrepare' && args.action === 'run' ? 'prepare' :
       op === 'inspectNativeWallSource' ? 'wall-source' :
       op === 'anatomyView' ? 'wall-source-view' : null;
@@ -214,7 +214,15 @@ class Sidecar extends EventEmitter {
   async handle(message, transport = null) {
     const pending = this.pending.get(message.id);
     if (!pending) return;
-    if (!['started', 'progress', 'result', 'error', 'cancelled'].includes(message.event)) throw new Error('Unknown local engine event');
+    if (!['started', 'progress', 'live', 'result', 'error', 'cancelled'].includes(message.event)) throw new Error('Unknown local engine event');
+    // A live loop's shown state (resectionlab.live-loop.v1): forwarded at once like a result, its assets exposed.
+    if (message.event === 'live') {
+      if (pending.op !== 'surgicalLiveLoop' || !message.live || typeof message.live !== 'object') throw new Error('Unexpected live state');
+      message.live.reply = await this.assets.expose(message.live.reply);
+      this.emit('event', { op: pending.op, ...message,
+        ...(transport ? {mainReceivedEpochMs: performance.timeOrigin + performance.now(), responseBytes: transport.responseBytes} : {}) });
+      return;
+    }
     const terminal = ['result', 'error', 'cancelled'].includes(message.event);
     if (message.event === 'progress' && pending.renew) {
       clearTimeout(pending.timeout);

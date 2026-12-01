@@ -11,7 +11,7 @@ const ADMISSION_STALL_MS=3600000;
 const ADMISSION_CEILING_MS=86400000;
 const admission=(operation,args)=>operation==='surgicalRehearsal'&&ADMISSION_COMMANDS.has(args?.command);
 const surgicalTimeoutMs=command=>ADMISSION_COMMANDS.has(command)?ADMISSION_STALL_MS:command==='generatePreparations'?600000:['fullCase','plan'].includes(command)?300000:120000;
-const surgicalTransportLimitMs=(operation,args)=>operation==='anatomyReconstruct'?1800000:operation==='anatomyPrepare'&&args?.action==='run'?3600000:admission(operation,args)?3600000:operation==='surgicalRehearsal'&&args?.command==='generatePreparations'?600000:300000;
+const surgicalTransportLimitMs=(operation,args)=>operation==='anatomyReconstruct'?1800000:operation==='surgicalLiveLoop'?3600000:operation==='anatomyPrepare'&&args?.action==='run'?3600000:admission(operation,args)?3600000:operation==='surgicalRehearsal'&&args?.command==='generatePreparations'?600000:300000;
 // Null for fixed budgets; otherwise the absolute ceiling of a progress-renewed request.
 const progressRenewalCeilingMs=(operation,args)=>admission(operation,args)?ADMISSION_CEILING_MS:null;
 module.exports={surgicalTimeoutMs,surgicalTransportLimitMs,progressRenewalCeilingMs,ADMISSION_STALL_MS,ADMISSION_CEILING_MS};

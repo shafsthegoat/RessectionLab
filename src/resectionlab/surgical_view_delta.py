@@ -164,18 +164,30 @@ def _ledger_prefix(entries, base_count, base_entries):
 
 
 def base_for(session, args, identity, episode, prior, case):
-    """The session's base when this request may be answered with a delta, else None."""
+    """The session's base when this request may be answered with a delta, else None.
+
+    The base's engine is ``prior`` itself, or, while a live loop runs (surgical_live_loop), an earlier engine of
+    the loop's own lineage: the engines its quanta produced, in order, with no other writer in between.
+    """
     token = args.get('viewBase')
     if token is not None and (not isinstance(token, str) or len(token) > 128):
         raise ValueError('Invalid live view base token')
     base = session.__dict__.get('surgical_live_view')
     if not token or base is None:
         return None
-    if (base.token != token or base.identity != identity or base.episode != episode or base.engine is not prior
+    if (base.token != token or base.identity != identity or base.episode != episode
+            or not (base.engine is prior or in_lineage(session, base.engine, prior))
             or base.case is not case or type(prior) is not SurgicalEngine
             or prior.__dict__.get('_resident') is not None):
         return None
     return base
+
+
+def in_lineage(session, ancestor, head):
+    """True when ``ancestor`` and ``head`` are engines of the running live loop's lineage, ``head`` its newest."""
+    lineage = session.__dict__.get('surgical_live_lineage')
+    return (type(lineage) is list and bool(lineage) and lineage[-1] is head
+            and any(engine is ancestor for engine in lineage))
 
 
 def build_view(base, engine, *, state_id, metrics=None, display):

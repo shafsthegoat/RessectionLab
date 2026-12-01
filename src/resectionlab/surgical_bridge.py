@@ -557,6 +557,45 @@ def _live_reply(session, result, delta, base, *, identity, record, engine, case,
                         top=top, keys=delta.get('memo') if delta is not None else None)
 
 
+class QuietStep:
+    """A committed live-loop quantum whose reply is built only if the loop shows it (surgical_live_loop).
+
+    The step, its record row, the deferred archive commit and the sole-writer identity are already done; only the
+    view, the delta against the client's base and the reply are left. ``reply`` may run only while this quantum's
+    engine is still the cached endpoint (before the next quantum), and builds exactly the reply the ordinary step
+    path would have built for the same base.
+    """
+    __slots__ = ('session', 'args', 'identity', 'record', 'engine', 'entry', 'outcome', 'assemble')
+
+    def __init__(self, session, args, identity, record, engine, entry, outcome, assemble):
+        self.session, self.args, self.identity, self.record = session, args, identity, record
+        self.engine, self.entry, self.outcome, self.assemble = engine, entry, outcome, assemble
+
+    @property
+    def state_id(self):
+        return self.outcome['stateId']
+
+    def reply(self, view_base):
+        from .desktop_bridge import _require_json_budget
+        cached = getattr(self.session, 'surgical_sessions', {}).get(self.identity)
+        if (cached is None or cached[1] is not self.engine or self.record['position'] != len(self.engine.actions)
+                or self.session.__dict__.get('surgical_step_identity', (None, None))[1] is not self.engine):
+            raise ValueError('LIVE_LOOP_STALE: the cached engine moved past this quantum before its reply')
+        args = {**self.args, 'viewBase': view_base}
+        base = view_delta.base_for(self.session, args, self.identity, self.record['branchId'], self.engine,
+                                   self.entry.case)
+        result, live_delta = self.assemble(base)
+        _live_reply(self.session, result, live_delta, base, identity=self.identity, record=self.record,
+                    engine=self.engine, case=self.entry.case, indexed=True)
+        _require_json_budget(result, RESULT_BYTES, 'SURGICAL_RESULT_LIMIT',
+                             'Practice response exceeds the display budget', _builtin_fast=True)
+        return result
+
+
+def _quiet_step(session, args, identity, record, engine, entry, outcome, assemble):
+    return QuietStep(session, args, identity, record, engine, entry, outcome, assemble)
+
+
 def display_receipt(entry):
     """Row-local prefix display projection; canonical receipt stays complete."""
     return display_timeline((entry,))[0]
@@ -737,6 +776,9 @@ def flush_before(session, operation, args):
         # Both mark the cached engine as written only by this session's own steps since its last reply.
         session.__dict__.pop('surgical_step_identity', None)
         session.__dict__.pop('surgical_live_view', None)
+        # A live loop owns these only while its quanta run (surgical_live_loop); nothing else may inherit them.
+        session.__dict__.pop('surgical_live_lineage', None)
+        session.__dict__.pop('surgical_live_quiet', None)
 
 
 def dispatch(session, operation, args, request, progress):
@@ -1926,84 +1968,100 @@ def _dispatch(session, operation, args, request, progress):
         from .surgical_recorded_sequential import validate_episode_boundary
         validate_episode_boundary(engine, record)
     full_case = bool(record.get('fullCase'))
-    live_delta = None
-    if live_base is not None and record['position'] == len(engine.actions):
-        # A delta against the reply the client holds (surgical_view_delta); unchanged fields are not built.
-        held_view, _, shown_view, live_delta = view_delta.build_view(
-            live_base, engine, state_id=verified_display_state_id,
-            metrics=copy.deepcopy(stepped_metrics) if stepped_metrics is not None else None,
-            display=_with_display_fields)
-        shown_timeline = record['timeline'][record['branchId']]
-        tail = view_delta.timeline_rows(live_base, shown_timeline, record['position'], _practice_timeline)
-        if tail is None:
-            shown_timeline = _practice_timeline(shown_timeline, record['position'])
-            shown_view['history'] = shown_timeline[:len(engine.actions)]
-            live_delta['changed'].append('history')
-        elif tail[0] is not None:
-            shown_timeline = tail[0]
-            shown_view['history'] = shown_timeline
-            live_delta['changed'].append('history')
-            live_delta['ledgers']['history'] = live_delta['timeline'] = {'from': tail[1]}
+    # A live loop quantum (surgical_live_loop) commits its step now and builds its reply only if the loop shows it.
+    quiet = (live_step and deferred_commit and not full_case and entry is not None and not study_replay
+             and session.__dict__.get('surgical_live_quiet') is True)
+
+    def assemble(live_base):
+        """The reply of this request (with its live delta, or None) for the client's base ``live_base``."""
+        live_delta = None
+        if live_base is not None and record['position'] == len(engine.actions):
+            # A delta against the reply the client holds (surgical_view_delta); unchanged fields are not built.
+            held_view, _, shown_view, live_delta = view_delta.build_view(
+                live_base, engine, state_id=verified_display_state_id,
+                metrics=copy.deepcopy(stepped_metrics) if stepped_metrics is not None else None,
+                display=_with_display_fields)
+            shown_timeline = record['timeline'][record['branchId']]
+            tail = view_delta.timeline_rows(live_base, shown_timeline, record['position'], _practice_timeline)
+            if tail is None:
+                shown_timeline = _practice_timeline(shown_timeline, record['position'])
+                shown_view['history'] = shown_timeline[:len(engine.actions)]
+                live_delta['changed'].append('history')
+            elif tail[0] is not None:
+                shown_timeline = tail[0]
+                shown_view['history'] = shown_timeline
+                live_delta['changed'].append('history')
+                live_delta['ledgers']['history'] = live_delta['timeline'] = {'from': tail[1]}
+            else:
+                shown_timeline = None
+            live_delta['held'] = held_view
         else:
-            shown_timeline = None
-        live_delta['held'] = held_view
-    else:
-        shown_view = _with_display_fields(engine, engine.view(_state_id=verified_display_state_id,
-            include_history=not (full_case or indexed_practice),
-            **({'_metrics': copy.deepcopy(stepped_metrics)} if stepped_metrics is not None else {})))
-        shown_timeline = record.get('timeline', {}).get(record['branchId'], engine.history)
-        if full_case or indexed_practice:
-            shown_timeline = (_practice_timeline(shown_timeline, record['position']) if indexed_practice
-                              else display_timeline(shown_timeline))
-            shown_view['history'] = shown_timeline[:len(engine.actions)]
-    carry = live_delta['carry'] if live_delta is not None else frozenset()
-    result = {'caseHash': identity, 'view': shown_view, 'outcome': outcome,
-              **({} if 'planningAdmission' in carry else
-                 {'planningAdmission': planning_admission(engine.scene, engine.protection)}),
-              'changed': command == 'recoverExit' or command not in {'inspect', 'previewApproach', 'previewStrategy','suggestPreparation','previewPreparation'} and not unchanged_tool and (outcome is None or outcome['status'] != 'rejected'),
-              **({'timeline': shown_timeline} if shown_timeline is not None or live_delta is None else {}),
-              'previousScenes': [{'index': i, 'label': f"Environment {i + 1}", 'branches': len(s.get('branches', {}))} for i, s in enumerate(artifacts.get('surgical_prior_scenes', []))],
-              'branchId': record['branchId'], 'position': record['position'],
-              'fullCase': copy.deepcopy(record.get('fullCase', {}).get(record['branchId'])),
-              'branches': [{'id': k, 'steps': len(v['actions']), 'parent': record.get('parents', {}).get(k)} for k, v in record['branches'].items()]}
-    if open_report is not None:
-        result['verifiedCache'] = open_report
-    if '_provisional' in engine.__dict__:
-        result['provisional'] = copy.deepcopy(engine.__dict__['_provisional'])
-    if (engine.scene.source.get('adapter') or {}).get('selectedApproach'):
-        from .surgical_selected_decision import selected_plan_decision
-        decision = selected_plan_decision(engine, result['planningAdmission'] if 'planningAdmission' in result
-                                          else live_base.top['planningAdmission'], branch_id=record['branchId'])
-        if decision is not None:
-            # A receipt of the planned route at the intact state; the scene stays operable.
-            result['selectedPlanDecision'] = decision
-    if study_replay:
-        result['readOnly'] = True
-        result['branches'] = [b for b in result['branches'] if b['id'] == study_replay['branchId']]
-    if practice_child:
-        result['practiceEpisode'] = copy.deepcopy(record['practiceEpisodes'][record['branchId']])
-        resumed = getattr(session, 'surgical_saved_state_resumes', {}).get(identity)
-        if resumed is not None and resumed['episodeId'] == record['branchId']:
-            result['savedStateResume'] = dict(resumed)
-        if engine._operative:
-            from .surgical_walkthrough_guide import KEY, next_cue
-            guide = (entry.artifacts if entry is not None else artifacts).get(KEY)
-            cue = next_cue(guide, engine, record['branchId'], identity, owner=entry)
-            if cue is not None:
-                result['walkthroughCue'] = cue
-        if record['position'] != len(record['branches'][record['branchId']]['actions']):
+            shown_view = _with_display_fields(engine, engine.view(_state_id=verified_display_state_id,
+                include_history=not (full_case or indexed_practice),
+                **({'_metrics': copy.deepcopy(stepped_metrics)} if stepped_metrics is not None else {})))
+            shown_timeline = record.get('timeline', {}).get(record['branchId'], engine.history)
+            if full_case or indexed_practice:
+                shown_timeline = (_practice_timeline(shown_timeline, record['position']) if indexed_practice
+                                  else display_timeline(shown_timeline))
+                shown_view['history'] = shown_timeline[:len(engine.actions)]
+        carry = live_delta['carry'] if live_delta is not None else frozenset()
+        result = {'caseHash': identity, 'view': shown_view, 'outcome': outcome,
+                  **({} if 'planningAdmission' in carry else
+                     {'planningAdmission': planning_admission(engine.scene, engine.protection)}),
+                  'changed': command == 'recoverExit' or command not in {'inspect', 'previewApproach', 'previewStrategy','suggestPreparation','previewPreparation'} and not unchanged_tool and (outcome is None or outcome['status'] != 'rejected'),
+                  **({'timeline': shown_timeline} if shown_timeline is not None or live_delta is None else {}),
+                  'previousScenes': [{'index': i, 'label': f"Environment {i + 1}", 'branches': len(s.get('branches', {}))} for i, s in enumerate(artifacts.get('surgical_prior_scenes', []))],
+                  'branchId': record['branchId'], 'position': record['position'],
+                  'fullCase': copy.deepcopy(record.get('fullCase', {}).get(record['branchId'])),
+                  'branches': [{'id': k, 'steps': len(v['actions']), 'parent': record.get('parents', {}).get(k)} for k, v in record['branches'].items()]}
+        if open_report is not None:
+            result['verifiedCache'] = open_report
+        if '_provisional' in engine.__dict__:
+            result['provisional'] = copy.deepcopy(engine.__dict__['_provisional'])
+        if (engine.scene.source.get('adapter') or {}).get('selectedApproach'):
+            from .surgical_selected_decision import selected_plan_decision
+            decision = selected_plan_decision(engine, result['planningAdmission'] if 'planningAdmission' in result
+                                              else live_base.top['planningAdmission'], branch_id=record['branchId'])
+            if decision is not None:
+                # A receipt of the planned route at the intact state; the scene stays operable.
+                result['selectedPlanDecision'] = decision
+        if study_replay:
             result['readOnly'] = True
-    if study_replay:
-        result['practiceAdmission'] = practice.refusal('This source-bound imported recording permits replay only.')
-    elif entry is None:
-        result['practiceAdmission'] = practice.refusal('Open a verified case checkpoint to start practice.')
-    else:
-        result['practiceAdmission'] = practice.admission(engine, record, identity)
-        if (result['practiceAdmission']['available'] or practice_child) and 'practiceMetrics' not in carry:
-            result['practiceMetrics'] = practice.metrics(engine, entry.case)
-    if args.get('includeSequenceOutcome') is True:
-        from .surgical_sequence_outcomes import sequence_outcome
-        result['sequenceOutcome'] = sequence_outcome(engine)
+            result['branches'] = [b for b in result['branches'] if b['id'] == study_replay['branchId']]
+        if practice_child:
+            result['practiceEpisode'] = copy.deepcopy(record['practiceEpisodes'][record['branchId']])
+            resumed = getattr(session, 'surgical_saved_state_resumes', {}).get(identity)
+            if resumed is not None and resumed['episodeId'] == record['branchId']:
+                result['savedStateResume'] = dict(resumed)
+            if engine._operative:
+                from .surgical_walkthrough_guide import KEY, next_cue
+                guide = (entry.artifacts if entry is not None else artifacts).get(KEY)
+                cue = next_cue(guide, engine, record['branchId'], identity, owner=entry)
+                if cue is not None:
+                    result['walkthroughCue'] = cue
+            if record['position'] != len(record['branches'][record['branchId']]['actions']):
+                result['readOnly'] = True
+        if study_replay:
+            result['practiceAdmission'] = practice.refusal('This source-bound imported recording permits replay only.')
+        elif entry is None:
+            result['practiceAdmission'] = practice.refusal('Open a verified case checkpoint to start practice.')
+        else:
+            result['practiceAdmission'] = practice.admission(engine, record, identity)
+            if (result['practiceAdmission']['available'] or practice_child) and 'practiceMetrics' not in carry:
+                result['practiceMetrics'] = practice.metrics(engine, entry.case)
+        if args.get('includeSequenceOutcome') is True:
+            from .surgical_sequence_outcomes import sequence_outcome
+            result['sequenceOutcome'] = sequence_outcome(engine)
+        return result, live_delta
+
+    if quiet:
+        request.begin_commit()
+        cache[identity] = (None, engine, record, entry.artifacts, base_scene)
+        session.surgical_sessions = dict(list(cache.items())[-4:])
+        session.surgical_pending_commit = identity
+        session.surgical_step_identity = (identity, engine, outcome['stateId'])
+        return _quiet_step(session, args, identity, record, engine, entry, outcome, assemble)
+    result, live_delta = assemble(live_base)
     if study_replay:
         # This workspace only observes an already reconstructed action history.
         # Planner proposals/admissions are unrelated to a recorded cursor. Keep

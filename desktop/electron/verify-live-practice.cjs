@@ -3,6 +3,12 @@
 //
 //   RESSECTIONLAB_REQUIRE_WARM_OPEN=1 RESSECTIONLAB_REHEARSAL_TIMING=1 RESSECTIONLAB_SOURCE_SURFACE_DIRS=ASSET_FOLDER \
 //   electron desktop/electron/verify-live-practice.cjs PACKAGE OUTPUT --stepping legacy|r2-20|r2-40 --size 1440x900 [--removal-field] [--stills] [--allow-fallback]
+//     [--loop] [--hold-ms 2000] [--cusa-settings]
+//
+// --loop: each held control runs as a live simulation loop (surgical_live_loop; the 'Live simulation loop' option of
+// the hold controls) instead of one request per 0.1 s tick. --hold-ms: every hold is a timed press and release
+// (both paths), so the two paths receive the same scripted input sequence. --cusa-settings: the CUSA holds use the
+// recorded run 8 settings and the descent ends with the tunnel apply, so the held strokes remove tissue.
 //
 // The app opens PACKAGE; the warm-only open refuses the hour-long cold replay with CACHE_MISS, and the production
 // "Resume saved state for practice" control starts a new episode from the package's embedded checkpoint state
@@ -42,6 +48,11 @@ const removalField = argv.includes('--removal-field');
 const allowFallback = argv.includes('--allow-fallback');
 // --cpu-profile: a renderer CPU profile (Chrome DevTools protocol) of each held sequence, OUTPUT/profile-<kind>.cpuprofile.
 const cpuProfile = argv.includes('--cpu-profile');
+const loopMode = argv.includes('--loop');
+const holdMs = option('--hold-ms') === undefined ? null : Number(option('--hold-ms'));
+const cusaSettings = argv.includes('--cusa-settings');
+assert(!loopMode || stepping !== 'legacy', 'The live loop needs stepping revision 2');
+assert(holdMs === null || (Number.isFinite(holdMs) && holdMs >= 200 && holdMs <= 7500), 'Use --hold-ms between 200 and 7500');
 assert(['legacy', 'r2-20', 'r2-40'].includes(stepping), 'Choose --stepping legacy, r2-20 or r2-40');
 assert(!removalField || stepping !== 'legacy', 'The removal field needs stepping revision 2');
 assert(Number.isInteger(width) && Number.isInteger(height), 'Use --size WIDTHxHEIGHT');
@@ -54,12 +65,12 @@ assert(!fs.existsSync(paper), 'Choose a fresh output directory');
 const main = path.join(__dirname, 'main.cjs');
 const sidecar = observeSidecar(main);
 const hashFile = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-const report = {schema: 'resectionlab.live-practice-measurement.v1', stepping, removalField, viewport: [width, height], source,
+const report = {schema: 'resectionlab.live-practice-measurement.v1', stepping, removalField, loop: loopMode, holdMs, cusaSettings, viewport: [width, height], source,
   sourceSha256: hashFile(source), windowShown: false, provenance: 'Resumed from a saved state, not replay-verified',
   machine: {model: os.cpus()[0].model, totalGiB: os.totalmem() / 2 ** 30, os: os.release()},
   rendererAssets: Object.fromEntries(fs.readdirSync(path.join(root, 'desktop/dist/assets')).filter(n => n.endsWith('.js'))
     .map(n => [n, hashFile(path.join(root, 'desktop/dist/assets', n)).slice(0, 12)])),
-  actions: [], holds: [], rendering: null, ipc: [], stills: [], errors: []};
+  actions: [], holds: [], rendering: null, ipc: [], loops: [], stills: [], errors: []};
 const persist = () => fs.writeFileSync(paper, JSON.stringify(report, null, 1) + '\n');
 for (const method of ['show', 'showInactive', 'focus']) BrowserWindow.prototype[method] = function () {
   report.windowShown = true; throw Error('Hidden verifier refused BrowserWindow.' + method);
@@ -85,6 +96,10 @@ ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
       viewFieldsSent: result?.view ? Object.keys(result.view).length : null};
     report.ipc.push(row); receipts.push(row);
   }
+  if (channel === 'research:surgicalLiveLoop')
+    report.loops.push({requestId: request?.requestId, started, received: wall(), intent: request?.intent, reason: result?.reason ?? null,
+      stateId: result?.stateId ?? null, outcome: result?.outcome ?? null, quantumSeconds: result?.quantumSeconds, wallSeconds: result?.wallSeconds,
+      simulatedSeconds: result?.simulatedSeconds, worldTicks: result?.worldTicks, quanta: result?.quanta ?? [], shown: result?.shown ?? []});
   return result;
 });
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'rslab-live-'));
@@ -178,7 +193,83 @@ app.on('browser-window-created', (_, win) => {
       return row;
     };
     // A held control: trusted pointer press, N accepted ticks, release. Each tick's accepted state must reach a GPU fence.
+    // Live loop mode: the 'Live simulation loop' option, ticked each time the hold controls are shown.
+    const holdControls = async () => {
+      await press('Hold controls');
+      if (!loopMode) return;
+      const box = byName('Live simulation loop');
+      await until(`!!(${box})`, 30000);
+      if (!await js(`(${box}).checked`)) { await click(await point(box)); await until(`(${box}).checked`, 10000); }
+      await until("document.querySelector('[data-live-loop]')?.dataset.liveLoop==='on'", 10000);
+    };
+    const liveEvents = () => js('window.liveLoopEvents');
+    // A held control as a live loop (or, with --hold-ms, a timed hold of either path): trusted press, a fixed hold,
+    // trusted release. Measured separately: the simulation (sidecar quanta), the display (shown states, each to its
+    // GPU fence) and the input (press to the first shown state; release to the final state's fence).
+    const timedHold = async (kind, label, {orbit = false} = {}) => {
+      const p = await point(byName(label));
+      await js(`window.practicePerformance.input={expected:'pointerdown',label:${q(label)}};window.liveLoopEvents=[];null`);
+      const mark = receipts.length, loopMark = report.loops.length;
+      let orbitRun = null;
+      if (orbit) orbitRun = js(orbitScript(360));
+      await send('dispatchMouseEvent', {type: 'mouseMoved', x: p.x, y: p.y});
+      await send('dispatchMouseEvent', {type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, x: p.x, y: p.y});
+      await wait(() => js('!!window.practicePerformance.input?.trusted'), label + ' press', 10000);
+      const pressed = await js('window.practicePerformance.input.trusted');
+      await js('window.lastTrustedPointerUp=null');
+      const until_ = performance.now() + (holdMs ?? 2000);
+      while (performance.now() < until_ && await js("document.querySelector('[data-practice-hold]')?.dataset.practiceHold!=='idle'")) await delay(20);
+      await send('dispatchMouseEvent', {type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1, x: p.x, y: p.y});
+      await wait(() => js('window.lastTrustedPointerUp!==null'), label + ' release', 10000);
+      const released = {at: await js('window.lastTrustedPointerUp')};
+      await wait(() => js("document.querySelector('[data-practice-hold]')?.dataset.practiceHold==='idle'"), label + ' idle', 120000);
+      if (loopMode) await wait(async () => report.loops.length > loopMark, label + ' loop result', 120000);
+      await delay(400);
+      const rendering = orbitRun ? await orbitRun : null;
+      const summary = {kind, label, orbit, loop: loopMode, pressedAt: pressed.at, releasedAt: released?.at ?? null, rendering, rows: [], shown: []};
+      if (loopMode) {
+        const run = report.loops[loopMark], events = await liveEvents();
+        const shown = events.filter(e => e.type === 'state' && e.loopId === run.requestId);
+        for (const e of shown) {
+          const done = await completion({at: pressed.at}, e.stateId, receipts.at(-1)?.caseHash ?? report.caseHash, 15000).catch(() => null);
+          summary.shown.push({stateId: e.stateId, quantum: e.quantum, inputSeq: e.inputSeq, skippedBefore: e.skippedBefore, buildMs: e.buildMs,
+            lagS: e.lagS, receivedAt: e.receivedAt, mergeMs: e.mergeMs, fenceAt: done?.fence.at ?? null,
+            sampleToVisibleMs: done ? done.fence.at - toRenderer(e.startEpochMs) : null,
+            receivedToVisibleMs: done ? done.fence.at - e.receivedAt : null});
+        }
+        Object.assign(summary, {requestId: run.requestId, reason: run.reason, quanta: run.quanta, wallSeconds: run.wallSeconds,
+          simulatedSeconds: run.simulatedSeconds, worldTicks: run.worldTicks, finalStateId: run.stateId,
+          inputs: events.filter(e => e.type === 'input' && e.loopId === run.requestId), acks: events.filter(e => e.type === 'ack' && e.loopId === run.requestId).length});
+        const first = summary.shown.find(r => r.fenceAt !== null);
+        summary.pressToVisibleMs = first ? first.fenceAt - pressed.at : null;
+        const last = summary.shown.find(r => r.stateId === run.stateId && r.fenceAt !== null);
+        summary.stopLatencyMs = last && released ? last.fenceAt - released.at : null;
+        summary.droppedShownStates = summary.shown.filter(r => r.fenceAt === null).length;
+      } else {
+        const steps = receipts.slice(mark).filter(r => r.command === 'step');
+        for (const [i, r] of steps.entries()) {
+          const row = {tick: i + 1, status: r.status, reason: r.reason, stateId: r.stateId, requestId: r.requestId, started: r.started, received: r.received};
+          if (r.status !== 'rejected') {
+            const done = await completion(i === 0 ? pressed : {at: toRenderer(r.started)}, r.stateId, r.caseHash, 15000).catch(() => null);
+            Object.assign(row, {fenceAt: done?.fence.at ?? null, sampleToVisibleMs: done ? done.fence.at - toRenderer(r.started) : null});
+          }
+          summary.rows.push(row);
+        }
+        const accepted = summary.rows.filter(r => r.status !== 'rejected');
+        summary.pressToVisibleMs = accepted[0]?.fenceAt != null ? accepted[0].fenceAt - pressed.at : null;
+        const last = accepted.at(-1);
+        summary.stopLatencyMs = last?.fenceAt != null && released ? last.fenceAt - released.at : null;
+        summary.firstRequest = steps[0]?.started ?? null; summary.lastResponse = steps.at(-1)?.received ?? null;
+      }
+      report.holds.push(summary); persist();
+      console.log(stepping, loopMode ? 'loop' : 'request', kind, 'press', Math.round(summary.pressToVisibleMs ?? -1), 'stop', Math.round(summary.stopLatencyMs ?? -1),
+        loopMode ? `quanta ${summary.quanta.length} shown ${summary.shown.length} sim ${summary.simulatedSeconds?.toFixed(2)}s / ${summary.wallSeconds?.toFixed(2)}s` : `ticks ${summary.rows.length}`);
+      const finalId = loopMode ? summary.finalStateId : summary.rows.findLast(r => r.status !== 'rejected')?.stateId;
+      if (finalId) await ready(finalId);
+      return summary;
+    };
     const hold = async (kind, label, ticks, {orbit = false} = {}) => {
+      if (loopMode || holdMs !== null) return timedHold(kind, label, {orbit});
       const p = await point(byName(label));
       await js(`window.practicePerformance.input={expected:'pointerdown',label:${q(label)}};null`);
       const mark = receipts.length;
@@ -268,6 +359,14 @@ app.on('browser-window-created', (_, win) => {
       await js('window.practicePerformance.active=true');
       // Renderer side of each reply that took part in the live view delta: IPC receipt, merge, hand-over to the view.
       await js("window.viewDeltaEvents=[];document.addEventListener('surgical-view-delta',e=>window.viewDeltaEvents.push(e.detail));null");
+      // Live loop events (use-surgical.ts): shown states, inputs and acknowledgements, renderer clock.
+      await js(`window.liveLoopEvents=[];
+        document.addEventListener('surgical-view-delta',e=>{if(e.detail.command==='liveLoop')window.liveLoopEvents.push({type:'state',...e.detail});});
+        document.addEventListener('surgical-live-input',e=>window.liveLoopEvents.push({type:'input',...e.detail}));
+        document.addEventListener('surgical-live-ack',e=>window.liveLoopEvents.push({type:'ack',...e.detail}));
+        document.addEventListener('surgical-live-end',e=>window.liveLoopEvents.push({type:'end',...e.detail}));
+        // The trusted release of a timed hold (both paths); the evidence module records presses only.
+        document.addEventListener('pointerup',e=>{if(e.isTrusted)window.lastTrustedPointerUp=performance.now();},true);null`);
       clock = await alignRendererClock(js);
       assert(clock.valid, 'Renderer clock alignment failed');
       report.clock = {offset: clock.offset, maxErrorMs: clock.maxErrorMs};
@@ -319,7 +418,7 @@ app.on('browser-window-created', (_, win) => {
         await number('Tool position R', 33.1); await number('Tool position A', 37.3); await number('Tool position S', 32.2);
         await number('Action duration', .6);
       });
-      await press('Hold controls');
+      await holdControls();
       await hold('held-suction', 'Hold to apply', heldTicks);
       await hold('held-suction-rendering', 'Hold to apply', heldTicks, {orbit: true});
       if (stills) await still('after-suction');
@@ -331,7 +430,13 @@ app.on('browser-window-created', (_, win) => {
       await act('withdraw', 'Withdraw tool', async () => { await number('Action duration', 1); });
       // CUSA: placement on the planned line, descent, held advance and application, withdrawal and re-entry.
       await press('right hand');
+      // CUSA amplitude, vacuum, irrigation and duty through the production parameter controls (run 8 settings: 1, 0.5, 2, 1).
+      const cusa = async (amplitude, aspiration, irrigation, duty) => {
+        await number('CUSA amplitude fraction', amplitude); await number('CUSA vacuum fraction', aspiration);
+        await number('CUSA irrigation · mL/min', irrigation); await number('CUSA duty fraction', duty);
+      };
       const line = async () => {
+        if (cusaSettings) await cusa(1, .5, 2, 1);
         await number('Tool position R', 106.00735883126542); await number('Tool position A', 59.37948895392761); await number('Tool position S', 65.49962000621674);
         await number('Action duration', .1);
       };
@@ -340,7 +445,15 @@ app.on('browser-window-created', (_, win) => {
         await number('Tool position R', 42.857462249521795); await number('Tool position A', 37.02336985972744); await number('Tool position S', 35.258183189143665);
         await number('Action duration', 2.94);
       });
-      if (removalField) {
+      if (cusaSettings) {
+        // The recorded run 8 CUSA settings and the tunnel apply (live2/field-probe.log), so the held strokes cut.
+        await act('apply', 'Apply tool', async () => {
+          await cusa(0, 1, 0, 1);
+          await number('Tool position R', 25.7); await number('Tool position A', 30.9); await number('Tool position S', 27.0);
+          await number('Action duration', 1.33);
+        });
+        await cusa(1, .5, 2, 1);
+      } else if (removalField) {
         // Into the tumour along the line (recorded run 8 continuation tunnel point), so the held strokes cut.
         await act('move', 'Move tool', async () => {
           await number('Tool position R', 25.7); await number('Tool position A', 30.9); await number('Tool position S', 27.0);
@@ -348,7 +461,7 @@ app.on('browser-window-created', (_, win) => {
         });
       }
       await act('activate', 'Activate tool', async () => { await number('Action duration', .1); });
-      await press('Hold controls');
+      await holdControls();
       await hold('held-cusa-advance', 'Hold to advance', heldTicks);
       await hold('held-cusa-apply', 'Hold to apply', heldTicks);
       await press('Jog and commit');
