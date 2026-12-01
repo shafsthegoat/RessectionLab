@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
-import {analyticShift,analyticAmplitude,sampleRatios,TaperInterpolator,shiftAt,brainShiftGrid,brainShiftSummary} from './brainShiftField.ts';
+import {BrainShiftDisplay,analyticShift,analyticAmplitude,sampleRatios,TaperInterpolator,shiftAt,brainShiftGrid,brainShiftSummary} from './brainShiftField.ts';
 
 // Engine output on the generated convexity case after the shift settles
 // (written by the engine's own brain_shift.view() and the bridge display fields).
@@ -77,4 +77,49 @@ test('under the opening the display draws the engine lattice, blending into the 
   assert.ok(at(dense,far).distanceTo(at(coarse,far))<1e-9);
   const edge=[low[0],centre[1],centre[2]],blend=at(dense,edge),plain=at(coarse,edge);
   assert.ok(blend.distanceTo(plain)<1e-9);
+});
+
+const cacheInput=()=>{
+  const input=structuredClone(view), here=input.resolved.openingCenterRasMm;
+  const direction=input.state.gravityRasUnit;
+  input.latticeSamples=[0,1,2].map(x=>({positionRasMm:[here[0]+x,here[1],here[2]],displacementMm:direction.map(v=>v*.4)}));
+  return input;
+};
+
+test('reuses equal physical inputs and sees a changed interior sample on the same object',()=>{
+  const input=cacheInput(), display=new BrainShiftDisplay();
+  assert.equal(display.update(input,affine),true);
+  const before=display.grid;
+  display.update(structuredClone(input),affine);
+  assert.equal(display.grid,before);
+  input.latticeSamples[1].displacementMm=[0,0,0];
+  display.update(input,affine);
+  assert.notEqual(display.grid,before);
+  assert.notDeepEqual(display.grid.data,before.data);
+  const changed=display.grid;
+  input.state.level++;
+  input.currentPeakMm+=.5;
+  input.latticeSamples[0].displacementMm=input.state.gravityRasUnit.map(v=>v*1.2);
+  display.update(input,affine);
+  assert.notEqual(display.grid,changed);
+  assert.equal(display.update({...input,currentPeakMm:0},affine),false);
+  assert.equal(display.grid,null);
+});
+
+test('detects an edited dense interior whose encoded prefix and suffix are identical',()=>{
+  const input=cacheInput(), display=new BrainShiftDisplay(), n=225, m=112;
+  const array=new Uint8Array(n).fill(100), encode=()=>btoa(String.fromCharCode(...array));
+  input.display.lattice={schema:'resectionlab.brain-shift-lattice.v1',low:[0,0,0],shape:[5,5,9],
+    directionVox:[1,0,0],quantumVox:.005,magnitudeU8:encode(),provenance:'fixture'};
+  display.update(input,affine);
+  const before=display.grid;
+  const template=input.display.lattice.magnitudeU8;
+  array[m]=85;
+  input.display.lattice.magnitudeU8=encode();
+  assert.equal(input.display.lattice.magnitudeU8.slice(0,64),template.slice(0,64));
+  assert.equal(input.display.lattice.magnitudeU8.slice(-64),template.slice(-64));
+  display.update(input,affine);
+  assert.notEqual(display.grid,before);
+  assert.equal(display.grid.dense.data[m],85);
+  assert.deepEqual(display.grid.data,before.data);
 });

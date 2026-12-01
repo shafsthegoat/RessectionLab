@@ -501,6 +501,14 @@ The fluid ledger remained 33.333 mm³ added, 26.667 removed and 6.667 retained.
 holds both checkpoints' read-only measurements on the
 [local data drive](../../../docs/local-storage-ledger.md).
 
+A detached placement trial on that same irrigated checkpoint found 25.363 mm³
+of connected clear capacity at 1/16-cell resolution within the 28-cell
+neighbourhood. It placed all 6.667 mm³ with zero mass residual. The trial
+reallocated 3.614 mm³ across raster cells under its settling order. The
+result establishes available local space at the measured pose and leaves
+the minimum displacement needed by a future fluid law as a separate question.
+`real-wet-placement-preview.json` records the trial in the same evidence directory.
+
 On the recorded wide CTRL_1277 Frazier pair, the held source's modeled centre
 moved 0.061 mm between load and release. Its 32 retained quarter-cell corners moved
 0.035–0.074 mm according to the saved V3 field. The old wall and the rounded

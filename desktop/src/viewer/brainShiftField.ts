@@ -93,22 +93,47 @@ export function sampleSpacingMm(samples:readonly BrainShiftSample[]):number {
  * ratios, fading to zero where fewer samples support the point than one at the
  * lattice spacing would. */
 export class TaperInterpolator {
-  private readonly sigma:number;private readonly cell:number;private readonly buckets=new Map<string,number[]>();
-  private readonly samples:readonly BrainShiftSample[];private readonly ratios:readonly number[];
+  private readonly cell:number;
+  private readonly limit:number;
+  private readonly inverseVariance:number;
+  private readonly buckets=new Map<number,Map<number,Map<number,number[]>>>();
+  private readonly samples:readonly BrainShiftSample[];
+  private readonly ratios:readonly number[];
+
   constructor(samples:readonly BrainShiftSample[],ratios:readonly number[],spacingMm=sampleSpacingMm(samples)){
-    this.samples=samples;this.ratios=ratios;
-    this.sigma=Math.max(spacingMm,1e-3);this.cell=2.5*this.sigma;
-    samples.forEach((s,i)=>{const key=this.key(s.positionRasMm);(this.buckets.get(key)??this.buckets.set(key,[]).get(key)!).push(i);});
+    this.samples=samples;
+    this.ratios=ratios;
+    const sigma=Math.max(spacingMm,1e-3);
+    this.cell=2.5*sigma;
+    this.limit=this.cell*this.cell;
+    this.inverseVariance=-.5/(sigma*sigma);
+    for(const [i,sample] of samples.entries()){
+      const [x,y,z]=sample.positionRasMm.map(v=>Math.floor(v/this.cell));
+      let ys=this.buckets.get(x);
+      if(!ys){ys=new Map();this.buckets.set(x,ys);}
+      let zs=ys.get(y);
+      if(!zs){zs=new Map();ys.set(y,zs);}
+      const bin=zs.get(z);
+      if(bin)bin.push(i);else zs.set(z,[i]);
+    }
   }
-  private key(p:readonly number[]){return p.map(v=>Math.floor(v/this.cell)).join(',');}
+
   at(point:readonly number[]):number {
-    const base=point.map(v=>Math.floor(v/this.cell)),limit=this.cell*this.cell,inv=-.5/(this.sigma*this.sigma);
+    const [px,py,pz]=point, {cell,limit,inverseVariance}=this;
+    const x=Math.floor(px/cell),y=Math.floor(py/cell),z=Math.floor(pz/cell);
     let sum=0,weight=0;
-    for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++)for(let dz=-1;dz<=1;dz++){
-      const list=this.buckets.get(`${base[0]+dx},${base[1]+dy},${base[2]+dz}`);if(!list)continue;
-      for(const i of list){
-        const p=this.samples[i].positionRasMm,d2=(p[0]-point[0])**2+(p[1]-point[1])**2+(p[2]-point[2])**2;
-        if(d2>limit)continue;const w=Math.exp(d2*inv);sum+=w*this.ratios[i];weight+=w;
+    for(let dx=-1;dx<=1;dx++){
+      const ys=this.buckets.get(x+dx);if(!ys)continue;
+      for(let dy=-1;dy<=1;dy++){
+        const zs=ys.get(y+dy);if(!zs)continue;
+        for(let dz=-1;dz<=1;dz++){
+          const bin=zs.get(z+dz);if(!bin)continue;
+          for(const i of bin){
+            const p=this.samples[i].positionRasMm,d2=(p[0]-px)**2+(p[1]-py)**2+(p[2]-pz)**2;
+            if(d2>limit)continue;
+            const w=Math.exp(d2*inverseVariance);sum+=w*this.ratios[i];weight+=w;
+          }
+        }
       }
     }
     return weight>0?sum/Math.max(weight,Math.exp(-.5)):0;
@@ -192,7 +217,11 @@ export function brainShiftGrid(view:BrainShiftViewV1,affine:Affine,step=2):Brain
   for(let x=0;x<size[0];x++)for(let y=0;y<size[1];y++)for(let z=0;z<size[2];z++){
     const ijk=[origin[0]+x*step,origin[1]+y*step,origin[2]+z*step];
     const ras=[0,1,2].map(a=>affine[a][0]*ijk[0]+affine[a][1]*ijk[1]+affine[a][2]*ijk[2]+affine[a][3]);
-    const d=shiftAt(shift,taper,ras),v=toVoxel(d),index=((x*size[1]+y)*size[2]+z)*3;
+    const ratio=taper.at(ras);
+    if(ratio===0)continue;
+    const magnitude=shift.peak*analyticAmplitude(shift,ras)*ratio;
+    const d=shift.direction.map(v=>v*magnitude) as Point3;
+    const v=toVoxel(d),index=((x*size[1]+y)*size[2]+z)*3;
     vectors.set(v,index);
     scale=Math.max(scale,Math.abs(v[0]),Math.abs(v[1]),Math.abs(v[2]));maxMm=Math.max(maxMm,Math.hypot(...d));
   }
@@ -241,6 +270,17 @@ export const BRAIN_SHIFT_GLSL = `
     return displacement;
   }`;
 
+/** Capture every numeric and dense-text input used by the grid. A complete
+ * copy detects later changes even when the caller reuses its view object. */
+function gridContentKey(view:BrainShiftViewV1|undefined|null,affine:Affine){
+  const shift=analyticShift(view);
+  if(!shift||!view?.latticeSamples.length)return '';
+  const dense=view.display?.lattice;
+  return JSON.stringify([shift,affine,view.latticeSamples.map(({positionRasMm,displacementMm})=>[positionRasMm,displacementMm]),
+    dense&&[dense.schema,dense.low,dense.shape,dense.directionVox,dense.quantumVox,dense.magnitudeU8]],
+    (_key,value)=>Object.is(value,-0)?'-0':value);
+}
+
 /** Shared uniforms for every shifted material; one texture per accepted state. */
 export class BrainShiftDisplay {
   readonly uniforms=brainShiftUniforms();
@@ -255,8 +295,7 @@ export class BrainShiftDisplay {
 
   /** Rebuild the lattice when the field changes; returns whether anything is displaced. */
   update(view:BrainShiftViewV1|undefined|null,affine:Affine):boolean {
-    const key=view?JSON.stringify([view.state,view.currentPeakMm,view.latticeSamples.length,view.latticeSamples[0],view.latticeSamples.at(-1),
-      view.display&&{...view.display,lattice:view.display.lattice&&[view.display.lattice.low,view.display.lattice.shape,view.display.lattice.quantumVox,view.display.lattice.magnitudeU8.length,view.display.lattice.magnitudeU8.slice(0,64),view.display.lattice.magnitudeU8.slice(-64)]},affine]):'';
+    const key=gridContentKey(view,affine);
     if(key!==this.key){
       this.key=key;this.field.value?.dispose();this.field.value=null;
       const u=this.uniforms;u.uShiftDense.value?.dispose();u.uShiftDense.value=null;u.uShiftDenseOn.value=false;
