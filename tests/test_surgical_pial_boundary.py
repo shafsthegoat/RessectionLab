@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from resectionlab import surgical_pial_boundary as pial, surgical_removal_field as removal
+from resectionlab import reference_paths, surgical_brain_shift, surgical_pial_boundary as pial, surgical_removal_field as removal
 from resectionlab.surgical_cusa_v4 import TIP_RADIUS_MM
 from resectionlab.surgical_occupancy import MaterialOccupancy
 from resectionlab.surgical_scene import SurgicalScene, metadata_scope
@@ -135,6 +135,53 @@ def test_renderer_packet_and_contact_share_current_vertices():
     engine.state['deformation'].clear()
     assert pial.view(engine)['positionsByVertexLE'] == ''
     assert not at(engine, 5.65, [])
+
+
+def test_sparse_motion_matches_reference_over_later_states(monkeypatch):
+    engine, _ = prepare()
+    surface = pial._surface(engine.scene)
+
+    class Shift:
+        def displacement_mm(self, cells):
+            return np.column_stack((.011 * (cells % 7), -.057 * (cells % 5), .12 * (cells % 4)))
+
+    def projection(use_reference):
+        monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset(['pial-motion'] if use_reference else []))
+        arrays = pial._motion(engine, surface)
+        query = at(engine, 5.65, [])
+        return [value.tobytes() for value in arrays[:3]], arrays[3].hex(), query, pial.view(engine)
+
+    owners = surface.motion_cells
+    local = engine.state['deformation'] = {}
+    for shift in (None, Shift(), None):
+        monkeypatch.setattr(surgical_brain_shift, 'active_map', lambda _: shift)
+        local.update((str(int(cell)), [0., .12, .39]) for cell in owners[::2])
+        assert projection(False) == projection(True)
+        local[str(int(owners[0]))][2] = .25
+        assert projection(True) == projection(False)
+        del local[str(int(owners[0]))]
+        assert projection(False) == projection(True)
+        local.clear()
+        assert projection(True) == projection(False)
+
+
+def test_rounding_tie_reuses_the_full_projection(monkeypatch):
+    engine, _ = prepare()
+    surface = pial._surface(engine.scene)
+    half = float(np.spacing(surface.ijk[4, 2])) / 2
+    engine.state['deformation'] = {str(int(cell)): [0., 0., half] for cell in surface.motion_cells}
+    original = pial._motion_reference
+    calls = []
+
+    def traced(*args):
+        calls.append(True)
+        return original(*args)
+
+    monkeypatch.setattr(pial, '_motion_reference', traced)
+    candidate = pial._motion(engine, surface)
+    reference = original(engine, surface, None, engine.state['deformation'])
+    assert calls == [True]
+    assert [value.tobytes() for value in candidate[:3]] == [value.tobytes() for value in reference[:3]]
 
 
 def test_missing_foreign_and_replaced_sources_are_rejected():

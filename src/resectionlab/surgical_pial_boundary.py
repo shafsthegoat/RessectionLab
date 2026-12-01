@@ -15,6 +15,7 @@ import numpy as np
 from scipy import sparse
 from scipy.spatial import cKDTree
 
+from . import reference_paths
 from .core import array_digest, semantic_digest
 from .surgical_vessel_surface import _candidates, _triangle_distances
 
@@ -167,6 +168,7 @@ class PialSurface:
         points, faces, owners = scene._source_pial_arrays
         self.regions = frozenset(scene.properties[PROPERTY]['regions'])
         self.owners, self.faces = owners, faces
+        self.inverse_linear = scene.inverse[:3, :3].T
         self.ijk = (points @ scene.inverse[:3, :3].T + scene.inverse[:3, 3]).astype('<f4')
         self.rest = self.ijk @ scene.affine[:3, :3].T + scene.affine[:3, 3]
         means = self.rest[faces].mean(axis=1)
@@ -192,6 +194,11 @@ class PialSurface:
         corners = np.array([[i, j, k] for i in (-.5, .5) for j in (-.5, .5) for k in (-.5, .5)])
         self.cell_radius = float(np.linalg.norm(corners @ scene.affine[:3, :3].T, axis=1).max())
         self.overlaps = _overlaps(scene)
+
+    @functools.cached_property
+    def motion_columns(self):
+        # Only the sparse projection needs the reverse source-cell lookup.
+        return self.motion_weights.tocsc()
 
     def _bind_motion(self, scene, supported):
         vertices = np.flatnonzero(supported)
@@ -245,11 +252,8 @@ def _shift_offsets(shift, surface):
     return result
 
 
-def _motion(engine, surface):
-    from .surgical_brain_shift import active_map
-    from .surgical_exposure_geometry import local_deformation
-    shift = active_map(engine)
-    field = local_deformation(engine) or {}
+def _motion_reference(engine, surface, shift, field):
+    """Original full-vertex gather and projection, kept for differential runs."""
     local = tuple(sorted((int(cell), tuple(delta)) for cell, delta in field.items()))
     cached = getattr(engine, '_source_pial_motion', None)
     if cached is not None and cached[0] is shift and cached[1] == local:
@@ -274,6 +278,91 @@ def _motion(engine, surface):
             bound = float(np.linalg.norm(xyz[changed] - surface.rest[changed], axis=1).max())
     result = xyz, ijk, changed, bound
     engine._source_pial_motion = shift, local, result
+    return result
+
+
+@functools.lru_cache(maxsize=3)
+def _shifted_voxels(shift, surface):
+    rest = surface.ijk[surface.motion_vertices]
+    current = (rest + _shift_offsets(shift, surface) @ surface.inverse_linear).astype('<f4')
+    rows = np.flatnonzero(np.any(current != rest, axis=1))
+    current.setflags(write=False)
+    rows.setflags(write=False)
+    return current, rows
+
+
+def _sparse_projection(engine, surface, shift, field):
+    xyz, ijk = surface.rest, surface.ijk
+    if not len(surface.motion_cells) or not (field or shift is not None):
+        return xyz, ijk, np.empty(0, dtype=int), 0.
+
+    if shift is not None:
+        shifted, rows = _shifted_voxels(shift, surface)
+        new = shifted[rows]
+    else:
+        rows, new = np.empty(0, dtype=int), np.empty((0, 3), dtype='<f4')
+
+    if field:
+        ids, offsets = zip(*sorted((int(cell), delta) for cell, delta in field.items()))
+        columns = np.searchsorted(surface.motion_cells, ids).clip(0, len(surface.motion_cells) - 1)
+        matching = surface.motion_cells[columns] == ids
+        if matching.any():
+            columns = columns[matching]
+            affected = np.unique(surface.motion_columns[:, columns].indices)
+            # Keep the reference CSR operation and accumulation order on
+            # each changed vertex. Other rows use the settled shift alone.
+            moved = surface.motion_weights[affected][:, columns] @ np.asarray(offsets)[matching]
+            if shift is not None:
+                moved = _shift_offsets(shift, surface)[affected] + moved
+            rest = surface.ijk[surface.motion_vertices[affected]]
+            projected = rest + moved @ surface.inverse_linear
+            target = projected.astype('<f4')
+            # Changing the matrix batch size can change floating-point
+            # summation order. Retry with the original batch at float32 ties.
+            direction = np.where(projected > target, np.float32(np.inf), np.float32(-np.inf))
+            neighbor = np.nextafter(target, direction).astype(np.float64)
+            middle = (target.astype(np.float64) + neighbor) * .5
+            error = (np.abs(rest) + np.abs(moved) @ np.abs(surface.inverse_linear)) * (16 * np.finfo(float).eps)
+            if np.any(np.abs(projected - middle) <= error):
+                return _motion_reference(engine, surface, shift, field)
+            if shift is not None:
+                rows = np.union1d(rows, affected)
+                new = shifted[rows]
+                new[np.searchsorted(rows, affected)] = target
+            else:
+                rows, new = affected, target
+
+    vertices = surface.motion_vertices[rows]
+    mask = np.any(new != surface.ijk[vertices], axis=1)
+    vertices = vertices[mask]
+    if not len(vertices):
+        return xyz, ijk, vertices, 0.
+    xyz, ijk = xyz.copy(), ijk.copy()
+    ijk[vertices] = new[mask]
+    scene = engine.scene
+    xyz[vertices] = ijk[vertices] @ scene.affine[:3, :3].T + scene.affine[:3, 3]
+    bound = float(np.linalg.norm(xyz[vertices] - surface.rest[vertices], axis=1).max())
+    return xyz, ijk, vertices, bound
+
+
+def _motion(engine, surface):
+    from .surgical_brain_shift import active_map
+    from .surgical_exposure_geometry import local_deformation
+    shift = active_map(engine)
+    field = local_deformation(engine) or {}
+    if reference_paths.use_reference('pial-motion') or len(field) > max(1024, len(surface.motion_cells) // 8):
+        return _motion_reference(engine, surface, shift, field)
+    cached = getattr(engine, '_source_pial_sparse_motion', None)
+    if cached is not None and cached[0] is shift:
+        try:
+            if cached[1] == field:
+                return cached[2]
+        except ValueError:
+            # An exploratory caller may supply NumPy vectors instead of the
+            # engine's JSON lists. Recompute when equality is ambiguous.
+            pass
+    result = _sparse_projection(engine, surface, shift, field)
+    engine._source_pial_sparse_motion = shift, {cell: list(delta) for cell, delta in field.items()}, result
     return result
 
 

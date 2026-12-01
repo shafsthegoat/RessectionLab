@@ -503,6 +503,16 @@ engine's float32 voxel positions exactly. The bounded probe, its receipt and the
 independent package are in `qc/engine-speed-20261130/pial-boundary-20261201/` on
 the [local data drive](../../../docs/local-storage-ledger.md).
 
+The engine reuses the settled shift and projects only the vertices whose
+source-cell weights include a local deformation. Select the original full
+projection with `RESECTIONLAB_REFERENCE_PATHS=pial-motion`. A 16-tick V3
+comparison on the same full-head source moved 880 pial vertices at its
+endpoint. Projection time fell from 14.23 to 1.82 ms per tick, and median
+whole-tick wall time from 31.77 to 18.28 ms in four alternating runs per path.
+Accepted state IDs, vertex coordinates, the displacement bound and the render
+packet agreed bitwise. `pial-motion-canary.json` in the same directory holds
+the per-run timings and accepted state IDs.
+
 The assumed dura is one continuous sheet (the near inner table within 12 mm
 of the bone and dural flap footprints, interior holes closed, outer face
 0.1 mm inside the table, 0.6 mm thick, all declared in the asset); its flap is
