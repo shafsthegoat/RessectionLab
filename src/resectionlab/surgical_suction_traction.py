@@ -380,7 +380,6 @@ def _sync_support(engine, hand, row, hold):
                  if any(survives(owner, bits) for owner, bits in footprint['rim'].items()) else [])
         if cells != hold['cells']:
             hold['cells'] = cells
-            engine.state['slots'][hand]['grip'] = cells[:]
     if not cells:
         return _release(engine, hand, SUPPORT_REMOVED, 0.)
     if cells != row['cells']:

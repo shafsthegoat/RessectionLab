@@ -451,6 +451,13 @@ def test_cut_boundary_grip_loses_its_acquired_aperture_while_source_cells_remain
     # A generated erosion control varies only the bitmask after the checked
     # seating sequence. Every source owner still has surviving tissue.
     field = removal.state(restored)
+    single = next(iter(recorded['bore']))
+    keep = np.ones(64, dtype=bool)
+    keep[recorded['bore'][single]] = False
+    field['cells'][single] = removal._pack(keep, 2)
+    assert not suction.reconcile_late_removal(restored)
+    assert int(single) not in restored.state['holds']['left']['cells']
+    assert restored.state['slots']['left']['grip'] == engine.state['slots']['left']['grip'] == []
     for source, bits in recorded[lost].items():
         keep = np.ones(64, dtype=bool)
         keep[bits] = False
