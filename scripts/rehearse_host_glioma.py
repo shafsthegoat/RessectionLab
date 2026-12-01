@@ -19,6 +19,13 @@ takes. Packages are written in the bridge's format on the same branch, so
 ``engine_segment_bench.py --from checkpoint`` re-executes the new actions and
 checks every recorded state id. With ``--direct`` the output directory may
 already exist (staged runs resume into it); a package is never overwritten.
+
+``--declare-models integrated`` (with ``--direct``) forks the checkpoint into a
+new practice episode whose first recorded actions are the ``configure``
+declarations of stepping revision 2 (40 Hz world clock), the sub-cell removal
+field and fluid law revision 2, in that order (see ``integrated_declarations``).
+The fork is labelled as resumed from a saved state, not replay-verified, and
+under different laws from its parent.
   rehearse_host_glioma.py reopen CHECKPOINT --output NEW_DIRECTORY
 """
 from __future__ import annotations
@@ -36,6 +43,33 @@ sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'scripts')]
 STAGES = ('approach', 'scalp', 'bone', 'dura', 'treatment', 'closure')
 
 
+# The integrated model set of November 30 (docs/surgical-physics-v2.md, docs/cusa-contact-model.md):
+# stepping revision 2 first (fluid law 2 requires it in the engine; the bridge admits the removal field
+# only on a stepping-revision-2 episode), then the removal field, then fluid law 2 (needs a patient position).
+WORLD_CLOCK_HZ = 40
+
+
+def integrated_declarations():
+    """The ``configure`` actions an integrated fork records first, in the order the engine and bridge admit."""
+    from resectionlab import surgical_removal_field as removal_field
+    return [{'slot': 'left', 'operation': 'configure', 'steppingRevision': 2, 'worldClockHz': WORLD_CLOCK_HZ},
+            {'slot': 'left', 'operation': 'configure', 'removalField': removal_field.default_declaration()},
+            {'slot': 'left', 'operation': 'configure', 'fluidLawRevision': 2}]
+
+
+def declared_models(rows):
+    """Model declarations among the recorded actions (public: they are the episode's own configure actions)."""
+    found = {}
+    for row in rows:
+        action = row['action']
+        if action.get('operation') != 'configure':
+            continue
+        for key in ('steppingRevision', 'worldClockHz', 'removalField', 'fluidLawRevision'):
+            if key in action:
+                found[key] = action[key]
+    return found
+
+
 def perform(live, landmarks, through, stop_after=None):
     """Advance from the intact source, or from a named checkpoint, through the requested stage.
 
@@ -50,7 +84,8 @@ def perform(live, landmarks, through, stop_after=None):
     names = [name for name, *_ in CHECKPOINTS]
     if live.resume is not None and live.resume not in names:
         from host_staged_operation import continuation_checkpoints, resume_index
-        checkpoints = continuation_checkpoints()
+        # Under fluid law 2 the operator clears the field before resecting and again after haemostasis.
+        checkpoints = continuation_checkpoints(field_clearing='fluidLawRevision' in declared_models(live.rows))
         first = resume_index(live, checkpoints)
     else:
         first = 0 if live.resume is None else names.index(live.resume) + 1
@@ -73,7 +108,7 @@ class DirectEpisode:
     to the receipt in the desktop format.
     """
 
-    def __init__(self, source, output, landmarks):
+    def __init__(self, source, output, landmarks, declarations=None):
         from time import perf_counter
         from engine_segment_bench import expected_ids, load_package, start_from_checkpoint
         from resectionlab.imaging import load_case, read_case_artifacts
@@ -107,13 +142,58 @@ class DirectEpisode:
         self.case = load_case(source)
         self.artifacts = read_case_artifacts(source)
         self._view = None
+        self.removal_debrief = None
+        if declarations:
+            self._fork(declarations, witness)
+        from resectionlab import surgical_removal_field as removal_field
+        if removal_field.enabled(self.engine):
+            from removal_debrief import RemovalDebrief
+            self.removal_debrief = RemovalDebrief(self.engine)
         self.loadSeconds = perf_counter() - begin
         print(f'direct resume {source.name} at {position} in {self.loadSeconds:.1f} s', flush=True)
+
+    def _fork(self, declarations, witness):
+        """A new practice episode from this saved state whose first recorded actions declare the models.
+
+        Built as the bridge's resumeSavedState builds one (surgical_practice.start); the parent is
+        the saved state at its position, which is not replay-verified here.
+        """
+        import copy
+        from resectionlab import surgical_practice as practice
+        record = json.loads(json.dumps(self.artifacts['surgical_toolbox']))
+        snapshot = self.engine.snapshot()
+        binding = practice.source_binding(self.engine, self.case_hash, snapshot, record)
+        position = len(self.engine.actions)
+        seal = practice.checkpoint(binding, record['branchId'], position, self.engine.state_id,
+                                   self.engine.actions)['checkpointSeal']
+        child = practice.start(self.engine, record, self.case_hash,
+                               {'branchId': record['branchId'], 'position': position, 'checkpointSeal': seal}, self.scene)
+        # The parent package carries no per-action timeline; the receipt rows hold it (save/open budget).
+        child.pop('timeline', None)
+        artifacts = copy.copy(self.artifacts)
+        artifacts['surgical_toolbox'] = child
+        self.artifacts = artifacts
+        parent_branch, self.branch = self.branch, child['branchId']
+        self.episode = self.branch
+        self.parent = {'caseHash': self.case_hash, 'branchId': parent_branch, 'position': position,
+                       'stateId': self.engine.state_id, 'file': witness['file'], 'sha256': witness['sha256'],
+                       'grandparent': witness['parent'],
+                       'resumedFromSavedState': True, 'replayVerified': False,
+                       'label': ('Resumed from a saved state, not replay-verified; recorded under different laws '
+                                 'from its parent (the declarations below are its first actions).')}
+        self.phase = 'treatment'
+        for action in declarations:
+            names = sorted(k for k in action if k not in ('slot', 'operation'))
+            self.step('Declare the model: ' + ', '.join(names), action)
+        self.parent['declarations'] = [row['action'] for row in self.rows[position:]]
 
     @property
     def view(self):
         if self._view is None:
-            self._view = self.engine.view(include_history=False)
+            # displayFieldPoolsV1 is display only (no operator decision reads it). Under fluid law 2 it cannot
+            # be built between the declaration and the first world tick (fluidBodiesV2 KeyError 'levelMm',
+            # an engine defect recorded in docs/operative-rehearsal-resume.md), so the driver never builds it.
+            self._view = self.engine.view(include_history=False, _omit_fields=('displayFieldPoolsV1',))
         return self._view
 
     @property
@@ -123,8 +203,15 @@ class DirectEpisode:
     def step(self, label, action, *, allowed_partial=()):
         from time import perf_counter
         before = self.engine.state_id
+        debrief = self.removal_debrief
+        if debrief is not None:
+            debrief.begin_action()
         start = perf_counter()
-        outcome = self.engine.step(action)
+        try:
+            outcome = self.engine.step(action)
+        finally:
+            if debrief is not None:
+                debrief.end_action()
         latency = (perf_counter() - start) * 1000
         self._view = None
         view = self.view
@@ -139,6 +226,8 @@ class DirectEpisode:
                'metrics': {k: view['metrics'].get(k) for k in (
                    'targetRemovedMm3', 'nonTargetRemovedMm3', 'debrisMm3', 'debrisRemovedMm3',
                    'fluidAddedMm3', 'fluidPresentMm3', 'fluidEscapedMm3', 'fluidRemovedMm3')}}
+        if debrief is not None and debrief.last is not None:
+            row['removalDebrief'] = debrief.last  # Analysis only: swept and removed tissue of this action.
         self.attempts.append(row)
         if outcome['status'] == 'rejected':
             raise ValueError(f"{label}: {outcome['reason']}")
@@ -188,6 +277,9 @@ class DirectEpisode:
                   'sha256': file_hash(path), 'position': len(self.engine.actions),
                   'finalId': self.engine.state_id, 'actions': self.rows, 'attempts': len(self.attempts),
                   'driver': 'direct in-process engine resumed from an embedded checkpoint state'}
+        if self.parent.get('resumedFromSavedState'):
+            result['provenance'] = self.parent['label']
+            result['declaredModels'] = self.parent['declarations']
         bounds = {}
         for item in self.rows:
             phase = bounds.setdefault(item['phase'], {'first': item['index'], 'last': item['index']})
@@ -219,6 +311,8 @@ def main():
                      help='Stop at the next stage checkpoint once this much wall time is spent (direct runs)')
     run.add_argument('--direct', action='store_true',
                      help='With --resume: start from the embedded checkpoint state in process (no prefix replay)')
+    run.add_argument('--declare-models', choices=('integrated',),
+                     help='With --direct: fork a new episode whose first actions declare the integrated models')
     run.add_argument('--cache', type=Path, help='Persistent verified-cache directory under testcases/outputs for resumed runs')
     run.add_argument('--allow-cold-replay', action='store_true',
                      help='Replay the checkpoint when the cache has no entry for it (default with --cache: refuse with CACHE_MISS)')
@@ -248,7 +342,8 @@ def main():
         if not args.resume or args.cache is not None:
             parser.error('--direct resumes a checkpoint package and uses no bridge cache')
         output.mkdir(parents=True, exist_ok=True)
-        live = TableEpisode(DirectEpisode(args.source.absolute(), output, landmarks))
+        declarations = integrated_declarations() if args.declare_models == 'integrated' else None
+        live = TableEpisode(DirectEpisode(args.source.absolute(), output, landmarks, declarations))
         if args.wall_budget_seconds is not None:
             from time import perf_counter
             live.live.wall_deadline = perf_counter() + args.wall_budget_seconds
@@ -273,6 +368,8 @@ def main():
     output.mkdir(parents=True, exist_ok=False)
     from resectionlab.desktop_bridge import BridgeSession
     with TemporaryDirectory() as scratch, closing(BridgeSession(Path(scratch))) as bridge:
+        if args.declare_models is not None:
+            parser.error('--declare-models forks a checkpoint in process; use it with --resume --direct')
         if args.cache is not None:
             cache = args.cache.absolute()
             if '..' in cache.parts or not cache.is_relative_to(ROOT / 'testcases' / 'outputs'):

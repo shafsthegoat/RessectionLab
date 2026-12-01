@@ -114,6 +114,35 @@ def test_resume_index_follows_pause_named_stage_and_internal_stage_checkpoints()
         op.resume_index(live, checkpoints)
 
 
+def test_field_clearing_stages_only_under_fluid_law_2_and_resume_clears_a_fresh_fork_first():
+    names = [name for name, *_ in op.continuation_checkpoints()]
+    assert 'field-cleared' not in names  # Legacy runs keep their stage list.
+    cleared = op.continuation_checkpoints(field_clearing=True)
+    names = [name for name, *_ in cleared]
+    assert names.index('field-cleared') + 1 == names.index('resected')
+    assert dict((n, w) for n, _, w in cleared)['haemostasis'] is op._haemostasis_cleared
+    fork = {'action': {'operation': 'configure', 'fluidLawRevision': 2}}
+    live = SimpleNamespace(resume='stage-5-controlled', rows=[{'action': {}, 'resectionState': {'lines': []}}, fork])
+    assert op.resume_index(live, cleared) == names.index('field-cleared')
+    live.rows.append({'action': {}, 'resectionState': {'lines': [], 'fieldClearing': [{}]}})
+    assert op.resume_index(live, cleared) == names.index('resected')
+    live.resume = 'field-cleared'
+    assert op.resume_index(live, cleared) == names.index('resected')
+
+
+def test_integrated_declarations_order_and_declared_models_read_the_recorded_actions():
+    import rehearse_host_glioma as driver
+    actions = driver.integrated_declarations()
+    assert [sorted(set(a) - {'slot', 'operation'}) for a in actions] == [
+        ['steppingRevision', 'worldClockHz'], ['removalField'], ['fluidLawRevision']]
+    assert all(a['operation'] == 'configure' for a in actions)
+    from resectionlab import surgical_removal_field as removal_field
+    assert removal_field.validate(actions[1]['removalField'])['fragmentationMarginMm'] == .5
+    found = driver.declared_models([{'action': a} for a in actions] + [{'action': {'operation': 'inspect'}}])
+    assert found['steppingRevision'] == 2 and found['worldClockHz'] == 40 and found['fluidLawRevision'] == 2
+    assert driver.declared_models([{'action': {'operation': 'configure', 'mechanicsRevision': 2}}]) == {}
+
+
 def test_septum_and_cavity_shape_report_thin_retained_walls():
     extent = np.zeros((9, 5, 5), dtype=bool)
     extent[1:8, 1:4, 1:4] = True

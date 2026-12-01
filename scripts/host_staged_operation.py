@@ -60,6 +60,11 @@ FINAL_TAMPONADE_SECONDS = 360.
 LINING_AREA_FACTOR = 2.5
 # The covering revisions this operator uses: open-space lining and open-space patty.
 LINING_REVISION, PATTY_REVISION = 3, 5
+# assumed-research: the Frazier's liquid uptake per second of an aspiration in the recorded runs (mm3/s).
+SUCTION_FLOW_MM3_PER_S = 12.
+# assumed-research: the uptake the operator sets for the clearing loop under fluid law 2, where suction draws
+# on the whole connected body (0.25 ml/s, far below the free flow of a wall-vacuum Frazier; no measured value).
+CLEARING_FLOW_MM3_PER_S = 250.
 # Partial outcomes of a suction-only aspirator move that stop the tip where it is (progress, not failure).
 SUCTION_PARTIALS = ('TISSUE_ASPIRATION_IN_PROGRESS', 'SHAFT_COLLISION', 'RETAINED_TISSUE_COLLISION')
 # Partial outcomes of a thin instrument brought down an opened line: it stops where the engine left it.
@@ -84,7 +89,8 @@ def _pools(live, survey, centre, radius):
     return sorted(rows, key=lambda row: (-row[0], row[1]))
 
 
-def suction_field(live, hand, centre, *, radius=WIDE_FIELD_MM, limit=8, label='bed', aspirator=None):
+def suction_field(live, hand, centre, *, radius=WIDE_FIELD_MM, limit=8, label='bed', aspirator=None,
+                  flow=SUCTION_FLOW_MM3_PER_S):
     """Clear visible pools in the footprint with the Frazier lowered vertically through surveyed clearance.
 
     The suction stays in the field between aspirations; each target is the
@@ -122,7 +128,7 @@ def suction_field(live, hand, centre, *, radius=WIDE_FIELD_MM, limit=8, label='b
                         path=[pose([*here[:2], lift[2]]), pose(lift)])
         hand.action('Lower idle suction through the surveyed clearance to the ' + label + ' pool', 'move', .6, at=tip)
         hand.action('Aspirate the visible pool without advancing the lumen', 'apply', 1.,
-                    parameters={'aspiration': .5, 'flowMm3PerSecond': 12.})
+                    parameters={'aspiration': .5, 'flowMm3PerSecond': float(flow)})
         hand.action('Release suction before lifting', 'apply', .1, parameters={'aspiration': 0.})
         here = np.asarray(hand.slot['position'])
         hand.action('Lift the suction above the bed', 'move', .4, at=[*here[:2], lift[2]])
@@ -1452,6 +1458,53 @@ def debrief_ledger(live, plan):
         row['tractMembershipRemoval'] = {'status': 'UNKNOWN', 'reason': str(error)[:160]}
     bleeding = engine.state.get('vesselBleedingV1') or {}
     row['vesselWounds'] = len(bleeding.get('wounds', {}))
+    row['fluid'] = fluid_ledger(live)
+    debrief = getattr(live, 'removal_debrief', None)
+    if debrief is not None:
+        row['removalDebriefTotals'] = {k: round(v, 3) if isinstance(v, float) else v
+                                       for k, v in debrief.totals.items()}
+    from resectionlab import surgical_removal_field as removal_field
+    if removal_field.enabled(engine):
+        metrics_field = removal_field.metrics(engine)
+        row['removalField'] = {k: metrics_field[k] for k in (
+            'removalFieldV1RemovedMm3', 'removalFieldV1PartialCells', 'removalFieldV1PartialRemovedMm3',
+            'removalFieldV1TargetRemovedMm3', 'removalFieldV1NonTargetRemovedMm3', 'removalFieldV1RemovedByLabelMm3',
+            'removalFieldV1RemovedByTractMm3')}
+    return row
+
+
+def fluid_ledger(live):
+    """Liquid, per-body level and blood share, and the bleeding ledger, for the debrief only (hidden truth)."""
+    metrics = live.view['metrics']
+    row = {'actionNumber': live.rows[-1]['index'], 'simulatedSeconds': metrics['elapsedSeconds'],
+           **{k: metrics.get(k) for k in ('fluidPresentMm3', 'fluidRemovedMm3', 'fluidEscapedMm3', 'fluidAddedMm3',
+                                          'bloodLossMm3', 'depositedBloodMm3')}}
+    engine = _engine(live)
+    if engine is None:
+        return row
+    clock = engine.state.get('worldClockV2')
+    row['worldTicks'] = clock['ticks'] if clock else None
+    from resectionlab.surgical_closure_readiness import _ledger
+    ledger = _ledger(engine)
+    row['bleeding'] = {k: ledger.get(k) for k in ('status', 'activeOozeSites', 'activeOozeAreaMm2', 'rateMm3PerSecond',
+                                                  'bloodLossMm3', 'blockedReservoirMm3')}
+    row['bleeding']['openVesselWounds'] = len(ledger.get('openVesselWounds') or ())
+    law = engine.state.get('fluidLawV2')
+    if law is None:
+        row['fluidLaw'] = 'revision 1 (no per-body record)'
+        return row
+    from resectionlab.surgical_fluid_hydrostatic import SCALE
+    bodies = sorted(law['bodies'], key=lambda b: (-b['volumeQ'], b['id']))
+    volume = sum(b['volumeQ'] for b in bodies)
+    blood = sum(b['bloodQ'] for b in bodies)
+    row['fluidLaw'] = {
+        'bodies': len(bodies), 'heldMm3': volume / SCALE, 'bloodShareOverall': blood / volume if volume else 0.,
+        'largest': [{'id': b['id'], 'cells': len(b['cells']), 'volumeMm3': round(b['volumeQ'] / SCALE, 3),
+                     'levelMm': b.get('levelMm'), 'subLevelMm': b.get('subLevelMm'),
+                     'bloodShare': round(b['bloodQ'] / b['volumeQ'], 4) if b['volumeQ'] else 0.,
+                     'bloodInflowMm3PerSecond': b.get('bloodInflowMm3PerSecond')} for b in bodies[:4]],
+        'ledgerMm3': {k: law['ledger'][k] / SCALE for k in ('removedQ', 'removedBloodQ', 'spilledQ', 'bloodInQ',
+                                                           'irrigantInQ', 'unattributedInQ')}}
     return row
 
 
@@ -1943,15 +1996,17 @@ def irrigate_until_clear(live, left, right, aim, radius, aspirator, *, rounds=IR
     """
     axial = [0., 0., -1.]
     record = []
+    # Under fluid law 2 suction draws on the whole body, so the operator aspirates at the clearing rate.
+    flow = CLEARING_FLOW_MM3_PER_S if fluid_law_2(live) else SUCTION_FLOW_MM3_PER_S
     for number in range(1, rounds + 1):
         removed, unreachable = suction_field(live, left, aim, radius=radius, label='lined resection bed',
-                                             aspirator=aspirator)
+                                             aspirator=aspirator, flow=flow)
         low = readiness_look(live, right, aim, radius, axial, .1, 'Look into the suctioned cavity')
         irrigate(live, left, aim)
         live.step('Let the irrigant settle', {'slot': right.side, 'operation': 'inspect',
                                               'duration': IRRIGATION_SETTLE_SECONDS})
         again, still = suction_field(live, left, aim, radius=radius, label='irrigated resection bed',
-                                     aspirator=aspirator)
+                                     aspirator=aspirator, flow=flow)
         look = readiness_look(live, right, aim, radius, axial, .1, 'Look whether the irrigation runs clear')
         summary = _look_summary(look)
         # Judged over the wall the look has an unhindered sightline to (seen or hidden by liquid only).
@@ -1959,7 +2014,8 @@ def irrigate_until_clear(live, left, right, aim, radius, aspirator, *, rounds=IR
         clear = summary['hiddenByLiquid'] <= CLEAR_HIDDEN_FRACTION * max(1, open_wall)
         record.append({'round': number, 'suctionBeforeMm3': removed, 'suctionAfterMm3': again,
                        'unreachablePools': [list(ij) for ij in still], 'lookAfterSuction': _look_summary(low),
-                       'look': summary, 'irrigantMm3': IRRIGATION_VOLUME_MM3, 'runsClear': bool(clear)})
+                       'look': summary, 'irrigantMm3': IRRIGATION_VOLUME_MM3, 'runsClear': bool(clear),
+                       'suctionFlowMm3PerSecond': flow})
         if clear:
             break
     return record
@@ -2110,6 +2166,79 @@ def _criteria_digest(criteria):
     return {name: {k: v for k, v in row.items() if k != 'unseeableWallCells'} for name, row in criteria.items()}
 
 
+# assumed-research: the operator's "aspirate until clear" loop on the visible pool: passes at most, and
+# Frazier aspirations per pass (each pass re-surveys the field first).
+CLEAR_PASSES = 6
+CLEAR_ASPIRATIONS_PER_PASS = 3
+
+
+def fluid_law_2(live):
+    """Whether the episode's own recorded configure actions declared fluid law revision 2."""
+    return any(row['action'].get('operation') == 'configure' and row['action'].get('fluidLawRevision') == 2
+               for row in getattr(live, 'rows', ()))
+
+
+def clear_field(live, left, right, plan, aspirator, *, label, passes=CLEAR_PASSES):
+    """Aspirate the visible pool until a short axial look says the field is clear, or the passes are spent.
+
+    The judgement reads only the look's own record: wall hidden by liquid at most ``CLEAR_HIDDEN_FRACTION``
+    of the wall the look has an unhindered sightline to (the irrigate-until-clear judgement). Liquid volume,
+    per-body level and blood share before and after each pass come from the debrief ledger, which the
+    operator never reads.
+    """
+    from host_rehearsal_actions import _return_assistant
+    _return_assistant(live, left)
+    aim, radius = readiness_footprint(live, plan, aspirator)
+    axial = [0., 0., -1.]
+    record = {'label': label, 'aimTableMm': aim.tolist(), 'radiusMm': radius, 'firstAction': live.rows[-1]['index'] + 1,
+              'suctionFlowMm3PerSecond': CLEARING_FLOW_MM3_PER_S,
+              'startSimulatedSeconds': live.view['metrics']['elapsedSeconds'], 'passes': [],
+              'criterion': f'hidden by liquid <= {CLEAR_HIDDEN_FRACTION:g} of the wall with a sightline (short axial look)',
+              'ledgerBefore': fluid_ledger(live)}
+    for number in range(passes + 1):
+        look = _look_summary(readiness_look(live, right, aim, radius, axial, .1, 'Look whether the field is clear'))
+        open_wall = look['seenCells'] + look['hiddenByLiquid']
+        clear = look['hiddenByLiquid'] <= CLEAR_HIDDEN_FRACTION * max(1, open_wall)
+        if record['passes']:
+            record['passes'][-1]['lookAfter'] = look
+        if clear or number == passes:
+            record.update(clear=bool(clear), finalLook=look, passesUsed=number)
+            break
+        before = fluid_ledger(live)
+        removed, unreachable = suction_field(live, left, aim, radius=radius, limit=CLEAR_ASPIRATIONS_PER_PASS,
+                                             label=label, aspirator=aspirator, flow=CLEARING_FLOW_MM3_PER_S)
+        record['passes'].append({'pass': number + 1, 'lookBefore': look, 'suctionRemovedMm3': removed,
+                                 'unreachablePools': [list(ij) for ij in unreachable],
+                                 'ledgerBefore': before, 'ledgerAfter': fluid_ledger(live)})
+    record.update(lastAction=live.rows[-1]['index'], ledgerAfter=fluid_ledger(live),
+                  simulatedSeconds=live.view['metrics']['elapsedSeconds'] - record['startSimulatedSeconds'])
+    return record
+
+
+def _field_cleared(live, landmarks, left, right):
+    """Under fluid law 2, before resuming the resection: aspirate the pooled field until clear (bounded)."""
+    state = _state(live)
+    plan, aspirator = _rebuild(live, right, state, left)
+    record = clear_field(live, left, right, plan, aspirator, label='pooled cavity')
+    state['fieldClearing'] = [record]
+    look = record['finalLook']
+    note = (f"Field {'clear' if record['clear'] else 'not clear'} after {record['passesUsed']} suction pass(es): "
+            f"{look['hiddenByLiquid']} of {look['seenCells'] + look['hiddenByLiquid']} wall cells with a sightline "
+            f"hidden by liquid; {look['visibleLiquidMm3']:.1f} mm3 visible. Resume the staged resection.")
+    assess(live, right, 'continue', 'planned-accessible-tissue', note)
+    _save_state(live, state, aspirator)
+
+
+def _haemostasis_cleared(live, landmarks, left, right):
+    """Final haemostasis as before, then the field cleared again under fluid law 2."""
+    final_haemostasis(live, left, right)
+    state = _state(live)
+    plan, aspirator = _rebuild(live, right, state, left)
+    state.setdefault('fieldClearing', []).append(
+        clear_field(live, left, right, plan, aspirator, label='resection bed after haemostasis'))
+    _save_state(live, state, aspirator)
+
+
 # ---------------------------------------------------------------------------
 # Continuation checkpoints for rehearse_host_glioma.py
 # ---------------------------------------------------------------------------
@@ -2197,7 +2326,8 @@ def _closure_ready(live, landmarks, left, right):
     closure_readiness(live, left, right)
 
 
-def continuation_checkpoints():
+def continuation_checkpoints(field_clearing=False):
+    """Continuation stages; ``field_clearing`` (fluid law 2 declared) adds the clearing loops."""
     from host_rehearsal_actions import _close_dura, _close_scalp, _replace_bone, _return_assistant
 
     def _return_and_close_dura(live, landmarks, left, right):
@@ -2207,8 +2337,9 @@ def continuation_checkpoints():
         ('field-reassessed', 'treatment', _reassess_paused_field),
         ('re-registered', 'treatment', _reregister),
         ('corridor-opened', 'treatment', _open_corridor),
+        *([('field-cleared', 'treatment', _field_cleared)] if field_clearing else []),
         ('resected', 'treatment', _resect),
-        ('haemostasis', 'treatment', _haemostasis),
+        ('haemostasis', 'treatment', _haemostasis_cleared if field_clearing else _haemostasis),
         ('closure-ready', 'treatment', _closure_ready),
         ('dura-closed', 'closure', _return_and_close_dura),
         ('bone-fixed', 'closure', _replace_bone),
@@ -2223,6 +2354,9 @@ def resume_index(live, checkpoints):
     if name in names:
         return names.index(name) + 1
     if name.startswith('resection-stage-') or (name.startswith('stage-') and name.endswith(('-wet', '-controlled'))):
+        state = _state(live) or {}
+        if 'field-cleared' in names and not state.get('fieldClearing'):
+            return names.index('field-cleared')  # A fork under fluid law 2 clears the field first.
         return names.index('resected')
     last = live.rows[-1] if live.rows else None
     if (name == 'last-accepted' and last and last['action'].get('operation') == 'assessResection'
