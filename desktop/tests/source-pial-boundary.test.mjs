@@ -5,6 +5,7 @@ import {sharedPialPositions} from '../src/operative-source-surfaces.ts';
 import {BrainShiftDisplay} from '../src/viewer/brainShiftField.ts';
 import {firstDrawn} from '../src/viewer/drawnMaterialAudit.ts';
 import {OperativeSourceScene} from '../src/viewer/operativeSourceScene.ts';
+import {updateIndexedVertexNormals} from '../src/viewer/surfaceNormals.ts';
 
 const hashes = {positions: 'positions', triangles: 'triangles', ownerCells: 'owners'};
 const rest = new Float32Array([1, 2, 3, 4, 5, 6]);
@@ -32,6 +33,22 @@ test('foreign meshes and malformed vertex updates cannot move the pia', () => {
   assert.equal(sharedPialPositions(updates([[2, 0, 0, 0]]), rest, hashes), null);
   assert.equal(sharedPialPositions(updates([[1, NaN, 0, 0]]), rest, hashes), null);
   assert.equal(sharedPialPositions(updates([[0, 0, 0, 0], [0, 1, 1, 1]]), rest, hashes), null);
+});
+
+test('packed posed-pia normals match Three in source face order including degenerate faces', () => {
+  const points = new Float32Array([1,2,3, 4,5,6.76, 7.125,8,9, -0,0.62,-1, 0,0,0]);
+  const faces = new Uint32Array([0,1,2, 2,3,0, 0,2,3, 1,2,1, 1,1,1]);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(points, 3));
+  geometry.setIndex(new THREE.BufferAttribute(faces, 1));
+  const packed = new Float32Array(points.length).fill(9);
+  for (const z of [3, -0, Math.fround(1e-30)]) {
+    points[2] = z;
+    geometry.computeVertexNormals();
+    updateIndexedVertexNormals(points, faces, packed);
+    assert.deepEqual(new Uint32Array(packed.buffer), new Uint32Array(geometry.getAttribute('normal').array.buffer));
+  }
+  geometry.dispose();
 });
 
 test('the drawn pia updates its vertices while cavity clipping retains rest coordinates', () => {

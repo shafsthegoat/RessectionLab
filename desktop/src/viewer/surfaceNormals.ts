@@ -99,3 +99,27 @@ export function indexedSurfaceNormals(points:Float32Array,indices:Uint32Array,af
     output[i]=length?nx/length:0;output[i+1]=length?ny/length:0;output[i+2]=length?nz/length:0;}
   return output;
 }
+
+/** Reproduce Three's indexed vertex normals in its existing packed float32 attribute. */
+export function updateIndexedVertexNormals(points: Float32Array, indices: Uint32Array, normals: Float32Array) {
+  normals.fill(0);
+  for (let face = 0; face < indices.length; face += 3) {
+    const a = 3 * indices[face], b = 3 * indices[face + 1], c = 3 * indices[face + 2];
+    const cbX = points[c] - points[b], cbY = points[c + 1] - points[b + 1], cbZ = points[c + 2] - points[b + 2];
+    const abX = points[a] - points[b], abY = points[a + 1] - points[b + 1], abZ = points[a + 2] - points[b + 2];
+    const x = cbY * abZ - cbZ * abY, y = cbZ * abX - cbX * abZ, z = cbX * abY - cbY * abX;
+    // Three reads all three vertices before writing any, including repeated indices.
+    const bx = normals[b] + x, by = normals[b + 1] + y, bz = normals[b + 2] + z;
+    const cx = normals[c] + x, cy = normals[c + 1] + y, cz = normals[c + 2] + z;
+    normals[a] += x; normals[a + 1] += y; normals[a + 2] += z;
+    normals[b] = bx; normals[b + 1] = by; normals[b + 2] = bz;
+    normals[c] = cx; normals[c + 1] = cy; normals[c + 2] = cz;
+  }
+  for (let i = 0; i < normals.length; i += 3) {
+    const x = normals[i], y = normals[i + 1], z = normals[i + 2];
+    const inverseLength = 1 / (Math.sqrt(x * x + y * y + z * z) || 1);
+    normals[i] = x * inverseLength;
+    normals[i + 1] = y * inverseLength;
+    normals[i + 2] = z * inverseLength;
+  }
+}

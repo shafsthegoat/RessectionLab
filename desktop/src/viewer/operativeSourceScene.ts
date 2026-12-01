@@ -21,6 +21,7 @@
 import * as THREE from 'three';
 import type {OperativeSourceAsset, SourceBodyName, SourceOutline, SourceSurface} from '../operative-source-surfaces';
 import {sharedPialPositions, type SourcePialBoundaryView} from '../operative-source-surfaces.ts';
+import {updateIndexedVertexNormals} from './surfaceNormals.ts';
 import type {OperativeExposureBody} from '../operative-exposure-types';
 import type {SurgicalView} from '../surgical-types';
 import type {Affine, Point3, Shape3} from './coordinates';
@@ -1418,24 +1419,30 @@ export class OperativeSourceScene {
     this.timings.updateMs = performance.now() - started;
   }
 
-  private pialBoundaryKey?: string;
+  private pialBoundaryPacket?: SourcePialBoundaryView;
   private updateSharedPia(packet: SourcePialBoundaryView | undefined) {
     const mesh = this.pialMesh, rest = this.voxel.get('pial');
-    if (!mesh || !rest || !this.asset.pialContactBound || (!packet && this.pialBoundaryKey === undefined)) return;
-    const key = packet && [packet.schema, packet.positionsSha256, packet.trianglesSha256, packet.ownersSha256,
-      packet.positionsByVertexLE].join(':');
-    if (key === this.pialBoundaryKey) return;
+    if (!mesh || !rest || !this.asset.pialContactBound) return;
+    const prior = this.pialBoundaryPacket;
+    if (packet === prior || (packet && prior && packet.schema === prior.schema &&
+        packet.positionsSha256 === prior.positionsSha256 && packet.trianglesSha256 === prior.trianglesSha256 &&
+        packet.ownersSha256 === prior.ownersSha256 && packet.positionsByVertexLE === prior.positionsByVertexLE)) return;
     const positions = packet ? sharedPialPositions(packet, rest.positions, this.surfaces.get('pial')?.sourceDigests) : null;
-    this.pialBoundaryKey = key;
+    this.pialBoundaryPacket = packet && {...packet};
     mesh.userData.sharedPialBoundary = !!positions;
     const geometry = mesh.geometry;
     const next = positions ?? rest.positions;
     const attribute = geometry.getAttribute('position') as THREE.BufferAttribute;
     attribute.set(next);
     attribute.needsUpdate = true;
-    if (next !== rest.positions) geometry.computeVertexNormals();
-    else {
-      const normals = geometry.getAttribute('normal') as THREE.BufferAttribute;
+    const normals = geometry.getAttribute('normal') as THREE.BufferAttribute;
+    if (next !== rest.positions) {
+      const indices = geometry.index?.array;
+      if (indices instanceof Uint32Array && normals.array instanceof Float32Array) {
+        updateIndexedVertexNormals(next, indices, normals.array);
+        normals.needsUpdate = true;
+      } else geometry.computeVertexNormals();
+    } else {
       normals.set(rest.normals);
       normals.needsUpdate = true;
     }

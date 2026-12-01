@@ -553,6 +553,18 @@ before using it. A reconnect, a changed binding or a dense update supplies
 the full field. `RESECTIONLAB_REFERENCE_PATHS=view-pial-position-ranges`
 selects full-field delivery for comparisons.
 
+At the first changing shift in the registered CUSA trial (actions 274–275),
+229,225 position rows changed and the desktop received the full 4.89 MB
+field. Typed-array decoding and accumulation of face normals in the original
+triangle order reduced the median CPU time to decode, pose, relight and
+bound this mesh from 277 to 29 ms. Across the earlier traction and release
+views, the same work fell from 278–297 to 25 ms. The position bytes, normal
+bytes and bounds matched Three.js at all four states (307,210 vertices,
+612,742 triangles). Only 861 position rows differed between the loaded and
+released views, so that transition could use a 57,107-byte patch. These
+times measure the mesh update. The registered input hashes and comparisons
+are in `qc/engine-continuation-20261201/physical-visual-coupling/cusa-wall-cpu/`.
+
 On the CTRL_1277 rehearsal, capsule probes hit all 50 sampled pial triangle
 centroids near the dural window, at rest and after a 0.354 mm imposed local
 displacement. Probes 0.25 mm outward reported 18 contacts with the raster and

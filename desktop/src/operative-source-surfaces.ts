@@ -44,7 +44,8 @@ export function sharedPialPositions(packet: SourcePialBoundaryView, rest: Float3
   try { raw = atob(packet.positionsByVertexLE); } catch { return null; }
   if (raw.length % 16) return null;
   if (!raw.length) return rest;
-  const bytes = Uint8Array.from(raw, c => c.charCodeAt(0));
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
   const data = new DataView(bytes.buffer), positions = rest.slice();
   let last = -1;
   for (let offset = 0; offset < data.byteLength; offset += 16) {
