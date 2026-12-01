@@ -38,8 +38,37 @@ const report = {plan: planFile, mode: frozen ? 'frozen' : 'live', label: frozen 
   started: new Date().toISOString(), opens: [], captures: [], log: []};
 const save = () => fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify(report, null, 2) + '\n');
 const log = (...a) => { const line = new Date().toISOString().slice(11, 19) + ' ' + a.join(' '); console.log(line); report.log.push(line); save(); };
-const fail = error => { report.failure = error?.stack ?? String(error); save(); console.error(report.failure); try { fs.rmSync(socketPath, {force: true}); } catch {} app.exit(1); };
+const studioSidecars = new Set();
+let closing = false;
+let exitCode = 0;
+async function closeStudio(code) {
+  exitCode = Math.max(exitCode, code);
+  if (closing) return;
+  closing = true;
+  try {
+    // app.exit bypasses main's before-quit hook. Each sidecar owns a temporary
+    // transfer directory containing restored copies of the frozen source arrays.
+    const results = await Promise.allSettled([...studioSidecars].map(sidecar => sidecar.stop()));
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        console.error('Studio sidecar shutdown failed', result.reason);
+        exitCode ||= 1;
+      }
+    }
+  } finally {
+    try { fs.rmSync(socketPath, {force: true}); }
+    catch (error) { console.error('Studio socket cleanup failed', error); exitCode ||= 1; }
+    app.exit(exitCode);
+  }
+}
+const fail = error => {
+  report.failure = error?.stack ?? String(error);
+  console.error(report.failure);
+  try { save(); } catch (writeError) { console.error('Studio report write failed', writeError); }
+  void closeStudio(1);
+};
 process.on('uncaughtException', fail); process.on('unhandledRejection', fail);
+process.once('SIGTERM', () => { void closeStudio(143); });
 dialog.showErrorBox = (title, body) => fail(Error(title + ' ' + body));
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -97,6 +126,7 @@ sidecarModule.Sidecar = class extends StockSidecar {
       report.runtime = runtime;
     }
     super(config);
+    studioSidecars.add(this);
     if (plan.record && !frozen) {
       trace = new BridgeTrace(path.resolve(path.dirname(planFile), plan.record));
       const write = this.child.stdin.write.bind(this.child.stdin);
@@ -310,7 +340,7 @@ async function command(request) {
     case 'compareDirs': return {compare: compareSets(path.resolve(request.a), path.resolve(request.b), path.resolve(request.out))};
     // Development diagnostics: evaluate an expression in the renderer (read-only use).
     case 'eval': return js(request.code);
-    case 'quit': setTimeout(() => app.exit(0), 50); return {bye: true};
+    case 'quit': setTimeout(() => { void closeStudio(0); }, 50); return {bye: true};
     default: throw Error('Unknown command ' + request.cmd);
   }
 }
@@ -333,7 +363,7 @@ function serve() {
     });
   });
   server.listen(socketPath, () => { fs.writeFileSync(path.join(output, 'socket.txt'), socketPath + '\n'); log('listening', socketPath); });
-  setInterval(() => { if (Date.now() - lastCommand > idleExitMs) { log('idle exit'); app.exit(0); } }, 30000).unref();
+  setInterval(() => { if (Date.now() - lastCommand > idleExitMs) { log('idle exit'); void closeStudio(0); } }, 30000).unref();
 }
 
 let launched = false;
