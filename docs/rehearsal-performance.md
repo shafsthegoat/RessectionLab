@@ -1630,6 +1630,50 @@ vacancy gate took 11.16 ms to filter against 29.28 ms for full-line convolution.
 comparisons are archived in `physical-visual-coupling/cusa-wall-cpu/`,
 `physical-visual-coupling/brain-shift-cpu/` and `live/cut-view/late-head-1440-cpu/`.
 
+#### Registered CUSA retest after pial and display changes
+
+Both sizes reused the same action 274 checkpoint, twelve wheel notches, four axial milestones and 12 mm
+camera. The retest used `index-C81jM79c.js` (SHA-256 prefix `142256209eb9`) and engine implementation
+`2a6211d174970e6dcdf807703b6d4ac953a5edc24c23ea797590503e3141422e`. It independently times the first
+directionally moving streamed fence for each notch batch, then the fence at its full requested advance.
+Completed non-preview GPU frames during the trusted held interval supply the display rate.
+
+| Viewport | First moving fence by batch (s) | First settled field (s) | Held GPU FPS | World ticks per wall s | Simulated s / wall s | Sent / streamed fences |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1440 × 900 | 2.851, 0.408, 1.203, 11.134 | 5.864 | 2.10 | 6.92 | 0.173 | 16 / 15 |
+| 1050 × 720 | 2.868, 0.772, 0.986, 8.336 | 5.313 | 1.96 | 7.28 | 0.182 | 15 / 15 |
+
+Each loop advanced 276 world ticks over 6.9 simulated seconds. Loop wall time was 39.91 s wide and
+37.93 s compact. The held-input windows used for GPU FPS were 27.61 and 26.59 s respectively.
+
+Both arms cut 716 sub-samples (11.1875 mm³), cleared five whole cells and returned to the initial pose
+for the matched cavity stills. Three of four milestones fenced before release, with both inactive terminal
+states reaching exactly 3 mm of advance. The compact terminal was streamed and acknowledged 11.394 s
+after Space-up. At 1440 the stream reported an acknowledgement timeout for quantum 65. A separate full
+inspection restored the inactive endpoint and fenced at 16.337 s after Space-up. The recovered fence is
+recorded separately from the 15 streamed fences. The strict timing receipts exited 2, and both movies decoded.
+
+Wide quantum 65 reached the renderer at navigation time 114,243 ms and was handed to the viewer 3 ms
+later. Modeled cortex admission dispatched one worker at t=114,351.9 ms for two changed indices. It
+remeshed one of 150 chunks, ran 3.408 s of global fairing and returned a 101.58 MB geometry result 16.547 s
+after dispatch. The previous accepted state stayed on the canvas and panel through 66 captured snapshots.
+The worker returned after the separate inspection handoff, and the matching display geometry installed
+for the recovered endpoint. Modeled cortex preparation exceeded the wide acknowledgement window.
+The worker receipt accounts for 12.2 ms of extraction and 123.6 ms of assembly separately from fairing.
+The remainder of the worker round trip is unassigned.
+
+| Viewport | Saved-state click to admission (s) | Bridge response (s) | Modeled-mesh request → last result (s) | Main install (s) | Resumed frame start → submitted → published (renderer s) |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 1440 × 900 | 75.837 | 2.662 | 65.604 | 5.571 | 76.725 → 82.755 → 82.856 |
+| 1050 × 720 | 80.936 | 2.626 | 70.404 | 5.577 | 80.778 → 86.837 → 86.926 |
+
+Both openings queued 23 modeled surface jobs and one label-packing job. They transferred 418,782,048 bytes
+of modeled meshes and 15,231,068 bytes of packed labels at each size. Source archive loading took 1.535
+and 1.373 s. Both resumed publications first appeared in external view. The startup and live work traces
+preserve their frame identities, mode and renderer-stage timestamps. Both Electron shutdown traces reached the end of
+APFS profile cleanup. The movies, stable stills and `receiver-timeout-stage-analysis.json` are in
+`qc/engine-continuation-20261201/live/declared-cusa-fence-retest/cusa/` on the owner's drive.
+
 ### EDEN1277 operative material queries on November 28
 
 Opening moves the scalp, bone flap and dura. The CUSA and suction need to
