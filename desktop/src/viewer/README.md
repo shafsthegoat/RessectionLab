@@ -204,11 +204,11 @@ count and pick:
   Because the field continues through the pia, the wall is drawn per fragment
   only under the pia (`cavityKeep`, its signed depth along the nearest pial
   normal) and the pial edge and the wall's top are one curve; with no pia
-  nearby, faces whose far side is not retained brain are not drawn. Wall tone
-  is per vertex from the engine labels of the retained cells behind it (cortex
-  grey-pink, white matter cream, generated tumour core grey-purple, rim between
-  brain and core tone), blended over about a cell
-  (`CAVITY_TUMOUR_PROVENANCE`). The wall casts no shadow (a narrow pit
+  nearby, faces whose far side is not retained brain are not drawn. Wall colour
+  is the tissue at the cut (`cavityTissue.ts`): each class (grey matter, white matter, tumour rim, tumour
+  core, vessel) is a smoothed indicator of the engine labels (σ 0.8 cell, which removes a 1 mm label
+  staircase), read 0.35 cell inside the wall and sharpened about its half level, so a boundary lies where
+  the label boundary lies and is about 0.4 mm wide (`CAVITY_TUMOUR_PROVENANCE`). The wall casts no shadow (a narrow pit
   self-shadowed into dark seams); its depth term shades it.
 - The dura is also withheld where the engine's *current* occupancy holds nothing
   (`VacancyClip`; brain surfaces keep only its under-pia rule, the cavity field
@@ -263,16 +263,25 @@ count and pick:
   `WHOLE_CELL_SIGMA`), so they keep today's look and its up-to-half-cell departure. The open space over
   the cut is the sub-sample cross-section carried out along the exterior normal (`OPENING_REACH`), not
   whole cells. The source surfaces are clipped by the same signed distance (`fieldClipVolume`, value
-  0.5 + φ/12), so the pial edge meets the wall. Updates are LOCAL: 12-cell chunks are re-extracted only
+  0.5 + φ/12), so the pial edge meets the wall. The open space over the cut reaches `OPENING_CELLS` (3)
+  over the removed cells through non-tissue cells, up to `OPENING_PIA_DEPTH` (2.5) cells under the pia: at
+  1.5 and 0.5 it stopped short of pia registered 1–3 mm above a sulcal gap over removed tumour, and those
+  pial patches were drawn as pale capsules at the mouth. Arachnoid islands under `ARACHNOID_ISLAND_MM2` left
+  by the clip are not drawn and its clip edge fades over three vertex rings (`openArachnoid`).
+  `desktop/scripts/operative-field-components.mjs` counts the drawn field surfaces' connected components near
+  the cavity on a running frozen studio and flags small unattached ones. Updates are LOCAL: 12-cell chunks are re-extracted only
   when a cell within their halo changed, bit-identical at chunk seams (crack-free), and written into
   their own slots of one geometry (`fieldWallGeometry.ts`, `addUpdateRange`; a full re-upload only when
   the buffers grow). A legacy recording (no field) draws exactly as before. A hidden A/B switch,
   `localStorage['rl.removalFieldWall'] = 'off'`, draws a field state with the legacy wall. Measured on
   the 58-action stage-4 fork (`render-geometry/field-steps`): wall to collision surface p95 0.13 mm,
   max 0.25 mm in field-carved parts, p95 0.35 / max 0.57 mm beside cells removed whole; a closed manifold
-  (no boundary or non-manifold edges); 78 000 triangles; localised update median 246 ms (8 chunks,
-  1.4 MB) against 755 ms (3.6 MB) for a full rebuild, on the main thread; GPU 8.0 / 10.2 ms median / p95
-  at 1440 × 900.
+  (no boundary or non-manifold edges); 78 000 triangles; GPU 8.0 / 10.2 ms median / p95 at 1440 × 900.
+  The update is a NARROW BAND: each live chunk keeps its smoothed signed distance before and after the
+  whole-cell blend on its surface-net region; a step recomputes the pre-blend field only on the box the
+  changed cells influence (7 lattice steps plus the opening reach), blends once over the whole-cell reach
+  (4 cells) and re-meshes only chunks whose field changed. Worker core per changed step on that fork: median
+  56 / p95 102 ms (whole-chunk 171 / 258), identical output at every step; clip blocks arrive as half floats.
 - Admission of an accepted state is incremental where its inputs allow: the bleeding films are keyed by
   their inputs (sites, rates, gravity, pool levels), not the state id; the vacancy fields by the vacant runs
   and removed cells; the scan carve by a checksum of the removed cells; a flap's removed cells by value.
@@ -280,14 +289,22 @@ count and pick:
   `incrementalAdmission.ts`) the exposure bodies, flaps and vessel lumens are skipped when unchanged;
   identity alone never skips. Live harness, held CUSA on the late real-head state: renderer admission
   380 → 27 ms per accepted state.
-- The cavity wall (`cavityWallFinish.ts`) darkens with depth below the cavity
-  mouth (the rim shadows the floor; 42 % of the rim brightness 7 mm down, warm
-  `CAVITY_FLOOR_TINT` rather than grey: the light left down a tissue corridor is
-  reddened by interreflection), has a fine normal perturbation (0.12; wet,
-  slightly irregular parenchyma, no flat facets), wraps its diffuse light past
-  the terminator with a warm scattered tint (`CAVITY_WRAP` 0.3, subsurface-like),
-  and takes less ambient light on steep walls and down the corridor (a per-vertex
-  `cavityOpen`, the wall's facing to the outward direction). Shading only: the
+- The cavity wall (`cavityWallFinish.ts`) is lit by the microscope lamp alone, in its white
+  (`CAVITY_LAMP_WHITE`): the scene's cyan hemisphere and key lights keep their luminance but not their
+  colour there (they had turned cream white matter olive in shadow). Per tissue (weights from
+  `cavityTissue.ts`) it has its own albedo (white matter ivory, cortical ribbon pinkish grey-tan and clearly
+  darker, tumour rim greyish pink with a fine capillary blush, a labelled core paler yellowish grey, a cut
+  vessel dark red), broad-lobe roughness, wrapped diffuse falloff with the tint of light scattered through
+  that tissue (glioma the most translucent), and a narrow wet lobe (GGX 0.16, water F0, soft-clipped to a
+  bounded peak) on a micro-relief normal (two octaves, about 0.6 and 0.25 mm, faded where a pixel spans
+  them). Obscurance comes from the cavity field itself (`wallTissueAt`: the share of tissue in two shells
+  of samples on the cavity side), so creases, pits and the wall under the cortical overhang are darker.
+  Depth changes the lamp's light only by inverse square at the working distance (`LAMP_WORKING_DISTANCE_MM`
+  300, assumed; 15 % at 25 mm): a floor facing the scope stays bright, and N·L, the obscurance and a corridor
+  fill (`CORRIDOR_FILL`) shape the walls. The generated-tissue finish and most of the base material's broad
+  sheen are off on the wall (they greyed it); thin translucent blood films. The
+  engine's recorded injury (`surgicalInjuryV1`) is drawn on the wall: contused cells as dark red-purple
+  mottling, lacerated (torn-out) cells as a ragged dark-red margin. Shading only: the
   drawn vertex positions are unchanged. It shows the engine's bed ooze: an active ooze cell is a small
   spot of fresh blood (a thin whole-blood film over the tissue, bright red) feeding a rivulet down the wall
   along gravity (the engine's shift direction from the patient position). Each site's strength is its rate:
@@ -305,6 +322,12 @@ count and pick:
   char flecks; tamponade (a pressed cottonoid) and a lining leave only a faint
   paleness, no char. The engine zeroes a stopped site's area, so stopped sites
   are kept by their stop code; a site that dried out on its own leaves nothing.
+- Liquid under the hydrostatic law (`fluidBodiesV2`) takes each body's own blood share (per vertex, from the
+  recorded body holding most of the drawn body's cells). The liquid is rebuilt only when the wet cells change,
+  a cell's liquid changes by more than `FLUID_REDRAW_CELL_MM3` or the total by more than
+  `FLUID_REDRAW_TOTAL_FRACTION`, and kept when only the wall's floor changed: held live steps change the
+  ledger by thousandths of a mm³ and the rebuild (about 300 ms with the coat) dominated admission (studio
+  probe 305–353 → 19–23 ms; live held suction ticks 421 → 111 ms input-to-visible).
 - Each pool the engine records (`displayFieldPoolsV1`, 2 cells or more) is drawn as a
   level free surface at its recorded height, normal to gravity, over the top layer of the pool's own
   cells (its face-connected component, found from its recorded top cell; this reproduces every recorded

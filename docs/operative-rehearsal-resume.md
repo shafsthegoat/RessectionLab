@@ -193,14 +193,24 @@ Renderer work no longer needs a replay (see
   cells or more is now a sheet over its own face-connected cells (the 4-cell
   pool at action 1,577 included). The stair-stepped red block there is not
   that pool: it is big-pool cells outside the sheet's footprint (above).
-- **Grey rectangle on the cavity floor.** It is the cavity wall where the
-  retained tissue behind it is the generated tumour core (`tumour` class, a
-  box-shaped label), above the pool level, so its straight edges are label
-  geometry. Pass 3 changed the wall's shading (warm floor, wrap, less
-  ambient on steep walls, weaker jitter); the rectangle still reads as a grey
-  patch. Its tone is the next thing to change.
-- **Torn pia beside the mouth.** Decision: where the engine records lacerated
-  pial cells, draw contused cortex, not smooth pia with a stain. Not done.
+- **Cut-wall material (November 30, material pass).** The wall is coloured by the
+  tissue at the cut (smoothed, sharpened labels; ~0.4 mm boundaries) and lit by the
+  lamp alone in its white; depth acts only by the lamp's inverse square. The "grey
+  rectangle" and the olive/khaki blobs were white matter and the tumour core under
+  cyan fill light, a depth multiplier, a per-channel finish grain and a broad grey
+  sheen; all removed. Still wrong: surfaces smoother than an aspirated bed, tumour
+  core bands read too red, white matter still a little putty-like at grazing angles.
+- **Pale capsules at the mouth.** Fixed: pia 1–3 mm over a sulcal gap above wholly
+  removed tumour, never reached by the open space over the cut; the opening now
+  reaches the pia. Torn pia: recorded laceration is drawn on the newly exposed wall
+  as a ragged dark-red margin.
+- **Terraces on the lower wall.** Engine geometry: cells removed whole before the
+  removal field was declared (1 mm boxes). Softened by a field-gradient shading
+  normal, not removed; declaring the field from first CUSA contact removes them.
+- **Pool under the hydrostatic law.** Drawn per body with its blood share; the
+  settled a1243 bundle is one body filling the cavity at 14 % blood, which is
+  opaque within a millimetre, so it reads as one dark-red lake. Not drawn: inflow
+  red at `bloodInflowCells`, a visible lamp glint on the flat surface.
 - **Earlier passes.** The burr hole joins the rim as a pointed notch (the
   engine records no perforator circle); a few teeth remain on the pial edge at
   the cavity mouth (the gap between the pial clip and the wall keep is the next
