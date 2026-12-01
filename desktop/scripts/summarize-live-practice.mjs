@@ -11,10 +11,100 @@ const rank = (values, p) => {
 };
 const stat = values => ({n: values.filter(Number.isFinite).length, median: rank(values, .5), p95: rank(values, .95)});
 const ms = ns => ns / 1e6;
+const vectorDifference = (after, before) => after.map((value, index) => value - before[index]);
+const dot = (a, b) => a.reduce((sum, value, index) => sum + value * b[index], 0);
+
+// Both endpoints are derived from the same admitted poses and sampled revisions. A tool may first reverse
+// from a pose reached after the input event, then pass the earlier pose a few quanta later.
+function pairTrustedInputEffects(run, stroke) {
+  const initial = stroke.initial.tools[stroke.slot];
+  const [x, y, z, w] = initial.quaternion;
+  const shaft = [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)];
+  const quanta = run.loops.filter(loop => stroke.loopIds.includes(loop.requestId))
+    .flatMap(loop => loop.quanta.map(q => ({...q, loopId: loop.requestId})));
+  const quantumByKey = new Map(quanta.map(q => [`${q.loopId}:${q.quantum}`, q]));
+  const shown = stroke.shown.filter(row => Number.isFinite(row.fenceAt)).sort((a, b) => a.fenceAt - b.fenceAt);
+  return stroke.inputs.flatMap((event, index, inputs) => {
+    if (!event.operation) return [];
+    const began = event.eventAt, ended = inputs[index + 1]?.eventAt ?? Infinity;
+    const candidates = stroke.revisions.filter(r => r.at >= began && r.at < ended && r.intent &&
+      !!r.intent.apply === (event.operation === 'apply'));
+    const bySeq = new Map(candidates.map(r => [`${r.loopId}:${r.seq}`, r]));
+    const sampledAt = q => q.startEpochMs - run.clock.offset;
+    const isMatching = q => q && bySeq.has(`${q.loopId}:${q.inputSeq}`) && q.operation === event.operation && sampledAt(q) >= began;
+    const firstSample = quanta.find(isMatching);
+    const preInput = shown.findLast(row => row.fenceAt < began && row.tool)?.tool ?? initial;
+    const previousTarget = stroke.revisions.findLast(r => r.at < began)?.intent?.target?.position ?? preInput.position;
+    const requested = q => {
+      if (event.name === 'advance') return shaft;
+      if (event.name === 'reverse') return shaft.map(value => -value);
+      return vectorDifference(bySeq.get(`${q.loopId}:${q.inputSeq}`).intent.target.position, previousTarget);
+    };
+    const reflectsInput = (row, before) => {
+      const quantum = quantumByKey.get(`${row.loopId}:${row.quantum}`);
+      return row.fenceAt >= began && row.tool && isMatching(quantum) && quantum.status !== 'rejected' &&
+        (event.operation === 'apply' || dot(vectorDifference(row.tool.position, before.position), requested(quantum)) > 1e-5);
+    };
+    const direction = shown.find((row, i) => reflectsInput(row, shown[i - 1]?.tool ?? initial));
+    const crossing = shown.find(row => reflectsInput(row, preInput));
+    return [{name: event.name, operation: event.operation,
+      dispatchMs: candidates[0] ? candidates[0].at - began : null,
+      firstSampleMs: firstSample ? sampledAt(firstSample) - began : null,
+      firstDirectionalFenceMs: direction ? direction.fenceAt - began : null, firstDirectionalStateId: direction?.stateId ?? null,
+      firstDirectionalInputSeq: direction?.inputSeq ?? null,
+      preInputPoseCrossingFenceMs: event.operation === 'move' && crossing ? crossing.fenceAt - began : null,
+      preInputPoseCrossingStateId: event.operation === 'move' ? crossing?.stateId ?? null : null}];
+  });
+}
+
+function summarizeManipulation(run) {
+  const measurements = run.manipulation.filter(row => row.inputs);
+  return {
+    checks: run.manipulationChecks ?? null,
+    captureDuringMeasurement: measurements.some(row => row.captureDuringMeasurement),
+    strokes: measurements.map(row => {
+      const matched = row.inputs.filter(input => Number.isFinite(input.inputToVisibleMs));
+      const input = stat(matched.map(input => input.inputToVisibleMs));
+      const unmeasuredEffects = row.inputs.filter(input => input.operation && input.fenceAt === null).map(input => input.name);
+      const paired = pairTrustedInputEffects(run, row);
+      const directional = stat(paired.map(input => input.firstDirectionalFenceMs));
+      return {kind: row.kind, captureDuringMeasurement: row.captureDuringMeasurement,
+        trustedInputs: row.inputs.length, scheduledInputs: row.commanded.length,
+        missingTrusted: row.missingTrusted,
+        takeFocusedPad: row.focus.focused, finalStateShown: row.finalStateShown,
+        inputToVisibleMs: input,
+        firstDirectionalInputToVisibleMs: directional,
+        preInputPoseCrossingMs: stat(paired.map(input => input.preInputPoseCrossingFenceMs)),
+        inputToDispatchMs: stat(paired.map(input => input.dispatchMs)),
+        inputToFirstSampleMs: stat(paired.map(input => input.firstSampleMs)),
+        unmeasuredEffects,
+        byInput: matched.map(input => ({name: input.name, inputToVisibleMs: input.inputToVisibleMs, stateId: input.stateId, inputSeq: input.inputSeq})),
+        pairedInputs: paired,
+        rendering: {fps: row.rendering.fps, submittedFrames: row.rendering.frames,
+          actHeldFps: row.rendering.actHeldFps, actHeldFrames: row.rendering.actHeldFrames, actHeldSeconds: row.rendering.actHeldSeconds,
+          gpuMs: stat(row.rendering.gpuMs), frameIntervalMs: stat(row.rendering.frameIntervalsMs)},
+        physics: row.physics, motion: row.motion, delivery: row.delivery, effect: row.effect,
+        terminal: row.terminal, endedBeforeRelease: row.endedBeforeRelease,
+        timingMs: row.timing && Object.fromEntries(Object.entries(row.timing).map(([stage, durations]) => [stage, stat(durations)])),
+        gates: {matchedInputP95Under100Ms: input.n > 0 && !unmeasuredEffects.length && row.inputs.length === row.commanded.length && input.p95 < 100,
+          firstDirectionalInputP95Under100Ms: directional.n > 0 && directional.n === paired.length &&
+            row.inputs.length === row.commanded.length && directional.p95 < 100,
+          renderedAtLeast30Fps: row.rendering.fps >= 30,
+          atLeast30WorldTicksPerWallSecond: row.physics.worldTicksPerWallSecond >= 30,
+          atLeastRealtimeSimulation: Number.isFinite(row.physics.simulatedPerWallSecond) && row.physics.simulatedPerWallSecond >= 1,
+          allSentStatesFenced: row.delivery.sent > 0 && row.delivery.sent === row.delivery.fenced},
+      };
+    }),
+  };
+}
 
 function summarize(dir) {
   const run = JSON.parse(fs.readFileSync(path.join(dir, 'live.json'), 'utf8'));
-  if (!run.passed) throw Error(`${dir}: run did not pass (${run.error?.split('\n')[0]})`);
+  if (run.continuous) return {dir, viewport: run.viewport, stepping: run.stepping, source: run.source, sourceSha256: run.sourceSha256,
+    scene: run.scene, resume: run.resume, passed: run.passed ?? false, error: run.error ?? null,
+    manipulation: summarizeManipulation(run)};
+  // A run whose only failure is a live loop's final state not reaching the display (run.finalStateDropped) is still measured.
+  if (!run.passed && !(run.finalStateDropped && !run.error)) throw Error(`${dir}: run did not pass (${run.error?.split('\n')[0]})`);
   const python = new Map((run.stages ?? []).filter(row => row.process === 'python').map(row => [row.requestId, row]));
   const electron = new Map((run.stages ?? []).filter(row => row.process === 'electron').map(row => [row.requestId, row]));
   const stageFor = ipc => python.get(ipc.requestId) ?? null;

@@ -1307,6 +1307,87 @@ the cell volumes match. Sparse face connectivity replaces the Python union loop 
 `RESECTIONLAB_REFERENCE_PATHS=field-pool-connectivity` selects the previous implementation. The two paths
 produce identical pool ordering, levels and volumes in the anisotropic-grid comparison. Neither writes engine state.
 
+### Direct live manipulation on the stage 6 recording (December 1)
+
+The production Electron verifier resumed `integrated/run1/stage-6-controlled.ressectionlab` at action 1,726
+(`559780e2…`) on the source-backed EDEN2020 CTRL_1277 fixture with a synthetic lesion. It used the source
+surfaces, stepping revision 2 at 40 Hz, 0.1 s live quanta, the declared sub-cell removal field and fluid law 2.
+The two viewports used the same production build and engine module digests on an M2 Pro with 16 GiB at DPR 1.
+The original warm-only open returned `CACHE_MISS`, then **Resume saved state for practice** returned the saved
+checkpoint in 2.9–3.1 s and admitted it with settled source surfaces in 33.1–34.1 s from the resume click.
+This was an unverified saved-state resume. Cold replay and verified warm-open receipts are separate from the
+gesture timings below.
+
+The right hand used the checked dry-wall approach in `steer-plan.json`, with a 12 mm microscope field at 16°
+tilt and azimuth 150°. Trusted pointer input took the manipulation pad through six alternating 7 px moves.
+Holding W advanced the inactive tool, Space changed the same live gesture to an active cut, and S reversed the
+motion after the act key was released. The CUSA was withdrawn and parked at a checked exterior pose before the
+left Frazier entered on the recorded 1,717–1,720 approach. A separate Space hold applied suction at fixed pose
+with 0.5 vacuum and 40 mm³/s set flow. Its microscope field was 18 mm. The first compact suction probe recorded
+`INVALID_SUCTION_TRACTION_SHIFT_REVISION`. The wire normalizer now preserves the integer revision required by
+the ordinary action contract, and both subsequent runs accepted suction.
+
+Each input latency starts at the trusted DOM event timestamp. The accepted-state endpoint ties a completed
+GPU fence to the sampled intent and looks for the first motion in the requested direction relative to the
+preceding admitted frame. The pose-crossing endpoint measures signed displacement from the last pose visible
+before the input. The view can already have moved farther forward while the reversal command waits, so the
+two fences can differ. The legacy input metric used the pre-input pose test for motion and the first committed
+apply for Space. Space still uses its first committed apply for the accepted-state endpoint. The settled-field
+time requires a completed frame after the deferred wall or liquid work for that state. The median and p95 use
+nearest rank. With nine matched CUSA inputs per size, p95 is the largest observed latency. FPS counts
+submitted frames across the gesture.
+World ticks count physical updates within the sidecar loop, and the loop's wall time includes its input and
+display pacing. Neither quantity substitutes for visible state delivery.
+
+| CUSA with frame capture off | Accepted input p50 / p95 (ms) | Legacy input p50 / p95 (ms) | Apply → recorded / settled (ms) | Reverse direction / pose crossing (ms) | FPS | World ticks per wall s | Sim s / wall s | Sent and fenced (skipped) | Removal |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1440 × 900 | 205 / 663 | 205 / 934 | 224 / 514 | 663 / 934 | 22.3 | 17.7 | 2.10 / 4.74 | 16 / 16 (5) | 1,099 sub-samples, 10 whole cells |
+| 1050 × 720 | 203 / 640 | 203 / 640 | 241 / 501 | 640 / 640 | 22.6 | 18.7 | 2.20 / 4.70 | 17 / 17 (5) | 1,070 sub-samples, 10 whole cells |
+
+For CUSA, DOM event to first dispatch p95 was 12.8 / 20.2 ms at normal / compact, and the first simulation
+sample p95 was 192 / 82 ms. GPU timer p95 was 13.6 / 12.0 ms, and frame interval p95 was 136 / 128 ms.
+Apply quantum median / p95 was 199 / 372 ms at normal and 200 / 357 ms at compact. Reply receipt to fence
+median / p95 was 47 / 397 and 49 / 367 ms. Deferred admission was 7 / 273 and 6 / 249 ms over the sent states.
+Release to the terminal fence was 90 and 108 ms. The trusted gesture and accepted-state delivery are established
+at both sizes. The measured CUSA runs exceed 100 ms p95 and fall below 30 rendered frames and 30 world ticks per
+wall second.
+
+| Frazier with frame capture on | Apply → settled (ms, one press) | FPS | World ticks per wall s | Sim s / wall s | Sent and fenced (skipped) | Liquid volume change (mm³) |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 1440 × 900 | 373 | 10.9 | 27.0 | 1.80 / 2.67 | 10 / 10 (8) | 1,334.36 → 1,318.55 (−15.81) |
+| 1050 × 720 | 247 | 13.6 | 28.6 | 2.00 / 2.80 | 12 / 12 (8) | 1,334.37 → 1,318.58 (−15.79) |
+
+The filmed Frazier numbers include capture overhead. The matched pairs show the central dry wall receding
+after the CUSA, and a band of tissue exposed along the upper-right pool edge after Frazier suction. The clear
+CUSA stills show the tool outside the view and have identical accepted optical camera values before and after
+within each viewport. Full-window stills show focus on the manipulation pad at each size. The earlier filmed
+CUSA probes recorded 934 and 923 removed sub-samples, and their separate build and timing receipts remain with
+the films. The compact mixed run persisted and logged its passed functional receipt, then hung during Electron
+shutdown. The verifier-owned process was terminated after capture, so the job status records a nonzero exit.
+
+The owner's drive holds the plan, raw states sampled by the live loop, stills, films and checksums under
+`qc/engine-continuation-20261201/live/`. `steer-{1440,1050}-final/live.json` and
+`mixed-production-summary.json` contain the mixed-arm receipts. Each final run includes
+`frames/tip-clear-before.png`, `frames/tip-clear-after.png`, `frames/suction-before.png`,
+`frames/suction-after.png`, `frames/cusa-focused-app.png` and `suction.mp4`. The CUSA films are
+`steer-{1440,1050}-film/cusa.mp4`. These are the observed application receipts. Independent action replay is
+reported separately from them.
+
+```sh
+live="$HDD/qc/engine-continuation-20261201/live"
+asset="$PWD/testcases/outputs/engine-speed-20261130/integrated/run1"
+.venv/bin/python scripts/dev_job.py run --name live-steer-normal --kind capture -- \
+  env RESSECTIONLAB_REQUIRE_WARM_OPEN=1 RESSECTIONLAB_REHEARSAL_TIMING=1 \
+  RESSECTIONLAB_SOURCE_SURFACE_DIRS="$asset" desktop/node_modules/.bin/electron \
+  desktop/electron/verify-live-practice.cjs "$asset/stage-6-controlled.ressectionlab" "$live/steer-normal-repeat" \
+  --size 1440x900 --stepping r2-40 --removal-field --fluid-law --continuous --plan "$live/steer-plan.json" \
+  --stills --frames --frame-ms 100 --film-stroke suction
+node desktop/scripts/summarize-live-practice.mjs "$live/steer-normal-repeat"
+```
+
+Build the production renderer first. Use `--size 1050x720` and a fresh output directory for the compact run.
+Use `--stills` alone for timing with capture off during both gestures.
+
 ### EDEN1277 operative material queries on November 28
 
 Opening moves the scalp, bone flap and dura. The CUSA and suction need to

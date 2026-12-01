@@ -4,6 +4,7 @@
 //   RESSECTIONLAB_REQUIRE_WARM_OPEN=1 RESSECTIONLAB_REHEARSAL_TIMING=1 RESSECTIONLAB_SOURCE_SURFACE_DIRS=ASSET_FOLDER \
 //   electron desktop/electron/verify-live-practice.cjs PACKAGE OUTPUT --stepping legacy|r2-20|r2-40 --size 1440x900 [--removal-field] [--stills] [--allow-fallback]
 //     [--loop] [--hold-ms 2000] [--cusa-settings] [--fluid-law] [--cavity-camera] [--tip-camera 12] [--frames] [--cpu-profile]
+//     [--plan FILE --continuous] [--film-stroke all|cusa|suction] [--scratch DIR]
 //
 // --loop: each held control runs as a live simulation loop (surgical_live_loop; the 'Live simulation loop' option of
 // the hold controls) instead of one request per 0.1 s tick. --hold-ms: every hold is a timed press and release
@@ -64,13 +65,34 @@ const tipCamera = option('--tip-camera') === undefined ? null : Number(option('-
 // --frames: a still of the operative pane about every 200 ms during the CUSA holds (and 600 ms after release),
 // OUTPUT/frames/<kind>-<n>.png; capture costs renderer time, so measure without it.
 const frames = argv.includes('--frames');
+const filmStroke = option('--film-stroke') ?? 'all';
+// --frame-ms MS: the frame interval of --frames (default 200 ms; a capture itself takes renderer time).
+const frameMs = Number(option('--frame-ms') ?? 200);
+// --plan FILE: a CUSA stroke plan instead of the run 8 sequence (no suction pass): {exchange?, settings:[amplitude,
+// vacuum, irrigation mL/min, duty], euler:[pitch,yaw,roll] degrees, place, entry, standoff (RAS mm), entryDuration?,
+// standoffDuration?, camera:{focus, fieldMm, angle, azimuth}, wideFieldMm?, holds:['advance'|'retract'|'apply', ...], retractTo?,
+// orbit? (the first hold also moves the viewing angle every frame: the rendering measurement)}. The
+// stroke is driven through the same production controls; frames are taken during every CUSA hold.
+// --continuous: with --plan, steer the placed CUSA using the manipulation pad and keyboard. Optional plan.suction
+// specifies a second stroke with {instrument?, place, entry, standoff, euler?, camera?, durationMs?, rightPark?}.
+const continuous = argv.includes('--continuous');
+// --wall-probe: (with --frames) after each frame, the drawn cavity-wall vertices within 9 mm of the CUSA tip and a pick
+// ray along the instrument axis, for comparison with the engine's removal field at that state (the page is marked
+// data-frozen-state so the renderer handle is reachable, as in the frozen studio; use it on a run that is not measured).
+const wallProbe = argv.includes('--wall-probe');
+const plan = option('--plan') === undefined ? null : JSON.parse(fs.readFileSync(option('--plan'), 'utf8'));
 assert(!loopMode || stepping !== 'legacy', 'The live loop needs stepping revision 2');
 assert(holdMs === null || (Number.isFinite(holdMs) && holdMs >= 200 && holdMs <= 7500), 'Use --hold-ms between 200 and 7500');
 assert(['legacy', 'r2-20', 'r2-40'].includes(stepping), 'Choose --stepping legacy, r2-20 or r2-40');
 assert(!removalField || stepping !== 'legacy', 'The removal field needs stepping revision 2');
 assert(!fluidLaw || stepping !== 'legacy', 'Fluid law 2 needs stepping revision 2');
 assert(Number.isInteger(width) && Number.isInteger(height), 'Use --size WIDTHxHEIGHT');
-assert(output.startsWith(path.join(root, 'testcases', 'outputs') + path.sep), 'Use an ignored test output');
+assert(!continuous || (plan && stepping !== 'legacy' && removalField), '--continuous requires --plan, revision 2 and --removal-field');
+assert(Number.isFinite(frameMs) && frameMs >= 40, 'Use --frame-ms of at least 40');
+assert(['all', 'cusa', 'suction'].includes(filmStroke), 'Choose --film-stroke all, cusa or suction');
+const relativeOutput = path.relative(root, output);
+assert(relativeOutput.startsWith('..' + path.sep) || relativeOutput.startsWith(path.join('testcases', 'outputs') + path.sep),
+  'Choose an ignored test output or a directory outside the checkout');
 assert(process.env.RESSECTIONLAB_REQUIRE_WARM_OPEN === '1', 'A warm-only open refuses the cold replay of a late state');
 assert(process.env.RESSECTIONLAB_REHEARSAL_TIMING === '1', 'Enable the hidden sidecar timing monitor');
 fs.mkdirSync(output, {recursive: true});
@@ -79,13 +101,134 @@ assert(!fs.existsSync(paper), 'Choose a fresh output directory');
 const main = path.join(__dirname, 'main.cjs');
 const sidecar = observeSidecar(main);
 const hashFile = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-const report = {schema: 'resectionlab.live-practice-measurement.v1', stepping, removalField, fluidLaw, cavityCamera, tipCamera, loop: loopMode, holdMs, cusaSettings, viewport: [width, height], source,
+const engineFolder = path.join(root, 'src/resectionlab');
+const engineModules = ['surgical_engine.py', 'surgical_bridge.py', 'surgical_live_loop.py', 'surgical_world_clock.py',
+  ...fs.readdirSync(engineFolder).filter(name => /^_world_cpp\..*\.(so|pyd)$/.test(name))];
+const report = {schema: 'resectionlab.live-practice-measurement.v1', plan, continuous, stepping, removalField, fluidLaw, cavityCamera, tipCamera, loop: loopMode, holdMs, cusaSettings, viewport: [width, height], source,
   sourceSha256: hashFile(source), windowShown: false, provenance: 'Resumed from a saved state, not replay-verified',
   machine: {model: os.cpus()[0].model, totalGiB: os.totalmem() / 2 ** 30, os: os.release()},
+  harnessSha256: hashFile(__filename), engineModules: Object.fromEntries(engineModules.map(name => [name, hashFile(path.join(engineFolder, name))])),
   rendererAssets: Object.fromEntries(fs.readdirSync(path.join(root, 'desktop/dist/assets')).filter(n => n.endsWith('.js'))
     .map(n => [n, hashFile(path.join(root, 'desktop/dist/assets', n)).slice(0, 12)])),
-  actions: [], holds: [], rendering: null, ipc: [], loops: [], stills: [], errors: []};
+  actions: [], holds: [], rendering: null, ipc: [], loops: [], liveInputs: [], manipulation: [], stills: [], errors: []};
 const persist = () => fs.writeFileSync(paper, JSON.stringify(report, null, 1) + '\n');
+const difference = (after, before) => after.map((n, i) => n - before[i]);
+const dot = (a, b) => a.reduce((sum, n, i) => sum + n * b[i], 0);
+const liquidVolume = record => record?.liquid?.reduce((sum, row) => sum + row[2], 0) ?? null;
+const recordedDifference = (after, before) => Number.isFinite(before) && Number.isFinite(after) ? after - before : null;
+
+function steeringMeasurements(run, loops, evidence, toRenderer) {
+  const revisions = [], shown = [], quanta = [], submitted = [];
+  const framesBySerial = new Map(evidence.frames.map(frame => [frame.serial, frame]));
+  for (const loop of loops) {
+    const loopId = loop.requestId, source = loop.request.caseHash;
+    const events = evidence.events.filter(e => e.loopId === loopId);
+    const inputs = [{seq: loop.request.seq, intent: loop.intent}, ...report.liveInputs.filter(r => r.loopId === loopId)];
+    const inputBySeq = new Map(inputs.map(r => [r.seq, r]));
+    for (const event of events.filter(e => e.type === 'input')) {
+      const row = inputBySeq.get(event.seq);
+      if (row) revisions.push({...event, intent: row.intent});
+    }
+    quanta.push(...loop.quanta.map(r => ({...r, loopId})));
+    for (const row of loop.shown) {
+      const received = events.find(e => e.type === 'state' && e.quantum === row.quantum && e.stateId === row.stateId);
+      const sampledAt = toRenderer(row.startEpochMs);
+      const done = findCompletion(evidence, {at: received?.receivedAt ?? sampledAt}, source, row.stateId);
+      const display = done && evidence.displayed.find(s => s.serial === done.frame.serial && s.stateId === row.stateId && s.source === source);
+      const drain = evidence.deferred.find(event => event.states?.some(state => state.stateId === row.stateId));
+      const deferred = drain?.states.find(state => state.stateId === row.stateId);
+      const settled = display?.deferredPending === '0' ? done.fence : display && drain && evidence.fences.find(fence => {
+        const frame = framesBySerial.get(fence.serial);
+        return frame?.submittedAt >= drain.drainedAt && !fence.preview && fence.completed && fence.source === source &&
+          fence.stateId === row.stateId && frame.displayIdentity === done.frame.displayIdentity;
+      });
+      shown.push({...row, loopId, sampledAt, receivedAt: received?.receivedAt ?? null, receivedByRenderer: !!received,
+        fenceAt: done?.fence.at ?? null, serial: done?.frame.serial ?? null, recorded: display?.recorded ?? null,
+        tool: display?.tools?.[run.slot] ?? null, deferredPending: display?.deferredPending ?? null,
+        deferred: deferred ? {...deferred, drainedAt: drain.drainedAt} : null, settledFieldFenceAt: settled?.at ?? null});
+    }
+  }
+  const trusted = [], missingTrusted = [];
+  let cursor = 0;
+  for (const command of run.commanded) {
+    const index = evidence.input.findIndex((event, i) => i >= cursor && event.type === command.type &&
+      (command.code === undefined || command.code === event.code) && (command.x === undefined || command.x === event.x));
+    if (index < 0) { missingTrusted.push(command.name); continue; }
+    trusted.push({...command, ...evidence.input[index]});
+    cursor = index + 1;
+  }
+  const inputs = trusted.map((input, i) => {
+    const isMotion = input.name.startsWith('drag-') || input.name === 'advance' || input.name === 'reverse';
+    const operation = input.name === 'act' ? 'apply' : isMotion ? 'move' : null;
+    if (!operation) return {...input, inputToVisibleMs: null};
+    const following = trusted[i + 1]?.eventAt ?? Infinity;
+    const before = shown.findLast(row => row.fenceAt !== null && row.fenceAt < input.eventAt && row.tool)?.tool ?? run.initial.tools[run.slot];
+    const oldIntent = revisions.findLast(r => r.at < input.eventAt)?.intent;
+    const goal = oldIntent?.target?.position ?? before.position;
+    const forInput = revisions.filter(r => r.at >= input.eventAt && r.at < following && r.intent && !!r.intent.apply === (operation === 'apply'));
+    const match = shown.find(row => {
+      if (row.fenceAt === null || row.sampledAt < input.eventAt) return false;
+      const revision = forInput.find(r => r.loopId === row.loopId && r.seq === row.inputSeq);
+      if (!revision || !quanta.some(r => r.loopId === row.loopId && r.quantum === row.quantum && r.operation === operation && r.status !== 'rejected')) return false;
+      if (!isMotion) return true;
+      const requested = difference(revision.intent.target.position, goal);
+      return row.tool && dot(difference(row.tool.position, before.position), requested) > 1e-5;
+    });
+    return {...input, operation, inputSeq: match?.inputSeq ?? null, stateId: match?.stateId ?? null, loopId: match?.loopId ?? null,
+      fenceAt: match?.fenceAt ?? null, sampledAt: match?.sampledAt ?? null, candidateRevisions: forInput.length,
+      inputToVisibleMs: match ? match.fenceAt - input.eventAt : null};
+  });
+  const start = inputs.find(r => r.operation)?.eventAt, end = inputs.findLast(r => r.name === 'release')?.eventAt;
+  if (Number.isFinite(start) && Number.isFinite(end)) submitted.push(...evidence.frames.filter(f => f.at >= start && f.at <= end && !f.preview));
+  const serials = new Set(submitted.map(f => f.serial));
+  const gpuMs = evidence.gpuTimers.filter(t => serials.has(t.serial) && t.completed && Number.isFinite(t.milliseconds)).map(t => t.milliseconds);
+  const wallSeconds = loops.reduce((sum, loop) => sum + loop.wallSeconds, 0);
+  const simulatedSeconds = loops.reduce((sum, loop) => sum + loop.simulatedSeconds, 0);
+  const worldTicks = loops.reduce((sum, loop) => sum + loop.worldTicks, 0);
+  const gestureSeconds = Number.isFinite(start) && Number.isFinite(end) ? (end - start) / 1000 : null;
+  const endEvent = evidence.events.findLast(r => r.type === 'end');
+  const stateFenced = shown.findLast(r => r.stateId === loops.at(-1).stateId && r.fenceAt !== null);
+  const act = inputs.find(r => r.name === 'act');
+  const ceaseAct = inputs.find(r => r.name === 'cease-act');
+  const activeFrames = act && ceaseAct ? submitted.filter(f => f.at >= act.eventAt && f.at <= ceaseAct.eventAt) : [];
+  const activeSeconds = act && ceaseAct ? (ceaseAct.eventAt - act.eventAt) / 1000 : null;
+  const beforeLiquid = liquidVolume(run.initial.recorded), afterLiquid = liquidVolume(run.final.recorded);
+  const effects = act ? shown.filter(r => r.fenceAt !== null && r.sampledAt >= act.eventAt && (
+    run.kind === 'cusa' ? recordedDifference(r.recorded?.subSamples, run.initial.recorded?.subSamples) > 0 :
+      recordedDifference(liquidVolume(r.recorded), beforeLiquid) < 0)) : [];
+  const firstEffect = effects[0];
+  const firstSettled = effects.find(row => row.settledFieldFenceAt !== null);
+  return {inputs, missingTrusted, revisions, shown, loopIds: loops.map(l => l.requestId),
+    endedBeforeRelease: !!endEvent && Number.isFinite(end) && endEvent.at < end,
+    terminal: loops.map(loop => ({reason: loop.reason, status: loop.outcome?.status, engineReason: loop.outcome?.reason})),
+    motion: {quanta: quanta.length, moves: quanta.filter(r => r.operation === 'move' && r.status !== 'rejected').length,
+      applications: quanta.filter(r => r.operation === 'apply' && r.status !== 'rejected').length,
+      stops: quanta.filter(r => r.stop).map(r => ({quantum: r.quantum, status: r.status, reason: r.stop}))},
+    timing: {moveMs: quanta.filter(q => q.operation === 'move').map(q => q.stepMs),
+      applyMs: quanta.filter(q => q.operation === 'apply').map(q => q.stepMs),
+      buildMs: shown.map(row => row.buildMs),
+      receivedToVisibleMs: shown.filter(row => row.receivedAt !== null && row.fenceAt !== null).map(row => row.fenceAt - row.receivedAt),
+      deferredMs: shown.map(row => row.deferred?.pendingMs ?? null)},
+    physics: {worldTicks, simulatedSeconds, wallSeconds, gestureSeconds,
+      worldTicksPerWallSecond: wallSeconds > 0 ? worldTicks / wallSeconds : null,
+      simulatedPerWallSecond: wallSeconds > 0 ? simulatedSeconds / wallSeconds : null,
+      worldTicksPerGestureSecond: gestureSeconds > 0 ? worldTicks / gestureSeconds : null},
+    rendering: {frames: submitted.length, fps: gestureSeconds > 0 ? submitted.length / gestureSeconds : null, gpuMs,
+      actHeldFrames: activeFrames.length, actHeldSeconds: activeSeconds,
+      actHeldFps: activeSeconds > 0 ? activeFrames.length / activeSeconds : null,
+      frameIntervalsMs: submitted.slice(1).map((f, i) => f.at - submitted[i].at)},
+    delivery: {sent: shown.length, fenced: shown.filter(r => r.fenceAt !== null).length,
+      skipped: shown.reduce((sum, row) => sum + row.skippedBefore, 0),
+      releaseToFinalFenceMs: stateFenced && Number.isFinite(end) && stateFenced.fenceAt >= end ? stateFenced.fenceAt - end : null,
+      releaseToEndMs: endEvent && Number.isFinite(end) && endEvent.at >= end ? endEvent.at - end : null},
+    effect: {stateId: firstEffect?.stateId ?? null, inputToRecordedEffectFenceMs: firstEffect ? firstEffect.fenceAt - act.eventAt : null,
+      settledStateId: firstSettled?.stateId ?? null,
+      inputToSettledFieldFenceMs: firstSettled ? firstSettled.settledFieldFenceAt - act.eventAt : null,
+      removedSubSamples: recordedDifference(run.final.recorded?.subSamples, run.initial.recorded?.subSamples),
+      removedCells: recordedDifference(run.final.recorded?.cells, run.initial.recorded?.cells),
+      liquidBeforeMm3: beforeLiquid, liquidAfterMm3: afterLiquid,
+      netLiquidChangeMm3: recordedDifference(afterLiquid, beforeLiquid)}};
+}
 for (const method of ['show', 'showInactive', 'focus']) BrowserWindow.prototype[method] = function () {
   report.windowShown = true; throw Error('Hidden verifier refused BrowserWindow.' + method);
 };
@@ -94,13 +237,18 @@ let receipts = [];
 const handle = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
   const request = args[1], started = wall();
+  const input = channel === 'research:liveInput' && request?.seq !== undefined
+    ? {started, loopId: request.loopId, seq: request.seq, intent: request.intent ?? null, release: !!request.release}
+    : null;
+  if (input) report.liveInputs.push(input);
   const result = await handler(...args);
+  if (input) Object.assign(input, {received: wall(), result});
   if (channel === 'research:operativeSourceSurfaces')
     report.sourceSurfaces = {status: result?.status, code: result?.code ?? null, reason: result?.reason ?? null,
       assetName: result?.assetName ?? null, assetFolder: result?.assetFolder ?? null, ms: wall() - started};
   if (channel === 'research:surgicalRehearsal') {
     const row = {requestId: request?.requestId ?? null, command: request?.command, expectedStateId: request?.expectedStateId,
-      operation: request?.action?.operation, slot: request?.action?.slot, started, received: wall(),
+      operation: request?.action?.operation, slot: request?.action?.slot, action: request?.action ?? null, started, received: wall(),
       stateId: result?.view?.stateId, position: result?.position, caseHash: result?.caseHash,
       status: result?.outcome?.status ?? null, reason: result?.outcome?.reason ?? null,
       elapsedSeconds: result?.view?.metrics?.elapsedSeconds ?? result?.viewDelta?.patches?.metrics?.find(op => op[0].length === 1 && op[0][0] === 'elapsedSeconds')?.[1], worldTicks: result?.view?.steppingModelV1?.worldTicks ?? null,
@@ -111,12 +259,14 @@ ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
     report.ipc.push(row); receipts.push(row);
   }
   if (channel === 'research:surgicalLiveLoop')
-    report.loops.push({requestId: request?.requestId, started, received: wall(), intent: request?.intent, reason: result?.reason ?? null,
+    report.loops.push({requestId: request?.requestId, started, received: wall(), intent: request?.intent, request: request ?? null, reason: result?.reason ?? null,
       stateId: result?.stateId ?? null, outcome: result?.outcome ?? null, quantumSeconds: result?.quantumSeconds, wallSeconds: result?.wallSeconds,
-      simulatedSeconds: result?.simulatedSeconds, worldTicks: result?.worldTicks, quanta: result?.quanta ?? [], shown: result?.shown ?? []});
+      simulatedSeconds: result?.simulatedSeconds, worldTicks: result?.worldTicks, quanta: result?.quanta ?? [], shown: result?.shown ?? [], idle: result?.idle ?? []});
   return result;
 });
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'rslab-live-'));
+const scratchParent = option('--scratch') ? path.resolve(option('--scratch')) : continuous ? output : os.tmpdir();
+fs.mkdirSync(scratchParent, {recursive: true});
+const scratch = fs.mkdtempSync(path.join(scratchParent, 'rslab-live-'));
 app.setPath('userData', path.join(scratch, 'profile'));
 if (process.platform === 'darwin') app.setActivationPolicy('accessory');
 process.argv.push('--case', source, '--automation-hidden');
@@ -124,9 +274,11 @@ delete process.env.RESSECTIONLAB_DEV_URL;
 dialog.showMessageBox = async (...args) => { throw Error('Unexpected dialog ' + args.at(-1)?.title); };
 
 app.on('browser-window-created', (_, win) => {
+  win.webContents.on('console-message', event => { if (event.level === 'error' || event.level === 'warning') report.errors.push({level: event.level, message: String(event.message).slice(0, 2000)}); });
   win.on('show', () => { win.hide(); report.windowShown = true; });
   win.webContents.once('did-finish-load', async () => {
     const wc = win.webContents, js = code => wc.executeJavaScript(code, true), q = JSON.stringify;
+    const detachInputDebugger = () => { if (!wc.isDestroyed() && wc.debugger.isAttached()) wc.debugger.detach(); };
     const wait = async (check, label, limit = 120000) => {
       const begun = performance.now();
       while (!(await check())) {
@@ -172,10 +324,10 @@ app.on('browser-window-created', (_, win) => {
     const choose = async (label, value) => js(`(()=>{const e=${byName(label)};const set=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set;
       set.call(e,${q(value)});e.dispatchEvent(new Event('change',{bubbles:true}));return e.value})()`);
     const accepted = () => js(`(()=>{const p=document.querySelector('.surgical-panel');return p&&{stateId:p.dataset.stateId,position:Number(p.dataset.recordedPosition)}})()`);
-    const ready = id => until(`document.querySelector('.surgical-panel')?.dataset.stateId===${q(id)}
+    const ready = (id, limit = 180000) => until(`document.querySelector('.surgical-panel')?.dataset.stateId===${q(id)}
       && document.querySelector('[data-accepted-tools]')?.dataset.surgicalStateId===${q(id)}
       && document.querySelector('.rl-viewer')?.dataset.surfacesPending==='0' && !document.querySelector('.viewer-loading')
-      && document.querySelector('[data-accepted-tools]')?.dataset.deferredPending!=='1'`, 180000);
+      && document.querySelector('[data-accepted-tools]')?.dataset.deferredPending!=='1'`, limit);
     let clock = null;
     const toRenderer = epoch => epoch - clock.offset;
     const completion = async (input, stateId, caseHash, limit = 30000) => {
@@ -229,18 +381,25 @@ app.on('browser-window-created', (_, win) => {
       if (cpuProfile) { await wc.debugger.sendCommand('Profiler.enable'); await wc.debugger.sendCommand('Profiler.setSamplingInterval', {interval: 500}); await wc.debugger.sendCommand('Profiler.start'); }
       if (orbit) orbitRun = js(orbitScript(360));
       if (frames && /cusa/.test(kind)) frameRun = (async () => {
+        const t0 = performance.now();
         const pane = await js(`document.querySelector('[data-accepted-tools]').getBoundingClientRect().toJSON()`);
         const crop = {x: Math.ceil(pane.x), y: Math.ceil(pane.y), width: Math.floor(pane.width), height: Math.floor(pane.height)};
         const dir = path.join(output, 'frames'); fs.mkdirSync(dir, {recursive: true});
         const rows = [];
         for (let i = 0; !framesStop && i < 80; i++) {
-          const at = await js('performance.now()'), stateId = await js(`document.querySelector('[data-accepted-tools]')?.dataset.surgicalStateId`);
+          const meta = () => js(`(()=>{const d=document.querySelector('[data-accepted-tools]')?.dataset??{};return {at:performance.now(),stateId:d.surgicalStateId,
+            deferredPending:d.deferredPending??null,recorded:JSON.parse(d.recordedRemoval??'null'),tools:JSON.parse(d.acceptedTools??'null')};})()`);
+          const before = await meta();
           const image = await wc.capturePage(crop, {stayHidden: true, stayAwake: true});
+          const after = await meta();
+          const at = before.at, stateId = before.stateId;
           const file = `${kind}-${String(i).padStart(2, '0')}.png`;
           fs.writeFileSync(path.join(dir, file), image.toPNG());
-          rows.push({file, at, stateId, deferredPending: await js(`document.querySelector('[data-accepted-tools]')?.dataset.deferredPending??null`),
-            recorded: await js(`JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.recordedRemoval??'null')`)});
-          await delay(200);
+          // A frame is attributed to a state only when the shown state did not change across the capture.
+          rows.push({file, at, wallMs: at - t0, stateId, stable: after.stateId === stateId && after.deferredPending === before.deferredPending,
+            deferredPending: before.deferredPending, recorded: before.recorded, tools: before.tools,
+            wall: wallProbe ? await js(`(${probeWall.toString()})(${q(before.tools?.right ?? null)})`) : undefined});
+          await delay(frameMs);
         }
         return rows;
       })();
@@ -305,7 +464,16 @@ app.on('browser-window-created', (_, win) => {
       console.log(stepping, loopMode ? 'loop' : 'request', kind, 'press', Math.round(summary.pressToVisibleMs ?? -1), 'stop', Math.round(summary.stopLatencyMs ?? -1),
         loopMode ? `quanta ${summary.quanta.length} shown ${summary.shown.length} sim ${summary.simulatedSeconds?.toFixed(2)}s / ${summary.wallSeconds?.toFixed(2)}s` : `ticks ${summary.rows.length}`);
       const finalId = loopMode ? summary.finalStateId : summary.rows.findLast(r => r.status !== 'rejected')?.stateId;
-      if (finalId) await ready(finalId);
+      if (finalId && loopMode) {
+        // The loop's final state is sent last, just before the loop's own reply; it has been seen to be lost by the
+        // desktop (the display then stays on an earlier state). Recorded, not waited on for three minutes.
+        summary.finalStateShown = await ready(finalId, 15000).then(() => true, () => false);
+        if (!summary.finalStateShown) {
+          summary.displayedAfter = await accepted();
+          report.finalStateDropped = [...(report.finalStateDropped ?? []), {kind, finalStateId: finalId, displayed: summary.displayedAfter.stateId}];
+        }
+        persist();
+      } else if (finalId) await ready(finalId);
       return summary;
     };
     const hold = async (kind, label, ticks, {orbit = false} = {}) => {
@@ -354,6 +522,37 @@ app.on('browser-window-created', (_, win) => {
       if (last) await ready(last.stateId);
       return summary;
     };
+    // Drawn cavity wall near the tip: rest-frame vertices (geometry through matrixWorld, before the brain-shift display
+    // displacement of the vertex shader) within 9 mm of the tip, and the renderer's own pick (mesh.raycast, which
+    // applies the displayed brain shift) of a ray along the instrument axis from 3 mm behind the tip.
+    const probeWall = tool => {
+      const r = globalThis.rlFrozenRenderer;
+      if (!r || !tool) return null;
+      const [x, y, z, w] = tool.quaternion, n = Math.hypot(x, y, z, w);
+      const u = [x / n, y / n, z / n], s = w / n, v = [0, 0, 1];
+      const cr = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+      const t1 = cr(u, v).map((c, i) => c + s * v[i]), t2 = cr(u, t1), axis = v.map((c, i) => c + 2 * t2[i]);
+      const tip = tool.position, origin = tip.map((c, i) => c - 3 * axis[i]);
+      const near = [], meshes = {}, hits = [];
+      const R = new r.pickRay.constructor(), V = R.ray.origin.constructor;
+      R.set(new V(...origin), new V(...axis)); R.near = 0; R.far = 25;
+      r.scene.updateMatrixWorld(true);
+      r.scene.traverseVisible(o => {
+        if (!o.isMesh) return;
+        if (/cavity-wall/.test(o.name)) {
+          const pos = o.geometry.attributes.position, e = o.matrixWorld.elements;
+          meshes[o.name] = (meshes[o.name] ?? 0) + pos.count;
+          for (let k = 0; k < pos.count; k++) {
+            const a = pos.getX(k), b = pos.getY(k), c = pos.getZ(k);
+            const p = [e[0] * a + e[4] * b + e[8] * c + e[12], e[1] * a + e[5] * b + e[9] * c + e[13], e[2] * a + e[6] * b + e[10] * c + e[14]];
+            if (near.length < 20000 && Math.hypot(p[0] - tip[0], p[1] - tip[1], p[2] - tip[2]) < 9) near.push(p.map(c => +c.toFixed(3)));
+          }
+        }
+        if (/^(source|cavity|liquid|field)/.test(o.name)) { const list = []; try { o.raycast(R, list); } catch {} for (const h of list) hits.push({distanceMm: h.distance, mesh: o.name}); }
+      });
+      hits.sort((a, b) => a.distanceMm - b.distanceMm);
+      return {tip, axis, origin, hit: hits.find(h => /cavity-wall/.test(h.mesh)) ?? null, firstHits: hits.slice(0, 4), meshes, near};
+    };
     const orbitScript = n => `(async()=>{
       const setv=(name,v)=>{const el=document.querySelector('[aria-label="'+name+'"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,String(v));el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));};
       const raf=()=>new Promise(r=>requestAnimationFrame(r));
@@ -386,7 +585,151 @@ app.on('browser-window-created', (_, win) => {
       fs.writeFileSync(path.join(output, file), image.toPNG());
       report.stills.push({name, file, stateId: (await accepted()).stateId, crop, camera: await js(`JSON.parse(document.querySelector('[data-accepted-tools]').dataset.opticalCamera??'null')`)});
     };
+    // Read the production pane at a visibility event or around a capture. A changed pane ID cannot identify a
+    // screenshot taken across two states. A deferred wall likewise is a different observation from an admitted pose.
+    const operativeSnapshot = () => {
+      const pane = document.querySelector('[data-accepted-tools]'), d = pane?.dataset ?? {};
+      const panel = document.querySelector('.surgical-panel');
+      return {at: performance.now(), stateId: d.surgicalStateId, panelStateId: panel?.dataset.stateId,
+        deferredPending: d.deferredPending ?? null, recorded: JSON.parse(d.recordedRemoval ?? 'null'),
+        tools: JSON.parse(d.acceptedTools ?? 'null'), camera: JSON.parse(d.opticalCamera ?? 'null')};
+    };
+    const snapshot = () => js(`(${operativeSnapshot.toString()})()`);
+    const operativeCapture = async (file, crop, probe = false) => {
+      const before = await snapshot();
+      const png = (await wc.capturePage(crop, {stayHidden: true, stayAwake: true})).toPNG();
+      const after = await snapshot();
+      fs.writeFileSync(path.join(output, 'frames', file), png);
+      return {...before, file, captureFinishedAt: after.at, sha256: createHash('sha256').update(png).digest('hex'),
+        stable: after.stateId === before.stateId && after.deferredPending === before.deferredPending,
+        ...(probe ? {wall: await js(`(${probeWall.toString()})(${q(before.tools?.right ?? null)})`)} : {})};
+    };
+    const film = async (kind, crop, pending) => {
+      const rows = [];
+      do {
+        const began = performance.now();
+        rows.push(await operativeCapture(`${kind}-${String(rows.length).padStart(3, '0')}.png`, crop, wallProbe && kind === 'cusa'));
+        await delay(Math.max(0, frameMs - (performance.now() - began)));
+      } while (pending() && rows.length < 240);
+      const manifest = ['ffconcat version 1.0'];
+      for (const [i, row] of rows.entries()) {
+        const seconds = i + 1 < rows.length ? (rows[i + 1].at - row.at) / 1000 : .5;
+        manifest.push(`file '${row.file}'`, `duration ${seconds.toFixed(6)}`);
+      }
+      manifest.push(`file '${rows.at(-1).file}'`);
+      fs.writeFileSync(path.join(output, 'frames', `${kind}.ffconcat`), manifest.join('\n') + '\n');
+      (report.frames ??= {})[kind] = rows;
+    };
+    const take = async (kind, slot) => {
+      const pad = 'document.querySelector(\'[aria-label="Manipulation pad"]\')';
+      await press('Live manipulation');
+      await press('Take instrument');
+      const p = await point(pad);
+      const initial = await snapshot();
+      const section = "document.querySelector('[aria-label=\"Live manipulation\"]')";
+      const focus = await js(`({focused:document.activeElement===${pad}, engaged:(${section})?.dataset.steerEngaged})`);
+      assert(focus.engaged === 'on', 'The manipulation control did not engage');
+      const crop = await js(`(()=>{const r=document.querySelector('[data-accepted-tools]').getBoundingClientRect();
+        const x=Math.max(0,Math.ceil(r.x)),y=Math.max(0,Math.ceil(r.y));
+        return {x,y,width:Math.floor(Math.min(innerWidth,r.right)-x),height:Math.floor(Math.min(innerHeight,r.bottom)-y)};})()`);
+      assert(crop.width >= 100 && crop.height >= 100, 'The operative pane is obscured');
+      fs.mkdirSync(path.join(output, 'frames'), {recursive: true});
+      const captureGesture = frames && (filmStroke === 'all' || filmStroke === kind);
+      const run = {kind, slot, focus, crop, initial, commanded: [], captureDuringMeasurement: captureGesture};
+      report.manipulation.push(run);
+      if (frames || stills) run.before = await operativeCapture(`${kind}-before.png`, crop, wallProbe && kind === 'cusa');
+      if (stills) run.focusStill = await operativeCapture(`${kind}-focused-app.png`);
+      await js(`(()=>{ const snapshot=${operativeSnapshot.toString()};
+        const trace=window.steeringEvidence={input:[], displayed:[]};
+        for (const key of ['frames','fences','publications','gpuTimers']) window.practicePerformance[key].length=0;
+        window.liveLoopEvents.length=0;window.deferredEvents.length=0;
+        const input=e=>{
+          if(!e.isTrusted || !e.target.closest?.('[aria-label="Manipulation pad"]') ||
+            (e.type==='pointermove' && e.buttons!==1)) return;
+          trace.input.push({type:e.type,code:e.code,x:e.clientX,at:performance.now(),eventAt:e.timeStamp,buttons:e.buttons,
+            focused:document.activeElement?.getAttribute('aria-label')});
+        };
+        const displayed=e=>{const s=snapshot(); if(s.stateId===e.detail.surgicalStateId&&!e.detail.preview)
+          trace.displayed.push({...s, serial:e.detail.frameSerial, source:e.detail.sourceCaseHash});};
+        const types=['pointerdown','pointermove','pointerup','keydown','keyup'];
+        for(const type of types) window.addEventListener(type,input,true);
+        document.addEventListener('anatomy-surgical-display',displayed);
+        trace.stop=()=>{for(const type of types) window.removeEventListener(type,input,true);
+          document.removeEventListener('anatomy-surgical-display',displayed);};
+      })()`);
+      const dispatch = async (event, method, payload) => {
+        run.commanded.push(event);
+        await send(method, payload);
+      };
+      const mouse = async (name, type, dx = 0) => {
+        const button = type !== 'mouseMoved', pressed = type !== 'mouseReleased';
+        return dispatch({name,type: button ? (pressed ? 'pointerdown' : 'pointerup') : 'pointermove', x: p.x + dx}, 'dispatchMouseEvent',
+          {type, x: p.x + dx, y: p.y, buttons: pressed ? 1 : 0, ...(button ? {button: 'left', clickCount: 1} : {})});
+      };
+      const keyEvent = async (name, code, down) => {
+        const [key, vk] = {KeyW:['w',87],KeyS:['s',83],Space:[' ',32]}[code];
+        return dispatch({name, type: down ? 'keydown' : 'keyup', code}, 'dispatchKeyEvent',
+          {type: down ? 'keyDown' : 'keyUp', code, key, windowsVirtualKeyCode:vk, nativeVirtualKeyCode:vk});
+      };
+      const mark = report.loops.length;
+      let recording = captureGesture;
+      const filmRun = captureGesture ? film(kind, crop, () => recording) : null;
+      try {
+        await send('dispatchMouseEvent', {type: 'mouseMoved', x: p.x, y: p.y});
+        await mouse('grab', 'mousePressed');
+        await delay(75);
+        if (kind === 'cusa') {
+          // Alternate small planar commands, then change from positioning to cutting while forward remains held.
+          // The cut stays on the plan's shaft line. Reverse along the same axis with act released.
+          for (const [i, dx] of [7, 0, 7, 0, 7, 0].entries()) {
+            await mouse(`drag-${i + 1}`, 'mouseMoved', dx);
+            await delay(275);
+          }
+          await keyEvent('advance', 'KeyW', true);
+          await delay(plan.advanceMs ?? 260);
+          await keyEvent('act', 'Space', true);
+          await delay(plan.carveMs ?? 1550);
+          await keyEvent('cease-act', 'Space', false);
+          await keyEvent('cease-advance', 'KeyW', false);
+          await keyEvent('reverse', 'KeyS', true);
+          await delay(plan.reverseMs ?? 1100);
+          await keyEvent('cease-reverse', 'KeyS', false);
+        } else {
+          await keyEvent('act', 'Space', true);
+          await delay(plan.suction.durationMs ?? 1800);
+          await keyEvent('cease-act', 'Space', false);
+        }
+        await mouse('release', 'mouseReleased');
+        await wait(() => report.loops.length > mark, 'steering loop result', 30000);
+        const loops = report.loops.slice(mark);
+        const id = loops.at(-1).stateId;
+        const finalStateShown = id ? await ready(id, 15000).then(() => true, () => false) : false;
+        run.finalStateShown = finalStateShown;
+        run.final = await snapshot();
+        const evidence = await js(`(()=>{const trace=window.steeringEvidence;trace.stop();
+          const {frames,fences,publications,gpuTimers}=window.practicePerformance;
+          return {input:trace.input,displayed:trace.displayed,frames,fences,publications,gpuTimers,events:window.liveLoopEvents,deferred:window.deferredEvents};})()`);
+        Object.assign(run, steeringMeasurements(run, loops, evidence, toRenderer));
+        if (!finalStateShown) (report.finalStateDropped ??= []).push({kind, finalStateId: id, displayed: run.final.stateId});
+        console.log(kind, run.finalStateShown ? 'final shown' : 'final missing', run.physics.worldTicks, 'world ticks',
+          run.shown.length, 'sent states', run.inputs.filter(r => r.inputToVisibleMs !== null).length, 'input samples',
+          'subsamples', run.initial.recorded?.subSamples, '->', run.final.recorded?.subSamples);
+      } finally {
+        recording = false;
+        if (filmRun) await filmRun;
+        persist();
+      }
+      if (frames || stills) run.after = await operativeCapture(`${kind}-after.png`, crop, wallProbe && kind === 'cusa');
+      if (stills) {
+        const appStill = await operativeCapture(`${kind}-app.png`);
+        run.appStill = appStill;
+      }
+      await press('Put down instrument');
+      await press('Jog and commit');
+      return run;
+    };
     try {
+      if (wallProbe) await js("document.documentElement.dataset.frozenState='live-wall-probe';null");
       wc.setBackgroundThrottling(false); wc.debugger.attach('1.3');
       await wc.debugger.sendCommand('Emulation.setFocusEmulationEnabled', {enabled: true});
       if (await js('window.devicePixelRatio') !== 1) {
@@ -428,6 +771,8 @@ app.on('browser-window-created', (_, win) => {
         position: resumed.position, stateId: resumed.stateId, stepping: resumed.stepping};
       await ready(resumed.stateId);
       report.resume.clickToVisibleMs = wall() - resumeAt;
+      console.log('saved state', report.resume.position, 'admitted in', Math.round(report.resume.clickToVisibleMs), 'ms');
+      persist();
       report.labels = await js(`({stepping:document.querySelector('[aria-label="Stepping law"]')?.textContent,
         removal:document.querySelector('[aria-label="Removal model"]')?.textContent,
         fluidLaw:document.querySelector('[aria-label="Fluid law"]')?.textContent,
@@ -467,6 +812,117 @@ app.on('browser-window-created', (_, win) => {
         fs.writeFileSync(path.join(output, `app-${stepping}-${width}x${height}.png`), image.toPNG());
         await still('before');
       }
+      if (plan) {
+      const setv = (name, value) => js(`(()=>{const el=document.querySelector(${q('[aria-label="' + name + '"]')});if(!el)throw Error('Missing '+${q(name)});
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,${q(String(value))});
+        el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+      const paint = () => js('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
+      // The microscope focused on a point with a field, tilted ANGLE degrees toward AZIMUTH (production controls).
+      const aim = async ({focus, fieldMm, angle = 30, azimuth = 75}) => {
+        await setv('Viewing angle', 0); await setv('Angle direction', 45); await setv('Working distance', 160); await setv('Field / magnification', fieldMm);
+        for (const [i, axis] of ['R', 'A', 'S'].entries()) { await setv('Microscope focus ' + axis, focus[i]); await paint(); }
+        await js(`(()=>{const b=[...document.querySelectorAll('button')].find(el=>el.textContent.trim()==='Apply microscope focus'||el.getAttribute('aria-label')==='Apply microscope focus');if(!b)throw Error('Missing focus control');b.click();})()`);
+        await setv('Angle direction', azimuth); await paint();
+        for (let a = 1; a <= angle; a++) { await setv('Viewing angle', a); await paint(); }
+        await paint(); await delay(500);
+        return js(`JSON.parse(document.querySelector('[data-accepted-tools]').dataset.opticalCamera??'null')`);
+      };
+      const paneShot = async file => {
+        if (continuous && !frames && !stills) return;
+        const pane = await js(`document.querySelector('[data-accepted-tools]').getBoundingClientRect().toJSON()`);
+        await js('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))'); await delay(300);
+        fs.mkdirSync(path.join(output, 'frames'), {recursive: true});
+        const crop = {x: Math.ceil(pane.x), y: Math.ceil(pane.y), width: Math.floor(pane.width), height: Math.floor(pane.height)};
+        (report.planStills ??= []).push(await operativeCapture(file, crop, wallProbe));
+      };
+      const tools = () => js(`JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'{}')`);
+      const exchange = async (slot, instrument) => {
+        await press(slot + ' hand');
+        if (!instrument || (await tools())[slot]?.instrument === instrument) return;
+        // The production instrument selector commits the exchange as one engine action.
+        const mark = receipts.length;
+        await choose('Practice instrument', instrument);
+        await wait(() => receipts.slice(mark).some(r => r.command === 'step'), 'exchange response', 300000);
+        const receipt = receipts.slice(mark).find(r => r.command === 'step');
+        report.actions.push({kind: 'exchange', label: 'Practice instrument', status: receipt.status, reason: receipt.reason, stateId: receipt.stateId, requestId: receipt.requestId});
+        assert(receipt.status === 'accepted', 'Exchange refused: ' + receipt.reason);
+        await ready(receipt.stateId);
+      };
+      await exchange('right', plan.exchange);
+      const settings = async () => {
+        const [amplitude, aspiration, irrigation, duty] = plan.settings;
+        await number('CUSA amplitude fraction', amplitude); await number('CUSA vacuum fraction', aspiration);
+        await number('CUSA irrigation · mL/min', irrigation); await number('CUSA duty fraction', duty);
+      };
+      const to = async (p, duration) => {
+        await number('Tool position R', p[0]); await number('Tool position A', p[1]); await number('Tool position S', p[2]);
+        await number('Action duration', duration);
+      };
+      const place = async (stroke, configure) => {
+        const placed = await act('place', 'Place tool', async () => {
+          if (configure) await configure();
+          if (stroke.euler) { await number('Tool pitch', stroke.euler[0]); await number('Tool yaw', stroke.euler[1]); await number('Tool roll', stroke.euler[2]); }
+          await to(stroke.place, .1);
+        });
+        assert(placed.status === 'accepted', 'Place refused: ' + placed.reason);
+      };
+      const approach = async stroke => {
+        for (const [label, p, d] of [['entry', stroke.entry, stroke.entryDuration ?? 2.9], ['standoff', stroke.standoff, stroke.standoffDuration ?? 1]]) {
+          const row = await act('move', 'Move tool', () => to(p, d));
+          assert(row.status === 'accepted', label + ' move refused: ' + row.reason);
+        }
+      };
+      if (continuous && stills) { await aim(plan.camera); await paneShot('tip-clear-before.png'); }
+      await place(plan, settings);
+      report.placedTool = (await tools()).right;
+      await approach(plan);
+      if (!continuous) await act('activate', 'Activate tool', async () => { await settings(); await number('Action duration', .1); });
+      report.standoffTool = (await tools()).right;
+      if (plan.wideFieldMm) { await aim({...plan.camera, fieldMm: plan.wideFieldMm}); await paneShot('wide-before.png'); }
+      report.camera = await aim(plan.camera);
+      await paneShot('tip-before.png');
+      if (continuous) {
+        await take('cusa', 'right');
+      } else {
+        await holdControls();
+        for (const [n, kind] of plan.holds.entries()) {
+          const held = await hold(`held-cusa-${kind}-${n}`, {advance: 'Hold to advance', retract: 'Hold to retract', apply: 'Hold to apply'}[kind], heldTicks, {orbit: !!plan.orbit && n === 0});
+          if (held.finalStateShown === false) break;
+        }
+      }
+      await paneShot('tip-after.png');
+      report.finalTool = (await tools()).right;
+      if (!report.finalStateDropped) {
+        await press('Jog and commit');
+        // A committed withdrawal to the stand-off point uncovers the carved wall (the cut is coaxial with the shaft).
+        if (plan.retractTo) {
+          const retracted = await act('move', 'Move tool', () => to(plan.retractTo, 1));
+          assert(retracted.status === 'accepted', 'Match the starting camera and tip: ' + retracted.reason);
+          await paneShot('tip-retracted.png');
+        }
+        if (plan.wideFieldMm) { await aim({...plan.camera, fieldMm: plan.wideFieldMm}); await paneShot('wide-after.png'); }
+        if (!continuous) await act('deactivate', 'Deactivate tool', async () => { await number('Action duration', .1); });
+        if (continuous && (plan.suction || stills)) {
+          const withdrawn = await act('withdraw', 'Withdraw tool', () => number('Action duration', 3));
+          assert(withdrawn.status === 'accepted', 'CUSA withdrawal refused: ' + withdrawn.reason);
+          if (stills) { await aim(plan.camera); await paneShot('tip-clear-after.png'); }
+        }
+        if (continuous && plan.suction) {
+          const suction = plan.suction;
+          // Withdraw returns to the approach's exterior placement. A second checked exterior pose can keep the
+          // withdrawn shaft clear of the other hand's trajectory, which is still checked for tool collision.
+          if (suction.rightPark) await place(suction.rightPark);
+          await exchange('left', suction.instrument ?? 'frazier_suction');
+          await place(suction, async () => {
+            if (suction.aspiration !== undefined) await number('Suction vacuum fraction', suction.aspiration);
+            if (suction.flowMm3PerSecond !== undefined) await number('Flow · mm³/s', suction.flowMm3PerSecond);
+          });
+          await approach(suction);
+          if (suction.camera) await aim(suction.camera);
+          await take('suction', 'left');
+        }
+      } else if (plan.wideFieldMm) { await aim({...plan.camera, fieldMm: plan.wideFieldMm}); await paneShot('wide-after.png'); }
+      } else {
       // Suction pass over the pool (recorded actions 1,515-1,522 of the run 8 continuation, through the controls).
       await press('left hand');
       await act('place', 'Place tool');
@@ -562,19 +1018,47 @@ app.on('browser-window-created', (_, win) => {
         await number('Action duration', 2.94);
       });
       if (stills) await still('after-sequence');
+      }
       report.final = await accepted();
+      report.passed = !report.finalStateDropped;
+      if (continuous) {
+        const carve = report.manipulation.find(r => r.kind === 'cusa');
+        const suction = report.manipulation.find(r => r.kind === 'suction');
+        const actInput = carve?.inputs.find(r => r.name === 'act');
+        const advancing = carve?.inputs.find(r => r.name === 'advance');
+        report.manipulationChecks = {
+          pointerMovedTool: !!carve?.inputs.some(r => r.name.startsWith('drag-') && r.fenceAt !== null),
+          keyboardAdvancedTool: !!carve?.inputs.some(r => r.name === 'advance' && r.fenceAt !== null),
+          keyboardReversedTool: !!carve?.inputs.some(r => r.name === 'reverse' && r.fenceAt !== null),
+          activationChangedDuringMotion: !!actInput?.loopId && actInput.loopId === advancing?.loopId &&
+            actInput.inputSeq > advancing.inputSeq,
+          allTrustedControlsObserved: report.manipulation.every(r => r.missingTrusted.length === 0),
+          carved: (carve?.effect.removedSubSamples ?? 0) > 0,
+          aspirated: !plan.suction || (suction?.effect.netLiquidChangeMm3 ?? 0) < 0,
+          allSentStatesFenced: report.manipulation.length > 0 && report.manipulation.every(r => r.delivery.sent > 0 && r.delivery.fenced === r.delivery.sent),
+        };
+        report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
+      }
       report.viewDeltaEvents = await js('window.viewDeltaEvents');
       report.stages = sidecar.stages;
       report.sidecarLifecycle = sidecar.lifecycle;
-      await sidecar.stop();
       assert(!win.isVisible() && !report.windowShown);
-      report.passed = true; persist(); console.log(paper); app.exit(0);
+      persist();
+      console.log(paper, report.passed ? 'passed' : 'EVIDENCE CHECK FAILED');
+      detachInputDebugger();
+      await sidecar.stop();
+      app.exit(report.passed ? 0 : 2);
     } catch (error) {
       report.error = String(error.stack ?? error);
+      report.failureState = await js(`(()=>{const d=document.querySelector('[data-accepted-tools]')?.dataset??{};return {panel:document.querySelector('.surgical-panel')?.dataset.stateId,
+        drawn:d.surgicalStateId,deferredPending:d.deferredPending,surfacesPending:document.querySelector('.rl-viewer')?.dataset.surfacesPending,
+        loading:!!document.querySelector('.viewer-loading'),hold:document.querySelector('[data-practice-hold]')?.dataset.practiceHold,
+        live:(window.liveLoopEvents??[]).slice(-6)};})()`).catch(e => String(e));
       report.body = await js('document.body.innerText.slice(0,6000)').catch(() => null);
       report.stages = sidecar.stages;
       try { fs.writeFileSync(path.join(output, 'failure.png'), (await wc.capturePage(undefined, {stayHidden: true, stayAwake: true})).toPNG()); } catch {}
       console.error(error);
+      try { detachInputDebugger(); } catch {}
       await sidecar.stop().catch(() => {});
       persist(); app.exit(1);
     }
