@@ -115,5 +115,7 @@ def screen_guarded_course(scene, course, *, feed_mm=.03, seating_only=False, occ
         not any(row[key] for key in ('blockedShaftCells', 'workingBoneOutsideDeclaredCells',
                                     'workingSamplesWithoutAuthoredContactCells', 'workingNonBoneCells'))
         for row in rows.values())
+    seam = cfg.get('seamEdges')
+    uncovered_edges = sum(outer not in cleared for _, outer in seam) if seam and not seating_only else None
     return {'screenPass': safe, 'pilotDrillStockOutsidePort': drill_outside_port,
-            'idealKerfClearedCells': len(cleared & kerf), 'phases': rows}
+            'idealKerfClearedCells': len(cleared & kerf), 'uncoveredBoneSeamEdges': uncovered_edges, 'phases': rows}

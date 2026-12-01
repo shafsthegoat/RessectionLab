@@ -141,13 +141,16 @@ def test_stock_screen_checks_working_contact_and_remembers_progressive_cut(monke
     shape = (4, 4, 4)
     labels = np.zeros(shape, dtype=np.uint16)
     bore, first_cut, second_cut, outside = (0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 3, 3)
-    for cell in (bore, first_cut, second_cut, outside):
+    missed_edge = (2, 1, 0)
+    for cell in (bore, first_cut, second_cut, outside, missed_edge):
         labels[cell] = 1
 
     def flat(cell):
         return int(np.ravel_multi_index(cell, shape))
 
-    bone = {'portCells': [flat(bore)], 'bladeCorridorCells': [flat(first_cut), flat(second_cut)], 'cells': []}
+    kerf = [flat(cell) for cell in (first_cut, second_cut, missed_edge)]
+    bone = {'portCells': [flat(bore)], 'bladeCorridorCells': kerf, 'cells': [],
+            'seamEdges': [(flat(bore), outer) for outer in kerf]}
     scene = SimpleNamespace(shape=shape, labels=labels, affine=np.eye(4), regions=[{'id': 1, 'material': 'bone'}],
                             properties={'operativeExposureV1': {'bodies': {'scalp': {'cells': []}, 'bone': bone}}})
     monkeypatch.setattr(preflight, '_pilot_bounds', lambda _s: (np.zeros(3), 1., 0.))
@@ -159,6 +162,7 @@ def test_stock_screen_checks_working_contact_and_remembers_progressive_cut(monke
                         lambda *_: [np.array(c, np.int64).reshape(-1, 3) for c in next(covers)])
     result = preflight.screen_guarded_course(scene, [[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]])
     assert result['idealKerfClearedCells'] == 2
+    assert result['uncoveredBoneSeamEdges'] == 1
     assert result['phases']['kerf']['blockedShaftCells'] == 0
     assert result['phases']['kerf']['workingBoneOutsideDeclaredCells'] == 1
     assert result['phases']['kerf']['workingSamplesWithoutAuthoredContactCells'] == 1
