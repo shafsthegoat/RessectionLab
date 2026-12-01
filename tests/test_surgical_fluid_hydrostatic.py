@@ -444,3 +444,26 @@ def test_view_contract():
     body, = view['bodies']
     assert set(body) >= {'id', 'cells', 'volumeMm3', 'bloodShare', 'levelMm', 'bloodInflowMm3PerSecond'}
     assert view['upRasUnit'] == pytest.approx([0., 1., 0.])
+
+
+def test_view_of_liquid_adopted_at_the_declaration_before_the_first_tick():
+    """Liquid present when the law is declared forms a body with no solved level yet.
+
+    The integrated real-case run hit ``KeyError: 'levelMm'`` here: a view taken
+    between the declaration and the first world tick must report the level as
+    not yet known rather than fail.
+    """
+    engine = u_engine(law=False)
+    pour(engine, [cell(U_SHAPE, i, 5, k) for i in range(3, 16) for k in range(1, 5)], 1.)
+    before = engine.state_id
+    state = engine.state
+    hydrostatic.configure(engine)
+    view = hydrostatic.view(engine)['fluidBodiesV2']
+    json.dumps(view)
+    body, = view['bodies']
+    assert body['levelMm'] is None and body['settled'] is False
+    assert body['bloodInflowCells'] == [] and body['volumeMm3'] > 0.
+    assert engine.state is state and before != engine.state_id
+    wait(engine, 1.)
+    settled, = hydrostatic.view(engine)['fluidBodiesV2']['bodies']
+    assert settled['levelMm'] is not None

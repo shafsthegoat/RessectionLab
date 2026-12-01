@@ -1135,12 +1135,15 @@ def view(engine):
         body = {**body, 'contactLineCells': contact}
         bodies.append({'id': body['id'], 'cells': body['cells'][:], 'volumeMm3': body['volumeQ'] / SCALE,
                        'bloodShare': body['bloodQ'] / body['volumeQ'] if body['volumeQ'] else 0.,
-                       'levelMm': body['levelMm'], 'subLevelMm': body['subLevelMm'],
-                       'surfaceSpreadMm': body['surfaceSpreadMm'], 'seedCell': body['seedCell'],
-                       'bloodInflowMm3PerSecond': body['bloodInflowMm3PerSecond'],
-                       'bloodInflowCells': body['bloodInflowCells'][:],
+                       # A body adopted at the declaration has no level or flow record until the
+                       # first world tick solves it; the view then reports them as not yet known.
+                       'levelMm': body.get('levelMm'), 'subLevelMm': body.get('subLevelMm'),
+                       'surfaceSpreadMm': body.get('surfaceSpreadMm'), 'seedCell': body.get('seedCell'),
+                       'bloodInflowMm3PerSecond': body.get('bloodInflowMm3PerSecond', 0.),
+                       'bloodInflowCells': list(body.get('bloodInflowCells', ())),
                        'contactLineCells': body['contactLineCells'],
-                       'settled': body['equilibriumGapQ'] * 1000 <= body['volumeQ']})
+                       'settled': ('equilibriumGapQ' in body
+                                   and body['equilibriumGapQ'] * 1000 <= body['volumeQ'])})
     ledger = law['ledger']
     return {'fluidBodiesV2': {
         'revision': REVISION, 'frame': 'physical-RAS-mm', 'upRasUnit': geo.up.tolist(),
