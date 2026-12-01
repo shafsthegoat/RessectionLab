@@ -55,17 +55,24 @@ def main(argv=None):
     from dev_job import progress
     record, receipt = sv.load_record(args.package)  # Each worker builds the scene; the parent stays small.
     total = len(record['actions'])
-    done, last = {}, [0.]
+    done = {}
+    replayed = 0
+    last = 0.
     began = time.perf_counter()
 
     def report(row):
+        nonlocal replayed, last
+        # Each callback is one replayed action. An absolute position in a
+        # later segment includes every preceding segment in the recording.
         done[row['segment']] = row['position']
+        replayed += 1
         now = time.perf_counter()
-        if now - last[0] >= 15:
-            last[0] = now
-            progress({'action': len(done) and sum(done.values()), 'total': total, 'unit': 'segment positions',
+        if now - last >= 15:
+            last = now
+            progress({'action': replayed, 'total': total, 'unit': 'actions replayed this run',
                       'segments': dict(sorted(done.items())), 'elapsedSeconds': round(now - began)})
-            print(json.dumps({'elapsedSeconds': round(now - began), 'segmentPositions': dict(sorted(done.items()))}),
+            print(json.dumps({'elapsedSeconds': round(now - began), 'replayedActions': replayed,
+                              'segmentPositions': dict(sorted(done.items()))}),
                   flush=True)
     try:
         proof = sv.verify(record, receipt=receipt, scene={'package': str(args.package.resolve())},
