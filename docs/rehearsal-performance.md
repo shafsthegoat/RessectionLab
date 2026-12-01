@@ -953,6 +953,136 @@ step), the physics descriptor (9 ms) and the `operativeExposureV1` summary
 dependencies inside the lumen, pool and exposure modules. Each held tick still
 waits for its accepted frame before the next request.
 
+### Live step fixed cost (November 30, later)
+
+Profile of a held live step before this change (`live2/step_profile.py`,
+headless bridge, late state, revision 2 at 40 Hz, 18 held steps, wall-clock
+spans median / p95 ms; spans nest; `prof-spans-r2-clean.log`, cProfile in
+`prof-cprofile-r2.log`):
+
+| Piece | ms |
+| --- | ---: |
+| Bridge dispatch (whole step, before encoding) | 181 / 229 |
+| Engine step | 122 / 136 |
+| — world ticks and physics (`_execute`) | 84 / 99 |
+| — scene metadata proofs (`require_cache_source`, 11 marshal encodings of 2.6 ms; 8 in the step, 3 more in the view) | 21 + 8 |
+| — state id (one digest; `observations` 15.5 of it) | 22.6 / 22.7 |
+| — `metrics()` (physics and vascular metrics 4.9, removed volumes 1.8) | 7.2 / 7.3 |
+| — fork, receipt copies, validation, finalisation, native prepare | 3.6, 3.5, 0.1, 0.1, 0.1 |
+| View build (`build_view`) | 54 / 102 |
+| — `displayFieldPoolsV1` | 13.8 |
+| — `vesselLumenV1` (rebuilt and found equal on every revision-2 step) | 12.8 / 57.8 |
+| — physics descriptor (vascular descriptor: full-volume label count, profile copy) | 8.5 |
+| — `operativeExposureV1` summary (found equal on every held step) | 6.6 / 8.0 |
+| — `sourceVacancyV1` (the only costly display field) | 5.6 |
+| — comparisons with the client's value | 1.7 |
+| JSON encoding | 2.2 |
+
+What changed (each optimisation keeps its reference path):
+
+- **Scene metadata proved once per action** (`surgical_scene.metadata_scope`,
+  `scene-check-scope`). The first check of a scene in an engine action or a
+  live bridge step encodes its metadata. Later checks of that action reuse
+  that proof. The scene is proved again before any foreign check callback
+  and at the end, so an edit still fails the action before its result
+  leaves. The desktop's own cancellation check is recognised by code
+  identity. A live step now makes 2 proofs instead of 11.
+- **Ledger entry bytes reused in the state id** (`digest-ledger-cache`, live
+  sole-writer steps only). An entry of an append-only ledger that is the very
+  object encoded in the previous step keeps its canonical bytes. The hashed
+  byte stream is unchanged.
+- **Removed volumes from counts** (`metrics-counts`). The per-label and
+  target volumes come from label counts and a table of sequential additions.
+  The values are bit-identical to the per-cell sums.
+- **Built fields carried when their inputs did not change**
+  (`surgical_view_delta`). The audited reads of each builder are listed in
+  the module. They were checked by reading each builder and by poisoning
+  every other state key (`surgical_view_audit`,
+  `tests/test_surgical_view_dependencies.py`). `displayFieldPoolsV1` reads
+  `patientPosition` and `fluid`. `vesselLumenV1` reads four keys plus the
+  vascular segments of `consequence_evidence`, compared as canonical JSON,
+  which costs 2.6 ms instead of 12.8 ms. `operativeExposureV1` is rebuilt
+  unless every changed key is one that no reachable function reads.
+  `sourceVacancyV1` follows the engine's occupancy key and is carried with
+  the new state id. The physics descriptor changes on every held step
+  through its vascular summary, so it is always rebuilt.
+- **Sub-field patches.** A changed dict field (lumen, physics, exposure,
+  vascular graph, bleeding, CUSA, pools, metrics, fluid) is sent as path
+  edits when they are under half its size. The renderer copies only the
+  edited containers.
+- **`removalFieldV1Changed`**, for the viewer. These are the source cells
+  whose removal-field row changed since the base.
+
+Exactness:
+
+- Frozen workloads A (120 from source), B and D reproduce every recorded
+  state id (`live2/ids.log`).
+- A recorded live sequence (19 revision-2 and 18 legacy steps) replays
+  through `engine.step`, with every reference path, to the same state ids
+  (`live2/ids-replay.log`).
+- On 18 held and 9 committed steps per law, the view rebuilt from deltas
+  equals the full view field for field (`live2/verify-*-a.log`).
+- Generated-case tests: `tests/test_surgical_live_step_cost.py`,
+  `tests/test_surgical_view_dependencies.py`.
+
+Headless after the change, held steps:
+
+| Arm | Dispatch ms | Reply KB |
+| --- | ---: | ---: |
+| R2 40 Hz, before | 182 | 184 |
+| R2 40 Hz, suction apply | 60–119 | 64 |
+| R2 40 Hz, CUSA advance | 119 | 67 |
+| R2 40 Hz, CUSA apply | 96 | 65 |
+| Legacy (reply before: 600 KB) | 71–143 | 64–67 |
+
+Hidden harness after the change (`live2/run-arms.sh`, `run-field.sh`,
+`summary.json`). The protocol is as above. The removal-field arm declares the
+field through the new checkbox and adds a committed move into the tumour
+before the CUSA holds. The renderer bundle included the rendering agent's
+uncommitted viewer edits of the time. Values are held-tick median / p95 ms.
+Admission is response-to-fence less the main-to-renderer IPC and the merge.
+
+| Arm, size | Engine | View + encode | Transport | Main → renderer | Merge | Reply KB | Admission | Held tick input-to-visible | Simulated s / wall s | World ticks / s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Legacy, 1440 × 900 | 47 / 90 | 36 / 75 | 1.4 / 2.0 | 2.7 / 3.1 | 0.1 / 0.2 | 64 | 37 / 45 | 130 / 184 | 0.39 | — |
+| R2 40 Hz, 1440 × 900 | 57 / 107 | 17 / 30 | 1.4 / 1.7 | 2.7 / 2.9 | 0.1 / 0.2 | 64 | 36 / 47 | 123 / 164 | 0.43 | 17.2 |
+| R2 40 Hz + field, 1440 × 900 | 72 / 95 | 33 / 97 | 1.5 / 2.0 | 2.8 / 3.3 | 0.2 / 8.7 | 64 | 296 / 342 | 421 / 490 | 0.25 | 9.9 |
+| Legacy, 1050 × 720 | 48 / 80 | 37 / 80 | 1.5 / 2.0 | 2.8 / 6.2 | 0.1 / 0.1 | 64 | 38 / 45 | 139 / 174 | 0.39 | — |
+| R2 40 Hz, 1050 × 720 | 54 / 110 | 17 / 29 | 1.4 / 1.8 | 2.7 / 3.1 | 0.1 / 0.2 | 64 | 32 / 38 | 112 / 153 | 0.44 | 17.4 |
+| R2 40 Hz + field, 1050 × 720 | 70 / 108 | 32 / 106 | 1.5 / 2.2 | 2.7 / 15.4 | 0.2 / 8.9 | 64 | 290 / 342 | 410 / 491 | 0.25 | 10.0 |
+
+Every held tick was a delta reply (32 of 32 per arm), and none was dropped.
+The before rows are in the table above: held-tick input-to-visible was
+184 / 224 ms (revision 2) and 203 / 244 ms (legacy).
+
+The field arm's held CUSA ticks changed `cusaV4` on every step but took no
+sub-sample at the control's default settings, so `removalFieldV1Changed` was
+empty. Its renderer admission (about 290 ms) is the viewer's handling of a
+field-declared state; that belongs to the rendering side. In the headless
+probe, with the recorded CUSA settings and the tunnel apply, each held advance
+tick named 4–8 changed rows, dispatched in 124–179 ms with a 69 KB reply
+(`live2/field-probe.log`).
+
+Gates:
+
+- **Held-tick input-to-visible under 100 ms p95: not met.** It is 153–184 ms
+  without the field.
+- **At least 30 physical updates per wall second: not met.** The held
+  sequences reach 4.8–5.5 substeps and 17.2–17.4 world ticks per wall
+  second.
+
+Remaining budget, revision 2 at 40 Hz, 1440 × 900, median / p95:
+
+- engine 57 / 107 ms: world ticks and physics, which are physics-module
+  owners' work; the engine and bridge side is about 35 ms of fixed cost
+  removed here;
+- view and encode 17 / 30 ms (engine and bridge: the physics descriptor and
+  the remaining compared fields);
+- transport, IPC and merge 4 ms;
+- renderer admission 36 / 47 ms (rendering agent).
+
+The engine's own p95 already exceeds 100 ms on CUSA advance ticks.
+
 ### EDEN1277 operative material queries on November 28
 
 Opening moves the scalp, bone flap and dura. The CUSA and suction need to

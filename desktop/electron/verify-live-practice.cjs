@@ -78,7 +78,7 @@ ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
       operation: request?.action?.operation, slot: request?.action?.slot, started, received: wall(),
       stateId: result?.view?.stateId, position: result?.position, caseHash: result?.caseHash,
       status: result?.outcome?.status ?? null, reason: result?.outcome?.reason ?? null,
-      elapsedSeconds: result?.view?.metrics?.elapsedSeconds, worldTicks: result?.view?.steppingModelV1?.worldTicks ?? null,
+      elapsedSeconds: result?.view?.metrics?.elapsedSeconds ?? result?.viewDelta?.patches?.metrics?.find(op => op[0].length === 1 && op[0][0] === 'elapsedSeconds')?.[1], worldTicks: result?.view?.steppingModelV1?.worldTicks ?? null,
       stepping: result?.view?.steppingModelV1?.label ?? null, viewDelta: !!result?.viewDelta,
       removalModel: result?.view?.removalModelV1?.label ?? null, removalFieldRows: result?.viewDelta?.removalFieldV1Changed?.length ?? null,
       patchedFields: result?.viewDelta?.patches ? Object.keys(result.viewDelta.patches) : null,
@@ -340,6 +340,13 @@ app.on('browser-window-created', (_, win) => {
         await number('Tool position R', 42.857462249521795); await number('Tool position A', 37.02336985972744); await number('Tool position S', 35.258183189143665);
         await number('Action duration', 2.94);
       });
+      if (removalField) {
+        // Into the tumour along the line (recorded run 8 continuation tunnel point), so the held strokes cut.
+        await act('move', 'Move tool', async () => {
+          await number('Tool position R', 25.7); await number('Tool position A', 30.9); await number('Tool position S', 27.0);
+          await number('Action duration', 1.33);
+        });
+      }
       await act('activate', 'Activate tool', async () => { await number('Action duration', .1); });
       await press('Hold controls');
       await hold('held-cusa-advance', 'Hold to advance', heldTicks);
