@@ -43,6 +43,7 @@ from collections import OrderedDict
 import copy
 import json
 import math
+from types import MappingProxyType
 
 import numpy as np
 
@@ -652,7 +653,7 @@ class ShiftedOccupancy(MaterialOccupancy):
     clearing its raster cell coincide; this generalizes that rule.
     """
 
-    def __init__(self, labels, cleared, moved, memberships, shift, precedence):
+    def __init__(self, labels, cleared, moved, memberships, shift, precedence, *, prepared=None):
         self.labels = labels.ravel()
         self.cleared = frozenset(cleared)
         self.moved = dict(moved)
@@ -664,8 +665,11 @@ class ShiftedOccupancy(MaterialOccupancy):
         self._integer_cleared = None
         self._sorted_integer_cleared = None
         # The override mapping is built once by occupancy() and never edited.
-        self._moved_keys = np.array(sorted(self.moved), dtype=np.int64)
-        self._moved_owners = np.array([self.moved[int(k)] for k in self._moved_keys], dtype=np.int64)
+        if prepared is None:
+            self._moved_keys = np.array(sorted(self.moved), dtype=np.int64)
+            self._moved_owners = np.array([self.moved[int(k)] for k in self._moved_keys], dtype=np.int64)
+        else:
+            self._moved_keys, self._moved_owners = (value.copy() for value in prepared)
         self._queried = 0
         self._dense = None
 
@@ -779,6 +783,40 @@ class ShiftedOccupancy(MaterialOccupancy):
         return result.astype(dtype, copy=False) if dtype is not None else result
 
 
+_MISSING_BODY = object()
+
+
+class _BodyOverlay:
+    """Private snapshot of a successful overlay, independent of every returned owner."""
+
+    def __init__(self, engine, owner, pairs, base_sources, material_ids, body_cells):
+        self.labels = engine.scene.labels
+        self.shift = owner._shift
+        self.pairs = pairs
+        self.base_sources = frozenset(base_sources)
+        self.cleared_base = owner.cleared.intersection(self.base_sources)
+        self.precedence = tuple(owner._precedence.items())
+        self.materials = tuple((i, engine.by_label[i]['material']) for i in sorted(material_ids))
+        bodies = getattr(engine, '_operative_body_for_cell', {})
+        self.bodies = tuple((cell, bodies.get(cell, _MISSING_BODY)) for cell in sorted(body_cells))
+        self.moved = MappingProxyType(owner.moved.copy())
+        self.memberships = tuple((cell, tuple(ids)) for cell, ids in owner._overrides.items())
+        self.arrays = tuple(np.frombuffer(value.tobytes(), dtype=np.int64)
+                            for value in (owner._moved_keys, owner._moved_owners))
+
+    def reuse(self, engine, shift, precedence, cleared, pairs):
+        if (self.labels is not engine.scene.labels or self.shift is not shift or self.pairs != pairs
+                or self.cleared_base != cleared.intersection(self.base_sources)
+                or self.precedence != tuple(precedence.items())):
+            return None
+        bodies = getattr(engine, '_operative_body_for_cell', {})
+        if (any(engine.by_label.get(i, {}).get('material') != material for i, material in self.materials)
+                or any(bodies.get(i, _MISSING_BODY) != body for i, body in self.bodies)):
+            return None
+        memberships = {cell: list(ids) for cell, ids in self.memberships}
+        return ShiftedOccupancy(self.labels, cleared, self.moved, memberships, shift, precedence, prepared=self.arrays)
+
+
 def occupancy(engine):
     """Shared occupancy with the scenario shift as its base; mirrors SurgicalEngine.occupancy."""
     from . import surgical_vessel_rods as rods
@@ -812,6 +850,20 @@ def occupancy(engine):
     soft_pairs = shifted_raster(engine, include_rods=False, local_only=True)
     cleared.update(original for original, _ in soft_pairs)
 
+    # The no-carry overlay depends on the actual rounded pairs and on whether
+    # any base source contributing at their targets has been cleared.
+    cacheable = ('worldClockV2' in engine.state and not moves and (len(operative_pairs) or len(soft_pairs))
+                 and not reference_paths.use_reference('shifted-body-overlay'))
+    base_sources, material_ids, body_cells = None, None, None
+    if cacheable:
+        pairs = tuple(tuple(tuple(pair) for pair in rows) for rows in (operative_pairs, soft_pairs))
+        memo = getattr(engine, '_shifted_body_overlay', None)
+        if memo is not None:
+            owner = memo.reuse(engine, shift, precedence, cleared, pairs)
+            if owner is not None:
+                return owner
+        base_sources, material_ids, body_cells = set(), set(), set()
+
     # Base occupants of every queried raster cell, resolved in one vectorized pass.
     queried = np.unique(np.concatenate([np.asarray([t for _, t in soft_pairs], dtype=np.int64),
                                         np.asarray([t for _, t in operative_pairs], dtype=np.int64),
@@ -820,6 +872,8 @@ def occupancy(engine):
     present_by_cell = {}
     for location, value in zip(queried.tolist(), values.tolist()):
         owners = shift.members.get(location, (value - 1,) if value else ())
+        if cacheable:
+            base_sources.update(owners)
         present_by_cell[location] = [c for c in owners if c not in cleared]
 
     def occupants(target):
@@ -837,8 +891,11 @@ def occupancy(engine):
             raise ValueError('DISPLACEMENT_COLLISION')
         present = occupants(target)
         for cell in present:
-            if engine.by_label[int(labels[cell])]['material'] not in ('soft_tissue', 'tumor'):
+            material_id = int(labels[cell])
+            if engine.by_label[material_id]['material'] not in ('soft_tissue', 'tumor'):
                 raise ValueError('DISPLACEMENT_COLLISION')
+            if cacheable:
+                material_ids.add(material_id)
         memberships.setdefault(target, []).extend(present)
         memberships[target].append(original)
     for target, originals in memberships.items():
@@ -853,9 +910,14 @@ def occupancy(engine):
         if previous is not None:
             if engine._operative_body_for_cell.get(previous - 1) != engine._operative_body_for_cell[original]:
                 raise ValueError('OPERATIVE_DISPLACEMENT_COLLISION')
+            if cacheable:
+                body_cells.update((previous - 1, original))
             memberships.setdefault(target, [previous - 1]).append(original)
         destinations[target] = original + 1
-    return ShiftedOccupancy(scene.labels, cleared, destinations, memberships, shift, precedence)
+    owner = ShiftedOccupancy(scene.labels, cleared, destinations, memberships, shift, precedence)
+    if cacheable:
+        engine._shifted_body_overlay = _BodyOverlay(engine, owner, pairs, base_sources, material_ids, body_cells)
+    return owner
 
 
 def _target_centroids(engine, shift):

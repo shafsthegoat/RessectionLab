@@ -1,0 +1,150 @@
+"""The shifted body memo keeps all source owners and publishes isolated overlays."""
+import numpy as np
+import pytest
+
+from resectionlab import reference_paths, surgical_brain_shift as shift
+from resectionlab import surgical_operative_exposure as exposure
+from resectionlab import surgical_removal_field as removal
+from resectionlab.surgical_engine import SurgicalEngine
+from resectionlab.surgical_rollback_journal import Journal
+from resectionlab.surgical_scene import SurgicalScene
+
+
+class TestShift:
+    __test__ = False
+    members = {23: [8, 9, 11]}
+    member_locations = np.array([23])
+
+    def base(self, cells, labels):
+        values = np.where(labels[cells] != 0, cells + 1, 0)
+        values[cells == 23] = 9
+        return values
+
+
+@pytest.fixture
+def layered(monkeypatch):
+    labels = np.zeros((4, 4, 4), np.uint16)
+    labels.ravel()[[4, 5, 11, 21]] = 1
+    labels.ravel()[[6, 8, 10, 62]] = 2
+    labels.ravel()[9] = 3
+    regions = [{'id': 1, 'name': 'bone', 'material': 'bone'},
+               {'id': 2, 'name': 'tissue', 'material': 'soft_tissue'},
+               {'id': 3, 'name': 'target', 'material': 'tumor'}]
+    engine = SurgicalEngine(SurgicalScene(labels, np.eye(4), regions, {}, {}))
+    engine.state.update(worldClockV2={}, removed=[11], operativeTestPairs=[[4, 20], [5, 20]], softTestPairs=[[10, 23]])
+    engine._operative_body_for_cell = {4: 'scalp', 5: 'scalp', 21: 'bone'}
+    base = TestShift()
+    monkeypatch.setattr(shift, 'active_map', lambda _: base)
+    monkeypatch.setattr(shift, 'shifted_raster', lambda e, **_: e.state['softTestPairs'])
+    monkeypatch.setattr(exposure, 'moved', lambda e: e.state['operativeTestPairs'])
+    return engine
+
+
+def reference(engine, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(reference_paths, 'REFERENCE_PATHS', reference_paths.REFERENCE_PATHS | {'shifted-body-overlay'})
+        return shift.occupancy(engine)
+
+
+def same(owner, expected):
+    assert owner.moved == expected.moved
+    assert list(owner.moved) == list(expected.moved)
+    assert owner.memberships == expected.memberships
+    assert list(owner.memberships) == list(expected.memberships)
+    assert owner.cleared == expected.cleared
+    ids = np.arange(len(owner.labels), dtype=np.int64)
+    np.testing.assert_array_equal(np.asarray(owner), np.asarray(expected))
+    np.testing.assert_array_equal(owner.values_many(ids), expected.values_many(ids))
+    np.testing.assert_array_equal(owner.values_many(ids.reshape((8, 8))), expected.values_many(ids.reshape((8, 8))))
+    assert owner.material_ids(ids) == expected.material_ids(ids)
+    assert removal._cell_owners(owner, ids.tolist(), owner.values_many(ids).tolist()) == removal._cell_owners(expected, ids.tolist(), expected.values_many(ids).tolist())
+
+
+def test_shifted_overlay_keeps_nonrepresentatives_and_allows_remote_cut_restore(layered, monkeypatch):
+    old = shift.occupancy(layered)
+    memo = layered._shifted_body_overlay
+    assert old.memberships[20] == [4, 5]
+    assert old.memberships[23] == [8, 9, 10]
+    layered.state['removed'].append(62)
+    remote = shift.occupancy(layered)
+    assert layered._shifted_body_overlay is memo and remote is not old
+    same(remote, reference(layered, monkeypatch))
+    assert remote[62] == 0
+    layered.state['removed'].pop()
+    same(shift.occupancy(layered), reference(layered, monkeypatch))
+    assert layered._shifted_body_overlay is memo
+    # The base's representative remains source 8. Discarding source 9 must
+    # still change the overlay representative and the full membership list.
+    layered.state['removed'].append(9)
+    there = shift.occupancy(layered)
+    assert layered._shifted_body_overlay is not memo and there[23] == 11
+    assert there.memberships[23] == [8, 10]
+    same(there, reference(layered, monkeypatch))
+    layered.state['removed'].pop()
+    same(shift.occupancy(layered), old)
+
+
+def test_a_restored_base_cell_exposure_or_carried_collision_uses_fresh_guard(layered, monkeypatch):
+    current = shift.occupancy(layered)
+    memo = layered._shifted_body_overlay
+    layered.state['removed'].clear()
+    with pytest.raises(ValueError, match='^DISPLACEMENT_COLLISION$'):
+        shift.occupancy(layered)
+    with pytest.raises(ValueError, match='^DISPLACEMENT_COLLISION$'):
+        reference(layered, monkeypatch)
+    layered.state['removed'] = [11]
+    layered.state['operativeTestPairs'][0][1] = 21
+    with pytest.raises(ValueError, match='^OPERATIVE_DISPLACEMENT_COLLISION$'):
+        shift.occupancy(layered)
+    with pytest.raises(ValueError, match='^OPERATIVE_DISPLACEMENT_COLLISION$'):
+        reference(layered, monkeypatch)
+    layered.state['operativeTestPairs'][0][1] = 20
+    layered.state['holds']['left'] = {'cells': [6], 'offset': [1, 0, 1]}
+    with pytest.raises(ValueError, match='^DISPLACEMENT_COLLISION$'):
+        shift.occupancy(layered)
+    layered.state['holds'].clear()
+    assert layered._shifted_body_overlay is memo
+    same(shift.occupancy(layered), current)
+
+
+def test_cached_overlay_isolates_forks_rollback_and_public_edits(layered, monkeypatch):
+    owner = shift.occupancy(layered)
+    memo = layered._shifted_body_overlay
+    branch = layered.fork()
+    owner.moved[20] = 2
+    owner.memberships[20].append(62)
+    owner._moved_keys.fill(0)
+    owner._moved_owners.fill(0)
+    branch.state['removed'].append(62)
+    advanced = shift.occupancy(branch)
+    assert branch._shifted_body_overlay is memo
+    assert not np.shares_memory(advanced._moved_keys, owner._moved_keys)
+    same(advanced, reference(branch, monkeypatch))
+    checkpoint = Journal(branch)
+    checkpoint.before()
+    branch.state['softTestPairs'][0][1] = 24
+    same(shift.occupancy(branch), reference(branch, monkeypatch))
+    assert branch._shifted_body_overlay is not memo
+    checkpoint.rollback()
+    same(shift.occupancy(branch), advanced)
+    # A failed or discarded candidate cannot change its parent or the memo.
+    assert layered._shifted_body_overlay is memo
+    back = shift.occupancy(layered)
+    assert back[62] != 0 and back.memberships[20] == [4, 5]
+    same(back, reference(layered, monkeypatch))
+    layered._operative_body_for_cell = {4: 'scalp', 5: 'bone', 21: 'bone'}
+    with pytest.raises(ValueError, match='^OPERATIVE_DISPLACEMENT_COLLISION$'):
+        shift.occupancy(layered)
+    layered._operative_body_for_cell[5] = 'scalp'
+    layered.by_label = {key: dict(value) for key, value in layered.by_label.items()}
+    layered.by_label[3]['material'] = 'bone'
+    with pytest.raises(ValueError, match='^DISPLACEMENT_COLLISION$'):
+        shift.occupancy(layered)
+    with pytest.raises(ValueError, match='^DISPLACEMENT_COLLISION$'):
+        reference(layered, monkeypatch)
+
+
+def test_legacy_shifted_occupancy_never_creates_the_overlay_memo(layered, monkeypatch):
+    layered.state.pop('worldClockV2')
+    same(shift.occupancy(layered), reference(layered, monkeypatch))
+    assert not hasattr(layered, '_shifted_body_overlay')

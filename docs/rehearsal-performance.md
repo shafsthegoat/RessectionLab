@@ -1393,6 +1393,21 @@ and 196.7 / 197.3 ms with the native search. The respective maxima were 377.4 / 
 displayed states. These headless times exclude the bridge and drawing. The runner, immutable
 source and all five per-action receipts are in `qc/engine-continuation-20261201/live/flood-ab/`.
 
+**Shifted body occupancy on the recorded cut.** Stepping revision 2 can reuse a private body
+overlay when the scenario shift, rounded source-to-raster movements, and cleared status of
+every base owner at their destinations still agree. The returned occupancy has its current
+cleared mask and independent membership lists. Carried fragments and changed dependencies
+take the original guarded path. Select `RESECTIONLAB_REFERENCE_PATHS=shifted-body-overlay`
+to rebuild on every call. Alternating the execution order on forks of the same input matched
+all 13 paired CUSA action results, 101 recorded action state IDs and 55 fenced displays.
+For the five tissue-removing quanta at each size, median engine step time fell from 238.04 to
+166.47 ms at 1440 × 900 and from 242.95 to 176.65 ms at 1050 × 720. Time inside occupancy
+fell from 43.61 to 10.54 ms and from 46.18 to 11.26 ms, respectively. All 11 warm lookup
+attempts during those quanta reused the overlay. One retained memo used at most 5.23 MiB
+by a conservative container count that excludes the shared scene labels and shift map.
+These timings exclude IPC and rendering. The per-action and aggregate receipts are in
+`qc/engine-continuation-20261201/live/shifted-occupancy-ab/`.
+
 ```sh
 live="$HDD/qc/engine-continuation-20261201/live"
 asset="$PWD/testcases/outputs/engine-speed-20261130/integrated/run1"
