@@ -384,6 +384,76 @@ function modelWorkerMock(){
     }};
   return {workers,restore(){globalThis.Worker=previous;}};
 }
+test('registered practice omits only replaced model meshes, retains labels and picks, and prepares missing mesh before source withdrawal',()=>{
+  const mock=modelWorkerMock(),previousDocument=globalThis.document;
+  globalThis.document={documentElement:{dataset:{}}};
+  try{
+    const {r,source,derive}=modeledFixture();
+    r.scene=new THREE.Scene();
+    source.compartments[0].provenance='source cortex';
+    const positions=new Float32Array([1,1,1,3,1,1,1,3,1]);
+    const pial={name:'pial',layers:['brain'],body:null,origin:'test',positions,
+      normals:new Float32Array([0,0,1,0,0,1,0,0,1]),triangles:new Uint32Array([0,1,2]),
+      cells:new Int32Array([25,65,33]),ownerCells:new Int32Array([25,65,33])};
+    const asset={caseHash:source.caseHash,assetName:'registered',scope:'test',grid:{shape:source.shape,affine:source.affine},
+      surfaces:new Map([['pial',pial]]),outlines:{},vessels:null,tracts:[],bytes:0,loadMs:0};
+    const apply=(volume,stateId,removed,sealed)=>{
+      const view={stateId,scene:{shape:source.shape,affine:source.affine,regions:[{id:1,name:'brain',material:'soft_tissue'}]},
+        operativeExposureV1:{bodies:{},exteriorNormalRas:[0,0,1]},removed,moved:[]};
+      const input={view,practiceHud:{episodeId:'checked'},onDisplayReady:seen=>sealed.push(seen.stateId)};
+      assert(r.installSurgicalState(volume,input,true));
+      return input;
+    };
+    const sealed=[];
+    const a=derive([22]);
+    const vesselMask=a.compartments[1].mask.slice();vesselMask[20]=0;
+    a.compartments[1]={...a.compartments[1],mask:vesselMask};registerModeledAnatomy(source,a,'mapping',[20,22]);
+    r.setSourceSurfaces({...asset,caseHash:'wrong source'});
+    apply(a,'refused',[22],sealed);
+    const refused=r.modelWorker;
+    assert.match(r.sourceSurfaceRefusal,/another case/);assert.equal(r.modelStage.omitted.size,0);
+    assert.equal(refused.messages[0].layerId,'brain');
+    r.setSourceSurfaces(asset);
+    apply(a,'a',[22],sealed);
+    const worker=r.modelWorker;
+    assert(refused.terminated);refused.flush();
+    assert.deepEqual([...r.modelStage.omitted],['brain']);assert.deepEqual(worker.messages.map(job=>job.layerId),['vessel']);
+    assert.equal(r.sourceScene,undefined);
+    while(worker.queue.length)worker.flush();
+    assert.equal(r.sourceScene,undefined);assert.deepEqual(sealed,[]);
+    submitPreparedState(r);
+    assert.deepEqual(sealed,['a']);assert.deepEqual(r.labelTexture.image.data,packAnatomyLabels(a).data);
+    assert(!r.surfaces.has('brain'));assert(r.surfaces.has('vessel'));
+    const attached=r.sourceScene,retained=attached.picks.find(mesh=>mesh.name==='source-surface:pial');
+    assert(retained);assert.deepEqual([...retained.geometry.getAttribute('position').array],[...positions]);
+    assert.deepEqual([...retained.geometry.index.array],[0,1,2]);
+    attached.group.updateMatrixWorld(true);
+    const ray=new THREE.Raycaster(new THREE.Vector3(1.2,1.2,4),new THREE.Vector3(0,0,-1));
+    const [hit]=ray.intersectObject(retained);
+    assert.deepEqual(attached.resolve(hit,()=>[1,1,1]),{cell:25,point:[1,1,1],layer:'brain'});
+    r.visible.brain=false;r.refreshSourceScene();assert(!attached.picks.includes(retained));
+    r.workspaceSettings.operativeView='surgeon';r.refreshSourceScene();assert(attached.picks.includes(retained));
+    r.visible.brain=true;r.workspaceSettings.operativeView=undefined;r.refreshSourceScene();
+
+    const b=derive([22,23]);b.compartments[1]=a.compartments[1];registerModeledAnatomy(source,b,'mapping',[20,22,23]);
+    const requests=worker.messages.length,input=apply(b,'b',[22,23],sealed);
+    assert.equal(worker.messages.length,requests);
+    submitPreparedState(r);
+    assert.equal(r.sourceScene,attached);assert.deepEqual(sealed,['a','b']);
+    assert.deepEqual(r.labelTexture.image.data,packAnatomyLabels(b).data);
+
+    r.setSourceSurfaces(null);
+    assert.equal(r.sourceScene,attached);assert(!r.surfaces.has('brain'));
+    assert(r.installSurgicalState(b,input,true));
+    assert.equal(worker.messages.at(-1).layerId,'brain');assert.deepEqual(worker.messages.at(-1).mask,b.compartments[0].mask);
+    worker.flush();assert.equal(r.sourceScene,attached);assert(!r.surfaces.has('brain'));
+    r.commitModelStage(r.modelStage);
+    assert.deepEqual(sealed,['a','b'],'a prior same-ID source fence cannot certify restored fallback geometry');
+    r.finishSurgicalFrame();assert.deepEqual(sealed,['a','b','b']);
+    assert.equal(r.sourceScene,undefined);assert(r.surfaces.get('brain')?.visible);
+    assert.deepEqual(r.labelTexture.image.data,packAnatomyLabels(b).data);
+  }finally{mock.restore();globalThis.document=previousDocument;}
+});
 test('only the checked native crop brain passes a conditioning region to the modeled surface worker',async()=>{
   const {modeledVolume}=await server.ssrLoadModule('/src/modeled-volume.ts');
   const mock=modelWorkerMock();try{

@@ -501,15 +501,6 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     if(!engine.current||request===lastStructureFocusRequest.current)return;
     if(props.selectedStructure){const point=engine.current.focusStructure(props.selectedStructure,props.structureFocusPoint);if(point){lastStructureFocusRequest.current=request;onCursorChange(point);}}
   },[ready,graphicsGeneration,caseData,props.selectedStructure,props.structureFocusRequest,props.structureFocusPoint]);
-  useEffect(()=>{
-    const renderer=engine.current,requested=props.surgicalInteraction??null;if(!renderer||!caseData)return;
-    if(!requested?.view){setCommittedSurgical({identity:rendererIdentity,volume:caseData,interaction:null});setModelDisplayPending(false);setModelDisplayError(null);}
-    else setModelDisplayPending(true);
-    const admitted=renderer.installSurgicalState(caseData,requested?{...requested,insertedInstrumentsOnly:!!props.engineInspection&&settings.operativeView==='surgeon'&&!requested.preview,onDisplayReady:view=>{
-      if(engine.current!==renderer)return;setCommittedSurgical({identity:rendererIdentity,volume:caseData,interaction:requested});setModelDisplayPending(false);setModelDisplayError(null);requested.onDisplayReady?.(view);
-    },onDisplayError:(view,message)=>{if(engine.current!==renderer)return;setModelDisplayPending(false);setModelDisplayError(message);requested.onDisplayError?.(view,message);}}:null);
-    if(!admitted)setModelDisplayPending(false);
-  },[ready,graphicsGeneration,caseData,props.surgicalInteraction,props.engineInspection,settings.operativeView]);
   // Source-resolution surfaces of a host rehearsal, read once per case version; the voxel drawing stays when unavailable.
   const hostOperative=!!props.surgicalInteraction?.view?.operativeExposureV1&&!!geometrySource?.compartments.some(layer=>layer.provenance);
   const sourceCaseHash=hostOperative?geometrySource?.caseHash??null:null;
@@ -526,9 +517,23 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   },[sourceCaseHash]);
   const [sourceRefusal,setSourceRefusal]=useState<string|null>(null);
   useEffect(()=>{
-    const asset=sourceSurfaces?.status==='available'&&sourceSurfaces.caseHash===sourceCaseHash?sourceSurfaces.asset:null;
-    setSourceRefusal(engine.current?.setSourceSurfaces(asset)??null);
-  },[ready,graphicsGeneration,caseData,sourceSurfaces,sourceCaseHash]);
+    const renderer=engine.current,requested=props.surgicalInteraction??null;if(!renderer||!caseData)return;
+    const matching=sourceSurfaces?.caseHash===sourceCaseHash?sourceSurfaces:null;
+    const sourceOnly=!!sourceCaseHash&&!!requested?.practiceHud&&!requested.preview&&!requested.readOnly&&
+      !requested.view?.planarBladeManeuver&&!props.engineInspection&&!props.selectedStructure&&!slabContextActive&&!inspectLesionOverlap;
+    renderer.setSourceSurfaces(matching?.status==='available'?matching.asset:null);
+    if(!requested?.view){setCommittedSurgical({identity:rendererIdentity,volume:caseData,interaction:null});setModelDisplayPending(false);setModelDisplayError(null);}
+    else setModelDisplayPending(true);
+    // Wait for the verified replacement before requesting any source-covered work. A refusal
+    // runs the ordinary modeled admission and leaves the preceding exact frame in place.
+    if(sourceOnly&&(!matching||matching.status==='loading'))return;
+    const admitted=renderer.installSurgicalState(caseData,requested?{...requested,insertedInstrumentsOnly:!!props.engineInspection&&settings.operativeView==='surgeon'&&!requested.preview,onDisplayReady:view=>{
+      if(engine.current!==renderer)return;setCommittedSurgical({identity:rendererIdentity,volume:caseData,interaction:requested});setModelDisplayPending(false);setModelDisplayError(null);requested.onDisplayReady?.(view);
+    },onDisplayError:(view,message)=>{if(engine.current!==renderer)return;setModelDisplayPending(false);setModelDisplayError(message);requested.onDisplayError?.(view,message);}}:null,sourceOnly);
+    setSourceRefusal(renderer.sourceSurfaceRefusal);
+    if(!admitted)setModelDisplayPending(false);
+  },[ready,graphicsGeneration,caseData,props.surgicalInteraction,props.engineInspection,props.selectedStructure,
+    settings.operativeView,sourceSurfaces,sourceCaseHash,slabContextActive,inspectLesionOverlap]);
   const sourceNote=!sourceCaseHash||!sourceSurfaces?null:sourceSurfaces.status==='loading'?'Loading source surfaces':
     sourceSurfaces.status==='unavailable'?`Source surfaces unavailable (${sourceSurfaces.reason}) · drawn from 1 mm engine cells`:
     sourceRefusal?`Source surfaces unavailable (${sourceRefusal}) · drawn from 1 mm engine cells`:
