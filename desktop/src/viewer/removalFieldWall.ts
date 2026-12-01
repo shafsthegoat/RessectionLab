@@ -6,9 +6,9 @@
  *
  * - the cavity indicator on the sub-sample lattice (step 1/n cell): removed cells (and the open space over
  *   the cut that the caller adds) are cavity, a partly taken cell by its mask, everything else tissue;
- * - its signed distance (exact squared Euclidean transform per axis, Felzenszwalb–Huttenlocher, ±½ lattice
- *   step at the faces as the engine's `wall_surface`), clamped to ±`SDF_CLAMP` steps and smoothed with a
- *   Gaussian of σ = 0.6 step (the engine's own smoothing);
+ * - its signed distance (exact per-axis squared Euclidean transform by Felzenszwalb–Huttenlocher, ±½
+ *   lattice step at the faces as in the engine's `wall_surface`), clamped to ±`SDF_CLAMP` steps and
+ *   smoothed with a Gaussian of σ = 1.0 step;
  * - surface nets at zero, with normals from the field gradient.
  *
  * Work is LOCAL: the lattice is split into chunks of `chunkCells`³ cells. A chunk is re-extracted only when
@@ -27,6 +27,7 @@ export const SDF_SIGMA = 1.0;
 /** Padding (lattice steps) of a chunk's window: exact distance up to the clamp plus the blur radius
  * and the surface-net ring: points within blur + 1 of the chunk need features within that + clamp). */
 const HALO = 8;
+/** Radius of the seven-tap kernel in `blur3`. */
 const BLUR_RADIUS = 3;
 
 export interface FieldCells {
@@ -136,16 +137,20 @@ const KERNEL = (() => {
 })();
 
 function blur3(values: Float32Array, size: [number, number, number]) {
-  const [sx, sy, sz] = size, strides = [sy * sz, sz, 1], line = new Float32Array(Math.max(sx, sy, sz));
+  const [sx, sy, sz] = size, strides = [sy * sz, sz, 1];
+  const line = new Float32Array(Math.max(sx, sy, sz) + 2 * BLUR_RADIUS);
+  const [k0, k1, k2, k3, k4, k5, k6] = KERNEL;
   for (let axis = 0; axis < 3; axis++) {
     const n = size[axis], stride = strides[axis], others = [0, 1, 2].filter(a => a !== axis);
     for (let u = 0; u < size[others[0]]; u++) for (let w = 0; w < size[others[1]]; w++) {
       const base = u * strides[others[0]] + w * strides[others[1]];
-      for (let i = 0; i < n; i++) line[i] = values[base + i * stride];
+      // Extend each line at its endpoints once. Interior and edge points can then use the same seven taps.
+      for (let i = 0; i < n; i++) line[i + BLUR_RADIUS] = values[base + i * stride];
+      line.fill(line[BLUR_RADIUS], 0, BLUR_RADIUS);
+      line.fill(line[BLUR_RADIUS + n - 1], BLUR_RADIUS + n, 2 * BLUR_RADIUS + n);
       for (let i = 0; i < n; i++) {
-        let acc = 0;
-        for (let k = -BLUR_RADIUS; k <= BLUR_RADIUS; k++) acc += KERNEL[k + BLUR_RADIUS] * line[Math.min(n - 1, Math.max(0, i + k))];
-        values[base + i * stride] = acc;
+        values[base + i * stride] = 0 + k0 * line[i] + k1 * line[i + 1] + k2 * line[i + 2]
+          + k3 * line[i + 3] + k4 * line[i + 4] + k5 * line[i + 5] + k6 * line[i + 6];
       }
     }
   }
@@ -188,25 +193,32 @@ export function fieldWindow(state: FieldCells, shape: Shape3, low: readonly numb
     // Opening sub-samples: march down along −outward (half a sub-sample per step) to the first brain sub-sample.
     const o = state.outward, len = Math.hypot(o[0], o[1], o[2]) || 1, du = o.map(v => -v / len / 2);
     const steps = Math.ceil(OPENING_REACH * n * 2);
-    const isOpen = (L: number[]) => {
-      const c = L.map(v => Math.floor(v / n));
-      if (c.some((v, a) => v < 0 || v >= shape[a])) return null;
-      const cell = (c[0] * ny + c[1]) * nz + c[2];
+    const dx = new Float64Array(steps), dy = new Float64Array(steps), dz = new Float64Array(steps);
+    for (let t = 0; t < steps; t++) {
+      dx[t] = (t + 1) * du[0]; dy[t] = (t + 1) * du[1]; dz[t] = (t + 1) * du[2];
+    }
+    const isOpen = (lx: number, ly: number, lz: number) => {
+      const x = Math.floor(lx / n), y = Math.floor(ly / n), z = Math.floor(lz / n);
+      if (x < 0 || x >= nx || y < 0 || y >= ny || z < 0 || z >= nz) return null;
+      const cell = (x * ny + y) * nz + z;
       if (state.cavity.has(cell)) return state.brain!(cell) ? true : null;
       const words = state.partial.get(cell);
-      if (words) { const k = ((L[0] - c[0] * n) * n + L[1] - c[1] * n) * n + L[2] - c[2] * n; return ((words[k >>> 5] >>> (k & 31)) & 1) === 0; }
+      if (words) { const k = ((lx - x * n) * n + ly - y * n) * n + lz - z * n; return ((words[k >>> 5] >>> (k & 31)) & 1) === 0; }
       return state.brain!(cell) ? false : null;
     };
     for (const cell of state.opening) {
+      const cx = Math.floor(cell / (ny * nz)), cy = Math.floor(cell / nz) % ny, cz = cell % nz;
+      if (cx < c0[0] || cx > c1[0] || cy < c0[1] || cy > c1[1] || cz < c0[2] || cz > c1[2]) continue;
       if (state.cavity.has(cell) || state.partial.has(cell)) continue;
-      const cc = [Math.floor(cell / (ny * nz)), Math.floor(cell / nz) % ny, cell % nz];
-      for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) for (let c = 0; c < n; c++) {
-        const L = [cc[0] * n + a, cc[1] * n + b, cc[2] * n + c], x = L[0] - low[0], y = L[1] - low[1], z = L[2] - low[2];
-        if (x < 0 || y < 0 || z < 0 || x >= sx || y >= sy || z >= sz) continue;
-        for (let t = 1; t <= steps; t++) {
-          const hit = isOpen([Math.round(L[0] + t * du[0]), Math.round(L[1] + t * du[1]), Math.round(L[2] + t * du[2])]);
+      const lx = cx * n, ly = cy * n, lz = cz * n;
+      const x0 = Math.max(lx, low[0]), x1 = Math.min(lx + n, low[0] + sx);
+      const y0 = Math.max(ly, low[1]), y1 = Math.min(ly + n, low[1] + sy);
+      const z0 = Math.max(lz, low[2]), z1 = Math.min(lz + n, low[2] + sz);
+      for (let x = x0; x < x1; x++) for (let y = y0; y < y1; y++) for (let z = z0; z < z1; z++) {
+        for (let t = 0; t < steps; t++) {
+          const hit = isOpen(Math.round(x + dx[t]), Math.round(y + dy[t]), Math.round(z + dz[t]));
           if (hit === null) continue;
-          if (hit) { cavity[(x * sy + y) * sz + z] = 1; any++; }
+          if (hit) { cavity[((x - low[0]) * sy + y - low[1]) * sz + z - low[2]] = 1; any++; }
           break;
         }
       }
@@ -350,8 +362,9 @@ export function fieldNets(phi: Float32Array, low: readonly number[], size: [numb
   // Cubes whose base is in [own0 − 1, own1) (window coordinates).
   const b0 = own0.map((v, a) => v - 1 - low[a]), b1 = own1.map((v, a) => v - low[a]);
   const cx = b1[0] - b0[0], cy = b1[1] - b0[1], cz = b1[2] - b0[2];
-  const vertexOf = new Int32Array(cx * cy * cz).fill(-1);
+  const faceStride = cy * cz, vertexOf = new Int32Array(cx * faceStride).fill(-1);
   const positions: number[] = [], normals: number[] = [];
+  const activeFaces: number[] = [];
   // Lattice point L (in units of `stride` sub-samples) sits at voxel (stride·L + ½)/n − ½.
   const scale = stride / n, offset = .5 / n - .5;
   const v = new Float64Array(8);
@@ -376,12 +389,18 @@ export function fieldNets(phi: Float32Array, low: readonly number[], size: [numb
     const gy = (v[2] + v[3] + v[6] + v[7]) - (v[0] + v[1] + v[4] + v[5]);
     const gz = (v[4] + v[5] + v[6] + v[7]) - (v[0] + v[1] + v[2] + v[3]);
     const len = Math.hypot(gx, gy, gz) || 1;
-    vertexOf[((x - b0[0]) * cy + y - b0[1]) * cz + z - b0[2]] = positions.length / 3;
+    const vertex = ((x - b0[0]) * cy + y - b0[1]) * cz + z - b0[2];
+    vertexOf[vertex] = positions.length / 3;
     positions.push((low[0] + x + px / count) * scale + offset, (low[1] + y + py / count) * scale + offset, (low[2] + z + pz / count) * scale + offset);
     normals.push(-gx / len, -gy / len, -gz / len);
+    // A sign-changing edge starts at a sign-changing cube. Record the owned edges in scan order,
+    // then emit their faces after the surrounding cubes have all acquired vertices.
+    if (x > b0[0] && y > b0[1] && z > b0[2]) {
+      const here = above[o];
+      const edges = (here ^ above[o + yz]) | ((here ^ above[o + sz]) << 1) | ((here ^ above[o + 1]) << 2);
+      if (edges) activeFaces.push(vertex, edges | (here << 3));
+    }
   }
-  const cube = (x: number, y: number, z: number) =>
-    x < b0[0] || y < b0[1] || z < b0[2] || x >= b1[0] || y >= b1[1] || z >= b1[2] ? -1 : vertexOf[((x - b0[0]) * cy + y - b0[1]) * cz + z - b0[2]];
   const indices: number[] = [];
   const quad = (a: number, b: number, c: number, d: number, flip: boolean) => {
     if (a < 0 || b < 0 || c < 0 || d < 0) return;
@@ -390,12 +409,11 @@ export function fieldNets(phi: Float32Array, low: readonly number[], size: [numb
     if (d02 <= d13) { if (flip) indices.push(a, c, b, a, d, c); else indices.push(a, b, c, a, c, d); }
     else if (flip) indices.push(a, d, b, b, d, c); else indices.push(a, b, d, b, c, d);
   };
-  // Owned lattice edges: base in [own0, own1) = window [b0 + 1, b1).
-  for (let x = b0[0] + 1; x < b1[0]; x++) for (let y = b0[1] + 1; y < b1[1]; y++) for (let z = b0[2] + 1; z < b1[2]; z++) {
-    const here = at(x, y, z) > 0;
-    if (here !== at(x + 1, y, z) > 0) quad(cube(x, y - 1, z - 1), cube(x, y, z - 1), cube(x, y, z), cube(x, y - 1, z), here);
-    if (here !== at(x, y + 1, z) > 0) quad(cube(x - 1, y, z - 1), cube(x - 1, y, z), cube(x, y, z), cube(x, y, z - 1), here);
-    if (here !== at(x, y, z + 1) > 0) quad(cube(x - 1, y - 1, z), cube(x, y - 1, z), cube(x, y, z), cube(x - 1, y, z), here);
+  for (let i = 0; i < activeFaces.length; i += 2) {
+    const v = activeFaces[i], edges = activeFaces[i + 1], flip = (edges & 8) !== 0;
+    if (edges & 1) quad(vertexOf[v - cz - 1], vertexOf[v - 1], vertexOf[v], vertexOf[v - cz], flip);
+    if (edges & 2) quad(vertexOf[v - faceStride - 1], vertexOf[v - faceStride], vertexOf[v], vertexOf[v - 1], flip);
+    if (edges & 4) quad(vertexOf[v - faceStride - cz], vertexOf[v - cz], vertexOf[v], vertexOf[v - faceStride], flip);
   }
   return {positions: Float32Array.from(positions), normals: Float32Array.from(normals), indices: Uint32Array.from(indices)};
 }

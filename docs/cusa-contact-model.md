@@ -487,6 +487,35 @@ see the viewer README):
   declare the field from the first CUSA contact of an operation). Localised
   update median 246 ms (8 of 24 chunks) against 755 ms for the full wall.
 
+#### Removal-wall extraction timing (December 1)
+
+The desktop wall extractor pads the Gaussian filter lines once, projects the
+opening only within each extraction window, and emits surface-net faces from
+the sign-changing edges found during the vertex scan. The signed field and
+surface use the same lattice and smoothing settings.
+
+An offline paired run on the same EDEN2020 CTRL_1277 58-action field fork
+measured 22 changed steps. Median/p95 extraction time went from
+**57.62/184.65 ms to 44.19/149.11 ms** against `45198d5f`. The initial build
+took 846.85 ms before and 944.06 ms after in this run. Across the sequence,
+126 changed chunk instances and 1,290 reused instances had byte-identical
+positions, normals, triangle indices and clip fields in both arms. The test
+compared 738,147,816 bytes. Separate comparisons matched oblique and axial
+opening windows and surface nets at strides 1 and 2.
+
+The extractor benchmark uses 12-cell chunks and isolates extraction on the
+recorded rows without opening projection. The live worker uses 8-cell chunks
+and adds opening setup and projection, wall attributes, films and transfer to
+the renderer. Its pending-window
+measurements are in the [rehearsal performance guide](rehearsal-performance.md#tiered-renderer-admission-november-30-later).
+
+The [optional HDD](local-storage-ledger.md) contains `qc/renderer-wall-speed-20261201/`
+with `bench.mjs`, `bench-blur-nets.log`, the baseline source and the input rows.
+The same inputs are `render-geometry/field-steps/{scene.json,labels.u16,steps.jsonl.gz}`
+in `qc/engine-speed-20261130/render-geometry-20261130.tar`. Run
+`REMOVAL_WALL_CANDIDATE="$PWD/desktop/src/viewer/removalFieldWall.ts" node --experimental-strip-types "$scratch/bench.mjs"`
+from the checkout, with `scratch` pointing to the HDD benchmark directory.
+
 ### Matched real-case comparison
 
 EDEN2020 CTRL_1277, from the saved checkpoint `run8/first-cusa-contact`

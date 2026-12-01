@@ -130,6 +130,19 @@ test('partly taken cells are drawn at their source cells (rest frame, as removed
   assert.ok(fieldWindow(cells, shape, [20, 16, 16], [12, 12, 12]));
 });
 
+test('the opening carries the partly carved cross-section into a clipped window', () => {
+  const source = id(5, 5, 5), above = id(5, 5, 6);
+  const words = [0, 0xffffffff]; // The two low-X sub-sample planes are open.
+  const state = {n, cavity: new Set(), partial: new Map([[source, words]])};
+  const low = [19, 19, 21], size = [6, 6, 6];
+  const projected = fieldWindow({...state, opening: new Set([above, id(34, 34, 34)]),
+    outward: [0, 0, 1], brain: cell => cell % shape[2] <= 5}, shape, low, size, true, false);
+  const expected = fieldWindow({...state, partial: new Map([[source, words], [above, words]])},
+    shape, low, size, true, false);
+  assert.deepEqual(projected, expected);
+  assert.notDeepEqual(projected, fieldWindow(state, shape, low, size, true, false));
+});
+
 test('narrow-band steps equal whole-chunk re-extraction, beside cells removed whole and under an opening', () => {
   const first = carve(strokes);
   // Half the first cavity was removed whole (before the field was declared): the whole-cell blend applies.
@@ -146,7 +159,10 @@ test('narrow-band steps equal whole-chunk re-extraction, beside cells removed wh
     const b = concat([...reference.chunks.entries()].sort((x, y) => x[0] - y[0]).map(e => e[1]));
     assert.deepEqual(a.pos, b.pos);
     assert.deepEqual(a.tri, b.tri);
-    for (const [key, chunk] of narrow.chunks) assert.deepEqual([...chunk.values], [...reference.chunks.get(key).values]);
+    for (const [key, chunk] of narrow.chunks) {
+      assert.deepEqual(chunk.values, reference.chunks.get(key).values);
+      assert.deepEqual(chunk.normals, reference.chunks.get(key).normals);
+    }
   }
   assert.ok(narrow.bandStats && narrow.bandStats.points > 0, 'the last step used the narrow band');
 });
