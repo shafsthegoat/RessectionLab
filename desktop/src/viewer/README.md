@@ -509,6 +509,23 @@ result establishes available local space at the measured pose and leaves
 the minimum displacement needed by a future fluid law as a separate question.
 `real-wet-placement-preview.json` records the trial in the same evidence directory.
 
+A separate branch from the dry cut cleared both instruments, declared
+`fluidLawRevision: 2` and used checked re-entry to repeat the same irrigation.
+The first 0.2 s pulse retained 6.667 mm³ of clear irrigant, classified as a film.
+A second pulse retained 13.333 mm³. Both pulses conserved liquid and blood
+quanta, with zero spill and no new recorded injury. The following 0.3 s inspect
+reduced the equilibration gap from 0.687 to 0.153 mm³. At each checkpoint the
+only wet cell near the tip held the same 0.687 mm³ after either pulse, then
+0.153 mm³ after inspect. The declared wet cells and locally mapped retained
+tetrahedra had zero candidate intersections at all three checkpoints.
+
+The renderer selected two equilibrium planes for the second pulse and inspect.
+The upper plane crossed no supported domain samples. All possible fragments
+of the lower basin lay outside the 12 mm CUSA view at both 1440 × 900 and
+1050 × 720. The full texture-support and camera test ran before tool and tissue
+occlusion. The detached packages, ledger and read-only geometric results are
+in `detached-hydrostatic-guarded-reentry/` within the same evidence directory.
+
 On the recorded wide CTRL_1277 Frazier pair, the held source's modeled centre
 moved 0.061 mm between load and release. Its 32 retained quarter-cell corners moved
 0.035–0.074 mm according to the saved V3 field. The old wall and the rounded

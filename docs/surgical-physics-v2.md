@@ -315,6 +315,26 @@ moving grip under the new transport law remains unverified.
 The old grip recording, actual revised CUSA checkpoints and grip approach
 receipts are in `qc/engine-continuation-20261201/mechanics-full-head/`.
 
+An independent replay of those 27 previews matched their status, reason
+and injury counts. At the accepted standoff neither tool-envelope part
+contacted tissue. Every checked end pose had working-tip tissue contact
+and three also had shaft contact. The separate previews produced 150
+retained-tissue events in cerebral cortex and 11 shaft events in assumed
+dura. Their first events occurred between 0.215 and 0.304 s into the
+0.35 s moves. The detailed events and endpoint contact owners are in
+`registered/transport-frazier-approach-injury-audit.json` in the archive.
+
+An exposed-surface search outside the edited halo found 63 trusted pial
+ray hits. The 2 mm retreat from the neutral standoff passed. The six
+previewed exterior-waypoint approaches would add injury before their
+planned final 0.55 mm approach. The earlier V3 desktop grip does move
+adjacent uncut pia under its own law. A pair of unobstructed first-hit
+rays tracked a neighboring cortical patch after 0.02470 mm of motion.
+At the stock 12 mm field, that displacement projected to 0.264 and 0.203
+pixels in the two microscope panes. The geometry-based projection is in
+`physical-visual-coupling/prior-grip-neighbor-first-hit.json` beside the
+mechanics archive.
+
 ## Vessel damage and finite fluid supply
 
 The vessel model is `compliant-wounds-v2`. Unique neighboring vessel-cell faces carry physical area from affine basis-vector cross products, injury severity s, patency, clot fraction c, and coagulation dose. Adjacent damaged faces cluster into one local outlet while preserving their distinct area contributions and emitted/reservoir volumes.
