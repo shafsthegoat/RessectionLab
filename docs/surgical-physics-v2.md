@@ -335,6 +335,18 @@ pixels in the two microscope panes. The geometry-based projection is in
 `physical-visual-coupling/prior-grip-neighbor-first-hit.json` beside the
 mechanics archive.
 
+The earlier grip's authenticated 0.5 mm tool withdrawal had a clear
+neighboring pial witness that projected to 0.545 and 0.419 pixels. A new
+branch from that verified grip accepted five 0.25 mm outward increments
+under the same mechanics and vacuum settings. Each level supported
+stationary neutral release without additional injury. The 1.5 mm proposal
+ended with a zero continuum increment, so the branch stopped at 1.25 mm.
+The modeled reaction at that level was 0.00221 N. One neighboring pial
+patch moved 0.08294 mm and remained the first hit beside the stationary
+tool. The stock 12 mm field at 8° tilt and 165° azimuth projects that
+motion to 1.097 and 0.843 pixels. The exact physical and optical states
+are in `mechanics-full-head/older-checked-grip-extension/`.
+
 ## Vessel damage and finite fluid supply
 
 The vessel model is `compliant-wounds-v2`. Unique neighboring vessel-cell faces carry physical area from affine basis-vector cross products, injury severity s, patency, clot fraction c, and coagulation dose. Adjacent damaged faces cluster into one local outlet while preserving their distinct area contributions and emitted/reservoir volumes.

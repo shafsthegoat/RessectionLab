@@ -1620,6 +1620,25 @@ bounds. All 106 traced contact queries, all 74 wide action IDs including retract
 views matched. `RESECTIONLAB_REFERENCE_PATHS=pial-shift-row-merge` selects the original projection.
 The paired timing and oracle are in `live/declared-pial-projection-ab/comparison.json` in the same archive.
 
+The subsequent compact motion frame stores moved RAS and voxel rows once and gathers the queried faces
+on demand. Its paired steps were 347 → 316 ms and 432 → 402 ms at the same two quanta. All 74 action IDs,
+15 fenced views, 106 contact results and ten complete coordinate frames matched the preceding path.
+`RESECTIONLAB_REFERENCE_PATHS=pial-packed-frame` selects its full-array reference.
+The read-only cut-owner cache separately reduced repeated topology lookups from 45 to 5 at quantum 42
+and from 53 to 13 at quantum 57. Median complete steps in its three-pair comparison were 430 → 424 ms
+and 545 → 512 ms. All 52 capsule results per quantum and the 74-action oracle matched. The selector is
+`cut-owner-patch`. The stationary operative-body pair cache took 51.1 → 28.7 ms and 88.5 → 84.8 ms
+inside shifted occupancy, with all 58 prefix states and clocks checked. Its selector is
+`shifted-operative-pairs`. Each comparison used its own matched software pair.
+
+Changing the controller schedule also changes the physical actions. At quanta 42 and 57 a single
+100 ms action took 429 and 496 ms of direct engine time. Four 25 ms actions at the same target advanced
+the same four world ticks and reached the same tip position. They produced a first result in 157 and
+173 ms and took 648 and 803 ms in total. At quantum 57 they removed 105 sub-samples against 104 in the
+single action. The normal controller retained its 100 ms action duration. The per-action receipts are in
+`live/declared-cut-transport-batch/`, `live/declared-pial-packed-frame-ab/` and
+`live/shifted-operative-pairs-ab/`.
+
 At the first brain shift all 229,225 positions changed. Decoding the full packet and updating the registered
 cortical mesh, including indexed normals and bounds for 307,210 vertices and 612,742 triangles, took
 28.7 ms in the packed implementation against 276.7 ms in the original CPU comparison. Four acquired
