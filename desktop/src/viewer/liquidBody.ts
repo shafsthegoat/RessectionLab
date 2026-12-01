@@ -190,3 +190,20 @@ export function liquidBodies(fluid:Record<string,number>,shape:readonly number[]
   }
   return {positions:new Float32Array(positions),normals:new Float32Array(normals),indices:new Uint32Array(indices),covered,bodies,optical,vertexBody:Uint32Array.from(vertexBody),components};
 }
+
+/** Where the liquid bodies are computed: a worker in a browser (the deferred tier of admission: the result is
+ * installed when it arrives, tagged with its request), synchronously where there is no Worker (tests, where the
+ * result is delivered before `request` returns). */
+export type LiquidBodyBackend={request(seq:number,fluid:Record<string,number>,shape:readonly number[],capacity:number):void;dispose():void};
+export type LiquidBodyBackendFactory=(onResult:(seq:number,result:LiquidBodies|null)=>void)=>LiquidBodyBackend;
+export const liquidBodyBackend:LiquidBodyBackendFactory=onResult=>{
+  if(typeof Worker!=='undefined'&&typeof window!=='undefined'){
+    const worker=new Worker(new URL('./liquidBody.worker.ts',import.meta.url),{type:'module'});
+    worker.onmessage=(event:MessageEvent<{seq:number;result?:LiquidBodies|null;error?:string}>)=>{
+      if(event.data.error){console.error('liquid body worker:',event.data.error);onResult(event.data.seq,null);return;}
+      onResult(event.data.seq,event.data.result??null);
+    };
+    return {request:(seq,fluid,shape,capacity)=>worker.postMessage({seq,fluid,shape:[...shape],capacity}),dispose:()=>worker.terminate()};
+  }
+  return {request:(seq,fluid,shape,capacity)=>onResult(seq,liquidBodies(fluid,shape,capacity)),dispose:()=>{}};
+};

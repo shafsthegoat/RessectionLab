@@ -177,6 +177,8 @@ const expectedState = action => frozenManifest ? (frozenStates.get(action) ?? nu
 const stateIdAt = async action => js(`(()=>{const t=document.querySelector('[aria-label="Surgical timeline"]');return t?{max:Number(t.max),value:Number(t.value)}:null})()`);
 const settled = (stateMatch, camera, stateId = null) => `(()=>{const p=document.querySelector('[data-accepted-tools]'),d=window.rlCapture.drawn;
   if(!p||d?.surgicalStateId!==p.dataset.surgicalStateId||p.closest('.rl-viewer')?.dataset.surfacesPending!=='0')return false;
+  // Stills wait for the deferred admission tier (wall worker, liquid bodies) to drain: the exact picture.
+  if(p.dataset.deferredPending==='1')return false;
   if(${JSON.stringify(stateId)}!==null&&p.dataset.surgicalStateId!==${JSON.stringify(stateId)})return false;
   if(innerWidth!==${width}||innerHeight!==${height})return false;
   if(${JSON.stringify(stateMatch)}!==null&&Number(document.querySelector('[aria-label="Surgical timeline"]')?.value)!==${JSON.stringify(stateMatch)})return false;

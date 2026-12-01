@@ -207,10 +207,17 @@ Renderer work no longer needs a replay (see
 - **Terraces on the lower wall.** Engine geometry: cells removed whole before the
   removal field was declared (1 mm boxes). Softened by a field-gradient shading
   normal, not removed; declaring the field from first CUSA contact removes them.
-- **Pool under the hydrostatic law.** Drawn per body with its blood share; the
-  settled a1243 bundle is one body filling the cavity at 14 % blood, which is
-  opaque within a millimetre, so it reads as one dark-red lake. Not drawn: inflow
-  red at `bloodInflowCells`, a visible lamp glint on the flat surface.
+- **Pool under the hydrostatic law.** Now drawn as each body's level surface
+  (`liquidLevel.ts`): a level change is a uniform, the surface ends on the drawn
+  wall along the cavity field, Beer–Lambert of the body's own share through its
+  cells, whole blood at recorded inflow cells, a soft bounded lamp sheen and a
+  darker contact line. On the settled a1243 bundle (one body, 14 % blood, full to
+  the mouth) the lake reads as a liquid surface with a sheen gradient and a
+  translucent shallow margin over the submerged wall; 0 % saturated pixels in the
+  pool. Still wrong: the deep lake is a uniform dark crimson (nothing in the record
+  varies under 2 mm of 14 % blood), the sheen is a broad gradient rather than a
+  crisp lamp image, and no live state under the law can be shown yet (a state
+  whose last action is the law's configure has no viewable `fluidBodiesV2`).
 - **Earlier passes.** The burr hole joins the rim as a pointed notch (the
   engine records no perforator circle); a few teeth remain on the pial edge at
   the cavity mouth (the gap between the pial clip and the wall keep is the next
@@ -232,8 +239,10 @@ Renderer work no longer needs a replay (see
   `removalFieldV1` draws its wall from the field's sub-samples (p95 0.13 mm from the collision surface where
   the field carved). Still wrong there: the part of the cavity removed before the field was declared is
   1 mm cell boxes in the engine and is drawn smoothed (p95 0.35, max 0.57 mm off its collision surface);
-  white free-liquid discs show on the pool in the top view; a local wall update takes about 250 ms on the
-  main thread (a worker is the next step).
+  white free-liquid discs show on the pool in the top view. Wall updates run in a worker (deferred admission
+  tier): 76 / 147 ms per changed step on the 58-step fork, pending window 118 / 139 ms live on a held CUSA
+  advance; the 30 ms target is not met (band distance transform and blur 40 %, tissue attributes 17 %,
+  chunk meshing 15 %, whole-cell blend 12 %).
 - **The 1 mm cell fallback.** The operative view draws engine cells when the source-surface asset is
   missing, refused (another working grid, a construction error) or not yet built; the first two now carry
   the "Source surfaces unavailable" notice. Layers the asset does not replace (deep grey matter,

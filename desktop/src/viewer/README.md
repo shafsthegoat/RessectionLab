@@ -289,6 +289,19 @@ count and pick:
   `incrementalAdmission.ts`) the exposure bodies, flaps and vessel lumens are skipped when unchanged;
   identity alone never skips. Live harness, held CUSA on the late real-head state: renderer admission
   380 → 27 ms per accepted state.
+- Admission is TIERED (`VolumeRenderer.setSurgical`, `admitDeferred`). The immediate tier is applied with the
+  state, synchronously: tool poses and jaws, activation, HUD data, exposure bodies, films, the removal-field diff
+  sent to its worker, level-liquid uniforms. The deferred tier never blocks a frame: the removal-field wall's
+  chunk re-extraction (`removalFieldWall.worker.ts`) and the legacy liquid bodies (`liquidBody.worker.ts`,
+  `liquidBodyBackend`) are computed off the main thread for the newest state they were asked for (one request in
+  flight; a state admitted meanwhile replaces the queued one, never a backlog) and swapped in whole when they
+  arrive; until then the previous wall and pool stay drawn. When nothing is pending, the drawn picture is exactly a
+  synchronous build of the newest state (`liquidAdmission.test.mjs`; the wall's own incremental-equals-full test).
+  `dataset.deferredPending` is '1' while work is pending, `deferredSettled()` resolves when it drains, and each
+  drain dispatches `anatomy-deferred` with the pending window of every state it covers; the live harness and the
+  frozen studio wait for the drain before a still. The wet coat lines the floor only where no liquid body is
+  drawn, so it and the floor it reads (`fluidFloorLazy`, 100–200 ms on a large field wall) are built only then:
+  before, both were rebuilt on every held CUSA state and every field-wall result, and were never drawn.
 - The cavity wall (`cavityWallFinish.ts`) is lit by the microscope lamp alone, in its white
   (`CAVITY_LAMP_WHITE`): the scene's cyan hemisphere and key lights keep their luminance but not their
   colour there (they had turned cream white matter olive in shadow). Per tissue (weights from
@@ -322,7 +335,19 @@ count and pick:
   char flecks; tamponade (a pressed cottonoid) and a lining leave only a faint
   paleness, no char. The engine zeroes a stopped site's area, so stopped sites
   are kept by their stop code; a site that dried out on its own leaves nothing.
-- Liquid under the hydrostatic law (`fluidBodiesV2`) takes each body's own blood share (per vertex, from the
+- Liquid under the hydrostatic law (`fluidBodiesV2`, `liquidLevel.ts`) is drawn as each body's LEVEL SURFACE,
+  not a remesh: one quad per body on the plane {p : up . p = levelMm}, kept by the shader where the body's cells
+  are, or within one cell of them where the resident cavity field the wall is extracted from (`CavityClip`
+  uniforms, `userData.cavityClip` on the wall) says the space is open, so the surface ends on the drawn wall along
+  the contact curve. A level change is a uniform; a new cell set uploads a small mask (body, dilated body, inflow
+  cells); nothing is remeshed and nothing is deferred. Below the surface the shader marches the view ray through
+  the body's cells and applies Beer-Lambert extinction of that body's own blood share down and back (multiplied
+  over the submerged wall) plus the red cells' backscatter; over a recorded inflow cell (`bloodInflowCells`) the
+  local mixture is whole blood (`LEVEL_INFLOW_SHARE`), bright only near the surface. The flat surface reflects the
+  near-coaxial pool lamp with a ripple slope spread (`LEVEL_SLOPE_SPREAD_RAD`, assumed) and the dim corridor; a
+  darker line marks the contact curve (`LEVEL_MENISCUS_MM`, display choice). `localStorage['rl.levelLiquid'] =
+  'off'` draws a law-2 state with the legacy bodies (hidden A/B). Legacy-law states keep the path below.
+- Legacy-law liquid takes each body's own blood share (per vertex, from the
   recorded body holding most of the drawn body's cells). The liquid is rebuilt only when the wet cells change,
   a cell's liquid changes by more than `FLUID_REDRAW_CELL_MM3` or the total by more than
   `FLUID_REDRAW_TOTAL_FRACTION`, and kept when only the wall's floor changed: held live steps change the

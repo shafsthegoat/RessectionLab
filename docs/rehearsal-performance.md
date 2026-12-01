@@ -1191,6 +1191,52 @@ quanta in the app ran slower than headless (suction 55–80 ms against 55 ms). N
 - A mouse or keyboard pose-target control. The loop accepts `pose` intents, but no desktop control sends them
   yet.
 
+### Tiered renderer admission (November 30, later)
+
+The live loop above was bounded by the renderer: admitting a cutting CUSA state blocked the main thread for
+160–260 ms (656 ms p95 with the removal field), so the desktop acknowledged late and the loop skipped most
+states. A renderer CPU profile of the field arm (`render-live/baseline/…/profile-held-cusa-advance.cpuprofile`)
+put about 90 % of that in liquid layers: the wet coat (`fluidCoat`, about 300 ms per state, rebuilt on every held
+CUSA state and again on every field-wall result) and the cavity floor it reads (`fluidFloorGeometry`, 100–200 ms
+on the field wall), neither of which is drawn when liquid bodies are, plus the liquid bodies themselves
+(`liquidBodies`, about 90 ms when irrigation changes the ledger).
+
+Admission is now tiered (`desktop/src/viewer/README.md`, "Admission is TIERED"): the immediate tier (tools,
+activation, HUD, exposure, films, the field diff, liquid-level uniforms) runs with the state; the wall's chunk
+re-extraction and the legacy liquid bodies run in workers for the newest state only and are swapped in when
+ready; the coat and its floor are built only where no liquid body is drawn. After the deferred queue drains the
+picture is exactly a synchronous build of the newest state (`liquidAdmission.test.mjs`, and the wall's
+incremental-equals-full test); stills wait for the drain.
+
+Hidden harness, loop on, revision 2 at 40 Hz, removal field declared, recorded CUSA settings with the tunnel
+apply (`render-live/run-live.sh`; `render-live/{baseline,tier1,after}/…/live.json`). Per hold of 2 s: states
+shown (all states the loop sent were shown; the loop skips the others itself, at most one state every 0.2 s
+while behind real time), receipt-to-visible and sample-to-visible median / p95 ms, synchronous admission of a
+shown state, the deferred tier's pending window (state admitted to drained) and world ticks per wall second.
+
+| Hold, size | Build | Shown / s (skipped) | Press ms | Stop ms | Admission ms | Receipt → visible | Sample → visible | Pending window | World ticks / s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| CUSA advance, 1440 × 900 | before | 1.5 (18) | 880 | 817 | 406 / 448 | 703 / 745 | 879 / 908 | — | 33.4 |
+| CUSA advance, 1440 × 900 | after | 4.2 (7) | 187 | 155 | 13 / 15 | 45 / 54 | 195 / 260 | 118 / 139 | 30.1 |
+| CUSA apply, 1440 × 900 | before | 1.7 (17) | 832 | 447 | 410 / 439 | 447 / 741 | 585 / 875 | — | 36.6 |
+| CUSA apply, 1440 × 900 | after | 4.7 (10) | 167 | 157 | 12 / 15 | 44 / 69 | 165 / 239 | 73 / 97 | 37.7 |
+| Suction, 1440 × 900 | after | 9.5 (1) | 138 | 99 | 14 / 15 | 43 / 50 | 125 / 142 | 0 | 40.0 |
+| CUSA advance, 1050 × 720 | after | 4.3 (7) | 179 | 126 | 13 / 14 | 42 / 65 | 186 / 265 | 123 / 143 | 30.5 |
+| CUSA apply, 1050 × 720 | after | 4.7 (10) | 165 | 150 | 13 / 15 | 42 / 54 | 160 / 221 | 72 / 88 | 37.9 |
+| Suction, 1050 × 720 | after | 9.5 (1) | 130 | 104 | 12 / 14 | 38 / 44 | 116 / 136 | 0 | 39.9 |
+
+Rendering while the scope moves every frame: 82–83 fps, GPU 6.9–7.0 / 7.9–8.3 ms (median / p95), unchanged.
+
+- **States shown per second equal states sent: met.** No state the loop sent waited on admission; the remaining
+  skips are the loop's own display cap while it is behind real time. Showing more states costs the loop view
+  builds on its simulation thread: CUSA advance ran 30.1 world ticks per wall second against 33.4 before.
+- **Deferred-tier completion under 150 ms p95 for a cutting state: met** (88–143 ms; the wall worker).
+- **Input-to-visible p95 under 100 ms: not met.** Press is 165–187 ms median: the first quantum (60–115 ms of
+  engine time), the view build (20–50 ms) and receipt to visible (about 45 ms, of which 13 ms is admission and
+  the rest the React commit, one frame and the fence poll). The renderer's share is no longer the largest.
+- The camera-orbit hold still shows 2 of 22 states (as before the change): with the viewing angle set every
+  frame, states are not shown until the orbit stops. Not investigated.
+
 ### EDEN1277 operative material queries on November 28
 
 Opening moves the scalp, bone flap and dura. The CUSA and suction need to

@@ -1833,7 +1833,7 @@ export class VolumeRenderer {
     this.scene.add(this.sourceScene.group);
     // The removal-field wall arrives from its worker after the state is admitted: redraw, and re-sync the
     // layers drawn on the cavity floor (pool, wet coat).
-    this.sourceScene.onAsyncChange=()=>{this.syncSourceDependentLayers();this.requestRender();};
+    this.sourceScene.onAsyncChange=()=>{this.syncSourceDependentLayers();this.requestRender();this.checkDeferred();};
     this.afterSourceSceneChange();
   }
   private afterSourceSceneChange(){
@@ -1859,7 +1859,7 @@ export class VolumeRenderer {
     if(!accepted||interaction?.preview||!this.surgicalFieldResources||!this.surgicalEffects)return;
     const field=this.surgicalFieldResources.update(accepted,this.volume?.caseHash,this.scenarioAudit,
       !this.scenarioAudit&&accepted.fieldFilmSupportV1?this.sourceScene?.fluidFloorGeometry():undefined,
-      !this.scenarioAudit?this.sourceScene?.fluidFloorGeometry(WET_COAT_TRIANGLES):undefined);
+      !this.scenarioAudit?this.wetCoatFloor():undefined);
     if(this.fieldOptics&&this.fieldOptics.group!==field?.group)this.fieldOptics.group.removeFromParent();
     if(field&&field.group.parent!==this.surgicalEffects)this.surgicalEffects.add(field.group);
     this.fieldOptics=field;
@@ -2041,7 +2041,7 @@ export class VolumeRenderer {
       const view=this.surgicalInteraction.view;
       this.fieldOptics=this.surgicalFieldResources.update(view,this.volume?.caseHash,enabled,
         !enabled&&view.fieldFilmSupportV1?this.sourceScene?.fluidFloorGeometry():undefined,
-        !enabled?this.sourceScene?.fluidFloorGeometry(WET_COAT_TRIANGLES):undefined);
+        !enabled?this.wetCoatFloor():undefined);
     }
     this.updateFieldAppearance();
     this.requestRender(false);
@@ -2170,10 +2170,10 @@ export class VolumeRenderer {
       const effects=surgicalEffectGroup(effectsOutsideExposure(view),!!interaction.preview,interaction.outcome);
       const previousField=this.fieldOptics;
       try{
-        this.fieldOptics=interaction.preview?null:(this.surgicalFieldResources??=new SurgicalFieldResources()).update(
+        this.fieldOptics=interaction.preview?null:this.fieldResources().update(
           view,this.volume?.caseHash,this.scenarioAudit,
           !this.scenarioAudit&&view.fieldFilmSupportV1?this.sourceScene?.fluidFloorGeometry():undefined,
-          !this.scenarioAudit?this.sourceScene?.fluidFloorGeometry(WET_COAT_TRIANGLES):undefined);
+          !this.scenarioAudit?this.wetCoatFloor():undefined);
       }catch(error){disposeObject(effects);throw error;}
       previousField?.group.removeFromParent();
       if(this.surgicalEffects){disposeObject(this.surgicalEffects);this.surgicalGroup.remove(this.surgicalEffects);}
@@ -2266,7 +2266,51 @@ export class VolumeRenderer {
       }else if(this.surgicalPath)this.surgicalPath.visible=false;
     }
     if(appearanceChanged||motionApplied)this.surgicalAppearanceWork={stateId:view.stateId,startedAt,ms:performance.now()-startedAt,motionMs,motionApplied,effectMs};
+    if(!interaction.preview)this.admitDeferred(view.stateId);
     this.requestRender();
+  }
+  /** The floor the wet coat lines, built only if the coat is drawn (test doubles may offer only the eager floor). */
+  private wetCoatFloor(){
+    const scene=this.sourceScene;
+    return typeof scene?.fluidFloorLazy==='function'?scene.fluidFloorLazy(WET_COAT_TRIANGLES):scene?.fluidFloorGeometry(WET_COAT_TRIANGLES);
+  }
+  private fieldResources(){
+    if(!this.surgicalFieldResources){
+      this.surgicalFieldResources=new SurgicalFieldResources();
+      // The liquid bodies arrive from their worker after the state is admitted (deferred tier): redraw.
+      this.surgicalFieldResources.onAsync=()=>{
+        const field=this.surgicalFieldResources?.retained??null;
+        if(field&&this.surgicalEffects&&field.group.parent!==this.surgicalEffects)this.surgicalEffects.add(field.group);
+        if(!this.surgicalInteraction?.preview)this.fieldOptics=field;
+        this.clipSurgicalFieldEffects();this.updateFieldAppearance();this.requestRender();this.checkDeferred();};
+    }
+    return this.surgicalFieldResources;
+  }
+  /** Tiered admission. `setSurgical` applies an accepted state at once (tools, activation, HUD, exposure, the field
+   * diff sent to its worker, level liquid uniforms, films); the costly layers (the removal-field wall's chunk
+   * re-extraction, the legacy liquid bodies) are computed off the main thread and swapped in when ready, each for
+   * the newest state it was asked for (intermediate work is dropped, never queued). Here the renderer tracks, per
+   * admitted state, when that deferred tier drained: `dataset.deferredPending` ('1' while any is pending),
+   * `deferredSettled()` (a promise for stills and measurements that need the exact picture) and an
+   * `anatomy-deferred` event per drain with each covered state's pending window. */
+  private deferredStates:{stateId:string;acceptedAt:number}[]=[];
+  private deferredWaiters:(()=>void)[]=[];
+  get deferredPending(){return !!this.sourceScene?.fieldWallPending||!!this.surgicalFieldResources?.pending;}
+  deferredSettled(){return this.deferredPending?new Promise<void>(resolve=>(this.deferredWaiters??=[]).push(resolve)):Promise.resolve();}
+  private admitDeferred(stateId:string){
+    this.deferredStates??=[];
+    if(this.deferredStates.at(-1)?.stateId!==stateId)this.deferredStates.push({stateId,acceptedAt:performance.now()});
+    if(this.deferredStates.length>64)this.deferredStates.splice(0,this.deferredStates.length-64);
+    this.checkDeferred();
+  }
+  private checkDeferred(){
+    const pending=this.deferredPending;
+    if(this.panes?.anatomy)this.panes.anatomy.dataset.deferredPending=pending?'1':'0';
+    if(pending)return;
+    const drainedAt=performance.now(),states=(this.deferredStates??=[]).splice(0);
+    if(states.length&&this.canvas)this.canvas.dispatchEvent(new CustomEvent('anatomy-deferred',{bubbles:true,detail:{drainedAt,
+      states:states.map(s=>({stateId:s.stateId,acceptedAt:s.acceptedAt,pendingMs:drainedAt-s.acceptedAt}))}}));
+    for(const resolve of (this.deferredWaiters??=[]).splice(0))resolve();
   }
 
   private advanceSurgicalAnimation(now:number):boolean {
@@ -3369,7 +3413,7 @@ export class VolumeRenderer {
     this.resultInspection?.dispose();
     this.picking?.dispose();
     if (this.disposed) return;
-    this.surgicalFieldResources?.clear();this.fieldOptics=null;this.surgicalWetting?.update(null,false);
+    this.surgicalFieldResources?.dispose();this.fieldOptics=null;this.surgicalWetting?.update(null,false);
     this.vesselInspectionFocus?.path.dispose();
     this.vesselSlabContext?.dispose();
     this.vesselDepthSeparation.dispose();

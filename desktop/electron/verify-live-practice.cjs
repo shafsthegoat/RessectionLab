@@ -3,7 +3,7 @@
 //
 //   RESSECTIONLAB_REQUIRE_WARM_OPEN=1 RESSECTIONLAB_REHEARSAL_TIMING=1 RESSECTIONLAB_SOURCE_SURFACE_DIRS=ASSET_FOLDER \
 //   electron desktop/electron/verify-live-practice.cjs PACKAGE OUTPUT --stepping legacy|r2-20|r2-40 --size 1440x900 [--removal-field] [--stills] [--allow-fallback]
-//     [--loop] [--hold-ms 2000] [--cusa-settings]
+//     [--loop] [--hold-ms 2000] [--cusa-settings] [--fluid-law] [--cavity-camera] [--frames] [--cpu-profile]
 //
 // --loop: each held control runs as a live simulation loop (surgical_live_loop; the 'Live simulation loop' option of
 // the hold controls) instead of one request per 0.1 s tick. --hold-ms: every hold is a timed press and release
@@ -51,10 +51,19 @@ const cpuProfile = argv.includes('--cpu-profile');
 const loopMode = argv.includes('--loop');
 const holdMs = option('--hold-ms') === undefined ? null : Number(option('--hold-ms'));
 const cusaSettings = argv.includes('--cusa-settings');
+// --fluid-law: the episode also declares the hydrostatic fluid law (revision 2), through the same control group.
+const fluidLaw = argv.includes('--fluid-law');
+// --cavity-camera: the microscope is focused on the resection cavity (production focus controls) before the holds,
+// so stills and frames show the cavity, not the dural edge.
+const cavityCamera = argv.includes('--cavity-camera');
+// --frames: a still of the operative pane about every 200 ms during the CUSA holds (and 600 ms after release),
+// OUTPUT/frames/<kind>-<n>.png; capture costs renderer time, so measure without it.
+const frames = argv.includes('--frames');
 assert(!loopMode || stepping !== 'legacy', 'The live loop needs stepping revision 2');
 assert(holdMs === null || (Number.isFinite(holdMs) && holdMs >= 200 && holdMs <= 7500), 'Use --hold-ms between 200 and 7500');
 assert(['legacy', 'r2-20', 'r2-40'].includes(stepping), 'Choose --stepping legacy, r2-20 or r2-40');
 assert(!removalField || stepping !== 'legacy', 'The removal field needs stepping revision 2');
+assert(!fluidLaw || stepping !== 'legacy', 'Fluid law 2 needs stepping revision 2');
 assert(Number.isInteger(width) && Number.isInteger(height), 'Use --size WIDTHxHEIGHT');
 assert(output.startsWith(path.join(root, 'testcases', 'outputs') + path.sep), 'Use an ignored test output');
 assert(process.env.RESSECTIONLAB_REQUIRE_WARM_OPEN === '1', 'A warm-only open refuses the cold replay of a late state');
@@ -65,7 +74,7 @@ assert(!fs.existsSync(paper), 'Choose a fresh output directory');
 const main = path.join(__dirname, 'main.cjs');
 const sidecar = observeSidecar(main);
 const hashFile = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-const report = {schema: 'resectionlab.live-practice-measurement.v1', stepping, removalField, loop: loopMode, holdMs, cusaSettings, viewport: [width, height], source,
+const report = {schema: 'resectionlab.live-practice-measurement.v1', stepping, removalField, fluidLaw, cavityCamera, loop: loopMode, holdMs, cusaSettings, viewport: [width, height], source,
   sourceSha256: hashFile(source), windowShown: false, provenance: 'Resumed from a saved state, not replay-verified',
   machine: {model: os.cpus()[0].model, totalGiB: os.totalmem() / 2 ** 30, os: os.release()},
   rendererAssets: Object.fromEntries(fs.readdirSync(path.join(root, 'desktop/dist/assets')).filter(n => n.endsWith('.js'))
@@ -160,7 +169,8 @@ app.on('browser-window-created', (_, win) => {
     const accepted = () => js(`(()=>{const p=document.querySelector('.surgical-panel');return p&&{stateId:p.dataset.stateId,position:Number(p.dataset.recordedPosition)}})()`);
     const ready = id => until(`document.querySelector('.surgical-panel')?.dataset.stateId===${q(id)}
       && document.querySelector('[data-accepted-tools]')?.dataset.surgicalStateId===${q(id)}
-      && document.querySelector('.rl-viewer')?.dataset.surfacesPending==='0' && !document.querySelector('.viewer-loading')`, 180000);
+      && document.querySelector('.rl-viewer')?.dataset.surfacesPending==='0' && !document.querySelector('.viewer-loading')
+      && document.querySelector('[data-accepted-tools]')?.dataset.deferredPending!=='1'`, 180000);
     let clock = null;
     const toRenderer = epoch => epoch - clock.offset;
     const completion = async (input, stateId, caseHash, limit = 30000) => {
@@ -210,8 +220,24 @@ app.on('browser-window-created', (_, win) => {
       const p = await point(byName(label));
       await js(`window.practicePerformance.input={expected:'pointerdown',label:${q(label)}};window.liveLoopEvents=[];null`);
       const mark = receipts.length, loopMark = report.loops.length;
-      let orbitRun = null;
+      let orbitRun = null, frameRun = null, framesStop = false;
+      if (cpuProfile) { await wc.debugger.sendCommand('Profiler.enable'); await wc.debugger.sendCommand('Profiler.setSamplingInterval', {interval: 500}); await wc.debugger.sendCommand('Profiler.start'); }
       if (orbit) orbitRun = js(orbitScript(360));
+      if (frames && /cusa/.test(kind)) frameRun = (async () => {
+        const pane = await js(`document.querySelector('[data-accepted-tools]').getBoundingClientRect().toJSON()`);
+        const crop = {x: Math.ceil(pane.x), y: Math.ceil(pane.y), width: Math.floor(pane.width), height: Math.floor(pane.height)};
+        const dir = path.join(output, 'frames'); fs.mkdirSync(dir, {recursive: true});
+        const rows = [];
+        for (let i = 0; !framesStop && i < 80; i++) {
+          const at = await js('performance.now()'), stateId = await js(`document.querySelector('[data-accepted-tools]')?.dataset.surgicalStateId`);
+          const image = await wc.capturePage(crop, {stayHidden: true, stayAwake: true});
+          const file = `${kind}-${String(i).padStart(2, '0')}.png`;
+          fs.writeFileSync(path.join(dir, file), image.toPNG());
+          rows.push({file, at, stateId, deferredPending: await js(`document.querySelector('[data-accepted-tools]')?.dataset.deferredPending??null`)});
+          await delay(200);
+        }
+        return rows;
+      })();
       await send('dispatchMouseEvent', {type: 'mouseMoved', x: p.x, y: p.y});
       await send('dispatchMouseEvent', {type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, x: p.x, y: p.y});
       await wait(() => js('!!window.practicePerformance.input?.trusted'), label + ' press', 10000);
@@ -225,7 +251,9 @@ app.on('browser-window-created', (_, win) => {
       await wait(() => js("document.querySelector('[data-practice-hold]')?.dataset.practiceHold==='idle'"), label + ' idle', 120000);
       if (loopMode) await wait(async () => report.loops.length > loopMark, label + ' loop result', 120000);
       await delay(400);
+      if (frameRun) { await delay(200); framesStop = true; (report.frames ??= {})[kind] = await frameRun; }
       const rendering = orbitRun ? await orbitRun : null;
+      if (cpuProfile) fs.writeFileSync(path.join(output, `profile-${kind}.cpuprofile`), JSON.stringify((await wc.debugger.sendCommand('Profiler.stop')).profile));
       const summary = {kind, label, orbit, loop: loopMode, pressedAt: pressed.at, releasedAt: released?.at ?? null, rendering, rows: [], shown: []};
       if (loopMode) {
         const run = report.loops[loopMark], events = await liveEvents();
@@ -235,7 +263,11 @@ app.on('browser-window-created', (_, win) => {
           summary.shown.push({stateId: e.stateId, quantum: e.quantum, inputSeq: e.inputSeq, skippedBefore: e.skippedBefore, buildMs: e.buildMs,
             lagS: e.lagS, receivedAt: e.receivedAt, mergeMs: e.mergeMs, fenceAt: done?.fence.at ?? null,
             sampleToVisibleMs: done ? done.fence.at - toRenderer(e.startEpochMs) : null,
-            receivedToVisibleMs: done ? done.fence.at - e.receivedAt : null});
+            receivedToVisibleMs: done ? done.fence.at - e.receivedAt : null,
+            // The renderer's synchronous admission of this state (setSurgical) and, when the viewer reports it, the
+            // deferred tier (wall, liquid, films) that finished after the state was first visible.
+            admissionMs: done?.frame.surgicalAppearance?.stateId === e.stateId ? done.frame.surgicalAppearance.ms : null,
+            deferred: await js(`(window.deferredEvents??[]).flatMap(d=>d.states).find(s=>s.stateId===${q(e.stateId)})??null`)});
         }
         Object.assign(summary, {requestId: run.requestId, reason: run.reason, quanta: run.quanta, wallSeconds: run.wallSeconds,
           simulatedSeconds: run.simulatedSeconds, worldTicks: run.worldTicks, finalStateId: run.stateId,
@@ -359,6 +391,8 @@ app.on('browser-window-created', (_, win) => {
       await js('window.practicePerformance.active=true');
       // Renderer side of each reply that took part in the live view delta: IPC receipt, merge, hand-over to the view.
       await js("window.viewDeltaEvents=[];document.addEventListener('surgical-view-delta',e=>window.viewDeltaEvents.push(e.detail));null");
+      // The renderer's deferred admission tier: per drain, each covered state's pending window (VolumeRenderer).
+      await js("window.deferredEvents=[];document.addEventListener('anatomy-deferred',e=>{window.deferredEvents.push(e.detail);if(window.deferredEvents.length>4000)window.deferredEvents.shift();});null");
       // Live loop events (use-surgical.ts): shown states, inputs and acknowledgements, renderer clock.
       await js(`window.liveLoopEvents=[];
         document.addEventListener('surgical-view-delta',e=>{if(e.detail.command==='liveLoop')window.liveLoopEvents.push({type:'state',...e.detail});});
@@ -377,6 +411,7 @@ app.on('browser-window-created', (_, win) => {
       await until(`!!(${byName('Resume saved state for practice')})`, 300000);
       await choose('Practice stepping law', stepping);
       if (removalField) { await press('Practice removal field'); await until(`(${byName('Practice removal field')}).checked`); }
+      if (fluidLaw) { await press('Practice fluid law 2'); await until(`(${byName('Practice fluid law 2')}).checked`); }
       const resumeAt = wall();
       await press('Resume saved state for practice');
       await wait(() => report.ipc.some(r => r.command === 'resumeSavedState' && r.stateId), 'resumed episode', 300000);
@@ -387,6 +422,7 @@ app.on('browser-window-created', (_, win) => {
       report.resume.clickToVisibleMs = wall() - resumeAt;
       report.labels = await js(`({stepping:document.querySelector('[aria-label="Stepping law"]')?.textContent,
         removal:document.querySelector('[aria-label="Removal model"]')?.textContent,
+        fluidLaw:document.querySelector('[aria-label="Fluid law"]')?.textContent,
         resumed:document.querySelector('[aria-label="Saved state resume"]')?.textContent})`);
       const surgeon = "document.querySelector('[aria-label=\"Surgeon microscope view\"]')?.dataset.operativeView==='surgeon'";
       if (!await js(surgeon)) await press('Surgeon / Microscope');
@@ -402,6 +438,22 @@ app.on('browser-window-created', (_, win) => {
       await delay(1500);
       // The warm-only refusal leaves an app error notice over the field; dismiss it with its own control.
       if (await js(`!!(${byName('Dismiss error')})`)) await press('Dismiss error');
+      if (cavityCamera) {
+        // The cavity of the late real-head state, seen down the exterior direction (the frozen-studio top look).
+        const setv = (name, value) => js(`(()=>{const el=document.querySelector(${q('[aria-label="' + name + '"]')});if(!el)throw Error('Missing '+${q(name)});
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,${q(String(value))});
+          el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+        const paint = () => js('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
+        await setv('Viewing angle', 0); await setv('Angle direction', 45); await setv('Working distance', 160); await setv('Field / magnification', 34);
+        for (const [i, axis] of ['R', 'A', 'S'].entries()) { await setv('Microscope focus ' + axis, [30.14, 37.41, 27.8][i]); await paint(); }
+        await js(`(()=>{const b=[...document.querySelectorAll('button')].find(el=>el.textContent.trim()==='Apply microscope focus'||el.getAttribute('aria-label')==='Apply microscope focus');if(!b)throw Error('Missing focus control');b.click();})()`);
+        // Tilted 35 degrees (azimuth 75), as the frozen-studio tilt look: the CUSA enters near the exterior
+        // direction, so straight down the axis its handpiece fills the field.
+        await setv('Angle direction', 75); await paint();
+        for (let a = 1; a <= 35; a++) { await setv('Viewing angle', a); await paint(); }
+        await paint(); await delay(500);
+        report.camera = await js(`JSON.parse(document.querySelector('[data-accepted-tools]').dataset.opticalCamera??'null')`);
+      }
       if (stills) {
         const image = await wc.capturePage(undefined, {stayHidden: true, stayAwake: true});
         fs.writeFileSync(path.join(output, `app-${stepping}-${width}x${height}.png`), image.toPNG());

@@ -2225,6 +2225,7 @@ export class OperativeSourceScene {
       if (!material) cavityWallFinish(piece.mesh.material as THREE.MeshStandardMaterial, this.cavity.uniforms, this.wallMarks);
       piece.mesh.name = 'source-cavity-wall';
       piece.mesh.userData.removalField = true;
+      piece.mesh.userData.cavityClip = this.cavity.uniforms;
       piece.mesh.userData.cavityOwnerNormals = geometry.getAttribute('ownerNormal');
       piece.mesh.castShadow = false;
       fw.piece = piece;
@@ -2402,6 +2403,7 @@ export class OperativeSourceScene {
     cavityWallFinish(piece.mesh.material as THREE.MeshStandardMaterial, this.cavity.uniforms, this.wallMarks);
     piece.mesh.name = 'source-cavity-wall';
     piece.mesh.userData.cavityOwnerNormals = ownerNormals;
+    piece.mesh.userData.cavityClip = this.cavity.uniforms;
     // The cavity mouth (voxel units along the outward direction) and the grid spacing, so liquid drawn in the
     // cavity takes the same depth law as the wall (`cavityMouth`).
     piece.mesh.userData.cavityMouth = {outwardVoxel: [...this.outwardVoxel], top: cavityMouthTop(positions, this.outwardVoxel, keep), spacing};
@@ -2519,6 +2521,31 @@ export class OperativeSourceScene {
       mesh.visible&&!Array.isArray(mesh.material)&&mesh.material.opacity===1);
   }
 
+  /** The displayed cavity floor as a `LazyFluidFloor`: the same object while the floor is unchanged (identity says
+   * whether it changed), built only when a layer asks for it. Building it reads every wall vertex (about 100-200 ms
+   * on a large removal-field wall); the wet coat, its only large consumer, is not drawn where liquid bodies are. */
+  fluidFloorLazy(limit=4096):{readonly lazy:true;get():FluidFloorSource|undefined}|undefined {
+    const first=this.cavityWalls[0]?.mesh;
+    if(!first||!this.cavitySourceAt||!this.cavityInput||!this.fluidFloorVisible())return undefined;
+    const grid=this.cavityPickShifts.get(first)?.grid??undefined,c=this.lazyFloor;
+    if(c&&c.first===first&&c.grid===grid&&c.limit===limit)return c.value;
+    let built=false,floor:FluidFloorSource|undefined;
+    const value={lazy:true as const,get:()=>{if(!built){floor=this.fluidFloorGeometry(limit);built=true;}return floor;}};
+    this.lazyFloor={first,grid,limit,value};
+    return value;
+  }
+  private lazyFloor?:{first:THREE.Mesh;grid:unknown;limit:number;value:{readonly lazy:true;get():FluidFloorSource|undefined}};
+  /** True while the removal-field wall drawn is behind the newest admitted state (a worker update in flight or
+   * waiting to be sent): the deferred tier of admission is not drained. */
+  get fieldWallPending(){const fw=this.fieldWall;return !!fw&&(fw.inFlight>0||!!fw.target&&!this.fieldSent(fw));}
+  private fieldSent(fw:FieldWallState){
+    const {sent,target}=fw;if(!target)return true;
+    if(sent.removed.size!==target.removed.size||sent.partial.size!==target.partial.size||sent.emptied.size!==target.emptied.size)return false;
+    for(const [c,k] of target.partial)if(sent.partial.get(c)!==k)return false;
+    for(const c of target.removed)if(!sent.removed.has(c))return false;
+    for(const c of target.emptied)if(!sent.emptied.has(c))return false;
+    return !fw.pendingFilms;
+  }
   /** The displayed cavity floor for fluid. The supported film's tile solver takes at most 4096 triangles;
    * the wet coat (`limit` larger) scales with a large debulking cavity. */
   fluidFloorGeometry(limit=4096):FluidFloorSource|undefined {
