@@ -1221,7 +1221,9 @@ shown state, the deferred tier's pending window (state admitted to drained) and 
 | CUSA apply, 1440 × 900 | before | 1.7 (17) | 832 | 447 | 410 / 439 | 447 / 741 | 585 / 875 | — | 36.6 |
 | CUSA apply, 1440 × 900 | after | 4.7 (10) | 167 | 157 | 12 / 15 | 44 / 69 | 165 / 239 | 73 / 97 | 37.7 |
 | Suction, 1440 × 900 | after | 9.5 (1) | 138 | 99 | 14 / 15 | 43 / 50 | 125 / 142 | 0 | 40.0 |
+| CUSA advance, 1050 × 720 | before | 1.7 (17) | 829 | 768 | 380 / 418 | 673 / 681 | 820 / 832 | — | 34.9 |
 | CUSA advance, 1050 × 720 | after | 4.3 (7) | 179 | 126 | 13 / 14 | 42 / 65 | 186 / 265 | 123 / 143 | 30.5 |
+| CUSA apply, 1050 × 720 | before | 1.8 (17) | 802 | 427 | 390 / 399 | 443 / 673 | 568 / 801 | — | 38.2 |
 | CUSA apply, 1050 × 720 | after | 4.7 (10) | 165 | 150 | 13 / 15 | 42 / 54 | 160 / 221 | 72 / 88 | 37.9 |
 | Suction, 1050 × 720 | after | 9.5 (1) | 130 | 104 | 12 / 14 | 38 / 44 | 116 / 136 | 0 | 39.9 |
 
@@ -1234,6 +1236,9 @@ Rendering while the scope moves every frame: 82–83 fps, GPU 6.9–7.0 / 7.9–
 - **Input-to-visible p95 under 100 ms: not met.** Press is 165–187 ms median: the first quantum (60–115 ms of
   engine time), the view build (20–50 ms) and receipt to visible (about 45 ms, of which 13 ms is admission and
   the rest the React commit, one frame and the fence poll). The renderer's share is no longer the largest.
+- Level-surface liquid (fluid law 2), 360-frame orbit on the settled a1243 bundle (frozen studio, legacy bodies →
+  level surfaces): 1440 × 900 GPU 8.07 / 12.61 → 8.80 / 13.48 ms, 39.5 → 39.8 fps; 1050 × 720 8.29 / 11.66 →
+  8.01 / 12.42 ms, 39.5 → 39.6 fps. The GPU p95 gate (12 ms) is exceeded on that state before and after.
 - The camera-orbit hold still shows 2 of 22 states (as before the change): with the viewing angle set every
   frame, states are not shown until the orbit stops. Not investigated.
 
