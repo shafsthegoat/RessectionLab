@@ -594,6 +594,15 @@ full queries. The synchronous first build and the worker comparison with
 `localStorage['rl.fieldWallRestPialDepth'] = 'off'` use full queries. Set
 the comparison switch before reopening the scene.
 
+On the production worker, both settings emitted identical packets at all
+five recorded states across 19 checks. On the first cut, two full queries
+took 58.7 and 57.2 ms to build attributes. Reusing depth took 25.9 and
+25.3 ms. The complete worker and clone took 227.3 and 154.7 ms before
+reuse and 126.2 and 121.9 ms with reuse. On the other three cuts, attribute
+time fell from 56–65 ms to 20–24 ms. These are worker measurements on the
+same inputs. The per-state results are in
+`qc/renderer-wall-speed-20261201/combined-admission/worker-ab-production-pial.json`.
+
 On the later production build, the 100 ms normal and compact live probes
 both completed carving and suction. The first settled cut measured 632.1 ms
 at 1440 × 900 and 444.9 ms at 1050 × 720, versus 514.1 and 500.5 ms in the
