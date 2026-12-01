@@ -18,6 +18,8 @@ const MARGIN=6;
 
 export type LiquidBodyStats={cells:number;topCell:number;recordedMm3:number;drawnMm3:number;level:number;vertices:number;fullCells?:number;fullCellsInside?:number};
 export type LiquidBodies={positions:Float32Array;normals:Float32Array;indices:Uint32Array;covered:Set<number>;bodies:LiquidBodyStats[];
+  /** Per vertex, the index of its body in `components` (the face-connected wet cells, in `bodies` order). */
+  vertexBody:Uint32Array;components:number[][];
   optical:{data:Uint8Array;size:[number,number,number];origin:[number,number,number]}|null};
 
 type Lattice={field:Float32Array;size:[number,number,number];origin:[number,number,number]};
@@ -140,10 +142,10 @@ function volumeLevel(l:Lattice,target:number){
 export function liquidBodies(fluid:Record<string,number>,shape:readonly number[],capacity:number):LiquidBodies|null{
   const spacing=Math.cbrt(capacity),{wet,components}=wetComponents(fluid,shape);
   if(!wet.size)return null;
-  const positions:number[]=[],normals:number[]=[],indices:number[]=[],covered=new Set<number>(),bodies:LiquidBodyStats[]=[];
+  const positions:number[]=[],normals:number[]=[],indices:number[]=[],covered=new Set<number>(),bodies:LiquidBodyStats[]=[],vertexBody:number[]=[];
   const drawn:{l:Lattice;level:number}[]=[];
   const unit=Math.pow(LIQUID_BODY_STEP,3)*capacity; // mm3 per lattice unit cube
-  for(const cells of components){
+  for(const [bodyIndex,cells] of components.entries()){
     for(const id of cells)covered.add(id);
     const recorded=cells.reduce((s,id)=>s+wet.get(id)!,0);
     let top=cells[0];for(const id of cells)if(id%shape[2]>top%shape[2])top=id;
@@ -158,6 +160,7 @@ export function liquidBodies(fluid:Record<string,number>,shape:readonly number[]
     }
     for(let v=0;v<mesh.pos.length;v+=3)for(let a=0;a<3;a++){
       positions.push(l.origin[a]+LIQUID_BODY_STEP*(centre[a]+scale*(mesh.pos[v+a]-centre[a])));normals.push(mesh.normals![v+a]);}
+    for(let v=0;v<nv;v++)vertexBody.push(bodyIndex);
     for(const t of mesh.tri)indices.push(base+t);
     // Cells holding at least half their volume whose centre lies inside the drawn body.
     const [,ny,nz]=shape;let full=0,inside=0;
@@ -168,7 +171,7 @@ export function liquidBodies(fluid:Record<string,number>,shape:readonly number[]
     bodies.push({cells:cells.length,topCell:top,recordedMm3:recorded,drawnMm3:mesh.volume*unit*scale**3,level,vertices:nv,fullCells:full,fullCellsInside:inside});
     drawn.push({l,level});
   }
-  if(!indices.length)return {positions:new Float32Array(),normals:new Float32Array(),indices:new Uint32Array(),covered,bodies,optical:null};
+  if(!indices.length)return {positions:new Float32Array(),normals:new Float32Array(),indices:new Uint32Array(),covered,bodies,optical:null,vertexBody:new Uint32Array(),components};
   // One optical lattice over every drawn body (the bodies' lattices are aligned: same offset and step).
   const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
   for(const {l} of drawn)for(let a=0;a<3;a++){lo[a]=Math.min(lo[a],l.origin[a]);hi[a]=Math.max(hi[a],l.origin[a]+LIQUID_BODY_STEP*(l.size[a]-1));}
@@ -185,5 +188,5 @@ export function liquidBodies(fluid:Record<string,number>,shape:readonly number[]
     }
     optical={data,size,origin:lo as [number,number,number]};
   }
-  return {positions:new Float32Array(positions),normals:new Float32Array(normals),indices:new Uint32Array(indices),covered,bodies,optical};
+  return {positions:new Float32Array(positions),normals:new Float32Array(normals),indices:new Uint32Array(indices),covered,bodies,optical,vertexBody:Uint32Array.from(vertexBody),components};
 }

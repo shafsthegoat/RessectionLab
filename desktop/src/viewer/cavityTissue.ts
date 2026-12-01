@@ -26,7 +26,7 @@ export const TISSUE_EDGE = [.32, .68] as const;
  * glioma rim greyish pink to tan-purple; a labelled core paler greyish pink with a faint yellow (a yellow-grey
  * albedo read olive once darkened down the corridor); a cut vessel dark red. */
 export const WALL_TISSUE_SRGB: Record<WallTissue, string> = {
-  white: '#ede3d4', grey: '#bb8f89', rim: '#ba929a', core: '#cbb7ae', vessel: '#6e1c22',
+  white: '#ebdcc6', grey: '#c89b91', rim: '#b47078', core: '#be9187', vessel: '#6e1c22',
 };
 
 /** Class of a region (by name and material), or null for labels that carry no wall tissue. */

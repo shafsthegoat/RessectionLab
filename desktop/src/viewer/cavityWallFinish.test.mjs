@@ -48,11 +48,11 @@ test('the wall darkens with depth below the cavity mouth and its finish is insta
   assert.equal(shader.vertexShader.match(/attribute float bloodFilm/g).length, 1);
   assert.match(shader.fragmentShader, /smoothstep\(\.3,7\.0,vCavityDepth\)/);
   // Fine relief on the diffuse normal and, stronger, on the wet lobe's normal.
-  assert.match(shader.fragmentShader, /normal=normalize\(normal\+\.05\*wallRelief\)/);
-  assert.match(shader.fragmentShader, /wetNormal=normalize\(normal\+\.16\*wallRelief\)/);
+  assert.match(shader.fragmentShader, /normal=normalize\(normal\+\.1\*wallRelief\)/);
+  assert.match(shader.fragmentShader, /wetNormal=normalize\(normal\+\.32\*wallRelief\)/);
   // Highlights: per-tissue roughness with a floor, and the specular falling off with depth (to 0.15 by 7 mm).
   assert.match(shader.fragmentShader, /roughnessFactor=max\(/);
-  assert.match(shader.fragmentShader, /reflectedLight\.directSpecular\*=specDepth/);
+  assert.match(shader.fragmentShader, /reflectedLight\.directSpecular\*=\.35\*specDepth/);
   assert.match(shader.fragmentShader, /mix\(1\.,0\.15,fall\)/);
   // The clearcoat lobe is jittered too (it otherwise uses the flat geometry normal: a square glint).
   assert.match(shader.fragmentShader, /clearcoatNormal=normalize\(clearcoatNormal\+\.09\*wallRelief\)/);
@@ -79,7 +79,8 @@ test('a wall where every site is bleeding reads wet red; the same wall after tam
   const positions = Float32Array.from(pts), at = (stop) => sites.map(point => ({point, active: stop === 0, rate: 1, stop}));
   const wet = bleedingFilms(positions, at(0), [0, -1, 0]), pressed = bleedingFilms(positions, at(3), [0, -1, 0]), burnt = bleedingFilms(positions, at(1), [0, -1, 0]);
   const mean = a => a.reduce((s, v) => s + v, 0) / a.length;
-  assert.ok(mean(wet.blood) > .6 && mean(wet.clot) === 0);
+  // A thin translucent film where sites are dense (the tissue shows through), not an opaque band.
+  assert.ok(mean(wet.blood) > .35 && mean(wet.blood) < .5 && mean(wet.clot) === 0);
   assert.ok(mean(pressed.blood) === 0 && Math.max(...pressed.clot) <= .3 + 1e-6, 'tamponade leaves a faint mark below the char threshold');
   assert.ok(mean(burnt.clot) > .9, 'bipolar coagulation marks the bed');
 });
@@ -107,7 +108,7 @@ test('the indexed films equal a brute-force sum over every site within the state
       film = Math.max(film, strength * Math.max(Math.exp(-dist2 / m.OOZE_SPOT_MM ** 2), .8 * streak));
     }
     const sheen = smooth(m.OOZE_SHEEN_DENSITY * .4, m.OOZE_SHEEN_DENSITY * 2, active);
-    worst = Math.max(worst, Math.abs(blood[v] - Math.max(.75 * sheen, film * (1 - sheen))),
+    worst = Math.max(worst, Math.abs(blood[v] - Math.max(.4 * sheen, film * (1 - sheen))),
       Math.abs(clot[v] - Math.max(dry, strongest * smooth(m.OOZE_SHEEN_DENSITY * .2, m.OOZE_SHEEN_DENSITY, stopped))));
   }
   assert.ok(worst < .01, 'worst ' + worst);

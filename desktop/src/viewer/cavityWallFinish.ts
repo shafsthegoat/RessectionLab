@@ -21,10 +21,10 @@ import * as THREE from 'three';
 export type OozeSite = {point: readonly number[]; active: boolean; rate: number; stop?: number; runMm?: number};
 /** Site rate (mm³/s) drawn at full strength; slower sites draw fainter films (from 45 %). */
 export const OOZE_FULL_RATE_MM3_PER_S = .012;
-/** Transmittance of a fresh film of whole blood 0.05 mm thick, down and back (Beer-Lambert with the field
+/** Transmittance of a fresh film of whole blood about 0.02 mm thick (thin and translucent: the tissue shows through), down and back (Beer-Lambert with the field
  * optics' whole-blood absorption, 0.35, 26 and 30 per mm), and its own backscatter: fresh ooze on a pale wall
  * reads bright red, the tissue showing through. */
-export const FRESH_FILM_TRANSMITTANCE = [.966, .074, .05] as const, FRESH_FILM_BACKSCATTER = [.04, .002, .002] as const;
+export const FRESH_FILM_TRANSMITTANCE = [.985, .36, .3] as const, FRESH_FILM_BACKSCATTER = [.03, .002, .002] as const;
 /** Strength of the mark a stopped site leaves: coagulation (bipolar) blanches and chars the bed; a lining
  * covers it (drawn as its own sheet); tamponade leaves only a faint pressed paleness (no char). */
 export const STOP_MARK: Record<number, number> = {1: 1, 2: .3, 3: .3};
@@ -58,7 +58,7 @@ export const WALL_SCATTER_TINT = [[1, .78, .66], [1, .55, .5], [1, .5, .56], [1,
 export const WALL_WETNESS = [.75, .8, 1, 1, 1] as const;
 /** Narrow wet lobe: GGX roughness of the thin liquid film over cut tissue and its soft-clipped peak (the
  * lamp's true image would clip any camera; its place and size are kept, its peak bounded). */
-export const WET_LOBE_ROUGHNESS = .16, WET_LOBE_PEAK = .55;
+export const WET_LOBE_ROUGHNESS = .2, WET_LOBE_PEAK = .4;
 /** Light from the cavity mouth (the ambient term): a face turned toward the opening sees more of it than a
  * steep wall (`CAVITY_STEEP_AMBIENT` of it edge-on to the opening), and the floor less (`CAVITY_FLOOR_AMBIENT`). */
 export const CAVITY_STEEP_AMBIENT = .7, CAVITY_FLOOR_AMBIENT = .72;
@@ -67,7 +67,7 @@ export const CAVITY_STEEP_AMBIENT = .7, CAVITY_FLOOR_AMBIENT = .72;
 export const WALL_AO_RADII = [.7, 1.5] as const, WALL_AO_AMBIENT = .55, WALL_AO_DIRECT = .25;
 /** Light the lamp leaves inside the cavity after scattering off its tissue walls (corridor fill, relative to
  * the lamp's diffuse light on a facing wall): steep walls the coaxial lamp grazes still read, never black. */
-export const CORRIDOR_FILL = .3;
+export const CORRIDOR_FILL = .45;
 /** Streak geometry (mm): spot radius, streak half-width and the length over which a streak thins out. */
 export const OOZE_SPOT_MM = .45, OOZE_STREAK_HALF_WIDTH_MM = .28, OOZE_STREAK_LENGTH_MM = 4.5, CLOT_PATCH_MM = .6;
 
@@ -164,7 +164,7 @@ export function bleedingFilms(positions: Float32Array, sites: readonly OozeSite[
       film = Math.max(film, strength * Math.max(spot, .8 * streak));
     }
     const sheen = smooth(OOZE_SHEEN_DENSITY * .4, OOZE_SHEEN_DENSITY * 2, active);
-    blood[v] = Math.max(.75 * sheen, film * (1 - sheen));
+    blood[v] = Math.max(.4 * sheen, film * (1 - sheen));
     // Blanching where stopped sites are dense (coagulated bed), or a small patch round a lone stopped site.
     // Dense stopped sites mark the bed up to the strongest mark among them (tamponade stays faint).
     clot[v] = Math.max(dry, strongest * smooth(OOZE_SHEEN_DENSITY * .2, OOZE_SHEEN_DENSITY, stopped));
@@ -203,22 +203,30 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
   material.onBeforeCompile = (shader, renderer) => {
     previous.call(material, shader, renderer);
     if (field) Object.assign(shader.uniforms, field);
+    // The generated-tissue finish multiplies the colour per channel (blue 1.55, red 0.70 times its grain): over
+    // the cut wall that shifted whole regions toward grey-green. The wall has its own tissue variation.
+    shader.fragmentShader = shader.fragmentShader.replace('if(uGeneratedFinish&&', 'if(false&&');
     if (marks) Object.assign(shader.uniforms, {uWallMarksOn: marks.uMarksOn, uWallMarks: marks.uMarks, uWallMarksOrigin: marks.uMarksOrigin});
     shader.vertexShader = 'attribute float cavityDepth;attribute float bloodFilm;attribute float clotFilm;attribute float cavityKeep;attribute vec3 wallTint;attribute vec4 wallTissue;attribute float cavityOpen;' +
-      'varying float vCavityDepth;varying float vBlood;varying float vClot;varying float vCavityKeep;varying vec3 vWallTint;varying vec4 vWallTissue;varying vec3 vWallRest;varying vec3 vWallRestNormal;varying float vCavityOpen;\n' +
-      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvCavityDepth=cavityDepth;vBlood=bloodFilm;vClot=clotFilm;vCavityKeep=cavityKeep;vWallTint=wallTint;vWallTissue=wallTissue;vWallRest=position;vWallRestNormal=normal;vCavityOpen=cavityOpen;');
-    shader.fragmentShader = 'varying float vCavityDepth;varying float vBlood;varying float vClot;varying float vCavityKeep;varying vec3 vWallTint;varying vec4 vWallTissue;varying vec3 vWallRest;varying vec3 vWallRestNormal;varying float vCavityOpen;\n' +
+      'varying float vCavityDepth;varying float vBlood;varying float vClot;varying float vCavityKeep;varying vec3 vWallTint;varying vec4 vWallTissue;varying vec3 vWallRest;varying vec3 vWallRestNormal;varying float vCavityOpen;varying mat3 vWallToView;\n' +
+      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvWallToView=mat3(viewMatrix)*mat3(modelMatrix);vCavityDepth=cavityDepth;vBlood=bloodFilm;vClot=clotFilm;vCavityKeep=cavityKeep;vWallTint=wallTint;vWallTissue=wallTissue;vWallRest=position;vWallRestNormal=normal;vCavityOpen=cavityOpen;');
+    shader.fragmentShader = 'varying mat3 vWallToView;varying float vCavityDepth;varying float vBlood;varying float vClot;varying float vCavityKeep;varying vec3 vWallTint;varying vec4 vWallTissue;varying vec3 vWallRest;varying vec3 vWallRestNormal;varying float vCavityOpen;\n' +
       (ao ? 'uniform bool uCavityOn;uniform highp sampler3D uCavity;uniform vec3 uCavityOrigin;uniform float uCavityStep;uniform float uCavityLevel;\n' +
         // Tissue fraction of the cavity field at a rest voxel point (0 in the cavity, 1 in tissue).
         'float wallTissueAt(vec3 p){vec3 uvw=((p-uCavityOrigin)/uCavityStep+.5).zyx/vec3(textureSize(uCavity,0));' +
-        'if(any(lessThan(uvw,vec3(0.)))||any(greaterThan(uvw,vec3(1.))))return 1.;return smoothstep(uCavityLevel+.03,uCavityLevel-.03,texture(uCavity,uvw).r);}\n' : '') +
+        'if(any(lessThan(uvw,vec3(0.)))||any(greaterThan(uvw,vec3(1.))))return 1.;return clamp(.5-(texture(uCavity,uvw).r-uCavityLevel)*4.,0.,1.);}\n' : '') +
       (marks ? 'uniform bool uWallMarksOn;uniform highp sampler3D uWallMarks;uniform vec3 uWallMarksOrigin;\n' : '') +
       'float wallHash(vec3 q){q=fract(q*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}\n' +
       'float wallNoise(vec3 p){vec3 c=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mix(wallHash(c),wallHash(c+vec3(1,0,0)),f.x),mix(wallHash(c+vec3(0,1,0)),wallHash(c+vec3(1,1,0)),f.x),f.y),mix(mix(wallHash(c+vec3(0,0,1)),wallHash(c+vec3(1,0,1)),f.x),mix(wallHash(c+vec3(0,1,1)),wallHash(c+vec3(1,1,1)),f.x),f.y),f.z);}\n' +
       // Micro relief of cut parenchyma at a physical scale (two octaves, about 0.6 and 0.25 mm), faded where a
       // pixel spans an octave (no shimmer or static at low magnification).
-      'vec3 wallMicro(vec3 p){vec3 a=vec3(wallNoise(p*1.7),wallNoise(p*1.7+11.),wallNoise(p*1.7+23.))-.5;vec3 b=vec3(wallNoise(p*4.1+5.),wallNoise(p*4.1+17.),wallNoise(p*4.1+29.))-.5;' +
-      'float fa=1.-smoothstep(.25,.6,length(fwidth(p*1.7))),fb=1.-smoothstep(.25,.6,length(fwidth(p*4.1)));return a*fa+.55*b*fb;}\n' +
+      // Meso/micro relief of an aspirated wall, shading only: soft ragged lumps (about 0.6 mm) everywhere, white
+      // matter fibrous (stretched along one rest axis, about 0.25 x 1 mm), tumour granular (about 0.2 mm); each
+      // octave fades where a pixel spans it.
+      'vec3 wallOct(vec3 p,float o){return vec3(wallNoise(p+o),wallNoise(p+o+11.),wallNoise(p+o+23.))-.5;}\n' +
+      'vec3 wallMicro(vec3 p,vec4 w){float fa=1.-smoothstep(.25,.6,length(fwidth(p*1.7))),fb=1.-smoothstep(.25,.6,length(fwidth(p*4.5))),fc=1.-smoothstep(.25,.6,length(fwidth(p*5.5)));' +
+      'vec3 lumps=wallOct(p*1.7,0.)*fa;vec3 fibre=wallOct(p*vec3(4.5,1.1,4.5),5.)*fb;vec3 grain=wallOct(p*5.5,17.)*fc;' +
+      'return lumps+fibre*1.1*w.x+grain*(.5*w.y+1.2*(w.z+w.w));}\n' +
       shader.fragmentShader
         // Above the pia (the cavity's open mouth) the wall is not drawn: the pial edge is the wall's top.
         .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\nif(vCavityKeep<0.)discard;\nfloat vVessel=clamp(1.-dot(vWallTissue,vec4(1.)),0.,1.);')
@@ -232,7 +240,9 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
           // mottled and more vascular (a fine red-purple capillary blush).
           float mottle=wallNoise(vWallRest*1.3)-.5,blush=smoothstep(.45,.85,wallNoise(vWallRest*2.6+7.));
           float tumour=vWallTissue.z+vWallTissue.w;
-          diffuseColor.rgb*=1.+mottle*(.04+.06*vWallTissue.y+.1*tumour);
+          float hue=wallNoise(vWallRest*.9+31.)-.5;
+          diffuseColor.rgb*=1.+mottle*(.05+.08*vWallTissue.y+.16*tumour);
+          diffuseColor.rgb*=1.+hue*(.06+.1*tumour)*vec3(1.,-.6,.4);
           diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*vec3(.86,.6,.66),blush*(.35*vWallTissue.z+.2*vWallTissue.w+.08*vWallTissue.y));
           diffuseColor.rgb*=shade*mix(vec3(1.),${v3(CAVITY_FLOOR_TINT)},fall);
           ${marks ? `// Recorded injury (engine cells): contused tissue dark red-purple mottling; where lacerated tissue was
@@ -244,7 +254,7 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
             float grain=wallNoise(vWallRest*2.5),fleck=wallNoise(vWallRest*6.3+3.);
             float bruise=smoothstep(.08,.45,mark.r)*(.55+.45*grain);
             diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*vec3(.5,.2,.3)+vec3(.04,0.,.01),.85*bruise);
-            float torn=smoothstep(.08,.4,mark.g)*(.4+.6*smoothstep(.3,.7,grain*.6+fleck*.4));
+            float torn=smoothstep(.06,.5,mark.g)*(.7+.3*grain);
             diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.28,.035,.04)*shade,torn);
           }` : ''}
           float blood=clamp(vBlood,0.,1.),clot=clamp(vClot,0.,1.);
@@ -254,7 +264,7 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
           // Fresh blood: a thin film of whole blood over the tissue (the tissue seen through it, bright red),
           // slightly uneven in thickness.
           vec3 fresh=diffuseColor.rgb*vec3(${FRESH_FILM_TRANSMITTANCE.map(v => v.toFixed(3)).join(',')})+shade*vec3(${FRESH_FILM_BACKSCATTER.map(v => v.toFixed(3)).join(',')});
-          diffuseColor.rgb=mix(diffuseColor.rgb,fresh*(.85+.25*wallNoise(vWallRest*5.)),blood*.9);
+          diffuseColor.rgb=mix(diffuseColor.rgb,fresh*(.9+.2*wallNoise(vWallRest*5.)),blood*.7);
         }`)
         // Per-tissue roughness of the broad lobe; a blood film is glossier, a coagulated bed matte.
         .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
@@ -263,9 +273,17 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
         roughnessFactor=mix(roughnessFactor,.85,clamp(vClot,0.,1.)*(1.-clamp(vBlood,0.,1.)));`)
         // Fine relief: diffuse normal lightly, the wet lobe's normal more (glints break into specks).
         .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-        vec3 wallRelief=wallMicro(vWallRest);
-        vec3 wetNormal=normalize(normal+.16*wallRelief);
-        normal=normalize(normal+.05*wallRelief);`)
+        ${ao ? `// A smoother shading normal from the cavity field's gradient (stencil 0.6 voxel), blended with the
+        // vertex normal: the 1 mm terraces of cells removed whole (blended at 0.7 cell) otherwise show as contour
+        // lines under the coaxial lamp. Shading only.
+        if(uCavityOn){
+          float h=.6;vec3 g=vec3(wallTissueAt(vWallRest-vec3(h,0,0))-wallTissueAt(vWallRest+vec3(h,0,0)),
+            wallTissueAt(vWallRest-vec3(0,h,0))-wallTissueAt(vWallRest+vec3(0,h,0)),wallTissueAt(vWallRest-vec3(0,0,h))-wallTissueAt(vWallRest+vec3(0,0,h)));
+          if(dot(g,g)>1e-6){vec3 fn=normalize(vWallToView*g);if(dot(fn,normal)<0.)fn=-fn;normal=normalize(mix(normal,fn,.6));}
+        }` : ''}
+        vec3 wallRelief=wallMicro(vWallRest,vWallTissue);
+        vec3 wetNormal=normalize(normal+.32*wallRelief);
+        normal=normalize(normal+.1*wallRelief);`)
         .replace('#include <clearcoat_normal_fragment_maps>', `#include <clearcoat_normal_fragment_maps>
         #ifdef USE_CLEARCOAT
         clearcoatNormal=normalize(clearcoatNormal+.09*wallRelief);
@@ -286,7 +304,9 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
           reflectedLight.indirectDiffuse=dot(reflectedLight.indirectDiffuse,LUM)/albLum*lampWhite*alb;
           reflectedLight.directSpecular=vec3(dot(reflectedLight.directSpecular,LUM))*lampWhite;
           reflectedLight.indirectSpecular=vec3(dot(reflectedLight.indirectSpecular,LUM))*lampWhite;
-          reflectedLight.directSpecular*=specDepth;reflectedLight.indirectSpecular*=specDepth;
+          // The broad lobe of the base material (and the environment's reflection) laid a milky grey sheen over the
+          // whole facing wall, desaturating every tissue; the wet lobe below carries the gloss.
+          reflectedLight.directSpecular*=.35*specDepth;reflectedLight.indirectSpecular*=.25*specDepth;
           // Subsurface-like falloff (the lamp is near the view axis, so n.v stands for n.l): wrapped Lambert,
           // the wrapped part carrying the tint of light scattered through that tissue.
           vec3 V=normalize(vViewPosition);
