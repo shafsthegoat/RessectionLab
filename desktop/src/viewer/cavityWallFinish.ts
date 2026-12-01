@@ -13,6 +13,7 @@
  *   streak down the wall along gravity (`bloodFilm`); a stopped (coagulated) site is a small dull
  *   dark-brown patch (`clotFilm`). Nothing is drawn where the engine reports no site. */
 import * as THREE from 'three';
+import {previousWallVertex} from './fieldWallVertexLookup.ts';
 
 /** An engine ooze site: where, whether still bleeding, its current rate (mm³/s), how it was stopped
  * (`vesselBleedingV1` stop code: 1 bipolar, 2 haemostatic lining, 3 tamponade; 0 or absent: not stopped) and,
@@ -179,29 +180,6 @@ function prepareFilmInputs(sites: readonly OozeSite[], down: readonly number[], 
   return {sites, down, mm, near, lateral, gravity, side, across, active, streaks, stopped, strongest};
 }
 
-/** A remesh may reorder vertices. Match all three Float32 words, including
- * after a hash collision, before reusing any value from the previous chunk. */
-function previousClotVertex(positions: Float32Array, previous: Float32Array) {
-  const words = (p: Float32Array) => new Uint32Array(p.buffer, p.byteOffset, p.length);
-  const old = words(previous), current = words(positions);
-  const head = new Map<number, number>(), next = new Int32Array(previous.length / 3);
-  const key = (p: Uint32Array, i: number) =>
-    Math.imul(p[i], 73856093) ^ Math.imul(p[i + 1], 19349663) ^ Math.imul(p[i + 2], 83492791);
-  for (let i = 0; i < next.length; i++) {
-    const hash = key(old, 3 * i);
-    next[i] = head.get(hash) ?? -1;
-    head.set(hash, i);
-  }
-  return (v: number) => {
-    const i = 3 * v;
-    for (let j = head.get(key(current, i)) ?? -1; j >= 0; j = next[j]) {
-      const k = 3 * j;
-      if (old[k] === current[i] && old[k + 1] === current[i + 1] && old[k + 2] === current[i + 2]) return j;
-    }
-    return -1;
-  };
-}
-
 const filmNeighbor = (center: number, dx: number, dy: number, dz: number) =>
   center + (dx * FILM_BUCKET_STRIDE + dy) * FILM_BUCKET_STRIDE + dz;
 
@@ -232,7 +210,7 @@ function clotFilm(positions: Float32Array, inputs: FilmInputs, scope?: FilmScope
     return same;
   };
   const previousVertex = !cached ? undefined : cached.positions === positions
-    ? (v: number) => v : previousClotVertex(positions, cached.positions);
+    ? (v: number) => v : previousWallVertex(positions, cached.positions);
   for (let v = 0; v < clot.length; v++) {
     const x = positions[3 * v], y = positions[3 * v + 1], z = positions[3 * v + 2];
     const bx = Math.floor(x / near), by = Math.floor(y / near), bz = Math.floor(z / near);

@@ -703,7 +703,9 @@ function fieldBackend(init: FieldCoreInit, timing: boolean,
   onResult: (seq: number, result: CoreResult, worker?: FieldWorkerTrace) => void): FieldBackend {
   if (typeof Worker !== 'undefined' && typeof window !== 'undefined') {
     const worker = new Worker(new URL('./removalFieldWall.worker.ts', import.meta.url), {type: 'module'});
-    worker.postMessage({type: 'init', init, ...(timing ? {timing} : {})});
+    let reuseRestPialDepth = true;
+    try { reuseRestPialDepth = window.localStorage?.getItem('rl.fieldWallRestPialDepth') !== 'off'; } catch {}
+    worker.postMessage({type: 'init', init, reuseRestPialDepth, ...(timing ? {timing} : {})});
     // The first build of a wall is synchronous (part of opening the state, so the pool and wet coat are built on
     // it); the worker builds the same resident state and its reply to that request is dropped.
     let first: FieldWallCore | null = new FieldWallCore(init), dropped = -1;

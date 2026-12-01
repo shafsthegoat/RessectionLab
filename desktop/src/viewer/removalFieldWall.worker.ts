@@ -5,12 +5,12 @@ import {createResidentWallFilmScope} from './cavityWallFinish.ts';
 let core: FieldWallCore | null = null;
 let updateFilms = createResidentWallFilmScope();
 let recordTiming = false;
-self.onmessage = (event: MessageEvent<{type: 'init'; init: FieldCoreInit; timing?: boolean}
+self.onmessage = (event: MessageEvent<{type: 'init'; init: FieldCoreInit; timing?: boolean; reuseRestPialDepth?: boolean}
   | {type: 'update'; seq: number; change: FieldCoreUpdate; force?: boolean}>) => {
   const message = event.data;
   try {
     if (message.type === 'init') {
-      core = new FieldWallCore(message.init);
+      core = new FieldWallCore(message.init, {reuseRestPialDepth: message.reuseRestPialDepth !== false});
       updateFilms = createResidentWallFilmScope();
       recordTiming = !!message.timing;
       return;

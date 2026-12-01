@@ -10,6 +10,7 @@ import {OPENING_CELLS, OPENING_PIA_DEPTH, SDF_CLAMP, RemovalFieldWall, type Chun
 import {bleedingFilms, type OozeSite} from './cavityWallFinish.ts';
 import {TissueClassField, wallTissueAttributes} from './cavityTissue.ts';
 import {halfClipValues} from './fieldWallGeometry.ts';
+import {previousWallVertex} from './fieldWallVertexLookup.ts';
 import {PialDepthIndex} from './pialDepthIndex.ts';
 import type {Shape3} from './coordinates';
 
@@ -53,6 +54,7 @@ export interface CoreResult {
   timings: {cellsChanged: number; chunks: number; extractMs: number; attributesMs: number; filmsMs: number; totalMs: number};
 }
 
+type RestPialDepths = {positions: Float32Array; signed: Float64Array; known: Uint8Array};
 
 export class FieldWallCore {
   private readonly init: FieldCoreInit;
@@ -70,15 +72,17 @@ export class FieldWallCore {
   private readonly opening = new Set<number>();
   private readonly pialIndex: PointIndex | null;
   private pialDepth?: PialDepthIndex;
+  private readonly restPialDepths?: Map<number, RestPialDepths>;
   private sites: OozeSite[] = [];
   private down: number[] = [0, 0, -1];
-  constructor(init: FieldCoreInit) {
+  constructor(init: FieldCoreInit, {reuseRestPialDepth = false} = {}) {
     this.init = init;
     this.wall = new RemovalFieldWall(init.shape, init.n, init.chunkCells ?? 8);
     for (const id of init.brainIds) { this.brain.add(id); this.tissue.add(id); }
     for (const id of init.vesselIds) this.tissue.add(id);
     this.tissueField = new TissueClassField(init.owner, init.shape, init.regions);
     this.pialIndex = init.pial ? new PointIndex(init.pial.positions, 1.5) : null;
+    if (reuseRestPialDepth && init.pial?.triangles?.length) this.restPialDepths = new Map();
   }
   private include(cell: number) { return this.tissue.has(this.init.owner[cell]); }
 
@@ -140,6 +144,7 @@ export class FieldWallCore {
       opening: this.opening, outward: this.init.outward, brain: (cell: number) => this.include(cell)};
     const u = this.wall.update(cells, force);
     const t1 = performance.now();
+    for (const key of u.removed) this.restPialDepths?.delete(key);
     let filmsMs = 0;
     const sitesChanged = !!change.films;
     if (change.films) { this.sites = change.films.sites; this.down = change.films.down; }
@@ -164,27 +169,44 @@ export class FieldWallCore {
       timings: {cellsChanged: u.timings.cellsChanged, chunks: u.changed.length + u.removed.length, extractMs: t1 - t0, attributesMs: t2 - t1 - filmsMs, filmsMs, totalMs: t2 - t0}};
   }
 
+  /** Depth from immutable registered pia, including the existing vertex fallback.
+   * A missing near-pia probe stays separate from any wall-cap decision. */
+  private restPialDepth(px: number, py: number, pz: number): number | null {
+    const {pial} = this.init;
+    if (!this.pialIndex || !pial) return null;
+    const i = this.pialIndex.nearest(px, py, pz, 2.5);
+    if (i < 0) return null;
+    if (!this.pialDepth && pial.triangles?.length) {
+      this.pialDepth = new PialDepthIndex(pial.positions, pial.normals, pial.triangles);
+    }
+    const nx = pial.normals[3 * i], ny = pial.normals[3 * i + 1], nz = pial.normals[3 * i + 2];
+    const len = Math.hypot(nx, ny, nz) || 1;
+    return this.pialDepth?.depth(px, py, pz, 2.5) ??
+      ((pial.positions[3 * i] - px) * nx + (pial.positions[3 * i + 1] - py) * ny + (pial.positions[3 * i + 2] - pz) * nz) / len;
+  }
+
   /** Per-vertex keep, tint and facing of one chunk (the laws of the legacy wall, per vertex). */
   private attributes(chunk: ChunkMesh): Omit<CoreChunk, 'blood' | 'clot'> {
-    const {positions, normals} = chunk, count = positions.length / 3, {shape: [nx, ny, nz], owner, pial, outward: o} = this.init;
+    const {positions, normals} = chunk, count = positions.length / 3, {shape: [nx, ny, nz], owner, outward: o} = this.init;
     const keep = new Float32Array(count).fill(4), tint = new Float32Array(3 * count), open = new Float32Array(count), lighting = new Float32Array(3 * count);
+    // Initial and new chunks have no prior positions to index. Each live chunk keeps one generation.
+    const previous = this.restPialDepths?.get(chunk.key);
+    const previousVertex = previous && previousWallVertex(positions, previous.positions);
+    const rest = this.restPialDepths && {positions, signed: new Float64Array(count), known: new Uint8Array(count)};
     const ol = Math.hypot(o[0], o[1], o[2]) || 1;
     let top = -Infinity;
     for (let v = 0; v < count; v++) {
       const px = positions[3 * v], py = positions[3 * v + 1], pz = positions[3 * v + 2];
       const qx = normals[3 * v], qy = normals[3 * v + 1], qz = normals[3 * v + 2];
       lighting[3 * v] = -qx; lighting[3 * v + 1] = -qy; lighting[3 * v + 2] = -qz;
-      // Keep the existing near-pia admission, then measure against the registered triangle surface.
-      // The same removal field still clips the pia and supplies the wall's positions.
-      if (this.pialIndex && pial) {
-        const i = this.pialIndex.nearest(px, py, pz, 2.5);
-        if (i >= 0) {
-          if (!this.pialDepth && pial.triangles?.length) {
-            this.pialDepth = new PialDepthIndex(pial.positions, pial.normals, pial.triangles);
-          }
-          const nx_ = pial.normals[3 * i], ny_ = pial.normals[3 * i + 1], nz_ = pial.normals[3 * i + 2], len = Math.hypot(nx_, ny_, nz_) || 1;
-          keep[v] = this.pialDepth?.depth(px, py, pz, 2.5) ??
-            ((pial.positions[3 * i] - px) * nx_ + (pial.positions[3 * i + 1] - py) * ny_ + (pial.positions[3 * i + 2] - pz) * nz_) / len;
+      const old = previousVertex?.(v) ?? -1;
+      const depth = previous && old >= 0
+        ? (previous.known[old] ? previous.signed[old] : null) : this.restPialDepth(px, py, pz);
+      if (depth !== null) {
+        keep[v] = depth;
+        if (rest) {
+          rest.known[v] = 1;
+          rest.signed[v] = depth;
         }
       }
       if (keep[v] >= 4) {
@@ -196,6 +218,7 @@ export class FieldWallCore {
       open[v] = (lighting[3 * v] * o[0] + lighting[3 * v + 1] * o[1] + lighting[3 * v + 2] * o[2]) / ol;
       if (keep[v] >= 0) top = Math.max(top, px * o[0] + py * o[1] + pz * o[2]);
     }
+    if (rest) this.restPialDepths?.set(chunk.key, rest);
     // Tissue at the cut: the engine label just inside the wall, smoothed and sharpened (`cavityTissue.ts`).
     const {tissue} = wallTissueAttributes(this.tissueField, positions, normals, tint);
     return {key: chunk.key, positions, normals: lighting, ownerNormal: normals, indices: chunk.indices, keep, tint, tissue, open, top,

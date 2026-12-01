@@ -72,3 +72,48 @@ test('the resident cut-wall index sharpens keep only, with the same clip field a
   }
   assert.ok(changed > 0, 'the actual worker uses the triangle distance in the admitted band');
 });
+
+test('rest-pial reuse preserves the complete cut-wall packet as chunks grow, shrink, and return', () => {
+  const shape = [14, 10, 9], owner = new Uint16Array(14 * 10 * 9).fill(1);
+  const positions = new Float32Array([2, 2, 4.1, 6, 2, 4.1, 2, 6, 4.1, 6, 6, 4.1]);
+  const normals = new Float32Array(Array.from({length: 4}, () => [.25, 0, 1]).flat());
+  const triangles = new Uint32Array([0, 1, 2, 1, 3, 2]);
+  const init = {shape, owner, n: 2, chunkCells: 4, brainIds: [1], vesselIds: [],
+    regions: [{id: 1, name: 'Cortex', material: 'soft_tissue'}], pial: {positions, normals, triangles},
+    outward: [0, 0, 1], spacing: 1};
+  const cell = (x, y, z) => (x * 10 + y) * 9 + z;
+  const first = [];
+  for (let x = 3; x <= 5; x++) for (let y = 3; y <= 5; y++) for (let z = 3; z <= 4; z++) first.push(cell(x, y, z));
+  const follow = cell(4, 4, 2), partial = cell(6, 4, 4);
+  const empty = {removedAdded: [], removedDropped: [], partial: [], emptiedAdded: [], emptiedDropped: []};
+  const cached = new FieldWallCore(init, {reuseRestPialDepth: true}), reference = new FieldWallCore(init);
+  let calls = 0;
+  const depth = PialDepthIndex.prototype.depth;
+  PialDepthIndex.prototype.depth = function (...point) { calls++; return depth.apply(this, point); };
+  const check = (change, force) => {
+    calls = 0;
+    const current = cached.update({...empty, ...change}, force), probes = calls;
+    calls = 0;
+    const exact = reference.update({...empty, ...change}, force);
+    assert.deepEqual(current.changed, exact.changed);
+    assert.deepEqual(current.removed, exact.removed);
+    return {current, probes, referenceProbes: calls};
+  };
+  try {
+    const cold = check({removedAdded: first});
+    assert.ok(cold.probes > 0);
+    assert.equal(cold.probes, cold.referenceProbes, 'cold chunks query the registered asset directly');
+    const grown = check({removedAdded: [follow], partial: [[partial, [0b11001111]]]});
+    assert.ok(grown.current.changed.length > 0);
+    check({removedDropped: [follow], partial: [[partial, null]]});
+    const removed = check({removedDropped: first});
+    assert.ok(removed.current.removed.length > 0);
+    const reopened = check({removedAdded: first});
+    assert.equal(reopened.probes, reopened.referenceProbes, 'removed generations are released');
+    const identical = check({}, true);
+    assert.ok(identical.referenceProbes > 0);
+    assert.equal(identical.probes, 0, 'an exact forced remesh reuses the same probes');
+  } finally {
+    PialDepthIndex.prototype.depth = depth;
+  }
+});

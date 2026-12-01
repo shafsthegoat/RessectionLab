@@ -586,6 +586,14 @@ Later film times changed from 104–114 ms to 77–105 ms. Every worker
 packet matched the reference, including changed and removed chunk keys,
 geometry, clip values and both films.
 
+The worker also retains the registered rest-pial depth for an identical
+vertex in the previous generation of a live chunk, including cases with
+no near-pial probe. The wall still recomputes its cap, facing and tissue
+attributes from the current extraction. New and reintroduced chunks use
+full queries. The synchronous first build and the worker comparison with
+`localStorage['rl.fieldWallRestPialDepth'] = 'off'` use full queries. Set
+the comparison switch before reopening the scene.
+
 On the later production build, the 100 ms normal and compact live probes
 both completed carving and suction. The first settled cut measured 632.1 ms
 at 1440 × 900 and 444.9 ms at 1050 × 720, versus 514.1 and 500.5 ms in the
