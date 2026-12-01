@@ -1660,7 +1660,9 @@ after dispatch. The previous accepted state stayed on the canvas and panel throu
 The worker returned after the separate inspection handoff, and the matching display geometry installed
 for the recovered endpoint. Modeled cortex preparation exceeded the wide acknowledgement window.
 The worker receipt accounts for 12.2 ms of extraction and 123.6 ms of assembly separately from fairing.
-The remainder of the worker round trip is unassigned.
+This diagnostic run enabled the frozen-view worker cache. Its input digest and IndexedDB result writes
+are outside the worker preparation timers. Their contribution to the remainder of the round trip is
+unmeasured. The normal renderer also needed the underlying model admission on this build.
 
 | Viewport | Saved-state click to admission (s) | Bridge response (s) | Modeled-mesh request → last result (s) | Main install (s) | Resumed frame start → submitted → published (renderer s) |
 | --- | ---: | ---: | ---: | ---: | --- |
