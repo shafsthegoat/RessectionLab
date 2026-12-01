@@ -10,9 +10,10 @@ the filled fraction of that top cell. Mixed fluid; its blood fraction is unknown
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import numpy as np
 
-from collections import OrderedDict
+from . import reference_paths
 
 MAX_POOL_CELLS = 20000
 KEY = 'displayFieldPoolsV1'
@@ -49,32 +50,17 @@ def _pools(engine):
     scene = engine.scene
     cells = np.asarray(sorted(fluid), dtype=np.int64)
     ijk = np.column_stack(np.unravel_index(cells, scene.shape))
-    index = {int(c): n for n, c in enumerate(cells)}
-    parent = list(range(len(cells)))
-
-    def find(a):
-        while parent[a] != a:
-            parent[a] = parent[parent[a]]
-            a = parent[a]
-        return a
-    for axis in range(3):
-        moved = ijk.copy()
-        moved[:, axis] += 1
-        inside = moved[:, axis] < scene.shape[axis]
-        for n in np.flatnonzero(inside):
-            other = index.get(int(np.ravel_multi_index(moved[n], scene.shape)))
-            if other is not None:
-                a, b = find(n), find(other)
-                if a != b:
-                    parent[a] = b
+    components = (_components_reference if reference_paths.use_reference('field-pool-connectivity') else
+                  _components)(cells, ijk, scene.shape)
     up = -unit
     points = scene.points(cells)
     height = points @ up
     voxel = float(scene.voxel_mm3)
     pools = {}
-    for n, cell in enumerate(cells):
-        root = find(n)
-        row = pools.setdefault(root, {'cells': 0, 'volumeMm3': 0., 'top': n})
+    # Keep pool insertion order, floating-point sums and top-cell ties in ascending
+    # source-cell order, independently of how the connected components are numbered.
+    for n, (cell, component) in enumerate(zip(cells, components)):
+        row = pools.setdefault(component, {'cells': 0, 'volumeMm3': 0., 'top': n})
         row['cells'] += 1
         row['volumeMm3'] += fluid[int(cell)]
         if height[n] > height[row['top']]:
@@ -89,3 +75,43 @@ def _pools(engine):
                     'topCellRasMm': points[top].tolist(), 'freeSurfaceHeightMm': level})
     return {**result, 'heightMeaning': 'mm along the upward unit (opposite gravity) from the RAS origin',
             'pools': out}
+
+
+def _components(cells, ijk, shape):
+    """Find the wet cells sharing each positive face, keeping the graph sparse."""
+    from scipy import sparse
+
+    starts, stops = [], []
+    for axis, stride in enumerate((shape[1] * shape[2], shape[2], 1)):
+        source = np.flatnonzero(ijk[:, axis] + 1 < shape[axis])
+        target = cells[source] + stride
+        index = np.searchsorted(cells, target).clip(max=len(cells) - 1)
+        adjacent = cells[index] == target
+        starts.append(source[adjacent])
+        stops.append(index[adjacent])
+    rows, cols = np.concatenate(starts), np.concatenate(stops)
+    graph = sparse.csr_matrix((np.ones(len(rows), dtype=bool), (rows, cols)),
+                              shape=(len(cells), len(cells)))
+    return sparse.csgraph.connected_components(graph, directed=False)[1].tolist()
+
+
+def _components_reference(cells, ijk, shape):
+    index = {int(c): n for n, c in enumerate(cells)}
+    parent = list(range(len(cells)))
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+    for axis in range(3):
+        moved = ijk.copy()
+        moved[:, axis] += 1
+        inside = moved[:, axis] < shape[axis]
+        for n in np.flatnonzero(inside):
+            other = index.get(int(np.ravel_multi_index(moved[n], shape)))
+            if other is not None:
+                a, b = find(n), find(other)
+                if a != b:
+                    parent[a] = b
+    return [find(n) for n in range(len(cells))]

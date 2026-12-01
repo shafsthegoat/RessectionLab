@@ -34,6 +34,7 @@ import json
 import secrets
 
 from .surgical_engine import SurgicalEngine
+from .surgical_fluid_hydrostatic import FIELD as FLUID_LAW
 
 SCHEMA = 'resectionlab.view-delta.v1'
 
@@ -58,7 +59,9 @@ DEPENDS = {'scene': (), 'catalog': (), 'protection': (), 'brainShiftV1': ('brain
            **{name: (name,) for name in DIRECT}}
 # Built view fields (computed by a builder, not copied from one state key). Audited by reading each builder
 # and the functions it calls, and checked by poisoning (surgical_view_audit; tests/test_surgical_view_dependencies):
-#   displayFieldPoolsV1  surgical_field_pools.view/_pools: 'patientPosition', 'fluid', the scene. Positive.
+#   displayFieldPoolsV1  surgical_field_pools.view/_pools: 'patientPosition', 'fluid', the scene.
+#                        When the hydrostatic law is declared, this builder also emits fluidBodiesV2,
+#                        which reads the law's body state and occupancy, so the shared builder runs.
 #   vesselLumenV1        surgical_vessel_lumen.view: 'vesselLumenV1' (cuts, lateral breaches), 'removed'
 #                        (_lost_wall_owners), 'deformation' and 'brainShiftV1' (_positions, active_map), and
 #                        'vascularGraphV1' only through surgical_vascular_graph.consequence_evidence(...)['segments'],
@@ -201,6 +204,8 @@ def build_view(base, engine, *, state_id, metrics=None, display):
     omit, reuse, memo = set(), {}, {}
     if keys is not None and static_same(prior, engine):
         omit = {name for name, reads in DEPENDS.items() if name in base.view and not keys.intersection(reads)}
+        if FLUID_LAW in engine.state:
+            omit.discard('displayFieldPoolsV1')
         omit.update(name for name in INDEPENDENT if name in base.view and keys <= independent_of(name, engine))
         if 'vesselLumenV1' in base.view and not keys.intersection(LUMEN_DEPENDS):
             if 'vascularGraphV1' not in keys:

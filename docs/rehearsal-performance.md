@@ -1301,6 +1301,12 @@ Rendering while the scope moves every frame: 82–83 fps, GPU 6.9–7.0 / 7.9–
   (before 8.80 / 13.48), 39.3 fps; i1680 8.81 / 10.99 ms, 38.2 fps (no earlier figure on that bundle). The march
   now ends once under 0.4 % of the light comes back; the 12 ms p95 is still exceeded on a1243.
 
+The live delta now keeps hydrostatic body records when an instrument moves without changing the liquid inventory.
+The body builder also reads occupancy and the law's ledger, so a delta under fluid law 2 rebuilds it even when
+the cell volumes match. Sparse face connectivity replaces the Python union loop for display pools.
+`RESECTIONLAB_REFERENCE_PATHS=field-pool-connectivity` selects the previous implementation. The two paths
+produce identical pool ordering, levels and volumes in the anisotropic-grid comparison. Neither writes engine state.
+
 ### EDEN1277 operative material queries on November 28
 
 Opening moves the scalp, bone flap and dura. The CUSA and suction need to

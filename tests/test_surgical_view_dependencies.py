@@ -5,7 +5,7 @@ import json
 import numpy as np
 import pytest
 
-from resectionlab import surgical_bridge
+from resectionlab import reference_paths, surgical_bridge
 from resectionlab import surgical_view_audit as audit, surgical_view_delta as view_delta
 from resectionlab.desktop_bridge import BridgeSession
 from resectionlab.surgical_engine import SurgicalEngine
@@ -98,6 +98,60 @@ def test_a_changed_input_rebuilds_the_field_and_an_unread_change_carries_it(real
             'operativeExposureV1', engine)
     finally:
         client.session.close()
+
+
+def test_hydrostatic_bodies_survive_a_delta_without_a_fluid_inventory_change(realism_package, tmp_path):
+    from resectionlab import surgical_fluid_hydrostatic as hydrostatic
+
+    client, engine = stepped(realism_package, tmp_path, 'hydrostatic-carry', [POSITION])
+    try:
+        engine = engine.fork()
+        result = engine.step({'slot': 'left', 'operation': 'configure', 'fluidLawRevision': 2})
+        assert result['status'] == 'accepted', result
+        display = surgical_bridge._with_display_fields
+        view = display(engine, engine.view(include_history=False))
+        assert {'displayFieldPoolsV1', 'fluidBodiesV2'} <= set(view)
+        base = view_delta.Base('token', 'case', 'episode', engine, None, view,
+                               engine.state['observations'], (), 0, {})
+        for spilled in (0, int(hydrostatic.SCALE)):
+            fork = engine.fork()
+            fork.state['travelMm'] += 1.
+            fork.state[hydrostatic.FIELD]['ledger']['spilledQ'] += spilled
+            assert fork.state['fluid'] == engine.state['fluid']
+            held, _, _, delta = view_delta.build_view(base, fork, state_id=fork.state_id, display=display)
+            fresh = display(fork, fork.view(include_history=False))
+            assert canonical(held['fluidBodiesV2']) == canonical(fresh['fluidBodiesV2'])
+            assert 'fluidBodiesV2' not in delta['removed']
+            assert ('fluidBodiesV2' in delta['changed']) == bool(spilled)
+    finally:
+        client.session.close()
+
+
+def test_display_pools_match_the_reference_connectivity_and_order(monkeypatch):
+    from types import SimpleNamespace
+
+    from resectionlab import surgical_field_pools as pools
+    from resectionlab.surgical_scene import SurgicalScene
+
+    shape = (5, 6, 7)
+    affine = np.diag([.7, 1.1, 1.3, 1.])
+    scene = SurgicalScene(np.zeros(shape, dtype=np.uint16), affine, [], {}, {})
+    position = {'preset': 'supine'}
+    # The end of a row and start of the next row are numerically adjacent
+    # but must remain separate pools. The first pool also has a top-height tie.
+    fluid = {str(np.ravel_multi_index(point, shape)): volume for point, volume in (
+        ((0, 0, 5), .1), ((0, 0, 6), .2), ((0, 1, 0), .1 + .2), ((4, 5, 6), .1 + .2),
+        ((1, 3, 2), .03), ((1, 4, 2), .1), ((2, 4, 2), .2), ((2, 4, 3), .7))}
+    rng = np.random.default_rng(603)
+    mask = rng.random(np.prod(shape)) < .45
+    random_fluid = {str(cell): float(amount) for cell, amount in zip(np.flatnonzero(mask), rng.random(mask.sum()))}
+    for inventory in (fluid, random_fluid):
+        engine = SimpleNamespace(scene=scene, state={'patientPosition': position, 'fluid': inventory})
+        monkeypatch.setattr(reference_paths, 'use_reference', lambda name: False)
+        candidate = pools._pools(engine)
+        monkeypatch.setattr(reference_paths, 'use_reference', lambda name: name == 'field-pool-connectivity')
+        assert json.dumps(candidate) == json.dumps(pools._pools(engine))
+        assert len(candidate['pools']) > 1
 
 
 def test_patches_and_removed_rows_rebuild_the_full_view_exactly():
