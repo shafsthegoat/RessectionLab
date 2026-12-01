@@ -1370,8 +1370,14 @@ The owner's drive holds the plan, raw states sampled by the live loop, stills, f
 `mixed-production-summary.json` contain the mixed-arm receipts. Each final run includes
 `frames/tip-clear-before.png`, `frames/tip-clear-after.png`, `frames/suction-before.png`,
 `frames/suction-after.png`, `frames/cusa-focused-app.png` and `suction.mp4`. The CUSA films are
-`steer-{1440,1050}-film/cusa.mp4`. These are the observed application receipts. Independent action replay is
-reported separately from them.
+`steer-{1440,1050}-film/cusa.mp4`.
+
+The wide-window receipt independently replayed from the saved action-1,726 checkpoint. All ten ordinary setup
+and withdrawal actions and 39 live quanta matched their recorded state IDs. All 26 completed instrument frames
+matched the engine's pose, removed cells and sub-sample count, and the recorded body IDs, levels and volumes
+at the renderer's reporting precision. The physical clock also matched at each quantum. The verified suffix
+ended at `sha256:745366ff5daf51754fadc0a7824c079a7332bf6eabeab4a150b37fc9123fbb59`. The endpoint and
+implementation fingerprint are in `steer-1440-final/action-oracle.json`.
 
 ```sh
 live="$HDD/qc/engine-continuation-20261201/live"
@@ -1387,6 +1393,15 @@ node desktop/scripts/summarize-live-practice.mjs "$live/steer-normal-repeat"
 
 Build the production renderer first. Use `--size 1050x720` and a fresh output directory for the compact run.
 Use `--stills` alone for timing with capture off during both gestures.
+
+Replay a captured gesture with the same source checkpoint. Supply `--source` if that file moved and
+`--profile-state` with a recorded state ID to profile the action ending there.
+
+```sh
+.venv/bin/python scripts/dev_job.py run --kind replay --name verify-steering --wait -- \
+  .venv/bin/python scripts/verify_live_manipulation.py "$live/steer-1440-final/live.json" \
+  --output "$live/steer-1440-final/action-oracle-repeat.json"
+```
 
 ### EDEN1277 operative material queries on November 28
 
