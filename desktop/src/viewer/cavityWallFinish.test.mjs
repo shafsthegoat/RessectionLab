@@ -155,3 +155,32 @@ test('resident clot reuse tracks the exact local stopped buckets and global stro
   const wet = evaluate(() => bleedingFilms(positions, activeChange, [0, -1, 0]));
   assert.deepEqual(wet, bleedingFilms(positions, activeChange, [0, -1, 0]));
 });
+
+test('a remeshed chunk only reuses vertices with exactly matching coordinates and stopped neighbors', () => {
+  const previous = new Float32Array([0, 0, 0, 30, 0, 0]);
+  const remeshed = new Float32Array([30, 0, 0, 0, 0, 0, .1, 0, 0]);
+  const nearby = {point: [0, 0, 0], active: false, rate: 0, stop: 1};
+  const far = {...nearby, point: [30, 0, 0]};
+  const down = [0, 0, -1], evaluate = createResidentWallFilmScope();
+  const count = (positions, sites) => {
+    let calls = 0;
+    const exp = Math.exp;
+    Math.exp = x => { calls++; return exp(x); };
+    try {
+      const result = evaluate(() => bleedingFilms(positions, sites, down, 1, 17));
+      return {...result, calls};
+    } finally {
+      Math.exp = exp;
+    }
+  };
+  const first = count(previous, [nearby, far]);
+  assert.equal(first.calls, 4);
+  structuredClone(first.clot, {transfer: [first.clot.buffer]});
+  const sites = [{...nearby, point: [.4, 0, 0]}, far];
+  const second = count(remeshed, sites);
+  assert.equal(second.calls, 4, 'recompute the moved and locally changed vertices only');
+  assert.deepEqual(second.clot, bleedingFilms(remeshed, sites, down).clot);
+  assert.equal(count(remeshed.slice(), sites).calls, 0, 'an identical remesh reuses all vertices');
+  evaluate.forget([17]);
+  assert.equal(count(remeshed.slice(), sites).calls, 6, 'a removed chunk leaves no reusable generation');
+});

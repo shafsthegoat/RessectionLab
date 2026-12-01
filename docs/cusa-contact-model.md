@@ -542,8 +542,10 @@ The source scene submits geometry and film inputs from the same accepted
 view together. The worker keeps resident positions for film-only updates.
 For an unchanged chunk it reuses the stopped-site film when the ordered
 stopped inputs in the contributing buckets and the strongest mark still
-match. It computes active wetness from the current recorded rates, pool
-levels and gravity. New and re-extracted chunks use their new positions.
+match. On re-extraction it can also reuse a stopped-film value for a vertex
+with identical position bits and identical contributing stopped inputs.
+New positions and locally changed inputs use the full calculation. Active
+wetness always uses the current recorded rates, pool levels and gravity.
 
 The first four shown cuts in the 1440 × 900 CTRL_1277 direct-manipulation
 receipt each rebuilt eight geometry chunks and refreshed films on 32
@@ -562,6 +564,15 @@ took 327 ms without the cache and 185.5–185.9 ms in two cached repeats.
 The later cached cuts took 188.7–234.3 ms. The triangle query increased
 first-cut attribute work by about 22–27 ms relative to the older vertex
 probe.
+
+In a further alternating comparison with registered pial triangles, the
+four cuts retained 82–84% of rebuilt vertex positions exactly. First-cut
+film time was 93.3 and 79.7 ms with the previous cache, then 63.2 and
+49.1 ms with vertex reuse. Complete first-cut worker and cloning time
+was 278.8 and 186.1 ms before reuse, and 175.8 and 168.0 ms with reuse.
+Later film times changed from 104–114 ms to 77–105 ms. Every worker
+packet matched the reference, including changed and removed chunk keys,
+geometry, clip values and both films.
 
 On the later production build, the 100 ms normal and compact live probes
 both completed carving and suction. The first settled cut measured 632.1 ms
@@ -582,7 +593,9 @@ diagnostic capture.
 The exact rows and paired receipts are in
 `qc/renderer-wall-speed-20261201/combined-admission/` on the HDD
 (`export-cut-rows.py`, `compare-worker.mjs`, `worker-ab-cached.json`,
-`worker-ab-cached-triangle-depth.json`, `diagnostic-1440/wall-timing-summary.json`).
+`worker-ab-cached-triangle-depth.json`, `worker-ab-vertices.json`,
+`diagnostic-1440/wall-timing-summary.json`). The vertex comparison uses
+`compare-worker.mjs` with `--vertices --triangle-depth`.
 
 ### Matched real-case comparison
 

@@ -146,7 +146,7 @@ export class FieldWallCore {
     const changed = u.changed.map(chunk => {
       const out = this.attributes(chunk);
       const f0 = performance.now();
-      const films = bleedingFilms(chunk.positions, this.sites, this.down, this.init.spacing);
+      const films = bleedingFilms(chunk.positions, this.sites, this.down, this.init.spacing, chunk.key);
       filmsMs += performance.now() - f0;
       return {...out, blood: films.blood, clot: films.clot};
     });
@@ -154,7 +154,9 @@ export class FieldWallCore {
     if (sitesChanged) {
       const f0 = performance.now(), done = new Set(changed.map(c => c.key));
       films = [];
-      for (const [key, chunk] of this.wall.chunks) if (!done.has(key)) films.push({key, ...bleedingFilms(chunk.positions, this.sites, this.down, this.init.spacing)});
+      for (const [key, chunk] of this.wall.chunks) if (!done.has(key)) {
+        films.push({key, ...bleedingFilms(chunk.positions, this.sites, this.down, this.init.spacing, key)});
+      }
       filmsMs += performance.now() - f0;
     }
     const t2 = performance.now();

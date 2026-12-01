@@ -108,20 +108,26 @@ type FilmInputs = {
   active: Map<number, number[]>; streaks: Map<number, number[]>; stopped: StoppedBuckets; strongest: number;
 };
 type ClotCache = {
-  mm: number; strongest: number; values: Float32Array; buckets: Map<number, StoppedSite[] | undefined>;
+  positions: Float32Array; mm: number; strongest: number; values: Float32Array;
+  buckets: Map<number, StoppedSite[] | undefined>;
 };
-type FilmScope = {inputs?: FilmInputs; chunks: WeakMap<Float32Array, ClotCache>};
+type FilmScope = {inputs?: FilmInputs; chunks: WeakMap<Float32Array, ClotCache>; latest: Map<number, ClotCache>};
 let residentFilmScope: FilmScope | undefined;
 
 /** The wall worker owns immutable chunk positions and film inputs. The ordinary synchronous renderer
  * can supply dynamic position buffers to bleedingFilms and does not use this cache. */
 export function createResidentWallFilmScope() {
-  const scope: FilmScope = {chunks: new WeakMap()};
-  return <T>(operation: () => T): T => {
+  const scope: FilmScope = {chunks: new WeakMap(), latest: new Map()};
+  const run = <T>(operation: () => T): T => {
     const previous = residentFilmScope;
     residentFilmScope = scope;
     try { return operation(); } finally { residentFilmScope = previous; }
   };
+  return Object.assign(run, {
+    forget(keys: Iterable<number>) {
+      for (const key of keys) scope.latest.delete(key);
+    },
+  });
 }
 
 /** Reach of the round film terms (mm): the wet-density Gaussian (σ 1.2 mm) is below 2·10⁻⁴ of its peak. */
@@ -173,23 +179,73 @@ function prepareFilmInputs(sites: readonly OozeSite[], down: readonly number[], 
   return {sites, down, mm, near, lateral, gravity, side, across, active, streaks, stopped, strongest};
 }
 
-function clotFilm(positions: Float32Array, inputs: FilmInputs, scope?: FilmScope) {
-  const {stopped, strongest, mm, near} = inputs;
-  const cached = scope?.chunks.get(positions);
-  if (cached && cached.mm === mm && cached.strongest === strongest &&
-      [...cached.buckets].every(([key, bucket]) => stopped.get(key) === bucket)) {
-    return cached.values.slice();
+/** A remesh may reorder vertices. Match all three Float32 words, including
+ * after a hash collision, before reusing any value from the previous chunk. */
+function previousClotVertex(positions: Float32Array, previous: Float32Array) {
+  const words = (p: Float32Array) => new Uint32Array(p.buffer, p.byteOffset, p.length);
+  const old = words(previous), current = words(positions);
+  const head = new Map<number, number>(), next = new Int32Array(previous.length / 3);
+  const key = (p: Uint32Array, i: number) =>
+    Math.imul(p[i], 73856093) ^ Math.imul(p[i + 1], 19349663) ^ Math.imul(p[i + 2], 83492791);
+  for (let i = 0; i < next.length; i++) {
+    const hash = key(old, 3 * i);
+    next[i] = head.get(hash) ?? -1;
+    head.set(hash, i);
   }
+  return (v: number) => {
+    const i = 3 * v;
+    for (let j = head.get(key(current, i)) ?? -1; j >= 0; j = next[j]) {
+      const k = 3 * j;
+      if (old[k] === current[i] && old[k + 1] === current[i + 1] && old[k + 2] === current[i + 2]) return j;
+    }
+    return -1;
+  };
+}
+
+const filmNeighbor = (center: number, dx: number, dy: number, dz: number) =>
+  center + (dx * FILM_BUCKET_STRIDE + dy) * FILM_BUCKET_STRIDE + dz;
+
+function clotFilm(positions: Float32Array, inputs: FilmInputs, scope?: FilmScope, chunkKey?: number) {
+  const {stopped, strongest, mm, near} = inputs;
+  const previous = chunkKey === undefined ? scope?.chunks.get(positions) : scope?.latest.get(chunkKey);
+  const cached = previous?.mm === mm && previous.strongest === strongest ? previous : undefined;
+  const sameBuckets = cached && [...cached.buckets].every(([key, bucket]) => stopped.get(key) === bucket);
+  if (sameBuckets && cached.positions === positions) return cached.values.slice();
   const clot = new Float32Array(positions.length / 3);
-  if (!stopped.size) return clot;
+  if (!stopped.size) {
+    if (chunkKey !== undefined) scope?.latest.delete(chunkKey);
+    return clot;
+  }
   const centers = new Set<number>();
+  const checked = new Map<number, boolean>();
+  const reusable = (center: number) => {
+    if (sameBuckets) return true;
+    if (!cached) return false;
+    const known = checked.get(center);
+    if (known !== undefined) return known;
+    let same = true;
+    search: for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      const key = filmNeighbor(center, dx, dy, dz);
+      if (cached.buckets.get(key) !== stopped.get(key)) { same = false; break search; }
+    }
+    checked.set(center, same);
+    return same;
+  };
+  const previousVertex = !cached ? undefined : cached.positions === positions
+    ? (v: number) => v : previousClotVertex(positions, cached.positions);
   for (let v = 0; v < clot.length; v++) {
     const x = positions[3 * v], y = positions[3 * v + 1], z = positions[3 * v + 2];
     const bx = Math.floor(x / near), by = Math.floor(y / near), bz = Math.floor(z / near);
-    if (scope) centers.add(filmKey3(bx, by, bz));
+    const center = filmKey3(bx, by, bz);
+    if (scope) centers.add(center);
+    const old = previousVertex?.(v) ?? -1;
+    if (cached && old >= 0 && reusable(center)) {
+      clot[v] = cached.values[old];
+      continue;
+    }
     let density = 0, dry = 0;
     for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
-      const bucket = stopped.get(filmKey3(bx + dx, by + dy, bz + dz));
+      const bucket = stopped.get(filmNeighbor(center, dx, dy, dz));
       if (!bucket) continue;
       for (const {point, mark} of bucket) {
         const a = (x - point[0]) * mm, b = (y - point[1]) * mm, c = (z - point[2]) * mm;
@@ -205,25 +261,30 @@ function clotFilm(positions: Float32Array, inputs: FilmInputs, scope?: FilmScope
     const buckets = new Map<number, StoppedSite[] | undefined>();
     for (const center of centers) {
       for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
-        const key = center + (dx * FILM_BUCKET_STRIDE + dy) * FILM_BUCKET_STRIDE + dz;
+        const key = filmNeighbor(center, dx, dy, dz);
         buckets.set(key, stopped.get(key));
       }
     }
     // The worker transfers the returned array, so keep a separate copy for later updates.
-    scope.chunks.set(positions, {mm, strongest, values: clot.slice(), buckets});
+    const entry = {positions, mm, strongest, values: clot.slice(), buckets};
+    if (chunkKey === undefined) scope.chunks.set(positions, entry);
+    else scope.latest.set(chunkKey, entry);
   }
   return clot;
 }
 
 /** Blood and clot films from recorded ooze sites. Active sites feed round spots, downhill streaks
  * and a diffuse sheen. Stopped sites feed the round clot term independently of gravity and flow. */
-export function bleedingFilms(positions: Float32Array, sites: readonly OozeSite[], down: readonly number[], mm = 1) {
-  const blood = new Float32Array(positions.length / 3);
-  if (!sites.length || !blood.length) return {blood, clot: new Float32Array(blood.length)};
-  const scope = residentFilmScope, inputs = prepareFilmInputs(sites, down, mm, scope?.inputs);
+export function bleedingFilms(positions: Float32Array, sites: readonly OozeSite[], down: readonly number[], mm = 1, chunkKey?: number) {
+  const blood = new Float32Array(positions.length / 3), scope = residentFilmScope;
+  if (!sites.length || !blood.length) {
+    if (chunkKey !== undefined) scope?.latest.delete(chunkKey);
+    return {blood, clot: new Float32Array(blood.length)};
+  }
+  const inputs = prepareFilmInputs(sites, down, mm, scope?.inputs);
   if (scope) scope.inputs = inputs;
   const {active, streaks, near, lateral, gravity, side, across} = inputs;
-  const clot = clotFilm(positions, inputs, scope);
+  const clot = clotFilm(positions, inputs, scope, chunkKey);
   if (!active.size) return {blood, clot};
   const seen = new Uint32Array(sites.length), list: number[] = [];
   for (let v = 0; v < blood.length; v++) {

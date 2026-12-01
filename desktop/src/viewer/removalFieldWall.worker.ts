@@ -17,6 +17,7 @@ self.onmessage = (event: MessageEvent<{type: 'init'; init: FieldCoreInit; timing
     }
     const startedAtEpochMs = recordTiming ? performance.timeOrigin + performance.now() : 0;
     const result = updateFilms(() => core!.update(message.change, message.force));
+    updateFilms.forget(result.removed);
     const transfer: ArrayBuffer[] = [];
     // Film-only updates read the positions of every resident chunk. Clone those positions in
     // postMessage so the worker can still read them after publishing the mesh.
