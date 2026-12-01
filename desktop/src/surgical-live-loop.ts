@@ -31,7 +31,7 @@ export interface LiveDisplayReceipt {status:'acknowledged'|'timeout'|'interrupte
 export interface LiveLoopSummary {schema:string;loopId:string;reason:string|null;outcome:SurgicalOutcome|null;stateId:string;
   quantumSeconds:number;realTime:boolean;quanta:LiveQuantum[];shown:LiveShown[];wallSeconds:number;simulatedSeconds:number;
   worldTicks:number;viewToken:string;idle?:Array<{afterQuantum:number;inputSeq:number;wallS:number;reason:string}>;gripNeutralized?:boolean;display?:LiveDisplayReceipt}
-export interface LiveLoopRequest {requestId:string;caseHash:string;expectedStateId?:string;expectedEpisodeId:string;viewBase:string;
+export interface LiveLoopRequest {requestId:string;caseHash:string;expectedStateId?:string;expectedEpisodeId:string;viewBase:string;pialPositionRanges?:true;
   practiceHistory:'selected';quantumSeconds:number;maxSeconds:number;intent:LiveIntent;seq:number;displayIntervalSeconds:number}
 export interface LiveInputRequest {loopId:string;seq?:number;intent?:LiveIntent;release?:true;ack?:string;stop?:string}
 export interface LiveEvent {id:string;event:string;live?:LiveLoopState}

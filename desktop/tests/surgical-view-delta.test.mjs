@@ -86,3 +86,23 @@ test('a patch with many ops into one container copies it once and stays exact (f
   assert.equal(out.keep,base.keep);assert.equal(JSON.stringify(base),frozen);
   assert.ok(ms<200,`patch took ${ms} ms`);
 });
+
+test('registered pial position edits rebuild the exact stream without changing the base',()=>{
+  const field='sourcePialBoundaryV1';
+  const source={schema:'resectionlab.source-pial-boundary.v1',positionsSha256:'positions',trianglesSha256:'triangles',
+    ownersSha256:'owners',positionsByVertexLE:'A'.repeat(24)};
+  const from=full();from.view[field]=source;
+  const merge=ranges=>{
+    const store=new SurgicalViewDeltaStore();store.accept(from,'','case');
+    const message={caseHash:'case',viewToken:'vd1:a:2',view:{stateId:'s2'},
+      viewDelta:{schema:VIEW_DELTA_SCHEMA,base:from.viewToken,changed:['stateId',field],removed:[],ledgers:{},carried:[],pialPositionRanges:ranges}};
+    return store.accept(message,from.viewToken,'case').view[field];
+  };
+  const rebuilt=merge({length:24,edits:[[4,'BBCC'],[20,'DD==']]});
+  assert.deepEqual(rebuilt,{...source,positionsByVertexLE:'AAAABBCC'+'A'.repeat(12)+'DD=='});
+  assert.equal(source.positionsByVertexLE,'A'.repeat(24));
+  for(const ranges of [{length:16,edits:[[4,'BBCC']]},{length:24,edits:[[4,'AA=+']]},
+    {length:24,edits:[[4,'BBCC'],[4,'DDDD']]},{length:24,edits:[[22,'AAAA']]},{length:24,edits:[[4,'AA==']]}]){
+    assert.throws(()=>merge(ranges),/LIVE_VIEW_DELTA_INVALID/);
+  }
+});

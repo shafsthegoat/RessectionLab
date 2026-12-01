@@ -545,6 +545,14 @@ to the source mesh. The renderer keeps separate rest coordinates for cavity
 clipping and applies that mesh motion once. The pia continues to carry source
 owners for picking, while the cavity wall follows the declared removal field.
 
+The desktop can request `pialPositionRanges` when it already holds a live
+view token. For a sparse change with identical mesh bindings and stream
+length, the sidecar sends only the changed spans of the encoded positions.
+The desktop reconstructs the complete position packet against that token
+before using it. A reconnect, a changed binding or a dense update supplies
+the full field. `RESECTIONLAB_REFERENCE_PATHS=view-pial-position-ranges`
+selects full-field delivery for comparisons.
+
 On the CTRL_1277 rehearsal, capsule probes hit all 50 sampled pial triangle
 centroids near the dural window, at rest and after a 0.354 mm imposed local
 displacement. Probes 0.25 mm outward reported 18 contacts with the raster and

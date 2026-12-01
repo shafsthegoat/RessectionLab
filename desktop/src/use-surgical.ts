@@ -163,6 +163,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const viewBase=selectedPracticeHistory?viewDeltas.current.base(command,c.source.caseHash):undefined;
       let next=await c.api.surgicalRehearsal({caseHash:c.source.caseHash,command,...(!prefixCommand(command)?{expectedStateId:backendResult.current?.view.stateId}:{}),...requestExtra,...(request.cancel?{requestId:request.id}:{}),
         ...(selectedPracticeHistory?{practiceHistory:'selected' as const}:{}),...(viewBase!==undefined?{viewBase}:{}),
+        ...(command==='step'&&viewBase?{pialPositionRanges:true as const}:{}),
         ...(command==='seekFrame'?{timelineToken,viewFieldTokens:timelineStream.current.fieldTokens(c.source.caseHash,branchId,timelineToken)}:{})});
       const receivedAt=performance.now();
       if(token!==generation.current||!current.current.enabled||current.current.source!==c.source)return false;
@@ -267,7 +268,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     let summary:LiveLoopSummary|null=null;
     try{
       summary=await api.surgicalLiveLoop({requestId:run.id,caseHash:source.caseHash,expectedStateId:backendResult.current?.view.stateId,
-        expectedEpisodeId:r.practiceEpisode.episodeId,viewBase:viewDeltas.current.base('step',source.caseHash)??'',practiceHistory:'selected',
+        expectedEpisodeId:r.practiceEpisode.episodeId,viewBase:viewDeltas.current.base('step',source.caseHash)??'',pialPositionRanges:true,practiceHistory:'selected',
         quantumSeconds:options.quantumSeconds??liveLoopQuantumSeconds,maxSeconds:options.maxSeconds??liveLoopMaxSeconds,intent,seq:1,
         displayIntervalSeconds:options.displayIntervalSeconds??liveLoopDisplayIntervalSeconds});
     }catch(cause){if(ownsLiveRun(run))setError(String(cause));}

@@ -2145,11 +2145,13 @@ class BridgeRuntime:
                     request.rehearsal_timing = RequestTiming.for_operation(request_id, operation, copied_args)
                 if operation == "surgicalLiveLoop":
                     from .surgical_live_loop import LiveLoop
-                    _keys(copied_args, {"caseHash", "expectedStateId", "expectedEpisodeId", "viewBase", "practiceHistory",
+                    _keys(copied_args, {"caseHash", "expectedStateId", "expectedEpisodeId", "viewBase", "practiceHistory", "pialPositionRanges",
                                         "quantumSeconds", "maxSeconds", "intent", "seq", "realTime", "script",
                                         "displayIntervalSeconds"})
                     if copied_args.get("practiceHistory") != "selected" or not isinstance(copied_args.get("expectedEpisodeId"), str):
                         raise BridgeError("INVALID_ARGUMENT", "A live loop runs on an indexed practice episode")
+                    if "pialPositionRanges" in copied_args and type(copied_args["pialPositionRanges"]) is not bool:
+                        raise BridgeError("INVALID_ARGUMENT", "Invalid pial position range capability")
                     loop = LiveLoop(request_id, quantum=copied_args.get("quantumSeconds", 0.05),
                                     max_seconds=copied_args.get("maxSeconds", 8.0), intent=copied_args.get("intent"),
                                     seq=copied_args.get("seq", 0), real_time=copied_args.get("realTime", True) is not False,

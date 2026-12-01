@@ -11,7 +11,8 @@ export const VIEW_DELTA_COMMANDS=new Set(['step','practice','resumeSavedState','
 export type SurgicalViewPatchOp=[(string|number)[],unknown]|[(string|number)[]];
 export interface SurgicalViewDelta {schema:string;base:string;changed:string[];removed:string[];
   ledgers:Record<string,{from:number}>;carried:string[];timeline?:{from:number};removedCells?:{added:number[];dropped:number[]};
-  patches?:Record<string,SurgicalViewPatchOp[]>;removalFieldV1Changed?:number[]}
+  patches?:Record<string,SurgicalViewPatchOp[]>;removalFieldV1Changed?:number[];
+  pialPositionRanges?:{length:number;edits:[number,string][]}}
 export interface SurgicalViewChange {base:SurgicalView;changed:readonly string[]}
 
 const changes=new WeakMap<SurgicalView,SurgicalViewChange>();
@@ -66,6 +67,35 @@ export function applyViewPatch(value:unknown,ops:unknown,label:string):unknown {
   return root[''];
 }
 
+function applyPialRanges(packet: unknown, ranges: NonNullable<SurgicalViewDelta['pialPositionRanges']>) {
+  const base = packet as Record<string, unknown> | undefined;
+  const encoded = base?.positionsByVertexLE;
+  const bindings = ['positionsSha256', 'trianglesSha256', 'ownersSha256'];
+  if (base?.schema !== 'resectionlab.source-pial-boundary.v1' || typeof encoded !== 'string' ||
+      encoded.length % 4 || !bindings.every(key => typeof base[key] === 'string' && base[key]) ||
+      ranges?.length !== encoded.length || !Array.isArray(ranges.edits) || !ranges.edits.length) {
+    return fail('pial position range base');
+  }
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const edit of ranges.edits) {
+    if (!Array.isArray(edit) || edit.length !== 2) return fail('pial position range edit');
+    const [offset, replacement] = edit;
+    if (!Number.isSafeInteger(offset) || offset < cursor || offset % 4 || typeof replacement !== 'string' ||
+        !replacement.length || replacement.length % 4 || offset + replacement.length > encoded.length) {
+      return fail('pial position range bounds');
+    }
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(replacement) ||
+        (replacement.includes('=') && offset + replacement.length !== encoded.length)) {
+      return fail('pial position range encoding');
+    }
+    parts.push(encoded.slice(cursor, offset), replacement);
+    cursor = offset + replacement.length;
+  }
+  parts.push(encoded.slice(cursor));
+  return {...base, positionsByVertexLE: parts.join('')};
+}
+
 export class SurgicalViewDeltaStore {
   private held:{token:string;caseHash:string;response:Wire}|null=null;
   /** The viewBase a request of `command` names, or undefined when the command takes none. */
@@ -88,7 +118,15 @@ export class SurgicalViewDeltaStore {
       for(const name of names(delta.removed,'removed'))delete view[name];
       const changed=names(delta.changed,'changed');
       const patches=delta.patches??{};
+      const pial='sourcePialBoundaryV1';
+      if(delta.pialPositionRanges!==undefined&&(!changed.includes(pial)||delta.removed.includes(pial)||
+          Object.hasOwn(sentView,pial)||Object.hasOwn(patches,pial)||Object.hasOwn(delta.ledgers??{},pial)))
+        return fail('ambiguous pial position ranges');
       for(const name of changed){
+        if(name===pial&&delta.pialPositionRanges!==undefined){
+          view[name]=applyPialRanges(baseView[name],delta.pialPositionRanges);
+          continue;
+        }
         if(Object.hasOwn(patches,name)){
           if(Object.hasOwn(sentView,name)||!Object.hasOwn(baseView,name))fail('patch base '+name);
           view[name]=applyViewPatch(baseView[name],patches[name],name);

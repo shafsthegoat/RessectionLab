@@ -545,6 +545,8 @@ class LiveLoop:
             step_args = {'caseHash': identity, 'command': 'step', 'expectedStateId': state_id,
                          'expectedEpisodeId': episode, 'practiceHistory': 'selected', 'viewBase': token,
                          'action': action}
+            if args.get('pialPositionRanges') is True:
+                step_args['pialPositionRanges'] = True
             before, _ = _clock_state(engine)
             started, started_epoch_ms = self.clock(), time.time() * 1000
             request = make_request(index)

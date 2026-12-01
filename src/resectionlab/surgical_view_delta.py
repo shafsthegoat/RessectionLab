@@ -213,7 +213,39 @@ def in_lineage(session, ancestor, head):
             and any(engine is ancestor for engine in lineage))
 
 
-def build_view(base, engine, *, state_id, metrics=None, display):
+def _pial_position_ranges(before, after):
+    """Changed runs in the fixed-width base64 stream on the same registered mesh."""
+    field = 'positionsByVertexLE'
+    if (type(before) is not dict or type(after) is not dict or before.keys() != after.keys()
+            or before.get('schema') != 'resectionlab.source-pial-boundary.v1'
+            or any(not isinstance(before.get(key), str) or not before[key]
+                   for key in ('positionsSha256', 'trianglesSha256', 'ownersSha256'))
+            or any(before[key] != after[key] for key in before if key != field)):
+        return None
+    old, new = before.get(field), after.get(field)
+    if (type(old) is not str or type(new) is not str or len(new) < 4096
+            or len(new) % 4 or len(old) != len(new)):
+        return None
+    runs = []
+    open_start = None
+    changed_chars = 0
+    for offset in range(0, len(new), 512):
+        end = min(offset + 512, len(new))
+        if old[offset:end] != new[offset:end]:
+            changed_chars += end - offset
+            if changed_chars + 32 * len(runs) >= len(new) // 2:
+                return None
+            if open_start is None:
+                open_start = offset
+        elif open_start is not None:
+            runs.append([open_start, new[open_start:offset]])
+            open_start = None
+    if open_start is not None:
+        runs.append([open_start, new[open_start:]])
+    return {'length': len(new), 'edits': runs} if runs else None
+
+
+def build_view(base, engine, *, state_id, metrics=None, display, pial_position_ranges=False):
     """The full view (as the client will hold it) and the delta view and its descriptor.
 
     ``display(engine, view, carried)`` adds the bridge's display fields to ``view`` (fields named in
@@ -254,11 +286,17 @@ def build_view(base, engine, *, state_id, metrics=None, display):
     changed = ['stateId']
     sent = {'stateId': full['stateId']}
     patches = {}
+    pial_ranges = None
     for name, value in full.items():
         if name in ('stateId', 'history', 'observations') or name in carried:
             continue
         if name not in base.view or not _same(value, base.view[name]):
             changed.append(name)
+            if (name == 'sourcePialBoundaryV1' and pial_position_ranges
+                    and not reference_paths.use_reference('view-pial-position-ranges')):
+                pial_ranges = _pial_position_ranges(base.view.get(name), value)
+                if pial_ranges is not None:
+                    continue
             patch = _patch_for(name, base.view.get(name, _MISSING), value)
             if patch is None:
                 sent[name] = value
@@ -276,6 +314,8 @@ def build_view(base, engine, *, state_id, metrics=None, display):
         changed.append('observations')
         sent['observations'] = full['observations']
     extra = {}
+    if pial_ranges is not None:
+        extra['pialPositionRanges'] = pial_ranges
     if 'removed' in sent and isinstance(base.view.get('removed'), list):
         # Requested by the viewer (render-geometry DELTA-REQUESTS 3): the cells added to and dropped from
         # ``removed`` since the base, exact set differences of the two lists.

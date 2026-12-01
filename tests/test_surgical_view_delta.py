@@ -276,3 +276,45 @@ def test_omitted_view_fields_leave_every_other_field_identical(realism_package, 
         assert {name: full[name] for name in part} == part
     finally:
         client.session.close()
+
+
+def test_registered_pial_ranges_keep_the_complete_source_binding_and_exact_allowed_bytes(monkeypatch):
+    from resectionlab.surgical_view_delta import _pial_position_ranges
+
+    packet = {'schema': 'resectionlab.source-pial-boundary.v1', 'positionsSha256': 'p',
+              'trianglesSha256': 't', 'ownersSha256': 'o', 'positionsByVertexLE': 'A' * 8196}
+    value = packet['positionsByVertexLE']
+    edited = value[:1022] + 'ZZZZ' + value[1026:-4] + 'AAA='
+    patch = _pial_position_ranges(packet, {**packet, 'positionsByVertexLE': edited})
+    assert patch['length'] == len(value)
+    assert [offset for offset, _ in patch['edits']] == [512, 8192]
+    restored = list(value)
+    for offset, chars in patch['edits']:
+        restored[offset:offset + len(chars)] = chars
+    assert ''.join(restored) == edited
+    for replacement in ({'ownersSha256': 'changed', 'positionsByVertexLE': edited},
+                        {'positionsByVertexLE': edited[:-4]}, {'positionsByVertexLE': 'Z' * len(value)}):
+        assert _pial_position_ranges(packet, {**packet, **replacement}) is None
+    without_binding = {key: item for key, item in packet.items() if key != 'ownersSha256'}
+    assert _pial_position_ranges(without_binding, {**without_binding, 'positionsByVertexLE': edited}) is None
+
+    class BoundView:
+        state = {'observations': []}
+
+        def view(self, **kwargs):
+            return {'stateId': kwargs['_state_id'], 'observations': [],
+                    'sourcePialBoundaryV1': {**packet, 'positionsByVertexLE': edited}}
+
+    engine = BoundView()
+    field = 'sourcePialBoundaryV1'
+    base = view_delta.Base('token', 'case', 'episode', object(), object(), {field: packet}, [], [], 0, {})
+    for negotiated, reference in [(True, False), (False, False), (True, True)]:
+        monkeypatch.setattr(view_delta.reference_paths, 'use_reference', lambda name: reference)
+        held, _, sent, description = view_delta.build_view(
+            base, engine, state_id='next', display=lambda *args: None, pial_position_ranges=negotiated)
+        assert held[field]['positionsByVertexLE'] == edited
+        assert field in description['changed']
+        if negotiated and not reference:
+            assert description['pialPositionRanges'] == patch and field not in sent
+        else:
+            assert 'pialPositionRanges' not in description and sent[field] == held[field]

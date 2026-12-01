@@ -607,7 +607,7 @@ def _live_reply(session, result, delta, base, *, identity, record, engine, case,
         result['viewDelta'] = {'schema': view_delta.SCHEMA, 'base': base.token, 'changed': delta['changed'],
                                'removed': delta['removed'], 'ledgers': delta['ledgers'], 'carried': carried,
                                **{name: delta[name] for name in ('timeline', 'removedCells', 'patches',
-                                                                  'removalFieldV1Changed') if name in delta}}
+                                                                  'removalFieldV1Changed', 'pialPositionRanges') if name in delta}}
     view_delta.remember(session, result, identity=identity, episode=record['branchId'], engine=engine, case=case,
                         held_view=held, observations=observations, timeline=timeline, position=record['position'],
                         top=top, keys=delta.get('memo') if delta is not None else None)
@@ -1001,6 +1001,10 @@ def _dispatch(session, operation, args, request, progress):
     if args.get('command') in {'step', 'practice', 'resumeSavedState', 'inspect'}:
         # The live view delta (surgical_view_delta): a client that sends it receives tokened replies.
         argument_keys.add('viewBase')
+    if args.get('command') == 'step':
+        argument_keys.add('pialPositionRanges')
+        if 'pialPositionRanges' in args and type(args['pialPositionRanges']) is not bool:
+            raise ValueError('Invalid pial position range capability')
     stepping_declaration = _stepping_declaration(args) if args.get('command') in {'practice', 'resumeSavedState'} else None
     removal_declaration = (_removal_field_declaration(args, stepping_declaration)
                            if args.get('command') in {'practice', 'resumeSavedState'} else None)
@@ -2056,7 +2060,7 @@ def _dispatch(session, operation, args, request, progress):
             held_view, _, shown_view, live_delta = view_delta.build_view(
                 live_base, engine, state_id=verified_display_state_id,
                 metrics=copy.deepcopy(stepped_metrics) if stepped_metrics is not None else None,
-                display=_with_display_fields)
+                display=_with_display_fields, pial_position_ranges=args.get('pialPositionRanges') is True)
             shown_timeline = record['timeline'][record['branchId']]
             tail = view_delta.timeline_rows(live_base, shown_timeline, record['position'], _practice_timeline)
             if tail is None:
