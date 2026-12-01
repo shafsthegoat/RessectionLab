@@ -313,7 +313,31 @@ def _settled_rows(rows, affected, moving):
     return merged
 
 
-def _sparse_projection(engine, surface, shift, field):
+class _PackedMotion:
+    """Owned moved rows. Rest rows stay bound to the shared source surface."""
+    __slots__ = ('vertices', 'ijk', 'xyz', 'bound')
+
+    def __init__(self, vertices, ijk, xyz, bound):
+        for rows in (vertices, ijk, xyz):
+            rows.setflags(write=False)
+        self.vertices, self.ijk, self.xyz, self.bound = vertices, ijk, xyz, bound
+
+    def faces(self, surface, indices):
+        points = surface.rest[indices]
+        positions = np.searchsorted(self.vertices, indices)
+        present = positions < len(self.vertices)
+        present[present] = self.vertices[positions[present]] == indices[present]
+        points[present] = self.xyz[positions[present]]
+        return points
+
+    def materialize(self, surface):
+        xyz, ijk = surface.rest.copy(), surface.ijk.copy()
+        xyz[self.vertices] = self.xyz
+        ijk[self.vertices] = self.ijk
+        return xyz, ijk, self.vertices.copy(), self.bound
+
+
+def _sparse_projection(engine, surface, shift, field, *, packed=False):
     xyz, ijk = surface.rest, surface.ijk
     if not len(surface.motion_cells) or not (field or shift is not None):
         return xyz, ijk, np.empty(0, dtype=int), 0.
@@ -372,15 +396,22 @@ def _sparse_projection(engine, surface, shift, field):
         vertices, new = vertices[mask], new[mask]
     if not len(vertices):
         return xyz, ijk, vertices, 0.
+    scene = engine.scene
+    if packed:
+        # `new` has the same contiguous float32 rows in the same order as
+        # the dense IJK gather. Keep the original full-size affine product.
+        moved_xyz = new @ scene.affine[:3, :3].T
+        moved_xyz += scene.affine[:3, 3]
+        bound = float(np.linalg.norm(moved_xyz - surface.rest[vertices], axis=1).max())
+        return _PackedMotion(vertices, new, moved_xyz, bound)
     xyz, ijk = xyz.copy(), ijk.copy()
     ijk[vertices] = new
-    scene = engine.scene
     xyz[vertices] = ijk[vertices] @ scene.affine[:3, :3].T + scene.affine[:3, 3]
     bound = float(np.linalg.norm(xyz[vertices] - surface.rest[vertices], axis=1).max())
     return xyz, ijk, vertices, bound
 
 
-def _motion(engine, surface):
+def _motion_result(engine, surface):
     from .surgical_brain_shift import active_map
     from .surgical_exposure_geometry import local_deformation
     shift = active_map(engine)
@@ -396,22 +427,33 @@ def _motion(engine, surface):
             # An exploratory caller may supply NumPy vectors instead of the
             # engine's JSON lists. Recompute when equality is ambiguous.
             pass
-    result = _sparse_projection(engine, surface, shift, field)
+    packed = shift is not None and not reference_paths.use_reference('pial-packed-frame')
+    result = _sparse_projection(engine, surface, shift, field, packed=packed)
     engine._source_pial_sparse_motion = shift, {cell: list(delta) for cell, delta in field.items()}, result
     return result
+
+
+def _motion(engine, surface):
+    """Materialized motion for differential verification."""
+    projection = _motion_result(engine, surface)
+    return projection.materialize(surface) if isinstance(projection, _PackedMotion) else projection
 
 
 def view(engine):
     """Sparse absolute float32 voxel positions of the authoritative pial vertices."""
     surface = _surface(engine.scene)
-    projection = _motion(engine, surface)
+    projection = _motion_result(engine, surface)
     cached = getattr(engine, '_source_pial_view', None)
     if cached is not None and cached[0] is projection:
         return cached[1].copy()
-    _, ijk, changed, _ = projection
+    if isinstance(projection, _PackedMotion):
+        voxels, changed = projection.ijk, projection.vertices
+    else:
+        _, ijk, changed, _ = projection
+        voxels = ijk[changed]
     motion = np.empty((len(changed), 4), dtype='<u4')
     motion[:, 0] = changed
-    motion[:, 1:] = ijk[changed].view('<u4')
+    motion[:, 1:] = voxels.view('<u4')
     # The same content can be admitted on a new tool state; no state id is
     # needed for the immutable, atomic view field and its per-scene binding.
     result = {'schema': SCHEMA, 'positionsSha256': engine.state[PROPERTY]['digests']['positions'],
@@ -485,7 +527,9 @@ def refine_contacts(engine, a, b, radius, contacts, cover=None):
     """Refine only supported intact pia, preserving deep and protected membership."""
     scene = engine.scene
     surface = _surface(scene)
-    xyz, _, _, shift_bound = _motion(engine, surface)
+    projection = _motion_result(engine, surface)
+    packed = isinstance(projection, _PackedMotion)
+    shift_bound = projection.bound if packed else projection[3]
     a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
     labels = scene.labels.ravel()
     pial_contacts = {cell for cell in contacts if int(labels[cell]) in surface.regions}
@@ -495,7 +539,7 @@ def refine_contacts(engine, a, b, radius, contacts, cover=None):
     if not len(indices):
         return contacts
     faces = surface.faces[indices]
-    triangles = xyz[faces]
+    triangles = projection.faces(surface, faces) if packed else projection[0][faces]
     distances, _, closest = _triangle_distances(a, b, triangles, with_points=True)
     trusted = surface.trusted[indices]
     # The old and edited walls meet here. Preserve their own contact laws in

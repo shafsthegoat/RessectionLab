@@ -198,6 +198,36 @@ def test_settled_merge_matches_contact_and_packet_when_local_motion_reverts_shif
         assert at(engine, 5.2, []) == contact
 
 
+def test_packed_frame_preserves_affine_projection_and_isolates_materialized_arrays(monkeypatch):
+    engine, _ = prepare()
+    surface = pial._surface(engine.scene)
+
+    class Shift:
+        def displacement_mm(self, cells):
+            return np.tile([.03, -.05, .125], (len(cells), 1))
+
+    shift = Shift()
+    monkeypatch.setattr(surgical_brain_shift, 'active_map', lambda _: shift)
+    engine.state['deformation'] = {str(int(cell)): [-.03, .05, -.125] for cell in surface.motion_cells[::2]}
+    reference = SimpleNamespace(scene=engine.scene, state=dict(engine.state), _protected_ids=engine._protected_ids)
+    with monkeypatch.context() as patch:
+        patch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'pial-packed-frame'}))
+        expected = pial._motion(reference, surface)
+        packet = pial.view(reference)
+        contact = at(reference, 5.2, [])
+
+    packed = pial._motion_result(engine, surface)
+    assert isinstance(packed, pial._PackedMotion)
+    actual = pial._motion(engine, surface)
+    assert tuple(value.tobytes() for value in actual[:3]) == tuple(value.tobytes() for value in expected[:3])
+    assert actual[3].hex() == expected[3].hex()
+    for array in actual[:3]:
+        array.fill(0)
+    assert packed.faces(surface, surface.faces).tobytes() == expected[0][surface.faces].tobytes()
+    assert pial.view(engine) == packet
+    assert at(engine, 5.2, []) == contact
+
+
 def test_rounding_tie_reuses_the_full_projection(monkeypatch):
     engine, _ = prepare()
     surface = pial._surface(engine.scene)
