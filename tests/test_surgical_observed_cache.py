@@ -147,6 +147,18 @@ def test_loaded_producer_defaults_and_constants_invalidate_cache_identity(tmp_pa
     with pytest.raises(ImplementationChanged): token.check()
 
 
+def test_observed_identity_distinguishes_nonfinite_defaults_from_ordinary_values(monkeypatch):
+    from resectionlab.surgical_craniotomy import _number
+
+    fingerprints = set()
+    for default in (float('inf'), -float('inf'), float('nan'), 'inf', ['float64', '7ff0000000000000']):
+        monkeypatch.setattr(_number, '__defaults__', (default,))
+        fingerprint = observed_implementation_fingerprint()
+        assert fingerprint is not None
+        fingerprints.add(fingerprint)
+    assert len(fingerprints) == 5
+
+
 def test_budget_unavailable_is_cache_miss_and_fallback_remains_exact(tmp_path):
     engine=episode(); cache=SurgicalFrameCache(directory=tmp_path,max_disk_bytes=1024)
     replay=SurgicalReplayCache(); token=cache.admit(engine,engine.snapshot(),replay)
