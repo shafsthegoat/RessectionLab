@@ -18,6 +18,10 @@ export function cusaContactModel(view: View): Model | null {
     ?? declaredModel(view, 'cusaV3', 'resectionlab.cusa-contact.v3');
 }
 
+export function suctionGripAvailable(view: View, slot: string): boolean {
+  return view?.slots[slot]?.instrument === 'frazier_suction' && !!declaredModel(view, 'suctionTractionV1', SUCTION_TRACTION_SCHEMA);
+}
+
 export function aspirationParameterSpecs(view: View, instrument: string | undefined): Record<string, ParameterSpec> {
   if (instrument === 'frazier_suction') {
     const vacuum = declaredModel(view, 'suctionTractionV1', SUCTION_TRACTION_SCHEMA)?.profile.defaultAspiration;

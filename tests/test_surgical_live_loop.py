@@ -486,3 +486,162 @@ def test_steering_preserves_the_integer_revision_of_a_frazier_apply():
         outcomes.append(engine.step(action))
     assert all(outcome['status'] == 'accepted' for outcome in outcomes)
     assert any(event['kind'] == 'suction_hold_created' for outcome in outcomes for event in outcome['events'])
+
+
+@pytest.fixture
+def grip_client(tmp_path, monkeypatch):
+    from resectionlab import surgical_practice
+    from resectionlab.core import CaseData, SourceRef
+    from resectionlab.imaging import save_case
+    from resectionlab.surgical_scene import from_case
+    from test_surgical_suction_traction import engage, run, scene
+
+    coupon = scene()
+    case = CaseData(case_id='frazier-live-control', mri=coupon.labels.astype('float32'), affine=coupon.affine,
+                    frame='RAS+', compartments={row['name']: coupon.labels == row['id'] for row in coupon.regions},
+                    source_refs=(SourceRef(source_id='frazier-live-control', uri='synthetic://resectionlab/frazier-live-control',
+                                           native_frame='RAS+', license='CC0-1.0', provenance='simulated'),),
+                    metadata={'surgical_properties': coupon.properties})
+    engine = SurgicalEngine(from_case(case, coupon.regions))
+    run(engine, [{'slot': 'left', 'operation': 'configure', 'clockRevision': 1, 'steppingRevision': 2, 'worldClockHz': 40},
+                 *engage(1.), {'slot': 'left', 'operation': 'deactivate', 'duration': .1}])
+    record = {'mapping': coupon.regions, 'branchId': 'base', 'position': len(engine.actions),
+              'branches': {'base': engine.snapshot()}, 'parents': {'base': None}}
+    monkeypatch.setitem(surgical_practice.CONTROLS, case.semantic_hash,
+                        (engine.scene.identity, surgical_practice.model_hash(record['branches']['base'])))
+    package = tmp_path / 'grip.ressectionlab'
+    save_case(case, package, artifacts={'surgical_toolbox': record})
+    client = open_client(package, tmp_path / 'grip-cache')
+    try:
+        yield client
+    finally:
+        client.session.close()
+
+
+def grip_intent(client):
+    from resectionlab.surgical_suction_traction import SHIFT_REVISION_PARAMETER
+
+    hand = client.held['view']['slots']['left']
+    x, y, z = hand['position']
+    return steer([x, y, z - .5], hand['quaternion'], kind='grip', slot='left', speedMmPerSecond=1.25,
+                 parameters={'aspiration': 1., SHIFT_REVISION_PARAMETER: 1})
+
+
+def test_grip_deforms_tissue_and_records_deactivation_before_save_and_reopen(grip_client, tmp_path):
+    client = grip_client
+    summary, display = run_loop(client, [{'quantum': 0, 'seq': 1, 'intent': grip_intent(client)},
+                                         {'quantum': 5, 'seq': 2, 'intent': None}], quantum=.1)
+    assert summary['reason'] == 'Hold released.' and summary['gripNeutralized']
+    assert [row['operation'] for row in summary['quanta']] == ['activate', 'move', 'move', 'move', 'move', 'deactivate']
+    assert all(row['neutralCheckMs'] > 0 for row in summary['quanta'][:-1])
+    engine = client.session.surgical_sessions[client.case_hash][1]
+    history = engine.history[-6:]
+    assert any(event['kind'] == 'suction_hold_created' for event in history[0]['events'])
+    assert any(event['kind'] == 'suction_hold_released' and event['reason'] == 'vacuum-off' for event in history[-1]['events'])
+    moves = [event for row in history[1:5] for event in row['events'] if event['kind'] == 'tissue_reaction_estimate']
+    assert len(moves) == 4 and max(event['magnitudeN'] for event in moves) > .001
+    assert live_loop._neutral_grip(engine, 'left') and not client.held['view']['slots']['left']['active']
+    assert display.shown[-1]['operation'] == 'deactivate' and client.held['view']['stateId'] == summary['stateId']
+    saved = tmp_path / 'grip-child.ressectionlab'
+    request(client.session, 'saveCase', caseHash=client.case_hash, path=str(saved))
+    fresh = BridgeSession(tmp_path / 'grip-fresh')
+    try:
+        h = request(fresh, 'loadCase', path=str(saved))['caseHash']
+        reopened = request(fresh, 'surgicalRehearsal', caseHash=h, command='inspect', practiceHistory='selected')
+        assert reopened['view']['stateId'] == summary['stateId']
+        assert live_loop._neutral_grip(fresh.surgical_sessions[h][1], 'left')
+    finally:
+        fresh.close()
+
+
+def test_grip_refuses_a_proposed_pose_without_checked_release_and_neutralizes_the_prior_pose(grip_client, monkeypatch):
+    client = grip_client
+    before_z = client.held['view']['slots']['left']['position'][2]
+    validate = SurgicalEngine._validate
+
+    def reject_unsafe_release(engine, action):
+        if action['operation'] == 'deactivate' and engine.state['slots']['left']['position'][2] < before_z - .05:
+            raise ValueError('SHAFT_COLLISION_AFTER_RELEASE')
+        return validate(engine, action)
+
+    monkeypatch.setattr(SurgicalEngine, '_validate', reject_unsafe_release)
+    summary, _ = run_loop(client, [{'quantum': 0, 'seq': 1, 'intent': grip_intent(client)}], quantum=.1)
+    assert summary['gripNeutralized'] and 'SHAFT_COLLISION_AFTER_RELEASE' in summary['reason']
+    assert [row['operation'] for row in summary['quanta']] == ['activate', 'deactivate']
+    assert client.held['view']['slots']['left']['position'][2] == before_z
+
+
+def test_grip_lease_cannot_be_renewed_by_old_or_other_hand_input(grip_client):
+    client = grip_client
+    intent = grip_intent(client)
+    elapsed = [0.]
+    loop = live_loop.LiveLoop('test-grip', quantum=.1, max_seconds=1., seq=1, intent=intent,
+                             clock=lambda: time.monotonic() + elapsed[0])
+    display = Display(client)
+    display.loop = loop
+
+    def emit(payload):
+        display.emit(payload)
+        assert loop.post(ack=payload['reply']['viewToken'])
+        if payload['operation'] == 'activate':
+            assert not loop.post(seq=2, intent={**intent, 'slot': 'right'})
+            assert not loop.post(seq=1, intent=None)
+            elapsed[0] += live_loop.GRIP_LEASE_S + .01
+            assert not loop.post(seq=2, intent=intent)
+
+    held = client.held
+    args = {'caseHash': client.case_hash, 'expectedStateId': held['view']['stateId'], 'expectedEpisodeId': held['branchId'],
+            'practiceHistory': 'selected', 'viewBase': held['viewToken']}
+    summary = loop.run(client.session, args, display.make_request, emit)
+    assert summary['reason'] == 'Grip input expired.' and summary['gripNeutralized']
+    assert [row['operation'] for row in summary['quanta']] == ['activate', 'deactivate']
+    assert not client.held['view']['slots']['left']['active']
+
+
+def test_grip_reserves_the_last_action_to_deactivate(grip_client, monkeypatch):
+    from resectionlab import surgical_engine
+    client = grip_client
+    engine = client.session.surgical_sessions[client.case_hash][1]
+    monkeypatch.setattr(surgical_engine, 'MAX_STEPS', len(engine.actions) + 2)
+    summary, _ = run_loop(client, [{'quantum': 0, 'seq': 1, 'intent': grip_intent(client)}], quantum=.1)
+    assert summary['gripNeutralized'] and 'action limit' in summary['reason']
+    assert [row['operation'] for row in summary['quanta']] == ['activate', 'deactivate']
+
+
+def test_grip_rejects_stale_episode_and_does_not_neutralize_an_existing_latch(grip_client):
+    client = grip_client
+    source = client.held
+    intent = grip_intent(client)
+    loop = live_loop.LiveLoop('grip-stale', quantum=.1, max_seconds=1., intent=intent, real_time=False)
+    args = {'caseHash': client.case_hash, 'expectedStateId': source['view']['stateId'], 'expectedEpisodeId': 'other',
+            'practiceHistory': 'selected', 'viewBase': source['viewToken']}
+    with pytest.raises(ValueError, match='LIVE_GRIP_STALE'):
+        loop.run(client.session, args, _Request, lambda _: None)
+
+    prior = client.step({'slot': 'left', 'operation': 'activate', 'duration': .1, 'parameters': {'aspiration': .5}})
+    args.update(expectedEpisodeId=prior['branchId'], expectedStateId=prior['view']['stateId'])
+    with pytest.raises(ValueError, match='LIVE_GRIP_UNAVAILABLE'):
+        loop.run(client.session, args, _Request, lambda _: None)
+    engine = client.session.surgical_sessions[client.case_hash][1]
+    assert engine.state['slots']['left']['active'] and engine.state_id == prior['view']['stateId']
+
+
+def test_grip_neutralizes_if_the_display_stream_raises(grip_client):
+    client = grip_client
+    intent = grip_intent(client)
+    loop = live_loop.LiveLoop('grip-stream-lost', quantum=.1, max_seconds=1., intent=intent, real_time=False)
+    held = client.held
+    args = {'caseHash': client.case_hash, 'expectedStateId': held['view']['stateId'], 'expectedEpisodeId': held['branchId'],
+            'practiceHistory': 'selected', 'viewBase': held['viewToken']}
+
+    def broken(_):
+        raise RuntimeError('Viewer detached')
+
+    def make_request(index):
+        return _Request(f'grip:{index}')
+
+    with pytest.raises(RuntimeError, match='Viewer detached'):
+        loop.run(client.session, args, make_request, broken)
+    engine = client.session.surgical_sessions[client.case_hash][1]
+    assert live_loop._neutral_grip(engine, 'left')
+    assert [row['action']['operation'] for row in engine.history[-2:]] == ['activate', 'deactivate']

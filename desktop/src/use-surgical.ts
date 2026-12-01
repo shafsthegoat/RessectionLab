@@ -20,15 +20,15 @@ import {SurgicalReplayPrefetch} from './surgical-replay-prefetch.ts';
 import type {SurgicalReplaySelection} from './surgical-replay-prefetch';
 import {checkedSurgicalPlayback,checkedSurgicalPlaybackWire,nextSurgicalPlaybackFrame,surgicalCursorCommand,updatesEditableSurgicalCursor} from './surgical-playback.ts';
 import {modeledVolume} from './modeled-volume.ts';
-import {cusaActionParameters,suctionActionParameters} from './cusa-research.ts';
+import {cusaActionParameters,suctionActionParameters,suctionGripAvailable} from './cusa-research.ts';
 export {modeledVolume} from './modeled-volume.ts';
 import type {SurgicalAction,SurgicalOutcome,SurgicalApi,SurgicalPose,SurgicalRegion,SurgicalResponse,SurgicalView,SurgicalInteraction} from './surgical-types';
 
 type PracticeStepRequest = {origin:SurgicalResponse;signal?:AbortSignal;receipt:SurgicalResponse|null};
 // A running live loop (surgical-live-loop.ts): its id, the newest input sequence number sent, and the shown state
 // waiting for the viewer's admission (acknowledged to the sidecar when it is admitted).
-type LiveLoopRun = {id:string;seq:number;caseHash:string;source:ViewerVolume;generation:number;api:Partial<SurgicalApi>;
-  signal?:AbortSignal;released:boolean;finished:boolean;streamFailed:boolean;lastQuantum?:number;
+type LiveLoopRun = {id:string;seq:number;caseHash:string;source:ViewerVolume;generation:number;api:Partial<SurgicalApi>;intentKind:LiveIntent['kind'];slot:string;
+  signal?:AbortSignal;released:boolean;finished:boolean;streamFailed:boolean;lastQuantum?:number;gripCells?:number[];
   awaiting:{view:SurgicalView;token:string}|null};
 const liveDetail=(name:string,detail:Record<string,unknown>)=>{if(typeof document!=='undefined')document.dispatchEvent(new CustomEvent(name,{detail}));};
 
@@ -250,10 +250,11 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     if(options.signal?.aborted||(origin&&origin!==r)||c.recordingOnly||!r?.practiceEpisode||r.practiceEpisode.episodeId!==r.branchId||r.readOnly||r.verification?.readOnly||r.playback||r.position!==r.branches.find(b=>b.id===r.branchId)?.steps||
       !acceptedFullCaseState()||busy.current||manualRequests.current||replayPendingLease.current!==null||replayLane.current!.active||c.displayFailed)return null;
     if(!c.enabled||!c.source||!api?.surgicalRehearsal||!api.surgicalLiveLoop||!api.liveInput||!api.onEvent||r.view.steppingModelV1?.revision!==2)return null;
-    if(intent.kind==='steer'&&(intent.slot!==c.slot||r.view.slots[intent.slot]?.active))return null;
+    if((intent.kind==='steer'||intent.kind==='grip')&&(intent.slot!==c.slot||r.view.slots[intent.slot]?.active))return null;
+    if(intent.kind==='grip'&&!suctionGripAvailable(r.view,intent.slot))return null;
     pauseFullCase();
     const source=c.source,token=generation.current,run:LiveLoopRun={id:'surgical-'+crypto.randomUUID(),seq:1,caseHash:source.caseHash,source,generation:token,
-      api,signal:options.signal,released:false,finished:false,streamFailed:false,awaiting:null};
+      api,intentKind:intent.kind,slot:intent.slot,signal:options.signal,released:false,finished:false,streamFailed:false,awaiting:null};
     live.current=run;busy.current=true;setPending(true);setPendingCommand('liveLoop');setError(null);
     reportLiveInput(run,intent);
     const abort=()=>postLiveInput(run,null);
@@ -280,7 +281,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
           setDesiredResult(prepareLiveResult(run,{...next,outcome:summary?.outcome??next.outcome}));
         }
       }
-      liveDetail('surgical-live-end',{loopId:run.id,at:performance.now(),reason:summary?.reason??null,stateId:summary?.stateId??null});
+      liveDetail('surgical-live-end',{loopId:run.id,at:performance.now(),reason:summary?.reason??null,stateId:summary?.stateId??null,
+        ...(run.intentKind==='grip'?{gripNeutralized:summary?.gripNeutralized??null}:{})});
       return summary;
     }catch(cause){
       if(ownsLiveRun(run)){
@@ -311,9 +313,15 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     run.lastQuantum=state.quantum;
     run.awaiting={view:next.view,token:String((next as SurgicalResponse&{viewToken?:string}).viewToken??'')};
     const change=surgicalViewChange(next.view);
+    const cells=run.intentKind==='grip'?next.view.holds?.[run.slot]?.cells??[]:null;
+    if(cells?.length)run.gripCells=cells;
+    const releasedCells=run.intentKind==='grip'&&state.operation==='deactivate'?run.gripCells??[]:null;
+    const grip=cells===null?null:{slot:run.slot,active:next.view.slots[run.slot]?.active??false,cells,
+      deformationMm:cells.map(cell=>next.view.deformation?.[String(cell)]??null),
+      ...(releasedCells?{releasedCells,releasedDeformationMm:releasedCells.map(cell=>next.view.deformation?.[String(cell)]??null)}:{})};
     liveDetail('surgical-view-delta',{command:'liveLoop',loopId:run.id,stateId:next.view.stateId,quantum:state.quantum,inputSeq:state.inputSeq,
       startEpochMs:state.startEpochMs,committedEpochMs:state.committedEpochMs??null,skippedBefore:state.skippedBefore,buildMs:state.buildMs,lagS:state.lagS,status:state.status,
-      operation:state.operation??null,stop:state.stop??null,reason:next.outcome?.reason??null,delta:!!change,changed:change?.changed.length??null,changedFields:change?.changed??null,receivedAt,mergeMs:mergedAt-receivedAt,
+      operation:state.operation??null,stop:state.stop??null,reason:next.outcome?.reason??null,...(grip?{grip}:{}),delta:!!change,changed:change?.changed.length??null,changedFields:change?.changed??null,receivedAt,mergeMs:mergedAt-receivedAt,
       handedAt:performance.now()});
     setDesiredResult(next);
   }

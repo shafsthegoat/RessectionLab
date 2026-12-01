@@ -49,6 +49,11 @@ the engine decides what is accepted, and the engine's pose, not the target, is w
 * With nothing to do (the target reached and the instrument not acting) no action is recorded and simulated time
   does not advance; the loop waits for input, and after ``STEER_IDLE_LIMIT_S`` of wall time it ends with 'Idle.'.
   Real-time pacing restarts when it resumes, so an idle pause is not reported as lag.
+
+**Sustained Frazier grip** uses the same pose target, with a checked ``activate`` and ordinary latched ``move``s.
+Only the worker that activated this hand can neutralize it, with a recorded ``deactivate`` at the end. A new grip
+state is published only after a detached ordinary deactivation from that exact state clears vacuum and contact.
+Loss of the held grip input, a stop, or an expired input lease all end the run and perform that deactivation.
 """
 import math
 import threading
@@ -57,7 +62,9 @@ import time
 import numpy as np
 
 SCHEMA = 'resectionlab.live-loop.v1'
-KINDS = ('advance', 'retract', 'apply', 'pose', 'steer')
+KINDS = ('advance', 'retract', 'apply', 'pose', 'steer', 'grip')
+STEERING_KINDS = ('steer', 'grip')
+GRIP_LEASE_S = 1.5
 # The held control advances or retracts 0.5 mm per 0.1 s step (desktop/src/practice-input.ts).
 DEFAULT_SPEED_MM_PER_S = 5.0
 # Free manipulation caps (declared research limits, not measured surgical kinematics): microsurgical tip motion is
@@ -112,7 +119,7 @@ def validate_intent(value):
     kind, slot = value.get('kind'), value.get('slot')
     if kind not in KINDS or not isinstance(slot, str) or not slot or len(slot) > 64:
         raise ValueError('LIVE_LOOP_INVALID: intent kind or slot')
-    if kind != 'steer' and set(value) & steer_keys:
+    if kind not in STEERING_KINDS and set(value) & steer_keys:
         raise ValueError('LIVE_LOOP_INVALID: steer-specific intent fields')
     intent = {'kind': kind, 'slot': slot}
     parameters = value.get('parameters', {})
@@ -125,12 +132,12 @@ def validate_intent(value):
         _number(amount, 'parameter ' + key)
         intent['parameters'][key] = amount
     intent['speedMmPerSecond'] = _number(value.get('speedMmPerSecond', DEFAULT_SPEED_MM_PER_S), 'speed', 0.,
-                                         STEER_MAX_SPEED_MM_PER_S if kind == 'steer' else 50.)
-    if kind in ('pose', 'steer'):
+                                         STEER_MAX_SPEED_MM_PER_S if kind in STEERING_KINDS else 50.)
+    if kind in ('pose', *STEERING_KINDS):
         intent['target'] = _pose(value.get('target'), 'target')
     elif 'target' in value:
         raise ValueError('LIVE_LOOP_INVALID: only a pose or steer intent has a target')
-    if kind == 'steer':
+    if kind in STEERING_KINDS:
         if not any(intent['target']['quaternion']):
             raise ValueError('LIVE_LOOP_INVALID: target orientation')
         intent['angularDegPerSecond'] = _number(value.get('angularDegPerSecond', STEER_DEFAULT_ANGULAR_DEG_PER_S),
@@ -138,6 +145,8 @@ def validate_intent(value):
         if type(value.get('apply', False)) is not bool:
             raise ValueError('LIVE_LOOP_INVALID: apply')
         intent['apply'] = value.get('apply', False)
+        if kind == 'grip' and intent['apply']:
+            raise ValueError('LIVE_LOOP_INVALID: grip uses the vacuum latch')
         pivot = value.get('pivot')
         if pivot is not None and (not isinstance(pivot, list) or len(pivot) != 3):
             raise ValueError('LIVE_LOOP_INVALID: pivot')
@@ -251,12 +260,12 @@ def quantum_action(slot_state, intent, quantum, *, steering=None):
     A steer quantum is a ``move`` toward the target (an ``apply`` along it while the instrument acts), or None when
     there is nothing to do: the target is reached and the instrument does not act, or the target cannot be asked for.
     """
-    if intent['kind'] == 'steer':
+    if intent['kind'] in STEERING_KINDS:
         pose, moved, blocked = steering if steering is not None else steer_pose(slot_state, intent, quantum)
-        if blocked is not None or not (moved or intent['apply']):
+        if blocked is not None or not (moved or intent['apply'] or intent['kind'] == 'grip'):
             return None
         return {'slot': intent['slot'], 'operation': 'apply' if intent['apply'] else 'move', 'duration': quantum,
-                'path': [pose], 'parameters': dict(intent['parameters'])}
+                'path': [pose], 'parameters': {} if intent['kind'] == 'grip' else dict(intent['parameters'])}
     position = [float(v) for v in slot_state['position']]
     quaternion = [float(v) for v in slot_state['quaternion']]
     norm = math.sqrt(sum(v * v for v in quaternion)) or 1.
@@ -312,6 +321,17 @@ def _clock_state(engine):
     return float(state.get('elapsedSeconds') or 0.), int(declared.get('ticks') or 0)
 
 
+def _neutral_grip(engine, hand):
+    from . import surgical_suction_traction as suction
+    slot = engine.state['slots'][hand]
+    return (not slot['active'] and not slot['grip'] and hand not in engine.state['holds']
+            and hand not in engine.state.get(suction.PROPERTY, {}).get('holds', {}))
+
+
+class GripAdmissionRefused(ValueError):
+    """The attempted grip state was never committed."""
+
+
 class LiveLoop:
     """One live loop: its mailbox (any thread) and its run (the numerical worker only)."""
 
@@ -327,7 +347,11 @@ class LiveLoop:
         self._intent = validate_intent(intent)
         if self._intent is None:
             raise ValueError('LIVE_LOOP_INVALID: a loop starts with an intent')
-        self._steer_slot = self._intent['slot'] if self._intent['kind'] == 'steer' else None
+        self._steer_kind = self._intent['kind'] if self._intent['kind'] in STEERING_KINDS else None
+        self._steer_slot = self._intent['slot'] if self._steer_kind is not None else None
+        self._grip_slot = self._steer_slot if self._steer_kind == 'grip' else None
+        self._grip_deadline = self.clock() + GRIP_LEASE_S if self._grip_slot is not None and self.real_time else math.inf
+        self._grip_neutral_check_ms = 0.
         if type(seq) is not int or not 0 <= seq <= 2**53 - 1:
             raise ValueError('LIVE_LOOP_INVALID: seq')
         self._seq = seq
@@ -355,11 +379,14 @@ class LiveLoop:
         """Record the newest input (``intent`` None is a release), an acknowledgement, or a stop request."""
         checked = validate_intent(intent) if intent is not ... else ...
         with self._cond:
+            if checked is not ... and checked is not None and checked['kind'] == 'grip' and self._grip_slot is None:
+                return False
             if self._steer_slot is not None and checked is not ...:
                 # A release is terminal. A late input must never re-arm a stopped gesture or change its hand.
-                if self._intent is None or self._stop is not None or type(seq) is not int or seq <= self._seq:
+                if (self._intent is None or self._stop is not None or type(seq) is not int or seq <= self._seq
+                        or (self._grip_slot is not None and self.clock() >= self._grip_deadline)):
                     return False
-                if checked is not None and (checked['kind'] != 'steer' or checked['slot'] != self._steer_slot):
+                if checked is not None and (checked['kind'] != self._steer_kind or checked['slot'] != self._steer_slot):
                     return False
                 if checked is not None and 'gesture' in self._intent and checked.get('gesture', -1) < self._intent['gesture']:
                     return False
@@ -369,6 +396,8 @@ class LiveLoop:
                 self._seq = seq
             if checked is not ...:
                 self._intent = checked
+                if checked is not None and self._grip_slot is not None and self.real_time:
+                    self._grip_deadline = self.clock() + GRIP_LEASE_S
             if ack is not None:
                 self._ack = ack
             if stop is not None and self._stop is None:
@@ -378,6 +407,29 @@ class LiveLoop:
 
     def stop(self, reason):
         self.post(stop=reason)
+
+    def _deactivate_grip(self):
+        return {'slot': self._grip_slot, 'operation': 'deactivate', 'duration': self.quantum}
+
+    def _check_grip_candidate(self, engine, action, check):
+        """A grip can publish only if its exact resulting state has a checked neutral action."""
+        from . import surgical_suction_traction as suction
+        hand = self._grip_slot
+        if action['slot'] != hand or engine.state['slots'][hand]['instrument'] != suction.INSTRUMENT:
+            raise GripAdmissionRefused('The grip instrument changed before commit.')
+        if action['operation'] == 'deactivate':
+            if not _neutral_grip(engine, hand):
+                raise GripAdmissionRefused('The checked deactivation left vacuum or tissue contact active.')
+            return
+        if action['operation'] not in ('activate', 'move'):
+            raise GripAdmissionRefused('The action does not belong to this grip.')
+        start = self.clock()
+        probe = engine.fork()
+        result = probe.step(self._deactivate_grip(), check=check)
+        self._grip_neutral_check_ms = (self.clock() - start) * 1000.
+        if result['status'] != 'accepted' or not _neutral_grip(probe, hand):
+            detail = result.get('reason') or 'vacuum or tissue contact remains active'
+            raise GripAdmissionRefused('This grip motion has no checked stationary release: ' + detail)
 
     # --- the run: the numerical worker only --------------------------------------------------------------------
     def run(self, session, args, make_request, emit):
@@ -395,6 +447,19 @@ class LiveLoop:
         from . import surgical_world_clock as world_clock
         if not engine.state.get(world_clock.FIELD):
             raise ValueError('LIVE_LOOP_REQUIRES_STEPPING_REVISION_2')
+        grip_hand = self._grip_slot
+        grip_intent = self._intent if grip_hand is not None else None
+        if grip_hand is not None:
+            from . import surgical_suction_traction as suction
+            from .surgical_engine import MAX_STEPS
+            record = cached[2]
+            slot = engine.state['slots'].get(grip_hand)
+            if (record['branchId'] != episode or episode not in record.get('practiceEpisodes', {})
+                    or record['position'] != len(engine.actions)):
+                raise ValueError('LIVE_GRIP_STALE: grip requires the exact editable practice endpoint.')
+            if (slot is None or slot['instrument'] != suction.INSTRUMENT or not _neutral_grip(engine, grip_hand)
+                    or not suction.enabled(engine) or suction.profile(engine)['schema'] != suction.SCHEMA):
+                raise ValueError('LIVE_GRIP_UNAVAILABLE: select a neutral Frazier with a declared traction model.')
         state_id = args['expectedStateId']
         token = args.get('viewBase') or ''
         session.surgical_live_lineage = [engine]
@@ -414,6 +479,8 @@ class LiveLoop:
         script = list(self._script)
         stepped = 0            # quanta stepped (actions recorded)
         blocked_gesture, blocked_reason, idle_waits = None, None, []
+        grip_attempted, grip_neutralized = False, grip_hand is not None
+        index = 0
 
         def show():
             nonlocal newest, unacked, token, skipped, shown_seq, shown_at
@@ -443,8 +510,64 @@ class LiveLoop:
             return (newest_meta['inputSeq'] != shown_seq or not self.real_time or now < due
                     or now - shown_at >= self.display_interval)
 
+        def step(index, intent, seq, action):
+            nonlocal engine, state_id, final_outcome, newest, newest_meta, skipped, stepped
+            step_args = {'caseHash': identity, 'command': 'step', 'expectedStateId': state_id,
+                         'expectedEpisodeId': episode, 'practiceHistory': 'selected', 'viewBase': token,
+                         'action': action}
+            before, _ = _clock_state(engine)
+            started, started_epoch_ms = self.clock(), time.time() * 1000
+            request = make_request(index)
+            self.current_request = request
+            self._grip_neutral_check_ms = 0.
+            try:
+                result = session.execute('surgicalRehearsal', step_args, request, lambda *unused, **kw: None)
+            finally:
+                self.current_request = None
+            ended = self.clock()
+            quiet = hasattr(result, 'reply')
+            outcome = result.outcome if quiet else result['outcome']
+            final_outcome = outcome
+            if outcome.get('status') != 'rejected':
+                engine = session.surgical_sessions[identity][1]
+                session.surgical_live_lineage.append(engine)
+                state_id = outcome['stateId'] if quiet else result['view']['stateId']
+            sim, ticks = _clock_state(engine)
+            # A neutralization may start immediately after a release, without waiting for the next motion tick.
+            lag = (started - pace) - (before - sim0)
+            stepped += 1
+            stop = hold_stop(outcome)
+            if self._steer_kind == 'steer' and _cutting_dwell(action, outcome):
+                stop = None
+            if grip_hand is not None and action['operation'] == 'move':
+                lost = next((event for event in outcome.get('events', ())
+                             if event.get('kind') == 'suction_hold_released' and event.get('slot') == grip_hand), None)
+                if lost is not None:
+                    stop = 'Tissue grip released by the engine: ' + str(lost['reason'])
+            row = {'quantum': index, 'inputSeq': seq, 'kind': intent['kind'], 'status': outcome.get('status'),
+                   'stateId': state_id, 'startS': started - t0, 'endS': ended - t0, 'stepMs': (ended - started) * 1000,
+                   'simulatedS': sim - sim0, 'worldTicks': ticks - ticks0, 'lagS': lag,
+                   'startEpochMs': started_epoch_ms}
+            if intent['kind'] in STEERING_KINDS:
+                accepted = engine.state['slots'][intent['slot']]['position']
+                row.update(operation=action['operation'], stop=stop, targetGapMm=float(
+                    np.linalg.norm(np.subtract(intent['target']['position'], accepted))))
+            if intent['kind'] == 'grip':
+                row['neutralCheckMs'] = self._grip_neutral_check_ms
+            quanta.append(row)
+            if newest is not None:
+                skipped += 1
+            newest = result
+            newest_meta = {'quantum': index, 'inputSeq': seq, 'stateId': state_id, 'simulatedS': sim - sim0,
+                           'lagS': lag, 'status': outcome.get('status'), 'startEpochMs': started_epoch_ms,
+                           'committedEpochMs': started_epoch_ms + (ended - started) * 1000}
+            if intent['kind'] in STEERING_KINDS:
+                newest_meta.update(stop=stop, operation=action['operation'])
+            return quiet, outcome, sim, stop
+
+        if grip_hand is not None:
+            session.surgical_live_grip_check = self._check_grip_candidate
         try:
-            index = 0
             while True:
                 with self._cond:
                     while script and script[0][0] <= index and (self._steer_slot is None or self._intent is not None):
@@ -455,16 +578,20 @@ class LiveLoop:
                     if self._stop is not None:
                         reason = self._stop
                         break
+                    if grip_hand is not None and self.clock() >= self._grip_deadline:
+                        reason = 'Grip input expired.'
+                        break
                     intent, seq = self._intent, self._seq
                 if intent is None:
                     reason = 'Hold released.'
                     break
-                if stepped * quantum + quantum > self.max_seconds + 1e-9:
+                neutral_seconds = quantum if grip_hand is not None else 0.
+                if stepped * quantum + quantum + neutral_seconds > self.max_seconds + 1e-9:
                     reason = 'Time limit reached. Hold again to continue.'
                     break
                 slot = engine.state['slots'].get(intent['slot'])
-                if slot is None or (self._steer_slot is not None
-                                    and (intent['kind'] != 'steer' or intent['slot'] != self._steer_slot)):
+                if slot is None or (intent['kind'] == 'grip' and grip_hand is None) or (self._steer_slot is not None
+                                    and (intent['kind'] != self._steer_kind or intent['slot'] != self._steer_slot)):
                     reason = 'Practice state changed.'
                     break
                 if intent['kind'] == 'steer' and slot['active']:
@@ -472,8 +599,27 @@ class LiveLoop:
                     # for each apply quantum, so the controller cannot inherit a latch from a separate action.
                     reason = 'Deactivate the selected instrument before steering.'
                     break
-                steering = steer_pose(slot, intent, quantum) if intent['kind'] == 'steer' else None
-                action = quantum_action(slot, intent, quantum, steering=steering)
+                steering = steer_pose(slot, intent, quantum) if intent['kind'] in STEERING_KINDS else None
+                if grip_hand is not None:
+                    if len(engine.actions) >= MAX_STEPS - 1:
+                        reason = 'The action limit reserves one action to release the grip.'
+                        break
+                    if steering[2] is not None:
+                        reason = steering[2]
+                        break
+                    if not grip_attempted:
+                        control = {**slot, 'parameters': {**slot['parameters'], **intent['parameters']}}
+                        if suction.aspiration(engine, engine.parameters(control)) <= 0.:
+                            reason = 'Set a positive suction vacuum to grip tissue.'
+                            break
+                        action = {'slot': grip_hand, 'operation': 'activate', 'duration': quantum,
+                                  'parameters': dict(intent['parameters'])}
+                        grip_attempted = True
+                    else:
+                        action = quantum_action(slot, intent, quantum, steering=steering)
+                    grip_intent = intent
+                else:
+                    action = quantum_action(slot, intent, quantum, steering=steering)
                 gesture = _gesture(intent, seq)
                 contact = steering is not None and gesture == blocked_gesture
                 if steering is not None and (action is None or contact):
@@ -516,49 +662,10 @@ class LiveLoop:
                     pace = max(pace, resumed - (sim_now - sim0))
                     index += 1
                     continue
-                step_args = {'caseHash': identity, 'command': 'step', 'expectedStateId': state_id,
-                             'expectedEpisodeId': episode, 'practiceHistory': 'selected', 'viewBase': token,
-                             'action': action}
-                before, _ = _clock_state(engine)
-                started, started_epoch_ms = self.clock(), time.time() * 1000
-                request = make_request(index)
-                self.current_request = request
-                result = session.execute('surgicalRehearsal', step_args, request, lambda *unused, **kw: None)
-                self.current_request = None
-                ended = self.clock()
-                quiet = hasattr(result, 'reply')
-                outcome = result.outcome if quiet else result['outcome']
-                final_outcome = outcome
-                if outcome.get('status') != 'rejected':
-                    engine = session.surgical_sessions[identity][1]
-                    session.surgical_live_lineage.append(engine)
-                    state_id = outcome['stateId'] if quiet else result['view']['stateId']
-                sim, ticks = _clock_state(engine)
-                # Simulated-time lag: how late this quantum started against its simulated start on the wall clock
-                # (never negative in real time: a quantum never starts early).
-                lag = (started - pace) - (before - sim0)
-                stepped += 1
-                stop = hold_stop(outcome)
-                if self._steer_slot is not None and _cutting_dwell(action, outcome):
-                    # Preserve the partial receipt and sample the next apply switch. A feed-rate limit is progress.
-                    stop = None
-                row = {'quantum': index, 'inputSeq': seq, 'kind': intent['kind'], 'status': outcome.get('status'),
-                       'stateId': state_id, 'startS': started - t0, 'endS': ended - t0, 'stepMs': (ended - started) * 1000,
-                       'simulatedS': sim - sim0, 'worldTicks': ticks - ticks0, 'lagS': lag,
-                       'startEpochMs': started_epoch_ms}
-                if intent['kind'] == 'steer':
-                    accepted = engine.state['slots'][intent['slot']]['position']
-                    row.update(operation=action['operation'], stop=stop, targetGapMm=float(
-                        np.linalg.norm(np.subtract(intent['target']['position'], accepted))))
-                quanta.append(row)
-                if newest is not None:
-                    skipped += 1
-                newest = result
-                newest_meta = {'quantum': index, 'inputSeq': seq, 'stateId': state_id, 'simulatedS': sim - sim0,
-                               'lagS': lag, 'status': outcome.get('status'), 'startEpochMs': started_epoch_ms,
-                               'committedEpochMs': started_epoch_ms + (ended - started) * 1000}
-                if intent['kind'] == 'steer':
-                    newest_meta.update(stop=stop, operation=action['operation'])
+                quiet, outcome, sim, stop = step(index, intent, seq, action)
+                if grip_hand is not None and stop is not None:
+                    reason = outcome.get('reason') or stop
+                    break
                 if not quiet or outcome.get('status') == 'rejected':
                     # A refusal (or any step the bridge answered in full) already holds its reply and is final.
                     reason = stop or 'Practice state changed.'
@@ -581,12 +688,45 @@ class LiveLoop:
                     with self._cond:
                         while (self._stop is None and not (newest is not None and acknowledged())
                                and (self._steer_slot is None or self._intent is not None)
-                               and (remaining := due - self.clock()) > 0):
+                               and (remaining := min(due, self._grip_deadline) - self.clock()) > 0):
                             self._cond.wait(remaining)
                         ready = wanted()
                     if not ready:
                         break
                     show()
+        except GripAdmissionRefused as error:
+            reason = str(error)
+        except Exception as error:  # noqa: BLE001 - still neutralize a grip before propagating a failure
+            failure = error
+        try:
+            if grip_hand is not None:
+                with self._cond:
+                    self._intent = None
+                    release_seq = self._seq
+            if grip_attempted:
+                owned = session.surgical_sessions.get(identity)
+                if (owned is None or owned[2]['branchId'] != episode or owned[2]['position'] != len(owned[1].actions)
+                        or owned[1].state['slots'][grip_hand]['instrument'] != suction.INSTRUMENT):
+                    raise ValueError('LIVE_GRIP_CLEANUP_STALE: the grip no longer owns the selected hand.')
+                if owned[1] is not engine:
+                    # If step committed and then raised, recover only its direct successor from this same run.
+                    receipt = owned[1].history[-1]
+                    if (len(owned[1].actions) != len(engine.actions) + 1 or receipt['stateBefore'] != state_id
+                            or receipt['action']['slot'] != grip_hand or receipt['action']['operation'] not in ('activate', 'move')
+                            or owned[2]['branches'][episode]['stateId'] != receipt['stateAfter']):
+                        raise ValueError('LIVE_GRIP_CLEANUP_STALE: the committed state is outside the grip lineage.')
+                    engine, state_id = owned[1], receipt['stateAfter']
+                    session.surgical_live_lineage.append(engine)
+                    newest = None
+                if owned[2]['branches'][episode]['stateId'] != state_id:
+                    raise ValueError('LIVE_GRIP_CLEANUP_STALE: the committed state changed.')
+                grip_neutralized = _neutral_grip(engine, grip_hand)
+                if not grip_neutralized:
+                    terminal = max(index, quanta[-1]['quantum'] + 1 if quanta else 0)
+                    step(terminal, grip_intent, release_seq, self._deactivate_grip())
+                    grip_neutralized = _neutral_grip(engine, grip_hand)
+                    if not grip_neutralized:
+                        reason = 'Grip deactivation was refused: ' + str(final_outcome.get('reason'))
             if newest is not None:
                 # The final state is always shown: after the pending one is acknowledged, or after a bounded wait.
                 # The desktop merges every state it receives in order, so the delta stays exact either way.
@@ -608,6 +748,7 @@ class LiveLoop:
         finally:
             session.__dict__.pop('surgical_live_quiet', None)
             session.__dict__.pop('surgical_live_lineage', None)
+            session.__dict__.pop('surgical_live_grip_check', None)
             self.current_request = None
         if failure is not None:
             raise failure
@@ -616,4 +757,5 @@ class LiveLoop:
         return {'schema': SCHEMA, 'loopId': self.loop_id, 'reason': reason, 'outcome': final_outcome,
                 'stateId': state_id, 'quantumSeconds': quantum, 'realTime': self.real_time,
                 'quanta': quanta, 'shown': shown, 'wallSeconds': wall, 'simulatedSeconds': sim - sim0,
-                'worldTicks': ticks - ticks0, 'viewToken': token, 'idle': idle_waits}
+                'worldTicks': ticks - ticks0, 'viewToken': token, 'idle': idle_waits,
+                **({'gripNeutralized': grip_neutralized} if grip_hand is not None else {})}

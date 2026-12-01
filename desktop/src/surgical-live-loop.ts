@@ -15,19 +15,20 @@ export const liveLoopMaxSeconds=8;
 export const liveManipulationMaxSeconds=60;
 export interface LiveLoopOptions {quantumSeconds?:number;maxSeconds?:number;displayIntervalSeconds?:number;signal?:AbortSignal}
 
-export type LiveIntentKind='advance'|'retract'|'apply'|'pose'|'steer';
+export type LiveIntentKind='advance'|'retract'|'apply'|'pose'|'steer'|'grip';
 // 'steer' (live manipulation, live-manipulation.ts): target is the REQUESTED pose; the loop moves toward it within
 // speedMmPerSecond and angularDegPerSecond; apply makes each quantum an apply; pivot is a remote centre of motion.
 export interface LiveIntent {kind:LiveIntentKind;slot:string;parameters:Record<string,number>;speedMmPerSecond?:number;target?:SurgicalPose;
   angularDegPerSecond?:number;apply?:boolean;pivot?:number[];gesture?:number}
 export interface LiveQuantum {quantum:number;inputSeq:number;kind:LiveIntentKind;status:string;stateId:string;startS:number;endS:number;
-  stepMs:number;simulatedS:number;worldTicks:number;lagS:number;startEpochMs:number;operation?:string;stop?:string|null;targetGapMm?:number}
+  stepMs:number;simulatedS:number;worldTicks:number;lagS:number;startEpochMs:number;operation?:string;stop?:string|null;targetGapMm?:number;
+  neutralCheckMs?:number}
 export interface LiveShown {quantum:number;inputSeq:number;stateId:string;simulatedS:number;lagS:number;status:string;startEpochMs:number;
   skippedBefore:number;buildMs:number;sentAtS:number;delta:boolean;stop?:string|null;committedEpochMs?:number;operation?:string}
 export interface LiveLoopState extends LiveShown {schema:string;loopId:string;reply:SurgicalResponse}
 export interface LiveLoopSummary {schema:string;loopId:string;reason:string|null;outcome:SurgicalOutcome|null;stateId:string;
   quantumSeconds:number;realTime:boolean;quanta:LiveQuantum[];shown:LiveShown[];wallSeconds:number;simulatedSeconds:number;
-  worldTicks:number;viewToken:string;idle?:Array<{afterQuantum:number;inputSeq:number;wallS:number;reason:string}>}
+  worldTicks:number;viewToken:string;idle?:Array<{afterQuantum:number;inputSeq:number;wallS:number;reason:string}>;gripNeutralized?:boolean}
 export interface LiveLoopRequest {requestId:string;caseHash:string;expectedStateId?:string;expectedEpisodeId:string;viewBase:string;
   practiceHistory:'selected';quantumSeconds:number;maxSeconds:number;intent:LiveIntent;seq:number;displayIntervalSeconds:number}
 export interface LiveInputRequest {loopId:string;seq?:number;intent?:LiveIntent;release?:true;ack?:string;stop?:string}

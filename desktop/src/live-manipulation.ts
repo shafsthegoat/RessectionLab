@@ -127,8 +127,8 @@ export function defaultPivot(accepted: SurgicalPose, behindMm = steerLimits.pivo
 }
 
 export function steerIntent(slot: string, request: SurgicalPose, pivot: number[] | null, apply: boolean, parameters: Record<string, number>,
-  gesture?: number): LiveIntent {
-  return {kind: 'steer', slot, parameters, speedMmPerSecond: steerLimits.speedMmPerSecond, angularDegPerSecond: steerLimits.angularDegPerSecond,
+  gesture?: number, kind: 'steer' | 'grip' = 'steer'): LiveIntent {
+  return {kind, slot, parameters, speedMmPerSecond: steerLimits.speedMmPerSecond, angularDegPerSecond: steerLimits.angularDegPerSecond,
     target: {position: [...request.position], quaternion: [...request.quaternion]}, apply, ...(pivot ? {pivot: [...pivot]} : {}),
     ...(gesture === undefined ? {} : {gesture})};
 }

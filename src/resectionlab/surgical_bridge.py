@@ -1933,12 +1933,19 @@ def _dispatch(session, operation, args, request, progress):
     elif command == 'step':
         source_branch_id = record['branchId']
         unchanged_tool = action.get('operation') == 'exchange' and engine.state['slots'].get(action.get('slot'), {}).get('instrument') == action.get('instrument')
+        check_grip = session.__dict__.get('surgical_live_grip_check')
+        if check_grip is not None and not live_step:
+            raise ValueError('A live grip requires the detached practice step path.')
         refusal = action_rejection(engine, action, domain=task_domain, check=request.check) if task_domain is not None else None
         if live_step and known_state_id is not None and refusal is None and not unchanged_tool:
             # The fork of the engine this session last stepped, untouched since (surgical_step_identity is
             # dropped by any other request): its state is the one whose id that step returned.
             engine._step_base_state_id = known_state_id
         outcome = refusal if refusal is not None else ({'status': 'accepted', 'reason': 'Instrument already selected; state unchanged.', 'completedFraction': 1., 'events': []} if unchanged_tool else engine.step(action, check=request.check))
+        if check_grip is not None and outcome['status'] != 'rejected':
+            # The grip's ordinary action is still on the detached fork. Keep the existing committed state
+            # if an ordinary stationary deactivation cannot safely neutralize this proposed state.
+            check_grip(engine, action, request.check)
         stepped_metrics = (outcome.get('metrics') if live_step and refusal is None and not unchanged_tool
                            and isinstance(outcome.get('metrics'), dict) else None)
         if outcome['status'] != 'rejected' and not unchanged_tool:

@@ -4,8 +4,12 @@ import {liveManipulationMaxSeconds, liveLoopQuantumSeconds} from './surgical-liv
 import type {SurgicalPose} from './surgical-types';
 import type {SurgicalController} from './use-surgical';
 import {amount} from './SurgicalOutcomeSummary';
+import {aspirationParameterSpecs, suctionGripAvailable} from './cusa-research';
 
 type Drag = {id: number; x: number; y: number; tilt: boolean; lastDelta: [number, number]};
+type InputOwner = {controller: AbortController; kind: 'steer' | 'grip'};
+const gripKey = 'KeyG';
+const gripRenewalMs = 250;
 const coordinates = (point: number[]) => point.map(n => amount(n, 2)).join(', ');
 const poseOf = (slot: {position: number[]; quaternion: number[]}): SurgicalPose =>
   ({position: [...slot.position] as SurgicalPose['position'], quaternion: [...slot.quaternion] as SurgicalPose['quaternion']});
@@ -28,11 +32,13 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
   const pad = useRef<HTMLDivElement>(null);
   const live = useRef({request: null as SurgicalPose | null, pivot: null as number[] | null, keys: new Set<string>(),
     drag: null as Drag | null, dragPx: [0, 0] as [number, number], wheel: 0, wheelAt: 0, wheelDirection: 0,
-    owner: null as AbortController | null, gesture: 0, rebase: false, sent: '', sentAt: 0, ghostAt: 0, last: 0, frame: 0});
-  const latest = useRef({c, blocked, params});
-  latest.current = {c, blocked, params};
+    owner: null as InputOwner | null,
+    gesture: 0, rebase: false, sent: '', sentAt: 0, ghostAt: 0, last: 0, frame: 0});
   const view = c.view, slot = view?.slots[c.slot];
   const available = !!c.liveLoopAvailable && view?.steppingModelV1?.revision === 2;
+  const canGrip = suctionGripAvailable(view, c.slot);
+  const latest = useRef({c, blocked, params, canGrip});
+  latest.current = {c, blocked, params, canGrip};
   const active = heldDirections(live.current.keys);
   const hasMotion = (directions: ReturnType<typeof heldDirections>) =>
     directions.axial !== 0 || directions.planar.some(Boolean) || (directions.roll !== 0 && !live.current.pivot);
@@ -67,7 +73,7 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
   }
 
   function release() {
-    const owner = live.current.owner;
+    const owner = live.current.owner?.controller;
     if (owner && !owner.signal.aborted) {
       owner.abort();
       setStatus('Stopping…');
@@ -81,45 +87,50 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
   }
 
   function publish(now: number, force = false) {
-    const s = live.current, {c, params} = latest.current;
+    const s = live.current, {c, params, canGrip} = latest.current;
     const dirs = heldDirections(s.keys);
     const target = s.request ?? accepted();
-    if (!target || s.owner?.signal.aborted) return;
-    const parameters = c.action(dirs.act ? 'apply' : 'move', params, liveLoopQuantumSeconds).parameters ?? {};
-    const intent = steerIntent(c.slot, target, s.pivot, dirs.act, parameters, s.gesture);
+    if (!target || s.owner?.controller.signal.aborted) return;
+    const grip = canGrip && s.keys.has(gripKey);
+    const kind = grip ? 'grip' : 'steer';
+    const apply = !grip && dirs.act;
+    const parameters = c.action(grip ? 'activate' : apply ? 'apply' : 'move', params, liveLoopQuantumSeconds).parameters ?? {};
+    const intent = steerIntent(c.slot, target, s.pivot, apply, parameters, s.gesture, kind);
     const key = JSON.stringify(intent);
     if (s.owner) {
-      if (key !== s.sent && (force || now - s.sentAt >= 16) && c.liveInput(intent, s.owner.signal)) {
+      const due = (key !== s.sent && (force || now - s.sentAt >= 16)) || (grip && now - s.sentAt >= gripRenewalMs);
+      if (s.owner.kind === kind && due && c.liveInput(intent, s.owner.controller.signal)) {
         s.sent = key;
         s.sentAt = now;
       }
       return;
     }
     if (latest.current.blocked || c.pending) return;
-    const owner = new AbortController();
+    const owner: InputOwner = {controller: new AbortController(), kind};
     s.owner = owner;
     s.sent = key;
     s.sentAt = now;
-    setStatus('Manipulating');
-    void c.runLiveLoop(intent, c.result ?? undefined, {maxSeconds: liveManipulationMaxSeconds, signal: owner.signal}).then(summary => {
+    setStatus(grip ? 'Requesting suction grip…' : 'Manipulating');
+    void c.runLiveLoop(intent, c.result ?? undefined, {maxSeconds: liveManipulationMaxSeconds, signal: owner.controller.signal}).then(summary => {
       if (s.owner !== owner) return;
       s.owner = null;
       s.sent = '';
       // Inputs pressed after a release belong to the next gesture. An engine or transport stop requires fresh input.
-      if (!owner.signal.aborted || summary?.reason !== 'Hold released.') clearInput();
+      if (grip || !owner.controller.signal.aborted || summary?.reason !== 'Hold released.') clearInput();
       const reason = summary?.outcome?.reason ?? (summary?.reason === 'Idle.' ? summary.idle?.at(-1)?.reason : summary?.reason);
-      setStatus(!summary ? 'Live manipulation unavailable.' : !reason || reason === 'Hold released.' ? 'Stopped.' : reason);
+      setStatus(!summary ? 'Live manipulation unavailable.' : summary.gripNeutralized === false ? 'Grip release failed.' :
+        !reason || reason === 'Hold released.' ? grip ? 'Grip released.' : 'Stopped.' : reason);
     });
   }
 
   function releaseIfIdle() {
     const s = live.current, dirs = heldDirections(s.keys);
-    if (!s.drag && !s.wheelAt && !dirs.act && !hasHeldMotion()) release();
+    if (!s.drag && !s.wheelAt && !dirs.act && !s.keys.has(gripKey) && !hasHeldMotion()) release();
   }
 
   function updateInput(now: number, seconds: number, force = false) {
     const s = live.current, {c, blocked} = latest.current;
-    if (s.owner?.signal.aborted || (blocked && (!s.owner || c.pendingCommand !== 'liveLoop'))) return;
+    if (s.owner?.controller.signal.aborted || (blocked && (!s.owner || c.pendingCommand !== 'liveLoop'))) return;
     const pose = accepted();
     if (!pose) return;
     const dirs = heldDirections(s.keys);
@@ -127,7 +138,7 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
     if (s.wheelAt && !s.wheel && s.request && (steerGap(s.request, pose).mm < .005 || now - s.wheelAt > 1500)) s.wheelAt = 0;
     const moving = hasMotion(dirs);
     const neutralHold = !!s.owner && hasHeldMotion();
-    if (!moving && !neutralHold && !dirs.act && !movedByPointer && !s.wheelAt && (!s.drag || !s.request)) {
+    if (!moving && !neutralHold && !dirs.act && !s.keys.has(gripKey) && !movedByPointer && !s.wheelAt && (!s.drag || !s.request)) {
       releaseIfIdle();
       return;
     }
@@ -220,7 +231,7 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
       document.removeEventListener('visibilitychange', visibility);
       const owner = s.owner;
       s.owner = null;
-      owner?.abort();
+      owner?.controller.abort();
       clearInput();
     };
   }, [engaged, available]);
@@ -230,8 +241,11 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
   const gap = requested ? steerGap(requested, poseOf(slot)) : null;
   const outcome = c.result?.outcome;
   const engineStop = outcome?.reason ? outcome.reason : null;
+  const gripRunning = s.owner?.kind === 'grip';
+  const heldCellCount = view?.holds?.[c.slot]?.cells.length ?? 0;
   return <section aria-label="Live manipulation" className="live-manipulation" data-steer-engaged={engaged ? 'on' : 'off'}
-    data-steer-running={s.owner ? 'on' : 'off'} data-steer-request={requested ? JSON.stringify(requested) : ''} data-steer-pivot={pivot ? JSON.stringify(pivot) : ''}>
+    data-steer-running={s.owner ? 'on' : 'off'} data-steer-request={requested ? JSON.stringify(requested) : ''} data-steer-pivot={pivot ? JSON.stringify(pivot) : ''}
+    data-steer-grip={gripRunning ? slot.active ? 'active' : 'requested' : 'off'}>
     <div className="practice-mode">
       <button type="button" aria-pressed={engaged} disabled={(blocked || slot.active) && !engaged}
         onClick={() => { if (engaged) stop(); else c.cancel(); setEngaged(!engaged); }}>
@@ -240,7 +254,7 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
       <label className="surgical-note"><input type="checkbox" aria-label="Pivot behind the tip" checked={!!pivot}
         disabled={!engaged} onChange={togglePivot}/> Pivot</label>
     </div>
-    {slot.active && <p className="surgical-warning">Deactivate the selected instrument before steering.</p>}
+    {slot.active && !gripRunning && <p className="surgical-warning">Deactivate the selected instrument before steering.</p>}
     <div ref={pad} aria-label="Manipulation pad" aria-describedby="manipulation-pad-help" role="application" tabIndex={engaged ? 0 : -1}
       className={'practice-jog live-manipulation-pad' + (engaged ? '' : ' is-idle')}
       onBlur={stop}
@@ -257,6 +271,19 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
           if (!e.repeat) togglePivot();
           return;
         }
+        if (e.code === gripKey && canGrip) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.repeat || s.keys.has(gripKey) || (slot.active && !gripRunning)) return;
+          const vacuum = params.aspiration ?? slot.parameters.aspiration ?? aspirationParameterSpecs(view, slot.instrument).aspiration?.default ?? 0;
+          if (!(vacuum > 0)) { setStatus('Set a positive suction vacuum to grip tissue.'); return; }
+          s.keys.add(gripKey);
+          s.gesture++;
+          if (s.owner?.kind === 'steer') release();
+          else publish(performance.now(), true);
+          s.rebase = true;
+          return;
+        }
         if (!steerKeys.has(e.code) && !e.code.startsWith('Shift')) return;
         e.preventDefault();
         e.stopPropagation();
@@ -271,6 +298,7 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
         if (!s.keys.delete(e.code)) return;
         e.preventDefault();
         e.stopPropagation();
+        if (e.code === gripKey) { stop(); return; }
         s.gesture++;
         releaseIfIdle();
         if (e.code === 'Space' && s.owner && (s.drag || hasHeldMotion() || s.wheelAt)) publish(performance.now(), true);
@@ -302,11 +330,13 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
       onPointerCancel={stop}>
       <strong>{engaged ? 'Drag to move the tip in the image' : 'Take the instrument to steer it'}</strong>
       <span id="manipulation-pad-help">Arrows or drag move · Shift tilts · W / S or wheel advance and withdraw · Q / E roll · hold Space to apply · P toggles pivot · Escape stops</span>
+      {canGrip && <span>Hold G for suction grip · release G to turn off vacuum</span>}
     </div>
+    {gripRunning && slot.active && <p className="practice-pose">{heldCellCount ? `Tissue held · ${heldCellCount} source cells` : 'Grip vacuum active · awaiting tissue contact'}</p>}
     {requested && <p className="practice-pose">Requested tip {coordinates(requested.position)} mm RAS · gap {amount(gap!.mm, 2)} mm, {amount(gap!.deg, 1)}°
-      {active.act && ' · Apply held'}</p>}
+      {active.act && !gripRunning && ' · Apply held'}</p>}
     {pivot && <p className="practice-pose">Pivot {coordinates(pivot)} mm RAS</p>}
     {engineStop && engineStop !== status && <p className="surgical-warning">{engineStop}</p>}
-    {status && <p role="status" className="practice-hold-status">{status}</p>}
+    {status && <p role="status" className="practice-hold-status">{gripRunning && slot.active && s.keys.has(gripKey) ? 'Suction grip engaged' : status}</p>}
   </section>;
 }

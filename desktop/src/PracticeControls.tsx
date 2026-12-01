@@ -93,7 +93,7 @@ export function PracticeControls({c, blocked, settings, params, duration}: {
       {liveAvailable && <button type="button" aria-pressed={inputMode === 'live'} disabled={blocked && inputMode !== 'live'}
         onClick={()=>{if(!continuous)c.cancel();setInputMode('live');}}>Live manipulation</button>}
     </div>
-    {inputMode === 'live' && liveAvailable ? <LiveManipulation key={c.slot + ':' + slot.instrument + ':' + slot.active} c={c} blocked={blocked} params={params}/> :
+    {inputMode === 'live' && liveAvailable ? <LiveManipulation key={c.slot + ':' + slot.instrument} c={c} blocked={blocked} params={params}/> :
     continuous ? <PracticeHoldControls c={c} blocked={blocked} params={params} onRequest={(action,origin)=>{
       setRequest({action,position:origin.position,previousOutcome:origin.outcome});
     }}/> :
