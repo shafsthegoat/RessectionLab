@@ -43,7 +43,7 @@ function pairTrustedInputEffects(run, stroke) {
     const reflectsInput = (row, before) => {
       const quantum = quantumByKey.get(`${row.loopId}:${row.quantum}`);
       return row.fenceAt >= began && row.tool && isMatching(quantum) && quantum.status !== 'rejected' &&
-        (event.operation === 'apply' || dot(vectorDifference(row.tool.position, before.position), requested(quantum)) > 1e-5);
+        (event.operation !== 'move' || dot(vectorDifference(row.tool.position, before.position), requested(quantum)) > 1e-5);
     };
     const direction = shown.find((row, i) => reflectsInput(row, shown[i - 1]?.tool ?? initial));
     const crossing = shown.find(row => reflectsInput(row, preInput));
@@ -84,6 +84,7 @@ function summarizeManipulation(run) {
           actHeldFps: row.rendering.actHeldFps, actHeldFrames: row.rendering.actHeldFrames, actHeldSeconds: row.rendering.actHeldSeconds,
           gpuMs: stat(row.rendering.gpuMs), frameIntervalMs: stat(row.rendering.frameIntervalsMs)},
         physics: row.physics, motion: row.motion, delivery: row.delivery, effect: row.effect,
+        ...(row.grip ? {grip: row.grip} : {}),
         terminal: row.terminal, endedBeforeRelease: row.endedBeforeRelease,
         timingMs: row.timing && Object.fromEntries(Object.entries(row.timing).map(([stage, durations]) => [stage, stat(durations)])),
         gates: {matchedInputP95Under100Ms: input.n > 0 && !unmeasuredEffects.length && row.inputs.length === row.commanded.length && input.p95 < 100,

@@ -4,7 +4,7 @@
 //   RESSECTIONLAB_REQUIRE_WARM_OPEN=1 RESSECTIONLAB_REHEARSAL_TIMING=1 RESSECTIONLAB_SOURCE_SURFACE_DIRS=ASSET_FOLDER \
 //   electron desktop/electron/verify-live-practice.cjs PACKAGE OUTPUT --stepping legacy|r2-20|r2-40 --size 1440x900 [--removal-field] [--stills] [--allow-fallback]
 //     [--loop] [--hold-ms 2000] [--cusa-settings] [--fluid-law] [--cavity-camera] [--tip-camera 12] [--frames] [--cpu-profile]
-//     [--plan FILE --continuous] [--film-stroke all|cusa|suction] [--scratch DIR]
+//     [--plan FILE --continuous] [--grip-plan FILE --continuous] [--film-stroke all|cusa|suction|grip] [--scratch DIR] [--shutdown-trace]
 //
 // --loop: each held control runs as a live simulation loop (surgical_live_loop; the 'Live simulation loop' option of
 // the hold controls) instead of one request per 0.1 s tick. --hold-ms: every hold is a timed press and release
@@ -80,16 +80,23 @@ const continuous = argv.includes('--continuous');
 // ray along the instrument axis, for comparison with the engine's removal field at that state (the page is marked
 // data-frozen-state so the renderer handle is reachable, as in the frozen studio; use it on a run that is not measured).
 const wallProbe = argv.includes('--wall-probe');
-const plan = option('--plan') === undefined ? null : JSON.parse(fs.readFileSync(option('--plan'), 'utf8'));
+// --grip-plan starts from a separately prepared checkpoint with inactive Frazier in contact. The plan supplies
+// {slot, camera:{focus, fieldMm, angle, azimuth}}. G engages suction and one wheel notch withdraws the held tip.
+const gripPlan = option('--grip-plan') !== undefined;
+const planPath = option(gripPlan ? '--grip-plan' : '--plan');
+const plan = planPath === undefined ? null : JSON.parse(fs.readFileSync(planPath, 'utf8'));
 assert(!loopMode || stepping !== 'legacy', 'The live loop needs stepping revision 2');
 assert(holdMs === null || (Number.isFinite(holdMs) && holdMs >= 200 && holdMs <= 7500), 'Use --hold-ms between 200 and 7500');
 assert(['legacy', 'r2-20', 'r2-40'].includes(stepping), 'Choose --stepping legacy, r2-20 or r2-40');
 assert(!removalField || stepping !== 'legacy', 'The removal field needs stepping revision 2');
 assert(!fluidLaw || stepping !== 'legacy', 'Fluid law 2 needs stepping revision 2');
 assert(Number.isInteger(width) && Number.isInteger(height), 'Use --size WIDTHxHEIGHT');
-assert(!continuous || (plan && stepping !== 'legacy' && removalField), '--continuous requires --plan, revision 2 and --removal-field');
+assert(!gripPlan || (continuous && !option('--plan') && ['left', 'right'].includes(plan?.slot) && plan.camera),
+  '--grip-plan requires --continuous, a hand, and a microscope camera');
+assert(!continuous || (plan && stepping !== 'legacy' && (removalField || gripPlan)),
+  '--continuous requires revision 2 and either --plan with --removal-field or --grip-plan');
 assert(Number.isFinite(frameMs) && frameMs >= 40, 'Use --frame-ms of at least 40');
-assert(['all', 'cusa', 'suction'].includes(filmStroke), 'Choose --film-stroke all, cusa or suction');
+assert(['all', 'cusa', 'suction', 'grip'].includes(filmStroke), 'Choose --film-stroke all, cusa, suction or grip');
 const relativeOutput = path.relative(root, output);
 assert(relativeOutput.startsWith('..' + path.sep) || relativeOutput.startsWith(path.join('testcases', 'outputs') + path.sep),
   'Choose an ignored test output or a directory outside the checkout');
@@ -104,7 +111,7 @@ const hashFile = file => createHash('sha256').update(fs.readFileSync(file)).dige
 const engineFolder = path.join(root, 'src/resectionlab');
 const engineModules = ['surgical_engine.py', 'surgical_bridge.py', 'surgical_live_loop.py', 'surgical_world_clock.py',
   ...fs.readdirSync(engineFolder).filter(name => /^_world_cpp\..*\.(so|pyd)$/.test(name))];
-const report = {schema: 'resectionlab.live-practice-measurement.v1', plan, continuous, stepping, removalField, fluidLaw, cavityCamera, tipCamera, loop: loopMode, holdMs, cusaSettings, viewport: [width, height], source,
+const report = {schema: 'resectionlab.live-practice-measurement.v1', plan, continuous, gripPlan, stepping, removalField, fluidLaw, cavityCamera, tipCamera, loop: loopMode, holdMs, cusaSettings, viewport: [width, height], source,
   sourceSha256: hashFile(source), windowShown: false, provenance: 'Resumed from a saved state, not replay-verified',
   machine: {model: os.cpus()[0].model, totalGiB: os.totalmem() / 2 ** 30, os: os.release()},
   harnessSha256: hashFile(__filename), engineModules: Object.fromEntries(engineModules.map(name => [name, hashFile(path.join(engineFolder, name))])),
@@ -112,10 +119,25 @@ const report = {schema: 'resectionlab.live-practice-measurement.v1', plan, conti
     .map(n => [n, hashFile(path.join(root, 'desktop/dist/assets', n)).slice(0, 12)])),
   actions: [], holds: [], rendering: null, ipc: [], loops: [], liveInputs: [], manipulation: [], stills: [], errors: []};
 const persist = () => fs.writeFileSync(paper, JSON.stringify(report, null, 1) + '\n');
+const shutdownTrace = argv.includes('--shutdown-trace');
+const traceShutdown = stage => {
+  if (shutdownTrace) fs.appendFileSync(path.join(output, 'shutdown.jsonl'), JSON.stringify({stage, at: wall()}) + '\n');
+};
 const difference = (after, before) => after.map((n, i) => n - before[i]);
 const dot = (a, b) => a.reduce((sum, n, i) => sum + n * b[i], 0);
 const liquidVolume = record => record?.liquid?.reduce((sum, row) => sum + row[2], 0) ?? null;
 const recordedDifference = (after, before) => Number.isFinite(before) && Number.isFinite(after) ? after - before : null;
+
+function gripDisplacement(before, after) {
+  const initial = new Map(before.cells.map((cell, i) => [cell, before.deformationMm[i]]));
+  const positions = after.cells.flatMap((cell, i) => {
+    const beforeMm = initial.get(cell), afterMm = after.deformationMm[i];
+    if (!beforeMm || !afterMm) return [];
+    const displacement = difference(afterMm, beforeMm);
+    return [{cell, beforeMm, afterMm, changeMm: Math.hypot(...displacement), displacement}];
+  });
+  return positions.sort((a, b) => b.changeMm - a.changeMm)[0] ?? null;
+}
 
 function steeringMeasurements(run, loops, evidence, toRenderer) {
   const revisions = [], shown = [], quanta = [], submitted = [];
@@ -145,7 +167,8 @@ function steeringMeasurements(run, loops, evidence, toRenderer) {
       shown.push({...row, loopId, sampledAt, receivedAt: received?.receivedAt ?? null, receivedByRenderer: !!received,
         fenceAt: done?.fence.at ?? null, serial: done?.frame.serial ?? null, recorded: display?.recorded ?? null,
         tool: display?.tools?.[run.slot] ?? null, deferredPending: display?.deferredPending ?? null,
-        deferred: deferred ? {...deferred, drainedAt: drain.drainedAt} : null, settledFieldFenceAt: settled?.at ?? null});
+        deferred: deferred ? {...deferred, drainedAt: drain.drainedAt} : null, settledFieldFenceAt: settled?.at ?? null,
+        ...(run.kind === 'grip' ? {grip: received?.grip ?? null, camera: display?.camera ?? null} : {})});
     }
   }
   const trusted = [], missingTrusted = [];
@@ -159,7 +182,7 @@ function steeringMeasurements(run, loops, evidence, toRenderer) {
   }
   const inputs = trusted.map((input, i) => {
     const isMotion = input.name.startsWith('drag-') || input.name === 'advance' || input.name === 'reverse';
-    const operation = input.name === 'act' ? 'apply' : isMotion ? 'move' : null;
+    const operation = input.name === 'act' ? 'apply' : input.name === 'grip-activate' ? 'activate' : isMotion ? 'move' : null;
     if (!operation) return {...input, inputToVisibleMs: null};
     const following = trusted[i + 1]?.eventAt ?? Infinity;
     const before = shown.findLast(row => row.fenceAt !== null && row.fenceAt < input.eventAt && row.tool)?.tool ?? run.initial.tools[run.slot];
@@ -178,7 +201,8 @@ function steeringMeasurements(run, loops, evidence, toRenderer) {
       fenceAt: match?.fenceAt ?? null, sampledAt: match?.sampledAt ?? null, candidateRevisions: forInput.length,
       inputToVisibleMs: match ? match.fenceAt - input.eventAt : null};
   });
-  const start = inputs.find(r => r.operation)?.eventAt, end = inputs.findLast(r => r.name === 'release')?.eventAt;
+  const start = inputs.find(r => r.operation)?.eventAt;
+  const end = inputs.findLast(r => ['release', 'grip-release'].includes(r.name))?.eventAt;
   if (Number.isFinite(start) && Number.isFinite(end)) submitted.push(...evidence.frames.filter(f => f.at >= start && f.at <= end && !f.preview));
   const serials = new Set(submitted.map(f => f.serial));
   const gpuMs = evidence.gpuTimers.filter(t => serials.has(t.serial) && t.completed && Number.isFinite(t.milliseconds)).map(t => t.milliseconds);
@@ -198,6 +222,28 @@ function steeringMeasurements(run, loops, evidence, toRenderer) {
       recordedDifference(liquidVolume(r.recorded), beforeLiquid) < 0)) : [];
   const firstEffect = effects[0];
   const firstSettled = effects.find(row => row.settledFieldFenceAt !== null);
+  let grip = null;
+  if (run.kind === 'grip') {
+    const acquired = shown.find(row => row.fenceAt !== null && row.grip?.active && row.grip.cells.length > 0);
+    const moves = acquired ? shown.filter(row => row.fenceAt > acquired.fenceAt && row.grip?.active &&
+      quanta.some(step => step.loopId === row.loopId && step.quantum === row.quantum && step.operation === 'move' && step.status !== 'rejected')) : [];
+    const measured = moves.map(row => ({row, evidence: gripDisplacement(acquired.grip, row.grip)}))
+      .filter(row => row.evidence !== null).sort((a, b) => b.evidence.changeMm - a.evidence.changeMm)[0];
+    const terminal = loops.at(-1);
+    const release = stateFenced?.grip;
+    const releasedIndex = measured && release?.releasedCells?.indexOf(measured.evidence.cell);
+    const releasedMm = Number.isInteger(releasedIndex) && releasedIndex >= 0 ? release.releasedDeformationMm[releasedIndex] : null;
+    const poseCamera = JSON.stringify(run.initial.camera);
+    grip = {acquiredStateId: acquired?.stateId ?? null, acquiredCells: acquired?.grip.cells ?? [],
+      changedStateId: measured?.row.stateId ?? null, maxHeldCellChange: measured?.evidence ?? null,
+      terminalStateId: terminal.stateId, terminalGrip: stateFenced?.grip ?? null,
+      releasedCellDeformationMm: releasedMm,
+      simulatedSecondsAfterLoading: measured ? terminal.simulatedSeconds - measured.row.simulatedS : null,
+      matchingCamera: !!acquired && !!measured && !!stateFenced && !!run.initial.camera &&
+        [acquired, measured.row, stateFenced].every(row => JSON.stringify(row.camera) === poseCamera),
+      neutralized: terminal.gripNeutralized === true && terminal.quanta.at(-1)?.operation === 'deactivate' &&
+        stateFenced?.grip?.active === false && stateFenced.grip.cells.length === 0};
+  }
   return {inputs, missingTrusted, revisions, shown, loopIds: loops.map(l => l.requestId),
     endedBeforeRelease: !!endEvent && Number.isFinite(end) && endEvent.at < end,
     terminal: loops.map(loop => ({reason: loop.reason, status: loop.outcome?.status, engineReason: loop.outcome?.reason})),
@@ -221,6 +267,7 @@ function steeringMeasurements(run, loops, evidence, toRenderer) {
       skipped: shown.reduce((sum, row) => sum + row.skippedBefore, 0),
       releaseToFinalFenceMs: stateFenced && Number.isFinite(end) && stateFenced.fenceAt >= end ? stateFenced.fenceAt - end : null,
       releaseToEndMs: endEvent && Number.isFinite(end) && endEvent.at >= end ? endEvent.at - end : null},
+    ...(grip ? {grip} : {}),
     effect: {stateId: firstEffect?.stateId ?? null, inputToRecordedEffectFenceMs: firstEffect ? firstEffect.fenceAt - act.eventAt : null,
       settledStateId: firstSettled?.stateId ?? null,
       inputToSettledFieldFenceMs: firstSettled ? firstSettled.settledFieldFenceAt - act.eventAt : null,
@@ -261,7 +308,8 @@ ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
   if (channel === 'research:surgicalLiveLoop')
     report.loops.push({requestId: request?.requestId, started, received: wall(), intent: request?.intent, request: request ?? null, reason: result?.reason ?? null,
       stateId: result?.stateId ?? null, outcome: result?.outcome ?? null, quantumSeconds: result?.quantumSeconds, wallSeconds: result?.wallSeconds,
-      simulatedSeconds: result?.simulatedSeconds, worldTicks: result?.worldTicks, quanta: result?.quanta ?? [], shown: result?.shown ?? [], idle: result?.idle ?? []});
+      simulatedSeconds: result?.simulatedSeconds, worldTicks: result?.worldTicks, quanta: result?.quanta ?? [], shown: result?.shown ?? [],
+      idle: result?.idle ?? [], gripNeutralized: result?.gripNeutralized});
   return result;
 });
 const scratchParent = option('--scratch') ? path.resolve(option('--scratch')) : continuous ? output : os.tmpdir();
@@ -651,7 +699,7 @@ app.on('browser-window-created', (_, win) => {
         };
         const displayed=e=>{const s=snapshot(); if(s.stateId===e.detail.surgicalStateId&&!e.detail.preview)
           trace.displayed.push({...s, serial:e.detail.frameSerial, source:e.detail.sourceCaseHash});};
-        const types=['pointerdown','pointermove','pointerup','keydown','keyup'];
+        const types=['pointerdown','pointermove','pointerup','keydown','keyup','wheel'];
         for(const type of types) window.addEventListener(type,input,true);
         document.addEventListener('anatomy-surgical-display',displayed);
         trace.stop=()=>{for(const type of types) window.removeEventListener(type,input,true);
@@ -667,7 +715,7 @@ app.on('browser-window-created', (_, win) => {
           {type, x: p.x + dx, y: p.y, buttons: pressed ? 1 : 0, ...(button ? {button: 'left', clickCount: 1} : {})});
       };
       const keyEvent = async (name, code, down) => {
-        const [key, vk] = {KeyW:['w',87],KeyS:['s',83],Space:[' ',32]}[code];
+        const [key, vk] = {KeyW:['w',87],KeyS:['s',83],KeyG:['g',71],Space:[' ',32]}[code];
         return dispatch({name, type: down ? 'keydown' : 'keyup', code}, 'dispatchKeyEvent',
           {type: down ? 'keyDown' : 'keyUp', code, key, windowsVirtualKeyCode:vk, nativeVirtualKeyCode:vk});
       };
@@ -676,8 +724,34 @@ app.on('browser-window-created', (_, win) => {
       const filmRun = captureGesture ? film(kind, crop, () => recording) : null;
       try {
         await send('dispatchMouseEvent', {type: 'mouseMoved', x: p.x, y: p.y});
-        await mouse('grab', 'mousePressed');
-        await delay(75);
+        if (kind === 'grip') {
+          const held = () => js(`window.liveLoopEvents.filter(e=>e.type==='state'&&e.grip?.active&&e.grip.cells.length>0)`);
+          await keyEvent('grip-activate', 'KeyG', true);
+          try {
+            const acquired = await wait(async () => (await held()).length > 0, 'held suction tissue', 10000).then(() => true, () => false);
+            if (acquired) {
+              const before = (await held()).at(-1);
+              if (frames || stills) run.acquiredStill = await operativeCapture('grip-acquired.png', crop);
+              await dispatch({name: 'reverse', type: 'wheel', x: p.x}, 'dispatchMouseEvent',
+                {type: 'mouseWheel', x: p.x, y: p.y, deltaX: 0, deltaY: 120});
+              let moved;
+              await wait(async () => (moved = (await held()).find(e => e.quantum > before.quantum && e.operation === 'move' &&
+                (gripDisplacement(before.grip, e.grip)?.changeMm ?? 0) > 1e-4)), 'held-source displacement', 12000).catch(() => {});
+              if ((frames || stills) && moved) {
+                const settled = await ready(moved.stateId, 2000).then(() => true, () => false);
+                if (settled) {
+                  run.loadedStill = await operativeCapture('grip-loaded.png', crop);
+                  if (stills) run.loadedApp = await operativeCapture('grip-loaded-app.png');
+                }
+              }
+            }
+          } finally {
+            await keyEvent('grip-release', 'KeyG', false);
+          }
+        } else {
+          await mouse('grab', 'mousePressed');
+          await delay(75);
+        }
         if (kind === 'cusa') {
           // Alternate small planar commands, then change from positioning to cutting while forward remains held.
           // The cut stays on the plan's shaft line. Reverse along the same axis with act released.
@@ -694,12 +768,12 @@ app.on('browser-window-created', (_, win) => {
           await keyEvent('reverse', 'KeyS', true);
           await delay(plan.reverseMs ?? 1100);
           await keyEvent('cease-reverse', 'KeyS', false);
-        } else {
+        } else if (kind === 'suction') {
           await keyEvent('act', 'Space', true);
           await delay(plan.suction.durationMs ?? 1800);
           await keyEvent('cease-act', 'Space', false);
         }
-        await mouse('release', 'mouseReleased');
+        if (kind !== 'grip') await mouse('release', 'mouseReleased');
         await wait(() => report.loops.length > mark, 'steering loop result', 30000);
         const loops = report.loops.slice(mark);
         const id = loops.at(-1).stateId;
@@ -812,7 +886,6 @@ app.on('browser-window-created', (_, win) => {
         fs.writeFileSync(path.join(output, `app-${stepping}-${width}x${height}.png`), image.toPNG());
         await still('before');
       }
-      if (plan) {
       const setv = (name, value) => js(`(()=>{const el=document.querySelector(${q('[aria-label="' + name + '"]')});if(!el)throw Error('Missing '+${q(name)});
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,${q(String(value))});
         el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
@@ -823,7 +896,7 @@ app.on('browser-window-created', (_, win) => {
         for (const [i, axis] of ['R', 'A', 'S'].entries()) { await setv('Microscope focus ' + axis, focus[i]); await paint(); }
         await js(`(()=>{const b=[...document.querySelectorAll('button')].find(el=>el.textContent.trim()==='Apply microscope focus'||el.getAttribute('aria-label')==='Apply microscope focus');if(!b)throw Error('Missing focus control');b.click();})()`);
         await setv('Angle direction', azimuth); await paint();
-        for (let a = 1; a <= angle; a++) { await setv('Viewing angle', a); await paint(); }
+        for (let a = 1; a <= Math.abs(angle); a++) { await setv('Viewing angle', a * Math.sign(angle)); await paint(); }
         await paint(); await delay(500);
         return js(`JSON.parse(document.querySelector('[data-accepted-tools]').dataset.opticalCamera??'null')`);
       };
@@ -836,6 +909,15 @@ app.on('browser-window-created', (_, win) => {
         (report.planStills ??= []).push(await operativeCapture(file, crop, wallProbe));
       };
       const tools = () => js(`JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'{}')`);
+      if (gripPlan) {
+        await press(plan.slot + ' hand');
+        const tool = (await tools())[plan.slot];
+        assert(tool?.instrument === 'frazier_suction' && tool.inserted,
+          'The supplied checkpoint must already place the Frazier in contact');
+        report.camera = await aim(plan.camera);
+        await paneShot('grip-contact-ready.png');
+        await take('grip', plan.slot);
+      } else if (plan) {
       const exchange = async (slot, instrument) => {
         await press(slot + ' hand');
         if (!instrument || (await tools())[slot]?.instrument === instrument) return;
@@ -1021,7 +1103,16 @@ app.on('browser-window-created', (_, win) => {
       }
       report.final = await accepted();
       report.passed = !report.finalStateDropped;
-      if (continuous) {
+      if (gripPlan) {
+        const grip = report.manipulation[0];
+        report.manipulationChecks = {allTrustedControlsObserved: grip.missingTrusted.length === 0,
+          tissueHeld: grip.grip.acquiredCells.length > 0,
+          heldTissueDeformed: (grip.grip.maxHeldCellChange?.changeMm ?? 0) > 1e-4,
+          matchingCamera: grip.grip.matchingCamera,
+          gripNeutralized: grip.grip.neutralized,
+          allSentStatesFenced: grip.delivery.sent > 0 && grip.delivery.sent === grip.delivery.fenced};
+        report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
+      } else if (continuous) {
         const carve = report.manipulation.find(r => r.kind === 'cusa');
         const suction = report.manipulation.find(r => r.kind === 'suction');
         const actInput = carve?.inputs.find(r => r.name === 'act');
@@ -1045,8 +1136,11 @@ app.on('browser-window-created', (_, win) => {
       assert(!win.isVisible() && !report.windowShown);
       persist();
       console.log(paper, report.passed ? 'passed' : 'EVIDENCE CHECK FAILED');
+      traceShutdown('receipt-persisted');
       detachInputDebugger();
+      traceShutdown('debugger-detached');
       await sidecar.stop();
+      traceShutdown('sidecar-stopped');
       app.exit(report.passed ? 0 : 2);
     } catch (error) {
       report.error = String(error.stack ?? error);
@@ -1064,5 +1158,9 @@ app.on('browser-window-created', (_, win) => {
     }
   });
 });
-app.on('quit', () => fs.rmSync(scratch, {recursive: true, force: true}));
+app.on('quit', () => {
+  traceShutdown('profile-cleanup-started');
+  fs.rmSync(scratch, {recursive: true, force: true});
+  traceShutdown('profile-cleanup-finished');
+});
 require(main);

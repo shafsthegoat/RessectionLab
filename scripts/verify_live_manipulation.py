@@ -21,7 +21,8 @@ from engine_segment_bench import Mismatch, load_package, start_from_checkpoint
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from resectionlab import surgical_fluid_hydrostatic as fluid_law, surgical_removal_field
-from resectionlab.surgical_live_loop import _clock_state, quantum_action, validate_intent
+from resectionlab.surgical_exposure_geometry import local_deformation
+from resectionlab.surgical_live_loop import _clock_state, _neutral_grip, quantum_action, validate_intent
 from resectionlab.surgical_verified_cache import implementation_fingerprint
 
 
@@ -59,6 +60,41 @@ def check_display(engine, row, slot, where):
             raise Mismatch(f'{where}: displayed liquid volume differs for body {body["id"]}')
 
 
+def sampled_action(engine, quantum, revisions, owner, index, total, duration, where):
+    operation, slot = quantum['operation'], owner['slot']
+    if owner['kind'] == 'grip' and operation == 'deactivate':
+        if index == 0 or index != total - 1:
+            raise Mismatch(f'{where}: grip deactivation is only valid at the owned terminal')
+        # Release may carry a new mailbox revision with no target. Closing the owned grip is pathless.
+        return {'slot': slot, 'operation': operation, 'duration': duration}
+    raw_intent = revisions.get(quantum['inputSeq'])
+    if raw_intent is None:
+        raise Mismatch(f'{where}: recorded action has no sampled intent')
+    intent = validate_intent(raw_intent)
+    check((intent['kind'], intent['slot']), (owner['kind'], slot), f'{where} sampled owner')
+    if owner['kind'] == 'grip' and index == 0:
+        check(operation, 'activate', where)
+        return {'slot': slot, 'operation': 'activate', 'duration': duration, 'parameters': dict(intent['parameters'])}
+    action = quantum_action(engine.state['slots'][slot], intent, duration)
+    if action is None:
+        raise Mismatch(f'{where}: a recorded action resolves to an idle target')
+    check(action['operation'], operation, where)
+    return action
+
+
+def check_grip_display(engine, grip, slot, operation, last_cells, where):
+    cells = engine.state['holds'].get(slot, {}).get('cells', [])
+    displacement = local_deformation(engine) or {}
+    check((grip['slot'], grip['active'], grip['cells']),
+          (slot, engine.state['slots'][slot]['active'], cells), f'{where} grip custody')
+    check(grip['deformationMm'], [displacement.get(str(cell)) for cell in cells], f'{where} held displacement')
+    if operation == 'deactivate':
+        check(grip['releasedCells'], last_cells, f'{where} released cells')
+        check(grip['releasedDeformationMm'], [displacement.get(str(cell)) for cell in last_cells],
+              f'{where} released displacement')
+    return cells or last_cells
+
+
 def verify(receipt, source, profile_ids, profile_folder):
     run = json.loads(receipt.read_text())
     check(run['schema'], 'resectionlab.live-practice-measurement.v1', 'receipt schema')
@@ -74,20 +110,24 @@ def verify(receipt, source, profile_ids, profile_folder):
     loops = [(r['started'], 'loop', r) for r in run['loops']]
     if not loops:
         raise Mismatch('Receipt contains no live loop')
-    results = []
+    results, grip_terminals = [], []
     profiled = set()
-    displays = {}
+    displays, grip_displays = {}, {}
     for gesture in run['manipulation']:
         for frame in gesture['shown']:
+            key = (frame['loopId'], frame['quantum'])
+            if frame.get('grip') is not None:
+                if key in grip_displays:
+                    raise Mismatch(f'Duplicate grip view {key}')
+                grip_displays[key] = frame['grip']
             if frame['fenceAt'] is None:
                 continue
-            key = (frame['loopId'], frame['quantum'])
             if key in displays:
                 raise Mismatch(f'Duplicate displayed quantum {key}')
             displays[key] = frame
     if not displays:
         raise Mismatch('No fenced instrument display in this receipt')
-    checked_frames = 0
+    checked_frames, checked_grip_views = 0, 0
     for _, kind, row in sorted(steps + loops, key=lambda entry: entry[0]):
         request_id = row['requestId']
         if kind == 'step':
@@ -102,20 +142,19 @@ def verify(receipt, source, profile_ids, profile_folder):
             continue
         request = row['request']
         check(engine.state_id, request['expectedStateId'], f'{request_id} input')
+        owner = validate_intent(request['intent'])
+        if owner['kind'] not in ('steer', 'grip'):
+            raise Mismatch(f'{request_id}: unknown operation owner {owner["kind"]}')
+        is_grip, slot = owner['kind'] == 'grip', owner['slot']
         revisions = {request['seq']: request['intent']}
         for rev in run['liveInputs']:
             if rev['loopId'] == request_id and rev.get('intent') is not None:
                 revisions[rev['seq']] = rev['intent']
         initial_time, initial_ticks = _clock_state(engine)
-        for quantum in row['quanta']:
+        last_cells = []
+        for index, quantum in enumerate(row['quanta']):
             where = f"{request_id} quantum {quantum['quantum']}"
-            intent = validate_intent(revisions[quantum['inputSeq']])
-            check(intent['kind'], 'steer', where)
-            slot = engine.state['slots'][intent['slot']]
-            action = quantum_action(slot, intent, row['quantumSeconds'])
-            if action is None:
-                raise Mismatch(f'{where}: a recorded action resolves to an idle target')
-            check(action['operation'], quantum['operation'], where)
+            action = sampled_action(engine, quantum, revisions, owner, index, len(row['quanta']), row['quantumSeconds'], where)
             field = surgical_removal_field.state(engine)
             before = field['removedSubSamples'] if field else None
             state_id = quantum['stateId']
@@ -131,11 +170,18 @@ def verify(receipt, source, profile_ids, profile_folder):
             simulated_time, ticks = _clock_state(engine)
             check((simulated_time - initial_time, ticks - initial_ticks),
                   (quantum['simulatedS'], quantum['worldTicks']), f'{where} clock')
-            frame = displays.get((request_id, quantum['quantum']))
+            key = (request_id, quantum['quantum'])
+            frame = displays.get(key)
             if frame is not None:
                 check((frame['inputSeq'], frame['operation']), (quantum['inputSeq'], action['operation']), where)
-                check_display(engine, frame, intent['slot'], where)
+                check_display(engine, frame, slot, where)
                 checked_frames += 1
+            grip = grip_displays.get(key)
+            if is_grip and grip is not None:
+                last_cells = check_grip_display(engine, grip, slot, action['operation'], last_cells, where)
+                checked_grip_views += 1
+            elif is_grip and frame is not None:
+                raise Mismatch(f'{where}: fenced grip view has no custody and deformation evidence')
             if profiler is not None:
                 profiler.dump_stats(str(profile_folder / (engine.state_id.removeprefix('sha256:') + '.prof')))
                 profiled.add(state_id)
@@ -143,18 +189,29 @@ def verify(receipt, source, profile_ids, profile_folder):
             results.append({'request': request_id, 'quantum': quantum['quantum'], 'inputSeq': quantum['inputSeq'],
                             'operation': action['operation'], 'stateId': state_id, 'status': result['status'],
                             'engineStepMs': elapsed * 1000, 'profiled': profiler is not None,
+                            'simulatedS': simulated_time - initial_time, 'worldTicks': ticks - initial_ticks,
+                            **({'grip': grip} if is_grip and grip is not None else {}),
                             'addedRemovedSubSamples': field['removedSubSamples'] - before if before is not None else None,
                             'aspiratedFluidMm3': sum(event.get('fluid', 0) for event in result['events']
                                                      if event['kind'] == 'aspiration')})
         check(engine.state_id, row['stateId'], f'{request_id} loop endpoint')
+        final_time, final_ticks = _clock_state(engine)
+        check((final_time - initial_time, final_ticks - initial_ticks),
+              (row['simulatedSeconds'], row['worldTicks']), f'{request_id} loop clock')
+        if is_grip:
+            neutral = _neutral_grip(engine, slot)
+            check(neutral, row['gripNeutralized'], f'{request_id} terminal grip')
+            grip_terminals.append({'request': request_id, 'slot': slot, 'stateId': engine.state_id, 'neutralized': neutral})
     check(profiled, profile_ids, 'requested profile states')
     check(checked_frames, len(displays), 'unmatched rendered quanta')
+    check(checked_grip_views, len(grip_displays), 'unmatched grip views')
     check(implementation_fingerprint(), fingerprint, 'implementation changed during replay')
     return {'sourceSha256': run['sourceSha256'], 'receiptSha256': digest(receipt),
             'sceneId': scene.identity, 'branch': branch, 'startingPosition': position,
             'startingState': run['resume']['stateId'], 'terminalState': engine.state_id,
-            'implementation': fingerprint, 'renderedFramesChecked': checked_frames,
-            'ordinarySteps': len(steps), 'liveQuanta': len(results) - len(steps), 'actions': results}
+            'implementation': fingerprint, 'renderedFramesChecked': checked_frames, 'gripViewsChecked': checked_grip_views,
+            'ordinarySteps': len(steps), 'liveQuanta': len(results) - len(steps), 'actions': results,
+            'gripTerminals': grip_terminals}
 
 
 if __name__ == '__main__':
