@@ -467,6 +467,49 @@ has no arachnoid or pia opening state. `desktop/scripts/vessel-lumen-readback.mj
 reports, per vessel path, the engine continuity and whether every span has a
 drawn bore.
 
+### Transport at a locally deformed cut
+
+The opt-in V3 declaration `cutBoundaryRevision: 1` publishes
+`cutBoundaryTransportV1` for the admitted scene. It supplies the composed RAS-mm
+offsets of its Hex8 corners and the element selected by each retained source
+owner. Contact applies that map to the surviving sub-cubes. The finished wall
+binds its resting vertices to the nearest exposed retained face within 0.75 mm,
+in the same one-cell collar around the sub-cell edits. It interpolates the
+same mapped face triangles and carries the wall's existing smoothing offset.
+A coincident support must give the same displacement in each tied element.
+Unsupported vertices follow the ordinary scenario shift.
+
+Only the affected display offsets and normals are updated during traction.
+The removal bits, material sampling, wall indices and clip field stay in source
+coordinates. Picking reads the visibly posed triangles and resolves the source
+support on which the hit rests. Surface wetting uses the same posed floor. The
+smoothed finish and the retained collision support have a geometric residual.
+The pial surface keeps its own geometry declaration. Free-liquid levels and
+capacity still come from the recorded raster fluid law. The held pair was dry.
+A generated wet coupon quantified the separate liquid limitation. Its mapped
+septum overlaps 0.172 mm³ of the original fluid distribution. The connected
+sub-cell prototype conserves 1.375 mm³ across retained water and spill.
+
+The acquired CTRL_1277 cut under the opt-in declaration was also dry after
+its first CUSA action. A separate accepted irrigation pulse then retained
+6.667 mm³ in ten cells under the legacy free-fluid model. The mapped retained
+tissue intersects four of those fluid cells. Overlap is bounded by 0–0.07545 mm³
+across possible in-cell liquid placements. Filling from each cell bottom
+under the recorded gravity gives a conditional interval of 0.00738–0.07544 mm³.
+The fluid ledger remained 33.333 mm³ added, 26.667 removed and 6.667 retained.
+`qc/engine-continuation-20261201/physical-visual-coupling/transport-cusa-overlap.json`
+holds both checkpoints' read-only measurements on the
+[local data drive](../../../docs/local-storage-ledger.md).
+
+On the recorded wide CTRL_1277 Frazier pair, the held source's modeled centre
+moved 0.061 mm between load and release. Its 32 retained quarter-cell corners moved
+0.035–0.074 mm according to the saved V3 field. The old wall and the rounded
+collision support both stayed fixed throughout the audit. The old wall's depth
+differed from the raster by 0.215 mm median and 0.469 mm p95 over 68 matched rays
+near the grip. `qc/engine-continuation-20261201/physical-visual-coupling/`
+contains the runnable pair comparison and receipts on the
+[local data drive](../../../docs/local-storage-ledger.md).
+
 ### Shared source pial contact
 
 `sourcePialBoundaryV1` is an opt-in model for a new host rehearsal. The build

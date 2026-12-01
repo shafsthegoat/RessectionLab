@@ -1196,7 +1196,10 @@ export default function App() {
         setOperation((current) => (current?.id === event.id ? null : current));
       if (event.event === "cancelled")
         setMessage("Operation cancelled · Current case preserved");
-      if (event.event === "error")
+      // The surgical controller displays a warm-open miss beside its saved-state resume control.
+      const inlineSurgicalCacheMiss = event.op === "surgicalRehearsal" && event.id.startsWith("surgical-") &&
+        event.error?.message.startsWith("CACHE_MISS:");
+      if (event.event === "error" && !inlineSurgicalCacheMiss)
         setError(
           event.error?.message ?? "The operation could not be completed.",
         );

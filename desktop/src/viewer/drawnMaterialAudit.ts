@@ -9,6 +9,7 @@ import * as THREE from 'three';
 import {MeshBVH, acceleratedRaycast} from 'three-mesh-bvh';
 import type {Affine, Shape3} from './coordinates';
 import {sampleBrainShiftGrid, type BrainShiftGrid} from './brainShiftField.ts';
+import {posedCutWallGeometry} from './cutBoundaryTransport.ts';
 import {outsideVault, vacancyProbe, type CavityClip, type VacancyClip} from './operativeSourceScene.ts';
 
 export type EngineGroup = 'scalp' | 'bone' | 'dura' | 'brain' | 'vessel';
@@ -137,7 +138,7 @@ export function firstDrawn(inputs: AuditInputs, ray: Ray, far = 200) {
     material.side = THREE.DoubleSide;
     const grid = inputs.shift && inputs.shifted?.has(mesh) && !mesh.userData.sharedPialBoundary ? inputs.shift : null;
     const original = mesh.geometry;
-    if (grid) mesh.geometry = shiftedGeometry(mesh, grid);
+    mesh.geometry = posedCutWallGeometry(original) ?? (grid ? shiftedGeometry(mesh, grid) : original);
     try { raycastAccelerated(mesh, caster, hits); } finally { mesh.geometry = original; material.side = side; }
   }
   hits.sort((p, q) => p.distance - q.distance);

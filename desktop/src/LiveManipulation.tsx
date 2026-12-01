@@ -332,7 +332,7 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
       <span id="manipulation-pad-help">Arrows or drag move · Shift tilts · W / S or wheel advance and withdraw · Q / E roll · hold Space to apply · P toggles pivot · Escape stops</span>
       {canGrip && <span>Hold G for suction grip · release G to turn off vacuum</span>}
     </div>
-    {gripRunning && slot.active && <p className="practice-pose">{heldCellCount ? `Tissue held · ${heldCellCount} source cells` : 'Grip vacuum active · awaiting tissue contact'}</p>}
+    {gripRunning && slot.active && <p className="practice-pose">{heldCellCount ? `Tissue held · ${heldCellCount} source cell${heldCellCount === 1 ? '' : 's'}` : 'Grip vacuum active · awaiting tissue contact'}</p>}
     {requested && <p className="practice-pose">Requested tip {coordinates(requested.position)} mm RAS · gap {amount(gap!.mm, 2)} mm, {amount(gap!.deg, 1)}°
       {active.act && !gripRunning && ' · Apply held'}</p>}
     {pivot && <p className="practice-pose">Pivot {coordinates(pivot)} mm RAS</p>}

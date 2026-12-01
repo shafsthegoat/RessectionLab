@@ -289,6 +289,22 @@ rest space. The measured rest-space gap and unknown patient
 calibration still apply. The paired source and display receipts are in
 `qc/engine-continuation-20261201/physical-visual-coupling/` on the owner drive.
 
+On the registered CTRL_1277 case, a cold replay matched all 250 actions
+through the same incised-dura checkpoint under the new engine fingerprint.
+Action 251 declared transport with the 40 Hz clock and fresh removal
+field. The ensuing public opening and CUSA approach reached the inactive
+standoff at action 274. The 0.8 s CUSA sweep removed 11.23438 mm³ and
+the local retained count fell from 718 to 713 source owners. The injury
+ledger stayed at 12. A detached 0.2 s stationary pulse retained 6.66667 mm³
+of irrigation with aspiration set to zero. The main branch kept its own
+ordinary CUSA settings and dry state before Frazier.
+
+The wet pulse occupied ten legacy liquid cells. The local four-cell audit
+bounded possible liquid overlap with mapped retained tissue at 0–0.07545
+mm³. With a bottom-filled assumption, the corresponding bracket was
+0.00738–0.07544 mm³. These are volume bounds for the inspected support.
+A free-surface position remains unknown in the legacy inventory.
+
 ## Vessel damage and finite fluid supply
 
 The vessel model is `compliant-wounds-v2`. Unique neighboring vessel-cell faces carry physical area from affine basis-vector cross products, injury severity s, patency, clot fraction c, and coagulation dose. Adjacent damaged faces cluster into one local outlet while preserving their distinct area contributions and emitted/reservoir volumes.

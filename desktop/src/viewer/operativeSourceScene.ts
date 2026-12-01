@@ -45,6 +45,7 @@ import {OPENING_CELLS, OPENING_PIA_DEPTH, SDF_CLAMP} from './removalFieldWall.ts
 import {FieldClipVolume, FieldWallGeometry, type ChunkVertices} from './fieldWallGeometry.ts';
 import {FieldWallCore, type CoreResult, type FieldCoreInit, type FieldCoreUpdate} from './fieldWallCore.ts';
 import {sampleBrainShiftGrid, type BrainShiftDisplay, type BrainShiftGrid} from './brainShiftField.ts';
+import {CUT_WALL_MOTION, CUT_WALL_NORMAL, CutBoundaryTransport, CutWallDisplay, RestCutSupportIndex, installCutWallMesh, interimCutWallMotion} from './cutBoundaryTransport.ts';
 import type {FluidFloorSource,FluidFloorTriangle,FluidFloorVertex} from './supportedFluidFilm.ts';
 
 export type SourceRole = 'surface' | 'vessel' | 'cavity' | 'wall' | 'underside';
@@ -694,6 +695,9 @@ type FieldWallState = {n: number; owner: Uint16Array; regions: SurgicalView['sce
   clip: FieldClipVolume; piece?: Piece; tops: Map<number, number>; top: number;
   sent: {removed: Set<number>; partial: Map<number, string>; emptied: Set<number>};
   target: {stateId: string; removed: ReadonlySet<number>; partial: Map<number, string>; rows: Record<string, number[]>; emptied: Set<number>} | null;
+  cut?: {transport: CutBoundaryTransport; topologyChanged: boolean; display?: CutWallDisplay;
+    drawn?: {transport: CutBoundaryTransport; display: CutWallDisplay; grid: BrainShiftGrid | null | undefined};
+    dirty: Set<number>};
   filmsKey?: string; pendingFilms?: {sites: OozeSite[]; down: number[]};
   timing: boolean; seq: number; inFlight: number; sentAt: Map<number, {at: number; diffMs: number; cells: number; stateId?: string}>};
 type FieldWorkerTrace = {startedAtEpochMs: number; finishedAtEpochMs: number};
@@ -766,6 +770,7 @@ export class OperativeSourceScene {
   /** Verification switch: withhold faces over vacancy (default) or draw every face the clip leaves. */
   vacancyEnabled = true;
   private readonly cavityPickShifts = new WeakMap<THREE.Mesh, BrainShiftDisplay>();
+  private cutWallShift?: BrainShiftDisplay;
   private fluidFloor?:{first:THREE.Mesh;grid:BrainShiftGrid|undefined;value:FluidFloorSource;limit:number};
   private readonly cavityLayerKinds: ReadonlyMap<string, string | undefined>;
   private cavityInput?: {occupancy: ReadonlyMap<number, number>; owner?: Uint16Array; moved: SurgicalView['moved'];
@@ -2175,11 +2180,15 @@ export class OperativeSourceScene {
     this.fieldWall = undefined;
     this.cavityFilms = undefined;
     this.fluidFloor = undefined;
+    this.lazyFloor = undefined;
   }
   /** Stage a field state. `update` sends it with the same accepted view's film inputs. */
   private updateFieldCavity(view: SurgicalView, removed: ReadonlySet<number>, field: RemovalFieldView, owner: Uint16Array) {
     const started = performance.now();
     const regions = view.scene.regions, n = field.declaration?.subSamplesPerAxis ?? 4;
+    const supplied = view.cutBoundaryTransportV1, prior = this.fieldWall?.cut?.transport;
+    const transport = prior && prior.packet === supplied ? prior :
+      CutBoundaryTransport.decode(supplied, view.scene.sceneId, this.shape, this.affine);
     // Legacy cavity pieces (a state drawn before the field was declared) go.
     for (const piece of [...this.cavityWalls]) if (piece !== this.fieldWall?.piece) {
       piece.mesh.removeFromParent(); piece.mesh.geometry.dispose(); piece.mesh.customDepthMaterial?.dispose();
@@ -2188,7 +2197,8 @@ export class OperativeSourceScene {
       this.cavityWalls.splice(this.cavityWalls.indexOf(piece), 1);
     }
     const sameRegions = (a: SurgicalView['scene']['regions']) => sameArray(a, regions, (x, y) => x.id === y.id && x.name === y.name && x.material === y.material);
-    if (this.fieldWall && (this.fieldWall.n !== n || this.fieldWall.owner !== owner || !sameRegions(this.fieldWall.regions))) this.dropFieldWall();
+    if (this.fieldWall && (this.fieldWall.n !== n || this.fieldWall.owner !== owner ||
+      !sameRegions(this.fieldWall.regions) || !!this.fieldWall.cut !== !!transport)) this.dropFieldWall();
     if (!this.fieldWall) {
       const pia = this.voxel.get('pial'), timing = fieldWallTimingEnabled();
       const init: FieldCoreInit = {shape: this.shape, n, owner, brainIds: [...this.brainRegions], vesselIds: [...this.vesselRegions],
@@ -2196,14 +2206,22 @@ export class OperativeSourceScene {
         pial: pia ? {...pia, triangles: this.surfaces.get('pial')?.triangles} : null,
         outward: [...this.outwardVoxel] as [number, number, number], spacing: Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1};
       this.fieldWall = {n, owner, regions, timing, backend: fieldBackend(init, timing, (seq, result, worker) => this.applyField(seq, result, worker)),
-        gpu: new FieldWallGeometry({ownerNormal: 3, cavityDepth: 1, cavityOpen: 1, cavityKeep: 1, wallTint: 3, wallTissue: 4, bloodFilm: 1, clotFilm: 1}),
+        gpu: new FieldWallGeometry({ownerNormal: 3, cavityDepth: 1, cavityOpen: 1, cavityKeep: 1, wallTint: 3, wallTissue: 4, bloodFilm: 1, clotFilm: 1,
+          ...(transport ? {[CUT_WALL_MOTION]: 4, [CUT_WALL_NORMAL]: 3} : {})}),
         clip: new FieldClipVolume(n, 8 * n, this.clipRenderer), tops: new Map(), top: NaN, sent: {removed: new Set(), partial: new Map(), emptied: new Set()},
-        target: null, seq: 0, inFlight: 0, sentAt: new Map()};
+        target: null, seq: 0, inFlight: 0, sentAt: new Map(), ...(transport ? {cut: {transport, topologyChanged: true, dirty: new Set<number>()}} : {})};
     }
     const fw = this.fieldWall;
-    const partial = new Map<number, string>();
+    const partial = new Map<number, string>(), emptied = new Set(field.emptied ?? []);
     for (const [name, words] of Object.entries(field.cells)) partial.set(Number(name), words.join(','));
-    fw.target = {stateId: view.stateId, removed, partial, rows: field.cells, emptied: new Set(field.emptied ?? [])};
+    if (fw.cut && transport) {
+      const before = fw.target;
+      fw.cut.topologyChanged ||= !before || removed.size !== before.removed.size || partial.size !== before.partial.size ||
+        emptied.size !== before.emptied.size || [...emptied].some(cell => !before.emptied.has(cell)) ||
+        [...removed].some(cell => !before.removed.has(cell)) || [...partial].some(([cell, key]) => before.partial.get(cell) !== key);
+      fw.cut.transport = transport;
+    }
+    fw.target = {stateId: view.stateId, removed, partial, rows: field.cells, emptied};
     this.cavityInput = {occupancy: new Map(), owner, moved: view.moved ?? [], removed: view.removed, regions};
     this.cavitySourceAt = this.cavityResolver(view.moved ?? [], removed, owner);
     this.timings.cavityMs = performance.now() - started;
@@ -2248,8 +2266,10 @@ export class OperativeSourceScene {
       for (let v = 0; v < d.length; v++) d[v] = (top - (p[3 * v] * o[0] + p[3 * v + 1] * o[1] + p[3 * v + 2] * o[2])) * spacing;
       return d;
     };
+    const interimShift = fw.cut && this.fieldWallPending ? this.cutWallShift?.grid : undefined;
     const vertices: ChunkVertices[] = result.changed.map(c => ({key: c.key, positions: c.positions, normals: c.normals, indices: c.indices,
-      extra: {ownerNormal: c.ownerNormal, cavityDepth: depthOf(c), cavityOpen: c.open, cavityKeep: c.keep, wallTint: c.tint, wallTissue: c.tissue, bloodFilm: c.blood, clotFilm: c.clot}}));
+      extra: {ownerNormal: c.ownerNormal, cavityDepth: depthOf(c), cavityOpen: c.open, cavityKeep: c.keep, wallTint: c.tint, wallTissue: c.tissue, bloodFilm: c.blood, clotFilm: c.clot,
+        ...(fw.cut ? {[CUT_WALL_MOTION]: interimCutWallMotion(c.positions, interimShift), [CUT_WALL_NORMAL]: new Float32Array(c.positions.length)} : {})}}));
     const bytesBefore = fw.gpu.stats.bytes;
     const grown = fw.gpu.apply(vertices, result.removed);
     for (const f of result.films ?? []) { fw.gpu.writeChunk(f.key, 'bloodFilm', f.blood); fw.gpu.writeChunk(f.key, 'clotFilm', f.clot); }
@@ -2275,6 +2295,10 @@ export class OperativeSourceScene {
       piece.mesh.userData.cavityClip = this.cavity.uniforms;
       piece.mesh.userData.cavityOwnerNormals = geometry.getAttribute('ownerNormal');
       piece.mesh.castShadow = false;
+      if (fw.cut) {
+        installCutWallMesh(piece.mesh);
+        piece.mesh.userData.brainShiftUniforms = this.cutWallShift?.uniforms;
+      }
       fw.piece = piece;
       this.cavityWalls.push(piece);
       this.cavityFilms = {positions: geometry.getAttribute('position').array as Float32Array, blood: geometry.getAttribute('bloodFilm') as THREE.BufferAttribute,
@@ -2283,6 +2307,10 @@ export class OperativeSourceScene {
     }
     fw.piece.mesh.userData.cavityMouth = {outwardVoxel: [...o], top, spacing};
     if (result.changed.length || result.removed.length) this.openArachnoid();
+    if (fw.cut) {
+      for (const c of result.changed) fw.cut.dirty.add(c.key);
+      this.syncFieldCutMotion();
+    }
     const done = performance.now();
     this.fieldWallStats = {cellsChanged: result.timings.cellsChanged, chunks: result.timings.chunks, workerMs: result.timings.totalMs,
       workerExtractMs: result.timings.extractMs, workerAttributesMs: result.timings.attributesMs, workerFilmsMs: result.timings.filmsMs,
@@ -2300,6 +2328,34 @@ export class OperativeSourceScene {
         workerFinishedAt: worker && worker.finishedAtEpochMs - epoch, ...this.fieldWallStats,
       }}));
     }
+  }
+  /** Match bindings to the wall's admitted rest topology before applying a
+   * motion receipt. A held-only update rewrites local display attributes. */
+  private syncFieldCutMotion() {
+    const fw = this.fieldWall, cut = fw?.cut, target = fw?.target;
+    if (!fw || !cut || !target || !fw.piece || this.fieldWallPending) return;
+    const grid = this.cutWallShift?.grid;
+    if (!cut.topologyChanged && cut.drawn?.transport === cut.transport && cut.drawn.grid === grid && !cut.dirty.size) return;
+    if (!cut.display || cut.topologyChanged) {
+      const tissue = new Set([...this.brainRegions, ...this.vesselRegions]);
+      cut.display = new CutWallDisplay(new RestCutSupportIndex(this.shape, fw.n, fw.owner, tissue, target.removed,
+        target.rows, this.affine, target.emptied), this.affine);
+      cut.topologyChanged = false;
+    }
+    const previous = cut.drawn, display = cut.display;
+    const poseChanged = previous?.transport !== cut.transport || previous?.display !== display;
+    let applied = false;
+    for (const [key, chunk] of fw.gpu.liveChunks) {
+      if (previous?.grid === grid && !cut.dirty.has(key) && !(poseChanged &&
+        (display.overlaps(chunk, cut.transport) || (previous && previous.display.overlaps(chunk, previous.transport))))) continue;
+      const values = display.bake(chunk, cut.transport, grid);
+      fw.gpu.writeChunk(key, CUT_WALL_MOTION, values.motion);
+      fw.gpu.writeChunk(key, CUT_WALL_NORMAL, values.normal);
+      applied = true;
+    }
+    cut.dirty.clear();
+    cut.drawn = {transport: cut.transport, display, grid};
+    if (applied) { this.fluidFloor = undefined; this.lazyFloor = undefined; }
   }
   /** The assumed arachnoid where the cavity field opens it: the fragment clip alone left small islands of
    * membrane (pale capsules about 1 x 3 mm at the cavity mouth, over retained cortex) and a hard cut edge.
@@ -2619,6 +2675,7 @@ export class OperativeSourceScene {
     for(const {mesh} of this.cavityWalls){
       const position=mesh.geometry.getAttribute('position'),normals=mesh.userData.cavityOwnerNormals as THREE.BufferAttribute;
       const indices=mesh.geometry.getIndex(),keep=mesh.geometry.getAttribute('cavityKeep') as THREE.BufferAttribute|undefined;
+      const motion=mesh.geometry.getAttribute(CUT_WALL_MOTION);
       // A removal-field wall keeps vacated slots as degenerate triangles and spare capacity past its draw range.
       const end=indices?Math.min(indices.count,mesh.geometry.drawRange.count):0,live=(o:number)=>{const a=indices!.getX(o),b=indices!.getX(o+1),c=indices!.getX(o+2);return a!==b&&b!==c&&a!==c;};
       let count=0;if(indices)for(let offset=0;offset<end;offset+=3)if(live(offset))count++;
@@ -2627,7 +2684,8 @@ export class OperativeSourceScene {
       for(let offset=0;offset<end;offset+=3)if(live(offset)&&(!keep||[0,1,2].some(k=>keep.getX(indices.getX(offset+k))>=0)))triangles.push([0,1,2].map(vertex=>{
         const index=indices.getX(offset+vertex);
         rest.fromBufferAttribute(position,index);normal.fromBufferAttribute(normals,index);display.copy(rest);
-        if(grid)display.add(sampleBrainShiftGrid(grid,rest,delta));
+        if(motion)display.add(delta.set(motion.getX(index),motion.getY(index),motion.getZ(index)));
+        else if(grid)display.add(sampleBrainShiftGrid(grid,rest,delta));
         return [...display.toArray().map(Math.fround),...rest.toArray(),...normal.toArray()] as FluidFloorVertex;
       }) as FluidFloorTriangle);
     }
@@ -2652,6 +2710,10 @@ export class OperativeSourceScene {
     if (source) this.wallMarks.uMarksOrigin.value.copy(source.uMarksOrigin.value);
   }
   syncCavityShift(display?: BrainShiftDisplay) {
+    this.cutWallShift = display;
+    if (this.fieldWall?.cut && this.fieldWall.piece)
+      this.fieldWall.piece.mesh.userData.brainShiftUniforms = display?.uniforms;
+    this.syncFieldCutMotion();
     if (!display) return;
     // The arachnoid shares the cortex layer but is not the layer's scenario mesh: it moves with the cortex.
     if (this.arachnoidMesh && !this.cavityPickShifts.has(this.arachnoidMesh)) {
@@ -2659,7 +2721,7 @@ export class OperativeSourceScene {
       this.cavityPickShifts.set(this.arachnoidMesh, display);
     }
     for (const {mesh} of this.cavityWalls) {
-      if (this.cavityPickShifts.has(mesh)) continue;
+      if (mesh.geometry.hasAttribute(CUT_WALL_MOTION) || this.cavityPickShifts.has(mesh)) continue;
       display.installMesh(mesh);
       this.cavityPickShifts.set(mesh, display);
       const source = mesh.geometry, raycast = mesh.raycast;
@@ -2808,11 +2870,21 @@ export class OperativeSourceScene {
     const vertex = (i: number) => new THREE.Vector3().fromBufferAttribute(position, i);
     // The ray's barycentric weights are measured on the displayed triangle. Reuse them on
     // the same source vertices so ownership stays correct even under nonuniform displacement.
-    const shifted = this.cavityPickShifts.get(mesh)?.grid;
+    const shifted = this.cavityPickShifts.get(mesh)?.grid || mesh.geometry.hasAttribute(CUT_WALL_MOTION);
     const weights = hit.barycoord ??
       (shifted ? null : THREE.Triangle.getBarycoord(mesh.worldToLocal(hit.point.clone()), vertex(a), vertex(b), vertex(c), new THREE.Vector3()));
     if (!weights) return null;
     const point = THREE.Triangle.getInterpolatedAttribute(position, a, b, c, weights, new THREE.Vector3());
+    const cut = mesh.geometry.hasAttribute(CUT_WALL_MOTION) ? this.fieldWall?.cut?.drawn : undefined;
+    const support = cut?.display.support.nearest(point.toArray());
+    const offset = new THREE.Vector3();
+    if (cut && support && cut.transport.owns(support.owner)) {
+      if (!cut.transport.sample(support, offset)) return null;
+      if (this.removedSourceCells.has(support.owner)) return null;
+      const layer = this.regionName.get(this.owner?.[support.owner] ?? 0);
+      if (!layer || !this.visibility(layer)) return null;
+      return {cell: support.owner, point: mesh.localToWorld(offset.add(new THREE.Vector3(...support.point))).toArray(), layer};
+    }
     const outward = THREE.Triangle.getInterpolatedAttribute(ownerNormals, a, b, c, weights, new THREE.Vector3()).normalize();
     const destination = this.cavitySideCell(point, outward);
     const cell = this.cavitySourceAt(destination);

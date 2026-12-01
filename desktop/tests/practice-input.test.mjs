@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {checkPracticeReceipt, jogPracticePose, matchesPracticeParent, matchesResumedState, steppingRequest, practiceHoldPose, practiceHoldStop, practiceDrag, practiceJogKey, practiceStartIssue, practiceViewportMode, practiceWithdrawalPose, savedPracticeEpisode} from '../src/practice-input.ts';
+import {checkPracticeReceipt, cutBoundarySetupIssue, jogPracticePose, localTissueConfigureAction, matchesPracticeParent, matchesResumedState, steppingRequest, practiceHoldPose, practiceHoldStop, practiceDrag, practiceJogKey, practiceStartIssue, practiceViewportMode, practiceWithdrawalPose, savedPracticeEpisode} from '../src/practice-input.ts';
 
 const pose = {position:[2,3,4], quaternion:[0,0,0,1]};
 test('jogs follow instrument axes, depth, angle and a bounded drag without changing the input pose', () => {
@@ -26,6 +26,30 @@ test('recordings, unverified imports, previews and microsteps cannot become prac
   for (const args of [[checkpoint,true,false], [checkpoint,false,true], [{...checkpoint,playback:{}},false,false],
     [{...checkpoint,verification:{readOnly:true}},false,false], [{...checkpoint,practiceAdmission:{}},false,false]]) {
     assert(practiceStartIssue(...args));
+  }
+});
+test('local tissue configure records cut-boundary revision only after opt-in on an uncarved removal field', () => {
+  const plainView = {metrics: {}};
+  const view = {removalModelV1: {model: 'removalFieldV1', revision: 1}, metrics: {removalFieldV1RemovedMm3: 0}};
+  const center = [1, 2, 3];
+  const ordinary = {slot: 'left', operation: 'configure', duration: 1,
+    tissueMechanics: {revision: 3, centerRasMm: center, halfWidthMm: 6, cellsPerElement: 2}};
+  assert.deepEqual(localTissueConfigureAction(plainView, 'left', center, 2, false), ordinary);
+  assert.deepEqual(localTissueConfigureAction(view, 'left', center, 2, false), ordinary);
+  assert.equal(cutBoundarySetupIssue(view), null);
+  const optIn = localTissueConfigureAction(view, 'left', center, 2, true);
+  assert.deepEqual(optIn, {...ordinary, tissueMechanics: {...ordinary.tissueMechanics, cutBoundaryRevision: 1}});
+  assert.notEqual(optIn.tissueMechanics.centerRasMm, center);
+
+  assert.match(cutBoundarySetupIssue(plainView), /Enable the sub-cell removal field/);
+  assert.equal(localTissueConfigureAction(plainView, 'left', center, 2, true), null);
+  const usedField = {...view, metrics: {removalFieldV1RemovedMm3: 1e-9}};
+  assert.match(cutBoundarySetupIssue(usedField), /before any sub-cell cutting/);
+  assert.equal(localTissueConfigureAction(usedField, 'left', center, 2, true), null);
+  for (const volume of [undefined, '0', NaN, -1]) {
+    const unconfirmed = {...view, metrics: {removalFieldV1RemovedMm3: volume}};
+    assert.match(cutBoundarySetupIssue(unconfirmed), /no confirmed sub-cell removal total/);
+    assert.equal(localTissueConfigureAction(unconfirmed, 'left', center, 2, true), null);
   }
 });
 test('child publication requires the bound original source, parent, checkpoint seal and a new editable episode', () => {

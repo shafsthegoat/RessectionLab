@@ -1,5 +1,5 @@
 import {PracticeControls} from './PracticeControls';
-import {fluidLawOption,practiceStartIssue,removalFieldOption,steppingChoices,steppingRequest} from './practice-input';
+import {cutBoundarySetupIssue,fluidLawOption,localTissueConfigureAction,practiceStartIssue,removalFieldOption,steppingChoices,steppingRequest} from './practice-input';
 import type {SteppingChoice} from './practice-input';
 import {SelectedPlanResult} from './SelectedPlanResult';
 import {SurgicalMovieExport} from './SurgicalMovieExport';
@@ -10,7 +10,7 @@ import {workflowPlannerOptions} from './surgical-workflow-data';
 import type {SurgicalWorkflowStage} from './surgical-workflow-data';
 import type {Point3} from './viewer/coordinates';
 import {PatientPositionControls} from './PatientPositionControls';
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useId,useRef,useState} from 'react';
 import type {ReactNode} from 'react';
 import {Euler,Quaternion} from 'three';
 import type {SurgicalController} from './use-surgical';
@@ -125,6 +125,8 @@ function SceneResearchDetails({view,preview}:{view:SurgicalView;preview:boolean}
 
 function LocalTissueSetup({c,disabled}:{c:SurgicalController;disabled:boolean}){
   const [cellsPerElement,setCellsPerElement]=useState<1|2|4>(2);
+  const [cutBoundaryRequested,setCutBoundaryRequested]=useState(false);
+  const transportIssueId=useId();
   const view=c.view, brain=view?.physics?.brain;
   if(view?.steppingModelV1?.revision!==2 || !brain) return null;
   const active=brain.model==='tissueMechanicsV3'?brain.declaration:undefined;
@@ -132,19 +134,24 @@ function LocalTissueSetup({c,disabled}:{c:SurgicalController;disabled:boolean}){
   const center=active?.centerRasMm ?? c.pose.position;
   const location=center.map(v=>amount(v,1)).join(', ')+' mm RAS';
   const busyTools=Object.values(view.slots).some(slot=>slot.inserted||slot.active)||Object.keys(view.holds??{}).length>0;
-  const movingLattice=Number(view.metrics.brainActiveNodes)>0||Object.keys(view.deformationModel?.velocities??{}).length>0;
+  const movingLattice=Number(view.metrics.brainActiveNodes)>0||Object.keys(view.deformationModel?.velocities??{}).length>0||
+    Object.keys(view.deformation??{}).length>0;
+  const transportIssue=cutBoundarySetupIssue(view);
+  const action=localTissueConfigureAction(view,c.slot,center,cellsPerElement,cutBoundaryRequested);
   return <details><summary>Local tissue mechanics</summary>
     {active?<p>Hex continuum active around {location}, with a {amount(active.halfWidthMm,1)} mm half-width and {active.cellsPerElement} source {active.cellsPerElement===1?'cell':'cells'} per element edge. Tissue properties are research estimates.</p>:
       <><p>Use the proposed tip coordinates to center a local hex continuum at {location}. The patch extends 6 mm along each source axis and uses estimated tissue properties.</p>
         <label>Source cells per hex edge<select value={cellsPerElement} disabled={disabled} onChange={e=>setCellsPerElement(Number(e.target.value) as 1|2|4)}>
           {[1,2,4].map(cells=><option key={cells} value={cells}>{cells}</option>)}
         </select></label>
+        <label><input type="checkbox" checked={cutBoundaryRequested} disabled={disabled||!!transportIssue&&!cutBoundaryRequested}
+          aria-describedby={transportIssue?transportIssueId:undefined}
+          onChange={event=>setCutBoundaryRequested(event.target.checked)}/> Transport cut boundaries with local tissue motion</label>
+        {transportIssue&&<p id={transportIssueId} className="surgical-note">{transportIssue}</p>}
         {movingLattice?<p>Start from a checkpoint with resting tissue to declare this model.</p>:
           busyTools?<p>Withdraw both instruments and release held tissue before setup.</p>:null}
-        <button type="button" disabled={disabled||movingLattice||busyTools} onClick={()=>void c.runPracticeAction({
-          slot:c.slot,operation:'configure',duration:1,
-          tissueMechanics:{revision:3,centerRasMm:[...center],halfWidthMm:6,cellsPerElement}
-        })}>Use continuum at proposed tip</button></>}
+        <button type="button" disabled={disabled||movingLattice||busyTools||!action}
+          onClick={()=>{if(action)void c.runPracticeAction(action,c.result??undefined);}}>Use continuum at proposed tip</button></>}
   </details>;
 }
 
@@ -297,6 +304,7 @@ export function SurgicalPanel({c,studyRecording=false,onFixture,onImport,availab
       {practice&&<p aria-label="Stepping law" className="surgical-note">{v.steppingModelV1?.label??legacySteppingLabel}</p>}
       {practice&&v.removalModelV1&&<p aria-label="Removal model" className="surgical-note">{v.removalModelV1.label}</p>}
       {practice&&v.fluidLawModelV1&&<p aria-label="Fluid law" className="surgical-note">{v.fluidLawModelV1.label}</p>}
+      {v.physics?.brain?.declaration?.cutBoundaryRevision===1&&<p aria-label="Cut boundary transport" className="surgical-note">Cut boundary transport · revision 1</p>}
       {practice&&r?.savedStateResume&&<p aria-label="Saved state resume" className="surgical-warning">{r.savedStateResume.label} · parent action {r.savedStateResume.position}. Save and reopen to replay-verify; seeking is unavailable.</p>}
       {r?.selectedPlanDecision&&<SelectedPlanResult decision={r.selectedPlanDecision}/>}
       {inspectionNotice&&<p className="surgical-warning">{inspectionNotice}</p>}

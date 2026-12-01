@@ -165,6 +165,8 @@ With a Frazier and a declared suction traction model, set a positive suction vac
 
 On a revision-2 practice episode with a resting tissue lattice, open **Pose, stroke and tool settings → Local tissue mechanics** before instrument placement. Set the proposed tip to the center of the intended tissue patch, select the number of source cells per hex edge, and choose **Use continuum at proposed tip**. Two cells per edge is the acquired-field control setting. Coarser elements combine the retained tissue inside each element. The recorded configure action selects revision 3 for a 6 mm half-width around that RAS position. After a world tick, the mechanics panel reports retained hex elements, modeled displacement and elastic energy. The patch uses assumed material parameters. [Hex tissue mechanics](surgical-physics-v2.md)
 
+When the episode has a sub-cell removal field and its ledger shows zero removed volume, check **Transport cut boundaries with local tissue motion** before configuring the patch. This opts the recorded configure action into cut-boundary transport revision 1. The rehearsal state shows the revision once the engine accepts the declaration. Choose this at initial patch setup, before sub-cell cutting starts.
+
 ### Rehearse the generated convexity glioma
 
 Open the guided start workspace in the desktop app and choose **Rehearse**. Instrument cues identify the hand, tool and purpose. **Preview maneuver** displays the proposed action without advancing the episode. Select **Dismiss preview**, then **Perform maneuver** to commit it. An unedited cue uses the original recorded action. A resection assessment records the decision at the current instant, so it has no duration or tip controls.

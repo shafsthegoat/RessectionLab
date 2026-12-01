@@ -3,6 +3,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 import {OperativeSourceScene} from './operativeSourceScene.ts';
 import {sampleCavity} from './sourceCavityField.ts';
+import {CUT_WALL_MOTION, posedCutWallGeometry} from './cutBoundaryTransport.ts';
 
 // Incremental admission must never drift: after a sequence of engine states the scene drawn by local
 // updates equals a scene built once from the final state.
@@ -87,6 +88,98 @@ test('the whole-cell cavity removed before the field stays drawn with the whole-
     if ([p.getX(v), p.getY(v), p.getZ(v)].some(c => Math.abs(c - Math.round(c - .5) - .5) < .03)) onFace++;
   }
   assert.ok(count > 100 && onFace / count < .35, `${onFace} of ${count} on cell faces`);
+  s.dispose();
+});
+
+test('cut-boundary pose moves the displayed wall and picker without rebuilding the recorded field', () => {
+  const s = scene(), accepted = view(1);
+  const {removed} = accepted, erased = new Set(removed);
+  const originIndex = [16, 16, 15], elementCounts = [5, 5, 5], owners = [];
+  for (let x = 0; x < 10; x++) for (let y = 0; y < 10; y++) for (let z = 0; z < 10; z++) {
+    const cell = gid(x + originIndex[0], y + originIndex[1], z + originIndex[2]);
+    const element = (Math.floor(x / 2) * 5 + Math.floor(y / 2)) * 5 + Math.floor(z / 2);
+    if (owner[cell] && !erased.has(cell)) owners.push([cell, element]);
+  }
+  const pose = (stateId, offset) => ({
+    ...accepted, stateId,
+    cutBoundaryTransportV1: {
+      schema: 'resectionlab.cut-boundary-transport.v1', sceneId: 'inc', originIndex, elementCounts,
+      cellsPerElement: 2, motionBoundMm: Math.abs(offset), owners,
+      elements: Array.from({length: 125}, (_, i) => [i, Array.from({length: 8}, () => [offset, 0, 0]).flat()]),
+    },
+  });
+  // Uniform scenario .5 voxel, so adding it again at a bound vertex would
+  // unambiguously differ from the packet's complete .25-voxel displacement.
+  const shift = {grid: {data: new Uint8Array(32).fill(255), size: [2, 2, 2], origin: [0, 0, 0], step: 36, scale: .5},
+    installMesh() { throw new Error('The opt-in wall cannot use a second scenario shader'); }};
+  s.update(pose('loaded', .25));
+  s.syncCavityShift(shift);
+  const [wall] = s.cavityMeshes, geometry = wall.geometry;
+  const rest = geometry.getAttribute('position'), motion = geometry.getAttribute(CUT_WALL_MOTION);
+  const restCopy = rest.array.slice(), clip = s.cavity.field, workerUpdates = s.fieldWallStats.updates;
+  const bound = Array.from({length: motion.count}, (_, i) => i).filter(i => motion.getW(i) === 1);
+  assert.ok(bound.length > 0);
+  for (const i of bound) assert.equal(motion.getX(i), .25);
+  const fallback = Array.from({length: motion.count}, (_, i) => i).find(i => !motion.getW(i) && rest.getX(i) > 1);
+  assert.equal(motion.getX(fallback), .5);
+  const looked = posedCutWallGeometry(geometry), index = geometry.getIndex();
+  const tri = Array.from({length: geometry.drawRange.count / 3}, (_, i) => i).map(i =>
+    [index.getX(3 * i), index.getX(3 * i + 1), index.getX(3 * i + 2)]).find(ids =>
+    new Set(ids).size === 3 && ids.every(i => motion.getW(i) && geometry.getAttribute('cavityKeep').getX(i) >= 0));
+  assert.ok(tri);
+  const vertices = tri.map(i => new THREE.Vector3().fromBufferAttribute(looked.getAttribute('position'), i));
+  const face = new THREE.Triangle(...vertices);
+  const point = face.getMidpoint(new THREE.Vector3()), outward = face.getNormal(new THREE.Vector3());
+  s.group.updateMatrixWorld(true);
+  wall.material.side = THREE.DoubleSide;
+  const caster = new THREE.Raycaster(point.clone().addScaledVector(outward, .02), outward.clone().negate(), 0, .025);
+  const hit = caster.intersectObject(wall).find(h => h.point.distanceTo(point) < 1e-5);
+  assert.ok(hit);
+  assert.ok(s.resolve(hit, () => assert.fail('Bound picking must return the transported support')));
+  assert.equal(wall.geometry, geometry, 'readback must leave the source mesh bound to its own buffers');
+
+  s.update(pose('released', -.125));
+  s.syncCavityShift(shift);
+  assert.equal(s.cavityMeshes[0], wall);
+  assert.equal(s.fieldWallStats.updates, workerUpdates);
+  assert.equal(s.cavity.field, clip);
+  assert.deepEqual(rest.array, restCopy);
+  for (const i of bound) assert.equal(motion.getX(i), -.125);
+  const after = posedCutWallGeometry(geometry).getAttribute('position');
+  for (const i of tri) assert.ok(Math.abs(after.getX(i) - (rest.getX(i) - .125)) < 2e-6);
+  const original = drawn(s);
+
+  const folded = pose('folded', -2);
+  folded.cutBoundaryTransportV1.elements =
+    folded.cutBoundaryTransportV1.elements.map(([e]) => [e, Array.from({length:8}, (_, i) => [i & 4 ? -2 : 0,0,0]).flat()]);
+  s.update(folded);
+  s.syncCavityShift(shift);
+  for (const i of bound) assert.equal(motion.getW(i), 0);
+  const coarsePose = posedCutWallGeometry(geometry).getAttribute('position');
+  const coarseFace = new THREE.Triangle(...tri.map(i => new THREE.Vector3().fromBufferAttribute(coarsePose, i)));
+  const coarsePoint = coarseFace.getMidpoint(new THREE.Vector3()), coarseNormal = coarseFace.getNormal(new THREE.Vector3());
+  const coarseRay = new THREE.Raycaster(coarsePoint.clone().addScaledVector(coarseNormal, .02), coarseNormal.clone().negate(), 0, .025);
+  const unresolved = coarseRay.intersectObject(wall).find(h => h.point.distanceTo(coarsePoint) < 1e-5);
+  assert.ok(unresolved);
+  assert.equal(s.resolve(unresolved, () => assert.fail('Invalid retained support must remain unresolved')), null);
+
+  const recut = view(2);
+  const cutOwners = new Set(recut.removed);
+  const recutPacket = pose('recut', -.125).cutBoundaryTransportV1;
+  recutPacket.owners = recutPacket.owners.filter(([cell]) => !cutOwners.has(cell));
+  s.update({...recut, cutBoundaryTransportV1: recutPacket});
+  s.syncCavityShift(shift);
+  assert.ok(s.fieldWallStats.updates > workerUpdates);
+  assert.notEqual(s.cavityMeshes[0], wall);
+  s.update(pose('rewind', -.125));
+  s.syncCavityShift(shift);
+  assert.deepEqual(drawn(s), original);
+  assert.ok(s.cavityMeshes[0].geometry.getAttribute(CUT_WALL_MOTION).array.some((v,i) => i % 4 === 3 && v === 1));
+
+  s.update(accepted);
+  s.syncCavityShift(undefined);
+  assert.equal(s.cavityMeshes[0].geometry.hasAttribute(CUT_WALL_MOTION), false);
+  assert.deepEqual(drawn(s), original);
   s.dispose();
 });
 

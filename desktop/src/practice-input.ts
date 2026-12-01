@@ -1,5 +1,5 @@
 import {Quaternion, Vector3} from 'three';
-import type {SurgicalAction, SurgicalInteraction, SurgicalPose, SurgicalResponse} from './surgical-types';
+import type {LocalTissueDeclaration, SurgicalAction, SurgicalInteraction, SurgicalPose, SurgicalResponse, SurgicalView} from './surgical-types';
 
 type Jog = {offset: [number, number, number]} | {pitch: number; yaw: number};
 
@@ -67,6 +67,25 @@ export function steppingRequest(choice: SteppingChoice, removalField = false, fl
 export const removalFieldOption = 'Sub-cell removal field (removalFieldV1)';
 /** The opt-in hydrostatic fluid law (revision 2), declared last; a legacy episode never switches law. */
 export const fluidLawOption = 'Hydrostatic fluid law (revision 2)';
+
+type CutBoundarySetupView = Pick<SurgicalView, 'removalModelV1' | 'metrics'>;
+
+export function cutBoundarySetupIssue(view: CutBoundarySetupView) {
+  if (view.removalModelV1?.model !== 'removalFieldV1' || view.removalModelV1.revision !== 1)
+    return 'Enable the sub-cell removal field when starting practice to use cut-boundary transport.';
+  const removedVolume = view.metrics.removalFieldV1RemovedMm3;
+  if (typeof removedVolume !== 'number' || !Number.isFinite(removedVolume) || removedVolume < 0)
+    return 'This checkpoint has no confirmed sub-cell removal total.';
+  return removedVolume > 0 ? 'Use a checkpoint before any sub-cell cutting to declare cut-boundary transport.' : null;
+}
+
+export function localTissueConfigureAction(view: CutBoundarySetupView, slot: string,
+  centerRasMm: LocalTissueDeclaration['centerRasMm'], cellsPerElement: LocalTissueDeclaration['cellsPerElement'],
+  cutBoundaryRequested: boolean): SurgicalAction | null {
+  if (cutBoundaryRequested && cutBoundarySetupIssue(view)) return null;
+  return {slot, operation: 'configure', duration: 1, tissueMechanics: {revision: 3, centerRasMm: [...centerRasMm],
+    halfWidthMm: 6, cellsPerElement, ...(cutBoundaryRequested ? {cutBoundaryRevision: 1 as const} : {})}};
+}
 
 /** The child's first recorded actions are the declared models, when requested: the stepping law, then the removal
  * field. A resumed saved state has no prefix rows, so the declarations are checked as the last rows of the new episode. */
