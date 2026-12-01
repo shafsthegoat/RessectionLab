@@ -851,7 +851,7 @@ class SurgicalEngine:
         'transectedEdges', 'debris', 'sources', 'meshCutEdges', 'meshSeams', 'vesselConnections', 'vesselWounds',
         'deformation', 'deformationModel', 'drillingV2', 'vesselsV2', 'vascularGraphV1', 'bipolarThermalV1',
         'cusaV3', 'cusaV4', 'suctionTractionV1', 'brainShiftV1', 'physics', 'operativeExposureV1',
-        'displayFieldPoolsV1', 'vesselLumenV1'})
+        'displayFieldPoolsV1', 'vesselLumenV1', 'cutBoundaryTransportV1'})
 
     def __getattr__(self, name):
         if name in ('state', 'actions', 'history') and self.__dict__.get('_resident') is not None:
@@ -2512,6 +2512,11 @@ class SurgicalEngine:
         if 'sourcePialBoundaryV1' in self.state:
             from .surgical_pial_boundary import view as pial_view
             operator_view['sourcePialBoundaryV1'] = pial_view(self)
+        if 'tissueMechanicsV3' in self.state and 'cutBoundaryTransportV1' not in omitted:
+            from .surgical_tissue_mechanics_v3 import CUT_BOUNDARY_FIELD, cut_boundary_transport_view
+            transport_view = cut_boundary_transport_view(self)
+            if transport_view is not None:
+                operator_view[CUT_BOUNDARY_FIELD] = transport_view
         keep = lambda name: name not in omitted
         observe_omitted = omitted & _OBSERVE_OMIT_FIELDS
         observed = (self.observe(_state_id=identity) if not observe_omitted and _metrics is None else

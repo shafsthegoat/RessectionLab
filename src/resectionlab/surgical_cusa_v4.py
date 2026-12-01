@@ -459,7 +459,8 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None):
         ids = _ordered_contacts(engine, spared, position) if spared else []
         previous = engine.state['slots'][key]['position'] if key in engine.state['slots'] else position
         sweep = removal_field.plan(engine, previous, position)
-        protected = (sweep.cells | set(ids)).intersection(getattr(engine, '_protected_ids', ()))
+        protected = sweep.raster_protected | (sweep.cells | set(ids)).intersection(
+            getattr(engine, '_protected_ids', ()))
     else:
         ids = _ordered_contacts(engine, cells, position)
         protected = set(ids).intersection(getattr(engine, '_protected_ids', ()))

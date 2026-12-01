@@ -136,6 +136,10 @@ def validate_shift_control(engine, action):
 def acquisition_enabled(engine, slot):
     if slot['instrument'] != INSTRUMENT or not enabled(engine):
         return False
+    if 'tissueMechanicsV3' in engine.state:
+        from .surgical_tissue_mechanics_v3 import cut_transport_enabled
+        if cut_transport_enabled(engine):
+            return True
     return (engine.scene.properties[PROPERTY].get('acquisitionRevision') == ACQUISITION_REVISION
             or slot['parameters'].get(ACQUISITION_REVISION_PARAMETER) == ACQUISITION_REVISION)
 
@@ -243,10 +247,11 @@ def apply(engine, key, op, cells, p, q, dt):
         state['throughCottonoidSeconds'] += float(dt)
         events.append({'kind': 'suction_through_cottonoid', 'objectId': cover['id']})
     elif key not in engine.state['holds'] and level > 0:
+        footprint = None
         if acquisition_enabled(engine, slot):
-            from .surgical_suction_acquisition import contacts as aperture_contacts
+            from .surgical_suction_acquisition import purchase
 
-            contacts = aperture_contacts(engine, p, q)
+            contacts, footprint = purchase(engine, p, q)
         else:
             contacts = _soft_contacts(engine, p, params['radiusMm'])
         blocked = state['regripBlocked'].get(key)
@@ -268,6 +273,8 @@ def apply(engine, key, op, cells, p, q, dt):
                 force = hold_force_n(engine, level)
                 state['holds'][key] = {'cells': hold['cells'][:], 'holdForceN': force,
                                        'aspiration': level, 'peakLoadN': 0.}
+                if footprint is not None:
+                    state['holds'][key]['apertureSupportV1'] = footprint
                 events.append({'kind': 'suction_hold_created', 'cells': len(hold['cells']), 'holdForceN': force})
     events.extend(apply_effect(engine, key, op, cells, p, q, dt))
     return events
@@ -352,6 +359,28 @@ def _release(engine, hand, reason, load):
 def _sync_support(engine, hand, row, hold):
     """Keep both revised hold records tied to their retained source owners."""
     cells = hold['cells']
+    footprint = row.get('apertureSupportV1')
+    if footprint is not None:
+        from .surgical_removal_field import state as removal_state
+
+        partial = removal_state(engine)['cells']
+        removed = set(engine.state['removed'])
+
+        def survives(owner, bits):
+            if int(owner) in removed:
+                return False
+            mask = partial.get(owner)
+            if mask is None:
+                return True
+            # Outside the supported Hex8 domain only a whole-cell footprint
+            # was known at acquisition. A partial cut invalidates that proof.
+            return bits is not None and any(mask[bit // 32] & (1 << (bit % 32)) for bit in bits)
+
+        cells = ([cell for cell in cells if survives(str(cell), footprint['bore'][str(cell)])]
+                 if any(survives(owner, bits) for owner, bits in footprint['rim'].items()) else [])
+        if cells != hold['cells']:
+            hold['cells'] = cells
+            engine.state['slots'][hand]['grip'] = cells[:]
     if not cells:
         return _release(engine, hand, SUPPORT_REMOVED, 0.)
     if cells != row['cells']:

@@ -336,6 +336,25 @@ def test_bore_requires_positive_area_and_exposed_proximal_space():
     assert _open_disk([left, right], MOUTH.inner_radius_mm, 1e-12)
 
 
+def test_mapped_section_sweep_reproduces_open_slivers_oblique_overlaps_and_closed_bore():
+    from resectionlab.surgical_suction_acquisition import _mesh_open_disk
+
+    # Tile an aperture with triangular sections, rotate the shared edges, then
+    # remove a section and introduce overlaps. The old exact sweep is the oracle.
+    polygons = []
+    angle = .271
+    rotate = np.array([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]])
+    for x in (-1., -.5, 0., .5):
+        for y in (-1., -.5, 0., .5):
+            square = np.array([[x, y], [x + .5, y], [x + .5, y + .5], [x, y + .5]]) @ rotate
+            polygons.extend((square[[0, 1, 2]], square[[0, 2, 3]]))
+    assert not _mesh_open_disk(polygons, .9, 1e-12)
+    moved = polygons.copy()
+    moved[10] = moved[10] + [.0001, 0.]
+    for sections in (polygons, polygons[:10] + polygons[11:], moved, moved + polygons[8:14]):
+        assert _mesh_open_disk(sections, .9, 1e-12) == _open_disk(sections, .9, 1e-12)
+
+
 def test_registered_anisotropic_support_and_single_vertex_tangent():
     rotation = Rotation.from_euler('xyz', [31, 37, 96], degrees=True)
     pose = np.array([30., -4., 76.])
@@ -373,3 +392,71 @@ def test_current_solids_compose_local_source_motion_and_exclude_held_owners(monk
     engine._protected_ids = frozenset({chosen})
     solids = current_solids(engine, position, MOUTH.outer_radius_mm, np.eye(3))
     assert not classify(MOUTH, position, Q, np.eye(3), solids).held
+
+
+def test_cut_boundary_mouth_requires_retained_tissue_at_the_seating_plane(monkeypatch):
+    from resectionlab import surgical_removal_field as removal, surgical_tissue_mechanics_v3 as mechanics
+    from tests.test_surgical_removal_field import block
+
+    engine = block(field=removal.default_declaration(), extra={'tissuePhysicsV2': physical_profile()})
+    pose = [12., 12., 11.5]
+    declaration = mechanics.default_declaration([12., 12., 12.], half_width_mm=3., cut_boundary_revision=1)
+    accepted(engine, 'configure', clockRevision=1, steppingRevision=2, tissueMechanics=declaration)
+    owner = int(np.ravel_multi_index((12, 12, 12), engine.scene.shape))
+    assert owner in contacts(engine, pose, Q)
+    bits = np.zeros((4, 4, 4), dtype=bool)
+    bits[:, :, -1] = True
+    field = removal.state(engine)
+    field['cells'][str(owner)] = removal._pack(bits.ravel(), 2)
+    # Only the distal quarter of this owner survives. Neighbors still
+    # supply genuine bore and rim contact at the original seating plane.
+    supported = contacts(engine, pose, Q)
+    assert supported and owner not in supported
+    legacy = block(field=removal.default_declaration(), extra={'tissuePhysicsV2': physical_profile()})
+    removal.state(legacy)['cells'][str(owner)] = field['cells'][str(owner)]
+    assert owner in contacts(legacy, pose, Q)
+    bits[:, :, 0] = True
+    field['cells'][str(owner)] = removal._pack(bits.ravel(), 2)
+    assert owner in contacts(engine, pose, Q)
+    # A folded owner inside the expanded mouth cover withholds purchase even
+    # when independent, well-supported neighboring material touches the bore.
+    boxes = removal._retained_boxes
+    def unresolved(*args, **kwargs):
+        for supported, owners, corners, ids, _ in boxes(*args, **kwargs):
+            yield supported, owners, corners, ids, [owner]
+    with monkeypatch.context() as patch:
+        patch.setattr(removal, '_retained_boxes', unresolved)
+        assert not contacts(engine, pose, Q)
+    engine._protected_ids = frozenset({owner})
+    assert not contacts(engine, pose, Q)
+
+
+@pytest.mark.parametrize('lost', ['bore', 'rim'])
+def test_cut_boundary_grip_loses_its_acquired_aperture_while_source_cells_remain(lost):
+    from resectionlab import surgical_removal_field as removal, surgical_tissue_mechanics_v3 as mechanics
+    from tests.test_surgical_removal_field import block
+
+    engine = block(field=removal.default_declaration(), extra={'tissuePhysicsV2': physical_profile(),
+        'surgicalInjuryV1': {**injury_profile(), 'mode': 'injury'}, suction.PROPERTY: {'schema': suction.SCHEMA}})
+    accepted(engine, 'configure', clockRevision=1, steppingRevision=2,
+             tissueMechanics=mechanics.default_declaration([12., 12., 12.], half_width_mm=3., cut_boundary_revision=1))
+    accepted(engine, 'exchange', instrument=suction.INSTRUMENT)
+    accepted(engine, 'place', pose={'position': [12., 12., 8.], 'quaternion': list(Q)})
+    accepted(engine, 'activate', parameters={'aspiration': .2, 'forceN': .1})
+    accepted(engine, 'move', duration=.5, pose={'position': [12., 12., 11.5], 'quaternion': list(Q)})
+    recorded = engine.state[suction.PROPERTY]['holds']['left']['apertureSupportV1']
+    restored = SurgicalEngine.restore(engine.scene, json.loads(json.dumps(engine.snapshot())))
+    assert restored.state[suction.PROPERTY]['holds']['left']['apertureSupportV1'] == recorded
+    assert _suction_grips(restored, restored.state_id)['left'] == {'engaged': True}
+    # A generated erosion control varies only the bitmask after the checked
+    # seating sequence. Every source owner still has surviving tissue.
+    field = removal.state(restored)
+    for source, bits in recorded[lost].items():
+        keep = np.ones(64, dtype=bool)
+        keep[bits] = False
+        assert keep.any()
+        field['cells'][source] = removal._pack(keep, 2)
+    assert not restored.state['removed']
+    release, = suction.reconcile_late_removal(restored)
+    assert release['reason'] == suction.SUPPORT_REMOVED
+    assert not restored.state['holds'] and not restored.state['slots']['left']['grip']

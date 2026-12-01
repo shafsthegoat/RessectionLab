@@ -31,17 +31,19 @@ contact and the removed-volume ledgers come from the same geometry.
   remains. Consumers that read occupancy or the ``removed`` list directly
   (rather than capsule contact) still see the whole cell until it is emptied.
 
-Every geometric test is elementwise IEEE arithmetic in a fixed order (no
-reductions, dot products or square roots); allocation is exact rational
-arithmetic. Only built-in ints, floats, lists and dicts enter engine state.
-The field lives under ``state['cusaV4']['removalFieldV1']``; without the
-declaration nothing here runs and no state changes.
+The raster geometry uses elementwise IEEE arithmetic in a fixed order.
+Tissue mechanics cut-boundary revision 1 optionally transports retained
+sub-cubes by source owner. Capsule contact tests their tetrahedral support
+near the edited cut. CUSA tests the mapped centres from its first cut in
+the V3 domain. Allocation remains exact rational arithmetic. The field lives
+under ``state['cusaV4']['removalFieldV1']``.
 """
 from __future__ import annotations
 
 import bisect
 import copy
 from fractions import Fraction
+from functools import lru_cache
 import math
 
 import numpy as np
@@ -197,6 +199,7 @@ class _Frame:
         self.n, self.count = n, n ** 3
         self.shape = tuple(int(v) for v in scene.shape)
         self.affine = affine
+        self.rest_tetra_det = float(np.linalg.det(affine[:3, :3])) / n ** 3
         self.inverse = [[float(v) for v in row] for row in np.linalg.inv(affine)[:3]]
         self.spacing = [float(v) for v in spacing]
         axis = (np.arange(n, dtype=float) + .5) / n - .5
@@ -385,10 +388,13 @@ def _tract_table(engine):
 class Plan:
     """Eligible sub-samples of one substep, computed before any state changes."""
 
-    def __init__(self, start, end, sources, spatial, kinds, masks, eligible, distance):
+    def __init__(self, start, end, sources, spatial, kinds, masks, eligible, distance, points=None,
+                 raster_protected=()):
         self.start, self.end = start, end
         self.sources, self.spatial, self.kinds = sources, spatial, kinds
         self.masks, self.eligible, self.distance = masks, eligible, distance
+        self.points = points
+        self.raster_protected = frozenset(raster_protected)
 
     @property
     def cells(self):
@@ -406,6 +412,14 @@ def plan(engine, start, end):
     end = np.asarray(end, dtype=float)
     cover = np.sort(np.asarray(engine.cells(start, end, radius), dtype=np.int64))
     spatial, sources = _owners(engine, cover)
+    transport, patch, near = _cut_transport(engine, field, start, end, radius, edited_only=False)
+    missing = []
+    if len(near):
+        # Query the rest owners too. A shifted sub-cube may reach a tip
+        # without any of its old raster carriers intersecting the capsule.
+        missing = sorted(set(near.tolist()).difference(sources))
+        sources.extend(missing)
+        spatial.extend(missing)
     labels = engine.scene.labels.ravel()
     table = _kind_table(engine)
     sources = np.asarray(sources, dtype=np.int64)
@@ -424,8 +438,31 @@ def plan(engine, start, end):
     points = frame.samples(spatial)
     distance = segment_distance_squared(points, a, b)
     masks = _masks(frame, field['cells'], sources.tolist())
+    raster_protected = []
+    if len(patch):
+        guard = getattr(engine, '_protected_ids', ())
+        if guard:
+            guarded = np.isin(sources, list(guard)) & ~np.isin(sources, missing)
+            raster_protected = sources[guarded][(masks[guarded] & (distance[guarded] <= radius ** 2)).any(axis=1)]
+        sorter = np.argsort(sources)
+        inverse = np.asarray(frame.inverse)
+        # A new source without an admitted world map cannot carve. A folded
+        # carrier cannot carve through either its mapped or rounded geometry.
+        distance[np.isin(sources, missing)] = np.inf
+        tracked = sources[np.isin(sources, patch)]
+        for supported, owners, boxes, bits, invalid in _retained_boxes(
+                transport, frame, field, tracked, with_sample_ids=True, with_invalid_ids=True):
+            blocked = np.concatenate((supported, invalid))
+            distance[sorter[np.searchsorted(sources, blocked, sorter=sorter)]] = np.inf
+            rows = sorter[np.searchsorted(sources, owners, sorter=sorter)]
+            # The sample centre lies on the common 0–7 diagonal. Its midpoint
+            # is part of the same piecewise-linear support used for contact.
+            moved = (boxes[:, 0] + boxes[:, 7]) * .5
+            distance[rows, bits] = segment_distance_squared(moved, start, end)
+            points[rows, bits] = (moved @ inverse[:, :3].T + inverse[:, 3]) * frame.spacing
     eligible = masks & (distance <= radius * radius)
-    return Plan(start, end, sources, spatial, kinds, masks, eligible, distance)
+    return Plan(start, end, sources, spatial, kinds, masks, eligible, distance, points if len(patch) else None,
+                raster_protected)
 
 
 def carve(engine, sweep, available, *, unlimited=False):
@@ -511,9 +548,13 @@ def carve(engine, sweep, available, *, unlimited=False):
                 hit = members[index] == sources
                 if hit.any():
                     field['removedByTract'][tract] = field['removedByTract'].get(tract, 0) + int(amounts[hit].sum())
+    points = np.empty((0, 3))
+    if taken:
+        samples = frame.samples(sweep.spatial[rows]) if sweep.points is None else sweep.points[rows]
+        points = samples[np.arange(rows.size), columns]
     engine.__dict__['_removal_field_last'] = {
         'start': sweep.start, 'end': sweep.end, 'frame': frame,
-        'points': frame.samples(sweep.spatial[rows])[np.arange(rows.size), columns] if taken else np.empty((0, 3)),
+        'points': points,
         'distanceSquared': sweep.distance[rows, columns], 'sources': sweep.sources[rows]}
     summary.update(carvedSubSamples=int(taken), carvedMm3=float(carved), carvedExact=carved,
                    cells=len(per_cell))
@@ -533,6 +574,138 @@ def reconcile(engine, removed):
 
 _SEARCH_STEPS = 48
 _GOLDEN = (math.sqrt(5.) - 1.) / 2.
+
+# Vertex order matches the field's ijk bit layout. All retained sub-cubes use
+# the same split, so connected faces agree even after a non-affine map.
+_CORNERS = np.array([[i, j, k] for i in (-1, 1) for j in (-1, 1) for k in (-1, 1)])
+_TETRAHEDRA = np.array([[0, 1, 3, 7], [0, 1, 5, 7], [0, 2, 3, 7],
+                       [0, 2, 6, 7], [0, 4, 5, 7], [0, 4, 6, 7]])
+_TETRA_REST_SIGNS = np.array([-1, 1, 1, -1, -1, 1])
+_TETRAHEDRON_FACES = np.array([[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]])
+
+
+def _source_indices(shape, sources):
+    return np.column_stack(np.unravel_index(sources, shape))
+
+
+def _cut_transport(engine, field, a, b, radius, *, edited_only=True):
+    """Admit retained V3 owners. Contact replacement stays near the edited cut."""
+    from . import surgical_tissue_mechanics_v3 as mechanics
+
+    empty = np.empty(0, dtype=np.int64)
+    if not mechanics.cut_transport_enabled(engine) or (edited_only and not (field['cells'] or field['emptied'])):
+        return None, empty, empty
+    transport = mechanics.cut_transport(engine)
+    if transport is None or not len(transport.owner_ids):
+        return None, empty, empty
+    patch = np.asarray(transport.owner_ids)
+    if edited_only:
+        from scipy.spatial import cKDTree
+
+        shape = engine.scene.shape
+        edits = [*map(int, field['cells']), *field['emptied']]
+        key = (engine.scene, tuple(edits))
+        previous = getattr(engine, '_cut_transport_edits', None)
+        if previous is None or previous[0] != key:
+            previous = engine._cut_transport_edits = key, cKDTree(_source_indices(shape, edits))
+        distance, _ = previous[1].query(_source_indices(shape, patch), p=np.inf, distance_upper_bound=1.0000001)
+        patch = patch[np.isfinite(distance)]
+    if not len(patch):
+        return transport, patch, empty
+    cover = engine.cells(a, b, radius + transport.motion_bound_mm + 1e-6)
+    return transport, patch, np.intersect1d(patch, cover)
+
+
+def _transport_points(transport, owners, points):
+    """Evaluate points grouped by owner, including a separate finite-value proof."""
+    count = math.prod(points.shape[1:-1])
+    world, support = transport.points_ras(np.repeat(owners, count), points.reshape(-1, 3))
+    available = support.reshape(len(owners), count).all(axis=1)
+    finite = np.isfinite(world).reshape(len(owners), -1).all(axis=1)
+    return world.reshape(points.shape), available, finite
+
+
+def _tetrahedron_contact(a, b, tetrahedra, radius):
+    """Capsule overlap with solid tetrahedra, including entirely interior segments."""
+    from .surgical_vessel_surface import _triangle_distances
+
+    root = tetrahedra[:, 0]
+    first, second, third = (tetrahedra[:, 1:] - root[:, None]).transpose(1, 0, 2)
+    crosses = np.array([np.cross(second, third), np.cross(third, first), np.cross(first, second)])
+    determinant = np.einsum('ij,ij->i', first, crosses[0])
+    # A degenerate carrier offers no reliable exterior witness.
+    touching = np.abs(determinant) <= 1e-15
+    safe = np.where(touching, 1., determinant)
+    for point in (a, b):
+        weights = np.einsum('kij,ij->ki', crosses, point - root) / safe
+        touching |= (weights >= -1e-10).all(axis=0) & (weights.sum(axis=0) <= 1. + 1e-10)
+    outside = np.flatnonzero(~touching)
+    triangles = tetrahedra[outside][:, _TETRAHEDRON_FACES].reshape(-1, 3, 3)
+    distances, _ = _triangle_distances(a, b, triangles)
+    touching[outside] = (distances.reshape(-1, 4) <= radius).any(axis=1)
+    return touching
+
+
+@lru_cache(maxsize=len(SUBSAMPLE_CHOICES))
+def _corner_lattice(n):
+    lattice = np.indices((n + 1,) * 3).reshape(3, -1).T / n - .5
+    origins = np.indices((n,) * 3).reshape(3, -1).T
+    corners = origins[:, None] + (_CORNERS + 1) // 2
+    indices = np.ravel_multi_index(corners.transpose(2, 0, 1), (n + 1,) * 3)
+    return lattice, indices
+
+
+def _valid_box_orientation(corners, rest_det):
+    """Check the signed volume of every fixed tetrahedron in a retained box."""
+    tetrahedra = corners[:, _TETRAHEDRA]
+    first, second, third = (tetrahedra[:, :, 1:] - tetrahedra[:, :, :1]).transpose(2, 0, 1, 3)
+    signed = np.einsum('...i,...i->...', first, np.cross(second, third))
+    return (signed / (rest_det * _TETRA_REST_SIGNS) > 1e-9).all(axis=1)
+
+
+def _retained_boxes(transport, frame, field, sources, *, with_sample_ids=False, with_invalid_ids=False):
+    """Batches of admitted source IDs and oriented boxes, optionally with bit and invalid-owner IDs."""
+    lattice, box_corners = _corner_lattice(frame.n)
+    # Bound intermediate arrays independently of the shaft length and mask count.
+    for start in range(0, len(sources), 24):
+        group = sources[start:start + 24]
+        source_corners = _source_indices(frame.shape, group)[:, None] + lattice
+        mapped, available, finite = _transport_points(transport, group, source_corners)
+        supported = available & finite
+        keep = _masks(frame, field['cells'], group.tolist()) & supported[:, None]
+        owners, boxes = np.nonzero(keep)
+        corners = mapped[owners[:, None], box_corners[boxes]]
+        invalid = available & ~finite
+        invalid[owners[~_valid_box_orientation(corners, frame.rest_tetra_det)]] = True
+        supported &= ~invalid
+        valid = ~invalid[owners]
+        batch = group[supported], group[owners[valid]], corners[valid]
+        if with_sample_ids:
+            batch = (*batch, boxes[valid])
+        yield (*batch, group[invalid]) if with_invalid_ids else batch
+
+
+def _transport_contacts(transport, frame, field, sources, a, b, radius):
+    """Known-contact and successfully mapped source sets, in physical RAS millimeters."""
+    result, resolved = set(), set()
+    radius_padded = radius + 1e-6
+    for supported, owners, corners, invalid in _retained_boxes(transport, frame, field, sources, with_invalid_ids=True):
+        resolved.update(supported.tolist())
+        # A failed orientation check provides no exterior witness.
+        result.update(invalid.tolist())
+        low, high = corners.min(axis=1), corners.max(axis=1)
+        diagonal = np.linalg.norm(high - low, axis=1) * .5
+        close = segment_distance_squared((low + high) * .5, a, b) <= (radius_padded + diagonal) ** 2
+        candidates, boxes = owners[close], corners[close]
+        corners_touch = (segment_distance_squared(boxes, a, b) <= radius_padded ** 2).any(axis=1)
+        result.update(candidates[corners_touch].tolist())
+        need_faces = np.flatnonzero(~np.isin(candidates, list(result)))
+        for start in range(0, len(need_faces), 128):
+            subset = need_faces[start:start + 128]
+            tetrahedra = boxes[subset][:, _TETRAHEDRA].reshape(-1, 4, 3)
+            touched = _tetrahedron_contact(a, b, tetrahedra, radius_padded).reshape(-1, 6).any(axis=1)
+            result.update(candidates[subset[touched]].tolist())
+    return result, resolved
 
 
 def segment_box_distance_squared(centres, a, b, half):
@@ -587,7 +760,7 @@ class _Remaining:
         return {cell for cell in candidates if cell in self.rows and cell not in near}
 
 
-def refine_contacts(engine, a, b, radius, ids):
+def _raster_contacts(engine, a, b, radius, ids):
     """Drop partly taken cells none of whose remaining sub-cubes lies within ``radius`` of segment a-b.
 
     ``ids`` are raster contacts of that capsule (cell boxes); untouched cells
@@ -615,6 +788,31 @@ def refine_contacts(engine, a, b, radius, ids):
     return [cell for cell in ids if int(cell) not in dropped]
 
 
+def refine_contacts(engine, a, b, radius, ids):
+    """Retained-cut contact in the declared frame, with the raster guard as fallback."""
+    field = state(engine)
+    transport, patch, near = _cut_transport(engine, field, a, b, radius)
+    legacy = _raster_contacts(engine, a, b, radius, ids)
+    if not len(patch):
+        return legacy
+    frame = _frame(engine, field['declaration']['subSamplesPerAxis'])
+    confirmed, resolved = _transport_contacts(transport, frame, field, near, np.asarray(a, float),
+                                               np.asarray(b, float), radius)
+    # A retained patch owner outside the expanded rest cover cannot reach the
+    # capsule. Never use this to erase an independent protected membership.
+    legacy_set = set(legacy)
+    replaced = legacy_set.intersection(patch).difference(near).union(resolved)
+    protected = legacy_set.intersection(getattr(engine, '_protected_ids', ()))
+    replaced_legacy = np.asarray(sorted(legacy_set.intersection(replaced)), dtype=np.int64)
+    if replaced_legacy.size:
+        for _, tract in _tract_table(engine) or ():
+            positions = np.searchsorted(tract, replaced_legacy)
+            valid = positions < tract.size
+            protected.update(replaced_legacy[valid][tract[positions[valid]] == replaced_legacy[valid]].tolist())
+    combined = legacy_set.difference(replaced).union(confirmed, protected)
+    return sorted(combined) if combined != legacy_set else legacy
+
+
 def point_refiner(engine, start, end, radius):
     """``refine_contacts`` for spheres centred on the segment start-end, prepared once.
 
@@ -622,7 +820,13 @@ def point_refiner(engine, start, end, radius):
     capsule cover holds every raster cell any of those spheres reaches; owners
     and remaining sub-cubes are gathered once (the state is unchanged meanwhile).
     """
+    from . import surgical_tissue_mechanics_v3 as mechanics
+
     field = state(engine)
+    if mechanics.cut_transport_enabled(engine):
+        # Engine.touched already used the continuous support. A second,
+        # stationary raster refinement could reject one of its new contacts.
+        return lambda point, ids: ids
     if not field['cells']:
         return lambda point, ids: ids
     partial = field['cells']

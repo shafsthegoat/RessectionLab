@@ -56,6 +56,8 @@ DEPENDS = {'scene': (), 'catalog': (), 'protection': (), 'brainShiftV1': ('brain
            'originalTargetResidualMm3': ('removed',),
            'moved': ('holds', 'detachedFragments', 'removed', 'deformation', 'operativeExposureV1'),
            'deformation': ('deformation', 'operativeExposureV1'),
+           'cutBoundaryTransportV1': ('tissueMechanicsV3', 'brainShiftV1', 'cusaV4', 'removed', 'holds',
+                                      'detachedFragments', 'toolMechanicsRevision', 'cutEdges', 'transectedEdges'),
            **{name: (name,) for name in DIRECT}}
 # Built view fields (computed by a builder, not copied from one state key). Audited by reading each builder
 # and the functions it calls, and checked by poisoning (surgical_view_audit; tests/test_surgical_view_dependencies):
@@ -91,7 +93,7 @@ DISPLAY_DEPENDS = {'sourceVacancyV1': ('removed', 'holds', 'detachedFragments', 
                                        'operativeExposureV1')}
 # Fields sent as a patch of the base's value (changed paths only) when that is under half their size.
 PATCHED = ('vesselLumenV1', 'physics', 'operativeExposureV1', 'vascularGraphV1', 'vesselBleedingV1', 'cusaV4',
-           'displayFieldPoolsV1', 'metrics', 'fluid')
+           'displayFieldPoolsV1', 'metrics', 'fluid', 'cutBoundaryTransportV1')
 
 
 def independent_of(name, engine):

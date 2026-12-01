@@ -1,15 +1,17 @@
 """Generated controls for the opt-in local hex mechanics and its engine coupling."""
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from resectionlab import surgical_removal_field as removal
+from resectionlab import surgical_bridge, surgical_removal_field as removal
 from resectionlab import surgical_tissue_mechanics_v3 as hex_model
+from resectionlab import surgical_view_delta as view_delta
 from resectionlab.surgical_engine import SurgicalEngine
 from resectionlab.surgical_physics_v2 import default_profile
-from tests.test_surgical_removal_field import block
+from tests.test_surgical_removal_field import block, episode_actions
 from tests.test_surgical_suction_traction import engage, pull, scene
 
 
@@ -93,6 +95,92 @@ def test_declaration_is_opt_in_bounded_and_atomic():
     refused = engine.step({'slot': 'left', 'operation': 'configure', 'tissueMechanics': payload})
     assert refused['reasonCode'] == 'TISSUE_MECHANICS_REQUIRES_QUIESCENT_LATTICE'
     assert engine.state_id == before
+
+
+def test_cut_transport_declaration_replays_and_leaves_default_view_unchanged():
+    engine = block(extra={'tissuePhysicsV2': default_profile()})
+    declaration = hex_model.default_declaration([12., 12., 12.], half_width_mm=4.)
+    configure = {'slot': 'left', 'operation': 'configure', 'clockRevision': 1,
+                 'steppingRevision': 2, 'worldClockHz': 20}
+    transport = {**declaration, 'cutBoundaryRevision': 1}
+    missing_field = engine.step({**configure, 'tissueMechanics': transport})
+    assert missing_field['reasonCode'] == 'CUT_BOUNDARY_TRANSPORT_REQUIRES_REMOVAL_FIELD'
+    legacy = engine.fork()
+    act(legacy, 'configure', clockRevision=1, steppingRevision=2, tissueMechanics=declaration)
+    assert hex_model.CUT_BOUNDARY_FIELD not in legacy.view()
+    invalid = engine.step({**configure, 'tissueMechanics': {**transport, 'cutBoundaryRevision': True},
+                           'removalField': removal.default_declaration()})
+    assert invalid['reasonCode'] == 'INVALID_CUT_BOUNDARY_TRANSPORT_REVISION'
+    assert removal.state(engine) is None
+    act(engine, 'configure', clockRevision=1, steppingRevision=2, worldClockHz=20, tissueMechanics=transport,
+        removalField=removal.default_declaration())
+    rest = engine.fork()
+    rest_view = rest.view(include_history=False)
+    base = view_delta.Base('t', 'case', 'episode', rest, None,
+                           {k: v for k, v in rest_view.items() if k not in ('history', 'observations')},
+                           list(rest.state['observations']), [], 0, {})
+    act(engine, 'position', position={'preset': 'left_lateral'})
+    name = hex_model.CUT_BOUNDARY_FIELD
+    packet = engine.view()[name]
+    assert packet['sceneId'] == engine.scene.identity and packet['schema'] == hex_model.CUT_BOUNDARY_SCHEMA
+    assert packet['motionBoundMm'] > 0.
+    assert all(len(offsets) == 24 for _, offsets in packet['elements'])
+    assert packet['owners'] == sorted(packet['owners'])
+    _, _, sent, delta = view_delta.build_view(base, engine, state_id=engine.state_id,
+                                            display=surgical_bridge._with_display_fields)
+    assert name in delta['changed']
+    patched = delta.get('patches', {}).get(name)
+    resulting = view_delta.apply_patch(rest_view[name], patched) if patched is not None else sent[name]
+    assert resulting == packet
+    restored = SurgicalEngine.restore(engine.scene, json.loads(json.dumps(engine.snapshot())))
+    assert restored.state_id == engine.state_id
+    assert restored.view()[hex_model.CUT_BOUNDARY_FIELD] == packet
+
+
+def test_cut_transport_refuses_to_reinterpret_an_existing_subcell_cut():
+    engine = block(field=removal.default_declaration(), extra={'tissuePhysicsV2': default_profile()})
+    for action in episode_actions():
+        engine.step(action)
+    assert removal.state(engine)['removedSubSamples'] > 0
+    act(engine, 'withdraw', point=(12., 12., 8.), duration=.5)
+    before = engine.state_id
+    declaration = hex_model.default_declaration([12., 12., 12.], cut_boundary_revision=1)
+    refused = engine.step({'slot': 'left', 'operation': 'configure', 'clockRevision': 1,
+                           'steppingRevision': 2, 'tissueMechanics': declaration})
+    assert refused['reasonCode'] == 'CUT_BOUNDARY_TRANSPORT_REQUIRES_UNCARVED_REMOVAL_FIELD'
+    assert engine.state_id == before
+
+
+def test_cut_transport_samples_shared_scenario_at_separate_local_hex_sides():
+    shape = (8, 8, 8)
+    affine = np.eye(4)
+    affine[:3, :3] = Rotation.from_rotvec([.2, -.1, .3]).as_matrix() * [1., 1.5, 2.]
+    affine[:3, 3] = [5., -4., 1.]
+    scene = SimpleNamespace(affine=affine, shape=shape)
+    nodes = np.ones((2, 1, 1))
+    cut = (np.zeros((1, 1, 1), dtype=bool), np.zeros((2, 0, 1), dtype=bool),
+           np.zeros((2, 1, 0), dtype=bool))
+    model, data = hex_model.build_domain(scene, [2, 2, 2], [2, 1, 1], 1, cell_mu=nodes,
+        cell_kappa=nodes, cell_mu1=nodes, rigid=np.zeros_like(nodes, dtype=bool),
+        tau=.25, face_links=cut, clamp_box=False)
+    ids = np.ravel_multi_index([[2, 3], [2, 2], [2, 2]], shape)
+    data.update(cells=ids, indices=np.array([[2, 2, 2], [3, 2, 2]]), elementIds=['0', '1'])
+    offsets = np.zeros((model.n, 3))
+    offsets[model.elements[0], 1] = .16
+    offsets[model.elements[1], 1] = -.1
+
+    def scenario(cells):
+        indices = np.column_stack(np.unravel_index(cells, shape))
+        return indices * [.1, .02, -.03]
+
+    transport = hex_model.CutBoundaryTransport(scene, model, data, offsets,
+                                               SimpleNamespace(displacement_mm=scenario))
+    rest = [2.5, 2.1, 2.2]
+    world, supported = transport.points_ras([*ids, ids[0], -1], [rest, rest, [3., 2., 2.], rest])
+    assert supported.tolist() == [True, True, False, False]
+    expected = affine[:3, :3] @ rest + affine[:3, 3] + np.asarray(rest) * [.1, .02, -.03]
+    np.testing.assert_allclose(world[:2], expected + [[0., .16, 0.], [0., -.1, 0.]])
+    assert np.linalg.norm(world[0] - (affine[:3, :3] @ rest + affine[:3, 3])) <= transport.motion_bound_mm
 
 
 def test_suction_traction_release_preview_and_cold_replay():

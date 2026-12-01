@@ -270,6 +270,15 @@ when the tip runs dry. Constants, provenance, the law and its limits are in
   Global movement during the other hand’s action can therefore release a
   stationary suction. Historic actions and scenes retain the interpretation
   under which they were recorded. Vacuum and stiffness are research assumptions.
+- With `tissueMechanics.cutBoundaryRevision: 1`, the Frazier checks its
+  circular bore and rim against the same deformed, retained sub-cubes used
+  by the CUSA. The proximal side must still have an open passage. An
+  accepted grip records the source bits that met the bore and rim. Cutting
+  away a bore contact drops that owner from the hold. Loss of all bore
+  contacts or all rim support releases it with `support-removed`, even
+  when the source cells retain tissue farther from the inlet. Independent
+  protected tissue and instrument obstructions still block acquisition.
+  The vacuum force and quality of the seal remain uncalibrated.
 - In `surgicalInjuryV1` injury mode a `hold-force-exceeded` release records a
   traction avulsion (`surgical_injury.tear`, code `SUCTION_HOLD_EXCEEDED`,
   attachment `suction-patch:<slot>`) and marks the gripped cells contused.

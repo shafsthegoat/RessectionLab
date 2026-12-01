@@ -235,6 +235,60 @@ location. Stationary release reduced the displacement to 0.00516 mm after
 0.1 s, with the injury ledger unchanged. The modeled response provides no
 patient displacement, force or injury calibration.
 
+The desktop resumed the saved contact-ready checkpoint at 1440 × 900 and
+1050 × 720. Both recordings acquired cortical owner `1903397`, displaced
+it by up to 0.07368 mm in the trusted wheel move and released it without
+moving the hand again. A chronological engine replay matched seven wide
+and six compact live quanta, including six GPU-fenced grip views in each
+size. Projecting the change in the held owner's position predicts 2.27 and 1.74
+pixels of motion within the 12 mm optical field. The Frazier shaft covers
+that point. Its immediate image stayed identical through release. These views establish instrument control and matching
+engine state. The desktop receipts and same-camera stills are in the
+`live/full-head-grip-*` folders beside the mechanics archive.
+
+A separate cold run matched all 287 state IDs from the intact start
+through the 286th action and sealed the chain under its archived engine
+fingerprint. Warm-only opens matched the four saved contact-ready,
+gripped, loaded and relaxed checkpoints. The registered ready checkpoint
+is the 282-action prefix of that chain. `grip-proof.log` records the
+exact engine build, terminal identity and warm entry modes.
+
+### Cut-boundary transport revision 1
+
+In the recorded loaded-to-released pair, the held source owner's centre
+moved 0.06113 mm and all 32 sampled Hex8 boundary locations moved. The
+boundary median was 0.05315 mm. All 99 local rays against the rounded
+retained field stayed fixed. The finished wall also stayed fixed. Its
+95th-percentile distance from rounded support along the sampled rays was
+0.469 mm. Translating each source by its own centre displacement would
+open a 0.0244 mm gap on one still-connected face in the loaded view.
+
+An optional `cutBoundaryRevision: 1` in the `tissueMechanics` action
+declaration binds transport to a configured, uncarved sub-cell removal
+field. Its recorded declaration leaves earlier mechanic actions valid.
+The engine chooses each point's Hex8 element from its source owner and
+interpolates the retained element corners in the rest source grid. It adds
+the assumed global shift by sampling neighbouring source-centre offsets at
+each geometric corner. Connected element faces share the same offsets at
+their corners. Across severed faces, each owner retains its side's local
+mechanics. The global interpolation at the patch edge can differ from the
+rounded scenario outside it.
+
+`view.cutBoundaryTransportV1` carries the scene ID, source-index origin and
+shape of the element block, its source cells per element, a bound on
+displacement, retained source-owner-to-element rows and each element's
+eight corner offsets in RAS mm. Source voxel centres have integral index
+coordinates. The lowest corner is half a source voxel before the element's
+first cell centre. Corner order is `000,001,010,011,100,101,110,111`.
+Unsupported owner and point pairs retain the caller's prior geometry.
+Local cut contact tests transported retained sub-cubes using a fixed
+six-tetrahedron approximation. The engine treats a collapsed or inverted
+tetrahedron as unresolved contact and withholds carving and suction purchase
+on its affected owner. The smooth extraction can differ from those faces in
+rest space. The measured rest-space gap and unknown patient
+calibration still apply. The paired source and display receipts are in
+`qc/engine-continuation-20261201/physical-visual-coupling/` on the owner drive.
+
 ## Vessel damage and finite fluid supply
 
 The vessel model is `compliant-wounds-v2`. Unique neighboring vessel-cell faces carry physical area from affine basis-vector cross products, injury severity s, patency, clot fraction c, and coagulation dose. Adjacent damaged faces cluster into one local outlet while preserving their distinct area contributions and emitted/reservoir volumes.

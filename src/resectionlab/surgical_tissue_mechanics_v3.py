@@ -46,6 +46,9 @@ _M = immutable_array([1., 1., 1., 0., 0., 0.], np.float64)
 FIELD = 'tissueMechanicsV3'
 REVISION = 3
 SCHEMA = 'resectionlab.tissue-mechanics.v3'
+CUT_BOUNDARY_FIELD = 'cutBoundaryTransportV1'
+CUT_BOUNDARY_SCHEMA = 'resectionlab.cut-boundary-transport.v1'
+CUT_BOUNDARY_REVISION = 1
 _SOFT = ('soft_tissue', 'brain', 'tumor')
 _BARRIERS = ('bone', 'vessel', 'unknown', 'membrane', 'dura')
 _MAX_ELEMENTS = 4096
@@ -413,23 +416,31 @@ def cell_interpolation(info, cell_index):
     element = np.full(len(rel), -1, np.int64)
     element[inside] = info['element_index'][tuple(e_ijk[inside].T)]
     t = (rel - e_ijk * s + .5) / s
-    w = np.ones((len(rel), 8))
+    return element, _corner_weights(t)
+
+
+def _corner_weights(t):
+    w = np.ones((len(t), 8))
     for a in range(3):
         w *= np.where(CORNERS[None, :, a] == 1, t[:, None, a], 1 - t[:, None, a])
-    return element, w
+    return w
 
 
 # --------------------------------------------------------------------------- engine coupling
 
-def default_declaration(center_ras_mm, *, half_width_mm=6., cells_per_element=1):
+def default_declaration(center_ras_mm, *, half_width_mm=6., cells_per_element=1, cut_boundary_revision=None):
     return {'revision': REVISION, 'centerRasMm': [float(x) for x in center_ras_mm],
-            'halfWidthMm': half_width_mm, 'cellsPerElement': cells_per_element}
+            'halfWidthMm': half_width_mm, 'cellsPerElement': cells_per_element,
+            **({'cutBoundaryRevision': cut_boundary_revision} if cut_boundary_revision is not None else {})}
 
 
 def _frame(engine, payload):
-    if (type(payload) is not dict or set(payload) != set(default_declaration([0., 0., 0.]))
+    if (type(payload) is not dict or set(payload) - {'cutBoundaryRevision'} != set(default_declaration([0., 0., 0.]))
             or type(payload['revision']) is not int or payload['revision'] != REVISION):
         raise ValueError('INVALID_TISSUE_MECHANICS_DECLARATION')
+    if 'cutBoundaryRevision' in payload and (type(payload['cutBoundaryRevision']) is not int
+                                             or payload['cutBoundaryRevision'] != CUT_BOUNDARY_REVISION):
+        raise ValueError('INVALID_CUT_BOUNDARY_TRANSPORT_REVISION')
     center = payload['centerRasMm']
     width = payload['halfWidthMm']
     s = payload['cellsPerElement']
@@ -465,9 +476,17 @@ def configure(engine, payload):
     if (engine.state.get('deformation') or engine.state['deformationModel']['velocities']):
         raise ValueError('TISSUE_MECHANICS_REQUIRES_QUIESCENT_LATTICE')
     origin, blocks, s = _frame(engine, payload)
+    cut_boundary_revision = payload.get('cutBoundaryRevision')
+    if cut_boundary_revision is not None:
+        from . import surgical_removal_field as removal
+        field = removal.state(engine)
+        if field is None:
+            raise ValueError('CUT_BOUNDARY_TRANSPORT_REQUIRES_REMOVAL_FIELD')
+        if field['removedSubSamples']:
+            raise ValueError('CUT_BOUNDARY_TRANSPORT_REQUIRES_UNCARVED_REMOVAL_FIELD')
     state = {'schema': SCHEMA, 'declaration': default_declaration(
                  [float(x) for x in payload['centerRasMm']], half_width_mm=float(payload['halfWidthMm']),
-                 cells_per_element=s),
+                 cells_per_element=s, cut_boundary_revision=cut_boundary_revision),
              'originIndex': origin.tolist(), 'elementCounts': blocks.tolist(),
              'material': copy.deepcopy(_LAW), 'history': {}, 'lastTick': None}
     engine.state[FIELD] = state
@@ -476,7 +495,8 @@ def configure(engine, payload):
         raise ValueError('TISSUE_MECHANICS_DOMAIN_HAS_NO_RETAINED_TISSUE')
     return {'kind': 'tissue_mechanics_enabled', 'revision': REVISION,
             'retainedElements': len(model.elements), 'supportedNodes': int(model.fixed[:, 0].sum()),
-            'sourceCells': len(data['cells'])}
+            'sourceCells': len(data['cells']),
+            **({'cutBoundaryRevision': cut_boundary_revision} if cut_boundary_revision is not None else {})}
 
 
 def descriptor(engine):
@@ -703,6 +723,103 @@ def _history(state, model, data):
             u[model.elements[row]] = saved
     u[model.fixed] = 0.
     return u.ravel(), z
+
+
+def cut_transport_enabled(engine):
+    state = engine.state.get(FIELD)
+    return state is not None and state['declaration'].get('cutBoundaryRevision') == CUT_BOUNDARY_REVISION
+
+
+def _scenario_corner_offsets(shift, index, shape):
+    """Sample one scenario vector at each geometric node from adjacent source centres."""
+    base = np.floor(index).astype(np.int64)
+    adjacent = base[:, None, :] + CORNERS[None, :, :]
+    valid = np.all((adjacent >= 0) & (adjacent < shape), axis=2)
+    vectors = np.zeros_like(adjacent, dtype=float)
+    vectors[valid] = shift.displacement_mm(np.ravel_multi_index(adjacent[valid].T, shape))
+    return np.einsum('nc,ncd->nd', _corner_weights(index - base), vectors)
+
+
+class CutBoundaryTransport:
+    """Owner-selected Hex8 map from continuous source indices to world RAS mm.
+
+    Shared mechanical corners use the same displacement. Coincident corners
+    on separated sides retain their separate local degrees of freedom.
+    """
+
+    def __init__(self, scene, model, data, local, shift):
+        self.affine = immutable_array(scene.affine, np.float64)
+        self.origin = immutable_array(data['origin'], np.int64)
+        self.blocks = immutable_array(data['blocks'], np.int64)
+        self.cells_per_element = data['s']
+        self.owner_ids = immutable_array(data['cells'], np.int64)
+        owner_ijk = (data['indices'] - self.origin) // self.cells_per_element
+        owner_elements = data['element_index'][tuple(owner_ijk.T)]
+        self.owner_elements = immutable_array(owner_elements, np.int64)
+        self.element_ids = immutable_array(data['elementIds'], np.int64)
+        self.element_low = immutable_array(self.origin + self.cells_per_element * data['element_ijk'] - .5, np.float64)
+        if shift is not None:
+            node_ijk = np.column_stack(np.unravel_index(data['node_ids'], data['node_shape']))
+            rest = self.origin + self.cells_per_element * node_ijk - .5
+            local = local + _scenario_corner_offsets(shift, rest, scene.shape)
+        self.corners = immutable_array(local[model.elements], np.float64)
+        self.motion_bound_mm = float(np.linalg.norm(self.corners, axis=-1).max(initial=0.))
+
+    def points_ras(self, owners, points_index):
+        """Return RAS points and a mask of supported owner/position pairs.
+
+        A caller retains its own fallback for missing owners and for points
+        outside an owner's closed element. No extrapolation is applied.
+        """
+        index = np.asarray(points_index, dtype=float)
+        owners = np.asarray(owners, dtype=np.int64)
+        if owners.ndim != 1 or index.shape != (len(owners), 3):
+            raise ValueError('Expected one owner for each source index point')
+        ras = index @ self.affine[:3, :3].T + self.affine[:3, 3]
+        supported = np.zeros(len(owners), dtype=bool)
+        if not len(self.owner_ids):
+            return ras, supported
+        rows = np.searchsorted(self.owner_ids, owners).clip(0, len(self.owner_ids) - 1)
+        matched = np.flatnonzero(self.owner_ids[rows] == owners)
+        elements = self.owner_elements[rows[matched]]
+        t = (index[matched] - self.element_low[elements]) / self.cells_per_element
+        inside = np.all((t >= 0.) & (t <= 1.), axis=1)
+        accepted = matched[inside]
+        ras[accepted] += np.einsum('nc,ncd->nd', _corner_weights(t[inside]), self.corners[elements[inside]])
+        supported[accepted] = True
+        return ras, supported
+
+
+def cut_transport(engine):
+    """Current committed owner map, including topology edits since the last tick."""
+    from .surgical_brain_shift import active_map
+
+    if not cut_transport_enabled(engine):
+        return None
+    state = engine.state[FIELD]
+    model, data = _model(engine)
+    shift = active_map(engine)
+    history = state['history']  # The solver replaces the complete mapping after each tick.
+    cached = engine.__dict__.get('_cut_boundary_transport')
+    if cached is not None and cached[0] is model and cached[1] is history and cached[2] is shift:
+        return cached[3]
+    offsets, _ = _history(state, model, data)
+    result = CutBoundaryTransport(engine.scene, model, data, offsets.reshape(-1, 3), shift)
+    engine._cut_boundary_transport = model, history, shift, result
+    return result
+
+
+def cut_boundary_transport_view(engine):
+    """Replay-derived transport coefficients, shared with cut-boundary contact."""
+    map_ = cut_transport(engine)
+    if map_ is None:
+        return None
+    return {'schema': CUT_BOUNDARY_SCHEMA, 'sceneId': engine.scene.identity,
+            'originIndex': map_.origin.tolist(), 'elementCounts': map_.blocks.tolist(),
+            'cellsPerElement': map_.cells_per_element, 'motionBoundMm': map_.motion_bound_mm,
+            'owners': np.column_stack((map_.owner_ids, map_.element_ids[map_.owner_elements])).tolist(),
+            'elements': [[int(key), offsets.ravel().tolist()]
+                         for key, offsets in zip(map_.element_ids, map_.corners, strict=True)]}
 
 
 def _solve(engine, model, data, u, z, dt):

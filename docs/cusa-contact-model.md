@@ -413,6 +413,18 @@ or the `removed` list directly, rather than capsule contact, still see a partly
 taken cell as whole until it is emptied (up to 1 mm of phantom tissue at a
 carved wall for them).
 
+With [cut-boundary transport revision 1](surgical-physics-v2.md#cut-boundary-transport-revision-1),
+CUSA queries the retained V3 source owners from the first cut in the domain.
+The corner motion defines six tetrahedra per retained sub-cube. The midpoint
+of their common diagonal supplies the carving sample in RAS mm, and the
+ledger still counts bits in the original source cell. Capsule contact uses
+the same solid tetrahedra for supported owners within one source cell of the
+edited cut. An expanded rest-space cover can recover material outside its
+rounded carrier. Existing protected contacts and independent tract
+memberships keep their guards. Unsupported owners retain the prior tests,
+and the smooth displayed wall can differ from this physical support in rest
+space. Patient-specific geometry error remains unknown.
+
 ### Convergence and the default resolution
 
 A grid-aligned tumour-core slab (its initial cell-box face is exact) carved by
@@ -743,8 +755,9 @@ needs the same elementwise IEEE operations without fused multiply-add.
 
 ### Limits
 
-- The source segmentation is 1 mm cells: untouched tissue keeps its cell-box
-  surface and raster contact, so the pial and tumour surfaces are unchanged.
+- The source segmentation uses 1 mm cells. The default removal field uses
+  cell-box contact for untouched tissue. The shared pial and local
+  cut-boundary models each have separate admission rules.
 - The fragmentation margin is assumed; it sets how deep one pass reaches and
   therefore the realized debulking rate (sensitivity below).
 - Only the CUSA carves sub-samples. Suction, scissors, drilling, injury and
@@ -754,10 +767,11 @@ needs the same elementwise IEEE operations without fused multiply-add.
   whole until it is emptied (up to 1 mm of phantom tissue at a carved wall).
 - Fluid, debris, ooze and bleeding see a cell only when it is emptied; carved
   space inside a partly taken cell holds no fluid and exposes no ooze face.
-- A partly taken cell moves rigidly with its raster cell; sub-cell deformation
-  is not modelled. A spatial cell shared by several sources carves each owner
-  at that location.
-- No acoustics, cavitation or tissue mechanics; the law is V4's capacity law.
+- The default field moves a partly taken cell with its raster carrier. When
+  several sources share a raster cell, the default applies the removal test
+  to each owner at that location.
+- Fragmentation uses V4's assumed capacity law. Acoustics and cavitation
+  remain unresolved.
 
 `tests/test_surgical_removal_field.py` covers the declaration, legacy ids
 captured from HEAD 6ed42088, the exact rate mapping and carry, conservation,
