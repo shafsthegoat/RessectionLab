@@ -503,18 +503,38 @@ positions, normals, triangle indices and clip fields in both arms. The test
 compared 738,147,816 bytes. Separate comparisons matched oblique and axial
 opening windows and surface nets at strides 1 and 2.
 
-The extractor benchmark uses 12-cell chunks and isolates extraction on the
-recorded rows without opening projection. The live worker uses 8-cell chunks
-and adds opening setup and projection, wall attributes, films and transfer to
-the renderer. Its pending-window
+The first benchmark used 12-cell chunks. In two repeats with the live worker's
+8-cell chunks, alternating which arm ran first, median extraction improved
+from 36.89/38.00 ms to 31.21/32.96 ms. The p95 moved from 73.12/104.59 ms to
+76.61/88.48 ms. Initial builds went from 949.90/1,034.88 ms to 920.64/802.73 ms.
+Each repeat compared 563,322,248 identical bytes across 255 changed chunk
+instances and 3,178 reused instances. These runs isolate extraction on recorded
+rows without opening projection. The live worker adds opening setup and
+projection, wall attributes, films and transfer to the renderer. Its pending-window
 measurements are in the [rehearsal performance guide](rehearsal-performance.md#tiered-renderer-admission-november-30-later).
 
 The [optional HDD](local-storage-ledger.md) contains `qc/renderer-wall-speed-20261201/`
-with `bench.mjs`, `bench-blur-nets.log`, the baseline source and the input rows.
+with `bench.mjs`, `bench-blur-nets.log`, `bench-current-gpu.log`, the baseline source
+and the input rows.
 The same inputs are `render-geometry/field-steps/{scene.json,labels.u16,steps.jsonl.gz}`
 in `qc/engine-speed-20261130/render-geometry-20261130.tar`. Run
 `REMOVAL_WALL_CANDIDATE="$PWD/desktop/src/viewer/removalFieldWall.ts" node --experimental-strip-types "$scratch/bench.mjs"`
 from the checkout, with `scratch` pointing to the HDD benchmark directory.
+Set `REMOVAL_WALL_CHUNK_CELLS=8` for the live chunk dimensions and pass
+`--candidate-first` to reverse which arm starts.
+
+The resident clip texture uploads changed and deleted blocks once sampled.
+Allocation, growth and context loss use the complete CPU mirror. Readback
+on the Apple M2 Pro's ANGLE Metal renderer matched the full-upload texture
+and CPU bits through texture growth, deletion at the active bounds, a
+film-only update, induced context loss and restoration, and the next local
+update. On 88 isolated local updates (four repeats of the 22 changed steps
+above), GPU upload volume fell from 1,695,547,392 to 52,428,800 bytes.
+Median/p95 update-to-GPU-fence time went from 3.4/4.6 ms to 1.1/2.0 ms.
+Main-thread apply measured 1.0/1.9 ms in both arms. This check renders the
+clip texture in isolation and measures neither full-scene draw nor
+input-to-visible latency. The fixture and receipt are in
+`qc/renderer-wall-speed-20261201/gpu-check/` on the HDD (`gpu-check.json`).
 
 ### Matched real-case comparison
 

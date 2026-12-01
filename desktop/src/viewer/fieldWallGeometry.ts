@@ -158,23 +158,38 @@ export class FieldWallGeometry {
   get liveChunks() { return this.chunks; }
 }
 
-/** The source-surface clip field of the chunked wall as one resident lattice box (half floats, values
- * 0.5 + φ/12 as `fieldClipVolume`): a chunk update rewrites only that chunk's block; the box grows with a
- * margin of one chunk when the cavity leaves it (then it is rebuilt). */
+type ClipBlock = {low: [number, number, number]; size: [number, number, number]; values: Float32Array; half?: Uint16Array};
+type ClipRenderer = Pick<THREE.WebGLRenderer, 'copyTextureToTexture' | 'getContext'>;
+
+/** Resident half-float clip field (0.5 + φ/12). Once the texture is sampled, local updates upload only
+ * the affected blocks. The box grows with one chunk of margin when the cavity leaves it. */
 export class FieldClipVolume {
   values: Float32Array = new Float32Array(0);
   half: Uint16Array = new Uint16Array(0);
   low: [number, number, number] = [0, 0, 0];
   size: [number, number, number] = [0, 0, 0];
   texture: THREE.Data3DTexture | null = null;
-  private readonly blocks = new Map<number, {low: [number, number, number]; size: [number, number, number]; values: Float32Array; half?: Uint16Array}>();
+  private readonly blocks = new Map<number, ClipBlock>();
+  // CPU-only source for copyTextureToTexture. Never bound as a sampled texture.
+  private readonly uploadSource = new THREE.Data3DTexture();
+  private readonly renderer?: ClipRenderer;
+  private uploaded = false;
   readonly n: number;
   readonly margin: number;
-  constructor(n: number, margin: number) { this.n = n; this.margin = margin; }
+  constructor(n: number, margin: number, renderer?: ClipRenderer) {
+    this.n = n; this.margin = margin; this.renderer = renderer;
+  }
   get field() { return {values: this.values, size: this.size, origin: this.low.map(l => (l + .5) / this.n - .5) as [number, number, number], step: 1 / this.n}; }
   /** Apply chunk blocks; returns true when the box was reallocated (a new texture). */
-  apply(changed: Array<{key: number; low: [number, number, number]; size: [number, number, number]; values: Float32Array; half?: Uint16Array}>, removed: number[], clamp: number) {
-    for (const key of removed) { const b = this.blocks.get(key); if (b) { this.write(b, null, clamp); this.blocks.delete(key); } }
+  apply(changed: Array<ClipBlock & {key: number}>, removed: number[], clamp: number) {
+    const cleared: ClipBlock[] = [];
+    for (const key of removed) {
+      const b = this.blocks.get(key);
+      if (!b) continue;
+      this.write(b, null, clamp);
+      this.blocks.delete(key);
+      cleared.push(b);
+    }
     // Changed blocks: the texture is updated in sub-ranges below unless the box grows.
     let grow = false;
     for (const c of changed) for (let a = 0; a < 3; a++) if (c.low[a] < this.low[a] || c.low[a] + c.size[a] > this.low[a] + this.size[a]) grow = true;
@@ -194,12 +209,42 @@ export class FieldClipVolume {
       const texture = new THREE.Data3DTexture(this.half, this.size[2], this.size[1], this.size[0]);
       texture.format = THREE.RedFormat; texture.type = THREE.HalfFloatType; texture.unpackAlignment = 1;
       texture.minFilter = texture.magFilter = THREE.LinearFilter; texture.needsUpdate = true;
+      this.uploaded = false;
+      texture.onUpdate = () => { this.uploaded = true; };
       this.texture = texture;
       return true;
     }
     for (const c of changed) this.write(this.blocks.get(c.key)!, c.values, clamp, c.half);
-    this.texture.needsUpdate = true;
+    if (!this.renderer) {
+      this.texture.needsUpdate = true;
+    } else if (!changed.length && !cleared.length) {
+      return false;
+    } else if (this.renderer.getContext().isContextLost()) {
+      this.uploaded = false;
+      this.texture.needsUpdate = true;
+    } else if (this.uploaded) {
+      // Before allocation Three will upload the latest complete CPU field itself. Once resident,
+      // refresh only these exact boxes, including zeros in cells whose chunk disappeared.
+      for (const b of cleared) this.uploadBlock(b, new Uint16Array(b.values.length));
+      for (const b of changed) this.uploadBlock(b, b.half ?? this.copyHalfBlock(b));
+    }
     return false;
+  }
+  private uploadBlock(b: ClipBlock, data: Uint16Array) {
+    const [depth, height, width] = b.size;
+    this.uploadSource.image = {data, width, height, depth};
+    const offset = new THREE.Vector3(b.low[2] - this.low[2], b.low[1] - this.low[1], b.low[0] - this.low[0]);
+    this.renderer!.copyTextureToTexture(this.uploadSource, this.texture!, null, offset);
+  }
+  private copyHalfBlock(b: ClipBlock) {
+    const [dx, dy, dz] = b.size, [, sy, sz] = this.size;
+    const x0 = b.low[0] - this.low[0], y0 = b.low[1] - this.low[1], z0 = b.low[2] - this.low[2];
+    const data = new Uint16Array(b.values.length);
+    for (let x = 0; x < dx; x++) for (let y = 0; y < dy; y++) {
+      const src = ((x + x0) * sy + y + y0) * sz + z0;
+      data.set(this.half.subarray(src, src + dz), (x * dy + y) * dz);
+    }
+    return data;
   }
   /** Write a block (`half`: its values already as half floats, from the worker; else converted here). */
   private write(b: {low: [number, number, number]; size: [number, number, number]}, values: Float32Array | null, clamp: number, half?: Uint16Array) {
@@ -219,7 +264,7 @@ export class FieldClipVolume {
       }
     }
   }
-  dispose() { this.texture?.dispose(); this.texture = null; }
+  dispose() { this.texture?.dispose(); this.texture = null; this.uploaded = false; }
 }
 
 /** Half-float clip values of a chunk (0.5 + φ / (4·clamp), clamped to [0, 1]), computed off the main thread. */

@@ -1830,7 +1830,7 @@ export class VolumeRenderer {
     if(!this.hostScene()||!view)return;
     const outward=(view.operativeExposureV1?.exteriorNormalRas??[this.affine[0][2],this.affine[1][2],this.affine[2][2]]) as Point3;
     try{
-      this.sourceScene=new OperativeSourceScene(asset,this.volume.compartments,outward,(layer,kind,role)=>this.sourceMaterial(layer,kind,role));
+      this.sourceScene=new OperativeSourceScene(asset,this.volume.compartments,outward,(layer,kind,role)=>this.sourceMaterial(layer,kind,role),this.renderer);
     }catch(cause){this.sourceRefusal=cause instanceof Error?cause.message:String(cause);return;}
     this.scene.add(this.sourceScene.group);
     // The removal-field wall arrives from its worker after the state is admitted: redraw, and re-sync the

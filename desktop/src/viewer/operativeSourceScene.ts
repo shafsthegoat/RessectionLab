@@ -791,10 +791,12 @@ export class OperativeSourceScene {
   private readonly duraThicknessMm: number;
 
   private readonly material: SourceMaterialFactory;
+  private readonly clipRenderer?: THREE.WebGLRenderer;
   constructor(asset: OperativeSourceAsset, layers: ReadonlyArray<{name: string; kind?: string; displayKind?: string}>, outwardRas: Point3,
-    material: SourceMaterialFactory) {
+    material: SourceMaterialFactory, clipRenderer?: THREE.WebGLRenderer) {
     const started = performance.now();
     this.material = material;
+    this.clipRenderer = clipRenderer;
     this.asset = asset;
     this.affine = asset.grid.affine;
     this.shape = asset.grid.shape;
@@ -2183,7 +2185,7 @@ export class OperativeSourceScene {
         outward: [...this.outwardVoxel] as [number, number, number], spacing: Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1};
       this.fieldWall = {n, owner, regions, backend: fieldBackend(init, (seq, result) => this.applyField(seq, result)),
         gpu: new FieldWallGeometry({ownerNormal: 3, cavityDepth: 1, cavityOpen: 1, cavityKeep: 1, wallTint: 3, wallTissue: 4, bloodFilm: 1, clotFilm: 1}),
-        clip: new FieldClipVolume(n, 8 * n), tops: new Map(), top: NaN, sent: {removed: new Set(), partial: new Map(), emptied: new Set()},
+        clip: new FieldClipVolume(n, 8 * n, this.clipRenderer), tops: new Map(), top: NaN, sent: {removed: new Set(), partial: new Map(), emptied: new Set()},
         target: null, seq: 0, inFlight: 0, sentAt: new Map()};
     }
     const fw = this.fieldWall;

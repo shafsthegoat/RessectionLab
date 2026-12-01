@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {FieldWallGeometry} from './fieldWallGeometry.ts';
+import {FieldClipVolume, FieldWallGeometry, halfClipValues} from './fieldWallGeometry.ts';
 import {RemovalFieldWall} from './removalFieldWall.ts';
 
 const shape = [32, 32, 32], n = 4, id = (x, y, z) => (x * 32 + y) * 32 + z;
@@ -47,4 +47,63 @@ test('localised slot updates draw exactly what a full rebuild draws, after a seq
     assert.ok(a.longest < 1, 'longest edge ' + a.longest);
   }
   assert.ok(partialUploads > 0 && grown > 0);
+});
+
+test('clip updates keep exact texels through local writes, deletion, growth, and context loss', () => {
+  let lost = false, texels, patches = 0;
+  const renderer = {
+    getContext: () => ({isContextLost: () => lost}),
+    copyTextureToTexture(source, texture, region, offset) {
+      assert.equal(region, null);
+      const dst = texture.image, {data, width, height, depth} = source.image;
+      for (let z = 0; z < depth; z++) for (let y = 0; y < height; y++) {
+        const src = (z * height + y) * width;
+        const start = ((z + offset.z) * dst.height + y + offset.y) * dst.width + offset.x;
+        texels.set(data.subarray(src, src + width), start);
+      }
+      patches++;
+    },
+  };
+  const clip = new FieldClipVolume(n, 4, renderer), reference = new FieldClipVolume(n, 4);
+  const block = (key, low, value, withHalf = true) => {
+    const size = [2, 3, 4], values = new Float32Array(24).fill(value);
+    return {key, low, size, values, ...(withHalf && {half: halfClipValues(values, 3)})};
+  };
+  const apply = (changed, removed) => {
+    const grown = clip.apply(changed, removed, 3);
+    assert.equal(grown, reference.apply(changed, removed, 3));
+    assert.deepEqual(clip.field, reference.field);
+    return grown;
+  };
+  const renderFull = () => {
+    texels = clip.texture.image.data.slice();
+    clip.texture.onUpdate(clip.texture);
+  };
+  const a = block(0, [0, 0, 0], 2), b = block(1, [2, -1, 1], -.5), far = block(2, [10, 3, 6], 1);
+  assert.ok(apply([a], []));
+  assert.equal(apply([b], []), false);
+  assert.equal(patches, 0);
+  renderFull();
+  const first = clip.texture, version = first.version;
+  assert.equal(apply([block(1, b.low, 2.75, false)], [a.key]), false);
+  assert.deepEqual(texels, reference.half);
+  assert.equal(patches, 2);
+  assert.equal(first.version, version);
+  apply([], []);
+  assert.equal(first.version, version);
+  assert.ok(apply([far], []));
+  assert.notEqual(clip.texture, first);
+  renderFull();
+  assert.deepEqual(texels, reference.half);
+  lost = true;
+  const grownTexture = clip.texture, beforeLossUpdate = grownTexture.version;
+  apply([block(1, b.low, -.25)], [far.key]);
+  assert.equal(patches, 2);
+  assert.ok(grownTexture.version > beforeLossUpdate);
+  lost = false;
+  renderFull();
+  assert.deepEqual(texels, reference.half);
+  apply([block(1, b.low, 2)], []);
+  assert.equal(patches, 3);
+  assert.deepEqual(texels, reference.half);
 });
