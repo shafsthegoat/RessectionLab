@@ -1466,6 +1466,29 @@ CUSA removed 853 and 1,070 sub-samples and cleared 6 and 10 whole cells, respect
 world ticks per wall second at both sizes. The end-to-end simulated-to-wall rates were 0.92 and 0.97.
 The compact repeat exited cleanly after writing the receipt.
 
+#### Integrated quiet repeat with terminal acknowledgement
+
+The follow-up used the production `index-1GjdKXJe.js` bundle (SHA-256 prefix `bc5759983e57`) and
+engine implementation `721a3f183d7bcbe9d5da769744901d4d08da0f1541a544d5fcd16e76d5fbc236`. The
+source file, resumed action 1726, CUSA starting state and input plan match the earlier quiet pair.
+Frazier used the same placement plan after each run's actual CUSA cut. Its complete starting state IDs
+differ from the earlier pair. Screenshot capture and profiling were off throughout these gestures.
+
+| Viewport | CUSA direction p50 / p95 (ms) | CUSA crossing p95 (ms) | CUSA FPS / ticks per wall s / simulated s per wall s | CUSA sent / fenced | Frazier settled apply (ms) | Frazier FPS / ticks per wall s / simulated s per wall s | Frazier sent / fenced |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1440 × 900 | 195 / 557 | 878 | 23.92 / 18.07 / 0.45 | 17 / 17 | 219 | 12.79 / 35.09 / 0.88 | 13 / 13 |
+| 1050 × 720 | 244 / 552 | 992 | 22.15 / 16.70 / 0.42 | 16 / 16 | 249 | 13.59 / 31.00 / 0.78 | 12 / 12 |
+
+CUSA removed 1,099 and 1,113 sub-samples and cleared 10 whole cells at each size. The first settled
+cut arrived at 534 and 538 ms. Frazier aspirated 15.75 and 15.78 mm³. All four terminal streams were
+acknowledged, and both processes completed profile cleanup. The saved-state clicks took 34.51 and
+33.62 seconds to admission, including 3.77 and 3.22 seconds waiting on the bridge, respectively.
+Frazier exceeded 30 world ticks per wall second, with submitted frame rates and simulated-to-wall rates
+below the rendering and real-time gates at both sizes.
+
+The receipts and comparison to the earlier pair are in
+`qc/engine-continuation-20261201/live/integrated-quiet-plus-oracle-20261201/quiet/` on the owner's drive.
+
 #### 100, 50 and 25 ms steering intervals
 
 The 1440 × 900 trial used the same production renderer, engine module bytes, 40 Hz world clock,
@@ -1574,6 +1597,21 @@ the unfenced quantum, physical counts and release timings. The declared Frazier 
 owner at the previous grip pose. The alternate geometric search produced candidates but stopped before
 submitting them to the public engine guard. This filmed pair establishes CUSA contact and removal under
 the declared law. The separate full-head grip films above use the earlier law.
+
+The independent oracle used the frozen film implementation (`f4926a179d45…`). It matched every one of the
+73 ordinary live quanta per size and the subsequent checked retraction, including the engine state IDs and
+physical clocks. It also checked the recorded tool pose and field counters for all 15 fenced states at each
+size. Wide quantum 66 matched as a committed physical action and remained outside the displayed set.
+
+| Exact wide quantum | New sub-samples | Filmed sidecar step (ms) | Direct engine (ms) | Profiled direct engine (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 42, first change | 43 | 572.9 | 463.0 | 526.4 |
+| 57, middle of the changing quanta | 104 | 702.9 | 526.1 | 662.1 |
+
+The second direct prefix profiled only these two state transitions. The profiles attribute 304 and 334 ms
+to the shaft recheck, with pial contact refinement and sparse projection among its nested costs. The
+direct and profiled calls omit the film's view delivery and GPU intervals. The two exact oracles, profiles
+and timing split are in `qc/engine-continuation-20261201/live/integrated-quiet-plus-oracle-20261201/declared-oracle/`.
 
 ### EDEN1277 operative material queries on November 28
 

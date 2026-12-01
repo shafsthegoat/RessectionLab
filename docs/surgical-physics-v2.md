@@ -305,6 +305,16 @@ mm³. With a bottom-filled assumption, the corresponding bracket was
 0.00738–0.07544 mm³. These are volume bounds for the inspected support.
 A free-surface position remains unknown in the legacy inventory.
 
+The previous Frazier pose was reachable on this branch. Stationary
+activation found zero retained owners under the transported aperture.
+A bounded search considered 435 nearby poses and found 31 with candidate
+aperture support. The 27 public approach previews that followed would
+each add three to nine simulated injury events. The selected rehearsal
+endpoint is the neutral standoff with its original 12 injury events. The
+moving grip under the new transport law remains unverified.
+The old grip recording, actual revised CUSA checkpoints and grip approach
+receipts are in `qc/engine-continuation-20261201/mechanics-full-head/`.
+
 ## Vessel damage and finite fluid supply
 
 The vessel model is `compliant-wounds-v2`. Unique neighboring vessel-cell faces carry physical area from affine basis-vector cross products, injury severity s, patency, clot fraction c, and coagulation dose. Adjacent damaged faces cluster into one local outlet while preserving their distinct area contributions and emitted/reservoir volumes.
