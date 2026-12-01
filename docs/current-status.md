@@ -100,8 +100,11 @@ this section summarises it.
 - On one liquid-heavy frozen state the GPU p95 is 13.4 ms, against the 12 ms target.
 - The first segmented cold run exceeded the 15-minute limit. It signed the intact chain through action 500 before it stopped.
 - Whole-cell cuts made before the removal-field declaration retain terraces. The legacy raster missed the source cortex by about
-  1.9 mm at p95. The registered pial law uses the source triangles for intact contact. Cut-wall contact and liquid still depend on
-  raster geometry, and the renderer draws deep grey matter, cerebellum and brainstem from cells.
+  1.9 mm at p95. The registered pial law uses the source triangles for intact contact. In episodes declaring
+  cut-boundary transport, the engine tests locally retained sub-cells in their deformed positions and the renderer uses
+  the same support to pose the smoothed wall. The registered two-size desktop trial carved 11.17 mm³. Its first settled
+  cut took 7.30–7.78 seconds from activation. Liquid still uses raster cells, and the renderer draws deep grey matter,
+  cerebellum and brainstem from cells. [Filmed cut and retraction](rehearsal-performance.md#filmed-cusa-contact-with-cut-boundary-transport)
 - Patient-specific constitutive parameters, vessel anchoring and injury calibration remain unknown. The local hex model has
   been tested on a registered head and on generated controls.
 - On the second head, CTRL_1686, the operator parked the flap, secured the dura at 100° of reflection and reached a superficial tumour sector. At action 476 the first treatment stage had removed 103 mm³ of generated tumour and 104 mm³ of additional non-target tissue on the whole-cell ledger. Slow ooze persisted and deeper wall findings remained unknown. The route comparisons and procedure receipts are in the
@@ -124,7 +127,7 @@ four hours. The engine-speed prerequisite of the [resume guide](operative-rehear
 is only partly met (see the section above):
 - the warm open is under 10 s on the 459-action package;
 - the reference law is 5× faster or more on C, D and E, but not on A or B;
-- the first segmented verification signed 500 actions from intact before stopping above the cold-time limit.
+- run 9 exceeded the cold-time limit and stopped at signed action 500. Two resumptions sealed all 1,897 actions on the archived December 1 source. Three authenticated opens took 11.75, 11.79 and 11.99 s. [Verification record](operative-rehearsal-resume.md#verifying-and-reopening-the-recording)
 
 The operation has ended in honest closure refusals twice. Both runs stopped resection at about 23 percent for limited
 exposure through the corticotomy, and the readiness law refused closure on observable criteria:

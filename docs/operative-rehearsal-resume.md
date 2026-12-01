@@ -41,14 +41,14 @@ and `-6`, the stage 6 wet and controlled pair, `resected` at 1,741,
 `OPERATION.md`). Everything else is on the drive (see
 [storage](#where-the-files-are)).
 
-**There is no sealed verified-cache entry for this operation yet.** After the
-fingerprint fix, one cold replay of the 1,897 actions ran for 4 h 32 min and was
-stopped by the owner's instruction at position 1,806 before it could seal, so
-its pending data was discarded. Verification now runs in resumable parallel
-segments and seals partial heads as it goes (see
-[verifying and reopening](#verifying-and-reopening-the-recording)); the first
-full verification has not been run. Until then, opening `run9/last-accepted`
-through the bridge is a cold replay; saved checkpoints load directly (below).
+**All 1,897 recorded actions are signed on the archived December 1 source.**
+The first empty-cache run exceeded the cold limit and stopped with the intact
+chain signed through action 500. Two resumptions on internal APFS reproduced
+the remaining state IDs and sealed the endpoint with source fingerprint
+`236f5951f09c`. Three fresh bridge processes opened that signed endpoint,
+with a median of 11.79 s against the 10 s target. The current checkout has a
+later engine fingerprint. Saved checkpoints display their verification status
+when opened directly. [Verifying and reopening](#verifying-and-reopening-the-recording)
 
 ## Exit criteria
 
@@ -76,14 +76,14 @@ branch; the tables are in [rehearsal performance](rehearsal-performance.md).
 | Pre-change baseline | Timings and stills taken on the code of `84309f3e`, not on the working tree. | **Met for timings and stills.** The five timing workloads were repeated on a quiet machine from a `git archive` export of `84309f3e` against HEAD (`final-bench/summary.txt`); 70 baseline stills and render timings are archived. **Not met for latency:** the baseline code cannot reach the late state without a multi-hour cold replay, so no pre-change input-to-visible number exists. |
 | Physics throughput, reference law | At least 5 times the baseline on every frozen workload (A–E), with identical state ids. | **Partly met.** Export of `84309f3e` against HEAD, legacy stepping, all ids equal: A early opening 75.0 → 54.0 s (1.39×), B debulking 61.5 → 19.5 s (3.16×), C field control 59.8 → 11.7 s (5.12×), D late field control 252.9 → 37.5 s (6.74×), E haemostasis 110.8 → 12.0 s (9.26×). Peak memory 690–720 MB before and after. |
 | Real time | At least 1 simulated second per wall second on late-stage work. | **Met headless under stepping revision 2** (opt-in, a different stepping law): 1.12–1.73 at the converged 40 Hz world clock on B–E, with a thin margin on E. The integrated run under all new models averaged 2.06 over 658 actions. **Not met under the legacy law** on C, D and E (0.30–0.56). |
-| Live instrument–tissue manipulation | In the desktop on a late state of the real operation, p95 input-to-visible under 100 ms, at least 30 physical updates per wall second, every sent state shown. | **Partly met.** With the live simulation loop: 35–38 world ticks per wall second and 0.88–0.94 simulated s per wall s end to end; every state the loop sends is shown; renderer admission 12–13 ms. **Input-to-visible is not met:** press-to-visible 165–210 ms and received-to-visible 39/82 ms median/p95 on a CUSA advance; the engine quantum (60–115 ms) and the view build (20–50 ms) bound it. This morning the same held step took about 1,050 ms. |
-| Rendering rate | At least 30 fps (aim 60) at 1440 × 900 and 1050 × 720. | **Met:** 64–83 fps in the live app while stepping; GPU 7–8 ms median. On one liquid-heavy frozen state GPU p95 is 13.4 ms against a 12 ms target. |
-| Verification and reopen | Full cold verification of the 1,897-action recording under 15 minutes; warm authenticated bridge open under 10 s. | **Warm open met on the 459-action package** (4.89–5.24 s). **Full verification not run on the 1,897-action recording:** segmented parallel verification is built and proved on the 459-action package (768 s sequential, 157–205 s with five workers); the long recording's first verification is estimated at 35–55 minutes because its earliest saved state is at action 1,184, and the machine lacked the disk and memory headroom to run it. |
-| Visual fidelity | No visible voxel steps; scan-derived anatomy outside the operative field unchanged unless deliberate and inspected; the drawn cavity is the collision geometry. | **Partly met.** Under the removal field the drawn wall is extracted from the field (0.13 mm p95, 0.25 mm max from its collision surface); liquid shows no cell faces; a missing source-surface file now produces an explicit notice instead of a silent cell fallback. **Open:** terraces where cells were removed whole before the field was declared; the cortex is still drawn about 1.9 mm (p95) from the engine's raster collision surface; drawn liquid volume differs from recorded where fluid cells lie in what the drawn wall calls tissue; deep grey matter, cerebellum and brainstem are still drawn from cells. |
-| Mechanical fidelity | Performance changes reproduce every recorded state id; a changed model is versioned, keeps legacy replay and is validated before it drives anything. | **Met for what was built:** legacy ids unchanged throughout; stepping revision 2, the removal field, fluid law 2 and readiness revisions 2–3 are opt-in declarations whose recordings replay to their own ids. **Not built:** the hex continuum in place of the lattice law, which the mechanics evaluation measured as 54–61% in error against the repository's own reference. |
+| Live instrument–tissue manipulation | In the desktop on a late state of the real operation, p95 input-to-visible under 100 ms, at least 30 physical updates per wall second, every sent state shown. | **Open for speed.** On December 1, steering on the exposed stage-6 wall reached 17.7 / 18.7 world ticks per wall second, or 0.44× / 0.47× simulated time, at 1440 × 900 / 1050 × 720. Nine trusted inputs per size took 205 / 203 ms median and 663 / 640 ms p95 to the first matching instrument motion or application. On reversal, the tip crossed its pre-input position at 934 / 640 ms. Both runs displayed every sent state. [Direct manipulation study](rehearsal-performance.md#direct-live-manipulation-on-the-stage-6-recording-december-1) |
+| Rendering rate | At least 30 fps (aim 60) at 1440 × 900 and 1050 × 720. | **Open during direct carving.** The measured gesture rendered 22.3 and 22.6 FPS with frame capture off. GPU draw p95 was 13.6 and 12.0 ms. An earlier held-step workload reached 64–83 FPS. |
+| Verification and reopen | Full cold verification of the 1,897-action recording under 15 minutes, warm authenticated bridge open under 10 s. | **Exact replay completed, both timing targets missed.** The first empty-cache run stopped at 29 min 28 s with positions 0–500 signed. Two resumptions sealed all 1,898 state IDs on the archived December 1 source. Three authenticated opens took 11.75, 11.79 and 11.99 s. The 459-action package previously opened warm in 4.89–5.24 s. [Verification protocol](#verifying-and-reopening-the-recording) |
+| Visual fidelity | No visible voxel steps, preserved scan-derived anatomy outside the operative field, and agreement between the drawn cavity and physical collision. | An earlier removal-field comparison measured 0.13 mm p95. On the registered full head, 68 paired rays through the suction site differed from the rounded collision surface by 0.215 mm at the median and 0.469 mm at p95. In the earlier grip recording the wall stayed fixed as the held owner moved. With cut-boundary transport enabled, local contact tests the deformed retained sub-cells and the renderer poses the smoothed wall on their support. The opt-in shared pia uses the same source triangles for display and intact cortical contact. On 50 crown probes the engine met every sampled surface, and exterior contacts at 0.25 mm fell from 18 to one. Whole-cell cuts before the field declaration and rasterized deep anatomy remain visible limits. At action 1,680, 144.18 of 1,296.63 mm³ of liquid still falls outside the drawn cut. [Source boundary](../desktop/src/viewer/README.md#shared-source-pial-contact) |
+| Mechanical fidelity | Performance changes reproduce recorded state IDs, and each changed law is versioned and checked before use. | Revision 3 replaces the lattice in an opt-in local hex patch. On the registered full head an ordinary Frazier grip and 0.5 mm withdrawal displaced the acquired cortical owner by 0.146 mm. After release and 0.4 simulated seconds the residual was 0.0065 mm. CUSA removed 10.5 mm³ in the same exposed head. Cold replay of this 286-action branch matched all 287 state IDs. Its initial desktop views did not resolve the held tissue moving beneath the instrument. The cropped control and its CUSA replay are recorded separately. The source labels and geometry come from the rehearsal, while material properties and support are assumed. [Hex mechanics and limits](surgical-physics-v2.md#tissue-mechanics-revision-3) |
 | Paused rehearsal | The CTRL_1277 operation continues to closure, or ends in a recorded honest refusal, without loosening the readiness law. | **Ended in honest refusals, twice.** Legacy laws (run 10, action 2,346) and all new models together (run 11, action 2,171) both stop resection at about 23% for limited exposure through the corticotomy, and closure is refused on observable criteria. Under readiness revision 3 a retained lining covers 1,403 of 1,579 wall cells, so the coverage criterion cannot pass; whether that threshold or the operative approach should change is a clinical decision for the owner. |
-| Live demonstration of sub-cell carving | The cavity changing from the removal field in the real app during a live CUSA stroke. | **Not shown.** Live strips with the field declared exist with the engine's recorded removal on each frame (59 → 532 sub-samples in a 2 s hold), but at the saved state the tip works under the pool and behind the overhang, so the wall is not seen receding. |
-| Held-out case | The same engine workloads and comparison on a second head. | **Not met.** The scripted craniotomy is tuned to CTRL_1277 and failed at the bone stage on two other EDEN hosts. |
+| Live demonstration of sub-cell carving | The cavity changes from the removal field in the real app during a live CUSA stroke. | **Demonstrated at both sizes.** The stage-6 exposed-wall trajectory changed 1,099 / 1,070 sub-samples and emptied ten source cells per clean run. Matched unobstructed microscope stills show the wall receding. A subsequent filmed Frazier hold lowered free liquid by approximately 15.8 mm³ and exposed the edge of the pool. On the separately registered full head with cut-boundary transport, a guarded 3 mm CUSA feed and retraction exposed an 11.17 mm³ cut at both sizes. The first settled cut took 7.78 / 7.30 s from activation. The original streams fenced 15/16 and 15/15 submitted states. [Film and still locations](rehearsal-performance.md#direct-live-manipulation-on-the-stage-6-recording-december-1) |
+| Held-out case | The same engine workloads and comparison on a second head. | **First treatment reached on CTRL_1686.** On exploratory route C01, stationary regrasp and a retaining stay secured the incised dura at 100°. Thirteen first-stage lines removed 103 mm³ of generated tumour and 104 mm³ of additional non-target tissue on the whole-cell ledger. Slow ooze persisted after suction and bipolar treatment. At action 476 the public assessment supported continuing resection. Paired late-stage workloads and closure remain open. [Access experiment](../artifacts/access-planning-v1/RESULT.md) |
 
 ## Gap ledger as of the pause
 
@@ -598,6 +598,12 @@ from a module outside it into a closure module that is not code-hashed, or a
 computed `import_module` name, would go unseen. Early stopping removes the
 cost of the hazard instead.
 
+The implementation fingerprint also covers the loaded pial contact and hex
+mechanics code, NumPy linear algebra and SciPy sparse solver binaries, and
+the selected optional world-tick kernel. The native adapters validate their
+loaded paths and binary bytes. With the same verified build and runtime, an
+immutable source export and the primary checkout share the cache identity.
+
 **Snapshots.** Every segment writes a gzip snapshot (state, id, action-prefix
 digest and the exact history rows it holds) every `--snapshot-every` actions
 (50) to `ROOT/snapshots`, and a followed live engine in the bridge does the
@@ -622,35 +628,82 @@ seam on the float64 above; nothing was sealed but its head at 150, as
 designed. A warm open had spent 1.9 s hard-linking the entry for the live
 writer; that now happens at the first save.
 
-**The 1,897-action recording.** The first verification must start from intact
-anatomy up to 1,184, the earliest saved state; the later segments start from
-the saved checkpoints with receipt-seeded history (`status` and `reason` are in
-`run9/last-accepted.json`). Segment 0 holds 90.5 of the 291 recorded live
-minutes. At the 459-action package's cold-to-live ratio (0.58) for its first
-459 actions and about 0.3 for the debulking after them, segment 0 takes about
-30–50 minutes, and the rest finish within it in parallel, so expect 35–55
-minutes and about 3.5–4 GB in total. Command, once `src/resectionlab` is quiet:
+**The 1,897-action recording.** The first verification starts from intact
+anatomy. Its receipt (`run9/last-accepted.json`) carries a state ID at every
+position and the `status` and `reason` needed to seed history at each seam.
+The eight local checkpoint packages start at action 1,184. The retired
+November 29 archive also holds exact prefixes at 374, 730, 736, 1,047,
+1,090 and 1,178. Their selected branches have the same scene, every action
+through the checkpoint and the recorded ID at the checkpoint. Restore just
+those packages to a scratch directory to give the verifier more cut points.
+The local-only estimate was 35–55 minutes and 3.5–4 GB of total process RSS.
+The archived prefixes permit a shorter first segment. The 230 actions from
+1,577 to 1,807 have 78 minutes of recorded live time and no known intermediate
+checkpoint. Measure the cold gate with one run and an empty cache. The active
+cache needs a filesystem that supports hard links, such as APFS. Use the HDD
+for the archive and the sealed evidence tar.
+
+On December 1 an empty-cache attempt on HDD-backed APFS exceeded the 15-minute
+target. Four checkpoint workers reported their end positions. The intact worker
+had authenticated positions 0–500 at interruption, 1,768.15 s into the job.
+The verifier stopped before assembling those later lanes. The signed head and
+the exact same source and binaries were copied to bounded internal APFS
+storage. One worker used `--seal-every 250` and reached authenticated position
+1,500 in 2,019.81 s. It yielded the replay slot there, with at most one action
+in flight. A separate one-worker resume checked all 397 remaining action IDs
+and sealed the full proof in 962.15 s of subprocess wall time (1,027.7 MiB
+sampled total peak RSS). The two timings measure resumed work.
+
+Three fresh `bridge_warm_open.py` processes had exact cache hits at position
+1,897. Their `loadCase` and `inspect` together took 11.75, 11.79 and 11.99 s.
+These measurements use the archived `236f5951f09c` engine fingerprint. The
+owner's drive holds the sealed proof and frozen source in
+`qc/engine-speed-20261130/run9-verification-20261201/run9-resumed-a6ce991ff596da05.tar`.
+The same directory holds the separate timing and interruption receipts.
+[Archive and readback](local-storage-ledger.md)
+
+A timing run can set `--seal-every 0` to skip periodic head publication while
+keeping compact snapshots, overlap checks and the atomic final seal. An
+interruption then leaves the original authenticated head as the resume point.
+New snapshots can seed seams and still need replay proof.
+
+Once the source and selected binaries are stable, run this from the primary
+checkout or run the two verifier scripts from an immutable source export and
+keep `dev_job.py` in the primary checkout for the shared lock.
 
 ```bash
 P=testcases/outputs/surgical-realism-20261129/operation
+R=$(mktemp -d)
+A='/Volumes/shafrir/old coding projects/RessectionLabData/archive/closed-evidence/surgical-realism-local-outputs-20261130/surgical-realism-20261129-retired.tar'
+tar -xf "$A" -C "$R" \
+  "$P/replay-07a/last-accepted.ressectionlab" "$P/run/resection-stage-2.ressectionlab" \
+  "$P/run6/first-cusa-contact.ressectionlab" "$P/run6/stage-3-wet.ressectionlab" \
+  "$P/run6/stage-3-controlled.ressectionlab" "$P/run6/resection-stage-3.ressectionlab"
+C=$(mktemp -d)
 .venv/bin/python scripts/dev_job.py run --name verify-1897 --kind replay --wait -- \
-  .venv/bin/python scripts/segmented_verify.py $P/run9/last-accepted.ressectionlab --cache $P/bridge-cache \
+  .venv/bin/python scripts/segmented_verify.py "$P/run9/last-accepted.ressectionlab" --cache "$C" \
   --workers 5 --allow-cold --max-disk-gb 2 \
-  --checkpoint $P/run8/first-cusa-contact.ressectionlab --checkpoint $P/run8/stage-4-wet.ressectionlab \
-  --checkpoint $P/run8/stage-4-controlled.ressectionlab --checkpoint $P/run8/resection-stage-4.ressectionlab \
-  --checkpoint $P/run8/stage-5-wet.ressectionlab --checkpoint $P/run8/stage-5-controlled.ressectionlab \
-  --checkpoint $P/run8/resected.ressectionlab --checkpoint $P/run9/haemostasis.ressectionlab \
-  --output testcases/outputs/segmented-verification-20261130/verify-1897-proof.json
-.venv/bin/python scripts/bridge_warm_open.py $P/run9/last-accepted.ressectionlab --cache $P/bridge-cache --repeat 3
+  --checkpoint "$R/$P/replay-07a/last-accepted.ressectionlab" \
+  --checkpoint "$R/$P/run/resection-stage-2.ressectionlab" \
+  --checkpoint "$R/$P/run6/first-cusa-contact.ressectionlab" --checkpoint "$R/$P/run6/stage-3-wet.ressectionlab" \
+  --checkpoint "$R/$P/run6/stage-3-controlled.ressectionlab" --checkpoint "$R/$P/run6/resection-stage-3.ressectionlab" \
+  --checkpoint "$P/run8/first-cusa-contact.ressectionlab" --checkpoint "$P/run8/stage-4-wet.ressectionlab" \
+  --checkpoint "$P/run8/stage-4-controlled.ressectionlab" --checkpoint "$P/run8/resection-stage-4.ressectionlab" \
+  --checkpoint "$P/run8/stage-5-wet.ressectionlab" --checkpoint "$P/run8/stage-5-controlled.ressectionlab" \
+  --checkpoint "$P/run8/resected.ressectionlab" --checkpoint "$P/run9/haemostasis.ressectionlab" \
+  --output "$C/verify-1897-proof.json"
+.venv/bin/python scripts/dev_job.py run --name warm-open-1897 --kind replay --wait -- \
+  .venv/bin/python scripts/bridge_warm_open.py "$P/run9/last-accepted.ressectionlab" --cache "$C" --repeat 3 \
+  --json "$C/warm-open-1897.json"
 ```
 
-If it stops (an edit, a mismatch), rerun the same command: it resumes from the
-sealed head. After that first seal, a re-verification under new code starts
-every segment from the older entry and is cut on the measured seconds in its
-proof: about the sequential cold time (roughly an hour now) divided by five,
-so 12–18 minutes; the 15-minute gate needs the sequential replay at or under
-about 70 minutes. The warm open of the longer history is estimated at 6–9 s
-(history decode and view grow with it); measure it with the second command.
+If it stops, keep the same cache path for a retry. An unchanged fingerprint
+resumes from its sealed partial head. A changed fingerprint can use the older
+head or complete entry as seam input while replaying from intact anatomy.
+After the first seal, a re-verification can cut on the measured action times
+in its proof. Record the source revision, implementation fingerprint, proof
+receipt and all three authenticated bridge timings alongside the archived
+cache. A resumed attempt's wall time measures the remaining work.
 
 ## Fast renderer workflow
 
