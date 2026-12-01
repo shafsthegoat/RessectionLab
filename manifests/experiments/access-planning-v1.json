@@ -1,0 +1,41 @@
+{
+  "schema": "resectionlab.experiment-protocol.v1",
+  "id": "access-planning-v1",
+  "status": "frozen",
+  "frozenOn": "2026-11-30",
+  "question": "On scan-derived heads with generated tumours, which limits of the recorded operation (23 percent resection for limited exposure on CTRL_1277) belong to the simulated anatomy and scene, to the operator strategy, to the instruments or to the physical model; and does an opening derived from a planned access strategy and the host's own anatomy, rather than CTRL_1277 constants, open a second, independently selected head through the engine's public actions?",
+  "claim": "None clinical. A geometric planning analysis and a simulated demonstration on estimated anatomy; no outcome, deficit probability or recommendation.",
+  "hostSelectionRule": {
+    "collection": "EDEN2020 healthy-source synthetic projects, SEGMENTED-v2, generated tumour index 02 (the recorded operation's index)",
+    "order": "catalogue order of host ids (sorted case id: CTRL_0866, CTRL_0933, CTRL_1277, CTRL_1686, CTRL_2020, CTRL_2476, CTRL_3352, CTRL_4871, CTRL_5069, CTRL_5361, CTRL_5900, CTRL_5960, CTRL_6685, CTRL_8275, CTRL_9647), starting after CTRL_1277 and wrapping round",
+    "criteria": [
+      "the tumour-02 lesion is supratentorial: at most 1 percent of its cells lie in cerebellum or brainstem estimates and its centroid is above the tentorial estimate (nearest brain-role cell to the centroid is cerebral cortex, cerebral white matter or deep grey matter)",
+      "the prepared study declares skull, vessel and tract estimate layers",
+      "scripts/build_host_glioma_rehearsal.py --operative-scenario builds a scene on it (a host that fails is recorded with its error and the next host is taken)"
+    ],
+    "fixedBefore": "any build, planner table or engine run on a candidate second host"
+  },
+  "failureReproduction": {
+    "hosts": ["CTRL_0866 tumour 02 (bone stage: 'Footplate course leaves its window')", "CTRL_0933 tumour 02 (bone stage: 'Seat the guarded foot in the burr hole: SHAFT_COLLISION')"],
+    "method": "rebuild the scenes exactly as recorded in manifests/experiments/approach-comparison-uncertainty-v1.json (build_host_glioma_rehearsal.py --operative-scenario, default entry and bone radius), reproduce each refusal at the least cost (the footplate planning computation needs no engine; the seating refusal is re-run through the bone pilot and previewed), find the cause and change planning only; guards are not edited"
+  },
+  "planner": {
+    "module": "src/resectionlab/surgical_access_strategy.py",
+    "script": "scripts/plan_host_access.py",
+    "inputs": "operator-visible estimates of the working-grid case: skull, scalp, cortex, white matter, vessel and tract estimates and the lesion contour as the scripted operator reads it (the nominal estimate; the case's labels with no segmentation error, gap 2 of the resume guide)",
+    "candidates": "head position (gravity), craniotomy centre and radius, dural opening margin, cortical entry and corticotomy shape, corridor axis",
+    "outputs": "a table of tradeoffs and its Pareto set (no scalar score): reachable planned extent under straight-tool shaft clearance, readiness-law wall visibility from admissible microscope directions, cortex, white matter and tract-estimate membership traversed, vessel-estimate distance, dependent liquid and Frazier reach, sensitivity over the declared hidden-truth distribution (assumed-research, privileged evaluation kept separate)",
+    "unknown": ["function", "vascular territory and perfusion", "true lesion boundary", "dural and bridging-vein anatomy", "tissue mechanics calibration"]
+  },
+  "demonstration": {
+    "models": "first recorded actions after positioning declare stepping revision 2 at 40 Hz, the removal field (default declaration) and fluid law revision 2 (rehearse_host_glioma.py --declare-models integrated)",
+    "secondHost": "the planner's selected strategy is built (build_host_glioma_rehearsal.py with the planned outward direction, craniotomy radius and dural margin), opened from intact anatomy through the engine's public actions (positioning, incision, craniotomy, dural opening, corticotomy) and one first resection stage is run with the existing staged operator; every action recorded and re-executed to its recorded state ids",
+    "ctrl1277": "the planner's recommended exposure is executed from intact anatomy only if the estimated engine wall time fits in about 60 minutes; otherwise it is reported as a plan",
+    "budget": "about 2.5 hours of engine wall time in total, one job at a time through scripts/dev_job.py, staged and checkpointed",
+    "stopRules": "the staged operator's declared rules are unchanged (limited exposure, closed sectors, vascular risk, uncontrolled bleeding, declared budget); no injury, functional-risk or readiness safeguard is weakened"
+  },
+  "outputs": {
+    "raw": "testcases/outputs/engine-speed-20261130/access/ (git-ignored)",
+    "result": "artifacts/access-planning-v1/RESULT.md"
+  }
+}
