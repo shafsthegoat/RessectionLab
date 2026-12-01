@@ -19,13 +19,13 @@ import numpy as np
 
 from .core import semantic_digest
 
-# Read from SurgicalEngine._validate (surgical_engine.py, the field set and the
-# instrument operation set). tests/test_surgical_action_contract.py probes the
-# engine so a change there fails loudly instead of drifting silently.
+# SurgicalEngine._validate consumes the same field declaration advertised to controllers.
 ACTION_FIELDS = ('slot', 'operation', 'instrument', 'pose', 'path', 'parameters', 'duration', 'position',
                  'mechanicsRevision', 'clockRevision', 'maneuverPhase', 'assessment', 'bedSiteRasMm',
                  'surveyDuralOpening', 'fieldOpticsRevision', 'fieldDressingRevision', 'fieldObservationIndex',
-                 'vesselLumenBreachRevision', 'fieldRadiusMm', 'closureReadiness', 'sheetAreaMm2')
+                 'vesselLumenBreachRevision', 'fieldRadiusMm', 'closureReadiness', 'sheetAreaMm2',
+                 'removalField', 'steppingRevision', 'worldClockHz', 'fluidLawRevision', 'tissueMechanics')
+ACTION_FIELD_SET = frozenset(ACTION_FIELDS)
 INSTRUMENT_OPERATIONS = ('place', 'move', 'activate', 'deactivate', 'apply', 'hold', 'grasp', 'release',
                          'exchange', 'withdraw', 'extract', 'inspect', 'configure', 'position', 'bladeManeuver')
 ASSESSMENT_OPERATIONS = ('assessResection', 'assessClosure')

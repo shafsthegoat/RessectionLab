@@ -1,0 +1,202 @@
+"""Generated controls for the opt-in local hex mechanics and its engine coupling."""
+import json
+
+import numpy as np
+import pytest
+from scipy.spatial.transform import Rotation
+
+from resectionlab import surgical_removal_field as removal
+from resectionlab import surgical_tissue_mechanics_v3 as hex_model
+from resectionlab.surgical_engine import SurgicalEngine
+from resectionlab.surgical_physics_v2 import default_profile
+from tests.test_surgical_removal_field import block
+from tests.test_surgical_suction_traction import engage, pull, scene
+
+
+def act(engine, op, *, hand='left', point=None, duration=.1, permitted_stop=None, **fields):
+    action = {'slot': hand, 'operation': op, 'duration': duration, **fields}
+    if point is not None:
+        action['pose'] = {'position': list(point), 'quaternion': [0., 0., 0., 1.]}
+    result = engine.step(action)
+    assert (result['status'] == 'accepted'
+            or result['status'] == 'partial' and result['reasonCode'] == permitted_stop), result['reason']
+    return result
+
+
+def declare(engine, center=(14., 14., 8.), *, half_width=4., cells=1, **fields):
+    return act(engine, 'configure', clockRevision=1, steppingRevision=2, worldClockHz=20,
+               tissueMechanics=hex_model.default_declaration(center, half_width_mm=half_width, cells_per_element=cells),
+               **fields)
+
+
+def test_oblique_hex_affine_gradient_and_rigid_rotation():
+    edges = np.array([[1., .25, .4], [.4, 2.5, 0.], [.1, .2, 3.]])
+    ref = hex_model.reference_element(edges)
+    rest = hex_model.CORNERS @ edges.T
+    gradient = np.array([[.1, .02, .03], [.03, -.025, .01], [.03, .02, -.02]])
+    for g in ref['gauss']:
+        np.testing.assert_allclose((rest @ gradient.T).T @ g, gradient, atol=1e-15)
+    model = hex_model.GridModel(ref, rest, [list(range(8))], [.001], [.025])
+    rotation = Rotation.from_rotvec([.3, -.5, .25]).as_matrix()
+    u = (rest @ rotation.T + [2., 1., -4.] - rest).ravel()
+    fit = model.rotations(u)
+    np.testing.assert_allclose(fit[0], rotation, atol=1e-15)
+    assert model.energy(u, fit, model.mu, model.kappa) == pytest.approx(0., abs=1e-26)
+    u = (.02 * rest).ravel()
+    energy = model.energy(u, np.eye(3)[None, :, :], model.mu, model.kappa)
+    assert energy == pytest.approx(.5 * model.kappa[0] * .06 ** 2 * ref['volume'])
+
+
+def test_maxwell_strain_memory_uses_world_period():
+    ref = hex_model.reference_element(np.eye(3))
+    rest = hex_model.CORNERS.astype(float)
+    model = hex_model.GridModel(ref, rest, [list(range(8))], [.001], [.025], [.0005], .25, np.ones(8, bool))
+    solver = hex_model.Solver(model)
+    u = (.03 * (rest - .5)).ravel()
+    z = np.zeros((1, 8, 3))
+    expected = model.corotated(u, np.eye(3)[None, :, :])
+    for periods in (1, 2, 3):
+        _, z, _ = hex_model.step(model, solver, u, z, np.zeros_like(u), .05, rot=np.eye(3)[None, :, :])
+        np.testing.assert_allclose(z, expected * (1. - (.25 / .30) ** periods))
+
+
+def test_subcell_faces_separate_even_if_both_source_owners_survive():
+    fraction = np.ones((2, 1, 1))
+    offsets = {10: (0, 0, 0), 11: (1, 0, 0)}
+    assert hex_model._connected_faces(fraction, (), (), offsets, 2)[0].item()
+    # Opposing halves have no common y-coordinate on the shared x-face.
+    holes = ((10, (0b00110011,)), (11, (0b11001100,)))
+    assert not hex_model._connected_faces(fraction, holes, (), offsets, 2)[0].item()
+
+
+def test_declaration_is_opt_in_bounded_and_atomic():
+    engine = SurgicalEngine(scene())
+    payload = hex_model.default_declaration([14., 14., 8.])
+    before = engine.state_id
+    refused = engine.step({'slot': 'left', 'operation': 'configure', 'tissueMechanics': payload})
+    assert refused['reasonCode'] == 'TISSUE_MECHANICS_REQUIRES_STEPPING_REVISION_2'
+    assert engine.state_id == before
+    with_clock = {'slot': 'left', 'operation': 'configure', 'clockRevision': 1, 'steppingRevision': 2}
+    for value, reason in (({**payload, 'revision': 3.}, 'INVALID_TISSUE_MECHANICS_DECLARATION'),
+                          ({**payload, 'centerRasMm': [100., 100., 100.]}, 'TISSUE_MECHANICS_CENTER_OUTSIDE_SOURCE'),
+                          ({**payload, 'centerRasMm': [14., 14., 0.], 'halfWidthMm': 2.},
+                           'TISSUE_MECHANICS_DOMAIN_HAS_NO_RETAINED_TISSUE'),
+                          ({**payload, 'halfWidthMm': 20.}, 'TISSUE_MECHANICS_DOMAIN_TOO_LARGE')):
+        refused = engine.step({**with_clock, 'tissueMechanics': value})
+        assert refused['reasonCode'] == reason
+        assert engine.state_id == before
+    act(engine, 'configure', clockRevision=1, steppingRevision=2)
+    assert hex_model.FIELD not in engine.state and hex_model.FIELD not in engine.metrics()
+    assert engine.view()['physics']['brain']['model'] != hex_model.FIELD
+    engine.state['deformationModel']['velocities']['1'] = [0., .1, 0.]
+    before = engine.state_id
+    refused = engine.step({'slot': 'left', 'operation': 'configure', 'tissueMechanics': payload})
+    assert refused['reasonCode'] == 'TISSUE_MECHANICS_REQUIRES_QUIESCENT_LATTICE'
+    assert engine.state_id == before
+
+
+def test_suction_traction_release_preview_and_cold_replay():
+    engine = SurgicalEngine(scene())
+    config = declare(engine)
+    assert config['events'][-1]['retainedElements'] == 256
+    assert hex_model.FIELD not in config['metrics']
+    for action in engage():
+        result = engine.step(action)
+        assert result['status'] == 'accepted', result['reason']
+    before = engine.state_id
+    peak = engine.metrics()['brainMaxDisplacementMm']
+    assert peak > .1
+    assert engine.state[hex_model.FIELD]['history']
+    reaction, = [row for row in result['events'] if row['kind'] == 'tissue_reaction_estimate']
+    assert reaction['magnitudeN'] > 0.
+    from resectionlab.surgical_operator_observation import project
+    assert project(engine, before)['suctionGrip']['left'] == {'engaged': True}
+    restored = SurgicalEngine.restore(engine.scene, json.loads(json.dumps(engine.snapshot())))
+    assert restored.state_id == before
+    action = pull(6.1, .2)
+    estimate = engine.preview(action, include_view=False)
+    assert engine.state_id == before
+    applied = engine.step(action)
+    assert estimate['stateId'] == applied['stateId'] == restored.step(action)['stateId']
+    assert engine.metrics()['brainMaxDisplacementMm'] > .05
+    for candidate in (engine, restored):
+        act(candidate, 'deactivate')
+        observation = project(candidate, candidate.state_id)
+        assert observation['suctionGrip']['left']['release']['reason'] == 'vacuum-off'
+        act(candidate, 'inspect', duration=.6)
+        assert candidate.metrics()['brainMaxDisplacementMm'] < peak / 4.
+        assert not candidate.state['holds']
+    assert engine.state_id == restored.state_id
+    assert engine.view()['physics']['brain']['model'] == hex_model.FIELD
+
+
+def test_retractor_refuses_gripping_outside_the_declared_patch():
+    engine = SurgicalEngine(scene(traction=False))
+    declare(engine)
+    act(engine, 'exchange', hand='right', instrument='brain_retractor')
+    act(engine, 'place', hand='right', point=(4., 4., 3.))
+    result = engine.step({'slot': 'right', 'operation': 'hold', 'duration': .2,
+                          'pose': {'position': [4., 4., 6.], 'quaternion': [0., 0., 0., 1.]}})
+    assert result['reasonCode'] == 'TISSUE_MECHANICS_HOLD_OUTSIDE_DOMAIN'
+    assert 'right' not in engine.state['holds']
+    assert not engine.state['deformation']
+
+
+def test_retractor_hauls_and_releases_a_coupled_patch_without_suction():
+    engine = SurgicalEngine(scene(traction=False))
+    declare(engine)
+    act(engine, 'exchange', hand='right', instrument='brain_retractor')
+    act(engine, 'place', hand='right', point=(14., 14., 3.))
+    act(engine, 'hold', hand='right', duration=.2, point=(14., 14., 6.))
+    result = act(engine, 'move', hand='right', duration=.3, point=(14.3, 14., 6.))
+    assert any(row['kind'] == 'tissue_reaction_estimate' for row in result['events'])
+    before = engine.metrics()['brainMaxDisplacementMm']
+    assert before > .1
+    act(engine, 'release', hand='right', duration=.2)
+    assert engine.metrics()['brainMaxDisplacementMm'] < before / 2.
+
+
+def test_posture_loading_and_partial_cusa_removal_share_world_and_source_ids():
+    engine = block(extra={'tissuePhysicsV2': default_profile()})
+    declare(engine, (12., 12., 12.), removalField=removal.default_declaration())
+    act(engine, 'position', position={'preset': 'left_lateral'})
+    pre = engine.state[hex_model.FIELD]['lastTick']
+    assert pre['retainedVolumeMm3'] == 256.
+    assert pre['elasticEnergyNmm'] > 0.
+    assert engine.metrics()['brainMaxDisplacementMm'] > 0.
+    act(engine, 'place', hand='right', point=(12., 12., 8.))
+    act(engine, 'apply', hand='right', point=(12., 12., 10.25), duration=.3,
+        parameters={'amplitude': .4, 'irrigation': 4.}, permitted_stop='TISSUE_ASPIRATION_IN_PROGRESS')
+    field = removal.state(engine)
+    assert field['cells']
+    after = engine.state[hex_model.FIELD]['lastTick']
+    assert pre['retainedVolumeMm3'] - after['retainedVolumeMm3'] == pytest.approx(
+        field['removedSubSamples'] * removal.sub_volume_mm3(engine), abs=1e-10)
+    act(engine, 'apply', hand='right', point=(12., 12., 12.), duration=.8,
+        parameters={'amplitude': 1., 'irrigation': 4.}, permitted_stop='TISSUE_ASPIRATION_IN_PROGRESS')
+    assert engine.state['removed']
+    assert not {str(c) for c in engine.state['removed']}.intersection(engine.state['deformation'])
+    assert SurgicalEngine.restore(engine.scene, json.loads(json.dumps(engine.snapshot()))).state_id == engine.state_id
+
+
+def test_resections_and_cuts_take_support_from_the_hex_faces():
+    engine = SurgicalEngine(scene())
+    declare(engine, (14., 14., 9.), half_width=2.)
+    act(engine, 'position', position={'preset': 'left_lateral'})
+    pre = engine.state[hex_model.FIELD]['lastTick']
+    # Build a complete source cut between the x-high boundary and its halo.
+    shape = engine.scene.shape
+    engine.state['cutEdges'] = [[int(np.ravel_multi_index((15, y, z), shape)),
+                                 int(np.ravel_multi_index((16, y, z), shape))]
+                                for y in range(12, 16) for z in range(8, 11)]
+    act(engine, 'inspect')
+    cut = engine.state[hex_model.FIELD]['lastTick']
+    assert cut['supportedNodes'] < pre['supportedNodes']
+    assert cut['retainedVolumeMm3'] == pre['retainedVolumeMm3']
+    assert cut['elasticEnergyNmm'] != pre['elasticEnergyNmm']
+    cells = list(hex_model._model(engine)[1]['cells'])
+    engine.state['removed'] = sorted(map(int, cells))
+    act(engine, 'inspect')
+    assert engine.state[hex_model.FIELD]['lastTick']['retainedElements'] == 0
+    assert not engine.state[hex_model.FIELD]['history']
+    assert not engine.state['deformation']

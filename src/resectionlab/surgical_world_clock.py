@@ -62,7 +62,8 @@ def descriptor(engine=None):
     state = engine.state.get(FIELD) if engine is not None else None
     return {'revision': REVISION, 'worldRateHz': state['rateHz'] if state else RATE_HZ,
             'motionClock': 'revision-1 spatial substeps (0.333 mm or 0.1 s)',
-            'worldClock': ['brain shift', 'tissue lattice (internal 1/120 s)', 'suction-traction support',
+            'worldClock': ['brain shift', ('local hex continuum' if engine is not None and 'tissueMechanicsV3' in engine.state
+                                          else 'tissue lattice (internal 1/120 s)'), 'suction-traction support',
                            'post-deformation shaft recheck', 'vascular graph', 'bleeding and fluid fields'],
             'motionCoupled': ['guards and refusals', 'injury admission', 'tool effects', 'contact seconds',
                               'material exposure', 'drill and bipolar heat'],
@@ -117,7 +118,11 @@ def world_tick(engine, key):
     if engine.__dict__.get('_brain_shift') is not None:
         from .surgical_brain_shift import advance
         events.extend(advance(engine))
-    brain.tick(engine, dt)
+    if 'tissueMechanicsV3' in engine.state:
+        from .surgical_tissue_mechanics_v3 import tick as continuum_tick
+        continuum_tick(engine, dt)
+    else:
+        brain.tick(engine, dt)
     if suction_traction.enabled(engine):
         events.extend(suction_traction.after_tick(engine, key))
     from . import surgical_world_state as world_state

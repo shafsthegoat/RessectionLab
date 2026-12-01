@@ -44,6 +44,12 @@ measured, and the brain-shift field remains an assumed 5 mm.
 ## What followed on the branch
 
 `removalFieldV1` was built and compared on the real case in
-[the CUSA contact model](../../docs/cusa-contact-model.md). The state of every
-gate is in the
+[the CUSA contact model](../../docs/cusa-contact-model.md). The local hex
+continuum is available from a quiescent start through the opt-in
+[tissue mechanics revision 3](../../docs/surgical-physics-v2.md#tissue-mechanics-revision-3).
+The December 1 exposed-field control drew from the acquired CTRL_1277
+rehearsal at action 267. The owner drive holds the bound replay script,
+execution log and verified hashes in
+`qc/engine-speed-20261130/mechanics-v3-exposed-coupon/`. The log records the
+isolated 11:18:58–11:19:05 EST run (PID 4135). The state of every gate is in the
 [exit-gates table](../../docs/operative-rehearsal-resume.md#exit-gates-for-the-engine-speed-and-real-time-work-set-november-30-2026).

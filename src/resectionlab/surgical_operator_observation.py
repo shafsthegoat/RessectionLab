@@ -109,7 +109,7 @@ def _suction_grips(engine, identity):
     for hand, slot in engine.state['slots'].items():
         if slot['instrument'] != traction.INSTRUMENT or not slot['inserted']:
             continue
-        revised = traction.acquisition_enabled(engine, slot)
+        revised = 'tissueMechanicsV3' in engine.state or traction.acquisition_enabled(engine, slot)
         if (not revised
                 and revision != traction.HOLD_FRAME_REVISION
                 and slot['parameters'].get(traction.SHIFT_REVISION_PARAMETER) != traction.HOLD_FRAME_REVISION):

@@ -231,6 +231,9 @@ def _neighbors(engine, cell):
 
 
 def begin_hold(engine, key, cells, position):
+    if 'tissueMechanicsV3' in engine.state:
+        from .surgical_tissue_mechanics_v3 import begin_hold as hex_hold
+        return hex_hold(engine, key, cells, position)
     initialize(engine)
     p = _settings(engine); removed = set(engine.state['removed'])
     cells = sorted(set(map(int, cells)) - removed)

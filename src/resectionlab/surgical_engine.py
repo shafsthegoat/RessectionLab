@@ -32,6 +32,7 @@ from . import reference_paths
 from . import surgical_vessel_rods as vessel_rods
 from .geometry import GeometryScene, capsule_voxel_indices, segment_segment_distance
 from .surgical_tools import TOOLS, catalog
+from .surgical_action_contract import ACTION_FIELD_SET
 from .surgical_cusa_v3 import profile as cusa_profile
 from . import surgical_clock
 from . import surgical_injury as injury
@@ -1361,8 +1362,10 @@ class SurgicalEngine:
         return result
 
     def _validate(self, action):
-        if not isinstance(action, dict) or set(action) - {'slot', 'operation', 'instrument', 'pose', 'path', 'parameters', 'duration', 'position', 'mechanicsRevision', 'clockRevision', 'maneuverPhase', 'assessment', 'bedSiteRasMm', 'surveyDuralOpening', 'fieldOpticsRevision', 'fieldDressingRevision', 'fieldObservationIndex', 'vesselLumenBreachRevision', 'fieldRadiusMm', 'closureReadiness', 'sheetAreaMm2', 'removalField', 'steppingRevision', 'worldClockHz', 'fluidLawRevision'}:
+        if not isinstance(action, dict) or not ACTION_FIELD_SET.issuperset(action):
             raise ValueError('Unsupported action fields')
+        if 'tissueMechanics' in action and action.get('operation') != 'configure':
+            raise ValueError('TISSUE_MECHANICS_REQUIRES_CONFIGURE')
         if 'steppingRevision' in action and (action.get('operation') != 'configure' or type(action['steppingRevision']) is not int
                                              or action['steppingRevision'] != world_clock.REVISION):
             raise ValueError('INVALID_STEPPING_REVISION')
@@ -1617,7 +1620,8 @@ class SurgicalEngine:
                 if self._operative and action.get('mechanicsRevision', 2) != 2:
                     raise ValueError('OPERATIVE_EXPOSURE_REQUIRES_MECHANICS_REVISION_2')
                 if 'mechanicsRevision' in action or ('clockRevision' not in action and 'removalField' not in action
-                                                     and 'steppingRevision' not in action and 'fluidLawRevision' not in action):
+                                                     and 'steppingRevision' not in action and 'fluidLawRevision' not in action
+                                                     and 'tissueMechanics' not in action):
                     self.state['toolMechanicsRevision'] = action.get('mechanicsRevision', 2 if self._operative else 1)
                     from .surgical_cusa_v3 import initialize
                     initialize(self)
@@ -1631,6 +1635,9 @@ class SurgicalEngine:
                 if 'fluidLawRevision' in action:
                     from .surgical_fluid_hydrostatic import configure as configure_fluid_law
                     events.append(configure_fluid_law(self))
+                if 'tissueMechanics' in action:
+                    from .surgical_tissue_mechanics_v3 import configure as configure_tissue_mechanics
+                    events.append(configure_tissue_mechanics(self, action['tissueMechanics']))
             else:
                 from .surgical_position import apply_position
                 if not self.scene.properties.get('tissuePhysicsV2'): raise ValueError('POSITION_REQUIRES_V2_MECHANICS')
@@ -1846,7 +1853,7 @@ class SurgicalEngine:
                 hold['origin'] = self.state['slots'][key]['position'][:]
         if active and not events:
             events.append({'kind': 'no_material_effect', 'reason': 'No compatible structure intersected by the working tip'})
-        if suction_traction.enabled(self):
+        if suction_traction.enabled(self) or 'tissueMechanicsV3' in self.state:
             # Read-only end-of-action reaction on each coupled hold; dynamics unchanged.
             events.extend(suction_traction.reaction_estimates(self))
         events.insert(0, {'kind': op, 'instrument': tool['name'], 'slot': key})

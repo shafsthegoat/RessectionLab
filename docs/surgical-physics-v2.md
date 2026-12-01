@@ -80,6 +80,94 @@ Patch-interface nodes are anchored. Held targets are displacement-clamped; forci
 
 This is a small-strain, local Kelvin–Voigt lattice surrogate, not an incompressible finite-element brain model. It omits gravity, CSF pressure, contact friction, tissue fracture, and patient material calibration. The strain bound is a numerical constraint, not an injury threshold.
 
+### Tissue mechanics revision 3
+
+Opt in before lattice motion using a replayed `configure` action. Both tools
+must be withdrawn with no active holds. The action can also initialize the
+shared clock and stepping revision 2. Enter the center in source physical
+RAS millimeters. This example defines a 6 mm half-width and one source cell
+per hex element.
+
+```json
+{"slot":"left","operation":"configure","clockRevision":1,"steppingRevision":2,"worldClockHz":40,"tissueMechanics":{"revision":3,"centerRasMm":[14,14,8],"halfWidthMm":6,"cellsPerElement":1}}
+```
+
+The engine records the source-aligned box origin and element counts in
+`tissueMechanicsV3`. It rounds the center to a source index and extends each
+side to a whole element. The declared half-width is 1–20 mm in each source
+axis. One, two or four source cells per element axis are supported, with a
+4096-element and 32,768-source-cell box limit and a 10–100 Hz world clock.
+Select the domain to cover the patch and any expected retractor or suction
+contacts. A coupled grip outside that domain is refused. Existing collision
+and removal rules apply throughout the image. Local continuum motion and
+its posture load are limited to the box. An independently declared scenario
+shift still composes through the existing raster and grip frame. If a scene
+declares a scenario with intracranial region IDs, those IDs also bound the
+soft tissues that enter the hex model.
+
+The hex8 model integrates shear at eight Gauss points and bulk deformation
+using mean element dilatation. It uses a lagged element polar rotation and
+one quasi-static backward-Euler solve per world period. The research
+assumptions are 600 Pa brain and 1200 Pa tumor shear stiffness, Poisson ratio
+0.48, a Maxwell branch with half the equilibrium shear modulus and 0.25 s
+relaxation, and a weak distributed foundation of 0.00002 N/mm per mm³ of
+retained tissue. The foundation conditions disconnected tissue components.
+Surviving source-cell faces across the outer patch interface fix the adjacent
+corners. Surrounding air, gaps, removed tissue and cut bonds provide no such
+constraint. Rigidly transported fragments and operative exposure bodies
+stay under their own laws.
+
+Posture supplies the existing assumed full tissue weight and instruments use
+the existing displacement-driven hold spring. The engine assembles both
+through trilinear interpolation. Retained sub-cell volume scales element
+stiffness, weight and spring stiffness. A load path across an element face
+requires an uncut pair of opposing retained source faces, with overlapping
+sub-samples if the removal field is enabled. A coarse element treats its
+interior as homogenized and cannot resolve cuts within that element. Loss of
+retained material or outer support changes the next solve. Release clears the
+hold spring and remaining Maxwell memory relaxes. Sampled increments are
+backtracked if they exceed the declared stretch, volume or displacement bounds
+or cross a rigid raster obstacle. These bounds govern numerical admission.
+
+Replay stores corotated memory and displacement at retained element corners in
+the engine checkpoint. Tool contact and view rendering use the interpolated
+source-cell `deformation` field. `view.physics.brain` reports the declaration
+and the last world tick's supported nodes, retained volume, accepted increment
+fraction and solver residual from the equilibrium proposal. The runtime
+geometry still uses the common source raster. The model omits inertia, CSF
+pressure, global brain mechanics,
+an evolving exterior boundary, and validated contact or tissue parameters.
+The legacy voxel continuum, glioma material and mechanical exposure profile
+cannot be combined with this declaration.
+
+Generated controls cover affine strains, rigid rotation, relaxation,
+retractor and suction load, posture, CUSA volume loss, support release and
+preview/commit/cold replay identity. A new full-head rehearsal can declare
+revision 3 from the intact state. The integrated stage-6 package at action
+1,726 has 998 local lattice displacement and velocity entries and peak
+displacement 0.0414 mm even with both hands withdrawn, so it is ineligible.
+The archived bone-parked, dura-open and pre-corticotomy checkpoints also
+carry lattice motion. A transfer would need its own versioned state conversion.
+
+**Acquired exposed-field control.** A 32 × 32 × 32 crop of the accepted
+CTRL_1277 occupancy at action 267 preserves the source RAS transform and
+the dominant raster source-owner lookup. A 6 mm half-width at two source cells per element
+axis retained 118 hex elements and 718 source owners. Public Frazier suction
+acquired one `Cerebral cortex` owner. A 0.5 mm tool withdrawal displaced
+that owner 0.3540 mm from its pre-traction location, with a 0.00295 N modeled
+reaction. Its residual displacement from that location was 0.0163 mm after
+0.5 simulated seconds following vacuum release. Public CUSA removed 1.5781
+mm³ from seven cortical owners and hit the existing clearance guard on
+deeper feed. The accepted CUSA sequence cold-replayed to its state ID.
+
+In one isolated profiled 20 Hz run the eight passive world ticks averaged
+16.3 ms per tick, including 10.0 ms in the hex tick and 3.6 ms in occupancy
+keying. The original intact-to-contact prefix spans 835 simulated seconds,
+approximately 4.5 wall minutes at the coupon rate before full-head overhead.
+This control covers geometry-bound interaction and numerical replay on the
+crop. Full-head throughput and patient response remain unverified.
+[Mechanics comparison and evidence location](../artifacts/mechanics-core-eval-20261130/RESULT.md)
+
 ## Vessel damage and finite fluid supply
 
 The vessel model is `compliant-wounds-v2`. Unique neighboring vessel-cell faces carry physical area from affine basis-vector cross products, injury severity s, patency, clot fraction c, and coagulation dose. Adjacent damaged faces cluster into one local outlet while preserving their distinct area contributions and emitted/reservoir volumes.

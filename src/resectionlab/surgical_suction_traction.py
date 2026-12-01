@@ -277,6 +277,15 @@ def hold_load(engine, key):
     """Load (N, vector) of one coupled hold spring: stiffness x (asked - current displacement)."""
     from .surgical_deformation_v2 import _settings
     hold = engine.state['holds'][key]
+    if 'tissueMechanicsV3' in engine.state:
+        from .surgical_tissue_mechanics_v3 import hold_targets
+
+        stiffness, targets = hold_targets(engine, hold)
+        removed = set(engine.state['removed'])
+        deformation = engine.state['deformation']
+        return sum((spring * (target - deformation.get(str(c), [0., 0., 0.]))
+                    for c, spring, target in zip(hold['cells'], stiffness, targets, strict=True) if c not in removed),
+                   start=np.zeros(3))
     settings = _settings(engine)
     delta = np.subtract(hold.get('target', hold['origin']), hold['origin'])
     total = np.zeros(3)
@@ -360,7 +369,7 @@ def reconcile_late_removal(engine):
     state = engine.state.get(PROPERTY, {})
     removed = None
     for hand, row in sorted(state.get('holds', {}).items()):
-        if not acquisition_enabled(engine, engine.state['slots'][hand]):
+        if 'tissueMechanicsV3' not in engine.state and not acquisition_enabled(engine, engine.state['slots'][hand]):
             continue
         hold = engine.state['holds'][hand]
         if removed is None:
@@ -385,7 +394,7 @@ def after_tick(engine, key):
         if hold is None or 'target' not in hold or slot['instrument'] != INSTRUMENT:
             del state['holds'][hand]
             continue
-        if acquisition_enabled(engine, slot):
+        if 'tissueMechanicsV3' in engine.state or acquisition_enabled(engine, slot):
             release = _sync_support(engine, hand, row, hold)
             if release is not None:
                 events.append(release)
@@ -409,7 +418,8 @@ def reaction_estimates(engine):
             continue
         load = hold_load(engine, hand)
         slot = engine.state['slots'][hand]
-        continuum = 'scenarioShiftAtGripMm' in hold and 'brainContinuumV1' in engine.scene.properties
+        continuum = ('tissueMechanicsV3' in engine.state
+                     or 'scenarioShiftAtGripMm' in hold and 'brainContinuumV1' in engine.scene.properties)
         rows.append({'kind': 'tissue_reaction_estimate', 'slot': hand, 'instrument': slot['instrument'],
                      'reactionN': [float(v) for v in -load], 'magnitudeN': float(np.linalg.norm(load)),
                      **({'inputForceN': float(engine.parameters(slot)['forceN'])}

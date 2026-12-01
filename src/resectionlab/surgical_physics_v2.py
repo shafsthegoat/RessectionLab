@@ -93,10 +93,15 @@ def descriptor(engine):
     from .surgical_vascular_graph import enabled as graph_enabled
     from .surgical_bipolar_thermal import descriptor as thermal_descriptor
     exposure = mechanical_exposure(engine)
+    if 'tissueMechanicsV3' in engine.state:
+        from .surgical_tissue_mechanics_v3 import descriptor as hex_descriptor
+        local_hex = hex_descriptor(engine)
+    else:
+        local_hex = None
     return {'enabled': True, 'profile': copy.deepcopy(engine.scene.properties['tissuePhysicsV2']),
         'capabilities': {'patientCalibratedPhysiology': False, 'globalPerfusion': False,
             'damageTriggeredVesselWounds': True, 'coupledDeformation': True, 'workLimitedDrilling': True},
-        'brain': continuum_descriptor(engine) or (
+        'brain': local_hex or continuum_descriptor(engine) or (
             {'model': engine.scene.properties['gliomaMaterialsV1']['schema'],
              'assignment': copy.deepcopy(engine.scene.properties['gliomaMaterialsV1'])} if 'gliomaMaterialsV1' in engine.scene.properties
             else {'model': brain.profile()['model']}), 'bone': bone.descriptor(engine), 'vessel': vessel.descriptor(engine),
@@ -104,7 +109,8 @@ def descriptor(engine):
         **({'bipolarThermal': thermal_descriptor(engine)} if 'bipolarThermalV1' in engine.scene.properties else {}),
         'limits': ['Uncalibrated research mechanics; no clinical outcome prediction.',
             'Continuous local displacements rasterized to the common source grid for collision, surfaces and slices.',
-            'Compressed soft cells retain all source identities; rendered occupancy is their union, not incompressible FEM.',
+            ('The bounded hex solve uses assumed material and support and maps back to the common source grid.' if local_hex
+             else 'Compressed soft cells retain all source identities; rendered occupancy is their union, not incompressible FEM.'),
             ('Declared partial vascular graph; patient perfusion and outcomes unvalidated.' if graph_enabled(engine) else
              'Finite shared vascular compartment, not an anatomical perfusion network.'),
             'Drill heat has lumped cooling; no irrigation coupling or validated necrosis.']}
@@ -112,6 +118,7 @@ def descriptor(engine):
 def metrics(engine):
     if not enabled(engine): return {}
     displacements = engine.state.get('deformation', {})
+    hex_tick = engine.state.get('tissueMechanicsV3', {}).get('lastTick')
     from .surgical_vascular_graph import enabled as graph_enabled
     vascular = vessel.metrics(engine)
     from .surgical_bipolar_thermal import metrics as thermal_metrics
@@ -119,5 +126,8 @@ def metrics(engine):
         sum(not f['patent'] for f in engine.state['vesselsV2']['faces'].values())), 'vesselPhysicsV2': vascular,
         'brainActiveNodes': len(displacements),
         'brainMaxDisplacementMm': max((float(np.linalg.norm(v)) for v in displacements.values()), default=0.),
-        'brainElasticEnergyNmm': engine.state['deformationModel'].get('elasticEnergyNmm', 0.),
-        'brainMaxNeighborDisplacementRatio': engine.state['deformationModel'].get('maxNeighborDisplacementRatio', 0.)}
+        'brainElasticEnergyNmm': (hex_tick['elasticEnergyNmm'] if hex_tick is not None
+                                  else engine.state['deformationModel'].get('elasticEnergyNmm', 0.)),
+        'brainMaxNeighborDisplacementRatio': (hex_tick['maxNeighborDisplacementRatio'] if hex_tick is not None
+                                              else engine.state['deformationModel'].get('maxNeighborDisplacementRatio', 0.)),
+        **({'tissueMechanicsV3': copy.deepcopy(hex_tick)} if hex_tick is not None else {})}
