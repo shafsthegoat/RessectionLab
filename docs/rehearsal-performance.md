@@ -1379,6 +1379,20 @@ at the renderer's reporting precision. The physical clock also matched at each q
 ended at `sha256:745366ff5daf51754fadc0a7824c079a7332bf6eabeab4a150b37fc9123fbb59`. The endpoint and
 implementation fingerprint are in `steer-1440-final/action-oracle.json`.
 
+**Native liquid search on the recorded cut.** Two profiled CUSA actions spent 258 and 260 ms in
+the Python priority flood as it found the basin connected to the changing wall. An optional
+`_world_cpp` kernel visits the same neighbors, records every occupancy dependency including
+downhill outlet probes, and orders equal-height cells by their source ID. Select
+`RESECTIONLAB_REFERENCE_PATHS=fluid-priority-flood` for the Python search.
+
+Four fresh, unprofiled replays used the same wide-window input receipt, alternating Python,
+native, native and Python. Each arm reproduced all 49 action IDs and the 26 displayed states.
+Across the seven CUSA applications, per-run median step time was 235.2 / 236.6 ms with Python
+and 196.7 / 197.3 ms with the native search. The respective maxima were 377.4 / 365.8 ms and
+290.7 / 295.2 ms. The compact receipt then reproduced 10 ordinary actions, 42 quanta and 29
+displayed states. These headless times exclude the bridge and drawing. The runner, immutable
+source and all five per-action receipts are in `qc/engine-continuation-20261201/live/flood-ab/`.
+
 ```sh
 live="$HDD/qc/engine-continuation-20261201/live"
 asset="$PWD/testcases/outputs/engine-speed-20261130/integrated/run1"

@@ -418,6 +418,54 @@ def test_deterministic_across_runs_and_processes():
     assert out.stdout.strip().splitlines()[-1] == first
 
 
+@pytest.mark.parametrize('tilted', [False, True])
+def test_native_flood_reproduces_heap_order_outlets_and_cache_dependencies(tilted):
+    from resectionlab import surgical_world_state
+    module = surgical_world_state.native_module()
+    if not hasattr(module, 'priority_flood'):
+        pytest.skip('optional world priority flood not built')
+    engine = u_engine()
+    geo = hydrostatic.Geometry(engine)
+    if tilted:
+        # A second physical height plane with nearly equal values on diagonals.
+        for name, slope in [('zi', -.1875), ('zj', .18750000002), ('zk', .875)]:
+            values = np.arange(len(getattr(geo, name)), dtype=float) * slope
+            setattr(geo, name, values)
+            setattr(geo, '_' + name, values.tolist())
+        geo.thickness = 1.25000000002
+    rng = np.random.default_rng(827)
+    seed = cell(U_SHAPE, 3, 5, 2)
+    for need, limit, steps in [(1, 400000, 4096), (117, 400000, 4096), (137, 35, 3), (10000, 400000, 4096)]:
+        for holes in (False, True):
+            solid = ((engine.scene.labels.ravel() != 0).copy() if not holes
+                     else rng.random(np.prod(U_SHAPE)) < .17)
+            blocked = np.flatnonzero(rng.random(len(solid)) < .025)
+            solid[seed] = False
+            blocked = blocked[blocked != seed]
+            effective = solid.copy()
+            effective[blocked] = True
+            traces = [seed]
+
+            def reference_free(c):
+                traces.append(c)
+                return not effective[c]
+
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(hydrostatic, 'FLOOD_LIMIT', limit)
+                patch.setattr(hydrostatic, 'DESCENT_LIMIT', steps)
+                expected = hydrostatic._flood(geo, seed, need, 1, reference_free)
+            memo = np.uint32(2) | solid.astype(np.uint32)
+            memo[::7] = 0  # cells not in the resident prefill use the ordinary free lookup
+            cells, z, theta, end, end_level, inspected = module.priority_flood(
+                geo.zi, geo.zj, geo.zk, geo.h0, geo.thickness / 2, seed, int((need + 1) * 1.25) + 64,
+                limit, steps, hydrostatic.EPS, memo, 1, blocked, lambda c: bool(not effective[c]))
+            assert (end, end_level) == (expected.end, expected.end_level)
+            assert cells.tobytes() == expected.cells.tobytes()
+            assert z.tobytes() == expected.z.tobytes()
+            assert theta.tobytes() == expected.theta.tobytes()
+            np.testing.assert_array_equal(inspected, np.unique(traces))
+
+
 def _slug_final(rate, seconds=.6):
     engine = slug_engine(rate)
     wait(engine, seconds)

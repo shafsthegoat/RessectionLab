@@ -71,6 +71,8 @@ from collections import OrderedDict
 
 import numpy as np
 
+from . import reference_paths
+
 REVISION = 2
 FIELD = 'fluidLawV2'
 QUANTUM_BITS = 20
@@ -392,13 +394,16 @@ def _descend(geo, cell, free_at):
     return cell, True
 
 
+def _flood_target(need_q, capacity_q):
+    return int((int(need_q // capacity_q) + 1) * 1.25) + 64
+
+
 def _flood(geo, seed, need_q, capacity_q, free_at):
     """Flood from ``seed`` until the popped cells can hold ``need_q`` (or an outlet stops it)."""
     X, Y, Z = geo.shape
     sx, sy = Y * Z, Z
     half = geo.thickness / 2.
-    need_cells = int(need_q // capacity_q) + 1
-    target = int(need_cells * 1.25) + 64
+    target = _flood_target(need_q, capacity_q)
     height = geo.height
     heap = [(height(seed), seed)]
     seen = {seed}
@@ -620,14 +625,28 @@ def _flood_for(engine, geo, lookup, seed, need_q, capacity_q):
     if found is not None and found.valid_for is not None and (found.end != 'valid' or found.needs >= need_q):
         _counters['floodHits'] += 1
         return found
-    trace = [seed]
     # One batched occupancy query over the region the flood is about to read.
     lookup.prefill_box(geo, found.inspected if found is not None else np.asarray([seed], dtype=np.int64),
                        2 if found is not None else max(8, int(round((need_q / capacity_q) ** (1 / 3))) + 4))
     grow = found is not None and found.valid_for is not None
-    flood = _flood(geo, seed, max(need_q, found.needs * 2 if grow else 0), capacity_q,
-                   lookup.scalar(trace))
-    flood.inspected = np.unique(np.asarray(trace, dtype=np.int64))
+    need = max(need_q, found.needs * 2 if grow else 0)
+    from . import surgical_world_state as world_state
+    kernel = None
+    if (world_state.active(engine) and not reference_paths.use_reference(world_state.NATIVE)
+            and not reference_paths.use_reference('fields') and not reference_paths.use_reference(world_state.PRIORITY_FLOOD)):
+        kernel = getattr(world_state.native_module(), 'priority_flood', None)
+    if kernel is None:
+        trace = [seed]
+        flood = _flood(geo, seed, need, capacity_q, lookup.scalar(trace))
+        flood.inspected = np.unique(np.asarray(trace, dtype=np.int64))
+    else:
+        flood = Flood()
+        flood.seed, flood.needs = seed, need
+        target = min(FLOOD_LIMIT + 1, _flood_target(need, capacity_q))
+        (flood.cells, flood.z, flood.theta, flood.end, flood.end_level,
+         flood.inspected) = kernel(geo.zi, geo.zj, geo.zk, geo.h0, geo.thickness / 2., seed, target,
+                                   FLOOD_LIMIT, DESCENT_LIMIT, EPS, lookup.memo, lookup.tag,
+                                   lookup.blocked, lookup.scalar())
     flood.inspected_free = lookup.many(flood.inspected)
     flood.valid_for = lookup.key
     _counters['floods'] += 1

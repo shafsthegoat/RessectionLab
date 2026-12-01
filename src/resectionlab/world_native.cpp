@@ -16,7 +16,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <queue>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace py = pybind11;
@@ -227,9 +230,97 @@ py::tuple field_laws(const py::array& fluid_cells, const py::array& fluid_values
                           debris_escaped, debris_escape_written, occupancy.misses);
 }
 
+// The revision-2 hydrostatic priority flood. Heap ties use the source cell ID.
+// Both the flood and its downhill outlet probe contribute to the occupancy
+// dependency set used by Python to validate reuse across changes in the wall.
+py::tuple priority_flood(const py::array& zi, const py::array& zj, const py::array& zk,
+                        double h0, double half, std::int64_t seed, std::int64_t target,
+                        int flood_limit, int descent_limit, double eps, const py::array& memo,
+                        std::uint32_t tag, const py::array& blocked, py::function free_on_miss) {
+    using Cell = std::int64_t;
+    using Entry = std::pair<double, Cell>;
+    const auto* hi = buffer<double>(zi, -1);
+    const auto* hj = buffer<double>(zj, -1);
+    const auto* hk = buffer<double>(zk, -1);
+    const auto* entries = buffer<std::uint32_t>(memo, -1);
+    const auto* obstacles = buffer<Cell>(blocked, -1);
+    const Cell X = zi.size(), Y = zj.size(), Z = zk.size();
+    if (X <= 0 || Y <= 0 || Z <= 0 || memo.size() / X / Y != Z ||
+        memo.size() % X != 0 || (memo.size() / X) % Y != 0 ||
+        seed < 0 || seed >= memo.size() || target < 1 || flood_limit < 1 || descent_limit < 1)
+        throw py::value_error("invalid hydrostatic flood domain");
+    const Grid grid{X, Y, Z, Y * Z, Z, memo.size()};
+    auto height = [&](Cell cell) {
+        return ((hi[cell / grid.sx] + hj[(cell % grid.sx) / Z]) + hk[cell % Z]) + h0;
+    };
+    std::unordered_set<Cell> inspected{seed};
+    auto free_at = [&](Cell cell) {
+        inspected.insert(cell);
+        const auto entry = entries[cell];
+        if ((entry >> 1) != tag) return free_on_miss(cell).cast<bool>();
+        return !(entry & 1) && !std::binary_search(obstacles, obstacles + blocked.size(), cell);
+    };
+    const Cell offsets[] = {-grid.sx, grid.sx, -Z, Z, -1, 1};
+    auto drains_off_grid = [&](Cell cell) {
+        double z = height(cell);
+        for (int i = 0; i < descent_limit; ++i) {
+            if (grid.boundary(cell)) return true;
+            Entry best{};
+            bool found = false;
+            for (Cell offset : offsets) {
+                const Cell n = cell + offset;
+                const double h = height(n);
+                if ((h < z - eps || (h <= z + eps && n < cell)) && free_at(n)) {
+                    const Entry next{h,n};
+                    if (!found || next < best) { best = next; found = true; }
+                }
+            }
+            if (!found) return false;
+            z = best.first;
+            cell = best.second;
+        }
+        return true;
+    };
+    std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> heap;
+    heap.emplace(height(seed), seed);
+    std::unordered_set<Cell> seen{seed};
+    std::unordered_set<double> checked;
+    std::vector<Cell> cells;
+    std::vector<double> zs, theta;
+    double running = -std::numeric_limits<double>::infinity();
+    const char* end = "closed";
+    double end_level = std::numeric_limits<double>::infinity();
+    while (!heap.empty()) {
+        const auto [z, cell] = heap.top();
+        if (static_cast<Cell>(cells.size()) >= target && z > running + eps) {
+            end = "valid"; end_level = z - half; break;
+        }
+        if (static_cast<Cell>(cells.size()) >= flood_limit) {
+            end = "outlet"; end_level = running - half; break;
+        }
+        heap.pop();
+        if (z > running) running = z;
+        else if (z < running - eps && checked.insert(running).second && drains_off_grid(cell)) {
+            end = "outlet"; end_level = running - half; break;
+        }
+        if (grid.boundary(cell)) { end = "outlet"; end_level = running - half; break; }
+        cells.push_back(cell); zs.push_back(z); theta.push_back(running - half);
+        for (Cell offset : offsets) {
+            const Cell n = cell + offset;
+            if (seen.insert(n).second && free_at(n)) heap.emplace(height(n), n);
+        }
+    }
+    std::vector<Cell> dependency(inspected.begin(), inspected.end());
+    std::sort(dependency.begin(), dependency.end());
+    return py::make_tuple(py::array_t<Cell>(cells.size(), cells.data()),
+                          py::array_t<double>(zs.size(), zs.data()), py::array_t<double>(theta.size(), theta.data()),
+                          end, end_level, py::array_t<Cell>(dependency.size(), dependency.data()));
+}
+
 }  // namespace
 
 PYBIND11_MODULE(_world_cpp, module) {
     module.attr("VERSION") = 1;
     module.def("field_laws", &field_laws);
+    module.def("priority_flood", &priority_flood);
 }
