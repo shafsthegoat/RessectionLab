@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {sharedPialPositions} from '../src/operative-source-surfaces.ts';
+import {BrainShiftDisplay} from '../src/viewer/brainShiftField.ts';
+import {firstDrawn} from '../src/viewer/drawnMaterialAudit.ts';
 import {OperativeSourceScene} from '../src/viewer/operativeSourceScene.ts';
 
 const hashes = {positions: 'positions', triangles: 'triangles', ownerCells: 'owners'};
@@ -42,13 +44,35 @@ test('the drawn pia updates its vertices while cavity clipping retains rest coor
     grid: {shape, affine}, surfaces: new Map([['pial', pial]]), outlines: {}, vessels: null, tracts: [], loadMs: 0},
     [{name: 'cortex', displayKind: 'grayMatter'}], [0, 0, 1], () => new THREE.MeshStandardMaterial());
   const view = {scene: {shape, affine, regions: []}, removed: [], moved: []};
-  sourceScene.update({...view, sourcePialBoundaryV1: updates([[1, 3, 2, 4.5]])});
-  assert.equal(sourceScene.summary().sourcePialContact, 'shared');
   const mesh = sourceScene.pialSourceMesh;
+  sourceScene.group.updateMatrixWorld(true);
+  const down = x => ({origin: new THREE.Vector3(x, 2.2, 8), direction: new THREE.Vector3(0, 0, -1)});
+  // The audit caches a BVH at the rest geometry before any pial motion.
+  assert.equal(firstDrawn({meshes: [mesh]}, down(2.2)).distance, 4);
+  sourceScene.update({...view, sourcePialBoundaryV1: updates([[0, 6, 2, 4.5], [1, 7, 2, 4.5], [2, 6, 3, 4.5]])});
+  assert.equal(sourceScene.summary().sourcePialContact, 'shared');
   assert.equal(mesh.geometry.getAttribute('position').getZ(1), 4.5);
   assert.equal(mesh.geometry.getAttribute('sourcePialVoxel').getZ(1), 4.0);
+  assert.equal(mesh.geometry.getAttribute('sourcePialVoxel').getX(1), 3.0);
+  const ray = new THREE.Raycaster(down(6.2).origin, down(6.2).direction);
+  const hit = ray.intersectObject(mesh, false)[0];
+  assert.equal(hit?.distance, 3.5);
+  assert.equal(sourceScene.resolve(hit, cell => [cell, 0, 0])?.cell, 1);
+  assert.equal(firstDrawn({meshes: [mesh]}, down(2.2)), null);
+  const shift = {data: new Uint8Array([128, 128, 255, 255]), size: [1, 1, 1], origin: [0, 0, 0], step: 1, scale: 1, maxMm: 1};
+  // A renderer shift of 1 mm would move the pia a second time if the audit
+  // overlooked the engine's current coordinates already on this mesh.
+  assert.equal(firstDrawn({meshes: [mesh], shift, shifted: new Set([mesh])}, down(6.2)).distance, 3.5);
+  const shiftDisplay = new BrainShiftDisplay();
+  shiftDisplay.installMesh(mesh);
+  const shader = {uniforms: {}, vertexShader: '#include <project_vertex>', fragmentShader: ''};
+  mesh.material.onBeforeCompile(shader, {});
+  assert.equal(shader.uniforms.uMeshAlreadyShifted.value, true);
   sourceScene.update({...view, sourcePialBoundaryV1: {...packet, ownersSha256: 'foreign'}});
   assert.equal(sourceScene.summary().sourcePialContact, 'unknown');
   assert.equal(mesh.geometry.getAttribute('position').getZ(1), 4.0);
+  shiftDisplay.installMesh(mesh);
+  assert.equal(shader.uniforms.uMeshAlreadyShifted.value, false);
   sourceScene.dispose();
+  shiftDisplay.dispose();
 });
