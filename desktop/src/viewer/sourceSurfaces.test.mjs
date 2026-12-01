@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import * as THREE from 'three';
 import {ExposureBodyTransport} from './exposureBodySurface.ts';
 import {sourceCenter} from './exposureAnatomy.ts';
 import {bindToBody, compactPart, kerfWall, normalsToVoxel, PlanarLoop, rasToVoxel, splitSheet, transportVertices, voxelToRas} from './sourceSurfaceGeometry.ts';
-import {CAVITY_LEVEL, cavityField, cavitySurface, columnCutField, flapKerfField, sampleCavity as sampleCut, THROUGH_CUT_EXTRA_CELLS, distanceToRemovedBoundary, relaxCavityWall, removalOccupancy, sampleCavity} from './sourceCavityField.ts';
+import {CAVITY_LEVEL, cavityField, cavitySurface, cavityWallField, columnCutField, flapKerfField, sampleCavity as sampleCut, THROUGH_CUT_EXTRA_CELLS, distanceToRemovedBoundary, relaxCavityWall, removalOccupancy, sampleCavity} from './sourceCavityField.ts';
 import {boneCutColumns, columnBand, cutOutlinePoints, OperativeSourceScene} from './operativeSourceScene.ts';
 import {checkedDescriptor, validateSourceAsset} from '../operative-source-surfaces.ts';
 import {cutFaceBands} from './sourceCutFace.ts';
@@ -119,6 +120,37 @@ test('the cavity field marks removed cell centres and keeps kept cells outside',
     if (inside) assert.ok(value > CAVITY_LEVEL, `removed ${x},${y},${z} ${value}`);
     else assert.ok(value < CAVITY_LEVEL, `kept ${x},${y},${z} ${value}`);
   }
+});
+
+test('bounded Gaussian passes retain the exact removal field and its derived wall', () => {
+  const digest = (...arrays) => {
+    const hash = createHash('sha256');
+    for (const array of arrays) hash.update(Buffer.from(array.buffer, array.byteOffset, array.byteLength));
+    return hash.digest('hex');
+  };
+  // Reference digests from the full-line convolution, including clipped taps and widely separated support.
+  const sparse = new Map([[id(0, 1, 1), 1], [id(1, 2, 1), .9], [id(1, 1, 2), .5], [id(2, 1, 2), .43],
+    [id(2, 2, 3), 1], [id(22, 20, 17), 1], [id(23, 21, 19), .73]]);
+  const clipped = cavityField(sparse, shape, .5, .25, 0);
+  assert.deepEqual(clipped.size, [47, 41, 37]);
+  assert.deepEqual(clipped.origin, [0, 1, 1]);
+  assert.equal(digest(clipped.values), 'b96fd54cc0b0bafeada8e3601676f2ee904fb01fd83557232c7db9bfa72e4f92');
+
+  const occupancy = removalOccupancy(blob(), {cells: [id(8, 7, 6)], fraction: [.37]});
+  const opening = new Map([...occupancy, [id(8, 7, 5), 1], [id(8, 7, 4), 1], [id(8, 7, 3), 1]]);
+  const {removedField, field, level} = cavityWallField(occupancy, shape, opening);
+  const {positions, normals, indices} = cavitySurface(field, level);
+  assert.equal(level, 0.4093651175498963);
+  assert.equal(digest(removedField.values, field.values, positions, normals, indices),
+    '2a6bb9554c8d35e33cdb6b1e21942972b25d48e028b3af655d5eee40fb39f35c');
+  assert.equal(sampleCavity(field, [8, 7, 6]), 0.46684107184410095);
+  assert.equal(sampleCavity(field, [19, 10, 10]), 0);
+});
+
+test('the cavity filter retains signed zero and non-finite kernel accumulation', () => {
+  const underflow = new Map([[id(8, 7, 6), -1e-47]]);
+  assert.ok(cavityField(underflow, shape).values.every(value => Object.is(value, 0)));
+  assert.ok(cavityField(underflow, shape, .5, 0).values.every(Number.isNaN));
 });
 
 test('the cavity wall stays within half a cell of the engine removed boundary', () => {
