@@ -208,17 +208,48 @@ export function brainShiftGrid(view:BrainShiftViewV1,affine:Affine,step=2):Brain
   return {data,size,origin,step,scale,maxMm,...(dense?{dense}:{})};
 }
 
-/** Shared uniforms for every shifted material; one texture per accepted state. */
-export class BrainShiftDisplay {
-  readonly uniforms={uShiftOn:{value:false},uShiftField:{value:null as THREE.Data3DTexture|null},uShiftOrigin:{value:new THREE.Vector3()},
+export function brainShiftUniforms() {
+  return {uShiftOn:{value:false},uShiftField:{value:null as THREE.Data3DTexture|null},uShiftOrigin:{value:new THREE.Vector3()},
     uShiftStep:{value:1},uShiftScale:{value:0},uShiftDenseOn:{value:false},uShiftDense:{value:null as THREE.Data3DTexture|null},
     uShiftDenseOrigin:{value:new THREE.Vector3()},uShiftDenseSize:{value:new THREE.Vector3(1,1,1)},uShiftDenseDirection:{value:new THREE.Vector3()},uShiftDenseScale:{value:0}};
+}
+
+/** Shared by the displaced wall and consumers of its rest-space distance field. */
+export const BRAIN_SHIFT_GLSL = `
+  uniform bool uShiftOn;
+  uniform highp sampler3D uShiftField;
+  uniform vec3 uShiftOrigin;
+  uniform float uShiftStep;
+  uniform float uShiftScale;
+  uniform bool uShiftDenseOn;
+  uniform highp sampler3D uShiftDense;
+  uniform vec3 uShiftDenseOrigin;
+  uniform vec3 uShiftDenseSize;
+  uniform vec3 uShiftDenseDirection;
+  uniform float uShiftDenseScale;
+
+  vec3 displayedBrainDisplacement(vec3 rest) {
+    vec3 uvw=((rest-uShiftOrigin)/uShiftStep+.5).zyx/vec3(textureSize(uShiftField,0));
+    vec3 displacement=(texture(uShiftField,uvw).xyz*2.-1.)*uShiftScale;
+    if(uShiftDenseOn){
+      vec3 local=rest-uShiftDenseOrigin;
+      vec3 edge=min(local,uShiftDenseSize-1.-local);
+      float weight=clamp(min(edge.x,min(edge.y,edge.z))/2.,0.,1.);
+      vec3 duvw=((clamp(local,vec3(0.),uShiftDenseSize-1.))+.5).zyx/uShiftDenseSize.zyx;
+      displacement=mix(displacement,uShiftDenseDirection*texture(uShiftDense,duvw).r*uShiftDenseScale,weight);
+    }
+    return displacement;
+  }`;
+
+/** Shared uniforms for every shifted material; one texture per accepted state. */
+export class BrainShiftDisplay {
+  readonly uniforms=brainShiftUniforms();
   private readonly active=this.uniforms.uShiftOn;
   private readonly field=this.uniforms.uShiftField;
   private readonly origin=this.uniforms.uShiftOrigin;
   private readonly step=this.uniforms.uShiftStep;
   private readonly scale=this.uniforms.uShiftScale;
-  private readonly installed=new WeakSet<THREE.Material>();
+  private readonly installed=new WeakMap<THREE.Material, {value:boolean}>();
   private key='';
   grid:BrainShiftGrid|null=null;
 
@@ -250,36 +281,28 @@ export class BrainShiftDisplay {
 
   /** Displace a source-voxel-space surface and its shadow caster by the field. */
   installMesh(mesh:THREE.Mesh){
-    for(const material of Array.isArray(mesh.material)?mesh.material:[mesh.material])this.install(material);
+    const preShifted=mesh.userData.sharedPialBoundary===true;
+    mesh.userData.brainShiftUniforms=preShifted?undefined:this.uniforms;
+    for(const material of Array.isArray(mesh.material)?mesh.material:[mesh.material])this.install(material,preShifted);
     if(!mesh.customDepthMaterial){
       mesh.customDepthMaterial=new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking});
       mesh.userData.brainShiftDepthMaterial=true;
     }
-    if(mesh.userData.brainShiftDepthMaterial)this.install(mesh.customDepthMaterial);
+    if(mesh.userData.brainShiftDepthMaterial)this.install(mesh.customDepthMaterial,preShifted);
   }
 
   /** Displace a source-voxel-space surface material by the field (vertex stage only). */
-  install(material:THREE.Material){
-    if(this.installed.has(material))return;
-    this.installed.add(material);
+  private install(material:THREE.Material,preShifted:boolean){
+    const existing=this.installed.get(material);
+    if(existing){ existing.value=preShifted; return; }
+    const uMeshAlreadyShifted={value:preShifted};
+    this.installed.set(material,uMeshAlreadyShifted);
     const previous=material.onBeforeCompile,key=material.customProgramCacheKey();
     material.onBeforeCompile=(shader,renderer)=>{
       previous.call(material,shader,renderer);
-      Object.assign(shader.uniforms,this.uniforms);
-      shader.vertexShader='uniform bool uShiftOn;uniform highp sampler3D uShiftField;uniform vec3 uShiftOrigin;uniform float uShiftStep;uniform float uShiftScale;'+
-        'uniform bool uShiftDenseOn;uniform highp sampler3D uShiftDense;uniform vec3 uShiftDenseOrigin;uniform vec3 uShiftDenseSize;uniform vec3 uShiftDenseDirection;uniform float uShiftDenseScale;\n'+
-        shader.vertexShader.replace('#include <project_vertex>',`if(uShiftOn){
-          vec3 uvw=((transformed-uShiftOrigin)/uShiftStep+.5).zyx/vec3(textureSize(uShiftField,0));
-          vec3 shiftCoarse=(texture(uShiftField,uvw).xyz*2.-1.)*uShiftScale;
-          if(uShiftDenseOn){
-            vec3 local=transformed-uShiftDenseOrigin;
-            vec3 edge=min(local,uShiftDenseSize-1.-local);
-            float w=clamp(min(edge.x,min(edge.y,edge.z))/2.,0.,1.);
-            vec3 duvw=((clamp(local,vec3(0.),uShiftDenseSize-1.))+.5).zyx/uShiftDenseSize.zyx;
-            shiftCoarse=mix(shiftCoarse,uShiftDenseDirection*texture(uShiftDense,duvw).r*uShiftDenseScale,w);
-          }
-          transformed+=shiftCoarse;
-        }
+      Object.assign(shader.uniforms,this.uniforms,{uMeshAlreadyShifted});
+      shader.vertexShader=BRAIN_SHIFT_GLSL+'\nuniform bool uMeshAlreadyShifted;\n'+
+        shader.vertexShader.replace('#include <project_vertex>',`if(uShiftOn&&!uMeshAlreadyShifted)transformed+=displayedBrainDisplacement(transformed);
         #include <project_vertex>`);
     };
     material.customProgramCacheKey=()=>key+'/brain-shift-scenario-v2';material.needsUpdate=true;

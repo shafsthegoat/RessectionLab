@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type {SurgicalView} from '../surgical-types';
 import {placeInSourceFrame} from './sceneGeometry.ts';
 import {LAMP_DEPTH_GAIN} from './cavityWallFinish.ts';
+import {BRAIN_SHIFT_GLSL,brainShiftUniforms} from './brainShiftField.ts';
 import {POOL_LAMP_RADIUS_MM,WHOLE_BLOOD_ABSORPTION_PER_MM,
   WHOLE_BLOOD_REFLECTANCE,WHOLE_BLOOD_SCATTERING_PER_MM,poolLampDirection} from './liquidOptics.ts';
 
@@ -15,8 +16,9 @@ import {POOL_LAMP_RADIUS_MM,WHOLE_BLOOD_ABSORPTION_PER_MM,
  * the cell faces, built on a half-millimetre lattice by dilation and a box filter, so its edge has no cell face or
  * corner), cut by the level and by the drawn wall itself. Where a ray below the surface crosses the cavity wall (the
  * resident cavity field the wall is extracted from, `CavityClip` uniforms, at sub-sample precision) the liquid ends
- * there; where the body lies in space the removal field does not describe (sulci, a gap under a shifted surface),
- * the drawn surfaces bound it by the depth test. The engine's liquid occupies whole 1 mm cells while the drawn wall is
+ * there. The wall shader transports its rest-space surface by the brain-shift field, so the liquid samples the
+ * cavity at the inverse-mapped point. The level and body mask stay in the engine's current grid. Where the body lies
+ * in space the removal field does not describe, the drawn surfaces bound it by the depth test. The engine's liquid occupies whole 1 mm cells while the drawn wall is
  * sub-cell: the domain therefore reaches past the cells to the drawn wall, never stopping on a cell face in open
  * space. A level change moves the quads by a uniform; a new cell set rebuilds that body's small mask.
  *
@@ -149,6 +151,7 @@ export class LevelLiquid {
   remeshed=false;
   stats:Array<{id:number;cells:number;levelMm:number;bloodShare:number|null;inflowCells:number;settled:boolean|null;drawn:'level'|'film';lowerBasinCells?:number}>=[];
   private bodies=new Map<number,BodyMesh>();
+  private readonly unshifted=brainShiftUniforms();
   private readonly shared={uCamIndex:{value:new THREE.Vector3()},uViewIndex:{value:new THREE.Vector3(0,0,-1)},uOrtho:{value:0},uSpacing:{value:1},uUpIndex:{value:new THREE.Vector3(0,0,1)},
     uCavityOn:{value:false},uCavity:{value:null as THREE.Data3DTexture|null},uCavityOrigin:{value:new THREE.Vector3()},uCavityStep:{value:.5},uCavityLevel:{value:.5}};
   private affineKey='';
@@ -177,6 +180,7 @@ export class LevelLiquid {
     const seen=new Set<number>(),f0=fraction===null?0:Math.max(0,Math.min(1,fraction));
     for(const b of listed){
       const cells=b.cells.filter(valid),inflow=(b.bloodInflowCells??[]).filter(valid);
+      if(!cells.length)continue;
       for(const c of cells)this.covered.add(c);
       inflowCells.push(...inflow);
       const share=b.bloodShare===null||!Number.isFinite(b.bloodShare)?f0:Math.max(0,Math.min(1,b.bloodShare));
@@ -200,13 +204,16 @@ export class LevelLiquid {
     this.filmCells=filmCells;this.inflowCells=inflowCells;
   }
   /** The drawn wall's cavity clip (`CavityClip.uniforms`), read each frame: the liquid ends where the wall is. */
-  private bindCavity(scene:THREE.Object3D){
+  private bindCavity(scene:THREE.Object3D,material:THREE.ShaderMaterial){
     const wall=scene.getObjectByName('source-cavity-wall');
     const clip=wall?.userData.cavityClip as {uCavityOn:{value:boolean};uCavity:{value:THREE.Data3DTexture|null};uCavityOrigin:{value:THREE.Vector3};uCavityStep:{value:number};uCavityLevel:{value:number}}|undefined;
     const s=this.shared;
     if(clip&&clip.uCavityOn.value&&clip.uCavity.value){
       s.uCavityOn.value=true;s.uCavity.value=clip.uCavity.value;s.uCavityOrigin.value.copy(clip.uCavityOrigin.value);s.uCavityStep.value=clip.uCavityStep.value;s.uCavityLevel.value=clip.uCavityLevel.value;
     }else {s.uCavityOn.value=false;s.uCavity.value=null;}
+    const shift=wall?.userData.brainShiftUniforms as ReturnType<typeof brainShiftUniforms>|undefined;
+    Object.assign(material.uniforms,s.uCavityOn.value&&shift?shift:this.unshifted);
+    material.uniformsNeedUpdate=true;
     return wall;
   }
   private buildBody(id:number,cells:readonly number[],domain:LevelDomain,key:string,nUnit:THREE.Vector3,shape:readonly number[],affine:number[][]):BodyMesh{
@@ -229,9 +236,9 @@ export class LevelLiquid {
     const quads:Surface[]=[];
     for(const sub of domain.lower?[false,true]:[false]){
       const own={uIsSub:{value:sub?1:0}};
-      const absorption=new THREE.Mesh(geometry,levelAbsorptionMaterial(this.shared,uniforms,own));
+      const absorption=new THREE.Mesh(geometry,levelAbsorptionMaterial({...this.shared,...this.unshifted},uniforms,own));
       absorption.name='field:level-absorption';absorption.raycast=()=>{};absorption.renderOrder=3;absorption.frustumCulled=false;
-      const surface=new THREE.Mesh(geometry,levelSurfaceMaterial(this.shared,uniforms,own));
+      const surface=new THREE.Mesh(geometry,levelSurfaceMaterial({...this.shared,...this.unshifted},uniforms,own));
       surface.name='field:level-surface';surface.raycast=()=>{};surface.renderOrder=4;surface.frustumCulled=false;
       quads.push({mesh:absorption,surface});
     }
@@ -242,13 +249,12 @@ export class LevelLiquid {
       this.shared.uOrtho.value=(camera as THREE.OrthographicCamera).isOrthographicCamera?1:0;
       camera.getWorldDirection(this.shared.uViewIndex.value).transformDirection(inverse);
     };
-    let wall:THREE.Object3D|undefined;
     for(const {mesh,surface} of quads){
-      mesh.onBeforeRender=(_r,scene,camera)=>{place(mesh,camera);wall=this.bindCavity(scene);};
+      mesh.onBeforeRender=(_r,scene,camera)=>{place(mesh,camera);this.bindCavity(scene,mesh.material as THREE.ShaderMaterial);};
       surface.onBeforeRender=(_r,scene,camera)=>{
         place(surface,camera);
-        if(!wall?.parent)wall=this.bindCavity(scene);
-        const u=(surface.material as THREE.ShaderMaterial).uniforms;
+        const material=surface.material as THREE.ShaderMaterial,wall=this.bindCavity(scene,material);
+        const u=material.uniforms;
         const mouth=wall?.userData.cavityMouth as {outwardVoxel:number[];top:number;spacing:number}|undefined;
         if(mouth){u.uMouthOutward.value.fromArray(mouth.outwardVoxel);u.uMouthTop.value=mouth.top;u.uMouthSpacing.value=mouth.spacing;}
         else u.uMouthSpacing.value=0;
@@ -281,10 +287,24 @@ const LEVEL_COMMON=`uniform highp sampler3D uMask;uniform vec3 uMaskOrigin;unifo
   uniform float uOrtho;uniform float uSpacing;uniform vec3 uUpIndex;uniform float uShare;uniform float uShift;uniform float uSubShift;uniform float uIsSub;
   uniform bool uCavityOn;uniform highp sampler3D uCavity;uniform vec3 uCavityOrigin;uniform float uCavityStep;uniform float uCavityLevel;
   varying vec3 vIndex;varying vec3 vWorld;
+  ${BRAIN_SHIFT_GLSL}
   // The body's domain (R), inflow (G) and lower basin (B) at an index-space point; outside the lattice: none.
   vec4 maskAt(vec3 p){vec3 s=(p-uMaskOrigin)/${f3(LEVEL_DOMAIN_STEP)}+.5;if(any(lessThan(s,vec3(0.)))||any(greaterThan(s,uMaskSize)))return vec4(0.);return texture(uMask,(s/uMaskSize).zyx);}
-  // The cavity field: > uCavityLevel is open (removed). Outside its box: unknown (-1).
-  float cavityAt(vec3 p){vec3 uvw=((p-uCavityOrigin)/uCavityStep+.5).zyx/vec3(textureSize(uCavity,0));
+  // Invert the wall's deformation in index space. Keep liquid height and occupancy in the current frame.
+  // A sample with no converged inverse is unknown, as is a sample outside the clip volume.
+  float cavityAt(vec3 p){
+    if(uShiftOn){
+      vec3 rest=p;
+      bool located=false;
+      for(int iter=0;iter<8;iter++){
+        vec3 next=p-displayedBrainDisplacement(rest),residual=next-rest;
+        if(dot(residual,residual)<.000625){located=true;break;}
+        rest=next;
+      }
+      if(!located)return -1.;
+      p=rest;
+    }
+    vec3 uvw=((p-uCavityOrigin)/uCavityStep+.5).zyx/vec3(textureSize(uCavity,0));
     if(any(lessThanEqual(uvw,vec3(0.)))||any(greaterThanEqual(uvw,vec3(1.))))return -1.;return texture(uCavity,uvw).r;}
   float levelAt(vec4 m){return m.b>.5?uSubShift:uShift;}
   // March below the surface along the view ray: one-way optical depth (share-weighted path) and the light scattered

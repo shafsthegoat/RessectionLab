@@ -246,10 +246,27 @@ Renderer work no longer needs a replay (see
   with the liquid redrawn and the vacancy clip off) and is not fixed; the lining reads smooth and waxy at this
   magnification (its knit fades out); fresh blood at inflow cells is a uniform bright patch at 45°; no lamp glint
   is visible on a level surface in the stills (the flat-surface glint falls about 11 mm off the axis, outside the
-  liquid); about 40 % of a body's cells can lie where the drawn wall says tissue, so the drawn volume is short of
-  the record (`render-geometry/DELTA-REQUESTS.txt` item 8). The live carving strip (tip camera) records 7.4 mm³
+  liquid). The live carving strip (tip camera) records 7.4 mm³
   removed in a 2 s advance, but at the saved state the tunnel point lies about 10 mm under the pool: nothing is
   seen receding.
+- **Liquid contact with the displaced wall (December 1).** The shader now samples the cavity through the inverse
+  of the wall's displayed brain shift. The frozen action 1,680 body was vacant in the working grid across all
+  1,339 wet cells. It held 733.90 mm³ over source IDs marked removed and 562.73 mm³ over labelled, unremoved
+  source coordinates now vacant in the working grid. Sampling the cut at 64 points per wet cell and weighting by its recorded
+  fill increased overlap from 698.25 to 1,152.45 mm³ of 1,296.63 mm³. The 144.18 mm³ residual still disagrees with
+  the continuous wall. The top view showed contact glints aligned with the upper pockets, while the 45° view
+  kept the exposed cut visible. Matched captures at 1440 × 900 and 1050 × 720 had zero changed pixels outside the
+  projected liquid support with a 12-pixel lens and antialiasing margin. Full-frame elapsed GPU queries at 45°
+  gave medians of 31.3 → 31.5 ms and 31.9 → 32.6 ms respectively. Plans and audit are under
+  `qc/engine-continuation-20261201/liquid/` on the [optional drive](local-storage-ledger.md).
+  At 4:20–4:56 in the exoscope recording, small bright reflections break across the uneven wet tissue. At 6:07,
+  the controlled cavity has a dark recess and wet tissue around its edge. The simulation's aligned highlights
+  follow the pocket walls, with a smoother bed and a largely uniform deep pool in the wet state.
+  [Schupper et al., operative footage](https://stream.cadmore.media/r10.3171/2021.10.FOCVID21174).
+  Medivis demonstrates registered anatomical geometry in its cranial navigation workflow. The published Doom Eternal
+  water pipeline provides a graphics reference for locating the liquid surface with camera depth and separating its
+  shading from geometry. [Medivis cranial navigation](https://www.medivis.com/navigation/cranial) ·
+  [id Software, SIGGRAPH 2020](https://advances.realtimerendering.com/s2020/RenderingDoomEternal.pdf#page=59).
 - **Pool under the hydrostatic law.** Now drawn as each body's level surface
   (`liquidLevel.ts`): a level change is a uniform, the surface ends on the drawn
   wall along the cavity field, Beer–Lambert of the body's own share through its

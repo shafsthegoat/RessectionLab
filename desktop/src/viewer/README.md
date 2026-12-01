@@ -342,11 +342,18 @@ count and pick:
   the liquid is: a per-body DOMAIN on a half-millimetre lattice (the recorded cells dilated by `LEVEL_DOMAIN_MM`
   and box-filtered, so it has no cell face or corner), cut by the level, by the drawn cavity wall (the march ends
   where the ray, having been in removed space, crosses the resident cavity field the wall is extracted from, at
-  sub-sample precision) and elsewhere by the drawn surfaces through the depth test. Where the domain ends in open
+  sub-sample precision) and elsewhere by the drawn surfaces through the depth test. If brain shift has moved the
+  drawn wall, the clip and meniscus inverse-map each sampled point using the same displacement textures as the
+  wall. The liquid level and occupied-cell mask are already in the current grid. The inverse stops at a 0.025-cell
+  residual and treats a solution that does not converge in eight iterations as unknown. Where the domain ends in open
   space the liquid thins out over about a millimetre (`LEVEL_EDGE_FADE`) instead of stopping on a line: the
-  engine's whole cells say nothing finer. The engine's liquid lies in whole 1 mm cells and most of a body's cells
-  can lie outside the removal field (441 of 1,316 at action 1,629: neither removed nor open in the drawn wall), so
-  the drawn volume is not the recorded one there (`DELTA-REQUESTS.txt`). Bodies of a few drops
+  engine's whole cells say nothing finer. At action 1,680, the dominant body held 1,296.63 mm³ across 1,339
+  current cells, all vacant in `sourceVacancyV1`. Of those cells, 590 overlap original tissue labels outside the
+  source removal set. At 64 quarter-cell samples per wet cell, weighted by the recorded cell fill, 698.25 mm³
+  intersected the rest-space cut and 1,152.45 mm³ intersected the displayed, displaced cut. The remaining 144.18
+  mm³ reflects disagreement between the whole-cell fluid inventory and the continuously drawn cut; the renderer
+  leaves the recorded surface level alone. See the frozen receipts under `qc/engine-continuation-20261201/liquid/`
+  on the [optional drive](../../../docs/local-storage-ledger.md). Bodies of a few drops
   (`LEVEL_FILM_MAX_MM3`) and unsettled half-empty wall deposits are not levels: their cells, and every recorded
   inflow cell, go to the wall's liquid film (`SurgicalWetting`, below). A level change is a uniform; a new cell
   set rebuilds that body's domain (about 20–70 ms for 1,300–9,500 cells). Below the surface the march applies

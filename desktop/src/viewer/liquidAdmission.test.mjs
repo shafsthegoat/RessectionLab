@@ -5,6 +5,7 @@ import {SurgicalFieldResources, poolSurface} from './surgicalFieldOptics.ts';
 import {liquidBodies} from './liquidBody.ts';
 import {LevelLiquid, fluidBodiesV2, levelDomain, LEVEL_DOMAIN_MM} from './liquidLevel.ts';
 import {liningGrid} from './wallLining.ts';
+import {BrainShiftDisplay} from './brainShiftField.ts';
 
 // Tiered admission of the liquid (deferred tier): the legacy liquid bodies are computed off the main thread and
 // swapped in when ready; after the queue drains the drawn pool is exactly a synchronous build of the newest state.
@@ -123,6 +124,41 @@ test('under fluid law 2 a body is its level surface: a level change is a uniform
   assert.equal(level.covered.size, cells.length - 4 + 1);
   level.dispose();
   assert.equal(level.group.children.length, 0);
+});
+
+test('liquid samples the displayed wall shift without moving the engine level', () => {
+  const cells = [];
+  for (let x = 3; x < 7; x++) for (let y = 3; y < 7; y++) cells.push(Number(id(x, y, 2)));
+  const view = lawTwo(4.2, cells), level = new LevelLiquid();
+  level.update(view, fluidBodiesV2(view), null);
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(), wall = new THREE.Mesh();
+  const shifted = new BrainShiftDisplay(), clip = new THREE.Data3DTexture();
+  shifted.uniforms.uShiftOn.value = true;
+  shifted.installMesh(wall);
+  wall.name = 'source-cavity-wall';
+  wall.userData.cavityClip = {uCavityOn: {value: true}, uCavity: {value: clip},
+    uCavityOrigin: {value: new THREE.Vector3()}, uCavityStep: {value: .25}, uCavityLevel: {value: .5}};
+  scene.add(wall, level.group);
+  scene.updateMatrixWorld(true);
+  for (const mesh of level.group.children) {
+    const {uniforms} = mesh.material, height = uniforms.uShift.value;
+    mesh.onBeforeRender(null, scene, camera);
+    assert.equal(uniforms.uShiftOn, shifted.uniforms.uShiftOn);
+    assert.equal(uniforms.uCavity.value, clip);
+    assert.equal(uniforms.uShift.value, height);
+  }
+  wall.removeFromParent();
+  for (const mesh of level.group.children) {
+    mesh.onBeforeRender(null, scene, camera);
+    assert.equal(mesh.material.uniforms.uShiftOn.value, false);
+    assert.equal(mesh.material.uniforms.uCavityOn.value, false);
+  }
+  shifted.dispose();
+  clip.dispose();
+  wall.geometry.dispose();
+  wall.material.dispose();
+  wall.customDepthMaterial.dispose();
+  level.dispose();
 });
 
 test('the field resources draw law-2 liquid as level surfaces and no other liquid layer', () => {
