@@ -134,4 +134,16 @@ test('a declared removal field is the row after the stepping law and needs revis
   assert.equal(matchesPracticeParent(checkpoint,onlyStepping,40,true),false,'a requested field must be declared');
   assert.deepEqual(steppingRequest('r2-40',true),{steppingRevision:2,worldClockHz:40,removalField:true});
   assert.deepEqual(steppingRequest('legacy',true),{},'a legacy episode never declares the field');
+  // Fluid law 2 is declared last, after the stepping law and the field.
+  const law={status:'accepted',action:{slot:'left',operation:'configure',fluidLawRevision:2}};
+  const fluidLawModelV1={schema:'resectionlab.fluid-law-model.v1',revision:2,label:'Fluid law 2 · hydrostatic bodies'};
+  const all={...both,position:110,timeline:Array(107).fill(null).concat([stepping,field,law]),view:{...both.view,fluidLawModelV1}};
+  assert(matchesPracticeParent(checkpoint,all,40,true,true));
+  assert.equal(matchesPracticeParent(checkpoint,all,40,true),false,'a fluid-law child is not a legacy-law child');
+  assert.equal(matchesPracticeParent(checkpoint,both,40,true,true),false,'a requested law must be declared');
+  assert.equal(matchesPracticeParent(checkpoint,{...all,timeline:Array(107).fill(null).concat([stepping,law,field])},40,true,true),false);
+  const lawOnly={...onlyStepping,position:109,timeline:Array(107).fill(null).concat([stepping,law]),view:{...onlyStepping.view,fluidLawModelV1}};
+  assert(matchesPracticeParent(checkpoint,lawOnly,40,false,true));
+  assert.deepEqual(steppingRequest('r2-40',false,true),{steppingRevision:2,worldClockHz:40,fluidLawRevision:2});
+  assert.deepEqual(steppingRequest('legacy',true,true),{},'a legacy episode never declares the law');
 });

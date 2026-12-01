@@ -128,6 +128,46 @@ def test_verified_practice_start_can_declare_revision_2(clocked_source):
     assert child['position'] == source['position'] + 1 and child['view']['steppingModelV1']['worldClockHz'] == 40
 
 
+def test_resumed_saved_state_can_declare_fluid_law_2_after_the_stepping_law(tmp_path, monkeypatch):
+    """The hydrostatic fluid law is declared last (after the stepping law) and labelled; legacy never declares it."""
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from qualify_bipolar_thermal import make_case
+    from resectionlab.imaging import save_case
+    case, scene = make_case()
+    engine = SurgicalEngine(scene)
+    for action in ({'operation': 'configure', 'mechanicsRevision': 2}, {'operation': 'configure', 'clockRevision': 1},
+                   {'operation': 'position', 'position': {'preset': 'supine'}}):
+        assert engine.step({'slot': 'left', 'duration': .1, **action})['status'] == 'accepted'
+    record = {'environmentSchema': SCHEMA, 'mapping': scene.regions, 'branchId': 'positioned-start', 'position': 3,
+              'parents': {'positioned-start': None}, 'branches': {'positioned-start': engine.snapshot()}}
+    parent = tmp_path / 'parent.ressectionlab'
+    save_case(case, parent, artifacts={'surgical_toolbox': record})
+    sessions = []
+    try:
+        def open_session(name):
+            session = BridgeSession(tmp_path / name)
+            request(session, 'loadCase', path=str(parent))
+            sessions.append(session)
+            return session
+        child = surgical(open_session('law'), 'resumeSavedState', steppingRevision=2, worldClockHz=40, fluidLawRevision=2,
+                         practiceHistory='selected')
+        assert child['position'] == 5 and child['outcome']['status'] == 'accepted'
+        assert [row['action'] for row in child['timeline'][-2:]] == [
+            {'slot': 'left', 'operation': 'configure', 'steppingRevision': 2, 'worldClockHz': 40},
+            {'slot': 'left', 'operation': 'configure', 'fluidLawRevision': 2}]
+        assert child['view']['fluidLawModelV1'] == {'schema': 'resectionlab.fluid-law-model.v1', 'revision': 2,
+                                                    'label': 'Fluid law 2 · hydrostatic bodies'}
+        plain = surgical(open_session('plain'), 'resumeSavedState', steppingRevision=2, worldClockHz=40, practiceHistory='selected')
+        assert 'fluidLawModelV1' not in plain['view'] and plain['position'] == 4
+        for bad in ({'fluidLawRevision': 2}, {'steppingRevision': 2, 'worldClockHz': 40, 'fluidLawRevision': 1},
+                    {'steppingRevision': 2, 'worldClockHz': 40, 'fluidLawRevision': True}):
+            with pytest.raises(ValueError):
+                surgical(open_session('bad-' + str(len(sessions))), 'resumeSavedState', **bad)
+    finally:
+        for session in sessions:
+            session.close()
+
+
 def _archive_branch(session):
     toolbox = thaw_json(session._get_case(THERMAL).artifacts['surgical_toolbox'])
     return toolbox, toolbox['branches'][toolbox['branchId']]

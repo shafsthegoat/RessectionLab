@@ -444,6 +444,31 @@ def _removal_field_declaration(args, stepping):
     return {'slot': 'left', 'operation': 'configure', 'removalField': copy.deepcopy(value)}
 
 
+def _fluid_law_declaration(args, stepping):
+    """The ``configure`` action that declares fluid law revision 2 (surgical_fluid_hydrostatic), or None.
+
+    ``fluidLawRevision`` is ``2`` or absent. Only a stepping-revision-2 episode may declare it (the law also needs a
+    patient position, checked by the engine): a legacy episode never switches law.
+    """
+    value = args.get('fluidLawRevision')
+    if value is None:
+        return None
+    if type(value) is not int or value != 2:
+        raise ValueError('INVALID_FLUID_LAW_REVISION')
+    if stepping is None:
+        raise ValueError('FLUID_LAW_2_REQUIRES_STEPPING_REVISION_2')
+    return {'slot': 'left', 'operation': 'configure', 'fluidLawRevision': 2}
+
+
+def fluid_law_display(engine):
+    """The declared fluid law of this state (fluidLawModelV1), or None under the legacy law."""
+    from . import surgical_fluid_hydrostatic as hydrostatic
+    if type(getattr(engine, 'state', None)) is not dict or not hydrostatic.enabled(engine):
+        return None
+    return {'schema': 'resectionlab.fluid-law-model.v1', 'revision': hydrostatic.REVISION,
+            'label': f"Fluid law {hydrostatic.REVISION} · hydrostatic bodies"}
+
+
 def removal_field_display(engine):
     """The declared removal model of this state (removalFieldV1), or None for whole-cell removal."""
     from . import surgical_removal_field as removal_field
@@ -507,6 +532,9 @@ def _with_display_fields(engine, view, carried=frozenset(), reuse=None):
     removal = removal_field_display(engine)
     if removal is not None:
         view['removalModelV1'] = removal
+    fluid_law = fluid_law_display(engine)
+    if fluid_law is not None:
+        view['fluidLawModelV1'] = fluid_law
     progress = cusa_progress_display(engine)
     if progress is not None:
         view['cusaProgressV1'] = progress
@@ -932,9 +960,10 @@ def _dispatch(session, operation, args, request, progress):
         argument_keys.update({'expectedEpisodeId', 'guidedCueToken'})
     if args.get('command') == 'practice':
         argument_keys = {'caseHash', 'command', 'expectedStateId', 'branchId', 'position', 'checkpointSeal',
-                         'steppingRevision', 'worldClockHz', 'removalField'}
+                         'steppingRevision', 'worldClockHz', 'removalField', 'fluidLawRevision'}
     if args.get('command') == 'resumeSavedState':
-        argument_keys = {'caseHash', 'command', 'expectedStateId', 'steppingRevision', 'worldClockHz', 'removalField'}
+        argument_keys = {'caseHash', 'command', 'expectedStateId', 'steppingRevision', 'worldClockHz', 'removalField',
+                         'fluidLawRevision'}
     if args.get('command') in (practice.MANUAL_COMMANDS - {'inspectArchive'}) | {'practice', 'resumeSavedState'}:
         argument_keys.add('practiceHistory')
     if args.get('command') in {'step', 'practice', 'resumeSavedState', 'inspect'}:
@@ -943,6 +972,8 @@ def _dispatch(session, operation, args, request, progress):
     stepping_declaration = _stepping_declaration(args) if args.get('command') in {'practice', 'resumeSavedState'} else None
     removal_declaration = (_removal_field_declaration(args, stepping_declaration)
                            if args.get('command') in {'practice', 'resumeSavedState'} else None)
+    fluid_law_declaration = (_fluid_law_declaration(args, stepping_declaration)
+                             if args.get('command') in {'practice', 'resumeSavedState'} else None)
     if 'practiceHistory' in args and args['practiceHistory'] != 'selected':
         raise ValueError('Unknown practice history display mode')
     if args.get('command') == 'inspect':
@@ -1492,6 +1523,10 @@ def _dispatch(session, operation, args, request, progress):
                 outcome = engine.step(removal_declaration, check=request.check)
                 if outcome['status'] != 'accepted':
                     raise ValueError('REMOVAL_FIELD_DECLARATION_REFUSED: ' + str(outcome.get('reason')))
+            if fluid_law_declaration is not None:
+                outcome = engine.step(fluid_law_declaration, check=request.check)
+                if outcome['status'] != 'accepted':
+                    raise ValueError('FLUID_LAW_DECLARATION_REFUSED: ' + str(outcome.get('reason')))
             record['branches'][record['branchId']] = engine.snapshot()
             record['position'] = len(engine.actions)
             record['timeline'][record['branchId']] = _detached(engine.history)
