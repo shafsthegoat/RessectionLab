@@ -1,8 +1,11 @@
-"""Bridge: a resumed practice package keeps capturing, publishes each saved checkpoint, and fail-fast names a miss."""
+"""Authenticated bridge opening, cursor selection and resumed-practice publication."""
 import pytest
 
 from resectionlab.desktop_bridge import BridgeError, BridgeSession, _Request
+from resectionlab.imaging import save_case
+from resectionlab.surgical_engine import SurgicalEngine
 from resectionlab.surgical_practice import THERMAL
+from resectionlab.surgical_verified_cache import VerifiedSurgicalCache
 from tests.test_surgical_practice import practice_source, request, selection, surgical  # noqa: F401
 
 
@@ -46,16 +49,112 @@ def test_a_resumed_practice_package_publishes_its_saved_checkpoints_and_reopens_
         assert saved['verifiedCachePublication']['published'], saved['verifiedCachePublication']
     finally:
         resumed.close()
-    warm, _, view, replayed = open_session('warm', second, surgical_require_warm_open=True)
-    warm.close()
-    assert view['view']['stateId'] == moved['view']['stateId'] and not replayed
-    assert view['verifiedCache']['hit']['match'] == 'exact'
     import sys
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
     from verified_cache_status import status
     answer = status(second, cache_root)
     assert answer['status'] == 'hit' and answer['match'] == 'exact' and len(answer['entries']) == 2
+
+    warm, warm_hash, view, replayed = open_session('warm', second, surgical_require_warm_open=True)
+    try:
+        assert view['view']['stateId'] == moved['view']['stateId'] and not replayed
+        assert view['verifiedCache']['hit']['match'] == 'exact'
+        cache = warm.surgical_replay_cache.verified_cache
+        assert cache.hits == 1
+        withdrawn = warm.execute('surgicalRehearsal', {
+            'caseHash': warm_hash, 'command': 'step', 'practiceHistory': 'selected', 'expectedStateId': view['view']['stateId'],
+            'expectedEpisodeId': episode, 'action': {'slot': 'right', 'operation': 'withdraw', 'duration': .1,
+                                                     'pose': {**pose, 'position': [11., 10., -7.]}}},
+            _Request('warm'), lambda *unused: None)
+        third = tmp_path / 'third.ressectionlab'
+        saved = warm.execute('saveCase', {'caseHash': warm_hash, 'path': str(third)}, _Request('warm'), lambda *unused: None)
+        publication = saved['verifiedCachePublication']
+        assert publication['published'] and publication['positions'] == withdrawn['position']
+        summaries = cache.summaries()
+        original = summaries[view['verifiedCache']['hit']['entry']]
+        continued = summaries[publication['entry']]
+        assert continued['stateIds'] == [*original['stateIds'], withdrawn['view']['stateId']]
+        assert continued['provenance']['replayVerifiedThrough'] == original['provenance']['replayVerifiedThrough']
+    finally:
+        warm.close()
     with pytest.raises((BridgeError, ValueError), match='CACHE_MISS'):
         cache_root = tmp_path / 'empty-cache'
         cold, *_ = open_session('cold', second, surgical_require_warm_open=True)
+
+
+@pytest.mark.parametrize('use_reference', [False, True])
+def test_full_case_warm_open_uses_authenticated_selected_endpoint(practice_source, tmp_path, monkeypatch, use_reference):
+    from resectionlab import reference_paths
+
+    name = 'warm-verified-endpoint'
+    selection = reference_paths.REFERENCE_PATHS - {name}
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', selection | ({name} if use_reference else set()))
+    source, scene, original = practice_source
+    first_branch = original['branchId']
+    engines = {}
+    owner = VerifiedSurgicalCache(tmp_path / 'cache-root' / 'verified')
+    for branch, x in ((first_branch, 11.), ('alternative', 12.)):
+        engine = SurgicalEngine.restore(scene, original['branches'][first_branch])
+        assert engine.step({'slot': 'right', 'operation': 'place', 'duration': .1,
+                            'pose': {'position': [x, 10., -5.], 'quaternion': [0., 0., 0., 1.]},
+                            'parameters': {'radiusMm': 1.5, 'power': 1., 'duty': 1.}})['status'] == 'accepted'
+        engines[branch] = engine
+        assert SurgicalEngine.restore(scene, engine.snapshot(), use_cache=True, verified_cache=owner,
+                                      force_verify=True).history == engine.history
+    assert owner.publications == 2
+    case = source.cases[THERMAL].case
+    raw = {**original, 'position': 2, 'branches': {branch: engine.snapshot() for branch, engine in engines.items()},
+           'parents': {first_branch: None, 'alternative': {'branchId': first_branch, 'position': 1}},
+           'fullCase': {first_branch: {'recorded': True}}}
+    endpoint = tmp_path / 'endpoint.ressectionlab'
+    prefix = tmp_path / 'prefix.ressectionlab'
+    save_case(case, endpoint, artifacts={'surgical_toolbox': raw})
+    save_case(case, prefix, artifacts={'surgical_toolbox': {**raw, 'position': 1}})
+
+    fresh = BridgeSession(tmp_path / 'opens')
+    fresh.surgical_cache_root = owner.directory.parent
+    fresh.surgical_require_warm_open = True
+    try:
+        request(fresh, 'loadCase', path=str(endpoint))
+        shown = surgical(fresh, 'inspect', practiceHistory='selected')
+        cache = fresh.surgical_replay_cache.verified_cache
+        endpoint_engine = engines[first_branch]
+        assert cache.hits == (2 if use_reference else 1)
+        assert shown['branchId'] == first_branch and shown['position'] == 2
+        assert shown['view']['stateId'] == endpoint_engine.state_id
+        assert shown['verifiedCache']['hit']['match'] == 'exact'
+        assert shown['verifiedCache']['liveCapture'] is True
+        _, opened, record, *_ = fresh.surgical_sessions[THERMAL]
+        assert opened.snapshot() == endpoint_engine.snapshot()
+        timeline = record['timeline'][first_branch]
+        assert timeline == opened.history == endpoint_engine.history
+        timeline[0]['action']['duration'] = 99
+        assert opened.history == endpoint_engine.history
+        shown['timeline'][0]['action']['duration'] = 88
+        assert opened.history == endpoint_engine.history and timeline[0]['action']['duration'] == 99
+
+        hits = cache.hits
+        alternative = surgical(fresh, 'inspect', branchId='alternative')
+        assert cache.hits - hits == (2 if use_reference else 1)
+        assert alternative['branchId'] == 'alternative' and alternative['position'] == 2
+        assert alternative['view']['stateId'] == engines['alternative'].state_id
+        assert alternative['verifiedCache']['hit']['entry'] != shown['verifiedCache']['hit']['entry']
+
+        request(fresh, 'loadCase', path=str(prefix))
+        hits = cache.hits
+        earlier = surgical(fresh, 'inspect')
+        assert cache.hits - hits == 2
+        assert earlier['branchId'] == first_branch and earlier['position'] == 1
+        assert earlier['view']['stateId'] == endpoint_engine.history[0]['stateAfter']
+        assert len(earlier['timeline']) == 2
+
+        entry = owner.directory / shown['verifiedCache']['hit']['entry']
+        (entry / 'manifest.mac').write_bytes(b'0' * 64)
+        request(fresh, 'loadCase', path=str(endpoint))
+        hits = cache.hits
+        with pytest.raises((BridgeError, ValueError), match='CACHE_MISS.*authentication-failed'):
+            surgical(fresh, 'inspect')
+        assert cache.hits == hits
+    finally:
+        fresh.close()

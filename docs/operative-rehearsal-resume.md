@@ -705,6 +705,12 @@ in its proof. Record the source revision, implementation fingerprint, proof
 receipt and all three authenticated bridge timings alongside the archived
 cache. A resumed attempt's wall time measures the remaining work.
 
+When the selected cursor is the authenticated branch endpoint, the bridge
+uses the state it just admitted and gives the timeline its own history copy.
+`RESECTIONLAB_REFERENCE_PATHS=warm-verified-endpoint` restores the endpoint
+again through the reference cursor path. Each selection needs a seal under its
+own fingerprint. The December 1 warm timings above predate this change.
+
 ## Fast renderer workflow
 
 A recorded state is written once as the replies the renderer consumed and then

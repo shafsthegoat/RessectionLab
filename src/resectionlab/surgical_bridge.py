@@ -1332,11 +1332,15 @@ def _dispatch(session, operation, args, request, progress):
         base_scene = scene_builder(record['mapping'])
         scene = (resolve_branch_scene(base_scene, record, record['branchId'])
             if record.get('cranialPlanningRoots') is not None else base_scene)
-        full = SurgicalEngine.restore(scene, record['branches'][record['branchId']], check=request.check,
-            use_cache=signed_replay, verified_cache=replay_cache.verified_cache
-            if getattr(session, 'surgical_cache_root', None) is not None else None,
+        snapshot = record['branches'][record['branchId']]
+        signed_cache = replay_cache.verified_cache if signed_replay else None
+        previous_hits = signed_cache.hits if signed_cache is not None else 0
+        full = SurgicalEngine.restore(scene, snapshot, check=request.check,
+            use_cache=signed_replay, verified_cache=signed_cache,
             progress=_replay_progress(progress), **_open_options(session, signed_replay))
         open_report = _open_report(replay_cache.verified_cache, full)
+        hit = signed_cache.last_hit if signed_cache is not None and signed_cache.hits > previous_hits else None
+        exact_hit = bool(hit and hit['match'] == 'exact' and 'provisional' not in hit)
         if open_report is not None:
             session.__dict__.setdefault('surgical_open_reports', {})[identity] = open_report
         if practice_child:
@@ -1347,7 +1351,8 @@ def _dispatch(session, operation, args, request, progress):
         if record.get('planningEvidence') is not None:
             from .surgical_planning_evidence import verify_planning_replay
             verify_planning_replay(scene, record, full, check=request.check)
-        engine, timeline = replay_cache.seek(full, record['branches'][record['branchId']], record['position'], check=request.check, include_history=True)
+        engine, timeline = replay_cache.seek(full, snapshot, record['position'], check=request.check,
+            include_history=True, _admitted_endpoint=exact_hit)
         _carry_open_labels(full, engine)
         record.setdefault('timeline', {})[record['branchId']] = timeline
         # A replay-verified admission replaces any earlier resumed (unverified) label.
