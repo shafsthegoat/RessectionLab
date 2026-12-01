@@ -1621,6 +1621,8 @@ export class VolumeRenderer {
       }
       // Exposure walls are rebuilt with the accepted state; installing is idempotent.
       for(const mesh of this.exposure?.picks??[])this.surgicalWetting.install(mesh.material);
+      // The cavity wall is built after the first admission (the field wall's worker): its films need the wetting too.
+      for(const mesh of this.sourceScene?.cavityMeshes??[])if(mesh.material instanceof THREE.MeshStandardMaterial)this.surgicalWetting.install(mesh.material);
     }
     if(this.fieldOptics)this.fieldOptics.group.visible=optical;
     this.surgicalWetting?.update(this.fieldOptics,!!optical);
@@ -2155,6 +2157,12 @@ export class VolumeRenderer {
     if(this.panes?.anatomy){
       this.panes.anatomy.dataset.surgicalStateId=view.stateId;
       this.panes.anatomy.dataset.removedCells=String(view.removed.length);
+      // The recorded removal and liquid a picture can be checked against (hidden harness reads): removal-field
+      // sub-samples removed, whole cells removed, and each law-2 body's id, level (mm) and volume (mm3).
+      {const rf=(view as {cusaV4?:{removalFieldV1?:{removedSubSamples?:number;declaration?:{subSamplesPerAxis?:number}}}}).cusaV4?.removalFieldV1;
+        const bodies=(view as {fluidBodiesV2?:{bodies?:Array<{id:number;levelMm:number;volumeMm3:number}>}}).fluidBodiesV2?.bodies;
+        this.panes.anatomy.dataset.recordedRemoval=JSON.stringify({subSamples:rf?.removedSubSamples??null,cells:view.removed.length,
+          liquid:bodies?bodies.map(b=>[b.id,Number.isFinite(b.levelMm)?+b.levelMm.toFixed(3):null,+(+b.volumeMm3).toFixed(2)]):null});}
       this.panes.anatomy.dataset.positionEffects=JSON.stringify(view.positionEffects??null);
       this.panes.anatomy.dataset.maxShiftMm=String(view.metrics.brainMaxDisplacementMm??0);
       this.panes.anatomy.dataset.acceptedTools=JSON.stringify(Object.fromEntries(Object.entries(view.slots).map(([name,s])=>[name,{instrument:s.instrument,position:s.position,quaternion:s.quaternion,inserted:s.inserted}])));

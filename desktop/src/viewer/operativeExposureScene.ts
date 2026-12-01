@@ -100,6 +100,10 @@ function fixture(o: OperativeExposureObject) {
       head.position.set(x, 0, 0.22 * r);
       group.add(head);
     }
+  } else if (o.body === 'field' && ((o as {coveredCells?: number[]}).coveredCells?.length ?? 0) > 0) {
+    // A dressing with a recorded footprint is drawn as a sheet on the cavity wall over that footprint
+    // (wallLining.ts); here only a cottonoid's string, lying from its anchor.
+    if (o.kind === 'cottonoid') bar(group, pt(0, 0, 0.1), pt(5, 0, 0.1), 0.065 * 1.6, '#5f7480');
   } else {
     const pad = solid(new THREE.SphereGeometry(r, 14, 8), o.kind === 'cottonoid' ? '#dddbca' : '#a57f6a');
     pad.scale.set(0.94, 0.68, 0.42);
@@ -496,7 +500,7 @@ export class OperativeExposureScene {
     for (const obj of state.objects) {
       if (obj.status === 'retrieved') continue;
       current.add(obj.id);
-      const key = JSON.stringify([obj.kind, obj.radiusMm, obj.endpointsMm, obj.clipSegments]);
+      const key = JSON.stringify([obj.kind, obj.radiusMm, obj.endpointsMm, obj.clipSegments, ((obj as {coveredCells?: number[]}).coveredCells?.length ?? 0) > 0]);
       let record = this.fixtures.get(obj.id);
       if (!record || record.key !== key) {
         if (record) discard(record.model);

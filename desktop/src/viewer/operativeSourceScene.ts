@@ -31,6 +31,7 @@ import {bindToBody, clipSheet, compactPart, directionToVoxel, fillSmallHoles, fo
   type BodyBinding, type HingeFold, type MeshPart} from './sourceSurfaceGeometry.ts';
 import {boneSurfaceFinish, cutFaceFinish, duraSheetFinish, type CutFaceKind} from './sourceCutFace.ts';
 import {POOL_SURFACE_MIN_CELLS} from './surgicalFieldOptics.ts';
+import {WallLining} from './wallLining.ts';
 import {bleedingFilms, cavityDepths, cavityMouthTop, cavityWallFinish, type OozeSite} from './cavityWallFinish.ts';
 import {TissueClassField, wallTissueAttributes} from './cavityTissue.ts';
 import {ScalpIncision} from './scalpIncision.ts';
@@ -1385,6 +1386,7 @@ export class OperativeSourceScene {
     this.updateBoneRemoval(removed, exposure?.bodies.bone?.cells);
     this.updateCavity(view, removed);
     this.updateBleeding(view);
+    this.wallLining.update(view);
     this.vesselDeclaration=view.vesselLumenV1;
     if (!(sameRemoved && last?.lumen === view.vesselLumenV1 && last.ordinary === this.ordinaryVesselExterior && unchangedFields(view, ['vesselLumenV1']))) this.updateVesselLumens(removed);
     this.refreshVisibility();
@@ -2222,7 +2224,7 @@ export class OperativeSourceScene {
       const cortex = regions.find(r => /cortex/i.test(r.name)) ?? regions.find(r => this.brainRegions.has(r.id));
       const layer = cortex?.name ?? 'cavity';
       const piece = this.piece(geometry, layer, this.cavityLayerKinds.get(layer) ?? 'cortex', 'cavity', new Int32Array(), 'brain', material, false);
-      if (!material) cavityWallFinish(piece.mesh.material as THREE.MeshStandardMaterial, this.cavity.uniforms, this.wallMarks);
+      if (!material) cavityWallFinish(piece.mesh.material as THREE.MeshStandardMaterial, this.cavity.uniforms, this.wallMarks, this.wallLining.uniforms);
       piece.mesh.name = 'source-cavity-wall';
       piece.mesh.userData.removalField = true;
       piece.mesh.userData.cavityClip = this.cavity.uniforms;
@@ -2400,7 +2402,7 @@ export class OperativeSourceScene {
     const cortex = regions.find(r => /cortex/i.test(r.name)) ?? regions.find(r => this.brainRegions.has(r.id));
     const layer = cortex?.name ?? 'cavity';
     const piece = this.piece(geometry, layer, this.cavityLayerKinds.get(layer) ?? 'cortex', 'cavity', new Int32Array(), 'brain', undefined, false);
-    cavityWallFinish(piece.mesh.material as THREE.MeshStandardMaterial, this.cavity.uniforms, this.wallMarks);
+    cavityWallFinish(piece.mesh.material as THREE.MeshStandardMaterial, this.cavity.uniforms, this.wallMarks, this.wallLining.uniforms);
     piece.mesh.name = 'source-cavity-wall';
     piece.mesh.userData.cavityOwnerNormals = ownerNormals;
     piece.mesh.userData.cavityClip = this.cavity.uniforms;
@@ -2584,6 +2586,8 @@ export class OperativeSourceScene {
   /** Use the display shader's lattice for cavity picking, while preserving the source mesh for rendering and ownership. */
   /** The engine's recorded injury (`TissueMarks` uniforms, contused and lacerated cells) for the cavity wall:
    * the cut wall is where lacerated tissue was torn out. Values are copied into the wall's own uniforms. */
+  /** Retained dressings on the cavity wall over their recorded footprint (`wallLining.ts`). */
+  readonly wallLining = new WallLining();
   readonly wallMarks = {uMarksOn: {value: false}, uMarks: {value: null as THREE.Data3DTexture | null}, uMarksOrigin: {value: new THREE.Vector3()}};
   syncInjuryMarks(source?: {uMarksOn: {value: boolean}; uMarks: {value: THREE.Data3DTexture | null}; uMarksOrigin: {value: THREE.Vector3}}) {
     this.wallMarks.uMarksOn.value = !!source?.uMarksOn.value && !!source.uMarks.value;

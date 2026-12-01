@@ -36,10 +36,13 @@ const tail=(base:unknown,ledger:unknown,sent:unknown,label:string)=>{
 
 // A field sent as a patch of the base's value: each op sets (or, without a value, deletes) one path. Only the
 // containers on an edited path are copied, so the base's objects are never modified and every untouched
-// sub-object stays the base's own.
+// sub-object stays the base's own. Each container is copied once per patch, however many ops edit it: the
+// per-op copy was quadratic (a fluid-law-2 CUSA state patches about a thousand cells of the `fluid` dict and
+// the removal field's rows, 145-190 ms per state live; once is under 2 ms).
 export function applyViewPatch(value:unknown,ops:unknown,label:string):unknown {
   if(!Array.isArray(ops))return fail('patch '+label);
   const root:Record<string,unknown>={'':value};
+  const copied=new WeakSet<object>([root]);
   for(const op of ops as unknown[]){
     if(!Array.isArray(op)||(op.length!==1&&op.length!==2)||!Array.isArray(op[0]))return fail('patch '+label);
     const path:(string|number)[]=['',...(op[0] as (string|number)[])];
@@ -47,9 +50,11 @@ export function applyViewPatch(value:unknown,ops:unknown,label:string):unknown {
     for(const key of path.slice(0,-1)){
       const child:unknown=(node as Record<string|number,unknown>)[key];
       let copy:Record<string|number,unknown>|unknown[];
+      if(child!==null&&typeof child==='object'&&copied.has(child)){node=child as Record<string|number,unknown>|unknown[];continue;}
       if(Array.isArray(child))copy=child.slice();
       else if(child!==null&&typeof child==='object')copy={...(child as Record<string,unknown>)};
       else return fail('patch path '+label);
+      copied.add(copy);
       (node as Record<string|number,unknown>)[key]=copy;node=copy;
     }
     const leaf=path[path.length-1];

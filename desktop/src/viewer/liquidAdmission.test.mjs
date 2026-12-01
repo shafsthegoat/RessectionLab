@@ -3,7 +3,8 @@ import test from 'node:test';
 import * as THREE from 'three';
 import {SurgicalFieldResources, poolSurface} from './surgicalFieldOptics.ts';
 import {liquidBodies} from './liquidBody.ts';
-import {LevelLiquid, fluidBodiesV2} from './liquidLevel.ts';
+import {LevelLiquid, fluidBodiesV2, levelDomain, LEVEL_DOMAIN_MM} from './liquidLevel.ts';
+import {liningGrid} from './wallLining.ts';
 
 // Tiered admission of the liquid (deferred tier): the legacy liquid bodies are computed off the main thread and
 // swapped in when ready; after the queue drains the drawn pool is exactly a synchronous build of the newest state.
@@ -90,7 +91,11 @@ test('under fluid law 2 a body is its level surface: a level change is a uniform
   assert.equal(level.remeshed, true);
   assert.equal(level.covered.size, cells.length + 1);
   const surfaces = level.group.children.filter(o => o.name === 'field:level-surface');
-  assert.equal(surfaces.length, 2);
+  // Body 4 holds 0.4 mm3: a few drops wet the wall (a film), they show no level.
+  assert.equal(surfaces.length, 1);
+  assert.deepEqual(level.filmCells, [Number(id(10, 10, 2))]);
+  assert.deepEqual(level.inflowCells, [cells[0]]);
+  assert.equal(level.stats.find(b => b.id === 4).drawn, 'film');
   // Every corner of body 1's quad, moved by its uniform, lies on {p : up . p = level} in physical RAS.
   const height = (mesh, uniforms) => {
     const p = mesh.geometry.getAttribute('position'), out = [];
@@ -147,4 +152,34 @@ test('the field resources draw law-2 liquid as level surfaces and no other liqui
   assert.equal(resources.pending, true);
   assert.equal(resources.retained.group.getObjectByName('field:level-liquid'), undefined);
   resources.dispose();
+});
+
+test('a level body\'s domain reaches past its cells to the drawn wall with rounded edges, and finds the lower basin', () => {
+  const sh = [20, 20, 20], cell = (i, j, k) => (i * 20 + j) * 20 + k, cells = [];
+  // A lake (k 8-9) and, not face-connected to it, a lower basin (k 2-3) that it spills into.
+  for (let i = 5; i < 12; i++) for (let j = 5; j < 12; j++) for (const k of [8, 9]) cells.push(cell(i, j, k));
+  for (let i = 5; i < 8; i++) for (let j = 5; j < 8; j++) for (const k of [2, 3]) cells.push(cell(i, j, k));
+  const d = levelDomain(cells, [], sh, (i, j, k) => k, 3.2);
+  assert.equal(d.lower, 18, 'the 18 basin cells, not reached from the lake above the lower level');
+  const at = (p, ch = 0) => { const s = p.map((v, a) => Math.round((v - d.origin[a]) / .5)); return d.data[4 * ((s[0] * d.size[1] + s[1]) * d.size[2] + s[2]) + ch] / 255; };
+  assert.ok(at([8.25, 8.25, 8.25]) > .99, 'inside the lake');
+  assert.ok(at([5.25, 8.25, 8.25]) > .5, 'at the cells\' face');
+  assert.ok(at([4.5 - LEVEL_DOMAIN_MM + .25, 8.25, 8.25]) > .4, 'reaches the dilated face');
+  assert.ok(at([4.5 - LEVEL_DOMAIN_MM - 1.25, 8.25, 8.25]) < .05, 'and not beyond the filter');
+  // A corner of the dilated set is rounded: on the diagonal it is below the face value.
+  assert.ok(at([4.5 - LEVEL_DOMAIN_MM + .25, 4.5 - LEVEL_DOMAIN_MM + .25, 8.25]) < at([4.5 - LEVEL_DOMAIN_MM + .25, 8.25, 8.25]));
+  assert.ok(at([6.25, 6.25, 2.25], 2) > .9 && at([10.25, 10.25, 8.25], 2) < .1, 'B marks the lower basin only');
+});
+
+test('a retained dressing is a sheet over its recorded footprint; retrieved ones cover nothing', () => {
+  const sh = [10, 10, 10], cell = (i, j, k) => (i * 10 + j) * 10 + k;
+  const footprint = [cell(4, 4, 4), cell(4, 5, 4), cell(5, 4, 4), cell(5, 5, 4)];
+  const view = objects => ({scene: {sceneId: 's', shape: sh}, operativeExposureV1: {objects}});
+  assert.equal(liningGrid(view([{kind: 'hemostat', body: 'field', status: 'retrieved', coveredCells: footprint}])), null);
+  const grid = liningGrid(view([{kind: 'hemostat', body: 'field', status: 'intended-retained', coveredCells: footprint},
+    {kind: 'cottonoid', body: 'field', status: 'placed', coveredCells: [cell(7, 7, 7)]}]));
+  const at = (p, ch) => grid.data[4 * (((p[0] - grid.origin[0]) * grid.size[1] + p[1] - grid.origin[1]) * grid.size[2] + p[2] - grid.origin[2]) + ch] / 255;
+  assert.ok(at([4, 4, 4], 0) > .5 && at([5, 5, 4], 0) > .5, 'the lining covers its cells');
+  assert.ok(at([4, 4, 7], 0) < .2, 'and not three cells away');
+  assert.ok(at([7, 7, 7], 1) > .5 && at([7, 7, 7], 0) === 0, 'the patty is its own channel');
 });

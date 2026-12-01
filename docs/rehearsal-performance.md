@@ -1241,6 +1241,27 @@ Rendering while the scope moves every frame: 82–83 fps, GPU 6.9–7.0 / 7.9–
   8.01 / 12.42 ms, 39.5 → 39.6 fps. The GPU p95 gate (12 ms) is exceeded on that state before and after.
 - The camera-orbit hold still shows 2 of 22 states (as before the change): with the viewing angle set every
   frame, states are not shown until the orbit stops. Not investigated.
+- **Fluid law 2 live (November 30, render-finish).** With the law declared the delta merge in the renderer took
+  145–190 ms per CUSA state (`render-live/law2/…/live.json`): `applyViewPatch` copied every container on an
+  edited path once per op, and a law-2 state patches about a thousand cells of `fluid` (quadratic; 5.7 s for
+  1,500 ops on a 12,000-cell dict in a micro-benchmark). Each container is now copied once per patch (4.5 ms in the
+  same benchmark); no wire change. Same harness, loop on, revision 2 at 40 Hz, removal field and fluid law 2,
+  recorded CUSA settings with the tunnel apply, tip camera (`render-finish/live/`, no frames captured):
+
+| Hold, 1440 × 900 | Build | Shown (skipped) | Press ms | Stop ms | Merge ms median / max | Receipt → visible | Pending window |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| CUSA advance | before | 6 | 389 | — | 175 / 186 | about 220 | — |
+| CUSA advance | after | 9 (6) | 209 | 216 | 0.7 / 0.9 | 39 / 82 | 120 / 145 |
+| CUSA apply | before | 7 | 393 | — | 154 / 166 | — | — |
+| CUSA apply | after | 9 (7) | 210 | 85 | 0.7 / 0.8 | 52 / 63 | 2 / 12 |
+| Suction | after | 17 (4) | 191 | 112 | 0.1 / 0.8 | 41 / 64 | 0 / 14 |
+
+  At 1050 × 720 (frames captured): advance 209 / 214 ms press / stop, receipt → visible 37 / 78; apply 218 / 116,
+  52 / 67. Receipt → visible p95 is still over 60 ms on the cutting advance (the React commit and one frame; the
+  wall worker's pending window is separate). Rendering while the scope moves: 83 fps, GPU about 7 ms median.
+- Level liquid after the domain change, 360-frame orbit, 1440 × 900 frozen studio: a1243 law 2 GPU 9.23 / 13.43 ms
+  (before 8.80 / 13.48), 39.3 fps; i1680 8.81 / 10.99 ms, 38.2 fps (no earlier figure on that bundle). The march
+  now ends once under 0.4 % of the light comes back; the 12 ms p95 is still exceeded on a1243.
 
 ### EDEN1277 operative material queries on November 28
 

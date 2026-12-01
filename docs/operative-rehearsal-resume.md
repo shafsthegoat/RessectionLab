@@ -208,6 +208,23 @@ Renderer work no longer needs a replay (see
 - **Terraces on the lower wall.** Engine geometry: cells removed whole before the
   removal field was declared (1 mm boxes). Softened by a field-gradient shading
   normal, not removed; declaring the field from first CUSA contact removes them.
+- **Liquid under the hydrostatic law, finish pass (November 30).** The dark rectangles in the round sulcal
+  domes were liquid in whole engine cells outside the removal field (bodies of 1–5 cells), drawn as a plane
+  clipped to cell faces and darkened by a march through the cells; a body is now a smooth domain (cells dilated
+  1 mm and filtered, thinning over about 1 mm where it ends in open space), cut by the drawn cavity wall and by
+  depth; bodies of a few drops are wall films. The lower basin of a spilling body (`subLevelMm`) was never drawn:
+  at 1,680 and 1,991 that is most of the liquid, so the wet and controlled stills now differ (a full dark pool
+  against small deep pockets in a lined cavity). The peach oval at 1,991 was `hemostat-6`, a lining recorded over
+  1,493 wall cells, drawn as a 1.25 mm ellipsoid; it is now a thin sheet on the wall over its footprint. Isolated
+  drops of the legacy law (the red disc beside the CUSA) are wall films in the ordinary microscope (not yet seen
+  in a live legacy run). Still wrong: the straight edge at the lower boundary at 1,629 is not liquid (unchanged
+  with the liquid redrawn and the vacancy clip off) and is not fixed; the lining reads smooth and waxy at this
+  magnification (its knit fades out); fresh blood at inflow cells is a uniform bright patch at 45°; no lamp glint
+  is visible on a level surface in the stills (the flat-surface glint falls about 11 mm off the axis, outside the
+  liquid); about 40 % of a body's cells can lie where the drawn wall says tissue, so the drawn volume is short of
+  the record (`render-geometry/DELTA-REQUESTS.txt` item 8). The live carving strip (tip camera) records 7.4 mm³
+  removed in a 2 s advance, but at the saved state the tunnel point lies about 10 mm under the pool: nothing is
+  seen receding.
 - **Pool under the hydrostatic law.** Now drawn as each body's level surface
   (`liquidLevel.ts`): a level change is a uniform, the surface ends on the drawn
   wall along the cavity field, Beer–Lambert of the body's own share through its

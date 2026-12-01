@@ -70,3 +70,19 @@ test('a patched field is rebuilt on copies of the edited containers only; the ba
     assert.throws(()=>again.accept({...reply,viewDelta:{...reply.viewDelta,patches:bad}},'vd1:a:1','case'),/LIVE_VIEW_DELTA_INVALID/);
   }
 });
+
+test('a patch with many ops into one container copies it once and stays exact (fluid law 2 cell patches)',async()=>{
+  const {applyViewPatch}=await import('../src/surgical-view-delta.ts');
+  const fluid={};for(let i=0;i<6000;i++)fluid[String(100000+3*i)]=i/6000;
+  const base={fluid,metrics:{a:{b:1}},keep:{z:[1]}};
+  const frozen=JSON.stringify(base);
+  const ops=[];for(let i=0;i<3000;i+=2)ops.push([['fluid',String(100000+3*i)],.5]);
+  ops.push([['fluid','100003']],[['metrics','a','b'],2],[['metrics','a','c'],3],[['metrics','a']],[['metrics','a'],{d:4}],[['metrics','a','e'],5]);
+  const t=performance.now();const out=applyViewPatch(base,ops,'fluid');const ms=performance.now()-t;
+  const expect=structuredClone(base);for(let i=0;i<3000;i+=2)expect.fluid[String(100000+3*i)]=.5;
+  delete expect.fluid['100003'];
+  assert.deepEqual(out.fluid,expect.fluid);
+  assert.deepEqual(out.metrics,{a:{d:4,e:5}});
+  assert.equal(out.keep,base.keep);assert.equal(JSON.stringify(base),frozen);
+  assert.ok(ms<200,`patch took ${ms} ms`);
+});

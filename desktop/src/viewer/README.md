@@ -336,17 +336,40 @@ count and pick:
   paleness, no char. The engine zeroes a stopped site's area, so stopped sites
   are kept by their stop code; a site that dried out on its own leaves nothing.
 - Liquid under the hydrostatic law (`fluidBodiesV2`, `liquidLevel.ts`) is drawn as each body's LEVEL SURFACE,
-  not a remesh: one quad per body on the plane {p : up . p = levelMm}, kept by the shader where the body's cells
-  are, or within one cell of them where the resident cavity field the wall is extracted from (`CavityClip`
-  uniforms, `userData.cavityClip` on the wall) says the space is open, so the surface ends on the drawn wall along
-  the contact curve. A level change is a uniform; a new cell set uploads a small mask (body, dilated body, inflow
-  cells); nothing is remeshed and nothing is deferred. Below the surface the shader marches the view ray through
-  the body's cells and applies Beer-Lambert extinction of that body's own blood share down and back (multiplied
-  over the submerged wall) plus the red cells' backscatter; over a recorded inflow cell (`bloodInflowCells`) the
-  local mixture is whole blood (`LEVEL_INFLOW_SHARE`), bright only near the surface. The flat surface reflects the
-  near-coaxial pool lamp with a ripple slope spread (`LEVEL_SLOPE_SPREAD_RAD`, assumed) and the dim corridor; a
-  darker line marks the contact curve (`LEVEL_MENISCUS_MM`, display choice). `localStorage['rl.levelLiquid'] =
-  'off'` draws a law-2 state with the legacy bodies (hidden A/B). Legacy-law states keep the path below.
+  not a remesh: one quad per body on the plane {p : up . p = levelMm}; a body spilling over a saddle
+  (`subLevelMm`) has a second quad for its lower basin (the body's cells not face-connected to the lake above the
+  lower level; before November 30 the basin, most of the liquid at actions 1,680 and 1,991, was not drawn). Where
+  the liquid is: a per-body DOMAIN on a half-millimetre lattice (the recorded cells dilated by `LEVEL_DOMAIN_MM`
+  and box-filtered, so it has no cell face or corner), cut by the level, by the drawn cavity wall (the march ends
+  where the ray, having been in removed space, crosses the resident cavity field the wall is extracted from, at
+  sub-sample precision) and elsewhere by the drawn surfaces through the depth test. Where the domain ends in open
+  space the liquid thins out over about a millimetre (`LEVEL_EDGE_FADE`) instead of stopping on a line: the
+  engine's whole cells say nothing finer. The engine's liquid lies in whole 1 mm cells and most of a body's cells
+  can lie outside the removal field (441 of 1,316 at action 1,629: neither removed nor open in the drawn wall), so
+  the drawn volume is not the recorded one there (`DELTA-REQUESTS.txt`). Bodies of a few drops
+  (`LEVEL_FILM_MAX_MM3`) and unsettled half-empty wall deposits are not levels: their cells, and every recorded
+  inflow cell, go to the wall's liquid film (`SurgicalWetting`, below). A level change is a uniform; a new cell
+  set rebuilds that body's domain (about 20–70 ms for 1,300–9,500 cells). Below the surface the march applies
+  Beer-Lambert extinction of the body's own blood share down and back plus the red cells' backscatter, and ends
+  early once less than `LEVEL_MARCH_FLOOR` of the light comes back. The surface reflects the near-coaxial lamp
+  (`LEVEL_SLOPE_SPREAD_RAD`) and the corridor; within about a millimetre of the cavity wall it rises as a
+  meniscus (`LEVEL_MENISCUS_TILT_RAD`, `LEVEL_MENISCUS_RISE_MM`, display choices) so the lamp's image shows as a
+  thin crescent along the part of the contact line that faces it, and the sheen there mirrors the dark wall
+  (`LEVEL_WALL_MIRROR`). `localStorage['rl.levelLiquid'] = 'off'` draws a law-2 state with the legacy bodies
+  (hidden A/B). Legacy-law states keep the path below.
+- Wall films (`SurgicalWetting`, `retained-field-wetting-v2`): the wet-cell texture carries, when the state has
+  them, fresh-blood inflow cells (G) and deposits drawn as films (B: law-2 film bodies, legacy bodies of at most
+  `FIELD_FILM_MAX_MM3` and, in the ordinary microscope, isolated free drops, which were 1 mm balls drawn as flat
+  saturated discs). A film is the tissue seen through `FIELD_FILM_DEPTH_MM` of the field's mixture; fresh blood
+  is a whole-blood film at the inflow cells running down the slope (read up-gravity over 2.5 mm). The wetting is
+  also installed on the cavity wall built after the first admission. Without inflow or film cells the texture is
+  single-channel and the shader's output is as before.
+- Retained dressings (`wallLining.ts`): a field object with a recorded footprint (`coveredCells`: a haemostatic
+  lining `hemostat`, a cottonoid `cottonoid`), placed or intended-retained, is drawn on the cavity wall over that
+  footprint (`cavityWallFinish`, lining uniforms): a thin off-white-to-tan knit (patty: white felt), soaked toward
+  dark red-brown under the wall's blood film, with a lighter rim and a contact shadow at its edge. The engine
+  records no shape, thickness or wetness, so nothing else is drawn; the fixture keeps only a patty's string. Before,
+  `hemostat-6` at action 1,991 (1,493 covered cells, 2,333 mm²) was a 1.25 mm flat peach ellipsoid.
 - Legacy-law liquid takes each body's own blood share (per vertex, from the
   recorded body holding most of the drawn body's cells). The liquid is rebuilt only when the wet cells change,
   a cell's liquid changes by more than `FLUID_REDRAW_CELL_MM3` or the total by more than

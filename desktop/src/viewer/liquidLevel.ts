@@ -6,22 +6,32 @@ import {POOL_LAMP_RADIUS_MM,WHOLE_BLOOD_ABSORPTION_PER_MM,
   WHOLE_BLOOD_REFLECTANCE,WHOLE_BLOOD_SCATTERING_PER_MM,poolLampDirection} from './liquidOptics.ts';
 
 /** Liquid under the hydrostatic fluid law (`fluidBodiesV2`, docs/surgical-physics-v2.md "Fluid law revision 2"):
- * every connected body is level, so each is drawn as its free surface, the plane {p : up . p = levelMm}, bounded by
- * where the liquid is. The plane is one quad per body over the body's footprint; the shader keeps the part of it
- * that lies in the body's cells, or within one cell of them where the resident cavity field (the same field the
- * cavity wall is extracted from, `CavityClip` uniforms on the drawn wall) says the space is open, so the surface
- * ends on the drawn wall along the true contact curve, not on cell faces. A level change moves the quad by a
- * uniform; a new cell set uploads a small mask (body, dilated body, inflow); nothing is remeshed.
+ * every connected body is level, so each is drawn as its free surface, the plane {p : up . p = levelMm}, and the
+ * liquid under it. A body spilling over a saddle (`subLevelMm`) is two surfaces: the lake at the saddle and the
+ * lower basin at its own level (the basin is the part of the body's cells not face-connected to the lake above
+ * the lower level).
  *
- * Optics, from the recorded state only: below the surface the shader marches the view ray through the liquid (to the
- * wall, where the cavity field closes, or out of the body's cells) and applies Beer-Lambert extinction of the body's
- * own blood share, down and back up (multiplied over the wall drawn beneath: shallow margins show the wall through a
- * pink film, deep parts go dark crimson, a mostly-irrigant body stays pale and clear), plus the light the red cells
- * scatter back. At recorded inflow sites (`bloodInflowCells`) the local mixture is whole blood over about one cell,
- * so fresh blood shows bright red where it enters near the surface and is hidden under deep liquid. The flat surface
- * reflects the near-coaxial lamp (the pool lamp model: a bounded Gaussian image, Fresnel-weighted) and the dim
- * corridor; a darker line marks the contact curve (`LEVEL_MENISCUS_MM`, a display choice: the engine records where
- * the line is, not its shape). The legacy law keeps `liquidBody.ts`. */
+ * Where the liquid is: the body's region is a smooth domain around its recorded cells (`LEVEL_DOMAIN_MM` beyond
+ * the cell faces, built on a half-millimetre lattice by dilation and a box filter, so its edge has no cell face or
+ * corner), cut by the level and by the drawn wall itself. Where a ray below the surface crosses the cavity wall (the
+ * resident cavity field the wall is extracted from, `CavityClip` uniforms, at sub-sample precision) the liquid ends
+ * there; where the body lies in space the removal field does not describe (sulci, a gap under a shifted surface),
+ * the drawn surfaces bound it by the depth test. The engine's liquid occupies whole 1 mm cells while the drawn wall is
+ * sub-cell: the domain therefore reaches past the cells to the drawn wall, never stopping on a cell face in open
+ * space. A level change moves the quads by a uniform; a new cell set rebuilds that body's small mask.
+ *
+ * Bodies that are wall films (not settled and under half full: fresh deposits on a wall that the law has not yet
+ * moved into a basin) are not drawn as a level: their cells are reported in `filmCells` for the wall's liquid film
+ * (`SurgicalWetting`), with the recorded inflow cells (`inflowCells`), where fresh blood runs down the wall.
+ *
+ * Optics, from the recorded state only: below the surface the shader marches the view ray through the liquid and
+ * applies Beer-Lambert extinction of the body's own blood share, down and back up, plus the light the red cells
+ * scatter back; at recorded inflow cells the local mixture is whole blood over about one cell. The surface reflects
+ * the near-coaxial lamp (a bounded Gaussian image, Fresnel-weighted) and the corridor; within `LEVEL_MENISCUS_MM` of
+ * the cavity wall the surface rises to the wall (a display choice: the engine records where the contact line is,
+ * not its shape), so its normal turns away from the wall there and the lamp's image shows as a thin bright crescent
+ * along the part of the contact line that faces the lamp; the mirrored dark wall darkens the sheen next to it. The
+ * legacy law keeps `liquidBody.ts`. */
 export type FluidBodyV2={id:number;cells:number[];volumeMm3:number;bloodShare:number|null;levelMm:number;subLevelMm:number|null;
   surfaceSpreadMm?:number;settled?:boolean;contactLineCells?:number[];bloodInflowCells?:number[];bloodInflowMm3PerSecond?:number;seedCell?:number};
 export type FluidBodiesV2={revision:2;frame:string;upRasUnit:[number,number,number];cellCapacityMm3:number;cellVerticalExtentMm:number;bodies:FluidBodyV2[]};
@@ -39,39 +49,107 @@ export function fluidBodiesV2(view:SurgicalView):FluidBodiesV2|null{
 export function levelLiquidEnabled(){
   try{return globalThis.localStorage?.getItem('rl.levelLiquid')!=='off';}catch{return true;}
 }
-/** Width (mm) of the darker line at the contact curve (display choice, about the meniscus' visible width). */
-export const LEVEL_MENISCUS_MM=.3;
+/** A body is a wall film, not a level: not settled and holding under this share of its cells' capacity, or holding
+ * no more than `LEVEL_FILM_MAX_MM3` (a few drops in a sulcus or on a ledge wet the tissue; they show no level). */
+export const LEVEL_FILM_FILL=.5,LEVEL_FILM_MAX_MM3=8;
+/** Width (mm) of the meniscus at the contact curve: where the surface turns up to the wall and darkens. */
+export const LEVEL_MENISCUS_MM=.35;
 /** Darkening at the contact curve (multiplier on what is seen through the liquid there). */
 export const LEVEL_MENISCUS_SHADE=.3;
-/** Steps of the march below the surface (index units) and their count: 14 mm. */
-export const LEVEL_MARCH_STEP=.25,LEVEL_MARCH_STEPS=56;
+/** Largest tilt (radians) of the surface normal in the meniscus, at the wall (a wetting liquid meets tissue
+ * steeply; display choice within the meniscus width). */
+export const LEVEL_MENISCUS_TILT_RAD=.7;
+/** Decay length (mm) of the meniscus slope away from the wall (capillary rise of a water-like liquid, about 2 mm
+ * capillary length, foreshortened in a narrow cavity; display choice). */
+export const LEVEL_MENISCUS_RISE_MM=.25;
+/** Reach of a body's domain beyond the faces of its recorded cells (mm): the gap between the engine's whole cells
+ * and the drawn sub-cell wall. */
+export const LEVEL_DOMAIN_MM=1;
+/** Domain lattice step (mm) and its box-filter radius (lattice steps): edges rounded over about 1 mm. */
+export const LEVEL_DOMAIN_STEP=.5,LEVEL_DOMAIN_FILTER=2;
+/** The domain values over which the liquid thins to nothing at an edge in open space (the 0.5 level is the dilated
+ * cell faces; the box filter spreads it over about a millimetre). */
+export const LEVEL_EDGE_FADE=[.2,.75] as const;
+/** Steps of the march below the surface (index units) and their count: 14 mm; the march ends early once less than
+ * `LEVEL_MARCH_FLOOR` of the light still comes back. */
+export const LEVEL_MARCH_STEP=.25,LEVEL_MARCH_STEPS=56,LEVEL_MARCH_FLOOR=.004;
 /** Slope spread (radians) of a free liquid surface in an open field: capillary ripples from irrigation, suction
- * and pulsation (assumed research parameter). It widens the lamp's image on the flat level surface into a soft
- * sheen; the legacy pool's perceptual roughness (`POOL_ROUGHNESS`, a = 0.0025 rad) made it a sub-pixel spot that
- * fell outside the pool at the microscope's working distance. */
-export const LEVEL_SLOPE_SPREAD_RAD=.008;
-/** Bounded peak of the lamp's glint on a level surface (linear, at lamp irradiance 2.1): brighter than the legacy
- * pool's (`POOL_HIGHLIGHT_PEAK`), still under clipping after the screen blend. */
+ * and pulsation (assumed research parameter). */
+export const LEVEL_SLOPE_SPREAD_RAD=.012;
+/** Bounded peak of the lamp's glint on a level surface (linear, at lamp irradiance 2.1). */
 export const LEVEL_GLINT_PEAK=.75;
-/** Radiance of the corridor and microscope housing a level surface mirrors (Fresnel-weighted: a sheen that rises
- * toward grazing views; assumed). */
-export const LEVEL_SURROUND_RADIANCE=.3;
+/** Radiance of the corridor and microscope housing a level surface mirrors (Fresnel-weighted; assumed), and of the
+ * dark wall it mirrors next to the contact line (reach `LEVEL_WALL_MIRROR_MM`). */
+export const LEVEL_SURROUND_RADIANCE=.3,LEVEL_WALL_MIRROR=[.07,.03,.025] as const,LEVEL_WALL_MIRROR_MM=1.2;
 /** Share of whole blood over an inflow site's cell (the fresh blood entering there; display choice). */
 export const LEVEL_INFLOW_SHARE=.85;
 
-type BodyMesh={id:number;mesh:THREE.Mesh;surface:THREE.Mesh;uniforms:{uShift:{value:number};uShare:{value:number}};key:string};
+type Surface={mesh:THREE.Mesh;surface:THREE.Mesh};
+type BodyMesh={id:number;quads:Surface[];mask:THREE.Data3DTexture;
+  uniforms:{uShift:{value:number};uSubShift:{value:number};uShare:{value:number};uMask:{value:THREE.Data3DTexture};uMaskOrigin:{value:THREE.Vector3};uMaskSize:{value:THREE.Vector3}};
+  key:string;hasSub:boolean;lower:number};
+export type LevelDomain={data:Uint8Array;size:[number,number,number];origin:[number,number,number];lower:number};
+
+/** A body's domain on the half-millimetre lattice (index space, texel (0,0,0) centred at `origin`): R the domain
+ * (0.5 at its edge), G the recorded inflow cells, B the lower basin (cells not face-connected to the lake above the
+ * lower level). Exported for tests. */
+export function levelDomain(cells:readonly number[],inflow:readonly number[],shape:readonly number[],heightOf:(i:number,j:number,k:number)=>number,subShift:number|null):LevelDomain{
+  const [,ny,nz]=shape,s=LEVEL_DOMAIN_STEP,per=Math.round(1/s);
+  const set=new Set(cells),lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
+  const ijk=(c:number)=>[Math.floor(c/(ny*nz)),Math.floor(c/nz)%ny,c%nz];
+  for(const c of cells){const p=ijk(c);for(let a=0;a<3;a++){lo[a]=Math.min(lo[a],p[a]);hi[a]=Math.max(hi[a],p[a]);}}
+  const pad=Math.ceil(LEVEL_DOMAIN_MM)+2;
+  // Texel t of axis a is centred at lo-pad-0.5+s/2+t*s: every cell covers per^3 texels exactly.
+  const origin=[0,1,2].map(a=>lo[a]-pad-.5+s/2) as [number,number,number];
+  const size=[0,1,2].map(a=>(hi[a]-lo[a]+1+2*pad)*per) as [number,number,number];
+  const n=size[0]*size[1]*size[2],at=(x:number,y:number,z:number)=>(x*size[1]+y)*size[2]+z;
+  // Lower basin: cells not reached from the lake (cells above the lower level) through the body's own cells.
+  let lower=new Set<number>();
+  if(subShift!==null&&Number.isFinite(subShift)){
+    const reached=new Set<number>(),queue:number[]=[];
+    for(const c of cells){const p=ijk(c);if(heightOf(p[0],p[1],p[2])>subShift+.5){reached.add(c);queue.push(c);}}
+    while(queue.length){const c=queue.pop()!,p=ijk(c);
+      for(const [a,b,d] of [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]]){const q=((p[0]+a)*ny+p[1]+b)*nz+p[2]+d;if(set.has(q)&&!reached.has(q)){reached.add(q);queue.push(q);}}}
+    if(reached.size)for(const c of cells)if(!reached.has(c))lower.add(c);
+    if(lower.size===cells.length)lower=new Set();
+  }
+  const fill=(list:Iterable<number>,dilate:number)=>{
+    let v:Float32Array=new Float32Array(n);
+    for(const c of list){const p=ijk(c);if(p.some((x,a)=>x<lo[a]||x>hi[a]))continue;
+      const b=p.map((x,a)=>(x-lo[a]+pad)*per);
+      for(let x=0;x<per;x++)for(let y=0;y<per;y++)for(let z=0;z<per;z++)v[at(b[0]+x,b[1]+y,b[2]+z)]=1;}
+    // Dilate (separable max), then a separable box filter: the 0.5 level is the dilated edge, corners rounded.
+    // Separable passes along each axis over every line: max (dilation) or mean (box filter, a running sum; outside
+    // the lattice counts as empty).
+    const pass=(src:Float32Array,r:number,op:'max'|'mean'):Float32Array=>{let cur:Float32Array=src;
+      for(let axis=0;axis<3;axis++){const out=new Float32Array(n),stride=[size[1]*size[2],size[2],1][axis],len=size[axis];
+        const others=[0,1,2].filter(a=>a!==axis),os=others.map(a=>[size[1]*size[2],size[2],1][a]);
+        for(let u=0;u<size[others[0]];u++)for(let w=0;w<size[others[1]];w++){const base=u*os[0]+w*os[1];
+          if(op==='mean'){let acc=0;for(let k=0;k<=r&&k<len;k++)acc+=cur[base+k*stride];
+            for(let i=0;i<len;i++){out[base+i*stride]=acc/(2*r+1);const add=i+r+1,sub=i-r;if(add<len)acc+=cur[base+add*stride];if(sub>=0)acc-=cur[base+sub*stride];}}
+          else for(let i=0;i<len;i++){let m=0;for(let k=Math.max(0,i-r);k<=Math.min(len-1,i+r);k++)if(cur[base+k*stride]>m)m=cur[base+k*stride];out[base+i*stride]=m;}}
+        cur=out;}
+      return cur;};
+    if(dilate>0)v=pass(v,dilate,'max');
+    return pass(v,LEVEL_DOMAIN_FILTER,'mean');
+  };
+  const domain=fill(cells,Math.round(LEVEL_DOMAIN_MM/s)),inflowField=inflow.length?fill(inflow.filter(c=>set.has(c)),0):null,lowerField=lower.size?fill(lower,Math.round(LEVEL_DOMAIN_MM/s)):null;
+  const data=new Uint8Array(4*n);
+  for(let i=0;i<n;i++){data[4*i]=Math.round(255*domain[i]);data[4*i+1]=inflowField?Math.round(255*inflowField[i]):0;data[4*i+2]=lowerField?Math.round(255*lowerField[i]):0;data[4*i+3]=255;}
+  return {data,size,origin,lower:lower.size};
+}
+
 export class LevelLiquid {
   readonly group=new THREE.Group();
-  /** Every wet cell drawn by a body (so none is drawn again as free liquid). */
+  /** Every wet cell drawn by a body or a wall film (so none is drawn again as free liquid). */
   covered=new Set<number>();
-  /** True when the last update rebuilt the mask or a quad (a new cell set); false for a level/share update. */
+  /** Cells of film bodies and recorded inflow cells: drawn on the wall by the liquid film (`SurgicalWetting`). */
+  filmCells:number[]=[];inflowCells:number[]=[];
+  /** True when the last update rebuilt a mask or a quad (a new cell set); false for a level/share update. */
   remeshed=false;
-  stats:Array<{id:number;cells:number;levelMm:number;bloodShare:number|null;inflowCells:number;settled:boolean|null}>=[];
+  stats:Array<{id:number;cells:number;levelMm:number;bloodShare:number|null;inflowCells:number;settled:boolean|null;drawn:'level'|'film';lowerBasinCells?:number}>=[];
   private bodies=new Map<number,BodyMesh>();
-  private mask:THREE.Data3DTexture|null=null;
-  private maskKey='';
-  private readonly shared={uMask:{value:null as THREE.Data3DTexture|null},uMaskOrigin:{value:new THREE.Vector3()},uMaskSize:{value:new THREE.Vector3(1,1,1)},
-    uCamIndex:{value:new THREE.Vector3()},uViewIndex:{value:new THREE.Vector3(0,0,-1)},uOrtho:{value:0},uSpacing:{value:1},uUpIndex:{value:new THREE.Vector3(0,0,1)},
+  private readonly shared={uCamIndex:{value:new THREE.Vector3()},uViewIndex:{value:new THREE.Vector3(0,0,-1)},uOrtho:{value:0},uSpacing:{value:1},uUpIndex:{value:new THREE.Vector3(0,0,1)},
     uCavityOn:{value:false},uCavity:{value:null as THREE.Data3DTexture|null},uCavityOrigin:{value:new THREE.Vector3()},uCavityStep:{value:.5},uCavityLevel:{value:.5}};
   private affineKey='';
   constructor(){this.group.name='field:level-liquid';}
@@ -88,57 +166,40 @@ export class LevelLiquid {
     this.shared.uUpIndex.value.copy(nUnit);
     this.shared.uSpacing.value=Math.cbrt(Math.abs(lin.determinant()))||1;
     const affineKey=JSON.stringify(A);
-    if(affineKey!==this.affineKey){this.affineKey=affineKey;this.maskKey='';for(const b of [...this.bodies.keys()])this.dropBody(b);}
+    if(affineKey!==this.affineKey){this.affineKey=affineKey;for(const b of [...this.bodies.keys()])this.dropBody(b);}
     const valid=(c:number)=>Number.isSafeInteger(c)&&c>=0&&c<nx*ny*nz;
-    const drawnBodies=record.bodies.filter(b=>Array.isArray(b.cells)&&b.cells.length&&Number.isFinite(b.levelMm));
-    // The mask: one texture over every body (R body cell, G body or a neighbour, B inflow site), rebuilt only when
-    // a cell set or an inflow set changes.
-    let key='';
-    for(const b of drawnBodies)key+=`${b.id}:${b.cells.length}:${b.cells[0]}:${b.cells[b.cells.length-1]}:${checksum(b.cells)}:${(b.bloodInflowCells??[]).length}:${checksum(b.bloodInflowCells??[])};`;
-    this.remeshed=false;
-    if(key!==this.maskKey){
-      this.maskKey=key;this.remeshed=true;
-      const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
-      for(const b of drawnBodies)for(const c of b.cells)if(valid(c)){const p=[Math.floor(c/(ny*nz)),Math.floor(c/nz)%ny,c%nz];for(let a=0;a<3;a++){lo[a]=Math.min(lo[a],p[a]);hi[a]=Math.max(hi[a],p[a]);}}
-      this.mask?.dispose();this.mask=null;this.covered=new Set();
-      if(Number.isFinite(lo[0])){
-        const origin=lo.map(v=>v-2),size=[0,1,2].map(a=>hi[a]-lo[a]+5) as [number,number,number];
-        const data=new Uint8Array(size[0]*size[1]*size[2]*4);
-        const at=(i:number,j:number,k:number)=>((i*size[1]+j)*size[2]+k)*4;
-        for(const b of drawnBodies)for(const c of b.cells)if(valid(c)){
-          this.covered.add(c);
-          const i=Math.floor(c/(ny*nz))-origin[0],j=Math.floor(c/nz)%ny-origin[1],k=c%nz-origin[2];
-          data[at(i,j,k)]=255;
-          for(let a=-1;a<=1;a++)for(let b2=-1;b2<=1;b2++)for(let d=-1;d<=1;d++)data[at(i+a,j+b2,k+d)+1]=255;
-        }
-        for(const b of drawnBodies)for(const c of b.bloodInflowCells??[])if(valid(c)){
-          const i=Math.floor(c/(ny*nz))-origin[0],j=Math.floor(c/nz)%ny-origin[1],k=c%nz-origin[2];
-          if(i>=0&&j>=0&&k>=0&&i<size[0]&&j<size[1]&&k<size[2])data[at(i,j,k)+2]=255;
-        }
-        const texture=new THREE.Data3DTexture(data,size[2],size[1],size[0]);
-        texture.format=THREE.RGBAFormat;texture.unpackAlignment=1;texture.minFilter=texture.magFilter=THREE.LinearFilter;
-        texture.wrapS=texture.wrapT=texture.wrapR=THREE.ClampToEdgeWrapping;texture.needsUpdate=true;
-        this.mask=texture;this.shared.uMaskOrigin.value.set(origin[0],origin[1],origin[2]);this.shared.uMaskSize.value.set(...size);
-      }
-      this.shared.uMask.value=this.mask;
-    }
+    const capacity=record.cellCapacityMm3>0?record.cellCapacityMm3:1;
+    const listed=record.bodies.filter(b=>Array.isArray(b.cells)&&b.cells.length&&Number.isFinite(b.levelMm));
+    const film=(b:FluidBodyV2)=>b.volumeMm3<=LEVEL_FILM_MAX_MM3||(b.settled===false&&b.volumeMm3<LEVEL_FILM_FILL*capacity*b.cells.length);
+    const heightOf=(i:number,j:number,k:number)=>i*nUnit.x+j*nUnit.y+k*nUnit.z;
+    this.remeshed=false;this.covered=new Set();this.stats=[];
+    const filmCells:number[]=[],inflowCells:number[]=[];
     const seen=new Set<number>(),f0=fraction===null?0:Math.max(0,Math.min(1,fraction));
-    this.stats=[];
-    for(const b of drawnBodies){
-      seen.add(b.id);
-      // The footprint quad (index space, on the plane n.p = 0) changes only with the cell set.
-      const bodyKey=`${b.cells.length}:${b.cells[0]}:${b.cells[b.cells.length-1]}:${checksum(b.cells)}`;
-      let entry=this.bodies.get(b.id);
-      if(!entry||entry.key!==bodyKey){if(entry)this.dropBody(b.id);entry=this.buildBody(b,bodyKey,nUnit,[nx,ny,nz],view.scene.affine);this.remeshed=true;}
-      // Level: n.p = (levelMm - up.t) / |n| along the unit normal (index units).
-      entry.uniforms.uShift.value=(b.levelMm-offset)/nLength;
+    for(const b of listed){
+      const cells=b.cells.filter(valid),inflow=(b.bloodInflowCells??[]).filter(valid);
+      for(const c of cells)this.covered.add(c);
+      inflowCells.push(...inflow);
       const share=b.bloodShare===null||!Number.isFinite(b.bloodShare)?f0:Math.max(0,Math.min(1,b.bloodShare));
+      if(film(b)){filmCells.push(...cells);this.stats.push({id:b.id,cells:cells.length,levelMm:b.levelMm,bloodShare:b.bloodShare,inflowCells:inflow.length,settled:b.settled??null,drawn:'film'});continue;}
+      seen.add(b.id);
+      const shift=(b.levelMm-offset)/nLength,sub=b.subLevelMm!==null&&Number.isFinite(b.subLevelMm)?(b.subLevelMm-offset)/nLength:null;
+      // The domain changes with the cell set, the inflow set and (for a spilling body) which cells are the basin.
+      const bodyKey=`${cells.length}:${cells[0]}:${cells[cells.length-1]}:${checksum(cells)}:${inflow.length}:${checksum(inflow)}:${sub===null?'-':Math.round(sub)}`;
+      let entry=this.bodies.get(b.id);
+      if(!entry||entry.key!==bodyKey){
+        if(entry)this.dropBody(b.id);
+        const domain=levelDomain(cells,inflow,view.scene.shape,heightOf,sub);
+        entry=this.buildBody(b.id,cells,domain,bodyKey,nUnit,[nx,ny,nz],view.scene.affine);this.remeshed=true;
+      }
+      // Level: n.p = (levelMm - up.t) / |n| along the unit normal (index units).
+      entry.uniforms.uShift.value=shift;entry.uniforms.uSubShift.value=entry.hasSub&&sub!==null?sub:shift;
       entry.uniforms.uShare.value=share;
-      this.stats.push({id:b.id,cells:b.cells.length,levelMm:b.levelMm,bloodShare:b.bloodShare,inflowCells:(b.bloodInflowCells??[]).length,settled:b.settled??null});
+      this.stats.push({id:b.id,cells:cells.length,levelMm:b.levelMm,bloodShare:b.bloodShare,inflowCells:inflow.length,settled:b.settled??null,drawn:'level',...(entry.hasSub?{lowerBasinCells:entry.lower}:{})});
     }
     for(const id of [...this.bodies.keys()])if(!seen.has(id)){this.dropBody(id);this.remeshed=true;}
+    this.filmCells=filmCells;this.inflowCells=inflowCells;
   }
-  /** The drawn wall's cavity clip (`CavityClip.uniforms`), read each frame: the surface ends where the wall is. */
+  /** The drawn wall's cavity clip (`CavityClip.uniforms`), read each frame: the liquid ends where the wall is. */
   private bindCavity(scene:THREE.Object3D){
     const wall=scene.getObjectByName('source-cavity-wall');
     const clip=wall?.userData.cavityClip as {uCavityOn:{value:boolean};uCavity:{value:THREE.Data3DTexture|null};uCavityOrigin:{value:THREE.Vector3};uCavityStep:{value:number};uCavityLevel:{value:number}}|undefined;
@@ -148,24 +209,32 @@ export class LevelLiquid {
     }else {s.uCavityOn.value=false;s.uCavity.value=null;}
     return wall;
   }
-  private buildBody(b:FluidBodyV2,key:string,nUnit:THREE.Vector3,shape:readonly number[],affine:number[][]):BodyMesh{
+  private buildBody(id:number,cells:readonly number[],domain:LevelDomain,key:string,nUnit:THREE.Vector3,shape:readonly number[],affine:number[][]):BodyMesh{
     const [,ny,nz]=shape;
     const e1=new THREE.Vector3(1,0,0).cross(nUnit);if(e1.lengthSq()<1e-6)e1.set(0,1,0).cross(nUnit);e1.normalize();
     const e2=new THREE.Vector3().crossVectors(nUnit,e1).normalize();
     let a0=Infinity,a1=-Infinity,b0=Infinity,b1=-Infinity;const p=new THREE.Vector3();
-    for(const c of b.cells){p.set(Math.floor(c/(ny*nz)),Math.floor(c/nz)%ny,c%nz);const u=p.dot(e1),v=p.dot(e2);a0=Math.min(a0,u);a1=Math.max(a1,u);b0=Math.min(b0,v);b1=Math.max(b1,v);}
-    const m=2.5,corners=[[a0-m,b0-m],[a1+m,b0-m],[a1+m,b1+m],[a0-m,b1+m]];
+    for(const c of cells){p.set(Math.floor(c/(ny*nz)),Math.floor(c/nz)%ny,c%nz);const u=p.dot(e1),v=p.dot(e2);a0=Math.min(a0,u);a1=Math.max(a1,u);b0=Math.min(b0,v);b1=Math.max(b1,v);}
+    // The quad covers the whole domain (cells plus its reach plus the filter): its edge is never drawn.
+    const m=LEVEL_DOMAIN_MM+2.5,corners=[[a0-m,b0-m],[a1+m,b0-m],[a1+m,b1+m],[a0-m,b1+m]];
     const positions=new Float32Array(12);
     corners.forEach(([u,v],i)=>{const q=e1.clone().multiplyScalar(u).addScaledVector(e2,v);positions.set([q.x,q.y,q.z],3*i);});
     const geometry=new THREE.BufferGeometry();
     geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
-    // Facing +n (up in index space when the affine keeps handedness; both sides are drawn, the shader sorts it).
     geometry.setIndex([0,1,2,0,2,3]);
-    const uniforms={uShift:{value:0},uShare:{value:0}};
-    const mesh=new THREE.Mesh(geometry,levelAbsorptionMaterial(this.shared,uniforms));
-    mesh.name='field:level-absorption';mesh.raycast=()=>{};mesh.renderOrder=3;mesh.frustumCulled=false;
-    const surface=new THREE.Mesh(geometry,levelSurfaceMaterial(this.shared,uniforms));
-    surface.name='field:level-surface';surface.raycast=()=>{};surface.renderOrder=4;surface.frustumCulled=false;
+    const mask=new THREE.Data3DTexture(domain.data,domain.size[2],domain.size[1],domain.size[0]);
+    mask.format=THREE.RGBAFormat;mask.unpackAlignment=1;mask.minFilter=mask.magFilter=THREE.LinearFilter;
+    mask.wrapS=mask.wrapT=mask.wrapR=THREE.ClampToEdgeWrapping;mask.needsUpdate=true;
+    const uniforms={uShift:{value:0},uSubShift:{value:0},uShare:{value:0},uMask:{value:mask},uMaskOrigin:{value:new THREE.Vector3(...domain.origin)},uMaskSize:{value:new THREE.Vector3(...domain.size)}};
+    const quads:Surface[]=[];
+    for(const sub of domain.lower?[false,true]:[false]){
+      const own={uIsSub:{value:sub?1:0}};
+      const absorption=new THREE.Mesh(geometry,levelAbsorptionMaterial(this.shared,uniforms,own));
+      absorption.name='field:level-absorption';absorption.raycast=()=>{};absorption.renderOrder=3;absorption.frustumCulled=false;
+      const surface=new THREE.Mesh(geometry,levelSurfaceMaterial(this.shared,uniforms,own));
+      surface.name='field:level-surface';surface.raycast=()=>{};surface.renderOrder=4;surface.frustumCulled=false;
+      quads.push({mesh:absorption,surface});
+    }
     const inverse=new THREE.Matrix4(),eye=new THREE.Vector3();
     const place=(object:THREE.Object3D,camera:THREE.Camera)=>{
       inverse.copy(object.matrixWorld).invert();
@@ -173,101 +242,114 @@ export class LevelLiquid {
       this.shared.uOrtho.value=(camera as THREE.OrthographicCamera).isOrthographicCamera?1:0;
       camera.getWorldDirection(this.shared.uViewIndex.value).transformDirection(inverse);
     };
-    mesh.onBeforeRender=(_r,scene,camera)=>{place(mesh,camera);this.bindCavity(scene);};
     let wall:THREE.Object3D|undefined;
-    surface.onBeforeRender=(_r,scene,camera)=>{
-      place(surface,camera);
-      if(!wall?.parent)wall=this.bindCavity(scene);
-      const u=(surface.material as THREE.ShaderMaterial).uniforms;
-      const mouth=wall?.userData.cavityMouth as {outwardVoxel:number[];top:number;spacing:number}|undefined;
-      if(mouth){u.uMouthOutward.value.fromArray(mouth.outwardVoxel);u.uMouthTop.value=mouth.top;u.uMouthSpacing.value=mouth.spacing;}
-      else u.uMouthSpacing.value=0;
-      const lamp=scene.children.find(o=>o instanceof THREE.DirectionalLight&&o.name==='operative:lamp') as THREE.DirectionalLight|undefined;
-      if(lamp){poolLampDirection(eye,lamp.target.position,camera.up,u.uLampDir.value);u.uLampIrradiance.value.copy(lamp.color).multiplyScalar(lamp.intensity);}
-      else u.uLampIrradiance.value.setScalar(0);
-    };
-    placeInSourceFrame(mesh,affine);placeInSourceFrame(surface,affine);
-    // The lamp direction above is in world space (the camera's): the shader's normal is the world up.
-    this.group.add(mesh,surface);
-    const entry={id:b.id,mesh,surface,uniforms,key};
-    this.bodies.set(b.id,entry);
+    for(const {mesh,surface} of quads){
+      mesh.onBeforeRender=(_r,scene,camera)=>{place(mesh,camera);wall=this.bindCavity(scene);};
+      surface.onBeforeRender=(_r,scene,camera)=>{
+        place(surface,camera);
+        if(!wall?.parent)wall=this.bindCavity(scene);
+        const u=(surface.material as THREE.ShaderMaterial).uniforms;
+        const mouth=wall?.userData.cavityMouth as {outwardVoxel:number[];top:number;spacing:number}|undefined;
+        if(mouth){u.uMouthOutward.value.fromArray(mouth.outwardVoxel);u.uMouthTop.value=mouth.top;u.uMouthSpacing.value=mouth.spacing;}
+        else u.uMouthSpacing.value=0;
+        const lamp=scene.children.find(o=>o instanceof THREE.DirectionalLight&&o.name==='operative:lamp') as THREE.DirectionalLight|undefined;
+        if(lamp){poolLampDirection(eye,lamp.target.position,camera.up,u.uLampDir.value);u.uLampIrradiance.value.copy(lamp.color).multiplyScalar(lamp.intensity);}
+        else u.uLampIrradiance.value.setScalar(0);
+      };
+      placeInSourceFrame(mesh,affine);placeInSourceFrame(surface,affine);
+      this.group.add(mesh,surface);
+    }
+    const entry={id,quads,mask,uniforms,key,hasSub:domain.lower>0,lower:domain.lower};
+    this.bodies.set(id,entry);
     return entry;
   }
   private dropBody(id:number){
     const e=this.bodies.get(id);if(!e)return;
-    e.mesh.removeFromParent();e.surface.removeFromParent();e.mesh.geometry.dispose();
-    (e.mesh.material as THREE.Material).dispose();(e.surface.material as THREE.Material).dispose();
+    for(const {mesh,surface} of e.quads){mesh.removeFromParent();surface.removeFromParent();(mesh.material as THREE.Material).dispose();(surface.material as THREE.Material).dispose();}
+    e.quads[0]?.mesh.geometry.dispose();e.mask.dispose();
     this.bodies.delete(id);
   }
   dispose(){
     for(const id of [...this.bodies.keys()])this.dropBody(id);
-    this.mask?.dispose();this.mask=null;this.shared.uMask.value=null;this.maskKey='';this.covered=new Set();this.group.removeFromParent();
+    this.covered=new Set();this.filmCells=[];this.inflowCells=[];this.group.removeFromParent();
   }
 }
 function checksum(cells:readonly number[]){let h=0;for(const c of cells)h=(Math.imul(h,31)+c)|0;return h;}
 
+const f3=(v:number)=>v.toFixed(4);
 const LEVEL_COMMON=`uniform highp sampler3D uMask;uniform vec3 uMaskOrigin;uniform vec3 uMaskSize;uniform vec3 uCamIndex;uniform vec3 uViewIndex;
-  uniform float uOrtho;uniform float uSpacing;uniform vec3 uUpIndex;uniform float uShare;
+  uniform float uOrtho;uniform float uSpacing;uniform vec3 uUpIndex;uniform float uShare;uniform float uShift;uniform float uSubShift;uniform float uIsSub;
   uniform bool uCavityOn;uniform highp sampler3D uCavity;uniform vec3 uCavityOrigin;uniform float uCavityStep;uniform float uCavityLevel;
   varying vec3 vIndex;varying vec3 vWorld;
-  vec4 maskAt(vec3 p){vec3 s=p-uMaskOrigin+.5;if(any(lessThan(s,vec3(0.)))||any(greaterThan(s,uMaskSize)))return vec4(0.);return texture(uMask,(s/uMaskSize).zyx);}
-  // The cavity field: > uCavityLevel is open (removed or over the cut). Outside its box: unknown (-1).
+  // The body's domain (R), inflow (G) and lower basin (B) at an index-space point; outside the lattice: none.
+  vec4 maskAt(vec3 p){vec3 s=(p-uMaskOrigin)/${f3(LEVEL_DOMAIN_STEP)}+.5;if(any(lessThan(s,vec3(0.)))||any(greaterThan(s,uMaskSize)))return vec4(0.);return texture(uMask,(s/uMaskSize).zyx);}
+  // The cavity field: > uCavityLevel is open (removed). Outside its box: unknown (-1).
   float cavityAt(vec3 p){vec3 uvw=((p-uCavityOrigin)/uCavityStep+.5).zyx/vec3(textureSize(uCavity,0));
     if(any(lessThanEqual(uvw,vec3(0.)))||any(greaterThanEqual(uvw,vec3(1.))))return -1.;return texture(uCavity,uvw).r;}
-  // Liquid at p: a body cell, or (on the wall side) within a cell of one where the cavity is open.
-  bool liquidAt(vec3 p,bool clip){vec4 m=maskAt(p);if(!clip)return m.r>.5;float c=cavityAt(p);return c<0.?m.r>.5:(m.g>.5&&c>uCavityLevel);}
-  // March below the surface along the view ray through the body's recorded cells (trilinear, so the column depth
-  // is smooth): one-way optical depth (share-weighted path) and the light scattered back out, per channel.
-  void marchLiquid(vec3 p,bool clip,vec3 ext,float sigma,vec3 albedo,out vec3 tau,out vec3 back,out float path){
+  float levelAt(vec4 m){return m.b>.5?uSubShift:uShift;}
+  // March below the surface along the view ray: one-way optical depth (share-weighted path) and the light scattered
+  // back out, per channel. The liquid ends where the ray leaves the body's domain, rises above its level, or, having
+  // been in the removed space, crosses the drawn cavity wall (located between samples by the field's value).
+  void marchLiquid(vec3 p,vec3 ext,float sigma,vec3 albedo,out vec3 tau,out vec3 back,out float path){
     vec3 d=normalize(uOrtho>.5?uViewIndex:p-uCamIndex);tau=vec3(0.);back=vec3(0.);path=0.;
-    float ds=${LEVEL_MARCH_STEP.toFixed(3)}*uSpacing;
+    float h=${f3(LEVEL_MARCH_STEP)},ds=h*uSpacing,prev=uCavityOn?cavityAt(p):-1.;bool open=prev>uCavityLevel;
     for(int i=0;i<${LEVEL_MARCH_STEPS};i++){
-      vec3 q=p+d*(${LEVEL_MARCH_STEP.toFixed(3)}*(float(i)+.5));
-      if(maskAt(q).r<=.5&&!(i==0&&clip))break;
-      float f=mix(uShare,max(uShare,${LEVEL_INFLOW_SHARE.toFixed(3)}),maskAt(q).b);
-      back+=exp(-2.*tau)*(1.-exp(-2.*sigma*f*ds))*albedo;
-      tau+=ext*f*ds;path+=ds;
+      vec3 q=p+d*(h*(float(i)+.5));
+      vec4 m=maskAt(q);
+      if(m.r<=${f3(LEVEL_EDGE_FADE[0])}||dot(q,uUpIndex)>levelAt(m)+.02)break;
+      float w=1.;
+      if(uCavityOn){float c=cavityAt(q);
+        if(c>uCavityLevel)open=true;
+        else if(open&&c>=0.){w=clamp((prev-uCavityLevel)/max(prev-c,1e-4),0.,1.);}
+        prev=c;}
+      float f=mix(uShare,max(uShare,${f3(LEVEL_INFLOW_SHARE)}),m.g);
+      back+=exp(-2.*tau)*(1.-exp(-2.*sigma*f*ds*w))*albedo;
+      tau+=ext*f*ds*w;path+=ds*w;
+      if(w<1.||max(max(exp(-2.*tau.r),exp(-2.*tau.g)),exp(-2.*tau.b))<${f3(LEVEL_MARCH_FLOOR)})break;
     }}
-  // Liquid coverage of this surface point and whether the cavity field bounds it (wall side).
-  bool surfaceCovered(vec3 p,out bool clip){
-    clip=uCavityOn&&cavityAt(p)>=0.;
-    if(clip&&maskAt(p).r<=.5&&!liquidAt(p,true))return false;
-    if(!clip&&maskAt(p).r<=.5)return false;
+  // This quad's surface covers p: inside the domain and in this quad's basin (the drawn surfaces hide the rest).
+  bool surfaceCovered(vec3 p){vec4 m=maskAt(p);if(m.r<=${f3(LEVEL_EDGE_FADE[0])})return false;if((m.b>.5)!=(uIsSub>.5))return false;
     return true;}
-  // Distance (mm) from p to the wall along the cavity field's gradient (large where there is no wall nearby).
-  float wallDistance(vec3 p){
-    if(!uCavityOn)return 1e3;float c=cavityAt(p);if(c<0.)return 1e3;
-    float h=.5;vec3 g=vec3(cavityAt(p+vec3(h,0,0))-cavityAt(p-vec3(h,0,0)),cavityAt(p+vec3(0,h,0))-cavityAt(p-vec3(0,h,0)),cavityAt(p+vec3(0,0,h))-cavityAt(p-vec3(0,0,h)))/(2.*h);
-    g-=dot(g,uUpIndex)*uUpIndex; // along the surface
-    return max(0.,c-uCavityLevel)/max(length(g),1e-4)*uSpacing;}`;
-const LEVEL_VERTEX=`uniform vec3 uUpIndex;uniform float uShift;varying vec3 vIndex;varying vec3 vWorld;varying vec3 vUpWorld;
+  // Where the domain ends in open space (no drawn surface bounds it there) the liquid thins out over about a
+  // millimetre instead of stopping on a line: the engine's whole cells say nothing finer about its edge.
+  float edgeWeight(vec3 p){return smoothstep(${f3(LEVEL_EDGE_FADE[0])},${f3(LEVEL_EDGE_FADE[1])},maskAt(p).r);}
+  // Distance (mm) from p to the cavity wall along the field's gradient within the surface, and the gradient's
+  // direction in the surface (into the cavity); large where there is no wall nearby.
+  float wallDistance(vec3 p,out vec3 g){
+    g=vec3(0.);if(!uCavityOn)return 1e3;float c=cavityAt(p);if(c<=uCavityLevel)return 1e3;
+    float h=.5;g=vec3(cavityAt(p+vec3(h,0,0))-cavityAt(p-vec3(h,0,0)),cavityAt(p+vec3(0,h,0))-cavityAt(p-vec3(0,h,0)),cavityAt(p+vec3(0,0,h))-cavityAt(p-vec3(0,0,h)))/(2.*h);
+    g-=dot(g,uUpIndex)*uUpIndex;float gl=length(g);if(gl<1e-4)return 1e3;g/=gl;
+    return max(0.,c-uCavityLevel)/gl*uSpacing;}`;
+const LEVEL_VERTEX=`uniform vec3 uUpIndex;uniform float uShift;uniform float uSubShift;uniform float uIsSub;varying vec3 vIndex;varying vec3 vWorld;varying vec3 vUpWorld;varying mat3 vIndexToWorld;
   #include <clipping_planes_pars_vertex>
   void main(){
     // The plane's normal is a covector in index space: to world by the inverse transpose (the recorded up).
-    vUpWorld=normalize(transpose(inverse(mat3(modelMatrix)))*uUpIndex);
-    vec3 p=position+uUpIndex*uShift;vIndex=p;vec4 world=modelMatrix*vec4(p,1.);vWorld=world.xyz;
+    vUpWorld=normalize(transpose(inverse(mat3(modelMatrix)))*uUpIndex);vIndexToWorld=mat3(modelMatrix);
+    vec3 p=position+uUpIndex*(uIsSub>.5?uSubShift:uShift);vIndex=p;vec4 world=modelMatrix*vec4(p,1.);vWorld=world.xyz;
     vec4 mvPosition=viewMatrix*world;gl_Position=projectionMatrix*mvPosition;
     #include <clipping_planes_vertex>
   }`;
 const EXTINCTION=WHOLE_BLOOD_ABSORPTION_PER_MM.map(mu=>mu+WHOLE_BLOOD_SCATTERING_PER_MM);
-function levelAbsorptionMaterial(shared:Record<string,THREE.IUniform>,body:Record<string,THREE.IUniform>){
-  return new THREE.ShaderMaterial({uniforms:{...shared,...body,uExtinction:{value:new THREE.Vector3(...EXTINCTION)}},
+const MENISCUS=`vec3 gWall;float dWall=wallDistance(vIndex,gWall);
+        float meniscus=mix(${f3(LEVEL_MENISCUS_SHADE)},1.,smoothstep(0.,${f3(LEVEL_MENISCUS_MM)},dWall));`;
+function levelAbsorptionMaterial(shared:Record<string,THREE.IUniform>,body:Record<string,THREE.IUniform>,own:Record<string,THREE.IUniform>){
+  return new THREE.ShaderMaterial({uniforms:{...shared,...body,...own,uExtinction:{value:new THREE.Vector3(...EXTINCTION)}},
     // Multiplied over the framebuffer (display-encoded, hence the 1/2.2 power): what the wall shows through the liquid.
     transparent:true,depthWrite:false,blending:THREE.MultiplyBlending,premultipliedAlpha:true,side:THREE.DoubleSide,clipping:true,toneMapped:false,
     vertexShader:LEVEL_VERTEX,
-    fragmentShader:`uniform vec3 uExtinction;${LEVEL_COMMON}
+    fragmentShader:`uniform vec3 uExtinction;varying mat3 vIndexToWorld;${LEVEL_COMMON}
       #include <clipping_planes_pars_fragment>
       void main(){
         #include <clipping_planes_fragment>
-        bool clip;if(!surfaceCovered(vIndex,clip))discard;
-        vec3 tau,back;float path;marchLiquid(vIndex,clip,uExtinction,${WHOLE_BLOOD_SCATTERING_PER_MM.toFixed(3)},vec3(0.),tau,back,path);
-        float meniscus=mix(${LEVEL_MENISCUS_SHADE.toFixed(3)},1.,smoothstep(0.,${LEVEL_MENISCUS_MM.toFixed(3)},wallDistance(vIndex)));
-        gl_FragColor=vec4(pow(exp(-2.*tau)*meniscus,vec3(1./2.2)),1.);
+        if(!surfaceCovered(vIndex))discard;
+        vec3 tau,back;float path;marchLiquid(vIndex,uExtinction,${f3(WHOLE_BLOOD_SCATTERING_PER_MM)},vec3(0.),tau,back,path);
+        ${MENISCUS}
+        gl_FragColor=vec4(pow(mix(vec3(1.),exp(-2.*tau)*meniscus,edgeWeight(vIndex)),vec3(1./2.2)),1.);
       }`});
 }
-function levelSurfaceMaterial(shared:Record<string,THREE.IUniform>,body:Record<string,THREE.IUniform>){
+function levelSurfaceMaterial(shared:Record<string,THREE.IUniform>,body:Record<string,THREE.IUniform>,own:Record<string,THREE.IUniform>){
   return new THREE.ShaderMaterial({
-    uniforms:{...shared,...body,uLampDir:{value:new THREE.Vector3(0,0,1)},uLampIrradiance:{value:new THREE.Color(0,0,0)},
+    uniforms:{...shared,...body,...own,uLampDir:{value:new THREE.Vector3(0,0,1)},uLampIrradiance:{value:new THREE.Color(0,0,0)},
       uLampRadius:{value:POOL_LAMP_RADIUS_MM},uRoughness:{value:LEVEL_SLOPE_SPREAD_RAD},uPeak:{value:LEVEL_GLINT_PEAK},uSurround:{value:LEVEL_SURROUND_RADIANCE},
       uMouthOutward:{value:new THREE.Vector3()},uMouthTop:{value:0},uMouthSpacing:{value:0},uExtinction:{value:new THREE.Vector3(...EXTINCTION)},
       uScatter:{value:new THREE.Vector3(...WHOLE_BLOOD_REFLECTANCE)}},
@@ -277,30 +359,35 @@ function levelSurfaceMaterial(shared:Record<string,THREE.IUniform>,body:Record<s
     vertexShader:LEVEL_VERTEX,
     fragmentShader:`uniform vec3 uLampDir;uniform vec3 uLampIrradiance;uniform float uLampRadius;uniform float uRoughness;uniform float uPeak;
       uniform float uSurround;uniform vec3 uMouthOutward;uniform float uMouthTop;uniform float uMouthSpacing;uniform vec3 uExtinction;uniform vec3 uScatter;
-      varying vec3 vUpWorld;${LEVEL_COMMON}
+      varying vec3 vUpWorld;varying mat3 vIndexToWorld;${LEVEL_COMMON}
       #include <clipping_planes_pars_fragment>
       void main(){
         #include <clipping_planes_fragment>
-        bool clip;if(!surfaceCovered(vIndex,clip))discard;
-        // The surface normal is up, in world space (the model matrix maps index space to RAS).
-        vec3 n=normalize(vUpWorld),v=normalize(cameraPosition-vWorld);
-        if(dot(n,v)<0.)n=-n;
+        if(!surfaceCovered(vIndex))discard;
+        vec3 n0=normalize(vUpWorld),v=normalize(cameraPosition-vWorld);
+        float facing=dot(n0,v)<0.?-1.:1.;n0*=facing;
+        ${MENISCUS}
+        // The meniscus: within its width the surface rises to the wall, its normal turned away from the wall.
+        vec3 n=n0;
+        if(dWall<${f3(6*LEVEL_MENISCUS_RISE_MM)}){vec3 away=normalize(vIndexToWorld*gWall);away-=dot(away,n0)*n0;
+          if(dot(away,away)>1e-6){float a=${f3(LEVEL_MENISCUS_TILT_RAD)}*exp(-dWall/${f3(LEVEL_MENISCUS_RISE_MM)});n=normalize(n0*cos(a)+normalize(away)*sin(a));}}
         float dist=max(length(cameraPosition-vWorld),1.);
         vec3 l=normalize(uLampDir),h=normalize(l+v);
-        float ndl=max(dot(n,l),0.),ndh=max(dot(n,h),0.),vdh=max(dot(v,h),0.);
-        // The lamp's image (poolLampHighlight): a Gaussian spot in the half-vector angle, tone-mapped to a bounded peak.
+        float ndl=max(dot(n0,l),0.),ndh=max(dot(n,h),0.),vdh=max(dot(v,h),0.);
+        // The lamp's image: a Gaussian spot in the half-vector angle, tone-mapped to a bounded peak.
         float a=uRoughness,al=uLampRadius/(2.*dist),a2=a*a+al*al;
         float t=acos(clamp(ndh,-1.,1.)),F=.02+.98*pow(1.-vdh,5.);
         vec3 specular=uPeak*uLampIrradiance/2.1*min(1.,F/.02)*exp(-t*t/a2);
         // The lamp's inverse square at the working distance below the mouth (the wall's law).
         float depth=uMouthSpacing>0.?(uMouthTop-dot(vIndex,uMouthOutward))*uMouthSpacing:0.;
         float shade=${LAMP_DEPTH_GAIN('depth')};
-        vec3 tau,back;float path;marchLiquid(vIndex,clip,uExtinction,${WHOLE_BLOOD_SCATTERING_PER_MM.toFixed(3)},uScatter,tau,back,path);
-        float meniscus=mix(${LEVEL_MENISCUS_SHADE.toFixed(3)},1.,smoothstep(0.,${LEVEL_MENISCUS_MM.toFixed(3)},wallDistance(vIndex)));
+        vec3 tau,back;float path;marchLiquid(vIndex,uExtinction,${f3(WHOLE_BLOOD_SCATTERING_PER_MM)},uScatter,tau,back,path);
         vec3 body=meniscus*shade*uLampIrradiance*ndl*back*(1.-F)/3.14159265;
         float Fv=.02+.98*pow(1.-abs(dot(n,v)),5.);
-        vec3 surround=vec3(shade*uSurround*Fv);
-        gl_FragColor=vec4(shade*specular*meniscus+body+surround,1.);
+        // What the surface mirrors: the corridor and the microscope, and next to the wall the dark wall itself.
+        vec3 mirror=mix(vec3(${LEVEL_WALL_MIRROR.map(f3).join(',')}),vec3(uSurround),smoothstep(0.,${f3(LEVEL_WALL_MIRROR_MM)},dWall));
+        vec3 surround=shade*mirror*Fv;
+        gl_FragColor=vec4((shade*specular+body+surround)*edgeWeight(vIndex),1.);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`});

@@ -3,7 +3,7 @@
 //
 //   RESSECTIONLAB_REQUIRE_WARM_OPEN=1 RESSECTIONLAB_REHEARSAL_TIMING=1 RESSECTIONLAB_SOURCE_SURFACE_DIRS=ASSET_FOLDER \
 //   electron desktop/electron/verify-live-practice.cjs PACKAGE OUTPUT --stepping legacy|r2-20|r2-40 --size 1440x900 [--removal-field] [--stills] [--allow-fallback]
-//     [--loop] [--hold-ms 2000] [--cusa-settings] [--fluid-law] [--cavity-camera] [--frames] [--cpu-profile]
+//     [--loop] [--hold-ms 2000] [--cusa-settings] [--fluid-law] [--cavity-camera] [--tip-camera 12] [--frames] [--cpu-profile]
 //
 // --loop: each held control runs as a live simulation loop (surgical_live_loop; the 'Live simulation loop' option of
 // the hold controls) instead of one request per 0.1 s tick. --hold-ms: every hold is a timed press and release
@@ -56,6 +56,11 @@ const fluidLaw = argv.includes('--fluid-law');
 // --cavity-camera: the microscope is focused on the resection cavity (production focus controls) before the holds,
 // so stills and frames show the cavity, not the dural edge.
 const cavityCamera = argv.includes('--cavity-camera');
+// --tip-camera FIELD_MM: before the held CUSA strokes the microscope is focused on the CUSA tip (its accepted slot
+// position) with a FIELD_MM field, tilted 30 degrees (azimuth 75) so the wall in front of the tip is seen; after the
+// strokes a wide still (34 mm field, same focus) gives the context. Frames and hold summaries carry the recorded
+// removal (removal-field sub-samples, removed cells) and the law-2 liquid levels of the state shown.
+const tipCamera = option('--tip-camera') === undefined ? null : Number(option('--tip-camera'));
 // --frames: a still of the operative pane about every 200 ms during the CUSA holds (and 600 ms after release),
 // OUTPUT/frames/<kind>-<n>.png; capture costs renderer time, so measure without it.
 const frames = argv.includes('--frames');
@@ -74,7 +79,7 @@ assert(!fs.existsSync(paper), 'Choose a fresh output directory');
 const main = path.join(__dirname, 'main.cjs');
 const sidecar = observeSidecar(main);
 const hashFile = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-const report = {schema: 'resectionlab.live-practice-measurement.v1', stepping, removalField, fluidLaw, cavityCamera, loop: loopMode, holdMs, cusaSettings, viewport: [width, height], source,
+const report = {schema: 'resectionlab.live-practice-measurement.v1', stepping, removalField, fluidLaw, cavityCamera, tipCamera, loop: loopMode, holdMs, cusaSettings, viewport: [width, height], source,
   sourceSha256: hashFile(source), windowShown: false, provenance: 'Resumed from a saved state, not replay-verified',
   machine: {model: os.cpus()[0].model, totalGiB: os.totalmem() / 2 ** 30, os: os.release()},
   rendererAssets: Object.fromEntries(fs.readdirSync(path.join(root, 'desktop/dist/assets')).filter(n => n.endsWith('.js'))
@@ -233,7 +238,8 @@ app.on('browser-window-created', (_, win) => {
           const image = await wc.capturePage(crop, {stayHidden: true, stayAwake: true});
           const file = `${kind}-${String(i).padStart(2, '0')}.png`;
           fs.writeFileSync(path.join(dir, file), image.toPNG());
-          rows.push({file, at, stateId, deferredPending: await js(`document.querySelector('[data-accepted-tools]')?.dataset.deferredPending??null`)});
+          rows.push({file, at, stateId, deferredPending: await js(`document.querySelector('[data-accepted-tools]')?.dataset.deferredPending??null`),
+            recorded: await js(`JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.recordedRemoval??'null')`)});
           await delay(200);
         }
         return rows;
@@ -243,6 +249,7 @@ app.on('browser-window-created', (_, win) => {
       await wait(() => js('!!window.practicePerformance.input?.trusted'), label + ' press', 10000);
       const pressed = await js('window.practicePerformance.input.trusted');
       await js('window.lastTrustedPointerUp=null');
+      const recordedBefore = await js(`JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.recordedRemoval??'null')`);
       const until_ = performance.now() + (holdMs ?? 2000);
       while (performance.now() < until_ && await js("document.querySelector('[data-practice-hold]')?.dataset.practiceHold!=='idle'")) await delay(20);
       await send('dispatchMouseEvent', {type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1, x: p.x, y: p.y});
@@ -254,7 +261,8 @@ app.on('browser-window-created', (_, win) => {
       if (frameRun) { await delay(200); framesStop = true; (report.frames ??= {})[kind] = await frameRun; }
       const rendering = orbitRun ? await orbitRun : null;
       if (cpuProfile) fs.writeFileSync(path.join(output, `profile-${kind}.cpuprofile`), JSON.stringify((await wc.debugger.sendCommand('Profiler.stop')).profile));
-      const summary = {kind, label, orbit, loop: loopMode, pressedAt: pressed.at, releasedAt: released?.at ?? null, rendering, rows: [], shown: []};
+      const summary = {kind, label, orbit, loop: loopMode, pressedAt: pressed.at, releasedAt: released?.at ?? null, rendering, rows: [], shown: [], recordedBefore,
+        recordedAfter: await js(`JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.recordedRemoval??'null')`)};
       if (loopMode) {
         const run = report.loops[loopMark], events = await liveEvents();
         const shown = events.filter(e => e.type === 'state' && e.loopId === run.requestId);
@@ -513,9 +521,38 @@ app.on('browser-window-created', (_, win) => {
         });
       }
       await act('activate', 'Activate tool', async () => { await number('Action duration', .1); });
+      const focusOn = async (focus, fieldMm, angle) => {
+        const setv = (name, value) => js(`(()=>{const el=document.querySelector(${q('[aria-label="' + name + '"]')});if(!el)throw Error('Missing '+${q(name)});
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,${q(String(value))});
+          el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+        const paint = () => js('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
+        await setv('Viewing angle', 0); await setv('Angle direction', 45); await setv('Working distance', 160); await setv('Field / magnification', fieldMm);
+        for (const [i, axis] of ['R', 'A', 'S'].entries()) { await setv('Microscope focus ' + axis, focus[i]); await paint(); }
+        await js(`(()=>{const b=[...document.querySelectorAll('button')].find(el=>el.textContent.trim()==='Apply microscope focus'||el.getAttribute('aria-label')==='Apply microscope focus');if(!b)throw Error('Missing focus control');b.click();})()`);
+        await setv('Angle direction', 75); await paint();
+        for (let a = 1; a <= angle; a++) { await setv('Viewing angle', a); await paint(); }
+        await paint(); await delay(500);
+      };
+      let tipFocus = null;
+      if (tipCamera) {
+        const tools = await js(`JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'{}')`);
+        tipFocus = tools.right?.position ?? null;
+        assert(Array.isArray(tipFocus) && tipFocus.length === 3, 'No accepted CUSA tip position');
+        report.tipFocus = tipFocus;
+        await focusOn(tipFocus, tipCamera, 30);
+        report.camera = await js(`JSON.parse(document.querySelector('[data-accepted-tools]').dataset.opticalCamera??'null')`);
+      }
       await holdControls();
       await hold('held-cusa-advance', 'Hold to advance', heldTicks);
       await hold('held-cusa-apply', 'Hold to apply', heldTicks);
+      if (tipCamera) {
+        // The wide context still at the same focus.
+        await focusOn(tipFocus, 34, 30);
+        const pane = await js(`document.querySelector('[data-accepted-tools]').getBoundingClientRect().toJSON()`);
+        const image = await wc.capturePage({x: Math.ceil(pane.x), y: Math.ceil(pane.y), width: Math.floor(pane.width), height: Math.floor(pane.height)}, {stayHidden: true, stayAwake: true});
+        fs.mkdirSync(path.join(output, 'frames'), {recursive: true});
+        fs.writeFileSync(path.join(output, 'frames', 'wide-after.png'), image.toPNG());
+      }
       await press('Jog and commit');
       await act('deactivate', 'Deactivate tool', async () => { await number('Action duration', .1); });
       await act('withdraw', 'Withdraw tool', async () => { await number('Action duration', 1); });
