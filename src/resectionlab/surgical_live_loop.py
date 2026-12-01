@@ -383,8 +383,7 @@ class LiveLoop:
         """Record the newest input (``intent`` None is a release), an acknowledgement, or a stop request."""
         checked = validate_intent(intent) if intent is not ... else ...
         with self._cond:
-            if ack is not None and ack != self._display_token:
-                return False
+            matching_ack = ack is not None and ack == self._display_token
             if checked is not ... and checked is not None and checked['kind'] == 'grip' and self._grip_slot is None:
                 return False
             if self._steer_slot is not None and checked is not ...:
@@ -404,7 +403,7 @@ class LiveLoop:
                 self._intent = checked
                 if checked is not None and self._grip_slot is not None and self.real_time:
                     self._grip_deadline = self.clock() + GRIP_LEASE_S
-            if ack is not None:
+            if matching_ack:
                 self._display_token = None
             if stop is not None:
                 stop = str(stop)[:200]
@@ -413,8 +412,11 @@ class LiveLoop:
                 # The desktop uses this soft stop only if its sequenced release could not be delivered.
                 if stop != HOLD_RELEASED and self._display_stop is None:
                     self._display_stop = stop
-            self._cond.notify_all()
-        return True
+            # A stale display token has no effect on delivery or on valid physical input in the same message.
+            accepted = ack is None or matching_ack or seq is not None or checked is not ... or stop is not None
+            if accepted:
+                self._cond.notify_all()
+        return accepted
 
     def stop(self, reason):
         self.post(stop=reason)

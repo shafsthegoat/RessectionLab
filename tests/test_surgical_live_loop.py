@@ -428,7 +428,7 @@ def test_steer_mailbox_cannot_change_hands_or_rearm_after_a_release():
     assert not loop.post(seq=2, intent=initial)
     assert loop.post(seq=3, intent=None)
     assert not loop.post(seq=4, intent=initial)
-    assert loop.post(ack='end')
+    assert not loop.post(ack='unsent')
 
 
 def test_a_stale_release_cannot_stop_newer_input_and_a_current_release_ends_pacing(realism_package, tmp_path):
@@ -641,7 +641,8 @@ def test_stationary_grip_records_release_when_live_input_stops(grip_client, monk
     assert live_loop._neutral_grip(engine, 'left') and client.held['view']['stateId'] == engine.state_id
 
 
-@pytest.mark.parametrize('mode', ['release', 'release-fallback', 'timeout', 'terminal-timeout', 'unload', 'cancel-during-drain'])
+@pytest.mark.parametrize('mode', ['release', 'release-with-stale-ack', 'release-fallback', 'timeout', 'terminal-timeout',
+                                  'unload', 'cancel-during-drain'])
 def test_grip_neutralizes_before_ordered_terminal_display_drain(grip_client, monkeypatch, mode):
     client = grip_client
     held = client.held
@@ -656,11 +657,11 @@ def test_grip_neutralizes_before_ordered_terminal_display_drain(grip_client, mon
         display.emit(payload)
         if payload['operation'] == 'activate':
             if mode == 'unload':
-                loop.stop('Practice closed')
+                assert loop.post(stop='Practice closed', ack='stale')
             elif mode in ('release-fallback', 'cancel-during-drain'):
                 assert loop.post(stop=live_loop.HOLD_RELEASED)
             else:
-                assert loop.post(seq=2, intent=None)
+                assert loop.post(seq=2, intent=None, ack='stale' if mode == 'release-with-stale-ack' else None)
         else:
             assert waits and waits[0] > 3.
             assert not loop.post(ack=display.shown[0]['reply']['viewToken'])  # Late duplicate of the earlier frame.
@@ -694,7 +695,7 @@ def test_grip_neutralizes_before_ordered_terminal_display_drain(grip_client, mon
     assert [row['operation'] for row in summary['quanta']] == ['activate', 'deactivate']
     receipt = summary['display']
     assert receipt['ackTimeoutSeconds'] == live_loop.FINAL_ACK_WAIT_S
-    if mode in ('release', 'release-fallback'):
+    if mode in ('release', 'release-with-stale-ack', 'release-fallback'):
         assert waits == [6.5] and len(display.shown) == 2
         assert receipt['status'] == 'acknowledged' and receipt['reason'] is None and receipt['pending'] is None
         assert client.held['view']['stateId'] == summary['stateId']
