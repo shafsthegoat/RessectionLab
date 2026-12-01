@@ -37,7 +37,7 @@ function pairTrustedInputEffects(run, stroke) {
     const previousTarget = stroke.revisions.findLast(r => r.at < began)?.intent?.target?.position ?? preInput.position;
     const requested = q => {
       if (event.name === 'advance') return shaft;
-      if (event.name === 'reverse') return shaft.map(value => -value);
+      if (event.name === 'reverse' || event.name.startsWith('grip-withdraw-')) return shaft.map(value => -value);
       return vectorDifference(bySeq.get(`${q.loopId}:${q.inputSeq}`).intent.target.position, previousTarget);
     };
     const reflectsInput = (row, before) => {
@@ -85,6 +85,8 @@ function summarizeManipulation(run) {
           gpuMs: stat(row.rendering.gpuMs), frameIntervalMs: stat(row.rendering.frameIntervalsMs)},
         physics: row.physics, motion: row.motion, delivery: row.delivery, effect: row.effect,
         ...(row.grip ? {grip: row.grip} : {}),
+        ...(row.withdrawal ? {withdrawal: row.withdrawal} : {}),
+        ...(row.endpointRecoveries?.length ? {endpointRecoveries: row.endpointRecoveries} : {}),
         terminal: row.terminal, endedBeforeRelease: row.endedBeforeRelease,
         timingMs: row.timing && Object.fromEntries(Object.entries(row.timing).map(([stage, durations]) => [stage, stat(durations)])),
         gates: {matchedInputP95Under100Ms: input.n > 0 && !unmeasuredEffects.length && row.inputs.length === row.commanded.length && input.p95 < 100,

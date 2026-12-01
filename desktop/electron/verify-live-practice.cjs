@@ -47,7 +47,7 @@ const heldTicks = Number(option('--held-ticks') ?? 8);
 const removalField = argv.includes('--removal-field');
 // The measurement is of the production source-surface scene; the 1 mm cell fallback is measured only when asked.
 const allowFallback = argv.includes('--allow-fallback');
-// --cpu-profile: a renderer CPU profile (Chrome DevTools protocol) of each held sequence, OUTPUT/profile-<kind>.cpuprofile.
+// --cpu-profile: a renderer CPU profile (Chrome DevTools protocol) of each held sequence or continuous gesture. Continuous profiles use profile-steer-<kind>.cpuprofile.
 const cpuProfile = argv.includes('--cpu-profile');
 const loopMode = argv.includes('--loop');
 const holdMs = option('--hold-ms') === undefined ? null : Number(option('--hold-ms'));
@@ -81,10 +81,13 @@ const continuous = argv.includes('--continuous');
 // data-frozen-state so the renderer handle is reachable, as in the frozen studio; use it on a run that is not measured).
 const wallProbe = argv.includes('--wall-probe');
 // --grip-plan starts from a separately prepared checkpoint with inactive Frazier in contact. The plan supplies
-// {slot, camera:{focus, fieldMm, angle, azimuth}}. G engages suction and one wheel notch withdraws the held tip.
+// {slot, camera:{focus, fieldMm, angle, azimuth}, heldSourceCell?, withdrawNotches?}. G engages suction and each
+// trusted wheel notch withdraws the held tip by 0.25 mm. The default is one notch.
 const gripPlan = option('--grip-plan') !== undefined;
 const planPath = option(gripPlan ? '--grip-plan' : '--plan');
 const plan = planPath === undefined ? null : JSON.parse(fs.readFileSync(planPath, 'utf8'));
+const withdrawNotches = gripPlan ? plan?.withdrawNotches ?? 1 : 1;
+const heldSourceCell = gripPlan ? plan?.heldSourceCell ?? null : null;
 assert(!loopMode || stepping !== 'legacy', 'The live loop needs stepping revision 2');
 assert(holdMs === null || (Number.isFinite(holdMs) && holdMs >= 200 && holdMs <= 7500), 'Use --hold-ms between 200 and 7500');
 assert(['legacy', 'r2-20', 'r2-40'].includes(stepping), 'Choose --stepping legacy, r2-20 or r2-40');
@@ -93,6 +96,10 @@ assert(!fluidLaw || stepping !== 'legacy', 'Fluid law 2 needs stepping revision 
 assert(Number.isInteger(width) && Number.isInteger(height), 'Use --size WIDTHxHEIGHT');
 assert(!gripPlan || (continuous && !option('--plan') && ['left', 'right'].includes(plan?.slot) && plan.camera),
   '--grip-plan requires --continuous, a hand, and a microscope camera');
+assert(Number.isInteger(withdrawNotches) && withdrawNotches >= 1 && withdrawNotches <= 4,
+  'Set withdrawNotches to one through four');
+assert(heldSourceCell === null || (Number.isSafeInteger(heldSourceCell) && heldSourceCell >= 0),
+  'heldSourceCell must be a nonnegative source cell index');
 assert(!continuous || (plan && stepping !== 'legacy' && (removalField || gripPlan)),
   '--continuous requires revision 2 and either --plan with --removal-field or --grip-plan');
 assert(Number.isFinite(frameMs) && frameMs >= 40, 'Use --frame-ms of at least 40');
@@ -128,9 +135,10 @@ const dot = (a, b) => a.reduce((sum, n, i) => sum + n * b[i], 0);
 const liquidVolume = record => record?.liquid?.reduce((sum, row) => sum + row[2], 0) ?? null;
 const recordedDifference = (after, before) => Number.isFinite(before) && Number.isFinite(after) ? after - before : null;
 
-function gripDisplacement(before, after) {
+function gripDisplacement(before, after, owner = null) {
   const initial = new Map(before.cells.map((cell, i) => [cell, before.deformationMm[i]]));
   const positions = after.cells.flatMap((cell, i) => {
+    if (owner !== null && cell !== owner) return [];
     const beforeMm = initial.get(cell), afterMm = after.deformationMm[i];
     if (!beforeMm || !afterMm) return [];
     const displacement = difference(afterMm, beforeMm);
@@ -139,12 +147,34 @@ function gripDisplacement(before, after) {
   return positions.sort((a, b) => b.changeMm - a.changeMm)[0] ?? null;
 }
 
+function fencedWithdrawal(events, displayed, trace, complete, {slot, start, shaft, loopId, afterQuantum, owners, minimumMm}) {
+  for (const event of events) {
+    if (event.type !== 'state' || event.loopId !== loopId || event.quantum <= afterQuantum ||
+        event.status === 'rejected' || event.operation !== 'move' || !event.grip?.active ||
+        !event.grip.cells.some(cell => owners.includes(cell))) continue;
+    const frame = displayed.find(row => row.stateId === event.stateId);
+    const proof = frame && complete(trace, {at: event.receivedAt}, frame.source, event.stateId);
+    const tool = proof && displayed.find(row => row.serial === proof.frame.serial)?.tools?.[slot];
+    if (!tool) continue;
+    const pulledMm = shaft.reduce((sum, direction, axis) => sum + direction * (start[axis] - tool.position[axis]), 0);
+    if (pulledMm >= minimumMm) return {event, pulledMm, tool};
+  }
+  return null;
+}
+
 function steeringMeasurements(run, loops, evidence, toRenderer) {
-  const revisions = [], shown = [], quanta = [], submitted = [];
+  const revisions = [], shown = [], quanta = [], submitted = [], endpointRecoveries = [];
   const framesBySerial = new Map(evidence.frames.map(frame => [frame.serial, frame]));
   for (const loop of loops) {
     const loopId = loop.requestId, source = loop.request.caseHash;
     const events = evidence.events.filter(e => e.loopId === loopId);
+    const recoveryByState = new Map();
+    for (const event of events.filter(e => e.type === 'endpoint-inspect')) {
+      recoveryByState.set(event.stateId, Math.min(recoveryByState.get(event.stateId) ?? Infinity, event.handedAt));
+      const recovered = findCompletion(evidence, {at: event.handedAt}, source, event.stateId);
+      endpointRecoveries.push({loopId, stateId: event.stateId, receivedAt: event.receivedAt, handedAt: event.handedAt,
+        fenceAt: recovered?.fence.at ?? null, serial: recovered?.frame.serial ?? null});
+    }
     const inputs = [{seq: loop.request.seq, intent: loop.intent}, ...report.liveInputs.filter(r => r.loopId === loopId)];
     const inputBySeq = new Map(inputs.map(r => [r.seq, r]));
     for (const event of events.filter(e => e.type === 'input')) {
@@ -154,20 +184,25 @@ function steeringMeasurements(run, loops, evidence, toRenderer) {
     quanta.push(...loop.quanta.map(r => ({...r, loopId})));
     for (const row of loop.shown) {
       const received = events.find(e => e.type === 'state' && e.quantum === row.quantum && e.stateId === row.stateId);
+      const acknowledgement = events.find(e => e.type === 'ack' && e.quantum === row.quantum && e.stateId === row.stateId);
       const sampledAt = toRenderer(row.startEpochMs);
-      const done = findCompletion(evidence, {at: received?.receivedAt ?? sampledAt}, source, row.stateId);
+      // A recovered full inspection can publish the very same accepted state ID. The stream
+      // owns only a publication before that handoff, even while both results are in the trace.
+      const inspectedAt = recoveryByState.get(row.stateId) ?? Infinity;
+      const done = findCompletion(evidence, {at: received?.receivedAt ?? sampledAt}, source, row.stateId, inspectedAt);
       const display = done && evidence.displayed.find(s => s.serial === done.frame.serial && s.stateId === row.stateId && s.source === source);
       const drain = evidence.deferred.find(event => event.states?.some(state => state.stateId === row.stateId));
       const deferred = drain?.states.find(state => state.stateId === row.stateId);
       const settled = display?.deferredPending === '0' ? done.fence : display && drain && evidence.fences.find(fence => {
         const frame = framesBySerial.get(fence.serial);
-        return frame?.submittedAt >= drain.drainedAt && !fence.preview && fence.completed && fence.source === source &&
+        return frame?.submittedAt >= drain.drainedAt && fence.at < inspectedAt && !fence.preview && fence.completed && fence.source === source &&
           fence.stateId === row.stateId && frame.displayIdentity === done.frame.displayIdentity;
       });
       shown.push({...row, loopId, sampledAt, receivedAt: received?.receivedAt ?? null, receivedByRenderer: !!received,
         fenceAt: done?.fence.at ?? null, serial: done?.frame.serial ?? null, recorded: display?.recorded ?? null,
         tool: display?.tools?.[run.slot] ?? null, deferredPending: display?.deferredPending ?? null,
         deferred: deferred ? {...deferred, drainedAt: drain.drainedAt} : null, settledFieldFenceAt: settled?.at ?? null,
+        ...(acknowledgement ? {acknowledgedAt: acknowledgement.at} : {}),
         ...(run.kind === 'grip' ? {grip: received?.grip ?? null, camera: display?.camera ?? null} : {})});
     }
   }
@@ -181,7 +216,8 @@ function steeringMeasurements(run, loops, evidence, toRenderer) {
     cursor = index + 1;
   }
   const inputs = trusted.map((input, i) => {
-    const isMotion = input.name.startsWith('drag-') || input.name === 'advance' || input.name === 'reverse';
+    const isMotion = input.name.startsWith('drag-') || input.name.startsWith('grip-withdraw-') ||
+      input.name === 'advance' || input.name === 'reverse';
     const operation = input.name === 'act' ? 'apply' : input.name === 'grip-activate' ? 'activate' : isMotion ? 'move' : null;
     if (!operation) return {...input, inputToVisibleMs: null};
     const following = trusted[i + 1]?.eventAt ?? Infinity;
@@ -227,7 +263,7 @@ function steeringMeasurements(run, loops, evidence, toRenderer) {
     const acquired = shown.find(row => row.fenceAt !== null && row.grip?.active && row.grip.cells.length > 0);
     const moves = acquired ? shown.filter(row => row.fenceAt > acquired.fenceAt && row.grip?.active &&
       quanta.some(step => step.loopId === row.loopId && step.quantum === row.quantum && step.operation === 'move' && step.status !== 'rejected')) : [];
-    const measured = moves.map(row => ({row, evidence: gripDisplacement(acquired.grip, row.grip)}))
+    const measured = moves.map(row => ({row, evidence: gripDisplacement(acquired.grip, row.grip, heldSourceCell)}))
       .filter(row => row.evidence !== null).sort((a, b) => b.evidence.changeMm - a.evidence.changeMm)[0];
     const terminal = loops.at(-1);
     const release = stateFenced?.grip;
@@ -246,7 +282,12 @@ function steeringMeasurements(run, loops, evidence, toRenderer) {
   }
   return {inputs, missingTrusted, revisions, shown, loopIds: loops.map(l => l.requestId),
     endedBeforeRelease: !!endEvent && Number.isFinite(end) && endEvent.at < end,
-    terminal: loops.map(loop => ({reason: loop.reason, status: loop.outcome?.status, engineReason: loop.outcome?.reason})),
+    terminal: loops.map(loop => {
+      const ended = evidence.events.find(event => event.type === 'end' && event.loopId === loop.requestId);
+      return {reason: loop.reason, status: loop.outcome?.status, engineReason: loop.outcome?.reason,
+        ...(loop.display ? {display: loop.display, recoveryRequested: ended?.recoveryRequested ?? null} : {})};
+    }),
+    ...(endpointRecoveries.length ? {endpointRecoveries} : {}),
     motion: {quanta: quanta.length, moves: quanta.filter(r => r.operation === 'move' && r.status !== 'rejected').length,
       applications: quanta.filter(r => r.operation === 'apply' && r.status !== 'rejected').length,
       stops: quanta.filter(r => r.stop).map(r => ({quantum: r.quantum, status: r.status, reason: r.stop}))},
@@ -309,7 +350,7 @@ ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
     report.loops.push({requestId: request?.requestId, started, received: wall(), intent: request?.intent, request: request ?? null, reason: result?.reason ?? null,
       stateId: result?.stateId ?? null, outcome: result?.outcome ?? null, quantumSeconds: result?.quantumSeconds, wallSeconds: result?.wallSeconds,
       simulatedSeconds: result?.simulatedSeconds, worldTicks: result?.worldTicks, quanta: result?.quanta ?? [], shown: result?.shown ?? [],
-      idle: result?.idle ?? [], gripNeutralized: result?.gripNeutralized});
+      idle: result?.idle ?? [], gripNeutralized: result?.gripNeutralized, ...(result?.display ? {display: result.display} : {})});
   return result;
 });
 const scratchParent = option('--scratch') ? path.resolve(option('--scratch')) : continuous ? output : os.tmpdir();
@@ -339,6 +380,17 @@ app.on('browser-window-created', (_, win) => {
       e.getAttribute('aria-label')===${q(name)}||(e.matches('button,summary')&&(e.textContent.trim()===${q(name)}
       ||e.querySelector('strong')?.textContent.trim()===${q(name)})))`;
     const send = (method, payload) => wc.debugger.sendCommand('Input.' + method, payload);
+    const startCpuProfile = async () => {
+      await wc.debugger.sendCommand('Profiler.enable');
+      await wc.debugger.sendCommand('Profiler.setSamplingInterval', {interval: 500});
+      await wc.debugger.sendCommand('Profiler.start');
+    };
+    const saveCpuProfile = async name => {
+      const {profile} = await wc.debugger.sendCommand('Profiler.stop');
+      const file = `profile-${name}.cpuprofile`;
+      fs.writeFileSync(path.join(output, file), JSON.stringify(profile));
+      return file;
+    };
     const point = async expr => {
       await until(`!!(${expr}) && !(${expr}).matches(':disabled')`, 180000);
       for (;;) {
@@ -426,7 +478,7 @@ app.on('browser-window-created', (_, win) => {
       await js(`window.practicePerformance.input={expected:'pointerdown',label:${q(label)}};window.liveLoopEvents=[];null`);
       const mark = receipts.length, loopMark = report.loops.length;
       let orbitRun = null, frameRun = null, framesStop = false;
-      if (cpuProfile) { await wc.debugger.sendCommand('Profiler.enable'); await wc.debugger.sendCommand('Profiler.setSamplingInterval', {interval: 500}); await wc.debugger.sendCommand('Profiler.start'); }
+      if (cpuProfile) await startCpuProfile();
       if (orbit) orbitRun = js(orbitScript(360));
       if (frames && /cusa/.test(kind)) frameRun = (async () => {
         const t0 = performance.now();
@@ -467,7 +519,7 @@ app.on('browser-window-created', (_, win) => {
       await delay(400);
       if (frameRun) { await delay(200); framesStop = true; (report.frames ??= {})[kind] = await frameRun; }
       const rendering = orbitRun ? await orbitRun : null;
-      if (cpuProfile) fs.writeFileSync(path.join(output, `profile-${kind}.cpuprofile`), JSON.stringify((await wc.debugger.sendCommand('Profiler.stop')).profile));
+      if (cpuProfile) await saveCpuProfile(kind);
       const summary = {kind, label, orbit, loop: loopMode, pressedAt: pressed.at, releasedAt: released?.at ?? null, rendering, rows: [], shown: [], recordedBefore,
         recordedAfter: await js(`JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.recordedRemoval??'null')`)};
       if (loopMode) {
@@ -529,7 +581,7 @@ app.on('browser-window-created', (_, win) => {
       const p = await point(byName(label));
       await js(`window.practicePerformance.input={expected:'pointerdown',label:${q(label)}};null`);
       const mark = receipts.length;
-      if (cpuProfile) { await wc.debugger.sendCommand('Profiler.enable'); await wc.debugger.sendCommand('Profiler.setSamplingInterval', {interval: 500}); await wc.debugger.sendCommand('Profiler.start'); }
+      if (cpuProfile) await startCpuProfile();
       let orbitRun = null;
       if (orbit) orbitRun = js(orbitScript(360));
       await send('dispatchMouseEvent', {type: 'mouseMoved', x: p.x, y: p.y});
@@ -546,7 +598,7 @@ app.on('browser-window-created', (_, win) => {
       await wait(() => js("document.querySelector('[data-practice-hold]')?.dataset.practiceHold!=='active'"), label + ' release', 300000).catch(() => {});
       await delay(400);
       const rendering = orbitRun ? await orbitRun : null;
-      if (cpuProfile) fs.writeFileSync(path.join(output, `profile-${kind}.cpuprofile`), JSON.stringify((await wc.debugger.sendCommand('Profiler.stop')).profile));
+      if (cpuProfile) await saveCpuProfile(kind);
       const input = await js('window.practicePerformance.input?.trusted');
       const rows = [];
       let skipped = 0;
@@ -722,23 +774,74 @@ app.on('browser-window-created', (_, win) => {
       const mark = report.loops.length;
       let recording = captureGesture;
       const filmRun = captureGesture ? film(kind, crop, () => recording) : null;
+      let profiling = false;
       try {
+        if (cpuProfile) {
+          await wc.debugger.sendCommand('Performance.enable');
+          const {metrics} = await wc.debugger.sendCommand('Performance.getMetrics');
+          // CDP sample times use monotonic microseconds. DOM event timestamps
+          // in this receipt are milliseconds since the renderer's navigation.
+          run.profileNavigationStartS = metrics.find(metric => metric.name === 'NavigationStart')?.value;
+          await startCpuProfile();
+          profiling = true;
+        }
         await send('dispatchMouseEvent', {type: 'mouseMoved', x: p.x, y: p.y});
         if (kind === 'grip') {
-          const held = () => js(`window.liveLoopEvents.filter(e=>e.type==='state'&&e.grip?.active&&e.grip.cells.length>0)`);
+          const held = () => js(`window.liveLoopEvents.filter(e=>e.type==='state'&&e.grip?.active&&e.grip.cells.length>0&&
+            (${q(heldSourceCell)}===null||e.grip.cells.includes(${q(heldSourceCell)})))`);
           await keyEvent('grip-activate', 'KeyG', true);
           try {
             const acquired = await wait(async () => (await held()).length > 0, 'held suction tissue', 10000).then(() => true, () => false);
             if (acquired) {
               const before = (await held()).at(-1);
               if (frames || stills) run.acquiredStill = await operativeCapture('grip-acquired.png', crop);
-              await dispatch({name: 'reverse', type: 'wheel', x: p.x}, 'dispatchMouseEvent',
-                {type: 'mouseWheel', x: p.x, y: p.y, deltaX: 0, deltaY: 120});
               let moved;
-              await wait(async () => (moved = (await held()).find(e => e.quantum > before.quantum && e.operation === 'move' &&
-                (gripDisplacement(before.grip, e.grip)?.changeMm ?? 0) > 1e-4)), 'held-source displacement', 12000).catch(() => {});
+              const wheel = name => dispatch({name, type: 'wheel', x: p.x}, 'dispatchMouseEvent',
+                {type: 'mouseWheel', x: p.x, y: p.y, deltaX: 0, deltaY: 120});
+              if (withdrawNotches === 1) {
+                await wheel('reverse');
+                await wait(async () => (moved = (await held()).find(e => e.quantum > before.quantum && e.operation === 'move' &&
+                  (gripDisplacement(before.grip, e.grip, heldSourceCell)?.changeMm ?? 0) > 1e-4)), 'held-source displacement', 12000).catch(() => {});
+              } else {
+                const start = (await snapshot()).tools[slot];
+                const [x, y, z, w] = start.quaternion;
+                const shaft = [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)];
+                run.withdrawal = {requestedNotches: withdrawNotches, reached: []};
+                let afterQuantum = before.quantum;
+                for (let notch = 1; notch <= withdrawNotches; notch++) {
+                  const name = `grip-withdraw-${notch}`;
+                  await wheel(name);
+                  const owners = heldSourceCell === null ? before.grip.cells : [heldSourceCell];
+                  const progress = {slot, start: start.position, shaft, loopId: before.loopId, afterQuantum, owners,
+                    minimumMm: .25 * notch - .005};
+                  let point;
+                  const reached = await wait(async () => (point = await js(`(${fencedWithdrawal.toString()})(window.liveLoopEvents,
+                    window.steeringEvidence.displayed,window.practicePerformance,${findCompletion.toString()},${q(progress)})`)),
+                  `fenced grip withdrawal notch ${notch}`, 12000).then(() => true, () => false);
+                  if (!reached) break;
+                  moved = point.event;
+                  afterQuantum = moved.quantum;
+                  run.withdrawal.reached.push({name, stateId: moved.stateId, pulledMm: point.pulledMm, tool: point.tool});
+                }
+              }
               if ((frames || stills) && moved) {
-                const settled = await ready(moved.stateId, 2000).then(() => true, () => false);
+                let settled = await ready(moved.stateId, 2000).then(() => true, () => false);
+                if (!settled && withdrawNotches > 1) {
+                  const afterQuantum = moved.quantum;
+                  const endTool = run.withdrawal.reached.at(-1).tool;
+                  // The held pose can accrue stationary world ticks before the worker and frame settle.
+                  // Capture only a newer view carrying the same held source at the admitted end of the pull.
+                  settled = await wait(async () => {
+                    const shown = await snapshot();
+                    if (shown.stateId !== shown.panelStateId || shown.deferredPending === '1' ||
+                        JSON.stringify(shown.tools?.[slot]) !== JSON.stringify(endTool)) return false;
+                    const state = (await held()).find(e => e.stateId === shown.stateId && e.quantum >= afterQuantum &&
+                      e.grip.cells.some(cell => moved.grip.cells.includes(cell)));
+                    if (!state) return false;
+                    moved = state;
+                    return true;
+                  }, 'settled held pose', 2000).then(() => true, () => false);
+                }
                 if (settled) {
                   run.loadedStill = await operativeCapture('grip-loaded.png', crop);
                   if (stills) run.loadedApp = await operativeCapture('grip-loaded-app.png');
@@ -779,6 +882,10 @@ app.on('browser-window-created', (_, win) => {
         const id = loops.at(-1).stateId;
         const finalStateShown = id ? await ready(id, 15000).then(() => true, () => false) : false;
         run.finalStateShown = finalStateShown;
+        if (profiling) {
+          profiling = false;
+          run.cpuProfile = await saveCpuProfile('steer-' + kind);
+        }
         run.final = await snapshot();
         const evidence = await js(`(()=>{const trace=window.steeringEvidence;trace.stop();
           const {frames,fences,publications,gpuTimers}=window.practicePerformance;
@@ -790,6 +897,7 @@ app.on('browser-window-created', (_, win) => {
           'subsamples', run.initial.recorded?.subSamples, '->', run.final.recorded?.subSamples);
       } finally {
         recording = false;
+        if (profiling) run.cpuProfile = await saveCpuProfile('steer-' + kind);
         if (filmRun) await filmRun;
         persist();
       }
@@ -820,7 +928,10 @@ app.on('browser-window-created', (_, win) => {
       await js("window.deferredEvents=[];document.addEventListener('anatomy-deferred',e=>{window.deferredEvents.push(e.detail);if(window.deferredEvents.length>4000)window.deferredEvents.shift();});null");
       // Live loop events (use-surgical.ts): shown states, inputs and acknowledgements, renderer clock.
       await js(`window.liveLoopEvents=[];
-        document.addEventListener('surgical-view-delta',e=>{if(e.detail.command==='liveLoop')window.liveLoopEvents.push({type:'state',...e.detail});});
+        document.addEventListener('surgical-view-delta',e=>{
+          if(e.detail.command==='liveLoop')window.liveLoopEvents.push({type:'state',...e.detail});
+          else if(e.detail.command==='liveEndpointInspect')window.liveLoopEvents.push({type:'endpoint-inspect',...e.detail});
+        });
         document.addEventListener('surgical-live-input',e=>window.liveLoopEvents.push({type:'input',...e.detail}));
         document.addEventListener('surgical-live-ack',e=>window.liveLoopEvents.push({type:'ack',...e.detail}));
         document.addEventListener('surgical-live-end',e=>window.liveLoopEvents.push({type:'end',...e.detail}));
@@ -1107,6 +1218,9 @@ app.on('browser-window-created', (_, win) => {
         const grip = report.manipulation[0];
         report.manipulationChecks = {allTrustedControlsObserved: grip.missingTrusted.length === 0,
           tissueHeld: grip.grip.acquiredCells.length > 0,
+          ...(heldSourceCell === null ? {} : {expectedSourceCellHeld: grip.grip.acquiredCells.includes(heldSourceCell)}),
+          ...(withdrawNotches === 1 ? {} : {boundedWithdrawalCompleted: grip.withdrawal?.reached.length === withdrawNotches &&
+            grip.inputs.filter(input => input.name.startsWith('grip-withdraw-') && input.fenceAt !== null).length === withdrawNotches}),
           heldTissueDeformed: (grip.grip.maxHeldCellChange?.changeMm ?? 0) > 1e-4,
           matchingCamera: grip.grip.matchingCamera,
           gripNeutralized: grip.grip.neutralized,
@@ -1129,6 +1243,11 @@ app.on('browser-window-created', (_, win) => {
           allSentStatesFenced: report.manipulation.length > 0 && report.manipulation.every(r => r.delivery.sent > 0 && r.delivery.fenced === r.delivery.sent),
         };
         report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
+      }
+      if (continuous && report.loops.some(loop => loop.display)) {
+        const acknowledged = report.loops.every(loop => loop.display?.status === 'acknowledged');
+        report.manipulationChecks.terminalStreamAcknowledged = acknowledged;
+        report.passed &&= acknowledged;
       }
       report.viewDeltaEvents = await js('window.viewDeltaEvents');
       report.stages = sidecar.stages;

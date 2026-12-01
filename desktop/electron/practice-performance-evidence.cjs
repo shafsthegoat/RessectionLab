@@ -107,9 +107,9 @@ function installPerformanceEvidence() {
     document.addEventListener(type, receive, true);
 }
 
-function findCompletion(trace, input, source, stateId) {
+function findCompletion(trace, input, source, stateId, before = Infinity) {
   const publication = trace.publications.find(item =>
-    item.at >= input.at && item.source === source && item.stateId === stateId && !item.preview);
+    item.at >= input.at && item.at < before && item.source === source && item.stateId === stateId && !item.preview);
   if (!publication) return null;
   const fence = trace.fences.find(item => item.serial === publication.serial &&
     item.stateId === stateId && item.source === source && item.completed &&

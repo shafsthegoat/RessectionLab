@@ -63,3 +63,16 @@ test('the first accepted stationary apply is visible without a pose crossing', (
   assert.equal(result.pairedInputs[0].firstDirectionalStateId, 'state-1');
   assert.equal(result.gates.atLeastRealtimeSimulation, true);
 });
+
+test('a numbered wheel withdrawal resolves the first accepted retreat from a stationary grip', () => {
+  const result = summarize({name: 'grip-withdraw-2', operation: 'move', eventAt: 100}, [
+    {seq: 1, at: 80, target: -.25}, {seq: 2, at: 106, target: -.5},
+  ], [
+    {seq: 1, start: 90, z: -.25, fenceAt: 95},
+    {seq: 2, start: 110, z: -.25, fenceAt: 119},
+    {seq: 2, start: 125, z: -.5, fenceAt: 136},
+  ]);
+  assert.equal(result.pairedInputs[0].name, 'grip-withdraw-2');
+  assert.equal(result.pairedInputs[0].firstDirectionalStateId, 'state-2');
+  assert.equal(result.firstDirectionalInputToVisibleMs.p95, 36);
+});

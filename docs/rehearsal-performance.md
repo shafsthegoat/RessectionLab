@@ -1144,13 +1144,16 @@ separates simulation, input and display:
 - **Display.** A quantum's reply is not built (`surgical_bridge.QuietStep`). When the viewer has admitted the
   last shown state, the desktop acknowledges it. The loop then builds the newest state as a delta against that
   state. Its base engine is an earlier engine of the loop's own lineage (`surgical_view_delta.in_lineage`).
-  States in between are recorded but not shown. At most one state is unacknowledged at a time. A newer state
-  replaces it rather than queueing. The delta is computed directly against the state the desktop holds. So the
+  States in between are recorded. At most one submitted state is unacknowledged at a time. The newest unsent
+  state replaces earlier unsent states. The delta is computed directly against the state the desktop holds. The
   reconstructed view equals the full view of the newest state for any skip pattern, and `changedFields` names
   every field that differs from it. The view is built on the simulation's thread. While the loop is behind real
   time, it sends a new state at most every 0.2 s. The first state that sampled a new input is sent as soon as the
-  desktop is ready. The final state is always sent, after its acknowledgement or a 3 s bound. A stop request
-  sends it at once.
+  desktop is ready. After physics stops, the loop waits up to 12 seconds for an outstanding display
+  acknowledgement before sending a newer endpoint. The endpoint also requires its own acknowledgement.
+  A timeout or interruption records the pending quantum and state ID. The renderer then requests an ordinary
+  full endpoint inspection. The verifier records that handoff and its fence separately, including when the
+  inspected endpoint and the pending streamed state share an ID.
 - **One writer.** The engine is Python and holds the GIL, so a second thread would only interleave. The loop
   therefore runs as one job on the bridge's single numerical worker (`BridgeRuntime._work_live`), and every engine
   read and write happens there. `liveInput` touches only the loop's mailbox. Any other request first stops the
@@ -1535,6 +1538,42 @@ The two `action-oracle.json` receipts independently replayed seven and six live 
 embedded checkpoint. Each matched all six fenced views, including held source indices, projected deformation
 vectors, the released vector and the inactive neutral terminal. The terminal ordinary action is pathless
 deactivation of the owned hand, even when the release revision has no target.
+
+#### Filmed CUSA contact with cut-boundary transport
+
+The declared transport trial used the registered full-head CUSA standoff at action 274 (`0e7adae6…`).
+The Desktop explicitly resumed the saved checkpoint and displayed **Cut boundary transport · revision 1**
+without a duplicate global error. The checked right CUSA shaft and inactive standoff were already in the
+package. Space began ordinary application. Twelve trusted wheel inputs requested 3 mm of axial travel,
+Space-up ended application, and an accepted public move returned the tip to the original standoff.
+
+| Viewport | Saved-state click to admission (s) | Space-down to first effect / settled field (s) | Sent / GPU-fenced | Space-up to settled neutral fence (s) | World ticks per wall s | Simulated s / wall s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1440 × 900 | 108.165 | 7.675 / 7.775 | 16 / 15 | 7.568 | 7.88 | 0.197 |
+| 1050 × 720 | 78.996 | 7.183 / 7.304 | 15 / 15 | 10.746 | 8.22 | 0.205 |
+
+Both cuts removed 715 quarter-grid sub-samples (11.171875 mm³) and cleared five whole cells. The settled
+terminal tip advanced 2.99905 mm at each size and its instrument was inactive. Both arms fenced the 0.75,
+1.50 and 2.25 mm checkpoints before release. The fourth checkpoint reached its 12-second wait limit in
+both arms. The physically reached position belongs to the terminal fence after release. Wide quantum 66
+was accepted and arrived in the renderer at 148,174.7 ms in its navigation clock. It was handed to the
+viewer 0.1 ms later and has no recorded GPU fence. The next 47 captured snapshots still showed quantum 57
+on both the canvas and panel. They next admitted the neutral quantum 72. The raw verifier exited 2 at
+both sizes.
+
+The same accepted tip position, orientation and 12 mm optical camera frame the before and retracted
+stills. Both show the new cavity above and to the right of the instrument after retraction. The diagnostic
+movies decoded at both sizes from 157 and 172 captured frames. Photograph cadence and the two saved-state
+admission times are distinct from the renderer and physics measurements in the quiet late-case workload.
+Both Electron processes reached the end of the APFS profile-cleanup trace.
+
+The movies, matching PNGs, and unchanged `live.json` records are in
+`qc/engine-continuation-20261201/live/declared-cusa-ready/cusa/{1440x900,1050x720}/` on the owner's drive.
+`observed-cusa-evidence.json` in that directory links the matched stills by state and SHA-256 and records
+the unfenced quantum, physical counts and release timings. The declared Frazier trial found no retained
+owner at the previous grip pose. The alternate geometric search produced candidates but stopped before
+submitting them to the public engine guard. This filmed pair establishes CUSA contact and removal under
+the declared law. The separate full-head grip films above use the earlier law.
 
 ### EDEN1277 operative material queries on November 28
 
