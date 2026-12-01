@@ -306,11 +306,15 @@ count and pick:
   (`CAVITY_LAMP_WHITE`): the scene's cyan hemisphere and key lights keep their luminance but not their
   colour there (they had turned cream white matter olive in shadow). Per tissue (weights from
   `cavityTissue.ts`) it has its own albedo (white matter ivory, cortical ribbon pinkish grey-tan and clearly
-  darker, tumour rim greyish pink with a fine capillary blush, a labelled core paler yellowish grey, a cut
+  darker, tumour rim greyish pink, a labelled core paler yellowish grey, a cut
   vessel dark red), broad-lobe roughness, wrapped diffuse falloff with the tint of light scattered through
-  that tissue (glioma the most translucent), and a narrow wet lobe (GGX 0.16, water F0, soft-clipped to a
-  bounded peak) on a micro-relief normal (two octaves, about 0.6 and 0.25 mm, faded where a pixel spans
-  them). Obscurance comes from the cavity field itself (`wallTissueAt`: the share of tissue in two shells
+  that tissue, and a narrow wet lobe (water F0, bounded peak). Fine relief at 0.90 and 0.27 mm is sampled
+  in physical rest space and faded as the pixel footprint grows. Its surface gradient follows the displayed
+  wall and perturbs the wet reflection more than the diffuse lobe. The existing material weights control the
+  relief amplitude, neutral albedo variation and tissue sheen. A recorded blood film sharpens the wet lobe,
+  so a bleeding spot can glint more strongly than the adjoining moist tissue. These are illustrative optical
+  parameters. [Surface gradient bump mapping](https://jcgt.org/published/0009/03/04/).
+  Obscurance comes from the cavity field itself (`wallTissueAt`: the share of tissue in two shells
   of samples on the cavity side), so creases, pits and the wall under the cortical overhang are darker.
   Depth changes the lamp's light only by inverse square at the working distance (`LAMP_WORKING_DISTANCE_MM`
   300, assumed; 15 % at 25 mm): a floor facing the scope stays bright, and N·L, the obscurance and a corridor

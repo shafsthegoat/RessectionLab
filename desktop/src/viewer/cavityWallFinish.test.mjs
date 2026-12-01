@@ -47,16 +47,23 @@ test('the wall lamp light falls with depth by inverse square only and its finish
   material.onBeforeCompile(shader, null);
   assert.equal(shader.vertexShader.match(/attribute float bloodFilm/g).length, 1);
   assert.match(shader.fragmentShader, /smoothstep\(\.3,7\.0,vCavityDepth\)/);
-  // Fine relief on the diffuse normal and, stronger, on the wet lobe's normal.
-  assert.match(shader.fragmentShader, /normal=normalize\(normal\+\.1\*wallRelief\)/);
-  assert.match(shader.fragmentShader, /wetNormal=normalize\(normal\+\.32\*wallRelief\)/);
+  // Fine relief is sampled in physical rest space and differentiated on the displayed surface.
+  assert.match(shader.vertexShader, /vWallRestMm=mat3\(modelMatrix\)\*position/);
+  assert.match(shader.fragmentShader, /wallBand\(vWallRestMm,\.90\).*wallBand\(vWallRestMm\+17\.,\.27\)/);
+  assert.match(shader.fragmentShader, /wallGradient\(normal,-vViewPosition,height\)\*\(1\.-liningCover\)/);
+  assert.match(shader.fragmentShader, /normal=normalize\(normal-\.74\*reliefGradient\)/);
+  assert.match(shader.fragmentShader, /wetNormal=normalize\(normal-1\.25\*reliefGradient\)/);
   // Highlights: per-tissue roughness with a floor, and the specular falling off with depth (to 0.15 by 7 mm).
   assert.match(shader.fragmentShader, /roughnessFactor=max\(/);
   assert.match(shader.fragmentShader, /reflectedLight\.directSpecular\*=\.35\*specDepth/);
   // Depth acts only through the lamp's inverse square at the working distance (about 15 % at 25 mm).
   assert.match(shader.fragmentShader, /float specDepth=\(300\.0\*300\.0\//);
-  // The clearcoat lobe is jittered too (it otherwise uses the flat geometry normal: a square glint).
-  assert.match(shader.fragmentShader, /clearcoatNormal=normalize\(clearcoatNormal\+\.09\*wallRelief\)/);
+  assert.match(shader.fragmentShader, /clearcoatNormal=normalize\(clearcoatNormal-\.74\*reliefGradient\)/);
+  // Unrecorded texture is achromatic. A separately supplied blood film can tighten the wet lobe.
+  assert.match(shader.fragmentShader, /diffuseColor\.rgb\*=1\.\+dot\(wallBands,vec2\(/);
+  assert.doesNotMatch(shader.fragmentShader, /float mottle|,blush=/);
+  assert.match(shader.fragmentShader, /recordedFilm=clamp\(vBlood,0\.,1\.\)\*\(1\.-liningCover\)/);
+  assert.match(shader.fragmentShader, /float a=wetRoughness\*wetRoughness/);
   // Wet parenchyma: wrapped (subsurface-like) falloff with a per-tissue scatter tint, a bounded narrow wet
   // lobe, the lamp's white only (no cyan fill colour), and less light from the mouth on steep walls.
   assert.match(shader.fragmentShader, /wrapGain/);

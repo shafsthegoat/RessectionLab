@@ -233,6 +233,15 @@ Renderer work no longer needs a replay (see
 - **Terraces on the lower wall.** Engine geometry: cells removed whole before the
   removal field was declared (1 mm boxes). Softened by a field-gradient shading
   normal, not removed; declaring the field from first CUSA contact removes them.
+- **Cut-wall finish at the CUSA focus (December 1).** Fine relief follows the displayed wall as the scope moves.
+  The material weights set its amplitude, reflectance and roughness. The removed procedural capillary blush
+  leaves the recorded films and injury marks as the sources of blood tint. Compared with the previous shader,
+  the pale sidewall shows finer neutral detail and the wet reflections read separately from the tissue sheen.
+  The 12 mm and 45° views of frozen action 1,752 at 1440 × 900 and 1050 × 720 have identical position, normal,
+  index, label-weight and tint buffers. All changed pixels lie within the measured wall and projected liquid
+  bounds. A higher threshold for the wall-mask image excludes 11 one-level pixels across both oblique frames.
+  CUSA-view median elapsed GPU queries were 31.1 → 31.2 ms and 31.4 → 30.4 ms, respectively. See the captures,
+  masks and audit at `qc/engine-continuation-20261201/cut-wall/` on the [optional drive](local-storage-ledger.md).
 - **Liquid under the hydrostatic law, finish pass (November 30).** The dark rectangles in the round sulcal
   domes were liquid in whole engine cells outside the removal field (bodies of 1–5 cells), drawn as a plane
   clipped to cell faces and darkened by a march through the cells; a body is now a smooth domain (cells dilated
