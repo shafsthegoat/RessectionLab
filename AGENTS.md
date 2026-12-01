@@ -32,6 +32,15 @@ constraints and evaluation. It is a research prototype, not a medical device.
 - Patient data, models and many receipts live on the owner's optional HDD, not in
   Git. See the [local storage ledger](docs/local-storage-ledger.md). Ordinary
   development must not require that drive; report missing inputs explicitly.
+- An engine performance change must reproduce every recorded state id
+  (`scripts/engine_segment_bench.py` exits 1 on any difference). It must keep
+  the replaced path selectable through `RESECTIONLAB_REFERENCE_PATHS`. A changed
+  physical model is an opt-in, versioned declaration recorded in the state, such
+  as `steppingRevision`, `removalField`, `fluidLawRevision` or a
+  `closureReadiness` revision. Recordings without it must replay unchanged.
+- The primary checkout is shared by several agents. Stage and commit only
+  explicit paths (`git add <paths>`, then check `git diff --cached --stat`).
+  Never stash, switch branches or reset another agent's work.
 
 ## Build and test
 
@@ -41,6 +50,10 @@ constraints and evaluation. It is a research prototype, not a medical device.
 | Desktop | `pnpm --dir desktop install --frozen-lockfile`, `pnpm --dir desktop test`, `pnpm --dir desktop build`, `pnpm --dir desktop start` |
 | Python tests | `.venv/bin/python -m pytest tests/<focused files> -q`; run the subsystem you touched |
 | C++ backend | [C++ acceleration record](docs/cpp-acceleration.md) |
+| Optional world-tick extension | `.venv/bin/python -m resectionlab.build_world_native` builds `_world_cpp` in place. It is git-ignored, and without it the Python reference tick gives the same ids. See [the record](docs/cpp-acceleration.md#native-world-tick-of-stepping-revision-2-_world_cpp-november-30) |
+| Engine state-id oracle | `scripts/engine_segment_bench.py PACKAGE --from source\|checkpoint\|cache …` re-executes recorded actions, times them and fails on any changed state id. Run heavy jobs one at a time through `scripts/dev_job.py`. See the [engine speed handoff](docs/operative-rehearsal-resume.md#engine-speed-handoff) |
+| Verification and warm open | `scripts/segmented_verify.py` and `scripts/bridge_warm_open.py`; see [verifying and reopening](docs/operative-rehearsal-resume.md#verifying-and-reopening-the-recording) |
+| Live practice harness | `desktop/electron/verify-live-practice.cjs` (hidden, `--loop` for the live simulation loop), summarised by `desktop/scripts/summarize-live-practice.mjs`. See the [protocol](docs/rehearsal-performance.md#live-practice-on-a-late-real-head-state-november-30) |
 | Packaging | [Electron packaging](docs/electron-packaging.md), [dependency notices](docs/dependency-notices.md), [dependency locks](docs/dependency-lock-separation.md) |
 | Reproducing reports | [Artifact reproducibility](docs/artifact-reproducibility.md), [rehearsal support scripts](scripts/rehearsal_support/README.md) |
 
@@ -51,6 +64,11 @@ constraints and evaluation. It is a research prototype, not a medical device.
 | `src/resectionlab/surgical_engine.py` | Authoritative engine: actions, tissue state, replay, snapshots |
 | `src/resectionlab/surgical_*.py` | Instruments, physics, planning, cranial/joint search, procedure policy, RL wrapper (`surgical_rl_env.py`) |
 | `src/resectionlab/surgical_native_*.py`, `native_backend.py`, `geometry_native.cpp` | Optional compiled backend and its control layer |
+| `src/resectionlab/surgical_world_clock.py`, `surgical_world_state.py`, `surgical_rollback_journal.py`, `world_native.cpp`, `build_world_native.py` | Opt-in stepping revision 2: the world clock with contact-free flight, the resident world state and its optional native field kernel (`_world_cpp`), and journaled rollback |
+| `src/resectionlab/surgical_removal_field.py`, `surgical_fluid_hydrostatic.py` | Opt-in versioned models: the sub-cell CUSA removal field (`removalFieldV1`) and fluid law revision 2 |
+| `src/resectionlab/reference_paths.py`, `surgical_segmented_verification.py` | Selection of the original implementations for differential runs (`RESECTIONLAB_REFERENCE_PATHS`), and resumable parallel verification sealed into the verified cache |
+| `src/resectionlab/surgical_view_delta.py`, `surgical_live_loop.py` | Live practice: field-level view deltas and the sidecar simulation loop |
+| `src/resectionlab/surgical_action_contract.py`, `surgical_operator_env.py` | One action contract for every controller, and operator-observation episodes with sampled hidden truth |
 | `src/resectionlab/anatomy_*.py`, `patient_*.py`, `scan_*.py` | Scan intake, reconstruction, patient studies |
 | `src/resectionlab/desktop_bridge.py` | Python sidecar entry point used by `desktop/electron/sidecar.cjs` |
 | `src/resectionlab/app/` | Historical Qt prototype; `app/reslice.py` is still used by registration |
@@ -80,7 +98,8 @@ constraints and evaluation. It is a research prototype, not a medical device.
 - [Native patient anatomy workbench](docs/patient-anatomy-workbench.md), [fresh patient reproduction](docs/fresh-patient-reproduction.md)
 - [Interactive patient planning](docs/interactive-patient-planning.md), [research planning](docs/research-planning.md), [neighboring paths panel](docs/neighboring-paths-panel.md)
 - [Rehearsal performance](docs/rehearsal-performance.md), [surgeon rehearsal](docs/surgeon-rehearsal.md), [operative demonstration](docs/operative-demonstration.md)
-- [Operative rehearsal: paused state and how to resume](docs/operative-rehearsal-resume.md): where the real-head rehearsal stopped on November 30, the next engine batch, the engine-speed evidence and the frozen-state renderer workflow
+- [Operative rehearsal: paused state and how to resume](docs/operative-rehearsal-resume.md): where the real-head rehearsal stopped (runs 10 and 11 refused closure), the [exit gates of the real-time work](docs/operative-rehearsal-resume.md#exit-gates-for-the-engine-speed-and-real-time-work-set-november-30-2026), the engine-speed evidence and the frozen-state renderer workflow
+- Real-time engine (November 30): [clean reference-law comparison](docs/rehearsal-performance.md#clean-final-comparison-of-the-reference-law-november-30), [stepping revision 2](docs/surgical-physics-v2.md#stepping-revision-2-world-clock-and-free-flight) and its [measurements](docs/rehearsal-performance.md#stepping-revision-2-a-world-clock-beside-the-motion-clock-november-30), [live practice, view delta, live loop and tiered admission](docs/rehearsal-performance.md#live-practice-on-a-late-real-head-state-november-30), [starting a real-time practice episode](docs/desktop-workflow.md#start-a-real-time-practice-episode-from-a-saved-late-state)
 - [Vascular rendering parity plan](docs/MEDIVIS-PARITY-PLAN.md): phases, gates and measurements for the vessel display work
 - [POC A workbench](docs/poc-a-workbench.md) and [first-release gate ledger](docs/poc-first-gate-ledger.md) (October foundation)
 
@@ -96,12 +115,14 @@ constraints and evaluation. It is a research prototype, not a medical device.
 **Engine, instruments and physics**
 - [Surgical toolbox API](docs/surgical-toolbox-api.md), [environment format](docs/surgical-environment-format.md), [shared guards](docs/shared-surgical-guards.md), [instrument audit](docs/surgeon-tool-audit.md)
 - [Surgical physics V2](docs/surgical-physics-v2.md), [simulator qualification](docs/simulator-qualification.md), [CUSA contact model](docs/cusa-contact-model.md), [bipolar heat](docs/bipolar-thermal.md), [planar blade](docs/planar-blade-maneuver.md)
+- Opt-in models of November 30: [stepping revision 2, resident world state, journaled rollback and forks](docs/surgical-physics-v2.md#stepping-revision-2-world-clock-and-free-flight), [fluid law revision 2](docs/surgical-physics-v2.md#fluid-law-revision-2-hydrostatic-fill-and-spill-per-body), [sub-cell removal field](docs/cusa-contact-model.md#sub-cell-removal-field-removalfieldv1), [closure readiness revisions 2–3](docs/operative-rehearsal-resume.md#1-second-engine-batch-for-closure-done-november-30-closure-refused)
 - Continuum mechanics: [voxel continuum](docs/voxel-continuum.md), [donor transfer](docs/continuum-donor-transfer.md), [domain sensitivity](docs/continuum-domain-sensitivity.md), [contact reference](docs/continuum-contact-reference.md), [performance](docs/continuum-performance.md) and the other `docs/continuum-*` records
 - Tissue mechanics evidence: [validation contract](docs/tissue-mechanics-validation.md), [measurements](docs/tissue-mechanics-measurements.md), [frameworks](docs/tissue-mechanics-frameworks.md), HBE/FEBio records (`docs/hbe-*`, `docs/mechanics-*`)
 - Surface quality: [local surface audits](docs/local-surface-audits.md), [local surface filter](docs/local-surface-filter.md)
 
 **Planning, search and RL**
-- [Surgical RL environment](docs/surgical-rl-environment.md), [RL readiness](docs/rl-readiness.md), [bounded RL pilot](docs/surgical-pilot.md)
+- [Surgical RL environment](docs/surgical-rl-environment.md), [RL readiness](docs/rl-readiness.md), [bounded RL pilot](docs/surgical-pilot.md). Owner decision of November 30, 2026: no RL training for the real-time engine goal. The [wall-stop v1 result](docs/rl-readiness.md#wall-stop-skill-experiment-harness) is recorded as degenerate.
+- [Operator observation and hidden truth](docs/rl-observation-gap.md#operator-observation-and-hidden-truth-november-30), [membership harm accounting](docs/functional_evidence.md#stimulation-mapping-estimate-and-structure-aware-harm-functionalmappingv1), [two corridors under sampled hidden truth](docs/approach-comparison-checkpoint.md#two-corridors-under-sampled-hidden-truth-november-30-2026)
 - [Generated sequential benchmark](docs/generated-sequential-benchmark.md), [sequential milestone results](docs/sequential-milestone-results.md) and [execution record](docs/sequential-milestone-execution.md), [canonical endpoint](docs/canonical-endpoint-control-execution.md)
 - [Consequence comparison](docs/consequence-comparison.md), [joint corridor/sector strategies](docs/joint-anatomy-strategies.md), [sector strategies](docs/sector-strategies.md), [coordinated burring](docs/coordinated-burring.md), [planning budget](docs/planning-budget.md)
 - Research framing: [RL optimization hypotheses](docs/rl-optimization-hypotheses.md), [clinical inputs and RL utility](docs/rl-clinical-inputs-and-utility.md), [observation gap](docs/rl-observation-gap.md), [neurological outcome contract](docs/neurological-outcome-contract.md) and [limits](docs/neurological-outcome-inference-limits.md)

@@ -1129,5 +1129,13 @@ from a copied tree and 0.10 ms from `src/` on this Mac, which is 0.3–0.6 s of 
 profiled run and about 10 % of E's wall. Checking file identity once per world
 tick or action instead would keep the guarantee at those boundaries; that is a
 change to the qualified backend's integrity contract and is left to its owner.
+Later the same day (commit `665e001f`) the live-practice work made that change
+at the action boundary. `SurgicalEngine.step` now runs inside
+`native_backend.action_scope`, which checks the files on disk at entry and exit
+of each action. The in-memory module and entry-point identity check still runs
+at every native call. `RESECTIONLAB_REFERENCE_PATHS=native-file-check` restores
+the per-call disk check. On a 31-action live sequence the gain was within
+run-to-run noise (17.59 s against 18.74 s;
+[live practice](rehearsal-performance.md#live-practice-on-a-late-real-head-state-november-30)).
 Measurements in
 [rehearsal performance](rehearsal-performance.md#stage-3-unchanged-world-scopes-journaled-rollback-and-forks-november-30).

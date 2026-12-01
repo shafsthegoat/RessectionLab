@@ -739,7 +739,7 @@ How to read the table:
 
 ## Wall-stop skill experiment harness
 
-The bounded experiment from the RL audit is prepared but not run. Its declaration was frozen before any training at `manifests/experiments/wall-stop-skill-v1.json`; `train_wall_stop.py run --mode full` refuses if the code or budgets have changed since.
+The bounded experiment from the RL audit ran once, on November 30, 2026, with a degenerate result (below). Its declaration was frozen before any training at `manifests/experiments/wall-stop-skill-v1.json`; `train_wall_stop.py run --mode full` refuses if the code or budgets have changed since.
 
 **Task.** `surgical_wall_stop_task.py` is a generated post-access grid (10 × 10 × 16, 3 mm cells).
 - Four lesion columns form the sectors. A corticospinal tract-estimate plane may cross the lesion floor.
@@ -769,7 +769,26 @@ Any controller-leakage hit invalidates the run.
 - The 2-update selector chose STOP at once. That is a pipeline check, not a result.
 - The leakage check passed.
 
-**Full run.** Not started; the lead schedules it as the single heavy job:
+**Full run (November 30, 2026): a degenerate result.** It completed under the frozen declaration
+(`testcases/outputs/wall-stop-skill-v1/result.json`, ignored). The run took 1,127 s of wall time and 6,506
+primitives, was not truncated by its budget, and all 48 leakage pairs passed. Held-out means over 32 episodes
+(16 geometries × 2 hidden truths):
+
+| Method | Stopped | Primitives | Target removed mm³ | Healthy removed mm³ | Tract membership removed mm³ | Reward |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Learned, seeds 17, 43, 71 (each) | 1.00 | 0 | 0 | 0 | 0 | 0 |
+| Scripted 3 mm band | 0.84 | 30.4 | 221.9 | 43.0 | 9.3 | −0.091 |
+| Observation-only greedy | 0.41 | 46.0 | 248.1 | 42.2 | 9.3 | −0.145 |
+| Privileged one-step oracle | 0.94 | 13.9 | 119.0 | 0 | 0 | 0.096 |
+| Privileged beam | 0.94 | 15.4 | 132.5 | 0 | 0 | 0.107 |
+
+All three learned policies choose STOP at the first step of every episode. Their reward of 0 is above both
+operator baselines only because those baselines remove healthy tissue and tract-estimate membership whose cost
+exceeds their target credit. Under this reward the run says nothing about learned wall-stopping. The results were
+produced under the pinned leakage check and not re-checked with the strict one
+([observation gap](rl-observation-gap.md#operator-observation-and-hidden-truth-november-30)). **Owner decision,
+November 30, 2026:** the result stands as recorded, no v2 is run, and the real-time engine goal involves no RL
+training. The command that produced it:
 
 ```sh
 .venv/bin/python scripts/dev_job.py run --name wall-stop-full --kind replay --wait -- \
@@ -778,6 +797,6 @@ Any controller-leakage hit invalidates the run.
   --output testcases/outputs/wall-stop-skill-v1
 ```
 
-At the measured rates, training and validation take about 15 minutes per seed. Held-out evaluation of all methods takes about 30 minutes, dominated by beam search. The total is roughly 75–90 minutes in one process, against declared caps of 3 h and 400,000 primitives.
+Before the run, the smoke rates projected 75–90 minutes in one process. The run took 19 minutes, against declared caps of 3 h and 400,000 primitives. The learned policies' held-out episodes took no primitives.
 
 Torch comes from `.venv`. stable-baselines3 2.9.0 is installed there and declared in the `rl-training` extra, but it is absent from `requirements-lock.txt`; this harness does not use it.

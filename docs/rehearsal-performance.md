@@ -527,6 +527,39 @@ metadata without re-digesting it: debulking 24.0 → 18.1 s, field control
 14.6 → 11.8 s and the first 120 actions from source 78.8 → 67.0 s, every
 state id reproduced.
 
+These mid-day batch figures were measured in the shared working tree while
+other agents' engine-core edits were present: batch 1 in a copy of the source
+that held their uncommitted files, batches 2 and 3a in the tree itself, where
+"reference" switched back only that batch's paths. They show each batch's
+share, not a clean before and after. The clean comparison follows.
+
+### Clean final comparison of the reference law (November 30)
+
+Measured on the evening of November 30 on a quiet machine
+(`testcases/outputs/engine-speed-20261130/final-bench/`, `run-final.sh`,
+`summary.txt`, per-workload `*.json` and `*.log`). `scripts/engine_segment_bench.py`
+re-executed the same recorded actions twice: from a `git archive` export of
+`84309f3e` ("before"), and from the branch head ("after"; code of
+`9ac07d29`, the later commits are documentation). Both used legacy stepping,
+with no revision-2, removal-field or fluid-law declaration. Every recorded
+state id was equal in both trees. Per-action times are in seconds.
+
+| Workload (actions) | Total s | Median s | p95 s | Max s | Simulated s per wall s | Peak RSS MB | Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A early opening, from source (120) | 75.0 → 54.0 | 0.35 → 0.20 | 2.04 → 1.72 | 3.1 → 3.0 | 2.241 → 3.116 | 707 / 688 | 1.39× |
+| B debulking from 1,184 (15) | 61.5 → 19.5 | 2.95 → 0.83 | 7.99 → 2.58 | 9.3 → 3.0 | 0.567 → 1.789 | 709 / 719 | 3.16× |
+| C field control from 1,243 (15) | 59.8 → 11.7 | 1.46 → 0.40 | 16.93 → 2.73 | 22.7 → 4.3 | 0.109 → 0.557 | 702 / 713 | 5.12× |
+| D late field control and parking from 1,513 (15) | 252.9 → 37.5 | 3.36 → 0.66 | 32.67 → 4.77 | 123.8 → 17.0 | 0.044 → 0.295 | 706 / 711 | 6.74× |
+| E haemostasis from 1,807 (9) | 110.8 → 12.0 | 1.81 → 0.67 | 42.28 → 4.15 | 42.3 → 4.2 | 0.037 → 0.343 | 706 / 717 | 9.26× |
+
+The exit gate asks for at least 5× on every workload, so it is met on C, D and
+E and not on A or B. Real time (1 simulated second per wall second) under the
+legacy law is reached on A and B but not on C, D or E. The baseline column is
+the reference for the gate. The batch tables above and in the
+[engine speed handoff](operative-rehearsal-resume.md#engine-speed-handoff) used
+other "before" figures, such as D at 237.2 s, measured on other sessions and
+trees. Those figures are not substitutes for this comparison.
+
 ### Stepping revision 2: a world clock beside the motion clock (November 30)
 
 Revision 1 advances the whole world once per spatial substep of the moving
@@ -714,7 +747,12 @@ from `src/`. Recommendation: make 40 Hz the default for new revision-2
 declarations (no recording declares revision 2 yet, so the change is free)
 once the per-call integrity stat is batched, which on its own restores E's
 margin; until then 20 Hz (5.6 % slug error, 1.35–2.09) is the safe real-time
-choice. The default stays 10 Hz until the owner decides.
+choice. The default stays 10 Hz until the owner decides. Later the same day two
+things changed. The disk part of the integrity check now runs once per action
+([C++ acceleration](cpp-acceleration.md#native-world-tick-of-stepping-revision-2-_world_cpp-november-30)).
+Recordings that declare revision 2 now exist: run 11 and the desktop practice
+episodes. All of them name `worldClockHz` (40 Hz, or 20 Hz in practice), so a
+new default would still not change them. The default is still 10 Hz.
 
 Forks (haemostasis checkpoint, median of 7, from `src/`, `forkbench.py`,
 `fork-*.json`): `clone()` 73 → 46 ms (the whole-state native attempt that was

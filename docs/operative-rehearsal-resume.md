@@ -676,6 +676,12 @@ On the owner's drive (not available to collaborators):
   under `testcases/outputs/surgical-realism-20261127/`,
   `surgical-realism-20261128-continuation/` and
   `surgical-realism-20261129/display*` restore from there.
+- `qc/engine-speed-20261130/` holds the finished November 30 evidence as
+  verified tar archives: run 10 and run 11 packages, stage 3,
+  `segmented-verification-20261130/`, `approach-comparison-20261130/`, the
+  mechanics evaluation, the frozen pre-change stills and the renderer sets.
+  Paths cited in this guide under those folders restore from there. The
+  restore pointer is `testcases/outputs/engine-speed-20261130/RESTORE-POINTER.txt`.
 
 See the [local storage ledger](local-storage-ledger.md).
 

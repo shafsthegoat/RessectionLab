@@ -241,9 +241,11 @@ timing harness disabled the per-transition scene verification share (see
 [stage 3](rehearsal-performance.md#stage-3-unchanged-world-scopes-journaled-rollback-and-forks-november-30));
 measured correctly, after stage 3, 40 Hz runs at 1.12–1.73 simulated seconds
 per wall second on B–E. 10 Hz remains the default until the owner decides.
-No recording yet declares revision 2, so changing the default is still free;
-once one exists, a new default needs a new declaration, because a recording
-that omits `worldClockHz` takes the default.
+The recordings that declare revision 2 so far all name `worldClockHz`. These
+are the integrated operation run 11 and the desktop practice episodes, at 20 or
+40 Hz. A new default therefore would not change them. A recording that omits
+`worldClockHz` takes the default, so after one exists a new default needs a new
+declaration.
 
 ### Unchanged-world scopes, journaled rollback and forks
 
