@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type {SurgicalView} from '../surgical-types';
 import {placeInSourceFrame} from './sceneGeometry.ts';
 import {LAMP_DEPTH_GAIN} from './cavityWallFinish.ts';
-import {POOL_HIGHLIGHT_PEAK,POOL_LAMP_RADIUS_MM,POOL_SURROUND_RADIANCE,WHOLE_BLOOD_ABSORPTION_PER_MM,
+import {POOL_LAMP_RADIUS_MM,WHOLE_BLOOD_ABSORPTION_PER_MM,
   WHOLE_BLOOD_REFLECTANCE,WHOLE_BLOOD_SCATTERING_PER_MM,poolLampDirection} from './liquidOptics.ts';
 
 /** Liquid under the hydrostatic fluid law (`fluidBodiesV2`, docs/surgical-physics-v2.md "Fluid law revision 2"):
@@ -40,16 +40,22 @@ export function levelLiquidEnabled(){
   try{return globalThis.localStorage?.getItem('rl.levelLiquid')!=='off';}catch{return true;}
 }
 /** Width (mm) of the darker line at the contact curve (display choice, about the meniscus' visible width). */
-export const LEVEL_MENISCUS_MM=.35;
+export const LEVEL_MENISCUS_MM=.3;
 /** Darkening at the contact curve (multiplier on what is seen through the liquid there). */
-export const LEVEL_MENISCUS_SHADE=.62;
+export const LEVEL_MENISCUS_SHADE=.3;
 /** Steps of the march below the surface (index units) and their count: 14 mm. */
 export const LEVEL_MARCH_STEP=.25,LEVEL_MARCH_STEPS=56;
 /** Slope spread (radians) of a free liquid surface in an open field: capillary ripples from irrigation, suction
  * and pulsation (assumed research parameter). It widens the lamp's image on the flat level surface into a soft
  * sheen; the legacy pool's perceptual roughness (`POOL_ROUGHNESS`, a = 0.0025 rad) made it a sub-pixel spot that
  * fell outside the pool at the microscope's working distance. */
-export const LEVEL_SLOPE_SPREAD_RAD=.02;
+export const LEVEL_SLOPE_SPREAD_RAD=.008;
+/** Bounded peak of the lamp's glint on a level surface (linear, at lamp irradiance 2.1): brighter than the legacy
+ * pool's (`POOL_HIGHLIGHT_PEAK`), still under clipping after the screen blend. */
+export const LEVEL_GLINT_PEAK=.75;
+/** Radiance of the corridor and microscope housing a level surface mirrors (Fresnel-weighted: a sheen that rises
+ * toward grazing views; assumed). */
+export const LEVEL_SURROUND_RADIANCE=.3;
 /** Share of whole blood over an inflow site's cell (the fresh blood entering there; display choice). */
 export const LEVEL_INFLOW_SHARE=.85;
 
@@ -262,7 +268,7 @@ function levelAbsorptionMaterial(shared:Record<string,THREE.IUniform>,body:Recor
 function levelSurfaceMaterial(shared:Record<string,THREE.IUniform>,body:Record<string,THREE.IUniform>){
   return new THREE.ShaderMaterial({
     uniforms:{...shared,...body,uLampDir:{value:new THREE.Vector3(0,0,1)},uLampIrradiance:{value:new THREE.Color(0,0,0)},
-      uLampRadius:{value:POOL_LAMP_RADIUS_MM},uRoughness:{value:LEVEL_SLOPE_SPREAD_RAD},uPeak:{value:POOL_HIGHLIGHT_PEAK},uSurround:{value:POOL_SURROUND_RADIANCE},
+      uLampRadius:{value:POOL_LAMP_RADIUS_MM},uRoughness:{value:LEVEL_SLOPE_SPREAD_RAD},uPeak:{value:LEVEL_GLINT_PEAK},uSurround:{value:LEVEL_SURROUND_RADIANCE},
       uMouthOutward:{value:new THREE.Vector3()},uMouthTop:{value:0},uMouthSpacing:{value:0},uExtinction:{value:new THREE.Vector3(...EXTINCTION)},
       uScatter:{value:new THREE.Vector3(...WHOLE_BLOOD_REFLECTANCE)}},
     // Screen blending (a + b - ab): light added over the transmitted field never pushes it past white.

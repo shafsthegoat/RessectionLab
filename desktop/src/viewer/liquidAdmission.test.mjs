@@ -133,10 +133,18 @@ test('the field resources draw law-2 liquid as level surfaces and no other liqui
   assert.ok(field.group.getObjectByName('field:level-liquid'));
   for (const name of ['field:pool', 'field:fluid', 'field:wet-coat']) assert.equal(field.group.getObjectByName(name), undefined, name);
   assert.equal(field.group.userData.fieldSummary.levelBodies.length, 2);
+  // A body adopted at the declaration (level not yet solved) is drawn from its cells by the legacy path.
+  const unsolved = {...v, stateId: 'adopted', fluidBodiesV2: {...v.fluidBodiesV2, bodies: v.fluidBodiesV2.bodies.map(b => ({...b, levelMm: null, settled: false, bloodInflowCells: []}))}};
+  resources.update(unsolved, 'c', false, undefined, floor);
+  assert.equal(requests, 1);
+  assert.equal(resources.retained.group.getObjectByName('field:level-liquid'), undefined);
+  resources.update(v, 'c', false, undefined, floor);
+  assert.ok(resources.retained.group.getObjectByName('field:level-liquid'));
   // Without the record the same ledger takes the legacy path.
   const legacy = {...v, fluidBodiesV2: undefined, stateId: 'legacy'};
   resources.update(legacy, 'c', false, undefined, floor);
-  assert.equal(requests, 1);
+  assert.equal(requests, 1, 'queued behind the request in flight');
+  assert.equal(resources.pending, true);
   assert.equal(resources.retained.group.getObjectByName('field:level-liquid'), undefined);
   resources.dispose();
 });

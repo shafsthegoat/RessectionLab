@@ -90,6 +90,8 @@ const PRIOR_UNAVAILABLE_LABELS: Record<string, string> = {
     "Atlas coordinates exceed display precision · no value",
 };
 
+/** Delay (ms) before an accepted state still waiting for its first frame shows the preparing notice. */
+export const PREPARING_NOTICE_MS=250;
 export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   const {
     caseData,
@@ -200,6 +202,15 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   const [graphicsLost,setGraphicsLost]=useState(false),[graphicsGeneration,setGraphicsGeneration]=useState(0);
   const [committedSurgical,setCommittedSurgical]=useState<{identity:typeof rendererIdentity;volume:NonNullable<typeof caseData>;interaction:SurgicalInteraction|null}|null>(null);
   const [modelDisplayPending,setModelDisplayPending]=useState(false);
+  // The "preparing" notice appears only when an accepted state has waited longer than PREPARING_NOTICE_MS for its
+  // first frame: in live practice every state is pending for a frame or two (about 45 ms), and a notice drawn for
+  // each would flicker over the field. The pending flag itself (renderer readiness) is unchanged.
+  const [preparingNotice,setPreparingNotice]=useState(false);
+  useEffect(()=>{
+    if(!modelDisplayPending){setPreparingNotice(false);return;}
+    const timer=setTimeout(()=>setPreparingNotice(true),PREPARING_NOTICE_MS);
+    return ()=>clearTimeout(timer);
+  },[modelDisplayPending]);
   const [modelDisplayError,setModelDisplayError]=useState<string|null>(null);
   const lastCameraFitRequest=useRef(props.cameraFitRequest??0);
   const lastStructureFocusRequest=useRef(props.structureFocusRequest??0);
@@ -1168,7 +1179,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
         >
           {fieldPresentation&&surgicalView&&<div className="field-presentation-readout" role="status">
             <b>{surgicalView.operativeExposureV1?operativeAnatomyTitle(geometrySource?.compartments??[]):'Operative field'}</b>
-            <span>{displayedSurgical?.preview?'Preview':modelDisplayPending?'Preparing accepted state':settings.microscope?.inspectionTransparency||settings.microscope?.inspectionCutaway?'Inspection only · anatomy exposed by view':settings.operativeView==='surgeon'?'Opaque microscope':Object.values(settings.layerOpacity??{}).some(o=>o<1)?'Inspection only · transparent anatomy':'External scalp overview'}</span>
+            <span>{displayedSurgical?.preview?'Preview':preparingNotice?'Preparing accepted state':settings.microscope?.inspectionTransparency||settings.microscope?.inspectionCutaway?'Inspection only · anatomy exposed by view':settings.operativeView==='surgeon'?'Opaque microscope':Object.values(settings.layerOpacity??{}).some(o=>o<1)?'Inspection only · transparent anatomy':'External scalp overview'}</span>
             <span>{Object.values(observedSlots(surgicalView)).filter(s=>s.inserted).map(s=>s.instrument.replaceAll('_',' ')).join(' · ')}</span>
             {filmReading&&<span className="field-observation">{filmReading.text}</span>}
             {!displayedSurgical?.practiceHud&&scenarioLines.filter(line=>line.tone==='suction').map(line=>
@@ -1281,7 +1292,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
                 …
               </span>
             )}
-            {modelDisplayPending&&<span className="rl-viewer-preparing" role="status">Preparing requested tissue state · previous accepted display retained</span>}
+            {preparingNotice&&<span className="rl-viewer-preparing" role="status">Preparing requested tissue state · previous accepted display retained</span>}
             {proposalReviewLabel && (
               <span
                 className="rl-viewer-proposal-key"

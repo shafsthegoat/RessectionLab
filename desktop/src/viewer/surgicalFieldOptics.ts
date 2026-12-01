@@ -587,7 +587,10 @@ export class SurgicalFieldResources {
     // Under the hydrostatic law (`fluidBodiesV2`) the ordinary microscope draws each body as its level surface
     // (`liquidLevel.ts`): a level is a uniform, a new cell set a small mask upload, every state, no remesh.
     const coat=!audit?coatFloor:undefined;
-    const law2=coat&&levelLiquidEnabled()?fluidBodiesV2(view):null;
+    // A body adopted at the law's declaration has no solved level until the first world tick (levelMm null):
+    // such a state is drawn from its cells by the legacy bodies, never as a guessed level.
+    const record=coat&&levelLiquidEnabled()?fluidBodiesV2(view):null;
+    const law2=record&&record.bodies.every(b=>Number.isFinite(b.levelMm))?record:null;
     const levelChanged=!!law2!==this.levelActive;
     const updateFluid=!sameGrid||colorChanged||this.modeledBlood!==modeledBlood||levelChanged||fluidVisiblyChanged(this.fluidLedger,view.fluid);
     const updateDebris=!sameGrid||!sameFieldEntries(this.debrisLedger,view.debris)||this.debrisAudit!==audit;
