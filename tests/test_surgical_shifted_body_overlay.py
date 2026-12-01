@@ -148,3 +148,38 @@ def test_legacy_shifted_occupancy_never_creates_the_overlay_memo(layered, monkey
     layered.state.pop('worldClockV2')
     same(shift.occupancy(layered), reference(layered, monkeypatch))
     assert not hasattr(layered, '_shifted_body_overlay')
+
+
+
+def test_stock_operative_pair_key_preserves_order_relevant_removals_and_other_laws(monkeypatch):
+    from scripts.generated_glioma_walkthrough_case import build_glioma_case
+
+    engine = SurgicalEngine(build_glioma_case()[1])
+    engine.state['worldClockV2'] = {}
+    bodies = engine.state[exposure.PROPERTY]['bodies']
+    bodies['scalp']['angleRad'] = 1.0
+    bodies['dura']['angleRad'] = 0.9
+    bodies['bone']['translationMm'] = [0., 0., 1.5]
+    pairs, cleared = shift._operative_pairs(engine, exposure, set())
+    assert cleared == {cell for cell, _ in pairs}
+    assert pairs == tuple(exposure.moved(engine)) and pairs
+    sources = engine._shifted_operative_pairs[2]
+    remote = next(cell for cell in range(engine.scene.labels.size) if cell not in sources)
+    engine.state['removed'].append(remote)
+    assert shift._operative_pairs(engine, exposure, {remote})[0] is pairs
+    branch = engine.fork()
+    owner = pairs[0][0]
+    branch.state['removed'].append(owner)
+    after, cleared = shift._operative_pairs(branch, exposure, {remote, owner})
+    assert owner not in cleared
+    assert after == tuple(exposure.moved(branch)) and all(cell != owner for cell, _ in after)
+    assert shift._operative_pairs(engine, exposure, {remote})[0] is pairs
+    branch.state[exposure.PROPERTY]['bodies']['scalp']['angleRad'] = 1.1
+    changed, _ = shift._operative_pairs(branch, exposure, {remote, owner})
+    assert changed == tuple(exposure.moved(branch)) and changed is not after
+    with monkeypatch.context() as patch:
+        patch.setattr(exposure, 'moved', lambda _: [(1, 2)])
+        assert shift._operative_pairs(engine, exposure, {remote})[0] == [(1, 2)]
+    with monkeypatch.context() as patch:
+        patch.setattr(reference_paths, 'REFERENCE_PATHS', reference_paths.REFERENCE_PATHS | {'shifted-operative-pairs'})
+        assert shift._operative_pairs(engine, exposure, {remote})[0] == list(pairs)

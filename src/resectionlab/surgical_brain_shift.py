@@ -42,12 +42,14 @@ from __future__ import annotations
 from collections import OrderedDict
 import copy
 import json
+import marshal
 import math
 from types import MappingProxyType
 
 import numpy as np
 
-from . import reference_paths
+from . import native_backend, reference_paths
+from . import surgical_exposure_geometry as exposure_geometry
 from .surgical_occupancy import MaterialOccupancy
 
 PROPERTY = 'brainShiftV1'
@@ -817,6 +819,49 @@ class _BodyOverlay:
         return ShiftedOccupancy(self.labels, cleared, self.moved, memberships, shift, precedence, prepared=self.arrays)
 
 
+_OPERATIVE_PAIR_FUNCTIONS = (exposure_geometry.moved, exposure_geometry.geometry_key,
+                             exposure_geometry.centers, exposure_geometry.rest,
+                             exposure_geometry._at_rest, exposure_geometry.transform_key,
+                             native_backend.exposure_moved_pairs)
+
+
+def _operative_pairs(engine, exposure, removed):
+    """Reuse a body's rounded pairs while its sources and transform agree."""
+    if ('worldClockV2' not in engine.state
+            or reference_paths.use_reference('shifted-body-overlay')
+            or reference_paths.use_reference('shifted-operative-pairs')
+            or (exposure.moved, exposure.geometry_key, exposure_geometry.centers,
+                exposure_geometry.rest, exposure_geometry._at_rest, exposure_geometry.transform_key,
+                native_backend.exposure_moved_pairs) != _OPERATIVE_PAIR_FUNCTIONS):
+        pairs = exposure.moved(engine)
+        return pairs, (original for original, _ in pairs)
+    scene = engine.scene
+    config = scene.properties[exposure_geometry.PROPERTY]['bodies']
+    try:
+        config_bytes = marshal.dumps(config, 2)
+    except ValueError:
+        pairs = exposure.moved(engine)
+        return pairs, (original for original, _ in pairs)
+    rule = (scene.affine, scene.inverse, scene.shape, config_bytes)
+    memo = getattr(engine, '_shifted_operative_pairs', None)
+    same_config = (memo is not None and memo[0] is scene
+                   and memo[1][0] is scene.affine and memo[1][1] is scene.inverse
+                   and memo[1][2:] == rule[2:])
+    sources = memo[2] if same_config else frozenset(cell for body in config.values() for cell in body['cells'])
+    motion_rule = (exposure_geometry.BODIES, exposure_geometry.FOLD_REFERENCE,
+                   exposure_geometry.FOLD_ELEVATION_MM, exposure_geometry.FOLD_ELEVATION_RAD)
+    key = exposure.geometry_key(engine), motion_rule, sources.intersection(removed)
+    if same_config and memo[3] == key:
+        # The native path retains its existing loaded binary and source checks.
+        if native_backend._has_exposure_moved_pairs:
+            native_backend.cpp_enabled()
+        return memo[4]
+    pairs = tuple(tuple(pair) for pair in exposure.moved(engine))
+    result = pairs, frozenset(original for original, _ in pairs)
+    engine._shifted_operative_pairs = (scene, rule, sources, key, result)
+    return result
+
+
 def occupancy(engine):
     """Shared occupancy with the scenario shift as its base; mirrors SurgicalEngine.occupancy."""
     from . import surgical_vessel_rods as rods
@@ -845,8 +890,8 @@ def occupancy(engine):
             raise ValueError('DISPLACEMENT_OUTSIDE_GRID')
         cleared.update(retained.tolist())
         moves.append((retained, np.ravel_multi_index(indices.T, scene.shape)))
-    operative_pairs = exposure.moved(engine)
-    cleared.update(original for original, _ in operative_pairs)
+    operative_pairs, moved_sources = _operative_pairs(engine, exposure, removed)
+    cleared.update(moved_sources)
     soft_pairs = shifted_raster(engine, include_rods=False, local_only=True)
     cleared.update(original for original, _ in soft_pairs)
 
@@ -856,7 +901,8 @@ def occupancy(engine):
                  and not reference_paths.use_reference('shifted-body-overlay'))
     base_sources, material_ids, body_cells = None, None, None
     if cacheable:
-        pairs = tuple(tuple(tuple(pair) for pair in rows) for rows in (operative_pairs, soft_pairs))
+        pairs = (operative_pairs if type(operative_pairs) is tuple else tuple(tuple(pair) for pair in operative_pairs),
+                 tuple(tuple(pair) for pair in soft_pairs))
         memo = getattr(engine, '_shifted_body_overlay', None)
         if memo is not None:
             owner = memo.reuse(engine, shift, precedence, cleared, pairs)
