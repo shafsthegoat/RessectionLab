@@ -291,14 +291,39 @@ def _shifted_voxels(shift, surface):
     return current, rows
 
 
+def _settled_rows(rows, affected, moving):
+    """Splice overrides into the sorted shift-only IDs without sorting the frame."""
+    positions = np.searchsorted(rows, affected)
+    present = positions < len(rows)
+    present[present] = rows[positions[present]] == affected[present]
+    removed = positions[present & ~moving]
+    added = affected[~present & moving]
+    if len(removed):
+        keep = np.ones(len(rows), dtype=bool)
+        keep[removed] = False
+        rows = rows[keep]
+    if not len(added):
+        return rows
+    insertion = np.searchsorted(rows, added) + np.arange(len(added))
+    retained = np.ones(len(rows) + len(added), dtype=bool)
+    retained[insertion] = False
+    merged = np.empty(len(retained), dtype=rows.dtype)
+    merged[retained] = rows
+    merged[insertion] = added
+    return merged
+
+
 def _sparse_projection(engine, surface, shift, field):
     xyz, ijk = surface.rest, surface.ijk
     if not len(surface.motion_cells) or not (field or shift is not None):
         return xyz, ijk, np.empty(0, dtype=int), 0.
 
+    merge_settled = shift is not None and not reference_paths.use_reference('pial-shift-row-merge')
+    overrides = None
     if shift is not None:
         shifted, rows = _shifted_voxels(shift, surface)
-        new = shifted[rows]
+        if not merge_settled:
+            new = shifted[rows]
     else:
         rows, new = np.empty(0, dtype=int), np.empty((0, 3), dtype='<f4')
 
@@ -325,7 +350,11 @@ def _sparse_projection(engine, surface, shift, field):
             error = (np.abs(rest) + np.abs(moved) @ np.abs(surface.inverse_linear)) * (16 * np.finfo(float).eps)
             if np.any(np.abs(projected - middle) <= error):
                 return _motion_reference(engine, surface, shift, field)
-            if shift is not None:
+            if merge_settled:
+                moving = np.any(target != rest, axis=1)
+                rows = _settled_rows(rows, affected, moving)
+                overrides = affected[moving], target[moving]
+            elif shift is not None:
                 rows = np.union1d(rows, affected)
                 new = shifted[rows]
                 new[np.searchsorted(rows, affected)] = target
@@ -333,12 +362,18 @@ def _sparse_projection(engine, surface, shift, field):
                 rows, new = affected, target
 
     vertices = surface.motion_vertices[rows]
-    mask = np.any(new != surface.ijk[vertices], axis=1)
-    vertices = vertices[mask]
+    if merge_settled:
+        new = shifted[rows]
+        if overrides is not None:
+            ids, target = overrides
+            new[np.searchsorted(rows, ids)] = target
+    else:
+        mask = np.any(new != surface.ijk[vertices], axis=1)
+        vertices, new = vertices[mask], new[mask]
     if not len(vertices):
         return xyz, ijk, vertices, 0.
     xyz, ijk = xyz.copy(), ijk.copy()
-    ijk[vertices] = new[mask]
+    ijk[vertices] = new
     scene = engine.scene
     xyz[vertices] = ijk[vertices] @ scene.affine[:3, :3].T + scene.affine[:3, 3]
     bound = float(np.linalg.norm(xyz[vertices] - surface.rest[vertices], axis=1).max())

@@ -165,6 +165,39 @@ def test_sparse_motion_matches_reference_over_later_states(monkeypatch):
         assert projection(True) == projection(False)
 
 
+def test_settled_rows_add_and_revert_without_changing_cached_shift_rows():
+    stored = np.array([0, 3, 5, 6, 100])
+    local = np.array([1, 2, 3, 5, 7, 8, 100, 101])
+    still_moved = np.array([True, True, False, True, True, False, False, True])
+    np.testing.assert_array_equal(pial._settled_rows(stored, local, still_moved), [0, 1, 2, 5, 6, 7, 101])
+    np.testing.assert_array_equal(stored, [0, 3, 5, 6, 100])
+
+
+def test_settled_merge_matches_contact_and_packet_when_local_motion_reverts_shift(monkeypatch):
+    engine, _ = prepare()
+    surface = pial._surface(engine.scene)
+
+    class Shift:
+        def displacement_mm(self, cells):
+            return np.tile([0., 0., .125], (len(cells), 1))
+
+    shift = Shift()
+    monkeypatch.setattr(surgical_brain_shift, 'active_map', lambda _: shift)
+    for cells in (surface.motion_cells[::2], surface.motion_cells):
+        engine.state['deformation'] = {str(int(cell)): [0., 0., -.125] for cell in cells}
+        reference = SimpleNamespace(scene=engine.scene, state=dict(engine.state), _protected_ids=engine._protected_ids)
+        with monkeypatch.context() as patch:
+            patch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'pial-shift-row-merge'}))
+            expected = pial._motion(reference, surface)
+            wire = pial.view(reference)
+            contact = at(reference, 5.2, [])
+        actual = pial._motion(engine, surface)
+        assert tuple(value.tobytes() for value in actual[:3]) == tuple(value.tobytes() for value in expected[:3])
+        assert actual[3].hex() == expected[3].hex()
+        assert pial.view(engine) == wire
+        assert at(engine, 5.2, []) == contact
+
+
 def test_rounding_tie_reuses_the_full_projection(monkeypatch):
     engine, _ = prepare()
     surface = pial._surface(engine.scene)
