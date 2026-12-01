@@ -1,10 +1,13 @@
 """Authenticated disposable cache never replaces independent native replay."""
 import copy
+import hashlib
+from importlib.machinery import ModuleSpec
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+from types import ModuleType
 
 import numpy as np
 import pytest
@@ -192,14 +195,122 @@ def test_runtime_changes_and_force_verify_do_not_skip_public_replay(tmp_path, mo
     assert cache.hits == 0 and cache.publications == 2
 
 
-@pytest.mark.parametrize('name', ['surgical_continuum', 'surgical_vascular_graph'])
-def test_opt_in_physics_runtime_replacement_disables_cache_admission(name, monkeypatch):
+@pytest.mark.parametrize(('name', 'function'), [
+    ('surgical_continuum', 'tick'),
+    ('surgical_vascular_graph', 'tick'),
+    ('surgical_tissue_mechanics_v3', 'tick'),
+    ('surgical_fluid_hydrostatic', 'tick'),
+    ('surgical_pial_boundary', 'refine_contacts'),
+])
+def test_opt_in_physics_runtime_replacement_disables_cache_admission(name, function, monkeypatch):
     import importlib
     from resectionlab.surgical_verified_cache import implementation_fingerprint
     module = importlib.import_module('resectionlab.' + name)
     assert implementation_fingerprint() is not None
-    monkeypatch.setattr(module, 'tick', lambda *args, **kwargs: None)
+    monkeypatch.setattr(module, function, lambda *args, **kwargs: None)
     assert implementation_fingerprint() is None
+
+
+def test_fluid_constants_and_reference_selection_bind_the_fingerprint(monkeypatch):
+    from resectionlab import reference_paths, surgical_fluid_hydrostatic as fluid
+    from resectionlab import surgical_verified_cache as verified
+
+    first = verified.implementation_fingerprint()
+    assert first is not None
+    before = verified.last_components()
+    with monkeypatch.context() as change:
+        change.setattr(fluid, 'SETTLING_TIME_SECONDS', fluid.SETTLING_TIME_SECONDS * 2)
+        second = verified.implementation_fingerprint()
+        assert second is not None and second != first
+        settling = 'constant:resectionlab.surgical_fluid_hydrostatic:SETTLING_TIME_SECONDS'
+        assert verified.last_components()[settling] != before[settling]
+
+    selection = reference_paths.REFERENCE_PATHS ^ {'fluid-relax'}
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', selection)
+    third = verified.implementation_fingerprint()
+    assert third is not None and third != first
+    reference = 'constant:resectionlab.reference_paths:REFERENCE_PATHS'
+    assert verified.last_components()[reference] != before[reference]
+
+
+def test_world_reference_mode_and_hex_constants_change_fingerprint(monkeypatch):
+    from resectionlab import reference_paths, surgical_tissue_mechanics_v3 as mechanics
+    from resectionlab import surgical_verified_cache as verified, surgical_world_state as world
+
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
+    monkeypatch.setattr(world, '_native_selection', (None, None, None, None, None))
+    assert world.strict_live_identity() == {'mode': 'reference', 'selection': 'unavailable'}
+    first = verified.implementation_fingerprint()
+    assert first is not None
+    before = verified.last_components()
+    assert {'dependency:numpy.linalg._umath_linalg', 'dependency:scipy.sparse._sparsetools',
+            'dependency:scipy.sparse.csgraph._traversal',
+            'dependency:scipy.sparse.linalg._dsolve._superlu'} <= before.keys()
+
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({world.NATIVE}))
+    assert world.strict_live_identity() == {'mode': 'reference', 'selection': 'explicit'}
+    second = verified.implementation_fingerprint()
+    assert second is not None and first != second
+    assert verified.last_components()['optional-world-native'] != before['optional-world-native']
+
+    monkeypatch.setattr(mechanics, 'CORNERS', mechanics.CORNERS + 1)
+    third = verified.implementation_fingerprint()
+    assert third is not None and third != second
+    assert verified.last_components()['constant:resectionlab.surgical_tissue_mechanics_v3:CORNERS'] != before[
+        'constant:resectionlab.surgical_tissue_mechanics_v3:CORNERS']
+
+
+@pytest.mark.parametrize('has_priority_flood', [False, True])
+def test_world_native_fingerprint_rejects_replacement_after_loading(tmp_path, monkeypatch, has_priority_flood):
+    from resectionlab import build_world_native as recipe, reference_paths, surgical_world_state as world
+
+    name = 'resectionlab._world_cpp'
+    binary = tmp_path / '_world_cpp.test.so'
+    binary.write_bytes(b'initial build')
+    source = tmp_path / recipe.SOURCE
+    source.write_bytes(b'world source')
+
+    def digest(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    receipt = binary.with_name('_world_cpp.build.json')
+    receipt.write_text(json.dumps({'schema': recipe.SCHEMA, 'module': name, 'flags': list(recipe.FLAGS),
+                                   'binaryName': binary.name, 'binarySha256': digest(binary),
+                                   'sourceSha256': digest(source), 'recipeSha256': digest(Path(recipe.__file__))}))
+    module = ModuleType(name)
+    module.__spec__ = ModuleSpec(name, None, origin=str(binary))
+    module.field_laws = lambda: None
+    if has_priority_flood:
+        module.priority_flood = lambda: None
+
+    def load(module_name):
+        monkeypatch.setitem(sys.modules, module_name, module)
+        return module
+
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
+    monkeypatch.setattr(world, '_native_selection', None)
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setattr(world, 'find_spec', lambda unused: None)
+    assert world.native_module() is None
+    assert world.strict_live_identity() == {'mode': 'reference', 'selection': 'unavailable'}
+    monkeypatch.setattr(world, '_native_selection', None)
+    monkeypatch.setattr(world, 'find_spec', lambda unused: module.__spec__)
+    monkeypatch.setattr(world, 'import_module', load)
+    assert world.native_module() is module
+    identity = world.strict_live_identity()
+    assert identity['binarySha256'] == digest(binary)
+    assert identity['priorityFlood'] == ('native' if has_priority_flood else 'reference')
+
+    with monkeypatch.context() as change:
+        change.setattr(module, 'priority_flood', lambda: None, raising=False)
+        with pytest.raises(ValueError, match='priority-flood entry point changed since load'):
+            world.strict_live_identity()
+        change.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({world.PRIORITY_FLOOD}))
+        assert world.strict_live_identity()['priorityFlood'] == 'reference'
+
+    binary.write_bytes(b'rebuilt code!')
+    with pytest.raises(ValueError, match='changed since load'):
+        world.strict_live_identity()
 
 
 def test_cancellation_never_publishes_a_partial_seal_and_cache_hits_still_check(tmp_path):

@@ -51,10 +51,16 @@ display trace, a non-3-D grid, no extension) takes the reference path.
 """
 from __future__ import annotations
 
-import importlib
-import itertools
-import math
 from contextlib import contextmanager
+import hashlib
+from importlib import import_module
+from importlib.util import find_spec
+import itertools
+import json
+import math
+from pathlib import Path
+import sys
+from threading import Lock
 
 import numpy as np
 
@@ -62,21 +68,71 @@ from . import reference_paths
 
 RESIDENT = 'world-state-resident'
 NATIVE = 'world-tick-native'
+PRIORITY_FLOOD = 'fluid-priority-flood'
+_NATIVE_MODULE = 'resectionlab._world_cpp'
 
-_module = [None, False]
+_native_selection = None
+_native_lock = Lock()
 _tags = itertools.count(1)
 _counters = {'nativeTicks': 0, 'referenceTicks': 0, 'memoMisses': 0, 'kernelMisses': 0, 'scopes': 0}
 
 
+def _file_digest(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def _load_native():
+    specification = find_spec(_NATIVE_MODULE)
+    if specification is None:
+        return None, None, None, None, None
+    binary = Path(specification.origin).resolve()
+    # A module imported before selection has no file identity observed before load.
+    try:
+        before = None if _NATIVE_MODULE in sys.modules else _file_digest(binary)
+        module = import_module(_NATIVE_MODULE)
+        if before is not None and _file_digest(binary) != before:
+            before = None
+    except ImportError:
+        return None, None, None, None, None
+    return module, binary, before, module.field_laws, getattr(module, 'priority_flood', None)
+
+
 def native_module():
     """The compiled kernel, or None when ``_world_cpp`` was not built."""
-    if not _module[1]:
-        _module[1] = True
-        try:
-            _module[0] = importlib.import_module('resectionlab._world_cpp')
-        except ImportError:
-            _module[0] = None
-    return _module[0]
+    global _native_selection
+    if _native_selection is None:
+        with _native_lock:
+            if _native_selection is None:
+                _native_selection = _load_native()
+    return _native_selection[0]
+
+
+def strict_live_identity():
+    """Bind the selected world kernel at replay/cache boundaries."""
+    if any(reference_paths.use_reference(path) for path in (NATIVE, RESIDENT, 'fields')):
+        return {'mode': 'reference', 'selection': 'explicit'}
+    if native_module() is None:
+        return {'mode': 'reference', 'selection': 'unavailable'}
+    from . import build_world_native as recipe
+
+    module, binary, digest, entry, flood = _native_selection
+    if (digest is None or sys.modules.get(_NATIVE_MODULE) is not module or module.field_laws is not entry
+            or Path(module.__spec__.origin).resolve() != binary or _file_digest(binary) != digest):
+        raise ValueError('Selected world-tick binary or entry point changed since load')
+    flood_reference = reference_paths.use_reference(PRIORITY_FLOOD)
+    if not flood_reference and getattr(module, 'priority_flood', None) is not flood:
+        raise ValueError('Selected priority-flood entry point changed since load')
+    receipt = binary.with_name('_world_cpp.build.json').read_bytes()
+    build = json.loads(receipt)
+    if (build.get('schema') != recipe.SCHEMA or build.get('module') != _NATIVE_MODULE
+            or build.get('binaryName') != binary.name or build.get('binarySha256') != digest
+            or build.get('flags') != list(recipe.FLAGS)
+            or build.get('sourceSha256') != _file_digest(binary.with_name(recipe.SOURCE))
+            or build.get('recipeSha256') != _file_digest(Path(recipe.__file__))):
+        raise ValueError('Selected world-tick binary does not match its build receipt')
+    return {'mode': 'native', 'binarySha256': digest, 'buildReceiptSha256': hashlib.sha256(receipt).hexdigest(),
+            'priorityFlood': 'reference' if flood_reference or flood is None else 'native'}
 
 
 def counters():

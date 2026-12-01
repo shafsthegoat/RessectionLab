@@ -55,7 +55,7 @@ import tempfile
 import time
 import types
 
-from .core import semantic_digest
+from .core import array_digest, semantic_digest
 
 SCHEMA = 'resectionlab.verified-surgical-cache.v2'
 STATE_SCHEMA = 'resectionlab.verified-surgical-state-fields.v1'
@@ -64,10 +64,13 @@ MAX_DISK_ALLOWANCE_BYTES = 8 * 1024**3
 DISK_BUDGET_ENV = 'RESSECTIONLAB_VERIFIED_CACHE_MAX_DISK_BYTES'
 MAX_JSON_BYTES = 128 * 1024**2
 DEFAULT_DIRECTORY = Path(__file__).resolve().parents[2] / 'testcases/outputs/.verified-surgical-cache'
-_MODULES = ('core', 'geometry', 'anatomy_geometry', 'surface_fairing', 'surgical_scene', 'surgical_engine', 'surgical_tools',
+_MODULES = ('core', 'reference_paths', 'geometry', 'anatomy_geometry', 'surface_fairing', 'surgical_scene',
+            'surgical_engine', 'surgical_tools', 'surgical_action_contract',
             'surgical_tool_profiles', 'surgical_bone_rest', 'surgical_bone_holder_contact',
+            'surgical_bone_transport', 'surgical_craniotomy', 'surgical_milling', 'surgical_cranial_guards',
             'surgical_exterior', 'surgical_operative_exposure',
-            'surgical_exposure_geometry', 'surgical_operative_clip', 'surgical_glioma_materials', 'surgical_specimen_sweep',
+            'surgical_exposure_geometry', 'surgical_operative_clip', 'surgical_glioma_materials',
+            'surgical_host_rehearsal', 'surgical_specimen_sweep',
             'surgical_motion', 'surgical_effects', 'surgical_flow_display', 'surgical_physics', 'surgical_physics_v2',
             'surgical_drilling_v2', 'surgical_vessels_v2', 'surgical_deformation_v2',
             'surgical_continuum', 'surgical_continuum_solve', 'surgical_planar_contact', 'surgical_planar_maneuver',
@@ -82,10 +85,13 @@ _MODULES = ('core', 'geometry', 'anatomy_geometry', 'surface_fairing', 'surgical
             'build_surgical_idle_native', 'surgical_cranial_stages', 'surgical_membrane_transport',
             'native_backend', 'surgical_native_engine', 'surgical_native_control',
             'surgical_injury', 'surgical_functional_mapping',
-            'surgical_brain_shift', 'surgical_navigation', 'surgical_resection_assessment', 'surgical_operator_observation',
-            'surgical_field_dressing', 'surgical_field_composition', 'surgical_topical_sheet',
+            'surgical_brain_shift', 'surgical_navigation', 'surgical_resection_assessment',
+            'surgical_closure_readiness', 'surgical_operator_observation',
+            'surgical_field_dressing', 'surgical_field_composition', 'surgical_field_pools', 'surgical_topical_sheet',
             'surgical_cusa_v4', 'surgical_suction_traction', 'surgical_suction_acquisition',
-            'surgical_position')
+            'surgical_position', 'surgical_world_clock', 'surgical_world_state', 'surgical_rollback_journal',
+            'surgical_fluid_hydrostatic', 'surgical_removal_field',
+            'surgical_tissue_mechanics_v3', 'surgical_pial_boundary')
 
 
 def _code_signature(code):
@@ -132,17 +138,19 @@ def _fingerprint():
                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
         functions = []
         for key, value in sorted(vars(module).items()):
-            if inspect.isfunction(value):
-                if not value.__module__.startswith('resectionlab.') and key not in declared:
-                    continue  # An ordinary imported standard-library helper.
-                functions.append((key, value))
-            elif key in declared and hasattr(value, '__wrapped__'):
-                # lru_cache wraps several physical tool descriptions in a C
-                # callable. Include its loaded Python body in the proof too.
+            if key in declared and hasattr(value, '__wrapped__'):
+                # Bind the declared body of a decorated function as well as
+                # any Python wrapper, including context-manager scopes.
                 wrapped = inspect.unwrap(value)
                 if not inspect.isfunction(wrapped) or wrapped.__module__ != module.__name__:
                     return None
                 functions.append((key, wrapped))
+                if inspect.isfunction(value):
+                    functions.append((key + '.__wrapper__', value))
+            elif inspect.isfunction(value):
+                if not value.__module__.startswith('resectionlab.') and key not in declared:
+                    continue  # An ordinary imported standard-library helper.
+                functions.append((key, value))
             elif inspect.isclass(value) and value.__module__ == module.__name__:
                 for member, method in sorted(vars(value).items()):
                     if isinstance(method, (staticmethod, classmethod)):
@@ -151,11 +159,19 @@ def _fingerprint():
                         method = method.fget
                     if inspect.isfunction(method):
                         functions.append((key + '.' + member, method))
-            if key.isupper() and isinstance(value, (dict, list, tuple, str, int, float, bool, type(None))):
-                try:
-                    add('constant:' + module.__name__ + ':' + key, semantic_digest(value).encode())
-                except (ValueError, TypeError):
-                    pass  # Non-JSON declarations are covered by source/code.
+            if key.isupper():
+                component = 'constant:' + module.__name__ + ':' + key
+                if isinstance(value, numpy.ndarray):
+                    if value.dtype.hasobject:
+                        return None
+                    add(component, array_digest(value).encode())
+                elif isinstance(value, (dict, list, tuple, set, frozenset, str, int, float, bool, type(None))):
+                    try:
+                        if isinstance(value, (set, frozenset)):
+                            value = sorted(value, key=semantic_digest)
+                        add(component, semantic_digest(value).encode())
+                    except (ValueError, TypeError):
+                        pass  # Non-JSON declarations are covered by source/code.
         for key, function in functions:
             if not function.__module__.startswith('resectionlab.') and not (
                     function.__module__ == 'dataclasses' and key.endswith(('.__getstate__', '.__setstate__'))):
@@ -165,9 +181,11 @@ def _fingerprint():
     add('runtime', repr((sys.version, sys.implementation.cache_tag, platform.platform(),
                         numpy.__version__, scipy.__version__)).encode())
     # Version strings do not distinguish numerical-library build variants.
-    for name in ('numpy._core._multiarray_umath', 'scipy.spatial._ckdtree',
+    # The hex solver uses NumPy linalg, SciPy sparse operations and SuperLU.
+    for name in ('numpy._core._multiarray_umath', 'numpy.linalg._umath_linalg', 'scipy.spatial._ckdtree',
                  'scipy.spatial.transform._rotation', 'scipy.integrate._odepack',
-                 'scipy.ndimage._nd_image', 'scipy.linalg._fblas', 'scipy.linalg._flapack'):
+                 'scipy.ndimage._nd_image', 'scipy.linalg._fblas', 'scipy.linalg._flapack',
+                 'scipy.sparse._sparsetools', 'scipy.sparse.csgraph._traversal', 'scipy.sparse.linalg._dsolve._superlu'):
         dependency = importlib.import_module(name)
         add('dependency:' + name, name.encode() + Path(dependency.__file__).read_bytes())
     # Optional native code has no Python bytecode for the loop above to inspect.
@@ -177,7 +195,15 @@ def _fingerprint():
     add('optional-idle-native', json.dumps(strict_live_identity(), sort_keys=True,
         separators=(',', ':'), allow_nan=False).encode())
     from .native_backend import strict_live_identity as cpp_identity
-    add('cpp-backend', json.dumps(cpp_identity(), sort_keys=True,
+    backend = cpp_identity()
+    # The adapter already checked the loaded paths. A source export with the
+    # same checked build and binary must share the primary checkout's seal.
+    backend.pop('binaryPath', None)
+    backend.pop('manifestPath', None)
+    add('cpp-backend', json.dumps(backend, sort_keys=True,
+        separators=(',', ':'), allow_nan=False).encode())
+    from .surgical_world_state import strict_live_identity as world_identity
+    add('optional-world-native', json.dumps(world_identity(), sort_keys=True,
         separators=(',', ':'), allow_nan=False).encode())
     globals()['_last_components'] = components
     return digest.hexdigest()
