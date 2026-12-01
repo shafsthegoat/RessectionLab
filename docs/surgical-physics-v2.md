@@ -165,8 +165,75 @@ In one isolated profiled 20 Hz run the eight passive world ticks averaged
 keying. The original intact-to-contact prefix spans 835 simulated seconds,
 approximately 4.5 wall minutes at the coupon rate before full-head overhead.
 This control covers geometry-bound interaction and numerical replay on the
-crop. Full-head throughput and patient response remain unverified.
+crop. The displacement and reaction are model outputs with unknown patient
+calibration.
 [Mechanics comparison and evidence location](../artifacts/mechanics-core-eval-20261130/RESULT.md)
+
+**Full-head opening and interaction.** The intact CTRL_1277 archive accepted the 40 Hz
+revision-3 declaration at the same 6 mm patch used for the exposed-field
+control. Its first four world ticks under posture took 76.6 ms together.
+A separate public exposure branch deferred the archived position action
+until the incised dura checkpoint so that revision 3 could start at rest.
+
+The archived source-surface file lacks the working-grid registration
+required for the shared pial boundary. The separately registered full-head
+case carries the same scan arrays and RAS frame and has newer bone-holder,
+field-composition and suction declarations. On that case, a separate intact
+40 Hz startup accepted posture and emitted 880 moved pial vertices for the
+shared contact and display geometry. Its first 0.1 s posture action took
+0.787 s wall time including cold setup. A public exposure branch on the same
+scene accepted archive actions 2–43 and saved a 42-action prefix at 41.41
+simulated seconds in 21.7 wall seconds. The run reached scalp preparation.
+
+The isolated continuation profile separated cold mesh construction from
+warm projection. Initial pial construction took 658 ms. With posture
+established, 16 world ticks averaged 35.9 ms wall time under profiling.
+Sparse pial motion took 13.73 ms/tick within 14.33 ms/tick of total pial
+contact refinement. The whole hex tick took 9.12 ms/tick including its
+2.77 ms/tick solve. A full view emitted 880 moved pial vertices at 0.0451 mm
+peak source displacement. A later four-repeat comparison on 16 ticks of the
+same registered case projected only the affected vertices. Median warm tick
+time fell from 31.77 to 18.28 ms, within the 25 ms allowance for this
+posture workload. [Projection measurements and replay checks](../desktop/src/viewer/README.md#shared-source-pial-contact)
+
+The alternate branch reached archive action 180 and saved its accepted
+state. The next request, a closed-cup flap grasp from the original archive,
+was refused by the registered case's bilateral purchase guard. A matching
+donor recording shares the working grid and the revised holder law. The
+open approach and opposed grip passed those guards. Both jaws purchased
+source owner `1900226` before the flap was carried, parked and released.
+At the archive action 248 equivalent, the dura was incised, both tools were
+withdrawn and the legacy deformation and velocity fields and holds were
+empty. The branch declared the 40 Hz clock, sub-cell CUSA field and tissue
+mechanics revision 3 there, then applied the original posture. The dura
+was reflected with the declared models through the action 266 equivalent.
+
+Public CUSA activation and feed at the exposed field removed 10.5 mm³ across
+18 cortical source owners. Retained volume in the 6 mm mechanics patch fell
+from 718 to 707.5 mm³ and its hex count from 118 to 117. All 132 outer support
+nodes remained. The accepted cavity gave Frazier access to one cortical
+source owner, `1903397`, at tool position `[43.4800, 39.3654, 34.7788]` mm
+RAS. A stationary vacuum activation acquired the owner. A 0.5 mm outward
+move in 0.35 s displaced it 0.14635 mm from its gripped location and had a
+0.000894 N modeled reaction. Stationary vacuum release cleared the hold.
+After a further 0.4 s, the owner's residual displacement from its gripped
+location was 0.00652 mm. The injury ledger stayed at 12 across these CUSA
+and Frazier actions, with no vessel encounter or change in vessel support.
+The tested Frazier approaches through the uncut field would have added
+injury before acquisition. The driver declined them at preview and left the
+accepted state intact.
+
+The exact exposed, CUSA, inactive contact-ready, gripped, loaded and relaxed
+endpoints and registered source companion live under `registered/` in
+`qc/engine-continuation-20261201/mechanics-full-head/` on the owner drive.
+`frazier-v3-controls.json` carries the public hand actions, RAS poses, scope
+camera, cortical owner, state IDs and modeled bounds. Preview and commit
+agreed for the admitted grip actions. A cut-wall ray intersected a triangle
+with the held cortical owner on all three vertices. A separate 0.25 mm
+withdrawal over 0.1 s displaced that owner 0.07013 mm from its gripped
+location. Stationary release reduced the displacement to 0.00516 mm after
+0.1 s, with the injury ledger unchanged. The modeled response provides no
+patient displacement, force or injury calibration.
 
 ## Vessel damage and finite fluid supply
 

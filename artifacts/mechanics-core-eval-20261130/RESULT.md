@@ -53,3 +53,28 @@ execution log and verified hashes in
 `qc/engine-speed-20261130/mechanics-v3-exposed-coupon/`. The log records the
 isolated 11:18:58–11:19:05 EST run (PID 4135). The state of every gate is in the
 [exit-gates table](../../docs/operative-rehearsal-resume.md#exit-gates-for-the-engine-speed-and-real-time-work-set-november-30-2026).
+
+The full-head 40 Hz startup and deferred-posture prefix used the registered
+CTRL_1277 scene `sha256:8739c853f9692dfc4cb1ee1d607f6e72f14262fd5afd2ec3c92bf385120d6864`.
+`qc/engine-continuation-20261201/mechanics-full-head/` holds the isolated
+job logs, public-action drivers and registered source companion. A branch
+from intact reached dural reflection with the hex law declared at a
+quiescent incised checkpoint. In the opened full head, CUSA removed
+10.5 mm³ over 18 cortical source owners. Stationary Frazier activation in
+that cavity gripped source owner `1903397`. A checked 0.5 mm withdrawal
+changed its location by 0.14635 mm and a subsequent stationary release
+relaxed that to 0.00652 mm after a 0.4 s wait. The injury ledger stayed at
+12. These are modeled responses on registered acquired geometry. The
+patient-specific material and injury parameters remain unknown.
+
+In a generated vessel fixture, checked dissection released a declared attachment.
+A later scissors action breached the lumen, and the protection guard rolled back
+a protected trial. Paired revision-3 traction with the attachment intact and
+released produced identical tissue displacement. Post-release vessel motion
+and injury from release remain unknown in this model. A separate 10 µN hex
+test reduced normal tissue displacement from 0.02644 to 0.00584 mm when an
+assumed distal anchor carried load through the attachment. Without that anchor
+the vessel proxy followed the tissue and the coupling carried zero force.
+The source head supplies neither the distal stiffness nor a measured response.
+The scripts and paired receipts are in
+`qc/engine-continuation-20261201/vessel-support-prototype/` on the owner drive.
