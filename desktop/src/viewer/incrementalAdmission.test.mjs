@@ -90,6 +90,82 @@ test('the whole-cell cavity removed before the field stays drawn with the whole-
   s.dispose();
 });
 
+test('the deferred worker admits one exact geometry and film update, including later film-only changes', async () => {
+  const keys = ['Worker', 'window', 'self', 'localStorage'];
+  const previous = keys.map(key => Object.getOwnPropertyDescriptor(globalThis, key));
+  const scope = {}, jobs = [], timings = [];
+  const worker = {
+    postMessage(message) { jobs.push(structuredClone(message)); },
+    terminate() {},
+  };
+  scope.postMessage = (message, transfer) => worker.onmessage({data: structuredClone(message, {transfer})});
+  const drain = () => { while (jobs.length) scope.onmessage({data: jobs.shift()}); };
+  const changedSite = (state, stop) => ({...state, vesselBleedingV1: {
+    oozeCells: {[gid(18, 18, 16)]: [0, stop ? 0 : 4, gid(18, 18, 15), stop]},
+    oozeRateMm3PerSecond: stop ? 0 : 2,
+  }});
+  const initial = changedSite(view(0), 2);
+  const cut = changedSite(view(1), 0);
+  const filmOnly = {...changedSite(cut, 1), stateId: 'film-only'};
+  const newest = {...changedSite(cut, 2), stateId: 'newest-film'};
+  let live;
+  try {
+    globalThis.self = scope;
+    globalThis.window = new EventTarget();
+    globalThis.window.addEventListener('anatomy-wall-timing', event => timings.push(event.detail));
+    globalThis.localStorage = {getItem: key => key === 'rl.fieldWallTiming' ? '1' : null};
+    globalThis.Worker = function () { return worker; };
+    await import('./removalFieldWall.worker.ts');
+    live = scene();
+    live.update(initial);
+    assert.equal(jobs.length, 2, 'init and one combined first build');
+    assert.equal(jobs[1].change.films.sites[0].stop, 2);
+    drain();
+    assert.equal(live.fieldWallPending, false);
+
+    live.update(cut);
+    assert.equal(jobs.length, 1);
+    assert.ok(jobs[0].change.partial.length && jobs[0].change.films.sites[0].active);
+    assert.equal(live.fieldWallPending, true);
+    scope.onmessage({data: jobs.shift()});
+    assert.equal(jobs.length, 0, 'no second film-only job for the same accepted cut');
+
+    live.update(filmOnly);
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0].change.partial.length, 0);
+    assert.equal(jobs[0].change.films.sites[0].stop, 1);
+    live.update(newest);
+    assert.equal(jobs.length, 1, 'leave exactly one update in flight');
+    scope.onmessage({data: jobs.shift()});
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0].change.films.sites[0].stop, 2);
+    drain();
+    assert.equal(live.fieldWallPending, false);
+    assert.deepEqual(timings.map(row => row.stateId), ['s0', 's1', 'film-only', 'newest-film']);
+    for (const row of timings.slice(1)) {
+      assert.ok(row.sentAt <= row.workerStartedAt);
+      assert.ok(row.workerStartedAt <= row.workerFinishedAt);
+      assert.ok(row.receivedAt <= row.appliedAt && row.appliedAt <= row.finishedAt);
+    }
+  } finally {
+    for (const [i, key] of keys.entries()) {
+      if (previous[i]) Object.defineProperty(globalThis, key, previous[i]);
+      else delete globalThis[key];
+    }
+  }
+  const reference = scene();
+  reference.update(newest);
+  try {
+    const a = live.fieldWall.gpu.liveChunks, b = reference.fieldWall.gpu.liveChunks;
+    assert.ok([...b.values()].some(c => c.extra.clotFilm.some(value => value > 0)));
+    assert.deepEqual(a, b);
+    assert.deepEqual(live.fieldWall.clip.blocks, reference.fieldWall.clip.blocks);
+  } finally {
+    live.dispose();
+    reference.dispose();
+  }
+});
+
 test('identity alone never skips work: only a view that lists its changed fields does', async () => {
   const {unchangedFields} = await import('./incrementalAdmission.ts');
   assert.equal(unchangedFields({removed: []}, ['removed']), false);

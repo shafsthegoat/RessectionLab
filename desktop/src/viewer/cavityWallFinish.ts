@@ -100,93 +100,169 @@ export function cavityMouthTop(positions: Float32Array, outward: readonly number
   return Number.isFinite(top) ? top : any;
 }
 
-/** Blood and clot films on wall vertices from ooze sites (voxel units; `down` is gravity in voxel space).
- * Sparse active sites draw a glistening spot feeding a thin downhill streak; where active sites are
- * denser than `OOZE_SHEEN_DENSITY` per mm² the film becomes a diffuse wet sheen following the local
- * density. Stopped (coagulated) sites blanch the wall around them (`clot`); the shader adds small
- * dark-brown coagulum flecks there. Only the engine's sites are used. */
-export function bleedingFilms(positions: Float32Array, sites: readonly OozeSite[], down: readonly number[], mm = 1) {
-  const count = positions.length / 3, blood = new Float32Array(count), clot = new Float32Array(count);
-  if (!sites.length) return {blood, clot};
-  const g = new THREE.Vector3(...down).normalize();
-  // Two indices instead of one 10 mm bucket per site. Round terms (wet density, spot, clot patch) reach
-  // `NEAR_MM`, where the density weight has fallen below 2·10⁻⁴ of its peak; a streak reaches
-  // `STREAK_REACH_MM` downhill but only `LATERAL_MM` sideways, so it is found in a grid across gravity.
+type StoppedSite = {point: readonly number[]; mark: number};
+type StoppedBuckets = Map<number, StoppedSite[]>;
+type FilmInputs = {
+  sites: readonly OozeSite[]; down: readonly number[]; mm: number; near: number; lateral: number;
+  gravity: THREE.Vector3; side: THREE.Vector3; across: THREE.Vector3;
+  active: Map<number, number[]>; streaks: Map<number, number[]>; stopped: StoppedBuckets; strongest: number;
+};
+type ClotCache = {
+  mm: number; strongest: number; values: Float32Array; buckets: Map<number, StoppedSite[] | undefined>;
+};
+type FilmScope = {inputs?: FilmInputs; chunks: WeakMap<Float32Array, ClotCache>};
+let residentFilmScope: FilmScope | undefined;
+
+/** The wall worker owns immutable chunk positions and film inputs. The ordinary synchronous renderer
+ * can supply dynamic position buffers to bleedingFilms and does not use this cache. */
+export function createResidentWallFilmScope() {
+  const scope: FilmScope = {chunks: new WeakMap()};
+  return <T>(operation: () => T): T => {
+    const previous = residentFilmScope;
+    residentFilmScope = scope;
+    try { return operation(); } finally { residentFilmScope = previous; }
+  };
+}
+
+/** Reach of the round film terms (mm): the wet-density Gaussian (σ 1.2 mm) is below 2·10⁻⁴ of its peak. */
+const NEAR_MM = 5;
+/** A streak runs at most five decay lengths downhill and is found within three half-widths laterally. */
+const STREAK_REACH_MM = OOZE_STREAK_LENGTH_MM * 5, LATERAL_MM = 3 * OOZE_STREAK_HALF_WIDTH_MM;
+const FILM_BUCKET_STRIDE = 4096, FILM_BUCKET_OFFSET = 2048;
+const filmKey3 = (x: number, y: number, z: number) =>
+  ((x + FILM_BUCKET_OFFSET) * FILM_BUCKET_STRIDE + y + FILM_BUCKET_OFFSET) * FILM_BUCKET_STRIDE + z + FILM_BUCKET_OFFSET;
+const filmKey2 = (x: number, y: number) => (x + FILM_BUCKET_OFFSET) * FILM_BUCKET_STRIDE + y + FILM_BUCKET_OFFSET;
+const FILM_DENSITY_NORM = 1 / (2 * Math.PI * OOZE_DENSITY_SIGMA_MM ** 2);
+const filmDensity = (dist2: number) => FILM_DENSITY_NORM * Math.exp(-dist2 / (2 * OOZE_DENSITY_SIGMA_MM ** 2));
+
+function addFilmSite<T>(buckets: Map<number, T[]>, key: number, site: T) {
+  const items = buckets.get(key);
+  if (items) items.push(site);
+  else buckets.set(key, [site]);
+}
+
+function prepareFilmInputs(sites: readonly OozeSite[], down: readonly number[], mm: number, previous?: FilmInputs): FilmInputs {
+  if (previous?.sites === sites && previous.down === down && previous.mm === mm) return previous;
   const near = NEAR_MM / mm, lateral = LATERAL_MM / mm;
-  const B = 4096, O = 2048, key3 = (x: number, y: number, z: number) => ((x + O) * B + y + O) * B + z + O;
-  const round = new Map<number, number[]>();
-  const put = (map: Map<number, number[]>, k: number, i: number) => (map.get(k) ?? map.set(k, []).get(k)!).push(i);
-  sites.forEach((s, i) => put(round, key3(Math.floor(s.point[0] / near), Math.floor(s.point[1] / near), Math.floor(s.point[2] / near)), i));
-  // Across-gravity frame (u, v) for the streak grid.
-  const u = new THREE.Vector3(1, 0, 0);
-  if (Math.abs(g.x) > .9) u.set(0, 1, 0);
-  u.sub(g.clone().multiplyScalar(u.dot(g))).normalize();
-  const w = new THREE.Vector3().crossVectors(g, u);
-  const key2 = (a: number, b: number) => (a + O) * B + b + O;
-  const streaks = new Map<number, number[]>();
-  sites.forEach((s, i) => {
-    if (!s.active) return;
-    const a = s.point[0] * u.x + s.point[1] * u.y + s.point[2] * u.z, b = s.point[0] * w.x + s.point[1] * w.y + s.point[2] * w.z;
-    put(streaks, key2(Math.floor(a / lateral), Math.floor(b / lateral)), i);
+  const gravity = new THREE.Vector3(...down).normalize();
+  const side = Math.abs(gravity.x) > .9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+  side.sub(gravity.clone().multiplyScalar(side.dot(gravity))).normalize();
+  const across = new THREE.Vector3().crossVectors(gravity, side);
+  const active = new Map<number, number[]>(), streaks = new Map<number, number[]>(), stopped: StoppedBuckets = new Map();
+  let strongest = 0;
+  sites.forEach(({point, active: wet, stop}, i) => {
+    const [x, y, z] = point;
+    const key = filmKey3(Math.floor(x / near), Math.floor(y / near), Math.floor(z / near));
+    if (wet) {
+      addFilmSite(active, key, i);
+      const a = x * side.x + y * side.y + z * side.z, b = x * across.x + y * across.y + z * across.z;
+      addFilmSite(streaks, filmKey2(Math.floor(a / lateral), Math.floor(b / lateral)), i);
+    } else {
+      const mark = STOP_MARK[stop ?? 1] ?? 1;
+      strongest = Math.max(strongest, mark);
+      addFilmSite(stopped, key, {point, mark});
+    }
   });
-  const d = new THREE.Vector3(), norm = 1 / (2 * Math.PI * OOZE_DENSITY_SIGMA_MM ** 2);
-  const strongest = maxMark(sites), seen = new Uint32Array(sites.length);
-  let stamp = 0;
-  const list: number[] = [];
-  for (let v = 0; v < count; v++) {
-    const p = [positions[3 * v], positions[3 * v + 1], positions[3 * v + 2]];
-    list.length = 0; stamp++;
-    const bx = Math.floor(p[0] / near), by = Math.floor(p[1] / near), bz = Math.floor(p[2] / near);
+  for (const [key, bucket] of stopped) {
+    const old = previous?.stopped.get(key);
+    if (old?.length === bucket.length && bucket.every(({point, mark}, i) =>
+      mark === old[i].mark && point[0] === old[i].point[0] && point[1] === old[i].point[1] && point[2] === old[i].point[2])) {
+      stopped.set(key, old);
+    }
+  }
+  return {sites, down, mm, near, lateral, gravity, side, across, active, streaks, stopped, strongest};
+}
+
+function clotFilm(positions: Float32Array, inputs: FilmInputs, scope?: FilmScope) {
+  const {stopped, strongest, mm, near} = inputs;
+  const cached = scope?.chunks.get(positions);
+  if (cached && cached.mm === mm && cached.strongest === strongest &&
+      [...cached.buckets].every(([key, bucket]) => stopped.get(key) === bucket)) {
+    return cached.values.slice();
+  }
+  const clot = new Float32Array(positions.length / 3);
+  if (!stopped.size) return clot;
+  const centers = new Set<number>();
+  for (let v = 0; v < clot.length; v++) {
+    const x = positions[3 * v], y = positions[3 * v + 1], z = positions[3 * v + 2];
+    const bx = Math.floor(x / near), by = Math.floor(y / near), bz = Math.floor(z / near);
+    if (scope) centers.add(filmKey3(bx, by, bz));
+    let density = 0, dry = 0;
     for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
-      const found = round.get(key3(bx + dx, by + dy, bz + dz));
+      const bucket = stopped.get(filmKey3(bx + dx, by + dy, bz + dz));
+      if (!bucket) continue;
+      for (const {point, mark} of bucket) {
+        const a = (x - point[0]) * mm, b = (y - point[1]) * mm, c = (z - point[2]) * mm;
+        const dist2 = a * a + b * b + c * c;
+        if (!(dist2 <= NEAR_MM * NEAR_MM)) continue;
+        density += filmDensity(dist2) * mark;
+        dry = Math.max(dry, mark * Math.exp(-dist2 / (CLOT_PATCH_MM * CLOT_PATCH_MM)));
+      }
+    }
+    clot[v] = Math.max(dry, strongest * smooth(OOZE_SHEEN_DENSITY * .2, OOZE_SHEEN_DENSITY, density));
+  }
+  if (scope) {
+    const buckets = new Map<number, StoppedSite[] | undefined>();
+    for (const center of centers) {
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+        const key = center + (dx * FILM_BUCKET_STRIDE + dy) * FILM_BUCKET_STRIDE + dz;
+        buckets.set(key, stopped.get(key));
+      }
+    }
+    // The worker transfers the returned array, so keep a separate copy for later updates.
+    scope.chunks.set(positions, {mm, strongest, values: clot.slice(), buckets});
+  }
+  return clot;
+}
+
+/** Blood and clot films from recorded ooze sites. Active sites feed round spots, downhill streaks
+ * and a diffuse sheen. Stopped sites feed the round clot term independently of gravity and flow. */
+export function bleedingFilms(positions: Float32Array, sites: readonly OozeSite[], down: readonly number[], mm = 1) {
+  const blood = new Float32Array(positions.length / 3);
+  if (!sites.length || !blood.length) return {blood, clot: new Float32Array(blood.length)};
+  const scope = residentFilmScope, inputs = prepareFilmInputs(sites, down, mm, scope?.inputs);
+  if (scope) scope.inputs = inputs;
+  const {active, streaks, near, lateral, gravity, side, across} = inputs;
+  const clot = clotFilm(positions, inputs, scope);
+  if (!active.size) return {blood, clot};
+  const seen = new Uint32Array(sites.length), list: number[] = [];
+  for (let v = 0; v < blood.length; v++) {
+    const x = positions[3 * v], y = positions[3 * v + 1], z = positions[3 * v + 2], stamp = v + 1;
+    const bx = Math.floor(x / near), by = Math.floor(y / near), bz = Math.floor(z / near);
+    list.length = 0;
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      const found = active.get(filmKey3(bx + dx, by + dy, bz + dz));
       if (found) for (const i of found) { seen[i] = stamp; list.push(i); }
     }
-    const pa = Math.floor((p[0] * u.x + p[1] * u.y + p[2] * u.z) / lateral), pb = Math.floor((p[0] * w.x + p[1] * w.y + p[2] * w.z) / lateral);
+    const pa = Math.floor((x * side.x + y * side.y + z * side.z) / lateral);
+    const pb = Math.floor((x * across.x + y * across.y + z * across.z) / lateral);
     for (let da = -1; da <= 1; da++) for (let db = -1; db <= 1; db++) {
-      const found = streaks.get(key2(pa + da, pb + db));
+      const found = streaks.get(filmKey2(pa + da, pb + db));
       if (found) for (const i of found) if (seen[i] !== stamp) { seen[i] = stamp; list.push(i); }
     }
-    if (!list.length) continue;
-    let film = 0, active = 0, stopped = 0, dry = 0;
+    let film = 0, density = 0;
     for (const i of list) {
       const s = sites[i];
-      d.set(p[0] - s.point[0], p[1] - s.point[1], p[2] - s.point[2]).multiplyScalar(mm);
-      const dist2 = d.lengthSq();
-      if (dist2 <= NEAR_MM * NEAR_MM) {
-        const weight = norm * Math.exp(-dist2 / (2 * OOZE_DENSITY_SIGMA_MM ** 2));
-        if (!s.active) {
-          const mark = STOP_MARK[s.stop ?? 1] ?? 1;
-          stopped += weight * mark; dry = Math.max(dry, mark * Math.exp(-dist2 / (CLOT_PATCH_MM * CLOT_PATCH_MM)));
-          continue;
-        }
-        active += weight;
-      } else if (!s.active) continue;
-      const alongMm = d.dot(g);
+      const a = (x - s.point[0]) * mm, b = (y - s.point[1]) * mm, c = (z - s.point[2]) * mm;
+      const dist2 = a * a + b * b + c * c;
+      if (dist2 <= NEAR_MM * NEAR_MM) density += filmDensity(dist2);
+      const alongMm = a * gravity.x + b * gravity.y + c * gravity.z;
       if (alongMm > STREAK_REACH_MM) continue;
-      const across = Math.sqrt(Math.max(0, dist2 - alongMm * alongMm));
+      const crossMm = Math.sqrt(Math.max(0, dist2 - alongMm * alongMm));
       const strength = Math.min(1, .45 + .55 * Math.max(0, s.rate) / OOZE_FULL_RATE_MM3_PER_S);
       const spot = Math.exp(-dist2 / (OOZE_SPOT_MM * OOZE_SPOT_MM));
-      // Downhill only (along gravity). With a recorded pool below, the rivulet runs to its free surface and
-      // ends there (a submerged site has none); with no pool below it thins and fades with run length.
-      const sideways = alongMm > 0 ? Math.exp(-(across * across) / (OOZE_STREAK_HALF_WIDTH_MM * OOZE_STREAK_HALF_WIDTH_MM)) : 0;
+      // A recorded pool ends the rivulet at its free surface. Otherwise the streak thins downhill.
+      const sideways = alongMm > 0 ? Math.exp(-(crossMm * crossMm) / (OOZE_STREAK_HALF_WIDTH_MM * OOZE_STREAK_HALF_WIDTH_MM)) : 0;
       const streak = !sideways ? 0 : s.runMm === undefined ? sideways * Math.exp(-alongMm / OOZE_STREAK_LENGTH_MM)
         : s.runMm > 0 ? sideways * (1 - .35 * Math.min(1, alongMm / s.runMm)) * smooth(s.runMm + .3, s.runMm, alongMm) : 0;
       film = Math.max(film, strength * Math.max(spot, .8 * streak));
     }
-    const sheen = smooth(OOZE_SHEEN_DENSITY * .4, OOZE_SHEEN_DENSITY * 2, active);
+    const sheen = smooth(OOZE_SHEEN_DENSITY * .4, OOZE_SHEEN_DENSITY * 2, density);
     blood[v] = Math.max(.4 * sheen, film * (1 - sheen));
-    // Blanching where stopped sites are dense (coagulated bed), or a small patch round a lone stopped site.
-    // Dense stopped sites mark the bed up to the strongest mark among them (tamponade stays faint).
-    clot[v] = Math.max(dry, strongest * smooth(OOZE_SHEEN_DENSITY * .2, OOZE_SHEEN_DENSITY, stopped));
   }
   return {blood, clot};
 }
-/** Reach of the round film terms (mm): the wet-density Gaussian (σ 1.2 mm) is below 2·10⁻⁴ of its peak. */
-const NEAR_MM = 5;
-/** A streak runs at most this far downhill (mm; five streak lengths) and is found within this lateral
- * distance (mm; three half-widths). Beyond 5 streak lengths a streak is below 0.7 % of its start. */
-const STREAK_REACH_MM = OOZE_STREAK_LENGTH_MM * 5, LATERAL_MM = 3 * OOZE_STREAK_HALF_WIDTH_MM;
-const maxMark = (sites: readonly OozeSite[]) => sites.reduce((m, s) => s.active ? m : Math.max(m, STOP_MARK[s.stop ?? 1] ?? 1), 0);
+
 const smooth = (a: number, b: number, x: number) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
 /** The cavity field the obscurance is read from (`CavityClip.uniforms`: > level is cavity). */

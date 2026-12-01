@@ -686,24 +686,31 @@ export function removalFieldWallEnabled() {
   try { return globalThis.localStorage?.getItem('rl.removalFieldWall') !== 'off'; } catch { return true; }
 }
 
+function fieldWallTimingEnabled() {
+  try { return globalThis.localStorage?.getItem('rl.fieldWallTiming') === '1'; } catch { return false; }
+}
+
 type FieldWallState = {n: number; owner: Uint16Array; regions: SurgicalView['scene']['regions']; backend: FieldBackend; gpu: FieldWallGeometry;
   clip: FieldClipVolume; piece?: Piece; tops: Map<number, number>; top: number;
   sent: {removed: Set<number>; partial: Map<number, string>; emptied: Set<number>};
-  target: {removed: ReadonlySet<number>; partial: Map<number, string>; rows: Record<string, number[]>; emptied: Set<number>} | null;
-  pendingFilms?: {sites: OozeSite[]; down: number[]}; seq: number; inFlight: number; sentAt: Map<number, {at: number; diffMs: number; cells: number}>};
+  target: {stateId: string; removed: ReadonlySet<number>; partial: Map<number, string>; rows: Record<string, number[]>; emptied: Set<number>} | null;
+  filmsKey?: string; pendingFilms?: {sites: OozeSite[]; down: number[]};
+  timing: boolean; seq: number; inFlight: number; sentAt: Map<number, {at: number; diffMs: number; cells: number; stateId?: string}>};
+type FieldWorkerTrace = {startedAtEpochMs: number; finishedAtEpochMs: number};
 type FieldBackend = {update(seq: number, change: FieldCoreUpdate, sync?: boolean): void; dispose(): void};
 /** The field wall's worker in a browser; the same core run synchronously where there is no Worker (tests). */
-function fieldBackend(init: FieldCoreInit, onResult: (seq: number, result: CoreResult) => void): FieldBackend {
+function fieldBackend(init: FieldCoreInit, timing: boolean,
+  onResult: (seq: number, result: CoreResult, worker?: FieldWorkerTrace) => void): FieldBackend {
   if (typeof Worker !== 'undefined' && typeof window !== 'undefined') {
     const worker = new Worker(new URL('./removalFieldWall.worker.ts', import.meta.url), {type: 'module'});
-    worker.postMessage({type: 'init', init});
+    worker.postMessage({type: 'init', init, ...(timing ? {timing} : {})});
     // The first build of a wall is synchronous (part of opening the state, so the pool and wet coat are built on
     // it); the worker builds the same resident state and its reply to that request is dropped.
     let first: FieldWallCore | null = new FieldWallCore(init), dropped = -1;
-    worker.onmessage = (event: MessageEvent<{seq: number; result?: CoreResult; error?: string}>) => {
+    worker.onmessage = (event: MessageEvent<{seq: number; result?: CoreResult; error?: string; timing?: FieldWorkerTrace}>) => {
       if (event.data.error) { console.error('removal-field wall worker:', event.data.error); return; }
       if (event.data.seq === dropped) return;
-      onResult(event.data.seq, event.data.result!);
+      onResult(event.data.seq, event.data.result!, event.data.timing);
     };
     return {update: (seq, change, sync) => {
       worker.postMessage({type: 'update', seq, change});
@@ -1357,10 +1364,8 @@ export class OperativeSourceScene {
   }
 
   /** Apply the engine state: body motion, cut seams, planned outlines and removed tissue. */
-  private lastView?: SurgicalView;
   update(view: SurgicalView) {
     const started = performance.now();
-    this.lastView = view;
     this.updateSharedPia((view as SurgicalView & {sourcePialBoundaryV1?: SourcePialBoundaryView}).sourcePialBoundaryV1);
     const exposure = view.operativeExposureV1;
     const removed = new Set(view.removed);
@@ -1394,6 +1399,11 @@ export class OperativeSourceScene {
     this.updateBoneRemoval(removed, exposure?.bodies.bone?.cells);
     this.updateCavity(view, removed);
     this.updateBleeding(view);
+    if (this.fieldWall) {
+      const sendStarted = performance.now();
+      this.sendField();
+      this.timings.cavityMs += performance.now() - sendStarted;
+    }
     this.wallLining.update(view);
     this.vesselDeclaration=view.vesselLumenV1;
     if (!(sameRemoved && last?.lumen === view.vesselLumenV1 && last.ordinary === this.ordinaryVesselExterior && unchangedFields(view, ['vesselLumenV1']))) this.updateVesselLumens(removed);
@@ -2164,8 +2174,7 @@ export class OperativeSourceScene {
     this.cavityFilms = undefined;
     this.fluidFloor = undefined;
   }
-  /** Admit a field state: diff it against what the worker holds and send only the change (main thread about
-   * 1 ms); the worker re-extracts the chunks the change reaches and the result is applied when it arrives. */
+  /** Stage a field state. `update` sends it with the same accepted view's film inputs. */
   private updateFieldCavity(view: SurgicalView, removed: ReadonlySet<number>, field: RemovalFieldView, owner: Uint16Array) {
     const started = performance.now();
     const regions = view.scene.regions, n = field.declaration?.subSamplesPerAxis ?? 4;
@@ -2179,12 +2188,12 @@ export class OperativeSourceScene {
     const sameRegions = (a: SurgicalView['scene']['regions']) => sameArray(a, regions, (x, y) => x.id === y.id && x.name === y.name && x.material === y.material);
     if (this.fieldWall && (this.fieldWall.n !== n || this.fieldWall.owner !== owner || !sameRegions(this.fieldWall.regions))) this.dropFieldWall();
     if (!this.fieldWall) {
-      const pia = this.voxel.get('pial');
+      const pia = this.voxel.get('pial'), timing = fieldWallTimingEnabled();
       const init: FieldCoreInit = {shape: this.shape, n, owner, brainIds: [...this.brainRegions], vesselIds: [...this.vesselRegions],
         regions: regions.map(r => ({id: r.id, name: r.name, material: r.material})),
         pial: pia ? {...pia, triangles: this.surfaces.get('pial')?.triangles} : null,
         outward: [...this.outwardVoxel] as [number, number, number], spacing: Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1};
-      this.fieldWall = {n, owner, regions, backend: fieldBackend(init, (seq, result) => this.applyField(seq, result)),
+      this.fieldWall = {n, owner, regions, timing, backend: fieldBackend(init, timing, (seq, result, worker) => this.applyField(seq, result, worker)),
         gpu: new FieldWallGeometry({ownerNormal: 3, cavityDepth: 1, cavityOpen: 1, cavityKeep: 1, wallTint: 3, wallTissue: 4, bloodFilm: 1, clotFilm: 1}),
         clip: new FieldClipVolume(n, 8 * n, this.clipRenderer), tops: new Map(), top: NaN, sent: {removed: new Set(), partial: new Map(), emptied: new Set()},
         target: null, seq: 0, inFlight: 0, sentAt: new Map()};
@@ -2192,10 +2201,9 @@ export class OperativeSourceScene {
     const fw = this.fieldWall;
     const partial = new Map<number, string>();
     for (const [name, words] of Object.entries(field.cells)) partial.set(Number(name), words.join(','));
-    fw.target = {removed, partial, rows: field.cells, emptied: new Set(field.emptied ?? [])};
+    fw.target = {stateId: view.stateId, removed, partial, rows: field.cells, emptied: new Set(field.emptied ?? [])};
     this.cavityInput = {occupancy: new Map(), owner, moved: view.moved ?? [], removed: view.removed, regions};
     this.cavitySourceAt = this.cavityResolver(view.moved ?? [], removed, owner);
-    this.sendField();
     this.timings.cavityMs = performance.now() - started;
   }
   /** Send the difference between the latest admitted state and what the worker holds (one request in flight). */
@@ -2217,11 +2225,12 @@ export class OperativeSourceScene {
     fw.pendingFilms = undefined;
     const seq = ++fw.seq;
     fw.inFlight++;
-    fw.sentAt.set(seq, {at: performance.now(), diffMs: performance.now() - t0, cells: removedAdded.length + removedDropped.length + rows.length});
+    fw.sentAt.set(seq, {at: performance.now(), diffMs: performance.now() - t0, cells: removedAdded.length + removedDropped.length + rows.length,
+      ...(fw.timing ? {stateId: target.stateId} : {})});
     fw.backend.update(seq, {removedAdded, removedDropped, partial: rows, emptiedAdded, emptiedDropped, ...(films ? {films} : {})}, !fw.piece);
   }
   /** Apply a worker result: GPU sub-ranges of the changed chunks, the clip blocks, depth when the mouth moved. */
-  private applyField(seq: number, result: CoreResult) {
+  private applyField(seq: number, result: CoreResult, worker?: FieldWorkerTrace) {
     const fw = this.fieldWall;
     if (!fw) return;
     fw.inFlight = Math.max(0, fw.inFlight - 1);
@@ -2278,9 +2287,17 @@ export class OperativeSourceScene {
       mainSendMs: sent?.diffMs ?? 0, mainApplyMs: done - started, sendToApplyMs: sent ? done - sent.at : 0,
       uploadBytes: fw.gpu.stats.bytes - bytesBefore, grown: grown ? 1 : 0, liveChunks: fw.tops.size, vertices: fw.gpu.stats.vertices, triangles: fw.gpu.stats.triangles,
       updates: (this.fieldWallStats?.updates ?? 0) + 1};
-    this.updateBleeding(this.lastView!);
     this.sendField();
+    const dependentsStarted = fw.timing ? performance.now() : 0;
     this.onAsyncChange?.();
+    if (fw.timing && sent?.stateId) {
+      const epoch = performance.timeOrigin;
+      window.dispatchEvent(new CustomEvent('anatomy-wall-timing', {detail: {
+        stateId: sent.stateId, seq, sentAt: sent.at, receivedAt: started, appliedAt: done, finishedAt: performance.now(),
+        dependentsStarted, workerStartedAt: worker && worker.startedAtEpochMs - epoch,
+        workerFinishedAt: worker && worker.finishedAtEpochMs - epoch, ...this.fieldWallStats,
+      }}));
+    }
   }
   /** The assumed arachnoid where the cavity field opens it: the fragment clip alone left small islands of
    * membrane (pale capsules about 1 x 3 mm at the cavity mouth, over retained cortex) and a hard cut edge.
@@ -2478,8 +2495,8 @@ export class OperativeSourceScene {
 
   /** Spots, streaks and clots on the cavity wall from the engine's ooze cells (rest frame, like the wall). */
   private updateBleeding(view: SurgicalView) {
-    const films = this.cavityFilms;
-    if (!films || !this.cavityWalls.length) return;
+    const fw = this.fieldWall, films = this.cavityFilms;
+    if (!fw && (!films || !this.cavityWalls.length)) return;
     const ooze = view.vesselBleedingV1?.oozeCells ?? {};
     const gravity = view.brainShiftV1?.state?.gravityRasUnit;
     // Keyed by the inputs the films are drawn from (sites, rates, gravity, pool levels), not the state id: a
@@ -2487,8 +2504,13 @@ export class OperativeSourceScene {
     const pools0 = view.displayFieldPoolsV1;
     const key = JSON.stringify([ooze, gravity, oozeFieldRate(view.vesselBleedingV1).rate,
       pools0?.gravityRasUnit ?? null, (pools0?.pools ?? []).map(p => [p.cells, p.freeSurfaceHeightMm])]);
-    if (key === films.key) return;
-    films.key = key;
+    if (fw) {
+      if (key === fw.filmsKey) return;
+      fw.filmsKey = key;
+    } else {
+      if (key === films!.key) return;
+      films!.key = key;
+    }
     // Each site's rate: the engine's ooze law is a per-area rate (`tumourOozeMm3PerSecondPerMm2`), so the
     // recorded bed-ooze rate is shared among the active sites by their recorded open area. Vessel-wound flow
     // is not drawn here (it belongs at the recorded wound sites). A bundle without the ooze-only rate draws
@@ -2525,15 +2547,14 @@ export class OperativeSourceScene {
     // Gravity of the declared patient position (the engine's shift direction); else into the opening.
     const down = gravity ? directionToVoxel(gravity as Point3, this.affine) : this.outwardVoxel.map(v => -v);
     const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1;
-    if (this.fieldWall) {
-      // Field wall: the worker holds the sites and draws films per chunk (all chunks now, re-extracted ones later).
-      this.fieldWall.pendingFilms = {sites, down};
-      this.sendField();
+    if (fw) {
+      // The worker applies these sites to newly extracted chunks and refreshes the other chunks in that job.
+      fw.pendingFilms = {sites, down};
       return;
     }
-    const {blood, clot} = bleedingFilms(films.positions, sites, down, spacing);
-    (films.blood.array as Float32Array).set(blood); (films.clot.array as Float32Array).set(clot);
-    films.blood.needsUpdate = films.clot.needsUpdate = true;
+    const {blood, clot} = bleedingFilms(films!.positions, sites, down, spacing);
+    (films!.blood.array as Float32Array).set(blood); (films!.clot.array as Float32Array).set(clot);
+    films!.blood.needsUpdate = films!.clot.needsUpdate = true;
   }
 
 

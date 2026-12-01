@@ -536,6 +536,54 @@ clip texture in isolation and measures neither full-scene draw nor
 input-to-visible latency. The fixture and receipt are in
 `qc/renderer-wall-speed-20261201/gpu-check/` on the HDD (`gpu-check.json`).
 
+#### Geometry and film admission on the live stage 6 cut
+
+The source scene submits geometry and film inputs from the same accepted
+view together. The worker keeps resident positions for film-only updates.
+For an unchanged chunk it reuses the stopped-site film when the ordered
+stopped inputs in the contributing buckets and the strongest mark still
+match. It computes active wetness from the current recorded rates, pool
+levels and gravity. New and re-extracted chunks use their new positions.
+
+The first four shown cuts in the 1440 × 900 CTRL_1277 direct-manipulation
+receipt each rebuilt eight geometry chunks and refreshed films on 32
+other resident chunks. Nineteen action IDs matched the recorded prefix.
+Across alternating isolated worker trials, exact combined processing
+took 406–485 ms before caching. After caching, the first cut took
+315/171/163 ms across three fresh repeats, and subsequent cuts took
+169–225 ms. First-cut film computation fell from about 339 ms to
+76–91 ms. Mesh, clip and final film hashes matched the original exact
+calculation. The renderer measured in the original gesture had a worker
+transfer that detached resident positions and left stale film values.
+These timings measure worker compute and cloning on the recorded inputs.
+
+With registered pial triangles in both arms, the same isolated first cut
+took 327 ms without the cache and 185.5–185.9 ms in two cached repeats.
+The later cached cuts took 188.7–234.3 ms. The triangle query increased
+first-cut attribute work by about 22–27 ms relative to the older vertex
+probe.
+
+On the later production build, the 100 ms normal and compact live probes
+both completed carving and suction. The first settled cut measured 632.1 ms
+at 1440 × 900 and 444.9 ms at 1050 × 720, versus 514.1 and 500.5 ms in the
+earlier gestures. The normal run removed 853 sub-samples across the stroke
+and the compact run removed 1,070. These runs combine renderer and control
+changes and follow separate accepted action sequences.
+
+An opt-in 1440 × 900 timing run recorded the first effect at 251.1 ms and
+the settled fence at 403.6 ms. The one job for its eight changed chunks
+took 166.3 ms in the worker, including 40.1 ms extraction, 52.5 ms
+attributes and 73.7 ms films. Main apply took 7.9 ms, source-dependent layer
+updates took 2.4 ms, and the deferred drain to fence took 16.6 ms. Later
+worker jobs took 197–215 ms and started 106–123 ms before whole-view
+admission finished. That run used the wall timing flag only for the
+diagnostic capture.
+
+The exact rows and paired receipts are in
+`qc/renderer-wall-speed-20261201/combined-admission/` on the HDD
+(`export-cut-rows.py`, `compare-worker.mjs`, `worker-ab-cached.json`,
+`worker-ab-cached-triangle-depth.json`, `diagnostic-1440/wall-timing-summary.json`).
+
 ### Matched real-case comparison
 
 EDEN2020 CTRL_1277, from the saved checkpoint `run8/first-cusa-contact`

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
-import {bleedingFilms, cavityDepths, cavityWallFinish, OOZE_FULL_RATE_MM3_PER_S, OOZE_STREAK_LENGTH_MM} from './cavityWallFinish.ts';
+import {bleedingFilms, cavityDepths, cavityWallFinish, createResidentWallFilmScope, OOZE_FULL_RATE_MM3_PER_S, OOZE_STREAK_LENGTH_MM} from './cavityWallFinish.ts';
 
 // A vertical wall (x = 0) sampled every 0.25 mm in y and z; gravity is -z.
 const wall = [];
@@ -120,4 +120,38 @@ test('the indexed films equal a brute-force sum over every site within the state
       Math.abs(clot[v] - Math.max(dry, strongest * smooth(m.OOZE_SHEEN_DENSITY * .2, m.OOZE_SHEEN_DENSITY, stopped))));
   }
   assert.ok(worst < .01, 'worst ' + worst);
+});
+
+test('resident clot reuse tracks the exact local stopped buckets and global strongest mark', () => {
+  const positions = new Float32Array([0, 0, 0, 1.2, -.8, .4]);
+  const local = {point: [0, 0, 0], active: false, rate: 0, stop: 1};
+  const remote = {...local, point: [50, 0, 0]};
+  const down = [0, 0, -1], evaluate = createResidentWallFilmScope();
+  const count = (points, sites) => {
+    let calls = 0;
+    const exp = Math.exp;
+    Math.exp = x => { calls++; return exp(x); };
+    try {
+      return {calls: () => calls, ...evaluate(() => bleedingFilms(points, sites, down))};
+    } finally {
+      Math.exp = exp;
+    }
+  };
+  const initial = count(positions, [local, remote]);
+  assert.ok(initial.calls() > 0);
+  const reference = structuredClone(initial.clot, {transfer: [initial.clot.buffer]});
+  const distantChange = [local, {...remote, point: [55, 0, 0]}];
+  const reused = count(positions, distantChange);
+  assert.equal(reused.calls(), 0);
+  assert.deepEqual(reused.clot, reference);
+  assert.ok(count(positions.slice(), distantChange).calls() > 0, 'a remeshed chunk uses a new buffer');
+  const changed = [{...local, point: [1, 0, 0], stop: 3}, remote];
+  assert.deepEqual(count(positions, changed).clot, bleedingFilms(positions, changed, down).clot);
+  const weaker = [changed[0], {...remote, stop: 3}];
+  const lowerCeiling = count(positions, weaker);
+  assert.ok(lowerCeiling.calls() > 0, 'the strongest mark changed outside the chunk');
+  assert.deepEqual(lowerCeiling.clot, bleedingFilms(positions, weaker, down).clot);
+  const activeChange = [...weaker, {point: [1, 0, 0], active: true, rate: .003, runMm: .5}];
+  const wet = evaluate(() => bleedingFilms(positions, activeChange, [0, -1, 0]));
+  assert.deepEqual(wet, bleedingFilms(positions, activeChange, [0, -1, 0]));
 });
