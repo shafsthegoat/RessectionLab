@@ -1613,6 +1613,23 @@ to the shaft recheck, with pial contact refinement and sparse projection among i
 direct and profiled calls omit the film's view delivery and GPU intervals. The two exact oracles, profiles
 and timing split are in `qc/engine-continuation-20261201/live/integrated-quiet-plus-oracle-20261201/declared-oracle/`.
 
+The physical pial query now merges the local overrides into the sorted rows of the settled brain shift.
+At quantum 42, the median of two paired direct steps fell from 461 to 356 ms. At quantum 57 it fell
+from 518 to 407 ms. Ten complete projections retained identical vertex IDs, coordinates and displacement
+bounds. All 106 traced contact queries, all 74 wide action IDs including retraction, and all 15 fenced
+views matched. `RESECTIONLAB_REFERENCE_PATHS=pial-shift-row-merge` selects the original projection.
+The paired timing and oracle are in `live/declared-pial-projection-ab/comparison.json` in the same archive.
+
+At the first brain shift all 229,225 positions changed. Decoding the full packet and updating the registered
+cortical mesh, including indexed normals and bounds for 307,210 vertices and 612,742 triangles, took
+28.7 ms in the packed implementation against 276.7 ms in the original CPU comparison. Four acquired
+states matched byte for byte. When only 861 positions changed on the older grip pair, the delta required
+57,107 bytes for the field against 4,890,462 bytes for the full field. Preparing the separate brain-shift
+display texture on the first cut fell from 1,649 to 402 ms with identical samples. An acquired late-stage
+vacancy gate took 11.16 ms to filter against 29.28 ms for full-line convolution. These isolated CPU
+comparisons are archived in `physical-visual-coupling/cusa-wall-cpu/`,
+`physical-visual-coupling/brain-shift-cpu/` and `live/cut-view/late-head-1440-cpu/`.
+
 ### EDEN1277 operative material queries on November 28
 
 Opening moves the scalp, bone flap and dura. The CUSA and suction need to
