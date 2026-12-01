@@ -5,7 +5,7 @@ import type {Point3} from './coordinates';
 import {placeInSourceFrame} from './sceneGeometry.ts';
 import {liquidBodies,LIQUID_BODY_STEP} from './liquidBody.ts';
 import {sameSurgicalGrid,sameFieldEntries} from './surgicalDisplayInputs.ts';
-import {CAVITY_DEPTH_FALLOFF_MM,CAVITY_FLOOR_BRIGHTNESS,CAVITY_FLOOR_SPECULAR} from './cavityWallFinish.ts';
+import {LAMP_DEPTH_GAIN} from './cavityWallFinish.ts';
 import {SupportedFluidGeometry,withinFluidIncidence,type FluidFloorSource,type FluidFloorTriangle} from './supportedFluidFilm.ts';
 
 /** Display the current native free-cell inventories. Reservoirs have no spatial
@@ -301,8 +301,8 @@ function poolSurfaceMaterial(shared:Record<string,THREE.IUniform>,f:number,up:TH
         // The wall's depth law (cavityWallFinish): down the corridor the rim shadows the liquid and the lamp
         // falls off like the wall beside it, so a deep pool is darker, not a uniform lit red.
         float depth=uMouthSpacing>0.?(uMouthTop-dot(vIndex,uMouthOutward))*uMouthSpacing:0.;
-        float fall=smoothstep(.3,${CAVITY_DEPTH_FALLOFF_MM.toFixed(1)},depth);
-        float shade=mix(1.,${CAVITY_FLOOR_BRIGHTNESS.toFixed(2)},fall),specShade=mix(1.,${CAVITY_FLOOR_SPECULAR.toFixed(2)},fall);
+        // The lamp's inverse square at the working distance (the wall's law, cavityWallFinish).
+        float shade=${LAMP_DEPTH_GAIN('depth')},specShade=shade;
         // Light the red cells scatter back out of the mixture before reaching the wall (thin film: none).
         vec3 body=shade*uLampIrradiance*ndl*uScatter*(1.-exp(-2.*uTurbidity*vShare*liquidPath(vIndex)))*(1.-F)/3.14159265;
         // The surface mirrors the dim corridor too (Fresnel: a faint sheen toward grazing views only), weighted

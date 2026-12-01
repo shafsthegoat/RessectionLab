@@ -38,6 +38,13 @@ export const OOZE_DENSITY_SIGMA_MM = 1.2;
 /** Darkening at depth: fraction of the rim brightness kept at and beyond `CAVITY_DEPTH_FALLOFF_MM`. The
  * coaxial lamp reaches the floor of a corridor, dimmer: the deep wall stays readable, never black. */
 export const CAVITY_FLOOR_BRIGHTNESS = .7;
+/** Working distance (mm) of the microscope lamp (assumed research optical parameter). Depth below the cavity
+ * mouth changes the lamp's irradiance only by inverse square, (D / (D + depth))², about 15 % at 25 mm: a floor
+ * that faces the scope is among the brightest things in the field. What darkens a cavity is grazing incidence
+ * (N·L) on its walls and the obscurance from the cavity field. */
+export const LAMP_WORKING_DISTANCE_MM = 300;
+/** GLSL: the lamp's inverse-square gain at `depth` mm below the mouth. */
+export const LAMP_DEPTH_GAIN = (depth: string) => `(${LAMP_WORKING_DISTANCE_MM.toFixed(1)}*${LAMP_WORKING_DISTANCE_MM.toFixed(1)}/((${LAMP_WORKING_DISTANCE_MM.toFixed(1)}+max(${depth},0.))*(${LAMP_WORKING_DISTANCE_MM.toFixed(1)}+max(${depth},0.))))`;
 export const CAVITY_DEPTH_FALLOFF_MM = 7;
 /** Fraction of the lamp's specular reflection kept at and beyond the falloff depth, and the wall's
  * roughness floor (wet tissue: small soft highlights, never a mirror). */
@@ -235,7 +242,7 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
           // The tissue at the cut (engine label, smoothed and sharpened per vertex: cavityTissue.ts).
           diffuseColor.rgb=vWallTint;
           float fall=${fall};
-          float shade=mix(1.,${CAVITY_FLOOR_BRIGHTNESS.toFixed(2)},fall);
+          float shade=${LAMP_DEPTH_GAIN('vCavityDepth')};
           // Albedo variation of tissue: white matter nearly homogeneous; cortex faintly mottled; glioma
           // mottled and more vascular (a fine red-purple capillary blush).
           float mottle=wallNoise(vWallRest*1.3)-.5,blush=smoothstep(.45,.85,wallNoise(vWallRest*2.6+7.));
@@ -244,7 +251,7 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
           diffuseColor.rgb*=1.+mottle*(.05+.08*vWallTissue.y+.16*tumour);
           diffuseColor.rgb*=1.+hue*(.06+.1*tumour)*vec3(1.,-.6,.4);
           diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*vec3(.86,.6,.66),blush*(.35*vWallTissue.z+.2*vWallTissue.w+.08*vWallTissue.y));
-          diffuseColor.rgb*=shade*mix(vec3(1.),${v3(CAVITY_FLOOR_TINT)},fall);
+          diffuseColor.rgb*=shade;
           ${marks ? `// Recorded injury (engine cells): contused tissue dark red-purple mottling; where lacerated tissue was
           // torn out, a ragged dark-red margin. Read just inside the wall, where the injured tissue is.
           if(uWallMarksOn){
@@ -291,7 +298,7 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
         .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
         {
           float fall=${fall};
-          float specDepth=mix(1.,${CAVITY_FLOOR_SPECULAR.toFixed(2)},fall);
+          float specDepth=${LAMP_DEPTH_GAIN('vCavityDepth')};
           // The lamp alone, in its white: luminance of the irradiance (the scene's cyan fill lights add light,
           // not colour, here).
           vec3 alb=max(diffuseColor.rgb,vec3(1e-4));
@@ -322,7 +329,7 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
           reflectedLight.indirectDiffuse+=${CORRIDOR_FILL.toFixed(2)}*lampWhite*alb*mix(1.,.75,fall)*RECIPROCAL_PI*lampLum;
           // Light from the mouth: less on steep walls and down the corridor.
           float open=clamp(vCavityOpen,0.,1.);
-          reflectedLight.indirectDiffuse*=mix(${CAVITY_STEEP_AMBIENT.toFixed(2)},1.,open)*mix(1.,${CAVITY_FLOOR_AMBIENT.toFixed(2)},fall);
+          reflectedLight.indirectDiffuse*=mix(${CAVITY_STEEP_AMBIENT.toFixed(2)},1.,open);
           ${ao ? `// Obscurance from the cavity field: the share of tissue in two shells of samples over the wall, on
           // the cavity side. A flat wall sees none; a crease, a pit or the wall under an overhang sees more.
           if(uCavityOn){

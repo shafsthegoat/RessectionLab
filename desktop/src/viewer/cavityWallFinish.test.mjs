@@ -37,7 +37,7 @@ test('a stopped site is a small dull patch, not a streak; no site draws nothing'
   assert.ok(none.blood.every(v => v === 0) && none.clot.every(v => v === 0));
 });
 
-test('the wall darkens with depth below the cavity mouth and its finish is installed once', () => {
+test('the wall lamp light falls with depth by inverse square only and its finish is installed once', () => {
   const depth = cavityDepths(positions, [0, 0, 1]);
   assert.equal(depth[at(0, 2)], 0);
   assert.ok(Math.abs(depth[at(0, -8)] - 10) < 1e-6);
@@ -53,7 +53,8 @@ test('the wall darkens with depth below the cavity mouth and its finish is insta
   // Highlights: per-tissue roughness with a floor, and the specular falling off with depth (to 0.15 by 7 mm).
   assert.match(shader.fragmentShader, /roughnessFactor=max\(/);
   assert.match(shader.fragmentShader, /reflectedLight\.directSpecular\*=\.35\*specDepth/);
-  assert.match(shader.fragmentShader, /mix\(1\.,0\.15,fall\)/);
+  // Depth acts only through the lamp's inverse square at the working distance (about 15 % at 25 mm).
+  assert.match(shader.fragmentShader, /float specDepth=\(300\.0\*300\.0\//);
   // The clearcoat lobe is jittered too (it otherwise uses the flat geometry normal: a square glint).
   assert.match(shader.fragmentShader, /clearcoatNormal=normalize\(clearcoatNormal\+\.09\*wallRelief\)/);
   // Wet parenchyma: wrapped (subsurface-like) falloff with a per-tissue scatter tint, a bounded narrow wet
