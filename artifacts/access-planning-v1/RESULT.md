@@ -325,8 +325,87 @@ The separate guarded dural continuation took 224.1 s through the
 first-stage checkpoint. The total measured engine-job wall time was
 783.5 s through that checkpoint.
 The two frozen geometry tables used 250.3 s separately. Exploratory
-geometry screens and the scratch fold are separate receipts. The
-completed first-stage trace awaits its intact-source action-ID
-check. The data drive holds the checkpoint-bound continuation as
+geometry screens and the scratch fold are separate receipts.
+
+The intact-source replay re-executed all 476 recorded actions and
+matched all 476 state IDs. The replay took 373.542 s of action wall
+time, with 1.85 s to load the package and 0.09 s to place the source
+state. The cold replay receipt is in
+`CTRL_1686-C01-pilot-neg110/cold-oracle-476.z9XZM9/verify.json`.
+The data drive holds the checkpoint-bound continuation as
 `run-1686-C01-incised-dura-resume.sh` and the intact-source checker as
 `run-1686-C01-cold-oracle.sh PACKAGE`.
+
+## Prospective positive-reach follow-up
+
+The geometry screen completed all ten declared samples in 50.31 s
+under a 120 s cap. It required a fitted footplate path, stock-aware
+full drill and guarded cutter clearance, and ideal connected kerf
+removal covering every authored bone seam edge. The fixed aperture
+and scene guards were kept for each candidate.
+
+- **C22.** The additional −110°, +100°, +170°, and −180° bearings
+  failed the interpolated footplate fit at 0.3 mm commanded chord
+  spacing. The −110° and +100° bearings also failed at 0.15 mm.
+- **C40.** The +40° and +50° pilots with a 22.8 mm cutter course
+  passed the full axial drill screen on the recorded reflected
+  scalp field. Ideal connected removal reached every declared seam
+  edge. Each course still encountered two guard-seat cells after
+  the nominal drill, 188 blocked kerf shaft cells, and one non-bone
+  cell in the working cutter sweep. At −100° the drill's working
+  sweep encountered 22 non-bone cells with either sampled course
+  radius. The stock field is bound to C40 action 100.
+
+The trial stopped at those geometric exclusions, and the conditional
+guarded run was skipped. `positive-reach-prospective.json` records the
+predeclared variants, completed checks and source bindings. The exact
+intact-source C01 replay and this screen shared one serialized job with
+433.5 s of total wall time. The verified first-stage C01 trace remains
+the exploratory observation for the selected second host.
+
+The C25 fallback retains the shallowest-point axial opening and the
+26 mm craniotomy radius of C28, with a 7 mm dural margin. On the coarse
+grid it reaches 2,951 mm³ of planned extent, the same as C22 and C28
+on that grid. It opens an estimated 20,053 mm³ of bone, 4,746 mm³
+more than C22 and 8,231 mm³ more than C01. Its modeled corticotomy
+uses 1,037 mm³ of cortex and 189 mm³ of white matter. Its operability
+depends on a fitted new cutter course and a guarded opening. C01
+already supplies a replayed opening, a measured first stage and an
+accepted assessment for evaluating a next sector.
+
+The public action-475 inspection on C01, the latest view at the
+action-476 checkpoint, sees 104 of 113 sampled columns and 16.23 mm³
+of visible mixed liquid. The view center is obscured by liquid, with
+zero hardware-occluded columns. The bound public view JSON and a
+private, registered source-MRI crop with its separate simulated
+optics panel are in `CTRL_1686-C01-pilot-neg110/stage2-operator/`.
+
+## Guarded stage 2 from the verified C01 checkpoint
+
+A separate practice branch started from the exact action-476 state
+under the same recorded models. One standard suction pass restored
+the center view. At `field-cleared`, action 488, the operator saw
+0.53 mm³ of visible mixed liquid and zero of 36 wall cells with a
+sightline hidden by liquid. The plan then followed the existing
+14° stage and reviewed 11 worked lines.
+
+The accepted review at action 572, state
+`sha256:1e637354b6a1cd4a3c69515bd826dbd13e97596c3dec8d33e88014d7d806a2de`,
+identified a 1 mm estimated distance to tract outside the lesion.
+The existing 3 mm stop rule closed the sampled sector at azimuth
+0.4833 radians. Function remained unknown. The tracked pointer
+reported a generated tumour-rim region in the registered preoperative
+image. The 5 s local field window measured 0.01225 mm³ of visible
+return, with all sampled sightlines seen and one unreachable pool
+recorded. The public assessment supported continuing in other
+eligible sectors. The episode ended at its configured stage review.
+
+Compared with action 476, the simulator counted 892 mm³ additional
+whole-cell generated tumour removal and 3 mm³ additional whole-cell
+non-target removal. Cumulative whole-cell target removal was
+995 mm³. The simulator's separate blood-loss ledger increased by
+1,097.88 mm³ and recorded zero new vessel encounters. The complete
+stage took 297.9 s of wall time. The branch package, optic observations,
+and delta ledger are in `CTRL_1686-C01-pilot-neg110/stage2-guarded-child/`.
+The action-476 parent has exact intact-source verification. The
+96-action stage-2 suffix awaits its checkpoint replay.
