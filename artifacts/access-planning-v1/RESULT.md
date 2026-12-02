@@ -407,8 +407,19 @@ non-target removal. Cumulative whole-cell target removal was
 1,097.88 mm³ and recorded zero new vessel encounters. The complete
 stage took 297.9 s of wall time. The branch package, optic observations,
 and delta ledger are in `CTRL_1686-C01-pilot-neg110/stage2-guarded-child/`.
-The action-476 parent has exact intact-source verification. The
-96-action stage-2 suffix awaits its checkpoint replay.
+The separate replay from the independently intact-verified action-476
+parent matched all 96 stage-2 action IDs in 258.327 s of action wall
+time. Its receipt is in
+`CTRL_1686-C01-pilot-neg110/stage2-suffix-proof.IUXedQ/verify.json`.
+
+The stock read-only selector at action 572 completed in 4.17 s and
+found 18 proposals at the existing stage-3 aperture, including four
+marked for thin septa. It retained the closed sector. Each proposal
+had an estimated individual gain of 43–285 mm³ with a non-target
+cost of 3–37 mm³ across the selected set. The estimated volumes can
+overlap. This provides eligible proposals for an engine stage, with
+the actual working reach and review still to be measured. The stock
+selection is in `stage3-read-only-candidates.json` under the C01 arm.
 
 ## Source surfaces and native desktop views
 

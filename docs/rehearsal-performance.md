@@ -1695,6 +1695,64 @@ preserve their frame identities, mode and renderer-stage timestamps. Both Electr
 APFS profile cleanup. The movies, stable stills and `receiver-timeout-stage-analysis.json` are in
 `qc/engine-continuation-20261201/live/declared-cusa-fence-retest/cusa/` on the owner's drive.
 
+#### Registered CUSA after source-covered mesh omission
+
+The ordinary production renderer reopened the same action 274 checkpoint using the explicit saved-state
+practice control. Both sizes used the same registered source, 12 mm camera, twelve trusted wheel notches in
+four batches while Space was held, and ordinary checked retraction. The filmed and quiet runs used
+`index-BitVK6qQ.js` (SHA-256 prefix `bd3893388ae3`), engine implementation `2c6211e4168f…`, and the same
+input plan. The quiet runs captured stills outside the timed gesture. All four runs used ordinary renderer
+caching without the frozen-view probe.
+
+| Capture | Viewport | First moving fence from each batch's first notch (ms) | Full milestone fence (ms) | First settled cut (ms) | Space-up to original neutral fence (ms) |
+| --- | --- | --- | --- | ---: | ---: |
+| Filmed | 1440 × 900 | 671, 2718, 994, 2387 | 671, 2718, 2544, 4157 | 1576 | 353 |
+| Filmed | 1050 × 720 | 2877, 270, 1494, 1900 | 2877, 1089, 2998, 3310 | 5592 | 425 |
+| Quiet | 1440 × 900 | 286, 2919, 879, 1566 | 626, 2919, 2210, 3026 | 1313 | 425 |
+| Quiet | 1050 × 720 | 292, 2785, 841, 1572 | 643, 2785, 2192, 2936 | 1309 | 399 |
+
+| Capture | Viewport | Held GPU FPS | GPU FPS through original neutral | World ticks / simulated s / wall s | World ticks per wall s | Simulated s per wall s |
+| --- | --- | ---: | ---: | --- | ---: | ---: |
+| Filmed | 1440 × 900 | 4.52 | 4.47 | 96 / 2.40 / 11.90 | 8.07 | 0.202 |
+| Filmed | 1050 × 720 | 4.30 | 4.31 | 136 / 3.40 / 12.31 | 11.05 | 0.276 |
+| Quiet | 1440 × 900 | 4.87 | 5.06 | 92 / 2.30 / 9.85 | 9.34 | 0.233 |
+| Quiet | 1050 × 720 | 4.90 | 5.01 | 92 / 2.30 / 9.54 | 9.64 | 0.241 |
+
+FPS counts completed non-preview GPU frames. The quiet held windows contained 46 frames over 9.450 s and
+45 over 9.175 s. Through the original neutral fence they contained 50 over 9.875 s and 48 over 9.574 s.
+The cut remained below real-time simulation and the display rate remained around 5 FPS with capture disabled.
+Every run fenced 15 of 15 states sent by the live loop, reached all four milestones before release, advanced
+3.00 mm, sent and acknowledged the original neutral state, and passed the guarded retraction. Separate endpoint
+inspection was unused. Matched before and retracted poses and cameras showed a persistent cavity. Each run
+removed 715 sub-samples (11.171875 mm³) and cleared five whole cells. Both quiet runs reached the same exact
+neutral (`0bbb8bea…`) and retracted (`0fddce0f…`) state IDs.
+
+The largest quiet frame gaps were 2.421 s wide and 2.379 s compact at the same admitted quantum 6
+(`ce743f7c…`). Its delta reached the viewer in 0.2 ms after receipt, and its original GPU fence followed
+1.808/1.788 s after receipt. The source update accounted for 1.313/1.318 s, with zero modeled geometry
+jobs in that interval. Physics kept advancing while the prior frame stayed visible. Later tissue-changing
+quanta 19 and 20 took 0.878–0.987 s in the engine before delivery, showing a separate cost in physical
+stepping.
+
+All four ordinary openings admitted registered source replacements for 23 modeled layers and packed
+15,231,068 bytes of labels in one worker job. For each run, the three cut-related admissions joined the
+actual partial label installs on case, scene, display identity, state and model/source generations. They used
+zero modeled geometry worker jobs. The original film wrapper exited 2 because its omission check selected the
+uncovered-geometry change count. The independent receipt join verifies the intended omission on the immutable
+film data. The corrected quiet observer passed at both sizes. The matched action 274 Surgeon crops from the
+prior renderer and source-covered renderer were pixel-identical in all six comparisons.
+
+The saved-state click-to-admission measurements were 10.892/10.339 s on film and 11.484/21.268 s quiet,
+wide/compact respectively. Bridge responses were 2.845/2.671 s and 2.859/2.824 s. The quiet compact opening
+spent 14.922 s in the modeled-state install span after label packing, compared with 4.554–4.593 s in the other
+three arms. The preceding 75.837/80.936 s openings used the diagnostic worker cache, so those measurements
+combine the effects of cache and renderer differences.
+
+The local records are `qc/engine-continuation-20261201/live/declared-cusa-source-covered-film/` and
+`declared-cusa-source-covered-quiet/` on the owner's drive. The film record contains decoded movies, original
+receipts, `cusa/coverage-reassessment.json` and `matched-surgeon-rgba-proof.json`. The quiet record contains
+the matched stills and `cusa/observed-cusa-evidence.json` alongside the complete fence receipts.
+
 ### EDEN1277 operative material queries on November 28
 
 Opening moves the scalp, bone flap and dura. The CUSA and suction need to

@@ -523,8 +523,12 @@ The renderer selected two equilibrium planes for the second pulse and inspect.
 The upper plane crossed no supported domain samples. All possible fragments
 of the lower basin lay outside the 12 mm CUSA view at both 1440 × 900 and
 1050 × 720. The full texture-support and camera test ran before tool and tissue
-occlusion. The detached packages, ledger and read-only geometric results are
-in `detached-hydrostatic-guarded-reentry/` within the same evidence directory.
+occlusion. An exhaustive check of 3,593 admitted, posed cut-wall triangles
+found no intersection with the wet tip cell's closed box. The closest support
+was 0.772 mm away, outside the 0.25 mm contact collar used in the audit. This
+checkpoint therefore supplies no local cut-wall film support at any viewing
+angle. The detached packages, ledger and geometric results are in
+`detached-hydrostatic-guarded-reentry/` within the same evidence directory.
 
 On the recorded wide CTRL_1277 Frazier pair, the held source's modeled centre
 moved 0.061 mm between load and release. Its 32 retained quarter-cell corners moved
