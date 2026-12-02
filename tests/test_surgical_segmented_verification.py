@@ -70,9 +70,12 @@ def test_segments_from_snapshots_seal_in_parallel_processes_and_reopen_warm(tmp_
     assert first['verified'], first['problems']
     snapshots = sorted((tmp_path / 'snaps').rglob('*.json.gz'))
     assert [int(p.name[:6]) for p in snapshots] == [2, 4, 6, 8]
+    existing = {path: (path.stat().st_ino, path.read_bytes()) for path in snapshots}
     proof = run(record, receipt, tmp_path / 'b', allow_cold=True, snapshot_directory=tmp_path / 'snaps',
-                workers=3, processes=True)
+                workers=3, processes=True, snapshot_every=0)
     assert proof['verified'], proof['problems']
+    assert sorted((tmp_path / 'snaps').rglob('*.json.gz')) == snapshots
+    assert {path: (path.stat().st_ino, path.read_bytes()) for path in snapshots} == existing
     assert len(proof['segments']) == 3 and proof['cuts'][0] == 0 and proof['cuts'][-1] == COUNT
     assert all(s['source']['kind'] == ('intact' if s['index'] == 0 else 'snapshot') for s in proof['segments'])
     assert proof['peakTotalRssMb'] is not None

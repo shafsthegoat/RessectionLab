@@ -655,6 +655,8 @@ def run_segment(task, report=None, scene=None):
                 raise VerificationStopped('capture-stopped', **(cache.last_skip or {}))
             states[0] = writer.states[-1]
         snapshots = SnapshotStore(task['snapshotDirectory'], task['snapshotEvery']) if task.get('snapshotDirectory') else None
+        if snapshots is not None and snapshots.every == 0:
+            snapshots = None
         chain = prefix_chain(record['sceneId'], record['actions']) if snapshots else None
         # Rows before a seeded start are SeedRows and are never written; intact and head starts hold all rows.
         exact_from = 0 if described['kind'] in ('intact', 'head') else start

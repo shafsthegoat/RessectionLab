@@ -39,7 +39,8 @@ def main(argv=None):
     parser.add_argument('--allow-cold', action='store_true')
     parser.add_argument('--no-resume', action='store_true')
     parser.add_argument('--snapshots', type=Path, help='Snapshot directory (default ROOT/snapshots)')
-    parser.add_argument('--snapshot-every', type=int, default=50)
+    parser.add_argument('--snapshot-every', type=int, default=50,
+                        help='Write periodic snapshots every K actions (0 disables writes and keeps existing seeds)')
     parser.add_argument('--seal-every', type=int, default=100)
     parser.add_argument('--overlap', type=int, default=1)
     parser.add_argument('--states-file', type=Path, action='append', default=[])
