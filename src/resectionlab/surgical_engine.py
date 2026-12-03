@@ -1379,7 +1379,7 @@ class SurgicalEngine:
         if 'worldClockHz' in action and 'steppingRevision' not in action:
             raise ValueError('INVALID_STEPPING_REVISION')
         if 'fluidLawRevision' in action and (action.get('operation') != 'configure' or type(action['fluidLawRevision']) is not int
-                                             or action['fluidLawRevision'] != 2):
+                                             or action['fluidLawRevision'] not in (2, 3)):
             raise ValueError('INVALID_FLUID_LAW_REVISION')
         if 'removalField' in action and action.get('operation') != 'configure':
             raise ValueError('REMOVAL_FIELD_REQUIRES_CONFIGURE')
@@ -1641,7 +1641,7 @@ class SurgicalEngine:
                     events.append(world_clock.configure(self, action.get('worldClockHz')))
                 if 'fluidLawRevision' in action:
                     from .surgical_fluid_hydrostatic import configure as configure_fluid_law
-                    events.append(configure_fluid_law(self))
+                    events.append(configure_fluid_law(self, action['fluidLawRevision']))
                 if 'tissueMechanics' in action:
                     from .surgical_tissue_mechanics_v3 import configure as configure_tissue_mechanics
                     events.append(configure_tissue_mechanics(self, action['tissueMechanics']))

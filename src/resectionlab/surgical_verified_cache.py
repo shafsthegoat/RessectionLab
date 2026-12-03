@@ -90,7 +90,7 @@ _MODULES = ('core', 'reference_paths', 'geometry', 'anatomy_geometry', 'surface_
             'surgical_field_dressing', 'surgical_field_composition', 'surgical_field_pools', 'surgical_topical_sheet',
             'surgical_cusa_v4', 'surgical_suction_traction', 'surgical_suction_acquisition',
             'surgical_position', 'surgical_world_clock', 'surgical_world_state', 'surgical_rollback_journal',
-            'surgical_fluid_hydrostatic', 'surgical_removal_field',
+            'surgical_fluid_hydrostatic', 'surgical_fluid_transient', 'surgical_removal_field',
             'surgical_tissue_mechanics_v3', 'surgical_pial_boundary')
 
 

@@ -208,4 +208,9 @@ test('a declared removal field is the row after the stepping law and needs revis
   assert(matchesPracticeParent(checkpoint,lawOnly,40,false,true));
   assert.deepEqual(steppingRequest('r2-40',false,true),{steppingRevision:2,worldClockHz:40,fluidLawRevision:2});
   assert.deepEqual(steppingRequest('legacy',true,true),{},'a legacy episode never declares the law');
+  assert.deepEqual(steppingRequest('r2-40',true,3),{steppingRevision:2,worldClockHz:40,removalField:true,fluidLawRevision:3});
+  const local = {...all, timeline:[...all.timeline.slice(0,-1), {...law,action:{...law.action,fluidLawRevision:3}}],
+    view:{...all.view,fluidLawModelV1:{...fluidLawModelV1,revision:3}}};
+  assert(matchesPracticeParent(checkpoint,local,40,true,3));
+  assert.equal(matchesPracticeParent(checkpoint,local,40,true,2),false);
 });

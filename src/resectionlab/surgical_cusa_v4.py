@@ -33,7 +33,7 @@ from fractions import Fraction
 import math
 
 import numpy as np
-from . import reference_paths, surgical_field_composition as fluid_source
+from . import reference_paths, surgical_field_composition as fluid_source, surgical_fluid_hydrostatic as hydrostatic
 from . import surgical_removal_field as removal_field
 from .surgical_occupancy import values_many
 
@@ -561,6 +561,9 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None):
             if fluid_source.PROPERTY in engine.state:
                 fluid_source.deposit_unclassified(engine.state)
             engine.state['fluid'][name] = engine.state['fluid'].get(name, 0.) + irrigated
+            law = engine.state.get(hydrostatic.FIELD)
+            if law and law.get('transportRevision') == hydrostatic.TRANSIENT_REVISION:
+                hydrostatic.note_inflow(engine.state, outlet, irrigated, 'irrigant')
             if flow is not None:
                 flow.record('deposit', 'fluid', 'irrigation', None, outlet, irrigated)
         engine.state['fluidAddedMm3'] += irrigated

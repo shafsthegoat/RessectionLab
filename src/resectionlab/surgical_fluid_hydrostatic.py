@@ -71,9 +71,10 @@ from collections import OrderedDict
 
 import numpy as np
 
-from . import reference_paths
+from . import reference_paths, surgical_fluid_transient as transient
 
 REVISION = 2
+TRANSIENT_REVISION = 3
 FIELD = 'fluidLawV2'
 QUANTUM_BITS = 20
 SCALE = float(1 << QUANTUM_BITS)
@@ -100,7 +101,8 @@ def enabled(engine):
 
 def descriptor(engine=None):
     law = engine.state.get(FIELD) if engine is not None else None
-    return {'revision': REVISION, 'quantumMm3': 2. ** -QUANTUM_BITS,
+    version = law.get('transportRevision', REVISION) if law else REVISION
+    result = {'revision': version, 'quantumMm3': 2. ** -QUANTUM_BITS,
             'settlingTimeSeconds': law['settlingTimeSeconds'] if law else SETTLING_TIME_SECONDS,
             'law': 'per-body hydrostatic fill-and-spill equilibrium with first-order settling',
             'parameterSource': 'assumed-research',
@@ -108,13 +110,19 @@ def descriptor(engine=None):
                             'flow resistance and travel time through narrow channels', 'turbulence and splashing',
                             'instrument displacement', 'absorption into patties', 'debris transport',
                             'mixing gradients within one body']}
+    if version == TRANSIENT_REVISION:
+        result['law'] = 'bounded face transport toward hydrostatic fill-and-spill equilibrium'
+        result['transportSpeedMmPerSecond'] = law['transportSpeedMmPerSecond']
+        result['outletModel'] = law['outletModel']
+        result['notModelled'][3] = 'resolved flow resistance and fluid momentum'
+    return result
 
 
 # ---------------------------------------------------------------------------
 # Declaration and writer hooks
 
 
-def configure(engine):
+def configure(engine, revision=REVISION):
     from .surgical_world_clock import FIELD as CLOCK
     state = engine.state
     if FIELD in state:
@@ -152,7 +160,11 @@ def configure(engine):
                    'unattributedInQ': 0, 'removedQ': 0, 'removedBloodQ': 0, 'spilledQ': 0,
                    'spilledBloodQ': 0, 'displacedOutQ': 0, 'displacedOutBloodQ': 0},
         'quantizationResidualMm3': float(residual)}
-    return {'kind': 'fluid_law_enabled', 'revision': REVISION, 'adoptedMm3': total / SCALE,
+    if revision == TRANSIENT_REVISION:
+        state[FIELD].update(transportRevision=revision, transportSpeedMmPerSecond=transient.SPEED_MM_PER_SECOND,
+                            transportTimeCarrySeconds=0.,
+                            outletModel='source-label-exterior-collar' if transient.prepare(engine) is not None else 'grid-border')
+    return {'kind': 'fluid_law_enabled', 'revision': revision, 'adoptedMm3': total / SCALE,
             'adoptedBloodShare': share, 'settlingTimeSeconds': SETTLING_TIME_SECONDS}
 
 
@@ -236,6 +248,7 @@ class Geometry:
         down = head.T @ np.array([0., -1., 0.])
         up = -down / np.linalg.norm(down)
         affine = np.asarray(scene.affine, dtype=float)
+        self.max_axis_mm = float(np.linalg.norm(affine[:3, :3], axis=0).max())
         self.up = up
         self.shape = tuple(int(n) for n in scene.shape)
         X, Y, Z = self.shape
@@ -369,10 +382,10 @@ class FreeLookup:
 
 class Flood:
     """Priority flood of one basin: cells in pop order, heights and entry levels."""
-    __slots__ = ('seed', 'cells', 'z', 'theta', 'end', 'end_level', 'needs', 'inspected', 'inspected_free', 'valid_for')
+    __slots__ = ('seed', 'cells', 'z', 'theta', 'end', 'end_level', 'needs', 'inspected', 'inspected_free', 'valid_for', 'escape_path')
 
 
-def _descend(geo, cell, free_at):
+def _descend(geo, cell, free_at, exterior=None):
     """Steepest descent through free cells from ``cell``: (local minimum, ran off the grid border)."""
     X, Y, Z = geo.shape
     sx, sy = Y * Z, Z
@@ -380,6 +393,8 @@ def _descend(geo, cell, free_at):
     z = height(cell)
     for _ in range(DESCENT_LIMIT):
         i, rest = divmod(cell, sx); j, k = divmod(rest, sy)
+        if exterior is not None and exterior[cell]:
+            return cell, True
         if i == 0 or j == 0 or k == 0 or i == X - 1 or j == Y - 1 or k == Z - 1:
             return cell, True
         best = None
@@ -398,7 +413,7 @@ def _flood_target(need_q, capacity_q):
     return int((int(need_q // capacity_q) + 1) * 1.25) + 64
 
 
-def _flood(geo, seed, need_q, capacity_q, free_at):
+def _flood(geo, seed, need_q, capacity_q, free_at, local=False, exterior=None):
     """Flood from ``seed`` until the popped cells can hold ``need_q`` (or an outlet stops it)."""
     X, Y, Z = geo.shape
     sx, sy = Y * Z, Z
@@ -412,6 +427,7 @@ def _flood(geo, seed, need_q, capacity_q, free_at):
     checked = set()
     flood = Flood()
     flood.seed = seed
+    flood.escape_path = ()
     flood.end = 'valid'; flood.end_level = math.inf; flood.needs = need_q
     while heap:
         zc, c = heap[0]
@@ -427,12 +443,16 @@ def _flood(geo, seed, need_q, capacity_q, free_at):
             running = zc
         elif zc < running - EPS and running not in checked:
             checked.add(running)
-            _, off = _descend(geo, c, free_at)
+            _, off = _descend(geo, c, free_at, exterior)
             if off:
+                if local:
+                    flood.escape_path = transient.downhill(geo, exterior, c, free_at, EPS, DESCENT_LIMIT)
                 flood.end = 'outlet'; flood.end_level = running - half
                 break
         i, rest = divmod(c, sx); j, k = divmod(rest, sy)
-        if i == 0 or j == 0 or k == 0 or i == X - 1 or j == Y - 1 or k == Z - 1:
+        if (exterior is not None and exterior[c]) or i == 0 or j == 0 or k == 0 or i == X - 1 or j == Y - 1 or k == Z - 1:
+            if local:
+                flood.escape_path = (c,)
             flood.end = 'outlet'; flood.end_level = max(running, zc) - half
             break
         cells.append(c); zs.append(zc); thetas.append(running - half)
@@ -611,9 +631,9 @@ def solve(flood, volume_q, geo, capacity_q):
     return flood.cells[:b][keep], q[keep], 0, h, None
 
 
-def _flood_for(engine, geo, lookup, seed, need_q, capacity_q):
+def _flood_for(engine, geo, lookup, seed, need_q, capacity_q, local=False, exterior=None):
     """The cached flood from ``seed`` if every cell it inspected is still as free as it was, else a new one."""
-    key = (engine.scene.identity, geo.key, seed)
+    key = (engine.scene.identity, geo.key, seed, TRANSIENT_REVISION) if local else (engine.scene.identity, geo.key, seed)
     found = _flood_cache.get(key)
     if found is not None:
         _flood_cache.move_to_end(key)
@@ -632,12 +652,12 @@ def _flood_for(engine, geo, lookup, seed, need_q, capacity_q):
     need = max(need_q, found.needs * 2 if grow else 0)
     from . import surgical_world_state as world_state
     kernel = None
-    if (world_state.active(engine) and not reference_paths.use_reference(world_state.NATIVE)
+    if (not local and world_state.active(engine) and not reference_paths.use_reference(world_state.NATIVE)
             and not reference_paths.use_reference('fields') and not reference_paths.use_reference(world_state.PRIORITY_FLOOD)):
         kernel = getattr(world_state.native_module(), 'priority_flood', None)
     if kernel is None:
         trace = [seed]
-        flood = _flood(geo, seed, need, capacity_q, lookup.scalar(trace))
+        flood = _flood(geo, seed, need, capacity_q, lookup.scalar(trace), local, exterior)
         flood.inspected = np.unique(np.asarray(trace, dtype=np.int64))
     else:
         flood = Flood()
@@ -746,6 +766,8 @@ def tick(engine, dt):
     np.add.at(current, origin, quanta)
     inflow = {}
     blood_cells = np.asarray(sorted(map(int, law['inflow']['blood'])), dtype=np.int64)
+    local_blood = {int(c): int(round(v * SCALE)) for c, v in law['inflow']['blood'].items()} \
+        if law.get('transportRevision') == TRANSIENT_REVISION else None
     for kind in INFLOW_KINDS:
         rows = law['inflow'][kind]
         per = np.zeros(n_origin, dtype=np.int64)
@@ -808,7 +830,7 @@ def tick(engine, dt):
         return
     new_cells, new_q, records, spilled, spilled_blood = _settle(
         engine, geo, lookup, cells, quanta, origin, blood_after, current, bodies, capacity_q, dt, law,
-        inflow['blood'], blood_cells)
+        inflow['blood'], blood_cells, local_blood)
     ledger['spilledQ'] += spilled; ledger['spilledBloodQ'] += spilled_blood
     if spilled:
         state['fluidEscapedMm3'] += spilled / SCALE
@@ -817,7 +839,7 @@ def tick(engine, dt):
     state['debrisMm3'] = sum(state['debris'].values())
 
 
-def _drain(geo, lookup, cells):
+def _drain(geo, lookup, cells, exterior=None):
     """Steepest-descent destination of every cell of ``cells`` (sorted unique, all free).
 
     One vectorised step per cell (the lowest strictly lower free face
@@ -831,6 +853,8 @@ def _drain(geo, lookup, cells):
     offsets = np.array([-Y * Z, Y * Z, -Z, Z, -1, 1], dtype=np.int64)
     inside = np.column_stack([i > 0, i < X - 1, j > 0, j < Y - 1, k > 0, k < Z - 1])
     border = ~inside.all(axis=1)
+    if exterior is not None:
+        border |= exterior[cells]
     neighbours = np.where(inside, cells[:, None] + offsets[None, :], cells[:, None])
     heights = geo.heights(cells)
     nh = geo.heights(neighbours.ravel()).reshape(n, 6)
@@ -861,7 +885,7 @@ def _drain(geo, lookup, cells):
         for r in leaving.tolist():
             start = int(step[r])
             if start not in memo:
-                memo[start] = _descend(geo, start, free_at)[0]
+                memo[start] = _descend(geo, start, free_at, exterior)[0]
         exits = np.asarray([memo[int(step[r])] for r in leaving.tolist()], dtype=np.int64)
         resolved = dict(zip(leaving.tolist(), exits.tolist()))
         # A cell whose path ends at a leaving cell takes that cell's continuation.
@@ -885,7 +909,9 @@ def _components(geo, cells):
 
 
 def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bodies, capacity_q, dt, law,
-            blood_inflow, blood_cells):
+            blood_inflow, blood_cells, local_blood):
+    local = law.get('transportRevision') == TRANSIENT_REVISION
+    exterior = transient.prepare(engine) if local else None
     unique, inverse = np.unique(cells, return_inverse=True)
     per_cell = np.zeros(len(unique), dtype=np.int64)
     np.add.at(per_cell, inverse, quanta)
@@ -905,17 +931,36 @@ def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bo
         if len(rows) == 1:
             comp_blood[int(rows[0])] += blood_after[o]
             continue
-        for r, part in zip(rows.tolist(), _split(blood_after[o], pair_q[rows, o].tolist(), comp_first[rows].tolist())):
+        weights = pair_q[rows, o].tolist()
+        keys = comp_first[rows].tolist()
+        assigned = [0] * len(rows)
+        if local_blood and o == n_origin - 1:
+            # Fresh blood outside all old bodies enters through its own cells.
+            # Spatially separate inlet pools keep separate compositions until their wet faces meet.
+            attributed = np.zeros(count, dtype=np.int64)
+            for i, cell in enumerate(cells.tolist()):
+                if origin[i] == o and cell in local_blood:
+                    attributed[comp_of_cell[inverse[i]]] += min(int(quanta[i]), local_blood[cell])
+            traced = np.minimum(attributed[rows], weights).tolist()
+            assigned = _split(min(blood_after[o], sum(traced)), traced, keys)
+        remaining = _split(blood_after[o] - sum(assigned), [v-a for v,a in zip(weights, assigned)], keys)
+        for r, part in zip(rows.tolist(), [a+b for a,b in zip(assigned, remaining)]):
             comp_blood[r] += part
     # Drainage: each cell's liquid settles in the basin its steepest descent reaches. A
     # component split between basins (a sheet over a ridge) divides there; its blood
     # divides by volume. Parts that drain to the same point pour together.
-    dest = _drain(geo, lookup, unique)
+    dest = _drain(geo, lookup, unique, exterior)
     # Cells draining to a wet cell of their own component are one pool: they pour together from
     # the lowest such destination. Only drainage that leaves the component divides it.
     at = np.minimum(np.searchsorted(unique, dest), len(unique) - 1)
     inside = (unique[at] == dest) & (comp_of_cell[at] == comp_of_cell)
-    if inside.any():
+    if local:
+        ranked = np.lexsort((dest, geo.heights(dest), comp_of_cell))
+        first = np.concatenate([[True], comp_of_cell[ranked][1:] != comp_of_cell[ranked][:-1]])
+        lowest = np.empty(count, dtype=np.int64)
+        lowest[comp_of_cell[ranked[first]]] = dest[ranked[first]]
+        dest = lowest[comp_of_cell]
+    elif inside.any():
         rows = np.flatnonzero(inside)
         dz = geo.heights(dest[rows])
         order = rows[np.lexsort((dest[rows], dz, comp_of_cell[rows]))]
@@ -942,28 +987,35 @@ def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bo
     np.add.at(part_pair, part_of_cell[inverse] * n_origin + origin, quanta)
     comp_of_cell, count, comp_volume, comp_blood = part_of_cell, n_parts, part_volume, part_blood
     pair_q = part_pair.reshape(n_parts, n_origin)
-    groups = {}
-    for part, seed in enumerate(part_seed.tolist()):
-        groups.setdefault(seed, []).append(part)
-    groups = sorted(groups.items())
+    if local:
+        # The transient law mixes bodies only after their occupied faces meet.
+        groups = sorted((seed, [part]) for part, seed in enumerate(part_seed.tolist()))
+    else:
+        gathered = {}
+        for part, seed in enumerate(part_seed.tolist()):
+            gathered.setdefault(seed, []).append(part)
+        groups = sorted(gathered.items())
     # Groups merge while one body's equilibrium reaches another's liquid or equilibrium.
     while True:
         solutions = []
+        floods = []
         for seed, members in groups:
             volume = int(comp_volume[members].sum())
-            if geo.on_border([seed])[0]:
+            if geo.on_border([seed])[0] or (exterior is not None and exterior[seed]):
                 # The liquid runs off the grid border (off the head): it all leaves the field.
                 solutions.append((np.zeros(0, np.int64), np.zeros(0, np.int64), volume, None, None))
+                floods.append(None)
                 continue
             need = volume
             while True:
-                flood = _flood_for(engine, geo, lookup, seed, need, capacity_q)
+                flood = _flood_for(engine, geo, lookup, seed, need, capacity_q, local, exterior)
                 solution = solve(flood, volume, geo, capacity_q)
                 if solution is not None:
                     break
                 need = max(need * 2, flood.needs * 2 + capacity_q * 64)
             solutions.append(solution)
-        merged = _merge(groups, solutions, comp_of_cell, unique, count)
+            floods.append(flood)
+        merged = None if local else _merge(groups, solutions, comp_of_cell, unique, count)
         if merged is None:
             break
         groups = merged
@@ -982,32 +1034,53 @@ def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bo
         hit = unique[at] == blood_cells
         for c, g in zip(blood_cells[hit].tolist(), group_of_comp[comp_of_cell[at[hit]]].tolist()):
             group_inflow_cells[g].append(c)
+    if local_blood is not None:
+        group_blood_in = [sum(local_blood.get(c, 0) for c in group) for group in group_inflow_cells]
     # Dynamics toward each group's equilibrium.
     alpha = -math.expm1(-dt / law['settlingTimeSeconds'])
+    if local:
+        face_seconds = geo.max_axis_mm / law['transportSpeedMmPerSecond']
+        elapsed = law['transportTimeCarrySeconds'] + dt
+        passes = math.floor(elapsed / face_seconds + 1e-10)
+        law['transportTimeCarrySeconds'] = max(0., elapsed - passes * face_seconds)
+        face_alpha = -math.expm1(-face_seconds / law['settlingTimeSeconds'])
     cell_group = group_of_comp[comp_of_cell]
     out_cells, out_q, candidates = [], [], []
     spilled_total = spilled_blood_total = 0
+    reserved = set(unique.tolist()) if local else None
     for g, ((seed, members), (t_cells, t_q, spill, level, sub_level)) in enumerate(zip(groups, solutions)):
         mine = cell_group == g
         c_cells = unique[mine]; c_q = per_cell[mine]
-        all_cells = np.union1d(c_cells, t_cells)
-        cur = np.zeros(len(all_cells), dtype=np.int64)
-        cur[np.searchsorted(all_cells, c_cells)] = c_q
-        tgt = np.zeros(len(all_cells), dtype=np.int64)
-        tgt[np.searchsorted(all_cells, t_cells)] = t_q
-        diff = cur - tgt
-        # ceil: any surplus moves by at least one quantum, so no stranded film remains.
-        give = np.where(diff > 0, np.maximum(np.ceil(alpha * diff).astype(np.int64), cur - capacity_q), 0)
-        give = np.minimum(np.maximum(give, 0), np.maximum(diff, 0))
-        pool = int(give.sum())
-        deficit = np.maximum(-diff, 0)
-        new = cur - give
-        spilled = 0
-        if pool:
-            receivers = np.flatnonzero(deficit)
-            shares = _split(pool, deficit[receivers].tolist() + [int(spill)], all_cells[receivers].tolist() + [-1])
-            new[receivers] += np.asarray(shares[:-1], dtype=np.int64)
-            spilled = shares[-1]
+        if local:
+            own = set(c_cells.tolist())
+            moved_cells, moved_q, spilled = transient.settle(geo, lookup, floods[g], exterior, c_cells, c_q, t_cells,
+                                                             t_q, spill, capacity_q, passes, face_alpha, reserved - own,
+                                                             EPS, DESCENT_LIMIT)
+            all_cells = np.union1d(moved_cells, t_cells)
+            new = np.zeros(len(all_cells), dtype=np.int64)
+            new[np.searchsorted(all_cells, moved_cells)] = moved_q
+            tgt = np.zeros(len(all_cells), dtype=np.int64)
+            tgt[np.searchsorted(all_cells, t_cells)] = t_q
+            reserved.update(moved_cells.tolist())
+        else:
+            all_cells = np.union1d(c_cells, t_cells)
+            cur = np.zeros(len(all_cells), dtype=np.int64)
+            cur[np.searchsorted(all_cells, c_cells)] = c_q
+            tgt = np.zeros(len(all_cells), dtype=np.int64)
+            tgt[np.searchsorted(all_cells, t_cells)] = t_q
+            diff = cur - tgt
+            # ceil: any surplus moves by at least one quantum, so no stranded film remains.
+            give = np.where(diff > 0, np.maximum(np.ceil(alpha * diff).astype(np.int64), cur - capacity_q), 0)
+            give = np.minimum(np.maximum(give, 0), np.maximum(diff, 0))
+            pool = int(give.sum())
+            deficit = np.maximum(-diff, 0)
+            new = cur - give
+            spilled = 0
+            if pool:
+                receivers = np.flatnonzero(deficit)
+                shares = _split(pool, deficit[receivers].tolist() + [int(spill)], all_cells[receivers].tolist() + [-1])
+                new[receivers] += np.asarray(shares[:-1], dtype=np.int64)
+                spilled = shares[-1]
         volume = int(comp_volume[members].sum())
         blood = sum(comp_blood[m] for m in members)
         spilled_blood = _ceil_div(spilled * blood, volume) if volume else 0

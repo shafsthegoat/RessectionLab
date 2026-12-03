@@ -66,10 +66,12 @@ export function knownBloodFraction(view:SurgicalView){
   const packet=view.fieldBloodFractionV1;
   return packet&&packet.stateId===view.stateId&&Number.isFinite(packet.fraction)?packet.fraction:null;
 }
-/** Caption for the pooled fluid: its tint and where it comes from. */
+/** Caption for retained liquid composition. */
 export function fluidCaption(view:SurgicalView){
   if(!Object.values(view.fluid??{}).some(v=>v>0))return null;
   const fraction=knownBloodFraction(view);
+  if(view.fluidLawModelV1?.revision===3)return fraction===null?'Overall blood share unknown':
+    `${(100*fraction).toFixed(1)}% blood overall · fluid ledger`;
   return fraction===null?'pool composition unknown · drawn clear':
     `pool tinted as a uniform mixture, ${(100*fraction).toFixed(1)}% blood (fluid ledger)`;
 }
@@ -563,8 +565,12 @@ function wetTexture(fluid:FieldSample[],capacity:number,shape:readonly number[],
 type FieldComponent=ReturnType<typeof fieldComponent>;
 type Field={group:THREE.Group;texture:THREE.Data3DTexture|null;worldToCell:THREE.Matrix4;origin:THREE.Vector3;
   films?:{up:THREE.Vector3;transmittance:THREE.Vector3;backscatter:THREE.Vector3};contact?:HydrostaticContactFrame;contactStateId?:string}|null;
-function wetContactEnabled(){
-  try{return globalThis.localStorage?.getItem('rl.hydrostaticWetContact')==='on';}catch{return false;}
+function wetContactEnabled(view:SurgicalView){
+  const transient=view.fluidLawModelV1?.revision===3;
+  try{
+    const comparison=globalThis.localStorage?.getItem('rl.hydrostaticWetContact');
+    return comparison==='on'||(transient&&comparison!=='off');
+  }catch{return transient;}
 }
 type SupportedField=NonNullable<ReturnType<SupportedFluidGeometry['update']>>;
 function releaseComponent(component:FieldComponent){
@@ -650,7 +656,7 @@ export class SurgicalFieldResources {
     const record=coat&&levelLiquidEnabled()?fluidBodiesV2(view):null;
     const law2=record&&record.bodies.every(b=>Number.isFinite(b.levelMm))?record:null;
     const transport=view.cutBoundaryTransportV1;
-    const contact=law2&&wetContactEnabled()&&transport?.schema==='resectionlab.cut-boundary-transport.v1'&&
+    const contact=law2&&wetContactEnabled(view)&&transport?.schema==='resectionlab.cut-boundary-transport.v1'&&
       transport.sceneId===view.scene.sceneId?hydrostaticContactFrame(view.scene.affine,law2.upRasUnit):undefined;
     const levelChanged=!!law2!==this.levelActive;
     const updateFluid=!sameGrid||colorChanged||this.modeledBlood!==modeledBlood||levelChanged||fluidVisiblyChanged(this.fluidLedger,view.fluid);
@@ -661,7 +667,7 @@ export class SurgicalFieldResources {
     // share alone does not retint an unchanged local pool.
     // In the ordinary microscope the wet coat replaces the supported film and the free-field volumes
     // of the pool it lines; the teaching audit keeps the stock composition display.
-    const updateCoat=coat!==this.coatFloor||(!!coat&&updateFluid);
+    const updateCoat=coat!==this.coatFloor||(!!coat&&updateFluid)||!!contact!==!!this.wetContactKey;
     if(law2){
       (this.level??=new LevelLiquid()).update(view,law2,knownBloodFraction(view));
       this.work.levelUpdates++;if(this.level.remeshed)this.work.levelRemeshes++;
@@ -681,7 +687,7 @@ export class SurgicalFieldResources {
         if(coat&&!law2&&poolInput(view))this.requestPool(view,knownBloodFraction(view));
         else {this.cancelPool();this.dropPool();}
       }
-      if(!this.pending)this.refreshCoat();
+      if(!this.pending)this.refreshCoat(!!contact);
     }
     if(updateFluid||updateDebris||updateFilm||updateCoat||updateWet){
       const grid=new THREE.Matrix4().fromArray(view.scene.affine.flat()).transpose();
@@ -833,9 +839,9 @@ export class SurgicalFieldResources {
     (this.options.onAsync??this.onAsync)?.();
   }
   /** The wet coat lines the displayed floor only where no liquid body is drawn: built only then. */
-  private refreshCoat(){
+  private refreshCoat(wetContact=!!this.wetContactKey){
     const view=this.coatView,floor=this.coatFloor;
-    const want=!!view&&!!floor&&!poolDrawsBodies(this.pool)&&!(this.levelActive&&this.level?.drawn);
+    const want=!!view&&!!floor&&!wetContact&&!poolDrawsBodies(this.pool)&&!(this.levelActive&&this.level?.drawn);
     if(this.coat&&!want){this.coat.mesh.removeFromParent();this.coat.mesh.geometry.dispose();this.coat.mesh.material.dispose();this.coat=undefined;}
     if(!want||this.coat)return;
     const resolved=resolveFloor(floor);

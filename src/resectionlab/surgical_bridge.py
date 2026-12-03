@@ -445,19 +445,19 @@ def _removal_field_declaration(args, stepping):
 
 
 def _fluid_law_declaration(args, stepping):
-    """The ``configure`` action that declares fluid law revision 2 (surgical_fluid_hydrostatic), or None.
+    """The ``configure`` action that declares a hydrostatic fluid law, or None.
 
-    ``fluidLawRevision`` is ``2`` or absent. Only a stepping-revision-2 episode may declare it (the law also needs a
+    ``fluidLawRevision`` is ``2``, ``3`` or absent. Only a stepping-revision-2 episode may declare it (the law also needs a
     patient position, checked by the engine): a legacy episode never switches law.
     """
     value = args.get('fluidLawRevision')
     if value is None:
         return None
-    if type(value) is not int or value != 2:
+    if type(value) is not int or value not in (2, 3):
         raise ValueError('INVALID_FLUID_LAW_REVISION')
     if stepping is None:
         raise ValueError('FLUID_LAW_2_REQUIRES_STEPPING_REVISION_2')
-    return {'slot': 'left', 'operation': 'configure', 'fluidLawRevision': 2}
+    return {'slot': 'left', 'operation': 'configure', 'fluidLawRevision': value}
 
 
 def fluid_law_display(engine):
@@ -465,8 +465,10 @@ def fluid_law_display(engine):
     from . import surgical_fluid_hydrostatic as hydrostatic
     if type(getattr(engine, 'state', None)) is not dict or not hydrostatic.enabled(engine):
         return None
-    return {'schema': 'resectionlab.fluid-law-model.v1', 'revision': hydrostatic.REVISION,
-            'label': f"Fluid law {hydrostatic.REVISION} · hydrostatic bodies"}
+    version = hydrostatic.descriptor(engine)['revision']
+    law = 'local hydrostatic transport' if version == hydrostatic.TRANSIENT_REVISION else 'hydrostatic bodies'
+    return {'schema': 'resectionlab.fluid-law-model.v1', 'revision': version,
+            'label': f"Fluid law {version} · {law}"}
 
 
 def removal_field_display(engine):
@@ -505,7 +507,12 @@ def _already_declared(engine, declaration):
             raise ValueError('SAVED_STATE_LAW_DIFFERS: the saved state already declares a different removal field')
         return True
     if 'fluidLawRevision' in declaration:
-        return hydrostatic.enabled(engine)
+        if not hydrostatic.enabled(engine):
+            return False
+        revision = hydrostatic.descriptor(engine)['revision']
+        if revision != declaration['fluidLawRevision']:
+            raise ValueError(f'SAVED_STATE_LAW_DIFFERS: the saved state already declares fluid law revision {revision}')
+        return True
     return False
 
 

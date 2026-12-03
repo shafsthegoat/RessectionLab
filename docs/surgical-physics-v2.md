@@ -808,6 +808,79 @@ cached and rerun only when a cell they inspected changes). A native kernel in
 simulated s per wall s at 20 Hz and 1.46 at 40 Hz with the law, 2.37 and 1.85
 without it.
 
+### Fluid law revision 3: local transport and an exterior outlet
+
+The registered CTRL_1277 CUSA pulse at action 277 exposed a limitation of revision 2.
+It retained 6.666666 mm³ with exact liquid and blood balance. The only wet cell near
+the instrument held 0.687288 mm³ at source IJK `[74,73,98]`. The other ten wet cells
+were at `k=1–2`, 97.576–99.252 mm from the instrument and in border-connected
+background outside the filled source-label envelope. The engine descended to seed
+`[67,73,96]` and reached the lower basin over a saddle at 61.590494 mm along its
+recorded gravity axis. The shortest six-face route through the admitted flood prefix
+from the seed, plus the initial descent, spans 363 mm. The first exterior crossing
+is 28 faces from the tip. This route is a connectivity measurement. The revision-2
+equilibration rule books liquid at its target across this distance during the same
+interval and gives the background the shape of a receiving basin. The engine can
+conserve volume and still place it outside the operative field. The exact posed wall
+stays 0.771985 mm from the only near-tip liquid cell, including the full cut-wall
+geometry outside both fixed microscope viewports. Stationary CUSA aspiration
+subsequently removed that cell's 0.687288 mm³. Another 2.298346 mm³ spilled and
+3.681032 mm³ remained, with zero liquid or blood residual.
+
+The experimental `configure` action with `fluidLawRevision: 3` records the transport
+revision, propagation bound and outlet model. It keeps the hydrostatic volume/height
+solve as an equilibrium target. A deterministic reverse search through free faces
+chooses paths toward deficits or the outlet. Each completed face interval moves at
+most one face toward a target. The interval is the longest affine cell edge divided
+by an assumed-research speed cap of 160 mm/s. A one-cell transfer of surplus uses the
+existing 0.2-second relaxation constant. Cell volumes and both ledgers retain the
+2⁻²⁰ mm³ unit. An influx over cell capacity can occupy free immediate neighbors.
+A confined inlet that exhausts that capacity refuses the action. CUSA inflow in this
+revision is booked as irrigant. The overflow and displacement guards still use the
+current mixed-material raster and placed-object envelopes.
+
+Registered operative hosts with a scalp label use a border-connected exterior collar
+derived from the filled source-label union, eroded by one face to exclude adjoining
+cells. Generated scenes use the grid edge. This is a modeled drainage boundary. The
+source-label mask can have gaps, so the model also requires a free current face in the
+admitted flood. The face step models a conservative propagation bound without pressure
+or momentum. Validation covers the observed pocket and outflow, closed communicating
+arms, a blocked face opened by removal, and liquid and blood balance. Local and inertial
+finite-volume transport provide context for the update and its limits.
+[Hydrostatic reconstruction](https://doi.org/10.1137/S1064827503431090) · [Local shallow-water flux](https://doi.org/10.1016/j.jhydrol.2010.03.027).
+
+On the same registered CTRL_1277 approach, revision 3 replayed the checked opening
+and retained all 6.666666 mm³ from the stationary 2 mL/min, 0.2 s pulse. Seven wet
+cells lay around the tip. A separate checked 0.12 s CUSA aspiration drew down the
+entire inventory. Both actions conserve liquid and blood exactly, and the removal
+and injury ledgers agree with the dry cut. The fixed-camera wall audit finds four
+unoccluded points within 0.125 mm of recorded fill at both desktop window sizes.
+An independent capacity check samples a hypothetical sleeve annulus outside the
+modeled 1.27 mm metal rim. Eight nearby voxels give 7.9963–7.9991 mm³ of available
+space within the measured retained-cut support. The accepted pulse uses the
+registered tip outlet and successive face transfers. The sleeve's geometry and
+delivery pattern remain unmeasured in this instrument model. [Manufacturer sleeve description](https://app.sales.integralife.com/advanced-energy/tissue-ablation/cusa-excel/cusa-excel-system/cusa-excel-technical-brief.pdf#page=2).
+The packages and receipts live under `qc/engine-continuation-20261203/fluid-local-transport-v3/`
+on the [local data drive](local-storage-ledger.md).
+
+The registered branch continues from its aspirated checkpoint through Frazier purchase,
+two traction moves, release and exterior withdrawal at action 292. Both held owners
+persist through traction. The branch stays dry and the injury and removal ledgers stay
+at their post-cut values. `combined-law3-grip.json` records this guarded sequence.
+The mixed-fluid fixture also checks partial aspiration. Removing 0.125 mm³ from a
+50% mixture removes 0.0625 mm³ of blood. Separate fresh pools with a common future
+basin keep their own mixtures while their occupied faces remain separate.
+
+`matched-render-sequence/` holds fixed-camera Electron stills at positions 276–278,
+with the recorded tool shown and with the tool mesh hidden for inspection. Both sizes
+display local contact shading during the pulse and clear it after aspiration. The
+shader uses the recorded fill and posed wall. Capillary wetting films remain unmodeled. The
+cut wall's rest vertices, normals and triangle indices match across phases, and the
+accepted wall transport changes. Peak RGB-channel differences at the four supported
+wall neighborhoods are 4–13 in the wide window and 5–13 in the compact window for wet
+versus dry or aspirated. The dry-to-aspirated control differs by 1–3 and 1–2. These
+stills depict accepted checkpoints. Live interaction timing is a separate measurement.
+
 The focused drilling tests exercise zero-input behavior, force/RPM response, persistent work, conservative contact power, exact debris volume, energy balance, deterministic caps, frontier stopping, thermal partition invariance, and simultaneous-source thermal integration. End-to-end patient receipts are required in addition to these module-level tests.
 
 ## Patient run on this Mac (18 October 2026)

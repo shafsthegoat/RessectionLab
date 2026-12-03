@@ -133,6 +133,103 @@ def test_declaration_requires_stepping_revision_2():
     assert fresh.step({'slot': 'left', 'operation': 'configure', 'fluidLawRevision': 1})['status'] != 'accepted'
 
 
+def test_local_transport_keeps_a_pulse_in_the_chute_until_it_can_reach_the_outlet():
+    shape = (7, 108, 7)
+    scene = make_scene(shape, [np.s_[3, :106, 3]])
+    inventories = []
+    for hz in (20, 40, 80, 160):
+        engine = make_engine(scene, rate=hz, law=False)
+        act(engine, 'configure', fluidLawRevision=3)
+        inlet = cell(shape, 3, 100, 3)
+        pour(engine, [inlet], 1.375)
+        hydrostatic.note_inflow(engine.state, inlet, .875, 'irrigant')
+        hydrostatic.note_inflow(engine.state, inlet, .5, 'blood')
+        for _ in range(hz // 5):
+            hydrostatic.tick(engine, 1 / hz)
+            assert_exact(engine)
+        wet = engine.state['fluid']
+        assert wet and min(np.unravel_index(int(c), shape)[1] for c in wet) >= 68
+        assert engine.state[hydrostatic.FIELD]['ledger']['spilledQ'] == 0
+        inventories.append(dict(wet))
+    assert inventories == [inventories[0]] * len(inventories)
+
+
+def test_local_transport_spills_at_an_open_exit_and_respects_retained_material():
+    shape = (7, 12, 7)
+    scene = make_scene(shape, [np.s_[3, :5, 3], np.s_[3, 6:11, 3]])
+    engine = make_engine(scene, rate=40, law=False)
+    act(engine, 'configure', fluidLawRevision=3)
+    above = cell(shape, 3, 8, 3)
+    pour(engine, [above], .5)
+    hydrostatic.note_inflow(engine.state, above, .25, 'blood')
+    for _ in range(20):
+        hydrostatic.tick(engine, .025)
+        assert_exact(engine)
+    ledger = engine.state[hydrostatic.FIELD]['ledger']
+    assert ledger['spilledQ'] == 0
+    assert min(np.unravel_index(int(c), shape)[1] for c in engine.state['fluid']) >= 6
+    retained = cell(shape, 3, 5, 3)
+    engine.state['removed'] = [retained]
+    engine._occupancy_cache = None
+    for _ in range(320):
+        hydrostatic.tick(engine, .025)
+        assert_exact(engine)
+    assert ledger['spilledQ'] > 0
+    assert ledger['spilledBloodQ'] > 0
+    assert sum(engine.state['fluid'].values()) < .02
+
+
+def test_local_transport_settles_both_sides_of_a_closed_cavity():
+    engine = u_engine(law=False, rate=40)
+    act(engine, 'configure', fluidLawRevision=3)
+    pour(engine, [cell(U_SHAPE, i, j, k) for i in (3, 4, 5) for j in (4, 5) for k in (1, 2, 3, 4)], .25)
+    for _ in range(200):
+        hydrostatic.tick(engine, .025)
+        assert_exact(engine)
+    law = engine.state[hydrostatic.FIELD]
+    assert law['ledger']['spilledQ'] == 0
+    assert any(np.unravel_index(int(c), U_SHAPE)[0] >= 13 for c in engine.state['fluid'])
+    assert sum(engine.state['fluid'].values()) == 6.
+    assert np.ptp(surface_heights(engine)) < .003
+
+
+def test_local_transport_does_not_mix_separate_bodies_sharing_a_future_basin():
+    shape = (7, 35, 7)
+    scene = make_scene(shape, [np.s_[3, 2:33, 3]])
+    engine = make_engine(scene, rate=40, law=False)
+    act(engine, 'configure', fluidLawRevision=3)
+    blood = cell(shape, 3, 23, 3)
+    clear = cell(shape, 3, 11, 3)
+    pour(engine, [blood, clear], .25)
+    hydrostatic.note_inflow(engine.state, blood, .25, 'blood')
+    hydrostatic.note_inflow(engine.state, clear, .25, 'irrigant')
+    hydrostatic.tick(engine, .025)
+    assert_exact(engine)
+    assert sorted(b['bloodQ'] / b['volumeQ'] for b in engine.state[hydrostatic.FIELD]['bodies']) == [0., 1.]
+
+
+def test_local_transport_accounts_for_mixed_partial_aspiration():
+    shape = (7, 20, 7)
+    scene = make_scene(shape, [np.s_[3, 3:18, 3]])
+    engine = make_engine(scene, rate=40, law=False)
+    act(engine, 'configure', fluidLawRevision=3)
+    source = cell(shape, 3, 3, 3)
+    pour(engine, [source], .5)
+    hydrostatic.note_inflow(engine.state, source, .25, 'blood')
+    hydrostatic.note_inflow(engine.state, source, .25, 'irrigant')
+    hydrostatic.tick(engine, .025)
+    assert_exact(engine)
+    take, remaining = hydrostatic.aspirate(engine, [source], .125)
+    assert take == .125 and remaining == 0.
+    hydrostatic.tick(engine, .025)
+    assert_exact(engine)
+    law = engine.state[hydrostatic.FIELD]
+    assert law['ledger']['removedQ'] / SCALE == .125
+    assert law['ledger']['removedBloodQ'] / SCALE == .0625
+    assert sum(b['volumeQ'] for b in law['bodies']) / SCALE == .375
+    assert sum(b['bloodQ'] for b in law['bodies']) / SCALE == .1875
+
+
 def test_u_shaped_cavity_fills_level_on_both_arms():
     engine = u_engine()
     left_arm = [cell(U_SHAPE, i, j, k) for i in range(3, 6) for j in range(14, 20) for k in range(1, 5)]

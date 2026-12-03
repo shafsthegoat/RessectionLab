@@ -382,14 +382,16 @@ count and pick:
   is a whole-blood film at the inflow cells running down the slope (read up-gravity over 2.5 mm). The wetting is
   also installed on the cavity wall built after the first admission. Without inflow or film cells the texture is
   single-channel and the shader's output is as before.
-- The wet-contact comparison for states with hydrostatic liquid and cut-boundary transport is enabled by
-  `localStorage['rl.hydrostaticWetContact'] = 'on'`. Each wet cell has a gravity-normal plane whose intersection
+- Wet contact is enabled for revision-3 fluid with accepted cut-boundary transport. The frozen comparison can use
+  `localStorage['rl.hydrostaticWetContact'] = 'on'` or `'off'` to select the contact shading or the baseline.
+  Each wet cell has a gravity-normal plane whose intersection
   with the affine cell holds the recorded fill. The shader samples the posed cut wall against this support without
   interpolating through dry cells. Darkening and gloss fall to zero across 0.125 mm, half the 0.25 mm removal
   sub-cell spacing in the registered CTRL_1277 working grid. A deposit's optical attenuation uses its own body's
-  blood share and a maximum 0.3 mm shading depth. Shading waits for the accepted wall geometry. The plane
-  reconstructs an assumed within-cell distribution from current inventory, leaving dynamic wetting, capillary
-  film volume, and the liquid solver's capacity in the deformed domain unresolved. [Plane and volume reconstruction](https://www.sciencedirect.com/science/article/abs/pii/S0021999104000920).
+  blood share and a maximum 0.3 mm shading depth. Shading waits for the accepted wall geometry and replaces the
+  separately drawn floor coat for these states. The plane reconstructs an assumed within-cell distribution from
+  current inventory. The resulting local contact shading adds no liquid volume. Dynamic wetting, capillary films
+  and the liquid solver's capacity in the deformed domain remain unresolved. [Plane and volume reconstruction](https://www.sciencedirect.com/science/article/abs/pii/S0021999104000920).
 - Retained dressings (`wallLining.ts`): a field object with a recorded footprint (`coveredCells`: a haemostatic
   lining `hemostat`, a cottonoid `cottonoid`), placed or intended-retained, is drawn on the cavity wall over that
   footprint (`cavityWallFinish`, lining uniforms): a thin off-white-to-tan knit (patty: white felt), soaked toward

@@ -1,6 +1,6 @@
 import {PracticeControls} from './PracticeControls';
 import {cutBoundarySetupIssue,fluidLawOption,localTissueConfigureAction,practiceStartIssue,removalFieldOption,steppingChoices,steppingRequest} from './practice-input';
-import type {SteppingChoice} from './practice-input';
+import type {PracticeFluidLaw,SteppingChoice} from './practice-input';
 import {SelectedPlanResult} from './SelectedPlanResult';
 import {SurgicalMovieExport} from './SurgicalMovieExport';
 import {ExposureControls} from './ExposureControls';
@@ -216,13 +216,17 @@ function MechanicsV2Details({view,preview}:{view:SurgicalView;preview:boolean}){
   return <details><summary>{preview?'Preview':'Recorded'} V2 mechanics and fluid budget</summary><dl className="surgical-declared-fields">{rows.map(([label,value])=><div key={label}><dt>{label}</dt><dd>{typeof value==='number'&&Number.isFinite(value)?+value.toFixed(5):displayValue(value)}</dd></div>)}</dl>{bipolar&&<details><summary>Declared bipolar heat model and assumptions</summary><DeclaredFields data={bipolar}/><p>Delivered heat and temperature are modeled quantities. The coagulation proxy and vessel patency remain separate; temperature does not predict injury or successful hemostasis.</p></details>}{vascular&&<details><summary>Declared vascular graph and assumptions</summary><DeclaredFields data={vascular}/></details>}<p className="surgical-note">{vascular?'The graph budget compares initial pressure-supporting storage plus boundary inflow against remaining storage, boundary outflow and generated wound fluid. Zero unstressed volume and all flow coefficients are declared assumptions.':'The vascular budget compares initial reserve plus refill against remaining reserve and generated fluid.'} These modeled quantities do not estimate patient blood loss or predict tissue injury.</p></details>;
 }
 
-function SteppingSelect({value,onChange,removalField,onRemovalField,fluidLaw,onFluidLaw,disabled,resume=false}:{value:SteppingChoice;onChange:(value:SteppingChoice)=>void;removalField:boolean;onRemovalField:(value:boolean)=>void;fluidLaw:boolean;onFluidLaw:(value:boolean)=>void;disabled:boolean;resume?:boolean}){
+function SteppingSelect({value,onChange,removalField,onRemovalField,fluidLaw,onFluidLaw,disabled,resume=false}:{value:SteppingChoice;onChange:(value:SteppingChoice)=>void;removalField:boolean;onRemovalField:(value:boolean)=>void;fluidLaw:PracticeFluidLaw;onFluidLaw:(value:PracticeFluidLaw)=>void;disabled:boolean;resume?:boolean}){
   return <><label>Stepping law<select aria-label="Practice stepping law" value={value} disabled={disabled} onChange={e=>onChange(e.target.value as SteppingChoice)}>
     {steppingChoices.map(row=><option key={row.value} value={row.value}>{resume&&row.value==='legacy'?'Saved checkpoint stepping law':row.label}</option>)}</select></label>
     <label title={value==='legacy'?'Revision 2 only: a legacy episode never switches model.':undefined}><input type="checkbox" aria-label="Practice removal field"
       checked={removalField&&value!=='legacy'} disabled={disabled||value==='legacy'} onChange={e=>onRemovalField(e.target.checked)}/>{removalFieldOption}</label>
-    <label title={value==='legacy'?'Revision 2 only: a legacy episode never switches law.':undefined}><input type="checkbox" aria-label="Practice fluid law 2"
-      checked={fluidLaw&&value!=='legacy'} disabled={disabled||value==='legacy'} onChange={e=>onFluidLaw(e.target.checked)}/>{fluidLawOption}</label></>;
+    <label title={value==='legacy'?'Choosing a fluid law requires stepping revision 2.':undefined}><input type="checkbox" aria-label={`Practice fluid law ${fluidLaw||2}`}
+      checked={!!fluidLaw&&value!=='legacy'} disabled={disabled||value==='legacy'} onChange={e=>onFluidLaw(e.target.checked?2:false)}/>
+      {fluidLaw===3?'Hydrostatic fluid law (revision 3)':fluidLawOption}</label>
+    {fluidLaw&&value!=='legacy'&&<label>Fluid transport<select aria-label="Practice fluid transport" value={fluidLaw} disabled={disabled}
+      onChange={e=>onFluidLaw(e.target.value==='3'?3:2)}><option value={2}>Revision 2 · hydrostatic equilibrium</option>
+      <option value={3}>Revision 3 · local fluid transport</option></select></label>}</>;
 }
 
 export function SurgicalPanel({c,studyRecording=false,onFixture,onImport,available,anatomyControls,onFrameField,fieldDisplayControls,microscopeControls,learningReport,executionReport,cusaLearning,onRunFrozenCusa,onRunFrozenSector,frozenCusaPending=false,inspectionNotice,planningCursor,onPlanningCursor}:{studyRecording?:boolean;planningCursor?:Point3|null;onPlanningCursor?:(p:Point3)=>void;inspectionNotice?:string|null;onRunFrozenCusa?:(branchId:string)=>Promise<void>;onRunFrozenSector?:(method:string)=>Promise<void>;frozenCusaPending?:boolean;cusaLearning?:unknown;executionReport?:unknown;learningReport?:unknown;anatomyControls?:ReactNode;onFrameField?:()=>void;fieldDisplayControls?:ReactNode;microscopeControls?:ReactNode;c:SurgicalController;onFixture:()=>void;onImport?:(options:SurgicalImportOptions)=>Promise<void>|void;available:boolean}){
@@ -230,7 +234,7 @@ export function SurgicalPanel({c,studyRecording=false,onFixture,onImport,availab
   const [importing,setImporting]=useState(false),[importError,setImportError]=useState<string|null>(null);
   const [search,setSearch]=useState(''),[duration,setDuration]=useState(1),[operation,setOperation]=useState('apply'),[playing,setPlaying]=useState(false),[playbackSpeed,setPlaybackSpeed]=useState(1);
   const [workflowStage,setWorkflowStage]=useState<SurgicalWorkflowStage>('case');
-  const [stepping,setStepping]=useState<SteppingChoice>('legacy'),[removalField,setRemovalField]=useState(false),[fluidLaw,setFluidLaw]=useState(false);
+  const [stepping,setStepping]=useState<SteppingChoice>('legacy'),[removalField,setRemovalField]=useState(false),[fluidLaw,setFluidLaw]=useState<PracticeFluidLaw>(false);
   const [mapping,setMapping]=useState<SurgicalRegion[]|null>(null),[seekTarget,setSeekTarget]=useState<number|null>(null);
   const playbackClock=useRef(new SurgicalPlaybackClock());
   useEffect(()=>{c.setPlaybackDisplay({playing,speed:playbackSpeed});},[playing,playbackSpeed]);

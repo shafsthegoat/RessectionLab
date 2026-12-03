@@ -59,10 +59,12 @@ export const steppingChoices: Array<{value: SteppingChoice; label: string}> = [
   {value: 'r2-20', label: 'Revision 2 · world clock 20 Hz'},
   {value: 'r2-40', label: 'Revision 2 · world clock 40 Hz'},
 ];
-export function steppingRequest(choice: SteppingChoice, removalField = false, fluidLaw = false): {steppingRevision?: 2; worldClockHz?: number; removalField?: true; fluidLawRevision?: 2} {
+export type PracticeFluidLaw = false | 2 | 3;
+const requestedFluidRevision = (fluidLaw: PracticeFluidLaw | true) => fluidLaw === true ? 2 : fluidLaw;
+export function steppingRequest(choice: SteppingChoice, removalField = false, fluidLaw: PracticeFluidLaw | true = false): {steppingRevision?: 2; worldClockHz?: number; removalField?: true; fluidLawRevision?: 2|3} {
   if (choice === 'legacy') return {};
   return {steppingRevision: 2, worldClockHz: choice === 'r2-20' ? 20 : 40, ...(removalField ? {removalField: true as const} : {}),
-    ...(fluidLaw ? {fluidLawRevision: 2 as const} : {})};
+    ...(fluidLaw ? {fluidLawRevision: fluidLaw === true ? 2 : fluidLaw} : {})};
 }
 /** The opt-in sub-cell removal field, declared after the stepping law; a legacy episode never switches model. */
 export const removalFieldOption = 'Sub-cell removal field (removalFieldV1)';
@@ -92,7 +94,7 @@ export function localTissueConfigureAction(view: CutBoundarySetupView, slot: str
 
 /** The child's first recorded actions are the declared models, when requested: the stepping law, then the removal
  * field. A resumed saved state has no prefix rows, so the declarations are checked as the last rows of the new episode. */
-export function declaredStepping(child: SurgicalResponse, hz: number | undefined, removalField = false, fluidLaw = false) {
+export function declaredStepping(child: SurgicalResponse, hz: number | undefined, removalField = false, fluidLaw: PracticeFluidLaw | true = false) {
   if (hz === undefined) return !child.view.steppingModelV1 && !removalField && !fluidLaw && !child.view.removalModelV1 && !child.view.fluidLawModelV1;
   const rows = child.timeline ?? child.view.history, n = declarations(hz, removalField, fluidLaw);
   const row = rows.at(-n), removal = removalField ? rows.at(-n + 1) : undefined, fluid = fluidLaw ? rows.at(-1) : undefined;
@@ -102,13 +104,14 @@ export function declaredStepping(child: SurgicalResponse, hz: number | undefined
     ? child.view.removalModelV1?.model === 'removalFieldV1' && removal?.action.operation === 'configure' && !!removal.action.removalField
     : !child.view.removalModelV1;
   const law = fluidLaw
-    ? child.view.fluidLawModelV1?.revision === 2 && fluid?.action.operation === 'configure' && fluid.action.fluidLawRevision === 2
+    ? child.view.fluidLawModelV1?.revision === requestedFluidRevision(fluidLaw) && fluid?.action.operation === 'configure' &&
+      fluid.action.fluidLawRevision === requestedFluidRevision(fluidLaw)
     : !child.view.fluidLawModelV1;
   return stepping && field && law;
 }
-const declarations = (hz: number | undefined, removalField: boolean, fluidLaw = false) => (hz === undefined ? 0 : 1) + (removalField ? 1 : 0) + (fluidLaw ? 1 : 0);
+const declarations = (hz: number | undefined, removalField: boolean, fluidLaw: PracticeFluidLaw | true = false) => (hz === undefined ? 0 : 1) + (removalField ? 1 : 0) + (fluidLaw ? 1 : 0);
 
-export function matchesPracticeParent(parent: SurgicalResponse, child: SurgicalResponse, worldClockHz?: number, removalField = false, fluidLaw = false) {
+export function matchesPracticeParent(parent: SurgicalResponse, child: SurgicalResponse, worldClockHz?: number, removalField = false, fluidLaw: PracticeFluidLaw | true = false) {
   const episode = child.practiceEpisode;
   const declared = worldClockHz !== undefined;
   return !!episode && child.caseHash === parent.caseHash && child.view.scene.sceneId === parent.view.scene.sceneId &&
@@ -121,7 +124,7 @@ export function matchesPracticeParent(parent: SurgicalResponse, child: SurgicalR
 }
 
 /** A resumed saved state is a new episode whose parent is the package's own checkpoint, labelled unverified. */
-export function matchesResumedState(child: SurgicalResponse, worldClockHz?: number, removalField = false, fluidLaw = false) {
+export function matchesResumedState(child: SurgicalResponse, worldClockHz?: number, removalField = false, fluidLaw: PracticeFluidLaw | true = false) {
   const episode = child.practiceEpisode, resumed = child.savedStateResume;
   if (!episode || !resumed || resumed.replayVerified !== false || resumed.episodeId !== child.branchId ||
     child.branchId !== episode.episodeId || episode.parent.position !== resumed.position ||
@@ -130,7 +133,7 @@ export function matchesResumedState(child: SurgicalResponse, worldClockHz?: numb
   const n = child.position - resumed.position, v = child.view;
   if (!Number.isInteger(n) || n < 0 || n > declarations(worldClockHz, removalField, fluidLaw)) return false;
   if (worldClockHz !== undefined && (v.steppingModelV1?.revision !== 2 || v.steppingModelV1.worldClockHz !== worldClockHz) ||
-    removalField && v.removalModelV1?.model !== 'removalFieldV1' || fluidLaw && v.fluidLawModelV1?.revision !== 2) return false;
+    removalField && v.removalModelV1?.model !== 'removalFieldV1' || fluidLaw && v.fluidLawModelV1?.revision !== requestedFluidRevision(fluidLaw)) return false;
   if (n === 0) return v.stateId === resumed.stateId;
   // A requested law can be inherited or appear in the new suffix. The suffix can only contain the requested
   // configuration rows, in order, with an accepted receipt for each action.
@@ -139,7 +142,7 @@ export function matchesResumedState(child: SurgicalResponse, worldClockHz?: numb
     if (action.operation !== 'configure') return -1;
     if (worldClockHz !== undefined && action.steppingRevision === 2 && action.worldClockHz === worldClockHz) return 0;
     if (removalField && action.removalField) return 1;
-    if (fluidLaw && action.fluidLawRevision === 2) return 2;
+    if (fluidLaw && action.fluidLawRevision === requestedFluidRevision(fluidLaw)) return 2;
     return -1;
   };
   return rows.length === n && rows.every((row, i) => row?.status === 'accepted' &&

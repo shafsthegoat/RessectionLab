@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
-import {SurgicalFieldResources, SurgicalWetting, poolSurface} from './surgicalFieldOptics.ts';
+import {SurgicalFieldResources, SurgicalWetting, fluidCaption, poolSurface} from './surgicalFieldOptics.ts';
 import {liquidBodies} from './liquidBody.ts';
 import {LevelLiquid, fluidBodiesV2, levelDomain, LEVEL_DOMAIN_MM} from './liquidLevel.ts';
 import {liningGrid} from './wallLining.ts';
@@ -109,6 +109,14 @@ test('wetness needs a posed wall point reaching the lower part of an actual wet 
   assert.equal(hydrostaticContactDepth(physical, [3.57, 4, 4.75], wetCell, .5), 0, 'the collar is measured in RAS mm');
 });
 
+test('revision 3 labels the overall blood share without implying every deposit has the same composition', () => {
+  const view = {...poolView(0), fluidLawModelV1: {revision: 3}};
+  assert.equal(fluidCaption(view), 'Overall blood share unknown');
+  view.fieldBloodFractionV1 = {stateId: view.stateId, fraction: .25};
+  assert.equal(fluidCaption(view), '25.0% blood overall · fluid ledger');
+  assert.equal(fluidCaption({...view, fluid: {}}), null);
+});
+
 test('opt-in wetting uses per-body colour and packed fill, and is restricted to a bound cut wall', () => {
   const resources = new SurgicalFieldResources();
   const cell = Number(id(3, 3, 4)), view = lawTwo(4.5, [cell]), backup = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
@@ -116,6 +124,8 @@ test('opt-in wetting uses per-body colour and packed fill, and is restricted to 
   const unposedMaterial = new THREE.MeshStandardMaterial();
   unposedMaterial.userData.cavityWallFinish = true;
   const wetting = new SurgicalWetting();
+  const cavityFloor = {triangles:[[[2.75,2.75,3.5,2.75,2.75,3.5,0,0,-1],
+    [3.25,2.75,3.5,3.25,2.75,3.5,0,0,-1],[3,3.25,3.5,3,3.25,3.5,0,0,-1]]], destination:() => null};
   wetting.install(material);
   wetting.install(unposedMaterial);
   material.userData.cavityWallFinish = true;
@@ -129,13 +139,15 @@ test('opt-in wetting uses per-body colour and packed fill, and is restricted to 
   let preference = null;
   Object.defineProperty(globalThis, 'localStorage', {configurable: true, value: {getItem: key => key === 'rl.hydrostaticWetContact' ? preference : null}});
   try {
-    const original = resources.update(view, 'c', false, undefined, floor);
+    const original = resources.update(view, 'c', false, undefined, cavityFloor);
     assert.equal(original.contact, undefined);
     assert.equal(original.texture.minFilter, THREE.LinearFilter);
+    assert.ok(original.group.getObjectByName('field:wet-coat'));
     preference = 'on';
-    const contact = resources.update(view, 'c', false, undefined, floor);
+    const contact = resources.update(view, 'c', false, undefined, cavityFloor);
     assert.ok(contact.contact);
     assert.equal(contact.contactStateId,view.stateId);
+    assert.equal(contact.group.getObjectByName('field:wet-coat'), undefined);
     assert.equal(contact.texture.minFilter, THREE.NearestFilter);
     const {data, width, height} = contact.texture.image;
     const [i,j,k] = [3,3,4].map((v,a) => v-contact.origin.getComponent(a));
@@ -163,6 +175,10 @@ test('opt-in wetting uses per-body colour and packed fill, and is restricted to 
     assert.equal(unbound.texture.minFilter, THREE.LinearFilter);
     wetting.update(unbound, true);
     assert.equal(shader.uniforms.uWetContactMode.value, false);
+    preference = null;
+    const transient = resources.update({...view,fluidLawModelV1:{revision:3}}, 'c', false, undefined, cavityFloor);
+    assert.ok(transient.contact, 'the opt-in transient law selects wet contact for its bound cut by default');
+    assert.equal(transient.group.getObjectByName('field:wet-coat'), undefined);
   } finally {
     resources.dispose();
     material.dispose();
