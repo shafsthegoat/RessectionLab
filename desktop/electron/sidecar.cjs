@@ -33,6 +33,7 @@ class Sidecar extends EventEmitter {
     this.assets = new AssetRegistry(transferDir);
     this.pending = new Map();
     this.buffer = '';
+    this.bufferBytes = 0;
     this.processing = Promise.resolve();
     this.transferDir = transferDir;
     this.closed = false;
@@ -189,14 +190,30 @@ class Sidecar extends EventEmitter {
   }
 
   consume(chunk) {
-    if(this.closed)return;
-    this.buffer += chunk;
-    const exceeded=()=>{this.buffer='';this.child.kill('SIGTERM');this.failAll(new Error('Local engine response exceeded its 32 MiB protocol limit'));};
-    let newline;
-    while ((newline = this.buffer.indexOf('\n')) >= 0) {
-      const line = this.buffer.slice(0, newline); this.buffer = this.buffer.slice(newline + 1);
-      const byteCount = Buffer.byteLength(line, 'utf8');
-      if(byteCount>MAX_RESPONSE_LINE_BYTES){exceeded();return;}
+    if (this.closed) return;
+    // stdout's UTF-8 decoder keeps each scalar in one chunk. Only inspect the new text;
+    // rescanning a growing partial line repeatedly flattens large live-rehearsal replies.
+    let offset = 0;
+    while (offset < chunk.length) {
+      const newline = chunk.indexOf('\n', offset);
+      const segment = newline < 0 ? chunk.slice(offset) : chunk.slice(offset, newline);
+      const byteCount = this.bufferBytes + Buffer.byteLength(segment, 'utf8');
+      if (byteCount > MAX_RESPONSE_LINE_BYTES) {
+        this.buffer = '';
+        this.bufferBytes = 0;
+        this.child.kill('SIGTERM');
+        this.failAll(new Error('Local engine response exceeded its 32 MiB protocol limit'));
+        return;
+      }
+      if (newline < 0) {
+        this.buffer += segment;
+        this.bufferBytes = byteCount;
+        return;
+      }
+      const line = this.buffer + segment;
+      this.buffer = '';
+      this.bufferBytes = 0;
+      offset = newline + 1;
       if (!line.trim()) continue;
       const lineReadyNs = this.rehearsalTiming ? process.hrtime.bigint() : null;
       this.processing = this.processing.then(() => {
@@ -208,7 +225,6 @@ class Sidecar extends EventEmitter {
         this.failAll(error); this.child.kill('SIGTERM');
       });
     }
-    if(Buffer.byteLength(this.buffer,'utf8')>MAX_RESPONSE_LINE_BYTES)exceeded();
   }
 
   async handle(message, transport = null) {

@@ -2313,6 +2313,17 @@ wide run, building the previous stationary step's reply took 226 ms before
 the engine sampled the new intent. Receipts and matched stills are in
 `combined-quiet-b7c450ec/` in the same archive.
 
+The Electron main process now scans and counts only each arriving slice of a
+sidecar response until the newline arrives. Previously it rescanned the entire
+partial line for every pipe chunk. The two 5.72 MB replies at the first global
+shift took 44.4 and 49.8 ms to read, parse, expose and emit through the
+production sidecar. Incremental line assembly took 7.7 and 7.5 ms on the same
+bytes. All 15 events per size retained their order and complete payload. The
+32 MiB per-line limit still counts decoded UTF-8 bytes, excluding the newline.
+These timings end at main-process emission. The input references, checks and
+reproducer are under `qc/engine-continuation-20261203/q6-sidecar-framing/` on
+the [owner drive](local-storage-ledger.md).
+
 #### Exact contact acceleration for the registered cut
 
 The stock CUSA pose search now prepares transported retained boxes and their bounding spheres once
