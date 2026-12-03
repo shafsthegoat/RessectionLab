@@ -2390,6 +2390,52 @@ ticks each and displayed 16/16 and 15/15 sent states. The compact arms
 advanced 68 ticks each and displayed 14/14 in both. Receipts are in
 `q6-sidecar-framing/native-qualification/` in the December 3 archive.
 
+#### Live render metrics: definitions
+
+The December 3 "completed GPU frames/s" counted frames of an on-demand renderer with a
+fixed camera, so it measured how often accepted states arrived, not how fast the renderer
+can draw. Its "p95" was the largest of four feedback-paced batches. From December 3 the
+live harness (`desktop/electron/live-render-metrics.cjs`, used by every
+`verify-live-practice.cjs` run) reports six separately named groups. All timings are on
+the renderer clock. The held window runs from the first to the last trusted input change.
+Screen capture is off for timing runs. A recorded run is a separate run and says so.
+
+- **Continuous render rate.** Frames submitted per second over the held window. The report
+  includes frame intervals, CPU submission time and GPU timer time per frame (median, p95,
+  maximum, and counts over 16.7 and 33.3 ms). It also reports main-thread stalls: the
+  lateness of a 4 ms timer chain, kept when over 8 ms.
+- **State delivery.** Accepted live states received by the renderer, shown (first drawn
+  by a GPU-fenced frame) and skipped (coalesced by the engine or received and never
+  shown), per second, plus receipt to first shown.
+- **Visible physical change rate.** Fenced frames per second that differ from the previous
+  frame because of an engine change. Each kind is counted from the renderer's per-frame
+  `engineFrame` record (`engineFrameTrace.ts`): instrument pose or activation, removal
+  or cavity geometry, tissue displacement, and liquid. Geometry settle delay runs from the
+  engine's accepted commit, and separately from renderer receipt, to the first fenced
+  frame whose `settledStateId` is that state or a later one. It is reported for states
+  that change removal geometry. Whole-cell removal and brain-shift states are listed
+  separately and not averaged in.
+- **Input to visible.** Each trusted input change is classified: press (W, S or a wheel
+  notch from rest), direction reversal, stop (last motion key up), activation (Space or G
+  down) and release (Space or G up). The latency runs from the input's event time to the
+  GPU fence of the first frame whose drawn, engine-accepted instrument shows the
+  consequence. For press, the tip moves 0.01 mm along the requested shaft direction. For
+  reversal, it moves 0.01 mm back from the farthest point drawn after the input. For
+  activation and release, the drawn activation changes. For stop, a frame shows a state
+  sampled after the input or the loop's terminal state. Geometry latency runs from an
+  activation or a press while active to the first settled frame with more removed
+  sub-samples. Each row is split into input to engine sample, sample to commit, commit
+  to receipt and receipt to fence. `--trials N` replaces the scripted gesture with N
+  cycles of phase-randomised input changes. Each step waits a random interval and never
+  waits for the display, so a p95 is over at least N inputs of each kind.
+- **Simulation rate.** World ticks and simulated seconds per wall second and lag, as the
+  live loop reports them, not derived from frames.
+- **Memory.** Working sets of the renderer, GPU and main processes from Electron and the
+  sidecar RSS from `ps`, sampled every 500 ms: start, peak and end.
+
+Each run writes `run.liveRender` in `live.json` and the raw trace as
+`trace-<kind>-<size>.json`.
+
 #### Exact contact acceleration for the registered cut
 
 The stock CUSA pose search now prepares transported retained boxes and their bounding spheres once

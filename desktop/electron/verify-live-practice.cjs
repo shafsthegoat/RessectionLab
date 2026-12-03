@@ -31,6 +31,7 @@ const path = require('node:path');
 const {createHash} = require('node:crypto');
 const {app, BrowserWindow, dialog, ipcMain} = require('electron');
 const {alignRendererClock, findCompletion, installPerformanceEvidence, observeSidecar} = require('./practice-performance-evidence.cjs');
+const liveRender = require('./live-render-metrics.cjs');
 
 const wall = () => performance.timeOrigin + performance.now();
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -88,6 +89,13 @@ const planPath = option(gripPlan ? '--grip-plan' : '--plan');
 const plan = planPath === undefined ? null : JSON.parse(fs.readFileSync(planPath, 'utf8'));
 const withdrawNotches = gripPlan ? plan?.withdrawNotches ?? 1 : 1;
 const heldSourceCell = gripPlan ? plan?.heldSourceCell ?? null : null;
+// --trials N [--seed S]: instead of the scripted gesture, N cycles of phase-randomised, NOT feedback-paced input
+// changes on the taken instrument (live-render-metrics.cjs trialSchedule). CUSA (--plan with standoffCusa): Space
+// down, W down, S down + W up (reversal), S up (stop), Space up. Frazier (--grip-plan): G down, a withdrawing wheel
+// notch, an advancing notch (reversal), G up. Every run (trials or not) records the live render trace and writes
+// run.liveRender (continuous render, state delivery, visible change, input-to-visible, simulation, memory).
+const trials = option('--trials') === undefined ? null : Number(option('--trials'));
+const trialSeed = Number(option('--seed') ?? 20261203);
 assert(!loopMode || stepping !== 'legacy', 'The live loop needs stepping revision 2');
 assert(holdMs === null || (Number.isFinite(holdMs) && holdMs >= 200 && holdMs <= 7500), 'Use --hold-ms between 200 and 7500');
 assert(['legacy', 'r2-20', 'r2-40'].includes(stepping), 'Choose --stepping legacy, r2-20 or r2-40');
@@ -103,6 +111,8 @@ assert(heldSourceCell === null || (Number.isSafeInteger(heldSourceCell) && heldS
 assert(!continuous || (plan && stepping !== 'legacy' && (removalField || gripPlan)),
   '--continuous requires revision 2 and either --plan with --removal-field or --grip-plan');
 assert(Number.isFinite(frameMs) && frameMs >= 40, 'Use --frame-ms of at least 40');
+assert(trials === null || (Number.isInteger(trials) && trials >= 1 && trials <= 200 && continuous && !frames && (gripPlan || plan?.standoffCusa)),
+  '--trials needs --continuous, no --frames, and --grip-plan or a --plan with standoffCusa');
 assert(['all', 'cusa', 'suction', 'grip'].includes(filmStroke), 'Choose --film-stroke all, cusa, suction or grip');
 const relativeOutput = path.relative(root, output);
 assert(relativeOutput.startsWith('..' + path.sep) || relativeOutput.startsWith(path.join('testcases', 'outputs') + path.sep),
@@ -757,6 +767,20 @@ app.on('browser-window-created', (_, win) => {
         trace.stop=()=>{for(const type of types) window.removeEventListener(type,input,true);
           document.removeEventListener('anatomy-surgical-display',displayed);};
       })()`);
+      const traceStart = await js(`(${liveRender.resetLiveRenderTrace.toString()})()`);
+      const loopMark = report.loops.length, memory = [liveRender.sampleMemory(app, sidecar.pids())];
+      const memoryTimer = setInterval(() => memory.push(liveRender.sampleMemory(app, sidecar.pids())), 500);
+      const liveRenderSummary = async () => {
+        clearInterval(memoryTimer);
+        memory.push(liveRender.sampleMemory(app, sidecar.pids()));
+        const trace = await js(`(${liveRender.takeLiveRenderTrace.toString()})()`);
+        const file = `trace-${kind}-${width}x${height}.json`;
+        fs.writeFileSync(path.join(output, file), JSON.stringify({clockOffset: clock.offset, traceStart, memory, trace}) + '\n');
+        const inputs = trace.inputs.map(row => row.at);
+        const start = inputs.length ? Math.min(...inputs) : traceStart, end = inputs.length ? Math.max(...inputs) : start;
+        return {file, ...liveRender.summarizeLiveRender(trace, {start, end, slot, toRenderer, loops: report.loops.slice(loopMark),
+          memory: liveRender.summarizeMemory(memory), label: `${kind} ${width}x${height}${trials ? ` trials ${trials}` : ''}`})};
+      };
       const dispatch = async (event, method, payload) => {
         run.commanded.push(event);
         await send(method, payload);
@@ -771,6 +795,39 @@ app.on('browser-window-created', (_, win) => {
         return dispatch({name, type: down ? 'keydown' : 'keyup', code}, 'dispatchKeyEvent',
           {type: down ? 'keyDown' : 'keyUp', code, key, windowsVirtualKeyCode:vk, nativeVirtualKeyCode:vk});
       };
+      if (trials) {
+        // Phase-randomised input changes: each step waits its drawn interval, never for anything the app shows.
+        const cycle = kind === 'grip'
+          ? [['grip-activate', 'KeyG', true, [300, 500]], ['grip-withdraw', 'wheel', 120, [350, 550]],
+            ['grip-advance', 'wheel', -120, [250, 450]], ['grip-release', 'KeyG', false, [250, 450]]]
+          : [['act', 'Space', true, [300, 500]], ['advance', 'KeyW', true, [100, 250]], ['reverse', 'KeyS', true, [250, 450]],
+            ['cease-advance', 'KeyW', false, [1, 3]], ['cease-reverse', 'KeyS', false, [150, 300]], ['cease-act', 'Space', false, [100, 250]]];
+        const schedule = liveRender.trialSchedule(trials, cycle, trialSeed);
+        run.trials = {cycles: trials, seed: trialSeed, schedule: schedule.map(({name, waitMs}) => ({name, waitMs}))};
+        await send('dispatchMouseEvent', {type: 'mouseMoved', x: p.x, y: p.y});
+        const loops0 = report.loops.length;
+        try {
+          for (const step of schedule) {
+            await delay(step.waitMs);
+            if (step.code === 'wheel') await dispatch({name: step.name, type: 'wheel', x: p.x}, 'dispatchMouseEvent',
+              {type: 'mouseWheel', x: p.x, y: p.y, deltaX: 0, deltaY: step.down});
+            else await keyEvent(step.name, step.code, step.down);
+          }
+        } finally {
+          for (const code of kind === 'grip' ? ['KeyG'] : ['KeyW', 'KeyS', 'Space']) await keyEvent('final-' + code, code, false).catch(() => {});
+        }
+        await wait(async () => report.loops.length > loops0 && await js(`document.querySelector('[aria-label="Live manipulation"]')?.dataset.steerRunning==='off'`),
+          'trial loops ended', 30000);
+        const id = report.loops.at(-1).stateId;
+        run.finalStateShown = id ? await ready(id, 15000).then(() => true, () => false) : false;
+        run.final = await snapshot();
+        run.liveRender = await liveRenderSummary();
+        run.effect = {removedSubSamples: recordedDifference(run.final.recorded?.subSamples, run.initial.recorded?.subSamples),
+          removedCells: recordedDifference(run.final.recorded?.cells, run.initial.recorded?.cells)};
+        persist();
+        await press('Put down instrument');
+        return run;
+      }
       const mark = report.loops.length;
       let recording = captureGesture;
       const filmRun = captureGesture ? film(kind, crop, () => recording) : null;
@@ -891,6 +948,7 @@ app.on('browser-window-created', (_, win) => {
           const {frames,fences,publications,gpuTimers}=window.practicePerformance;
           return {input:trace.input,displayed:trace.displayed,frames,fences,publications,gpuTimers,events:window.liveLoopEvents,deferred:window.deferredEvents};})()`);
         Object.assign(run, steeringMeasurements(run, loops, evidence, toRenderer));
+        run.liveRender = await liveRenderSummary();
         if (!finalStateShown) (report.finalStateDropped ??= []).push({kind, finalStateId: id, displayed: run.final.stateId});
         console.log(kind, run.finalStateShown ? 'final shown' : 'final missing', run.physics.worldTicks, 'world ticks',
           run.shown.length, 'sent states', run.inputs.filter(r => r.inputToVisibleMs !== null).length, 'input samples',
@@ -922,6 +980,7 @@ app.on('browser-window-created', (_, win) => {
       assert(!win.isVisible());
       await js(`(${installPerformanceEvidence.toString()})()`);
       await js('window.practicePerformance.active=true');
+      await js(`(${liveRender.installLiveRenderTrace.toString()})()`);
       // Renderer side of each reply that took part in the live view delta: IPC receipt, merge, hand-over to the view.
       await js("window.viewDeltaEvents=[];document.addEventListener('surgical-view-delta',e=>window.viewDeltaEvents.push(e.detail));null");
       // The renderer's deferred admission tier: per drain, each covered state's pending window (VolumeRenderer).
@@ -1028,6 +1087,14 @@ app.on('browser-window-created', (_, win) => {
         report.camera = await aim(plan.camera);
         await paneShot('grip-contact-ready.png');
         await take('grip', plan.slot);
+      } else if (plan?.standoffCusa) {
+        // Trials from a saved inactive CUSA standoff (the December 3 registered cut checkpoint).
+        await press('right hand');
+        const tool = (await tools()).right;
+        assert(tool?.instrument === 'cusa' && tool.inserted, 'Check the admitted inactive right CUSA standoff');
+        assert(Math.hypot(...difference(tool.position, plan.standoffCusa.standoff)) < .001, 'The admitted CUSA tip left the checked standoff');
+        report.camera = await aim(plan.camera);
+        await take('cusa', 'right');
       } else if (plan) {
       const exchange = async (slot, instrument) => {
         await press(slot + ' hand');
@@ -1214,7 +1281,13 @@ app.on('browser-window-created', (_, win) => {
       }
       report.final = await accepted();
       report.passed = !report.finalStateDropped;
-      if (gripPlan) {
+      if (trials) {
+        const run = report.manipulation[0];
+        const rows = run.liveRender.inputToVisible.byKind;
+        report.manipulationChecks = {finalStateShown: run.finalStateShown,
+          eachKindMeasured: Object.values(rows).every(row => row.inputs === 0 || row.measured > 0)};
+        report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
+      } else if (gripPlan) {
         const grip = report.manipulation[0];
         report.manipulationChecks = {allTrustedControlsObserved: grip.missingTrusted.length === 0,
           tissueHeld: grip.grip.acquiredCells.length > 0,

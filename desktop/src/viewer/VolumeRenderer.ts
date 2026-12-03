@@ -24,6 +24,7 @@ import type {SurgicalInteraction} from "../surgical-types";
 import {InteractionSession, InteractionBudget, RefreshBudget, FenceWindow, nextTask, pollSoon} from './interactionBudget';
 import {SliceFrameCache} from './sliceFrameCache';
 import {GpuFrameTimer} from './gpuFrameTimer';
+import {EngineFrameTrace} from './engineFrameTrace';
 import {renderAnatomyPng} from './anatomyExport';
 import {geometryBufferBytes,renderTargetBytes} from './renderResourceEstimate';
 import {SurfaceInteractionRenderer} from './surfaceInteractionRenderer';
@@ -1354,6 +1355,7 @@ export class VolumeRenderer {
       shader.uniforms.uVisibleBits.value=bits;this.volume.compartments.forEach((layer,i)=>shader.uniforms.uLayerEnabled.value[i]=this.visible[layer.name]!==false?1:0);});
     this.scanVolume.setLayers(this.volume.compartments,this.labelCodes,this.volume.labelSets);this.appearanceSignature=null;this.visibilitySignature=null;this.setWorkspaceSettings(this.workspaceSettings);
     if(replacement)oldLabels.dispose();
+    if(stage.changedLayers||stage.patch?.indices.length||stage.packed)this.engineTrace.mark('geometry');
     this.modelStage=null;this.displayWork.modelCommits++;this.onSurfaceStatus(0);this.setSurgical(stage.interaction,stage.sourceMotion);this.requestRender();
     if(swapSource)this.afterSourceSceneChange();
     const fit=this.pendingFallbackFit;this.pendingFallbackFit=undefined;
@@ -1962,6 +1964,7 @@ export class VolumeRenderer {
     // layers drawn on the cavity floor (pool, wet coat).
     scene.onAsyncChange=()=>{
       if(this.sourceScene!==scene)return;
+      this.engineTrace.mark('geometry');
       this.syncSourceDependentLayers();
       if(this.fieldOptics?.contact)this.updateFieldAppearance();
       this.requestRender();this.checkDeferred();
@@ -2204,6 +2207,10 @@ export class VolumeRenderer {
   private surgicalAnimation:{key:string;startedAt:number;speed:number;startSeconds:number;endSeconds:number}|null=null;
   private surgicalAnimationKey:string|null=null;
   private surgicalSlots = new Map<string,{key:string;group:THREE.Group}>();
+  /** What the engine changed in the drawn picture since the last submitted frame (`engineFrameTrace.ts`). */
+  private engineTraceState?:EngineFrameTrace;
+  private engineTracedView?:SurgicalView;
+  private get engineTrace(){return this.engineTraceState??=new EngineFrameTrace();}
   private surgicalGhostKey: string | null = null;
   private surgicalPath: THREE.Line | null = null;
   private surgicalPathSource: SurgicalInteraction['path'] | null = null;
@@ -2274,6 +2281,7 @@ export class VolumeRenderer {
         for(const key of ['renderedToolSlots','surgicalStateId','removedCells','positionEffects','maxShiftMm','acceptedTools','steerProjection'])delete data[key];
       }
       this.surgicalEffects=null;this.surgicalEffectsView=null;this.surgicalEffectsOutcome=undefined;
+      this.engineTrace.clear();this.engineTracedView=undefined;
       this.surgicalAppearanceWork=undefined;
       this.surgicalFlow=null;this.surgicalFlowSource=undefined;
       this.surgicalAnimation=null;this.surgicalAnimationKey=null;
@@ -2374,6 +2382,7 @@ export class VolumeRenderer {
     }
     this.presentParkedTools();
     if(this.panes?.anatomy)this.panes.anatomy.dataset.renderedToolSlots=JSON.stringify([...this.surgicalSlots.keys()]);
+    if(!interaction.preview)this.traceEngineState(view,interaction,motionApplied||!!prepared);
     if(!this.surgicalGhost){
       this.surgicalGhost=new THREE.Group();this.scene.add(this.surgicalGhost);
       this.surgicalGizmo=new TransformControls(this.camera,this.panes.anatomy);
@@ -2413,6 +2422,24 @@ export class VolumeRenderer {
     if(!interaction.preview)this.admitDeferred(view.stateId);
     this.requestRender();
   }
+  /** Record which engine-driven parts of the picture this accepted state changes (display only). Removal geometry
+   * drawn by the asynchronous field wall is marked when its result is applied, not here. */
+  private traceEngineState(view:SurgicalView,interaction:SurgicalInteraction,tissueMoved:boolean){
+    const trace=this.engineTrace,previous=this.engineTracedView;this.engineTracedView=view;
+    const slots:Record<string,{position:number[];quaternion:number[];active:boolean;inserted:boolean}>={};
+    for(const [name,slot] of Object.entries(view.slots)){
+      const effective=interaction.effectiveActivation?.[name];
+      slots[name]={position:slot.position,quaternion:slot.quaternion,active:typeof effective==='boolean'?effective:!!slot.active,inserted:!!slot.inserted};
+    }
+    const field=(view as {cusaV4?:{removalFieldV1?:{removedSubSamples?:number}}}).cusaV4?.removalFieldV1;
+    trace.setPoses(view.stateId,slots);trace.setGeometryState(view.stateId,{subSamples:field?.removedSubSamples??null,cells:view.removed.length});
+    if(!previous||previous===view)return;
+    const fields=view as unknown as Record<string,unknown>,before=previous as unknown as Record<string,unknown>;
+    const differs=(names:string[])=>names.some(name=>fields[name]!==before[name]);
+    if(tissueMoved||differs(['brainShiftV1','cutBoundaryTransportV1','sourcePialBoundaryV1','deformation','moved']))trace.mark('tissue');
+    if(differs(['removed','operativeExposureV1','cuts'])&&!this.sourceScene?.fieldWallPending)trace.mark('geometry');
+    if(differs(['fluid','fluidBodiesV2','displayFieldPoolsV1']))trace.mark('liquid');
+  }
   /** The floor the wet coat lines, built only if the coat is drawn (test doubles may offer only the eager floor). */
   private wetCoatFloor(){
     const scene=this.sourceScene;
@@ -2425,7 +2452,7 @@ export class VolumeRenderer {
       this.surgicalFieldResources.onAsync=()=>{
         const field=this.surgicalFieldResources?.retained??null;
         if(field&&this.surgicalEffects&&field.group.parent!==this.surgicalEffects)this.surgicalEffects.add(field.group);
-        if(!this.surgicalInteraction?.preview)this.fieldOptics=field;
+        if(!this.surgicalInteraction?.preview){this.fieldOptics=field;this.engineTrace.mark('liquid');}
         this.clipSurgicalFieldEffects();this.updateFieldAppearance();this.requestRender();this.checkDeferred();};
     }
     return this.surgicalFieldResources;
@@ -3505,7 +3532,8 @@ export class VolumeRenderer {
       displacedVesselSurfaces:this.displayedVesselMotion(renderedView),
       operativeVesselSurfaces:this.displayedOperativeVessels(),
       sourceSurfaces:this.sourceScene?this.sourceScene.summary():this.sourceAsset?{refused:this.sourceRefusal}:null,
-      picking:this.picking?.stats()??null}}));
+      picking:this.picking?.stats()??null,
+      engineFrame:this.surgicalInteraction?.view&&!this.surgicalInteraction.preview?this.engineTrace.take(!this.deferredPending&&!this.modelStage&&!this.requestedSourceMotion):null}}));
     if(surgicalAnimationActive)this.needsFrame=true;
     const pulse=this.scenarios?.tick(performance.now(),!!this.microscopeTissueView());
     if(pulse!=null&&!this.scenarioPulse)this.scenarioPulse=setTimeout(()=>{this.scenarioPulse=undefined;this.requestRender(false);},pulse);
