@@ -2172,6 +2172,16 @@ produced zero subsequent steering. The native input, action and GPU timing
 receipts are in `held-s-release-native-b7c450ec-plus-ui/` and
 `held-s-release-native-safe-controls/` in the December 3 archive.
 
+In the freshly built compact app at `62ad4eef`, a hands-on G hold at action
+285 acquired two wall owners. The first held frame took 440 ms and release
+took 97 ms to become visible. S went down 14 ms after G-up, while release
+was still pending. Three inactive moves retracted the tip 1.042 mm and W
+reversed it by 0.583 mm. The first moving frames appeared 287 and 341 ms
+after the respective key presses. Every move started while its key was
+down. The ordinary withdrawal then retracted the tip 50 mm at action 297
+and appeared 1,242 ms after the click. The camera and removal count stayed
+fixed. See `visible-primary-final-frazier/` in the same archive.
+
 The archived matches, local inputs, movie source frames and saved checkpoints are in
 `qc/engine-continuation-20261203/live-native-candidate/pointer-completion-native-review/`
 and `integrated-law3-oblique/` on the [owner drive](local-storage-ledger.md).

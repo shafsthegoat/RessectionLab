@@ -532,6 +532,19 @@ The candidate remains a feasibility result. Unwitnessed material and the
 transition between the contact carriers remain unknown. See
 `shared-wall-pia-material-map-summary.json` in the same archive.
 
+The compact hands-on CUSA trial also measured the dry wall after withdrawal
+at action 277, using its recorded 32° camera. Of 1,900 sampled rays, 948
+first hit the front of the cut wall. Those hits lay a median 0.823 mm
+farther along the camera ray than the unclipped pial surface. Locally, 272
+wall hits stood outside the oriented, deformed pia by up to 0.424 mm.
+All 272 had retained tissue support, and the physical support itself lay
+outside the pia for 224. Simply clipping the rim would remove those
+supported hits and leave 23 sampled rays without any surface in range.
+Only 0.443 of the 4.861 mm² of implicated pial triangles shared a verified
+retained support, with no complete triangle covered. The aligned
+microscope image, ray map and physical witnesses are in
+`qc/engine-continuation-20261203/exact-visible-law3-dry-wall-277/`.
+
 A generated wet coupon quantified the separate liquid limitation. Its mapped
 septum overlaps 0.172 mm³ of the original fluid distribution. The connected
 sub-cell prototype conserves 1.375 mm³ across retained water and spill.
