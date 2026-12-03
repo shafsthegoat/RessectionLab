@@ -309,12 +309,12 @@ export class BrainShiftDisplay {
   grid:BrainShiftGrid|null=null;
 
   /** Rebuild the lattice when the field changes; returns whether anything is displaced. */
-  update(view:BrainShiftViewV1|undefined|null,affine:Affine):boolean {
+  update(view:BrainShiftViewV1|undefined|null,affine:Affine,prepared?:{grid:BrainShiftGrid|null}):boolean {
     const key=gridContentKey(view,affine);
     if(key!==this.key){
       this.key=key;this.field.value?.dispose();this.field.value=null;
       const u=this.uniforms;u.uShiftDense.value?.dispose();u.uShiftDense.value=null;u.uShiftDenseOn.value=false;
-      this.grid=view?brainShiftGrid(view,affine):null;
+      this.grid=prepared?prepared.grid:view?brainShiftGrid(view,affine):null;
       if(this.grid){
         const [nx,ny,nz]=this.grid.size,texture=new THREE.Data3DTexture(this.grid.data,nz,ny,nx);
         texture.format=THREE.RGBAFormat;texture.type=THREE.UnsignedByteType;texture.unpackAlignment=1;
