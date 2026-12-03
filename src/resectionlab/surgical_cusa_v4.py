@@ -28,6 +28,7 @@ number below is an assumed research value, not a device or patient fit.
 from __future__ import annotations
 
 import copy
+from contextlib import nullcontext
 from fractions import Fraction
 import math
 
@@ -646,6 +647,10 @@ def _field_event(sweep, carved):
 
 def contact_limited_pose(engine, start, requested, radius=TIP_RADIUS_MM):
     """Stop at the first retained fragmentable or spared tissue; changes no state."""
+    from .surgical_drilling_v2 import _stock_contact_queries
+    from .surgical_tissue_mechanics_v3 import cut_transport_enabled
+    from .surgical_vessel_lumen import unchanged_state
+
     profile(engine)
     validate_parameters({'radiusMm': radius})
     start, requested = _position(start), _position(requested)
@@ -658,15 +663,19 @@ def contact_limited_pose(engine, start, requested, radius=TIP_RADIUS_MM):
         if reference or _ordered_contacts is not _stock_ordered_contacts:
             return _ordered_contacts(engine, touched, point)
         return _ordered_contacts(engine, touched, point, touched=touched)
-    if removal_field.enabled(engine):
+    removal_enabled = removal_field.enabled(engine)
+    if removal_enabled:
         raster_contacts = contacts
         refine = removal_field.point_refiner(engine, start, requested, TIP_RADIUS_MM)
 
         def contacts(point):
             # Partly taken cells touch the tip only through their remaining sub-cubes.
             return refine(point, raster_contacts(point))
-    from .surgical_vessel_lumen import unchanged_state
-    with unchanged_state(engine):
+    prepared = (not reference and not reference_paths.use_reference('cusa-prepared-pose')
+                and removal_enabled and cut_transport_enabled(engine)
+                and _ordered_contacts is _stock_ordered_contacts and _stock_contact_queries(engine))
+    scope = removal_field.prepared_pose_query(engine) if prepared else nullcontext()
+    with unchanged_state(engine), scope:
         return _limited_pose(contacts, start, requested, float(engine.scene.spacing.min()))
 
 

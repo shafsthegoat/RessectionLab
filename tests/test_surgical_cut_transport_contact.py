@@ -1,4 +1,6 @@
 """Source-identified cut contact on generated, subvoxel motion."""
+from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 from fractions import Fraction
 
 import numpy as np
@@ -198,3 +200,82 @@ def test_cut_owner_patch_follows_read_only_scopes(coupon, monkeypatch):
     with world.unchanged_world(engine):
         assert engine.touched_many(queries) == ([source], [])
         assert len(calls) == 6
+
+
+def test_cusa_pose_reuses_only_exact_retained_owner_covers(coupon, monkeypatch):
+    engine, source = coupon
+    engine.state[clock.FIELD] = {}
+    start, end = np.array([2.5, 4.375, 4.375]), np.array([4., 4.375, 4.375])
+    covers = []
+    retained_boxes = removal._retained_boxes
+
+    def record(transport, frame, field, sources, **options):
+        covers.append(tuple(sources))
+        return retained_boxes(transport, frame, field, sources, **options)
+
+    monkeypatch.setattr(removal, '_retained_boxes', record)
+    selector = 'cusa-prepared-pose'
+    active = reference_paths.REFERENCE_PATHS - {selector, world.PIN, 'cusa-contacts', 'cut-owner-patch'}
+    with monkeypatch.context() as reference:
+        reference.setattr(reference_paths, 'REFERENCE_PATHS', active | {selector})
+        expected_pose, expected_contacts = cusa.contact_limited_pose(engine.fork(), start, end)
+    expected_covers = set(covers)
+    assert len(covers) > 30
+    covers.clear()
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', active)
+    before = engine.state_id
+    pose, contacts = cusa.contact_limited_pose(engine, start, end)
+    assert pose.tobytes() == expected_pose.tobytes()
+    assert contacts == expected_contacts == [source]
+    assert set(covers) == expected_covers == {(source,)}
+    assert len(covers) == 1
+    assert engine.state_id == before
+
+    # Custom contact hooks still see each separate query.
+    covers.clear()
+    touched = engine.touched
+    monkeypatch.setattr(engine, 'touched', lambda *args: touched(*args))
+    assert cusa.contact_limited_pose(engine, start, end)[0].tobytes() == expected_pose.tobytes()
+    assert len(covers) > 30
+
+
+def test_cusa_pose_boxes_are_local_to_one_pinned_state(coupon, monkeypatch):
+    engine, _ = coupon
+    engine.state[clock.FIELD] = {}
+    selector = 'cusa-prepared-pose'
+    active = reference_paths.REFERENCE_PATHS - {world.PIN, selector}
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', active)
+    assert removal._pose_boxes(engine) is None
+    with removal.prepared_pose_query(engine):
+        assert removal._pose_boxes(engine) == {}
+        assert removal._pose_boxes(engine.fork()) is None
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            assert worker.submit(removal._pose_boxes, engine).result() is None
+        with monkeypatch.context() as reference:
+            reference.setattr(reference_paths, 'REFERENCE_PATHS', active | {selector})
+            assert removal._pose_boxes(engine) is None
+        assert removal._pose_boxes(engine) == {}
+        world.release(engine)
+        assert removal._pose_boxes(engine) is None
+    assert removal._pose_boxes(engine) is None
+    with removal.prepared_pose_query(engine):
+        assert removal._pose_boxes(engine) == {}
+        engine.state = dict(engine.state)
+        assert removal._pose_boxes(engine) is None
+
+
+def test_prepared_boxes_keep_orientation_results_with_their_frame(coupon):
+    engine, source = coupon
+    frame = removal._frame(engine, 4)
+    mirrored = copy(frame)
+    mirrored.rest_tetra_det = -frame.rest_tetra_det
+    transport = mechanics.cut_transport(engine)
+    sources = np.array([source])
+    field = removal.state(engine)
+    tip = np.array([4.725, 4.375, 4.375])
+    prepared = {}
+    assert removal._transport_contacts(transport, frame, field, sources, tip, tip, .04,
+                                       prepared=prepared) == ({source}, {source})
+    assert removal._transport_contacts(transport, mirrored, field, sources, tip, tip, .04,
+                                       prepared=prepared) == ({source}, set())
+    assert len(prepared) == 2

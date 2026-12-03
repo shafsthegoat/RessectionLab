@@ -845,6 +845,31 @@ def test_segment_triangle_distance_includes_crossings_face_normals_and_edge_graz
 
 
 @pytest.mark.parametrize('with_points', [False, True])
+def test_point_triangle_specialization_preserves_reference_witnesses(monkeypatch, with_points):
+    from resectionlab import reference_paths
+
+    rng = np.random.default_rng(24)
+    triangles = rng.normal(size=(101, 3, 3)) * 25
+    triangles[::6, 2] = triangles[::6, 1]
+    triangles[::19] = 0.
+    triangles[0] = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]
+    selector = 'point-triangle-contact'
+    active = reference_paths.REFERENCE_PATHS - {selector}
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', active)
+    point = np.array([0., -0., 0.])
+    pose = np.array([12., -21., 5e-9])
+    for a, b, faces in ((point, point, triangles), (pose, pose.copy(), triangles[::2]),
+                        (pose, pose, triangles[:0]), (point, np.zeros(3), triangles),
+                        (pose, pose + [1e-5, 0., 0.], triangles)):
+        actual = surfaces._triangle_distances(a, b, faces, with_points=with_points)
+        with monkeypatch.context() as reference:
+            reference.setattr(reference_paths, 'REFERENCE_PATHS', active | {selector})
+            expected = surfaces._triangle_distances(a, b, faces, with_points=with_points)
+        for candidate, original in zip(actual, expected, strict=True):
+            assert candidate.tobytes() == original.tobytes()
+
+
+@pytest.mark.parametrize('with_points', [False, True])
 def test_native_wall_empty_face_search_still_checks_for_an_interior_axis(with_points):
     engine = _fixture(guarded=True, vertex_transport=True)
     frame, = rods._accepted_frames(engine, rods.definitions(engine))

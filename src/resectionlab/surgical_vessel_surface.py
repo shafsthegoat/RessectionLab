@@ -10,7 +10,7 @@ from scipy.spatial import cKDTree
 from .core import immutable_array, semantic_digest, thaw_json
 from .geometry import _segment_cell_distances
 from . import surgical_vessel_vertex_motion as vertex_kinematics
-from . import vessel_tubes
+from . import reference_paths, vessel_tubes
 
 
 GEOMETRY_PROPERTY = 'operative_vascular_geometry'
@@ -310,7 +310,17 @@ def _triangle_distances(a, b, triangles, *, with_points=False):
 
     differences, valid, closest = [], [], []
     safe_normal2 = np.maximum(normal2, 1e-30)
-    for point in (a, b):
+    # A zero-length capsule has one endpoint. Its line never crosses a face,
+    # and its line-to-edge determinant is zero. Keep the first occurrence of
+    # every remaining feature in the same order so ties return the same witness.
+    # Leave extreme and non-finite exploratory inputs to the general path.
+    point_query = (not reference_paths.use_reference('point-triangle-contact')
+                   and type(triangles) is np.ndarray and type(a) is np.ndarray and type(b) is np.ndarray
+                   and a.shape == b.shape == (3,)
+                   and a.dtype == b.dtype == triangles.dtype == np.float64
+                   and (a is b or a.tobytes() == b.tobytes())
+                   and np.max(np.abs(a)) < 1e15 and np.max(np.abs(triangles)) < 1e15)
+    for point in ((a,) if point_query else (a, b)):
         distance = np.sum((point - first) * normal, axis=1) / safe_normal2
         delta = -distance[:, None] * normal
         projected = point + delta
@@ -318,14 +328,15 @@ def _triangle_distances(a, b, triangles, *, with_points=False):
         valid.append(inside(projected))
         if with_points:
             closest.append(projected)
-    denominator = normal @ axis
-    nonparallel = np.abs(denominator) > 1e-20
-    fraction = np.sum((first - a) * normal, axis=1) / np.where(nonparallel, denominator, 1.)
-    intersection = a + fraction[:, None] * axis
-    differences.append(np.zeros_like(first))
-    valid.append(nonparallel & (fraction >= 0) & (fraction <= 1) & inside(intersection))
-    if with_points:
-        closest.append(intersection)
+    if not point_query:
+        denominator = normal @ axis
+        nonparallel = np.abs(denominator) > 1e-20
+        fraction = np.sum((first - a) * normal, axis=1) / np.where(nonparallel, denominator, 1.)
+        intersection = a + fraction[:, None] * axis
+        differences.append(np.zeros_like(first))
+        valid.append(nonparallel & (fraction >= 0) & (fraction <= 1) & inside(intersection))
+        if with_points:
+            closest.append(intersection)
 
     # Each vertex-to-axis projection participates in two adjacent edge rows.
     # Preserve the feature order and the distinct projection and line reductions.
@@ -340,6 +351,12 @@ def _triangle_distances(a, b, triangles, *, with_points=False):
         edge = end - start
         edge2 = np.sum(edge * edge, axis=1)
         from_a = _project_along(a, start, edge, edge2)[0]
+        if point_query:
+            differences.extend((from_a - a, axis_deltas[i], axis_deltas[j]))
+            valid.extend((always,) * 3)
+            if with_points:
+                closest.extend((from_a, start, end))
+            continue
         from_b = _project_along(b, start, edge, edge2)[0]
         differences.extend((from_a - a, from_b - b, axis_deltas[i], axis_deltas[j]))
         valid.extend((always,) * 4)

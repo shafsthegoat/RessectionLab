@@ -1753,6 +1753,33 @@ The local records are `qc/engine-continuation-20261201/live/declared-cusa-source
 receipts, `cusa/coverage-reassessment.json` and `matched-surgeon-rgba-proof.json`. The quiet record contains
 the matched stills and `cusa/observed-cusa-evidence.json` alongside the complete fence receipts.
 
+#### Exact contact acceleration for the registered cut
+
+The stock CUSA pose search now prepares transported retained boxes and their bounding spheres once
+per ordered source cover in its read-only world scope. Each probe still computes its own broad cover,
+tests its capsule, and traverses the same bisection. The memo is limited to four covers of at most
+4,096 sub-samples each and requires the same pinned state, transport evaluator and frame. The
+point–triangle kernel also skips duplicate endpoint features and impossible line features for
+coincident endpoints while retaining the original witness order. Select the original paths
+independently with `RESECTIONLAB_REFERENCE_PATHS=cusa-prepared-pose` or `point-triangle-contact`.
+
+Four alternating before/after pairs used the same starting states and recorded actions for the two
+slow wide-film cutting quanta. The comparison overlaid the three production Python files on
+`1ed014d9` with the original recorded native module. The candidate fingerprint was `9345b9b78ab9…`.
+The combined changes reduced median engine step time from 741.9 to 536.9 ms (27.6%) for quantum 20
+and from 805.2 to 528.6 ms (34.4%) for quantum 21. Either original path could be restored independently
+with the same complete action results and state IDs. Separate instrumented comparisons matched all
+75 sphere positions and owner lists in the pose searches and the binary distance and witness outputs
+of all 254 triangle queries in the two quanta. Each of these cuts still took about 0.53 s to advance
+0.10 simulated s.
+
+Replaying the full wide and compact film receipts reproduced 25 and 35 original state IDs
+respectively, with 15 original display fences verified in each. The verifier also checked recorded
+tool poses, removed sub-samples and cells, liquid levels and volumes, and the world clock. These
+measurements are engine replay timings. Admission and display timing require a live capture.
+The pinned inputs, timing pairs and oracle reports are in
+`qc/engine-continuation-20261201/live/registered-contact-20261203/` on the owner's drive.
+
 ### EDEN1277 operative material queries on November 28
 
 Opening moves the scalp, bone flap and dura. The CUSA and suction need to

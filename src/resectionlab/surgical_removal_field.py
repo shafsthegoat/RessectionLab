@@ -42,6 +42,8 @@ from __future__ import annotations
 
 import bisect
 import copy
+from contextlib import contextmanager
+from contextvars import ContextVar
 from fractions import Fraction
 from functools import lru_cache
 import math
@@ -702,17 +704,66 @@ def _retained_boxes(transport, frame, field, sources, *, with_sample_ids=False, 
         yield (*batch, group[invalid]) if with_invalid_ids else batch
 
 
-def _transport_contacts(transport, frame, field, sources, a, b, radius):
+_pose_box_scope = ContextVar('surgical_cut_prepared_pose', default=None)
+_POSE_COVER_CACHE_SIZE = 4
+_POSE_COVER_MAX_BOXES = 4096
+
+
+@contextmanager
+def prepared_pose_query(engine):
+    """Reuse transported boxes only within one stock, read-only pose search."""
+    from .surgical_world_state import unchanged_world
+
+    with unchanged_world(engine):
+        pin = engine.__dict__.get('_occupancy_pin')
+        if pin is None or pin.state is not engine.state:
+            yield
+            return
+        token = _pose_box_scope.set((engine, pin, {}))
+        try:
+            yield
+        finally:
+            _pose_box_scope.reset(token)
+
+
+def _pose_boxes(engine):
+    scope = _pose_box_scope.get()
+    if scope is not None and not reference_paths.use_reference('cusa-prepared-pose'):
+        owner, pin, cache = scope
+        if owner is engine and pin.state is engine.state and pin is engine.__dict__.get('_occupancy_pin'):
+            return cache
+    return None
+
+
+def _transport_box_geometry(transport, frame, field, sources):
+    """Pair retained boxes with their query-independent bounding spheres."""
+    for supported, owners, corners, invalid in _retained_boxes(
+            transport, frame, field, sources, with_invalid_ids=True):
+        low, high = corners.min(axis=1), corners.max(axis=1)
+        diagonal = np.linalg.norm(high - low, axis=1) * .5
+        yield supported, owners, corners, invalid, (low + high) * .5, diagonal
+
+
+def _transport_contacts(transport, frame, field, sources, a, b, radius, *, prepared=None):
     """Known-contact and successfully mapped source sets, in physical RAS millimeters."""
     result, resolved = set(), set()
     radius_padded = radius + 1e-6
-    for supported, owners, corners, invalid in _retained_boxes(transport, frame, field, sources, with_invalid_ids=True):
+    groups = _transport_box_geometry(transport, frame, field, sources)
+    if prepared is not None and sources.size:
+        # Retain the original batching and arithmetic for each ordered cover.
+        # Transport evaluation on a differently shaped batch can round differently.
+        key = id(transport), frame, sources.tobytes()
+        cached = prepared.get(key)
+        if (cached is None and len(prepared) < _POSE_COVER_CACHE_SIZE
+                and len(sources) * frame.count <= _POSE_COVER_MAX_BOXES):
+            cached = prepared[key] = transport, tuple(groups)
+        if cached is not None and cached[0] is transport:
+            groups = cached[1]
+    for supported, owners, corners, invalid, centres, diagonal in groups:
         resolved.update(supported.tolist())
         # A failed orientation check provides no exterior witness.
         result.update(invalid.tolist())
-        low, high = corners.min(axis=1), corners.max(axis=1)
-        diagonal = np.linalg.norm(high - low, axis=1) * .5
-        close = segment_distance_squared((low + high) * .5, a, b) <= (radius_padded + diagonal) ** 2
+        close = segment_distance_squared(centres, a, b) <= (radius_padded + diagonal) ** 2
         candidates, boxes = owners[close], corners[close]
         corners_touch = (segment_distance_squared(boxes, a, b) <= radius_padded ** 2).any(axis=1)
         result.update(candidates[corners_touch].tolist())
@@ -814,7 +865,7 @@ def refine_contacts(engine, a, b, radius, ids):
         return legacy
     frame = _frame(engine, field['declaration']['subSamplesPerAxis'])
     confirmed, resolved = _transport_contacts(transport, frame, field, near, np.asarray(a, float),
-                                               np.asarray(b, float), radius)
+                                               np.asarray(b, float), radius, prepared=_pose_boxes(engine))
     # A retained patch owner outside the expanded rest cover cannot reach the
     # capsule. Never use this to erase an independent protected membership.
     legacy_set = set(legacy)
