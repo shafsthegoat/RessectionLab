@@ -65,7 +65,7 @@ constraints and evaluation. It is a research prototype, not a medical device.
 | `src/resectionlab/surgical_*.py` | Instruments, physics, planning, cranial/joint search, procedure policy, RL wrapper (`surgical_rl_env.py`) |
 | `src/resectionlab/surgical_native_*.py`, `native_backend.py`, `geometry_native.cpp` | Optional compiled backend and its control layer |
 | `src/resectionlab/surgical_world_clock.py`, `surgical_world_state.py`, `surgical_rollback_journal.py`, `world_native.cpp`, `build_world_native.py` | Opt-in stepping revision 2: the world clock with contact-free flight, the resident world state and its optional native field kernel (`_world_cpp`), and journaled rollback |
-| `src/resectionlab/surgical_tissue_mechanics_v3.py`, `surgical_pial_boundary.py` | Opt-in local hex tissue mechanics and the registered cortical boundary shared by contact and rendering |
+| `src/resectionlab/surgical_tissue_mechanics_v3.py`, `surgical_pial_boundary.py`, `surgical_passive_contact.py` | Local hex mechanics, the registered cortical boundary and opt-in [passive dissector indentation](docs/surgical-physics-v2.md#passive-dissector-indentation-on-registered-pia) |
 | `src/resectionlab/surgical_removal_field.py`, `surgical_fluid_hydrostatic.py` | Opt-in versioned models: the sub-cell CUSA removal field (`removalFieldV1`) and fluid law revision 2 |
 | `src/resectionlab/reference_paths.py`, `surgical_segmented_verification.py` | Selection of the original implementations for differential runs (`RESECTIONLAB_REFERENCE_PATHS`), and resumable parallel verification sealed into the verified cache |
 | `src/resectionlab/surgical_view_delta.py`, `surgical_live_loop.py` | Live practice: field-level view deltas and the sidecar simulation loop |
