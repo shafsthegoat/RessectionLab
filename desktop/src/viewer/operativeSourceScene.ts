@@ -2296,7 +2296,8 @@ export class OperativeSourceScene {
       const cortex = regions.find(r => /cortex/i.test(r.name)) ?? regions.find(r => this.brainRegions.has(r.id));
       const layer = cortex?.name ?? 'cavity';
       const piece = this.piece(geometry, layer, this.cavityLayerKinds.get(layer) ?? 'cortex', 'cavity', new Int32Array(), 'brain', material, false);
-      if (!material) cavityWallFinish(piece.mesh.material as THREE.MeshStandardMaterial, this.cavity.uniforms, this.wallMarks, this.wallLining.uniforms);
+      if (!material) cavityWallFinish(piece.mesh.material as THREE.MeshStandardMaterial, this.cavity.uniforms,
+        {...this.wallMarks, sourceRest: true}, this.wallLining.uniforms);
       piece.mesh.name = 'source-cavity-wall';
       piece.mesh.userData.removalField = true;
       piece.mesh.userData.cavityClip = this.cavity.uniforms;

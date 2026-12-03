@@ -49,7 +49,7 @@ test('the wall lamp light falls with depth by inverse square only and its finish
   assert.match(shader.fragmentShader, /smoothstep\(\.3,7\.0,vCavityDepth\)/);
   // Fine relief is sampled in physical rest space and differentiated on the displayed surface.
   assert.match(shader.vertexShader, /vWallRestMm=mat3\(modelMatrix\)\*position/);
-  assert.match(shader.fragmentShader, /wallBand\(vWallRestMm,\.90\).*wallBand\(vWallRestMm\+17\.,\.27\)/);
+  assert.match(shader.fragmentShader, /wallBand\(vWallRestMm,\.90\).*wallBand\(vWallRestMm\+17\.,\.22\)/);
   assert.match(shader.fragmentShader, /wallGradient\(normal,-vViewPosition,height\)\*\(1\.-liningCover\)/);
   assert.match(shader.fragmentShader, /normal=normalize\(normal-\.74\*reliefGradient\)/);
   assert.match(shader.fragmentShader, /wetNormal=normalize\(normal-1\.25\*reliefGradient\)/);
@@ -78,6 +78,25 @@ test('the wall lamp light falls with depth by inverse square only and its finish
   lit.onBeforeCompile(shader2, null);
   assert.match(shader2.fragmentShader, /occ\+=wallTissueAt\(/);
   assert.ok(shader2.uniforms.uCavityLevel);
+});
+
+test('source-rest injury marks use retained tissue for contusion and the removed side for laceration', () => {
+  const fragmentShader = '#include <color_fragment>';
+  const marks = {uMarksOn: {value: true}, uMarks: {value: null}, uMarksOrigin: {value: new THREE.Vector3()}};
+  const material = new THREE.MeshStandardMaterial();
+  cavityWallFinish(material, undefined, {...marks, sourceRest: true});
+  const shader = {uniforms: {}, vertexShader: '#include <begin_vertex>', fragmentShader};
+  material.onBeforeCompile(shader, null);
+  assert.match(shader.vertexShader, /vWallRest=position;.*vWallRestNormal=normal;/);
+  assert.match(shader.fragmentShader, /retainedMark=wallMarkAt\(vWallRest-offset\)/);
+  assert.match(shader.fragmentShader, /smoothstep\(\.08,\.45,retainedMark.r\)/);
+  assert.match(shader.fragmentShader, /wallMarkAt\(vWallRest\+offset\).g/);
+  const legacy = new THREE.MeshStandardMaterial();
+  cavityWallFinish(legacy, undefined, marks);
+  const legacyShader = {uniforms: {}, vertexShader: '', fragmentShader};
+  legacy.onBeforeCompile(legacyShader, null);
+  assert.doesNotMatch(legacyShader.fragmentShader, /wallMarkAt\(vWallRest\+offset\)/);
+  assert.notEqual(material.customProgramCacheKey(), legacy.customProgramCacheKey());
 });
 
 test('a wall where every site is bleeding reads wet red; the same wall after tamponade is dry with no char; bipolar chars', () => {

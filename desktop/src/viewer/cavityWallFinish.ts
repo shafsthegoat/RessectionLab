@@ -65,11 +65,11 @@ export const WALL_WRAP = [.32, .3, .42, .45, .2] as const;
 export const WALL_SCATTER_TINT = [[1, .78, .66], [1, .55, .5], [1, .5, .56], [1, .72, .6], [1, .3, .3]] as const;
 export const WALL_WETNESS = [.48, .56, .55, .53, .72] as const;
 /** Illustrative rest-space height amplitudes (mm) and neutral reflectance variation of the same two scales. */
-const WALL_RELIEF_MM = [[.065, .09, .14, .12, .045], [.05, .036, .05, .045, .018]] as const;
-const WALL_RELIEF_ALBEDO = [[.18, .26, .33, .28, .14], [.095, .11, .14, .12, .07]] as const;
+const WALL_RELIEF_MM = [[.045, .09, .14, .12, .045], [.057, .04, .06, .05, .018]] as const;
+const WALL_RELIEF_ALBEDO = [[.12, .24, .33, .28, .14], [.15, .12, .16, .14, .07]] as const;
 /** The tissue's moist sheen and the recorded blood film share a bounded narrow GGX lobe. */
 const WALL_WET_ROUGHNESS = [.30, .27, .28, .29, .23] as const;
-export const WET_LOBE_ROUGHNESS = .19, WET_LOBE_PEAK = .4;
+export const WET_LOBE_ROUGHNESS = .21, WET_LOBE_PEAK = .4;
 /** Light from the cavity mouth (the ambient term): a face turned toward the opening sees more of it than a
  * steep wall (`CAVITY_STEEP_AMBIENT` of it edge-on to the opening), and the floor less (`CAVITY_FLOOR_AMBIENT`). */
 export const CAVITY_STEEP_AMBIENT = .7, CAVITY_FLOOR_AMBIENT = .72;
@@ -314,7 +314,8 @@ const v4 = (a: readonly number[]) => `vec4(${a.slice(0, 4).map(f).join(',')})`;
 
 /** Install the cavity wall finish in a material (idempotent). `field`: the cavity field for obscurance. */
 /** The engine's recorded injury on the source grid (`TissueMarks`: R contused, G lacerated cells). */
-export type WallMarkUniforms = {uMarksOn: {value: boolean}; uMarks: {value: THREE.Data3DTexture | null}; uMarksOrigin: {value: THREE.Vector3}};
+export type WallMarkUniforms = {uMarksOn: {value: boolean}; uMarks: {value: THREE.Data3DTexture | null}; uMarksOrigin: {value: THREE.Vector3}; sourceRest?: boolean};
+export const CUT_TISSUE_APPEARANCE_NOTE = 'Cut tissue colours and fine relief are illustrative. Tissue classes come from modeled source labels and injury marks come from the accepted injury record. Unclassified tissue has unknown identity.';
 
 /** Retained dressings on the wall (`wallLining.ts`: R haemostatic lining, G cottonoid patty, over their recorded footprint). */
 export type WallLiningFinishUniforms = {uLiningOn: {value: boolean}; uLining: {value: THREE.Data3DTexture | null}; uLiningOrigin: {value: THREE.Vector3}};
@@ -348,7 +349,13 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
         // Tissue fraction of the cavity field at a rest voxel point (0 in the cavity, 1 in tissue).
         'float wallTissueAt(vec3 p){vec3 uvw=((p-uCavityOrigin)/uCavityStep+.5).zyx/vec3(textureSize(uCavity,0));' +
         'if(any(lessThan(uvw,vec3(0.)))||any(greaterThan(uvw,vec3(1.))))return 1.;return clamp(.5-(texture(uCavity,uvw).r-uCavityLevel)*4.,0.,1.);}\n' : '') +
-      (marks ? 'uniform bool uWallMarksOn;uniform highp sampler3D uWallMarks;uniform vec3 uWallMarksOrigin;\n' : '') +
+      (marks ? `uniform bool uWallMarksOn;uniform highp sampler3D uWallMarks;uniform vec3 uWallMarksOrigin;
+      vec2 wallMarkAt(vec3 p){
+        vec3 uvw=(p-uWallMarksOrigin+.5).zyx/vec3(textureSize(uWallMarks,0));
+        if(any(lessThanEqual(uvw,vec3(0.)))||any(greaterThanEqual(uvw,vec3(1.))))return vec2(0.);
+        return texture(uWallMarks,uvw).rg;
+      }
+` : '') +
       (lining ? 'uniform bool uLiningOn;uniform highp sampler3D uLining;uniform vec3 uLiningOrigin;\n' : '') +
       'float wallHash(vec3 q){q=fract(q*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}\n' +
       'float wallNoise(vec3 p){vec3 c=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mix(wallHash(c),wallHash(c+vec3(1,0,0)),f.x),mix(wallHash(c+vec3(0,1,0)),wallHash(c+vec3(1,1,0)),f.x),f.y),mix(mix(wallHash(c+vec3(0,0,1)),wallHash(c+vec3(1,0,1)),f.x),mix(wallHash(c+vec3(0,1,1)),wallHash(c+vec3(1,1,1)),f.x),f.y),f.z);}\n' +
@@ -369,7 +376,7 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
         // Above the pia (the cavity's open mouth) the wall is not drawn: the pial edge is the wall's top.
         .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\nif(vCavityKeep<0.)discard;\nfloat vVessel=clamp(1.-dot(vWallTissue,vec4(1.)),0.,1.);float liningCover=0.;')
         .replace('#include <color_fragment>', `#include <color_fragment>
-        vec2 wallBands=vec2(wallBand(vWallRestMm,.90),wallBand(vWallRestMm+17.,.27));
+        vec2 wallBands=vec2(wallBand(vWallRestMm,.90),wallBand(vWallRestMm+17.,.22));
         {
           // The tissue at the cut (engine label, smoothed and sharpened per vertex: cavityTissue.ts).
           diffuseColor.rgb=vWallTint;
@@ -378,17 +385,16 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
           // Neutral variation preserves the class tint. Blood colour comes from the recorded films and marks.
           diffuseColor.rgb*=1.+dot(wallBands,vec2(${mixP(WALL_RELIEF_ALBEDO[0])},${mixP(WALL_RELIEF_ALBEDO[1])}));
           diffuseColor.rgb*=shade;
-          ${marks ? `// Recorded injury (engine cells): contused tissue dark red-purple mottling; where lacerated tissue was
-          // torn out, a ragged dark-red margin. Read just inside the wall, where the injured tissue is.
+          ${marks ? `// Contused cells stay in tissue. Source-rest walls also border the source cells taken out.
           if(uWallMarksOn){
-            vec3 mp=vWallRest-normalize(vWallRestNormal)*.35;
-            vec3 uvw=(mp-uWallMarksOrigin+.5).zyx/vec3(textureSize(uWallMarks,0));
-            vec2 mark=all(greaterThan(uvw,vec3(0.)))&&all(lessThan(uvw,vec3(1.)))?texture(uWallMarks,uvw).rg:vec2(0.);
-            float grain=wallNoise(vWallRest*2.5),fleck=wallNoise(vWallRest*6.3+3.);
-            float bruise=smoothstep(.08,.45,mark.r)*(.55+.45*grain);
+            vec3 offset=normalize(vWallRestNormal)*.35;
+            vec2 retainedMark=wallMarkAt(vWallRest-offset);
+            ${marks.sourceRest ? 'float torn=smoothstep(.18,.65,wallMarkAt(vWallRest+offset).g);' :
+              'float torn=smoothstep(.06,.5,retainedMark.g);'}
+            float grain=wallNoise(vWallRest*2.5);
+            float bruise=smoothstep(.08,.45,retainedMark.r)*(.55+.45*grain);
             diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*vec3(.5,.2,.3)+vec3(.04,0.,.01),.85*bruise);
-            float torn=smoothstep(.06,.5,mark.g)*(.7+.3*grain);
-            diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.28,.035,.04)*shade,torn);
+            diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.28,.035,.04)*shade,torn*(.7+.3*grain));
           }` : ''}
           ${lining ? `// A retained sheet over its recorded footprint (read just inside the wall, where the covered cells are):
           // a thin fibrous layer conforming to the wall, its cut edge slightly irregular, a lighter rim where the
@@ -502,7 +508,9 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
           float recordedFilm=clamp(vBlood,0.,1.)*(1.-liningCover);
           float wet=mix(${mixP(WALL_WETNESS)},1.,recordedFilm)*(1.-.85*clamp(vClot,0.,1.)*(1.-recordedFilm))*(1.-.7*liningCover);
           float wetRoughness=mix(${mixP(WALL_WET_ROUGHNESS)},${f(WET_LOBE_ROUGHNESS)},recordedFilm);
-          wetRoughness=clamp(wetRoughness+.14*wallBands.x*(1.-liningCover),.15,.38);
+          // Fine relief breaks up the film reflection. Both bands fade to zero as the field widens.
+          float filmTexture=.10*wallBands.x+mix(.16,.28,recordedFilm)*wallBands.y;
+          wetRoughness=clamp(wetRoughness+filmTexture*(1.-liningCover),.15,.38);
           vec3 wetSpec=vec3(0.);
           #if NUM_DIR_LIGHTS>0
           for(int i=0;i<NUM_DIR_LIGHTS;i++){
@@ -524,6 +532,6 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
           #endif
         }`);
   };
-  material.customProgramCacheKey = () => key + '/cavity-wall-finish-v10' + (ao ? '-ao' : '') + (marks ? '-marks' : '') + (lining ? '-lining' : '');
+  material.customProgramCacheKey = () => key + '/cavity-wall-finish-v11' + (ao ? '-ao' : '') + (marks ? (marks.sourceRest ? '-rest-marks' : '-marks') : '') + (lining ? '-lining' : '');
   material.needsUpdate = true;
 }

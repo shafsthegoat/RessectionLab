@@ -231,8 +231,15 @@ Renderer work no longer needs a replay (see
   reaches the pia. Torn pia: recorded laceration is drawn on the newly exposed wall
   as a ragged dark-red margin.
 - **Terraces on the lower wall.** Engine geometry: cells removed whole before the
-  removal field was declared (1 mm boxes). Softened by a field-gradient shading
-  normal, not removed; declaring the field from first CUSA contact removes them.
+  removal field was declared (1 mm boxes). A field-gradient shading normal softens
+  the terraces. Starting the field before first CUSA contact avoids the older
+  whole-cell CUSA geometry. On frozen action 1,680, the fourth deep-wall test
+  rejected all 824 proposed local repairs before geometry verification. It required
+  the stock and proposed phases to agree across the transition and kept the pial
+  and fine-edit collars fixed. Admitting a repair also requires the full
+  bidirectional 0.4 mm distance check. See
+  `qc/engine-continuation-20261201/legacy-terrace/deep-seam-v4/deep-seam-receipt.json`
+  on the [optional drive](local-storage-ledger.md).
 - **Cut-wall finish at the CUSA focus (December 1).** Fine relief follows the displayed wall as the scope moves.
   The material weights set its amplitude, reflectance and roughness. The removed procedural capillary blush
   leaves the recorded films and injury marks as the sources of blood tint. Compared with the previous shader,
@@ -242,6 +249,27 @@ Renderer work no longer needs a replay (see
   bounds. A higher threshold for the wall-mask image excludes 11 one-level pixels across both oblique frames.
   CUSA-view median elapsed GPU queries were 31.1 → 31.2 ms and 31.4 → 30.4 ms, respectively. See the captures,
   masks and audit at `qc/engine-continuation-20261201/cut-wall/` on the [optional drive](local-storage-ledger.md).
+- **Cut-wall injury and sheen (December 3).** On the sub-cell wall the injury
+  texture is sampled in source coordinates before deformation. Contusion reads
+  toward retained tissue and laceration toward removed tissue. Mark eligibility is
+  checked against the accepted removal set, so tissue taken by a later operation
+  does not keep a contusion mark. Fine neutral relief varies with the labeled
+  tissue. The same relief breaks up the existing liquid reflection. Colour and
+  relief are illustrative. White-light resection footage shows small moving glints
+  across the wet, uneven bed, with a darker controlled recess at 6:10.
+  [Schupper et al., operative footage](https://stream.cadmore.media/r10.3171/2021.10.FOCVID21174).
+  On frozen action 1,752, both sizes and camera angles matched all wall buffers and
+  the injury texture exactly. No pixels changed outside the measured wall and
+  projected liquid support. The 12 mm view gained finer neutral shading at both
+  sizes. The oblique view shows separated glints and a more distinct red margin
+  where the ledger records torn tissue. Disabling wall injury in the compact
+  oblique shader changed 5,283 pixels by more than six 8-bit levels in the new
+  finish, compared with 4,130 in the old one. Full-frame GPU query medians for
+  1440 × 900 were 29.0 → 30.2 ms (12 mm) and 30.3 → 31.7 ms (oblique). At
+  1050 × 720 they were 27.1 → 30.2 ms and 31.8 → 30.0 ms. The wall remains smoother
+  than the filmed bed, and coarse deep terraces remain visible. Stills, mask
+  captures, controls and audit are at `qc/engine-continuation-20261203/cut-wall/`
+  on the [optional drive](local-storage-ledger.md).
 - **Liquid under the hydrostatic law, finish pass (November 30).** The dark rectangles in the round sulcal
   domes were liquid in whole engine cells outside the removal field (bodies of 1–5 cells), drawn as a plane
   clipped to cell faces and darkened by a march through the cells; a body is now a smooth domain (cells dilated

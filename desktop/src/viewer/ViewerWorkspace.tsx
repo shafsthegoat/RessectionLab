@@ -2,6 +2,7 @@ import {surgicalFieldAmounts} from '../full-case-presentation';
 import {PracticeHud} from './PracticeHud';
 import {ScenarioReadout} from './ScenarioReadout';
 import {latestNavigation,latestOperatorReading,observedSeconds,observedSlots,scenarioReadout} from '../operative-scenarios';
+import {CUT_TISSUE_APPEARANCE_NOTE} from './cavityWallFinish';
 import {sourceTipProximity,tipProximity,type ProximityLayer} from './tipProximity';
 import {analyticShift,sampleRatios,TaperInterpolator,shiftAt} from './brainShiftField';
 import {membraneTransport} from './membraneTransport';
@@ -538,6 +539,8 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     sourceSurfaces.status==='unavailable'?`Source surfaces unavailable (${sourceSurfaces.reason}) · drawn from 1 mm engine cells`:
     sourceRefusal?`Source surfaces unavailable (${sourceRefusal}) · drawn from 1 mm engine cells`:
     `Source surfaces${sourceSurfaces.asset.vessels?' · UNKNOWN-kind vessels violet':''}${sourceSurfaces.asset.surfaces.has('arachnoid')?' · assumed arachnoid over sulci':''}`;
+  const cutAppearanceNote=sourceSurfaces?.status==='available'&&!sourceRefusal&&settings.operativeView==='surgeon'&&
+    !!surgicalView?.removed.length?CUT_TISSUE_APPEARANCE_NOTE:undefined;
   useEffect(()=>{engine.current?.setNavigationMode(navigationMode);},[ready,graphicsGeneration,caseData,navigationMode]);
   useEffect(()=>{engine.current?.setSurfaceSmoothing(smoothSurfaces);},[ready,graphicsGeneration,caseData,smoothSurfaces]);
   useEffect(()=>{engine.current?.setVolumeRendering(settings.volumeRendering,signalName);},[ready,graphicsGeneration,caseData,settings.volumeRendering,signalName]);
@@ -1189,7 +1192,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
             {filmReading&&<span className="field-observation">{filmReading.text}</span>}
             {!displayedSurgical?.practiceHud&&scenarioLines.filter(line=>line.tone==='suction').map(line=>
               <span className="field-observation" key={line.key}>{line.text}</span>)}
-            {sourceNote&&<span className="source-surface-note">{sourceNote}</span>}
+            {sourceNote&&<span className="source-surface-note" title={cutAppearanceNote}>{sourceNote}</span>}
             {surgicalView.operativeExposureV1&&fluidCaption(surgicalView)&&<span className="source-surface-note">{fluidCaption(surgicalView)}</span>}
             {acquiredBrainSection?<span>Gray end faces mark the source volume boundary</span>:
               sourceVolumeBoundary&&<span>Gray vessel ends mark the source volume boundary</span>}
@@ -1225,7 +1228,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
                   : materialSection.status==='loading'?'Loading accepted material section':'Accepted material section unavailable at this view'}
               </span>}
             {exportStatus&&<span className="rl-viewer-preparing" role="status" aria-label="3D PNG export status">{exportStatus}</span>}
-            {settings.operativeView==='surgeon'&&<span>{settings.microscope?.tissueStyle==='labels'?'Operative field · source labels':'Operative field · illustrative material'}</span>}
+            {settings.operativeView==='surgeon'&&<span title={cutAppearanceNote}>{settings.microscope?.tissueStyle==='labels'?'Operative field · source labels':'Operative field · illustrative material'}</span>}
             {sourceCaseHash&&(sourceSurfaces?.status==='unavailable'||sourceRefusal)&&<span className="surgical-warning" role="status" aria-label="Source surfaces unavailable"
               data-source-surfaces="unavailable">Source surfaces unavailable · drawn from 1 mm engine cells, not the operative scene. Restore operative-source-surfaces.npz beside the case or name its folder in RESSECTIONLAB_SOURCE_SURFACE_DIRS ({sourceSurfaces?.status==='unavailable'?sourceSurfaces.code:sourceRefusal}).</span>}
             {(rehearsalMode||passiveMode||modeled)&&<span className="rl-viewer-dot" />}

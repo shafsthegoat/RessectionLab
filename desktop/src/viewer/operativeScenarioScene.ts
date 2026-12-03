@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import type {SurgicalView} from '../surgical-types';
 import type {Affine} from './coordinates';
 import {placeInSourceFrame} from './sceneGeometry.ts';
-import {BrainShiftDisplay,analyticShift,sampleRatios,TaperInterpolator,shiftAt,type BrainShiftViewV1} from './brainShiftField.ts';
+import {BrainShiftDisplay,analyticShift,sampleRatios,TaperInterpolator,shiftAt,type BrainShiftGrid,type BrainShiftViewV1} from './brainShiftField.ts';
 import {latestMapping,type BleedingWound,type InjuryDisplay,type MappingObservation,type VesselBleedingState} from '../operative-scenarios.ts';
 
 /** Planned (preoperative image) target outline, violet; target where the scenario moved it, amber. */
@@ -154,9 +154,9 @@ export class OperativeScenarioScene {
   /** Names of the drawn layers the engine's scenario moves. */
   shifts(name:string){return this.shiftActive&&this.shiftingLayers.has(name);}
 
-  update(view:SurgicalView|undefined,affine:Affine,surfaces:ReadonlyMap<string,THREE.Mesh>,audit=false){
+  update(view:SurgicalView|undefined,affine:Affine,surfaces:ReadonlyMap<string,THREE.Mesh>,audit=false,preparedShift?:{grid:BrainShiftGrid|null}){
     const shift=view?.brainShiftV1 as BrainShiftViewV1|undefined;
-    this.shiftActive=this.brainShift.update(shift??null,affine);
+    this.shiftActive=this.brainShift.update(shift??null,affine,preparedShift);
     const ids=new Set(shift?.display?.regionIds??[]);
     this.shiftingLayers=new Set(view?.scene.regions.filter(r=>ids.has(r.id)).map(r=>r.name)??[]);
     this.targetLayers=audit?(view?.scene.regions.filter(r=>r.target&&ids.has(r.id)).map(r=>r.name)??[]):[];
@@ -169,7 +169,7 @@ export class OperativeScenarioScene {
     this.updateSites(audit?view:undefined);
     this.updateWounds(view,displace,shift?.resolved.openingInwardRas,audit);
     const injury=view?.surgicalInjuryV1 as InjuryDisplay|undefined;
-    this.marks.update(injury,view?.scene.shape);
+    this.marks.update(injury,view?.scene.shape,view?.removed);
     this.markedLayers=new Set(injury?view!.scene.regions.filter(r=>['soft_tissue','tumor','vessel','membrane','functional_region'].includes(r.material)).map(r=>r.name):[]);
     this.syncSurfaces(surfaces,affine);
   }
@@ -296,9 +296,18 @@ function disposeChildren(group:THREE.Group){
   }
 }
 
+type InjuryMarkCells = Pick<InjuryDisplay,'contused'|'lacerated'>;
+
+/** Intersect the historical injury ledger with the accepted occupancy for the current surface. */
+function presentInjuryMarks(injury: InjuryMarkCells, removed: readonly number[]): InjuryMarkCells {
+  const removedCells = new Set(removed);
+  return {contused: injury.contused.filter(cell => !removedCells.has(cell)),
+    lacerated: injury.lacerated.filter(cell => removedCells.has(cell))};
+}
+
 /** Recorded injury on the source grid: contused cells (R) and lacerated, removed cells (G).
  * Surfaces sample it at their rest (source) position, so marks travel with shifted tissue. */
-export function injuryMarkGrid(injury:InjuryDisplay|undefined,shape:readonly number[]|undefined){
+export function injuryMarkGrid(injury:InjuryMarkCells|undefined,shape:readonly number[]|undefined){
   if(!injury||!shape||!(injury.contused.length||injury.lacerated.length))return null;
   const [,ny,nz]=shape,cells=[...injury.contused,...injury.lacerated];
   const low=[Infinity,Infinity,Infinity],high=[-Infinity,-Infinity,-Infinity];
@@ -316,11 +325,15 @@ export class TissueMarks {
   readonly uniforms={uMarksOn:{value:false},uMarks:{value:null as THREE.Data3DTexture|null},uMarksOrigin:{value:new THREE.Vector3()}};
   private readonly installed=new WeakSet<THREE.Material>();
   private key='';
-  update(injury:InjuryDisplay|undefined,shape:readonly number[]|undefined){
-    const key=injury?`${injury.contused.length}:${injury.lacerated.length}:${injury.contused.at(-1)}:${injury.lacerated.at(-1)}`:'';
+  private last?: {injury: InjuryMarkCells | undefined; shape: readonly number[] | undefined; removed: readonly number[] | undefined};
+  update(injury:InjuryMarkCells|undefined,shape:readonly number[]|undefined,removed:readonly number[]|undefined){
+    if (this.last?.injury === injury && this.last?.shape === shape && this.last?.removed === removed) return;
+    this.last = {injury, shape, removed};
+    const marks = injury && removed && presentInjuryMarks(injury, removed);
+    const key=marks&&shape?`${shape.join(',')}:${marks.contused.join(',')}:${marks.lacerated.join(',')}`:'';
     if(key===this.key)return;
     this.key=key;this.uniforms.uMarks.value?.dispose();this.uniforms.uMarks.value=null;
-    const grid=injuryMarkGrid(injury,shape);
+    const grid=injuryMarkGrid(marks,shape);
     if(grid){
       const texture=new THREE.Data3DTexture(grid.data,grid.size[2],grid.size[1],grid.size[0]);
       texture.format=THREE.RGBAFormat;texture.unpackAlignment=1;texture.minFilter=texture.magFilter=THREE.LinearFilter;texture.needsUpdate=true;
@@ -355,5 +368,5 @@ export class TissueMarks {
     };
     material.customProgramCacheKey=()=>key+'/injury-marks-v2';material.needsUpdate=true;
   }
-  dispose(){this.uniforms.uMarks.value?.dispose();this.uniforms.uMarks.value=null;this.uniforms.uMarksOn.value=false;this.key='';}
+  dispose(){this.uniforms.uMarks.value?.dispose();this.uniforms.uMarks.value=null;this.uniforms.uMarksOn.value=false;this.key='';this.last=undefined;}
 }

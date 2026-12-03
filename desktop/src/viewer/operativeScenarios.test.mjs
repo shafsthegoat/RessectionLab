@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {scenarioReadout,mappingText,latestNavigation,latestOperatorReading,observedSlots,bleedingSummary,practiceStatus} from '../operative-scenarios.ts';
-import {mappingSites,woundEmitters,injuryMarkGrid} from './operativeScenarioScene.ts';
+import {mappingSites,woundEmitters,injuryMarkGrid,TissueMarks} from './operativeScenarioScene.ts';
 import {bloodShare,fieldLiquidAppearance,SurgicalFieldResources} from './surgicalFieldOptics.ts';
 import {nearestLayers,tipProximity,workingTip} from './tipProximity.ts';
 
@@ -277,6 +277,24 @@ test('injury marks cover contused and lacerated cells on the source grid',()=>{
   const at=(x,y,z,c)=>grid.data[(((x-grid.origin[0])*grid.size[1]+(y-grid.origin[1]))*grid.size[2]+(z-grid.origin[2]))*4+c];
   assert.equal(at(4,4,4,0),255);assert.equal(at(5,4,4,1),255);assert.equal(at(4,4,4,1),0);
   assert.equal(injuryMarkGrid({contused:[],lacerated:[]},shape),null);
+});
+
+test('injury marks follow accepted occupancy after removal and history seeks', () => {
+  const contused = [cell(3,4,4), cell(4,4,4), cell(5,4,4)];
+  const lacerated = [cell(6,4,4), cell(7,4,4)];
+  const marks = new TissueMarks();
+  marks.update({contused, lacerated}, shape, [contused[0], lacerated[0]]);
+  const first = marks.uniforms.uMarks.value;
+  const firstGrid = injuryMarkGrid({contused:contused.slice(1), lacerated:lacerated.slice(0,1)}, shape);
+  assert.deepEqual(first.image.data, firstGrid.data);
+  // The visible marks still end at the same index and have the same count after the seek.
+  marks.update({contused, lacerated}, shape, [contused[1], lacerated[0]]);
+  assert.notEqual(marks.uniforms.uMarks.value, first);
+  const nextGrid = injuryMarkGrid({contused:[contused[0], contused[2]], lacerated:lacerated.slice(0,1)}, shape);
+  assert.deepEqual(marks.uniforms.uMarks.value.image.data, nextGrid.data);
+  marks.update({contused, lacerated:[]}, shape, contused);
+  assert.equal(marks.uniforms.uMarksOn.value, false);
+  assert.equal(marks.uniforms.uMarks.value, null);
 });
 
 test('tip proximity uses the working tip, skips removed cells and carries the tip into the source frame',()=>{
