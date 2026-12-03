@@ -83,19 +83,23 @@ def perform(live, landmarks, through, stop_after=None):
     pending = getattr(live, 'opening_declarations', None) or ()
     field_clearing = ('fluidLawRevision' in declared_models(live.rows)
                       or any('fluidLawRevision' in action for action in pending))
-    if landmarks.get('accessStrategyV1'):
+    if landmarks.get('accessStrategyV1') or landmarks.get('accessStrategyV2'):
         from host_rehearsal_actions import _seat_planned_kerf, planned_kerf
         from host_staged_operation import continuation_checkpoints
         through_corticotomy = next(i + 1 for i, item in enumerate(checkpoints) if item[0] == 'after-cusa')
         continuation = continuation_checkpoints(field_clearing=field_clearing)
         registration = next(i for i, item in enumerate(continuation) if item[0] == 're-registered')
         checkpoints = checkpoints[:through_corticotomy] + continuation[registration:]
-        if landmarks['accessStrategyV1'].get('kerfPlanner') == 'interpolated-window-v1':
+        if (landmarks.get('accessStrategyV1') or {}).get('kerfPlanner') == 'interpolated-window-v1':
             after_pilot = next(i + 1 for i, item in enumerate(checkpoints) if item[0] == 'bone-pilot')
             checkpoints.insert(after_pilot, ('bone-guard-seated', 'bone', _seat_planned_kerf))
             if live.resume is None:
                 planned_kerf(live, landmarks)
     names = [name for name, *_ in checkpoints]
+    if landmarks.get('accessStrategyV2') and live.resume is not None:
+        # Operator v2 continues a recorded checkpoint: its plan is adopted on a copy of the recorded state.
+        from host_staged_operation import strategy_record
+        live.live.adopt_strategy = strategy_record(landmarks)
     if live.resume is not None and live.resume not in names:
         from host_staged_operation import continuation_checkpoints, resume_index
         # Under fluid law 2 the operator clears the field before resecting and again after haemostasis.

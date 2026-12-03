@@ -1,0 +1,51 @@
+{
+  "schema": "resectionlab.experiment-protocol.v1",
+  "id": "access-planning-v2",
+  "status": "frozen",
+  "frozenOn": "2026-12-03",
+  "supersedes": "nothing: access-planning-v1 and its results stay as recorded (artifacts/access-planning-v1/RESULT.md)",
+  "question": "When the planner and the scripted operator are freed of the restrictions found in v1 (three axes within 50 degrees of the working grid's +k, recorded bodies costed differently from synthetic ones, summed overlapping tracts, a tip-ball cavity, head position as gravity only, cone-only executable plans, a single 9 mm pivot fan, corticotomy growth only to a disc about the pivot, and a +/-40 degree all-depth sector closure for one wall reading), how much of the planned extent is reachable and actually removed on CTRL_1277 and CTRL_1686, at what modeled cost, and does any approach meet the closure-readiness law?",
+  "claim": "None clinical. Simulated surgery on scan-derived heads with generated tumours and estimated anatomy; no outcome, deficit probability or recommendation.",
+  "planner": {
+    "module": "src/resectionlab/surgical_access_planning_v2.py",
+    "script": "scripts/plan_host_access.py table-v2 CASE --output DIR; build-plan-v2 TABLE --pick ID --landmarks L --output DIR",
+    "inputs": "operator-visible estimates of the working-grid case (skull, scalp, cortex, white matter, vessel and tract estimates, the lesion contour as the scripted operator reads it)",
+    "axes": "600 outward directions from the lesion centroid; kept: RAS superior >= -0.3 (assumed-research skull-base limit) and the ray reaches the calvarium inside the working grid; selected: the recorded normal, the shallowest point, both senses of the long axis, the shortest brain path, the least tract-band path, then shortest brain paths, at least 20 degrees apart, up to 6 axes. No angle cutoff. An axis other than the recorded normal needs a rebuilt scene; an axis with RAS superior < 0.15 also needs the builder's plan_entry convexity rule changed (reported, not done).",
+    "exposures": "bone radius / dural margin (mm): 22/7 (recorded), 22/4, 27/4; every row costed by one synthetic opening model (bone with 2.7 mm kerf, scalp +6 mm, horseshoe dura); the recorded bodies reported as calibration rows R1 (cone) and R2 (projection)",
+    "corticotomies": "axis-entry cone (11.5 mm), trans-sulcal cone, projection over the planned extent within the opened dura less 1 mm; projection rows also with a second working axis tilted 30 degrees toward the extent the first leaves",
+    "headPosition": "axis uppermost and tilted 20 degrees about the two plane axes; the vertical sets gravity for the dependent pool AND the straight-tool cone (45 degrees for independent lines, 42 for the operator models)",
+    "reach": "independent straight lines (45 degrees, upper bound for a straight tip); operator v2 model (independent lines, 42 degrees about each working axis); operator v1 model (pivot fan through a 1.5 mm neck 4 mm below the pial entry, 42 degrees, cone rows only). The cavity is the 2 mm capsule swept by each admitted line (the v1 tip-ball cavity under-counted the path and gave the CTRL_1686 Frazier 0.00).",
+    "costs": "bone opened, scalp reflected, dura opened, cortex and white matter in the cavity outside the lesion, tract-estimate membership in the cavity as a union (each cell once) overall and per family, inside and outside the lesion contour (estimated; function UNKNOWN), nearest vessel estimate and vessel-estimate cells within 4.5 mm",
+    "liquid": "lowest 300 mm3 of the cavity under each head position's gravity, its low point, and the share a straight 1.5 mm Frazier reaches (v1 clearance rule unchanged)",
+    "wall": "readiness-law wall visibility (surgical_closure_readiness admissible directions about the entry normal; the law is not changed)",
+    "sensitivity": "privileged evaluation over the declared hidden-truth distribution (surgical_operator_env.TruthDistribution: lesion and tract estimate +/-1 cell, rigid registration SD 1.5 mm capped at 3 mm, assumed-research), 16 draws per refined row; the controller never reads it",
+    "selection": "no scalar score: a Pareto table over reach, unseeable wall, cortex and white matter taken, bone opened, tract-membership union, pool unreached and nearest vessel, with the objectives each kept row is best or near best on"
+  },
+  "operator": {
+    "script": "scripts/host_staged_operation.py (operator 'independent-lines-local-closure-v2', selected by accessStrategyV2 in the landmarks; the recorded operator is unchanged and remains the default)",
+    "corticotomy": "projection: tip centres admitted in corridor tissue over the planned extent's columns, inside the opened dura less 1 mm (entry zone), down to each column's own lesion roof, never inside the 3 mm tract stop band; bounded by the engine's cranial-layer guard (OPERATIVE_DEEP_INSTRUMENT_ON_CRANIAL_LAYER) and shaft collision",
+    "lines": "independent straight lines, one per target, from origins at the pivot depth offset 0, 3, 6, 9 or 12 mm from the vertical over the target toward the corticotomy centre (first admissible), tilt at most 42 degrees, each individually checked for admissible tissue along its whole length, the mounted assembly's shaft clearance and closed patches; greedy as the recorded operator: septa first, gain - 2 x non-target > 0, at least 12 mm3 of planned extent, 18 lines per stage, 14 extent stages",
+    "localClosure": "a probe reading within the 3 mm stop band closes the wall within 6 mm (probe footprint 2 mm + registration allowance 4 mm = 2 x the scene's 2.0 mm declared target registration error) of the registered probed point, at its depth, instead of a +/-40 degree wedge at every depth. A line whose tip would end within 7 mm (3 + 2 tip inset + 2 footprint) of tract estimate outside the lesion is worked only to the depth before that zone, then the probe is advanced along it (4 mm); a reading inside the band closes the patch and the line stops; a reading outside clears 2 mm around the probed point and the line advances at most 2 mm beyond the contact; no reading leaves the line at its probe depth. The stage-review probe stays and closes a patch the same way. Recorded readings inside the band at the resumed checkpoint become closed patches. Every admitted line with the reading that justified it, and every refused line with its reason, is recorded in the resection state (lineAdmission, lineRefusals).",
+    "retractor": "not used: the engine's brain_retractor hold under tissuePhysicsV2 is a bounded coupled patch (36 nodes, 0.59 mm peak in its own verification); no declared law lets it widen straight-tool access, so none is invented",
+    "stops": "no admissible line opens 12 mm3 (limited-exposure); every remaining reachable target lies in closed patches (functional-risk); vascular risk; uncontrolled bleeding; 14 extent stages (declared-budget-spent); the engine wall budget per arm (stops at the last stage checkpoint, recorded)",
+    "unchanged": "3 mm tract stop band, 2.4 mm vessel clearance and 4.5 mm sparing amplitude, 2 mm extent inset, probe before advance, the 12 mm3 minimum gain, field control and review between stages, closure-readiness law revision 3, every engine guard"
+  },
+  "runs": {
+    "A": "CTRL_1277, the recorded opening and the recorded stages 1-2 (run 8 lineage, replayed from intact to action 401, every id checked), forked into a practice episode whose first actions declare the integrated models of run 11 (stepping revision 2 at 40 Hz, removal field default declaration, fluid law 2); then field clearing and extent stages under operator v2 with the planner's recorded-opening projection row (R2)",
+    "D": "CTRL_1686, the replayed C01 arm (-110 degree pilot) at its corridor-opened checkpoint (action 476, replay-verified from intact), under its own declared integrated models (actions 2-4); then field clearing and extent stages under operator v2 with the planner's recorded-opening projection row (R2)",
+    "B_C": "CTRL_1277 larger exposure (bone r 27, dura r 23) with a second axis, or a different axis, from a rebuilt intact scene: executed only if the guarded kerf course fits and the engine budget allows; otherwise reported as plans with the exact blocker",
+    "comparator": "the recorded strategy on the same openings: CTRL_1277 run 10 (legacy laws, 23.5 percent) and run 11 (integrated laws, 23.0 percent); CTRL_1686 C01 stage 2 child (995 mm3 cumulative at action 572)",
+    "models": "no new CUSA tip, material-boundary, mechanics or vessel revision is declared; runs are to be repeated under those revisions later",
+    "budget": "about 3 hours of engine wall time in total through scripts/dev_job.py (one heavy job machine-wide), each arm with --wall-budget-seconds, staged and checkpointed; every recorded arm replays to its own state ids from its parent checkpoint (engine_segment_bench.py --from checkpoint)"
+  },
+  "uncertainty": {
+    "paired": "the executed cavity of each arm scored on hidden-truth draws 1-8 of the declared distribution (lesion and tract estimate shifts, rigid registration offset moving the commanded cavity), the same draws for every arm",
+    "negativeControl": "the same arm scored on draws 9-16; the spread between the two sets is the chance-only movement",
+    "limit": "the controller is not re-run under each draw (budget): this is how the executed cavity scores under the declared error, not how the operator would have responded to it"
+  },
+  "readiness": "the closure-readiness law is not changed; for each approach the static wall visibility of the executed cavity under the law and what would be needed to meet the 2 percent unseeable cap are reported for the owner",
+  "outputs": {
+    "raw": "testcases/outputs/engine-continuation-20261203/access-v2/ (git-ignored), then the owner's drive qc/engine-continuation-20261203/access-v2/",
+    "result": "artifacts/access-planning-v2/RESULT.md"
+  }
+}

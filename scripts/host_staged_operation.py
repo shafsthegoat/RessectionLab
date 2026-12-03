@@ -601,6 +601,9 @@ class StagedPlan:
             out[:, :, :mask.shape[2] - k] = mask[:, :, k:] if k else mask
             return out
         self.extent_now = sagged(self.extent)
+        self.d_tract_now = sagged(self.d_tract)
+        if self.sag_cells:
+            self.d_tract_now[:, :, -self.sag_cells:] = np.inf  # Above the grid's shifted top: no tract estimate.
         self.tumour_now = sagged(tumour)
         self.vessel_now = sagged(vessel)
         self.rigid = rigid
@@ -632,6 +635,13 @@ class StagedPlan:
             return False
         if self.inset[index] >= EXTENT_INSET_MM:
             return True
+        columns = getattr(self, 'projection_columns', None)
+        if columns is not None:
+            # Projection corticotomy (operator v2): corridor tissue over the planned extent's columns inside the
+            # entry zone, down to the column's own lesion roof, never inside the tract stop band.
+            i, j, _ = index
+            return bool(columns[i, j] and point[2] >= self.projection_roof_z[i, j] - EXTENT_INSET_MM - .5
+                        and self.d_tract_now[index] > STOP_BAND_MM)
         lateral = math.hypot(point[0] - self.pivot[0], point[1] - self.pivot[1])
         # The corridor cone continues through the lesion roof until the tip centre is fully inside.
         return point[2] >= self.roof_z - EXTENT_INSET_MM - .5 and lateral <= getattr(self, 'corridor_radius', CORRIDOR_RADIUS_MM)
@@ -1177,7 +1187,13 @@ CORRIDOR_STAGE_DEPTH_MM = 6.
 def _state(live):
     for row in reversed(live.rows):
         if 'resectionState' in row:
-            return row['resectionState']
+            state = row['resectionState']
+            adopt = getattr(live, 'adopt_strategy', None)
+            if adopt is not None and 'strategy' not in state:
+                # A run that adopts operator v2 at a recorded checkpoint works on a copy: the parent's rows keep
+                # their recorded state, and the copy is saved on the first new row.
+                state = adopt_strategy(state, adopt, live.rows[-1]['index'])
+            return state
     return None
 
 
@@ -1218,6 +1234,7 @@ def stage_progress(state, number):
 
 def _rebuild(live, right, state, left=None):
     plan = StagedPlan(live, np.asarray(state['surfaceMm']), state['sagMm'])
+    plan.strategy = (state.get('strategy') or {}).get('operator', 'pivot-fan-v1')
     aspirator = Aspirator(live, right, plan)
     aspirator.assistant = left
     aspirator.lines = state['lines']
@@ -1334,8 +1351,15 @@ def staged_resection(live, left, right):
     state = _state(live)
     plan, aspirator = _rebuild(live, right, state, left)
     stop = None
+    v2 = plan.strategy == STRATEGY_V2
     for number, tilts in enumerate(STAGES, 1):
         if number in state['completedStages']:
+            continue
+        if v2 and number > 1:
+            # Operator v2 replaces the pivot-fan core stage with independent lines from the extent stages on.
+            state.setdefault('skippedStages', []).append({'stage': number, 'reason': 'pivot-fan core stage replaced '
+                                                          'by independent lines (operator v2)'})
+            state['completedStages'].append(number)
             continue
         worked = run_stage(live, left, right, plan, aspirator, state, number, tilts,
                            max_depth=(plan.roof_z - CORRIDOR_STAGE_DEPTH_MM) if number == 1 else None)
@@ -1366,7 +1390,7 @@ def staged_resection(live, left, right):
         if stop is not None:
             break
     if stop is None:
-        stop = extent_stages(live, left, right, plan, aspirator, state)
+        stop = (extent_stages_v2 if v2 else extent_stages)(live, left, right, plan, aspirator, state)
     state['stop'] = {'reason': stop[0], 'note': stop[1]}
     assess(live, right, 'stop', stop[0], stop[1])
     _save_state(live, state, locals().get('aspirator'))
@@ -2277,6 +2301,7 @@ def _reregister(live, landmarks, left, right):
     distance, nearest = tract_estimate(plan, probe)
     state = {'surfaceMm': surface_now.tolist(), 'sagMm': measured['sagMm'], 'plan': plan.summary(), 'lines': [],
              'closedSectors': [], 'completedStages': [], 'reviews': [],
+             **({'strategy': strategy_record(landmarks)} if landmarks.get('accessStrategyV2') else {}),
              'registration': {'surfaceSag': measured, 'navigationImageRegion': navigation.get('imageRegion'),
                               'probeEstimatedDistanceOutsideLesionMm': distance,
                               'engineNearestTract': nearest[1] if nearest else None,
@@ -2363,3 +2388,386 @@ def resume_index(live, checkpoints):
             and last['action']['assessment']['decision'] == 'pause'):
         return 0
     raise ValueError(f'No continuation resumes from {name}')
+
+
+# ---------------------------------------------------------------------------
+# Operator v2 (manifests/experiments/access-planning-v2.json): projection corticotomy, independent straight
+# lines from many origins, and local closure in place of the all-depth sector wedge.
+# ---------------------------------------------------------------------------
+
+STRATEGY_V2 = 'independent-lines-local-closure-v2'
+# assumed-research: footprint of one subcortical probe reading: the 1 mA monopolar spread (about 1 mm per mA)
+# plus the 0.48 mm electrode radius, rounded up (mm).
+PROBE_FOOTPRINT_MM = 2.
+# assumed-research: registration allowance around a reading: twice the scene's declared 2.0 mm target
+# registration error (navigationV1), so a closed patch covers the wall the reading may in truth speak for (mm).
+REGISTRATION_ALLOWANCE_MM = 4.
+# A reading inside the stop band closes the wall within this radius of the probed point, at its own depth (mm).
+CLOSED_PATCH_RADIUS_MM = PROBE_FOOTPRINT_MM + REGISTRATION_ALLOWANCE_MM
+# A line whose tip centre ends within this estimated distance of tract outside the lesion opens tract-adjacent
+# wall (stop band 3 + tip inset 2 + probe footprint 2): it needs its own probe reading before it advances there.
+TRACT_ADJACENT_MM = STOP_BAND_MM + EXTENT_INSET_MM + PROBE_FOOTPRINT_MM
+# Lateral offsets (mm) of a line's origin from the vertical over its target, toward the corticotomy centre,
+# tried in order; every origin lies at the pivot depth inside the projection corticotomy.
+ORIGIN_OFFSETS_MM = (0., 3., 6., 9., 12.)
+PROBE_ADVANCE_MM = 4.
+
+
+def adopt_strategy(state, record, position):
+    """A copy of a recorded resection state that continues under operator v2 from ``position``.
+
+    Wall readings the recorded operator took inside the stop band become closed local patches (its sector
+    closures are not carried, because v2 replaces the all-depth wedge with the patch the reading speaks for).
+    """
+    import copy
+    state = copy.deepcopy(state)
+    state['strategy'] = {**record, 'adoptedAtAction': position}
+    patches = []
+    for review in state.get('reviews', ()):
+        probe = review.get('probe') or {}
+        distance = probe.get('estimatedDistanceOutsideLesionMm')
+        if distance is not None and distance <= STOP_BAND_MM and probe.get('registeredPositionTableMm') is not None:
+            patches.append({'pointMm': list(probe['registeredPositionTableMm']), 'radiusMm': CLOSED_PATCH_RADIUS_MM,
+                            'readingMm': distance, 'stage': review.get('stage'),
+                            'source': 'recorded review reading adopted at resume'})
+    state['closedPatches'] = patches
+    state['recordedClosedSectorsNotCarried'] = list(state.get('closedSectors', ()))
+    return state
+
+
+def strategy_record(landmarks):
+    """The operator plan the landmarks carry (plan_host_access.py build-plan-v2), as recorded in the state."""
+    plan = landmarks['accessStrategyV2']
+    if plan.get('operator') != STRATEGY_V2:
+        raise ValueError('Unknown operator strategy in accessStrategyV2')
+    return {'operator': STRATEGY_V2, 'candidateId': plan['candidateId'], 'corticotomy': plan['corticotomy'],
+            'planningSceneId': plan['planningSceneId'], 'predictedReachMm3': plan.get('predictedReachMm3'),
+            'closedPatchRadiusMm': CLOSED_PATCH_RADIUS_MM, 'probeFootprintMm': PROBE_FOOTPRINT_MM,
+            'tractAdjacentMm': TRACT_ADJACENT_MM, 'stopBandMm': STOP_BAND_MM,
+            'minimumGainMm3': EXTENT_MIN_GAIN_MM3, 'maxTiltDeg': max(TILT_RINGS_DEG),
+            'originOffsetsMm': list(ORIGIN_OFFSETS_MM)}
+
+
+def entry_zone_mask(plan):
+    """Table columns inside the opened dura less ENTRY_ZONE_MARGIN_MM: where a corticotomy may be made."""
+    from scipy import ndimage
+    scene = plan.scene
+    dura = np.asarray(scene.properties['operativeExposureV1']['bodies']['dura']['cells'], dtype=np.int64)
+    aperture = np.zeros(scene.shape[:2], dtype=bool)
+    aperture.ravel()[np.unique(dura // scene.shape[2])] = True
+    aperture = ndimage.binary_fill_holes(ndimage.binary_closing(aperture, iterations=1))
+    inner = _edt(aperture, scene.spacing[:2])
+    return inner > ENTRY_ZONE_MARGIN_MM + .5 * float(scene.spacing[0])
+
+
+def enable_projection(plan):
+    """Admit the projection corticotomy: corridor over the planned extent's columns inside the entry zone.
+
+    Bounded by the opened dura (``entry_zone_mask``); the engine's own guards still refuse an intracranial
+    instrument on a retained cranial layer (``OPERATIVE_DEEP_INSTRUMENT_ON_CRANIAL_LAYER``) and any shaft contact.
+    """
+    columns = plan.extent_now.any(axis=2)
+    zone = entry_zone_mask(plan)
+    k_top = plan.extent_now.shape[2] - 1 - np.argmax(plan.extent_now[:, :, ::-1], axis=2)
+    plan.projection_columns = columns & zone
+    plan.projection_roof_z = plan.scene.affine[2, 3] + k_top * plan.scene.spacing[2]
+    return {'columns': int(plan.projection_columns.sum()), 'extentColumns': int(columns.sum()),
+            'entryZoneColumns': int(zone.sum()),
+            'bound': 'opened dura less 1 mm (entry zone); engine guards: cranial layer, shaft collision'}
+
+
+def _segment_distance(point, a, b):
+    point, a, b = (np.asarray(v, dtype=float) for v in (point, a, b))
+    ab = b - a
+    t = np.clip((point - a) @ ab / max(ab @ ab, 1e-12), 0., 1.)
+    return float(np.linalg.norm(point - (a + t * ab)))
+
+
+def _tract_distance(plan, point):
+    index = preoperative_index(plan, point)
+    return math.inf if index is None else float(plan.d_tract[index])
+
+
+def candidate_lines_v2(plan, aspirator, state):
+    """Independent straight lines toward the uncovered planned extent, each from its own origin.
+
+    Every line is checked on its own: admissible tissue all along (``line_from``), tilt at most the operator's
+    42 degrees, shaft clearance of the mounted assembly, no closed wall patch within ``CLOSED_PATCH_RADIUS_MM``
+    of its new path. A line ending at tract-adjacent wall is marked ``needsProbe`` with the depth it may reach
+    before its own reading. Returns (rows with their swept cells, refused lines).
+    """
+    scene = plan.scene
+    swept = aspirator.swept
+    septum = septum_cells(plan, swept)
+    step = max(1, int(round(EXTENT_TARGET_SPACING_MM / scene.spacing[0])))
+    picks = np.argwhere((plan.inset >= EXTENT_INSET_MM) & ~swept)
+    picks = picks[(picks % step == 0).all(axis=1)]
+    extra = np.argwhere(septum & (plan.inset >= EXTENT_INSET_MM))
+    targets = np.vstack([picks, extra]) if len(extra) else picks
+    closed = np.array([p['pointMm'] for p in state.get('closedPatches', ())], dtype=float).reshape(-1, 3)
+    cleared = np.array([p['pointMm'] for p in state.get('clearedPatches', ())], dtype=float).reshape(-1, 3)
+    centre = plan.pivot
+    max_tilt = max(TILT_RINGS_DEG)
+    rows, refused, seen = [], [], set()
+    counts = {'targets': int(len(targets)), 'targetInClosedPatch': 0, 'noAdmissibleLine': 0, 'duplicate': 0}
+    for ijk in targets:
+        target = scene.affine[:3, :3] @ ijk + scene.affine[:3, 3]
+        if len(closed) and np.min(np.linalg.norm(closed - target, axis=1)) <= CLOSED_PATCH_RADIUS_MM:
+            counts['targetInClosedPatch'] += 1
+            continue
+        toward = centre[:2] - target[:2]
+        radial = float(np.linalg.norm(toward))
+        row, duplicate = None, False
+        for offset in ORIGIN_OFFSETS_MM:
+            shift = toward / radial * min(offset, radial) if radial > 1e-6 else np.zeros(2)
+            origin = np.array([target[0] + shift[0], target[1] + shift[1], plan.pivot[2]])
+            direction = target - origin
+            if direction[2] >= -1e-6 or math.degrees(math.acos(-direction[2] / np.linalg.norm(direction))) > max_tilt:
+                continue
+            unit = direction / np.linalg.norm(direction)
+            key = tuple(np.round(origin[:2], 1)) + tuple(np.round(unit, 2))
+            if key in seen:
+                duplicate = True
+                continue
+            seen.add(key)
+            row = plan.line_from(origin, direction)
+            if row is not None:
+                break
+        if row is None:
+            counts['duplicate' if duplicate else 'noAdmissibleLine'] += 1
+            continue
+        d = np.asarray(row['direction'])
+        origin = np.asarray(row['origin'])
+        h = aspirator.h_point(d, origin)
+        end = np.asarray(row['end'])
+        summary = {'originMm': np.round(origin, 2).tolist(), 'direction': np.round(d, 4).tolist(),
+                   'endMm': np.round(end, 2).tolist(), 'tiltDeg': round(row['tiltDeg'], 1)}
+        if not aspirator.clearance.clear(h, d, start=0.):
+            refused.append({**summary, 'reason': 'shaft-clearance'})
+            continue
+        roof_s = max(0., (plan.roof_z - origin[2]) / d[2]) if d[2] < 0 else 0.
+        new_start = origin + roof_s * d
+        near = [p for p in closed if _segment_distance(p, new_start, end) <= CLOSED_PATCH_RADIUS_MM]
+        if near:
+            refused.append({**summary, 'reason': 'closed-patch', 'patchMm': np.round(near[0], 2).tolist()})
+            continue
+        needs_probe, reach_s = False, row['endS']
+        if _tract_distance(plan, end) <= TRACT_ADJACENT_MM and not (
+                len(cleared) and np.min(np.linalg.norm(cleared - end, axis=1)) <= PROBE_FOOTPRINT_MM):
+            needs_probe = True
+            reach_s = 0.
+            for s in np.arange(row['endS'], -1e-9, -.5):
+                if _tract_distance(plan, origin + s * d) > TRACT_ADJACENT_MM:
+                    reach_s = float(s)
+                    break
+        cells = _ball_mask_cells(plan, h, end)
+        gain = float(np.count_nonzero(plan.extent_now[cells] & ~swept[cells])) * scene.voxel_mm3
+        spent = aspirator.tissue[cells] & ~plan.tumour_now[cells] & ~swept[cells]
+        points = np.column_stack(cells) @ scene.affine[:3, :3].T + scene.affine[:3, 3]
+        ij = np.column_stack(cells)[:, :2]
+        corridor = spent & plan.projection_columns[ij[:, 0], ij[:, 1]] & (
+            points[:, 2] >= plan.projection_roof_z[ij[:, 0], ij[:, 1]] - EXTENT_INSET_MM - .5)
+        row.update(gainMm3=gain, nonTargetMm3=float(np.count_nonzero(spent & ~corridor)) * scene.voxel_mm3,
+                   corticotomyMm3=float(np.count_nonzero(corridor)) * scene.voxel_mm3,
+                   radialMm=radial, septum=bool(np.count_nonzero(septum[cells])), needsProbe=needs_probe,
+                   probeFromS=reach_s, endTractEstimateMm=_tract_distance(plan, end))
+        rows.append((row, cells))
+    return rows, refused, counts
+
+
+def select_lines_v2(plan, aspirator, state, limit=EXTENT_LINES_PER_STAGE):
+    """Greedy as the recorded operator (septa first, then most opened extent, gain - 2 x non-target > 0, at least
+    EXTENT_MIN_GAIN_MM3), over independent lines; returns (chosen, refused, counts)."""
+    rows, refused, counts = candidate_lines_v2(plan, aspirator, state)
+    swept = aspirator.swept.copy()
+    chosen = []
+    while rows and len(chosen) < limit:
+        best, best_score = None, None
+        for index, (row, cells) in enumerate(rows):
+            gain = float(np.count_nonzero(plan.extent_now[cells] & ~swept[cells])) * plan.scene.voxel_mm3
+            score = (bool(row['septum']), gain - 2. * row['nonTargetMm3'])
+            if gain >= EXTENT_MIN_GAIN_MM3 and score[1] > 0. and (best_score is None or score > best_score):
+                best, best_score = index, score
+        if best is None:
+            break
+        row, cells = rows.pop(best)
+        swept[cells] = True
+        chosen.append(row)
+    for row, _ in rows:
+        refused.append({'originMm': np.round(row['origin'], 2).tolist(), 'direction': np.round(row['direction'], 4).tolist(),
+                        'endMm': np.round(row['end'], 2).tolist(), 'tiltDeg': round(row['tiltDeg'], 1),
+                        'reason': 'gain-below-minimum-or-cost', 'gainMm3': row['gainMm3'],
+                        'nonTargetMm3': row['nonTargetMm3']})
+    chosen.sort(key=lambda row: (not row['septum'], row['radialMm'], row['azimuthRad']))
+    return chosen, refused, counts
+
+
+def all_remaining_in_closed_patches(plan, aspirator, patches):
+    """True when uncovered reachable extent remains and all of it lies inside closed wall patches."""
+    if not patches:
+        return False
+    picks = remaining_targets(plan, aspirator)
+    if not len(picks):
+        return False
+    points = picks @ plan.scene.affine[:3, :3].T + plan.scene.affine[:3, 3]
+    centres = np.array([p['pointMm'] for p in patches], dtype=float)
+    nearest = np.min(np.linalg.norm(points[:, None, :] - centres[None, :, :], axis=2), axis=1)
+    return bool(np.all(nearest <= CLOSED_PATCH_RADIUS_MM))
+
+
+def _line_part(row, s):
+    d = np.asarray(row['direction'], dtype=float)
+    return {**row, 'endS': float(s), 'end': (np.asarray(row['origin'], dtype=float) + s * d).tolist()}
+
+
+def work_line_v2(live, right, plan, aspirator, state, row, number, label):
+    """One admitted line: work it, or work it to its probe depth, read the wall, then advance or close a patch."""
+    record = {'stage': number, 'originMm': np.round(row['origin'], 2).tolist(),
+              'direction': np.round(row['direction'], 4).tolist(), 'endMm': np.round(row['end'], 2).tolist(),
+              'tiltDeg': round(row['tiltDeg'], 1), 'gainMm3': row['gainMm3'], 'nonTargetMm3': row['nonTargetMm3'],
+              'corticotomyMm3': row['corticotomyMm3'], 'septum': row['septum'], 'needsProbe': row['needsProbe'],
+              'endTractEstimateMm': row['endTractEstimateMm'], 'firstAction': live.rows[-1]['index'] + 1}
+    entries = []
+    if not row['needsProbe']:
+        entries.append(aspirator.run(row, label))
+        record['decision'] = 'worked'
+    else:
+        d = np.asarray(row['direction'], dtype=float)
+        h = aspirator.h_point(d, row['origin'])
+        start = max(row['probeFromS'], float((np.asarray(h) - np.asarray(row['origin'])) @ d) + 1.)
+        if row['probeFromS'] > 0.:
+            entries.append(aspirator.run(_line_part(row, row['probeFromS']), label + ' to the probe depth'))
+        aspirator.leave('Withdraw the aspirator before reading the wall ahead')
+        tip = np.asarray(row['origin'], dtype=float) + start * d
+        if entries and entries[-1].get('status') == 'worked':
+            tip = np.asarray(entries[-1]['tipMm'])
+        reading = probe_on_line(live, right, d, tip - d, advance=PROBE_ADVANCE_MM)
+        distance, nearest = tract_estimate(plan, reading)
+        record['probe'] = {'contactDetected': bool(reading and reading.get('contactDetected')),
+                           'registeredPositionTableMm': reading.get('position') if reading else None,
+                           'estimatedDistanceOutsideLesionMm': distance,
+                           'engineNearestTract': nearest[1] if nearest else None,
+                           'engineNearestTractMm': nearest[0] if nearest else None,
+                           'actionNumber': live.rows[-1]['index']}
+        if distance is None:
+            record['decision'] = 'refused: probe gave no registered reading, the line stays at its probe depth'
+        elif distance <= STOP_BAND_MM:
+            patch = {'pointMm': list(reading['position']), 'radiusMm': CLOSED_PATCH_RADIUS_MM,
+                     'readingMm': distance, 'stage': number, 'actionNumber': live.rows[-1]['index']}
+            state.setdefault('closedPatches', []).append(patch)
+            record['decision'] = 'closed: the reading is inside the stop band; this wall patch is closed'
+        else:
+            state.setdefault('clearedPatches', []).append(
+                {'pointMm': list(reading['position']), 'radiusMm': PROBE_FOOTPRINT_MM, 'readingMm': distance,
+                 'stage': number, 'actionNumber': live.rows[-1]['index']})
+            contact = float((np.asarray(reading['position']) - np.asarray(row['origin'])) @ d)
+            advance = min(row['endS'], contact + PROBE_FOOTPRINT_MM)
+            record['decision'] = f'advanced on the reading to {advance:.1f} mm of {row["endS"]:.1f} mm'
+            if advance > max(row['probeFromS'], 0.) + .5:
+                entries.append(aspirator.run(_line_part(row, advance), label + ' after the wall reading'))
+    worked = [e for e in entries if e.get('status') == 'worked']
+    record.update(lastAction=live.rows[-1]['index'], statuses=[e.get('status') for e in entries])
+    state.setdefault('lineAdmission', []).append(record)
+    if not worked:
+        return None
+    tip = np.asarray(worked[-1]['tipMm'])
+    line = {'direction': row['direction'], 'origin': row['origin'], 'tipMm': tip.tolist(), 'tiltDeg': row['tiltDeg'],
+            'azimuthRad': row['azimuthRad'], 'stage': number,
+            'reachedFraction': worked[-1]['reachedPoses'] / worked[-1]['plannedPoses'], 'septum': row['septum']}
+    state['lines'].append(line)
+    return line
+
+
+def extent_stages_v2(live, left, right, plan, aspirator, state):
+    """Extent stages of operator v2: independent lines, probe before tract-adjacent wall, local closure.
+
+    Stop rules: no admissible line opens EXTENT_MIN_GAIN_MM3; every remaining reachable target lies in a closed
+    wall patch; vascular risk; uncontrolled bleeding; or EXTENT_STAGE_LIMIT extent stages (the recorded budget).
+    """
+    from time import perf_counter
+    first = len(STAGES) + 1
+    plan.septa_first = True
+    state.setdefault('projectionCorticotomy', enable_projection(plan))
+    state.setdefault('closedPatches', [])
+    ledger = state.setdefault('stageLedger', [])
+    for number in range(first, first + EXTENT_STAGE_LIMIT):
+        progress = stage_progress(state, number)
+        if progress == 'completed':
+            continue
+        check_wall_budget(live, f'extent stage {number}')
+        began = {'stage': number, 'resumedFrom': progress, 'firstAction': live.rows[-1]['index'] + 1,
+                 'startSimulatedSeconds': live.view['metrics']['elapsedSeconds'], '_wall': perf_counter()}
+        if progress == 'not-started':
+            select_began = perf_counter()
+            rows, refused, counts = select_lines_v2(plan, aspirator, state)
+            state.setdefault('lineRefusals', []).append({'stage': number, 'counts': counts, 'lines': refused,
+                                                         'selectionWallSeconds': round(perf_counter() - select_began, 1)})
+            if not rows:
+                if all_remaining_in_closed_patches(plan, aspirator, state['closedPatches']):
+                    return ('functional-risk', f'Stage {number}: every remaining reachable target lies inside a wall '
+                            f'patch closed by a probe reading within the {STOP_BAND_MM:g} mm stop band.')
+                return ('limited-exposure', f'Stage {number}: no independent straight line through the projection '
+                        f'corticotomy opens at least {EXTENT_MIN_GAIN_MM3:g} mm3 of the planned extent outside closed '
+                        f'wall patches ({len(refused)} lines refused, {counts["noAdmissibleLine"]} targets without an '
+                        'admissible line); the rest is beyond straight-tool access.')
+            if max(row['tiltDeg'] for row in rows) > ASSISTANT_CLEAR_TILT_DEG:
+                park_assistant_far(live, left, aspirator=aspirator)
+            worked = []
+            for row in rows:
+                if getattr(aspirator, 'vessel_injury', None) is not None:
+                    break
+                line = work_line_v2(live, right, plan, aspirator, state, row, number,
+                                    f'Debulk the planned extent on an independent line, stage {number}')
+                if line is not None:
+                    worked.append(line)
+            aspirator.leave('Withdraw the aspirator along the line after the stage')
+        else:
+            worked = [line for line in state['lines'] if line.get('stage') == number]
+        if getattr(aspirator, 'vessel_injury', None) is not None:
+            state['vesselInjuryAction'] = aspirator.vessel_injury
+        shape = cavity_shape(plan, aspirator.swept)
+        if progress == 'field-controlled':
+            control = next(row for row in reversed(state['fieldControl']) if row['stage'] == number)
+        else:
+            control = stage_field_control(live, left, right, plan, aspirator, state, number)
+        review, line = review_stage(live, left, right, plan, state, number, worked, aspirator)
+        review['cavityShape'] = shape
+        state['completedStages'].append(number)
+        probe = review.get('probe') or {}
+        distance = probe.get('estimatedDistanceOutsideLesionMm')
+        if distance is not None and distance <= STOP_BAND_MM and probe.get('registeredPositionTableMm') is not None:
+            state['closedPatches'].append({'pointMm': list(probe['registeredPositionTableMm']),
+                                           'radiusMm': CLOSED_PATCH_RADIUS_MM, 'readingMm': distance,
+                                           'stage': number, 'source': 'stage review'})
+        note = (f"Stage {number}: {len(worked)} independent lines "
+                f"({sum(bool(item.get('septum')) for item in worked)} septa). Cavity {shape['connectedComponents']} "
+                f"component(s). Tract outside lesion at the review wall {'unknown' if distance is None else f'{distance:.1f} mm'}; "
+                f"{len(state['closedPatches'])} wall patch(es) closed (radius {CLOSED_PATCH_RADIUS_MM:g} mm). "
+                + _window_note(control['window'], 'Tamponade window') + ' '
+                + _window_note(review['window'], 'Review window'))
+        stop = None
+        gain = review['window'].get('visibleGainMm3')
+        if state.get('vesselInjuryAction') is not None:
+            stop = ('vascular-risk', note + f" A vessel wall failed at action {state['vesselInjuryAction']}.")
+        elif gain is not None and gain >= UNCONTROLLED_RETURN_MM3 and review['suction']['unreachablePools']:
+            stop = ('uncontrolled-bleeding', note + ' Brisk return refills the bed beyond suction reach.')
+        elif all_remaining_in_closed_patches(plan, aspirator, state['closedPatches']):
+            stop = ('functional-risk', note + ' Every remaining reachable target lies in a closed wall patch.')
+        entry = {k: v for k, v in began.items() if not k.startswith('_')}
+        entry.update(lastAction=live.rows[-1]['index'], actions=live.rows[-1]['index'] - began['firstAction'] + 1,
+                     simulatedSeconds=live.view['metrics']['elapsedSeconds'] - began['startSimulatedSeconds'],
+                     wallSeconds=perf_counter() - began['_wall'], linesWorked=len(worked),
+                     septumLines=sum(bool(item.get('septum')) for item in worked),
+                     closedPatches=len(state['closedPatches']), clearedPatches=len(state.get('clearedPatches', ())),
+                     tamponadeWindow=_window_note(control['window'], 'Tamponade window'),
+                     reviewWindow=_window_note(review['window'], 'Review window'),
+                     reviewVisibleGainMm3=gain, stop=stop[0] if stop else None, debrief=debrief_ledger(live, plan))
+        ledger.append(entry)
+        _save_state(live, state, aspirator)
+        if stop is not None:
+            return stop
+        assess(live, right, 'continue', 'planned-accessible-tissue', note)
+        _save_state(live, state, aspirator)
+        live.save(f'resection-stage-{number}')
+    return ('declared-budget-spent', f'The declared operator time budget of {EXTENT_STAGE_LIMIT} extent stages is '
+            'spent; the uncovered planned extent is left in place (residual in the debrief).')

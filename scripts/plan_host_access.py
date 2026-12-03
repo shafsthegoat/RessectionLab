@@ -15,6 +15,14 @@
   plan_host_access.py build-plan CANDIDATES.json --pick ID --host HOST.ressectionlab --output DIR
       [--pilot-azimuth-deg ANGLE]
       Build the chosen strategy's scene (outward direction, craniotomy radius, dural margin) for execution.
+  plan_host_access.py table-v2 CASE.ressectionlab --output DIR [--axes 6] [--refine 12] [--samples 16]
+      Protocol v2 (manifests/experiments/access-planning-v2.json): axes from the head's outward directions, one
+      exposure cost model for every row, projection and two-axis corticotomies, head position as gravity and tool
+      cone, the swept-line cavity, and the recorded opening as calibration rows R1 (cone) and R2 (projection).
+  plan_host_access.py build-plan-v2 TABLE.json --pick ID --landmarks LANDMARKS.json --output DIR [--host HOST]
+      Write the operator plan (accessStrategyV2) of a v2 row. A recorded-opening row binds to the existing scene
+      and its checkpoints; a synthetic opening on the recorded normal rebuilds the scene; any other axis refuses
+      with the requirement the table records for it.
   plan_host_access.py compare-portals CHECKPOINT.ressectionlab --output DIR [--wall-seconds 60]
       Compare the recorded portal with a separately costed cortical portal inside the same dural opening.
       The geometry screen uses a disposable inspection preview and leaves the checkpoint unchanged.
@@ -40,6 +48,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'scripts')]
 
 MANIFEST = ROOT / 'manifests/experiments/access-planning-v1.json'
+MANIFEST_V2 = ROOT / 'manifests/experiments/access-planning-v2.json'
 HOSTS = ('CTRL_0866', 'CTRL_0933', 'CTRL_1277', 'CTRL_1686', 'CTRL_2020', 'CTRL_2476', 'CTRL_3352', 'CTRL_4871',
          'CTRL_5069', 'CTRL_5361', 'CTRL_5900', 'CTRL_5960', 'CTRL_6685', 'CTRL_8275', 'CTRL_9647')
 TUMOUR_INDEX = '02'
@@ -267,6 +276,61 @@ def cmd_build_plan(args):
     receipt.write_text(json.dumps(landmarks, separators=(',', ':'), allow_nan=False) + '\n')
 
 
+def cmd_table_v2(args):
+    from dev_job import progress
+    from resectionlab.imaging import load_case, read_case_artifacts
+    from resectionlab.surgical_access_planning_v2 import plan_table, write_table
+    from resectionlab.surgical_scene import from_case
+    output = _output(args.output)
+    output.mkdir(parents=True, exist_ok=True)
+    began = time.perf_counter()
+    case = load_case(args.case)
+    scene = from_case(case, read_case_artifacts(args.case)['surgical_toolbox']['mapping'])
+    result = plan_table(scene, axis_count=args.axes, refine=args.refine, samples=args.samples, report=progress)
+    result.update(case=str(args.case), caseHash=case.semantic_hash, manifest=str(MANIFEST_V2.relative_to(ROOT)),
+                  wallSeconds=round(time.perf_counter() - began, 1))
+    (output / 'candidates.json').write_text(json.dumps(result, indent=1, allow_nan=False) + '\n')
+    (output / 'TABLE.md').write_text(write_table(result))
+    print((output / 'TABLE.md').read_text())
+
+
+def plan_v2(table, candidate_id, landmarks):
+    """The accessStrategyV2 landmarks of a v2 row, or the exact reason it cannot be executed on this scene."""
+    from resectionlab.surgical_access_planning_v2 import SCHEMA, build_plan_record
+    if table.get('schema') != SCHEMA:
+        raise ValueError('Not a protocol v2 candidate table')
+    if table['sceneId'] != landmarks['sceneId']:
+        raise ValueError('The candidate table and the landmarks describe different scenes')
+    record = build_plan_record(table, candidate_id)
+    if record['openable'] not in ('recorded', 'recorded-grid'):
+        raise ValueError('NOT_OPENABLE_ON_THIS_SCENE: ' + '; '.join(record['requires']))
+    return {**landmarks, 'accessStrategyV2': record}
+
+
+def cmd_build_plan_v2(args):
+    table = json.loads(args.candidates.read_text())
+    landmarks = json.loads(args.landmarks.read_text())
+    plan = plan_v2(table, args.pick, landmarks)
+    output = _output(args.output)
+    record = plan['accessStrategyV2']
+    if record['openingModel'] == 'recorded':
+        output.mkdir(parents=True, exist_ok=True)
+        (output / 'landmarks.json').write_text(json.dumps(plan, indent=1, allow_nan=False) + '\n')
+        print(f"{args.pick}: {record['corticotomy']} on the recorded opening; landmarks bound to scene {plan['sceneId']}")
+        return
+    if args.host is None:
+        raise ValueError('A synthetic opening rebuilds the scene: give --host')
+    if output.exists():
+        raise ValueError('Choose a new directory for this access strategy')
+    subprocess.run([sys.executable, str(ROOT / 'scripts/build_host_glioma_rehearsal.py'), str(args.host),
+                    str(output), '--operative-scenario', '--outward', *map(str, record['axisRas']),
+                    '--bone-radius-mm', str(record['boneRadiusMm']), '--dural-margin-mm', str(record['duralMarginMm']),
+                    '--pilot-azimuth-deg', str(args.pilot_azimuth_deg)], check=True)
+    built = json.loads((output / 'landmarks.json').read_text())
+    built['accessStrategyV2'] = record
+    (output / 'landmarks.json').write_text(json.dumps(built, separators=(',', ':'), allow_nan=False) + '\n')
+
+
 def cmd_compare_portals(args):
     from host_portal_comparison import compare_portals
 
@@ -309,13 +373,27 @@ def main():
     build.add_argument('--host', type=Path, required=True)
     build.add_argument('--pilot-azimuth-deg', type=float, default=0.)
     build.add_argument('--output', required=True)
+    table2 = commands.add_parser('table-v2')
+    table2.add_argument('case', type=Path)
+    table2.add_argument('--output', required=True)
+    table2.add_argument('--axes', type=int, default=6)
+    table2.add_argument('--refine', type=int, default=12)
+    table2.add_argument('--samples', type=int, default=16)
+    build2 = commands.add_parser('build-plan-v2')
+    build2.add_argument('candidates', type=Path)
+    build2.add_argument('--pick', required=True)
+    build2.add_argument('--landmarks', type=Path, required=True)
+    build2.add_argument('--host', type=Path)
+    build2.add_argument('--pilot-azimuth-deg', type=float, default=0.)
+    build2.add_argument('--output', required=True)
     portals = commands.add_parser('compare-portals')
     portals.add_argument('checkpoint', type=Path)
     portals.add_argument('--output', required=True)
     portals.add_argument('--wall-seconds', type=float, default=60.)
     args = parser.parse_args()
     {'select-host': cmd_select_host, 'table': cmd_table, 'footplate': cmd_footplate, 'seating': cmd_seating,
-     'build-plan': cmd_build_plan, 'compare-portals': cmd_compare_portals}[args.command](args)
+     'build-plan': cmd_build_plan, 'compare-portals': cmd_compare_portals, 'table-v2': cmd_table_v2,
+     'build-plan-v2': cmd_build_plan_v2}[args.command](args)
 
 
 if __name__ == '__main__':
