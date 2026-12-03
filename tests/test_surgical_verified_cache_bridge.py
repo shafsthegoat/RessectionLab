@@ -83,13 +83,15 @@ def test_a_resumed_practice_package_publishes_its_saved_checkpoints_and_reopens_
         cold, *_ = open_session('cold', second, surgical_require_warm_open=True)
 
 
-@pytest.mark.parametrize('use_reference', [False, True])
-def test_full_case_warm_open_uses_authenticated_selected_endpoint(practice_source, tmp_path, monkeypatch, use_reference):
+@pytest.mark.parametrize(('restore_reference', 'clone_reference'), [(False, False), (True, False), (False, True)])
+def test_full_case_warm_open_uses_authenticated_selected_endpoint(
+        practice_source, tmp_path, monkeypatch, restore_reference, clone_reference):
+    from sys import monitoring
     from resectionlab import reference_paths
 
-    name = 'warm-verified-endpoint'
-    selection = reference_paths.REFERENCE_PATHS - {name}
-    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', selection | ({name} if use_reference else set()))
+    switches = {'warm-verified-endpoint': restore_reference, 'warm-verified-inspect-clone': clone_reference}
+    selection = reference_paths.REFERENCE_PATHS - switches.keys()
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', selection | {name for name, use in switches.items() if use})
     source, scene, original = practice_source
     first_branch = original['branchId']
     engines = {}
@@ -117,15 +119,33 @@ def test_full_case_warm_open_uses_authenticated_selected_endpoint(practice_sourc
     fresh.surgical_require_warm_open = True
     try:
         request(fresh, 'loadCase', path=str(endpoint))
-        shown = surgical(fresh, 'inspect', practiceHistory='selected')
+        restored = []
+
+        def remember_endpoint(code, offset, result):
+            if type(result) is SurgicalEngine:
+                restored.append(result)
+
+        profile_tool = next(tool for tool in range(6) if monitoring.get_tool(tool) is None)
+        restore_code = VerifiedSurgicalCache.restore.__code__
+        monitoring.use_tool_id(profile_tool, 'test verified inspect engine ownership')
+        try:
+            monitoring.register_callback(profile_tool, monitoring.events.PY_RETURN, remember_endpoint)
+            monitoring.set_local_events(profile_tool, restore_code, monitoring.events.PY_RETURN)
+            shown = surgical(fresh, 'inspect', practiceHistory='selected')
+        finally:
+            monitoring.set_local_events(profile_tool, restore_code, 0)
+            monitoring.register_callback(profile_tool, monitoring.events.PY_RETURN, None)
+            monitoring.free_tool_id(profile_tool)
         cache = fresh.surgical_replay_cache.verified_cache
         endpoint_engine = engines[first_branch]
-        assert cache.hits == (2 if use_reference else 1)
+        assert cache.hits == (2 if restore_reference else 1)
         assert shown['branchId'] == first_branch and shown['position'] == 2
         assert shown['view']['stateId'] == endpoint_engine.state_id
         assert shown['verifiedCache']['hit']['match'] == 'exact'
         assert shown['verifiedCache']['liveCapture'] is True
         _, opened, record, *_ = fresh.surgical_sessions[THERMAL]
+        assert len(restored) == 1
+        assert (opened is restored[0]) == (not restore_reference and not clone_reference)
         assert opened.snapshot() == endpoint_engine.snapshot()
         timeline = record['timeline'][first_branch]
         assert timeline == opened.history == endpoint_engine.history
@@ -133,10 +153,23 @@ def test_full_case_warm_open_uses_authenticated_selected_endpoint(practice_sourc
         assert opened.history == endpoint_engine.history
         shown['timeline'][0]['action']['duration'] = 88
         assert opened.history == endpoint_engine.history and timeline[0]['action']['duration'] == 99
+        shown['view']['slots']['right']['position'][0] = 98
+        assert opened.state['slots']['right']['position'] == endpoint_engine.state['slots']['right']['position']
+
+        hits = cache.hits
+        hot = surgical(fresh, 'inspect', practiceHistory='selected')
+        hot_engine = fresh.surgical_sessions[THERMAL][1]
+        assert cache.hits == hits and hot['view']['stateId'] == endpoint_engine.state_id
+        assert hot_engine is not opened
+        hot_position = hot_engine.state['slots']['right']['position']
+        original_x = hot_position[0]
+        hot_position[0] = 97
+        assert opened.state['slots']['right']['position'][0] == original_x
+        hot_position[0] = original_x
 
         hits = cache.hits
         alternative = surgical(fresh, 'inspect', branchId='alternative')
-        assert cache.hits - hits == (2 if use_reference else 1)
+        assert cache.hits - hits == (2 if restore_reference else 1)
         assert alternative['branchId'] == 'alternative' and alternative['position'] == 2
         assert alternative['view']['stateId'] == engines['alternative'].state_id
         assert alternative['verifiedCache']['hit']['entry'] != shown['verifiedCache']['hit']['entry']

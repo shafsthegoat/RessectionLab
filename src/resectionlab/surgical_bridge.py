@@ -10,6 +10,7 @@ import time
 from types import MappingProxyType
 import numpy as np
 from .core import CaseData, SourceRef, freeze_json, thaw_json, semantic_digest
+from . import reference_paths
 from .surgical_scene import from_case, engineering_scene
 from .surgical_engine import SCHEMA as ENGINE_SCHEMA, SurgicalEngine, _detached
 from . import surgical_practice as practice
@@ -1289,6 +1290,7 @@ def _dispatch(session, operation, args, request, progress):
         replay_cache.verified_cache = _verified_cache(session)
     cached = cache.get(identity)
     open_report = getattr(session, 'surgical_open_reports', {}).get(identity)
+    owns_authenticated_inspection = False
     # Bundle artifacts are recursively immutable and privately constructed by
     # freeze_json at this boundary. Only an exact object we installed may reuse
     # hot admission. Replacement (even equal bytes) and scene exchange require
@@ -1360,6 +1362,10 @@ def _dispatch(session, operation, args, request, progress):
             verify_planning_replay(scene, record, full, check=request.check)
         engine, timeline = replay_cache.seek(full, snapshot, record['position'], check=request.check,
             include_history=True, _admitted_endpoint=exact_hit)
+        owns_authenticated_inspection = (command == 'inspect' and exact_hit and engine is full
+            and record['position'] == len(full.actions)
+            and engine.__dict__.get('_resident') is None
+            and all(engine is not committed[1] for committed in cache.values()))
         _carry_open_labels(full, engine)
         record.setdefault('timeline', {})[record['branchId']] = timeline
         # A replay-verified admission replaces any earlier resumed (unverified) label.
@@ -1422,7 +1428,10 @@ def _dispatch(session, operation, args, request, progress):
         # untouched if anything after the step fails. A fork copies every container (not the ledger
         # entries, which no code edits): 1.8 ms on the late real-head state against 42 ms for clone().
         engine = engine.fork()
-    elif command not in cursor_commands and command != 'seekFrame' and not pure_preview and not resume_saved:
+    elif (command not in cursor_commands and command != 'seekFrame' and not pure_preview and not resume_saved
+            and not (owns_authenticated_inspection and not reference_paths.use_reference('warm-verified-inspect-clone'))):
+        # Inspect can populate caches. Its newly restored private endpoint can
+        # own that work, while an already committed engine needs detachment.
         engine = engine.clone()
     if (command not in ('create', 'inspect', 'selectScene') and not resume_saved
             and args.get('expectedStateId') != (known_state_id or engine.state_id)):

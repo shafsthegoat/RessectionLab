@@ -739,6 +739,26 @@ uses the state it just admitted and gives the timeline its own history copy.
 again through the reference cursor path. Each selection needs a seal under its
 own fingerprint. The December 1 warm timings above predate this change.
 
+On December 3, fresh-process profiling of the same signed 1,897-action archive
+measured 11.07 s using its original bridge and two authenticated restores. An
+isolated cursor adapter reused the first authenticated endpoint in 9.77, 9.82
+and 10.18 s, with 3.16–3.31 s spent cloning the newly restored engine for
+inspection. The paired ownership probe used that fresh engine directly and
+opened in 6.77 s. Both arms used the original archive's implementation
+fingerprint and returned the same full display reply digest at action 1,897.
+
+The bridge now inspects a newly restored private engine directly when the
+selected cursor is its exact authenticated endpoint. An inspection of an
+already committed engine still detaches it because the view can fill mutable
+caches. `RESECTIONLAB_REFERENCE_PATHS=warm-verified-inspect-clone` selects the
+original copy independently of cursor admission. An isolated snapshot of the
+current source (`ed8359006eb1459b…`) replayed the first 12 recorded actions of
+the same case from intact anatomy and sealed its own proof. A fresh standard
+bridge opened that proof in 3.51 s with one exact authenticated restore at
+action 12. The full 1,897-action proof still belongs to the archived
+implementation. The bound profiling receipts and the short proof are under
+`qc/engine-continuation-20261203/warm-reopen/` on the owner's data drive.
+
 ## Fast renderer workflow
 
 A recorded state is written once as the replies the renderer consumed and then
