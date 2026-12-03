@@ -5,6 +5,7 @@ ids, a scripted run is deterministic, the shown states reconstruct the full view
 pattern of skipped states, and no other request ever runs while a quantum does.
 """
 import json
+import math
 import random
 import threading
 import time
@@ -13,7 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from resectionlab import surgical_live_loop as live_loop, surgical_bridge
-from resectionlab.desktop_bridge import BridgeRuntime, BridgeSession, _Request
+from resectionlab.desktop_bridge import BridgeRuntime, BridgeSession, _Request, _stock_grip_move_request
 from resectionlab.surgical_engine import SurgicalEngine
 
 from test_surgical_view_delta import (ACTIONS, Client, canonical, expected_reply, merge, open_client,  # noqa: F401
@@ -1009,3 +1010,285 @@ def test_reused_grip_release_still_checks_cancellation_at_commit(grip_client, mo
                     'expectedStateId': engine.state_id, 'viewBase': '',
                     'action': {'slot': 'left', 'operation': 'deactivate', 'duration': .1}})
     assert retry['outcome']['stateId'] == checked_ids[0]
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "before-register",
+        "before-fence",
+        "after-fence",
+        "after-publish",
+        "failed",
+        "activate",
+        "soft-stop",
+        "expired-release",
+        "released-then-stop",
+        "released-then-expiry",
+        "external-first",
+        "external-after",
+        "wrong-callback",
+        "injected-fence",
+    ],
+)
+def test_terminal_grip_release_publishes_only_committed_quanta(grip_client, mode):
+    client = grip_client
+    held = client.held
+    intent = grip_intent(client)
+    start_tip = held["view"]["slots"]["left"]["position"]
+    initial_len = len(client.session.surgical_sessions[client.case_hash][1].history)
+    offset = [0.0]
+    loop = live_loop.LiveLoop(
+        "release-race",
+        quantum=0.1,
+        max_seconds=1.0,
+        intent=intent,
+        seq=1,
+        real_time=mode in ("expired-release", "released-then-expiry"),
+        clock=lambda: time.monotonic() + offset[0],
+    )
+    args = {
+        "caseHash": client.case_hash,
+        "expectedStateId": held["view"]["stateId"],
+        "expectedEpisodeId": held["branchId"],
+        "practiceHistory": "selected",
+        "viewBase": held["viewToken"],
+    }
+    ready, posted = threading.Event(), threading.Event()
+    entered = False
+    request_phase = []
+    accepted = []
+    original_step = SurgicalEngine.step
+    original_quiet = surgical_bridge._quiet_step
+
+    def gate():
+        nonlocal entered
+        assert not entered
+        entered = True
+        ready.set()
+        assert posted.wait(5)
+
+    def mailbox():
+        assert ready.wait(5)
+        # The mailbox never sees engine state. A release from an old seq or another slot cannot reach cancellation.
+        assert not loop.post(seq=1, intent=None)
+        assert not loop.post(seq=2, intent={**intent, "slot": "right"})
+        request = loop.current_request
+        before = (request.committing, request.cancelled.is_set()) if request else None
+        if mode == "external-first":
+            assert request.cancel()
+            assert loop.post(seq=3, intent=None)
+        elif mode == "external-after":
+            assert loop.post(seq=3, intent=None)
+            assert request.cancel()
+        elif mode == "soft-stop":
+            loop.stop(live_loop.HOLD_RELEASED)
+        elif mode == "expired-release":
+            offset[0] += live_loop.GRIP_LEASE_S + 0.01
+            assert not loop.post(seq=3, intent=None)
+        else:
+            assert loop.post(seq=3, intent=None)
+            if mode == "released-then-stop":
+                loop.stop("display owner left")
+            if mode == "released-then-expiry":
+                # G-up was valid when posted. Its cause stays the same if the worker wakes after the deadline.
+                offset[0] += live_loop.GRIP_LEASE_S + 0.01
+        request_phase.append((before, request.cancelled.is_set() if request else None))
+        posted.set()
+
+    class GatePublication(dict):
+        def __setitem__(self, key, value):
+            if not entered and key == client.case_hash and value[1].actions[-1]["operation"] == "move":
+                request = loop.current_request
+                assert _stock_grip_move_request(request) and request.committing
+                assert self[key][1] is not value[1]
+                gate()
+            return super().__setitem__(key, value)
+
+    def make_request(index):
+        if mode == "before-register" and index == 1 and not entered:
+            gate()
+        request = _Request(f"grip:{index}")
+        if index == 1 and mode == "after-fence":
+            client.session.surgical_sessions = GatePublication(client.session.surgical_sessions)
+        if index == 1 and mode == "wrong-callback":
+            foreign = _Request("foreign-check")
+            request.check = foreign.check
+            assert not _stock_grip_move_request(request)
+        if index == 1 and mode == "injected-fence":
+            begin = request.begin_commit
+            request.begin_commit = lambda: begin()
+            assert not _stock_grip_move_request(request)
+        return request
+
+    def step(engine, action, **kwargs):
+        chosen = "activate" if mode == "activate" else "move"
+        if (
+            action["operation"] == chosen
+            and mode
+            in (
+                "before-fence",
+                "failed",
+                "activate",
+                "soft-stop",
+                "expired-release",
+                "released-then-stop",
+                "released-then-expiry",
+                "external-first",
+                "external-after",
+                "wrong-callback",
+                "injected-fence",
+            )
+            and not entered
+        ):
+            # The worker has registered the request. An injected unrelated error still surfaces after cleanup.
+            gate()
+            if mode == "failed":
+                raise RuntimeError("move actually failed")
+        return original_step(engine, action, **kwargs)
+
+    def quiet(session, args, identity, record, engine, entry, outcome, assemble):
+        if mode == "after-publish" and engine.actions[-1]["operation"] == "move" and not entered:
+            gate()
+        return original_quiet(session, args, identity, record, engine, entry, outcome, assemble)
+
+    def show(payload):
+        accepted.append(payload["stateId"])
+        assert loop.post(ack=payload["reply"]["viewToken"])
+
+    thread = threading.Thread(target=mailbox, daemon=True)
+    thread.start()
+    try:
+        with patch.object(SurgicalEngine, "step", step), patch.object(surgical_bridge, "_quiet_step", quiet):
+            if mode == "failed":
+                with pytest.raises(RuntimeError, match="move actually failed"):
+                    loop.run(client.session, args, make_request, show)
+                summary = None
+            elif mode == "external-first":
+                with pytest.raises(ValueError, match="cancelled"):
+                    loop.run(client.session, args, make_request, show)
+                summary = None
+            else:
+                summary = loop.run(client.session, args, make_request, show)
+    finally:
+        thread.join(6)
+    assert not thread.is_alive() and len(request_phase) == 1
+    expected_kept = mode in (
+        "after-fence",
+        "after-publish",
+        "soft-stop",
+        "expired-release",
+        "wrong-callback",
+        "injected-fence",
+    )
+    assert (
+        request_phase[0]
+        == {
+            "before-register": (None, None),
+            "before-fence": ((False, False), True),
+            "failed": ((False, False), True),
+            "after-fence": ((True, False), False),
+            "activate": ((False, False), False),
+            "soft-stop": ((False, False), False),
+            "after-publish": ((True, False), False),
+            "expired-release": ((False, False), False),
+            "released-then-stop": ((False, False), True),
+            "released-then-expiry": ((False, False), True),
+            "external-first": ((False, False), True),
+            "external-after": ((False, False), True),
+            "wrong-callback": ((False, False), False),
+            "injected-fence": ((False, False), False),
+        }[mode]
+    )
+    engine = client.session.surgical_sessions[client.case_hash][1]
+    assert live_loop._neutral_grip(engine, "left")
+    assert loop._checked_grip_release is None and loop.current_request is None
+    assert loop._grip_move_request is None and loop._grip_cancelled_move is None
+    wanted = ["activate", "move", "deactivate"] if expected_kept else ["activate", "deactivate"]
+    history = engine.history[initial_len:]
+    assert [e["action"]["operation"] for e in history] == wanted
+    assert engine.history[-1]["stateBefore"] == engine.history[-2]["stateAfter"]
+    delta = math.dist(engine.state["slots"]["left"]["position"], start_tip)
+    assert (delta > 0.1) if expected_kept else delta == 0.0
+    assert set(accepted) <= {entry["stateAfter"] for entry in history}
+    if summary:
+        if summary["display"]["status"] == "acknowledged":
+            assert accepted[-1] == engine.state_id
+        expected_reason = {
+            "expired-release": "Grip input expired.",
+            "released-then-stop": "display owner left",
+        }.get(mode, live_loop.HOLD_RELEASED)
+        assert summary["reason"] == expected_reason
+        assert summary["gripNeutralized"]
+        assert summary["stateId"] == engine.state_id
+        expected = (
+            "before-step"
+            if mode == "before-register"
+            else (
+                "before-commit"
+                if mode in ("before-fence", "released-then-stop", "released-then-expiry", "external-after")
+                else None
+            )
+        )
+        assert summary.get("preemptedMotion", {}).get("phase") == expected
+        assert [q["operation"] for q in summary["quanta"]] == wanted
+        assert [q["stateId"] for q in summary["quanta"]] == [e["stateAfter"] for e in history]
+
+
+def test_grip_request_atomic_first_cancel_and_commit_fence():
+    previous = _Request("already cancelled")
+    assert previous.cancel() and previous.cancel()
+    assert not previous.cancel_first() and previous.cancel()
+    owned = _Request("owned cancellation")
+    assert owned.cancel_first() and not owned.cancel_first() and owned.cancel()
+    assert _stock_grip_move_request(owned)
+    for index in range(24):
+        request = _Request(f"commit-race:{index}")
+        gate = threading.Barrier(2)
+        outcomes = {}
+
+        def commit():
+            gate.wait()
+            try:
+                request.begin_commit()
+                outcomes["commit"] = True
+            except ValueError:
+                outcomes["commit"] = False
+
+        worker = threading.Thread(target=commit, daemon=True)
+        worker.start()
+        gate.wait()
+        outcomes["cancel"] = request.cancel_first()
+        worker.join(2)
+        assert not worker.is_alive()
+        assert outcomes["commit"] != outcomes["cancel"]
+        assert request.committing == outcomes["commit"]
+        assert request.cancelled.is_set() == outcomes["cancel"]
+
+
+def test_only_one_grip_request_canceller_can_claim_ownership():
+    for index in range(24):
+        request = _Request(f"first-cancel-race:{index}")
+        ready = threading.Barrier(2)
+        external = []
+
+        def stop():
+            ready.wait()
+            external.append(request.cancel_first())
+
+        worker = threading.Thread(target=stop, daemon=True)
+        worker.start()
+        ready.wait()
+        local = request.cancel_first()
+        worker.join(2)
+        assert not worker.is_alive() and len(external) == 1 and external[0] != local
+
+
+def test_grip_request_rejects_foreign_cancellation_methods():
+    for method in ("begin_commit", "cancel_first", "_cancel"):
+        request = _Request("injected fence")
+        setattr(request, method, getattr(_Request("foreign fence"), method))
+        assert not _stock_grip_move_request(request)
+    request = _Request("foreign cancelled event")
+    request.cancelled.set = _Request("foreign").cancelled.set
+    assert not _stock_grip_move_request(request)

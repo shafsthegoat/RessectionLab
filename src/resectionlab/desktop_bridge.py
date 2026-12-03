@@ -437,8 +437,15 @@ class _Request:
             self.committing = True
 
     def cancel(self) -> bool:
+        return self._cancel(first_only=False)
+
+    def cancel_first(self) -> bool:
+        """Claim cancellation only if this request is neither cancelled nor committing."""
+        return self._cancel(first_only=True)
+
+    def _cancel(self, *, first_only: bool) -> bool:
         with self.lock:
-            if self.committing:
+            if self.committing or (first_only and self.cancelled.is_set()):
                 return False
             self.cancelled.set()
             if self._native_stop is not None:
@@ -448,9 +455,13 @@ class _Request:
 
 _NATIVE_REQUEST_CHECK = (_Request.check, _Request.check.__code__)
 _REQUEST_EVENT_CHECK = (threading.Event.is_set, threading.Event.is_set.__code__)
+_GRIP_MOVE_FENCE_METHODS = tuple((name, method, method.__code__) for name, method in (
+    ('begin_commit', _Request.begin_commit), ('cancel_first', _Request.cancel_first), ('_cancel', _Request._cancel)))
+_GRIP_MOVE_LOCK_TYPE = type(threading.Lock())
+_GRIP_MOVE_EVENT_SET = (threading.Event.set, threading.Event.set.__code__)
 
 
-def _stock_request_cancellation(check):
+def _stock_request_cancellation(check, *, expected_request=None):
     """Recognize the production cancellation callback, including its native wrapper."""
     from types import MethodType
     from .surgical_native_control import NativeCheck, _STOCK_NATIVE_CHECK_CALL
@@ -468,6 +479,8 @@ def _stock_request_cancellation(check):
             check.__func__.__code__ is not _NATIVE_REQUEST_CHECK[1]):
         return False
     request = check.__self__
+    if expected_request is not None and request is not expected_request:
+        return False
     if wrapper is not None and (wrapper._token is not request._native_stop or wrapper._deadline is not None):
         return False
     event = request.cancelled
@@ -477,6 +490,25 @@ def _stock_request_cancellation(check):
     is_set = event.is_set
     return (type(is_set) is MethodType and is_set.__self__ is event and
             is_set.__func__ is _REQUEST_EVENT_CHECK[0] and is_set.__func__.__code__ is _REQUEST_EVENT_CHECK[1])
+
+
+def _stock_grip_move_request(request):
+    """A neutral release may interrupt only the ordinary fence on this exact request."""
+    from types import MethodType
+
+    if (type(request) is not _Request or type(request.lock) is not _GRIP_MOVE_LOCK_TYPE
+            or not _stock_request_cancellation(request.check, expected_request=request)):
+        return False
+    for name, function, code in _GRIP_MOVE_FENCE_METHODS:
+        bound = getattr(request, name)
+        if (type(bound) is not MethodType or bound.__self__ is not request or bound.__func__ is not function
+                or bound.__func__.__code__ is not code):
+            return False
+    event = request.cancelled
+    mark_cancelled = event.set
+    return (type(mark_cancelled) is MethodType and mark_cancelled.__self__ is event
+            and mark_cancelled.__func__ is _GRIP_MOVE_EVENT_SET[0]
+            and mark_cancelled.__func__.__code__ is _GRIP_MOVE_EVENT_SET[1])
 
 
 class BridgeSession:

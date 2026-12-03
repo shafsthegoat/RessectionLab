@@ -365,6 +365,10 @@ def _neutral_grip(engine, hand):
             and hand not in engine.state.get(suction.PROPERTY, {}).get('holds', {}))
 
 
+class _ReleasedGripMove(Exception):
+    """G-up won the commit fence for this uncommitted motion."""
+
+
 class GripAdmissionRefused(ValueError):
     """The attempted grip state was never committed."""
 
@@ -416,6 +420,9 @@ class LiveLoop:
         self._stop = None
         self._script = sorted(self._checked_script(script or []), key=lambda row: row[0])
         self.current_request = None
+        self._grip_release_pending = False
+        self._grip_move_request = None
+        self._grip_cancelled_move = None
 
     @staticmethod
     def _checked_script(script):
@@ -456,6 +463,13 @@ class LiveLoop:
                 self._seq = seq
             if checked is not ...:
                 self._intent = checked
+                if checked is None and self._grip_slot is not None and stop is None:
+                    self._grip_release_pending = True
+                    movement = self._grip_move_request
+                    if movement is not None:
+                        from .desktop_bridge import _stock_grip_move_request
+                        if _stock_grip_move_request(movement) and movement.cancel_first():
+                            self._grip_cancelled_move = movement
                 if checked is not None and self._grip_slot is not None and self.real_time:
                     self._grip_deadline = self.clock() + GRIP_LEASE_S
             if matching_ack:
@@ -564,6 +578,9 @@ class LiveLoop:
         blocked_gesture, blocked_reason, idle_waits = None, None, []
         sampled_steering = None
         grip_attempted, grip_neutralized = False, grip_hand is not None
+        preempted_motion = None
+        if grip_hand is not None:
+            from .desktop_bridge import BridgeError, _stock_grip_move_request
         index = 0
 
         def show():
@@ -613,7 +630,7 @@ class LiveLoop:
                     or now - shown_at >= self.display_interval)
 
         def step(index, intent, seq, action):
-            nonlocal engine, state_id, final_outcome, newest, newest_meta, skipped, stepped
+            nonlocal engine, state_id, final_outcome, newest, newest_meta, skipped, stepped, preempted_motion
             step_args = {'caseHash': identity, 'command': 'step', 'expectedStateId': state_id,
                          'expectedEpisodeId': episode, 'practiceHistory': 'selected', 'viewBase': token,
                          'action': action}
@@ -622,12 +639,41 @@ class LiveLoop:
             before, _ = _clock_state(engine)
             started, started_epoch_ms = self.clock(), time.time() * 1000
             request = make_request(index)
-            self.current_request = request
+            interruptible = (grip_hand is not None and action['operation'] == 'move' and action['slot'] == grip_hand
+                             and engine.state['slots'][grip_hand]['active']
+                             and engine.state['slots'][grip_hand]['instrument'] == suction.INSTRUMENT
+                             and not any(key in engine.__dict__ for key in ('_resident', '_verified_writer', '_provisional'))
+                             and _stock_grip_move_request(request)
+                             and not reference_paths.use_reference('live-grip-move-preemption'))
+            with self._cond:
+                if interruptible and self._grip_release_pending:
+                    preempted_motion = {'quantum': index, 'inputSeq': seq, 'stateId': state_id, 'phase': 'before-step'}
+                    raise _ReleasedGripMove()
+                if interruptible:
+                    self._grip_move_request = request
+                self.current_request = request
             self._grip_neutral_check_ms = 0.
             try:
                 result = session.execute('surgicalRehearsal', step_args, request, lambda *unused, **kw: None)
+            except Exception as error:
+                with self._cond:
+                    cancelled = self._grip_cancelled_move is request
+                if (cancelled and type(error) is BridgeError and error.code == 'CANCELLED'
+                        and request.cancelled.is_set() and not request.committing):
+                    owned = session.surgical_sessions.get(identity)
+                    if (owned is not None and owned[1] is engine and owned[2]['branchId'] == episode
+                            and owned[2]['position'] == len(engine.actions)
+                            and owned[2]['branches'][episode]['stateId'] == state_id):
+                        preempted_motion = {'quantum': index, 'inputSeq': seq, 'stateId': state_id,
+                                            'phase': 'before-commit', 'startEpochMs': started_epoch_ms,
+                                            'cancelledEpochMs': time.time() * 1000}
+                        raise _ReleasedGripMove() from None
+                raise
             finally:
-                self.current_request = None
+                with self._cond:
+                    self._grip_move_request = None
+                    self._grip_cancelled_move = None
+                    self.current_request = None
             ended = self.clock()
             quiet = hasattr(result, 'reply')
             outcome = result.outcome if quiet else result['outcome']
@@ -813,6 +859,9 @@ class LiveLoop:
                     if not ready:
                         break
                     show()
+        except _ReleasedGripMove:
+            with self._cond:
+                reason = self._stop or HOLD_RELEASED
         except GripAdmissionRefused as error:
             reason = str(error)
         except Exception as error:  # noqa: BLE001 - still neutralize a grip before propagating a failure
@@ -875,4 +924,5 @@ class LiveLoop:
                 'stateId': state_id, 'quantumSeconds': quantum, 'realTime': self.real_time,
                 'quanta': quanta, 'shown': shown, 'wallSeconds': wall, 'simulatedSeconds': sim - sim0,
                 'worldTicks': ticks - ticks0, 'viewToken': token, 'idle': idle_waits, 'display': display,
-                **({'gripNeutralized': grip_neutralized} if grip_hand is not None else {})}
+                **({'gripNeutralized': grip_neutralized} if grip_hand is not None else {}),
+                **({'preemptedMotion': preempted_motion} if preempted_motion is not None else {})}

@@ -2117,6 +2117,17 @@ commit to completed frame took 175 and 234 ms, respectively. The four receipts
 are in `neutral-grip-release-reuse/native-wide-a45be4fb-registered/paired-neutral-native.json`
 in the December 3 archive.
 
+An accepted G-up now cancels a still-uncommitted grip move when it wins the request
+fence. A move that has won the fence stays in the recording. In the matched native
+wide test, G-up arrived during a second 0.250 mm draw from the same accepted pose.
+The reference completed that draw. The new path kept the prior tip position. Release
+IPC to neutral commit fell from 446 to 7.4 ms, and trusted G-up to the matching neutral
+GPU fence fell from 838 to 231 ms. Both arms then accepted and fenced ordinary exterior
+withdrawal with both hands out. Independent engine replay reproduced each arm's
+committed IDs and checked the 50 mm withdrawal with unchanged injury and removal
+ledgers. `RESECTIONLAB_REFERENCE_PATHS=live-grip-move-preemption` selects the previous
+interactive behavior. Receipts are in `grip-release-preempt-move/` in the December 3 archive.
+
 In a separate hands-on 1440 × 900 test at action 285, holding G for 1.806 s
 acquired two cut-wall owners and releasing G neutralized vacuum. All seven
 accepted states reached a matching GPU fence. The first held frame appeared
