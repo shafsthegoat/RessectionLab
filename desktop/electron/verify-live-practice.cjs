@@ -111,8 +111,8 @@ assert(heldSourceCell === null || (Number.isSafeInteger(heldSourceCell) && heldS
 assert(!continuous || (plan && stepping !== 'legacy' && (removalField || gripPlan)),
   '--continuous requires revision 2 and either --plan with --removal-field or --grip-plan');
 assert(Number.isFinite(frameMs) && frameMs >= 40, 'Use --frame-ms of at least 40');
-assert(trials === null || (Number.isInteger(trials) && trials >= 1 && trials <= 200 && continuous && !frames && (gripPlan || plan?.standoffCusa)),
-  '--trials needs --continuous, no --frames, and --grip-plan or a --plan with standoffCusa');
+assert(trials === null || (Number.isInteger(trials) && trials >= 1 && trials <= 200 && continuous && (gripPlan || plan?.standoffCusa)),
+  '--trials needs --continuous and --grip-plan or a --plan with standoffCusa');
 assert(['all', 'cusa', 'suction', 'grip'].includes(filmStroke), 'Choose --film-stroke all, cusa, suction or grip');
 const relativeOutput = path.relative(root, output);
 assert(relativeOutput.startsWith('..' + path.sep) || relativeOutput.startsWith(path.join('testcases', 'outputs') + path.sep),
@@ -807,6 +807,9 @@ app.on('browser-window-created', (_, win) => {
         await send('dispatchMouseEvent', {type: 'mouseMoved', x: p.x, y: p.y});
         const loops0 = report.loops.length;
         if (cpuProfile) await startCpuProfile();
+        // --frames: a RECORDED run (stills every --frame-ms during the trials); its timings include capture.
+        let filming = !!frames;
+        const trialFilm = frames ? film(kind, crop, () => filming) : null;
         try {
           for (const step of schedule) {
             await delay(step.waitMs);
@@ -816,6 +819,8 @@ app.on('browser-window-created', (_, win) => {
           }
         } finally {
           for (const code of kind === 'grip' ? ['KeyG'] : ['KeyW', 'KeyS', 'Space']) await keyEvent('final-' + code, code, false).catch(() => {});
+          filming = false;
+          if (trialFilm) await trialFilm;
         }
         await wait(async () => report.loops.length > loops0 && await js(`document.querySelector('[aria-label="Live manipulation"]')?.dataset.steerRunning==='off'`),
           'trial loops ended', 30000);
