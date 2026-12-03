@@ -432,6 +432,70 @@ wall clearance. `registered-vessel-traction-audit.json` and
 `registered-hex-boundary-sensitivity.json` are in the same owner-drive
 evidence folder.
 
+### Passive dissector indentation on registered pia
+
+The optional `tissueMechanics.passiveContactRevision: 1` uses the stock
+dissector's rounded 0.48 mm distal cap and the posed, registered source pial
+triangles shared with Rehearse. A shallow, exterior-sided witness on supported
+intact pia defines a unilateral normal constraint. Barycentric weights and the
+existing pial and Hex8 interpolation transfer the reaction by virtual work.
+The local corotational tangent and Maxwell branch determine the force. The
+normal reaction can push and cannot pull. Source ownership, tool geometry and
+the existing motion, shaft, protected-structure and injury guards remain
+authoritative. Active application, cut joins, folded or unsupported triangles,
+and protected or absent local receivers supply no passive load.
+[Sandia frictionless contact formulation](https://www.sandia.gov/files/sierra/SM_Theory_5_24/main/contact.html)
+
+In the registered CTRL_1277 replay, a checked 0.113 mm normal deficit at the
+blunt cap displaced the displayed pial triangle by up to 0.116 mm. Of 718
+retained source owners, 172 moved more than 0.01 mm. At fixed tool pose the
+modeled reaction fell from 1.378 to 1.085 mN over the 0.30 s hold. The reaction
+went to zero on release. The pial residual was 0.0180 mm after release and
+0.00371 mm after another 0.60 s. The preceding law yielded zero incremental
+displacement on the same poses and timings. The clear approach preserved the
+entire injury ledger. Both histories recorded the same 3.0 mm³ contusion on
+withdrawal, the same subthreshold contact history and no extra laceration or
+cut removal. Every action, preview and Hex increment passed. These are
+research model outputs without measured patient forces or an injury
+calibration.
+
+Matched native microscope captures hold the same 12 mm field, camera, and
+tool pose. The cap and surrounding cortex are legible, though the loaded
+surface change is subtle at this scale. The recovered view shows the
+withdrawal contusion recorded by both laws. The red injury overlay is
+separate from the geometric displacement. The evidence index includes the
+native field pairs and the default-off setup at both supported window sizes.
+
+The matched load, hold and release comparison kept the original Hex8 history
+on common nodes, extended the shell at rest and ran a time-matched unloaded
+twin at each width. The 6 mm cold replay matched all four saved phase state
+IDs. Every public action and continuum increment was admitted at every width.
+The same 718 source cells were used for the common-field comparison.
+
+| Local half-width | Indentation reaction | Held reaction | Indentation contribution to pial motion | Pial residual after 0.60 s |
+| --- | ---: | ---: | ---: | ---: |
+| 6 mm | 1.378 mN | 1.085 mN | 0.1162 mm | 0.00371 mm |
+| 8 mm | 1.167 mN | 0.914 mN | 0.1052 mm | 0.00332 mm |
+| 10 mm | 0.987 mN | 0.766 mN | 0.0923 mm | 0.00287 mm |
+| 12 mm | 0.842 mN | 0.646 mN | 0.0801 mm | 0.00245 mm |
+
+The paired unloaded fields show that some of the raw wider-domain movement
+comes from the newly included shell settling under the existing posture load.
+The indentation response on common owners differs by 0.00691 mm RMS between
+the 6 and 12 mm patches. Reaction still decreases at 12 mm, so the current
+experiment establishes sensitivity and leaves coarse outer support and
+automatic domain adaptation unqualified.
+
+In the separately recorded compact inactive CUSA episode, the nearest trusted
+pial entry along the modeled annular mouth's sampled rays was still 1.294,
+0.878, 0.794 and 0.294 mm ahead of the mouth at injury-bearing actions 278–281.
+The wider existing 1.5 mm working sphere accounts for contact at a distance.
+Eighteen attempted true-rim approaches to this field incurred laceration
+before a retained registered rim witness could carry load. The shipped
+indentation declaration covers the rounded dissector. The dated evidence
+folder contains the exact CUSA branch and the separate registered dissector
+proofs, including a negative control and cold phase replay.
+
 ## Vessel damage and finite fluid supply
 
 The vessel model is `compliant-wounds-v2`. Unique neighboring vessel-cell faces carry physical area from affine basis-vector cross products, injury severity s, patency, clot fraction c, and coagulation dose. Adjacent damaged faces cluster into one local outlet while preserving their distinct area contributions and emitted/reservoir volumes.

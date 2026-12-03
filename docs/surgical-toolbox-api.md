@@ -311,7 +311,7 @@ when the tip runs dry. Constants, provenance, the law and its limits are in
   `reactionN` (vector), `magnitudeN`, the slot's `inputForceN` and the basis.
   It reads the hold-spring load and changes no dynamics or state. Tools whose
   force is only an input (`forceN` for dissector, bipolar or vessel contact) have
-  no lattice reaction to report, so they get no estimate.
+  no hold-spring estimate.
 
 | Constant | Value | Provenance |
 | --- | ---: | --- |
@@ -331,6 +331,26 @@ about 1.5 mm and full vacuum holds only slightly further than half vacuum; a
 cottonoid is a centre and radius with no absorbency. The reaction estimate
 describes the action's end state, not its peak (`peakLoadN` keeps the suction
 peak).
+
+### Passive blunt indentation
+
+For an eligible registered operative case, start revision 2 practice with
+resting tissue and both tools withdrawn. Center the proposed tip over the
+working region and open **Local tissue mechanics**. Check **Model passive
+dissector indentation on registered cortex** and select **Use continuum at
+proposed tip**. The ordinary configure action records
+`tissueMechanics.passiveContactRevision: 1`; its default is off.
+
+An inactive stock dissector can press supported intact pia inside that local
+domain through ordinary checked movement. The passive solve uses the
+registered cortical triangles, and the original movement and injury guards
+still apply. The per-tick `physics.brain.lastTick.passiveContactReactions`
+gives a modeled compressive reaction on the instrument by hand, in RAS+
+newtons, with its magnitude, witness count and preceding modeled penetration
+in millimeters. An unresolved contact tangent or numerically limited
+increment gives `passiveContactStatus` instead of a reaction. Held patches
+retain their independent spring estimates. See the matched registered
+indentation and release record in [Surgical physics V2](surgical-physics-v2.md#passive-dissector-indentation-on-registered-pia).
 
 ## Current limits
 

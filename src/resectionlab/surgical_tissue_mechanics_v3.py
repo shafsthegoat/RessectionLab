@@ -295,7 +295,7 @@ class Solver:
         return full, it, res
 
 
-def step(model, solver, u, z, external, h, *, rot=None):
+def step(model, solver, u, z, external, h, *, rot=None, passive_pairs=()):
     """One quasi-static backward-Euler tick of the corotational SLS. Returns (u, z, info)."""
     gamma = 0. if model.tau is None else model.tau / (model.tau + h)
     if rot is None:
@@ -305,9 +305,14 @@ def step(model, solver, u, z, external, h, *, rot=None):
     if gamma:
         rhs = rhs + gamma * model.memory_load(z, rot)
     u_new, iterations, residual = solver.solve(rot, mu, kappa, rhs, u)
+    info = {'iterations': iterations, 'residual': residual}
+    if passive_pairs:
+        from . import surgical_passive_contact as passive
+        u_new, reaction = passive.project(solver, passive_pairs, u, u_new, rot, mu, kappa)
+        info['passiveReactions'] = reaction
     if model.tau is not None:
         z = gamma * z + (1. - gamma) * model.corotated(u_new, rot)
-    return u_new, z, dict(iterations=iterations, residual=residual)
+    return u_new, z, info
 
 
 # --------------------------------------------------------------------------- domain on the source grid
@@ -429,15 +434,16 @@ def _corner_weights(t):
 # --------------------------------------------------------------------------- engine coupling
 
 def default_declaration(center_ras_mm, *, half_width_mm=6., cells_per_element=1, cut_boundary_revision=None,
-                        frazier_contact_revision=None):
+                        frazier_contact_revision=None, passive_contact_revision=None):
     return {'revision': REVISION, 'centerRasMm': [float(x) for x in center_ras_mm],
             'halfWidthMm': half_width_mm, 'cellsPerElement': cells_per_element,
             **({'cutBoundaryRevision': cut_boundary_revision} if cut_boundary_revision is not None else {}),
-            **({'frazierContactRevision': frazier_contact_revision} if frazier_contact_revision is not None else {})}
+            **({'frazierContactRevision': frazier_contact_revision} if frazier_contact_revision is not None else {}),
+            **({'passiveContactRevision': passive_contact_revision} if passive_contact_revision is not None else {})}
 
 
 def _frame(engine, payload):
-    if (type(payload) is not dict or set(payload) - {'cutBoundaryRevision', 'frazierContactRevision'}
+    if (type(payload) is not dict or set(payload) - {'cutBoundaryRevision', 'frazierContactRevision', 'passiveContactRevision'}
             != set(default_declaration([0., 0., 0.]))
             or type(payload['revision']) is not int or payload['revision'] != REVISION):
         raise ValueError('INVALID_TISSUE_MECHANICS_DECLARATION')
@@ -481,9 +487,13 @@ def configure(engine, payload):
     origin, blocks, s = _frame(engine, payload)
     cut_boundary_revision = payload.get('cutBoundaryRevision')
     frazier_contact_revision = payload.get('frazierContactRevision')
+    passive_contact_revision = payload.get('passiveContactRevision')
     if 'frazierContactRevision' in payload:
         from . import surgical_frazier_contact as frazier
         frazier.validate(engine, cut_boundary_revision, frazier_contact_revision)
+    if 'passiveContactRevision' in payload:
+        from . import surgical_passive_contact as passive
+        passive.validate(engine, passive_contact_revision)
     if cut_boundary_revision is not None:
         from . import surgical_removal_field as removal
         field = removal.state(engine)
@@ -494,7 +504,7 @@ def configure(engine, payload):
     state = {'schema': SCHEMA, 'declaration': default_declaration(
                  [float(x) for x in payload['centerRasMm']], half_width_mm=float(payload['halfWidthMm']),
                  cells_per_element=s, cut_boundary_revision=cut_boundary_revision,
-                 frazier_contact_revision=frazier_contact_revision),
+                 frazier_contact_revision=frazier_contact_revision, passive_contact_revision=passive_contact_revision),
              'originIndex': origin.tolist(), 'elementCounts': blocks.tolist(),
              'material': copy.deepcopy(_LAW), 'history': {}, 'lastTick': None}
     engine.state[FIELD] = state
@@ -505,7 +515,8 @@ def configure(engine, payload):
             'retainedElements': len(model.elements), 'supportedNodes': int(model.fixed[:, 0].sum()),
             'sourceCells': len(data['cells']),
             **({'cutBoundaryRevision': cut_boundary_revision} if cut_boundary_revision is not None else {}),
-            **({'frazierContactRevision': frazier_contact_revision} if frazier_contact_revision is not None else {})}
+            **({'frazierContactRevision': frazier_contact_revision} if frazier_contact_revision is not None else {}),
+            **({'passiveContactRevision': passive_contact_revision} if passive_contact_revision is not None else {})}
 
 
 def descriptor(engine):
@@ -831,7 +842,7 @@ def cut_boundary_transport_view(engine):
                          for key, offsets in zip(map_.element_ids, map_.corners, strict=True)]}
 
 
-def _solve(engine, model, data, u, z, dt):
+def _solve(engine, model, data, u, z, dt, *, passive_pairs=()):
     from . import surgical_position as position
 
     mapping = data['interpolation']
@@ -846,8 +857,8 @@ def _solve(engine, model, data, u, z, dt):
         springs[rows] += stiffness
         force[rows] += stiffness[:, None] * targets
     load = (mapping.T @ force).ravel()
-    if not np.any(load) and not np.any(u) and not np.any(z):
-        return u, z, 0, 0.
+    if not passive_pairs and not np.any(load) and not np.any(u) and not np.any(z):
+        return u, z, {'iterations': 0, 'residual': 0.}
     cached = engine.__dict__.get('_tissue_v3_solver')
     key = springs.tobytes()
     if cached is not None and cached[0] is model and cached[1] == key:
@@ -860,13 +871,13 @@ def _solve(engine, model, data, u, z, dt):
     # A cloned engine can reuse the same pure factor, including during rollback.
     with solver._lock:
         try:
-            solved, history, info = step(model, solver, u, z, load, dt)
+            solved, history, info = step(model, solver, u, z, load, dt, passive_pairs=passive_pairs)
         except (RuntimeError, np.linalg.LinAlgError) as error:
             raise ValueError('TISSUE_MECHANICS_SOLVE_DID_NOT_CONVERGE') from error
     if (not np.isfinite(solved).all() or not np.isfinite(history).all()
             or not math.isfinite(info['residual']) or info['residual'] > solver.tol):
         raise ValueError('TISSUE_MECHANICS_SOLVE_DID_NOT_CONVERGE')
-    return solved, history, info['iterations'], info['residual']
+    return solved, history, info
 
 
 def _crosses_obstacle(engine, data, old, new):
@@ -911,7 +922,7 @@ def _admissible(engine, state, model, data, old, proposed):
     return not _crosses_obstacle(engine, data, mapping @ old.reshape(-1, 3), mapping @ nodes)
 
 
-def tick(engine, dt):
+def tick(engine, dt, *, active_hand=None):
     """Solve and publish one world period using only committed engine state."""
     from . import surgical_suction_traction as suction
 
@@ -924,7 +935,11 @@ def tick(engine, dt):
             if not hold['cells'] and hand not in engine.state.get(suction.PROPERTY, {}).get('holds', {}):
                 del engine.state['holds'][hand]
     old, z = _history(state, model, data)
-    proposed, memory, iterations, residual = _solve(engine, model, data, old, z, dt)
+    passive_pairs = ()
+    if 'passiveContactRevision' in state['declaration']:
+        from . import surgical_passive_contact as passive
+        passive_pairs = passive.constraints(engine, model, data, active_hand)
+    proposed, memory, info = _solve(engine, model, data, old, z, dt, passive_pairs=passive_pairs)
     fraction = 1.
     if np.any(proposed != old) and not _admissible(engine, state, model, data, old, proposed):
         for fraction in (.5, .25, .125, .0625, 0.):
@@ -947,7 +962,13 @@ def tick(engine, dt):
     neighbor_ratio = max(float(np.linalg.norm(source_displacement[a] - source_displacement[b], axis=1).max(initial=0.)
                                / spacing) for (a, b), spacing in zip(data['sourceBonds'], engine.scene.spacing, strict=True))
     state['lastTick'] = {'sourceCells': len(rows), 'retainedElements': len(model.elements),
-                         'supportedNodes': int(model.fixed[:, 0].sum()), 'iterations': iterations,
-                         'relativeResidual': residual, 'acceptedIncrementFraction': fraction,
+                         'supportedNodes': int(model.fixed[:, 0].sum()), 'iterations': info['iterations'],
+                         'relativeResidual': info['residual'], 'acceptedIncrementFraction': fraction,
                          'retainedVolumeMm3': float(data['volumes'].sum() * engine.scene.voxel_mm3),
                          'elasticEnergyNmm': elastic_energy, 'maxNeighborDisplacementRatio': neighbor_ratio}
+    if 'passiveReactions' in info:
+        reaction = info['passiveReactions']
+        if reaction is None or fraction < 1. and reaction:
+            state['lastTick']['passiveContactStatus'] = 'tangent-unresolved' if reaction is None else 'increment-limited'
+        elif reaction:
+            state['lastTick']['passiveContactReactions'] = reaction

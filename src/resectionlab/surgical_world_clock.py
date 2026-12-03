@@ -104,7 +104,7 @@ def due(state, elapsed):
     return int(math.floor((elapsed - state['originSeconds']) * state['rateHz'] + 1e-9)) - state['ticks']
 
 
-def world_tick(engine, key):
+def world_tick(engine, key, *, active_hand=None):
     """Advance passive physics by one world period, in revision 1's order."""
     from . import surgical_deformation_v2 as brain
     from . import surgical_vessels_v2 as vessel
@@ -120,7 +120,7 @@ def world_tick(engine, key):
         events.extend(advance(engine))
     if 'tissueMechanicsV3' in engine.state:
         from .surgical_tissue_mechanics_v3 import tick as continuum_tick
-        continuum_tick(engine, dt)
+        continuum_tick(engine, dt, active_hand=active_hand)
     else:
         brain.tick(engine, dt)
     if suction_traction.enabled(engine):
@@ -239,19 +239,23 @@ def _post_checks(engine):
         validate_effects(engine)
 
 
-def advance_world(engine, key):
+def advance_world(engine, key, *, active_hand=None):
     """Run every world tick owed at the current motion time, then the post checks."""
     state = engine.state[FIELD]
     events = []
     count = due(state, engine.state['elapsedSeconds'])
     if count > 0:
+        contact = engine.state.get('tissueMechanicsV3', {}).get('declaration', {}).get('passiveContactRevision')
         for _ in range(count):
-            events.extend(world_tick(engine, key))
+            if active_hand is not None and contact is not None:
+                events.extend(world_tick(engine, key, active_hand=active_hand))
+            else:
+                events.extend(world_tick(engine, key))
         _post_checks(engine)
     return events
 
 
-def close_substep(engine, key, dt, events, injury_count):
+def close_substep(engine, key, dt, events, injury_count, *, active_hand=None):
     """Revision 2's end of one narrow-phase substep (called from the engine's substep).
 
     The motion part (contacts, guards, effects, pose, elapsed time and travel)
@@ -263,7 +267,7 @@ def close_substep(engine, key, dt, events, injury_count):
     drill.end_step(engine, dt)
     bipolar_heat.end_step(engine, dt)
     _post_checks(engine)
-    events.extend(advance_world(engine, key))
+    events.extend(advance_world(engine, key, active_hand=active_hand))
     if injury_count is not None:
         events.extend(copy.deepcopy(engine.state['injuryV1']['events'][injury_count:]))
         engine.__dict__.pop('_injury_seen', None)

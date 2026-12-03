@@ -71,9 +71,10 @@ export const removalFieldOption = 'Sub-cell removal field (removalFieldV1)';
 /** The opt-in hydrostatic fluid law (revision 2), declared last; a legacy episode never switches law. */
 export const fluidLawOption = 'Hydrostatic fluid law (revision 2)';
 
-type CutBoundarySetupView = Pick<SurgicalView, 'removalModelV1' | 'metrics'> & Parameters<typeof supportsFrazierCutWallGrip>[0];
+type LocalTissueSetupView = Pick<SurgicalView, 'removalModelV1' | 'metrics' | 'sourcePialBoundaryV1'>
+  & Parameters<typeof supportsFrazierCutWallGrip>[0];
 
-export function cutBoundarySetupIssue(view: CutBoundarySetupView) {
+export function cutBoundarySetupIssue(view: LocalTissueSetupView) {
   if (view.removalModelV1?.model !== 'removalFieldV1' || view.removalModelV1.revision !== 1)
     return 'Enable the sub-cell removal field when starting practice to use cut-boundary transport.';
   const removedVolume = view.metrics.removalFieldV1RemovedMm3;
@@ -82,14 +83,20 @@ export function cutBoundarySetupIssue(view: CutBoundarySetupView) {
   return removedVolume > 0 ? 'Use a checkpoint before any sub-cell cutting to declare cut-boundary transport.' : null;
 }
 
-export function localTissueConfigureAction(view: CutBoundarySetupView, slot: string,
+export function supportsPassiveBluntContact(view: Pick<SurgicalView, 'operativeExposureV1' | 'sourcePialBoundaryV1'>) {
+  return !!view.operativeExposureV1 && view.sourcePialBoundaryV1?.schema === 'resectionlab.source-pial-boundary.v1';
+}
+
+export function localTissueConfigureAction(view: LocalTissueSetupView, slot: string,
   centerRasMm: LocalTissueDeclaration['centerRasMm'], cellsPerElement: LocalTissueDeclaration['cellsPerElement'],
-  cutBoundaryRequested: boolean, frazierCutWallGrip = false): SurgicalAction | null {
+  cutBoundaryRequested: boolean, frazierCutWallGrip = false, passiveBluntContact = false): SurgicalAction | null {
   if (cutBoundaryRequested && cutBoundarySetupIssue(view)) return null;
   if (frazierCutWallGrip && (!cutBoundaryRequested || !supportsFrazierCutWallGrip(view))) return null;
+  if (passiveBluntContact && !supportsPassiveBluntContact(view)) return null;
   return {slot, operation: 'configure', duration: 1, tissueMechanics: {revision: 3, centerRasMm: [...centerRasMm],
     halfWidthMm: 6, cellsPerElement, ...(cutBoundaryRequested ? {cutBoundaryRevision: 1 as const} : {}),
-    ...(frazierCutWallGrip ? {frazierContactRevision: 1 as const} : {})}};
+    ...(frazierCutWallGrip ? {frazierContactRevision: 1 as const} : {}),
+    ...(passiveBluntContact ? {passiveContactRevision: 1 as const} : {})}};
 }
 
 /** The child's first recorded actions are the declared models, when requested: the stepping law, then the removal

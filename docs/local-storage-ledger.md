@@ -95,7 +95,11 @@ The same-CTA TopCoW-014 rehearsal is indexed at
 qualified local study and source sections to the 12-action contact and
 support-release replay, cold checks and captured walkthrough. The later
 offline reciprocal Hex8 and rod probe on its reviewed CTA crop is in
-`qc/engine-continuation-20261203/topcow014-reciprocal-hex-probe/`. The EDEN2020
+`qc/engine-continuation-20261203/topcow014-reciprocal-hex-probe/`.
+The exact compact CUSA rim audit, registered passive dissector indentation,
+cold replay packages and matched Hex8 domain receipts are indexed by
+`qc/engine-continuation-20261203/passive-cusa-normal-contact/evidence-paths.json`.
+The EDEN2020
 attached-region cohort table and source-pane checks are indexed in
 `qc/eden2020-glioma-5714812/vascular-reconstruction-20261123-v1/README.md`.
 

@@ -60,6 +60,16 @@ test('local tissue configure records cut-boundary revision only after opt-in on 
     assert.equal(localTissueConfigureAction(unconfirmed, 'left', center, 2, true), null);
   }
 });
+test('passive blunt contact is optional and requires the operative registered pia packet', () => {
+  const point = [3, 4, 5];
+  const view = {metrics: {}, operativeExposureV1: {},
+    sourcePialBoundaryV1: {schema: 'resectionlab.source-pial-boundary.v1'}};
+  assert.equal(localTissueConfigureAction(view, 'right', point, 2, false).tissueMechanics.passiveContactRevision, undefined);
+  assert.deepEqual(localTissueConfigureAction(view, 'right', point, 2, false, false, true).tissueMechanics,
+    {revision: 3, centerRasMm: point, halfWidthMm: 6, cellsPerElement: 2, passiveContactRevision: 1});
+  assert.equal(localTissueConfigureAction({...view, sourcePialBoundaryV1: undefined}, 'right', point, 2, false, false, true), null);
+  assert.equal(localTissueConfigureAction({...view, operativeExposureV1: undefined}, 'right', point, 2, false, false, true), null);
+});
 test('child publication requires the bound original source, parent, checkpoint seal and a new editable episode', () => {
   assert(matchesPracticeParent(checkpoint,child));
   for (const patch of [{caseHash:'other'}, {readOnly:true}, {playback:{}}, {position:106}, {branchId:checkpoint.branchId},

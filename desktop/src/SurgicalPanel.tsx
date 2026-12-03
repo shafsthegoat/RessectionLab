@@ -1,5 +1,5 @@
 import {PracticeControls} from './PracticeControls';
-import {cutBoundarySetupIssue,fluidLawOption,localTissueConfigureAction,practiceStartIssue,removalFieldOption,steppingChoices,steppingRequest} from './practice-input';
+import {cutBoundarySetupIssue,fluidLawOption,localTissueConfigureAction,practiceStartIssue,removalFieldOption,steppingChoices,steppingRequest,supportsPassiveBluntContact} from './practice-input';
 import type {PracticeFluidLaw,SteppingChoice} from './practice-input';
 import {SelectedPlanResult} from './SelectedPlanResult';
 import {SurgicalMovieExport} from './SurgicalMovieExport';
@@ -127,8 +127,10 @@ function LocalTissueSetup({c,disabled}:{c:SurgicalController;disabled:boolean}){
   const [cellsPerElement,setCellsPerElement]=useState<1|2|4>(2);
   const [cutBoundaryRequested,setCutBoundaryRequested]=useState(false);
   const [frazierRequested,setFrazierRequested]=useState(false);
+  const [passiveBluntRequested,setPassiveBluntRequested]=useState(false);
   const transportIssueId=useId();
   const view=c.view, brain=view?.physics?.brain;
+  useEffect(()=>setPassiveBluntRequested(false),[view?.scene.sceneId,c.result?.branchId]);
   if(view?.steppingModelV1?.revision!==2 || !brain) return null;
   const active=brain.model==='tissueMechanicsV3'?brain.declaration:undefined;
   if(!active && (brain.assignment || brain.model==='resectionlab.voxel-continuum.v1')) return null;
@@ -139,9 +141,11 @@ function LocalTissueSetup({c,disabled}:{c:SurgicalController;disabled:boolean}){
     Object.keys(view.deformation??{}).length>0;
   const transportIssue=cutBoundarySetupIssue(view);
   const canRequestGrip=cutBoundaryRequested && !transportIssue && supportsFrazierCutWallGrip(view);
-  const action=localTissueConfigureAction(view,c.slot,center,cellsPerElement,cutBoundaryRequested,canRequestGrip && frazierRequested);
+  const canRequestPassive=supportsPassiveBluntContact(view);
+  const action=localTissueConfigureAction(view,c.slot,center,cellsPerElement,cutBoundaryRequested,
+    canRequestGrip && frazierRequested,canRequestPassive && passiveBluntRequested);
   return <details><summary>Local tissue mechanics</summary>
-    {active?<p>Hex continuum active around {location}, with a {amount(active.halfWidthMm,1)} mm half-width and {active.cellsPerElement} source {active.cellsPerElement===1?'cell':'cells'} per element edge. Tissue properties are research estimates.</p>:
+    {active?<p>Hex continuum active around {location}, with a {amount(active.halfWidthMm,1)} mm half-width and {active.cellsPerElement} source {active.cellsPerElement===1?'cell':'cells'} per element edge. Tissue properties are research estimates. {active.passiveContactRevision===1?'Passive dissector indentation is enabled on supported cortex.':''}</p>:
       <><p>Use the proposed tip coordinates to center a local hex continuum at {location}. The patch extends 6 mm along each source axis and uses estimated tissue properties.</p>
         <label>Source cells per hex edge<select value={cellsPerElement} disabled={disabled} onChange={e=>setCellsPerElement(Number(e.target.value) as 1|2|4)}>
           {[1,2,4].map(cells=><option key={cells} value={cells}>{cells}</option>)}
@@ -151,6 +155,8 @@ function LocalTissueSetup({c,disabled}:{c:SurgicalController;disabled:boolean}){
           onChange={event=>{setCutBoundaryRequested(event.target.checked);setFrazierRequested(false);}}/> Transport cut boundaries with local tissue motion</label>
         {canRequestGrip&&<label><input type="checkbox" checked={frazierRequested} disabled={disabled}
           onChange={event=>setFrazierRequested(event.target.checked)}/> Limit Frazier tissue grip to supported cut walls</label>}
+        {canRequestPassive&&<label><input type="checkbox" checked={passiveBluntRequested} disabled={disabled}
+          onChange={event=>setPassiveBluntRequested(event.target.checked)}/> Model passive dissector indentation on registered cortex</label>}
         {transportIssue&&<p id={transportIssueId} className="surgical-note">{transportIssue}</p>}
         {movingLattice?<p>Start from a checkpoint with resting tissue to declare this model.</p>:
           busyTools?<p>Withdraw both instruments and release held tissue before setup.</p>:null}

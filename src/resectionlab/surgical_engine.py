@@ -2276,7 +2276,8 @@ class SurgicalEngine:
         self.state['travelMm'] += float(np.linalg.norm(p - previous))
         if world_clock.FIELD in self.state:
             # Stepping revision 2: heat on this substep's dt, passive physics on the world clock.
-            return world_clock.close_substep(self, key, dt, events, injury_events if injured else None)
+            return world_clock.close_substep(self, key, dt, events, injury_events if injured else None,
+                                             active_hand=key if active else None)
         if self.__dict__.get('_brain_shift') is not None:
             from .surgical_brain_shift import advance as advance_brain_shift
             events.extend(advance_brain_shift(self))

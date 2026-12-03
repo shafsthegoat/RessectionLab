@@ -63,7 +63,7 @@ export interface SurgicalOutcome {status:'accepted'|'partial'|'rejected';reason:
 export interface SurgicalImportOptions {frame:'RAS+'|'LPS+';units:'mm'|'meter'|'micron';material:string;resolution:number;topology:'solid'|'sheet'|'strand';thicknessMm?:number}
 export interface SurgicalMeshSeam {kind:'retained_sheet_seam'|'retained_strand_break';points:Point3[];faceId?:number;edge?:[number,number]}
 export interface SurgicalSceneSource extends Record<string,unknown> {caseId?:string;provenance?:unknown;adapter?:({type?:string;warnings?:string[];sourcePatient?:unknown}&Record<string,unknown>)|null}
-export interface SurgicalPhysicsDescriptor extends Record<string,unknown> {enabled?:boolean;model?:string;profile?:Record<string,unknown>|null;provenance?:unknown;capabilities?:Record<string,unknown>;limits?:string[];wounds?:Array<Record<string,unknown>>;metrics?:Record<string,unknown>;brain?:{model:string;declaration?:LocalTissueDeclaration;lastTick?:Record<string,number>|null;summary?:Record<string,unknown>;assignment?:{schema:string;kind:string;vesselAttachments:Array<[number,number]>;vesselMotionModel?:string}};vessel?:Record<string,unknown>&{model?:string;summary?:Record<string,unknown>};bipolarThermal?:Record<string,unknown>&{model?:string;summary?:Record<string,unknown>}}
+export interface SurgicalPhysicsDescriptor extends Record<string,unknown> {enabled?:boolean;model?:string;profile?:Record<string,unknown>|null;provenance?:unknown;capabilities?:Record<string,unknown>;limits?:string[];wounds?:Array<Record<string,unknown>>;metrics?:Record<string,unknown>;brain?:{model:string;declaration?:LocalTissueDeclaration;lastTick?:LocalTissueTick|null;summary?:Record<string,unknown>;assignment?:{schema:string;kind:string;vesselAttachments:Array<[number,number]>;vesselMotionModel?:string}};vessel?:Record<string,unknown>&{model?:string;summary?:Record<string,unknown>};bipolarThermal?:Record<string,unknown>&{model?:string;summary?:Record<string,unknown>}}
 export interface SurgicalDeformationModel {active?:number[];anchors?:number[];remainderSeconds?:number;velocities?:Record<string,Point3>;elasticEnergyNmm?:number;maxNeighborDisplacementRatio?:number;activeNodes?:number;model?:string}
 export interface SurgicalDrillingV2 {workJ:Record<string,number>;temperatureC:Record<string,number>;thermalDoseCSeconds?:Record<string,number>;inputEnergyJ:number;cuttingWorkJ:number;heatGeneratedJ:number;coolingLossJ:number;unusedEnergyJ:number;removedVolumeMm3:number}
 export interface SurgicalVesselsV2 {faces:Record<string,Record<string,unknown>>;wounds:Record<string,Record<string,unknown>>;contactDose?:Record<string,number>;remainingMm3:number;refilledMm3:number;generatedMm3:number;initialMm3:number;elapsedSeconds:number;pressurePa:number}
@@ -88,10 +88,15 @@ export const legacySteppingLabel='Stepping revision 1 · legacy reference law';
 export interface SavedStateResume {schema:'resectionlab.saved-state-resume.v1';replayVerified:false;sourceBranchId:string;position:number;stateId:string;episodeId:string;label:string}
 export interface RemovalModel {schema:'resectionlab.removal-model.v1';model:'removalFieldV1';revision:number;subSamplesPerAxis:number;fragmentationMarginMm:number;label:string}
 export interface FluidLawModel {schema:'resectionlab.fluid-law-model.v1';revision:number;label:string}
-export interface LocalTissueDeclaration {revision:3;centerRasMm:Point3;halfWidthMm:number;cellsPerElement:1|2|4;cutBoundaryRevision?:1;frazierContactRevision?:1}
+export interface LocalTissueDeclaration {revision:3;centerRasMm:Point3;halfWidthMm:number;cellsPerElement:1|2|4;cutBoundaryRevision?:1;frazierContactRevision?:1;passiveContactRevision?:1}
+export interface LocalTissueTick extends Record<string, unknown> {
+  passiveContactStatus?:'tangent-unresolved'|'increment-limited';
+  passiveContactReactions?:Record<string, {forceOnInstrumentRasN:Point3;magnitudeN:number;sampleCount:number;maximumPenetrationBeforeTickMm:number}>;
+}
 export interface SurgicalAction {tissueMechanics?:LocalTissueDeclaration}
 export interface SurgicalView {steppingModelV1?:SteppingModel;removalModelV1?:RemovalModel;fluidLawModelV1?:FluidLawModel}
 export interface SurgicalView {cutBoundaryTransportV1?:import('./viewer/cutBoundaryTransport').CutBoundaryTransportPacket}
+export interface SurgicalView {sourcePialBoundaryV1?:import('./operative-source-surfaces').SourcePialBoundaryView}
 export interface SurgicalView {vesselMechanics?:SurgicalVesselMechanics;resectionAssessmentV1?:ResectionAssessment;operatorObservationV1?:OperatorObservation}
 export interface SurgicalView {
   /** Current engine vacancy around removed drawn tissue: alternating LEB128 run lengths (first occupied), C order. */
