@@ -794,6 +794,17 @@ checkpoints. Moving the earlier signed entries to sibling APFS history reduced
 one exact disk-budget scan from 7.95 to 0.59 s. The verifier kept the current
 authenticated head and the older source of seam candidates in its active cache.
 
+On systems with descriptor-relative directory traversal, the cache now counts
+regular files by device and inode using one metadata read per name. The budget
+still counts hard-linked parts once. It skips symbolic links and propagates an
+unreadable-directory error. On a 34,775-name fixture matching the compact
+catalog, six alternating orders gave a median 739 ms for the original scan
+and 264 ms for the descriptor-based scan. Both counted 208,786,042 bytes. A
+directory exchanged for a symlink during traversal also left the external
+files outside the count. `RESECTIONLAB_REFERENCE_PATHS=verified-cache-byte-scan`
+selects the original scanner. These timings cover a disk-budget check. The
+full replay and warm-open timings above used the earlier pinned scanner.
+
 In a matched five-action replay plus one overlap, a catalog with 341,710 file
 names took 45.03 s, compared with 20.84 s with 34,609 names and the same
 authenticated start. Both arms reproduced the recorded IDs and made 43 writes

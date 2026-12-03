@@ -12,6 +12,7 @@ from types import ModuleType
 import numpy as np
 import pytest
 
+from resectionlab import reference_paths
 from resectionlab.surgical_engine import SurgicalEngine
 from resectionlab.surgical_replay_cache import SurgicalReplayCache
 from resectionlab.surgical_scene import SurgicalScene
@@ -576,3 +577,68 @@ def test_oversized_archive_admits_its_verified_endpoint_without_a_second_replay(
     earlier = owner.seek(admitted, record, 3, progress=lambda *value: seen.append(value))
     assert len(calls) == 8 and earlier.state_id == full.branch(3).state_id
     assert seen == [(0, 3), (1, 3), (2, 3)]
+
+
+def test_verified_cache_bytes_counts_regular_inodes_once(tmp_path, monkeypatch):
+    directory = tmp_path / 'cache'
+    cache = VerifiedSurgicalCache(directory)
+    assert cache._bytes() == 0
+    nested = directory / 'nested'
+    nested.mkdir(parents=True)
+    assert cache._bytes() == 0
+    shared = directory / 'shared'
+    shared.write_bytes(b'shared')
+    (nested / 'shared').hardlink_to(shared)
+    (nested / 'unique').write_bytes(b'12')
+    (nested / 'file-link').symlink_to(shared)
+    other = directory / 'other'
+    other.mkdir()
+    (nested / 'dir-link').symlink_to(other, target_is_directory=True)
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'unrelated').write_bytes(b'external data')
+    (nested / 'outside-link').symlink_to(outside, target_is_directory=True)
+    (nested / 'dangling-link').symlink_to(tmp_path / 'missing')
+    if hasattr(os, 'mkfifo'):
+        os.mkfifo(nested / 'special')
+    for selection in (frozenset(), frozenset({'verified-cache-byte-scan'})):
+        monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', selection)
+        assert cache._bytes() == 8
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
+    monkeypatch.delattr(os, 'fwalk', raising=False)
+    assert cache._bytes() == 8
+
+
+@pytest.mark.skipif(not hasattr(os, 'fwalk'), reason='descriptor-based walk unavailable')
+def test_verified_cache_bytes_skips_swapped_directory_and_missing_file(tmp_path, monkeypatch):
+    directory = tmp_path / 'cache'
+    child = directory / 'child'
+    child.mkdir(parents=True)
+    (child / 'inside').write_bytes(b'old contents')
+    (directory / 'surviving').write_bytes(b'123')
+    missing = directory / 'missing'
+    missing.write_bytes(b'gone')
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'unrelated').write_bytes(b'external data')
+    moved = tmp_path / 'moved'
+    walk = os.fwalk
+
+    def replace_after_listing(*args, **kwargs):
+        files = walk(*args, **kwargs)
+        root = next(files)
+        child.rename(moved)
+        child.symlink_to(outside)
+        missing.unlink()
+        try:
+            yield root
+            yield from files
+        finally:
+            child.unlink()
+            moved.rename(child)
+
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'fwalk', replace_after_listing)
+        assert VerifiedSurgicalCache(directory)._bytes() == 3
+    assert (child / 'inside').read_bytes() == b'old contents'

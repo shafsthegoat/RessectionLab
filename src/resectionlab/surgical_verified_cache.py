@@ -443,6 +443,35 @@ class VerifiedSurgicalCache:
             os.close(fd)
 
     def _bytes(self):
+        from . import reference_paths
+        walk = getattr(os, 'fwalk', None)
+        if walk is None or reference_paths.use_reference('verified-cache-byte-scan'):
+            return self._bytes_reference()
+
+        def on_error(error):
+            if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
+                raise error
+
+        seen, total = set(), 0
+        # Anchor both the directory walk and each file lookup to open directories.
+        try:
+            for _, _, names, directory_fd in walk(self.directory, onerror=on_error, follow_symlinks=False):
+                for name in names:
+                    try:
+                        info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    if stat.S_ISREG(info.st_mode):
+                        key = (info.st_dev, info.st_ino)
+                        if key not in seen:
+                            seen.add(key)
+                            total += info.st_size
+        except (FileNotFoundError, NotADirectoryError):
+            # A cache need not exist until its first write.
+            pass
+        return total
+
+    def _bytes_reference(self):
         # Entries published from one live capture share content-addressed parts
         # through hard links; each file is counted once.
         seen, total = set(), 0
