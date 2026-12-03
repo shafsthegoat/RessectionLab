@@ -39,6 +39,7 @@ import math
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from . import reference_paths
 from . import surgical_removal_field as rf
 from .surgical_tool_profiles import CUSA_FLAT_TIP_EXACT_LENGTH_MM, PROFILE_INDEX
 
@@ -49,6 +50,8 @@ CONTACT_EPSILON_MM = 1e-6
 _BISECTION_STEPS = 40
 _GOLDEN = (math.sqrt(5.) - 1.) / 2.
 _SWEEP_STEPS = 40
+# RESECTIONLAB_REFERENCE_PATHS name: rebuild the transport owner set on every gather.
+PATCH_SET = 'flat-tip-patch-set'
 
 
 def enabled(engine):
@@ -112,6 +115,18 @@ class Samples:
         return len(self.sources)
 
 
+def _patch_set(engine, transport, patch):
+    """The owner ids of the cut transport as a set, kept while the same immutable owner array is current."""
+    memo = engine.__dict__.get('_flat_tip_patch_set')
+    patch = np.asarray(patch)
+    if (memo is not None and memo[0] is transport and memo[1] is patch and not patch.flags.writeable
+            and not reference_paths.use_reference(PATCH_SET)):
+        return memo[2]
+    result = frozenset(patch.tolist())
+    engine.__dict__['_flat_tip_patch_set'] = (transport, patch, result)
+    return result
+
+
 def gather(engine, a, b, reach):
     """Retained sub-samples whose ball may come within ``reach`` of the segment a-b (current geometry).
 
@@ -128,7 +143,7 @@ def gather(engine, a, b, reach):
     cover = np.sort(np.asarray(engine.cells(a, b, reach), dtype=np.int64))
     spatial, sources = rf._pairs(engine, cover)
     transport, patch, near = rf._cut_transport(engine, field, a, b, reach, edited_only=False)
-    patch_set = set(np.asarray(patch).tolist())
+    patch_set = _patch_set(engine, transport, patch)
     rows_spatial, rows_source, mapped = [], [], set()
     for cell, source in zip(spatial, sources):
         if source in patch_set:
@@ -202,7 +217,17 @@ def _concat(a, b):
 # --- exact cylinder geometry --------------------------------------------------
 
 def cylinder_gap(points, face, axis, radius, length):
-    """Exact distance from points to the solid cylinder r <= radius, -length <= z <= 0 (0 inside)."""
+    """Exact distance from points to the solid cylinder r <= radius, -length <= z <= 0 (0 inside).
+
+    The optional native kernel (surgical_contact_native) returns the same bits;
+    ``_cylinder_gap_reference`` is the reference.
+    """
+    from . import surgical_contact_native as native
+    result = native.cylinder_gap(points, face, axis, radius, length)
+    return result if result is not None else _cylinder_gap_reference(points, face, axis, radius, length)
+
+
+def _cylinder_gap_reference(points, face, axis, radius, length):
     d = points - face
     z = d @ axis
     radial = d - z[:, None] * axis
@@ -217,6 +242,14 @@ def swept_gap(points, start, end, axis, radius, length):
     start, end = np.asarray(start, float), np.asarray(end, float)
     if np.array_equal(start, end):
         return cylinder_gap(points, start, axis, radius, length)
+    from . import surgical_contact_native as native
+    result = native.swept_gap(points, start, end, axis, radius, length, _GOLDEN, _SWEEP_STEPS)
+    if result is not None:
+        return result
+    return _swept_gap_reference(points, start, end, axis, radius, length)
+
+
+def _swept_gap_reference(points, start, end, axis, radius, length):
     delta = end - start
     low = np.zeros(len(points))
     high = np.ones(len(points))
@@ -265,15 +298,25 @@ def contact_limited_pose(engine, start, requested, quaternion):
     initial = cylinder_gap(centres, start, axis, radius, length) - rho
     allowed = np.minimum(initial, 0.) - 1e-9
 
-    def blocked(point):
-        return bool(np.any(cylinder_gap(centres, point, axis, radius, length) - rho < allowed))
-
     def touching(point):
         gap = cylinder_gap(centres, point, axis, radius, length) - rho
         return sorted(set(sources[gap <= CONTACT_EPSILON_MM].tolist()))
     distance = float(np.linalg.norm(requested - start))
     spacing = float(engine.scene.spacing.min()) / samples.n / 2.
     steps = max(1, math.ceil(distance / spacing))
+    from . import surgical_contact_native as native
+    marched = native.contact_march(centres, rho, allowed, start, requested, axis, float(radius), float(length),
+                                   steps, _BISECTION_STEPS)
+    if marched is None:
+        marched = _contact_march_reference(centres, rho, allowed, start, requested, axis, radius, length, steps)
+    hit, low = marched
+    return (low, touching(low)) if hit else (requested.copy(), touching(requested))
+
+
+def _contact_march_reference(centres, rho, allowed, start, requested, axis, radius, length, steps):
+    """(blocked, last free pose): march start -> requested in ``steps``, bisect the first blocked step."""
+    def blocked(point):
+        return bool(np.any(cylinder_gap(centres, point, axis, radius, length) - rho < allowed))
     low = start.copy()
     for index in range(1, steps + 1):
         high = start + (requested - start) * (index / steps)
@@ -284,9 +327,9 @@ def contact_limited_pose(engine, start, requested, quaternion):
                     high = mid
                 else:
                     low = mid
-            return low, touching(low)
+            return True, low
         low = high
-    return requested.copy(), touching(requested)
+    return False, low
 
 
 def swept_contacts(engine, start, q0, end, q1):

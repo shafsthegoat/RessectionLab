@@ -2604,6 +2604,60 @@ A separate conservative screening prototype returned the same 352 results
 and skipped zero queries. Median shaft time went from 241 to 249 ms. The
 per-segment receipt is in `active-contact-throughput/shaft-query-study/by-segment.json`.
 
+#### Native flat-tip contact and the revision 2 engine step, December 3
+
+Configuration: stepping revision 2 at 40 Hz, removal field revision 2 (flat
+tip, `pia-clipped-v1`), tissue mechanics revision 3, registered CTRL_1277
+scene. Headless, engine step only (no view build): 20 CUSA quanta of 0.1 s
+(12-notch receipt, 80 world ticks) and the 7-quantum Frazier grip receipt
+(28 ticks). One run per arm through `scripts/dev_job.py`. "Before" selects
+`RESECTIONLAB_REFERENCE_PATHS=flat-tip-native,cut-owner-patch-memo,material-contact-batch,flat-tip-patch-set`.
+
+Where a CUSA quantum went before (mean ms per quantum; spans nest):
+
+| Stage | ms |
+| --- | ---: |
+| World ticks (4 per quantum) | 48.2 |
+| of which Hex8 tick (mechanics revision 3) | 22.1 |
+| of which shaft recheck | 9.1 |
+| Keyed and shifted occupancy (`surgical_brain_shift` overlay reuse checks) | 18.3 |
+| State id | 14.6 |
+| `touched` chain (flat-tip gather, cut-owner query, material and lumen refinement) | 13.3 |
+| Metrics | 4.9 |
+
+With any one stage at zero the quantum mean (about 100 ms) would fall by that
+row: occupancy to about 82 ms, Hex8 to about 78 ms, state id to about 85 ms.
+No single stage brings the p95 under 60 ms.
+
+| Arm | Quantum median / p95 / max (ms) | Tick median / p95 / max (ms) | Ticks per wall s | Sim / wall | Peak RSS | Fork |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| CUSA, before | 89.8 / 148.3 / 171.3 | 12.0 / 21.3 / 48.3 | 40.0 | 1.00 | 1053 MB | 1.6 ms |
+| CUSA, after | 82.0 / 125.6 / 127.6 | 11.1 / 17.5 / 36.3 | 45.8 | 1.15 | 1062 MB | 1.4 ms |
+| Frazier grip, before | 177.2 / 187.1 / 187.5 | 12.1 / 13.5 / 35.7 | 22.2 | 0.56 | 1074 MB | 2.5 ms |
+| Frazier grip, after | 186.7 / 195.7 / 195.7 | 12.1 / 13.1 / 33.0 | 21.5 | 0.54 | 1134 MB | 2.1 ms |
+
+The CUSA engine step holds 30 ticks/s and 1× at the 0.1 s quantum in median
+and in total, but its p95 quantum (126 ms) is still above 100 ms. The Frazier
+grip does not reach either target; its difference is run-to-run noise, since
+the grip uses none of the changed paths. Its quantum is dominated by the
+registered pial transport (`surgical_pial_boundary._single_transport`, 56 ms
+per quantum) and the Hex8 tick.
+
+Exactness: state ids after every quantum and every inner substep and world
+tick were equal between the two selections (CUSA 20 quanta and 110 inner ids;
+Frazier 10 prefix ids, 7 quanta and 35 inner ids). The recorded oracle runs
+`A` (120 actions from source), `B` (1184, 15 actions) and `D` (1513, 15
+actions) of `scripts/engine_segment_bench.py` exited 0 with the kernels
+selected, and the 13 state ids of the removal field revision 2 acceptance
+script equal those of its first run.
+
+Still Python: Hex8 (mechanics), the shifted-occupancy reuse checks, state id
+and metrics, pial transport, and the assembly of `gather`. The next lever for
+CUSA is the occupancy overlay reuse check, which walks label and body maps to
+prove the overlay unchanged; immutable mappings would make it an identity
+test. For the grip it is the pial transport. Code and build are in the
+[C++ acceleration record](cpp-acceleration.md#native-flat-tip-contact-of-removal-field-revision-2-_contact_cpp-december-3).
+
 #### Memory during a registered CUSA hold
 
 The sidecar used to retain every committed engine object until the operator released the control.

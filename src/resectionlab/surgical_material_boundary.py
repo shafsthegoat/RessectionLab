@@ -33,6 +33,7 @@ import math
 
 import numpy as np
 
+from . import reference_paths
 from . import surgical_removal_field as rf
 
 LAW = 'pia-clipped-v1'
@@ -43,6 +44,8 @@ FULL, CLIPPED, EXTERIOR, UNKNOWN, FAR, NONPIAL_CROSSED = 0, 1, 2, 3, 4, 5
 # nonpial-crossed: a labelled cell of another region crossed by the pia (never clipped).
 STATUS_NAMES = ('full', 'clipped', 'exterior', 'unknown', 'far', 'nonpial-crossed')
 _NEAREST_CENTROIDS = 16
+# RESECTIONLAB_REFERENCE_PATHS name: test each refined source's distances separately (the reference).
+CONTACT_BATCH = 'material-contact-batch'
 
 _tables = {}
 
@@ -92,6 +95,15 @@ class _Table:
         self.orientation = 1 if volume >= 0. else -1
         self.normals = normals * self.orientation
         self.cells = {}
+
+    def status(self, cells):
+        """The initial status of each source cell (``info``'s first array, without the masks)."""
+        cells = [int(c) for c in cells]
+        missing = [c for c in cells if c not in self.cells]
+        if missing:
+            self._compute(missing)
+        entries = self.cells
+        return [entries[c][0] for c in cells]
 
     def info(self, cells):
         """(status, mask (k, n^3) bool, quantised distance (k, n^3) int8) for source cells."""
@@ -327,9 +339,9 @@ def refine_contacts(engine, a, b, radius, contacts):
     near = [int(c) for c in np.asarray(near).tolist()]
     labels = engine.scene.labels.ravel()
     candidates = [int(c) for c in contacts if labels[int(c)]]
-    status, _, _ = tab.info(candidates) if candidates else (np.empty(0, np.int64), None, None)
+    status = tab.status(candidates)
     edited = set(map(int, field['cells'])) | set(field['emptied'])
-    refine = {c for c, s in zip(candidates, status.tolist()) if s in (CLIPPED, EXTERIOR) or c in edited}
+    refine = {c for c, s in zip(candidates, status) if s in (CLIPPED, EXTERIOR) or c in edited}
     refine.update(near)
     if not refine:
         return contacts
@@ -347,6 +359,8 @@ def refine_contacts(engine, a, b, radius, contacts):
     seg_a, seg_b = a, b
     touched = set()
     moved = set(near)
+    batched = not reference_paths.use_reference(CONTACT_BATCH)
+    rows_points, rows_radii, rows_owner = [], [], []
     for row, source in enumerate(sources):
         bits = np.flatnonzero(masks[row])
         if not bits.size:
@@ -366,9 +380,19 @@ def refine_contacts(engine, a, b, radius, contacts):
             continue
         points = np.concatenate(centres)
         radii = np.tile(rho[row, bits], len(centres))
+        if batched:
+            # One elementwise distance test for every source below (same values per point).
+            rows_points.append(points)
+            rows_radii.append(radii)
+            rows_owner.append(np.full(len(points), source, dtype=np.int64))
+            continue
         distance = np.sqrt(rf.segment_distance_squared(points, seg_a, seg_b))
         if np.any(distance - radii <= radius + 1e-9):
             touched.add(source)
+    if rows_points:
+        points, radii = np.concatenate(rows_points), np.concatenate(rows_radii)
+        distance = np.sqrt(rf.segment_distance_squared(points, seg_a, seg_b))
+        touched.update(np.unique(np.concatenate(rows_owner)[distance - radii <= radius + 1e-9]).tolist())
     keep = [c for c in contacts if int(c) not in refine or int(c) in touched]
     added = sorted(touched.difference(map(int, contacts)))
     return sorted(set(keep).union(added)) if added else keep

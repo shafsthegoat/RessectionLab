@@ -93,6 +93,8 @@ LIMITS = (
 
 _frames = {}
 _tract_tables = {}
+# RESECTIONLAB_REFERENCE_PATHS name: recompute the edited cut-owner patch on every query.
+PATCH_MEMO = 'cut-owner-patch-memo'
 
 
 REVISION_2 = 2
@@ -727,11 +729,20 @@ def _cut_owner_patch(engine, field, edited_only):
         shape = engine.scene.shape
         edits = [*map(int, field['cells']), *field['emptied']]
         key = (engine.scene, tuple(edits))
+        # The admitted patch is a function of the transport's owner ids and the
+        # edited cells alone: reuse it while both are the same (the transport
+        # object is replaced, never mutated, when the mechanics state changes).
+        memo = engine.__dict__.get('_cut_owner_patch_memo')
+        if (memo is not None and memo[0] is transport and memo[1] is transport.owner_ids and memo[2] == key
+                and not reference_paths.use_reference(PATCH_MEMO)):
+            return transport, memo[3]
         previous = getattr(engine, '_cut_transport_edits', None)
         if previous is None or previous[0] != key:
             previous = engine._cut_transport_edits = key, cKDTree(_source_indices(shape, edits))
         distance, _ = previous[1].query(_source_indices(shape, patch), p=np.inf, distance_upper_bound=1.0000001)
         patch = patch[np.isfinite(distance)]
+        patch.flags.writeable = False
+        engine.__dict__['_cut_owner_patch_memo'] = (transport, transport.owner_ids, key, patch)
     return transport, patch
 
 

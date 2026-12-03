@@ -23,6 +23,9 @@ src/resectionlab/_accel_cpp.build.json
 src/resectionlab/_world_cpp*.so
 src/resectionlab/_world_cpp*.pyd
 src/resectionlab/_world_cpp.build.json
+src/resectionlab/_contact_cpp*.so
+src/resectionlab/_contact_cpp*.pyd
+src/resectionlab/_contact_cpp.build.json
 .DS_Store
 ._*
 *.swp

@@ -1145,3 +1145,45 @@ run-to-run noise (17.59 s against 18.74 s;
 [live practice](rehearsal-performance.md#live-practice-on-a-late-real-head-state-november-30)).
 Measurements in
 [rehearsal performance](rehearsal-performance.md#stage-3-unchanged-world-scopes-journaled-rollback-and-forks-november-30).
+
+## Native flat-tip contact of removal field revision 2 (`_contact_cpp`), December 3
+
+A third optional extension, `resectionlab._contact_cpp` (`contact_native.cpp`),
+holds the contact kernels of the flat CUSA tip (removal field revision 2,
+`surgical_cusa_flat_tip`): `cylinder_gap` (distance from material ball
+centres to the exact solid cylinder), `swept_gap` (the 40-step golden-section
+search over a translation) and `contact_march` (the march in h/2 steps and
+40-step bisection of `contact_limited_pose`). Build:
+`.venv/bin/python -m resectionlab.build_contact_native` (pybind11, C++17,
+`-O3 -fno-fast-math -ffp-contract=off`; writes `_contact_cpp.build.json`;
+binary and manifest are git-ignored). It is separate from `_geometry_cpp` and
+`_world_cpp`, so their identities, build receipts and the processes that have
+them loaded are untouched by a rebuild. `surgical_contact_native` selects it;
+without the build the Python reference runs and every value is the same.
+When selected, its build identity is added to
+`surgical_world_state.strict_live_identity()` as `contactKernels` (absent
+otherwise, so an engine without the build keeps its identity).
+
+Exactness: each kernel evaluates the reference's NumPy expressions per point
+in the same order in binary64. Two NumPy orders are assumed and tested on this
+build: `(n,3) @ (3,)` equals `(d0*a0 + d1*a1) + d2*a2` and a three-term row sum
+is left to right (Accelerate on Apple silicon; `tests/test_surgical_contact_native.py::test_numpy_order_assumptions`).
+`np.maximum`/`np.minimum` keep NumPy's NaN choice; inputs outside the
+qualified domain (non-float64, non-finite, non-float scalars) take the
+reference. Reference path names: `flat-tip-native` (the kernels),
+`cut-owner-patch-memo`, `flat-tip-patch-set` and `material-contact-batch`
+(the three exact Python-side reuses below).
+
+Three Python changes ride with it, each exact by construction and selectable:
+
+* `surgical_removal_field._cut_owner_patch`: the edited cut-owner patch is a
+  function of the transport's immutable owner array and the edited cells, so
+  it is reused while both are the same objects/values (it was a cKDTree query
+  over every transport owner for each capsule).
+* `surgical_cusa_flat_tip.gather`: the transport owner set is kept while the
+  same immutable owner array is current.
+* `surgical_material_boundary.refine_contacts`: initial status only (no mask
+  arrays) for the raster candidates, and one elementwise distance test over
+  all refined sources instead of one per source.
+
+Measured in [rehearsal performance](rehearsal-performance.md#native-flat-tip-contact-and-the-revision-2-engine-step-december-3).

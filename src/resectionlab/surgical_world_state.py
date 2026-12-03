@@ -123,7 +123,20 @@ def point_triangle_contact(point, triangles, with_points):
 
 
 def strict_live_identity():
-    """Bind the selected world kernel at replay/cache boundaries."""
+    """Bind the selected world kernel at replay/cache boundaries.
+
+    When the optional flat-tip contact kernels (``_contact_cpp``) are selected
+    their build identity is bound too (key ``contactKernels``); without them
+    the identity is unchanged.
+    """
+    identity = _world_identity()
+    from . import surgical_contact_native as contact
+    if contact.module() is not None:
+        identity = {**identity, 'contactKernels': contact.strict_live_identity()}
+    return identity
+
+
+def _world_identity():
     if any(reference_paths.use_reference(path) for path in (NATIVE, RESIDENT, 'fields')):
         return {'mode': 'reference', 'selection': 'explicit'}
     if native_module() is None:
