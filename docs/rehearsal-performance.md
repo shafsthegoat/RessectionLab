@@ -2034,6 +2034,43 @@ sub-samples. The compositor samples, movie and source checksums, stills and save
 The snapshot uses production bundle `index-Bo4hEMuN.js`, checked world binary `0235ac7a4e3f…`,
 and engine implementation `4a4160138a64…`.
 
+#### Native drag completion and the oblique Frazier view, December 3
+
+At 1050 × 720 the unmodified renderer received three native mouse sequences with a
+primary-button down, coordinate-changing moves reporting `buttons=0`, and a release at
+the new endpoint. They produced zero accepted motion. With the reviewed endpoint fix,
+four viewport and two pad drags each committed one inactive motion quantum. The ±19 px
+viewport pair moved 0.375 mm each way. The larger viewport and pad pairs reached the
+0.500 mm quantum cap, with 0.708 mm and 0.191 mm remaining to their requested targets.
+The three reversals returned to the exact opening tip coordinates and camera. The six
+delivered pointer releases reached the engine in 113–236 ms and a matching GPU fence in
+138–559 ms.
+
+At 1440 × 900 the native app opened the exact Law 3 pre-grip at action 285, and the
+operator made two stationary **G** acquisitions and releases. No accepted tip translation
+occurred in either held loop. After ordinary **Activate tool**, the checked **Move tool**
+step at action 303 translated the tip +0.250079 mm in R. An exact replay of all 20 accepted
+states found 0.462 and 0.476 mm of movement in held owners 1903730 and 1903897. The modeled
+reaction reached 0.01790 N. **Release tool** neutralized both contacts and left 0.0083 and
+0.0086 mm of residual owner displacement at the stationary pose. Checked withdrawal
+traveled 50 mm and ended with both hands out at action 305, with the opening injury and
+removal ledgers unchanged. The ordinary move took 2,461 ms to return and 2,913 ms to its
+matching GPU fence. The native first-input recording covers the first **G** release at
+action 288. Subsequent actions have input, acceptance and publication receipts.
+
+The paired continuous checks repeated the same Law 3 sequence in the fixed 32°/105°
+microscope view selected by the supported-wall visibility comparison. The film at each
+size shows the displaced cavity rim during a 0.50 mm draw. Each 30.000-second delivery
+matches the first 900 decoded frames of its full capture, with checked withdrawal at
+26.15 and 25.92 seconds. The 1440 × 900 and 1050 × 720 moving-grip intervals had 5.01 and
+4.70 completed GPU frames/s, 7.80 and 7.95 world updates/s, and 0.195× and 0.199× simulation
+speed. All seven streamed states were fenced at both sizes. The new view improves tissue
+visibility and the motion still misses the real-time gates.
+
+The archived matches, local inputs, movie source frames and saved checkpoints are in
+`qc/engine-continuation-20261203/live-native-candidate/pointer-completion-native-review/`
+and `integrated-law3-oblique/` on the [owner drive](local-storage-ledger.md).
+
 #### Matched quiet live performance with the combined build, December 3
 
 The comparison reused the registered action 274 CUSA checkpoint, the same 12 mm microscope
@@ -2199,13 +2236,7 @@ The synchronized native events, engine actions and GPU receipts are under
 `qc/engine-continuation-20261203/live-native-candidate/latest-native-compact-275-296/`
 on the [owner drive](local-storage-ledger.md).
 
-The operator repeated the first three drags from the same checkpoint on the corrected build,
-then reversed each using the same surface. Each release produced one inactive accepted move
-of 0.375–0.500 mm. Six moves returned the tip to its exact initial RAS coordinates. The camera
-stayed fixed. Release to dispatch took at most 1.1 ms. The first move reached the matching GPU
-display in 559 ms and the other five took 138–284 ms. This fixes the dropped gestures while
-leaving the interactive latency target open. The native events and checked poses are in
-`qc/engine-continuation-20261203/live-native-candidate/pointer-completion-native-review/`.
+The [native drag retest and Frazier measurements](#native-drag-completion-and-the-oblique-frazier-view-december-3) cover the corrected controls on this checkpoint.
 
 ### EDEN1277 operative material queries on November 28
 
