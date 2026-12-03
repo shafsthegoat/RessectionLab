@@ -620,7 +620,7 @@ def write_table(result):
                      f"{t['unionInsideLesionMm3']:,.0f} / {t['unionOutsideLesionMm3']:,.0f} | "
                      f"{f(row['wall'].get('unseeableFraction'), 2)} | {f(max(pools) if pools else None, 2)} | "
                      f"{f(row['nearestVesselEstimateToCavityMm'], 1)} | "
-                     f"{'yes: ' + '; '.join(row.get('whyChoose', [])) if row['pareto'] else ''} |")
+                     f"{('yes: ' + ('; '.join(row.get('whyChoose', [])) or 'a trade-off, near best on no single objective')) if row['pareto'] else ''} |")
     lines += ['', '## Pareto rows refined: operator models, head positions and privileged sensitivity', '',
               '| Id | Indep. 45° | Operator v2 (indep. 42°) | Operator v1 (pivot fan) | Reach by position min–max | '
               'Pool reached by position | True lesion removed, median (worst) | Tract outside removed, median (worst) |',

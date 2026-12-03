@@ -1020,23 +1020,37 @@ class Aspirator:
             # Retrace with the tip running, at the sparing amplitude where the line passes a vessel estimate.
             back_points = [np.asarray(item['position']) for item in back]
             flags = [self.plan.vessel_near(point) for point in back_points]
+            # Operator v2: a tip that cannot retrace at the vessel-sparing amplitude is not dwelled at that
+            # amplitude (no tissue yields to it, so the recorded exit dwell never ends); aspiration is stopped
+            # and the aspirator withdrawn idle along its line, any new tip contact recorded by the engine.
+            v2 = getattr(self.plan, 'strategy', None) == STRATEGY_V2
             index = 0
             while index < len(back):
                 end_group = index
                 while end_group < len(back) and flags[end_group] == flags[index]:
                     end_group += 1
                 params = _aspirator_settings(self.live, .4) if flags[index] else self.params
-                _active(self.hand, 'Retrace the line to above the cortex with the tip running'
-                        + (' at sparing amplitude' if flags[index] else ''),
-                        [pose(self.hand.slot['position'], self.hand.slot['quaternion'])] + back[index:end_group],
-                        [0.] * (end_group - index + 1), params, self.counts, max_seconds=25., max_poses=40,
-                        entering=False)
+                got = _active(self.hand, 'Retrace the line to above the cortex with the tip running'
+                              + (' at sparing amplitude' if flags[index] else ''),
+                              [pose(self.hand.slot['position'], self.hand.slot['quaternion'])] + back[index:end_group],
+                              [0.] * (end_group - index + 1), params, self.counts, max_seconds=25., max_poses=40,
+                              entering=v2 and flags[index])
+                if v2 and flags[index] and got < end_group - index + 1:
+                    stalled = {'tipMm': np.round(self.hand.slot['position'], 2).tolist(),
+                               'actionNumber': self.live.rows[-1]['index']}
+                    self.leave('Stop aspiration and withdraw the aspirator idle along the line: the tip did not '
+                               'retrace at the vessel-sparing amplitude')
+                    self.retrace_stalls = getattr(self, 'retrace_stalls', []) + [stalled]
+                    break
                 index = end_group
             self._vessel_injured(first)
         after = self.live.view['metrics']
         entry = {'line': {k: row[k] for k in ('tiltDeg', 'azimuthRad', 'endS') if k in row}, 'status': 'worked',
                  'reachedPoses': int(reached), 'plannedPoses': len(poses) + 1,
                  'tipDepthTableMm': float(tip[2]), 'tipMm': tip.tolist(), 'actionNumber': self.live.rows[-1]['index']}
+        if self.mounted is None and getattr(self, 'retrace_stalls', None) and \
+                self.retrace_stalls[-1]['actionNumber'] >= first:
+            entry['retraceStalledWithdrawnIdle'] = self.retrace_stalls[-1]
         self.log.append(entry)
         return entry
 
@@ -2678,6 +2692,33 @@ def work_line_v2(live, right, plan, aspirator, state, row, number, label):
     return line
 
 
+def _past_wall_deadline(live):
+    from time import perf_counter
+    deadline = getattr(live, 'wall_deadline', None)
+    return deadline is not None and perf_counter() > deadline
+
+
+def _plain(value):
+    """A selected line as JSON (numpy arrays and scalars to lists and floats)."""
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, np.ndarray)):
+        return [_plain(v) for v in value]
+    if isinstance(value, np.generic):
+        return value.item()
+    return value
+
+
+def pause_between_lines(live, state, aspirator, number, part, remaining):
+    """Stop a chunk between two lines of a stage: the aspirator leaves, the lines still to work are saved
+    with the state in a checkpoint, and the next chunk resumes them unchanged (no reselection)."""
+    aspirator.leave('Withdraw the aspirator along the line at a chunk boundary')
+    state['pendingLines'] = {'stage': number, 'part': part, 'rows': _plain(remaining)}
+    _save_state(live, state, aspirator)
+    live.save(f'resection-stage-{number}-part-{part}')
+    raise WallBudgetSpent(f'between lines of extent stage {number} at action {live.rows[-1]["index"]}')
+
+
 def extent_stages_v2(live, left, right, plan, aspirator, state):
     """Extent stages of operator v2: independent lines, probe before tract-adjacent wall, local closure.
 
@@ -2694,14 +2735,24 @@ def extent_stages_v2(live, left, right, plan, aspirator, state):
         progress = stage_progress(state, number)
         if progress == 'completed':
             continue
+        pending = state.get('pendingLines')
+        if pending is not None and pending['stage'] == number:
+            progress = 'lines-pending'
         check_wall_budget(live, f'extent stage {number}')
         began = {'stage': number, 'resumedFrom': progress, 'firstAction': live.rows[-1]['index'] + 1,
                  'startSimulatedSeconds': live.view['metrics']['elapsedSeconds'], '_wall': perf_counter()}
+        if progress in ('not-started', 'lines-pending'):
+            if progress == 'lines-pending':
+                rows, part = pending['rows'], pending['part'] + 1
+                state.pop('pendingLines')
+            else:
+                select_began = perf_counter()
+                rows, refused, counts = select_lines_v2(plan, aspirator, state)
+                state.setdefault('lineRefusals', []).append(
+                    {'stage': number, 'counts': counts, 'lines': refused,
+                     'selectionWallSeconds': round(perf_counter() - select_began, 1)})
+                part = 1
         if progress == 'not-started':
-            select_began = perf_counter()
-            rows, refused, counts = select_lines_v2(plan, aspirator, state)
-            state.setdefault('lineRefusals', []).append({'stage': number, 'counts': counts, 'lines': refused,
-                                                         'selectionWallSeconds': round(perf_counter() - select_began, 1)})
             if not rows:
                 if all_remaining_in_closed_patches(plan, aspirator, state['closedPatches']):
                     return ('functional-risk', f'Stage {number}: every remaining reachable target lies inside a wall '
@@ -2710,12 +2761,15 @@ def extent_stages_v2(live, left, right, plan, aspirator, state):
                         f'corticotomy opens at least {EXTENT_MIN_GAIN_MM3:g} mm3 of the planned extent outside closed '
                         f'wall patches ({len(refused)} lines refused, {counts["noAdmissibleLine"]} targets without an '
                         'admissible line); the rest is beyond straight-tool access.')
+        if progress in ('not-started', 'lines-pending'):
             if max(row['tiltDeg'] for row in rows) > ASSISTANT_CLEAR_TILT_DEG:
                 park_assistant_far(live, left, aspirator=aspirator)
-            worked = []
-            for row in rows:
+            worked = [line for line in state['lines'] if line.get('stage') == number]
+            for position, row in enumerate(rows):
                 if getattr(aspirator, 'vessel_injury', None) is not None:
                     break
+                if position and _past_wall_deadline(live):
+                    pause_between_lines(live, state, aspirator, number, part, rows[position:])
                 line = work_line_v2(live, right, plan, aspirator, state, row, number,
                                     f'Debulk the planned extent on an independent line, stage {number}')
                 if line is not None:

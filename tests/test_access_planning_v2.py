@@ -262,3 +262,22 @@ def test_every_remaining_target_inside_closed_patches_is_a_functional_risk_stop(
     centre = {'pointMm': [0.5, 0.5, -5.5]}
     assert op.all_remaining_in_closed_patches(plan, aspirator, [centre])
     assert not op.all_remaining_in_closed_patches(plan, aspirator, [{'pointMm': [9., 9., -12.]}])
+
+
+def test_a_chunk_pauses_between_lines_with_the_unworked_lines_saved_for_the_next_chunk():
+    saved, left = [], []
+    live = SimpleNamespace(rows=[{'index': 812}], save=saved.append)
+    aspirator = SimpleNamespace(leave=left.append, crossings=[], skipped=[], unreachable={}, swept_lines=set(),
+                                lines=[])
+    state = {'lines': []}
+    remaining = [{'direction': np.array([0., 0., -1.]), 'origin': np.array([1., 2., 3.]), 'gainMm3': np.float64(40.)}]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(op, 'unreachable_registry', lambda a: {})
+        patch.setattr(op, 'swept_line_registry', lambda a: set())
+        with pytest.raises(op.WallBudgetSpent, match='between lines of extent stage 4 at action 812'):
+            op.pause_between_lines(live, state, aspirator, 4, 2, remaining)
+    assert left and saved == ['resection-stage-4-part-2']
+    pending = live.rows[-1]['resectionState']['pendingLines']
+    assert pending == {'stage': 4, 'part': 2,
+                       'rows': [{'direction': [0., 0., -1.], 'origin': [1., 2., 3.], 'gainMm3': 40.}]}
+    assert type(pending['rows'][0]['gainMm3']) is float
