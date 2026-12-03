@@ -13,7 +13,7 @@ from resectionlab import surgical_mechanics_coupling as seam
 from resectionlab import surgical_tissue_mechanics_v3 as hex3
 from resectionlab import surgical_tissue_mechanics_v4 as hex4
 from resectionlab.surgical_engine import SurgicalEngine
-from tests.test_surgical_suction_traction import engage, pull, scene
+from tests.test_surgical_suction_traction import engage, pose, pull, scene
 
 MU = 600e-6
 
@@ -240,6 +240,36 @@ def test_suction_grip_draw_release_is_supported_not_clamped_and_replays():
                   {'slot': 'left', 'operation': 'inspect', 'duration': .6}])
     assert engine.metrics()['brainMaxDisplacementMm'] < peak / 4.
     assert not engine.state['holds']
+
+
+def test_revision4_replaces_a_resting_revision3_patch_only_at_rest():
+    engine = SurgicalEngine(scene())
+    assert engine.step({'slot': 'left', 'operation': 'configure', 'clockRevision': 1, 'steppingRevision': 2,
+                        'worldClockHz': 20, 'tissueMechanics': hex3.default_declaration([14., 14., 8.], half_width_mm=4.)}
+                       )['status'] == 'accepted'
+    _run(engine, engage())
+    upgrade = {'slot': 'left', 'operation': 'configure',
+               'tissueMechanics': hex4.default_declaration([14., 14., 8.], half_width_mm=4.)}
+    before = engine.state_id
+    assert engine.step(upgrade)['reasonCode'] == 'WITHDRAW_BOTH_TOOLS_BEFORE_SETUP' and engine.state_id == before
+    _run(engine, [{'slot': 'left', 'operation': 'deactivate', 'duration': .1},
+                  {'slot': 'left', 'operation': 'withdraw', 'duration': .1, 'pose': pose([14, 14, 1])},
+                  {'slot': 'left', 'operation': 'inspect', 'duration': .3}])
+    dropped = max(np.linalg.norm(v) for v in engine.state['deformation'].values())
+    assert dropped > 0.
+    result = engine.step(upgrade)
+    assert result['status'] == 'accepted', result.get('reason')
+    state = engine.state[hex4.FIELD]
+    assert state['declaration']['revision'] == 4 and state['upgradedFrom']['revision'] == 3
+    assert state['upgradedFrom']['droppedMaxDisplacementMm'] == pytest.approx(dropped)
+    assert not engine.state['deformation']
+    # The contact calibration is stored with the declaration, so no tick computes it.
+    distances, values = hex4.surface_green(.495)
+    assert state['material']['surfaceGreen'] == [distances.tolist(), values.tolist()]
+    assert engine.step(upgrade)['reasonCode'] == 'TISSUE_MECHANICS_ALREADY_CONFIGURED'
+    _run(engine, [{'slot': 'left', 'operation': 'inspect', 'duration': .2}])
+    restored = SurgicalEngine.restore(engine.scene, json.loads(json.dumps(engine.snapshot())))
+    assert restored.state_id == engine.state_id
 
 
 def test_deformation_is_owned_only_inside_the_patch():

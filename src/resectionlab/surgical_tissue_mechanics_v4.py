@@ -140,18 +140,45 @@ def _validate(engine, payload):
     return v3._frame(engine, frame_payload)
 
 
+def _revision3_upgrade(engine):
+    """The revision-3 patch a revision-4 declaration may replace, or None.
+
+    Allowed only at rest (the engine already requires both tools withdrawn and
+    no holds): revision 3 owns every published ``deformation`` entry and the
+    lattice carries no velocity. Its local displacement (posture weight counted
+    a second time, Maxwell memory) is dropped; posture stays in the brain-shift
+    map. The dropped amount is recorded in the new state.
+    """
+    held = engine.state.get(FIELD)
+    if held is None:
+        return None
+    if held['declaration'].get('revision') != v3.REVISION:
+        raise ValueError('TISSUE_MECHANICS_ALREADY_CONFIGURED')
+    if engine.state['holds'] or engine.state['deformationModel']['velocities']:
+        raise ValueError('TISSUE_MECHANICS_REQUIRES_QUIESCENT_LATTICE')
+    origin = np.asarray(held['originIndex']); s = held['declaration']['cellsPerElement']
+    hi = origin + s * np.asarray(held['elementCounts'])
+    deformation = engine.state.get('deformation') or {}
+    cells = np.fromiter((int(k) for k in deformation), np.int64, len(deformation))
+    ijk = np.column_stack(np.unravel_index(cells, engine.scene.shape)) if len(cells) else np.zeros((0, 3), np.int64)
+    if not np.all((ijk >= origin) & (ijk < hi)):
+        raise ValueError('TISSUE_MECHANICS_REQUIRES_QUIESCENT_LATTICE')
+    dropped = max((math.sqrt(sum(x * x for x in v)) for v in deformation.values()), default=0.)
+    return {'revision': v3.REVISION, 'declaration': copy.deepcopy(held['declaration']),
+            'droppedCells': len(deformation), 'droppedMaxDisplacementMm': float(dropped)}
+
+
 def configure(engine, payload):
     from . import surgical_world_clock as clock
 
-    if FIELD in engine.state:
-        raise ValueError('TISSUE_MECHANICS_ALREADY_CONFIGURED')
+    upgrade = _revision3_upgrade(engine)
     if not clock.enabled(engine):
         raise ValueError('TISSUE_MECHANICS_REQUIRES_STEPPING_REVISION_2')
     if not 10 <= engine.state[clock.FIELD]['rateHz'] <= 100:
         raise ValueError('TISSUE_MECHANICS_REQUIRES_10_TO_100_HZ_WORLD_CLOCK')
     if any(name in engine.scene.properties for name in ('brainContinuumV1', 'gliomaMaterialsV1', 'mechanicalExposureV1')):
         raise ValueError('TISSUE_MECHANICS_REQUIRES_COMPATIBLE_BRAIN_PROFILE')
-    if engine.state.get('deformation') or engine.state['deformationModel']['velocities']:
+    if upgrade is None and (engine.state.get('deformation') or engine.state['deformationModel']['velocities']):
         raise ValueError('TISSUE_MECHANICS_REQUIRES_QUIESCENT_LATTICE')
     origin, blocks, s = _validate(engine, payload)
     if 'frazierContactRevision' in payload:
@@ -165,14 +192,28 @@ def configure(engine, payload):
         field = removal.state(engine)
         if field is None:
             raise ValueError('CUT_BOUNDARY_TRANSPORT_REQUIRES_REMOVAL_FIELD')
-        if field['removedSubSamples']:
+        # A transport already declared under revision 3 has bound every carved sub-sample.
+        carried = upgrade is not None and upgrade['declaration'].get('cutBoundaryRevision') == payload['cutBoundaryRevision']
+        if field['removedSubSamples'] and not carried:
             raise ValueError('CUT_BOUNDARY_TRANSPORT_REQUIRES_UNCARVED_REMOVAL_FIELD')
+    if upgrade is not None:
+        for key in [k for k in engine.__dict__ if k.startswith(('_tissue_v3', '_tissue_v4', '_cut_boundary_transport'))]:
+            del engine.__dict__[key]
+        engine.state['deformation'] = {}
     engine.state[FIELD] = initial_state(payload, origin, blocks)
+    if upgrade is not None:
+        engine.state[FIELD]['upgradedFrom'] = upgrade
+    # The tip-contact calibration depends only on the Poisson ratio; keep it in the state so that
+    # no live tick (nor the first tick after reopening) has to compute it.
+    distances, values = surface_green(engine.state[FIELD]['material']['poissonRatio'])
+    engine.state[FIELD]['material']['surfaceGreen'] = [distances.tolist(), values.tolist()]
     model, data = build(engine)
     if not len(model.elements):
         raise ValueError('TISSUE_MECHANICS_DOMAIN_HAS_NO_RETAINED_TISSUE')
     return {'kind': 'tissue_mechanics_enabled', 'revision': REVISION, 'retainedElements': len(model.elements),
             'supportedNodes': int((data['robinMuArea'] > 0).sum()), 'sourceCells': len(data['cells']),
+            **({'upgradedFromRevision': 3, 'droppedMaxDisplacementMm': upgrade['droppedMaxDisplacementMm']}
+               if upgrade is not None else {}),
             **{key: payload[key] for key in ('cutBoundaryRevision', 'frazierContactRevision', 'passiveContactRevision')
                if key in payload}}
 
@@ -260,6 +301,9 @@ def build(engine):
     holes = (() if field is None else tuple(sorted((int(c), tuple(words)) for c, words in field['cells'].items()
                                                  if int(c) in offsets and int(c) not in omitted)))
     law = engine.state[FIELD]['material']
+    if 'surfaceGreen' in law:
+        _surface_green_cache.setdefault(round(float(law['poissonRatio']), 9),
+                                        (np.asarray(law['surfaceGreen'][0], float), np.asarray(law['surfaceGreen'][1], float)))
     key = (omitted, cuts, n, holes, json.dumps(law, sort_keys=True), host_cells)
     previous = engine.__dict__.get('_tissue_v4_model')
     if previous is not None and previous[0] is box and previous[1] == key:
