@@ -382,20 +382,21 @@ test('transfer descriptors and cross-array checks refuse inconsistent assets', (
 test('ordinary stock exterior preserves native gaps and requires checked host departure to omit a detached estimate',()=>{
   const grid={shape,affine:[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]};
   const digest='a'.repeat(64),sourcePoints=[2,4,6,8,10].map(x=>[x,6,6]);
-  const sourceCells=sourcePoints.map(([x,y,z])=>id(x,y,z)),host=id(9,6,7);
+  const sourceCells=sourcePoints.map(([x,y,z])=>id(x,y,z)),host=id(9,6,7),wallOwner=id(3,6,7);
   const vertices=[2,3.5,4.5,5.5,8,10].flatMap(x=>[[x,5.5,7],[x,6.5,7]]);
   const indices=Uint32Array.from([0,2,1,1,2,3,2,4,3,3,4,5,4,6,5,5,6,7,8,10,9,9,10,11]);
   const vessels={centrelinePoints:Float32Array.from(sourcePoints.flat()),centrelineSha256:digest,
     centrelineOffsets:Uint32Array.from([0,5]),centrelineRadii:new Float32Array(5).fill(1),
     segmentKind:new Uint8Array(1),segmentInsideBox:Uint8Array.from([1]),
     wallPositions:Float32Array.from(vertices.flat()),wallNormals:Float32Array.from(Array(12).fill([0,0,1]).flat()),
-    wallTriangles:indices,wallSegment:new Uint32Array(12),wallCells:new Int32Array(12).fill(sourceCells[0]).fill(host,8)};
+    wallTriangles:indices,wallSegment:new Uint32Array(12),wallCells:new Int32Array(12).fill(wallOwner).fill(host,8)};
   const layer='Angiographic estimate',regions=[{id:4,name:layer,material:'vessel'},{id:5,name:'Assumed dura',material:'dura'}];
   const scene=new OperativeSourceScene({assetName:'coverage-gap.npz',grid,vessels,tracts:[],surfaces:new Map(),outlines:{},loadMs:0},
     [{name:layer,displayKind:'vessel'}],[0,0,1],()=>new THREE.MeshStandardMaterial({side:THREE.DoubleSide}));
   const owner=new Uint16Array(shape[0]*shape[1]*shape[2]);
   for(const cell of sourceCells)owner[cell]=4;
   owner[host]=5;
+  owner[wallOwner]=4;
   scene.setOwner(owner,regions);
   const row={id:'transition',sourcePathIndex:0,pointsRasMm:sourcePoints.map(([x,y,z])=>[x,y+.25,z+.75]),
     lumenRadiiMm:[.6,.6,.6,.6,.6],wallThicknessMm:.15,sourceCells:[sourceCells[0],sourceCells[1],null,null,null],
@@ -404,7 +405,12 @@ test('ordinary stock exterior preserves native gaps and requires checked host de
     sourceCentrelineSha256:digest,coverage:{sourcePaths:1,boundPaths:1,excludedPaths:0},segments:[segment]}});
   const showOrdinary=(ordinary)=>scene.appearance(()=>true,()=>{},false,[],ordinary);
   const mesh=(kind)=>scene.group.getObjectByName(`operative-vessel-${kind}:transition`);
-  update(row);showOrdinary(true);
+  update(row,[wallOwner]);showOrdinary(true);
+  const outerRay=new THREE.Raycaster(new THREE.Vector3(3,6.25,12),new THREE.Vector3(0,0,-1));
+  const removedHit=outerRay.intersectObject(mesh('source-exterior'))[0];
+  assert(removedHit);
+  assert.equal(scene.resolve(removedHit,()=>[3,6,7]),null);
+  update(row); // Seek to a state where the native wall owner exists; the centreline is identical.
   const exterior=mesh('source-exterior');
   assert(exterior);
   assert.equal(mesh('lumen'),undefined);
@@ -416,7 +422,7 @@ test('ordinary stock exterior preserves native gaps and requires checked host de
   const known=ray(3),transition=ray(4.15),unresolved=ray(5.2),island=ray(9);
   for(const hit of [known,transition,unresolved,island])assert.equal(hit?.point.z,7.75);
   assert.equal(ray(7),undefined,'the detached source-only island remains separated');
-  assert.equal(scene.resolve(known,()=>[2,6,6]).cell,sourceCells[0]);
+  assert.equal(scene.resolve(known,()=>[3,6,7])?.cell,wallOwner);
   assert.equal(scene.resolve(transition,()=>[2,6,6]),null);
   assert.equal(scene.resolve(unresolved,()=>[2,6,6]),null);
   assert.equal(scene.resolve(island,()=>[2,6,6]),null);
@@ -438,7 +444,7 @@ test('ordinary stock exterior preserves native gaps and requires checked host de
   assert(ray(9),'preview transport preserves the exact source estimate');
   scene.syncSourceVacancy(moved);
   assert.equal(ray(9),undefined);
-  assert.equal(scene.resolve(ray(3),()=>[2,6,6]).cell,sourceCells[0]);
+  assert.equal(scene.resolve(ray(3),()=>[3,6,7]).cell,wallOwner);
   assert.equal(scene.summary().vesselLumenCoverage.vacatedSourceEstimateComponents,1);
   assert.equal(exterior.geometry.userData.acceptedLiningTriangles>0,true);
   const stock=scene.group.getObjectByName('source-vessels:unknown');

@@ -216,6 +216,15 @@ test('a source surface is discarded only over current vacancy beside removed tis
   scene.vacancyEnabled = true;
   scene.syncSourceVacancy(view);
   assert.deepEqual(seen(), [[0, 1, 0, 1], [0, 1, 0, 1]]);
+  // These two removed sets used to share the size and both integer checksums.
+  // The accepted vacancy runs are identical, but the rest-space gates are different.
+  for (const [name, xs] of [['first', [1, 7]], ['second', [3, 5]]]) {
+    const next = {...view, stateId: name, removed: xs.map(x => index(x, 2, 4)),
+      sourceVacancyV1: {...packet, stateId: name}};
+    scene.update(next);
+    scene.syncSourceVacancy(next);
+    assert.equal(scene.vacancy.removed([1, 2, 4], [1, 2, 4]), name === 'first');
+  }
   const intact = {...view, stateId: 'before', removed: [], sourceVacancyV1: undefined};
   scene.update(intact);
   scene.syncSourceVacancy(intact);

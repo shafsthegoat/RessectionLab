@@ -689,13 +689,6 @@ export function tileTriangles(positions: Float32Array, triangles: Uint32Array, s
 
 /** Hidden verification A/B switch: `localStorage['rl.removalFieldWall'] = 'off'` draws a removal-field state
  * with the legacy whole-cell wall (read when a state is installed; survives a studio reload). */
-/** Order-independent checksum of a cell set (with its size, a change detector for display caches). */
-export function removedChecksum(cells: Iterable<number>) {
-  let a = 0, b = 0;
-  for (const c of cells) { a = (a + c) % 2147483647; b = (b + Math.imul(c, 2654435761) >>> 0) % 2147483647; }
-  return a + ':' + b;
-}
-
 export function removalFieldWallEnabled() {
   try { return globalThis.localStorage?.getItem('rl.removalFieldWall') !== 'off'; } catch { return true; }
 }
@@ -757,6 +750,7 @@ export class OperativeSourceScene {
   private vesselEstimateEvidence?:{view:SurgicalView; vacancy:DecodedVacancy|null};
   private vesselHostDeparture?:{removed:SurgicalView['removed']; moved:SurgicalView['moved']; cells:Set<number>};
   private sourceVesselFaces?:Map<number,number[]>;
+  private readonly sourceWallOwners = new Map<number, number[]>();
   private vesselDeclaration?:SurgicalView['vesselLumenV1'];
   private ordinaryVesselExterior=false;
   private lumenKey='';
@@ -780,8 +774,8 @@ export class OperativeSourceScene {
   /** Drawn tissue surfaces subject to the engine's vacancy (brain, tumour and the dura sheet). */
   private readonly vacancyBound: THREE.Mesh[] = [];
   readonly vacancy = new VacancyClip();
-  private vacancyKey?: {decoded: DecodedVacancy | null; owner?: Uint16Array; content?: string};
-  private admitted?: {removedKey: string; owner?: Uint16Array; exposure: unknown; lumen: unknown; ordinary: unknown};
+  private vacancyKey?: {decoded: DecodedVacancy | null; owner?: Uint16Array; removed: ReadonlySet<number>; fieldWall: boolean; content: string};
+  private admitted?: {owner?: Uint16Array; exposure: unknown; lumen: unknown; ordinary: unknown};
   private decodedVacancy?: {packet: SourceVacancyPacket | undefined; value: DecodedVacancy | null};
   /** Verification switch: withhold faces over vacancy (default) or draw every face the clip leaves. */
   vacancyEnabled = true;
@@ -1095,13 +1089,15 @@ export class OperativeSourceScene {
     this.vesselEstimateEvidence=acceptedView&&view?{view,vacancy}:undefined;
     this.syncVacatedVesselEstimates();
     if (!this.vacancyBound.length) return;
-    // The decoded vacancy is bound to one state id, which also fixes the removed set and the owner grid.
-    if (this.vacancyKey && this.vacancyKey.decoded === vacancy && this.vacancyKey.owner === this.owner) return;
     // A new state id with the same vacant runs and the same removed cells draws the same fields: keep them
     // (a held tool move used to rebuild both fields on every engine state).
-    const content = vacancy ? [supplied!.vacantRunsLE128, ...supplied!.low, ...supplied!.shape, this.removedSourceCells.size, removedChecksum(this.removedSourceCells), !!this.fieldWall].join('|') : '';
-    if (vacancy && this.vacancyKey?.content === content && this.vacancyKey.owner === this.owner) { this.vacancyKey = {decoded: vacancy, owner: this.owner, content}; return; }
-    this.vacancyKey = {decoded: vacancy, owner: this.owner, content};
+    const previous = this.vacancyKey;
+    const compatible = previous && previous.owner === this.owner && previous.removed === this.removedSourceCells &&
+      previous.fieldWall === !!this.fieldWall;
+    if (compatible && previous.decoded === vacancy) return;
+    const content = vacancy ? [supplied!.vacantRunsLE128, ...supplied!.low, ...supplied!.shape].join('|') : '';
+    this.vacancyKey = {decoded: vacancy, owner: this.owner, removed: this.removedSourceCells, fieldWall: !!this.fieldWall, content};
+    if (compatible && previous.content === content) return;
     if (!vacancy) return this.vacancy.set(null);
     // Vacated cells only: empty now but tissue at rest. A cell the grid holds as CSF or air at rest is
     // not a removal, so a pial surface over a sulcus never opens.
@@ -1432,13 +1428,14 @@ export class OperativeSourceScene {
     this.updateSharedPia((view as SurgicalView & {sourcePialBoundaryV1?: SourcePialBoundaryView}).sourcePialBoundaryV1);
     const exposure = view.operativeExposureV1;
     const removed = new Set(view.removed);
-    this.removedSourceCells = removed;
+    const sameCells = removed.size === this.removedSourceCells.size && view.removed.every(cell => this.removedSourceCells.has(cell));
+    if (!sameCells) this.removedSourceCells = removed;
     // Incremental admission: a layer whose inputs are the same objects as at the last update (the bridge's
     // field-level delta keeps unchanged view fields identical) and whose removed cells are unchanged is not
     // touched. Without that identity every layer runs its own cheaper content check, as before.
-    const removedKey = removed.size + ':' + removedChecksum(removed), last = this.admitted;
-    const sameRemoved = last?.removedKey === removedKey && last.owner === this.owner;
-    this.admitted = {removedKey, owner: this.owner, exposure, lumen: view.vesselLumenV1, ordinary: this.ordinaryVesselExterior};
+    const last = this.admitted;
+    const sameRemoved = !!last && sameCells && last.owner === this.owner;
+    this.admitted = {owner: this.owner, exposure, lumen: view.vesselLumenV1, ordinary: this.ordinaryVesselExterior};
     const exposureSame = sameRemoved && !!exposure && last?.exposure === exposure && unchangedFields(view, ['operativeExposureV1']);
     if (exposure && !exposureSame) for (const name of ['scalp', 'bone', 'dura'] as const) {
       const body = exposure.bodies[name];
@@ -1559,8 +1556,20 @@ export class OperativeSourceScene {
     }
     const shapeKeys=new Map([...paths].map(([index,row])=>[index,JSON.stringify([row.pointsRasMm,row.lumenRadiiMm,
       row.wallThicknessMm,row.cut,row.unsupportedSpans,row.unresolvedSourceSpans,row.localizedEndClippingRevision])]));
-    const pieceKeys=new Map([...paths].map(([index,{id,sourceCells,lateralBreach:b}])=>
-      [index,JSON.stringify([id,shapeKeys.get(index),sourceCells,b&&[b.station,b.sourceCell,b.innerRasMm,b.outerRasMm,b.openingRadiusMm]])]));
+    const pieceKeys=new Map([...paths].map(([index,{id,sourceCells,lateralBreach:b}])=>{
+      // The signed source exterior has its own wall owners, independent of the lumen stations.
+      let excluded: number[] | undefined;
+      if (exteriorPaths.has(index)) {
+        let owners = this.sourceWallOwners.get(index);
+        if (!owners) {
+          const faces = this.vesselFacesByPath(asset).get(index)!;
+          owners = [...new Set(faces.map(vertex => asset.wallCells[vertex]))].filter(cell => cell >= 0);
+          this.sourceWallOwners.set(index, owners);
+        }
+        excluded = owners.filter(cell => wallOwner(cell) === null);
+      }
+      return [index,JSON.stringify([id,shapeKeys.get(index),sourceCells,excluded,b&&[b.station,b.sourceCell,b.innerRasMm,b.outerRasMm,b.openingRadiusMm]])] as const;
+    }));
     const spanMask=(rows:Map<number,Set<number>>)=>[...rows].sort(([a],[b])=>a-b).map(([index,spans])=>[index,[...spans]]);
     const maskKey=JSON.stringify([[...replacedPaths].sort((a,b)=>a-b),[...lostPaths].sort((a,b)=>a-b),
       spanMask(suppressedSpans),spanMask(unresolvedSpans),[...exteriorPaths].sort((a,b)=>a-b)]);
