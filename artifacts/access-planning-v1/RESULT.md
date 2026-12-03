@@ -421,6 +421,62 @@ overlap. This provides eligible proposals for an engine stage, with
 the actual working reach and review still to be measured. The stock
 selection is in `stage3-read-only-candidates.json` under the C01 arm.
 
+## Separate cortical portal within the saved opening
+
+The exploratory C01 stage-3 continuation saved first CUSA contact at
+action 578 (`sha256:26a3c7035c46aa98acd5175ce1a42c64e582f4f3a860d99d0f99e9015d355450`).
+The remaining log ends at action 652 during treatment, before field
+control or stage review. Action 572 remains the last reviewed and
+replayed checkpoint for that arm.
+
+`scripts/plan_host_access.py compare-portals CHECKPOINT --output DIR`
+compares the stock staged portal with one separate cortical entry within
+the existing bone and dural opening. Each accepted checkpoint supplied an
+opening inspection on a disposable preview. The screen combined those
+visible columns with the registered preoperative estimates and retained
+the recorded tract-stop sectors around the original pivot. A separate
+portal had to leave the old swept lip intact. It used the original
+navigation allowance, working-line checks and depth ceiling. The screen
+compared the 0°, 12° and 24° initial-opening directions with additional
+35° and 42° tilts inside the staged tool envelope. The full straight CUSA
+assembly sweep checked modeled clearance for entry and withdrawal. The
+screen charged estimated non-target volume across the entire new track,
+including overburden.
+An alternate had to add at least 12 mm³ outside the stock proposal union
+and more than twice its new non-target volume to qualify for a guarded
+trial with fresh local mapping and navigation.
+
+| Saved field and angle group | Separate visible cortical columns | Alternate lines sampled | Estimated inset before ceiling | First estimated inset beyond ceiling, within 45 mm | Alternate lines qualifying |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CTRL_1686 C01, action 572, initial angles | 68 | 1,156 | 424 | 42 | 0 |
+| CTRL_1686 C01, wider angles | 68 | 1,088 | 340 | 6 | 0 |
+| CTRL_1277 run 11, action 1753, initial angles | 80 | 1,360 | 651 | 151 | 0 |
+| CTRL_1277 run 11, wider angles | 80 | 1,280 | 381 | 2 | 0 |
+
+Seven of 18 CTRL_1686 stock proposals were excluded by the full straight
+assembly estimate. The remaining 11 had a combined estimated sweep of
+1,715 mm³ of planned target and 98 mm³ of non-target tissue, counting
+overlap once. CTRL_1277 again had no stock line meeting the minimum gain
+through the 11.5 mm entry zone.
+
+On CTRL_1686, estimated tract clearance rejected 763 of the 764 alternate
+lines with nominal target inset before the ceiling. Four lines passed
+the pre-lesion structure check. Three of those
+still failed the superficial-rim fallback at the tract buffer before its
+buffered interior. The remaining line never fit the buffered tip inside
+the contiguous contour. On CTRL_1277, all 1,032 lines with nominal inset
+before the ceiling stopped before the contoured lesion. Estimated tracts
+were the first blocker on 837 lines and estimated vessels on 195.
+Across both hosts, nominal inset beyond the ceiling was an estimate-only
+diagnostic. These rays did not enter the treatment plan.
+
+The final runs took 6.71 s on CTRL_1686 and 6.27 s on CTRL_1277 and did
+not issue treatment actions. Actual alternate contact, withdrawal,
+bleeding, cavity shape, and local function remain unknown. The original
+checkpoints and frozen protocol were preserved. The initial and final
+receipts are under `qc/engine-continuation-20261203/access-portals/` on
+the owner's data drive.
+
 ## Source surfaces and native desktop views
 
 The exact stage-2 case uses the acquired CTRL_1686 structural T1

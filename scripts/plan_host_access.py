@@ -15,6 +15,9 @@
   plan_host_access.py build-plan CANDIDATES.json --pick ID --host HOST.ressectionlab --output DIR
       [--pilot-azimuth-deg ANGLE]
       Build the chosen strategy's scene (outward direction, craniotomy radius, dural margin) for execution.
+  plan_host_access.py compare-portals CHECKPOINT.ressectionlab --output DIR [--wall-seconds 60]
+      Compare the recorded portal with a separately costed cortical portal inside the same dural opening.
+      The geometry screen uses a disposable inspection preview and leaves the checkpoint unchanged.
 
 Planning only. The planner reads the operator-visible estimates of the case (skull, scalp, cortex, white
 matter, vessel and tract estimates and the lesion contour); the evaluation over the declared hidden-truth
@@ -264,6 +267,20 @@ def cmd_build_plan(args):
     receipt.write_text(json.dumps(landmarks, separators=(',', ':'), allow_nan=False) + '\n')
 
 
+def cmd_compare_portals(args):
+    from host_portal_comparison import compare_portals
+
+    output = _output(args.output)
+    if not math.isfinite(args.wall_seconds) or args.wall_seconds <= 0.:
+        raise ValueError('Choose a positive, finite wall budget')
+    receipt = compare_portals(args.checkpoint, output, wall_seconds=args.wall_seconds)
+    output.mkdir(parents=True, exist_ok=True)
+    with (output / 'portals.json').open('x') as stream:
+        json.dump(receipt, stream, indent=2, allow_nan=False)
+        stream.write('\n')
+    print(f"Action {receipt['position']}: {receipt['decision']} ({receipt['wallSeconds']:.1f} s)")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -292,9 +309,13 @@ def main():
     build.add_argument('--host', type=Path, required=True)
     build.add_argument('--pilot-azimuth-deg', type=float, default=0.)
     build.add_argument('--output', required=True)
+    portals = commands.add_parser('compare-portals')
+    portals.add_argument('checkpoint', type=Path)
+    portals.add_argument('--output', required=True)
+    portals.add_argument('--wall-seconds', type=float, default=60.)
     args = parser.parse_args()
     {'select-host': cmd_select_host, 'table': cmd_table, 'footplate': cmd_footplate, 'seating': cmd_seating,
-     'build-plan': cmd_build_plan}[args.command](args)
+     'build-plan': cmd_build_plan, 'compare-portals': cmd_compare_portals}[args.command](args)
 
 
 if __name__ == '__main__':

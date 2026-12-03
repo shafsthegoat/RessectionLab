@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from host_resection_plan import exposed_surface_z, plan_corridor, TIP_MM
+from host_resection_plan import exposed_surface_z, plan_corridor, PreoperativeAnatomy, TIP_MM
 
 
 def host():
@@ -90,6 +90,19 @@ def test_overlapping_preoperative_bundle_vetoes_a_route_even_inside_tumour_mater
     pivot, strokes, assessment = plan(scene, occupied)
     assert pivot is None and strokes == []
     assert 'overlaps' in assessment['tractCoverage'] and 'No exposed corridor' in assessment['stopReason']
+
+
+def test_opening_diagnostic_reports_the_structure_at_the_guarded_boundary():
+    scene = host()
+    surface, axis = np.array([0., 0., -3.5]), np.array([0., 0., -1.])
+    compartments = PreoperativeAnatomy(scene)
+    refusals = {}
+    assert compartments.working_line(surface, axis, 2., core_depth=16., refusals=refusals) is not None
+    assert not refusals
+    scene.labels[20, 20, 35] = 5
+    compartments = PreoperativeAnatomy(scene)
+    assert compartments.working_line(surface, axis, 2., core_depth=16., refusals=refusals) is None
+    assert refusals == {'structureBeforeLesion: Vein': 1}
 
 
 def test_no_visible_access_or_uncertainty_larger_than_the_lesion_abstains():
