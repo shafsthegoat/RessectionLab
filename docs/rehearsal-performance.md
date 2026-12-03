@@ -2096,6 +2096,16 @@ at bridge commit. `RESECTIONLAB_REFERENCE_PATHS=live-grip-neutral-reuse` selects
 previous solve at release. The paired receipt is under
 `qc/engine-continuation-20261203/neutral-grip-release-reuse/` on the owner drive.
 
+In four reciprocal-order 1440 × 900 production desktop runs, every arm reproduced
+the archived seven accepted state IDs and their seven matching GPU fences. Each
+arm moved the held tip by 0.50 mm before release. The neutral step fell from
+190.9 to 6.1 ms at the median. Median key-up to the visible neutral frame fell
+from 709 to 616 ms. The prior move was already running when the key came up.
+Release dispatch to the start of neutralization took 340 and 372 ms, and neutral
+commit to completed frame took 175 and 234 ms, respectively. The four receipts
+are in `neutral-grip-release-reuse/native-wide-a45be4fb-registered/paired-neutral-native.json`
+in the December 3 archive.
+
 The archived matches, local inputs, movie source frames and saved checkpoints are in
 `qc/engine-continuation-20261203/live-native-candidate/pointer-completion-native-review/`
 and `integrated-law3-oblique/` on the [owner drive](local-storage-ledger.md).
@@ -2119,6 +2129,15 @@ pixels in the wide view and 37–38 in compact. The 16 removed source-grid cente
 2.0 mm, from the 1.5 mm working radius and 0.5 mm assumed fragmentation margin. The
 0.5 mm outer radius metal tube ends at the working center. The visible separation includes
 a real physical gap between the metal and the removed sample centers.
+
+On that intact registered line, a scratch comparison of 288 trusted rays through the
+authored 0.39–0.50 mm annulus found a 1.618 mm minimum pial gap at the first filmed pit
+pose. The unchanged powered Apply with amplitude, vacuum and irrigation set to zero
+stopped on the aspiration hold with a 1.438 mm minimum gap and no removal or injury.
+An inactive checked approach began recording injury at 1.125 mm of advance while the
+annulus remained at least 1.243 mm from the pia. These checks expose a reach limit for
+contact-only annular acquisition along this guarded line. The experiment kept the current
+laws and used the illustrative authored bore geometry.
 
 The Frazier drew both owners 0.395 and 0.408 mm at a 0.500 mm tool displacement, then
 reversed 0.250 mm in the same hold. The reversal reached the engine and matching GPU fence
