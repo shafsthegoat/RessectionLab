@@ -11,7 +11,7 @@ export type VesselMotionWall = {index:number; adjacent:number[]; unresolved:read
 export type VesselMotionPlan = {walls:VesselMotionWall[]; paths:Map<number,VesselLumenSegment>; removed:ReadonlySet<number>};
 export type VesselMotionBuffers = {
   index:number; positions:Float32Array; normals:Float32Array; indices:Uint16Array|Uint32Array; cells:Int32Array;
-  rimTriangles:number; exterior?:{estimates:Set<number>; sourceTriangles:number; liningTriangles:number};
+  rimTriangles:number; exterior?:{estimates:Set<number>; fullyEstimatedFaces:Set<number>; sourceTriangles:number; liningTriangles:number};
 };
 
 export function vesselFacesByPath(asset:SourceVessels) {
@@ -42,12 +42,12 @@ export function buildVesselMotion(source:VesselMotionSource,plan:VesselMotionPla
   return walls.map(({index,adjacent,unresolved,exterior})=>{
     const segment=paths.get(index)!,joins=adjacent.map(bore);
     const result=exterior?ordinaryVesselSourceExterior(segment,asset,faces!.get(index)!,owner,joins,unresolved):
-      {...operativeVesselWall(segment,joins,unresolved),estimates:undefined};
-    const {geometry,cells,rimTriangles,estimates}=result;
+      {...operativeVesselWall(segment,joins,unresolved),estimates:undefined,fullyEstimatedFaces:undefined};
+    const {geometry,cells,rimTriangles,estimates,fullyEstimatedFaces}=result;
     return {index,positions:rasToVoxel(geometry.getAttribute('position').array as Float32Array,affine),
       normals:normalsToVoxel(geometry.getAttribute('normal').array as Float32Array,affine),
       indices:geometry.getIndex()!.array as Uint16Array|Uint32Array,cells,rimTriangles,
-      ...(estimates?{exterior:{estimates,sourceTriangles:geometry.userData.sourceExteriorTriangles,
+      ...(estimates&&fullyEstimatedFaces?{exterior:{estimates,fullyEstimatedFaces,sourceTriangles:geometry.userData.sourceExteriorTriangles,
         liningTriangles:geometry.userData.acceptedLiningTriangles}}:{})};
   });
 }

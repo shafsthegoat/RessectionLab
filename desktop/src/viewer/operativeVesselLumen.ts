@@ -175,14 +175,27 @@ function roundTubeDistance(segment:VesselLumenSegment,wallOffset:number) {
   });
   const stack:BoreRange[]=[];
   const localEnds=segment.localizedEndClippingRevision===1;
-  return (point:THREE.Vector3)=>{
-    const {x,y,z}=point;
+  // The swept spheres of one span lie inside its expanded box. Leave a
+  // conservative roundoff guard for the original subtraction of squared
+  // distances before the square root in the cone test.
+  let scale=1;
+  for(const {range} of pieces)for(const p of [range.bounds.min,range.bounds.max])
+    scale=Math.max(scale,Math.abs(p.x),Math.abs(p.y),Math.abs(p.z));
+  const paddingFor=(x:number,y:number,z:number)=>{
+    const magnitude=Math.max(scale,Math.abs(x),Math.abs(y),Math.abs(z));
+    return magnitude<1e100?256*Math.sqrt(Number.EPSILON)*magnitude:Infinity;
+  };
+  const outsideBox=(x:number,y:number,z:number,padding:number,{min,max}:THREE.Box3)=>
+    x<min.x-padding||x>max.x+padding||y<min.y-padding||y>max.y+padding||z<min.z-padding||z>max.z+padding;
+  const evaluate=(point:THREE.Vector3,signOnly=false)=>{
+    const {x,y,z}=point,padding=signOnly?paddingFor(x,y,z):Infinity;
     let d=Infinity;
     for(const {cones,planes,range} of pieces){
       let radial=Infinity;
       stack.push(range);
       while(stack.length){
         const {first,pastLast,bounds,children}=stack.pop()!;
+        if(signOnly&&outsideBox(x,y,z,padding,bounds))continue;
         if(radial!==Infinity){
           const bound=boundDistance(x,y,z,bounds);
           if(bound>0&&bound>=radial)continue;
@@ -190,6 +203,7 @@ function roundTubeDistance(segment:VesselLumenSegment,wallOffset:number) {
         if(children){stack.push(children[1],children[0]);continue;}
         for(let i=first;i<pastLast;i++){
           const {a,b,ra,rb,axis,length,dr,slope,bounds}=cones[i];
+          if(signOnly&&outsideBox(x,y,z,padding,bounds))continue;
           const bound=boundDistance(x,y,z,bounds);
           if(bound>0&&bound>=radial)continue;
           const ax=x-a.x,ay=y-a.y,az=z-a.z;
@@ -207,14 +221,25 @@ function roundTubeDistance(segment:VesselLumenSegment,wallOffset:number) {
           if(localEnds)for(const {plane,firstSpan,pastLastSpan} of planes){
             if(i>=firstSpan&&i<pastLastSpan)cone=Math.max(cone,plane.distanceToPoint(point));
           }
+          if(signOnly&&(localEnds||!planes.length)&&cone<0){stack.length=0;return -1;}
           radial=Math.min(radial,cone);
         }
       }
       if(!localEnds)for(const {plane} of planes)radial=Math.max(radial,plane.distanceToPoint(point));
+      if(signOnly&&radial<0)return -1;
       d=Math.min(d,radial);
     }
     return d;
   };
+  return Object.assign((point:THREE.Vector3)=>evaluate(point),{
+    outside:(point:THREE.Vector3)=>evaluate(point,true)>=0,
+    lowerBound:(point:THREE.Vector3)=>{
+      const {x,y,z}=point,padding=paddingFor(x,y,z);
+      let lower=Infinity;
+      for(const {range} of pieces)lower=Math.min(lower,boundDistance(x,y,z,range.bounds));
+      return lower-padding;
+    },
+  });
 }
 
 /** Signed distance to the continuous inner round cones used by the engine. */
@@ -222,7 +247,8 @@ export function operativeJoinedBore(segment:VesselLumenSegment) {
   return roundTubeDistance(segment,0);
 }
 
-type JoinedBore=ReturnType<typeof operativeJoinedBore>;
+type VesselField=(point:THREE.Vector3)=>number;
+type JoinedBore=VesselField & Partial<ReturnType<typeof operativeJoinedBore>>;
 
 /** Preserve the signed source skin's existing faces and tracks of displacement.
  * Only its supported samples can resolve to accepted mechanical owners. */
@@ -239,6 +265,7 @@ export function ordinaryVesselSourceExterior(segment:VesselLumenSegment,asset:No
   });
   const unknown=new Set(segment.unresolvedSourceSpans);
   const positions:number[]=[],normals:number[]=[],cells:number[]=[],unresolved:boolean[]=[],estimates=new Set<number>();
+  const fullyEstimatedFaces=new Set<number>();
   const vertices=new Map<number,number>();
   const delta=new THREE.Vector3();
   const toLocalVertex=(vertex:number)=>{
@@ -268,7 +295,9 @@ export function ordinaryVesselSourceExterior(segment:VesselLumenSegment,asset:No
   };
   const indices=sourceFaces.map(toLocalVertex);
   for(let i=0;i<indices.length;i+=3){
-    if(unresolved[indices[i]]||unresolved[indices[i+1]]||unresolved[indices[i+2]])estimates.add(i/3);
+    const a=unresolved[indices[i]],b=unresolved[indices[i+1]],c=unresolved[indices[i+2]];
+    if(a||b||c)estimates.add(i/3);
+    if(a&&b&&c)fullyEstimatedFaces.add(i/3);
   }
   const lining=operativeVesselWall(segment,joins,unresolvedEnds,false),offset=cells.length;
   for(const value of lining.geometry.getAttribute('position').array)positions.push(value);
@@ -282,21 +311,26 @@ export function ordinaryVesselSourceExterior(segment:VesselLumenSegment,asset:No
   geometry.setIndex(indices);
   geometry.userData.sourceExteriorTriangles=sourceFaces.length/3;
   geometry.userData.acceptedLiningTriangles=lining.innerTriangles;
-  return {geometry,cells:Int32Array.from(cells),estimates,rimTriangles:0};
+  return {geometry,cells:Int32Array.from(cells),estimates,fullyEstimatedFaces,rimTriangles:0};
 }
 
 /** Keep the nonnegative side of a signed field, preserving wall ownership. */
-function clipWallFaces(positions:number[],cells:number[],indices:number[],distance:JoinedBore,maxDepth:number,minSpanMm=0) {
+function clipWallFaces(positions:number[],cells:number[],indices:number[],distance:VesselField,maxDepth:number,minSpanMm=0,
+  outside=(point:THREE.Vector3)=>distance(point)>=0,lowerBound?:VesselField) {
   const vertices=Array.from({length:cells.length},(_,i)=>new THREE.Vector3().fromArray(positions,3*i));
-  const distances=vertices.map(distance);
+  const initial=vertices.length;
+  const distances=lowerBound?Array<number>(initial):vertices.map(distance);
+  const lowerBounds:number[]=[];
+  const lowerAt=(i:number)=>lowerBounds[i]??(lowerBounds[i]=lowerBound!(vertices[i]));
+  const signed=(i:number)=>distances[i]??(distances[i]=distance(vertices[i]));
   const output:number[]=[];
   const probe=new THREE.Vector3();
-  const append=(a:number,b:number,fraction:number)=>{
+  const append=(a:number,b:number,fraction:number,witness=true,signOnly=false)=>{
     const point=vertices[a].clone().lerp(vertices[b],fraction),i=cells.length;
     cells.push(cells[fraction<=.5?a:b]);
     positions.push(point.x,point.y,point.z);
     vertices.push(point);
-    distances.push(distance(point));
+    distances[i]=witness?(signOnly?(outside(point)?0:-1):distance(point)):NaN;
     return i;
   };
   const boundary=(a:number,b:number)=>{
@@ -304,16 +338,20 @@ function clipWallFaces(positions:number[],cells:number[],indices:number[],distan
     const sign=distances[a]>=0;
     for(let i=0;i<7;i++){
       const mid=(lo+hi)*.5;
-      if((distance(probe.copy(vertices[a]).lerp(vertices[b],mid))>=0)===sign)lo=mid;
+      if(outside(probe.copy(vertices[a]).lerp(vertices[b],mid))===sign)lo=mid;
       else hi=mid;
     }
-    return append(a,b,(lo+hi)*.5);
+    // A boundary vertex goes directly into output triangles; it is never a subdivision witness.
+    return append(a,b,(lo+hi)*.5,false);
   };
   function refine(a:number,b:number,c:number,depth:number){
-    const da=distances[a],db=distances[b],dc=distances[c];
-    const oa=da>=0,ob=db>=0,oc=dc>=0;
     const ab=vertices[a].distanceTo(vertices[b]),bc=vertices[b].distanceTo(vertices[c]),ca=vertices[c].distanceTo(vertices[a]);
     const span=Math.max(ab,bc,ca),leaf=depth===0||span<=minSpanMm;
+    // A vertex farther than the longest edge from every supported box implies
+    // the same nonnegative early exit as the full-distance witness.
+    if(lowerBound&&depth===maxDepth&&Math.max(lowerAt(a),lowerAt(b),lowerAt(c))>span){output.push(a,b,c);return;}
+    const da=signed(a),db=signed(b),dc=signed(c);
+    const oa=da>=0,ob=db>=0,oc=dc>=0;
     if(oa&&ob&&oc&&(Math.max(da,db,dc)>=span||leaf)){output.push(a,b,c);return;}
     if(!oa&&!ob&&!oc&&(Math.min(da,db,dc)<=-span||leaf))return;
     if(leaf){
@@ -329,7 +367,8 @@ function clipWallFaces(positions:number[],cells:number[],indices:number[],distan
     }
     if(bc===span)[a,b,c]=[b,c,a];
     else if(ca===span)[a,b,c]=[c,a,b];
-    const i=append(a,b,.5);
+    // A midpoint at the last split only supplies a sign to its two leaf triangles.
+    const i=append(a,b,.5,true,!!lowerBound&&depth===1);
     refine(a,i,c,depth-1);
     refine(i,b,c,depth-1);
   }
@@ -337,7 +376,7 @@ function clipWallFaces(positions:number[],cells:number[],indices:number[],distan
   return output;
 }
 
-function lateralOpening(segment:VesselLumenSegment,breach:LateralBreach,neighborDistance:JoinedBore) {
+function lateralOpening(segment:VesselLumenSegment,breach:LateralBreach,neighborDistance:VesselField) {
   const {innerRasMm,outerRasMm,openingRadiusMm:radius,station,sourceCell}=breach;
   const {segmentIndex,fraction}=station;
   if(!Number.isInteger(segmentIndex)||segmentIndex<0||segmentIndex>=segment.pointsRasMm.length-1||!Number.isFinite(fraction)||
@@ -469,7 +508,14 @@ export function operativeVesselWall(segment:VesselLumenSegment,joins:JoinedBore[
     }
   }
   const neighborDistance=(point:THREE.Vector3)=>joins.reduce((d,bore)=>Math.min(d,bore(point)),Infinity);
-  let wallIndices=joins.length?clipWallFaces(positions,cells,indices,neighborDistance,MAX_JUNCTION_SUBDIVISIONS):indices;
+  const bounded=joins.every((bore):bore is ReturnType<typeof operativeJoinedBore>=>!!bore.outside&&!!bore.lowerBound)?joins:undefined;
+  const outsideNeighbors=bounded?(point:THREE.Vector3)=>bounded.every(bore=>bore.outside(point)):undefined;
+  const neighborLowerBound=bounded?(point:THREE.Vector3)=>{
+    let lower=Infinity;
+    for(const bore of bounded)lower=Math.min(lower,bore.lowerBound(point));
+    return lower;
+  }:undefined;
+  let wallIndices=joins.length?clipWallFaces(positions,cells,indices,neighborDistance,MAX_JUNCTION_SUBDIVISIONS,0,outsideNeighbors,neighborLowerBound):indices;
   let breachLiningTriangles=0;
   if(visibleBreach&&sections.length){
     const {radius,channel,positions:liningPositions,cells:liningCells,lining}=lateralOpening(segment,visibleBreach,neighborDistance);

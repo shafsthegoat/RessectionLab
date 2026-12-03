@@ -10,6 +10,7 @@ import {boneCutColumns, columnBand, cutOutlinePoints, OperativeSourceScene} from
 import {checkedDescriptor, validateSourceAsset} from '../operative-source-surfaces.ts';
 import {cutFaceBands} from './sourceCutFace.ts';
 import {contourChains} from './boneCutMesh.ts';
+import {detachedVesselEstimates,vacatedVesselEstimate} from './sourceVesselEstimates.ts';
 
 // An oblique working grid like the host rehearsal's: rotated, 1 mm cells.
 const angle = 0.6, c = Math.cos(angle), s = Math.sin(angle);
@@ -378,22 +379,23 @@ test('transfer descriptors and cross-array checks refuse inconsistent assets', (
   assert.throws(() => validateSourceAsset({...asset, surfaces: new Map([['pial', {...surface, triangles: Uint32Array.from([0, 1, 99])}]])}));
 });
 
-test('ordinary stock exterior preserves a shifted source-only transition and its native gap',()=>{
+test('ordinary stock exterior preserves native gaps and requires checked host departure to omit a detached estimate',()=>{
   const grid={shape,affine:[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]};
   const digest='a'.repeat(64),sourcePoints=[2,4,6,8,10].map(x=>[x,6,6]);
-  const sourceCells=sourcePoints.map(([x,y,z])=>id(x,y,z));
+  const sourceCells=sourcePoints.map(([x,y,z])=>id(x,y,z)),host=id(9,6,7);
   const vertices=[2,3.5,4.5,5.5,8,10].flatMap(x=>[[x,5.5,7],[x,6.5,7]]);
   const indices=Uint32Array.from([0,2,1,1,2,3,2,4,3,3,4,5,4,6,5,5,6,7,8,10,9,9,10,11]);
   const vessels={centrelinePoints:Float32Array.from(sourcePoints.flat()),centrelineSha256:digest,
     centrelineOffsets:Uint32Array.from([0,5]),centrelineRadii:new Float32Array(5).fill(1),
     segmentKind:new Uint8Array(1),segmentInsideBox:Uint8Array.from([1]),
     wallPositions:Float32Array.from(vertices.flat()),wallNormals:Float32Array.from(Array(12).fill([0,0,1]).flat()),
-    wallTriangles:indices,wallSegment:new Uint32Array(12),wallCells:new Int32Array(12).fill(sourceCells[0])};
-  const layer='Angiographic estimate',regions=[{id:4,name:layer,material:'vessel'}];
+    wallTriangles:indices,wallSegment:new Uint32Array(12),wallCells:new Int32Array(12).fill(sourceCells[0]).fill(host,8)};
+  const layer='Angiographic estimate',regions=[{id:4,name:layer,material:'vessel'},{id:5,name:'Assumed dura',material:'dura'}];
   const scene=new OperativeSourceScene({assetName:'coverage-gap.npz',grid,vessels,tracts:[],surfaces:new Map(),outlines:{},loadMs:0},
     [{name:layer,displayKind:'vessel'}],[0,0,1],()=>new THREE.MeshStandardMaterial({side:THREE.DoubleSide}));
   const owner=new Uint16Array(shape[0]*shape[1]*shape[2]);
   for(const cell of sourceCells)owner[cell]=4;
+  owner[host]=5;
   scene.setOwner(owner,regions);
   const row={id:'transition',sourcePathIndex:0,pointsRasMm:sourcePoints.map(([x,y,z])=>[x,y+.25,z+.75]),
     lumenRadiiMm:[.6,.6,.6,.6,.6],wallThicknessMm:.15,sourceCells:[sourceCells[0],sourceCells[1],null,null,null],
@@ -424,10 +426,31 @@ test('ordinary stock exterior preserves a shifted source-only transition and its
   const [inner]=fromBore([0,0,1],.7);
   assert(Math.abs(inner.point.z-7.35)<1e-6);
   assert.equal(scene.resolve(inner,()=>[2,6,6]).cell,sourceCells[0]);
+  const sourceVacancyV1={schema:'resectionlab.source-vacancy.v1',sceneId:'coverage',stateId:'transported',
+    low:[9,6,7],shape:[1,1,1],vacantRunsLE128:'AAE='};
+  const evidence={stateId:'transported',scene:{sceneId:'coverage'},removed:[],moved:[],sourceVacancyV1};
+  scene.syncSourceVacancy(evidence);
+  assert(ray(9),'vacancy without checked host departure is insufficient');
+  const moved={...evidence,moved:[[host,id(14,6,7)]]};
+  scene.syncSourceVacancy({...moved,stateId:'wrong-state'});
+  assert(ray(9),'a packet tied to a different state cannot omit the estimate');
+  scene.syncSourceVacancy(moved,false);
+  assert(ray(9),'preview transport preserves the exact source estimate');
+  scene.syncSourceVacancy(moved);
+  assert.equal(ray(9),undefined);
+  assert.equal(scene.resolve(ray(3),()=>[2,6,6]).cell,sourceCells[0]);
+  assert.equal(scene.summary().vesselLumenCoverage.vacatedSourceEstimateComponents,1);
+  assert.equal(exterior.geometry.userData.acceptedLiningTriangles>0,true);
+  const stock=scene.group.getObjectByName('source-vessels:unknown');
   showOrdinary(false);
   assert.equal(mesh('source-exterior'),undefined);
   assert(mesh('lumen'),'explicit section restores the accepted analytic wall');
+  assert.deepEqual([...stock.geometry.index.array.slice(-6)],[8,10,9,9,10,11],'inspection retains the source estimate faces');
   showOrdinary(true);
+  assert.equal(scene.summary().vesselLumenCoverage.vacatedSourceEstimateComponents,1);
+  scene.syncSourceVacancy({...moved,sourceVacancyV1:undefined});
+  assert.equal(scene.summary().vesselLumenCoverage.vacatedSourceEstimateComponents,undefined);
+  assert.deepEqual([...vessels.wallTriangles],[...indices],'the raw asset retains all original source faces');
   const cut={before:{segmentIndex:0,fraction:.35},after:{segmentIndex:0,fraction:.55}};
   update({...row,cut});
   assert.equal(mesh('source-exterior'),undefined);
@@ -442,6 +465,27 @@ test('ordinary stock exterior preserves a shifted source-only transition and its
   assert.equal(mesh('source-exterior'),undefined);
   assert.equal(mesh('lumen')?.geometry.index?.count??0,0);
   scene.dispose();
+});
+
+test('vessel estimates with source attachment, ambiguous tags or occupied current coordinates stay eligible for display',()=>{
+  const sourceFaces=[0,1,2], owner=Uint16Array.of(0,5,4), regions=new Set([4]);
+  const positions=[0,0,0, 1,0,0, 0,1,0, 0,0,1, 1,1,0, 1,0,1];
+  const make=(faces,cells,points=positions)=>({wallTriangles:Uint32Array.from(faces),
+    wallCells:Int32Array.from(cells),wallPositions:Float32Array.from(points)});
+  const candidates=(asset,estimates=[0])=>detachedVesselEstimates(asset,sourceFaces,new Set(estimates),owner,regions);
+  assert.deepEqual(candidates(make([0,1,2, 2,4,5],[1,0,1,1,1,1])),[],'a mixed path/source triangle preserves the full component');
+  const split=[...positions];
+  split[11]=0;
+  assert.deepEqual(candidates(make([0,1,2, 3,4,5],[1,0,1,1,1,1],split)),[],'an exact split seam is a possible attachment');
+  assert.deepEqual(candidates(make(sourceFaces,[1,0,2])),[],'a source vessel owner survives sparse fitted support');
+  assert.deepEqual(candidates(make(sourceFaces,[1,-1,1])),[],'a missing wall tag leaves attachment unresolved');
+  assert.deepEqual(candidates(make(sourceFaces,[0,0,0])),[],'unlabeled source samples alone never establish a departed host');
+  assert.deepEqual(candidates(make(sourceFaces,[1,0,1]),[]),[],'a triangle whose span support is mixed is ineligible');
+  const [candidate]=candidates(make(sourceFaces,[1,0,1]));
+  const vacancy={stateId:'moved',low:[0,0,0],shape:[1,1,3],vacant:Uint8Array.of(1,1,0)};
+  assert(vacatedVesselEstimate(candidate,owner,new Set([1]),vacancy,[1,1,3]));
+  assert(!vacatedVesselEstimate(candidate,owner,new Set([1]),{...vacancy,vacant:Uint8Array.of(0,1,0)},[1,1,3]));
+  assert(!vacatedVesselEstimate(candidate,owner,new Set([1]),{...vacancy,low:[0,0,1],shape:[1,1,2]},[1,1,3]));
 });
 
 test('operative source walls bind to the verified fitted paths, show intact bores, and restore the source when unbound',()=>{

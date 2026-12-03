@@ -677,8 +677,25 @@ transparent. Parked tissue and brain shift follow their accepted location.
 In the opaque microscope, an intact path with partial wall coverage keeps its
 continuous registered source exterior and the supported analytic lining. The
 source exterior follows the current fitted path, and unresolved faces retain
-their source-estimate status for picking. Inspection and accepted openings
-use the analytic wall geometry.
+their source-estimate status for picking. The opaque microscope omits a
+detached component only when every vertex is in unresolved coverage, the
+original indexed asset and its coincident seams give no attachment, and the
+source tags have no vessel owner. At least one tag must belong to an occupied
+source host. Each occupied host must be explicitly removed or moved in the
+accepted ledger, and the same-state, same-scene vacancy packet must mark
+every tag vacant. The source surface itself remains available in inspection
+with its estimate provenance, alongside the supported analytic wall.
+
+At CTRL_1277 action 276, a detached estimate on path 494 has seven distinct
+source-coordinate tags. Four belong to the recorded dural flap and all four
+moved with it. The other three were unlabeled at rest, and all seven are
+vacant in the accepted state. The larger connected wall remains in the
+ordinary view, including the nearby pick at retained vessel cell 2231385.
+The scene receipt reports any omission as `vacatedSourceEstimateComponents`.
+The matched 1440 × 900 and 1050 × 720 microscope images and the retained-wall
+negative control are in `qc/engine-continuation-20261203/vessel-vacated-host-estimate/`.
+[Evidence archive](../../../docs/local-storage-ledger.md)
+
 The cap uses the preoperative scan only for brightness. Click a solid part
 of the cap to select its layer. The adjacent longitudinal image is a separate
 preoperative source section. The material cap reports when an accepted state

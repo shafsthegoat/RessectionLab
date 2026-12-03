@@ -160,3 +160,34 @@ test('accepted support erasure leaves a local gap and preserves a distinct retai
   const erased=operativeVesselWall({...segment,continuity:'source-wall-support-removed',unsupportedSpans:[0,1,2,3]});
   assert.equal(erased.geometry.index.count,0);
 });
+
+function curvedVessel(id,angle){
+  const pointsRasMm=Array.from({length:20},(_,i)=>[75+i*.53*Math.cos(angle),-42+i*.53*Math.sin(angle),19+.33*Math.sin(i*.57)]);
+  return {id,sourcePathIndex:0,pointsRasMm,lumenRadiiMm:pointsRasMm.map((_,i)=>.18+.055*(i%9)),
+    wallThicknessMm:.14,sourceCells:pointsRasMm.map((_,i)=>i),cut:null,localizedEndClippingRevision:1};
+}
+
+test('sign queries leave no stale range nodes in a split accepted bore',()=>{
+  const bore=operativeJoinedBore({...curvedVessel('split',-.4),unresolvedSourceSpans:[3,4,7]});
+  const probes=curvedVessel('probes',-.4).pointsRasMm.flatMap(([x,y,z])=>[-2,-.2,0,.2,2].map(offset=>new THREE.Vector3(x+.1,y+offset,z-.05)));
+  const exact=probes.map(point=>bore(point));
+  assert(exact.some(value=>value<0)&&exact.some(value=>value>0));
+  for(let i=0;i<probes.length;i++){
+    assert.equal(bore.outside(probes[i]),exact[i]>=0);
+    const next=(i+1)%probes.length;
+    assert.equal(bore(probes[next]),exact[next]);
+  }
+});
+
+test('localized junction clipping keeps the same buffers and owners as full field traversal',()=>{
+  const vessel=curvedVessel('main',.1);
+  const joins=[operativeJoinedBore(curvedVessel('junction',.5)),operativeJoinedBore({...curvedVessel('covered',-.6),
+    cut:{before:{segmentIndex:4,fraction:.2},after:{segmentIndex:4,fraction:.8}}})];
+  const fullTraversal=joins.map(bore=>point=>bore(point));
+  const reference=operativeVesselWall(vessel,fullTraversal,[true,false]);
+  const local=operativeVesselWall(vessel,joins,[true,false]);
+  for(const attribute of ['position','normal'])
+    assert.deepEqual(local.geometry.getAttribute(attribute).array,reference.geometry.getAttribute(attribute).array);
+  assert.deepEqual(local.geometry.index.array,reference.geometry.index.array);
+  assert.deepEqual(local.cells,reference.cells);
+});
