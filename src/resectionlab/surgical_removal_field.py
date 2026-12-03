@@ -95,19 +95,93 @@ _frames = {}
 _tract_tables = {}
 
 
-def default_declaration():
+REVISION_2 = 2
+MATERIAL_BOUNDARIES = (None, 'pia-clipped-v1')
+# Revision 2 (opt-in): the flat-faced CUSA tip law (surgical_cusa_flat_tip) and,
+# optionally, the pia-clipped material boundary (surgical_material_boundary).
+# (value, provenance); the declaration may override values only.
+PARAMETERS_2 = {
+    'subSamplesPerAxis': (4, 'numerical-convergence'),
+    # Kept for the display contract; revision 2 has no numerical reach margin.
+    'fragmentationMarginMm': (0., 'none: removal needs material within the tip stand-off zone'),
+    'cusaTipRevision': (2, 'declared law version'),
+    'materialBoundary': (None, 'declared law version'),
+    # Published 36 kHz neurosurgical microtips: 1.14 and 1.57 mm inner diameter,
+    # another at 1.9 mm (FDA GUDID device records). 1.57 mm is the middle one.
+    'tipInnerDiameterMm': (1.57, 'sourced: published microtip inner diameters 1.14-1.9 mm (FDA GUDID)'),
+    # The catalogue profile cusa_flat_tip fixes the outer diameter; no outer
+    # diameter is taken from a device record.
+    'tipOuterDiameterMm': (2., ASSUMED),
+    # Up to 0.355 mm tip stroke at 23 kHz (Integra CUSA Excel technical brief);
+    # the stand-off is this stroke times the amplitude setting (mapping assumed).
+    'tipStrokeMm': (.355, 'sourced: up to 0.355 mm stroke at 23 kHz (Integra CUSA Excel technical brief)'),
+    # Depth compliant tissue is drawn into the mouth at full aspiration; scaled
+    # linearly by the aspiration setting. Bond and Cimino (1996) describe suction
+    # drawing tissue into contact; no depth is measured there.
+    'suctionDrawMm': (.5, ASSUMED),
+    # Display band around edits exported to the viewer (materialBoundaryV1).
+    'bandMm': (2., 'display contract'),
+}
+FLAT_TIP_OUTER_DIAMETER_MM = 2.
+INNER_DIAMETER_RANGE_MM = (1.14, 1.9)
+STROKE_LIMIT_MM = .355
+SUCTION_DRAW_LIMIT_MM = .5
+
+
+def default_declaration(revision=REVISION):
+    if revision == REVISION_2:
+        return {'schema': SCHEMA, 'revision': REVISION_2,
+                **{name: value for name, (value, _) in PARAMETERS_2.items()},
+                'provenance': {'kind': ASSUMED, 'description':
+                               'Sub-cell removal with the flat-faced CUSA tip law; stroke and tip bore sourced, '
+                               'outer diameter, amplitude mapping and suction draw assumed.'}}
     return {'schema': SCHEMA, 'revision': REVISION,
             **{name: value for name, (value, _) in PARAMETERS.items()},
             'provenance': {'kind': ASSUMED, 'description':
                            'Sub-cell CUSA removal field; resolution numerical, fragmentation margin assumed.'}}
 
 
-def parameter_sources():
-    return {name: source for name, (_, source) in PARAMETERS.items()}
+def parameter_sources(revision=REVISION):
+    table = PARAMETERS_2 if revision == REVISION_2 else PARAMETERS
+    return {name: source for name, (_, source) in table.items()}
+
+
+def _number(result, name, low, high, *, low_open=False):
+    value = result[name]
+    if (type(value) not in (int, float) or not math.isfinite(value) or value > high
+            or value < low or (low_open and value == low)):
+        raise ValueError('INVALID_REMOVAL_FIELD:' + name)
+    result[name] = float(value)
+
+
+def _validate_revision_2(declaration):
+    defaults = default_declaration(REVISION_2)
+    if (not isinstance(declaration, dict) or set(declaration) - set(defaults)
+            or declaration.get('schema') != SCHEMA or declaration.get('cusaTipRevision') != 2):
+        raise ValueError('REMOVAL_FIELD_DECLARATION_INVALID: revision 2 requires cusaTipRevision 2 and known fields')
+    result = {**defaults, **copy.deepcopy(declaration)}
+    provenance = result['provenance']
+    if (not isinstance(provenance, dict) or provenance.get('kind') != ASSUMED
+            or not str(provenance.get('description', '')).strip()):
+        raise ValueError('EXPLICIT_ASSUMED_RESEARCH_REMOVAL_FIELD_PROVENANCE_REQUIRED')
+    n = result['subSamplesPerAxis']
+    if type(n) is not int or n not in SUBSAMPLE_CHOICES:
+        raise ValueError('INVALID_REMOVAL_FIELD:subSamplesPerAxis')
+    if result['materialBoundary'] not in MATERIAL_BOUNDARIES:
+        raise ValueError('INVALID_REMOVAL_FIELD:materialBoundary')
+    _number(result, 'fragmentationMarginMm', 0., 0.)
+    _number(result, 'tipOuterDiameterMm', FLAT_TIP_OUTER_DIAMETER_MM, FLAT_TIP_OUTER_DIAMETER_MM)
+    _number(result, 'tipInnerDiameterMm', *INNER_DIAMETER_RANGE_MM)
+    _number(result, 'tipStrokeMm', 0., STROKE_LIMIT_MM, low_open=True)
+    _number(result, 'suctionDrawMm', 0., SUCTION_DRAW_LIMIT_MM)
+    _number(result, 'bandMm', 0., 8., low_open=True)
+    return result
 
 
 def validate(declaration, spacing=(1., 1., 1.)):
     """Merge a declaration onto the defaults and check it; returns the merged declaration."""
+    if isinstance(declaration, dict) and declaration.get('revision') == REVISION_2:
+        return _validate_revision_2(declaration)
     defaults = default_declaration()
     if (not isinstance(declaration, dict) or set(declaration) - set(defaults)
             or declaration.get('schema') != SCHEMA or declaration.get('revision') != REVISION):
@@ -141,11 +215,28 @@ def enabled(engine):
     return state(engine) is not None
 
 
+def revision(engine):
+    """1 or 2 for an enabled field, else None."""
+    field = state(engine)
+    return None if field is None else field['revision']
+
+
+def material_boundary(engine):
+    """The declared material boundary of a revision 2 field ('pia-clipped-v1'), else None."""
+    field = state(engine)
+    return field['declaration'].get('materialBoundary') if field is not None and field['revision'] == 2 else None
+
+
 def _new_state(declaration):
-    return {'schema': STATE_SCHEMA, 'revision': REVISION, 'declaration': declaration,
+    return {'schema': STATE_SCHEMA, 'revision': declaration['revision'], 'declaration': declaration,
             'cells': {}, 'emptied': [], 'removedSubSamples': 0, 'removedByLabel': {}, 'removedByTract': {},
             'reconciledSubSamples': 0, 'reconciledCells': 0, 'carryExact': [0, 1], 'carryMm3': 0.,
             'convertedPendingMm3': 0.}
+
+
+def _untouched(field):
+    return (not field['cells'] and not field['emptied'] and not field['removedSubSamples']
+            and not field['reconciledCells'] and field['carryExact'] == [0, 1])
 
 
 def configure(engine, declaration):
@@ -163,10 +254,19 @@ def configure(engine, declaration):
     merged = validate(declaration, engine.scene.spacing)
     _frame(engine, merged['subSamplesPerAxis'])
     host = engine.state[cusa_v4.PROPERTY]
+    upgraded = None
     if PROPERTY in host:
-        if host[PROPERTY]['declaration'] != merged:
-            raise ValueError('REMOVAL_FIELD_ALREADY_CONFIGURED')
-        return {'kind': 'removal_field_enabled', 'revision': REVISION, 'unchanged': True}
+        held = host[PROPERTY]
+        if held['declaration'] != merged:
+            # A revision 2 declaration may replace a revision 1 field that has
+            # not carved anything yet; every other change of law is refused.
+            if not (merged['revision'] == REVISION_2 and held['revision'] == REVISION and _untouched(held)):
+                raise ValueError('REMOVAL_FIELD_ALREADY_CONFIGURED')
+            upgraded = held['declaration']
+        else:
+            return {'kind': 'removal_field_enabled', 'revision': merged['revision'], 'unchanged': True}
+    if merged['revision'] == REVISION_2:
+        return _configure_revision_2(engine, host, merged, upgraded)
     field = _new_state(merged)
     pending = math.fsum(host['progressMm3'].values())
     if host['progressMm3']:
@@ -179,6 +279,29 @@ def configure(engine, declaration):
     return {'kind': 'removal_field_enabled', 'revision': REVISION,
             'subSamplesPerAxis': merged['subSamplesPerAxis'],
             'fragmentationMarginMm': merged['fragmentationMarginMm'], 'discardedPendingMm3': pending}
+
+
+def _configure_revision_2(engine, host, merged, upgraded):
+    """Revision 2: the flat CUSA tip law and, optionally, the pia-clipped material boundary."""
+    if merged['materialBoundary'] is not None:
+        from . import surgical_material_boundary as boundary
+        boundary.require_supported(engine)
+    field = _new_state(merged)
+    pending = math.fsum(host['progressMm3'].values())
+    if host['progressMm3']:
+        host['discardedCapacityMm3'] += pending
+        field['convertedPendingMm3'] = pending
+        host['progressMm3'].clear()
+        host['progressExact'].clear()
+        host['contactSeconds'].clear()
+    if merged['materialBoundary'] is not None:
+        field['materialBoundaryV1'] = boundary.initial_record(engine, merged)
+    host[PROPERTY] = field
+    event = {'kind': 'removal_field_enabled', 'revision': REVISION_2, 'subSamplesPerAxis': merged['subSamplesPerAxis'],
+             'cusaTipRevision': 2, 'materialBoundary': merged['materialBoundary'], 'discardedPendingMm3': pending}
+    if upgraded is not None:
+        event['replacedRevision1'] = True
+    return event
 
 
 def initialize(engine):
@@ -934,12 +1057,21 @@ def partial_removed_sub_samples(engine):
     """Sub-samples taken from cells that are still partly present."""
     field = state(engine)
     count = field['declaration']['subSamplesPerAxis'] ** 3
+    if material_boundary(engine) is not None:
+        # The pia-clipped initial mask, not n**3, is a boundary cell's starting material.
+        from .surgical_material_boundary import initial_counts
+        names = sorted(field['cells'], key=int)
+        initial = initial_counts(engine, [int(name) for name in names]).tolist()
+        return sum(start - sum(int(w).bit_count() for w in field['cells'][name]) for name, start in zip(names, initial))
     return sum(count - sum(int(w).bit_count() for w in words) for words in field['cells'].values())
 
 
 def check_conservation(engine):
     """Exact integer conservation of the field ledgers; returns the totals or raises."""
     field = state(engine)
+    if material_boundary(engine) is not None:
+        from .surgical_material_boundary import check_conservation as check_material
+        return check_material(engine)
     count = field['declaration']['subSamplesPerAxis'] ** 3
     partial = partial_removed_sub_samples(engine)
     by_label = sum(field['removedByLabel'].values())
@@ -975,6 +1107,13 @@ def metrics(engine):
 
 def descriptor(engine):
     field = state(engine)
+    if field['revision'] == REVISION_2:
+        return {'schema': SCHEMA, 'revision': REVISION_2, 'declaration': copy.deepcopy(field['declaration']),
+                'sources': parameter_sources(REVISION_2), 'bitOrder': BIT_ORDER, 'wordBits': WORD_BITS,
+                'law': 'flat-faced CUSA tip: V4 capacity per substep; a sub-sample of kind k costs '
+                       '(voxel/n^3)/relativeRate[k]; only material in the zone 0 <= z <= stroke*amplitude + '
+                       'suctionDraw*aspiration ahead of the face and within the outer radius, nearest the face first',
+                'limits': list(LIMITS[2:])}
     return {'schema': SCHEMA, 'revision': REVISION, 'declaration': copy.deepcopy(field['declaration']),
             'sources': parameter_sources(), 'bitOrder': BIT_ORDER, 'wordBits': WORD_BITS,
             'law': 'V4 capacity per substep; a sub-sample of kind k costs (voxel/n^3)/relativeRate[k]; '

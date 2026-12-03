@@ -19,6 +19,8 @@ PROFILE_IDS = (
     'needle_driver', 'fixation_driver',
     # Anatomy-scale distal profiles, appended for instrument geometry revision 3.
     'scalpel_long_blade', 'craniotome_router',
+    # Flat-faced CUSA tube, selected only by the removal field's cusaTipRevision 2.
+    'cusa_flat_tip',
 )
 PROFILE_INDEX = {name: index for index, name in enumerate(PROFILE_IDS, 1)}
 # Instrument geometry revision 3 keeps every revision 2 device except these two,
@@ -32,6 +34,11 @@ LONG_BLADE_EDGE_MM = 22.
 # enough for the full calvarial thickness. 14 mm is assigned to clear the
 # 3-10 mm host skull with the guard post inside the cut trough.
 ROUTER_FLUTE_MM = 14.
+# assumed-research outer radius of the flat CUSA tube (2 mm outer diameter);
+# published neurosurgical microtip bores are 1.14-1.9 mm (FDA GUDID). The exact
+# body is the solid cylinder r <= this radius, z <= 0 with a flat face at z = 0
+# (surgical_cusa_flat_tip). The capsules below lie inside that cylinder.
+CUSA_FLAT_TIP_RADIUS_MM = 1.
 
 
 def operative_profile(instrument, revision):
@@ -84,6 +91,11 @@ def profile_segments(index, aperture_mm):
     elif name == 'cusa':
         shaft(0)
         axial(0,0,1.5,'aspiration-lumen')
+    elif name == 'cusa_flat_tip':
+        # Inner capsules of the flat tube; the hemispherical ends never pass the face.
+        radius = CUSA_FLAT_TIP_RADIUS_MM
+        shaft(-radius, radius)
+        axial(-radius,-radius,radius,'flat-annular-tip')
     elif name in ('frazier_suction','irrigation'):
         radius=1.5 if name=='frazier_suction' else .55
         shaft(-4,radius)
@@ -172,6 +184,8 @@ ASSEMBLIES = {
     # Revision 3 distal profiles mount on the unchanged handle and handpiece.
     'scalpel_long_blade':(143.,43.,4.2,'flat'),
     'craniotome_router':(172.,70.,9.,'motor'),
+    # The flat tube mounts on the unchanged ultrasonic handpiece.
+    'cusa_flat_tip':(194.,80.,10.,'ultrasonic'),
 }
 
 

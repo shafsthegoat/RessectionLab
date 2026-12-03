@@ -423,6 +423,18 @@ def _free_cell(engine, position):
     return min(zip(free, points), key=lambda item: (float(np.sum((item[1] - position) ** 2)), item[0]))[0]
 
 
+def _free_cell_among(engine, position, cells):
+    """Nearest free spatial cell among the given raster cells, or None (flat tip sleeve)."""
+    occupancy = engine.occupancy()
+    cells = sorted(map(int, cells))
+    values = values_many(occupancy, np.asarray(cells, dtype=np.int64)).tolist() if cells else []
+    free = [cell for cell, value in zip(cells, values) if value == 0]
+    if not free:
+        return None
+    points = engine.scene.points(free)
+    return min(zip(free, points), key=lambda item: (float(np.sum((item[1] - position) ** 2)), item[0]))[0]
+
+
 def _record_injury(engine, key, cells):
     """Injury mode records a breached vessel or membrane as an ultrasonic laceration."""
     from . import surgical_injury as injury
@@ -437,8 +449,12 @@ def _record_injury(engine, key, cells):
     injury._refresh(engine, record)
 
 
-def apply(engine, cells, dt, params, *, position=None, active=True, key=None):
-    """One application interval at the current tip; returns events, ledgers in state['cusaV4']."""
+def apply(engine, cells, dt, params, *, position=None, active=True, key=None, quaternion=None):
+    """One application interval at the current tip; returns events, ledgers in state['cusaV4'].
+
+    Under removal field revision 2 (the flat tip law) ``quaternion`` gives the
+    tip axis and ``cells`` are not used: the zone ahead of the face decides.
+    """
     p = profile(engine)
     if p is None:
         raise ValueError('CUSA_V4_NOT_DECLARED')
@@ -450,7 +466,14 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None):
     if type(active) is not bool:
         raise ValueError('CUSA_V4_EFFECTIVE_ACTIVATION_MUST_BE_BOOLEAN')
     sweep = None
-    if removal_field.enabled(engine):
+    flat = removal_field.revision(engine) == removal_field.REVISION_2
+    if flat:
+        from . import surgical_cusa_flat_tip as flat_tip
+        if quaternion is None:
+            raise ValueError('CUSA_TIP_REVISION_2_REQUIRES_ORIENTATION')
+        sweep, ids = flat_tip.plan(engine, position, quaternion, amplitude, aspiration)
+        protected = (sweep.cells | set(ids)).intersection(getattr(engine, '_protected_ids', ()))
+    elif removal_field.enabled(engine):
         # The field carves the swept tip; V4 raster contacts keep only the spared kinds,
         # in the V4 order (the sort key is per cell, so the subset keeps its order).
         for cell in cells:
@@ -549,8 +572,12 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None):
         flow = None
     irrigated = irrigation * ML_PER_MIN_TO_MM3_PER_S * dt if active else 0.
     escaped = 0.
+    if flat:
+        depth = sweep.zone['depthMm']
+        mouth = flat_tip.mouth_cells(engine, position, quaternion, depth)
+        sleeve = flat_tip.mouth_cells(engine, position, quaternion, depth, sleeve=True)
     if irrigated:
-        outlet = _free_cell(engine, position)
+        outlet = _free_cell(engine, position) if not flat else _free_cell_among(engine, position, sleeve)
         if outlet is None:
             escaped = irrigated
             engine.state['fluidEscapedMm3'] += irrigated
@@ -575,7 +602,7 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None):
         sinks = removed_now
         if not sinks:
             # Field carving that empties no cell: the excess settles in the free space at the tip.
-            outlet = _free_cell(engine, position)
+            outlet = _free_cell(engine, position) if not flat else _free_cell_among(engine, position, sleeve)
             sinks = [outlet] if outlet is not None else [int(min(engine.__dict__['_removal_field_last']['sources']))]
         share = left / len(sinks)
         for cell in sinks:
@@ -586,7 +613,8 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None):
     capacity -= carried
     taken = {'fluid': 0., 'debris': 0.}
     if capacity > 0.:
-        spatial = sorted(map(int, engine.cells(position, position, TIP_RADIUS_MM)))
+        # Revision 2: liquid and debris leave through the mouth disc only.
+        spatial = sorted(map(int, engine.cells(position, position, TIP_RADIUS_MM))) if not flat else mouth
         for field in ('fluid', 'debris'):
             for cell in spatial:
                 name = str(cell)
@@ -630,7 +658,8 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None):
             'irrigationMm3': irrigated, 'tipHeat': state['tipHeat'], 'efficiency': efficiency,
             'discardedCapacityMm3': discarded, 'removedCells': new,
             'sparedContacts': sum(kinds[c] in SPARED for c in ids), 'pendingCells': len(state['progressMm3']),
-            **({removal_field.PROPERTY: _field_event(sweep, carved)} if sweep is not None else {})})
+            **({removal_field.PROPERTY: _field_event(sweep, carved)} if sweep is not None else {}),
+            **({'cusaTip': {'revision': 2, **sweep.zone}} if flat else {})})
     if failed:
         events.append({'kind': 'cusa_spared_failure', 'cells': failed,
                        'kinds': [kinds[c] for c in failed], 'amplitude': amplitude,
@@ -656,6 +685,9 @@ def contact_limited_pose(engine, start, requested, radius=TIP_RADIUS_MM):
 
     profile(engine)
     validate_parameters({'radiusMm': radius})
+    if removal_field.revision(engine) == removal_field.REVISION_2:
+        # The flat tip needs its axis: surgical_cusa_flat_tip.contact_limited_pose.
+        raise ValueError('CUSA_TIP_REVISION_2_REQUIRES_ORIENTATION')
     start, requested = _position(start), _position(requested)
 
     reference = reference_paths.use_reference('cusa-contacts')

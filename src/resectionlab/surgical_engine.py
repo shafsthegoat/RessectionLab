@@ -1262,6 +1262,11 @@ class SurgicalEngine:
         if self.scene.properties.get('gliomaMaterialsV1', {}).get('vesselMotionModel'):
             from .surgical_glioma_materials import continuous_vessel_contacts
             contacts = continuous_vessel_contacts(self, a, b, radius, contacts)
+        if removal_field.material_boundary(self) is not None:
+            # Removal field revision 2 with the pia-clipped material boundary: every
+            # capsule reads the one material field (no pial trust band or exterior heuristic).
+            from .surgical_material_boundary import refine_contacts as refine_material_contacts
+            return refine_material_contacts(self, a, b, radius, contacts)
         if removal_field.enabled(self):
             # removalFieldV1: a partly taken cell touches a capsule only through its remaining sub-cubes.
             contacts = removal_field.refine_contacts(self, a, b, radius, contacts)
@@ -1315,7 +1320,13 @@ class SurgicalEngine:
             from .surgical_tools import operative_tool_parameters
             if self._operative_tool_revision == 1:
                 return operative_tool_parameters(slot['instrument'], parameters)
-            return operative_tool_parameters(slot['instrument'], parameters, self._operative_tool_revision)
+            result = operative_tool_parameters(slot['instrument'], parameters, self._operative_tool_revision)
+            if (slot['instrument'] == 'cusa' and removal_field.revision(self) == removal_field.REVISION_2
+                    and self._operative_tool_revision in (2, 3)):
+                # cusaTipRevision 2 selects the flat tube profile; the stock 'cusa' profile is unchanged.
+                from .surgical_cusa_flat_tip import profile_index
+                result['operativeToolProfileV1'] = profile_index()
+            return result
         return parameters
 
     def _shaft_held_cells(self,key):
@@ -2054,8 +2065,14 @@ class SurgicalEngine:
                 p, _ = drill.contact_limited_pose(self, previous, p, params['radiusMm'])
         selective = slot['instrument'] == 'cusa' and cusa_v4.enabled(self)
         cusa_v3 = slot['instrument'] == 'cusa' and (selective or cusa_profile(self) is not None)
+        flat_tip = selective and removal_field.revision(self) == removal_field.REVISION_2
+        if flat_tip and not (self._operative and self._operative_tool_revision in (2, 3)):
+            raise ValueError('CUSA_TIP_REVISION_2_REQUIRES_OPERATIVE_CATALOGUE')
         if cusa_v3 and active:
-            if selective:
+            if flat_tip:
+                from .surgical_cusa_flat_tip import contact_limited_pose as flat_tip_pose
+                p, _ = flat_tip_pose(self, previous, p, q)
+            elif selective:
                 p, _ = cusa_v4.contact_limited_pose(self, previous, p, params['radiusMm'])
             else:
                 from .surgical_cusa_v3 import contact_limited_pose
@@ -2100,6 +2117,10 @@ class SurgicalEngine:
                 if frazier_contact:
                     cells = frazier.refine_working(self, cells, capsule, slot, end_pose)
                 working_cells.update(cells)
+        if flat_tip:
+            # The profile capsules lie inside the flat tube; its exact distal cylinder adds the rest.
+            from .surgical_cusa_flat_tip import swept_contacts as flat_tip_contacts
+            working_cells.update(flat_tip_contacts(self, previous, slot['quaternion'], p, q))
         if revised_contact: tip_cells = sorted(working_cells)
         if self._cranial_access is not None:
             from .surgical_cranial_guards import enforce
@@ -2201,6 +2222,10 @@ class SurgicalEngine:
                     if part != 'shaft': previous_contacts.update(self.touched(a,b,radius))
                 for a,b,radius,part in envelopes(tool,params,p,q):
                     if part != 'shaft': current_contacts.update(self.touched(a,b,radius))
+                if flat_tip:
+                    from .surgical_cusa_flat_tip import pose_contacts as flat_tip_pose_contacts
+                    previous_contacts.update(flat_tip_pose_contacts(self, previous, slot['quaternion']))
+                    current_contacts.update(flat_tip_pose_contacts(self, p, q))
             if current_contacts - previous_contacts:
                 tip_pressed = admit_passive_working(self, 'WITHDRAWAL_PATH_BLOCKED', current_contacts - previous_contacts,
                                                     key, op, dt, params, travel_mm=tip_travel)
@@ -2406,6 +2431,9 @@ class SurgicalEngine:
             return suction_traction.apply(self, key, op, cells, p, q, dt)
         if tool['effect'] == 'remove':
             if slot['instrument'] == 'cusa' and cusa_v4.enabled(self):
+                if removal_field.revision(self) == removal_field.REVISION_2:
+                    # The flat tip law takes its zone from the pose; no ball contacts are formed.
+                    return cusa_v4.apply(self, [], dt, self.parameters(slot), position=p, key=key, quaternion=q)
                 contacts = self.touched(p, p, self.parameters(slot)['radiusMm'])
                 return cusa_v4.apply(self, contacts, dt, self.parameters(slot), position=p, key=key)
             if slot['instrument'] == 'cusa' and cusa_profile(self) is not None:
@@ -2492,6 +2520,10 @@ class SurgicalEngine:
             for key, slot in slots.items():
                 slot['contactGeometry'] = [{'a': a.tolist(), 'b': b.tolist(), 'radiusMm': radius, 'part': part}
                     for a, b, radius, part in envelopes(self.tools[slot['instrument']], self.parameters(slot), [0.,0.,0.], [0.,0.,0.,1.])]
+                if (slot['instrument'] == 'cusa' and removal_field.revision(self) == removal_field.REVISION_2
+                        and cusa_v4.enabled(self)):
+                    from .surgical_cusa_flat_tip import descriptor as flat_tip_descriptor
+                    slot['cusaTip'] = flat_tip_descriptor(self, self.parameters(slot))
         for slot in slots.values():
             if suction_traction.acquisition_enabled(self, slot):
                 slot['suctionMouthGeometry'] = suction_traction.mouth_descriptor()
@@ -2578,6 +2610,9 @@ class SurgicalEngine:
                 from .surgical_cusa_inactive_contact import FIELD, supported as cusa_passive_supported
                 if cusa_passive_supported(self):
                     operator_view['cusaPassiveContactModel'] = {'revision': self.state.get(FIELD, 0)}
+        if removal_field.material_boundary(self) is not None and 'materialBoundaryV1' not in omitted:
+            from .surgical_material_boundary import view as material_boundary_view
+            operator_view['materialBoundaryV1'] = material_boundary_view(self)
         if 'tissueMechanicsV3' in self.state and 'cutBoundaryTransportV1' not in omitted:
             from .surgical_tissue_mechanics_v3 import CUT_BOUNDARY_FIELD, cut_boundary_transport_view
             transport_view = cut_boundary_transport_view(self)
