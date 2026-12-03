@@ -2210,6 +2210,24 @@ prepared face witness time from 265 to 81 ms.
 Source and binary checksums, per-tick IDs and the replay driver are in
 `qc/engine-continuation-20261203/active-contact-throughput/production-reuse/` on the owner drive.
 
+The closest-point query still evaluates the complete ordered cover. When it finds
+a physical hit, only touching faces can add owners, so the edit and orientation
+checks run on those faces. A query without a physical hit still considers all faces
+for inside and outside witnesses. Set `RESECTIONLAB_REFERENCE_PATHS=pial-deferred-trust`
+to evaluate face trust before the distance query.
+
+Four warm alternating pairs against `ef9624ed` reduced the same strokes from 1.33
+to 1.20 s and from 1.35 to 1.26 s, respectively. The audit matched the full
+distances and closest points at 540 originating calls per stroke, including
+156 edited physical covers and 44 covers without physical hits. The audited
+trust rows fell from 305,943 to 33,667 per stroke. The recorded strokes supplied
+no protected contact IDs. An additional 20 actual physical probes per law
+reproduced the same results with a source contact marked protected, across ten
+reference configurations. Every world-tick ID and all 18 replay action IDs
+through withdrawal matched. The source, timing pairs, and leaf audit are in
+`qc/engine-continuation-20261203/active-contact-throughput/deferred-pial-qualification/`
+on the owner drive.
+
 #### Memory during a registered CUSA hold
 
 The sidecar used to retain every committed engine object until the operator released the control.

@@ -607,10 +607,14 @@ class _VertexEditWitnesses:
         return (flags[faces] == 2).any(axis=1)
 
 
-def _face_witnesses(surface, projection, indices, edits, edit_tree, shift_bound, *, vertex_edits=None):
+def _face_geometry(surface, projection, indices):
     faces = surface.faces[indices]
-    packed = isinstance(projection, _PackedMotion)
-    triangles = projection.faces(surface, faces) if packed else projection[0][faces]
+    triangles = projection.faces(surface, faces) if isinstance(projection, _PackedMotion) else projection[0][faces]
+    return faces, triangles
+
+
+def _face_witnesses(surface, projection, indices, edits, edit_tree, shift_bound, *, vertex_edits=None, geometry=None):
+    faces, triangles = _face_geometry(surface, projection, indices) if geometry is None else geometry
     trusted = surface.trusted[indices]
     if vertex_edits is not None:
         trusted &= ~vertex_edits.edited_faces(surface, faces, triangles, edits, edit_tree, shift_bound)
@@ -626,7 +630,7 @@ def _face_witnesses(surface, projection, indices, edits, edit_tree, shift_bound,
     return faces, triangles, trusted
 
 
-def _cached_face_witnesses(engine, surface, projection, indices, edits, edit_tree, shift_bound):
+def _cached_face_witnesses(engine, surface, projection, indices, edits, edit_tree, shift_bound, *, geometry=None):
     # The face rows and their vertex/owner trust depend on the registered motion
     # and edits. Only the closest point on each face depends on the current probe.
     cached = getattr(engine, '_source_pial_contact_faces', None)
@@ -643,14 +647,14 @@ def _cached_face_witnesses(engine, surface, projection, indices, edits, edit_tre
             return found
         if len(prepared) < _CONTACT_FACE_CACHE_SIZE:
             found = _face_witnesses(surface, projection, indices, edits, edit_tree, shift_bound,
-                                    vertex_edits=vertex_edits)
+                                    vertex_edits=vertex_edits, geometry=geometry)
             if len(prepared) < _CONTACT_FACE_CACHE_SIZE:
                 for rows in found:
                     rows.setflags(write=False)
                 prepared[key] = found
             return found
     return _face_witnesses(surface, projection, indices, edits, edit_tree, shift_bound,
-                           vertex_edits=vertex_edits)
+                           vertex_edits=vertex_edits, geometry=geometry)
 
 
 def refine_contacts(engine, a, b, radius, contacts, cover=None):
@@ -693,9 +697,21 @@ def refine_contacts(engine, a, b, radius, contacts, cover=None):
             current_normal = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
             trusted &= np.einsum('ij,ij->i', rest_normal, current_normal) > 1e-10
     else:
-        faces, triangles, trusted = _cached_face_witnesses(engine, surface, projection, indices, edits, edit_tree,
-                                                          shift_bound)
-        distances, _, closest = _triangle_distances(a, b, triangles, with_points=True)
+        if reference_paths.use_reference('pial-deferred-trust'):
+            faces, triangles, trusted = _cached_face_witnesses(engine, surface, projection, indices, edits, edit_tree,
+                                                              shift_bound)
+            distances, _, closest = _triangle_distances(a, b, triangles, with_points=True)
+        else:
+            faces, triangles = _face_geometry(surface, projection, indices)
+            distances, _, closest = _triangle_distances(a, b, triangles, with_points=True)
+            physical = distances <= radius + EPSILON_MM
+            if physical.any():
+                # Only physical hits can supply owners once any face touches.
+                # Side witnesses still use the full ordered cover otherwise.
+                indices, faces, triangles = indices[physical], faces[physical], triangles[physical]
+                distances, closest = distances[physical], closest[physical]
+            faces, triangles, trusted = _cached_face_witnesses(engine, surface, projection, indices, edits, edit_tree,
+                                                              shift_bound, geometry=(faces, triangles))
         if edit_tree is not None and trusted.any():
             active = np.flatnonzero(trusted)
             _, near = edit_tree.query(closest[active], distance_upper_bound=2.5 + shift_bound)

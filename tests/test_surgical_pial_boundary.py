@@ -157,6 +157,41 @@ def test_contact_face_edit_witnesses_share_vertices_within_one_projection(monkey
         assert engine._source_pial_contact_faces[4] is None
 
 
+def test_deferred_trust_preserves_physical_source_owners_and_protected_contacts(monkeypatch):
+    engine, _ = prepare(5.8)
+    active = reference_paths.REFERENCE_PATHS - {'pial-contact-face-cache', 'pial-deferred-trust'}
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', active)
+    prepare_faces = pial._cached_face_witnesses
+    checked_faces = []
+
+    def capture(engine, surface, projection, indices, edits, edit_tree, shift_bound, **kwargs):
+        checked_faces.append(len(indices))
+        return prepare_faces(engine, surface, projection, indices, edits, edit_tree, shift_bound, **kwargs)
+
+    monkeypatch.setattr(pial, '_cached_face_witnesses', capture)
+
+    def probe(first, last, contacts):
+        points = np.array([[4.1, 3.2, first], [4.1, 3.2, last]])
+        a, b = points @ engine.scene.affine[:3, :3].T + engine.scene.affine[:3, 3]
+        result = pial.refine_contacts(engine, a, b, .04, contacts)
+        with monkeypatch.context() as patch:
+            patch.setattr(reference_paths, 'REFERENCE_PATHS', active | {'pial-deferred-trust'})
+            assert result == pial.refine_contacts(engine, a, b, .04, contacts)
+        return result
+
+    assert probe(5.81, 6.1, [])
+    assert checked_faces[0] < checked_faces[1]
+    assert probe(5.81, 5.81, [])
+    assert probe(6.1, 6.1, []) == []
+    assert checked_faces[-2] == checked_faces[-1]
+
+    owner = int(np.ravel_multi_index((4, 3, 5), engine.scene.shape))
+    engine.state['removed'].append(owner)
+    engine._protected_ids = {owner}
+    assert probe(5.81, 6.1, []) == []
+    assert probe(5.81, 6.1, [owner]) == [owner]
+
+
 def test_exterior_witness_cannot_clear_remote_or_overlapping_contacts():
     engine, _ = prepare(distant=True)
     affine = engine.scene.affine
