@@ -38,6 +38,7 @@ from scipy import sparse
 from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import splu
 
+from . import reference_paths
 from .core import immutable_array
 
 CORNERS = immutable_array(list(product((0, 1), repeat=3)), np.int64)
@@ -631,7 +632,8 @@ def _model(engine):
     origin, blocks, s, source_ids, material, offsets = box
     omitted = frozenset(c for c in engine.state['removed'] if c in offsets)
     omitted |= frozenset(c for c in lattice.rigid_cells(engine) if c in offsets)
-    cuts = tuple(sorted(edge for edge in lattice._blocked(engine) if edge[0] in offsets and edge[1] in offsets))
+    blocked = lattice._blocked(engine) if reference_paths.use_reference('hex-cut-edges') else lattice._blocked_view(engine)
+    cuts = tuple(sorted(edge for edge in blocked if edge[0] in offsets and edge[1] in offsets))
     field = removal.state(engine)
     n = field['declaration']['subSamplesPerAxis'] if field is not None else 1
     holes = (() if field is None else tuple(sorted((int(c), tuple(words)) for c, words in field['cells'].items()
@@ -950,11 +952,17 @@ def tick(engine, dt, *, active_hand=None):
         gamma = model.tau / (model.tau + dt)
         memory = gamma * z + (1. - gamma) * model.corotated(u, model.rotations(old))
     corner_offsets = proposed.reshape(-1, 3)[model.elements]
-    state['history'] = {key: [offsets.tolist(), saved.tolist()] for key, offsets, saved in
-                        zip(data['elementIds'], corner_offsets, memory, strict=True) if np.any(offsets) or np.any(saved)}
     source_displacement = data['interpolation'] @ proposed.reshape(-1, 3)
-    engine.state['deformation'] = {str(c): delta.tolist() for c, delta in
-                                   zip(data['cells'], source_displacement, strict=True) if np.any(delta)}
+    if reference_paths.use_reference('hex-sparse-publication'):
+        state['history'] = {key: [offsets.tolist(), saved.tolist()] for key, offsets, saved in
+                            zip(data['elementIds'], corner_offsets, memory, strict=True) if np.any(offsets) or np.any(saved)}
+        engine.state['deformation'] = {str(c): delta.tolist() for c, delta in
+                                       zip(data['cells'], source_displacement, strict=True) if np.any(delta)}
+    else:
+        history_rows = np.flatnonzero(corner_offsets.any(axis=(1, 2)) | memory.any(axis=(1, 2)))
+        state['history'] = {data['elementIds'][i]: [corner_offsets[i].tolist(), memory[i].tolist()] for i in history_rows}
+        moved_rows = np.flatnonzero(source_displacement.any(axis=1))
+        engine.state['deformation'] = {str(data['cells'][i]): source_displacement[i].tolist() for i in moved_rows}
     rotations = model.rotations(proposed)
     elastic_energy = model.energy(proposed, rotations, model.mu, model.kappa)
     elastic_memory = (model.corotated(proposed, rotations) - memory).reshape(-1, 24)

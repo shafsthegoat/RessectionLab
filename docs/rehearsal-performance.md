@@ -2104,6 +2104,18 @@ work. The non-preview completion matched registered source and display identitie
 size and took 401 and 405 ms. The paired inputs, hashes, worker evidence and original receipts
 are in `qc/engine-continuation-20261203/live-native-candidate/combined-quiet/` on the [owner drive](local-storage-ledger.md).
 
+A repeat on pinned `ef9624ed` used the same quiet inputs, backend and two
+cameras. It fenced all 15 streamed states per size and removed the same 715
+sub-samples and five source cells. At 1440 × 900 and 1050 × 720 respectively,
+completed-frame rates reached 9.25 and 9.87 FPS and first moving GPU fences
+reached 1,275 and 1,154 ms p95. First accepted motion took 1,128 and 1,021 ms
+p95. World throughput fell to 12.53 and 13.36 ticks/s (0.313× and 0.334×),
+and release-to-neutral GPU time increased to 357 and 332 ms. The feedback-paced
+input schedule can produce different numbers of simulated ticks. All four depth
+targets and the retracted final pose matched the earlier pair.
+`combined-quiet-ef9624ed/paired-metrics.json` in the same archive records both
+arms and their source checks.
+
 #### Exact contact acceleration for the registered cut
 
 The stock CUSA pose search now prepares transported retained boxes and their bounding spheres once
@@ -2227,6 +2239,21 @@ reference configurations. Every world-tick ID and all 18 replay action IDs
 through withdrawal matched. The source, timing pairs, and leaf audit are in
 `qc/engine-continuation-20261203/active-contact-throughput/deferred-pial-qualification/`
 on the owner drive.
+
+The Hex8 tick also reuses the checked cut-edge ledger and selects nonzero
+history and displacement rows in array order before writing the existing
+state fields. Four rotated four-arm runs on `ef9624ed` measured the two
+changes together at 1.32 → 1.26 s for the local-wetting stroke and
+1.32 → 1.28 s for hydrostatic revision 2. Each combined run was faster
+than its matched reference. Individual changes had mixed timing on the
+hydrostatic stroke. Both individual selectors and the combined path
+reproduced all 32 tick IDs on each law, and the combined path reproduced
+the 18 local-wetting actions through withdrawal. The comparisons used the
+preceding pial implementation. These differences cannot be added to the
+deferred-trust timings above. Use `hex-cut-edges` and `hex-sparse-publication`
+in `RESECTIONLAB_REFERENCE_PATHS` to restore the original operations.
+`active-contact-throughput/hex-publication/` in the same archive contains
+the four-arm timings, source hashes and replay driver.
 
 #### Memory during a registered CUSA hold
 
