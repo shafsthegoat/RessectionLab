@@ -1848,6 +1848,23 @@ fenced the updated cavity and matched settled geometry, ownership and camera at 
 These are receiver timings from the matched production replay. The full scene and Electron
 receipts are in `local-junction-work/` in the same archive.
 
+A follow-up kept the localized junction code and tested an exact coarse shift projection in source-grid tiles.
+Each tile used its RAS corner bounds to discard samples whose support could not reach it. The remaining
+samples contributed in the original bucket order. All 16 registered coarse and dense grids matched, including
+the 90 × 83 × 91 q6 grid. An isolated repeated comparison reduced the coarse and dense grid cook from
+about 206 ms to 101 ms. A separate vacancy experiment retained the rest-space gate when its selected removed
+cells matched exactly. At q6 the moving vacancy changed, while the same 30 removed cells defined the gate.
+Rebuilding that gate alone took about 1 ms on the recorded input.
+
+The final combined build took 479 ms from q6 receipt to completed fence at 1050 × 720 and 445 ms at
+1440 × 900. The pinned renderer took 439 ms and 423 ms. The shift worker itself dropped from 199 to 166 ms
+and from 218 to 168 ms. The vessel workers still took longer than the shift worker. Both viewport pairs matched
+accepted states, geometry, owner picks, labels, camera, shift and vacancy textures, and settled pixels. The
+renderer retained the existing paths. The extra vessel worker also lacked a measured completed-fence gain.
+A separate profile measured 33 ms for the accepted shared-pia update and 36 ms for source-vacancy sync.
+The exact inputs, candidate source, measurements, and GPU receipts are under `shift-locality-work/`
+in the same archive.
+
 #### Native manual interaction on the registered field, December 3
 
 The owner's 28.824-second recording matches the CTRL_1277 Frazier practice package

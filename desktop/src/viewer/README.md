@@ -517,6 +517,21 @@ on this ownership handoff. The clipping candidate stays out of the renderer.
 The bound ray receipt and native face-orientation stills are in
 `qc/engine-continuation-20261203/fluid-local-transport-v3/` on the local data drive.
 
+A coupled feasibility test located those 196 exterior wall hits on 29 source
+pial triangles. The cut owner occurs among the corresponding triangle's
+registered owners on 191 rays. Four of the 33 source vertices lie inside a
+surviving, invertible carrier of a registered owner. No complete triangle does.
+Clipping each source triangle through the exact retained sub-cell tetrahedra
+gives shared transport for 0.443 of the 6.324 mm² sampled. Allowing any eligible
+containing owner yields 0.479 mm² and still leaves every source triangle
+incomplete. Under that alternative, 3.682 mm² falls outside the eligible pial
+labels and 2.162 mm² falls inside removed sub-cells. For the four valid vertex
+maps, switching from the existing pial pose at the same source IDs would move
+the vertices 0.269–0.453 mm, leaving continuity to adjacent stock unresolved.
+The candidate remains a feasibility result. Unwitnessed material and the
+transition between the contact carriers remain unknown. See
+`shared-wall-pia-material-map-summary.json` in the same archive.
+
 A generated wet coupon quantified the separate liquid limitation. Its mapped
 septum overlaps 0.172 mm³ of the original fluid distribution. The connected
 sub-cell prototype conserves 1.375 mm³ across retained water and spill.
