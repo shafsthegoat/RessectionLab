@@ -1940,6 +1940,27 @@ fences at each size. The remaining late steps take about 0.42 s per 0.10 simulat
 The input and build hashes, samples, profiles and receipts are under `narrow-phase-comparison/`
 in the same drive directory.
 
+#### Settled pial displacement bounds
+
+Each of the two late wide quanta rebuilt 229,225 shifted cortical rows four times, while
+only 875–883 local rows were affected and the shifted vertex membership stayed identical.
+The pial query now shares one projection within the existing read-only world pin. When
+the settled row membership and order agree, it computes the displacement bound from
+the exact updated rows and the greatest untouched member of a cached set of up to
+2,048 leading settled norms. It retains the full reference affine product and uses
+the full bound scan when the settled membership changes or the shortlist is exhausted.
+The original paths are selectable independently as `pial-world-pin` and `pial-settled-bound`.
+
+Eight alternating, warm pairs used independently advanced histories and each arm's
+own preceding pial memo. Wide quantum 20 went from 354.4 to 326.4 ms and quantum 21
+from 384.1 to 358.5 ms. The corresponding compact trial measured 357.8 to 334.8 ms
+and 385.5 to 359.6 ms for quanta 30 and 31. The production replay reproduced 25 wide
+and 35 compact action IDs and 15 original display fences at each size. The paired
+audits matched the packed voxel coordinates, RAS positions, moved vertex IDs and
+maximum displacement bytes. Receipts and the exclusive profiles are in
+`post-overlay-profile/`, `pial-natural-compact/` and `pial-scoped-production-wide/`
+in the same drive directory.
+
 #### Direct viewport input on the registered compact case (December 3)
 
 The 1050 × 720 production window resumed registered CTRL_1277 boundary 275

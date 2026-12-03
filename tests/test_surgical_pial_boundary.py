@@ -296,3 +296,60 @@ def test_missing_foreign_and_replaced_sources_are_rejected():
         engine.scene.require_cache_source()
         engine.scene.require_cache_source()
         engine.scene.properties[pial.PROPERTY]['arrays']['triangles'] = 'replaced'
+
+def test_pial_motion_is_shared_only_for_one_world_pin(monkeypatch):
+    from resectionlab import surgical_world_clock as clock, surgical_world_state as world
+
+    engine, _ = prepare()
+    engine.state[clock.FIELD] = {}
+    surface = pial._surface(engine.scene)
+    active = reference_paths.REFERENCE_PATHS - {'pial-world-pin', world.PIN}
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', active)
+    derive = pial._derive_motion_result
+    accesses = []
+
+    def counted(*args):
+        accesses.append(args[0].state)
+        return derive(*args)
+
+    monkeypatch.setattr(pial, '_derive_motion_result', counted)
+    with world.unchanged_world(engine):
+        first = pial._motion_result(engine, surface)
+        assert first is pial._motion_result(engine, surface)
+        assert len(accesses) == 1
+        with monkeypatch.context() as reference:
+            reference.setattr(reference_paths, 'REFERENCE_PATHS', active | {'pial-world-pin'})
+            assert first is pial._motion_result(engine, surface)
+        assert len(accesses) == 2
+        world.release(engine)
+        engine.state['deformation'] = {str(int(cell)): [0., 0., .125] for cell in surface.motion_cells}
+        moved = pial._motion_result(engine, surface)
+        assert moved is not first
+        assert len(accesses) == 3
+
+
+def test_settled_pial_bound_keeps_exact_projection_and_exhausted_shortlist(monkeypatch):
+    engine, _ = prepare()
+    surface = pial._surface(engine.scene)
+
+    class Shift:
+        def displacement_mm(self, cells):
+            return np.tile([0., 0., .125], (len(cells), 1))
+
+    shift = Shift()
+    monkeypatch.setattr(surgical_brain_shift, 'active_map', lambda _: shift)
+    engine.state['deformation'] = {str(int(cell)): [0., 0., .0625] for cell in surface.motion_cells}
+    selected = reference_paths.REFERENCE_PATHS - {'pial-settled-bound', 'pial-motion',
+                                                 'pial-packed-frame', 'pial-shift-row-merge'}
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', selected)
+    with monkeypatch.context() as reference:
+        reference.setattr(reference_paths, 'REFERENCE_PATHS', selected | {'pial-settled-bound'})
+        expected = pial._motion_result(engine, surface)
+    actual = pial._motion_result(engine, surface)
+    assert isinstance(actual, pial._PackedMotion)
+    for candidate, reference in zip((actual.ijk, actual.xyz, actual.vertices),
+                                    (expected.ijk, expected.xyz, expected.vertices), strict=True):
+        assert candidate.tobytes() == reference.tobytes()
+    assert actual.bound.hex() == expected.bound.hex()
+    assert pial._bound_for_unchanged_membership(shift, surface, actual.vertices, actual.xyz,
+                                               np.arange(len(actual.vertices))) is None

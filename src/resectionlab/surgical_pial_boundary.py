@@ -169,6 +169,7 @@ class PialSurface:
         self.regions = frozenset(scene.properties[PROPERTY]['regions'])
         self.owners, self.faces = owners, faces
         self.inverse_linear = scene.inverse[:3, :3].T
+        self.affine = scene.affine
         self.ijk = (points @ scene.inverse[:3, :3].T + scene.inverse[:3, 3]).astype('<f4')
         self.rest = self.ijk @ scene.affine[:3, :3].T + scene.affine[:3, 3]
         means = self.rest[faces].mean(axis=1)
@@ -291,6 +292,43 @@ def _shifted_voxels(shift, surface):
     return current, rows
 
 
+_SETTLED_BOUND_ROWS = 2048
+
+
+@functools.lru_cache(maxsize=3)
+def _settled_bound_candidates(shift, surface):
+    """Remember a bounded set of the largest shift-only row displacements."""
+    shifted, rows = _shifted_voxels(shift, surface)
+    rest = surface.rest[surface.motion_vertices[rows]]
+    moved = shifted[rows] @ surface.affine[:3, :3].T
+    moved += surface.affine[:3, 3]
+    distances = np.linalg.norm(moved - rest, axis=1)
+    if not np.isfinite(distances).all():
+        return None
+    count = min(_SETTLED_BOUND_ROWS, len(distances))
+    rows = np.argpartition(distances, len(distances) - count)[-count:]
+    upper = distances[rows]
+    rows.setflags(write=False)
+    upper.setflags(write=False)
+    return rows, upper
+
+
+def _bound_for_unchanged_membership(shift, surface, vertices, xyz, changed):
+    prepared = _settled_bound_candidates(shift, surface)
+    if prepared is None:
+        return None
+    rows, distances = prepared
+    untouched = ~np.isin(rows, changed)
+    if not untouched.any():
+        return None
+    # The full affine product still has its original layout and order.
+    # Any surviving top row dominates every row outside the shortlist.
+    local = np.linalg.norm(xyz[changed] - surface.rest[vertices[changed]], axis=1).max(initial=0.)
+    if not np.isfinite(local):
+        return None
+    return float(max(distances[untouched].max(), local))
+
+
 def _settled_rows(rows, affected, moving):
     """Splice overrides into the sorted shift-only IDs without sorting the frame."""
     positions = np.searchsorted(rows, affected)
@@ -344,8 +382,10 @@ def _sparse_projection(engine, surface, shift, field, *, packed=False):
 
     merge_settled = shift is not None and not reference_paths.use_reference('pial-shift-row-merge')
     overrides = None
+    settled_rows = None
     if shift is not None:
         shifted, rows = _shifted_voxels(shift, surface)
+        settled_rows = rows
         if not merge_settled:
             new = shifted[rows]
     else:
@@ -386,11 +426,13 @@ def _sparse_projection(engine, surface, shift, field, *, packed=False):
                 rows, new = affected, target
 
     vertices = surface.motion_vertices[rows]
+    changed = np.empty(0, dtype=np.intp)
     if merge_settled:
         new = shifted[rows]
         if overrides is not None:
             ids, target = overrides
-            new[np.searchsorted(rows, ids)] = target
+            changed = np.searchsorted(rows, ids)
+            new[changed] = target
     else:
         mask = np.any(new != surface.ijk[vertices], axis=1)
         vertices, new = vertices[mask], new[mask]
@@ -402,7 +444,12 @@ def _sparse_projection(engine, surface, shift, field, *, packed=False):
         # the dense IJK gather. Keep the original full-size affine product.
         moved_xyz = new @ scene.affine[:3, :3].T
         moved_xyz += scene.affine[:3, 3]
-        bound = float(np.linalg.norm(moved_xyz - surface.rest[vertices], axis=1).max())
+        bound = None
+        if (merge_settled and rows is settled_rows and scene.affine is surface.affine
+                and not scene.affine.flags.writeable and not reference_paths.use_reference('pial-settled-bound')):
+            bound = _bound_for_unchanged_membership(shift, surface, vertices, moved_xyz, changed)
+        if bound is None:
+            bound = float(np.linalg.norm(moved_xyz - surface.rest[vertices], axis=1).max())
         return _PackedMotion(vertices, new, moved_xyz, bound)
     xyz, ijk = xyz.copy(), ijk.copy()
     ijk[vertices] = new
@@ -412,14 +459,28 @@ def _sparse_projection(engine, surface, shift, field, *, packed=False):
 
 
 def _motion_result(engine, surface):
+    pin = engine.__dict__.get('_occupancy_pin')
+    if (pin is None or pin.state is not engine.state
+            or any(reference_paths.use_reference(name) for name in (
+                'pial-world-pin', 'pial-motion', 'pial-packed-frame', 'pial-shift-row-merge',
+                'pial-settled-bound'))):
+        return _derive_motion_result(engine, surface)
+    memo = pin.pial_motion
+    if memo is None or memo[0] is not surface:
+        memo = pin.pial_motion = surface, _derive_motion_result(engine, surface)
+    return memo[1]
+
+
+def _derive_motion_result(engine, surface):
     from .surgical_brain_shift import active_map
     from .surgical_exposure_geometry import local_deformation
     shift = active_map(engine)
     field = local_deformation(engine) or {}
     if reference_paths.use_reference('pial-motion') or len(field) > max(1024, len(surface.motion_cells) // 8):
         return _motion_reference(engine, surface, shift, field)
+    reference_bound = reference_paths.use_reference('pial-settled-bound')
     cached = getattr(engine, '_source_pial_sparse_motion', None)
-    if cached is not None and cached[0] is shift:
+    if cached is not None and cached[0] is shift and cached[3] == reference_bound:
         try:
             if cached[1] == field:
                 return cached[2]
@@ -429,7 +490,7 @@ def _motion_result(engine, surface):
             pass
     packed = shift is not None and not reference_paths.use_reference('pial-packed-frame')
     result = _sparse_projection(engine, surface, shift, field, packed=packed)
-    engine._source_pial_sparse_motion = shift, {cell: list(delta) for cell, delta in field.items()}, result
+    engine._source_pial_sparse_motion = shift, {cell: list(delta) for cell, delta in field.items()}, result, reference_bound
     return result
 
 

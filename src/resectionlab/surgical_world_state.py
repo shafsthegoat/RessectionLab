@@ -207,6 +207,7 @@ class _WorldPin:
     state: dict | None
     owner: object = None
     edited_cut: tuple | None = None
+    pial_motion: tuple | None = None
 
 
 @contextmanager
