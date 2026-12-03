@@ -424,6 +424,10 @@ function bindOperations() {
   handle('surgicalLiveLoop', async args => {
     args=plainArgs(args, ['requestId','caseHash','expectedStateId','expectedEpisodeId','viewBase','pialPositionRanges','practiceHistory','quantumSeconds','maxSeconds','intent','seq','displayIntervalSeconds','stateStream']);
     if(studyReplaySources.has(args.caseHash))throw Error('STUDY_REPLAY_ONLY: use the recorded branch replay controls');
+    // Development measurement knob: RESSECTIONLAB_LIVE_QUANTUM_S sets the live quantum (0.025 = one 40 Hz world tick);
+    // each quantum is still one ordinary recorded action of that duration (surgical_live_loop bounds 0.025-0.2 s).
+    const quantumOverride=Number(process.env.RESSECTIONLAB_LIVE_QUANTUM_S);
+    if(process.env.RESSECTIONLAB_LIVE_QUANTUM_S&&Number.isFinite(quantumOverride)&&quantumOverride>=.025&&quantumOverride<=.2)args.quantumSeconds=quantumOverride;
     const result=await engine.request('surgicalLiveLoop',args,3600000);
     if(result?.quanta?.some(row=>row.status!=='rejected'))rehearsalUnsaved.changed({command:'step'},{changed:true,outcome:{status:'accepted'}});
     return result;

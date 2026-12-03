@@ -3,7 +3,7 @@ import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
 import {cranialGenerationIssue} from './cranial-workflow-data.ts';
 import {planningOverlayForView} from './interactive-planning-data.ts';
 import type {InteractivePlanningOverlay} from './interactive-planning-data';
-import {useEffect,useMemo,useRef,useState} from 'react';
+import {startTransition,useEffect,useMemo,useRef,useState} from 'react';
 import type {ViewerVolume} from './viewer/contracts';
 import type {Point3} from './viewer/coordinates';
 import {SurgicalRequestQueue} from './surgical-request-queue.ts';
@@ -397,7 +397,11 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       startEpochMs:state.startEpochMs,committedEpochMs:state.committedEpochMs??null,skippedBefore:state.skippedBefore,buildMs:state.buildMs,lagS:state.lagS,status:state.status,
       operation:state.operation??null,stop:state.stop??null,reason:next.outcome?.reason??null,...(grip?{grip}:{}),delta:!!change,changed:change?.changed.length??null,changedFields:change?.changed??null,receivedAt,mergeMs:mergedAt-receivedAt,
       handedAt:performance.now()});
-    setDesiredResult(next);
+    // STATE-STREAM.md R6: the merged accepted field state goes to the viewer as a document event before any React
+    // state change; React renders the panels for it in a yielding transition.
+    document.dispatchEvent(new CustomEvent('surgical-accepted-field',{detail:{loopId:run.id,quantum:state.quantum,inputSeq:state.inputSeq,
+      stateId:next.view.stateId,token:run.awaiting.token,view:next.view,receivedAt,handedAt:performance.now()}}));
+    startTransition(()=>setDesiredResult(next));
   }
   function stopLive(run:LiveLoopRun,reason:string){
     run.released=true;
