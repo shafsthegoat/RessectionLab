@@ -338,6 +338,21 @@ test('operator view is invariant to latent wounds, residual, shifted target and 
   assert.match(scenarioReadout(latent,near,true).map(l=>l.text).join(' '),/navigation off 98.0 mm/);
 });
 
+test('the ordinary HUD reports only the accepted passive contact at the installed state',()=>{
+  const view={...base(),stateId:'current',surgicalInjuryV1:{eventCount:35,totalsMm3:{lacerated:100},events:[]}};
+  const status=outcome=>practiceStatus(view,undefined,false,outcome).urgent;
+  const receipt={stateId:'current',status:'accepted',passiveContact:{slot:'right',parts:['tip']}};
+  assert.deepEqual(status(receipt),{tone:'contact',text:'Tip contacted tissue'});
+  assert.equal(status({...receipt,passiveContact:{slot:'right',parts:['shaft']}}).text,'Shaft contacted tissue');
+  assert.equal(status({...receipt,passiveContact:{slot:'right',parts:['shaft','tip']}}).text,'Tip and shaft contacted tissue');
+  for(const stale of [null,{...receipt,stateId:'old'},{...receipt,status:'partial'},{...receipt,status:'rejected'},
+    {...receipt,passiveContact:undefined,events:[{kind:'contusion',mechanism:'blunt',cells:123}]}]){
+    assert.equal(status(stale),null);
+  }
+  assert.equal(practiceStatus(base(),undefined,false,{...receipt,stateId:undefined}).urgent,null);
+  assert.equal(practiceStatus(view,undefined,true,receipt).urgent.text,'Injury · lacerated 100 mm³');
+});
+
 test('only registered preoperative tract estimates accompany an unknown patient response',()=>{
   const sample=mapping('unknown',{}, {imageAssociation:'registered-preoperative'});
   assert.match(mappingText(sample),/functional response UNKNOWN.*preoperative Corticospinal tract.*6.2 mm/);

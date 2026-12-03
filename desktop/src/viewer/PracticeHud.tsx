@@ -34,18 +34,22 @@ export function PracticeHud({view,interaction,membrane,scenarios=[],audit=false,
   const active=slot&&(interaction.effectiveActivation?.[hand]??slot.active);
   const outcome=interaction.outcome;
   const status=interaction.recordedFrame?'Recorded frame':outcome?`${outcome.status} action`:'Verified checkpoint';
-  const line=practiceStatus(view,hud.originalTargetVolumeMm3,audit);
+  const liveOutcome=!interaction.recordedFrame&&!interaction.readOnly&&outcome?.passiveContact?.slot===hand?outcome:null;
+  const line=practiceStatus(view,hud.originalTargetVolumeMm3,audit,liveOutcome);
+  const urgent=line.urgent&&<b data-tone={line.urgent.tone}>{line.urgent.text}</b>;
+  const contact=line.urgent?.tone==='contact';
   const suction=scenarios.filter(scenario=>scenario.tone==='suction');
   return <details className="operative-readout practice-hud" aria-label="Practice metrics" data-operative-readout-state={view.stateId}
     onDoubleClick={event=>event.stopPropagation()} onPointerDown={event=>event.stopPropagation()}>
     <summary title={audit?'Teaching audit of simulated state':'Show operative observations'} data-urgent={line.urgent?.tone}>
-      {audit&&<b>Teaching audit</b>}<span>{line.elapsed}</span><span>{line.removed}</span>{line.bloodLoss&&<span>{line.bloodLoss}</span>}
-      {line.urgent&&<b data-tone={line.urgent.tone}>{line.urgent.text}</b>}
+      {contact&&urgent}{audit&&<b>Teaching audit</b>}<span>{line.elapsed}</span><span>{line.removed}</span>{line.bloodLoss&&<span>{line.bloodLoss}</span>}
+      {!contact&&urgent}
       {line.urgent?.detail&&<small data-tone={line.urgent.tone}>{line.urgent.detail}</small>}
       {suction.map(scenario=><small key={scenario.key} title={scenario.text}>{scenario.text}</small>)}
     </summary>
     <div className="practice-hud-body">
       <strong>{status} · {hand} {active===undefined?'activation UNKNOWN':active?'active':'inactive'}</strong>
+      {contact&&<span>{line.elapsed} · {line.removed}</span>}
       {audit&&membrane&&<span>{membrane}</span>}
       {!audit&&<span>Patient functional response UNKNOWN · blood loss unmeasured</span>}
       <ScenarioReadout lines={scenarios.filter(scenario=>scenario.tone!=='suction')}/>

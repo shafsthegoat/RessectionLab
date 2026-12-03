@@ -65,6 +65,8 @@ From `SurgicalEngine.view()` / `observe()` through the bridge:
 
 The renderer needs the geometry fields to draw the visible surface. Gating must separate display geometry from numbers shown in panels.
 
+The ordinary desktop practice HUD can show passive instrument contact from the current committed action receipt. The existing swept-envelope guard supplies only the hand and instrument part for fully accepted inactive moves and withdrawals. The reading is transient and matches the state installed in the viewport. It uses neither the injury ledger nor a force estimate, and stays outside saved actions, replay history and `operatorObservationV1`.
+
 Desktop panels that show these values:
 - `RehearsalPanel.tsx` (target removed, residual target);
 - `operative-scenarios.ts` (`originalTargetResidualMm3`);

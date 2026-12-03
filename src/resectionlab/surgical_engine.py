@@ -1340,6 +1340,7 @@ class SurgicalEngine:
             # Observers and extensions retain their clone and public step hooks.
             candidate = self._transition_clone()
             result = candidate.step(action) if check is None else candidate.step(action, check=check)
+            result.pop('passiveContact', None)
         view = None
         if include_view:
             view = candidate.view(_state_id=result['stateId'], include_history=include_history and _history_projection is None)
@@ -1480,6 +1481,7 @@ class SurgicalEngine:
                                  self._prepare_step(action, check=check, _before_state_id=known))
         if candidate is None:
             return result
+        passive_contact = candidate.__dict__.pop('_accepted_passive_contact', None)
         if candidate.__dict__.get('_resident') is not None:
             for name in ('state', 'actions', 'history'):
                 self.__dict__.pop(name, None)
@@ -1489,7 +1491,8 @@ class SurgicalEngine:
             # Opt-in live capture for checkpoint publication (surgical_verified_cache); no state is written.
             writer.after_step(self, None)
         # Keep committed-step metrics after publication, including subclass hooks.
-        return {**result, 'metrics': self.metrics()}
+        return {**result, 'metrics': self.metrics(),
+                **({'passiveContact': passive_contact} if passive_contact is not None else {})}
 
     def _prepare_step(self, action, *, check=None, _before_state_id=None):
         """Evaluate one transaction without publishing its detached candidate.
@@ -1518,6 +1521,7 @@ class SurgicalEngine:
         before_time = self.state['elapsedSeconds']
         before_removed = set(self.state['removed'])
         candidate = self._transition_clone()
+        candidate.__dict__.pop('_accepted_passive_contact', None)
         vascular_source = (candidate.scene if 'vascularGraphV1' in candidate.state or
                            'vascularGraphV1' in candidate.scene.properties else None)
         try:
@@ -1565,6 +1569,14 @@ class SurgicalEngine:
         result['reasonCode'] = result['reason'].split(':')[0] if result.get('reason') else None
         result.setdefault('elapsedSeconds', candidate.state['elapsedSeconds'] - before_time if result['status'] != 'rejected' else 0.)
         if result['status'] != 'rejected':
+            # The physical trajectory only returns events from completed substeps.
+            # Contact feedback belongs to this action receipt, outside saved history.
+            if self._operative and action['operation'] in ('move', 'withdraw'):
+                parts = {event['part'] for event in result['events'] if event['kind'] == '_passive_guard_contact'}
+                if parts:
+                    result['events'] = [event for event in result['events'] if event['kind'] != '_passive_guard_contact']
+                    if result['status'] == 'accepted':
+                        candidate._accepted_passive_contact = {'slot': action['slot'], 'parts': sorted(parts)}
             from .surgical_effects import finalize_action
             finalize_action(candidate)
             if cusa_v4.PROPERTY in candidate.state:
@@ -2103,8 +2115,9 @@ class SurgicalEngine:
         # the same code; injury mode records contusion/laceration/vessel injury
         # and the motion continues, while rigid contact still raises.
         shaft_contact = set(shaft_cells) - self._shaft_held_cells(key)
-        if shaft_contact:
-            injury.admit(self, 'SHAFT_COLLISION', shaft_contact, key, op, dt, params, travel_mm=shaft_travel)
+        shaft_pressed = bool(shaft_contact and injury.admit(
+            self, 'SHAFT_COLLISION', shaft_contact, key, op, dt, params, travel_mm=shaft_travel))
+        tip_pressed = False
         if cusa_v3 and active and self.state.get('toolMechanicsRevision') != 2:
             body_contact = working_cells - held - set(self.touched(p, p, params['radiusMm']))
             if body_contact:
@@ -2163,20 +2176,26 @@ class SurgicalEngine:
                 for a,b,radius,part in envelopes(tool,params,p,q):
                     if part != 'shaft': current_contacts.update(self.touched(a,b,radius))
             if current_contacts - previous_contacts:
-                injury.admit(self, 'WITHDRAWAL_PATH_BLOCKED', current_contacts - previous_contacts, key, op, dt, params, travel_mm=tip_travel)
+                tip_pressed = injury.admit(self, 'WITHDRAWAL_PATH_BLOCKED', current_contacts - previous_contacts,
+                                           key, op, dt, params, travel_mm=tip_travel)
         tip_checks = [i for i in tip_cells if i not in compliant and (not self._operative or i not in held)]
         if tip_checks and not field_action and (not active and key not in self.state['holds'] or any(self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials'] for i in tip_checks if i not in special_contacts)):
             if op not in ('withdraw', 'release', 'deactivate', 'inspect', 'exchange'):
                 blocking = (() if not injured else tip_checks if not active and key not in self.state['holds'] else
                             [i for i in tip_checks if i not in special_contacts and self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials']])
-                injury.admit(self, 'UNSUPPORTED_MATERIAL' if active else 'RETAINED_TISSUE_COLLISION', blocking,
-                             key, op, dt, params, active=active, travel_mm=tip_travel)
+                tip_pressed = injury.admit(self, 'UNSUPPORTED_MATERIAL' if active else 'RETAINED_TISSUE_COLLISION',
+                                           blocking, key, op, dt, params, active=active, travel_mm=tip_travel)
         events = []
         shared_clock = surgical_clock.enabled(self)
         if shared_clock:
             events = surgical_clock.advance_instruments(self, key, op, p, q, active, dt, working_cells, eligible)
         elif active:
             events = self._effect(key, op, eligible, p, q, dt)
+        if self._operative and not active and op in ('move', 'withdraw'):
+            if shaft_pressed:
+                events.append({'kind': '_passive_guard_contact', 'part': 'shaft'})
+            if tip_pressed:
+                events.append({'kind': '_passive_guard_contact', 'part': 'tip'})
         if self._operative and not active:
             events.extend(exposure.interact(self, key, op, p, q, False, dt, working_cells) or [])
         operative_specimen = self._operative and slot['instrument'] == 'tumor_forceps' and key in self.state['holds']

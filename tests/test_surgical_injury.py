@@ -102,6 +102,42 @@ def injury_state(engine):
     return engine.state['injuryV1']
 
 
+def test_operative_passive_contact_is_live_feedback_without_an_injury_event():
+    from scripts.generated_glioma_walkthrough_case import build_glioma_case
+    from resectionlab.surgical_scene import propagate_original_target_memberships
+
+    _, source, _ = build_glioma_case()
+    declared = {**default_profile(), 'contusionDoseThresholdNs': 1000., 'lacerationTravelMm': 1000.}
+    exposed = propagate_original_target_memberships(source, SurgicalScene(
+        source.labels, source.affine, source.regions, source.source, {**source.properties, PROPERTY: declared}))
+    engine = SurgicalEngine(exposed)
+    bodies = engine.state['operativeExposureV1']['bodies']
+    bone = exposed.properties['operativeExposureV1']['bodies']['bone']
+    for name in ('scalp', 'dura'):
+        bodies[name].update(angleRad=np.pi / 2, status='supported')
+    bodies['bone'].update(status='parked', translationMm=np.subtract(bone['parkCenterMm'], bone['restCenterMm']).tolist())
+    assert engine.step({'slot':'right', 'operation':'exchange', 'instrument':'cusa', 'duration':.1})['status'] == 'accepted'
+    down = [1., 0., 0., 0.]
+    assert engine.step(move('right', [30., 29., 80.], q=down, op='place'))['status'] == 'accepted'
+    free = engine.step(move('right', [30., 29., 63.], duration=.1, q=down))
+    assert free['status'] == 'accepted' and 'passiveContact' not in free
+
+    action = move('right', [30., 29., 57.], duration=.1, q=down)
+    preview = engine.preview(action, include_view=False)
+    assert preview['status'] == 'accepted' and 'passiveContact' not in preview
+    assert engine.state_id == free['stateId']
+    accepted = engine.step(action)
+    assert accepted['status'] == 'accepted' and accepted['stateId'] == preview['stateId']
+    assert accepted['passiveContact'] == {'slot':'right', 'parts':['shaft','tip']}
+    assert not injury_state(engine)['events']
+    assert engine.history[-1]['events'] == accepted['events'] == preview['events']
+    assert 'passiveContact' not in engine.history[-1]
+    assert 'passiveContact' not in engine.view().get('operatorObservationV1', {})
+    rejected = engine.step({**action, 'duration': -1.})
+    assert rejected['status'] == 'rejected' and 'passiveContact' not in rejected
+    assert engine.state_id == accepted['stateId']
+
+
 def test_no_property_keeps_refusals_state_ids_and_metrics():
     for name, expected in GUARDED.items():
         engine = SurgicalEngine(scene())

@@ -3,7 +3,7 @@
  * it, rehearsal truth (audit data a surgeon would not have), or UNKNOWN.
  * Nothing here is computed beyond formatting the engine's own fields, except
  * the renderer's tip proximity, which is labelled estimated. */
-import type {OperatorMapping,OperatorNavigation,SurfaceSample,SurgicalView} from './surgical-types';
+import type {OperatorMapping,OperatorNavigation,SurfaceSample,SurgicalOutcome,SurgicalView} from './surgical-types';
 import {brainShiftSummary,type BrainShiftViewV1} from './viewer/brainShiftField.ts';
 
 type Point3=[number,number,number];
@@ -262,18 +262,21 @@ export function scenarioReadout(view:SurgicalView|null|undefined,proximity?:TipP
   return lines;
 }
 
-export type UrgentTone='bleeding'|'injury'|'navigation';
+export type UrgentTone='bleeding'|'injury'|'navigation'|'contact';
 export interface PracticeStatus {elapsed:string;removed:string;bloodLoss:string;urgent:{tone:UrgentTone;text:string;detail?:string}|null}
 const finite=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n);
 
 /** The operative status reports observations. Model accounting requires an explicit teaching audit. */
-export function practiceStatus(view:SurgicalView,originalTargetMm3?:number|null,audit=false):PracticeStatus {
+export function practiceStatus(view:SurgicalView,originalTargetMm3?:number|null,audit=false,outcome?:SurgicalOutcome|null):PracticeStatus {
   const seconds=observedSeconds(view,audit);
   const elapsed=finite(seconds)?`${Math.floor(seconds/60)}:${String(Math.floor(seconds%60)).padStart(2,'0')}`:'time unknown';
   if(!audit){
     const field=fieldInspection(view);
-    return {elapsed,removed:'Residual UNKNOWN',bloodLoss:'',urgent:field?.sample.centerObscured?
-      {tone:'bleeding',text:'Field obscured at last inspection'}:null};
+    const parts=outcome?.status==='accepted'&&outcome.stateId&&outcome.stateId===view.stateId?outcome.passiveContact?.parts:undefined;
+    const shaft=parts?.includes('shaft'),tip=parts?.includes('tip');
+    const contact=shaft&&tip?'Tip and shaft contacted tissue':shaft?'Shaft contacted tissue':tip?'Tip contacted tissue':null;
+    return {elapsed,removed:'Residual UNKNOWN',bloodLoss:'',urgent:contact?{tone:'contact',text:contact}:
+      field?.sample.centerObscured?{tone:'bleeding',text:'Field obscured at last inspection'}:null};
   }
   const remaining=view.originalTargetResidualMm3;
   const removed=finite(originalTargetMm3)&&originalTargetMm3>0&&finite(remaining)?

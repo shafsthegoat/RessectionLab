@@ -149,6 +149,8 @@ def admit(engine, code, cells, key, op, dt, params, *, active=False, travel_mm=0
     ``code`` is the refusal message the engine would raise. ``cells`` are the
     material cells that caused it and ``key`` the hand whose instrument made the
     contact. Without injury mode, or for rigid contact, this raises ``code``.
+    The return value reports retained material contact independent of a dose
+    change, including contact already counted by another part in this substep.
     """
     reason = code.split(':', 1)[0]
     if not converting(engine) or reason not in BLUNT_CODES | MATERIAL_CODES:
@@ -161,6 +163,7 @@ def admit(engine, code, cells, key, op, dt, params, *, active=False, travel_mm=0
     seen = engine.__dict__.setdefault('_injury_seen', set())
     removed = set(engine.state['removed'])
     contact = {int(c) for c in cells} - removed
+    contacted = bool(contact)
     # The same voxel can meet a blunt shaft and then the cutting tip in one
     # shared tick. A prior pressure dose must not spare it from a later cut.
     # Cells already cut by either hand have left occupancy.
@@ -168,7 +171,7 @@ def admit(engine, code, cells, key, op, dt, params, *, active=False, travel_mm=0
         contact.difference_update(seen)
     cells = sorted(contact)
     if not cells:
-        return
+        return contacted
     if any(_material(engine, c) not in INJURABLE for c in cells):
         raise ValueError(code)
     seen.update(cells)
@@ -179,7 +182,7 @@ def admit(engine, code, cells, key, op, dt, params, *, active=False, travel_mm=0
         if vessels:
             _event(engine, record, 'vessel_injury', reason, vessels, key, cell_ids=True, mechanism='sharp')
         _refresh(engine, record)
-        return
+        return contacted
     force = float(params.get('forceN', settings['defaultForceN']))
     dose, travel = record['contusionDoseNs'], record['contactTravelMm']
     newly_contused, torn = [], []
@@ -202,6 +205,7 @@ def admit(engine, code, cells, key, op, dt, params, *, active=False, travel_mm=0
             _event(engine, record, 'vessel_injury', reason, vessels, key, cell_ids=True, mechanism='blunt')
     if newly_contused or torn:
         _refresh(engine, record)
+    return contacted
 
 
 def avulse(engine, code, key):
