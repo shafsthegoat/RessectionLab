@@ -98,7 +98,7 @@ PATCH_MEMO = 'cut-owner-patch-memo'
 
 
 REVISION_2 = 2
-MATERIAL_BOUNDARIES = (None, 'pia-clipped-v1')
+MATERIAL_BOUNDARIES = (None, 'pia-clipped-v1', 'pia-clipped-v2')
 # Revision 2 (opt-in): the flat-faced CUSA tip law (surgical_cusa_flat_tip) and,
 # optionally, the pia-clipped material boundary (surgical_material_boundary).
 # (value, provenance); the declaration may override values only.
@@ -224,7 +224,7 @@ def revision(engine):
 
 
 def material_boundary(engine):
-    """The declared material boundary of a revision 2 field ('pia-clipped-v1'), else None."""
+    """The declared material boundary of a revision 2 field ('pia-clipped-v1' or '-v2'), else None."""
     field = state(engine)
     return field['declaration'].get('materialBoundary') if field is not None and field['revision'] == 2 else None
 
@@ -633,6 +633,12 @@ def carve(engine, sweep, available, *, unlimited=False):
                 summary['budgetLimited'] = True
                 break
         spent = available - remaining
+    front = getattr(sweep, 'front', None)
+    if front is not None and taken:
+        # pia-clipped-v2: the front plane lies midway between the last taken and
+        # the first untaken sub-sample (allocation order); the whole zone when all are taken.
+        ordered = sweep.distance[rows, columns]
+        reached = front['depth'] if taken == rows.size else .5 * (float(ordered[taken - 1]) + float(ordered[taken]))
     rows, columns = rows[:taken], columns[:taken]
     carved = Fraction(int(taken)) * volume
     if summary['budgetLimited']:
@@ -665,6 +671,9 @@ def carve(engine, sweep, available, *, unlimited=False):
                 emptied.append(source)
                 bisect.insort(field['emptied'], source)
         field['removedSubSamples'] += int(taken)
+        if front is not None:
+            from .surgical_material_boundary import record_front
+            record_front(engine, sweep, rows, columns, min(reached, front['depth']))
         tracts = _tract_table(engine)
         if tracts is not None:
             sources = np.asarray(sorted(per_cell), dtype=np.int64)
@@ -698,6 +707,8 @@ def reconcile(engine, removed):
     for name in [name for name in field['cells'] if int(name) in removed]:
         field['reconciledSubSamples'] += int(_unpack(field['cells'].pop(name), frame.count).sum())
         field['reconciledCells'] += 1
+        # pia-clipped-v2: a cell removed whole keeps no carve front.
+        field.get('uncutDistance', {}).pop(name, None)
 
 
 _SEARCH_STEPS = 48

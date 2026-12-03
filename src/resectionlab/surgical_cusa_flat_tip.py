@@ -105,11 +105,12 @@ def descriptor(engine, params):
 class Samples:
     """Retained material sub-samples near a query: one row per sample."""
 
-    def __init__(self, sources, bits, centres, rho, codes, rows, row_sources, row_spatial, masks, n):
+    def __init__(self, sources, bits, centres, rho, codes, rows, row_sources, row_spatial, masks, n, row_centres=None):
         self.sources, self.bits, self.centres, self.rho, self.codes = sources, bits, centres, rho, codes
         self.rows = rows  # row of each sample in the per-(location, source) tables
         self.row_sources, self.row_spatial, self.masks = row_sources, row_spatial, masks
         self.n = n
+        self.row_centres = row_centres  # (rows, n^3, 3) current centres of every sub-sample of each row
 
     def __len__(self):
         return len(self.sources)
@@ -165,7 +166,7 @@ def gather(engine, a, b, reach):
     if not rows_source.size:
         empty = np.empty(0, dtype=np.int64)
         return Samples(empty, empty, np.empty((0, 3)), np.empty(0), empty, empty, empty, empty,
-                       np.zeros((0, count), bool), n)
+                       np.zeros((0, count), bool), n, np.zeros((0, count, 3)))
     masks, rho = boundary.current_masks_and_radii(engine, field, frame, rows_source.tolist())
     # Rest (raster) centres in RAS.
     scaled = frame.samples(rows_spatial)
@@ -184,7 +185,7 @@ def gather(engine, a, b, reach):
     codes_row = table[labels[rows_source]]
     row, bit = np.nonzero(masks)
     return Samples(rows_source[row], bit.astype(np.int64), centres[row, bit], rho[row, bit], codes_row[row], row,
-                   rows_source, rows_spatial, masks, n)
+                   rows_source, rows_spatial, masks, n, centres)
 
 
 def _gather_tube(engine, start, end, axis, radius, length, inflation):
@@ -380,15 +381,25 @@ def plan(engine, position, quaternion, amplitude, aspiration):
     field = rf.state(engine)
     frame = rf._frame(engine, field['declaration']['subSamplesPerAxis'])
     h = float(np.max(frame.spacing)) / frame.n
-    samples = gather(engine, position, position + depth * axis, radius + 1e-6)
+    from . import surgical_material_boundary as boundary
+    front = boundary.front_law(engine)
+    # pia-clipped-v2 lowers phi_uncut within its clamp of the carved solid: gather that far.
+    reach = radius + (boundary.table(engine).clamp if front else 0.) + 1e-6
+    samples = gather(engine, position, position + depth * axis, reach)
     offsets = samples.centres - position
     z = offsets @ axis
     radial = offsets - z[:, None] * axis
     r = np.sqrt(np.sum(radial * radial, axis=1))
-    # A sub-sample is in the zone when its material ball meets the zone cylinder,
-    # the same ball the face and rim collide with (so the rim never stalls on
-    # material it cannot take).
-    zone = (r - samples.rho <= radius) & (z - samples.rho <= depth) & (z + samples.rho >= 0.)
+    if front:
+        # v2: a sub-sample is carved when its centre lies in the carved solid
+        # (r <= Ro, z <= depth: the tool body and the zone ahead of the face), so
+        # the retained bits are the sign of the signed distance to the solid.
+        zone = (r <= radius) & (z <= depth)
+    else:
+        # A sub-sample is in the zone when its material ball meets the zone cylinder,
+        # the same ball the face and rim collide with (so the rim never stalls on
+        # material it cannot take).
+        zone = (r - samples.rho <= radius) & (z - samples.rho <= depth) & (z + samples.rho >= 0.)
     # Fragmentation needs material within the vibrating stroke of the face;
     # only then does suction draw tissue from deeper in the zone.
     if not np.any(zone & (z - samples.rho <= s) & ((samples.codes >= 0) | (samples.codes == rf.SPARED_CODE))):
@@ -398,7 +409,8 @@ def plan(engine, position, quaternion, amplitude, aspiration):
     spared = (samples.codes == rf.SPARED_CODE) & (zone | (touching <= CONTACT_EPSILON_MM))
     spared_sources = sorted(set(samples.sources[spared].tolist()))
     fragmentable = zone & (samples.codes >= 0)
-    gap = np.maximum(z - samples.rho, 0.)
+    # Allocation order: nearest the face first (v2: by centre, inside the tool body first).
+    gap = z if front else np.maximum(z - samples.rho, 0.)
     # One row per source: an owner drawn at several raster locations carves once.
     unique, first = np.unique(samples.row_sources, return_index=True) if len(samples.row_sources) else (
         np.empty(0, np.int64), np.empty(0, np.int64))
@@ -426,6 +438,15 @@ def plan(engine, position, quaternion, amplitude, aspiration):
                     np.maximum(kinds, 0), masks, eligible, distance, points)
     sweep.zone = {'standOffMm': s, 'suctionDrawMm': d, 'depthMm': depth, 'radiusMm': radius,
                   'axis': axis.tolist(), 'subSampleMm': h}
+    if front and len(unique):
+        # Every sub-sample of the gathered rows (material or not), for the signed distance to the solid.
+        every = samples.row_centres - position
+        row_z = every @ axis
+        row_radial = every - row_z[..., None] * axis
+        sweep.front = {'z': row_z, 'r': np.sqrt(np.sum(row_radial * row_radial, axis=2)),
+                       'unique': np.asarray([row_of_source[int(c)] for c in samples.row_sources.tolist()],
+                                            dtype=np.int64),
+                       'fragmentable': kinds >= 0, 'radius': radius, 'depth': depth}
     return sweep, spared_sources
 
 

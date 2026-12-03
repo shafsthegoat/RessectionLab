@@ -11,8 +11,11 @@ from scripts.generated_glioma_walkthrough_case import build_glioma_case
 LO, HI = np.array([-11, 57, 80]), np.array([-5, 63, 84])
 
 
-def registered_cortex(top=84.4, *, injury_mode=True, removal_field=None):
-    """Cortex cells LO..HI (1 mm, RAS = index + origin); the pial box top lies at ``top`` mm."""
+def registered_cortex(top=84.4, *, injury_mode=True, removal_field=None, slope=0.):
+    """Cortex cells LO..HI (1 mm, RAS = index + origin); the pial box top lies at ``top`` mm.
+
+    ``slope`` tilts the top face: z = top + slope * (x + 8) (x = -8 is the coupon's middle column).
+    """
     _, generated, _ = build_glioma_case()
     labels = generated.labels.copy()
     core = {'id': max(r['id'] for r in generated.regions) + 1, 'name': 'Cortical coupon', 'material': 'soft_tissue'}
@@ -39,7 +42,8 @@ def registered_cortex(top=84.4, *, injury_mode=True, removal_field=None):
         'assumedLayers': [core['name']], 'freeSpaceMemberships': {}, 'overlayMemberships': {}, 'unknown': ['calibration']}
     legacy = SurgicalScene(labels, generated.affine, regions, source, properties)
     xy = [(LO[0] - .5, LO[1] - .5), (HI[0] + .5, LO[1] - .5), (HI[0] + .5, HI[1] + .5), (LO[0] - .5, HI[1] + .5)]
-    points = np.array([(*point, z) for z in (LO[2] - .5, top) for point in xy], dtype='<f4')
+    points = np.array([(*point, z if z != top else top + slope * (point[0] + 8.)) for z in (LO[2] - .5, top)
+                       for point in xy], dtype='<f4')
     faces = np.array([[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5],
                       [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]], dtype='<u4')
     cells = np.array([(*point, z) for z in (LO[2], HI[2])
