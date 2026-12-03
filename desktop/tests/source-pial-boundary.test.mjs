@@ -93,3 +93,35 @@ test('the drawn pia updates its vertices while cavity clipping retains rest coor
   sourceScene.dispose();
   shiftDisplay.dispose();
 });
+
+test('sparse pia admission over a packet sequence equals the whole-mesh update, bit for bit', () => {
+  const shape = [16, 16, 16], affine = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]], n = 6;
+  const positions = new Float32Array(3 * n * n), triangles = [];
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) positions.set([2 + x * 1.5, 2 + y * 1.25, 5 + 0.1 * ((x * 7 + y * 3) % 5)], 3 * (y * n + x));
+  for (let y = 0; y + 1 < n; y++) for (let x = 0; x + 1 < n; x++) { const v = y * n + x; triangles.push(v, v + 1, v + n, v + 1, v + n + 1, v + n); }
+  const faces = Uint32Array.from(triangles), restNormals = new Float32Array(positions.length);
+  updateIndexedVertexNormals(positions, faces, restNormals);
+  const cells = Int32Array.from({length: n * n}, (_, i) => i + 1);
+  const pial = {name: 'pial', layers: ['cortex'], body: null, origin: 'estimated', positions: positions.slice(), normals: restNormals,
+    triangles: faces, cells, ownerCells: cells, sourceDigests: hashes};
+  const scene = new OperativeSourceScene({assetName: 'sparse pial fixture', pialContactBound: true, grid: {shape, affine},
+    surfaces: new Map([['pial', pial]]), outlines: {}, vessels: null, tracts: [], loadMs: 0},
+    [{name: 'cortex', displayKind: 'grayMatter'}], [0, 0, 1], () => new THREE.MeshStandardMaterial());
+  const view = {scene: {shape, affine, regions: []}, removed: [], moved: []}, geometry = scene.pialSourceMesh.geometry;
+  const lift = (v, dz) => [v, positions[3 * v], positions[3 * v + 1], positions[3 * v + 2] + dz];
+  const sequence = [[lift(7, 0.5), lift(8, 0.25)], [lift(8, 0.75), lift(14, -0.5)], [lift(7, 0.125)], [], [lift(20, 1), lift(21, 1), lift(27, -1)],
+    [lift(0, 0.5), lift(35, 0.5)], null, [lift(14, 0.3)]];
+  let incremental = 0;
+  for (const rows of sequence) {
+    const packet = rows ? updates(rows) : {...packet0, ownersSha256: 'foreign'};
+    scene.update({...view, sourcePialBoundaryV1: packet});
+    const expected = sharedPialPositions(packet, positions, hashes) ?? positions, normals = new Float32Array(positions.length);
+    if (expected === positions) normals.set(restNormals); else updateIndexedVertexNormals(expected, faces, normals);
+    assert.deepEqual(new Uint32Array(Float32Array.from(geometry.getAttribute('position').array).buffer), new Uint32Array(Float32Array.from(expected).buffer));
+    assert.deepEqual(new Uint32Array(Float32Array.from(geometry.getAttribute('normal').array).buffer), new Uint32Array(normals.buffer));
+    incremental += scene.pialAdmission?.incremental ?? 0;
+  }
+  assert.equal(incremental, 3);
+  scene.dispose();
+});
+const packet0 = packet;

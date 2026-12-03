@@ -35,29 +35,41 @@ export type SourcePialBoundaryView = {
   positionsByVertexLE: string;
 };
 
-/** Admit absolute voxel positions only for the same case's authenticated rest mesh. */
-export function sharedPialPositions(packet: SourcePialBoundaryView, rest: Float32Array, digests: SourceSurface['sourceDigests']) {
+/** The moved vertices of an authenticated packet, ascending, with their absolute positions (cost proportional to
+ * the moved count, not the mesh). Null when the packet is foreign or malformed. */
+export function sharedPialMoves(packet: SourcePialBoundaryView, rest: Float32Array, digests: SourceSurface['sourceDigests']):
+  {indices: Uint32Array; positions: Float32Array} | null {
   if (packet.schema !== 'resectionlab.source-pial-boundary.v1' || !digests || packet.positionsSha256 !== digests.positions ||
     packet.trianglesSha256 !== digests.triangles || packet.ownersSha256 !== digests.ownerCells ||
     typeof packet.positionsByVertexLE !== 'string' || packet.positionsByVertexLE.length > 4 * Math.ceil(16 * rest.length / 9)) return null;
   let raw: string;
   try { raw = atob(packet.positionsByVertexLE); } catch { return null; }
   if (raw.length % 16) return null;
-  if (!raw.length) return rest;
   const bytes = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-  const data = new DataView(bytes.buffer), positions = rest.slice();
+  const data = new DataView(bytes.buffer), count = raw.length / 16;
+  const indices = new Uint32Array(count), positions = new Float32Array(3 * count);
   let last = -1;
-  for (let offset = 0; offset < data.byteLength; offset += 16) {
+  for (let row = 0, offset = 0; row < count; row++, offset += 16) {
     const index = data.getUint32(offset, true);
     if (index <= last || 3 * index >= rest.length) return null;
     for (let axis = 0; axis < 3; axis++) {
       const value = data.getFloat32(offset + 4 + axis * 4, true);
       if (!Number.isFinite(value)) return null;
-      positions[index * 3 + axis] = value;
+      positions[3 * row + axis] = value;
     }
-    last = index;
+    indices[row] = last = index;
   }
+  return {indices, positions};
+}
+
+/** Admit absolute voxel positions only for the same case's authenticated rest mesh. */
+export function sharedPialPositions(packet: SourcePialBoundaryView, rest: Float32Array, digests: SourceSurface['sourceDigests']) {
+  const moves = sharedPialMoves(packet, rest, digests);
+  if (!moves) return null;
+  if (!moves.indices.length) return rest;
+  const positions = rest.slice();
+  moves.indices.forEach((index, row) => positions.set(moves.positions.subarray(3 * row, 3 * row + 3), 3 * index));
   return positions;
 }
 export interface SourceOutline {points: Float32Array; hinge: Uint8Array}

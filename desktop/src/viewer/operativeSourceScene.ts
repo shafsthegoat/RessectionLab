@@ -20,7 +20,7 @@
  * surfaces resolves to a retained engine cell bound to the visible surface. */
 import * as THREE from 'three';
 import type {OperativeSourceAsset, SourceBodyName, SourceOutline, SourceSurface} from '../operative-source-surfaces';
-import {sharedPialPositions, type SourcePialBoundaryView} from '../operative-source-surfaces.ts';
+import {sharedPialMoves, type SourcePialBoundaryView} from '../operative-source-surfaces.ts';
 import {applyMovedVertices, containMovedVertices, vertexFaceAdjacency, type VertexAdjacency} from './incrementalVertexUpdate.ts';
 import {updateIndexedVertexNormals} from './surfaceNormals.ts';
 import type {OperativeExposureBody} from '../operative-exposure-types';
@@ -1481,19 +1481,33 @@ export class OperativeSourceScene {
     if (packet === prior || (packet && prior && packet.schema === prior.schema &&
         packet.positionsSha256 === prior.positionsSha256 && packet.trianglesSha256 === prior.trianglesSha256 &&
         packet.ownersSha256 === prior.ownersSha256 && packet.positionsByVertexLE === prior.positionsByVertexLE)) return;
-    const positions = packet ? sharedPialPositions(packet, rest.positions, this.surfaces.get('pial')?.sourceDigests) : null;
+    const started = performance.now();
+    const moves = packet ? sharedPialMoves(packet, rest.positions, this.surfaces.get('pial')?.sourceDigests) : null;
     this.pialBoundaryPacket = packet && {...packet};
-    mesh.userData.sharedPialBoundary = !!positions;
+    mesh.userData.sharedPialBoundary = !!moves;
     const geometry = mesh.geometry;
-    const next = positions ?? rest.positions;
+    // The packet lists every vertex away from rest. `pialTarget` is rest plus the current packet, kept resident and
+    // changed only at the previous and current packet's vertices, so a state costs its moved count, not the mesh.
+    let next = rest.positions, candidates: Uint32Array | null = null;
+    if (moves?.indices.length) {
+      const target = this.pialTarget ??= rest.positions.slice();
+      for (const v of this.pialTargetMoved) target.set(rest.positions.subarray(3 * v, 3 * v + 3), 3 * v);
+      moves.indices.forEach((v, row) => target.set(moves.positions.subarray(3 * row, 3 * row + 3), 3 * v));
+      candidates = new Uint32Array(this.pialTargetMoved.length + moves.indices.length);
+      candidates.set(this.pialTargetMoved); candidates.set(moves.indices, this.pialTargetMoved.length);
+      this.pialTargetMoved = moves.indices;
+      next = target;
+    } else if (this.pialTarget) {
+      for (const v of this.pialTargetMoved) this.pialTarget.set(rest.positions.subarray(3 * v, 3 * v + 3), 3 * v);
+      this.pialTargetMoved = new Uint32Array(0);
+    }
     const attribute = geometry.getAttribute('position') as THREE.BufferAttribute;
     const normals = geometry.getAttribute('normal') as THREE.BufferAttribute;
     // Admission by sub-range (incrementalVertexUpdate.ts): once the normals are this full recompute's own, a moved
     // state writes and uploads only its changed vertex rows and the normals of their faces, bit-identically.
-    const started = performance.now();
     if (next !== rest.positions && this.pialNormalsComputed && geometry.index?.array instanceof Uint32Array) {
       this.pialAdjacency ??= vertexFaceAdjacency(geometry.index.array, attribute.count);
-      const update = applyMovedVertices(geometry, next, null, this.pialAdjacency);
+      const update = applyMovedVertices(geometry, next, candidates, this.pialAdjacency);
       if (update) {
         containMovedVertices(geometry, attribute.array as Float32Array, update.changedVertices);
         this.pialAdmission = {incremental: 1, changed: update.changed, renormalised: update.renormalised, ms: performance.now() - started};
@@ -1520,6 +1534,8 @@ export class OperativeSourceScene {
     this.pialAdmission = {incremental: 0, changed: attribute.count, renormalised: attribute.count, ms: performance.now() - started};
   }
   private pialNormalsComputed = false;
+  private pialTarget?: Float32Array;
+  private pialTargetMoved: Uint32Array = new Uint32Array(0);
   private pialAdjacency?: VertexAdjacency;
   /** The last shared-pia admission: incremental or whole, vertices written and renormalised, main-thread ms. */
   pialAdmission: {incremental: number; changed: number; renormalised: number; ms: number} | null = null;
