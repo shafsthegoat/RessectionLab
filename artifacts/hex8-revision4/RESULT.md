@@ -89,6 +89,14 @@ the 6 mm box truncates that shell. Hex ticks cost 33–52 ms at 9 mm and
 40 Hz tick. Neither revision makes the whole engine tick real time: about
 30 ms of each tick is outside the mechanics.
 
+Hex tick cost per world tick in a separate timing run: median / p95 ms, all
+ticks of each arm, the one-time contact calibration included in the indent max.
+
+| Arm | Revision 3, 6 mm | Revision 4, 6 mm | Revision 4, 9 mm | Revision 4, 12 mm |
+| --- | --- | --- | --- | --- |
+| Grip, 92 ticks | 4.7 / 7.4 | 6.6 / 10.3 | 29.3 / 55.0 | 48.5 / 91.4 |
+| Indent, 44 ticks | 5.3 / 15.9 | 14.1 / 15.8 (max 520) | 50.3 / 74.8 | 78.9 / 113.8 |
+
 **Material sensitivity (grip draw 2, 6 mm).**
 
 | Variant | Reaction, mN | Hold stiffness, mN/mm | Displacement change |
