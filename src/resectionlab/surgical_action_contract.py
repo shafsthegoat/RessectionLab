@@ -24,7 +24,8 @@ ACTION_FIELDS = ('slot', 'operation', 'instrument', 'pose', 'path', 'parameters'
                  'mechanicsRevision', 'clockRevision', 'maneuverPhase', 'assessment', 'bedSiteRasMm',
                  'surveyDuralOpening', 'fieldOpticsRevision', 'fieldDressingRevision', 'fieldObservationIndex',
                  'vesselLumenBreachRevision', 'fieldRadiusMm', 'closureReadiness', 'sheetAreaMm2',
-                 'removalField', 'steppingRevision', 'worldClockHz', 'fluidLawRevision', 'tissueMechanics')
+                 'removalField', 'steppingRevision', 'worldClockHz', 'fluidLawRevision', 'tissueMechanics',
+                 'cusaPassiveContactRevision')
 ACTION_FIELD_SET = frozenset(ACTION_FIELDS)
 INSTRUMENT_OPERATIONS = ('place', 'move', 'activate', 'deactivate', 'apply', 'hold', 'grasp', 'release',
                          'exchange', 'withdraw', 'extract', 'inspect', 'configure', 'position', 'bladeManeuver')

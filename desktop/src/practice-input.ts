@@ -99,6 +99,13 @@ export function localTissueConfigureAction(view: LocalTissueSetupView, slot: str
     ...(passiveBluntContact ? {passiveContactRevision: 1 as const} : {})}};
 }
 
+export function cusaPassiveConfigureAction(view: Pick<SurgicalView, 'cusaPassiveContactModel' | 'slots' | 'holds'>,
+  slot: string): SurgicalAction | null {
+  if (view.cusaPassiveContactModel?.revision !== 0 || Object.values(view.slots).some(hand => hand.inserted || hand.active)
+    || Object.keys(view.holds ?? {}).length > 0) return null;
+  return {slot, operation: 'configure', duration: 1, cusaPassiveContactRevision: 1};
+}
+
 /** The child's first recorded actions are the declared models, when requested: the stepping law, then the removal
  * field. A resumed saved state has no prefix rows, so the declarations are checked as the last rows of the new episode. */
 export function declaredStepping(child: SurgicalResponse, hz: number | undefined, removalField = false, fluidLaw: PracticeFluidLaw | true = false) {

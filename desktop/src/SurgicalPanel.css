@@ -140,6 +140,8 @@
 .practice-hud > summary > small {flex:0 6 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:inherit}
 .practice-hud > summary > small[data-tone=bleeding] {color:#f0a497}
 .practice-hud > summary > small[data-tone=injury] {color:#e0a6c6}
+.practice-hud > summary[data-cusa-proximity="true"] {flex-wrap:wrap;white-space:normal}
+.practice-hud > summary[data-cusa-proximity="true"] > small[data-tone=contact] {flex:0 1 auto;overflow:visible}
 .practice-hud > summary > b[data-tone=bleeding] {color:#f0a497}
 .practice-hud > summary > b[data-tone=injury] {color:#e0a6c6}
 .practice-hud > summary > b[data-tone=contact] {color:#e6bc91}

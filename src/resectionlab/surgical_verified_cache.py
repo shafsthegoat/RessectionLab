@@ -92,7 +92,7 @@ _MODULES = ('core', 'reference_paths', 'geometry', 'anatomy_geometry', 'surface_
             'surgical_position', 'surgical_world_clock', 'surgical_world_state', 'surgical_rollback_journal',
             'surgical_fluid_hydrostatic', 'surgical_fluid_transient', 'surgical_removal_field',
             'surgical_tissue_mechanics_v3', 'surgical_pial_boundary',
-            'surgical_frazier_contact', 'surgical_passive_contact')
+            'surgical_frazier_contact', 'surgical_passive_contact', 'surgical_cusa_inactive_contact')
 
 
 def _code_signature(code):

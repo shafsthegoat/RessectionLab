@@ -353,6 +353,21 @@ test('the ordinary HUD reports only the accepted passive contact at the installe
   assert.equal(practiceStatus(view,undefined,true,receipt).urgent.text,'Injury · lacerated 100 mm³');
 });
 
+test('inactive CUSA proximity preserves the hardware distinction and selected hand',()=>{
+  const view={...base(),stateId:'shown',cusaPassiveContactModel:{revision:1},slots:{right:{instrument:'cusa'}}};
+  const outcome={status:'accepted',stateId:'shown',passiveContact:{slot:'right',parts:[],cusaEffectProximity:true}};
+  const shown=(hand='right',result=outcome,state=view)=>practiceStatus(state,undefined,false,result,hand).urgent;
+  assert.deepEqual(shown(),{tone:'contact',text:'Inactive CUSA effect range near tissue',cusaEffectProximity:true});
+  assert.equal(shown('left'),null);
+  assert.equal(shown('right',{...outcome,stateId:'other'}),null);
+  assert.equal(shown('right',{...outcome,stateId:undefined},{...view,stateId:undefined}),null);
+  assert.equal(shown('right',outcome,{...view,cusaPassiveContactModel:{revision:0}}),null);
+  assert.deepEqual(shown('right',{...outcome,passiveContact:{...outcome.passiveContact,parts:['shaft']}}),{
+    tone:'contact',text:'Shaft contacted tissue',detail:'Inactive CUSA effect range near tissue',cusaEffectProximity:true});
+  assert.deepEqual(shown('right',{...outcome,passiveContact:{slot:'right',parts:['tip']}}),{
+    tone:'contact',text:'Inactive CUSA contact guard engaged'});
+});
+
 test('only registered preoperative tract estimates accompany an unknown patient response',()=>{
   const sample=mapping('unknown',{}, {imageAssociation:'registered-preoperative'});
   assert.match(mappingText(sample),/functional response UNKNOWN.*preoperative Corticospinal tract.*6.2 mm/);

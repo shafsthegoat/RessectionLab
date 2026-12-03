@@ -203,6 +203,7 @@ def test_runtime_changes_and_force_verify_do_not_skip_public_replay(tmp_path, mo
     ('surgical_pial_boundary', 'refine_contacts'),
     ('surgical_frazier_contact', 'refine_working'),
     ('surgical_passive_contact', 'project'),
+    ('surgical_cusa_inactive_contact', 'effect_only_receivers'),
 ])
 def test_opt_in_physics_runtime_replacement_disables_cache_admission(name, function, monkeypatch):
     import importlib

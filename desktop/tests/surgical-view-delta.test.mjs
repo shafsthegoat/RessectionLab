@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {SurgicalViewDeltaStore,surgicalViewChange,VIEW_DELTA_SCHEMA} from '../src/surgical-view-delta.ts';
+import {practiceStatus} from '../src/operative-scenarios.ts';
 
 const full=()=>({caseHash:'case',branchId:'ep',viewToken:'vd1:a:1',practiceMetrics:{m:1},planningAdmission:{available:true},
   timeline:[{n:1},{n:2,full:true}],view:{stateId:'s1',scene:{sceneId:'x'},removed:[1,2],fluid:{a:1},observations:[{o:1},{o:2}],
@@ -43,6 +44,23 @@ test('a delta that is not of the held reply is refused, never merged onto anothe
   store.accept(full(),'','case');const plain={...full(),viewToken:'vd1:b:1'};
   assert.equal(store.accept(plain,'vd1:a:1','case'),plain);assert.equal(store.base('step','case'),'vd1:b:1');
   store.accept({...full(),viewToken:undefined},'','case');assert.equal(store.base('step','case'),'');
+});
+
+test('merged native outcomes carry inactivity proximity only for the current selected hand',()=>{
+  const store=new SurgicalViewDeltaStore();
+  const first=full();
+  first.view.cusaPassiveContactModel={revision:1};
+  first.view.metrics={elapsedSeconds:0};
+  first.view.slots={right:{instrument:'cusa'}};
+  store.accept(first,'','case');
+  const passiveContact={slot:'right',parts:['shaft'],cusaEffectProximity:true};
+  const merged=store.accept(delta({outcome:{status:'accepted',stateId:'s2',passiveContact}}),'vd1:a:1','case');
+  assert.deepEqual(merged.view.cusaPassiveContactModel,{revision:1});
+  assert.deepEqual(merged.outcome.passiveContact,passiveContact);
+  assert.deepEqual(practiceStatus(merged.view,undefined,false,merged.outcome,'right').urgent,{
+    tone:'contact',text:'Shaft contacted tissue',detail:'Inactive CUSA effect range near tissue',cusaEffectProximity:true});
+  assert.equal(practiceStatus(merged.view,undefined,false,merged.outcome,'left').urgent,null);
+  assert.equal(practiceStatus(first.view,undefined,false,merged.outcome,'right').urgent,null);
 });
 
 test('a patched field is rebuilt on copies of the edited containers only; the base stays as it was',()=>{

@@ -1374,6 +1374,8 @@ class SurgicalEngine:
             raise ValueError('Unsupported action fields')
         if 'tissueMechanics' in action and action.get('operation') != 'configure':
             raise ValueError('TISSUE_MECHANICS_REQUIRES_CONFIGURE')
+        if 'cusaPassiveContactRevision' in action and action.get('operation') != 'configure':
+            raise ValueError('CUSA_PASSIVE_CONTACT_REQUIRES_CONFIGURE')
         if 'steppingRevision' in action and (action.get('operation') != 'configure' or type(action['steppingRevision']) is not int
                                              or action['steppingRevision'] != world_clock.REVISION):
             raise ValueError('INVALID_STEPPING_REVISION')
@@ -1573,10 +1575,16 @@ class SurgicalEngine:
             # Contact feedback belongs to this action receipt, outside saved history.
             if self._operative and action['operation'] in ('move', 'withdraw'):
                 parts = {event['part'] for event in result['events'] if event['kind'] == '_passive_guard_contact'}
-                if parts:
+                proximity = (candidate.state.get('cusaPassiveContactRevision') == 1
+                             and any(event['kind'] == 'inactive_cusa_effect_proximity' for event in result['events']))
+                if parts or proximity:
                     result['events'] = [event for event in result['events'] if event['kind'] != '_passive_guard_contact']
+                    if proximity:
+                        result['events'] = [event for event in result['events'] if event['kind'] != 'inactive_cusa_effect_proximity']
+                        result['events'].append({'kind': 'inactive_cusa_effect_proximity', 'slot': action['slot']})
                     if result['status'] == 'accepted':
-                        candidate._accepted_passive_contact = {'slot': action['slot'], 'parts': sorted(parts)}
+                        candidate._accepted_passive_contact = {'slot': action['slot'], 'parts': sorted(parts),
+                                                               **({'cusaEffectProximity': True} if proximity else {})}
             from .surgical_effects import finalize_action
             finalize_action(candidate)
             if cusa_v4.PROPERTY in candidate.state:
@@ -1640,7 +1648,8 @@ class SurgicalEngine:
                     raise ValueError('OPERATIVE_EXPOSURE_REQUIRES_MECHANICS_REVISION_2')
                 if 'mechanicsRevision' in action or ('clockRevision' not in action and 'removalField' not in action
                                                      and 'steppingRevision' not in action and 'fluidLawRevision' not in action
-                                                     and 'tissueMechanics' not in action):
+                                                     and 'tissueMechanics' not in action
+                                                     and 'cusaPassiveContactRevision' not in action):
                     self.state['toolMechanicsRevision'] = action.get('mechanicsRevision', 2 if self._operative else 1)
                     from .surgical_cusa_v3 import initialize
                     initialize(self)
@@ -1657,6 +1666,9 @@ class SurgicalEngine:
                 if 'tissueMechanics' in action:
                     from .surgical_tissue_mechanics_v3 import configure as configure_tissue_mechanics
                     events.append(configure_tissue_mechanics(self, action['tissueMechanics']))
+                if 'cusaPassiveContactRevision' in action:
+                    from .surgical_cusa_inactive_contact import configure as configure_cusa_passive_contact
+                    events.append(configure_cusa_passive_contact(self, action['cusaPassiveContactRevision']))
             else:
                 from .surgical_position import apply_position
                 if not self.scene.properties.get('tissuePhysicsV2'): raise ValueError('POSITION_REQUIRES_V2_MECHANICS')
@@ -2118,6 +2130,19 @@ class SurgicalEngine:
         shaft_pressed = bool(shaft_contact and injury.admit(
             self, 'SHAFT_COLLISION', shaft_contact, key, op, dt, params, travel_mm=shaft_travel))
         tip_pressed = False
+        admit_passive_working = injury.admit
+        cusa_effect_proximity = False
+        if (injured and selective and not active and op in ('move', 'withdraw')
+                and self.state.get('cusaPassiveContactRevision') == 1):
+            from .surgical_cusa_inactive_contact import effect_only_receivers
+
+            def admit_passive_working(engine, code, cells, hand, operation, duration, parameters, **kwargs):
+                nonlocal cusa_effect_proximity
+                receivers = set(cells)
+                separated = effect_only_receivers(engine, parameters, receivers, shaft_cells, previous, p)
+                cusa_effect_proximity |= bool(separated)
+                return injury.admit(engine, code, receivers - separated, hand, operation, duration, parameters, **kwargs)
+
         if cusa_v3 and active and self.state.get('toolMechanicsRevision') != 2:
             body_contact = working_cells - held - set(self.touched(p, p, params['radiusMm']))
             if body_contact:
@@ -2138,7 +2163,8 @@ class SurgicalEngine:
                              if self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials']] if injured else (),
                              key, op, dt, params, active=active, travel_mm=tip_travel)
             if not active and key not in self.state['holds'] and working_cells - held - compliant:
-                injury.admit(self, 'RETAINED_TISSUE_COLLISION', working_cells - held - compliant, key, op, dt, params, travel_mm=tip_travel)
+                admit_passive_working(self, 'RETAINED_TISSUE_COLLISION', working_cells - held - compliant,
+                                      key, op, dt, params, travel_mm=tip_travel)
         effect_cells = sorted(working_cells) if self.state.get('toolMechanicsRevision') in (1, 2) and tool['effect'] not in ('remove','suction','irrigate','probe') else tip_cells
         if 'vesselLumenV1' in self.state and tool['effect'] in ('transect', 'coagulate'):
             effect_cells = sorted(working_cells)
@@ -2176,15 +2202,15 @@ class SurgicalEngine:
                 for a,b,radius,part in envelopes(tool,params,p,q):
                     if part != 'shaft': current_contacts.update(self.touched(a,b,radius))
             if current_contacts - previous_contacts:
-                tip_pressed = injury.admit(self, 'WITHDRAWAL_PATH_BLOCKED', current_contacts - previous_contacts,
-                                           key, op, dt, params, travel_mm=tip_travel)
+                tip_pressed = admit_passive_working(self, 'WITHDRAWAL_PATH_BLOCKED', current_contacts - previous_contacts,
+                                                    key, op, dt, params, travel_mm=tip_travel)
         tip_checks = [i for i in tip_cells if i not in compliant and (not self._operative or i not in held)]
         if tip_checks and not field_action and (not active and key not in self.state['holds'] or any(self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials'] for i in tip_checks if i not in special_contacts)):
             if op not in ('withdraw', 'release', 'deactivate', 'inspect', 'exchange'):
                 blocking = (() if not injured else tip_checks if not active and key not in self.state['holds'] else
                             [i for i in tip_checks if i not in special_contacts and self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials']])
-                tip_pressed = injury.admit(self, 'UNSUPPORTED_MATERIAL' if active else 'RETAINED_TISSUE_COLLISION',
-                                           blocking, key, op, dt, params, active=active, travel_mm=tip_travel)
+                tip_pressed = admit_passive_working(self, 'UNSUPPORTED_MATERIAL' if active else 'RETAINED_TISSUE_COLLISION',
+                                                    blocking, key, op, dt, params, active=active, travel_mm=tip_travel)
         events = []
         shared_clock = surgical_clock.enabled(self)
         if shared_clock:
@@ -2196,6 +2222,8 @@ class SurgicalEngine:
                 events.append({'kind': '_passive_guard_contact', 'part': 'shaft'})
             if tip_pressed:
                 events.append({'kind': '_passive_guard_contact', 'part': 'tip'})
+            if cusa_effect_proximity:
+                events.append({'kind': 'inactive_cusa_effect_proximity', 'slot': key})
         if self._operative and not active:
             events.extend(exposure.interact(self, key, op, p, q, False, dt, working_cells) or [])
         operative_specimen = self._operative and slot['instrument'] == 'tumor_forceps' and key in self.state['holds']
@@ -2546,6 +2574,10 @@ class SurgicalEngine:
         if 'sourcePialBoundaryV1' in self.state:
             from .surgical_pial_boundary import view as pial_view
             operator_view['sourcePialBoundaryV1'] = pial_view(self)
+            if self._operative and cusa_v4.enabled(self):
+                from .surgical_cusa_inactive_contact import FIELD, supported as cusa_passive_supported
+                if cusa_passive_supported(self):
+                    operator_view['cusaPassiveContactModel'] = {'revision': self.state.get(FIELD, 0)}
         if 'tissueMechanicsV3' in self.state and 'cutBoundaryTransportV1' not in omitted:
             from .surgical_tissue_mechanics_v3 import CUT_BOUNDARY_FIELD, cut_boundary_transport_view
             transport_view = cut_boundary_transport_view(self)

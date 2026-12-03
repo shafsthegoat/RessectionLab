@@ -263,19 +263,26 @@ export function scenarioReadout(view:SurgicalView|null|undefined,proximity?:TipP
 }
 
 export type UrgentTone='bleeding'|'injury'|'navigation'|'contact';
-export interface PracticeStatus {elapsed:string;removed:string;bloodLoss:string;urgent:{tone:UrgentTone;text:string;detail?:string}|null}
+export interface PracticeStatus {elapsed:string;removed:string;bloodLoss:string;urgent:{tone:UrgentTone;text:string;detail?:string;cusaEffectProximity?:true}|null}
 const finite=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n);
 
 /** The operative status reports observations. Model accounting requires an explicit teaching audit. */
-export function practiceStatus(view:SurgicalView,originalTargetMm3?:number|null,audit=false,outcome?:SurgicalOutcome|null):PracticeStatus {
+export function practiceStatus(view:SurgicalView,originalTargetMm3?:number|null,audit=false,
+  outcome?:SurgicalOutcome|null,selectedHand?:string):PracticeStatus {
   const seconds=observedSeconds(view,audit);
   const elapsed=finite(seconds)?`${Math.floor(seconds/60)}:${String(Math.floor(seconds%60)).padStart(2,'0')}`:'time unknown';
   if(!audit){
     const field=fieldInspection(view);
-    const parts=outcome?.status==='accepted'&&outcome.stateId&&outcome.stateId===view.stateId?outcome.passiveContact?.parts:undefined;
+    const receipt=outcome?.status==='accepted'&&outcome.stateId&&outcome.stateId===view.stateId
+      &&(!selectedHand||outcome.passiveContact?.slot===selectedHand)?outcome.passiveContact:undefined;
+    const parts=receipt?.parts;
     const shaft=parts?.includes('shaft'),tip=parts?.includes('tip');
-    const contact=shaft&&tip?'Tip and shaft contacted tissue':shaft?'Shaft contacted tissue':tip?'Tip contacted tissue':null;
-    return {elapsed,removed:'Residual UNKNOWN',bloodLoss:'',urgent:contact?{tone:'contact',text:contact}:
+    const cusa=receipt&&view.cusaPassiveContactModel?.revision===1&&observedSlots(view)?.[receipt.slot]?.instrument==='cusa';
+    const contact=cusa?(shaft?'Shaft contacted tissue':tip?'Inactive CUSA contact guard engaged':null):
+      shaft&&tip?'Tip and shaft contacted tissue':shaft?'Shaft contacted tissue':tip?'Tip contacted tissue':null;
+    const proximity=cusa&&receipt?.cusaEffectProximity?'Inactive CUSA effect range near tissue':null;
+    return {elapsed,removed:'Residual UNKNOWN',bloodLoss:'',urgent:contact?{tone:'contact',text:contact,
+      ...(proximity?{detail:proximity,cusaEffectProximity:true}:{})}:proximity?{tone:'contact',text:proximity,cusaEffectProximity:true}:
       field?.sample.centerObscured?{tone:'bleeding',text:'Field obscured at last inspection'}:null};
   }
   const remaining=view.originalTargetResidualMm3;

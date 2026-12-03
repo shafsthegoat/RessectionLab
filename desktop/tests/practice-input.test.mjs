@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {checkPracticeReceipt, cutBoundarySetupIssue, jogPracticePose, localTissueConfigureAction, matchesPracticeParent, matchesResumedState, steppingRequest, practiceHoldPose, practiceHoldStop, practiceDrag, practiceJogKey, practiceStartIssue, practiceViewportMode, practiceWithdrawalAction, practiceWithdrawalPose, savedPracticeEpisode} from '../src/practice-input.ts';
+import {checkPracticeReceipt, cusaPassiveConfigureAction, cutBoundarySetupIssue, jogPracticePose, localTissueConfigureAction, matchesPracticeParent, matchesResumedState, steppingRequest, practiceHoldPose, practiceHoldStop, practiceDrag, practiceJogKey, practiceStartIssue, practiceViewportMode, practiceWithdrawalAction, practiceWithdrawalPose, savedPracticeEpisode} from '../src/practice-input.ts';
 
 const pose = {position:[2,3,4], quaternion:[0,0,0,1]};
 test('jogs follow instrument axes, depth, angle and a bounded drag without changing the input pose', () => {
@@ -69,6 +69,18 @@ test('passive blunt contact is optional and requires the operative registered pi
     {revision: 3, centerRasMm: point, halfWidthMm: 6, cellsPerElement: 2, passiveContactRevision: 1});
   assert.equal(localTissueConfigureAction({...view, sourcePialBoundaryV1: undefined}, 'right', point, 2, false, false, true), null);
   assert.equal(localTissueConfigureAction({...view, operativeExposureV1: undefined}, 'right', point, 2, false, false, true), null);
+});
+test('inactive CUSA setup is optional and requires an eligible resting instrument state', () => {
+  const view={cusaPassiveContactModel:{revision:0},slots:{right:{inserted:false,active:false}},holds:{}};
+  assert.deepEqual(cusaPassiveConfigureAction(view,'right'),
+    {slot:'right',operation:'configure',duration:1,cusaPassiveContactRevision:1});
+  for(const other of [
+    {...view,cusaPassiveContactModel:undefined},
+    {...view,cusaPassiveContactModel:{revision:1}},
+    {...view,slots:{right:{inserted:true,active:false}}},
+    {...view,slots:{right:{inserted:false,active:true}}},
+    {...view,holds:{left:{cells:[1]}}},
+  ]) assert.equal(cusaPassiveConfigureAction(other,'right'),null);
 });
 test('child publication requires the bound original source, parent, checkpoint seal and a new editable episode', () => {
   assert(matchesPracticeParent(checkpoint,child));

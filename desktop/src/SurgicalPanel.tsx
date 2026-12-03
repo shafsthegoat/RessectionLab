@@ -1,5 +1,5 @@
 import {PracticeControls} from './PracticeControls';
-import {cutBoundarySetupIssue,fluidLawOption,localTissueConfigureAction,practiceStartIssue,removalFieldOption,steppingChoices,steppingRequest,supportsPassiveBluntContact} from './practice-input';
+import {cusaPassiveConfigureAction,cutBoundarySetupIssue,fluidLawOption,localTissueConfigureAction,practiceStartIssue,removalFieldOption,steppingChoices,steppingRequest,supportsPassiveBluntContact} from './practice-input';
 import type {PracticeFluidLaw,SteppingChoice} from './practice-input';
 import {SelectedPlanResult} from './SelectedPlanResult';
 import {SurgicalMovieExport} from './SurgicalMovieExport';
@@ -165,6 +165,19 @@ function LocalTissueSetup({c,disabled}:{c:SurgicalController;disabled:boolean}){
   </details>;
 }
 
+function CusaPassiveContactSetup({c,disabled}:{c:SurgicalController;disabled:boolean}){
+  const view=c.view;
+  if(!view?.cusaPassiveContactModel) return null;
+  const action=cusaPassiveConfigureAction(view,c.slot);
+  return <details><summary>Inactive CUSA contact</summary>
+    {view.cusaPassiveContactModel.revision===1?<p>Hardware contact and inactive effect-range proximity are reported separately.</p>:
+      <><p>Separate inactive effect-range proximity from modeled tube contact on supported cortex.</p>
+        {!action&&<p className="surgical-note">Withdraw both instruments and release held tissue before setup.</p>}
+        <button type="button" disabled={disabled||!action}
+          onClick={()=>{if(action)void c.runPracticeAction(action,c.result??undefined);}}>Enable inactive CUSA contact distinction</button></>}
+  </details>;
+}
+
 function MechanicsV2Details({view,preview}:{view:SurgicalView;preview:boolean}){
   const drill=view.drillingV2,brain=view.deformationModel,vessels=view.vesselsV2;
   const continuum=view.physics?.brain?.model==='resectionlab.voxel-continuum.v1'?view.physics.brain.summary:undefined;
@@ -305,6 +318,7 @@ export function SurgicalPanel({c,studyRecording=false,onFixture,onImport,availab
     <p>{c.path.length} stroke points{c.path.length?' · editing pose replaces this stroke':''} · {amount(observedSeconds(v))} simulated s</p>
     </fieldset>
     {practice&&<LocalTissueSetup c={c} disabled={c.pending||playing||readOnly||!!c.preview||position<steps||!!v.planarBladeManeuver}/>}
+    {practice&&<CusaPassiveContactSetup c={c} disabled={c.pending||playing||readOnly||!!c.preview||position<steps||!!v.planarBladeManeuver}/>}
     </details>;
   return <section className="surgical-panel" aria-label="Surgical instrument toolbox" data-state-id={displayed?.stateId} data-recorded-position={r?.position} data-practice-active={practice}>
     <header className="rehearsal-heading"><h2>{practice?'Operative practice':studyRecording?'Engine playback':'Case planning and rehearsal'}</h2><span className="surgical-note">Research model · uncalibrated</span></header>

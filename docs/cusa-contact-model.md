@@ -54,6 +54,37 @@ or any preserved rehearsal result. Changing it changes the source scene and
 its identity. A complete explicit profile is required; no legacy scene opts in
 automatically.
 
+### Inactive hardware contact
+
+Eligible registered operative injury-mode cases can record
+`cusaPassiveContactRevision: 1` through **Pose, stroke and tool settings →
+Inactive CUSA contact** while both instruments are withdrawn and any holds
+are released. The declaration is optional and persists in replay. The
+1.5 mm working envelope still drives conservative guards and powered V4
+treatment. The visible stock tube has an assigned 1.00 mm outside diameter
+and an illustrative 0.78 mm bore.
+
+On an inactive move or withdrawal, the engine can report **Inactive CUSA
+effect range near tissue** where the full swept hardware cap is proved
+outside trusted intact pia and both the raw and refined 0.5 mm hardware
+covers are empty. The working envelope alone supplies no blunt pressure
+dose to those proved exterior cortical receivers. Unresolved geometry,
+nearby carrier edits, unsupported material, protected membership, and
+existing shaft checks retain their original contact and injury behavior.
+Guarded mode retains the broad refusal. When the path includes genuine
+shaft contact and separately proved proximity, the ordinary readout can
+report both. The observation carries the hand and contact category.
+
+In the registered CTRL_1277 manual sequence, the first three verified
+effect-range entries added no contusion under this declaration. The stock
+episode's same entries added 12 mm³ of modeled contusion. The following motion
+still reported shaft contact and built contact travel on the retained cells.
+By the next step, six of those cells reached 0.75 mm of accumulated travel,
+below the existing laceration threshold. In the stock episode the effect-envelope dose
+had already contributed to their earlier travel. A separate powered pulse
+from a matched starting geometry cleared the same 719 sub-samples in both
+arms. These checks describe the research model on one registered sequence.
+
 For CUSA v3 only, the existing generic `power` parameter means a dimensionless
 activation fraction, not watts or a manufacturer's amplitude setting. Both
 `power` and `duty` must be in `[0,1]`. Values outside the interval and any

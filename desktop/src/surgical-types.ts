@@ -54,12 +54,12 @@ export interface OperatorObservation extends OperatorEvidence {
   surfaceSurvey:{actionNumber:number;elapsedSeconds:number;columns:Array<[number,number,number|null]>;pools:SurfacePool[]}|null;
   decisionEvidence:OperatorEvidence|null; residualEstimateMm3:null;functionalMargin:'UNKNOWN';patientOutcome:'UNKNOWN';
 }
-export interface SurgicalAction {slot:string;operation:string;assessment?:ResectionChoice;fieldDressingRevision?:1;fieldObservationIndex?:number;bedSiteRasMm?:Point3;fieldOpticsRevision?:2;maneuverPhase?:'approach'|'indent'|'hold'|'withdraw';mechanicsRevision?:1|2;clockRevision?:1;steppingRevision?:2;worldClockHz?:number;removalField?:true|Record<string,unknown>;fluidLawRevision?:2|3;instrument?:string;pose?:SurgicalPose;path?:SurgicalPose[];parameters?:Record<string,number>;position?:PatientPosition;duration:number}
+export interface SurgicalAction {slot:string;operation:string;assessment?:ResectionChoice;fieldDressingRevision?:1;fieldObservationIndex?:number;bedSiteRasMm?:Point3;fieldOpticsRevision?:2;maneuverPhase?:'approach'|'indent'|'hold'|'withdraw';mechanicsRevision?:1|2;clockRevision?:1;steppingRevision?:2;worldClockHz?:number;removalField?:true|Record<string,unknown>;fluidLawRevision?:2|3;cusaPassiveContactRevision?:1;instrument?:string;pose?:SurgicalPose;path?:SurgicalPose[];parameters?:Record<string,number>;position?:PatientPosition;duration:number}
 export interface PlanarBladeManeuver {schema:'resectionlab.planar-blade-maneuver-view.v1';declarationId:string;phase:'ready'|'approached'|'indented'|'held'|'withdrawn';activePhase:string|null;available:boolean;refusal:string|null;inContact:boolean;normalReactionN:number|null;contactAreaMm2:number|null;maxDisplacementMm:number|null;offsetMm:number|null;nextActions:Array<{label:string;action:SurgicalAction}>;details:Record<string,unknown>;contactSurface:{positionsMm:Point3[];triangles:Array<[number,number,number]>;sourceIds:number[]}|null;opticalFrame?:{targetMm:Point3;outward:Point3}}
 export interface PatientPosition {preset:string;bodyTiltDeg?:number;headRotationRasDeg?:Point3;heartToSiteRasMm?:Point3;siteHeightAboveHeartMm?:number;heightEstimateSource?:string}
 export interface PositionEffects extends PatientPosition {bodyRasToRoom?:[Point3,Point3,Point3];headRasToRoom?:[Point3,Point3,Point3];gravityRasMPerS2:Point3;siteHeightAboveHeartEstimateMm:number;hydrostaticSiteMinusHeartPa:number;hydrostaticSiteMinusHeartMmHg:number;qualitativeContext:string[];mechanicsAssumptions:string}
 export interface SurgicalOutcome {status:'accepted'|'partial'|'rejected';reason:string|null;completedFraction:number;events:Array<Record<string,unknown>>;
-  stateId?:string;passiveContact?:{slot:string;parts:Array<'shaft'|'tip'>}}
+  stateId?:string;passiveContact?:{slot:string;parts:Array<'shaft'|'tip'>;cusaEffectProximity?:true}}
 export interface SurgicalImportOptions {frame:'RAS+'|'LPS+';units:'mm'|'meter'|'micron';material:string;resolution:number;topology:'solid'|'sheet'|'strand';thicknessMm?:number}
 export interface SurgicalMeshSeam {kind:'retained_sheet_seam'|'retained_strand_break';points:Point3[];faceId?:number;edge?:[number,number]}
 export interface SurgicalSceneSource extends Record<string,unknown> {caseId?:string;provenance?:unknown;adapter?:({type?:string;warnings?:string[];sourcePatient?:unknown}&Record<string,unknown>)|null}
@@ -97,6 +97,7 @@ export interface SurgicalAction {tissueMechanics?:LocalTissueDeclaration}
 export interface SurgicalView {steppingModelV1?:SteppingModel;removalModelV1?:RemovalModel;fluidLawModelV1?:FluidLawModel}
 export interface SurgicalView {cutBoundaryTransportV1?:import('./viewer/cutBoundaryTransport').CutBoundaryTransportPacket}
 export interface SurgicalView {sourcePialBoundaryV1?:import('./operative-source-surfaces').SourcePialBoundaryView}
+export interface SurgicalView {cusaPassiveContactModel?:{revision:0|1}}
 export interface SurgicalView {vesselMechanics?:SurgicalVesselMechanics;resectionAssessmentV1?:ResectionAssessment;operatorObservationV1?:OperatorObservation}
 export interface SurgicalView {
   /** Current engine vacancy around removed drawn tissue: alternating LEB128 run lengths (first occupied), C order. */
