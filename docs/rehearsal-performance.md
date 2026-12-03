@@ -1834,6 +1834,20 @@ for replayed engine views. The first changed frame remains above the 100 ms inte
 The four receipts, settled stills and verification are in `atomic-workers/electron-comparison.json`
 and its neighboring folders in the same local archive.
 
+The localized junction pass preserves a triangle when one vertex is farther from every guarded
+neighboring bore box than the triangle's longest edge. Its exact signed distances cannot change whether
+the original clip keeps them. The remaining triangles use the existing full distance whenever
+its magnitude matters and an ordered sign test for terminal subdivision and bisection. All
+fifteen published frames and the starting view matched the full traversal byte for byte in the
+source replay. The comparison covered ownership, picks, clip fields and both shift textures.
+
+With the narrowed worker request and the same physical packets, the localized pass reduced
+receipt to completed fence from 549 to 407 ms at 1440 × 900 and from 525 to 400 ms at 1050 × 720.
+Worker preparation fell from 390 to 260 ms and from 379 to 248 ms, respectively. Both arms
+fenced the updated cavity and matched settled geometry, ownership and camera at each size.
+These are receiver timings from the matched production replay. The full scene and Electron
+receipts are in `local-junction-work/` in the same archive.
+
 #### Native manual interaction on the registered field, December 3
 
 The owner's 28.824-second recording matches the CTRL_1277 Frazier practice package
@@ -1881,6 +1895,160 @@ The full continuation to 316 also recorded 13 mm³ more contusion and 10 mm³ mo
 laceration. The appearance combines those injuries and CUSA removal. Gross irrigation
 and removal were both 76.67 mm³ with zero liquid retained at the end. This film
 does not demonstrate local field clearance or moving Frazier traction.
+
+#### Continuous checked desktop sequence with fluid law 2, December 3
+
+The 1440 × 900 and 1050 × 720 production windows resumed the same registered CTRL_1277
+CUSA standoff at action 275 (`adc82949…`). Both used 40 Hz stepping, local Hex8 mechanics,
+cut-boundary transport revision 1, the 4³ removal field, hydrostatic liquid law 2 and the
+finite Frazier mouth declaration. Trusted desktop input drove the ordinary pose, Apply,
+withdrawal, exchange and live grip controls. Both arms saved action 293 (`a6384fa3…`)
+with the Frazier inactive and outside the field. Each saved package retained the starting
+12 injury events and 30 mm³ of recorded prior laceration.
+
+| First observed GPU-visible state (seconds from recording start) | 1440 × 900 | 1050 × 720 |
+| --- | ---: | ---: |
+| CUSA cavity, 719 removed sub-samples and 5 cleared cells | 4.72 | 4.61 |
+| Hydrostatic irrigation | 5.65 | 5.50 |
+| After local CUSA aspiration | 6.24 | 6.11 |
+| Checked CUSA withdrawal, cavity clear of the tool | 8.34 | 8.27 |
+| Frazier grip acquisition | 19.83 | 19.57 |
+| Frazier has drawn the held wall by 0.500 mm of tip travel | 21.80 | 21.52 |
+| Neutral grip release | 22.68 | 22.39 |
+| Final checked Frazier withdrawal | 25–26 | 25–26 |
+
+The fixed microscope camera shows a new cavity edge during the accepted CUSA stroke. The
+shaft and sleeve cover part of the cavity until withdrawal. At identical camera and CUSA
+pose, small pale translucent patches appear after the irrigation pulse and mostly disappear
+after aspiration. The modeled pulse retained 6.666666 mm³. The following step aspirated
+0.687288 mm³ and spilled 2.298346 mm³, leaving 3.681032 mm³. At the end 0.138176 mm³
+remained and the integer hydrostatic balance closed exactly. Physical adhesion remains
+unresolved. The nearby cut-wall probe put the closest wet cell 0.772 mm from the posed
+wall on this cut.
+
+During the Frazier draw the held source owners moved 0.395 and 0.408 mm at the measured
+0.500 mm tip displacement. The fixed-camera loaded and released views show a subtle change
+in the exposed cavity wall. The shaft masks the directly held owners at this view angle.
+The accepted poses, owner deformation vectors and matching GPU fences supply the direct
+motion evidence.
+
+| Moving-grip measurement during capture | 1440 × 900 | 1050 × 720 |
+| --- | ---: | ---: |
+| Completed non-preview GPU frames/s during the held input | 5.23 | 5.28 |
+| World ticks/s through neutral release | 8.72 | 8.83 |
+| Simulated seconds per wall second | 0.218 | 0.221 |
+| Activation accepted / first visible (ms) | 287 / 364 | 281 / 355 |
+| Release accepted / first visible (ms) | 732 / 919 | 719 / 899 |
+| Matching GPU fences for streamed states | 7/7 | 7/7 |
+| First matched draw accepted / its changed tissue state visible (ms) | 683 / 862 | 683 / 853 |
+| Fenced states with changed held or released owner deformation per wall second | 1.56 | 1.58 |
+
+The motion, physics and visibility rates remain below the real-time targets. These measurements
+come from the filmed arms. The 30.000-second versions use the contiguous interval from the first
+frame through the checked withdrawal and settled tail. Both full one-minute captures, timestamped
+matched stills, source-frame hashes, and production workspace saves are retained in
+`qc/engine-continuation-20261203/live-native-candidate/integrated/` on the [owner drive](local-storage-ledger.md).
+The renders use `index-Bbwa8XIn.js` (SHA-256 prefix `b836f9294911`).
+A separate checked CUSA withdrawal from the same pre-cut state produced a tool-clear
+before view at each size. `matched-tool-clear/` pairs it with the filmed end view at
+the identical camera, with both hands withdrawn and zero versus 719 new sub-samples.
+
+A separate uncarved wide preflight moved 0.25 mm outward and then 0.50 mm in the
+opposite direction. The reversal reached the accepted engine pose in 78 ms and its
+matching GPU fence in 144 ms. It overshot the original standoff by 0.25 mm, which
+stopped that preflight before cutting. The trusted events and matching state receipts
+are in `integrated/reversal/`.
+
+A separate 1440 × 900 setup check opened the uncarved parent action 250. Starting practice
+installed the 40 Hz world clock and sub-cell removal field at actions 251 and 252. Both
+hands remained withdrawn. The **Local tissue mechanics** panel offered **Limit Frazier
+tissue grip to supported cut walls** after **Transport cut boundaries with local tissue
+motion** was selected. The ordinary **Use continuum at proposed tip** action accepted
+both revision declarations at action 253 (`f3b7610a…`). Unchecked, checked and accepted
+stills and the returned action are in `live-native-candidate/finite-mouth-ui/` under the
+same owner-drive study.
+
+#### Continuous checked desktop sequence with local wetting, December 3
+
+The production app resumed the registered action 275 standoff (`418463791b64…`) with
+the declared 40 Hz clock, local Hex8 mechanics, 4×4×4 removal field, transported cut
+boundary, finite Frazier contact and fluid law 3. The harness used trusted pointer,
+keyboard and wheel events on ordinary controls. Both arms used the same 12 mm microscope
+camera. The CUSA cut used the checked **Apply tool** stroke, followed by a stationary
+0.20-second irrigation pulse and a 0.12-second aspiration pulse. Live **G** and two wheel
+notches acquired and drew the same Frazier contact, then neutralized it before checked
+withdrawal. Confirmation of physical input and publication came from matching engine
+states and non-preview GPU fences.
+
+| First visible event (seconds from capture start) | 1440 × 900 | 1050 × 720 |
+| --- | ---: | ---: |
+| New CUSA cavity | 4.21 | 4.04 |
+| Irrigated state | 5.08 | 4.91 |
+| Cleared after aspiration | 5.67 | 5.46 |
+| Frazier holds two owners | 19.50 | 19.00 |
+| Frazier has drawn back 0.50 mm | 21.51 | 20.97 |
+| Grip released | 22.45 | 21.80 |
+| Checked final withdrawal | 25.80 | 25.10 |
+
+The cut removed 719 sub-samples (11.234375 mm³ of sub-cell removal), and the removal
+count increased by five whole cells. The irrigation pulse added 6.666666 mm³ to the dry cut field.
+Aspiration removed the admitted fluid. Final integer input and removal were both 34,952,536
+quanta, with zero spill and ending inventory. The 0.50 mm draw moved the held owners
+0.395 and 0.408 mm. The injury ledger remained identical to the opening ledger, with
+12 earlier events. Both hands finished withdrawn at action 293 (`c0cfcf848650…`). An
+independent [matched dry, wet and aspirated study](surgical-physics-v2.md#fluid-law-revision-3-local-transport-and-an-exterior-outlet)
+tests whether the wet signal lies on supported cut-wall geometry. The movie holds the same
+camera and accepted tool pose during irrigation and aspiration. In the native cavity crop,
+irrigation changed 373 and 216 pixels by at least eight RGB levels. The dry-to-dry crops
+differed by 63 and 28 pixels at the same threshold. The wet signal is subtle in the movie.
+
+The filmed moving-grip intervals had 5.40 and 5.13 completed GPU frames/s, 8.28 and 8.73
+world updates/s and 0.207× and 0.218× simulation speed. Activation reached the engine in
+351 and 337 ms, and the matching GPU fence followed at 434 and 411 ms. Release reached
+the engine in 771 and 687 ms, and the matching fence followed at 984 and 870 ms. All seven
+streamed grip states were fenced at each size. These captured intervals still miss the
+real-time gates.
+
+The full continuous captures and the 30.000-second playback copies share their first 900
+decoded frames. Both short copies include the complete checked withdrawal. Separate checked
+pre-cut withdrawals (`b0a43736668b…`) provide matching tool-clear stills with zero new
+sub-samples. The compositor samples, movie and source checksums, stills and saved packages are in
+`qc/engine-continuation-20261203/live-native-candidate/integrated-law3/` on the [owner drive](local-storage-ledger.md).
+The snapshot uses production bundle `index-Bo4hEMuN.js`, checked world binary `0235ac7a4e3f…`,
+and engine implementation `4a4160138a64…`.
+
+#### Matched quiet live performance with the combined build, December 3
+
+The comparison reused the registered action 274 CUSA checkpoint, the same 12 mm microscope
+camera, both viewport sizes at device-pixel ratio 1, and twelve trusted wheel notches in four
+batches while Space stayed held. The normal production renderer had capture disabled during
+manipulation. The 40 Hz Hex8, cut-boundary transport and removal-field declarations, and the
+original liquid law, matched the earlier quiet runs. Both combined arms fenced all 15 streamed
+states, reached the checked depth, removed 715 sub-samples and five whole cells, and completed
+the original neutral fence and ordinary retraction.
+
+| Measure | 1440 × 900 earlier → combined | 1050 × 720 earlier → combined |
+| --- | ---: | ---: |
+| Completed GPU frames/s while held | 4.87 → 8.42 | 4.90 → 8.51 |
+| World updates/s | 9.34 → 13.20 | 9.64 → 14.14 |
+| Simulated seconds per wall second | 0.233 → 0.330 | 0.241 → 0.353 |
+| First moving pose commit, p95 across four matched batches (ms) | 2,714 → 1,258 | 2,584 → 1,218 |
+| First moving GPU fence, p95 across four batches (ms) | 2,919 → 1,384 | 2,785 → 1,341 |
+| First settled cut from Space down (ms) | 1,313 → 1,072 | 1,309 → 916 |
+| Space up to the original neutral GPU fence (ms) | 425 → 309 | 399 → 259 |
+
+Commit timings pair the ordinary engine quantum with the same first visible moving state.
+The world-loop interval fell from 9.85 to 5.76 seconds and from 9.54 to 5.66 seconds. The
+feedback schedule sampled fewer quanta inside the shorter loops. Fixed-input engine state
+equivalence remains covered by the replay receipts. These runs still miss the 30 FPS,
+30 updates per second, 1× simulation and under-100 ms p95 targets.
+
+The frozen combined snapshot had implementation fingerprint `83700947be74…`, strict loaded
+world binary `0235ac7a4e3f…`, and loaded production bundle `index-Ce0PXVRD.js` (`f5da3a7a824c…`).
+That bundle names `sourceMotion.worker-x2_MUaDB.js` (`930fd058aefd…`) for the source-motion
+work. The non-preview completion matched registered source and display identities at each
+size and took 401 and 405 ms. The paired inputs, hashes, worker evidence and original receipts
+are in `qc/engine-continuation-20261203/live-native-candidate/combined-quiet/` on the [owner drive](local-storage-ledger.md).
 
 #### Exact contact acceleration for the registered cut
 

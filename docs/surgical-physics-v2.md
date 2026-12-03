@@ -392,6 +392,46 @@ was zero and visible field clearance remains unverified. The packages,
 commands, support bits, pial markers and displacement receipts are in
 `qc/engine-continuation-20261203/grip-hydrostatic-v1/` on the owner drive.
 
+The nearest fitted vascular centerline was 8.575 mm from the gripped tip
+and its estimated outer wall was 7.929 mm away. None of the 8,407 tracked
+wall owners, or of the working-grid vascular labels, lay inside the 6 mm
+half-width Hex8 box. The nearest path and three controls farther than
+20 mm had identical fitted coordinates and axial strain increments of zero
+through loading and relaxation. There were no vessel encounters, cuts,
+ports, wall-owner losses or injury ledger changes. These endpoints exercise
+the cortical load and release law. The fitted lumen projection follows
+vascular owners under the declared scenario sag, which stayed at one level.
+Hex8 excludes those owners and supplies no tissue-to-vessel attachment
+force. The `localWallSupportRevision` tests surviving wall evidence, while
+attachment force, physiological recoil and injury from traction remain
+unknown. The registered vessel labels are model estimates on the source
+scan. The one modeled pressure edge kept the same flow with assumed
+boundaries. Isolated human arteries show nonlinear, direction-dependent
+wall response. [Human cerebral artery biaxial test](https://pmc.ncbi.nlm.nih.gov/articles/PMC2613334/)
+
+The reflected, supported dural flap retained the same pose, seam and
+recorded hinge moment during traction. The arachnoid asset estimates a
+sulcus-spanning surface for display. The engine has no arachnoid opening
+state or reciprocal connection to the cortex. Measurements of dura strip
+tension and pia-arachnoid normal traction represent different load paths.
+[Human cranial dura tensile test](https://pmc.ncbi.nlm.nih.gov/articles/PMC6853942/) ·
+[Human pia-arachnoid traction test](https://pubmed.ncbi.nlm.nih.gov/34020233/)
+
+A cropped, frozen-state tangent probe tested the artificial boundary in
+the same registered material, topology and 713 source probe cells. With the
+saved load and memory as the linearization point, a 0.05 mm additional
+axial tool displacement gave incremental reactions of 0.359, 0.344, 0.335
+and 0.331 mN at 6, 8, 10 and 12 mm half-widths. The 6–12 mm difference was
+7.74% in incremental reaction and 0.00188 mm RMS in the fixed source field.
+This measures one solve before collision and numerical admission. A domain
+convergence test should compare matched admitted load, hold and release
+histories across wider patches and smaller time steps. A distinct extension
+would need reviewed source attachments and explicit distal support for
+reciprocal vessel loading, with checks for release, missing evidence and
+wall clearance. `registered-vessel-traction-audit.json` and
+`registered-hex-boundary-sensitivity.json` are in the same owner-drive
+evidence folder.
+
 ## Vessel damage and finite fluid supply
 
 The vessel model is `compliant-wounds-v2`. Unique neighboring vessel-cell faces carry physical area from affine basis-vector cross products, injury severity s, patency, clot fraction c, and coagulation dose. Adjacent damaged faces cluster into one local outlet while preserving their distinct area contributions and emitted/reservoir volumes.
@@ -1011,6 +1051,43 @@ because of this lag. Wall contact and sliding friction remain separate
 loads. The tissue budget and wall clearance still apply. These stiffnesses
 and attachments are model assignments. Older saves keep their original
 one-way support behavior.
+
+An offline reciprocal Hex8 probe used the reviewed TopCoW-014 CTA crop,
+its native wall, and the 17 previously declared tissue–rod pairs. The
+virtual 0.054 mm tissue drive used the archived loaded displacement at
+parenchymal owner `30443` as its target. Its rod site `34898` stays free
+because the archived dissector contacted it. The other local terminal,
+`29290`, lay 5.25 mm from the recorded working cover and was fixed as a
+research boundary condition. A matched arm freed that end as well. The
+working grid preserves the acquired CTA's registered frame. The parenchymal
+labels, vascular fit, attachment sites and mechanical boundary conditions
+are model estimates or assumptions.
+
+In the intact arm, the fitted native wall moved 0.03648 mm during the held
+load and 0.01162 mm remained after 1.2 s of release. Peak tensile axial
+strain decreased from 0.0130% to 0.00403%. Peak pair force at the loaded
+boundary was 0.294 mN. Reciprocal resultant imbalance stayed below
+6 × 10⁻¹⁹ N in the matched load and release arms. Applying the archived
+three-cell parenchymal removal discarded both associated pairs and
+increased held wall motion to 0.04119 mm. Isolating only those pair losses
+gave 0.04119 mm. The free-end and 80 Hz controls gave 0.03651 and 0.03653 mm,
+respectively. The uncoupled wall stayed at rest. The Hex8 admission check
+refused an oversized virtual drive and preserved the last accepted state.
+
+The archived vector springs exchange equal and opposite forces but can
+exert a couple across spatially separated endpoints. A common 1° rotation
+of the archived pairs produced 1.013 mN of spurious peak force and
+0.00847 N·mm of net moment. An axial length-spring control was invariant
+to roundoff for the same rotation. Using its tangent for the matched
+tissue drive reduced held wall motion from 0.03648 to 0.00593 mm, with
+0.00235 mm remaining 1.2 s after release. The directional law changes the
+predicted response materially even with the same stiffness coefficient.
+The probe used the source-grid and native wall-sweep guards with frozen
+lumen radii. An engine integration still needs an objective attachment
+law, reviewed attachment evidence, and simultaneous tissue, wall and
+instrument contact qualification.
+The source, scripts and bounded controls are indexed under
+`qc/engine-continuation-20261203/topcow014-reciprocal-hex-probe/`.
 
 New native-wall rehearsals also declare `native-passive-working-axis-v1`.
 Each sampled rod tick checks the working axes of inserted dissectors and
