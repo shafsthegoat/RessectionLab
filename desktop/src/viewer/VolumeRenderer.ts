@@ -1116,7 +1116,7 @@ export class VolumeRenderer {
   /** Start only large registered updates. Camera and input continue on the installed view while
    * the current demand owns all preparation. No geometry worker can publish a frame. */
   private stageSourceMotion(next:ViewerVolume,interaction:SurgicalInteraction,sourceOnly:boolean):boolean {
-    const scene=this.sourceScene,view=interaction.view,ordinary=this.ordinarySourceVesselExterior();
+    const scene=this.sourceScene,view=interaction.view,ordinary=this.ordinaryOpaqueMicroscope();
     const older=this.requestedSourceMotion;
     if(older&&older.scene===scene&&older.view===view&&older.next===next&&older.ordinary===ordinary&&sourceOnly){
       older.interaction=interaction;return true;
@@ -1139,7 +1139,7 @@ export class VolumeRenderer {
       if(this.requestedSourceMotion!==demand||this.disposed||this.graphicsLost)return;
       this.requestedSourceMotion=undefined;
       if(scene!==this.sourceScene||scene.asset!==this.sourceAsset)return;
-      const matches=ordinary===this.ordinarySourceVesselExterior()&&demand.sourceGeneration===this.sourceSurfaceGeneration;
+      const matches=ordinary===this.ordinaryOpaqueMicroscope()&&demand.sourceGeneration===this.sourceSurfaceGeneration;
       this.canvas?.dispatchEvent(new CustomEvent('anatomy-work',{bubbles:true,detail:{kind:'source-motion-preparation',
         ...this.surgicalDisplayIdentity(next,demand.interaction),startedAt:requestedAt,ms:performance.now()-requestedAt,
         cookMs:result.cookMs,transferBytes:result.transferBytes,vessels:result.walls.length,staleAppearance:!matches}}));
@@ -2003,7 +2003,7 @@ export class VolumeRenderer {
       clippingPlanes:[...this.extraClipPlanes,...(this.clipPlane?[this.clipPlane]:[])],side:THREE.DoubleSide,depthWrite:appearance.opacity>=1};
     const material=role==='vessel'?new THREE.MeshPhysicalMaterial({...options,...vesselWallFinish}):new THREE.MeshStandardMaterial(options);
     if(role==='vessel')applyWetVesselFinish(material);
-    else if(layer?.generatedFinish||role==='wall'||role==='underside'||role==='cavity')generatedTissueFinish(material,kind,false);
+    else if(layer?.generatedFinish||role==='wall'||role==='underside'||role==='cavity')generatedTissueFinish(material,kind,false,role==='registered-pia');
     applyOperativeSurface(material,kind,this.workspaceSettings);
     // Source surfaces and the cavity use the same scan contrast policy as voxel walls.
     if(SCAN_SHADED_KINDS.has(kind)||role==='cavity'){
@@ -2035,14 +2035,15 @@ export class VolumeRenderer {
     scene.syncSourceVacancy(view??undefined,!this.surgicalInteraction?.preview);
     if(this.panes?.anatomy)this.panes.anatomy.dataset.sourceSurfaces=JSON.stringify(scene.summary());
   }
-  private ordinarySourceVesselExterior(){
+  private ordinaryOpaqueMicroscope(){
     const settings=this.workspaceSettings;
     return settings?.operativeView==='surgeon'&&!settings.microscope?.inspectionTransparency&&
       !settings.microscope?.inspectionCutaway&&!this.extraClipPlanes?.length&&!this.clipPlane;
   }
   private applySourceAppearance(){
     const scene=this.sourceScene,settings=this.workspaceSettings;if(!scene||!settings)return;
-    const signal=this.microscopeScanContrast();
+    const signal=this.microscopeScanContrast(),ordinary=this.ordinaryOpaqueMicroscope();
+    const accepted=ordinary&&!!this.surgicalInteraction?.view&&!this.surgicalInteraction?.preview;
     scene.appearance(name=>this.sourceLayerVisible(name),(mesh,layerName,kind)=>{
       const material=mesh.material as THREE.MeshStandardMaterial,layer=this.volume.compartments.find(l=>l.name===layerName);
       const appearance=layerAppearance(layerName,layer?.color??'#c8a49a',settings,kind);
@@ -2051,10 +2052,10 @@ export class VolumeRenderer {
       material.color.set(appearance.color);material.opacity=opacity;
       const transparent=opacity<1;if(material.transparent!==transparent){material.transparent=transparent;material.needsUpdate=true;}
       material.depthWrite=!transparent;
-      applyOperativeSurface(material,kind,settings);
+      applyOperativeSurface(material,kind,settings,accepted&&mesh.userData.sharedPialBoundary===true);
       if(material.userData.corticalSignalEnabled)material.userData.corticalSignalEnabled.value=signal;
     },settings.microscope?.tissueStyle==='labels'||!!settings.microscope?.inspectionTransparency||!!settings.microscope?.inspectionCutaway,
-    [...this.extraClipPlanes,...(this.clipPlane?[this.clipPlane]:[])],this.ordinarySourceVesselExterior());
+    [...this.extraClipPlanes,...(this.clipPlane?[this.clipPlane]:[])],ordinary);
   }
   /** Layer meshes for the scenario display: source surfaces stand in for the layers they replace. */
   private scenarioSurfaces():ReadonlyMap<string,THREE.Mesh>{
@@ -2232,7 +2233,7 @@ export class VolumeRenderer {
     this.surgicalInteraction=interaction;
     if(this.surgicalEffectsView!==incomingView)this.updateCorticalSignalAppearance();
     const motionStarted=performance.now(),motionApplied=this.updateAcceptedSurfaces(incomingView??undefined),motionMs=performance.now()-motionStarted;
-    const prepared=sourceMotion&&sourceMotion.scene===this.sourceScene&&sourceMotion.ordinary===this.ordinarySourceVesselExterior()?sourceMotion:undefined;
+    const prepared=sourceMotion&&sourceMotion.scene===this.sourceScene&&sourceMotion.ordinary===this.ordinaryOpaqueMicroscope()?sourceMotion:undefined;
     this.updateScenarios(incomingView??undefined,prepared?.shift);
     this.updatePlanarPartition(incomingView);
     if(!this.replayActive)this.scanVolume?.setRemoval?.(incomingView?displayRemovalCells(incomingView):null);

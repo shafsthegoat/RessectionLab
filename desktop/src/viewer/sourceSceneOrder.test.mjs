@@ -10,11 +10,13 @@ import * as THREE from 'three';
 // The order of the source-surface reply and the first rehearsal state must not change the picture:
 // layers chosen by "source surfaces exist" (bed ooze beads, the pool and wet coat on the displayed floor)
 // are rebuilt when the source scene arrives after the state. Real renderer methods, CPU-only seams.
-let server,cache,VolumeRenderer;
+let server,cache,VolumeRenderer,OperativeSourceScene,SurgicalWetting;
 before(async()=>{
   cache=await fs.mkdtemp(path.join(os.tmpdir(),'source-scene-order-'));
   server=await createServer({root:fileURLToPath(new URL('../../',import.meta.url)),cacheDir:cache,logLevel:'error',server:{middlewareMode:true,hmr:false,ws:false},appType:'custom'});
   VolumeRenderer=(await server.ssrLoadModule('/src/viewer/VolumeRenderer.ts')).VolumeRenderer;
+  ({OperativeSourceScene}=await server.ssrLoadModule('/src/viewer/operativeSourceScene.ts'));
+  ({SurgicalWetting}=await server.ssrLoadModule('/src/viewer/surgicalFieldOptics.ts'));
 });
 after(async()=>{await server?.close();if(cache)await fs.rm(cache,{recursive:true,force:true,maxRetries:3,retryDelay:20});});
 
@@ -62,4 +64,81 @@ test('a preview state does not rebuild the accepted field',()=>{
   r.surgicalInteraction={view,preview:{...view,stateId:'p'}};
   r.sourceScene=source;r.afterSourceSceneChange();
   assert.equal(fieldCalls.length,0);
+});
+
+test('illustrative relief follows the verified pial rest coordinates and the accepted fluid pass',()=>{
+  const shape=[8,8,8],affine=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
+  const layer={name:'Cerebral cortex',displayKind:'grayMatter',color:'#a48980',generatedFinish:true};
+  const rest=Float32Array.of(1,1,3, 4,1,3, 1,4,3),triangles=Uint32Array.of(0,1,2);
+  const cells=Int32Array.of(75,267,99),digests={positions:'p',triangles:'t',ownerCells:'o'};
+  const surface={name:'pial',layers:[layer.name],positions:rest,normals:Float32Array.of(0,0,1,0,0,1,0,0,1),
+    triangles,cells,ownerCells:cells,sourceDigests:digests};
+  const asset={grid:{shape,affine},surfaces:new Map([['pial',surface]]),tracts:[],vessels:null,outlines:{},pialContactBound:true};
+  const packetBytes=Buffer.alloc(16);
+  packetBytes.writeUInt32LE(1);
+  [4,1,3.25].forEach((value,i)=>packetBytes.writeFloatLE(value,4+4*i));
+  const packet={schema:'resectionlab.source-pial-boundary.v1',positionsSha256:digests.positions,trianglesSha256:digests.triangles,
+    ownersSha256:digests.ownerCells,positionsByVertexLE:packetBytes.toString('base64')};
+  const view={scene:{shape,affine,regions:[]},removed:[],sourcePialBoundaryV1:packet};
+  const r=Object.assign(Object.create(VolumeRenderer.prototype),{workspaceSettings:{operativeView:'surgeon',microscope:{}},
+    volume:{compartments:[layer]},extraClipPlanes:[],operativeScanSignal:()=>undefined,
+    surgicalWetting:new SurgicalWetting(),surgicalInteraction:{view}});
+  const build=shared=>new OperativeSourceScene({...asset,pialContactBound:shared},[layer],[0,0,1],
+    (name,kind,role)=>r.sourceMaterial(name,kind,role));
+  const scene=r.sourceScene=build(true),legacy=build(false);
+  const material=scene.pialSourceMesh.material;
+  const opacity=material.opacity;
+  const wet=new THREE.Data3DTexture(new Uint8Array([255]),1,1,1);
+  try{
+    const geometry=scene.pialSourceMesh.geometry;
+    scene.update(view);
+    r.surgicalWetting.update({texture:wet,worldToCell:new THREE.Matrix4(),origin:new THREE.Vector3()},true);
+    r.applySourceAppearance();
+    const shader={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};
+    material.onBeforeCompile(shader,{});
+    assert.match(shader.vertexShader,/uIllustratePia\?\(modelMatrix\*vec4\(sourcePialVoxel,1\.\)\)/);
+    assert.equal(shader.vertexShader.match(/attribute vec3 sourcePialVoxel;/g).length,1);
+    assert.match(shader.fragmentShader,/smoothstep\(\.045,\.115,piaFootprint\)/);
+    assert.equal(shader.uniforms.uIllustratePia.value,true);
+    assert.equal(shader.uniforms.uWetFilm.value,0);
+    assert.equal(shader.uniforms.uWetVisible.value,true);
+    assert.equal(shader.uniforms.uWetDensity.value,wet);
+    assert.equal(material.roughness,.55);
+    assert.equal(material.opacity,opacity);
+    const posed=Array.from(geometry.getAttribute('position').array);
+    assert.equal(posed[5],3.25);
+    assert.deepEqual(geometry.getAttribute('sourcePialVoxel').array,rest);
+    assert.deepEqual(geometry.index.array,triangles);
+
+    r.workspaceSettings.microscope.tissueStyle='labels';
+    r.applySourceAppearance();
+    assert.equal(shader.uniforms.uIllustratePia.value,false);
+    assert.equal(shader.uniforms.uGeneratedFinish.value,false);
+    assert.deepEqual(geometry.getAttribute('position').array,Float32Array.from(posed));
+    delete r.workspaceSettings.microscope.tissueStyle;
+    r.workspaceSettings.microscope.inspectionCutaway=true;
+    r.applySourceAppearance();
+    assert.equal(shader.uniforms.uIllustratePia.value,false);
+    assert.deepEqual(geometry.index.array,triangles);
+    delete r.workspaceSettings.microscope.inspectionCutaway;
+    r.surgicalInteraction.preview=view;
+    r.applySourceAppearance();
+    assert.equal(shader.uniforms.uIllustratePia.value,false);
+    assert.equal(shader.uniforms.uWetFilm.value,.34);
+    delete r.surgicalInteraction.preview;
+    r.applySourceAppearance();
+    assert.equal(shader.uniforms.uIllustratePia.value,true);
+    assert.deepEqual(geometry.getAttribute('position').array,Float32Array.from(posed));
+    scene.update({...view,sourcePialBoundaryV1:{...packet,ownersSha256:'unbound'}});
+    r.applySourceAppearance();
+    assert.equal(shader.uniforms.uIllustratePia.value,false);
+    assert.equal(material.roughness,.53);
+    assert.deepEqual(geometry.getAttribute('position').array,rest);
+    assert.deepEqual(geometry.index.array,triangles);
+    assert.equal(legacy.pialSourceMesh.material.userData.illustrativePialFinish,undefined);
+    assert.equal(legacy.pialSourceMesh.geometry.getAttribute('sourcePialVoxel'),undefined);
+    assert.deepEqual(legacy.pialSourceMesh.geometry.getAttribute('position').array,rest);
+  }finally{
+    scene.dispose();legacy.dispose();wet.dispose();
+  }
 });

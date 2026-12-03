@@ -51,7 +51,7 @@ import {sampleBrainShiftGrid, type BrainShiftDisplay, type BrainShiftGrid} from 
 import {CUT_WALL_MOTION, CUT_WALL_NORMAL, CutBoundaryTransport, CutWallDisplay, RestCutSupportIndex, installCutWallMesh, interimCutWallMotion} from './cutBoundaryTransport.ts';
 import type {FluidFloorSource,FluidFloorTriangle,FluidFloorVertex} from './supportedFluidFilm.ts';
 
-export type SourceRole = 'surface' | 'vessel' | 'cavity' | 'wall' | 'underside';
+export type SourceRole = 'surface' | 'registered-pia' | 'vessel' | 'cavity' | 'wall' | 'underside';
 /** `view.cusaV4.removalFieldV1` as the renderer reads it (see docs/cusa-contact-model.md). */
 export type RemovalFieldView = {cells: Record<string, number[]>; emptied?: number[]; declaration?: {subSamplesPerAxis?: number}};
 export type SourceMaterialFactory = (layer: string, kind: string, role: SourceRole) => THREE.MeshStandardMaterial;
@@ -866,7 +866,8 @@ export class OperativeSourceScene {
       if (sharedPia) geometry.setAttribute('sourcePialVoxel', new THREE.BufferAttribute(positions, 3));
       this.cavityInward = surface.name === 'pial' || surface.name === 'arachnoid';
       this.cavityInside = surface.name === 'white' || /^tumour/.test(surface.name);
-      const piece = this.piece(geometry, layer, kind, 'surface', surface.ownerCells.map((c, i) => (c >= 0 ? c : surface.cells[i])) as Int32Array, brain ? 'brain' : 'head');
+      const piece = this.piece(geometry, layer, kind, sharedPia ? 'registered-pia' : 'surface',
+        surface.ownerCells.map((c, i) => (c >= 0 ? c : surface.cells[i])) as Int32Array, brain ? 'brain' : 'head');
       this.cavityInward = false; this.cavityInside = false;
       piece.mesh.name = 'source-surface:' + surface.name;
       if (UNDER_PIA_SURFACES.has('source-surface:' + surface.name)) {

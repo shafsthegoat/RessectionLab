@@ -664,6 +664,34 @@ Accepted state IDs, vertex coordinates, the displacement bound and the render
 packet agreed bitwise. `pial-motion-canary.json` in the same directory holds
 the per-run timings and accepted state IDs.
 
+The opaque illustrative microscope uses registered rest RAS for the diffuse
+and relief detail of admitted pia. It fades the smallest bands as the pixel
+footprint grows. The surface uses a dielectric reflection with roughness
+0.55. The generic camera-facing gloss is disabled in this mode. Local liquid
+uses the accepted field's wetting pass. Source labels, inspection views and
+pia without a matching position packet use their existing material paths.
+The texture and roughness are illustrative. White-light operative footage
+shows diffuse tissue colour beneath localized reflections, and in vivo
+spectroscopy separates diffuse return from specular glare.
+[Hamer and Poonnoose, 3:40](https://stream.cadmore.media/r10.3171/2024.10.FOCVID24126) ·
+[Grande et al., figure 1A](https://doi.org/10.3390/brainsci16101039) ·
+[Pichette et al.](https://doi.org/10.1117/1.NPh.3.4.045003)
+
+The two-angle CTRL_1277 comparison at 1440 × 900 and 1050 × 720 used identical
+accepted pial and cavity geometry. The tested finish preserves the recorded
+6.67 mm³ irrigation-to-clear cue and the pial detail remains subtle. In the
+upper bank, the share of pixels in large same-code luminance regions was
+39% and 35%. The stock values were 28% at both sizes. Removing the relief
+entirely would increase those shares to 55% and 53%. Returning to the same
+lens gave identical pixels. Across the four dry pairs, GPU median differences
+ranged from −3.9 to +1.0 ms. The native 8-bit crops and measurements are in
+`qc/engine-continuation-20261203/cortical-optics-material-study/relief-trial/`.
+The production shader check in `production/` records the linked rest-coordinate
+attribute and the material and liquid uniforms through preview and back into
+the accepted view. The accepted image matched the tested finish pixel for pixel
+at each size.
+[Local data drive](../../../docs/local-storage-ledger.md)
+
 The assumed dura is one continuous sheet (the near inner table within 12 mm
 of the bone and dural flap footprints, interior holes closed, outer face
 0.1 mm inside the table, 0.6 mm thick, all declared in the asset); its flap is
