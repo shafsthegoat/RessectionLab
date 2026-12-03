@@ -217,3 +217,171 @@ def project(solver, pairs, previous, free, rot, mu, kappa):
             multiplier = np.empty(0)
     # An unresolved tangent never changes geometric admission or applies load.
     return free, None
+
+
+# --------------------------------------------------------------------------- tissue mechanics revision 4
+# Revision 4 records why a supported tip supplies no load instead of
+# returning silently, accepts partly removed receivers (their stiffness is
+# already scaled by retained volume), admits indentation up to the full cap
+# radius and resolves the tip scale with a Hertz near field (see
+# ``project_compliant``). Revision 3 above is unchanged.
+
+def _posed_patch_status(engine, center, radius):
+    if pial.PROPERTY not in engine.state:
+        return None, 'no-registered-pia'
+    surface = pial._surface(engine.scene)
+    projection = pial._motion_result(engine, surface)
+    packed = isinstance(projection, pial._PackedMotion)
+    bound = projection.bound if packed else projection[3]
+    indices = pial._candidates(surface.tree, center, center, radius, surface.extent + bound)
+    if not len(indices):
+        return None, 'no-contact'
+    edits = pial._recent_edits(engine, surface)
+    edit_tree = None
+    if edits:
+        cached = getattr(engine, '_source_pial_edits', None)
+        if cached is None or cached[0] != edits:
+            cached = engine._source_pial_edits = edits, cKDTree(engine.scene.points(edits))
+        edit_tree = cached[1]
+    faces, triangles, trusted = pial._cached_face_witnesses(engine, surface, projection, indices, edits,
+                                                           edit_tree, bound)
+    if edit_tree is not None:
+        distance, _ = edit_tree.query(center)
+        if distance <= 2.5 + bound + radius:
+            return None, 'cut-wall-law'
+    return (surface, faces, triangles, trusted), None
+
+
+def blunt_contact_status(engine, slot):
+    """(witnesses or None, reason, cap radius) for the dissector cap; indentation up to the cap radius."""
+    center, axis, radius = _blunt_frame(slot)
+    maximum_depth_mm = radius
+    reach = radius + maximum_depth_mm
+    posed, reason = _posed_patch_status(engine, center, reach)
+    if posed is None:
+        return None, reason, radius
+    surface, faces, triangles, trusted = posed
+    distance, inward, points = pial._triangle_distances(center, center, triangles, with_points=True)
+    if np.any((distance <= reach) & ~trusted):
+        return None, 'untrusted-pia', radius
+    nearest = float(distance.min())
+    if nearest > reach:
+        return None, 'no-contact', radius
+    if nearest < radius - maximum_depth_mm:
+        return None, 'depth-exceeds-cap', radius
+    near = (distance <= nearest + _EPSILON_MM) & (inward @ axis >= 0.)
+    if not np.any(near):
+        return None, 'no-contact', radius
+    if not _material_is_supported(engine, surface, center, radius):
+        return None, 'unsupported-material', radius
+    inward, selected = inward[near], triangles[near]
+    d = distance[near]
+    normal = np.cross(selected[:, 1] - selected[:, 0], selected[:, 2] - selected[:, 0])
+    exterior = np.einsum('ij,ij->i', normal, inward) < 0.
+    if not exterior.all() or np.any(d <= _EPSILON_MM):
+        return None, 'interior-witness', radius
+    barycentric = []
+    for triangle, point in zip(selected, points[near], strict=True):
+        uv = np.linalg.lstsq((triangle[1:] - triangle[0]).T, point - triangle[0], rcond=1e-12)[0]
+        barycentric.append([1. - uv.sum(), uv[0], uv[1]])
+    weights = np.maximum(np.asarray(barycentric), 0.)
+    weights /= weights.sum(axis=1, keepdims=True)
+    return NormalWitnesses(faces[near], weights, -inward / d[:, None], radius - d), None, radius
+
+
+def _node_rows_revision4(engine, model, data, contacts, size):
+    surface = pial._surface(engine.scene)
+    vertices = contacts.faces.ravel()
+    rows = np.searchsorted(surface.motion_vertices, vertices)
+    if np.any(rows >= len(surface.motion_vertices)) or np.any(surface.motion_vertices[rows] != vertices):
+        return None, 'witness-without-motion-weights'
+    motion = surface.motion_weights[rows].tocsr()
+    columns = np.unique(motion.indices)
+    source = surface.motion_cells[columns]
+    receivers = np.union1d(surface.owners[vertices], source)
+    if not len(source) or any(int(c) not in data['rows'] for c in receivers):
+        return None, 'receiver-outside-patch'
+    blocked = set(engine.state['removed']) | engine._protected_ids | surface.overlaps
+    blocked.update(c for hold in engine.state['holds'].values() for c in hold['cells'])
+    if any(c in blocked for c in receivers):
+        return None, 'receiver-removed-protected-or-held'
+    receiver_rows = np.array([data['rows'][int(c)] for c in receivers])
+    if np.any(data['volumes'][receiver_rows] <= 0.):
+        return None, 'receiver-emptied'
+    source_rows = [data['rows'][int(c)] for c in source]
+    node_weights = (motion[:, columns] @ data['interpolation'][source_rows]).toarray()
+    weights = np.einsum('rf,rfn->rn', contacts.weights, node_weights.reshape(len(contacts.faces), 3, model.n))
+    if not np.all(np.any(weights[:, ~data['floating']] != 0., axis=1)):
+        return None, 'receiver-unsupported'
+    jacobian = np.zeros((len(weights), size))
+    jacobian[:, :3 * model.n] = (-contacts.normals[:, None, :] * weights[:, :, None]).reshape(len(weights), 3 * model.n)
+    return (jacobian, weights, receiver_rows), None
+
+
+def constraints_revision4(engine, model, data, active_hand, size):
+    """Supported cap contacts and an explicit status for every inserted dissector."""
+    pairs, status = [], {}
+    for hand, slot in sorted(engine.state['slots'].items()):
+        if slot['instrument'] != 'dissector' or not slot['inserted']:
+            continue
+        if hand == active_hand:
+            status[hand] = {'status': 'moving-hand-motion-law'}
+            continue
+        if slot['active']:
+            status[hand] = {'status': 'active-tool-law'}
+            continue
+        contacts, reason, radius = blunt_contact_status(engine, slot)
+        if contacts is None:
+            status[hand] = {'status': reason}
+            continue
+        rows, reason = _node_rows_revision4(engine, model, data, contacts, size)
+        if rows is None:
+            status[hand] = {'status': reason, 'maximumPenetrationBeforeTickMm': float(contacts.penetration.max())}
+            continue
+        jacobian, weights, receiver_rows = rows
+        pairs.append((hand, contacts, jacobian, weights, receiver_rows, radius))
+        status[hand] = {'status': 'supported', 'maximumPenetrationBeforeTickMm': float(contacts.penetration.max())}
+    return pairs, status
+
+
+def project_compliant(engine, solver, pairs, previous, free, rot, mu, kappa, stopped, data, law, model, scale,
+                      structural=None):
+    """Hertz near field in series with the finite-element far field, per supported tip.
+
+    For each tip the witnesses are averaged into one normal row ``j``. The
+    demanded inward surface motion ``d`` is met by a force ``F`` with
+    ``hertz_depth(F) + (j K^-1 j^T - c_mesh) F = d``: ``c_mesh`` is the
+    mesh's own surface compliance for the same nodal load on a half-space,
+    which the analytic near field replaces. Tips are resolved one after the
+    other (their mutual coupling enters through the updated displacement).
+    """
+    from . import surgical_tissue_mechanics_v4 as revision4
+
+    full = free.copy()
+    results = {}
+    nu = law['poissonRatio']
+    spacing = float(np.cbrt(model.ref['volume']))
+    for hand, contacts, jacobian, weights, receiver_rows, radius in pairs:
+        row = jacobian.mean(axis=0)
+        row[stopped] = 0.
+        node_weights = np.abs(weights).mean(axis=0)
+        demand = float(contacts.penetration.max()) + float(row @ (previous - full))
+        response, _, residual = solver.solve(rot, mu, kappa, row, np.zeros_like(full), stopped, structural)
+        if residual > solver.tol or not np.isfinite(response).all():
+            raise ValueError('TISSUE_MECHANICS_SOLVE_DID_NOT_CONVERGE')
+        compliance = float(row @ response)
+        mu_contact = float(np.mean(data['cellMu'][receiver_rows])) * scale
+        e_star = 2. * mu_contact * (1. + nu) / (1. - nu * nu)
+        nodes = np.flatnonzero(node_weights > 0.)
+        mesh = revision4.mesh_compliance(nu, mu_contact, spacing, model.nodes[nodes], node_weights[nodes])
+        force = revision4.compliant_contact_force(demand, compliance, mesh, e_star, radius)
+        full = full + force * response
+        normal = contacts.normals.mean(axis=0)
+        normal = normal / np.linalg.norm(normal)
+        depth = revision4.hertz_depth(e_star, radius, force)
+        contact_radius = float(np.sqrt(radius * depth))
+        results[hand] = {'forceN': force, 'forceOnInstrumentRasN': (normal * force).tolist(),
+                         'demandMm': demand, 'feComplianceMmPerN': compliance, 'meshSurfaceComplianceMmPerN': mesh,
+                         'hertzDepthMm': depth, 'contactRadiusMm': contact_radius,
+                         'meanContactStrain': .2 * contact_radius / radius, 'sampleCount': len(contacts.penetration)}
+    return full, results

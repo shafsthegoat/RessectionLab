@@ -245,6 +245,20 @@ def tear(engine, code, key, cells, structure):
     _refresh(engine, record)
 
 
+def strain_contusion(engine, code, key, cells):
+    """Record continuum strain-time contusion of retained cells (tissue mechanics revision 4), or raise ``code``."""
+    if not converting(engine):
+        raise ValueError(code)
+    record = engine.state['injuryV1']
+    contused = set(record['contused'])
+    cells = sorted({int(c) for c in cells} - set(engine.state['removed']) - contused - set(record['lacerated']))
+    if not cells:
+        return
+    record['contused'] = sorted(contused | set(cells))
+    _event(engine, record, 'contusion', code.split(':', 1)[0], cells, key, mechanism='strain')
+    _refresh(engine, record)
+
+
 def protected(engine, message, cells, key):
     """Record injury to a named protected structure, or raise the guard refusal."""
     if not converting(engine):

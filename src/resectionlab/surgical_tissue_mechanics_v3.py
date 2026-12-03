@@ -475,6 +475,10 @@ def configure(engine, payload):
     """Install a replayed local domain on a quiescent revision-2 engine."""
     from . import surgical_world_clock as clock
 
+    if type(payload) is dict and type(payload.get('revision')) is int and payload['revision'] == 4:
+        from . import surgical_tissue_mechanics_v4 as revision4
+        return revision4.configure(engine, payload)
+
     if FIELD in engine.state:
         raise ValueError('TISSUE_MECHANICS_ALREADY_CONFIGURED')
     if not clock.enabled(engine):
@@ -623,9 +627,17 @@ def _source_bonds(faces, volume):
     return bonds
 
 
+def _revision4(engine):
+    return engine.state[FIELD]['declaration']['revision'] == 4
+
+
 def _model(engine):
     """Material and topology derived from the current engine ledgers."""
     from . import surgical_deformation_v2 as lattice
+
+    if _revision4(engine):
+        from . import surgical_tissue_mechanics_v4 as revision4
+        return revision4.build(engine)
     from . import surgical_removal_field as removal
 
     box = _box(engine)
@@ -689,6 +701,10 @@ def begin_hold(engine, hand, cells, position):
     """Keep the shared hold contract and refuse contacts outside the declared patch."""
     from . import surgical_deformation_v2 as lattice
 
+    if _revision4(engine):
+        from . import surgical_tissue_mechanics_v4 as revision4
+        return revision4.begin_hold(engine, hand, cells, position)
+
     _, data = _model(engine)
     removed = set(engine.state['removed'])
     held = {c for key, hold in engine.state['holds'].items() if key != hand for c in hold['cells']}
@@ -707,6 +723,10 @@ def begin_hold(engine, hand, cells, position):
 def hold_targets(engine, hold):
     """The same bounded drive used in the assembled spring and suction readout."""
     from . import surgical_deformation_v2 as lattice
+
+    if _revision4(engine):
+        from . import surgical_tissue_mechanics_v4 as revision4
+        return revision4.hold_targets(engine, hold)
     from . import surgical_removal_field as removal
     from . import surgical_suction_traction as suction
 
@@ -736,6 +756,10 @@ def hold_targets(engine, hold):
 
 def _history(state, model, data):
     """Transfer by stable source element and its corners after support changes."""
+    if state['declaration']['revision'] == 4:
+        from . import surgical_tissue_mechanics_v4 as revision4
+        u, _ = revision4.history(state, model, data)
+        return u, None
     u = np.zeros((model.n, 3))
     z = np.zeros((len(model.elements), 8, 3))
     for row, key in enumerate(data['elementIds']):
@@ -957,6 +981,10 @@ def _admissible(engine, state, model, data, old, proposed):
 def tick(engine, dt, *, active_hand=None):
     """Solve and publish one world period using only committed engine state."""
     from . import surgical_suction_traction as suction
+
+    if _revision4(engine):
+        from . import surgical_tissue_mechanics_v4 as revision4
+        return revision4.tick(engine, dt, active_hand=active_hand)
 
     state = engine.state[FIELD]
     model, data = _model(engine)
