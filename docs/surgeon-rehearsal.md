@@ -372,6 +372,25 @@ at azimuth −135° with a 160 mm working distance and a 22 mm field. The film
 marks this as optical motion with the simulation clock held at the accepted
 boundary and identifies the field HUD as the last measured axial field.
 
+For the registered CTRL_1277 Law 3 Frazier passage, an optional fixed
+microscope view exposes the moving edge beside the shaft. Before the
+sequence, use **Apply microscope focus** at RAS
+`[43.866653, 39.502270, 34.963922]` mm, set the working distance to
+160 mm and the field to 12 mm, then set **Viewing angle** to 32° and
+**Angle direction** to 105°. Keep that view through the cut, irrigation,
+aspiration, grip and withdrawal.
+
+In matched accepted states, this view showed 97 pixels of supported wall
+moving by at least 0.05 mm at 1440 × 900 and 61 at 1050 × 720. The 16°/150°
+and 28°/15° views exposed none by the same depth check. In the 32°/105°
+view, the projected motion of the visible wall had a median of 4.39 and
+3.51 pixels respectively, and the wet-to-cleared change was more visible at
+both sizes. The two acquired source owners moved 0.395 and 0.408 mm. Their
+positions are engine measurements. The visible motion is measured on the
+neighboring wall, with the ordinary instrument drawn. Captures and depth
+measurements are in `qc/engine-continuation-20261203/frazier-optical-axis/`.
+[Evidence archive](local-storage-ledger.md)
+
 The practice timeline keeps every accepted boundary and its state identity.
 Selecting a boundary retrieves its full events and waypoints. This keeps a
 2,928-action host rehearsal inspectable within the desktop response budget.

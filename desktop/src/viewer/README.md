@@ -496,6 +496,27 @@ support on which the hit rests. Surface wetting uses the same posed floor. The
 smoothed finish and the retained collision support have a geometric residual.
 The pial surface keeps its own geometry declaration. Free-liquid levels and
 capacity still come from the recorded raster fluid law. The held pair was dry.
+
+At the registered Law 3 CUSA dry checkpoint (action 276), the wall lay behind
+the unclipped contact-bound pial stock by a median 1.07, 1.29 and 1.60 mm on
+front-facing wall-first rays at 0°, 16° and 32°. The nearest posed pial
+triangles show a seam discrepancy despite the wall passing its local rest-pia
+depth check. At 16°, 69 of 594 wall-first samples lie outside the posed pia by
+up to 0.393 mm. Two points on the bright foreground rim stand 0.070 and
+0.126 mm outside it and resolve to retained owner 1878513. Its mapped contact
+support at the same two queries stands 0.021 and 0.227 mm outside. The rim
+remains bright with diffuse light alone. A separate thin far rim shows
+stock-facing wall triangles at oblique angles. Both are visible on the dry wall.
+
+Clipping the wall against the signed nearest posed pia clears the exterior
+hits in the sampled views but would hide accepted retained-owner support. It
+also leaves 27 overhead and 20 oblique rays without a drawn surface within
+the 172 mm audit range. Near recent cuts, the contact model defers to retained
+sub-cells. A shared posed seam needs the pial aperture and cut wall to agree
+on this ownership handoff. The clipping candidate stays out of the renderer.
+The bound ray receipt and native face-orientation stills are in
+`qc/engine-continuation-20261203/fluid-local-transport-v3/` on the local data drive.
+
 A generated wet coupon quantified the separate liquid limitation. Its mapped
 septum overlaps 0.172 mm³ of the original fluid distribution. The connected
 sub-cell prototype conserves 1.375 mm³ across retained water and spill.
