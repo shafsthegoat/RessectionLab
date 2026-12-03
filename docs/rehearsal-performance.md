@@ -2241,6 +2241,23 @@ receipts, and matched tool-clear stills are in
 `qc/engine-continuation-20261203/live-native-candidate/integrated-law3-progressive/` on the
 [owner drive](local-storage-ledger.md).
 
+A separate hands-on trial used the compact production app at device-pixel ratio 2.
+From the registered Law 3 state at action 275, a single click on **Apply tool**
+requested the original 0.8 s powered stroke in one command spanning 32 world
+ticks. The accepted reply arrived after 1,992 ms and its matching GPU frame
+after 2,836 ms. The main process handled the request for 1,846 ms, then the
+reply took another 141 ms to reach the renderer. Action 276 reproduced the
+historical state ID and removed 719 sub-samples (11.234375 mm³), emptying five
+source cells. A click on **Withdraw tool** with a 1 s duration retracted the
+CUSA 50 mm. The reply arrived after 1,795 ms and the matching frame after
+1,892 ms. The camera and removal count stayed fixed through withdrawal. With
+the metal clear, the wall had a smooth brown interior, a pale rim and little
+visible depth contrast. The delay forced a pause between steering decisions.
+These are individual command timings from the qualified framed build, whose
+UI predates the subsequent held-direction fix. The matched stills, input
+events, replies, GPU fences and build identity are in
+`visible-law3-powered-cusa-r1/` in the same archive.
+
 #### Matched quiet live performance with the combined build, December 3
 
 The comparison reused the registered action 274 CUSA checkpoint, the same 12 mm microscope
