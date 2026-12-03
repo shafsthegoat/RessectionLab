@@ -841,9 +841,13 @@ def flush_before(session, operation, args):
             interactive and args.get('caseHash') == pending):
         flush_pending_commit(session)
     if not interactive and operation != 'inspectMaterialSection':
-        # Both mark the cached engine as written only by this session's own steps since its last reply.
         session.__dict__.pop('surgical_step_identity', None)
-        session.__dict__.pop('surgical_live_view', None)
+        # Reading the registered display asset uses only the case and transfer
+        # store. The desktop still holds the same practice reply afterwards.
+        base = session.__dict__.get('surgical_live_view')
+        if not (operation == 'operativeSourceSurfaces' and base is not None and isinstance(args, dict)
+                and args.get('caseHash') == base.identity and not reference_paths.use_reference('source-read-view-base')):
+            session.__dict__.pop('surgical_live_view', None)
         # A live loop owns these only while its quanta run (surgical_live_loop); nothing else may inherit them.
         session.__dict__.pop('surgical_live_lineage', None)
         session.__dict__.pop('surgical_live_quiet', None)

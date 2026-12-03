@@ -242,6 +242,35 @@ def test_a_base_the_client_does_not_hold_or_any_other_request_gets_a_full_reply(
         session.close()
 
 
+def test_source_surface_read_keeps_only_the_matching_practice_view_base(realism_package, tmp_path, monkeypatch):
+    from resectionlab import reference_paths
+
+    client = open_client(realism_package, tmp_path)
+    session = client.session
+    paths = reference_paths.REFERENCE_PATHS - {'source-read-view-base'}
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', paths)
+    try:
+        client.step(inspect(.1))
+        held = client.held
+        assert session.surgical_pending_commit == client.case_hash
+        request(session, 'operativeSourceSurfaces', caseHash=client.case_hash)
+        assert session.surgical_live_view.token == held['viewToken']
+        assert 'surgical_pending_commit' not in session.__dict__ and 'surgical_step_identity' not in session.__dict__
+        next_reply = client.step(inspect(.1))
+        assert client.replies[-1]['viewDelta']['base'] == held['viewToken']
+        assert next_reply['view'] == expected_reply(session, client.case_hash)[0]
+
+        surgical_bridge.flush_before(session, 'operativeSourceSurfaces', {'caseHash': 'another-case'})
+        assert 'surgical_live_view' not in session.__dict__
+        client.step(inspect(.1))
+        assert 'viewDelta' not in client.replies[-1]
+        monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', paths | {'source-read-view-base'})
+        request(session, 'operativeSourceSurfaces', caseHash=client.case_hash)
+        assert 'surgical_live_view' not in session.__dict__
+    finally:
+        session.close()
+
+
 def test_a_reconnect_or_another_process_never_matches_a_token(realism_package, tmp_path):
     client = open_client(realism_package, tmp_path / 'first')
     client.step(ACTIONS[0])

@@ -919,11 +919,22 @@ receives:
 The renderer rebuilds the complete response before any check or consumer reads
 it. Unchanged fields stay the base's own objects, and the view gains
 non-enumerable `changedFields`. Anything else gets a full reply with a new
-token. That includes another token, a request in between (`flush_before` drops
-the base), a reconnect (tokens carry a random per-session nonce), another case
+token. That includes another token, an intervening writer or archive navigation,
+a reconnect (tokens carry a random per-session nonce), another case
 or episode, a subclassed or resident engine, or a ledger whose prefix is not the
 base's. A client that does not send `viewBase` gets the same replies as before.
 Saved packages are unchanged.
+
+Loading the same case's operative source surfaces preserves the live view token.
+The asset reader reads the case and writes display transfers. The bridge still
+flushes pending snapshots and clears its cached action identity on that request.
+The first grip after an actual source load at 1440 × 900 previously rebuilt the
+entire 7,977,336-byte view. Reusing the displayed base sent a 92,385-byte delta
+with the same seven accepted state IDs and GPU fences. In the first quiet pair,
+view preparation fell from 285 to 34 ms and key-down to the first held frame
+from 892 to 375 ms. `RESECTIONLAB_REFERENCE_PATHS=source-read-view-base`
+restores the full reply. The native receipts are under
+`qc/engine-continuation-20261203/first-grip-source-view-base-wide/` on the owner drive.
 
 The bridge does not build what it will not send. It compares each top-level
 state key of the new state with the base engine's (identity first, then value:
