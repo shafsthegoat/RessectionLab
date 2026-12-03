@@ -2106,6 +2106,16 @@ commit to completed frame took 175 and 234 ms, respectively. The four receipts
 are in `neutral-grip-release-reuse/native-wide-a45be4fb-registered/paired-neutral-native.json`
 in the December 3 archive.
 
+In a separate hands-on 1440 × 900 test at action 285, holding G for 1.806 s
+acquired two cut-wall owners and releasing G neutralized vacuum. All seven
+accepted states reached a matching GPU fence. The first held frame appeared
+1,003 ms after key-down and the neutral frame 338 ms after key-up. Two short
+Right and Left keypresses then moved the inactive tip 0.0833 mm each way,
+restoring the starting RAS position exactly. The corresponding frames appeared
+332 and 396 ms after key-down. The fixed camera and unchanged removal ledger
+are recorded with the input trace in
+`neutral-grip-release-reuse/visible-wide-a45be4fb/personal-cua-frozen/`.
+
 The archived matches, local inputs, movie source frames and saved checkpoints are in
 `qc/engine-continuation-20261203/live-native-candidate/pointer-completion-native-review/`
 and `integrated-law3-oblique/` on the [owner drive](local-storage-ledger.md).
@@ -2138,6 +2148,14 @@ An inactive checked approach began recording injury at 1.125 mm of advance while
 annulus remained at least 1.243 mm from the pia. These checks expose a reach limit for
 contact-only annular acquisition along this guarded line. The experiment kept the current
 laws and used the illustrative authored bore geometry.
+
+Experiments in fresh porcine tissue found that tip impact and fluid forces during
+the forward stroke both contributed to fragmentation. Integra reports up to
+0.355 mm of tip stroke for one 23 kHz Excel handpiece and describes suction
+drawing tissue into contact. Neither source establishes the simulator's 2 mm
+spherical treatment reach. A contact-based model would need the posed distal
+surface, its swept motion, and the displacement of supported tissue drawn toward it.
+[Bond and Cimino, 1996](https://pubmed.ncbi.nlm.nih.gov/8701547/) · [Integra CUSA Excel technical brief](https://app.sales.integralife.com/advanced-energy/tissue-ablation/cusa-excel/cusa-excel-system/cusa-excel-technical-brief.pdf)
 
 The Frazier drew both owners 0.395 and 0.408 mm at a 0.500 mm tool displacement, then
 reversed 0.250 mm in the same hold. The reversal reached the engine and matching GPU fence
