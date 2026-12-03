@@ -146,6 +146,21 @@ def test_shown_states_compose_exactly_for_random_skip_patterns(realism_package, 
         client.session.close()
 
 
+def test_live_lineage_retains_only_the_display_base_and_current_endpoint():
+    from types import SimpleNamespace
+    first, second, third, fourth, unrelated = (object() for _ in range(5))
+    session = SimpleNamespace(surgical_live_lineage=[first], surgical_live_view=SimpleNamespace(engine=first))
+    live_loop._advance_lineage(session, second)
+    live_loop._advance_lineage(session, third)
+    assert session.surgical_live_lineage == [first, third]
+    session.surgical_live_view.engine = third
+    live_loop._advance_lineage(session, fourth)
+    assert session.surgical_live_lineage == [third, fourth]
+    session.surgical_live_view.engine = unrelated
+    live_loop._advance_lineage(session, first)
+    assert session.surgical_live_lineage == [first]
+
+
 def test_a_refusal_ends_the_loop_with_its_reason_shown(realism_package, tmp_path):
     client = prepared(realism_package, tmp_path / 'refused')
     try:

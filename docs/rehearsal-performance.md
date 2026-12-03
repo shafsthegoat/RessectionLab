@@ -2129,6 +2129,20 @@ maximum displacement bytes. Receipts and the exclusive profiles are in
 `post-overlay-profile/`, `pial-natural-compact/` and `pial-scoped-production-wide/`
 in the same drive directory.
 
+#### Memory during a registered CUSA hold
+
+The sidecar used to retain every committed engine object until the operator released the control.
+A streamed view delta only needs the last displayed ancestor and the current endpoint. A replay
+of the compact registered gesture at action 274 exercised the same 20 accepted states and the
+same 15 displayed states under both implementations. The maximum number of engine objects
+retained by the lineage fell from 20 to two. In fresh processes using identical pinned source
+and native binaries, peak sidecar RSS fell from 1,471 to 1,327 MiB. This measures process memory
+on the recorded gesture. The Mac's swap use depends on the rest of its workload.
+
+Set `RESECTIONLAB_REFERENCE_PATHS=live-view-lineage` to retain the complete historical chain.
+Compiled module identities, source, inputs, per-quantum counts and receipts are archived under
+`qc/engine-continuation-20261203/live-view-lineage/` on the [owner drive](local-storage-ledger.md).
+
 #### Direct viewport input on the registered compact case (December 3)
 
 The 1050 × 720 production window resumed registered CTRL_1277 boundary 275

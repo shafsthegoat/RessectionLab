@@ -67,6 +67,8 @@ import time
 
 import numpy as np
 
+from . import reference_paths
+
 SCHEMA = 'resectionlab.live-loop.v1'
 KINDS = ('advance', 'retract', 'apply', 'pose', 'steer', 'grip')
 STEERING_KINDS = ('steer', 'grip')
@@ -93,6 +95,21 @@ HOLD_RELEASED = 'Hold released.'
 # the simulation; the first state that sampled a new input is always sent as soon as the desktop is ready.
 DEFAULT_DISPLAY_INTERVAL_S = 0.2
 _PARAMETER_LIMIT = 32
+
+
+def _advance_lineage(session, engine):
+    """Keep the last displayed ancestor and the committed head for live view deltas."""
+    lineage = session.surgical_live_lineage
+    if reference_paths.use_reference('live-view-lineage'):
+        lineage.append(engine)
+        return
+    base = session.__dict__.get('surgical_live_view')
+    # A base from another run must never become an ancestor merely by being in
+    # the session. Only keep it if this loop already admitted that exact engine.
+    if base is not None and base.engine is not engine and any(prior is base.engine for prior in lineage):
+        lineage[:] = [base.engine, engine]
+    else:
+        lineage[:] = [engine]
 
 
 def _number(value, label, low=-math.inf, high=math.inf):
@@ -581,7 +598,7 @@ class LiveLoop:
             final_outcome = outcome
             if outcome.get('status') != 'rejected':
                 engine = session.surgical_sessions[identity][1]
-                session.surgical_live_lineage.append(engine)
+                _advance_lineage(session, engine)
                 state_id = outcome['stateId'] if quiet else result['view']['stateId']
             sim, ticks = _clock_state(engine)
             # A neutralization may start immediately after a release, without waiting for the next motion tick.
@@ -782,7 +799,7 @@ class LiveLoop:
                             or owned[2]['branches'][episode]['stateId'] != receipt['stateAfter']):
                         raise ValueError('LIVE_GRIP_CLEANUP_STALE: the committed state is outside the grip lineage.')
                     engine, state_id = owned[1], receipt['stateAfter']
-                    session.surgical_live_lineage.append(engine)
+                    _advance_lineage(session, engine)
                     newest = None
                 if owned[2]['branches'][episode]['stateId'] != state_id:
                     raise ValueError('LIVE_GRIP_CLEANUP_STALE: the committed state changed.')
