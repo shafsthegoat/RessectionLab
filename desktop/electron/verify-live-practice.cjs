@@ -806,6 +806,7 @@ app.on('browser-window-created', (_, win) => {
         run.trials = {cycles: trials, seed: trialSeed, schedule: schedule.map(({name, waitMs}) => ({name, waitMs}))};
         await send('dispatchMouseEvent', {type: 'mouseMoved', x: p.x, y: p.y});
         const loops0 = report.loops.length;
+        if (cpuProfile) await startCpuProfile();
         try {
           for (const step of schedule) {
             await delay(step.waitMs);
@@ -818,6 +819,7 @@ app.on('browser-window-created', (_, win) => {
         }
         await wait(async () => report.loops.length > loops0 && await js(`document.querySelector('[aria-label="Live manipulation"]')?.dataset.steerRunning==='off'`),
           'trial loops ended', 30000);
+        if (cpuProfile) run.cpuProfile = await saveCpuProfile('trials-' + kind);
         const id = report.loops.at(-1).stateId;
         run.finalStateShown = id ? await ready(id, 15000).then(() => true, () => false) : false;
         run.final = await snapshot();

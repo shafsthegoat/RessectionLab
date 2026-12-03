@@ -53,6 +53,11 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
   const hasHeldMotion = () => [...live.current.keys].some(key => steerKeys.has(key) &&
     key !== 'Space' && (!live.current.pivot || (key !== 'KeyQ' && key !== 'KeyE')));
 
+  /** Tells the operative viewer a manipulation is held, so it renders every display refresh until it ends. */
+  function signalActivity(held: boolean) {
+    field.current?.dispatchEvent(new CustomEvent('operative-live-activity', {detail: {held}}));
+  }
+
   function accepted() {
     const {c} = latest.current;
     const hand = c.view?.slots[c.slot];
@@ -123,6 +128,7 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
     if (latest.current.blocked || c.pending || (!s.request && !apply && !grip)) return;
     const owner: InputOwner = {controller: new AbortController(), kind, finishing: finish};
     s.owner = owner;
+    signalActivity(true);
     s.sent = key;
     s.sentAt = now;
     setStatus(grip ? 'Requesting suction grip…' : 'Manipulating');
@@ -130,6 +136,7 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
       if (s.owner !== owner) return;
       s.owner = null;
       s.sent = '';
+      signalActivity(false);
       // Inputs pressed after a release belong to the next gesture. An engine or transport stop requires fresh input.
       if (grip) {
         // G-up cleared the previous gesture. A direction pressed since then
@@ -511,6 +518,7 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
         else viewport.setAttribute('aria-describedby', oldDescription);
         delete viewport.dataset.operativeSteering;
       }
+      signalActivity(false);
       field.current = null;
       const owner = s.owner;
       s.owner = null;

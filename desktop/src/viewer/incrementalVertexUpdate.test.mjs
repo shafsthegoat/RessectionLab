@@ -1,0 +1,51 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import {applyMovedVertices, containMovedVertices, updateRuns, vertexFaceAdjacency} from './incrementalVertexUpdate.ts';
+import {updateIndexedVertexNormals} from './surfaceNormals.ts';
+
+function grid(n) {
+  const points = new Float32Array(3 * n * n), indices = [];
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) points.set([i, j, Math.sin(i * .7) * Math.cos(j * .4)], 3 * (j * n + i));
+  for (let j = 0; j + 1 < n; j++) for (let i = 0; i + 1 < n; i++) {
+    const a = j * n + i;
+    indices.push(a, a + 1, a + n, a + 1, a + n + 1, a + n);
+  }
+  indices.push(0, 0, 1); // a degenerate face with a repeated vertex
+  return {points, indices: Uint32Array.from(indices)};
+}
+
+test('moved vertices update positions and normals bit-identically to the full recompute, by sub-range', () => {
+  const {points, indices} = grid(40), normals = new Float32Array(points.length);
+  updateIndexedVertexNormals(points, indices, normals);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(points.slice(), 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(normals.slice(), 3));
+  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+  geometry.computeBoundingBox(); geometry.computeBoundingSphere();
+  const adjacency = vertexFaceAdjacency(indices, points.length / 3);
+  let current = points;
+  for (const [seed, moved] of [[1, [0, 1, 41, 800]], [2, [5, 6, 7, 1599]], [3, []]]) {
+    const next = current.slice();
+    for (const v of moved) next[3 * v + 2] += seed * .37, next[3 * v] -= seed * .11;
+    const result = applyMovedVertices(geometry, next, null, adjacency);
+    assert.equal(result.changed, moved.length);
+    const full = new Float32Array(next.length);
+    updateIndexedVertexNormals(next, indices, full);
+    assert.deepEqual(geometry.getAttribute('position').array, next);
+    assert.deepEqual(geometry.getAttribute('normal').array, full, 'normals equal the full recompute bit for bit');
+    if (moved.length) {
+      const ranges = geometry.getAttribute('position').updateRanges;
+      assert(ranges.length > 0 && ranges.every(r => r.count < next.length), 'positions upload by sub-range');
+      containMovedVertices(geometry, next, result.changedVertices);
+      for (const v of moved) assert(geometry.boundingSphere.containsPoint(new THREE.Vector3().fromArray(next, 3 * v)));
+    }
+    geometry.getAttribute('position').clearUpdateRanges(); geometry.getAttribute('normal').clearUpdateRanges();
+    current = next;
+  }
+});
+
+test('update runs merge short gaps and collapse when there are too many', () => {
+  assert.deepEqual(updateRuns([1, 2, 3, 10, 100], 8), [[1, 11], [100, 101]]);
+  assert.deepEqual(updateRuns([0, 100, 200, 300], 8, 2), [[0, 301]]);
+});

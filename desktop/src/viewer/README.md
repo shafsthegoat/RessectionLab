@@ -306,6 +306,29 @@ count and pick:
   frozen studio wait for the drain before a still. The wet coat lines the floor only where no liquid body is
   drawn, so it and the floor it reads (`fluidFloorLazy`, 100–200 ms on a large field wall) are built only then:
   before, both were rebuilt on every held CUSA state and every field-wall result, and were never drawn.
+- Render loop (`VolumeRenderer.setLiveActivity`, `CONTINUOUS_IDLE_MS`). While a live manipulation is held
+  (`LiveManipulation` dispatches `operative-live-activity` on the operative pane when its loop starts and
+  ends) and for 750 ms after the last held input or accepted practice state, the viewer draws a frame every
+  display refresh: `requestAnimationFrame`, one frame in flight, the next frame submitted when the previous
+  frame's fence is polled. Otherwise frames stay on demand. The frame rate is then the renderer's, not
+  the rate at which states arrive. A frame adds no motion of its own. Between accepted poses the
+  instrument holds its last accepted pose. The requested pose is drawn only as the ghost.
+- Accepted pose first (`showAcceptedPoses`). When a new accepted state reaches `installSurgicalState`, its
+  instrument poses and activation are applied to the resident tool meshes at once, as transforms. This
+  happens before any modeled-surface or source-motion staging. The next frame shows the engine's instrument
+  while the tissue of the previous state stays drawn until its admission completes. A tool whose geometry
+  would change (exchange, jaw or setting change) waits for the full admission. A failed admission restores
+  the installed state's poses.
+- Interaction-only changes (`interactionOnlyChange`). When only the requested pose, path, mode or
+  parameters change, and the accepted view, preview, outcome, overlays and activation are the same
+  objects, `setSurgical` updates only the ghost, its handles and the path (`displayWork.ghostOnlyUpdates`).
+  During steering the ghost changes at 30 Hz and had re-run the whole immediate tier each time.
+- Per-frame engine record (`engineFrameTrace.ts`). Each `anatomy-frame` carries `engineFrame`. It lists
+  the kinds of engine-driven change since the previous frame (pose, geometry, tissue, liquid), the
+  state whose poses are drawn, the state whose geometry is installed, the settled state (null while
+  a deferred layer, model stage or source-motion preparation is pending), the drawn slots and the
+  removal. The live harness's visible-change and input-to-visible metrics read only this
+  record (`docs/rehearsal-performance.md`, "Live render metrics: definitions").
 - The cavity wall (`cavityWallFinish.ts`) is lit by the microscope lamp alone, in its white
   (`CAVITY_LAMP_WHITE`): the scene's cyan hemisphere and key lights keep their luminance but not their
   colour there (they had turned cream white matter olive in shadow). Per tissue (weights from

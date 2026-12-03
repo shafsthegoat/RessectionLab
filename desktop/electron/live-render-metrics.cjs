@@ -184,48 +184,60 @@ function summarizeLiveRender(trace, {start, end, slot = 'right', toRenderer = ep
     visibleChange, inputToVisible, simulation, memory};
 }
 
-/** Input change to the first fenced frame showing its engine-accepted consequence. */
+/** Input change to the first fenced frame showing its engine-accepted consequence. An input is bound to the live
+ * intent revision it produced (the first `surgical-live-input` at or after it: loop and sequence); a consequence is
+ * only accepted from a state of that loop that consumed that revision or a later one (`inputSeq`), so a later
+ * input's effect is never credited to an earlier one. */
 function inputLatency(trace, {slot, toRenderer, fenceBySerial, end}) {
   const inputs = classifyInputs(trace.inputs);
   const frames = trace.frames.filter(f => !f.preview && f.engine?.slots?.[slot] && fenceBySerial.has(f.serial));
   const removal = new Map();
   for (const f of trace.frames) if (f.engine?.settledStateId && f.engine.removal) removal.set(f.engine.settledStateId, f.engine.removal);
   const states = trace.states;
+  const stateOf = new Map(states.map(s => [s.stateId, s]));
   const rows = [];
   for (const [index, input] of inputs.entries()) {
     const next = inputs[index + 1]?.at ?? end + 5000;
-    const after = frames.filter(f => f.at >= input.at);
-    const before = frames.findLast(f => f.at < input.at) ?? after[0];
+    const revision = trace.loopInputs.find(r => r.at >= input.at - .5);
+    const before = frames.findLast(f => f.at < input.at) ?? frames.find(f => f.at >= input.at);
     if (!before) continue;
     const tool = f => f.engine.slots[slot];
     const axis = shaft(tool(before).quaternion);
+    const consumed = f => {
+      const st = stateOf.get(f.engine.poseStateId);
+      return !!revision && !!st && st.loopId === revision.loopId && st.inputSeq >= revision.seq && st.status !== 'rejected' ? st : null;
+    };
+    const terminal = revision && trace.ends.find(e => e.loopId === revision.loopId);
+    const after = frames.filter(f => f.at >= input.at && (!terminal || !stateOf.get(f.engine.poseStateId) ||
+      stateOf.get(f.engine.poseStateId).loopId === revision.loopId));
     let hit = null;
-    if (input.kind === 'activation' || input.kind === 'release') {
-      const want = input.kind === 'activation';
-      if (tool(before).active !== want) hit = after.find(f => tool(f).active === want);
-    } else if (input.kind === 'press') {
+    if (!revision) hit = null;
+    else if (input.kind === 'activation') {
+      hit = after.find(f => consumed(f) && (tool(f).active || consumed(f).operation === 'apply' || consumed(f).operation === 'activate'));
+    } else if (input.kind === 'press' || input.kind === 'reversal') {
+      // Press: the tip moves 0.01 mm along the requested direction from where it was drawn at the input.
+      // Reversal: from the farthest point drawn in the old direction after the input.
       const p0 = dot(tool(before).position, axis) * input.direction;
-      hit = after.find(f => dot(tool(f).position, axis) * input.direction - p0 > .01);
-    } else if (input.kind === 'reversal') {
-      let extreme = -Infinity;
+      let extreme = input.kind === 'press' ? p0 : -Infinity;
       for (const f of after) {
-        const along = -dot(tool(f).position, axis) * input.direction;
-        extreme = Math.max(extreme, along);
-        if (extreme - along > .01) { hit = f; break; }
+        const along = dot(tool(f).position, axis) * input.direction;
+        if (input.kind === 'reversal') extreme = Math.max(extreme, -along) ;
+        const moved = input.kind === 'press' ? along - p0 : extreme + along;
+        if (consumed(f) && moved > .01) { hit = f; break; }
       }
-    } else if (input.kind === 'stop') {
-      // The tool has stopped when a frame shows a state sampled after the release, or the loop's terminal state.
-      const sampled = states.find(s => Number.isFinite(s.startEpochMs) && toRenderer(s.startEpochMs) >= input.at);
-      const ended = trace.ends.find(e => e.at >= input.at);
-      const target = sampled ?? (ended?.stateId ? {stateId: ended.stateId} : null);
-      const i = target ? states.findIndex(s => s.stateId === target.stateId) : -1;
-      if (i >= 0) hit = after.find(f => states.findIndex(s => s.stateId === f.engine.poseStateId) >= i);
+    } else {
+      // Release and stop: a state of the loop sampled after the input (a release no longer applies), or the loop's
+      // terminal state when the release ended it.
+      hit = after.find(f => { const st = consumed(f); return st && (input.kind === 'stop' || st.operation !== 'apply' && !tool(f).active); }) ??
+        (terminal?.stateId ? after.find(f => states.findIndex(s => s.stateId === f.engine.poseStateId) >=
+          states.findIndex(s => s.stateId === terminal.stateId) && states.some(s => s.stateId === terminal.stateId)) : null);
     }
     const fence = hit ? fenceBySerial.get(hit.serial) : null;
-    const state = hit ? states.find(s => s.stateId === hit.engine.poseStateId) : null;
+    const state = hit ? stateOf.get(hit.engine.poseStateId) : null;
     const row = {kind: input.kind, code: input.code, direction: input.direction ?? null, at: round(input.at),
+      revision: revision ? {loopId: revision.loopId, seq: revision.seq, atMs: round(revision.at - input.at)} : null,
       poseToFenceMs: fence ? round(fence.at - input.at) : null, beforeNextInput: fence ? fence.at < next : null,
-      stages: state ? {toEngineSampleMs: round(toRenderer(state.startEpochMs) - input.at),
+      stages: state && fence ? {toEngineSampleMs: round(toRenderer(state.startEpochMs) - input.at),
         sampleToCommitMs: Number.isFinite(state.committedEpochMs) ? round(state.committedEpochMs - state.startEpochMs) : null,
         commitToReceiptMs: Number.isFinite(state.committedEpochMs) ? round(state.receivedAt - toRenderer(state.committedEpochMs)) : null,
         receiptToFenceMs: round(fence.at - state.receivedAt)} : null};
@@ -283,6 +295,18 @@ function trialSchedule(cycles, cycle, seed) {
     }
   }
   return steps;
+}
+
+if (require.main === module) {
+  // Recompute a summary from a saved trace: node live-render-metrics.cjs TRACE.json LIVE.json [slot]
+  const fs = require('node:fs');
+  const saved = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')), live = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+  const {trace, clockOffset, traceStart, memory} = saved;
+  const at = trace.inputs.map(row => row.at), start = at.length ? Math.min(...at) : traceStart, end = at.length ? Math.max(...at) : start;
+  const run = live.manipulation.find(r => process.argv[2].includes(`trace-${r.kind}-`)) ?? live.manipulation[0];
+  const loops = live.loops.filter(l => run.loopIds ? run.loopIds.includes(l.requestId) : true);
+  process.stdout.write(JSON.stringify(summarizeLiveRender(trace, {start, end, slot: process.argv[4] ?? run.slot ?? 'right',
+    toRenderer: epoch => epoch - clockOffset, loops, memory: summarizeMemory(memory), label: process.argv[2]}), null, 1) + '\n');
 }
 
 module.exports = {installLiveRenderTrace, resetLiveRenderTrace, takeLiveRenderTrace, summarizeLiveRender, classifyInputs,

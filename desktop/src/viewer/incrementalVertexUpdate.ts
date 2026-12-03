@@ -1,0 +1,108 @@
+/** Incremental admission of moved vertices into an indexed, resident surface (display only).
+ *
+ * `updateIndexedVertexNormals` (surfaceNormals.ts) recomputes every vertex normal and the caller re-uploads both
+ * whole attributes. For a state that moves a few thousand vertices of a 230 000-vertex cortex this is the bulk of
+ * the admission. Here only the changed vertex rows are written, only the normals of vertices on faces touching
+ * them are recomputed, and both attributes are uploaded by sub-range (`addUpdateRange` -> `bufferSubData`).
+ * The normals are bit-identical to the full recompute: each affected vertex sums its faces' unnormalised normals
+ * in ascending face order with the same float32 rounding per addition, then normalises the same way. */
+import * as THREE from 'three';
+
+export interface VertexAdjacency {offsets: Uint32Array; faces: Uint32Array}
+
+/** Faces of each vertex in ascending face order (a face listed once per distinct vertex). */
+export function vertexFaceAdjacency(indices: Uint32Array, vertexCount: number): VertexAdjacency {
+  const counts = new Uint32Array(vertexCount + 1);
+  for (let f = 0; f < indices.length; f += 3) {
+    const a = indices[f], b = indices[f + 1], c = indices[f + 2];
+    counts[a + 1]++;
+    if (b !== a) counts[b + 1]++;
+    if (c !== a && c !== b) counts[c + 1]++;
+  }
+  for (let v = 0; v < vertexCount; v++) counts[v + 1] += counts[v];
+  const offsets = counts.slice(), cursor = counts.slice(0, vertexCount), faces = new Uint32Array(offsets[vertexCount]);
+  for (let f = 0; f < indices.length; f += 3) {
+    const a = indices[f], b = indices[f + 1], c = indices[f + 2], face = f / 3;
+    faces[cursor[a]++] = face;
+    if (b !== a) faces[cursor[b]++] = face;
+    if (c !== a && c !== b) faces[cursor[c]++] = face;
+  }
+  return {offsets, faces};
+}
+
+/** Contiguous runs of sorted element indices, merged across gaps shorter than `gap`, at most `limit` runs. */
+export function updateRuns(sorted: ArrayLike<number>, gap = 32, limit = 256): Array<[number, number]> {
+  const runs: Array<[number, number]> = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const v = sorted[i], last = runs.at(-1);
+    if (last && v - last[1] <= gap) last[1] = Math.max(last[1], v + 1);
+    else runs.push([v, v + 1]);
+  }
+  if (runs.length > limit) return [[runs[0][0], runs.at(-1)![1]]];
+  return runs;
+}
+
+/** Add upload ranges to those not yet uploaded (Three clears them after each upload); many pending ranges collapse
+ * into one whole-attribute range so a backlog of states never costs more than one full upload. */
+function addRuns(attribute: THREE.BufferAttribute, runs: Array<[number, number]>) {
+  for (const [start, end] of runs) attribute.addUpdateRange(start * attribute.itemSize, (end - start) * attribute.itemSize);
+  if (attribute.updateRanges.length > 512) { attribute.clearUpdateRanges(); attribute.addUpdateRange(0, attribute.array.length); }
+  attribute.needsUpdate = true;
+}
+
+/** Write `next` into the resident position attribute at `candidates` (vertex indices that may have moved) and
+ * update the normals of the affected faces. Returns the changed and renormalised vertex counts, or null when the
+ * inputs do not match (the caller then does the full update). */
+export function applyMovedVertices(geometry: THREE.BufferGeometry, next: Float32Array, candidates: Iterable<number> | null,
+  adjacency: VertexAdjacency) {
+  const position = geometry.getAttribute('position') as THREE.BufferAttribute, normal = geometry.getAttribute('normal') as THREE.BufferAttribute;
+  const indices = geometry.index?.array;
+  if (!(position.array instanceof Float32Array) || !(normal.array instanceof Float32Array) || !(indices instanceof Uint32Array) ||
+    position.array.length !== next.length || normal.array.length !== next.length) return null;
+  const points = position.array, normals = normal.array, changed: number[] = [];
+  const visit = (v: number) => {
+    const i = 3 * v;
+    if (points[i] !== next[i] || points[i + 1] !== next[i + 1] || points[i + 2] !== next[i + 2]) {
+      points[i] = next[i]; points[i + 1] = next[i + 1]; points[i + 2] = next[i + 2];
+      changed.push(v);
+    }
+  };
+  if (candidates) for (const v of candidates) visit(v);
+  else for (let v = 0, n = next.length / 3; v < n; v++) visit(v);
+  if (!changed.length) return {changed: 0, renormalised: 0, changedVertices: changed};
+  changed.sort((a, b) => a - b);
+  const affected = new Set<number>();
+  for (const v of changed) for (let k = adjacency.offsets[v]; k < adjacency.offsets[v + 1]; k++) {
+    const f = 3 * adjacency.faces[k];
+    affected.add(indices[f]); affected.add(indices[f + 1]); affected.add(indices[f + 2]);
+  }
+  const vertices = [...affected].sort((a, b) => a - b), sum = new Float32Array(3);
+  for (const v of vertices) {
+    sum[0] = sum[1] = sum[2] = 0;
+    for (let k = adjacency.offsets[v]; k < adjacency.offsets[v + 1]; k++) {
+      const f = 3 * adjacency.faces[k];
+      const a = 3 * indices[f], b = 3 * indices[f + 1], c = 3 * indices[f + 2];
+      const cbX = points[c] - points[b], cbY = points[c + 1] - points[b + 1], cbZ = points[c + 2] - points[b + 2];
+      const abX = points[a] - points[b], abY = points[a + 1] - points[b + 1], abZ = points[a + 2] - points[b + 2];
+      sum[0] += cbY * abZ - cbZ * abY; sum[1] += cbZ * abX - cbX * abZ; sum[2] += cbX * abY - cbY * abX;
+    }
+    const x = sum[0], y = sum[1], z = sum[2], inverseLength = 1 / (Math.sqrt(x * x + y * y + z * z) || 1), i = 3 * v;
+    normals[i] = x * inverseLength; normals[i + 1] = y * inverseLength; normals[i + 2] = z * inverseLength;
+  }
+  addRuns(position, updateRuns(changed));
+  addRuns(normal, updateRuns(vertices));
+  return {changed: changed.length, renormalised: vertices.length, changedVertices: changed};
+}
+
+/** Keep a bounding box and sphere that contain the moved vertices (conservative; culling and pick early-outs only). */
+export function containMovedVertices(geometry: THREE.BufferGeometry, points: Float32Array, vertices: ArrayLike<number>) {
+  if (!geometry.boundingBox || !geometry.boundingSphere) { geometry.computeBoundingBox(); geometry.computeBoundingSphere(); return; }
+  const p = new THREE.Vector3(), sphere = geometry.boundingSphere;
+  let outside = false;
+  for (let k = 0; k < vertices.length; k++) {
+    p.fromArray(points, 3 * vertices[k]);
+    geometry.boundingBox.expandByPoint(p);
+    if (!sphere.containsPoint(p)) outside = true;
+  }
+  if (outside) geometry.computeBoundingSphere();
+}

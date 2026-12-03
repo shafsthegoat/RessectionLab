@@ -21,6 +21,7 @@
 import * as THREE from 'three';
 import type {OperativeSourceAsset, SourceBodyName, SourceOutline, SourceSurface} from '../operative-source-surfaces';
 import {sharedPialPositions, type SourcePialBoundaryView} from '../operative-source-surfaces.ts';
+import {applyMovedVertices, containMovedVertices, vertexFaceAdjacency, type VertexAdjacency} from './incrementalVertexUpdate.ts';
 import {updateIndexedVertexNormals} from './surfaceNormals.ts';
 import type {OperativeExposureBody} from '../operative-exposure-types';
 import type {SurgicalView} from '../surgical-types';
@@ -1486,9 +1487,24 @@ export class OperativeSourceScene {
     const geometry = mesh.geometry;
     const next = positions ?? rest.positions;
     const attribute = geometry.getAttribute('position') as THREE.BufferAttribute;
+    const normals = geometry.getAttribute('normal') as THREE.BufferAttribute;
+    // Admission by sub-range (incrementalVertexUpdate.ts): once the normals are this full recompute's own, a moved
+    // state writes and uploads only its changed vertex rows and the normals of their faces, bit-identically.
+    const started = performance.now();
+    if (next !== rest.positions && this.pialNormalsComputed && geometry.index?.array instanceof Uint32Array) {
+      this.pialAdjacency ??= vertexFaceAdjacency(geometry.index.array, attribute.count);
+      const update = applyMovedVertices(geometry, next, null, this.pialAdjacency);
+      if (update) {
+        containMovedVertices(geometry, attribute.array as Float32Array, update.changedVertices);
+        this.pialAdmission = {incremental: 1, changed: update.changed, renormalised: update.renormalised, ms: performance.now() - started};
+        return;
+      }
+    }
+    attribute.clearUpdateRanges();
+    normals.clearUpdateRanges();
     attribute.set(next);
     attribute.needsUpdate = true;
-    const normals = geometry.getAttribute('normal') as THREE.BufferAttribute;
+    this.pialNormalsComputed = next !== rest.positions;
     if (next !== rest.positions) {
       const indices = geometry.index?.array;
       if (indices instanceof Uint32Array && normals.array instanceof Float32Array) {
@@ -1501,7 +1517,12 @@ export class OperativeSourceScene {
     }
     geometry.computeBoundingBox();
     geometry.computeBoundingSphere();
+    this.pialAdmission = {incremental: 0, changed: attribute.count, renormalised: attribute.count, ms: performance.now() - started};
   }
+  private pialNormalsComputed = false;
+  private pialAdjacency?: VertexAdjacency;
+  /** The last shared-pia admission: incremental or whole, vertices written and renormalised, main-thread ms. */
+  pialAdmission: {incremental: number; changed: number; renormalised: number; ms: number} | null = null;
 
   /** Plan a large motion update against the installed source, without mutating scene or pick objects. */
   prepareVesselMotion(view:SurgicalView,owner:Uint16Array|undefined,ordinary:boolean) {

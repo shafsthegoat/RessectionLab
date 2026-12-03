@@ -2419,10 +2419,15 @@ Screen capture is off for timing runs. A recorded run is a separate run and says
   notch from rest), direction reversal, stop (last motion key up), activation (Space or G
   down) and release (Space or G up). The latency runs from the input's event time to the
   GPU fence of the first frame whose drawn, engine-accepted instrument shows the
-  consequence. For press, the tip moves 0.01 mm along the requested shaft direction. For
-  reversal, it moves 0.01 mm back from the farthest point drawn after the input. For
-  activation and release, the drawn activation changes. For stop, a frame shows a state
-  sampled after the input or the loop's terminal state. Geometry latency runs from an
+  consequence. Each input is bound to the live intent revision it produced (loop and
+  sequence). Only a state of that loop that consumed that revision or a later one can
+  count, so a later input's effect is never credited to an earlier one. For press, the
+  tip moves 0.01 mm along the requested shaft direction. For reversal, it moves 0.01 mm
+  back from the farthest point drawn after the input. For activation, the drawn slot is
+  active or the state is an accepted apply quantum. For release, the state is not an
+  apply, or it is the terminal state of the loop the release ended. For stop, it is any
+  consuming state or that terminal state. An input whose consequence the engine never
+  executed is counted in `inputs` but not in `measured`. Geometry latency runs from an
   activation or a press while active to the first settled frame with more removed
   sub-samples. Each row is split into input to engine sample, sample to commit, commit
   to receipt and receipt to fence. `--trials N` replaces the scripted gesture with N

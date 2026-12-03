@@ -25,9 +25,10 @@ test('the summary separates render rate, delivery, visible change and input late
     fences.push({serial: i, at: 100 + 16 * i + 10, completed: true});
     gpu.push({serial: i, ms: i === 5 ? 20 : 5, completed: true});
   }
-  const states = Array.from({length: 13}, (_, i) => ({stateId: 's' + i, quantum: i, receivedAt: 100 + 16 * i - 5,
+  const states = Array.from({length: 13}, (_, i) => ({stateId: 's' + i, quantum: i, receivedAt: 100 + 16 * i - 5, loopId: 'L', inputSeq: i >= 3 ? 2 : i >= 2 ? 1 : 0, status: 'accepted', operation: 'apply',
     startEpochMs: 60 + 16 * i, committedEpochMs: 90 + 16 * i, skippedBefore: 0, lagS: .1, changedFields: i === 6 ? ['cusaV4'] : []}));
-  const trace = {frames, fences, gpu, publications: [], states, loopInputs: [], acks: [], ends: [], deferred: [],
+  const loopInputs = [101.5, 140.5, 400.5].map((at, i) => ({loopId: 'L', seq: i + 1, at}));
+  const trace = {frames, fences, gpu, publications: [], states, loopInputs, acks: [], ends: [], deferred: [],
     inputs: [key('keydown', 'Space', 101), key('keydown', 'KeyW', 140), key('keyup', 'KeyW', 400)], stalls: [{at: 200, ms: 12}], loaf: []};
   const summary = summarizeLiveRender(trace, {start: 90, end: 420, toRenderer: e => e});
   assert.equal(summary.continuousRender.frames, 20);
