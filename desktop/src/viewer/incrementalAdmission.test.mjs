@@ -112,8 +112,12 @@ test('cut-boundary pose moves the displayed wall and picker without rebuilding t
   // unambiguously differ from the packet's complete .25-voxel displacement.
   const shift = {grid: {data: new Uint8Array(32).fill(255), size: [2, 2, 2], origin: [0, 0, 0], step: 36, scale: .5},
     installMesh() { throw new Error('The opt-in wall cannot use a second scenario shader'); }};
-  s.update(pose('loaded', .25));
+  const loaded = pose('loaded', .25);
+  s.update(loaded);
   s.syncCavityShift(shift);
+  assert.equal(s.admittedCutWall(loaded), true);
+  assert.equal(s.admittedCutWall({...loaded, stateId:'other-state'}), false);
+  assert.equal(s.admittedCutWall({...loaded, cutBoundaryTransportV1:structuredClone(loaded.cutBoundaryTransportV1)}), false);
   const [wall] = s.cavityMeshes, geometry = wall.geometry;
   const rest = geometry.getAttribute('position'), motion = geometry.getAttribute(CUT_WALL_MOTION);
   const restCopy = rest.array.slice(), clip = s.cavity.field, workerUpdates = s.fieldWallStats.updates;
@@ -138,8 +142,11 @@ test('cut-boundary pose moves the displayed wall and picker without rebuilding t
   assert.ok(s.resolve(hit, () => assert.fail('Bound picking must return the transported support')));
   assert.equal(wall.geometry, geometry, 'readback must leave the source mesh bound to its own buffers');
 
-  s.update(pose('released', -.125));
+  const released = pose('released', -.125);
+  s.update(released);
   s.syncCavityShift(shift);
+  assert.equal(s.admittedCutWall(released), true);
+  assert.equal(s.admittedCutWall(loaded), false);
   assert.equal(s.cavityMeshes[0], wall);
   assert.equal(s.fieldWallStats.updates, workerUpdates);
   assert.equal(s.cavity.field, clip);

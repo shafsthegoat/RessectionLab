@@ -2212,7 +2212,11 @@ export class OperativeSourceScene {
         regions: regions.map(r => ({id: r.id, name: r.name, material: r.material})),
         pial: pia ? {...pia, triangles: this.surfaces.get('pial')?.triangles} : null,
         outward: [...this.outwardVoxel] as [number, number, number], spacing: Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1};
-      this.fieldWall = {n, owner, regions, timing, backend: fieldBackend(init, timing, (seq, result, worker) => this.applyField(seq, result, worker)),
+      const backend = fieldBackend(init, timing, (seq, result, worker) => {
+        const field = this.fieldWall;
+        if (field?.backend === backend && field.sentAt.has(seq)) this.applyField(seq, result, worker);
+      });
+      this.fieldWall = {n, owner, regions, timing, backend,
         gpu: new FieldWallGeometry({ownerNormal: 3, cavityDepth: 1, cavityOpen: 1, cavityKeep: 1, wallTint: 3, wallTissue: 4, bloodFilm: 1, clotFilm: 1,
           ...(transport ? {[CUT_WALL_MOTION]: 4, [CUT_WALL_NORMAL]: 3} : {})}),
         clip: new FieldClipVolume(n, 8 * n, this.clipRenderer), tops: new Map(), top: NaN, sent: {removed: new Set(), partial: new Map(), emptied: new Set()},
@@ -2661,6 +2665,11 @@ export class OperativeSourceScene {
   /** True while the removal-field wall drawn is behind the newest admitted state (a worker update in flight or
    * waiting to be sent): the deferred tier of admission is not drained. */
   get fieldWallPending(){const fw=this.fieldWall;return !!fw&&(fw.inFlight>0||!!fw.target&&!this.fieldSent(fw));}
+  admittedCutWall(view:SurgicalView){
+    const fw=this.fieldWall,cut=fw?.cut;
+    return !!(fw?.piece&&fw.target?.stateId===view.stateId&&cut?.drawn&&cut.drawn.transport===cut.transport&&
+      cut.drawn.transport.packet===view.cutBoundaryTransportV1&&cut.drawn.grid===this.cutWallShift?.grid&&!this.fieldWallPending);
+  }
   private fieldSent(fw:FieldWallState){
     const {sent,target}=fw;if(!target)return true;
     if(sent.removed.size!==target.removed.size||sent.partial.size!==target.partial.size||sent.emptied.size!==target.emptied.size)return false;

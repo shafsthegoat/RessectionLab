@@ -1655,7 +1655,10 @@ export class VolumeRenderer {
       for(const mesh of this.sourceScene?.cavityMeshes??[])if(mesh.material instanceof THREE.MeshStandardMaterial)this.surgicalWetting.install(mesh.material);
     }
     if(this.fieldOptics)this.fieldOptics.group.visible=optical;
-    this.surgicalWetting?.update(this.fieldOptics,!!optical);
+    const accepted=this.surgicalInteraction?.view;
+    const contactReady=!this.fieldOptics?.contact||!!(accepted&&this.fieldOptics.contactStateId===accepted.stateId&&
+      this.sourceScene?.admittedCutWall(accepted));
+    this.surgicalWetting?.update(this.fieldOptics,!!optical,contactReady);
     for(const child of this.surgicalEffects?.children??[]){
       if(child.name==='effect:fluid'||child.name==='effect:debris')child.visible=showGlyphs&&(!this.fieldOptics||!optical)&&!child.userData.sourceHidden;
       // Both fields are cumulative exposure records. A marker left at a former
@@ -1888,7 +1891,12 @@ export class VolumeRenderer {
     this.scene.add(scene.group);
     // The removal-field wall arrives from its worker after the state is admitted: redraw, and re-sync the
     // layers drawn on the cavity floor (pool, wet coat).
-    scene.onAsyncChange=()=>{if(this.sourceScene===scene){this.syncSourceDependentLayers();this.requestRender();this.checkDeferred();}};
+    scene.onAsyncChange=()=>{
+      if(this.sourceScene!==scene)return;
+      this.syncSourceDependentLayers();
+      if(this.fieldOptics?.contact)this.updateFieldAppearance();
+      this.requestRender();this.checkDeferred();
+    };
   }
   private afterSourceSceneChange(){
     this.refreshSourceScene();

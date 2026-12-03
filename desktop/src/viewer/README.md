@@ -375,13 +375,21 @@ count and pick:
   thin crescent along the part of the contact line that faces it, and the sheen there mirrors the dark wall
   (`LEVEL_WALL_MIRROR`). `localStorage['rl.levelLiquid'] = 'off'` draws a law-2 state with the legacy bodies
   (hidden A/B). Legacy-law states keep the path below.
-- Wall films (`SurgicalWetting`, `retained-field-wetting-v2`): the wet-cell texture carries, when the state has
+- Wall films (`SurgicalWetting`): the baseline wet-cell texture carries, when the state has
   them, fresh-blood inflow cells (G) and deposits drawn as films (B: law-2 film bodies, legacy bodies of at most
   `FIELD_FILM_MAX_MM3` and, in the ordinary microscope, isolated free drops, which were 1 mm balls drawn as flat
   saturated discs). A film is the tissue seen through `FIELD_FILM_DEPTH_MM` of the field's mixture; fresh blood
   is a whole-blood film at the inflow cells running down the slope (read up-gravity over 2.5 mm). The wetting is
   also installed on the cavity wall built after the first admission. Without inflow or film cells the texture is
   single-channel and the shader's output is as before.
+- The wet-contact comparison for states with hydrostatic liquid and cut-boundary transport is enabled by
+  `localStorage['rl.hydrostaticWetContact'] = 'on'`. Each wet cell has a gravity-normal plane whose intersection
+  with the affine cell holds the recorded fill. The shader samples the posed cut wall against this support without
+  interpolating through dry cells. Darkening and gloss fall to zero across 0.125 mm, half the 0.25 mm removal
+  sub-cell spacing in the registered CTRL_1277 working grid. A deposit's optical attenuation uses its own body's
+  blood share and a maximum 0.3 mm shading depth. Shading waits for the accepted wall geometry. The plane
+  reconstructs an assumed within-cell distribution from current inventory, leaving dynamic wetting, capillary
+  film volume, and the liquid solver's capacity in the deformed domain unresolved. [Plane and volume reconstruction](https://www.sciencedirect.com/science/article/abs/pii/S0021999104000920).
 - Retained dressings (`wallLining.ts`): a field object with a recorded footprint (`coveredCells`: a haemostatic
   lining `hemostat`, a cottonoid `cottonoid`), placed or intended-retained, is drawn on the cavity wall over that
   footprint (`cavityWallFinish`, lining uniforms): a thin off-white-to-tan knit (patty: white felt), soaked toward
@@ -529,6 +537,12 @@ was 0.772 mm away, outside the 0.25 mm contact collar used in the audit. This
 checkpoint therefore supplies no local cut-wall film support at any viewing
 angle. The detached packages, ledger and geometric results are in
 `detached-hydrostatic-guarded-reentry/` within the same evidence directory.
+
+The wet-contact comparison at the closest posed wall point gives zero coverage with reaches of 0, 0.0625,
+0.125 and 0.25 mm. The separate i1680 wet checkpoint supplies a positive optical control from its six archived
+unoccluded cut-wall hits. At those hits the modeled fill depth is 0.407–0.499 mm. The contact comparison reaches
+one hit at zero reach, five at 0.0625 mm and all six at 0.125 mm. These are readbacks of recorded wall and wet
+cell coordinates at the same cameras. The positive checkpoint predates cut-boundary transport.
 
 On the recorded wide CTRL_1277 Frazier pair, the held source's modeled centre
 moved 0.061 mm between load and release. Its 32 retained quarter-cell corners moved

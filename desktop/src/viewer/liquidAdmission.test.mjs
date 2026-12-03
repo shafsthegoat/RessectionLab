@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
-import {SurgicalFieldResources, poolSurface} from './surgicalFieldOptics.ts';
+import {SurgicalFieldResources, SurgicalWetting, poolSurface} from './surgicalFieldOptics.ts';
 import {liquidBodies} from './liquidBody.ts';
 import {LevelLiquid, fluidBodiesV2, levelDomain, LEVEL_DOMAIN_MM} from './liquidLevel.ts';
 import {liningGrid} from './wallLining.ts';
 import {BrainShiftDisplay} from './brainShiftField.ts';
+import {hydrostaticContactDepth, hydrostaticContactFrame} from './hydrostaticWetContact.ts';
 
 // Tiered admission of the liquid (deferred tier): the legacy liquid bodies are computed off the main thread and
 // swapped in when ready; after the queue drains the drawn pool is exactly a synchronous build of the newest state.
@@ -82,6 +83,94 @@ function lawTwo(levelA, cellsA) {
   return {stateId: 'l' + levelA, scene: {sceneId: 'liq', shape, affine, regions: []}, fluid: {},
     fluidBodiesV2: {revision: 2, frame: 'physical-RAS-mm', upRasUnit: up, cellCapacityMm3: 1, cellVerticalExtentMm: 1, bodies}};
 }
+
+test('gravity-plane fill in a tilted affine preserves the recorded cell fraction', () => {
+  const tilted = hydrostaticContactFrame(identity, [1 / Math.sqrt(3), 1 / Math.sqrt(3), 1 / Math.sqrt(3)]);
+  // Below height 1/3 the liquid is a corner tetrahedron. Its complement is the same at the top.
+  assert.ok(Math.abs(tilted.fillHeight(.0703125) - .25) < 1e-6);
+  assert.ok(Math.abs(tilted.fillHeight(.9296875) - .75) < 1e-6);
+  assert.equal(tilted.fillHeight(.5), .5);
+  const axis = hydrostaticContactFrame(identity, [0, 0, 1]);
+  const almostAxis = hydrostaticContactFrame(identity, [1e-12, 1e-12, 1]);
+  assert.equal(axis.fillHeight(.7), almostAxis.fillHeight(.7));
+  assert.equal(axis.packedHeight(1), 65535);
+  assert.equal(axis.packedHeight(0), 0);
+});
+
+test('wetness needs a posed wall point reaching the lower part of an actual wet cell', () => {
+  const frame = hydrostaticContactFrame(identity, [0, 0, 1]);
+  const wetCell = [3, 4, 5];
+  assert.ok(hydrostaticContactDepth(frame, [3.55, 4, 4.75], wetCell, .5) > .24);
+  assert.equal(hydrostaticContactDepth(frame, [3.55, 4, 5.25], wetCell, .5), 0, 'above the in-cell level');
+  assert.equal(hydrostaticContactDepth(frame, [4.272, 4, 4.75], wetCell, .7), 0, 'a 0.772 mm detached deposit');
+  const stretch = [[2, 0, 0, 0], [0, 1, 0, 0], [0, 0, .5, 0], [0, 0, 0, 1]];
+  const physical = hydrostaticContactFrame(stretch, [0, 0, 1]);
+  assert.ok(hydrostaticContactDepth(physical, [3.55, 4, 4.75], wetCell, .5) > .12);
+  assert.equal(hydrostaticContactDepth(physical, [3.57, 4, 4.75], wetCell, .5), 0, 'the collar is measured in RAS mm');
+});
+
+test('opt-in wetting uses per-body colour and packed fill, and is restricted to a bound cut wall', () => {
+  const resources = new SurgicalFieldResources();
+  const cell = Number(id(3, 3, 4)), view = lawTwo(4.5, [cell]), backup = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const material = new THREE.MeshStandardMaterial();
+  const unposedMaterial = new THREE.MeshStandardMaterial();
+  unposedMaterial.userData.cavityWallFinish = true;
+  const wetting = new SurgicalWetting();
+  wetting.install(material);
+  wetting.install(unposedMaterial);
+  material.userData.cavityWallFinish = true;
+  material.userData.cutWallPosition = true;
+  const shader = {vertexShader: '#include <worldpos_vertex>', fragmentShader: '#include <roughnessmap_fragment>', uniforms: {}};
+  const unposedShader = {...shader, uniforms: {}};
+  material.onBeforeCompile(shader, null);
+  unposedMaterial.onBeforeCompile(unposedShader, null);
+  view.fluid[String(cell)] = .73;
+  view.cutBoundaryTransportV1 = {schema: 'resectionlab.cut-boundary-transport.v1', sceneId: 'liq'};
+  let preference = null;
+  Object.defineProperty(globalThis, 'localStorage', {configurable: true, value: {getItem: key => key === 'rl.hydrostaticWetContact' ? preference : null}});
+  try {
+    const original = resources.update(view, 'c', false, undefined, floor);
+    assert.equal(original.contact, undefined);
+    assert.equal(original.texture.minFilter, THREE.LinearFilter);
+    preference = 'on';
+    const contact = resources.update(view, 'c', false, undefined, floor);
+    assert.ok(contact.contact);
+    assert.equal(contact.contactStateId,view.stateId);
+    assert.equal(contact.texture.minFilter, THREE.NearestFilter);
+    const {data, width, height} = contact.texture.image;
+    const [i,j,k] = [3,3,4].map((v,a) => v-contact.origin.getComponent(a));
+    const t = ((i*height+j)*width+k)*4;
+    const code = contact.contact.packedHeight(.73);
+    assert.deepEqual([...data.slice(t,t+4)], [code>>>8, code&255, Math.round(.14*255), 255]);
+    assert.ok(data.slice(t-4,t).every(value => value === 0), 'the neighbouring dry cell holds no pigment');
+    wetting.update(contact, true);
+    assert.equal(shader.uniforms.uWetContactMode.value, true);
+    assert.match(shader.fragmentShader, /texelFetch\(uWetDensity/);
+    assert.doesNotMatch(unposedShader.fragmentShader, /wetWallContact/);
+    wetting.update(contact, true, false);
+    assert.equal(shader.uniforms.uWetVisible.value, false, 'pending cut geometry cannot receive current wetness');
+    const changed = structuredClone(view);
+    changed.fluidBodiesV2.bodies[0].bloodShare = .61;
+    const reMixed = resources.update(changed, 'c', false, undefined, floor);
+    assert.deepEqual([...reMixed.texture.image.data.slice(t,t+4)], [code>>>8, code&255, Math.round(.61*255), 255]);
+    const moved = {...changed, stateId:'updated-field-volume',fluid:{[cell]: .729}};
+    const updated = resources.update(moved, 'c', false, undefined, floor);
+    const updatedCode = updated.contact.packedHeight(.729);
+    assert.equal(updated.contactStateId,moved.stateId);
+    assert.deepEqual([...updated.texture.image.data.slice(t,t+4)], [updatedCode>>>8, updatedCode&255, Math.round(.61*255), 255]);
+    const unbound = resources.update({...view, cutBoundaryTransportV1: {...view.cutBoundaryTransportV1, sceneId: 'other'}}, 'c', false, undefined, floor);
+    assert.equal(unbound.contact, undefined);
+    assert.equal(unbound.texture.minFilter, THREE.LinearFilter);
+    wetting.update(unbound, true);
+    assert.equal(shader.uniforms.uWetContactMode.value, false);
+  } finally {
+    resources.dispose();
+    material.dispose();
+    unposedMaterial.dispose();
+    if (backup) Object.defineProperty(globalThis, 'localStorage', backup);
+    else delete globalThis.localStorage;
+  }
+});
 test('under fluid law 2 a body is its level surface: a level change is a uniform, a new cell set a mask', () => {
   const cells = []; for (let x = 3; x < 7; x++) for (let y = 3; y < 7; y++) for (let z = 1; z < 3; z++) cells.push(Number(id(x, y, z)));
   const view = lawTwo(4.2, cells), record = fluidBodiesV2(view);
