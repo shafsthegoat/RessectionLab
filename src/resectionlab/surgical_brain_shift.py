@@ -238,6 +238,22 @@ def _key(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'))
 
 
+_DISPLAY_LATTICE_LATERAL_MARGIN_MM = 8.
+_DISPLAY_LATTICE_DEPTH_RANGE_MM = (-3., 22.)
+
+
+def _display_lattice_bounds(geo, depth, lateral, ijk, shape):
+    # Display only. Use the engine's own field under and around the opening
+    # instead of the renderer's coarser samples at the dural rim.
+    shallow, deep = _DISPLAY_LATTICE_DEPTH_RANGE_MM
+    near = (lateral <= geo.radius + _DISPLAY_LATTICE_LATERAL_MARGIN_MM) & (
+        depth >= geo.surface + shallow) & (depth <= geo.surface + deep)
+    if not near.any():
+        return None
+    cells = ijk[near]
+    return np.maximum(cells.min(0) - 2, 0), np.minimum(cells.max(0) + 3, shape)
+
+
 class _Geometry:
     """Level-independent amplitude field over the declared shifting cells."""
 
@@ -283,6 +299,8 @@ class _Geometry:
         # central footprint of the opening.
         central = lateral <= max(self.cell_mm, .25 * self.radius)
         self.surface = float(np.min(depth[central] if np.any(central) else depth))
+        if not reference_paths.use_reference('view-shift-display-window'):
+            self.display_lattice_bounds = _display_lattice_bounds(self, depth, lateral, ijk, shape)
         targets = [r['id'] for r in scene.regions if r.get('target')]
         target_cells = np.flatnonzero(np.isin(labels, targets).ravel())
         self.target_cells = target_cells

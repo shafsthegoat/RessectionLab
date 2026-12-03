@@ -220,11 +220,6 @@ def brain_shift_display(engine):
     return shown
 
 
-# Dense engine displacement under and around the opening: lateral margin past the dural opening and
-# depth below the exposed cortex (mm). The renderer's coarse samples smooth the engine's taper at the
-# dural rim over several millimetres; inside this box it draws the engine's own field.
-SHIFT_LATTICE_LATERAL_MM = 8.
-SHIFT_LATTICE_DEPTH_MM = (-3., 22.)
 _SHIFT_LATTICES = {}
 
 
@@ -232,24 +227,24 @@ def brain_shift_lattice(engine, geo):
     """The engine's current displacement magnitude along its shift direction on every working cell of
     a box under the opening (taper toward rigid support and pull-back from obstacles included), as
     uint8 quanta of ``quantumVox`` voxels in C order. Cached per settling level. Display only."""
-    from .surgical_brain_shift import active_map
+    from .surgical_brain_shift import active_map, _display_lattice_bounds
     shift = active_map(engine)
     if shift is None:
         return None
-    key = (id(geo), id(shift), float(shift.scale))
+    use_reference = reference_paths.use_reference('view-shift-display-window')
+    key = (id(geo), id(shift), float(shift.scale), use_reference)
     cached = _SHIFT_LATTICES.get(key)
     if cached is not None:
         return cached
     scene = engine.scene
-    shape = np.asarray(scene.shape)
-    depth, lateral = geo._frame(scene.points(geo.cells))
-    near = (lateral <= geo.radius + SHIFT_LATTICE_LATERAL_MM) & (depth >= geo.surface + SHIFT_LATTICE_DEPTH_MM[0]) & (
-        depth <= geo.surface + SHIFT_LATTICE_DEPTH_MM[1])
-    if not near.any():
+    if use_reference or not hasattr(geo, 'display_lattice_bounds'):
+        depth, lateral = geo._frame(scene.points(geo.cells))
+        window = _display_lattice_bounds(geo, depth, lateral, geo.ijk, scene.shape)
+    else:
+        window = geo.display_lattice_bounds
+    if window is None:
         return None
-    ijk = geo.ijk[near]
-    low = np.maximum(ijk.min(0) - 2, 0)
-    high = np.minimum(ijk.max(0) + 3, shape)
+    low, high = window
     grid = np.stack(np.meshgrid(*(np.arange(a, b) for a, b in zip(low, high)), indexing='ij'), axis=-1).reshape(-1, 3)
     flat = np.ravel_multi_index(grid.T, scene.shape)
     # Continuous engine amplitude at every cell (CSF and pia included), with the pull-back of cells

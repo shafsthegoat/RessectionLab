@@ -159,3 +159,41 @@ def test_under_pia_moves_a_refined_surface_below_the_pia():
     moved, receipt = surfaces._under_pia(fine, fine_faces, pia, normals, np.ones(len(fine), bool))
     inside = (np.abs(moved[:, 0]) < 2.5) & (np.abs(moved[:, 1]) < 2.5)
     assert receipt['movedVertices'] > 0 and moved[inside, 2].max() <= -surfaces.UNDER_PIA_MM + .05
+
+
+def test_dense_brain_shift_reuses_exact_oblique_opening_bounds(monkeypatch):
+    from types import SimpleNamespace
+    from resectionlab import reference_paths, surgical_brain_shift
+    from resectionlab.surgical_bridge import brain_shift_lattice
+    from resectionlab.surgical_exposure_geometry import BODIES
+
+    theta = .62
+    sin, cos = np.sin(theta), np.cos(theta)
+    rotation = np.array([[cos, 0., sin], [0., 1., 0.], [-sin, 0., cos]])
+    shape = (19, 42, 22)
+    affine = np.eye(4)
+    affine[:3, :3] = rotation @ np.diag([.7, 1.3, 1.1])
+    affine[:3, 3] = [7., -9., 13.]
+    spacing = np.linalg.norm(affine[:3, :3], axis=0)
+    for empty, lateral in [(False, slice(4, 10)), (True, slice(22, 34))]:
+        labels = np.zeros(shape, np.uint16)
+        labels[5:13, lateral, 4:17] = 1
+        dura = np.ravel_multi_index([[7, 8, 9], [6, 6, 6], [19, 19, 19]], shape).tolist()
+        labels.flat[dura] = 2
+        bodies = {name: {'cells': dura if name == 'dura' else []} for name in BODIES}
+        scene = SimpleNamespace(shape=shape, labels=labels, affine=affine, spacing=spacing,
+                                inverse=np.linalg.inv(affine), regions=[{'id': 1, 'target': True}],
+                                properties={'operativeExposureV1': {'bodies': bodies,
+                                            'exterior': {'normalRas': rotation[:, 2]}}})
+        scene.points = lambda cells: SurgicalScene.points(scene, cells)
+        declaration = {'regionIds': [1], 'boundaryTaperMm': 2., 'lateralDecayMm': 5., 'depthHalfLengthMm': 10.}
+        geo = surgical_brain_shift._Geometry(scene, declaration)
+        np.testing.assert_array_equal(scene.points(geo.cells), geo.ijk @ affine[:3, :3].T + affine[:3, 3])
+        shift = SimpleNamespace(scale=2.7, factor=np.full(len(geo.cells), .75), unit_vox=np.array([0., 0., -1.]))
+        monkeypatch.setattr(surgical_brain_shift, 'active_map', lambda engine: shift)
+        engine = SimpleNamespace(scene=scene)
+        actual = brain_shift_lattice(engine, geo)
+        with monkeypatch.context() as reference:
+            reference.setattr(reference_paths, 'use_reference', lambda name: name == 'view-shift-display-window')
+            assert brain_shift_lattice(engine, geo) == actual
+        assert (actual is None) == empty

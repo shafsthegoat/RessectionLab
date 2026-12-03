@@ -2324,6 +2324,45 @@ These timings end at main-process emission. The input references, checks and
 reproducer are under `qc/engine-continuation-20261203/q6-sidecar-framing/` on
 the [owner drive](local-storage-ledger.md).
 
+The Python reply builder now reuses the display window derived from the same
+opening geometry during brain-shift initialization. It also counts the quotes
+and backslashes in long printable ASCII strings when proving that a reply fits
+the JSON budget. If it cannot prove the reply fits, the existing encoder
+checks it. On the exact saved inputs and original binary, compact q6 reply
+construction fell from 191 to 134 ms and wide from 186 to 132 ms. All 30
+transmitted replies, reconstructed browser views and next display bases
+matched, along with all 37 physical state IDs. An isolated native byte-count
+prototype took 114–116 ms for the same complete replies. Select `view-shift-display-window`
+and `json-budget-ascii` in `RESECTIONLAB_REFERENCE_PATHS` to repeat the
+original operations. The comparison is in `quiet-reply-b7c450ec/` in the
+December 3 archive.
+
+With those Python changes held fixed, a subsequent live pair used the
+original and incremental Electron line readers. Wide and compact each sent
+the same q6 state across their two arms. Time from estimated sidecar send to
+renderer receipt fell from 90 to 52 ms wide and from 136 to 82 ms compact.
+Time from commit to the completed frame for that state fell from 766 to
+713 ms and from 873 to 817 ms, respectively. All four arms preserved the
+cut, release and checked withdrawal. Every sent state reached its matching frame.
+
+| Final 12-notch gesture | 1440 × 900 | 1050 × 720 |
+| --- | ---: | ---: |
+| Completed GPU frames/s | 8.88 | 9.21 |
+| Visible tool pose or removal changes/s | 1.81 | 1.84 |
+| Settled cavity removal changes/s | 1.45 | 1.43 |
+| Physical ticks/s | 13.72 | 13.05 |
+| Simulated seconds per wall second | 0.343 | 0.326 |
+| First accepted moving pose, p95 of four batches (ms) | 556 | 474 |
+| First visible moving pose, p95 of four batches (ms) | 1,217 | 768 |
+| Space-up to visible neutral (ms) | 324 | 336 |
+
+The corresponding first-visible p95 with the original reader was 1,185 ms
+wide and 958 ms compact. The improvement at q6 did not give a consistent
+whole-gesture latency improvement at both sizes. The wide arms advanced 80
+ticks each and displayed 16/16 and 15/15 sent states. The compact arms
+advanced 68 ticks each and displayed 14/14 in both. Receipts are in
+`q6-sidecar-framing/native-qualification/` in the December 3 archive.
+
 #### Exact contact acceleration for the registered cut
 
 The stock CUSA pose search now prepares transported retained boxes and their bounding spheres once

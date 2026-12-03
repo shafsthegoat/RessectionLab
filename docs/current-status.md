@@ -69,10 +69,10 @@ contusion. Selecting **Move tool** in the compact app reproduced that exact acti
 displayed both shaft contact and effect-range proximity. [Inactive CUSA contact](cusa-contact-model.md#inactive-hardware-contact)
 
 On the separate registered 12-notch CUSA cut, the December 3 production build
-rendered 9.11–9.16 frames/s. The visible tool pose or tissue removal changed
-1.71–1.91 times/s. Physics advanced 13.08–13.63 ticks/s (0.327–0.341× real
+rendered 8.88–9.21 frames/s. The visible tool pose or tissue removal changed
+1.81–1.84 times/s. Physics advanced 13.05–13.72 ticks/s (0.326–0.343× real
 time). The slowest of four inputs at each window size first became visible
-after 1.22–1.29 s. Both runs reached the same cut and withdrew successfully.
+after 0.77–1.22 s. Both runs reached the same cut and withdrew successfully.
 [Accepted motion, visible updates and throughput](rehearsal-performance.md#matched-quiet-live-performance-with-the-combined-build-december-3)
 
 **December 1.** The practice pad now steers an instrument in the camera plane, through depth and in rotation while the user applies it. Matched films and stills at both window sizes show a cut on the exposed CTRL_1277 cavity wall and fluid leaving under Frazier suction. The two initial CUSA gestures measured 22–23 FPS and 18–19 physical ticks per wall second. A later pair with the same 100 ms quantum measured 16–18 physical ticks per wall second. Input and geometry latency remain open. On a separate registered full-head episode the Frazier acquired cortical tissue, loaded it and released it under local hex mechanics. A 0.5 mm withdrawal moved the held cortical owner by 0.146 mm. The initial desktop grip films put the shaft in front of the measured tissue. In five additional frozen camera views a neighboring wall surface obscured it. The shared pial boundary and hex law are explicit episode declarations. [Desktop gesture measurements](rehearsal-performance.md#direct-live-manipulation-on-the-stage-6-recording-december-1) · [Local tissue mechanics](surgical-physics-v2.md#tissue-mechanics-revision-3) · [Shared source pia](../desktop/src/viewer/README.md#shared-source-pial-contact)

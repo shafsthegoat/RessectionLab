@@ -180,3 +180,32 @@ def test_generated_builtin_graphs_agree_with_the_stock_oracle_for_every_true_res
                 assert actual <= limit
         assert builtin_json_fits(value, actual*12+128)
         assert value == before
+
+
+def test_large_string_proof_preserves_ascii_escape_and_unicode_bounds():
+    from resectionlab import reference_paths
+
+    old = reference_paths.use_reference('json-budget-ascii')
+    prefix = 'a' * 4096
+    for character in [*(chr(i) for i in range(128)), 'é', '\ud800', '\udfff', '😀']:
+        value = prefix + character
+        encoded_size = len(stock(value))
+        assert not builtin_json_fits(value, encoded_size - 1)
+        if not old and value.isascii() and value.isprintable():
+            assert builtin_json_fits(value, encoded_size)
+        assert builtin_json_fits(value, len(value) * 12 + 2)
+    if old:
+        assert not builtin_json_fits(prefix, len(prefix) + 2)
+
+
+def test_large_printable_ascii_proof_without_native_budget(monkeypatch):
+    from resectionlab import native_backend, reference_paths
+
+    def unavailable(*args, **kwargs):
+        return False
+
+    monkeypatch.setattr(native_backend, 'native_json_budget_fits', unavailable)
+    value = 'a' * 4096 + '"\\'
+    size = len(stock(value))
+    assert not builtin_json_fits(value, size - 1)
+    assert builtin_json_fits(value, size) is not reference_paths.use_reference('json-budget-ascii')

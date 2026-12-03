@@ -3,15 +3,20 @@
 False means unknown: callers must retain their ordinary streaming encoder and
 its original exceptions. This is neither an exact size nor a rejection test.
 """
+from . import reference_paths
+
 MAX_DEPTH = 64
 MAX_NODES = 1_000_000
 MAX_INT_BITS = 4096
 
 
-def _scalar_bound(value, key=False):
+def _scalar_bound(value, key=False, *, tight_ascii=False):
     kind = type(value)
     if kind is str:
-        return 12 * len(value) + 2  # Includes escaped surrogate pairs/quotes.
+        size = len(value)
+        if tight_ascii and size >= 4096 and value.isascii() and value.isprintable():
+            return size + 2 + value.count('"') + value.count('\\')
+        return 12 * size + 2  # Includes escaped surrogate pairs/quotes.
     if value is None:
         size = 4
     elif kind is bool:
@@ -38,6 +43,7 @@ def builtin_json_fits(value, limit):
     """
     if type(limit) is not int or limit < 0:
         return False
+    tight_ascii = not reference_paths.use_reference('json-budget-ascii')
     # The optional native proof is qualified for these exact bounds. A
     # decline keeps the Python proof and ordinary streaming encoder fallback.
     if (MAX_DEPTH, MAX_NODES, MAX_INT_BITS) == (64, 1_000_000, 4096):
@@ -62,7 +68,7 @@ def builtin_json_fits(value, limit):
                 return False
             if mapping:
                 key, item = item
-                bound = _scalar_bound(key, True)
+                bound = _scalar_bound(key, True, tight_ascii=tight_ascii)
                 if bound is None:
                     return False
                 total += bound + 1  # Colon; comma already charged below.
@@ -75,7 +81,7 @@ def builtin_json_fits(value, limit):
                 active.add(marker)
                 stack.append((marker, iter(item.items()) if kind is dict else iter(item), kind is dict))
             else:
-                bound = _scalar_bound(item)
+                bound = _scalar_bound(item, tight_ascii=tight_ascii)
                 if bound is None:
                     return False
                 total += bound
