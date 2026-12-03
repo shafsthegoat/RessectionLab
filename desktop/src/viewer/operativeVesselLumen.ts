@@ -113,6 +113,22 @@ interface EndPlane {
   pastLastSpan:number;
 }
 
+type BoreRange = {first:number;pastLast:number;bounds:THREE.Box3;children?:[BoreRange,BoreRange]};
+
+/** Group consecutive spans so a positive lower bound can skip distant cones
+ * without changing the order, pruning rule or values of the retained reduction. */
+function boreRange(cones:readonly {bounds:THREE.Box3}[],first:number,pastLast:number):BoreRange {
+  const bounds=new THREE.Box3();
+  if(pastLast-first<=6){
+    for(let i=first;i<pastLast;i++)bounds.union(cones[i].bounds);
+    return {first,pastLast,bounds};
+  }
+  const middle=(first+pastLast)>>>1;
+  const before=boreRange(cones,first,middle),after=boreRange(cones,middle,pastLast);
+  bounds.union(before.bounds).union(after.bounds);
+  return {first,pastLast,bounds,children:[before,after]};
+}
+
 function endPlane(segment:VesselLumenSegment,stations:Station[],side:'start'|'end',normal:THREE.Vector3):EndPlane {
   const spans=stations.length-1;
   const terminal=stations[side==='start'?0:spans];
@@ -132,6 +148,14 @@ function endPlane(segment:VesselLumenSegment,stations:Station[],side:'start'|'en
   return side==='start'?{plane,firstSpan:0,pastLastSpan:count}:{plane,firstSpan:spans-count,pastLastSpan:spans};
 }
 
+function boundDistance(x:number,y:number,z:number,bounds:THREE.Box3) {
+  const {min,max}=bounds;
+  const dx=Math.max(min.x,Math.min(max.x,x))-x;
+  const dy=Math.max(min.y,Math.min(max.y,y))-y;
+  const dz=Math.max(min.z,Math.min(max.z,z))-z;
+  return Math.sqrt(dx*dx+dy*dy+dz*dz);
+}
+
 function roundTubeDistance(segment:VesselLumenSegment,wallOffset:number) {
   const pieces=vesselPieces(segment).map(({stations,rim,cutNormal,startRemoved,endRemoved})=>{
     const cones=stations.slice(1).map((b,i)=>{
@@ -147,30 +171,46 @@ function roundTubeDistance(segment:VesselLumenSegment,wallOffset:number) {
     if(startRemoved)planes.push(endPlane(segment,stations,'start',cones[0].axis.clone().negate()));
     if(endRemoved)planes.push(endPlane(segment,stations,'end',cones.at(-1)!.axis));
     if(cutNormal&&rim)planes.push(endPlane(segment,stations,rim,rim==='start'?cutNormal.clone().negate():cutNormal));
-    return {cones,planes};
+    return {cones,planes,range:boreRange(cones,0,cones.length)};
   });
-  const delta=new THREE.Vector3();
+  const stack:BoreRange[]=[];
+  const localEnds=segment.localizedEndClippingRevision===1;
   return (point:THREE.Vector3)=>{
+    const {x,y,z}=point;
     let d=Infinity;
-    for(const {cones,planes} of pieces){
+    for(const {cones,planes,range} of pieces){
       let radial=Infinity;
-      for(const [i,{a,b,ra,rb,axis,length,dr,slope,bounds}] of cones.entries()){
-        const bound=bounds.distanceToPoint(point);
-        if(bound>0&&bound>=radial)continue;
-        delta.subVectors(point,a);
-        const along=delta.dot(axis),side=Math.sqrt(Math.max(0,delta.lengthSq()-along*along));
-        let cone:number;
-        const region=along*slope-side*dr/length;
-        if(slope===0)cone=Math.min(delta.length()-ra,point.distanceTo(b)-rb);
-        else if(region<0)cone=delta.length()-ra;
-        else if(region>length*slope)cone=point.distanceTo(b)-rb;
-        else cone=side*slope+along*dr/length-ra;
-        if(segment.localizedEndClippingRevision===1)for(const {plane,firstSpan,pastLastSpan} of planes){
-          if(i>=firstSpan&&i<pastLastSpan)cone=Math.max(cone,plane.distanceToPoint(point));
+      stack.push(range);
+      while(stack.length){
+        const {first,pastLast,bounds,children}=stack.pop()!;
+        if(radial!==Infinity){
+          const bound=boundDistance(x,y,z,bounds);
+          if(bound>0&&bound>=radial)continue;
         }
-        radial=Math.min(radial,cone);
+        if(children){stack.push(children[1],children[0]);continue;}
+        for(let i=first;i<pastLast;i++){
+          const {a,b,ra,rb,axis,length,dr,slope,bounds}=cones[i];
+          const bound=boundDistance(x,y,z,bounds);
+          if(bound>0&&bound>=radial)continue;
+          const ax=x-a.x,ay=y-a.y,az=z-a.z;
+          const aDistance2=ax*ax+ay*ay+az*az;
+          const along=ax*axis.x+ay*axis.y+az*axis.z;
+          const side=Math.sqrt(Math.max(0,aDistance2-along*along));
+          const region=along*slope-side*dr/length;
+          let cone:number;
+          if(slope===0||region>length*slope){
+            const bx=x-b.x,by=y-b.y,bz=z-b.z;
+            const bDistance=Math.sqrt(bx*bx+by*by+bz*bz)-rb;
+            cone=slope===0?Math.min(Math.sqrt(aDistance2)-ra,bDistance):bDistance;
+          }else if(region<0)cone=Math.sqrt(aDistance2)-ra;
+          else cone=side*slope+along*dr/length-ra;
+          if(localEnds)for(const {plane,firstSpan,pastLastSpan} of planes){
+            if(i>=firstSpan&&i<pastLastSpan)cone=Math.max(cone,plane.distanceToPoint(point));
+          }
+          radial=Math.min(radial,cone);
+        }
       }
-      if(segment.localizedEndClippingRevision!==1)for(const {plane} of planes)radial=Math.max(radial,plane.distanceToPoint(point));
+      if(!localEnds)for(const {plane} of planes)radial=Math.max(radial,plane.distanceToPoint(point));
       d=Math.min(d,radial);
     }
     return d;
@@ -250,10 +290,11 @@ function clipWallFaces(positions:number[],cells:number[],indices:number[],distan
   const vertices=Array.from({length:cells.length},(_,i)=>new THREE.Vector3().fromArray(positions,3*i));
   const distances=vertices.map(distance);
   const output:number[]=[];
+  const probe=new THREE.Vector3();
   const append=(a:number,b:number,fraction:number)=>{
     const point=vertices[a].clone().lerp(vertices[b],fraction),i=cells.length;
     cells.push(cells[fraction<=.5?a:b]);
-    positions.push(...point.toArray());
+    positions.push(point.x,point.y,point.z);
     vertices.push(point);
     distances.push(distance(point));
     return i;
@@ -261,21 +302,20 @@ function clipWallFaces(positions:number[],cells:number[],indices:number[],distan
   const boundary=(a:number,b:number)=>{
     let lo=0,hi=1;
     const sign=distances[a]>=0;
-    const point=new THREE.Vector3();
     for(let i=0;i<7;i++){
       const mid=(lo+hi)*.5;
-      if((distance(point.copy(vertices[a]).lerp(vertices[b],mid))>=0)===sign)lo=mid;
+      if((distance(probe.copy(vertices[a]).lerp(vertices[b],mid))>=0)===sign)lo=mid;
       else hi=mid;
     }
     return append(a,b,(lo+hi)*.5);
   };
   function refine(a:number,b:number,c:number,depth:number){
-    const d=[distances[a],distances[b],distances[c]];
-    const outside=d.filter(value=>value>=0).length;
+    const da=distances[a],db=distances[b],dc=distances[c];
+    const oa=da>=0,ob=db>=0,oc=dc>=0;
     const ab=vertices[a].distanceTo(vertices[b]),bc=vertices[b].distanceTo(vertices[c]),ca=vertices[c].distanceTo(vertices[a]);
     const span=Math.max(ab,bc,ca),leaf=depth===0||span<=minSpanMm;
-    if(outside===3&&(Math.max(...d)>=span||leaf)){output.push(a,b,c);return;}
-    if(outside===0&&(Math.min(...d)<=-span||leaf))return;
+    if(oa&&ob&&oc&&(Math.max(da,db,dc)>=span||leaf)){output.push(a,b,c);return;}
+    if(!oa&&!ob&&!oc&&(Math.min(da,db,dc)<=-span||leaf))return;
     if(leaf){
       const clipped:number[]=[];
       const triangle=[a,b,c];

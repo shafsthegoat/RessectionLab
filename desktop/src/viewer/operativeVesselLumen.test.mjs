@@ -70,6 +70,19 @@ test('a shared source bifurcation clears the tiny branch bore and stops clearing
   assert(alongBore(cutBore).length>0,'the neighboring cut cannot clear the accepted gap');
 });
 
+test('a long curved bore retains the same field as its individual spans',()=>{
+  const points=Array.from({length:32},(_,i)=>[.4*i,2*Math.sin(i*.2),Math.cos(i*.3)]);
+  const segment={id:'long-source-vessel',sourcePathIndex:0,pointsRasMm:points,
+    lumenRadiiMm:points.map((_,i)=>.3+.03*(i%7)),wallThicknessMm:.16,sourceCells:points.map((_,i)=>i),cut:null};
+  const joined=operativeJoinedBore(segment);
+  const spans=points.slice(1).map((_,i)=>operativeJoinedBore({...segment,pointsRasMm:points.slice(i,i+2),
+    lumenRadiiMm:segment.lumenRadiiMm.slice(i,i+2),sourceCells:segment.sourceCells.slice(i,i+2)}));
+  for(let i=0;i<points.length;i++)for(const offset of [-1,-.09,0,.27,1,6]){
+    const [x,y,z]=points[i],probe=new THREE.Vector3(x+.1,y+offset,z+.04);
+    assert.equal(joined(probe),Math.min(...spans.map(span=>span(probe))));
+  }
+});
+
 test('a cut around a curved fitted path uses the same physical plane on each modeled rim',()=>{
   const segment={id:'curve',sourcePathIndex:3,pointsRasMm:[[1,1,1],[2,1,1],[2,2,1]],
     lumenRadiiMm:[.25,.25,.25],wallThicknessMm:.10,sourceCells:[9,10,11],

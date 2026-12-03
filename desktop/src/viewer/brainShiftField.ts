@@ -37,14 +37,14 @@ export interface BrainShiftViewV1 {
 /** The engine's own displacement under the opening (bridge `brainShiftV1.display.lattice`): magnitude
  * along `directionVox` on every working cell of a box, uint8 quanta of `quantumVox` voxels, C order. */
 export interface BrainShiftLattice {schema:string;low:Point3;shape:[number,number,number];directionVox:Point3;quantumVox:number;magnitudeU8:string;provenance:string}
-function decodeLattice(lattice:BrainShiftLattice|undefined){
-  if(!lattice||lattice.schema!=='resectionlab.brain-shift-lattice.v1')return null;
+function decodeLattice(lattice:BrainShiftLattice|undefined):BrainShiftGrid['dense'] {
+  if(!lattice||lattice.schema!=='resectionlab.brain-shift-lattice.v1')return undefined;
   const count=lattice.shape[0]*lattice.shape[1]*lattice.shape[2];
-  let bytes:string;try{bytes=atob(lattice.magnitudeU8);}catch{return null;}
-  if(bytes.length!==count||!(lattice.quantumVox>0))return null;
-  const values=new Float32Array(count);
-  for(let i=0;i<count;i++)values[i]=bytes.charCodeAt(i)*lattice.quantumVox;
-  return {values,low:lattice.low,shape:lattice.shape,direction:lattice.directionVox};
+  let bytes:string;try{bytes=atob(lattice.magnitudeU8);}catch{return undefined;}
+  if(bytes.length!==count||!(lattice.quantumVox>0))return undefined;
+  const data=new Uint8Array(count);
+  for(let i=0;i<count;i++)data[i]=bytes.charCodeAt(i);
+  return {data,size:lattice.shape,origin:lattice.low,direction:lattice.directionVox,scale:255*lattice.quantumVox};
 }
 export interface AnalyticShift {
   center:Point3;inward:Point3;radius:number;surface:number;halfDepth:number;lateralDecay:number;peak:number;direction:Point3;
@@ -97,12 +97,8 @@ export class TaperInterpolator {
   private readonly limit:number;
   private readonly inverseVariance:number;
   private readonly buckets=new Map<number,Map<number,Map<number,number[]>>>();
-  private readonly samples:readonly BrainShiftSample[];
-  private readonly ratios:readonly number[];
 
   constructor(samples:readonly BrainShiftSample[],ratios:readonly number[],spacingMm=sampleSpacingMm(samples)){
-    this.samples=samples;
-    this.ratios=ratios;
     const sigma=Math.max(spacingMm,1e-3);
     this.cell=2.5*sigma;
     this.limit=this.cell*this.cell;
@@ -114,7 +110,8 @@ export class TaperInterpolator {
       let zs=ys.get(y);
       if(!zs){zs=new Map();ys.set(y,zs);}
       const bin=zs.get(z);
-      if(bin)bin.push(i);else zs.set(z,[i]);
+      const [px,py,pz]=sample.positionRasMm;
+      if(bin)bin.push(px,py,pz,ratios[i]);else zs.set(z,[px,py,pz,ratios[i]]);
     }
   }
 
@@ -128,10 +125,10 @@ export class TaperInterpolator {
         const zs=ys.get(y+dy);if(!zs)continue;
         for(let dz=-1;dz<=1;dz++){
           const bin=zs.get(z+dz);if(!bin)continue;
-          for(const i of bin){
-            const p=this.samples[i].positionRasMm,d2=(p[0]-px)**2+(p[1]-py)**2+(p[2]-pz)**2;
+          for(let i=0;i<bin.length;i+=4){
+            const d2=(bin[i]-px)**2+(bin[i+1]-py)**2+(bin[i+2]-pz)**2;
             if(d2>limit)continue;
-            const w=Math.exp(d2*inverseVariance);sum+=w*this.ratios[i];weight+=w;
+            const w=Math.exp(d2*inverseVariance);sum+=w*bin[i+3];weight+=w;
           }
         }
       }
@@ -207,23 +204,43 @@ export function brainShiftGrid(view:BrainShiftViewV1,affine:Affine,step=2):Brain
   const voxelMm=Math.max(...[0,1,2].map(c=>Math.hypot(affine[0][c],affine[1][c],affine[2][c])));
   const margin=Math.ceil((2.5*spacing+shift.peak)/voxelMm);
   const low=[Infinity,Infinity,Infinity],high=[-Infinity,-Infinity,-Infinity];
-  for(const s of samples){const ijk=toIjk(s.positionRasMm);for(let a=0;a<3;a++){low[a]=Math.min(low[a],ijk[a]);high[a]=Math.max(high[a],ijk[a]);}}
+  const sampleVoxels=samples.map(s=>toIjk(s.positionRasMm));
+  for(const ijk of sampleVoxels)for(let a=0;a<3;a++){low[a]=Math.min(low[a],ijk[a]);high[a]=Math.max(high[a],ijk[a]);}
   const origin=low.map(v=>Math.floor(v)-margin) as Point3;
   const size=high.map((v,a)=>Math.min(160,Math.ceil((Math.ceil(v)+margin-origin[a])/step)+1)) as [number,number,number];
-  const count=size[0]*size[1]*size[2],vectors=new Float32Array(count*3);
+  const [nx,ny,nz]=size,count=nx*ny*nz,vectors=new Float32Array(count*3);
+  // Bound each sample's finite Gaussian support in voxel coordinates. The
+  // inverse affine maps a RAS ball into an ellipsoid whose coordinate extents
+  // are the inverse row norms times its radius. Pad by a grid point and let
+  // the original RAS distance decide every candidate on the boundary.
+  const extent=inverse.slice(0,3).map(row=>2.5*spacing*Math.hypot(row[0],row[1],row[2]));
+  const supported=new Uint8Array(count);
+  for(const sample of sampleVoxels){
+    const first=sample.map((v,a)=>Math.max(0,Math.floor((v-extent[a]-origin[a])/step)-1));
+    const last=sample.map((v,a)=>Math.min(size[a]-1,Math.ceil((v+extent[a]-origin[a])/step)+1));
+    if(last[2]<first[2])continue;
+    for(let x=first[0];x<=last[0];x++)for(let y=first[1];y<=last[1];y++){
+      const start=(x*ny+y)*nz;
+      supported.fill(1,start+first[2],start+last[2]+1);
+    }
+  }
   // Linear part of the inverse affine maps a RAS displacement to voxel units.
-  const toVoxel=(d:Point3)=>[0,1,2].map(a=>inverse[a][0]*d[0]+inverse[a][1]*d[1]+inverse[a][2]*d[2]);
+  const [ax,ay,az]=affine,[ix,iy,iz]=inverse;
+  const [dx,dy,dz]=shift.direction;
   let scale=0,maxMm=0;
-  for(let x=0;x<size[0];x++)for(let y=0;y<size[1];y++)for(let z=0;z<size[2];z++){
-    const ijk=[origin[0]+x*step,origin[1]+y*step,origin[2]+z*step];
-    const ras=[0,1,2].map(a=>affine[a][0]*ijk[0]+affine[a][1]*ijk[1]+affine[a][2]*ijk[2]+affine[a][3]);
+  for(let x=0;x<nx;x++)for(let y=0;y<ny;y++)for(let z=0;z<nz;z++){
+    const index=(x*ny+y)*nz+z;
+    if(!supported[index])continue;
+    const px=origin[0]+x*step,py=origin[1]+y*step,pz=origin[2]+z*step;
+    const ras=[ax[0]*px+ax[1]*py+ax[2]*pz+ax[3],ay[0]*px+ay[1]*py+ay[2]*pz+ay[3],az[0]*px+az[1]*py+az[2]*pz+az[3]];
     const ratio=taper.at(ras);
     if(ratio===0)continue;
     const magnitude=shift.peak*analyticAmplitude(shift,ras)*ratio;
-    const d=shift.direction.map(v=>v*magnitude) as Point3;
-    const v=toVoxel(d),index=((x*size[1]+y)*size[2]+z)*3;
-    vectors.set(v,index);
-    scale=Math.max(scale,Math.abs(v[0]),Math.abs(v[1]),Math.abs(v[2]));maxMm=Math.max(maxMm,Math.hypot(...d));
+    const mx=dx*magnitude,my=dy*magnitude,mz=dz*magnitude;
+    const vx=ix[0]*mx+ix[1]*my+ix[2]*mz,vy=iy[0]*mx+iy[1]*my+iy[2]*mz,vz=iz[0]*mx+iz[1]*my+iz[2]*mz;
+    const offset=index*3;
+    vectors[offset]=vx;vectors[offset+1]=vy;vectors[offset+2]=vz;
+    scale=Math.max(scale,Math.abs(vx),Math.abs(vy),Math.abs(vz));maxMm=Math.max(maxMm,Math.hypot(mx,my,mz));
   }
   if(!(scale>0))return null;
   const data=new Uint8Array(count*4);
@@ -231,9 +248,7 @@ export function brainShiftGrid(view:BrainShiftViewV1,affine:Affine,step=2):Brain
     for(let c=0;c<3;c++)data[i*4+c]=Math.round(255*(vectors[i*3+c]/scale+1)/2);
     data[i*4+3]=255;
   }
-  const lattice=view.display?.lattice,decoded=decodeLattice(lattice);
-  const dense=decoded&&lattice?{data:Uint8Array.from(atob(lattice.magnitudeU8),c=>c.charCodeAt(0)),size:lattice.shape,origin:lattice.low,
-    direction:lattice.directionVox,scale:255*lattice.quantumVox}:undefined;
+  const dense=decodeLattice(view.display?.lattice);
   return {data,size,origin,step,scale,maxMm,...(dense?{dense}:{})};
 }
 

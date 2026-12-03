@@ -1753,6 +1753,36 @@ The local records are `qc/engine-continuation-20261201/live/declared-cusa-source
 receipts, `cusa/coverage-reassessment.json` and `matched-surgeon-rgba-proof.json`. The quiet record contains
 the matched stills and `cusa/observed-cusa-evidence.json` alongside the complete fence receipts.
 
+#### Renderer cost at registered CUSA sag onset
+
+The first cut in the wide film changed 249 of 260 accepted vessel paths when brain sag began. The source
+scene rebuilt 253 pieces, including neighboring bores at shared junctions. An exact replay of the five
+published states through quantum 6 found 1,640 ms of vessel work on the main thread in the instrumented
+Node reference run. Sampling attributed about 1.1 s to repeated signed-distance queries for junction
+clipping. The display projected the new brain-shift lattice in a separate 391 ms.
+
+The bore queries now group consecutive cone spans in an ordered bounds tree. A branch is skipped only
+when its positive distance lower bound would have skipped each contained span under the existing rule.
+The brain-shift projection marks the conservative voxel bounds of each sample's finite support and
+evaluates the existing RAS weights inside those bounds. Each dense shift packet is decoded once.
+The final version also evaluates cone and grid coordinates directly, packs taper samples by bucket,
+and retains the existing arithmetic and sample order.
+
+| Quantum 6 work | Reference | Bounds and single decode | Final renderer |
+| --- | ---: | ---: | ---: |
+| Direct source-scene update | 1,540 ms | 862 ms | 629 ms |
+| Instrumented vessel lumen update | 1,640 ms | 921 ms | 678 ms |
+| Instrumented brain-shift grid update | 391 ms | 351 ms | 246 ms |
+
+All three arms installed the same state IDs and rebuilt the same vessel pieces. Mesh positions, normals,
+indices, attributes and owner arrays matched byte-for-byte across all 339 meshes. The shift textures,
+packed labels, cavity clip and three registered pick witnesses also matched. These CPU measurements
+used the renderer's synchronous test backend in Node. Live input latency and completed desktop frames
+still need measurement. The common inputs, separate renderer files, profiles and checksum receipt
+are on the owner's drive in
+`qc/engine-continuation-20261201/live/source-q6-registered-ab-20261203/`. The final renderer's receipt is
+in `scalar-renderer/comparison.json` under that directory.
+
 #### Exact contact acceleration for the registered cut
 
 The stock CUSA pose search now prepares transported retained boxes and their bounding spheres once
@@ -1779,6 +1809,37 @@ tool poses, removed sub-samples and cells, liquid levels and volumes, and the wo
 measurements are engine replay timings. Admission and display timing require a live capture.
 The pinned inputs, timing pairs and oracle reports are in
 `qc/engine-continuation-20261201/live/registered-contact-20261203/` on the owner's drive.
+
+#### Pial contact and triangle witnesses
+
+The pial query now prepares the moved triangles, source-owner trust, orientation and proximity
+of their vertices to edited tissue once for each reused cover. The current closest-point check
+still runs for each probe. Prepared rows belong to a single projection and edit tree, with at
+most eight covers of up to 4,096 faces each. `RESECTIONLAB_REFERENCE_PATHS=pial-contact-face-cache`
+restores the per-query face tests.
+
+The optional `_world_cpp` build fuses the zero-length capsule's face, edge and vertex tests
+into one binary64 pass. It keeps the reference feature order and compares the rounded distances
+so exact ties return the same witness. `point-triangle-native` selects the NumPy specialization
+independently. The Python path also handles an absent extension, unsupported buffers and coordinates
+outside the finite qualified range. The live implementation seal binds the selected native entry point
+and its build receipt.
+
+Three rotated same-input comparisons from `5b4bda06` measured the two slow late-cut quanta.
+Software profile times include profiling overhead.
+
+| Quantity (ms) | Quantum 20, baseline → both | Quantum 21, baseline → both |
+| --- | ---: | ---: |
+| Median engine step | 562.9 → 415.6 | 564.1 → 419.8 |
+| Inclusive triangle evaluation | 115.5 → 25.7 | 109.0 → 20.5 |
+| Exclusive pial refinement | 105.2 → 19.3 | 103.2 → 19.3 |
+
+Every paired arm produced the same full action result and state ID. A separate audit matched
+the NumPy results byte for byte across 230 native queries and 263,603 triangles in the recorded
+quanta. The combined trial reproduced 25 wide and 35 compact action IDs and 15 original display
+fences at each size. The remaining late steps take about 0.42 s per 0.10 simulated s.
+The input and build hashes, samples, profiles and receipts are under `narrow-phase-comparison/`
+in the same drive directory.
 
 ### EDEN1277 operative material queries on November 28
 
