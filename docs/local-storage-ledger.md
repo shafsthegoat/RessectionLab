@@ -9,7 +9,7 @@ instructions or an explicitly agreed transfer for collaborator workflows.
 - RessectionLab root: `/Volumes/shafrir/old coding projects/RessectionLabData`
 - Volume UUID: `9CC3623C-E38B-3EEE-B6BB-B9A06C193700`
 
-Last location check: **December 1, 2026**. The drive may be disconnected.
+Last location check: **December 3, 2026**. The drive may be disconnected.
 Verify the real mount and `.ressectionlab-data-root.json` before writing; never
 create a substitute mount directory. Ignored `testcases/` links may be dangling
 while it is absent. Ordinary development must not require this private drive;
@@ -93,7 +93,9 @@ export, the signed macOS checks and the preceding bundle's restore receipt.
 The same-CTA TopCoW-014 rehearsal is indexed at
 `qc/topcow014-ordinary-native-wall-20261124-v1/README.md`. It connects the
 qualified local study and source sections to the 12-action contact and
-support-release replay, cold checks and captured walkthrough. The EDEN2020
+support-release replay, cold checks and captured walkthrough. The later
+offline reciprocal Hex8 and rod probe on its reviewed CTA crop is in
+`qc/engine-continuation-20261203/topcow014-reciprocal-hex-probe/`. The EDEN2020
 attached-region cohort table and source-pane checks are indexed in
 `qc/eden2020-glioma-5714812/vascular-reconstruction-20261123-v1/README.md`.
 
@@ -290,6 +292,7 @@ establish scientific readiness or a completed build; consult each run's receipts
 | November 25 local cleanup | `archive/closed-evidence/local-test-outputs-20261125/README.md` indexes 43 older test and verification folders from `testcases/` and `outputs/`. Files of 1 MB and larger moved to the HDD; smaller reports stay at the original paths beside an `ARCHIVED.md` restore pointer. `archive/local-runtimes-20261125/` holds the unused 3D Slicer copy from `.tools/`. |
 | November 27 local cleanup | `archive/closed-evidence/local-test-outputs-20261127/README.md` indexes nine older output folders from `outputs/` and `testcases/outputs/` and the earlier sidecar build snapshots from `build/electron-sidecar/`. Text reports under 1 MB stay at the original paths beside an `ARCHIVED.md` restore pointer. |
 | December 1 desktop transfer cleanup | `archive/closed-evidence/desktop-transfer-offload-20261201/README.md` lists the restore command and both manifests. The directory holds SHA-256-verified payloads for 306 closed desktop transfer sessions. All 33,285 original paths map to 161 distinct files. The `checkout/` subtree backs up 91 November 30 review images and 13 profiler traces. All 104 also remain ordinary files at their original checkout paths. The follow-up receipt is `checkout-local-restore.json`. |
+| December 3 live rehearsal | `qc/engine-continuation-20261201/live/registered/owner-manual-20261202/` preserves the original 28.824-second movie, frame timeline, launch identity and old-law reproduction. `qc/engine-continuation-20261203/live-native-candidate/` holds the two new manual episodes, completed-frame and input receipts, and the compact 55-second recording. The sibling directories `grip-hydrostatic-v1/`, `cut-wall/` and `access-portals/` hold checked physical states, matched wall captures and the two-host portal comparisons. [Manual interaction measurements](rehearsal-performance.md#native-manual-interaction-on-the-registered-field-december-3) |
 | Archived sidecar and test runs | `archive/closed-evidence/local-build-and-test-archives-20261117/`: prior orientation-guide sidecar and 16 older vascular test runs. `README.md` links the verified archives and the existing evidence archives used to retire the local restore-test copies. |
 | November 18 operative rehearsal examples | Open `archive/closed-evidence/operative-rehearsal-20261118/README.md` for the BITE-09, UCSF-0005, EDEN CTRL_1277 and synthetic workspaces, recordings and comparison images. Its `SHA256SUMS` covers the archived media, earlier diagnostic captures and test logs. The guide lists the working-study restore paths and identifies the five fixtures kept locally for verification. |
 | November 18 scan-to-engine demonstration | `qc/scan-to-engine-20261118/README.md` links the UCSF-0004 portable geometric study, 53-action engine recording, cold saves, BITE-09 preview, paired CT registration refusal and generated controls. The ignored local `testcases/outputs/scan-to-engine-20261118` link resolves here. |

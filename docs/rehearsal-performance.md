@@ -1411,6 +1411,34 @@ by a conservative container count that excludes the shared scene labels and shif
 These timings exclude IPC and rendering. The per-action and aggregate receipts are in
 `qc/engine-continuation-20261201/live/shifted-occupancy-ab/`.
 
+**Reuse when a recorded cut removes local displacement pairs.** In the registered
+CUSA cut, each measured quantum built five occupancy owners. The rebuild between
+warm hits dropped two local displacement pairs while 23,279 rounded operative
+body pairs, their cleared base-owner dependencies, and their body assignments
+held steady. The remaining local claims are resolved in their original order.
+The resolved operative claims are reused when their destinations are disjoint
+from the local claims and all original dependencies still agree. Added or
+rerouted local pairs, changed rounded operative pairs, competing destinations,
+carried fragments, and changed base or material dependencies use the original
+guarded path. Warm owners share immutable membership rows until a caller
+requests the public mutable memberships. The mutable rows and lookup arrays
+remain independent across owners and engine forks.
+
+Four alternating pairs for each recorded wide CUSA cut measured 346.7 → 327.9 ms
+for quantum 20 and 361.3 → 344.3 ms for quantum 21. The selectively refreshed
+lookup took 10.5 and 10.3 ms in the instrumented passes. Full action results,
+all 25 recorded state IDs, and 15 display fences matched. At each measured
+quantum, 122,000 or more sampled raster locations matched the original owner,
+including ordered shared ownership and the exact moved map. The independent
+compact recording reproduced all 35 state IDs and 15 display fences. Four
+pairs there measured 382.4 → 359.2 ms for quantum 30 and 394.2 → 361.3 ms for
+quantum 31. Both reference switches reproduced the same results independently.
+The original eager copy and full overlay refresh are selectable through
+`RESECTIONLAB_REFERENCE_PATHS=shifted-overlay-copy,shifted-overlay-soft-removals`.
+These timings cover the engine. The paired receipts and pinned comparison
+source are in `qc/engine-continuation-20261203/shifted-occupancy/` on the
+owner's drive.
+
 **Building the next display after a cut.** The deferred reply now checks scene metadata
 once around view assembly. It reuses a vessel-lumen view when the cut spared all its
 source wall owners and the other dependencies still match. It sends changed paths for
@@ -1782,6 +1810,54 @@ still need measurement. The common inputs, separate renderer files, profiles and
 are on the owner's drive in
 `qc/engine-continuation-20261201/live/source-q6-registered-ab-20261203/`. The final renderer's receipt is
 in `scalar-renderer/comparison.json` under that directory.
+
+#### Native manual interaction on the registered field, December 3
+
+The owner's 28.824-second recording matches the CTRL_1277 Frazier practice package
+at action 282, state `ee15f479…`. It had 40 Hz stepping, a 4³ removal field and a
+local Hex8 patch. It predates cut-boundary transport and hydrostatic fluid law 2.
+Across its 1,554 frames the requested tip first appeared at 6.743 s and the request
+reached the 1.5 mm leash at 6.963 s. The large red change at 8.135 s preceded the
+vacuum request at 23.543 s. No recorded frame confirmed tissue purchase. The owner's
+input packets and resulting episode were unavailable for attribution of that wound.
+
+A new manual episode from the same saved state reproduced the control problem.
+Dragging directly on the field orbited the camera while steering was armed. Depth
+keys advanced and retracted the accepted tip. Withdrawal was disabled for lack of
+an exterior placement. The 16 appended actions included 14 moves, one activation
+and one deactivation. The engine recorded ten new blunt cortical collision events,
+seven before vacuum, with 9 mm³ of additional contusion and 10 mm³ of laceration.
+No fluid was aspirated. The original movie, frame timeline, build hashes and
+separate reproduction are in `qc/engine-continuation-20261201/live/registered/owner-manual-20261202/`.
+
+Two subsequent manual episodes used compatible 40 Hz stepping, Hex8 mechanics,
+cut-boundary transport, the 4³ removal field, hydrostatic law 2 and the finite
+Frazier contact declaration. These are distinct interactions with separate starting
+states and immutable builds. The two episodes and the original traces are in
+`qc/engine-continuation-20261203/live-native-candidate/` on the [owner drive](local-storage-ledger.md).
+
+| Native input and window | Completed GPU frames/s | World ticks/wall s | Simulated s/wall s | Input and visible response |
+| --- | ---: | ---: | ---: | --- |
+| 1440 × 900, first stationary Frazier hold | 4.99 | 10.70 | 0.267 | Activation accepted in 452 ms, purchase visible in 1,150 ms. Release accepted in 264 ms and visible in 337 ms. |
+| 1050 × 720, three CUSA cutting holds | 6.50–6.91 | 11.39–12.20 | 0.285–0.305 | The three visible cut changes took 898, 741 and 1,057 ms from Space down. |
+
+The wide frame rate counts completed non-preview GPU frames between G down and G up.
+The world rates cover the entire live loop including neutralization. All five published
+wide states reached a GPU fence. The tip stayed stationary while the vacuum held
+two source owners in this first trial. Checked axial withdrawal and exchange to irrigation succeeded
+later in the same saved episode with the injury ledger unchanged.
+
+The compact 55-second normal-speed recording starts at action 275. The operator
+advanced by keyboard and wheel, held Space at three depths and retracted. Each
+hold published one newly cut geometry, or 0.34–0.43 new cut states per wall second
+over the individual loops. Together they removed 273 sub-samples (4.265625 mm³).
+Across the filmed loops, all 33 streamed states reached a GPU fence. Matched movement
+inputs had p95 240 ms to accepted motion and 553 ms to its visible frame. Lateral
+reversal, checked withdrawal and exchange to Frazier were saved after the film.
+The full continuation to 316 also recorded 13 mm³ more contusion and 10 mm³ more
+laceration. The appearance combines those injuries and CUSA removal. Gross irrigation
+and removal were both 76.67 mm³ with zero liquid retained at the end. This film
+does not demonstrate local field clearance or moving Frazier traction.
 
 #### Exact contact acceleration for the registered cut
 

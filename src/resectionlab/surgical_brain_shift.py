@@ -655,11 +655,13 @@ class ShiftedOccupancy(MaterialOccupancy):
     clearing its raster cell coincide; this generalizes that rule.
     """
 
-    def __init__(self, labels, cleared, moved, memberships, shift, precedence, *, prepared=None):
+    def __init__(self, labels, cleared, moved, memberships, shift, precedence, *, prepared=None,
+                 frozen_memberships=False):
         self.labels = labels.ravel()
         self.cleared = frozenset(cleared)
         self.moved = dict(moved)
         self._overrides = dict(memberships or {})
+        self._frozen_memberships = frozen_memberships
         self._shift = shift
         self._precedence = precedence
         self._cleared_array = np.asarray(sorted(self.cleared), dtype=np.int64)
@@ -678,6 +680,11 @@ class ShiftedOccupancy(MaterialOccupancy):
     @property
     def memberships(self):
         if self._merged is None:
+            if self._frozen_memberships:
+                # Public membership rows remain mutable and detached. Internal
+                # cover queries only read the immutable rows from the memo.
+                self._overrides = {cell: list(owners) for cell, owners in self._overrides.items()}
+                self._frozen_memberships = False
             merged = {}
             for location, owners in self._shift.members.items():
                 if location in self.moved or location in self._overrides:
@@ -692,6 +699,7 @@ class ShiftedOccupancy(MaterialOccupancy):
     @memberships.setter
     def memberships(self, value):
         self._overrides = dict(value or {})
+        self._frozen_memberships = False
         self._merged = None
 
     def _is_cleared(self, sources):
@@ -801,22 +809,67 @@ class _BodyOverlay:
         self.materials = tuple((i, engine.by_label[i]['material']) for i in sorted(material_ids))
         bodies = getattr(engine, '_operative_body_for_cell', {})
         self.bodies = tuple((cell, bodies.get(cell, _MISSING_BODY)) for cell in sorted(body_cells))
+        self._capture_owner(owner)
+
+    def _capture_owner(self, owner):
         self.moved = MappingProxyType(owner.moved.copy())
-        self.memberships = tuple((cell, tuple(ids)) for cell, ids in owner._overrides.items())
+        self.memberships = MappingProxyType({cell: tuple(ids) for cell, ids in owner._overrides.items()})
         self.arrays = tuple(np.frombuffer(value.tobytes(), dtype=np.int64)
                             for value in (owner._moved_keys, owner._moved_owners))
 
-    def reuse(self, engine, shift, precedence, cleared, pairs):
-        if (self.labels is not engine.scene.labels or self.shift is not shift or self.pairs != pairs
+    def _dependencies_match(self, engine, shift, precedence, cleared):
+        if (self.labels is not engine.scene.labels or self.shift is not shift
                 or self.cleared_base != cleared.intersection(self.base_sources)
                 or self.precedence != tuple(precedence.items())):
-            return None
+            return False
         bodies = getattr(engine, '_operative_body_for_cell', {})
-        if (any(engine.by_label.get(i, {}).get('material') != material for i, material in self.materials)
-                or any(bodies.get(i, _MISSING_BODY) != body for i, body in self.bodies)):
+        return not (any(engine.by_label.get(i, {}).get('material') != material for i, material in self.materials)
+                    or any(bodies.get(i, _MISSING_BODY) != body for i, body in self.bodies))
+
+    def reuse(self, engine, shift, precedence, cleared, pairs):
+        if self.pairs != pairs or not self._dependencies_match(engine, shift, precedence, cleared):
             return None
-        memberships = {cell: list(ids) for cell, ids in self.memberships}
-        return ShiftedOccupancy(self.labels, cleared, self.moved, memberships, shift, precedence, prepared=self.arrays)
+        if reference_paths.use_reference('shifted-overlay-copy'):
+            memberships = {cell: list(ids) for cell, ids in self.memberships.items()}
+            return ShiftedOccupancy(self.labels, cleared, self.moved, memberships, shift, precedence, prepared=self.arrays)
+        return ShiftedOccupancy(self.labels, cleared, self.moved.copy(), self.memberships.copy(), shift, precedence,
+                                prepared=self.arrays, frozen_memberships=True)
+
+    def remove_soft_pairs(self, engine, shift, precedence, cleared, pairs):
+        """Refresh the soft claims when a cut drops pairs away from every operative destination."""
+        old_soft = self.pairs[1]
+        operative, soft = pairs
+        if (len(soft) >= len(old_soft) or operative != self.pairs[0] or not set(old_soft).issuperset(soft)
+                or not self._dependencies_match(engine, shift, precedence, cleared)):
+            return None
+        old_targets = {cell for _, cell in old_soft}
+        if any(cell in old_targets for _, cell in operative):
+            return None
+        labels = self.labels.ravel()
+        targets = sorted({cell for _, cell in soft})
+        present = _base_occupants(shift, labels, np.asarray(targets, dtype=np.int64), cleared)
+        destinations, memberships = {}, {}
+        _soft_claims(engine, labels, soft, present, precedence, destinations, memberships)
+        # Preserve the original order: the current soft targets come first,
+        # followed by the operative targets in their existing insertion order.
+        operative_destinations = self.moved.copy()
+        operative_memberships = self.memberships.copy()
+        for cell in old_targets:
+            del operative_destinations[cell]
+            del operative_memberships[cell]
+        destinations.update(operative_destinations)
+        memberships.update(operative_memberships)
+        frozen = not reference_paths.use_reference('shifted-overlay-copy')
+        memberships = {cell: tuple(ids) if frozen else list(ids) for cell, ids in memberships.items()}
+        owner = ShiftedOccupancy(self.labels, cleared, destinations, memberships, shift, precedence,
+                                 frozen_memberships=frozen)
+        # No new target was introduced. The prior source dependency sets are
+        # conservative for this smaller overlay and can be kept unchanged.
+        refreshed = copy.copy(self)
+        refreshed.pairs = pairs
+        refreshed._capture_owner(owner)
+        engine._shifted_body_overlay = refreshed
+        return owner
 
 
 _OPERATIVE_PAIR_FUNCTIONS = (exposure_geometry.moved, exposure_geometry.geometry_key,
@@ -860,6 +913,35 @@ def _operative_pairs(engine, exposure, removed):
     result = pairs, frozenset(original for original, _ in pairs)
     engine._shifted_operative_pairs = (scene, rule, sources, key, result)
     return result
+
+
+def _base_occupants(shift, labels, queried, cleared, base_sources=None):
+    values = shift.base(queried, labels) if len(queried) else queried
+    present = {}
+    for location, value in zip(queried.tolist(), values.tolist()):
+        owners = shift.members.get(location, (value - 1,) if value else ())
+        if base_sources is not None:
+            base_sources.update(owners)
+        present[location] = [cell for cell in owners if cell not in cleared]
+    return present
+
+
+def _soft_claims(engine, labels, pairs, present, precedence, destinations, memberships, material_ids=None):
+    for original, target in pairs:
+        if target in destinations:
+            raise ValueError('DISPLACEMENT_COLLISION')
+        owners = present[int(target)]
+        for cell in owners:
+            material_id = int(labels[cell])
+            if engine.by_label[material_id]['material'] not in ('soft_tissue', 'tumor'):
+                raise ValueError('DISPLACEMENT_COLLISION')
+            if material_ids is not None:
+                material_ids.add(material_id)
+        memberships.setdefault(target, []).extend(owners)
+        memberships[target].append(original)
+    for target, originals in memberships.items():
+        memberships[target] = sorted(set(originals))
+        destinations[target] = max(memberships[target], key=lambda c: (precedence[int(labels[c])], c)) + 1
 
 
 def occupancy(engine):
@@ -908,49 +990,30 @@ def occupancy(engine):
             owner = memo.reuse(engine, shift, precedence, cleared, pairs)
             if owner is not None:
                 return owner
+            if not reference_paths.use_reference('shifted-overlay-soft-removals'):
+                owner = memo.remove_soft_pairs(engine, shift, precedence, cleared, pairs)
+                if owner is not None:
+                    return owner
         base_sources, material_ids, body_cells = set(), set(), set()
 
     # Base occupants of every queried raster cell, resolved in one vectorized pass.
     queried = np.unique(np.concatenate([np.asarray([t for _, t in soft_pairs], dtype=np.int64),
                                         np.asarray([t for _, t in operative_pairs], dtype=np.int64),
                                         *[destination for _, destination in moves]]))
-    values = shift.base(queried, labels) if len(queried) else queried
-    present_by_cell = {}
-    for location, value in zip(queried.tolist(), values.tolist()):
-        owners = shift.members.get(location, (value - 1,) if value else ())
-        if cacheable:
-            base_sources.update(owners)
-        present_by_cell[location] = [c for c in owners if c not in cleared]
-
-    def occupants(target):
-        return present_by_cell[int(target)]
+    present_by_cell = _base_occupants(shift, labels, queried, cleared, base_sources)
 
     destinations = {}
     memberships = {}
     for retained, destination in moves:
         for original, target in zip(retained.tolist(), destination.tolist()):
-            if target in destinations or occupants(target):
+            if target in destinations or present_by_cell[int(target)]:
                 raise ValueError('DISPLACEMENT_COLLISION')
             destinations[int(target)] = int(original) + 1
-    for original, target in soft_pairs:
-        if target in destinations:
-            raise ValueError('DISPLACEMENT_COLLISION')
-        present = occupants(target)
-        for cell in present:
-            material_id = int(labels[cell])
-            if engine.by_label[material_id]['material'] not in ('soft_tissue', 'tumor'):
-                raise ValueError('DISPLACEMENT_COLLISION')
-            if cacheable:
-                material_ids.add(material_id)
-        memberships.setdefault(target, []).extend(present)
-        memberships[target].append(original)
-    for target, originals in memberships.items():
-        memberships[target] = sorted(set(originals))
-        destinations[target] = max(memberships[target], key=lambda c: (precedence[int(labels[c])], c)) + 1
+    _soft_claims(engine, labels, soft_pairs, present_by_cell, precedence, destinations, memberships, material_ids)
     for original, target in operative_pairs:
         previous = destinations.get(target)
         if previous is None:
-            present = occupants(target)
+            present = present_by_cell[int(target)]
             if present:
                 previous = max(present, key=lambda c: (precedence[int(labels[c])], c)) + 1
         if previous is not None:

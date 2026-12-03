@@ -150,6 +150,99 @@ def test_legacy_shifted_occupancy_never_creates_the_overlay_memo(layered, monkey
     assert not hasattr(layered, '_shifted_body_overlay')
 
 
+def test_soft_pair_deletion_rechecks_survivors_and_preserves_detached_memberships(layered, monkeypatch):
+    layered.state['softTestPairs'].append([6, 24])
+    first = shift.occupancy(layered)
+    memo = layered._shifted_body_overlay
+    branch = layered.fork()
+    checkpoint = Journal(branch)
+    checkpoint.before()
+    branch.state['softTestPairs'].pop()
+    branch.state['removed'].append(6)
+    changed = shift.occupancy(branch)
+    assert branch._shifted_body_overlay.base_sources is memo.base_sources
+    same(changed, reference(branch, monkeypatch))
+    assert changed.memberships[20] == [4, 5]
+    changed.memberships[20].append(62)
+    assert changed.material_ids([20]) == [4, 5, 62]
+    assert shift.occupancy(branch).memberships[20] == [4, 5]
+    assert first.memberships[20] == [4, 5]
+    same(shift.occupancy(layered), reference(layered, monkeypatch))
+
+    branch._shifted_body_overlay = memo
+    with monkeypatch.context() as patch:
+        patch.setattr(reference_paths, 'REFERENCE_PATHS', reference_paths.REFERENCE_PATHS | {'shifted-overlay-soft-removals'})
+        rebuilt = shift.occupancy(branch)
+        assert branch._shifted_body_overlay.base_sources is not memo.base_sources
+    same(rebuilt, reference(branch, monkeypatch))
+    checkpoint.rollback()
+    same(shift.occupancy(branch), first)
+
+
+def test_cached_membership_copy_reference_preserves_order_and_mutation(layered, monkeypatch):
+    shift.occupancy(layered)
+    lazy_owner = shift.occupancy(layered)
+    with monkeypatch.context() as patch:
+        patch.setattr(reference_paths, 'REFERENCE_PATHS', reference_paths.REFERENCE_PATHS | {'shifted-overlay-copy'})
+        eager_owner = shift.occupancy(layered)
+    assert type(lazy_owner._overrides[20]) is tuple
+    assert type(eager_owner._overrides[20]) is list
+    same(lazy_owner, eager_owner)
+    lazy_owner.memberships[20].append(62)
+    assert lazy_owner.material_ids([20]) == [4, 5, 62]
+    assert eager_owner.material_ids([20]) == [4, 5]
+    assert shift.occupancy(layered).material_ids([20]) == [4, 5]
+
+
+def test_soft_pair_deletion_with_joint_target_falls_back(layered, monkeypatch):
+    layered.state['softTestPairs'] = [[10, 20]]
+    layered._operative_body_for_cell[10] = 'scalp'
+    assert shift.occupancy(layered).memberships[20] == [10, 4, 5]
+    memo = layered._shifted_body_overlay
+    layered.state['softTestPairs'].clear()
+    after = shift.occupancy(layered)
+    assert layered._shifted_body_overlay.base_sources is not memo.base_sources
+    same(after, reference(layered, monkeypatch))
+    assert after.memberships[20] == [4, 5]
+
+
+def test_soft_pair_deletion_rechecks_moved_body_and_occupied_targets(layered, monkeypatch):
+    layered.state['softTestPairs'].append([6, 24])
+    first = shift.occupancy(layered)
+    memo = layered._shifted_body_overlay
+    branch = layered.fork()
+    branch.state['softTestPairs'].pop()
+    branch.state['operativeTestPairs'][0][1] = 21
+    with pytest.raises(ValueError, match='^OPERATIVE_DISPLACEMENT_COLLISION$'):
+        shift.occupancy(branch)
+    with pytest.raises(ValueError, match='^OPERATIVE_DISPLACEMENT_COLLISION$'):
+        reference(branch, monkeypatch)
+    assert branch._shifted_body_overlay is memo
+
+    branch.state['operativeTestPairs'][0][1] = 19
+    changed = shift.occupancy(branch)
+    assert branch._shifted_body_overlay.base_sources is not memo.base_sources
+    assert changed[19] == 5
+    same(changed, reference(branch, monkeypatch))
+
+    branch = layered.fork()
+    branch.state['softTestPairs'].pop()
+    branch.state['removed'].clear()
+    with pytest.raises(ValueError, match='^DISPLACEMENT_COLLISION$'):
+        shift.occupancy(branch)
+    with pytest.raises(ValueError, match='^DISPLACEMENT_COLLISION$'):
+        reference(branch, monkeypatch)
+
+    branch = layered.fork()
+    branch.state['softTestPairs'].pop()
+    branch.by_label = {key: dict(value) for key, value in layered.by_label.items()}
+    branch.by_label[3]['material'] = 'bone'
+    with pytest.raises(ValueError, match='^DISPLACEMENT_COLLISION$'):
+        shift.occupancy(branch)
+    with pytest.raises(ValueError, match='^DISPLACEMENT_COLLISION$'):
+        reference(branch, monkeypatch)
+    same(shift.occupancy(layered), first)
+
 
 def test_stock_operative_pair_key_preserves_order_relevant_removals_and_other_laws(monkeypatch):
     from scripts.generated_glioma_walkthrough_case import build_glioma_case
