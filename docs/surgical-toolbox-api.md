@@ -361,6 +361,27 @@ An operative scene can opt into `boneHolderContactRevision: 1` on an orthogonal 
 | Irrigator, cortical and subcortical probes | 155, 165, 165 | Assigned valve grip or pencil grip. |
 | Scalp clip applier and bone fixation driver | 165, 136 | Assigned ring applier and driver grip. |
 
+The desktop draws a straight 1.00 mm outside-diameter research tube with an
+illustrative 0.78 mm bore for declared CUSA V4 cases whose stock 40 mm axial
+shaft and working sphere match the catalogue. The distal rim is centred at the
+accepted RAS tip, and the tube occupies the recorded 0.50 mm-radius shaft. The
+separate 1.50 mm-radius sphere remains the contact and treatment envelope. The
+matched 12° near-axial and 38° oblique checks on CTRL_1277 action 276 showed more
+of the cut edge at both 1440 × 900 and 1050 × 720. All four promoted desktop
+images match the checked prototype pixel for pixel. The prototype pairs and
+hidden-tool controls are in `qc/engine-continuation-20261203/cusa-narrow-optics/`.
+The promoted images and pose receipts are in `qc/engine-continuation-20261203/cusa-promoted-vessel-audit/`.
+[Evidence archive](local-storage-ledger.md)
+
+The Frazier draw path uses the declared 4.00 mm mouth segment with
+2.82 mm outside and 1.92 mm inside diameters. Its conservative capsule and
+optional guarded mouth check are described above. The shaft bore is open behind
+the visible mouth. Matched Electron views at 1440 × 900 and 1050 × 720 use
+CTRL_1277 action 284 at its accepted RAS position and quaternion. An axial ray
+verifies the 4 mm opening. The held pose shows the outer tube alongside the cut
+surface. [B. Braun GF923R](https://surgical-instruments.bbraun.com/en-01/p/GF923R/frazier-suction-cannula-180-mm-7-curved-9fr-3-mm-work-length-100-mm) ·
+[Evidence archive](local-storage-ledger.md) (`qc/engine-continuation-20261203/instrument-optics/`).
+
 Instrument geometry revision 3 is the revision 2 whole-device catalogue with two anatomy-scale distal profiles, appended as profile ids `scalpel_long_blade` and `craniotome_router` so revisions 1 and 2 keep their profile indices, catalogue rows and `operativeInstrumentCatalogHash`. Host rehearsals declare it. The long scalpel blade carries a 22 mm cutting edge (assumed-research: a No. 10 or No. 22 class blade presents roughly 20-30 mm of edge; 22 mm puts the full host scalp, up to 11 mm on the 1 mm grid, on the edge with the shaft outside tissue); its bevel pair is the revision 1 pair scaled along the edge. The craniotome router carries a 14 mm side-cutting flute with its guard post lengthened to match and the unchanged 0.7 mm foot (assumed-research: footed routers are long enough for the full calvarial thickness; 14 mm clears the 3-10 mm host skull with the post inside the cut trough). Both keep the revision 2 handle and handpiece. The catalogue row of a revision 3 tool names its `profileId`, and the desktop draws the same capsules, with one flute band per 1.6 mm of cutter.
 
 The guard offset, gripping faces, bevels, shaft bends, hinges, insulation and handle transverse dimensions are engineering assumptions. Dimensions stay fixed when the camera or opening changes. The rigid collision model ends at the proximal connector and excludes external hoses, cables, console and operator hands. Conservative capsules can report obstruction before the displayed metal surfaces touch. The closure instruments apply scenario-declared approximation or fixation constraints. Thread passage and screw torque are outside this model.

@@ -1,16 +1,17 @@
 import * as THREE from 'three';
-import {annularInstrumentShell,operativeInstrument} from './operativeInstrument.ts';
+import {annularInstrumentShell,checkedCusaShaft,operativeInstrument} from './operativeInstrument.ts';
 import type {SurgicalTool,SurgicalSlot} from '../surgical-types';
 /** Only the parameters consumed by this display geometry belong in its key.
  * Position, orientation and activation are updated without allocating meshes. */
-export function surgicalToolGeometryKey(tool:SurgicalTool,slot:SurgicalSlot,ghost=false):string {
+export function surgicalToolGeometryKey(tool:SurgicalTool,slot:SurgicalSlot,ghost=false,selectiveCusa=false):string {
   if(tool.id==='brain_retractor'&&slot.parameters.planarBladeContactRevision===1&&slot.planarBladeGeometry){
     const {inContact:_,...geometry}=slot.planarBladeGeometry;
     return JSON.stringify([tool.id,'planar-blade-contact-v1',geometry,ghost]);
   }
   return JSON.stringify([tool.id,tool.radiusMm,tool.shaftRadiusMm,tool.workingLengthMm,
     slot.parameters.radiusMm??tool.radiusMm,slot.parameters.jawOpeningMm??2,slot.parameters.depthMm??2,slot.contactGeometry,
-    tool.physicalProfile,ghost,...(slot.suctionMouthGeometry?[slot.suctionMouthGeometry]:[])]);
+    tool.physicalProfile,ghost,...(slot.suctionMouthGeometry?[slot.suctionMouthGeometry]:[]),
+    ...(selectiveCusa&&checkedCusaShaft(tool,slot)?['cusa-v4-shaft-bore']:[])]);
 }
 export function updateSurgicalToolMesh(group:THREE.Group,slot:SurgicalSlot,ghost=false):void {
   group.position.set(...slot.position);group.quaternion.set(...slot.quaternion);
@@ -39,12 +40,13 @@ export function updateSurgicalToolAnimation(group:THREE.Group,sourceSeconds:numb
   }
 }
 /** Generic research geometry, tip at local origin and working axis along +Z. */
-export function surgicalToolMesh(tool:SurgicalTool,slot:SurgicalSlot,ghost=false){
+export function surgicalToolMesh(tool:SurgicalTool,slot:SurgicalSlot,ghost=false,selectiveCusa=false){
   if(tool.id==='brain_retractor'&&slot.parameters.planarBladeContactRevision===1&&slot.planarBladeGeometry)return planarBladeToolMesh(tool,slot,ghost);
   if(tool.physicalProfile&&slot.contactGeometry?.length===tool.physicalProfile.parts.length){
-    const group=operativeInstrument(tool,slot,ghost);updateSurgicalToolMesh(group,slot,ghost);return group;
+    const group=operativeInstrument(tool,slot,ghost,selectiveCusa&&checkedCusaShaft(tool,slot));
+    updateSurgicalToolMesh(group,slot,ghost);return group;
   }
-  if(slot.contactGeometry&&!ghost)return contactToolMesh(tool,slot);
+  if(slot.contactGeometry&&(!ghost||slot.suctionMouthGeometry))return contactToolMesh(tool,slot,ghost);
   const group=new THREE.Group(),radius=slot.parameters.radiusMm??tool.radiusMm;
   group.name=`instrument:${tool.id}`;
   const metal=new THREE.MeshStandardMaterial({color:ghost?'#95f4ce':'#a6c9d1',metalness:.5,roughness:.35,transparent:ghost,opacity:ghost?.35:1,depthWrite:!ghost});
@@ -53,12 +55,21 @@ export function surgicalToolMesh(tool:SurgicalTool,slot:SurgicalSlot,ghost=false
   let parent=group;
   const add=(geometry:THREE.BufferGeometry,x=0,y=0,z=0,material=metal)=>{const mesh=new THREE.Mesh(geometry,material);mesh.position.set(x,y,z);parent.add(mesh);return mesh;};
   const cylinder=(r:number,length:number,x=0,y=0,z=0,material=metal)=>{const mesh=add(new THREE.CylinderGeometry(r,r,length,12),x,y,z,material);mesh.rotation.x=Math.PI/2;return mesh;};
+  const annulus=(start:THREE.Vector3,end:THREE.Vector3,inner:number,outer:number)=>{
+    const center=start.clone().lerp(end,.5);
+    const shell=add(annularInstrumentShell(start.distanceTo(end),inner,outer),center.x,center.y,center.z);
+    shell.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),end.clone().sub(start).normalize());
+    return shell;
+  };
   const box=(w:number,h:number,d:number,x=0,y=0,z=0,material=metal)=>add(new THREE.BoxGeometry(w,h,d),x,y,z,material);
   const sphere=(r:number,x=0,y=0,z=0,material=metal)=>add(new THREE.SphereGeometry(r,16,12),x,y,z,material);
   const tube=(r:number,z:number)=>{const tip=add(new THREE.TorusGeometry(r,Math.max(.12,r*.18),8,20),0,0,z);return tip;};
   const length=tool.workingLengthMm||40;
-  cylinder(tool.shaftRadiusMm,length,0,0,-length/2-3);
-  cylinder(tool.shaftRadiusMm*2.1,9,0,0,-length+1,accent);
+  const mouth=tool.id==='frazier_suction'?slot.suctionMouthGeometry:undefined;
+  if(!mouth){
+    cylinder(tool.shaftRadiusMm,length,0,0,-length/2-3);
+    cylinder(tool.shaftRadiusMm*2.1,9,0,0,-length+1,accent);
+  }
   const jaw=Math.max(.1,slot.parameters.jawOpeningMm??2);
   switch(tool.id){
     case 'cranial_drill':{
@@ -86,19 +97,15 @@ export function surgicalToolMesh(tool:SurgicalTool,slot:SurgicalSlot,ghost=false
     case 'dissector':
       cylinder(radius*.4,4,0,0,-2).rotation.x=Math.PI/2+.35;sphere(radius*.6,0,.6,.2);break;
     case 'frazier_suction': {
-      const mouth=slot.suctionMouthGeometry;
       if(mouth){
         const start=new THREE.Vector3(...mouth.startMm),end=new THREE.Vector3(...mouth.endMm);
-        const axis=end.clone().sub(start).normalize();
-        const center=start.clone().lerp(end,.5);
-        const shell=add(annularInstrumentShell(start.distanceTo(end),mouth.innerRadiusMm,mouth.outerRadiusMm),center.x,center.y,center.z);
-        shell.name='instrument:suction-lumen';
-        shell.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),axis);
-        cylinder(radius*.85,2,start.x,start.y,start.z-1);
+        const rear=end.clone().addScaledVector(end.clone().sub(start).normalize(),-length);
+        annulus(start,end,mouth.innerRadiusMm,mouth.outerRadiusMm).name='instrument:suction-lumen';
+        if(length>start.distanceTo(end))annulus(rear,start,mouth.innerRadiusMm,mouth.outerRadiusMm).name='instrument:shaft';
       }else{
-        cylinder(radius*.85,6,0,0,-3);tube(radius,0);
+        cylinder(radius*.85,6,0,0,-3);tube(radius,0);box(.8,.8,3,0,radius,-5,accent);
       }
-      box(.8,.8,3,0,radius,-5,accent);break;}
+      break;}
     case 'bipolar_forceps':
     case 'tumor_forceps':
     case 'bone_flap_holder':
@@ -140,18 +147,34 @@ function planarBladeToolMesh(tool:SurgicalTool,slot:SurgicalSlot,ghost:boolean):
 /** Revised instruments consume the exact conservative capsules used by native
  * collision/contact admission. Their generic physical proxy is explicit, not
  * manufacturer CAD. Jaw opening is recorded physics, never a playback cycle. */
-function contactToolMesh(tool:SurgicalTool,slot:SurgicalSlot):THREE.Group {
+function contactToolMesh(tool:SurgicalTool,slot:SurgicalSlot,ghost=false):THREE.Group {
   const group=new THREE.Group();group.name=`instrument:${tool.id}`;group.userData.physicsContactGeometry=true;
-  const metal=new THREE.MeshStandardMaterial({color:'#b8c5ca',metalness:.7,roughness:.28});
+  const metal=new THREE.MeshStandardMaterial({color:ghost?'#95f4ce':'#b8c5ca',metalness:.7,roughness:.28,
+    transparent:ghost,opacity:ghost?.35:1,depthWrite:!ghost});
   const accent=metal.clone();accent.color.set('#41677a');group.userData.surgicalAccent=accent;
-  for(const envelope of slot.contactGeometry??[]){
+  const envelopes=slot.contactGeometry!;
+  const stem=envelopes.find(part=>part.part==='shaft');
+  const frazier=tool.id==='frazier_suction'?slot.suctionMouthGeometry:undefined;
+  const yAxis=new THREE.Vector3(0,1,0),axis=new THREE.Vector3(0,0,1);
+  const shell=(part:THREE.Group,geometry:THREE.BufferGeometry,start:THREE.Vector3,end:THREE.Vector3,center:THREE.Vector3)=>{
+    const mesh=new THREE.Mesh(geometry,metal);mesh.position.copy(center);
+    mesh.quaternion.setFromUnitVectors(yAxis,end.equals(start)?axis:end.clone().sub(start).normalize());
+    part.add(mesh);return mesh;
+  };
+  for(const envelope of envelopes){
     const a=new THREE.Vector3(...envelope.a),b=new THREE.Vector3(...envelope.b),length=a.distanceTo(b),r=envelope.radiusMm;
     const part=new THREE.Group();part.name=envelope.part==='working'&&tool.id==='cranial_drill'?'instrument:drill-bit':`instrument:${envelope.part}`;
     const material=envelope.part==='shaft'?metal:accent;
     // CapsuleGeometry's cylinder length is the centerline distance. Its two
     // caps therefore match the native Minkowski envelope, including the tip.
     const hollow=envelope.part==='working'&&['cusa','frazier_suction','irrigation'].includes(tool.id);
-    if(hollow){
+    if(hollow&&frazier){
+      const start=new THREE.Vector3(...frazier.startMm),end=new THREE.Vector3(...frazier.endMm);
+      part.name='instrument:suction-lumen';
+      shell(part,annularInstrumentShell(start.distanceTo(end),frazier.innerRadiusMm,frazier.outerRadiusMm),start,end,start.clone().lerp(end,.5));
+    }else if(envelope===stem&&frazier&&r>frazier.innerRadiusMm){
+      shell(part,annularInstrumentShell(length,frazier.innerRadiusMm,Math.min(r,frazier.outerRadiusMm)),a,b,a.clone().lerp(b,.5));
+    }else if(hollow){
       // Hollow illustrative cannula stays INSIDE the native conservative
       // capsule. The previous solid sphere/disc looked like a plunger and
       // obscured the source-owned excavation directly beneath the tip.
@@ -171,9 +194,9 @@ function contactToolMesh(tool:SurgicalTool,slot:SurgicalSlot):THREE.Group {
       if(length>1e-8)mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),b.clone().sub(a).normalize());
       part.add(mesh);
     }
-    part.traverse(object=>{if(object instanceof THREE.Mesh){object.castShadow=true;object.receiveShadow=true;}});group.add(part);
+    part.traverse(object=>{if(object instanceof THREE.Mesh){object.castShadow=!ghost;object.receiveShadow=!ghost;}});group.add(part);
   }
-  updateSurgicalToolMesh(group,slot);return group;
+  updateSurgicalToolMesh(group,slot,ghost);return group;
 }
 
 export type SurgicalEffectKind='contact'|'thermal'|'fluid'|'debris'|'cut'|'transection'|'obstruction';

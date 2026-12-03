@@ -1,5 +1,6 @@
 import {CachedSequentialWorker, CachedSurfaceWorker, surfaceCacheEnabled} from './surfaceWorkerCache';
 import type {SurgicalView} from '../surgical-types';
+import {cusaContactModel,SELECTIVE_CUSA_SCHEMA} from '../cusa-research';
 import {effectsOutsideExposure,sourceCenter} from './exposureAnatomy';
 import {generatedTissueFinish} from './generatedTissueFinish';
 import {displayRemovalCells,maskCells,SCAN_SHADED_KINDS,scanTissueWindow} from './scanRemoval';
@@ -2031,7 +2032,7 @@ export class VolumeRenderer {
     // Drawn tissue over the engine's vacancy is discarded where it is displayed (after the shift).
     // `data-source-vacancy="off"` on the document is a hidden verification A/B switch, read on the next state.
     scene.vacancyEnabled=document.documentElement.dataset.sourceVacancy!=='off';
-    scene.syncSourceVacancy(view??undefined);
+    scene.syncSourceVacancy(view??undefined,!this.surgicalInteraction?.preview);
     if(this.panes?.anatomy)this.panes.anatomy.dataset.sourceSurfaces=JSON.stringify(scene.summary());
   }
   private ordinarySourceVesselExterior(){
@@ -2344,6 +2345,7 @@ export class VolumeRenderer {
       }
     }
     this.clipSurgicalFieldEffects();
+    const selectiveCusa=cusaContactModel(view)?.profile.schema===SELECTIVE_CUSA_SCHEMA;
     const retained=new Set<string>();
     for(const [name,recordedSlot] of Object.entries(view.slots)){
       // Planning guides remain visible through the existing exposure; canonical
@@ -2355,11 +2357,11 @@ export class VolumeRenderer {
       const effective=interaction.effectiveActivation?.[name];
       const slot=typeof effective==='boolean'?{...recordedSlot,active:effective}:recordedSlot;
       const tool=instrumentFor(slot.instrument);if(!tool)continue;
-      retained.add(name);const key=surgicalToolGeometryKey(tool,slot),old=this.surgicalSlots.get(name);
+      retained.add(name);const key=surgicalToolGeometryKey(tool,slot,false,selectiveCusa),old=this.surgicalSlots.get(name);
       if(old?.key===key)updateSurgicalToolMesh(old.group,slot);
       else {
         if(old){disposeObject(old.group);this.surgicalGroup.remove(old.group);}
-        const group=surgicalToolMesh(tool,slot);this.surgicalSlots.set(name,{key,group});this.surgicalGroup.add(group);this.displayWork.toolBuilds++;
+        const group=surgicalToolMesh(tool,slot,false,selectiveCusa);this.surgicalSlots.set(name,{key,group});this.surgicalGroup.add(group);this.displayWork.toolBuilds++;
       }
       // Latched slot activation alone does not prove that the observed
       // microstep applied a working part. Animate only explicit evidence.
@@ -2383,10 +2385,10 @@ export class VolumeRenderer {
     this.surgicalGhost.position.set(...pose.position);this.surgicalGhost.quaternion.set(...pose.quaternion);
     const selected=view.slots[selectedSlot],tool=selected?instrumentFor(selected.instrument):undefined;
     const ghostSlot=selected?{...selected,parameters:{...selected.parameters,...interaction.parameters},position:[0,0,0] as Point3,quaternion:[0,0,0,1] as [number,number,number,number]}:null;
-    const ghostKey=tool&&ghostSlot?surgicalToolGeometryKey(tool,ghostSlot,true):null;
+    const ghostKey=tool&&ghostSlot?surgicalToolGeometryKey(tool,ghostSlot,true,selectiveCusa):null;
     if(ghostKey!==this.surgicalGhostKey){
       disposeObject(this.surgicalGhost);this.surgicalGhost.clear();this.surgicalGhostKey=ghostKey;
-      if(tool&&ghostSlot){this.surgicalGhost.add(surgicalToolMesh(tool,ghostSlot,true));this.displayWork.toolBuilds++;}
+      if(tool&&ghostSlot){this.surgicalGhost.add(surgicalToolMesh(tool,ghostSlot,true,selectiveCusa));this.displayWork.toolBuilds++;}
     }
     if(mode==='translate'||mode==='rotate'){this.surgicalGizmo!.attach(this.surgicalGhost);this.surgicalGizmo!.setMode(mode);}else this.surgicalGizmo!.detach();
     this.controls.enabled=mode!=='draw';

@@ -99,5 +99,44 @@ print(json.dumps([tool,cover,mouth_descriptor()]))
     assert(Math.abs(Math.max(...z)-mouth.endMm[2])<1e-6);
     assert(Math.abs(Math.min(...radius)-slot.suctionMouthGeometry.innerRadiusMm)<1e-6);
     assert(Math.abs(Math.max(...radius)-mouth.outerRadiusMm)<1e-6);
+    const axis=new THREE.Vector3(0,0,1).applyQuaternion(group.quaternion);
+    const front=new THREE.Vector3(...slot.position).addScaledVector(axis,.1);
+    const bore=new THREE.Raycaster(front,axis.negate(),0,4.1);
+    assert.equal(bore.intersectObject(group,true).length,0,'the declared four-millimetre bore is open');
+  }
+});
+
+test('the checked V4 CUSA shaft uses the open research tube at the accepted tip',()=>{
+  const tool={id:'cusa',radiusMm:1.5,shaftRadiusMm:.5,physicalProfile:{profileId:'cusa',parts:['shaft','aspiration-lumen']}};
+  const shaft={a:[0,0,-40],b:[0,0,0],radiusMm:.5,part:'shaft'};
+  const working={a:[0,0,0],b:[0,0,0],radiusMm:1.5,part:'working'};
+  const rotation=new THREE.Quaternion().setFromEuler(new THREE.Euler(.33,-.81,.27));
+  const slot={instrument:'cusa',position:[43.82,39.17,34.68],quaternion:rotation.toArray(),parameters:{},
+    active:true,contactGeometry:[shaft,working]};
+  assert.notEqual(surgicalToolGeometryKey(tool,slot,false,true),surgicalToolGeometryKey(tool,slot));
+  assert.equal(surgicalToolMesh(tool,slot).getObjectByName('instrument:cusa-shaft-bore'),undefined);
+  for(const unmatched of [
+    {...slot,contactGeometry:[{...shaft,radiusMm:.725},working]},
+    {...slot,contactGeometry:[shaft,{...working,b:[0,0,.5]}]},
+  ]){
+    assert.equal(surgicalToolGeometryKey(tool,unmatched,false,true),surgicalToolGeometryKey(tool,unmatched));
+    assert.equal(surgicalToolMesh(tool,unmatched,false,true).getObjectByName('instrument:cusa-shaft-bore'),undefined);
+  }
+  for(const ghost of [false,true]){
+    const group=surgicalToolMesh(tool,slot,ghost,true);group.updateMatrixWorld(true);
+    const tube=group.getObjectByName('instrument:cusa-shaft-bore');
+    assert.equal(tube.material.transparent,ghost);
+    assert.equal(group.getObjectByName('instrument:aspiration-lumen').children.length,0);
+    const axis=new THREE.Vector3(0,0,1).applyQuaternion(rotation);
+    const radial=new THREE.Vector3(1,0,0).applyQuaternion(rotation);
+    const tip=new THREE.Vector3(...slot.position);
+    const front=tip.clone().addScaledVector(axis,.5);
+    const ray=new THREE.Raycaster(front.clone(),axis.clone().negate(),0,10);
+    for(const [radius,steel] of [[0,false],[.35,false],[.445,true],[.525,false]]){
+      ray.ray.origin.copy(front).addScaledVector(radial,radius);
+      const [hit]=ray.intersectObject(tube);
+      assert.equal(!!hit,steel);
+      if(hit)assert(Math.abs(hit.point.clone().sub(tip).dot(axis))<1e-6);
+    }
   }
 });
