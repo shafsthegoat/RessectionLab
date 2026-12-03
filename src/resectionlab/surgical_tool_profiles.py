@@ -39,6 +39,10 @@ ROUTER_FLUTE_MM = 14.
 # body is the solid cylinder r <= this radius, z <= 0 with a flat face at z = 0
 # (surgical_cusa_flat_tip). The capsules below lie inside that cylinder.
 CUSA_FLAT_TIP_RADIUS_MM = 1.
+# Distal length of the flat tube tested exactly (translation exact, rotation
+# bounded); the shaft capsule starts behind it so its conservative swept
+# inflation never grazes the walls of the tube's own cut.
+CUSA_FLAT_TIP_EXACT_LENGTH_MM = 12.
 
 
 def operative_profile(instrument, revision):
@@ -94,7 +98,7 @@ def profile_segments(index, aperture_mm):
     elif name == 'cusa_flat_tip':
         # Inner capsules of the flat tube; the hemispherical ends never pass the face.
         radius = CUSA_FLAT_TIP_RADIUS_MM
-        shaft(-radius, radius)
+        shaft(-CUSA_FLAT_TIP_EXACT_LENGTH_MM, radius)
         axial(-radius,-radius,radius,'flat-annular-tip')
     elif name in ('frazier_suction','irrigation'):
         radius=1.5 if name=='frazier_suction' else .55

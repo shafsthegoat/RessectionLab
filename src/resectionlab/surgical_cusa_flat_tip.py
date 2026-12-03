@@ -40,12 +40,11 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from . import surgical_removal_field as rf
-from .surgical_tool_profiles import CUSA_FLAT_TIP_RADIUS_MM, PROFILE_INDEX
+from .surgical_tool_profiles import CUSA_FLAT_TIP_EXACT_LENGTH_MM, PROFILE_INDEX
 
 SCHEMA = 'resectionlab.cusa-flat-tip.v2'
-# Length of the distal cylinder tested exactly; the profile's inner shaft
-# capsule (radius Ro ending at z = -Ro) covers the cylinder beyond z = -Ro.
-EXACT_LENGTH_FACTOR = 2.
+# The distal cylinder z in [-12, 0] mm is tested exactly; the profile's shaft
+# capsule (radius Ro from z = -40 to z = -12) covers the tube behind it.
 CONTACT_EPSILON_MM = 1e-6
 _BISECTION_STEPS = 40
 _GOLDEN = (math.sqrt(5.) - 1.) / 2.
@@ -70,7 +69,7 @@ def inner_radius(engine):
 
 
 def exact_length(engine):
-    return EXACT_LENGTH_FACTOR * outer_radius(engine)
+    return CUSA_FLAT_TIP_EXACT_LENGTH_MM
 
 
 def profile_index():
@@ -173,6 +172,33 @@ def gather(engine, a, b, reach):
                    rows_source, rows_spatial, masks, n)
 
 
+def _gather_tube(engine, start, end, axis, radius, length, inflation):
+    """Samples near the distal tube swept from start to end: one capsule per end along the axis."""
+    start, end = np.asarray(start, dtype=float), np.asarray(end, dtype=float)
+    reach = radius + inflation + 1e-6
+    first = gather(engine, start - length * axis, start, reach)
+    if np.array_equal(start, end):
+        return first
+    # The translated tube lies within the capsule over the axis segment from
+    # the rear of the start pose to the face of the end pose, widened by the
+    # lateral part of the translation.
+    delta = end - start
+    lateral = float(np.linalg.norm(delta - (delta @ axis) * axis))
+    rear = start - length * axis if (delta @ axis) >= 0 else end - length * axis
+    front = end if (delta @ axis) >= 0 else start
+    return gather(engine, rear, front, reach + lateral)
+
+
+def _concat(a, b):
+    if not len(b):
+        return a
+    if not len(a):
+        return b
+    return Samples(np.concatenate((a.sources, b.sources)), np.concatenate((a.bits, b.bits)),
+                   np.concatenate((a.centres, b.centres)), np.concatenate((a.rho, b.rho)),
+                   np.concatenate((a.codes, b.codes)), None, None, None, None, a.n)
+
+
 # --- exact cylinder geometry --------------------------------------------------
 
 def cylinder_gap(points, face, axis, radius, length):
@@ -230,7 +256,7 @@ def contact_limited_pose(engine, start, requested, quaternion):
     axis = axis_of(quaternion)
     radius, length = outer_radius(engine), exact_length(engine)
     with unchanged_state(engine):
-        samples = gather(engine, start, requested, math.hypot(radius, length) + 1e-6)
+        samples = _gather_tube(engine, start, requested, axis, radius, length, 0.)
     stopping = (samples.codes >= 0) | (samples.codes == rf.SPARED_CODE)
     centres, rho = samples.centres[stopping], samples.rho[stopping]
     sources = samples.sources[stopping]
@@ -270,12 +296,14 @@ def swept_contacts(engine, start, q0, end, q1):
     angular travel bound (conservative), like the engine's swept capsules.
     """
     radius, length = outer_radius(engine), exact_length(engine)
-    reach = math.hypot(radius, length)
-    inflation = _rotation_inflation(q0, q1, reach)
-    samples = gather(engine, start, end, reach + inflation + 1e-6)
+    inflation = _rotation_inflation(q0, q1, math.hypot(radius, length))
+    axis1 = axis_of(q1)
+    samples = _gather_tube(engine, start, end, axis1, radius, length, inflation)
+    if inflation:
+        extra = _gather_tube(engine, start, start, axis_of(q0), radius, length, 0.)
+        samples = _concat(samples, extra)
     if not len(samples):
         return set()
-    axis1 = axis_of(q1)
     gap = swept_gap(samples.centres, start, end, axis1, radius, length) - inflation
     if inflation:
         gap = np.minimum(gap, cylinder_gap(samples.centres, np.asarray(start, float), axis_of(q0), radius, length))
@@ -289,7 +317,7 @@ def pose_contacts(engine, position, quaternion):
 def face_gap(engine, position, quaternion):
     """Smallest material gap to the cylinder (mm, negative = penetration) and its source; analysis."""
     radius, length = outer_radius(engine), exact_length(engine)
-    samples = gather(engine, position, position, math.hypot(radius, length) + 2.)
+    samples = _gather_tube(engine, position, position, axis_of(quaternion), radius, length, 2.)
     if not len(samples):
         return math.inf, None
     gap = cylinder_gap(samples.centres, np.asarray(position, float), axis_of(quaternion), radius, length) - samples.rho

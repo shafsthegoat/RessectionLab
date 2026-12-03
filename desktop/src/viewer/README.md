@@ -634,6 +634,19 @@ declared overlapping tracts and the join near resection keep their ordinary
 occupancy and removal checks. The pia is a source estimate. Missing anatomy
 and incomplete functional coverage remain UNKNOWN.
 
+Removal field revision 2 (`view.cusaV4.removalFieldV1.declaration.revision`
+2) changes what the viewer must draw. With `cusaTipRevision` 2 the CUSA slot
+uses the appended `cusa_flat_tip` profile and carries `slots.<hand>.cusaTip`:
+a flat-faced tube of `outerRadiusMm` with an `innerRadiusMm` bore, face at the
+slot position, no ball and no cap. With `materialBoundary` `pia-clipped-v1`
+the additive `materialBoundaryV1` field lists the edited band's current
+sub-sample masks and int8 rest-pia distances. The one drawn surface is the
+zero set of `phi = min(phi_uncut, phi_pia)` on the sub-sample lattice, without
+smoothing, transported by owner through `cutBoundaryTransportV1`. Inside the
+mechanics patch the pial vertices move by that same owner map. The field
+layout, units and update rules are in
+[the CUSA contact model](../../../docs/cusa-contact-model.md#flat-cusa-tip-and-pia-clipped-material-removal-field-revision-2).
+
 The same float32 voxel positions drive collision and the pial mesh. The engine
 maps its accepted continuous brain shift and local deformation through the
 surrounding source-cell weights, then supplies absolute vertex updates keyed

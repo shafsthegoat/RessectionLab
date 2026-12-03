@@ -132,3 +132,65 @@ def test_revision_1_and_absent_declarations_are_unchanged(coupon):
     geometry = old.view()['slots']['right']['contactGeometry']
     assert geometry[1] == {'a': [0., 0., 0.], 'b': [0., 0., 0.], 'radiusMm': 1.5, 'part': 'working'}
     assert 'materialBoundaryV1' not in old.view() and 'cusaTip' not in old.view()['slots']['right']
+
+
+class _UniformTransport:
+    """A deterministic owner map that translates every owner element (isolates the binding from the solver)."""
+
+    def __init__(self, scene, owners, offset):
+        self.owner_ids = np.asarray(sorted(owners), dtype=np.int64)
+        self.owner_elements = np.arange(len(self.owner_ids))
+        self.element_low = np.column_stack(np.unravel_index(self.owner_ids, scene.shape)) - .5
+        self.cells_per_element = 1
+        self.offset = np.asarray(offset, dtype=float)
+        self.corners = np.tile(self.offset, (len(self.owner_ids), 8, 1))
+        self.affine = np.asarray(scene.affine, dtype=float)
+        self.motion_bound_mm = float(np.linalg.norm(self.offset))
+
+    def points_ras(self, owners, points_index):
+        owners = np.asarray(owners, dtype=np.int64)
+        ras = np.asarray(points_index, float) @ self.affine[:3, :3].T + self.affine[:3, 3]
+        rows = np.searchsorted(self.owner_ids, owners).clip(0, len(self.owner_ids) - 1)
+        inside = np.all(np.abs(np.asarray(points_index, float) - (self.element_low[rows] + .5)) <= .5, axis=1)
+        supported = (self.owner_ids[rows] == owners) & inside
+        ras[supported] += self.offset
+        return ras, supported
+
+
+def test_pial_vertices_and_material_move_by_one_transport(coupon, monkeypatch):
+    from resectionlab import surgical_pial_boundary as pial
+    from resectionlab import surgical_tissue_mechanics_v3 as mechanics
+    scene, label = coupon
+    engine = declared(scene)
+    engine.step(op('activate'))
+    engine.step({**op('apply', 82.), 'duration': .1, 'parameters': {'amplitude': 1., 'aspiration': .5}})
+    offset = [.1, 0., -.2]
+    transport = _UniformTransport(scene, cortex_cells(scene, label), offset)
+    engine.state[mechanics.FIELD] = {'declaration': {'cutBoundaryRevision': mechanics.CUT_BOUNDARY_REVISION}}
+    monkeypatch.setattr(mechanics, 'cut_transport', lambda e: transport)
+    surface = pial._surface(scene)
+    xyz, _, changed, bound = pial._motion_result(engine, surface)
+    # Every pial vertex of the coupon is bound to a retained cortical owner and moves by the same map.
+    assert len(changed) == len(surface.rest)
+    assert np.allclose(xyz - surface.rest, offset, atol=1e-5) and bound == pytest.approx(np.linalg.norm(offset), abs=1e-5)
+    # The material samples move by that map too: none ends outside the moved pia.
+    samples = flat.gather(engine, np.array([-8., 60., TOP]), np.array([-8., 60., TOP]), 3.)
+    moved_top = TOP + offset[2]
+    assert np.max(samples.centres[:, 2] + samples.rho) <= moved_top + .05
+    # Without the material boundary the ordinary projection is unchanged.
+    plain = declared(scene, material=False)
+    plain.state[mechanics.FIELD] = engine.state[mechanics.FIELD]
+    assert len(pial._motion_result(plain, surface)[2]) == 0
+
+
+def test_material_fraction_query_is_additive(coupon):
+    from resectionlab.surgical_occupancy import material_fraction
+    scene, label = coupon
+    cells = cortex_cells(scene, label)
+    clipped, plain = declared(scene), declared(scene, material=False)
+    fraction = material_fraction(clipped, cells)
+    top = np.asarray([np.unravel_index(c, scene.shape)[2] + scene.affine[2, 3] == HI[2] for c in cells])
+    assert np.all(fraction[top] == .75) and np.all(fraction[~top] == 1.)
+    assert np.all(material_fraction(plain, cells) == 1.)
+    # Occupancy (whole-cell consumers) is unchanged by the declaration.
+    assert np.array_equal(np.asarray(clipped.occupancy()), np.asarray(plain.occupancy()))

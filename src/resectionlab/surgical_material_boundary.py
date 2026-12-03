@@ -38,8 +38,10 @@ from . import surgical_removal_field as rf
 LAW = 'pia-clipped-v1'
 RECORD_SCHEMA = 'resectionlab.material-boundary.v1'
 VIEW_SCHEMA = 'resectionlab.material-boundary-view.v1'
-FULL, CLIPPED, EXTERIOR, UNKNOWN, FAR = 0, 1, 2, 3, 4
-STATUS_NAMES = ('full', 'clipped', 'exterior', 'unknown', 'far')
+FULL, CLIPPED, EXTERIOR, UNKNOWN, FAR, NONPIAL_CROSSED = 0, 1, 2, 3, 4, 5
+# unknown: a pial-region cell whose nearest pia is untrusted (kept whole);
+# nonpial-crossed: a labelled cell of another region crossed by the pia (never clipped).
+STATUS_NAMES = ('full', 'clipped', 'exterior', 'unknown', 'far', 'nonpial-crossed')
 _NEAREST_CENTROIDS = 16
 
 _tables = {}
@@ -121,7 +123,7 @@ class _Table:
                 if near:
                     distance, _, _, _ = _nearest(np.asarray([centre]), self.triangles[near], self.normals[near])
                     crossing = bool(distance[0] <= self.half_diagonal)
-                self.cells[cell] = (UNKNOWN if crossing and label else FULL, None)
+                self.cells[cell] = (NONPIAL_CROSSED if crossing and label else FULL, None)
                 continue
             near = set(tree.query_ball_point(centre, limit + extent))
             _, nearest = tree.query(centre, k=min(_NEAREST_CENTROIDS, tree.n))
@@ -435,7 +437,11 @@ def view(engine):
 
 
 def lattice_field(engine, lo, hi):
-    """phi on the sub-sample lattice of raster box [lo, hi) (rest frame), and the owner of each sample."""
+    """phi on the sub-sample lattice of raster box [lo, hi) and the source owner of each sample.
+
+    Rest source frame: a present source cell holds its own sub-samples at its
+    source index; positions then follow the cut-boundary transport by owner.
+    """
     field = rf.state(engine)
     frame = rf._frame(engine, field['declaration']['subSamplesPerAxis'])
     n = frame.n
@@ -443,13 +449,25 @@ def lattice_field(engine, lo, hi):
     box = tuple(int(b - a) for a, b in zip(lo, hi))
     grid = np.stack(np.meshgrid(*[np.arange(a, b) for a, b in zip(lo, hi)], indexing='ij'), -1).reshape(-1, 3)
     flat = np.ravel_multi_index(grid.T, frame.shape)
+    # Source (rest) frame: each source cell at its own index, present unless it was
+    # removed or cleared from the raster (exposure bodies); the viewer maps it by owner.
+    # A source is present when the current raster still owns it somewhere near
+    # (shifted, held or moved sources included); removed and cleared bodies are not.
+    pad = 4
+    wide = np.stack(np.meshgrid(*[np.arange(max(0, a - pad), min(n_, b + pad)) for a, b, n_ in
+                                  zip(lo, hi, frame.shape)], indexing='ij'), -1).reshape(-1, 3)
+    wide = np.ravel_multi_index(wide.T, frame.shape)
+    owners_near = set()
+    for row in rf._cell_owners(engine.occupancy(), wide.tolist(),
+                               rf.values_many(engine.occupancy(), wide).tolist()):
+        owners_near.update(row)
     labels = engine.scene.labels.ravel()
-    removed = set(engine.state['removed'])
-    occupied = (labels[flat] > 0) & ~np.isin(flat, list(removed))
     phi = np.full((len(flat), frame.count), -h / 2.)
-    present = np.flatnonzero(occupied)
+    present = np.flatnonzero((labels[flat] > 0) & np.isin(flat, np.fromiter(owners_near, dtype=np.int64,
+                                                                            count=len(owners_near))))
+    owner_of = flat
     if present.size:
-        sources = flat[present].tolist()
+        sources = owner_of[present].tolist()
         masks, rho = current_masks_and_radii(engine, field, frame, sources)
         if enabled(engine):
             tab = _table(engine, n)
@@ -460,7 +478,7 @@ def lattice_field(engine, lo, hi):
         else:
             phi[present] = np.where(masks, rho, -h / 2.)
     block = phi.reshape(*box, n, n, n).transpose(0, 3, 1, 4, 2, 5).reshape(box[0] * n, box[1] * n, box[2] * n)
-    owners = np.repeat(np.repeat(np.repeat(flat.reshape(box), n, 0), n, 1), n, 2)
+    owners = np.repeat(np.repeat(np.repeat(owner_of.reshape(box), n, 0), n, 1), n, 2)
     return block, owners
 
 

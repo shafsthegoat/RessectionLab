@@ -2118,9 +2118,10 @@ class SurgicalEngine:
                     cells = frazier.refine_working(self, cells, capsule, slot, end_pose)
                 working_cells.update(cells)
         if flat_tip:
-            # The profile capsules lie inside the flat tube; its exact distal cylinder adds the rest.
+            # The distal flat tube is tested exactly (translation exact, rotation bounded). Its
+            # display capsules lie inside it, so their inflated sweep is replaced, not added.
             from .surgical_cusa_flat_tip import swept_contacts as flat_tip_contacts
-            working_cells.update(flat_tip_contacts(self, previous, slot['quaternion'], p, q))
+            working_cells = set(flat_tip_contacts(self, previous, slot['quaternion'], p, q))
         if revised_contact: tip_cells = sorted(working_cells)
         if self._cranial_access is not None:
             from .surgical_cranial_guards import enforce
@@ -2224,8 +2225,8 @@ class SurgicalEngine:
                     if part != 'shaft': current_contacts.update(self.touched(a,b,radius))
                 if flat_tip:
                     from .surgical_cusa_flat_tip import pose_contacts as flat_tip_pose_contacts
-                    previous_contacts.update(flat_tip_pose_contacts(self, previous, slot['quaternion']))
-                    current_contacts.update(flat_tip_pose_contacts(self, p, q))
+                    previous_contacts = flat_tip_pose_contacts(self, previous, slot['quaternion'])
+                    current_contacts = flat_tip_pose_contacts(self, p, q)
             if current_contacts - previous_contacts:
                 tip_pressed = admit_passive_working(self, 'WITHDRAWAL_PATH_BLOCKED', current_contacts - previous_contacts,
                                                     key, op, dt, params, travel_mm=tip_travel)

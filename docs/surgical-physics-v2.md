@@ -432,6 +432,29 @@ wall clearance. `registered-vessel-traction-audit.json` and
 `registered-hex-boundary-sensitivity.json` are in the same owner-drive
 evidence folder.
 
+### One material boundary and one transport (removal field revision 2)
+
+Without a new declaration, material has two definitions. Away from cuts it is
+the registered pia. Near cuts it is 1 mm cell boxes and their sub-cubes, and
+pial faces within 2.5 mm plus the shift bound of an edit are untrusted. A
+cortex box can extend up to about 0.4 mm beyond the pia. Pial vertices move
+by a trilinear blend of cell displacements in which removed cells contribute
+zero, while the cut wall moves through each owner's Hex8 element.
+
+Removal field revision 2 with `materialBoundary: 'pia-clipped-v1'` defines
+material once. It is the pial-region labels inside the rest pia, per
+sub-sample, as `phi = min(phi_uncut, phi_pia)`. Collision, CUSA removal,
+ownership, conservation and the viewer's surface all read this field. Every
+capsule contact uses it instead of the pial trust band and exterior
+witnesses. Inside the cut-boundary patch each pial vertex is bound to the
+Hex8 element of its containing retained owner, or the nearest retained
+neighbour. That element map moves the material sub-samples too. Removed and
+exterior cells never enter the binding. Outside the patch the ordinary
+projection applies. The tissue mechanics module is unchanged; the binding
+reads its published owner map (`cut_transport`, `_corner_weights`). The law,
+its parameters and the measurements are in
+[the CUSA contact model](cusa-contact-model.md#flat-cusa-tip-and-pia-clipped-material-removal-field-revision-2).
+
 ### Passive dissector indentation on registered pia
 
 The optional `tissueMechanics.passiveContactRevision: 1` uses the stock

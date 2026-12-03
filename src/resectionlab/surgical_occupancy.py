@@ -205,3 +205,25 @@ class MaterialOccupancy:
         if self.moved:
             result[list(self.moved)] = list(self.moved.values())
         return result.astype(dtype, copy=False) if dtype is not None else result
+
+
+def material_fraction(engine, sources):
+    """Fraction of each source cell that is still material (additive query; whole cells are 1 or 0).
+
+    Under removal field revision 2 with the pia-clipped material boundary this is
+    the retained sub-sample count over n**3 (a boundary cell starts below 1; an
+    exterior cell is 0). Otherwise the removal field's retained fraction, and 1
+    for cells outside it. Removed cells are 0. Occupancy itself is unchanged.
+    """
+    from . import surgical_removal_field as removal_field
+    sources = [int(source) for source in sources]
+    removed = set(engine.state['removed'])
+    field = removal_field.state(engine)
+    if field is None:
+        return np.asarray([0. if source in removed else 1. for source in sources])
+    frame = removal_field._frame(engine, field['declaration']['subSamplesPerAxis'])
+    from .surgical_material_boundary import current_masks_and_radii
+    masks, _ = current_masks_and_radii(engine, field, frame, sources)
+    fraction = masks.sum(axis=1) / frame.count
+    fraction[[source in removed for source in sources]] = 0.
+    return fraction

@@ -829,3 +829,152 @@ true wall, the whole-cell transition, reconciliation, capsule refinement,
 snapshot/restore/clone/fork and replay, metrics, the display wall and export,
 and capsule contact of any instrument (shaft included) against a partly taken
 cell through the engine hook.
+
+## Flat CUSA tip and pia-clipped material (removal field revision 2)
+
+Revision 1 removes tissue with an invisible 3 mm ball centred on the open
+rim, plus a 0.5 mm numerical margin. It carves without contact: on the
+removal-field coupon, a tip 1.8 mm from the face takes 16 sub-samples. On the
+registered CTRL_1277 cut the first samples went 1.920–1.923 mm ahead of the
+metal. Published sources do not support a spherical reach ahead of the tip.
+Bond and Cimino place fragmentation at the vibrating face, with suction
+drawing tissue into contact. Revision 2 is an opt-in, versioned replacement.
+Every revision 1 declaration and recording is unchanged.
+
+### Declaration
+
+The `removalField` configure action (the same action field) carries
+`{"schema": "resectionlab.removal-field.v1", "revision": 2, "cusaTipRevision": 2}`
+and, optionally, `"materialBoundary": "pia-clipped-v1"`. A revision 2
+declaration may replace a revision 1 field that has carved nothing; any
+other change of law is refused. Revision 2 is admitted only with the
+operative instrument catalogue (geometry revision 2 or 3). A
+non-operative engine refuses the CUSA under it. The CUSA slot then uses the
+appended catalogue profile `cusa_flat_tip`; the stock `cusa` profile and its
+hash are unchanged.
+
+| Parameter | Default | Provenance |
+| --- | ---: | --- |
+| `tipInnerDiameterMm` (bore, mouth disc) | 1.57 | sourced: neurosurgical microtips of 1.14, 1.57 and 1.9 mm inner diameter (FDA GUDID records); range enforced |
+| `tipOuterDiameterMm` (flat face, collision) | 2.0 | assumed-research; fixed by the catalogue profile |
+| `tipStrokeMm` (stand-off `s = stroke × amplitude`) | 0.355 | sourced: up to 0.355 mm at 23 kHz ([Integra CUSA Excel technical brief](https://app.sales.integralife.com/advanced-energy/tissue-ablation/cusa-excel/cusa-excel-system/cusa-excel-technical-brief.pdf)); the linear amplitude mapping is assumed |
+| `suctionDrawMm` (`d = draw × aspiration`) | 0.5 (≤ 0.5) | assumed-research: compliant tissue drawn into the mouth ([Bond and Cimino, 1996](https://pubmed.ncbi.nlm.nih.gov/8701547/) describe the mechanism, not a depth) |
+| `subSamplesPerAxis` | 4 | numerical convergence (unchanged) |
+| `fragmentationMarginMm` | 0 | none; kept only for the display contract |
+| `bandMm` (viewer export band) | 2.0 | display contract |
+
+### Tip law (`surgical_cusa_flat_tip`)
+
+- Geometry: a solid cylinder of outer radius 1 mm with a FLAT face in the
+  tool z = 0 plane at the slot position (axis tool +Z). The bore is closed
+  for collision. There is no ball and no hemispherical cap. The distal 12 mm
+  is tested exactly (translation exact, rotation by the rigid angular bound).
+  The profile's shaft capsule starts 12 mm behind the face and covers the
+  rest of the tube. The engine replaces the capsule contacts of the distal
+  tube with this exact test for both powered and inactive motion. The inactive
+  effect-only split of `cusaPassiveContactRevision` does not apply to this
+  profile. Every distal contact is a hardware contact.
+- Material: retained sub-samples are balls of radius `phi` (h/2 = 0.125 mm,
+  or less where the pia-clipped boundary cuts them) about their centres.
+  Owners of the cut-boundary transport patch use their transported centres.
+- Contact stop: a powered move stops at the last pose where no ball
+  penetrates the cylinder deeper than it did at the start (bisection, 40
+  steps). The face therefore stops on the material surface.
+- Removal: only if fragmentable or spared material lies within the stroke
+  `s` of the face. Then every sub-sample whose ball meets the zone
+  `0 ≤ z ≤ s + d`, `r ≤ 1 mm` is eligible, nearest the face first. The
+  unchanged V4 capacity and selectivity pay for it; vessel wall, dura and
+  membrane keep V4's dwell dose and failure. A removed centre therefore lies
+  within `s + d + h/2` of the face plane and `1 mm + h/2` of the axis.
+- No numerical margin. One substep takes at most the zone. The next
+  substep's pose advances into what was taken. If the capacity-limited
+  advance stalls the tool, that is this law's answer.
+- Suction of liquid and debris acts on the raster cells of the mouth disc's
+  draw region. Irrigation leaves into the nearest free cell of the sleeve
+  region.
+
+### Pia-clipped material (`surgical_material_boundary`)
+
+Material is the set of labels of the registered pial regions inside the rest
+registered pia, resolved per sub-sample. Each sub-sample has
+`phi = min(phi_uncut, phi_pia)`. Here `phi_uncut` is ±h/2 (retained or
+carved), and `phi_pia` is the signed distance from its centre to the rest pia,
+clamped to ±h/2 and quantised to int8 steps of (h/2)/127. Masks are
+`phi > 0`. Initial masks come lazily per cell from the embedded pial arrays
+and labels and are cached per scene. The state records only the law, the
+pial digests, the grid digest and edited masks. A pial-region cell wholly
+outside the pia has no material (`exterior`). It never enters `removed`.
+Vessel, membrane and other labels are never clipped. A cell whose nearest
+pia is untrusted keeps its material (`unknown`). Under the boundary every
+capsule contact (`touched`, `touched_many`) reads this field. It replaces the
+2.5 mm pial trust band, the exterior witnesses and the separate pial refine.
+Protected memberships keep their raster contact. Inside the mechanics patch
+each pial vertex is bound to the Hex8 element of its containing retained
+owner, or the nearest retained neighbour. Removed and exterior cells never
+contribute. The vertex and the material use the same map.
+
+Conservation is exact per edited cell: initial material bits minus
+retained bits equals carved bits, per label (`check_conservation`). Tract
+memberships stay per source cell. Whole-cell consumers keep their API:
+occupancy, fluid and hydrostatic bodies, debris, ooze, bleeding, injury and
+harm ledgers, resection assessment and the protection guards. They still see
+a partly clipped or exterior cell as a whole 1 mm³ box until it is removed.
+`surgical_occupancy.material_fraction` reports the retained fraction.
+
+### Viewer contract
+
+The `materialBoundaryV1` view field lists every source cell within `bandMm`
+of an edit. Each row holds the label, the current mask words (null = full)
+and base64 int8 pial distances. The drawn surface is the zero set of `phi`
+on the sub-sample lattice, without smoothing, mapped through
+`cutBoundaryTransportV1` by owner. `slots.<hand>.cusaTip` gives the tube
+radii and the current stand-off and draw. `material_surface()` is the
+engine's reference extraction.
+
+### Measured on the registered CTRL_1277 cut (December 3)
+
+The fork started from the action 275 CUSA stand-off state of the dry-wall
+evidence (`fluid-local-transport-v3/cusa-standoff.ressectionlab`). The old law
+reproduced the progressive first cut (`sha256:831bf39a…`) and actions 276 and
+277 of the receipt, matching every state id. The new arm declared revision 2
+with the material boundary on an untouched copy of the revision 1 field. This
+is a direct declaration on an analysis fork, not a recorded action. Both laws
+then repeated the same commands. Because the new metal reaches 1.6–1.9 mm
+further before contact, each command was also repeated with its target pushed
+2.5 mm along the tool axis ("matched").
+
+| Measure | Old law | Revision 2 |
+| --- | ---: | ---: |
+| First cut, removed centres ahead of the metal face (mm) | 1.920–1.923 | 0 removed (metal short of tissue); matched: 0.106–0.413 |
+| Bound: stroke + draw + 0.125 mm | — | 0.730 |
+| Lateral offset of removed centres (mm) | up to 1.97 | ≤ 1.118 (face radius + h/2) |
+| Metal-to-material gap at each contact stop (mm) | 1.11–1.62 | 0.000 (all stops) |
+| Engine surface vertices outside the pia > 0.05 mm, near the rim | 475 of 1,159 (max 1.18 mm) | 0 of 897 rest, 0 of 834 transported (max 0.018 mm) |
+| Surface-to-collision distance p99 (mm) | 0.111 (smoothed wall vs boxes) | 0.127 rest, 0.146 transported (zero set vs balls) |
+| Action 276 removed (mm³, all cerebral cortex) | 11.23 (719 sub-samples) | 2.72; matched 9.31 (596) |
+| Realised rate over 0.8 s (mm³/s), unused capacity | 14.0, 9.5 of 32 mm³ | 3.4 (11.6 matched), 26.6 (13.4 matched) |
+| Injury events, conservation | 0, exact | 0, exact per label |
+| Wall time per 40 Hz tick, action 276 (ms) | 52.5 (81.5 matched) | 22.4 (37.3 matched) |
+
+The old surface row uses the engine's smoothed `wall_surface`. The new row
+uses `material_surface`. Both count vertices within 2.5 mm of an edit on
+pial-region owners and measure against the posed pia. The December 3 GPU
+ray protocol (280 of 1,490 rays) was not repeated. The surface-to-collision
+p99 misses the 0.05 mm target. Where the pia passes close to an empty
+sub-sample, linear interpolation puts the drawn zero set on the pia, but the
+neighbouring ball is capped at h/2. The collision surface then lies up to
+0.125 mm inside the drawn one. Within 10 mm of the tool, 301 cortex cells
+are clipped (5,070 sub-samples), 19 are exterior (1,216 sub-samples) and 63
+keep untrusted pia. The pia crosses 320 labelled cells of other regions;
+these are not clipped.
+Receipts: `qc/engine-continuation-20261203/material-boundary/` on the
+[owner drive](local-storage-ledger.md).
+
+`tests/test_surgical_cusa_flat_tip.py` and
+`tests/test_surgical_material_boundary.py` cover the declaration, the
+appended profile and the no-removal-without-contact probe. They also cover
+the zone and rim-gap bounds, the advance, determinism, exact conservation,
+fork and snapshot/restore, the upgrade rule and the non-operative refusal.
+The pia-clipped masks, the clear inactive tube, the pia stop and the single
+zero set are tested. So are one transport for pia and material, the
+fraction query and opt-in isolation.
