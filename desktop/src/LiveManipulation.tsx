@@ -1,6 +1,6 @@
 import {useEffect, useRef, useState} from 'react';
-import {completedDragIsCurrent, defaultPivot, heldDirections, microscopeBasis, millimetresPerPixel, steerGap, steerIntent, steerKeys, steerLimits, steerTarget} from './live-manipulation';
-import type {CompletedDrag} from './live-manipulation';
+import {completedDragIsCurrent, defaultPivot, heldDirections, microscopeBasis, millimetresPerPixel, planarEndpointIsCurrent, steerGap, steerIntent, steerKeys, steerLimits, steerTarget} from './live-manipulation';
+import type {CompletedDrag, PlanarEndpointBinding} from './live-manipulation';
 import {liveManipulationMaxSeconds, liveLoopQuantumSeconds} from './surgical-live-loop';
 import type {SurgicalPose} from './surgical-types';
 import type {SurgicalController} from './use-surgical';
@@ -8,10 +8,13 @@ import {amount} from './SurgicalOutcomeSummary';
 import {aspirationParameterSpecs, suctionGripAvailable} from './cusa-research';
 
 type Drag = {surface: HTMLElement; id: number; x: number; y: number; tilt: boolean; lastDelta: [number, number]};
+type PlanarEndpoint = PlanarEndpointBinding & {surface: HTMLElement; id: number; origin: [number, number]; sample: [number, number] | null};
 type InputOwner = {controller: AbortController; kind: 'steer' | 'grip'; finishing: boolean};
 const gripKey = 'KeyG';
 const gripRenewalMs = 250;
 const completedDragWindowMs = 750;
+const endpointDeliveryWindowMs = 120;
+const endpointMaxPixels = 72;
 const coordinates = (point: number[]) => point.map(n => amount(n, 2)).join(', ');
 const steeringContext = ({result, view, slot}: SurgicalController) =>
   JSON.stringify([result?.caseHash, result?.branchId, view?.scene?.sceneId, slot]);
@@ -37,7 +40,7 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
   const field = useRef<HTMLElement | null>(null);
   const live = useRef({request: null as SurgicalPose | null, ghost: null as SurgicalPose | null, pivot: null as number[] | null, keys: new Set<string>(),
     drag: null as Drag | null, dragPx: [0, 0] as [number, number], wheel: 0, wheelAt: 0, wheelDirection: 0,
-    owner: null as InputOwner | null, completedDrag: null as CompletedDrag | null,
+    owner: null as InputOwner | null, completedDrag: null as CompletedDrag | null, planarEndpoint: null as PlanarEndpoint | null,
     gesture: 0, rebase: false, sent: '', sentAt: 0, ghostAt: 0, last: 0, frame: 0});
   const view = c.view, slot = view?.slots[c.slot];
   const available = !!c.liveLoopAvailable && view?.steppingModelV1?.revision === 2;
@@ -70,6 +73,7 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
     const drag = s.drag;
     s.keys.clear();
     s.completedDrag = null;
+    s.planarEndpoint = null;
     s.drag = null;
     s.dragPx = [0, 0];
     s.wheel = 0;
@@ -271,6 +275,7 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
       event.code === 'Escape' || event.code === 'KeyP' || (event.code === gripKey && canGrip))) return;
     event.preventDefault();
     event.stopImmediatePropagation();
+    s.planarEndpoint = null;
     if (event.code === 'Escape') { stop(); return; }
     if (event.repeat || s.keys.has(event.code)) return;
     s.completedDrag = null;
@@ -334,12 +339,30 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
     const visibility = () => { if (document.hidden) stop(); };
     const directlyOnSurface = (event: Event) => event.currentTarget === element ||
       event.target === viewport || (event.target instanceof HTMLCanvasElement && viewport?.contains(event.target));
+    const endpointIsIdle = () => {
+      const {c, blocked} = latest.current;
+      return !blocked && !c.pending && c.view?.slots[c.slot]?.active === false &&
+        !s.owner && !s.request && !s.completedDrag && !s.pivot && !s.keys.size && !s.wheelAt;
+    };
+    const endpointMatches = (press: PlanarEndpoint, event: PointerEvent) => {
+      const {c} = latest.current;
+      return event.currentTarget === press.surface && directlyOnSurface(event) && event.pointerId === press.id && endpointIsIdle() &&
+        planarEndpointIsCurrent(press, event, {now: performance.now(), context: steeringContext(c),
+          stateId: c.view?.stateId, projection: viewport?.dataset.steerProjection});
+    };
+    const withinEndpoint = (press: PlanarEndpoint, event: PointerEvent) => {
+      const {left, right, top, bottom} = press.surface.getBoundingClientRect();
+      const {clientX:x, clientY:y} = event;
+      return x >= left && x < right && y >= top && y < bottom &&
+        Math.hypot(x - press.origin[0], y - press.origin[1]) <= endpointMaxPixels;
+    };
     const wheel = (event: WheelEvent) => {
       if (!event.deltaY || event.ctrlKey || event.metaKey || !directlyOnSurface(event) || (event.buttons & 2)) return;
       if (latest.current.blocked && latest.current.c.pendingCommand !== 'liveLoop') return;
       event.preventDefault();
       event.stopImmediatePropagation();
       s.completedDrag = null;
+      s.planarEndpoint = null;
       (event.currentTarget as HTMLElement).focus({preventScroll: true});
       const direction = -Math.sign(event.deltaY);
       if (s.wheelAt && s.wheelDirection !== direction) {
@@ -366,9 +389,28 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
       surface.setPointerCapture(event.pointerId);
       if (!surface.hasPointerCapture(event.pointerId)) return;
       s.drag = {surface, id: event.pointerId, x: event.clientX, y: event.clientY, tilt: event.shiftKey, lastDelta: [0, 0]};
+      const {c} = latest.current;
+      const projection = viewport?.dataset.steerProjection;
+      if (projection && c.view?.stateId && event.isTrusted && event.pointerType === 'mouse' && event.buttons === 1 &&
+        !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && endpointIsIdle()) {
+        s.planarEndpoint = {surface, id: event.pointerId, origin: [event.clientX, event.clientY], sample: null,
+          stamp: event.timeStamp, expiresAt: performance.now() + endpointDeliveryWindowMs,
+          context: steeringContext(c), stateId: c.view.stateId, projection};
+      }
     };
     const pointerMove = (event: PointerEvent) => {
       const drag = s.drag;
+      const endpoint = s.planarEndpoint;
+      if (endpoint?.id === event.pointerId) {
+        s.planarEndpoint = null;
+        if (endpointMatches(endpoint, event)) {
+          // Some native senders deliver the release burst before capture takes
+          // effect. Unpressed moves never drive the tool or keep energy on.
+          stop();
+          s.planarEndpoint = {...endpoint, sample: [event.clientX, event.clientY]};
+          return;
+        }
+      }
       if (!drag || drag.id !== event.pointerId) return;
       if (!(event.buttons & 1)) { stop(); return; }
       recordDrag(drag, event.clientX, event.clientY, event.shiftKey);
@@ -377,8 +419,22 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
     };
     const pointerUp = (event: PointerEvent) => {
       const drag = s.drag;
-      if (drag?.id !== event.pointerId || drag.surface !== event.currentTarget) return;
       const now = performance.now();
+      const endpoint = s.planarEndpoint;
+      s.planarEndpoint = null;
+      if (!drag && endpoint?.sample && event.button === 0 && endpointMatches(endpoint, event) &&
+        event.clientX === endpoint.sample[0] && event.clientY === endpoint.sample[1]) {
+        const dx = event.clientX - endpoint.origin[0], dy = event.clientY - endpoint.origin[1];
+        const pose = accepted(), image = pose && microscope(endpoint.projection, pose.position);
+        if (pose && image && (dx || dy)) {
+          s.gesture++;
+          s.request = steerTarget(pose, pose, {dragPx: [dx, dy]}, image.basis, image.mmPerPx, null);
+          publish(now, true, true);
+          clearRequest();
+        }
+        return;
+      }
+      if (drag?.id !== event.pointerId || drag.surface !== event.currentTarget) return;
       const complete = !hasContinuousInput();
       if (complete) {
         // A normal positional release may finish its last unsampled target once.
@@ -398,7 +454,14 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
       else release();
     };
     const cancelPointer = (event: PointerEvent) => {
+      if (s.planarEndpoint?.id === event.pointerId) s.planarEndpoint = null;
       if (s.drag?.id === event.pointerId) stop();
+    };
+    const cancelEndpoint = () => { s.planarEndpoint = null; };
+    const checkEndpointExcursion = (event: PointerEvent) => {
+      const endpoint = s.planarEndpoint;
+      if (endpoint && (!(event.target instanceof Node) || !endpoint.surface.contains(event.target) ||
+        !withinEndpoint(endpoint, event))) cancelEndpoint();
     };
     const doubleClick = (event: MouseEvent) => { if (directlyOnSurface(event)) event.stopImmediatePropagation(); };
     const listen = new AbortController();
@@ -408,6 +471,7 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
       surface.addEventListener('pointerdown', pointerDown, options);
       surface.addEventListener('pointermove', pointerMove, options);
       surface.addEventListener('pointerup', pointerUp, options);
+      surface.addEventListener('gotpointercapture', cancelEndpoint, options);
       surface.addEventListener('pointercancel', cancelPointer, options);
       surface.addEventListener('lostpointercapture', cancelPointer, options);
       surface.addEventListener('keydown', keyDown, options);
@@ -415,6 +479,8 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
       surface.addEventListener('focusout', focusOut, options);
       surface.addEventListener('dblclick', doubleClick, options);
     }
+    window.addEventListener('pointerdown', cancelEndpoint, options);
+    window.addEventListener('pointermove', checkEndpointExcursion, options);
     // Element blur crosses the window during capture. Let focusOut handle
     // transitions between controls and use this listener only for window blur.
     window.addEventListener('blur', stop, {signal: listen.signal});

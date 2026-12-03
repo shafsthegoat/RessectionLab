@@ -88,6 +88,18 @@ export function completedDragIsCurrent(drag: CompletedDrag, context: string, pro
   return drag.context === context && drag.projection === projection && now <= drag.expiresAt;
 }
 
+export interface PlanarEndpointBinding {stamp: number; expiresAt: number; context: string; stateId: string; projection: string}
+
+/** Check an unpressed sample or release from a native mouse burst against its original down. */
+export function planarEndpointIsCurrent(press: PlanarEndpointBinding,
+  event: Pick<PointerEvent, 'isTrusted' | 'pointerType' | 'isPrimary' | 'buttons' | 'shiftKey' | 'ctrlKey' | 'metaKey' | 'altKey' | 'timeStamp'>,
+  current: {now: number; context: string; stateId: string | undefined; projection: string | undefined}) {
+  return event.isTrusted && event.pointerType === 'mouse' && event.isPrimary && event.buttons === 0 &&
+    !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey &&
+    event.timeStamp >= press.stamp && event.timeStamp - press.stamp <= 20 && current.now <= press.expiresAt &&
+    current.stateId === press.stateId && current.context === press.context && current.projection === press.projection;
+}
+
 /** The next requested pose: the previous request moved by this input, then held within the leash of the accepted pose. */
 export function steerTarget(request: SurgicalPose, accepted: SurgicalPose, input: SteerInput, basis: MicroscopeBasis,
   mmPerPx: number, pivot: number[] | null): SurgicalPose {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Quaternion, Vector3} from 'three';
-import {completedDragIsCurrent, defaultPivot, heldDirections, leash, microscopeBasis, millimetresPerPixel, steerGap, steerIntent, steerLimits, steerTarget, throughPivot} from '../src/live-manipulation.ts';
+import {completedDragIsCurrent, defaultPivot, heldDirections, leash, microscopeBasis, millimetresPerPixel, planarEndpointIsCurrent, steerGap, steerIntent, steerLimits, steerTarget, throughPivot} from '../src/live-manipulation.ts';
 import {checkedLiveEndpoint, liveState, LIVE_LOOP_SCHEMA, needsLiveEndpointInspection} from '../src/surgical-live-loop.ts';
 
 // A microscope looking down -S at a focus 160 mm below it, image up = +A, image right = +R.
@@ -82,6 +82,24 @@ test('a completed drag cannot outlive its hand, source, camera or deadline', () 
   assert(!completedDragIsCurrent(drag, context, 'different camera', 999));
   assert(!completedDragIsCurrent(drag, context, undefined, 999));
   assert(!completedDragIsCurrent(drag, context, 'same camera', 1001));
+});
+
+test('a quick unpressed mouse sample must belong to the original accepted state and release burst', () => {
+  const context = JSON.stringify(['case', 'episode', 'scene', 'right']);
+  const press = {stamp: 100, expiresAt: 220, context, stateId: 'down-state', projection: 'same camera'};
+  const event = {timeStamp: 100.3, isTrusted: true, pointerType: 'mouse', isPrimary: true, buttons: 0,
+    shiftKey: false, ctrlKey: false, metaKey: false, altKey: false};
+  const active = {now: 115.9, context, stateId: press.stateId, projection: press.projection};
+  assert(planarEndpointIsCurrent(press, event, active));
+  assert(planarEndpointIsCurrent(press, {...event, timeStamp: 120}, {...active, now: 220}));
+  for (const update of [{timeStamp: 99.9}, {timeStamp: 120.1}, {buttons: 1}, {isPrimary: false},
+    {isTrusted: false}, {pointerType: 'touch'}, {shiftKey: true}, {ctrlKey: true}, {metaKey: true}, {altKey: true}]) {
+    assert(!planarEndpointIsCurrent(press, {...event, ...update}, active));
+  }
+  for (const update of [{now: 220.1}, {stateId: 'new-state'}, {stateId: undefined}, {projection: 'new camera'},
+    {context: JSON.stringify(['case', 'episode', 'scene', 'left'])}, {context: JSON.stringify(['case', 'other-episode', 'scene', 'right'])}]) {
+    assert(!planarEndpointIsCurrent(press, event, {...active, ...update}));
+  }
 });
 
 test('a full inspection only recovers the committed endpoint of its original practice episode', () => {

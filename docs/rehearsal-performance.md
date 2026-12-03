@@ -2160,14 +2160,35 @@ verified that an independent queued reverse rebases on the accepted pose when
 capture persists, and that Escape, a changed hand or an expired request
 discards it.
 
-The persistent operator review window separately reached boundary 279
-(`2c9c891d…`) and released the job lock after arming. WindowServer confirmed
-the RessectionLab window was visible and the renderer answered later trace
-requests. Native computer-use lookup by bundle and path timed out before
-pointer dispatch. The checkpoint, accepted pose and camera remained at the
-armed state in that capture, with zero operator pointer events. Local
-receipts and the WindowServer still are under
-`testcases/outputs/manual-instrument-controls-20261203/`.
+A separate native computer-use run opened the local-wetting case at action 275 on build
+`9f435ea2`. Two primary drags in the operative field and one on the pad moved the cursor
+but left the physical tip stationary. The app received a primary down, displaced moves
+reporting zero held buttons, then an up at the new position. The three gestures produced
+no steering intent. The same operator then reversed with the arrow keys, advanced with
+the wheel, applied the stationary CUSA, withdrew and selected irrigation.
+
+| Native input | Physical result | Input to first accepted / matching GPU display |
+| --- | --- | --- |
+| Right arrow | 1.042 mm lateral travel | 212 / 561 ms |
+| Left arrow | 1.583 mm in the opposite direction | 94 / 204 ms |
+| Wheel | 0.250 mm axial travel | 76 / 146 ms |
+| Space held at the new pose | 11 apply quanta, zero tissue removed | 89 / 165 ms |
+| Checked withdrawal | 50.0 mm to the exterior | 601 / 648 ms |
+| Select irrigation | Right hand accepted the new instrument at action 296 | 374 / 413 ms |
+
+An earlier Space press ended while the preceding arrow gesture was still draining and
+produced zero apply actions. Injury totals and the source case file stayed unchanged.
+The synchronized native events, engine actions and GPU receipts are under
+`qc/engine-continuation-20261203/live-native-candidate/latest-native-compact-275-296/`
+on the [owner drive](local-storage-ledger.md).
+
+The operator repeated the first three drags from the same checkpoint on the corrected build,
+then reversed each using the same surface. Each release produced one inactive accepted move
+of 0.375–0.500 mm. Six moves returned the tip to its exact initial RAS coordinates. The camera
+stayed fixed. Release to dispatch took at most 1.1 ms. The first move reached the matching GPU
+display in 559 ms and the other five took 138–284 ms. This fixes the dropped gestures while
+leaving the interactive latency target open. The native events and checked poses are in
+`qc/engine-continuation-20261203/live-native-candidate/pointer-completion-native-review/`.
 
 ### EDEN1277 operative material queries on November 28
 
