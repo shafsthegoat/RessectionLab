@@ -253,6 +253,119 @@ gripped, loaded and relaxed checkpoints. The registered ready checkpoint
 is the 282-action prefix of that chain. `grip-proof.log` records the
 exact engine build, terminal identity and warm entry modes.
 
+### Tissue mechanics revision 4
+
+Revision 4 is a separate opt-in declaration of the same local Hex8 patch.
+Revision-3 states and recordings replay unchanged. The state field stays
+`tissueMechanicsV3` with `declaration.revision = 4` and schema
+`resectionlab.tissue-mechanics.v4`, so the cut transport, removal field,
+Frazier, suction and metrics readers work unchanged. Declare it like
+revision 3. The optional keys are `poissonRatio` (0.45–0.499),
+`modulusScale` (0.25–4) and `recentre` (default true).
+
+```json
+{"slot":"left","operation":"configure","clockRevision":1,"steppingRevision":2,"worldClockHz":40,"tissueMechanics":{"revision":4,"centerRasMm":[14,14,8],"halfWidthMm":6,"cellsPerElement":1,"poissonRatio":0.495}}
+```
+
+Revision 4 makes these changes to revision 3:
+
+* **Support.** Revision 4 removes the clamp of the outer patch interface and
+  the distributed foundation. Each surviving outer face carries an isotropic
+  Robin spring k = c·μ·A/r. Here A is the face area and r the distance from
+  the box centre; c = 1.5 was calibrated for size invariance (see below). Faces
+  against bone or dura get a frictionless normal penalty of 100·μ·A/h, shared
+  by the face's four corners. Nodes
+  of components with no Robin or sliding support stay where they are.
+* **Gravity.** The patch carries no body force. Posture acts only once,
+  through the existing brain-shift map. Revision 3 added the tissue weight a
+  second time inside the patch.
+* **Local admission.** Revision 3 cut back the whole increment. Revision 4
+  stops only the nodes of a rejected element (barrier crossing, or a stretch,
+  volume or displacement bound) and solves again with them held. Projected PCG
+  removes the stops from the same factor. `lastTick.admission` counts the
+  rounds, the stopped nodes and their causes.
+* **Re-centring.** The load centroid has one point per hold and the tips of
+  inserted tools within two cells of retained tissue. When it leaves the inner
+  half of the box, the box moves by whole elements. Every held cell must stay
+  one element inside the new box, or `lastTick.recentre` reports
+  `blocked-by-hold`. Corner offsets and both Prony memories transfer by global
+  element id. Elements entering the box start at zero local displacement.
+* **Materials.** Equilibrium Young's moduli come from intraoperative
+  indentation ([PMC11339078](https://pmc.ncbi.nlm.nih.gov/articles/PMC11339078/)).
+  Healthy cortex measured 866 ± 279 Pa and glioma 1,038 ± 732 Pa. White matter
+  is 842 Pa, derived from the white-to-grey shear ratio of Budday et al. 2017
+  (J Mech Behav Biomed Mater 74:463). The default ν is 0.495, an assumption.
+  Two Prony branches have relative shear moduli 1 and 0.5 and time constants of
+  0.3 s and 20 s. They give 60 % relaxation of the instantaneous shear modulus;
+  these values are assumptions, not a fit. `parameter_provenance()` labels
+  every value as sourced, derived, calibrated or assumed-research. No patient
+  parameter is estimated.
+* **Tip contact.** Passive blunt contact keeps the registered-pia witnesses of
+  revision 3, but the tip is compliant, not a rigid stop. The tip force solves
+  δ = δ_Hertz(F) + F·(C_FE − C_mesh). C_FE is the patch compliance along the
+  averaged contact row. C_mesh is the element-scale part of that compliance,
+  calibrated once from the Hex8 surface Green's function, so the near field is
+  Hertzian and the far field is the patch's own. Partial receivers are allowed.
+  Every refusal has a named status in `lastTick.passiveContact[hand]`. Revision
+  3 dropped those cases silently.
+* **Holds.** The Frazier hold stiffness is the flat-punch value
+  k = 2aE/(1 − ν²) with mouth radius a = 0.9588 mm. Other holds keep the shared
+  per-cell spring. The 3 mm drive clamp is removed; `maxForceN / k` caps the
+  drive.
+* **Strain consequences.** An exposure ledger tracks peak principal strains
+  and, for each retained cell, a dose: strain-seconds above 0.21 in
+  compression or maximum shear, the Bain and Meaney 2000 morphological
+  threshold. A dose above 0.05 strain-seconds is a contusion. A held patch
+  tears when the larger of its elements' tensile strain and the nominal mouth
+  stress divided by E exceeds 0.34, the upper end of the same study's range.
+  Guarded mode refuses with `MECHANICAL_STRAIN_CONTUSION` or
+  `MECHANICAL_TENSILE_STRAIN`. Injury mode records an avulsion and releases the
+  hold with reason `tissue-tensile-limit`. These thresholds come from
+  white-matter axon studies and are assumed here.
+* **Coupling seam and transport.** Vessels and membranes can join the same
+  solve as auxiliary blocks with penalty ties to Hex8 points; see
+  `surgical_mechanics_coupling.py`. A tie is released with reason
+  `host-absent` or `host-emptied`, and its stiffness scales with the retained
+  fraction of its element. `displacement_at` and `node_field` publish the one
+  Hex8 map that pial vertices, cut sub-samples and embedded nodes share.
+  Revision 4 uses global element and node ids, so an id names the same element
+  after re-centring.
+
+The controls (rigid modes, uniaxial stress, shear, confined compression at
+0.499, relaxation, Hertz and size invariance) are listed in the
+[validation contract](tissue-mechanics-validation.md#controls-of-the-engines-local-hex8-patch-revision-4-december-3-2026).
+With c = 1.5, a 0.1 mm point indentation of a quarter half-space with
+half-widths 6, 9 and 12 mm gave reactions within 0.43 % of each other.
+Surface displacement at r = 4 mm was within 3.8 % of a 24 mm box. The
+same set-up with c = 1 gave 18.5 % at 6 mm.
+
+**Registered full-head comparison.** Both revisions were run from the same
+CTRL_1277 checkpoints, with revision 4 replacing the patch at the same centre.
+
+* **Frazier draws.** The second 0.25 mm Frazier draw gave a 0.60 mN reaction
+  under revision 4 and 3.00 mN under revision 3. The held patch moved 163 µm
+  and 377 µm.
+* **Recovery after release.** After 1 s, revision 4 kept 1.7 µm at 2 mm.
+  Revision 3 returned to its 36 µm posture field.
+* **Patch size.** A 0.149 mm passive CUSA indentation gave 0.1368, 0.1373 and
+  0.1374 mN at half-widths 6, 9 and 12 mm under revision 4. Revision 3 gave
+  1.378, 0.987 and 0.842 mN.
+* **Tick cost.** At 6 mm the revision-4 hex tick cost 4–10 ms in the grip and
+  17 ms while holding a contact, plus 182 ms once for the contact
+  calibration. At 9 and 12 mm it cost 33–95 ms.
+* **Status and strain.** Every action was accepted and no node was stopped by
+  admission. No strain consequence fired.
+
+The table, the sensitivity and the injury accounting are in the
+[revision 4 result](../artifacts/hex8-revision4/RESULT.md).
+
+**Limits.** Revision 4 does not model inertia, CSF pressure, mechanics of the
+whole brain, friction, adhesion or tool–tissue suction beyond the hold spring.
+It has no fracture mechanics beyond the hold tear rule. The patch is still a
+local box. The material values are population estimates with wide spread. The
+tear and contusion thresholds are borrowed from axonal-injury studies.
+Nothing here is validated against surgical force or displacement measurements.
+
 ### Cut-boundary transport revision 1
 
 In the recorded loaded-to-released pair, the held source owner's centre
