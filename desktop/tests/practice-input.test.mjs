@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {checkPracticeReceipt, cutBoundarySetupIssue, jogPracticePose, localTissueConfigureAction, matchesPracticeParent, matchesResumedState, steppingRequest, practiceHoldPose, practiceHoldStop, practiceDrag, practiceJogKey, practiceStartIssue, practiceViewportMode, practiceWithdrawalPose, savedPracticeEpisode} from '../src/practice-input.ts';
+import {checkPracticeReceipt, cutBoundarySetupIssue, jogPracticePose, localTissueConfigureAction, matchesPracticeParent, matchesResumedState, steppingRequest, practiceHoldPose, practiceHoldStop, practiceDrag, practiceJogKey, practiceStartIssue, practiceViewportMode, practiceWithdrawalAction, practiceWithdrawalPose, savedPracticeEpisode} from '../src/practice-input.ts';
 
 const pose = {position:[2,3,4], quaternion:[0,0,0,1]};
 test('jogs follow instrument axes, depth, angle and a bounded drag without changing the input pose', () => {
@@ -40,6 +40,14 @@ test('local tissue configure records cut-boundary revision only after opt-in on 
   const optIn = localTissueConfigureAction(view, 'left', center, 2, true);
   assert.deepEqual(optIn, {...ordinary, tissueMechanics: {...ordinary.tissueMechanics, cutBoundaryRevision: 1}});
   assert.notEqual(optIn.tissueMechanics.centerRasMm, center);
+
+  const operative = {...view, operativeExposureV1: {}, physics: {
+    suctionTractionV1: {enabled: true, profile: {schema: 'resectionlab.suction-traction.v2'}}}};
+  assert.deepEqual(localTissueConfigureAction(operative, 'left', center, 2, true, true),
+    {...ordinary, tissueMechanics: {...ordinary.tissueMechanics, cutBoundaryRevision: 1, frazierContactRevision: 1}});
+  assert.equal(localTissueConfigureAction(operative, 'left', center, 2, false, true), null);
+  assert.equal(localTissueConfigureAction({...operative, operativeExposureV1: undefined}, 'left', center, 2, true, true), null);
+  assert.equal(localTissueConfigureAction({...operative, physics: {}}, 'left', center, 2, true, true), null);
 
   assert.match(cutBoundarySetupIssue(plainView), /Enable the sub-cell removal field/);
   assert.equal(localTissueConfigureAction(plainView, 'left', center, 2, true), null);
@@ -131,6 +139,21 @@ test('checked withdrawal uses the exterior pose of this hand and instrument at t
   assert.equal(practiceWithdrawalPose(at(5),'left'),undefined);
   assert.deepEqual(practiceWithdrawalPose(at(6),'left'),pose);
   assert.deepEqual(practiceWithdrawalPose(at(6),'right').position,[20,20,20]);
+});
+test('an inserted revision-2 operative hand can request ordinary axial withdrawal without prior placement history',()=>{
+  const slot={...pose,instrument:'frazier_suction',inserted:true,active:false,grip:[]};
+  const view={history:[],slots:{right:slot},steppingModelV1:{revision:2},operativeExposureV1:{bodies:{}}};
+  const result={position:282,view};
+  const action={slot:'right',operation:'withdraw',duration:1};
+  assert.deepEqual(practiceWithdrawalAction(result,'right',1),action);
+  assert.deepEqual(practiceWithdrawalAction(result,'right',1,pose),{...action,pose});
+  for(const patch of [{inserted:false},{active:true},{grip:[1]}]) {
+    assert.equal(practiceWithdrawalAction({...result,view:{...view,slots:{right:{...slot,...patch}}}},'right',1),null);
+  }
+  assert.equal(practiceWithdrawalAction({...result,view:{...view,holds:{right:{cells:[1]}}}},'right',1),null);
+  assert.equal(practiceWithdrawalAction({...result,view:{...view,operativeExposureV1:{bodies:{dura:{heldBy:'right'}}}}},'right',1),null);
+  assert.equal(practiceWithdrawalAction({...result,view:{...view,operativeExposureV1:{bodies:{},objects:[{heldBy:'right'}]}}},'right',1),null);
+  assert.equal(practiceWithdrawalAction({...result,view:{...view,operativeExposureV1:undefined}},'right',1),null);
 });
 test('transient jog handles disappear at publication, including partial endpoints, while chosen gizmos remain available',()=>{
   const draft=jogPracticePose(pose,practiceJogKey('PageDown'));

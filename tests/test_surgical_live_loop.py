@@ -400,8 +400,20 @@ def test_a_steer_loop_waits_at_a_contact_stop_and_records_no_idle_action(realism
 def test_steer_intents_are_checked():
     good = steer([0, 0, 0], [0, 0, 0, 1])
     assert live_loop.validate_intent(good)['apply'] is False and live_loop.validate_intent(good)['pivot'] is None
+    stationary = {'kind': 'steer', 'slot': 'right', 'holdPosition': True}
+    pose = {'kind': 'pose', 'slot': 'right', 'target': good['target']}
+    finish = {**good, 'finishGesture': True}
+    assert live_loop.validate_intent(stationary)['holdPosition'] is True
+    assert live_loop.validate_intent(pose)['target'] == good['target']
+    assert live_loop.validate_intent(finish)['finishGesture'] is True
     for bad in ({**good, 'speedMmPerSecond': 16.}, {**good, 'angularDegPerSecond': 61.}, {**good, 'apply': 1},
                 {**good, 'pivot': [0, 0]}, {**good, 'gesture': 1.5}, {k: v for k, v in good.items() if k != 'target'},
+                {**good, 'holdPosition': True}, {**stationary, 'holdPosition': 1}, {**stationary, 'holdPosition': False},
+                {**stationary, 'pivot': [0, 0, 0]}, {**ADVANCE, 'holdPosition': True},
+                {**stationary, 'kind': 'pose'}, {**stationary, 'kind': 'pose', 'holdPosition': False},
+                {**pose, 'holdPosition': True}, {**pose, 'holdPosition': False},
+                {**finish, 'finishGesture': False}, {**finish, 'apply': True}, {**finish, 'kind': 'pose'},
+                {**finish, 'kind': 'grip'}, {**stationary, 'finishGesture': True},
                 {**ADVANCE, 'pivot': [0, 0, 0]}, {**ADVANCE, 'apply': True}):
         with pytest.raises(ValueError, match='LIVE_LOOP_INVALID'):
             live_loop.validate_intent(bad)
@@ -426,9 +438,97 @@ def test_steer_mailbox_cannot_change_hands_or_rearm_after_a_release():
     assert not loop.post(seq=2, intent={**initial, 'gesture': 0})
     assert loop.post(seq=2, intent={**initial, 'apply': True})
     assert not loop.post(seq=2, intent=initial)
-    assert loop.post(seq=3, intent=None)
+    stationary = {'kind': 'steer', 'slot': 'right', 'holdPosition': True, 'apply': True, 'gesture': 2}
+    assert loop.post(seq=3, intent=stationary)
+    assert not loop.post(seq=2, intent=initial)
     assert not loop.post(seq=4, intent=initial)
+    assert loop.post(seq=4, intent=None)
+    assert not loop.post(seq=5, intent=stationary)
     assert not loop.post(ack='unsent')
+
+
+@pytest.mark.parametrize('delivery', ['before-first-sample', 'after-sample', 'updated-target', 'clicked-without-motion'])
+def test_completed_drag_records_only_one_unsampled_checked_move(realism_package, tmp_path, delivery):
+    client = prepared(realism_package, tmp_path / delivery)
+    try:
+        client.step({'slot': 'right', 'operation': 'deactivate', 'duration': .1})
+        position, quaternion = _tip(client)
+        forward = [position[0] + 1.5, *position[1:]]
+        moving = steer(forward, quaternion, gesture=1)
+        terminal = {**moving, 'finishGesture': True}
+        expected = [1]
+        script = [{'quantum': 0, 'seq': 1, 'intent': terminal}]
+        if delivery == 'after-sample':
+            script = [{'quantum': 0, 'seq': 1, 'intent': moving}, {'quantum': 1, 'seq': 2, 'intent': terminal}]
+        elif delivery == 'updated-target':
+            # The last pointer position reverses the first move. Stop at the
+            # next accepted cap even though the new target is still farther off.
+            final = steer([position[0] - 1.5, *position[1:]], quaternion, gesture=2, finishGesture=True)
+            script = [{'quantum': 0, 'seq': 1, 'intent': moving}, {'quantum': 1, 'seq': 2, 'intent': final}]
+            expected = [1, 2]
+        elif delivery == 'clicked-without-motion':
+            script[0]['intent'] = steer(position, quaternion, gesture=1, finishGesture=True)
+            expected = []
+        summary, _ = run_loop(client, script, quantum=.1, delay=lambda _: 3)
+        assert summary['reason'] == 'Hold released.' and not summary['idle']
+        assert [row['inputSeq'] for row in summary['quanta']] == expected
+        assert all(row['operation'] == 'move' and row['status'] == 'accepted' for row in summary['quanta'])
+        expected_tip = position[0] + .5 if expected == [1] else position[0]
+        assert _tip(client)[0][0] == pytest.approx(expected_tip)
+        assert not client.held['view']['slots']['right']['active']
+        assert client.held['view']['stateId'] == summary['stateId']
+    finally:
+        client.session.close()
+
+
+def test_cancel_beats_completed_drag_before_the_engine_samples_it(realism_package, tmp_path):
+    client = prepared(realism_package, tmp_path / 'cancelled-completion')
+    try:
+        client.step({'slot': 'right', 'operation': 'deactivate', 'duration': .1})
+        position, quaternion = _tip(client)
+        moving = steer([position[0] + 1.5, *position[1:]], quaternion, gesture=1)
+        latest = steer([position[0] - 1.5, *position[1:]], quaternion, gesture=2)
+        loop = live_loop.LiveLoop('test-short-drag-cancel', quantum=.1, max_seconds=4., intent=moving, seq=1)
+        assert loop.post(seq=3, intent=latest)
+        assert not loop.post(seq=2, intent={**moving, 'finishGesture': True})
+        assert loop.post(seq=4, intent={**latest, 'finishGesture': True})
+        assert not loop.post(seq=5, intent=moving)
+        assert loop.post(seq=5, intent=None)
+        held = client.held
+        args = {'caseHash': client.case_hash, 'expectedStateId': held['view']['stateId'],
+                'expectedEpisodeId': held['branchId'], 'practiceHistory': 'selected', 'viewBase': held['viewToken']}
+        display = Display(client)
+        display.loop = loop
+        summary = loop.run(client.session, args, display.make_request, display.emit)
+        assert summary['reason'] == 'Hold released.' and not summary['quanta'] and not summary['idle']
+        assert summary['stateId'] == held['view']['stateId']
+        assert _tip(client)[0] == position
+    finally:
+        client.session.close()
+
+
+def test_motion_release_keeps_apply_at_the_engine_pose_despite_display_lag(realism_package, tmp_path):
+    client = prepared(realism_package, tmp_path / 'stationary')
+    try:
+        client.step({'slot': 'right', 'operation': 'deactivate', 'duration': .1})
+        position, quaternion = _tip(client)
+        target = [position[0] + 6, *position[1:]]
+        motion = steer(target, quaternion, apply=True, gesture=1)
+        stationary = {'kind': 'steer', 'slot': 'right', 'holdPosition': True, 'apply': True, 'gesture': 2}
+        summary, _ = run_loop(client, [{'quantum': 0, 'seq': 1, 'intent': motion},
+                                       {'quantum': 3, 'seq': 2, 'intent': stationary},
+                                       {'quantum': 6, 'seq': 3, 'intent': None}], quantum=.1, delay=lambda _: 3)
+        assert summary['reason'] == 'Hold released.'
+        assert [row['inputSeq'] for row in summary['quanta']] == [1, 1, 1, 2, 2, 2]
+        engine = client.session.surgical_sessions[client.case_hash][1]
+        rows = engine.history[-6:]
+        moving_tip = rows[2]['action']['path'][0]['position']
+        assert moving_tip[0] > position[0]
+        for row in rows[3:]:
+            assert row['action']['operation'] == 'apply'
+            assert row['action']['path'][0]['position'] == moving_tip
+    finally:
+        client.session.close()
 
 
 def test_a_stale_release_cannot_stop_newer_input_and_a_current_release_ends_pacing(realism_package, tmp_path):
@@ -604,11 +704,17 @@ def test_grip_lease_cannot_be_renewed_by_old_or_other_hand_input(grip_client):
     assert not client.held['view']['slots']['left']['active']
 
 
-def test_stationary_grip_records_release_when_live_input_stops(grip_client, monkeypatch):
+@pytest.mark.parametrize('hold_position', [False, True])
+def test_stationary_grip_records_release_when_live_input_stops(grip_client, monkeypatch, hold_position):
     client = grip_client
     held = client.held
     intent = grip_intent(client)
-    intent['target']['position'] = held['view']['slots']['left']['position'][:]
+    start_tip = held['view']['slots']['left']['position'][:]
+    if hold_position:
+        del intent['target']
+        intent['holdPosition'] = True
+    else:
+        intent['target']['position'] = start_tip
     clock = [0.]
     loop = live_loop.LiveLoop('test-grip-stationary', quantum=.1, max_seconds=4., seq=1, intent=intent,
                              clock=lambda: clock[0])
@@ -636,7 +742,7 @@ def test_stationary_grip_records_release_when_live_input_stops(grip_client, monk
     engine = client.session.surgical_sessions[client.case_hash][1]
     history = engine.history[-len(quanta):]
     assert any(event['kind'] == 'suction_hold_created' for event in history[0]['events'])
-    assert all(row['action']['path'][-1]['position'] == intent['target']['position'] for row in history[1:-1])
+    assert all(row['action']['path'][-1]['position'] == start_tip for row in history[1:-1])
     assert any(event['kind'] == 'suction_hold_released' and event['reason'] == 'vacuum-off' for event in history[-1]['events'])
     assert live_loop._neutral_grip(engine, 'left') and client.held['view']['stateId'] == engine.state_id
 

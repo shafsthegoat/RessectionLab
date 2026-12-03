@@ -45,6 +45,10 @@ the engine decides what is accepted, and the engine's pose, not the target, is w
 * A pose target rather than a velocity: the newest target is sampled at each quantum's start, so a direction change
   takes effect in the next quantum exactly as a velocity would, and a late or dropped message can never make the
   tool drift on (the tool stops at the last target it was given).
+* A stationary intent pins the next quantum to the engine's current pose. Releasing motion while holding apply
+  or grip discards the requested target and avoids steering back toward an earlier displayed pose.
+* Completing an inactive positional gesture can deliver its last target if it has not been sampled. This requests
+  at most one ordinary move. An explicit cancellation still discards anything the engine has not sampled.
 * A contact stop, a partial action or an engine limit pauses a steer loop until a new operator gesture. Updates to
   the moving target of a held key keep the same gesture number. An engine-declared cutting dwell continues while
   apply is held. A refusal still ends the loop.
@@ -116,7 +120,7 @@ def validate_intent(value):
     """
     if value is None:
         return None
-    steer_keys = {'angularDegPerSecond', 'pivot', 'apply', 'gesture'}
+    steer_keys = {'angularDegPerSecond', 'pivot', 'apply', 'gesture', 'holdPosition', 'finishGesture'}
     if not isinstance(value, dict) or set(value) - {'kind', 'slot', 'parameters', 'speedMmPerSecond', 'target'} - steer_keys:
         raise ValueError('LIVE_LOOP_INVALID: intent')
     kind, slot = value.get('kind'), value.get('slot')
@@ -136,12 +140,17 @@ def validate_intent(value):
         intent['parameters'][key] = amount
     intent['speedMmPerSecond'] = _number(value.get('speedMmPerSecond', DEFAULT_SPEED_MM_PER_S), 'speed', 0.,
                                          STEER_MAX_SPEED_MM_PER_S if kind in STEERING_KINDS else 50.)
-    if kind in ('pose', *STEERING_KINDS):
+    stationary = 'holdPosition' in value
+    if stationary and (value['holdPosition'] is not True or 'target' in value or 'pivot' in value):
+        raise ValueError('LIVE_LOOP_INVALID: stationary steering must omit target and pivot')
+    if stationary:
+        intent['holdPosition'] = True
+    elif kind in ('pose', *STEERING_KINDS):
         intent['target'] = _pose(value.get('target'), 'target')
     elif 'target' in value:
         raise ValueError('LIVE_LOOP_INVALID: only a pose or steer intent has a target')
     if kind in STEERING_KINDS:
-        if not any(intent['target']['quaternion']):
+        if not stationary and not any(intent['target']['quaternion']):
             raise ValueError('LIVE_LOOP_INVALID: target orientation')
         intent['angularDegPerSecond'] = _number(value.get('angularDegPerSecond', STEER_DEFAULT_ANGULAR_DEG_PER_S),
                                                 'angular speed', 0., STEER_MAX_ANGULAR_DEG_PER_S)
@@ -150,10 +159,15 @@ def validate_intent(value):
         intent['apply'] = value.get('apply', False)
         if kind == 'grip' and intent['apply']:
             raise ValueError('LIVE_LOOP_INVALID: grip uses the vacuum latch')
-        pivot = value.get('pivot')
-        if pivot is not None and (not isinstance(pivot, list) or len(pivot) != 3):
-            raise ValueError('LIVE_LOOP_INVALID: pivot')
-        intent['pivot'] = None if pivot is None else [_number(v, 'pivot') for v in pivot]
+        if 'finishGesture' in value:
+            if value['finishGesture'] is not True or kind != 'steer' or stationary or intent['apply']:
+                raise ValueError('LIVE_LOOP_INVALID: only inactive positional steering can finish a gesture')
+            intent['finishGesture'] = True
+        if not stationary:
+            pivot = value.get('pivot')
+            if pivot is not None and (not isinstance(pivot, list) or len(pivot) != 3):
+                raise ValueError('LIVE_LOOP_INVALID: pivot')
+            intent['pivot'] = None if pivot is None else [_number(v, 'pivot') for v in pivot]
         if 'gesture' in value:
             if type(value['gesture']) is not int or not 0 <= value['gesture'] <= 2**53 - 1:
                 raise ValueError('LIVE_LOOP_INVALID: gesture')
@@ -215,6 +229,8 @@ def steer_pose(slot_state, intent, quantum):
     its roll is kept) to the line from the pivot through the new tip. Tip motion is shortened to respect both caps
     and keep the shaft through the pivot at the requested endpoint. An unaligned pose turns in place first.
     """
+    if intent.get('holdPosition'):
+        return {'position': list(slot_state['position']), 'quaternion': list(slot_state['quaternion'])}, False, None
     p0 = np.asarray(slot_state['position'], float)
     q0 = _unit(slot_state['quaternion'])
     delta = np.subtract(intent['target']['position'], p0)
@@ -393,6 +409,8 @@ class LiveLoop:
                     return False
                 if checked is not None and (checked['kind'] != self._steer_kind or checked['slot'] != self._steer_slot):
                     return False
+                if checked is not None and self._intent.get('finishGesture'):
+                    return False
                 if checked is not None and 'gesture' in self._intent and checked.get('gesture', -1) < self._intent['gesture']:
                     return False
             if seq is not None:
@@ -491,6 +509,7 @@ class LiveLoop:
         script = list(self._script)
         stepped = 0            # quanta stepped (actions recorded)
         blocked_gesture, blocked_reason, idle_waits = None, None, []
+        sampled_steering = None
         grip_attempted, grip_neutralized = False, grip_hand is not None
         index = 0
 
@@ -582,8 +601,10 @@ class LiveLoop:
                    'startEpochMs': started_epoch_ms}
             if intent['kind'] in STEERING_KINDS:
                 accepted = engine.state['slots'][intent['slot']]['position']
-                row.update(operation=action['operation'], stop=stop, targetGapMm=float(
-                    np.linalg.norm(np.subtract(intent['target']['position'], accepted))))
+                target = intent.get('target')
+                row.update(operation=action['operation'], stop=stop, acceptedTipRasMm=list(accepted),
+                           targetGapMm=0. if target is None else float(
+                               np.linalg.norm(np.subtract(target['position'], accepted))))
             if intent['kind'] == 'grip':
                 row['neutralCheckMs'] = self._grip_neutral_check_ms
             quanta.append(row)
@@ -615,6 +636,12 @@ class LiveLoop:
                         break
                     intent, seq = self._intent, self._seq
                 if intent is None:
+                    reason = HOLD_RELEASED
+                    break
+                finishing = intent.get('finishGesture', False)
+                gesture = _gesture(intent, seq)
+                aim = (gesture, intent.get('target'), intent.get('pivot'))
+                if finishing and aim == sampled_steering:
                     reason = HOLD_RELEASED
                     break
                 neutral_seconds = quantum if grip_hand is not None else 0.
@@ -652,13 +679,15 @@ class LiveLoop:
                     grip_intent = intent
                 else:
                     action = quantum_action(slot, intent, quantum, steering=steering)
-                gesture = _gesture(intent, seq)
                 contact = steering is not None and gesture == blocked_gesture
                 if steering is not None and (action is None or contact):
                     # Nothing to ask the engine for: the target is reached and the tool does not act, the target cannot
                     # be asked for, or the engine stopped the tool and the request has not changed since. No action
                     # is recorded and simulated time does not advance; wait for new input.
                     why = blocked_reason if contact else steering[2] or 'Target reached.'
+                    if finishing:
+                        reason = HOLD_RELEASED if why == 'Target reached.' else why
+                        break
                     after = quanta[-1]['quantum'] if quanta else -1
                     waited_from = self.clock()
                     if not self.real_time:
@@ -673,7 +702,7 @@ class LiveLoop:
                     while True:
                         with self._cond:
                             def input_changed():
-                                return (self._stop is not None or self._intent is None or
+                                return (self._stop is not None or self._intent is None or self._intent.get('finishGesture') or
                                         (_gesture(self._intent, self._seq) != gesture if contact else self._seq != seq))
 
                             while (not input_changed() and not (newest is not None and acknowledged())
@@ -702,6 +731,11 @@ class LiveLoop:
                     # A refusal (or any step the bridge answered in full) already holds its reply and is final.
                     reason = stop or 'Practice state changed.'
                     break
+                if finishing:
+                    reason = outcome.get('reason') or stop or HOLD_RELEASED
+                    break
+                if steering is not None:
+                    sampled_steering = aim
                 if stop is not None and intent['kind'] == 'steer':
                     # The engine stopped the tool short of the request: recorded and shown; wait for a new request.
                     blocked_gesture, blocked_reason = gesture, stop

@@ -1940,6 +1940,32 @@ fences at each size. The remaining late steps take about 0.42 s per 0.10 simulat
 The input and build hashes, samples, profiles and receipts are under `narrow-phase-comparison/`
 in the same drive directory.
 
+#### Direct viewport input on the registered compact case (December 3)
+
+The 1050 × 720 production window resumed registered CTRL_1277 boundary 275
+with the 40 Hz world clock, local Hex8 mechanics, source-pial contact,
+sub-cell removal, cut-boundary transport and hydrostatic fluid revision 2.
+After neutral axial retraction to boundary 279, two trusted Chromium input
+gestures moved 18 CSS pixels across the operative field in opposite directions.
+Each changed the accepted tip by 0.352 mm. A press and release at distinct
+positions, without an intermediate move, also changed the accepted tip by
+0.352 mm in one action. The optical camera matched throughout. Injecting an
+intermediate move reporting zero pressed buttons recorded no input or action.
+The fastest regrab produced a lost-capture event and stopped after the first
+accepted move. The separate renderer test used a delayed terminal display and
+verified that an independent queued reverse rebases on the accepted pose when
+capture persists, and that Escape, a changed hand or an expired request
+discards it.
+
+The persistent operator review window separately reached boundary 279
+(`2c9c891d…`) and released the job lock after arming. WindowServer confirmed
+the RessectionLab window was visible and the renderer answered later trace
+requests. Native computer-use lookup by bundle and path timed out before
+pointer dispatch. The checkpoint, accepted pose and camera remained at the
+armed state in that capture, with zero operator pointer events. Local
+receipts and the WindowServer still are under
+`testcases/outputs/manual-instrument-controls-20261203/`.
+
 ### EDEN1277 operative material queries on November 28
 
 Opening moves the scalp, bone flap and dura. The CUSA and suction need to

@@ -1,12 +1,13 @@
 import type {SurgicalView} from './surgical-types';
 
 type View = SurgicalView | null | undefined;
+type ModelView = Pick<SurgicalView, 'physics'> & {scene?: Pick<SurgicalView['scene'], 'physics'>};
 type Model = {enabled: true; profile: Record<string, unknown>};
 type ParameterSpec = {label: string; min: number; max: number; default: number};
 export const SELECTIVE_CUSA_SCHEMA = 'resectionlab.cusa-selective.v4';
 const SUCTION_TRACTION_SCHEMA = 'resectionlab.suction-traction.v2';
 
-function declaredModel(view: View, key: string, schema: string): Model | null {
+function declaredModel(view: ModelView | null | undefined, key: string, schema: string): Model | null {
   const value = (view?.physics ?? view?.scene?.physics)?.[key];
   if (!value || typeof value !== 'object' || !('enabled' in value) || value.enabled !== true || !('profile' in value)) return null;
   const profile = value.profile;
@@ -20,6 +21,10 @@ export function cusaContactModel(view: View): Model | null {
 
 export function suctionGripAvailable(view: View, slot: string): boolean {
   return view?.slots[slot]?.instrument === 'frazier_suction' && !!declaredModel(view, 'suctionTractionV1', SUCTION_TRACTION_SCHEMA);
+}
+
+export function supportsFrazierCutWallGrip(view: ModelView & Pick<SurgicalView, 'operativeExposureV1'>): boolean {
+  return !!view.operativeExposureV1 && !!declaredModel(view, 'suctionTractionV1', SUCTION_TRACTION_SCHEMA);
 }
 
 export function aspirationParameterSpecs(view: View, instrument: string | undefined): Record<string, ParameterSpec> {

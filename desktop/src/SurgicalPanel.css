@@ -118,6 +118,8 @@
 .live-manipulation-pad {min-height:96px;align-content:center;padding:10px;border:1px solid var(--border,#35505b);border-radius:6px;outline-offset:2px}
 .live-manipulation-pad:focus-visible {outline:2px solid var(--teal,#86cdbd)}
 .live-manipulation-pad.is-idle {cursor:default;opacity:.7}
+.rl-viewer-anatomy-image[data-operative-steering] {cursor:crosshair}
+.rl-viewer-anatomy-image[data-operative-steering]:focus-visible {outline:2px solid var(--teal,#86cdbd);outline-offset:-2px}
 .practice-pose {font-variant-numeric:tabular-nums}
 .practice-pose button {padding:1px 4px;font-size:10px}
 .practice-controls details p {overflow-wrap:anywhere}

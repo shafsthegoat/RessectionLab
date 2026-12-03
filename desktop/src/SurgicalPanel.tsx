@@ -30,7 +30,7 @@ import {RescueLearningPanel} from './RescueLearningPanel';
 import {LearnedExecutionPanel} from './LearnedExecutionPanel';
 import {PatientCusaLearningPanel} from './PatientCusaLearningPanel';
 import {FrozenCusaExecutionPanel} from './FrozenCusaExecutionPanel';
-import {aspirationParameterSpecs,cusaContactModel,cusaParameterSpecs,SELECTIVE_CUSA_SCHEMA} from './cusa-research';
+import {aspirationParameterSpecs,cusaContactModel,cusaParameterSpecs,SELECTIVE_CUSA_SCHEMA,supportsFrazierCutWallGrip} from './cusa-research';
 import {FullCaseRehearsalPanel} from './FullCaseRehearsalPanel';
 import {PlanarBladeManeuverPanel} from './PlanarBladeManeuverPanel';
 import {SurgicalOutcomeSummary,amount} from './SurgicalOutcomeSummary';
@@ -126,6 +126,7 @@ function SceneResearchDetails({view,preview}:{view:SurgicalView;preview:boolean}
 function LocalTissueSetup({c,disabled}:{c:SurgicalController;disabled:boolean}){
   const [cellsPerElement,setCellsPerElement]=useState<1|2|4>(2);
   const [cutBoundaryRequested,setCutBoundaryRequested]=useState(false);
+  const [frazierRequested,setFrazierRequested]=useState(false);
   const transportIssueId=useId();
   const view=c.view, brain=view?.physics?.brain;
   if(view?.steppingModelV1?.revision!==2 || !brain) return null;
@@ -137,7 +138,8 @@ function LocalTissueSetup({c,disabled}:{c:SurgicalController;disabled:boolean}){
   const movingLattice=Number(view.metrics.brainActiveNodes)>0||Object.keys(view.deformationModel?.velocities??{}).length>0||
     Object.keys(view.deformation??{}).length>0;
   const transportIssue=cutBoundarySetupIssue(view);
-  const action=localTissueConfigureAction(view,c.slot,center,cellsPerElement,cutBoundaryRequested);
+  const canRequestGrip=cutBoundaryRequested && !transportIssue && supportsFrazierCutWallGrip(view);
+  const action=localTissueConfigureAction(view,c.slot,center,cellsPerElement,cutBoundaryRequested,canRequestGrip && frazierRequested);
   return <details><summary>Local tissue mechanics</summary>
     {active?<p>Hex continuum active around {location}, with a {amount(active.halfWidthMm,1)} mm half-width and {active.cellsPerElement} source {active.cellsPerElement===1?'cell':'cells'} per element edge. Tissue properties are research estimates.</p>:
       <><p>Use the proposed tip coordinates to center a local hex continuum at {location}. The patch extends 6 mm along each source axis and uses estimated tissue properties.</p>
@@ -146,7 +148,9 @@ function LocalTissueSetup({c,disabled}:{c:SurgicalController;disabled:boolean}){
         </select></label>
         <label><input type="checkbox" checked={cutBoundaryRequested} disabled={disabled||!!transportIssue&&!cutBoundaryRequested}
           aria-describedby={transportIssue?transportIssueId:undefined}
-          onChange={event=>setCutBoundaryRequested(event.target.checked)}/> Transport cut boundaries with local tissue motion</label>
+          onChange={event=>{setCutBoundaryRequested(event.target.checked);setFrazierRequested(false);}}/> Transport cut boundaries with local tissue motion</label>
+        {canRequestGrip&&<label><input type="checkbox" checked={frazierRequested} disabled={disabled}
+          onChange={event=>setFrazierRequested(event.target.checked)}/> Limit Frazier tissue grip to supported cut walls</label>}
         {transportIssue&&<p id={transportIssueId} className="surgical-note">{transportIssue}</p>}
         {movingLattice?<p>Start from a checkpoint with resting tissue to declare this model.</p>:
           busyTools?<p>Withdraw both instruments and release held tissue before setup.</p>:null}

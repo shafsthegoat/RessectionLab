@@ -24,6 +24,7 @@ export interface OperativeExposureObject {
   kind: 'raney-clip' | 'retaining-stay' | 'cottonoid' | 'hemostat' | 'bone-anchor' | 'suture';
   positionMm: Point3;
   status: 'placed' | 'carried' | 'retrieved' | 'intended-retained';
+  heldBy?: 'left' | 'right' | null;
   radiusMm: number;
   sourceCell?: number;
   normal?: Point3;

@@ -354,7 +354,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   }
   function reportLiveInput(run:LiveLoopRun,intent:LiveIntent|null){
     liveDetail('surgical-live-input',{loopId:run.id,seq:run.seq,kind:intent?.kind??'release',slot:intent?.slot??null,apply:intent?.apply??null,
-      target:intent?.target??null,at:performance.now()});
+      target:intent?.target??null,holdPosition:!!intent?.holdPosition,finishGesture:!!intent?.finishGesture,at:performance.now()});
   }
   function postLiveInput(run:LiveLoopRun,intent:LiveIntent|null){
     if(run.released||run.finished)return false;

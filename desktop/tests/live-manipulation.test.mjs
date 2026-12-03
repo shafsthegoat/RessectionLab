@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Quaternion, Vector3} from 'three';
-import {defaultPivot, heldDirections, leash, microscopeBasis, millimetresPerPixel, steerGap, steerIntent, steerLimits, steerTarget, throughPivot} from '../src/live-manipulation.ts';
+import {completedDragIsCurrent, defaultPivot, heldDirections, leash, microscopeBasis, millimetresPerPixel, steerGap, steerIntent, steerLimits, steerTarget, throughPivot} from '../src/live-manipulation.ts';
 import {checkedLiveEndpoint, liveState, LIVE_LOOP_SCHEMA, needsLiveEndpointInspection} from '../src/surgical-live-loop.ts';
 
 // A microscope looking down -S at a focus 160 mm below it, image up = +A, image right = +R.
@@ -63,9 +63,25 @@ test('a steer intent carries the request, the act switch and the declared caps',
   assert.deepEqual(intent, {kind: 'steer', slot: 'right', parameters: {amplitude: 1}, speedMmPerSecond: 5, angularDegPerSecond: 30,
     target: {position: [1, 2, 3], quaternion: down}, apply: true, pivot: [0, 0, 15]});
   assert.equal('pivot' in steerIntent('left', pose([0, 0, 0]), null, false, {}), false);
+  assert.deepEqual(steerIntent('right', null, [0, 0, 15], true, {amplitude: 1}, 2),
+    {kind: 'steer', slot: 'right', parameters: {amplitude: 1}, speedMmPerSecond: 5, angularDegPerSecond: 30,
+      holdPosition: true, apply: true, gesture: 2});
   assert.deepEqual(heldDirections(new Set(['ArrowRight', 'KeyW', 'Space'])), {planar: [1, 0], axial: 1, roll: 0, act: true});
   const held = leash(pose([0, 0, 0], new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), 1).toArray()), pose([0, 0, 0], [0, 0, 0, 1]));
   assert(Math.abs(steerGap(held, pose([0, 0, 0], [0, 0, 0, 1])).deg - steerLimits.leashDeg) < 1e-6);
+});
+
+test('a completed drag cannot outlive its hand, source, camera or deadline', () => {
+  const context = JSON.stringify(['case', 'episode', 'scene', 'right']);
+  const drag = {context, delta: [-12, 0], tilt: false, projection: 'same camera', expiresAt: 1000};
+  assert(completedDragIsCurrent(drag, context, 'same camera', 999));
+  for (const other of [['case', 'episode', 'scene', 'left'], ['case', 'sibling', 'scene', 'right'],
+    ['another case', 'episode', 'scene', 'right'], ['case', 'episode', 'different scene', 'right']]) {
+    assert(!completedDragIsCurrent(drag, JSON.stringify(other), 'same camera', 999));
+  }
+  assert(!completedDragIsCurrent(drag, context, 'different camera', 999));
+  assert(!completedDragIsCurrent(drag, context, undefined, 999));
+  assert(!completedDragIsCurrent(drag, context, 'same camera', 1001));
 });
 
 test('a full inspection only recovers the committed endpoint of its original practice episode', () => {

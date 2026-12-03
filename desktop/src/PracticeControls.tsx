@@ -7,7 +7,7 @@ import {CranialPracticeTask} from './CranialPracticeTask';
 import {PracticeHoldControls} from './PracticeHoldControls';
 import {LiveManipulation} from './LiveManipulation';
 import {amount} from './SurgicalOutcomeSummary';
-import {jogPracticePose, practiceDrag, practiceJogKey, practiceWithdrawalPose} from './practice-input';
+import {jogPracticePose, practiceDrag, practiceJogKey, practiceWithdrawalAction} from './practice-input';
 
 const coordinates = (point: number[]) => point.map(n => amount(n, 2)).join(', ');
 
@@ -35,16 +35,20 @@ export function PracticeControls({c, blocked, settings, params, duration}: {
   const tiltDegrees = 2 * Math.acos(Math.min(1,Math.abs(dot))) * 180 / Math.PI;
   const proposed = actual.some((n, i) => Math.abs(n - draft.position[i]) > .0001) ||
     tiltDegrees > .01 || c.path.length > 0;
-  const withdrawal = practiceWithdrawalPose(result,c.slot) ?? (proposed ? draft : undefined);
-  const send = (operation: string, instrument?: string) => {
+  const axialWithdrawal = !!view.operativeExposureV1 && view.steppingModelV1?.revision === 2;
+  const withdrawal = practiceWithdrawalAction(result,c.slot,duration,!axialWithdrawal && proposed ? draft : undefined);
+  const proposedWithdrawal = axialWithdrawal && proposed ? practiceWithdrawalAction(result,c.slot,duration,draft) : null;
+  const exchangeBlocked = axialWithdrawal && (slot.inserted || slot.active || slot.grip.length > 0 || !!view.holds?.[c.slot]);
+  const withdrawIssue = !slot.inserted || withdrawal ? '' : axialWithdrawal
+    ? 'Release held tissue and deactivate the instrument before withdrawal.'
+    : 'Propose an exterior pose for checked withdrawal.';
+  const submit = (action: SurgicalAction) => {
     if (blocked) return;
-    const action: SurgicalAction = operation === 'exchange' ? {slot: c.slot, operation, instrument, duration} : c.action(operation, params, duration);
-    if (operation === 'withdraw') {
-      if (!withdrawal) return;
-      action.pose = withdrawal;
-    }
     setRequest({action, position:result.position, previousOutcome:result.outcome});
     void c.runPracticeAction(action);
+  };
+  const send = (operation: string, instrument?: string) => {
+    submit(operation === 'exchange' ? {slot: c.slot, operation, instrument, duration} : c.action(operation, params, duration));
   };
   function jogKey(event: KeyboardEvent<HTMLButtonElement>) {
     if (blocked || event.altKey || event.metaKey || event.ctrlKey) return;
@@ -60,7 +64,7 @@ export function PracticeControls({c, blocked, settings, params, duration}: {
       c.cancel();
     }
   }
-  const lastRequested = request?.action.path?.at(-1)?.position;
+  const lastRequested = request?.action.path?.at(-1)?.position ?? request?.action.pose?.position;
   const attempted = !!request && !!outcome && request.previousOutcome !== outcome && request.action.slot === c.slot &&
     result.position === request.position + (outcome.status === 'rejected' ? 0 : 1);
   return <section className="practice-controls" aria-label="Instrument practice" aria-busy={c.pending}
@@ -69,7 +73,8 @@ export function PracticeControls({c, blocked, settings, params, duration}: {
     {result.walkthroughCue&&<WalkthroughCue key={view.stateId} c={c} cue={result.walkthroughCue} blocked={blocked} origin={result}/>}
     <CranialPracticeTask result={result}/>
     <fieldset disabled={blocked} className="surgical-controls">
-      <label>Instrument<select aria-label="Practice instrument" value={slot.instrument} onChange={e => send('exchange', e.target.value)}>
+      <label>Instrument<select aria-label="Practice instrument" value={slot.instrument} disabled={exchangeBlocked}
+        title={exchangeBlocked ? 'Withdraw the selected instrument before exchange' : undefined} onChange={e => send('exchange', e.target.value)}>
         {view.catalog.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select></label>
       <div className="practice-tools">
@@ -84,7 +89,12 @@ export function PracticeControls({c, blocked, settings, params, duration}: {
           <button onClick={() => send('extract')}>Extract tissue</button>}
         <button onClick={() => send('inspect')}>Observe interval</button>
         <button onClick={() => send('release')}>Release tool</button>
-        <button disabled={!withdrawal} title={withdrawal ? `Check the route to ${coordinates(withdrawal.position)} mm RAS` : 'Place the instrument outside or propose an exterior tip pose first'} onClick={() => send('withdraw')}>Withdraw tool</button>
+        <button disabled={!withdrawal} title={withdrawal?.pose ? `Check the route to ${coordinates(withdrawal.pose.position)} mm RAS` :
+          withdrawal ? 'Retract along the accepted shaft and check exterior clearance' : withdrawIssue}
+          onClick={() => {
+            if (withdrawal) submit(axialWithdrawal ? withdrawal : {...c.action('withdraw', params, duration), pose: withdrawal.pose});
+          }}>Withdraw tool</button>
+        {proposedWithdrawal && <button onClick={() => submit(proposedWithdrawal)}>Withdraw to proposed pose</button>}
       </div>
     </fieldset>
     <div role="group" aria-label="Instrument control mode" className="practice-mode">
@@ -116,7 +126,7 @@ export function PracticeControls({c, blocked, settings, params, duration}: {
       </button>
 
     </fieldset>}
-    {slot.inserted&&!withdrawal&&<p className="surgical-warning">Propose an exterior pose for checked withdrawal. This hand has no recorded exterior placement.</p>}
+    {withdrawIssue&&<p className="surgical-note">{withdrawIssue}</p>}
     <div className="practice-pose" aria-live="polite">
       <p><strong>Accepted tip</strong> {coordinates(actual)} mm RAS · {slot.active ? 'active' : 'inactive'}</p>
       {proposed && <p><strong>Proposed tip</strong> {coordinates(draft.position)} mm RAS{tiltDegrees > .01 ? ' · '+amount(tiltDegrees,1)+'° from accepted' : ''} · {c.path.length ? c.path.length+' stroke points' : 'uncommitted'} <button disabled={blocked} onClick={c.cancel}>Discard</button></p>}

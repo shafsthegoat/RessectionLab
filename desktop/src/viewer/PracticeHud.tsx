@@ -42,7 +42,7 @@ export function PracticeHud({view,interaction,membrane,scenarios=[],audit=false,
       {audit&&<b>Teaching audit</b>}<span>{line.elapsed}</span><span>{line.removed}</span>{line.bloodLoss&&<span>{line.bloodLoss}</span>}
       {line.urgent&&<b data-tone={line.urgent.tone}>{line.urgent.text}</b>}
       {line.urgent?.detail&&<small data-tone={line.urgent.tone}>{line.urgent.detail}</small>}
-      {suction.map(scenario=><small key={scenario.key}>{scenario.text}</small>)}
+      {suction.map(scenario=><small key={scenario.key} title={scenario.text}>{scenario.text}</small>)}
     </summary>
     <div className="practice-hud-body">
       <strong>{status} · {hand} {active===undefined?'activation UNKNOWN':active?'active':'inactive'}</strong>

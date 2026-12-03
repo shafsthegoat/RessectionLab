@@ -8,7 +8,7 @@ import type {SurgicalPose} from './surgical-types';
 // accepted pose is what the instrument is drawn at; the request is drawn only as the proposal ghost.
 //
 // Control scheme (microscope-relative, as a surgeon's hand maps to the image at the scope):
-//   drag on the manipulation pad  the tip moves in the image plane (perpendicular to the microscope axis), 1:1 with the
+//   drag in the field or pad      the tip moves in the image plane (perpendicular to the microscope axis), 1:1 with the
 //                                 image at the tip's depth (gain = field of view at that depth / pane height)
 //   Shift-drag                    tilt: free mode turns the shaft about the tip; pivot mode is the same planar drag
 //   W / S, wheel                  advance / withdraw along the instrument's own axis
@@ -75,6 +75,19 @@ export interface SteerInput {
   seconds?: number;
 }
 
+export interface CompletedDrag {
+  delta: [number, number];
+  tilt: boolean;
+  projection: string;
+  context: string;
+  expiresAt: number;
+}
+
+/** A completed drag can rebase on a newer accepted pose in the same hand and view. */
+export function completedDragIsCurrent(drag: CompletedDrag, context: string, projection: string | undefined, now: number) {
+  return drag.context === context && drag.projection === projection && now <= drag.expiresAt;
+}
+
 /** The next requested pose: the previous request moved by this input, then held within the leash of the accepted pose. */
 export function steerTarget(request: SurgicalPose, accepted: SurgicalPose, input: SteerInput, basis: MicroscopeBasis,
   mmPerPx: number, pivot: number[] | null): SurgicalPose {
@@ -126,10 +139,11 @@ export function defaultPivot(accepted: SurgicalPose, behindMm = steerLimits.pivo
   return new Vector3(...accepted.position).addScaledVector(axisOf(new Quaternion(...accepted.quaternion).normalize()), -behindMm).toArray() as [number, number, number];
 }
 
-export function steerIntent(slot: string, request: SurgicalPose, pivot: number[] | null, apply: boolean, parameters: Record<string, number>,
+export function steerIntent(slot: string, request: SurgicalPose | null, pivot: number[] | null, apply: boolean, parameters: Record<string, number>,
   gesture?: number, kind: 'steer' | 'grip' = 'steer'): LiveIntent {
   return {kind, slot, parameters, speedMmPerSecond: steerLimits.speedMmPerSecond, angularDegPerSecond: steerLimits.angularDegPerSecond,
-    target: {position: [...request.position], quaternion: [...request.quaternion]}, apply, ...(pivot ? {pivot: [...pivot]} : {}),
+    ...(request ? {target:{position: [...request.position], quaternion: [...request.quaternion]}, ...(pivot ? {pivot: [...pivot]} : {})} :
+      {holdPosition: true}), apply,
     ...(gesture === undefined ? {} : {gesture})};
 }
 

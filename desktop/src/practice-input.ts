@@ -1,4 +1,5 @@
 import {Quaternion, Vector3} from 'three';
+import {supportsFrazierCutWallGrip} from './cusa-research.ts';
 import type {LocalTissueDeclaration, SurgicalAction, SurgicalInteraction, SurgicalPose, SurgicalResponse, SurgicalView} from './surgical-types';
 
 type Jog = {offset: [number, number, number]} | {pitch: number; yaw: number};
@@ -68,7 +69,7 @@ export const removalFieldOption = 'Sub-cell removal field (removalFieldV1)';
 /** The opt-in hydrostatic fluid law (revision 2), declared last; a legacy episode never switches law. */
 export const fluidLawOption = 'Hydrostatic fluid law (revision 2)';
 
-type CutBoundarySetupView = Pick<SurgicalView, 'removalModelV1' | 'metrics'>;
+type CutBoundarySetupView = Pick<SurgicalView, 'removalModelV1' | 'metrics'> & Parameters<typeof supportsFrazierCutWallGrip>[0];
 
 export function cutBoundarySetupIssue(view: CutBoundarySetupView) {
   if (view.removalModelV1?.model !== 'removalFieldV1' || view.removalModelV1.revision !== 1)
@@ -81,10 +82,12 @@ export function cutBoundarySetupIssue(view: CutBoundarySetupView) {
 
 export function localTissueConfigureAction(view: CutBoundarySetupView, slot: string,
   centerRasMm: LocalTissueDeclaration['centerRasMm'], cellsPerElement: LocalTissueDeclaration['cellsPerElement'],
-  cutBoundaryRequested: boolean): SurgicalAction | null {
+  cutBoundaryRequested: boolean, frazierCutWallGrip = false): SurgicalAction | null {
   if (cutBoundaryRequested && cutBoundarySetupIssue(view)) return null;
+  if (frazierCutWallGrip && (!cutBoundaryRequested || !supportsFrazierCutWallGrip(view))) return null;
   return {slot, operation: 'configure', duration: 1, tissueMechanics: {revision: 3, centerRasMm: [...centerRasMm],
-    halfWidthMm: 6, cellsPerElement, ...(cutBoundaryRequested ? {cutBoundaryRevision: 1 as const} : {})}};
+    halfWidthMm: 6, cellsPerElement, ...(cutBoundaryRequested ? {cutBoundaryRevision: 1 as const} : {}),
+    ...(frazierCutWallGrip ? {frazierContactRevision: 1 as const} : {})}};
 }
 
 /** The child's first recorded actions are the declared models, when requested: the stepping law, then the removal
@@ -177,6 +180,23 @@ export function practiceWithdrawalPose(result: SurgicalResponse, hand: string): 
       return;
     }
   }
+}
+
+export function practiceWithdrawalAction(result: SurgicalResponse, hand: string, duration: number,
+  explicitPose?: SurgicalPose): SurgicalAction | null {
+  const view = result.view, slot = view.slots[hand];
+  if (!slot) return null;
+  const action = {slot: hand, operation: 'withdraw', duration};
+  if (view.operativeExposureV1 && view.steppingModelV1?.revision === 2) {
+    if (!slot.inserted || slot.active || slot.grip.length || view.holds?.[hand] ||
+      Object.values(view.operativeExposureV1.bodies).some(body => body.heldBy === hand) ||
+      view.operativeExposureV1.objects?.some(object => object.heldBy === hand)) return null;
+    // The ordinary pathless engine withdrawal retracts along the accepted shaft
+    // and checks the complete instrument at the declared exterior.
+    return explicitPose ? {...action, pose: explicitPose} : action;
+  }
+  const pose = practiceWithdrawalPose(result, hand) ?? explicitPose;
+  return pose ? {...action, pose} : null;
 }
 
 export type PracticeHoldKind = 'advance' | 'retract' | 'apply';

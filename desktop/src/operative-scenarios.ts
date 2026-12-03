@@ -158,11 +158,12 @@ function portFlow(ports:readonly {modeledFlowMm3PerSecond:number|null}[]) {
 export function scenarioReadout(view:SurgicalView|null|undefined,proximity?:TipProximity|null,audit=false):ScenarioLine[] {
   if(!view)return [];
   const lines:ScenarioLine[]=[];
+  const cutWallGrip=view.physics?.brain?.declaration?.frazierContactRevision===1;
   for(const [hand,grip] of Object.entries(currentObservation(view)?.suctionGrip??{})){
     const release=grip.release;
     const status=grip.engaged?'grip engaged at this state':release?
       `${suctionReleaseText[release.reason]} · action ${release.actionNumber} at ${release.elapsedSeconds.toFixed(1)} s`:'no grip at this state';
-    lines.push({key:`suction-grip-${hand}`,tone:'suction',text:`Simulated ${hand} suction · ${status}`});
+    lines.push({key:`suction-grip-${hand}`,tone:'suction',text:`Simulated ${hand} ${cutWallGrip?'cut-wall ':''}suction · ${status}${cutWallGrip?' · grip requires supported, edited tissue':''}`});
   }
   const shift=audit?brainShiftSummary(view.brainShiftV1 as BrainShiftViewV1|undefined):null;
   if(shift)lines.push({key:'shift',tone:'scenario',text:shift.started?

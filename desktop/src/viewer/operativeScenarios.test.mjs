@@ -403,6 +403,11 @@ test('suction grip feedback uses only the displayed operator observation and dis
   assert.equal(line({engaged:false,release:{reason:'support-removed',actionNumber:358,elapsedSeconds:342.1}}).text,
     'Simulated left suction · grip released after supporting tissue was removed · action 358 at 342.1 s');
   assert.equal(line({engaged:false}).text,'Simulated left suction · no grip at this state');
+  const cutWall={...view,physics:{brain:{declaration:{frazierContactRevision:1}}}};
+  const cutWallLines=scenarioReadout({...cutWall,operatorObservationV1:{...operatorObservationV1,suctionGrip:{left:{engaged:false}}}});
+  assert.equal(cutWallLines.find(item=>item.tone==='suction').text,
+    'Simulated left cut-wall suction · no grip at this state · grip requires supported, edited tissue');
+  assert.equal(scenarioReadout(cutWall).find(item=>item.tone==='suction'),undefined);
 });
 
 test('teaching contours and probe tags disappear when returning to operator view while brain deformation persists',async()=>{
