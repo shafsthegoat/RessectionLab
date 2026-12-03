@@ -122,17 +122,41 @@ def test_hex_strain_keeps_replaced_numerical_checks_in_guard(name, monkeypatch):
     assert len(calls) == 1
 
 
-def test_maxwell_strain_memory_uses_world_period():
+def test_maxwell_branch_relaxes_the_reaction_force_between_its_elastic_limits():
+    # Uniaxial step compression of one free-sided element: symmetry planes x=0, y=0, z=0,
+    # top face prescribed. The reaction must start at the instantaneous (mu + mu1) elastic
+    # value, decay monotonically with the world period and settle at the equilibrium value.
     ref = hex_model.reference_element(np.eye(3))
     rest = hex_model.CORNERS.astype(float)
-    model = hex_model.GridModel(ref, rest, [list(range(8))], [.001], [.025], [.0005], .25, np.ones(8, bool))
+    fixed = np.zeros((8, 3), bool)
+    fixed[:, 0] = rest[:, 0] == 0.; fixed[:, 1] = rest[:, 1] == 0.; fixed[:, 2] = True
+    top = rest[:, 2] == 1.
+    u0 = np.zeros((8, 3)); u0[top, 2] = -.01
+    u0 = u0.ravel()
+    eye = np.eye(3)[None, :, :]
+    mu, mu1, kappa = .001, .0005, .025
+
+    def elastic_reaction(shear):
+        model = hex_model.GridModel(ref, rest, [list(range(8))], [shear], [kappa], fixed=fixed)
+        u, _, _ = hex_model.Solver(model).solve(eye, model.mu, model.kappa, np.zeros(24), u0)
+        return model.apply(u, eye, model.mu, model.kappa).reshape(8, 3)[top, 2].sum()
+
+    instantaneous, relaxed = elastic_reaction(mu + mu1), elastic_reaction(mu)
+    model = hex_model.GridModel(ref, rest, [list(range(8))], [mu], [kappa], [mu1], .25, fixed)
     solver = hex_model.Solver(model)
-    u = (.03 * (rest - .5)).ravel()
-    z = np.zeros((1, 8, 3))
-    expected = model.corotated(u, np.eye(3)[None, :, :])
-    for periods in (1, 2, 3):
-        _, z, _ = hex_model.step(model, solver, u, z, np.zeros_like(u), .05, rot=np.eye(3)[None, :, :])
-        np.testing.assert_allclose(z, expected * (1. - (.25 / .30) ** periods))
+    u, z, forces = u0.copy(), np.zeros((1, 8, 3)), []
+    for h in [1e-6] + [.05] * 80:
+        gamma = .25 / (.25 + h)
+        load = gamma * model.memory_load(z, eye)
+        u, z, _ = hex_model.step(model, solver, u, z, np.zeros(24), h, rot=eye)
+        coefficient, _ = model.coefficients(gamma)
+        forces.append((model.apply(u, eye, coefficient, model.kappa) - load).reshape(8, 3)[top, 2].sum())
+    # Uniaxial stress on a unit cube: force = E * strain, E = 9 K G / (3 K + G).
+    np.testing.assert_allclose([instantaneous, relaxed],
+                               [-.01 * 9 * kappa * g / (3 * kappa + g) for g in (mu + mu1, mu)], rtol=1e-9)
+    np.testing.assert_allclose(forces[0], instantaneous, rtol=1e-4)
+    np.testing.assert_allclose(forces[-1], relaxed, rtol=1e-4)
+    assert np.all(np.diff(forces) > 0.)
 
 
 def test_subcell_faces_separate_even_if_both_source_owners_survive():
