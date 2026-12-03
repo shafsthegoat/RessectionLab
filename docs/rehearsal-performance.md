@@ -2333,6 +2333,23 @@ in `RESECTIONLAB_REFERENCE_PATHS` to restore the original operations.
 `active-contact-throughput/hex-publication/` in the same archive contains
 the four-arm timings, source hashes and replay driver.
 
+The Hex8 admissibility check uses a Frobenius bound on the displacement gradient
+to certify batches safely inside the original volume and strain limits. It leaves
+a numerical margin to each limit and uses the original determinant and singular
+value tests whenever the bound is inconclusive. Both successful paths continue
+through the obstacle check. Set `RESECTIONLAB_REFERENCE_PATHS=hex-admissible-strain` to use
+the original numerical checks throughout.
+
+On `a45be4fb`, the 26 admissibility checks in each registered stroke took about
+63 ms under the original path and 13 ms with the bound. Four warm alternating
+pairs measured whole-engine medians of 1.20 to 1.10 s for local wetting and 1.22
+to 1.14 s for hydrostatic revision 2. The guard profile isolates about 51 ms of
+savings per stroke. Both strokes reproduced all 32 tick IDs. The 18-action
+local-wetting replay matched all 364 ticks, all 269 guard decisions, and every
+obstacle query. It certified 253 batches and used the original numerical checks
+for all 16 loaded-grip batches. The replay and boundary tests are in
+`active-contact-throughput/hex-admissibility/certificate/` in the same archive.
+
 #### Memory during a registered CUSA hold
 
 The sidecar used to retain every committed engine object until the operator released the control.

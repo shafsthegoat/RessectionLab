@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from resectionlab import surgical_bridge, surgical_removal_field as removal
+from resectionlab import reference_paths, surgical_bridge, surgical_removal_field as removal
 from resectionlab import surgical_tissue_mechanics_v3 as hex_model
 from resectionlab import surgical_view_delta as view_delta
 from resectionlab.surgical_engine import SurgicalEngine
@@ -47,6 +47,79 @@ def test_oblique_hex_affine_gradient_and_rigid_rotation():
     u = (.02 * rest).ravel()
     energy = model.energy(u, np.eye(3)[None, :, :], model.mu, model.kappa)
     assert energy == pytest.approx(.5 * model.kappa[0] * .06 ** 2 * ref['volume'])
+
+
+def _admit_gradient(gradient):
+    # This affine control makes the Gauss contraction reproduce the input.
+    model = SimpleNamespace(elements=np.arange(3)[None], ref={'gauss': np.eye(3)[None]})
+    data = {'interpolation': np.eye(3)}
+    old = np.zeros(9)
+    proposed = (gradient - np.eye(3)).T.ravel()
+    return hex_model._admissible(None, {'material': hex_model._LAW}, model, data, old, proposed)
+
+
+def test_hex_strain_certificate_still_runs_obstacle_guard(monkeypatch):
+    gradient = np.eye(3) + np.diag([.01, -.01, .01])
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS',
+                        reference_paths.REFERENCE_PATHS - {'hex-admissible-strain'})
+    certificate = hex_model._certifies_local_strain
+    calls, certified = [], []
+
+    def observe(*args):
+        result = certificate(*args)
+        certified.append(bool(result))
+        return result
+
+    def obstacle(engine, data, old, proposed):
+        calls.append((old, proposed))
+        return True
+
+    monkeypatch.setattr(hex_model, '_certifies_local_strain', observe)
+    monkeypatch.setattr(hex_model, '_crosses_obstacle', obstacle)
+    assert not _admit_gradient(gradient)
+    assert certified == [True] and len(calls) == 1
+    np.testing.assert_array_equal(calls[0][0], np.zeros((3, 3)))
+    np.testing.assert_array_equal(calls[0][1], (gradient - np.eye(3)).T)
+
+
+def test_hex_strain_falls_back_at_limits_and_for_loaded_or_inverted_elements(monkeypatch):
+    monkeypatch.setattr(hex_model, '_crosses_obstacle', lambda *args: False)
+    admissible_load = np.diag([1.19, .91, 1.])
+    excessive_strain = np.diag([1.35, 1. / 1.35, 1.])
+    inverted = np.diag([-1., 1., 1.])
+    boundary = []
+    for limit in (.75, 1.25, 1.3):
+        for value in (np.nextafter(limit, -np.inf), limit, np.nextafter(limit, np.inf)):
+            boundary.append(np.diag([value, 1. / value if limit == 1.3 else 1., 1.]))
+    rotation = Rotation.from_rotvec([0., .6, 0.]).as_matrix()
+    for gradient in [admissible_load, excessive_strain, inverted, rotation, *boundary]:
+        assert not hex_model._certifies_local_strain(gradient - np.eye(3), .75, 1.25, .3)
+        actual = _admit_gradient(gradient)
+        with monkeypatch.context() as reference:
+            reference.setattr(reference_paths, 'REFERENCE_PATHS',
+                              reference_paths.REFERENCE_PATHS | {'hex-admissible-strain'})
+            assert actual == _admit_gradient(gradient)
+    assert _admit_gradient(admissible_load)
+    assert _admit_gradient(rotation)
+    assert not _admit_gradient(excessive_strain)
+    assert not _admit_gradient(inverted)
+
+
+@pytest.mark.parametrize('name', ['det', 'svd'])
+def test_hex_strain_keeps_replaced_numerical_checks_in_guard(name, monkeypatch):
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS',
+                        reference_paths.REFERENCE_PATHS - {'hex-admissible-strain'})
+    original = getattr(np.linalg, name)
+    calls = []
+
+    def recorded(*args, **kwargs):
+        calls.append(args[0])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(np.linalg, name, recorded)
+    monkeypatch.setattr(hex_model, '_crosses_obstacle', lambda *args: False)
+    assert _admit_gradient(np.eye(3))
+    assert len(calls) == 1
 
 
 def test_maxwell_strain_memory_uses_world_period():

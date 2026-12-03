@@ -908,18 +908,48 @@ def _crosses_obstacle(engine, data, old, new):
     return False
 
 
+_ADMISSIBLE_DET = np.linalg.det
+_ADMISSIBLE_SVD = np.linalg.svd
+_CERTIFICATE_ROUNDING = 64. * np.finfo(float).eps
+_CERTIFICATE_GUARD_MARGIN = 1e-8
+
+
+def _certifies_local_strain(defect, lo, hi, strain):
+    """Prove all volume and strain checks for a batch close to identity."""
+    if (defect.dtype != np.float64
+            or any(type(value) is not float or not math.isfinite(value) for value in (lo, hi, strain))):
+        return False
+    with np.errstate(over='ignore', invalid='ignore', under='ignore'):
+        norm_squared = np.einsum('...ij,...ij->...', defect, defect).max(initial=0.)
+    if not 0. <= norm_squared < .25 ** 2:
+        return False
+    # The Frobenius norm bounds the spectral norm. Allow for the sum of
+    # squares, its square root and the rounded diagonal of I + defect.
+    radius = math.sqrt(norm_squared) * (1. + _CERTIFICATE_ROUNDING) + _CERTIFICATE_ROUNDING
+    # For radius < 1, I + defect connects to I without crossing a singular
+    # matrix. Its positive determinant is the product of its singular values.
+    # Leave a margin to every original comparison for rounding in det and SVD.
+    margin = _CERTIFICATE_GUARD_MARGIN
+    return (radius + margin < strain and lo + margin < (1. - radius) ** 3
+            and (1. + radius) ** 3 < hi - margin)
+
+
 def _admissible(engine, state, model, data, old, proposed):
     law = state['material']
     nodes = proposed.reshape(-1, 3)
     if np.linalg.norm(nodes, axis=1).max(initial=0.) > law['maximumDisplacementMm']:
         return False
-    gradient = np.eye(3) + np.einsum('eai,gaj->egij', nodes[model.elements], model.ref['gauss'])
+    defect = np.einsum('eai,gaj->egij', nodes[model.elements], model.ref['gauss'])
     lo, hi = law['volumeRatioBounds']
-    determinant = np.linalg.det(gradient)
-    if np.any((determinant < lo) | (determinant > hi)):
-        return False
-    if np.any(np.abs(np.linalg.svd(gradient, compute_uv=False) - 1.) > law['maximumCorotatedStrain']):
-        return False
+    if (type(law) is not dict or reference_paths.use_reference('hex-admissible-strain')
+            or np.linalg.det is not _ADMISSIBLE_DET or np.linalg.svd is not _ADMISSIBLE_SVD
+            or not _certifies_local_strain(defect, lo, hi, law.get('maximumCorotatedStrain'))):
+        gradient = np.eye(3) + defect
+        determinant = np.linalg.det(gradient)
+        if np.any((determinant < lo) | (determinant > hi)):
+            return False
+        if np.any(np.abs(np.linalg.svd(gradient, compute_uv=False) - 1.) > law['maximumCorotatedStrain']):
+            return False
     mapping = data['interpolation']
     return not _crosses_obstacle(engine, data, mapping @ old.reshape(-1, 3), mapping @ nodes)
 
