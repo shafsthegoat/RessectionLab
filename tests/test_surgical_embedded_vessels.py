@@ -174,3 +174,132 @@ def test_support_loss_releases_the_span_and_in_situ_state_is_at_rest():
     moved = np.linalg.norm(out['d'], axis=1)
     assert moved[9:17].max() > 3 * moved[:5].max()
     assert moved[9:17].max() > .1  # the pre-tensioned curved span pulls toward its chord, dragging the soft host
+
+
+# --------------------------------------------------------------------------- engine coupling (generated scene)
+
+import json
+
+from resectionlab import surgical_tissue_mechanics_v4 as hex4
+from resectionlab import surgical_vascular_graph as graph
+from resectionlab import surgical_vessel_bleeding as bleeding
+from resectionlab import surgical_vessel_lumen as lumen
+from resectionlab.surgical_engine import SurgicalEngine
+from resectionlab.surgical_physics_v2 import default_profile
+from resectionlab.surgical_scene import SurgicalScene
+from scripts.prepare_host_vessel_lumens import RESEARCH_GRADIENT, assumed_hydraulics
+
+Q = [0., 0., 0., 1.]
+
+
+def pose(position):
+    return {'position': [float(v) for v in position], 'quaternion': Q}
+
+
+def vessel_scene():
+    from resectionlab import surgical_suction_traction as st
+    labels = np.zeros((24, 20, 16), np.uint16)
+    labels[:, :, 8:] = 1
+    labels[1:23, 12, 10] = 3
+    regions = [{'id': 1, 'name': 'Cerebral cortex', 'material': 'soft_tissue'},
+               {'id': 3, 'name': 'Vessel (generated)', 'material': 'vessel'}]
+    shape = labels.shape
+
+    def cell(x):
+        return int(np.ravel_multi_index((x, 12, 10), shape))
+
+    wall = list(range(1, 23))
+    row = {'id': 'path-0', 'sourcePathIndex': 0, 'pointsRasMm': [[float(x), 12., 10.] for x in (1, 6, 12, 17, 22)],
+           'lumenRadiiMm': [.45] * 5, 'wallThicknessMm': .15, 'kind': 'unknown',
+           'wallOwnerCells': [cell(x) for x in wall], 'sourceCells': [cell(x) for x in (1, 6, 12, 17, 22)],
+           'flowEdgeId': None, 'hydraulicArcMm': None}
+    properties = {'tissuePhysicsV2': default_profile(), st.PROPERTY: {'schema': st.SCHEMA}}
+    base = SurgicalScene(labels, np.eye(4), regions, {'caseId': 'generated-embedded-vessel'}, properties)
+    properties[graph.PROPERTY] = assumed_hydraulics(base, row, [cell(12), cell(13)], [6., 15.], RESEARCH_GRADIENT)
+    properties[lumen.PROPERTY] = {'schema': lumen.SCHEMA,
+        'source': {'assetSha256': '1' * 64, 'centrelineSha256': '2' * 64, 'calibreBasis': 'Generated round conduit',
+                   'wallBasis': 'Generated wall test thickness'},
+        'coverage': {'sourcePaths': 1, 'boundPaths': 1, 'excludedPaths': 0}, 'segments': [row]}
+    return SurgicalScene(labels, np.eye(4), regions, base.source, properties)
+
+
+def declare(engine, *, embedded=True, half_width=6.):
+    action = {'slot': 'left', 'operation': 'configure', 'clockRevision': 1, 'steppingRevision': 2, 'worldClockHz': 40,
+              'tissueMechanics': hex4.default_declaration((12., 12., 10.), half_width_mm=half_width, cells_per_element=2)}
+    result = engine.step(action)
+    assert result['status'] == 'accepted', result['reason']
+    if embedded:
+        result = engine.step({'slot': 'left', 'operation': 'configure',
+                              'embeddedVessels': ev.default_declaration(['path-0'])})
+        assert result['status'] == 'accepted', result['reason']
+    return result
+
+
+def grip_and_pull(dz):
+    return [{'slot': 'right', 'operation': 'exchange', 'instrument': 'frazier_suction', 'duration': .1},
+            {'slot': 'right', 'operation': 'place', 'duration': .1, 'pose': pose([12, 14, 3])},
+            {'slot': 'right', 'operation': 'activate', 'duration': .1},
+            {'slot': 'right', 'operation': 'move', 'duration': .5, 'pose': pose([12, 14, 6.6])},
+            {'slot': 'right', 'operation': 'move', 'duration': .5, 'pose': pose([12, 14, 6.6 - dz])}]
+
+
+def run(engine, actions):
+    results = [engine.step(a) for a in actions]
+    assert all(r['status'] == 'accepted' for r in results), [r.get('reason') for r in results]
+    return results
+
+
+def test_embedded_vessel_declaration_is_opt_in_and_requires_revision4():
+    engine = SurgicalEngine(vessel_scene())
+    result = engine.step({'slot': 'left', 'operation': 'configure', 'embeddedVessels': ev.default_declaration(['path-0'])})
+    assert result['status'] == 'rejected' and 'REVISION_4' in result['reason']
+    declare(engine, embedded=False)
+    bad = engine.step({'slot': 'left', 'operation': 'configure', 'embeddedVessels': ev.default_declaration(['nope'])})
+    assert bad['status'] == 'rejected'
+    result = engine.step({'slot': 'left', 'operation': 'configure', 'embeddedVessels': ev.default_declaration(['path-0'])})
+    event, = [e for e in result['events'] if e['kind'] == 'embedded_vessels_enabled']
+    assert event['paths']['path-0']['nodes'] > 20
+
+
+def test_embedded_vessel_moves_with_tissue_carries_tension_and_replays():
+    engine = SurgicalEngine(vessel_scene())
+    declare(engine)
+    run(engine, grip_and_pull(.5))
+    tick = engine.state[ev.FIELD]['lastTick']['path-0']
+    assert tick['tiedNodes'] > 10 and tick['maxTieForceN'] > 0.
+    assert tick['maxDisplacementMm'] > 1e-3
+    view = lumen.view(engine)['segments'][0]
+    moved = np.linalg.norm(np.subtract(view['pointsRasMm'], engine.scene._vessel_lumen_sections[0].points), axis=1)
+    assert moved.max() > 1e-3  # the lumen geometry reads the rod nodes
+    identity = engine.state_id
+    restored = SurgicalEngine.restore(engine.scene, json.loads(json.dumps(engine.snapshot())))
+    assert restored.state_id == identity
+    replayed = SurgicalEngine(engine.scene)
+    run(replayed, engine.actions)
+    assert replayed.state_id == identity
+
+
+def test_removed_host_releases_ties_and_a_breach_reaches_flow_and_blood():
+    engine = SurgicalEngine(vessel_scene())
+    declare(engine)
+    run(engine, [{'slot': 'left', 'operation': 'inspect', 'duration': .1}])
+    assert engine.state[ev.FIELD]['lastTick']['path-0']['unsupportedNodes'] == 0
+    shape = engine.scene.shape
+    host = [int(np.ravel_multi_index((x, y, z), shape)) for x in range(8, 16) for y in range(10, 15)
+            for z in range(8, 13) if engine.scene.labels[x, y, z] == 1]
+    engine.state['removed'] = sorted(set(engine.state['removed']) | set(host))
+    run(engine, [{'slot': 'left', 'operation': 'inspect', 'duration': .1}])
+    tick = engine.state[ev.FIELD]['lastTick']['path-0']
+    assert tick['unsupportedNodes'] >= 10 and tick['tiedNodes'] > 0
+    flow_before = engine.state['vascularGraphV1']['edgeFlowMm3PerSecond']['path-0']
+    geometry = ev._geometry(engine)['path-0']
+    x = geometry.rod.rest + np.asarray(engine.state[ev.FIELD]['paths']['path-0']['displacement'])
+    opened = ev._lateral_breach(engine, geometry.section, 10.5, x, geometry, 19, None)
+    assert opened['flowStatus'] == 'assumed-research'
+    assert 'path-0' in engine.state[lumen.PROPERTY]['lateralBreaches']
+    run(engine, [{'slot': 'left', 'operation': 'inspect', 'duration': .5}])
+    port = engine.state['vascularGraphV1']['ports']['vascular:path-0:lateral']
+    assert port['generatedMm3'] > 0.
+    assert engine.state['vascularGraphV1']['edgeFlowMm3PerSecond']['path-0'] != flow_before
+    source = next(s for s in engine.state['sources'] if s['id'] == 'vascular:path-0:lateral')
+    assert source['emittedMm3'] > 0.

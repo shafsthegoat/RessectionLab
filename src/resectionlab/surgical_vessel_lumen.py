@@ -239,6 +239,9 @@ def _positions(engine, section, *, motion=None):
     if motion is None:
         from .surgical_brain_shift import active_map
         motion = active_map(engine), engine.state.get('deformation', {})
+    embedded = engine.state.get('embeddedVesselsV1')
+    if embedded is not None and section.row['id'] in embedded['paths']:
+        return _embedded_positions(engine, section, motion)
     shift, local = motion
     endpoints = engine.scene._vessel_lumen_end_owners
     key = section.row['id']
@@ -251,6 +254,30 @@ def _positions(engine, section, *, motion=None):
     displacements += np.asarray([local.get(str(c), (0., 0., 0.)) for c in cells])
     # Unbound samples inherit only the local displacement interpolation of this
     # same continuous fitted path, never a link to a nearby separate vessel.
+    return section.points + np.column_stack([np.interp(np.arange(len(section.points)), indices, values)
+                                               for values in displacements.T])
+
+
+def _embedded_positions(engine, section, motion):
+    """An embedded rod (embeddedVesselRevision 1) carries its own local motion inside its arc."""
+    from .surgical_embedded_vessels import node_displacement_at
+    shift, local = motion
+    base = _legacy_positions(engine, section, shift, local)
+    scenario = _legacy_positions(engine, section, shift, {})
+    rod, inside = node_displacement_at(engine, section.row['id'], _axial_stations(section.points))
+    return np.where(inside[:, None], scenario + rod, base)
+
+
+def _legacy_positions(engine, section, shift, local):
+    endpoints = engine.scene._vessel_lumen_end_owners
+    key = section.row['id']
+    samples = [endpoints.get((key, i), c) for i, c in enumerate(section.samples)]
+    present = [(i, c) for i, c in enumerate(samples) if c is not None]
+    if not present or shift is None and not local:
+        return section.points
+    indices, cells = zip(*present)
+    displacements = shift.displacement_mm(cells) if shift is not None else np.zeros((len(cells), 3))
+    displacements += np.asarray([local.get(str(c), (0., 0., 0.)) for c in cells])
     return section.points + np.column_stack([np.interp(np.arange(len(section.points)), indices, values)
                                                for values in displacements.T])
 

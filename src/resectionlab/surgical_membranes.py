@@ -360,3 +360,214 @@ def linearise(membrane, x):
     """Seam form at the lagged positions ``x``: (PSD tangent 3n x 3n, internal force 3n)."""
     _, grad, k9, kb = membrane.internal(np.asarray(x, float))
     return membrane.tangent(k9, kb, projected=True), grad.ravel()
+
+
+
+# --------------------------------------------------------------------------- engine coupling: arachnoid
+#
+# The physical arachnoid record (``membranes`` configure field, revision 1):
+# the registered source pial triangles within ``radiusMm`` of a centre, as a
+# thin tensioned sheet whose every interior node is tied by a trabecular
+# penalty tie to the host continuum 0.5 mm beneath it (the pia is bonded to
+# the cortex; the ties span the subarachnoid space). Nodes on the patch rim are
+# held (the sheet continues beyond). The display surface of
+# ``surgical_source_surfaces._arachnoid`` stays the visual; this record carries
+# the mechanics and the opening state. Opening (``cut``) deletes the triangles
+# a cut path crosses, together with the ties of nodes left without a triangle,
+# and releases tension. Dura is not coupled here yet (see the limits in
+# docs/surgical-physics-v2.md).
+
+TIE_DEPTH_MM = .5
+REGULARISATION_N_PER_MM = 1e-6
+TANGENT_REFRESH_MM = .05
+
+
+def default_declaration(center_ras_mm, radius_mm=4.):
+    return {'revision': REVISION, 'arachnoid': {'centerRasMm': [float(v) for v in center_ras_mm],
+                                                'radiusMm': float(radius_mm)}}
+
+
+def configure(engine, payload):
+    """Engine declaration of ``membraneRevision`` 1 (the ``membranes`` configure field)."""
+    from . import surgical_tissue_mechanics_v4 as hex4
+    from . import surgical_mechanics_coupling as seam
+    from . import surgical_pial_boundary as pial
+
+    if FIELD in engine.state:
+        raise ValueError('MEMBRANES_ALREADY_CONFIGURED')
+    if not hex4.enabled(engine):
+        raise ValueError('MEMBRANES_REQUIRE_TISSUE_MECHANICS_REVISION_4')
+    if pial.PROPERTY not in engine.scene.properties:
+        raise ValueError('MEMBRANES_REQUIRE_SOURCE_PIAL_BOUNDARY')
+    arachnoid = payload.get('arachnoid') if type(payload) is dict else None
+    if (type(payload) is not dict or set(payload) != {'revision', 'arachnoid'} or payload['revision'] != REVISION
+            or type(arachnoid) is not dict or set(arachnoid) != {'centerRasMm', 'radiusMm'}
+            or type(arachnoid['centerRasMm']) is not list or len(arachnoid['centerRasMm']) != 3
+            or any(type(v) not in (int, float) or not np.isfinite(v) for v in arachnoid['centerRasMm'])
+            or type(arachnoid['radiusMm']) not in (int, float) or not 1. <= arachnoid['radiusMm'] <= 10.):
+        raise ValueError('INVALID_MEMBRANES_DECLARATION')
+    engine.state[FIELD] = {'schema': SCHEMA, 'declaration': {'revision': REVISION, 'arachnoid': {
+        'centerRasMm': [float(v) for v in arachnoid['centerRasMm']], 'radiusMm': float(arachnoid['radiusMm'])}},
+        'arachnoid': {'displacement': None, 'tangentAtMm': None, 'openedTriangles': [], 'lastTick': None}}
+    geometry = _arachnoid_geometry(engine)
+    if len(geometry.membrane.triangles) < 4:
+        del engine.state[FIELD]
+        raise ValueError('MEMBRANES_NO_PIAL_SURFACE_AT_CENTRE')
+    engine.state[FIELD]['arachnoid']['displacement'] = [[0., 0., 0.]] * geometry.membrane.n
+    seam.declare(engine, FIELD, __name__)
+    return {'kind': 'membranes_enabled', 'revision': REVISION,
+            'arachnoid': {'nodes': geometry.membrane.n, 'triangles': len(geometry.membrane.triangles),
+                          'heldNodes': int(geometry.held.sum())}}
+
+
+class _ArachnoidGeometry:
+    def __init__(self, engine, declaration):
+        arrays = engine.scene._source_pial_arrays
+        positions = np.asarray(arrays[0], float)
+        triangles = np.asarray(arrays[1], np.int64)
+        centre = np.asarray(declaration['centerRasMm'], float)
+        radius = declaration['radiusMm']
+        near = np.linalg.norm(positions - centre, axis=1) <= radius
+        keep = near[triangles].all(axis=1)
+        used = np.unique(triangles[keep])
+        index = np.full(len(positions), -1, np.int64)
+        index[used] = np.arange(len(used))
+        self.rest = positions[used]
+        tris = index[triangles[keep]]
+        m = MATERIAL['arachnoid']
+        self.membrane = Membrane(self.rest, tris, young=m['youngModulusMPa'], nu=m['poissonRatio'],
+                                 thickness=m['thicknessMm'], prestretch=m['inSituPrestretch'])
+        self.support = self.membrane.internal(self.rest)[1]
+        normals = np.zeros_like(self.rest)
+        p = self.rest[tris]
+        face = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+        area = np.zeros(len(self.rest))
+        for k in range(3):
+            np.add.at(normals, tris[:, k], face)
+            np.add.at(area, tris[:, k], np.linalg.norm(face, axis=1) / 6.)
+        self.normals = normals / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)[:, None]
+        self.area = area
+        self.held = np.zeros(len(self.rest), bool)
+        self.held[np.unique(self.membrane.boundary_edges)] = True
+        per_area = m['trabecularTractionModulusKPa'] * 1e-3 / m['subarachnoidGapMm']
+        self.tie_stiffness = per_area * area
+
+
+def _arachnoid_geometry(engine):
+    state = engine.state[FIELD]
+    key = (id(engine.scene), repr(state['declaration']))
+    cached = engine.__dict__.get('_membrane_geometry')
+    if cached is not None and cached[0] == key:
+        geometry = cached[1]
+    else:
+        geometry = _ArachnoidGeometry(engine, state['declaration']['arachnoid'])
+        engine._membrane_geometry = key, geometry
+    opened = state['arachnoid']['openedTriangles']
+    geometry.membrane.alive[:] = True
+    if opened:
+        geometry.membrane.alive[np.asarray(opened, np.int64)] = False
+    return geometry
+
+
+def _tie_points(geometry, membrane_normals_sign=1.):
+    """Host points: the pia beneath each node, ``TIE_DEPTH_MM`` against the outward surface normal."""
+    return geometry.rest - TIE_DEPTH_MM * geometry.normals * membrane_normals_sign
+
+
+def _outward_sign(engine, geometry):
+    """+1 if the stored triangle normals point out of the brain (away from host tissue)."""
+    probe = geometry.rest + TIE_DEPTH_MM * geometry.normals
+    index = np.rint(probe @ engine.scene.inverse[:3, :3].T + engine.scene.inverse[:3, 3]).astype(np.int64)
+    index = np.clip(index, 0, np.asarray(engine.scene.shape) - 1)
+    labels = engine.scene.labels[tuple(index.T)]
+    soft = np.isin(labels, [label for label, r in engine.by_label.items() if r['material'] in ('soft_tissue', 'tumor')])
+    return -1. if soft.mean() > .5 else 1.
+
+
+def mechanics_block(engine, host):
+    from . import surgical_mechanics_coupling as seam
+
+    state = engine.state[FIELD]['arachnoid']
+    geometry = _arachnoid_geometry(engine)
+    membrane = geometry.membrane
+    d = np.asarray(state['displacement'], float)
+    at = d if state['tangentAtMm'] is None else np.asarray(state['tangentAtMm'], float)
+    k = linearise(membrane, membrane.rest + at)[0]
+    f_int = membrane.internal(membrane.rest + d)[1].ravel()
+    used = np.zeros(membrane.n, bool)
+    used[membrane.triangles[membrane.alive].ravel()] = True
+    sign = _outward_sign(engine, geometry)
+    points = _tie_points(geometry, sign)
+    ids, weights = host.locate(points)
+    rows = host.element_rows(ids)
+    located = rows >= 0
+    rotation = np.broadcast_to(np.eye(3), (membrane.n, 3, 3)).copy()
+    if host.element_rotation is not None:
+        rotation[located] = host.element_rotation[rows[located]]
+    alive_support = membrane.internal(membrane.rest)[1]  # in-situ support of the surviving sheet
+    support = np.where(used[:, None], np.einsum('nij,nj->ni', rotation, alive_support), 0.)
+    held = geometry.held | ~used
+    load = support.ravel() + k @ d.ravel() - f_int
+    k = k + REGULARISATION_N_PER_MM * sparse.identity(3 * membrane.n, format='csr')
+    load = load + REGULARISATION_N_PER_MM * d.ravel()
+    ties = [seam.Tie(int(node), int(ids[node]), tuple(float(w) for w in weights[node]),
+                     float(geometry.tie_stiffness[node]), True, f'arachnoid:{int(node)}')
+            for node in np.flatnonzero(located & ~held & (geometry.tie_stiffness > 0.))]
+    return seam.Block(membrane.rest.copy(), d, k.tocsr(), load, ties, held)
+
+
+def mechanics_commit(engine, host, block, displacement, report):
+    state = engine.state[FIELD]['arachnoid']
+    geometry = _arachnoid_geometry(engine)
+    membrane = geometry.membrane
+    d = np.asarray(displacement, float)
+    state['displacement'] = d.tolist()
+    at = None if state['tangentAtMm'] is None else np.asarray(state['tangentAtMm'], float)
+    if at is None or np.abs(d - at).max() > TANGENT_REFRESH_MM:
+        state['tangentAtMm'] = d.tolist()
+    x = membrane.rest + d
+    tension = membrane.tension(x)
+    alive = membrane.alive
+    forces = np.array([e['forceN'] for e in report['ties'] if e['status'] == 'tied']).reshape(-1, 3)
+    state['lastTick'] = {'aliveTriangles': int(alive.sum()), 'openedTriangles': len(state['openedTriangles']),
+                         'tiedNodes': int(len(forces)),
+                         'maxTieForceN': float(np.linalg.norm(forces, axis=1).max(initial=0.)),
+                         'meanTensionNPerMm': float(tension[alive].mean()) if alive.any() else 0.,
+                         'elasticEnergyNmm': float(membrane.element_energy(x).sum()),
+                         'maxDisplacementMm': float(np.linalg.norm(d, axis=1).max(initial=0.))}
+
+
+def cut(engine, start_ras, end_ras, width_mm=.3):
+    """Sharp dissection of the arachnoid along a segment: delete the triangles it crosses (opening state)."""
+    state = engine.state[FIELD]['arachnoid']
+    geometry = _arachnoid_geometry(engine)
+    membrane = geometry.membrane
+    a = np.asarray(start_ras, float); b = np.asarray(end_ras, float)
+    centre = (membrane.rest + np.asarray(state['displacement'], float))[membrane.triangles].mean(axis=1)
+    axis = b - a
+    t = np.clip((centre - a) @ axis / max(float(axis @ axis), 1e-12), 0., 1.)
+    distance = np.linalg.norm(centre - (a + t[:, None] * axis), axis=1)
+    hit = np.flatnonzero((distance <= width_mm) & membrane.alive)
+    state['openedTriangles'] = sorted(set(state['openedTriangles']) | set(int(i) for i in hit))
+    return {'kind': 'arachnoid_opened', 'triangles': len(hit), 'openedTriangles': len(state['openedTriangles'])}
+
+
+def tension_map(engine):
+    """Per-triangle membrane tension (N/mm) and centres (RAS) of the current arachnoid record."""
+    geometry = _arachnoid_geometry(engine)
+    membrane = geometry.membrane
+    x = membrane.rest + np.asarray(engine.state[FIELD]['arachnoid']['displacement'], float)
+    return membrane.tension(x), x[membrane.triangles].mean(axis=1), membrane.alive.copy()
+
+
+def view(engine):
+    if FIELD not in engine.state:
+        return None
+    geometry = _arachnoid_geometry(engine)
+    membrane = geometry.membrane
+    state = engine.state[FIELD]['arachnoid']
+    d = np.asarray(state['displacement'], float)
+    return {'schema': SCHEMA, 'revision': REVISION,
+            'arachnoid': {'restRasMm': membrane.rest.tolist(), 'displacementMm': d.tolist(),
+                          'triangles': membrane.triangles.tolist(), 'openedTriangles': list(state['openedTriangles']),
+                          'tensionNPerMm': membrane.tension(membrane.rest + d).tolist(), 'lastTick': state['lastTick']}}

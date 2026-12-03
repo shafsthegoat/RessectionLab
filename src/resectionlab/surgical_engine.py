@@ -1387,6 +1387,8 @@ class SurgicalEngine:
             raise ValueError('TISSUE_MECHANICS_REQUIRES_CONFIGURE')
         if 'cusaPassiveContactRevision' in action and action.get('operation') != 'configure':
             raise ValueError('CUSA_PASSIVE_CONTACT_REQUIRES_CONFIGURE')
+        if ('embeddedVessels' in action or 'membranes' in action) and action.get('operation') != 'configure':
+            raise ValueError('STRUCTURE_MECHANICS_REQUIRES_CONFIGURE')
         if 'steppingRevision' in action and (action.get('operation') != 'configure' or type(action['steppingRevision']) is not int
                                              or action['steppingRevision'] != world_clock.REVISION):
             raise ValueError('INVALID_STEPPING_REVISION')
@@ -1660,7 +1662,8 @@ class SurgicalEngine:
                 if 'mechanicsRevision' in action or ('clockRevision' not in action and 'removalField' not in action
                                                      and 'steppingRevision' not in action and 'fluidLawRevision' not in action
                                                      and 'tissueMechanics' not in action
-                                                     and 'cusaPassiveContactRevision' not in action):
+                                                     and 'cusaPassiveContactRevision' not in action
+                                                     and 'embeddedVessels' not in action and 'membranes' not in action):
                     self.state['toolMechanicsRevision'] = action.get('mechanicsRevision', 2 if self._operative else 1)
                     from .surgical_cusa_v3 import initialize
                     initialize(self)
@@ -1680,6 +1683,12 @@ class SurgicalEngine:
                 if 'cusaPassiveContactRevision' in action:
                     from .surgical_cusa_inactive_contact import configure as configure_cusa_passive_contact
                     events.append(configure_cusa_passive_contact(self, action['cusaPassiveContactRevision']))
+                if 'embeddedVessels' in action:
+                    from .surgical_embedded_vessels import configure as configure_embedded_vessels
+                    events.append(configure_embedded_vessels(self, action['embeddedVessels']))
+                if 'membranes' in action:
+                    from .surgical_membranes import configure as configure_membranes
+                    events.append(configure_membranes(self, action['membranes']))
             else:
                 from .surgical_position import apply_position
                 if not self.scene.properties.get('tissuePhysicsV2'): raise ValueError('POSITION_REQUIRES_V2_MECHANICS')

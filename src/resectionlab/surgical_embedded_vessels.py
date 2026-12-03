@@ -391,3 +391,479 @@ def linearise(rod, d, ties=None, support_load=None):
 def rod_moment(points, forces, about=None):
     about = np.zeros(3) if about is None else np.asarray(about, float)
     return np.cross(np.asarray(points) - about, np.asarray(forces)).sum(axis=0)
+
+
+# --------------------------------------------------------------------------- engine coupling
+#
+# Declared by the replayed ``configure`` action field ``embeddedVessels``
+# (``default_declaration``) on a tissue-mechanics revision-4 engine with
+# ``vesselLumenV1``. The declared lumen paths become embedded rods over the part
+# of each path inside the patch (plus a margin) at declaration time; their nodes
+# outside the current patch are held. Through the Hex8 seam, every world tick:
+# ``mechanics_block`` linearises the rods (tangent refreshed only after 0.05 mm
+# of motion, so the host's keyed factor is reused), adds the in-situ support,
+# the tool-wall contact penalty and the ties; ``mechanics_commit`` stores the
+# solved node displacement and drives the existing consequence laws.
+
+TANGENT_REFRESH_MM = .05
+CONTACT_N_PER_MM = .18        # assumed-research: the existing rod contact stiffness (surgical_vessel_rods)
+REGULARISATION_N_PER_MM = 1e-6  # numerical: keeps a slack, untied span non-singular; negligible against ties
+_KIND = {'artery': 'artery', 'vein': 'vein'}
+
+
+def enabled(engine):
+    return FIELD in engine.state
+
+
+def default_declaration(paths, *, tie_n_per_mm_per_mm=None, margin_mm=None):
+    return {'revision': REVISION, 'paths': sorted(str(p) for p in paths),
+            **({'tieNPerMmPerMm': float(tie_n_per_mm_per_mm)} if tie_n_per_mm_per_mm is not None else {}),
+            **({'marginMm': float(margin_mm)} if margin_mm is not None else {})}
+
+
+def _sections(engine):
+    return {s.row['id']: s for s in engine.scene._vessel_lumen_sections}
+
+
+def _box_index(engine):
+    from . import surgical_tissue_mechanics_v3 as v3
+    state = engine.state[v3.FIELD]
+    s = state['declaration']['cellsPerElement']
+    origin = np.asarray(state['originIndex'], float)
+    return origin - .5, origin - .5 + s * np.asarray(state['elementCounts'], float)
+
+
+def _index(engine, points):
+    return np.asarray(points, float) @ engine.scene.inverse[:3, :3].T + engine.scene.inverse[:3, 3]
+
+
+def _stations(points):
+    return np.concatenate([[0.], np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))])
+
+
+def configure(engine, payload):
+    from . import surgical_tissue_mechanics_v4 as hex4
+    from . import surgical_mechanics_coupling as seam
+    from . import surgical_vessel_lumen as lumen
+
+    if FIELD in engine.state:
+        raise ValueError('EMBEDDED_VESSELS_ALREADY_CONFIGURED')
+    if not hex4.enabled(engine):
+        raise ValueError('EMBEDDED_VESSELS_REQUIRE_TISSUE_MECHANICS_REVISION_4')
+    if not lumen.enabled(engine):
+        raise ValueError('EMBEDDED_VESSELS_REQUIRE_VESSEL_LUMEN')
+    if (type(payload) is not dict or not {'revision', 'paths'} <= set(payload)
+            or set(payload) - {'revision', 'paths', 'tieNPerMmPerMm', 'marginMm'}
+            or type(payload['revision']) is not int or payload['revision'] != REVISION
+            or type(payload['paths']) is not list or not 1 <= len(payload['paths']) <= 32
+            or any(type(p) is not str for p in payload['paths']) or len(set(payload['paths'])) != len(payload['paths'])):
+        raise ValueError('INVALID_EMBEDDED_VESSELS_DECLARATION')
+    tie = payload.get('tieNPerMmPerMm', LAW['tieNPerMmPerMm'])
+    margin = payload.get('marginMm', LAW['patchMarginMm'])
+    if (type(tie) not in (int, float) or not 1e-4 <= tie <= 1. or type(margin) not in (int, float)
+            or not 0. <= margin <= 6.):
+        raise ValueError('INVALID_EMBEDDED_VESSELS_DECLARATION')
+    sections = _sections(engine)
+    cuts = engine.state[lumen.PROPERTY]['cuts']
+    lo, hi = _box_index(engine)
+    spacing = float(np.min(engine.scene.spacing))
+    paths = {}
+    for name in sorted(payload['paths']):
+        section = sections.get(name)
+        if section is None:
+            raise ValueError('EMBEDDED_VESSELS_UNKNOWN_PATH')
+        if name in cuts or name in engine.state[lumen.PROPERTY].get('lateralBreaches', {}):
+            raise ValueError('EMBEDDED_VESSELS_PATH_ALREADY_OPENED')
+        stations = _stations(section.points)
+        index = _index(engine, section.points)
+        grow = margin / spacing
+        inside = np.all((index >= lo - grow) & (index <= hi + grow), axis=1)
+        if not inside.any():
+            raise ValueError('EMBEDDED_VESSELS_PATH_OUTSIDE_PATCH')
+        a = max(0., float(stations[inside].min()) - margin)
+        b = min(float(stations[-1]), float(stations[inside].max()) + margin)
+        if b - a < 2 * LAW['nodeSpacingMm']:
+            raise ValueError('EMBEDDED_VESSELS_PATH_TOO_SHORT_IN_PATCH')
+        count = int(math.ceil((b - a) / LAW['nodeSpacingMm'])) + 1
+        paths[name] = {'arcMm': [a, b], 'kind': _KIND.get(section.row['kind'], 'uncertain'),
+                       'displacement': [[0., 0., 0.]] * count, 'tangentAtMm': None,
+                       'contactDoseNs': 0., 'peakStretchFromInSitu': 1., 'wound': None}
+    engine.state[FIELD] = {'schema': SCHEMA, 'declaration': {'revision': REVISION, 'paths': sorted(paths),
+                                                             'tieNPerMmPerMm': float(tie), 'marginMm': float(margin)},
+                           'paths': paths, 'lastTick': None}
+    seam.declare(engine, FIELD, __name__)
+    return {'kind': 'embedded_vessels_enabled', 'revision': REVISION,
+            'paths': {name: {'nodes': len(row['displacement']), 'arcMm': row['arcMm'], 'kind': row['kind']}
+                      for name, row in paths.items()}}
+
+
+class _PathGeometry:
+    def __init__(self, engine, name, row, tie_per_mm):
+        section = _sections(engine)[name]
+        a, b = row['arcMm']
+        count = len(row['displacement'])
+        stations = _stations(section.points)
+        self.section = section
+        self.node_stations = np.linspace(a, b, count)
+        self.rest = np.column_stack([np.interp(self.node_stations, stations, section.points[:, k]) for k in range(3)])
+        self.radius = np.interp(self.node_stations, stations, section.radii)
+        material = MATERIAL[row['kind']]
+        wall = float(section.row['wallThicknessMm'])
+        mean_radius = (self.radius[:-1] + self.radius[1:]) / 2.
+        ea, ei = section_rigidity(mean_radius, wall / mean_radius, material['tangentModulusMPa'])
+        self.rod = Rod(self.rest, ea, ei, material['inSituAxialStretch'])
+        self.support = in_situ_support(self.rod)
+        self.tie_stiffness = tie_per_mm * self.rod.tributary
+        self.outer = self.radius + wall
+        self.failure = material['failureStretchFromInSitu']
+
+
+def _geometry(engine):
+    state = engine.state[FIELD]
+    key = (id(engine.scene), tuple((name, tuple(row['arcMm']), len(row['displacement']), row['kind'])
+                                   for name, row in sorted(state['paths'].items())),
+           state['declaration']['tieNPerMmPerMm'])
+    cached = engine.__dict__.get('_embedded_vessel_geometry')
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    geometry = {name: _PathGeometry(engine, name, row, state['declaration']['tieNPerMmPerMm'])
+                for name, row in sorted(state['paths'].items())}
+    engine._embedded_vessel_geometry = key, geometry
+    return geometry
+
+
+def mechanics_host_cells(engine):
+    """Wall owners and source cells of the embedded paths are host soft tissue in the patch."""
+    if FIELD not in engine.state:
+        return ()
+    sections = _sections(engine)
+    cells = set()
+    for name in engine.state[FIELD]['paths']:
+        section = sections[name]
+        cells.update(section.owners)
+        cells.update(int(c) for c in section.row['sourceCells'] if c is not None)
+    return sorted(cells)
+
+
+def _parenchyma_fraction(engine, element_ids):
+    """Retained share of each host element's in-situ parenchyma (soft cells that are not embedded vessel walls).
+
+    The vessel's own wall cells are host material for the continuum but do not
+    support the vessel: an element whose parenchyma is gone releases the tie
+    even while the wall cells remain.
+    """
+    from . import surgical_removal_field as removal
+    from . import surgical_tissue_mechanics_v3 as v3
+    s = engine.state[v3.FIELD]['declaration']['cellsPerElement']
+    shape = np.asarray(engine.scene.shape)
+    x, y, z = (int(v) + 2 * s for v in shape)
+    ids = np.asarray(element_ids, np.int64)
+    low = np.column_stack([ids // (y * z) - s, (ids // z) % y - s, ids % z - s])
+    vessel = set(mechanics_host_cells(engine))
+    removed = set(engine.state['removed'])
+    field = removal.state(engine)
+    count = field['declaration']['subSamplesPerAxis'] ** 3 if field is not None else 1
+    soft = {label for label, region in engine.by_label.items() if region['material'] in v3._SOFT}
+    offsets = np.indices((s, s, s)).reshape(3, -1).T
+    out = np.zeros(len(ids))
+    for row, corner in enumerate(low):
+        cells = corner + offsets
+        cells = cells[np.all((cells >= 0) & (cells < shape), axis=1)]
+        flat = np.ravel_multi_index(cells.T, shape)
+        initial = retained = 0.
+        has_wall = False
+        for cell in flat.tolist():
+            if cell in vessel:
+                has_wall = has_wall or cell not in removed
+                continue
+            if int(engine.scene.labels.flat[cell]) not in soft:
+                continue
+            initial += 1.
+            if cell in removed:
+                continue
+            words = field['cells'].get(str(cell)) if field is not None else None
+            retained += 1. if words is None else sum(w.bit_count() for w in words) / count
+        out[row] = retained / initial if initial else float(has_wall)
+    return out
+
+
+def _closest_parameters(p0, p1, q0, q1):
+    """Closest points of segment p (scalar) to segments q (arrays): (s, t) each (m,)."""
+    u = p1 - p0
+    v = q1 - q0
+    w = p0 - q0
+    a = float(u @ u); b = v @ u; c = np.einsum('ij,ij->i', v, v); d = w @ u; e = np.einsum('ij,ij->i', v, w)
+    denominator = a * c - b * b
+    s = np.where(denominator > 1e-12, (b * e - c * d) / np.where(denominator > 1e-12, denominator, 1.), 0.)
+    s = np.clip(s, 0., 1.)
+    t = np.clip((b * s + e) / np.where(c > 1e-12, c, 1.), 0., 1.)
+    s = np.clip((b * t - d) / a if a > 1e-12 else np.zeros_like(t), 0., 1.)
+    return s, t
+
+
+def _tool_capsules(engine):
+    from .surgical_motion import envelopes
+    capsules = []
+    for key, slot in sorted(engine.state['slots'].items()):
+        if not slot.get('inserted'):
+            continue
+        for a, b, radius, part in envelopes(engine.tools[slot['instrument']], engine.parameters(slot),
+                                            slot['position'], slot['quaternion']):
+            capsules.append((key, np.asarray(a, float), np.asarray(b, float), float(radius), part))
+    return capsules
+
+
+def _contacts(engine, geometry, x):
+    """Active tool-wall contacts on the rod's current geometry: (hand, element, t, normal, depth)."""
+    rows = []
+    capsules = _tool_capsules(engine)
+    if not capsules:
+        return rows
+    for hand, a, b, radius, part in capsules:
+        q0, q1 = x[:-1], x[1:]
+        s, t = _closest_parameters(a, b, q0, q1)
+        tool_point = a + s[:, None] * (b - a)
+        rod_point = q0 + t[:, None] * (q1 - q0)
+        gap = rod_point - tool_point
+        distance = np.linalg.norm(gap, axis=1)
+        outer = (1 - t) * geometry.outer[:-1] + t * geometry.outer[1:]
+        depth = radius + outer - distance
+        for element in np.flatnonzero((depth > 0.) & (distance > 1e-9)):
+            rows.append((hand, int(element), float(t[element]), gap[element] / distance[element], float(depth[element])))
+    return rows
+
+
+def mechanics_block(engine, host):
+    from . import surgical_mechanics_coupling as seam
+
+    state = engine.state[FIELD]
+    geometry = _geometry(engine)
+    lo, hi = _box_index(engine)
+    rests, displacements, matrices, rhs, fixed, ties = [], [], [], [], [], []
+    offset = 0
+    contacts_by_path = {}
+    for name, row in sorted(state['paths'].items()):
+        g = geometry[name]
+        rod = g.rod
+        d = np.asarray(row['displacement'], float)
+        x = rod.rest + d
+        at = d if row['tangentAtMm'] is None else np.asarray(row['tangentAtMm'], float)
+        _, _, ka, kb = rod.internal(rod.rest + at)
+        k = rod.tangent(ka, kb, projected=True)
+        _, f_int, _, _ = rod.internal(x)
+        ids, weights = host.locate(rod.rest)
+        element_rows = host.element_rows(ids)
+        index = _index(engine, rod.rest)
+        outside = ~np.all((index >= lo) & (index < hi), axis=1)  # the locate convention: half-open box
+        held = outside.copy()
+        held[[0, -1]] = True
+        located = element_rows >= 0
+        fraction = np.zeros(rod.m)
+        if located.any():
+            fraction[located] = _parenchyma_fraction(engine, ids[located])
+        rotation = np.broadcast_to(np.eye(3), (rod.m, 3, 3)).copy()
+        if host.element_rotation is not None:
+            rotation[located] = host.element_rotation[element_rows[located]]
+        support = fraction[:, None] * np.einsum('mij,mj->mi', rotation, g.support)
+        load = support.ravel() + k @ d.ravel() - f_int.ravel()
+        contact_rows = _contacts(engine, g, x)
+        tied = located & ~held & (g.tie_stiffness > 0.) & (fraction > 0.)
+        contacts_by_path[name] = (offset, contact_rows, int(np.count_nonzero(~held & ~tied)))
+        if contact_rows:
+            extra = sparse.lil_matrix((3 * rod.m, 3 * rod.m))
+            vector = np.zeros(3 * rod.m)
+            for _, element, t, normal, depth in contact_rows:
+                c = np.zeros(3 * rod.m)
+                c[3 * element:3 * element + 3] = (1 - t) * normal
+                c[3 * element + 3:3 * element + 6] = t * normal
+                nz = np.flatnonzero(c)
+                for i in nz:
+                    for j in nz:
+                        extra[i, j] += CONTACT_N_PER_MM * c[i] * c[j]
+                vector += CONTACT_N_PER_MM * depth * c
+            extra = extra.tocsr()
+            k = k + extra
+            load = load + extra @ d.ravel() + vector
+        k = k + REGULARISATION_N_PER_MM * sparse.identity(3 * rod.m, format='csr')
+        load = load + REGULARISATION_N_PER_MM * d.ravel()
+        for node in np.flatnonzero(tied):
+            ties.append(seam.Tie(offset + int(node), int(ids[node]), tuple(float(w) for w in weights[node]),
+                                 float(g.tie_stiffness[node] * fraction[node]), False, f'{name}:{int(node)}'))
+        rests.append(rod.rest); displacements.append(d); matrices.append(k); rhs.append(load); fixed.append(held)
+        offset += rod.m
+    if not rests:
+        return None
+    block = seam.Block(np.concatenate(rests), np.concatenate(displacements), sparse.block_diag(matrices, format='csr'),
+                       np.concatenate(rhs), ties, np.concatenate(fixed))
+    block.embedded_contacts = contacts_by_path
+    return block
+
+
+def mechanics_commit(engine, host, block, displacement, report):
+    state = engine.state[FIELD]
+    geometry = _geometry(engine)
+    tie_rows = {}
+    for entry in report['ties']:
+        name = entry['tag'].rsplit(':', 1)[0]
+        tie_rows.setdefault(name, []).append(entry)
+    summary = {}
+    offset = 0
+    for name, row in sorted(state['paths'].items()):
+        g = geometry[name]
+        rod = g.rod
+        d = np.asarray(displacement[offset:offset + rod.m], float)
+        previous = np.asarray(row['displacement'], float)
+        x = rod.rest + d
+        row['displacement'] = d.tolist()
+        at = None if row['tangentAtMm'] is None else np.asarray(row['tangentAtMm'], float)
+        if at is None or np.abs(d - at).max() > TANGENT_REFRESH_MM:
+            row['tangentAtMm'] = d.tolist()
+        stretch = rod.stretch(x) / rod.prestretch
+        tension = rod.tension(x)
+        entries = tie_rows.get(name, [])
+        forces = np.array([e['forceN'] for e in entries if e['status'] == 'tied']).reshape(-1, 3)
+        released = sum(e['status'] == 'released' for e in entries)
+        _, contact_rows, unsupported = block.embedded_contacts[name]
+        contact_force = 0.
+        for hand, element, t, normal, depth in contact_rows:
+            moved = (1 - t) * (d[element] - previous[element]) + t * (d[element + 1] - previous[element + 1])
+            contact_force += CONTACT_N_PER_MM * max(0., depth - float(normal @ moved))
+        row['contactDoseNs'] = float(row['contactDoseNs'] + contact_force * host.dt)
+        row['peakStretchFromInSitu'] = float(max(row['peakStretchFromInSitu'], stretch.max()))
+        summary[name] = {'tiedNodes': int(len(forces)), 'releasedTies': int(released), 'unsupportedNodes': unsupported,
+                         'heldNodes': int(np.count_nonzero(block.fixed[offset:offset + rod.m])),
+                         'tieForceSumN': forces.sum(axis=0).tolist() if len(forces) else [0., 0., 0.],
+                         'maxTieForceN': float(np.linalg.norm(forces, axis=1).max(initial=0.)),
+                         'maxDisplacementMm': float(np.linalg.norm(d, axis=1).max()),
+                         'maxStrainFromInSitu': float(stretch.max() - 1.), 'minStrainFromInSitu': float(stretch.min() - 1.),
+                         'maxTensionN': float(tension.max()), 'minTensionN': float(tension.min()),
+                         'contactForceN': float(contact_force)}
+        _consequences(engine, name, row, g, x, stretch, contact_rows)
+        offset += rod.m
+    state['lastTick'] = summary
+
+
+def _consequences(engine, name, row, g, x, stretch, contact_rows):
+    """Axial strain and support into the vascular graph; over-stretch or contact dose open the existing breach."""
+    from . import surgical_vascular_graph as graph
+    from . import surgical_vessel_lumen as lumen
+
+    section = g.section
+    edge = section.row['flowEdgeId']
+    arc = section.row['hydraulicArcMm']
+    lengths = g.rod.length
+    if edge is not None and graph.enabled(engine) and arc is not None:
+        s = graph.initialize(engine)
+        edge_row = s['edges'][edge]
+        mid = (g.node_stations[:-1] + g.node_stations[1:]) / 2.
+        inside = (mid >= arc[0]) & (mid <= arc[1])
+        if edge_row['cutFace'] is None and inside.any():
+            extension = np.maximum(0., stretch[inside] - 1.)
+            # The existing stretch law of the graph: Poiseuille at constant lumen volume per span.
+            edge_row['axialStrain'] = float(extension.max())
+            edge_row['stretchResistanceRatio'] = float(lengths[inside] @ (1 + extension) ** 3 / lengths[inside].sum())
+            edge_row['peakAxialStrain'] = max(edge_row.get('peakAxialStrain', 0.), edge_row['axialStrain'])
+            edge_row['embeddedRodModel'] = SCHEMA
+    if row['wound'] is not None:
+        return
+    cause = None
+    if stretch.max() >= g.failure:
+        element = int(np.argmax(stretch))
+        cause = 'axial-overstretch'
+        normal = None
+    else:
+        profile = engine.scene.properties.get('tissuePhysicsV2', {}).get('vessel') or {}
+        threshold = profile.get('mechanicalDoseNs')
+        if threshold is not None and contact_rows and row['contactDoseNs'] >= threshold:
+            hand, element, t, normal, depth = max(contact_rows, key=lambda r: r[4])
+            cause = 'wall-contact-dose'
+    if cause is None:
+        return
+    station = float((g.node_stations[element] + g.node_stations[element + 1]) / 2.)
+    row['wound'] = {'cause': cause, 'stationMm': station, 'element': element,
+                    'stretchFromInSitu': float(stretch[element]), 'contactDoseNs': row['contactDoseNs'],
+                    'flowStatus': 'unknown'}
+    opened = _lateral_breach(engine, section, station, x, g, element, normal)
+    if opened is not None:
+        row['wound'].update(opened)
+
+
+def _lateral_breach(engine, section, station_mm, x, g, element, normal):
+    """Open the existing lumen lateral breach and its graph port at a station (the blade law's record and leak)."""
+    from . import surgical_vascular_graph as graph
+    from . import surgical_vessel_lumen as lumen
+
+    name = section.row['id']
+    state = engine.state[lumen.PROPERTY]
+    if (not section.cut_authority or name in state['cuts'] or name in state.get('lateralBreaches', {})
+            or lumen._lost_wall_owners(engine, section)):
+        return None
+    stations = _stations(section.points)
+    i = int(np.clip(np.searchsorted(stations, station_mm) - 1, 0, len(stations) - 2))
+    fraction = float((station_mm - stations[i]) / max(stations[i + 1] - stations[i], 1e-12))
+    tangent = x[element + 1] - x[element]
+    tangent = tangent / np.linalg.norm(tangent)
+    if normal is None:
+        reference = np.eye(3)[int(np.argmin(np.abs(tangent)))]
+        normal = np.cross(tangent, reference)
+    normal = np.asarray(normal, float) - (np.asarray(normal, float) @ tangent) * tangent
+    normal /= np.linalg.norm(normal)
+    radius = float((1 - fraction) * section.radii[i] + fraction * section.radii[i + 1])
+    thickness = float(section.row['wallThicknessMm'])
+    breach = {'station': {'segmentIndex': i, 'fraction': fraction}, 'stationMm': float(station_mm),
+              'tangentRasUnit': tangent.tolist(),
+              'rimOffsetsMm': [(radius * normal).tolist(), ((radius + thickness) * normal).tolist()],
+              'openingRadiusMm': min(lumen.BREACH_RADIUS_MM, .2 * radius)}
+    centre = (1 - fraction) * section.points[i] + fraction * section.points[i + 1]
+    owners = sorted(section.owners)
+    breach['cell'] = owners[int(np.argmin(np.linalg.norm(engine.scene.points(owners) - centre, axis=1)))]
+    if breach['cell'] in engine._protected_ids:
+        from .surgical_injury import protected
+        protected(engine, 'PROTECTED_STRUCTURE: embedded vessel wall injury', [breach['cell']], 'world')
+    state.setdefault('lateralBreaches', {})[name] = breach
+    inside, outside, opening = lumen._opening(engine, section)
+    arc = section.row['hydraulicArcMm']
+    margin = lumen.CUT_GAP_MM * .5 + opening
+    known = arc is not None and arc[0] + margin < station_mm < arc[1] - margin and section.row['flowEdgeId'] is not None
+    if known:
+        upstream = lumen.axial_resistance(section.points, section.radii, arc[0], station_mm)
+        downstream = lumen.axial_resistance(section.points, section.radii, station_mm, arc[1])
+        effective = opening * lumen.BREACH_HYDRAULIC_RADIUS_FRACTION
+        leak = math.pi * effective ** 4 / (8. * lumen.ASSUMED_VISCOSITY_PA_S * np.linalg.norm(outside - inside))
+        graph.open_lateral_port(engine, section.row['flowEdgeId'], name, breach['cell'], upstream, downstream, float(leak))
+    return {'sourceCell': int(breach['cell']), 'flowStatus': 'assumed-research' if known else 'unknown'}
+
+
+def node_displacement_at(engine, name, stations):
+    """Rod displacement interpolated at arc stations of a lumen path; None outside the embedded arc."""
+    row = engine.state[FIELD]['paths'].get(name)
+    if row is None:
+        return None
+    a, b = row['arcMm']
+    d = np.asarray(row['displacement'], float)
+    nodes = np.linspace(a, b, len(d))
+    stations = np.asarray(stations, float)
+    inside = (stations >= a) & (stations <= b)
+    out = np.column_stack([np.interp(stations, nodes, d[:, k]) for k in range(3)])
+    return out, inside
+
+
+def view(engine):
+    """Additive renderer fields (see the VESSEL-MEMBRANE-FOR-RENDERER contract)."""
+    if FIELD not in engine.state:
+        return None
+    state = engine.state[FIELD]
+    geometry = _geometry(engine)
+    paths = []
+    for name, row in sorted(state['paths'].items()):
+        g = geometry[name]
+        d = np.asarray(row['displacement'], float)
+        x = g.rod.rest + d
+        paths.append({'id': name, 'kind': row['kind'], 'arcMm': list(row['arcMm']),
+                      'restRasMm': g.rod.rest.tolist(), 'displacementMm': d.tolist(),
+                      'lumenRadiiMm': g.radius.tolist(), 'outerRadiiMm': g.outer.tolist(),
+                      'strainFromInSitu': (g.rod.stretch(x) / g.rod.prestretch - 1.).tolist(),
+                      'tensionN': g.rod.tension(x).tolist(),
+                      'contactDoseNs': row['contactDoseNs'], 'wound': row['wound']})
+    return {'schema': SCHEMA, 'revision': REVISION, 'frame': 'local Hex8 displacement; RAS = rest + scenario shift + '
+            'displacement, as for the lumen', 'paths': paths, 'lastTick': state['lastTick']}
