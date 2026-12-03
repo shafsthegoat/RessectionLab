@@ -9,7 +9,7 @@ import {aspirationParameterSpecs, suctionGripAvailable} from './cusa-research';
 
 type Drag = {surface: HTMLElement; id: number; x: number; y: number; tilt: boolean; lastDelta: [number, number]};
 type PlanarEndpoint = PlanarEndpointBinding & {surface: HTMLElement; id: number; origin: [number, number]; sample: [number, number] | null};
-type InputOwner = {controller: AbortController; kind: 'steer' | 'grip'; finishing: boolean};
+type InputOwner = {controller: AbortController; kind: 'steer' | 'grip'; finishing: boolean; gripReleaseContext?: string};
 const gripKey = 'KeyG';
 const gripRenewalMs = 250;
 const completedDragWindowMs = 750;
@@ -68,10 +68,10 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
     latest.current.c.setLivePose(null);
   }
 
-  function clearInput() {
+  function clearInput(keepMotionKeys = false) {
     const s = live.current;
     const drag = s.drag;
-    s.keys.clear();
+    if (!keepMotionKeys) s.keys.clear();
     s.completedDrag = null;
     s.planarEndpoint = null;
     s.drag = null;
@@ -94,6 +94,7 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
   }
 
   function stop() {
+    if (live.current.owner) delete live.current.owner.gripReleaseContext;
     clearInput();
     release();
   }
@@ -130,7 +131,15 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
       s.owner = null;
       s.sent = '';
       // Inputs pressed after a release belong to the next gesture. An engine or transport stop requires fresh input.
-      if (grip || summary?.reason !== 'Hold released.' || (!owner.finishing && !owner.controller.signal.aborted)) clearInput();
+      if (grip) {
+        // G-up cleared the previous gesture. A direction pressed since then
+        // belongs to the next neutral move only while the operator still holds it.
+        const keepMotionKeys = owner.gripReleaseContext === steeringContext(latest.current.c) &&
+          summary?.reason === 'Hold released.' && summary.gripNeutralized === true &&
+          summary.display?.status === 'acknowledged' && !s.drag && !s.wheelAt &&
+          [...s.keys].every(key => steerKeys.has(key) && key !== 'Space');
+        clearInput(keepMotionKeys);
+      } else if (summary?.reason !== 'Hold released.' || (!owner.finishing && !owner.controller.signal.aborted)) clearInput();
       const reason = summary?.outcome?.reason ?? (summary?.reason === 'Idle.' ? summary.idle?.at(-1)?.reason : summary?.reason);
       setStatus(!summary ? 'Live manipulation unavailable.' : summary.gripNeutralized === false ? 'Grip release failed.' :
         !reason || reason === 'Hold released.' ? grip ? 'Grip released.' : 'Stopped.' : reason);
@@ -307,7 +316,12 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
     if (event.target !== event.currentTarget || !s.keys.delete(event.code)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (event.code === gripKey) { stop(); return; }
+    if (event.code === gripKey) {
+      const releasing = s.owner?.kind === 'grip' && !s.owner.controller.signal.aborted ? s.owner : null;
+      stop();
+      if (releasing) releasing.gripReleaseContext = steeringContext(latest.current.c);
+      return;
+    }
     if (s.drag && event.code.startsWith('Shift')) s.drag.tilt = event.shiftKey;
     if (event.code !== 'Space') { finishMotion(performance.now()); return; }
     s.gesture++;
@@ -533,11 +547,11 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
       {engaged && <span>Right-drag pans the camera · Shift and right-drag orbit</span>}
       {canGrip && <span>Hold G for suction grip · release G to turn off vacuum</span>}
     </div>
-    {gripRunning && slot.active && <p className="practice-pose">{heldCellCount ? `Tissue held · ${heldCellCount} source cell${heldCellCount === 1 ? '' : 's'}` : 'Grip vacuum active · awaiting tissue contact'}</p>}
+    {gripRunning && slot.active && <p role="status" className="practice-pose">{heldCellCount ? `Tissue held · ${heldCellCount} source cell${heldCellCount === 1 ? '' : 's'}` : 'Vacuum on · awaiting tissue contact'}</p>}
     {requested && <p className="practice-pose">Requested tip {coordinates(requested.position)} mm RAS · gap {amount(gap!.mm, 2)} mm, {amount(gap!.deg, 1)}°
       {atRequestLimit && ' · request at limit'}{active.act && !gripRunning && ' · Apply held'}</p>}
     {pivot && <p className="practice-pose">Pivot {coordinates(pivot)} mm RAS</p>}
     {engineStop && engineStop !== status && <p className="surgical-warning">{engineStop}</p>}
-    {status && <p role="status" className="practice-hold-status">{gripRunning && slot.active && s.keys.has(gripKey) ? 'Suction grip engaged' : status}</p>}
+    {status && !(gripRunning && slot.active && s.keys.has(gripKey)) && <p role="status" className="practice-hold-status">{status}</p>}
   </section>;
 }

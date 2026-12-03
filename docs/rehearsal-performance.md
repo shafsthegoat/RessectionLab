@@ -2150,6 +2150,28 @@ restoring the starting RAS position exactly. The corresponding frames appeared
 are recorded with the input trace in
 `neutral-grip-release-reuse/visible-wide-a45be4fb/personal-cua-frozen/`.
 
+In a hands-on compact run on `b7c450ec`, the first G hold acquired two
+cut-wall owners. G-down to the first displayed grip took 459 ms and G-up to
+visible neutral took 110 ms. S went down 13 ms after G-up and remained down
+for 229 ms, through the neutral frame. The app recorded no S movement. A
+later W press moved the inactive tip 0.083 mm. The second G hold showed
+vacuum after 306 ms but acquired no tissue, then showed neutral 85 ms after
+release. The ordinary Withdraw button completed at action 313. Its matching
+frame appeared 2.24 s after the click, with both instruments out. The raw
+keyboard trace and receipts are in `visible-grip-compact-b7c450ec-r1/` in the
+December 3 archive.
+
+The controller now retains a newly pressed direction through a successful
+G-up while that key stays down. In the matched compact window the reference
+dropped the held S input. The corrected controller started two inactive moves
+after neutral and moved 0.538 mm. Both arms completed a checked withdrawal.
+In a repeat, pressing S 13 ms after G-up and holding it through neutral
+moved 0.541 mm. Releasing S before neutral, holding Space through neutral,
+leaving the pad with Tab or continuing to hold an S pressed before G-up each
+produced zero subsequent steering. The native input, action and GPU timing
+receipts are in `held-s-release-native-b7c450ec-plus-ui/` and
+`held-s-release-native-safe-controls/` in the December 3 archive.
+
 The archived matches, local inputs, movie source frames and saved checkpoints are in
 `qc/engine-continuation-20261203/live-native-candidate/pointer-completion-native-review/`
 and `integrated-law3-oblique/` on the [owner drive](local-storage-ledger.md).
