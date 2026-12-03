@@ -78,7 +78,7 @@ branch; the tables are in [rehearsal performance](rehearsal-performance.md).
 | Real time | At least 1 simulated second per wall second on late-stage work. | **Open in the registered desktop.** The full-mechanics CUSA run on `ef9624ed` advanced 0.313× and 0.334× simulated time. **Met headless under stepping revision 2** (opt-in, a different stepping law): 1.12–1.73 at the converged 40 Hz world clock on B–E, with a thin margin on E. The integrated run under all new models averaged 2.06 over 658 actions. **Not met under the legacy law** on C, D and E (0.30–0.56). |
 | Live instrument–tissue manipulation | In the desktop on a late state of the real operation, p95 input-to-visible under 100 ms, at least 30 physical updates per wall second, every sent state shown. | **Open for speed.** In the registered CUSA run, all 15 states per size reached their matching frame. At 1440 × 900 and 1050 × 720, the four depth inputs took 1,128 and 1,021 ms p95 to first accepted motion and 1,275 and 1,154 ms p95 to the visible frame. Physics ran at 12.53 and 13.36 world ticks/s. Six separate manual drags and reversals took 138–559 ms to reach their matching frame. [Registered input measurements](rehearsal-performance.md#matched-quiet-live-performance-with-the-combined-build-december-3) |
 | Rendering rate | At least 30 fps (aim 60) at 1440 × 900 and 1050 × 720. | **Open during direct carving.** On `ef9624ed` the registered CUSA run rendered 9.25 and 9.87 completed GPU frames/s with capture off. In the continuous oblique recording, Frazier traction rendered 5.01 and 4.70 frames/s at the same window sizes. [Grip recording](rehearsal-performance.md#native-drag-completion-and-the-oblique-frazier-view-december-3) |
-| Verification and reopen | Full cold verification of the 1,897-action recording under 15 minutes, warm authenticated bridge open under 10 s. | **Exact replay completed, both timing targets missed.** The first empty-cache run stopped at 29 min 28 s with positions 0–500 signed. Two resumptions sealed all 1,898 state IDs on the archived December 1 source. Three authenticated opens took 11.75, 11.79 and 11.99 s. The 459-action package previously opened warm in 4.89–5.24 s. [Verification protocol](#verifying-and-reopening-the-recording) |
+| Verification and reopen | Full cold verification of the 1,897-action recording under 15 minutes, warm authenticated bridge open under 10 s. | **Warm target met on `0dc8ed62`. Cold target open.** The December 3 replay executed all 1,897 actions and signed all 1,898 recorded state IDs. Three authenticated bridge opens took 7.02, 6.99 and 7.24 s. The bounded replay used 51 min 38 s of lock-held work and took 2 h 3 min 4 s from first start to final seal, including shared-job waits. Earlier signed states supplied candidate seams. [Verification protocol](#verifying-and-reopening-the-recording) |
 | Visual fidelity | No visible voxel steps, preserved scan-derived anatomy outside the operative field, and agreement between the drawn cavity and physical collision. | An earlier removal-field comparison measured 0.13 mm p95. On the registered full head, 68 paired rays through the suction site differed from the rounded collision surface by 0.215 mm at the median and 0.469 mm at p95. In the earlier grip recording the wall stayed fixed as the held owner moved. With cut-boundary transport enabled, local contact tests the deformed retained sub-cells and the renderer poses the smoothed wall on their support. The opt-in shared pia uses the same source triangles for display and intact cortical contact. On 50 crown probes the engine met every sampled surface, and exterior contacts at 0.25 mm fell from 18 to one. Whole-cell cuts before the field declaration and rasterized deep anatomy remain visible limits. At action 1,680, 144.18 of 1,296.63 mm³ of liquid still falls outside the drawn cut. [Source boundary](../desktop/src/viewer/README.md#shared-source-pial-contact) |
 | Mechanical fidelity | Performance changes reproduce recorded state IDs, and each changed law is versioned and checked before use. | Revision 3 replaces the lattice in an opt-in local hex patch. On the registered full head an ordinary Frazier grip and 0.5 mm withdrawal displaced the acquired cortical owner by 0.146 mm. After release and 0.4 simulated seconds the residual was 0.0065 mm. CUSA removed 10.5 mm³ in the same exposed head. Cold replay of this 286-action branch matched all 287 state IDs. Its initial desktop views did not resolve the held tissue moving beneath the instrument. The cropped control and its CUSA replay are recorded separately. The source labels and geometry come from the rehearsal, while material properties and support are assumed. [Hex mechanics and limits](surgical-physics-v2.md#tissue-mechanics-revision-3) |
 | Paused rehearsal | The CTRL_1277 operation continues to closure, or ends in a recorded honest refusal, without loosening the readiness law. | **Ended in honest refusals, twice.** Legacy laws (run 10, action 2,346) and all new models together (run 11, action 2,171) both stop resection at about 23% for limited exposure through the corticotomy, and closure is refused on observable criteria. Under readiness revision 3 a retained lining covers 1,403 of 1,579 wall cells, so the coverage criterion cannot pass; whether that threshold or the operative approach should change is a clinical decision for the owner. |
@@ -755,9 +755,61 @@ original copy independently of cursor admission. An isolated snapshot of the
 current source (`ed8359006eb1459b…`) replayed the first 12 recorded actions of
 the same case from intact anatomy and sealed its own proof. A fresh standard
 bridge opened that proof in 3.51 s with one exact authenticated restore at
-action 12. The full 1,897-action proof still belongs to the archived
-implementation. The bound profiling receipts and the short proof are under
+action 12. The bound profiling receipts and the short proof are under
 `qc/engine-continuation-20261203/warm-reopen/` on the owner's data drive.
+
+A separate December 3 source export at `0dc8ed625e3c` authenticated the full
+run-9 recording under fingerprint `b58c4e2c7cc4…`. It started from intact
+anatomy with no previously sealed head for that fingerprint. Across 24 admitted
+APFS waves, every one of the 1,897 actions executed on the pinned engine and
+all 1,898 state IDs matched. The December 1 archive supplied 91 candidate seam
+starts, each with a checked overlap. The verifier rejected a proposed seam at
+1,861 because the closure record shared a list that a JSON round trip could
+not preserve. The accepted final run executed the closure segment from 1,840
+to the real saved checkpoint in one lane.
+
+Three fresh bridge processes authenticated the new seal at action 1,897.
+`loadCase` and `inspect` together took 7.02, 6.99 and 7.24 s (median 7.02 s).
+An independent APFS restore of the archive used its own copy of the key and
+reopened the same checkpoint in 6.97 s. The result applies to the recorded
+engine fingerprint and bundled binaries.
+The verification took 3,098.2 s of held-lock work and 7,384.2 s elapsed from
+first start to final seal, including other shared jobs and pauses. The maintained
+archive includes the exact source, signed proof, timing breakdown and restore
+instructions. [Archive and readback](local-storage-ledger.md)
+
+The action intervals in the busiest lane of each admitted wave summed to
+989.23 s. The remaining time through verification checks was 1,387.37 s and
+included planning, worker setup, state capture and overlap. Measured assembly,
+publication and cleanup added
+496.3 s. Shared-job gaps and explicit pauses added 4,286.0 s. The action
+intervals across all lanes totaled 4,066.31 s. The longest recorded action was
+the 29.66 s withdrawal at 1,179. The full breakdown identifies recovered and
+rejected attempts separately.
+
+Retaining 21 fully sealed prefixes in the active cache added 271,755 directory
+names and 24,733,078 bytes after deduplicating hard-linked files. The ordinary
+partial-head cleanup recognizes incomplete proofs and leaves separately sealed
+checkpoints. Moving the earlier signed entries to sibling APFS history reduced
+one exact disk-budget scan from 7.95 to 0.59 s. The verifier kept the current
+authenticated head and the older source of seam candidates in its active cache.
+
+In a matched five-action replay plus one overlap, a catalog with 341,710 file
+names took 45.03 s, compared with 20.84 s with 34,609 names and the same
+authenticated start. Both arms reproduced the recorded IDs and made 43 writes
+and three budget scans. Those scans took 30.66 and 4.07 s respectively. A
+separate read-only scan of the smaller catalog counted the same 196,645,296
+bytes with the shipped scanner and a no-follow `os.scandir` prototype.
+The median was 0.99 s for the shipped scanner and 0.30 s for the prototype.
+
+The historical archive offered 1,896 candidate starting positions. Of these,
+91 distinct starts passed the seam checks in the admitted proof. The measured
+action costs project 842.69 s for five balanced lanes cut at already checked
+positions 530, 960, 1,312 and 1,566, leaving about 57 s for scene setup, state
+capture, overlap, and final publication under the 15-minute limit. Four lanes
+exceed 15 minutes on the action intervals alone. Repeating the same bounded
+wave layout would exceed the limit before cache work. The timed gate remains
+open for a compact catalog with a single final publication.
 
 ## Fast renderer workflow
 

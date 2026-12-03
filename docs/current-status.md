@@ -115,6 +115,9 @@ after 1.22–1.29 s. Both runs reached the same cut and withdrew successfully.
   wall second, at 64–83 fps. Every state the loop sends is shown, with 12–13 ms renderer admission.
 - On the 459-action package, a warm bridge open takes 4.89–5.24 s. Segmented verification takes 157–205 s with
   five workers, against 768 s sequentially.
+- A frozen December 3 engine at `0dc8ed62` reproduced all 1,897 Run 9 actions and
+  1,898 state IDs. Three fresh processes reopened the fully verified endpoint in
+  6.99–7.24 s. [Replay proof and warm opens](operative-rehearsal-resume.md#verifying-and-reopening-the-recording)
 
 **Not met** (from the exit gates):
 - 5× on every workload: A and B fall short (1.39× and 3.16×).
@@ -123,7 +126,8 @@ after 1.22–1.29 s. Both runs reached the same cut and withdrew successfully.
   is 39 / 82 ms (median / p95).
 - No pre-change latency baseline exists.
 - On one liquid-heavy frozen state the GPU p95 is 13.4 ms, against the 12 ms target.
-- The first segmented cold run exceeded the 15-minute limit. It signed the intact chain through action 500 before it stopped.
+- The full Run 9 proof exceeded the 15-minute cold target. Its verification jobs
+  occupied the heavy-job lock for 51.6 minutes.
 - Whole-cell cuts made before the removal-field declaration retain terraces. The legacy raster missed the source cortex by about
   1.9 mm at p95. The registered pial law uses the source triangles for intact contact. In episodes declaring
   cut-boundary transport, the engine tests locally retained sub-cells in their deformed positions and the renderer uses
