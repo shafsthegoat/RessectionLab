@@ -1175,7 +1175,7 @@ class SurgicalEngine:
             owner = shifted_occupancy(self)
             self._occupancy_cache = (key, owner)
             return owner
-        from .surgical_occupancy import MaterialOccupancy
+        from .surgical_occupancy import MaterialOccupancy, add_operative_destinations, reuse_operative_destinations
         removed = set(self.state['removed'])
         cleared = set(removed)
         if vessel_rods.enabled(self):
@@ -1195,12 +1195,19 @@ class SurgicalEngine:
             moves.append((retained, destination))
         destinations = {}
         base = self.scene.labels.ravel()
+        use_overlay = (self._operative and type(self) is SurgicalEngine and 'worldClockV2' in self.state
+                       and not reference_paths.use_reference('unshifted-operative-overlay'))
         if self._operative:
             # Validate destinations in the current field. A reflected membrane
             # vacates its source cells, while its folded surface still obstructs
             # an instrument or a specimen at its new location.
-            operative_pairs = exposure.moved(self)
-            cleared.update(original for original, _ in operative_pairs)
+            if use_overlay:
+                from .surgical_brain_shift import _operative_pairs
+                operative_pairs, moved_sources = _operative_pairs(self, exposure, removed)
+                cleared.update(moved_sources)
+            else:
+                operative_pairs = exposure.moved(self)
+                cleared.update(original for original, _ in operative_pairs)
             from .surgical_physics_v2 import raster
             soft_pairs = raster(self, include_rods=False) if 'deformation' in self.state else []
             cleared.update(original for original, _ in soft_pairs)
@@ -1227,17 +1234,10 @@ class SurgicalEngine:
                 precedence = {r['id']: rank for rank, r in enumerate(self.scene.regions)}
                 destinations[target] = max(originals, key=lambda c: (precedence[int(base[c])], c)) + 1
         if self._operative:
-            # Deformed and carried material keeps its original identity, including
-            # the multiple source memberships of a folded sheet in one raster cell.
-            for original, target in operative_pairs:
-                previous = destinations.get(target)
-                if previous is None and base[target] and target not in cleared:
-                    previous = target + 1
-                if previous is not None:
-                    if self._operative_body_for_cell.get(previous - 1) != self._operative_body_for_cell[original]:
-                        raise ValueError('OPERATIVE_DISPLACEMENT_COLLISION')
-                    memberships.setdefault(target, [previous - 1]).append(original)
-                destinations[target] = original + 1
+            if not (use_overlay and reuse_operative_destinations(
+                    self, base, cleared, operative_pairs, destinations, memberships)):
+                add_operative_destinations(base, cleared, operative_pairs, self._operative_body_for_cell,
+                                           destinations, memberships)
         owner = MaterialOccupancy(self.scene.labels, cleared, destinations, memberships)
         self._occupancy_cache = (key, owner)
         return owner

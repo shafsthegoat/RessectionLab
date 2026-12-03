@@ -588,12 +588,33 @@ _CONTACT_FACE_CACHE_SIZE = 8
 _CONTACT_FACE_MAX_TRIANGLES = 4096
 
 
-def _face_witnesses(surface, projection, indices, edits, edit_tree, shift_bound):
+class _VertexEditWitnesses:
+    """One immutable byte of edit proximity and ownership per source vertex."""
+
+    def __init__(self, vertex_count):
+        self.flags = bytes(vertex_count)
+
+    def edited_faces(self, surface, faces, triangles, edits, edit_tree, shift_bound):
+        flags = np.frombuffer(self.flags, dtype=np.uint8)
+        unseen = flags[faces] == 0
+        if unseen.any():
+            vertices, first = np.unique(faces[unseen], return_index=True)
+            _, near = edit_tree.query(triangles[unseen][first], distance_upper_bound=2.5 + shift_bound)
+            edited = (near < len(edits)) | np.isin(surface.owners[vertices], edits)
+            flags = flags.copy()
+            flags[vertices] = np.where(edited, 2, 1)
+            self.flags = flags.tobytes()
+        return (flags[faces] == 2).any(axis=1)
+
+
+def _face_witnesses(surface, projection, indices, edits, edit_tree, shift_bound, *, vertex_edits=None):
     faces = surface.faces[indices]
     packed = isinstance(projection, _PackedMotion)
     triangles = projection.faces(surface, faces) if packed else projection[0][faces]
     trusted = surface.trusted[indices]
-    if edit_tree is not None:
+    if vertex_edits is not None:
+        trusted &= ~vertex_edits.edited_faces(surface, faces, triangles, edits, edit_tree, shift_bound)
+    elif edit_tree is not None:
         _, near = edit_tree.query(triangles.reshape(-1, 3), distance_upper_bound=2.5 + shift_bound)
         trusted &= ~(near < len(edits)).reshape(len(faces), 3).any(axis=1)
         trusted &= ~np.isin(surface.owners[faces], edits).any(axis=1)
@@ -609,23 +630,27 @@ def _cached_face_witnesses(engine, surface, projection, indices, edits, edit_tre
     # The face rows and their vertex/owner trust depend on the registered motion
     # and edits. Only the closest point on each face depends on the current probe.
     cached = getattr(engine, '_source_pial_contact_faces', None)
+    prepare_vertices = edit_tree is not None and not reference_paths.use_reference('pial-edit-vertices')
     if (cached is None or cached[0] is not surface or cached[1] is not projection
-            or cached[2] is not edit_tree):
-        cached = engine._source_pial_contact_faces = surface, projection, edit_tree, {}
-    prepared = cached[3]
+            or cached[2] is not edit_tree or (cached[4] is not None) != prepare_vertices):
+        vertex_edits = _VertexEditWitnesses(len(surface.ijk)) if prepare_vertices else None
+        cached = engine._source_pial_contact_faces = surface, projection, edit_tree, {}, vertex_edits
+    prepared, vertex_edits = cached[3:]
     if len(indices) <= _CONTACT_FACE_MAX_TRIANGLES:
         key = indices.tobytes()
         found = prepared.get(key)
         if found is not None:
             return found
         if len(prepared) < _CONTACT_FACE_CACHE_SIZE:
-            found = _face_witnesses(surface, projection, indices, edits, edit_tree, shift_bound)
+            found = _face_witnesses(surface, projection, indices, edits, edit_tree, shift_bound,
+                                    vertex_edits=vertex_edits)
             if len(prepared) < _CONTACT_FACE_CACHE_SIZE:
                 for rows in found:
                     rows.setflags(write=False)
                 prepared[key] = found
             return found
-    return _face_witnesses(surface, projection, indices, edits, edit_tree, shift_bound)
+    return _face_witnesses(surface, projection, indices, edits, edit_tree, shift_bound,
+                           vertex_edits=vertex_edits)
 
 
 def refine_contacts(engine, a, b, radius, contacts, cover=None):

@@ -5,6 +5,7 @@ is explicitly available for inspection/tests, never required by the engine.
 """
 from itertools import repeat
 from operator import is_
+from types import MappingProxyType
 
 import numpy as np
 from .core import immutable_array
@@ -39,6 +40,54 @@ def _exact_integer_set(cells):
         return True
     return (all(map(is_, map(type, cells), repeat(int)))
             and min(cells) >= -(1 << 63) and max(cells) < (1 << 63))
+
+
+def add_operative_destinations(base, cleared, pairs, bodies, destinations, memberships):
+    """Apply exposure pairs in their declared order and keep all source memberships."""
+    for original, target in pairs:
+        previous = destinations.get(target)
+        if previous is None and base[target] and target not in cleared:
+            previous = target + 1
+        if previous is not None:
+            if bodies.get(previous - 1) != bodies[original]:
+                raise ValueError('OPERATIVE_DISPLACEMENT_COLLISION')
+            memberships.setdefault(target, [previous - 1]).append(original)
+        destinations[target] = original + 1
+
+
+class _OperativeDestinations:
+    """A checked overlay over the immutable, unshifted base raster."""
+
+    def __init__(self, labels, base, pairs, targets, cleared, bodies):
+        self.labels, self.pairs, self.targets = labels, pairs, targets
+        self.base_occupants = frozenset(cell for cell in targets if base[cell])
+        self.cleared_targets = self.base_occupants.intersection(cleared)
+        self.bodies = MappingProxyType(bodies.copy())
+        moved, groups = {}, {}
+        add_operative_destinations(base, cleared, pairs, bodies, moved, groups)
+        self.moved = MappingProxyType(moved)
+        self.memberships = MappingProxyType({cell: tuple(owners) for cell, owners in groups.items()})
+
+
+def reuse_operative_destinations(engine, base, cleared, pairs, destinations, memberships):
+    """Reuse validated exposure claims when no held or soft claim shares a target."""
+    labels, bodies = engine.scene.labels, engine._operative_body_for_cell
+    if type(pairs) is not tuple or type(bodies) is not dict or labels.flags.writeable:
+        return False
+    memo = engine.__dict__.get('_unshifted_operative_destinations')
+    same_pairs = memo is not None and memo.labels is labels and memo.pairs is pairs
+    targets = memo.targets if same_pairs else frozenset(target for _, target in pairs)
+    if not targets.isdisjoint(destinations):
+        return False
+    if (not same_pairs or memo.cleared_targets != memo.base_occupants.intersection(cleared)
+            or memo.bodies != bodies):
+        if not all(type(cell) is int and type(body) is str for cell, body in bodies.items()):
+            return False
+        memo = _OperativeDestinations(labels, base, pairs, targets, cleared, bodies)
+        engine._unshifted_operative_destinations = memo
+    destinations.update(memo.moved)
+    memberships.update((cell, list(owners)) for cell, owners in memo.memberships.items())
+    return True
 
 
 class MaterialOccupancy:

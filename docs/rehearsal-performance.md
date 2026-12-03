@@ -2183,6 +2183,33 @@ maximum displacement bytes. Receipts and the exclusive profiles are in
 `post-overlay-profile/`, `pial-natural-compact/` and `pial-scoped-production-wide/`
 in the same drive directory.
 
+#### Occupancy and pial edit checks during a registered CUSA cut
+
+The unshifted revision-2 raster reuses the ordered claims of moved exposure bodies
+when their rounded source pairs, body ownership and cleared base occupants agree. Soft
+tissue and held fragments still compose against the current state. A shared destination
+uses the full composition and collision check. Each published occupancy owns its
+destination and membership maps.
+
+Pial contact now checks a shared source vertex's edit proximity and ownership once
+within a registered projection and edit tree. The witness table holds one immutable
+byte per vertex. Face orientation and closest-point checks use the same geometry and
+probe rules. Set `RESECTIONLAB_REFERENCE_PATHS=unshifted-operative-overlay,pial-edit-vertices`
+to select the two original paths, separately or together.
+
+Four warm, alternating pairs executed each 800 ms stroke on the same pinned inputs.
+Median engine time fell from 1.77 to 1.35 s for the recorded local-wetting stroke and
+from 1.76 to 1.37 s for hydrostatic fluid revision 2. Both strokes ran all 32 world
+ticks with the same state ID at each tick. The local-wetting stroke advanced
+0.59 simulated seconds per wall second. The audit matched the prepared geometry
+and trust for all 164 pial face covers per stroke and every ordered entry in
+21 reused operative overlays. The recorded local-wetting replay also matched
+all 18 action IDs from the cut through Frazier withdrawal. In the separate
+local-wetting profile, inclusive occupancy time fell from 751 to 272 ms and
+prepared face witness time from 265 to 81 ms.
+Source and binary checksums, per-tick IDs and the replay driver are in
+`qc/engine-continuation-20261203/active-contact-throughput/production-reuse/` on the owner drive.
+
 #### Memory during a registered CUSA hold
 
 The sidecar used to retain every committed engine object until the operator released the control.

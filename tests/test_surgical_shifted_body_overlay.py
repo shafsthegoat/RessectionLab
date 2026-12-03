@@ -6,6 +6,7 @@ from resectionlab import reference_paths, surgical_brain_shift as shift
 from resectionlab import surgical_operative_exposure as exposure
 from resectionlab import surgical_removal_field as removal
 from resectionlab.surgical_engine import SurgicalEngine
+from resectionlab.surgical_occupancy import add_operative_destinations, reuse_operative_destinations
 from resectionlab.surgical_rollback_journal import Journal
 from resectionlab.surgical_scene import SurgicalScene
 
@@ -276,3 +277,68 @@ def test_stock_operative_pair_key_preserves_order_relevant_removals_and_other_la
     with monkeypatch.context() as patch:
         patch.setattr(reference_paths, 'REFERENCE_PATHS', reference_paths.REFERENCE_PATHS | {'shifted-operative-pairs'})
         assert shift._operative_pairs(engine, exposure, {remote})[0] == list(pairs)
+
+
+def test_unshifted_overlay_keeps_order_and_isolates_forked_memberships(layered):
+    base = layered.scene.labels.ravel()
+    pairs = ((4, 20), (5, 20), (21, 22))
+    cleared = {4, 5, 21}
+    moved, members = {24: 11}, {24: [10]}
+    expected_moved, expected_members = moved.copy(), {24: [10]}
+    add_operative_destinations(base, cleared, pairs, layered._operative_body_for_cell,
+                               expected_moved, expected_members)
+    assert reuse_operative_destinations(layered, base, cleared, pairs, moved, members)
+    assert list(moved.items()) == list(expected_moved.items())
+    assert list(members.items()) == list(expected_members.items())
+    assert members[20] == [4, 5]
+
+    fork = layered.fork()
+    memo = layered._unshifted_operative_destinations
+    moved[20] = 9
+    members[20].append(8)
+    moved, members = {24: 11}, {24: [10]}
+    assert reuse_operative_destinations(fork, base, cleared | {62}, pairs, moved, members)
+    assert fork._unshifted_operative_destinations is memo
+    assert list(moved.items()) == list(expected_moved.items())
+    assert list(members.items()) == list(expected_members.items())
+
+
+def test_unshifted_overlay_rechecks_cleared_targets_and_declines_shared_claims(layered):
+    base = layered.scene.labels.ravel()
+    pairs = ((4, 21), (5, 21))
+    cleared = {4, 5, 21}
+    assert reuse_operative_destinations(layered, base, cleared, pairs, {}, {})
+    memo = layered._unshifted_operative_destinations
+    fork = layered.fork()
+    with pytest.raises(ValueError, match='^OPERATIVE_DISPLACEMENT_COLLISION$'):
+        reuse_operative_destinations(fork, base, cleared - {21}, pairs, {}, {})
+    assert fork._unshifted_operative_destinations is memo
+
+    moved, members = {21: 22}, {21: [21]}
+    assert not reuse_operative_destinations(fork, base, cleared, pairs, moved, members)
+    assert moved == {21: 22} and members == {21: [21]}
+    with pytest.raises(ValueError, match='^OPERATIVE_DISPLACEMENT_COLLISION$'):
+        add_operative_destinations(base, cleared, pairs, fork._operative_body_for_cell, moved, members)
+    assert reuse_operative_destinations(layered, base, cleared, pairs, {}, {})
+    assert layered._unshifted_operative_destinations is memo
+
+
+def test_unshifted_overlay_checks_operative_memberships_after_journal_rollback(layered):
+    base = layered.scene.labels.ravel()
+    pairs = ((4, 21), (5, 21))
+    layered._operative_body_for_cell[21] = 'scalp'
+
+    def compose(engine):
+        cleared = {4, 5}.union(engine.state['removed'])
+        moved, members = {}, {}
+        assert reuse_operative_destinations(engine, base, cleared, pairs, moved, members)
+        return members[21]
+
+    assert compose(layered) == [21, 4, 5]
+    fork = layered.fork()
+    checkpoint = Journal(fork)
+    checkpoint.before()
+    fork.state['removed'].append(21)
+    assert compose(fork) == [4, 5]
+    checkpoint.rollback()
+    assert compose(fork) == compose(layered) == [21, 4, 5]

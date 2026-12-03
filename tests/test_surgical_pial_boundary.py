@@ -114,6 +114,49 @@ def test_prepared_contact_faces_follow_edits_and_motion(monkeypatch):
     assert moved[2] is edited[2]
 
 
+def test_contact_face_edit_witnesses_share_vertices_within_one_projection(monkeypatch):
+    engine, _ = prepare(5.8)
+    surface = pial._surface(engine.scene)
+    projection = pial._motion_result(engine, surface)
+    selector = 'pial-edit-vertices'
+    active = reference_paths.REFERENCE_PATHS - {selector}
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', active)
+    edits = [int(surface.owners[4])]
+    tree = pial.cKDTree(engine.scene.points(edits))
+    covers = [np.array([2, 3]), np.array([3, 4, 5]), np.array([3, 2])]
+
+    def prepare_faces(engine, projection, cover, edits, tree):
+        return pial._cached_face_witnesses(engine, surface, projection, cover, edits, tree, projection[3])
+
+    def identical(actual, expected):
+        assert all(a.tobytes() == b.tobytes() for a, b in zip(actual, expected, strict=True))
+
+    for cover in covers:
+        actual = prepare_faces(engine, projection, cover, edits, tree)
+        expected = pial._face_witnesses(surface, projection, cover, edits, tree, projection[3])
+        identical(actual, expected)
+    memo = engine._source_pial_contact_faces
+    flags = np.frombuffer(memo[4].flags, dtype=np.uint8)
+    assert not flags.flags.writeable
+    assert set(np.flatnonzero(flags)) == set(surface.faces[np.concatenate(covers)].ravel())
+    assert np.all(flags[surface.owners == edits[0]] != 1)
+
+    edits = [int(surface.owners[6])]
+    tree = pial.cKDTree(engine.scene.points(edits))
+    projected = prepare_faces(engine, projection, covers[0], edits, tree)
+    assert engine._source_pial_contact_faces is not memo
+    engine.state['deformation'] = {str(int(cell)): [0., 0., .25] for cell in surface.motion_cells}
+    moved = pial._motion_result(engine, surface)
+    old_motion = engine._source_pial_contact_faces
+    advanced = prepare_faces(engine, moved, covers[0], edits, tree)
+    assert engine._source_pial_contact_faces is not old_motion
+    assert projected[1].tobytes() != advanced[1].tobytes()
+    with monkeypatch.context() as patch:
+        patch.setattr(reference_paths, 'REFERENCE_PATHS', active | {selector})
+        identical(advanced, prepare_faces(engine, moved, covers[0], edits, tree))
+        assert engine._source_pial_contact_faces[4] is None
+
+
 def test_exterior_witness_cannot_clear_remote_or_overlapping_contacts():
     engine, _ = prepare(distant=True)
     affine = engine.scene.affine
