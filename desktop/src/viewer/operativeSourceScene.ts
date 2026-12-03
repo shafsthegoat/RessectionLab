@@ -38,7 +38,8 @@ import {bleedingFilms, cavityDepths, cavityMouthTop, cavityWallFinish, type Ooze
 import {TissueClassField, wallTissueAttributes} from './cavityTissue.ts';
 import {ScalpIncision} from './scalpIncision.ts';
 import {alignChain, contourChains, orientTriangles, smoothContour, triangulatePolygon, zipper} from './boneCutMesh.ts';
-import {operativeJoinedBore, operativeVesselWall, ordinaryVesselSourceExterior, type VesselLumenSegment} from './operativeVesselLumen.ts';
+import type {VesselLumenSegment} from './operativeVesselLumen';
+import {buildVesselMotion,vesselFacesByPath,vesselWallOwner,type VesselMotionBuffers,type VesselMotionPlan,type VesselMotionSource} from './sourceMotionGeometry.ts';
 import {cavityField, cavitySurface, cavityWallField, columnCutField, flapKerfField, distanceToRemovedBoundary, relaxCavityWall, removalOccupancy, sampleCavity, CAVITY_LEVEL, CAVITY_STEP, type CavityField} from './sourceCavityField.ts';
 import {sameArray} from './surgicalDisplayInputs.ts';
 import {unchangedFields} from './incrementalAdmission.ts';
@@ -80,6 +81,12 @@ export const UNDER_PIA_INSET_MM: Partial<Record<string, number>> = {white: 0.6, 
 export const DURA_DISPLAY_LIFT_MM = 0.2;
 
 type Piece = {mesh: THREE.Mesh; layer: string; kind: string; cells: Int32Array; group: 'brain' | 'vessel' | 'head'};
+type VesselScenePlan = VesselMotionPlan & {
+  source:VesselMotionSource; baseKey:string; key:string; maskKey:string; hasDeclaration:boolean;
+  replacedPaths:Set<number>; lostPaths:Set<number>; suppressedSpans:Map<number,Set<number>>; unresolvedSpans:Map<number,Set<number>>;
+  exteriorPaths:Set<number>; geometryKeys:Map<number,string>;
+};
+export type PreparedSceneVessels = {plan:VesselScenePlan; walls:VesselMotionBuffers[]};
 /** The engine's current vacancy in a box of cells (`sourceVacancyV1`), decoded once per state. */
 export type DecodedVacancy = {stateId: string; low: Point3; shape: Shape3; vacant: Uint8Array};
 export type SourceVacancyPacket = NonNullable<SurgicalView['sourceVacancyV1']>;
@@ -1372,7 +1379,7 @@ export class OperativeSourceScene {
   }
 
   /** Apply the engine state: body motion, cut seams, planned outlines and removed tissue. */
-  update(view: SurgicalView) {
+  update(view: SurgicalView, preparedVessels?:PreparedSceneVessels) {
     const started = performance.now();
     this.updateSharedPia((view as SurgicalView & {sourcePialBoundaryV1?: SourcePialBoundaryView}).sourcePialBoundaryV1);
     const exposure = view.operativeExposureV1;
@@ -1414,7 +1421,7 @@ export class OperativeSourceScene {
     }
     this.wallLining.update(view);
     this.vesselDeclaration=view.vesselLumenV1;
-    if (!(sameRemoved && last?.lumen === view.vesselLumenV1 && last.ordinary === this.ordinaryVesselExterior && unchangedFields(view, ['vesselLumenV1']))) this.updateVesselLumens(removed);
+    if (!(sameRemoved && last?.lumen === view.vesselLumenV1 && last.ordinary === this.ordinaryVesselExterior && unchangedFields(view, ['vesselLumenV1']))) this.updateVesselLumens(removed, preparedVessels);
     this.refreshVisibility();
     this.timings.updateMs = performance.now() - started;
   }
@@ -1450,8 +1457,22 @@ export class OperativeSourceScene {
     geometry.computeBoundingSphere();
   }
 
-  private updateVesselLumens(removed:ReadonlySet<number>) {
-    const asset=this.asset.vessels, declaration=this.vesselDeclaration;
+  /** Plan a large motion update against the installed source, without mutating scene or pick objects. */
+  prepareVesselMotion(view:SurgicalView,owner:Uint16Array|undefined,ordinary:boolean) {
+    if(!owner||owner!==this.owner||ordinary!==this.ordinaryVesselExterior)return undefined;
+    if(this.admitted?.lumen===view.vesselLumenV1&&unchangedFields(view,['vesselLumenV1','removed']))return undefined;
+    const vesselIds=view.scene.regions.filter(region=>region.material==='vessel').map(region=>region.id);
+    if(vesselIds.length!==this.vesselRegions.size||vesselIds.some(id=>!this.vesselRegions.has(id)))return undefined;
+    const plan=this.planVesselLumens(view.vesselLumenV1,new Set(view.removed));
+    if(!plan||plan.walls.length<64)return undefined;
+    const counts=new Map<number,number>();
+    if(plan.exteriorPaths.size)for(const index of plan.exteriorPaths)
+      counts.set(index,(this.vesselFacesByPath(plan.source.asset).get(index)?.length??0)/3);
+    return {plan,counts};
+  }
+
+  private planVesselLumens(declaration:SurgicalView['vesselLumenV1'],removed:ReadonlySet<number>):VesselScenePlan|undefined {
+    const asset=this.asset.vessels;
     if(!asset||(!this.lumenKey&&!declaration))return;
     const sourcePaths=asset.segmentKind.length;
     const paths=new Map<number,VesselLumenSegment>();
@@ -1459,9 +1480,9 @@ export class OperativeSourceScene {
     const lostPaths=new Set<number>();
     const suppressedSpans=new Map<number,Set<number>>();
     const unresolvedSpans=new Map<number,Set<number>>();
-    const continuousExteriors=new Map<number,number[]>();
-    const wallOwner=(cell:number|null)=>cell===null||!Number.isInteger(cell)||cell<0||cell>=this.shape[0]*this.shape[1]*this.shape[2]||
-      removed.has(cell)||(this.owner!==undefined&&!this.vesselRegions.has(this.owner[cell]))?null:cell;
+    const exteriorPaths=new Set<number>();
+    const source={asset,affine:this.affine,owner:this.owner,vesselRegions:this.vesselRegions,cellCount:this.shape[0]*this.shape[1]*this.shape[2]};
+    const wallOwner=(cell:number|null)=>vesselWallOwner(source,removed,cell);
     if(asset.centrelineSha256&&asset.centrelineSha256===declaration?.sourceCentrelineSha256){
       for(const row of declaration.segments){
         const i=row.sourcePathIndex;
@@ -1484,7 +1505,7 @@ export class OperativeSourceScene {
         if(this.ordinaryVesselExterior&&unresolved>0&&unresolved<row.pointsRasMm.length-1&&
             !row.unsupportedSpans?.length&&!row.cut&&!breach){
           const faces=this.vesselFacesByPath(asset).get(i);
-          if(faces?.length)continuousExteriors.set(i,faces);
+          if(faces?.length)exteriorPaths.add(i);
         }
       }
     }
@@ -1494,7 +1515,7 @@ export class OperativeSourceScene {
       [index,JSON.stringify([id,shapeKeys.get(index),sourceCells,b&&[b.station,b.sourceCell,b.innerRasMm,b.outerRasMm,b.openingRadiusMm]])]));
     const spanMask=(rows:Map<number,Set<number>>)=>[...rows].sort(([a],[b])=>a-b).map(([index,spans])=>[index,[...spans]]);
     const maskKey=JSON.stringify([[...replacedPaths].sort((a,b)=>a-b),[...lostPaths].sort((a,b)=>a-b),
-      spanMask(suppressedSpans),spanMask(unresolvedSpans),[...continuousExteriors.keys()].sort((a,b)=>a-b)]);
+      spanMask(suppressedSpans),spanMask(unresolvedSpans),[...exteriorPaths].sort((a,b)=>a-b)]);
     const key=JSON.stringify([!!declaration,maskKey,[...pieceKeys]]);
     if(this.lumenKey===key)return;
     const point=(i:number)=>new THREE.Vector3().fromArray(asset.centrelinePoints,3*i);
@@ -1510,26 +1531,31 @@ export class OperativeSourceScene {
       paths.add(index);
       byNode.set(key,paths);
     }
-    const bores=new Map<number,ReturnType<typeof operativeJoinedBore>>();
-    const bore=(index:number)=>{
-      let joined=bores.get(index);
-      if(!joined){joined=operativeJoinedBore(paths.get(index)!);bores.set(index,joined);}
-      return joined;
-    };
-    const walls=[...paths].flatMap(([index,segment])=>{
+    const walls:VesselMotionPlan['walls']=[],geometryKeys=new Map<number,string>();
+    for(const index of paths.keys()){
       const [start,end]=ends.get(index)!;
       const atStart=byNode.get(node(start))!,atEnd=byNode.get(node(end))!;
       const neighbors=new Set([...atStart,...atEnd]);
       neighbors.delete(index);
       const adjacent=[...neighbors].filter(i=>paths.has(i)).sort((a,b)=>a-b);
       const unresolved=[atStart.size===1,atEnd.size===1] as const;
-      const exterior=continuousExteriors.get(index);
-      const geometryKey=JSON.stringify([pieceKeys.get(index),!!exterior,unresolved,adjacent.map(i=>shapeKeys.get(i))]);
-      if(this.lumenPieces.get(index)?.geometryKey===geometryKey)return [];
-      const mesh=exterior?ordinaryVesselSourceExterior(segment,asset,exterior,wallOwner,adjacent.map(bore),unresolved):
-        {...operativeVesselWall(segment,adjacent.map(bore),unresolved),estimates:undefined};
-      return [{index,segment,geometryKey,...mesh}];
-    });
+      const exterior=exteriorPaths.has(index);
+      const geometryKey=JSON.stringify([pieceKeys.get(index),exterior,unresolved,adjacent.map(i=>shapeKeys.get(i))]);
+      if(this.lumenPieces.get(index)?.geometryKey===geometryKey)continue;
+      walls.push({index,adjacent,unresolved,exterior});
+      geometryKeys.set(index,geometryKey);
+    }
+    return {source,baseKey:this.lumenKey,key,maskKey,hasDeclaration:!!declaration,walls,paths,removed,
+      replacedPaths,lostPaths,suppressedSpans,unresolvedSpans,exteriorPaths,geometryKeys};
+  }
+
+  private updateVesselLumens(removed:ReadonlySet<number>,prepared?:PreparedSceneVessels) {
+    const canUsePrepared=prepared&&prepared.plan.source.owner===this.owner&&prepared.plan.baseKey===this.lumenKey;
+    const plan=canUsePrepared?prepared.plan:this.planVesselLumens(this.vesselDeclaration,removed);
+    if(!plan)return;
+    const {source,key,maskKey,paths,replacedPaths,lostPaths,suppressedSpans,unresolvedSpans,exteriorPaths,geometryKeys}=plan;
+    const asset=source.asset, sourcePaths=asset.segmentKind.length;
+    const walls=canUsePrepared?prepared.walls:buildVesselMotion(source,plan,exteriorPaths.size?this.vesselFacesByPath(asset):undefined);
     if(this.lumenPathsKey!==maskKey){
       const spanForVertex=new Map<number,number>();
       const sourceSpan=(vertex:number,owner:number)=>{
@@ -1557,7 +1583,7 @@ export class OperativeSourceScene {
         if(replacedPaths.size)for(let i=0;i<indices.length;i+=3){
           const ids=[indices[i],indices[i+1],indices[i+2]];
           const owners=ids.map(v=>asset.wallSegment[v]);
-          if(owners.every(owner=>owner===owners[0])&&continuousExteriors.has(owners[0]))continue;
+          if(owners.every(owner=>owner===owners[0])&&exteriorPaths.has(owners[0]))continue;
           if(ids.some((id,i)=>lostPaths.has(owners[i])||suppressedSpans.get(owners[i])?.has(sourceSpan(id,owners[i]))))continue;
           const unknown=ids.map((id,i)=>unresolvedSpans.get(owners[i])?.has(sourceSpan(id,owners[i]))??false);
           const outsideModel=owners.map(owner=>!replacedPaths.has(owner));
@@ -1579,46 +1605,37 @@ export class OperativeSourceScene {
       this.pieces.splice(this.pieces.indexOf(piece),1);
       this.lumenPieces.delete(index);
     }
-    for(const {index,segment,geometryKey,geometry,cells,rimTriangles,estimates} of walls){
+    for(const {index,positions,normals,indices,cells,rimTriangles,exterior} of walls){
       const kind=asset.segmentKind[index]===1?'artery':asset.segmentKind[index]===2?'vein':'unknown';
-      const source=this.sourceVesselPieces.find(({piece})=>piece.mesh.userData.vesselKind===kind)?.piece;
-      const layer=source?.layer??this.sourceVesselPieces[0]?.piece.layer??'Vessel (source estimate)';
-      const positions=rasToVoxel(geometry.getAttribute('position').array as Float32Array,this.affine);
-      const normals=normalsToVoxel(geometry.getAttribute('normal').array as Float32Array,this.affine);
+      const stock=this.sourceVesselPieces.find(({piece})=>piece.mesh.userData.vesselKind===kind)?.piece;
+      const layer=stock?.layer??this.sourceVesselPieces[0]?.piece.layer??'Vessel (source estimate)';
+      const geometry=new THREE.BufferGeometry();
       geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
       geometry.setAttribute('normal',new THREE.BufferAttribute(normals,3));
+      geometry.setIndex(new THREE.BufferAttribute(indices,1));
       geometry.computeBoundingSphere();
       const wall=this.piece(geometry,layer,kind==='unknown'?'vessel':kind,'vessel',cells,'vessel',undefined,false);
-      wall.mesh.name=(estimates?'operative-vessel-source-exterior:':'operative-vessel-lumen:')+segment.id;
-      if(estimates){
-        wall.mesh.userData.sourceEstimateFaces=estimates;
-        // From inside the supported bore, see the inward-facing analytic
-        // lining. The display-only source exterior cannot block that ray.
+      wall.mesh.name=(exterior?'operative-vessel-source-exterior:':'operative-vessel-lumen:')+paths.get(index)!.id;
+      if(exterior){
+        geometry.userData.sourceExteriorTriangles=exterior.sourceTriangles;
+        geometry.userData.acceptedLiningTriangles=exterior.liningTriangles;
+        wall.mesh.userData.sourceEstimateFaces=exterior.estimates;
+        // From inside the supported bore, see the inward-facing analytic lining.
         (wall.mesh.material as THREE.MeshStandardMaterial).side=THREE.FrontSide;
       }
       wall.mesh.userData.vesselKind=kind;
       wall.mesh.userData.openRimTriangles=rimTriangles;
       (wall.mesh.material as THREE.MeshStandardMaterial).color.set(SOURCE_VESSEL_COLORS[kind]);
-      this.lumenPieces.set(index,{piece:wall,geometryKey});
+      this.lumenPieces.set(index,{piece:wall,geometryKey:geometryKeys.get(index)!});
     }
     const displayed=[...this.lumenPieces.values()].filter(({piece})=>(piece.mesh.geometry.index?.count??0)>0);
-    this.lumenCoverage=declaration?{renderedPaths:displayed.length-continuousExteriors.size,sourcePaths,sourceExteriorPaths:continuousExteriors.size,
+    this.lumenCoverage=plan.hasDeclaration?{renderedPaths:displayed.length-exteriorPaths.size,sourcePaths,sourceExteriorPaths:exteriorPaths.size,
       openCuts:displayed.filter(({piece})=>piece.mesh.userData.openRimTriangles>0).length}:null;
     this.lumenKey=key;
   }
 
   private vesselFacesByPath(asset:NonNullable<OperativeSourceAsset['vessels']>) {
-    if(this.sourceVesselFaces)return this.sourceVesselFaces;
-    const faces=new Map<number,number[]>();
-    const {wallTriangles,wallSegment}=asset;
-    for(let i=0;i<wallTriangles.length;i+=3){
-      const a=wallTriangles[i],b=wallTriangles[i+1],c=wallTriangles[i+2],path=wallSegment[a];
-      if(path>=asset.segmentKind.length||wallSegment[b]!==path||wallSegment[c]!==path)continue;
-      const row=faces.get(path);
-      if(row)row.push(a,b,c);else faces.set(path,[a,b,c]);
-    }
-    this.sourceVesselFaces=faces;
-    return faces;
+    return this.sourceVesselFaces??=vesselFacesByPath(asset);
   }
 
   private moveFlap(flap: Flap, transport: ExposureBodyTransport, changed: boolean, removed: ReadonlySet<number>, body: OperativeExposureBody, fold?: HingeFold) {

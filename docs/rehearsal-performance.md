@@ -1811,6 +1811,29 @@ are on the owner's drive in
 `qc/engine-continuation-20261201/live/source-q6-registered-ab-20261203/`. The final renderer's receipt is
 in `scalar-renderer/comparison.json` under that directory.
 
+Large registered vessel updates now prepare two batches of affected walls and the associated
+brain-shift grid on dedicated workers. The previous accepted scene and its picks stay available
+while they run. The renderer installs the result with the current view and tools before submitting
+the frame for a GPU fence. A stale result cannot install across a changed view or source. If a worker
+fails, the same geometry builder runs on the CPU admission path.
+
+The production Electron comparison replayed the same accepted q0, q3, q5 and q6 packets from the
+registered checkpoint at each size. It used the same camera in each pair and captured stills after
+measurement.
+
+| Viewport | Scalar receipt to completed fence | Worker receipt to completed fence | Source-scene update, scalar → worker |
+| --- | ---: | ---: | ---: |
+| 1440 × 900 | 951 ms | 533 ms | 668 → 49 ms |
+| 1050 × 720 | 960 ms | 552 ms | 670 → 49 ms |
+
+The workers prepared q6 in about 400 ms at both sizes and transferred 16.45 MB. At the reported
+fence the cavity had grown from 10,744 to 11,176 triangles in each arm. The settled renderer stills
+were pixel-identical at each size, with the same cameras, owner picks, mesh buffers, packed labels
+and coarse and dense shift textures. These measurements cover the renderer receipt to GPU completion
+for replayed engine views. The first changed frame remains above the 100 ms interaction target.
+The four receipts, settled stills and verification are in `atomic-workers/electron-comparison.json`
+and its neighboring folders in the same local archive.
+
 #### Native manual interaction on the registered field, December 3
 
 The owner's 28.824-second recording matches the CTRL_1277 Frazier practice package

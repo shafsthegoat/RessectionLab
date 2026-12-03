@@ -5,7 +5,9 @@ import {generatedTissueFinish} from './generatedTissueFinish';
 import {displayRemovalCells,maskCells,SCAN_SHADED_KINDS,scanTissueWindow} from './scanRemoval';
 import {MicroscopeOpticsPass,openingFromCells} from './microscopeOptics';
 import {OperativeExposureScene} from './operativeExposureScene';
-import {OperativeSourceScene,type SourceRole} from './operativeSourceScene';
+import {OperativeSourceScene,type PreparedSceneVessels,type SourceRole} from './operativeSourceScene';
+import {SourceMotionPreparation} from './sourceMotionPreparation';
+import {analyticShift,type BrainShiftGrid} from './brainShiftField';
 import type {OperativeSourceAsset} from '../operative-source-surfaces';
 import { ResultInspectionScene } from './ResultInspectionScene';
 import {interactivePlanningGroup} from './interactivePlanningGeometry';
@@ -121,7 +123,10 @@ import {
 type Panes = { anatomy: HTMLElement; orientationGuide: HTMLElement } & Record<SlicePlane, HTMLElement>;
 type SurfacePair={mesh:THREE.Mesh;source:THREE.BufferGeometry;smooth:THREE.BufferGeometry;smoothingPrepared?:boolean};
 type SurfaceBuffers=Omit<PreparedDisplaySurface,'indices'>&{indices?:Uint32Array};
-type ModelStage={generation:number;next:ViewerVolume;interaction:SurgicalInteraction|null;
+type InstalledSourceMotion={scene:OperativeSourceScene;ordinary:boolean;vessels:PreparedSceneVessels;shift?:{grid:BrainShiftGrid|null}};
+type RequestedSourceMotion={scene:OperativeSourceScene;view:SurgicalView;next:ViewerVolume;interaction:SurgicalInteraction;
+  ordinary:boolean;requestedAt:number;sourceGeneration:number};
+type ModelStage={generation:number;next:ViewerVolume;interaction:SurgicalInteraction|null;sourceMotion?:InstalledSourceMotion;
   prepared:Map<string,SurfacePair|null>;jobs:Array<{layer:ViewerVolume['compartments'][number];indices?:Uint32Array;values?:Uint8Array}>;
   sourceAsset?:OperativeSourceAsset|null;sourceScene?:OperativeSourceScene|null;sourceOnly?:boolean;omitted?:Set<string>;
   pack:boolean;packed?:{data:Uint8Array;codes:Array<[number,number]>};patch?:{indices:Uint32Array;values:Uint8Array};
@@ -323,6 +328,8 @@ export class VolumeRenderer {
   private readonly modelIdentities=new WeakMap<object,string>();
   private modelWorkerStates=new Map<string,string>();
   private modelStage:ModelStage|null=null;
+  private requestedSourceMotion?:RequestedSourceMotion;
+  private sourceMotionPool?:{scene:OperativeSourceScene;owner:Uint16Array|undefined;regions:string;preparation:SourceMotionPreparation};
   private failedModelState:{next:ViewerVolume;target:SurgicalInteraction['view']}|null=null;
   private rendering=false;
   private publishedSurgicalView:SurgicalInteraction['view']=null;
@@ -403,7 +410,8 @@ export class VolumeRenderer {
     this.anatomyExport?.abort(new Error('The graphics context was lost during the 3D export.'));
     this.graphicsLost=true;cancelAnimationFrame(this.frame);this.frame=0;cancelAnimationFrame(this.gpuPoll);this.gpuPoll=0;clearTimeout(this.refineTimer);
     this.gpuSync=null;this.needsFrame=false;this.lastSubmittedSurgicalView=null;
-    const requested=this.modelStage?.interaction??this.initialSurgicalInteraction??this.pendingSurgicalPublication??this.surgicalInteraction;
+    const requested=this.requestedSourceMotion?.interaction??this.modelStage?.interaction??this.initialSurgicalInteraction??this.pendingSurgicalPublication??this.surgicalInteraction;
+    this.stopSourceMotion(true);
     this.pendingSurgicalPublication=null;
     requested?.onDisplayError?.(requested.preview??requested.view,'The graphics context was lost. Restore graphics before continuing instrument actions.');
     this.gpuTimer?.dispose('context-lost');
@@ -1098,12 +1106,63 @@ export class VolumeRenderer {
     return {sourceCaseHash:volume.caseHash,displayIdentity:volume.displayIdentity,surgicalStateId:view?.stateId??null,sceneId:view?.scene?.sceneId??null,
       surgicalFrame:interaction?.recordedFrame??null,preview:!!interaction?.preview,modelGeneration:generation,sourceSurfaceGeneration:this.sourceSurfaceGeneration};
   }
+  private stopSourceMotion(dispose=false){
+    if(!this.requestedSourceMotion&&!dispose)return;
+    this.requestedSourceMotion=undefined;
+    this.sourceMotionPool?.preparation.dispose();
+    this.sourceMotionPool=undefined;
+  }
+  /** Start only large registered updates. Camera and input continue on the installed view while
+   * the current demand owns all preparation. No geometry worker can publish a frame. */
+  private stageSourceMotion(next:ViewerVolume,interaction:SurgicalInteraction,sourceOnly:boolean):boolean {
+    const scene=this.sourceScene,view=interaction.view,ordinary=this.ordinarySourceVesselExterior();
+    const older=this.requestedSourceMotion;
+    if(older&&older.scene===scene&&older.view===view&&older.next===next&&older.ordinary===ordinary&&sourceOnly){
+      older.interaction=interaction;return true;
+    }
+    this.stopSourceMotion();
+    if(!sourceOnly||!scene||scene.asset!==this.sourceAsset||!view||view===this.surgicalInteraction?.view||
+      this.sourceRemaining||this.sourceFailed||typeof Worker==='undefined')return false;
+    const requestedAt=performance.now();
+    const candidate=scene.prepareVesselMotion?.(view,modeledAnatomy(next)?.surfaceReference?.owner,ordinary);
+    if(!candidate)return false;
+    if(this.modelStage){this.modelWorker?.terminate();this.modelWorker=null;this.modelWorkerStates.clear();this.clearModelStage();this.onSurfaceStatus(0);}
+    const owner=candidate.plan.source.owner,regions=[...candidate.plan.source.vesselRegions].sort((a,b)=>a-b).join(',');
+    if(this.sourceMotionPool?.scene!==scene||this.sourceMotionPool.owner!==owner||this.sourceMotionPool.regions!==regions){
+      this.stopSourceMotion(true);this.sourceMotionPool={scene,owner,regions,preparation:new SourceMotionPreparation()};
+    }
+    const demand:RequestedSourceMotion={scene,view,next,interaction,ordinary,requestedAt,sourceGeneration:this.sourceSurfaceGeneration};
+    this.requestedSourceMotion=demand;
+    const shift=view.brainShiftV1;
+    this.sourceMotionPool!.preparation.prepare(candidate.plan.source,candidate.plan,candidate.counts,analyticShift(shift)?shift:undefined).then(result=>{
+      if(this.requestedSourceMotion!==demand||this.disposed||this.graphicsLost)return;
+      this.requestedSourceMotion=undefined;
+      if(scene!==this.sourceScene||scene.asset!==this.sourceAsset)return;
+      const matches=ordinary===this.ordinarySourceVesselExterior()&&demand.sourceGeneration===this.sourceSurfaceGeneration;
+      this.canvas?.dispatchEvent(new CustomEvent('anatomy-work',{bubbles:true,detail:{kind:'source-motion-preparation',
+        ...this.surgicalDisplayIdentity(next,demand.interaction),startedAt:requestedAt,ms:performance.now()-requestedAt,
+        cookMs:result.cookMs,transferBytes:result.transferBytes,vessels:result.walls.length,staleAppearance:!matches}}));
+      const motion:InstalledSourceMotion|undefined=matches?{scene,ordinary,vessels:{plan:candidate.plan,walls:result.walls},
+        ...(result.grid===undefined?{}:{shift:{grid:result.grid}})}:undefined;
+      this.installAcceptedSurgicalState(next,demand.interaction,sourceOnly,motion??false);
+    },()=>{
+      if(this.requestedSourceMotion!==demand||this.disposed||this.graphicsLost)return;
+      this.stopSourceMotion(true);
+      this.installAcceptedSurgicalState(next,demand.interaction,sourceOnly,false);
+    });
+    return true;
+  }
+
   /** Admission is private/source-owned, never a user-provided timeline index.
    * Keep the prior complete state until labels, changed surfaces and tools can
    * commit in one task. The source MRI/context and unaffected meshes survive.
    * True admits a request (which may be pending); false leaves it failed. */
   installSurgicalState(next:ViewerVolume,interaction:SurgicalInteraction|null,allowSourceOnly=false):boolean {
-    const requestedAt=performance.now();
+    return this.installAcceptedSurgicalState(next,interaction,allowSourceOnly);
+  }
+  private installAcceptedSurgicalState(next:ViewerVolume,interaction:SurgicalInteraction|null,allowSourceOnly:boolean,
+    preparedMotion?:InstalledSourceMotion|false):boolean {
+    const requestedAt=performance.now(),sourceMotion=preparedMotion||undefined;
     const target=interaction?.preview??interaction?.view??null;
     // React can recreate callback wrappers after reporting failure. Keep that
     // exact failed request stopped; an explicit new view/seek may retry it.
@@ -1117,13 +1176,20 @@ export class VolumeRenderer {
       const sourceOnly=allowSourceOnly&&!this.pendingFallbackFit&&!!b&&!!interaction?.practiceHud&&!!interaction.view?.operativeExposureV1&&
         !interaction.preview&&!interaction.view.planarBladeManeuver&&!interaction.readOnly;
       const sourceChange=!!this.sourceScene&&this.sourceScene.asset!==this.sourceAsset;
+      const staged=this.modelStage;
+      const sameStage=staged?.next===next&&staged.smoothing===smoothing&&staged.sourceAsset===this.sourceAsset&&staged.sourceOnly===sourceOnly;
+      const stagedView=staged?.interaction?.preview??staged?.interaction?.view??null;
+      if(sameStage&&stagedView===target){staged.interaction=interaction;return true;}
+      if(preparedMotion===undefined){
+        if(interaction&&this.stageSourceMotion(next,interaction,sourceOnly))return true;
+        if(!interaction)this.stopSourceMotion();
+      }
       const missingFallbacks=!!this.omittedModelLayers?.size&&(!sourceOnly||sourceChange);
-      if(this.modelStage?.next===next&&this.modelStage.smoothing===smoothing&&
-        this.modelStage.sourceAsset===this.sourceAsset&&this.modelStage.sourceOnly===sourceOnly){this.modelStage.interaction=interaction;return true;}
+      if(sameStage&&!staged.sourceMotion){staged.interaction=interaction;return true;}
       if(next===this.volume&&!this.modelStage&&!missingFallbacks&&!(smoothing&&[...this.surfaceGeometry.values()].some(pair=>pair.smoothingPrepared===false))){
         if(this.sourceFailed&&interaction?.view)throw Error('source surfaces are unavailable');
         if(this.sourceRemaining>0&&interaction?.view){this.initialSurgicalInteraction=interaction;return true;}
-        this.setSurgical(interaction);this.queueSurgicalPublication(interaction);return true;
+        this.setSurgical(interaction,sourceMotion);this.queueSurgicalPublication(interaction);return true;
       }
       // A blocked extraction cannot consume cancellation messages. Replacing
       // its sole worker discards the obsolete job and all of its resident cells.
@@ -1137,7 +1203,7 @@ export class VolumeRenderer {
         next.compartments.length===this.volume.compartments.length&&next.compartments.every((l,i)=>l.name===this.volume.compartments[i].name&&l.kind===this.volume.compartments[i].kind);
       const candidates=sameLayout?[...new Set([...a!.modifiedIndices,...b!.modifiedIndices])].sort((x,y)=>x-y):null;
       const omitted=new Set<string>();
-      const stage:ModelStage={generation:++this.modelGeneration,next,interaction,prepared:new Map(),jobs:[],pack:!sameLayout,changedLayers:0,changedIndices:0,
+      const stage:ModelStage={generation:++this.modelGeneration,next,interaction,sourceMotion,prepared:new Map(),jobs:[],pack:!sameLayout,changedLayers:0,changedIndices:0,
         initialMapping:!a&&!!b&&!b.modifiedIndices.length,smoothing,requestedAt,sourceAsset:this.sourceAsset,sourceOnly,omitted};
       this.modelStage=stage;
       if(sourceOnly){
@@ -1287,7 +1353,7 @@ export class VolumeRenderer {
       shader.uniforms.uVisibleBits.value=bits;this.volume.compartments.forEach((layer,i)=>shader.uniforms.uLayerEnabled.value[i]=this.visible[layer.name]!==false?1:0);});
     this.scanVolume.setLayers(this.volume.compartments,this.labelCodes,this.volume.labelSets);this.appearanceSignature=null;this.visibilitySignature=null;this.setWorkspaceSettings(this.workspaceSettings);
     if(replacement)oldLabels.dispose();
-    this.modelStage=null;this.displayWork.modelCommits++;this.onSurfaceStatus(0);this.setSurgical(stage.interaction);this.requestRender();
+    this.modelStage=null;this.displayWork.modelCommits++;this.onSurfaceStatus(0);this.setSurgical(stage.interaction,stage.sourceMotion);this.requestRender();
     if(swapSource)this.afterSourceSceneChange();
     const fit=this.pendingFallbackFit;this.pendingFallbackFit=undefined;
     if(fit){this.fitCamera(fit.mode,fit.preset);this.onCameraChange?.(this.getCameraState());}
@@ -1848,6 +1914,7 @@ export class VolumeRenderer {
   /** Source-resolution surfaces of a host rehearsal replace the voxel meshes of the layers they draw. */
   setSourceSurfaces(asset:OperativeSourceAsset|null):string|null{
     if(asset!==this.sourceAsset){
+      this.stopSourceMotion(true);
       this.sourceAsset=asset;this.sourceRefusal=null;
       // An accepted source-only frame must retain its actual geometry until the
       // next modeled commit has working fallbacks or a new registered scene.
@@ -1885,6 +1952,7 @@ export class VolumeRenderer {
     this.afterSourceSceneChange();
   }
   private attachSourceScene(scene:OperativeSourceScene|undefined){
+    if(scene!==this.sourceScene)this.stopSourceMotion(true);
     this.sourceScene?.dispose();
     this.sourceScene=scene;
     if(!scene)return;
@@ -1948,11 +2016,11 @@ export class VolumeRenderer {
     return this.workspaceSettings?.operativeView==='surgeon'&&!this.workspaceSettings.microscope?.inspectionTransparency||this.visible?.[name]!==false;
   }
   /** Apply the current engine view and appearance to the source surfaces. */
-  private refreshSourceScene(){
+  private refreshSourceScene(preparedVessels?:PreparedSceneVessels){
     const scene=this.sourceScene;if(!scene)return;
     const view=this.surgicalInteraction?.preview??this.surgicalInteraction?.view;
     const anatomy=modeledAnatomy(this.volume);
-    if(view){scene.setOwner(anatomy?.surfaceReference?.owner,view.scene.regions);scene.update(view);}
+    if(view){scene.setOwner(anatomy?.surfaceReference?.owner,view.scene.regions);scene.update(view,preparedVessels);}
     this.applySourceAppearance();
     const surfaces=this.scenarioSurfaces();
     this.scenarios?.syncSurfaces(surfaces,this.affine);
@@ -1965,6 +2033,11 @@ export class VolumeRenderer {
     scene.vacancyEnabled=document.documentElement.dataset.sourceVacancy!=='off';
     scene.syncSourceVacancy(view??undefined);
     if(this.panes?.anatomy)this.panes.anatomy.dataset.sourceSurfaces=JSON.stringify(scene.summary());
+  }
+  private ordinarySourceVesselExterior(){
+    const settings=this.workspaceSettings;
+    return settings?.operativeView==='surgeon'&&!settings.microscope?.inspectionTransparency&&
+      !settings.microscope?.inspectionCutaway&&!this.extraClipPlanes?.length&&!this.clipPlane;
   }
   private applySourceAppearance(){
     const scene=this.sourceScene,settings=this.workspaceSettings;if(!scene||!settings)return;
@@ -1980,8 +2053,7 @@ export class VolumeRenderer {
       applyOperativeSurface(material,kind,settings);
       if(material.userData.corticalSignalEnabled)material.userData.corticalSignalEnabled.value=signal;
     },settings.microscope?.tissueStyle==='labels'||!!settings.microscope?.inspectionTransparency||!!settings.microscope?.inspectionCutaway,
-    [...this.extraClipPlanes,...(this.clipPlane?[this.clipPlane]:[])],settings.operativeView==='surgeon'&&
-      !settings.microscope?.inspectionTransparency&&!settings.microscope?.inspectionCutaway&&!this.extraClipPlanes.length&&!this.clipPlane);
+    [...this.extraClipPlanes,...(this.clipPlane?[this.clipPlane]:[])],this.ordinarySourceVesselExterior());
   }
   /** Layer meshes for the scenario display: source surfaces stand in for the layers they replace. */
   private scenarioSurfaces():ReadonlyMap<string,THREE.Mesh>{
@@ -2110,7 +2182,7 @@ export class VolumeRenderer {
   }
   private scenarioPulse?:ReturnType<typeof setTimeout>;
   /** Opt-in engine scenarios (brain shift, mapping, wounds, injury) drawn from the view. */
-  private updateScenarios(view:SurgicalView|undefined){
+  private updateScenarios(view:SurgicalView|undefined,shift?:{grid:BrainShiftGrid|null}){
     const wanted=!!view&&!!(view.brainShiftV1||view.vesselBleedingV1||view.surgicalInjuryV1||view.observations?.some(o=>o.kind==='model-estimate'));
     if(!wanted&&!this.scenarios)return;
     if(!this.scenarios){this.scenarios=new OperativeScenarioScene();}
@@ -2118,7 +2190,7 @@ export class VolumeRenderer {
     this.scenarios.setWoundSnap(this.sourceScene?(p=>this.sourceScene?.nearestVesselPoint(p)??p):undefined);
     // Source surfaces draw bed ooze as spots and streaks on the cavity wall.
     this.scenarios.drawBedOoze=!this.sourceScene;
-    this.scenarios.update(wanted?view:undefined,this.affine,this.scenarioSurfaces(),this.scenarioAudit);
+    this.scenarios.update(wanted?view:undefined,this.affine,this.scenarioSurfaces(),this.scenarioAudit,shift);
     this.scenarios.setClipping([...this.extraClipPlanes,...(this.clipPlane?[this.clipPlane]:[])]);
   }
   private fieldOptics:ReturnType<SurgicalFieldResources['update']>=null;
@@ -2147,7 +2219,7 @@ export class VolumeRenderer {
       }
     });
   }
-  setSurgical(interaction: SurgicalInteraction | null): void {
+  setSurgical(interaction: SurgicalInteraction | null,sourceMotion?:InstalledSourceMotion): void {
     const startedAt=performance.now();
     const incomingView=interaction?.preview??interaction?.view;
     const appearanceChanged=this.surgicalEffectsView!==incomingView||this.surgicalEffectsOutcome!==interaction?.outcome||this.surgicalEffectsPreview!==!!interaction?.preview;
@@ -2159,7 +2231,8 @@ export class VolumeRenderer {
     this.surgicalInteraction=interaction;
     if(this.surgicalEffectsView!==incomingView)this.updateCorticalSignalAppearance();
     const motionStarted=performance.now(),motionApplied=this.updateAcceptedSurfaces(incomingView??undefined),motionMs=performance.now()-motionStarted;
-    this.updateScenarios(incomingView??undefined);
+    const prepared=sourceMotion&&sourceMotion.scene===this.sourceScene&&sourceMotion.ordinary===this.ordinarySourceVesselExterior()?sourceMotion:undefined;
+    this.updateScenarios(incomingView??undefined,prepared?.shift);
     this.updatePlanarPartition(incomingView);
     if(!this.replayActive)this.scanVolume?.setRemoval?.(incomingView?displayRemovalCells(incomingView):null);
     const exposureOwner=incomingView?.operativeExposureV1&&modeledAnatomy(this.volume)?.surfaceReference?.owner;
@@ -2180,7 +2253,7 @@ export class VolumeRenderer {
     }
     if(incomingView&&!this.sourceScene)this.ensureSourceScene();
     if(this.exposure)this.exposure.setSourceSurfaces(!!this.sourceScene);
-    if(this.sourceScene&&incomingView)this.refreshSourceScene();
+    if(this.sourceScene&&incomingView)this.refreshSourceScene(prepared?.vessels);
     const frame=interaction?.recordedFrame,display=interaction?.preview?undefined:interaction?.playbackDisplay;
     const animationKey=frame?JSON.stringify([frame.branchId,frame.position,frame.frameIndex,incomingView?.stateId]):null;
     if(animationKey!==this.surgicalAnimationKey){
@@ -2988,7 +3061,8 @@ export class VolumeRenderer {
       // Explicit fitting still uses the exact modeled geometry of the prior
       // fit policy, including hidden layers. Acquire it only for this demand.
       this.pendingFallbackFit={mode,preset};
-      this.installSurgicalState(this.modelStage?.next??this.volume,this.modelStage?.interaction??this.surgicalInteraction);
+      const requested=this.requestedSourceMotion;
+      this.installSurgicalState(requested?.next??this.modelStage?.next??this.volume,requested?.interaction??this.modelStage?.interaction??this.surgicalInteraction);
       return;
     }
     const pane = this.panes.anatomy.getBoundingClientRect();
@@ -3493,6 +3567,7 @@ export class VolumeRenderer {
   dispose(): void {
     this.clearModelStage();
     this.exposure?.clear();this.exposure?.group.removeFromParent();
+    this.stopSourceMotion(true);
     this.sourceScene?.dispose();this.sourceScene=undefined;
     this.resultInspection?.dispose();
     this.picking?.dispose();

@@ -1055,3 +1055,91 @@ test('Q1 displacement picks the accepted physical face, preserves an unmodeled i
   assert.equal(sourceMesh.visible,true);assert.equal(r.planarRemainder.size,0);
   assert.equal(mask[31]+mask[93],2);
 });
+
+function sourceMotionFixture(){
+  const {r,derive}=modeledFixture(),volume=derive([22]),owner=new Uint16Array(120),workers=[],ready=[];
+  const previous=globalThis.Worker;
+  globalThis.Worker=class{
+    messages=[];
+    constructor(){workers.push(this);}
+    postMessage(message){this.messages.push(message);}
+    terminate(){this.terminated=true;}
+  };
+  r.volume=volume;r.workspaceSettings={operativeView:'surgeon'};
+  const walls=[{index:4,adjacent:[5],unresolved:[true,false],exterior:false},{index:5,adjacent:[4],unresolved:[false,true],exterior:false}];
+  const paths=new Map([4,5,6].map(index=>[index,{id:String(index),pointsRasMm:[[0,0,0],[0,0,1]]}]));
+  const newScene=name=>{
+    const asset={caseHash:volume.caseHash,name};
+    return {asset,picks:[name+'-installed'],prepareVesselMotion(){
+      return {plan:{source:{asset,owner,vesselRegions:new Set([2])},walls,paths,removed:new Set()},counts:new Map()};
+    }};
+  };
+  const installScene=scene=>{r.omittedModelLayers=new Set(['brain']);r.setSourceSurfaces(scene.asset);r.sourceScene=scene;};
+  const request=(stateId,shift)=>({view:{stateId,scene:{sceneId:'scene'},operativeExposureV1:{},brainShiftV1:shift},practiceHud:{episodeId:'live'},
+    onDisplayReady:view=>ready.push(view.stateId)});
+  r.setSurgical=function(value,prepared){
+    this.surgicalInteraction=value;this.installedInteraction=value;
+    this.sourceScene.picks=[value.view.stateId];this.installedMotion=prepared;
+  };
+  const old=request('old');installScene(newScene('first'));r.setSurgical(old);r.queueSurgicalPublication(old);r.finishSurgicalFrame();
+  const flush=async()=>new Promise(resolve=>setImmediate(resolve));
+  const complete=(worker,cookMs,receive=worker.onmessage)=>{
+    const job=worker.messages.at(-1);
+    if(job.type==='shift'){
+      const grid={size:[1,1,1],data:new Uint8Array([128,128,129,255])};
+      receive({data:{seq:job.seq,type:'shift',grid,cookMs}});
+      return;
+    }
+    const output=job.plan.walls.map(({index})=>({index,positions:new Float32Array([0,0,0]),normals:new Float32Array([1,0,0]),
+      indices:new Uint16Array([0,0,0]),cells:new Int32Array([22]),rimTriangles:0}));
+    receive({data:{seq:job.seq,type:'vessels',walls:output,cookMs}});
+  };
+  return {r,newScene,installScene,volume,workers,ready,request,flush,complete,restore(){r.stopSourceMotion(true);globalThis.Worker=previous;}};
+}
+
+test('registered source preparation retains old physical picks and acknowledges only a current fenced result',async()=>{
+  const f=sourceMotionFixture();
+  try{
+    const {r,volume,workers,ready,request,newScene,installScene,flush,complete}=f;
+    r.installSurgicalState(volume,request('retired-source'),true);
+    const obsolete=workers.map(worker=>({worker,receive:worker.onmessage}));
+    const previous=r.surgicalInteraction;
+    const next=newScene('new');installScene(next);
+    assert(obsolete.every(({worker})=>worker.terminated));
+    const live=request('live',{started:true,currentPeakMm:1,state:{gravityRasUnit:[1,0,0]},display:{},resolved:{},declaration:{}});
+    r.installSurgicalState(volume,live,true);
+    assert.equal(r.surgicalInteraction,previous);assert.deepEqual(next.picks,['new-installed']);assert.deepEqual(ready,['old']);
+    for(const {worker,receive} of obsolete)complete(worker,1,receive);
+    const current=workers.slice(2);
+    for(const worker of current.slice(0,2)){
+      const {plan}=worker.messages.at(-1);
+      assert.deepEqual(Object.keys(plan).sort(),['paths','removed','walls']);
+      assert.deepEqual([...plan.paths.keys()],plan.walls.flatMap(wall=>[wall.index,...wall.adjacent]));
+      assert.ok([...plan.paths].every(([index,path])=>path.id===String(index)));
+    }
+    complete(current[2],500);complete(current[1],1);
+    await flush();
+    assert.equal(r.surgicalInteraction,previous,'independent worker clocks must not order accepted installs');
+    complete(current[0],20);await flush();
+    assert.equal(r.installedInteraction,live);assert.deepEqual(next.picks,['live']);
+    assert.deepEqual(r.installedMotion.vessels.walls.map(wall=>wall.index),[4,5]);
+    assert.ok(r.installedMotion.shift.grid);
+    assert.deepEqual(ready,['old']);r.finishSurgicalFrame(previous);assert.deepEqual(ready,['old']);
+    r.finishSurgicalFrame();assert.deepEqual(ready,['old','live']);
+  }finally{f.restore();}
+});
+
+test('failure to load source motion workers falls back once and still waits for the GPU fence',async()=>{
+  const f=sourceMotionFixture();
+  try{
+    const {r,volume,workers,ready,request,flush}=f;
+    const first=request('fallback'),refreshed={...first,onDisplayReady:view=>ready.push(view.stateId+'-latest')};
+    assert(r.installSurgicalState(volume,first,true));
+    assert(r.installSurgicalState(volume,refreshed,true));assert.equal(workers.length,2);
+    assert.deepEqual(r.sourceScene.picks,['old']);
+    workers[0].onerror();await flush();
+    assert(workers.every(worker=>worker.terminated));
+    assert.equal(r.installedInteraction,refreshed);assert.equal(r.installedMotion,undefined);
+    assert.deepEqual(ready,['old']);r.finishSurgicalFrame();assert.deepEqual(ready,['old','fallback-latest']);
+  }finally{f.restore();}
+});
