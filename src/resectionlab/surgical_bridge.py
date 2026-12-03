@@ -634,7 +634,9 @@ class QuietStep:
     def state_id(self):
         return self.outcome['stateId']
 
-    def reply(self, view_base):
+    def reply(self, view_base, *, stream=False):
+        """The reply for the client's base ``view_base``. ``stream`` (surgical_state_stream): the binary FIELD
+        frame carries it, so its JSON display budget is not proved here (the frame has its own byte limit)."""
         from .desktop_bridge import _require_json_budget
         cached = getattr(self.session, 'surgical_sessions', {}).get(self.identity)
         if (cached is None or cached[1] is not self.engine or self.record['position'] != len(self.engine.actions)
@@ -650,8 +652,9 @@ class QuietStep:
             result, live_delta = self.assemble(base)
         _live_reply(self.session, result, live_delta, base, identity=self.identity, record=self.record,
                     engine=self.engine, case=self.entry.case, indexed=True)
-        _require_json_budget(result, RESULT_BYTES, 'SURGICAL_RESULT_LIMIT',
-                             'Practice response exceeds the display budget', _builtin_fast=True)
+        if not stream:
+            _require_json_budget(result, RESULT_BYTES, 'SURGICAL_RESULT_LIMIT',
+                                 'Practice response exceeds the display budget', _builtin_fast=True)
         return result
 
 

@@ -126,6 +126,8 @@ async function startEngine() {
     ? await PrefixEngine.create({createWorker, enabled:true, sourceForHash:hash => casePaths.get(hash), maxWallMs})
     : await createWorker();
   engine.on('event', payload => { if (window && !window.isDestroyed()) window.webContents.send('research:event', payload); });
+  // Binary live state-stream frames (sidecar.cjs StreamFrameReader): forwarded at once, one Uint8Array per frame.
+  engine.on('stream', frame => { if (window && !window.isDestroyed()) window.webContents.send('research:stream', frame); });
   engine.on('diagnostic', message => log(message));
 }
 
@@ -420,7 +422,7 @@ function bindOperations() {
   // Live simulation loop (src/resectionlab/surgical_live_loop.py): the sidecar steps quanta while a control is held
   // and streams shown states as 'live' research events; input, acknowledgements and release are liveInput messages.
   handle('surgicalLiveLoop', async args => {
-    args=plainArgs(args, ['requestId','caseHash','expectedStateId','expectedEpisodeId','viewBase','pialPositionRanges','practiceHistory','quantumSeconds','maxSeconds','intent','seq','displayIntervalSeconds']);
+    args=plainArgs(args, ['requestId','caseHash','expectedStateId','expectedEpisodeId','viewBase','pialPositionRanges','practiceHistory','quantumSeconds','maxSeconds','intent','seq','displayIntervalSeconds','stateStream']);
     if(studyReplaySources.has(args.caseHash))throw Error('STUDY_REPLAY_ONLY: use the recorded branch replay controls');
     const result=await engine.request('surgicalLiveLoop',args,3600000);
     if(result?.quanta?.some(row=>row.status!=='rejected'))rehearsalUnsaved.changed({command:'step'},{changed:true,outcome:{status:'accepted'}});

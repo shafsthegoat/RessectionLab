@@ -62,7 +62,7 @@ MAX_PRIOR_PROPOSALS = 16
 MAX_AXIS_INSPECTION_VOXELS = 16_000_000
 MAX_AXIS_INSPECTION_METADATA_BYTES = 256 * 1024
 MAX_AXIS_INSPECTION_RESULT_BYTES = 2 * 1024 * 1024
-OPERATIONS = frozenset({'anatomyInspectIntake','anatomyImportBatch','anatomyDiffusionBaseline','anatomyCtaArterialCoverage','anatomyPrepare','anatomySavePackage','anatomySaveView','anatomyComponents','anatomyAttachedVesselReview','anatomyVesselGapReview','anatomyGraph','anatomyCreate','anatomyReconstruct','anatomyPlan','anatomyRemoval','anatomySection','anatomyLocalAlignment','anatomyOpen','anatomyView','anatomyEdit','anatomySample','anatomyRegister','anatomyImport','anatomyExport',"ping", "surgicalLiveLoop", "liveInput", "executeDevelopmentEpisode", "executePersistentPassiveEpisode", "executePublicSurfaceContactEpisode", "publicContactFamilyAvailability", "executePublicContactFamilyEpisode", "inspectDevelopmentEpisodeComparison", "evaluateDevelopmentEpisodeVascular", "loadCase", "importNifti", "importDisplaySeries", "importDiagnosticLayer", "importStructuralEvidence", "importPriorProposals", "saveCase", "generateRoutes", "generateNativeRoutes", "inspectRefinement", "inspectAxisPlanning", "inspectObservedLandmarkUpdate", "cancel", "inspectEvidence", "operativeSourceSurfaces", "createSyntheticCase", "nativeTraining", "trainPatient", "listRuns", "replayTraining", "evaluateCandidate", "exportCandidate", "shutdown"})
+OPERATIONS = frozenset({'anatomyInspectIntake','anatomyImportBatch','anatomyDiffusionBaseline','anatomyCtaArterialCoverage','anatomyPrepare','anatomySavePackage','anatomySaveView','anatomyComponents','anatomyAttachedVesselReview','anatomyVesselGapReview','anatomyGraph','anatomyCreate','anatomyReconstruct','anatomyPlan','anatomyRemoval','anatomySection','anatomyLocalAlignment','anatomyOpen','anatomyView','anatomyEdit','anatomySample','anatomyRegister','anatomyImport','anatomyExport',"ping", "surgicalLiveLoop", "liveInput", "surgicalLiveDebrief", "executeDevelopmentEpisode", "executePersistentPassiveEpisode", "executePublicSurfaceContactEpisode", "publicContactFamilyAvailability", "executePublicContactFamilyEpisode", "inspectDevelopmentEpisodeComparison", "evaluateDevelopmentEpisodeVascular", "loadCase", "importNifti", "importDisplaySeries", "importDiagnosticLayer", "importStructuralEvidence", "importPriorProposals", "saveCase", "generateRoutes", "generateNativeRoutes", "inspectRefinement", "inspectAxisPlanning", "inspectObservedLandmarkUpdate", "cancel", "inspectEvidence", "operativeSourceSurfaces", "createSyntheticCase", "nativeTraining", "trainPatient", "listRuns", "replayTraining", "evaluateCandidate", "exportCandidate", "shutdown"})
 from .surgical_bridge import OPERATIONS as SURGICAL_OPERATIONS
 OPERATIONS = OPERATIONS | REHEARSAL_OPERATIONS | SURGICAL_OPERATIONS
 MAX_RUN_JSON_BYTES = 32 * 1024 * 1024
@@ -2050,7 +2050,12 @@ class BridgeRuntime:
 
     def __init__(self, transfer_dir: Path, emit: Callable[..., None], *, max_cases: int = 2, run_dir: Path | None = None,
                  observed_source_root: Path | None = None, prefix_worker: dict | None = None,
-                 rehearsal_timing: RehearsalTimingMonitor | None = None):
+                 rehearsal_timing: RehearsalTimingMonitor | None = None, stream_fd: int | None = None):
+        # The binary live state stream (surgical_state_stream): frames are written by their own thread.
+        self.stream = None
+        if stream_fd is not None:
+            from .surgical_state_stream import StreamWriter
+            self.stream = StreamWriter(stream_fd)
         self.session = BridgeSession(transfer_dir, max_cases=max_cases, run_dir=run_dir,
                                      observed_source_root=observed_source_root)
         if prefix_worker is not None:
@@ -2070,6 +2075,8 @@ class BridgeRuntime:
         self._closed = False
         # The live loop queued or running on the numerical worker (surgical_live_loop), if any.
         self._live_loop = None
+        # Privileged summaries of operator-projected live loops, released once by surgicalLiveDebrief (newest 8).
+        self._live_debriefs: dict[str, dict] = {}
 
     def _terminal(self, request: _Request, event: str, **payload: Any) -> None:
         with self._lock:
@@ -2146,6 +2153,17 @@ class BridgeRuntime:
                                              stop=None if stop is None else _string(stop, "stop", maximum=200))
                     self.emit({"id": request_id, "event": "result", "result": {"loopId": args.get("loopId"), "accepted": accepted}})
                     return
+                if operation == "surgicalLiveDebrief":
+                    # The privileged summary of an operator-projected live loop, released once on explicit request
+                    # (docs/rl-observation-gap.md); the engine is not touched.
+                    _keys(args, {"loopId"})
+                    loop_id = _string(args.get("loopId"), "loopId", maximum=128)
+                    with self._lock:
+                        debrief = self._live_debriefs.pop(loop_id, None)
+                    if debrief is None:
+                        raise BridgeError("NOT_FOUND", "No debrief is held for this live loop")
+                    self.emit({"id": request_id, "event": "result", "result": {"loopId": loop_id, "debrief": debrief}})
+                    return
                 if self._live_loop is not None:
                     # Any other request stops the live loop first; it runs on the numerical worker after the loop's
                     # current quantum and the loop's job have finished, so the engine never has two writers.
@@ -2179,7 +2197,11 @@ class BridgeRuntime:
                     from .surgical_live_loop import LiveLoop
                     _keys(copied_args, {"caseHash", "expectedStateId", "expectedEpisodeId", "viewBase", "practiceHistory", "pialPositionRanges",
                                         "quantumSeconds", "maxSeconds", "intent", "seq", "realTime", "script",
-                                        "displayIntervalSeconds"})
+                                        "displayIntervalSeconds", "stateStream", "projection"})
+                    if "projection" in copied_args and copied_args["projection"] != "operator":
+                        raise BridgeError("INVALID_ARGUMENT", "The live-loop projection must be 'operator'")
+                    if "stateStream" in copied_args and (copied_args["stateStream"] is not True or self.stream is None):
+                        raise BridgeError("INVALID_ARGUMENT", "The binary state stream is unavailable")
                     if copied_args.get("practiceHistory") != "selected" or not isinstance(copied_args.get("expectedEpisodeId"), str):
                         raise BridgeError("INVALID_ARGUMENT", "A live loop runs on an indexed practice episode")
                     if "pialPositionRanges" in copied_args and type(copied_args["pialPositionRanges"]) is not bool:
@@ -2221,10 +2243,31 @@ class BridgeRuntime:
             with self._lock:
                 if not request.terminal:
                     self.emit({"id": request.request_id, "event": "live", "live": payload})
+
+        writer = self.stream if args.get("stateStream") is True else None
+
+        def emit_binary(kind: int, job) -> None:
+            # Never blocks the simulation: the writer thread encodes and writes (surgical_state_stream).
+            if writer.failure is not None:
+                raise BridgeError("STREAM_FAILED", "The binary state stream failed: " + str(writer.failure))
+            if not request.terminal:
+                writer.put(kind, job)
         try:
             if request.cancelled.is_set():
                 raise BridgeError("CANCELLED", "Operation was cancelled")
-            summary = loop.run(self.session, args, lambda index: _Request(f"{request.request_id}:{index}"), emit_live)
+            summary = loop.run(self.session, args, lambda index: _Request(f"{request.request_id}:{index}"), emit_live,
+                               **({"emit_binary": emit_binary} if writer is not None else {}))
+            if writer is not None:
+                # The terminal result follows every frame of this loop on the other pipe.
+                writer.flush()
+                summary["stateStream"]["writer"] = _stream_stats(writer)
+            if args.get("projection") == "operator":
+                from .surgical_live_loop import operator_summary
+                with self._lock:
+                    self._live_debriefs[request.request_id] = summary
+                    while len(self._live_debriefs) > 8:
+                        self._live_debriefs.pop(next(iter(self._live_debriefs)))
+                summary = {**operator_summary(summary), "debrief": "surgicalLiveDebrief"}
             self._terminal(request, "result", result=summary)
         except Exception as exc:
             if request.cancelled.is_set() or getattr(exc, "code", None) == "CANCELLED":
@@ -2297,7 +2340,22 @@ class BridgeRuntime:
                 if request.cancel():
                     self._terminal(request, "cancelled")
         self._executor.shutdown(wait=True, cancel_futures=False)
+        if self.stream is not None:
+            self.stream.close()
         self.session.close()
+
+
+def _stream_stats(writer) -> dict:
+    """Bytes and encode/write milliseconds per frame kind since the last report (surgical_state_stream)."""
+    rows, writer.stats = writer.stats, []
+    report = {}
+    for kind, name in ((1, "pose"), (2, "field"), (3, "end")):
+        chosen = [row for row in rows if row["kind"] == kind]
+        if chosen:
+            report[name] = {"frames": len(chosen), "bytes": [row["bytes"] for row in chosen],
+                            "encodeMs": [round(row["encodeMs"], 3) for row in chosen],
+                            "writeMs": [round(row["writeMs"], 3) for row in chosen]}
+    return report
 
 
 def _source_surface_dirs() -> list[Path]:
@@ -2334,6 +2392,7 @@ def main() -> int:
     parser.add_argument("--prefix-worker-sha256")
     parser.add_argument("--prefix-worker-branch")
     parser.add_argument("--rehearsal-timing", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--stream-fd", type=int, help="Inherited binary pipe for live state-stream frames (Electron main)")
     args = parser.parse_args()
     prefix_arguments = (args.prefix_worker_role, args.prefix_worker_source,
                         args.prefix_worker_sha256, args.prefix_worker_branch)
@@ -2367,7 +2426,7 @@ def main() -> int:
     try:
         runtime = BridgeRuntime(args.transfer_dir, emit, run_dir=args.run_dir,
                                observed_source_root=args.observed_source_root, prefix_worker=prefix_worker,
-                               rehearsal_timing=timings)
+                               rehearsal_timing=timings, stream_fd=args.stream_fd)
         while not runtime._closed:
             line = sys.stdin.buffer.readline(MAX_REQUEST_BYTES + 1)
             if not line:

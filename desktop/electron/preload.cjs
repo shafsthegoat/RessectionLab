@@ -147,6 +147,13 @@ contextBridge.exposeInMainWorld('resectionApi', Object.freeze({
     ipcRenderer.on('research:event', handler);
     return () => ipcRenderer.removeListener('research:event', handler);
   },
+  // Binary live state-stream frames (resectionlab.state-stream.v1): {loopId, kind, seq, quantum, inputSeq, bytes}.
+  onStream: callback => {
+    if (typeof callback !== 'function') throw new TypeError('Stream callback required');
+    const handler = (_event, frame) => callback(frame);
+    ipcRenderer.on('research:stream', handler);
+    return () => ipcRenderer.removeListener('research:stream', handler);
+  },
 }));
 
 // Development frozen recorded state (main's --frozen-state): a permanent, unmissable label. Such a view is

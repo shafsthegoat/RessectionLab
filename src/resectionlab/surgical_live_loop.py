@@ -358,6 +358,45 @@ def _clock_state(engine):
     return float(state.get('elapsedSeconds') or 0.), int(declared.get('ticks') or 0)
 
 
+def _operator_outcome(outcome):
+    from .surgical_state_stream import CLASS_NAMES, outcome_class
+    if outcome is None:
+        return None
+    return {'status': outcome.get('status'), 'refusalClass': CLASS_NAMES[outcome_class(outcome)]}
+
+
+def _outcome_class_name(outcome):
+    from .surgical_state_stream import CLASS_NAMES, outcome_class
+    return CLASS_NAMES[outcome_class(outcome)]
+
+
+# Loop-owned end reasons that name no engine finding; any other reason (an engine refusal or stop text, which can name
+# the material or structure met) is replaced in the operator projection.
+_OPERATOR_REASONS = frozenset({HOLD_RELEASED, 'Grip input expired.', 'Time limit reached. Hold again to continue.',
+                               'Practice state changed.', 'Deactivate the selected instrument before steering.',
+                               'The action limit reserves one action to release the grip.',
+                               'Set a positive suction vacuum to grip tissue.', 'Idle.', 'Time budget reached'})
+PRIVILEGED_SUMMARY_FIELDS = ('outcome',)
+PRIVILEGED_ROW_FIELDS = ('stop',)
+
+
+def operator_summary(summary):
+    """The operator projection of a live-loop summary (``projection: 'operator'``; docs/rl-observation-gap.md).
+
+    The engine's outcome (reason text, reason code, events) and the per-quantum stop text are omitted; the operator
+    keeps ``operatorOutcome`` {status, refusalClass} and each quantum's ``outcomeClass``. A reason that is not one of
+    the loop's own becomes ``Stopped (<class>).``. The privileged summary is returned only by an explicit debrief.
+    """
+    projected = {key: value for key, value in summary.items() if key not in PRIVILEGED_SUMMARY_FIELDS}
+    reason = summary.get('reason')
+    if reason is not None and reason not in _OPERATOR_REASONS and not str(reason).startswith('Superseded by '):
+        projected['reason'] = 'Stopped ({}).'.format((summary.get('operatorOutcome') or {}).get('refusalClass', 'refused-other'))
+    projected['quanta'] = [{key: value for key, value in row.items() if key not in PRIVILEGED_ROW_FIELDS}
+                           for row in summary.get('quanta', ())]
+    projected['projection'] = 'operator'
+    return projected
+
+
 def _neutral_grip(engine, hand):
     from . import surgical_suction_traction as suction
     slot = engine.state['slots'][hand]
@@ -530,8 +569,13 @@ class LiveLoop:
         return checked.restore_ancestry()
 
     # --- the run: the numerical worker only --------------------------------------------------------------------
-    def run(self, session, args, make_request, emit):
-        """Run quanta until a release, stop or limit; ``emit(payload)`` sends a shown state. Returns the summary."""
+    def run(self, session, args, make_request, emit, emit_binary=None):
+        """Run quanta until a release, stop or limit; ``emit(payload)`` sends a shown state. Returns the summary.
+
+        With ``emit_binary(kind, job)`` and ``args['stateStream']`` (surgical_state_stream), every committed quantum is
+        published at once as a POSE frame and shown states are FIELD frames instead of JSON ``emit`` payloads; ``job``
+        is finished bytes or a callable the transport's writer thread encodes (it never reads the engine).
+        """
         identity, episode = args['caseHash'], args['expectedEpisodeId']
         cached = session.surgical_sessions.get(identity)
         if cached is None:
@@ -560,6 +604,12 @@ class LiveLoop:
                 raise ValueError('LIVE_GRIP_UNAVAILABLE: select a neutral Frazier with a declared traction model.')
         state_id = args['expectedStateId']
         token = args.get('viewBase') or ''
+        stream = emit_binary is not None and args.get('stateStream') is True
+        operator = args.get('projection') == 'operator'
+        if stream:
+            from . import surgical_state_stream as state_stream
+            field_encoder = state_stream.FieldEncoder()
+        pose_seq, field_seq = 0, 0
         session.surgical_live_lineage = [engine]
         session.surgical_live_quiet = True
         quantum, quanta, shown = self.quantum, [], []
@@ -583,13 +633,19 @@ class LiveLoop:
             from .desktop_bridge import BridgeError, _stock_grip_move_request
         index = 0
 
-        def show():
-            nonlocal newest, token, skipped, shown_seq, shown_at
+        def show(final=False):
+            nonlocal newest, token, skipped, shown_seq, shown_at, field_seq
             with self._cond:
                 if self._display_stop is not None:
                     return False
             started = self.clock()
-            reply = newest.reply(token) if hasattr(newest, 'reply') else newest
+            if hasattr(newest, 'reply'):
+                reply = newest.reply(token, stream=True) if stream else newest.reply(token)
+            else:
+                reply = newest
+            if operator and isinstance(reply, dict) and 'outcome' in reply:
+                # The operator projection: the shown state's outcome is its status and observable class only.
+                reply = {**reply, 'outcome': _operator_outcome(reply['outcome'])}
             built = self.clock()
             with self._cond:
                 if self._display_stop is not None:
@@ -602,7 +658,18 @@ class LiveLoop:
             meta = {**newest_meta, 'skippedBefore': skipped, 'buildMs': (built - started) * 1000,
                     'sentAtS': built - t0, 'delta': 'viewDelta' in reply}
             shown.append(meta)
-            emit({'schema': SCHEMA, 'loopId': self.loop_id, **meta, 'reply': reply})
+            if stream:
+                field_seq += 1
+                meta['fieldSeq'] = field_seq
+
+                def encode(reply=reply, meta=meta, seq=field_seq):
+                    payload = field_encoder.payload(reply, seq=seq, skipped=meta['skippedBefore'],
+                                                    build_ms=meta['buildMs'], final=final)
+                    return state_stream.frame(state_stream.FIELD, self.loop_id, seq, meta['quantum'],
+                                              meta['inputSeq'], payload)
+                emit_binary(state_stream.FIELD, encode)
+            else:
+                emit({'schema': SCHEMA, 'loopId': self.loop_id, **meta, 'reply': reply})
             newest, skipped = None, 0
             return True
 
@@ -622,19 +689,20 @@ class LiveLoop:
             return 'acknowledged'
 
         def wanted():
-            # Under the mailbox lock: the newest state may be sent now (DEFAULT_DISPLAY_INTERVAL_S).
+            # Under the mailbox lock: the newest state may be sent now (DEFAULT_DISPLAY_INTERVAL_S). A state stream
+            # shows its accepted poses at once; FIELD frames flow whenever the desktop acknowledged the last one.
             if newest is None or self._display_stop is not None or not acknowledged():
                 return False
             now = self.clock()
-            return (newest_meta['inputSeq'] != shown_seq or not self.real_time or now < due
+            return (stream or newest_meta['inputSeq'] != shown_seq or not self.real_time or now < due
                     or now - shown_at >= self.display_interval)
 
         def step(index, intent, seq, action):
-            nonlocal engine, state_id, final_outcome, newest, newest_meta, skipped, stepped, preempted_motion
+            nonlocal engine, state_id, final_outcome, newest, newest_meta, skipped, stepped, preempted_motion, pose_seq
             step_args = {'caseHash': identity, 'command': 'step', 'expectedStateId': state_id,
                          'expectedEpisodeId': episode, 'practiceHistory': 'selected', 'viewBase': token,
                          'action': action}
-            if args.get('pialPositionRanges') is True:
+            if args.get('pialPositionRanges') is True and not stream:
                 step_args['pialPositionRanges'] = True
             before, _ = _clock_state(engine)
             started, started_epoch_ms = self.clock(), time.time() * 1000
@@ -697,7 +765,7 @@ class LiveLoop:
             row = {'quantum': index, 'inputSeq': seq, 'kind': intent['kind'], 'status': outcome.get('status'),
                    'stateId': state_id, 'startS': started - t0, 'endS': ended - t0, 'stepMs': (ended - started) * 1000,
                    'simulatedS': sim - sim0, 'worldTicks': ticks - ticks0, 'lagS': lag,
-                   'startEpochMs': started_epoch_ms}
+                   'startEpochMs': started_epoch_ms, 'outcomeClass': _outcome_class_name(outcome)}
             if intent['kind'] in STEERING_KINDS:
                 accepted = engine.state['slots'][intent['slot']]['position']
                 target = intent.get('target')
@@ -715,6 +783,15 @@ class LiveLoop:
                            'committedEpochMs': started_epoch_ms + (ended - started) * 1000}
             if intent['kind'] in STEERING_KINDS:
                 newest_meta.update(stop=stop, operation=action['operation'])
+            if stream:
+                # The accepted pose of this quantum's committed state (a refusal's is the unchanged prior state), at
+                # once: never interpolated, never throttled.
+                pose_seq += 1
+                pose_meta = {**newest_meta, 'operation': action['operation'], 'outcome': outcome}
+                payload = state_stream.pose_payload(engine, pose_meta, flags=state_stream.BEHIND if lag > 0 else 0)
+                emit_binary(state_stream.POSE, state_stream.frame(state_stream.POSE, self.loop_id, pose_seq, index, seq,
+                                                                  payload))
+                row['poseSeq'] = pose_seq
             return quiet, outcome, sim, stop
 
         if grip_hand is not None:
@@ -900,7 +977,7 @@ class LiveLoop:
                 # holds its prior submission until that exact fence is acknowledged or the stream is abandoned.
                 display_status = wait_for_display()
                 if display_status == 'acknowledged' and newest is not None:
-                    display_status = wait_for_display() if show() else 'interrupted'
+                    display_status = wait_for_display() if show(final=True) else 'interrupted'
                 with self._cond:
                     pending = None if acknowledged() else {key: shown[-1][key] for key in ('quantum', 'stateId')}
                     display_reason = self._display_stop if display_status == 'interrupted' else None
@@ -911,6 +988,9 @@ class LiveLoop:
         except Exception as error:  # noqa: BLE001 - reported in the summary, then re-raised by the caller
             failure = error
         finally:
+            if stream:
+                emit_binary(state_stream.END, state_stream.frame(state_stream.END, self.loop_id, pose_seq, index, self._seq,
+                                                                 b''))
             session.__dict__.pop('surgical_live_quiet', None)
             session.__dict__.pop('surgical_live_lineage', None)
             session.__dict__.pop('surgical_live_grip', None)
@@ -924,5 +1004,10 @@ class LiveLoop:
                 'stateId': state_id, 'quantumSeconds': quantum, 'realTime': self.real_time,
                 'quanta': quanta, 'shown': shown, 'wallSeconds': wall, 'simulatedSeconds': sim - sim0,
                 'worldTicks': ticks - ticks0, 'viewToken': token, 'idle': idle_waits, 'display': display,
+                **({'stateStream': {'schema': state_stream.SCHEMA, 'poses': pose_seq, 'fields': field_seq}}
+                   if stream else {}),
+                # What an operator may be shown about the final outcome: its status and an observable class, never
+                # the refusal text (which can name hidden material; docs/rl-observation-gap.md).
+                'operatorOutcome': _operator_outcome(final_outcome),
                 **({'gripNeutralized': grip_neutralized} if grip_hand is not None else {}),
                 **({'preemptedMotion': preempted_motion} if preempted_motion is not None else {})}

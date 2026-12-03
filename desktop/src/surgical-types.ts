@@ -231,4 +231,6 @@ export interface SurgicalApi {
   inspectMaterialSection?(input:MaterialSectionRequest):Promise<MaterialSectionResponse>;
 }
 export interface SurgicalApi {surgicalLiveLoop?(input:import('./surgical-live-loop').LiveLoopRequest):Promise<import('./surgical-live-loop').LiveLoopSummary|null>;
-  liveInput?(input:import('./surgical-live-loop').LiveInputRequest):Promise<unknown>;onEvent?(callback:(event:import('./surgical-live-loop').LiveEvent)=>void):()=>void}
+  liveInput?(input:import('./surgical-live-loop').LiveInputRequest):Promise<unknown>;onEvent?(callback:(event:import('./surgical-live-loop').LiveEvent)=>void):()=>void;
+  // Binary live state-stream frames (surgical-state-stream.ts), when the sidecar opened the stream pipe.
+  onStream?(callback:(frame:import('./surgical-state-stream').StreamFrame)=>void):()=>void}

@@ -15,6 +15,8 @@ import {SurgicalTimelineStream} from './surgical-timeline-stream.ts';
 import {SurgicalViewDeltaStore,surgicalViewChange} from './surgical-view-delta.ts';
 import {checkedLiveEndpoint,liveLoopDisplayIntervalSeconds,liveLoopMaxSeconds,liveLoopQuantumSeconds,liveState,needsLiveEndpointInspection} from './surgical-live-loop.ts';
 import type {LiveEvent,LiveIntent,LiveLoopOptions,LiveLoopSummary} from './surgical-live-loop';
+import {FieldStreamDecoder,LIVE_STREAM_SCHEMA_CHECK,decodePose} from './surgical-state-stream.ts';
+import type {AcceptedPose,FieldArrays,StreamFrame} from './surgical-state-stream';
 import {SurgicalComparisonContext} from './surgical-comparison-context.ts';
 import {SurgicalReplayPrefetch} from './surgical-replay-prefetch.ts';
 import type {SurgicalReplaySelection} from './surgical-replay-prefetch';
@@ -29,7 +31,9 @@ type PracticeStepRequest = {origin:SurgicalResponse;signal?:AbortSignal;receipt:
 // waiting for the viewer's admission (acknowledged to the sidecar when it is admitted).
 type LiveLoopRun = {id:string;seq:number;caseHash:string;source:ViewerVolume;generation:number;api:Partial<SurgicalApi>;intentKind:LiveIntent['kind'];slot:string;
   signal?:AbortSignal;released:boolean;finished:boolean;streamFailed:boolean;fencedQuantum?:number;gripCells?:number[];
-  awaiting:{view:SurgicalView;token:string;quantum:number}|null};
+  awaiting:{view:SurgicalView;token:string;quantum:number}|null;
+  // Binary state stream (surgical-state-stream.ts): the FIELD decoder and the accepted poses by quantum.
+  fields?:FieldStreamDecoder;poses?:Map<number,AcceptedPose>};
 const liveDetail=(name:string,detail:Record<string,unknown>)=>{if(typeof document!=='undefined')document.dispatchEvent(new CustomEvent(name,{detail}));};
 
 export function validateMapping(regions:SurgicalRegion[]):string|null {
@@ -47,6 +51,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const [desiredPreviewOutcome,setDesiredPreviewOutcome]=useState<SurgicalOutcome|null>(null),[displayFailed,setDisplayFailed]=useState(false);
   const [slot,setSlot]=useState('left'),[pose,setRawPose]=useState<SurgicalPose>({position:[0,0,0],quaternion:[0,0,0,1]}),[path,setPath]=useState<SurgicalPose[]>([]);
   const [livePose,setLivePose]=useState<SurgicalPose|null>(null);
+
   const [parameters,setParameters]=useState<Record<string,number>>({});
   const [showFlowTransfers,setShowFlowTransfers]=useState(true);
   const [planningOverlay,setPlanningOverlay]=useState<InteractivePlanningOverlay|null>(null);
@@ -257,7 +262,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     if(intent.kind==='grip'&&!suctionGripAvailable(r.view,intent.slot))return null;
     pauseFullCase();
     const source=c.source,token=generation.current,run:LiveLoopRun={id:'surgical-'+crypto.randomUUID(),seq:1,caseHash:source.caseHash,source,generation:token,
-      api,intentKind:intent.kind,slot:intent.slot,signal:options.signal,released:false,finished:false,streamFailed:false,awaiting:null};
+      api,intentKind:intent.kind,slot:intent.slot,signal:options.signal,released:false,finished:false,streamFailed:false,awaiting:null,
+      ...(api.onStream?{fields:new FieldStreamDecoder(),poses:new Map<number,AcceptedPose>()}:{})};
     live.current=run;busy.current=true;setPending(true);setPendingCommand('liveLoop');setError(null);
     reportLiveInput(run,intent);
     const abort=()=>postLiveInput(run,null);
@@ -266,12 +272,16 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       try{receiveLive(run,event);}
       catch(cause){if(ownsLiveRun(run)){run.streamFailed=true;setError(String(cause));stopLive(run,'Display failed');}}
     });
+    const offStream=api.onStream?api.onStream(frame=>{
+      try{receiveFrame(run,frame);}
+      catch(cause){if(ownsLiveRun(run)){run.streamFailed=true;setError(String(cause));stopLive(run,'Display failed');}}
+    }):()=>{};
     let summary:LiveLoopSummary|null=null;
     try{
       summary=await api.surgicalLiveLoop({requestId:run.id,caseHash:source.caseHash,expectedStateId:backendResult.current?.view.stateId,
         expectedEpisodeId:r.practiceEpisode.episodeId,viewBase:viewDeltas.current.base('step',source.caseHash)??'',pialPositionRanges:true,practiceHistory:'selected',
         quantumSeconds:options.quantumSeconds??liveLoopQuantumSeconds,maxSeconds:options.maxSeconds??liveLoopMaxSeconds,intent,seq:1,
-        displayIntervalSeconds:options.displayIntervalSeconds??liveLoopDisplayIntervalSeconds});
+        displayIntervalSeconds:options.displayIntervalSeconds??liveLoopDisplayIntervalSeconds,...(run.fields?{stateStream:true as const}:{})});
     }catch(cause){if(ownsLiveRun(run))setError(String(cause));}
     try{
       run.finished=true;
@@ -309,7 +319,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         setError('The live endpoint could not be recovered. Inspect the practice checkpoint before continuing. '+String(cause));
       }
       return null;
-    }finally{run.signal?.removeEventListener('abort',abort);off();if(live.current===run)live.current=null;if(token===generation.current){busy.current=false;setPending(false);setPendingCommand(null);}}
+    }finally{run.signal?.removeEventListener('abort',abort);off();offStream();if(live.current===run)live.current=null;if(token===generation.current){busy.current=false;setPending(false);setPendingCommand(null);}}
   }
   function ownsLiveRun(run:LiveLoopRun){
     return live.current===run&&run.generation===generation.current&&current.current.enabled&&current.current.source===run.source;
@@ -322,14 +332,59 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     pendingPoseView.current=next.view;responseSource.current=run.source;
     return next;
   }
-  function receiveLive(run:LiveLoopRun,event:LiveEvent){
+  function receiveFrame(run:LiveLoopRun,frame:StreamFrame){
+    if(frame?.loopId!==run.id||!ownsLiveRun(run)||run.finished||run.streamFailed||!run.fields)return;
+    if(frame.kind==='pose'){
+      // An accepted pose: draw at once, never wait for its field state (the viewer may hold an older one).
+      // Dispatched synchronously, outside React: the viewer draws it on its next refresh (STATE-STREAM.md R1).
+      const pose=decodePose(frame),receivedAt=performance.now();
+      run.poses!.set(pose.quantum,pose);
+      if(run.poses!.size>64)run.poses!.delete(run.poses!.keys().next().value!);
+      acceptedPoseEvent(run,{...pose,seq:pose.poseSeq,receivedAt});
+      return;
+    }
+    if(frame.kind!=='field')return;
+    const receivedAt=performance.now();
+    const {header,reply,arrays}=run.fields.decode(frame);
+    const pose=run.poses!.get(frame.quantum);
+    // The same checked path as a JSON live state (liveState, view-delta merge, viewer admission, acknowledgement).
+    receiveLive(run,{id:run.id,event:'live',live:{schema:LIVE_STREAM_SCHEMA_CHECK,loopId:run.id,quantum:frame.quantum,inputSeq:frame.inputSeq,
+      stateId:header.stateId,simulatedS:pose?.simulatedS??NaN,lagS:pose?.lagS??NaN,status:pose?.status??String((reply.outcome as {status?:string})?.status??''),
+      startEpochMs:pose?.startEpochMs??NaN,skippedBefore:header.skipped,buildMs:header.buildMs,sentAtS:NaN,delta:!header.full,
+      committedEpochMs:pose?.committedEpochMs,operation:pose?.operation,reply:reply as unknown as SurgicalResponse}},receivedAt,arrays);
+  }
+  // The renderer's accepted-pose event (contracts/STATE-STREAM.md R1): the engine's committed pose of one quantum.
+  function acceptedPoseEvent(run:LiveLoopRun,pose:Omit<AcceptedPose,'slots'>&{seq:number;receivedAt:number;slots:Record<string,{instrument:string;
+    position:number[];quaternion:number[];active:boolean;inserted:boolean;grip?:boolean;gripHolds?:boolean;contact:boolean}>}){
+    if(typeof document==='undefined')return;
+    const view=current.current.result?.view;
+    const slots=Object.fromEntries(Object.entries(pose.slots).map(([name,slot])=>[name,{instrument:slot.instrument,position:slot.position,
+      quaternion:slot.quaternion,active:slot.active,inserted:slot.inserted,gripHolds:slot.gripHolds??!!slot.grip,contact:slot.contact}]));
+    document.dispatchEvent(new CustomEvent('surgical-accepted-pose',{detail:{loopId:run.id,quantum:pose.quantum,inputSeq:pose.inputSeq,
+      seq:pose.seq,stateId:pose.stateId,caseHash:run.caseHash,sceneId:view?.scene?.sceneId??null,operation:pose.operation,status:pose.status,
+      outcomeClass:pose.outcomeClass,committedEpochMs:pose.committedEpochMs,startEpochMs:pose.startEpochMs,simulatedS:pose.simulatedS,
+      lagS:pose.lagS,receivedAt:pose.receivedAt,slots}}));
+  }
+  function receiveLive(run:LiveLoopRun,event:LiveEvent,decodedFrom?:number,arrays?:FieldArrays){
     if(!ownsLiveRun(run)||run.finished||run.streamFailed)return;
     const state=liveState(event,run.id,run.awaiting?.quantum);
     if(!state)return;
-    const receivedAt=performance.now();
+    const receivedAt=decodedFrom??performance.now();
     const response=viewDeltas.current.accept(state.reply,viewDeltas.current.base('step',run.caseHash),run.caseHash);
     const mergedAt=performance.now();
+    if(!run.fields){
+      // The JSON path dispatches the same accepted-pose event from the merged view (both paths measured alike).
+      const contact=!!(response.view as {contact?:unknown[]}).contact?.length;
+      acceptedPoseEvent(run,{loopId:run.id,poseSeq:state.quantum,seq:state.quantum,quantum:state.quantum,inputSeq:state.inputSeq,
+        stateId:state.stateId,simulatedS:state.simulatedS,elapsedSeconds:NaN,lagS:state.lagS,committedEpochMs:state.committedEpochMs??NaN,
+        startEpochMs:state.startEpochMs,worldTicks:NaN,status:state.status,operation:state.operation??'other',outcomeClass:'',flags:0,receivedAt,
+        slots:Object.fromEntries(Object.entries(response.view.slots).map(([name,slot])=>[name,{instrument:slot.instrument,position:slot.position,
+          quaternion:slot.quaternion,active:!!slot.active,inserted:!!(slot as {inserted?:boolean}).inserted,
+          gripHolds:!!(slot as {grip?:unknown[]}).grip?.length,contact}]))});
+    }
     const next=prepareLiveResult(run,checkedLiveEndpoint(current.current.result!,response,state.stateId));
+    // Typed FIELD sections for the viewer (STATE-STREAM.md R4): standalone buffers the store does not keep.
+    if(arrays)Object.defineProperty(next.view,'stateStreamArrays',{value:arrays,enumerable:false});
     run.awaiting={view:next.view,token:String((next as SurgicalResponse&{viewToken?:string}).viewToken??''),quantum:state.quantum};
     const change=surgicalViewChange(next.view);
     const cells=run.intentKind==='grip'?next.view.holds?.[run.slot]?.cells??[]:null;

@@ -67,6 +67,15 @@ The renderer needs the geometry fields to draw the visible surface. Gating must 
 
 The ordinary desktop practice HUD can show passive instrument contact from the current committed action receipt. The existing swept-envelope guard supplies only the hand and instrument part for fully accepted inactive moves and withdrawals. The reading is transient and matches the state installed in the viewport. It uses neither the injury ledger nor a force estimate, and stays outside saved actions, replay history and `operatorObservationV1`.
 
+**Live loop operator projection (December 3).** A `surgicalLiveLoop` request with `projection: 'operator'` gates the outcome channel of a held control:
+- each shown state's `outcome` is replaced by `{status, refusalClass}`;
+- the terminal summary omits the engine `outcome` and each quantum's `stop` text, keeps `operatorOutcome {status, refusalClass}` and a per-quantum `outcomeClass`, and replaces any reason that is not one of the loop's own with `Stopped (<class>).`;
+- the bridge keeps the privileged summary and releases it once to an explicit `surgicalLiveDebrief {loopId}` request (the newest eight loops are held).
+
+Without the projection every summary also carries `operatorOutcome` and `outcomeClass`. POSE frames of the binary state stream carry only the class (`surgical_state_stream.outcome_class`). The classes follow the declared observation model of `surgical_observation_leakage`: every code with a contact marker (protected structure, vessel, collision, tissue, aspiration and the like) is one contact class, split only by the visible status. So a stop at the corticospinal tract and one at retained tissue look the same. `tests/test_surgical_state_stream.py` checks this.
+
+The projection does not yet gate the view fields listed above, nor `timeline`/`history` receipts. Those still carry raw outcomes and travel in the same reply. Gating them needs a projected view in the view-delta builder, with both the base and the delta projected. `OperatorSurgicalEnv` would need two changes to use these classes, and neither is made here: its public `info.outcome.reasonCode` would become the class, and `last_outcome` would be compared by class. `surgical_operator_env.py` is pinned by SHA-256.
+
 Desktop panels that show these values:
 - `RehearsalPanel.tsx` (target removed, residual target);
 - `operative-scenarios.ts` (`originalTargetResidualMm3`);
