@@ -251,7 +251,7 @@ def apply(engine, key, op, cells, p, q, dt):
         if acquisition_enabled(engine, slot):
             from .surgical_suction_acquisition import purchase
 
-            contacts, footprint = purchase(engine, p, q)
+            contacts, footprint = purchase(engine, p, q, slot=slot)
         else:
             contacts = _soft_contacts(engine, p, params['radiusMm'])
         blocked = state['regripBlocked'].get(key)

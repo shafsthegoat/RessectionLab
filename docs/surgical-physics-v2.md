@@ -347,6 +347,51 @@ tool. The stock 12 mm field at 8° tilt and 165° azimuth projects that
 motion to 1.097 and 0.843 pixels. The exact physical and optical states
 are in `mechanics-full-head/older-checked-grip-extension/`.
 
+**Finite Frazier contact on the transported wall.** The earlier failure
+compared a flat aperture at the displayed mouth with a working capsule that
+extends 1.5 mm in front of it. Motion into the capsule's distal dome could
+report passive contact before the aperture reached supported tissue. The
+opt-in `tissueMechanics.frazierContactRevision: 1` resolves that case only
+where valid retained cut-wall geometry proves that tissue lies in front of
+the swept mouth plane. It keeps the existing radial, shaft, vessel,
+independent pia and protected-structure checks. Suction purchase still needs
+bore and rim support, an unobstructed actual inlet and continuing retained
+material. The capture plane stands 0.25 mm ahead of the inlet, an assumed
+research value. The declaration provides tissue grip only in the edited
+transport patch. Intact surfaces elsewhere keep their collision checks and
+ordinary fluid suction stays available. [Action and contact contract](surgical-toolbox-api.md#opt-in-selective-cusa-and-suction-traction)
+
+The registered CTRL_1277 branch from the incised checkpoint at action 250
+declared 40 Hz stepping, Hex8 mechanics, removal and cut-boundary transport
+with finite Frazier contact, then hydrostatic revision 2 after positioning.
+CUSA removed 11.234375 mm³. The selected Frazier pose had nine cortical
+owners inside the historical working dome, a clear revised envelope and
+two supported bore owners, `1903730` and `1903897`. A checked 0.5 mm tool
+draw displaced those owners 0.401–0.414 mm. The most displaced nonheld owner
+moved 0.357 mm, and 202 nonheld owners moved at least 0.02 mm. A trusted
+neighboring pial triangle moved 0.253 mm between load and release. Its
+visibility under the ordinary microscope still needs verification. The
+modeled reaction at 0.5 mm was 0.00300 N. After stationary vacuum-off and
+0.5 s of relaxation, both held owners were within 0.0165 mm of their gripped
+positions. The 0.75 mm draw reached a zero accepted increment and was
+excluded. The entire injury ledger and the retained-source removal list
+matched across the cut, acquisition, draw and release endpoints. The
+checked 2.5 mm retreat and reversal through the recorded approach waypoints
+reached the confirmed exterior placement with the same ledger. A separate
+straight-line park request was refused for shaft collision.
+
+The action tail compared preview and commit from the exact saved incised
+ancestor. A second replay under the full capture-slab obstruction check
+matched all six Frazier state IDs from standoff through relaxation. Cold
+sealing of the new full chain remains pending. On the same advanced branch,
+a stationary 0.2 s CUSA pulse with amplitude and aspiration at zero filled
+one body with 6.666666 mm³ of irrigant without changing tissue removal. The
+wet run repeated the acquisition, draws and release. Its hydrostatic ledger
+balanced 6.5 mm³ of spill with 0.166666 mm³ retained. Local Frazier uptake
+was zero and visible field clearance remains unverified. The packages,
+commands, support bits, pial markers and displacement receipts are in
+`qc/engine-continuation-20261203/grip-hydrostatic-v1/` on the owner drive.
+
 ## Vessel damage and finite fluid supply
 
 The vessel model is `compliant-wounds-v2`. Unique neighboring vessel-cell faces carry physical area from affine basis-vector cross products, injury severity s, patency, clot fraction c, and coagulation dose. Adjacent damaged faces cluster into one local outlet while preserving their distinct area contributions and emitted/reservoir volumes.

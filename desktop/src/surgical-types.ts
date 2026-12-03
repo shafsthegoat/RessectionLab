@@ -87,7 +87,7 @@ export const legacySteppingLabel='Stepping revision 1 · legacy reference law';
 export interface SavedStateResume {schema:'resectionlab.saved-state-resume.v1';replayVerified:false;sourceBranchId:string;position:number;stateId:string;episodeId:string;label:string}
 export interface RemovalModel {schema:'resectionlab.removal-model.v1';model:'removalFieldV1';revision:number;subSamplesPerAxis:number;fragmentationMarginMm:number;label:string}
 export interface FluidLawModel {schema:'resectionlab.fluid-law-model.v1';revision:number;label:string}
-export interface LocalTissueDeclaration {revision:3;centerRasMm:Point3;halfWidthMm:number;cellsPerElement:1|2|4;cutBoundaryRevision?:1}
+export interface LocalTissueDeclaration {revision:3;centerRasMm:Point3;halfWidthMm:number;cellsPerElement:1|2|4;cutBoundaryRevision?:1;frazierContactRevision?:1}
 export interface SurgicalAction {tissueMechanics?:LocalTissueDeclaration}
 export interface SurgicalView {steppingModelV1?:SteppingModel;removalModelV1?:RemovalModel;fluidLawModelV1?:FluidLawModel}
 export interface SurgicalView {cutBoundaryTransportV1?:import('./viewer/cutBoundaryTransport').CutBoundaryTransportPacket}

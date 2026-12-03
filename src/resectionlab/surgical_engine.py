@@ -2065,9 +2065,17 @@ class SurgicalEngine:
         revised_contact = profile_contact
         working_cells = set() if revised_contact else set(tip_cells)
         covers = self.touched_many(tuple((a, b, radius) for a, b, radius, _ in swept))
-        for (_, _, _, part), cells in zip(swept, covers):
+        frazier_contact = False
+        if slot['instrument'] == 'frazier_suction' and 'tissueMechanicsV3' in self.state:
+            from . import surgical_frazier_contact as frazier
+            frazier_contact = frazier.enabled(self, slot)
+        for capsule, cells in zip(swept, covers):
+            part = capsule[3]
             if part == 'shaft': shaft_cells.update(cells)
-            else: working_cells.update(cells)
+            else:
+                if frazier_contact:
+                    cells = frazier.refine_working(self, cells, capsule, slot, end_pose)
+                working_cells.update(cells)
         if revised_contact: tip_cells = sorted(working_cells)
         if self._cranial_access is not None:
             from .surgical_cranial_guards import enforce
@@ -2127,10 +2135,13 @@ class SurgicalEngine:
         if field_action and self._operative and working_cells:
             # A fluid tool has no cutting law. Rotation and lateral travel of the
             # entire nozzle require the same cleared corridor as axial advance.
-            old_contact = set()
-            for a, b, radius, part in envelopes(tool, params, previous, slot['quaternion']):
-                if part != 'shaft':
-                    old_contact.update(self.touched(a, b, radius))
+            if frazier_contact:
+                old_contact = frazier.stationary_working(self, tool, params, slot)
+            else:
+                old_contact = set()
+                for a, b, radius, part in envelopes(tool, params, previous, slot['quaternion']):
+                    if part != 'shaft':
+                        old_contact.update(self.touched(a, b, radius))
             if working_cells - old_contact:
                 injury.admit(self, 'RETAINED_TISSUE_COLLISION', working_cells - old_contact, key, op, dt, params, travel_mm=tip_travel)
         elif field_action and np.linalg.norm(p - previous) > 1e-8:
@@ -2141,7 +2152,10 @@ class SurgicalEngine:
         if op == 'withdraw':
             previous_contacts = set(self.touched(previous, previous, params['radiusMm']))
             current_contacts = set(tip_cells)
-            if revised_contact:
+            if frazier_contact:
+                previous_contacts = frazier.stationary_working(self, tool, params, slot)
+                current_contacts = frazier.stationary_working(self, tool, params, end_pose)
+            elif revised_contact:
                 previous_contacts = set()
                 current_contacts = set()
                 for a,b,radius,part in envelopes(tool,params,previous,slot['quaternion']):

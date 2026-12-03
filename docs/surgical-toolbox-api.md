@@ -279,6 +279,23 @@ when the tip runs dry. Constants, provenance, the law and its limits are in
   when the source cells retain tissue farther from the inlet. Independent
   protected tissue and instrument obstructions still block acquisition.
   The vacuum force and quality of the seal remain uncalibrated.
+- The optional `tissueMechanics.frazierContactRevision: 1` requires an
+  operative suction V2 profile and cut-boundary transport. The stock working
+  capsule extends 1.5 mm beyond the displayed mouth. The revised contact
+  check clears that part of the capsule only where valid transported cut-wall
+  geometry proves that the tissue stays ahead of the actual mouth plane
+  throughout the step. Shaft contacts, uncut pia, protected memberships and
+  unresolved material retain their existing checks. A clear mouth may acquire
+  retained bore and rim support at a plane 0.25 mm ahead of the inlet, with
+  the proximal bore still open at the real inlet. An ineligible solid or a
+  placed object can block the bore anywhere in that interval. Unknown or
+  folded carriers in the cut support cover withhold purchase. This is a
+  cut-wall grip mode. Outside the edited transport patch, including intact
+  surfaces elsewhere inside the Hex8 domain, the declaration withholds
+  tissue grip and allows ordinary fluid suction where its guards pass. The
+  distance is an assumed vacuum capture range. Tissue support and the
+  existing hold force limit govern continued traction. Recordings without
+  the new declaration retain the previous contact and acquisition rules.
 - In `surgicalInjuryV1` injury mode a `hold-force-exceeded` release records a
   traction avulsion (`surgical_injury.tear`, code `SUCTION_HOLD_EXCEEDED`,
   attachment `suction-patch:<slot>`) and marks the gripped cells contused.

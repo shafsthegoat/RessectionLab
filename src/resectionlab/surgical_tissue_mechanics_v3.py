@@ -428,14 +428,17 @@ def _corner_weights(t):
 
 # --------------------------------------------------------------------------- engine coupling
 
-def default_declaration(center_ras_mm, *, half_width_mm=6., cells_per_element=1, cut_boundary_revision=None):
+def default_declaration(center_ras_mm, *, half_width_mm=6., cells_per_element=1, cut_boundary_revision=None,
+                        frazier_contact_revision=None):
     return {'revision': REVISION, 'centerRasMm': [float(x) for x in center_ras_mm],
             'halfWidthMm': half_width_mm, 'cellsPerElement': cells_per_element,
-            **({'cutBoundaryRevision': cut_boundary_revision} if cut_boundary_revision is not None else {})}
+            **({'cutBoundaryRevision': cut_boundary_revision} if cut_boundary_revision is not None else {}),
+            **({'frazierContactRevision': frazier_contact_revision} if frazier_contact_revision is not None else {})}
 
 
 def _frame(engine, payload):
-    if (type(payload) is not dict or set(payload) - {'cutBoundaryRevision'} != set(default_declaration([0., 0., 0.]))
+    if (type(payload) is not dict or set(payload) - {'cutBoundaryRevision', 'frazierContactRevision'}
+            != set(default_declaration([0., 0., 0.]))
             or type(payload['revision']) is not int or payload['revision'] != REVISION):
         raise ValueError('INVALID_TISSUE_MECHANICS_DECLARATION')
     if 'cutBoundaryRevision' in payload and (type(payload['cutBoundaryRevision']) is not int
@@ -477,6 +480,10 @@ def configure(engine, payload):
         raise ValueError('TISSUE_MECHANICS_REQUIRES_QUIESCENT_LATTICE')
     origin, blocks, s = _frame(engine, payload)
     cut_boundary_revision = payload.get('cutBoundaryRevision')
+    frazier_contact_revision = payload.get('frazierContactRevision')
+    if 'frazierContactRevision' in payload:
+        from . import surgical_frazier_contact as frazier
+        frazier.validate(engine, cut_boundary_revision, frazier_contact_revision)
     if cut_boundary_revision is not None:
         from . import surgical_removal_field as removal
         field = removal.state(engine)
@@ -486,7 +493,8 @@ def configure(engine, payload):
             raise ValueError('CUT_BOUNDARY_TRANSPORT_REQUIRES_UNCARVED_REMOVAL_FIELD')
     state = {'schema': SCHEMA, 'declaration': default_declaration(
                  [float(x) for x in payload['centerRasMm']], half_width_mm=float(payload['halfWidthMm']),
-                 cells_per_element=s, cut_boundary_revision=cut_boundary_revision),
+                 cells_per_element=s, cut_boundary_revision=cut_boundary_revision,
+                 frazier_contact_revision=frazier_contact_revision),
              'originIndex': origin.tolist(), 'elementCounts': blocks.tolist(),
              'material': copy.deepcopy(_LAW), 'history': {}, 'lastTick': None}
     engine.state[FIELD] = state
@@ -496,7 +504,8 @@ def configure(engine, payload):
     return {'kind': 'tissue_mechanics_enabled', 'revision': REVISION,
             'retainedElements': len(model.elements), 'supportedNodes': int(model.fixed[:, 0].sum()),
             'sourceCells': len(data['cells']),
-            **({'cutBoundaryRevision': cut_boundary_revision} if cut_boundary_revision is not None else {})}
+            **({'cutBoundaryRevision': cut_boundary_revision} if cut_boundary_revision is not None else {}),
+            **({'frazierContactRevision': frazier_contact_revision} if frazier_contact_revision is not None else {})}
 
 
 def descriptor(engine):

@@ -68,7 +68,12 @@ def advance_instruments(engine, key, op, p, q, active, dt, working_cells, eligib
             revised = operative or (engine.state.get('toolMechanicsRevision') in (1, 2)
                 and tool['effect'] not in ('remove', 'suction', 'irrigate', 'probe'))
             contacts = set() if revised else set(tip)
-            for a, b, radius, part in envelopes(tool, params, position, quaternion):
+            frazier_contact = False
+            if slot['instrument'] == 'frazier_suction' and 'tissueMechanicsV3' in engine.state:
+                from . import surgical_frazier_contact as frazier
+                frazier_contact = frazier.enabled(engine, slot)
+            for capsule in envelopes(tool, params, position, quaternion):
+                a, b, radius, part = capsule
                 cells = set(engine.touched(a, b, radius))
                 if part == 'shaft':
                     obstructing = cells - engine._shaft_held_cells(hand)
@@ -78,6 +83,8 @@ def advance_instruments(engine, key, op, p, q, active, dt, working_cells, eligib
                         injury.admit(engine, 'SHAFT_COLLISION:' + hand, obstructing, hand,
                                      'apply', dt, params, active=effective)
                 else:
+                    if frazier_contact:
+                        cells = frazier.refine_working(engine, cells, capsule, slot, slot)
                     contacts.update(cells)
             effect_cells = sorted(contacts if revised else tip)
         permitted = set()

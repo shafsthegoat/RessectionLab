@@ -4,7 +4,7 @@ import json
 
 import numpy as np
 import pytest
-from scipy.spatial.transform import Rotation
+from scipy.spatial.transform import Rotation, Slerp
 
 from resectionlab import surgical_cusa_v4 as cusa, surgical_suction_traction as suction
 from resectionlab.surgical_engine import SurgicalEngine
@@ -373,6 +373,69 @@ def test_capsule_obstruction_excludes_edge_tangency_and_checks_its_interior():
     assert _capsule_covers_bore(np.array([-2., 0., .2]), np.array([2., 0., .2]), radius, MOUTH.inner_radius_mm)
 
 
+def test_capture_slabs_block_intermediate_only_solids_and_objects():
+    from resectionlab.surgical_suction_acquisition import _TETRA_EDGES
+
+    tissue = [(1, (0., 0., .75), True)]
+    # The eligible slab meets the 0.25 mm capture plane, across bore and rim.
+    axes = np.diag([2., 2., 1.])
+    reach = .25
+    assert classify(MOUTH, POSE, Q, axes, tissue, capture_mm=reach).held == (1,)
+    # This obstacle is wholly between the two end planes. It overlaps the
+    # eligible tissue's lateral footprint without touching either cross-section.
+    obstacle = np.array([[0., 0., .04], [.1, 0., .12], [0., .1, .12], [.08, .06, .16]])
+    result = classify(MOUTH, POSE, Q, axes, tissue,
+                      tetrahedra=[(2, obstacle, False, _TETRA_EDGES, 0)], capture_mm=reach)
+    assert result.blocked_bore and not result.held
+    eligible = classify(MOUTH, POSE, Q, axes, tissue,
+                        tetrahedra=[(2, obstacle, True, _TETRA_EDGES, 0)], capture_mm=reach)
+    assert eligible.held == (1,) and not eligible.blocked_bore
+    clear = classify(MOUTH, POSE, Q, axes, tissue,
+                     tetrahedra=[(2, obstacle + [1.2, 0., 0.], False, _TETRA_EDGES, 0)], capture_mm=reach)
+    assert clear.held == (1,) and not clear.blocked_bore
+    assert not classify(MOUTH, POSE, Q, axes, tissue,
+                        tetrahedra=[(2, obstacle, False, _TETRA_EDGES, 0)]).blocked_bore
+    a, b = np.array([-2., 0., .125]), np.array([2., 0., .125])
+    assert not _capsule_covers_bore(a, b, .04, MOUTH.inner_radius_mm)
+    assert _capsule_covers_bore(a, b, .04, MOUTH.inner_radius_mm, reach)
+
+    # The same anisotropic source axes, mouth and obstacle occupy an oblique
+    # RAS scene. Source labels and collar dimensions must stay scene-invariant.
+    frame = Rotation.from_euler('xyz', [22., -61., 9.], degrees=True)
+    translation = np.array([43.5, 39., 34.])
+    scene_axes = frame.apply(axes)
+    scene_tissue = [(1, frame.apply(tissue[0][1]) + translation, True)]
+    rotated = classify(MOUTH, translation, frame.as_quat(), scene_axes, scene_tissue,
+                       tetrahedra=[(2, obstacle, False, _TETRA_EDGES, 0)], capture_mm=reach)
+    assert rotated == result
+
+
+def test_finite_mouth_plane_conservatively_bounds_translated_half_turn():
+    from resectionlab.surgical_frazier_contact import _front_sweep
+
+    first_rotation = Rotation.from_euler('xyz', [32., -44., 15.], degrees=True)
+    axis = np.array([.2, .9, -.3])
+    axis /= np.linalg.norm(axis)
+    last_rotation = first_rotation * Rotation.from_rotvec(axis * (np.pi - 1e-8))
+    first = {'position': [18.9, 4.6, 38.8], 'quaternion': first_rotation.as_quat()}
+    last = {'position': [19., 4.8, 39.], 'quaternion': -last_rotation.as_quat()}
+    centre, normal, translation, turn = _front_sweep(first, last)
+    points = centre + np.array([[.88, -.55, -1.25], [1.5, .16, -.05], [.3, .6, 1.45], [.02, -.05, .11]])
+    relative = points - centre
+    minimum = relative @ normal - translation - turn * np.linalg.norm(relative, axis=1)
+    poses = Rotation.from_quat([first['quaternion'], last['quaternion']])
+    for t in np.linspace(0., 1., 41):
+        rotation = Slerp([0., 1.], poses)(t)
+        pivot = (1. - t) * np.asarray(first['position']) + t * np.asarray(last['position'])
+        expected = (points - pivot) @ rotation.apply([0., 0., 1.])
+        assert np.all(expected >= minimum - 1e-12)
+    same_pose = {**first, 'quaternion': -first['quaternion']}
+    centre, normal, translation, turn = _front_sweep(first, same_pose)
+    np.testing.assert_allclose(centre, first['position'], atol=1e-14)
+    np.testing.assert_allclose(normal, first_rotation.apply([0., 0., 1.]), atol=1e-14)
+    assert translation < 1e-14 and turn < 1e-14
+
+
 def test_current_solids_compose_local_source_motion_and_exclude_held_owners(monkeypatch):
     engine = SurgicalEngine(scene())
     chosen = int(np.ravel_multi_index((15, 14, 8), engine.scene.shape))
@@ -467,3 +530,75 @@ def test_cut_boundary_grip_loses_its_acquired_aperture_while_source_cells_remain
     release, = suction.reconcile_late_removal(restored)
     assert release['reason'] == suction.SUPPORT_REMOVED
     assert not restored.state['holds'] and not restored.state['slots']['left']['grip']
+
+
+def test_finite_cut_mouth_clears_only_the_forward_dome_and_captures_retained_support(monkeypatch):
+    from resectionlab import surgical_frazier_contact as frazier, surgical_removal_field as removal
+    from resectionlab import surgical_tissue_mechanics_v3 as mechanics
+    from resectionlab.surgical_motion import envelopes
+    from resectionlab.surgical_suction_acquisition import purchase
+    from tests.test_surgical_removal_field import block
+
+    engine = block(field=removal.default_declaration(), extra={'tissuePhysicsV2': physical_profile(),
+        suction.PROPERTY: {'schema': suction.SCHEMA}})
+    declaration = mechanics.default_declaration([12., 12., 12.], half_width_mm=3., cut_boundary_revision=1,
+                                               frazier_contact_revision=1)
+    invalid = command(engine, 'configure', clockRevision=1, steppingRevision=2, tissueMechanics=declaration)
+    assert invalid['reasonCode'] == 'FRAZIER_CONTACT_REQUIRES_OPERATIVE_CUT_TRANSPORT_AND_SUCTION_V2'
+    # Isolate local physical geometry from the unrelated operative access setup.
+    engine._operative = True
+    frazier.validate(engine, 1, 1)
+    engine._operative = False
+    accepted(engine, 'configure', clockRevision=1, steppingRevision=2,
+             tissueMechanics={key: value for key, value in declaration.items() if key != 'frazierContactRevision'})
+    engine.state[mechanics.FIELD]['declaration'] = declaration
+    accepted(engine, 'exchange', instrument=suction.INSTRUMENT)
+    slot = engine.state['slots']['left']
+    tool, params = engine.tools[suction.INSTRUMENT], engine.parameters(slot)
+    field = removal.state(engine)
+    support = np.ones((4, 4, 4), dtype=bool)
+    support[0, 0, -1] = False
+    for i in range(11, 14):
+        for j in range(11, 14):
+            cell = np.ravel_multi_index((i, j, 12), engine.scene.shape)
+            field['cells'][str(cell)] = removal._pack(support.ravel(), 2)
+
+    near = {'position': [12., 12., 11.30], 'quaternion': Q}
+    far = {**near, 'position': [12., 12., 11.20]}
+    inserted = {**near, 'position': [12., 12., 11.60]}
+    owner = int(np.ravel_multi_index((12, 12, 12), engine.scene.shape))
+    working, = (segment for segment in envelopes(tool, params, near['position'], near['quaternion'])
+                if segment[3] == 'working')
+    assert owner in engine.touched(*working[:3])
+    assert not frazier.stationary_working(engine, tool, params, near)
+    contacts_, footprint = purchase(engine, near['position'], Q, slot=slot)
+    assert owner in contacts_ and footprint['bore'][str(owner)] and footprint['rim']
+    assert not purchase(engine, far['position'], Q, slot=slot)[0]
+    assert owner in frazier.stationary_working(engine, tool, params, inserted)
+    assert not purchase(engine, inserted['position'], Q, slot=slot)[0]
+    rolled = {**near, 'quaternion': Rotation.from_euler('y', 20, degrees=True).as_quat()}
+    assert frazier.stationary_working(engine, tool, params, rolled)
+
+    # An independently verified pial hit cannot be cleared using cut geometry.
+    from resectionlab import surgical_pial_boundary as pial
+    with monkeypatch.context() as patch:
+        patch.setitem(engine.state, 'sourcePialBoundaryV1', {})
+        patch.setattr(frazier, 'evidence_overlaps', lambda engine: set())
+        patch.setattr(pial, 'refine_contacts', lambda *args: [owner])
+        assert owner in frazier.stationary_working(engine, tool, params, near)
+        assert not purchase(engine, near['position'], Q, slot=slot)[0]
+
+    transport = mechanics.cut_transport(engine)
+    original = transport.points_ras
+    with monkeypatch.context() as patch:
+        def unresolved(owners, coords):
+            points, support = original(owners, coords)
+            return points, support & (owners != owner)
+
+        patch.setattr(transport, 'points_ras', unresolved)
+        assert owner in frazier.stationary_working(engine, tool, params, near)
+        assert not purchase(engine, near['position'], Q, slot=slot)[0]
+
+    engine._protected_ids = frozenset({owner})
+    assert owner in frazier.stationary_working(engine, tool, params, near)
+    assert not purchase(engine, near['position'], Q, slot=slot)[0]

@@ -83,6 +83,36 @@ def _radial_interval(poly):
     return low, float(np.linalg.norm(poly, axis=1).max())
 
 
+def _slab_shadows_bore(corners, edges, reach, radius, tolerance_mm):
+    """Does the convex solid project into the bore anywhere along the capture path?"""
+    depth = corners[:, 2]
+    if depth.min() > reach + tolerance_mm or depth.max() < -tolerance_mm:
+        return False
+    points = list(corners[(depth >= -tolerance_mm) & (depth <= reach + tolerance_mm), :2])
+    for i, j in edges:
+        for plane in (0., reach):
+            if min(depth[i], depth[j]) < plane < max(depth[i], depth[j]):
+                fraction = (plane - depth[i]) / (depth[j] - depth[i])
+                points.append(corners[i, :2] + fraction * (corners[j, :2] - corners[i, :2]))
+    if not points:
+        return False
+    radius += tolerance_mm
+    polygon = _hull(points, 0.)
+    if polygon is not None:
+        return _radial_interval(polygon)[0] <= radius
+    # A numerically thin shadow cannot establish clearance by its area alone.
+    # Its extreme projected points bound the possible line or point contact.
+    points = np.unique(points, axis=0)
+    if np.any(np.linalg.norm(points, axis=1) <= radius):
+        return True
+    for first, last in combinations(points, 2):
+        direction = last - first
+        fraction = np.clip(-(first @ direction) / (direction @ direction), 0., 1.)
+        if np.linalg.norm(first + fraction * direction) <= radius:
+            return True
+    return False
+
+
 def _open_disk(polygons, radius, tolerance_mm, check=None):
     """Whether an open subset of the disk survives the union of proximal sections.
 
@@ -216,7 +246,8 @@ def _mouth_frame(mouth, pose, quaternion):
     return origin, matrix @ axes
 
 
-def classify(mouth, pose_ras, quaternion, axes_ras, solids, *, check=None, tetrahedra=(), samples=None):
+def classify(mouth, pose_ras, quaternion, axes_ras, solids, *, check=None, tetrahedra=(), samples=None,
+             capture_mm=0.):
     """Use accepted source IDs and current RAS centres. ``solids`` includes blockers.
 
     Axes are the three voxel edge vectors in RAS, represented as rows. The
@@ -230,20 +261,27 @@ def classify(mouth, pose_ras, quaternion, axes_ras, solids, *, check=None, tetra
     def whole_cells():
         for cell, center, eligible in solids:
             local = (np.asarray(center) - origin) @ rotation
-            if abs(local[2]) <= extent[2] + tolerance_mm and np.all(
+            if -extent[2] - tolerance_mm <= local[2] <= extent[2] + capture_mm + tolerance_mm and np.all(
                     np.abs(local[:2]) <= extent[:2] + mouth.outer_radius_mm + tolerance_mm):
                 yield cell, corners_local + local, eligible, _EDGES, None
 
     bore, rim, proximal = set(), set(), []
     blocked_bore = False
     for cell, corners, eligible, edges, bit in chain(whole_cells(), tetrahedra):
-        footprint = _section(corners, tolerance_mm, edges)
+        if capture_mm and not eligible:
+            blocked_bore |= _slab_shadows_bore(corners, edges, capture_mm, mouth.inner_radius_mm, tolerance_mm)
+            continue
+        actual = _section(corners, tolerance_mm, edges)
+        if capture_mm and actual is not None and _radial_interval(actual)[0] < mouth.inner_radius_mm - tolerance_mm:
+            if corners[:, 2].min() < -tolerance_mm:
+                proximal.append(actual)
+        footprint = _section(corners - (0., 0., capture_mm), tolerance_mm, edges) if capture_mm else actual
         if footprint is None:
             continue
         near, far = _radial_interval(footprint)
         touches_bore = near < mouth.inner_radius_mm - tolerance_mm
         blocked_bore = blocked_bore or (touches_bore and not eligible)
-        if touches_bore and corners[:, 2].min() < -tolerance_mm:
+        if not capture_mm and touches_bore and corners[:, 2].min() < -tolerance_mm:
             proximal.append(footprint)
         if eligible:
             touches_rim = near < mouth.outer_radius_mm - tolerance_mm and far > mouth.inner_radius_mm + tolerance_mm
@@ -314,23 +352,25 @@ def current_solids(engine, mouth_origin, outer_radius, axes, extra_ids=()):
     return result
 
 
-def _capsule_covers_bore(a, b, radius, mouth_radius):
-    """Positive-area intersection of a declared object capsule and the bore."""
+def _capsule_covers_bore(a, b, radius, mouth_radius, capture_mm=0.):
+    """Check an object capsule against the inlet disk or the full capture cylinder."""
     delta = b - a
 
     def distance_and_slope(fraction):
         point = a + fraction * delta
         radial = math.hypot(*point[:2])
         outside = max(0., radial - mouth_radius)
-        distance = math.hypot(point[2], outside)
-        slope = point[2] * delta[2]
+        axial = point[2] - min(max(0., point[2]), capture_mm) if capture_mm else point[2]
+        distance = math.hypot(axial, outside)
+        slope = axial * delta[2]
         if outside:
             slope += outside * float(point[:2] @ delta[:2]) / radial
         return distance, slope
 
     first, opening = distance_and_slope(0.)
     last, closing = distance_and_slope(1.)
-    guard = radius - 128. * math.ulp(1.) * max(radius, mouth_radius)
+    tolerance = 128. * math.ulp(1.) * max(radius, mouth_radius)
+    guard = radius + tolerance if capture_mm else radius - tolerance
     if first < guard or last < guard:
         return True
     if opening >= 0. or closing <= 0.:
@@ -348,19 +388,19 @@ def _capsule_covers_bore(a, b, radius, mouth_radius):
     return False
 
 
-def _covered_by_objects(engine, origin, rotation, mouth_radius):
+def _covered_by_objects(engine, origin, rotation, mouth_radius, capture_mm=0.):
     from .surgical_operative_exposure import object_envelopes
 
     for obj in engine.state.get('operativeExposureV1', {}).get('objects', []):
         if obj['status'] == 'retrieved':
             continue
         for a, b, radius, _ in object_envelopes(engine, obj):
-            if _capsule_covers_bore((a - origin) @ rotation, (b - origin) @ rotation, radius, mouth_radius):
+            if _capsule_covers_bore((a - origin) @ rotation, (b - origin) @ rotation, radius, mouth_radius, capture_mm):
                 return True
     return False
 
 
-def _retained_mouth_solids(engine, mouth, origin, rotation, axes, field, transport, patch, near):
+def _retained_mouth_solids(engine, mouth, origin, rotation, axes, field, transport, patch, near, reach=0.):
     """Resolve mouth support in the same mapped tetrahedra as cut-wall contact.
 
     Existing protected and rigid blockers remain conservative. A partial owner
@@ -368,9 +408,15 @@ def _retained_mouth_solids(engine, mouth, origin, rotation, axes, field, transpo
     """
     from . import surgical_removal_field as removal
 
-    solids = current_solids(engine, origin, mouth.outer_radius_mm, axes, near)
+    solids = current_solids(engine, origin, mouth.outer_radius_mm + reach, axes, near)
+    if reach:
+        from .surgical_frazier_contact import evidence_overlaps
+
+        protected = evidence_overlaps(engine)
+        solids = [(cell, centre, admits and cell not in protected) for cell, centre, admits in solids]
     eligible = {cell: admits for cell, _, admits in solids if cell >= 0}
     resolved = set(patch) - set(near)
+    unresolved = set(near) if reach else set()
     frame = removal._frame(engine, field['declaration']['subSamplesPerAxis'])
     tetrahedra = []
     radius = mouth.outer_radius_mm
@@ -382,36 +428,47 @@ def _retained_mouth_solids(engine, mouth, origin, rotation, axes, field, transpo
             # cannot establish either an open proximal bore or a load-bearing rim.
             return None
         resolved.update(supported)
+        unresolved.difference_update(supported)
         corners = (world - origin) @ rotation
         low, high = corners.min(axis=1), corners.max(axis=1)
-        meets = ((low[:, 2] <= tol) & (high[:, 2] >= -tol)
+        meets = ((low[:, 2] <= reach + tol) & (high[:, 2] >= -tol)
                  & (low[:, :2] <= radius + tol).all(axis=1)
                  & (high[:, :2] >= -radius - tol).all(axis=1))
         for owner, box, bit in zip(owners[meets], corners[meets], bits[meets], strict=True):
             if owner in eligible:
                 tetrahedra.extend((int(owner), tetra, eligible[owner], _TETRA_EDGES, int(bit))
                                   for tetra in box[removal._TETRAHEDRA])
-    whole = [(cell, center, admits and str(cell) not in field['cells'])
+    if unresolved:
+        return None
+    whole = [(cell, center, admits and not reach and str(cell) not in field['cells'])
              for cell, center, admits in solids if not admits or cell not in resolved]
     return whole, tetrahedra
 
 
-def purchase(engine, pose, quaternion):
+def purchase(engine, pose, quaternion, *, slot=None):
     """Eligible source owners and their initial bore/rim footprint under the shared cut law."""
     mouth = frazier_suction_mouth()
     origin, rotation = _mouth_frame(mouth, pose, quaternion)
-    if _covered_by_objects(engine, origin, rotation, mouth.inner_radius_mm):
-        return [], None
     axes = engine.scene.affine[:3, :3].T
-    from . import surgical_removal_field as removal, surgical_tissue_mechanics_v3 as mechanics
+    from . import (surgical_frazier_contact as frazier, surgical_removal_field as removal,
+                   surgical_tissue_mechanics_v3 as mechanics)
 
     tetrahedra = ()
     samples = None
+    reach = frazier.REACH_MM if slot is not None and frazier.enabled(engine, slot) else 0.
+    if _covered_by_objects(engine, origin, rotation, mouth.inner_radius_mm, reach):
+        return [], None
+    if reach:
+        actual = {'position': pose, 'quaternion': quaternion}
+        if frazier.stationary_working(engine, engine.tools[slot['instrument']], engine.parameters(slot), actual):
+            return [], None
     field = removal.state(engine)
     if field is not None and mechanics.cut_transport_enabled(engine):
-        transport, patch, near = removal._cut_transport(engine, field, origin, origin, mouth.outer_radius_mm,
-                                                        edited_only=False)
-        resolved = _retained_mouth_solids(engine, mouth, origin, rotation, axes, field, transport, patch, near)
+        transport, patch, near = removal._cut_transport(engine, field, origin, origin + reach * rotation[:, 2],
+                                                        mouth.outer_radius_mm, edited_only=bool(reach))
+        if reach and not len(near):
+            return [], None
+        resolved = _retained_mouth_solids(engine, mouth, origin, rotation, axes, field, transport, patch, near, reach)
         if resolved is None:
             return [], None
         solids, tetrahedra = resolved
@@ -419,7 +476,7 @@ def purchase(engine, pose, quaternion):
     else:
         solids = current_solids(engine, origin, mouth.outer_radius_mm, axes)
     held = list(classify(mouth, pose, quaternion, axes, solids, check=getattr(engine, '_transition_check', None),
-                         tetrahedra=tetrahedra, samples=samples).held)
+                         tetrahedra=tetrahedra, samples=samples, capture_mm=reach).held)
     footprint = None
     if held and samples is not None:
         footprint = {role: {str(c): sorted(bits) if bits is not None else None for c, bits in rows.items()}
