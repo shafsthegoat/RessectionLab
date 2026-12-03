@@ -2713,6 +2713,70 @@ on the [owner drive](local-storage-ledger.md).
 
 The [native drag retest and Frazier measurements](#native-drag-completion-and-the-oblique-frazier-view-december-3) cover the corrected controls on this checkpoint.
 
+#### Live state stream (December 3)
+
+A live loop started with `stateStream: true` publishes on a second, binary pipe. The sidecar's fd 3 is opened with `--stream-fd 3`, and the code is in `src/resectionlab/surgical_state_stream.py` and `desktop/src/surgical-state-stream.ts`. Stdout keeps the JSON protocol for requests and terminal results. The desktop requests the stream whenever the main process opened the pipe; `RESSECTIONLAB_STATE_STREAM=0` restores the JSON live path, which stays the reference.
+
+- **POSE** (88 bytes plus 112 per slot): sent at once for every committed quantum, refusals included. It carries the state id, the slot poses bit for bit, status, operation, an operator-observable outcome class and wall-clock stamps. The renderer receives it as the `surgical-accepted-pose` DOM event, before any React state change.
+- **FIELD**: one shown state, as a view delta against the newest acknowledged token. Pial rows, `removed`, `moved`, `deformation` and removal-field rows travel as typed sections; the rest is the residual view-delta JSON. Only one FIELD frame is unacknowledged at a time, and states in between are coalesced. With the stream there is no 0.2 s display interval.
+- A writer thread encodes and writes frames, and never reads the engine.
+- A shared-memory ring would need a native Node addon, so it was not built. A pipe write takes 0.2 ms median and 12 ms p95 for FIELD frames.
+
+Headless arms on the real head, 20 CUSA quanta of 0.1 s from the recorded receipt, two repeats each, plus the Frazier grip receipt (7 quanta). Both arms use one build; "JSON" runs the same code without `stateStream`:
+
+| Arm | Bytes per shown state, median (p95) | Simulation-thread publish per state | Engine step, median (p95) | Ticks per wall second | Sim / wall |
+| --- | --- | --- | --- | --- | --- |
+| CUSA, JSON | 267 kB (5.72 MB) | 58–70 ms | 137–142 (248–264) ms | 19.3–20.0 | 0.48–0.50 |
+| CUSA, stream | 192 kB FIELD (4.46 MB) + 352 B POSE | 58–60 ms | 152–155 (267–306) ms | 18.8–19.2 | 0.47–0.48 |
+| Grip, JSON | 271 kB (279 kB) | 57–59 ms | 282–304 (349–362) ms | 13.1–13.9 | 0.33–0.35 |
+| Grip, stream | 195 kB FIELD (3.85 MB) + 352 B POSE | 52–62 ms | 288–293 (347–366) ms | 13.3 | 0.33 |
+
+Pacing to real time did not change the CUSA result. The JSON arms were 19.1–19.8 ticks/s and the stream arms 18.0–18.5 ticks/s.
+
+The stream cuts bytes by about 28 %. It also delivers the accepted pose 50–150 ms sooner than the shown state, because a POSE frame needs no view build. Throughput does not change. View building (`publish.build_view`, 46 ms median) still runs on the simulation thread: native code barely releases the GIL, and scene memos are shared with the engine, so a threaded build would race them. Engine stepping is 70 % of wall time, so the 30 ticks/s and 1× targets are not reachable by publication changes alone. The FIELD encode (20 ms median, mostly the residual JSON) runs on the writer thread but still holds the GIL.
+
+Exactness:
+- Real-head grip, decoded at emission and merged by the ordinary view-delta rules: 7 of 7 FIELD frames equal `engine.view` with display fields.
+- `tests/test_surgical_state_stream.py` checks the same on generated cases: a CUSA cut with removal and settling under three random acknowledgement-skip patterns, and a grip, draw and release.
+- A Python-encoded golden fixture is decoded by the TypeScript decoder and merged through `SurgicalViewDeltaStore`.
+
+The stream changes no engine code path.
+
+**In the hidden app.** This used the render-loop owner's harness: `verify-live-practice --trials 30`, 30 phase-randomised, non-feedback-paced inputs per condition, on the registered CUSA standoff and on Frazier pre-grip 285. Stepping was revision 2 at 40 Hz, with the removal field on, at build `cb5fe006` plus other owners' uncommitted tree. In the "stream" arms each quantum is 0.1 s. In the "tick" arms, `RESSECTIONLAB_LIVE_QUANTUM_S=0.025` makes each quantum one world tick, so the intent is sampled every tick and each tick is one recorded action with its own POSE frame. Input-to-visible is the trusted input to the GPU fence of the first frame drawing the matching accepted pose, median / p95 in ms; the in-table counts are measured inputs out of all inputs.
+
+| Condition | Ticks/s | Sim/wall | States/s | Press | Reversal | Activation | Release | Geometry change |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| CUSA 0.1 s, 1440 × 900 | 13.4 | 0.34 | 2.9 | 480 / 690 | 470 / 648 (22/30) | 311 / 585 | 212 / 328 | 917 / 2003 (19/30) |
+| CUSA 0.1 s, 1050 × 720 | 13.2 | 0.33 | 2.9 | 492 / 806 | 480 / 684 (23/30) | 292 / 634 | 201 / 309 | 855 / 1084 (15/30) |
+| CUSA tick, 1440 × 900 | 7.2 | 0.18 | 3.9 | 260 / 429 | 391 / 618 (29/30) | 212 / 294 | 162 / 240 | 756 / 2078 (17/30) |
+| CUSA tick, 1050 × 720 | 6.8 | 0.17 | 3.6 | 335 / 453 | 402 / 592 (26/30) | 238 / 300 | 179 / 269 | 746 / 2112 (25/30) |
+| Grip 0.1 s, 1440 × 900 | 17.5 | 0.44 | 3.0 | 532 / 810 | 273 / 639 (11/30) | 260 / 506 | 124 / 156 | – |
+| Grip 0.1 s, 1050 × 720 | 16.8 | 0.42 | 3.0 | 402 / 803 | 287 / 526 (12/30) | 346 / 454 | 96 / 260 | – |
+| Grip tick, 1440 × 900 | 4.3 | 0.11 | 3.7 | 451 / 551 | 420 / 553 (27/30) | 292 / 356 | 192 / 320 | – |
+| Grip tick, 1050 × 720 | 4.3 | 0.11 | 3.6 | 414 / 571 | 405 / 544 (25/30) | 294 / 341 | 187 / 315 | – |
+
+The renderer ran at 71–89 fps, with receipt-to-shown of 50–69 ms p95.
+
+None of the three gates is met: at least 30 updates/s, at least 1× real time, and input-to-visible p95 under 100 ms. One-tick quanta lower the CUSA press and activation p95 by about 40 % but halve the tick rate. A grip tick also pays the neutral-release probe each tick.
+
+The headless profile of 80 one-tick CUSA actions, with profiler overhead, splits the cost per tick:
+
+| Part | Time per tick |
+| --- | --- |
+| Engine step | 85 ms |
+| — contact refinement in `touched` | 38 ms |
+| — world tick | 31 ms |
+| — shaft plan | 13 ms |
+| Scene metadata proofs (four per tick, about 2.7 ms each) | 10.6 ms |
+| State id | 5 ms |
+| Bridge request setup | 5 ms |
+| View build and view delta, for each shown state (`engine.view` 47 ms) | 66 ms |
+
+The view build runs on the simulation thread between ticks. An input that arrives during it waits for it, then for one tick step, before its POSE frame can leave. Meeting 30 ticks/s needs three things:
+- a tick of about 25 ms or less, which is native contact work;
+- metadata proofs, state id and request setup proved once per held control or made incremental;
+- the view build moved out of the simulating process, or replaced by dirty-region fields produced by the tick itself. The GIL rules out a thread for this.
+
 ### EDEN1277 operative material queries on November 28
 
 Opening moves the scalp, bone flap and dura. The CUSA and suction need to
