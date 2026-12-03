@@ -293,6 +293,16 @@ def _triangle_distances(a, b, triangles, *, with_points=False):
             and triangles.dtype == a.dtype == b.dtype == np.float64 and a.shape == b.shape == (3,)):
         empty = np.empty((0, 3))
         return (np.empty(0), empty, empty.copy()) if with_points else (np.empty(0), empty)
+    coincident = (not reference_paths.use_reference('point-triangle-contact')
+                  and type(triangles) is np.ndarray and type(a) is np.ndarray and type(b) is np.ndarray
+                  and a.shape == b.shape == (3,) and a.dtype == b.dtype == triangles.dtype == np.float64
+                  and (a is b or a.tobytes() == b.tobytes()))
+    if coincident:
+        from .surgical_world_state import point_triangle_contact
+
+        native = point_triangle_contact(a, triangles, with_points)
+        if native is not None:
+            return native
     u, v = second - first, third - first
     normal = np.cross(u, v)
     normal2 = np.sum(normal * normal, axis=1)
@@ -314,12 +324,7 @@ def _triangle_distances(a, b, triangles, *, with_points=False):
     # and its line-to-edge determinant is zero. Keep the first occurrence of
     # every remaining feature in the same order so ties return the same witness.
     # Leave extreme and non-finite exploratory inputs to the general path.
-    point_query = (not reference_paths.use_reference('point-triangle-contact')
-                   and type(triangles) is np.ndarray and type(a) is np.ndarray and type(b) is np.ndarray
-                   and a.shape == b.shape == (3,)
-                   and a.dtype == b.dtype == triangles.dtype == np.float64
-                   and (a is b or a.tobytes() == b.tobytes())
-                   and np.max(np.abs(a)) < 1e15 and np.max(np.abs(triangles)) < 1e15)
+    point_query = coincident and np.max(np.abs(a)) < 1e15 and np.max(np.abs(triangles)) < 1e15
     for point in ((a,) if point_query else (a, b)):
         distance = np.sum((point - first) * normal, axis=1) / safe_normal2
         delta = -distance[:, None] * normal

@@ -523,6 +523,50 @@ def _exterior_cell(center, a, b, radius, cell_radius, triangles, trusted, scene)
     return all(_side_witnesses(point, triangles, trusted, radius, 1, SUPPORT_MM).size for point in probes)
 
 
+_CONTACT_FACE_CACHE_SIZE = 8
+_CONTACT_FACE_MAX_TRIANGLES = 4096
+
+
+def _face_witnesses(surface, projection, indices, edits, edit_tree, shift_bound):
+    faces = surface.faces[indices]
+    packed = isinstance(projection, _PackedMotion)
+    triangles = projection.faces(surface, faces) if packed else projection[0][faces]
+    trusted = surface.trusted[indices]
+    if edit_tree is not None:
+        _, near = edit_tree.query(triangles.reshape(-1, 3), distance_upper_bound=2.5 + shift_bound)
+        trusted &= ~(near < len(edits)).reshape(len(faces), 3).any(axis=1)
+        trusted &= ~np.isin(surface.owners[faces], edits).any(axis=1)
+    if shift_bound:
+        rest = surface.rest[faces]
+        rest_normal = np.cross(rest[:, 1] - rest[:, 0], rest[:, 2] - rest[:, 0])
+        current_normal = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
+        trusted &= np.einsum('ij,ij->i', rest_normal, current_normal) > 1e-10
+    return faces, triangles, trusted
+
+
+def _cached_face_witnesses(engine, surface, projection, indices, edits, edit_tree, shift_bound):
+    # The face rows and their vertex/owner trust depend on the registered motion
+    # and edits. Only the closest point on each face depends on the current probe.
+    cached = getattr(engine, '_source_pial_contact_faces', None)
+    if (cached is None or cached[0] is not surface or cached[1] is not projection
+            or cached[2] is not edit_tree):
+        cached = engine._source_pial_contact_faces = surface, projection, edit_tree, {}
+    prepared = cached[3]
+    if len(indices) <= _CONTACT_FACE_MAX_TRIANGLES:
+        key = indices.tobytes()
+        found = prepared.get(key)
+        if found is not None:
+            return found
+        if len(prepared) < _CONTACT_FACE_CACHE_SIZE:
+            found = _face_witnesses(surface, projection, indices, edits, edit_tree, shift_bound)
+            if len(prepared) < _CONTACT_FACE_CACHE_SIZE:
+                for rows in found:
+                    rows.setflags(write=False)
+                prepared[key] = found
+            return found
+    return _face_witnesses(surface, projection, indices, edits, edit_tree, shift_bound)
+
+
 def refine_contacts(engine, a, b, radius, contacts, cover=None):
     """Refine only supported intact pia, preserving deep and protected membership."""
     scene = engine.scene
@@ -538,26 +582,39 @@ def refine_contacts(engine, a, b, radius, contacts, cover=None):
     indices = _candidates(surface.tree, a, b, radius + (support + .75 if support else 0.), surface.extent + shift_bound)
     if not len(indices):
         return contacts
-    faces = surface.faces[indices]
-    triangles = projection.faces(surface, faces) if packed else projection[0][faces]
-    distances, _, closest = _triangle_distances(a, b, triangles, with_points=True)
-    trusted = surface.trusted[indices]
     # The old and edited walls meet here. Preserve their own contact laws in
     # a band at the join rather than recreating intact pia over a cut.
     edits = _recent_edits(engine, surface)
+    edit_tree = None
     if edits:
         cached = getattr(engine, '_source_pial_edits', None)
         if cached is None or cached[0] != edits:
             cached = engine._source_pial_edits = (edits, cKDTree(scene.points(edits)))
-        cut_probes = np.concatenate((triangles, closest[:, None, :]), axis=1)
-        _, near = cached[1].query(cut_probes.reshape(-1, 3), distance_upper_bound=2.5 + shift_bound)
-        trusted &= ~(near < len(edits)).reshape(len(faces), 4).any(axis=1)
-        trusted &= ~np.isin(surface.owners[faces], edits).any(axis=1)
-    if shift_bound:
-        rest = surface.rest[faces]
-        rest_normal = np.cross(rest[:, 1] - rest[:, 0], rest[:, 2] - rest[:, 0])
-        current_normal = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
-        trusted &= np.einsum('ij,ij->i', rest_normal, current_normal) > 1e-10
+        edit_tree = cached[1]
+    if reference_paths.use_reference('pial-contact-face-cache'):
+        faces = surface.faces[indices]
+        triangles = projection.faces(surface, faces) if packed else projection[0][faces]
+        distances, _, closest = _triangle_distances(a, b, triangles, with_points=True)
+        trusted = surface.trusted[indices]
+        if edit_tree is not None:
+            cut_probes = np.concatenate((triangles, closest[:, None, :]), axis=1)
+            _, near = edit_tree.query(cut_probes.reshape(-1, 3), distance_upper_bound=2.5 + shift_bound)
+            trusted &= ~(near < len(edits)).reshape(len(faces), 4).any(axis=1)
+            trusted &= ~np.isin(surface.owners[faces], edits).any(axis=1)
+        if shift_bound:
+            rest = surface.rest[faces]
+            rest_normal = np.cross(rest[:, 1] - rest[:, 0], rest[:, 2] - rest[:, 0])
+            current_normal = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
+            trusted &= np.einsum('ij,ij->i', rest_normal, current_normal) > 1e-10
+    else:
+        faces, triangles, trusted = _cached_face_witnesses(engine, surface, projection, indices, edits, edit_tree,
+                                                          shift_bound)
+        distances, _, closest = _triangle_distances(a, b, triangles, with_points=True)
+        if edit_tree is not None and trusted.any():
+            active = np.flatnonzero(trusted)
+            _, near = edit_tree.query(closest[active], distance_upper_bound=2.5 + shift_bound)
+            trusted = trusted.copy()
+            trusted[active] &= ~(near < len(edits))
     physical = distances <= radius + EPSILON_MM
     if physical.any():
         owners = surface.owners[faces[physical & trusted]].ravel()

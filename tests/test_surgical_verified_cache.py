@@ -238,7 +238,7 @@ def test_world_reference_mode_and_hex_constants_change_fingerprint(monkeypatch):
     from resectionlab import surgical_verified_cache as verified, surgical_world_state as world
 
     monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
-    monkeypatch.setattr(world, '_native_selection', (None, None, None, None, None))
+    monkeypatch.setattr(world, '_native_selection', (None, None, None, None, None, None))
     assert world.strict_live_identity() == {'mode': 'reference', 'selection': 'unavailable'}
     first = verified.implementation_fingerprint()
     assert first is not None
@@ -280,6 +280,7 @@ def test_world_native_fingerprint_rejects_replacement_after_loading(tmp_path, mo
     module = ModuleType(name)
     module.__spec__ = ModuleSpec(name, None, origin=str(binary))
     module.field_laws = lambda: None
+    module.point_triangles = lambda: None
     if has_priority_flood:
         module.priority_flood = lambda: None
 
@@ -300,6 +301,7 @@ def test_world_native_fingerprint_rejects_replacement_after_loading(tmp_path, mo
     identity = world.strict_live_identity()
     assert identity['binarySha256'] == digest(binary)
     assert identity['priorityFlood'] == ('native' if has_priority_flood else 'reference')
+    assert identity['pointTriangles'] == 'native'
 
     with monkeypatch.context() as change:
         change.setattr(module, 'priority_flood', lambda: None, raising=False)
@@ -307,6 +309,13 @@ def test_world_native_fingerprint_rejects_replacement_after_loading(tmp_path, mo
             world.strict_live_identity()
         change.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({world.PRIORITY_FLOOD}))
         assert world.strict_live_identity()['priorityFlood'] == 'reference'
+
+    with monkeypatch.context() as change:
+        change.setattr(module, 'point_triangles', lambda: None)
+        with pytest.raises(ValueError, match='point-triangle entry point changed since load'):
+            world.strict_live_identity()
+        change.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({world.POINT_TRIANGLES}))
+        assert world.strict_live_identity()['pointTriangles'] == 'reference'
 
     binary.write_bytes(b'rebuilt code!')
     with pytest.raises(ValueError, match='changed since load'):

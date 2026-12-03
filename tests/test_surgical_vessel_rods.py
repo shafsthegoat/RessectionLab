@@ -869,6 +869,36 @@ def test_point_triangle_specialization_preserves_reference_witnesses(monkeypatch
             assert candidate.tobytes() == original.tobytes()
 
 
+def test_native_point_triangle_has_checked_fallback_and_preserves_features(monkeypatch):
+    from resectionlab import reference_paths, surgical_world_state as world
+
+    native = world.native_module()
+    if getattr(native, 'point_triangles', None) is None:
+        pytest.skip('world extension was built without point–triangle support')
+    active = reference_paths.REFERENCE_PATHS - {world.POINT_TRIANGLES, world.NATIVE, world.RESIDENT,
+                                               'fields', 'point-triangle-contact'}
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', active)
+    point = np.array([0., -0., 0.])
+    rng = np.random.default_rng(81)
+    triangles = rng.normal(size=(137, 3, 3)) * 30
+    triangles[::13, 2] = triangles[::13, 1]
+    triangles[0] = 0.
+    triangles[1] = [[0., -0., 0.], [1., 0., 0.], [0., 1., -0.]]
+    triangles[2] = triangles[1] * 1e-150
+    result = world.point_triangle_contact(point, triangles, True)
+    assert result is not None
+    assert world.point_triangle_contact(point, triangles[::2], True) is None
+    assert world.point_triangle_contact(point, np.full((1, 3, 3), 1e15), True) is None
+    assert world.point_triangle_contact(np.array([np.nan, 0., 0.]), triangles, True) is None
+    with monkeypatch.context() as reference:
+        reference.setattr(reference_paths, 'REFERENCE_PATHS', active | {world.POINT_TRIANGLES})
+        assert world.point_triangle_contact(point, triangles, True) is None
+        expected = surfaces._triangle_distances(point, point, triangles, with_points=True)
+    actual = surfaces._triangle_distances(point, point.copy(), triangles, with_points=True)
+    for direct, candidate, original in zip(result, actual, expected, strict=True):
+        assert direct.tobytes() == candidate.tobytes() == original.tobytes()
+
+
 @pytest.mark.parametrize('with_points', [False, True])
 def test_native_wall_empty_face_search_still_checks_for_an_interior_axis(with_points):
     engine = _fixture(guarded=True, vertex_transport=True)

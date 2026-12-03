@@ -317,10 +317,121 @@ py::tuple priority_flood(const py::array& zi, const py::array& zj, const py::arr
                           end, end_level, py::array_t<Cell>(dependency.size(), dependency.data()));
 }
 
+// The zero-length capsule law in surgical_vessel_surface evaluates projected
+// face, edge and vertex witnesses in binary64. Emit only the winning feature
+// per row without materializing the intermediate triangle-by-feature arrays.
+struct ContactPoint {
+    double x, y, z;
+
+    ContactPoint operator+(const ContactPoint& other) const { return {x + other.x, y + other.y, z + other.z}; }
+    ContactPoint operator-(const ContactPoint& other) const { return {x - other.x, y - other.y, z - other.z}; }
+    ContactPoint operator*(double scale) const { return {x * scale, y * scale, z * scale}; }
+    // Match NumPy’s length-three sum with its positive-zero identity.
+    double dot(const ContactPoint& other) const { return ((0. + x * other.x) + y * other.y) + z * other.z; }
+    ContactPoint cross(const ContactPoint& other) const {
+        return {y * other.z - z * other.y, z * other.x - x * other.z, x * other.y - y * other.x};
+    }
+    bool admitted() const { return std::abs(x) < 1e15 && std::abs(y) < 1e15 && std::abs(z) < 1e15; }
+};
+
+ContactPoint read_point(const double* values) { return {values[0], values[1], values[2]}; }
+
+void write_point(double* output, const ContactPoint& point) {
+    output[0] = point.x;
+    output[1] = point.y;
+    output[2] = point.z;
+}
+
+struct ContactWitness {
+    ContactPoint delta{}, nearest{};
+    double distance = std::numeric_limits<double>::infinity();
+
+    void include(const ContactPoint& difference, const ContactPoint& closest) {
+        const double candidate = std::sqrt(difference.dot(difference));
+        // Choose the first exact distance tie as argmin does.
+        if (candidate < distance) {
+            distance = candidate;
+            delta = difference;
+            nearest = closest;
+        }
+    }
+};
+
+void edge_witness(ContactWitness& witness, const ContactPoint& point, const ContactPoint& start, const ContactPoint& end) {
+    const ContactPoint edge = end - start;
+    const double distance = (point - start).dot(edge) / std::max(edge.dot(edge), 1e-30);
+    const ContactPoint projected = start + edge * std::clamp(distance, 0., 1.);
+    witness.include(projected - point, projected);
+}
+
+ContactWitness closest_point(const ContactPoint& point, const ContactPoint& first, const ContactPoint& second, const ContactPoint& third) {
+    ContactWitness witness;
+    const ContactPoint u = second - first, v = third - first;
+    const ContactPoint normal = u.cross(v);
+    const double normal2 = normal.dot(normal);
+    if (normal2 > 1e-30) {
+        const ContactPoint delta = normal * (-(point - first).dot(normal) / normal2);
+        const ContactPoint projected = point + delta;
+        const double uv = u.dot(v), uu = u.dot(u), vv = v.dot(v);
+        const double det = std::max(uu * vv - uv * uv, 1e-30);
+        const ContactPoint rel = projected - first;
+        const double pu = rel.dot(u), pv = rel.dot(v);
+        const double s = (pu * vv - pv * uv) / det;
+        const double t = (pv * uu - pu * uv) / det;
+        if (s >= -1e-10 && t >= -1e-10 && s + t <= 1 + 1e-10)
+            witness.include(delta, projected);
+    }
+    // The zero-length axis projection is the point plus a positive zero.
+    const ContactPoint axis_point = point + ContactPoint{};
+    edge_witness(witness, point, first, second);
+    // Keep the order of the first occurrence of each reference feature.
+    witness.include(first - axis_point, first);
+    witness.include(second - axis_point, second);
+    edge_witness(witness, point, second, third);
+    witness.include(third - axis_point, third);
+    edge_witness(witness, point, third, first);
+    return witness;
+}
+
+py::object point_triangles(const py::array& point, const py::array& triangles, bool with_points) {
+    if (!(point.flags() & py::array::c_style) || !(triangles.flags() & py::array::c_style)
+            || reinterpret_cast<std::uintptr_t>(point.data()) % alignof(double)
+            || reinterpret_cast<std::uintptr_t>(triangles.data()) % alignof(double)
+            || !point.dtype().is(py::dtype::of<double>()) || !triangles.dtype().is(py::dtype::of<double>())
+            || point.ndim() != 1 || point.shape(0) != 3 || triangles.ndim() != 3
+            || triangles.shape(1) != 3 || triangles.shape(2) != 3)
+        return py::none();
+    const ContactPoint probe = read_point(static_cast<const double*>(point.data()));
+    if (!probe.admitted()) return py::none();
+
+    const auto count = triangles.shape(0);
+    py::array_t<double> distances(count);
+    py::array_t<double> differences({count, py::ssize_t(3)});
+    py::array_t<double> nearest({with_points ? count : py::ssize_t(0), py::ssize_t(3)});
+    auto* distance_out = distances.mutable_data();
+    auto* difference_out = differences.mutable_data();
+    auto* nearest_out = with_points ? nearest.mutable_data() : nullptr;
+    const auto* faces = static_cast<const double*>(triangles.data());
+    for (py::ssize_t i = 0; i < count; ++i) {
+        const ContactPoint a = read_point(faces + 9 * i);
+        const ContactPoint b = read_point(faces + 9 * i + 3);
+        const ContactPoint c = read_point(faces + 9 * i + 6);
+        if (!a.admitted() || !b.admitted() || !c.admitted()) return py::none();
+        const ContactWitness witness = closest_point(probe, a, b, c);
+        distance_out[i] = witness.distance;
+        write_point(difference_out + 3 * i, witness.delta);
+        if (with_points) write_point(nearest_out + 3 * i, witness.nearest);
+    }
+    if (with_points) return py::make_tuple(distances, differences, nearest);
+    return py::make_tuple(distances, differences);
+}
+
 }  // namespace
 
 PYBIND11_MODULE(_world_cpp, module) {
     module.attr("VERSION") = 1;
     module.def("field_laws", &field_laws);
     module.def("priority_flood", &priority_flood);
+    module.def("point_triangles", &point_triangles, py::arg("point").noconvert(),
+               py::arg("triangles").noconvert(), py::arg("with_points"));
 }

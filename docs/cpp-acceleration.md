@@ -1116,6 +1116,12 @@ the Python relocation, overflow and relaxation took 5–6 ms; the whole world
 tick fell from 28–38 to 21–24 ms on the four real workloads. Details in
 [rehearsal performance](rehearsal-performance.md#resident-world-state-and-native-field-tick-november-30).
 
+The same extension also provides the exact point–triangle witness kernel for
+coincident capsule endpoints. A rebuild after a source change updates the
+binary and its receipt together. `RESECTIONLAB_REFERENCE_PATHS=point-triangle-native`
+independently selects the NumPy implementation. The checked geometry, tie
+order and registered CUSA measurements are in
+[pial contact and triangle witnesses](rehearsal-performance.md#pial-contact-and-triangle-witnesses).
 
 Stage 3 (same day) adds no compiled code. The batched post-deformation shaft
 recheck and the broad phase reuse `_geometry_cpp`'s batched capsule cover

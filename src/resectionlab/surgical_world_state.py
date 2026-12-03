@@ -70,6 +70,7 @@ from . import reference_paths
 RESIDENT = 'world-state-resident'
 NATIVE = 'world-tick-native'
 PRIORITY_FLOOD = 'fluid-priority-flood'
+POINT_TRIANGLES = 'point-triangle-native'
 _NATIVE_MODULE = 'resectionlab._world_cpp'
 
 _native_selection = None
@@ -86,7 +87,7 @@ def _file_digest(path):
 def _load_native():
     specification = find_spec(_NATIVE_MODULE)
     if specification is None:
-        return None, None, None, None, None
+        return None, None, None, None, None, None
     binary = Path(specification.origin).resolve()
     # A module imported before selection has no file identity observed before load.
     try:
@@ -95,8 +96,9 @@ def _load_native():
         if before is not None and _file_digest(binary) != before:
             before = None
     except ImportError:
-        return None, None, None, None, None
-    return module, binary, before, module.field_laws, getattr(module, 'priority_flood', None)
+        return None, None, None, None, None, None
+    return (module, binary, before, module.field_laws, getattr(module, 'priority_flood', None),
+            getattr(module, 'point_triangles', None))
 
 
 def native_module():
@@ -109,6 +111,17 @@ def native_module():
     return _native_selection[0]
 
 
+def point_triangle_contact(point, triangles, with_points):
+    """Use the bound binary64 feature kernel when the optional build supports it."""
+    if any(reference_paths.use_reference(name)
+           for name in (POINT_TRIANGLES, 'point-triangle-contact', NATIVE, RESIDENT, 'fields')):
+        return None
+    if native_module() is None:
+        return None
+    kernel = _native_selection[5]
+    return kernel(point, triangles, with_points) if kernel is not None else None
+
+
 def strict_live_identity():
     """Bind the selected world kernel at replay/cache boundaries."""
     if any(reference_paths.use_reference(path) for path in (NATIVE, RESIDENT, 'fields')):
@@ -117,13 +130,17 @@ def strict_live_identity():
         return {'mode': 'reference', 'selection': 'unavailable'}
     from . import build_world_native as recipe
 
-    module, binary, digest, entry, flood = _native_selection
+    module, binary, digest, entry, flood, point_triangles = _native_selection
     if (digest is None or sys.modules.get(_NATIVE_MODULE) is not module or module.field_laws is not entry
             or Path(module.__spec__.origin).resolve() != binary or _file_digest(binary) != digest):
         raise ValueError('Selected world-tick binary or entry point changed since load')
     flood_reference = reference_paths.use_reference(PRIORITY_FLOOD)
     if not flood_reference and getattr(module, 'priority_flood', None) is not flood:
         raise ValueError('Selected priority-flood entry point changed since load')
+    triangle_reference = (reference_paths.use_reference(POINT_TRIANGLES)
+                          or reference_paths.use_reference('point-triangle-contact'))
+    if not triangle_reference and getattr(module, 'point_triangles', None) is not point_triangles:
+        raise ValueError('Selected point-triangle entry point changed since load')
     receipt = binary.with_name('_world_cpp.build.json').read_bytes()
     build = json.loads(receipt)
     if (build.get('schema') != recipe.SCHEMA or build.get('module') != _NATIVE_MODULE
@@ -133,7 +150,8 @@ def strict_live_identity():
             or build.get('recipeSha256') != _file_digest(Path(recipe.__file__))):
         raise ValueError('Selected world-tick binary does not match its build receipt')
     return {'mode': 'native', 'binarySha256': digest, 'buildReceiptSha256': hashlib.sha256(receipt).hexdigest(),
-            'priorityFlood': 'reference' if flood_reference or flood is None else 'native'}
+            'priorityFlood': 'reference' if flood_reference or flood is None else 'native',
+            'pointTriangles': 'reference' if triangle_reference or point_triangles is None else 'native'}
 
 
 def counters():

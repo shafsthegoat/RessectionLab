@@ -80,6 +80,40 @@ def test_open_edges_and_local_edits_keep_the_ordinary_contact():
     assert at(engine, 5.81, []) == []
 
 
+def test_prepared_contact_faces_follow_edits_and_motion(monkeypatch):
+    engine, _ = prepare(5.8)
+    surface = pial._surface(engine.scene)
+    owner = int(np.ravel_multi_index((4, 3, 5), engine.scene.shape))
+    selector = 'pial-contact-face-cache'
+    active = reference_paths.REFERENCE_PATHS - {selector}
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', active)
+
+    def probe(z):
+        contact = at(engine, z, [])
+        with monkeypatch.context() as reference:
+            reference.setattr(reference_paths, 'REFERENCE_PATHS', active | {selector})
+            assert contact == at(engine, z, [])
+        return contact
+
+    assert probe(5.81)
+    original = engine._source_pial_contact_faces
+    stored = tuple(original[3].values())
+    assert len(stored) == 1
+    assert probe(5.82)
+    assert engine._source_pial_contact_faces is original
+    assert next(iter(original[3].values())) is stored[0]
+
+    engine.state['removed'].append(owner)
+    assert probe(5.81) == []
+    edited = engine._source_pial_contact_faces
+    assert edited[2] is not original[2]
+    engine.state['deformation'] = {str(int(cell)): [0., 0., .125] for cell in surface.motion_cells}
+    probe(5.94)
+    moved = engine._source_pial_contact_faces
+    assert moved[1] is not edited[1]
+    assert moved[2] is edited[2]
+
+
 def test_exterior_witness_cannot_clear_remote_or_overlapping_contacts():
     engine, _ = prepare(distant=True)
     affine = engine.scene.affine
