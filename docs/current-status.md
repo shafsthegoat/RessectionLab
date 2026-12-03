@@ -6,7 +6,7 @@ retire obsolete code/docs/artifacts, and archive useful history outside the trac
 The maintained application is Electron/React/TypeScript with the Python engine,
 an optional compiled C++ backend and, since November 30, 2026, a second optional
 extension for the revision-2 world tick. The next section describes the
-real-time engine work of November 30 and its December 1 continuation. The rest of this overview was written on
+real-time engine work from November 30 through December 3. The rest of this overview was written on
 November 21, 2026: that tree combined the November 16 structure-aware harm and
 canonical endpoint work (`b80d2e9e`, PR #20), repository cleanup and archive
 restoration support, and the completed
@@ -43,12 +43,22 @@ study keeps eight synthetic targets separate from its healthy anatomy.
 
 ## Real-time engine work (November 30, 2026)
 
-Branch `shaf/the-game-engine-branch` (about 90 commits after `84309f3e`) works toward real-time simulator
+Branch `shaf/the-game-engine-branch` works toward real-time simulator
 infrastructure on the paused CTRL_1277 operation: an acquired healthy head with a generated tumour and estimated
 skull, cortex, vessels and tracts. The timed interactive workloads use one Apple M2 Pro and CTRL_1277. The separate access experiment also uses CTRL_1686. It is a research
 prototype, not a medical device. The authoritative statement of what is met is the
 [exit-gates table](operative-rehearsal-resume.md#exit-gates-for-the-engine-speed-and-real-time-work-set-november-30-2026);
 this section summarises it.
+
+**December 3.** In the registered CTRL_1277 microscope, six native drags moved the
+inactive CUSA and all three reversals returned to the starting tip. Matching visible
+frames took 138–559 ms. With the Frazier, a checked 0.25 mm draw moved two held
+tissue owners by 0.462 and 0.476 mm. Both returned within 0.009 mm of their starting
+positions after deactivation. Continuous desktop recordings at both sizes show a
+checked cut, local irrigation, aspiration, traction, release and withdrawal in one
+episode. The oblique grip runs rendered 4.70–5.01 frames/s and advanced 7.80–7.95
+world ticks/s (0.195–0.199 simulated seconds per wall second). The pale cut rim still
+differs from the posed pial contact surface in places. [Native instrument and film measurements](rehearsal-performance.md#native-drag-completion-and-the-oblique-frazier-view-december-3) · [Cut-wall registration evidence](../desktop/src/viewer/README.md#shared-source-pial-contact)
 
 **December 1.** The practice pad now steers an instrument in the camera plane, through depth and in rotation while the user applies it. Matched films and stills at both window sizes show a cut on the exposed CTRL_1277 cavity wall and fluid leaving under Frazier suction. The two initial CUSA gestures measured 22–23 FPS and 18–19 physical ticks per wall second. A later pair with the same 100 ms quantum measured 16–18 physical ticks per wall second. Input and geometry latency remain open. On a separate registered full-head episode the Frazier acquired cortical tissue, loaded it and released it under local hex mechanics. A 0.5 mm withdrawal moved the held cortical owner by 0.146 mm. The initial desktop grip films put the shaft in front of the measured tissue. In five additional frozen camera views a neighboring wall surface obscured it. The shared pial boundary and hex law are explicit episode declarations. [Desktop gesture measurements](rehearsal-performance.md#direct-live-manipulation-on-the-stage-6-recording-december-1) · [Local tissue mechanics](surgical-physics-v2.md#tissue-mechanics-revision-3) · [Shared source pia](../desktop/src/viewer/README.md#shared-source-pial-contact)
 
