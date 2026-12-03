@@ -1865,6 +1865,24 @@ A separate profile measured 33 ms for the accepted shared-pia update and 36 ms f
 The exact inputs, candidate source, measurements, and GPU receipts are under `shift-locality-work/`
 in the same archive.
 
+At the two fixed 12 mm projections, conservative bounds on the preceding and
+accepted walls put 45 compact and 46 wide paths inside the color, depth or
+in-pane pick frustum. The offset lamp can add shadows from outside the view.
+Including shadow casters raises the total to 71 of 253 affected meshes at both
+sizes. Cooking those walls still needs neighboring bore data from 27 further
+paths. The bounds contained all 402,209 old and 402,207 new affected vertices.
+A 20 mm camera pan exposes a triangle on an excluded path, and changing the
+pane aspect alone exposes another. Live publication continues to install the
+complete scene. A view-specific result would need to bind camera, light, pane
+and display mode to the published state before drawing, picking or exporting.
+See `q6-frustum-admission/visibility-audit.json` under the registered q6 archive.
+
+Caching every source-vertex attachment saved about 15 ms in serial vessel
+preparation before transfer costs. Packed normals saved about 11 ms. Two
+variants that pruned junction distance queries took longer. All 16 packet
+comparisons preserved geometry and owner buffers. These trials have CPU
+timings only. See `rest-vessel-attachments/receipt-summary.json` in the same archive.
+
 #### Native manual interaction on the registered field, December 3
 
 The owner's 28.824-second recording matches the CTRL_1277 Frazier practice package
