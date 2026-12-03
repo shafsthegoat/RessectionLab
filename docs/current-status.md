@@ -54,11 +54,26 @@ this section summarises it.
 inactive CUSA and all three reversals returned to the starting tip. Matching visible
 frames took 138–559 ms. With the Frazier, a checked 0.25 mm draw moved two held
 tissue owners by 0.462 and 0.476 mm. Both returned within 0.009 mm of their starting
-positions after deactivation. Continuous desktop recordings at both sizes show a
-checked cut, local irrigation, aspiration, traction, release and withdrawal in one
-episode. The oblique grip runs rendered 4.70–5.01 frames/s and advanced 7.80–7.95
-world ticks/s (0.195–0.199 simulated seconds per wall second). The pale cut rim still
-differs from the posed pial contact surface in places. [Native instrument and film measurements](rehearsal-performance.md#native-drag-completion-and-the-oblique-frazier-view-december-3) · [Cut-wall registration evidence](../desktop/src/viewer/README.md#shared-source-pial-contact)
+positions after deactivation. The 31-second desktop recordings at both sizes show four
+progressive cuts, irrigation, aspiration, held traction and reversal, release and checked
+withdrawal in one episode. The filmed grip ran at 5.53–6.04 completed frames/s and
+8.08–8.99 physical ticks/s (0.202–0.225 simulated seconds per wall second). The first
+cut removed 16 sub-samples 1.88–1.95 mm from the accepted tip, beyond the visible
+metal. The pale cut rim also differs from the posed pial contact surface in places.
+[Hands-on controls](rehearsal-performance.md#native-drag-completion-and-the-oblique-frazier-view-december-3) · [Progressive cut and reversal](rehearsal-performance.md#progressive-cut-and-held-direction-reversal-december-3) · [Cut-wall registration evidence](../desktop/src/viewer/README.md#shared-source-pial-contact)
+
+An optional inactive CUSA model distinguishes verified hardware contact from proximity
+of the wider treatment envelope. On the registered test sequence, three exterior moves
+added no contusion. The subsequent move still produced shaft contact and a visible
+contusion. Selecting **Move tool** in the compact app reproduced that exact action and
+displayed both shaft contact and effect-range proximity. [Inactive CUSA contact](cusa-contact-model.md#inactive-hardware-contact)
+
+On the separate registered 12-notch CUSA cut, the December 3 production build
+rendered 9.11–9.16 frames/s. The visible tool pose or tissue removal changed
+1.71–1.91 times/s. Physics advanced 13.08–13.63 ticks/s (0.327–0.341× real
+time). The slowest of four inputs at each window size first became visible
+after 1.22–1.29 s. Both runs reached the same cut and withdrew successfully.
+[Accepted motion, visible updates and throughput](rehearsal-performance.md#matched-quiet-live-performance-with-the-combined-build-december-3)
 
 **December 1.** The practice pad now steers an instrument in the camera plane, through depth and in rotation while the user applies it. Matched films and stills at both window sizes show a cut on the exposed CTRL_1277 cavity wall and fluid leaving under Frazier suction. The two initial CUSA gestures measured 22–23 FPS and 18–19 physical ticks per wall second. A later pair with the same 100 ms quantum measured 16–18 physical ticks per wall second. Input and geometry latency remain open. On a separate registered full-head episode the Frazier acquired cortical tissue, loaded it and released it under local hex mechanics. A 0.5 mm withdrawal moved the held cortical owner by 0.146 mm. The initial desktop grip films put the shaft in front of the measured tissue. In five additional frozen camera views a neighboring wall surface obscured it. The shared pial boundary and hex law are explicit episode declarations. [Desktop gesture measurements](rehearsal-performance.md#direct-live-manipulation-on-the-stage-6-recording-december-1) · [Local tissue mechanics](surgical-physics-v2.md#tissue-mechanics-revision-3) · [Shared source pia](../desktop/src/viewer/README.md#shared-source-pial-contact)
 

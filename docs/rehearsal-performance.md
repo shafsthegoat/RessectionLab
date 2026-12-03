@@ -928,13 +928,18 @@ Saved packages are unchanged.
 Loading the same case's operative source surfaces preserves the live view token.
 The asset reader reads the case and writes display transfers. The bridge still
 flushes pending snapshots and clears its cached action identity on that request.
-The first grip after an actual source load at 1440 × 900 previously rebuilt the
-entire 7,977,336-byte view. Reusing the displayed base sent a 92,385-byte delta
-with the same seven accepted state IDs and GPU fences. In the first quiet pair,
-view preparation fell from 285 to 34 ms and key-down to the first held frame
-from 892 to 375 ms. `RESECTIONLAB_REFERENCE_PATHS=source-read-view-base`
-restores the full reply. The native receipts are under
-`qc/engine-continuation-20261203/first-grip-source-view-base-wide/` on the owner drive.
+On the first grip after a source load, reusing the displayed base reduced the
+response from 7.98 MB to 92 KB. Across two quiet pairs at 1440 × 900, median
+view preparation fell from 286 to 35 ms and G-down to the first visible held
+frame from 901 to 388 ms. At 1050 × 720 the corresponding times fell from
+285 to 36 ms and from 950 to 375 ms. All eight runs reproduced the same seven
+accepted states and acknowledged the terminal neutral state. One compact
+reference frame coalesced while the tool was stationary. Two initial wide runs
+overlapped unrelated tests and are excluded from the quiet timings. Release
+timing showed no improvement in this comparison.
+`RESECTIONLAB_REFERENCE_PATHS=source-read-view-base` restores the full reply.
+The native receipts are in the three `first-grip-source-view-base-*` directories
+under `qc/engine-continuation-20261203/` on the owner drive.
 
 The bridge does not build what it will not send. It compares each top-level
 state key of the new state with the base engine's (identity first, then value:
@@ -1888,6 +1893,13 @@ complete scene. A view-specific result would need to bind camera, light, pane
 and display mode to the published state before drawing, picking or exporting.
 See `q6-frustum-admission/visibility-audit.json` under the registered q6 archive.
 
+Quantum 6 was the only vessel rebuild after opening in the 16 recorded packets.
+Only five of the 253 recooked paths retained exact position and normal buffers.
+Reusing identical whole buffers could save up to 0.88 MB of a 16.45 MB worker
+transfer and 65 KB of the 4.65 MB uploaded for either recorded viewport.
+Partial uploads could save 113 KB across 1,677 ranges. The expensive bore
+calculations would still run. See `q6-buffer-reuse/receipt-summary.json`.
+
 Caching every source-vertex attachment saved about 15 ms in serial vessel
 preparation before transfer costs. Packed normals saved about 11 ms. Two
 variants that pruned junction distance queries took longer. All 16 packet
@@ -2171,6 +2183,24 @@ annulus remained at least 1.243 mm from the pia. These checks expose a reach lim
 contact-only annular acquisition along this guarded line. The experiment kept the current
 laws and used the illustrative authored bore geometry.
 
+Two further checked approaches on intact CTRL_1277 tissue rotated the tip
+7.00° and 6.84°. Both hit the existing aspiration hold with 1.469 and
+1.416 mm of clearance from the metal ring to the pia. All 216 registered
+rays per approach had trusted support. On the existing cut wall the
+corresponding support was unknown. Each trial preserved the injury, removal
+and liquid ledgers.
+
+A flat generated coupon isolated a second cause. The stock rounded shaft
+cap first touched the registered surface while the open metal rim was still
+0.4999–0.5001 mm away. At that pose continuous triangle contact preceded
+contact with any removal sample center. The 288 sampled rays through the
+rendered annulus crossed the flat face once the metal rim reached its plane.
+That last pose was a geometry probe. The ordinary zero-effect approach stopped
+earlier at the coupon's closed-access guard and then withdrew. Eleven controls
+preserved the tissue and fluid state. These probes place separate bounds on
+the current shaft and working-tip approximations. See `annulus-feasibility/`
+under the progressive-film archive for the retained evidence.
+
 Experiments in fresh porcine tissue found that tip impact and fluid forces during
 the forward stroke both contributed to fragmentation. Integra reports up to
 0.355 mm of tip stroke for one 23 kHz Excel handpiece and describes suction
@@ -2233,6 +2263,33 @@ input schedule can produce different numbers of simulated ticks. All four depth
 targets and the retracted final pose matched the earlier pair.
 `combined-quiet-ef9624ed/paired-metrics.json` in the same archive records both
 arms and their source checks.
+
+The same production gesture on `b7c450ec` used the original checkpoint's
+liquid law and 40 Hz clock. The wide run advanced 76 ticks and the compact
+run advanced 72. Each displayed all 15 sent states, removed 715 sub-samples
+and five whole cells, and completed the checked retraction. The fixed-camera
+measurements below exclude screen recording during the gesture.
+
+| Measure | 1440 × 900 | 1050 × 720 |
+| --- | ---: | ---: |
+| Completed GPU frames/s | 9.11 | 9.16 |
+| Visible tool pose or removal changes/s | 1.71 | 1.91 |
+| Settled cavity removal changes/s | 1.33 | 1.53 |
+| Physical ticks/s | 13.63 | 13.08 |
+| Simulated seconds per wall second | 0.341 | 0.327 |
+| Wheel input to first accepted moving pose, p95 of four batches (ms) | 828 | 581 |
+| Wheel input to first visible moving pose, p95 of four batches (ms) | 1,217 | 1,287 |
+| Space-up to visible neutral state (ms) | 325 | 273 |
+
+The first accepted moving pose includes an intermediate state even when the
+renderer receives a later pose first. With that definition the comparable p95
+on `ef9624ed` was 907/767 ms, wide/compact. The visible p95 improved by 58 ms
+wide and increased by 133 ms compact. In the slow compact batch, 798 ms
+elapsed between first accepted motion and its frame. The sidecar built the
+reply in 271 ms, delivery took 90 ms, and the renderer took 437 ms. In the
+wide run, building the previous stationary step's reply took 226 ms before
+the engine sampled the new intent. Receipts and matched stills are in
+`combined-quiet-b7c450ec/` in the same archive.
 
 #### Exact contact acceleration for the registered cut
 
@@ -2389,6 +2446,13 @@ local-wetting replay matched all 364 ticks, all 269 guard decisions, and every
 obstacle query. It certified 253 batches and used the original numerical checks
 for all 16 loaded-grip batches. The replay and boundary tests are in
 `active-contact-throughput/hex-admissibility/certificate/` in the same archive.
+
+The 0.8-second local-wetting stroke checked 352 ordered shaft segments. Only
+one inserted segment per tick had pial or cut-wall candidates. The first
+withdrawn segment prepared geometry also needed by that inserted segment.
+A separate conservative screening prototype returned the same 352 results
+and skipped zero queries. Median shaft time went from 241 to 249 ms. The
+per-segment receipt is in `active-contact-throughput/shaft-query-study/by-segment.json`.
 
 #### Memory during a registered CUSA hold
 
