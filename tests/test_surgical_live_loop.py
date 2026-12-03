@@ -887,3 +887,125 @@ def test_grip_neutralizes_if_the_display_stream_raises(grip_client):
     engine = client.session.surgical_sessions[client.case_hash][1]
     assert live_loop._neutral_grip(engine, 'left')
     assert [row['action']['operation'] for row in engine.history[-2:]] == ['activate', 'deactivate']
+
+
+@pytest.mark.parametrize('failure', [None, 'cancelled', 'after committed move', 'display failed'])
+def test_checked_release_uses_only_the_committed_grip_parent(grip_client, monkeypatch, failure):
+    client = grip_client
+    shown = client.held
+    session = client.session
+    checked_ids, releases, solver_calls = [], [], []
+    injected = False
+
+    class CancelCommit(_Request):
+        def begin_commit(self):
+            self.cancel()
+            return super().begin_commit()
+
+    def make_request(index):
+        nonlocal injected
+        if failure == 'cancelled' and index == 1 and not injected:
+            injected = True
+            return CancelCommit('cancel-move-at-commit')
+        return _Request(f'grip:{index}')
+
+    loop = live_loop.LiveLoop('release-reuse', quantum=.1, max_seconds=2., intent=grip_intent(client),
+                              seq=1, script=[{'quantum': 3, 'seq': 2, 'intent': None}], real_time=False)
+    args = {'caseHash': client.case_hash, 'expectedStateId': shown['view']['stateId'],
+            'expectedEpisodeId': shown['branchId'], 'practiceHistory': 'selected', 'viewBase': shown['viewToken']}
+
+    ordinary_step = SurgicalEngine.step
+
+    def count_neutral_solves(engine, action, **kwargs):
+        result = ordinary_step(engine, action, **kwargs)
+        if action['operation'] == 'deactivate':
+            solver_calls.append(result['stateId'])
+        return result
+
+    ordinary_quiet = surgical_bridge._quiet_step
+
+    def quiet(session, args, identity, record, engine, entry, outcome, assemble):
+        nonlocal injected
+        if failure == 'after committed move' and engine.actions[-1]['operation'] == 'move' and not injected:
+            injected = True
+            raise RuntimeError(failure)
+        return ordinary_quiet(session, args, identity, record, engine, entry, outcome, assemble)
+
+    take_checked = loop._take_checked_grip_release
+
+    def check_ownership(engine, state_id, action):
+        candidate = loop._checked_grip_release
+        assert candidate is not None and candidate.parent is engine
+        assert not candidate.engine.actions and not candidate.engine.history
+        assert take_checked(engine, 'stale', action) is None
+        assert take_checked(engine, state_id, {**action, 'duration': .15}) is None
+        assert take_checked(engine.fork(), state_id, action) is None
+        assert loop._checked_grip_release is candidate
+        checked_ids.append(candidate.before_id)
+        result = take_checked(engine, state_id, action)
+        releases.append(result[1]['stateId'])
+        assert take_checked(engine, state_id, action) is None
+        return result
+
+    def emit(payload):
+        if failure == 'display failed' and payload['operation'] == 'activate':
+            raise RuntimeError(failure)
+        assert loop.post(ack=payload['reply']['viewToken'])
+
+    monkeypatch.setattr(SurgicalEngine, 'step', count_neutral_solves)
+    monkeypatch.setattr(surgical_bridge, '_quiet_step', quiet)
+    monkeypatch.setattr(loop, '_take_checked_grip_release', check_ownership)
+    if failure is None:
+        summary = loop.run(session, args, make_request, emit)
+        assert summary['reason'] == live_loop.HOLD_RELEASED
+    else:
+        with pytest.raises((ValueError, RuntimeError), match=failure):
+            loop.run(session, args, make_request, emit)
+
+    engine = session.surgical_sessions[client.case_hash][1]
+    receipt = engine.history[-1]
+    assert live_loop._neutral_grip(engine, 'left') and receipt['action']['operation'] == 'deactivate'
+    assert checked_ids == [receipt['stateBefore']]
+    assert releases == [receipt['stateAfter']] and solver_calls.count(receipt['stateAfter']) == 1
+    assert loop._checked_grip_release is None and 'surgical_live_grip' not in vars(session)
+
+
+def test_reused_grip_release_still_checks_cancellation_at_commit(grip_client, monkeypatch):
+    client = grip_client
+    held = client.held
+    loop = live_loop.LiveLoop('release-commit-fence', quantum=.1, max_seconds=1., intent=grip_intent(client),
+                              seq=1, script=[{'quantum': 1, 'seq': 2, 'intent': None}], real_time=False)
+    args = {'caseHash': client.case_hash, 'expectedStateId': held['view']['stateId'],
+            'expectedEpisodeId': held['branchId'], 'practiceHistory': 'selected', 'viewBase': held['viewToken']}
+    take_checked = loop._take_checked_grip_release
+    checked_ids = []
+
+    def observe_checked(*args):
+        result = take_checked(*args)
+        checked_ids.append(result[1]['stateId'])
+        return result
+
+    def make_request(index):
+        request = _Request(f'grip:{index}')
+        if index == 1:
+            begin_commit = request.begin_commit
+
+            def cancel_at_commit():
+                assert checked_ids  # Cancellation is after adoption, before publication.
+                request.cancel()
+                return begin_commit()
+
+            request.begin_commit = cancel_at_commit
+        return request
+
+    monkeypatch.setattr(loop, '_take_checked_grip_release', observe_checked)
+    with pytest.raises(ValueError, match='cancelled'):
+        loop.run(client.session, args, make_request, lambda p: loop.post(ack=p['reply']['viewToken']))
+    engine = client.session.surgical_sessions[client.case_hash][1]
+    assert engine.history[-1]['action']['operation'] == 'activate'
+    assert loop._checked_grip_release is None and 'surgical_live_grip' not in vars(client.session)
+
+    retry = request(client.session, 'surgicalRehearsal', **{**args, 'command': 'step',
+                    'expectedStateId': engine.state_id, 'viewBase': '',
+                    'action': {'slot': 'left', 'operation': 'deactivate', 'duration': .1}})
+    assert retry['outcome']['stateId'] == checked_ids[0]

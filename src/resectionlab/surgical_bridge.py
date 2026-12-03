@@ -1455,6 +1455,7 @@ def _dispatch(session, operation, args, request, progress):
     outcome = None
     verified_display_state_id = None
     deferred_commit = False
+    grip, checked_grip_release = None, None
     indexed_practice = args.get('practiceHistory') == 'selected' and (practice_child or command == 'practice')
     unchanged_tool = False
     stepped_metrics = None
@@ -1962,19 +1963,38 @@ def _dispatch(session, operation, args, request, progress):
     elif command == 'step':
         source_branch_id = record['branchId']
         unchanged_tool = action.get('operation') == 'exchange' and engine.state['slots'].get(action.get('slot'), {}).get('instrument') == action.get('instrument')
-        check_grip = session.__dict__.get('surgical_live_grip_check')
-        if check_grip is not None and not live_step:
+        grip = session.__dict__.get('surgical_live_grip')
+        if grip is not None and not live_step:
             raise ValueError('A live grip requires the detached practice step path.')
         refusal = action_rejection(engine, action, domain=task_domain, check=request.check) if task_domain is not None else None
-        if live_step and known_state_id is not None and refusal is None and not unchanged_tool:
-            # The fork of the engine this session last stepped, untouched since (surgical_step_identity is
-            # dropped by any other request): its state is the one whose id that step returned.
-            engine._step_base_state_id = known_state_id
-        outcome = refusal if refusal is not None else ({'status': 'accepted', 'reason': 'Instrument already selected; state unchanged.', 'completedFraction': 1., 'events': []} if unchanged_tool else engine.step(action, check=request.check))
-        if check_grip is not None and outcome['status'] != 'rejected':
-            # The grip's ordinary action is still on the detached fork. Keep the existing committed state
-            # if an ordinary stationary deactivation cannot safely neutralize this proposed state.
-            check_grip(engine, action, request.check)
+        reusable = False
+        if grip is not None:
+            from .desktop_bridge import _stock_request_cancellation
+            reusable = (session.__dict__.get('surgical_live_quiet') is True
+                        and getattr(session, 'surgical_defer_practice_commit', True)
+                        and refusal is None and not unchanged_tool and record['position'] == len(prior_engine.actions)
+                        and _stock_request_cancellation(request.check)
+                        and not any(key in prior_engine.__dict__ for key in ('_verified_writer', '_provisional'))
+                        and not any(record.get(key) for key in ('preparationComparisons', 'preparationApplications', 'taskAdmission'))
+                        and not any(reference_paths.use_reference(path) for path in
+                                    ('live-grip-neutral-reuse', 'native-file-check', 'scene-check-scope')))
+        checked = None
+        if reusable and action.get('operation') == 'deactivate' and known_state_id is not None:
+            # Follow the same current source and cancellation checks as the ordinary step.
+            request.check()
+            if engine._operative or 'vascularGraphV1' in engine.state or 'vascularGraphV1' in engine.scene.properties:
+                engine.scene.require_cache_source()
+            checked = grip._take_checked_grip_release(prior_engine, known_state_id, action)
+        if checked is not None:
+            engine, outcome = checked
+        else:
+            if live_step and known_state_id is not None and refusal is None and not unchanged_tool:
+                # This fork owns the exact parent whose state id the bridge already computed.
+                engine._step_base_state_id = known_state_id
+            outcome = refusal if refusal is not None else ({'status': 'accepted', 'reason': 'Instrument already selected; state unchanged.', 'completedFraction': 1., 'events': []} if unchanged_tool else engine.step(action, check=request.check))
+        if grip is not None and outcome['status'] != 'rejected':
+            # This effect is still detached. Retain its neutral continuation only if this exact effect commits.
+            checked_grip_release = grip._check_grip_candidate(engine, action, request.check, reusable=reusable)
         stepped_metrics = (outcome.get('metrics') if live_step and refusal is None and not unchanged_tool
                            and isinstance(outcome.get('metrics'), dict) else None)
         if outcome['status'] != 'rejected' and not unchanged_tool:
@@ -2161,6 +2181,8 @@ def _dispatch(session, operation, args, request, progress):
         session.surgical_sessions = dict(list(cache.items())[-4:])
         session.surgical_pending_commit = identity
         session.surgical_step_identity = (identity, engine, outcome['stateId'])
+        if grip is not None:
+            grip._checked_grip_release = checked_grip_release
         return _quiet_step(session, args, identity, record, engine, entry, outcome, assemble)
     result, live_delta = assemble(live_base)
     if study_replay:

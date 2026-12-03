@@ -64,6 +64,7 @@ Loss of the held grip input, a stop, or an expired input lease all end the run a
 import math
 import threading
 import time
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -368,6 +369,24 @@ class GripAdmissionRefused(ValueError):
     """The attempted grip state was never committed."""
 
 
+@dataclass
+class _CheckedGripRelease:
+    parent: object
+    before_id: str
+    requested_action: dict
+    engine: object
+    recorded_action: dict
+    receipt: dict
+    outcome: dict
+
+    def restore_ancestry(self):
+        # Retain just the checked endpoint and its new entries between quanta.
+        # The session owns the earlier append-only entries.
+        self.engine.actions = [*self.parent.actions, self.recorded_action]
+        self.engine.history = [*self.parent.history, self.receipt]
+        return self.engine, self.outcome
+
+
 class LiveLoop:
     """One live loop: its mailbox (any thread) and its run (the numerical worker only)."""
 
@@ -388,6 +407,7 @@ class LiveLoop:
         self._grip_slot = self._steer_slot if self._steer_kind == 'grip' else None
         self._grip_deadline = self.clock() + GRIP_LEASE_S if self._grip_slot is not None and self.real_time else math.inf
         self._grip_neutral_check_ms = 0.
+        self._checked_grip_release = None
         if type(seq) is not int or not 0 <= seq <= 2**53 - 1:
             raise ValueError('LIVE_LOOP_INVALID: seq')
         self._seq = seq
@@ -459,7 +479,7 @@ class LiveLoop:
     def _deactivate_grip(self):
         return {'slot': self._grip_slot, 'operation': 'deactivate', 'duration': self.quantum}
 
-    def _check_grip_candidate(self, engine, action, check):
+    def _check_grip_candidate(self, engine, action, check, *, reusable=False):
         """A grip can publish only if its exact resulting state has a checked neutral action."""
         from . import surgical_suction_traction as suction
         hand = self._grip_slot
@@ -473,11 +493,27 @@ class LiveLoop:
             raise GripAdmissionRefused('The action does not belong to this grip.')
         start = self.clock()
         probe = engine.fork()
-        result = probe.step(self._deactivate_grip(), check=check)
+        release = self._deactivate_grip()
+        result = probe.step(release, check=check)
         self._grip_neutral_check_ms = (self.clock() - start) * 1000.
         if result['status'] != 'accepted' or not _neutral_grip(probe, hand):
             detail = result.get('reason') or 'vacuum or tissue contact remains active'
             raise GripAdmissionRefused('This grip motion has no checked stationary release: ' + detail)
+        if reusable:
+            recorded, receipt = probe.actions[-1], probe.history[-1]
+            if len(probe.actions) != len(engine.actions) + 1 or receipt['stateAfter'] != result['stateId']:
+                return None
+            probe.actions, probe.history = [], []
+            return _CheckedGripRelease(engine, receipt['stateBefore'], release, probe, recorded, receipt, result)
+        return None
+
+    def _take_checked_grip_release(self, engine, state_id, action):
+        checked = self._checked_grip_release
+        if (checked is None or checked.parent is not engine or checked.before_id != state_id
+                or checked.requested_action != action):
+            return None
+        self._checked_grip_release = None
+        return checked.restore_ancestry()
 
     # --- the run: the numerical worker only --------------------------------------------------------------------
     def run(self, session, args, make_request, emit):
@@ -636,7 +672,7 @@ class LiveLoop:
             return quiet, outcome, sim, stop
 
         if grip_hand is not None:
-            session.surgical_live_grip_check = self._check_grip_candidate
+            session.surgical_live_grip = self
         try:
             while True:
                 with self._cond:
@@ -828,7 +864,8 @@ class LiveLoop:
         finally:
             session.__dict__.pop('surgical_live_quiet', None)
             session.__dict__.pop('surgical_live_lineage', None)
-            session.__dict__.pop('surgical_live_grip_check', None)
+            session.__dict__.pop('surgical_live_grip', None)
+            self._checked_grip_release = None
             self.current_request = None
         if failure is not None:
             raise failure

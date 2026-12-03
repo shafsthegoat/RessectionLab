@@ -2067,9 +2067,50 @@ matches the first 900 decoded frames of its full capture, with checked withdrawa
 speed. All seven streamed states were fenced at both sizes. The new view improves tissue
 visibility and the motion still misses the real-time gates.
 
+The stationary neutral check still runs before a held grip state can be committed. When
+that exact engine and action reach release, the bridge reuses the detached result and
+commits through the ordinary cancellation fence. Alongside the checked endpoint, it
+retains just the new action and receipt from history. With the archived oblique Law 3
+grip inputs, the reference release took 196–236 ms and reuse took 5.3–5.4 ms. All seven
+state IDs, the final snapshot and the merged view matched. The separate mailbox-to-commit
+pair measured 235.75 ms with the reference path and 6.46 ms with reuse. These timings end
+at bridge commit. `RESECTIONLAB_REFERENCE_PATHS=live-grip-neutral-reuse` selects the
+previous solve at release. The paired receipt is under
+`qc/engine-continuation-20261203/neutral-grip-release-reuse/` on the owner drive.
+
 The archived matches, local inputs, movie source frames and saved checkpoints are in
 `qc/engine-continuation-20261203/live-native-candidate/pointer-completion-native-review/`
 and `integrated-law3-oblique/` on the [owner drive](local-storage-ledger.md).
+
+#### Progressive cut and held direction reversal, December 3
+
+The fixed oblique camera recorded four ordinary checked CUSA applications of 0.20 seconds
+each along the original 3 mm stroke. The same Law 3 checkpoint advanced through strictly
+increasing source-owner removal masks of 16, 239, 495 and 726 sub-samples at both sizes.
+The third step stopped after 94.5% of its requested travel for tissue aspiration. The fourth
+reached the original endpoint and brought the total to 11.34375 mm³ of sub-cell removal.
+The opening injury ledger was unchanged. The 6.666666 mm³ irrigation pulse cleared after
+aspiration, with zero ending liquid and spill. The two 31-second unspliced excerpts include
+all four cut states, the irrigation and aspiration, the Frazier sequence and the final checked
+withdrawal. Both are decoded-frame matches to the starts of their full 60-second captures.
+
+At the first pit the shaded depression and visible tube were separated by 47–49 native
+pixels in the wide view and 37–38 in compact. The 16 removed source-grid centers were
+1.883–1.949 mm from the accepted tip and 1.875 mm forward along the shaft. They were
+1.35–1.83 mm farther from the microscope than the tip. The declared powered radius is
+2.0 mm, from the 1.5 mm working radius and 0.5 mm assumed fragmentation margin. The
+0.5 mm outer radius metal tube ends at the working center. The visible separation includes
+a real physical gap between the metal and the removed sample centers.
+
+The Frazier drew both owners 0.395 and 0.408 mm at a 0.500 mm tool displacement, then
+reversed 0.250 mm in the same hold. The reversal reached the engine and matching GPU fence
+in 474/673 ms at 1440 × 900 and 601/808 ms at 1050 × 720. The filmed grip ran at 6.04 and
+5.53 completed GPU frames/s, 8.99 and 8.08 world updates/s, and 0.225× and 0.202× simulation
+speed. The accepted grip streams had 10/10 and 9/9 matching fences. Both hands finished
+withdrawn at 28.51 and 29.38 seconds. The films, raw frames, mask proof, motion and gap
+receipts, and matched tool-clear stills are in
+`qc/engine-continuation-20261203/live-native-candidate/integrated-law3-progressive/` on the
+[owner drive](local-storage-ledger.md).
 
 #### Matched quiet live performance with the combined build, December 3
 
