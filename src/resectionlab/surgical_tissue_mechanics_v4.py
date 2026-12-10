@@ -60,8 +60,10 @@ EXPOSURE_SCHEMA = 'resectionlab.tissue-strain-exposure.v1'
 _BARRIERS = v3._BARRIERS
 _SLIDING = ('bone', 'dura')
 _OPTIONAL = ('cutBoundaryRevision', 'frazierContactRevision', 'passiveContactRevision',
-             'poissonRatio', 'modulusScale', 'recentre', 'persistenceRevision', 'fractureRevision')
+             'poissonRatio', 'modulusScale', 'recentre', 'persistenceRevision', 'fractureRevision',
+             'multiPatchRevision')
 PERSISTENCE_REVISION = 1
+MULTI_PATCH_REVISION = 1
 FRACTURE_REVISION = 1
 # Revision 2 adds fragments, debris, aspiration of free tissue and tears that cut the torn boundary.
 FRACTURE_REVISIONS = (1, 2)
@@ -145,6 +147,12 @@ def _validate(engine, payload):
     if 'fractureRevision' in payload and (type(payload['fractureRevision']) is not int
                                           or payload['fractureRevision'] not in FRACTURE_REVISIONS):
         raise ValueError('INVALID_TISSUE_FRACTURE_REVISION')
+    if 'multiPatchRevision' in payload:
+        if type(payload['multiPatchRevision']) is not int or payload['multiPatchRevision'] != MULTI_PATCH_REVISION:
+            raise ValueError('INVALID_TISSUE_MULTI_PATCH_REVISION')
+        # The patches exchange only through the dormant store and the face anchor of persistence 1.
+        if 'persistenceRevision' not in payload or payload.get('recentre', True) is False:
+            raise ValueError('TISSUE_MULTI_PATCH_REQUIRES_PERSISTENCE_AND_RECENTRE')
     frame_payload = {key: payload[key] for key in required}
     frame_payload['revision'] = v3.REVISION
     return v3._frame(engine, frame_payload)
@@ -251,6 +259,8 @@ def initial_state(payload, origin, blocks):
                              'minimumLigamentSubSamplePairs': _MINIMUM_LIGAMENT_PAIRS}
         if payload['fractureRevision'] >= 2:
             state['fracture'].update(initial_fragments())
+    if 'multiPatchRevision' in payload:
+        state['multiPatch'] = initial_multi_patch(blocks)
     return state
 
 
@@ -1332,6 +1342,9 @@ class CoupledSolver:
         self._lu = None
         self._lock = Lock()
         self.factorizations = 0
+        # Diagnostic counters (every call, main and contact-compliance solves); never hashed.
+        self.solves = 0
+        self.pcg_iterations = 0
 
     def operator(self, x, rot, mu, kappa):
         y = self.extra @ x
@@ -1369,6 +1382,7 @@ class CoupledSolver:
         stopped = np.zeros(self.size, bool) if stopped is None else np.asarray(stopped, bool)
         structural = stopped if structural is None else np.asarray(structural, bool) & stopped
         free = ~stopped
+        self.solves += 1
         if not free.any():
             return x0.copy(), 0, 0.
         lu, keep = self._factor(mu, kappa, structural)
@@ -1405,6 +1419,7 @@ class CoupledSolver:
                 z = precondition(r)
                 rz_new = float(r @ z)
                 p = z + (rz_new / rz) * p; rz = rz_new
+        self.pcg_iterations += it
         full = x0.copy(); full[free] = x
         return full, it, res
 
@@ -1625,7 +1640,8 @@ def begin_hold(engine, hand, cells, position):
     if (held | lattice.rigid_cells(engine)).intersection(cells):
         raise ValueError('MATERIAL_ALREADY_HELD')
     _, data = build(engine)
-    if any(c not in data['rows'] for c in cells):
+    if any(c not in data['rows'] for c in cells) and 'multiPatch' not in state:
+        # (multiPatchRevision 1 places a patch around the new hold at the next tick.)
         _, origin = _shift_to(engine, state, position)
         keep = sorted(held | set(cells))
         if not state['declaration'].get('recentre', True) or not _box_contains(state, keep, engine.scene.shape, origin):
@@ -2042,7 +2058,9 @@ def robin_anchor(engine, data):
     """
     state = engine.state[FIELD]
     store = state['persistence']
-    if store['dormantElements'] == 0:
+    # multiPatchRevision 1: the other resident patch's last published corner trace, by element id.
+    neighbour = engine.__dict__.get('_tissue_neighbour_trace')
+    if store['dormantElements'] == 0 and not neighbour:
         return None
     halo = data.get('robinHalo')
     if halo is None:
@@ -2070,6 +2088,10 @@ def robin_anchor(engine, data):
     for row, gid, slot in zip(rows.tolist(), gids.tolist(), corners.tolist()):
         record = dormant_record(state, gid, period)
         if record is None:
+            trace = neighbour.get(gid) if neighbour else None
+            if trace is not None:
+                total[row] += trace[3 * slot:3 * slot + 3]
+                count[row] += 1
             continue
         factor = factors.get(gid)
         if factor is None:
@@ -2355,14 +2377,387 @@ def _strain_consequences(engine, state, model, data, u, rot, dt, hand):
         report['tornHolds'] = torn
     return report
 
+# --------------------------------------------------------------------------- two resident patches (multiPatchRevision 1)
+#
+# A retained hold pins the primary patch (the box of ``state``); an active tool elsewhere gets a
+# second patch of the declared size that follows it. Each patch is solved on its own, one after the
+# other, every tick. They exchange only traces: every box face is a Robin transmission condition
+# toward the displacement of the tissue just outside it, which is a dormant record (persistence 1)
+# or, under this revision, the other patch's last published corner trace (one solve lagged).
+# Element histories move between patches and the dormant store by global element id, so a merge
+# (the boxes touch and their bounding box fits the element budget) and a later split keep every
+# resident history exactly. Holds, coupled structures (vessel and membrane blocks), the cut
+# transport and the node field belong to the primary patch only.
+
+MULTI_PATCH_SCHEMA = 'resectionlab.tissue-multi-patch.v1'
+_PATCH_KEYS = ('originIndex', 'elementCounts', 'history', 'publishedBox', 'recentres', 'lastTick')
+_PATCH_CACHE_PREFIXES = ('_tissue_v3', '_tissue_v4', '_cut_boundary_transport')
+_SHARED_PATCH_CACHES = ('_tissue_v4_barriers',)
+
+
+def initial_multi_patch(blocks):
+    return {'schema': MULTI_PATCH_SCHEMA, 'revision': MULTI_PATCH_REVISION,
+            'baseElementCounts': np.asarray(blocks).tolist(), 'mode': 'single', 'secondary': None,
+            'counts': {'spawned': 0, 'merged': 0, 'split': 0, 'promoted': 0, 'retired': 0, 'separated': 0,
+                       'roles-exchanged': 0},
+            'scope': {'exchange': 'Robin face anchor toward dormant records and the other patch\'s published '
+                                  'corner trace, one solve lagged; no implicit coupling between the patches',
+                      'primaryOnly': ['holds', 'coupledStructures', 'cutTransport', 'nodeField']}}
+
+
+def _index(engine, point):
+    return engine.scene.inverse[:3, :3] @ np.asarray(point, float) + engine.scene.inverse[:3, 3]
+
+
+def _patch_box(record, published=False):
+    origin, counts = (record['publishedBox'] if published and record['publishedBox'] is not None
+                      else (record['originIndex'], record['elementCounts']))
+    return np.asarray(origin, np.int64), np.asarray(counts, np.int64)
+
+
+def _same_box(a, b):
+    return np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])
+
+
+def _centred_box(engine, lattice, counts, s, point):
+    """The box of ``counts`` elements on the element lattice through ``lattice`` centred on ``point``."""
+    offset = _index(engine, point) - (lattice + s * counts / 2. - .5)
+    return lattice + s * np.rint(offset / s).astype(np.int64), counts.copy()
+
+
+def _in_inner_half(engine, box, s, point):
+    offset = _index(engine, point) - (box[0] + s * box[1] / 2. - .5)
+    return bool(np.all(np.abs(offset) <= s * box[1] / 4.))
+
+
+def _point_inside(engine, box, s, point):
+    index = _index(engine, point)
+    return bool(np.all((index >= box[0] - .5) & (index < box[0] + s * box[1] - .5)))
+
+
+def _contains_box(outer, inner, s):
+    return bool(np.all(outer[0] <= inner[0]) and np.all(inner[0] + s * inner[1] <= outer[0] + s * outer[1]))
+
+
+def _touch(a, b, s):
+    """Closed boxes share at least a face, edge or corner (or overlap)."""
+    return bool(np.all(a[0] <= b[0] + s * b[1]) and np.all(b[0] <= a[0] + s * a[1]))
+
+
+def _overlap(a, b, s):
+    return bool(np.all(a[0] < b[0] + s * b[1]) and np.all(b[0] < a[0] + s * a[1]))
+
+
+def _union(a, b, s):
+    low = np.minimum(a[0], b[0])
+    high = np.maximum(a[0] + s * a[1], b[0] + s * b[1])
+    return low, (high - low) // s
+
+
+def _fits(box, s):
+    count = int(np.prod(box[1]))
+    return count <= v3._MAX_ELEMENTS and count * s ** 3 <= v3._MAX_SOURCE_CELLS
+
+
+def _separate(hold_box, tool_box, s):
+    """The tool box moved along its axis of largest separation until it only shares a face."""
+    centre = lambda box: box[0] + s * box[1] / 2.  # noqa: E731
+    gap = centre(tool_box) - centre(hold_box)
+    axis = int(np.argmax(np.abs(gap)))
+    origin = tool_box[0].copy()
+    if gap[axis] >= 0:
+        origin[axis] = hold_box[0][axis] + s * hold_box[1][axis]
+    else:
+        origin[axis] = hold_box[0][axis] - s * tool_box[1][axis]
+    return origin, tool_box[1].copy()
+
+
+def _cells_inside(box, ijk, s):
+    """Every cell index row of ``ijk`` lies one element inside ``box`` (holds keep tissue to the support)."""
+    return bool(len(ijk) == 0 or np.all((ijk >= box[0] + s) & (ijk < box[0] + s * box[1] - s)))
+
+
+def _anchored_box(engine, candidates, lattice, base, s, ijk, point, avoid=None):
+    """The base-size box around ``point`` keeping every held cell of ``ijk`` one element inside.
+
+    A resident box of ``candidates`` (either patch, so a change of role does not move a box) is kept
+    while ``point`` stays in its inner half and the holds stay inside (the same hysteresis as the
+    single-box recentre); ``avoid`` is a box it must differ from. None when no such box exists.
+    """
+    for current in candidates:
+        if (current is not None and np.array_equal(current[1], base) and _in_inner_half(engine, current, s, point)
+                and _cells_inside(current, ijk, s) and (avoid is None or not _overlap(current, avoid, s))):
+            return current
+    target = _centred_box(engine, lattice, base, s, point)[0]
+    if not len(ijk):
+        return target, base.copy()
+    size = s * base
+    lower = ijk.max(axis=0) + s + 1 - size
+    upper = ijk.min(axis=0) - s
+    k_min = -((lattice - lower) // s)
+    k_max = (upper - lattice) // s
+    if np.any(k_min > k_max):
+        return None
+    k = np.clip((target - lattice) // s, k_min, k_max)
+    return lattice + s * k, base.copy()
+
+
+def _groups(engine, state, primary, second):
+    """(holds, held indices, primary hold hands, other hold hands, tool tips).
+
+    The primary is pinned by the retained holds inside its box; every other hold and every inserted
+    tool tip near retained tissue (not holding) is the working load of the second patch. When no
+    hold is left in the primary, the holds of the second patch (or the first hand) become primary.
+    """
+    shape = engine.scene.shape
+    s = state['declaration']['cellsPerElement']
+    holds = {hand: hold['cells'] for hand, hold in sorted(engine.state['holds'].items())
+             if 'target' in hold and hold['cells']}
+    ijk = {hand: np.column_stack(np.unravel_index(np.asarray(cells, np.int64), shape)) for hand, cells in holds.items()}
+
+    def inside(box, hand):
+        return bool(np.all((ijk[hand] >= box[0]) & (ijk[hand] < box[0] + s * box[1])))
+    pinned = [hand for hand in holds if inside(primary, hand)]
+    if not pinned and holds:
+        pinned = [hand for hand in holds if second is not None and inside(second, hand)] or [sorted(holds)[0]]
+    others = [hand for hand in holds if hand not in pinned]
+    tools = [np.asarray(slot['position'], float) for hand, slot in sorted(engine.state['slots'].items())
+             if slot['inserted'] and hand not in engine.state['holds'] and _near_tissue(engine, slot['position'])]
+    return holds, ijk, pinned, others, tools
+
+
+def _arrange(engine, state):
+    """Choose the resident boxes for this tick and move histories to them. Returns a report."""
+    mp = state['multiPatch']
+    s = state['declaration']['cellsPerElement']
+    base = np.asarray(mp['baseElementCounts'], np.int64)
+    current = _patch_box(state)
+    published = _patch_box(state, published=True)
+    second = _patch_box(mp['secondary'], published=True) if mp['secondary'] is not None else None
+    lattice = current[0]
+    holds, ijk, pinned, others, tools = _groups(engine, state, current, second)
+
+    def stack(hands):
+        return np.concatenate([ijk[h] for h in hands]) if hands else np.zeros((0, 3), np.int64)
+
+    def centroid(hands):
+        return np.mean([engine.scene.points(holds[h]).mean(axis=0) for h in hands], axis=0)
+    work = [centroid([h]) for h in others] + tools
+    work_point = np.mean(work, axis=0) if work else None
+    if not pinned:
+        if work_point is None:
+            boxes, event = [current], 'unloaded'
+        else:
+            boxes = [_anchored_box(engine, (second, current), lattice, base, s, stack([]), work_point)]
+            event = 'promoted' if second is not None else 'following-tool'
+    else:
+        hold_box = _anchored_box(engine, (current, second), lattice, base, s, stack(pinned), centroid(pinned))
+        if hold_box is None:
+            raise ValueError('TISSUE_MULTI_PATCH_HOLDS_DO_NOT_FIT_ONE_PATCH')
+        if work_point is None or (all(_point_inside(engine, hold_box, s, p) for p in work)
+                                  and _cells_inside(hold_box, stack(others), s)):
+            boxes, event = [hold_box], 'pinned-to-hold'
+        else:
+            tool_box = _anchored_box(engine, (second, current), lattice, base, s, stack(others), work_point,
+                                     avoid=hold_box)
+            if tool_box is None:
+                raise ValueError('TISSUE_MULTI_PATCH_HOLDS_DO_NOT_FIT_ONE_PATCH')
+            merged = second is None and not np.array_equal(current[1], base)
+            if (merged and _contains_box(current, hold_box, s) and _cells_inside(current, stack(others), s)
+                    and _contains_box(current, _centred_box(engine, lattice, base, s, work_point), s)):
+                boxes, event = [current], 'merged'
+            elif _touch(hold_box, tool_box, s):
+                union = _union(hold_box, tool_box, s)
+                if _fits(union, s):
+                    boxes, event = [union], 'merged'
+                else:
+                    moved = _separate(hold_box, tool_box, s)
+                    if not _cells_inside(moved, stack(others), s):
+                        raise ValueError('TISSUE_MULTI_PATCH_HOLDS_DO_NOT_FIT_ONE_PATCH')
+                    boxes, event = [hold_box, moved], 'separated'
+            else:
+                boxes, event = [hold_box, tool_box], 'split'
+    if len(boxes) == 2 and second is not None and _same_box(boxes[0], second):
+        event = 'roles-exchanged'       # the retained hold is now in the former working patch
+    before = 'split' if second is not None else ('merged' if not np.array_equal(published[1], base) else 'single')
+    after = 'split' if len(boxes) == 2 else ('merged' if not np.array_equal(boxes[0][1], base) else 'single')
+    moved = _reassign(engine, state, boxes)
+    counts = mp['counts']
+    if before != 'split' and after == 'split':
+        counts['split' if before == 'merged' else 'spawned'] += 1
+    elif after == 'merged' and before != 'merged':
+        counts['merged'] += 1
+    elif before == 'split' and after == 'single':
+        counts['promoted' if event == 'promoted' else 'retired'] += 1
+    if event in ('separated', 'roles-exchanged'):
+        counts[event] += 1
+    mp['mode'] = after
+    return {'event': event, 'mode': after, 'patches': moved,
+            'primaryHolds': sorted(holds) if len(boxes) == 1 else sorted(pinned),
+            'secondaryHolds': sorted(others) if len(boxes) == 2 else []}
+
+
+def _reassign(engine, state, boxes):
+    """Give each box the resident histories of its elements, retire the rest, restore dormant ones.
+
+    Returns per box 'kept' or 'moved'. Histories are moved, never recomputed; dormant records
+    re-enter with the exact closed-form propagation of persistence revision 1.
+    """
+    mp = state['multiPatch']
+    records = [state] + ([mp['secondary']] if mp['secondary'] is not None else [])
+    published = [_patch_box(r, published=True) for r in records]
+    if len(boxes) == len(records) and all(_same_box(a, b) for a, b in zip(boxes, published, strict=True)):
+        for record, box in zip(records, boxes, strict=True):
+            record['originIndex'], record['elementCounts'] = box[0].tolist(), box[1].tolist()
+        return ['kept'] * len(boxes)
+    shape = engine.scene.shape
+    s = state['declaration']['cellsPerElement']
+    law = state['material']
+    store = state['persistence']
+    now = _world_time(engine)
+    period = _refresh_ticks(engine, store)
+    histories = [{} for _ in boxes]
+    leaving = {}
+    for record in records:
+        for key, value in record['history'].items():
+            gid = int(key.split(':', 1)[0])
+            low = _gid_low(shape, s, gid)
+            owner = next((i for i, (origin, counts) in enumerate(boxes)
+                          if np.all((low >= origin) & (low < origin + s * counts))), None)
+            if owner is None:
+                leaving.setdefault(gid, {})[key] = value
+            else:
+                histories[owner][key] = value
+    deformation = engine.state['deformation']
+    edited = set()
+    young = _editable_bucket(store, _YOUNG_BUCKET, edited) if leaving else None
+    for gid in sorted(leaving):
+        entries = {key: leaving[gid][key] for key in sorted(leaving[gid])}
+        cells = [c for c in _element_cells(shape, s, gid) if str(c) in deformation]
+        young[str(gid)] = {'sinceSeconds': now, 'modes': displacement_modes(law, entries),
+                           'entries': {key: dormant_entry(value) for key, value in entries.items()},
+                           'cells': cells, 'published': [float(x) for c in cells for x in deformation[str(c)]]}
+        store['dormantElements'] += 1
+        store['dormantCells'] += len(cells)
+    entered = 0
+    for history, (origin, counts) in zip(histories, boxes, strict=True):
+        present = {int(key.split(':', 1)[0]) for key in history}
+        ids = global_element_ids(shape, origin, s, np.indices(counts).reshape(3, -1).T)
+        for gid in sorted(int(g) for g in ids):
+            if gid in present:
+                continue
+            record = _pop_record(store, gid, period, edited)
+            if record is None:
+                continue
+            entries, _, _ = decayed_record(law, record, now - record['sinceSeconds'])
+            history.update(entries)
+            entered += 1
+    store['left'] += len(leaving)
+    store['entered'] += entered
+    report = []
+    for i, (box, history) in enumerate(zip(boxes, histories, strict=True)):
+        if i == 0:
+            record = state
+        else:
+            record = mp['secondary']
+            if record is None:
+                record = mp['secondary'] = {'originIndex': None, 'elementCounts': None, 'history': {},
+                                            'publishedBox': None, 'recentres': 0, 'lastTick': None}
+        old = _patch_box(record, published=True) if record['originIndex'] is not None else None
+        moved = old is None or not _same_box(old, box)
+        record['originIndex'], record['elementCounts'] = box[0].tolist(), box[1].tolist()
+        record['history'] = history
+        record['publishedBox'] = [box[0].tolist(), box[1].tolist()]
+        if moved:
+            record['recentres'] += 1
+        report.append('moved' if moved else 'kept')
+    if len(boxes) == 1:
+        mp['secondary'] = None
+    return report
+
+
+def _corner_trace(history):
+    """{global element id: 24 corner displacements} of a patch history (first piece of each element)."""
+    trace = {}
+    for key in sorted(history):
+        gid = int(key.split(':', 1)[0])
+        if gid not in trace:
+            trace[gid] = np.asarray(history[key][0], float).ravel()
+    return trace
+
+
+def _swap_patch(engine, state):
+    """Exchange the primary patch with the second patch: their state keys and their engine caches."""
+    other = state['multiPatch']['secondary']
+    for key in _PATCH_KEYS:
+        state[key], other[key] = other[key], state[key]
+    parked = engine.__dict__.get('_multi_patch_caches') or {}
+    current = {key: value for key, value in engine.__dict__.items()
+               if key.startswith(_PATCH_CACHE_PREFIXES) and key not in _SHARED_PATCH_CACHES}
+    for key in current:
+        del engine.__dict__[key]
+    engine.__dict__.update(parked)
+    engine._multi_patch_caches = current
+
+
+def multi_patch_tick(engine, dt, *, active_hand=None):
+    """multiPatchRevision 1: arrange the resident patches, then solve the primary and the second patch."""
+    state = engine.state[FIELD]
+    arrangement = _arrange(engine, state)
+    mp = state['multiPatch']
+    second = mp['secondary']
+    report = {}
+    try:
+        engine._tissue_neighbour_trace = _corner_trace(second['history']) if second is not None else None
+        report['primary'] = _tick(engine, dt, active_hand=active_hand, moved=arrangement['event'], arranged=True,
+                                  hands=arrangement['primaryHolds'])
+        if second is not None:
+            engine._tissue_neighbour_trace = _corner_trace(state['history'])
+            _swap_patch(engine, state)
+            try:
+                report['secondary'] = _tick(engine, dt, active_hand=active_hand, moved=arrangement['event'],
+                                            arranged=True, primary=False, hands=arrangement['secondaryHolds'])
+            finally:
+                _swap_patch(engine, state)
+    finally:
+        engine._tissue_neighbour_trace = None
+    state['lastTick']['solve'] = report['primary']
+    summary = {'mode': mp['mode'], 'arrangement': arrangement, 'secondary': None}
+    if second is not None:
+        tick = second['lastTick']
+        tick['solve'] = report['secondary']
+        summary['secondary'] = {key: tick.get(key) for key in ('originIndex', 'retainedElements', 'iterations',
+                                                                'maxDisplacementMm', 'elasticEnergyNmm')}
+        summary['secondary']['elementCounts'] = second['elementCounts']
+    state['lastTick']['multiPatch'] = summary
+    engine._hex8_solve_report = report
+
 
 def tick(engine, dt, *, active_hand=None):
     """Solve and publish one world period under revision 4."""
+    if 'multiPatch' in engine.state[FIELD]:
+        return multi_patch_tick(engine, dt, active_hand=active_hand)
+    engine._hex8_solve_report = _tick(engine, dt, active_hand=active_hand)
+
+
+def _patch_holds(engine, hands):
+    return [(hand, hold) for hand, hold in sorted(engine.state['holds'].items()) if hands is None or hand in hands]
+
+
+def _tick(engine, dt, *, active_hand=None, moved=None, arranged=False, primary=True, hands=None):
+    """One patch solve; returns the (unhashed) solve diagnostic.
+
+    ``arranged``: the multi-patch arrangement already placed the box (``moved`` is its report).
+    ``primary``: False for the second patch of multiPatchRevision 1, which carries no coupled
+    structures and leaves the dormant refresh to the primary. ``hands``: the holds this patch
+    carries (None: every hold, the single-patch law).
+    """
     from . import surgical_suction_traction as suction
 
     state = engine.state[FIELD]
     previous_box = state['publishedBox']
-    moved = recentre(engine, state)
+    if not arranged:
+        moved = recentre(engine, state)
     model, data = build(engine)
     created, fragments_on = [], fragments_enabled(engine)
     if fragments_on:
@@ -2376,7 +2771,7 @@ def tick(engine, dt, *, active_hand=None):
     persistent = 'persistence' in state
     transfer = persistence_transfer(engine, state, data) if persistent else None
     rows = data['rows']
-    for hand, hold in list(engine.state['holds'].items()):
+    for hand, hold in _patch_holds(engine, hands):
         if 'target' in hold:
             hold['cells'] = [c for c in hold['cells'] if c in rows]
             if not hold['cells'] and hand not in engine.state.get(suction.PROPERTY, {}).get('holds', {}):
@@ -2398,11 +2793,13 @@ def tick(engine, dt, *, active_hand=None):
     if not len(model.elements):
         if persistent:
             _publish_persistent(engine, state, model, data, old, z)
-            tick_report['persistence'] = _persistence_report(engine, state, transfer)
+            tick_report['persistence'] = (_persistence_report(engine, state, transfer) if primary else
+                                          {'dormantElements': state['persistence']['dormantElements']})
         else:
             _publish(engine, state, model, data, old, z, previous_box)
         state['lastTick'] = {**tick_report, 'iterations': 0, 'relativeResidual': 0.}
-        return
+        return {'status': 'no-retained-tissue', 'pcgIterations': 0, 'mainSolves': 0, 'contactSolves': 0,
+                'contactPcgIterations': 0, 'loads': {}}
     rot = model.rotations(old)
     mu_eff, rhs_host, gammas = equilibrium_terms(model, law, z, rot, dt)
     scale = 1. + sum(g * ratio for g, (ratio, _) in zip(gammas, law['prony'], strict=True))
@@ -2410,7 +2807,7 @@ def tick(engine, dt, *, active_hand=None):
     host_extra = sparse.diags(np.repeat(robin, 3), format='csr') + scale * data['sliding']
     springs = np.zeros(len(data['cells']))
     force = np.zeros((len(data['cells']), 3))
-    for hand, hold in sorted(engine.state['holds'].items()):
+    for hand, hold in _patch_holds(engine, hands):
         if 'target' not in hold:
             continue
         stiffness, targets = hold_targets(engine, hold)
@@ -2421,13 +2818,14 @@ def tick(engine, dt, *, active_hand=None):
     if springs.any():
         host_extra = host_extra + sparse.kron(mapping.T @ mapping.multiply(springs[:, None]), np.eye(3), format='csr')
     load = (mapping.T @ force).ravel()
+    anchor = None
     if persistent:
         anchor = robin_anchor(engine, data)
         if anchor is not None:
             load = load + (robin[:, None] * anchor).ravel()
     host = seam.HostView(engine.scene, model, data, old, dt, data['elementFraction'])
     host.element_rotation = rot
-    blocks = seam.gather(engine, host)
+    blocks = seam.gather(engine, host) if primary else []
     coupling, aux_rhs, aux_initial, aux_fixed, ties = seam.assemble(host, blocks, n3)
     size = coupling.shape[0]
     extra = sparse.block_diag((host_extra, sparse.csr_matrix((size - n3,) * 2)), format='csr') + coupling
@@ -2444,12 +2842,18 @@ def tick(engine, dt, *, active_hand=None):
     admission = {'rounds': 0, 'displacementNodes': 0, 'limitElements': 0, 'obstacleCells': 0}
     iterations, residual = 0, 0.
     contact = {}
+    diagnostic = {'status': 'skipped-unloaded' if quiet else 'solved', 'pcgIterations': 0, 'mainSolves': 0,
+                  'contactSolves': 0, 'contactPcgIterations': 0,
+                  'loads': {'holdSprings': int(springs.astype(bool).sum()), 'faceAnchor': anchor is not None and bool(np.any(anchor)),
+                            'coupledStructures': len(blocks), 'passiveContacts': len(passive_pairs),
+                            'history': bool(np.any(old) or np.any(z))}}
     if quiet:
         solution = start
     else:
         solver = _solver(engine, model, extra)
         old_cells = mapping @ old.reshape(-1, 3)
         with solver._lock:
+            before = solver.solves, solver.pcg_iterations
             while True:
                 stopped = np.concatenate([np.repeat(stopped_nodes, 3), aux_fixed])
                 try:
@@ -2457,6 +2861,7 @@ def tick(engine, dt, *, active_hand=None):
                 except (RuntimeError, np.linalg.LinAlgError) as error:
                     raise ValueError('TISSUE_MECHANICS_SOLVE_DID_NOT_CONVERGE') from error
                 iterations += it
+                diagnostic['mainSolves'] += 1
                 if not np.isfinite(solution).all() or not math.isfinite(residual) or residual > solver.tol:
                     raise ValueError('TISSUE_MECHANICS_SOLVE_DID_NOT_CONVERGE')
                 if passive_pairs:
@@ -2485,11 +2890,15 @@ def tick(engine, dt, *, active_hand=None):
                 stopped_nodes |= bad
                 if admission['rounds'] > _MAX_ADMISSION_ROUNDS + model.n:
                     raise ValueError('TISSUE_MECHANICS_ADMISSION_DID_NOT_TERMINATE')
+            diagnostic['pcgIterations'] = iterations
+            diagnostic['contactSolves'] = solver.solves - before[0] - diagnostic['mainSolves']
+            diagnostic['contactPcgIterations'] = solver.pcg_iterations - before[1] - iterations
     u = solution[:n3]
     memory = update_memory(model, z, u, rot, gammas)
     if persistent:
         source_displacement = _publish_persistent(engine, state, model, data, u, memory)
-        tick_report['persistence'] = _persistence_report(engine, state, transfer)
+        tick_report['persistence'] = (_persistence_report(engine, state, transfer) if primary else
+                                      {'dormantElements': state['persistence']['dormantElements']})
     else:
         source_displacement = _publish(engine, state, model, data, u, memory, previous_box)
     seam.commit(engine, host, blocks, ties, solution, n3,
@@ -2508,7 +2917,7 @@ def tick(engine, dt, *, active_hand=None):
         tick_report['passiveContact'] = {hand: {**contact_status.get(hand, {}), **contact.get(hand, {})}
                                          for hand in sorted(set(contact_status) | set(contact))}
     holds = {}
-    for hand, hold in sorted(engine.state['holds'].items()):
+    for hand, hold in _patch_holds(engine, hands):
         if 'target' not in hold or not hold['cells']:
             continue
         stiffness, targets = hold_targets(engine, hold)
@@ -2522,6 +2931,7 @@ def tick(engine, dt, *, active_hand=None):
     state['lastTick'] = tick_report
     hand = _responsible_hand(engine, active_hand, [h for h, row in contact.items() if row.get('forceN')])
     tick_report['strain'] = _strain_consequences(engine, state, model, data, u, rotations, dt, hand)
+    return diagnostic
 
 
 # --------------------------------------------------------------------------- transport for renderer and contact

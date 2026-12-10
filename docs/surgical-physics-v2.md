@@ -603,6 +603,127 @@ The persistence step cost above the fixed-box control is mostly the engine's
 state digest of the larger state (about 71 chunk digests per step), not the
 dormant bookkeeping (refresh and anchor about 1 ms per tick).
 
+#### What loads the revision-4 patch, and the solve report (December 10)
+
+Under the integrated declarations the patch is loaded only by:
+
+| source | loads the patch? | how |
+| --- | --- | --- |
+| Frazier hold and pull (suction traction) | yes | hold springs toward the hold target |
+| passive dissector cap (`passiveContactRevision: 1`) | yes | compliant Hertz/finite-element contact rows |
+| embedded vessels and membranes (coupling seam) | yes, when the structure itself is loaded (a tool on a vessel wall) | coupled blocks and ties |
+| persistence face anchor | yes, when dormant tissue outside the box is displaced | Robin anchor |
+| existing deformation or Prony memory | yes | re-equilibrated every tick, on the current topology |
+| active CUSA at the wall | **no** | removal, plus a kinematic refusal (`RETAINED_TISSUE_COLLISION`) |
+| inactive CUSA (contact revision 1) | **no** | proximity refusal |
+| Frazier contact revision 1 | **no** | clearance test of the mouth against the transported wall |
+| gravity | **no** | revision 3 added tissue weight; revision 4 does not |
+| fluid | **no** | fluid laws fill the cavity but exert no pressure on the patch |
+
+When none of the loads is present and the patch has no history, the tick does not
+solve (`solution = start`) and reports 0 iterations. A CUSA carving tissue that
+carries no load therefore produces no deformation. Generated reproduction
+(20 × 20 × 16 slab, hw 4, s = 1): an active CUSA removed 48 sub-samples, the
+patch made 0 solver calls, and the maximum displacement stayed 0, with and
+without the integrated set. When the patch is already loaded (a Frazier pull 4 mm
+away), the same cut is re-solved on the new topology in the same tick, so the
+solve does not wait for a new load. It made 92 PCG iterations in 12 solves, against
+42 in 6 without the cut, the hold force fell from 0.2880 to 0.2871 mN, and the
+displacement near the cut rose from 8.88e-3 to 8.92e-3 mm.
+
+**Solve report.** The `iterations` field was correct: it counts PCG iterations of
+the main solve, summed over admission rounds. It did not say whether a solve ran,
+and it left out the compliance solves of passive contact. Each tick now gives
+`{status: solved | skipped-unloaded | no-retained-tissue, pcgIterations,
+mainSolves, contactSolves, contactPcgIterations, loads{holdSprings, faceAnchor,
+coupledStructures, passiveContacts, history}}`:
+- on the engine as `engine._hex8_solve_report`, which is not hashed and does not change any state id;
+- in `lastTick.solve` under `multiPatchRevision: 1`.
+
+**Smallest honest law for carving, not implemented: self-weight release.** Take the
+imaged configuration as the equilibrium under effective weight, with the
+supports. In the linear regime the displacement after a cut is
+
+    u = K_cut⁻¹ f_g(cut) − K_ref⁻¹ f_g(ref)
+
+that is, the sag of the current geometry minus the sag of the imaged geometry, in
+the same box. It is zero with no removal and does not move the imaging state.
+The cost is one extra solve per box placement and per topology change, and it
+needs a declared posture.
+
+What is UNKNOWN:
+- the effective body force. Submerged tissue in CSF carries about (1.04 − 1.007)/1.04 ≈ 3 % of its weight; in a drained cavity it carries the full weight. Which applies depends on a fluid state that no model gives the patch.
+- in vivo prestress: ICP and tumour mass effect.
+- whether a 4 mm Robin-supported box captures the far field of whole-brain sag.
+- the time course.
+
+The scale for a 4 mm region at μ ≈ 1 kPa is ρgL²/μ ≈ 0.16 mm at full weight and
+about 5 µm when buoyant. This is an estimate, not a measurement.
+
+#### `multiPatchRevision: 1`: two resident patches
+
+(Requires `persistenceRevision: 1` and `recentre` not false.)
+
+**Patches.**
+- The primary patch (the box of the state) is pinned by the retained holds inside it.
+- Every other hold, and every inserted tool tip near retained tissue that is not holding, is the working load of a second patch. The second patch has the declared size and follows that load with the same inner-half hysteresis as the single box.
+- The second patch lives in `multiPatch.secondary`, with its own box, history and `lastTick`.
+- Each tick the primary is solved first, then the second patch.
+
+**Exchange.** There is no implicit coupling between the patches. Each box face is the persistence Robin anchor toward the displacement trace of the tissue just outside it:
+- a dormant record, or
+- under this revision, the other patch's last published corner trace (one solve lagged).
+
+With half-width 4 at s = 1, two patches that touch are always merged. In practice they therefore exchange only through dormant traces.
+
+**Merge, split and role exchange.**
+- When the hold box and the tool box touch and their bounding box fits the element budget, they become one box.
+- When the tool leaves that box, it splits again.
+- A box keeps its place when its role changes: a released Frazier left at the tissue keeps its patch, and the remaining grip becomes primary.
+- Histories move between patches and the dormant store by global element id and are never recomputed. A test checks this at every rearrangement: each entry is unchanged in its new patch, or stored dormant at age 0.
+
+**Primary patch only.** Coupled structures (vessel and membrane blocks), the cut-boundary transport, `node_field` and `displacement_at` stay on the primary patch.
+
+**Not simulated.** Tissue between split patches is not simulated. It shows its dormant trace or no displacement. The large box gives 1.6e-2 mm at the midpoint, where two patches show 0.
+
+**Controls.** Generated slab 40 × 24 × 18, tissue z ≥ 8. Frazier grips at x = 12 and x = 23 mm, pulled to z = 6.1. The reference is one fixed box, half-width 8, s = 1.
+
+| quantity | two patches (hw 4) | one large box | difference |
+| --- | --- | --- | --- |
+| left grip reaction | 0.2857 mN | 0.2793 mN | +2.3 % |
+| right grip reaction | 0.2927 mN | 0.2905 mN | +0.8 % |
+| displacement at the left grip | 4.57e-2 mm | 4.76e-2 mm | −4.1 % |
+| displacement at the right grip | 4.23e-2 mm | 4.40e-2 mm | −3.8 % |
+| left released, Frazier still there, 0.1 s | 1.06e-2 mm | 1.37e-2 mm | −22 % |
+| right reaction then | 0.2913 mN | 0.2919 mN | −0.2 % |
+| left withdrawn, 1.2 s (region dormant) | 1.83e-3 mm | 3.70e-3 mm | −51 % of residual, 4 % of peak |
+| right reaction then | 0.2853 mN | 0.2846 mN | +0.2 % |
+
+Dormant tissue recovers freely. It misses the far field of the remaining grip and its neighbours' resistance, so released, unloaded tissue relaxes faster than in the solved box.
+
+**Tool travel.** A dissector travels from x = 23 to the hold and back, 1.5 mm above the tissue. The arrangement goes split → merged (x = 19…16) → single (x = 15, 14) → merged → split (x ≥ 21).
+
+| at the end, against a dissector that stayed at x = 23 | travel | stayed |
+| --- | --- | --- |
+| left reaction | 0.2793 mN | 0.2861 mN (−2.4 %) |
+| displacement at the grip | 4.83e-2 mm | 4.55e-2 mm (+6 %) |
+
+The difference is the time spent in the larger, more compliant merged box. No history was lost.
+
+**Cost per tick (median hex tick / whole step per tick, ms).**
+
+| configuration | hex tick | whole step per tick |
+| --- | --- | --- |
+| one hold, hw 4 | 10.5 | 13.8 |
+| persistence only | 10.6 | 13.4 |
+| two patches, split | 22.2 | 28.2 |
+| merged (768 elements) | 31.0 | 44.5 |
+
+**Refusals.**
+- `INVALID_TISSUE_MULTI_PATCH_REVISION`.
+- `TISSUE_MULTI_PATCH_REQUIRES_PERSISTENCE_AND_RECENTRE`.
+- `TISSUE_MULTI_PATCH_HOLDS_DO_NOT_FIT_ONE_PATCH`, raised in a tick when the pinned holds cannot fit one base box with a one-element margin.
+
 These are consistency checks of the declared laws on generated scenes, not tissue validation.
 
 ### Cut-boundary transport revision 1
