@@ -1,9 +1,9 @@
 # Agent guide and documentation index
 
-Start here if you are a coding agent or a new contributor. This file says where
-things live. [Current status](docs/current-status.md) says what works now, and
-[CONTRIBUTING.md](CONTRIBUTING.md) sets the maintenance policy. Keep this index
-current when you add, rename or retire a maintained guide.
+Start with [Find a feature and its tests](docs/developer-guide.md#find-a-feature-and-its-tests)
+for implementation files, focused checks and commands. Use the [code map](#code-map)
+for subsystem entry points, the [topic index](#documentation-by-topic) for
+detailed guides and [current status](docs/current-status.md) for what works today.
 
 ## Project in one paragraph
 
@@ -17,9 +17,9 @@ constraints and evaluation. It is a research prototype, not a medical device.
 
 ## Rules that apply to every change
 
-- Follow [CONTRIBUTING.md](CONTRIBUTING.md): update the existing guide instead of
-  adding a new status report, handoff or per-step diary; retire superseded
-  material in the same change.
+- When a feature, test entry point or guide is added, moved, renamed or retired,
+  update its guide and affected index links in the same change. Follow the
+  [documentation maintenance policy](CONTRIBUTING.md#documentation-maintenance).
 - Keep provenance separate: source imaging, supplied annotations, model estimates,
   population priors and simulator-generated experience. Missing evidence stays
   UNKNOWN, never zero risk. See [README › Evidence and interpretation](README.md#evidence-and-interpretation).
@@ -134,5 +134,5 @@ constraints and evaluation. It is a research prototype, not a medical device.
 - [Glioma operative research dossier](docs/glioma-operative-research-dossier.md), [clinical feasibility review](docs/glioma-simulation-clinical-feasibility-review.md), [operative workflow model](docs/operative-workflow-model.md), [patient position model](docs/patient-position-model.md)
 - [Medivis project blueprint](docs/medivis-project-blueprint.md), [Medivis patent review](docs/medivis-patent-opportunity-review.md)
 
-Docs not listed here are dated records of a single run or audit. Read them for
-their evidence; do not treat their instructions as current.
+For a topic without an index entry, use the [feature search](docs/developer-guide.md#find-a-feature-and-its-tests).
+Dated run and audit records describe the revision and inputs they exercised.

@@ -3,7 +3,6 @@
 This is the technical companion to the [project overview](../README.md): setup,
 data acquisition, evidence rules and where to start in the docs.
 
-
 RessectionLab is a local-first research workbench for patient-specific
 neurosurgical planning and rehearsal. It follows one patient from acquired scans
 and supplied annotations through reconstruction, source-slice inspection,
@@ -47,6 +46,48 @@ are listed with restore commands in the
 [retired documentation index](retired-docs-20261126.md). The
 [cleanup execution record](cleanup-execution-20261116.md) documents the
 archived historical data and verified restoration.
+
+## Find a feature and its tests
+
+| What you are working on | Start in the implementation | Focused checks |
+| --- | --- | --- |
+| [Cases · open a study](desktop-workflow.md#open-and-inspect-a-study) | [Case library](../desktop/electron/case-library.cjs) | [Library discovery and selection](../desktop/electron/case-library.test.cjs) |
+| [Scans · import images and annotations](patient-anatomy-workbench.md#prepare-a-patient-study) | [Grouped intake](../src/resectionlab/anatomy_intake.py) | [Scan grouping, annotation binding and geometry](../tests/test_anatomy_intake.py) |
+| [Anatomy · prepare a patient study](fresh-patient-reproduction.md#desktop-workflow-and-smoke-test) | [Anatomy preparation](../src/resectionlab/anatomy_preparation.py) | [Preparation and saved outputs](../tests/test_anatomy_preparation.py) |
+| [Viewer · display anatomy and linked slices](../desktop/src/viewer/README.md#anatomical-workspace-display) | [Volume renderer](../desktop/src/viewer/VolumeRenderer.ts) | [Anatomy workspace rendering](../desktop/src/viewer/anatomyWorkspace.test.mjs) |
+| [Plan · compare approaches](interactive-patient-planning.md#reproduce) | [Approach generation](../src/resectionlab/surgical_interactive_planning.py) and [renderer data binding](../desktop/src/interactive-planning-data.ts) | [Engine planning](../tests/test_surgical_interactive_planning.py) and [desktop plan selection](../desktop/tests/interactive-planning.test.mjs) |
+| [Rehearse · inspect recorded actions](surgical-toolbox-api.md#state-observation-and-replay) | [Surgical engine](../src/resectionlab/surgical_engine.py) and [frame replay](../src/resectionlab/surgical_frame_replay.py) | [Replayed frames and state boundaries](../tests/test_surgical_frame_replay.py) |
+| [Rehearse · run live practice](rehearsal-performance.md#live-practice-on-a-late-real-head-state-november-30) | [Simulation loop](../src/resectionlab/surgical_live_loop.py) | [Generated-case loop](../tests/test_surgical_live_loop.py) and [hidden Electron verifier](../desktop/electron/verify-live-practice.cjs) |
+| [Instrument physics · flat CUSA tip](cusa-contact-model.md#flat-cusa-tip-and-pia-clipped-material-removal-field-revision-2) | [Tip contact law](../src/resectionlab/surgical_cusa_flat_tip.py) | [Contact, removal and replay compatibility](../tests/test_surgical_cusa_flat_tip.py) |
+| [Policies · operator observations](rl-observation-gap.md#operator-observation-and-hidden-truth-november-30) | [Operator environment](../src/resectionlab/surgical_operator_env.py) | [Observation isolation and hidden truth](../tests/test_surgical_operator_env.py) |
+| [Electron ↔ Python sidecar](electron-packaging.md#reproduce-locally) | [Electron client](../desktop/electron/sidecar.cjs) and [Python bridge](../src/resectionlab/desktop_bridge.py) | [Process lifecycle](../desktop/electron/sidecar-lifecycle.test.cjs) and [bridge requests](../tests/test_desktop_bridge.py) |
+
+After [local setup](#local-development), run a focused check from the repository
+root. These examples exercise scan intake and desktop plan selection.
+
+```sh
+.venv/bin/python -m pytest tests/test_anatomy_intake.py -q
+pnpm --dir desktop exec node --experimental-strip-types --test tests/interactive-planning.test.mjs
+```
+
+To run a desktop suite, use `pnpm --dir desktop` followed by `test:main`
+(`desktop/electron/`), `test:renderer` (`desktop/tests/`) or `test:viewer`
+(`desktop/src/viewer/`). See the [package scripts](../desktop/package.json).
+
+For a real app check, follow the feature guide for the hidden verifier and its
+inputs. To inspect a rendering change at a saved rehearsal step, use a
+[frozen display state](../desktop/src/README.md#frozen-recorded-states-for-visual-development).
+For engine performance changes, use the [recorded state-ID benchmark](../AGENTS.md#build-and-test).
+Prepared cases are listed in the local `testcases/README.md` when present.
+The [storage ledger](local-storage-ledger.md) identifies assets on the optional drive.
+
+For another feature, search filenames by topic, or search file contents for an
+exact symbol, action or UI label. Substitute your term in either example.
+
+```sh
+rg --files docs src desktop scripts tests | rg -i 'bipolar'
+rg -l -F 'viewToken' src desktop/src desktop/electron desktop/tests tests scripts docs
+```
 
 ## Local development
 
