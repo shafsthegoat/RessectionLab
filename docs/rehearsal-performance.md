@@ -2825,6 +2825,70 @@ Checks: `tests/test_surgical_live_transaction.py` (ids, history, timeline, shown
 against the reference at quanta of 0.025 s and 0.05 s, skipped shown states, `step_detached` against fork and step,
 a scene edit during the loop, proof counts) and `tests/test_live_tick_profile.py`.
 
+#### Dirty-set view building and typed field records (December 10)
+
+**Dirty-set view building.**
+
+`surgical_view_delta.build_view` already omits a view field whose state reads (`DEPENDS`) did not change since the
+acknowledged base. The registered pia (`sourcePialBoundaryV1`) and the pia-clipped material boundary
+(`materialBoundaryV1`) had no entry and were rebuilt for every shown state (65 ms and 46 ms of the 151 ms build on the
+integrated arm). They now declare their reads (`DIRTY_SET_FIELDS`) and `SurgicalEngine.view` skips their builders when
+omitted. A full view is still built on open, reopen, resync or a request without a base.
+Reference: `RESECTIONLAB_REFERENCE_PATHS=live-full-view` rebuilds both fields at every shown state.
+
+**Typed field records (`resectionlab.field-records.v1`).**
+
+A FIELD payload carries the JSON view delta (REPLY_JSON) and one RECORD section (code 32) per changed typed field.
+Each record has a 32-byte little-endian header (`<HBBIIIIII4x`: field u16, op u8, dtype u8, width u32, rows u32,
+revision u32, base u32, count u32, deleted u32) and raw little-endian rows; no JSON per element, so a native core can
+write the same bytes.
+
+| id | field | layout |
+| --- | --- | --- |
+| 1 | pial positions (`positionsByVertexLE`) | dense u32 × 4 |
+| 2 | removed cells (strictly ascending lists only) | keyed i32, width 0 |
+| 3 | moved pairs | dense i32 × 2 |
+| 4 | deformation rows | keyed f64 × 3 |
+| 5 | fluid cells | keyed f64 × 1 |
+
+Ops: FULL (whole field), RANGES ((start, count) u32 pairs then their rows), KEYED (ascending i32 keys and rows, then
+deleted keys), ABSENT (the held buffer no longer stands for the field). `revision` is the FIELD sequence that wrote
+the record and `base` the revision it edits; a mismatched base is refused. A record falls back to FULL when more than
+half of the rows changed.
+
+Renderer (`desktop/src/surgical-state-stream.ts`, `FieldStreamDecoder`): persistent buffers per field, applied in
+place by range or key (dense capacity grows by doubling), cleared on a full frame or an unknown base. Pial ranges with
+an unchanged row count are also exposed as `viewDelta.pialPositionRanges`. `coalesceRecords` (and
+`surgical_state_stream.coalesce`) merge records by the union of ranges or keys with the latest rows; applying the
+coalesced record equals applying the records in order.
+
+**Exactness.**
+
+`tests/test_surgical_field_records.py`: at every published state, the client's previous view plus the JSON delta and
+decoded records equals the full view built from scratch. Arms: the generated glioma case under the checkpoint laws
+(injury, bleeding, navigation, brain shift, dissector press, CUSA cut, irrigation, withdrawal) published every action
+and every third action; a registered pial coupon with the pia-clipped removal field and Hex8 revision 4 (carving,
+deformation, withdrawal) every tick and every second tick; an embedded vessel under Hex8 revision 4 gripped and pulled
+by a Frazier; and the `live-full-view` reference arm. Renderer: `desktop/tests/surgical-state-stream.test.mjs`
+(in-place apply, random coalescing equals sequential apply, base mismatch refused). State ids: the 160-quantum
+`scripts/live_tick_profile.py --compare` runs (see numbers).
+
+**Numbers.**
+
+160 one-tick quanta, seed 1, CUSA standoff checkpoint, every tick shown (same working tree; the reference arm is
+`live-full-view`). State ids equal in all arms (160 and 60-quantum compares against the earlier runs).
+
+| arm | ticks/wall s | view build ms median / mean | pial + boundary builds | FIELD bytes median / mean |
+| --- | --- | --- | --- | --- |
+| integrated, `live-full-view` | 6.01 | 136.6 / 142.2 | 160 + 160 | 91 444 / 145 743 |
+| integrated, dirty set | 8.42 | 133.9 / 94.7 | 86 + 83 | 91 444 / 145 743 |
+| checkpoint laws (as-is) | 7.29 | 60.9 / 68.4 | pial 142, no boundary | 183 808 / 240 250 |
+
+The pia and boundary are rebuilt only when deformation, exposure, transport or removal changed (about half the ticks
+of the held-control script). Publication is still far above 3 ms per tick: what remains every tick is the lumen
+(13 ms, a flow-only change rebuilt whole), exposure (9 ms, depends on `slots`), observe, physics (4 ms) and metrics,
+and `drillingV2.temperatureC` (77 kB of JSON per tick) is not yet a typed field.
+
 ### EDEN1277 operative material queries on November 28
 
 Opening moves the scalp, bone flap and dura. The CUSA and suction need to

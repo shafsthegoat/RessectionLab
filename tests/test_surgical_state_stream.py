@@ -176,29 +176,73 @@ def test_outcome_classes_never_name_what_the_instrument_met():
         assert len(classes) == 1, (status, classes)
 
 
-def test_field_sections_round_trip_pial_rows_and_typed_fields():
+def test_field_records_round_trip_pial_rows_and_typed_fields():
     rows = np.arange(40, dtype='<u4').reshape(10, 4)
     packet = {'schema': 'resectionlab.source-pial-boundary.v1', 'positionsSha256': 'p', 'trianglesSha256': 't',
               'ownersSha256': 'o'}
     import base64
     encode = lambda r: {**packet, 'positionsByVertexLE': base64.b64encode(r.tobytes()).decode()}
     encoder = stream.FieldEncoder()
-    full = {'view': {'stateId': 'sha256:' + '00' * 32, 'sourcePialBoundaryV1': encode(rows), 'removed': [3, 1, 2],
-                     'moved': [[1, 2], [3, 4]], 'deformation': {'7': [.5, 1.5, -2.]}}, 'viewToken': 'a'}
+    full = {'view': {'stateId': 'sha256:' + '00' * 32, 'sourcePialBoundaryV1': encode(rows), 'removed': [1, 2, 3],
+                     'moved': [[1, 2], [3, 4]], 'deformation': {'7': [.5, 1.5, -2.]}, 'fluid': {'4': .5}},
+            'viewToken': 'a'}
     header, sections = stream.decode_field(encoder.payload(full, seq=1, skipped=0, build_ms=1.))
-    assert header['full'] and stream.PIAL_ALL in sections
+    assert header['full'] and {r['op'] for r in sections[stream.RECORD]} == {stream.FULL}
+    assert {r['field'] for r in sections[stream.RECORD]} == set(stream.TYPED)
+    assert 'removed' not in sections[stream.REPLY_JSON]['view']  # bulk fields travel only as typed records
     reply, held = stream.wire_reply(sections)
-    assert reply['view'] == json.loads(json.dumps(full['view']))
+    assert canonical(reply['view']) == canonical(json.loads(json.dumps(full['view'])))
     changed = rows.copy()
     changed[[2, 7], 1] += 1
-    delta = {'view': {'stateId': 'sha256:' + '11' * 32, 'sourcePialBoundaryV1': encode(changed)}, 'viewToken': 'b',
-             'viewDelta': {'base': 'a', 'changed': ['stateId', 'sourcePialBoundaryV1'], 'removed': [], 'ledgers': {},
-                           'carried': []}}
+    view = {'stateId': 'sha256:' + '11' * 32, 'sourcePialBoundaryV1': encode(changed), 'removed': [1, 2, 3, 9],
+            'deformation': {'7': [.5, 1.5, -2.], '2': [0., 0., 1.]}, 'fluid': {'4': .5, '6': .25}}
+    delta = {'view': view, 'viewToken': 'b',
+             'viewDelta': {'base': 'a', 'changed': ['stateId', *view], 'removed': ['moved'], 'ledgers': {}, 'carried': []}}
     header, sections = stream.decode_field(encoder.payload(delta, seq=2, skipped=0, build_ms=1.))
-    which, values = sections[stream.PIAL_ROWS]
-    assert which.tolist() == [2, 7] and not header['full']
+    records = {r['field']: r for r in sections[stream.RECORD]}
+    pial = records[stream.PIAL_POSITIONS]
+    assert pial['op'] == stream.RANGES and pial['ranges'].tolist() == [[2, 1], [7, 1]] and pial['base'] == 1
+    assert records[stream.REMOVED_CELLS]['keys'].tolist() == [9]             # an added cell is one upserted key
+    assert records[stream.DEFORMATION_ROWS]['keys'].tolist() == [2]            # one upserted key
+    assert records[stream.MOVED_PAIRS]['op'] == stream.ABSENT and not header['full']
     reply, held = stream.wire_reply(sections, held)
-    assert reply['view']['sourcePialBoundaryV1'] == delta['view']['sourcePialBoundaryV1']
+    assert canonical(reply['view']) == canonical(view) and stream.MOVED_PAIRS not in held
+    # A record that names a revision the decoder does not hold is refused.
+    with pytest.raises(ValueError, match='base revision'):
+        stream.wire_reply(stream.decode_field(encoder.payload({**delta, 'viewToken': 'c', 'view': {
+            **view, 'removed': [1, 2, 3, 4, 9]}, 'viewDelta': {**delta['viewDelta'], 'base': 'b'}},
+            seq=3, skipped=0, build_ms=1.))[1], {})
+
+
+@pytest.mark.parametrize('seed', range(6))
+def test_coalesced_records_equal_applying_them_in_order(seed):
+    """Union of ranges or keys with the latest rows, for random dense and keyed edits (the renderer's rule)."""
+    rng = np.random.default_rng(seed)
+    for field in (stream.PIAL_POSITIONS, stream.REMOVED_CELLS, stream.DEFORMATION_ROWS, stream.FLUID_CELLS):
+        _, kind, dtype, width = stream.TYPED[field]
+        item = stream._DTYPE[dtype]
+
+        def value():
+            if kind == 'dense':
+                return rng.integers(0, 50, (int(rng.integers(0, 12)), width)).astype(item)
+            keys = np.unique(rng.integers(0, 30, int(rng.integers(0, 12)))).astype('<i4')
+            return keys, rng.integers(0, 4, (len(keys), width)).astype(item)
+        states = [value() for _ in range(4)]
+        held = stream.apply_record(None, stream.record(field, 1, states[0]))
+        records = [stream.record(field, n + 2, states[n + 1], (n + 1, states[n])) for n in range(3)]
+        step = held
+        for rec in records:
+            step = stream.apply_record(step, rec)
+        merged = records[0]
+        for rec in records[1:]:
+            merged = stream.coalesce(merged, rec)
+        once = stream.apply_record(held, merged)
+        for a, b in ((step, once), (step, (4, states[3]))):
+            assert a[0] == b[0]
+            if kind == 'dense':
+                assert np.array_equal(a[1], b[1])
+            else:
+                assert np.array_equal(a[1][0], b[1][0]) and np.array_equal(a[1][1], b[1][1])
 
 
 GOLDEN = 'desktop/tests/fixtures/state-stream-frames.json'
@@ -213,14 +257,14 @@ def golden_frames():
     rows = (np.arange(11 * 4, dtype='<u4').reshape(11, 4) * 7919).astype('<u4')
     encoder = stream.FieldEncoder()
     full = {'caseHash': 'case', 'branchId': 'ep', 'viewToken': 'vd1:t:1', 'timeline': [{'n': 1}],
-            'view': {'stateId': 'sha256:' + '01' * 32, 'sourcePialBoundaryV1': enc(rows), 'removed': [5, 3],
+            'view': {'stateId': 'sha256:' + '01' * 32, 'sourcePialBoundaryV1': enc(rows), 'removed': [3, 5],
                      'moved': [[1, 2], [3, 4]], 'deformation': {'9': [0.1, -2.5, 3.0]}, 'fluid': {'a': 1},
                      'history': [{'n': 1}]}}
     frames = [stream.frame(stream.FIELD, 'surgical-t', 1, 0, 1, encoder.payload(full, seq=1, skipped=0, build_ms=2.5))]
     changed = rows.copy()
     changed[[0, 4, 10], 2] += 3
     delta = {'caseHash': 'case', 'branchId': 'ep', 'viewToken': 'vd1:t:2', 'timeline': [{'n': 2}],
-             'view': {'stateId': 'sha256:' + '02' * 32, 'sourcePialBoundaryV1': enc(changed), 'removed': [5, 3, 8],
+             'view': {'stateId': 'sha256:' + '02' * 32, 'sourcePialBoundaryV1': enc(changed), 'removed': [3, 5, 8],
                       'moved': [[1, 2]], 'deformation': {'9': [0.1, -2.5, 3.5], '12': [1.0, 2.0, 3.0]},
                       'history': [{'n': 2}]},
              'viewDelta': {'schema': 'resectionlab.view-delta.v1', 'base': 'vd1:t:1',

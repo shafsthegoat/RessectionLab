@@ -852,7 +852,7 @@ class SurgicalEngine:
         'transectedEdges', 'debris', 'sources', 'meshCutEdges', 'meshSeams', 'vesselConnections', 'vesselWounds',
         'deformation', 'deformationModel', 'drillingV2', 'vesselsV2', 'vascularGraphV1', 'bipolarThermalV1',
         'cusaV3', 'cusaV4', 'suctionTractionV1', 'brainShiftV1', 'physics', 'operativeExposureV1',
-        'displayFieldPoolsV1', 'vesselLumenV1', 'cutBoundaryTransportV1'})
+        'displayFieldPoolsV1', 'vesselLumenV1', 'cutBoundaryTransportV1', 'sourcePialBoundaryV1', 'materialBoundaryV1'})
 
     def __getattr__(self, name):
         if name in ('state', 'actions', 'history') and self.__dict__.get('_resident') is not None:
@@ -2715,8 +2715,9 @@ class SurgicalEngine:
         from .surgical_vessel_bleeding import view as bleeding_view
         from .surgical_vessel_lumen import view as lumen_view
         if 'sourcePialBoundaryV1' in self.state:
-            from .surgical_pial_boundary import view as pial_view
-            operator_view['sourcePialBoundaryV1'] = pial_view(self)
+            if 'sourcePialBoundaryV1' not in omitted:
+                from .surgical_pial_boundary import view as pial_view
+                operator_view['sourcePialBoundaryV1'] = pial_view(self)
             if self._operative and cusa_v4.enabled(self):
                 from .surgical_cusa_inactive_contact import FIELD, supported as cusa_passive_supported
                 if cusa_passive_supported(self):

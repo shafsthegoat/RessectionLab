@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {FieldStreamDecoder,decodePose,POSE_CONTACT} from '../src/surgical-state-stream.ts';
+import {FieldStreamDecoder,decodePose,POSE_CONTACT,applyRecord,coalesceRecords,RECORD_FULL,RECORD_RANGES,RECORD_KEYED,
+  FIELD_PIAL_POSITIONS,FIELD_REMOVED,FIELD_DEFORMATION,FIELD_FLUID} from '../src/surgical-state-stream.ts';
 import {SurgicalViewDeltaStore,surgicalViewChange} from '../src/surgical-view-delta.ts';
 
 // Frames written by the Python encoder (tests/test_surgical_state_stream.py golden_frames keeps this file current).
@@ -43,4 +44,66 @@ test('a POSE frame carries the engine pose bit for bit',()=>{
   assert.equal(pose.outcomeClass,'contact-stop');assert.equal(pose.worldTicks,130);assert.equal(pose.flags&POSE_CONTACT,0);
   assert.deepEqual(pose.slots.right,{instrument:'cusa',position:[1.5,-2.25,3.125],quaternion:[0,0,.6,.8],active:true,inserted:true,grip:false,held:false,contact:false});
   assert.equal(pose.committedEpochMs,1700000000000.5);assert.equal(pose.startEpochMs,1699999999800.25);
+});
+
+test('typed field records edit one persistent buffer per field in place, by range and by key',()=>{
+  const decoder=new FieldStreamDecoder();
+  const first=decoder.decode(frames[0]);
+  assert.ok(first.records.every(r=>r.op===RECORD_FULL));
+  const pial=decoder.buffers.get(FIELD_PIAL_POSITIONS);
+  const storage=pial.data;
+  const second=decoder.decode(frames[1]);
+  const byField=new Map(second.records.map(r=>[r.field,r]));
+  assert.equal(byField.get(FIELD_PIAL_POSITIONS).op,RECORD_RANGES);
+  assert.deepEqual(Array.from(byField.get(FIELD_PIAL_POSITIONS).ranges),[0,1,4,1,10,1]);
+  assert.equal(byField.get(FIELD_REMOVED).op,RECORD_KEYED);            // an added cell: one upserted key
+  assert.deepEqual(Array.from(byField.get(FIELD_REMOVED).keys),[8]);
+  assert.equal(decoder.buffers.get(FIELD_PIAL_POSITIONS),pial);         // the same persistent buffer object ...
+  assert.equal(pial.data,storage);                                      // ... edited in its own storage
+  assert.equal(pial.revision,2);
+  assert.deepEqual(Array.from(decoder.buffers.get(FIELD_REMOVED).keys),[3,5,8]);
+});
+
+test('coalesced records equal applying them in order (union of ranges or keys, latest rows)',()=>{
+  let seed=7;const rand=n=>{seed=(seed*1103515245+12345)%2147483648;return seed%n;};
+  const dense=(field,w,rows)=>{const data=new (field===FIELD_PIAL_POSITIONS?Uint32Array:Int32Array)(rows*w);for(let i=0;i<data.length;i++)data[i]=rand(9);return data;};
+  for(const [field,w,keyed] of [[FIELD_PIAL_POSITIONS,4,false],[FIELD_REMOVED,0,true],[FIELD_DEFORMATION,3,true],[FIELD_FLUID,1,true]]){
+    for(let trial=0;trial<40;trial++){
+      const full={field,op:RECORD_FULL,width:w,rows:0,revision:1,base:0};
+      if(keyed){const keys=Int32Array.from([...new Set(Array.from({length:rand(8)},()=>rand(20)))].sort((a,b)=>a-b));
+        Object.assign(full,{rows:keys.length,keys,data:Float64Array.from({length:keys.length*w},()=>rand(5))});}
+      else{full.rows=rand(10);full.data=dense(field,w,full.rows);}
+      const edits=[];let rows=full.rows,keys=keyed?Array.from(full.keys):null;
+      for(let r=2;r<5;r++){
+        if(keyed){
+          const up=[...new Set(Array.from({length:rand(5)},()=>rand(20)))].sort((a,b)=>a-b);
+          const del=[...new Set(Array.from({length:rand(3)},()=>rand(20)))].filter(k=>!up.includes(k)).sort((a,b)=>a-b);
+          const after=new Set(keys);up.forEach(k=>after.add(k));del.forEach(k=>after.delete(k));keys=[...after];
+          edits.push({field,op:RECORD_KEYED,width:w,rows:after.size,revision:r,base:r-1,keys:Int32Array.from(up),
+            data:Float64Array.from({length:up.length*w},()=>rand(5)),deleted:Int32Array.from(del)});
+        }else{
+          const next=rand(10),ranges=[],start=Math.min(rows,next);
+          for(let i=0;i<start;i++)if(rand(3)===0)ranges.push(i,1);
+          if(next>start)ranges.push(start,next-start);
+          const n=ranges.reduce((t,v,i)=>i%2?t+v:t,0);
+          edits.push({field,op:RECORD_RANGES,width:w,rows:next,revision:r,base:r-1,ranges:Uint32Array.from(ranges),data:dense(field,w,n)});
+          rows=next;
+        }
+      }
+      let stepwise=applyRecord(undefined,full);
+      for(const e of edits)stepwise=applyRecord(stepwise,e);
+      let merged=edits[0];for(const e of edits.slice(1))merged=coalesceRecords(merged,e);
+      const once=applyRecord(applyRecord(undefined,full),merged);
+      assert.equal(once.revision,stepwise.revision);assert.equal(once.rows,stepwise.rows);
+      assert.deepEqual(Array.from(once.data.subarray(0,once.rows*w)),Array.from(stepwise.data.subarray(0,stepwise.rows*w)));
+      if(keyed)assert.deepEqual(Array.from(once.keys.subarray(0,once.rows)),Array.from(stepwise.keys.subarray(0,stepwise.rows)));
+    }
+  }
+});
+
+test('a record that edits a revision the decoder does not hold is refused',()=>{
+  const decoder=new FieldStreamDecoder();
+  decoder.decode(frames[0]);
+  decoder.buffers.get(FIELD_REMOVED).revision=99;
+  assert.throws(()=>decoder.decode(frames[1]),/record base revision/);
 });

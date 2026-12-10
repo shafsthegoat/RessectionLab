@@ -80,6 +80,12 @@ PARENT = {
     'copyEngineData': '(any)', 'metadataProof': '(any)', 'requireCacheSource': '(any)',
     'quietReply': None, 'buildView': 'quietReply', 'view': 'buildView', 'displayFields': 'buildView',
     'posePayload': None, 'jsonBudget': '(any)', 'observe': '(any)', 'snapshot': '(any)',
+    'changedKeys': 'buildView', 'viewPatch': 'buildView', 'viewObserve': 'view', 'viewPhysics': 'viewObserve',
+    'viewExposure': 'viewObserve', 'viewScenario': 'view', 'viewPial': 'view', 'viewMaterialBoundary': 'view',
+    'viewCutTransport': 'view', 'viewFieldPools': 'view', 'viewFieldComposition': 'view', 'viewFieldFilm': 'view',
+    'viewOperatorObservation': 'view', 'viewLumen': 'view', 'viewBleeding': 'view', 'viewRods': 'view',
+    'sourceVacancy': 'displayFields', 'practiceTimeline': 'quietReply', 'walkthroughCue': 'quietReply',
+    'liveReply': 'quietReply',
 }
 
 

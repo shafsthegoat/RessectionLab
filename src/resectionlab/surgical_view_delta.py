@@ -85,13 +85,27 @@ DEPENDS = {'scene': (), 'catalog': (), 'protection': (), 'brainShiftV1': ('brain
 #                        engine's occupancy, keyed by the engine on 'removed', 'holds', 'detachedFragments',
 #                        'deformation', 'brainShiftV1' and the operative exposure geometry ('operativeExposureV1').
 #                        Positive; carried with the new state id in place of the base's.
-DEPENDS.update({'displayFieldPoolsV1': ('patientPosition', 'fluid')})
+#   materialBoundaryV1   surgical_material_boundary.view: the removal field (rf.state: 'cusaV4'), 'removed' (band and the
+#                        retained mask) and scene-cached tables (the registered pia, the sub-sample frame).
+#   sourcePialBoundaryV1 surgical_pial_boundary.view: its own state record (digests), the projection of
+#                        _base_motion_result ('brainShiftV1' through active_map, 'deformation' and 'operativeExposureV1'
+#                        through local_deformation) and, with the material boundary declared ('cusaV4'), the single
+#                        transport of _single_transport: cut_transport (the reads of cutBoundaryTransportV1), the
+#                        scene-cached boundary table and 'removed'.
+DEPENDS.update({'displayFieldPoolsV1': ('patientPosition', 'fluid'),
+                'materialBoundaryV1': ('cusaV4', 'removed'),
+                'sourcePialBoundaryV1': tuple(dict.fromkeys((
+                    'sourcePialBoundaryV1', 'deformation', 'operativeExposureV1',
+                    *DEPENDS['cutBoundaryTransportV1'])))})
 LUMEN_DEPENDS = ('vesselLumenV1', 'removed', 'deformation', 'brainShiftV1')
 HELD_UNREAD = frozenset({'elapsedSeconds', 'worldClockV2', 'fluid', 'fluidAddedMm3', 'fluidRemovedMm3',
                          'vesselBleedingV1', 'cusaV4', 'materialExposure', 'travelMm'})
 INDEPENDENT = {'operativeExposureV1': HELD_UNREAD | {'vascularGraphV1'}}
 DISPLAY_DEPENDS = {'sourceVacancyV1': ('removed', 'holds', 'detachedFragments', 'deformation', 'brainShiftV1',
                                        'operativeExposureV1')}
+# Fields first skipped by the dirty-set publication of December 10 (RESECTIONLAB_REFERENCE_PATHS=live-full-view
+# builds them for every shown state, as before).
+DIRTY_SET_FIELDS = frozenset({'materialBoundaryV1', 'sourcePialBoundaryV1'})
 # Fields sent as a patch of the base's value (changed paths only) when that is under half their size.
 PATCHED = ('vesselLumenV1', 'physics', 'operativeExposureV1', 'vascularGraphV1', 'vesselBleedingV1', 'cusaV4',
            'displayFieldPoolsV1', 'metrics', 'fluid', 'cutBoundaryTransportV1')
@@ -255,7 +269,8 @@ def build_view(base, engine, *, state_id, metrics=None, display, pial_position_r
     keys = changed_state_keys(prior, engine) if type(engine) is SurgicalEngine else None
     omit, reuse, memo = set(), {}, {}
     if keys is not None and static_same(prior, engine):
-        omit = {name for name, reads in DEPENDS.items() if name in base.view and not keys.intersection(reads)}
+        omit = {name for name, reads in DEPENDS.items() if name in base.view and not keys.intersection(reads)
+                and (name not in DIRTY_SET_FIELDS or not reference_paths.use_reference('live-full-view'))}
         if FLUID_LAW in engine.state:
             omit.discard('displayFieldPoolsV1')
         omit.update(name for name in INDEPENDENT if name in base.view and keys <= independent_of(name, engine))
@@ -363,6 +378,9 @@ def _patch_for(name, before, after):
     _diff(before, after, [], ops)
     size = lambda value: len(json.dumps(value, separators=(',', ':'), allow_nan=False))
     if not ops or size(ops) * 2 > size(after):
+        return None
+    return ops
+    if sent * 2 > size(after):
         return None
     return ops
 
