@@ -215,7 +215,13 @@ def _visible_field(engine, columns, center, *, survey=False, hardware=False, ign
     occupied = engine.occupancy()[columns.ravel()].reshape(columns.shape) != 0
     covered = occupied.any(axis=1)
     k = columns.shape[1] - 1 - np.argmax(occupied[:, ::-1], axis=1)
-    blocked = (covered & _hardware_mask(engine, columns, k, ignored_hand)) if hardware else np.zeros(len(columns), dtype=bool)
+    floor = k
+    from .surgical_fluid_hydrostatic import container_law
+    if container_law(engine.state):
+        # Fluid law revision 4: a partly carved cell is see-through down to its liquid (surgical_fluid_container).
+        from .surgical_fluid_container import column_sight
+        k, floor = column_sight(engine, columns, occupied, k)
+    blocked =(covered & _hardware_mask(engine, columns, k, ignored_hand)) if hardware else np.zeros(len(columns), dtype=bool)
     assessable = covered & ~blocked
     height = columns.shape[1]
     ordinals = {int(cell) // height: n for n, cell in enumerate(columns[:, 0])}
@@ -223,7 +229,7 @@ def _visible_field(engine, columns, center, *, survey=False, hardware=False, ign
     for cell, amount in engine.state['fluid'].items():
         column, level = divmod(int(cell), height)
         index = ordinals.get(column)
-        if index is not None and assessable[index] and level > k[index] and amount > 0.:
+        if index is not None and assessable[index] and level > floor[index] and amount > 0.:
             totals.setdefault(index, []).append(amount)
             tops[index] = max(level, tops.get(index, -1))
     volumes = np.zeros(len(columns))

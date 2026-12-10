@@ -21,6 +21,10 @@ reusing the resident results keyed on their exact inputs (surgical_membranes);
 ``coupling-assemble`` assembles and reports ties with the per-tie Python loops
 instead of the array path and the resident assembled matrix
 (surgical_mechanics_coupling).
+
+Fluid law revision 4 (surgical_fluid_container): ``fluid-container`` answers container queries cell by cell, joins
+components by union-find, rebuilds every flood on a container change and runs the Python flood instead of the
+resident arrays, flood reuse and native ``priority_flood_container``.
 """
 import os
 

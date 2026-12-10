@@ -164,7 +164,9 @@ def _world_identity():
         raise ValueError('Selected world-tick binary does not match its build receipt')
     return {'mode': 'native', 'binarySha256': digest, 'buildReceiptSha256': hashlib.sha256(receipt).hexdigest(),
             'priorityFlood': 'reference' if flood_reference or flood is None else 'native',
-            'pointTriangles': 'reference' if triangle_reference or point_triangles is None else 'native'}
+            'pointTriangles': 'reference' if triangle_reference or point_triangles is None else 'native',
+            'containerFlood': ('reference' if reference_paths.use_reference('fluid-container')
+                               or getattr(module, 'priority_flood_container', None) is None else 'native')}
 
 
 def counters():

@@ -511,18 +511,29 @@ def window_sample(engine, aim, radius, direction, revision=REVISION_2):
     keys = np.asarray(sorted(int(k) for k, v in fluid.items() if v > 0.), dtype=np.int64)
     amounts = np.asarray([fluid[str(k)] for k in keys.tolist()], dtype=float)
     fill = np.minimum(1., amounts / float(scene.voxel_mm3))
+    from .surgical_fluid_hydrostatic import container_law, share_of_cells
+    sight = None
+    if container_law(engine.state):
+        # Fluid law revision 4: sightlines cross the open space of partly carved cells, whose liquid
+        # is spread over that space (surgical_fluid_container.Sight); the wall includes their material.
+        from .surgical_fluid_container import Sight
+        sight = Sight(engine, occupied)
+        wall = sight.wall(wall)
+        fill = sight.fill(keys, amounts, fill)
     # Fluid law revision 2 only: each cell's liquid counts at its body's blood share, so the
     # march returns the blood-equivalent thickness directly (no field-wide tint applies).
-    from .surgical_fluid_hydrostatic import share_of_cells
     body_shares = share_of_cells(engine, keys)
     if body_shares is not None:
         fill = fill * body_shares
-    owners, normals = exposed_faces(engine, occupied, wall)
+    owners, normals = exposed_faces(engine, occupied, wall) if sight is None else sight.faces(wall)
     velocity = np.asarray(scene.inverse, dtype=float)[:3, :3] @ outward
     front = normals @ velocity > 1e-9  # A face is seen only from in front of it.
     owners, normals = owners[front], normals[front]
     starts = face_starts(engine, wall, owners, normals)
-    blocked, thickness, pairs = march(engine, occupied, starts, outward, liquid=(keys, fill))
+    if sight is None:
+        blocked, thickness, pairs = march(engine, occupied, starts, outward, liquid=(keys, fill))
+    else:
+        blocked, thickness, pairs = sight.march(wall, owners, normals, starts, outward, (keys, fill))
     inside = _in_field(engine, starts, outward, aim, radius)
     candidates = ~blocked & inside
     hardware = np.zeros(len(starts), dtype=bool)

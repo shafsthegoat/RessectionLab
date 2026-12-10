@@ -95,7 +95,7 @@ LEDGER_IN_4 = ('woundQ', 'oozeQ', 'irrigationQ', 'cusaIrrigationQ', 'roundingQ',
 LEDGER_OUT_4 = ('suctionQ', 'cusaAspirationQ', 'spilledQ', 'displacedQ', 'roundingQ', 'unattributedQ')
 
 _flood_cache = OrderedDict()   # module-level, lowercase: (scene id, key) -> flood
-_counters = {'ticks': 0, 'floods': 0, 'floodHits': 0}
+_counters = {'ticks': 0, 'floods': 0, 'floodHits': 0, 'floodsKeptAcrossContainerChange': 0}
 
 
 def counters():
@@ -515,14 +515,17 @@ class FreeLookup:
 class Flood:
     """Priority flood of one basin: cells in pop order, heights and entry levels."""
     __slots__ = ('seed', 'cells', 'z', 'theta', 'end', 'end_level', 'needs', 'inspected', 'inspected_free', 'valid_for',
-                 'escape_path', 'elements')
+                 'escape_path', 'elements', 'container_arrays')
 
 
-def _descend(geo, cell, free_at, exterior=None, link=None):
-    """Steepest descent through free cells from ``cell``: (local minimum, ran off the grid border)."""
+def _descend(geo, cell, free_at, exterior=None, link=None, height=None):
+    """Steepest descent through free cells from ``cell``: (local minimum, ran off the grid border).
+
+    ``height`` (revision 4) is the container's key height (open bottom + t/2); default the cell height.
+    """
     X, Y, Z = geo.shape
     sx, sy = Y * Z, Z
-    height = geo.height
+    height = geo.height if height is None else height
     z = height(cell)
     for _ in range(DESCENT_LIMIT):
         i, rest = divmod(cell, sx); j, k = divmod(rest, sy)
@@ -548,13 +551,14 @@ def _flood_target(need_q, capacity_q):
     return int((int(need_q // capacity_q) + 1) * 1.25) + 64
 
 
-def _flood(geo, seed, need_q, capacity_q, free_at, local=False, exterior=None, link=None):
+def _flood(geo, seed, need_q, capacity_q, free_at, local=False, exterior=None, link=None, height=None):
     """Flood from ``seed`` until the popped cells can hold ``need_q`` (or an outlet stops it)."""
     X, Y, Z = geo.shape
     sx, sy = Y * Z, Z
     half = geo.thickness / 2.
     target = _flood_target(need_q, capacity_q)
-    height = geo.height
+    key_height = height
+    height = geo.height if height is None else height
     heap = [(height(seed), seed)]
     seen = {seed}
     cells, zs, thetas = [], [], []
@@ -578,7 +582,7 @@ def _flood(geo, seed, need_q, capacity_q, free_at, local=False, exterior=None, l
             running = zc
         elif zc < running - EPS and running not in checked:
             checked.add(running)
-            _, off = _descend(geo, c, free_at, exterior, link)
+            _, off = _descend(geo, c, free_at, exterior, link, key_height)
             if off:
                 if local:
                     flood.escape_path = transient.downhill(geo, exterior, c, free_at, EPS, DESCENT_LIMIT)
@@ -781,8 +785,19 @@ def _flood_for(engine, geo, lookup, seed, need_q, capacity_q, local=False, exter
     if found is not None:
         _flood_cache.move_to_end(key)
         if container and found.valid_for != lookup.key:
-            # Revision 4: face links depend on sub-sample masks, not only on free status: rebuild.
-            found.valid_for = None
+            # Revision 4: face links and key heights depend on sub-sample masks, not only on free status. The
+            # flood stands if no cell it read changed (its traced cells and their face neighbours); else rebuild.
+            arrays = getattr(found, 'container_arrays', None)
+            if (arrays is not None and not getattr(lookup, 'reference', True)
+                    and np.array_equal(lookup.many(found.inspected), found.inspected_free)
+                    and lookup.unchanged_since(arrays, found.inspected)):
+                found.valid_for = lookup.key
+                found.container_arrays = lookup._arrays()
+                _counters['floodsKeptAcrossContainerChange'] += 1
+                if getattr(found, 'elements', None) is not None:
+                    found.elements = (lookup.key,) + tuple(found.elements[1:])
+            else:
+                found.valid_for = None
         elif found.valid_for != lookup.key:
             if np.array_equal(lookup.many(found.inspected), found.inspected_free):
                 found.valid_for = lookup.key
@@ -801,10 +816,26 @@ def _flood_for(engine, geo, lookup, seed, need_q, capacity_q, local=False, exter
     if (not local and not container and world_state.active(engine) and not reference_paths.use_reference(world_state.NATIVE)
             and not reference_paths.use_reference('fields') and not reference_paths.use_reference(world_state.PRIORITY_FLOOD)):
         kernel = getattr(world_state.native_module(), 'priority_flood', None)
-    if kernel is None:
+    container_kernel = None
+    if (container and not local and not getattr(lookup, 'reference', True) and world_state.active(engine)
+            and not reference_paths.use_reference(world_state.NATIVE) and not reference_paths.use_reference('fields')
+            and not reference_paths.use_reference(world_state.PRIORITY_FLOOD)):
+        # Revision 4: the same flood over the container in the optional native kernel (world_native.cpp).
+        container_kernel = getattr(world_state.native_module(), 'priority_flood_container', None)
+    if container_kernel is not None:
+        flood = Flood()
+        flood.seed, flood.needs = seed, need
+        target = min(FLOOD_LIMIT + 1, _flood_target(need, capacity_q))
+        partial_cells, lifts, words, full, extend = lookup.kernel_arrays()
+        (flood.cells, flood.z, flood.theta, flood.end, flood.end_level,
+         flood.inspected) = container_kernel(geo.zi, geo.zj, geo.zk, geo.h0, geo.thickness / 2., seed, target,
+                                             FLOOD_LIMIT, DESCENT_LIMIT, EPS, lookup.memo, lookup.tag,
+                                             lookup.blocked, FreeLookup.scalar(lookup), partial_cells, lifts,
+                                             words, full, extend)
+    elif kernel is None:
         trace = [seed]
         flood = _flood(geo, seed, need, capacity_q, lookup.scalar(trace), local, exterior,
-                       lookup.link if container else None)
+                       lookup.link if container else None, lookup.key_height() if container else None)
         flood.inspected = np.unique(np.asarray(trace, dtype=np.int64))
     else:
         flood = Flood()
@@ -816,6 +847,8 @@ def _flood_for(engine, geo, lookup, seed, need_q, capacity_q, local=False, exter
                                    lookup.blocked, lookup.scalar())
     flood.inspected_free = lookup.many(flood.inspected)
     flood.valid_for = lookup.key
+    if container and not getattr(lookup, 'reference', True):
+        flood.container_arrays = lookup._arrays()
     _counters['floods'] += 1
     _flood_cache[key] = flood
     while len(_flood_cache) > 512:
@@ -1095,8 +1128,10 @@ def _drain(geo, lookup, cells, exterior=None):
     if exterior is not None:
         border |= exterior[cells]
     neighbours = np.where(inside, cells[:, None] + offsets[None, :], cells[:, None])
-    heights = geo.heights(cells)
-    nh = geo.heights(neighbours.ravel()).reshape(n, 6)
+    # Revision 4: the container's key heights (open bottom + t/2), the same rule as ``_descend``.
+    key_heights = getattr(lookup, 'key_heights', geo.heights)
+    heights = key_heights(cells)
+    nh = key_heights(neighbours.ravel()).reshape(n, 6)
     free = lookup.many(neighbours.ravel()).reshape(n, 6)
     links = getattr(lookup, 'links', None)
     if links is not None:
@@ -1127,7 +1162,8 @@ def _drain(geo, lookup, cells, exterior=None):
         for r in leaving.tolist():
             start = int(step[r])
             if start not in memo:
-                memo[start] = _descend(geo, start, free_at, exterior, getattr(lookup, 'link', None))[0]
+                memo[start] = _descend(geo, start, free_at, exterior, getattr(lookup, 'link', None),
+                                       lookup.key_height() if hasattr(lookup, 'key_height') else None)[0]
         exits = np.asarray([memo[int(step[r])] for r in leaving.tolist()], dtype=np.int64)
         resolved = dict(zip(leaving.tolist(), exits.tolist()))
         # A cell whose path ends at a leaving cell takes that cell's continuation.
@@ -1153,6 +1189,37 @@ def _components(geo, cells, lookup=None):
 
 
 def _linked_components(geo, cells, lookup):
+    """Revision 4: components joined only across faces open on both sides, labelled in order of first cell."""
+    if getattr(lookup, 'reference', True):
+        return _linked_components_reference(geo, cells, lookup)
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    X, Y, Z = geo.shape
+    n = len(cells)
+    if not n:
+        return np.zeros(0, dtype=np.int64), 0
+    i = cells // (Y * Z); j = cells // Z % Y; k = cells % Z
+    offsets = np.array([-Y * Z, Y * Z, -Z, Z, -1, 1], dtype=np.int64)
+    inside = np.column_stack([i > 0, i < X - 1, j > 0, j < Y - 1, k > 0, k < Z - 1])
+    neighbours = np.where(inside, cells[:, None] + offsets[None, :], cells[:, None])
+    open_ = lookup.links(cells, neighbours)
+    rows, cols = [], []
+    for q in (1, 3, 5):
+        at = np.minimum(np.searchsorted(cells, neighbours[:, q]), n - 1)
+        edge = inside[:, q] & (cells[at] == neighbours[:, q]) & open_[:, q]
+        rows.append(np.flatnonzero(edge)); cols.append(at[edge])
+    rows, cols = np.concatenate(rows), np.concatenate(cols)
+    graph = coo_matrix((np.ones(len(rows), dtype=np.int8), (rows, cols)), shape=(n, n))
+    count, labels = connected_components(graph, directed=False)
+    # The reference numbers components by their first cell (the union-find root is the smallest row).
+    first = np.full(count, n, dtype=np.int64)
+    np.minimum.at(first, labels, np.arange(n))
+    rank = np.empty(count, dtype=np.int64)
+    rank[np.argsort(first, kind='stable')] = np.arange(count)
+    return rank[labels].astype(np.int64), int(count)
+
+
+def _linked_components_reference(geo, cells, lookup):
     """Revision 4: components joined only across faces open on both sides (union-find, in cell order)."""
     X, Y, Z = geo.shape
     n = len(cells)
@@ -1184,7 +1251,19 @@ def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bo
     unique, inverse = np.unique(cells, return_inverse=True)
     per_cell = np.zeros(len(unique), dtype=np.int64)
     np.add.at(per_cell, inverse, quanta)
-    comp_of_cell, count = _components(geo, unique, lookup if container else None)
+    memo = None
+    if container and not local and not getattr(lookup, 'reference', True):
+        # Revision 4: components and drainage are functions of the wet cells and the container only; while
+        # both are unchanged (a pool at rest, or rising inside its cells) the last tick's answer stands.
+        memo = engine.__dict__.get('_fluid_settle_memo')
+        if (memo is not None and memo[0] == lookup.key and memo[1] is lookup.found and memo[2] == geo.key
+                and np.array_equal(memo[3], unique)):
+            comp_of_cell, count = memo[4], memo[5]
+        else:
+            memo = None
+            comp_of_cell, count = _components(geo, unique, lookup)
+    else:
+        comp_of_cell, count = _components(geo, unique, lookup if container else None)
     n_origin = len(current)
     pair_q = np.zeros(count * n_origin, dtype=np.int64)
     np.add.at(pair_q, comp_of_cell[inverse] * n_origin + origin, quanta)
@@ -1218,7 +1297,12 @@ def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bo
     # Drainage: each cell's liquid settles in the basin its steepest descent reaches. A
     # component split between basins (a sheet over a ridge) divides there; its blood
     # divides by volume. Parts that drain to the same point pour together.
-    dest = _drain(geo, lookup, unique, exterior)
+    if memo is not None:
+        dest = memo[6]
+    else:
+        dest = _drain(geo, lookup, unique, exterior)
+        if container and not local and not getattr(lookup, 'reference', True):
+            engine.__dict__['_fluid_settle_memo'] = (lookup.key, lookup.found, geo.key, unique, comp_of_cell, count, dest)
     # Cells draining to a wet cell of their own component are one pool: they pour together from
     # the lowest such destination. Only drainage that leaves the component divides it.
     at = np.minimum(np.searchsorted(unique, dest), len(unique) - 1)
@@ -1231,7 +1315,7 @@ def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bo
         dest = lowest[comp_of_cell]
     elif inside.any():
         rows = np.flatnonzero(inside)
-        dz = geo.heights(dest[rows])
+        dz = lookup.key_heights(dest[rows]) if container else geo.heights(dest[rows])
         order = rows[np.lexsort((dest[rows], dz, comp_of_cell[rows]))]
         first = np.concatenate([[True], comp_of_cell[order][1:] != comp_of_cell[order][:-1]])
         lowest = np.full(count, -1, dtype=np.int64)

@@ -48,9 +48,11 @@ from __future__ import annotations
 
 import math
 
+import operator
+
 import numpy as np
 
-from . import surgical_removal_field as rf
+from . import reference_paths, surgical_removal_field as rf
 from .surgical_fluid_hydrostatic import SCALE, FreeLookup
 from .surgical_occupancy import values_many
 
@@ -61,6 +63,9 @@ APERTURE_REACH_BORE_RADII = 1.
 # Spacing (mm) of the deterministic sample lattice of the capture cylinder.
 APERTURE_SAMPLE_MM = .2
 DIAGNOSTICS_KEPT = 16
+# RESECTIONLAB_REFERENCE_PATHS name: the per-cell Python container lookups, flood rebuild on every container
+# change and no quiescent-tick reuse (the implementation the resident-array path must reproduce exactly).
+REFERENCE = 'fluid-container'
 
 
 class Table:
@@ -74,6 +79,8 @@ class Table:
         self.spatial = {}      # spatial cell -> (capQ, element height offsets, element counts)
         self.signature = None
         self.exterior = {}     # occupancy key -> {cell: (capQ, dz, counts) or None}
+        self.memo = {}         # source name -> (open mask object, capacity, elements): unchanged sources reused
+        self.dz = None         # sub-sample height offsets the spatial elements were built with
 
 
 def _offsets(geo, n):
@@ -101,6 +108,14 @@ def table(engine, geo, occupancy, capacity_q):
         found = engine.__dict__['_fluid_container'] = Table(engine.scene, n)
     count = n ** 3
     cells = field['cells']
+    from . import surgical_world_state as world_state
+    snapshot = getattr(found, 'snapshot', None)
+    if (snapshot is not None and snapshot[0] == world_state.owner_tag(occupancy) and snapshot[1] == capacity_q
+            and len(snapshot[2]) == len(cells) and all(map(operator.is_, snapshot[2], cells))
+            and all(map(operator.is_, snapshot[3], cells.values()))
+            and np.array_equal(found.dz, _offsets(_geometry(engine), n))):
+        # Nothing edited, moved or turned since the last call: the table stands (identity, as below).
+        return found
     changed = [name for name, words in cells.items()
                if found.entries.get(name, (None,))[0] is not words]
     gone = [name for name in found.entries if name not in cells]
@@ -116,7 +131,12 @@ def table(engine, geo, occupancy, capacity_q):
     # Locate each edited source in the current raster (owner value = source + 1 at its cell).
     from . import surgical_world_state as world_state
     tag = world_state.owner_tag(occupancy)
-    if changed or gone or found.signature != tag:
+    dz = _offsets(_geometry(engine), n)
+    turned = found.dz is None or not np.array_equal(found.dz, dz)
+    if turned:
+        # A new head position turns the sub-sample heights: every element is rebuilt.
+        found.memo, found.dz = {}, dz
+    if changed or gone or found.signature != tag or turned:
         found.version += 1
         names = sorted(found.entries, key=int)
         sources = np.asarray([int(n_) for n_ in names], dtype=np.int64)
@@ -125,18 +145,24 @@ def table(engine, geo, occupancy, capacity_q):
         moved = sources[owners != sources + 1].tolist() if len(sources) else []
         if moved:
             where.update(rf.locations(engine, moved))
-        dz = _offsets(_geometry(engine), n)
         spatial = {}
+        memo = {}
         for name, source in zip(names, sources.tolist()):
             cell = where.get(source)
             if cell is None:
                 continue
             opened = found.entries[name][1]
-            if not opened.any():
-                continue
-            spatial[int(cell)] = _elements(dz, opened, capacity_q, count)
+            kept = found.memo.get(name)
+            if kept is not None and kept[0] is opened and kept[1] == capacity_q:
+                memo[name] = kept
+            else:
+                memo[name] = (opened, capacity_q, _elements(dz, opened, capacity_q, count) if opened.any() else None)
+            if memo[name][2] is not None:
+                spatial[int(cell)] = memo[name][2]
+        found.memo = memo
         found.spatial = spatial
         found.signature = tag
+    found.snapshot = (tag, capacity_q, list(cells), list(cells.values()))
     return found
 
 
@@ -198,11 +224,155 @@ class ContainerLookup(FreeLookup):
         self.pia = self.found is not None and boundary.enabled(engine)
         self.count = self.found.n ** 3 if self.found is not None else 1
         self.sub_t = geo.thickness / self.found.n if self.found is not None else geo.thickness
-        self.key = self.key + ((REVISION, self.found.version if self.found is not None else 0),)
+        self.version = self.found.version if self.found is not None else 0
+        self.key = self.key + ((REVISION, self.version),)
         self._faces = {}
+        # Resident arrays of the partial cells (rebuilt when the lazily extended set grows); n**2 <= 64 bits a face.
+        n = self.found.n if self.found is not None else 1
+        self.reference = self.found is None or reference_paths.use_reference(REFERENCE) or n * n > 64
+        self._built, self._arr, self._extended = -1, None, set()
 
     def _raster(self, cells):
         return FreeLookup.many(self, cells)
+
+    def _lift(self, entry):
+        """How far a partial cell's open bottom lies above its box bottom (``z - t/2``)."""
+        return float(entry[1][0]) - self.sub_t / 2. + self.geo.thickness / 2.
+
+    def key_height(self):
+        """Scalar flood key of a cell: its open bottom plus ``t/2`` (the cell height for a free cell).
+
+        The flood's entry levels (``running max - t/2``) are then the open bottoms
+        of the cells, so a basin's saddle lies at the bottom of the open space it
+        spills through, resolved to the sub-sample (a pia-clipped rim, a carved lip).
+        """
+        height = self.geo.height
+        base = FreeLookup.scalar(self)
+        partial, pia = self.partial, self.pia
+
+        def key(cell):
+            z = height(cell)
+            if base(cell):
+                return z
+            if pia and cell not in partial:
+                self._extend([cell])
+            entry = partial.get(cell)
+            return z if entry is None else z + self._lift(entry)
+        return key
+
+    def key_heights(self, cells):
+        """``key_height`` of many cells."""
+        if self.reference:
+            return self._key_heights_reference(cells)
+        cells = np.asarray(cells, dtype=np.int64)
+        z = self.geo.heights(cells)
+        if (self.partial or self.pia) and len(cells):
+            rows = np.flatnonzero(~self._raster(cells))
+            if len(rows):
+                self._extend(cells[rows])
+                at, hit = self._index(cells[rows])
+                z[rows[hit]] += self._arrays()[2][at[hit]]
+        return z
+
+    def _key_heights_reference(self, cells):
+        cells = np.asarray(cells, dtype=np.int64)
+        z = self.geo.heights(cells)
+        if (self.partial or self.pia) and len(cells):
+            rows = np.flatnonzero(~self._raster(cells))
+            if len(rows):
+                self._extend(cells[rows])
+                partial = self.partial
+                for r in rows.tolist():
+                    entry = partial.get(int(cells[r]))
+                    if entry is not None:
+                        z[r] += self._lift(entry)
+        return z
+
+    def _arrays(self):
+        """(cells sorted, capacities, lifts, face words (P, 6), element offsets, element dz, element counts)."""
+        if self._built != len(self.partial):
+            # Shared across the lookups of one container version (the table) with the same lazily extended cells.
+            key = (self.version, frozenset(self._extended))
+            shared = getattr(self.found, 'resident', None)
+            if shared is not None and shared[0] == key and shared[1] == len(self.partial):
+                self._arr, self._built = shared[2], len(self.partial)
+                return self._arr
+            cells = np.asarray(sorted(self.partial), dtype=np.int64)
+            entries = [self.partial[c] for c in cells.tolist()]
+            n = self.found.n
+            if entries:
+                masks = np.stack([e[3] for e in entries]).reshape(-1, n, n, n)
+                faces = np.stack([masks[:, 0], masks[:, -1], masks[:, :, 0], masks[:, :, -1], masks[:, :, :, 0],
+                                  masks[:, :, :, -1]], axis=1).reshape(len(cells), 6, n * n)
+                weights = np.left_shift(np.uint64(1), np.arange(n * n, dtype=np.uint64))
+                words = (faces.astype(np.uint64) * weights).sum(axis=2, dtype=np.uint64)
+                sizes = np.asarray([len(e[1]) for e in entries], dtype=np.int64)
+                dz = np.concatenate([e[1] for e in entries])
+                counts = np.concatenate([e[2] for e in entries])
+            else:
+                words = np.zeros((0, 6), dtype=np.uint64)
+                sizes = np.zeros(0, dtype=np.int64); dz = np.zeros(0); counts = np.zeros(0, dtype=np.int64)
+                masks = None
+            packed = np.packbits(masks.reshape(len(cells), -1), axis=1) if entries else np.zeros((0, 1), np.uint8)
+            self._arr = (cells, np.asarray([e[0] for e in entries], dtype=np.int64),
+                         np.asarray([self._lift(e) for e in entries], dtype=float), words,
+                         np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64), dz, counts, packed)
+            self._built = len(self.partial)
+            self.found.resident = (key, self._built, self._arr)
+        return self._arr
+
+    def _entry_words(self, entry):
+        """The six face words of one partial entry (bit ``b*n + c`` of a face, as ``_arrays``)."""
+        n = self.found.n
+        m = entry[3].reshape(n, n, n)
+        return tuple(sum(1 << b for b, v in enumerate(face.ravel().tolist()) if v)
+                     for face in (m[0], m[-1], m[:, 0], m[:, -1], m[:, :, 0], m[:, :, -1]))
+
+    def _extend_on_miss(self, cell):
+        """Pia-clipped only: extend lazily to ``cell`` and return (lift, six face words), or None."""
+        self._extend([cell])
+        entry = self.partial.get(int(cell))
+        if entry is None:
+            return None
+        return (self._lift(entry), *self._entry_words(entry))
+
+    def kernel_arrays(self):
+        """(partial cells, lifts, face words flat, full face word, pia extension callback) for the native flood."""
+        cells, _, lifts, words = self._arrays()[:4]
+        n = self.found.n
+        return (cells, lifts, np.ascontiguousarray(words.ravel(), dtype=np.uint64), (1 << (n * n)) - 1,
+                self._extend_on_miss if self.pia else None)
+
+    def unchanged_since(self, before, cells):
+        """Whether no cell within one face of ``cells`` changed its container entry since the arrays ``before``.
+
+        A revision 4 flood reads, besides the free status of the cells it traced,
+        the key height and face masks of those cells and of their face neighbours
+        (a descent compares neighbour heights before it asks if they are free).
+        Free status is checked by the caller; this checks the partial entries.
+        """
+        X, Y, Z = self.geo.shape
+        cells = np.asarray(cells, dtype=np.int64)
+        near = np.unique(np.concatenate([cells + d for d in (0, -Y * Z, Y * Z, -Z, Z, -1, 1)]))
+        near = near[(near >= 0) & (near < X * Y * Z)]
+        self._extend(near[~self._raster(near)])
+        now = self._arrays()
+        if now is before:
+            return True
+        changed = np.setxor1d(before[0], now[0], assume_unique=True)
+        common, ia, ib = np.intersect1d(before[0], now[0], assume_unique=True, return_indices=True)
+        differs = ((before[1][ia] != now[1][ib]) | (before[2][ia] != now[2][ib])
+                   | (before[7][ia] != now[7][ib]).any(axis=1))
+        changed = np.concatenate([changed, common[differs]])
+        return not np.isin(changed, near, assume_unique=False).any()
+
+    def _index(self, cells):
+        """Row of each cell in the partial arrays and whether it is a partial cell."""
+        table_cells = self._arrays()[0]
+        if not len(table_cells):
+            return np.zeros(len(cells), dtype=np.int64), np.zeros(len(cells), dtype=bool)
+        at = np.minimum(np.searchsorted(table_cells, cells), len(table_cells) - 1)
+        return at, table_cells[at] == cells
 
     def _extend(self, cells):
         """Lazily add never-edited pia-clipped exterior cells (pia-clipped boundary only)."""
@@ -210,10 +380,26 @@ class ContainerLookup(FreeLookup):
             return
         todo = [c for c in np.asarray(cells, dtype=np.int64).tolist() if c not in self.partial]
         if todo:
+            self._extended.update(todo)
             self.partial.update(exterior_open(self.engine, self.found, self.occupancy, self.tag, todo, self._raster,
                                               self.capacity_q, self.geo))
 
     def many(self, cells):
+        if self.reference:
+            return self._many_reference(cells)
+        cells = np.asarray(cells, dtype=np.int64)
+        free = self._raster(cells)
+        if (self.partial or self.pia) and len(cells) and not free.all():
+            rows = np.flatnonzero(~free)
+            self._extend(cells[rows])
+            _, hit = self._index(cells[rows])
+            if len(self.blocked) and hit.any():
+                at = np.minimum(np.searchsorted(self.blocked, cells[rows]), len(self.blocked) - 1)
+                hit &= self.blocked[at] != cells[rows]
+            free[rows[hit]] = True
+        return free
+
+    def _many_reference(self, cells):
         cells = np.asarray(cells, dtype=np.int64)
         free = self._raster(cells)
         if (self.partial or self.pia) and len(cells) and not free.all():
@@ -273,6 +459,24 @@ class ContainerLookup(FreeLookup):
 
     def links(self, cells, neighbours):
         """``link`` for rows of ``cells`` (k,) against their face neighbours (k, 6); True where neither is partial."""
+        if self.reference:
+            return self._links_reference(cells, neighbours)
+        out = np.ones(neighbours.shape, dtype=bool)
+        if not self.partial:
+            return out
+        cells = np.asarray(cells, dtype=np.int64)
+        words = self._arrays()[3]
+        full = np.uint64((1 << (self.found.n ** 2)) - 1) if self.found.n ** 2 < 64 else np.uint64(2 ** 64 - 1)
+        own_at, own_hit = self._index(cells)
+        own = np.where(own_hit[:, None], words[own_at], full)
+        at, hit = self._index(neighbours.ravel())
+        other = np.where(hit, words[at, np.tile(np.arange(6) ^ 1, len(cells))], full).reshape(neighbours.shape)
+        out = (own & other) != 0
+        out[neighbours == cells[:, None]] = True
+        return out
+
+    def _links_reference(self, cells, neighbours):
+        """``link`` for rows of ``cells`` (k,) against their face neighbours (k, 6); True where neither is partial."""
         out = np.ones(neighbours.shape, dtype=bool)
         if not self.partial:
             return out
@@ -288,10 +492,28 @@ class ContainerLookup(FreeLookup):
 
     def capacities(self, cells):
         """Whole quanta each cell can hold (0 outside the container)."""
+        if self.reference:
+            return self._capacities_reference(cells)
         cells = np.asarray(cells, dtype=np.int64)
         free = self._raster(cells)
         caps = np.where(free, self.capacity_q, 0).astype(np.int64)
-        if self.partial and len(cells):
+        if (self.partial or self.pia) and len(cells):
+            rows = np.flatnonzero(~free)
+            if len(rows):
+                self._extend(cells[rows])
+                at, hit = self._index(cells[rows])
+                if len(self.blocked) and hit.any():
+                    where = np.minimum(np.searchsorted(self.blocked, cells[rows]), len(self.blocked) - 1)
+                    hit &= self.blocked[where] != cells[rows]
+                caps[rows[hit]] = self._arrays()[1][at[hit]]
+        return caps
+
+    def _capacities_reference(self, cells):
+        """Whole quanta each cell can hold (0 outside the container)."""
+        cells = np.asarray(cells, dtype=np.int64)
+        free = self._raster(cells)
+        caps = np.where(free, self.capacity_q, 0).astype(np.int64)
+        if (self.partial or self.pia) and len(cells):
             rows = np.flatnonzero(~free)
             if len(rows):
                 self._extend(cells[rows])
@@ -302,6 +524,44 @@ class ContainerLookup(FreeLookup):
 
     def elements(self, cells):
         """(position, height, vertical extent, quanta) of the volume-height elements of ``cells`` (by position)."""
+        if self.reference:
+            return self._elements_reference(cells)
+        cells = np.asarray(cells, dtype=np.int64)
+        z = self.geo.heights(cells)
+        free = self._raster(cells)
+        t = self.geo.thickness
+        sizes = free.astype(np.int64)
+        rows = np.flatnonzero(~free)
+        at = hit = None
+        if len(rows) and (self.partial or self.pia):
+            self._extend(cells[rows])
+            at, hit = self._index(cells[rows])
+            if len(self.blocked) and hit.any():
+                where = np.minimum(np.searchsorted(self.blocked, cells[rows]), len(self.blocked) - 1)
+                hit &= self.blocked[where] != cells[rows]
+            offsets = self._arrays()[4]
+            sizes[rows[hit]] = offsets[at[hit] + 1] - offsets[at[hit]]
+        total = int(sizes.sum())
+        pos = np.repeat(np.arange(len(cells), dtype=np.int64), sizes)
+        ze = np.repeat(z, sizes)
+        te = np.full(total, t)
+        ce = np.full(total, float(self.capacity_q))
+        if at is not None and hit.any():
+            offsets, dz, counts = self._arrays()[4:7]
+            starts = np.concatenate([[0], np.cumsum(sizes)])[:-1]
+            prow = rows[hit]
+            lengths = sizes[prow]
+            # Element k of a partial cell: dz/counts at its offset + k; slots in the output from the row's start.
+            within = np.arange(int(lengths.sum())) - np.repeat(np.cumsum(lengths) - lengths, lengths)
+            source = np.repeat(offsets[at[hit]], lengths) + within
+            slots = np.repeat(starts[prow], lengths) + within
+            ze[slots] = np.repeat(z[prow], lengths) + dz[source]
+            te[slots] = self.sub_t
+            ce[slots] = counts[source] * (self.capacity_q / self.count)
+        return pos, ze, te, ce
+
+    def _elements_reference(self, cells):
+        """(position, height, vertical extent, quanta) of the volume-height elements of ``cells`` (by position)."""
         cells = np.asarray(cells, dtype=np.int64)
         z = self.geo.heights(cells)
         free = self._raster(cells)
@@ -309,7 +569,7 @@ class ContainerLookup(FreeLookup):
         pos, ze, te, ce = [np.flatnonzero(free)], [z[free]], [np.full(int(free.sum()), t)], \
             [np.full(int(free.sum()), float(self.capacity_q))]
         rows = np.flatnonzero(~free)
-        if len(rows) and self.partial:
+        if len(rows) and (self.partial or self.pia):
             self._extend(cells[rows])
             unit = self.capacity_q / self.count
             for r in rows.tolist():
@@ -541,6 +801,229 @@ def wet_bodies(engine, law, geo, points, lookup_caps):
         if np.any(heights[own] <= surface + 1e-9):
             hit.append(body['id'])
     return hit
+
+
+# ---------------------------------------------------------------------------
+# Sight: what the operator observation's sightlines cross under revision 4
+#
+# Rule (stated): a sightline crosses open space only, the free raster cells and
+# the open sub-samples of positive-capacity cells, and stops at the first
+# material sub-sample (or occupied cell of zero capacity). Liquid in a
+# positive-capacity cell is spread over its open space (density held/capacity,
+# the analogue of held/voxel in a free cell), so a cell with positive container
+# capacity is see-through down to its liquid; the liquid crossed hides the
+# surface by the operator observation's existing rule (one voxel-equivalent per
+# column, blood-tinted). Partial cells are resolved at sub-sample level along the
+# grid axes; a partial wall cell's own liquid lies, at cell resolution, in front
+# of its material on every sightline that leaves it.
+
+
+def container_lookup(engine):
+    """The engine's ``ContainerLookup``, reused while occupancy, displacing objects and the field are unchanged."""
+    from . import surgical_fluid_hydrostatic as hydrostatic
+    from . import surgical_world_state as world_state
+    law = engine.state[hydrostatic.FIELD]
+    occupancy = engine.occupancy()
+    blocked = hydrostatic.object_cells(engine)
+    geo = hydrostatic.geometry(engine)
+    capacity_q = law['capacityQ']
+    found = table(engine, geo, occupancy, capacity_q)
+    version = found.version if found is not None else 0
+    cached = engine.__dict__.get('_fluid_container_lookup')
+    if (cached is not None and cached.engine is engine and cached.geo is geo and np.array_equal(cached.blocked, blocked)
+            and cached.capacity_q == capacity_q and cached.version == version
+            and cached.tag == world_state.owner_tag(occupancy) and cached.occupancy is occupancy):
+        return cached
+    lookup = ContainerLookup(engine, occupancy, blocked, geo, capacity_q)
+    engine.__dict__['_fluid_container_lookup'] = lookup
+    return lookup
+
+
+def sight_lookup(engine):
+    return container_lookup(engine)
+
+
+def _partial_entry(lookup, cell):
+    """The open-space entry of an occupied cell of positive capacity, else None."""
+    if lookup.capacities(np.asarray([cell], dtype=np.int64))[0] <= 0:
+        return None
+    return lookup.partial.get(int(cell))
+
+
+def column_sight(engine, columns, occupied, k):
+    """Revision 4 surface and liquid floor of axial columns (``_visible_field``), looking inward from +k.
+
+    ``columns`` (m, Z) cell ids by k, ``occupied`` (m, Z), ``k`` the first occupied
+    level from the top. Returns (surface level, liquid floor): the surface is the
+    first cell whose material closes every remaining sub-column (an occupied cell
+    of zero capacity closes all; the walk keeps the deepest partial cell crossed if
+    it reaches the bottom); liquid at levels above the floor is in the line of sight
+    (the surface cell's own liquid counts when it has positive capacity).
+    """
+    k = np.asarray(k).copy()
+    floor = k.copy()
+    lookup = sight_lookup(engine)
+    if not lookup.partial and not lookup.pia:
+        return k, floor
+    n = lookup.found.n
+    covered = occupied.any(axis=1)
+    rows = np.flatnonzero(covered)
+    if not len(rows):
+        return k, floor
+    top = columns[rows, k[rows]]
+    caps = lookup.capacities(top)
+    for r in rows[caps > 0].tolist():
+        through = np.ones((n, n), dtype=bool)
+        level, stop, own = int(k[r]), int(k[r]), True
+        while level >= 0:
+            if occupied[r, level]:
+                entry = _partial_entry(lookup, int(columns[r, level]))
+                stop = level
+                if entry is None:
+                    own = False
+                    break
+                own = True
+                through &= entry[3].reshape(n, n, n).all(axis=2)
+                if not through.any():
+                    break
+            level -= 1
+        k[r] = stop
+        floor[r] = stop - 1 if own else stop
+    return k, floor
+
+
+class Sight:
+    """Revision 4 sightlines of ``surgical_closure_readiness.window_sample`` through the open space."""
+
+    def __init__(self, engine, occupied):
+        self.engine = engine
+        self.occupied = occupied
+        self.lookup = sight_lookup(engine)
+        self.scene = engine.scene
+        lookup = self.lookup
+        self.n = lookup.found.n if lookup.found is not None else 1
+        edited = sorted(c for c in (lookup.found.spatial if lookup.found is not None else {})
+                        if c not in lookup.blocked_set)
+        self.edited = np.asarray(edited, dtype=np.int64)
+
+    def wall(self, wall):
+        """The wall plus every edited partial cell and the occupied cells face-adjacent to one."""
+        if not len(self.edited):
+            return wall
+        shape = self.scene.shape
+        ijk = np.column_stack(np.unravel_index(self.edited, shape))
+        found = [np.asarray(wall, dtype=np.int64), self.edited]
+        for axis in range(3):
+            for offset in (-1, 1):
+                moved = ijk.copy()
+                moved[:, axis] += offset
+                inside = (moved[:, axis] >= 0) & (moved[:, axis] < shape[axis])
+                near = np.ravel_multi_index(tuple(moved[inside].T), shape)
+                found.append(near[self.occupied[near]])
+        return np.unique(np.concatenate(found))
+
+    def fill(self, keys, amounts, fill):
+        """Liquid density in the open space: held / capacity in a partial cell, the given fill elsewhere."""
+        if not len(keys):
+            return fill
+        caps = self.lookup.capacities(keys)
+        partial = self.occupied[keys] & (caps > 0)
+        fill = np.asarray(fill, dtype=float).copy()
+        fill[partial] = np.minimum(1., amounts[partial] * SCALE / caps[partial])
+        return fill
+
+    def faces(self, wall):
+        """Faces of wall cells toward an unoccupied cell or a cell of positive capacity: (owner index, normal)."""
+        from .surgical_closure_readiness import _FACE_NORMALS
+        shape = np.asarray(self.scene.shape)
+        ijk = np.column_stack(np.unravel_index(np.asarray(wall, dtype=np.int64), self.scene.shape))
+        owners, normals = [], []
+        for normal in _FACE_NORMALS:
+            moved = ijk + normal
+            inside = ((moved >= 0) & (moved < shape)).all(axis=1)
+            index = np.flatnonzero(inside)
+            flat = np.ravel_multi_index(tuple(moved[index].T), self.scene.shape)
+            open_ = ~self.occupied[flat]
+            if (~open_).any():
+                open_[~open_] = self.lookup.capacities(flat[~open_]) > 0
+            index = index[open_]
+            owners.append(index)
+            normals.append(np.broadcast_to(normal, (len(index), 3)))
+        if not owners:
+            return np.zeros(0, dtype=np.int64), np.zeros((0, 3), dtype=np.int64)
+        return np.concatenate(owners), np.concatenate(normals)
+
+    def march(self, wall, owners, normals, starts, outward, liquid):
+        """``march`` through open space (sub-sample test in partial cells) plus each partial wall cell's own liquid."""
+        from .surgical_closure_readiness import RAY_STEP_VOXELS
+        scene, occupied, lookup, n = self.scene, self.occupied, self.lookup, self.n
+        shape = np.asarray(scene.shape)
+        origin = np.asarray(starts, dtype=float).reshape(-1, 3)
+        step_mm = RAY_STEP_VOXELS * float(np.min(scene.spacing))
+        direction = np.asarray(scene.inverse, dtype=float)[:3, :3] @ np.asarray(outward, dtype=float)
+        delta = direction * step_mm
+        blocked = np.zeros(len(origin), dtype=bool)
+        thickness = np.zeros(len(origin))
+        pairs = []
+        ids, fill = liquid
+        cache = {}
+
+        def opened(cells):
+            out = np.zeros((len(cells), n ** 3), dtype=bool)
+            for row, c in enumerate(cells.tolist()):
+                if c not in cache:
+                    entry = _partial_entry(lookup, c)
+                    cache[c] = entry[3] if entry is not None else None
+                if cache[c] is not None:
+                    out[row] = cache[c]
+            return out
+        active = np.arange(len(origin))
+        limit = int(math.ceil(float(np.linalg.norm(shape)) / max(float(np.linalg.norm(delta)), 1e-9))) + 2
+        for s in range(0, limit + 1):
+            if not len(active):
+                break
+            point = origin[active] + s * delta
+            index = np.rint(point).astype(np.int64)
+            outside = ((index < 0) | (index >= shape)).any(axis=1)
+            active, point, index = active[~outside], point[~outside], index[~outside]
+            if not len(active):
+                break
+            flat = np.ravel_multi_index(tuple(index.T), scene.shape)
+            hit = occupied[flat].copy()
+            if hit.any():
+                rows = np.flatnonzero(hit)
+                local = np.clip(np.floor((point[rows] - index[rows] + .5) * n).astype(np.int64), 0, n - 1)
+                bit = (local[:, 0] * n + local[:, 1]) * n + local[:, 2]
+                masks = opened(flat[rows])
+                hit[rows[masks[np.arange(len(rows)), bit]]] = False
+            blocked[active[hit]] = True
+            keep = ~hit
+            active, flat = active[keep], flat[keep]
+            if len(ids) and len(active):
+                where = np.clip(np.searchsorted(ids, flat), 0, len(ids) - 1)
+                wet = ids[where] == flat
+                if wet.any():
+                    thickness[active[wet]] += fill[where[wet]] * step_mm
+                    pairs.append(np.column_stack((active[wet], flat[wet])))
+        # A partial wall cell's own liquid: its open fraction of the path across the cell box.
+        if len(ids) and len(owners):
+            cells = np.asarray(wall, dtype=np.int64)[owners]
+            where = np.clip(np.searchsorted(ids, cells), 0, len(ids) - 1)
+            wet = (ids[where] == cells) & occupied[cells]
+            if wet.any():
+                rows = np.flatnonzero(wet)
+                caps = lookup.capacities(cells[rows])
+                axis = np.argmax(np.abs(normals[rows]), axis=1)
+                unit = direction / np.linalg.norm(direction)
+                spacing = np.asarray(scene.spacing, dtype=float)
+                cosine = np.abs(unit[axis])
+                diagonal = float(np.linalg.norm(spacing))
+                path = np.minimum(spacing[axis] / np.maximum(cosine, 1e-12), diagonal)
+                share = caps / float(lookup.capacity_q)
+                thickness[rows] += fill[where[rows]] * share * path
+                pairs.append(np.column_stack((rows, cells[rows])))
+        pairs = np.unique(np.concatenate(pairs), axis=0) if pairs else np.zeros((0, 2), dtype=np.int64)
+        return blocked, thickness, pairs
 
 
 def export_body(lookup, geo, body, capacity_q, n):

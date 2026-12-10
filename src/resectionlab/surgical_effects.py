@@ -439,6 +439,14 @@ def _free_outlet(engine, cell):
     """An outlet may wet its own free cell or an immediately adjacent free cell."""
     occupancy = engine.occupancy()
     if occupancy[cell] == 0: return cell
+    if hydrostatic.container_law(engine.state):
+        # Fluid law revision 4: the open space of a partly carved cell is free for an outlet too (the
+        # container, surgical_fluid_container): its own cell first, then a face neighbour in order.
+        from .surgical_fluid_container import container_lookup
+        lookup = container_lookup(engine)
+        around = [cell, *_neighbors(engine, cell)]
+        open_ = lookup.many(np.asarray(around, dtype=np.int64)).tolist()
+        return next((i for i, ok in zip(around, open_) if ok), None)
     return next((i for i in _neighbors(engine, cell) if occupancy[i] == 0), None)
 
 
@@ -456,10 +464,14 @@ def tick_fields(engine, dt):
     if 'vesselBleedingV1' in engine.scene.properties:
         # Opt-in cut-vessel and tumour-bed bleeding enters the same inventory
         # before overflow and gravity relaxation below.
-        from .surgical_vessel_bleeding import tick as bleed
-        if hydrostatic_law and hydrostatic.container_law(engine.state):
+        from . import surgical_vessel_bleeding as vessel_bleeding
+        bleed = vessel_bleeding.tick
+        if (hydrostatic_law and hydrostatic.container_law(engine.state)
+                and not getattr(vessel_bleeding, 'NOTES_OOZE_KIND', False)):
             # Fluid law revision 4 books vessel-bleeding inflow as its own kind (ooze), apart from
-            # wounds, graph ports and declared sources below.
+            # wounds, graph ports and declared sources below. Once vessel bleeding notes its tumour
+            # ooze as ``ooze`` and its cut-vessel wounds as ``blood`` itself (NOTES_OOZE_KIND), the
+            # wounds are booked as wounds and nothing is swapped here.
             law = engine.state[hydrostatic.FIELD]
             held_blood, law['inflow']['blood'] = law['inflow']['blood'], {}
             bleed(engine, dt)

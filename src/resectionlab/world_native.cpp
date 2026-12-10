@@ -317,6 +317,165 @@ py::tuple priority_flood(const py::array& zi, const py::array& zj, const py::arr
                           end, end_level, py::array_t<Cell>(dependency.size(), dependency.data()));
 }
 
+// Fluid law revision 4 (surgical_fluid_container): the priority flood over the
+// container, the open space of the material field. As ``_flood`` with the
+// container lookup: a cell is free when its raster cell is free (and outside
+// every displacing object) or when it is a partly carved cell with open
+// sub-samples (outside every displacing object); its key height is its open
+// bottom plus half a cell (``ContainerLookup.key_height``); a face is crossed
+// only where the open sub-samples of both sides meet (``ContainerLookup.link``,
+// face words of n*n bits, directions -i +i -j +j -k +k). Partial cells are the
+// sorted ``partial_cells`` with their ``lifts`` and six face ``words`` each; on
+// the pia-clipped boundary a cell that is neither free in the raster nor listed
+// is asked of ``extend_on_miss`` (None, or (lift, w0..w5)), exactly where the
+// Python lookup extends lazily. Same heap order, ties, checks and binary64
+// sums as the Python reference.
+py::tuple priority_flood_container(const py::array& zi, const py::array& zj, const py::array& zk,
+                                  double h0, double half, std::int64_t seed, std::int64_t target,
+                                  int flood_limit, int descent_limit, double eps, const py::array& memo,
+                                  std::uint32_t tag, const py::array& blocked, py::function free_on_miss,
+                                  const py::array& partial_cells, const py::array& lifts, const py::array& words,
+                                  std::uint64_t full, py::object extend_on_miss) {
+    using Cell = std::int64_t;
+    using Entry = std::pair<double, Cell>;
+    const auto* hi = buffer<double>(zi, -1);
+    const auto* hj = buffer<double>(zj, -1);
+    const auto* hk = buffer<double>(zk, -1);
+    const auto* entries = buffer<std::uint32_t>(memo, -1);
+    const auto* obstacles = buffer<Cell>(blocked, -1);
+    const auto* listed = buffer<Cell>(partial_cells, -1);
+    const py::ssize_t count = partial_cells.size();
+    const auto* lift_of = buffer<double>(lifts, count);
+    const auto* word_of = buffer<std::uint64_t>(words, 6 * count);
+    const Cell X = zi.size(), Y = zj.size(), Z = zk.size();
+    if (X <= 0 || Y <= 0 || Z <= 0 || memo.size() / X / Y != Z ||
+        memo.size() % X != 0 || (memo.size() / X) % Y != 0 ||
+        seed < 0 || seed >= memo.size() || target < 1 || flood_limit < 1 || descent_limit < 1 || full == 0)
+        throw py::value_error("invalid container flood domain");
+    const bool pia = !extend_on_miss.is_none();
+    const Grid grid{X, Y, Z, Y * Z, Z, memo.size()};
+    auto cell_height = [&](Cell cell) {
+        return ((hi[cell / grid.sx] + hj[(cell % grid.sx) / Z]) + hk[cell % Z]) + h0;
+    };
+    // Raster free and outside every displacing object (FreeLookup.scalar).
+    auto raster_free = [&](Cell cell) {
+        const auto entry = entries[cell];
+        if ((entry >> 1) != tag) return free_on_miss(cell).cast<bool>();
+        return !(entry & 1) && !std::binary_search(obstacles, obstacles + blocked.size(), cell);
+    };
+    auto is_blocked = [&](Cell cell) { return std::binary_search(obstacles, obstacles + blocked.size(), cell); };
+    struct Extra { bool partial; double lift; std::uint64_t w[6]; };
+    std::unordered_map<Cell, Extra> extended;
+    // The partial entry of ``cell``: listed, or (pia only, ``extend``) asked once of the Python lookup.
+    auto partial_of = [&](Cell cell, bool extend, double& lift, const std::uint64_t*& face) {
+        const Cell* at = std::lower_bound(listed, listed + count, cell);
+        if (at != listed + count && *at == cell) {
+            const auto row = at - listed;
+            lift = lift_of[row]; face = word_of + 6 * row;
+            return true;
+        }
+        if (!pia) return false;
+        auto it = extended.find(cell);
+        if (it == extended.end()) {
+            if (!extend) return false;
+            Extra extra{false, 0., {0, 0, 0, 0, 0, 0}};
+            py::object found = extend_on_miss(cell);
+            if (!found.is_none()) {
+                auto row = found.cast<py::tuple>();
+                extra.partial = true;
+                extra.lift = row[0].cast<double>();
+                for (int q = 0; q < 6; ++q) extra.w[q] = row[q + 1].cast<std::uint64_t>();
+            }
+            it = extended.emplace(cell, extra).first;
+        }
+        if (!it->second.partial) return false;
+        lift = it->second.lift; face = it->second.w;
+        return true;
+    };
+    std::unordered_set<Cell> inspected{seed};
+    auto free_at = [&](Cell cell) {
+        inspected.insert(cell);
+        if (raster_free(cell)) return true;
+        double lift; const std::uint64_t* face;
+        return partial_of(cell, true, lift, face) && !is_blocked(cell);
+    };
+    auto height = [&](Cell cell) {
+        const double z = cell_height(cell);
+        if (raster_free(cell)) return z;
+        double lift; const std::uint64_t* face;
+        return partial_of(cell, true, lift, face) ? z + lift : z;
+    };
+    auto link = [&](Cell c, Cell m) {
+        double lift; const std::uint64_t* a = nullptr; const std::uint64_t* b = nullptr;
+        const bool pc = partial_of(c, false, lift, a), pm = partial_of(m, false, lift, b);
+        if (!pc && !pm) return true;
+        const Cell d = m - c;
+        const Cell ad = d < 0 ? -d : d;
+        const int axis = ad == grid.sx ? 0 : ad == Z ? 1 : 2;
+        const int toward = 2 * axis + (d > 0 ? 1 : 0), back = 2 * axis + (d > 0 ? 0 : 1);
+        const std::uint64_t own = pc ? a[toward] : full, other = pm ? b[back] : full;
+        return (own & other) != 0;
+    };
+    const Cell offsets[] = {-grid.sx, grid.sx, -Z, Z, -1, 1};
+    auto drains_off_grid = [&](Cell cell) {
+        double z = height(cell);
+        for (int i = 0; i < descent_limit; ++i) {
+            if (grid.boundary(cell)) return true;
+            Entry best{};
+            bool found = false;
+            for (Cell offset : offsets) {
+                const Cell n = cell + offset;
+                const double h = height(n);
+                if ((h < z - eps || (h <= z + eps && n < cell)) && free_at(n)) {
+                    const Entry next{h, n};
+                    if ((!found || next < best) && link(cell, n)) { best = next; found = true; }
+                }
+            }
+            if (!found) return false;
+            z = best.first;
+            cell = best.second;
+        }
+        return true;
+    };
+    std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> heap;
+    heap.emplace(height(seed), seed);
+    std::unordered_set<Cell> seen{seed};
+    std::unordered_set<double> checked;
+    std::vector<Cell> cells;
+    std::vector<double> zs, theta;
+    double running = -std::numeric_limits<double>::infinity();
+    const char* end = "closed";
+    double end_level = std::numeric_limits<double>::infinity();
+    while (!heap.empty()) {
+        const auto [z, cell] = heap.top();
+        if (static_cast<Cell>(cells.size()) >= target && z > running + eps) {
+            end = "valid"; end_level = z - half; break;
+        }
+        if (static_cast<Cell>(cells.size()) >= flood_limit) {
+            end = "outlet"; end_level = running - half; break;
+        }
+        heap.pop();
+        if (z > running) running = z;
+        else if (z < running - eps && checked.insert(running).second && drains_off_grid(cell)) {
+            end = "outlet"; end_level = running - half; break;
+        }
+        if (grid.boundary(cell)) { end = "outlet"; end_level = running - half; break; }
+        cells.push_back(cell); zs.push_back(z); theta.push_back(running - half);
+        for (Cell offset : offsets) {
+            const Cell n = cell + offset;
+            if (!seen.count(n) && free_at(n) && link(cell, n)) {
+                seen.insert(n);
+                heap.emplace(height(n), n);
+            }
+        }
+    }
+    std::vector<Cell> dependency(inspected.begin(), inspected.end());
+    std::sort(dependency.begin(), dependency.end());
+    return py::make_tuple(py::array_t<Cell>(cells.size(), cells.data()),
+                          py::array_t<double>(zs.size(), zs.data()), py::array_t<double>(theta.size(), theta.data()),
+                          end, end_level, py::array_t<Cell>(dependency.size(), dependency.data()));
+}
+
 // The zero-length capsule law in surgical_vessel_surface evaluates projected
 // face, edge and vertex witnesses in binary64. Emit only the winning feature
 // per row without materializing the intermediate triangle-by-feature arrays.
@@ -432,6 +591,7 @@ PYBIND11_MODULE(_world_cpp, module) {
     module.attr("VERSION") = 1;
     module.def("field_laws", &field_laws);
     module.def("priority_flood", &priority_flood);
+    module.def("priority_flood_container", &priority_flood_container);
     module.def("point_triangles", &point_triangles, py::arg("point").noconvert(),
                py::arg("triangles").noconvert(), py::arg("with_points"));
 }

@@ -1409,73 +1409,196 @@ stills depict accepted checkpoints. Live interaction timing is a separate measur
 
 ### Fluid law revision 4: the open space of the material field as container
 
-Opt-in: `configure` with `fluidLawRevision: 4` after stepping revision 2 and a patient position. Revisions 2 and 3
-and the legacy law are unchanged, and a state without the declaration carries none of the fields below. Revision 4
-keeps revision 2's per-body equilibrium (priority flood, fill-and-spill, outlets) and first-order settling. It
-changes what holds the liquid, how the ledger is booked and how suction takes it. It does not include revision 3's
-local transport. Code: `surgical_fluid_container.py`, the `containerRevision == 4` branches of
-`surgical_fluid_hydrostatic.py`, aperture suction and ooze booking in `surgical_effects.py`, and
-`desktop/src/viewer/liquidLevel.ts`.
+Code: `src/resectionlab/surgical_fluid_container.py`, `surgical_fluid_hydrostatic.py` (gated on
+`containerRevision == 4`), `surgical_effects.py` (aperture suction, ooze booking), renderer
+`desktop/src/viewer/liquidLevel.ts`, the revision 4 branches of `surgical_resection_assessment._visible_field`
+and `surgical_closure_readiness.window_sample`, and the native container flood in `world_native.cpp`. Tests:
+`tests/test_surgical_fluid_container.py`, `test_surgical_fluid_container_speed.py` (reference against default
+path, tick by tick), `test_surgical_fluid_sight.py`, `test_surgical_fluid_injury.py`,
+`test_surgical_fluid_pia.py`, `desktop/src/viewer/liquidLevel.test.mjs` (golden fixture
+`liquidLevel.golden.json`).
 
-**Container.** A sub-sample is open when it is not material under the declared field: the pia-clipped material
-when declared, else the removal field's remaining-sub-sample masks, else whole cells. A cell's capacity is
-`floor(open * capacityQ / n^3)` quanta of 2^-20 mm³. A free raster cell holds a full voxel. An occupied cell holds
-its open fraction when the removal field has edited its owner source cell. Under the pia-clipped boundary a
-never-edited clipped or exterior pial cell holds its outside-pia part only when it is face-adjacent to a free
-raster cell; a clipped cell behind other labelled cells holds nothing. A partial cell fills from its lowest open
-sub-sample: it is one element per distinct height of its open sub-samples (extent `t/n`), and a level `h` holds
-`sum cap_e * clip((h - z_e)/t_e + 1/2, 0, 1)`. Liquid passes between cells only through faces open on both sides.
-Capacities are derived, never stored: each tick compares the removal field's per-cell word lists by identity with
-the cached ones and recomputes only the changed cells.
+Opt-in: `configure` with `fluidLawRevision: 4` after stepping revision 2 and a patient position. Revisions 2
+and 3 and the legacy law are unchanged; a state without the declaration carries none of the fields below.
+Revision 4 keeps revision 2's per-body equilibrium (priority flood, fill-and-spill, outlets) and first-order
+settling (`settlingTimeSeconds` 0.2 s, assumed-research). It does not include revision 3's local transport.
 
-**Motion.** The equilibrium is re-solved against the current capacities every tick, so when the wall moves into a
-body the level rises and the volume is conserved. Liquid in a cell that lost all capacity moves to a free face
-neighbour, or leaves as `displacedQ` when there is none. Limit: a partial cell follows its owner source cell in
-whole cells (the raster rounds displacement to the nearest cell). The sub-cube cut-boundary transport of the
-tissue mechanics is not applied to the open space, and a pocket inside one cell is not split off.
+#### Container
 
-**Ledger and conservation.** `state.fluidLawV2.ledgerV4` books non-negative integer quanta by kind. Sources:
-`woundQ` (wounds, graph ports, declared sources), `oozeQ` (`vesselBleedingV1`), `irrigationQ`, `cusaIrrigationQ`
-(from the CUSA's own counters), `roundingQ`, `unattributedQ`. Sinks: `suctionQ`, `cusaAspirationQ`, `spilledQ`,
-`displacedQ`, `roundingQ`, `unattributedQ`. Every tick checks `held == initial + sources - sinks` exactly in
-quanta. A change the kinds do not explain goes to `roundingQ` within a bound of one quantum per loaded cell plus
-three, and beyond it to `unattributedQ` with a recorded diagnostic. The change in `fluidRemovedMm3` must equal the
-noted suction plus the CUSA's aspiration counter, or an `instrument-counter-mismatch` diagnostic is recorded.
+* A sub-sample is open when it is not material under the declared field: pia-clipped material
+  (`materialBoundary` pia-clipped-v1/v2) when declared, else the removal field's remaining-sub-sample masks,
+  else whole cells.
+* Capacity of a cell, in quanta of 2^-20 mm^3: `floor(open * capacityQ / n^3)`. A free raster cell (unoccupied,
+  outside displacing objects) holds a full voxel. An occupied cell holds its open fraction when its owner source
+  cell was edited by the removal field, or (pia-clipped only) when its owner is a never-edited clipped/exterior
+  pial cell that is face-adjacent to a free raster cell: its outside-pia part is the open exterior space of
+  that neighbour. This holds before any cell has been edited. A clipped cell behind other labelled cells holds
+  nothing. Liquid moves between face neighbours only where the open sub-samples of both sides of the shared
+  face meet (face masks of n x n sub-samples).
+* Volume-height relation: a free cell is one element (vertical extent `t`, capacity `capacityQ`). A partial
+  cell has one element per distinct height of its open sub-samples (extent `t/n`, `count*capacityQ/n^3`).
+  Level `h` holds `sum cap_e * clip((h - z_e)/t_e + 1/2, 0, 1)`. A half-carved cell holds half a voxel, filled
+  from its lowest open sub-sample.
+* Flood keys: the priority flood, the steepest descent and the drainage order a cell by its open bottom plus
+  half a cell (a free cell by its own height). The entry levels and saddles are then the bottoms of the open
+  space a basin spills through, resolved to the sub-sample. Example (`test_surgical_fluid_pia.py`): a CUSA
+  pit cut through the pia-clipped top layer (pia at 84.2 mm) holds its volume below its rim with no spill,
+  and an overfilled pit stops at the rim 84.25 mm (the material top, a sub-sample boundary) and spills
+  exactly the excess. Before this rule the saddle was cell-quantised at 83.5 mm.
+* Incremental: capacities are derived, not stored. Each tick compares the removal field's per-cell word lists
+  by identity with the cached ones (one identity scan; an unchanged field returns at once), recomputes the
+  elements of changed sources only, and relocates edited sources in one batched owner lookup when the
+  occupancy changed. Partial cells are held as resident sorted arrays (capacity, lift, six face words, packed
+  mask, elements) shared by the lookups of one container version. Floods are cached as in revision 2 under
+  their own key. A container change keeps a flood when no cell it read changed: its traced cells and their
+  face neighbours (free status, capacity, lift and mask). Components and drainage are reused while the wet
+  cells and the container are unchanged. The flood runs in the optional native kernel
+  `priority_flood_container` (`_world_cpp`), the Python flood otherwise.
+  Built December 10 (`python -m resectionlab.build_world_native`), binary SHA-256
+  `5194fbee2a1f8404e833d735dfe1806d593f7e73bd76857a23bcf0e505312559`, source SHA-256
+  `8ae7807cbc97915b863a924d07f1990ede373dcba5e9a311dc2467088deb128c`; the existing kernels' source is unchanged.
+  Run-time memos and counters are lower-case module globals or engine attributes, so the verified-cache
+  fingerprint is the same before and after a revision 4 episode (tested).
+* Reference: `RESECTIONLAB_REFERENCE_PATHS=fluid-container` selects the per-cell Python lookups, union-find
+  components, the flood rebuilt on every container change and the Python flood. The default path reproduces
+  it in quanta on every tick (operative episode, three randomized carve/bleed/suction/irrigation sequences of
+  90 ticks, and flood-by-flood against the native kernel on carved and pia-clipped scenes).
 
-**Suction through the aperture.** Liquid is captured in the cylinder `r <= R`, `0 <= z <= reach` ahead of the
-mouth along its axis, and only when a point of that region lies in a body's liquid. The captured body is drawn down
-from its highest liquid. For the Frazier, `R` is the mouth's inner radius (0.959 mm). Debris keeps the voxel-sphere
-uptake.
+#### Motion
+
+Capacity is re-derived every tick, and the equilibrium is re-solved against it. When the wall moves into a body
+(raster displacement) or a capacity shrinks, the level rises and the volume is conserved. Liquid in a cell that
+lost all capacity moves to a free face neighbour. With no free neighbour it leaves as `displacedQ`.
+**Limit:** a partial cell follows its owner source to its current raster cell, which is whole-cell motion. The
+raster rounds displacements to the nearest cell and does not move cells displaced by less than 0.25 cell. The
+sub-cube cut-boundary transport of tissue mechanics is not applied to the open space. Flood order is per raster
+cell with sub-sample keys (above); within one cell the open sub-samples are taken to be connected.
+
+#### Ledger and conservation
+
+All entries are non-negative integer quanta in `state.fluidLawV2.ledgerV4`:
+* **Sources:** `woundQ` (wounds, graph ports, declared sources), `oozeQ` (vesselBleedingV1 inflow, booked apart),
+  `irrigationQ` (irrigation instrument), `cusaIrrigationQ` (from the CUSA's own counters), `roundingQ`,
+  `unattributedQ`.
+* **Sinks:** `suctionQ` (noted by the suction), `cusaAspirationQ` (from `cusaV4.fluidAspiratedMm3`), `spilledQ`,
+  `displacedQ`, `roundingQ`, `unattributedQ`.
+
+Every tick the change not explained by the kinds is compared with a rounding bound of one quantum per loaded
+cell plus three. Within the bound it goes to `roundingQ`. Beyond it, it goes to `unattributedQ` and is recorded
+as a diagnostic (`diagnostics`, `diagnosticCount`). The instruments' counters are reconciled: the change in
+`fluidRemovedMm3` must equal the noted suction plus the change in CUSA aspiration, or an
+`instrument-counter-mismatch` diagnostic is recorded. The conservation check
+`held == initial + sources - sinks` is exact in quanta and runs every tick. It also checks that the dict
+equals the sum of the body volumes. A failure is recorded as a `conservation` diagnostic, and
+`conservation.violations` is counted.
+
+#### Sources in the container (injury path)
+
+Every writer of liquid deposits through `surgical_effects._free_outlet` (graph ports, declared sources) or its
+own outlet rule (vessel bleeding). Under revision 4 `_free_outlet` accepts the open space of a partly carved
+cell: the source's own cell when it has capacity, else the first face neighbour (in axis order) that is a free
+raster cell or has capacity. Under revisions 2 and 3 it is unchanged (the first free raster neighbour).
+Tested (`test_surgical_fluid_injury.py`, generated vessel-lumen control in generated parenchyma, head turned so
+`up` is +k): a `vesselLumenV1` graph-port breach cut with micro scissors inside a carved cavity and the
+`vesselBleedingV1` ooze of a partly carved tumour floor put liquid only into the cavity (emptied cells and the
+open space of partial cells). The level rises at about 8 mm^3/s and hides the 12 columns over the vessel.
+Frazier aperture suction and CUSA aspiration take it (`suctionQ`, `cusaAspirationQ` equal the instruments' own
+counters). The existing bipolar haemostasis seals both lumen stumps and both ooze faces, after which `woundQ`,
+`oozeQ` and the graph's generated volume do not change. `woundQ` equals the graph's emitted minus
+blocked-outlet volume and `oozeQ` equals vessel bleeding's `depositedMm3`, each within one quantum per tick
+(whole-quantum booking of float deposits). The graph's conservation residual stays below 1e-9 mm^3 and the
+ledger has no diagnostic.
+
+Booking limit: vessel bleeding notes all its inflow as `blood`. Under revision 4 `tick_fields` books all of it
+as `oozeQ`, cut-vessel wounds included, until `surgical_vessel_bleeding` notes ooze as `ooze` itself
+(`NOTES_OOZE_KIND`). Its outlet search and `surgical_vessel_lumen.outlet_cell` read the raster only, so they
+pick a free raster cell (correctly booked) rather than the open space of a partial cell.
+
+#### Suction through the aperture
+
+The fluid capture region is the cylinder `r <= R`, `0 <= z <= reach` ahead of the mouth centre along the mouth
+axis. Liquid is taken only when a point of the region lies in a body's liquid (or below a fresh deposit's own
+fill). The captured body is drawn down from its highest liquid. For the Frazier, `R` is the mouth's inner radius
+(`frazier_suction_mouth`, 0.959 mm) at the lumen's distal end. `reach = apertureReachBoreRadii * R` with
+`apertureReachBoreRadii = 1` (assumed-research: no measured capture range of a suction mouth in a pool).
+Debris keeps the voxel-sphere uptake (debris is not transported by the fluid law). CUSA: `aperture_aspirate`
+is offered for the CUSA bore (`slot.cusaTip.innerRadiusMm`, axis local +z, reach `zoneDepthMm`). CUSA uptake
+is still in `surgical_cusa_v4` (flat tip: raster cells of the bore cylinder) until its owner calls it.
+
+#### Renderer
+
+`fluidBodiesV2` keeps `revision: 2` (record schema) and adds `containerRevision: 4`, `subSamplesPerAxis`, and
+per body `container`:
+* `partial`: [cell, capacity mm^3, open-sub-sample words];
+* `volumeHeight`: [h, held mm^3] breakpoints;
+* `heldAtLevelMm3`.
+
+It also adds `ledgerV4`. Under revision 4 the level-liquid domain is the body's own cells: no `LEVEL_DOMAIN_MM`
+reach and no box filter. The cavity clip removes the material part of partial cells.
+`containerDrawnVolumeMm3` equals the ledger volume of a settled, non-spilling body within one quantum per cell
+(golden fixture test). The shader's cavity clip is the drawn wall's smoothed field, so the shaded volume can
+still differ from the container by the wall extraction's smoothing (about one sub-sample). It is not measured on
+the GPU.
+
+#### Visibility
+
+Under revision 4 sight crosses open space only, down to the sub-sample (`surgical_fluid_container.column_sight`
+and `Sight`). Revisions 2 and 3 are unchanged.
+* Operator observation (`_visible_field`): each column is walked as n x n sub-columns from above. The surface is
+  the first cell that closes every sub-column. Liquid at levels above the surface hides it by the existing rule,
+  and a surface cell with capacity counts its own liquid, spread over its open space at density
+  held/capacity. Clear irrigant is seen through.
+* Closure readiness (`window_sample`): the wall is the occupied wall cells plus every edited cell and its
+  occupied face neighbours. Its faces look into free cells or cells with capacity. The sightline march stops at
+  the first material sub-sample. A partial wall cell's own liquid is fill x open fraction x the path across the
+  cell.
+* Tested (`test_surgical_fluid_sight.py`): a pool lying only in partial cells (six 3/4-open slabs, 9 mm^3 of
+  blood each) hides the floor of all 36 columns and is reported as visible liquid. In the window, seen cells
+  drop from 432 to 360 with 72 hidden by liquid. Frazier suction of the pool restores the view. Columns without
+  evidence keep `UNKNOWN`/None.
+
+#### Parameters
 
 | Parameter | Value | Provenance |
 | --- | --- | --- |
-| `apertureReachBoreRadii` (reach = this × `R`) | 1 | assumed-research: no measured capture range of a suction mouth in a pool |
+| `apertureReachBoreRadii` | 1 | assumed-research |
 | `settlingTimeSeconds` | 0.2 s | assumed-research (revision 2) |
-| Rounding bound per tick | loaded cells + 3 quanta | numerical |
+| quantum | 2^-20 mm^3 | numerical |
+| rounding bound per tick | loaded cells + 3 quanta | numerical bound of per-cell `rint` and counter rounding |
 
-**Renderer.** `fluidBodiesV2` adds `containerRevision: 4`, `subSamplesPerAxis` and, per body, `container`: the
-partial cells with their open-sub-sample words, the volume–height breakpoints and the held volume at the level.
-Under revision 4 the level-liquid domain is the body's own cells, with no `LEVEL_DOMAIN_MM` reach and no box
-filter. `containerDrawnVolumeMm3` reproduces the ledger volume of a settled, non-spilling body within one quantum
-per cell on a golden fixture. This compares the renderer's inputs with the ledger. The volume the shader shades is
-not measured on the GPU, and the cavity clip uses the drawn wall's smoothed field (about one sub-sample).
+#### Measurements of the default path (generated scenes, this Mac, December 10, after the speed work)
 
-**Controls** (`tests/test_surgical_fluid_container.py`, `desktop/src/viewer/liquidLevel.test.mjs`): a half-carved
-cell holds 0.5 mm³ (0 under revision 2); a cavity carved 0.25 mm per tick fills monotonically with level
-`floor + V/A` to 1e-6; a carved sphere of radius 4 mm matches the analytic cap level within 0.06 mm; a wall moved
-inward raises the level with equal volume; a 400-tick bleed, suction and irrigation sequence balances every tick
-with no diagnostic; an aperture beside a pool takes nothing; replay, clone and the display flow trace leave state
-ids unchanged.
+`testcases/outputs/surgical-sandbox-20261210/fluid/bench2.py`: 40^3 grid, sphere carved sub-sample by
+sub-sample, a pool settled for 120 ticks, then 200 timed ticks at 20 Hz. Scenarios: settled; bleed (0.2 mm^3
+of blood noted every tick); bleed+suction (an aperture take every tick as well); carve (a 0.6 mm sub-sample
+sphere carved into the wall at the waterline every tick). The machine was shared with other jobs, so maxima
+are noisy.
 
-**Cost** on generated 40³ scenes (this Mac, December 10, median and maximum ms per tick): radius 4 mm, 218
-partial cells, 0.42 / 5.4 under revision 2 and 1.64 / 5.9 under revision 4; radius 7 mm, 698 partial cells,
-0.59 / 2.5 and 5.37 / 19.2. Revision 4 uses the Python flood, not the native kernel. Revision 2 put the level
-about 0.9 mm too high on both scenes because a partly carved cell held nothing.
+| Cavity | settled | bleed | bleed+suction | carve every tick |
+| --- | --- | --- | --- | --- |
+| R 7 mm, 694 partial cells | 0.63 / 0.80 | 0.73 / 1.10 | 0.74 / 1.29 | 3.5 / 12 |
+| R 12 mm, about 1,980 partial cells | 1.5 / 2.1 | 1.7 / 2.1 | 2.4 / 3.0 (one 29 ms outlier) | 11 / 28 |
 
-**Not yet done.** The operator-observation occlusion law and the closure-readiness window march stop at the first
-occupied raster cell, so liquid inside a partly carved cell is not counted as visible liquid. Ooze booking is
-tested at the reclassification step, not through the `vesselBleedingV1` model. No scene with the pia-clipped
-boundary is in the tests.
+Median / max ms per tick. Before the speed work, the original per-cell path took 5.4 / 19 ms (R 7 mm, earlier
+table) and 12.7 ms median under continuous bleeding (R 7 mm, profiled). With the per-cell path but the
+resident arrays, carving every tick took 14 / 41 ms (R 7 mm) and 44 / 85 ms (R 12 mm); the native flood and the
+flood reuse bring it to the values above.
+Remaining cost in a carving tick: the table's relocation loop and the resident-array rebuild over all edited
+sources (both O(edited sources) in Python), component and drainage recomputation, and the flood.
+
+##### Earlier measurement (before the speed work)
+
+`testcases/outputs/surgical-sandbox-20261210/fluid/bench_tick.py`: a 40^3 tissue grid with a sphere carved
+sub-sample by sub-sample (n = 4) and a chimney to the top. Irrigant is deposited at the floor, and the law ticks
+at 20 Hz for 200 ticks. The median is over ticks 100-200.
+
+| Cavity | Revision 2 ms/tick (median, max) | Revision 4 ms/tick (median, max) | Level rev 2 / rev 4 / analytic cap |
+| --- | --- | --- | --- |
+| R 4 mm, 60 mm^3, 218 partial cells | 0.42, 5.4 (native flood) | 1.64, 5.9 (Python flood) | 19.31 / 18.44 / 18.45 mm |
+| R 7 mm, 300 mm^3, 698 partial cells | 0.59, 2.5 | 5.37, 19.2 | 18.00 / 17.12 / 17.12 mm |
+
+Revision 4 stays inside a 25 ms world tick on these scenes, but the 19 ms maximum leaves little margin. Revision 2
+puts the level about 0.9 mm too high because a partly carved cell holds nothing.
 
 The focused drilling tests exercise zero-input behavior, force/RPM response, persistent work, conservative contact power, exact debris volume, energy balance, deterministic caps, frontier stopping, thermal partition invariance, and simultaneous-source thermal integration. End-to-end patient receipts are required in addition to these module-level tests.
 
