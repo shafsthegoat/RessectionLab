@@ -35,7 +35,7 @@ function interaction(){return {view:{stateId:'accepted',scene:{shape:[3,3,3],res
   pose:{position:[1,2,3],quaternion:[0,0,0,1]},path:[],parameters:{jawOpeningMm:3},selectedSlot:'left',mode:'navigate',onPose(){},onStroke(){}};}
 function renderer(){const r=Object.create(VolumeRenderer.prototype);Object.assign(r,{scene:new THREE.Scene(),surgicalGroup:null,surgicalGhost:new THREE.Group(),surgicalGhostKey:null,
   surgicalGizmo:{attach(){},detach(){},setMode(){}},surgicalSlots:new Map(),surgicalEffects:null,surgicalEffectsView:null,surgicalPath:null,surgicalPathSource:null,
-  displayWork:{surgicalUpdates:0,toolBuilds:0,effectBuilds:0,pathBufferBuilds:0,ghostOnlyUpdates:0,acceptedPoseUpdates:0},controls:{enabled:true},requestRender(){}});return r;}
+  displayWork:{surgicalUpdates:0,toolBuilds:0,effectBuilds:0,pathBufferBuilds:0,ghostOnlyUpdates:0,acceptedPoseUpdates:0,admissionSlices:0},controls:{enabled:true},requestRender(){}});return r;}
 test('declared exact Q1 body hides only represented rounded anatomy, restores it on exit and leaves source masks intact',()=>{
   const r=renderer(),input=interaction(),mask=Uint8Array.from({length:27},(_,i)=>i===13?1:0),other=Uint8Array.from({length:27},(_,i)=>i===5?1:0);
   r.volume={shape:[3,3,3],compartments:[{name:'body',mask},{name:'other',mask:other}]};r.surfaces=new Map([['body',new THREE.Mesh()],['other',new THREE.Mesh()]]);r.visible={};
@@ -1205,4 +1205,24 @@ test('accepted pose packets draw the newest engine pose over an older full state
   r.acceptPosePacket({loopId:'L',quantum:4,stateId:'q4',slots:pose(11)});r.posePacket=null;// surgical-live-end
   r.setSurgical({...input,view:{...caught,stateId:'q5'}});
   assert.deepEqual(left.position.toArray(),[1,2,9],'after the loop ends a full state is drawn as it is');
+});
+test('admission slices run after a presented frame, newest per key, within the slice budget, and hold the settled flag',async()=>{
+  const r=renderer(),ran=[];let settled=0;
+  Object.assign(r,{disposed:false,admissionSliceTimer:null,deferredStates:[],deferredWaiters:[],panes:{anatomy:{dataset:{}}},onError:e=>{throw Error(e);}});
+  r.deferredStates.push({stateId:'s1',acceptedAt:0});
+  r.scheduleAdmissionSlice('surfaces',()=>ran.push('old'));
+  r.scheduleAdmissionSlice('surfaces',()=>ran.push('surfaces-new'),'tissue');
+  r.scheduleAdmissionSlice('cavity',()=>{ran.push('cavity');const until=performance.now()+6;while(performance.now()<until);});
+  r.scheduleAdmissionSlice('coat',()=>ran.push('coat'),'liquid');
+  assert.equal(r.deferredPending,true);assert.equal(r.panes.anatomy.dataset.deferredPending,'1');
+  r.deferredSettled().then(()=>settled++);
+  r.engineTrace.take(true);
+  r.queueAdmissionSlices();await new Promise(resolve=>setTimeout(resolve,5));
+  assert.deepEqual(ran,['surfaces-new','cavity'],'newest per key; a task stops once the budget is spent');
+  assert.equal(r.deferredPending,true);assert.equal(settled,0);
+  assert.deepEqual(r.engineTrace.take(false).changed.sort(),['geometry','tissue']);
+  r.queueAdmissionSlices();await new Promise(resolve=>setTimeout(resolve,5));
+  assert.deepEqual(ran,['surfaces-new','cavity','coat']);
+  assert.equal(r.deferredPending,false);await Promise.resolve();assert.equal(settled,1);
+  assert.equal(r.panes.anatomy.dataset.deferredPending,'0');assert.equal(r.displayWork.admissionSlices,3);
 });

@@ -263,6 +263,13 @@ Frazier, suction and metrics readers work unchanged. Declare it like
 revision 3. The optional keys are `poissonRatio` (0.45–0.499),
 `modulusScale` (0.25–4) and `recentre` (default true).
 
+Standalone revision-4 setups derive the contact calibration from the exact
+declared Poisson ratio. Full replay also reproduces recordings that stored
+the derived table in the hashed state. It checks the recomputed endpoint in
+both formats. For action-only archives, the bounded prefix viewer needs a
+checkpoint to distinguish the two formats at a standalone setup. Full replay
+can resolve that case from the recorded endpoint digest.
+
 ```json
 {"slot":"left","operation":"configure","clockRevision":1,"steppingRevision":2,"worldClockHz":40,"tissueMechanics":{"revision":4,"centerRasMm":[14,14,8],"halfWidthMm":6,"cellsPerElement":1,"poissonRatio":0.495}}
 ```

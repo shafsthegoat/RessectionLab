@@ -30,30 +30,53 @@ const STREAM_END_WAIT_MS=2000;
 
 /** Cuts length-prefixed frames out of arbitrary chunks; `onFrame(frame)` gets each complete, checked frame. */
 class StreamFrameReader {
-  constructor(onFrame){this.onFrame=onFrame;this.chunks=[];this.bytes=0;this.failed=null;}
-  push(chunk){
-    if(this.failed)return;
-    this.chunks.push(chunk);this.bytes+=chunk.length;
-    while(this.bytes>=STREAM_HEADER_BYTES){
-      const head=this.chunks.length===1?this.chunks[0]:Buffer.concat(this.chunks);
-      this.chunks=[head];
-      if(!head.subarray(0,4).equals(STREAM_MAGIC))return this.fail('bad frame magic');
-      const kind=head.readUInt16LE(4),headerBytes=head.readUInt16LE(6),payloadBytes=head.readUInt32LE(8);
-      const loopBytes=head.readUInt16LE(20);
-      if(!STREAM_KINDS.has(kind)||loopBytes>128||headerBytes<STREAM_HEADER_BYTES+loopBytes||headerBytes%8||
-        payloadBytes>MAX_STREAM_PAYLOAD_BYTES)return this.fail('bad frame header');
-      const total=headerBytes+payloadBytes;
-      if(this.bytes<total)return;
-      const frame=head.subarray(0,total);
-      const rest=head.subarray(total);
-      this.chunks=rest.length?[rest]:[];this.bytes=rest.length;
-      this.onFrame({kind:STREAM_KINDS.get(kind),seq:frame.readUInt32LE(12),quantum:frame.readUInt32LE(16),
-        inputSeq:Number(frame.readBigUInt64LE(24)),loopId:frame.toString('utf8',STREAM_HEADER_BYTES,STREAM_HEADER_BYTES+loopBytes),
-        // A copy the renderer owns (structured clone sends it as a Uint8Array).
-        bytes:new Uint8Array(frame)});
+  constructor(onFrame) {
+    this.onFrame = onFrame;
+    this.header = Buffer.alloc(STREAM_HEADER_BYTES);
+    this.frame = null;
+    this.bytes = 0;
+    this.failed = null;
+  }
+
+  push(chunk) {
+    if (this.failed) return;
+    let offset = 0;
+    while (offset < chunk.length) {
+      if (!this.frame) {
+        const head = this.header;
+        const count = chunk.copy(head, this.bytes, offset);
+        this.bytes += count;
+        offset += count;
+        if (this.bytes < head.length) return;
+        if (!head.subarray(0, 4).equals(STREAM_MAGIC)) return this.fail('bad frame magic');
+        const kind = head.readUInt16LE(4), headerBytes = head.readUInt16LE(6);
+        const payloadBytes = head.readUInt32LE(8), loopBytes = head.readUInt16LE(20);
+        if (!STREAM_KINDS.has(kind) || loopBytes > 128 || headerBytes < STREAM_HEADER_BYTES + loopBytes ||
+            headerBytes % 8 || payloadBytes > MAX_STREAM_PAYLOAD_BYTES) return this.fail('bad frame header');
+        // A dedicated backing store can go straight to the renderer when the final chunk arrives.
+        this.frame = Buffer.allocUnsafeSlow(headerBytes + payloadBytes);
+        head.copy(this.frame);
+      }
+      const frame = this.frame;
+      const count = chunk.copy(frame, this.bytes, offset);
+      this.bytes += count;
+      offset += count;
+      if (this.bytes < frame.length) return;
+      this.frame = null;
+      this.bytes = 0;
+      this.onFrame({
+        kind: STREAM_KINDS.get(frame.readUInt16LE(4)), seq: frame.readUInt32LE(12), quantum: frame.readUInt32LE(16),
+        inputSeq: Number(frame.readBigUInt64LE(24)), loopId: frame.toString('utf8', STREAM_HEADER_BYTES, STREAM_HEADER_BYTES + frame.readUInt16LE(20)),
+        bytes: new Uint8Array(frame.buffer, frame.byteOffset, frame.length),
+      });
     }
   }
-  fail(why){this.failed=why;this.chunks=[];this.bytes=0;throw new Error('STATE_STREAM_INVALID: '+why);}
+  fail(why) {
+    this.failed = why;
+    this.frame = null;
+    this.bytes = 0;
+    throw new Error('STATE_STREAM_INVALID: ' + why);
+  }
 }
 const REHEARSAL_TIMING_PREFIX = 'RESSECTIONLAB_REHEARSAL_TIMING ';
 const REHEARSAL_TIMING_SCHEMA = 'resectionlab.rehearsal-timing.v1';

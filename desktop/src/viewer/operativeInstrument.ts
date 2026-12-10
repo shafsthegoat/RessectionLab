@@ -20,6 +20,10 @@ export function checkedCusaShaft(tool: SurgicalTool, slot: SurgicalSlot) {
     && working?.part === 'working' && working.radiusMm === 1.5 && working.a.every(v => v === 0) && working.b.every(v => v === 0);
 }
 
+/** Parts of the proximal assembly not drawn in the requested-pose ghost (the accepted instrument draws them). */
+export const GHOST_HIDDEN_FORMS=new Set(['proximal-shank','motor-handpiece','ultrasonic-handpiece','driver-grip','flat-handle','spring-grip',
+  'lever-arm','valve-grip','pencil-grip','angled-neck','finger-loop']);
+
 /** Native local capsules describe the moving limbs, conservative guard and
  * distal shaft. Model the visible metal/insulation inside each capsule. */
 export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:boolean,cusaTube=false):THREE.Group {
@@ -27,8 +31,11 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
   group.name='instrument:'+tool.id;
   group.userData.physicsContactGeometry=true;
   const material=(color:string,metalness:number,roughness:number)=>new THREE.MeshStandardMaterial({
-    color:ghost?'#8ce8d2':color,metalness,roughness,transparent:ghost,opacity:ghost?.38:1,depthWrite:!ghost,
+    color:ghost?'#8ce8d2':color,metalness,roughness,transparent:ghost,opacity:ghost?.2:1,depthWrite:!ghost,
   });
+  // Removal field revision 2 (`cusaTipRevision` 2): the flat-faced CUSA tube, outer radius and bore as declared.
+  const flatTip=(slot as SurgicalSlot&{cusaTip?:{revision:number;outerRadiusMm:number;innerRadiusMm:number}}).cusaTip;
+  const flat=tool.id==='cusa'&&flatTip?.revision===2&&flatTip.outerRadiusMm>flatTip.innerRadiusMm&&flatTip.innerRadiusMm>0?flatTip:undefined;
   const steel=material('#d5dce0',.68,.25), bevel=material('#edf3f4',.62,.18),
     body=material('#75818b',.65,.35), insulation=material('#345c85',.14,.4),
     ceramic=material('#ddc9a6',.25,.39), recessed=material('#263039',.33,.55);
@@ -47,8 +54,28 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
   const suctionOuter=slot.suctionMouthGeometry?.outerRadiusMm??(suction?.radiusMm??0)*.94;
   const suctionInner=slot.suctionMouthGeometry?.innerRadiusMm??suctionOuter*.68;
 
+  if(flat){
+    // A thin-walled titanium tube (satin, brushed along its axis): flat annular face at z = 0, open bore, no ball,
+    // no cap. The engine's exact body is this cylinder from the face back to z = -12 mm, then the shaft capsule
+    // (radius Ro) to -40 mm; drawn as one tube to the shank. No irrigation sleeve: the catalogue declares none.
+    const titanium=material('#b4b8bb',.86,.3), bore=material('#4a4f53',.55,.55), face=material('#d9dcdd',.82,.2);
+    for(const m of [titanium,bore,face])m.side=THREE.DoubleSide;
+    const length=40, ro=flat.outerRadiusMm, ri=flat.innerRadiusMm;
+    const outer=new THREE.Mesh(new THREE.CylinderGeometry(ro,ro,length,48,1,true),titanium);
+    const inner=new THREE.Mesh(new THREE.CylinderGeometry(ri,ri,length,48,1,true),bore);
+    const ring=new THREE.Mesh(new THREE.RingGeometry(ri,ro,48,1),face);
+    for(const mesh of [outer,inner]){mesh.rotation.x=Math.PI/2;mesh.position.z=-length/2;}
+    ring.name='instrument:cusa-flat-face';outer.name='instrument:cusa-flat-tube';inner.name='instrument:cusa-flat-bore';
+    // The bore recedes: a dark aspirate-filled lumen a little behind the face (the lamp does not reach it).
+    const lumen=new THREE.Mesh(new THREE.CircleGeometry(ri*.999,32),material('#1d2124',.2,.8));lumen.position.z=-1.6;
+    lumen.name='instrument:cusa-flat-lumen';
+    for(const mesh of [outer,inner,ring,lumen]){mesh.castShadow=!ghost;mesh.receiveShadow=!ghost;group.add(mesh);}
+    group.userData.cusaFlatTip={outerRadiusMm:ro,innerRadiusMm:ri};
+  }
   for(const [index,segment] of segments.entries()){
     const form=parts[index];
+    // The flat tube above replaces the distal capsules (they are conservative helpers inside the cylinder).
+    if(flat&&(form==='flat-annular-tip'||form==='shaft'))continue;
     const mouth=form==='suction-lumen'?slot.suctionMouthGeometry:undefined;
     const a=new THREE.Vector3(...(mouth?.startMm??segment.a)), b=new THREE.Vector3(...(mouth?.endMm??segment.b));
     const length=a.distanceTo(b),r=segment.radiusMm;
@@ -57,6 +84,9 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
     frame.position.copy(a).add(b).multiplyScalar(.5);
     const direction=length?b.clone().sub(a).normalize():new THREE.Vector3(0,0,1);
     frame.quaternion.setFromUnitVectors(yAxis,direction);group.add(frame);
+    // The requested-pose ghost shows the working part only: a translucent handpiece over the field hid the tissue
+    // (its frame stays, empty, so every contact part keeps its named frame).
+    if(ghost&&GHOST_HIDDEN_FORMS.has(form))continue;
 
     if(form==='finger-loop'){
       const loop=new THREE.Shape();

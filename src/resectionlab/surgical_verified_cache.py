@@ -92,7 +92,10 @@ _MODULES = ('core', 'reference_paths', 'geometry', 'anatomy_geometry', 'surface_
             'surgical_position', 'surgical_world_clock', 'surgical_world_state', 'surgical_rollback_journal',
             'surgical_fluid_hydrostatic', 'surgical_fluid_transient', 'surgical_removal_field',
             'surgical_tissue_mechanics_v3', 'surgical_pial_boundary',
-            'surgical_frazier_contact', 'surgical_passive_contact', 'surgical_cusa_inactive_contact')
+            'surgical_frazier_contact', 'surgical_passive_contact', 'surgical_cusa_inactive_contact',
+            'surgical_tissue_mechanics_v4', 'surgical_mechanics_coupling', 'surgical_embedded_vessels',
+            'surgical_membranes', 'surgical_material_boundary', 'surgical_cusa_flat_tip',
+            'surgical_contact_native', 'build_contact_native', 'build_world_native')
 
 
 def _code_signature(code):
@@ -778,11 +781,18 @@ class VerifiedSurgicalCache:
             blobs.append({'file': name, 'sha256': blob['sha256'], 'stateId': blob['stateId']})
         return blobs
 
-    def remove_partial(self, name):
+    def remove_partial(self, name, *, superseded_by=None):
         """Delete a partial head entry (and its proof) once a longer seal of the same run supersedes it."""
-        summary = self.summaries().get(name, {})
+        summaries = self.summaries()
+        summary = summaries.get(name, {})
         if (summary.get('provenance') or {}).get('provenance') != 'canonical-replay-partial':
             return False
+        if superseded_by is not None:
+            successor = summaries.get(superseded_by, {})
+            count = len(summary['stateIds'])
+            if (summary['stateIds'] != successor.get('stateIds', [])[:count]
+                    or summary['chain'] != successor.get('chain', [])[:count]):
+                return False
         with self._locked():
             shutil.rmtree(self.directory / name, ignore_errors=True)
             (self.directory / f'proof-{name}.json').unlink(missing_ok=True)
@@ -794,6 +804,7 @@ class VerifiedSurgicalCache:
         context = record_context(record)
         chain = None
         removed = []
+        keep = keep or self._entry_name(semantic_digest(record), fingerprint)
         for name, summary in self.summaries().items():
             if (name == keep or 'unreadable' in summary or summary.get('sceneId') != scene_identity
                     or summary.get('contextDigest') != context or summary.get('implementation') != fingerprint
@@ -801,7 +812,8 @@ class VerifiedSurgicalCache:
                 continue
             count = len(summary['stateIds']) - 1
             chain = chain or action_chain(record, context)
-            if count < len(chain) and summary['chain'][count] == chain[count] and self.remove_partial(name):
+            if (count < len(chain) and summary['chain'][count] == chain[count]
+                    and self.remove_partial(name, superseded_by=keep)):
                 removed.append(name)
         return removed
 

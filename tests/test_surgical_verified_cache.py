@@ -215,6 +215,39 @@ def test_opt_in_physics_runtime_replacement_disables_cache_admission(name, funct
     assert implementation_fingerprint() is None
 
 
+def test_fingerprint_binds_live_revision4_code_independently_of_warm_physics_caches(monkeypatch):
+    from resectionlab import surgical_tissue_mechanics_v4 as mechanics, surgical_verified_cache as verified
+    from resectionlab import surgical_material_boundary as boundary, surgical_removal_field as removal
+    from registered_cortex_coupon import registered_cortex
+
+    baseline = verified.implementation_fingerprint()
+    assert baseline is not None
+    components = verified.last_components()
+    for module, function in [('surgical_tissue_mechanics_v4', 'tick'), ('surgical_mechanics_coupling', 'commit'),
+                             ('surgical_embedded_vessels', 'mechanics_block'), ('surgical_membranes', 'mechanics_block'),
+                             ('surgical_material_boundary', 'refine_contacts'), ('surgical_cusa_flat_tip', 'cylinder_gap'),
+                             ('surgical_contact_native', 'cylinder_gap')]:
+        assert f'code:resectionlab.{module}:{function}' in components
+
+    mechanics.surface_green(.496)
+    host, label = registered_cortex()
+    engine = SurgicalEngine(host)
+    declaration = {**removal.default_declaration(removal.REVISION_2), 'materialBoundary': boundary.LAW_2}
+    assert engine.step({'slot': 'right', 'operation': 'configure', 'removalField': declaration})['status'] == 'accepted'
+    boundary.table(engine).info([int(np.flatnonzero(host.labels.ravel() == label)[0])])
+    assert verified.implementation_fingerprint() == baseline
+
+    # An older function body in a long-running process keeps the same module and on-disk source.
+    def older_force(e_star, radius, depth):
+        return e_star * radius * depth
+
+    monkeypatch.setattr(mechanics.hertz_force, '__code__', older_force.__code__)
+    changed = verified.implementation_fingerprint()
+    assert changed is not None and changed != baseline
+    difference = verified.classify_change(components, verified.last_components())
+    assert difference['codeChanged'] == ['code:resectionlab.surgical_tissue_mechanics_v4:hertz_force']
+
+
 def test_fluid_constants_and_reference_selection_bind_the_fingerprint(monkeypatch):
     from resectionlab import reference_paths, surgical_fluid_hydrostatic as fluid
     from resectionlab import surgical_verified_cache as verified
@@ -238,10 +271,10 @@ def test_fluid_constants_and_reference_selection_bind_the_fingerprint(monkeypatc
 
 
 def test_world_reference_mode_and_hex_constants_change_fingerprint(monkeypatch):
-    from resectionlab import reference_paths, surgical_tissue_mechanics_v3 as mechanics
+    from resectionlab import reference_paths, surgical_contact_native as contact, surgical_tissue_mechanics_v3 as mechanics
     from resectionlab import surgical_verified_cache as verified, surgical_world_state as world
 
-    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({contact.REFERENCE}))
     monkeypatch.setattr(world, '_native_selection', (None, None, None, None, None, None))
     assert world.strict_live_identity() == {'mode': 'reference', 'selection': 'unavailable'}
     first = verified.implementation_fingerprint()
@@ -251,7 +284,7 @@ def test_world_reference_mode_and_hex_constants_change_fingerprint(monkeypatch):
             'dependency:scipy.sparse.csgraph._traversal',
             'dependency:scipy.sparse.linalg._dsolve._superlu'} <= before.keys()
 
-    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({world.NATIVE}))
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({world.NATIVE, contact.REFERENCE}))
     assert world.strict_live_identity() == {'mode': 'reference', 'selection': 'explicit'}
     second = verified.implementation_fingerprint()
     assert second is not None and first != second
@@ -266,7 +299,8 @@ def test_world_reference_mode_and_hex_constants_change_fingerprint(monkeypatch):
 
 @pytest.mark.parametrize('has_priority_flood', [False, True])
 def test_world_native_fingerprint_rejects_replacement_after_loading(tmp_path, monkeypatch, has_priority_flood):
-    from resectionlab import build_world_native as recipe, reference_paths, surgical_world_state as world
+    from resectionlab import build_world_native as recipe, reference_paths, surgical_contact_native as contact
+    from resectionlab import surgical_world_state as world
 
     name = 'resectionlab._world_cpp'
     binary = tmp_path / '_world_cpp.test.so'
@@ -292,7 +326,7 @@ def test_world_native_fingerprint_rejects_replacement_after_loading(tmp_path, mo
         monkeypatch.setitem(sys.modules, module_name, module)
         return module
 
-    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({contact.REFERENCE}))
     monkeypatch.setattr(world, '_native_selection', None)
     monkeypatch.delitem(sys.modules, name, raising=False)
     monkeypatch.setattr(world, 'find_spec', lambda unused: None)

@@ -18,12 +18,22 @@ const {execFileSync} = require('node:child_process');
 function installLiveRenderTrace() {
   if (window.liveRenderTrace) return;
   const t = window.liveRenderTrace = {active: false, frames: [], fences: [], gpu: [], publications: [], states: [],
-    loopInputs: [], acks: [], ends: [], deferred: [], inputs: [], stalls: [], loaf: [], timerMs: 4};
+    loopInputs: [], acks: [], ends: [], deferred: [], inputs: [], stalls: [], loaf: [], work: [], appearance: [], timerMs: 4};
+  let appearanceKey = null;
   const on = (type, rows, convert, target = document) => target.addEventListener(type, event => {
     if (t.active) { const row = convert(event.detail, event); if (row) rows.push(row); }
   }, type.startsWith('key') || type.startsWith('pointer') || type === 'wheel' ? true : undefined);
   on('anatomy-frame', t.frames, d => ({serial: d.serial, at: d.at, submittedAt: d.submittedAt, cpuMs: d.cpuMs,
     stateId: d.surgicalStateId, preview: !!d.preview, installMs: d.renderStages?.installMs ?? null, engine: d.engineFrame ?? null}));
+  // Per-state main-thread admission work (attribution of stalls): the accepted-state install of setSurgical, once per
+  // install, and the renderer's own work events (modeled-state admission/install, source scene, field worker results).
+  on('anatomy-frame', t.appearance, d => {
+    const a = d.surgicalAppearance;
+    if (!a || a.startedAt === appearanceKey) return null;
+    appearanceKey = a.startedAt;
+    return {stateId: a.stateId, startedAt: a.startedAt, ms: a.ms, motionMs: a.motionMs, effectMs: a.effectMs, sourceMs: a.sourceMs ?? null};
+  });
+  on('anatomy-work', t.work, d => ({kind: d.kind, startedAt: d.startedAt ?? null, ms: d.ms ?? null, at: performance.now()}));
   on('anatomy-gpu', t.fences, d => ({serial: d.serial, at: performance.now(), completed: !!d.completed, stateId: d.surgicalStateId}));
   on('anatomy-gpu-time', t.gpu, d => ({serial: d.serial, ms: d.milliseconds ?? null, completed: d.completed !== false}));
   on('anatomy-surgical-display', t.publications, d => ({serial: d.frameSerial, stateId: d.surgicalStateId, at: performance.now(), preview: !!d.preview}));

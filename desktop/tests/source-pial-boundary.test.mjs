@@ -125,3 +125,12 @@ test('sparse pia admission over a packet sequence equals the whole-mesh update, 
   scene.dispose();
 });
 const packet0 = packet;
+
+test('the native base64 decoder, when present, admits the same rows as atob', () => {
+  const rows = [[0, 1.5, 2.25, -0.125], [1, 4.125, 5.25, 6.5]], packet1 = updates(rows), expected = sharedPialPositions(packet1, rest, hashes);
+  Uint8Array.fromBase64 = text => new Uint8Array(Buffer.from(text, 'base64'));
+  try {
+    assert.deepEqual([...sharedPialPositions(packet1, rest, hashes)], [...expected]);
+    assert.equal(sharedPialPositions(updates([[2, 0, 0, 0]]), rest, hashes), null);
+  } finally { delete Uint8Array.fromBase64; }
+});

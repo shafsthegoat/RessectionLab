@@ -239,6 +239,8 @@ class SurgicalReplayCache:
             result.history = copy.deepcopy(archive['history'][:start])
             archive['checkpoints'].move_to_end(start)
         self._checkpoint_runtime(result)
+        endpoint = archive['checkpoints'][len(archive['snapshot']['actions'])]
+        stored_surface_green = result._stores_surface_green(endpoint)
         for index, action in enumerate(archive['snapshot']['actions'][start:position], start):
             check()
             if progress is not None:
@@ -247,7 +249,7 @@ class SurgicalReplayCache:
             result._restoring_legacy_guard_partial = (observed.get('status') == 'partial'
                 and str(observed.get('reason', '')).split(':', 1)[0] == 'PROTECTED_STRUCTURE')
             try:
-                outcome = result.step(action, check=check)
+                outcome = result._step_recorded(action, stored_surface_green=stored_surface_green, check=check)
             finally:
                 result.__dict__.pop('_restoring_legacy_guard_partial', None)
             if outcome['status'] == 'rejected':

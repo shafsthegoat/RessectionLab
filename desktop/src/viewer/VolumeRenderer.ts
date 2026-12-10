@@ -24,7 +24,7 @@ import type {SurgicalInteraction} from "../surgical-types";
 import {InteractionSession, InteractionBudget, RefreshBudget, FenceWindow, nextTask, pollSoon} from './interactionBudget';
 import {SliceFrameCache} from './sliceFrameCache';
 import {GpuFrameTimer} from './gpuFrameTimer';
-import {EngineFrameTrace} from './engineFrameTrace';
+import {EngineFrameTrace,type EngineChangeKind} from './engineFrameTrace';
 import {renderAnatomyPng} from './anatomyExport';
 import {geometryBufferBytes,renderTargetBytes} from './renderResourceEstimate';
 import {SurfaceInteractionRenderer} from './surfaceInteractionRenderer';
@@ -138,6 +138,8 @@ const SLICE_PLANES: SlicePlane[] = ["axial", "coronal", "sagittal"];
 const RETIRED_SURFACE_BUDGET_BYTES=256*1024*1024;
 /** Continuous frames continue this long after the last held input or accepted engine state (ms). */
 export const CONTINUOUS_IDLE_MS=750;
+/** Main-thread time per admission-slice task before the rest waits for the next presented frame. */
+export const ADMISSION_SLICE_MS=4;
 const CONTEXT_SURFACES = new Set(['brain', 'head-envelope', 'outer-head-tissue', 'bone', 'skull']);
 
 function matrix(affine: Affine): THREE.Matrix4 {
@@ -2022,6 +2024,7 @@ export class VolumeRenderer {
     this.scene.add(scene.group);
     // The removal-field wall arrives from its worker after the state is admitted: redraw, and re-sync the
     // layers drawn on the cavity floor (pool, wet coat).
+    scene.onMaterialBandError = message => this.onError(message);
     scene.onAsyncChange=()=>{
       if(this.sourceScene!==scene)return;
       this.engineTrace.mark('geometry');
@@ -2138,7 +2141,7 @@ export class VolumeRenderer {
   private surgicalEffectsOutcome: SurgicalInteraction['outcome'];
   private surgicalEffectsPreview = false;
   private surgicalEffects: THREE.Group | null = null;
-  private surgicalAppearanceWork?:{stateId:string;startedAt:number;ms:number;motionMs:number;motionApplied:boolean;effectMs:number};
+  private surgicalAppearanceWork?:{stateId:string;startedAt:number;ms:number;motionMs:number;motionApplied:boolean;effectMs:number;sourceMs:number};
   private planarBladeSurfaceLayers = new Set<string>();
   private planarSource?:ViewerVolume;
   private planarDeclaration?:string;
@@ -2274,7 +2277,7 @@ export class VolumeRenderer {
   private surgicalGhostKey: string | null = null;
   private surgicalPath: THREE.Line | null = null;
   private surgicalPathSource: SurgicalInteraction['path'] | null = null;
-  private readonly displayWork = {surgicalUpdates:0,toolBuilds:0,effectBuilds:0,pathBufferBuilds:0,previewStateInstalls:0,modelWorkerBuilds:0,modelRemeshedLayers:0,modelRemeshedChunks:0,modelCommits:0,ghostOnlyUpdates:0,acceptedPoseUpdates:0,
+  private readonly displayWork = {surgicalUpdates:0,toolBuilds:0,effectBuilds:0,pathBufferBuilds:0,previewStateInstalls:0,modelWorkerBuilds:0,modelRemeshedLayers:0,modelRemeshedChunks:0,modelCommits:0,ghostOnlyUpdates:0,acceptedPoseUpdates:0,admissionSlices:0,
     sourceWorkerBuilds:0,replayWorkerBuilds:0,sourceRemeshedLayers:0,replayRemeshedLayers:0,workerInputCloneBytes:0,workerInputTransferBytes:0,workerResultTransferBytes:0};
   /** Field evidence follows the 3D cutaway; complete tools, ghosts and paths do not. */
   private clipSurgicalFieldEffects(){
@@ -2329,7 +2332,9 @@ export class VolumeRenderer {
     }
     if(incomingView&&!this.sourceScene)this.ensureSourceScene();
     if(this.exposure)this.exposure.setSourceSurfaces(!!this.sourceScene);
+    const sourceStarted=performance.now();
     if(this.sourceScene&&incomingView)this.refreshSourceScene(prepared?.vessels);
+    const sourceMs=performance.now()-sourceStarted;
     const frame=interaction?.recordedFrame,display=interaction?.preview?undefined:interaction?.playbackDisplay;
     const animationKey=frame?JSON.stringify([frame.branchId,frame.position,frame.frameIndex,incomingView?.stateId]):null;
     if(animationKey!==this.surgicalAnimationKey){
@@ -2457,7 +2462,7 @@ export class VolumeRenderer {
     }
     if(!interaction.preview)this.traceEngineState(view,interaction,motionApplied||!!prepared,this.posePacket?.stateId===override?.stateId?override:null);
     this.updateSurgicalGhost(interaction,view,selectiveCusa);
-    if(appearanceChanged||motionApplied)this.surgicalAppearanceWork={stateId:view.stateId,startedAt,ms:performance.now()-startedAt,motionMs,motionApplied,effectMs};
+    if(appearanceChanged||motionApplied)this.surgicalAppearanceWork={stateId:view.stateId,startedAt,ms:performance.now()-startedAt,motionMs,motionApplied,effectMs,sourceMs};
     if(!interaction.preview){this.admitDeferred(view.stateId);if(interaction.practiceHud)this.extendContinuous();}
     this.requestRender();
   }
@@ -2572,7 +2577,35 @@ export class VolumeRenderer {
    * `anatomy-deferred` event per drain with each covered state's pending window. */
   private deferredStates:{stateId:string;acceptedAt:number}[]=[];
   private deferredWaiters:(()=>void)[]=[];
-  get deferredPending(){return !!this.sourceScene?.fieldWallPending||!!this.surgicalFieldResources?.pending;}
+  get deferredPending(){return !!this.sourceScene?.fieldWallPending||!!this.surgicalFieldResources?.pending||!!this.admissionSlices?.size;}
+  /** Main-thread admission slices (RENDER-ADMISSION.md section 3): display work of an accepted state that may follow
+   * its first frame. Each runs in its own task after a presented frame, at most ADMISSION_SLICE_MS of slices per task
+   * (at least one), newest per key (a state admitted meanwhile replaces the older state's slice; never a backlog).
+   * Pending slices keep the state unsettled, so stills and the harness wait for them. `kind` marks the per-frame
+   * engine record of the frame that draws the result. */
+  private admissionSlices?:Map<string,{run:()=>void;kind:EngineChangeKind}>;
+  private admissionSliceTimer:ReturnType<typeof setTimeout>|null=null;
+  scheduleAdmissionSlice(key:string,run:()=>void,kind:EngineChangeKind='geometry'){
+    (this.admissionSlices??=new Map()).delete(key);
+    this.admissionSlices.set(key,{run,kind});
+    this.checkDeferred();
+    this.requestRender();
+  }
+  private queueAdmissionSlices(){
+    if(!this.admissionSlices?.size||this.admissionSliceTimer!==null||this.disposed)return;
+    this.admissionSliceTimer=setTimeout(()=>{this.admissionSliceTimer=null;this.runAdmissionSlices();},0);
+  }
+  private runAdmissionSlices(){
+    const slices=this.admissionSlices;if(!slices?.size||this.disposed)return;
+    const started=performance.now();
+    for(const [key,slice] of slices){
+      slices.delete(key);
+      try{slice.run();}catch(cause){this.onError(`Display admission slice ${key} failed: ${cause instanceof Error?cause.message:String(cause)}`);}
+      this.engineTrace.mark(slice.kind);this.displayWork.admissionSlices++;
+      if(performance.now()-started>=ADMISSION_SLICE_MS)break;
+    }
+    this.requestRender();this.checkDeferred();
+  }
   deferredSettled(){return this.deferredPending?new Promise<void>(resolve=>(this.deferredWaiters??=[]).push(resolve)):Promise.resolve();}
   private admitDeferred(stateId:string){
     this.deferredStates??=[];
@@ -3610,6 +3643,7 @@ export class VolumeRenderer {
     }
     this.renderer.setScissorTest(false);
     this.gpuTimer?.end();
+    this.queueAdmissionSlices();
     this.lastSubmittedSurgicalView=renderedView;
     const interactive=this.interacting,submittedAt=performance.now(),cpuMs=submittedAt-frameStarted,cameraState=this.getCameraState(),renderedTractIds=this.tractObjects?[...this.tractObjects].filter(([,object])=>object.visible&&(object.geometry.getAttribute('position')?.count??0)>0).map(([id])=>id):[];
     if(this.surgicalInteraction?.view){
@@ -3722,6 +3756,7 @@ export class VolumeRenderer {
     cancelAnimationFrame(this.frame);
     cancelAnimationFrame(this.gpuPoll);
     clearTimeout(this.refineTimer);
+    if(this.admissionSliceTimer!==null){clearTimeout(this.admissionSliceTimer);this.admissionSliceTimer=null;}this.admissionSlices?.clear();
     if(this.gpuSync)(this.renderer.getContext() as WebGL2RenderingContext).deleteSync(this.gpuSync);
     this.gpuSync=null;
     this.interaction.dispose();

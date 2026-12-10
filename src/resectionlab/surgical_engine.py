@@ -18,6 +18,7 @@ import os
 import sys
 import itertools
 from array import array
+from collections.abc import Mapping
 from itertools import repeat as _strict_int_repeat
 from operator import is_ as _strict_int_is
 from operator import is_ as _flat_is
@@ -1371,11 +1372,64 @@ class SurgicalEngine:
         self.__dict__.update(initial)
         return self.observe()
 
+    @staticmethod
+    def _stores_surface_green(state):
+        patch = state.get('tissueMechanicsV3') if isinstance(state, Mapping) else None
+        material = patch.get('material') if isinstance(patch, Mapping) else None
+        return isinstance(material, Mapping) and 'surfaceGreen' in material
+
+    @staticmethod
+    def _configures_tissue_v4(action):
+        if not isinstance(action, Mapping) or action.get('operation') != 'configure':
+            return False
+        declaration = action.get('tissueMechanics')
+        return isinstance(declaration, Mapping) and declaration.get('revision') == 4
+
+    def _step_recorded(self, action, *, stored_surface_green=False, check=None):
+        """Replay the short-lived stored-calibration format without altering the recorded action."""
+        if stored_surface_green and self._configures_tissue_v4(action):
+            self._replaying_stored_surface_green = True
+            try:
+                return self.step(action) if check is None else self.step(action, check=check)
+            finally:
+                self.__dict__.pop('_replaying_stored_surface_green', None)
+        return self.step(action) if check is None else self.step(action, check=check)
+
+    def _recorded_surface_green(self, record, *, check=None):
+        """Select between two historical encodings of the same revision-4 configure action.
+
+        A full checkpoint provides a format hint only: replay recomputes the calibration and
+        verifies the whole checkpoint. With just actions and an endpoint digest, a silent
+        trial of the original encoding disambiguates before any observer or cache sees a state.
+        """
+        envelope = record.get('checkpoint')
+        if envelope is not None and not isinstance(envelope, Mapping):
+            raise ValueError('Checkpoint differs from verified replay')
+        checkpoint = envelope.get('state') if envelope is not None else None
+        if checkpoint is not None:
+            return self._stores_surface_green(checkpoint)
+        if not any(self._configures_tissue_v4(action) for action in record['actions']):
+            return False
+        trial = self.fresh()
+        legacy = set(record.get('legacyGuardPartialActions', ()))
+        historical = 'hardConstraintPolicy' not in record
+        for index, action in enumerate(record['actions']):
+            trial._restoring_legacy_guard_partial = historical or index in legacy
+            if check is not None:
+                check()
+            outcome = trial.step(action) if check is None else trial.step(action, check=check)
+            if outcome['status'] == 'rejected':
+                # The authoritative replay will still check the alternate format's admission and endpoint.
+                return True
+        return trial.state_id != record['stateId']
+
     def replay(self, actions):
         result = self.fresh()
         result._restoring_legacy_guard_partial = False
-        for action in actions:
-            if result.step(action)['status'] == 'rejected':
+        stored = self._stores_surface_green(self.state)
+        for index, action in enumerate(actions):
+            stored = stored and index < len(self.actions) and action == self.actions[index]
+            if result._step_recorded(action, stored_surface_green=stored)['status'] == 'rejected':
                 raise ValueError('Replay contains an inadmissible action')
         result.__dict__.pop('_restoring_legacy_guard_partial', None)
         return result
@@ -2781,14 +2835,15 @@ class SurgicalEngine:
         if 'cranialStagesContract' in record:
             options['cranial_stages'] = record['cranialStagesContract']
         result = cls(scene, **options)
-        if on_boundary is not None:
-            on_boundary(result)
         legacy = record.get('legacyGuardPartialActions', [])
         if (type(legacy) is not list or any(type(i) is not int or not 0 <= i < len(record['actions']) for i in legacy)
                 or record.get('hardConstraintPolicy') not in (None, 'atomic-protection-v1')):
             raise ValueError('Invalid saved hard constraint policy')
         legacy = set(legacy)
         historical = 'hardConstraintPolicy' not in record
+        stored = result._recorded_surface_green(record, check=check)
+        if on_boundary is not None:
+            on_boundary(result)
         writer = cache._begin_replay(result, record) if cache is not None else None
         total = len(record['actions'])
         try:
@@ -2800,7 +2855,7 @@ class SurgicalEngine:
                 if check is not None: check()
                 result._restoring_legacy_guard_partial = historical or index in legacy
                 try:
-                    outcome = result.step(action) if check is None else result.step(action, check=check)
+                    outcome = result._step_recorded(action, stored_surface_green=stored, check=check)
                 finally:
                     result.__dict__.pop('_restoring_legacy_guard_partial', None)
                 if outcome['status'] == 'rejected': raise ValueError('Saved action no longer replays')
@@ -2835,13 +2890,13 @@ class SurgicalEngine:
         if type(position) is not int or not 0 <= position <= len(self.actions): raise ValueError('Invalid history position')
         result = self.fresh()
         legacy = self._historical_guard_partials()
+        stored = self._stores_surface_green(self.state)
         for action in self.actions[:position]:
             if progress is not None: progress(len(result.actions), position)
             if check is not None: check()
             result._restoring_legacy_guard_partial = len(result.actions) in legacy
             try:
-                if check is None: result.step(action)
-                else: result.step(action, check=check)
+                result._step_recorded(action, stored_surface_green=stored, check=check)
             finally:
                 result.__dict__.pop('_restoring_legacy_guard_partial', None)
             if len(result.actions)-1 in legacy:

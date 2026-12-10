@@ -4,6 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import * as THREE from 'three';
 import {surgicalToolGeometryKey,surgicalToolMesh,updateSurgicalToolAnimation} from './surgicalGeometry.ts';
+import {GHOST_HIDDEN_FORMS} from './operativeInstrument.ts';
 
 const cwd=fileURLToPath(new URL('../../../',import.meta.url));
 const probe=`
@@ -60,7 +61,9 @@ test('the 21 physical profile meshes of revisions 1-3 and proposed tools fit eve
           }
           vertices+=positions.count;
         });
-        assert(vertices>0);
+        // The requested-pose ghost draws the working part only; the proximal assembly keeps an empty named frame.
+        if(ghost&&GHOST_HIDDEN_FORMS.has(tool.physicalProfile.parts[i]))assert.equal(vertices,0);
+        else assert(vertices>0);
       }
     }
   }

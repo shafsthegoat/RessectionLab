@@ -521,11 +521,13 @@ def replay_segment(engine, record, start, end, on_step):
     """
     legacy = set(record.get('legacyGuardPartialActions', []))
     historical = 'hardConstraintPolicy' not in record
+    stored = (any(engine._configures_tissue_v4(a) for a in record['actions'][start:end])
+              and engine._recorded_surface_green(record))
     for index in range(start, end):
         action = record['actions'][index]
         engine._restoring_legacy_guard_partial = historical or index in legacy
         try:
-            outcome = engine.step(action)
+            outcome = engine._step_recorded(action, stored_surface_green=stored)
         finally:
             engine.__dict__.pop('_restoring_legacy_guard_partial', None)
         if outcome['status'] == 'rejected':
@@ -773,7 +775,7 @@ def _seal_head(cache, writer, engine, record, position, state_id, fingerprint, c
         return
     previous = sealed['entry'] or sealed['previous']
     if previous and previous != destination.name:
-        cache.remove_partial(previous)
+        cache.remove_partial(previous, superseded_by=destination.name)
     sealed.update(entry=destination.name, position=position, previous=None)
 
 
@@ -787,6 +789,9 @@ def _plan_sources(cache, record, expected, scene_id, fingerprint, snapshots, sta
     context = vc.record_context(record)
     chain = vc.action_chain(record, context)
     count = len(record['actions'])
+    from .surgical_engine import SurgicalEngine
+    first_v4 = next((p for p, action in enumerate(record['actions'], 1)
+                     if SurgicalEngine._configures_tissue_v4(action)), count + 1)
 
     def rank(source):
         # Prefer sources that hold exact history rows: entries, then snapshots holding every row.
@@ -809,6 +814,16 @@ def _plan_sources(cache, record, expected, scene_id, fingerprint, snapshots, sta
         agree = 0
         while agree < held and summary['chain'][agree + 1] == chain[agree + 1]:
             agree += 1
+        if agree >= first_v4:
+            # Identical untagged revision-4 action chains exist with and without a
+            # stored calibration. Resume only up to a confirmed boundary after the
+            # declaration, or the shared predecessor when no witness matches.
+            last_witness = first_v4 - 1
+            for position in sorted(p for p in expected if first_v4 <= p <= agree):
+                if summary['stateIds'][position] != expected[position]:
+                    break
+                last_witness = position
+            agree = last_witness
         if agree == 0:
             continue
         if summary.get('implementation') == fingerprint:

@@ -169,6 +169,18 @@ class SurgicalFrameCache:
     def collector(self, admission):
         return ObservedFrameCollector(self, admission)
 
+    @staticmethod
+    def _step_observed(observed, action, current, snapshot, replay_cache, check):
+        stored_surface_green = False
+        if observed._configures_tissue_v4(action):
+            # The endpoint has already been admitted. A portable action-only snapshot
+            # can use the replay cache's endpoint to recover the same state encoding.
+            checkpoint = snapshot.get('checkpoint')
+            state = (checkpoint['state'] if checkpoint is not None else
+                     replay_cache.seek(current, snapshot, len(snapshot['actions']), check=check).state)
+            stored_surface_green = observed._stores_surface_green(state)
+        return observed._step_recorded(action, stored_surface_green=stored_surface_green, check=check)
+
     def _persistent_result(self, admission, item, index, *, display_only):
         result = admission.shell.clone()
         result.state = self.store.state(item, index)
@@ -245,7 +257,7 @@ class SurgicalFrameCache:
             action = thaw_json(admission.snapshot['actions'][position])
             try:
                 collector.begin(observed, action)
-                outcome = observed.step(action, check=check)
+                outcome = self._step_observed(observed, action, current, snapshot, replay_cache, check)
                 collector.end(observed, action, outcome)
             except BaseException:
                 collector.abort(); raise
@@ -358,7 +370,7 @@ class SurgicalFrameCache:
             observed._last_effective_activation = None
             observed._next_frame_time = baseline.state['elapsedSeconds'] + .2
             observed._capture('action_start', {hand:bool(slot['active']) for hand,slot in baseline.state['slots'].items()})
-            outcome = observed.step(snapshot['actions'][position], check=check)
+            outcome = self._step_observed(observed, snapshot['actions'][position], current, snapshot, replay_cache, check)
             if outcome['status'] == 'rejected' or observed.state_id != history[position]['stateAfter']:
                 raise ValueError('Observed microstep endpoint differs from verified replay')
             receipt_fields = ('status', 'reason', 'reasonCode', 'completedFraction', 'events', 'deltas')

@@ -96,6 +96,22 @@ def test_reference_selection_and_domain(monkeypatch):
         assert native.strict_live_identity()['mode'] == 'native'
 
 
+@needs_build
+def test_verification_binds_each_loaded_contact_entry_point(monkeypatch):
+    from resectionlab import surgical_verified_cache as verified
+
+    kernel = native.module()
+    baseline = verified.implementation_fingerprint()
+    assert baseline is not None
+    for name in ('cylinder_gap', 'swept_gap', 'contact_march'):
+        with monkeypatch.context() as changed:
+            changed.setattr(kernel, name, lambda *args: None)
+            assert native._kernel(name) is not getattr(kernel, name)
+            assert verified.implementation_fingerprint() is None
+            assert 'entry point changed since load' in verified._last_unavailable
+    assert verified.implementation_fingerprint() == baseline
+
+
 def test_numpy_order_assumptions():
     """The kernels assume this NumPy's ``(n,3) @ (3,)`` and 3-term row sums are left-to-right, unfused."""
     rng = np.random.default_rng(4)

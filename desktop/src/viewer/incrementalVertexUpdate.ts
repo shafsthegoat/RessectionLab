@@ -54,9 +54,10 @@ function addRuns(attribute: THREE.BufferAttribute, runs: Array<[number, number]>
  * update the normals of the affected faces. Returns the changed and renormalised vertex counts, or null when the
  * inputs do not match (the caller then does the full update). */
 export function applyMovedVertices(geometry: THREE.BufferGeometry, next: Float32Array, candidates: Iterable<number> | null,
-  adjacency: VertexAdjacency) {
+  adjacency: VertexAdjacency, triangles?: Uint32Array) {
   const position = geometry.getAttribute('position') as THREE.BufferAttribute, normal = geometry.getAttribute('normal') as THREE.BufferAttribute;
-  const indices = geometry.index?.array;
+  // `triangles`: the faces the normals come from when the drawn index differs (hidden faces collapsed).
+  const indices = triangles ?? geometry.index?.array;
   if (!(position.array instanceof Float32Array) || !(normal.array instanceof Float32Array) || !(indices instanceof Uint32Array) ||
     position.array.length !== next.length || normal.array.length !== next.length) return null;
   const points = position.array, normals = normal.array, changed: number[] = [];
@@ -92,6 +93,24 @@ export function applyMovedVertices(geometry: THREE.BufferGeometry, next: Float32
   addRuns(position, updateRuns(changed));
   addRuns(normal, updateRuns(vertices));
   return {changed: changed.length, renormalised: vertices.length, changedVertices: changed};
+}
+
+/** Move a resident target (rest plus the moved rows of a packet) from the previous packet's moved vertices
+ * (`previous`, ascending) to the current one's (`indices`, ascending, rows in `positions`), in one merge of the two
+ * lists. Returns the vertices whose target position changed, ascending: the candidates for `applyMovedVertices`. */
+export function updatePialTarget(target: Float32Array, rest: Float32Array, previous: Uint32Array, indices: Uint32Array,
+  positions: Float32Array): Uint32Array {
+  const changed = new Uint32Array(previous.length + indices.length);
+  let n = 0, i = 0, j = 0;
+  while (i < previous.length || j < indices.length) {
+    const a = i < previous.length ? previous[i] : 0xffffffff, b = j < indices.length ? indices[j] : 0xffffffff;
+    const k = 3 * Math.min(a, b);
+    let x: number, y: number, z: number;
+    if (a < b) { x = rest[k]; y = rest[k + 1]; z = rest[k + 2]; i++; }
+    else { x = positions[3 * j]; y = positions[3 * j + 1]; z = positions[3 * j + 2]; if (a === b) i++; j++; }
+    if (target[k] !== x || target[k + 1] !== y || target[k + 2] !== z) { target[k] = x; target[k + 1] = y; target[k + 2] = z; changed[n++] = k / 3; }
+  }
+  return changed.subarray(0, n);
 }
 
 /** Keep a bounding box and sphere that contain the moved vertices (conservative; culling and pick early-outs only). */

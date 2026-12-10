@@ -84,9 +84,11 @@ def _check(engine, position, expected):
     return want is not None
 
 
-def _step(engine, action, historical, index, legacy):
+def _step(engine, action, historical, index, legacy, *, record=None):
     engine._restoring_legacy_guard_partial = historical or index in legacy
     try:
+        if record is not None and engine._configures_tissue_v4(action):
+            return engine._step_recorded(action, stored_surface_green=engine._recorded_surface_green(record))
         return engine.step(action)
     finally:
         engine.__dict__.pop('_restoring_legacy_guard_partial', None)
@@ -98,7 +100,7 @@ def start_from_source(scene, record, start, expected, progress=None):
     _check(engine, 0, expected)
     legacy, historical = set(record.get('legacyGuardPartialActions', [])), 'hardConstraintPolicy' not in record
     for index, action in enumerate(record['actions'][:start]):
-        outcome = _step(engine, action, historical, index, legacy)
+        outcome = _step(engine, action, historical, index, legacy, record=record)
         if outcome['status'] == 'rejected':
             raise Mismatch(f'recorded action {index + 1} was refused: {outcome.get("reason")}')
         _check(engine, index + 1, expected)
@@ -156,7 +158,7 @@ def run_segment(engine, record, start, count, expected, *, profiler=None, labels
         if profiler is not None:
             profiler.enable()
         begin = perf_counter()
-        outcome = _step(engine, action, historical, index, legacy)
+        outcome = _step(engine, action, historical, index, legacy, record=record)
         wall = perf_counter() - begin
         if profiler is not None:
             profiler.disable()

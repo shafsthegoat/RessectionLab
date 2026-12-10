@@ -58,6 +58,22 @@ export class PialDepthIndex {
     },
   };
 
+  /** The registered triangle nearest to a point within `reach` (its id and the barycentric weights of the closest
+   * point), or null. The material band carries its pial part by these weights (`materialBoundaryDisplay.ts`). */
+  nearestFace(x: number, y: number, z: number, reach: number): {face: number; bary: [number, number, number]} | null {
+    this.point.set(x, y, z);
+    const hit = this.tree.closestPointToPoint(this.point, {point: new Vector3(), distance: 0, faceIndex: -1}, 0, reach);
+    if (!hit) return null;
+    const t = this.triangles, f = hit.faceIndex, geometry = this.tree.geometry.getAttribute('position');
+    const a = new Vector3().fromBufferAttribute(geometry, t[3 * f]), b = new Vector3().fromBufferAttribute(geometry, t[3 * f + 1]),
+      c = new Vector3().fromBufferAttribute(geometry, t[3 * f + 2]);
+    const v0 = b.sub(a), v1 = c.sub(a), v2 = hit.point.clone().sub(a);
+    const d00 = v0.dot(v0), d01 = v0.dot(v1), d11 = v1.dot(v1), d20 = v2.dot(v0), d21 = v2.dot(v1), den = d00 * d11 - d01 * d01;
+    if (Math.abs(den) < 1e-20) return {face: f, bary: [1, 0, 0]};
+    const v = (d11 * d20 - d01 * d21) / den, w = (d00 * d21 - d01 * d20) / den;
+    return {face: f, bary: [1 - v - w, v, w]};
+  }
+
   depth(x: number, y: number, z: number, reach: number): number | null {
     const reach2 = reach * reach;
     this.point.set(x, y, z);

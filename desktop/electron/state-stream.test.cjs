@@ -26,6 +26,37 @@ test('frames split at every byte boundary are cut out whole and in order',()=>{
   }
 });
 
+test('fragmented 4 MiB FIELD frames have linear copy cost and own their bytes', t => {
+  const input = frame(2, 'live-cut', 3, 4, 5, Buffer.alloc(4 * 1024 * 1024, 0xab));
+  const received = [];
+  const reader = new StreamFrameReader(value => received.push(value));
+  let copied = 0;
+  const copy = Buffer.prototype.copy;
+  const concat = Buffer.concat;
+  t.mock.method(Buffer.prototype, 'copy', function (...args) {
+    const count = copy.apply(this, args);
+    copied += count;
+    return count;
+  });
+  t.mock.method(Buffer, 'concat', function (...args) {
+    const result = concat.apply(this, args);
+    copied += result.length;
+    return result;
+  });
+  const chunkBytes = 64 * 1024;
+  for (let offset = 0; offset < input.length; offset += chunkBytes) {
+    reader.push(input.subarray(offset, offset + chunkBytes));
+    assert.ok(copied <= 2 * input.length, `copied ${copied} bytes for ${input.length} input bytes`);
+  }
+  t.mock.restoreAll();
+  assert.equal(received.length, 1);
+  const bytes = received[0].bytes;
+  assert.deepEqual(bytes, new Uint8Array(input));
+  assert.equal(bytes.buffer.byteLength, bytes.byteLength);
+  input.fill(0);
+  assert.equal(bytes.at(-1), 0xab);
+});
+
 test('a bad magic, kind or size ends the stream before any payload is forwarded',()=>{
   for(const mutate of [b=>b.write('XXXX',0,'latin1'),b=>b.writeUInt16LE(9,4),b=>b.writeUInt32LE(65*1024*1024,8),b=>b.writeUInt16LE(200,20)]){
     const bad=frame(1,'surgical-a',1,0,1,Buffer.alloc(8));mutate(bad);

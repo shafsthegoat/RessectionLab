@@ -42,22 +42,27 @@ export function sharedPialMoves(packet: SourcePialBoundaryView, rest: Float32Arr
   if (packet.schema !== 'resectionlab.source-pial-boundary.v1' || !digests || packet.positionsSha256 !== digests.positions ||
     packet.trianglesSha256 !== digests.triangles || packet.ownersSha256 !== digests.ownerCells ||
     typeof packet.positionsByVertexLE !== 'string' || packet.positionsByVertexLE.length > 4 * Math.ceil(16 * rest.length / 9)) return null;
-  let raw: string;
-  try { raw = atob(packet.positionsByVertexLE); } catch { return null; }
-  if (raw.length % 16) return null;
-  const bytes = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-  const data = new DataView(bytes.buffer), count = raw.length / 16;
+  // Uint8Array.fromBase64 (Chromium 140+) decodes natively; atob plus a character loop elsewhere (Node tests).
+  const fromBase64 = (Uint8Array as unknown as {fromBase64?: (text: string) => Uint8Array}).fromBase64;
+  let bytes: Uint8Array;
+  try {
+    if (fromBase64) bytes = fromBase64(packet.positionsByVertexLE);
+    else {
+      const raw = atob(packet.positionsByVertexLE);
+      bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    }
+  } catch { return null; }
+  if (bytes.length % 16) return null;
+  const count = bytes.length / 16, data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const indices = new Uint32Array(count), positions = new Float32Array(3 * count);
   let last = -1;
   for (let row = 0, offset = 0; row < count; row++, offset += 16) {
     const index = data.getUint32(offset, true);
     if (index <= last || 3 * index >= rest.length) return null;
-    for (let axis = 0; axis < 3; axis++) {
-      const value = data.getFloat32(offset + 4 + axis * 4, true);
-      if (!Number.isFinite(value)) return null;
-      positions[3 * row + axis] = value;
-    }
+    const x = data.getFloat32(offset + 4, true), y = data.getFloat32(offset + 8, true), z = data.getFloat32(offset + 12, true);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
+    positions[3 * row] = x; positions[3 * row + 1] = y; positions[3 * row + 2] = z;
     indices[row] = last = index;
   }
   return {indices, positions};

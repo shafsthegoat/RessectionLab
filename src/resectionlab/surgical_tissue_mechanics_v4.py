@@ -203,10 +203,13 @@ def configure(engine, payload):
     engine.state[FIELD] = initial_state(payload, origin, blocks)
     if upgrade is not None:
         engine.state[FIELD]['upgradedFrom'] = upgrade
-    # The tip-contact calibration depends only on the Poisson ratio; keep it in the state so that
-    # no live tick (nor the first tick after reopening) has to compute it.
-    distances, values = surface_green(engine.state[FIELD]['material']['poissonRatio'])
-    engine.state[FIELD]['material']['surfaceGreen'] = [distances.tolist(), values.tolist()]
+    # Warm the derived calibration before the first tick. Original revision-4 declarations
+    # predate surfaceGreen in the hashed material. The later revision-3 upgrade always
+    # stored it, as did standalone declarations in recordings from that same build.
+    material = engine.state[FIELD]['material']
+    distances, values = surface_green(material['poissonRatio'])
+    if upgrade is not None or engine.__dict__.get('_replaying_stored_surface_green', False):
+        material['surfaceGreen'] = [distances.tolist(), values.tolist()]
     model, data = build(engine)
     if not len(model.elements):
         raise ValueError('TISSUE_MECHANICS_DOMAIN_HAS_NO_RETAINED_TISSUE')
@@ -301,9 +304,6 @@ def build(engine):
     holes = (() if field is None else tuple(sorted((int(c), tuple(words)) for c, words in field['cells'].items()
                                                  if int(c) in offsets and int(c) not in omitted)))
     law = engine.state[FIELD]['material']
-    if 'surfaceGreen' in law:
-        _surface_green_cache.setdefault(round(float(law['poissonRatio']), 9),
-                                        (np.asarray(law['surfaceGreen'][0], float), np.asarray(law['surfaceGreen'][1], float)))
     key = (omitted, cuts, n, holes, json.dumps(law, sort_keys=True), host_cells)
     previous = engine.__dict__.get('_tissue_v4_model')
     if previous is not None and previous[0] is box and previous[1] == key:
@@ -579,7 +579,7 @@ def surface_green(nu):
     normal point load. Computed once per Poisson ratio on a 16 x 16 x 8 block
     with the revision-4 far-field support, by a direct sparse solve.
     """
-    key = round(float(nu), 9)
+    key = float(nu)
     cached = _surface_green_cache.get(key)
     if cached is not None:
         return cached
@@ -603,9 +603,9 @@ def surface_green(nu):
     return result
 
 
-def mesh_compliance(nu, mu, spacing, node_positions, node_weights):
+def mesh_compliance(nu, mu, spacing, node_positions, node_weights, *, calibration=None):
     """FE half-space compliance (mm/N) of a normal load spread over nodes with ``node_weights``."""
-    distances, values = surface_green(nu)
+    distances, values = surface_green(nu) if calibration is None else calibration
     positions = np.asarray(node_positions, float)
     w = np.asarray(node_weights, float)
     d = np.linalg.norm(positions[:, None] - positions[None], axis=2) / spacing

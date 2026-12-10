@@ -51,7 +51,7 @@ def main(argv=None):
                 debrief.begin_action()
             t = perf_counter()
             try:
-                outcome = _step(engine, record['actions'][index], historical, index, legacy)
+                outcome = _step(engine, record['actions'][index], historical, index, legacy, record=record)
             finally:
                 row = debrief.end_action() if debrief is not None else None
             position = index + 1

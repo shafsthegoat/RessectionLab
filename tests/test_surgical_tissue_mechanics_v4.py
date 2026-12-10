@@ -242,6 +242,63 @@ def test_suction_grip_draw_release_is_supported_not_clamped_and_replays():
     assert not engine.state['holds']
 
 
+@pytest.mark.parametrize('calibrated, recorded_id', [
+    (False, 'sha256:6efb1c6ea0ffdb5e8a907ba9c84e1104ce8b23c188185b483a5d73afb231ce6a'),  # 53997934
+    (True, 'sha256:c38fb0258d6654b0bc5cf93f0c137acfd285233a166016d660379436d2ca25d3'),   # 4fb26e0b
+])
+def test_standalone_revision4_replays_both_recorded_calibration_formats(calibrated, recorded_id):
+    engine = SurgicalEngine(scene())
+    assert declare4(engine)['status'] == 'accepted'
+    assert 'surfaceGreen' not in engine.state[hex4.FIELD]['material']
+    record = engine.snapshot()
+    record['stateId'] = record['checkpoint']['stateId'] = recorded_id
+    if calibrated:
+        record['checkpoint']['state'][hex4.FIELD]['material']['surfaceGreen'] = [
+            a.tolist() for a in hex4.surface_green(.495)]
+    for saved in (record, {k: v for k, v in record.items() if k != 'checkpoint'}):
+        observed = []
+        restored = SurgicalEngine.restore(engine.scene, saved, on_boundary=lambda e: observed.append(e.state_id))
+        assert observed == [engine.fresh().state_id, recorded_id]
+        assert restored.branch(1).state_id == restored.replay(restored.actions).state_id == recorded_id
+    if calibrated:
+        record['checkpoint']['state'][hex4.FIELD]['material']['surfaceGreen'][1][0] += .1
+        with pytest.raises(ValueError, match='Checkpoint differs'):
+            SurgicalEngine.restore(engine.scene, record)
+
+
+def test_surface_calibration_uses_the_exact_declared_poisson_ratio(monkeypatch):
+    monkeypatch.setattr(hex4, '_surface_green_cache', {})
+    a, b = .4950000001, .4950000002
+    cold = hex4.surface_green(a)[1].copy()
+    hex4._surface_green_cache.clear()
+    nearby = hex4.surface_green(b)[1]
+    assert not np.array_equal(nearby, cold)
+    assert np.array_equal(hex4.surface_green(a)[1], cold)
+
+
+def test_bounded_action_only_prefix_distinguishes_standalone_setup_from_upgrade():
+    from resectionlab.surgical_prefix_replay import SurgicalPrefixReplay
+
+    for upgrade in (False, True):
+        engine = SurgicalEngine(scene())
+        if upgrade:
+            _run(engine, [{'slot': 'left', 'operation': 'configure', 'clockRevision': 1,
+                           'steppingRevision': 2, 'worldClockHz': 20,
+                           'tissueMechanics': hex3.default_declaration([14., 14., 8.], half_width_mm=4.)},
+                          {'slot': 'left', 'operation': 'configure',
+                           'tissueMechanics': hex4.default_declaration([14., 14., 8.], half_width_mm=4.)}])
+        else:
+            assert declare4(engine)['status'] == 'accepted'
+        record = engine.snapshot()
+        record.pop('checkpoint')
+        read = SurgicalPrefixReplay(engine.scene, record).seek(len(record['actions']))
+        if upgrade:
+            assert read['position'] == 2 and read['view']['stateId'] == record['stateId']
+        else:
+            assert read['position'] == 0
+            assert 'endpoint checkpoint' in read['verification']['failure']['reason']
+
+
 def test_revision4_replaces_a_resting_revision3_patch_only_at_rest():
     engine = SurgicalEngine(scene())
     assert engine.step({'slot': 'left', 'operation': 'configure', 'clockRevision': 1, 'steppingRevision': 2,

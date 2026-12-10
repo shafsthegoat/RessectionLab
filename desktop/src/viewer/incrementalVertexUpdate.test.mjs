@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import {applyMovedVertices, containMovedVertices, updateRuns, vertexFaceAdjacency} from './incrementalVertexUpdate.ts';
+import {applyMovedVertices, containMovedVertices, updatePialTarget, updateRuns, vertexFaceAdjacency} from './incrementalVertexUpdate.ts';
 import {updateIndexedVertexNormals} from './surfaceNormals.ts';
 
 function grid(n) {
@@ -48,4 +48,15 @@ test('moved vertices update positions and normals bit-identically to the full re
 test('update runs merge short gaps and collapse when there are too many', () => {
   assert.deepEqual(updateRuns([1, 2, 3, 10, 100], 8), [[1, 11], [100, 101]]);
   assert.deepEqual(updateRuns([0, 100, 200, 300], 8, 2), [[0, 301]]);
+});
+
+test('the resident pia target follows packets by one merge and reports exactly the vertices it changed', () => {
+  const rest = Float32Array.from({length: 30}, (_, i) => i / 4), target = rest.slice();
+  const step = (previous, indices, rows) => updatePialTarget(target, rest, Uint32Array.from(previous), Uint32Array.from(indices), Float32Array.from(rows.flat()));
+  assert.deepEqual([...step([], [2, 5], [[9, 9, 9], [8, 8, 8]])], [2, 5]);
+  assert.deepEqual([...target.subarray(6, 9)], [9, 9, 9]);
+  assert.deepEqual([...step([2, 5], [5, 7], [[8, 8, 8], [7, 7, 7]])], [2, 7], 'vertex 2 returns to rest; 5 is unchanged');
+  assert.deepEqual([...target.subarray(6, 9)], [...rest.subarray(6, 9)]);
+  assert.deepEqual([...step([5, 7], [], [])], [5, 7]);
+  assert.deepEqual([...target], [...rest]);
 });

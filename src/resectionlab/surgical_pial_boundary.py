@@ -478,15 +478,16 @@ def _single_transport(engine, surface, base):
     """
     from . import surgical_tissue_mechanics_v3 as mechanics
     from . import surgical_material_boundary as boundary
-    from .surgical_removal_field import state as removal_state
     transport = mechanics.cut_transport(engine)
     if transport is None or not len(transport.owner_ids):
         return base
-    field = removal_state(engine)
-    key = (base, transport, len(engine.state['removed']), field['removedSubSamples'])
+    table = boundary.table(engine)
+    removed_ids = tuple(engine.state['removed'])
     cached = engine.__dict__.get('_source_pial_single_transport')
-    if cached is not None and all(a is b or a == b for a, b in zip(cached[0], key)):
-        return cached[1]
+    # Projection and transport contain arrays and are replaced when their geometry changes.
+    if (cached is not None and cached[0] is base and cached[1] is transport
+            and cached[2] is table and cached[3] == removed_ids):
+        return cached[4]
     xyz, ijk, changed, bound = base.materialize(surface) if isinstance(base, _PackedMotion) else base
     shape = np.asarray(engine.scene.shape)
     owners = np.asarray(transport.owner_ids, dtype=np.int64)
@@ -497,8 +498,8 @@ def _single_transport(engine, surface, base):
     if not len(rows):
         result = base
     else:
-        removed = set(engine.state['removed'])
-        status, masks, _ = boundary.table(engine).info(owners.tolist())
+        removed = set(removed_ids)
+        _, masks, _ = table.info(owners.tolist())
         retained = {int(c) for c, alive in zip(owners.tolist(), masks.any(axis=1).tolist())
                     if alive and int(c) not in removed}
         steps = np.array([[i, j, k] for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1)])
@@ -534,7 +535,7 @@ def _single_transport(engine, surface, base):
             changed = changed[np.any(ijk[changed] != surface.ijk[changed], axis=1)]
             bound = float(np.linalg.norm(xyz[changed] - surface.rest[changed], axis=1).max(initial=0.))
             result = xyz, ijk, changed, bound
-    engine._source_pial_single_transport = key, result
+    engine._source_pial_single_transport = base, transport, table, removed_ids, result
     return result
 
 

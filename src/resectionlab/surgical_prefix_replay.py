@@ -1160,7 +1160,16 @@ class SurgicalPrefixReplay:
                 stage.begin(engine)
                 engine._stage = stage
                 action = thaw_json(self._snapshot['actions'][index])
-                outcome = engine.step(action, check=action_check)
+                stored_surface_green = False
+                if engine._configures_tissue_v4(action) and engine.state.get('tissueMechanicsV3') is None:
+                    # The two published state encodings used the same action. This bounded
+                    # cursor cannot replay ahead to choose one from the final digest.
+                    checkpoint = self._snapshot.get('checkpoint')
+                    if not isinstance(checkpoint, Mapping) or not isinstance(checkpoint.get('state'), Mapping):
+                        raise ValueError('Revision-4 prefix needs an endpoint checkpoint to distinguish '
+                                         'its recorded calibration format. Use full replay for an action-only archive.')
+                    stored_surface_green = engine._stores_surface_green(checkpoint['state'])
+                outcome = engine._step_recorded(action, stored_surface_green=stored_surface_green, check=action_check)
                 if outcome['status'] not in ('accepted', 'partial'):
                     raise ValueError('Saved action rejected: ' + str(outcome.get('reason')))
                 if (len(engine.actions) != index + 1 or engine.actions[-1] != action

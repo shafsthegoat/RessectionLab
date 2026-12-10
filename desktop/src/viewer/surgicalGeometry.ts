@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import {annularInstrumentShell,checkedCusaShaft,operativeInstrument} from './operativeInstrument.ts';
 import type {SurgicalTool,SurgicalSlot} from '../surgical-types';
+function cusaTipKey(slot:SurgicalSlot){
+  const tip=(slot as SurgicalSlot&{cusaTip?:{revision?:number;outerRadiusMm?:number;innerRadiusMm?:number}}).cusaTip;
+  return tip?[['cusaTip',tip.revision,tip.outerRadiusMm,tip.innerRadiusMm]]:[];
+}
 /** Only the parameters consumed by this display geometry belong in its key.
  * Position, orientation and activation are updated without allocating meshes. */
 export function surgicalToolGeometryKey(tool:SurgicalTool,slot:SurgicalSlot,ghost=false,selectiveCusa=false):string {
@@ -11,6 +15,8 @@ export function surgicalToolGeometryKey(tool:SurgicalTool,slot:SurgicalSlot,ghos
   return JSON.stringify([tool.id,tool.radiusMm,tool.shaftRadiusMm,tool.workingLengthMm,
     slot.parameters.radiusMm??tool.radiusMm,slot.parameters.jawOpeningMm??2,slot.parameters.depthMm??2,slot.contactGeometry,
     tool.physicalProfile,ghost,...(slot.suctionMouthGeometry?[slot.suctionMouthGeometry]:[]),
+    // The flat CUSA tube's drawn radii (its stand-off and suction draw are settings, not geometry).
+    ...(cusaTipKey(slot)),
     ...(selectiveCusa&&checkedCusaShaft(tool,slot)?['cusa-v4-shaft-bore']:[])]);
 }
 export function updateSurgicalToolMesh(group:THREE.Group,slot:SurgicalSlot,ghost=false):void {

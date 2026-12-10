@@ -183,6 +183,42 @@ def test_pial_vertices_and_material_move_by_one_transport(coupon, monkeypatch):
     assert len(pial._motion_result(plain, surface)[2]) == 0
 
 
+def test_pial_transport_cache_tracks_projection_transport_and_removed_owners(coupon, monkeypatch):
+    from resectionlab import surgical_pial_boundary as pial
+    from resectionlab import surgical_tissue_mechanics_v3 as mechanics
+
+    scene, _ = coupon
+    engine = declared(scene)
+    surface = pial._surface(scene)
+    owner = int(surface.owners[0])
+    engine.state['removed'] = [int(surface.owners[1])]
+    transport = _UniformTransport(scene, [owner], [.1, 0., 0.])
+    monkeypatch.setattr(mechanics, 'cut_transport', lambda _: transport)
+    base = (surface.rest, surface.ijk, np.empty(0, dtype=int), 0.)
+
+    def project():
+        return pial._single_transport(engine, surface, base)
+
+    first = project()
+    assert project() is first
+    assert first[2].tolist() == [0]
+
+    # A new base can have new array buffers even after motion with the same coordinates.
+    base = (surface.rest.copy(), surface.ijk.copy(), np.empty(0, dtype=int), 0.)
+    second = project()
+    assert second is not first and project() is second
+    np.testing.assert_array_equal(second[0], first[0])
+
+    transport = _UniformTransport(scene, [owner], [0., .2, 0.])
+    moved = project()
+    np.testing.assert_allclose(moved[0][0] - surface.rest[0], transport.offset, atol=1e-5)
+    assert project() is moved
+
+    # Rollback or branching can replace an owner without changing the removal count.
+    engine.state['removed'][0] = owner
+    assert project() is base
+
+
 def test_material_fraction_query_is_additive(coupon):
     from resectionlab.surgical_occupancy import material_fraction
     scene, label = coupon

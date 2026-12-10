@@ -1,0 +1,163 @@
+/** Main-thread display of the material-boundary cut (`materialBoundarySurface.ts`).
+ *
+ * - `materialWallGeometry`: the cut wall with its weld strip. Rest positions plus the cut-wall transport attributes
+ *   and the cavity wall's per-vertex inputs. A lattice vertex is carried as the engine carries the material: each of
+ *   its (at most four) lattice nodes by the Hex8 element of the node's own cell (`cutBoundaryTransportV1`), the
+ *   vertex at the same combination of the nodes' current positions. A weld vertex on the pia is carried by the
+ *   registered pia's own displacement at its barycentric point, so the strip meets the patch in every pose.
+ * - `posePialPatch`: the clipped pial patch, every attribute of the drawn pial mesh interpolated at the patch's
+ *   barycentric points (positions from the CURRENT pia, so the patch lies on the drawn pia exactly).
+ * - `hidePialTriangles`: the replaced source triangles collapsed in the drawn pial index, by sub-range; the
+ *   pristine index stays the one the normals are computed from. */
+import * as THREE from 'three';
+import {CUT_WALL_MOTION, CUT_WALL_NORMAL, type CutBoundaryTransport} from './cutBoundaryTransport.ts';
+import {sampleBrainShiftGrid, type BrainShiftGrid} from './brainShiftField.ts';
+import {updateRuns} from './incrementalVertexUpdate.ts';
+import type {MaterialBandResult} from './materialBoundaryCore.ts';
+
+export interface PialSource {
+  /** The drawn pial geometry (current `position` and `normal`, rest `sourcePialVoxel` where shared). */
+  geometry: THREE.BufferGeometry;
+  /** Pristine source triangles. */
+  triangles: Uint32Array;
+}
+
+const restPositions = (pial: PialSource) =>
+  ((pial.geometry.getAttribute('sourcePialVoxel') ?? pial.geometry.getAttribute('position')) as THREE.BufferAttribute).array as ArrayLike<number>;
+
+/** The wall of a result, posed through the cut transport (or the scenario shift). */
+export function materialWallGeometry(result: MaterialBandResult, transport: CutBoundaryTransport | undefined,
+  grid: BrainShiftGrid | null | undefined, outward: readonly number[], spacing: number, shape: readonly number[], pial?: PialSource) {
+  const {positions: rest, normals, vertexNodes, vertexWeights} = result, count = rest.length / 3;
+  // Lattice nodes: offset (voxel units) and the deformation gradient of each, by its own cell's element.
+  const nodeCount = result.nodes.owners.length;
+  const nodeOffset = new Float32Array(3 * nodeCount), nodeGradient = new Float32Array(9 * nodeCount), nodeBound = new Uint8Array(nodeCount);
+  const offset = new THREE.Vector3(), gradient = new THREE.Matrix3(), point: [number, number, number] = [0, 0, 0];
+  let boundNodes = 0;
+  for (let i = 0; i < nodeCount; i++) {
+    point[0] = result.nodes.positions[3 * i]; point[1] = result.nodes.positions[3 * i + 1]; point[2] = result.nodes.positions[3 * i + 2];
+    gradient.identity();
+    if (transport && (transport.ownerOffset(result.nodes.owners[i], point, offset, gradient) || transport.boundOffset(point, shape, offset, gradient))) {
+      nodeBound[i] = 1; boundNodes++;
+    } else if (grid) sampleBrainShiftGrid(grid, new THREE.Vector3(...point), offset);
+    else offset.set(0, 0, 0);
+    offset.toArray(nodeOffset, 3 * i);
+    nodeGradient.set(gradient.elements, 9 * i);
+  }
+  const current = new Float32Array(rest.length), posedNormal = new Float32Array(rest.length);
+  const motion = new Float32Array(4 * count), inward = new Float32Array(rest.length);
+  const vector = new THREE.Vector3(), matrix = new THREE.Matrix3();
+  const pialRest = pial ? restPositions(pial) : null;
+  const pialCurrent = pial ? (pial.geometry.getAttribute('position') as THREE.BufferAttribute).array as ArrayLike<number> : null;
+  const pialNormal = pial ? (pial.geometry.getAttribute('normal') as THREE.BufferAttribute).array as ArrayLike<number> : null;
+  let bound = 0;
+  for (let v = 0; v < count; v++) {
+    offset.set(0, 0, 0);
+    vector.fromArray(normals, 3 * v);
+    const face = result.pialFace[v];
+    let moved = false;
+    if (face >= 0 && pial && pialRest && pialCurrent && pialNormal) {
+      const posed = new THREE.Vector3();
+      for (let k = 0; k < 3; k++) {
+        const w = result.pialBary[3 * v + k], i = pial.triangles[3 * face + k];
+        offset.x += w * (pialCurrent[3 * i] - pialRest[3 * i]); offset.y += w * (pialCurrent[3 * i + 1] - pialRest[3 * i + 1]);
+        offset.z += w * (pialCurrent[3 * i + 2] - pialRest[3 * i + 2]);
+        posed.x += w * pialNormal[3 * i]; posed.y += w * pialNormal[3 * i + 1]; posed.z += w * pialNormal[3 * i + 2];
+      }
+      if (posed.lengthSq() > 0) vector.copy(posed).normalize();
+      moved = offset.lengthSq() > 0;
+    } else {
+      let first = -1;
+      for (let k = 0; k < 4; k++) {
+        const node = vertexNodes[4 * v + k], w = vertexWeights[4 * v + k];
+        if (node < 0 || !w) continue;
+        if (first < 0) first = node;
+        offset.x += w * nodeOffset[3 * node]; offset.y += w * nodeOffset[3 * node + 1]; offset.z += w * nodeOffset[3 * node + 2];
+        if (nodeBound[node]) moved = true;
+      }
+      if (first >= 0 && nodeBound[first]) {
+        matrix.fromArray(nodeGradient, 9 * first);
+        if (matrix.determinant() > 1e-8) vector.applyMatrix3(matrix.invert().transpose()).normalize();
+      }
+    }
+    if (moved) { bound++; motion[4 * v + 3] = 1; }
+    motion[4 * v] = offset.x; motion[4 * v + 1] = offset.y; motion[4 * v + 2] = offset.z;
+    current[3 * v] = rest[3 * v] + offset.x; current[3 * v + 1] = rest[3 * v + 1] + offset.y; current[3 * v + 2] = rest[3 * v + 2] + offset.z;
+    vector.toArray(posedNormal, 3 * v);
+    inward[3 * v] = -normals[3 * v]; inward[3 * v + 1] = -normals[3 * v + 1]; inward[3 * v + 2] = -normals[3 * v + 2];
+  }
+  const ol = Math.hypot(outward[0], outward[1], outward[2]) || 1, o = outward.map(v => v / ol);
+  let top = -Infinity;
+  for (let i = 0; i < result.wall.length; i++) {
+    const v = result.wall[i];
+    top = Math.max(top, rest[3 * v] * o[0] + rest[3 * v + 1] * o[1] + rest[3 * v + 2] * o[2]);
+  }
+  const depth = new Float32Array(count), open = new Float32Array(count);
+  for (let v = 0; v < count; v++) {
+    depth[v] = Number.isFinite(top) ? (top - (rest[3 * v] * o[0] + rest[3 * v + 1] * o[1] + rest[3 * v + 2] * o[2])) * spacing : 0;
+    open[v] = normals[3 * v] * o[0] + normals[3 * v + 1] * o[1] + normals[3 * v + 2] * o[2];
+  }
+  const wall = new THREE.BufferGeometry();
+  wall.setAttribute('position', new THREE.BufferAttribute(rest, 3));
+  wall.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  wall.setAttribute('ownerNormal', new THREE.BufferAttribute(inward, 3));
+  wall.setAttribute('cavityDepth', new THREE.BufferAttribute(depth, 1));
+  wall.setAttribute('cavityOpen', new THREE.BufferAttribute(open, 1));
+  // No cavity-depth clipping: the wall is the material's own surface and ends on the weld.
+  wall.setAttribute('cavityKeep', new THREE.BufferAttribute(new Float32Array(count).fill(4), 1));
+  wall.setAttribute('wallTint', new THREE.BufferAttribute(result.tint, 3));
+  wall.setAttribute('wallTissue', new THREE.BufferAttribute(result.tissue, 4));
+  wall.setAttribute('bloodFilm', new THREE.BufferAttribute(new Float32Array(count), 1));
+  wall.setAttribute('clotFilm', new THREE.BufferAttribute(new Float32Array(count), 1));
+  wall.setAttribute(CUT_WALL_MOTION, new THREE.BufferAttribute(motion, 4));
+  wall.setAttribute(CUT_WALL_NORMAL, new THREE.BufferAttribute(posedNormal, 3));
+  wall.setIndex(new THREE.BufferAttribute(result.wall, 1));
+  wall.computeBoundingBox(); wall.computeBoundingSphere();
+  return {wall, current, top, bound, boundNodes};
+}
+
+/** Write (or create) the patch geometry: each attribute of the drawn pia at the patch's barycentric points. */
+export function posePialPatch(result: Pick<MaterialBandResult, 'patch'>, pial: PialSource, into?: THREE.BufferGeometry) {
+  const {face, bary, triangles} = result.patch, count = face.length;
+  const geometry = into ?? new THREE.BufferGeometry();
+  for (const [name, source] of Object.entries(pial.geometry.attributes)) {
+    const attribute = source as THREE.BufferAttribute, size = attribute.itemSize, from = attribute.array as ArrayLike<number>;
+    let target = geometry.getAttribute(name) as THREE.BufferAttribute | undefined;
+    if (!target || target.count !== count || target.itemSize !== size) {
+      target = new THREE.BufferAttribute(new Float32Array(count * size), size, attribute.normalized);
+      geometry.setAttribute(name, target);
+    }
+    const out = target.array as Float32Array;
+    for (let v = 0; v < count; v++) {
+      const f = face[v];
+      for (let c = 0; c < size; c++) {
+        let value = 0;
+        for (let k = 0; k < 3; k++) value += bary[3 * v + k] * from[size * pial.triangles[3 * f + k] + c];
+        out[size * v + c] = value;
+      }
+      if (name === 'normal') {
+        const l = Math.hypot(out[3 * v], out[3 * v + 1], out[3 * v + 2]) || 1;
+        out[3 * v] /= l; out[3 * v + 1] /= l; out[3 * v + 2] /= l;
+      }
+    }
+    target.needsUpdate = true;
+  }
+  if (!into) geometry.setIndex(new THREE.BufferAttribute(triangles, 1));
+  geometry.computeBoundingBox(); geometry.computeBoundingSphere();
+  return geometry;
+}
+
+/** Collapse `next` (source triangle ids) in the drawn index and restore `previous` from the pristine triangles;
+ * upload only the touched runs. Returns the triangles touched. */
+export function hidePialTriangles(index: THREE.BufferAttribute, pristine: Uint32Array, previous: Uint32Array | undefined, next: Uint32Array) {
+  const array = index.array as Uint32Array, touched = new Set<number>();
+  if (previous) for (const t of previous) { array.set(pristine.subarray(3 * t, 3 * t + 3), 3 * t); touched.add(t); }
+  for (const t of next) { const a = pristine[3 * t]; array[3 * t] = a; array[3 * t + 1] = a; array[3 * t + 2] = a; touched.add(t); }
+  if (!touched.size) return 0;
+  const sorted = [...touched].sort((a, b) => a - b);
+  // Ranges not yet uploaded are kept (Three clears them after each upload).
+  for (const [start, end] of updateRuns(sorted)) index.addUpdateRange(3 * start, 3 * (end - start));
+  if (index.updateRanges.length > 512) { index.clearUpdateRanges(); index.addUpdateRange(0, array.length); }
+  index.needsUpdate = true;
+  return touched.size;
+}

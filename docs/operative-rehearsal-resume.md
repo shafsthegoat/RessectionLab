@@ -626,10 +626,11 @@ from a module outside it into a closure module that is not code-hashed, or a
 computed `import_module` name, would go unseen. Early stopping removes the
 cost of the hazard instead.
 
-The implementation fingerprint also covers the loaded pial contact and hex
-mechanics code, NumPy linear algebra and SciPy sparse solver binaries, and
-the selected optional world-tick kernel. The native adapters validate their
-loaded paths and binary bytes. With the same verified build and runtime, an
+The implementation fingerprint also covers the loaded pial and flat-tip contact
+laws, material boundary, Hex8 revisions 3 and 4, and the vessel and membrane
+coupling code. It binds NumPy linear algebra and SciPy sparse solver binaries.
+The optional world-tick and flat-tip adapters check the loaded binary, build
+receipt and selected entry points. With the same verified build and runtime, an
 immutable source export and the primary checkout share the cache identity.
 
 **Snapshots.** Every segment writes a gzip snapshot (state, id, action-prefix

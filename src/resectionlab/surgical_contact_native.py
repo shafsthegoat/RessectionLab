@@ -26,6 +26,7 @@ from . import reference_paths
 
 REFERENCE = 'flat-tip-native'
 _MODULE = 'resectionlab._contact_cpp'
+_KERNELS = ('cylinder_gap', 'swept_gap', 'contact_march')
 _selection = None
 _lock = Lock()
 _counters = {'native': 0, 'reference': 0}
@@ -39,7 +40,7 @@ def _file_digest(path):
 def _load():
     specification = find_spec(_MODULE)
     if specification is None:
-        return None, None, None
+        return None, None, None, {}
     binary = Path(specification.origin).resolve()
     try:
         before = None if _MODULE in sys.modules else _file_digest(binary)
@@ -47,8 +48,8 @@ def _load():
         if before is not None and _file_digest(binary) != before:
             before = None
     except ImportError:
-        return None, None, None
-    return module, binary, before
+        return None, None, None, {}
+    return module, binary, before, {name: getattr(module, name) for name in _KERNELS}
 
 
 def module():
@@ -63,6 +64,11 @@ def module():
     return _selection[0]
 
 
+def _kernel(name):
+    """Use the function captured with the binary's load-time digest for this run."""
+    return _selection[3][name] if module() is not None else None
+
+
 def counters():
     return dict(_counters)
 
@@ -73,9 +79,12 @@ def strict_live_identity():
         return {'mode': 'reference',
                 'selection': 'explicit' if reference_paths.use_reference(REFERENCE) else 'unavailable'}
     from . import build_contact_native as recipe
-    loaded, binary, digest = _selection
-    if digest is None or sys.modules.get(_MODULE) is not loaded or _file_digest(binary) != digest:
+    loaded, binary, digest, kernels = _selection
+    if (digest is None or sys.modules.get(_MODULE) is not loaded
+            or Path(loaded.__spec__.origin).resolve() != binary or _file_digest(binary) != digest):
         raise ValueError('Selected contact binary changed since load')
+    if any(getattr(loaded, name, None) is not entry for name, entry in kernels.items()):
+        raise ValueError('Selected contact entry point changed since load')
     receipt = binary.with_name('_contact_cpp.build.json').read_bytes()
     build = json.loads(receipt)
     if (build.get('schema') != recipe.SCHEMA or build.get('module') != _MODULE
@@ -108,7 +117,7 @@ def _scalar(value):
 
 def cylinder_gap(points, face, axis, radius, length):
     """Native ``cylinder_gap`` or None (the caller runs the reference)."""
-    kernel = module()
+    kernel = _kernel('cylinder_gap')
     if kernel is None:
         return None
     p, f, a = _points(points), _vector(face), _vector(axis)
@@ -116,11 +125,11 @@ def cylinder_gap(points, face, axis, radius, length):
         _counters['reference'] += 1
         return None
     _counters['native'] += 1
-    return kernel.cylinder_gap(p, f, a, radius, length)
+    return kernel(p, f, a, radius, length)
 
 
 def swept_gap(points, start, end, axis, radius, length, golden, steps):
-    kernel = module()
+    kernel = _kernel('swept_gap')
     if kernel is None:
         return None
     p, s, e, a = _points(points), _vector(start), _vector(end), _vector(axis)
@@ -129,12 +138,12 @@ def swept_gap(points, start, end, axis, radius, length, golden, steps):
         _counters['reference'] += 1
         return None
     _counters['native'] += 1
-    return kernel.swept_gap(p, s, e, a, radius, length, golden, steps)
+    return kernel(p, s, e, a, radius, length, golden, steps)
 
 
 def contact_march(centres, rho, allowed, start, requested, axis, radius, length, steps, bisection):
     """(blocked, low pose) of the reference march, or None (the caller runs the reference)."""
-    kernel = module()
+    kernel = _kernel('contact_march')
     if kernel is None:
         return None
     p, s, e, a = _points(centres), _vector(start), _vector(requested), _vector(axis)
@@ -146,5 +155,5 @@ def contact_march(centres, rho, allowed, start, requested, axis, radius, length,
         _counters['reference'] += 1
         return None
     _counters['native'] += 1
-    hit, pose = kernel.contact_march(p, rho, allowed, s, e, a, radius, length, steps, bisection)
+    hit, pose = kernel(p, rho, allowed, s, e, a, radius, length, steps, bisection)
     return bool(hit), pose

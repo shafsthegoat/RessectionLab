@@ -64,6 +64,37 @@ def test_sequential_seal_matches_the_canonical_restore_entry(tmp_path):
     assert (tmp_path / 'mine' / f'proof-{list(ours)[0]}.json').exists()
 
 
+def test_identical_rev4_action_chains_with_distinct_historical_ids_share_a_cache(tmp_path):
+    from tests.test_surgical_tissue_mechanics_v4 import declare4, scene
+    head_scene = scene()
+    original = SurgicalEngine(head_scene)
+    inspect = {'slot': 'left', 'operation': 'inspect', 'duration': .1}
+    assert original.step(inspect)['status'] == 'accepted'
+    assert declare4(original)['status'] == 'accepted'
+    for _ in range(3):
+        assert original.step(inspect)['status'] == 'accepted'
+    record = original.snapshot()
+    stored = SurgicalEngine(head_scene)
+    for action in record['actions']:
+        assert stored._step_recorded(action, stored_surface_green=True)['status'] == 'accepted'
+    calibrated = stored.snapshot()
+    assert calibrated['actions'] == record['actions'] and calibrated['stateId'] != record['stateId']
+
+    cache = VerifiedSurgicalCache(tmp_path)
+    bad = {'actions': [{'index': 4, 'stateAfter': 'sha256:' + '0' * 64}]}
+    partial = run(record, bad, tmp_path, scene=head_scene, allow_cold=True, seal_every=3)
+    assert not partial['verified'] and partial['sealedHead']['position'] == 3
+    other = run(calibrated, None, tmp_path, scene=head_scene, seal_every=2)
+    assert other['verified'] and other['resumedFrom']['position'] == 1
+    # The other format's intermediate and final seals both leave our longer partial intact.
+    resumed = run(record, {'actions': [{'index': 3, 'stateAfter': original.history[2]['stateAfter']}]},
+                  tmp_path, scene=head_scene)
+    assert resumed['verified'] and resumed['resumedFrom']['position'] == 3
+    for saved in (record, calibrated):
+        warm = cache.restore(SurgicalEngine, head_scene, saved)
+        assert warm is not None and warm.state_id == saved['stateId']
+
+
 def test_segments_from_snapshots_seal_in_parallel_processes_and_reopen_warm(tmp_path):
     _, record, receipt = recording()
     first = run(record, receipt, tmp_path / 'a', allow_cold=True, snapshot_directory=tmp_path / 'snaps', snapshot_every=2)

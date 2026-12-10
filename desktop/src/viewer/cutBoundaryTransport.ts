@@ -85,11 +85,11 @@ export class CutBoundaryTransport {
     return new CutBoundaryTransport(value,owners);
   }
 
-  private samplePoint(owner:number,point:Point3,offset:THREE.Vector3,gradient?:THREE.Matrix3) {
+  private samplePoint(owner:number,point:Point3,offset:THREE.Vector3,gradient?:THREE.Matrix3,extrapolate=false) {
     const element=this.owners.get(owner);
     if(!element)return false;
     const n=this.packet.cellsPerElement, t=point.map((v,a)=>(v-element.low[a])/n);
-    if(t.some(v=>v < -1e-9 || v > 1+1e-9))return false;
+    if(!extrapolate&&t.some(v=>v < -1e-9 || v > 1+1e-9))return false;
     offset.set(0,0,0);
     gradient?.identity();
     const g=gradient?.elements;
@@ -166,6 +166,31 @@ export class CutBoundaryTransport {
     if(!this.samplePoint(owner,face.high,sample))return false;
     offset.addScaledVector(sample,Math.min(u,v));
     return true;
+  }
+
+  /** The offset (voxel units) of a rest point carried by the Hex8 element its owner selects, as the engine maps
+   * the material and the pial vertices under removal field revision 2 (one transport); false when the owner is
+   * not transported or the point lies outside its element. `gradient` receives I + d(offset)/d(point). */
+  ownerOffset(owner:number,point:Point3,offset:THREE.Vector3,gradient?:THREE.Matrix3) {
+    return this.samplePoint(owner,point,offset,gradient);
+  }
+  /** As the engine binds a pial vertex (`surgical_pial_boundary._single_transport`): the element of the transported
+   * owner cell containing the rest point, else of the nearest transported cell of its 26-neighbourhood (nearest cell
+   * centre first, then cell id), its trilinear map extrapolated at the point. False when none is transported. */
+  boundOffset(point:Point3,shape:readonly number[],offset:THREE.Vector3,gradient?:THREE.Matrix3) {
+    const [nx,ny,nz]=shape, c=point.map(Math.round);
+    const own=(c[0]*ny+c[1])*nz+c[2];
+    if(c.every((v,a)=>v>=0&&v<shape[a])&&this.owners.has(own))return this.samplePoint(own,point,offset,gradient,true);
+    let best=-1,bestD=Infinity;
+    for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++)for(let dz=-1;dz<=1;dz++){
+      const x=c[0]+dx,y=c[1]+dy,z=c[2]+dz;
+      if(x<0||y<0||z<0||x>=nx||y>=ny||z>=nz)continue;
+      const id=(x*ny+y)*nz+z;
+      if(!this.owners.has(id))continue;
+      const d=(x-point[0])**2+(y-point[1])**2+(z-point[2])**2;
+      if(d<bestD-1e-12||(Math.abs(d-bestD)<=1e-12&&id<best)){best=id;bestD=d;}
+    }
+    return best>=0&&this.samplePoint(best,point,offset,gradient,true);
   }
 
   sample(support:RestCutSupport,offset:THREE.Vector3,gradient?:THREE.Matrix3) {

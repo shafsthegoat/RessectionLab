@@ -661,14 +661,39 @@ Removal field revision 2 (`view.cusaV4.removalFieldV1.declaration.revision`
 2) changes what the viewer must draw. With `cusaTipRevision` 2 the CUSA slot
 uses the appended `cusa_flat_tip` profile and carries `slots.<hand>.cusaTip`:
 a flat-faced tube of `outerRadiusMm` with an `innerRadiusMm` bore, face at the
-slot position, no ball and no cap. With `materialBoundary` `pia-clipped-v1`
-the additive `materialBoundaryV1` field lists the edited band's current
-sub-sample masks and int8 rest-pia distances. The one drawn surface is the
-zero set of `phi = min(phi_uncut, phi_pia)` on the sub-sample lattice, without
-smoothing, transported by owner through `cutBoundaryTransportV1`. Inside the
-mechanics patch the pial vertices move by that same owner map. The field
-layout, units and update rules are in
-[the CUSA contact model](../../../docs/cusa-contact-model.md#flat-cusa-tip-and-pia-clipped-material-removal-field-revision-2).
+slot position, no ball and no cap. The `materialBoundaryV1` view carries retained sub-sample masks
+and quantised rest-pia distances. With `pia-clipped-v2` it also carries the
+signed distance to the carve front. The engine declares the units and source
+bindings in the [CUSA contact model](../../../docs/cusa-contact-model.md#flat-cusa-tip-and-pia-clipped-material-removal-field-revision-2).
+
+The worker extracts the cut wall on the engine's six-tetrahedron lattice,
+clips it at the pia, and joins it to a patch of the original pial triangles.
+The retained part of each source triangle keeps its face ID. Clicking the rim
+resolves the hit on that source face in its displayed pose, using the same
+owner and visibility checks as the surrounding cortex. Wall vertices follow
+the cut transport. The scalp, bone and dura retain their own display layers.
+`materialBoundarySurface.ts` defines the surface construction and
+`materialBoundaryDisplay.ts` poses it.
+
+The viewer admits fluid contact shading once the drawn wall matches the
+accepted state, material-band digest, transport and shift. A failed worker
+build retries in the renderer. If that build also fails, the viewer reports
+the error and draws the removal-field wall for that digest. A changed band
+can be built again. Set `localStorage['rl.materialBoundary'] = 'off'` to
+compare the removal-field wall on the same state.
+
+The registered pia's appearance is driven by its anatomy (`pialAppearance.ts`):
+a fold value per pial vertex (offset from the mesh Laplacian-smoothed at gyral
+scale, along the outward normal: positive on crowns, negative in sulci),
+averaged into a 1 mm byte texture computed once per asset in
+`pialFold.worker.ts` (about 1.3 s for 307 k vertices) and read at the rest
+point by the pial mesh and the band's pial part alike. Crowns are slightly
+paler, sulci darker and more violet-red; a wrapped, red-shifted scattering term
+stands in for light carried under the surface (lamp on the viewing axis); a
+faint cool grazing sheen over sulci stands in for the arachnoid bridging them
+and is absent over an opening. Illustrative, not measured optics; it moves no
+vertex and draws no vessel the case does not carry.
+`localStorage['rl.pialAppearance'] = 'off'` builds the scene without it.
 
 The same float32 voxel positions drive collision and the pial mesh. The engine
 maps its accepted continuous brain shift and local deformation through the

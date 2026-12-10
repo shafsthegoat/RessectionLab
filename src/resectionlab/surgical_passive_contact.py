@@ -373,7 +373,8 @@ def project_compliant(engine, solver, pairs, previous, free, rot, mu, kappa, sto
         mu_contact = float(np.mean(data['cellMu'][receiver_rows])) * scale
         e_star = 2. * mu_contact * (1. + nu) / (1. - nu * nu)
         nodes = np.flatnonzero(node_weights > 0.)
-        mesh = revision4.mesh_compliance(nu, mu_contact, spacing, model.nodes[nodes], node_weights[nodes])
+        mesh = revision4.mesh_compliance(nu, mu_contact, spacing, model.nodes[nodes], node_weights[nodes],
+                                         calibration=law.get('surfaceGreen'))
         force = revision4.compliant_contact_force(demand, compliance, mesh, e_star, radius)
         full = full + force * response
         normal = contacts.normals.mean(axis=0)
