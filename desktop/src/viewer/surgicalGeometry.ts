@@ -2,8 +2,13 @@ import * as THREE from 'three';
 import {annularInstrumentShell,checkedCusaShaft,operativeInstrument} from './operativeInstrument.ts';
 import type {SurgicalTool,SurgicalSlot} from '../surgical-types';
 function cusaTipKey(slot:SurgicalSlot){
-  const tip=(slot as SurgicalSlot&{cusaTip?:{revision?:number;outerRadiusMm?:number;innerRadiusMm?:number}}).cusaTip;
-  return tip?[['cusaTip',tip.revision,tip.outerRadiusMm,tip.innerRadiusMm]]:[];
+  const tip=(slot as SurgicalSlot&{cusaTip?:{revision?:number;outerRadiusMm?:number;innerRadiusMm?:number;
+    exactLengthMm?:number;faceLocal?:number[];axisLocal?:number[];shaft?:unknown}}).cusaTip;
+  if(!tip)return [];
+  // Revision 3 draws the tube, its placement and its shaft from the descriptor; revision 2 keeps its key.
+  return tip.revision===3
+    ?[['cusaTip',tip.revision,tip.outerRadiusMm,tip.innerRadiusMm,tip.exactLengthMm,tip.faceLocal,tip.axisLocal,tip.shaft]]
+    :[['cusaTip',tip.revision,tip.outerRadiusMm,tip.innerRadiusMm]];
 }
 /** Only the parameters consumed by this display geometry belong in its key.
  * Position, orientation and activation are updated without allocating meshes. */

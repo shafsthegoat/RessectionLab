@@ -467,10 +467,15 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None, qu
         raise ValueError('CUSA_V4_EFFECTIVE_ACTIVATION_MUST_BE_BOOLEAN')
     sweep = None
     flat = removal_field.revision(engine) == removal_field.REVISION_2
+    regions = None
     if flat:
         from . import surgical_cusa_flat_tip as flat_tip
         if quaternion is None:
             raise ValueError('CUSA_TIP_REVISION_2_REQUIRES_ORIENTATION')
+        if flat_tip.open_bore(engine):
+            # cusaTipRevision 3: which region of the tube each contact belongs to, before any removal.
+            regions = flat_tip.swept_regions(engine, position, quaternion, position, quaternion,
+                                             aspiration=aspiration if active else 0.)
         sweep, ids = flat_tip.plan(engine, position, quaternion, amplitude, aspiration)
         protected = (sweep.cells | set(ids)).intersection(getattr(engine, '_protected_ids', ()))
     elif removal_field.enabled(engine):
@@ -513,6 +518,9 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None, qu
     if sweep is not None and budget > 0.:
         new, allocated, remaining, carved = removal_field.carve(engine, sweep, remaining)
         spent.append(float(allocated))
+        if regions is not None:
+            last = engine.__dict__.get('_removal_field_last')
+            regions['fragmentation'] = set() if last is None else set(np.asarray(last['sources']).tolist())
         state['selectivityCapacityMm3'] += float(allocated - carved['carvedExact'])
     for cell in (ids if budget > 0. and sweep is None else ()):
         if kinds[cell] in SPARED:
@@ -589,7 +597,9 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None, qu
                 fluid_source.deposit_unclassified(engine.state)
             engine.state['fluid'][name] = engine.state['fluid'].get(name, 0.) + irrigated
             law = engine.state.get(hydrostatic.FIELD)
-            if law and law.get('transportRevision') == hydrostatic.TRANSIENT_REVISION:
+            # Fluid law revision 4 books CUSA irrigation from this tool's own counters (never noted twice).
+            if law and law.get('transportRevision') == hydrostatic.TRANSIENT_REVISION \
+                    and not hydrostatic.container_law(engine.state):
                 hydrostatic.note_inflow(engine.state, outlet, irrigated, 'irrigant')
             if flow is not None:
                 flow.record('deposit', 'fluid', 'irrigation', None, outlet, irrigated)
@@ -612,16 +622,31 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None, qu
                 flow.record('deposit', 'debris', 'debris', None, cell, share)
     capacity -= carried
     taken = {'fluid': 0., 'debris': 0.}
+    drained = set()
     if capacity > 0.:
         # Revision 2: liquid and debris leave through the mouth disc only.
         spatial = sorted(map(int, engine.cells(position, position, TIP_RADIUS_MM))) if not flat else mouth
-        for field in ('fluid', 'debris'):
+        fields = ('fluid', 'debris')
+        if flat and hydrostatic.container_law(engine.state):
+            # Fluid law revision 4: liquid leaves through the tip's own aperture (bore radius, declared
+            # draw depth), the capture region the fluid container shares; debris keeps the mouth cells.
+            # The ledger books this take from ``fluidAspiratedMm3``, so nothing is noted here.
+            before = dict(engine.state['fluid']) if regions is not None else None
+            taken['fluid'], capacity = hydrostatic.aperture_aspirate(
+                engine, position, flat_tip.axis_of(quaternion), flat_tip.inner_radius(engine), capacity, flow,
+                reach=depth)
+            if before is not None:
+                after = engine.state['fluid']
+                drained.update(int(k) for k, v in before.items() if after.get(k, 0.) != v)
+            fields = ('debris',)
+        for field in fields:
             for cell in spatial:
                 name = str(cell)
                 take = min(capacity, engine.state[field].get(name, 0.))
                 if take:
                     engine.state[field][name] -= take
                     taken[field] += take
+                    drained.add(cell)
                     capacity -= take
                     if flow is not None:
                         flow.record('uptake', field, 'mixed' if field == 'fluid' else 'debris', cell, None, take)
@@ -659,12 +684,21 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None, qu
             'discardedCapacityMm3': discarded, 'removedCells': new,
             'sparedContacts': sum(kinds[c] in SPARED for c in ids), 'pendingCells': len(state['progressMm3']),
             **({removal_field.PROPERTY: _field_event(sweep, carved)} if sweep is not None else {}),
-            **({'cusaTip': {'revision': 2, **sweep.zone}} if flat else {})})
+            **({'cusaTip': {'revision': 2, **sweep.zone}} if flat and regions is None else {}),
+            **({'cusaTip': {'revision': 3, **sweep.zone, 'regions': _region_report(regions, drained)}}
+               if regions is not None else {})})
     if failed:
         events.append({'kind': 'cusa_spared_failure', 'cells': failed,
                        'kinds': [kinds[c] for c in failed], 'amplitude': amplitude,
                        'regions': sorted({engine.by_label[int(engine.scene.labels.flat[c])]['name'] for c in failed})})
     return events
+
+
+def _region_report(regions, drained):
+    """cusaTipRevision 3: sorted source ids per tube region, and the raster cells aspiration drained."""
+    report = {name: sorted(int(c) for c in cells) for name, cells in regions.items() if name != 'aspiration'}
+    report['aspiration'] = sorted(int(c) for c in drained)
+    return report
 
 
 def _field_event(sweep, carved):

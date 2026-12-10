@@ -31,6 +31,31 @@ tissue, with no hidden reach. The tip is the open end of a tube:
 
 All arithmetic is elementwise NumPy in a fixed order; allocation stays exact
 rational arithmetic (surgical_removal_field.carve).
+
+``cusaTipRevision: 3`` (opt-in; revision 2 above is unchanged) separates the
+regions of the same tube in one geometry shared by contact, removal,
+aspiration and the drawn mesh (``descriptor``):
+
+* METAL: the annular tube wall ``Ri <= r <= Ro``, ``-L <= z <= 0`` (rim face at
+  z = 0, inner and outer walls), then the profile's shaft capsule (radius Ro,
+  z = -40 to -L) whose round end closes the bore at ``L - Ro`` on the axis.
+  Only metal stops a powered move and only metal is a hardware contact.
+* APERTURE: the open bore ``r < Ri``. Tissue facing or inside it is not metal
+  contact. The law has no tissue deformation under the rim and no force that
+  draws tissue without aspiration: an inactive tube stops when the rim (or a
+  wall) meets material, and tissue lies in the bore only where its undeformed
+  shape already reaches past the face plane (a ridge or column narrower than
+  the bore, or the sagitta ``Ri^2 / 2R`` of a convex surface of radius R).
+  It is reported as ``aperture``. With aspiration on and no vibration, material
+  whose ball meets ``r < Ri, -(L - Ro) <= z <= d`` is reported as
+  ``apertureAcquisition`` (drawn to the mouth; no traction is modelled).
+* FRAGMENTATION (vibration): the rim's stroke ``Ri <= r <= Ro, 0 <= z <= s``
+  plus the aperture's ``r < Ri, 0 <= z <= s + d`` (suction draws tissue facing
+  the bore into the stroke). Nothing behind the face plane is fragmented.
+* ASPIRATION of fluid and debris: raster cells meeting the aperture disc
+  ``r <= Ri, 0 <= z <= s + d`` only. The catalogue declares no irrigation
+  sleeve; irrigation leaves at the face (cells meeting ``r <= Ro`` over the
+  same depth), which is stated in the descriptor as ``irrigationSleeve: None``.
 """
 from __future__ import annotations
 
@@ -52,6 +77,32 @@ _GOLDEN = (math.sqrt(5.) - 1.) / 2.
 _SWEEP_STEPS = 40
 # RESECTIONLAB_REFERENCE_PATHS name: rebuild the transport owner set on every gather.
 PATCH_SET = 'flat-tip-patch-set'
+# cusaTipRevision 3: the open annular tube.
+TIP_REVISION_3 = 3
+SCHEMA_3 = 'resectionlab.cusa-flat-tip.v3'
+# Swept annulus contact: the distance to the annulus is not convex along a
+# translation, so it is bracketed by its 1-Lipschitz bound (branch and bound).
+# A point whose bound stays within this tolerance of contact is reported in
+# contact (a numerical decision, counted in SWEEP_COUNTERS).
+SWEEP_TOLERANCE_MM = 1e-7
+_SWEEP_INTERVAL_CAP = 1 << 18
+SWEEP_COUNTERS = {'toleranceDecisions': 0, 'capDecisions': 0}
+# Region names of every revision 3 contact or removal outcome.
+REGIONS = ('metalRim', 'metalInnerWall', 'metalOuterWall', 'aperture', 'apertureAcquisition',
+           'fragmentation', 'aspiration')
+# (statement, provenance) of the revision 3 geometry.
+REVISION_3_SOURCES = {
+    'innerRadius': 'sourced: neurosurgical microtip bores 1.14-1.9 mm inner diameter (FDA GUDID); declared',
+    'outerRadius': 'assumed-research: catalogue profile cusa_flat_tip (2 mm outer diameter)',
+    'openBore': 'geometry: a hollow tube; open over the exactly tested distal length, closed by the shaft capsule',
+    'apertureWithoutAspiration': 'model statement: no tissue deformation under the rim and no draw without '
+                                 'aspiration; tissue enters the bore only by its undeformed shape. Real bulge under '
+                                 'rim pressure is UNKNOWN (no contact pressure in this law)',
+    'suctionDraw': 'assumed-research: d = suctionDrawMm x aspiration (Bond and Cimino 1996 describe the mechanism, '
+                   'not a depth)',
+    'stroke': 'sourced: up to 0.355 mm at 23 kHz (Integra CUSA Excel technical brief); amplitude mapping assumed',
+    'irrigationSleeve': 'none declared by the catalogue: irrigation leaves at the face (assumed outlet)',
+}
 
 
 def enabled(engine):
@@ -75,6 +126,20 @@ def exact_length(engine):
     return CUSA_FLAT_TIP_EXACT_LENGTH_MM
 
 
+def tip_revision(engine):
+    """2 (solid flat cylinder) or 3 (open annular tube) for an enabled revision 2 field."""
+    return declaration(engine)['cusaTipRevision']
+
+
+def open_bore(engine):
+    return tip_revision(engine) == TIP_REVISION_3
+
+
+def bore_open_depth(engine):
+    """Depth of the open bore on the axis: the shaft capsule's round end closes it at L - Ro."""
+    return exact_length(engine) - outer_radius(engine)
+
+
 def profile_index():
     return PROFILE_INDEX['cusa_flat_tip']
 
@@ -94,10 +159,39 @@ def descriptor(engine, params):
     from . import surgical_cusa_v4 as cusa_v4
     amplitude, aspiration, _, _ = cusa_v4.validate_parameters(params, cusa_v4.profile(engine))
     s, d = zone_depth(engine, amplitude, aspiration)
+    if open_bore(engine):
+        return descriptor_3(engine, s, d)
     return {'schema': SCHEMA, 'revision': 2, 'outerRadiusMm': outer_radius(engine),
             'innerRadiusMm': inner_radius(engine), 'faceLocal': [0., 0., 0.], 'axisLocal': [0., 0., 1.],
             'standOffMm': s, 'suctionDrawMm': d, 'zoneDepthMm': s + d,
             'exactLengthMm': exact_length(engine)}
+
+
+def _shaft_segment():
+    from .surgical_tool_profiles import profile_segments
+    for a, b, radius, role, _ in profile_segments(profile_index(), 0.):
+        if role == 'shaft':
+            return [float(v) for v in a], [float(v) for v in b], float(radius)
+    raise ValueError('CUSA_FLAT_TIP_PROFILE_HAS_NO_SHAFT')
+
+
+def descriptor_3(engine, s, d):
+    """Revision 3: every drawn and tested part of the tube in tool-local mm (+Z towards tissue, face at z = 0)."""
+    ro, ri, length = outer_radius(engine), inner_radius(engine), exact_length(engine)
+    a, b, shaft_radius = _shaft_segment()
+    return {'schema': SCHEMA_3, 'revision': TIP_REVISION_3, 'outerRadiusMm': ro, 'innerRadiusMm': ri,
+            'faceLocal': [0., 0., 0.], 'axisLocal': [0., 0., 1.], 'standOffMm': s, 'suctionDrawMm': d,
+            'zoneDepthMm': s + d, 'exactLengthMm': length, 'wallThicknessMm': ro - ri,
+            'metal': {'kind': 'annular-tube', 'innerRadiusMm': ri, 'outerRadiusMm': ro, 'zFromMm': -length,
+                      'zToMm': 0.},
+            'shaft': {'aLocal': a, 'bLocal': b, 'radiusMm': shaft_radius, 'kind': 'capsule'},
+            'bore': {'open': True, 'radiusMm': ri, 'openDepthOnAxisMm': bore_open_depth(engine),
+                     'closure': 'the shaft capsule round end (centre bLocal, radius shaft radiusMm)'},
+            'fragmentation': {'rim': {'rMinMm': ri, 'rMaxMm': ro, 'zFromMm': 0., 'zToMm': s},
+                              'aperture': {'rMaxMm': ri, 'zFromMm': 0., 'zToMm': s + d}},
+            'aspiration': {'rMaxMm': ri, 'zFromMm': 0., 'zToMm': s + d},
+            'irrigationSleeve': None, 'irrigationOutlet': {'rMaxMm': ro, 'zFromMm': 0., 'zToMm': s + d},
+            'sources': dict(REVISION_3_SOURCES)}
 
 
 # --- material samples -------------------------------------------------------
@@ -267,6 +361,109 @@ def _swept_gap_reference(points, start, end, axis, radius, length):
     return np.minimum(np.minimum(at(low), at(high)), ends)
 
 
+def annulus_gap(points, face, axis, inner, outer, length):
+    """Exact distance from points to the annular tube inner <= r <= outer, -length <= z <= 0 (0 inside).
+
+    The tube is a solid of revolution, so the distance is the meridian-plane
+    distance from (r, z) to the rectangle [inner, outer] x [-length, 0].
+    """
+    d = points - face
+    z = d @ axis
+    radial = d - z[:, None] * axis
+    r = np.sqrt(np.sum(radial * radial, axis=1))
+    dz = np.maximum(z, 0.) + np.maximum(-length - z, 0.)
+    dr = np.maximum(r - outer, 0.) + np.maximum(inner - r, 0.)
+    return np.sqrt(dz * dz + dr * dr)
+
+
+def metal_gap(engine, points, face, axis):
+    """Distance from points to the tested distal metal of the declared tip revision."""
+    radius, length = outer_radius(engine), exact_length(engine)
+    if open_bore(engine):
+        return annulus_gap(points, np.asarray(face, float), axis, inner_radius(engine), radius, length)
+    return cylinder_gap(points, np.asarray(face, float), axis, radius, length)
+
+
+def swept_annulus_touch(points, limit, start, end, axis, inner, outer, length):
+    """For each point, (touches, pose parameter t of a touching pose or NaN) for the annulus translated start -> end.
+
+    A point touches when min over t of annulus_gap(point, start + t (end - start)) <= limit.
+    Branch and bound on t. Over an interval the point's meridian coordinates
+    lie in a box: z(t) is linear, r(t) is convex (so its maximum is at an end)
+    and its minimum is at least (r(a) + r(b) - lateral speed x width) / 2. The
+    box-to-rectangle distance is a lower bound that tends to the gap as the
+    interval shrinks, also where the gap is flat (motion along the axis). The
+    result is exact up to SWEEP_TOLERANCE_MM; decisions within it count as
+    contact (SWEEP_COUNTERS).
+    """
+    start, end = np.asarray(start, float), np.asarray(end, float)
+    limit = np.broadcast_to(np.asarray(limit, float), (len(points),))
+    delta = end - start
+    relative = points - start
+    z0 = relative @ axis
+    radial0 = relative - z0[:, None] * axis
+    zd = float(delta @ axis)
+    radial_d = delta - zd * axis
+    lateral = float(np.linalg.norm(radial_d))
+
+    def meridian(index, t):
+        radial = radial0[index] - t[:, None] * radial_d
+        return np.sqrt(np.sum(radial * radial, axis=1)), z0[index] - t * zd
+
+    def gap(r, z):
+        dz = np.maximum(z, 0.) + np.maximum(-length - z, 0.)
+        dr = np.maximum(r - outer, 0.) + np.maximum(inner - r, 0.)
+        return np.sqrt(dz * dz + dr * dr)
+    every = np.arange(len(points))
+    ra, za = meridian(every, np.zeros(len(points)))
+    rb, zb = meridian(every, np.ones(len(points)))
+    g0, g1 = gap(ra, za), gap(rb, zb)
+    touch = (g0 <= limit) | (g1 <= limit)
+    when = np.where(g0 <= limit, 0., np.where(g1 <= limit, 1., np.nan))
+    if not float(np.linalg.norm(delta)) or not len(points):
+        return touch, when
+    index = np.flatnonzero(~touch)
+    low, high = np.zeros(len(index)), np.ones(len(index))
+    ra, za, rb, zb = ra[index], za[index], rb[index], zb[index]
+    travel = float(np.linalg.norm(delta))
+    while len(index):
+        width = high[0] - low[0]  # every interval of a level has the same width
+        rlo = np.maximum((ra + rb - lateral * width) / 2., 0.)
+        rhi = np.maximum(ra, rb)
+        zlo, zhi = np.minimum(za, zb), np.maximum(za, zb)
+        dr = np.maximum(np.maximum(inner - rhi, rlo - outer), 0.)
+        dz = np.maximum(np.maximum(-length - zhi, zlo), 0.)
+        keep = (np.sqrt(dr * dr + dz * dz) <= limit[index]) & ~touch[index]
+        index, low, high, ra, za, rb, zb = (v[keep] for v in (index, low, high, ra, za, rb, zb))
+        if not len(index):
+            break
+        final = width * travel <= 2. * SWEEP_TOLERANCE_MM
+        capped = len(index) > _SWEEP_INTERVAL_CAP
+        if final or capped:
+            counter = 'capDecisions' if capped and not final else 'toleranceDecisions'
+            for point, t in zip(index.tolist(), low.tolist()):
+                if not touch[point]:
+                    touch[point] = True
+                    when[point] = t
+                    SWEEP_COUNTERS[counter] += 1
+            break
+        middle = (low + high) / 2.
+        rm, zm = meridian(index, middle)
+        hit = gap(rm, zm) <= limit[index]
+        for point, t in zip(index[hit].tolist(), middle[hit].tolist()):
+            if not touch[point]:
+                touch[point] = True
+                when[point] = t
+        miss = ~hit
+        index, low, high, ra, za, rb, zb, middle, rm, zm = (
+            v[miss] for v in (index, low, high, ra, za, rb, zb, middle, rm, zm))
+        index = np.concatenate((index, index))
+        low, high = np.concatenate((low, middle)), np.concatenate((middle, high))
+        ra, za, rb, zb = (np.concatenate((ra, rm)), np.concatenate((za, zm)), np.concatenate((rm, rb)),
+                          np.concatenate((zm, zb)))
+    return touch, when
+
+
 def _rotation_inflation(q0, q1, reach):
     if np.array_equal(np.asarray(q0, float), np.asarray(q1, float)):
         return 0.
@@ -296,15 +493,25 @@ def contact_limited_pose(engine, start, requested, quaternion):
     sources = samples.sources[stopping]
     if not len(centres):
         return requested.copy(), []
+    distance = float(np.linalg.norm(requested - start))
+    spacing = float(engine.scene.spacing.min()) / samples.n / 2.
+    steps = max(1, math.ceil(distance / spacing))
+    if open_bore(engine):
+        # Revision 3: only the annular metal stops the tube; the open aperture does not.
+        inner = inner_radius(engine)
+
+        def gap(point):
+            return annulus_gap(centres, point, axis, inner, radius, length) - rho
+        allowed = np.minimum(gap(start), 0.) - 1e-9
+        hit, low = _march(lambda point: bool(np.any(gap(point) < allowed)), start, requested, steps)
+        pose = low if hit else requested.copy()
+        return pose, sorted(set(sources[gap(pose) <= CONTACT_EPSILON_MM].tolist()))
     initial = cylinder_gap(centres, start, axis, radius, length) - rho
     allowed = np.minimum(initial, 0.) - 1e-9
 
     def touching(point):
         gap = cylinder_gap(centres, point, axis, radius, length) - rho
         return sorted(set(sources[gap <= CONTACT_EPSILON_MM].tolist()))
-    distance = float(np.linalg.norm(requested - start))
-    spacing = float(engine.scene.spacing.min()) / samples.n / 2.
-    steps = max(1, math.ceil(distance / spacing))
     from . import surgical_contact_native as native
     marched = native.contact_march(centres, rho, allowed, start, requested, axis, float(radius), float(length),
                                    steps, _BISECTION_STEPS)
@@ -312,6 +519,23 @@ def contact_limited_pose(engine, start, requested, quaternion):
         marched = _contact_march_reference(centres, rho, allowed, start, requested, axis, radius, length, steps)
     hit, low = marched
     return (low, touching(low)) if hit else (requested.copy(), touching(requested))
+
+
+def _march(blocked, start, requested, steps):
+    """The reference march and bisection for any blocking predicate (revision 3)."""
+    low = start.copy()
+    for index in range(1, steps + 1):
+        high = start + (requested - start) * (index / steps)
+        if blocked(high):
+            for _ in range(_BISECTION_STEPS):
+                mid = (low + high) / 2
+                if blocked(mid):
+                    high = mid
+                else:
+                    low = mid
+            return True, low
+        low = high
+    return False, low
 
 
 def _contact_march_reference(centres, rho, allowed, start, requested, axis, radius, length, steps):
@@ -340,6 +564,9 @@ def swept_contacts(engine, start, q0, end, q1):
     angular travel bound (conservative), like the engine's swept capsules.
     """
     radius, length = outer_radius(engine), exact_length(engine)
+    if open_bore(engine):
+        return set().union(*(swept_regions(engine, start, q0, end, q1)[name]
+                             for name in ('metalRim', 'metalInnerWall', 'metalOuterWall')))
     inflation = _rotation_inflation(q0, q1, math.hypot(radius, length))
     axis1 = axis_of(q1)
     samples = _gather_tube(engine, start, end, axis1, radius, length, inflation)
@@ -354,6 +581,61 @@ def swept_contacts(engine, start, q0, end, q1):
     return set(samples.sources[gap - samples.rho <= CONTACT_EPSILON_MM].tolist())
 
 
+def _metal_part(points, face, axis, inner, length):
+    """Which metal part is nearest each point: 0 rim face (z >= 0), 1 inner wall, 2 outer wall (rear end: 2)."""
+    d = points - face
+    z = d @ axis
+    radial = d - z[:, None] * axis
+    r = np.sqrt(np.sum(radial * radial, axis=1))
+    return np.where(z >= 0., 0, np.where(r < inner, 1, 2)), r, z
+
+
+def swept_regions(engine, start, q0, end, q1, *, aspiration=0.):
+    """Revision 3: sources of the material touching each region of the distal tube over one substep.
+
+    ``metalRim``, ``metalInnerWall`` and ``metalOuterWall`` are hardware contacts
+    (exact for translation; a rotation inflates the tube by its rigid angular
+    bound, as for revision 2). ``aperture`` is material whose ball meets the open
+    bore ``r < Ri, -(L - Ro) <= z <= 0`` at the end pose without touching metal;
+    with ``aspiration`` > 0, ``apertureAcquisition`` is material whose ball meets
+    ``r < Ri`` from the bore closure to the suction draw ``d`` ahead of the face.
+    """
+    radius, inner, length = outer_radius(engine), inner_radius(engine), exact_length(engine)
+    inflation = _rotation_inflation(q0, q1, math.hypot(radius, length))
+    axis1 = axis_of(q1)
+    start, end = np.asarray(start, float), np.asarray(end, float)
+    _, draw = zone_depth(engine, 0., aspiration)
+    samples = _gather_tube(engine, start, end, axis1, radius, length, inflation + draw)
+    if inflation:
+        samples = _concat(samples, _gather_tube(engine, start, start, axis_of(q0), radius, length, 0.))
+    result = {name: set() for name in REGIONS}
+    if not len(samples):
+        return result
+    centres, rho, sources = samples.centres, samples.rho, samples.sources
+
+    touch, when = swept_annulus_touch(centres, rho + inflation + CONTACT_EPSILON_MM, start, end, axis1, inner, radius,
+                                      length)
+    if inflation:
+        static = annulus_gap(centres, start, axis_of(q0), inner, radius, length) - rho <= CONTACT_EPSILON_MM
+        when = np.where(touch, when, np.where(static, 0., np.nan))
+        touch |= static
+    faces = start + np.nan_to_num(when)[:, None] * (end - start)
+    part, _, _ = _metal_part(centres - faces + start, start, axis1, inner, length)
+    for code, name in enumerate(('metalRim', 'metalInnerWall', 'metalOuterWall')):
+        result[name] = set(sources[touch & (part == code)].tolist())
+    # Open aperture at the end pose: the ball meets the bore cylinder r < Ri, -(L - Ro) <= z <= top.
+    _, r, z = _metal_part(centres, end, axis1, inner, length)
+    depth = bore_open_depth(engine)
+    for name, top, wanted in (('aperture', 0., True), ('apertureAcquisition', draw, aspiration > 0.)):
+        if not wanted:
+            continue
+        dz = np.maximum(z - top, 0.) + np.maximum(-depth - z, 0.)
+        dr = np.maximum(r - inner, 0.)
+        meets = np.sqrt(dz * dz + dr * dr) <= rho + CONTACT_EPSILON_MM
+        result[name] = set(sources[meets & ~touch].tolist())
+    return result
+
+
 def pose_contacts(engine, position, quaternion):
     return swept_contacts(engine, position, quaternion, position, quaternion)
 
@@ -364,7 +646,7 @@ def face_gap(engine, position, quaternion):
     samples = _gather_tube(engine, position, position, axis_of(quaternion), radius, length, 2.)
     if not len(samples):
         return math.inf, None
-    gap = cylinder_gap(samples.centres, np.asarray(position, float), axis_of(quaternion), radius, length) - samples.rho
+    gap = metal_gap(engine, samples.centres, position, axis_of(quaternion)) - samples.rho
     at = int(np.argmin(gap))
     return float(gap[at]), int(samples.sources[at])
 
@@ -390,7 +672,19 @@ def plan(engine, position, quaternion, amplitude, aspiration):
     z = offsets @ axis
     radial = offsets - z[:, None] * axis
     r = np.sqrt(np.sum(radial * radial, axis=1))
-    if front:
+    rho = samples.rho
+    if open_bore(engine):
+        # Revision 3: the rim's stroke (Ri <= r <= Ro, 0 <= z <= s) and the aperture's
+        # stroke plus suction draw (r < Ri, 0 <= z <= s + d); the ball must meet it.
+        inner = inner_radius(engine)
+
+        def meets(rmax, top):
+            # Exact: the ball's centre lies within rho of the solid cylinder r <= rmax, 0 <= z <= top.
+            dz = np.maximum(z - top, 0.) + np.maximum(-z, 0.)
+            dr = np.maximum(r - rmax, 0.)
+            return np.sqrt(dz * dz + dr * dr) <= rho
+        zone = meets(radius, s) | meets(inner, depth)
+    elif front:
         # v2: a sub-sample is carved when its centre lies in the carved solid
         # (r <= Ro, z <= depth: the tool body and the zone ahead of the face), so
         # the retained bits are the sign of the signed distance to the solid.
@@ -405,7 +699,7 @@ def plan(engine, position, quaternion, amplitude, aspiration):
     if not np.any(zone & (z - samples.rho <= s) & ((samples.codes >= 0) | (samples.codes == rf.SPARED_CODE))):
         zone[:] = False
     # Spared kinds touching the face or in the zone take V4's dwell dose.
-    touching = cylinder_gap(samples.centres, position, axis, radius, exact_length(engine)) - samples.rho
+    touching = metal_gap(engine, samples.centres, position, axis) - samples.rho
     spared = (samples.codes == rf.SPARED_CODE) & (zone | (touching <= CONTACT_EPSILON_MM))
     spared_sources = sorted(set(samples.sources[spared].tolist()))
     fragmentable = zone & (samples.codes >= 0)
@@ -438,6 +732,8 @@ def plan(engine, position, quaternion, amplitude, aspiration):
                     np.maximum(kinds, 0), masks, eligible, distance, points)
     sweep.zone = {'standOffMm': s, 'suctionDrawMm': d, 'depthMm': depth, 'radiusMm': radius,
                   'axis': axis.tolist(), 'subSampleMm': h}
+    if open_bore(engine):
+        sweep.zone.update(innerRadiusMm=inner_radius(engine), rimDepthMm=s, apertureDepthMm=depth)
     if front and len(unique):
         # Every sub-sample of the gathered rows (material or not), for the signed distance to the solid.
         every = samples.row_centres - position
@@ -451,8 +747,48 @@ def plan(engine, position, quaternion, amplitude, aspiration):
 
 
 def mouth_cells(engine, position, quaternion, depth, *, sleeve=False):
-    """Raster cells of the mouth disc's draw region (or the irrigation sleeve ring region), sorted."""
+    """Raster cells of the mouth disc's draw region (or the irrigation sleeve ring region), sorted.
+
+    Revision 3: the raster cells that contain a point of the disc ``r <= R``,
+    ``0 <= z <= depth`` (R = Ri for aspiration; Ro for the irrigation outlet at the
+    face, the catalogue declaring no sleeve); nothing behind the face plane.
+    """
     position = np.asarray(position, dtype=float)
     axis = axis_of(quaternion)
     radius = outer_radius(engine) if sleeve else inner_radius(engine)
+    if open_bore(engine):
+        return disc_cells(engine, position, axis, radius, depth)
     return sorted(map(int, engine.cells(position, position + max(depth, 1e-6) * axis, radius)))
+
+
+# Sampling step of the aperture disc against the raster (at most a fifth of the 0.25 mm sub-sample).
+DISC_SAMPLE_MM = .05
+
+
+def disc_points(position, axis, radius, depth, step=DISC_SAMPLE_MM):
+    """Points of the closed disc cylinder r <= radius, 0 <= z <= depth, its boundary included."""
+    helper = np.eye(3)[int(np.argmin(np.abs(axis)))]
+    u = np.cross(axis, helper)
+    u /= np.linalg.norm(u)
+    v = np.cross(axis, u)
+    rings = max(1, math.ceil(radius / step))
+    radial, angle = [0.], [0.]
+    for ring in range(1, rings + 1):
+        rr = radius * ring / rings
+        count = max(6, math.ceil(2 * math.pi * rr / step))
+        radial.extend([rr] * count)
+        angle.extend((2 * math.pi * np.arange(count) / count).tolist())
+    radial, angle = np.asarray(radial), np.asarray(angle)
+    layers = np.linspace(0., max(depth, 0.), max(1, math.ceil(max(depth, 0.) / step)) + 1)
+    plane = radial[:, None] * (np.cos(angle)[:, None] * u + np.sin(angle)[:, None] * v)
+    return (position + layers[:, None, None] * axis + plane[None]).reshape(-1, 3)
+
+
+def disc_cells(engine, position, axis, radius, depth):
+    """Raster cells (flat ids, sorted) containing a sampled point of the disc cylinder."""
+    points = disc_points(position, axis, radius, depth)
+    inverse = np.asarray(engine.scene.inverse, dtype=float)
+    index = np.rint(points @ inverse[:3, :3].T + inverse[:3, 3]).astype(np.int64)
+    shape = np.asarray(engine.scene.shape)
+    inside = np.all((index >= 0) & (index < shape), axis=1)
+    return sorted(set(np.ravel_multi_index(index[inside].T, engine.scene.shape).tolist()))

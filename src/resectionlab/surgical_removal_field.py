@@ -124,6 +124,16 @@ PARAMETERS_2 = {
     # Display band around edits exported to the viewer (materialBoundaryV1).
     'bandMm': (2., 'display contract'),
 }
+# Optional revision 2 fields, never defaulted into a declaration (absent = original law).
+OPTIONAL_2 = {
+    # The material the opt-in Frazier aperture acquisition tests
+    # (surgical_suction_acquisition): 'material-boundary-v1' reads the
+    # pia-clipped material the renderer draws instead of raw sub-sample boxes.
+    'suctionAcquisitionMaterial': 'declared law version',
+}
+# cusaTipRevision 2: the solid flat cylinder; 3: the open annular tube (surgical_cusa_flat_tip).
+CUSA_TIP_REVISIONS = (2, 3)
+SUCTION_ACQUISITION_MATERIALS = ('material-boundary-v1',)
 FLAT_TIP_OUTER_DIAMETER_MM = 2.
 INNER_DIAMETER_RANGE_MM = (1.14, 1.9)
 STROKE_LIMIT_MM = .355
@@ -158,9 +168,9 @@ def _number(result, name, low, high, *, low_open=False):
 
 def _validate_revision_2(declaration):
     defaults = default_declaration(REVISION_2)
-    if (not isinstance(declaration, dict) or set(declaration) - set(defaults)
-            or declaration.get('schema') != SCHEMA or declaration.get('cusaTipRevision') != 2):
-        raise ValueError('REMOVAL_FIELD_DECLARATION_INVALID: revision 2 requires cusaTipRevision 2 and known fields')
+    if (not isinstance(declaration, dict) or set(declaration) - set(defaults) - set(OPTIONAL_2)
+            or declaration.get('schema') != SCHEMA or declaration.get('cusaTipRevision') not in CUSA_TIP_REVISIONS):
+        raise ValueError('REMOVAL_FIELD_DECLARATION_INVALID: revision 2 requires cusaTipRevision 2 or 3 and known fields')
     result = {**defaults, **copy.deepcopy(declaration)}
     provenance = result['provenance']
     if (not isinstance(provenance, dict) or provenance.get('kind') != ASSUMED
@@ -171,6 +181,14 @@ def _validate_revision_2(declaration):
         raise ValueError('INVALID_REMOVAL_FIELD:subSamplesPerAxis')
     if result['materialBoundary'] not in MATERIAL_BOUNDARIES:
         raise ValueError('INVALID_REMOVAL_FIELD:materialBoundary')
+    if result['cusaTipRevision'] == 3 and result['materialBoundary'] == 'pia-clipped-v2':
+        # The v2 carve front records the signed distance to the solid tool body; the
+        # revision 3 tube has an open bore, so that front is not defined for it.
+        raise ValueError('INVALID_REMOVAL_FIELD:cusaTipRevision 3 is not defined with pia-clipped-v2')
+    if 'suctionAcquisitionMaterial' in result and (
+            result['suctionAcquisitionMaterial'] not in SUCTION_ACQUISITION_MATERIALS
+            or result['materialBoundary'] != 'pia-clipped-v1'):
+        raise ValueError('INVALID_REMOVAL_FIELD:suctionAcquisitionMaterial requires materialBoundary pia-clipped-v1')
     _number(result, 'fragmentationMarginMm', 0., 0.)
     _number(result, 'tipOuterDiameterMm', FLAT_TIP_OUTER_DIAMETER_MM, FLAT_TIP_OUTER_DIAMETER_MM)
     _number(result, 'tipInnerDiameterMm', *INNER_DIAMETER_RANGE_MM)
@@ -300,7 +318,7 @@ def _configure_revision_2(engine, host, merged, upgraded):
         field['materialBoundaryV1'] = boundary.initial_record(engine, merged)
     host[PROPERTY] = field
     event = {'kind': 'removal_field_enabled', 'revision': REVISION_2, 'subSamplesPerAxis': merged['subSamplesPerAxis'],
-             'cusaTipRevision': 2, 'materialBoundary': merged['materialBoundary'], 'discardedPendingMm3': pending}
+             'cusaTipRevision': merged['cusaTipRevision'], 'materialBoundary': merged['materialBoundary'], 'discardedPendingMm3': pending}
     if upgraded is not None:
         event['replacedRevision1'] = True
     return event

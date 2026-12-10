@@ -4,6 +4,14 @@ The aperture is the circular working profile before display tessellation. A
 hold requires positive-area bore and rim contact. An analytic open-footprint
 query withholds acquisition if occupied material covers the proximal bore.
 This model does not infer the quality of a pressure seal.
+
+Under removal field revision 2 with ``suctionAcquisitionMaterial:
+'material-boundary-v1'`` (opt-in; absent, nothing changes) the aperture tests
+the pia-clipped material that contact and the renderer use: each material
+sub-sample of a clipped, exterior or edited cell is a cube of half-width
+``rho`` (its contact-ball radius, ``min(h/2, phi)``) about its current centre,
+and sub-samples outside the pia are not material. Whole unclipped cells keep
+their box.
 """
 
 from dataclasses import dataclass
@@ -400,6 +408,68 @@ def _covered_by_objects(engine, origin, rotation, mouth_radius, capture_mm=0.):
     return False
 
 
+MATERIAL = 'material-boundary-v1'
+
+
+def material_enabled(field):
+    """The removal field declares the pia-clipped acquisition material (suctionAcquisitionMaterial)."""
+    return (field is not None and field['revision'] == 2
+            and field['declaration'].get('suctionAcquisitionMaterial') == MATERIAL)
+
+
+def _material_rows(engine, field, sources):
+    """(masks (k, n^3), half-widths (k, n^3)) of the pia-clipped material of source cells."""
+    from . import surgical_material_boundary as boundary, surgical_removal_field as removal
+    frame = removal._frame(engine, field['declaration']['subSamplesPerAxis'])
+    masks, rho = boundary.current_masks_and_radii(engine, field, frame, list(map(int, sources)))
+    return frame, masks & (rho > 0.), rho
+
+
+def _split_whole(engine, field, solids, origin, rotation, axes):
+    """Material mode: replace whole boxes of clipped, exterior or edited cells by their material sub-cubes."""
+    from . import surgical_material_boundary as boundary
+    ids = [cell for cell, _, _ in solids if cell >= 0]
+    if not ids:
+        return solids, []
+    status = boundary.table(engine).status(ids)
+    edited = set(map(int, field['cells'])) | set(field['emptied'])
+    split = {cell for cell, code in zip(ids, status)
+             if code in (boundary.CLIPPED, boundary.EXTERIOR) or cell in edited}
+    if not split:
+        return solids, []
+    order = sorted(split)
+    frame, masks, rho = _material_rows(engine, field, order)
+    row = {cell: i for i, cell in enumerate(order)}
+    lengths = np.linalg.norm(axes, axis=1)
+    units = axes / lengths[:, None]
+    offsets = frame.offsets @ np.asarray(axes, dtype=float)  # sub-sample centre offsets from the cell centre (RAS)
+    whole, cubes = [], []
+    for cell, centre, eligible in solids:
+        if cell not in split:
+            whole.append((cell, centre, eligible))
+            continue
+        i = row[cell]
+        for bit in np.flatnonzero(masks[i]).tolist():
+            corners = np.asarray(centre) + offsets[bit] + (_UNIT_CORNERS * (2. * rho[i, bit])) @ units
+            cubes.append((cell, (corners - origin) @ rotation, eligible, _EDGES, int(bit)))
+    return whole, cubes
+
+
+def _shrink_material_boxes(engine, field, owners, corners, bits):
+    """Material mode: keep transported sub-sample boxes of material only, scaled about their centre to rho."""
+    if not len(owners):
+        return owners, corners, bits
+    order = sorted(set(map(int, owners)))
+    frame, masks, rho = _material_rows(engine, field, order)
+    row = np.searchsorted(np.asarray(order), owners)
+    keep = masks[row, bits]
+    h = float(np.max(frame.spacing)) / frame.n
+    scale = rho[row, bits][keep] / (h / 2.)
+    boxes = corners[keep]
+    centre = boxes.mean(axis=1, keepdims=True)
+    return owners[keep], centre + (boxes - centre) * scale[:, None, None], bits[keep]
+
+
 def _retained_mouth_solids(engine, mouth, origin, rotation, axes, field, transport, patch, near, reach=0.):
     """Resolve mouth support in the same mapped tetrahedra as cut-wall contact.
 
@@ -429,6 +499,8 @@ def _retained_mouth_solids(engine, mouth, origin, rotation, axes, field, transpo
             return None
         resolved.update(supported)
         unresolved.difference_update(supported)
+        if material_enabled(field):
+            owners, world, bits = _shrink_material_boxes(engine, field, owners, world, bits)
         corners = (world - origin) @ rotation
         low, high = corners.min(axis=1), corners.max(axis=1)
         meets = ((low[:, 2] <= reach + tol) & (high[:, 2] >= -tol)
@@ -442,6 +514,9 @@ def _retained_mouth_solids(engine, mouth, origin, rotation, axes, field, transpo
         return None
     whole = [(cell, center, admits and not reach and str(cell) not in field['cells'])
              for cell, center, admits in solids if not admits or cell not in resolved]
+    if material_enabled(field):
+        whole, cubes = _split_whole(engine, field, whole, origin, rotation, axes)
+        tetrahedra.extend(cubes)
     return whole, tetrahedra
 
 
@@ -475,6 +550,9 @@ def purchase(engine, pose, quaternion, *, slot=None):
         samples = {'bore': {}, 'rim': {}}
     else:
         solids = current_solids(engine, origin, mouth.outer_radius_mm, axes)
+        if material_enabled(field):
+            solids, tetrahedra = _split_whole(engine, field, solids, origin, rotation, axes)
+            samples = {'bore': {}, 'rim': {}}
     held = list(classify(mouth, pose, quaternion, axes, solids, check=getattr(engine, '_transition_check', None),
                          tetrahedra=tetrahedra, samples=samples, capture_mm=reach).held)
     footprint = None

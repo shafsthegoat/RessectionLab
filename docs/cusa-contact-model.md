@@ -978,3 +978,147 @@ fork and snapshot/restore, the upgrade rule and the non-operative refusal.
 The pia-clipped masks, the clear inactive tube, the pia stop and the single
 zero set are tested. So are one transport for pia and material, the
 fraction query and opt-in isolation.
+
+## Open CUSA tube (`cusaTipRevision: 3`) and Frazier acquisition on the drawn material
+
+### Open annular tube
+
+Revision 2 treats the tube as a solid cylinder whose face is closed. Its suction draw covers the whole outer disc, and
+its aspiration reaches behind the face. Revision 3 is an opt-in, versioned replacement. The removal-field
+configure action declares it as `{"schema": "resectionlab.removal-field.v1", "revision": 2, "cusaTipRevision": 3}`,
+with `materialBoundary` either absent or `pia-clipped-v1`. The combination with `pia-clipped-v2` is refused: that
+law's carve front is a signed distance to the solid tool body, which the open bore does not have. Revision 2
+declarations and recordings are unchanged; a generated revision 2 episode keeps its HEAD `1bc76835` state id.
+
+One geometry (`surgical_cusa_flat_tip`) is shared by contact, removal, aspiration and the drawn mesh, in tool-local mm
+with +Z towards tissue and the face at z = 0:
+
+| Region | Geometry | Role |
+| --- | --- | --- |
+| Metal | annular wall `Ri <= r <= Ro`, `-L <= z <= 0` (rim face, inner wall, outer wall), then the profile shaft capsule (radius Ro, z = -40 to -L) | The only hardware contact; the only thing that stops a move |
+| Aperture | open bore `r < Ri`, from the face to the capsule's round end at `L - Ro` (11 mm) on the axis | Material there is reported as `aperture`, not metal contact |
+| Aperture acquisition | `r < Ri`, from the bore closure to `d` ahead of the face (aspiration > 0) | Reported as `apertureAcquisition`; no traction is modelled |
+| Fragmentation | rim stroke `Ri <= r <= Ro, 0 <= z <= s` together with the aperture `r < Ri, 0 <= z <= s + d` | A sub-sample is eligible when its material ball meets this region (exact distance test) |
+| Aspiration of fluid and debris | raster cells containing a point of the disc `r <= Ri, 0 <= z <= s + d` (sampled at 0.05 mm) | Nothing behind the face plane |
+| Irrigation | no sleeve is declared (`irrigationSleeve: null`); the outlet is the nearest free cell meeting `r <= Ro` over the same depth | Assumed outlet |
+
+`s = tipStrokeMm x amplitude` and `d = suctionDrawMm x aspiration`, as in revision 2.
+
+**Tissue at the aperture with the tip inactive.** The law has no tissue deformation under the rim and no force that
+draws tissue without aspiration. The rim stops at contact, before it compresses tissue. Tissue therefore lies in the
+bore only where its undeformed shape already reaches past the face plane. A ridge or column narrower than the bore
+(`2 Ri` = 1.57 mm) can enter it, and a convex surface of radius R enters by its sagitta `Ri^2 / 2R` (0.06 mm at
+R = 5 mm). The rim or a wall stops the tool, and material inside the open bore never does. How far real tissue bulges
+into the bore under rim pressure is UNKNOWN, because this law has no contact pressure.
+
+**With aspiration on and no vibration.** Material within the draw depth of the mouth is reported as
+`apertureAcquisition`. Nothing is removed, because fragmentation needs amplitude. No hold or traction is created.
+
+**Region reporting.** `swept_regions(engine, start, q0, end, q1, aspiration=…)` returns the source cells per
+region: `metalRim`, `metalInnerWall`, `metalOuterWall`, `aperture` and `apertureAcquisition`. Each CUSA
+`cusa_contact` event under revision 3 carries `cusaTip.regions` with those regions and two more:
+`fragmentation`, the sources carved this substep, and `aspiration`, the raster cells drained. `swept_contacts` (the
+engine's hardware working contacts) returns the union of the three metal regions only. Shaft contact stays the
+engine's separate shaft capsule check.
+
+**Swept contact.** The distance to an annulus is not convex along a translation, so revision 2's golden-section search
+cannot be used. A branch and bound on the pose parameter brackets the meridian coordinates of each point in a box:
+`z(t)` is linear, `r(t)` is convex, and its minimum is bounded by the lateral speed. The box-to-rectangle distance is
+the lower bound. It is exact to 1e-7 mm and stays exact where the gap is flat, as when material slides along the wall
+during axial motion. Tolerance and safety-cap decisions are counted in `SWEEP_COUNTERS`. Both counted 0 in the tests
+and the measurement below. Rotation keeps the rigid angular inflation of revision 2.
+
+| Parameter | Value | Provenance |
+| --- | ---: | --- |
+| `Ri` = `tipInnerDiameterMm / 2` | 0.785 mm | sourced (FDA GUDID microtip bores 1.14–1.9 mm), declared |
+| `Ro` | 1.0 mm | assumed-research (catalogue profile `cusa_flat_tip`) |
+| `L` (exact length), shaft capsule | 12 mm; capsule to -40 mm | catalogue geometry (unchanged) |
+| open bore depth on the axis | `L - Ro` = 11 mm | follows from the catalogue geometry |
+| `s`, `d` | `0.355 x amplitude`, `0.5 x aspiration` | sourced stroke with an assumed mapping; assumed-research draw (unchanged) |
+| aperture disc sampling | 0.05 mm | numerical (a fifth of a sub-sample) |
+| sweep tolerance | 1e-7 mm | numerical |
+| bulge under rim pressure | — | UNKNOWN (not modelled) |
+
+**Renderer.** `operativeInstrument.ts` builds the tube only from `slot.cusaTip`. It draws the annular wall as a lathe of
+`[Ri, Ro] x [-L, 0]`, the shaft capsule from `shaft.aLocal`, `shaft.bLocal` and `shaft.radiusMm`, the face at
+`faceLocal` and the axis along `axisLocal`. The drawn metal is therefore the collision metal. Revision 2 is now drawn
+as what it collides with: a closed face with a flush darker mouth disc, the exact length from `exactLengthMm` and the
+shaft capsule from the contact cover. The previous drawing was an open 40 mm bore with a recessed lumen disc.
+`operativeInstrument.test.mjs` compares the drawn outer and inner radii, wall thickness, exact length, face plane,
+shaft radius, bore closure and open-bore depth with the descriptor to 1e-6. It does so for both revisions, with two
+face positions, and with axial rays into the bore and onto the rim.
+
+**Measured on the generated tumour-core block** (30 substeps of 0.1 s, amplitude 1, aspiration 0.5, axial and 25°
+tilted strokes, Python reference, this Mac on December 10 with a baseline job running):
+
+| Median per substep (ms) | Rev 2, axial | Rev 2, 25° | Rev 3, axial | Rev 3, 25° |
+| --- | ---: | ---: | ---: | ---: |
+| contact stop (`contact_limited_pose`) | 1.51 (native march) | 1.98 | 6.11 (Python) | 6.49 |
+| swept hardware contacts | 3.09 | 4.47 | 4.80 | 4.71 |
+| `apply` (includes the region report) | 1.83 | 1.81 | 4.88 | 5.05 |
+| removed centre beyond its declared region, max (mm) | 0.078 | 0.174 | 0.101 | 0.125 |
+
+Revision 3 removes no centre farther than h/2 = 0.125 mm (the material ball radius) from the declared fragmentation
+region. The test asserts this bound. Revision 2's zone test bounds axial and radial reach separately, so its corner
+reaches 0.174 mm. The revision 3 contact stop has no native kernel yet: the existing kernels are cylinder only and
+stay bit-identical.
+
+**Limits.** Tissue that enters the bore beyond the stroke is neither fragmented nor aspirated, because there is no
+lumen transport. It is reported as `aperture` on every tick. Aperture acquisition holds nothing. Fluid and debris
+are per 1 mm cell, so a cell that contains part of the aperture disc drains whole. The irrigation outlet is assumed.
+No pressure, seal or tissue deformation at the rim is modelled.
+
+Tests: `tests/test_surgical_cusa_tip_revision_3.py` (12 tests) cover the following. They check the declaration and
+the descriptor. Approached over a column on the axis, the tube reports only `aperture`, while the solid revision 2
+face reports the same column as hardware. With the rim offset onto the column, the result is `metalRim`. The open
+tube descends to the floor. Aspiration drains only the cells meeting the aperture disc, and revision 2 also drained
+the cell behind the face. Removal stays within h/2 of the posed region in axial and tilted strokes, with metal never
+penetrating and exact conservation. Swept contact is checked against dense sampling (40 random motions × 300
+points) and the flat-gap case. Events report every region. The revision 2 episode keeps its HEAD id. In the
+operative registered coupon, the rim is a passive hardware contact 0.05 mm into the pia and clear 0.05 mm above it,
+and a powered stroke stops on the pia.
+
+### Frazier aperture acquisition against the drawn material (`suctionAcquisitionMaterial`)
+
+The opt-in acquisition (`suctionTractionV1` with `acquisitionRevision: 1`, or cut-boundary transport) tested raw
+removal-field sub-sample boxes and whole cell boxes. Under the pia-clipped boundary the cell boxes reach up to 1 mm
+outside the drawn pia. The test coupon puts the pia 0.5 mm below the cell-box top. With the aperture resting on the
+box top, 0.5 mm above the drawn wall, the original law created a hold (reproduced in the test). The opt-in key
+`suctionAcquisitionMaterial: "material-boundary-v1"` in the removal-field revision 2 declaration requires
+`materialBoundary: "pia-clipped-v1"`. Under it, each material sub-sample of a clipped, exterior or edited cell is a cube
+of half-width `rho = min(h/2, phi)`, its contact-ball radius, about its current centre. Transported boxes are scaled to
+`rho` about their centre, and sub-samples outside the pia are dropped. Unclipped whole cells keep their box. With the
+key, a 0.5, 0.25 or 0.05 mm gap creates no hold. Seated on the drawn wall, the aperture grips with a sub-sample
+footprint whose bits are all inside the pia. Through `suction_traction.apply`, the gap creates a hold without the key
+and none with it. Absent the key, nothing changes. Tests: `tests/test_surgical_suction_material_acquisition.py`
+(4 tests). Limits: the cube is the ball's bounding cube, so it overshoots the zero set by up to `(sqrt(3) - 1) rho` on
+the diagonals. A contact primitive on the drawn zero set would replace it; it is not built yet. The Frazier finite-contact path with cut
+transport (`frazierContactRevision`) under the key is implemented but has no dedicated test yet.
+
+These are internal consistency checks of the declared laws on generated geometry, not anatomical or device
+validation.
+
+### CUSA aspiration under fluid law revision 4
+
+With fluid law revision 4 declared, a flat CUSA tip (tip revision 2 or 3) takes liquid through
+`surgical_fluid_hydrostatic.aperture_aspirate`: the capture region is the cylinder of the bore radius Ri
+about the tip axis, from the posed face centre to the declared suction draw d ahead of it, the same
+aperture geometry the tip descriptor states. Liquid is taken only where a point of that region lies
+below a body's level (or in a fresh deposit below its own fill); a raster cell that merely contains
+part of the disc above the surface gives nothing. Debris still leaves through the mouth cells. The
+fluid ledger books CUSA aspiration and irrigation from the CUSA's own counters
+(`cusaV4.fluidAspiratedMm3`, `irrigationAddedMm3`, `irrigationEscapedMm3`), so the CUSA notes neither
+(`note_inflow` is not called under revision 4). Without revision 4 the per-cell take is unchanged.
+
+### Resting open tube in the shared clock
+
+Under tip revision 3 the shared clock (`surgical_clock.advance_instruments`) books a resting CUSA
+hand's contacts from the exact open tube (`pose_contacts`: rim, inner and outer wall) instead of the
+profile's `flat-annular-tip` sphere, which fills the open bore. Tissue standing in the bore without
+touching metal is therefore not a contact. Revision 2 keeps the sphere.
+
+Under fluid law revision 4 and tip revision 3 the fluid test `test_fluid_law_4_cusa_aspiration_takes_pool_liquid_only_inside_the_aperture_disc`
+checks the aperture take and the ledger; `test_stationary_open_tube_reports_no_phantom_contact_from_its_bore` checks the clock.
+Other consumers of the tool envelope (retained-tissue collision of the previous pose, free-flight admission, vessel
+lumen and rod contact) still read the working sphere that fills the bore under revision 3. That is conservative for
+tool-tool conflicts and a known phantom for tissue standing in the bore; it is the next change to this law.

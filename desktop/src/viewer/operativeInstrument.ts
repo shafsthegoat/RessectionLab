@@ -20,6 +20,34 @@ export function checkedCusaShaft(tool: SurgicalTool, slot: SurgicalSlot) {
     && working?.part === 'working' && working.radiusMm === 1.5 && working.a.every(v => v === 0) && working.b.every(v => v === 0);
 }
 
+export type CusaTipDescriptor={revision:2|3;outerRadiusMm:number;innerRadiusMm:number;exactLengthMm:number;
+  faceLocal:[number,number,number];axisLocal:[number,number,number];
+  shaft?:{aLocal:[number,number,number];bLocal:[number,number,number];radiusMm:number}};
+
+/** The engine's flat-tip descriptor when it is complete and consistent, else undefined (no flat tube is drawn). */
+export function cusaTipDescriptor(slot:SurgicalSlot):CusaTipDescriptor|undefined{
+  const tip=(slot as SurgicalSlot&{cusaTip?:Partial<CusaTipDescriptor>}).cusaTip;
+  if(!tip||(tip.revision!==2&&tip.revision!==3))return undefined;
+  const finite=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v);
+  const vector=(v:unknown)=>Array.isArray(v)&&v.length===3&&v.every(finite);
+  const ro=tip.outerRadiusMm,ri=tip.innerRadiusMm;
+  if(!finite(ro)||!finite(ri)||!(ri>0&&ro>ri))return undefined;
+  const axis=tip.axisLocal??[0,0,1];
+  if(!vector(tip.faceLocal??[0,0,0])||!vector(axis)||Math.hypot(...axis)<1e-9)return undefined;
+  // Revision 2 descriptors of earlier builds carry no length: the engine's exact length was 12 mm.
+  const length=tip.exactLengthMm??12;
+  if(!finite(length)||!(length>0))return undefined;
+  if(tip.revision===3&&!(tip.shaft&&vector(tip.shaft.aLocal)&&vector(tip.shaft.bLocal)&&finite(tip.shaft.radiusMm)))return undefined;
+  return {revision:tip.revision,outerRadiusMm:ro!,innerRadiusMm:ri!,exactLengthMm:length,
+    faceLocal:(tip.faceLocal??[0,0,0]) as [number,number,number],axisLocal:axis as [number,number,number],shaft:tip.shaft};
+}
+
+function cusaShaftFromCover(slot:SurgicalSlot,tool:SurgicalTool){
+  const parts=tool.physicalProfile?.parts??[], segment=slot.contactGeometry?.[parts.indexOf('shaft')];
+  return segment?.part==='shaft'?{aLocal:segment.a as [number,number,number],bLocal:segment.b as [number,number,number],
+    radiusMm:segment.radiusMm}:undefined;
+}
+
 /** Parts of the proximal assembly not drawn in the requested-pose ghost (the accepted instrument draws them). */
 export const GHOST_HIDDEN_FORMS=new Set(['proximal-shank','motor-handpiece','ultrasonic-handpiece','driver-grip','flat-handle','spring-grip',
   'lever-arm','valve-grip','pencil-grip','angled-neck','finger-loop']);
@@ -33,9 +61,8 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
   const material=(color:string,metalness:number,roughness:number)=>new THREE.MeshStandardMaterial({
     color:ghost?'#8ce8d2':color,metalness,roughness,transparent:ghost,opacity:ghost?.2:1,depthWrite:!ghost,
   });
-  // Removal field revision 2 (`cusaTipRevision` 2): the flat-faced CUSA tube, outer radius and bore as declared.
-  const flatTip=(slot as SurgicalSlot&{cusaTip?:{revision:number;outerRadiusMm:number;innerRadiusMm:number}}).cusaTip;
-  const flat=tool.id==='cusa'&&flatTip?.revision===2&&flatTip.outerRadiusMm>flatTip.innerRadiusMm&&flatTip.innerRadiusMm>0?flatTip:undefined;
+  // Removal field revision 2: the flat-faced CUSA tube from the engine descriptor (`slot.cusaTip`).
+  const flat=tool.id==='cusa'?cusaTipDescriptor(slot):undefined;
   const steel=material('#d5dce0',.68,.25), bevel=material('#edf3f4',.62,.18),
     body=material('#75818b',.65,.35), insulation=material('#345c85',.14,.4),
     ceramic=material('#ddc9a6',.25,.39), recessed=material('#263039',.33,.55);
@@ -55,22 +82,44 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
   const suctionInner=slot.suctionMouthGeometry?.innerRadiusMm??suctionOuter*.68;
 
   if(flat){
-    // A thin-walled titanium tube (satin, brushed along its axis): flat annular face at z = 0, open bore, no ball,
-    // no cap. The engine's exact body is this cylinder from the face back to z = -12 mm, then the shaft capsule
-    // (radius Ro) to -40 mm; drawn as one tube to the shank. No irrigation sleeve: the catalogue declares none.
+    // The drawn metal is the engine's collision metal, every dimension from the descriptor (no hard-coded length).
     const titanium=material('#b4b8bb',.86,.3), bore=material('#4a4f53',.55,.55), face=material('#d9dcdd',.82,.2);
     for(const m of [titanium,bore,face])m.side=THREE.DoubleSide;
-    const length=40, ro=flat.outerRadiusMm, ri=flat.innerRadiusMm;
-    const outer=new THREE.Mesh(new THREE.CylinderGeometry(ro,ro,length,48,1,true),titanium);
-    const inner=new THREE.Mesh(new THREE.CylinderGeometry(ri,ri,length,48,1,true),bore);
-    const ring=new THREE.Mesh(new THREE.RingGeometry(ri,ro,48,1),face);
-    for(const mesh of [outer,inner]){mesh.rotation.x=Math.PI/2;mesh.position.z=-length/2;}
-    ring.name='instrument:cusa-flat-face';outer.name='instrument:cusa-flat-tube';inner.name='instrument:cusa-flat-bore';
-    // The bore recedes: a dark aspirate-filled lumen a little behind the face (the lamp does not reach it).
-    const lumen=new THREE.Mesh(new THREE.CircleGeometry(ri*.999,32),material('#1d2124',.2,.8));lumen.position.z=-1.6;
-    lumen.name='instrument:cusa-flat-lumen';
-    for(const mesh of [outer,inner,ring,lumen]){mesh.castShadow=!ghost;mesh.receiveShadow=!ghost;group.add(mesh);}
-    group.userData.cusaFlatTip={outerRadiusMm:ro,innerRadiusMm:ri};
+    const tube=new THREE.Group();tube.name='instrument:cusa-flat-tip';
+    // Tool-local frame of the tip: origin at faceLocal, +Z along axisLocal.
+    tube.position.set(...flat.faceLocal);
+    tube.quaternion.setFromUnitVectors(new THREE.Vector3(0,0,1),new THREE.Vector3(...flat.axisLocal).normalize());
+    group.add(tube);
+    const ro=flat.outerRadiusMm, ri=flat.innerRadiusMm, length=flat.exactLengthMm;
+    const along=(mesh:THREE.Mesh)=>{mesh.rotation.x=Math.PI/2;return mesh;}; // lathe/cylinder +Y -> tool +Z
+    const parts:THREE.Mesh[]=[];
+    if(flat.revision===3){
+      // Open annular tube: the wall r in [Ri, Ro] over z in [-L, 0] (rim face, inner and outer wall); open bore.
+      const wall=along(new THREE.Mesh(new THREE.LatheGeometry([new THREE.Vector2(ri,-length),new THREE.Vector2(ro,-length),
+        new THREE.Vector2(ro,0),new THREE.Vector2(ri,0),new THREE.Vector2(ri,-length)],48),titanium));
+      wall.name='instrument:cusa-flat-wall';parts.push(wall);
+      // The bore's inner surface is the same wall; a darker inner skin (coincident, r = Ri) shows the lumen.
+      const lumen=along(new THREE.Mesh(new THREE.CylinderGeometry(ri,ri,length,48,1,true),bore));
+      lumen.position.z=-length/2;lumen.name='instrument:cusa-flat-bore';parts.push(lumen);
+    }else{
+      // Revision 2 collides with a SOLID cylinder r <= Ro, z in [-L, 0]: the face is closed metal.
+      const body=along(new THREE.Mesh(new THREE.CylinderGeometry(ro,ro,length,48,1,true),titanium));
+      body.position.z=-length/2;body.name='instrument:cusa-flat-tube';
+      const ring=new THREE.Mesh(new THREE.RingGeometry(ri,ro,48,1),face);ring.name='instrument:cusa-flat-face';
+      const mouth=new THREE.Mesh(new THREE.CircleGeometry(ri,48),bore);mouth.name='instrument:cusa-flat-mouth';
+      parts.push(body,ring,mouth);
+    }
+    // The shaft capsule behind the exact length (its round end closes the revision 3 bore at L - Ro on the axis).
+    const shaft=flat.shaft??cusaShaftFromCover(slot,tool);
+    if(shaft){
+      const a=new THREE.Vector3(...shaft.aLocal),b=new THREE.Vector3(...shaft.bLocal),span=a.distanceTo(b);
+      const capsule=new THREE.Mesh(new THREE.CapsuleGeometry(shaft.radiusMm,span,8,48),titanium);
+      capsule.position.copy(a).add(b).multiplyScalar(.5);
+      capsule.quaternion.setFromUnitVectors(yAxis,span?b.clone().sub(a).normalize():new THREE.Vector3(0,0,1));
+      capsule.name='instrument:cusa-flat-shaft';parts.push(capsule);
+    }
+    for(const mesh of parts){mesh.castShadow=!ghost;mesh.receiveShadow=!ghost;tube.add(mesh);}
+    group.userData.cusaFlatTip={revision:flat.revision,outerRadiusMm:ro,innerRadiusMm:ri,exactLengthMm:length};
   }
   for(const [index,segment] of segments.entries()){
     const form=parts[index];

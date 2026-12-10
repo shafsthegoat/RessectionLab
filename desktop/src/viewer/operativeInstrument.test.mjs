@@ -143,3 +143,79 @@ test('the checked V4 CUSA shaft uses the open research tube at the accepted tip'
     }
   }
 });
+
+const flatTipQuery=`
+import json, numpy as np
+from resectionlab import surgical_cusa_flat_tip as flat, surgical_cusa_v4 as v4, surgical_removal_field as rf
+from resectionlab.surgical_engine import SurgicalEngine
+from resectionlab.surgical_scene import SurgicalScene
+from resectionlab.surgical_tool_profiles import PROFILE_INDEX, profile_segments
+rows = []
+for tip in (2, 3):
+    labels = np.zeros((8, 8, 8), np.uint16); labels[:, :, 6:] = 1
+    scene = SurgicalScene(labels, np.eye(4), [{'id': 1, 'name': 'Tumour core', 'material': 'tumor', 'target': True}],
+                          {'kind': 'generated'}, {v4.PROPERTY: {'schema': v4.SCHEMA},
+                          rf.PROPERTY: {**rf.default_declaration(rf.REVISION_2), 'cusaTipRevision': tip,
+                                        'tipInnerDiameterMm': 1.14}})
+    engine = SurgicalEngine(scene)
+    cover = [dict(a=list(map(float, a)), b=list(map(float, b)), radiusMm=r, part=role)
+             for a, b, r, role, _ in profile_segments(PROFILE_INDEX['cusa_flat_tip'], 0.)]
+    forms = [form for *_, form in profile_segments(PROFILE_INDEX['cusa_flat_tip'], 0.)]
+    rows.append([flat.descriptor(engine, {'amplitude': .8, 'aspiration': .4}), cover, forms])
+print(json.dumps(rows))
+`;
+test('the flat CUSA tube is drawn from the engine descriptor: radii, length, face plane and bore (cusaTip)',()=>{
+  const rows=JSON.parse(execFileSync(cwd+'.venv/bin/python',['-c',flatTipQuery],{cwd,encoding:'utf8'}));
+  const rotation=new THREE.Quaternion().setFromEuler(new THREE.Euler(.41,-.27,.83));
+  const local=(group,mesh)=>{
+    const positions=mesh.geometry.getAttribute('position'),point=new THREE.Vector3(),out=[];
+    for(let i=0;i<positions.count;i++)out.push(group.worldToLocal(point.fromBufferAttribute(positions,i).applyMatrix4(mesh.matrixWorld)).clone());
+    return out;
+  };
+  const close=(a,b,label)=>assert(Math.abs(a-b)<1e-6,`${label}: ${a} vs ${b}`);
+  for(const [descriptor,cover,forms] of rows){
+    for(const face of [[0,0,0],[0,0,.5]]){
+      const tip={...descriptor,faceLocal:face};
+      const tool={id:'cusa',radiusMm:1.5,shaftRadiusMm:.5,physicalProfile:{profileId:'cusa_flat_tip',parts:forms}};
+      const slot={instrument:'cusa',position:[3.2,-4.1,7.7],quaternion:rotation.toArray(),parameters:{},active:true,
+        contactGeometry:cover,cusaTip:tip};
+      // The geometry key follows every drawn descriptor field of revision 3; revision 2 keeps its radii-only key.
+      const key=surgicalToolGeometryKey(tool,slot);
+      const moved=surgicalToolGeometryKey(tool,{...slot,cusaTip:{...tip,faceLocal:[0,0,face[2]+.25]}});
+      const shaftless=surgicalToolGeometryKey(tool,{...slot,cusaTip:{...tip,shaft:{...(tip.shaft??{}),radiusMm:.7}}});
+      if(tip.revision===3){assert.notEqual(moved,key);assert.notEqual(shaftless,key);}
+      else{
+        assert.equal(moved,key);assert.equal(shaftless,key);
+        assert(key.endsWith(JSON.stringify(['cusaTip',2,tip.outerRadiusMm,tip.innerRadiusMm])+']'));
+      }
+      const group=surgicalToolMesh(tool,slot);group.updateMatrixWorld(true);
+      assert.deepEqual(group.userData.cusaFlatTip,{revision:tip.revision,outerRadiusMm:tip.outerRadiusMm,
+        innerRadiusMm:tip.innerRadiusMm,exactLengthMm:tip.exactLengthMm});
+      const ro=tip.outerRadiusMm,ri=tip.innerRadiusMm,length=tip.exactLengthMm,z0=face[2];
+      const metal=group.getObjectByName(tip.revision===3?'instrument:cusa-flat-wall':'instrument:cusa-flat-tube');
+      const points=local(group,metal),r=points.map(p=>Math.hypot(p.x,p.y)),z=points.map(p=>p.z);
+      close(Math.max(...r),ro,'outer radius');close(Math.max(...z),z0,'face plane');close(Math.min(...z),z0-length,'exact length');
+      if(tip.revision===3){
+        close(Math.min(...r),ri,'bore radius');
+        close(ro-ri,tip.wallThicknessMm,'wall thickness');
+        // Every vertex at the face plane lies on the annular rim Ri <= r <= Ro.
+        for(const [i,p] of points.entries())if(Math.abs(p.z-z0)<1e-9)assert(r[i]>=ri-1e-6&&r[i]<=ro+1e-6);
+      }
+      const shaft=local(group,group.getObjectByName('instrument:cusa-flat-shaft'));
+      const shaftZ=shaft.map(p=>p.z),shaftR=shaft.map(p=>Math.hypot(p.x,p.y));
+      const declared=tip.revision===3?tip.shaft:cover.find(c=>c.part==='shaft');
+      const front=tip.revision===3?declared.bLocal[2]:declared.b[2],rear=tip.revision===3?declared.aLocal[2]:declared.a[2];
+      close(Math.max(...shaftR),declared.radiusMm,'shaft radius');
+      close(Math.max(...shaftZ),z0+front+declared.radiusMm,'bore closure');close(Math.min(...shaftZ),z0+rear-declared.radiusMm,'shaft rear');
+      if(tip.revision===3)close(-front-declared.radiusMm,tip.bore.openDepthOnAxisMm,'open bore depth');
+      // Rays along the axis from in front of the face: the open bore receives the axial ray until its closure,
+      // the rim stops a ray between Ri and Ro; the revision 2 face is closed metal.
+      const world=group.getWorldQuaternion(new THREE.Quaternion()),axis=new THREE.Vector3(0,0,1).applyQuaternion(world);
+      for(const [offset,depth] of [[0,tip.revision===3?tip.bore.openDepthOnAxisMm:0],[(ri+ro)/2,0]]){
+        const ray=new THREE.Raycaster(group.localToWorld(new THREE.Vector3(offset,0,z0+.5)),axis.clone().negate(),0,60);
+        const [hit]=ray.intersectObject(group,true);
+        close(hit.distance-.5,depth,`axial ray at r=${offset}`);
+      }
+    }
+  }
+});

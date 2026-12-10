@@ -34,6 +34,16 @@ def descriptor():
             'scope': 'bounded sequential motion with persistent stationary other hand'}
 
 
+def _open_flat_tube(engine, slot, params):
+    """The flat-tip module when this slot carries the open annular CUSA tube (cusaTipRevision 3), else None."""
+    if slot['instrument'] != 'cusa' or 'operativeToolProfileV1' not in params:
+        return None
+    from . import surgical_cusa_flat_tip as flat_tip
+    if params['operativeToolProfileV1'] != flat_tip.profile_index() or not flat_tip.enabled(engine):
+        return None
+    return flat_tip if flat_tip.open_bore(engine) else None
+
+
 def advance_instruments(engine, key, op, p, q, active, dt, working_cells, eligible):
     """Validate contacts, apply each active tool once, and account contact time.
 
@@ -72,8 +82,15 @@ def advance_instruments(engine, key, op, p, q, active, dt, working_cells, eligib
             if slot['instrument'] == 'frazier_suction' and 'tissueMechanicsV3' in engine.state:
                 from . import surgical_frazier_contact as frazier
                 frazier_contact = frazier.enabled(engine, slot)
+            open_tube = _open_flat_tube(engine, slot, params)
+            if open_tube is not None:
+                # cusaTipRevision 3: the open tube's metal is tested exactly; the profile's
+                # 'flat-annular-tip' sphere fills the open bore and would report phantom contacts.
+                contacts.update(open_tube.pose_contacts(engine, position, quaternion))
             for capsule in envelopes(tool, params, position, quaternion):
                 a, b, radius, part = capsule
+                if open_tube is not None and part != 'shaft':
+                    continue
                 cells = set(engine.touched(a, b, radius))
                 if part == 'shaft':
                     obstructing = cells - engine._shaft_held_cells(hand)
