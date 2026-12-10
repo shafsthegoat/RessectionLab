@@ -2815,6 +2815,12 @@ assembly 11 ms; the narrow contact substep takes 35 ms on the quanta that have o
 others. A shown state costs 138 ms of view building on the tick thread (58 ms under the checkpoint laws). This arm
 does not load the tissue, so it understates a late cut.
 
+A later change of December 10 keeps the membrane, vessel and coupling-assembly results resident between ticks and
+reuses them only when the exact bytes of their inputs are unchanged
+([record](surgical-physics-v2.md#resident-coupled-blocks-with-identical-results-december-10)). On this arm, reference
+and new path run back to back under the same heavier machine load, the Hex8 revision 4 tick falls from 74.2 to
+10.4 ms per tick with all 160 state ids equal.
+
 Checks: `tests/test_surgical_live_transaction.py` (ids, history, timeline, shown replies and outcome key order
 against the reference at quanta of 0.025 s and 0.05 s, skipped shown states, `step_detached` against fork and step,
 a scene edit during the loop, proof counts) and `tests/test_live_tick_profile.py`.

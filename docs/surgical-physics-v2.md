@@ -784,6 +784,53 @@ indentation declaration covers the rounded dissector. The dated evidence
 folder contains the exact CUSA branch and the separate registered dissector
 proofs, including a negative control and cold phase replay.
 
+#### Resident coupled blocks with identical results (December 10)
+
+No physical law, parameter or tolerance changed. Every state id is unchanged; nothing is skipped: each
+quantity is still computed from its inputs, and a stored result is reused only when the exact bytes of every
+input it reads are equal to the inputs it was computed from.
+
+**What is reused, and its invalidation key**
+
+| Result | Module | Key (exact bytes) |
+| --- | --- | --- |
+| Arachnoid projected tangent K, K + 1e-6 I, force at the tangent point | surgical_membranes | open-triangle mask, `tangentAtMm` |
+| Arachnoid internal force | surgical_membranes | open-triangle mask, displacement |
+| In-situ support, used-node mask | surgical_membranes | open-triangle mask |
+| Outward side and tie points | surgical_membranes | scene identity, soft-tissue labels |
+| Located tie hosts (element ids, trilinear weights, rows) | both | host patch key: scene identity, inverse affine, box origin, cells per element, block counts, element index map, global element ids |
+| Tie set | both | patch key, side, open triangles (membrane); per-path tied nodes and tie stiffness (vessels) |
+| Commit measures (mean tension, elastic energy, max displacement) | surgical_membranes | open-triangle mask, displacement |
+| Rod projected tangent, K + 1e-6 I | surgical_embedded_vessels | `tangentAtMm` of the path |
+| Rod internal force | surgical_embedded_vessels | displacement of the path |
+| Rod patch mask (held nodes) | surgical_embedded_vessels | box index bounds |
+| Parenchyma cell lists per host element (scan order kept) | surgical_embedded_vessels | scene identity, cells per element, soft labels, wall cells, element ids (the fraction itself is recomputed each tick from `removed` and the removal field) |
+| Assembled coupling matrix and tie table | surgical_mechanics_coupling | offset; per block: name, size, stiffness (shape, indptr, indices, data), tie arrays, host rows, element nodes and retained fractions of the tie elements |
+
+Without a key match the same operations run as before. The array path of the seam builds the same COO
+entries in the same order as the per-tie loop (block stiffness, then each tie's three 9 x 9 outer products)
+and hands SciPy the same conversion; tie forces use a batched matrix product verified equal to the per-tie
+product. Providers that declare `MECHANICS_REPORT_ARRAYS = True` receive the tie report as arrays; other
+providers keep the per-tie dictionaries.
+
+Reference selections: `RESECTIONLAB_REFERENCE_PATHS=membrane-block`, `vessel-block`, `coupling-assemble`
+(each alone or together). Test: `tests/test_surgical_coupling_speed.py` (generated coupon with a fine pial
+sheet, an embedded vessel, the arachnoid and a pulled Frazier hold; state ids per action, fast versus each
+reference, at rest, loaded, after an arachnoid opening and after host removal; matrices and reports bit
+for bit).
+
+**Measured.** Integrated arm (`scripts/live_tick_profile.py`, CUSA standoff checkpoint, 160 one-tick quanta, seed 1,
+resting: 0 PCG iterations), reference selection and new path run back to back under the same machine load:
+Hex8 tick 74.2 -> 10.4 ms per tick (membrane block 39.8 -> 0.39, coupling assemble 17.7 -> 0.43, vessel
+block 4.1 -> 0.51, coupling commit 5.2 -> 2.2). Generated workload (`tests/test_surgical_coupling_speed.py`
+scene): at rest 22.4 -> 3.1 ms, loaded with a pulled Frazier hold (7 to 8 PCG iterations per tick)
+24.1 -> 6.2 ms. What remains at rest is the Hex8 module's own work (build lookup,
+lagged rotations by SVD, right-hand side, the preconditioner key hash, PCG residual check, publish) and the
+membrane commit's list conversions.
+
+**Limits.** Measured under machine load from concurrent agents; per-tick figures are indicative. The rebuild cost on a
+tangent refresh, a cut or a host change is unchanged (the full matrix conversion runs again).
+
 ## Vessel damage and finite fluid supply
 
 The vessel model is `compliant-wounds-v2`. Unique neighboring vessel-cell faces carry physical area from affine basis-vector cross products, injury severity s, patency, clot fraction c, and coagulation dose. Adjacent damaged faces cluster into one local outlet while preserving their distinct area contributions and emitted/reservoir volumes.

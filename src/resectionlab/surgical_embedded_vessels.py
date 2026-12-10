@@ -42,6 +42,8 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import spsolve
 
+from . import reference_paths
+
 FIELD = 'embeddedVesselsV1'
 REVISION = 1
 SCHEMA = 'resectionlab.embedded-vessels.v1'
@@ -132,16 +134,20 @@ class Rod:
     def tension(self, x):
         return self.ea * (self.stretch(x) - 1.)
 
-    def axial(self, x):
+    def _axial_first_order(self, x):
         d = np.diff(x, axis=0)
         l = np.linalg.norm(d, axis=1)
         e = d / l[:, None]
         n = self.ea * (l / self.free_length - 1.)
-        energy = float(np.sum(self.ea / (2. * self.free_length) * (l - self.free_length) ** 2))
         grad = np.zeros_like(x)
         f = n[:, None] * e
         grad[:-1] -= f
         grad[1:] += f
+        return l, e, n, grad
+
+    def axial(self, x):
+        l, e, n, grad = self._axial_first_order(x)
+        energy = float(np.sum(self.ea / (2. * self.free_length) * (l - self.free_length) ** 2))
         outer = np.einsum('ei,ej->eij', e, e)
         k = (self.ea / self.free_length)[:, None, None] * outer \
             + (n / l)[:, None, None] * (np.eye(3)[None] - outer)
@@ -151,17 +157,21 @@ class Rod:
         return energy, grad, blocks
 
     # bending -------------------------------------------------------------------
-    def bending(self, x):
-        if self.m < 3:
-            return 0., np.zeros_like(x), np.zeros((0, 9, 9))
+    def _bending_first_order(self, x):
         c = self.hinge_ei / self.hinge_length
         triples = np.stack([x[:-2], x[1:-1], x[2:]], axis=1).reshape(-1, 9)
         theta, hinge = _hinge_gradient(triples, self.theta0, c)
-        energy = float(np.sum(.5 * c * (theta - self.theta0) ** 2))
         grad = np.zeros_like(x)
         hinge3 = hinge.reshape(-1, 3, 3)
         for k in range(3):
             grad[k:self.m - 2 + k] += hinge3[:, k]
+        return c, triples, theta, grad
+
+    def bending(self, x):
+        if self.m < 3:
+            return 0., np.zeros_like(x), np.zeros((0, 9, 9))
+        c, triples, theta, grad = self._bending_first_order(x)
+        energy = float(np.sum(.5 * c * (theta - self.theta0) ** 2))
         # Hessian by central differences of the analytic hinge gradient, made
         # symmetric (a Newton tangent only; the residual is the exact gradient).
         step = 1e-6
@@ -176,6 +186,12 @@ class Rod:
         ea, ga, ka = self.axial(x)
         eb, gb, kb = self.bending(x)
         return ea + eb, ga + gb, ka, kb
+
+    def gradient(self, x):
+        """The internal force of :meth:`internal` (the same operations), without the tangent."""
+        ga = self._axial_first_order(x)[3]
+        gb = self._bending_first_order(x)[3] if self.m >= 3 else np.zeros_like(x)
+        return ga + gb
 
     def tangent(self, ka, kb, projected=False):
         """Sparse (3m x 3m) tangent; ``projected`` keeps each element block's positive part only."""
@@ -408,6 +424,8 @@ def rod_moment(points, forces, about=None):
 TANGENT_REFRESH_MM = .05
 CONTACT_N_PER_MM = .18        # assumed-research: the existing rod contact stiffness (surgical_vessel_rods)
 REGULARISATION_N_PER_MM = 1e-6  # numerical: keeps a slack, untied span non-singular; negligible against ties
+# The seam hands this provider its tie report as arrays (surgical_mechanics_coupling.commit).
+MECHANICS_REPORT_ARRAYS = True
 _KIND = {'artery': 'artery', 'vein': 'vein'}
 
 
@@ -516,6 +534,8 @@ class _PathGeometry:
         self.tie_stiffness = tie_per_mm * self.rod.tributary
         self.outer = self.radius + wall
         self.failure = material['failureStretchFromInSitu']
+        # Resident per-tick results, each keyed on the exact bytes of what it reads (see mechanics_block).
+        self.resident = {}
 
 
 def _geometry(engine):
@@ -633,7 +653,227 @@ def _contacts(engine, geometry, x):
     return rows
 
 
+_vessel_ties_cache = [None]  # (key, TieSet) of the last tick: a pure function of the key
+_vessel_matrix_cache = [None]  # (per-path stiffness objects, block-diagonal matrix)
+
+
+def _parenchyma_cells(engine, g, element_ids):
+    """Per element: (soft non-wall cells, wall cells) in the scan order of ``_parenchyma_fraction``."""
+    from . import surgical_tissue_mechanics_v3 as v3
+    s = engine.state[v3.FIELD]['declaration']['cellsPerElement']
+    soft = tuple(sorted(label for label, region in engine.by_label.items() if region['material'] in v3._SOFT))
+    vessel_cells = tuple(mechanics_host_cells(engine))
+    key = (engine.scene.identity, s, soft, vessel_cells, np.asarray(element_ids, np.int64).tobytes())
+    row = g.resident.get('parenchyma')
+    if row is not None and row[0] == key:
+        return row[1]
+    shape = np.asarray(engine.scene.shape)
+    x, y, z = (int(v) + 2 * s for v in shape)
+    ids = np.asarray(element_ids, np.int64)
+    low = np.column_stack([ids // (y * z) - s, (ids // z) % y - s, ids % z - s])
+    vessel = set(vessel_cells)
+    soft_set = set(soft)
+    offsets = np.indices((s, s, s)).reshape(3, -1).T
+    out = []
+    for corner in low:
+        cells = corner + offsets
+        cells = cells[np.all((cells >= 0) & (cells < shape), axis=1)]
+        flat = np.ravel_multi_index(cells.T, shape)
+        parenchyma, walls = [], []
+        for cell in flat.tolist():
+            if cell in vessel:
+                walls.append(cell)
+            elif int(engine.scene.labels.flat[cell]) in soft_set:
+                parenchyma.append(cell)
+        out.append((parenchyma, walls))
+    g.resident['parenchyma'] = key, out
+    return out
+
+
+def _parenchyma_fraction_resident(engine, g, element_ids):
+    """``_parenchyma_fraction`` over the resident per-element cell lists (the same sums in the same order)."""
+    from . import surgical_removal_field as removal
+    removed = set(engine.state['removed'])
+    field = removal.state(engine)
+    count = field['declaration']['subSamplesPerAxis'] ** 3 if field is not None else 1
+    words_of = field['cells'] if field is not None else {}
+    out = np.zeros(len(element_ids))
+    for row, (parenchyma, walls) in enumerate(_parenchyma_cells(engine, g, element_ids)):
+        has_wall = False
+        for cell in walls:
+            has_wall = has_wall or cell not in removed
+        initial = retained = 0.
+        for cell in parenchyma:
+            initial += 1.
+            if cell in removed:
+                continue
+            words = words_of.get(str(cell))
+            retained += 1. if words is None else sum(w.bit_count() for w in words) / count
+        out[row] = retained / initial if initial else float(has_wall)
+    return out
+
+
 def mechanics_block(engine, host):
+    """The embedded rods' seam block (tangent, internal force, support, tool contact and ties).
+
+    Reuses per path the projected tangent (keyed on the bytes of ``tangentAtMm``), the internal force
+    (the bytes of the displacement), the located host points (the host patch key), the patch mask (the
+    box) and the per-element parenchyma cell lists (scene, box and element ids).
+    ``RESECTIONLAB_REFERENCE_PATHS=vessel-block`` recomputes everything.
+    """
+    if reference_paths.use_reference('vessel-block'):
+        return _mechanics_block_reference(engine, host)
+    from . import surgical_mechanics_coupling as seam
+
+    state = engine.state[FIELD]
+    geometry = _geometry(engine)
+    lo, hi = _box_index(engine)
+    box = (lo.tobytes(), hi.tobytes())
+    rests, displacements, matrices, rhs, fixed = [], [], [], [], []
+    tie_parts, tie_key = [], [host.patch_key]
+    offset = 0
+    contacts_by_path = {}
+    for name, row in sorted(state['paths'].items()):
+        g = geometry[name]
+        rod = g.rod
+        resident = g.resident
+        d = np.asarray(row['displacement'], float)
+        x = rod.rest + d
+        at = d if row['tangentAtMm'] is None else np.asarray(row['tangentAtMm'], float)
+        d_key, at_key = d.tobytes(), at.tobytes()
+        tangent = resident.get('tangent')
+        if tangent is None or tangent[0] != at_key:
+            _, grad_at, ka, kb = rod.internal(rod.rest + at)
+            k_at = rod.tangent(ka, kb, projected=True)
+            k_reg = k_at + REGULARISATION_N_PER_MM * sparse.identity(3 * rod.m, format='csr')
+            tangent = resident['tangent'] = at_key, k_at, k_reg, grad_at
+        _, k, k_reg, grad_at = tangent
+        if d_key == at_key:
+            f_int = grad_at
+        else:
+            force = resident.get('force')
+            if force is None or force[0] != d_key:
+                force = resident['force'] = d_key, rod.gradient(x)
+            f_int = force[1]
+        located_row = resident.get('located')
+        if located_row is None or located_row[0] != host.patch_key:
+            ids, weights = host.locate(rod.rest)
+            located_row = resident['located'] = host.patch_key, ids, weights, host.element_rows(ids)
+        _, ids, weights, element_rows = located_row
+        box_row = resident.get('box')
+        if box_row is None or box_row[0] != box:
+            index = _index(engine, rod.rest)
+            outside = ~np.all((index >= lo) & (index < hi), axis=1)  # the locate convention: half-open box
+            held = outside.copy()
+            held[[0, -1]] = True
+            box_row = resident['box'] = box, held
+        held = box_row[1]
+        located = element_rows >= 0
+        fraction = np.zeros(rod.m)
+        if located.any():
+            fraction[located] = _parenchyma_fraction_resident(engine, g, ids[located])
+        rotation = np.broadcast_to(np.eye(3), (rod.m, 3, 3)).copy()
+        if host.element_rotation is not None:
+            rotation[located] = host.element_rotation[element_rows[located]]
+        support = fraction[:, None] * np.einsum('mij,mj->mi', rotation, g.support)
+        load = support.ravel() + k @ d.ravel() - f_int.ravel()
+        contact_rows = _contacts(engine, g, x)
+        tied = located & ~held & (g.tie_stiffness > 0.) & (fraction > 0.)
+        contacts_by_path[name] = (offset, contact_rows, int(np.count_nonzero(~held & ~tied)))
+        if contact_rows:
+            extra = sparse.lil_matrix((3 * rod.m, 3 * rod.m))
+            vector = np.zeros(3 * rod.m)
+            for _, element, t, normal, depth in contact_rows:
+                c = np.zeros(3 * rod.m)
+                c[3 * element:3 * element + 3] = (1 - t) * normal
+                c[3 * element + 3:3 * element + 6] = t * normal
+                nz = np.flatnonzero(c)
+                for i in nz:
+                    for j in nz:
+                        extra[i, j] += CONTACT_N_PER_MM * c[i] * c[j]
+                vector += CONTACT_N_PER_MM * depth * c
+            extra = extra.tocsr()
+            k = k + extra
+            load = load + extra @ d.ravel() + vector
+            k = k + REGULARISATION_N_PER_MM * sparse.identity(3 * rod.m, format='csr')
+        else:
+            k = k_reg
+        load = load + REGULARISATION_N_PER_MM * d.ravel()
+        nodes = np.flatnonzero(tied)
+        tie_parts.append((name, offset, nodes, ids[nodes], weights[nodes], g.tie_stiffness[nodes] * fraction[nodes]))
+        tie_key.append((name, offset, nodes.tobytes(), tie_parts[-1][5].tobytes()))
+        rests.append(rod.rest); displacements.append(d); matrices.append(k); rhs.append(load); fixed.append(held)
+        offset += rod.m
+    if not rests:
+        return None
+    tie_key = tuple(tie_key)
+    cached = _vessel_ties_cache[0]
+    if cached is not None and cached[0] == tie_key:
+        ties = cached[1]
+    else:
+        labels = [f'{name}:{int(node)}' for name, _, nodes, _, _, _ in tie_parts for node in nodes]
+        ties = seam.TieSet(np.concatenate([base + nodes for _, base, nodes, _, _, _ in tie_parts]),
+                           np.concatenate([part[3] for part in tie_parts]),
+                           np.concatenate([part[4] for part in tie_parts]).reshape(-1, 8),
+                           np.concatenate([part[5] for part in tie_parts]), False, tags=labels)
+        _vessel_ties_cache[0] = tie_key, ties
+    cached = _vessel_matrix_cache[0]
+    if cached is not None and len(cached[0]) == len(matrices) and all(a is b for a, b in zip(cached[0], matrices)):
+        stiffness = cached[1]
+    else:
+        stiffness = sparse.block_diag(matrices, format='csr')
+        _vessel_matrix_cache[0] = tuple(matrices), stiffness
+    block = seam.Block(np.concatenate(rests), np.concatenate(displacements), stiffness,
+                       np.concatenate(rhs), ties, np.concatenate(fixed))
+    block.embedded_contacts = contacts_by_path
+    return block
+
+
+def mechanics_commit(engine, host, block, displacement, report):
+    if 'tieArrays' not in report or reference_paths.use_reference('vessel-block'):
+        return _mechanics_commit_reference(engine, host, block, displacement, report)
+    state = engine.state[FIELD]
+    geometry = _geometry(engine)
+    arrays = report['tieArrays']
+    tie_nodes, tie_tied, tie_forces = arrays['nodes'], arrays['tied'], arrays['forceN']
+    summary = {}
+    offset = 0
+    for name, row in sorted(state['paths'].items()):
+        g = geometry[name]
+        rod = g.rod
+        d = np.asarray(displacement[offset:offset + rod.m], float)
+        previous = np.asarray(row['displacement'], float)
+        x = rod.rest + d
+        row['displacement'] = d.tolist()
+        at = None if row['tangentAtMm'] is None else np.asarray(row['tangentAtMm'], float)
+        if at is None or np.abs(d - at).max() > TANGENT_REFRESH_MM:
+            row['tangentAtMm'] = d.tolist()
+        stretch = rod.stretch(x) / rod.prestretch
+        tension = rod.tension(x)
+        mine = (tie_nodes >= offset) & (tie_nodes < offset + rod.m)
+        forces = tie_forces[mine & tie_tied].reshape(-1, 3)
+        released = int(np.count_nonzero(mine & ~tie_tied))
+        _, contact_rows, unsupported = block.embedded_contacts[name]
+        contact_force = 0.
+        for hand, element, t, normal, depth in contact_rows:
+            moved = (1 - t) * (d[element] - previous[element]) + t * (d[element + 1] - previous[element + 1])
+            contact_force += CONTACT_N_PER_MM * max(0., depth - float(normal @ moved))
+        row['contactDoseNs'] = float(row['contactDoseNs'] + contact_force * host.dt)
+        row['peakStretchFromInSitu'] = float(max(row['peakStretchFromInSitu'], stretch.max()))
+        summary[name] = {'tiedNodes': int(len(forces)), 'releasedTies': released, 'unsupportedNodes': unsupported,
+                         'heldNodes': int(np.count_nonzero(block.fixed[offset:offset + rod.m])),
+                         'tieForceSumN': forces.sum(axis=0).tolist() if len(forces) else [0., 0., 0.],
+                         'maxTieForceN': float(np.linalg.norm(forces, axis=1).max(initial=0.)),
+                         'maxDisplacementMm': float(np.linalg.norm(d, axis=1).max()),
+                         'maxStrainFromInSitu': float(stretch.max() - 1.), 'minStrainFromInSitu': float(stretch.min() - 1.),
+                         'maxTensionN': float(tension.max()), 'minTensionN': float(tension.min()),
+                         'contactForceN': float(contact_force)}
+        _consequences(engine, name, row, g, x, stretch, contact_rows)
+        offset += rod.m
+    state['lastTick'] = summary
+
+
+def _mechanics_block_reference(engine, host):
     from . import surgical_mechanics_coupling as seam
 
     state = engine.state[FIELD]
@@ -699,7 +939,7 @@ def mechanics_block(engine, host):
     return block
 
 
-def mechanics_commit(engine, host, block, displacement, report):
+def _mechanics_commit_reference(engine, host, block, displacement, report):
     state = engine.state[FIELD]
     geometry = _geometry(engine)
     tie_rows = {}

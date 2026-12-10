@@ -29,6 +29,8 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import spsolve
 
+from . import reference_paths
+
 FIELD = 'membranesV1'
 REVISION = 1
 SCHEMA = 'resectionlab.membranes.v1'
@@ -151,7 +153,7 @@ class Membrane:
         sigma = np.einsum('eia,eab,ejb->eij', f, s, f) / j[:, None, None]
         return self.thickness * j * np.trace(sigma, axis1=1, axis2=2) / 2.
 
-    def internal(self, x):
+    def _first_order(self, x):
         alive = self.alive
         f = self.deformation(x)
         e = .5 * (np.einsum('eki,ekj->eij', f, f) - np.eye(2))
@@ -164,6 +166,17 @@ class Membrane:
         np.add.at(grad, self.triangles[:, 1], h[:, :, 0])
         np.add.at(grad, self.triangles[:, 2], h[:, :, 1])
         np.add.at(grad, self.triangles[:, 0], -h[:, :, 0] - h[:, :, 1])
+        return f, s, scale, energy, grad
+
+    def gradient(self, x):
+        """The internal force of :meth:`internal` (the same operations), without the tangent."""
+        _, _, _, _, grad = self._first_order(x)
+        if self.hinge and len(self.quads):
+            grad += _hinge_terms(x, self.quads, self.phi0, self.hinge)[1]
+        return grad
+
+    def internal(self, x):
+        f, s, scale, energy, grad = self._first_order(x)
         # Exact element Hessian over Ds by its 6 directional derivatives.
         k6 = np.empty((len(f), 6, 6))
         for col in range(6):
@@ -380,6 +393,8 @@ def linearise(membrane, x):
 TIE_DEPTH_MM = .5
 REGULARISATION_N_PER_MM = 1e-6
 TANGENT_REFRESH_MM = .05
+# The seam hands this provider its tie report as arrays (surgical_mechanics_coupling.commit).
+MECHANICS_REPORT_ARRAYS = True
 
 
 def default_declaration(center_ras_mm, radius_mm=4.):
@@ -451,6 +466,8 @@ class _ArachnoidGeometry:
         self.held[np.unique(self.membrane.boundary_edges)] = True
         per_area = m['trabecularTractionModulusKPa'] * 1e-3 / m['subarachnoidGapMm']
         self.tie_stiffness = per_area * area
+        # Resident per-tick results, each keyed on the exact bytes of what it reads (see mechanics_block).
+        self.resident = {}
 
 
 def _arachnoid_geometry(engine):
@@ -485,6 +502,107 @@ def _outward_sign(engine, geometry):
 
 
 def mechanics_block(engine, host):
+    """The arachnoid's seam block: lagged tangent, internal force, in-situ support and trabecular ties.
+
+    Each tick reuses what its exact inputs leave unchanged: the projected tangent (keyed on the open
+    triangles and the bytes of ``tangentAtMm``), the internal force (open triangles and displacement),
+    the in-situ support (open triangles), the outward side (scene and soft labels) and the located
+    ties (the host patch key). ``RESECTIONLAB_REFERENCE_PATHS=membrane-block`` recomputes everything.
+    """
+    if reference_paths.use_reference('membrane-block'):
+        return _mechanics_block_reference(engine, host)
+    from . import surgical_mechanics_coupling as seam
+
+    state = engine.state[FIELD]['arachnoid']
+    geometry = _arachnoid_geometry(engine)
+    membrane = geometry.membrane
+    resident = geometry.resident
+    alive = membrane.alive.tobytes()
+    d = np.asarray(state['displacement'], float)
+    at = d if state['tangentAtMm'] is None else np.asarray(state['tangentAtMm'], float)
+    d_key, at_key = d.tobytes(), at.tobytes()
+    tangent = resident.get('tangent')
+    if tangent is None or tangent[0] != (alive, at_key):
+        _, grad_at, k9, kb = membrane.internal(membrane.rest + at)
+        k_at = membrane.tangent(k9, kb, projected=True)
+        k_reg = (k_at + REGULARISATION_N_PER_MM * sparse.identity(3 * membrane.n, format='csr')).tocsr()
+        tangent = resident['tangent'] = (alive, at_key), k_at, k_reg, grad_at.ravel()
+    _, k_at, k_reg, grad_at = tangent
+    if d_key == at_key:
+        f_int = grad_at
+    else:
+        force = resident.get('force')
+        if force is None or force[0] != (alive, d_key):
+            force = resident['force'] = (alive, d_key), membrane.gradient(membrane.rest + d).ravel()
+        f_int = force[1]
+    sheet = resident.get('sheet')
+    if sheet is None or sheet[0] != alive:
+        used = np.zeros(membrane.n, bool)
+        used[membrane.triangles[membrane.alive].ravel()] = True
+        sheet = resident['sheet'] = alive, used, membrane.gradient(membrane.rest)
+    _, used, alive_support = sheet
+    soft = tuple(sorted(label for label, r in engine.by_label.items() if r['material'] in ('soft_tissue', 'tumor')))
+    side = resident.get('side')
+    if side is None or side[0] != (engine.scene.identity, soft):
+        sign = _outward_sign(engine, geometry)
+        side = resident['side'] = (engine.scene.identity, soft), sign, _tie_points(geometry, sign)
+    _, sign, points = side
+    located_row = resident.get('located')
+    if located_row is None or located_row[0] != (host.patch_key, sign):
+        ids, weights = host.locate(points)
+        located_row = resident['located'] = (host.patch_key, sign), ids, weights, host.element_rows(ids)
+    _, ids, weights, rows = located_row
+    located = rows >= 0
+    rotation = np.broadcast_to(np.eye(3), (membrane.n, 3, 3)).copy()
+    if host.element_rotation is not None:
+        rotation[located] = host.element_rotation[rows[located]]
+    support = np.where(used[:, None], np.einsum('nij,nj->ni', rotation, alive_support), 0.)
+    held = geometry.held | ~used
+    load = support.ravel() + k_at @ d.ravel() - f_int
+    load = load + REGULARISATION_N_PER_MM * d.ravel()
+    tie_row = resident.get('ties')
+    if tie_row is None or tie_row[0] != (host.patch_key, sign, alive):
+        nodes = np.flatnonzero(located & ~held & (geometry.tie_stiffness > 0.))
+        ties = seam.TieSet(nodes, ids[nodes], weights[nodes], geometry.tie_stiffness[nodes], True,
+                           tag_fn=lambda i, nodes=nodes: f'arachnoid:{int(nodes[i])}')
+        tie_row = resident['ties'] = (host.patch_key, sign, alive), ties
+    return seam.Block(membrane.rest.copy(), d, k_reg, load, tie_row[1], held)
+
+
+def mechanics_commit(engine, host, block, displacement, report):
+    if reference_paths.use_reference('membrane-block'):
+        return _mechanics_commit_reference(engine, host, block, displacement, report)
+    state = engine.state[FIELD]['arachnoid']
+    geometry = _arachnoid_geometry(engine)
+    membrane = geometry.membrane
+    d = np.asarray(displacement, float)
+    state['displacement'] = d.tolist()
+    at = None if state['tangentAtMm'] is None else np.asarray(state['tangentAtMm'], float)
+    if at is None or np.abs(d - at).max() > TANGENT_REFRESH_MM:
+        state['tangentAtMm'] = d.tolist()
+    alive = membrane.alive
+    key = (alive.tobytes(), d.tobytes())
+    measures = geometry.resident.get('measures')
+    if measures is None or measures[0] != key:
+        x = membrane.rest + d
+        tension = membrane.tension(x)
+        measures = geometry.resident['measures'] = (
+            key, float(tension[alive].mean()) if alive.any() else 0., float(membrane.element_energy(x).sum()),
+            float(np.linalg.norm(d, axis=1).max(initial=0.)))
+    _, mean_tension, energy, max_displacement = measures
+    if 'tieArrays' in report:
+        arrays = report['tieArrays']
+        forces = arrays['forceN'][arrays['tied']].reshape(-1, 3)
+    else:
+        forces = np.array([e['forceN'] for e in report['ties'] if e['status'] == 'tied']).reshape(-1, 3)
+    state['lastTick'] = {'aliveTriangles': int(alive.sum()), 'openedTriangles': len(state['openedTriangles']),
+                         'tiedNodes': int(len(forces)),
+                         'maxTieForceN': float(np.linalg.norm(forces, axis=1).max(initial=0.)),
+                         'meanTensionNPerMm': mean_tension, 'elasticEnergyNmm': energy,
+                         'maxDisplacementMm': max_displacement}
+
+
+def _mechanics_block_reference(engine, host):
     from . import surgical_mechanics_coupling as seam
 
     state = engine.state[FIELD]['arachnoid']
@@ -516,7 +634,7 @@ def mechanics_block(engine, host):
     return seam.Block(membrane.rest.copy(), d, k.tocsr(), load, ties, held)
 
 
-def mechanics_commit(engine, host, block, displacement, report):
+def _mechanics_commit_reference(engine, host, block, displacement, report):
     state = engine.state[FIELD]['arachnoid']
     geometry = _arachnoid_geometry(engine)
     membrane = geometry.membrane

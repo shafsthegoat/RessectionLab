@@ -12,6 +12,15 @@ structure keeps its own state field; the host never writes it.
 The contract is ``testcases/outputs/engine-continuation-20261203/contracts/
 MECHANICS-COUPLING-SEAM.md`` (git-ignored working copy) and the "Coupling
 seam" part of docs/surgical-physics-v2.md.
+
+Speed (identical results). A provider may hand its ties as a :class:`TieSet`
+(arrays, the same semantics as a list of :class:`Tie`) and declare
+``MECHANICS_REPORT_ARRAYS = True`` to receive the tie report as arrays.
+``assemble`` then builds the same COO entries in the same order with array
+operations and keeps the assembled matrix while its exact inputs (block
+matrices, tie arrays, host rows, element nodes and retained fractions) are
+unchanged byte for byte. ``RESECTIONLAB_REFERENCE_PATHS=coupling-assemble``
+selects the original per-tie loops.
 """
 from __future__ import annotations
 
@@ -21,6 +30,8 @@ import re
 
 import numpy as np
 from scipy import sparse
+
+from . import reference_paths
 
 SCHEMA = 'resectionlab.mechanics-coupling.v1'
 FIELD = 'tissueMechanicsV3'
@@ -58,12 +69,72 @@ class Block:
             raise ValueError('MECHANICS_COUPLING_BLOCK_SHAPE')
         if not (np.isfinite(self.displacement).all() and np.isfinite(self.rhs).all()):
             raise ValueError('MECHANICS_COUPLING_BLOCK_NOT_FINITE')
+        if isinstance(self.ties, TieSet) and not reference_paths.use_reference('coupling-assemble'):
+            self.ties.check(k)
+            return k
         for tie in self.ties:
             w = np.asarray(tie.weights, float)
             if (not 0 <= tie.node < k or w.shape != (8,) or not np.isfinite(w).all()
                     or abs(w.sum() - 1.) > 1e-9 or not tie.stiffness_n_per_mm > 0.):
                 raise ValueError('MECHANICS_COUPLING_TIE_INVALID')
         return k
+
+
+def _frozen(values, dtype):
+    array = np.array(values, dtype=dtype)  # a private copy
+    array.flags.writeable = False
+    return array
+
+
+class TieSet:
+    """Isotropic penalty ties of one block as arrays: element ``i`` is ``Tie(node[i], element_id[i],
+    tuple(weights[i]), stiffness[i], scale_by_retained[i], tags[i])``.
+
+    Immutable. ``tags`` may be given lazily as ``tag_fn(i)``; iteration yields :class:`Tie` objects.
+    """
+
+    def __init__(self, nodes, element_ids, weights, stiffness, scale_by_retained, tags=None, tag_fn=None):
+        self.nodes = _frozen(nodes, np.int64).reshape(-1)
+        count = len(self.nodes)
+        self.element_ids = _frozen(element_ids, np.int64).reshape(count)
+        self.weights = _frozen(weights, float).reshape(count, -1) if count else _frozen(np.zeros((0, 8)), float)
+        self.stiffness = _frozen(stiffness, float).reshape(count)
+        self.scale_by_retained = _frozen(np.broadcast_to(np.asarray(scale_by_retained, bool), (count,)), bool)
+        self._tags = None if tags is None else list(tags)
+        self._tag_fn = tag_fn
+        self._ties = None
+        self._checked = None
+        self.key = b''.join(a.tobytes() for a in (self.nodes, self.element_ids, self.weights, self.stiffness,
+                                                  self.scale_by_retained)) + repr(self.weights.shape).encode()
+
+    def __len__(self):
+        return len(self.nodes)
+
+    @property
+    def tags(self):
+        if self._tags is None:
+            self._tags = [self._tag_fn(i) for i in range(len(self.nodes))] if self._tag_fn else [''] * len(self.nodes)
+        return self._tags
+
+    def __iter__(self):
+        if self._ties is None:
+            tags = self.tags
+            self._ties = [Tie(int(node), int(element), tuple(float(w) for w in weights), float(k), bool(scale), tag)
+                          for node, element, weights, k, scale, tag in zip(
+                              self.nodes, self.element_ids, self.weights, self.stiffness, self.scale_by_retained, tags,
+                              strict=True)]
+        return iter(self._ties)
+
+    def check(self, k):
+        """The checks of :meth:`Block.check` on every tie, vectorised (same tolerance)."""
+        if self._checked == k:
+            return
+        w = self.weights
+        if len(self.nodes) and (np.any((self.nodes < 0) | (self.nodes >= k)) or w.shape[1] != 8
+                                or not np.isfinite(w).all() or np.any(np.abs(w.sum(axis=1) - 1.) > 1e-9)
+                                or not np.all(self.stiffness > 0.)):
+            raise ValueError('MECHANICS_COUPLING_TIE_INVALID')
+        self._checked = k
 
 
 class HostView:
@@ -82,6 +153,17 @@ class HostView:
         self._data = data
         # Lagged polar rotation of each element (e, 3, 3), identical to the host's corotation.
         self.element_rotation = None
+        self._patch_key = None
+
+    @property
+    def patch_key(self):
+        """Exact key of everything :meth:`locate` and :meth:`element_rows` read (scene, box, element map)."""
+        if self._patch_key is None:
+            d = self._data
+            parts = [np.asarray(d['origin']), np.asarray(d['s']), np.asarray(d['blocks']),
+                     np.asarray(d['element_index']), self.element_ids, np.asarray(self.scene.inverse)]
+            self._patch_key = (self.scene.identity,) + tuple((a.dtype.str, a.shape, a.tobytes()) for a in parts)
+        return self._patch_key
 
     def element_rows(self, ids):
         """Row of each global element id in this patch, -1 where absent."""
@@ -149,7 +231,151 @@ def gather(engine, host):
     return rows
 
 
+def _arrays_path(blocks):
+    return (not reference_paths.use_reference('coupling-assemble')
+            and all(isinstance(block.ties, TieSet) for _, _, block in blocks))
+
+
 def assemble(host, blocks, offset):
+    """Block-diagonal structure stiffness, ties and right-hand side over the extended unknowns.
+
+    ``offset`` is the number of host unknowns (3n). Returns (matrix (N, N) CSR,
+    rhs (N - offset,), initial (N - offset,), fixed mask (N - offset,), ties) where
+    ``ties`` lists (name, tie, host row or -1, scaled stiffness, release reason).
+    The matrix may be shared with later calls: callers must not modify it.
+    """
+    if not _arrays_path(blocks):
+        return _assemble_reference(host, blocks, offset)
+    rhs, initial, fixed = [], [], []
+    for _, _, block in blocks:
+        rhs.append(np.asarray(block.rhs, float)); initial.append(np.asarray(block.displacement, float).ravel())
+        mask = np.zeros(len(block.rest_ras), bool) if block.fixed is None else np.asarray(block.fixed, bool)
+        fixed.append(np.repeat(mask, 3))
+    matrix, ties = _assembled(host, blocks, offset)
+
+    def cat(parts):
+        return np.concatenate(parts) if parts else np.zeros(0)
+    return matrix, cat(rhs), cat(initial), cat(fixed).astype(bool), ties
+
+
+class _TieRows(list):
+    """The ``ties`` list of :func:`assemble`, with the per-block arrays :func:`commit` reads."""
+    arrays = ()
+
+
+_assembled_cache = [None]  # (key, matrix, ties) of the last assembly: a pure function of the key
+
+
+def _stiffness_key(stiffness):
+    if sparse.issparse(stiffness) and stiffness.format == 'csr':
+        parts = (stiffness.indptr, stiffness.indices, stiffness.data)
+    else:
+        coo = sparse.coo_matrix(stiffness)
+        parts = (coo.row, coo.col, coo.data)
+    return (stiffness.shape,) + tuple((a.dtype.str, a.tobytes()) for a in parts)
+
+
+def _assembled(host, blocks, offset):
+    """(matrix, ties) of :func:`_assemble_reference`, from the same COO entries in the same order."""
+    tie_rows = []
+    key = [offset]
+    for name, _, block in blocks:
+        ties = block.ties
+        rows = host.element_rows(ties.element_ids)
+        at = rows.clip(0)
+        fraction = np.asarray(host.element_fraction, float)[at] if len(rows) else np.zeros(0)
+        nodes = np.asarray(host.element_nodes)[at] if len(rows) else np.zeros((0, 8), np.int64)
+        tie_rows.append((rows, fraction, nodes))
+        key.append((name, len(block.rest_ras), _stiffness_key(block.stiffness), ties.key, rows.tobytes(),
+                    fraction.tobytes(), nodes.dtype.str, nodes.tobytes()))
+    key = tuple(key)
+    cached = _assembled_cache[0]
+    if cached is not None and cached[0] == key:
+        return cached[1], cached[2]
+    sizes = [3 * len(block.rest_ras) for _, _, block in blocks]
+    total = offset + sum(sizes)
+    rows_coo, cols_coo, vals = [], [], []
+    out = _TieRows()
+    arrays = []
+    start = offset
+    for (name, _, block), size, (rows, fraction, nodes) in zip(blocks, sizes, tie_rows, strict=True):
+        stiffness = sparse.coo_matrix(block.stiffness)
+        rows_coo.append(stiffness.row + start); cols_coo.append(stiffness.col + start); vals.append(stiffness.data)
+        ties = block.ties
+        k = ties.stiffness.copy()
+        absent = rows < 0
+        emptied = ~absent & (fraction <= 0.)
+        scaled = ~absent & ~emptied & ties.scale_by_retained
+        k[scaled] = k[scaled] * fraction[scaled]
+        active = ~absent & ~emptied
+        reasons = np.where(absent, 'host-absent', np.where(emptied, 'host-emptied', ''))
+        for tie, row, stiffness_k, reason in zip(ties, rows.tolist(), k.tolist(), reasons.tolist(), strict=True):
+            out.append((name, tie, row, stiffness_k, reason or None, start))
+        if active.any():
+            w = ties.weights[active]
+            host_nodes = nodes[active]
+            aux = start + 3 * ties.nodes[active]
+            index = np.empty((len(w), 3, 9), np.result_type(host_nodes.dtype, np.int64))
+            for d in range(3):
+                index[:, d, :8] = 3 * host_nodes + d
+                index[:, d, 8] = aux + d
+            coefficient = np.concatenate([-w, np.ones((len(w), 1))], axis=1)
+            outer = k[active][:, None, None] * (coefficient[:, :, None] * coefficient[:, None, :])
+            rows_coo.append(np.repeat(index, 9, axis=2).ravel())
+            cols_coo.append(np.tile(index, (1, 1, 9)).ravel())
+            vals.append(np.broadcast_to(outer[:, None], (len(w), 3, 9, 9)).ravel())
+        arrays.append((rows, k, active, nodes))
+        start += size
+    if rows_coo:
+        matrix = sparse.coo_matrix((np.concatenate(vals), (np.concatenate(rows_coo), np.concatenate(cols_coo))),
+                                   shape=(total, total)).tocsr()
+    else:
+        matrix = sparse.csr_matrix((total, total))
+    for part in (matrix.data, matrix.indices, matrix.indptr):
+        part.flags.writeable = False
+    out.arrays = tuple(arrays)
+    _assembled_cache[0] = key, matrix, out
+    return matrix, out
+
+
+def commit(engine, host, blocks, ties, solution, offset, stopped):
+    """Hand each structure its solved displacement and tie report.
+
+    A provider with ``MECHANICS_REPORT_ARRAYS = True`` receives ``report['tieArrays']`` (``nodes``,
+    ``tied`` mask, ``forceN`` (t, 3), ``tieSet``) instead of the per-tie ``report['ties']`` dicts.
+    """
+    if not _arrays_path(blocks) or not isinstance(ties, _TieRows) or len(ties.arrays) != len(blocks):
+        return _commit_reference(engine, host, blocks, ties, solution, offset, stopped)
+    start = offset
+    host_u = solution[:offset].reshape(-1, 3)
+    for (name, provider, block), (rows, k, active, nodes) in zip(blocks, ties.arrays, strict=True):
+        count = len(block.rest_ras)
+        aux = solution[start:start + 3 * count].reshape(count, 3)
+        stopped_nodes = np.flatnonzero(stopped[start:start + 3 * count:3]).tolist() if stopped is not None else []
+        tie_set = block.ties
+        forces = np.zeros((len(tie_set), 3))
+        if active.any():
+            host_point = np.matmul(tie_set.weights[active][:, None, :], host_u[nodes[active]])[:, 0, :]
+            forces[active] = (-k[active])[:, None] * (aux[tie_set.nodes[active]] - host_point)
+        if getattr(provider, 'MECHANICS_REPORT_ARRAYS', False):
+            report = {'stoppedNodes': stopped_nodes, 'tieArrays': {'nodes': tie_set.nodes, 'tied': active,
+                                                                   'forceN': forces, 'tieSet': tie_set}}
+        else:
+            entries = []
+            for tie, row, tied, force in zip(tie_set, rows.tolist(), active.tolist(), forces.tolist(), strict=True):
+                entry = {'tag': tie.tag, 'node': tie.node, 'elementId': int(tie.element_id)}
+                if tied:
+                    entry.update(status='tied', forceN=force)
+                else:
+                    entry.update(status='released', reason='host-absent' if row < 0 else 'host-emptied',
+                                 forceN=[0., 0., 0.])
+                entries.append(entry)
+            report = {'ties': entries, 'stoppedNodes': stopped_nodes}
+        provider.mechanics_commit(engine, host, block, aux.copy(), report)
+        start += 3 * count
+
+
+def _assemble_reference(host, blocks, offset):
     """Block-diagonal structure stiffness, ties and right-hand side over the extended unknowns.
 
     ``offset`` is the number of host unknowns (3n). Returns (matrix (N, N) CSR,
@@ -201,8 +427,8 @@ def assemble(host, blocks, offset):
     return matrix, cat(rhs), cat(initial), cat(fixed).astype(bool), ties
 
 
-def commit(engine, host, blocks, ties, solution, offset, stopped):
-    """Hand each structure its solved displacement and tie report."""
+def _commit_reference(engine, host, blocks, ties, solution, offset, stopped):
+    """The original per-tie report (``RESECTIONLAB_REFERENCE_PATHS=coupling-assemble``)."""
     start = offset
     host_u = solution[:offset].reshape(-1, 3)
     for name, provider, block in blocks:

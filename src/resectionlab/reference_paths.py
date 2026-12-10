@@ -12,6 +12,15 @@ full bridge request with fork and step instead of the admitted transaction with
 ``SurgicalEngine.step_detached`` and deferred metrics; ``live-metadata-chain``
 proves scene metadata per action instead of once per quantum and shown state
 (``surgical_scene.metadata_checkpoint``).
+
+Hex8 revision-4 coupling paths: ``membrane-block`` recomputes the arachnoid block
+(tangent with its eigen projection, internal force, in-situ support, outward side,
+located ties as ``Tie`` objects) and its commit measures every tick instead of
+reusing the resident results keyed on their exact inputs (surgical_membranes);
+``vessel-block`` does the same for the embedded rods (surgical_embedded_vessels);
+``coupling-assemble`` assembles and reports ties with the per-tie Python loops
+instead of the array path and the resident assembled matrix
+(surgical_mechanics_coupling).
 """
 import os
 
