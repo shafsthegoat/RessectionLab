@@ -101,11 +101,12 @@ def test_element_pieces_split_by_retained_connectivity_and_scale_by_section():
 def test_fracture_revision_is_opt_in_and_validated():
     engine = SurgicalEngine(scene())
     before = engine.state_id
-    for value in (2, True):
+    for value in (3, True):
         assert declare4(engine, fractureRevision=value)['reasonCode'] == 'INVALID_TISSUE_FRACTURE_REVISION'
         assert engine.state_id == before
+    # The cut-boundary transport is piece-aware; without a removal field it is refused as before.
     assert declare4(engine, fractureRevision=1, cutBoundaryRevision=1)['reasonCode'] == \
-        'TISSUE_FRACTURE_REQUIRES_PIECE_AWARE_CUT_TRANSPORT'
+        'CUT_BOUNDARY_TRANSPORT_REQUIRES_REMOVAL_FIELD'
     assert declare4(engine)['status'] == 'accepted' and 'fracture' not in engine.state[hex4.FIELD]
     engine = SurgicalEngine(scene())
     assert declare4(engine, fractureRevision=1)['status'] == 'accepted'
@@ -212,3 +213,41 @@ def test_fractured_patch_restores_and_replays_the_state_id(monkeypatch):
     action = pull(5.9, .1)
     assert engine.step(action)['stateId'] == restored.step(action)['stateId']
     assert engine.replay(engine.actions).state_id == engine.state_id
+
+
+def test_cut_transport_maps_each_point_with_the_piece_that_holds_it(monkeypatch):
+    """The piece-aware transport on a divided, loaded patch, and the integrated declaration."""
+    from resectionlab import surgical_cusa_v4 as cusa
+    from resectionlab import surgical_tissue_mechanics_v3 as v3
+
+    engine = pulled(monkeypatch, division=lambda c: divided_mask(), fractureRevision=1, persistenceRevision=1)
+    model, data = hex4.build(engine)
+    offsets, _ = v3._history(engine.state[hex4.FIELD], model, data)
+    transport = v3.CutBoundaryTransport(engine.scene, model, data, offsets.reshape(-1, 3), None)
+    cell = int(np.ravel_multi_index((12, 14, 9), engine.scene.shape))
+    # Far sub-sample layer 0 (x in [11.5, 11.75]) and near layer 3 (x in [12.25, 12.5]) of the same cell.
+    points = np.array([[11.6, 14., 9.], [12.4, 14., 9.]])
+    ras, supported = transport.points_ras([cell, cell], points)
+    moved = np.linalg.norm(ras - points, axis=1)          # identity affine
+    assert supported.all()
+    assert moved[0] == 0. and moved[1] > 1e-3
+    # A point inside the removed gap keeps the cell owner's piece; no extrapolation across the gap.
+    assert transport.points_ras([cell], [[12., 14., 9.]])[1].all()
+    assert transport.piece_index_base == N ** 3
+    split = transport.element_ids[transport.element_ids < 0]
+    assert len(split) == len(set(split.tolist())) > 0
+    # Unsplit blocks keep their global ids, as without fracture.
+    assert set(transport.element_ids[transport.element_ids >= 0].tolist()) <= set(data['globalElementIds'].tolist())
+
+    # The integrated configuration (fracture, cut transport, persistence) is accepted and restores.
+    engine = SurgicalEngine(scene(extra={cusa.PROPERTY: {'schema': cusa.SCHEMA}}))
+    declaration = hex4.default_declaration((14., 14., 8.), half_width_mm=4., cells_per_element=1,
+                                           fractureRevision=1, cutBoundaryRevision=1, persistenceRevision=1)
+    result = engine.step({'slot': 'left', 'operation': 'configure', 'clockRevision': 1, 'steppingRevision': 2,
+                          'worldClockHz': 20, 'tissueMechanics': declaration,
+                          'removalField': rf.default_declaration()})
+    assert result['status'] == 'accepted', result
+    assert v3.cut_boundary_transport_view(engine) is not None
+    restored = SurgicalEngine.restore(engine.scene, json.loads(json.dumps(engine.snapshot())))
+    assert restored.state_id == engine.state_id
+    assert v3.cut_boundary_transport_view(restored) == v3.cut_boundary_transport_view(engine)

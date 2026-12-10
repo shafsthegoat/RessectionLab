@@ -247,6 +247,10 @@ def apply(engine, key, op, cells, p, q, dt):
         state['throughCottonoidSeconds'] += float(dt)
         events.append({'kind': 'suction_through_cottonoid', 'objectId': cover['id']})
     elif key not in engine.state['holds'] and level > 0:
+        from . import surgical_tissue_mechanics_v4 as hex4
+        if hex4.fragments_enabled(engine):
+            # Fracture revision 2: free fragments and debris within reach go up the suction first.
+            events.extend(hex4.aspirate_fragments(engine, key, p, params['radiusMm']))
         footprint = None
         if acquisition_enabled(engine, slot):
             from .surgical_suction_acquisition import purchase
@@ -353,6 +357,8 @@ def _release(engine, hand, reason, load):
         if injury.converting(engine):
             injury.tear(engine, 'SUCTION_HOLD_EXCEEDED: traction tore the suction patch free', hand,
                         cells, 'suction-patch:' + hand)
+            from . import surgical_tissue_mechanics_v4 as hex4
+            hex4.tear_boundary(engine, hand, cells, 'suction-over-force', load)   # fracture revision 2 only
     return {'kind': 'suction_hold_released', **event}
 
 

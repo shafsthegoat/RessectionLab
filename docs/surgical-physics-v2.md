@@ -454,7 +454,20 @@ a record scales as one factor; it is exact in the slow mode and approximate
 while the fast mode mixes. A cell removed by another writer while its element is
 dormant keeps its published entry until the element re-enters or is pruned.
 
-#### `fractureRevision: 1`: a divided bridge carries no force
+**Store contract for state digests and transition copies.** In
+`tissueMechanicsV3.persistence.buckets` (name -> bucket dict, str(gid) -> record):
+a bucket dict bound in the store is never mutated in place; any change binds a
+new dict under the same name (copy-on-write, at most once per bucket per
+transfer or refresh). Records, and everything inside them, are never mutated
+after creation; moving a record between buckets moves the same object. An
+engine may therefore share bucket objects between a committed state and its
+transition candidate and cache a bucket's canonical bytes by object identity
+while it holds the object (as for the append-only ledgers). Per tick at most
+the young bucket, the buckets that receive aged-out young records, and the
+cadence bucket that prunes are rebound; the others keep identity and bytes.
+Snapshot and restore give new objects (a cache miss, never a wrong hit).
+
+#### `fractureRevision: 1`, part 1: a divided bridge carries no force
 
 **Law.** Each Hex8 block is split into pieces, the 6-connected components of its
 retained sub-samples (`(s n)^3` per block; `n` from the removal field), where
@@ -474,7 +487,7 @@ A cell holding sub-samples of two pieces is owned by the piece with most of them
 **Parameters.** `minimumLigamentSubSamplePairs = 1`: numerical floor, the
 resolution of the removal field (one sub-sample face, (h/n)^2 = 0.0625 mm² at
 1 mm, n = 4). No physical ligament strength is modelled: a thin bridge carries
-load by its section until it is cut; ligament tearing is UNKNOWN.
+load by its section until it is cut; ligament tearing is UNKNOWN (unit 3).
 
 **Controls** (generated scene, plane x = 12 divided between grip and far side,
 sub-sample layers 1–2 of 4 removed in every cell):
@@ -483,7 +496,7 @@ sub-sample layers 1–2 of 4 removed in every cell):
 | --- | --- | --- | --- |
 | s = 1, sub-cell division | 1.413e-2 mm | 1.403e-2 mm (99 %) | 0 |
 | s = 2, sub-cell division | 1.400e-2 mm | 1.458e-2 mm | 0 |
-| whole-cell division | — | 0 | 0, identical deformation |
+| whole-cell division |: | 0 | 0, identical deformation |
 
 A single bridging cell transmits load ordered by section: whole cell > sheet one
 sub-sample thick (stiffness fraction 0.4, volume 0.625) > single column (4/34);
@@ -495,12 +508,87 @@ over 10 ticks) and renewed once when a division appears.
 
 **Limits.** The cell-level ledgers (`deformation`, holds, contact rows) stay one
 value per cell: the minority piece of a split cell moves with its majority
-piece in those views. The revision-3 cut transport (`cutBoundaryRevision`) is
-not yet piece-aware, so the combination is refused
-(`TISSUE_FRACTURE_REQUIRES_PIECE_AWARE_CUT_TRANSPORT`). Components without
-support are still held and counted in `floatingNodes`; explicit fragments are not built yet.
+piece in those views. Components without support are still held and counted
+in `floatingNodes` under revision 1; revision 2 makes them fragments.
 
-#### Per-tick cost of both options (generated scene, this Mac, December 10, mean ms)
+**Cut-boundary transport with pieces.** `cutBoundaryRevision` may be declared
+with `fractureRevision` (the refusal of the first version is removed). The
+transport maps a cell to the piece holding most of its sub-samples, and a point
+to the piece holding the sub-sample that contains it (on a sub-sample face it
+looks at both sides; in a removed gap it keeps the cell's piece, never
+extrapolating across the gap). Element ids stay integers: the global id of a
+whole block, `-(gid * m^3 + anchor + 1)` for a piece; the view then carries
+`pieceIndexBase = m^3`. Without `fractureRevision` the transport, its view and
+every state id are unchanged.
+
+#### `fractureRevision: 2`: fragments, debris, aspiration and tears
+
+Revision 2 includes revision 1 and adds, recorded in `tissueMechanicsV3.fracture`:
+
+**Fragments.** After each build, a component of the piece graph with no far-field,
+sliding, hold or coupled-host support becomes a fragment record: stable id
+`frag-<k>:<lowest piece key>`, its sub-sample words per cell, volume, regions,
+tumour volume, tract memberships (UNKNOWN without functional mapping), cause
+(`separation` with the responsible hand, or `tear` with its slot and cause),
+action index, simulated and world time, and its frozen rigid displacement
+(the volume-weighted mean of its element corners at detachment). Its
+sub-samples leave the elastic patch, so no node is held; cells wholly detached
+keep their published displacement. A component still held by a tool or tied to
+a coupled structure is not detached (it stays held, as before).
+
+**Gravity support (assumed-research).** With a declared patient position, a
+fragment rests when retained material (not fluid) or a resting fragment lies
+one sub-sample below one of its sub-samples along gravity and the frozen gap
+there is at most one sub-sample (fixed point over fragments). Unsupported
+fragments are listed in `lastTick.fragments.unsupportedFrozen`; without a
+position the support is UNKNOWN (`gravityUnknown`). **Settling is not
+simulated**: a lattice-exact rigid translation is not expressible because the
+material ledgers are subtractive (removed cells, removed sub-samples) and cannot
+place material into void cells, and the cell displacement ledger carries one
+value per cell, so a sub-cell fragment cannot move apart from the retained
+piece of its cell. Fragments stay frozen and are reported.
+
+**Debris.** `debrisThresholdMm3 = 0.5` (assumed-research) is declared in the
+state with its provenance; a fragment at or below it is `debris`, else a
+`free-body`.
+
+**Aspiration (assumed-research).** An active Frazier with no hold aspirates any
+fragment within its contact radius before gripping. A fragment that holds all
+remaining material of each of its cells leaves through the whole-cell removal
+ledger (the removal field reconciles those cells at the end of the step). A
+fragment that shares a cell with retained tissue needs sub-sample removal in
+the removal field, which is not available: it stays, and
+`fragment_aspiration_blocked` (`FRAGMENT_SHARES_A_CELL_WITH_RETAINED_TISSUE`)
+is recorded once.
+
+**Conservation.** In sub-samples, exactly: detached = live fragments +
+aspirated + removed by another mechanism (CUSA carving a fragment, whole-cell
+removal), checked by `check_fragment_conservation`.
+
+**Tears.** A strain tear at a hold and a suction over-force release (injury
+mode) keep their injury records and, under revision 2, cut every face between
+the torn patch and retained tissue in the shared `cutEdges` ledger
+(assumed-research). The next tick detaches the patch as a fragment.
+
+| control (generated scene, 9-cell suction patch) | strain tear | suction over-force (aspiration 0.008) |
+| --- | --- | --- |
+| load through the patch at the tear | 1.00 mN | 0.73 mN |
+| load after the tear | 0 (released, patch detached, no links) | 0 |
+| cut faces written | 21 | 21 |
+| patch / surrounding ring, 0.6 s later, revision 4 | 3.2e-3 / 1.44e-3 mm | 3.5e-3 / 1.56e-3 mm |
+| patch / surrounding ring, 0.6 s later, revision 2 | 0.118 / 1.43e-3 mm | 0.093 / 1.55e-3 mm |
+
+Without revision 2 the released patch relaxes back with its neighbours; with it
+the patch keeps its detached place while the ring relaxes, and contact, the cut
+transport and the removal field (which read the cut ledger, the transport
+owners and the published displacement) see the separated surface.
+
+**Limits.** Fragments do not move (no settling, no rigid-body dynamics). Sub-cell
+fragments are not shown separately in the cell displacement ledger. Aspiration
+of a fragment sharing a cell with retained tissue waits for a removal-field
+sub-sample removal hook. Ligament strength is not modelled.
+
+#### Per-tick cost (generated scene, mean ms; hex tick / whole one-tick step)
 
 | configuration | static hold, hex tick | carried tool, hex tick | carried tool, whole step |
 | --- | --- | --- | --- |
@@ -515,8 +603,7 @@ The persistence step cost above the fixed-box control is mostly the engine's
 state digest of the larger state (about 71 chunk digests per step), not the
 dormant bookkeeping (refresh and anchor about 1 ms per tick).
 
-These are consistency checks of the declared laws on generated scenes, not tissue validation. Neither key is declared by
-the desktop yet.
+These are consistency checks of the declared laws on generated scenes, not tissue validation.
 
 ### Cut-boundary transport revision 1
 

@@ -231,6 +231,30 @@ def test_published_dormant_displacement_decays_by_the_record_law_and_is_pruned_a
     assert store['pruned'] == len(records)
 
 
+def test_buckets_are_copy_on_write_so_unchanged_slices_keep_their_identity_and_bytes():
+    """The contract a state digest or transition copy may rely on: a bound bucket is never edited."""
+    from resectionlab import surgical_world_clock as clock
+
+    engine = released_then_carried(persistenceRevision=1)
+    state = engine.state[hex4.FIELD]
+    store = state['persistence']
+    before = {name: (bucket, json.dumps(bucket, sort_keys=True)) for name, bucket in store['buckets'].items()}
+    records = {id(record) for bucket in store['buckets'].values() for record in bucket.values()}
+    period = hex4._refresh_ticks(engine, store)
+    store['floorMm'] = 1e-3                     # also exercise pruning
+    for _ in range(2 * period):
+        engine.state[clock.FIELD]['ticks'] += 1
+        hex4.persistence_refresh(engine, state)
+    for name, (bucket, text) in before.items():
+        assert json.dumps(bucket, sort_keys=True) == text
+    rebound = [name for name, (bucket, _) in before.items() if store['buckets'].get(name) is not bucket]
+    kept = [name for name, (bucket, _) in before.items() if store['buckets'].get(name) is bucket]
+    assert rebound and store['pruned'] > 0
+    # Records move as the same objects; none is rebuilt.
+    assert {id(r) for bucket in store['buckets'].values() for r in bucket.values()} <= records
+    assert kept or len(rebound) == len(before)
+
+
 # --------------------------------------------------------------------------- determinism
 
 

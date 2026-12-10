@@ -63,6 +63,8 @@ _OPTIONAL = ('cutBoundaryRevision', 'frazierContactRevision', 'passiveContactRev
              'poissonRatio', 'modulusScale', 'recentre', 'persistenceRevision', 'fractureRevision')
 PERSISTENCE_REVISION = 1
 FRACTURE_REVISION = 1
+# Revision 2 adds fragments, debris, aspiration of free tissue and tears that cut the torn boundary.
+FRACTURE_REVISIONS = (1, 2)
 _MAX_ADMISSION_ROUNDS = 64
 
 # Every number carries its provenance. "sourced" values cite a measurement;
@@ -141,12 +143,8 @@ def _validate(engine, payload):
                                              or payload['persistenceRevision'] != PERSISTENCE_REVISION):
         raise ValueError('INVALID_TISSUE_PERSISTENCE_REVISION')
     if 'fractureRevision' in payload and (type(payload['fractureRevision']) is not int
-                                          or payload['fractureRevision'] != FRACTURE_REVISION):
+                                          or payload['fractureRevision'] not in FRACTURE_REVISIONS):
         raise ValueError('INVALID_TISSUE_FRACTURE_REVISION')
-    if 'fractureRevision' in payload and 'cutBoundaryRevision' in payload:
-        # The revision-3 cut transport keys owners by block and element ids as integers; split
-        # pieces need its piece-aware form first (see the fracture record).
-        raise ValueError('TISSUE_FRACTURE_REQUIRES_PIECE_AWARE_CUT_TRANSPORT')
     frame_payload = {key: payload[key] for key in required}
     frame_payload['revision'] = v3.REVISION
     return v3._frame(engine, frame_payload)
@@ -249,8 +247,10 @@ def initial_state(payload, origin, blocks):
     if 'persistenceRevision' in payload:
         state['persistence'] = initial_persistence(law)
     if 'fractureRevision' in payload:
-        state['fracture'] = {'schema': FRACTURE_SCHEMA, 'revision': FRACTURE_REVISION,
+        state['fracture'] = {'schema': FRACTURE_SCHEMA, 'revision': payload['fractureRevision'],
                              'minimumLigamentSubSamplePairs': _MINIMUM_LIGAMENT_PAIRS}
+        if payload['fractureRevision'] >= 2:
+            state['fracture'].update(initial_fragments())
     return state
 
 
@@ -326,6 +326,13 @@ def build(engine):
     n = field['declaration']['subSamplesPerAxis'] if field is not None else 1
     holes = (() if field is None else tuple(sorted((int(c), tuple(words)) for c, words in field['cells'].items()
                                                  if int(c) in offsets and int(c) not in omitted)))
+    frozen = frozenset()
+    fragments = _fragment_masks(engine)
+    if fragments:
+        # Fracture revision 2: detached material leaves the elastic patch (it is a free body).
+        if engine.state[FIELD]['fracture']['ledger']['subSamplesPerAxis'] != n:
+            raise ValueError('TISSUE_FRAGMENT_SUB_SAMPLE_RESOLUTION_CHANGED')
+        omitted, holes, frozen = _without_fragments(fragments, omitted, holes, offsets, n)
     law = engine.state[FIELD]['material']
     key = (omitted, cuts, n, holes, json.dumps(law, sort_keys=True), host_cells)
     previous = engine.__dict__.get('_tissue_v4_model')
@@ -439,6 +446,8 @@ def build(engine):
                 foundation=np.zeros(3 * model.n), sourceBonds=v3._source_bonds(source_faces, volume),
                 globalElementIds=gids, elementIds=data['pieceKeys'] if fracture else [str(int(k)) for k in gids],
                 centreRas=centre_ras, hostTissueCells=host_cells)
+    if fragments:
+        data['fragmentCells'] = frozen
     engine._tissue_v4_model = box, key, model, data
     return model, data
 
@@ -502,7 +511,7 @@ def _cell_mask(entry, n):
     return _unpack(entry, n ** 3).reshape((n,) * 3)
 
 
-_PIECE_CACHE = {}
+_piece_cache = {}
 _PIECE_CACHE_LIMIT = 65536
 
 
@@ -515,7 +524,7 @@ def element_pieces(s, n, cells_key, cut_key):
     piece, anchor (lowest flat sub-sample index) per piece), pieces ordered by anchor.
     """
     key = (s, n, cells_key, cut_key)
-    cached = _PIECE_CACHE.get(key)
+    cached = _piece_cache.get(key)
     if cached is not None:
         return cached
     m = s * n
@@ -561,9 +570,9 @@ def element_pieces(s, n, cells_key, cut_key):
     result = (labels, voxels, stiffness, flat_voxels[anchors[order]])
     for array in result:
         array.setflags(write=False)
-    if len(_PIECE_CACHE) >= _PIECE_CACHE_LIMIT:
-        _PIECE_CACHE.clear()
-    _PIECE_CACHE[key] = result
+    if len(_piece_cache) >= _PIECE_CACHE_LIMIT:
+        _piece_cache.clear()
+    _piece_cache[key] = result
     return result
 
 
@@ -777,6 +786,15 @@ def _piece_domain(engine, origin, blocks, s, fraction, holes, cuts, offsets, n, 
                 fracture={'splitBlocks': sum(len(r) > 1 for r in piece_rows.values()),
                           'pieces': count, 'blocks': len(piece_rows),
                           'faceLinks': int(sum(len(lower) for lower, _, _ in links))})
+    # For coupled hosts (HostView): unique int64 ids per piece, and an exact key of the piece labels
+    # of split blocks (what a position lookup reads besides ``element_index``).
+    ids, _ = v3.piece_element_ids(data)
+    data['pieceElementIds'] = np.asarray(ids, np.int64)
+    digest = hashlib.sha256()
+    for block in sorted(b for b, r in piece_rows.items() if len(r) > 1):
+        digest.update(np.asarray(block, np.int64).tobytes() + np.asarray(piece_rows[block], np.int64).tobytes())
+        digest.update(np.ascontiguousarray(pieces[block], np.int64).tobytes())
+    data['pieceKey'] = digest.digest()
     return model, data
 
 
@@ -826,6 +844,470 @@ def _inherited_history(store, data, row, key, index):
             if ':' in name and labels[int(name.split(':', 1)[1])] == label:
                 return store[name]
     return store[candidates[0]]
+
+
+# --------------------------------------------------------------------------- fragments (fracture revision 2)
+
+FRAGMENT_SCHEMA = 'resectionlab.tissue-fragment.v1'
+_DEBRIS_THRESHOLD_MM3 = .5
+_NON_SUPPORTING_MATERIALS = ('fluid',)
+
+
+def initial_fragments():
+    """Fracture revision 2 ledgers. Parameters are declared in the state with their provenance."""
+    return {'debrisThresholdMm3': _DEBRIS_THRESHOLD_MM3,
+            'parameterProvenance': {
+                'debrisThresholdMm3': 'assumed-research: a fragment at or below this volume is debris',
+                'gravitySupport': ('assumed-research: a fragment rests when retained material or a resting fragment '
+                                   'lies one sub-sample below it along gravity and its frozen gap there is at most '
+                                   'one sub-sample'),
+                'aspiration': 'assumed-research: a fragment within the active suction reach is aspirated whole',
+                'tearBoundary': ('assumed-research: a tear at a hold cuts every face between the held patch and '
+                                 'retained tissue')},
+            'motion': 'frozen-at-detachment: settling under gravity is not simulated',
+            'fragments': {}, 'aspirated': [], 'tears': [], 'created': 0,
+            'ledger': {'subSamplesPerAxis': None, 'detachedSubSamples': 0, 'aspiratedSubSamples': 0,
+                       'removedByOtherSubSamples': 0}}
+
+
+def fragments_enabled(engine):
+    state = engine.state.get(FIELD)
+    return (state is not None and state['declaration'].get('revision') == REVISION
+            and state.get('fracture', {}).get('revision', 0) >= 2)
+
+
+def _fragment_masks(engine):
+    """Union of the live fragments' sub-sample words, by source cell."""
+    if not fragments_enabled(engine):
+        return {}
+    masks = {}
+    for record in engine.state[FIELD]['fracture']['fragments'].values():
+        for cell, words in record['subSamples'].items():
+            prior = masks.get(int(cell))
+            masks[int(cell)] = tuple(words) if prior is None else tuple(a | b for a, b in zip(prior, words))
+    return masks
+
+
+def _full_words(n):
+    from .surgical_removal_field import _pack
+    return tuple(int(w) for w in _pack(np.ones(n ** 3, bool), (n ** 3 + 31) // 32))
+
+
+def _without_fragments(fragments, omitted, holes, offsets, n):
+    """Patch material without the fragments' sub-samples; cells left empty join ``omitted``.
+
+    Returns (omitted, holes, frozen): ``frozen`` are the cells whose published displacement is the
+    fragment's own (wholly detached in the box, or any fragment cell outside it).
+    """
+    remaining = dict(holes)
+    full = _full_words(n)
+    gone = set()
+    for cell, words in fragments.items():
+        if cell not in offsets or cell in omitted:
+            continue
+        rest = tuple(int(a) & ~int(b) for a, b in zip(remaining.get(cell, full), words))
+        if any(rest):
+            remaining[cell] = rest
+        else:
+            remaining.pop(cell, None)
+            gone.add(cell)
+    frozen = frozenset(gone) | frozenset(c for c in fragments if c not in offsets)
+    return omitted | frozenset(gone), tuple(sorted(remaining.items())), frozen
+
+
+def _piece_order(key):
+    gid, _, anchor = key.partition(':')
+    return int(gid), int(anchor) if anchor else -1
+
+
+def _element_sub_samples(engine, data, row, n):
+    """(source cell, n x n x n mask) of each cell an element (piece) holds."""
+    s = data['s']
+    block = tuple(int(v) for v in data['element_ijk'][row])
+    labels = data['pieceLabels'].get(block)
+    piece = data['pieceRows'][block].index(row) if labels is not None else None
+    low = np.asarray(data['origin']) + s * np.asarray(block)
+    shape = np.asarray(engine.scene.shape)
+    for c in np.ndindex(s, s, s):
+        ijk = low + np.asarray(c)
+        if np.any(ijk < 0) or np.any(ijk >= shape):
+            continue
+        if labels is None:
+            tile = np.ones((n, n, n), bool)
+        else:
+            tile = labels[c[0] * n:(c[0] + 1) * n, c[1] * n:(c[1] + 1) * n, c[2] * n:(c[2] + 1) * n] == piece
+        if tile.any():
+            yield int(np.ravel_multi_index(ijk, engine.scene.shape)), tile
+
+
+def piece_cell_counts(engine, data, row):
+    """{source cell: retained sub-samples of element ``row`` in that cell}, and n^3 (fracture patches).
+
+    For coupled hosts: the share of a cell's material that belongs to one piece of a split block.
+    A whole (unsplit, uncarved) block counts n^3 in each of its in-grid cells.
+    """
+    field = removal_field(engine)
+    n = field['declaration']['subSamplesPerAxis'] if field is not None else 1
+    return {cell: int(tile.sum()) for cell, tile in _element_sub_samples(engine, data, row, n)}, n ** 3
+
+
+def _present_words(engine, field, cell, removed, full):
+    """Current material words of one source cell (fragments included), or None when it has none."""
+    if not engine.scene.labels.flat[cell] or _contains(removed, cell):
+        return None
+    if field is not None:
+        words = field['cells'].get(str(cell))
+        if words is not None:
+            return tuple(int(w) for w in words)
+    return full
+
+
+def _contains(sorted_list, value):
+    from bisect import bisect_left
+    i = bisect_left(sorted_list, value)
+    return i < len(sorted_list) and sorted_list[i] == value
+
+
+def _reconcile_fragments(engine, state):
+    """Fragment sub-samples another mechanism removed (CUSA, whole-cell removal) leave the fragment."""
+    fracture = state['fracture']
+    fragments = fracture['fragments']
+    if not fragments:
+        return 0
+    field = removal_field(engine)
+    n = fracture['ledger']['subSamplesPerAxis']
+    full = _full_words(n)
+    removed = engine.state['removed']
+    lost = 0
+    for fid in sorted(fragments):
+        record = fragments[fid]
+        changed = False
+        for cell in sorted(record['subSamples'], key=int):
+            words = record['subSamples'][cell]
+            present = _present_words(engine, field, int(cell), removed, full)
+            kept = [0] * len(words) if present is None else [int(a) & int(b) for a, b in zip(words, present)]
+            if kept != list(words):
+                lost += sum(int(w).bit_count() for w in words) - sum(w.bit_count() for w in kept)
+                changed = True
+                if any(kept):
+                    record['subSamples'][cell] = kept
+                else:
+                    del record['subSamples'][cell]
+        if changed:
+            _fragment_measures(engine, record, n)
+            if not record['subSamples']:
+                del fragments[fid]
+    fracture['ledger']['removedByOtherSubSamples'] += lost
+    return lost
+
+
+def _fragment_measures(engine, record, n):
+    """Volume, region, tumour and tract content of a fragment from its sub-sample words."""
+    from . import surgical_removal_field as rf
+    unit = float(engine.scene.voxel_mm3) / n ** 3
+    labels = engine.scene.labels.ravel()
+    counts = {int(cell): sum(int(w).bit_count() for w in words) for cell, words in record['subSamples'].items()}
+    regions, tumour = {}, 0
+    for cell, count in counts.items():
+        region = engine.by_label.get(int(labels[cell]))
+        name = region['name'] if region is not None else 'unlabelled'
+        regions[name] = regions.get(name, 0) + count
+        if region is not None and region.get('target'):
+            tumour += count
+    record['subSampleCount'] = int(sum(counts.values()))
+    record['volumeMm3'] = record['subSampleCount'] * unit
+    record['kind'] = 'debris' if record['volumeMm3'] <= engine.state[FIELD]['fracture']['debrisThresholdMm3'] \
+        else 'free-body'
+    record['regionsMm3'] = {name: value * unit for name, value in sorted(regions.items())}
+    record['tumourMm3'] = tumour * unit
+    tracts = rf._tract_table(engine)
+    if tracts is None:
+        record['tractsMm3'] = None
+        record['tractEvidence'] = 'UNKNOWN: no functional mapping declared'
+    else:
+        cells = np.asarray(sorted(counts), np.int64)
+        amounts = np.asarray([counts[c] for c in sorted(counts)], np.int64)
+        result = {}
+        for tract, members in tracts:
+            if members.size:
+                index = np.minimum(np.searchsorted(members, cells), members.size - 1)
+                hit = members[index] == cells
+                if hit.any():
+                    result[tract] = float(amounts[hit].sum() * unit)
+        record['tractsMm3'] = result
+        record.pop('tractEvidence', None)
+
+
+def _detach_fragments(engine, state, model, data, active_hand):
+    """Components with no far-field, sliding, hold or coupled-host support become fragment records."""
+    from . import surgical_removal_field as rf
+
+    fracture = state['fracture']
+    floating = data['floating']
+    star = np.repeat(model.elements[:, :1], 7, axis=1).ravel()
+    adjacency = sparse.coo_matrix((np.ones(len(star)), (star, model.elements[:, 1:].ravel())),
+                                  shape=(model.n, model.n))
+    _, component = connected_components(adjacency, directed=False)
+    element_component = component[model.elements[:, 0]]
+    candidates = np.unique(element_component[floating[model.elements[:, 0]]])
+    supported = set()
+    rows = data['rows']
+    for hold in engine.state['holds'].values():
+        if 'target' in hold:
+            held = [rows[c] for c in hold['cells'] if c in rows]
+            supported |= set(element_component[data['cellElement'][held]].tolist())
+    hosts = [rows[c] for c in data['hostTissueCells'] if c in rows]
+    supported |= set(element_component[data['cellElement'][hosts]].tolist())
+    groups = []
+    for comp in candidates.tolist():
+        if comp in supported:
+            continue
+        members = np.flatnonzero(element_component == comp)
+        groups.append((min((data['elementIds'][r] for r in members), key=_piece_order), members))
+    if not groups:
+        return []
+    field = removal_field(engine)
+    n = field['declaration']['subSamplesPerAxis'] if field is not None else 1
+    ledger = fracture['ledger']
+    if ledger['subSamplesPerAxis'] is None:
+        ledger['subSamplesPerAxis'] = n
+    elif ledger['subSamplesPerAxis'] != n:
+        raise ValueError('TISSUE_FRAGMENT_SUB_SAMPLE_RESOLUTION_CHANGED')
+    old, _ = history(state, model, data)
+    corners = old.reshape(-1, 3)
+    cause = fracture.pop('pendingCause', None) or {'kind': 'separation', 'slot': active_hand}
+    words_count = (n ** 3 + 31) // 32
+    created = []
+    for first, members in sorted(groups, key=lambda group: _piece_order(group[0])):
+        masks = {}
+        for row in members.tolist():
+            for cell, tile in _element_sub_samples(engine, data, row, n):
+                masks[cell] = tile if cell not in masks else masks[cell] | tile
+        weights = data['elementFraction'][members]
+        displacement = (corners[model.elements[members]].mean(axis=1) * weights[:, None]).sum(axis=0) / weights.sum()
+        fid = f"frag-{fracture['created']}:{first}"
+        fracture['created'] += 1
+        record = {'schema': FRAGMENT_SCHEMA, 'id': fid, 'cause': dict(cause), 'actionIndex': len(engine.actions),
+                  'timeSeconds': float(engine.state['elapsedSeconds']), 'worldSeconds': _world_time(engine),
+                  'subSamplesPerAxis': n,
+                  'subSamples': {str(c): [int(w) for w in rf._pack(masks[c].ravel(), words_count)]
+                                 for c in sorted(masks)},
+                  'displacementMm': displacement.tolist(), 'motion': 'frozen'}
+        _fragment_measures(engine, record, n)
+        ledger['detachedSubSamples'] += record['subSampleCount']
+        fracture['fragments'][fid] = record
+        created.append(fid)
+    return created
+
+
+def fragment_support(engine, state):
+    """Gravity support of every live fragment (fixed point over fragments resting on fragments)."""
+    from . import surgical_position as position
+    from . import surgical_removal_field as rf
+
+    fracture = state['fracture']
+    fragments = fracture['fragments']
+    if not fragments:
+        return
+    gravity = position.gravity_forces_n(engine, [0])[0]
+    if not np.any(gravity):
+        for record in fragments.values():
+            record['gravity'] = {'supported': None, 'evidence': 'UNKNOWN: no patient position declared'}
+        return
+    down = gravity / np.linalg.norm(gravity)
+    n = fracture['ledger']['subSamplesPerAxis']
+    scene = engine.scene
+    h = float(np.min(scene.spacing)) / n
+    step = np.linalg.solve(np.asarray(scene.affine, float)[:3, :3], down * h)
+    shape = np.asarray(scene.shape)
+    q = np.indices((n, n, n)).reshape(3, -1).T
+    owner = {}
+    points = {}
+    for fid in sorted(fragments):
+        cells, bits = [], []
+        for cell, words in fragments[fid]['subSamples'].items():
+            on = np.flatnonzero(rf._unpack(words, n ** 3))
+            cells.append(np.full(len(on), int(cell))); bits.append(on)
+        cells = np.concatenate(cells); bits = np.concatenate(bits)
+        owner.update(dict.fromkeys(zip(cells.tolist(), bits.tolist()), fid))
+        points[fid] = (cells, bits)
+    field = removal_field(engine)
+    full = _full_words(n)
+    removed = engine.state['removed']
+    deformation = engine.state['deformation']
+    material = {}
+
+    def present(cell):
+        if cell not in material:
+            label = int(scene.labels.flat[cell])
+            words = _present_words(engine, field, cell, removed, full)
+            solid = label and engine.by_label[label]['material'] not in _NON_SUPPORTING_MATERIALS
+            material[cell] = rf._unpack(words, n ** 3) if words is not None and solid else np.zeros(n ** 3, bool)
+        return material[cell]
+    contacts = {}
+    for fid, (cells, bits) in points.items():
+        ijk = np.column_stack(np.unravel_index(cells, scene.shape))
+        below = ijk - .5 + (q[bits] + .5) / n + step
+        cell_ijk = np.rint(below).astype(np.int64)
+        sub = np.floor((below - cell_ijk + .5) * n).astype(np.int64).clip(0, n - 1)
+        inside = np.all((cell_ijk >= 0) & (cell_ijk < shape), axis=1)
+        rows = []
+        for (target, bit) in zip(np.ravel_multi_index(cell_ijk[inside].T, scene.shape).tolist(),
+                                 ((sub[inside, 0] * n + sub[inside, 1]) * n + sub[inside, 2]).tolist()):
+            other = owner.get((target, bit))
+            if other == fid:
+                continue
+            if other is not None:
+                rows.append((other, np.asarray(fragments[other]['displacementMm'])))
+            elif present(target)[bit]:
+                rows.append((None, np.asarray(deformation.get(str(target), (0., 0., 0.)), float)))
+        contacts[fid] = rows
+    resting = {}
+    changed = True
+    while changed:
+        changed = False
+        for fid, rows in contacts.items():
+            if fid in resting:
+                continue
+            own = np.asarray(fragments[fid]['displacementMm'])
+            gaps = [float(np.dot(own - support, -down)) for other, support in rows
+                    if other is None or other in resting]
+            close = [gap for gap in gaps if gap <= h + 1e-12]
+            if close:
+                resting[fid] = ('retained' if any(other is None for other, _ in rows) else 'fragment', min(close))
+                changed = True
+    for fid, record in fragments.items():
+        row = resting.get(fid)
+        record['gravity'] = {'supported': row is not None, 'directionRas': down.tolist(),
+                             'contactSubSamples': len(contacts[fid]),
+                             'restsOn': row[0] if row else None, 'gapMm': row[1] if row else None,
+                             'reachMm': h}
+
+
+def fragment_report(state, created):
+    fracture = state['fracture']
+    fragments = fracture['fragments']
+    unsupported = sorted(fid for fid, r in fragments.items() if (r.get('gravity') or {}).get('supported') is False)
+    unknown = sorted(fid for fid, r in fragments.items() if (r.get('gravity') or {}).get('supported') is None)
+    return {'live': len(fragments), 'debris': sum(r['kind'] == 'debris' for r in fragments.values()),
+            'freeBodies': sum(r['kind'] == 'free-body' for r in fragments.values()),
+            'created': created, 'aspirated': len(fracture['aspirated']),
+            # Frozen fragments with nothing below them are reported, never silently left in the air.
+            'unsupportedFrozen': unsupported, 'gravityUnknown': unknown,
+            'ledger': dict(fracture['ledger'])}
+
+
+def check_fragment_conservation(engine):
+    """Exact sub-sample ledger: detached = live + aspirated + removed by another mechanism."""
+    fracture = engine.state[FIELD]['fracture']
+    ledger = fracture['ledger']
+    live = 0
+    for record in fracture['fragments'].values():
+        count = sum(int(w).bit_count() for words in record['subSamples'].values() for w in words)
+        if count != record['subSampleCount'] or not count:
+            raise AssertionError('TISSUE_FRAGMENT_RECORD_COUNT_MISMATCH')
+        live += count
+    if live + ledger['aspiratedSubSamples'] + ledger['removedByOtherSubSamples'] != ledger['detachedSubSamples']:
+        raise AssertionError('TISSUE_FRAGMENT_CONSERVATION_VIOLATED')
+    if sum(row['subSampleCount'] for row in fracture['aspirated']) != ledger['aspiratedSubSamples']:
+        raise AssertionError('TISSUE_FRAGMENT_ASPIRATION_LEDGER_MISMATCH')
+    return {'live': live, **ledger}
+
+
+def aspirate_fragments(engine, hand, point_ras, reach_mm):
+    """Active suction takes the fragments within its reach (fracture revision 2).
+
+    A fragment that holds all remaining material of each of its cells leaves through the whole-cell
+    removal ledger (the removal field reconciles those cells at the end of the step). A fragment that
+    shares a cell with retained tissue needs sub-sample removal in the removal field, which is not
+    available here: it stays, and the refusal is recorded once on the record and as an event.
+    """
+    from . import surgical_removal_field as rf
+
+    if not fragments_enabled(engine):
+        return []
+    state = engine.state[FIELD]
+    fracture = state['fracture']
+    fragments = fracture['fragments']
+    if not fragments:
+        return []
+    n = fracture['ledger']['subSamplesPerAxis']
+    scene = engine.scene
+    affine = np.asarray(scene.affine, float)
+    field = removal_field(engine)
+    full = _full_words(n)
+    q = np.indices((n, n, n)).reshape(3, -1).T
+    point = np.asarray(point_ras, float)
+    events = []
+    for fid in sorted(fragments):
+        record = fragments[fid]
+        cells, bits = [], []
+        for cell, words in record['subSamples'].items():
+            on = np.flatnonzero(rf._unpack(words, n ** 3))
+            cells.append(np.full(len(on), int(cell))); bits.append(on)
+        cells = np.concatenate(cells); bits = np.concatenate(bits)
+        index = np.column_stack(np.unravel_index(cells, scene.shape)) - .5 + (q[bits] + .5) / n
+        ras = index @ affine[:3, :3].T + affine[:3, 3] + np.asarray(record['displacementMm'])
+        if float(np.linalg.norm(ras - point, axis=1).min()) > reach_mm:
+            continue
+        removed = engine.state['removed']
+        exclusive = all(tuple(int(w) for w in words) == _present_words(engine, field, int(cell), removed, full)
+                        for cell, words in record['subSamples'].items())
+        if not exclusive:
+            if record.get('aspiration') != 'blocked':
+                record['aspiration'] = 'blocked'
+                events.append({'kind': 'fragment_aspiration_blocked', 'slot': hand, 'fragmentId': fid,
+                               'reasonCode': 'FRAGMENT_SHARES_A_CELL_WITH_RETAINED_TISSUE'})
+            continue
+        whole = sorted(int(cell) for cell in record['subSamples'])
+        engine.state['removed'] = sorted(set(engine.state['removed']).union(whole))
+        for cell in whole:
+            engine.state['deformation'].pop(str(cell), None)
+        fracture['ledger']['aspiratedSubSamples'] += record['subSampleCount']
+        fracture['aspirated'].append({'id': fid, 'kind': record['kind'], 'subSampleCount': record['subSampleCount'],
+                                      'volumeMm3': record['volumeMm3'], 'tumourMm3': record['tumourMm3'],
+                                      'slot': hand, 'timeSeconds': float(engine.state['elapsedSeconds']),
+                                      'cause': record['cause']})
+        del fragments[fid]
+        events.append({'kind': 'fragment_aspirated', 'slot': hand, 'fragmentId': fid, 'fragmentKind': record['kind'],
+                       'volumeMm3': record['volumeMm3']})
+    return events
+
+
+def tear_boundary(engine, slot, cells, cause, transmitted_n):
+    """A tear at a hold (fracture revision 2) cuts every face between the torn patch and retained tissue.
+
+    The faces join the shared cut ledger (``cutEdges``), so the next build separates the patch and
+    every reader of that ledger (lattice, contact, membranes) sees the same surface. Returns the
+    tear record, or None when fracture revision 2 is not declared.
+    """
+    if not fragments_enabled(engine):
+        return None
+    shape = engine.scene.shape
+    members = {int(c) for c in cells}
+    removed = engine.state['removed']
+    labels = engine.scene.labels
+    faces = set()
+    for cell in sorted(members):
+        ijk = np.unravel_index(cell, shape)
+        for axis in range(3):
+            for sign in (-1, 1):
+                other = list(ijk); other[axis] += sign
+                if not 0 <= other[axis] < shape[axis]:
+                    continue
+                neighbour = int(np.ravel_multi_index(other, shape))
+                if neighbour in members or not labels.flat[neighbour] or _contains(removed, neighbour):
+                    continue
+                faces.add((min(cell, neighbour), max(cell, neighbour)))
+    before = {tuple(e) for e in engine.state.get('cutEdges', [])}
+    engine.state['cutEdges'] = [list(e) for e in sorted(before | faces)]
+    fracture = engine.state[FIELD]['fracture']
+    record = {'slot': slot, 'cause': cause, 'cells': len(members), 'cutFaces': len(faces - before),
+              'transmittedBeforeN': float(transmitted_n), 'timeSeconds': float(engine.state['elapsedSeconds']),
+              'worldSeconds': _world_time(engine)}
+    fracture['tears'].append(record)
+    fracture['pendingCause'] = {'kind': 'tear', 'slot': slot, 'cause': cause}
+    return record
 
 
 # --------------------------------------------------------------------------- solver
@@ -1396,13 +1878,30 @@ def _box_gids(engine, state):
     return global_element_ids(engine.scene.shape, state['originIndex'], s, ijk)
 
 
-def _pop_record(store, gid, period):
+def _editable_bucket(store, name, edited):
+    """The bucket ``name`` for editing: copy-on-write once per call site pass (``edited`` set).
+
+    Contract relied on by state digests and transition copies: a bucket dict, once bound in the
+    store, is never mutated in place. A change binds a new dict under the same name; records are
+    never mutated after creation and move between buckets as the same objects.
+    """
+    if name not in edited:
+        store['buckets'][name] = dict(store['buckets'].get(name, {}))
+        edited.add(name)
+    return store['buckets'][name]
+
+
+def _pop_record(store, gid, period, edited):
     for name in (_YOUNG_BUCKET, str(gid % period)):
         bucket = store['buckets'].get(name)
-        record = bucket.pop(str(gid), None) if bucket else None
+        if not bucket or str(gid) not in bucket:
+            continue
+        bucket = _editable_bucket(store, name, edited)
+        record = bucket.pop(str(gid))
         if record is not None:
             if not bucket:
                 del store['buckets'][name]
+                edited.discard(name)
             store['dormantElements'] -= 1
             store['dormantCells'] -= len(record['cells'])
             return record
@@ -1450,7 +1949,8 @@ def persistence_transfer(engine, state, data):
         leaving.setdefault(gid, []).append(key)
     deformation = engine.state['deformation']
     report = {'left': 0, 'entered': 0, 'dropped': 0}
-    young = store['buckets'].setdefault(_YOUNG_BUCKET, {}) if leaving else None
+    edited = set()
+    young = _editable_bucket(store, _YOUNG_BUCKET, edited) if leaving else None
     for gid in sorted(leaving):
         entries = {key: state['history'][key] for key in sorted(leaving[gid])}
         cells = [c for c in _element_cells(shape, s, gid) if str(c) in deformation]
@@ -1462,7 +1962,7 @@ def persistence_transfer(engine, state, data):
         report['left'] += 1
     present = set(int(g) for g in data['globalElementIds'])
     for gid in sorted(int(g) for g in _box_gids(engine, state)):
-        record = _pop_record(store, gid, period)
+        record = _pop_record(store, gid, period, edited)
         if record is None:
             continue
         if gid not in present:
@@ -1490,17 +1990,23 @@ def persistence_refresh(engine, state):
     end = _world_time(engine, 1)
     deformation = engine.state['deformation']
     report = {'refreshed': 0, 'pruned': 0}
+    edited = set()
     young = store['buckets'].get(_YOUNG_BUCKET)
     if young:
+        aged = []
         for gid in sorted(young, key=int):
             record = young[gid]
             age = end - record['sinceSeconds']
             _write_published(deformation, record, _factor(law, record, age))
             report['refreshed'] += 1
             if age >= store['youngSeconds']:
-                store['buckets'].setdefault(str(int(gid) % period), {})[gid] = young.pop(gid)
-        if not young:
-            del store['buckets'][_YOUNG_BUCKET]
+                aged.append(gid)
+        if aged:
+            young = _editable_bucket(store, _YOUNG_BUCKET, edited)
+            for gid in aged:
+                _editable_bucket(store, str(int(gid) % period), edited)[gid] = young.pop(gid)
+            if not young:
+                del store['buckets'][_YOUNG_BUCKET]
     name = str(engine.state[clock.FIELD]['ticks'] % period)
     bucket = store['buckets'].get(name)
     if not bucket:
@@ -1511,6 +2017,7 @@ def persistence_refresh(engine, state):
         if peak < store['floorMm']:
             for cell in record['cells']:
                 deformation.pop(str(cell), None)
+            bucket = _editable_bucket(store, name, edited)
             del bucket[gid]
             store['dormantElements'] -= 1
             store['dormantCells'] -= len(record['cells'])
@@ -1620,7 +2127,10 @@ def _publish_persistent(engine, state, model, data, u, z):
     state['history'] = {data['elementIds'][i]: [corner_offsets[i].tolist(), *[memory[i].tolist() for memory in z]]
                         for i in np.flatnonzero(keep)}
     deformation = engine.state['deformation']
-    for key in deformation.keys() & _box_cell_keys(engine, state):
+    owned = deformation.keys() & _box_cell_keys(engine, state)
+    if data.get('fragmentCells'):
+        owned -= {str(c) for c in data['fragmentCells']}      # detached tissue keeps its frozen place
+    for key in owned:
         del deformation[key]
     for i in np.flatnonzero(source_displacement.any(axis=1)):
         deformation[str(int(data['cells'][i]))] = source_displacement[i].tolist()
@@ -1749,6 +2259,8 @@ def _publish(engine, state, model, data, u, z, previous_box):
         for origin, counts in boxes:
             origin = np.asarray(origin); size = np.asarray(counts) * s
             owned |= np.all((ijk >= origin) & (ijk < origin + size), axis=1)
+        if data.get('fragmentCells'):
+            owned &= ~np.isin(keys, np.fromiter(data['fragmentCells'], np.int64))
         for key in keys[owned]:
             del deformation[str(int(key))]
     for i in np.flatnonzero(source_displacement.any(axis=1)):
@@ -1828,6 +2340,8 @@ def _strain_consequences(engine, state, model, data, u, rot, dt, hand):
             raise ValueError('MECHANICAL_TENSILE_STRAIN: held patch exceeded the assumed tear strain')
         injury.tear(engine, 'MECHANICAL_TENSILE_STRAIN: held patch exceeded the assumed tear strain',
                     key, cells, 'strain-tear:' + key)
+        reaction = (state.get('lastTick') or {}).get('holds', {}).get(key, {}).get('magnitudeN', 0.)
+        tear_boundary(engine, key, cells, 'strain-tear', reaction)
         exposure['tears'].append({'slot': key, 'cells': len(cells), 'tensileStrain': tears[key],
                                   'timeSeconds': float(engine.state['elapsedSeconds'])})
         from . import surgical_suction_traction as suction
@@ -1850,6 +2364,15 @@ def tick(engine, dt, *, active_hand=None):
     previous_box = state['publishedBox']
     moved = recentre(engine, state)
     model, data = build(engine)
+    created, fragments_on = [], fragments_enabled(engine)
+    if fragments_on:
+        if _reconcile_fragments(engine, state):
+            model, data = build(engine)
+        if len(model.elements) and data['floating'].any():
+            created = _detach_fragments(engine, state, model, data, active_hand)
+            if created:
+                model, data = build(engine)
+        state['fracture'].pop('pendingCause', None)
     persistent = 'persistence' in state
     transfer = persistence_transfer(engine, state, data) if persistent else None
     rows = data['rows']
@@ -1869,6 +2392,9 @@ def tick(engine, dt, *, active_hand=None):
                    'elasticEnergyNmm': 0., 'maxNeighborDisplacementRatio': 0., 'acceptedIncrementFraction': 1.}
     if 'fracture' in data:
         tick_report['fracture'] = dict(data['fracture'])
+    if fragments_on:
+        fragment_support(engine, state)
+        tick_report['fragments'] = fragment_report(state, created)
     if not len(model.elements):
         if persistent:
             _publish_persistent(engine, state, model, data, old, z)

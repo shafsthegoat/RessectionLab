@@ -786,6 +786,81 @@ def _scenario_corner_offsets(shift, index, shape):
     return np.einsum('nc,ncd->nd', _corner_weights(index - base), vectors)
 
 
+def piece_element_ids(data):
+    """Unique int64 element ids of a fracture patch: the global id of a whole block and
+    -(gid * m^3 + anchor + 1) for a piece of a split block. Returns (ids, m^3 or None)."""
+    base = next(iter(data['pieceLabels'].values())).shape[0] ** 3 if data['pieceLabels'] else None
+    ids = []
+    for key in data['pieceKeys']:
+        gid, _, anchor = key.partition(':')
+        ids.append(int(gid) if not anchor else -(int(gid) * base + int(anchor) + 1))
+    return ids, base
+
+
+def split_tables(data):
+    """Per element row: index of its split block (-1 if whole), the stacked piece labels and rows.
+
+    None when no block is split. Cached in ``data`` (a build's bookkeeping is immutable).
+    """
+    if '_splitTables' in data:
+        return data['_splitTables']
+    split = sorted(block for block, rows in data['pieceRows'].items() if len(rows) > 1)
+    result = None
+    if split:
+        block_of_row = np.full(len(data['pieceKeys']), -1, np.int64)
+        widest = max(len(data['pieceRows'][block]) for block in split)
+        labels = np.stack([data['pieceLabels'][block] for block in split])
+        rows = np.full((len(split), widest), -1, np.int64)
+        for b, block in enumerate(split):
+            rows[b, :len(data['pieceRows'][block])] = data['pieceRows'][block]
+            block_of_row[data['pieceRows'][block]] = b
+        for array in (block_of_row, labels, rows):
+            array.setflags(write=False)
+        result = block_of_row, labels, rows
+    data['_splitTables'] = result
+    return result
+
+
+def split_piece_rows(tables, elements, t, *, void='keep'):
+    """Piece of a split block that holds each point, from its block coordinates ``t`` in [0, 1].
+
+    ``elements`` are element rows from the block lookup (``element_index``: the largest piece, or the
+    cell's majority piece). The sub-sample containing the point decides. A point on a sub-sample face
+    looks at both sides (all 8 neighbouring sub-samples within 1e-9 of a block coordinate) and keeps
+    the given piece when that piece is among them, else takes the first retained one in corner order.
+    A point whose neighbouring sub-samples are all removed keeps the given row (``void='keep'``) or
+    gets -1 (``void='none'``). Rows of whole blocks are returned unchanged.
+    """
+    elements = np.asarray(elements, np.int64)
+    if tables is None or not len(elements):
+        return elements
+    block_of_row, labels, rows = tables
+    b = np.where(elements >= 0, block_of_row[elements.clip(0)], -1)
+    chosen = np.flatnonzero(b >= 0)
+    if not len(chosen):
+        return elements
+    m = labels.shape[1]
+    x = np.asarray(t, float)[chosen] * m
+    low = np.floor(x - 1e-9).astype(np.int64).clip(0, m - 1)
+    high = np.floor(x + 1e-9).astype(np.int64).clip(0, m - 1)
+    result = elements.copy()
+    owner_label = np.full(len(chosen), -1, np.int64)
+    for k in range(rows.shape[1]):
+        owner_label[rows[b[chosen], k] == elements[chosen]] = k
+    first = np.full(len(chosen), -1, np.int64)
+    keep = np.zeros(len(chosen), bool)
+    for corner in CORNERS:
+        q = np.where(corner[None, :] == 1, high, low)
+        label = labels[b[chosen], q[:, 0], q[:, 1], q[:, 2]]
+        first = np.where((first < 0) & (label >= 0), label, first)
+        keep |= (label >= 0) & (label == owner_label)
+    move = ~keep & (first >= 0)
+    result[chosen[move]] = rows[b[chosen[move]], first[move]]
+    if void == 'none':
+        result[chosen[~keep & (first < 0)]] = -1
+    return result
+
+
 class CutBoundaryTransport:
     """Owner-selected Hex8 map from continuous source indices to world RAS mm.
 
@@ -799,10 +874,19 @@ class CutBoundaryTransport:
         self.blocks = immutable_array(data['blocks'], np.int64)
         self.cells_per_element = data['s']
         self.owner_ids = immutable_array(data['cells'], np.int64)
-        owner_ijk = (data['indices'] - self.origin) // self.cells_per_element
-        owner_elements = data['element_index'][tuple(owner_ijk.T)]
+        self.piece_index_base = None
+        self._split = None
+        if 'pieceKeys' in data:
+            # Revision-4 fracture: one element per piece of a block. A cell's owner is the piece
+            # holding most of its sub-samples; points are resolved by position (``piece_elements``).
+            owner_elements = np.asarray(data['cellElement'], np.int64)
+            self.element_ids = immutable_array(self._piece_ids(data), np.int64)
+            self._split = split_tables(data)
+        else:
+            owner_ijk = (data['indices'] - self.origin) // self.cells_per_element
+            owner_elements = data['element_index'][tuple(owner_ijk.T)]
+            self.element_ids = immutable_array(data['elementIds'], np.int64)
         self.owner_elements = immutable_array(owner_elements, np.int64)
-        self.element_ids = immutable_array(data['elementIds'], np.int64)
         self.element_low = immutable_array(self.origin + self.cells_per_element * data['element_ijk'] - .5, np.float64)
         if shift is not None:
             node_ijk = np.column_stack(np.unravel_index(data['node_ids'], data['node_shape']))
@@ -810,6 +894,15 @@ class CutBoundaryTransport:
             local = local + _scenario_corner_offsets(shift, rest, scene.shape)
         self.corners = immutable_array(local[model.elements], np.float64)
         self.motion_bound_mm = float(np.linalg.norm(self.corners, axis=-1).max(initial=0.))
+
+    def _piece_ids(self, data):
+        """Integer element ids: the global id of a whole block, -(gid * m^3 + anchor + 1) for a piece."""
+        ids, self.piece_index_base = piece_element_ids(data)
+        return ids
+
+    def piece_elements(self, elements, t):
+        """Piece of a split block that holds each point (see :func:`split_piece_rows`, void='keep')."""
+        return split_piece_rows(self._split, elements, t, void='keep')
 
     def points_ras(self, owners, points_index):
         """Return RAS points and a mask of supported owner/position pairs.
@@ -830,6 +923,8 @@ class CutBoundaryTransport:
         elements = self.owner_elements[rows[matched]]
         t = (index[matched] - self.element_low[elements]) / self.cells_per_element
         inside = np.all((t >= 0.) & (t <= 1.), axis=1)
+        if self._split is not None:
+            elements = self.piece_elements(elements, t)
         accepted = matched[inside]
         ras[accepted] += np.einsum('nc,ncd->nd', _corner_weights(t[inside]), self.corners[elements[inside]])
         supported[accepted] = True
@@ -863,6 +958,8 @@ def cut_boundary_transport_view(engine):
     return {'schema': CUT_BOUNDARY_SCHEMA, 'sceneId': engine.scene.identity,
             'originIndex': map_.origin.tolist(), 'elementCounts': map_.blocks.tolist(),
             'cellsPerElement': map_.cells_per_element, 'motionBoundMm': map_.motion_bound_mm,
+            # Fracture revision 1 only: split pieces carry ids -(gid * base + anchor + 1).
+            **({'pieceIndexBase': map_.piece_index_base} if map_.piece_index_base is not None else {}),
             'owners': np.column_stack((map_.owner_ids, map_.element_ids[map_.owner_elements])).tolist(),
             'elements': [[int(key), offsets.ravel().tolist()]
                          for key, offsets in zip(map_.element_ids, map_.corners, strict=True)]}
