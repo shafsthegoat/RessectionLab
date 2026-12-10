@@ -2889,6 +2889,90 @@ of the held-control script). Publication is still far above 3 ms per tick: what 
 (13 ms, a flow-only change rebuilt whole), exposure (9 ms, depends on `slots`), observe, physics (4 ms) and metrics,
 and `drillingV2.temperatureC` (77 kB of JSON per tick) is not yet a typed field.
 
+#### Scenario mode of the hidden harness (December 10)
+
+```
+electron desktop/electron/verify-live-practice.cjs SOURCE OUT --size 1440x900 --stepping r2-40 --scenario \
+  --duration 60 [--configuration current|integrated] [--seed N] [--stills]
+```
+
+The scenario runs one scripted, unrecorded free-manipulation session from the resumed state. Every input goes
+through the production controls (pose fields, Place, Move, Withdraw, Hold tissue, Release, Apply, Practice
+instrument, Live manipulation with W/S, the arrows and Space). Targets come from the state shown at the start and
+the seed (`desktop/electron/live-scenario.cjs`):
+
+- Site A is the working instrument's accepted pose.
+- Site B is 3 mm across its shaft, in a seeded direction.
+- The retained hold is 2.5 mm the other way, using the case's retract (or grasp) instrument.
+- Suction goes to the largest pool's free surface.
+- Haemostasis targets an open bleeding wound's centroid, using the case's coagulating instrument.
+
+A hand withdrawn more than 250 mm away is brought in by placements of at most 200 mm (the engine refuses longer
+segments with `PATH_TOO_LONG`). A cut press advances with a net commanded depth of at most 4 mm, then reverses as far as
+it advances. Nothing patient-specific is built in. A target the state does not offer is recorded as skipped with the reason.
+
+The segments are: approach A, cut A with irrigation, a lateral sweep, full withdrawal, approach B, cut B, a retained
+hold with the other hand, cut B while the hold is retained, release, withdrawal, return to A, cut, withdrawal,
+Frazier suction of pooled liquid, then haemostasis. A cut gesture includes advances, reversals, releases and
+re-presses of Space, and lateral arrow sweeps. `--duration` is the live-manipulation time, split across the
+gestures by fixed shares. Committed approaches and withdrawals come on top.
+
+Metrics go to `live.json` under `scenario.metrics`. They are reported for the whole session and for every 10 s
+window:
+
+- world ticks and simulated seconds per wall second, over the window and while a loop runs
+- frames per second
+- input-to-visible physical response per input kind: press, reversal, stop, activation, release, lateral, and
+  `commit:<operation>` for committed controls
+- each unmatched input, with its reason
+- shown-geometry age: how long a committed geometry-changing state waited to be drawn
+- the Newton iterations and residual of the Hex8 solve per state
+- memory of the main, renderer and GPU processes and the sidecar, with the slope in MiB per minute
+- refusals by reason
+- the configuration active at the end
+
+`summarize-live-practice.mjs [--text] RUN_DIR` prints the session, the windows and one MET/UNMET line per gate:
+
+- at least 40 world ticks per wall second while a loop runs
+- simulated time at least equal to wall time
+- at least 30 FPS (60 is the aim)
+- p95 input-to-visible under 100 ms
+
+A gate is met only if the session value and every window with at least 2 s of loop time meet it. In the p95, an
+unmatched input counts as unbounded, so a stall is never averaged away. Runs with `--stills` take captures between
+segments, so their timings are not valid for the gates.
+
+What bounds an unattended session is unchanged:
+
+- Each live gesture is at most 15 s of wall time.
+- The sidecar ends a loop after 60 simulated seconds (`MAX_SECONDS`), after 5 s without input, on a refusal, an
+  engine stop or a display acknowledgement timeout.
+- The engine refuses actions past `MAX_STEPS`.
+- The harness has a wall deadline of 4 × duration + 900 s.
+
+The world does not advance between gestures. A gesture runs only while an instrument is taken.
+
+**First integrated session in the app (December 10).** Hidden app, registered CTRL_1277 stand-off state, 60 s of live
+manipulation at 1440 × 900 without stills, seed 1, on this Mac with other jobs running. All six integrated
+declarations were accepted (removal field revision 2 with tip revision 3 and `pia-clipped-v1`, Hex8 revision 4,
+inactive CUSA contact, embedded vessels, arachnoid membrane, fluid law 4).
+
+| Gate | Session | Worst 10 s window | Result |
+| --- | ---: | ---: | --- |
+| World ticks per wall second while a loop runs (at least 40) | 11.0 | 8.6 | unmet |
+| Simulated over wall time while a loop runs (at least 1) | 0.28 | | unmet |
+| Frames per second (at least 30) | 57.2 | 27.7 | unmet in one window |
+| p95 input-to-visible response (under 100 ms) | unbounded | | unmet: 23 of 182 inputs unmatched |
+
+Median input-to-visible response was 652 ms for a press, 581 ms for a stop, 394 ms for activation and 469 ms for a
+lateral move. Shown geometry lagged its state by 162 ms at p95 and 806 ms at most. The sidecar grew from 358 to
+494 MiB (165 MiB per minute). Removal was 0.72 mm³. The session did not exercise a retained hold or Frazier suction
+(the helper-hand placement was refused with `TOOL_COLLISION`), nor haemostasis (no open wound), and no liquid pooled.
+The Hex8 solve reported 0 iterations at every sampled state, which is unexplained. In the stills the cavity is drawn
+by the material-boundary consumer, the small cut has a stepped outline under `pia-clipped-v1`, and the CUSA is drawn
+as a solid round-ended rod although the engine reports the open tube. An earlier run without vessels, membranes and
+the fluid law reached 27.6 ticks per wall second.
+
 ### EDEN1277 operative material queries on November 28
 
 Opening moves the scalp, bone flap and dura. The CUSA and suction need to

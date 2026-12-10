@@ -179,6 +179,41 @@ When the episode has a sub-cell removal field and its ledger shows zero removed 
 
 Operative scenes with suction traction revision 2 also offer **Limit Frazier tissue grip to supported cut walls**. Select it during the same setup to use the finite suction mouth and its assumed 0.25 mm capture range. With this option, tissue grip requires retained material at the bore and rim of an edited cut wall inside the patch. Guarded fluid suction is available elsewhere. [Frazier contact and acquisition](surgical-toolbox-api.md)
 
+#### Integrated practice configuration
+
+The practice start offers a **Practice configuration** choice beside the stepping law: *Current* (the default,
+unchanged: stepping law, removal field and fluid law check boxes as before) or *Integrated*. Integrated resumes the
+saved state under stepping revision 2 at 40 Hz only. The other models cannot be declared at resume: the bridge
+refuses a saved state whose removal field differs (`SAVED_STATE_LAW_DIFFERS`) and the engine accepts setup only with
+both instruments withdrawn and no held tissue (`WITHDRAW_BOTH_TOOLS_BEFORE_SETUP`).
+
+After the resume, the **Integrated configuration** panel lists each model with its state (active, absent or
+different) and where that state was read from: the engine state, or for embedded vessels and the arachnoid membrane
+the accepted configure receipt (the operator view carries no field for those two). **Declare integrated
+configuration** is enabled once both instruments are withdrawn. It sends one recorded configure action per model and
+waits for each to be shown before sending the next. The order is:
+
+1. Removal field revision 2: `cusaTipRevision: 3` (the open CUSA tube), `materialBoundary: "pia-clipped-v1"`,
+   `suctionAcquisitionMaterial: "material-boundary-v1"`. The boundary law is one named setting
+   (`integratedMaterialBoundary` in `desktop/src/practice-input.ts`; the engine also has `pia-clipped-v3`, accepted
+   only with tip revision 3). The engine may replace an uncarved revision 1 field. Any
+   other existing field is refused with `REMOVAL_FIELD_ALREADY_CONFIGURED`.
+2. Tissue mechanics revision 4 (Hex8): the declared patch centre of the state, half width 6 mm, 2 cells per element,
+   with cut-boundary transport, Frazier contact and passive contact revisions 1. The engine replaces revision 3 only
+   at rest (`TISSUE_MECHANICS_REQUIRES_QUIESCENT_LATTICE`). Without a declared centre, the proposed tool position is
+   used.
+3. CUSA passive contact revision 1.
+4. Embedded vessel rods revision 1: the case's own uncut, unbreached vessel lumen paths that reach the patch (patch
+   half width plus a 6 mm margin) with a rod span of at least two 0.5 mm nodes (the engine's
+   `EMBEDDED_VESSELS_PATH_TOO_SHORT_IN_PATCH` rule), nearest first, at most 32. If no path qualifies, the panel says so and declares
+   nothing further.
+5. Arachnoid membrane revision 1 at the patch centre, radius 6 mm.
+6. Fluid law revision 4. If the state already declares a fluid law, the engine refuses with `FLUID_LAW_ALREADY_DECLARED`.
+
+A refusal stops the sequence. The panel shows it as "Refused · *model* · *status: engine reason*. Later items were
+not declared." The desktop never substitutes a lower revision. An item that the state already carries in a
+different version is still sent, and the engine's answer is shown.
+
 ### Rehearse the generated convexity glioma
 
 Open the guided start workspace in the desktop app and choose **Rehearse**. Instrument cues identify the hand, tool and purpose. **Preview maneuver** displays the proposed action without advancing the episode. Select **Dismiss preview**, then **Perform maneuver** to commit it. An unedited cue uses the original recorded action. A resection assessment records the decision at the current instant, so it has no duration or tip controls.

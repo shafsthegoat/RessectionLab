@@ -5,6 +5,15 @@
 //   electron desktop/electron/verify-live-practice.cjs PACKAGE OUTPUT --stepping legacy|r2-20|r2-40 --size 1440x900 [--removal-field] [--stills] [--allow-fallback]
 //     [--loop] [--hold-ms 2000] [--cusa-settings] [--fluid-law] [--cavity-camera] [--tip-camera 12] [--frames] [--cpu-profile]
 //     [--plan FILE --continuous] [--grip-plan FILE --continuous] [--film-stroke all|cusa|suction|grip] [--scratch DIR] [--shutdown-trace]
+//     [--scenario [--duration SECONDS] [--configuration current|integrated] [--seed N] [--stills]]
+//
+// --scenario: a scripted, unrecorded free-manipulation session (live-scenario.cjs) from the resumed state: approach,
+// cuts with advances, reversals, releases and lateral sweeps, full withdrawal, a second site, one retained hold with
+// the other hand active, a return to the first site, Frazier suction of pooled liquid, CUSA irrigation and the
+// haemostasis action after a bleed. Targets are derived at run time from the shown state and the seed; --duration is
+// the live-manipulation time (committed approaches and withdrawals come on top). --configuration integrated selects
+// the production 'Integrated' practice configuration and declares it after withdrawing both instruments. Metrics per
+// session and per 10 s window go to live.json (scenario.metrics, scenario.gates); summarize-live-practice.mjs prints them.
 //
 // --loop: each held control runs as a live simulation loop (surgical_live_loop; the 'Live simulation loop' option of
 // the hold controls) instead of one request per 0.1 s tick. --hold-ms: every hold is a timed press and release
@@ -96,6 +105,10 @@ const heldSourceCell = gripPlan ? plan?.heldSourceCell ?? null : null;
 // run.liveRender (continuous render, state delivery, visible change, input-to-visible, simulation, memory).
 const trials = option('--trials') === undefined ? null : Number(option('--trials'));
 const trialSeed = Number(option('--seed') ?? 20261203);
+const scenario = argv.includes('--scenario');
+const scenarioSeconds = Number(option('--duration') ?? 60);
+const configuration = option('--configuration') ?? 'current';
+const scenarioLib = require('./live-scenario.cjs');
 assert(!loopMode || stepping !== 'legacy', 'The live loop needs stepping revision 2');
 assert(holdMs === null || (Number.isFinite(holdMs) && holdMs >= 200 && holdMs <= 7500), 'Use --hold-ms between 200 and 7500');
 assert(['legacy', 'r2-20', 'r2-40'].includes(stepping), 'Choose --stepping legacy, r2-20 or r2-40');
@@ -114,6 +127,10 @@ assert(Number.isFinite(frameMs) && frameMs >= 40, 'Use --frame-ms of at least 40
 assert(trials === null || (Number.isInteger(trials) && trials >= 1 && trials <= 200 && continuous && (gripPlan || plan?.standoffCusa)),
   '--trials needs --continuous and --grip-plan or a --plan with standoffCusa');
 assert(['all', 'cusa', 'suction', 'grip'].includes(filmStroke), 'Choose --film-stroke all, cusa, suction or grip');
+assert(!scenario || (stepping !== 'legacy' && !plan && !gripPlan && !trials && !loopMode), '--scenario needs stepping revision 2 and no plan, trials or --loop');
+assert(!scenario || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 20 && scenarioSeconds <= 1800), 'Use --duration between 20 and 1800 seconds');
+assert(['current', 'integrated'].includes(configuration), 'Choose --configuration current or integrated');
+assert(configuration === 'current' || (scenario && !removalField && !fluidLaw), '--configuration integrated is a --scenario option and declares its own models');
 const relativeOutput = path.relative(root, output);
 assert(relativeOutput.startsWith('..' + path.sep) || relativeOutput.startsWith(path.join('testcases', 'outputs') + path.sep),
   'Choose an ignored test output or a directory outside the checkout');
@@ -128,7 +145,7 @@ const hashFile = file => createHash('sha256').update(fs.readFileSync(file)).dige
 const engineFolder = path.join(root, 'src/resectionlab');
 const engineModules = ['surgical_engine.py', 'surgical_bridge.py', 'surgical_live_loop.py', 'surgical_world_clock.py',
   ...fs.readdirSync(engineFolder).filter(name => /^_world_cpp\..*\.(so|pyd)$/.test(name))];
-const report = {schema: 'resectionlab.live-practice-measurement.v1', plan, continuous, gripPlan, stepping, removalField, fluidLaw, cavityCamera, tipCamera, loop: loopMode, holdMs, cusaSettings, viewport: [width, height], source,
+const report = {schema: 'resectionlab.live-practice-measurement.v1', plan, continuous, scenario: scenario ? {configuration, durationS: scenarioSeconds, seed: trialSeed} : null, gripPlan, stepping, removalField, fluidLaw, cavityCamera, tipCamera, loop: loopMode, holdMs, cusaSettings, viewport: [width, height], source,
   sourceSha256: hashFile(source), windowShown: false, provenance: 'Resumed from a saved state, not replay-verified',
   machine: {model: os.cpus()[0].model, totalGiB: os.totalmem() / 2 ** 30, os: os.release()},
   harnessSha256: hashFile(__filename), engineModules: Object.fromEntries(engineModules.map(name => [name, hashFile(path.join(engineFolder, name))])),
@@ -975,8 +992,289 @@ app.on('browser-window-created', (_, win) => {
       await press('Jog and commit');
       return run;
     };
+    // --scenario (live-scenario.cjs): one unrecorded free-manipulation session through the production controls.
+    const runScenario = async ({aim, tools, setv, paint}) => {
+      const sc = Object.assign(report.scenario, {segments: [], commits: [], gestures: [], stills: [], solver: [], setup: null, completed: false});
+      const stateSection = "document.querySelector('[aria-label=\"Current rehearsal state\"]')";
+      const targetsNow = () => js(`JSON.parse((${stateSection})?.dataset.fieldTargets??'null')`);
+      const integratedNow = () => js(`(()=>{const e=document.querySelector('[aria-label="Integrated configuration"]');return e?{status:JSON.parse(e.dataset.integratedStatus||'null'),
+        running:e.dataset.integratedRunning,refusal:e.dataset.integratedRefusal?JSON.parse(e.dataset.integratedRefusal):null}:null})()`);
+      const enabled = expr => js(`!!(${expr}) && !(${expr}).matches(':disabled')`);
+      const rendererNow = () => js('performance.now()');
+      const deadline = Date.now() + (scenarioSeconds * 4 + 900) * 1000;
+      const inTime = () => { if (Date.now() > deadline) throw Error('SCENARIO_DEADLINE: the session exceeded its wall bound'); };
+      // A tolerant number entry: the production field, its value read back (recorded, not asserted).
+      const setNumber = async (label, value) => {
+        const expr = byName(label);
+        if (!await js(`!!(${expr})`)) return false;
+        await click(await point(expr)); await js(`(${expr}).select()`);
+        await send('insertText', {text: String(+value.toFixed(6))}); await key('Tab', 'Tab', 9);
+        return Math.abs(Number(await js(`(${expr}).value`)) - value) < 1e-3;
+      };
+      // One committed production control (one recorded engine action); a refusal is recorded, never retried.
+      const commit = async (kind, label, prepare, {physical = true} = {}) => {
+        inTime();
+        if (prepare) await prepare();
+        const expr = byName(label);
+        const row = {kind, label, physical, segment: sc.current ?? null};
+        if (!await enabled(expr)) { Object.assign(row, {status: 'unavailable', reason: 'control unavailable in this state'}); sc.commits.push(row); return row; }
+        const p = await point(expr);
+        await js(`window.practicePerformance.input={expected:'click',label:${q(label)}};null`);
+        const mark = receipts.length;
+        await click(p);
+        await wait(() => receipts.slice(mark).some(r => r.command === 'step'), label + ' response', 300000);
+        const receipt = receipts.slice(mark).find(r => r.command === 'step');
+        const input = await js('window.practicePerformance.input?.trusted');
+        Object.assign(row, {status: receipt.status, reason: receipt.reason, stateId: receipt.stateId, inputAt: input?.at ?? null,
+          bridgeMs: receipt.received - receipt.started});
+        if (receipt.status !== 'rejected' && input) {
+          const done = await completion(input, receipt.stateId, receipt.caseHash).catch(() => null);
+          row.inputToVisibleMs = done ? done.fence.at - input.at : null;
+          await ready(receipt.stateId, 60000).catch(() => { row.notSettled = true; });
+        }
+        sc.commits.push(row); persist();
+        console.log('scenario', sc.current, kind, row.status, row.reason ?? '', Math.round(row.inputToVisibleMs ?? -1), 'ms');
+        return row;
+      };
+      const hand = async slot => { await press(slot + ' hand'); await until(`[...document.querySelectorAll('.surgical-slots button')].some(b=>b.getAttribute('aria-pressed')==='true'&&b.querySelector('strong')?.textContent.trim()===${q(slot + ' hand')})`, 10000); };
+      const handState = async slot => (await targetsNow())?.hands?.[slot] ?? null;
+      const jogMode = async () => { if (await js(`!!(${byName('Jog and commit')})`)) await press('Jog and commit'); };
+      const withdraw = async slot => {
+        await hand(slot); await jogMode();
+        let state = await handState(slot);
+        if (state?.active) await commit('deactivate', 'Deactivate tool', () => setNumber('Action duration', .1), {physical: false});
+        if ((await handState(slot))?.held) await commit('release', 'Release tool', () => setNumber('Action duration', .1));
+        state = await handState(slot);
+        if (!state?.inserted) return null;
+        return commit('withdraw', 'Withdraw tool', () => setNumber('Action duration', 3));
+      };
+      const exchange = async (slot, instrument) => {
+        await hand(slot); await jogMode();
+        if (!instrument || (await handState(slot))?.instrument === instrument) return true;
+        if (!await enabled(byName('Practice instrument'))) {
+          sc.commits.push({kind: 'exchange', instrument, status: 'unavailable', reason: 'exchange control disabled', physical: false, segment: sc.current});
+          return false;
+        }
+        const mark = receipts.length;
+        await choose('Practice instrument', instrument);
+        await wait(() => receipts.slice(mark).some(r => r.command === 'step'), 'exchange response', 120000);
+        const receipt = receipts.slice(mark).find(r => r.command === 'step');
+        sc.commits.push({kind: 'exchange', label: 'Practice instrument', instrument, status: receipt.status, reason: receipt.reason, physical: false, segment: sc.current});
+        if (receipt.status !== 'rejected') await ready(receipt.stateId, 60000).catch(() => {});
+        return receipt.status !== 'rejected';
+      };
+      // Place on the shaft line of `site` at the exterior depth, then a checked committed move to the site.
+      const approach = async (slot, site) => {
+        await hand(slot); await jogMode();
+        const t = sc.targets, euler = scenarioLib.eulerXYZDegrees(site.quaternion), axis = scenarioLib.shaft(site.quaternion);
+        const state = await handState(slot);
+        const accepted = (await tools())[slot];
+        if (state?.inserted && accepted && Math.hypot(...accepted.position.map((v, i) => v - site.position[i])) < .01) return {status: 'at site'};
+        if (!state?.inserted) {
+          const place = site.position.map((v, i) => v - axis[i] * t.exteriorDepthMm);
+          // The engine refuses one path segment over 250 mm (PATH_TOO_LONG): a hand withdrawn far away is brought
+          // in by placements of at most 200 mm, each a recorded action outside the head.
+          const placeAt = (kind, at) => commit(kind, 'Place tool', async () => {
+            await setNumber('Tool pitch', euler[0]); await setNumber('Tool yaw', euler[1]); await setNumber('Tool roll', euler[2]);
+            for (const [i, axisName] of ['R', 'A', 'S'].entries()) await setNumber('Tool position ' + axisName, at[i]);
+            await setNumber('Action duration', .1);
+          });
+          for (let hop = 0; hop < 8; hop++) {
+            const from = (await tools())[slot]?.position;
+            const gap = from ? Math.hypot(...place.map((v, i) => v - from[i])) : 0;
+            if (gap <= 200) break;
+            const transit = await placeAt('place-transit', from.map((v, i) => v + (place[i] - v) * 200 / gap));
+            if (transit.status === 'rejected' || transit.status === 'unavailable') return transit;
+          }
+          const placed = await placeAt('place', place);
+          if (placed.status === 'rejected' || placed.status === 'unavailable') return placed;
+        }
+        return commit('move', 'Move tool', async () => {
+          for (const [i, axisName] of ['R', 'A', 'S'].entries()) await setNumber('Tool position ' + axisName, site.position[i]);
+          await setNumber('Action duration', Math.min(30, Math.max(1, t.exteriorDepthMm / 10)));
+        });
+      };
+      const cusaSettings = async irrigate => {
+        // The run 8 CUSA settings (amplitude 1, vacuum 0.5, duty 1); irrigation 2 mL/min when the segment irrigates.
+        await setNumber('CUSA amplitude fraction', 1); await setNumber('CUSA vacuum fraction', .5);
+        await setNumber('CUSA irrigation · mL/min', irrigate ? 2 : 0); await setNumber('CUSA duty fraction', 1);
+      };
+      const keyCodes = {KeyW: ['w', 87], KeyS: ['s', 83], Space: [' ', 32], ArrowLeft: ['ArrowLeft', 37], ArrowRight: ['ArrowRight', 39]};
+      const keyTo = (code, down) => send('dispatchKeyEvent', {type: down ? 'keyDown' : 'keyUp', code, key: keyCodes[code][0],
+        windowsVirtualKeyCode: keyCodes[code][1], nativeVirtualKeyCode: keyCodes[code][1]});
+      // One live gesture: take the instrument, the seeded key schedule, put it down. Loops end on release.
+      const gesture = async (name, slot, ms, act, seed) => {
+        inTime();
+        await hand(slot);
+        if (await js(`!!(${byName('Live manipulation')})`)) await press('Live manipulation');
+        else return sc.gestures.push({name, slot, skipped: 'live manipulation unavailable'});
+        await press('Take instrument');
+        const section = "document.querySelector('[aria-label=\"Live manipulation\"]')";
+        await until(`(${section})?.dataset.steerEngaged==='on'`, 10000);
+        const pad = await point('document.querySelector(\'[aria-label="Manipulation pad"]\')');
+        await send('dispatchMouseEvent', {type: 'mouseMoved', x: pad.x, y: pad.y});
+        const loops0 = report.loops.length, schedule = scenarioLib.gestureSchedule(ms, {act, seed});
+        const row = {name, slot, act, scheduled: schedule.length, start: await rendererNow(), segment: sc.current};
+        const down = new Set();
+        try {
+          for (const step of schedule) {
+            await delay(step.waitMs);
+            if (!step.code || !keyCodes[step.code]) continue;
+            await keyTo(step.code, step.down);
+            if (step.down) down.add(step.code); else down.delete(step.code);
+          }
+        } finally {
+          for (const code of [...down, 'Space', 'KeyW', 'KeyS']) await keyTo(code, false).catch(() => {});
+        }
+        await wait(async () => await js(`(${section})?.dataset.steerRunning==='off'`), name + ' loops ended', 30000).catch(() => { row.loopStillRunning = true; });
+        row.end = await rendererNow();
+        row.loops = report.loops.slice(loops0).map(l => l.requestId);
+        const id = report.loops.at(-1)?.stateId;
+        if (report.loops.length > loops0 && id) row.finalStateShown = await ready(id, 15000).then(() => true, () => false);
+        sc.gestures.push(row); persist();
+        await press('Put down instrument');
+        console.log('scenario gesture', name, slot, 'loops', row.loops.length, 'shown', row.finalStateShown);
+        return row;
+      };
+      const takeStill = async (name, focus, fieldMm) => {
+        if (!stills) return;
+        const camera = await aim({focus, fieldMm, angle: 30, azimuth: 75});
+        const pane = await js(`document.querySelector('[data-accepted-tools]').getBoundingClientRect().toJSON()`);
+        fs.mkdirSync(path.join(output, 'frames'), {recursive: true});
+        const crop = {x: Math.ceil(pane.x), y: Math.ceil(pane.y), width: Math.floor(pane.width), height: Math.floor(pane.height)};
+        const row = await operativeCapture(`scenario-${name}.png`, crop);
+        // Which drawn cavity wall is shown: the material-boundary band (materialBoundaryV1) or another wall path.
+        row.drawnWalls = await js(`(()=>{const r=globalThis.rlFrozenRenderer;if(!r)return null;const out=[];r.scene.traverse(o=>{if(o.isMesh&&/cavity-wall|pial-patch/.test(o.name))
+          out.push({name:o.name,visible:o.visible,materialBoundary:!!o.userData.materialBoundary,vertices:o.geometry?.attributes?.position?.count??0});});return out;})()`);
+        sc.stills.push({name, camera, ...row});
+      };
+      // --- start: what the shown state carries, before any setup.
+      const start = {targets: await targetsNow(), tools: await tools()};
+      sc.start = start;
+      assert(start.targets, 'The practice state publishes no field targets');
+      const derived = sc.targets = scenarioLib.deriveTargets(start, {seed: trialSeed});
+      sc.current = 'setup';
+      if (configuration === 'integrated') {
+        for (const slot of Object.keys(start.tools)) if (start.tools[slot]?.inserted) await withdraw(slot);
+        await jogMode();
+        const button = byName('Declare integrated configuration');
+        const before = await integratedNow();
+        sc.setup = {before};
+        if (await enabled(button)) {
+          const mark = receipts.length;
+          await press('Declare integrated configuration');
+          await wait(async () => (await integratedNow())?.running === 'off', 'integrated declarations', 600000);
+          sc.setup.actions = receipts.slice(mark).filter(r => r.command === 'step').map(r => ({action: r.action, status: r.status, reason: r.reason, stateId: r.stateId}));
+        } else sc.setup.unavailable = await js(`document.querySelector('[aria-label="Integrated configuration"]')?.innerText??null`);
+        sc.setup.after = await integratedNow();
+        await ready((await accepted()).stateId, 60000).catch(() => {});
+        console.log('scenario integrated', JSON.stringify(sc.setup.after?.status?.items?.map(i => [i.item, i.state])), sc.setup.after?.refusal ?? '');
+        persist();
+      }
+      // The exterior depth: how far back along the shaft the engine's withdrawal left the working instrument.
+      const afterSetup = (await tools())[derived.cutter];
+      derived.exteriorDepthMm = !afterSetup?.inserted && derived.inserted
+        ? Math.max(10, derived.axis.reduce((a, c, i) => a + c * (derived.siteA.position[i] - afterSetup.position[i]), 0)) : 60;
+      // The microscope on site A through the production focus controls (the field being worked is what is drawn).
+      sc.camera = await aim({focus: derived.siteA.position, fieldMm: 24, angle: 30, azimuth: 75});
+      // --- the measured session.
+      await js(`(()=>{const e=${stateSection};window.scenarioSolver=[];const push=()=>{const v=e?.dataset.engineSolver;if(!v||v==='null')return;
+        const r=JSON.parse(v);if(window.scenarioSolver.at(-1)?.stateId!==r.stateId)window.scenarioSolver.push({at:performance.now(),...r});};
+        push();new MutationObserver(push).observe(e,{attributes:true,attributeFilter:['data-engine-solver']});})()`);
+      const traceStart = await js(`(${liveRender.resetLiveRenderTrace.toString()})()`);
+      const memory = [liveRender.sampleMemory(app, sidecar.pids())];
+      const memoryTimer = setInterval(() => memory.push(liveRender.sampleMemory(app, sidecar.pids())), 1000);
+      const loopMark = report.loops.length, sessionStart = await rendererNow();
+      let seed = trialSeed;
+      try {
+        for (const segment of scenarioLib.scenarioPlan(scenarioSeconds)) {
+          inTime();
+          sc.current = segment.name;
+          const slot = segment.hand === 'cutter' ? derived.cutter : derived.helper;
+          const row = {name: segment.name, kind: segment.kind, slot, start: await rendererNow()};
+          sc.segments.push(row);
+          if (!slot) { row.skipped = 'this case has one hand'; continue; }
+          if (segment.kind === 'approach') {
+            if (!await exchange(slot, derived.cutterInstrument)) { row.skipped = 'instrument exchange refused'; continue; }
+            row.result = (await approach(slot, derived[segment.site]))?.status;
+            if (segment.name === 'approach-b') await takeStill('cusa-tip', derived.siteB.position, 12);
+          } else if (segment.kind === 'cut' || segment.kind === 'sweep') {
+            if (!(await handState(slot))?.inserted) { row.skipped = 'the instrument is not in the field'; continue; }
+            await hand(slot); await jogMode(); await cusaSettings(!!segment.irrigate);
+            row.gesture = (await gesture(segment.name, slot, segment.ms, segment.kind === 'cut', seed++)).name;
+            if (segment.name === 'cut-b') await takeStill('liquid', derived.siteB.position, 20);
+            if (segment.name === 'cut-b-held') await takeStill('hold', derived.hold.position, 20);
+          } else if (segment.kind === 'withdraw') {
+            row.result = (await withdraw(slot))?.status ?? 'not inserted';
+            // The engine's own exterior: how far back along the shaft the withdrawal left the instrument.
+            const out = (await tools())[slot];
+            const depth = out && !out.inserted ? derived.axis.reduce((a, c, i) => a + c * (derived.siteA.position[i] - out.position[i]), 0) : 0;
+            if (depth > 10) derived.exteriorDepthMm = depth;
+            if (segment.name === 'withdraw-a') await takeStill('cavity-wall', derived.siteA.position, 16);
+          } else if (segment.kind === 'hold') {
+            if (!derived.hold.instrument) { row.skipped = 'no retract or grasp instrument in this case\'s catalogue'; continue; }
+            if (!await exchange(slot, derived.hold.instrument)) { row.skipped = 'instrument exchange refused'; continue; }
+            const reached = await approach(slot, {position: derived.hold.position, quaternion: derived.siteA.quaternion});
+            row.approach = reached?.status;
+            if (reached?.status === 'rejected' || reached?.status === 'unavailable') { row.skipped = 'approach refused: ' + reached.reason; continue; }
+            row.result = (await commit('hold', derived.hold.operation, () => setNumber('Action duration', .5)))?.status;
+            row.held = (await handState(slot))?.held ?? null;
+          } else if (segment.kind === 'release') {
+            const state = await handState(slot);
+            if (state?.held) row.result = (await commit('release', 'Release tool', () => setNumber('Action duration', .1)))?.status;
+            row.withdrawn = (await withdraw(slot))?.status ?? 'not inserted';
+          } else if (segment.kind === 'suction') {
+            const now = await targetsNow();
+            const pool = now?.pools?.[0];
+            const target = pool ? pool.topRasMm : derived.suction.position;
+            row.target = {position: target, source: pool ? 'largest pool free surface (at this state)' : derived.suction.source};
+            if (!derived.suction.instrument || !await exchange(slot, derived.suction.instrument)) { row.skipped = 'no suction instrument or exchange refused'; continue; }
+            await setNumber('Suction vacuum fraction', .5);
+            const reached = await approach(slot, {position: target, quaternion: derived.siteA.quaternion});
+            row.approach = reached?.status;
+            if (!(await handState(slot))?.inserted) { row.skipped = 'approach refused: ' + reached?.reason; continue; }
+            row.gesture = (await gesture(segment.name, slot, segment.ms, true, seed++)).name;
+            row.withdrawn = (await withdraw(slot))?.status;
+          } else if (segment.kind === 'haemostasis') {
+            const wound = (await targetsNow())?.bleeding?.find(w => w.centroidRasMm);
+            row.wound = wound ?? null;
+            if (!wound) { row.skipped = 'no open bleeding wound in the shown state; haemostasis not exercised'; continue; }
+            if (!derived.haemostasis.instrument || !await exchange(slot, derived.haemostasis.instrument)) { row.skipped = 'no coagulating instrument or exchange refused'; continue; }
+            const reached = await approach(slot, {position: wound.centroidRasMm, quaternion: derived.siteA.quaternion});
+            row.approach = reached?.status;
+            if ((await handState(slot))?.inserted) row.result = (await commit('haemostasis', 'Apply tool', () => setNumber('Action duration', 1)))?.status;
+            row.withdrawn = (await withdraw(slot))?.status;
+          }
+          row.end = await rendererNow();
+          persist();
+        }
+        sc.completed = true;
+      } catch (error) {
+        sc.error = String(error.stack ?? error);
+      } finally {
+        clearInterval(memoryTimer);
+        memory.push(liveRender.sampleMemory(app, sidecar.pids()));
+        const sessionEnd = await rendererNow();
+        const trace = await js(`(${liveRender.takeLiveRenderTrace.toString()})()`);
+        sc.solver = await js('window.scenarioSolver??[]');
+        fs.writeFileSync(path.join(output, `trace-scenario-${width}x${height}.json`), JSON.stringify({clockOffset: clock.offset, traceStart, memory, trace}) + '\n');
+        const loops = report.loops.slice(loopMark);
+        const refusals = [...loops.flatMap(l => [l.reason !== 'Hold released.' ? l.reason : null, l.outcome?.status === 'rejected' || l.outcome?.status === 'partial' ? l.outcome?.reason : null,
+          ...(l.quanta ?? []).filter(qq => qq.status === 'rejected' || qq.stop).map(qq => qq.stop ?? 'rejected quantum')]),
+          ...sc.commits.filter(c => c.status === 'rejected' || c.status === 'partial').map(c => `${c.kind}: ${c.reason}`)].filter(Boolean);
+        const commits = sc.commits.map(c => ({...c, inputAt: c.inputAt ?? null}));
+        sc.window = {start: sessionStart, end: sessionEnd, wallSeconds: (sessionEnd - sessionStart) / 1000};
+        sc.metrics = scenarioLib.sessionMetrics({trace, loops, toRenderer, memory, commits, solver: sc.solver, refusals,
+          gestures: sc.gestures.filter(g => g.start !== undefined), start: sessionStart, end: sessionEnd});
+        sc.gates = scenarioLib.evaluateGates(sc.metrics);
+        sc.final = {integrated: await integratedNow(), targets: await targetsNow(), labels: await js(`({stepping:document.querySelector('[aria-label="Stepping law"]')?.textContent,
+          removal:document.querySelector('[aria-label="Removal model"]')?.textContent,fluidLaw:document.querySelector('[aria-label="Fluid law"]')?.textContent})`)};
+        persist();
+        for (const line of scenarioLib.gateText(sc.gates)) console.log('scenario gate', line);
+      }
+    };
     try {
-      if (wallProbe) await js("document.documentElement.dataset.frozenState='live-wall-probe';null");
+      if (wallProbe || (scenario && stills)) await js("document.documentElement.dataset.frozenState='live-wall-probe';null");
       wc.setBackgroundThrottling(false); wc.debugger.attach('1.3');
       await wc.debugger.sendCommand('Emulation.setFocusEmulationEnabled', {enabled: true});
       if (await js('window.devicePixelRatio') !== 1) {
@@ -1012,6 +1310,7 @@ app.on('browser-window-created', (_, win) => {
       // The warm-only open refuses the cold replay; the production control resumes the saved state instead.
       await until(`!!(${byName('Resume saved state for practice')})`, 300000);
       await choose('Practice stepping law', stepping);
+      if (configuration !== 'current') assert.equal(await choose('Practice configuration', configuration), configuration);
       if (removalField) { await press('Practice removal field'); await until(`(${byName('Practice removal field')}).checked`); }
       if (fluidLaw) { await press('Practice fluid law 2'); await until(`(${byName('Practice fluid law 2')}).checked`); }
       const resumeAt = wall();
@@ -1086,7 +1385,8 @@ app.on('browser-window-created', (_, win) => {
         (report.planStills ??= []).push(await operativeCapture(file, crop, wallProbe));
       };
       const tools = () => js(`JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'{}')`);
-      if (gripPlan) {
+      if (scenario) await runScenario({aim, tools, setv, paint});
+      else if (gripPlan) {
         await press(plan.slot + ' hand');
         const tool = (await tools())[plan.slot];
         assert(tool?.instrument === 'frazier_suction' && tool.inserted,
@@ -1306,6 +1606,11 @@ app.on('browser-window-created', (_, win) => {
           gripNeutralized: grip.grip.neutralized,
           allSentStatesFenced: grip.delivery.sent > 0 && grip.delivery.sent === grip.delivery.fenced};
         report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
+      } else if (scenario) {
+        const sc = report.scenario;
+        report.manipulationChecks = {sessionCompleted: sc.completed === true, gesturesRan: sc.gestures.length > 0,
+          configurationAsRequested: configuration === 'current' || sc.final?.integrated?.status?.complete === true};
+        report.passed &&= sc.completed === true;
       } else if (continuous) {
         const carve = report.manipulation.find(r => r.kind === 'cusa');
         const suction = report.manipulation.find(r => r.kind === 'suction');

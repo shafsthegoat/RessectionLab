@@ -76,3 +76,35 @@ test('a numbered wheel withdrawal resolves the first accepted retreat from a sta
   assert.equal(result.pairedInputs[0].firstDirectionalStateId, 'state-2');
   assert.equal(result.firstDirectionalInputToVisibleMs.p95, 36);
 });
+
+test('a scenario session prints the configuration at the end and a met or unmet line per gate', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rslab-scenario-'));
+  try {
+    const stat = (median, p95) => ({n: 3, median, p95, max: p95});
+    const window = (start, ticks, fps, p95) => ({start, seconds: 10, loopSeconds: 8, quanta: 10, worldTicks: ticks * 8, worldTicksPerWallSecond: ticks * .8,
+      worldTicksPerLoopSecond: ticks, simulatedPerWall: .3, simulatedPerLoopSecond: ticks / 40, fps, fencedFrames: fps * 10, inputs: 4, unmatched: 0,
+      inputToVisibleMs: stat(p95 / 2, p95), strictP95Ms: p95, staleGeometryMs: stat(0, 40), newtonIterations: stat(2, 3)});
+    const metrics = {session: window(0, 30, 70, 400), windows: [window(0, 45, 70, 60), window(10000, 12, 70, 900)],
+      inputToVisible: {byKind: {press: {inputs: 2, measured: 2, ms: stat(300, 400), strictP95Ms: 400}},
+        unmatched: [{kind: 'stop', gesture: 'cut-a', at: 5, reason: 'the engine refused the quantum'}], rows: [{}, {}, {}]},
+      staleGeometry: {frames: 3, ms: stat(0, 40), framesOver100Ms: 0}, memory: {sidecar: {startMiB: 400, endMiB: 420, peakMiB: 430, slopeMiBPerMinute: 2}},
+      solver: {sampledStates: 2, iterations: stat(2, 3), relativeResidual: stat(1e-9, 1e-8), maxIterations: 3}, refusals: [{reason: 'contact limit', count: 2}]};
+    const integrated = {status: {items: [{item: 'removalField2', state: 'active'}, {item: 'embeddedVessels', state: 'absent'}], complete: false},
+      refusal: {item: 'embeddedVessels', reason: 'rejected: EMBEDDED_VESSELS_PATH_OUTSIDE_PATCH'}};
+    fs.writeFileSync(path.join(dir, 'live.json'), JSON.stringify({viewport: [1440, 900], stepping: 'r2-40', passed: true,
+      scenario: {configuration: 'integrated', durationS: 60, metrics, completed: true, window: {wallSeconds: 90}, gestures: [{}], commits: [],
+        segments: [{name: 'hold', skipped: 'no retract or grasp instrument in this case\'s catalogue'}], final: {integrated}}}));
+    const text = execFileSync(process.execPath, [script, '--text', dir], {encoding: 'utf8'});
+    assert.match(text, /refused embeddedVessels: rejected: EMBEDDED_VESSELS_PATH_OUTSIDE_PATCH/);
+    assert.match(text, /UNMET world ticks per wall second while a loop runs >= 40: session 30, worst window 12/);
+    assert.match(text, /\n  MET +frames per second >= 30/);
+    assert.match(text, /UNMET p95 input-to-visible/);
+    assert.match(text, /1× the engine refused the quantum/);
+    const json = JSON.parse(execFileSync(process.execPath, [script, dir], {encoding: 'utf8'}))[0];
+    assert.equal(json.kind, 'scenario');
+    assert.deepEqual(json.gates.map(g => g.met), [false, false, true, false]);
+    assert.equal(json.session.segments[0].skipped, 'no retract or grasp instrument in this case\'s catalogue');
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});

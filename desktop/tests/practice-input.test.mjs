@@ -236,3 +236,99 @@ test('a declared removal field is the row after the stepping law and needs revis
   assert(matchesPracticeParent(checkpoint,local,40,true,3));
   assert.equal(matchesPracticeParent(checkpoint,local,40,true,2),false);
 });
+
+// Integrated configuration (generated scene: identity affine, 1 mm cells; no patient anatomy).
+import {cellToRas, integratedNextAction, integratedOrder, integratedRemovalField, integratedSetupIssue, integratedStatus,
+  integratedVesselPaths, practiceFieldTargets, practiceSolverReading, practiceStartRequest, rasToIndex} from '../src/practice-input.ts';
+const identity = [[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
+const integratedView = (extra = {}) => ({stateId:'s0', scene:{sceneId:'generated', affine:identity, shape:[40,40,40], resolutionMm:[1,1,1], regions:[{id:1,name:'generated target',material:'tumor',target:true,color:'#f00'}]},
+  slots:{left:{instrument:'frazier_suction',inserted:false,active:false},right:{instrument:'cusa',inserted:false,active:false}}, holds:{},
+  steppingModelV1:{revision:2,worldClockHz:40}, catalog:[{id:'cusa',effect:'aspirate'},{id:'brain_retractor',effect:'retract'}], metrics:{},
+  physics:{brain:{model:'tissueMechanicsV3',declaration:{revision:3,centerRasMm:[20,20,20],halfWidthMm:6,cellsPerElement:2,cutBoundaryRevision:1}}},
+  cusaPassiveContactModel:{revision:0},
+  vesselLumenV1:{segments:[{id:'far',pointsRasMm:[[0,0,0],[2,2,2]],cut:null},{id:'near',pointsRasMm:[[21,20,20],[30,20,20]],cut:null},
+    {id:'opened',pointsRasMm:[[20,21,20]],cut:{}}]},
+  cusaV4:{removalFieldV1:{revision:1,declaration:{revision:1}}}, ...extra});
+const configureRow = action => ({status:'accepted', action:{slot:'right',operation:'configure',duration:1,...action}});
+
+test('the integrated configuration starts under stepping revision 2 only and keeps the current choice selectable', () => {
+  assert.deepEqual(practiceStartRequest('integrated','legacy',true,3),{steppingRevision:2,worldClockHz:40});
+  assert.deepEqual(practiceStartRequest('current','r2-40',true,3),steppingRequest('r2-40',true,3));
+  assert.deepEqual(practiceStartRequest('current','legacy'),{});
+});
+
+test('integrated declarations follow the engine order, one recorded configure action each, until all are active', () => {
+  let view = integratedView(), rows = [];
+  const sent = [];
+  for (let i = 0; i < 10; i++) {
+    const next = integratedNextAction(view, rows, 'right', [0,0,0]);
+    if (!next) break;
+    assert(!('issue' in next), next.issue);
+    sent.push(next.item);
+    const action = next.action;
+    assert.equal(action.operation, 'configure');
+    rows = [...rows, {status:'accepted', action}];
+    // The engine's state after acceptance (what the view would then carry).
+    if (action.removalField) view = {...view, cusaV4:{removalFieldV1:{revision:2, declaration:{...action.removalField, tipStrokeMm:.355}}}};
+    if (action.tissueMechanics) view = {...view, physics:{brain:{model:'tissueMechanicsV3', declaration:action.tissueMechanics}}};
+    if (action.cusaPassiveContactRevision) view = {...view, cusaPassiveContactModel:{revision:1}};
+    if (action.fluidLawRevision) view = {...view, fluidLawModelV1:{revision:4}};
+  }
+  assert.deepEqual(sent, integratedOrder);
+  assert.deepEqual(rows[0].action.removalField, {...integratedRemovalField});
+  assert.deepEqual(rows[1].action.tissueMechanics, {revision:4, centerRasMm:[20,20,20], halfWidthMm:6, cellsPerElement:2,
+    cutBoundaryRevision:1, frazierContactRevision:1, passiveContactRevision:1}, 'the patch keeps the declared centre');
+  assert.deepEqual(rows[3].action.embeddedVessels, {revision:1, paths:['near'], marginMm:6}, 'only uncut paths through the patch');
+  assert.deepEqual(rows[4].action.membranes, {revision:1, arachnoid:{centerRasMm:[20,20,20], radiusMm:6}});
+  const status = integratedStatus(view, rows);
+  assert(status.complete);
+  assert.deepEqual(status.items.filter(i => i.evidence === 'receipt').map(i => i.item), ['embeddedVessels','membranes']);
+});
+
+test('a state that carries a different law is still sent to the engine and a refusal is not an active item', () => {
+  const view = integratedView({fluidLawModelV1:{revision:2}});
+  const status = integratedStatus(view, []);
+  assert.deepEqual(status.items.find(i => i.item === 'removalField2'), {item:'removalField2', state:'different', evidence:'state', detail:'revision 1'});
+  assert.equal(status.items.find(i => i.item === 'fluidLaw4').state, 'different');
+  assert.equal(integratedNextAction(view, [], 'right', [0,0,0]).item, 'removalField2', 'the engine decides an upgrade');
+  const refused = [{status:'rejected', reason:'EMBEDDED_VESSELS_PATH_OUTSIDE_PATCH', action:{slot:'right',operation:'configure',embeddedVessels:{revision:1,paths:['near']}}}];
+  assert.equal(integratedStatus(view, refused).items.find(i => i.item === 'embeddedVessels').state, 'absent');
+  assert.equal(integratedStatus(view, [configureRow({membranes:{revision:1}})]).items.find(i => i.item === 'membranes').state, 'active');
+});
+
+test('desktop preconditions: withdrawn instruments, stepping revision 2, a vessel through the patch', () => {
+  assert.equal(integratedSetupIssue(integratedView()), null);
+  assert.match(integratedSetupIssue(integratedView({slots:{right:{inserted:true,active:false}}})), /Withdraw both/);
+  assert.match(integratedSetupIssue(integratedView({holds:{left:{cells:[1]}}})), /Withdraw both/);
+  assert.match(integratedSetupIssue(integratedView({steppingModelV1:undefined})), /stepping revision 2/);
+  const tissue = {physics:{brain:{model:'tissueMechanicsV3',declaration:{revision:4,centerRasMm:[20,20,20],halfWidthMm:6,cellsPerElement:2,
+    cutBoundaryRevision:1,frazierContactRevision:1,passiveContactRevision:1}}}};
+  const ready = integratedView({...tissue, cusaPassiveContactModel:{revision:1}, vesselLumenV1:{segments:[]},
+    cusaV4:{removalFieldV1:{revision:2,declaration:{...integratedRemovalField}}}});
+  assert.deepEqual(integratedNextAction(ready, [], 'right', [0,0,0]), {item:'embeddedVessels',
+    issue:'No uncut vessel lumen path of this case crosses the tissue patch; embedded vessels cannot be declared.'});
+  assert.deepEqual(integratedVesselPaths(integratedView(), [20,20,20]), ['near']);
+  assert.deepEqual(integratedVesselPaths(integratedView(), [20,20,20], .5, 0), [], 'the patch reach bounds the search');
+  const short = integratedView({vesselLumenV1:{segments:[{id:'stub',pointsRasMm:[[20,20,20],[20.4,20,20]],cut:null},
+    {id:'near',pointsRasMm:[[21,20,20],[30,20,20]],cut:null}]}});
+  assert.deepEqual(integratedVesselPaths(short, [20,20,20]), ['near'], 'a path shorter than two rod nodes is refused by the engine');
+});
+
+test('field targets and the solver reading publish engine quantities in the scene frame or UNKNOWN', () => {
+  const affine = [[2,0,0,10],[0,1,0,0],[0,0,1,-5],[0,0,0,1]];
+  assert.deepEqual(cellToRas(affine,[4,5,6],(1*5+2)*6+3), [12,2,-2]);
+  assert.deepEqual(rasToIndex(affine,[12,2,-2]).map(v => +v.toFixed(9)), [1,2,3]);
+  const view = integratedView({displayFieldPoolsV1:{gravityRasUnit:[0,0,-1],pools:[{cells:1,volumeMm3:1,topCellRasMm:[1,1,1],freeSurfaceHeightMm:0},
+    {cells:3,volumeMm3:3,topCellRasMm:[2,2,2],freeSurfaceHeightMm:0}]},
+    vesselBleedingV1:{wounds:{w:{id:'w',rateMm3PerSecond:2,sealFraction:0,cells:[0,2]},sealed:{id:'sealed',rateMm3PerSecond:0,sealFraction:1,cells:[1]}}}});
+  const targets = practiceFieldTargets(view);
+  assert.deepEqual(targets.pools.map(p => p.volumeMm3), [3,1]);
+  assert.deepEqual(targets.bleeding, [{id:'w',rateMm3PerSecond:2,sealFraction:0,centroidRasMm:[0,0,1]}]);
+  assert.deepEqual(targets.hands.right, {instrument:'cusa',inserted:false,active:false,held:false});
+  assert.deepEqual(targets.instruments.map(t => t.effect), ['aspirate','retract']);
+  const unknown = practiceFieldTargets(integratedView());
+  assert.equal(unknown.pools, null); assert.equal(unknown.bleeding, null); assert.equal(unknown.removalFieldRemovedMm3, null);
+  assert.deepEqual(practiceSolverReading({stateId:'x',physics:{brain:{model:'tissueMechanicsV3',declaration:{revision:4},lastTick:{iterations:3,relativeResidual:1e-9}}}}),
+    {stateId:'x',revision:4,iterations:3,relativeResidual:1e-9,acceptedIncrementFraction:null});
+  assert.equal(practiceSolverReading({stateId:'x',physics:{}}), null);
+});

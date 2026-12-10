@@ -54,7 +54,7 @@ export interface OperatorObservation extends OperatorEvidence {
   surfaceSurvey:{actionNumber:number;elapsedSeconds:number;columns:Array<[number,number,number|null]>;pools:SurfacePool[]}|null;
   decisionEvidence:OperatorEvidence|null; residualEstimateMm3:null;functionalMargin:'UNKNOWN';patientOutcome:'UNKNOWN';
 }
-export interface SurgicalAction {slot:string;operation:string;assessment?:ResectionChoice;fieldDressingRevision?:1;fieldObservationIndex?:number;bedSiteRasMm?:Point3;fieldOpticsRevision?:2;maneuverPhase?:'approach'|'indent'|'hold'|'withdraw';mechanicsRevision?:1|2;clockRevision?:1;steppingRevision?:2;worldClockHz?:number;removalField?:true|Record<string,unknown>;fluidLawRevision?:2|3;cusaPassiveContactRevision?:1;instrument?:string;pose?:SurgicalPose;path?:SurgicalPose[];parameters?:Record<string,number>;position?:PatientPosition;duration:number}
+export interface SurgicalAction {slot:string;operation:string;assessment?:ResectionChoice;fieldDressingRevision?:1;fieldObservationIndex?:number;bedSiteRasMm?:Point3;fieldOpticsRevision?:2;maneuverPhase?:'approach'|'indent'|'hold'|'withdraw';mechanicsRevision?:1|2;clockRevision?:1;steppingRevision?:2;worldClockHz?:number;removalField?:true|Record<string,unknown>;fluidLawRevision?:2|3|4;cusaPassiveContactRevision?:1;instrument?:string;pose?:SurgicalPose;path?:SurgicalPose[];parameters?:Record<string,number>;position?:PatientPosition;duration:number}
 export interface PlanarBladeManeuver {schema:'resectionlab.planar-blade-maneuver-view.v1';declarationId:string;phase:'ready'|'approached'|'indented'|'held'|'withdrawn';activePhase:string|null;available:boolean;refusal:string|null;inContact:boolean;normalReactionN:number|null;contactAreaMm2:number|null;maxDisplacementMm:number|null;offsetMm:number|null;nextActions:Array<{label:string;action:SurgicalAction}>;details:Record<string,unknown>;contactSurface:{positionsMm:Point3[];triangles:Array<[number,number,number]>;sourceIds:number[]}|null;opticalFrame?:{targetMm:Point3;outward:Point3}}
 export interface PatientPosition {preset:string;bodyTiltDeg?:number;headRotationRasDeg?:Point3;heartToSiteRasMm?:Point3;siteHeightAboveHeartMm?:number;heightEstimateSource?:string}
 export interface PositionEffects extends PatientPosition {bodyRasToRoom?:[Point3,Point3,Point3];headRasToRoom?:[Point3,Point3,Point3];gravityRasMPerS2:Point3;siteHeightAboveHeartEstimateMm:number;hydrostaticSiteMinusHeartPa:number;hydrostaticSiteMinusHeartMmHg:number;qualitativeContext:string[];mechanicsAssumptions:string}
@@ -88,12 +88,15 @@ export const legacySteppingLabel='Stepping revision 1 · legacy reference law';
 export interface SavedStateResume {schema:'resectionlab.saved-state-resume.v1';replayVerified:false;sourceBranchId:string;position:number;stateId:string;episodeId:string;label:string}
 export interface RemovalModel {schema:'resectionlab.removal-model.v1';model:'removalFieldV1';revision:number;subSamplesPerAxis:number;fragmentationMarginMm:number;label:string}
 export interface FluidLawModel {schema:'resectionlab.fluid-law-model.v1';revision:number;label:string}
-export interface LocalTissueDeclaration {revision:3;centerRasMm:Point3;halfWidthMm:number;cellsPerElement:1|2|4;cutBoundaryRevision?:1;frazierContactRevision?:1;passiveContactRevision?:1}
+export interface LocalTissueDeclaration {revision:3|4;centerRasMm:Point3;halfWidthMm:number;cellsPerElement:1|2|4;cutBoundaryRevision?:1;frazierContactRevision?:1;passiveContactRevision?:1}
 export interface LocalTissueTick extends Record<string, unknown> {
   passiveContactStatus?:'tangent-unresolved'|'increment-limited';
   passiveContactReactions?:Record<string, {forceOnInstrumentRasN:Point3;magnitudeN:number;sampleCount:number;maximumPenetrationBeforeTickMm:number}>;
 }
 export interface SurgicalAction {tissueMechanics?:LocalTissueDeclaration}
+/** Integrated configuration (practice-input.ts): structure mechanics declared through the Hex8 revision 4 seam. */
+export interface SurgicalAction {embeddedVessels?:{revision:1;paths:string[];marginMm?:number;tieNPerMmPerMm?:number};
+  membranes?:{revision:1;arachnoid:{centerRasMm:Point3;radiusMm:number}}}
 export interface SurgicalView {steppingModelV1?:SteppingModel;removalModelV1?:RemovalModel;fluidLawModelV1?:FluidLawModel}
 export interface SurgicalView {cutBoundaryTransportV1?:import('./viewer/cutBoundaryTransport').CutBoundaryTransportPacket}
 export interface SurgicalView {sourcePialBoundaryV1?:import('./operative-source-surfaces').SourcePialBoundaryView}

@@ -1,9 +1,14 @@
-// node desktop/scripts/summarize-live-practice.mjs RUN_DIR [RUN_DIR ...]
+// node desktop/scripts/summarize-live-practice.mjs [--text] RUN_DIR [RUN_DIR ...]
 // Reads each verify-live-practice.cjs receipt (RUN_DIR/live.json) and prints the three separate measurements:
 // rendering while stepping, physics throughput with the bridge split, and input-to-visible latency per action kind.
 // Percentiles use the nearest rank (the p95 of fewer than 20 samples is the maximum).
+// A --scenario receipt (verify-live-practice.cjs --scenario) is summarized per session and per 10 s window with a
+// met/unmet line for each gate (electron/live-scenario.cjs); --text prints those lines instead of JSON.
 import fs from 'node:fs';
 import path from 'node:path';
+import {createRequire} from 'node:module';
+
+const scenarioLib = createRequire(import.meta.url)('../electron/live-scenario.cjs');
 
 const rank = (values, p) => {
   const v = values.filter(Number.isFinite).sort((a, b) => a - b);
@@ -101,8 +106,41 @@ function summarizeManipulation(run) {
   };
 }
 
+function summarizeScenario(dir, run) {
+  const sc = run.scenario, m = sc.metrics, gates = scenarioLib.evaluateGates(m);
+  const integrated = sc.final?.integrated;
+  return {dir, kind: 'scenario', viewport: run.viewport, stepping: run.stepping, source: run.source, sourceSha256: run.sourceSha256,
+    scene: run.scene, passed: run.passed ?? false, error: run.error ?? sc.error ?? null, rendererAssets: run.rendererAssets,
+    configuration: {requested: sc.configuration, activeAtEnd: integrated?.status ?? null, refusal: integrated?.refusal ?? sc.setup?.after?.refusal ?? null,
+      labels: sc.final?.labels ?? null},
+    session: {liveManipulationSeconds: sc.durationS, wallSeconds: sc.window?.wallSeconds ?? null, completed: sc.completed === true,
+      gestures: sc.gestures.length, commits: sc.commits.length,
+      segments: sc.segments.map(s => ({name: s.name, ...(s.skipped ? {skipped: s.skipped} : {}), ...(s.result ? {result: s.result} : {}),
+        ...(s.approach ? {approach: s.approach} : {}), ...(s.held !== undefined ? {held: s.held} : {})}))},
+    metrics: {session: m.session, windows: m.windows, inputToVisible: {byKind: m.inputToVisible.byKind, unmatched: m.inputToVisible.unmatched},
+      staleGeometry: m.staleGeometry, memory: m.memory, solver: m.solver, refusals: m.refusals},
+    gates, gateLines: scenarioLib.gateText(gates)};
+}
+
+function scenarioText(row) {
+  const s = row.metrics.session, lines = [`${row.dir} · ${row.viewport?.join('x')} · ${row.configuration.requested} configuration · ${row.session.completed ? 'completed' : 'NOT completed'}`];
+  lines.push(`  configuration at end: ${row.configuration.activeAtEnd ? row.configuration.activeAtEnd.items.map(i => `${i.item}=${i.state}`).join(', ') : 'UNKNOWN'}` +
+    (row.configuration.refusal ? ` · refused ${row.configuration.refusal.item}: ${row.configuration.refusal.reason}` : ''));
+  lines.push(`  session: ${s.seconds} s wall, loops ${s.loopSeconds} s, ${s.worldTicks} world ticks, ${s.worldTicksPerLoopSecond} ticks/loop s, sim/loop ${s.simulatedPerLoopSecond}, fps ${s.fps}`);
+  lines.push(`  input-to-visible ms: ${Object.entries(row.metrics.inputToVisible.byKind).map(([k, v]) => `${k} ${v.measured}/${v.inputs} median ${v.ms.median} p95 ${v.ms.p95} strict ${v.strictP95Ms}`).join('; ')}`);
+  lines.push(`  unmatched inputs: ${row.metrics.inputToVisible.unmatched.length}${row.metrics.inputToVisible.unmatched.length ? ' · ' + Object.entries(row.metrics.inputToVisible.unmatched.reduce((a, u) => ({...a, [u.reason]: (a[u.reason] ?? 0) + 1}), {})).map(([r, n]) => `${n}× ${r}`).join('; ') : ''}`);
+  lines.push(`  stale geometry ms: median ${row.metrics.staleGeometry.ms.median} p95 ${row.metrics.staleGeometry.ms.p95} max ${row.metrics.staleGeometry.ms.max}`);
+  lines.push(`  solver: ${row.metrics.solver.sampledStates} sampled states, iterations median ${row.metrics.solver.iterations.median} max ${row.metrics.solver.iterations.max}`);
+  lines.push(`  memory MiB/min: ${Object.entries(row.metrics.memory).map(([k, v]) => `${k} ${v?.slopeMiBPerMinute} (${v?.startMiB}->${v?.endMiB})`).join('; ')}`);
+  lines.push(`  refusals: ${row.metrics.refusals.map(r => `${r.count}× ${r.reason}`).join('; ') || 'none'}`);
+  lines.push(...row.metrics.windows.map(w => `  window @${Math.round(w.start)}: ${w.worldTicksPerLoopSecond ?? '-'} ticks/loop s, fps ${w.fps}, inputs ${w.inputs} (${w.unmatched} unmatched), p95 ${w.inputToVisibleMs.p95} strict ${w.strictP95Ms}, stale p95 ${w.staleGeometryMs.p95}`));
+  lines.push(...row.gateLines.map(l => '  ' + l));
+  return lines.join('\n');
+}
+
 function summarize(dir) {
   const run = JSON.parse(fs.readFileSync(path.join(dir, 'live.json'), 'utf8'));
+  if (run.scenario?.metrics) return summarizeScenario(dir, run);
   if (run.continuous) return {dir, viewport: run.viewport, stepping: run.stepping, source: run.source, sourceSha256: run.sourceSha256,
     scene: run.scene, resume: run.resume, passed: run.passed ?? false, error: run.error ?? null,
     manipulation: summarizeManipulation(run)};
@@ -231,5 +269,7 @@ function summarize(dir) {
       rejected: [...run.actions, ...run.holds.flatMap(h => h.rows)].filter(r => r.status === 'rejected').map(r => `${r.kind}: ${r.reason}`)}};
 }
 
-const rows = process.argv.slice(2).map(summarize);
-console.log(JSON.stringify(rows, (key, value) => typeof value === 'number' ? +value.toFixed(2) : value, 1));
+const args = process.argv.slice(2), text = args.includes('--text');
+const rows = args.filter(arg => arg !== '--text').map(summarize);
+if (text) console.log(rows.map(row => row.kind === 'scenario' ? scenarioText(row) : JSON.stringify(row)).join('\n'));
+else console.log(JSON.stringify(rows, (key, value) => typeof value === 'number' && Number.isFinite(value) ? +value.toFixed(2) : value, 1));
