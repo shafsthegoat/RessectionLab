@@ -373,6 +373,151 @@ local box. The material values are population estimates with wide spread. The
 tear and contusion thresholds are borrowed from axonal-injury studies.
 Nothing here is validated against surgical force or displacement measurements.
 
+### Persistent tissue state and sub-cell force separation (Hex8 revision 4 options)
+
+Two opt-in keys of the revision-4 `tissueMechanics` declaration
+(`src/resectionlab/surgical_tissue_mechanics_v4.py`). Absent keys keep the
+revision-4 law, its state and its state ids (recorded ids from `1bc76835` are
+reproduced by `tests/test_surgical_tissue_persistence.py::test_absent_keys_reproduce_the_recorded_revision4_state_ids`).
+
+#### `persistenceRevision: 1`: the world outside the box persists
+
+**Law.** When the patch box moves, every element that leaves it is stored in a
+dormant store (`tissueMechanicsV3.persistence.buckets`) keyed by its global
+element id (the source-grid block: material identity), with the simulated time
+it went dormant, its corner displacement, both Prony branch memories and the
+published displacement of its cells. Its `deformation` entries stay, so contact,
+occupancy and the renderer see the deformed tissue. Per-cell strain exposure
+(dose, contusion, tears) was already keyed by cell and is unaffected.
+
+While dormant the tissue is unloaded and relaxes by the patch's own two-branch
+solid. With zero stress the memories obey
+`dq_i/dt = (e - q_i)/tau_i`, `e = sum_j r_j q_j / (1 + sum_j r_j)`
+(`r = [1, 0.5]`, `tau = [0.3 s, 20 s]`). Its exact propagator is applied in
+closed form (`free_recovery`, symmetric eigen-decomposition; free-recovery
+retardation rates −2.0 /s and −0.033 /s, i.e. about 0.5 s and 30 s). The
+displacement of a record scales with the elastic strain its memories sustain,
+projected on its value at dormancy: `f(t) = sum_m a_m exp(l_m t)`, `f(0) = 1`
+(a record with no sustained strain follows the slow mode). On re-entry the
+element's history is the record propagated to the current tick (zero elapsed
+time returns the stored values exactly), and the solve starts from it.
+
+The far-field support of a box face is a Robin transmission condition toward
+the displacement trace of the dormant tissue just outside it (mean stored corner
+value of the dormant elements sharing the node, at their current `f(t)`); with no
+dormant neighbour it is the revision-4 support.
+
+**Holds.** A retained hold is never dormant. Re-centring under persistence moves
+the box as far toward the load centroid as keeps every held cell one element
+inside (`recentre: 'recentred-toward-hold'`), then reports `blocked-by-hold`.
+A hold in region A and a working tool in region B are both simulated only if
+they fit in one box (choose the half-width accordingly); otherwise the tool in B
+acts outside the patch, as in revision 4.
+
+**Cadence and bounds.** Records younger than `youngSeconds` (5 fast free-recovery
+times, 2.5 s; fast term then < 1 %) are republished every tick; older records
+once per simulated second, in a slice chosen by element id (no tick scans the
+store). A record whose displacement and memories are all below
+`floorMm = 1e-6` mm is pruned with its cells (numerical floor, not a physical
+threshold). The slow mode takes about 330 s to bring 0.05 mm below the floor, so
+the store holds at most the tissue visited in the last ~5–6 minutes.
+`lastTick.persistence` reports left/entered/dropped/refreshed/pruned counts,
+dormant elements and cells, and `dormantFloatsPerMm3` (76 at 1 mm elements:
+72 history values plus 4 per published cell).
+
+**Parameters and provenance.** Prony ratios and times: assumed-research (as
+revision 4). `floorMm`, `youngSeconds`, `refreshSeconds`: numerical. The
+free-recovery law is the declared solid, not a new material parameter.
+
+**Controls** (generated scene, half-width 4 mm, suction pull 4 s, release, a
+dissector carried from x = 11 to x = 3 and back, one world tick per step):
+
+| quantity | revision 4 (moving box) | persistence 1 | fixed box control |
+| --- | --- | --- | --- |
+| region A max displacement, tool at x = 3 | 0 (snapped to rest) | 4.6e-3 mm | 4.4e-3 mm |
+| region A max displacement on return | 2.1e-7 mm | 3.33e-3 mm (+4 %) | 3.20e-3 mm |
+| max branch memory on return | 2.7e-6 | 2.07e-3 | 2.07e-3 |
+
+With the suction hold retained in A while the dissector travels to x = 3 and
+back along y = 18, region C (x = 16–17) leaves and re-enters: on return its
+maximum is within 10 % of the fixed box, median ratio 1.01; hold reaction within
+5 %. Dormant memories match `expm(A t)` to 1e-10; snapshot, restore without
+checkpoint (replay), preview and continued steps reproduce the state id.
+
+**Limits.** Dormant tissue is treated as unloaded: tissue just outside a box that
+still carries load (next to a hold) relaxes faster while dormant than it would
+(region C at 77 % of the fixed box while away, recovered on return). The Robin
+transmission omits the neighbour's traction trace; immediately after a box move
+under sustained load it overestimates displacement near the face (up to +24 %
+measured, settling within the return tolerance). The published displacement of
+a record scales as one factor; it is exact in the slow mode and approximate
+while the fast mode mixes. A cell removed by another writer while its element is
+dormant keeps its published entry until the element re-enters or is pruned.
+
+#### `fractureRevision: 1`: a divided bridge carries no force
+
+**Law.** Each Hex8 block is split into pieces, the 6-connected components of its
+retained sub-samples (`(s n)^3` per block; `n` from the removal field), where
+two sub-samples across a cut cell face are not connected. Each piece is its own
+element with its own eight corners. Pieces of neighbouring blocks share the four
+nodes of their common face only when at least `minimumLigamentSubSamplePairs`
+(= 1) facing sub-sample pairs are retained on both sides and not cut. Corner or
+edge contact never links. The same rule decides far-field support of a box face
+and sliding support against bone or dura, per piece. A piece's moduli are its
+mean full-tissue modulus times its stiffness fraction: per axis, extent fraction
+times the harmonic mean of the retained area fraction of its slabs across that
+axis, minimum over the axes. It equals the volume fraction for a slab and is
+never above it. Piece history is keyed `gid:anchor` (lowest sub-sample index);
+a new piece inherits the previous piece whose anchor it holds (exact at a split).
+A cell holding sub-samples of two pieces is owned by the piece with most of them.
+
+**Parameters.** `minimumLigamentSubSamplePairs = 1`: numerical floor, the
+resolution of the removal field (one sub-sample face, (h/n)^2 = 0.0625 mm² at
+1 mm, n = 4). No physical ligament strength is modelled: a thin bridge carries
+load by its section until it is cut; ligament tearing is UNKNOWN.
+
+**Controls** (generated scene, plane x = 12 divided between grip and far side,
+sub-sample layers 1–2 of 4 removed in every cell):
+
+| far side (11, 14, 9) | intact | revision 4 | fracture 1 |
+| --- | --- | --- | --- |
+| s = 1, sub-cell division | 1.413e-2 mm | 1.403e-2 mm (99 %) | 0 |
+| s = 2, sub-cell division | 1.400e-2 mm | 1.458e-2 mm | 0 |
+| whole-cell division | — | 0 | 0, identical deformation |
+
+A single bridging cell transmits load ordered by section: whole cell > sheet one
+sub-sample thick (stiffness fraction 0.4, volume 0.625) > single column (4/34);
+revision 4's volume scaling transmits more through the same sheet. Patch-size
+control (half-width 4 vs 6 mm, same pull): hold reaction differs 2.6 % intact
+and 5.6 % divided (test tolerance 7 %); held displacement 12 % and 20 % (25 %).
+The keyed sparse LU is reused while the topology is unchanged (0 new factors
+over 10 ticks) and renewed once when a division appears.
+
+**Limits.** The cell-level ledgers (`deformation`, holds, contact rows) stay one
+value per cell: the minority piece of a split cell moves with its majority
+piece in those views. The revision-3 cut transport (`cutBoundaryRevision`) is
+not yet piece-aware, so the combination is refused
+(`TISSUE_FRACTURE_REQUIRES_PIECE_AWARE_CUT_TRANSPORT`). Components without
+support are still held and counted in `floatingNodes`; explicit fragments are not built yet.
+
+#### Per-tick cost of both options (generated scene, this Mac, December 10, mean ms)
+
+| configuration | static hold, hex tick | carried tool, hex tick | carried tool, whole step |
+| --- | --- | --- | --- |
+| HEAD 1bc76835 | 11.4 | 8.8 | 22.5 |
+| keys absent | 11.2 | 8.8 | 22.4 |
+| fixed-box control (`recentre: false`) | 11.3 | 10.3 | 33.7 |
+| persistence 1 | 11.2 | 12.5–13.5 | 44–50 |
+| fracture 1, intact | 11.3 | 10.0–10.5 | 22.6–23.0 |
+| fracture 1, divided plane | 11.3 | 4.1–4.9 | 6.9–7.8 |
+
+The persistence step cost above the fixed-box control is mostly the engine's
+state digest of the larger state (about 71 chunk digests per step), not the
+dormant bookkeeping (refresh and anchor about 1 ms per tick).
+
+These are consistency checks of the declared laws on generated scenes, not tissue validation. Neither key is declared by
+the desktop yet.
+
 ### Cut-boundary transport revision 1
 
 In the recorded loaded-to-released pair, the held source owner's centre

@@ -60,7 +60,9 @@ EXPOSURE_SCHEMA = 'resectionlab.tissue-strain-exposure.v1'
 _BARRIERS = v3._BARRIERS
 _SLIDING = ('bone', 'dura')
 _OPTIONAL = ('cutBoundaryRevision', 'frazierContactRevision', 'passiveContactRevision',
-             'poissonRatio', 'modulusScale', 'recentre')
+             'poissonRatio', 'modulusScale', 'recentre', 'persistenceRevision', 'fractureRevision')
+PERSISTENCE_REVISION = 1
+FRACTURE_REVISION = 1
 _MAX_ADMISSION_ROUNDS = 64
 
 # Every number carries its provenance. "sourced" values cite a measurement;
@@ -135,6 +137,16 @@ def _validate(engine, payload):
             or not math.isfinite(scale) or not .25 <= scale <= 4.
             or type(payload.get('recentre', True)) is not bool):
         raise ValueError('INVALID_TISSUE_MECHANICS_MATERIAL')
+    if 'persistenceRevision' in payload and (type(payload['persistenceRevision']) is not int
+                                             or payload['persistenceRevision'] != PERSISTENCE_REVISION):
+        raise ValueError('INVALID_TISSUE_PERSISTENCE_REVISION')
+    if 'fractureRevision' in payload and (type(payload['fractureRevision']) is not int
+                                          or payload['fractureRevision'] != FRACTURE_REVISION):
+        raise ValueError('INVALID_TISSUE_FRACTURE_REVISION')
+    if 'fractureRevision' in payload and 'cutBoundaryRevision' in payload:
+        # The revision-3 cut transport keys owners by block and element ids as integers; split
+        # pieces need its piece-aware form first (see the fracture record).
+        raise ValueError('TISSUE_FRACTURE_REQUIRES_PIECE_AWARE_CUT_TRANSPORT')
     frame_payload = {key: payload[key] for key in required}
     frame_payload['revision'] = v3.REVISION
     return v3._frame(engine, frame_payload)
@@ -229,11 +241,17 @@ def initial_state(payload, origin, blocks):
     law = copy.deepcopy(_LAW)
     law['poissonRatio'] = float(payload.get('poissonRatio', law['poissonRatio']))
     law['modulusScale'] = float(payload.get('modulusScale', 1.))
-    return {'schema': SCHEMA, 'declaration': declaration,
-            'originIndex': np.asarray(origin).tolist(), 'elementCounts': np.asarray(blocks).tolist(),
-            'material': law, 'history': {}, 'lastTick': None, 'coupled': {}, 'recentres': 0, 'publishedBox': None,
-            'exposure': {'schema': EXPOSURE_SCHEMA, 'peakTensile': 0., 'peakCompressive': 0., 'peakShear': 0.,
-                         'doseStrainSeconds': {}, 'contused': [], 'tears': [], 'unattributedCells': 0}}
+    state = {'schema': SCHEMA, 'declaration': declaration,
+             'originIndex': np.asarray(origin).tolist(), 'elementCounts': np.asarray(blocks).tolist(),
+             'material': law, 'history': {}, 'lastTick': None, 'coupled': {}, 'recentres': 0, 'publishedBox': None,
+             'exposure': {'schema': EXPOSURE_SCHEMA, 'peakTensile': 0., 'peakCompressive': 0., 'peakShear': 0.,
+                          'doseStrainSeconds': {}, 'contused': [], 'tears': [], 'unattributedCells': 0}}
+    if 'persistenceRevision' in payload:
+        state['persistence'] = initial_persistence(law)
+    if 'fractureRevision' in payload:
+        state['fracture'] = {'schema': FRACTURE_SCHEMA, 'revision': FRACTURE_REVISION,
+                             'minimumLigamentSubSamplePairs': _MINIMUM_LIGAMENT_PAIRS}
+    return state
 
 
 def enabled(engine):
@@ -274,10 +292,15 @@ def _barrier_labels(engine, labels, materials):
     return flag[labels]
 
 
+def removal_field(engine):
+    """The sub-cell removal field the patch reads (one seam, so controls can supply a carved field)."""
+    from . import surgical_removal_field as removal
+    return removal.state(engine)
+
+
 def build(engine):
     """Revision-4 model and bookkeeping, cached on the committed ledgers."""
     from . import surgical_deformation_v2 as lattice
-    from . import surgical_removal_field as removal
     from . import reference_paths
 
     box = v3._box(engine)
@@ -299,7 +322,7 @@ def build(engine):
     omitted |= frozenset(c for c in lattice.rigid_cells(engine) if c in offsets)
     blocked = lattice._blocked(engine) if reference_paths.use_reference('hex-cut-edges') else lattice._blocked_view(engine)
     cuts = tuple(sorted(edge for edge in blocked if edge[0] in offsets and edge[1] in offsets))
-    field = removal.state(engine)
+    field = removal_field(engine)
     n = field['declaration']['subSamplesPerAxis'] if field is not None else 1
     holes = (() if field is None else tuple(sorted((int(c), tuple(words)) for c, words in field['cells'].items()
                                                  if int(c) in offsets and int(c) not in omitted)))
@@ -327,14 +350,20 @@ def build(engine):
     mu = cell_mu_full * volume
     source_faces = v3._connected_faces(fraction, holes, cuts, offsets, n)
     faces = v3._element_faces(source_faces, blocks, s)
-    face_links = tuple(np.take(face, np.arange(1, blocks[axis]), axis=axis) for axis, face in enumerate(faces))
-    model, data = v3.build_domain(scene, origin, blocks, s, cell_mu=mu, cell_kappa=v3.lame_to_bulk(mu, nu),
-                                  cell_mu1=np.zeros_like(mu), rigid=np.zeros(volume.shape, bool), tau=None,
-                                  clamp_box=False, face_links=face_links)
+    fracture = 'fracture' in engine.state[FIELD]
+    if fracture:
+        model, data = _piece_domain(engine, origin, blocks, s, fraction, holes, cuts, offsets, n, cell_mu_full, nu,
+                                    faces, _barrier_labels(engine, labels, _SLIDING))
+    else:
+        face_links = tuple(np.take(face, np.arange(1, blocks[axis]), axis=axis) for axis, face in enumerate(faces))
+        model, data = v3.build_domain(scene, origin, blocks, s, cell_mu=mu, cell_kappa=v3.lame_to_bulk(mu, nu),
+                                      cell_mu1=np.zeros_like(mu), rigid=np.zeros(volume.shape, bool), tau=None,
+                                      clamp_box=False, face_links=face_links)
     edges = np.asarray(scene.affine, float)[:3, :3] * s
     element_volume = model.ref['volume']
-    fraction_e = (volume.reshape(blocks[0], s, blocks[1], s, blocks[2], s).sum(axis=(1, 3, 5)) / s ** 3)
-    data['elementFraction'] = fraction_e[tuple(data['element_ijk'].T)]
+    if not fracture:
+        fraction_e = (volume.reshape(blocks[0], s, blocks[1], s, blocks[2], s).sum(axis=(1, 3, 5)) / s ** 3)
+        data['elementFraction'] = fraction_e[tuple(data['element_ijk'].T)]
     # Far-field (Robin) support on retained cut faces of the box.
     node_ras = model.nodes + data['centre_mm']
     centre_index = origin + s * blocks / 2. - .5
@@ -347,7 +376,7 @@ def build(engine):
             boundary = data['element_ijk'][:, axis] == side * (blocks[axis] - 1)
             elements = data['element_ijk'][boundary].copy()
             elements[:, axis] = side * blocks[axis]
-            attached = face[tuple(elements.T)]
+            attached = data['pieceSupport'][axis][side][boundary] if fracture else face[tuple(elements.T)]
             rows = np.flatnonzero(boundary)[attached]
             nodes = model.elements[rows][:, v3.CORNERS[:, axis] == side]
             np.add.at(robin, nodes.ravel(), np.repeat(model.mu[rows] * area / 4., 4))
@@ -369,6 +398,8 @@ def build(engine):
             layer = np.take(layer, [0 if side == 0 else s - 1], axis=2 * axis + 1)
             touching = layer.any(axis=(1, 3, 5))
             hit = touching[tuple(data['element_ijk'].T)]
+            if fracture:
+                hit &= data['pieceTouch'][axis][side]
             for row in np.flatnonzero(hit):
                 k = law['slidingPenaltyRatio'] * model.mu[row] * area / height / 4.
                 block = k * np.outer(normal, normal)
@@ -396,6 +427,8 @@ def build(engine):
     cells = source_ids[inside][tuple(local_ijk.T)]
     indices = local_ijk + origin
     element, weights = v3.cell_interpolation(data, indices)
+    if fracture:
+        element = _piece_owners(data, local_ijk, element)
     count = len(cells)
     interpolation = sparse.csr_matrix((weights.ravel(), (np.repeat(np.arange(count), 8), model.elements[element].ravel())),
                                       shape=(count, model.n))
@@ -404,8 +437,8 @@ def build(engine):
                 volumes=volume[tuple(local_ijk.T)], interpolation=interpolation, cellElement=element,
                 cellMu=cell_mu_full[tuple(local_ijk.T)],
                 foundation=np.zeros(3 * model.n), sourceBonds=v3._source_bonds(source_faces, volume),
-                globalElementIds=gids, elementIds=[str(int(k)) for k in gids], centreRas=centre_ras,
-                hostTissueCells=host_cells)
+                globalElementIds=gids, elementIds=data['pieceKeys'] if fracture else [str(int(k)) for k in gids],
+                centreRas=centre_ras, hostTissueCells=host_cells)
     engine._tissue_v4_model = box, key, model, data
     return model, data
 
@@ -436,13 +469,363 @@ def history(state, model, data):
     count = len(state['material']['prony'])
     u = np.zeros((model.n, 3))
     z = np.zeros((count, len(model.elements), 8, 3))
+    inherited = {} if 'pieceKeys' in data else None
     for row, key in enumerate(data['elementIds']):
         value = state['history'].get(key)
+        if value is None and inherited is not None:
+            value = _inherited_history(state['history'], data, row, key, inherited)
         if value is not None:
             u[model.elements[row]] = value[0]
             for branch in range(count):
                 z[branch, row] = value[1 + branch]
     return u.ravel(), z
+
+
+# --------------------------------------------------------------------------- fracture revision 1: sub-cell topology
+#
+# Under ``fractureRevision: 1`` each Hex8 block is split into pieces: the 6-connected components of
+# its retained sub-samples ((s n)^3 per block), where two sub-samples across a cut cell face are not
+# connected. Every piece is its own element with its own eight corners. Pieces of neighbouring blocks
+# share the four nodes of their common face only when at least ``minimumLigamentSubSamplePairs``
+# facing sub-sample pairs are retained on both sides and not cut (the numerical floor: one
+# sub-sample face, (h / n)^2; corner or edge contact never links). A piece's moduli are its mean
+# full-tissue modulus times its stiffness fraction: per axis, the extent fraction times the harmonic
+# mean of the retained area fraction of its slabs across that axis (slabs in series, parallel within
+# a slab), minimum over the three axes. It equals the volume fraction for a slab-shaped piece and is
+# never above it, so a thin ligament is as compliant as its cross-section, not its volume.
+
+
+def _cell_mask(entry, n):
+    if entry is True:
+        return np.ones((n, n, n), bool)
+    from .surgical_removal_field import _unpack
+    return _unpack(entry, n ** 3).reshape((n,) * 3)
+
+
+_PIECE_CACHE = {}
+_PIECE_CACHE_LIMIT = 65536
+
+
+def element_pieces(s, n, cells_key, cut_key):
+    """Pieces of one block (pure, memoised).
+
+    ``cells_key``: per cell of the block in C order, None (void), True (whole) or the removal-field
+    words of its remaining sub-samples. ``cut_key``: internal cut faces as (axis, i, j, k) of the low
+    cell. Returns (labels (m, m, m) int64 with -1 for void, voxels per piece, stiffness fraction per
+    piece, anchor (lowest flat sub-sample index) per piece), pieces ordered by anchor.
+    """
+    key = (s, n, cells_key, cut_key)
+    cached = _PIECE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    m = s * n
+    grid = np.zeros((m, m, m), bool)
+    for flat, entry in enumerate(cells_key):
+        if entry is not None:
+            c = np.unravel_index(flat, (s, s, s))
+            grid[tuple(slice(v * n, (v + 1) * n) for v in c)] = _cell_mask(entry, n)
+    index = np.full((m, m, m), -1, np.int64)
+    count = int(grid.sum())
+    index[grid] = np.arange(count)
+    rows, cols = [], []
+    for axis in range(3):
+        blocked = np.zeros(tuple(m - 1 if a == axis else m for a in range(3)), bool)
+        for cut_axis, *low in cut_key:
+            if cut_axis != axis:
+                continue
+            region = [slice(v * n, (v + 1) * n) for v in low]
+            region[axis] = low[axis] * n + n - 1
+            blocked[tuple(region)] = True
+        a = np.take(index, np.arange(m - 1), axis=axis)
+        b = np.take(index, np.arange(1, m), axis=axis)
+        valid = (a >= 0) & (b >= 0) & ~blocked
+        rows.append(a[valid]); cols.append(b[valid])
+    rows = np.concatenate(rows); cols = np.concatenate(cols)
+    graph = sparse.coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(count, count))
+    pieces, component = connected_components(graph, directed=False) if count else (0, np.zeros(0, np.int64))
+    anchors = np.full(pieces, count, np.int64)
+    np.minimum.at(anchors, component, np.arange(count))
+    order = np.argsort(anchors, kind='stable')
+    rank = np.empty(pieces, np.int64); rank[order] = np.arange(pieces)
+    labels = np.full((m, m, m), -1, np.int64)
+    labels[grid] = rank[component]
+    flat_voxels = np.flatnonzero(grid.ravel())
+    voxels = np.bincount(labels[grid], minlength=pieces)
+    stiffness = np.ones(pieces)
+    for piece in range(pieces):
+        mask = labels == piece
+        for axis in range(3):
+            area = mask.sum(axis=tuple(a for a in range(3) if a != axis)) / float(m * m)
+            span = area[area > 0]
+            stiffness[piece] = min(stiffness[piece], len(span) / m * len(span) / float(np.sum(1. / span)))
+    result = (labels, voxels, stiffness, flat_voxels[anchors[order]])
+    for array in result:
+        array.setflags(write=False)
+    if len(_PIECE_CACHE) >= _PIECE_CACHE_LIMIT:
+        _PIECE_CACHE.clear()
+    _PIECE_CACHE[key] = result
+    return result
+
+
+def _layer(array, axis, side):
+    return np.take(array, 0 if side == 0 else array.shape[axis] - 1, axis=axis)
+
+
+def _face_pairs(left, right, cut, floor):
+    """Linked (left label, right label) pairs across one face layer (m x m arrays)."""
+    valid = (left >= 0) & (right >= 0) & ~cut
+    if not valid.any():
+        return []
+    pairs, counts = np.unique(np.stack([left[valid], right[valid]]), axis=1, return_counts=True)
+    return [(int(a), int(b)) for (a, b), c in zip(pairs.T, counts, strict=True) if c >= floor]
+
+
+def _piece_domain(engine, origin, blocks, s, fraction, holes, cuts, offsets, n, cell_mu_full, nu, faces, barrier):
+    """Revision-4 Hex8 model with one element per piece (fracture revision 1)."""
+    scene = engine.scene
+    floor = engine.state[FIELD]['fracture']['minimumLigamentSubSamplePairs']
+    inside = np.s_[1:-1, 1:-1, 1:-1]
+    m = s * n
+    halo_shape = fraction.shape
+    words = {offsets[c]: w for c, w in holes}
+    cut_face = [np.zeros(halo_shape, bool) for _ in range(3)]
+    for first, second in cuts:
+        low, high = offsets[first], offsets[second]
+        difference = np.subtract(high, low)
+        if np.abs(difference).sum() == 1:
+            axis = int(np.flatnonzero(difference)[0])
+            cut_face[axis][low if difference[axis] > 0 else high] = True
+    volume = fraction[inside]
+    def per_block(field, how):
+        return how(field.reshape(blocks[0], s, blocks[1], s, blocks[2], s), axis=(1, 3, 5))
+    present = per_block(volume > 0, np.any)
+    simple = per_block(volume == 1., np.all)
+    for axis in range(3):
+        position = np.arange(blocks[axis] * s) % s < s - 1
+        internal = cut_face[axis][inside] & np.expand_dims(position, [a for a in range(3) if a != axis])
+        simple &= ~per_block(internal, np.any)
+    simple &= present
+    mean_mu = per_block(cell_mu_full * volume, np.sum) / s ** 3
+
+    def cells_of(block):
+        low = 1 + s * np.asarray(block)
+        return [tuple(int(v) for v in low + c) for c in np.ndindex(s, s, s)]
+
+    def key_of(block):
+        cells_key, cut_key = [], []
+        for c, h in zip(np.ndindex(s, s, s), cells_of(block), strict=True):
+            if fraction[h] <= 0.:
+                cells_key.append(None)
+            elif h in words and fraction[h] < 1.:
+                cells_key.append(tuple(words[h]))
+            else:
+                cells_key.append(True)
+            for axis in range(3):
+                if c[axis] < s - 1 and cut_face[axis][h]:
+                    cut_key.append((axis, *c))
+        return tuple(cells_key), tuple(cut_key)
+
+    # Pieces per present block, in block C order then anchor order.
+    block_ijk = np.argwhere(present)
+    piece_rows = {}
+    pieces = {}
+    element_ijk, mu, frac, keys, labels_of = [], [], [], [], {}   # labels_of: gid -> block of a split block
+    shape = scene.shape
+    gids = global_element_ids(shape, origin, s, block_ijk)
+    for block, gid in zip(map(tuple, block_ijk), gids.tolist(), strict=True):
+        if simple[block]:
+            piece_rows[block] = [len(element_ijk)]
+            element_ijk.append(block); mu.append(mean_mu[block]); frac.append(1.); keys.append(str(gid))
+            continue
+        labels, voxels, stiffness, anchors = element_pieces(s, n, *key_of(block))
+        pieces[block] = labels
+        modulus = np.repeat(np.repeat(np.repeat(
+            cell_mu_full[tuple(slice(s * v, s * v + s) for v in block)], n, 0), n, 1), n, 2)
+        sums = np.bincount(labels[labels >= 0], weights=modulus[labels >= 0], minlength=len(voxels))
+        piece_rows[block] = list(range(len(element_ijk), len(element_ijk) + len(voxels)))
+        labels_of[gid] = block
+        for piece in range(len(voxels)):
+            element_ijk.append(block)
+            mu.append(stiffness[piece] * sums[piece] / voxels[piece])
+            frac.append(voxels[piece] / m ** 3)
+            keys.append(str(gid) if len(voxels) == 1 else f'{gid}:{int(anchors[piece])}')
+    count = len(element_ijk)
+    element_ijk = np.asarray(element_ijk, np.int64).reshape(-1, 3)
+    mu = np.asarray(mu, float)
+    element_index = np.full(blocks, -1, np.int64)
+    for block, rows in piece_rows.items():
+        if len(rows) == 1:
+            element_index[block] = rows[0]
+        else:
+            sizes = np.bincount(pieces[block][pieces[block] >= 0])
+            element_index[block] = rows[int(np.argmax(sizes))]
+
+    def block_layer(block, axis, side):
+        if block in pieces:
+            return _layer(pieces[block], axis, side)
+        return np.zeros((m, m), np.int64)
+
+    def cut_layer(block, axis):
+        """Cut flags (m x m) across the high face of ``block`` along ``axis``."""
+        low = 1 + s * np.asarray(block)
+        region = [slice(v, v + s) for v in low]
+        region[axis] = low[axis] + s - 1
+        flags = cut_face[axis][tuple(region)]
+        return np.repeat(np.repeat(flags, n, 0), n, 1)
+
+    # Face links: whole blocks on both sides follow the source-face rule (vectorised); a pair with a
+    # split or partial block is resolved sub-sample by sub-sample.
+    links = []          # (low rows, high rows, axis)
+    whole = simple.copy()
+    for axis in range(3):
+        low = [slice(None)] * 3; high = [slice(None)] * 3
+        low[axis] = slice(0, -1); high[axis] = slice(1, None)
+        interior = np.take(faces[axis], np.arange(1, blocks[axis]), axis=axis)
+        pairs = np.argwhere(whole[tuple(low)] & whole[tuple(high)] & interior)
+        step = np.eye(3, dtype=np.int64)[axis]
+        links.append((element_index[tuple(pairs.T)], element_index[tuple((pairs + step).T)], axis))
+    single = []
+    for block in sorted(pieces):
+        for axis in range(3):
+            step = np.eye(3, dtype=np.int64)[axis]
+            for lower, upper in ((block, tuple(np.add(block, step))), (tuple(np.subtract(block, step)), block)):
+                if not (0 <= lower[axis] and upper[axis] < blocks[axis]) or lower not in piece_rows or upper not in piece_rows:
+                    continue
+                if lower in pieces and upper in pieces and lower != block:
+                    continue            # a pair of partial blocks is resolved once, from its lower block
+                for x, y in _face_pairs(block_layer(lower, axis, 1), block_layer(upper, axis, 0),
+                                        cut_layer(lower, axis), floor):
+                    single.append((piece_rows[lower][x], piece_rows[upper][y], axis))
+    for axis in range(3):
+        chosen = [(x, y) for x, y, a in single if a == axis]
+        if chosen:
+            x, y = np.asarray(chosen, np.int64).T
+            links.append((x, y, axis))
+
+    # Support of box faces: a piece is attached when it is linked to retained tissue beyond the face.
+    support = [[np.zeros(count, bool), np.zeros(count, bool)] for _ in range(3)]
+    for axis in range(3):
+        for side in (0, 1):
+            plane = 0 if side == 0 else blocks[axis] - 1
+            boundary = block_ijk[block_ijk[:, axis] == plane]
+            outer = boundary.copy(); outer[:, axis] = side * blocks[axis]
+            plain = whole[tuple(boundary.T)]
+            support[axis][side][element_index[tuple(boundary[plain].T)]] = faces[axis][tuple(outer[plain].T)]
+            for block in map(tuple, boundary[~plain]):
+                low = 1 + s * np.asarray(block)
+                halo = np.zeros((m, m), np.int64) - 1
+                cut = np.zeros((m, m), bool)
+                others = [a for a in range(3) if a != axis]
+                for u, v in np.ndindex(s, s):
+                    h = list(low); h[others[0]] += u; h[others[1]] += v
+                    h[axis] = 0 if side == 0 else halo_shape[axis] - 1
+                    h = tuple(h)
+                    near = list(h); near[axis] = 1 if side == 0 else halo_shape[axis] - 2
+                    tile = np.s_[u * n:(u + 1) * n, v * n:(v + 1) * n]
+                    if fraction[h] > 0.:
+                        entry = tuple(words[h]) if h in words and fraction[h] < 1. else True
+                        halo[tile] = np.where(_layer(_cell_mask(entry, n), axis, 1 - side), 0, -1)
+                    cut[tile] = cut_face[axis][h if side == 0 else tuple(near)]
+                for x, _ in _face_pairs(block_layer(block, axis, side), halo, cut, floor):
+                    support[axis][side][piece_rows[block][x]] = True
+
+    # Sliding contact: a piece touches a bone or dura face only where its own sub-samples reach it.
+    touch = [[np.ones(count, bool), np.ones(count, bool)] for _ in range(3)]
+    for block, labels in pieces.items():
+        low = 1 + s * np.asarray(block)
+        for axis in range(3):
+            others = [a for a in range(3) if a != axis]
+            for side in (0, 1):
+                region = [slice(v, v + s) for v in low]
+                region[axis] = (low[axis] - 1) if side == 0 else (low[axis] + s)
+                flags = barrier[tuple(region)]
+                flags = np.repeat(np.repeat(flags, n, 0), n, 1)
+                layer = _layer(labels, axis, side)
+                for piece, row in enumerate(piece_rows[block]):
+                    touch[axis][side][row] = bool(np.any((layer == piece) & flags))
+
+    # Nodes: corners joined across linked faces only.
+    node_shape = blocks + 1
+    corner_ijk = (element_ijk[:, None, :] + v3.CORNERS[None]).reshape(-1, 3)
+    node_flat = np.ravel_multi_index(corner_ijk.T, node_shape) if count else np.zeros(0, np.int64)
+    occurrences = np.arange(count * 8).reshape(-1, 8)
+    rows_l, cols_l = [np.zeros(0, np.int64)], [np.zeros(0, np.int64)]
+    for lower, upper, axis in links:
+        rows_l.append(occurrences[lower][:, v3.CORNERS[:, axis] == 1].ravel())
+        cols_l.append(occurrences[upper][:, v3.CORNERS[:, axis] == 0].ravel())
+    rows_l = np.concatenate(rows_l); cols_l = np.concatenate(cols_l)
+    total = count * 8
+    adjacency = sparse.coo_matrix((np.ones(len(rows_l)), (rows_l, cols_l)), shape=(total, total)).tocsr()
+    groups, identities = connected_components(adjacency, directed=False) if total else (0, np.zeros(0, np.int64))
+    representatives = np.full(groups, total)
+    np.minimum.at(representatives, identities, np.arange(total))
+    sides = np.zeros(groups, dtype=np.uint16)
+    np.bitwise_or.at(sides, identities, 1 << np.tile(np.arange(8), count))
+    node_ids = node_flat[representatives] if count else np.zeros(0, np.int64)
+    elements = identities.reshape(-1, 8)
+    node_ijk = np.column_stack(np.unravel_index(node_ids, node_shape))
+    affine = np.asarray(scene.affine, float)
+    nodes = (origin + s * node_ijk - .5) @ affine[:3, :3].T + affine[:3, 3]
+    ref = v3.reference_element(affine[:3, :3] * s)
+    centre = nodes.mean(axis=0) if len(nodes) else np.zeros(3)
+    model = v3.GridModel(ref, nodes - centre, elements, mu, v3.lame_to_bulk(mu, nu), np.zeros(count), None,
+                         np.zeros(len(nodes), bool))
+    data = dict(element_ijk=element_ijk, element_index=element_index, node_ids=node_ids, node_shape=node_shape,
+                origin=np.asarray(origin), blocks=blocks, s=s, centre_mm=centre, present=present, sides=sides,
+                elementFraction=np.asarray(frac, float), pieceKeys=keys, pieceKept=np.array([':' in key for key in keys], bool), pieceLabels=pieces, pieceGid=labels_of,
+                pieceRows=piece_rows, pieceSupport=support, pieceTouch=touch,
+                fracture={'splitBlocks': sum(len(r) > 1 for r in piece_rows.values()),
+                          'pieces': count, 'blocks': len(piece_rows),
+                          'faceLinks': int(sum(len(lower) for lower, _, _ in links))})
+    return model, data
+
+
+def _piece_owners(data, local_ijk, element):
+    """Owning piece of each retained cell of a split block: the piece holding most of its sub-samples."""
+    split = {block for block, rows in data['pieceRows'].items() if len(rows) > 1}
+    if not split:
+        return element
+    s = data['s']
+    owner = element.copy()
+    for row, cell in enumerate(local_ijk):
+        block = tuple(int(v) for v in np.asarray(cell) // s)
+        if block not in split:
+            continue
+        labels = data['pieceLabels'][block]
+        n = labels.shape[0] // s
+        c = np.asarray(cell) - s * np.asarray(block)
+        tile = labels[tuple(slice(v * n, (v + 1) * n) for v in c)]
+        counts = np.bincount(tile[tile >= 0], minlength=len(data['pieceRows'][block]))
+        if counts.any():
+            owner[row] = data['pieceRows'][block][int(np.argmax(counts))]
+    return owner
+
+
+def _inherited_history(store, data, row, key, index):
+    """History of a piece whose key changed (fracture revision 1): its block's previous entry.
+
+    A block that splits keeps one entry per piece (key ``gid:anchor``); a new piece inherits the
+    previous piece whose anchor sub-sample it now holds, else the unsplit block's entry, else the
+    previous piece with the lowest anchor. At a split every new piece had the parent's corners and
+    memory, so this is exact there.
+    """
+    if not index:
+        for name in store:
+            index.setdefault(int(name.split(':', 1)[0]), []).append(name)
+        index[None] = True
+    gid = int(key.split(':', 1)[0])
+    candidates = sorted((name for name in index.get(gid, ()) if name != key),
+                        key=lambda name: -1 if ':' not in name else int(name.split(':', 1)[1]))
+    if not candidates:
+        return None
+    block = data['pieceGid'].get(gid)
+    if block is not None:
+        labels = data['pieceLabels'][block].ravel()
+        label = data['pieceRows'][block].index(row)
+        for name in candidates:
+            if ':' in name and labels[int(name.split(':', 1)[1])] == label:
+                return store[name]
+    return store[candidates[0]]
 
 
 # --------------------------------------------------------------------------- solver
@@ -821,10 +1204,428 @@ def recentre(engine, state):
     held = sorted({c for hold in engine.state['holds'].values() for c in hold['cells']})
     # Holds keep one element of tissue between them and the far-field support.
     if not _box_contains(state, held, engine.scene.shape, origin, state['declaration']['cellsPerElement']):
-        return 'blocked-by-hold'
+        if 'persistence' not in state:
+            return 'blocked-by-hold'
+        # Persistence revision 1: move as far toward the load as the retained holds allow, so the
+        # box covers the held region and as much of the working region as fits.
+        origin = _clamp_to_holds(engine, state, origin, held)
+        if origin is None or np.array_equal(origin, state['originIndex']):
+            return 'blocked-by-hold'
+        state['originIndex'] = origin.tolist()
+        state['recentres'] += 1
+        return 'recentred-toward-hold'
     state['originIndex'] = origin.tolist()
     state['recentres'] += 1
     return 'recentred'
+
+
+def _clamp_to_holds(engine, state, target, held):
+    """The whole-element origin closest to ``target`` that keeps every held cell one element inside."""
+    s = state['declaration']['cellsPerElement']
+    current = np.asarray(state['originIndex'], np.int64)
+    size = np.asarray(state['elementCounts']) * s
+    ijk = np.column_stack(np.unravel_index(np.asarray(held, np.int64), engine.scene.shape))
+    lower = ijk.max(axis=0) + s + 1 - size
+    upper = ijk.min(axis=0) - s
+    k_min = -((current - lower) // s)          # ceil((lower - current) / s)
+    k_max = (upper - current) // s
+    if np.any(k_min > k_max):
+        return None
+    k = np.clip((np.asarray(target, np.int64) - current) // s, k_min, k_max)
+    return current + s * k
+
+
+# --------------------------------------------------------------------------- persistence (persistenceRevision 1)
+#
+# Elements that leave the box are kept in a dormant store keyed by their global element id (the
+# material identity of the source-grid block) with the simulated time they went dormant. Their
+# published ``deformation`` entries stay. While dormant they are unloaded (holds always stay in the
+# box) and relax by the patch's own two-branch solid: with zero external load the branch memories
+# obey dq_i/dt = (e - q_i) / tau_i with e = sum_j r_j q_j / (1 + sum_j r_j), whose exact propagator
+# is applied in closed form on re-entry; the published displacement follows the same modes.
+
+PERSISTENCE_SCHEMA = 'resectionlab.tissue-persistence.v1'
+FRACTURE_SCHEMA = 'resectionlab.tissue-fracture.v1'
+# Numerical floor, not a physical threshold: a dormant record whose displacement and branch memories
+# are all below 1 nm is dropped (its cells are then at rest to within 1 nm).
+_DORMANT_FLOOR_MM = 1e-6
+# Publication cadence of dormant displacement. A record is republished every tick while its fast
+# free-recovery mode is still significant (``youngSeconds`` = 5 fast retardation times, the fast term
+# then below 1 %), then once per simulated second in a slice chosen by its global element id, so no
+# tick scans the store.
+_DORMANT_REFRESH_SECONDS = 1.
+_YOUNG_BUCKET = 'young'
+_MINIMUM_LIGAMENT_PAIRS = 1
+CORNER_OFFSETS = v3.CORNERS
+
+
+def initial_persistence(law):
+    rates, _ = free_recovery_modes(law)
+    return {'schema': PERSISTENCE_SCHEMA, 'revision': PERSISTENCE_REVISION, 'floorMm': _DORMANT_FLOOR_MM,
+            'refreshSeconds': _DORMANT_REFRESH_SECONDS, 'youngSeconds': float(5. / -rates.min()),
+            'freeRecoveryRatesPerSecond': rates.tolist(), 'buckets': {}, 'dormantElements': 0,
+            'dormantCells': 0, 'left': 0, 'entered': 0, 'pruned': 0, 'dropped': 0}
+
+
+def _world_time(engine, ticks_ahead=0):
+    """Simulated time of the world clock's tick boundary ``ticks + ticks_ahead``."""
+    from . import surgical_world_clock as clock
+    c = engine.state[clock.FIELD]
+    return float(c['originSeconds'] + (c['ticks'] + ticks_ahead) / c['rateHz'])
+
+
+def _refresh_ticks(engine, store):
+    from . import surgical_world_clock as clock
+    return max(1, int(round(engine.state[clock.FIELD]['rateHz'] * store['refreshSeconds'])))
+
+
+_free_recovery_cache = {}
+
+
+def free_recovery_modes(law):
+    """Rates (1/s, ascending) and spectral projectors (b, b, b) of the unloaded Prony solid.
+
+    dq_i/dt = (e - q_i) / tau_i, e = sum_j r_j q_j / (1 + sum_j r_j). With R = diag(r),
+    T = diag(tau): A = (R T)^-1 S, S = r r^T / (1 + sum r) - R symmetric negative definite, so A has
+    real negative eigenvalues; with W = (R T)^1/2 and M = W^-1 S W^-1 = V L V^T the propagator is
+    exp(A t) = sum_m exp(l_m t) W^-1 v_m v_m^T W.
+    """
+    key = json.dumps(law['prony'])
+    cached = _free_recovery_cache.get(key)
+    if cached is not None:
+        return cached
+    ratios = np.array([r for r, _ in law['prony']], float)
+    taus = np.array([t for _, t in law['prony']], float)
+    if not np.all(ratios > 0.) or not np.all(taus > 0.):
+        raise ValueError('TISSUE_PERSISTENCE_REQUIRES_POSITIVE_PRONY_BRANCHES')
+    weight = np.sqrt(ratios * taus)
+    s_matrix = np.outer(ratios, ratios) / (1. + ratios.sum()) - np.diag(ratios)
+    rates, vectors = np.linalg.eigh(s_matrix / np.outer(weight, weight))
+    projectors = np.stack([np.outer(v / weight, v * weight) for v in vectors.T])
+    _free_recovery_cache[key] = rates, projectors
+    return rates, projectors
+
+
+def free_recovery(law, seconds):
+    """Exact propagator (b x b) of the branch memories over ``seconds``: q(t) = P q(0)."""
+    rates, projectors = free_recovery_modes(law)
+    return np.tensordot(np.exp(rates * float(seconds)), projectors, 1)
+
+
+def _gid_low(shape, s, gid):
+    """Source-index low corner of the block with global element id ``gid``."""
+    y, z = int(shape[1]) + 2 * s, int(shape[2]) + 2 * s
+    return np.array([gid // (y * z) - s, (gid // z) % y - s, gid % z - s], np.int64)
+
+
+def _element_cells(shape, s, gid):
+    low = _gid_low(shape, s, gid)
+    ijk = (np.indices((s, s, s)).reshape(3, -1).T + low)
+    ijk = ijk[np.all((ijk >= 0) & (ijk < np.asarray(shape)), axis=1)]
+    return [int(c) for c in np.ravel_multi_index(ijk.T, shape)] if len(ijk) else []
+
+
+def displacement_modes(law, entries):
+    """Modal amplitudes a_m of the displacement factor f(t) = sum_m a_m exp(l_m t), f(0) = 1.
+
+    The record's displacement (corner offsets and published cells) scales with the elastic strain
+    its memories sustain in free recovery, e(t) = sum_j r_j q_j(t) / (1 + sum r), projected on e(0).
+    A record without sustained strain (tissue carried rigidly by its neighbours) follows the slowest
+    mode.
+    """
+    rates, projectors = free_recovery_modes(law)
+    ratios = np.array([r for r, _ in law['prony']], float)
+    memories = [np.asarray(entries[key][1:], float) for key in sorted(entries)]
+    e0 = np.concatenate([np.tensordot(ratios, z, 1).ravel() for z in memories])
+    norm = float(e0 @ e0)
+    if norm <= (1e-3 * _DORMANT_FLOOR_MM) ** 2:
+        return [0.] * (len(rates) - 1) + [1.]
+    amplitudes = []
+    for projector in projectors:
+        em = np.concatenate([np.tensordot(ratios @ projector, z, 1).ravel() for z in memories])
+        amplitudes.append(float(em @ e0) / norm)
+    return amplitudes
+
+
+def _factor(law, record, seconds):
+    rates, _ = free_recovery_modes(law)
+    return float(sum(a * math.exp(float(rate) * seconds) for a, rate in zip(record['modes'], rates, strict=True)))
+
+
+def dormant_entry(value):
+    """A history entry [corners, *branch memories] as one flat list (compact dormant storage)."""
+    return [float(x) for x in np.asarray(value, float).ravel()]
+
+
+def _entry_arrays(flat):
+    array = np.asarray(flat, float).reshape(-1, 8, 3)
+    return array[0], array[1:]
+
+
+def _published(record):
+    return np.asarray(record['published'], float).reshape(-1, 3)
+
+
+def decayed_record(law, record, seconds):
+    """(history entries, displacement factor, peak magnitude) of a dormant record after ``seconds``."""
+    keys = sorted(record['entries'])
+    propagator = None if seconds == 0. else free_recovery(law, seconds)
+    factor = 1. if seconds == 0. else _factor(law, record, seconds)
+    entries, peak = {}, 0.
+    for key in keys:
+        u, z = _entry_arrays(record['entries'][key])
+        if propagator is not None:
+            u = factor * u
+            z = np.einsum('ij,j...->i...', propagator, z)
+        entries[key] = [u.tolist(), *[branch.tolist() for branch in z]]
+        peak = max(peak, float(np.abs(u).max(initial=0.)), float(np.abs(z).max(initial=0.)))
+    if record['cells']:
+        peak = max(peak, abs(factor) * float(np.abs(_published(record)).max()))
+    return entries, factor, peak
+
+
+def _write_published(deformation, record, factor):
+    for cell, d0 in zip(record['cells'], _published(record), strict=True):
+        deformation[str(cell)] = [factor * float(x) for x in d0]
+
+
+def _box_gids(engine, state):
+    s = state['declaration']['cellsPerElement']
+    blocks = np.asarray(state['elementCounts'])
+    ijk = np.indices(blocks).reshape(3, -1).T
+    return global_element_ids(engine.scene.shape, state['originIndex'], s, ijk)
+
+
+def _pop_record(store, gid, period):
+    for name in (_YOUNG_BUCKET, str(gid % period)):
+        bucket = store['buckets'].get(name)
+        record = bucket.pop(str(gid), None) if bucket else None
+        if record is not None:
+            if not bucket:
+                del store['buckets'][name]
+            store['dormantElements'] -= 1
+            store['dormantCells'] -= len(record['cells'])
+            return record
+    return None
+
+
+def dormant_record(state, gid, period):
+    """The dormant record of a global element id, or None (read-only)."""
+    store = state.get('persistence')
+    if store is None:
+        return None
+    for name in (_YOUNG_BUCKET, str(gid % period)):
+        record = store['buckets'].get(name, {}).get(str(gid))
+        if record is not None:
+            return record
+    return None
+
+
+def persistence_transfer(engine, state, data):
+    """On a box move: elements that left go dormant; dormant elements back in the box are restored.
+
+    Runs only when the box moved since the last publication, and costs the box plus the active
+    history (never the dormant store).
+    """
+    store = state['persistence']
+    box = [list(state['originIndex']), list(state['elementCounts'])]
+    if state['publishedBox'] is None or state['publishedBox'] == box:
+        return None
+    shape = engine.scene.shape
+    s = state['declaration']['cellsPerElement']
+    law = state['material']
+    now = _world_time(engine)
+    period = _refresh_ticks(engine, store)
+    origin = np.asarray(state['originIndex'])
+    size = np.asarray(state['elementCounts']) * s
+    current = set(data['elementIds'])
+    leaving = {}
+    for key in state['history']:
+        if key in current:
+            continue
+        gid = int(key.split(':', 1)[0])
+        low = _gid_low(shape, s, gid)
+        if np.all((low >= origin) & (low < origin + size)):
+            continue            # material removed inside the box: dropped as before
+        leaving.setdefault(gid, []).append(key)
+    deformation = engine.state['deformation']
+    report = {'left': 0, 'entered': 0, 'dropped': 0}
+    young = store['buckets'].setdefault(_YOUNG_BUCKET, {}) if leaving else None
+    for gid in sorted(leaving):
+        entries = {key: state['history'][key] for key in sorted(leaving[gid])}
+        cells = [c for c in _element_cells(shape, s, gid) if str(c) in deformation]
+        young[str(gid)] = {'sinceSeconds': now, 'modes': displacement_modes(law, entries),
+                           'entries': {key: dormant_entry(value) for key, value in entries.items()},
+                           'cells': cells, 'published': [float(x) for c in cells for x in deformation[str(c)]]}
+        store['dormantElements'] += 1
+        store['dormantCells'] += len(cells)
+        report['left'] += 1
+    present = set(int(g) for g in data['globalElementIds'])
+    for gid in sorted(int(g) for g in _box_gids(engine, state)):
+        record = _pop_record(store, gid, period)
+        if record is None:
+            continue
+        if gid not in present:
+            report['dropped'] += 1          # its material was removed while dormant
+            continue
+        entries, _, _ = decayed_record(law, record, now - record['sinceSeconds'])
+        state['history'].update(entries)
+        report['entered'] += 1
+    for key in report:
+        store[key] += report[key]
+    return report
+
+
+def persistence_refresh(engine, state):
+    """Publish the young records and one cadence slice of the store at the end of this tick.
+
+    Records older than ``youngSeconds`` move to their cadence slice; a record below the floor is
+    pruned with its published cells.
+    """
+    from . import surgical_world_clock as clock
+
+    store = state['persistence']
+    period = _refresh_ticks(engine, store)
+    law = state['material']
+    end = _world_time(engine, 1)
+    deformation = engine.state['deformation']
+    report = {'refreshed': 0, 'pruned': 0}
+    young = store['buckets'].get(_YOUNG_BUCKET)
+    if young:
+        for gid in sorted(young, key=int):
+            record = young[gid]
+            age = end - record['sinceSeconds']
+            _write_published(deformation, record, _factor(law, record, age))
+            report['refreshed'] += 1
+            if age >= store['youngSeconds']:
+                store['buckets'].setdefault(str(int(gid) % period), {})[gid] = young.pop(gid)
+        if not young:
+            del store['buckets'][_YOUNG_BUCKET]
+    name = str(engine.state[clock.FIELD]['ticks'] % period)
+    bucket = store['buckets'].get(name)
+    if not bucket:
+        return report
+    for gid in sorted(bucket, key=int):
+        record = bucket[gid]
+        _, factor, peak = decayed_record(law, record, end - record['sinceSeconds'])
+        if peak < store['floorMm']:
+            for cell in record['cells']:
+                deformation.pop(str(cell), None)
+            del bucket[gid]
+            store['dormantElements'] -= 1
+            store['dormantCells'] -= len(record['cells'])
+            report['pruned'] += 1
+            continue
+        _write_published(deformation, record, factor)
+        report['refreshed'] += 1
+    if not bucket:
+        del store['buckets'][name]
+    store['pruned'] += report['pruned']
+    return report
+
+
+def robin_anchor(engine, data):
+    """Persisted displacement of the dormant tissue at each far-field-supported node, or None.
+
+    Under persistence revision 1 the far-field spring of a box face is a Robin transmission
+    condition toward the displacement trace of the dormant tissue just outside the box: the mean of
+    the stored corner value of each dormant element sharing the node, at the record's current
+    free-recovery factor. The neighbour's traction trace is not included (it would need the dormant
+    layer's solve). With no dormant element at a node its anchor is zero, the revision-4 support.
+    """
+    state = engine.state[FIELD]
+    store = state['persistence']
+    if store['dormantElements'] == 0:
+        return None
+    halo = data.get('robinHalo')
+    if halo is None:
+        s = data['s']
+        shape = engine.scene.shape
+        nodes = np.flatnonzero(data['robinMuArea'] > 0)
+        node_ijk = np.column_stack(np.unravel_index(data['node_ids'][nodes], data['node_shape']))
+        corner = data['origin'] + s * node_ijk
+        low, high = data['origin'], data['origin'] + s * data['blocks']
+        rows, gids, corners = [], [], []
+        y, z = int(shape[1]) + 2 * s, int(shape[2]) + 2 * s
+        for slot, offset in enumerate(CORNER_OFFSETS):
+            element = corner - s * offset
+            outside = np.any((element < low) | (element >= high), axis=1)
+            ids = ((element[:, 0] + s) * y + (element[:, 1] + s)) * z + (element[:, 2] + s)
+            rows.append(np.flatnonzero(outside)); gids.append(ids[outside]); corners.append(np.full(outside.sum(), slot))
+        halo = data['robinHalo'] = (nodes, np.concatenate(rows), np.concatenate(gids), np.concatenate(corners))
+    nodes, rows, gids, corners = halo
+    period = _refresh_ticks(engine, store)
+    now = _world_time(engine)
+    law = state['material']
+    total = np.zeros((len(nodes), 3))
+    count = np.zeros(len(nodes))
+    factors = {}
+    for row, gid, slot in zip(rows.tolist(), gids.tolist(), corners.tolist()):
+        record = dormant_record(state, gid, period)
+        if record is None:
+            continue
+        factor = factors.get(gid)
+        if factor is None:
+            factor = factors[gid] = _factor(law, record, now - record['sinceSeconds'])
+        entries = record['entries']
+        flat = entries[min(entries)]
+        total[row] += factor * np.asarray(flat[3 * slot:3 * slot + 3], float)
+        count[row] += 1
+    if not count.any():
+        return None
+    anchor = np.zeros((len(data['node_ids']), 3))
+    anchor[nodes] = total / np.maximum(count, 1)[:, None]
+    return anchor
+
+
+def _box_cell_keys(engine, state):
+    """String keys of every in-grid source cell of the current box (cached per box)."""
+    s = state['declaration']['cellsPerElement']
+    key = (id(engine.scene), tuple(state['originIndex']), tuple(state['elementCounts']), s)
+    cached = engine.__dict__.get('_tissue_v4_box_keys')
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    origin = np.asarray(state['originIndex'])
+    ijk = np.indices(np.asarray(state['elementCounts']) * s).reshape(3, -1).T + origin
+    ijk = ijk[np.all((ijk >= 0) & (ijk < np.asarray(engine.scene.shape)), axis=1)]
+    keys = set(str(int(c)) for c in np.ravel_multi_index(ijk.T, engine.scene.shape)) if len(ijk) else set()
+    engine._tissue_v4_box_keys = key, keys
+    return keys
+
+
+def _persistence_report(engine, state, transfer):
+    store = state['persistence']
+    report = {**persistence_refresh(engine, state), **(transfer or {}),
+              'dormantElements': store['dormantElements'], 'dormantCells': store['dormantCells']}
+    element_mm3 = engine.scene.voxel_mm3 * state['declaration']['cellsPerElement'] ** 3
+    # Stored numbers per mm^3 of dormant tissue: 24 corner values for the displacement and for each
+    # branch memory, plus three per published cell.
+    branches = len(state['material']['prony'])
+    report['dormantFloatsPerMm3'] = ((24. * (1 + branches) + 4. * store['dormantCells'] / store['dormantElements'])
+                                     / element_mm3 if store['dormantElements'] else 0.)
+    return report
+
+
+def _publish_persistent(engine, state, model, data, u, z):
+    """Publication under persistence revision 1: the box owns only its own cells.
+
+    Cells outside the box keep their entries (dormant tissue, or another writer's), so no scan of
+    the whole displacement ledger is needed.
+    """
+    corner_offsets = u.reshape(-1, 3)[model.elements]
+    source_displacement = data['interpolation'] @ u.reshape(-1, 3)
+    keep = corner_offsets.any(axis=(1, 2)) | z.any(axis=(0, 2, 3))
+    if 'pieceKeys' in data:
+        keep |= data['pieceKept']      # a missing piece entry then always means a new piece
+    state['history'] = {data['elementIds'][i]: [corner_offsets[i].tolist(), *[memory[i].tolist() for memory in z]]
+                        for i in np.flatnonzero(keep)}
+    deformation = engine.state['deformation']
+    for key in deformation.keys() & _box_cell_keys(engine, state):
+        del deformation[key]
+    for i in np.flatnonzero(source_displacement.any(axis=1)):
+        deformation[str(int(data['cells'][i]))] = source_displacement[i].tolist()
+    state['publishedBox'] = [list(state['originIndex']), list(state['elementCounts'])]
+    return source_displacement
 
 
 # --------------------------------------------------------------------------- local admission
@@ -933,6 +1734,8 @@ def _publish(engine, state, model, data, u, z, previous_box):
     corner_offsets = u.reshape(-1, 3)[model.elements]
     source_displacement = data['interpolation'] @ u.reshape(-1, 3)
     keep = corner_offsets.any(axis=(1, 2)) | z.any(axis=(0, 2, 3))
+    if 'pieceKeys' in data:
+        keep |= data['pieceKept']      # a missing piece entry then always means a new piece
     state['history'] = {data['elementIds'][i]: [corner_offsets[i].tolist(), *[memory[i].tolist() for memory in z]]
                         for i in np.flatnonzero(keep)}
     deformation = engine.state['deformation']
@@ -1047,6 +1850,8 @@ def tick(engine, dt, *, active_hand=None):
     previous_box = state['publishedBox']
     moved = recentre(engine, state)
     model, data = build(engine)
+    persistent = 'persistence' in state
+    transfer = persistence_transfer(engine, state, data) if persistent else None
     rows = data['rows']
     for hand, hold in list(engine.state['holds'].items()):
         if 'target' in hold:
@@ -1062,8 +1867,14 @@ def tick(engine, dt, *, active_hand=None):
                    'retainedVolumeMm3': float(data['volumes'].sum() * engine.scene.voxel_mm3),
                    'recentre': moved, 'originIndex': list(state['originIndex']),
                    'elasticEnergyNmm': 0., 'maxNeighborDisplacementRatio': 0., 'acceptedIncrementFraction': 1.}
+    if 'fracture' in data:
+        tick_report['fracture'] = dict(data['fracture'])
     if not len(model.elements):
-        _publish(engine, state, model, data, old, z, previous_box)
+        if persistent:
+            _publish_persistent(engine, state, model, data, old, z)
+            tick_report['persistence'] = _persistence_report(engine, state, transfer)
+        else:
+            _publish(engine, state, model, data, old, z, previous_box)
         state['lastTick'] = {**tick_report, 'iterations': 0, 'relativeResidual': 0.}
         return
     rot = model.rotations(old)
@@ -1084,6 +1895,10 @@ def tick(engine, dt, *, active_hand=None):
     if springs.any():
         host_extra = host_extra + sparse.kron(mapping.T @ mapping.multiply(springs[:, None]), np.eye(3), format='csr')
     load = (mapping.T @ force).ravel()
+    if persistent:
+        anchor = robin_anchor(engine, data)
+        if anchor is not None:
+            load = load + (robin[:, None] * anchor).ravel()
     host = seam.HostView(engine.scene, model, data, old, dt, data['elementFraction'])
     host.element_rotation = rot
     blocks = seam.gather(engine, host)
@@ -1146,7 +1961,11 @@ def tick(engine, dt, *, active_hand=None):
                     raise ValueError('TISSUE_MECHANICS_ADMISSION_DID_NOT_TERMINATE')
     u = solution[:n3]
     memory = update_memory(model, z, u, rot, gammas)
-    source_displacement = _publish(engine, state, model, data, u, memory, previous_box)
+    if persistent:
+        source_displacement = _publish_persistent(engine, state, model, data, u, memory)
+        tick_report['persistence'] = _persistence_report(engine, state, transfer)
+    else:
+        source_displacement = _publish(engine, state, model, data, u, memory, previous_box)
     seam.commit(engine, host, blocks, ties, solution, n3,
                 np.concatenate([np.repeat(stopped_nodes, 3), aux_fixed]))
     rotations = model.rotations(u)
