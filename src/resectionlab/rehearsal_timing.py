@@ -20,6 +20,77 @@ _SNAPSHOT_RESULTS = {tuple: 'nativeDisplacementSnapshotResult', type(None): 'nat
                      type(NotImplemented): 'nativeDisplacementSnapshotUnavailable'}
 _active_timing = ContextVar('rehearsal_timing', default=None)
 
+# Live-tick stages (``RehearsalTimingMonitor(live=True)``): (stage, module, attribute path). Durations are inclusive
+# and nest (``engineStep`` holds ``worldTick``, which holds ``hex8Tick`` ...). A name missing from its module (another
+# owner renamed it) is skipped, never an error. Only code objects listed here are observed (sys.monitoring local
+# events), so the cost is two callbacks per call of a listed function and nothing elsewhere.
+LIVE_STAGES = (
+    ('bridgeExecute', 'desktop_bridge', 'BridgeSession.execute'),
+    ('bridgeDispatch', 'surgical_bridge', '_dispatch'),
+    ('liveTransaction', 'surgical_bridge', 'live_transaction_step'),
+    ('engineFork', 'surgical_engine', 'SurgicalEngine.fork'),
+    ('transitionClone', 'surgical_engine', 'SurgicalEngine._transition_clone'),
+    ('engineStepDetached', 'surgical_engine', 'SurgicalEngine.step_detached'),
+    ('prepareStep', 'surgical_engine', 'SurgicalEngine._prepare_step'),
+    ('procedureRejection', 'surgical_procedure_policy', 'procedure_action_rejection'),
+    ('validate', 'surgical_engine', 'SurgicalEngine._validate'),
+    ('execute', 'surgical_engine', 'SurgicalEngine._execute'),
+    ('freeFlight', 'surgical_world_clock', '_free_flight'),
+    ('narrowSubstep', 'surgical_engine', 'SurgicalEngine._physical_substep'),
+    ('touched', 'surgical_engine', 'SurgicalEngine.touched'),
+    ('touchedMany', 'surgical_engine', 'SurgicalEngine.touched_many'),
+    ('keyedOccupancy', 'surgical_engine', 'SurgicalEngine._keyed_occupancy'),
+    ('rollbackCheckpoint', 'surgical_rollback_journal', 'Journal.before'),
+    ('worldTick', 'surgical_world_clock', 'world_tick'),
+    ('brainShift', 'surgical_brain_shift', 'advance'),
+    ('hex8v3Tick', 'surgical_tissue_mechanics_v3', 'tick'),
+    ('hex8Tick', 'surgical_tissue_mechanics_v4', 'tick'),
+    ('hex8Build', 'surgical_tissue_mechanics_v4', 'build'),
+    ('hex8Solve', 'surgical_tissue_mechanics_v4', 'CoupledSolver.solve'),
+    ('hex8Publish', 'surgical_tissue_mechanics_v4', '_publish'),
+    ('hex8StrainInjury', 'surgical_tissue_mechanics_v4', '_strain_consequences'),
+    ('passiveContactPairs', 'surgical_passive_contact', 'constraints_revision4'),
+    ('passiveContactProject', 'surgical_passive_contact', 'project_compliant'),
+    ('couplingGather', 'surgical_mechanics_coupling', 'gather'),
+    ('couplingAssemble', 'surgical_mechanics_coupling', 'assemble'),
+    ('couplingCommit', 'surgical_mechanics_coupling', 'commit'),
+    ('vesselBlock', 'surgical_embedded_vessels', 'mechanics_block'),
+    ('vesselCommit', 'surgical_embedded_vessels', 'mechanics_commit'),
+    ('membraneBlock', 'surgical_membranes', 'mechanics_block'),
+    ('membraneCommit', 'surgical_membranes', 'mechanics_commit'),
+    ('suctionAfterTick', 'surgical_suction_traction', 'after_tick'),
+    ('shaftRecheck', 'surgical_world_clock', '_shaft_recheck'),
+    ('shaftPlan', 'surgical_world_clock', '_shaft_plan'),
+    ('vascularTick', 'surgical_vessels_v2', 'tick'),
+    ('fluidFields', 'surgical_effects', 'tick_fields'),
+    ('fluidHydrostatic', 'surgical_fluid_hydrostatic', 'tick'),
+    ('injuryAdmit', 'surgical_injury', 'admit'),
+    ('postChecks', 'surgical_world_clock', '_post_checks'),
+    ('finalizeAction', 'surgical_effects', 'finalize_action'),
+    ('copyEngineData', 'surgical_engine', '_copy_engine_data'),
+    ('metadataProof', 'surgical_scene', 'SurgicalScene._metadata_proof'),
+    ('requireCacheSource', 'surgical_scene', 'SurgicalScene.require_cache_source'),
+    ('quietReply', 'surgical_bridge', 'QuietStep.reply'),
+    ('buildView', 'surgical_view_delta', 'build_view'),
+    ('displayFields', 'surgical_bridge', '_with_display_fields'),
+    ('posePayload', 'surgical_state_stream', 'pose_payload'),
+)
+_LIVE_STAGE_NAMES = frozenset(name for name, _, _ in LIVE_STAGES)
+
+
+def _live_stage_functions():
+    import importlib
+    for stage, module, path in LIVE_STAGES:
+        try:
+            value = importlib.import_module('resectionlab.' + module)
+            for part in path.split('.'):
+                value = getattr(value, part)
+        except (ImportError, AttributeError):
+            continue
+        value = getattr(value, 'fget', value)
+        if hasattr(value, '__code__'):
+            yield stage, value
+
 
 def _text(value):
     return value if type(value) is str and len(value) <= 128 else None
@@ -57,7 +128,7 @@ class RequestTiming:
     def for_operation(cls, request_id, operation, args):
         if operation == 'surgicalRehearsal':
             command = _text(args.get('command', 'inspect'))
-        elif operation in {'saveCase', 'loadCase', 'anatomySavePackage', 'anatomyOpen'}:
+        elif operation in {'saveCase', 'loadCase', 'anatomySavePackage', 'anatomyOpen', 'surgicalLiveLoop'}:
             command = operation
         else:
             return None
@@ -126,6 +197,12 @@ class RequestTiming:
         except (ValueError, TypeError):
             encoded = json.dumps({'schema': SCHEMA, 'process': 'python',
                                   'requestId': self.identity['requestId'], 'invalidDiagnostics': True})
+        if len(encoded) > _MAX_LINE_CHARACTERS and any(name in _LIVE_STAGE_NAMES for name in self.durations):
+            # The live-tick split does not fit the sidecar's line budget: keep the request-level stages.
+            row = {**row, 'durationsNs': {k: v for k, v in self.durations.items() if k not in _LIVE_STAGE_NAMES},
+                   'calls': {k: v for k, v in self.calls.items() if k not in _LIVE_STAGE_NAMES}, 'liveStagesOmitted': True}
+            encoded = json.dumps({key: value for key, value in row.items() if value is not None},
+                                 separators=(',', ':'), allow_nan=False)
         if len(encoded) > _MAX_LINE_CHARACTERS:
             encoded = json.dumps({'schema': SCHEMA, 'process': 'python',
                                   'requestId': self.identity['requestId'], 'overflow': True})
@@ -140,7 +217,7 @@ class RequestTiming:
 class RehearsalTimingMonitor:
     """Observe selected function bodies without wrapping native-guarded methods."""
 
-    def __init__(self):
+    def __init__(self, *, live=False):
         from .core import semantic_digest
         from .desktop_bridge import _require_json_budget
         from .surgical_engine import SurgicalEngine, _displacement_snapshot
@@ -166,6 +243,10 @@ class RehearsalTimingMonitor:
                 ('jsonBudget', _require_json_budget),
             ) if function is not None
         }
+        if live:
+            # The live-tick split (LIVE_STAGES); a code object already observed keeps its first stage name.
+            for stage, function in _live_stage_functions():
+                self.stages.setdefault(function.__code__, stage)
         self.monitor = sys.monitoring
         self.tool = next((tool for tool in (3, self.monitor.PROFILER_ID) if self.monitor.get_tool(tool) is None), None)
         if self.tool is None:

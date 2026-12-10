@@ -1563,6 +1563,53 @@ class SurgicalEngine:
         return {**result, 'metrics': self.metrics(),
                 **({'passiveContact': passive_contact} if passive_contact is not None else {})}
 
+    def step_detached(self, action, *, check=None, before_state_id=None):
+        """``fork().step(action)`` without the fork's state copy: the committed successor, this engine untouched.
+
+        The bridge's live step forked the cached engine (a whole state copy) only so that the cached engine
+        stays untouched if anything after the step fails, and ``step`` then copied the fork's state again
+        for its transaction candidate. Here the transaction runs on a shallow shell of this engine, which
+        shares this engine's state as the fork's copy would have held it: up to the candidate's copy,
+        ``_prepare_step`` only reads the state (the candidate is the one copy). The successor is the shell
+        updated with the candidate, exactly as ``step`` updates the fork. ``before_state_id`` is this exact
+        state's identity (the bridge's sole-writer id), as ``_step_base_state_id`` hands it to ``step``.
+
+        Returns ``(successor, outcome)``; ``successor`` is None for a refusal (the outcome is then ``step``'s,
+        with this state's metrics). An accepted outcome carries no ``'metrics'``: they are the successor's
+        ``metrics()``, which ``step`` computes at once and the caller may compute when it needs them
+        (``committed_outcome``). Returns NotImplemented where only ``step`` applies (a subclass step, a
+        resident native engine, a verified-cache writer). ``RESECTIONLAB_REFERENCE_PATHS=live-transaction``
+        keeps the bridge on fork and step.
+        """
+        if (type(self).step is not SurgicalEngine.step or type(self)._prepare_step is not SurgicalEngine._prepare_step
+                or self.__dict__.get('_resident') is not None or '_verified_writer' in self.__dict__
+                or '_step_base_state_id' in self.__dict__):
+            return NotImplemented
+        from .surgical_scene import metadata_scope
+        shell = copy.copy(self)
+        with native_backend.action_scope(), metadata_scope(), (
+                _ledger_digest_scope() if before_state_id is not None else contextlib.nullcontext()):
+            check = _scene_bounded_check(check)
+            candidate, result = (shell._prepare_step(action, check=check) if before_state_id is None else
+                                 shell._prepare_step(action, check=check, _before_state_id=before_state_id))
+        if candidate is None:
+            return None, result
+        passive_contact = candidate.__dict__.pop('_accepted_passive_contact', None)
+        if candidate.__dict__.get('_resident') is not None:
+            for name in ('state', 'actions', 'history'):
+                shell.__dict__.pop(name, None)
+        shell.__dict__.update(candidate.__dict__)
+        return shell, {**result, **({'passiveContact': passive_contact} if passive_contact is not None else {})}
+
+    @staticmethod
+    def committed_outcome(engine, outcome):
+        """The outcome ``step`` returns for a ``step_detached`` successor: ``'metrics'`` in ``step``'s key order."""
+        if outcome.get('status') == 'rejected' or 'metrics' in outcome:
+            return outcome
+        passive = {'passiveContact': outcome['passiveContact']} if 'passiveContact' in outcome else {}
+        return {**{key: value for key, value in outcome.items() if key != 'passiveContact'},
+                'metrics': engine.metrics(), **passive}
+
     def _prepare_step(self, action, *, check=None, _before_state_id=None):
         """Evaluate one transaction without publishing its detached candidate.
 

@@ -2777,6 +2777,48 @@ The view build runs on the simulation thread between ticks. An input that arrive
 - metadata proofs, state id and request setup proved once per held control or made incremental;
 - the view build moved out of the simulating process, or replaced by dirty-region fields produced by the tick itself. The GIL rules out a thread for this.
 
+#### Live tick stage profile and the live transaction (December 10)
+
+`scripts/live_tick_profile.py PACKAGE --out R.json [--config C.json] [--quanta N] [--seed S] [--compare OTHER.json]`
+drives `LiveLoop` in-process on a saved package. It uses a seeded script of held controls (advance, hold and apply,
+reverse, lateral sweep, apply, release), a real FIELD/POSE stream with acknowledgement and the live stage timers
+(`rehearsal_timing.LIVE_STAGES`). The timers cost under 0.15 % of a quantum and write no state; timed and untimed
+runs give the same ids. `--compare` exits 1 if any per-quantum state id differs. The sidecar's `--rehearsal-timing`
+now also times `surgicalLiveLoop`.
+
+After the first ordinary quantum of a held control the loop admits a `surgical_bridge.LiveTransaction`. Later quanta
+check identity (case entry, frozen archive, cached engine, sole-writer state id, pending commit) and step with
+`SurgicalEngine.step_detached`, which makes one state copy where fork and step made two. Outcome metrics are computed
+when a state is shown or at the end of the loop. One scene-metadata scope spans the loop, and
+`surgical_scene.metadata_checkpoint` gives each quantum and each shown state the proof an action's scope ends with,
+so a scene edited during the loop still fails before the next state is published. Refusals, grips, full cases, study
+replays, task domains and planar-blade scenes take the ordinary request.
+`RESECTIONLAB_REFERENCE_PATHS=live-transaction,live-metadata-chain` selects the previous paths.
+
+Measured on this Mac (M2 Pro, 16 GiB, other agents running) with 160 one-tick quanta, seed 1, from the registered
+CTRL_1277 CUSA standoff checkpoint. "Integrated" declares Hex8 revision 4, embedded vessels, membranes and the
+pia-clipped removal field on that state. All 160 per-quantum state ids are equal before and after and between the
+new and the reference selection, and `engine_segment_bench` workloads B and D exit 0.
+
+| Arm | Fixed overhead per quantum (ms) | Ticks per wall second | Quantum median / p95 (ms) |
+| --- | ---: | ---: | ---: |
+| Checkpoint laws, before | 17.14 | 7.12 | 73.8 / 107.4 |
+| Checkpoint laws, after | 9.33 | 7.26 | 70.3 / 100.6 |
+| Integrated, before | 13.03 | 4.70 | 68.9 / 97.1 |
+| Integrated, after | 6.16 | 4.77 | 65.1 / 99.6 |
+
+The fixed overhead that remains is the canonical state id (2.4–4.8 ms), one state copy (1.3–1.8 ms) and one metadata
+proof per quantum and per shown state (1.35 ms each). The gate of 40 ticks per wall second is unmet and is set by
+physics and view building, not by this overhead. Per world tick in the integrated arm, with the tissue at rest
+(0 Newton iterations): the Hex8 revision 4 tick takes 47 ms, of which the membrane block is 26 ms and the coupling
+assembly 11 ms; the narrow contact substep takes 35 ms on the quanta that have one and free flight 21 ms on the
+others. A shown state costs 138 ms of view building on the tick thread (58 ms under the checkpoint laws). This arm
+does not load the tissue, so it understates a late cut.
+
+Checks: `tests/test_surgical_live_transaction.py` (ids, history, timeline, shown replies and outcome key order
+against the reference at quanta of 0.025 s and 0.05 s, skipped shown states, `step_detached` against fork and step,
+a scene edit during the loop, proof counts) and `tests/test_live_tick_profile.py`.
+
 ### EDEN1277 operative material queries on November 28
 
 Opening moves the scalp, bone flap and dura. The CUSA and suction need to

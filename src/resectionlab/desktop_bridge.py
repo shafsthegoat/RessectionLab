@@ -2245,6 +2245,9 @@ class BridgeRuntime:
                     self.emit({"id": request.request_id, "event": "live", "live": payload})
 
         writer = self.stream if args.get("stateStream") is True else None
+        timing = request.rehearsal_timing
+        if timing is not None:
+            timing.add('queue', time.monotonic_ns() - timing.queued_ns)
 
         def emit_binary(kind: int, job) -> None:
             # Never blocks the simulation: the writer thread encodes and writes (surgical_state_stream).
@@ -2255,8 +2258,21 @@ class BridgeRuntime:
         try:
             if request.cancelled.is_set():
                 raise BridgeError("CANCELLED", "Operation was cancelled")
-            summary = loop.run(self.session, args, lambda index: _Request(f"{request.request_id}:{index}"), emit_live,
-                               **({"emit_binary": emit_binary} if writer is not None else {}))
+            run_kwargs = {"emit_binary": emit_binary} if writer is not None else {}
+            if timing is None:
+                summary = loop.run(self.session, args, lambda index: _Request(f"{request.request_id}:{index}"), emit_live,
+                                   **run_kwargs)
+            else:
+                # The live-tick stage split (rehearsal_timing.LIVE_STAGES): totals on the timing line, and the
+                # per-quantum and per-shown-state split in the summary rows (``stagesMs``).
+                loop.stage_sampler = lambda: timing.durations
+                with self._rehearsal_timing.sample(timing):
+                    started_ns = time.monotonic_ns()
+                    try:
+                        summary = loop.run(self.session, args, lambda index: _Request(f"{request.request_id}:{index}"),
+                                           emit_live, **run_kwargs)
+                    finally:
+                        timing.add('dispatch', time.monotonic_ns() - started_ns)
             if writer is not None:
                 # The terminal result follows every frame of this loop on the other pipe.
                 writer.flush()
@@ -2275,6 +2291,8 @@ class BridgeRuntime:
             else:
                 self._terminal(request, "error", error={"code": getattr(exc, "code", "OPERATION_FAILED"), "message": str(exc)})
         finally:
+            if timing is not None:
+                timing.write(sys.stderr)
             self.session.prune_transfers()
             with self._lock:
                 if self._live_loop is loop:
@@ -2419,7 +2437,7 @@ def main() -> int:
             # ensure_ascii is the wire encoder default, so each character is one byte.
             timing.record_response(event, len(encoded) + 1, started_ns, serialized_ns,
                                    locked_ns, time.monotonic_ns())
-    timings = RehearsalTimingMonitor() if args.rehearsal_timing else None
+    timings = RehearsalTimingMonitor(live=True) if args.rehearsal_timing else None
     if timings is not None:
         _count_physical_updates(timings)
     runtime = None

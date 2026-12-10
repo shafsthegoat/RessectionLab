@@ -80,6 +80,34 @@ def metadata_scope_boundary():
         _reprove(scope)
 
 
+def metadata_scope_open():
+    """True inside a metadata scope (the live loop's outer scope included)."""
+    return _metadata_scope.get() is not None
+
+
+def metadata_checkpoint():
+    """The end-of-action proof of ``metadata_scope``, keeping the proofs for the checks that follow.
+
+    A live loop (surgical_live_loop) holds one metadata scope across its quanta; the engine's and the
+    bridge's own scopes nest in it and so do not prove at their exit. Before each quantum's result or
+    shown state leaves the loop, this does what the end of an action's scope does: every scene whose
+    check was answered from an earlier proof is proved again, and an edited one raises the same
+    ``Source scene changed`` error before the result is published. Unlike the end of a scope the proofs
+    are kept, so the next quantum's first check is answered from this proof instead of proving anew
+    (and is itself proved at that quantum's checkpoint). Between a checkpoint and the next quantum only
+    the loop's own code runs on this thread. Outside a scope this does nothing.
+    """
+    scope = _metadata_scope.get()
+    if not scope:
+        return
+    for scene, answered in list(scope.values()):
+        if answered[0]:
+            if not scene._metadata_proof(scene._metadata_payload()):
+                scope.clear()
+                raise ValueError(_SCENE_CHANGED)
+            answered[0] = False
+
+
 @dataclass
 class SurgicalScene:
     labels: np.ndarray

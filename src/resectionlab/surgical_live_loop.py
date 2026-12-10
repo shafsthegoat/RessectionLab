@@ -462,6 +462,10 @@ class LiveLoop:
         self._grip_release_pending = False
         self._grip_move_request = None
         self._grip_cancelled_move = None
+        # Optional live-tick stage split (rehearsal_timing.LIVE_STAGES): a callable returning the active request
+        # timing's cumulative ``{stage: ns}``. Each quantum row and shown state then carries ``stagesMs``, the
+        # stages it spent. It reads clocks only; nothing reaches the engine.
+        self.stage_sampler = None
 
     @staticmethod
     def _checked_script(script):
@@ -632,15 +636,26 @@ class LiveLoop:
         if grip_hand is not None:
             from .desktop_bridge import BridgeError, _stock_grip_move_request
         index = 0
+        sampler = self.stage_sampler
+        from . import surgical_bridge
+        transaction, last_step = None, None
+
+        def stages_since(before):
+            now = sampler()
+            return {name: round((value - before.get(name, 0)) / 1e6, 4) for name, value in now.items()
+                    if value != before.get(name, 0)}
 
         def show(final=False):
             nonlocal newest, token, skipped, shown_seq, shown_at, field_seq
             with self._cond:
                 if self._display_stop is not None:
                     return False
+            stage0 = dict(sampler()) if sampler is not None else None
             started = self.clock()
             if hasattr(newest, 'reply'):
                 reply = newest.reply(token, stream=True) if stream else newest.reply(token)
+                if chain is not None:
+                    metadata_checkpoint()
             else:
                 reply = newest
             if operator and isinstance(reply, dict) and 'outcome' in reply:
@@ -657,6 +672,8 @@ class LiveLoop:
             shown_at, shown_seq = started, newest_meta['inputSeq']
             meta = {**newest_meta, 'skippedBefore': skipped, 'buildMs': (built - started) * 1000,
                     'sentAtS': built - t0, 'delta': 'viewDelta' in reply}
+            if stage0 is not None:
+                meta['stagesMs'] = stages_since(stage0)
             shown.append(meta)
             if stream:
                 field_seq += 1
@@ -699,12 +716,14 @@ class LiveLoop:
 
         def step(index, intent, seq, action):
             nonlocal engine, state_id, final_outcome, newest, newest_meta, skipped, stepped, preempted_motion, pose_seq
+            nonlocal transaction, last_step
             step_args = {'caseHash': identity, 'command': 'step', 'expectedStateId': state_id,
                          'expectedEpisodeId': episode, 'practiceHistory': 'selected', 'viewBase': token,
                          'action': action}
             if args.get('pialPositionRanges') is True and not stream:
                 step_args['pialPositionRanges'] = True
             before, _ = _clock_state(engine)
+            stage0 = dict(sampler()) if sampler is not None else None
             started, started_epoch_ms = self.clock(), time.time() * 1000
             request = make_request(index)
             interruptible = (grip_hand is not None and action['operation'] == 'move' and action['slot'] == grip_hand
@@ -722,7 +741,17 @@ class LiveLoop:
                 self.current_request = request
             self._grip_neutral_check_ms = 0.
             try:
-                result = session.execute('surgicalRehearsal', step_args, request, lambda *unused, **kw: None)
+                result = None
+                if transaction is not None:
+                    # Admitted once (surgical_bridge.LiveTransaction); None: this quantum takes the ordinary request.
+                    result = surgical_bridge.live_transaction_step(session, transaction, step_args, request)
+                    if result is None:
+                        transaction = None
+                if result is None:
+                    result = session.execute('surgicalRehearsal', step_args, request, lambda *unused, **kw: None)
+                    if hasattr(result, 'reply') and grip_hand is None:
+                        transaction = surgical_bridge.LiveTransaction.admit(session, identity, episode)
+                last_step = result
             except Exception as error:
                 with self._cond:
                     cancelled = self._grip_cancelled_move is request
@@ -742,6 +771,9 @@ class LiveLoop:
                     self._grip_move_request = None
                     self._grip_cancelled_move = None
                     self.current_request = None
+            if chain is not None:
+                # The quantum's end-of-action scene proof, kept for the next quantum (metadata_checkpoint).
+                metadata_checkpoint()
             ended = self.clock()
             quiet = hasattr(result, 'reply')
             outcome = result.outcome if quiet else result['outcome']
@@ -792,10 +824,22 @@ class LiveLoop:
                 emit_binary(state_stream.POSE, state_stream.frame(state_stream.POSE, self.loop_id, pose_seq, index, seq,
                                                                   payload))
                 row['poseSeq'] = pose_seq
+                row['poseMs'] = (self.clock() - ended) * 1000
+            if stage0 is not None:
+                row['stagesMs'] = stages_since(stage0)
             return quiet, outcome, sim, stop
 
         if grip_hand is not None:
             session.surgical_live_grip = self
+        # One scene-metadata scope for the whole loop: each quantum and each shown state ends with the proof an
+        # action's scope ends with, and the next quantum's checks are answered from it (surgical_scene.
+        # metadata_checkpoint). RESECTIONLAB_REFERENCE_PATHS=live-metadata-chain proves per action as before.
+        chain = None
+        if not reference_paths.use_reference('live-metadata-chain'):
+            from .surgical_scene import metadata_checkpoint, metadata_scope, metadata_scope_open
+            if not metadata_scope_open():
+                chain = metadata_scope()
+                chain.__enter__()
         try:
             while True:
                 with self._cond:
@@ -927,12 +971,15 @@ class LiveLoop:
                 # Real time: the next quantum starts no earlier than its simulated start on the wall clock. While
                 # waiting, an acknowledgement shows the newest state at once; input is sampled when the quantum starts.
                 while self.real_time:
+                    waited_at = self.clock()
                     with self._cond:
                         while (self._stop is None and not (newest is not None and acknowledged())
                                and (self._steer_slot is None or self._intent is not None)
                                and (remaining := min(due, self._grip_deadline) - self.clock()) > 0):
                             self._cond.wait(remaining)
                         ready = wanted()
+                    if quanta:
+                        quanta[-1]['waitMs'] = quanta[-1].get('waitMs', 0.) + (self.clock() - waited_at) * 1000
                     if not ready:
                         break
                     show()
@@ -985,9 +1032,15 @@ class LiveLoop:
                     display_reason = 'LIVE_DISPLAY_ACK_TIMEOUT'
                 display = {'status': display_status, 'reason': display_reason, 'pending': pending,
                            'ackTimeoutSeconds': FINAL_ACK_WAIT_S}
+            if chain is not None and failure is None:
+                closing, chain = chain, None
+                closing.__exit__(None, None, None)
         except Exception as error:  # noqa: BLE001 - reported in the summary, then re-raised by the caller
             failure = error
         finally:
+            if chain is not None:
+                # Ending on a failure: the scope is left without its final proof, as an action's scope is.
+                chain.__exit__(RuntimeError, RuntimeError('live loop ended'), None)
             if stream:
                 emit_binary(state_stream.END, state_stream.frame(state_stream.END, self.loop_id, pose_seq, index, self._seq,
                                                                  b''))
@@ -998,6 +1051,9 @@ class LiveLoop:
             self.current_request = None
         if failure is not None:
             raise failure
+        if getattr(last_step, 'complete', None) is not None:
+            # The final outcome as step returns it (a transaction quantum adds its metrics when shown or here).
+            last_step.complete()
         wall = self.clock() - t0
         sim, ticks = _clock_state(engine)
         return {'schema': SCHEMA, 'loopId': self.loop_id, 'reason': reason, 'outcome': final_outcome,
