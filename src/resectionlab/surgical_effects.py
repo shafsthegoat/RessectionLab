@@ -301,6 +301,8 @@ def apply_effect(engine, key, op, cells, p, q, dt):
         if flow is not None and not flow.active: flow = None
         spatial = _spatial(engine, p, params['radiusMm'])
         budget = params['flowMm3PerSecond'] * dt
+        if effect == 'suction' and hydrostatic.container_law(state):
+            return _aperture_suction(engine, state, name, p, orientation, params, budget, spatial, flow)
         if effect == 'suction':
             amounts = {}
             for field in ('fluid', 'debris'):
@@ -398,6 +400,41 @@ def apply_effect(engine, key, op, cells, p, q, dt):
     raise ValueError('UNSUPPORTED_MECHANISM')
 
 
+def _aperture_suction(engine, state, name, p, orientation, params, budget, spatial, flow):
+    """Fluid law revision 4: liquid enters through the instrument's oriented mouth disc, not a voxel sphere.
+
+    The Frazier mouth (``frazier_suction_mouth``: inner radius, mouth centre at
+    the lumen's distal end, axis along the lumen) is the aperture; another
+    suction instrument without a declared mouth uses a disc of ``radiusMm`` at
+    the tip along its local +z. Debris is not transported by the fluid law: it
+    keeps the voxel-sphere uptake with the budget the liquid left.
+    """
+    if name == 'frazier_suction':
+        from .surgical_tool_profiles import frazier_suction_mouth
+        mouth = frazier_suction_mouth()
+        origin = p + orientation.apply(np.asarray(mouth.end, float))
+        axis = orientation.apply(np.subtract(mouth.end, mouth.start).astype(float))
+        radius = mouth.inner_radius_mm
+    else:
+        origin, axis, radius = p, orientation.apply([0., 0., 1.]), params['radiusMm']
+    taken, budget = hydrostatic.aperture_aspirate(engine, origin, axis, radius, budget, flow)
+    debris = 0.
+    for i in sorted(spatial):
+        k = str(i); take = min(budget, state['debris'].get(k, 0.))
+        if take:
+            state['debris'][k] -= take; debris += take; budget -= take
+            if flow is not None:
+                flow.record('uptake', 'debris', 'debris', i, None, take)
+            if state['debris'][k] <= 1e-12: del state['debris'][k]
+    state['fluidRemovedMm3'] += taken
+    hydrostatic.note_removal(state, taken, 'suction')
+    state['debrisMm3'] = sum(state['debris'].values())
+    if debris: state['debrisRemovedMm3'] = state.get('debrisRemovedMm3', 0.) + debris
+    return [{'kind': 'aspiration', 'fluid': taken, 'debris': debris, 'aperture': {
+        'originRasMm': [float(v) for v in origin], 'axisRas': [float(v) for v in axis / np.linalg.norm(axis)],
+        'innerRadiusMm': float(radius)}}]
+
+
 def _free_outlet(engine, cell):
     """An outlet may wet its own free cell or an immediately adjacent free cell."""
     occupancy = engine.occupancy()
@@ -420,7 +457,15 @@ def tick_fields(engine, dt):
         # Opt-in cut-vessel and tumour-bed bleeding enters the same inventory
         # before overflow and gravity relaxation below.
         from .surgical_vessel_bleeding import tick as bleed
-        bleed(engine, dt)
+        if hydrostatic_law and hydrostatic.container_law(engine.state):
+            # Fluid law revision 4 books vessel-bleeding inflow as its own kind (ooze), apart from
+            # wounds, graph ports and declared sources below.
+            law = engine.state[hydrostatic.FIELD]
+            held_blood, law['inflow']['blood'] = law['inflow']['blood'], {}
+            bleed(engine, dt)
+            hydrostatic.reclassify_inflow(engine.state, held_blood, 'ooze')
+        else:
+            bleed(engine, dt)
     flow = getattr(engine, '_flow_display_trace', None)
     if flow is not None and not flow.active: flow = None
     for source in engine.state['sources']:

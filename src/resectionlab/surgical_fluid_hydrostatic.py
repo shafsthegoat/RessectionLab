@@ -75,6 +75,8 @@ from . import reference_paths, surgical_fluid_transient as transient
 
 REVISION = 2
 TRANSIENT_REVISION = 3
+# Fluid law revision 4 (surgical_fluid_container): the container is the open space of the material field.
+CONTAINER_REVISION = 4
 FIELD = 'fluidLawV2'
 QUANTUM_BITS = 20
 SCALE = float(1 << QUANTUM_BITS)
@@ -86,6 +88,11 @@ DESCENT_LIMIT = 4096
 FLOOD_LIMIT = 400_000
 EPS = 1e-9
 INFLOW_KINDS = ('blood', 'irrigant')
+# Revision 4 books vessel-bleeding (vesselBleedingV1) inflow apart from wounds, ports and declared sources.
+INFLOW_KINDS_4 = ('blood', 'ooze', 'irrigant')
+DIAGNOSTICS_KEPT = 16
+LEDGER_IN_4 = ('woundQ', 'oozeQ', 'irrigationQ', 'cusaIrrigationQ', 'roundingQ', 'unattributedQ')
+LEDGER_OUT_4 = ('suctionQ', 'cusaAspirationQ', 'spilledQ', 'displacedQ', 'roundingQ', 'unattributedQ')
 
 _flood_cache = OrderedDict()   # module-level, lowercase: (scene id, key) -> flood
 _counters = {'ticks': 0, 'floods': 0, 'floodHits': 0}
@@ -99,9 +106,17 @@ def enabled(engine):
     return FIELD in engine.state
 
 
+def container_law(state):
+    """True when the declared law is revision 4 (container = open space of the material field)."""
+    law = state.get(FIELD)
+    return law is not None and law.get('containerRevision') == CONTAINER_REVISION
+
+
 def descriptor(engine=None):
     law = engine.state.get(FIELD) if engine is not None else None
     version = law.get('transportRevision', REVISION) if law else REVISION
+    if law and law.get('containerRevision') == CONTAINER_REVISION:
+        version = CONTAINER_REVISION
     result = {'revision': version, 'quantumMm3': 2. ** -QUANTUM_BITS,
             'settlingTimeSeconds': law['settlingTimeSeconds'] if law else SETTLING_TIME_SECONDS,
             'law': 'per-body hydrostatic fill-and-spill equilibrium with first-order settling',
@@ -115,6 +130,12 @@ def descriptor(engine=None):
         result['transportSpeedMmPerSecond'] = law['transportSpeedMmPerSecond']
         result['outletModel'] = law['outletModel']
         result['notModelled'][3] = 'resolved flow resistance and fluid momentum'
+    if version == CONTAINER_REVISION:
+        result['law'] = ('per-body hydrostatic fill-and-spill in the open space of the material field '
+                         '(sub-sample capacity) with first-order settling')
+        result['container'] = 'open (non-material) sub-samples connected to the liquid; see surgical_fluid_container'
+        result['apertureReachBoreRadii'] = law['apertureReachBoreRadii']
+        result['ledgerKinds'] = {'in': list(LEDGER_IN_4), 'out': list(LEDGER_OUT_4)}
     return result
 
 
@@ -160,12 +181,47 @@ def configure(engine, revision=REVISION):
                    'unattributedInQ': 0, 'removedQ': 0, 'removedBloodQ': 0, 'spilledQ': 0,
                    'spilledBloodQ': 0, 'displacedOutQ': 0, 'displacedOutBloodQ': 0},
         'quantizationResidualMm3': float(residual)}
+    if revision == CONTAINER_REVISION:
+        from . import surgical_fluid_container as container
+        state[FIELD]['inflow']['ooze'] = {}
+        state[FIELD].update(
+            containerRevision=CONTAINER_REVISION, apertureReachBoreRadii=container.APERTURE_REACH_BORE_RADII,
+            ledgerV4={'initialQ': total, 'in': {kind: 0 for kind in LEDGER_IN_4},
+                      'out': {kind: 0 for kind in LEDGER_OUT_4}},
+            instrumentCounters=_instrument_counters(state), noted={'suctionMm3': 0.},
+            conservation={'checkedTicks': 0, 'violations': 0, 'roundingToleranceQ': 0},
+            diagnostics=[], diagnosticCount=0)
     if revision == TRANSIENT_REVISION:
         state[FIELD].update(transportRevision=revision, transportSpeedMmPerSecond=transient.SPEED_MM_PER_SECOND,
                             transportTimeCarrySeconds=0.,
                             outletModel='source-label-exterior-collar' if transient.prepare(engine) is not None else 'grid-border')
     return {'kind': 'fluid_law_enabled', 'revision': revision, 'adoptedMm3': total / SCALE,
             'adoptedBloodShare': share, 'settlingTimeSeconds': SETTLING_TIME_SECONDS}
+
+
+def _instrument_counters(state):
+    cusa = state.get('cusaV4') if isinstance(state.get('cusaV4'), dict) else {}
+    return {'fluidRemovedMm3': float(state.get('fluidRemovedMm3', 0.)),
+            'cusaFluidAspiratedMm3': float(cusa.get('fluidAspiratedMm3', 0.)),
+            'cusaIrrigationDepositedMm3': float(cusa.get('irrigationAddedMm3', 0.)) - float(cusa.get('irrigationEscapedMm3', 0.))}
+
+
+def note_removal(state, amount, kind='suction'):
+    """Revision 4: an instrument that took liquid from ``fluid`` notes it (only ``suction`` is noted by kind)."""
+    law = state.get(FIELD)
+    if law is None or law.get('containerRevision') != CONTAINER_REVISION or not amount > 0.:
+        return
+    law['noted'][kind + 'Mm3'] = law['noted'].get(kind + 'Mm3', 0.) + float(amount)
+
+
+def reclassify_inflow(state, held_blood, kind='ooze'):
+    """Revision 4: blood noted since ``held_blood`` was swapped out is booked as ``kind``; restores the blood rows."""
+    law = state[FIELD]
+    fresh = law['inflow']['blood']
+    row = law['inflow'][kind]
+    for key, amount in fresh.items():
+        row[key] = row.get(key, 0.) + amount
+    law['inflow']['blood'] = held_blood
 
 
 def note_inflow(state, cell, amount, kind):
@@ -210,6 +266,81 @@ def aspirate(engine, mouth, budget, flow=None):
                     flow.record('uptake', 'fluid', 'mixed', cell, None, take)
                 if fluid[k] <= 1e-12:
                     del fluid[k]
+    return taken, budget
+
+
+def _draw_down(engine, body, budget, flow, geo):
+    """Take up to ``budget`` from one body, highest liquid first (the free surface falls level)."""
+    fluid = engine.state['fluid']
+    cells = np.asarray(body['cells'], dtype=np.int64)
+    z = geo.heights(cells)
+    taken = 0.
+    for cell in cells[np.lexsort((cells, -z))].tolist():
+        if budget <= 0.:
+            break
+        k = str(cell)
+        take = min(budget, fluid.get(k, 0.))
+        if take:
+            fluid[k] -= take; taken += take; budget -= take
+            if flow is not None:
+                flow.record('uptake', 'fluid', 'mixed', cell, None, take)
+            if fluid[k] <= 1e-12:
+                del fluid[k]
+    return taken, budget
+
+
+def aperture_aspirate(engine, origin, axis, radius, budget, flow=None, reach=None):
+    """Revision 4 suction through an oriented mouth disc: (taken, remaining budget).
+
+    The capture region is the cylinder ``r <= radius`` about ``axis`` from the
+    mouth centre ``origin``, ``0 <= z <= reach`` ahead of the mouth (``reach``
+    defaults to the declared ``apertureReachBoreRadii`` bore radii). Liquid is
+    captured only when a point of that region lies in a body's liquid (below its
+    level, in a cell of the body) or in a fresh deposit not yet in any body
+    (below that cell's own fill from its bottom); a captured body is drawn down
+    from its highest liquid, a fresh deposit cell is emptied first. Nothing
+    beside the region is taken. The suction notes nothing here: the caller
+    books the total with ``note_removal``.
+    """
+    from . import surgical_fluid_container as container
+    law = engine.state[FIELD]
+    if reach is None:
+        reach = law['apertureReachBoreRadii'] * float(radius)
+    geo = geometry(engine)
+    points = container.capture_samples(origin, axis, float(radius), float(reach))
+    lookup = container.ContainerLookup(engine, engine.occupancy(), object_cells(engine), geo, law['capacityQ'])
+    fluid = engine.state['fluid']
+    taken = 0.
+    # Fresh deposits outside every body: the cell's own fill from its bottom.
+    scene = engine.scene
+    index = np.rint(points @ scene.inverse[:3, :3].T + scene.inverse[:3, 3]).astype(np.int64)
+    inside = np.all((index >= 0) & (index < np.asarray(scene.shape)), axis=1)
+    cells = np.ravel_multi_index(index[inside].T, scene.shape) if inside.any() else np.zeros(0, np.int64)
+    heights = points[inside] @ geo.up
+    in_body = set(c for b in law['bodies'] for c in b['cells'])
+    loose = sorted({int(c) for c in cells.tolist() if str(int(c)) in fluid and int(c) not in in_body})
+    if loose:
+        caps = lookup.capacities(np.asarray(loose, dtype=np.int64))
+        for c, cap in zip(loose, caps.tolist()):
+            if budget <= 0.:
+                break
+            fill = min(1., fluid[str(c)] * SCALE / max(cap, 1))
+            surface = geo.height(c) + (fill - .5) * geo.thickness
+            if not np.any(heights[cells == c] <= surface + 1e-9):
+                continue
+            take = min(budget, fluid[str(c)])
+            fluid[str(c)] -= take; taken += take; budget -= take
+            if flow is not None:
+                flow.record('uptake', 'fluid', 'mixed', c, None, take)
+            if fluid[str(c)] <= 1e-12:
+                del fluid[str(c)]
+    hit = container.wet_bodies(engine, law, geo, points, lookup.capacities)
+    for body in law['bodies']:
+        if budget <= 0.:
+            break
+        if body['id'] in hit:
+            t, budget = _draw_down(engine, body, budget, flow, geo)
+            taken += t
     return taken, budget
 
 
@@ -259,6 +390,7 @@ class Geometry:
         self.zj = np.arange(Y, dtype=np.float64) * hy
         self.zk = np.arange(Z, dtype=np.float64) * hz
         self.thickness = abs(hx) + abs(hy) + abs(hz)
+        self.axis_heights = (hx, hy, hz)
         self.key = (tuple(up.tolist()), self.shape, tuple(affine.ravel().tolist()))
         # Python lists for the scalar form: the same binary64 sums in the same order.
         self._zi, self._zj, self._zk = self.zi.tolist(), self.zj.tolist(), self.zk.tolist()
@@ -382,10 +514,11 @@ class FreeLookup:
 
 class Flood:
     """Priority flood of one basin: cells in pop order, heights and entry levels."""
-    __slots__ = ('seed', 'cells', 'z', 'theta', 'end', 'end_level', 'needs', 'inspected', 'inspected_free', 'valid_for', 'escape_path')
+    __slots__ = ('seed', 'cells', 'z', 'theta', 'end', 'end_level', 'needs', 'inspected', 'inspected_free', 'valid_for',
+                 'escape_path', 'elements')
 
 
-def _descend(geo, cell, free_at, exterior=None):
+def _descend(geo, cell, free_at, exterior=None, link=None):
     """Steepest descent through free cells from ``cell``: (local minimum, ran off the grid border)."""
     X, Y, Z = geo.shape
     sx, sy = Y * Z, Z
@@ -402,7 +535,9 @@ def _descend(geo, cell, free_at, exterior=None):
             h = height(n)
             # Lower, or level within EPS and a smaller cell: a flat drains to one point.
             if (h < z - EPS or (h <= z + EPS and n < cell)) and free_at(n) and (best is None or (h, n) < best):
-                best = (h, n)
+                # Revision 4: the shared face must be open on both sides (sub-sample face masks).
+                if link is None or link(cell, n):
+                    best = (h, n)
         if best is None:
             return cell, False
         z, cell = best
@@ -413,7 +548,7 @@ def _flood_target(need_q, capacity_q):
     return int((int(need_q // capacity_q) + 1) * 1.25) + 64
 
 
-def _flood(geo, seed, need_q, capacity_q, free_at, local=False, exterior=None):
+def _flood(geo, seed, need_q, capacity_q, free_at, local=False, exterior=None, link=None):
     """Flood from ``seed`` until the popped cells can hold ``need_q`` (or an outlet stops it)."""
     X, Y, Z = geo.shape
     sx, sy = Y * Z, Z
@@ -443,7 +578,7 @@ def _flood(geo, seed, need_q, capacity_q, free_at, local=False, exterior=None):
             running = zc
         elif zc < running - EPS and running not in checked:
             checked.add(running)
-            _, off = _descend(geo, c, free_at, exterior)
+            _, off = _descend(geo, c, free_at, exterior, link)
             if off:
                 if local:
                     flood.escape_path = transient.downhill(geo, exterior, c, free_at, EPS, DESCENT_LIMIT)
@@ -458,8 +593,13 @@ def _flood(geo, seed, need_q, capacity_q, free_at, local=False, exterior=None):
         cells.append(c); zs.append(zc); thetas.append(running - half)
         for n in (c - sx, c + sx, c - sy, c + sy, c - 1, c + 1):
             if n not in seen:
-                seen.add(n)
-                if free_at(n):
+                if link is None:
+                    seen.add(n)
+                    if free_at(n):
+                        heapq.heappush(heap, (height(n), n))
+                elif free_at(n) and link(c, n):
+                    # Revision 4: entered only through an open face; a closed face leaves n reachable from another.
+                    seen.add(n)
                     heapq.heappush(heap, (height(n), n))
     else:
         flood.end = 'valid'; flood.end_level = math.inf if len(cells) < target else running - half
@@ -631,13 +771,19 @@ def solve(flood, volume_q, geo, capacity_q):
     return flood.cells[:b][keep], q[keep], 0, h, None
 
 
-def _flood_for(engine, geo, lookup, seed, need_q, capacity_q, local=False, exterior=None):
+def _flood_for(engine, geo, lookup, seed, need_q, capacity_q, local=False, exterior=None, container=False):
     """The cached flood from ``seed`` if every cell it inspected is still as free as it was, else a new one."""
     key = (engine.scene.identity, geo.key, seed, TRANSIENT_REVISION) if local else (engine.scene.identity, geo.key, seed)
+    if container:
+        # Revision 4 floods read the container (partial cells are free); never shared with revisions 2 and 3.
+        key = key + (CONTAINER_REVISION,)
     found = _flood_cache.get(key)
     if found is not None:
         _flood_cache.move_to_end(key)
-        if found.valid_for != lookup.key:
+        if container and found.valid_for != lookup.key:
+            # Revision 4: face links depend on sub-sample masks, not only on free status: rebuild.
+            found.valid_for = None
+        elif found.valid_for != lookup.key:
             if np.array_equal(lookup.many(found.inspected), found.inspected_free):
                 found.valid_for = lookup.key
             else:
@@ -652,12 +798,13 @@ def _flood_for(engine, geo, lookup, seed, need_q, capacity_q, local=False, exter
     need = max(need_q, found.needs * 2 if grow else 0)
     from . import surgical_world_state as world_state
     kernel = None
-    if (not local and world_state.active(engine) and not reference_paths.use_reference(world_state.NATIVE)
+    if (not local and not container and world_state.active(engine) and not reference_paths.use_reference(world_state.NATIVE)
             and not reference_paths.use_reference('fields') and not reference_paths.use_reference(world_state.PRIORITY_FLOOD)):
         kernel = getattr(world_state.native_module(), 'priority_flood', None)
     if kernel is None:
         trace = [seed]
-        flood = _flood(geo, seed, need, capacity_q, lookup.scalar(trace), local, exterior)
+        flood = _flood(geo, seed, need, capacity_q, lookup.scalar(trace), local, exterior,
+                       lookup.link if container else None)
         flood.inspected = np.unique(np.asarray(trace, dtype=np.int64))
     else:
         flood = Flood()
@@ -741,7 +888,10 @@ def tick(engine, dt):
     fluid = state['fluid']
     _counters['ticks'] += 1
     law['ticks'] += 1
+    container = law.get('containerRevision') == CONTAINER_REVISION
     if not fluid and not law['bodies'] and not any(law['inflow'].values()):
+        if container:
+            _book_v4(state, law, 0, 0, 0, 0)
         state['debrisMm3'] = sum(state['debris'].values())
         return
 
@@ -768,7 +918,7 @@ def tick(engine, dt):
     blood_cells = np.asarray(sorted(map(int, law['inflow']['blood'])), dtype=np.int64)
     local_blood = {int(c): int(round(v * SCALE)) for c, v in law['inflow']['blood'].items()} \
         if law.get('transportRevision') == TRANSIENT_REVISION else None
-    for kind in INFLOW_KINDS:
+    for kind in (INFLOW_KINDS_4 if container else INFLOW_KINDS):
         rows = law['inflow'][kind]
         per = np.zeros(n_origin, dtype=np.int64)
         if rows:
@@ -780,12 +930,17 @@ def tick(engine, dt):
             law['inflow'][kind] = {}
         inflow[kind] = per
     blood_after = [0] * n_origin
+    losses = gains = 0
     for o in range(n_origin):
         old_v = int(bodies[o]['volumeQ']) if o < len(bodies) else 0
         old_b = int(bodies[o]['bloodQ']) if o < len(bodies) else 0
         in_b, in_i = int(inflow['blood'][o]), int(inflow['irrigant'][o])
+        if container:
+            in_b += int(inflow['ooze'][o])
         available = old_v + in_b + in_i
         removal = available - int(current[o])
+        if container:
+            losses += max(removal, 0); gains += max(-removal, 0)
         if removal < 0:
             ledger['unattributedInQ'] += -removal
             available += -removal
@@ -796,8 +951,16 @@ def tick(engine, dt):
         ledger['bloodInQ'] += in_b; ledger['irrigantInQ'] += in_i
         ledger['removedQ'] += removal; ledger['removedBloodQ'] += removed_blood
 
+    if container:
+        ins = {'woundQ': int(inflow['blood'].sum()), 'oozeQ': int(inflow['ooze'].sum()),
+               'irrigationQ': int(inflow['irrigant'].sum())}
+        _book_v4(state, law, losses, gains, len(cells), ins)
     # 2. Liquid in cells that are no longer free moves to the first free face neighbour.
-    lookup = FreeLookup(engine, occupancy, object_cells(engine))
+    if container:
+        from .surgical_fluid_container import ContainerLookup
+        lookup = ContainerLookup(engine, occupancy, object_cells(engine), geo, capacity_q)
+    else:
+        lookup = FreeLookup(engine, occupancy, object_cells(engine))
     keep = quanta > 0
     cells, quanta, origin = cells[keep], quanta[keep], origin[keep]
     if len(cells):
@@ -816,6 +979,8 @@ def tick(engine, dt):
                     share = _ceil_div(n * blood_after[o], int(current[o])) if current[o] else 0
                     blood_after[o] -= share; current[o] -= n
                     ledger['displacedOutQ'] += n; ledger['displacedOutBloodQ'] += share
+                    if container:
+                        law['ledgerV4']['out']['displacedQ'] += n
                     state['fluidEscapedMm3'] += n / SCALE
             stay = ~occupied
             cells = np.concatenate([cells[stay], np.asarray(moved_cells, np.int64)])
@@ -826,6 +991,8 @@ def tick(engine, dt):
     if not len(cells):
         law['bodies'] = []
         fluid.clear()
+        if container:
+            _check_v4(state, law, 0)
         state['debrisMm3'] = sum(state['debris'].values())
         return
     new_cells, new_q, records, spilled, spilled_blood = _settle(
@@ -836,7 +1003,79 @@ def tick(engine, dt):
         state['fluidEscapedMm3'] += spilled / SCALE
     law['bodies'] = records
     _store(engine, fluid, loaded, new_cells, new_q)
+    if container:
+        law['ledgerV4']['out']['spilledQ'] += spilled
+        _check_v4(state, law, int(new_q.sum()))
     state['debrisMm3'] = sum(state['debris'].values())
+
+
+def _diagnose(law, row):
+    law['diagnosticCount'] += 1
+    law['diagnostics'].append({'tick': law['ticks'], **row})
+    del law['diagnostics'][:-DIAGNOSTICS_KEPT]
+
+
+def _book_v4(state, law, losses, gains, touched, ins):
+    """Revision 4: book this interval's changes by kind and reconcile with the instruments' own counters.
+
+    ``losses``/``gains`` are the quanta that left/entered the dict beyond the
+    noted inflows (rev 2's per-body removal, split by sign). Suction notes its
+    removal (``note_removal``); CUSA aspiration and CUSA irrigation are read
+    from the CUSA's own counters. What the kinds do not explain, beyond the
+    rounding bound of one quantum per loaded cell plus one per counter, is
+    booked as unattributed and recorded as a diagnostic.
+    """
+    v4 = law['ledgerV4']
+    if ins:
+        for kind, amount in ins.items():
+            v4['in'][kind] += amount
+    counters = _instrument_counters(state)
+    last = law['instrumentCounters']
+    suction = law['noted'].get('suctionMm3', 0.)
+    cusa_out = counters['cusaFluidAspiratedMm3'] - last['cusaFluidAspiratedMm3']
+    cusa_in = counters['cusaIrrigationDepositedMm3'] - last['cusaIrrigationDepositedMm3']
+    removed = counters['fluidRemovedMm3'] - last['fluidRemovedMm3']
+    if abs(removed - (suction + cusa_out)) > 1e-9 * max(1., abs(removed)):
+        _diagnose(law, {'kind': 'instrument-counter-mismatch', 'fluidRemovedMm3': removed,
+                        'suctionNotedMm3': suction, 'cusaAspiratedMm3': cusa_out})
+    law['instrumentCounters'] = counters
+    law['noted'] = {'suctionMm3': 0.}
+    s_q, c_q, i_q = (int(round(v * SCALE)) for v in (suction, cusa_out, cusa_in))
+    v4['out']['suctionQ'] += s_q; v4['out']['cusaAspirationQ'] += c_q; v4['in']['cusaIrrigationQ'] += i_q
+    residual = (losses - gains) - (s_q + c_q - i_q)      # positive: an unexplained loss
+    tolerance = touched + 3
+    law['conservation']['roundingToleranceQ'] = max(law['conservation']['roundingToleranceQ'], tolerance)
+    if abs(residual) <= tolerance:
+        v4['out' if residual > 0 else 'in']['roundingQ'] += abs(residual)
+    else:
+        v4['out' if residual > 0 else 'in']['unattributedQ'] += abs(residual)
+        _diagnose(law, {'kind': 'unattributed-loss' if residual > 0 else 'unattributed-gain',
+                        'quanta': abs(residual), 'mm3': abs(residual) / SCALE})
+
+
+def _check_v4(state, law, held_q):
+    """Revision 4: held == initial + sources - sinks, every tick, in exact quanta (a violation is a diagnostic)."""
+    v4 = law['ledgerV4']
+    expected = v4['initialQ'] + sum(v4['in'].values()) - sum(v4['out'].values())
+    check = law['conservation']
+    check['checkedTicks'] += 1
+    if held_q != expected or held_q != sum(int(b['volumeQ']) for b in law['bodies']):
+        check['violations'] += 1
+        _diagnose(law, {'kind': 'conservation', 'heldQ': held_q, 'expectedQ': expected})
+
+
+def ledger_v4(engine):
+    """Revision 4 ledger by kind in mm^3 (non-negative quantities), or None for other revisions."""
+    law = engine.state.get(FIELD)
+    if law is None or law.get('containerRevision') != CONTAINER_REVISION:
+        return None
+    v4 = law['ledgerV4']
+    return {'initialMm3': v4['initialQ'] / SCALE,
+            'inMm3': {k: v / SCALE for k, v in v4['in'].items()},
+            'outMm3': {k: v / SCALE for k, v in v4['out'].items()},
+            'heldMm3': sum(b['volumeQ'] for b in law['bodies']) / SCALE,
+            'conservation': dict(law['conservation']), 'diagnosticCount': law['diagnosticCount'],
+            'diagnostics': [dict(d) for d in law['diagnostics']]}
 
 
 def _drain(geo, lookup, cells, exterior=None):
@@ -859,6 +1098,9 @@ def _drain(geo, lookup, cells, exterior=None):
     heights = geo.heights(cells)
     nh = geo.heights(neighbours.ravel()).reshape(n, 6)
     free = lookup.many(neighbours.ravel()).reshape(n, 6)
+    links = getattr(lookup, 'links', None)
+    if links is not None:
+        free &= links(cells, neighbours)
     # Lower, or level within EPS and a smaller cell (the same rule as ``_descend``): a flat drains to one point.
     lower = inside & free & ((nh < heights[:, None] - EPS)
                              | ((nh <= heights[:, None] + EPS) & (neighbours < cells[:, None])))
@@ -885,7 +1127,7 @@ def _drain(geo, lookup, cells, exterior=None):
         for r in leaving.tolist():
             start = int(step[r])
             if start not in memo:
-                memo[start] = _descend(geo, start, free_at, exterior)[0]
+                memo[start] = _descend(geo, start, free_at, exterior, getattr(lookup, 'link', None))[0]
         exits = np.asarray([memo[int(step[r])] for r in leaving.tolist()], dtype=np.int64)
         resolved = dict(zip(leaving.tolist(), exits.tolist()))
         # A cell whose path ends at a leaving cell takes that cell's continuation.
@@ -894,8 +1136,10 @@ def _drain(geo, lookup, cells, exterior=None):
     return dest
 
 
-def _components(geo, cells):
+def _components(geo, cells, lookup=None):
     """6-connected components of ``cells`` (sorted unique): component index per cell and the count."""
+    if lookup is not None and getattr(lookup, 'partial', None):
+        return _linked_components(geo, cells, lookup)
     from scipy import ndimage
     X, Y, Z = geo.shape
     i = cells // (Y * Z); j = cells // Z % Y; k = cells % Z
@@ -908,14 +1152,39 @@ def _components(geo, cells):
     return labels.ravel()[local] - 1, count
 
 
+def _linked_components(geo, cells, lookup):
+    """Revision 4: components joined only across faces open on both sides (union-find, in cell order)."""
+    X, Y, Z = geo.shape
+    n = len(cells)
+    parent = np.arange(n)
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]; a = parent[a]
+        return a
+    index = {int(c): r for r, c in enumerate(cells.tolist())}
+    for r, c in enumerate(cells.tolist()):
+        i, rest = divmod(c, Y * Z); j, k = divmod(rest, Z)
+        for m, ok in ((c + Y * Z, i < X - 1), (c + Z, j < Y - 1), (c + 1, k < Z - 1)):
+            q = index.get(m) if ok else None
+            if q is not None and lookup.link(c, m):
+                a, b = find(r), find(q)
+                if a != b:
+                    parent[max(a, b)] = min(a, b)
+    roots = np.asarray([find(r) for r in range(n)])
+    _, labels = np.unique(roots, return_inverse=True)
+    return labels.astype(np.int64), int(labels.max()) + 1 if n else 0
+
+
 def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bodies, capacity_q, dt, law,
             blood_inflow, blood_cells, local_blood):
     local = law.get('transportRevision') == TRANSIENT_REVISION
+    container = law.get('containerRevision') == CONTAINER_REVISION
     exterior = transient.prepare(engine) if local else None
     unique, inverse = np.unique(cells, return_inverse=True)
     per_cell = np.zeros(len(unique), dtype=np.int64)
     np.add.at(per_cell, inverse, quanta)
-    comp_of_cell, count = _components(geo, unique)
+    comp_of_cell, count = _components(geo, unique, lookup if container else None)
     n_origin = len(current)
     pair_q = np.zeros(count * n_origin, dtype=np.int64)
     np.add.at(pair_q, comp_of_cell[inverse] * n_origin + origin, quanta)
@@ -1008,8 +1277,12 @@ def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bo
                 continue
             need = volume
             while True:
-                flood = _flood_for(engine, geo, lookup, seed, need, capacity_q, local, exterior)
-                solution = solve(flood, volume, geo, capacity_q)
+                flood = _flood_for(engine, geo, lookup, seed, need, capacity_q, local, exterior, container)
+                if container:
+                    from .surgical_fluid_container import solve as solve_container
+                    solution = solve_container(flood, volume, geo, lookup, capacity_q)
+                else:
+                    solution = solve(flood, volume, geo, capacity_q)
                 if solution is not None:
                     break
                 need = max(need * 2, flood.needs * 2 + capacity_q * 64)
@@ -1069,8 +1342,10 @@ def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bo
             tgt = np.zeros(len(all_cells), dtype=np.int64)
             tgt[np.searchsorted(all_cells, t_cells)] = t_q
             diff = cur - tgt
+            # Revision 4: each cell's own capacity (the open fraction of the cell).
+            caps = lookup.capacities(all_cells) if container else capacity_q
             # ceil: any surplus moves by at least one quantum, so no stranded film remains.
-            give = np.where(diff > 0, np.maximum(np.ceil(alpha * diff).astype(np.int64), cur - capacity_q), 0)
+            give = np.where(diff > 0, np.maximum(np.ceil(alpha * diff).astype(np.int64), cur - caps), 0)
             give = np.minimum(np.maximum(give, 0), np.maximum(diff, 0))
             pool = int(give.sum())
             deficit = np.maximum(-diff, 0)
@@ -1087,13 +1362,14 @@ def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bo
         volume -= spilled; blood -= spilled_blood
         spilled_total += spilled; spilled_blood_total += spilled_blood
         keep = new > 0
-        if int(new.sum()) != volume or (new > capacity_q).any() or (new < 0).any():
+        cap_all = lookup.capacities(all_cells) if container else capacity_q
+        if int(new.sum()) != volume or (new > cap_all).any() or (new < 0).any():
             raise RuntimeError('FLUID_LAW_INVARIANT')
         out_cells.append(all_cells[keep]); out_q.append(new[keep])
         if volume <= 0:
             continue
         wet = all_cells[keep]
-        frac = new[keep] / capacity_q
+        frac = new[keep] / (cap_all[keep] if container else capacity_q)
         partial = (frac >= .01) & (frac <= .99)       # the surface layer, without films of fresh deposits
         surface = (geo.heights(wet[partial]) + (frac[partial] - .5) * geo.thickness) if partial.any() else np.zeros(0)
         candidates.append((volume, pair_q[members].sum(axis=0)[:len(bodies)], {
@@ -1237,7 +1513,7 @@ def view(engine):
                        'settled': ('equilibriumGapQ' in body
                                    and body['equilibriumGapQ'] * 1000 <= body['volumeQ'])})
     ledger = law['ledger']
-    return {'fluidBodiesV2': {
+    result = {'fluidBodiesV2': {
         'revision': REVISION, 'frame': 'physical-RAS-mm', 'upRasUnit': geo.up.tolist(),
         'levelMeaning': 'free-surface height along upRasUnit (mm, up . x in physical RAS) of the body\'s '
                         'equilibrium; cells of the body hold quanta/capacity of a voxel, the surface layer partly',
@@ -1246,3 +1522,17 @@ def view(engine):
         'spilledMm3': ledger['spilledQ'] / SCALE,
         'audience': 'simulator state (display and teaching); blood share is a modelled mixture, not a measurement',
         'notModelled': descriptor(engine)['notModelled']}}
+    if law.get('containerRevision') == CONTAINER_REVISION:
+        from . import surgical_fluid_container as container
+        from . import surgical_removal_field as rf
+        record = result['fluidBodiesV2']
+        field = rf.state(engine)
+        n = field['declaration']['subSamplesPerAxis'] if field is not None else 1
+        lookup = container.ContainerLookup(engine, occupancy, object_cells(engine), geo, capacity_q)
+        record.update(containerRevision=CONTAINER_REVISION, subSamplesPerAxis=n,
+                      levelMeaning=record['levelMeaning'] + '; revision 4: a cell holds its open (non-material) '
+                      'sub-samples only (body.container), filled from its lowest open sub-sample')
+        for out, body in zip(record['bodies'], law['bodies']):
+            out['container'] = container.export_body(lookup, geo, body, capacity_q, n)
+        record['ledgerV4'] = ledger_v4(engine)
+    return result

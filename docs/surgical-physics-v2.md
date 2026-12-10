@@ -1128,6 +1128,76 @@ wall neighborhoods are 4–13 in the wide window and 5–13 in the compact windo
 versus dry or aspirated. The dry-to-aspirated control differs by 1–3 and 1–2. These
 stills depict accepted checkpoints. Live interaction timing is a separate measurement.
 
+### Fluid law revision 4: the open space of the material field as container
+
+Opt-in: `configure` with `fluidLawRevision: 4` after stepping revision 2 and a patient position. Revisions 2 and 3
+and the legacy law are unchanged, and a state without the declaration carries none of the fields below. Revision 4
+keeps revision 2's per-body equilibrium (priority flood, fill-and-spill, outlets) and first-order settling. It
+changes what holds the liquid, how the ledger is booked and how suction takes it. It does not include revision 3's
+local transport. Code: `surgical_fluid_container.py`, the `containerRevision == 4` branches of
+`surgical_fluid_hydrostatic.py`, aperture suction and ooze booking in `surgical_effects.py`, and
+`desktop/src/viewer/liquidLevel.ts`.
+
+**Container.** A sub-sample is open when it is not material under the declared field: the pia-clipped material
+when declared, else the removal field's remaining-sub-sample masks, else whole cells. A cell's capacity is
+`floor(open * capacityQ / n^3)` quanta of 2^-20 mm³. A free raster cell holds a full voxel. An occupied cell holds
+its open fraction when the removal field has edited its owner source cell. Under the pia-clipped boundary a
+never-edited clipped or exterior pial cell holds its outside-pia part only when it is face-adjacent to a free
+raster cell; a clipped cell behind other labelled cells holds nothing. A partial cell fills from its lowest open
+sub-sample: it is one element per distinct height of its open sub-samples (extent `t/n`), and a level `h` holds
+`sum cap_e * clip((h - z_e)/t_e + 1/2, 0, 1)`. Liquid passes between cells only through faces open on both sides.
+Capacities are derived, never stored: each tick compares the removal field's per-cell word lists by identity with
+the cached ones and recomputes only the changed cells.
+
+**Motion.** The equilibrium is re-solved against the current capacities every tick, so when the wall moves into a
+body the level rises and the volume is conserved. Liquid in a cell that lost all capacity moves to a free face
+neighbour, or leaves as `displacedQ` when there is none. Limit: a partial cell follows its owner source cell in
+whole cells (the raster rounds displacement to the nearest cell). The sub-cube cut-boundary transport of the
+tissue mechanics is not applied to the open space, and a pocket inside one cell is not split off.
+
+**Ledger and conservation.** `state.fluidLawV2.ledgerV4` books non-negative integer quanta by kind. Sources:
+`woundQ` (wounds, graph ports, declared sources), `oozeQ` (`vesselBleedingV1`), `irrigationQ`, `cusaIrrigationQ`
+(from the CUSA's own counters), `roundingQ`, `unattributedQ`. Sinks: `suctionQ`, `cusaAspirationQ`, `spilledQ`,
+`displacedQ`, `roundingQ`, `unattributedQ`. Every tick checks `held == initial + sources - sinks` exactly in
+quanta. A change the kinds do not explain goes to `roundingQ` within a bound of one quantum per loaded cell plus
+three, and beyond it to `unattributedQ` with a recorded diagnostic. The change in `fluidRemovedMm3` must equal the
+noted suction plus the CUSA's aspiration counter, or an `instrument-counter-mismatch` diagnostic is recorded.
+
+**Suction through the aperture.** Liquid is captured in the cylinder `r <= R`, `0 <= z <= reach` ahead of the
+mouth along its axis, and only when a point of that region lies in a body's liquid. The captured body is drawn down
+from its highest liquid. For the Frazier, `R` is the mouth's inner radius (0.959 mm). Debris keeps the voxel-sphere
+uptake.
+
+| Parameter | Value | Provenance |
+| --- | --- | --- |
+| `apertureReachBoreRadii` (reach = this × `R`) | 1 | assumed-research: no measured capture range of a suction mouth in a pool |
+| `settlingTimeSeconds` | 0.2 s | assumed-research (revision 2) |
+| Rounding bound per tick | loaded cells + 3 quanta | numerical |
+
+**Renderer.** `fluidBodiesV2` adds `containerRevision: 4`, `subSamplesPerAxis` and, per body, `container`: the
+partial cells with their open-sub-sample words, the volume–height breakpoints and the held volume at the level.
+Under revision 4 the level-liquid domain is the body's own cells, with no `LEVEL_DOMAIN_MM` reach and no box
+filter. `containerDrawnVolumeMm3` reproduces the ledger volume of a settled, non-spilling body within one quantum
+per cell on a golden fixture. This compares the renderer's inputs with the ledger. The volume the shader shades is
+not measured on the GPU, and the cavity clip uses the drawn wall's smoothed field (about one sub-sample).
+
+**Controls** (`tests/test_surgical_fluid_container.py`, `desktop/src/viewer/liquidLevel.test.mjs`): a half-carved
+cell holds 0.5 mm³ (0 under revision 2); a cavity carved 0.25 mm per tick fills monotonically with level
+`floor + V/A` to 1e-6; a carved sphere of radius 4 mm matches the analytic cap level within 0.06 mm; a wall moved
+inward raises the level with equal volume; a 400-tick bleed, suction and irrigation sequence balances every tick
+with no diagnostic; an aperture beside a pool takes nothing; replay, clone and the display flow trace leave state
+ids unchanged.
+
+**Cost** on generated 40³ scenes (this Mac, December 10, median and maximum ms per tick): radius 4 mm, 218
+partial cells, 0.42 / 5.4 under revision 2 and 1.64 / 5.9 under revision 4; radius 7 mm, 698 partial cells,
+0.59 / 2.5 and 5.37 / 19.2. Revision 4 uses the Python flood, not the native kernel. Revision 2 put the level
+about 0.9 mm too high on both scenes because a partly carved cell held nothing.
+
+**Not yet done.** The operator-observation occlusion law and the closure-readiness window march stop at the first
+occupied raster cell, so liquid inside a partly carved cell is not counted as visible liquid. Ooze booking is
+tested at the reclassification step, not through the `vesselBleedingV1` model. No scene with the pia-clipped
+boundary is in the tests.
+
 The focused drilling tests exercise zero-input behavior, force/RPM response, persistent work, conservative contact power, exact debris volume, energy balance, deterministic caps, frontier stopping, thermal partition invariance, and simultaneous-source thermal integration. End-to-end patient receipts are required in addition to these module-level tests.
 
 ## Patient run on this Mac (18 October 2026)

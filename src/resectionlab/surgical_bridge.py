@@ -443,13 +443,13 @@ def _removal_field_declaration(args, stepping):
 def _fluid_law_declaration(args, stepping):
     """The ``configure`` action that declares a hydrostatic fluid law, or None.
 
-    ``fluidLawRevision`` is ``2``, ``3`` or absent. Only a stepping-revision-2 episode may declare it (the law also needs a
+    ``fluidLawRevision`` is ``2``, ``3``, ``4`` or absent. Only a stepping-revision-2 episode may declare it (the law also needs a
     patient position, checked by the engine): a legacy episode never switches law.
     """
     value = args.get('fluidLawRevision')
     if value is None:
         return None
-    if type(value) is not int or value not in (2, 3):
+    if type(value) is not int or value not in (2, 3, 4):
         raise ValueError('INVALID_FLUID_LAW_REVISION')
     if stepping is None:
         raise ValueError('FLUID_LAW_2_REQUIRES_STEPPING_REVISION_2')
@@ -462,7 +462,8 @@ def fluid_law_display(engine):
     if type(getattr(engine, 'state', None)) is not dict or not hydrostatic.enabled(engine):
         return None
     version = hydrostatic.descriptor(engine)['revision']
-    law = 'local hydrostatic transport' if version == hydrostatic.TRANSIENT_REVISION else 'hydrostatic bodies'
+    law = ('open-space container' if version == 4 else
+           'local hydrostatic transport' if version == hydrostatic.TRANSIENT_REVISION else 'hydrostatic bodies')
     return {'schema': 'resectionlab.fluid-law-model.v1', 'revision': version,
             'label': f"Fluid law {version} · {law}"}
 

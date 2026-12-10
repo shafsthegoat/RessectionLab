@@ -1449,7 +1449,7 @@ class SurgicalEngine:
         if 'worldClockHz' in action and 'steppingRevision' not in action:
             raise ValueError('INVALID_STEPPING_REVISION')
         if 'fluidLawRevision' in action and (action.get('operation') != 'configure' or type(action['fluidLawRevision']) is not int
-                                             or action['fluidLawRevision'] not in (2, 3)):
+                                             or action['fluidLawRevision'] not in (2, 3, 4)):
             raise ValueError('INVALID_FLUID_LAW_REVISION')
         if 'removalField' in action and action.get('operation') != 'configure':
             raise ValueError('REMOVAL_FIELD_REQUIRES_CONFIGURE')

@@ -33,10 +33,22 @@ import {POOL_LAMP_RADIUS_MM,WHOLE_BLOOD_ABSORPTION_PER_MM,
  * the cavity wall the surface rises to the wall (a display choice: the engine records where the contact line is,
  * not its shape), so its normal turns away from the wall there and the lamp's image shows as a thin bright crescent
  * along the part of the contact line that faces the lamp; the mirrored dark wall darkens the sheen next to it. The
- * legacy law keeps `liquidBody.ts`. */
+ * legacy law keeps `liquidBody.ts`.
+ *
+ * Fluid law revision 4 (`containerRevision: 4`, docs draft fluid-law-4): the engine's container is the open space of
+ * the material field at sub-sample precision (`body.container`: the partial cells' open sub-samples; every other body
+ * cell is a free voxel). The domain is then exactly the body's cells (no `LEVEL_DOMAIN_MM` reach, no box filter) and
+ * the cavity clip removes the material part of partial cells, so the drawn liquid is the engine's container below
+ * the level; `containerDrawnVolumeMm3` is that drawn volume, equal to the ledger volume of a settled body. */
+/** Revision 4 container of one body: [cell, capacity mm^3, open-sub-sample words] of its partial cells (bit order of
+ * the removal field: sub-sample (a*n+b)*n+c, offsets a, b, c along i, j, k; a set bit is open space), the body's
+ * volume-height breakpoints [height mm, held mm^3] and the held volume at its level. */
+export type FluidContainerV4={subSamplesPerAxis:number;partial:[number,number,number[]][];volumeHeight:[number,number][];heldAtLevelMm3:number|null};
 export type FluidBodyV2={id:number;cells:number[];volumeMm3:number;bloodShare:number|null;levelMm:number;subLevelMm:number|null;
-  surfaceSpreadMm?:number;settled?:boolean;contactLineCells?:number[];bloodInflowCells?:number[];bloodInflowMm3PerSecond?:number;seedCell?:number};
-export type FluidBodiesV2={revision:2;frame:string;upRasUnit:[number,number,number];cellCapacityMm3:number;cellVerticalExtentMm:number;bodies:FluidBodyV2[]};
+  surfaceSpreadMm?:number;settled?:boolean;contactLineCells?:number[];bloodInflowCells?:number[];bloodInflowMm3PerSecond?:number;seedCell?:number;
+  container?:FluidContainerV4};
+export type FluidBodiesV2={revision:2;frame:string;upRasUnit:[number,number,number];cellCapacityMm3:number;cellVerticalExtentMm:number;bodies:FluidBodyV2[];
+  containerRevision?:4;subSamplesPerAxis?:number};
 
 /** The state's hydrostatic liquid record when it is usable (revision 2, physical RAS frame, unit up), else null. */
 export function fluidBodiesV2(view:SurgicalView):FluidBodiesV2|null{
@@ -95,7 +107,8 @@ export type LevelDomain={data:Uint8Array;size:[number,number,number];origin:[num
 /** A body's domain on the half-millimetre lattice (index space, texel (0,0,0) centred at `origin`): R the domain
  * (0.5 at its edge), G the recorded inflow cells, B the lower basin (cells not face-connected to the lake above the
  * lower level). Exported for tests. */
-export function levelDomain(cells:readonly number[],inflow:readonly number[],shape:readonly number[],heightOf:(i:number,j:number,k:number)=>number,subShift:number|null):LevelDomain{
+export function levelDomain(cells:readonly number[],inflow:readonly number[],shape:readonly number[],heightOf:(i:number,j:number,k:number)=>number,subShift:number|null,
+  reachMm=LEVEL_DOMAIN_MM,filter=LEVEL_DOMAIN_FILTER):LevelDomain{
   const [,ny,nz]=shape,s=LEVEL_DOMAIN_STEP,per=Math.round(1/s);
   const set=new Set(cells),lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
   const ijk=(c:number)=>[Math.floor(c/(ny*nz)),Math.floor(c/nz)%ny,c%nz];
@@ -133,9 +146,9 @@ export function levelDomain(cells:readonly number[],inflow:readonly number[],sha
         cur=out;}
       return cur;};
     if(dilate>0)v=pass(v,dilate,'max');
-    return pass(v,LEVEL_DOMAIN_FILTER,'mean');
+    return filter>0?pass(v,filter,'mean'):v;
   };
-  const domain=fill(cells,Math.round(LEVEL_DOMAIN_MM/s)),inflowField=inflow.length?fill(inflow.filter(c=>set.has(c)),0):null,lowerField=lower.size?fill(lower,Math.round(LEVEL_DOMAIN_MM/s)):null;
+  const domain=fill(cells,Math.round(reachMm/s)),inflowField=inflow.length?fill(inflow.filter(c=>set.has(c)),0):null,lowerField=lower.size?fill(lower,Math.round(reachMm/s)):null;
   const data=new Uint8Array(4*n);
   for(let i=0;i<n;i++){data[4*i]=Math.round(255*domain[i]);data[4*i+1]=inflowField?Math.round(255*inflowField[i]):0;data[4*i+2]=lowerField?Math.round(255*lowerField[i]):0;data[4*i+3]=255;}
   return {data,size,origin,lower:lower.size};
@@ -178,6 +191,8 @@ export class LevelLiquid {
     this.remeshed=false;this.covered=new Set();this.stats=[];
     const filmCells:number[]=[],inflowCells:number[]=[];
     const seen=new Set<number>(),f0=fraction===null?0:Math.max(0,Math.min(1,fraction));
+    // Revision 4: the engine's container is sub-cell; the domain is the body's own cells, not a reach past them.
+    const v4=record.containerRevision===4,reach=v4?0:LEVEL_DOMAIN_MM,filter=v4?0:LEVEL_DOMAIN_FILTER;
     for(const b of listed){
       const cells=b.cells.filter(valid),inflow=(b.bloodInflowCells??[]).filter(valid);
       if(!cells.length)continue;
@@ -188,11 +203,11 @@ export class LevelLiquid {
       seen.add(b.id);
       const shift=(b.levelMm-offset)/nLength,sub=b.subLevelMm!==null&&Number.isFinite(b.subLevelMm)?(b.subLevelMm-offset)/nLength:null;
       // The domain changes with the cell set, the inflow set and (for a spilling body) which cells are the basin.
-      const bodyKey=`${cells.length}:${cells[0]}:${cells[cells.length-1]}:${checksum(cells)}:${inflow.length}:${checksum(inflow)}:${sub===null?'-':Math.round(sub)}`;
+      const bodyKey=`${v4?'c4':'c2'}:${cells.length}:${cells[0]}:${cells[cells.length-1]}:${checksum(cells)}:${inflow.length}:${checksum(inflow)}:${sub===null?'-':Math.round(sub)}`;
       let entry=this.bodies.get(b.id);
       if(!entry||entry.key!==bodyKey){
         if(entry)this.dropBody(b.id);
-        const domain=levelDomain(cells,inflow,view.scene.shape,heightOf,sub);
+        const domain=levelDomain(cells,inflow,view.scene.shape,heightOf,sub,reach,filter);
         entry=this.buildBody(b.id,cells,domain,bodyKey,nUnit,[nx,ny,nz],view.scene.affine);this.remeshed=true;
       }
       // Level: n.p = (levelMm - up.t) / |n| along the unit normal (index units).
@@ -279,6 +294,31 @@ export class LevelLiquid {
     for(const id of [...this.bodies.keys()])this.dropBody(id);
     this.covered=new Set();this.filmCells=[];this.inflowCells=[];this.group.removeFromParent();
   }
+}
+/** Revision 4: the volume the renderer draws for a body: each free cell's voxel and each partial cell's open
+ * sub-samples (`body.container`) below the body's level, with the engine's vertical extents (a cell `t`, a
+ * sub-sample `t/n`). Equal to the ledger volume of a settled, non-spilling body up to whole-quantum rounding
+ * (one quantum, 2^-20 mm^3, per cell). Null without a revision 4 container or for a body spilling over a saddle. */
+export function containerDrawnVolumeMm3(record:FluidBodiesV2,body:FluidBodyV2,shape:readonly number[],affine:readonly (readonly number[])[]):number|null{
+  const box=body.container;
+  if(record.containerRevision!==4||!box||body.subLevelMm!==null&&body.subLevelMm!==undefined||!Number.isFinite(body.levelMm))return null;
+  const [,ny,nz]=shape,up=record.upRasUnit,t=record.cellVerticalExtentMm,cap=record.cellCapacityMm3,n=box.subSamplesPerAxis;
+  // Height of index-space point p: up . (A p + a).
+  const h=(i:number,j:number,k:number)=>{let s=0;for(let r=0;r<3;r++)s+=up[r]*(affine[r][0]*i+affine[r][1]*j+affine[r][2]*k+affine[r][3]);return s;};
+  const clip=(x:number)=>Math.max(0,Math.min(1,x));
+  const partial=new Map(box.partial.map(([c,,words])=>[c,words] as const));
+  const level=body.levelMm,sub=t/n,unit=cap/(n*n*n);
+  let total=0;
+  for(const c of body.cells){
+    const i=Math.floor(c/(ny*nz)),j=Math.floor(c/nz)%ny,k=c%nz,words=partial.get(c);
+    if(!words){total+=cap*clip((level-h(i,j,k))/t+.5);continue;}
+    for(let a=0;a<n;a++)for(let b=0;b<n;b++)for(let d=0;d<n;d++){
+      const bit=(a*n+b)*n+d;
+      if(!((words[bit>>5]>>>(bit&31))&1))continue;
+      total+=unit*clip((level-h(i+(a+.5)/n-.5,j+(b+.5)/n-.5,k+(d+.5)/n-.5))/sub+.5);
+    }
+  }
+  return total;
 }
 function checksum(cells:readonly number[]){let h=0;for(const c of cells)h=(Math.imul(h,31)+c)|0;return h;}
 
