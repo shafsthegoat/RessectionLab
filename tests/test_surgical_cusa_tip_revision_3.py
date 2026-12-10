@@ -199,7 +199,7 @@ def test_swept_annulus_contact_matches_dense_sampling():
     touch, _ = flat.swept_annulus_touch(beside, np.full(3, .1), np.zeros(3), np.array([0., 0., 8.]),
                                         np.array([0., 0., 1.]), inner, outer, length)
     assert not touch.any()
-    assert flat.SWEEP_COUNTERS['capDecisions'] == 0
+    assert flat.sweep_counters['capDecisions'] == 0
 
 
 def test_events_report_the_region_of_every_outcome():
@@ -422,3 +422,24 @@ def test_stationary_open_tube_reports_no_phantom_contact_from_its_bore():
             finally:
                 surgical_clock._open_flat_tube = original
     assert exposure[2] and exposure[3] == {}       # revision 2 keeps its closed-cylinder sphere unchanged
+
+
+def test_sweep_decisions_counted_during_an_episode_leave_the_implementation_fingerprint_unchanged():
+    """Run-time counters are lower-case module state: the verified-cache fingerprint hashes upper-case globals."""
+    from resectionlab import surgical_verified_cache as cache
+    before = cache._fingerprint()
+    assert before is not None
+    counted = dict(flat.sweep_counters)
+    engine = pillar()
+    pose, _ = flat.contact_limited_pose(engine, at(5., x=13.2), at(20., x=13.2), Q)
+    for _ in range(3):
+        v4.apply(engine, [], .1, SETTINGS, position=pose, key='left', quaternion=Q)
+        pose, _ = flat.contact_limited_pose(engine, pose, pose + np.array([0., 0., .2]), Q)
+    assert rf.state(engine)['removedSubSamples'] > 0
+    # A point passing the outer wall 1e-9 mm beyond the contact limit is decided by the tolerance.
+    inner, outer, length = flat.inner_radius(engine), flat.outer_radius(engine), flat.exact_length(engine)
+    grazing = np.array([[1., outer + .1 + 1e-9, -3.]])
+    touch, _ = flat.swept_annulus_touch(grazing, np.full(1, .1), np.zeros(3), np.array([2., 0., 0.]),
+                                        np.array([0., 0., 1.]), inner, outer, length)
+    assert touch.all() and flat.sweep_counters['toleranceDecisions'] > counted['toleranceDecisions']
+    assert cache._fingerprint() == before

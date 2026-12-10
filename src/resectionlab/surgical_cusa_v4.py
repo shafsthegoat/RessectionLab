@@ -472,11 +472,12 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None, qu
         from . import surgical_cusa_flat_tip as flat_tip
         if quaternion is None:
             raise ValueError('CUSA_TIP_REVISION_2_REQUIRES_ORIENTATION')
-        if flat_tip.open_bore(engine):
-            # cusaTipRevision 3: which region of the tube each contact belongs to, before any removal.
-            regions = flat_tip.swept_regions(engine, position, quaternion, position, quaternion,
-                                             aspiration=aspiration if active else 0.)
-        sweep, ids = flat_tip.plan(engine, position, quaternion, amplitude, aspiration)
+        with flat_tip.pose_scope(engine, position, quaternion, amplitude, aspiration):
+            if flat_tip.open_bore(engine):
+                # cusaTipRevision 3: which region of the tube each contact belongs to, before any removal.
+                regions = flat_tip.swept_regions(engine, position, quaternion, position, quaternion,
+                                                 aspiration=aspiration if active else 0.)
+            sweep, ids = flat_tip.plan(engine, position, quaternion, amplitude, aspiration)
         protected = (sweep.cells | set(ids)).intersection(getattr(engine, '_protected_ids', ()))
     elif removal_field.enabled(engine):
         # The field carves the swept tip; V4 raster contacts keep only the spared kinds,
@@ -518,9 +519,19 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None, qu
     if sweep is not None and budget > 0.:
         new, allocated, remaining, carved = removal_field.carve(engine, sweep, remaining)
         spent.append(float(allocated))
+        front_only = (sweep.zone.get('materialInStroke') if flat else False) and not carved['carvedSubSamples'] \
+            and not carved['budgetLimited'] and getattr(sweep, 'front', None) is not None
+        if front_only:
+            # pia-clipped-v3: drawn material lies in the stroke but no sub-sample centre does; the front
+            # (the swept fragmentation region) still advances, the retained bits keep their sign.
+            from . import surgical_material_boundary as boundary
+            nothing = np.empty(0, dtype=np.int64)
+            boundary.record_front(engine, sweep, nothing, nothing, sweep.front['depth'])
         if regions is not None:
             last = engine.__dict__.get('_removal_field_last')
             regions['fragmentation'] = set() if last is None else set(np.asarray(last['sources']).tolist())
+            if front_only:
+                regions['fragmentation'] = set(getattr(sweep, 'stroke_owners', ()))
         state['selectivityCapacityMm3'] += float(allocated - carved['carvedExact'])
     for cell in (ids if budget > 0. and sweep is None else ()):
         if kinds[cell] in SPARED:
@@ -631,13 +642,13 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None, qu
             # Fluid law revision 4: liquid leaves through the tip's own aperture (bore radius, declared
             # draw depth), the capture region the fluid container shares; debris keeps the mouth cells.
             # The ledger books this take from ``fluidAspiratedMm3``, so nothing is noted here.
-            before = dict(engine.state['fluid']) if regions is not None else None
+            # The region report reads the cells the aperture took from (its uptake records), not a dict diff.
+            recorder = _Uptakes(flow) if regions is not None else flow
             taken['fluid'], capacity = hydrostatic.aperture_aspirate(
-                engine, position, flat_tip.axis_of(quaternion), flat_tip.inner_radius(engine), capacity, flow,
+                engine, position, flat_tip.axis_of(quaternion), flat_tip.inner_radius(engine), capacity, recorder,
                 reach=depth)
-            if before is not None:
-                after = engine.state['fluid']
-                drained.update(int(k) for k, v in before.items() if after.get(k, 0.) != v)
+            if regions is not None:
+                drained.update(recorder.cells)
             fields = ('debris',)
         for field in fields:
             for cell in spatial:
@@ -692,6 +703,21 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None, qu
                        'kinds': [kinds[c] for c in failed], 'amplitude': amplitude,
                        'regions': sorted({engine.by_label[int(engine.scene.labels.flat[c])]['name'] for c in failed})})
     return events
+
+
+class _Uptakes:
+    """Forwards a display flow trace (if any) and keeps the cells an aspiration took liquid from."""
+
+    active = True
+
+    def __init__(self, flow):
+        self.flow, self.cells = flow, set()
+
+    def record(self, kind, field, label, source, target, amount):
+        if kind == 'uptake' and source is not None:
+            self.cells.add(int(source))
+        if self.flow is not None:
+            self.flow.record(kind, field, label, source, target, amount)
 
 
 def _region_report(regions, drained):

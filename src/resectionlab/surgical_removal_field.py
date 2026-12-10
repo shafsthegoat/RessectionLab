@@ -98,7 +98,8 @@ PATCH_MEMO = 'cut-owner-patch-memo'
 
 
 REVISION_2 = 2
-MATERIAL_BOUNDARIES = (None, 'pia-clipped-v1', 'pia-clipped-v2')
+# pia-clipped-v3: the v2 carve front with collision against the drawn zero set (defined with cusaTipRevision 3).
+MATERIAL_BOUNDARIES = (None, 'pia-clipped-v1', 'pia-clipped-v2', 'pia-clipped-v3')
 # Revision 2 (opt-in): the flat-faced CUSA tip law (surgical_cusa_flat_tip) and,
 # optionally, the pia-clipped material boundary (surgical_material_boundary).
 # (value, provenance); the declaration may override values only.
@@ -185,10 +186,13 @@ def _validate_revision_2(declaration):
         # The v2 carve front records the signed distance to the solid tool body; the
         # revision 3 tube has an open bore, so that front is not defined for it.
         raise ValueError('INVALID_REMOVAL_FIELD:cusaTipRevision 3 is not defined with pia-clipped-v2')
+    if result['materialBoundary'] == 'pia-clipped-v3' and result['cusaTipRevision'] != 3:
+        # The v3 front is the swept fragmentation region of the open annular tube.
+        raise ValueError('INVALID_REMOVAL_FIELD:pia-clipped-v3 is defined with cusaTipRevision 3')
     if 'suctionAcquisitionMaterial' in result and (
             result['suctionAcquisitionMaterial'] not in SUCTION_ACQUISITION_MATERIALS
-            or result['materialBoundary'] != 'pia-clipped-v1'):
-        raise ValueError('INVALID_REMOVAL_FIELD:suctionAcquisitionMaterial requires materialBoundary pia-clipped-v1')
+            or result['materialBoundary'] not in ('pia-clipped-v1', 'pia-clipped-v3')):
+        raise ValueError('INVALID_REMOVAL_FIELD:suctionAcquisitionMaterial requires materialBoundary pia-clipped-v1 or -v3')
     _number(result, 'fragmentationMarginMm', 0., 0.)
     _number(result, 'tipOuterDiameterMm', FLAT_TIP_OUTER_DIAMETER_MM, FLAT_TIP_OUTER_DIAMETER_MM)
     _number(result, 'tipInnerDiameterMm', *INNER_DIAMETER_RANGE_MM)
@@ -242,7 +246,7 @@ def revision(engine):
 
 
 def material_boundary(engine):
-    """The declared material boundary of a revision 2 field ('pia-clipped-v1' or '-v2'), else None."""
+    """The declared material boundary of a revision 2 field ('pia-clipped-v1', '-v2' or '-v3'), else None."""
     field = state(engine)
     return field['declaration'].get('materialBoundary') if field is not None and field['revision'] == 2 else None
 

@@ -417,6 +417,34 @@ def material_enabled(field):
             and field['declaration'].get('suctionAcquisitionMaterial') == MATERIAL)
 
 
+def polytope_material(field):
+    """Under ``pia-clipped-v3`` the acquisition material is the drawn polytopes, not sub-sample boxes."""
+    return material_enabled(field) and field['declaration'].get('materialBoundary') == 'pia-clipped-v3'
+
+
+_pair_edges_memo = {}
+
+
+def _pair_edges(count):
+    """All vertex pairs: the section of a convex hull is the hull of its crossing points."""
+    if count not in _pair_edges_memo:
+        _pair_edges_memo[count] = tuple(combinations(range(count), 2))
+    return _pair_edges_memo[count]
+
+
+def _polytope_entries(engine, cells, origin, rotation, reach, radius, eligible):
+    """v3: classify entries (owner, local vertices, eligible, edges, bit) of the drawn polytopes of ``cells``."""
+    from . import surgical_material_boundary as boundary
+    if not cells:
+        return []
+    polys = boundary.polytopes(engine, origin, origin + reach * rotation[:, 2], radius + 1e-6, sources=cells)
+    entries = []
+    for owner, bit, rows, count in zip(polys.owners.tolist(), polys.bits.tolist(), polys.vertices,
+                                       polys.counts.tolist(), strict=True):
+        entries.append((owner, (rows[:count] - origin) @ rotation, eligible[owner], _pair_edges(count), bit))
+    return entries
+
+
 def _material_rows(engine, field, sources):
     """(masks (k, n^3), half-widths (k, n^3)) of the pia-clipped material of source cells."""
     from . import surgical_material_boundary as boundary, surgical_removal_field as removal
@@ -425,8 +453,11 @@ def _material_rows(engine, field, sources):
     return frame, masks & (rho > 0.), rho
 
 
-def _split_whole(engine, field, solids, origin, rotation, axes):
-    """Material mode: replace whole boxes of clipped, exterior or edited cells by their material sub-cubes."""
+def _split_whole(engine, field, solids, origin, rotation, axes, reach=0.):
+    """Material mode: replace whole boxes of clipped, exterior or edited cells by their material sub-cubes.
+
+    Under ``pia-clipped-v3`` they are replaced by their drawn polytopes instead.
+    """
     from . import surgical_material_boundary as boundary
     ids = [cell for cell, _, _ in solids if cell >= 0]
     if not ids:
@@ -437,6 +468,11 @@ def _split_whole(engine, field, solids, origin, rotation, axes):
              if code in (boundary.CLIPPED, boundary.EXTERIOR) or cell in edited}
     if not split:
         return solids, []
+    if polytope_material(field):
+        whole = [(cell, centre, eligible) for cell, centre, eligible in solids if cell not in split]
+        eligible = {cell: admits for cell, _, admits in solids if cell in split}
+        return whole, _polytope_entries(engine, sorted(split), origin, rotation, reach,
+                                        frazier_suction_mouth().outer_radius_mm, eligible)
     order = sorted(split)
     frame, masks, rho = _material_rows(engine, field, order)
     row = {cell: i for i, cell in enumerate(order)}
@@ -499,6 +535,11 @@ def _retained_mouth_solids(engine, mouth, origin, rotation, axes, field, transpo
             return None
         resolved.update(supported)
         unresolved.difference_update(supported)
+        if polytope_material(field):
+            # v3: the supported owners enter as their drawn polytopes (mapped by the same transport).
+            tetrahedra.extend(_polytope_entries(engine, sorted(set(map(int, owners)) & set(eligible)), origin,
+                                                rotation, reach, radius, eligible))
+            continue
         if material_enabled(field):
             owners, world, bits = _shrink_material_boxes(engine, field, owners, world, bits)
         corners = (world - origin) @ rotation
@@ -515,7 +556,7 @@ def _retained_mouth_solids(engine, mouth, origin, rotation, axes, field, transpo
     whole = [(cell, center, admits and not reach and str(cell) not in field['cells'])
              for cell, center, admits in solids if not admits or cell not in resolved]
     if material_enabled(field):
-        whole, cubes = _split_whole(engine, field, whole, origin, rotation, axes)
+        whole, cubes = _split_whole(engine, field, whole, origin, rotation, axes, reach)
         tetrahedra.extend(cubes)
     return whole, tetrahedra
 
@@ -551,7 +592,7 @@ def purchase(engine, pose, quaternion, *, slot=None):
     else:
         solids = current_solids(engine, origin, mouth.outer_radius_mm, axes)
         if material_enabled(field):
-            solids, tetrahedra = _split_whole(engine, field, solids, origin, rotation, axes)
+            solids, tetrahedra = _split_whole(engine, field, solids, origin, rotation, axes, reach)
             samples = {'bore': {}, 'rim': {}}
     held = list(classify(mouth, pose, quaternion, axes, solids, check=getattr(engine, '_transition_check', None),
                          tetrahedra=tetrahedra, samples=samples, capture_mm=reach).held)

@@ -27,6 +27,9 @@ from . import reference_paths
 REFERENCE = 'flat-tip-native'
 _MODULE = 'resectionlab._contact_cpp'
 _KERNELS = ('cylinder_gap', 'swept_gap', 'contact_march')
+# pia-clipped-v3 polytope kernels (surgical_material_boundary): optional in a binary built before them.
+_KERNELS_3 = ('tube_touch', 'capsule_touch', 'tube_sweep')
+REFERENCE_3 = 'material-polytope-native'
 _selection = None
 _lock = Lock()
 _counters = {'native': 0, 'reference': 0}
@@ -49,7 +52,9 @@ def _load():
             before = None
     except ImportError:
         return None, None, None, {}
-    return module, binary, before, {name: getattr(module, name) for name in _KERNELS}
+    kernels = {name: getattr(module, name) for name in _KERNELS}
+    kernels.update({name: getattr(module, name, None) for name in _KERNELS_3})
+    return module, binary, before, kernels
 
 
 def module():
@@ -157,3 +162,66 @@ def contact_march(centres, rho, allowed, start, requested, axis, radius, length,
     _counters['native'] += 1
     hit, pose = kernel(p, rho, allowed, s, e, a, radius, length, steps, bisection)
     return bool(hit), pose
+
+
+def _polytope_kernel(name):
+    if reference_paths.use_reference(REFERENCE_3) or module() is None:
+        return None
+    return _selection[3].get(name)
+
+
+def _rows(vertices, counts, centres, radii):
+    """C-contiguous float64 (P, K, 3) vertices, int64 counts, (P, 3) centres, (P,) radii, or None."""
+    if (type(vertices) is not np.ndarray or vertices.dtype != np.float64 or vertices.ndim != 3
+            or vertices.shape[2] != 3 or not np.isfinite(vertices).all()):
+        return None
+    counts = np.ascontiguousarray(counts)
+    centres, radii = np.ascontiguousarray(centres), np.ascontiguousarray(radii)
+    if (counts.dtype != np.int64 or counts.shape != (len(vertices),) or np.any(counts < 1)
+            or np.any(counts > vertices.shape[1]) or centres.dtype != np.float64 or centres.shape != (len(vertices), 3)
+            or radii.dtype != np.float64 or radii.shape != (len(vertices),)
+            or not (np.isfinite(centres).all() and np.isfinite(radii).all())):
+        return None
+    return np.ascontiguousarray(vertices), counts, centres, radii
+
+
+def tube_touch(vertices, counts, centres, radii, face, axis, u, v, z0, z1, rin, rout):
+    """Native ``surgical_material_boundary.tube_touch_reference`` or None (the caller runs the reference)."""
+    kernel = _polytope_kernel('tube_touch')
+    if kernel is None:
+        return None
+    rows = _rows(vertices, counts, centres, radii)
+    vectors = [_vector(w) for w in (face, axis, u, v)]
+    if rows is None or any(w is None for w in vectors) or not all(_scalar(x) for x in (z0, z1, rin, rout)):
+        _counters['reference'] += 1
+        return None
+    _counters['native'] += 1
+    return kernel(*rows, *vectors, z0, z1, rin, rout).astype(bool)
+
+
+def capsule_touch(vertices, counts, centres, radii, a, b, axis, u, v, length, radius):
+    kernel = _polytope_kernel('capsule_touch')
+    if kernel is None:
+        return None
+    rows = _rows(vertices, counts, centres, radii)
+    vectors = [_vector(w) for w in (a, b, axis, u, v)]
+    if rows is None or any(w is None for w in vectors) or not (_scalar(length) and _scalar(radius)):
+        _counters['reference'] += 1
+        return None
+    _counters['native'] += 1
+    return kernel(*rows, *vectors, length, radius).astype(bool)
+
+
+def tube_sweep(vertices, counts, centres, radii, start, delta, axis, u, v, z0, z1, rin, rout, bisection):
+    kernel = _polytope_kernel('tube_sweep')
+    if kernel is None:
+        return None
+    rows = _rows(vertices, counts, centres, radii)
+    vectors = [_vector(w) for w in (start, delta, axis, u, v)]
+    if (rows is None or any(w is None for w in vectors) or not all(_scalar(x) for x in (z0, z1, rin, rout))
+            or type(bisection) is not int):
+        _counters['reference'] += 1
+        return None
+    _counters['native'] += 1
+    hit, fraction = kernel(*rows, *vectors, z0, z1, rin, rout, bisection)
+    return bool(hit), float(fraction)

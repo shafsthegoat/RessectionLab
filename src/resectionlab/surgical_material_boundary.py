@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+from contextlib import contextmanager
 import math
 
 import numpy as np
@@ -53,7 +54,10 @@ from . import surgical_removal_field as rf
 
 LAW = 'pia-clipped-v1'
 LAW_2 = 'pia-clipped-v2'
-LAWS = (LAW, LAW_2)
+LAW_3 = 'pia-clipped-v3'
+LAWS = (LAW, LAW_2, LAW_3)
+# Laws that record the carve front phi_uncut (v3 records it like v2, for the annular tube's swept region).
+FRONT_LAWS = (LAW_2, LAW_3)
 RECORD_SCHEMA = 'resectionlab.material-boundary.v1'
 VIEW_SCHEMA = 'resectionlab.material-boundary-view.v1'
 VIEW_SCHEMA_2 = 'resectionlab.material-boundary-view.v2'
@@ -75,12 +79,17 @@ def enabled(engine):
 
 
 def front_law(engine):
-    """True under ``pia-clipped-v2`` (signed-distance carve front)."""
-    return rf.material_boundary(engine) == LAW_2
+    """True under ``pia-clipped-v2`` and ``-v3`` (signed-distance carve front)."""
+    return rf.material_boundary(engine) in FRONT_LAWS
+
+
+def polytope_law(engine):
+    """True under ``pia-clipped-v3``: contact against the drawn zero set (``polytopes``)."""
+    return rf.material_boundary(engine) == LAW_3
 
 
 def _front_field(field):
-    return field['revision'] == rf.REVISION_2 and field['declaration'].get('materialBoundary') == LAW_2
+    return field['revision'] == rf.REVISION_2 and field['declaration'].get('materialBoundary') in FRONT_LAWS
 
 
 def _uncut_words(values):
@@ -278,7 +287,8 @@ def _closest_points(p, triangles):
 def _table(engine, n, law=None):
     if law is None:
         law = rf.material_boundary(engine)
-    law = LAW_2 if law == LAW_2 else LAW
+    # v3 shares the v2 table (clamp +-2h): the same quantised pial distance.
+    law = LAW_2 if law in FRONT_LAWS else LAW
     key = (engine.scene.identity, n, law)
     table = _tables.get(key)
     if table is None or table.scene is not engine.scene:
@@ -328,10 +338,19 @@ def record_front(engine, sweep, rows, columns, reached):
     tab = _table(engine, field['declaration']['subSamplesPerAxis'])
     clamp, q = tab.clamp, tab.quantum
     z, r, unique = front['z'], front['r'], front['unique']
-    outside = np.sqrt(np.maximum(r - front['radius'], 0.) ** 2 + np.maximum(z - reached, 0.) ** 2)
-    inside = np.minimum(np.maximum(r - front['radius'], z - reached), 0.)
+    if 'innerRadius' in front:
+        # v3: the open tube's swept fragmentation region, the aperture r <= Ri to the
+        # suction draw and the rim r <= Ro to the stroke, both capped at the reached depth.
+        parts = ((front['innerRadius'], min(front['depth'], reached)), (front['radius'], min(front['rimDepth'], reached)))
+    else:
+        parts = ((front['radius'], reached),)
+    distance = None
+    for radius, top in parts:
+        outside = np.sqrt(np.maximum(r - radius, 0.) ** 2 + np.maximum(z - top, 0.) ** 2)
+        inside = np.minimum(np.maximum(r - radius, z - top), 0.)
+        distance = outside + inside if distance is None else np.minimum(distance, outside + inside)
     signed = np.full((len(sweep.sources), z.shape[1]), np.inf)
-    np.minimum.at(signed, unique, outside + inside)
+    np.minimum.at(signed, unique, distance)
     value = np.clip(np.rint(np.clip(signed, -clamp, clamp) / q), -127, 127).astype(np.int16)
     taken = np.zeros(value.shape, bool)
     taken[rows, columns] = True
@@ -465,6 +484,13 @@ def refine_contacts(engine, a, b, radius, contacts):
     if not refine:
         return contacts
     sources = sorted(refine)
+    if field['declaration'].get('materialBoundary') == LAW_3:
+        # v3: the refined owners touch the capsule through their drawn polytopes.
+        polys = polytopes(engine, a, b, radius + 1e-6, sources=sources)
+        touched = set(polys.owners[capsule_touch(polys, a, b, radius)].tolist())
+        keep = [c for c in contacts if int(c) not in refine or int(c) in touched]
+        added = sorted(touched.difference(map(int, contacts)))
+        return sorted(set(keep).union(added)) if added else keep
     cover = np.sort(np.asarray(engine.cells(a, b, radius), dtype=np.int64))
     locations = {}
     for spatial, source in zip(*rf._pairs(engine, cover)):
@@ -576,7 +602,8 @@ def view(engine):
             rows.append([int(cell), int(labels[cell]), words, pia])
     digest = 'sha256:' + hashlib.sha256(repr(rows).encode()).hexdigest()
     record = field['materialBoundaryV1']
-    result = {'schema': VIEW_SCHEMA_2 if front else VIEW_SCHEMA, 'materialBoundary': LAW_2 if front else LAW,
+    law = field['declaration']['materialBoundary'] if front else LAW
+    result = {'schema': VIEW_SCHEMA_2 if front else VIEW_SCHEMA, 'materialBoundary': law,
               'sceneId': engine.scene.identity,
               'shape': list(frame.shape), 'affine': frame.affine.tolist(), 'subSamplesPerAxis': frame.n,
               'wordBits': rf.WORD_BITS, 'bitOrder': rf.BIT_ORDER, 'pialDistanceQuantumMm': tab.quantum,
@@ -589,6 +616,9 @@ def view(engine):
                                             'uncut material; clamp +-127; row element 4, null = +127',
                       interpolation='linear on the six-tetrahedron split of each sub-sample lattice cube '
                                     '(corner c = 4*di + 2*dj + dk; tetrahedra 0137 0157 0237 0267 0457 0467)')
+    if law == LAW_3:
+        # v3 collides against exactly this drawn set (each vertex mapped by its nearest sample's owner).
+        result['contactPrimitive'] = POLYTOPE_PRIMITIVE
     return result
 
 
@@ -794,3 +824,658 @@ def ledger(engine, cells):
     counts['exteriorSubSamples'] = int(np.sum(~masks[status == EXTERIOR])) if len(cells) else 0
     counts['clippedSubSamples'] = int(np.sum(~masks[status == CLIPPED])) if len(cells) else 0
     return counts
+
+
+# --- pia-clipped-v3: contact against the drawn zero set ------------------------------
+#
+# Material under v3 is exactly the set the viewer draws: on the fixed
+# six-tetrahedron split of every sub-sample lattice cube, {phi_uncut_lin > 0} and
+# {phi_pia_lin > 0} with both fields linear in the tetrahedron (the v2 quantised
+# values, clamp +-2h; the front is recorded as for v2, for the open tube's swept
+# fragmentation region). Each tetrahedron's material is a convex polytope whose
+# vertices are enumerated exactly from the integer quantised corner values
+# (corners, edge crossings of either field, and face points where both vanish).
+# A cube whose eight corners are all material is one whole-cube polytope. Every
+# vertex is mapped like a drawn vertex: by the owner of its nearest lattice sample
+# (the cut-boundary transport for patch owners, the raster location otherwise).
+# A shape touches the material when it meets some polytope's convex hull; the
+# tests below are exact for that hull (no ball radius, no sampling).
+
+POLYTOPE_PRIMITIVE = 'drawn-zero-set-polytopes-v1'
+# RESECTIONLAB_REFERENCE_PATHS name: run the scalar Python tests instead of the native kernels.
+POLYTOPE_NATIVE = 'material-polytope-native'
+_EDGE_PAIRS = ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))
+_TET_FACES = ((1, 2, 3), (0, 2, 3), (0, 1, 3), (0, 1, 2))
+# Corner offsets of a lattice cube in the order c = 4*di + 2*dj + dk (as _CUBE_CORNERS below).
+_CUBE_OFFSETS = np.array([[i, j, k] for i in (0, 1) for j in (0, 1) for k in (0, 1)], dtype=np.int64)
+_CUBE_TETS = np.array([[0, 1, 3, 7], [0, 1, 5, 7], [0, 2, 3, 7], [0, 2, 6, 7], [0, 4, 5, 7], [0, 4, 6, 7]])
+
+
+class Polytopes:
+    """Convex material polytopes near a query: padded vertex rows (P, K, 3) with counts, owners and kinds."""
+
+    def __init__(self, owners, bits, codes, vertices, counts):
+        self.owners = np.asarray(owners, dtype=np.int64)
+        self.bits = np.asarray(bits, dtype=np.int64)
+        self.codes = np.asarray(codes, dtype=np.int64)
+        vertices = np.ascontiguousarray(vertices, dtype=np.float64)
+        self.vertices = (vertices.reshape(len(self.owners), -1, 3) if len(self.owners)
+                         else np.zeros((0, 1, 3)))
+        self.counts = np.ascontiguousarray(counts, dtype=np.int64)
+        if len(self.owners):
+            self.centres = self.vertices.sum(axis=1) / self.vertices.shape[1]
+            self.radii = np.sqrt(np.sum((self.vertices - self.centres[:, None]) ** 2, axis=2)).max(axis=1)
+        else:
+            self.centres, self.radii = np.empty((0, 3)), np.empty(0)
+
+    def __len__(self):
+        return len(self.owners)
+
+    def take(self, mask):
+        index = np.flatnonzero(mask) if np.asarray(mask).dtype == bool else np.asarray(mask, dtype=np.int64)
+        return Polytopes(self.owners[index], self.bits[index], self.codes[index], self.vertices[index],
+                         self.counts[index])
+
+    def concat(self, other):
+        if not len(other):
+            return self
+        if not len(self):
+            return other
+        width = max(self.vertices.shape[1], other.vertices.shape[1])
+        return Polytopes(np.concatenate((self.owners, other.owners)), np.concatenate((self.bits, other.bits)),
+                         np.concatenate((self.codes, other.codes)),
+                         np.concatenate((_pad(self.vertices, width), _pad(other.vertices, width))),
+                         np.concatenate((self.counts, other.counts)))
+
+
+def _pad(vertices, width):
+    """Pad vertex rows to ``width`` with copies of their first vertex (hull and bound unchanged)."""
+    if vertices.shape[1] >= width:
+        return vertices
+    extra = np.repeat(vertices[:, :1], width - vertices.shape[1], axis=1)
+    return np.concatenate((vertices, extra), axis=1)
+
+
+def _tet_vertices(F, G):
+    """Barycentric vertices (T, 20, 4) and validity (T, 20) of {f_lin >= 0} & {g_lin >= 0} in each tetrahedron.
+
+    ``F`` and ``G`` are the integer quantised corner values; every feasibility
+    decision is an exact integer sign.
+    """
+    T = len(F)
+    lam = np.zeros((T, 20, 4))
+    valid = np.zeros((T, 20), dtype=bool)
+    slot = 0
+    for corner in range(4):
+        lam[:, slot, corner] = 1.
+        valid[:, slot] = (F[:, corner] >= 0) & (G[:, corner] >= 0)
+        slot += 1
+    for i, j in _EDGE_PAIRS:
+        for A, B in ((F, G), (G, F)):
+            ai, aj = A[:, i], A[:, j]
+            cross = ((ai > 0) & (aj < 0)) | ((ai < 0) & (aj > 0))
+            den = np.where(cross, ai - aj, 1)
+            other = B[:, j] * ai - B[:, i] * aj  # the other field at the crossing times (ai - aj)
+            valid[:, slot] = cross & (other * np.sign(den) >= 0)
+            t = ai / den
+            lam[:, slot, i] = 1. - t
+            lam[:, slot, j] = t
+            slot += 1
+    for j, k, l in _TET_FACES:
+        fj, fk, fl, gj, gk, gl = F[:, j], F[:, k], F[:, l], G[:, j], G[:, k], G[:, l]
+        nj, nk, nl = fk * gl - fl * gk, fl * gj - fj * gl, fj * gk - fk * gj
+        det = nj + nk + nl
+        sign = np.sign(det)
+        valid[:, slot] = (det != 0) & (nj * sign >= 0) & (nk * sign >= 0) & (nl * sign >= 0)
+        safe = np.where(det != 0, det, 1)
+        lam[:, slot, j], lam[:, slot, k], lam[:, slot, l] = nj / safe, nk / safe, nl / safe
+        slot += 1
+    return lam, valid
+
+
+def _cell_values(engine, field, frame, tab, cells, present):
+    """(f, g) int16 (k, n^3) quantised phi_uncut and phi_pia of source cells (lattice_fields' rules)."""
+    labels = engine.scene.labels.ravel()
+    cells = np.asarray(cells, dtype=np.int64)
+    f = np.full((len(cells), frame.count), 127, dtype=np.int16)
+    g = np.full((len(cells), frame.count), -127, dtype=np.int16)
+    labelled = labels[cells] > 0
+    if labelled.any():
+        sources = cells[labelled].tolist()
+        _, _, values = tab.info(sources)
+        g[labelled] = values
+        stored = uncut_values(field, sources, frame.count).astype(np.int16)
+        emptied = np.isin(cells[labelled], np.asarray(field['emptied'], dtype=np.int64))
+        kept = np.asarray([c in present for c in sources], dtype=bool) | emptied
+        f[labelled] = np.where(kept[:, None], stored, -127)
+    return f, g
+
+
+@contextmanager
+def polytope_scope(engine, a, b, reach):
+    """Within the block, polytope queries contained in the capsule (a, b, reach) read one gathered set.
+
+    Only valid while the material does not change (no carve inside the block).
+    A query capsule lies inside the scope capsule when both its end balls do (both
+    are convex), and it returns the scope's polytopes whose bound comes within its
+    reach, the same filter as a direct query.
+    """
+    if not polytope_law(engine):
+        yield
+        return
+    previous = engine.__dict__.get('_polytope_scope')
+    a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+    engine.__dict__['_polytope_scope'] = (a, b, float(reach), polytopes(engine, a, b, reach))
+    try:
+        yield
+    finally:
+        if previous is None:
+            engine.__dict__.pop('_polytope_scope', None)
+        else:
+            engine.__dict__['_polytope_scope'] = previous
+
+
+def _scoped(engine, a, b, reach):
+    scope = engine.__dict__.get('_polytope_scope')
+    if scope is None:
+        return None
+    sa, sb, sreach, polys = scope
+    room = sreach - reach
+    if room < 0. or rf.segment_distance_squared(np.stack((a, b)), sa, sb).max() > room * room:
+        return None
+    return polys.take(np.sqrt(rf.segment_distance_squared(polys.centres, a, b)) - polys.radii <= reach) \
+        if len(polys) else polys
+
+
+def polytopes(engine, a, b, reach, *, sources=None):
+    """The v3 material polytopes whose bound may come within ``reach`` of the segment a-b (current geometry).
+
+    Candidate owners are the raster owners of the segment's cover and the
+    cut-transport owners near it (``gather``'s rule), restricted to ``sources``
+    when given. Polytopes are kept per owner (the lattice sample of the
+    polytope's tetrahedron with the largest ``min(f, g)``).
+    """
+    field = rf.state(engine)
+    frame = rf._frame(engine, field['declaration']['subSamplesPerAxis'])
+    n, count = frame.n, frame.count
+    tab = _table(engine, n)
+    shape = np.asarray(frame.shape, dtype=np.int64)
+    labels = engine.scene.labels.ravel()
+    a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+    if sources is None:
+        scoped = _scoped(engine, a, b, float(reach))
+        if scoped is not None:
+            return scoped
+    # A polytope lies within one lattice cube of its owner's sample: widen the owner cover by that.
+    h = float(np.max(frame.spacing)) / n
+    cover = np.sort(np.asarray(engine.cells(a, b, reach + math.sqrt(3.) * h), dtype=np.int64))
+    spatial, owners = rf._pairs(engine, cover)
+    transport, patch, near = rf._cut_transport(engine, field, a, b, reach, edited_only=False)
+    location = {}
+    for cell, owner in zip(spatial, owners):
+        location.setdefault(owner, cell)
+    candidates = set(o for o in owners if labels[o]) | set(int(c) for c in np.asarray(near).tolist() if labels[int(c)])
+    if sources is not None:
+        candidates &= set(int(s) for s in sources)
+    empty = Polytopes(np.empty(0), np.empty(0), np.empty(0), np.empty((0, 1, 3)), np.empty(0))
+    if not candidates:
+        return empty
+    candidates = np.asarray(sorted(candidates), dtype=np.int64)
+    # Every lattice cube that has a corner in a candidate cell.
+    ijk = np.column_stack(np.unravel_index(candidates, frame.shape))
+    span = np.arange(-1, n)
+    local = np.stack(np.meshgrid(span, span, span, indexing='ij'), -1).reshape(-1, 3)
+    lattice = shape * n
+    corner0 = (ijk[:, None, :] * n + local[None]).reshape(-1, 3)
+    corner0 = corner0[np.all((corner0 >= 0) & (corner0 + 1 < lattice), axis=1)]
+    corner0 = np.unique(np.ravel_multi_index(corner0.T, lattice))
+    corner0 = np.column_stack(np.unravel_index(corner0, lattice))
+    location = _location_arrays(location)
+    if location is None:
+        # Cubes whose mapped centre is farther than reach + half a cube diagonal (+ twice the
+        # transport's motion bound, the largest relative motion inside a cube) cannot come within reach.
+        bound = float(transport.motion_bound_mm) if transport is not None and len(patch) else 0.
+        centres = _map_lattice_points(engine, frame, corner0 + .5, transport, patch, None)
+        slack = reach + .5 * math.sqrt(3.) * h + 2. * bound + 1e-9
+        corner0 = corner0[rf.segment_distance_squared(centres, a, b) <= slack * slack]
+        if not len(corner0):
+            return empty
+    corners = corner0[:, None, :] + _CUBE_OFFSETS[None]                       # (Q, 8, 3) lattice points
+    cells_of = np.ravel_multi_index((corners // n).reshape(-1, 3).T, frame.shape).reshape(-1, 8)
+    rem = corners % n
+    bits = (rem[..., 0] * n + rem[..., 1]) * n + rem[..., 2]
+    needed, inverse = np.unique(cells_of, return_inverse=True)
+    inverse = inverse.reshape(-1, 8)
+    owners_near = set()
+    for row in rf._cell_owners(engine.occupancy(), needed.tolist(), rf.values_many(engine.occupancy(), needed).tolist()):
+        owners_near.update(row)
+    owners_near.update(candidates.tolist())
+    f_rows, g_rows = _cell_values(engine, field, frame, tab, needed, owners_near)
+    F = f_rows[inverse, bits].astype(np.int64)
+    G = g_rows[inverse, bits].astype(np.int64)
+    some = (F > 0).any(axis=1) & (G > 0).any(axis=1)
+    corners, cells_of, bits, F, G = corners[some], cells_of[some], bits[some], F[some], G[some]
+    if not len(F):
+        return empty
+    interior = ((F > 0) & (G > 0)).all(axis=1)
+    rows_owner, rows_bit, rows_vertices, rows_counts, rows_nearest = [], [], [], [], []
+    score = np.minimum(F, G)
+    if interior.any():
+        best = np.argmax(score[interior], axis=1)
+        pick = np.arange(int(interior.sum()))
+        rows_owner.append(cells_of[interior][pick, best])
+        rows_bit.append(bits[interior][pick, best])
+        rows_vertices.append(corners[interior].astype(float))
+        rows_counts.append(np.full(int(interior.sum()), 8, dtype=np.int64))
+    boundary_cubes = ~interior
+    if boundary_cubes.any():
+        TF = F[boundary_cubes][:, _CUBE_TETS].reshape(-1, 4)
+        TG = G[boundary_cubes][:, _CUBE_TETS].reshape(-1, 4)
+        TX = corners[boundary_cubes][:, _CUBE_TETS].reshape(-1, 4, 3).astype(float)
+        TC = cells_of[boundary_cubes][:, _CUBE_TETS].reshape(-1, 4)
+        TB = bits[boundary_cubes][:, _CUBE_TETS].reshape(-1, 4)
+        live = (TF > 0).any(axis=1) & (TG > 0).any(axis=1)
+        TF, TG, TX, TC, TB = TF[live], TG[live], TX[live], TC[live], TB[live]
+        lam, valid = _tet_vertices(TF, TG)
+        counts = valid.sum(axis=1)
+        keep = counts > 0
+        lam, valid, TX, TC, TB, counts = lam[keep], valid[keep], TX[keep], TC[keep], TB[keep], counts[keep]
+        TS = np.minimum(TF, TG)[keep]
+        # Owner: the corner with g > 0 and the largest min(f, g).
+        best = np.argmax(np.where(TG[keep] > 0, TS, np.iinfo(np.int64).min), axis=1)
+        pick = np.arange(len(best))
+        order = np.argsort(~valid, axis=1, kind='stable')
+        lam = np.take_along_axis(lam, order[..., None], axis=1)
+        width = int(counts.max()) if len(counts) else 1
+        lam = lam[:, :width]
+        filled = np.arange(width)[None, :] < counts[:, None]
+        lam = np.where(filled[..., None], lam, lam[:, :1])
+        rows_owner.append(TC[pick, best])
+        rows_bit.append(TB[pick, best])
+        rows_vertices.append(np.einsum('tvc,tcd->tvd', lam, TX))
+        rows_counts.append(counts.astype(np.int64))
+    width = max(v.shape[1] for v in rows_vertices)
+    owner = np.concatenate(rows_owner)
+    bit = np.concatenate(rows_bit)
+    points = np.concatenate([_pad(v, width) for v in rows_vertices])
+    counts = np.concatenate(rows_counts)
+    chosen = np.isin(owner, candidates)
+    owner, bit, points, counts = owner[chosen], bit[chosen], points[chosen], counts[chosen]
+    if not len(owner):
+        return empty
+    world = _map_lattice_points(engine, frame, points.reshape(-1, 3), transport, patch, location)
+    world = world.reshape(points.shape)
+    codes = rf._kind_table(engine)[labels[owner]]
+    result = Polytopes(owner, bit, codes, world, counts)
+    # Keep the polytopes whose bound may come within reach of the segment.
+    near_enough = np.sqrt(rf.segment_distance_squared(result.centres, a, b)) - result.radii <= reach
+    return result.take(near_enough)
+
+
+def _location_arrays(location):
+    """Sorted (owners, raster cells) of the owners that sit away from their own cell, or None."""
+    moved = sorted((int(k), int(v)) for k, v in location.items() if int(k) != int(v))
+    if not moved:
+        return None
+    return np.asarray([k for k, _ in moved], dtype=np.int64), np.asarray([v for _, v in moved], dtype=np.int64)
+
+
+def _map_lattice_points(engine, frame, points, transport, patch, location):
+    """RAS position of lattice points (sub-sample lattice coordinates) by the owner of their nearest sample.
+
+    ``location`` is None or ``_location_arrays``: owners drawn at another raster cell.
+    """
+    n = frame.n
+    voxel = (points + .5) / n - .5
+    nearest = np.clip(np.rint(points).astype(np.int64), 0, np.asarray(frame.shape) * n - 1)
+    owner = np.ravel_multi_index((nearest // n).T, frame.shape)
+    shifted = voxel.copy()
+    if location is not None:
+        keys, cells = location
+        at = np.searchsorted(keys, owner).clip(0, len(keys) - 1)
+        moved = np.where(keys[at] == owner, cells[at], owner)
+        differs = moved != owner
+        if differs.any():
+            delta = (np.column_stack(np.unravel_index(moved[differs], frame.shape))
+                     - np.column_stack(np.unravel_index(owner[differs], frame.shape)))
+            shifted[differs] = voxel[differs] + delta
+    world = shifted @ frame.affine[:3, :3].T + frame.affine[:3, 3]
+    if transport is not None and len(patch):
+        moving = np.flatnonzero(np.isin(owner, np.asarray(patch)))
+        if moving.size:
+            mapped, support = transport.points_ras(owner[moving], voxel[moving])
+            ok = np.asarray(support, dtype=bool) & np.isfinite(mapped).all(axis=1)
+            world[moving[ok]] = mapped[ok]
+    return world
+
+
+def basis(axis):
+    """Deterministic orthonormal (u, v) perpendicular to a unit axis."""
+    axis = np.asarray(axis, dtype=float)
+    helper = np.eye(3)[int(np.argmin(np.abs(axis)))]
+    u = np.cross(axis, helper)
+    u = u / np.linalg.norm(u)
+    return u, np.cross(axis, u)
+
+
+# Scalar reference of the polytope tests (the native kernels repeat them operation for operation).
+
+def _hull2(points):
+    """Counter-clockwise convex hull of 2D points (monotone chain; collinear points dropped)."""
+    unique = sorted(set(points))
+    if len(unique) < 3:
+        return unique
+
+    def chain(ordered):
+        result = []
+        for p in ordered:
+            while len(result) >= 2:
+                o, q = result[-2], result[-1]
+                if (q[0] - o[0]) * (p[1] - o[1]) - (q[1] - o[1]) * (p[0] - o[0]) <= 0.:
+                    result.pop()
+                else:
+                    break
+            result.append(p)
+        return result
+    lower = chain(unique)
+    upper = chain(unique[::-1])
+    return lower[:-1] + upper[:-1]
+
+
+def _disc_meets(hull, rr):
+    """Does the convex polygon (CCW hull, possibly a point or a segment) meet the disc r^2 <= rr at the origin?"""
+    m = len(hull)
+    for x, y in hull:
+        if x * x + y * y <= rr:
+            return True
+    edges = m if m >= 3 else m - 1
+    for i in range(max(edges, 0)):
+        px, py = hull[i]
+        qx, qy = hull[(i + 1) % m]
+        dx, dy = qx - px, qy - py
+        length = dx * dx + dy * dy
+        t = 0.
+        if length > 0.:
+            t = -(px * dx + py * dy) / length
+            t = 0. if t < 0. else (1. if t > 1. else t)
+        cx, cy = px + t * dx, py + t * dy
+        if cx * cx + cy * cy <= rr:
+            return True
+    if m >= 3:
+        for i in range(m):
+            px, py = hull[i]
+            qx, qy = hull[(i + 1) % m]
+            if (qx - px) * (-py) - (qy - py) * (-px) < 0.:
+                return False
+        return True
+    return False
+
+
+def _section_meets(xs, ys, zs, z0, z1, rin, rout):
+    """Does the hull of the points, cut to z0 <= z <= z1, meet rin <= r <= rout (rin <= 0: no inner bound)?"""
+    k = len(zs)
+    section = []
+    for i in range(k):
+        if z0 <= zs[i] <= z1:
+            section.append((xs[i], ys[i]))
+    for i in range(k):
+        zi = zs[i]
+        for j in range(i + 1, k):
+            zj = zs[j]
+            for c in (z0, z1):
+                if (zi < c < zj) or (zj < c < zi):
+                    t = (c - zi) / (zj - zi)
+                    section.append((xs[i] + t * (xs[j] - xs[i]), ys[i] + t * (ys[j] - ys[i])))
+    if not section:
+        return False
+    if rin > 0.:
+        largest = 0.
+        for x, y in section:
+            value = x * x + y * y
+            if value > largest:
+                largest = value
+        if largest < rin * rin:
+            return False
+    return _disc_meets(_hull2(section), rout * rout)
+
+
+def _local(vertices, count, face, axis, u, v):
+    f0, f1, f2 = face
+    a0, a1, a2 = axis
+    u0, u1, u2 = u
+    v0, v1, v2 = v
+    xs, ys, zs = [], [], []
+    for i in range(count):
+        p0, p1, p2 = vertices[i]
+        d0, d1, d2 = p0 - f0, p1 - f1, p2 - f2
+        zs.append((d0 * a0 + d1 * a1) + d2 * a2)
+        xs.append((d0 * u0 + d1 * u1) + d2 * u2)
+        ys.append((d0 * v0 + d1 * v1) + d2 * v2)
+    return xs, ys, zs
+
+
+def _sphere_clear(centre, radius, face, axis, u, v, z0, z1, rin, rout):
+    """The polytope's bounding sphere misses the solid of revolution rin <= r <= rout, z0 <= z <= z1."""
+    xs, ys, zs = _local((centre,), 1, face, axis, u, v)
+    z, r = zs[0], math.sqrt(xs[0] * xs[0] + ys[0] * ys[0])
+    dz = max(z - z1, 0.) + max(z0 - z, 0.)
+    dr = max(r - rout, 0.)
+    if rin > 0.:
+        dr = max(dr, rin - r)
+    return math.sqrt(dz * dz + dr * dr) > radius
+
+
+def tube_touch_reference(vertices, counts, centres, radii, face, axis, u, v, z0, z1, rin, rout):
+    """Per polytope: does its hull meet {rin <= r <= rout, z0 <= z <= z1} about ``axis`` from ``face``?"""
+    out = np.zeros(len(counts), dtype=bool)
+    face, axis, u, v = (tuple(float(x) for x in w) for w in (face, axis, u, v))
+    for p in range(len(counts)):
+        if _sphere_clear(tuple(centres[p].tolist()), float(radii[p]), face, axis, u, v, z0, z1, rin, rout):
+            continue
+        xs, ys, zs = _local(vertices[p].tolist(), int(counts[p]), face, axis, u, v)
+        out[p] = _section_meets(xs, ys, zs, z0, z1, rin, rout)
+    return out
+
+
+def _triangle_distance_squared(p, a, b, c):
+    """Squared distance from p to the triangle abc (Ericson's closest point, scalar)."""
+    ab = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+    ac = (c[0] - a[0], c[1] - a[1], c[2] - a[2])
+    ap = (p[0] - a[0], p[1] - a[1], p[2] - a[2])
+
+    def dot(x, y):
+        return (x[0] * y[0] + x[1] * y[1]) + x[2] * y[2]
+
+    def at(origin, s, d1v, t, d2v):
+        return (origin[0] + s * d1v[0] + t * d2v[0], origin[1] + s * d1v[1] + t * d2v[1],
+                origin[2] + s * d1v[2] + t * d2v[2])
+    d1, d2 = dot(ab, ap), dot(ac, ap)
+    zero = (0., 0., 0.)
+    if d1 <= 0. and d2 <= 0.:
+        q = a
+    else:
+        bp = (p[0] - b[0], p[1] - b[1], p[2] - b[2])
+        d3, d4 = dot(ab, bp), dot(ac, bp)
+        cp = (p[0] - c[0], p[1] - c[1], p[2] - c[2])
+        d5, d6 = dot(ab, cp), dot(ac, cp)
+        vc = d1 * d4 - d3 * d2
+        vb = d5 * d2 - d1 * d6
+        va = d3 * d6 - d5 * d4
+        if d3 >= 0. and d4 <= d3:
+            q = b
+        elif vc <= 0. and d1 >= 0. and d3 <= 0. and d1 - d3 != 0.:
+            q = at(a, d1 / (d1 - d3), ab, 0., zero)
+        elif d6 >= 0. and d5 <= d6:
+            q = c
+        elif vb <= 0. and d2 >= 0. and d6 <= 0. and d2 - d6 != 0.:
+            q = at(a, 0., zero, d2 / (d2 - d6), ac)
+        elif va <= 0. and d4 - d3 >= 0. and d5 - d6 >= 0. and (d4 - d3) + (d5 - d6) != 0.:
+            w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+            bc = (c[0] - b[0], c[1] - b[1], c[2] - b[2])
+            q = at(b, w, bc, 0., zero)
+        else:
+            denominator = va + vb + vc
+            if denominator == 0.:
+                q = a
+            else:
+                q = at(a, vb / denominator, ab, vc / denominator, ac)
+    e = (p[0] - q[0], p[1] - q[1], p[2] - q[2])
+    return dot(e, e)
+
+
+def _segment_distance_squared(p, a, b):
+    """Squared distance from p to the segment a-b (scalar)."""
+    e = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+    d = (p[0] - a[0], p[1] - a[1], p[2] - a[2])
+    denominator = (e[0] * e[0] + e[1] * e[1]) + e[2] * e[2]
+    t = 0.
+    if denominator > 0.:
+        t = ((d[0] * e[0] + d[1] * e[1]) + d[2] * e[2]) / denominator
+        t = 0. if t < 0. else (1. if t > 1. else t)
+    w = (d[0] - t * e[0], d[1] - t * e[1], d[2] - t * e[2])
+    return (w[0] * w[0] + w[1] * w[1]) + w[2] * w[2]
+
+
+def _ball_meets(vertices, count, centre, rr):
+    """Does the hull of the vertices meet the closed ball |x - centre|^2 <= rr (vertices, edges, faces)?"""
+    pts = [tuple(vertices[i]) for i in range(count)]
+    for p in pts:
+        d = (p[0] - centre[0], p[1] - centre[1], p[2] - centre[2])
+        if (d[0] * d[0] + d[1] * d[1]) + d[2] * d[2] <= rr:
+            return True
+    for i in range(count):
+        for j in range(i + 1, count):
+            if _segment_distance_squared(centre, pts[i], pts[j]) <= rr:
+                return True
+    for i in range(count):
+        for j in range(i + 1, count):
+            for k in range(j + 1, count):
+                if _triangle_distance_squared(centre, pts[i], pts[j], pts[k]) <= rr:
+                    return True
+    return False
+
+
+def capsule_touch_reference(vertices, counts, centres, radii, a, b, axis, u, v, length, radius):
+    """Per polytope: does its hull meet the capsule a-b of ``radius`` (``axis`` the unit a->b, ``length`` |b-a|)?"""
+    out = np.zeros(len(counts), dtype=bool)
+    a, b, axis, u, v = (tuple(float(x) for x in w) for w in (a, b, axis, u, v))
+    rr = radius * radius
+    for p in range(len(counts)):
+        if math.sqrt(_segment_distance_squared(tuple(centres[p].tolist()), a, b)) > radius + float(radii[p]):
+            continue
+        rows = vertices[p].tolist()
+        count = int(counts[p])
+        xs, ys, zs = _local(rows, count, a, axis, u, v)
+        if _section_meets(xs, ys, zs, 0., length, 0., radius):
+            out[p] = True
+            continue
+        out[p] = _ball_meets(rows, count, a, rr) or _ball_meets(rows, count, b, rr)
+    return out
+
+
+def tube_sweep_reference(vertices, counts, centres, radii, start, delta, axis, u, v, z0, z1, rin, rout, bisection):
+    """(hit, t): the first fraction t of the translation ``delta`` at which a polytope meets the tube.
+
+    The tube posed at ``start + t * delta`` meets a polytope exactly when the
+    polytope swept back by ``-t * delta`` (hull of V and V - t delta) meets the
+    tube at ``start``; that set grows with t, so the predicate is monotone and
+    bisection returns the last free fraction (0 <= t < first contact).
+    """
+    start, delta = tuple(float(x) for x in start), tuple(float(x) for x in delta)
+    axis, u, v = (tuple(float(x) for x in w) for w in (axis, u, v))
+    span = math.sqrt((delta[0] * delta[0] + delta[1] * delta[1]) + delta[2] * delta[2])
+
+    def touch(t):
+        shift = (t * delta[0], t * delta[1], t * delta[2])
+        for p in range(len(counts)):
+            c = tuple(centres[p].tolist())
+            centre = (c[0] - .5 * shift[0], c[1] - .5 * shift[1], c[2] - .5 * shift[2])
+            if _sphere_clear(centre, float(radii[p]) + .5 * t * span, start, axis, u, v, z0, z1, rin, rout):
+                continue
+            count = int(counts[p])
+            rows = vertices[p].tolist()[:count]
+            rows = rows + [(q[0] - shift[0], q[1] - shift[1], q[2] - shift[2]) for q in rows]
+            xs, ys, zs = _local(rows, 2 * count, start, axis, u, v)
+            if _section_meets(xs, ys, zs, z0, z1, rin, rout):
+                return True
+        return False
+    if not touch(1.):
+        return False, 1.
+    low, high = 0., 1.
+    for _ in range(bisection):
+        mid = (low + high) / 2
+        if touch(mid):
+            high = mid
+        else:
+            low = mid
+    return True, low
+
+
+def tube_touch(polys, face, axis, z0, z1, rin, rout):
+    """Native-or-reference ``tube_touch_reference`` for a Polytopes set (bool per polytope)."""
+    if not len(polys):
+        return np.zeros(0, dtype=bool)
+    u, v = basis(axis)
+    from . import surgical_contact_native as native
+    result = native.tube_touch(polys.vertices, polys.counts, polys.centres, polys.radii, face, axis, u, v,
+                               float(z0), float(z1), float(rin), float(rout))
+    if result is None:
+        result = tube_touch_reference(polys.vertices, polys.counts, polys.centres, polys.radii, face, axis, u, v,
+                                      float(z0), float(z1), float(rin), float(rout))
+    return result
+
+
+def capsule_touch(polys, a, b, radius):
+    if not len(polys):
+        return np.zeros(0, dtype=bool)
+    a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+    e = b - a
+    length = float(np.sqrt((e[0] * e[0] + e[1] * e[1]) + e[2] * e[2]))
+    axis = e / length if length > 0. else np.array([0., 0., 1.])
+    u, v = basis(axis)
+    from . import surgical_contact_native as native
+    result = native.capsule_touch(polys.vertices, polys.counts, polys.centres, polys.radii, a, b, axis, u, v,
+                                  length, float(radius))
+    if result is None:
+        result = capsule_touch_reference(polys.vertices, polys.counts, polys.centres, polys.radii, a, b, axis, u,
+                                         v, length, float(radius))
+    return result
+
+
+def tube_sweep(polys, start, delta, axis, z0, z1, rin, rout, bisection):
+    """Native-or-reference ``tube_sweep_reference``: (hit, last free fraction of the translation)."""
+    if not len(polys):
+        return False, 1.
+    u, v = basis(axis)
+    from . import surgical_contact_native as native
+    start, delta = np.asarray(start, dtype=float), np.asarray(delta, dtype=float)
+    result = native.tube_sweep(polys.vertices, polys.counts, polys.centres, polys.radii, start, delta, axis, u, v,
+                               float(z0), float(z1), float(rin), float(rout), int(bisection))
+    if result is None:
+        result = tube_sweep_reference(polys.vertices, polys.counts, polys.centres, polys.radii, start, delta, axis,
+                                      u, v, float(z0), float(z1), float(rin), float(rout), int(bisection))
+    return result
+
+
+def swept(polys, delta):
+    """The polytopes swept back by ``-delta`` (a translation start -> start + delta): hull of V and V - delta.
+
+    ``delta`` is one vector or one per polytope.
+    """
+    delta = np.asarray(delta, dtype=float)
+    if not len(polys) or not np.any(delta):
+        return polys
+    v = polys.vertices
+    shifted = v - (delta[:, None, :] if delta.ndim == 2 else delta)
+    width = v.shape[1]
+    # Pack each row's live vertices then their shifted copies: counts double.
+    live = np.arange(width)[None, :] < polys.counts[:, None]
+    order = np.argsort(~live, axis=1, kind='stable')
+    v = np.take_along_axis(v, order[..., None], axis=1)
+    shifted = np.take_along_axis(shifted, order[..., None], axis=1)
+    rows = np.concatenate((v, shifted), axis=1)
+    index = np.arange(2 * width)[None, :]
+    counts = polys.counts
+    source = np.where(index < counts[:, None], index, np.where(index < 2 * counts[:, None], index - counts[:, None] + width, 0))
+    packed = np.take_along_axis(rows, source[..., None], axis=1)
+    return Polytopes(polys.owners, polys.bits, polys.codes, packed, 2 * counts)

@@ -1122,3 +1122,136 @@ checks the aperture take and the ledger; `test_stationary_open_tube_reports_no_p
 Other consumers of the tool envelope (retained-tissue collision of the previous pose, free-flight admission, vessel
 lumen and rod contact) still read the working sphere that fills the bore under revision 3. That is conservative for
 tool-tool conflicts and a known phantom for tissue standing in the bore; it is the next change to this law.
+
+## Material boundary `pia-clipped-v3`: the open tube against the drawn zero set
+
+Engineering law of the sandbox on generated coupons; not tissue validation.
+
+### Declaration
+
+`materialBoundary: 'pia-clipped-v3'` is accepted only with `cusaTipRevision: 3` (refused otherwise with
+`INVALID_REMOVAL_FIELD:pia-clipped-v3 is defined with cusaTipRevision 3`). `suctionAcquisitionMaterial:
+'material-boundary-v1'` is accepted with `pia-clipped-v1` or `-v3`. v1, v2 and every recording without the
+declaration replay unchanged (the revision 2 episode state id and the v1/v2 suites are unchanged). The desktop does not declare it yet.
+
+### Fields and the drawn surface
+
+v3 keeps v2's fields: the int8 pial distance table `phi_pia` (clamp +-2h) and the recorded carve front
+`phi_uncut` (int8, clamp +-2h, quantum 2h/127), with retained bits `(phi_uncut > 0) & initial`
+(`check_front`). The drawn material is, on the six-tetrahedron split of every sub-sample lattice cube,
+`{f_lin > 0} & {g_lin > 0}` with `f = phi_uncut`, `g = phi_pia` linear on each tetrahedron: one convex polytope per
+tetrahedron (`material_surfaces` draws its boundary; `view` reports `contactPrimitive:
+'drawn-zero-set-polytopes-v1'` under v3).
+
+### Collision primitive: the drawn polytopes
+
+Contact, removal-zone admission and Frazier acquisition test the same polytopes the viewer draws
+(`surgical_material_boundary.polytopes`). Their vertices are enumerated exactly from the integer quantised
+corner values (corners, edge crossings of f or g, face points where both vanish, every feasibility decision an
+integer sign). Cubes with all eight corners inside are one 8-vertex box. Each vertex is moved by the owner of
+its nearest lattice sample (cut transport `points_ras` for patch owners, else the raster location shift, else
+rest), which is the rule the drawn vertices follow, so the posed collision boundary is the posed drawn surface.
+Each polytope's owner is the sample of its tetrahedron with g > 0 and the largest `min(f, g)`; its kind is
+that owner's V4 kind (fragmentable, spared, other).
+
+Why not h/2 balls of uncut samples cut by the posed pial triangles: with the
+signed-distance carve front, the drawn cut wall lies between samples, and h/2 balls around retained samples
+stand up to h/2 = 0.125 mm off that wall and leave gaps across diagonal cuts; an earlier 0.049 mm figure for that primitive
+was measured at pia vertices only. On cut coupons balls cannot meet p99 <= 0.05 mm (see the measurement). The pia
+side uses `g_lin` from the quantised table (quantum 0.0039 mm), because the drawn surface uses `g_lin`, not
+the triangles.
+
+Tests on a polytope (scalar reference in Python, native kernels in `_contact_cpp`):
+
+- `tube_touch`: does the hull meet `{rin <= r <= rout, z0 <= z <= z1}` about an axis: the hull is cut to the
+  slab (vertices in the slab plus every pairwise edge crossing of the two planes), its 2D convex hull meets the
+  annulus when its largest radius reaches `rin` and the disc of `rout` meets it (a vertex, an edge, or the
+  origin inside). Exact for convex polytopes.
+- `capsule_touch`: the cylinder part of a capsule by the same slab test, the end balls by vertex, segment and
+  triangle distances (Ericson's closest point).
+- `tube_sweep`: a translation of the tube meets a polytope at fraction t exactly when the polytope swept back
+  (hull of V and V - t delta) meets the tube at the start; that set grows with t, so bisection (`_BISECTION_STEPS`)
+  returns the last free fraction. Polytopes the tube already meets at the start do not stop it (as revision 2
+  allows the start depth).
+
+A bounding-sphere prefilter precedes every exact test.
+
+### Removal under v3
+
+A sub-sample is carved when its centre lies in the tube's fragmentation region: rim `r <= Ro'` to the stroke
+`z <= s`, aperture `r <= Ri'` to `z <= s + d` (draw), capped at the reached depth; the front is recorded as the
+signed distance to that stepped solid (`record_front` with `innerRadius`, `rimDepth`). `Ro' = Ro + c`,
+`Ri' = Ri + c` with `c = 3 h^2 / (8 (Ro - sqrt(3) h)) + quantum`: linear interpolation of a distance to a
+cylinder of radius R on a tetrahedron (edges up to sqrt(3) h) overestimates it by at most `3 h^2 / (8 r_min)`, so
+without `c` the drawn material of the tube's own cut stands inside the tube and stops it. `c` (0.027 mm at the
+catalogue tip, h = 0.25 mm) is reported as `frontClearanceMm`; it is a margin of the representation, not a
+physical law. Fragmentation needs drawn material of a stopping kind within the stroke ahead of the face
+(`materialInStroke`, a `tube_touch` on the polytopes). When drawn material lies in the stroke but no sample centre
+does and the stroke was not budget limited, the front is still recorded (bits keep their sign), so the tube does
+not stall on sub-sample material between centres.
+
+### Frazier acquisition under v3
+
+With `suctionAcquisitionMaterial` and v3, the split cells (clipped, exterior or edited) and the transported patch
+owners enter `classify` as their drawn polytopes (every vertex pair an edge; the section of a convex hull is the
+hull of its crossings), not as sub-sample cubes or rho-scaled boxes (which overshoot the drawn wall by up to
+0.09 mm).
+
+### Region report
+
+`swept_regions` reports the same regions as revision 3 with the polytope tests; the metal part a touched
+polytope meets is labelled at the face position nearest its centre along the translation (a reporting label).
+The fluid-law-4 aspiration region reads the cells `aperture_aspirate` took liquid from (its uptake records),
+not a copy and diff of the fluid dictionary.
+
+### Contact parts for capsule consumers
+
+`surgical_cusa_flat_tip.contact_parts(engine, slot, position=None, quaternion=None)` returns
+`surgical_motion.envelopes` unchanged for every slot except the open tube. For the open tube the profile's
+'flat-annular-tip' sphere, which fills the open bore, is replaced by 32 'working' wall capsules (centre line at
+the mean wall radius, z from -L to the face) whose union contains the metal annulus: radius 0.142 mm, overshoot
+0.035 mm radially and up to 0.142 mm ahead of the face at the catalogue tip. Consumers that test material use
+the exact `pose_contacts`.
+
+### Native kernels
+
+`_contact_cpp` adds `tube_touch`, `capsule_touch` and `tube_sweep` beside `cylinder_gap`, `swept_gap` and
+`contact_march` (unchanged). Each mirrors the scalar reference operation for operation (built with `-O3
+-fno-fast-math -ffp-contract=off`); `tests/test_surgical_material_v3.py` checks bit equality on random and
+degenerate polytopes. `RESECTIONLAB_REFERENCE_PATHS=material-polytope-native` runs the Python reference.
+
+### Measurements
+
+Drawn zero set against the collision boundary (December 10, generated coupon `registered_cortex(84.2)`). Drawn wall and pia vertices
+within 2.5 mm of a cut axis are probed along their mesh normal at 0.002 mm steps over +-0.2 mm with an exact
+inside test (half-spaces of each polytope's convex hull); the deviation is the distance to the nearest
+inside/outside change, so 0.001 mm is the probe resolution. "Transported" applies a smooth non-uniform owner map
+(bend and shear, up to 0.35 mm) to the material and to the drawn vertices by their nearest-sample owner.
+
+| Coupon | Vertices | Median | p99 | Over 0.05 mm |
+| --- | --- | --- | --- | --- |
+| oblique 25 deg, rest / transported | 9630 / 9862 | 0.001 / 0.001 | 0.001 / 0.001 | 0 / 0 |
+| adjacent cuts 1.6 mm apart | 11752 / 11888 | 0.001 / 0.001 | 0.001 / 0.001 | 0 / 0 |
+| undercut (45 deg then vertical) | 17444 / 17366 | 0.001 / 0.001 | 0.001 / 0.001 | 20 / 26 |
+| thin bridge 0.3 mm | 18118 / 18094 | 0.001 / 0.001 | 0.001 / 0.001 | 0 / 0 |
+| cut beside a vessel | not measured: relabelling a coupon column as vessel invalidates the generated pia declaration (`SOURCE_PIAL_BOUNDARY_UNKNOWN`); needs a coupon builder with a vessel column | | | |
+
+The undercut outliers (13 and 14 vertices with no boundary within 0.2 mm on their normal) are vertices whose
+mesh normal is not defined by a surface sheet (the drawn wall and pia meeting at the overhang edge, where the
+area-weighted normal of both sheets runs along the surface); they are not a gap between the drawn and the
+collision material, which share vertices. The rev 2 ball primitive (retained sub-sample balls of radius rho) on
+the same states shows median deviations of 0.075-0.125 mm where a crossing exists and no crossing within 0.2 mm
+for about half the vertices (rho shrinks to zero at the front), so it cannot meet p99 <= 0.05 mm.
+
+Per-substep cost, native kernels, median of 30 substeps on the same coupon under a machine load of about 10
+(ms; contact stop / swept contacts / apply):
+
+| Case | rev 2 + pia-clipped-v2 | rev 3 + pia-clipped-v3 |
+| --- | --- | --- |
+| plunge from the pia, axial | 1.5 / 2.4 / 2.4 | 9.3 / 7.6 / 14.6 |
+| tube buried in material, axial | 1.7 / 4.2 / 1.6 | 14.4 / 15.0 / 19.4 |
+| tube buried, 25 deg | 1.8 / 5.0 / 1.8 (does not advance) | 16.7 / 17.5 / 22.0 |
+
+Most of the v3 cost is the polytope gather in NumPy (about 4.5 ms per query; three queries per substep); the
+exact tests run in the native kernels. A native polytope builder or a per-tick gather shared by the contact stop,
+swept contacts and apply is the next step to fit the 25 ms tick.

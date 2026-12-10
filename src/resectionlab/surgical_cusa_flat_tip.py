@@ -83,10 +83,10 @@ SCHEMA_3 = 'resectionlab.cusa-flat-tip.v3'
 # Swept annulus contact: the distance to the annulus is not convex along a
 # translation, so it is bracketed by its 1-Lipschitz bound (branch and bound).
 # A point whose bound stays within this tolerance of contact is reported in
-# contact (a numerical decision, counted in SWEEP_COUNTERS).
+# contact (a numerical decision, counted in sweep_counters).
 SWEEP_TOLERANCE_MM = 1e-7
 _SWEEP_INTERVAL_CAP = 1 << 18
-SWEEP_COUNTERS = {'toleranceDecisions': 0, 'capDecisions': 0}
+sweep_counters = {'toleranceDecisions': 0, 'capDecisions': 0}
 # Region names of every revision 3 contact or removal outcome.
 REGIONS = ('metalRim', 'metalInnerWall', 'metalOuterWall', 'aperture', 'apertureAcquisition',
            'fragmentation', 'aspiration')
@@ -394,7 +394,7 @@ def swept_annulus_touch(points, limit, start, end, axis, inner, outer, length):
     box-to-rectangle distance is a lower bound that tends to the gap as the
     interval shrinks, also where the gap is flat (motion along the axis). The
     result is exact up to SWEEP_TOLERANCE_MM; decisions within it count as
-    contact (SWEEP_COUNTERS).
+    contact (sweep_counters).
     """
     start, end = np.asarray(start, float), np.asarray(end, float)
     limit = np.broadcast_to(np.asarray(limit, float), (len(points),))
@@ -445,7 +445,7 @@ def swept_annulus_touch(points, limit, start, end, axis, inner, outer, length):
                 if not touch[point]:
                     touch[point] = True
                     when[point] = t
-                    SWEEP_COUNTERS[counter] += 1
+                    sweep_counters[counter] += 1
             break
         middle = (low + high) / 2.
         rm, zm = meridian(index, middle)
@@ -486,6 +486,9 @@ def contact_limited_pose(engine, start, requested, quaternion):
     start, requested = cusa_v4._position(start), cusa_v4._position(requested)
     axis = axis_of(quaternion)
     radius, length = outer_radius(engine), exact_length(engine)
+    if polytope_contact(engine):
+        with unchanged_state(engine):
+            return _contact_limited_pose_3(engine, start, requested, axis)
     with unchanged_state(engine):
         samples = _gather_tube(engine, start, requested, axis, radius, length, 0.)
     stopping = (samples.codes >= 0) | (samples.codes == rf.SPARED_CODE)
@@ -565,8 +568,8 @@ def swept_contacts(engine, start, q0, end, q1):
     """
     radius, length = outer_radius(engine), exact_length(engine)
     if open_bore(engine):
-        return set().union(*(swept_regions(engine, start, q0, end, q1)[name]
-                             for name in ('metalRim', 'metalInnerWall', 'metalOuterWall')))
+        regions = swept_regions(engine, start, q0, end, q1, metal_only=True)
+        return regions['metalRim'] | regions['metalInnerWall'] | regions['metalOuterWall']
     inflation = _rotation_inflation(q0, q1, math.hypot(radius, length))
     axis1 = axis_of(q1)
     samples = _gather_tube(engine, start, end, axis1, radius, length, inflation)
@@ -590,7 +593,7 @@ def _metal_part(points, face, axis, inner, length):
     return np.where(z >= 0., 0, np.where(r < inner, 1, 2)), r, z
 
 
-def swept_regions(engine, start, q0, end, q1, *, aspiration=0.):
+def swept_regions(engine, start, q0, end, q1, *, aspiration=0., metal_only=False):
     """Revision 3: sources of the material touching each region of the distal tube over one substep.
 
     ``metalRim``, ``metalInnerWall`` and ``metalOuterWall`` are hardware contacts
@@ -599,12 +602,16 @@ def swept_regions(engine, start, q0, end, q1, *, aspiration=0.):
     bore ``r < Ri, -(L - Ro) <= z <= 0`` at the end pose without touching metal;
     with ``aspiration`` > 0, ``apertureAcquisition`` is material whose ball meets
     ``r < Ri`` from the bore closure to the suction draw ``d`` ahead of the face.
+    ``metal_only`` leaves the two aperture regions empty (the metal contacts alone).
     """
     radius, inner, length = outer_radius(engine), inner_radius(engine), exact_length(engine)
     inflation = _rotation_inflation(q0, q1, math.hypot(radius, length))
     axis1 = axis_of(q1)
     start, end = np.asarray(start, float), np.asarray(end, float)
     _, draw = zone_depth(engine, 0., aspiration)
+    if polytope_contact(engine):
+        return _swept_regions_3(engine, start, q0, end, axis1, inflation, 0. if metal_only else draw,
+                                0. if metal_only else aspiration, metal_only)
     samples = _gather_tube(engine, start, end, axis1, radius, length, inflation + draw)
     if inflation:
         samples = _concat(samples, _gather_tube(engine, start, start, axis_of(q0), radius, length, 0.))
@@ -626,7 +633,7 @@ def swept_regions(engine, start, q0, end, q1, *, aspiration=0.):
     # Open aperture at the end pose: the ball meets the bore cylinder r < Ri, -(L - Ro) <= z <= top.
     _, r, z = _metal_part(centres, end, axis1, inner, length)
     depth = bore_open_depth(engine)
-    for name, top, wanted in (('aperture', 0., True), ('apertureAcquisition', draw, aspiration > 0.)):
+    for name, top, wanted in (('aperture', 0., not metal_only), ('apertureAcquisition', draw, aspiration > 0.)):
         if not wanted:
             continue
         dz = np.maximum(z - top, 0.) + np.maximum(-depth - z, 0.)
@@ -665,6 +672,7 @@ def plan(engine, position, quaternion, amplitude, aspiration):
     h = float(np.max(frame.spacing)) / frame.n
     from . import surgical_material_boundary as boundary
     front = boundary.front_law(engine)
+    polytopes = boundary.polytope_law(engine)
     # pia-clipped-v2 lowers phi_uncut within its clamp of the carved solid: gather that far.
     reach = radius + (boundary.table(engine).clamp if front else 0.) + 1e-6
     samples = gather(engine, position, position + depth * axis, reach)
@@ -673,7 +681,33 @@ def plan(engine, position, quaternion, amplitude, aspiration):
     radial = offsets - z[:, None] * axis
     r = np.sqrt(np.sum(radial * radial, axis=1))
     rho = samples.rho
-    if open_bore(engine):
+    stroke_owners = set()
+    if polytopes:
+        # pia-clipped-v3: a sub-sample is carved when its centre lies in the tube's swept
+        # fragmentation region (rim r <= Ro to z <= s, aperture r <= Ri to z <= s + d, the
+        # tube body behind the face), so the retained bits are the sign of the recorded front.
+        inner = inner_radius(engine)
+        # The drawn front is linear on lattice tetrahedra (edges up to sqrt(3) h). Linear interpolation
+        # of the distance to a cylinder overestimates it by at most 3 h^2 / (8 r_min), r_min >= R - sqrt(3) h
+        # on any tetrahedron the wall crosses, so drawn material can reach that far inside the cut. The
+        # swept region is widened by that bound plus one quantum so the tube clears its own drawn cut
+        # (a numerical margin of the representation, reported as frontClearanceMm; not a physical law).
+        quantum = boundary.table(engine).quantum
+        reach_inside = radius - math.sqrt(3.) * h
+        if reach_inside <= 0.:
+            raise ValueError('PIA_CLIPPED_V3_REQUIRES_SUB_SAMPLE_BELOW_TIP_RADIUS')
+        clearance = 3. * h * h / (8. * reach_inside) + quantum
+        outer_front, inner_front = radius + clearance, inner + clearance
+        zone = ((r <= outer_front) & (z <= s)) | ((r <= inner_front) & (z <= depth))
+        # Fragmentation needs drawn material within the vibrating stroke ahead of the face.
+        polys = boundary.polytopes(engine, position, position + s * axis, radius + 1e-6)
+        stopping = polys.take((polys.codes >= 0) | (polys.codes == rf.SPARED_CODE))
+        in_stroke = boundary.tube_touch(stopping, position, axis, -CONTACT_EPSILON_MM, s + CONTACT_EPSILON_MM,
+                                        0., radius + CONTACT_EPSILON_MM)
+        stroke_owners = set(stopping.owners[in_stroke].tolist())
+        if not stroke_owners:
+            zone[:] = False
+    elif open_bore(engine):
         # Revision 3: the rim's stroke (Ri <= r <= Ro, 0 <= z <= s) and the aperture's
         # stroke plus suction draw (r < Ri, 0 <= z <= s + d); the ball must meet it.
         inner = inner_radius(engine)
@@ -696,12 +730,19 @@ def plan(engine, position, quaternion, amplitude, aspiration):
         zone = (r - samples.rho <= radius) & (z - samples.rho <= depth) & (z + samples.rho >= 0.)
     # Fragmentation needs material within the vibrating stroke of the face;
     # only then does suction draw tissue from deeper in the zone.
-    if not np.any(zone & (z - samples.rho <= s) & ((samples.codes >= 0) | (samples.codes == rf.SPARED_CODE))):
+    if not polytopes and not np.any(
+            zone & (z - samples.rho <= s) & ((samples.codes >= 0) | (samples.codes == rf.SPARED_CODE))):
         zone[:] = False
     # Spared kinds touching the face or in the zone take V4's dwell dose.
-    touching = metal_gap(engine, samples.centres, position, axis) - samples.rho
-    spared = (samples.codes == rf.SPARED_CODE) & (zone | (touching <= CONTACT_EPSILON_MM))
-    spared_sources = sorted(set(samples.sources[spared].tolist()))
+    if polytopes:
+        metal = set(pose_contacts(engine, position, quaternion))
+        spared = (samples.codes == rf.SPARED_CODE) & zone
+        spared_sources = sorted(set(samples.sources[spared].tolist()) | {
+            c for c in metal if samples_code(engine, c) == rf.SPARED_CODE})
+    else:
+        touching = metal_gap(engine, samples.centres, position, axis) - samples.rho
+        spared = (samples.codes == rf.SPARED_CODE) & (zone | (touching <= CONTACT_EPSILON_MM))
+        spared_sources = sorted(set(samples.sources[spared].tolist()))
     fragmentable = zone & (samples.codes >= 0)
     # Allocation order: nearest the face first (v2: by centre, inside the tool body first).
     gap = z if front else np.maximum(z - samples.rho, 0.)
@@ -743,7 +784,162 @@ def plan(engine, position, quaternion, amplitude, aspiration):
                        'unique': np.asarray([row_of_source[int(c)] for c in samples.row_sources.tolist()],
                                             dtype=np.int64),
                        'fragmentable': kinds >= 0, 'radius': radius, 'depth': depth}
+        if polytopes:
+            sweep.front.update(radius=outer_front, innerRadius=inner_front, rimDepth=s)
+    if polytopes:
+        sweep.zone['materialInStroke'] = bool(stroke_owners)
+        sweep.zone['frontClearanceMm'] = [outer_front - radius, inner_front - inner_radius(engine)]
+        sweep.stroke_owners = stroke_owners
     return sweep, spared_sources
+
+
+# --- contact parts of a slot under any tip revision ------------------------------------
+
+RING_CAPSULES = 32
+
+
+def open_tube_slot(engine, slot, params=None):
+    """True when the slot carries the open annular CUSA tube (cusaTipRevision 3)."""
+    if slot['instrument'] != 'cusa':
+        return False
+    params = engine.parameters(slot) if params is None else params
+    return (params.get('operativeToolProfileV1') == profile_index() and enabled(engine) and open_bore(engine))
+
+
+def ring_radius(engine, count=RING_CAPSULES):
+    """Radius of ``count`` wall capsules (centre line at the mean wall radius) whose union contains the annulus."""
+    inner, outer = inner_radius(engine), outer_radius(engine)
+    middle, half = .5 * (inner + outer), math.pi / count
+    return max(math.sqrt(r * r + middle * middle - 2. * r * middle * math.cos(half)) for r in (inner, outer))
+
+
+def contact_parts(engine, slot, position=None, quaternion=None, params=None):
+    """(a, b, radius, part) contact capsules of a slot, correct under every CUSA tip revision.
+
+    For every slot except the open tube this is ``surgical_motion.envelopes`` of the
+    slot's tool, parameters and pose (the same list, same order). For the open tube
+    (cusaTipRevision 3) the profile's 'flat-annular-tip' part is a sphere that fills
+    the open bore (a phantom contact); it is replaced by RING_CAPSULES 'working'
+    capsules along the tube wall (z from -L to the face) whose union contains the
+    metal annulus. That cover is conservative: it overshoots the metal by at most
+    ``ring_radius - (Ro - Ri) / 2`` radially (0.035 mm at the catalogue tip) and by
+    up to ``ring_radius`` ahead of the face (0.142 mm at the catalogue tip). The exact
+    metal test against material is ``pose_contacts``.
+    """
+    from .surgical_motion import envelopes
+    params = engine.parameters(slot) if params is None else params
+    position = slot['position'] if position is None else position
+    quaternion = slot['quaternion'] if quaternion is None else quaternion
+    from .surgical_tools import TOOLS
+    parts = envelopes(getattr(engine, 'tools', TOOLS)[slot['instrument']], params, position, quaternion)
+    if not open_tube_slot(engine, slot, params):
+        return parts
+    axis = axis_of(quaternion)
+    u = np.cross(axis, np.eye(3)[int(np.argmin(np.abs(axis)))])
+    u /= np.linalg.norm(u)
+    v = np.cross(axis, u)
+    middle = .5 * (inner_radius(engine) + outer_radius(engine))
+    radius, length = ring_radius(engine), exact_length(engine)
+    face = np.asarray(position, dtype=float)
+    ring = []
+    for k in range(RING_CAPSULES):
+        angle = 2. * math.pi * k / RING_CAPSULES
+        offset = middle * (math.cos(angle) * u + math.sin(angle) * v)
+        ring.append((face + offset - length * axis, face + offset, radius, 'working'))
+    return [part for part in parts if part[3] == 'shaft'] + ring
+
+
+# --- pia-clipped-v3: the open tube against the drawn zero set -------------------------
+
+def polytope_contact(engine):
+    """True under ``pia-clipped-v3`` (defined with cusaTipRevision 3): contact against the drawn polytopes."""
+    from . import surgical_material_boundary as boundary
+    return boundary.polytope_law(engine)
+
+
+def samples_code(engine, source):
+    return int(rf._kind_table(engine)[int(engine.scene.labels.ravel()[int(source)])])
+
+
+def pose_scope(engine, position, quaternion, amplitude, aspiration):
+    """pia-clipped-v3: one polytope gather for the tube and its zone at a pose (region report and plan)."""
+    from contextlib import nullcontext
+    if not (enabled(engine) and polytope_contact(engine)):
+        return nullcontext()
+    from . import surgical_material_boundary as boundary
+    axis = axis_of(quaternion)
+    s, d = zone_depth(engine, max(float(amplitude), 0.), max(float(aspiration), 0.))
+    position = np.asarray(position, dtype=float)
+    return boundary.polytope_scope(engine, position - exact_length(engine) * axis, position + (s + d) * axis,
+                                   outer_radius(engine) + 2. * CONTACT_EPSILON_MM)
+
+
+def _tube_cover(start, end, axis, length):
+    """The capsule axis (rear, front) and lateral widening that cover the tube translated start -> end."""
+    delta = end - start
+    lateral = float(np.linalg.norm(delta - (delta @ axis) * axis))
+    rear = start - length * axis if (delta @ axis) >= 0 else end - length * axis
+    front = end if (delta @ axis) >= 0 else start
+    return rear, front, lateral
+
+
+def _metal_dims(inner, radius, length, dilation):
+    return -length - dilation, dilation, inner - dilation, radius + dilation
+
+
+def _contact_limited_pose_3(engine, start, requested, axis):
+    """v3: stop the open tube at the first translation fraction where its metal meets a drawn polytope.
+
+    Exact for the translation (bisection on the swept polytopes); polytopes the
+    tube already meets at ``start`` do not stop it (as revision 2 allows the start depth).
+    """
+    from . import surgical_material_boundary as boundary
+    radius, inner, length = outer_radius(engine), inner_radius(engine), exact_length(engine)
+    rear, front, lateral = _tube_cover(start, requested, axis, length)
+    polys = boundary.polytopes(engine, rear, front, radius + lateral + 1e-6)
+    polys = polys.take((polys.codes >= 0) | (polys.codes == rf.SPARED_CODE))
+    exact = _metal_dims(inner, radius, length, 0.)
+    pose = requested.copy()
+    if len(polys) and not np.array_equal(start, requested):
+        movers = polys.take(~boundary.tube_touch(polys, start, axis, *exact))
+        hit, fraction = boundary.tube_sweep(movers, start, requested - start, axis, *exact, _BISECTION_STEPS)
+        if hit:
+            pose = start + (requested - start) * fraction
+    touching = boundary.tube_touch(polys, pose, axis, *_metal_dims(inner, radius, length, CONTACT_EPSILON_MM))
+    return pose, sorted(set(polys.owners[touching].tolist()))
+
+
+def _swept_regions_3(engine, start, q0, end, axis1, inflation, draw, aspiration, metal_only=False):
+    """v3 ``swept_regions``: the same regions, tested against the drawn polytopes."""
+    from . import surgical_material_boundary as boundary
+    radius, inner, length = outer_radius(engine), inner_radius(engine), exact_length(engine)
+    result = {name: set() for name in REGIONS}
+    rear, front, lateral = _tube_cover(start, end, axis1, length)
+    polys = boundary.polytopes(engine, rear, front + draw * axis1, radius + inflation + lateral + 1e-6)
+    if not len(polys):
+        return result
+    delta = end - start
+    dims = _metal_dims(inner, radius, length, inflation + CONTACT_EPSILON_MM)
+    touch = boundary.tube_touch(boundary.swept(polys, delta), start, axis1, *dims)
+    if inflation:
+        touch |= boundary.tube_touch(polys, start, axis_of(q0), *_metal_dims(inner, radius, length,
+                                                                               CONTACT_EPSILON_MM))
+    # The part a touched polytope meets is reported at the face position nearest its centre along the
+    # translation (a reporting label: which metal surface, not the contact law).
+    span = float(delta @ delta)
+    when = np.clip((polys.centres - start) @ delta / span, 0., 1.) if span > 0. else np.zeros(len(polys))
+    faces = start + when[:, None] * delta
+    part, _, _ = _metal_part(polys.centres - faces + start, start, axis1, inner, length)
+    for code, name in enumerate(('metalRim', 'metalInnerWall', 'metalOuterWall')):
+        result[name] = set(polys.owners[touch & (part == code)].tolist())
+    depth = bore_open_depth(engine)
+    for name, top, wanted in (('aperture', 0., not metal_only), ('apertureAcquisition', draw, aspiration > 0.)):
+        if not wanted:
+            continue
+        meets = boundary.tube_touch(polys, end, axis1, -depth - CONTACT_EPSILON_MM, top + CONTACT_EPSILON_MM, 0.,
+                                    inner + CONTACT_EPSILON_MM)
+        result[name] = set(polys.owners[meets & ~touch].tolist())
+    return result
 
 
 def mouth_cells(engine, position, quaternion, depth, *, sleeve=False):
