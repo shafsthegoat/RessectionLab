@@ -77,6 +77,11 @@ REVISION = 2
 TRANSIENT_REVISION = 3
 # Fluid law revision 4 (surgical_fluid_container): the container is the open space of the material field.
 CONTAINER_REVISION = 4
+# Fluid law revision 5: revision 4 inside explicit boundaries of the known field. A cell of source label 0 (no
+# segmented content) holds no liquid: liquid reaching one leaves the field, booked as spilled when the cell is
+# background connected to the grid border (off the head) and as ``unknownSpaceQ`` when it is an unlabelled
+# space enclosed by labelled cells (its content is UNKNOWN). Liquid falls through background on its way down.
+BOUNDED_REVISION = 5
 FIELD = 'fluidLawV2'
 QUANTUM_BITS = 20
 SCALE = float(1 << QUANTUM_BITS)
@@ -112,6 +117,26 @@ def container_law(state):
     return law is not None and law.get('containerRevision') == CONTAINER_REVISION
 
 
+def bounded_law(state):
+    """True when the declared law is revision 5 (revision 4 inside the explicit boundaries of the known field)."""
+    law = state.get(FIELD)
+    return law is not None and law.get('boundaryRevision') == 1
+
+
+def boundary_masks(engine):
+    """Revision 5: (label-0 cells, label-0 cells enclosed by labelled cells), flat bool arrays per scene."""
+    found = engine.__dict__.get('_fluid_boundary_masks')
+    if found is not None and found[0] is engine.scene:
+        return found[1], found[2]
+    from scipy.ndimage import binary_fill_holes
+    labels = np.asarray(engine.scene.labels)
+    background = labels == 0
+    enclosed = background & binary_fill_holes(~background)
+    found = (engine.scene, background.ravel(), enclosed.ravel())
+    engine.__dict__['_fluid_boundary_masks'] = found
+    return found[1], found[2]
+
+
 def descriptor(engine=None):
     law = engine.state.get(FIELD) if engine is not None else None
     version = law.get('transportRevision', REVISION) if law else REVISION
@@ -136,6 +161,12 @@ def descriptor(engine=None):
         result['container'] = 'open (non-material) sub-samples connected to the liquid; see surgical_fluid_container'
         result['apertureReachBoreRadii'] = law['apertureReachBoreRadii']
         result['ledgerKinds'] = {'in': list(LEDGER_IN_4), 'out': list(LEDGER_OUT_4)}
+        if law.get('boundaryRevision') == 1:
+            result['revision'] = BOUNDED_REVISION
+            result['ledgerKinds']['out'].append('unknownSpaceQ')
+            result['boundary'] = ('source label 0 holds no liquid: border-connected background is an outlet '
+                                  '(spilledQ, off the head), enclosed unlabelled space is an outlet of UNKNOWN '
+                                  'content (unknownSpaceQ); liquid falls through background on its way down')
     return result
 
 
@@ -181,7 +212,7 @@ def configure(engine, revision=REVISION):
                    'unattributedInQ': 0, 'removedQ': 0, 'removedBloodQ': 0, 'spilledQ': 0,
                    'spilledBloodQ': 0, 'displacedOutQ': 0, 'displacedOutBloodQ': 0},
         'quantizationResidualMm3': float(residual)}
-    if revision == CONTAINER_REVISION:
+    if revision in (CONTAINER_REVISION, BOUNDED_REVISION):
         from . import surgical_fluid_container as container
         state[FIELD]['inflow']['ooze'] = {}
         state[FIELD].update(
@@ -191,6 +222,9 @@ def configure(engine, revision=REVISION):
             instrumentCounters=_instrument_counters(state), noted={'suctionMm3': 0.},
             conservation={'checkedTicks': 0, 'violations': 0, 'roundingToleranceQ': 0},
             diagnostics=[], diagnosticCount=0)
+        if revision == BOUNDED_REVISION:
+            state[FIELD]['boundaryRevision'] = 1
+            state[FIELD]['ledgerV4']['out']['unknownSpaceQ'] = 0
     if revision == TRANSIENT_REVISION:
         state[FIELD].update(transportRevision=revision, transportSpeedMmPerSecond=transient.SPEED_MM_PER_SECOND,
                             transportTimeCarrySeconds=0.,
@@ -515,7 +549,7 @@ class FreeLookup:
 class Flood:
     """Priority flood of one basin: cells in pop order, heights and entry levels."""
     __slots__ = ('seed', 'cells', 'z', 'theta', 'end', 'end_level', 'needs', 'inspected', 'inspected_free', 'valid_for',
-                 'escape_path', 'elements', 'container_arrays')
+                 'escape_path', 'elements', 'container_arrays', 'outlet')
 
 
 def _descend(geo, cell, free_at, exterior=None, link=None, height=None):
@@ -567,6 +601,7 @@ def _flood(geo, seed, need_q, capacity_q, free_at, local=False, exterior=None, l
     flood = Flood()
     flood.seed = seed
     flood.escape_path = ()
+    flood.outlet = None     # revision 5: the cell where the liquid leaves (an outlet end), for booking
     flood.end = 'valid'; flood.end_level = math.inf; flood.needs = need_q
     while heap:
         zc, c = heap[0]
@@ -582,8 +617,9 @@ def _flood(geo, seed, need_q, capacity_q, free_at, local=False, exterior=None, l
             running = zc
         elif zc < running - EPS and running not in checked:
             checked.add(running)
-            _, off = _descend(geo, c, free_at, exterior, link, key_height)
+            exit_cell, off = _descend(geo, c, free_at, exterior, link, key_height)
             if off:
+                flood.outlet = exit_cell
                 if local:
                     flood.escape_path = transient.downhill(geo, exterior, c, free_at, EPS, DESCENT_LIMIT)
                 flood.end = 'outlet'; flood.end_level = running - half
@@ -592,6 +628,7 @@ def _flood(geo, seed, need_q, capacity_q, free_at, local=False, exterior=None, l
         if (exterior is not None and exterior[c]) or i == 0 or j == 0 or k == 0 or i == X - 1 or j == Y - 1 or k == Z - 1:
             if local:
                 flood.escape_path = (c,)
+            flood.outlet = c
             flood.end = 'outlet'; flood.end_level = max(running, zc) - half
             break
         cells.append(c); zs.append(zc); thetas.append(running - half)
@@ -781,6 +818,9 @@ def _flood_for(engine, geo, lookup, seed, need_q, capacity_q, local=False, exter
     if container:
         # Revision 4 floods read the container (partial cells are free); never shared with revisions 2 and 3.
         key = key + (CONTAINER_REVISION,)
+        if exterior is not None:
+            # Revision 5: floods stop at the known field's boundary; never shared with revision 4.
+            key = key + (BOUNDED_REVISION,)
     found = _flood_cache.get(key)
     if found is not None:
         _flood_cache.move_to_end(key)
@@ -817,7 +857,7 @@ def _flood_for(engine, geo, lookup, seed, need_q, capacity_q, local=False, exter
             and not reference_paths.use_reference('fields') and not reference_paths.use_reference(world_state.PRIORITY_FLOOD)):
         kernel = getattr(world_state.native_module(), 'priority_flood', None)
     container_kernel = None
-    if (container and not local and not getattr(lookup, 'reference', True) and world_state.active(engine)
+    if (container and not local and exterior is None and not getattr(lookup, 'reference', True) and world_state.active(engine)
             and not reference_paths.use_reference(world_state.NATIVE) and not reference_paths.use_reference('fields')
             and not reference_paths.use_reference(world_state.PRIORITY_FLOOD)):
         # Revision 4: the same flood over the container in the optional native kernel (world_native.cpp).
@@ -1028,6 +1068,7 @@ def tick(engine, dt):
             _check_v4(state, law, 0)
         state['debrisMm3'] = sum(state['debris'].values())
         return
+    unknown_before = law['ledgerV4']['out'].get('unknownSpaceQ', 0) if container else 0
     new_cells, new_q, records, spilled, spilled_blood = _settle(
         engine, geo, lookup, cells, quanta, origin, blood_after, current, bodies, capacity_q, dt, law,
         inflow['blood'], blood_cells, local_blood)
@@ -1037,7 +1078,8 @@ def tick(engine, dt):
     law['bodies'] = records
     _store(engine, fluid, loaded, new_cells, new_q)
     if container:
-        law['ledgerV4']['out']['spilledQ'] += spilled
+        # Revision 5 books liquid lost to an enclosed unlabelled space apart from spill (``_settle``).
+        law['ledgerV4']['out']['spilledQ'] += spilled - (law['ledgerV4']['out'].get('unknownSpaceQ', 0) - unknown_before)
         _check_v4(state, law, int(new_q.sum()))
     state['debrisMm3'] = sum(state['debris'].values())
 
@@ -1248,6 +1290,12 @@ def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bo
     local = law.get('transportRevision') == TRANSIENT_REVISION
     container = law.get('containerRevision') == CONTAINER_REVISION
     exterior = transient.prepare(engine) if local else None
+    bounded = container and law.get('boundaryRevision') == 1
+    drain_stop = exterior
+    if bounded:
+        # Revision 5: floods stop at any label-0 cell (the known field's boundary); a descent falls through
+        # border-connected background and stops in an enclosed unlabelled space (its own destination).
+        exterior, drain_stop = boundary_masks(engine)
     unique, inverse = np.unique(cells, return_inverse=True)
     per_cell = np.zeros(len(unique), dtype=np.int64)
     np.add.at(per_cell, inverse, quanta)
@@ -1300,7 +1348,7 @@ def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bo
     if memo is not None:
         dest = memo[6]
     else:
-        dest = _drain(geo, lookup, unique, exterior)
+        dest = _drain(geo, lookup, unique, drain_stop)
         if container and not local and not getattr(lookup, 'reference', True):
             engine.__dict__['_fluid_settle_memo'] = (lookup.key, lookup.found, geo.key, unique, comp_of_cell, count, dest)
     # Cells draining to a wet cell of their own component are one pool: they pour together from
@@ -1449,6 +1497,11 @@ def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bo
             # Revision 4: liquid a sealed region cannot hold leaves as spill; counted apart (numerical clamp,
             # not a physical outflow: the region's pressure and the sources' response are not modelled).
             law['closedOverflowQ'] = law.get('closedOverflowQ', 0) + int(spilled)
+        if bounded and spilled:
+            where = int(seed) if floods[g] is None else getattr(floods[g], 'outlet', None)
+            if where is not None and drain_stop[where]:
+                # Revision 5: liquid that reached an enclosed unlabelled space left to a space of UNKNOWN content.
+                law['ledgerV4']['out']['unknownSpaceQ'] += int(spilled)
         keep = new > 0
         cap_all = lookup.capacities(all_cells) if container else capacity_q
         if int(new.sum()) != volume or (new > cap_all).any() or (new < 0).any():

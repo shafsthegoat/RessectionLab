@@ -459,6 +459,11 @@ def tick_fields(engine, dt):
     from . import surgical_vascular_graph as graph
     vascular_graph = graph.enabled(engine)
     if vascular_graph and not graph.consume_field_interval(engine, dt): return
+    if vascular_graph and 'vesselLumenV1' in engine.state:
+        from .surgical_vessel_lumen import scan_wall_loss, wall_loss_active
+        if wall_loss_active(engine):
+            # Opt-in wall-loss breach: owned wall removed since the last interval opens its lateral port now.
+            scan_wall_loss(engine)
     track_composition = fluid_source.PROPERTY in engine.state
     hydrostatic_law = hydrostatic.FIELD in engine.state
     if 'vesselBleedingV1' in engine.scene.properties:

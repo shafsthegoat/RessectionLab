@@ -443,13 +443,13 @@ def _removal_field_declaration(args, stepping):
 def _fluid_law_declaration(args, stepping):
     """The ``configure`` action that declares a hydrostatic fluid law, or None.
 
-    ``fluidLawRevision`` is ``2``, ``3``, ``4`` or absent. Only a stepping-revision-2 episode may declare it (the law also needs a
+    ``fluidLawRevision`` is ``2``, ``3``, ``4``, ``5`` or absent. Only a stepping-revision-2 episode may declare it (the law also needs a
     patient position, checked by the engine): a legacy episode never switches law.
     """
     value = args.get('fluidLawRevision')
     if value is None:
         return None
-    if type(value) is not int or value not in (2, 3, 4):
+    if type(value) is not int or value not in (2, 3, 4, 5):
         raise ValueError('INVALID_FLUID_LAW_REVISION')
     if stepping is None:
         raise ValueError('FLUID_LAW_2_REQUIRES_STEPPING_REVISION_2')

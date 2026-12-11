@@ -52,6 +52,9 @@ from . import surgical_fluid_hydrostatic as hydrostatic
 
 PROPERTY = 'vesselBleedingV1'
 SCHEMA = 'resectionlab.vessel-bleeding.v1'
+# Under fluid law revision 4 this module notes tumour ooze as ``ooze`` and cut-vessel wounds as ``blood`` itself
+# (surgical_effects.tick_fields then books them as oozeQ and woundQ without swapping kinds).
+NOTES_OOZE_KIND = True
 KINDS = ('artery', 'vein', 'sinus', 'uncertain')
 # An unknown kind emits at the arterial law; its venous-law value is the lower bound.
 ARTERIAL_LAW_KINDS = ('artery', 'uncertain')
@@ -616,6 +619,10 @@ def _outlet(engine, occupancy, cells):
         found = _free_outlet(engine, cell)
         if found is not None:
             return found
+    if hydrostatic.FIELD in engine.state and hydrostatic.bounded_law(engine.state):
+        # Fluid law revision 5: blood enters only the open space that touches the wound (its own cells and
+        # their face neighbours); with none it stays at the wound (``_deposit``), never in a remote cell.
+        return None
     reach = int(_parameters(engine)['outletSearchVoxels']); shape = np.array(engine.scene.shape)
     best = None
     for ijk in _ijk(engine, sorted(cells)):
@@ -623,6 +630,10 @@ def _outlet(engine, occupancy, cells):
         grid = np.indices(hi - lo).reshape(3, -1).T + lo
         ids = np.ravel_multi_index(grid.T, engine.scene.shape)
         free = occupancy[ids] == 0
+        if hydrostatic.FIELD in engine.state and hydrostatic.container_law(engine.state):
+            # Fluid law revision 4: the open space of a partly carved cell is an outlet too.
+            from .surgical_fluid_container import container_lookup
+            free |= container_lookup(engine).capacities(ids) > 0
         if not free.any():
             continue
         distance = np.linalg.norm((grid[free] - ijk) @ engine.scene.affine[:3, :3].T, axis=1)
@@ -641,6 +652,10 @@ def _deposit(engine, s, key, cells, amount, occupancy, flow):
     destination = _outlet(engine, occupancy, cells)
     if destination is None:
         s['reservoirMm3'][key] = total
+        if hydrostatic.FIELD in engine.state and hydrostatic.bounded_law(engine.state):
+            # No open space touches the wound: held there. Tissue tamponade, dissection and its pressure
+            # response are not modelled, so the free-bleed emission is an upper bound of UNKNOWN fate.
+            s['containedStatus'] = 'UNKNOWN: no open space at the wound; held at the wound (upper bound)'
         return
     k = str(destination)
     if fluid_source.PROPERTY in engine.state:
@@ -649,9 +664,15 @@ def _deposit(engine, s, key, cells, amount, occupancy, flow):
     engine.state['fluidAddedMm3'] += total
     s['depositedMm3'] += total
     if hydrostatic.FIELD in engine.state:
-        hydrostatic.note_inflow(engine.state, destination, total, 'blood')
+        hydrostatic.note_inflow(engine.state, destination, total, _kind(engine, key))
     if flow is not None:
         flow.record('deposit', 'fluid', 'wound', None, destination, total)
+
+
+def _kind(engine, key):
+    """The inflow kind noted for a deposit: ooze apart from wounds under fluid law revision 4."""
+    ooze = str(key).startswith('ooze:') and hydrostatic.container_law(engine.state)
+    return 'ooze' if ooze else 'blood'
 
 
 def _dressing_cover(engine):
@@ -879,7 +900,7 @@ def tick(engine, dt):
             else:
                 _deposit(engine, s, 'ooze:' + str(cell), [cell], amount, occupancy, flow)
         if noted:
-            hydrostatic.note_inflow_many(engine.state, noted, 'blood')
+            hydrostatic.note_inflow_many(engine.state, noted, 'ooze' if hydrostatic.container_law(engine.state) else 'blood')
     s['rateMm3PerSecond'] = rate
     s['elapsedSeconds'] = t1
 

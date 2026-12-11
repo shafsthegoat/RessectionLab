@@ -1870,6 +1870,90 @@ through a carved approach. The existing CUSA does not fragment the tissue along 
 books ooze that pools outside the field. The ooze rate law and where it deposits belong to `surgical_vessel_bleeding`
 (not a fluid file). Missing: a lumen-wall-loss breach opt-in, and depositing ooze into the nearest open cavity cell.
 
+### Fluid law revision 5: revision 4 inside the boundaries of the known field
+
+Declared by `configure` with `fluidLawRevision: 5`. It keeps every rule of revision 4 and sets
+`containerRevision: 4` plus `boundaryRevision: 1`. Without the declaration nothing changes.
+
+- **Boundary.** A cell of source label 0 (no segmented content) holds no liquid. Labelled cells that the engine made
+  free (opened scalp, bone and dura, removed or carved tissue) are the known field. A flood that reaches a label-0
+  cell stops there: that cell is an outlet.
+  - If the cell is background connected to the grid border, the liquid has left over the head (`spilledQ`).
+  - If the cell is an unlabelled space enclosed by labelled cells (`binary_fill_holes`), the liquid has gone to a
+    space whose content is UNKNOWN. It is booked as the new out-kind `unknownSpaceQ`, never as held.
+- **Falling.** A steepest descent passes through border-connected background, so irrigation released above the field
+  falls into it. A descent stops in an enclosed unlabelled space.
+- **Settling still applies.** Liquid in a label-0 cell leaves at the law's first-order settling rate
+  (tau = 0.2 s), so about rate × tau is in such cells at any moment.
+- **Path.** Floods under revision 5 use the Python flood with the outlet mask (`_flood`). The native container kernel
+  takes no outlet mask, so it is not used under this revision.
+- **Wounds.** A vessel-bleeding wound deposits only into open space touching the wound: its own cells and their face
+  neighbours. Revision 4's bounded Chebyshev search through tissue is not used. With no open space at the wound, the
+  blood is held at the wound (`reservoirMm3`) and `containedStatus` records that its fate is UNKNOWN (an upper bound):
+  tissue tamponade and dissection are not modelled.
+- **Real-head numbers** (CTRL_1277 stand-off state):
+  - Label 0 has 2,236,603 cells, of which 2,230,144 are border-connected background and 6,459 are enclosed
+    (932 components, the largest 720 cells).
+  - The free space connected to site A holds 2,211,221 background cells, 3,292 enclosed unlabelled cells (heights
+    55–73 mm; site A is at 67 mm) and 23,363 opened labelled cells: scalp, galea, bone, cortex, dura.
+  - Under revision 4 all of this was container. The liquid ran about 100 mm down outside the head, or filled enclosed
+    gaps of unknown content.
+
+### Vessel wall-loss breach (`vesselWallLossRevision: 1`, in surgical_vessel_lumen)
+
+Declared by a `configure` action. It needs vesselLumenV1 and vascularGraphV1.
+
+- **Without it.** CUSA failure of an owned wall cell opens no bleed. Without local wall support the removed cell is
+  ignored by the flow. With local wall support the path's flow edge leaves the graph: no flow, no wound.
+- **With it.** Owned wall cells removed by any law breach the lumen at the station nearest the lost cells.
+  `scan_wall_loss` runs from `tick_fields` after the graph interval has been consumed.
+  - Orifice area = number of lost owners × the smallest cell-face area (an explicit raster proxy), with the radius
+    capped at the local lumen radius.
+  - Leak = the same Poiseuille law as the blade breach (`BREACH_HYDRAULIC_RADIUS_FRACTION`, assumed viscosity) over
+    the declared wall thickness.
+  - Inside the declared hydraulic arc it opens the path's one lateral port in the vascular graph, and the edge stays
+    in the graph. Further loss widens the orifice.
+  - Outside the arc the flow stays UNKNOWN: no port, and the edge is unsupported as before.
+- **Outlet and sealing.** Blood leaves through the removed wall into the open cell there, so the cavity holds it. The
+  existing bipolar law seals the breach at its rim (`lateral_electrode_contacts`).
+- **Sparing rule.** Breach comes only from removal. CUSA dwell at or below the sparing amplitude (0.3) gives no wall
+  dose, so it removes nothing and opens nothing. This is tested.
+- **Not covered.** A scissors cut through a wall represented only by the embedded rod, with no owned cells in the jaws,
+  is still not a transection. The graph requires port cells among the path's `wallOwnerCells`, and bipolar sealing of
+  a transection stump needs the port cell in the jaws.
+
+### Real-head approach to path-494 (CTRL_1277)
+
+- **Earlier stop.** The trench of the earlier run stopped 8.2–9.7 mm along the line to the arc, inside open
+  ("Dura (assumed)", free) cells. The stop was not dura, label 0, a spared kind or the pia. The CUSA tube (outer
+  radius 1.0 mm, open bore 0.785 mm) rested its shaft side on grey matter 1.0–1.3 mm from the axis, which the face law
+  never cuts. The pre-existing corridor is narrower than the tube, so every apply dwelt with no candidate sub-samples.
+- **Reachability by rule.** The nearest owned wall cell of a lumen with hydraulics, inside its arc, on a straight line
+  from site A that crosses only open cells, exterior or fragmentable kinds: path-494, cell 2256602, 15.3 mm from
+  site A, station 12.98 mm in arc [11.28, 14.21]. The line crosses 6 exterior cells and 9 open cells.
+- **Honest approach.** Widen the corridor layer by layer (five columns 0.9 mm apart per 0.3 mm layer), so the face
+  cuts ahead of the shaft. Then dwell on the wall at full amplitude.
+
+### Real-head end-to-end run (December 11; fluid law 5, wall-loss revision 1)
+
+165 actions; save/restore state id equal. The replay from the setup checkpoint was
+not run.
+
+- **Layered carve.** It still wedged: 117 of 160 carve steps were partial. The tip reached 11.7 mm of the 15.3 mm
+  line and fragmented 0.98 mm³ in total. CUSA irrigation was 523 mm³, all taken back by its own aperture.
+- **No breach.** The four 1 s dwells toward the wall stopped short of it. There was no spared failure and no
+  wall-loss breach.
+- **Existing breach.** path-494 already carries a blade lateral breach from the recorded operation (opening radius
+  0.08 mm, station 15.38 mm). By design it holds the path's one lateral opening.
+- **Unplanned bleed.** The Frazier and bipolar approach moves on unplanned lines lacerated tissue and opened a
+  vessel-bleeding wound: woundQ 1,069.5 mm³. Revision 5 booked 1,057.6 mm³ of it as `unknownSpaceQ` (it reached
+  enclosed unlabelled space) and 10.9 mm³ as suction. 1.0 mm³ was held, and 1 of 680 opening columns was obscured.
+  The ledger had no violations or diagnostics.
+- **Tick cost.** 2.3–2.4 ms per 25 ms world tick, and 7.2 ms in the last second with the wound open.
+- **Conclusion.** On this state the existing instruments cannot reach path-494's owned wall along a straight
+  approach from site A. The tube's shaft side meets cortex that the face law does not cut. The wall-loss breach is
+  proven on the generated coupon only.
+
 The focused drilling tests exercise zero-input behavior, force/RPM response, persistent work, conservative contact power, exact debris volume, energy balance, deterministic caps, frontier stopping, thermal partition invariance, and simultaneous-source thermal integration. End-to-end patient receipts are required in addition to these module-level tests.
 
 ## Patient run on this Mac (18 October 2026)

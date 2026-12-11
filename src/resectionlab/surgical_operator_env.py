@@ -267,8 +267,12 @@ class OperatorSurgicalEnv(gym.Env):
         flat[inside] = np.ravel_multi_index(ijk[inside].T, scene.shape)
         return flat
 
-    def _visible(self, removed):
-        """Removed cells with an open line of sight to the exterior along the viewing axis."""
+    def _visible(self, removed, liquid=None):
+        """Removed cells with an open line of sight to the exterior along the viewing axis.
+
+        ``liquid`` (fluid law revision 4): {cell: mm^3}. Sight stops where the liquid crossed along the line
+        reaches one voxel volume, the assessed opacity of ``_visible_field`` (assumed-research).
+        """
         shape = self.estimate.shape
         open_ = (self.estimate.labels == 0).ravel().copy()
         open_[list(removed)] = True
@@ -276,6 +280,13 @@ class OperatorSurgicalEnv(gym.Env):
         axis, sign = self.operator.view_axis, self.operator.view_sign
         ordered = np.flip(open_, axis=axis) if sign > 0 else open_
         sight = np.logical_and.accumulate(ordered, axis=axis)
+        if liquid:
+            volume = np.zeros(self.estimate.labels.size)
+            cells = np.fromiter(liquid, np.int64, len(liquid))
+            volume[cells] = np.fromiter(liquid.values(), float, len(liquid))
+            volume = volume.reshape(shape)
+            volume = np.flip(volume, axis=axis) if sign > 0 else volume
+            sight &= np.cumsum(volume, axis=axis) < self.estimate.voxel_mm3
         sight = np.flip(sight, axis=axis) if sign > 0 else sight
         visible = np.zeros(self.estimate.labels.size, bool)
         visible[list(removed)] = True
@@ -288,7 +299,9 @@ class OperatorSurgicalEnv(gym.Env):
         estimate_local = np.zeros((2, 3, 9, 9, 9), np.float32); cavity = np.zeros((2, 9, 9, 9), np.float32)
         navigation = np.zeros((2, 2), np.float32)
         labels = self.estimate.labels.ravel()
-        visible = self._visible(set(map(int, state['removed'])))
+        from .surgical_fluid_hydrostatic import container_law
+        liquid = {int(cell): amount for cell, amount in state['fluid'].items() if amount > 0.} if container_law(state) else None
+        visible = self._visible(set(map(int, state['removed'])), liquid)
         for hand, key in enumerate(('left', 'right')):
             slot = state['slots'][key]
             settings = engine.parameters(slot)

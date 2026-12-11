@@ -1518,8 +1518,10 @@ class SurgicalEngine:
         if 'worldClockHz' in action and 'steppingRevision' not in action:
             raise ValueError('INVALID_STEPPING_REVISION')
         if 'fluidLawRevision' in action and (action.get('operation') != 'configure' or type(action['fluidLawRevision']) is not int
-                                             or action['fluidLawRevision'] not in (2, 3, 4)):
+                                             or action['fluidLawRevision'] not in (2, 3, 4, 5)):
             raise ValueError('INVALID_FLUID_LAW_REVISION')
+        if 'vesselWallLossRevision' in action and action.get('operation') != 'configure':
+            raise ValueError('VESSEL_WALL_LOSS_REQUIRES_CONFIGURE')
         if 'removalField' in action and action.get('operation') != 'configure':
             raise ValueError('REMOVAL_FIELD_REQUIRES_CONFIGURE')
         if action.get('slot') not in self.state['slots']: raise ValueError('Choose left or right instrument slot')
@@ -1844,7 +1846,8 @@ class SurgicalEngine:
                                                      and 'steppingRevision' not in action and 'fluidLawRevision' not in action
                                                      and 'tissueMechanics' not in action
                                                      and 'cusaPassiveContactRevision' not in action
-                                                     and 'embeddedVessels' not in action and 'membranes' not in action):
+                                                     and 'embeddedVessels' not in action and 'membranes' not in action
+                                                     and 'vesselWallLossRevision' not in action):
                     self.state['toolMechanicsRevision'] = action.get('mechanicsRevision', 2 if self._operative else 1)
                     from .surgical_cusa_v3 import initialize
                     initialize(self)
@@ -1870,6 +1873,9 @@ class SurgicalEngine:
                 if 'membranes' in action:
                     from .surgical_membranes import configure as configure_membranes
                     events.append(configure_membranes(self, action['membranes']))
+                if 'vesselWallLossRevision' in action:
+                    from .surgical_vessel_lumen import configure_wall_loss
+                    events.append(configure_wall_loss(self, action['vesselWallLossRevision']))
             else:
                 from .surgical_position import apply_position
                 if not self.scene.properties.get('tissuePhysicsV2'): raise ValueError('POSITION_REQUIRES_V2_MECHANICS')
