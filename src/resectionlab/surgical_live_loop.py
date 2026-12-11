@@ -1067,3 +1067,508 @@ class LiveLoop:
                 'operatorOutcome': _operator_outcome(final_outcome),
                 **({'gripNeutralized': grip_neutralized} if grip_hand is not None else {}),
                 **({'preemptedMotion': preempted_motion} if preempted_motion is not None else {})}
+
+
+# --- persistent episode of stepping revision 3 (resectionlab.episode-stream.v1) ---------------------------------------
+# A revision-3 practice episode runs ONE persistent loop (surgical_episode_loop.EpisodeLoop) for as long as it is open,
+# on the sidecar's numerical worker (the single writer), paced at the world rate. Its input is a mailbox of commands
+# that any thread may post while it runs:
+#
+#   setGoal {goal}         a goal per slot (surgical_episode_loop.validate_goal); replaces that slot's goal
+#   cancelGoal {slot}      ends that slot's goal
+#   episodeAck {revision}  the newest FIELD revision the consumer has applied (its base for later records)
+#   saveEpisode {path}     commit at a boundary and write the case package the existing way (saveCase); the loop
+#                          then continues, with real-time pacing re-anchored (the pause is not owed)
+#   stopEpisode {reason}   commit what ran and end the loop (leave)
+#
+# Revision-2 episodes keep the gesture loops (LiveLoop) untouched; an episode refuses any other revision.
+#
+# Publication per tick, built from engine.state on the loop thread, never from the JSON view:
+#
+# * POSE (state_stream.POSE) every tick: frame seq and quantum = the tick's revision integer; the accepted poses, the
+#   world tick count and simulated time; the state id bytes only on the first tick after a commit boundary (zero
+#   otherwise); the BEHIND flag while the loop owes ticks.
+# * FIELD (state_stream.FIELD with field records, resectionlab.field-records.v1) on a tick where a typed field
+#   changed, and again every FIELD_RESEND_TICKS ticks while the acknowledged base predates the newest change. Every
+#   record is CUMULATIVE against the consumer's acknowledged base (the FIELD header's base token is that tick
+#   revision; each record's base is the field's revision in that base), never against the previous message. A
+#   consumer that falls behind therefore applies only the newest FIELD message to the base it acknowledged and
+#   skips everything older; it keeps the buffers of each base it acknowledged until a message names a newer base.
+# * commit events (JSON) carry the canonical state id, only at commit boundaries.
+#
+# The typed fields published per tick: ``removed`` (monotone, so its length is its change key), ``fluid``,
+# ``deformation`` (as displayed: exposure_geometry.local_deformation), and the registered pial positions sampled at
+# most every PIAL_PUBLISH_INTERVAL_S of simulated time (declared in the started event). ``moved`` is
+# derived inside the full view and is NOT published per tick (the desktop reads it from a view at a commit).
+EPISODE_STREAM = 'resectionlab.episode-stream.v1'
+EPISODE_COMMANDS = ('setGoal', 'cancelGoal', 'episodeAck', 'saveEpisode', 'stopEpisode')
+EPISODE_RATE_WINDOW_S = 1.0
+EPISODE_MAX_WALL_S = 3600.
+# While the consumer's acknowledged base is older than the newest field change and nothing newer was sent for this
+# many ticks, the cumulative records are sent again: a consumer that lost the message with the newest change converges.
+FIELD_RESEND_TICKS = 4
+# The registered pial positions are sampled for publication at most once per this much simulated time: deriving the
+# packet costs about 60 ms on a real head whenever a motion tick invalidates its memo (CTRL_1277, December 11), more
+# than a 25 ms tick. Between samples the consumer holds the last sampled positions; the cadence is declared in the
+# stream (``fieldIntervalsSeconds``) and the content of every sample is exact.
+PIAL_PUBLISH_INTERVAL_S = 0.25
+_FIELD_RING = 64
+
+
+def _field_sources(engine, *, pial=True):
+    """``{field id: (change key, thunk -> typed buffer or None)}`` of the typed fields present in ``engine.state``.
+
+    ``pial`` False leaves the pial positions out of this sample (``PIAL_PUBLISH_INTERVAL_S``)."""
+    from . import surgical_state_stream as stream
+    state = engine.state
+    out = {}
+    removed = state.get('removed')
+    if type(removed) is list:
+        out[stream.REMOVED_CELLS] = (len(removed), lambda: stream.typed_value(stream.REMOVED_CELLS, removed))
+    fluid = state.get('fluid')
+    if type(fluid) is dict and fluid:
+        out[stream.FLUID_CELLS] = (fluid, lambda: stream.typed_value(stream.FLUID_CELLS, fluid))
+    if state.get('deformation'):
+        from .surgical_exposure_geometry import local_deformation
+        field = local_deformation(engine)
+        if field:
+            out[stream.DEFORMATION_ROWS] = (field, lambda: stream.typed_value(stream.DEFORMATION_ROWS, field))
+    if pial and stream.PIAL in state:
+        from .surgical_pial_boundary import view as pial_view
+        packet = pial_view(engine)
+        out[stream.PIAL_POSITIONS] = (packet.get(stream.PIAL_FIELD), lambda: stream.typed_value(stream.PIAL_POSITIONS, packet))
+    return out
+
+
+def _same_key(a, b):
+    try:
+        return a == b
+    except ValueError:  # an array-valued key: compare exactly by recomputation instead
+        return False
+
+
+class FieldPublisher:
+    """Per-tick field records against the consumer's acknowledged base (see the episode section above)."""
+
+    def __init__(self):
+        self.current = {}        # field -> (revision, buffer, change key)
+        self.sent = {}           # tick revision -> {field: (revision, buffer)} as of that FIELD message
+        self.base = (0, {})      # (acknowledged tick revision, {field: (revision, buffer)})
+        self.last_change = 0
+        self.last_sent = 0
+        self._pial_bucket = None
+
+    def sample(self, engine, revision):
+        """Update the current buffers from ``engine``; returns the fields that changed at ``revision``."""
+        from . import surgical_state_stream as stream
+        changed = []
+        bucket = math.floor(float(engine.state.get('elapsedSeconds') or 0.) / PIAL_PUBLISH_INTERVAL_S + 1e-9)
+        pial = bucket != self._pial_bucket
+        self._pial_bucket = bucket
+        sources = _field_sources(engine, pial=pial)
+        if not pial and stream.PIAL_POSITIONS in self.current and stream.PIAL in engine.state:
+            sources[stream.PIAL_POSITIONS] = (self.current[stream.PIAL_POSITIONS][2], None)   # held until the next sample
+        for field, (key, thunk) in sources.items():
+            held = self.current.get(field)
+            if held is not None and _same_key(held[2], key):
+                continue
+            buffer = thunk()
+            if buffer is None:
+                if field in self.current:
+                    del self.current[field]
+                    changed.append(field)
+                continue
+            if held is not None and _buffers_equal(held[1], buffer):
+                self.current[field] = (held[0], held[1], _key_copy(key))
+                continue
+            self.current[field] = (revision, buffer, _key_copy(key))
+            changed.append(field)
+        for field in [f for f in self.current if f not in sources]:
+            del self.current[field]
+            changed.append(field)
+        if changed:
+            self.last_change = revision
+        return changed
+
+    def due(self, revision):
+        """A FIELD message is due at ``revision``: a field changed since the last message, or the acknowledged base
+        still predates the newest change ``FIELD_RESEND_TICKS`` ticks after the last message (it may have been lost)."""
+        return self.last_change > self.last_sent or (self.base[0] < self.last_change
+                                                     and revision - self.last_sent >= FIELD_RESEND_TICKS)
+
+    def records(self, revision):
+        """The records turning the acknowledged base into the current buffers (cumulative), for message ``revision``."""
+        from . import surgical_state_stream as stream
+        base_revision, held = self.base
+        out = []
+        for field, (rev, buffer, _) in self.current.items():
+            prior = held.get(field)
+            if prior is not None and prior[0] == rev:
+                continue
+            # The record carries the field's own revision; its base is the field's revision in the acknowledged base.
+            out.append(stream.record(field, rev, buffer, prior))
+        for field, prior in held.items():
+            if field not in self.current:
+                out.append({'field': field, 'op': stream.ABSENT, 'revision': revision, 'base': prior[0]})
+        self.sent[revision] = {field: (rev, buffer) for field, (rev, buffer, _) in self.current.items()}
+        while len(self.sent) > _FIELD_RING:
+            del self.sent[next(iter(self.sent))]
+        self.last_sent = revision
+        return base_revision, out
+
+    def ack(self, revision):
+        """The consumer applied FIELD message ``revision``: its buffers become the base of later records."""
+        if type(revision) is not int or revision <= self.base[0] or revision not in self.sent:
+            return False
+        self.base = (revision, self.sent[revision])
+        for key in [k for k in self.sent if k < revision]:
+            del self.sent[key]
+        return True
+
+
+def _key_copy(key):
+    return dict(key) if type(key) is dict else key
+
+
+def _buffers_equal(a, b):
+    if isinstance(a, tuple):
+        return (len(a[0]) == len(b[0]) and np.array_equal(a[0], b[0])
+                and a[1].shape == b[1].shape and a[1].tobytes() == b[1].tobytes())
+    return a.shape == b.shape and a.tobytes() == b.tobytes()
+
+
+def episode_field_payload(revision, base, records, *, state_id=None, field_revisions=None):
+    """A FIELD payload of field records only: header seq = ``revision``, base token = the acknowledged revision."""
+    import json as _json
+    from . import surgical_state_stream as stream
+    text = _json.dumps({'schema': EPISODE_STREAM, 'revision': revision, 'base': base,
+                        'fieldRevisions': field_revisions or {}}, separators=(',', ':')).encode()
+    sections = [stream._section(stream.REPLY_JSON, stream.U8, text), *(stream._record_section(rec) for rec in records)]
+    token, base_token = str(revision).encode(), str(base).encode()
+    tokens = token + base_token
+    head = stream._FIELD.pack(revision & 0xffffffff, len(sections), 0, 0, stream._state_bytes(state_id), len(token),
+                              len(base_token), 0, 0.)
+    return b''.join((head, tokens, b'\0' * stream._pad(len(tokens)), *sections))
+
+
+class EpisodeConsumer:
+    """The reference consumer of a FIELD stream: applies the newest message to the base it acknowledged.
+
+    ``take(payload)`` applies one FIELD payload and returns the revision to acknowledge; messages may be skipped.
+    """
+
+    def __init__(self):
+        self.bases = {0: {}}     # acknowledged tick revision -> {field: (revision, buffer)}
+        self.buffers = {}        # the newest applied buffers
+        self.revision = 0
+
+    def take(self, payload):
+        from . import surgical_state_stream as stream
+        header, sections = stream.decode_field(payload)
+        revision, base = header['seq'], int(header['base'])
+        if revision <= self.revision:
+            return None          # older than what is held: skipped
+        held = self.bases.get(base)
+        if held is None:
+            raise ValueError('EPISODE_STREAM_BASE: a record names a base this consumer never acknowledged')
+        buffers = dict(held)
+        for rec in sections[stream.RECORD]:
+            value = stream.apply_record(buffers.get(rec['field']), rec)
+            if value is None:
+                buffers.pop(rec['field'], None)
+            else:
+                buffers[rec['field']] = value
+        self.buffers, self.revision = buffers, revision
+        self.bases = {key: value for key, value in self.bases.items() if key >= base}
+        self.bases[revision] = buffers
+        return revision
+
+
+def _percentiles(values):
+    if not values:
+        return {'p50': None, 'p95': None, 'max': None}
+    array = np.asarray(values, float)
+    return {'p50': float(np.percentile(array, 50)), 'p95': float(np.percentile(array, 95)), 'max': float(array.max())}
+
+
+class EpisodeRunner:
+    """One persistent revision-3 episode: its mailbox (any thread) and its run (the single writer's thread)."""
+
+    def __init__(self, episode_id, *, real_time=True, max_wall_seconds=EPISODE_MAX_WALL_S, clock=time.perf_counter,
+                 tick_budget_s=None):
+        if not isinstance(episode_id, str) or not 0 < len(episode_id.encode()) <= 128:
+            raise ValueError('EPISODE_INVALID: episode id')
+        self.episode_id = episode_id
+        self.real_time = bool(real_time)
+        self.max_wall_seconds = _number(max_wall_seconds, 'maxWallSeconds', 0., EPISODE_MAX_WALL_S)
+        self.clock = clock
+        self.tick_budget_s = tick_budget_s
+        self._cond = threading.Condition()
+        self._mail = []
+        self._stop = None
+        self._seq = 0
+        self.loop = None
+        # Optional test hook: called on the loop thread before each tick with the loop (raising inside it is a crash).
+        self.before_tick = None
+
+    # --- mailbox: any thread -------------------------------------------------------------------------------------
+    def post(self, command, **payload):
+        """Queue one command (EPISODE_COMMANDS); returns False once the episode is stopping."""
+        if command not in EPISODE_COMMANDS:
+            raise ValueError('EPISODE_INVALID: command')
+        if command == 'setGoal':
+            from .surgical_episode_loop import validate_goal
+            payload = {'goal': validate_goal(payload.get('goal'))}
+        elif command == 'cancelGoal':
+            if payload.get('slot') not in ('left', 'right'):
+                raise ValueError('EPISODE_INVALID: slot')
+        elif command == 'episodeAck':
+            if type(payload.get('revision')) is not int or payload['revision'] < 0:
+                raise ValueError('EPISODE_INVALID: revision')
+        elif command == 'saveEpisode':
+            if not isinstance(payload.get('path'), str) or not payload['path']:
+                raise ValueError('EPISODE_INVALID: path')
+        with self._cond:
+            if self._stop is not None:
+                return False
+            self._seq += 1
+            if command == 'stopEpisode':
+                self._stop = str(payload.get('reason') or 'Stopped.')[:200]
+            else:
+                self._mail.append((self._seq, command, payload))
+            self._cond.notify_all()
+        return True
+
+    def stop(self, reason):
+        with self._cond:
+            if self._stop is None:
+                self._stop = str(reason)[:200]
+            self._cond.notify_all()
+
+    # --- the run: the single writer's thread ---------------------------------------------------------------------
+    def run(self, session, args, emit, emit_binary=None):
+        """Run the episode until stopEpisode, a stop, the wall budget or a failure; returns the summary.
+
+        ``emit(payload)`` sends JSON events (started, goal, commit, rate, saved); ``emit_binary(kind, bytes)`` sends
+        POSE and FIELD frames (state_stream.frame). A failure inside a tick ends the loop, reports it, and leaves the
+        last committed state installed (each commit installs a detached fork; ticks run on the loop's own engine).
+        """
+        from . import surgical_bridge
+        from . import surgical_state_stream as stream
+        from .desktop_bridge import _Request
+        from .surgical_episode_loop import CATCH_UP_POLICY, EpisodeLoop, SCHEMA as LOOP_SCHEMA, TICK_BUDGET_S
+        identity, episode = args['caseHash'], args['expectedEpisodeId']
+        committed, _ = surgical_bridge.episode_admit(session, identity, episode, args.get('expectedStateId'))
+        engine = committed.fork()
+        start_actions = len(engine.actions)
+        publisher = FieldPublisher()
+        stats = {'tickMs': [], 'publishMs': [], 'poseBytes': 0, 'fieldBytes': 0, 'fieldMessages': 0, 'poses': 0,
+                 'commitInstallMs': [], 'pausedS': 0., 'saves': []}
+        last = {'stateId': args.get('expectedStateId'), 'position': start_actions, 'revision': 0}
+        pending_state = [last['stateId']]
+        window = {'t': None, 'rows': 0, 'sim': 0., 'tick': [], 'publish': [], 'bytes': 0}
+        input_seq = [0]
+
+        def send(kind, payload, count):
+            if emit_binary is not None:
+                emit_binary(kind, payload)
+            stats[count] += len(payload)
+            window['bytes'] += len(payload)
+
+        def on_commit(result, action):
+            started = self.clock()
+            fork = engine.fork()
+            surgical_bridge.episode_commit(session, identity, episode, fork, result['stateId'])
+            last.update(stateId=result['stateId'], position=len(engine.actions), revision=loop.revision)
+            pending_state[0] = result['stateId']
+            stats['commitInstallMs'].append((self.clock() - started) * 1e3)
+            emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'commit', 'revision': loop.revision,
+                  'stateId': result['stateId'], 'operation': action['operation'], 'status': result['status'],
+                  'position': len(engine.actions)})
+
+        def publish(revision, engine_, row):
+            started = self.clock()
+            meta = {'simulatedS': row['simSeconds'], 'lagS': row['behindTicks'] / loop.rate, 'status': 'accepted',
+                    'operation': None, 'stateId': pending_state[0]}
+            pending_state[0] = None
+            flags = stream.BEHIND if row['behindTicks'] > 0 else 0
+            send(stream.POSE, stream.frame(stream.POSE, self.episode_id, revision, revision, input_seq[0],
+                                           stream.pose_payload(engine_, meta, flags=flags)), 'poseBytes')
+            stats['poses'] += 1
+            publisher.sample(engine_, revision)
+            if publisher.due(revision):
+                base, records = publisher.records(revision)
+                revisions = {stream.TYPED[f][0]: rev for f, (rev, _, _) in publisher.current.items()}
+                payload = episode_field_payload(revision, base, records, field_revisions=revisions)
+                send(stream.FIELD, stream.frame(stream.FIELD, self.episode_id, revision, revision, input_seq[0], payload),
+                     'fieldBytes')
+                stats['fieldMessages'] += 1
+            spent = (self.clock() - started) * 1e3
+            stats['tickMs'].append(row['ms'])
+            stats['publishMs'].append(spent)
+            row['publishMs'] = spent
+            window['rows'] += 1
+            window['tick'].append(row['ms'])
+            window['publish'].append(spent)
+            now = self.clock()
+            if window['t'] is None:
+                window['t'], window['sim'] = now, row['simSeconds']
+            elif now - window['t'] >= EPISODE_RATE_WINDOW_S:
+                wall = now - window['t']
+                emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'rate', 'revision': revision,
+                      'ticksPerSecond': window['rows'] / wall, 'simulatedOverWall': (row['simSeconds'] - window['sim']) / wall,
+                      'behindTicks': row['behindTicks'], 'tickMs': _percentiles(window['tick']),
+                      'publishMs': _percentiles(window['publish']), 'bytesPerSecond': window['bytes'] / wall,
+                      'rateHz': loop.rate})
+                window.update(t=now, rows=0, sim=row['simSeconds'], tick=[], publish=[], bytes=0)
+
+        loop = EpisodeLoop(engine, real_time=False, publish=publish, clock=self.clock, on_commit=on_commit,
+                           tick_budget_s=self.tick_budget_s or min(TICK_BUDGET_S, 1. / engine.state['worldClockV2']['rateHz']))
+        self.loop = loop
+        emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'started', 'loop': LOOP_SCHEMA,
+              'rateHz': loop.rate, 'catchUp': CATCH_UP_POLICY, 'realTime': self.real_time, 'stateId': last['stateId'],
+              'position': start_actions, 'fieldRecords': stream.FIELD_RECORDS,
+              'fieldIntervalsSeconds': {stream.PIAL: PIAL_PUBLISH_INTERVAL_S}})
+        reported = 0
+        failure, reason = None, None
+        started_wall = self.clock()
+
+        def report_goals():
+            nonlocal reported
+            for goal in loop.ended[reported:]:
+                emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'goal', 'revision': loop.revision,
+                      'slot': goal.goal['slot'], 'goal': goal.goal['kind'], 'status': goal.status, 'reason': goal.reason})
+            reported = len(loop.ended)
+
+        def apply(seq, command, payload):
+            input_seq[0] = seq
+            if command == 'setGoal':
+                try:
+                    outcome = loop.set_goal(payload['goal'])
+                except ValueError as error:
+                    emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'goal', 'revision': loop.revision,
+                          'slot': payload['goal']['slot'], 'goal': payload['goal']['kind'], 'status': 'refused',
+                          'reason': str(error)})
+                    return
+                if outcome is not None:
+                    emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'goal', 'revision': loop.revision,
+                          'slot': payload['goal']['slot'], 'goal': 'exchange', 'status': outcome['status'],
+                          'reason': outcome.get('reason')})
+            elif command == 'cancelGoal':
+                loop.cancel_goal(payload['slot'])
+            elif command == 'episodeAck':
+                publisher.ack(payload['revision'])
+            elif command == 'saveEpisode':
+                paused = self.clock()
+                loop.commit()
+                session.execute('saveCase', {'caseHash': identity, 'path': payload['path']},
+                                _Request(f'{self.episode_id}:save:{seq}'), lambda *unused, **kw: None)
+                # The save flushed the deferred commit; the next commit sets the sole-writer identity again.
+                spent = self.clock() - paused
+                stats['pausedS'] += spent
+                stats['saves'].append({'revision': loop.revision, 'stateId': last['stateId'], 'position': last['position'],
+                                       'ms': spent * 1e3, 'path': payload['path']})
+                emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'saved', 'revision': loop.revision,
+                      'stateId': last['stateId'], 'position': last['position'], 'ms': spent * 1e3})
+                loop.rebase()
+            report_goals()
+
+        try:
+            while True:
+                with self._cond:
+                    mail, self._mail = self._mail, []
+                    stop = self._stop
+                for item in mail:
+                    apply(*item)
+                if stop is not None:
+                    reason = stop
+                    break
+                if self.clock() - started_wall - stats['pausedS'] > self.max_wall_seconds:
+                    reason = 'Wall budget reached.'
+                    break
+                due = loop.due()
+                if self.real_time and due is not None:
+                    with self._cond:
+                        remaining = due - self.clock()
+                        if remaining > 0 and not self._mail and self._stop is None:
+                            self._cond.wait(remaining)
+                        woke = bool(self._mail) or self._stop is not None
+                    if woke or due - self.clock() > 0:
+                        continue   # apply the command first; the tick still starts no earlier than it is due
+                if self.before_tick is not None:
+                    self.before_tick(loop)
+                loop.step()
+                report_goals()
+        except Exception as error:  # noqa: BLE001 - reported; the last committed state stays installed
+            failure = error
+        if failure is None:
+            try:
+                loop.close()
+                report_goals()
+            except Exception as error:  # noqa: BLE001
+                failure = error
+        rows = loop.rows
+        wall = self.clock() - started_wall
+        cached = session.surgical_sessions.get(identity)
+        summary = {'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'reason': reason,
+                   'status': 'failed' if failure is not None else 'stopped', 'catchUp': CATCH_UP_POLICY,
+                   'rateHz': loop.rate, 'ticks': len(rows), 'wallSeconds': wall, 'pausedSeconds': stats['pausedS'],
+                   'simulatedSeconds': rows[-1]['simSeconds'] if rows else 0.,
+                   'ticksPerSecond': len(rows) / max(wall - stats['pausedS'], 1e-9),
+                   'simulatedOverWall': (rows[-1]['simSeconds'] if rows else 0.) / max(wall - stats['pausedS'], 1e-9),
+                   'behindTicksMax': max((row['behindTicks'] for row in rows), default=0),
+                   'behindTicksEnd': rows[-1]['behindTicks'] if rows else 0,
+                   'overruns': sum(row['overrun'] for row in rows), 'tickMs': _percentiles(stats['tickMs']),
+                   'publishMs': _percentiles(stats['publishMs']), 'commitInstallMs': _percentiles(stats['commitInstallMs']),
+                   'poses': stats['poses'], 'poseBytes': stats['poseBytes'], 'fieldMessages': stats['fieldMessages'],
+                   'fieldBytes': stats['fieldBytes'],
+                   'bytesPerSecond': (stats['poseBytes'] + stats['fieldBytes']) / max(wall - stats['pausedS'], 1e-9),
+                   'commits': loop.commits, 'saves': stats['saves'],
+                   'goalEnds': [{'slot': g.goal['slot'], 'goal': g.goal['kind'], 'status': g.status, 'reason': g.reason}
+                                for g in loop.ended],
+                   'stateId': last['stateId'], 'position': last['position'], 'startPosition': start_actions,
+                   'installedStateId': (session.__dict__.get('surgical_step_identity') or (None, None, None))[2]
+                   if cached is not None and cached[1] is not engine else None}
+        if failure is not None:
+            summary['failure'] = {'code': getattr(failure, 'code', 'EPISODE_TICK_FAILED'), 'message': str(failure)[:500],
+                                  'lastCommittedStateId': last['stateId'], 'lastCommittedPosition': last['position'],
+                                  'uncommittedTicksLost': len(loop._run), 'revision': loop.revision}
+            emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'failed', **summary['failure']})
+        if emit_binary is not None:
+            emit_binary(stream.END, stream.frame(stream.END, self.episode_id, loop.revision, loop.revision, input_seq[0], b''))
+        return summary
+
+
+def runtime_episode_job(runtime, runner, args, request):
+    """Run ``runner`` as the job of the sidecar's numerical worker (desktop_bridge.BridgeRuntime).
+
+    Its JSON events are ``live`` events of the request; POSE and FIELD frames go to the binary state stream when
+    ``args['stateStream']`` is true. The terminal result is the summary. While it runs, any other numerical request
+    stops it first (the worker never has two writers); ``episodeInput`` only posts to the mailbox.
+    """
+    def emit_live(payload):
+        with runtime._lock:
+            if not request.terminal:
+                runtime.emit({'id': request.request_id, 'event': 'live', 'live': payload})
+
+    writer = runtime.stream if args.get('stateStream') is True else None
+
+    def emit_binary(kind, job):
+        if writer.failure is not None:
+            raise RuntimeError('STREAM_FAILED: ' + str(writer.failure))
+        if not request.terminal:
+            writer.put(kind, job)
+    try:
+        summary = runner.run(runtime.session, args, emit_live, emit_binary if writer is not None else None)
+        if writer is not None:
+            writer.flush()
+        runtime._terminal(request, 'result', result=summary)
+    except Exception as exc:  # noqa: BLE001 - the request's terminal error
+        runtime._terminal(request, 'error', error={'code': getattr(exc, 'code', None) or str(exc).split(':', 1)[0][:64]
+                                                    or 'OPERATION_FAILED', 'message': str(exc)})
+    finally:
+        runtime.session.prune_transfers()
+        with runtime._lock:
+            if getattr(runtime, '_episode', None) is runner:
+                runtime._episode = None
+            runtime._requests.pop(request.request_id, None)

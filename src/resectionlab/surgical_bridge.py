@@ -814,6 +814,64 @@ def live_transaction_step(session, transaction, args, request):
     return QuietStep(session, args, identity, record, engine, entry, outcome, assemble, complete)
 
 
+# --- persistent episode (stepping revision 3): one writer, commits at boundaries --------------------------------
+def episode_admit(session, identity, episode, expected_state_id):
+    """The cached engine of an editable revision-3 practice endpoint for a persistent episode (surgical_live_loop).
+
+    The same ownership as a live loop's first quantum: the exact indexed practice episode at its endpoint, with the
+    state id the bridge last returned. Returns ``(engine, record)``; the episode works on a fork and installs each
+    committed state with ``episode_commit``, so the cached engine is never an uncommitted tick.
+    """
+    from . import surgical_world_clock as world_clock
+    entry = getattr(session, 'cases', {}).get(identity)
+    cached = getattr(session, 'surgical_sessions', {}).get(identity)
+    if entry is None or cached is None or len(cached) < 4 or cached[3] is not entry.artifacts:
+        raise ValueError('EPISODE_STALE: the episode is not open')
+    engine, record = cached[1], cached[2]
+    known = session.__dict__.get('surgical_step_identity')
+    current = known[2] if known is not None and known[0] == identity and known[1] is engine else engine.state_id
+    if expected_state_id != current:
+        raise ValueError('SURGICAL_STATE_STALE: The scene changed. Refresh before applying this action.')
+    if (record.get('branchId') != episode or episode not in record.get('practiceEpisodes', {})
+            or record['position'] != len(engine.actions)
+            or record['position'] != len(record['branches'][episode]['actions'])):
+        raise ValueError('EPISODE_STALE: a persistent episode runs on the exact editable practice endpoint')
+    if 'nativeStudyReplay' in entry.artifacts or any(record.get(key) for key in _TRANSACTION_EXCLUDED_RECORD):
+        raise ValueError('EPISODE_UNAVAILABLE: this record admits replay or planning only')
+    if type(engine) is not SurgicalEngine or any(key in engine.__dict__ for key in ('_resident', '_verified_writer')):
+        raise ValueError('EPISODE_UNAVAILABLE: a persistent episode needs an ordinary editable engine')
+    if not world_clock.revision_3(engine):
+        raise ValueError('EPISODE_LOOP_REQUIRES_STEPPING_REVISION_3')
+    view_delta.forget(session)
+    return engine, record
+
+
+def episode_commit(session, identity, episode, engine, state_id):
+    """Install the committed state ``engine`` (a detached fork the episode no longer edits) as the episode's endpoint.
+
+    The record row, the deferred archive commit and the sole-writer identity are those of a live transaction's
+    quantum (``live_transaction_step``); a save or any other request flushes it (``flush_pending_commit``).
+    """
+    entry = session.cases[identity]
+    cached = session.surgical_sessions[identity]
+    prior = cached[2]
+    if prior.get('branchId') != episode:
+        raise ValueError('EPISODE_STALE: the selected episode changed under the persistent episode')
+    record = {**prior, 'branches': dict(prior['branches']), 'timeline': dict(prior.get('timeline', {}))}
+    record['branches'][episode] = _pending_branch(engine, state_id)
+    record['position'] = len(engine.actions)
+    prior_timeline = record['timeline'].get(episode)
+    if type(prior_timeline) is list and len(prior_timeline) < len(engine.history):
+        record['timeline'][episode] = [*prior_timeline, *_detached(engine.history[len(prior_timeline):])]
+    else:
+        record['timeline'][episode] = _detached(engine.history)
+    cache = session.surgical_sessions
+    cache[identity] = (cached[0], engine, record, entry.artifacts, *cached[4:])
+    session.surgical_pending_commit = identity
+    session.surgical_step_identity = (identity, engine, state_id)
+    return record
+
+
 def display_receipt(entry):
     """Row-local prefix display projection; canonical receipt stays complete."""
     return display_timeline((entry,))[0]

@@ -42,6 +42,11 @@ import numpy as np
 from . import surgical_world_clock as world_clock
 
 SCHEMA = 'resectionlab.episode-loop.v1'
+# The declared catch-up policy of a real-time episode: a tick that overruns is never shortened, skipped or rescaled;
+# the owed ticks run back to back without sleeping until the loop is on time again. A deliberate pause (a save)
+# re-anchors the pacing instead of being owed (``EpisodeLoop.rebase``), and is reported as paused wall time.
+CATCH_UP_POLICY = {'schema': 'resectionlab.episode-catch-up.v1', 'name': 'run-owed-ticks', 'sleepWhileBehind': False,
+                   'skipPhysics': False, 'rescaleDt': False, 'rebasedPauses': ['save']}
 GOAL_KINDS = ('place', 'move', 'steer', 'apply', 'hold', 'release', 'withdraw', 'activate', 'deactivate', 'exchange')
 ONE_TICK = ('place', 'hold', 'release', 'activate', 'deactivate')
 WITHDRAW_DISTANCE_MM = 50.
@@ -187,7 +192,7 @@ class EpisodeLoop:
     """The single writer of one revision-3 practice episode (see the module docstring)."""
 
     def __init__(self, engine, *, real_time=False, watchdog_s=math.inf, publish=None, clock=time.perf_counter,
-                 tick_budget_s=TICK_BUDGET_S):
+                 tick_budget_s=TICK_BUDGET_S, on_commit=None):
         if not world_clock.revision_3(engine):
             raise ValueError('EPISODE_LOOP_REQUIRES_STEPPING_REVISION_3')
         refusal = engine.uncommitted_ticks_refusal()
@@ -198,6 +203,8 @@ class EpisodeLoop:
         self.tick = 1. / self.rate
         self.real_time, self.watchdog_s, self.publish, self.clock = real_time, watchdog_s, publish, clock
         self.tick_budget_s = tick_budget_s
+        # ``on_commit(result, action)`` after each recorded action (the bridge installs the committed state).
+        self.on_commit = on_commit
         self.goals = {}
         self.ended = []
         self.revision = 0
@@ -226,6 +233,8 @@ class EpisodeLoop:
             self.state_id = outcome['stateId'] if outcome['status'] != 'rejected' else self.state_id
             self._open_run()
             self.commits.append({'action': 'exchange', 'status': outcome['status'], 'stateId': self.state_id})
+            if self.on_commit is not None and outcome['status'] != 'rejected':
+                self.on_commit(outcome, self.engine.actions[-1])
             return outcome
         self.goals[goal['slot']] = Goal(goal, self.rate)
         self._cut = True
@@ -261,9 +270,24 @@ class EpisodeLoop:
                                           before_time=before_time, before_removed=before_removed)
         self.state_id = result['stateId']
         self.commits.append({'action': action['operation'], 'ticks': len(self._run), 'status': result['status'],
-                             'stateId': self.state_id, 'ms': (self.clock() - started) * 1e3})
+                             'stateId': self.state_id, 'ms': (self.clock() - started) * 1e3, 'revision': self.revision})
         self._open_run()
+        if self.on_commit is not None:
+            self.on_commit(result, self.engine.actions[-1])
         return result
+
+    # --- pacing (CATCH_UP_POLICY) ------------------------------------------------------------------------------------
+    def due(self):
+        """The wall-clock time (``clock``) at which the next tick is due, or None before the first tick."""
+        if self._started is None:
+            return None
+        return self._started + (self.engine.state['elapsedSeconds'] - self._sim0)
+
+    def rebase(self, now=None):
+        """Re-anchor real-time pacing so the next tick is due ``now``: a deliberate pause is not owed."""
+        now = self.clock() if now is None else now
+        if self._started is not None:
+            self._started = now - (self.engine.state['elapsedSeconds'] - self._sim0)
 
     # --- the tick ----------------------------------------------------------------------------------------------------
     def step(self):

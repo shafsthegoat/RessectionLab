@@ -3131,10 +3131,11 @@ run's last.
 recording is fewer actions than a third of the ticks; in the 60 s episodes see the action counts in the measurements.
 Even at a goal every 2 s plus a cut every 30 s, 8192 actions last over 4 hours.
 
-##### Command contract of the bridge (designed, not yet wired)
+##### Command contract of the bridge as first designed
 
-The loop class and its recording are committed; the bridge commands and the per-tick publication below are the
-contract the sidecar and the desktop will implement, and no desktop control uses them yet.
+This was the contract as designed with the loop. The bridge layer now implements it with `episodeInput`
+commands and a `saveEpisode` command, as described under "The episode through the bridge, headless" below,
+which is the current reference; the sidecar routing and the desktop controls are not wired yet.
 
 The loop is started by `resumeSavedState` or by practice start, with `steppingRevision: 3`. The bridge's single
 numerical worker runs it as one job. Every other numerical request first closes the loop (commit) and runs after it.
@@ -3212,6 +3213,94 @@ by `test_with_no_goal_an_open_bleed_keeps_ticking_and_the_pool_rises`.
 
 The loop's own overhead is the transition clone, the rest law and the commit. On CTRL_1277 the time goes to the
 stationary active cutter (the polytope gathers of the material boundary) and to the world tick while the brain shift settles.
+
+##### The episode through the bridge, headless (December 11)
+
+Implemented in the bridge layer and proven headless on the bridge's numerical worker with the binary stream on a
+pipe; the sidecar routing (`surgicalEpisode`, `episodeInput` in `desktop_bridge.py`) is not applied and no desktop
+control uses it yet. Code: `surgical_live_loop.py` (`EpisodeRunner`, `FieldPublisher`, `EpisodeConsumer`,
+`runtime_episode_job`), `surgical_bridge.py` (`episode_admit`, `episode_commit`), `surgical_episode_loop.py`
+(`on_commit`, `due`, `rebase`, `CATCH_UP_POLICY`). Tests: `tests/test_surgical_episode_bridge.py`.
+
+**Contract.**
+
+Start: after `practice` or `resumeSavedState` has declared stepping revision 3, the desktop sends
+`surgicalEpisode {caseHash, expectedEpisodeId, expectedStateId, practiceHistory: 'selected', realTime, stateStream}`.
+The episode id is that request's id. It runs as the numerical worker's job (the single writer) until stopped. A
+revision-2 episode is refused (`EPISODE_LOOP_REQUIRES_STEPPING_REVISION_3`) and keeps the gesture loops.
+
+Commands (`episodeInput {episodeId, command, ...}`; mailbox only, any time):
+
+| command | payload | effect |
+| --- | --- | --- |
+| setGoal | goal | replaces that slot's goal (the goal kinds above) |
+| cancelGoal | slot | ends that slot's goal (a commit boundary) |
+| episodeAck | revision | the newest FIELD revision the consumer applied: its base for later records |
+| saveEpisode | path | commit at a boundary, write the package with `saveCase`, continue (pacing re-anchored) |
+| stopEpisode | reason | commit what ran, end the loop (leave) |
+
+Any other numerical request stops the episode first (it commits and returns), as with the live loop.
+
+**Publication per tick, with no view build.**
+
+* POSE every tick: frame seq = quantum = tick revision (an integer, consecutive); accepted poses, world ticks,
+  simulated time; the state id bytes on the first tick after each commit boundary only; BEHIND flag while owing ticks.
+* FIELD (field records, `resectionlab.field-records.v1`) on a tick where a typed field changed: `removed`, `fluid`,
+  `deformation` (as displayed) and the registered pial positions. Each record is cumulative against the consumer's
+  acknowledged base: the FIELD base token is the acknowledged tick revision, each record's base the field's revision in
+  that base. While the acknowledged base predates the newest change, the records are sent again every
+  `FIELD_RESEND_TICKS` (4) ticks.
+* JSON events: `started` (rate, catch-up policy), `goal` (slot, kind, status, reason), `commit` (revision, canonical
+  state id, operation, position), `rate` (every wall second: ticks per second, simulated over wall, ticks behind,
+  tick and publication cost p50/p95/max, bytes per second), `saved`, `failed`.
+
+**A consumer that falls behind**: apply only the newest FIELD message to the buffers of the base it names (keep the
+buffers of each acknowledged base until a message names a newer one), acknowledge it, and skip everything older.
+Skipping is safe because no record edits a message the consumer may not have applied. Proof:
+`test_field_records_are_cumulative_so_a_consumer_dropping_every_second_message_reaches_the_same_bytes`.
+
+Not published per tick: `moved` (derived inside the full view); the desktop reads it from a view at a commit.
+
+**Commits, save, leave, reopen, failure.**
+
+Ticks run on the episode's own engine. At each boundary (goal set, ended or cancelled; quanta/idle switch; 30 s;
+save; stop) the ticks are recorded as one action and a detached fork is installed in the bridge (record row,
+deferred archive commit, sole-writer id: `episode_commit`). A save flushes that commit and writes the package the
+existing way; reopening the package and starting `surgicalEpisode` on the same episode id continues it (same branch,
+appended actions). A failure inside a tick ends the loop with `failed` (last committed state id and position, ticks
+lost) and leaves the last committed state installed: an ordinary step continues from it.
+
+**Real-time accounting and the declared catch-up policy.**
+
+`CATCH_UP_POLICY = {name: 'run-owed-ticks', sleepWhileBehind: false, skipPhysics: false, rescaleDt: false,
+rebasedPauses: ['save']}`: a tick starts no earlier than its simulated time on the wall clock; an overrun is never
+shortened, skipped or rescaled; owed ticks run back to back until on time; a save re-anchors pacing (reported as
+paused seconds). The stream reports ticks behind and simulated over wall.
+
+Pial positions cost about 60 ms to publish on CTRL_1277 whenever a motion tick invalidates their memo, so they are
+sampled at most every 0.25 s of simulated time (`PIAL_PUBLISH_INTERVAL_S`, declared in the `started` event); each
+sample is exact. Their packet is a sparse list of moved vertices, so a change in which vertices moved sends a full
+record of about 3.5 MB.
+
+**Measurements, paced at 40 ticks per second, 60 simulated seconds.** Goals for both hands, a cancel in mid-goal,
+5 s idle, a save in mid-goal and a reopen; a reader thread applies and acknowledges the records.
+
+| | Coupon | CTRL_1277 late state |
+| --- | --- | --- |
+| Ticks per wall second (target 40) | 39.95 | 29.7 |
+| Simulated / wall time | 1.00 | 0.74 |
+| Tick cost, p50 / p95 | 2.6 / 8.1 ms | 13.4 / 103 ms (523 overruns) |
+| Publication cost, p50 / p95 | 0.17 / 0.22 ms | 0.03 / 0.5 ms (231 ms at most, on pial samples) |
+| Ticks behind, at most / at the end | 17 / 0 | 827 / 0 (repaid while idle) |
+| Published | 14.6 KB/s | 330 KB/s on average; 3 to 45 KB/s between six full pial records |
+| Replay of the recorded actions | 38, every id equal | 44, every id equal, including the saved state |
+| Save in mid-goal | not applicable (no package) | 1.6 s |
+| Reopen of the saved package | not applicable | 216 s: `loadCase` verifies the child episode by replay; then continued on the same branch |
+
+A quantum tick on CTRL_1277 (887 of them) costs 45.7 ms at the median: about 31 ms is the moving cutter's own
+carving on the motion clock and 7.4 ms the world tick; the stationary instrument's part of the world tick is
+0.02 ms at the median and 87 ms at p95, on the ticks where the other hand moves. Idle ticks cost 12.6 ms and never
+rest on this state. The real-time gate and the warm reopen under 10 s are not met on the real head.
 
 #### Replay scope: one id per committed state, metrics on request, one scene proof per action (December 11)
 
