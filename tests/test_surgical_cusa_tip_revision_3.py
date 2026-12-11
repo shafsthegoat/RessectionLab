@@ -443,3 +443,42 @@ def test_sweep_decisions_counted_during_an_episode_leave_the_implementation_fing
                                         np.array([0., 0., 1.]), inner, outer, length)
     assert touch.all() and flat.sweep_counters['toleranceDecisions'] > counted['toleranceDecisions']
     assert cache._fingerprint() == before
+
+
+@pytest.mark.parametrize('active,aspiration,called', [(True, 1., True), (True, 0., False), (False, 1., False)])
+def test_the_aperture_aspirates_free_fragments_after_removal(monkeypatch, active, aspiration, called):
+    """Revision 3 with fracture revision 2: after the removal, an active tube with aspiration above zero hands its
+    aperture (face centre, bore radius) to hex4.aspirate_fragments and books the fragment volumes as aspirated
+    debris. Without fracture revision 2 nothing is called (every existing revision-3 id is unchanged)."""
+    from resectionlab import surgical_tissue_mechanics_v4 as hex4
+    calls = []
+
+    def fake(engine, hand, point, reach):
+        calls.append((hand, np.asarray(point, float).tolist(), reach, sorted(engine.state['removed'])))
+        return [{'kind': 'fragment_aspirated', 'slot': hand, 'fragmentId': 'frag-0:1', 'fragmentKind': 'free-body',
+                 'volumeMm3': 2.5}]
+
+    def run(enabled):
+        engine = pillar(3)
+        monkeypatch.setattr(hex4, 'fragments_enabled', lambda e: enabled)
+        monkeypatch.setattr(hex4, 'aspirate_fragments', fake)
+        engine.state['slots']['left']['position'] = at(9.3).tolist()
+        events = v4.apply(engine, [], .1, {**SETTINGS, 'aspiration': aspiration}, position=at(9.3), key='left',
+                          quaternion=Q, active=active)
+        return engine, events
+
+    plain, plain_events = run(False)
+    assert not calls
+    engine, events = run(True)
+    assert bool(calls) is called
+    if not called:
+        assert engine.state[v4.PROPERTY] == plain.state[v4.PROPERTY] and events == plain_events
+        return
+    (hand, point, reach, removed), = calls
+    assert hand == 'left' and point == at(9.3).tolist() and reach == flat.inner_radius(engine)
+    assert removed == sorted(engine.state['removed'])                         # after the removal of this interval
+    assert engine.state[v4.PROPERTY]['debrisAspiratedMm3'] == plain.state[v4.PROPERTY]['debrisAspiratedMm3'] + 2.5
+    contact = events[0]
+    assert contact['fragmentsAspiratedMm3'] == 2.5
+    assert contact['debrisAspiratedMm3'] == plain_events[0]['debrisAspiratedMm3'] + 2.5
+    assert [e['kind'] for e in events].count('fragment_aspirated') == 1

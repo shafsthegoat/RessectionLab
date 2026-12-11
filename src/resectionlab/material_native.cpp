@@ -206,8 +206,10 @@ class Lattice {
 
   // The polytopes of the cubes in lattice coordinates (surgical_material_boundary.polytopes up to the world map):
   // owners, bits, points (P, W, 3), counts, restricted to owners in ``candidates`` (sorted).
+  // ``unlabelled_uncut``: phi_uncut of an unlabelled cell (-127 under pia-clipped-v3, +127 otherwise:
+  // surgical_material_boundary.unlabelled_uncut).
   py::tuple polys(I64Array corner0, I64Array needed_cells, BoolArray labelled, BoolArray kept,
-                  I64Array candidates) const {
+                  I64Array candidates, i64 unlabelled_uncut) const {
     auto c = corner0.unchecked<2>();
     auto need = needed_cells.unchecked<1>();
     auto lab = labelled.unchecked<1>();
@@ -222,7 +224,7 @@ class Lattice {
       const i64 cell = need(r);
       where.emplace(cell, r);
       if (!lab(r)) {
-        f_rows[r] = {nullptr, 127};
+        f_rows[r] = {nullptr, unlabelled_uncut};
         g_rows[r] = {nullptr, -127};
         continue;
       }
@@ -517,7 +519,8 @@ PYBIND11_MODULE(_material_cpp, m) {
       .def("uncut_row", &Lattice::uncut_row)
       .def("cubes", &Lattice::cubes)
       .def("needed", &Lattice::needed)
-      .def("polys", &Lattice::polys)
+      .def("polys", &Lattice::polys, py::arg("corner0"), py::arg("needed_cells"), py::arg("labelled"),
+           py::arg("kept"), py::arg("candidates"), py::arg("unlabelled_uncut") = 127)
       .def("shift", &Lattice::shift);
   m.def("bounds", &bounds);
   m.def("contract", &contract);

@@ -601,6 +601,16 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None, qu
         engine.state['removed'] = sorted(set(engine.state['removed']).union(removed_now))
         engine._occupancy_cache = None
         _record_injury(engine, key, failed)
+    fragment_events = []
+    if regions is not None and active and aspiration > 0.:
+        # cusaTipRevision 3 with fracture revision 2: free fragments within the bore radius of the aperture go up
+        # the tube after the removal (surgical_tissue_mechanics_v4.aspirate_fragments, shared with the Frazier).
+        from . import surgical_tissue_mechanics_v4 as hex4
+        if hex4.fragments_enabled(engine):
+            fragment_events = hex4.aspirate_fragments(engine, key, position, flat_tip.inner_radius(engine))
+            if fragment_events:
+                engine._occupancy_cache = None
+    fragment_volume = math.fsum(float(e['volumeMm3']) for e in fragment_events if e['kind'] == 'fragment_aspirated')
     fragmented = len(new) * voxel if carved is None else carved['carvedMm3']
     solid = len(removed_now) * voxel if carved is None else fragmented + len(failed) * voxel
     # Irrigation leaves the sleeve at the tip; a blocked tip runs off the shaft.
@@ -698,7 +708,7 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None, qu
     state['aspiratedSolidMm3'] += carried
     state['debrisLeftMm3'] += left
     state['fluidAspiratedMm3'] += taken['fluid']
-    state['debrisAspiratedMm3'] += taken['debris']
+    state['debrisAspiratedMm3'] += taken['debris'] + fragment_volume
     state['irrigationAddedMm3'] += irrigated
     state['irrigationEscapedMm3'] += escaped
     state['effectiveActivationSeconds'] += drive * dt
@@ -708,7 +718,8 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None, qu
             'irrigationMlPerMinute': irrigation, 'inputCapacityMm3': budget,
             'allocatedCapacityMm3': math.fsum(spent), 'unusedCapacityMm3': float(remaining),
             'fragmentedSolidMm3': fragmented, 'aspiratedSolidMm3': carried, 'debrisLeftMm3': left,
-            'fluidAspiratedMm3': taken['fluid'], 'debrisAspiratedMm3': taken['debris'],
+            'fluidAspiratedMm3': taken['fluid'], 'debrisAspiratedMm3': taken['debris'] + fragment_volume,
+            **({'fragmentsAspiratedMm3': fragment_volume} if fragment_events else {}),
             'irrigationMm3': irrigated, 'tipHeat': state['tipHeat'], 'efficiency': efficiency,
             'discardedCapacityMm3': discarded, 'removedCells': new,
             'sparedContacts': sum(kinds[c] in SPARED for c in ids), 'pendingCells': len(state['progressMm3']),
@@ -716,6 +727,7 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None, qu
             **({'cusaTip': {'revision': 2, **sweep.zone}} if flat and regions is None else {}),
             **({'cusaTip': {'revision': 3, **sweep.zone, 'regions': _region_report(regions, drained)}}
                if regions is not None else {})})
+    events.extend(fragment_events)
     if failed:
         events.append({'kind': 'cusa_spared_failure', 'cells': failed,
                        'kinds': [kinds[c] for c in failed], 'amplitude': amplitude,

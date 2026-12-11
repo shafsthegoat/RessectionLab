@@ -323,3 +323,168 @@ def test_an_identical_capsule_under_the_same_material_returns_the_same_frozen_se
     assert set(zip(inner.owners.tolist(), inner.bits.tolist())) <= set(zip(first.owners.tolist(), first.bits.tolist()))
     plunge(engine, end, 1)                                    # a carve ends every held gather
     assert boundary.polytopes(engine, a, b, 1.2) is not first
+
+
+def vacancy_engine(x, **declared):
+    """The coupon with an unlabelled column (source vacancy) at x = -7, y = 60, z 79..84 inside the cortex."""
+    import registered_cortex_coupon as coupon
+    original = coupon.SurgicalScene
+
+    class Vacancy(original):
+        def __init__(self, labels, *args, **kwargs):
+            labels = labels.copy()
+            origin = np.asarray(args[0][:3, 3], dtype=int)
+            for z in range(79, 85):
+                labels[tuple(np.array([-7, 60, z]) - origin)] = 0
+            super().__init__(labels, *args, **kwargs)
+    coupon.SurgicalScene = Vacancy
+    try:
+        scene, _ = coupon.registered_cortex(84.2)
+    finally:
+        coupon.SurgicalScene = original
+    engine = SurgicalEngine(scene)
+    for action in ({'operation': 'configure', 'removalField': {**V3, **declared}},
+                   {'operation': 'exchange', 'instrument': 'cusa'},
+                   {'operation': 'place', 'pose': {'position': [x, 60., 86.4], 'quaternion': Q}},
+                   {'operation': 'activate'}):
+        assert engine.step({'slot': 'right', 'duration': .22, **action})['status'] == 'accepted'
+    return engine
+
+
+@pytest.mark.parametrize('x', [-7.9, -8.3])
+def test_the_tube_cuts_beside_an_unlabelled_cell_without_stalling(x):
+    """An unlabelled cell holds no uncut material under v3 (phi_uncut = -127): a taken bit beside it leaves no
+    drawn sliver the field cannot remove (with +127 these plunges stalled after 0.03 mm, 23 of 30 strides)."""
+    engine = vacancy_engine(x)
+    axis = flat.axis_of(Q)
+    pose = np.array([x, 60., 84.2]) - .6 * axis
+    advance = []
+    for _ in range(30):
+        previous = pose
+        pose, _ = flat.contact_limited_pose(engine, previous, previous + .1 * axis, Q)
+        advance.append(float((pose - previous) @ axis))
+        v4.apply(engine, [], .1, {'amplitude': 1., 'aspiration': .5, 'irrigation': 0.}, position=pose,
+                 key='right', quaternion=Q)
+    assert min(advance[1:]) > 1e-3 and sum(advance) > 2.5
+    rf.check_conservation(engine)
+    boundary.check_front(engine)
+    # The drawn zero set (lattice_fields) carries the same rule as the collision polytopes.
+    field = rf.state(engine)
+    frame = rf._frame(engine, field['declaration']['subSamplesPerAxis'])
+    lo, hi = rf._region(engine, frame, 2)
+    uncut, pia, owners = boundary.lattice_fields(engine, np.asarray(lo), np.asarray(hi))
+    unlabelled = engine.scene.labels.ravel()[owners] == 0
+    tab = boundary._table(engine, frame.n)
+    assert unlabelled.any() and np.all(uncut[unlabelled] == -tab.clamp)
+    # The native builder carries it too, bit for bit.
+    from resectionlab import surgical_material_native as material_native
+    if material_native.module() is None:
+        return
+    end = pose
+    for a, b, r in ((end - 3. * axis, end + axis, 2.5), (end - axis, end, 1.1), (end, end, .6)):
+        got = material_native.polytopes(engine, a, b, r)
+        original = reference_paths.use_reference
+        reference_paths.use_reference = lambda name: name == boundary.POLYTOPE_BUILDER or original(name)
+        try:
+            want = boundary.polytopes(engine, a, b, r)
+        finally:
+            reference_paths.use_reference = original
+        assert len(want)
+        for name in ('owners', 'bits', 'codes', 'vertices', 'counts', 'centres', 'radii'):
+            x, y = getattr(got, name), getattr(want, name)
+            assert x.dtype == y.dtype and x.shape == y.shape and np.array_equal(x, y), name
+
+
+def test_v2_keeps_positive_uncut_on_unlabelled_cells():
+    engine = vacancy_engine(-8.3, cusaTipRevision=2, materialBoundary='pia-clipped-v2')
+    assert boundary.unlabelled_uncut(engine) == 127
+
+
+class _ShearTransport:
+    """A smooth owner map (the same displacement field for every owner it holds; one cell per element)."""
+
+    def __init__(self, scene, owners):
+        self.owner_ids = np.asarray(sorted(owners), dtype=np.int64)
+        self.shape, self.affine = scene.shape, np.asarray(scene.affine, dtype=float)
+        self.motion_bound_mm = .3
+
+    @staticmethod
+    def displacement(ras):
+        return np.column_stack((.1 * np.sin(ras[:, 2]), .05 * ras[:, 0] - .05 * ras[:, 0].round(), .2 * np.cos(ras[:, 1])))
+
+    def points_ras(self, owners, points):
+        owners, points = np.asarray(owners, dtype=np.int64), np.asarray(points, dtype=float)
+        ras = points @ self.affine[:3, :3].T + self.affine[:3, 3]
+        rows = np.searchsorted(self.owner_ids, owners).clip(0, len(self.owner_ids) - 1)
+        centre = np.column_stack(np.unravel_index(owners, self.shape))
+        supported = (self.owner_ids[rows] == owners) & np.all(np.abs(points - centre) <= .5 + 1e-9, axis=1)
+        ras[supported] += self.displacement(ras[supported])
+        return ras, supported
+
+
+def test_points_of_cells_outside_the_patch_follow_their_patch_neighbour_without_a_tear():
+    """v3: a lattice point owned by a non-patch cell takes the nearest patch neighbour's map clamped at the shared
+    face, so the mapped lattice is continuous across the patch edge (before: such points stayed at rest)."""
+    engine = engine_v3()
+    field = rf.state(engine)
+    frame = rf._frame(engine, field['declaration']['subSamplesPerAxis'])
+    n = frame.n
+    origin = np.asarray(engine.scene.affine[:3, 3], dtype=int)
+    inside, outside = np.array([-8, 60, 82]) - origin, np.array([-8, 60, 83]) - origin
+    transport = _ShearTransport(engine.scene, [int(np.ravel_multi_index(tuple(inside), frame.shape))])
+    patch = transport.owner_ids
+    # Lattice points along z through the shared face of the patch cell and the cell above it.
+    z = np.arange(inside[2] * n, (outside[2] + 1) * n, dtype=float)
+    points = np.column_stack((np.full_like(z, inside[0] * n + 1), np.full_like(z, inside[1] * n + 2), z))
+    world = boundary._map_lattice_points(engine, frame, points, transport, patch, None)
+    rest = ((points + .5) / n - .5) @ frame.affine[:3, :3].T + frame.affine[:3, 3]
+    moved = world - rest
+    assert np.all(np.linalg.norm(moved, axis=1) > 1e-3)               # the outside cell's points move too
+    steps = np.linalg.norm(np.diff(world, axis=0), axis=1)
+    spacing = float(frame.spacing[2]) / n
+    assert np.all(np.abs(steps - spacing) < .05)                        # no tear at the face (shear is small)
+    # The same map in the native builder's mapping (bit for bit).
+    from resectionlab import surgical_material_native as material_native
+    if material_native.module() is not None:
+        mirror_world = boundary._transport_points(engine, frame, np.ravel_multi_index(
+            (np.rint(points).astype(np.int64) // n).T, frame.shape), (points + .5) / n - .5, rest.copy(), transport, patch)
+        assert np.array_equal(mirror_world, world)
+
+
+def test_taking_a_subset_slices_centres_and_radii_bit_for_bit():
+    """Polytopes.take slices the bounds; they equal the bounds recomputed from the taken rows."""
+    rng = np.random.default_rng(4)
+    for count in (1, 3, 7, 64, 513):
+        vertices = rng.normal(size=(count, 6, 3)) * 30.
+        polys = boundary.Polytopes(np.arange(count), np.zeros(count), np.ones(count), vertices, np.full(count, 6))
+        for _ in range(4):
+            mask = rng.random(count) < .4
+            taken = polys.take(mask)
+            fresh = boundary.Polytopes(taken.owners, taken.bits, taken.codes, taken.vertices, taken.counts)
+            assert np.array_equal(taken.centres, fresh.centres) and np.array_equal(taken.radii, fresh.radii)
+            assert np.array_equal(taken.vertices, fresh.vertices) and np.array_equal(taken.counts, fresh.counts)
+
+
+def test_the_transport_is_interpolated_once_per_distinct_point_with_the_same_bits():
+    """_points_ras_once equals CutBoundaryTransport.points_ras bit for bit on repeated, unsupported and unmatched rows."""
+    from resectionlab import surgical_tissue_mechanics_v3 as mechanics
+    rng = np.random.default_rng(7)
+    transport = mechanics.CutBoundaryTransport.__new__(mechanics.CutBoundaryTransport)
+    affine = np.eye(4); affine[:3, :3] = rng.normal(size=(3, 3)) * .3 + np.eye(3); affine[:3, 3] = [-30., 12., 70.]
+    transport.affine, transport.cells_per_element, transport._split = affine, 2, None
+    transport.owner_ids = np.sort(rng.choice(5000, 300, replace=False)).astype(np.int64)
+    transport.owner_elements = rng.integers(0, 40, 300).astype(np.int64)
+    transport.element_low = rng.integers(0, 20, (40, 3)).astype(float) - .5
+    transport.corners = rng.normal(size=(40, 8, 3)) * .2
+    for count in (5, 37, 2001):
+        rows = rng.integers(0, max(2, count // 3), count)            # repeated rows
+        pick = rng.integers(0, 300, count)
+        owners = np.where(rng.random(count) < .8, transport.owner_ids[pick], 9999)
+        low = transport.element_low[transport.owner_elements[pick]]
+        index = low + rng.random((count, 3)) * 2.2 - .1              # mostly inside the owner's element
+        index[:2] = [[0., -0., 1.], [-0., 0., 1.]]                    # signed zeros stay distinct rows
+        owners, index = owners[rows], index[rows]
+        expected = transport.points_ras(owners, index)
+        got = boundary._points_ras_once(transport, owners, index)
+        assert np.array_equal(expected[1], got[1]) and np.array_equal(expected[0], got[0])
+        assert count < 2001 or (expected[1].any() and not expected[1].all())

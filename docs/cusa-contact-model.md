@@ -1357,27 +1357,107 @@ The reference names are `material-polytope-memo` (no identical-capsule
 reuse) and `material-polytope-tick` (no containing-gather reuse). The
 differential test runs all four combinations and requires equal results.
 
-#### Open: stall beside unlabelled cells (source vacancy, December 11)
+#### Unlabelled cells carry no uncut material under v3
 
-The residual pass does not stop the stall at site B on the real case. Ten
-applies carve 9 sub-samples, then the tube stays at advance 0. The cause is
-that unlabelled cells carry `f = +127, g = -127`. Beside them, a taken bit
-(`f <= -1`, `g` up to +127) leaves a drawn sliver of `{f > 0, g > 0}` about
-h/2 thick. Its owner is the taken bit, so no retained sub-sample can remove
-it. The tube stops on drawn material that cannot be carved.
+Under `pia-clipped-v3`, an unlabelled cell (label 0, such as source vacancy
+inside the head) carries `phi_uncut = -127` as well as `phi_pia = -127`
+(`surgical_material_boundary.unlabelled_uncut`). This holds in
+`_cell_values`, in `lattice_fields` and in the native builder
+(`Lattice.polys(..., unlabelled_uncut)`).
 
-A generated coupon with an unlabelled column inside the cortex reproduces
-this: 23 of 30 strides do not advance. With `f = -127` on unlabelled cells
-(Python builder) it advances 3.0 mm with no stall. Making that the rule
-needs the same change in `material_native.cpp`, in `lattice_fields` and in
-the renderer's surface build.
+With +127, a taken bit beside such a cell (`f <= -1`, `g` up to +127) left a
+drawn sliver about h/2 thick. Its owner was the taken bit, so no retained
+sub-sample could remove it. The tube stopped on it for good: at site B of
+CTRL_1277, and on a generated coupon with an unlabelled column (23 of 30
+strides without advance).
 
-### Open defect on the real case (December 10)
+With -127, material beside an unlabelled cell ends at the first of the two
+zero crossings, which is where the pia already ended uncut material. v1 and
+v2 keep +127. The renderer must apply the same rule; the fixtures are in the
+sandbox scratch.
 
-In the hidden app on the registered CTRL_1277 state, committed 0.25 mm applies under v3 reach tissue and then
-return `partial TISSUE_ASPIRATION_IN_PROGRESS` with no removal and no advance, where `pia-clipped-v1` carves from
-the same pose. The likely cause, not yet confirmed on this case, is that contact tests the drawn polytopes while
-removal eligibility tests sample centres, so the tube can be stopped by material it may not carve. The eligibility
-rule is being redefined on the drawn material. Until a capture shows carving and a smooth rim, the integrated
-practice configuration declares `pia-clipped-v1`. The vessel coupon agrees at rest (p99 0.001 mm) and fails under
-transport (p99 0.069 mm, 283 of 8,536 vertices over 0.05 mm); the cause is not isolated.
+#### Cut transport of lattice points owned outside the patch (v3)
+
+The cut transport moves a lattice point by the owner of its nearest sample.
+Before this rule, a point whose owner was not a patch owner (an unlabelled
+cell, a cell without a mechanics element) stayed at rest. The drawn surface
+and the collision polytopes then tore at the patch edge. On the transported
+besideVessel coupon, the 74 such vertices deviated p50 0.045, p90 0.073,
+max 0.101 mm.
+
+Under `pia-clipped-v3`, such a point follows the nearest patch owner among
+the 26 raster neighbours of its owner cell. The nearest owner is the one whose
+cell box `[c - 0.5, c + 0.5]` is closest to the point; ties go to the lower
+cell id. The point is clamped into that box, and it moves by the neighbour's
+map at the clamped point (`map(c, v') - rest(v')`). At the shared face this
+equals the neighbour's own map, so there is no tear. A point with no patch
+neighbour stays at rest.
+
+One function (`surgical_material_boundary._transport_points`) serves both the
+Python and the native builder. Result: the 74 vertices are now at 0.001 mm,
+and every acceptance coupon is at p99 0.001 at rest and transported. v1 and
+v2 are unchanged. The renderer needs the same rule. The fixture
+`vessel-coupon-transport-v3.json` gives rest and mapped RAS per drawn vertex.
+
+#### Exact speed items
+
+`Polytopes.take` slices the held centres and radii; they are per-row
+reductions, so the result equals recomputing them. The reference path
+`material-polytope-take` recomputes them instead.
+
+The material token of the held gathers is computed once per query (the query's
+gather writes nothing). The reference path `material-memo-token` recomputes it
+at every read and write.
+
+The cut transport is interpolated once per distinct (owner, point) pair. On the
+coupon, polytope vertices repeat about 3.6 times per distinct point. The affine
+part still runs on the whole batch, as `points_ras` runs it: under Accelerate,
+the rows of an (N, 3) x (3, 3) product depend on where they sit in the batch, so
+deduplicating that product would change the last bits. The lookup, piece split,
+corner weights and interpolation work row by row, so evaluating them on the
+distinct rows and scattering the results gives the same bits. A test checks
+this against `CutBoundaryTransport.points_ras`. The reference path
+`material-lattice-map` interpolates every vertex.
+
+#### CUSA aperture aspirates free fragments (cusaTipRevision 3)
+
+Under tip revision 3, when the tube is active with aspiration above zero, the
+aperture is passed to `surgical_tissue_mechanics_v4.aspirate_fragments` after
+the removal of the interval. The aperture is the face centre with the bore
+radius as reach; this is the entry the Frazier already uses. The volumes of the
+aspirated fragments are added to `debrisAspiratedMm3`, both in the ledger and
+in the `cusa_contact` event, which also carries `fragmentsAspiratedMm3`. The
+`fragment_aspirated` events follow it. Without fracture revision 2, nothing is
+called and no state changes. No existing recording or test combines tip
+revision 3 with fracture revision 2, so no existing revision-3 id changes.
+
+Measured on the real head (CTRL_1277 site B, stepping revision 3 at 40 Hz,
+headless `u5/d_profile.py`, state ids equal across all runs, 30 of 30):
+
+| | Reference paths | New default | Rule (C) removed |
+| --- | --- | --- | --- |
+| Moving apply, ms per tick | 19.1 | 18.3 | 17.9 |
+| Stationary cutter (other hand inspects), ms per tick | 114.4 | 100.9 | 83.5 |
+| Stationary apply, ms per tick | 33.9 | 32.5 | 27.7 |
+
+The cut-transport mapping is the largest remaining cost of the stationary
+tick, at about half of it. The rule (C) column is a scratch monkeypatch,
+included only to show what the rule costs. It is not a selectable path.
+
+### Status on the real case (December 11)
+
+The December 10 stall on the registered CTRL_1277 state (committed applies under v3 returning
+`partial TISSUE_ASPIRATION_IN_PROGRESS` with no removal) had two causes, both removed: removal eligibility tested
+sample centres while contact tested the drawn polytopes, and unlabelled source cells counted as uncut material
+that no retained sub-sample owned. In the hidden app at 1440 x 900 and 1050 x 720 the same site now carves ten
+applies in a row with no partial and advances 2.5 mm under v3. The transported vessel coupon agrees at p99
+0.001 mm (it was 0.069 mm).
+
+The integrated practice configuration still declares `pia-clipped-v1`. The stills of that capture show flat
+plates and box-like shards drawn beside unlabelled cells under both laws: the renderer's band build treats
+unlabelled cells differently from the engine, so the drawn surface does not yet show the engine's v3 surface and
+the cut rim cannot be judged. The switch waits for the renderer to reproduce the engine's lattice for those cells
+and for matched fixed-pose stills. Still open in the law: a lateral move that brings the tube's outer wall onto
+a corridor wall stops with nothing to carve (the side does not cut; no evidence says it should), and repeating
+it removes nothing.
+

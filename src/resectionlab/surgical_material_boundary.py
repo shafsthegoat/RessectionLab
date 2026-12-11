@@ -709,8 +709,9 @@ def lattice_fields(engine, lo, hi):
     """v2: (phi_uncut, phi_pia) in mm on the sub-sample lattice of raster box [lo, hi), and owners.
 
     Rest source frame, like ``lattice_field``. A labelled cell that is not
-    present (removed whole, cleared) is carved (phi_uncut = -h/2); an unlabelled
-    cell is outside the material (phi_pia = -h/2).
+    present (removed whole, cleared) is carved (phi_uncut = -clamp); an unlabelled
+    cell is outside the material (phi_pia = -clamp; phi_uncut = -clamp under v3,
+    +clamp under v2: ``unlabelled_uncut``).
     """
     field = rf.state(engine)
     frame = rf._frame(engine, field['declaration']['subSamplesPerAxis'])
@@ -729,7 +730,7 @@ def lattice_fields(engine, lo, hi):
         owners_near.update(row)
     labels = engine.scene.labels.ravel()
     labelled = labels[flat] > 0
-    uncut = np.full((len(flat), frame.count), clamp)
+    uncut = np.full((len(flat), frame.count), clamp if unlabelled_uncut(engine) > 0 else -clamp)
     pia = np.full((len(flat), frame.count), -clamp)
     present = labelled & np.isin(flat, np.fromiter(owners_near, dtype=np.int64, count=len(owners_near)))
     if labelled.any():
@@ -856,6 +857,7 @@ POLYTOPE_PRIMITIVE = 'drawn-zero-set-polytopes-v1'
 POLYTOPE_NATIVE = 'material-polytope-native'
 # RESECTIONLAB_REFERENCE_PATHS name: build the polytopes here instead of in surgical_material_native.
 POLYTOPE_BUILDER = 'material-polytope-builder'
+POLYTOPE_TAKE = 'material-polytope-take'
 _EDGE_PAIRS = ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))
 _TET_FACES = ((1, 2, 3), (0, 2, 3), (0, 1, 3), (0, 1, 2))
 # Corner offsets of a lattice cube in the order c = 4*di + 2*dj + dk (as _CUBE_CORNERS below).
@@ -891,8 +893,15 @@ class Polytopes:
 
     def take(self, mask):
         index = np.flatnonzero(mask) if np.asarray(mask).dtype == bool else np.asarray(mask, dtype=np.int64)
-        return Polytopes(self.owners[index], self.bits[index], self.codes[index], self.vertices[index],
-                         self.counts[index])
+        if not len(index) or reference_paths.use_reference(POLYTOPE_TAKE):
+            return Polytopes(self.owners[index], self.bits[index], self.codes[index], self.vertices[index],
+                             self.counts[index])
+        # Centres and radii are per-row reductions over the same padded rows, so slicing them equals recomputing.
+        taken = Polytopes.__new__(Polytopes)
+        taken.owners, taken.bits, taken.codes = self.owners[index], self.bits[index], self.codes[index]
+        taken.vertices, taken.counts = self.vertices[index], self.counts[index]
+        taken.centres, taken.radii = self.centres[index], self.radii[index]
+        return taken
 
     def concat(self, other):
         if not len(other):
@@ -951,11 +960,23 @@ def _tet_vertices(F, G):
     return lam, valid
 
 
+def unlabelled_uncut(engine):
+    """Quantised phi_uncut of an unlabelled cell: -127 under pia-clipped-v3, +127 under v1 and v2.
+
+    v3 draws and collides with {phi_uncut > 0} and {phi_pia > 0} linear in each tetrahedron. With +127 on an
+    unlabelled cell (source vacancy), a taken bit beside it (phi_uncut <= -1, phi_pia up to +127) leaves a
+    sliver of drawn material owned by that taken bit, which no retained sub-sample can remove, so the tube
+    stalls on it. With -127 an unlabelled cell holds no uncut material: beside it the material ends at the
+    first of the two zero crossings, where the pia already ended it for uncut material.
+    """
+    return -127 if polytope_law(engine) else 127
+
+
 def _cell_values(engine, field, frame, tab, cells, present):
     """(f, g) int16 (k, n^3) quantised phi_uncut and phi_pia of source cells (lattice_fields' rules)."""
     labels = engine.scene.labels.ravel()
     cells = np.asarray(cells, dtype=np.int64)
-    f = np.full((len(cells), frame.count), 127, dtype=np.int16)
+    f = np.full((len(cells), frame.count), unlabelled_uncut(engine), dtype=np.int16)
     g = np.full((len(cells), frame.count), -127, dtype=np.int16)
     labelled = labels[cells] > 0
     if labelled.any():
@@ -1003,7 +1024,7 @@ def _inside(scope, a, b, reach):
         if len(polys) else polys
 
 
-def _scoped(engine, a, b, reach):
+def _scoped(engine, a, b, reach, holder=None):
     scope = engine.__dict__.get('_polytope_scope')
     if scope is not None:
         found = _inside(scope, a, b, reach)
@@ -1011,7 +1032,7 @@ def _scoped(engine, a, b, reach):
             return found
     memo = engine.__dict__.get('_polytope_gathers')
     exact, contained = _memo_selected(), not reference_paths.use_reference(TICK_GATHER)
-    if memo is None or not (exact or contained) or not _same_token(memo[0], _material_token(engine)):
+    if memo is None or not (exact or contained) or not _same_token(memo[0], _token(engine, holder)):
         return None
     if exact:
         key = _capsule_key(a, b, reach)
@@ -1031,6 +1052,9 @@ def _scoped(engine, a, b, reach):
 # (one gather per substep); ``material-polytope-memo`` stops returning the gather of an identical capsule.
 TICK_GATHER = 'material-polytope-tick'
 MEMO = 'material-polytope-memo'
+# ``material-memo-token`` computes the material token at every read and write of the held gathers of one query
+# instead of once per query.
+MEMO_TOKEN = 'material-memo-token'
 _MEMO_ENTRIES = 8
 
 
@@ -1052,6 +1076,19 @@ def _material_token(engine):
             engine.occupancy(), mechanics.cut_transport(engine), reference_paths.use_reference(POLYTOPE_BUILDER))
 
 
+def _token(engine, holder):
+    """The material token, computed once per query through ``holder`` (a dict, or None for a fresh token).
+
+    A query's gather writes nothing, so the token is the same object tuple before and after it; a held token
+    that went stale could only miss, since a read compares it with a fresh token by identity.
+    """
+    if holder is None or reference_paths.use_reference(MEMO_TOKEN):
+        return _material_token(engine)
+    if 'token' not in holder:
+        holder['token'] = _material_token(engine)
+    return holder['token']
+
+
 def _same_token(held, now):
     """Objects by identity (the held token keeps them alive, so an id is never reused); epoch and builder by value."""
     return (all(held[i] is now[i] for i in (0, 1, 3, 4)) and held[2] == now[2] and held[5] == now[5])
@@ -1068,7 +1105,7 @@ def _capsule_key(a, b, reach):
     return (np.asarray(a, dtype=float).tobytes(), np.asarray(b, dtype=float).tobytes(), float(reach))
 
 
-def _remember(engine, a, b, reach, polys, contains=False):
+def _remember(engine, a, b, reach, polys, contains=False, holder=None):
     """Hold a direct gather for the current material token (a few capsules, the oldest dropped first).
 
     Later queries under the same token read it: an identical capsule gets this very set (memo); when
@@ -1078,7 +1115,7 @@ def _remember(engine, a, b, reach, polys, contains=False):
     """
     if not (_memo_selected() or (contains and not reference_paths.use_reference(TICK_GATHER))):
         return polys
-    token = _material_token(engine)
+    token = _token(engine, holder)
     memo = engine.__dict__.get('_polytope_gathers')
     if memo is None or not _same_token(memo[0], token):
         memo = engine.__dict__['_polytope_gathers'] = (token, [])
@@ -1096,10 +1133,11 @@ def gather_tick(engine, a, b, reach):
     The gather is held like any direct gather (``_remember``) and also serves later queries inside the
     capsule (a, b, reach) while the material token is unchanged. Returns the gathered set.
     """
-    return _remember(engine, a, b, reach, polytopes(engine, a, b, reach), contains=True)
+    holder = {}
+    return _remember(engine, a, b, reach, polytopes(engine, a, b, reach, _holder=holder), contains=True, holder=holder)
 
 
-def polytopes(engine, a, b, reach, *, sources=None):
+def polytopes(engine, a, b, reach, *, sources=None, _holder=None):
     """The v3 material polytopes whose bound may come within ``reach`` of the segment a-b (current geometry).
 
     Candidate owners are the raster owners of the segment's cover and the
@@ -1113,10 +1151,11 @@ def polytopes(engine, a, b, reach, *, sources=None):
     a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
     if sources is not None:
         return _gather(engine, a, b, reach, sources)
-    scoped = _scoped(engine, a, b, float(reach))
+    holder = {} if _holder is None else _holder
+    scoped = _scoped(engine, a, b, float(reach), holder)
     if scoped is not None:
         return scoped
-    return _remember(engine, a, b, reach, _gather(engine, a, b, reach, None))
+    return _remember(engine, a, b, reach, _gather(engine, a, b, reach, None), holder=holder)
 
 
 def _gather(engine, a, b, reach, sources):
@@ -1266,12 +1305,115 @@ def _map_lattice_points(engine, frame, points, transport, patch, location):
                      - np.column_stack(np.unravel_index(owner[differs], frame.shape)))
             shifted[differs] = voxel[differs] + delta
     world = shifted @ frame.affine[:3, :3].T + frame.affine[:3, 3]
-    if transport is not None and len(patch):
-        moving = np.flatnonzero(np.isin(owner, np.asarray(patch)))
-        if moving.size:
-            mapped, support = transport.points_ras(owner[moving], voxel[moving])
-            ok = np.asarray(support, dtype=bool) & np.isfinite(mapped).all(axis=1)
-            world[moving[ok]] = mapped[ok]
+    return _transport_points(engine, frame, owner, voxel, world, transport, patch)
+
+
+# ``material-lattice-map`` interpolates the cut transport at every mapped point instead of once per distinct
+# (owner, point) pair.
+LATTICE_MAP = 'material-lattice-map'
+
+
+def _points_ras_once(transport, owners, index):
+    """``CutBoundaryTransport.points_ras`` with the element interpolation done once per distinct (owner, point).
+
+    Polytope vertices repeat (shared corners, padding), about 3.6 per distinct point. The affine part is
+    computed on the whole batch exactly as ``points_ras`` does (a matrix product's rows depend on the batch);
+    the lookup, piece split, corner weights and interpolation are row-wise, so evaluating them on the distinct
+    rows and scattering gives the same bits (tests/test_surgical_material_v3.py checks this against
+    ``points_ras``). Other transports, and the reference path, call ``points_ras``.
+    """
+    from . import surgical_tissue_mechanics_v3 as mechanics
+    if type(transport) is not mechanics.CutBoundaryTransport or reference_paths.use_reference(LATTICE_MAP):
+        return transport.points_ras(owners, index)
+    index = np.asarray(index, dtype=float)
+    owners = np.asarray(owners, dtype=np.int64)
+    if owners.ndim != 1 or index.shape != (len(owners), 3):
+        raise ValueError('Expected one owner for each source index point')
+    ras = index @ transport.affine[:3, :3].T + transport.affine[:3, 3]
+    supported = np.zeros(len(owners), dtype=bool)
+    if not len(transport.owner_ids):
+        return ras, supported
+    words = np.column_stack((owners, np.ascontiguousarray(index).view(np.int64))).view(np.uint64)
+    # Distinct rows by a 64-bit mix of their bits; a collision (two different rows, one hash) is detected below
+    # and the batch is then interpolated row by row as points_ras does.
+    mixed = words[:, 0] * np.uint64(0x9E3779B97F4A7C15)
+    for column, factor in ((1, 0xC2B2AE3D27D4EB4F), (2, 0x165667B19E3779F9), (3, 0xD6E8FEB86659FD93)):
+        mixed = (mixed ^ (mixed >> np.uint64(29))) + words[:, column] * np.uint64(factor)
+    distinct = np.sort(np.unique(mixed))
+    inverse = np.searchsorted(distinct, mixed)
+    first = np.empty(len(distinct), dtype=np.int64)
+    first[inverse] = np.arange(len(mixed))                                    # a representative row of each
+    if not np.array_equal(words[first][inverse], words):
+        return transport.points_ras(owners, index)
+    u_owners, u_index = owners[first], index[first]
+    rows = np.searchsorted(transport.owner_ids, u_owners).clip(0, len(transport.owner_ids) - 1)
+    matched = np.flatnonzero(transport.owner_ids[rows] == u_owners)
+    elements = transport.owner_elements[rows[matched]]
+    t = (u_index[matched] - transport.element_low[elements]) / transport.cells_per_element
+    inside = np.all((t >= 0.) & (t <= 1.), axis=1)
+    if transport._split is not None:
+        elements = transport.piece_elements(elements, t)
+    accepted_u = matched[inside]
+    displacement = np.zeros((len(first), 3))
+    displacement[accepted_u] = np.einsum('nc,ncd->nd', mechanics._corner_weights(t[inside]),
+                                         transport.corners[elements[inside]])
+    accepted_u_mask = np.zeros(len(first), dtype=bool)
+    accepted_u_mask[accepted_u] = True
+    accepted = np.flatnonzero(accepted_u_mask[inverse])
+    ras[accepted] += displacement[inverse[accepted]]
+    supported[accepted] = True
+    return ras, supported
+
+
+# Offsets of the 26 raster neighbours of a cell.
+_NEIGHBOURS = np.array([o for o in np.ndindex(3, 3, 3) if o != (1, 1, 1)], dtype=np.int64) - 1
+
+
+def _transport_points(engine, frame, owner, voxel, world, transport, patch):
+    """Move mapped lattice points by the cut transport (shared by the Python and native builders).
+
+    A point owned by a patch owner takes that owner's map. Under pia-clipped-v3 a point owned by a cell that is
+    not a patch owner (an unlabelled cell, a cell without a mechanics element) takes the displacement of the
+    nearest patch owner among its 26 raster neighbours, evaluated at the point clamped into that neighbour's
+    cell (so at the shared face it equals the neighbour's own map, and the drawn surface and the collision
+    polytopes do not tear at the patch edge). Ties go to the lower cell id. ``world`` is updated and returned.
+    """
+    if transport is None or not len(patch):
+        return world
+    patch = np.asarray(patch)
+    inside = np.isin(owner, patch)
+    moving = np.flatnonzero(inside)
+    if moving.size:
+        mapped, support = _points_ras_once(transport, owner[moving], voxel[moving])
+        ok = np.asarray(support, dtype=bool) & np.isfinite(mapped).all(axis=1)
+        world[moving[ok]] = mapped[ok]
+    rest = np.flatnonzero(~inside)
+    if not rest.size or not polytope_law(engine):
+        return world
+    shape = np.asarray(frame.shape, dtype=np.int64)
+    # The 26 raster neighbours of each distinct owner cell, and which are patch owners (columns in raster order,
+    # so for equal distances the first column is the lower cell id).
+    cells_u, row_of = np.unique(owner[rest], return_inverse=True)
+    near_u = np.column_stack(np.unravel_index(cells_u, frame.shape))[:, None, :] + _NEIGHBOURS[None]
+    valid_u = ((near_u >= 0) & (near_u < shape)).all(axis=2)
+    ids_u = np.where(valid_u, np.ravel_multi_index(np.clip(near_u, 0, shape - 1).reshape(-1, 3).T, frame.shape)
+                     .reshape(near_u.shape[:2]), -1)
+    eligible_u = valid_u & np.isin(ids_u, patch)
+    keep = eligible_u.any(axis=1)[row_of]
+    if not keep.any():
+        return world
+    rest, row_of = rest[keep], row_of[keep]
+    near, cells, eligible = near_u[row_of], ids_u[row_of], eligible_u[row_of]
+    gap = np.maximum(np.abs(voxel[rest][:, None, :] - near) - .5, 0.)
+    distance = np.where(eligible, np.einsum('rkd,rkd->rk', gap, gap), np.inf)
+    order = np.argmin(distance, axis=1)
+    pick = np.arange(len(rest))
+    chosen, cube = cells[pick, order], near[pick, order]
+    clamped = np.clip(voxel[rest], cube - .5, cube + .5)
+    mapped, support = transport.points_ras(chosen, clamped)
+    ok = np.asarray(support, dtype=bool) & np.isfinite(mapped).all(axis=1)
+    displacement = mapped - (clamped @ frame.affine[:3, :3].T + frame.affine[:3, 3])
+    world[rest[ok]] = world[rest[ok]] + displacement[ok]
     return world
 
 

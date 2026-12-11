@@ -217,18 +217,13 @@ def _mirror(native, engine, frame, table):
     return mirror
 
 
-def _map(lattice, frame, points, transport, patch, location):
+def _map(engine, lattice, frame, points, transport, patch, location):
     """surgical_material_boundary._map_lattice_points with the shift computed natively."""
+    from . import surgical_material_boundary as boundary
     keys, cells = location if location is not None else (np.empty(0, np.int64), np.empty(0, np.int64))
     shifted, voxel, owner = lattice.shift(np.ascontiguousarray(points, dtype=np.float64), keys, cells)
     world = shifted @ frame.affine[:3, :3].T + frame.affine[:3, 3]
-    if transport is not None and len(patch):
-        moving = np.flatnonzero(np.isin(owner, np.asarray(patch)))
-        if moving.size:
-            mapped, support = transport.points_ras(owner[moving], voxel[moving])
-            ok = np.asarray(support, dtype=bool) & np.isfinite(mapped).all(axis=1)
-            world[moving[ok]] = mapped[ok]
-    return world
+    return boundary._transport_points(engine, frame, owner, voxel, world, transport, patch)
 
 
 def _empty(boundary):
@@ -277,7 +272,7 @@ def polytopes(engine, a, b, reach, *, sources=None):
         location = boundary._location_arrays(location)
         if location is None:
             bound = float(transport.motion_bound_mm) if transport is not None and len(patch) else 0.
-            centres = _map(lattice, frame, corner0 + .5, transport, patch, None)
+            centres = _map(engine, lattice, frame, corner0 + .5, transport, patch, None)
             slack = reach + .5 * math.sqrt(3.) * h + 2. * bound + 1e-9
             corner0 = np.ascontiguousarray(corner0[rf.segment_distance_squared(centres, a, b) <= slack * slack])
             if not len(corner0):
@@ -292,10 +287,11 @@ def polytopes(engine, a, b, reach, *, sources=None):
         _counters['piaRows'] += mirror.fill_pia(needed[labelled])
         kept = (np.isin(needed, np.fromiter(present, dtype=np.int64, count=len(present)))
                 | np.isin(needed, np.asarray(field['emptied'], dtype=np.int64)))
-        owner, bit, points, counts = lattice.polys(corner0, needed, labelled, kept, candidates)
+        owner, bit, points, counts = lattice.polys(corner0, needed, labelled, kept, candidates,
+                                                   boundary.unlabelled_uncut(engine))
         if not len(owner):
             return _empty(boundary)
-        world = _map(lattice, frame, points.reshape(-1, 3), transport, patch, location).reshape(points.shape)
+        world = _map(engine, lattice, frame, points.reshape(-1, 3), transport, patch, location).reshape(points.shape)
     codes = rf._kind_table(engine)[labels[owner]]
     centres, radii = native.bounds(world)
     index = np.flatnonzero(np.sqrt(rf.segment_distance_squared(centres, a, b)) - radii <= reach)

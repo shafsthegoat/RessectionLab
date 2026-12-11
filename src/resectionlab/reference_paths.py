@@ -32,7 +32,11 @@ Material lattice of pia-clipped-v3 (surgical_material_boundary, surgical_materia
 ``material-polytope-builder`` builds the polytopes in Python from the decoded word lists instead of the native
 builder over the resident typed lattice mirror; ``material-polytope-tick`` gathers them again for every query
 instead of once per substep; ``material-polytope-memo`` builds an identical capsule's gather again instead of
-reusing the one held for the material token; ``material-polytope-native`` runs the exact contact tests in Python.
+reusing the one held for the material token; ``material-polytope-native`` runs the exact contact tests in Python; ``material-polytope-take`` recomputes the
+centres and radii of a subset instead of slicing them; ``material-memo-token`` computes the material token at
+every read and write of the held gathers instead of once per query.
+``material-lattice-map`` interpolates the cut transport at every mapped polytope vertex instead of once per
+distinct (owner, point) pair.
 Replay scope of the engine (surgical_engine.replaying): ``state-id-memo`` hashes a committed state at every
 request instead of keeping the id the step computed; ``step-metrics`` computes metrics for every accepted outcome
 of a replay; ``scene-check-scope`` proves the scene metadata at the start and end of every replayed step instead of
