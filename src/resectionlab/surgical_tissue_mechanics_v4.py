@@ -61,7 +61,7 @@ _BARRIERS = v3._BARRIERS
 _SLIDING = ('bone', 'dura')
 _OPTIONAL = ('cutBoundaryRevision', 'frazierContactRevision', 'passiveContactRevision',
              'poissonRatio', 'modulusScale', 'recentre', 'persistenceRevision', 'fractureRevision',
-             'multiPatchRevision', 'tubeContactRevision')
+             'multiPatchRevision', 'tubeContactRevision', 'staticLatticeRevision')
 PERSISTENCE_REVISION = 1
 MULTI_PATCH_REVISION = 1
 FRACTURE_REVISION = 1
@@ -141,6 +141,9 @@ def _validate(engine, payload):
             or not math.isfinite(scale) or not .25 <= scale <= 4.
             or type(payload.get('recentre', True)) is not bool):
         raise ValueError('INVALID_TISSUE_MECHANICS_MATERIAL')
+    if 'staticLatticeRevision' in payload and (type(payload['staticLatticeRevision']) is not int
+                                               or payload['staticLatticeRevision'] != STATIC_LATTICE_REVISION):
+        raise ValueError('INVALID_TISSUE_STATIC_LATTICE_REVISION')
     if 'persistenceRevision' in payload and (type(payload['persistenceRevision']) is not int
                                              or payload['persistenceRevision'] != PERSISTENCE_REVISION):
         raise ValueError('INVALID_TISSUE_PERSISTENCE_REVISION')
@@ -189,17 +192,71 @@ def _revision3_upgrade(engine):
             'droppedCells': len(deformation), 'droppedMaxDisplacementMm': float(dropped)}
 
 
+STATIC_LATTICE_REVISION = 1
+STATIC_LATTICE_RULE = ('the legacy lattice at rest (every velocity exactly zero, no holds, tools withdrawn) holds its '
+                       'displacement in equilibrium with its constant loads (the declared posture weight); revision 4 '
+                       'does not tick that lattice, so each displaced cell keeps its value unchanged, outside the '
+                       'patch domain, and no revision-4 publication or dormant record writes it')
+
+
+def static_lattice(engine, payload):
+    """The displaced lattice a declaration with ``staticLatticeRevision: 1`` carries, or a refusal.
+
+    Called when no revision-3 patch owns the displacement. Returns the record stored in the state
+    (``staticLattice``); raises ``TISSUE_MECHANICS_REQUIRES_QUIESCENT_LATTICE`` when the lattice moves and
+    ``TISSUE_MECHANICS_STATIC_LATTICE_INSIDE_PATCH`` when a carried cell lies in the declared box.
+    """
+    value = payload.get('staticLatticeRevision')
+    if type(value) is not int or value != STATIC_LATTICE_REVISION:
+        raise ValueError('INVALID_TISSUE_STATIC_LATTICE_REVISION')
+    model = engine.state['deformationModel']
+    if engine.state['holds'] or any(any(float(x) != 0. for x in v) for v in model['velocities'].values()):
+        raise ValueError('TISSUE_MECHANICS_REQUIRES_QUIESCENT_LATTICE')
+    deformation = engine.state.get('deformation') or {}
+    cells = sorted(int(k) for k in deformation)
+    if cells:
+        origin, blocks, s = _validate(engine, payload)
+        ijk = np.column_stack(np.unravel_index(np.asarray(cells, np.int64), engine.scene.shape))
+        lo = np.asarray(origin); hi = lo + s * np.asarray(blocks)
+        if np.any(np.all((ijk >= lo - 1) & (ijk < hi + 1), axis=1)):     # the box and its one-cell halo
+            raise ValueError('TISSUE_MECHANICS_STATIC_LATTICE_INSIDE_PATCH')
+    values = np.asarray([deformation[str(c)] for c in cells], float).reshape(-1, 3)
+    return {'revision': STATIC_LATTICE_REVISION, 'rule': STATIC_LATTICE_RULE, 'cells': cells,
+            'maxDisplacementMm': float(np.linalg.norm(values, axis=1).max(initial=0.)),
+            'meanDisplacementRasMm': values.mean(axis=0).tolist() if len(values) else [0., 0., 0.],
+            'zeroVelocityNodes': len(model['velocities']),
+            'posture': (engine.state.get('patientPosition') or {}).get('preset')}
+
+
+_carried_memo = None    # run-time memo (cells list, frozenset); lower-case: not fingerprinted
+
+
+def _carried(engine):
+    """Cells of a static legacy lattice carried by ``staticLatticeRevision: 1`` (empty without it)."""
+    global _carried_memo
+    record = engine.state[FIELD].get('staticLattice')
+    if not record or not record['cells']:
+        return frozenset()
+    if _carried_memo is None or _carried_memo[0] is not record['cells']:
+        _carried_memo = (record['cells'], frozenset(record['cells']))
+    return _carried_memo[1]
+
+
 def configure(engine, payload):
     from . import surgical_world_clock as clock
 
     upgrade = _revision3_upgrade(engine)
+    static = None
+    if 'staticLatticeRevision' in payload and upgrade is None:
+        static = static_lattice(engine, payload)
     if not clock.enabled(engine):
         raise ValueError('TISSUE_MECHANICS_REQUIRES_STEPPING_REVISION_2')
     if not 10 <= engine.state[clock.FIELD]['rateHz'] <= 100:
         raise ValueError('TISSUE_MECHANICS_REQUIRES_10_TO_100_HZ_WORLD_CLOCK')
     if any(name in engine.scene.properties for name in ('brainContinuumV1', 'gliomaMaterialsV1', 'mechanicalExposureV1')):
         raise ValueError('TISSUE_MECHANICS_REQUIRES_COMPATIBLE_BRAIN_PROFILE')
-    if upgrade is None and (engine.state.get('deformation') or engine.state['deformationModel']['velocities']):
+    if (upgrade is None and static is None
+            and (engine.state.get('deformation') or engine.state['deformationModel']['velocities'])):
         raise ValueError('TISSUE_MECHANICS_REQUIRES_QUIESCENT_LATTICE')
     origin, blocks, s = _validate(engine, payload)
     if 'frazierContactRevision' in payload:
@@ -224,6 +281,8 @@ def configure(engine, payload):
     engine.state[FIELD] = initial_state(payload, origin, blocks)
     if upgrade is not None:
         engine.state[FIELD]['upgradedFrom'] = upgrade
+    if static is not None:
+        engine.state[FIELD]['staticLattice'] = static
     # Warm the derived calibration before the first tick. Original revision-4 declarations
     # predate surfaceGreen in the hashed material. The later revision-3 upgrade always
     # stored it, as did standalone declarations in recordings from that same build.
@@ -238,6 +297,8 @@ def configure(engine, payload):
             'supportedNodes': int((data['robinMuArea'] > 0).sum()), 'sourceCells': len(data['cells']),
             **({'upgradedFromRevision': 3, 'droppedMaxDisplacementMm': upgrade['droppedMaxDisplacementMm']}
                if upgrade is not None else {}),
+            **({'staticLatticeCells': len(static['cells']), 'staticLatticeMaxDisplacementMm': static['maxDisplacementMm']}
+               if static is not None else {}),
             **{key: payload[key] for key in ('cutBoundaryRevision', 'frazierContactRevision', 'passiveContactRevision')
                if key in payload}}
 
@@ -336,6 +397,7 @@ def build(engine):
                 offsets[cell] = index
     omitted = frozenset(c for c in engine.state['removed'] if c in offsets)
     omitted |= frozenset(c for c in lattice.rigid_cells(engine) if c in offsets)
+    omitted |= frozenset(c for c in _carried(engine) if c in offsets)    # staticLatticeRevision: outside the domain
     blocked = lattice._blocked(engine) if reference_paths.use_reference('hex-cut-edges') else lattice._blocked_view(engine)
     cuts = tuple(sorted(edge for edge in blocked if edge[0] in offsets and edge[1] in offsets))
     field = removal_field(engine)
@@ -2045,12 +2107,13 @@ def persistence_transfer(engine, state, data):
             continue            # material removed inside the box: dropped as before
         leaving.setdefault(gid, []).append(key)
     deformation = engine.state['deformation']
+    carried = _carried(engine)
     report = {'left': 0, 'entered': 0, 'dropped': 0}
     edited = set()
     young = _editable_bucket(store, _YOUNG_BUCKET, edited) if leaving else None
     for gid in sorted(leaving):
         entries = {key: state['history'][key] for key in sorted(leaving[gid])}
-        cells = [c for c in _element_cells(shape, s, gid) if str(c) in deformation]
+        cells = [c for c in _element_cells(shape, s, gid) if str(c) in deformation and c not in carried]
         young[str(gid)] = {'sinceSeconds': now, 'modes': displacement_modes(law, entries),
                            'entries': {key: dormant_entry(value) for key, value in entries.items()},
                            'cells': cells, 'published': [float(x) for c in cells for x in deformation[str(c)]]}
@@ -2234,6 +2297,8 @@ def _publish_persistent(engine, state, model, data, u, z):
     owned = deformation.keys() & _box_cell_keys(engine, state)
     if data.get('fragmentCells'):
         owned -= {str(c) for c in data['fragmentCells']}      # detached tissue keeps its frozen place
+    if _carried(engine):
+        owned -= {str(c) for c in _carried(engine)}           # staticLatticeRevision: not this writer's
     for key in owned:
         del deformation[key]
     _write_displacements(deformation, data, source_displacement)
@@ -2420,6 +2485,8 @@ def _publish(engine, state, model, data, u, z, previous_box):
             owned |= np.all((ijk >= origin) & (ijk < origin + size), axis=1)
         if data.get('fragmentCells'):
             owned &= ~np.isin(keys, np.fromiter(data['fragmentCells'], np.int64))
+        if _carried(engine):
+            owned &= ~np.isin(keys, np.fromiter(_carried(engine), np.int64))
         for key in keys[owned]:
             del deformation[str(int(key))]
     _write_displacements(deformation, data, source_displacement)
@@ -2765,11 +2832,12 @@ def _reassign(engine, state, boxes):
             else:
                 histories[owner][key] = value
     deformation = engine.state['deformation']
+    carried = _carried(engine)
     edited = set()
     young = _editable_bucket(store, _YOUNG_BUCKET, edited) if leaving else None
     for gid in sorted(leaving):
         entries = {key: leaving[gid][key] for key in sorted(leaving[gid])}
-        cells = [c for c in _element_cells(shape, s, gid) if str(c) in deformation]
+        cells = [c for c in _element_cells(shape, s, gid) if str(c) in deformation and c not in carried]
         young[str(gid)] = {'sinceSeconds': now, 'modes': displacement_modes(law, entries),
                            'entries': {key: dormant_entry(value) for key, value in entries.items()},
                            'cells': cells, 'published': [float(x) for c in cells for x in deformation[str(c)]]}

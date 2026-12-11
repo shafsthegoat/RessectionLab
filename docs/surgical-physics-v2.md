@@ -852,6 +852,42 @@ measured on the real head; its Hex8 tick is 13.3 ms without and about 18 ms with
 
 These are consistency checks of the declared laws on generated scenes, not tissue validation.
 
+#### `staticLatticeRevision: 1`: declaring over a displaced but static legacy lattice (December 11)
+
+**What the displacement is.** On CTRL_1686 at the stand-off checkpoint (position 273) the legacy lattice
+holds 456 displaced cells, maximum 0.095 mm. All 456 are **scalp skin (157) and subcutaneous galea (299)**,
+not brain. They are the exposed patch the legacy Kelvin–Voigt lattice activates beside removed cells under a
+declared patient position (`activate_exposed_patch`), sagging under the semi-sitting posture weight: the mean
+displacement is within 5° of gravity (cosine 0.9965). It never relaxes because it is a static equilibrium
+with a constant body force, not motion: with the posture as declared, 2 s of lattice ticks change it by
+exactly 0 and every velocity is exactly zero (a floating-point fixed point); with the posture weight removed
+the same ticks relax it from 0.095 to 0.040 mm. It is a held deformation under the declared posture, not a
+numerical artefact; it is uncalibrated, like the whole legacy lattice.
+
+**Law.** Revision 4 does not tick the legacy lattice and applies no gravity, so adopting the sag as the
+patch's carried state would let it relax (wrongly: its load is still there), and dropping it would make the
+drawn scalp jump by up to 0.095 mm and zero a held deformation. With `staticLatticeRevision: 1`, a declaration
+over a lattice at exact rest (every velocity exactly zero, no holds, tools withdrawn) carries each displaced
+cell **unchanged**, outside the revision-4 domain: the patch never builds those cells, no publication deletes
+or rewrites their entries and no dormant record collects them. That is the legacy law's own continuation while
+nothing loads that tissue. The record `tissueMechanicsV3.staticLattice` holds the rule, the cells, the
+largest and mean displacement, the number of zero-velocity nodes and the posture preset.
+
+**Refusals.** `INVALID_TISSUE_STATIC_LATTICE_REVISION`; `TISSUE_MECHANICS_REQUIRES_QUIESCENT_LATTICE`
+(any non-zero velocity or a hold); `TISSUE_MECHANICS_STATIC_LATTICE_INSIDE_PATCH` (a carried cell in the
+declared box or its one-cell halo). Without the option the refusal and every id are unchanged. A revision-3
+patch that owns the displacement still takes the revision-3 upgrade.
+
+**Limits.** The carried cells are frozen while revision 4 runs: a later tool load on that tissue (scalp)
+would not move it. A later box that covers carried cells treats them as outside the domain (void), so the
+patch does not see them as tissue.
+
+**Proof on CTRL_1686.** From the stand-off package with the CUSA withdrawn, the declaration is refused without the
+option and accepted with it (70 elements), followed by the inactive CUSA contact and the membranes. No entry of the
+displacement ledger changes at the declaration or over five quanta of 0.1 s, the 456 carried cells are bit
+identical, and save, restore and replay give equal ids. Continuity was measured on the ledger; the drawn surface
+was not rebuilt.
+
 ### Cut-boundary transport revision 1
 
 In the recorded loaded-to-released pair, the held source owner's centre
