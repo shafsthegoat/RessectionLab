@@ -34,6 +34,8 @@ from . import surgical_vessel_rods as vessel_rods
 from .geometry import GeometryScene, capsule_voxel_indices, segment_segment_distance
 from .surgical_tools import TOOLS, catalog
 from .surgical_action_contract import ACTION_FIELD_SET
+# Stepping revision 3's quantum carries its controls (validated by surgical_world_clock.validate_action).
+_REVISION_3_ACTION_FIELDS = frozenset(('slot', 'operation', 'duration', 'controls'))
 from .surgical_cusa_v3 import profile as cusa_profile
 from . import surgical_clock
 from . import surgical_injury as injury
@@ -1399,7 +1401,11 @@ class SurgicalEngine:
 
     def _shaft_held_cells(self,key):
         from .surgical_retractor_runtime import is_surface_slot
-        return set() if is_surface_slot(self,key) or self.state['slots'][key]['instrument'] in ('bone_flap_holder', 'membrane_forceps') else set(self.state['holds'].get(key,{}).get('cells',()))
+        from .surgical_passive_contact import tube_contact_cells
+        if is_surface_slot(self,key) or self.state['slots'][key]['instrument'] in ('bone_flap_holder', 'membrane_forceps'):
+            return set()
+        # tubeContactRevision: a resting tube's compliant contact is not a post-deformation collision.
+        return set(self.state['holds'].get(key,{}).get('cells',())) | tube_contact_cells(self, key)
 
     def preview(self, action, *, check=None, include_view=True, include_history=True, _history_projection=None):
         if check is not None: check()
@@ -1504,7 +1510,8 @@ class SurgicalEngine:
         return result
 
     def _validate(self, action):
-        if not isinstance(action, dict) or not ACTION_FIELD_SET.issuperset(action):
+        if not isinstance(action, dict) or not (ACTION_FIELD_SET.issuperset(action) or
+                                                 _REVISION_3_ACTION_FIELDS.issuperset(action)):
             raise ValueError('Unsupported action fields')
         if 'tissueMechanics' in action and action.get('operation') != 'configure':
             raise ValueError('TISSUE_MECHANICS_REQUIRES_CONFIGURE')
@@ -1513,7 +1520,7 @@ class SurgicalEngine:
         if ('embeddedVessels' in action or 'membranes' in action) and action.get('operation') != 'configure':
             raise ValueError('STRUCTURE_MECHANICS_REQUIRES_CONFIGURE')
         if 'steppingRevision' in action and (action.get('operation') != 'configure' or type(action['steppingRevision']) is not int
-                                             or action['steppingRevision'] != world_clock.REVISION):
+                                             or action['steppingRevision'] not in world_clock.REVISIONS):
             raise ValueError('INVALID_STEPPING_REVISION')
         if 'worldClockHz' in action and 'steppingRevision' not in action:
             raise ValueError('INVALID_STEPPING_REVISION')
@@ -1550,6 +1557,12 @@ class SurgicalEngine:
             validate_field_inspection(self, action)
         elif 'surveyDuralOpening' in action or 'fieldOpticsRevision' in action or 'fieldRadiusMm' in action:
             raise ValueError('FIELD_SURVEY_REQUIRES_LOCAL_INSPECTION')
+        if action.get('operation') in ('advance', 'quantum', 'quanta'):
+            # Stepping revision 3 only: an idle span of whole world ticks, or one tick of controls for both slots.
+            if len(self.actions) >= MAX_STEPS: raise ValueError('Action limit reached; save and start a new episode')
+            return world_clock.validate_action(self, action, self._validate)
+        if 'controls' in action:
+            raise ValueError('Unsupported action fields')
         if action.get('operation') not in {'place', 'move', 'activate', 'deactivate', 'apply', 'hold', 'grasp', 'release', 'exchange', 'withdraw', 'extract', 'inspect', 'configure', 'position', 'bladeManeuver'}:
             raise ValueError('Unsupported instrument operation')
         if 'maneuverPhase' in action and action.get('operation') != 'bladeManeuver':
@@ -1692,29 +1705,34 @@ class SurgicalEngine:
         return {**{key: value for key, value in outcome.items() if key != 'passiveContact'},
                 'metrics': engine.metrics(), **passive}
 
-    def _prepare_step(self, action, *, check=None, _before_state_id=None):
+    def _prepare_step(self, action, *, check=None, _before_state_id=None, _uncommitted=False):
         """Evaluate one transaction without publishing its detached candidate.
 
         A rejected candidate is discarded. Only public step publishes a valid
         candidate; preview consumes it without changing the authoritative owner.
         ``_before_state_id`` is this exact state's identity, supplied only by ``step`` (see there).
+        ``_uncommitted`` (``tick_uncommitted`` only): the same admission, execution and finalization, but the
+        candidate gets no state id, action or history entry; returns ``(candidate, result, action)`` with the
+        action as it would be recorded.
         """
         if check is not None: check()
         if ('vesselLumenV1' in self.scene.properties and
                 '_restoring_legacy_guard_partial' not in self.__dict__):
             from .surgical_vessel_lumen import revise_new_action
             action = revise_new_action(self, action)
+            action = self._revised_quantum(action)
         if self._operative:
             self.scene.require_cache_source()
         from .surgical_procedure_policy import procedure_action_rejection
         refusal = procedure_action_rejection(self, action, check=check or (lambda: None))
         if refusal is not None:
-            return None, refusal
-        from .surgical_native_engine import prepare
-        prepared = prepare(self, action, check)
-        if prepared is not NotImplemented:
-            return prepared
-        before = self.state_id if _before_state_id is None else _before_state_id
+            return (None, refusal, action) if _uncommitted else (None, refusal)
+        if not _uncommitted:
+            from .surgical_native_engine import prepare
+            prepared = prepare(self, action, check)
+            if prepared is not NotImplemented:
+                return prepared
+        before = None if _uncommitted else self.state_id if _before_state_id is None else _before_state_id
         after = before
         before_time = self.state['elapsedSeconds']
         before_removed = set(self.state['removed'])
@@ -1737,7 +1755,7 @@ class SurgicalEngine:
                 refusal = action_rejection(candidate, action, domain=domain,
                     check=candidate._transition_check or (lambda: None))
                 if refusal is not None:
-                    return None, refusal
+                    return (None, refusal, action) if _uncommitted else (None, refusal)
             duration, points = candidate._validate(action)
             if 'vesselLumenBreachRevision' in action:
                 candidate._lumen_breach_hand = action['slot']
@@ -1757,7 +1775,10 @@ class SurgicalEngine:
             raise interrupted.cause from None
         except (ValueError, KeyError, TypeError, OverflowError) as error:
             if check is not None: check()
-            return None, {'status': 'rejected', 'reason': str(error), 'reasonCode': str(error).split(':')[0] if str(error).split(':')[0].isupper() else 'INVALID_ACTION', 'completedFraction': 0., 'elapsedSeconds': 0., 'stateId': before, 'events': [], 'deltas': {}, 'metrics': self.metrics()}
+            refused = {'status': 'rejected', 'reason': str(error), 'reasonCode': str(error).split(':')[0] if str(error).split(':')[0].isupper() else 'INVALID_ACTION', 'completedFraction': 0., 'elapsedSeconds': 0., 'stateId': before, 'events': [], 'deltas': {}}
+            if _uncommitted:
+                return None, refused, action
+            return None, {**refused, 'metrics': self.metrics()}
         finally:
             candidate.__dict__.pop('_transition_check',None)
             candidate.__dict__.pop('_fixed_dissector_extent', None)
@@ -1787,6 +1808,8 @@ class SurgicalEngine:
                 cusa_v4.reconcile_removed(candidate)
             if check is not None: check()
             result['elapsedSeconds'] = candidate.state['elapsedSeconds'] - before_time
+            if _uncommitted:
+                return candidate, result, action
             # Finalization is the last state mutation. Reuse this exact digest
             # for result/history instead of serializing the large state three times.
             after = candidate.state_id
@@ -1809,15 +1832,40 @@ class SurgicalEngine:
                     raise ValueError('Source scene changed; construct a newly versioned scene before cached replay')
                 vascular_source.require_cache_source()
             return candidate, {**result, 'stateId': after}
+        if _uncommitted:
+            return None, result, action
         return None, {**result, 'stateId': after, 'metrics': self.metrics()}
 
     def _execute(self, action, duration, points, *, check=None):
+        """Execute a validated action; under stepping revision 3 an ordinary action then ends on a world tick
+        (``world_clock.align``, outermost execution only; not inside a quantum)."""
+        if (not world_clock.revision_3(self) or action['operation'] in ('advance', 'quantum', 'quanta')
+                or self.__dict__.get('_world_deferred') or self.__dict__.get('_aligning')):
+            return self._execute_action(action, duration, points, check=check)
+        self.__dict__['_aligning'] = True
+        try:
+            result = self._execute_action(action, duration, points, check=check)
+        finally:
+            self.__dict__.pop('_aligning', None)
+        if result['status'] != 'rejected' and world_clock.revision_3(self):
+            result['events'].extend(world_clock.align(self, action['slot']))
+        return result
+
+    def _execute_action(self, action, duration, points, *, check=None):
         if 'planarBladeManeuverV1' in self.scene.properties or action['operation'] == 'bladeManeuver':
             from .surgical_planar_maneuver import PROPERTY, execute
             if PROPERTY not in self.scene.properties:
                 raise ValueError('PLANAR_MANEUVER_EXPLICIT_DECLARATION_REQUIRED')
             return execute(self, action, check=check)
         key, op = action['slot'], action['operation']
+        if world_clock.FIELD in self.state:
+            if op == 'advance':
+                return world_clock.execute_advance(self, action, duration, check)
+            world_clock.wake(self)
+            if op == 'quantum':
+                return self._execute_quantum(action, check)
+            if op == 'quanta':
+                return self._execute_quanta(action, check)
         if 'fieldDressingRevision' in action:
             from .surgical_field_dressing import apply
             return apply(self, action, duration, points, check)
@@ -1857,7 +1905,7 @@ class SurgicalEngine:
                 if 'removalField' in action:
                     events.append(removal_field.configure(self, action['removalField']))
                 if 'steppingRevision' in action:
-                    events.append(world_clock.configure(self, action.get('worldClockHz')))
+                    events.append(world_clock.configure(self, action.get('worldClockHz'), action['steppingRevision']))
                 if 'fluidLawRevision' in action:
                     from .surgical_fluid_hydrostatic import configure as configure_fluid_law
                     events.append(configure_fluid_law(self, action['fluidLawRevision']))
@@ -2106,6 +2154,243 @@ class SurgicalEngine:
                 events.append({'kind': 'cusa_contact_dwell' if cusa_v3 else 'drill_contact_dwell', 'position': contact_position, 'remainingPathMm': remaining})
         return {'status': 'partial' if reason else 'accepted', 'reason': reason, 'completedFraction': fraction, 'contactPosition': contact_position, 'events': events}
 
+    def _execute_quanta(self, action, check):
+        """Stepping revision 3: a recorded run of quanta (one per tick), each executed and finalized as its own
+        ``quantum`` action would be; the receipt is ``world_clock.combine`` of the ticks' outcomes."""
+        outcomes = []
+        for controls in action['controls']:
+            if check is not None: _checked_operation(check)
+            outcome = self._execute_quantum(world_clock.quantum_of(action, controls), check)
+            world_clock._finalize_tick(self)
+            outcomes.append(outcome)
+        return world_clock.combine(outcomes, 'quanta')
+
+    def tick_uncommitted(self, action, *, check=None):
+        """Stepping revision 3's episode loop: one ``quantum`` or one-tick ``advance``, adopted but not recorded.
+
+        The tick goes through the same admission, execution and finalization as ``step`` (``_prepare_step`` with
+        ``_uncommitted``: the vessel-lumen action revision, the procedure, domain and cranial transition checks,
+        validation, the closure-readiness transition check, finalization and CUSA reconciliation); on success the
+        candidate's state is adopted and the outcome returned with no state id and no history entry, together with
+        the action as it would be recorded (``'action'``). A refusal returns the rejected outcome and leaves the
+        engine unchanged. ``commit_ticks`` later records the ticks run since the last commit as one action.
+
+        Refused outright where a check needs a committed state per transition, which an uncommitted tick does not
+        have (``uncommitted_ticks_refusal``): a complete-sequence procedure policy and closure readiness.
+        """
+        from .surgical_scene import metadata_scope
+        if action.get('operation') not in ('quantum', 'advance') or not world_clock.revision_3(self):
+            raise ValueError('UNCOMMITTED_TICKS_REQUIRE_REVISION_3_QUANTUM_OR_ADVANCE')
+        refusal = self.uncommitted_ticks_refusal()
+        if refusal is not None:
+            raise ValueError(refusal)
+        with native_backend.action_scope(), metadata_scope():
+            check = _scene_bounded_check(check)
+            candidate, result, recorded = self._prepare_step(action, check=check, _uncommitted=True)
+        if candidate is None:
+            return {**result, 'action': recorded}
+        candidate.__dict__.pop('_accepted_passive_contact', None)
+        if candidate.__dict__.get('_resident') is not None:
+            for name in ('state', 'actions', 'history'):
+                self.__dict__.pop(name, None)
+        self.__dict__.update(candidate.__dict__)
+        self.__dict__.pop('_committed_identity', None)
+        return {**result, 'action': recorded}
+
+    def uncommitted_ticks_refusal(self):
+        """Why this engine cannot run uncommitted ticks (a reason code), or None: the complete-sequence procedure
+        gate and the closure-readiness transition check judge each committed transition by its state ids and action
+        count, so under them every tick must be a committed step."""
+        if self._procedure_policy is not None:
+            return 'UNCOMMITTED_TICKS_UNSUPPORTED_UNDER_PROCEDURE_POLICY'
+        if 'closureReadinessV1' in self.state:
+            return 'UNCOMMITTED_TICKS_UNSUPPORTED_UNDER_CLOSURE_READINESS'
+        return None
+
+    def _revised_quantum(self, action):
+        """A quantum whose controls carry the vessel-lumen breach revision a standalone action would record (moving
+        active scissors), so the recording declares it; ``_execute_quantum`` applies the same revision to a control
+        that lacks it (a ``quanta`` run built elsewhere), from the state of its own tick."""
+        if (not isinstance(action, dict) or action.get('operation') != 'quantum' or type(action.get('controls')) is not list
+                or '_restoring_legacy_guard_partial' in self.__dict__):
+            return action
+        from .surgical_vessel_lumen import revise_new_action
+        controls = [revise_new_action(self, control) if isinstance(control, dict) and control.get('slot') in self.state['slots']
+                    else control for control in action['controls']]
+        return action if controls == action['controls'] else {**action, 'controls': controls}
+
+    def commit_ticks(self, action, outcomes, *, before_id, before_time, before_removed):
+        """Record ticks already run by ``tick_uncommitted`` as the one action ``action`` (a ``quanta`` run or an
+        ``advance``) whose execution equals them; the receipt is what ``step`` would record for it, with the state id
+        computed once, here."""
+        result = world_clock.combine(outcomes, 'advance' if action['operation'] == 'advance' else 'quanta',
+                                     self.state[world_clock.FIELD]['rateHz'])
+        result['reasonCode'] = result['reason'].split(':')[0] if result.get('reason') else None
+        result['elapsedSeconds'] = self.state['elapsedSeconds'] - before_time
+        after = self.state_id
+        result['deltas'] = {'removedCells': sorted(set(self.state['removed']) - before_removed), 'geometryRevision': after}
+        self.actions.append(copy.deepcopy(action))
+        self.history.append({'action': copy.deepcopy(action), 'stateBefore': before_id, 'stateAfter': after,
+                             **_copy_engine_data(result)})
+        return {**result, 'stateId': after}
+
+    def _execute_quantum(self, action, check):
+        """Stepping revision 3: exactly one world tick carrying one control per slot, applied left then right.
+
+        Each control is prepared, admitted and executed as the same standalone action of one tick's duration (the
+        vessel-lumen breach revision of moving scissors, the procedure and domain refusals, validation, the fixed
+        dissector extent, the operative passive-guard feedback), starting at the quantum's start time: both hands
+        move during the same interval, in the declared slot order, with no world tick between them
+        (``world_clock.deferred``). A control stopped by contact is a partial of that control, at its first
+        substep too (completed fraction 0, the hand stays at its start pose), and the hand is stationary for the
+        rest of the tick (``world_clock.dwell``). Then the tick runs once, at the derived time of the next tick,
+        with the controlled hands as the moving hands (every hand without a control is stationary and acts on the
+        tick) and the active controlled hand as the mechanics' active hand. Only an invalid or refused control
+        (validation, procedure or domain policy, a guard that discards the transaction, or an action with no
+        motion that cannot run at all) rejects the quantum, atomically.
+        """
+        from .surgical_procedure_policy import procedure_action_rejection
+        from .surgical_task_domain import action_rejection, reviewed_domain
+        world = self.state[world_clock.FIELD]
+        tick = 1. / world['rateHz']
+        if abs(self.state['elapsedSeconds'] - world_clock.aligned(world)) > 1e-9:
+            raise ValueError('WORLD_CLOCK_OUT_OF_STEP')
+        start = world_clock.aligned(world)
+        controls = action['controls']
+        domain = reviewed_domain(self.scene)
+        admit = check or (lambda: None)
+        revise = ('vesselLumenV1' in self.scene.properties and '_restoring_legacy_guard_partial' not in self.__dict__)
+        outcomes, events = [], []
+        try:
+            with world_clock.deferred(self, [control['slot'] for control in controls]):
+                for control in controls:
+                    sub = {**control, 'duration': tick}
+                    if revise:
+                        from .surgical_vessel_lumen import revise_new_action
+                        sub = revise_new_action(self, sub)
+                    refusal = procedure_action_rejection(self, sub, check=admit)
+                    if refusal is None and domain is not None:
+                        refusal = action_rejection(self, sub, domain=domain, check=admit)
+                    if refusal is not None:
+                        raise ValueError('QUANTUM_CONTROL_REFUSED:' + control['slot'] + ': ' + str(refusal.get('reason')))
+                    duration, points = self._validate(sub)
+                    if 'vesselLumenBreachRevision' in sub:
+                        self._lumen_breach_hand = sub['slot']
+                    if (self._axial_tool_sweep or self._vessel_tool_clock) and sub['operation'] in ('move', 'withdraw'):
+                        self._fixed_dissector_extent = not {'radiusMm', 'depthMm'}.intersection(sub.get('parameters', {}))
+                    self.state['elapsedSeconds'] = start
+                    hand = self._hand_snapshot(sub['slot'])
+                    try:
+                        outcome = self._execute(copy.deepcopy(sub), duration, points, check=check)
+                    finally:
+                        self.__dict__.pop('_fixed_dissector_extent', None)
+                        self.__dict__.pop('_lumen_breach_hand', None)
+                    if outcome['status'] == 'rejected':
+                        moving = sub['operation'] in ('move', 'apply', 'withdraw', 'hold', 'grasp') and (
+                            points or sub['operation'] == 'withdraw')
+                        if not moving or outcome.get('reason') is None:
+                            raise ValueError('QUANTUM_CONTROL_REJECTED:' + control['slot'] + ': ' + str(outcome.get('reason')))
+                        # Stopped by contact at its first substep: the standalone action is rejected with nothing
+                        # changed, so the control changes nothing for its hand (what it set before its first
+                        # substep is undone) and the hand is stationary on the tick as a hand without a control.
+                        self._restore_hand(sub['slot'], hand)
+                        self.state['elapsedSeconds'] = start
+                        self.__dict__['_moving_hands'] = self.__dict__['_moving_hands'] - {sub['slot']}
+                        slot = self.state['slots'][sub['slot']]
+                        outcome = {'status': 'partial', 'reason': outcome['reason'], 'completedFraction': 0.,
+                                   'contactPosition': outcome.get('contactPosition'), 'unchanged': True,
+                                   'events': [{'kind': 'quantum_control_stopped', 'operation': sub['operation'],
+                                               'instrument': self.tools[slot['instrument']]['name'],
+                                               'slot': sub['slot'], 'reason': outcome['reason'],
+                                               'position': outcome.get('contactPosition')}]}
+                        outcomes.append((control, outcome))
+                        events.extend(outcome['events'])
+                        continue
+                    self._quantum_passive_feedback(sub, outcome)
+                    outcomes.append((control, outcome))
+                    events.extend(outcome['events'])
+                    remaining = start + tick - self.state['elapsedSeconds']
+                    if remaining > 1e-12 and self.state['slots'][sub['slot']]['inserted']:
+                        events.extend(world_clock.dwell(self, sub['slot'], remaining))
+            # A control's rollback may have replaced the state: read the clock afresh.
+            world = self.state[world_clock.FIELD]
+            injured = injury.converting(self)
+            count = len(self.state['injuryV1']['events']) if injured else None
+            self.state['elapsedSeconds'] = world_clock.aligned(world, world['ticks'] + 1)
+            self._injury_seen = set()
+            stopped = {control['slot'] for control, outcome in outcomes if outcome.get('unchanged')}
+            active = [control['slot'] for control in controls
+                      if control['slot'] not in stopped and self._control_active(control)]
+            contact = self.state.get('tissueMechanicsV3', {}).get('declaration', {}).get('passiveContactRevision')
+            if active and contact is not None:
+                events.extend(world_clock.world_tick(self, controls[0]['slot'], active_hand=active[0]))
+            else:
+                events.extend(world_clock.world_tick(self, controls[0]['slot']))
+            world_clock._post_checks(self)
+            world = self.state[world_clock.FIELD]
+            self.state['elapsedSeconds'] = world_clock.aligned(world)
+        finally:
+            self.__dict__.pop('_moving_hands', None)
+            self.__dict__.pop('_injury_seen', None)
+        if count is not None:
+            events.extend(copy.deepcopy(self.state['injuryV1']['events'][count:]))
+        partial = next((outcome for _, outcome in outcomes if outcome['status'] == 'partial'), None)
+        events.append({'kind': 'quantum', 'tickSeconds': tick, 'controls': [
+            {'slot': control['slot'], 'operation': control['operation'], 'status': outcome['status'],
+             'reason': outcome.get('reason'), 'completedFraction': outcome['completedFraction'],
+             **({'unchanged': True} if outcome.get('unchanged') else {})}
+            for control, outcome in outcomes]})
+        return {'status': 'partial' if partial else 'accepted', 'reason': partial['reason'] if partial else None,
+                'completedFraction': min(outcome['completedFraction'] for _, outcome in outcomes),
+                'contactPosition': partial.get('contactPosition') if partial else None, 'events': events}
+
+    def _hand_snapshot(self, key):
+        """What a control may change for its hand before its first substep (slot, the hand's hold, the
+        suction-traction coupling), so a control stopped at its first substep can be undone exactly."""
+        from . import surgical_suction_traction as suction_traction
+        holds = self.state['holds']
+        traction = self.state.get(suction_traction.PROPERTY)
+        return (copy.deepcopy(self.state['slots'][key]), copy.deepcopy(holds[key]) if key in holds else None,
+                copy.deepcopy(traction) if traction is not None else None)
+
+    def _restore_hand(self, key, snapshot):
+        from . import surgical_suction_traction as suction_traction
+        slot, hold, traction = snapshot
+        self.state['slots'][key] = slot
+        if hold is None:
+            self.state['holds'].pop(key, None)
+        else:
+            self.state['holds'][key] = hold
+        if traction is not None:
+            self.state[suction_traction.PROPERTY] = traction
+        self.occupancy()
+
+    def _control_active(self, control):
+        """Whether a quantum control's hand acts on tissue this tick (the standalone action's ``active``)."""
+        slot = self.state['slots'][control['slot']]
+        op = control['operation']
+        tool = self.tools[slot['instrument']]
+        return bool(op in ('apply', 'hold', 'grasp', 'extract', 'activate') or slot['active']
+                    or op == 'inspect' and tool['effect'] in ('probe', 'navigate'))
+
+    def _quantum_passive_feedback(self, action, result):
+        """The operative passive-guard feedback of a standalone move or withdraw, for one quantum control: the
+        internal contact events leave the recorded receipt; the feedback is kept for the quantum's receipt."""
+        if not (self._operative and action['operation'] in ('move', 'withdraw')):
+            return
+        parts = {event['part'] for event in result['events'] if event['kind'] == '_passive_guard_contact'}
+        proximity = (self.state.get('cusaPassiveContactRevision') == 1
+                     and any(event['kind'] == 'inactive_cusa_effect_proximity' for event in result['events']))
+        if not (parts or proximity):
+            return
+        result['events'] = [event for event in result['events'] if event['kind'] != '_passive_guard_contact']
+        if proximity:
+            result['events'] = [event for event in result['events'] if event['kind'] != 'inactive_cusa_effect_proximity']
+            result['events'].append({'kind': 'inactive_cusa_effect_proximity', 'slot': action['slot']})
+        if result['status'] == 'accepted':
+            self._accepted_passive_contact = {'slot': action['slot'], 'parts': sorted(parts),
+                                              **({'cusaEffectProximity': True} if proximity else {})}
+
     def _positions(self):
         """Current protected source membership in the shared occupancy raster."""
         if not self._protected_ids: return None
@@ -2336,6 +2621,11 @@ class SurgicalEngine:
                     tip_cells = sorted(working_cells)
             special_contacts.update(exposure.permits_contact(self, key, op, working_cells))
         compliant = vessel_rods.compliant_cells(self, working_cells) if vessel_rods.allows_tip_contact(self, key, op) else set()
+        # tubeContactRevision (Hex8 revision 4): retained tissue the tube indents within the limit is compliant
+        # contact carried by the patch solve, not a collision (an empty set without the declaration).
+        from .surgical_passive_contact import tube_compliant_cells
+        tube_contact = tube_compliant_cells(self, key, p, q)
+        shaft_cells.difference_update(tube_contact)
         if compliant:
             special_contacts.update(compliant)
         if selective and active:
@@ -2380,8 +2670,8 @@ class SurgicalEngine:
                 injury.admit(self, 'UNSUPPORTED_MATERIAL', [i for i in working_cells - held - special_contacts
                              if self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials']] if injured else (),
                              key, op, dt, params, active=active, travel_mm=tip_travel)
-            if not active and key not in self.state['holds'] and working_cells - held - compliant:
-                admit_passive_working(self, 'RETAINED_TISSUE_COLLISION', working_cells - held - compliant,
+            if not active and key not in self.state['holds'] and working_cells - held - compliant - tube_contact:
+                admit_passive_working(self, 'RETAINED_TISSUE_COLLISION', working_cells - held - compliant - tube_contact,
                                       key, op, dt, params, travel_mm=tip_travel)
         effect_cells = sorted(working_cells) if self.state.get('toolMechanicsRevision') in (1, 2) and tool['effect'] not in ('remove','suction','irrigate','probe') else tip_cells
         if 'vesselLumenV1' in self.state and tool['effect'] in ('transect', 'coagulate'):
@@ -2426,7 +2716,8 @@ class SurgicalEngine:
             if current_contacts - previous_contacts:
                 tip_pressed = admit_passive_working(self, 'WITHDRAWAL_PATH_BLOCKED', current_contacts - previous_contacts,
                                                     key, op, dt, params, travel_mm=tip_travel)
-        tip_checks = [i for i in tip_cells if i not in compliant and (not self._operative or i not in held)]
+        tip_checks = [i for i in tip_cells if i not in compliant and i not in tube_contact
+                      and (not self._operative or i not in held)]
         if tip_checks and not field_action and (not active and key not in self.state['holds'] or any(self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials'] for i in tip_checks if i not in special_contacts)):
             if op not in ('withdraw', 'release', 'deactivate', 'inspect', 'exchange'):
                 blocking = (() if not injured else tip_checks if not active and key not in self.state['holds'] else
@@ -2436,7 +2727,8 @@ class SurgicalEngine:
         events = []
         shared_clock = surgical_clock.enabled(self)
         if shared_clock:
-            events = surgical_clock.advance_instruments(self, key, op, p, q, active, dt, working_cells, eligible)
+            events = surgical_clock.advance_instruments(self, key, op, p, q, active, dt, working_cells, eligible,
+                **(world_clock.narrow_hands(self, key) if world_clock.FIELD in self.state else {}))
         elif active:
             events = self._effect(key, op, eligible, p, q, dt)
         if self._operative and not active and op in ('move', 'withdraw'):

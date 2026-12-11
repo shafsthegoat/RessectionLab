@@ -1467,6 +1467,162 @@ engine. `clone()` now offers each state field, not the whole state, to the
 native copy (the whole was always declined after a costly attempt);
 `RESECTIONLAB_REFERENCE_PATHS=clone-split` restores the whole-graph copy.
 
+### Stepping revision 3: the moving hand's contact on the motion clock, everything else on world ticks
+
+#### Declaration
+
+Revision 3 is declared by a replayed `configure` action carrying `steppingRevision: 3` (and optionally
+`worldClockHz`). It is stored in `worldClockV2.revision`.
+
+- It records the rest law (`worldClockV2.restLaw`, see Rest) with the declaration.
+- It may also be declared on an episode already at revision 2, as an explicit recorded upgrade of a saved
+  revision-2 state. Every instrument must be withdrawn, inactive and holding nothing. The rate and tick count are
+  kept, and `worldClockHz` is refused. The clock is re-anchored so that the current time is its current tick; the
+  dropped revision-2 phase (under one tick) is reported as `droppedPhaseSeconds`. Through the bridge,
+  `resumeSavedState` with `steppingRevision: 3` at the saved rate declares this upgrade as the child's first action.
+  Any other change of law on a saved state stays refused (`SAVED_STATE_LAW_DIFFERS`).
+- Recordings under revisions 1 and 2 never contain it and replay unchanged.
+
+#### Law
+
+- **Time is counted in integer world ticks.** The elapsed time is derived, `originSeconds + ticks / rateHz`, and
+  never accumulated, so ticks and elapsed time cannot go out of step. An `advance` of n ticks runs exactly n ticks;
+  a `quantum` runs exactly one. An ordinary action (any other operation) runs its motion substeps and the world
+  ticks they owe; its end is then carried to the next tick boundary as a quantum's tick ends. The action's hand,
+  whose substeps covered the first part of that tick, is stationary for the remaining (1 − f)·tick only. The tick
+  then runs with that hand as the moving hand, and every other hand stationary over the whole tick. A 0.13 s apply
+  at 40 Hz therefore equals a 0.15 s apply. An end within 1e-6 tick of a boundary, from the float sum of substep
+  durations, is that boundary. Short of it, the hand dwells for the sliver left and the boundary tick runs once, as
+  the owed tick, never as an extra stationary tick.
+- **Narrow substeps** (revision 1's spatial substeps, 0.333 mm or 0.1 s) resolve only the moving hand's own
+  contact: guards, refusals, injury admission, effects, contact seconds, material exposure and heat input.
+  `surgical_clock.advance_instruments(..., hands={key}, holds=False)`.
+- **Each world tick** first runs, with dt equal to the tick:
+  - the contacts, effects and contact seconds of every hand without a control in the interval, including a
+    stationary active instrument, its removal, aspiration and irrigation;
+  - the contact seconds of held patches;
+  - one thermal interval per heat model (drill, bipolar). The heat input banked by the substeps since the last
+    tick (`worldClockV2.heatJ`, joules per cell) is deposited as mean power over the tick. Energy banked on a cell
+    removed before the tick is counted in `heatRemovedWithTissueJ` and not deposited.
+
+  Then it runs revision 2's world tick (brain shift, mechanics, suction-traction, shaft recheck, vascular graph,
+  bleeding and fluid fields).
+- **Consequence:** a stationary cutter's integration does not depend on how the other hand's path is subdivided.
+  Revision 2 applied it once per narrow substep of the other hand.
+
+#### Free flight
+
+Admitted for `move`, `withdraw` and `place` of an inactive hand that holds nothing. The other hand may be active or
+holding.
+
+**Proof.** Between two world ticks nothing but the moving hand changes the world, and a run ends at the next owed
+tick. So the occupancy, including held patches at their offsets, the other instruments' poses and the placed
+objects are fixed over the run. The run is contact-free exactly when every swept cover of the moving hand misses:
+
+- the occupancy (`_covers`, a superset of `touched`);
+- the other instruments' capsules (`pair_conflict`);
+- the placed objects (`_objects_clear` or `check_motion`).
+
+A held specimen of the other hand is checked per substep. After each tick the remaining path is queried again.
+Any refusal restores the run's start and replays it through the narrow phase.
+
+Still excluded:
+- protected clearances;
+- cranial access and stages;
+- a moving hand that is active, articulating or holding;
+- the dressing forceps, the craniotome, and the field-dressing hand.
+
+#### Quanta and idle spans
+
+- **`quantum`:** `{'slot': first, 'operation': 'quantum', 'controls': [left?, right?]}`. It carries at most one
+  control per slot, in slot order, and always advances exactly one tick.
+  - Each control is prepared, admitted and executed exactly as the same standalone action of one tick's duration,
+    from the quantum's start time, left then right, with no world tick between them. This includes the
+    vessel-lumen breach revision of moving active scissors, recorded in the control; the procedure and domain
+    refusals; and the operative passive-guard feedback.
+  - A control stopped by contact after some substeps is a partial of that control. The hand is then stationary
+    for the rest of the tick, with a stationary hand's contacts, effects and contact seconds.
+  - A control stopped at its first substep changes nothing for its hand, as the standalone action is rejected with
+    nothing changed. What it set before the substep (parameters, the activation a withdraw drops, the hand's hold
+    and suction coupling) is undone, and the hand is stationary on the tick exactly as a hand without a control.
+    The quantum still advances one tick. The receipt records the attempt: a `quantum_control_stopped` event, and the
+    control's row with status partial, fraction 0, `unchanged`.
+  - Then the one tick runs at the next tick's time. The controlled hands are the moving hands, and the active
+    controlled hand is the mechanics' active hand, so a dissector `apply` is not a passive indenter.
+  - Only an invalid or refused control rejects the quantum, atomically. That means validation, procedure or domain
+    policy, a guard that discards the transaction, or a control with no motion that cannot run at all.
+  - Injury events appear once in the receipt.
+  - Control operations: move, apply, activate, deactivate, inspect, place, withdraw, hold, grasp and release.
+- **`quanta`:** a recorded run of quanta, one control list per tick, at most 30 s. It executes exactly as the same
+  quanta one by one (tested). It is written by the persistent episode loop. Its form is validated up front.
+  Each control is validated at execution against the state of its own tick: a breach revision that is valid only
+  after an activation earlier in the run replays (tested). The run is atomic. It is refused under closure readiness,
+  which judges a transition as a whole.
+- **Uncommitted ticks** (`tick_uncommitted`, the episode loop) go through the same admission as `step`
+  (`_prepare_step` with `_uncommitted`). That includes the action revision, the procedure, domain and cranial
+  checks, validation, the closure check, finalization and CUSA reconciliation; only the state id and the history
+  entry are left out. Under a complete-sequence procedure policy or closure readiness, which judge each committed
+  transition by its ids and action count, uncommitted ticks are refused outright.
+- **Durations** of `advance`, `quantum`, `quanta` and their controls must be an int or float (not a bool), finite
+  and positive, so recordings stay strict JSON.
+- **`advance`:** `{'slot', 'operation': 'advance', 'duration'}`. The duration is a whole number of ticks, at most
+  30 s. It runs the world alone, with every hand stationary.
+- **Splitting idle spans:** `coalesce_idle` splits an idle span every 30 s from its start. Ten one-tick advances
+  and one ten-tick advance reach the same state (tested).
+
+#### Rest
+
+The rest law is recorded in the state when revision 3 is declared (`worldClockV2.restLaw`, revision 1) and read
+from there, as the rate is. Its tolerances are rates (`tolerancePerSecond`, assumed-research), scaled by the tick.
+So where a decaying field freezes does not depend on the world rate: a cooling temperature rise freezes where its
+rate of change falls below the declared rate, at any world rate.
+
+The predicates, cheap ones first:
+
+- **sources** (read before the tick): no active instrument. An open source never sleeps. When this fails, nothing
+  is copied or compared.
+- **brainShift** (read before the tick): absent, or at its final settling level.
+- **fluid, mechanics, thermal, vascular:** each field the law names changed by at most its rate times the tick.
+  Model clocks are excluded, including nested paths: `vesselsV2.elapsedSeconds`,
+  `bipolarThermalV1.elapsedSeconds`, and `vascularGraphV1` `elapsedSeconds`, `interval` and `pending.interval`.
+- **ledgers:** every other field is unchanged, compared by one canonical digest.
+
+Rest is recorded only after a tick that ran. When all predicates hold, `worldClockV2.rest` is recorded. Each later
+tick then only counts the tick (its time is derived), until any other action wakes the world. The receipt (`world_advance`) gives the number of ticks, the rest ticks, `atRest` and
+the predicates that failed. A hold keeps the world awake, because contact seconds accumulate. Sub-tolerance
+evolution of a resting model is dropped: this is part of the declared law, with assumed-research tolerances.
+
+#### Agreement with revision 2
+
+- **Single-hand episodes with the other hand never inserted:** removal, fields and every ledger are identical to
+  revision 2 (tested on the coupon).
+- **What differs by cadence:**
+  - the contact seconds and exposure of an inserted inactive other hand, and of held patches. These are now
+    integrated per tick and lag by less than one tick at an action's end;
+  - drill and bipolar cooling, which now uses one implicit interval per tick instead of one per substep;
+  - `elapsedSeconds`, and time stamps taken from it: revision 3 derives them from the tick count, while revision 2
+    accumulates substep durations (they differ by under 1e-12 s on the coupon).
+
+#### Review fixes (December 11)
+
+An independent review reproduced four defects, all fixed and tested:
+
+1. A float clock let an advance pass owe zero ticks (after about 13,000 ticks at 40 Hz), which recorded a false
+   rest that stopped an open bleed. Fixed by integer ticks: a 20,000-tick idle at 40 Hz and at 1000 Hz now adds
+   exactly the source's rate times the time.
+2. A quantum with partial controls ran no tick, and a first-substep stop rejected the whole quantum.
+3. Injury events were doubled in a quantum's receipt.
+4. NaN, string and bool durations were accepted.
+
+A second pass reproduced two more, fixed and tested: the end of an ordinary action integrated its hand again as a
+stationary hand over the whole last tick, and a first-substep stop kept the control's pre-motion changes. It also
+inferred two, fixed and tested: uncommitted ticks skipped transition-level admission, and `quanta` validated every
+tick against the state before the run.
+
+The first pass also inferred defects in the rest law (constants not recorded, per-tick tolerances, the bipolar clock), the
+breach revision of scissors controls, the active hand of a quantum's tick, the bridge upgrade path and the rest
+predicate cost. These are fixed as described above.
+
 ### Fluid law revision 2: hydrostatic fill-and-spill per body
 
 Opt-in (`src/resectionlab/surgical_fluid_hydrostatic.py`): a replayed

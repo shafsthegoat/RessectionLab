@@ -97,7 +97,7 @@ def test_declaration_is_validated_and_opt_in():
         assert result['status'] == 'rejected' and result['reason'] == code
     refused('STEPPING_REVISION_2_REQUIRES_SHARED_PHYSICAL_CLOCK', steppingRevision=2)
     assert act(engine, 'configure', clockRevision=1)['status'] == 'accepted'
-    for bad in (1, 3, '2', 2.):
+    for bad in (1, 4, '2', 2., 3.):
         refused('INVALID_STEPPING_REVISION', steppingRevision=bad)
     refused('INVALID_STEPPING_REVISION', 'inspect', steppingRevision=2)
     result = act(engine, 'configure', steppingRevision=2)

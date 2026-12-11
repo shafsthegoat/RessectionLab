@@ -411,9 +411,9 @@ def _stepping_declaration(args):
     revision, rate = args.get('steppingRevision'), args.get('worldClockHz')
     if revision is None:
         if rate is not None:
-            raise ValueError('A world-clock rate requires steppingRevision 2')
+            raise ValueError('A world-clock rate requires steppingRevision 2 or 3')
         return None
-    if type(revision) is not int or revision != world_clock.REVISION:
+    if type(revision) is not int or revision not in world_clock.REVISIONS:
         raise ValueError('INVALID_STEPPING_REVISION')
     if rate is not None and (type(rate) is not int or not 1 <= rate <= 1000):
         raise ValueError('INVALID_WORLD_RATE')
@@ -480,6 +480,17 @@ def removal_field_display(engine):
             'label': f"Removal field · {n}×{n}×{n} sub-samples per cell"}
 
 
+def _upgrade_declaration(engine, declaration):
+    """The declaration a resumed saved state records: a revision-2 to revision-3 upgrade carries no rate (the clock
+    keeps its own); every other declaration unchanged. Returns a new dict, never the caller's modified."""
+    from . import surgical_world_clock as world_clock
+    held = engine.state.get(world_clock.FIELD)
+    if (declaration is None or 'steppingRevision' not in declaration or not held
+            or held['revision'] != world_clock.REVISION or declaration['steppingRevision'] != world_clock.REVISION_3):
+        return declaration
+    return {k: v for k, v in declaration.items() if k != 'worldClockHz'}
+
+
 def _already_declared(engine, declaration):
     """Whether a resumed saved state already carries this model declaration (True), or none of it (False).
 
@@ -491,6 +502,12 @@ def _already_declared(engine, declaration):
     if 'steppingRevision' in declaration:
         held = engine.state.get(world_clock.FIELD)
         if not held:
+            return False
+        if (held['revision'] == world_clock.REVISION and declaration['steppingRevision'] == world_clock.REVISION_3
+                and declaration.get('worldClockHz', held['rateHz']) == held['rateHz']):
+            # An explicit recorded upgrade of a saved revision-2 state to revision 3 at its own rate: declared as the
+            # child's first action (without a rate, ``_upgrade_declaration``); the engine refuses it unless both
+            # instruments are withdrawn.
             return False
         if held['revision'] != declaration['steppingRevision'] or held['rateHz'] != declaration.get('worldClockHz', world_clock.RATE_HZ):
             raise ValueError(f"SAVED_STATE_LAW_DIFFERS: the saved state already declares stepping revision {held['revision']}"
@@ -1802,7 +1819,8 @@ def _dispatch(session, operation, args, request, progress):
         if resume_saved:
             # A saved state recorded under these laws already carries them: the same request is not declared
             # twice, and a different one is refused (a law is never switched within an episode's ancestry).
-            declarations = [(d, code) for d, code in declarations if d is not None and not _already_declared(engine, d)]
+            declarations = [(_upgrade_declaration(engine, d), code) for d, code in declarations
+                            if d is not None and not _already_declared(engine, d)]
         if any(d is not None for d, _ in declarations):
             # The child's first recorded actions declare the models, so the episode replays under them.
             for declaration, code in declarations:

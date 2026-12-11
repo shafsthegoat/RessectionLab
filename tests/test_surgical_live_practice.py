@@ -110,10 +110,50 @@ def test_legacy_episode_never_switches_model(clocked_source):
     assert 'steppingModelV1' not in child['view']  # absent: the legacy revision-1 reference law
     rows = operate(session, child)
     assert all('steppingModelV1' not in row['view'] for row in rows)
-    for bad in ({'worldClockHz': 20}, {'steppingRevision': 3}, {'steppingRevision': 2, 'worldClockHz': 0},
+    for bad in ({'worldClockHz': 20}, {'steppingRevision': 4}, {'steppingRevision': 2, 'worldClockHz': 0},
                 {'steppingRevision': True}):
         with pytest.raises(ValueError):
             surgical(open_session('other-' + str(len(bad))), 'resumeSavedState', **bad)
+
+
+@pytest.mark.parametrize('inserted', [False, True])
+def test_saved_revision_2_state_resumes_under_revision_3_when_withdrawn(tmp_path, monkeypatch, inserted):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from qualify_bipolar_thermal import make_case
+    from resectionlab.imaging import save_case
+    case, scene = make_case()
+    engine = SurgicalEngine(scene)
+    actions = [{'operation': 'configure', 'mechanicsRevision': 2}, {'operation': 'configure', 'clockRevision': 1},
+               {'operation': 'position', 'position': {'preset': 'supine'}},
+               {'operation': 'configure', 'steppingRevision': 2, 'worldClockHz': 40},
+               {'operation': 'inspect', 'duration': .113}]
+    for action in actions:
+        assert engine.step({'slot': 'left', 'duration': .1, **action})['status'] == 'accepted'
+    if inserted:
+        engine.state['slots']['left']['inserted'] = True  # a saved state with an instrument still in the field
+    record = {'environmentSchema': SCHEMA, 'mapping': scene.regions, 'branchId': 'declared', 'position': len(engine.actions),
+              'parents': {'declared': None}, 'branches': {'declared': engine.snapshot()}}
+    parent = tmp_path / 'parent.ressectionlab'
+    save_case(case, parent, artifacts={'surgical_toolbox': record})
+    session = BridgeSession(tmp_path / 'child')
+    try:
+        request(session, 'loadCase', path=str(parent))
+        if inserted:
+            with pytest.raises(ValueError, match='STEPPING_DECLARATION_REFUSED.*WITHDRAW'):
+                surgical(session, 'resumeSavedState', steppingRevision=3, worldClockHz=40, practiceHistory='selected')
+            return
+        child = surgical(session, 'resumeSavedState', steppingRevision=3, worldClockHz=40, practiceHistory='selected')
+        assert child['timeline'][-1]['action'] == {'slot': 'left', 'operation': 'configure', 'steppingRevision': 3}
+        assert child['view']['steppingModelV1']['revision'] == 3 and child['view']['steppingModelV1']['worldClockHz'] == 40
+        with pytest.raises(ValueError, match='SAVED_STATE_LAW_DIFFERS'):
+            other = BridgeSession(tmp_path / 'other')
+            try:
+                request(other, 'loadCase', path=str(parent))
+                surgical(other, 'resumeSavedState', steppingRevision=3, worldClockHz=20, practiceHistory='selected')
+            finally:
+                other.close()
+    finally:
+        session.close()
 
 
 def test_verified_practice_start_can_declare_revision_2(clocked_source):
