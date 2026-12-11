@@ -267,10 +267,10 @@ def test_one_gather_per_substep_repeats_the_per_query_gathers(monkeypatch):
     q = Rotation.from_euler('x', 25., degrees=True).as_quat().tolist()
     axis = flat.axis_of(q)
     runs = {}
-    for reference in (False, True):
+    for reference in ((), (boundary.TICK_GATHER,), (boundary.MEMO,), (boundary.TICK_GATHER, boundary.MEMO)):
         original = reference_paths.use_reference
         monkeypatch.setattr(reference_paths, 'use_reference',
-                            lambda name, ref=reference: (ref and name == boundary.TICK_GATHER) or original(name))
+                            lambda name, ref=reference: name in ref or original(name))
         engine = engine_v3()
         pose, trace = np.array([-8., 60., 84.2]) - .6 * axis, []
         for _ in range(12):
@@ -280,8 +280,46 @@ def test_one_gather_per_substep_repeats_the_per_query_gathers(monkeypatch):
             v4.apply(engine, [], .1, {'amplitude': 1., 'aspiration': .5, 'irrigation': 0.}, position=pose,
                      key='right', quaternion=q)
             trace.append((pose.tolist(), contacts))
-        assert (engine.__dict__.get('_polytope_tick') is None) is reference
         runs[reference] = (trace, json.dumps(rf.state(engine), sort_keys=True))
         monkeypatch.setattr(reference_paths, 'use_reference', original)
-    assert runs[False] == runs[True]
+    assert all(run == runs[()] for run in runs.values())
     assert rf.state(engine)['removedSubSamples'] > 0
+
+
+@pytest.mark.parametrize('tilt, azimuth, offset', [(45., 120., (.13, .07)), (45., 0., (0., 0.)), (60., 120., (.13, .07))])
+def test_tube_advances_from_first_contact_without_stalling(tilt, azimuth, offset):
+    """Anything the drawn tube touches in its stroke is removable: an oblique plunge from above the pia
+    never spends a stride without advancing (these poses stalled for 2-10 strides when only sub-sample
+    centres in the stroke were eligible)."""
+    from scipy.spatial.transform import Rotation
+    engine = engine_v3()
+    q = (Rotation.from_euler('z', azimuth, degrees=True) * Rotation.from_euler('y', tilt, degrees=True)
+         * Rotation.from_quat([1., 0., 0., 0.])).as_quat().tolist()
+    axis = flat.axis_of(q)
+    pose = np.array([-8. + offset[0], 60. + offset[1], 84.2]) - .6 * axis
+    advance = []
+    for _ in range(16):
+        previous = pose
+        pose, _ = flat.contact_limited_pose(engine, previous, previous + .1 * axis, q)
+        advance.append(float((pose - previous) @ axis))
+        v4.apply(engine, [], .1, {'amplitude': 1., 'aspiration': .5, 'irrigation': 0.}, position=pose,
+                 key='right', quaternion=q)
+    # Every stride after an application advances (the first may end at first contact); 1.6 mm requested.
+    assert min(advance[1:]) > 1e-3 and sum(advance) > 1.4
+    rf.check_conservation(engine)
+    boundary.check_front(engine)
+    assert rf.state(engine)['removedSubSamples'] > 300
+
+
+def test_an_identical_capsule_under_the_same_material_returns_the_same_frozen_set():
+    engine = engine_v3()
+    end = plunge(engine, [-8., 60., 84.8], 6)
+    a, b = end - 3. * AXIS, end
+    first = boundary.polytopes(engine, a, b, 1.2)
+    assert boundary.polytopes(engine, a.copy(), b.copy(), 1.2) is first
+    with pytest.raises(ValueError):
+        first.owners[0] = 0                                   # held sets are read-only
+    inner = boundary.polytopes(engine, a, b, .8)              # inside the held capsule: its filtered subset
+    assert set(zip(inner.owners.tolist(), inner.bits.tolist())) <= set(zip(first.owners.tolist(), first.bits.tolist()))
+    plunge(engine, end, 1)                                    # a carve ends every held gather
+    assert boundary.polytopes(engine, a, b, 1.2) is not first

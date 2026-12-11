@@ -527,12 +527,30 @@ def apply(engine, cells, dt, params, *, position=None, active=True, key=None, qu
             from . import surgical_material_boundary as boundary
             nothing = np.empty(0, dtype=np.int64)
             boundary.record_front(engine, sweep, nothing, nothing, sweep.front['depth'])
-        if regions is not None:
-            last = engine.__dict__.get('_removal_field_last')
-            regions['fragmentation'] = set() if last is None else set(np.asarray(last['sources']).tolist())
-            if front_only:
-                regions['fragmentation'] = set(getattr(sweep, 'stroke_owners', ()))
+        fragmentation = engine.__dict__.get('_removal_field_last')
+        fragmentation = set() if fragmentation is None else set(np.asarray(fragmentation['sources']).tolist())
+        if front_only:
+            fragmentation = set(getattr(sweep, 'stroke_owners', ()))
         state['selectivityCapacityMm3'] += float(allocated - carved['carvedExact'])
+        if flat and not carved['budgetLimited']:
+            # pia-clipped-v3: drawn material still in the stroke after the carve and its front is
+            # fragmented with the unused capacity (the removal zone is the drawn material, as contact is).
+            residual = flat_tip.residual_plan(engine, position, quaternion, amplitude, aspiration)
+            if residual is not None:
+                more, allocated, remaining, extra = removal_field.carve(engine, residual, remaining)
+                spent.append(float(allocated))
+                new = sorted(set(new) | set(more))
+                last = engine.__dict__.get('_removal_field_last')
+                if last is not None:
+                    fragmentation |= set(np.asarray(last['sources']).tolist())
+                state['selectivityCapacityMm3'] += float(allocated - extra['carvedExact'])
+                carved = {**carved, 'residualSubSamples': extra['carvedSubSamples'],
+                          'carvedSubSamples': carved['carvedSubSamples'] + extra['carvedSubSamples'],
+                          'carvedMm3': carved['carvedMm3'] + extra['carvedMm3'],
+                          'carvedExact': carved['carvedExact'] + extra['carvedExact'],
+                          'budgetLimited': extra['budgetLimited']}
+        if regions is not None:
+            regions['fragmentation'] = fragmentation
     for cell in (ids if budget > 0. and sweep is None else ()):
         if kinds[cell] in SPARED:
             continue
@@ -734,6 +752,8 @@ def _field_event(sweep, carved):
     if carved is not None:
         event.update(candidateSubSamples=carved['candidateSubSamples'], carvedSubSamples=carved['carvedSubSamples'],
                      carvedMm3=carved['carvedMm3'], budgetLimited=carved['budgetLimited'])
+        if 'residualSubSamples' in carved:
+            event['residualSubSamples'] = carved['residualSubSamples']   # pia-clipped-v3 second pass
     return event
 
 

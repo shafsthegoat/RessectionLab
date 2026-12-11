@@ -660,8 +660,12 @@ def face_gap(engine, position, quaternion):
 
 # --- removal zone ------------------------------------------------------------------
 
-def plan(engine, position, quaternion, amplitude, aspiration):
-    """Eligible sub-samples in the zone ahead of the face, as an rf.Plan, and the spared contacts."""
+def plan(engine, position, quaternion, amplitude, aspiration, *, residual=False):
+    """Eligible sub-samples in the zone ahead of the face, as an rf.Plan, and the spared contacts.
+
+    ``residual`` (pia-clipped-v3 only, after the stroke's carve and front record): the zone is the
+    retained sub-samples whose drawn polytope still meets the stroke solid (``residual_plan``).
+    """
     position = np.asarray(position, dtype=float)
     axis = axis_of(quaternion)
     radius = outer_radius(engine)
@@ -700,13 +704,23 @@ def plan(engine, position, quaternion, amplitude, aspiration):
         outer_front, inner_front = radius + clearance, inner + clearance
         zone = ((r <= outer_front) & (z <= s)) | ((r <= inner_front) & (z <= depth))
         # Fragmentation needs drawn material within the vibrating stroke ahead of the face.
-        polys = boundary.polytopes(engine, position, position + s * axis, radius + 1e-6)
+        # Reach: the stroke solid with the contact tolerance on every side (r and both ends).
+        polys = boundary.polytopes(engine, position, position + s * axis, radius + 2. * CONTACT_EPSILON_MM + 1e-6)
         stopping = polys.take((polys.codes >= 0) | (polys.codes == rf.SPARED_CODE))
         in_stroke = boundary.tube_touch(stopping, position, axis, -CONTACT_EPSILON_MM, s + CONTACT_EPSILON_MM,
                                         0., radius + CONTACT_EPSILON_MM)
         stroke_owners = set(stopping.owners[in_stroke].tolist())
         if not stroke_owners:
             zone[:] = False
+        if residual:
+            # The removal zone is defined on the drawn material, as contact is: after the stroke's
+            # carve and front record, a retained sub-sample whose drawn polytope still meets the
+            # stroke solid (r <= Ro, 0 <= z <= s, the contact tolerance included) is in the zone,
+            # whatever its centre, so the tube is never stopped by material it cannot carve. The
+            # clamp gather (2h >= sqrt(3) h) holds every owner whose polytope can reach the solid.
+            touched = set(zip(stopping.owners[in_stroke].tolist(), stopping.bits[in_stroke].tolist()))
+            zone = np.fromiter(((int(c), int(b)) in touched for c, b in zip(samples.sources, samples.bits)),
+                               dtype=bool, count=len(samples.sources))
     elif open_bore(engine):
         # Revision 3: the rim's stroke (Ri <= r <= Ro, 0 <= z <= s) and the aperture's
         # stroke plus suction draw (r < Ri, 0 <= z <= s + d); the ball must meet it.
@@ -791,6 +805,20 @@ def plan(engine, position, quaternion, amplitude, aspiration):
         sweep.zone['frontClearanceMm'] = [outer_front - radius, inner_front - inner_radius(engine)]
         sweep.stroke_owners = stroke_owners
     return sweep, spared_sources
+
+
+def residual_plan(engine, position, quaternion, amplitude, aspiration):
+    """pia-clipped-v3: the second pass of one application, or None when nothing drawn remains in the stroke.
+
+    After the zone is carved and the front recorded, drawn material that still meets the stroke
+    solid (typically material bounded by the initial pia rather than the front, beside cells
+    the front cannot reach) is fragmented too, so contact and removal agree on the drawn surface.
+    """
+    from . import surgical_material_boundary as boundary
+    if not boundary.polytope_law(engine):
+        return None
+    sweep, _ = plan(engine, position, quaternion, amplitude, aspiration, residual=True)
+    return sweep if sweep.eligible.any() else None
 
 
 # --- contact parts of a slot under any tip revision ------------------------------------

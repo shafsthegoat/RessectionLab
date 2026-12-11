@@ -31,7 +31,8 @@ resident arrays, flood reuse and native ``priority_flood_container``.
 Material lattice of pia-clipped-v3 (surgical_material_boundary, surgical_material_native):
 ``material-polytope-builder`` builds the polytopes in Python from the decoded word lists instead of the native
 builder over the resident typed lattice mirror; ``material-polytope-tick`` gathers them again for every query
-instead of once per substep; ``material-polytope-native`` runs the exact contact tests in Python.
+instead of once per substep; ``material-polytope-memo`` builds an identical capsule's gather again instead of
+reusing the one held for the material token; ``material-polytope-native`` runs the exact contact tests in Python.
 Replay scope of the engine (surgical_engine.replaying): ``state-id-memo`` hashes a committed state at every
 request instead of keeping the id the step computed; ``step-metrics`` computes metrics for every accepted outcome
 of a replay; ``scene-check-scope`` proves the scene metadata at the start and end of every replayed step instead of

@@ -355,9 +355,18 @@ def record_front(engine, sweep, rows, columns, reached):
     taken = np.zeros(value.shape, bool)
     taken[rows, columns] = True
     material = sweep.masks | taken  # material before this carve (carve cleared the taken bits)
-    value = np.where(taken, np.minimum(value, 0), np.where(material, np.maximum(value, 1), value))
+    # v3 takes drawn material outside the swept solid too (the residual pass): a taken sub-sample ends at
+    # or below -1 quantum there, so no zero value sits on a lattice point (a degenerate drawn vertex).
+    floor = -1 if 'innerRadius' in front else 0
+    value = np.where(taken, np.minimum(value, floor), np.where(material, np.maximum(value, 1), value))
     # Rows of owners the tip does not fragment keep their front (they are not carved).
     value[~front['fragmentable']] = 127
+    if 'innerRadius' in front and field['emptied']:
+        # v3: a cell this carve emptied keeps no positive value, also on its bits outside the material
+        # (g <= 0). Otherwise a tetrahedron between a taken bit and such a bit holds a sliver of
+        # {f > 0, g > 0} whose owner (the emptied cell) collides with nothing while the view draws it.
+        gone = np.isin(sweep.sources, np.asarray(field['emptied'], dtype=np.int64))
+        value[gone] = np.minimum(value[gone], -1)
     lowered = np.flatnonzero((value < 127).any(axis=1))
     if not lowered.size:
         return
@@ -874,6 +883,12 @@ class Polytopes:
     def __len__(self):
         return len(self.owners)
 
+    def freeze(self):
+        """Make every array read-only (a memoised set is shared by its callers) and return the set."""
+        for array in (self.owners, self.bits, self.codes, self.vertices, self.counts, self.centres, self.radii):
+            array.flags.writeable = False
+        return self
+
     def take(self, mask):
         index = np.flatnonzero(mask) if np.asarray(mask).dtype == bool else np.asarray(mask, dtype=np.int64)
         return Polytopes(self.owners[index], self.bits[index], self.codes[index], self.vertices[index],
@@ -994,18 +1009,33 @@ def _scoped(engine, a, b, reach):
         found = _inside(scope, a, b, reach)
         if found is not None:
             return found
-    tick = engine.__dict__.get('_polytope_tick')
-    if tick is None or reference_paths.use_reference(TICK_GATHER) or not _same_token(tick[0], _material_token(engine)):
+    memo = engine.__dict__.get('_polytope_gathers')
+    exact, contained = _memo_selected(), not reference_paths.use_reference(TICK_GATHER)
+    if memo is None or not (exact or contained) or not _same_token(memo[0], _material_token(engine)):
         return None
-    return _inside(tick[1:], a, b, reach)
+    if exact:
+        key = _capsule_key(a, b, reach)
+        for entry in memo[1]:
+            if entry[0] == key:
+                return entry[1][3]                       # the same set a direct gather of this capsule returned
+    if contained:
+        # Only a substep's gather (``gather_tick``) serves capsules inside it, with the scope's filter.
+        for entry in memo[1]:
+            found = _inside(entry[1], a, b, reach) if entry[2] else None
+            if found is not None:
+                return found
+    return None
 
 
-# RESECTIONLAB_REFERENCE_PATHS name: gather the polytopes of every query instead of the one gather per substep.
+# RESECTIONLAB_REFERENCE_PATHS names: ``material-polytope-tick`` stops reading a gather for a capsule inside it
+# (one gather per substep); ``material-polytope-memo`` stops returning the gather of an identical capsule.
 TICK_GATHER = 'material-polytope-tick'
+MEMO = 'material-polytope-memo'
+_MEMO_ENTRIES = 8
 
 
 def material_changed(engine):
-    """Writers of the material (carve, front, reconcile, sub-sample removal) end the substep's gather."""
+    """Writers of the material (carve, front, reconcile, sub-sample removal) end every held gather."""
     engine.__dict__['_material_epoch'] = engine.__dict__.get('_material_epoch', 0) + 1
 
 
@@ -1017,27 +1047,56 @@ def _material_token(engine):
     ``material_changed``.
     """
     from . import surgical_tissue_mechanics_v3 as mechanics
+    # The builder selection is part of the token, so a reference build never reads a native one.
     return (engine.state, rf.state(engine), engine.__dict__.get('_material_epoch', 0),
-            engine.occupancy(), mechanics.cut_transport(engine))
+            engine.occupancy(), mechanics.cut_transport(engine), reference_paths.use_reference(POLYTOPE_BUILDER))
 
 
 def _same_token(held, now):
-    """Objects by identity (the held token keeps them alive, so an id is never reused), the epoch by value."""
-    return all(x is y for x, y in zip(held, now) if not isinstance(x, int)) and held[2] == now[2]
+    """Objects by identity (the held token keeps them alive, so an id is never reused); epoch and builder by value."""
+    return (all(held[i] is now[i] for i in (0, 1, 3, 4)) and held[2] == now[2] and held[5] == now[5])
+
+
+def _memo_selected():
+    """Identical capsules share one held set, unless ``material-polytope-memo`` is selected. Selecting
+    the Python builder (``material-polytope-builder``) also builds every query directly: its differential
+    tests compare direct builds of states they edit in place, outside the material writers."""
+    return not (reference_paths.use_reference(MEMO) or reference_paths.use_reference(POLYTOPE_BUILDER))
+
+
+def _capsule_key(a, b, reach):
+    return (np.asarray(a, dtype=float).tobytes(), np.asarray(b, dtype=float).tobytes(), float(reach))
+
+
+def _remember(engine, a, b, reach, polys, contains=False):
+    """Hold a direct gather for the current material token (a few capsules, the oldest dropped first).
+
+    Later queries under the same token read it: an identical capsule gets this very set (memo); when
+    ``contains`` (a substep's gather), a capsule inside it gets the scope's filtered subset (``_inside``),
+    which may hold more polytopes than a direct gather of that capsule. The set is frozen: callers must
+    not mutate it.
+    """
+    if not (_memo_selected() or (contains and not reference_paths.use_reference(TICK_GATHER))):
+        return polys
+    token = _material_token(engine)
+    memo = engine.__dict__.get('_polytope_gathers')
+    if memo is None or not _same_token(memo[0], token):
+        memo = engine.__dict__['_polytope_gathers'] = (token, [])
+    a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+    key = _capsule_key(a, b, reach)
+    memo[1][:] = [entry for entry in memo[1] if entry[0] != key]
+    memo[1].append((key, (a, b, float(reach), polys.freeze()), contains))
+    del memo[1][:-_MEMO_ENTRIES]
+    return polys
 
 
 def gather_tick(engine, a, b, reach):
     """pia-clipped-v3: gather once for one substep (contact stop, swept contacts and the apply pose scope).
 
-    Later queries inside the capsule (a, b, reach) read this set while the material token is unchanged
-    (the same filter as ``polytope_scope``); any material write ends it. Returns the gathered set.
+    The gather is held like any direct gather (``_remember``) and also serves later queries inside the
+    capsule (a, b, reach) while the material token is unchanged. Returns the gathered set.
     """
-    engine.__dict__.pop('_polytope_tick', None)
-    polys = polytopes(engine, a, b, reach)
-    if not reference_paths.use_reference(TICK_GATHER):
-        engine.__dict__['_polytope_tick'] = (_material_token(engine), np.asarray(a, dtype=float),
-                                             np.asarray(b, dtype=float), float(reach), polys)
-    return polys
+    return _remember(engine, a, b, reach, polytopes(engine, a, b, reach), contains=True)
 
 
 def polytopes(engine, a, b, reach, *, sources=None):
@@ -1047,18 +1106,27 @@ def polytopes(engine, a, b, reach, *, sources=None):
     cut-transport owners near it (``gather``'s rule), restricted to ``sources``
     when given. Polytopes are kept per owner (the lattice sample of the
     polytope's tetrahedron with the largest ``min(f, g)``).
+
+    Without ``sources`` a query is answered from a held gather of the same material token when one
+    serves it (``_scoped``), and a direct gather is held for later queries (``_remember``).
     """
+    a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+    if sources is not None:
+        return _gather(engine, a, b, reach, sources)
+    scoped = _scoped(engine, a, b, float(reach))
+    if scoped is not None:
+        return scoped
+    return _remember(engine, a, b, reach, _gather(engine, a, b, reach, None))
+
+
+def _gather(engine, a, b, reach, sources):
+    """A direct gather (``polytopes`` without held sets)."""
     field = rf.state(engine)
     frame = rf._frame(engine, field['declaration']['subSamplesPerAxis'])
     n, count = frame.n, frame.count
     tab = _table(engine, n)
     shape = np.asarray(frame.shape, dtype=np.int64)
     labels = engine.scene.labels.ravel()
-    a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
-    if sources is None:
-        scoped = _scoped(engine, a, b, float(reach))
-        if scoped is not None:
-            return scoped
     if not reference_paths.use_reference(POLYTOPE_BUILDER):
         from . import surgical_material_native as native
         built = native.polytopes(engine, a, b, reach, sources=sources)

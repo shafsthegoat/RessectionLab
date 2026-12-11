@@ -1301,6 +1301,77 @@ Per substep, median of 30, native kernels, same coupon, machine under load (ms; 
 
 Both runs remove the same sub-samples (572 and 610) and advance the same distance.
 
+#### Removal zone on the drawn material under pia-clipped-v3 (December 11)
+
+Under `pia-clipped-v3` the tube collides with the drawn material polytopes
+`{f > 0} ∩ {g > 0}`. A retained sub-sample whose polytope is bounded by the
+initial pia `g` (beside unlabelled cells, where `f` is held at +127) could
+meet the stroke solid while its centre lay outside the centre-based removal
+zone. The tube then stopped on material it could not carve; the hidden app
+showed 38 partial applies without carving at site B.
+
+The rule is now one surface for contact and removal. One application carves
+the centre zone as before and records the front. It then takes a residual
+pass (`surgical_cusa_flat_tip.residual_plan`). Every retained sub-sample whose
+drawn polytope still meets the stroke solid (`tube_touch`, inner radius 0,
+`0 <= z <= s`, contact tolerance on every side) is fragmented with the unused
+capacity of the same application. The aperture draw is unchanged. The event
+reports `residualSubSamples`.
+
+- Conservation stays exact. The residual pass is a second `rf.carve` against
+  the remaining budget and is counted in `carvedSubSamples`, `carvedMm3` and
+  `carvedExact`. `check_conservation` holds on every coupon.
+- Front record: a taken sub-sample now ends at `-1` quantum under v3 (it was
+  `0`). Residual samples lie outside the swept solid, so their uncut distance
+  could be exactly zero. A zero value on a lattice point gave degenerate drawn
+  vertices (no crossing for the acceptance probe). `check_front`
+  (`retained == (phi > 0) & initial`) is unchanged.
+- Emptied cells: under v3, a cell that a carve empties keeps no positive value
+  in its front row, including on bits outside the material (`g <= 0`). Without
+  this, a tetrahedron between a taken bit and such a bit held a sliver of
+  `{f > 0, g > 0}` that the view drew but no polytope carried, because its
+  owner was the emptied cell. On the adjacent coupon this gave 216
+  no-crossing vertices.
+- Clearance: residual removal lies within one polytope (at most √3 h) of the
+  swept solid. The drawn surface and the collision boundary both follow the
+  recorded front, so they still agree.
+
+This is a change inside v3. No recording declares `pia-clipped-v3`; the v1
+and v2 laws and every recorded state id are unchanged.
+
+#### Polytope gathers held per material token
+
+`surgical_material_boundary.polytopes` keeps a small set (8) of gathers for
+the current material token: `(state, field, material epoch, occupancy, cut
+transport, builder flag)`. An identical capsule returns the same frozen
+`Polytopes` object. A capsule inside a held substep gather returns that
+gather's filtered subset, using the same filter as `polytope_scope`. That subset may
+hold more polytopes than a direct gather, which is harmless because every
+consumer runs exact tests. Only a substep's gather (`gather_tick`) serves
+contained capsules; any other held gather serves only an identical capsule.
+Callers must not mutate a returned set (its arrays are read-only). Selecting
+`material-polytope-builder` also builds every query directly. Its tests edit
+the field in place, outside the material writers that advance the epoch.
+
+The reference names are `material-polytope-memo` (no identical-capsule
+reuse) and `material-polytope-tick` (no containing-gather reuse). The
+differential test runs all four combinations and requires equal results.
+
+#### Open: stall beside unlabelled cells (source vacancy, December 11)
+
+The residual pass does not stop the stall at site B on the real case. Ten
+applies carve 9 sub-samples, then the tube stays at advance 0. The cause is
+that unlabelled cells carry `f = +127, g = -127`. Beside them, a taken bit
+(`f <= -1`, `g` up to +127) leaves a drawn sliver of `{f > 0, g > 0}` about
+h/2 thick. Its owner is the taken bit, so no retained sub-sample can remove
+it. The tube stops on drawn material that cannot be carved.
+
+A generated coupon with an unlabelled column inside the cortex reproduces
+this: 23 of 30 strides do not advance. With `f = -127` on unlabelled cells
+(Python builder) it advances 3.0 mm with no stall. Making that the rule
+needs the same change in `material_native.cpp`, in `lattice_fields` and in
+the renderer's surface build.
+
 ### Open defect on the real case (December 10)
 
 In the hidden app on the registered CTRL_1277 state, committed 0.25 mm applies under v3 reach tissue and then
