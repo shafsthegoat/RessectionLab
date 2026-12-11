@@ -22,7 +22,13 @@ reusing the resident results keyed on their exact inputs (surgical_membranes);
 instead of the array path and the resident assembled matrix
 (surgical_mechanics_coupling). ``hex-factor-eager`` hashes the factor key and factors the
 coupled preconditioner before the residual check, as before the deferral
-(surgical_tissue_mechanics_v4).
+(surgical_tissue_mechanics_v4). ``hex-history-rebuild`` rebuilds the patch's node offsets and Prony memory
+from the published ``history`` mapping at every ask instead of once per publication (seeded by the
+publisher); ``hex-publish-rows`` writes the published ``history`` and displacement rows one ``tolist`` per
+row; ``hex-strain-batch-certificate`` measures every moving element (det and SVD) when the strain
+certificate of the whole batch fails instead of certifying element by element (surgical_tissue_mechanics_v4).
+``tube-witness-rebuild`` builds the cut transport and the tube witnesses at every ask instead of once per
+transport, pose, tool and retained material (surgical_passive_contact).
 
 Fluid law revision 4 (surgical_fluid_container): ``fluid-container`` answers container queries cell by cell, joins
 components by union-find, rebuilds every flood on a container change and runs the Python flood instead of the

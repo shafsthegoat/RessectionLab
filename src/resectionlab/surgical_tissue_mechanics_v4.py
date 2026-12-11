@@ -490,6 +490,59 @@ def branch_moduli(model, law):
     return [ratio * model.mu for ratio, _ in law['prony']]
 
 
+_history_memo = None    # run-time memo (mapping, model, data, entries, u, z); lower-case: not fingerprinted
+
+
+def history_cached(state, model, data):
+    """``history`` once per published mapping (read-only arrays).
+
+    The solver replaces the whole mapping at each publication and seeds this memo with exactly what
+    ``history`` would rebuild from it (``_seed_history``); while the mapping, its size, the model and
+    the build data are the same objects the memo holds. Multiple patches rebuild (their mappings are
+    updated in place when tissue changes patch).
+    """
+    global _history_memo
+    from . import reference_paths
+    if reference_paths.use_reference('hex-history-rebuild'):
+        return history(state, model, data)
+    mapping = state['history']
+    memo = _history_memo
+    if (memo is not None and memo[0] is mapping and memo[1] is model and memo[2] is data
+            and memo[3] == len(mapping) and 'multiPatch' not in state):
+        return memo[4], memo[5]
+    u, z = history(state, model, data)
+    u.flags.writeable = False
+    z.flags.writeable = False
+    _history_memo = (mapping, model, data, len(mapping), u, z)
+    return u, z
+
+
+def _forget_history():
+    global _history_memo
+    _history_memo = None
+
+
+def _seed_history(state, model, data, u, z, keep):
+    """After a publication: ``history``'s arrays from the published rows, without the rebuild.
+
+    Rows not kept read as positive zeros, as ``history`` gives them; a piece without an entry
+    inherits one, so pieces (and multiple patches) are left to rebuild.
+    """
+    global _history_memo
+    if 'pieceKeys' in data or 'multiPatch' in state:
+        _history_memo = None
+        return
+    nodes = u.reshape(-1, 3)
+    offsets = np.zeros((model.n, 3))
+    offsets[model.elements[keep]] = nodes[model.elements[keep]]
+    memory = np.zeros_like(z)
+    memory[:, keep] = z[:, keep]
+    offsets = offsets.ravel()
+    offsets.flags.writeable = False
+    memory.flags.writeable = False
+    _history_memo = (state['history'], model, data, len(state['history']), offsets, memory)
+
+
 def history(state, model, data):
     count = len(state['material']['prony'])
     u = np.zeros((model.n, 3))
@@ -2014,6 +2067,7 @@ def persistence_transfer(engine, state, data):
             continue
         entries, _, _ = decayed_record(law, record, now - record['sinceSeconds'])
         state['history'].update(entries)
+        _forget_history()               # the mapping changed in place
         report['entered'] += 1
     for key in report:
         store[key] += report[key]
@@ -2174,16 +2228,15 @@ def _publish_persistent(engine, state, model, data, u, z):
     keep = corner_offsets.any(axis=(1, 2)) | z.any(axis=(0, 2, 3))
     if 'pieceKeys' in data:
         keep |= data['pieceKept']      # a missing piece entry then always means a new piece
-    state['history'] = {data['elementIds'][i]: [corner_offsets[i].tolist(), *[memory[i].tolist() for memory in z]]
-                        for i in np.flatnonzero(keep)}
+    state['history'] = _history_rows(data, corner_offsets, z, keep)
+    _seed_history(state, model, data, u, z, keep)
     deformation = engine.state['deformation']
     owned = deformation.keys() & _box_cell_keys(engine, state)
     if data.get('fragmentCells'):
         owned -= {str(c) for c in data['fragmentCells']}      # detached tissue keeps its frozen place
     for key in owned:
         del deformation[key]
-    for i in np.flatnonzero(source_displacement.any(axis=1)):
-        deformation[str(int(data['cells'][i]))] = source_displacement[i].tolist()
+    _write_displacements(deformation, data, source_displacement)
     state['publishedBox'] = [list(state['originIndex']), list(state['elementCounts'])]
     return source_displacement
 
@@ -2247,6 +2300,18 @@ def crossing_rows(engine, data, old_cells, new_cells, rows=None):
     return bad
 
 
+def _certified_elements(defect, lo, hi, strain):
+    """Per element (axis 0 of ``defect``), ``v3._certifies_local_strain`` of that element's Gauss points."""
+    if defect.dtype != np.float64 or not all(math.isfinite(value) for value in (lo, hi, strain)):
+        return np.zeros(len(defect), bool)
+    with np.errstate(over='ignore', invalid='ignore', under='ignore'):
+        norm_squared = np.einsum('egij,egij->eg', defect, defect).max(axis=1, initial=0.)
+    certified = (norm_squared >= 0.) & (norm_squared < .25 ** 2)
+    radius = np.sqrt(np.where(certified, norm_squared, 0.)) * (1. + v3._CERTIFICATE_ROUNDING) + v3._CERTIFICATE_ROUNDING
+    margin = v3._CERTIFICATE_GUARD_MARGIN
+    return certified & (radius + margin < strain) & (lo + margin < (1. - radius) ** 3) & ((1. + radius) ** 3 < hi - margin)
+
+
 def limit_violations(law, model, u, stopped_nodes):
     """(nodes over the displacement bound, elements outside strain/volume bounds) among moving nodes."""
     nodes = u.reshape(-1, 3)
@@ -2254,9 +2319,24 @@ def limit_violations(law, model, u, stopped_nodes):
     elements = np.zeros(len(model.elements), bool)
     moving = ~stopped_nodes[model.elements].all(axis=1)
     if moving.any():
+        from . import reference_paths
         defect = np.einsum('eai,gaj->egij', nodes[model.elements[moving]], model.ref['gauss'])
         lo, hi = law['volumeRatioBounds']
-        if not v3._certifies_local_strain(defect, float(lo), float(hi), float(law['maximumCorotatedStrain'])):
+        lo, hi, strain = float(lo), float(hi), float(law['maximumCorotatedStrain'])
+        if v3._certifies_local_strain(defect, lo, hi, strain):
+            pass
+        elif not reference_paths.use_reference('hex-strain-batch-certificate'):
+            # The same certificate element by element: a certified element passes every check, so
+            # only the others are measured (det and SVD act on each matrix of a stack alone).
+            open_rows = np.flatnonzero(~_certified_elements(defect, lo, hi, strain))
+            if len(open_rows):
+                gradient = np.eye(3) + defect[open_rows]
+                determinant = np.linalg.det(gradient)
+                stretch = np.linalg.svd(gradient, compute_uv=False)
+                bad = (((determinant < lo) | (determinant > hi)).any(axis=1)
+                       | (np.abs(stretch - 1.) > strain).any(axis=(1, 2)))
+                elements[np.flatnonzero(moving)[open_rows[bad]]] = True
+        else:
             gradient = np.eye(3) + defect
             determinant = np.linalg.det(gradient)
             stretch = np.linalg.svd(gradient, compute_uv=False)
@@ -2294,14 +2374,39 @@ def _responsible_hand(engine, active_hand, contact_hands):
     return sorted(contact_hands)[0] if contact_hands else None
 
 
+def _history_rows(data, corner_offsets, z, keep):
+    """The published ``history`` mapping: kept rows, in row order (one ``tolist`` per array)."""
+    from . import reference_paths
+    rows = np.flatnonzero(keep)
+    if reference_paths.use_reference('hex-publish-rows'):
+        return {data['elementIds'][i]: [corner_offsets[i].tolist(), *[memory[i].tolist() for memory in z]]
+                for i in rows}
+    ids = data['elementIds']
+    corners = corner_offsets[rows].tolist()
+    memories = [memory[rows].tolist() for memory in z]
+    return {ids[i]: [corner, *branch] for i, corner, *branch in zip(rows, corners, *memories, strict=True)}
+
+
+def _write_displacements(deformation, data, source_displacement):
+    """Moved source cells into the displacement ledger, in row order (one ``tolist``)."""
+    from . import reference_paths
+    rows = np.flatnonzero(source_displacement.any(axis=1))
+    if reference_paths.use_reference('hex-publish-rows'):
+        for i in rows:
+            deformation[str(int(data['cells'][i]))] = source_displacement[i].tolist()
+        return
+    cells = np.asarray(data['cells'])[rows].tolist()
+    deformation.update(zip(map(str, cells), source_displacement[rows].tolist(), strict=True))
+
+
 def _publish(engine, state, model, data, u, z, previous_box):
     corner_offsets = u.reshape(-1, 3)[model.elements]
     source_displacement = data['interpolation'] @ u.reshape(-1, 3)
     keep = corner_offsets.any(axis=(1, 2)) | z.any(axis=(0, 2, 3))
     if 'pieceKeys' in data:
         keep |= data['pieceKept']      # a missing piece entry then always means a new piece
-    state['history'] = {data['elementIds'][i]: [corner_offsets[i].tolist(), *[memory[i].tolist() for memory in z]]
-                        for i in np.flatnonzero(keep)}
+    state['history'] = _history_rows(data, corner_offsets, z, keep)
+    _seed_history(state, model, data, u, z, keep)
     deformation = engine.state['deformation']
     shape = engine.scene.shape
     boxes = [box for box in (previous_box, [state['originIndex'], state['elementCounts']]) if box is not None]
@@ -2317,8 +2422,7 @@ def _publish(engine, state, model, data, u, z, previous_box):
             owned &= ~np.isin(keys, np.fromiter(data['fragmentCells'], np.int64))
         for key in keys[owned]:
             del deformation[str(int(key))]
-    for i in np.flatnonzero(source_displacement.any(axis=1)):
-        deformation[str(int(data['cells'][i]))] = source_displacement[i].tolist()
+    _write_displacements(deformation, data, source_displacement)
     state['publishedBox'] = [list(state['originIndex']), list(state['elementCounts'])]
     return source_displacement
 
@@ -2809,7 +2913,7 @@ def _tick(engine, dt, *, active_hand=None, moved=None, arranged=False, primary=T
             if not hold['cells'] and hand not in engine.state.get(suction.PROPERTY, {}).get('holds', {}):
                 del engine.state['holds'][hand]
     law = state['material']
-    old, z = history(state, model, data)
+    old, z = history_cached(state, model, data)
     n3 = 3 * model.n
     tick_report = {'sourceCells': len(rows), 'retainedElements': len(model.elements),
                    'supportedNodes': int((data['robinMuArea'] > 0).sum()),
@@ -2938,8 +3042,6 @@ def _tick(engine, dt, *, active_hand=None, moved=None, arranged=False, primary=T
                                       {'dormantElements': state['persistence']['dormantElements']})
     else:
         source_displacement = _publish(engine, state, model, data, u, memory, previous_box)
-    if 'tubeContactRevision' in state['declaration']:
-        passive.seed_offsets(state, model, data, u)
     seam.commit(engine, host, blocks, ties, solution, n3,
                 np.concatenate([np.repeat(stopped_nodes, 3), aux_fixed]))
     rotations = model.rotations(u)

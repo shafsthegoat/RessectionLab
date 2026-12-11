@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import json
+
 import numpy as np
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation, Slerp
@@ -588,10 +590,37 @@ def tube_witnesses(engine, slot, model, data, transport, position=None, quaterni
     """Witnesses of the tube's capsules in retained tissue of the patch, or (None, reason).
 
     ``origin``: the pose ``{'position', 'quaternion'}`` the motion starts from (wall crossing of the
-    open bore, ``_cylinder_depth``)."""
-    from . import surgical_cusa_flat_tip as flat_tip
+    open bore, ``_cylinder_depth``). A pure function of the transport, the pose, the tool and the
+    retained material: repeated asks within one publication (admission, refusals, post-solve
+    report, shaft recheck, the next tick's constraints) are answered once (read-only arrays).
+    """
+    global _witness_memo
+    position, quaternion, _ = _tube_pose(slot, position, quaternion)
+    geometry = _tube_geometry(engine, slot, position, quaternion)
+    if geometry[1] is None or not geometry[1][4]:
+        origin = None       # the start pose matters only for the open bore (wall crossing)
+    from . import reference_paths
+    if reference_paths.use_reference('tube-witness-rebuild'):
+        return _tube_witnesses(engine, slot, model, data, transport, position, quaternion, origin, geometry)
+    key = _witness_key(engine, slot, position, quaternion, origin)
+    if _witness_memo is None or _witness_memo[0] is not transport:
+        _witness_memo = (transport, {})
+    entries = _witness_memo[1]
+    if key not in entries:
+        if len(entries) > 16:
+            entries.clear()
+        result = _tube_witnesses(engine, slot, model, data, transport, position, quaternion, origin, geometry)
+        for group in (result[0], (result[0] or {}).get('opposite')):
+            for value in (group or {}).values():
+                if isinstance(value, np.ndarray):
+                    value.flags.writeable = False
+        entries[key] = result
+    return entries[key]
+
+
+def _tube_witnesses(engine, slot, model, data, transport, position, quaternion, origin, geometry):
     position, quaternion, axis = _tube_pose(slot, position, quaternion)
-    parts, cylinder = _tube_geometry(engine, slot, position, quaternion)
+    parts, cylinder = geometry
     cells = _tube_cells(engine, data, parts, transport.motion_bound_mm, cylinder)
     if not cells:
         return None, 'clear'
@@ -638,50 +667,42 @@ def tube_witnesses(engine, slot, model, data, transport, position=None, quaterni
             'deepestMm': float(depth[inside].max()), 'limitMm': float(radius_of[deepest] - step)}, 'contact'
 
 
-_offsets_memo = None    # run-time memo (history mapping, model, data, entries, offsets); lower-case: not fingerprinted
-
-
 def _patch_offsets(state, model, data):
-    """The patch's node offsets as ``history`` rebuilds them, once per published history.
-
-    ``history`` loops over every element in Python; the tube law asks for the same offsets at the
-    admission, at the moving hand's refusals and at the shaft recheck. The solver replaces the whole
-    mapping each tick (a new object), so the memo holds while the mapping object, its size, the
-    model and the build data are the same objects. Values are exactly ``history``'s.
-    """
-    global _offsets_memo
+    """The patch's node offsets as ``history`` rebuilds them (``history_cached``: once per publication)."""
     from . import surgical_tissue_mechanics_v4 as revision4
-    mapping = state['history']
-    memo = _offsets_memo
-    if (memo is not None and memo[0] is mapping and memo[1] is model and memo[2] is data
-            and memo[3] == len(mapping) and 'multiPatch' not in state):
-        return memo[4]
-    offsets, _ = revision4.history(state, model, data)
-    offsets.flags.writeable = False
-    _offsets_memo = (mapping, model, data, len(mapping), offsets)
-    return offsets
+    return revision4.history_cached(state, model, data)[0]
 
 
-def seed_offsets(state, model, data, solution):
-    """After a publication, the offsets ``history`` would rebuild are the solved node offsets.
-
-    Not for pieces (a piece without an entry inherits one) or multiple patches: those rebuild.
-    """
-    global _offsets_memo
-    if 'pieceKeys' in data or 'multiPatch' in state:
-        return
-    offsets = np.zeros((model.n, 3))
-    retained = np.asarray(solution, float).reshape(-1, 3)
-    offsets[model.elements] = retained[model.elements]
-    offsets = offsets.ravel()
-    offsets.flags.writeable = False
-    _offsets_memo = (state['history'], model, data, len(state['history']), offsets)
+_transport_memo = None    # run-time memo (offsets, model, data, shift, transport); lower-case: not fingerprinted
+_witness_memo = None      # run-time memo (transport, {key: witnesses}); lower-case: not fingerprinted
 
 
 def _tube_transport(engine, model, data, offsets):
+    """The cut transport of the patch for ``offsets`` (one per offsets array, model, data and shift)."""
+    global _transport_memo
     from .surgical_brain_shift import active_map
     from .surgical_tissue_mechanics_v3 import CutBoundaryTransport
-    return CutBoundaryTransport(engine.scene, model, data, np.asarray(offsets, float).reshape(-1, 3), active_map(engine))
+    from . import reference_paths
+    shift = active_map(engine)
+    memo = _transport_memo
+    if not reference_paths.use_reference('tube-witness-rebuild') and memo is not None and memo[0] is offsets and memo[1] is model and memo[2] is data and memo[3] is shift:
+        return memo[4]
+    transport = CutBoundaryTransport(engine.scene, model, data, np.asarray(offsets, float).reshape(-1, 3), shift)
+    _transport_memo = (offsets, model, data, shift, transport)
+    return transport
+
+
+def _witness_key(engine, slot, position, quaternion, origin):
+    """Everything besides the transport that the witnesses read: the pose, the tool, the retained material."""
+    from . import surgical_removal_field as rf
+    field = rf.state(engine)
+    material = (None if field is None else (field['removedSubSamples'], len(field['cells'])), len(engine.state['removed']))
+    holds = tuple((key, tuple(hold['cells'])) for key, hold in sorted(engine.state['holds'].items()))
+    pose = (tuple(float(x) for x in position), tuple(float(x) for x in quaternion))
+    start = None if origin is None else (tuple(float(x) for x in origin['position']),
+                                         tuple(float(x) for x in origin['quaternion']))
+    return (slot['instrument'], bool(slot['active']), bool(slot['inserted']),
+            json.dumps(slot.get('parameters', {}), sort_keys=True), pose, start, material, holds)
 
 
 def _tube_rows(model, data, witness, size):
@@ -862,11 +883,13 @@ def tube_post_solve(engine, model, data, solution, status):
     material further into the tube (the near-field share, other loads, recovery). The report
     states it, and whether the resting tolerance (a numerical tolerance) is in use.
     """
+    from . import surgical_tissue_mechanics_v4 as revision4
     out = {}
     hands = [hand for hand, row in status.items() if row.get('status') == 'tube-supported']
     if not hands:
         return out
-    transport = _tube_transport(engine, model, data, np.asarray(solution, float))
+    # The publication has seeded history_cached with exactly these offsets (the solved nodes).
+    transport = _tube_transport(engine, model, data, _patch_offsets(engine.state[revision4.FIELD], model, data))
     for hand in hands:
         witness, _ = tube_witnesses(engine, engine.state['slots'][hand], model, data, transport)
         if witness is None:

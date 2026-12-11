@@ -758,7 +758,7 @@ def _history(state, model, data):
     """Transfer by stable source element and its corners after support changes."""
     if state['declaration']['revision'] == 4:
         from . import surgical_tissue_mechanics_v4 as revision4
-        u, _ = revision4.history(state, model, data)
+        u, _ = revision4.history_cached(state, model, data)   # once per publication (read-only)
         return u, None
     u = np.zeros((model.n, 3))
     z = np.zeros((len(model.elements), 8, 3))

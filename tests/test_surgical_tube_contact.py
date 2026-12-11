@@ -237,15 +237,20 @@ def test_end_to_end_through_the_admission_hunk(monkeypatch):
 
 
 def test_offsets_memo_is_exactly_history_and_keeps_state_ids(monkeypatch):
+    from resectionlab import reference_paths
     engine, _ = episode(monkeypatch)
     ids = [r['stateId'] for r in _run(engine, [wait(.5)] * 3)]
     state = engine.state[hex4.FIELD]
     model, data = hex4.build(engine)
-    memo = passive._patch_offsets(state, model, data)
-    assert np.array_equal(memo, hex4.history(state, model, data)[0])
-    # The same episode with every offset rebuilt by ``history`` (the path before the memo).
-    monkeypatch.setattr(passive, '_patch_offsets', lambda state, model, data: hex4.history(state, model, data)[0])
-    monkeypatch.setattr(passive, 'seed_offsets', lambda *args: None)
+    u, z = hex4.history_cached(state, model, data)          # seeded by the publication
+    rebuilt = hex4.history(state, model, data)
+    assert np.array_equal(u, rebuilt[0]) and np.array_equal(z, rebuilt[1])
+    assert np.array_equal(np.signbit(u), np.signbit(rebuilt[0]))
+    assert np.array_equal(passive._patch_offsets(state, model, data), rebuilt[0])
+    # The same episode on every replaced path: history rebuilt at each ask, publication row by row,
+    # batch strain certificate, transport and witnesses rebuilt at each ask.
+    names = {'hex-history-rebuild', 'hex-publish-rows', 'hex-strain-batch-certificate', 'tube-witness-rebuild'}
+    monkeypatch.setattr(reference_paths, 'use_reference', lambda name: name in names)
     plain, _ = episode(monkeypatch)
     assert [r['stateId'] for r in _run(plain, [wait(.5)] * 3)] == ids
 

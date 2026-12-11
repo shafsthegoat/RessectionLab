@@ -834,6 +834,22 @@ Reusing the previous tick's response while the witness support is unchanged woul
 errors up to 5–7 % (a declared approximation, not shipped). Warm-starting the response solve saves
 about 10 % of its iterations and changes iterates (a candidate `hex8SolverRevision`, not shipped).
 
+Measured on generated scenes with the tube in contact, milliseconds per tick over 10 ticks, before and after
+these paths (2,768 state ids logged over 20 test files are equal between the new and the replaced paths):
+
+| Stage | 104 elements (the real head's patch size) | 764 retained elements of a 2,197-element box |
+| --- | --- | --- |
+| Whole one-tick step | 37.9 → 26.3 | 152 → 116 |
+| Hex8 tick | 18.3 → 13.6 | 116 → 87 |
+| Two solves (unchanged work) | 6.2 → 5.8 | 73 → 67 |
+| Strain limit check | 1.9 → 0.5 | 13.6 → 3.1 |
+| Publish | 1.4 → 0.9 | 7.2 → 3.0 |
+| `history` | 1.3 → 0.05 | 8.5 → 0.36 |
+| Tube constraints and shaft recheck | 8.0 → 2.9 | 14.6 → 5.5 |
+
+On the recorded CTRL_1277 site the tube never came into contact (0 of 156 steps), so these costs were not
+measured on the real head; its Hex8 tick is 13.3 ms without and about 18 ms with the tube law declared.
+
 These are consistency checks of the declared laws on generated scenes, not tissue validation.
 
 ### Cut-boundary transport revision 1
