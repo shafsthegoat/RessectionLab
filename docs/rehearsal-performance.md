@@ -3048,6 +3048,49 @@ The runs and their analyzer are local evidence under `testcases/outputs/` (see t
 - Sidecar memory: physical footprint and resident size are both sampled (`/usr/bin/footprint`, 1 s). Footprint
   went from 732 to 1,177 MiB, resident size from 504 to 662 MiB; neither correlates with any counter (r <= 0.63).
 
+#### Incremental cavity surface and the state stream in the app (December 11)
+
+- The app now hands `onStream` to the surgical API (`App.tsx`, `types.ts`), so live loops request `stateStream`
+  and FIELD states arrive as binary frames (12 of 12 loops; decode 0.3 / 1 ms per frame). After the session the
+  harness (`--stream-parity`) compares the stream-merged held view with a full JSON reply of the same state, field
+  by field (canonical JSON, SHA-256): no field differs.
+- `MaterialBandBuilder` (`materialBoundarySurface.ts`) is the incremental band build. It caches each cell's
+  lattice samples by the cell's exact inputs: a row cell by its row, a shell cell by the cell (rest pia only).
+  It keeps the band box's fields and the ascending list of crossing cubes. An edit rewrites the changed cells
+  and the cells whose shell status changed, then recomputes the opening extension and the three blur passes over
+  the region they reach. A changed box refills everything from the cache; a changed quantum or law starts over.
+  Phase (b) visits only the held crossing cubes and phase (a) only the held in-box pial vertices and triangles,
+  in the reference's order. The pial clip, weld and compaction run whole. `buildMaterialBand` stays the reference
+  (the same bytes as before the change on every recorded request).
+- Proof of identity:
+  - Unit test on generated scenes under v1, v2 and v3, with and without vessel cells. A moving, growing carve, a
+    box that grows and shrinks, dropped rows and an empty batch are compared byte for byte against the reference
+    after every batch.
+  - Every recorded request of a real 60 s cut (14 under v1 and 13 under v3), replayed through both builds by a local bench script: no mismatch.
+  - Matched stills of the same held state under both builds.
+- Worker protocol: one job in flight. The job carries edits against the rows the worker holds. A result whose band
+  is older than the target is drawn and the newest is sent as edits against it.
+  `localStorage['rl.materialBandBuild'] = 'reference'` restores the old protocol (whole reference builds, stale
+  results dropped) for A/B checks.
+- With the box unchanged, the cavity clip texture rewrites only the texels whose value changed.
+- The harness reports the cavity surface actually drawn: the GPU fence of the frame that drew the first applied
+  band built from the state or a later one. Stale surface is reported per frame alongside it.
+
+The same 60 s cut at 1440 × 900 under the practice configuration, before (whole builds, stale results dropped) and
+after (incremental, one job in flight, cavity texels reused):
+
+| Measure | Before | After |
+| --- | --- | --- |
+| Worker build, p50 / p95 | 1006 / 1114 ms | 86 / 166 ms |
+| FIELD received to cavity surface drawn, p50 / p95 / max | 1218 / 2249 / 2249 ms | 227 / 391 / 472 ms |
+| Frames showing a stale surface for over 100 ms | 908 | 103 |
+| Main-thread apply, p50 / p95 | 26.6 / 42.3 ms | 15.2 / 21.5 ms |
+| Frames per second | 65.6 | 64.4 |
+| Builds applied / discarded | 12 / 1 | 28 / 0 |
+
+The p95 response gate of 100 ms is not met: the pial clip, weld and compaction still run whole on every build, and
+under `pia-clipped-v3` the wall stage takes about 98 ms with the smoothed normals.
+
 #### The persistent episode loop of stepping revision 3 (December 11)
 
 Code: `src/resectionlab/surgical_episode_loop.py`, and `SurgicalEngine.tick_uncommitted` / `commit_ticks`.

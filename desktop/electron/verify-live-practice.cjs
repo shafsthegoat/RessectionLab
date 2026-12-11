@@ -112,7 +112,20 @@ const configuration = option('--configuration') ?? 'current';
 const scenarioLib = require('./live-scenario.cjs');
 const profileGesture = option('--profile-gesture') ?? 'cut-a';
 const planUntil = option('--plan-until');   // stop the scenario after this segment (a short profiling session)
+const bandAb = argv.includes('--band-ab');           // matched reference/incremental band stills after the session
+const recordBand = argv.includes('--record-band');   // write the material band's worker inputs (band-record.json)
+const streamParity = argv.includes('--stream-parity'); // compare the stream-merged view with a full JSON reply
+const bandBuild = option('--band-build');            // reference | incremental: the material band build of the session
+// An explicit committed cut at site B after approach-b (a fixed number of 0.25 mm applies along the shaft from the
+// approach pose), then close-ups at fixed world targets on that line, the same for every law (implies stills there).
+const siteBCut = argv.includes('--site-b-cut');
+const siteBApplies = Number(option('--site-b-applies') ?? 33);
+// The close-up targets sit where this many applies would reach, so a run with fewer applies keeps the same poses.
+const siteBTargetApplies = Number(option('--site-b-target-applies') ?? siteBApplies);
+// Extra rim-close stills that hide the band wall, or every source surface but the band wall (which mesh draws what).
+const siteBDebug = argv.includes('--site-b-debug');
 assert(!loopMode || stepping !== 'legacy', 'The live loop needs stepping revision 2');
+assert(bandBuild === undefined || ['reference', 'incremental'].includes(bandBuild), 'Use --band-build reference or incremental');
 assert(holdMs === null || (Number.isFinite(holdMs) && holdMs >= 200 && holdMs <= 7500), 'Use --hold-ms between 200 and 7500');
 assert(['legacy', 'r2-20', 'r2-40'].includes(stepping), 'Choose --stepping legacy, r2-20 or r2-40');
 assert(!removalField || stepping !== 'legacy', 'The removal field needs stepping revision 2');
@@ -1187,6 +1200,48 @@ app.on('browser-window-created', (_, win) => {
         sc.captures.push([began, await rendererNow()]);
         await aim(sc.workCamera);
       };
+      // Close-up through the renderer's own camera: moved along `dir` to `distance` from `target` (the microscope field
+      // is clamped near 10 mm, so the field follows the distance and the fov). `hide`: 'instruments' takes every mesh of
+      // an instrument (an `instrument:` group and all its descendants, so neither draws nor casts a shadow) off layer 0;
+      // 'named' only the meshes whose own name starts with `instrument:` (unnamed handpiece parts stay and cast).
+      const closeStill = async (name, target, dir, distance, hide) => {
+        const began = await rendererNow();
+        await js(`(()=>{const r=globalThis.rlFrozenRenderer,c=r.camera,t=${JSON.stringify(target)},d=${JSON.stringify(dir)},hide=${JSON.stringify(hide)};
+          window.__stillHidden=[];const tool=o=>{for(let p=o;p;p=p.parent)if(/^instrument:/.test(p.name))return true;return false;};
+          // hide: 'instruments' (by ancestry), 'named' (instrument:* meshes), or 'mesh:REGEX' (instruments and meshes whose name matches).
+          const pick=hide&&hide.startsWith('mesh:')?new RegExp(hide.slice(5)):null;
+          if(hide)r.scene.traverse(o=>{if(o.isMesh&&o.layers.isEnabled(0)&&(hide==='named'?/^instrument:/.test(o.name):pick?(tool(o)||pick.test(o.name)):tool(o))){o.layers.disable(0);window.__stillHidden.push(o);}});
+          const n=Math.hypot(...d);r.controls.target.set(...t);c.position.set(t[0]+d[0]/n*${distance},t[1]+d[1]/n*${distance},t[2]+d[2]/n*${distance});
+          c.lookAt(...t);c.updateMatrixWorld(true);r.controls.dispatchEvent({type:'change'});r.requestRender();})()`);
+        await paintFrames(); await delay(400); await paintFrames();
+        // Frame cost at this pose: GPU time (timer query) and CPU submission of 40 forced frames, and the lamp's shadow box.
+        const cost = await js(`new Promise(done=>{const r=globalThis.rlFrozenRenderer,gpu=[],cpu=[],canvas=r.renderer.domElement;
+          const g=e=>{if(Number.isFinite(e.detail?.milliseconds))gpu.push(e.detail.milliseconds);},f=e=>{if(Number.isFinite(e.detail?.cpuMs))cpu.push(e.detail.cpuMs);};
+          canvas.addEventListener('anatomy-gpu-time',g);canvas.addEventListener('anatomy-frame',f);let n=0;
+          const q=(v,p)=>{const s=[...v].sort((a,b)=>a-b);return s.length?Math.round(1000*s[Math.min(s.length-1,Math.floor(p*s.length))])/1000:null;};
+          const tick=()=>{if(n++<40){r.requestRender();requestAnimationFrame(tick);return;}
+            setTimeout(()=>{canvas.removeEventListener('anatomy-gpu-time',g);canvas.removeEventListener('anatomy-frame',f);
+              const cam=r.operativeLight?.shadow?.camera;
+              done({frames:n-1,gpuMs:{n:gpu.length,median:q(gpu,.5),p95:q(gpu,.95)},cpuMs:{n:cpu.length,median:q(cpu,.5),p95:q(cpu,.95)},
+                shadow:cam?{extent:cam.right,far:cam.far,mapSize:r.operativeLight.shadow.mapSize.x,radius:r.operativeLight.shadow.radius,
+                  texelMm:2*cam.right/r.operativeLight.shadow.mapSize.x,fit:r.shadowFit??null}:null});},500);};
+          requestAnimationFrame(tick);})`).catch(e => ({error: String(e)}));
+        const pane = await js(`document.querySelector('[data-accepted-tools]').getBoundingClientRect().toJSON()`);
+        fs.mkdirSync(path.join(output, 'frames'), {recursive: true});
+        const crop = {x: Math.ceil(pane.x), y: Math.ceil(pane.y), width: Math.floor(pane.width), height: Math.floor(pane.height)};
+        const row = await operativeCapture(`scenario-${name}.png`, crop);
+        row.view = await js(`(()=>{const r=globalThis.rlFrozenRenderer,c=r.camera,field=2*${distance}*Math.tan(c.fov*Math.PI/360);
+          const casting=[];r.scene.traverse(o=>{if(o.isMesh&&o.castShadow&&o.layers.isEnabled(0)){let p=o;while(p&&!/^instrument:/.test(p.name))p=p.parent;if(p)casting.push(o.name||'(unnamed in '+p.name+')');}});
+          for(const o of window.__stillHidden??[])o.layers.enable(0);const hidden=(window.__stillHidden??[]).length;window.__stillHidden=[];r.requestRender();
+          return {position:c.position.toArray(),target:${JSON.stringify(target)},fov:c.fov,verticalFieldMm:field,hide:${JSON.stringify(hide)},hidden,
+            instrumentShadowCasters:casting,shadowMap:r.renderer?.shadowMap?{enabled:r.renderer.shadowMap.enabled,type:r.renderer.shadowMap.type}:null};})()`);
+        row.drawnWalls = await js(`(()=>{const r=globalThis.rlFrozenRenderer;const out=[];r.scene.traverse(o=>{if(o.isMesh&&/cavity-wall|pial-patch/.test(o.name))
+          out.push({name:o.name,visible:o.visible,materialBoundary:!!o.userData.materialBoundary,vertices:o.geometry?.attributes?.position?.count??0});});return out;})()`);
+        row.cost = cost;
+        sc.stills.push({name, ...row});
+        sc.captures.push([began, await rendererNow()]);
+      };
+      const paintFrames = () => js('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
       // --- start: what the shown state carries, before any setup.
       const start = {targets: await targetsNow(), tools: await tools()};
       sc.start = start;
@@ -1282,6 +1337,40 @@ app.on('browser-window-created', (_, win) => {
             row.result = (await approach(slot, derived[segment.site]))?.status;
             if (refused({status: row.result})) row.skipped = 'approach refused: ' + sc.commits.at(-1)?.reason;
             if (segment.name === 'approach-b') await takeStill('cusa-tip', derived.siteB.position, 12);
+            if (segment.name === 'approach-b' && siteBCut && !row.skipped) {
+              // Explicit committed applies along the shaft from the approach pose: the same count under every law, so the
+              // tool line, and the targets on it, are the same world points; where the material starts differs by law.
+              const axisB = scenarioLib.shaft(derived.siteB.quaternion), origin = (await tools())[slot]?.position ?? derived.siteB.position;
+              await cusaSettings(false);
+              if (!(await handState(slot))?.active) await commit('activate', 'Activate tool', () => setNumber('Action duration', .1), {physical: false});
+              sc.siteBCut = {axis: axisB, origin, applies: siteBApplies, rows: []};
+              for (let k = 1; k <= siteBApplies; k++) {
+                const at = origin.map((v, i) => v + axisB[i] * .25 * k), mark = receipts.length;
+                const done = await commit('apply', 'Apply tool', async () => {
+                  for (const [i, axisName] of ['R', 'A', 'S'].entries()) await setNumber('Tool position ' + axisName, at[i]);
+                  await setNumber('Action duration', .5);
+                });
+                const receipt = receipts.slice(mark).find(r => r.command === 'step');
+                sc.siteBCut.rows.push({k, status: done.status, reason: done.reason ?? null,
+                  removalFieldRows: (receipt?.removalFieldRows ?? 0) + (receipt?.carved ?? []).reduce((x, y) => x + y, 0),
+                  reached: (await tools())[slot]?.position ?? null});
+                if (done.status === 'rejected' || done.status === 'unavailable') break;
+              }
+              sc.siteBCut.firstCarve = sc.siteBCut.rows.find(r => r.removalFieldRows > 0)?.k ?? null;
+              const f = axisB, back = f.map(v => -v), side = [f[1], -f[0], 0], m = Math.hypot(...side) || 1;
+              const oblique = back.map((v, i) => v + .7 * side[i] / m), steep = back.map((v, i) => v + .35 * side[i] / m);
+              const on = depth => origin.map((v, i) => v + f[i] * depth);
+              // Targets: the wall 1.25 mm above the deepest apply, the rim 2.75 mm above it.
+              const wall = on(.25 * (siteBTargetApplies - 5)), rim = on(.25 * (siteBTargetApplies - 11));
+              sc.siteBCut.targets = {wall, rim};
+              for (const [label, target, dir, distance, hide] of [
+                ['rim-close', rim, steep, 24, 'instruments'], ['wall-oblique', wall, oblique, 48, 'instruments'],
+                ['down', wall, back, 48, 'instruments'], ['down-named-hidden', wall, back, 48, 'named'],
+                ...(siteBDebug ? [['rim-close-no-wall', rim, steep, 24, 'mesh:^source-cavity-wall$'], ['rim-close-no-patch', rim, steep, 24, 'mesh:pial-patch'],
+                  ['rim-close-wall-only', rim, steep, 24, 'mesh:^source-(surface|vessels)'], ['wall-oblique-wall-only', wall, oblique, 48, 'mesh:^source-(surface|vessels)']] : [])])
+                await closeStill('site-b-' + label, target, dir, distance, hide).catch(e => console.log('still', e));
+              if ((await handState(slot))?.active) await commit('deactivate', 'Deactivate tool', () => setNumber('Action duration', .1), {physical: false});
+            }
           } else if (segment.kind === 'cut' || segment.kind === 'sweep') {
             if (!(await handState(slot))?.inserted) { row.skipped = 'the instrument is not in the field'; continue; }
             await hand(slot); await jogMode(); await cusaSettings(!!segment.irrigate);
@@ -1436,10 +1525,62 @@ app.on('browser-window-created', (_, win) => {
         persist();
         for (const line of scenarioLib.gateText(sc.gates)) console.log('scenario gate', line);
         for (const r of sc.required) console.log('scenario required', r.exercised ? 'EXERCISED    ' : 'NOT EXERCISED', r.id, '-', r.evidence ?? r.reason);
+        await scenarioVerification(sc);
+        persist();
+      }
+    };
+    // After the measured session: matched stills of the cavity under the reference (full) and the incremental band
+    // build of the same held state at both window sizes (--band-ab), the recorded band inputs (--record-band), and
+    // the stream-merged view against a full JSON reply of the same state (--stream-parity, last: it may reset the
+    // sidecar's delta base).
+    const scenarioVerification = async sc => {
+      sc.bandBuild = bandBuild ?? 'incremental';
+      if (bandAb) {
+        sc.bandAb = [];
+        for (const [w, h] of [[1440, 900], [1050, 720]]) {
+          win.setContentSize(w, h); await until(`innerWidth===${w} && innerHeight===${h}`);
+          await js('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
+          for (const mode of ['reference', 'incremental']) {
+            await js(`localStorage.setItem('rl.materialBandBuild',${q(mode)});window.__rlBandRebuilt=null;
+              document.addEventListener('rl-material-band-rebuilt',e=>{window.__rlBandRebuilt=e.detail;},{once:true});
+              document.dispatchEvent(new CustomEvent('rl-rebuild-material-band'));null`);
+            await until(`!!window.__rlBandRebuilt && document.querySelector('[data-accepted-tools]')?.dataset.deferredPending!=='1'`, 120000);
+            const pane = await js(`document.querySelector('[data-accepted-tools]').getBoundingClientRect().toJSON()`);
+            await send('dispatchMouseEvent', {type: 'mouseMoved', x: 5, y: h - 5});
+            await js('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
+            await delay(500);
+            const crop = {x: Math.ceil(pane.x), y: Math.ceil(pane.y), width: Math.floor(pane.width), height: Math.floor(pane.height)};
+            const png = (await wc.capturePage(crop, {stayHidden: true, stayAwake: true})).toPNG();
+            const file = `band-${mode}-${w}x${h}.png`;
+            fs.writeFileSync(path.join(output, file), png);
+            sc.bandAb.push({mode, size: [w, h], file, sha256: createHash('sha256').update(png).digest('hex'),
+              stateId: (await snapshot()).stateId, band: await js('window.__rlBandRebuilt')});
+          }
+        }
+        await js(`localStorage.removeItem('rl.materialBandBuild');null`);
+        win.setContentSize(width, height); await until(`innerWidth===${width} && innerHeight===${height}`);
+      }
+      if (recordBand) {
+        const text = await js(`(()=>{const r=window.__rlMaterialBandRecord;if(!r)return null;
+          const b64=a=>{const u=new Uint8Array(a.buffer,a.byteOffset,a.byteLength);let s='';for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));return btoa(s);};
+          const i=r.init,key=row=>JSON.stringify(row);let held=new Map();
+          const requests=r.requests.map(q=>{const next=new Map(q.rows.map(row=>[row[0],key(row)]));
+            const set=q.rows.filter(row=>held.get(row[0])!==next.get(row[0])),drop=[...held.keys()].filter(c=>!next.has(c));held=next;
+            return {digest:q.digest,quantumMm:q.quantumMm,law:q.law,stateId:q.stateId,at:q.at,rows:q.rows.length,set,drop};});
+          return JSON.stringify({schema:'resectionlab.material-band-record.v1',init:{...i,labels:b64(i.labels),
+            pial:i.pial&&{positions:b64(i.pial.positions),normals:b64(i.pial.normals),triangles:b64(i.pial.triangles)}},requests});})()`);
+        if (text) fs.writeFileSync(path.join(output, 'band-record.json'), text);
+        sc.bandRecord = text ? {file: 'band-record.json', bytes: text.length} : {missing: 'no band was created after the recording flag was set'};
+      }
+      if (streamParity) {
+        sc.streamParity = await js(`new Promise(resolve=>{document.addEventListener('rl-stream-parity-result',e=>resolve(e.detail),{once:true});
+          document.dispatchEvent(new CustomEvent('rl-stream-parity'));})`);
+        const differing = Object.entries(sc.streamParity.fields ?? {}).filter(([, f]) => !f.equal).map(([name]) => name);
+        console.log('stream parity', sc.streamParity.status, sc.streamParity.heldStateId, 'differing fields:', differing.join(', ') || 'none');
       }
     };
     try {
-      if (wallProbe || (scenario && stills)) await js("document.documentElement.dataset.frozenState='live-wall-probe';null");
+      if (wallProbe || (scenario && (stills || siteBCut))) await js("document.documentElement.dataset.frozenState='live-wall-probe';null");
       wc.setBackgroundThrottling(false); wc.debugger.attach('1.3');
       await wc.debugger.sendCommand('Emulation.setFocusEmulationEnabled', {enabled: true});
       if (await js('window.devicePixelRatio') !== 1) {
@@ -1449,6 +1590,9 @@ app.on('browser-window-created', (_, win) => {
       win.setContentSize(width, height); await until(`innerWidth===${width} && innerHeight===${height}`);
       assert(!win.isVisible());
       await js(`(${installPerformanceEvidence.toString()})()`);
+      if (recordBand) await js(`localStorage.setItem('rl.materialBandRecord','on');null`);
+      if (bandBuild === 'reference') await js(`localStorage.setItem('rl.materialBandBuild','reference');null`);
+      else await js(`localStorage.removeItem('rl.materialBandBuild');null`);
       await js('window.practicePerformance.active=true');
       await js(`(${liveRender.installLiveRenderTrace.toString()})()`);
       // Renderer side of each reply that took part in the live view delta: IPC receipt, merge, hand-over to the view.

@@ -33,7 +33,7 @@ type LiveLoopRun = {id:string;seq:number;caseHash:string;source:ViewerVolume;gen
   signal?:AbortSignal;released:boolean;finished:boolean;streamFailed:boolean;fencedQuantum?:number;gripCells?:number[];
   awaiting:{view:SurgicalView;token:string;quantum:number}|null;
   // Binary state stream (surgical-state-stream.ts): the FIELD decoder and the accepted poses by quantum.
-  fields?:FieldStreamDecoder;poses?:Map<number,AcceptedPose>};
+  fields?:FieldStreamDecoder;poses?:Map<number,AcceptedPose>;decodeMs?:number};
 const liveDetail=(name:string,detail:Record<string,unknown>)=>{if(typeof document!=='undefined')document.dispatchEvent(new CustomEvent(name,{detail}));};
 
 export function validateMapping(regions:SurgicalRegion[]):string|null {
@@ -41,6 +41,25 @@ export function validateMapping(regions:SurgicalRegion[]):string|null {
   if(new Set(regions.map(r=>r.id)).size!==regions.length||new Set(regions.map(r=>r.name)).size!==regions.length)return 'Region IDs and names must be unique.';
   if(regions.some(r=>!Number.isInteger(r.id)||r.id<1||r.id>65535||!r.name||!r.material||typeof r.target!=='boolean'))return 'Each region needs a positive ID, name, material, and target choice.';
   return null;
+}
+
+/** Canonical JSON (object keys sorted; typed arrays as plain arrays) for comparing two views field by field. */
+export function canonicalJson(value:unknown):string {
+  if(ArrayBuffer.isView(value)&&!(value instanceof DataView))return canonicalJson(Array.from(value as unknown as ArrayLike<number>));
+  if(Array.isArray(value))return '['+value.map(v=>v===undefined?'null':canonicalJson(v)).join(',')+']';
+  if(value&&typeof value==='object')return '{'+Object.keys(value).filter(k=>(value as Record<string,unknown>)[k]!==undefined).sort()
+    .map(k=>JSON.stringify(k)+':'+canonicalJson((value as Record<string,unknown>)[k])).join(',')+'}';
+  return JSON.stringify(value)??'null';
+}
+/** Per top-level field of two views: equal or not, with the SHA-256 of each canonical form. */
+export async function viewFieldDigests(a:Record<string,unknown>,b:Record<string,unknown>){
+  const sha=async(text:string)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))),x=>x.toString(16).padStart(2,'0')).join('');
+  const out:Record<string,{equal:boolean;held:string|null;json:string|null}>={};
+  for(const name of [...new Set([...Object.keys(a),...Object.keys(b)])].sort()){
+    const ha=name in a?await sha(canonicalJson(a[name])):null,hb=name in b?await sha(canonicalJson(b[name])):null;
+    out[name]={equal:ha===hb,held:ha,json:hb};
+  }
+  return out;
 }
 
 export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|null,enabled:boolean,initialArchivePreview=false,recordingOnly=false){
@@ -103,6 +122,24 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   useEffect(()=>{stopPlayback();if(live.current)stopLive(live.current,'Source changed');retiredLiveView.current=null;replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();viewDeltas.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setLivePose(null);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
   useEffect(()=>()=>{stopPlayback();if(live.current)stopLive(live.current,'Practice closed');fullCaseComputation.current.pause();generation.current++;requestQueue.current?.invalidate();},[]);
   useEffect(()=>{if(!enabled&&live.current)stopLive(live.current,'Practice closed');},[enabled]);
+  // Hidden verification of the binary state stream (harness only, after its session): the held view, merged from
+  // stream FIELD frames, against a full JSON reply of the same committed state, field by field. A full reply may
+  // replace the sidecar's delta base, so the next live request answers in full; nothing else changes.
+  useEffect(()=>{
+    if(typeof document==='undefined')return;
+    const check=async()=>{
+      const c=current.current,held=backendResult.current?.view,api=c.api;
+      const answer=(detail:Record<string,unknown>)=>document.dispatchEvent(new CustomEvent('rl-stream-parity-result',{detail}));
+      if(!held||!c.source||!api?.surgicalRehearsal||busy.current){answer({status:'unavailable'});return;}
+      const full=await api.surgicalRehearsal({caseHash:c.source.caseHash,command:'inspect',viewBase:'',practiceHistory:'selected'});
+      if(!full){answer({status:'unavailable'});return;}
+      answer({status:full.view.stateId===held.stateId?'compared':'different-state',heldStateId:held.stateId,jsonStateId:full.view.stateId,
+        fields:await viewFieldDigests(held as unknown as Record<string,unknown>,full.view as unknown as Record<string,unknown>)});
+    };
+    const listener=()=>{void check().catch(cause=>document.dispatchEvent(new CustomEvent('rl-stream-parity-result',{detail:{status:'failed',error:String(cause)}})));};
+    document.addEventListener('rl-stream-parity',listener);
+    return ()=>document.removeEventListener('rl-stream-parity',listener);
+  },[]);
   function acceptedFullCaseState(allowPreview=false){
     const c=current.current;
     return c.enabled&&!!c.source&&acceptedResponseSource.current===c.source&&responseSource.current===c.source&&!!c.result&&
@@ -346,6 +383,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     if(frame.kind!=='field')return;
     const receivedAt=performance.now();
     const {header,reply,arrays}=run.fields.decode(frame);
+    run.decodeMs=performance.now()-receivedAt;
     const pose=run.poses!.get(frame.quantum);
     // The same checked path as a JSON live state (liveState, view-delta merge, viewer admission, acknowledgement).
     receiveLive(run,{id:run.id,event:'live',live:{schema:LIVE_STREAM_SCHEMA_CHECK,loopId:run.id,quantum:frame.quantum,inputSeq:frame.inputSeq,
@@ -395,7 +433,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       ...(releasedCells?{releasedCells,releasedDeformationMm:releasedCells.map(cell=>next.view.deformation?.[String(cell)]??null)}:{})};
     liveDetail('surgical-view-delta',{command:'liveLoop',loopId:run.id,stateId:next.view.stateId,quantum:state.quantum,inputSeq:state.inputSeq,
       startEpochMs:state.startEpochMs,committedEpochMs:state.committedEpochMs??null,skippedBefore:state.skippedBefore,buildMs:state.buildMs,lagS:state.lagS,status:state.status,
-      operation:state.operation??null,stop:state.stop??null,reason:next.outcome?.reason??null,...(grip?{grip}:{}),delta:!!change,changed:change?.changed.length??null,changedFields:change?.changed??null,receivedAt,mergeMs:mergedAt-receivedAt,
+      operation:state.operation??null,stop:state.stop??null,reason:next.outcome?.reason??null,...(grip?{grip}:{}),delta:!!change,changed:change?.changed.length??null,changedFields:change?.changed??null,receivedAt,mergeMs:mergedAt-receivedAt,...(arrays?{decodeMs:run.decodeMs??null}:{}),
       handedAt:performance.now()});
     // STATE-STREAM.md R6: the merged accepted field state goes to the viewer as a document event before any React
     // state change; React renders the panels for it in a yielding transition.

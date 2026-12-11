@@ -1518,10 +1518,15 @@ that no retained sub-sample owned. In the hidden app at 1440 x 900 and 1050 x 72
 applies in a row with no partial and advances 2.5 mm under v3. The transported vessel coupon agrees at p99
 0.001 mm (it was 0.069 mm).
 
-The integrated practice configuration still declares `pia-clipped-v1`. The stills of that capture show flat
-plates and box-like shards drawn beside unlabelled cells under both laws: the renderer's band build treats
-unlabelled cells differently from the engine, so the drawn surface does not yet show the engine's v3 surface and
-the cut rim cannot be judged. The switch waits for the renderer to reproduce the engine's lattice for those cells
-and for matched fixed-pose stills. A lateral move that brings the tube's outer wall onto a corridor wall stops with nothing to carve; under v3
+The integrated practice configuration still declares `pia-clipped-v1`. The renderer now draws the engine's
+own v3 fields (its wall equals the engine's to 7e-6 mm on the exported fixtures), and the stills at fixed
+poses show what the engine holds at site B: after the cut, a flat plate of carve wall where the cavity
+breaks into unlabelled cells that lie inside the pia (an unlabelled cell is a step of the field, so the
+material ends in flat faces at voxel resolution that never meet the pia), and, before any cut, a block of
+31 cortex and assumed-dura cells partly outside the drawn registered pia. Both are contactable material
+of the engine, not drawing faults, and neither is acceptable as a surface. The switch to v3 waits for a
+smooth boundary of material towards unlabelled space and for a rule covering the edge of the registered
+pia; see the [viewer guide](../desktop/src/viewer/README.md#material-band-under-pia-clipped-v3-the-lamp-shadow-and-wall-normals-december-11).
+A lateral move that brings the tube's outer wall onto a corridor wall stops with nothing to carve; under v3
 it now reports `TUBE_SIDE_CONTACT` instead of an aspiration in progress.
 

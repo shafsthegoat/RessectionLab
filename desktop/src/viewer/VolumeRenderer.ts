@@ -2,6 +2,7 @@ import {CachedSequentialWorker, CachedSurfaceWorker, surfaceCacheEnabled} from '
 import type {SurgicalView} from '../surgical-types';
 import {cusaContactModel,SELECTIVE_CUSA_SCHEMA} from '../cusa-research';
 import {effectsOutsideExposure,sourceCenter} from './exposureAnatomy';
+import {fitOperativeShadow,type ShadowFit,type Vec3} from './operativeShadow';
 import {generatedTissueFinish} from './generatedTissueFinish';
 import {displayRemovalCells,maskCells,SCAN_SHADED_KINDS,scanTissueWindow} from './scanRemoval';
 import {MicroscopeOpticsPass,openingFromCells} from './microscopeOptics';
@@ -437,6 +438,8 @@ export class VolumeRenderer {
   private posePacket:{loopId:string;quantum:number;stateId:string;slots:SurgicalView['slots']}|null=null;
   private readonly onAcceptedPose=(event:Event)=>this.acceptPosePacket((event as CustomEvent).detail);
   private readonly onLiveEnd=()=>{this.posePacket=null;};
+  /** Hidden A/B check of the material band build (verify-live-practice --band-ab): rebuild the held band. */
+  private readonly onRebuildBand=()=>{if(this.sourceScene?.rebuildMaterialBand())this.requestRender();};
   acceptPosePacket(packet:{loopId:string;quantum:number;stateId:string;caseHash?:string;sceneId?:string;
     slots:Record<string,{instrument?:string;position:number[];quaternion:number[];active?:boolean;inserted?:boolean}>}|null|undefined){
     const interaction=this.surgicalInteraction,installed=interaction?.view;
@@ -732,6 +735,7 @@ export class VolumeRenderer {
     panes.anatomy.addEventListener('operative-live-activity',this.onLiveActivity);
     document.addEventListener('surgical-accepted-pose',this.onAcceptedPose);
     document.addEventListener('surgical-live-end',this.onLiveEnd);
+    document.addEventListener('rl-rebuild-material-band',this.onRebuildBand);
     this.observer.observe(container);
     Object.values(panes).forEach((pane) => this.observer.observe(pane));
     this.worker = sourceSurfaceWorker();
@@ -1571,10 +1575,11 @@ export class VolumeRenderer {
       this.operativeLight.shadow.mapSize.set(1024,1024);this.operativeLight.shadow.bias=-.0002;this.operativeLight.shadow.normalBias=.04;
       this.scene.add(this.operativeLight,this.operativeLight.target);
     }
-    if(this.renderer?.shadowMap){this.renderer.shadowMap.enabled=!!surgeon;this.renderer.shadowMap.type=THREE.PCFSoftShadowMap;}
+    // Hardware depth comparison with linear filtering, sampled on a rotated disc of `shadow.radius` texels.
+    if(this.renderer?.shadowMap){this.renderer.shadowMap.enabled=!!surgeon;this.renderer.shadowMap.type=THREE.PCFShadowMap;}
     if(this.operativeLight){
       this.operativeLight.castShadow=!!surgeon;
-      if(surgeon){const c=this.operativeLight.shadow.camera,extent=Math.max(12,surgeon.fieldMm*.7);c.left=-extent;c.right=extent;c.top=extent;c.bottom=-extent;c.near=.1;c.far=surgeon.workingDistanceMm+160;c.updateProjectionMatrix();}
+      this.operativeLight.shadow.radius=2;
     }
     if(this.operativeLight){this.operativeLight.intensity=surgeon?surgeon.light:0;this.updateOperativeLight();}
     if(this.panes?.anatomy)this.panes.anatomy.dataset.operativeView=surgeon?'surgeon':'external';
@@ -1743,6 +1748,25 @@ export class VolumeRenderer {
       this.operativeLight.position.addScaledVector(right,(this.workspaceSettings.microscope?.fieldMm??26)*.05);
     }
     this.operativeLight.target.position.copy(this.controls.target);
+  }
+
+  /** The lamp's shadow box follows the view: the visible receivers inside the craniotomy window, to the cavity's depth. */
+  shadowFit?:ShadowFit;
+  private fitOperativeShadowCamera(){
+    const light=this.operativeLight;
+    if(!light||!light.castShadow||this.workspaceSettings?.operativeView!=='surgeon')return;
+    const view=this.surgicalInteraction?.preview??this.surgicalInteraction?.view;
+    const field=this.sourceScene?.cavity.field;let corners:Vec3[]|null=null;
+    if(field&&this.sourceScene){
+      const m=this.sourceScene.group.matrixWorld,p=new THREE.Vector3();corners=[];
+      for(let k=0;k<8;k++){p.set(...[0,1,2].map(a=>field.origin[a]+((k>>a)&1)*(field.size[a]-1)*field.step) as [number,number,number]).applyMatrix4(m);corners.push(p.toArray() as Vec3);}
+    }
+    const fit=fitOperativeShadow({camera:{position:this.camera.position.toArray() as Vec3,target:this.controls.target.toArray() as Vec3,fovDeg:this.camera.fov,aspect:this.camera.aspect},
+      light:light.position.toArray() as Vec3,opening:this.microscopeOpening(view)??null,cavityCorners:corners,mapSize:light.shadow.mapSize.x});
+    const c=light.shadow.camera;
+    if(c.right===fit.extent&&c.far===fit.far)return;
+    c.left=-fit.extent;c.right=fit.extent;c.top=fit.extent;c.bottom=-fit.extent;c.near=fit.near;c.far=fit.far;c.updateProjectionMatrix();
+    this.shadowFit=fit;
   }
 
   private microscopeTissueView(){
@@ -3555,6 +3579,8 @@ export class VolumeRenderer {
     const programCountBefore=this.renderer.info.programs?.length??null,installStart=performance.now();
     if(this.modelStage?.ready)this.commitModelStage(this.modelStage);
     const installMs=performance.now()-installStart;
+    // After the stage commit: the cavity box the shadow covers is the one drawn in this frame.
+    this.fitOperativeShadowCamera();
     const surgicalAnimationActive=this.advanceSurgicalAnimation(performance.now());
     // Capture before any synchronous telemetry listener can replace the view.
     const publication=this.pendingSurgicalPublication,renderedView=this.surgicalInteraction?.preview??this.surgicalInteraction?.view??null;
@@ -3768,6 +3794,7 @@ export class VolumeRenderer {
     this.panes.anatomy.removeEventListener('operative-live-activity',this.onLiveActivity);
     document.removeEventListener('surgical-accepted-pose',this.onAcceptedPose);
     document.removeEventListener('surgical-live-end',this.onLiveEnd);
+    document.removeEventListener('rl-rebuild-material-band',this.onRebuildBand);
     this.observer.disconnect();
     this.worker.terminate();
     this.modelWorker?.terminate();this.modelWorker=null;

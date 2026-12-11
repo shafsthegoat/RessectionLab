@@ -238,7 +238,7 @@ test('a declared removal field is the row after the stepping law and needs revis
 });
 
 // Integrated configuration (generated scene: identity affine, 1 mm cells; no patient anatomy).
-import {cellToRas, integratedNextAction, integratedOrder, integratedRemovalField, integratedSetupIssue, integratedStatus,
+import {cellToRas, integratedCentreUnknown, integratedNextAction, integratedOrder, integratedPatchCentre, integratedRemovalField, integratedSetupIssue, integratedStatus,
   integratedVesselPaths, practiceFieldTargets, practiceSolverReading, practiceStartRequest, rasToIndex} from '../src/practice-input.ts';
 const identity = [[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
 const integratedView = (extra = {}) => ({stateId:'s0', scene:{sceneId:'generated', affine:identity, shape:[40,40,40], resolutionMm:[1,1,1], regions:[{id:1,name:'generated target',material:'tumor',target:true,color:'#f00'}]},
@@ -305,8 +305,38 @@ test('desktop preconditions: withdrawn instruments, stepping revision 2, a vesse
     cutBoundaryRevision:1,frazierContactRevision:1,passiveContactRevision:1}}}};
   const ready = integratedView({...tissue, cusaPassiveContactModel:{revision:1}, vesselLumenV1:{segments:[]},
     cusaV4:{removalFieldV1:{revision:2,declaration:{...integratedRemovalField}}}});
-  assert.deepEqual(integratedNextAction(ready, [], 'right', [0,0,0]), {item:'embeddedVessels',
-    issue:'No uncut vessel lumen path of this case crosses the tissue patch; embedded vessels cannot be declared.'});
+  // No uncut lumen within reach of the patch centre: embedded vessels are not applicable there, counted complete, and
+  // the sequence goes on to membranes at the same centre (the work site is never moved to find a vessel).
+  const vessels = integratedStatus(ready, []).items.find(i => i.item === 'embeddedVessels');
+  assert.deepEqual(vessels, {item:'embeddedVessels', state:'not-applicable', evidence:null, detail:'nearest lumen none in this case; reach 12 mm'});
+  assert.deepEqual(integratedNextAction(ready, [], 'right', null).action.membranes, {revision:1, arachnoid:{centerRasMm:[20,20,20], radiusMm:6}});
+  const far = integratedView({...tissue, vesselLumenV1:{segments:[{id:'far',pointsRasMm:[[0,0,0],[2,2,2]],cut:null}]}});
+  assert.match(integratedStatus(far, []).items.find(i => i.item === 'embeddedVessels').detail, /^nearest lumen 31\.2 mm; reach 12 mm$/);
+  const done = integratedView({...tissue, cusaPassiveContactModel:{revision:1}, vesselLumenV1:{segments:[]}, fluidLawModelV1:{revision:4},
+    cusaV4:{removalFieldV1:{revision:2,declaration:{...integratedRemovalField}}}});
+  assert(integratedStatus(done, [configureRow({membranes:{revision:1}})]).complete, 'not applicable counts as complete');
+  // Patch centre: the declared centre, else a landmark passed in, else null (UNKNOWN). Never the dura flap's centroid,
+  // never a tool pose.
+  const open = integratedView({physics:{}, operativeExposureV1:{bodies:{dura:{cells:[(10*40+10)*40+10,(12*40+10)*40+10]}}}});
+  assert.equal(integratedPatchCentre(open), null, 'the flap centroid is not a centre');
+  assert.deepEqual(integratedPatchCentre(open, [1,2,3]), [1,2,3]);
+  assert.deepEqual(integratedPatchCentre(ready, [1,2,3]), [20,20,20], 'a declared centre wins');
+  // With the centre UNKNOWN the removal field and the fluid law are still declared, nothing from Hex8 onward.
+  let unknown = integratedView({physics:{}, slots:{left:{inserted:false,active:false},right:{inserted:true,active:false}}});
+  assert.equal(integratedStatus(unknown, []).patchCentre, null);
+  assert.equal(integratedStatus(unknown, []).items.find(i => i.item === 'embeddedVessels').state, 'absent', 'no centre, no not-applicable');
+  const sent = [];
+  for (let i = 0; i < 6; i++) {
+    const next = integratedNextAction(unknown, [], 'right', null);
+    if (!next || 'issue' in next) { sent.push(next); break; }
+    sent.push(next.item);
+    if (next.action.removalField) unknown = {...unknown, cusaV4:{removalFieldV1:{revision:2, declaration:{...next.action.removalField}}}};
+    if (next.action.fluidLawRevision) unknown = {...unknown, fluidLawModelV1:{revision:4}};
+    assert(!next.action.tissueMechanics && !next.action.membranes && !next.action.embeddedVessels && !next.action.cusaPassiveContactRevision);
+  }
+  assert.deepEqual(sent, ['removalField2', 'fluidLaw4', {item:'tissueMechanics4', issue:integratedCentreUnknown}]);
+  assert(!integratedStatus(unknown, []).complete);
+  // A tool pose is never used: the slot's pose plays no part (the inserted right tool above changed nothing).
   assert.deepEqual(integratedVesselPaths(integratedView(), [20,20,20]), ['near']);
   assert.deepEqual(integratedVesselPaths(integratedView(), [20,20,20], .5, 0), [], 'the patch reach bounds the search');
   const short = integratedView({vesselLumenV1:{segments:[{id:'stub',pointsRasMm:[[20,20,20],[20.4,20,20]],cut:null},

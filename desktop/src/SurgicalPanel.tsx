@@ -1,5 +1,5 @@
 import {PracticeControls} from './PracticeControls';
-import {cusaPassiveConfigureAction,cutBoundarySetupIssue,fluidLawOption,integratedLabels,integratedNextAction,integratedSetupIssue,integratedStatus,localTissueConfigureAction,practiceConfigurations,practiceFieldTargets,practiceSolverReading,practiceStartIssue,practiceStartRequest,removalFieldOption,steppingChoices,supportsPassiveBluntContact} from './practice-input';
+import {cusaPassiveConfigureAction,cutBoundarySetupIssue,fluidLawOption,integratedCentreUnknown,integratedLabels,integratedNextAction,integratedSetupIssue,integratedStatus,localTissueConfigureAction,practiceConfigurations,practiceFieldTargets,practiceSolverReading,practiceStartIssue,practiceStartRequest,removalFieldOption,steppingChoices,supportsPassiveBluntContact} from './practice-input';
 import type {IntegratedItem,PracticeConfiguration,PracticeFluidLaw,SteppingChoice} from './practice-input';
 import {SelectedPlanResult} from './SelectedPlanResult';
 import {SurgicalMovieExport} from './SurgicalMovieExport';
@@ -191,7 +191,9 @@ function IntegratedSetup({c,disabled,open}:{c:SurgicalController;disabled:boolea
     const s=step.current;
     if(!running||!view||!r||s.busy||c.pending||(s.awaiting!==null&&view.stateId!==s.awaiting))return;
     s.awaiting=null;
-    const next=integratedNextAction(view,(r.timeline??r.view.history).slice(0,r.position),c.slot,c.pose.position);
+    // The patch centre comes by rule (declared patch, landmark, dural opening), never from the tool pose; the desktop has no
+    // landmark until the bridge publishes the engine's centre, so none is passed.
+    const next=integratedNextAction(view,(r.timeline??r.view.history).slice(0,r.position),c.slot,null);
     if(!next){setRunning(false);return;}
     const stop=(reason:string)=>{setRefusal({item:next.item,reason});setRunning(false);};
     if('issue' in next){stop(next.issue);return;}
@@ -211,10 +213,11 @@ function IntegratedSetup({c,disabled,open}:{c:SurgicalController;disabled:boolea
     data-integrated-status={JSON.stringify(status)} data-integrated-running={running?'on':'off'}
     data-integrated-refusal={refusal?JSON.stringify(refusal):''}>
     <summary>Integrated configuration · {status.complete?'active':'not active'}</summary>
-    <ul className="surgical-note">{status.items.map(row=><li key={row.item}>{integratedLabels[row.item]} · {row.state==='active'?(row.evidence==='receipt'?'declared (accepted configure receipt)':'active in state'):row.state==='different'?`state carries ${row.detail}`:'not declared'}</li>)}
+    <ul className="surgical-note">{status.items.map(row=><li key={row.item}>{integratedLabels[row.item]} · {row.state==='active'?(row.evidence==='receipt'?'declared (accepted configure receipt)':'active in state'):row.state==='different'?`state carries ${row.detail}`:row.state==='not-applicable'?`not applicable at this site (${row.detail})`:'not declared'}</li>)}
       <li>Injury ledger and vessel bleeding · scene properties · {status.sceneProperties.injuryLedger?'injury ledger present':'no injury ledger in this view'}, {status.sceneProperties.vesselBleeding?'bleeding present':'no bleeding record in this view'}</li></ul>
     {refusal&&<p role="alert" className="surgical-warning">Refused · {integratedLabels[refusal.item]} · {refusal.reason}. Later items were not declared.</p>}
     {!status.complete&&issue&&<p className="surgical-note">{issue}</p>}
+    {!status.complete&&!status.patchCentre&&<p className="surgical-note">{integratedCentreUnknown}</p>}
     {!status.complete&&<button type="button" disabled={disabled||running||!!issue}
       onClick={()=>{setRefusal(null);step.current={awaiting:null,busy:false};setRunning(true);}}>{running?'Declaring…':'Declare integrated configuration'}</button>}
   </details>;

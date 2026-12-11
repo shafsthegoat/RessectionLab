@@ -878,6 +878,51 @@ diagnostic overlays. In the microscope, **Layers** and **Source extent** fold th
 layer keys and the source locator into two chips; a picked layer's inspection
 stays outside the fold.
 
+### Material band under pia-clipped-v3, the lamp shadow and wall normals (December 11)
+
+Under `pia-clipped-v3` the engine collides with exactly the drawn set `{phi_uncut > 0} ∩ {phi_pia > 0}`, linear
+on the six-tetrahedron split (`surgical_material_boundary._cell_values`). The band lattice now takes those values
+instead of its display rules (`cellRule` in `materialBoundarySurface.ts`):
+
+- An unlabelled cell (label 0, source vacancy) carries `-clamp` for both fields. Before, its pia came from the
+  source pial depth, which is positive inside a vacancy, and its uncut term was `+clamp`. The band therefore drew
+  plates of material beside the vacancy that the engine neither held nor collided with.
+- A labelled row carries its own pia row (`+clamp` where none is stored) and its uncut row (`+clamp` where none),
+  with no clip above the pia and no opening extension.
+- A row counts as removed whole (`-clamp`) only when it retains nothing, has no uncut row and has a sub-sample
+  inside the pia. The engine's mask is clipped by the pia, so an exterior row also retains nothing; it is present.
+- The wall keeps the engine's strict clip `phi_pia > 0`. Like `march_tetrahedra`, it skips cubes with no corner
+  inside the pia. Faces on `{phi_uncut = phi_pia = 0}`, where material meets an unlabelled cell, belong to neither
+  of the engine's surfaces, and the band does not draw them.
+- The pial patch shows where the cut opened the pia. For that clip only, unlabelled cells read as uncut, so the
+  registered pia stays drawn across source vacancy, as under v1 and v2. Otherwise it is hidden and capped flat at
+  cell faces (2,225 hidden pial triangles and 54 flat caps on the site-B band, against 137 and 2 with the clip).
+- v1 and v2 keep their bytes. `unlabelledClamp` in the band input applies the engine's unlabelled values
+  (`phi_pia = -clamp`, `phi_uncut = +clamp`) under v1 too. It is off by default and is the owner's decision.
+
+Checks:
+
+- `materialBoundarySurface.test.mjs` has a generated vacancy column beside a carve, with exterior rows. It checks
+  the lattice against the engine rule sample by sample. It checks the drawn wall against a port of
+  `march_tetrahedra`, surface to surface both ways, within 0.05 mm. It checks that no wall triangle lies on
+  `phi_pia = 0`. The incremental builder is checked byte-for-byte against the reference under v1, v2 and v3, with
+  the vacancy.
+- A local fixture check reproduces lattice values exported from the engine (a vacancy coupon and real-head site B) exactly. The wall
+  surfaces agree within 7e-6 mm.
+- The harness option `--site-b-cut` makes a fixed number of 0.25 mm applies at site B and captures close-ups at
+  fixed world targets on the tool line: the rim, an oblique wall view and two views down the cut. Every instrument
+  mesh is hidden from layer 0, including the unnamed handpiece parts. Those otherwise cast the operative light's
+  shadow: a 1024² PCF map over at least 24 mm, which gives a stepped edge at close range.
+
+**What the shelf and the block are.** A read-only headless probe replays the hidden run's IPC steps and reads the engine's own fields (`lattice_fields`, `march_tetrahedra`, `polytopes`) at the two drawn pieces.
+
+- The block (31 cells: 19 cortex, 8 "Dura (assumed)", 4 unlabelled) is there before any cut. The engine holds uncut material there (phi_uncut +0.5 mm, phi_pia up to +0.5 mm), connected through retained material to the main body. 29% of it lies outside the drawn registered pial mesh, by up to 1.6 voxels. The engine's own wall passes there and its polytopes would stop a tool. The renderer draws it correctly; the fault is upstream (labels or phi_pia outside the drawn pia).
+- The shelf appears only after the cut (absent in the zero-apply stills at the same poses). It is the engine's carve wall where the cortex borders source vacancies: 15 of its 33 cells are unlabelled inside the drawn pia. Under v3 an unlabelled cell carries phi_pia = -clamp, so the wall ends halfway to the vacancy, not at the pia. It therefore has no weld to the pial patch and reads as floating over the hole in the patch. The engine holds contactable material there, connected to the main body and wholly inside the drawn pia. The drawn wall equals the engine's wall to 7e-6 mm.
+
+**Lamp shadow fitted to the field.** The operative lamp's orthographic shadow box now follows the view each frame (`viewer/operativeShadow.ts`). It covers the visible receivers at the depth of the drawn cavity box, bounded by the craniotomy window, which comes from the bone flap's cells, plus margins for the lamp tilt and the filter. Lighting is unchanged: the same lamp position, direction, map size (1024²) and hardware-comparison PCF with five taps, now at a radius of 2 texels. On the anatomy the texel shrinks from 33 µm (box half-width 16.8 mm) to 4.5–9.6 µm. At 1440 × 900 that is from about 7–14 px to about 2 px. GPU frame time shows no measurable change (mean of four stills: v3 5.72 → 5.55 ms, v1 4.91 → 5.07 ms at 1440 × 900).
+
+**Wall normals.** These are per vertex, not per face: the gradient of the band lattice at the vertex's nodes, interpolated with the vertex's own weights. Under v1 the field is blurred. Under v2 and v3 the field is the engine's phi_uncut itself, and 98% of v3 wall vertices read a clamped node (no row, removed whole, unlabelled). That makes the field a step, whose central difference is locked to a lattice axis. The node gradient is now the central difference averaged over 3×3×3 neighbours (Sobel weights). The spread of vertex normals within a triangle drops from p90 37° / p99 71° to p90 23° / p99 39°. No vertex moves, and the wall still equals the engine's to 7e-6 mm. The pocket in rim-close is not the band: it is unchanged with the band wall or the pial patch hidden, and is there before any cut. It is the registered source cortical surface (0.71 mm edges, dihedral angles up to 47°, smooth vertex normals).
+
 ### Opt-in operative scenarios
 
 Scenes that declare the engine's scenario properties are drawn from the view

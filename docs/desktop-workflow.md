@@ -195,18 +195,21 @@ waits for each to be shown before sending the next. The order is:
 
 1. Removal field revision 2: `cusaTipRevision: 3` (the open CUSA tube), `materialBoundary: "pia-clipped-v1"`,
    `suctionAcquisitionMaterial: "material-boundary-v1"`. The boundary law is one named setting
-   (`integratedMaterialBoundary` in `desktop/src/practice-input.ts`; the engine also has `pia-clipped-v3`, accepted
+   (`removalField.materialBoundary` in `desktop/src/integrated-configuration.json`, the one file the desktop and
+   the scripts read for every value of this set; the engine also has `pia-clipped-v3`, accepted
    only with tip revision 3). The engine may replace an uncarved revision 1 field. Any
    other existing field is refused with `REMOVAL_FIELD_ALREADY_CONFIGURED`.
 2. Tissue mechanics revision 4 (Hex8): the declared patch centre of the state, half width 6 mm, 2 cells per element,
    with cut-boundary transport, Frazier contact and passive contact revisions 1. The engine replaces revision 3 only
-   at rest (`TISSUE_MECHANICS_REQUIRES_QUIESCENT_LATTICE`). Without a declared centre, the proposed tool position is
-   used.
+   at rest (`TISSUE_MECHANICS_REQUIRES_QUIESCENT_LATTICE`). The centre is the one the state already declares, else the
+   case's cortical-contact landmark when the engine publishes it. It is never a tool pose. Without either the
+   panel reports the patch centre as UNKNOWN and declares nothing from this item on.
 3. CUSA passive contact revision 1.
 4. Embedded vessel rods revision 1: the case's own uncut, unbreached vessel lumen paths that reach the patch (patch
    half width plus a 6 mm margin) with a rod span of at least two 0.5 mm nodes (the engine's
-   `EMBEDDED_VESSELS_PATH_TOO_SHORT_IN_PATCH` rule), nearest first, at most 32. If no path qualifies, the panel says so and declares
-   nothing further.
+   `EMBEDDED_VESSELS_PATH_TOO_SHORT_IN_PATCH` rule), nearest first, at most 32. If no uncut lumen lies within that reach, the
+   panel reports embedded vessels as not applicable at this site, with the nearest lumen distance, counts the
+   item as done and goes on to the membrane. The work site is never moved to find a vessel.
 5. Arachnoid membrane revision 1 at the patch centre, radius 6 mm.
 6. Fluid law revision 4. If the state already declares a fluid law, the engine refuses with `FLUID_LAW_ALREADY_DECLARED`.
 

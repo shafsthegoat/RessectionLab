@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import {OperativeSourceScene} from './operativeSourceScene.ts';
-import {buildMaterialBand, materialBoundaryOf, TETRAHEDRA} from './materialBoundarySurface.ts';
+import {buildMaterialBand, MaterialBandBuilder, materialBoundaryOf, TETRAHEDRA} from './materialBoundarySurface.ts';
 
 // A synthetic pia-clipped field: cortex (label 7) under a tilted planar pia, a spherical carve under it, and the
 // registered pia as a triangulated plane (0.6 mm edges, wound outward).
@@ -62,6 +62,7 @@ function planarPia() {
   return {positions: Float32Array.from(positions), normals: Float32Array.from(normals), triangles: Uint32Array.from(triangles)};
 }
 const pial = planarPia();
+const labelsOf = labels;
 
 const input = (v2 = false) => ({shape, n, spacingMm: 1, quantumMm: q, rows: rows(v2), labels, pialRegions: new Set([7]), outward: normal,
   law: v2 ? 'pia-clipped-v2' : 'pia-clipped-v1', pialDepth: (x, y, z) => piaDepth(x, y, z), pial});
@@ -309,4 +310,214 @@ test('a material build failure reports the fallback and a later valid band recov
     scene.update(good);
     assert.equal(scene.admittedCutWall(good), true);
   } finally { scene.dispose(); }
+});
+
+// The incremental builder against the reference build, byte for byte after every edit batch: a carve that moves and
+// grows (rows change and appear), a band box that grows and shrinks, dropped rows, an empty batch, and each law.
+function carveRows({centre, radius, box: [b0, b1], law}, labels = labelsOf) {
+  const front = law !== 'pia-clipped-v1', out = [];
+  const carvedAt = p => Math.hypot(p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]) - radius;
+  for (let x = b0[0]; x <= b1[0]; x++) for (let y = b0[1]; y <= b1[1]; y++) for (let z = b0[2]; z <= b1[2]; z++) {
+    const label = labels[id(x, y, z)];
+    if (!label) continue;
+    const words = new Array(2).fill(0), pia = new Int8Array(64), uncut = new Int8Array(64);
+    let crossed = false, all = true, front0 = true;
+    for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) for (let c = 0; c < n; c++) {
+      const p = [x + (a + .5) / n - .5, y + (b + .5) / n - .5, z + (c + .5) / n - .5], k = (a * n + b) * n + c;
+      pia[k] = clamp(piaDepth(...p));
+      uncut[k] = clamp(carvedAt(p));
+      if (uncut[k] !== 127) front0 = false;
+      if (pia[k] !== 127) crossed = true;
+      if (pia[k] > 0 && carvedAt(p) > 0) words[k >>> 5] |= 1 << (k & 31); else all = false;
+    }
+    for (let w = 0; w < 2; w++) words[w] >>>= 0;
+    // Vessel-like cells (label 9 in a corner) and cells without pial distances exercise the computed pia.
+    const row = [id(x, y, z), label, all ? null : words, crossed && (x + y) % 5 ? Buffer.from(pia.buffer).toString('base64') : null];
+    if (front) row.push(front0 ? null : Buffer.from(uncut.buffer).toString('base64'));
+    out.push(row);
+  }
+  return out;
+}
+const edits = (before, after) => {
+  const held = new Map(before.map(r => [r[0], JSON.stringify(r)]));
+  const next = new Set(after.map(r => r[0]));
+  return {set: after.filter(r => held.get(r[0]) !== JSON.stringify(r)), drop: [...held.keys()].filter(c => !next.has(c))};
+};
+const BAND_ARRAYS = band => ({positions: band.positions, normals: band.normals, owners: band.owners, vertexNodes: band.vertexNodes,
+  vertexWeights: band.vertexWeights, pialFace: band.pialFace, pialBary: band.pialBary, wall: band.wall, nodePositions: band.nodes.positions,
+  nodeOwners: band.nodes.owners, patchFace: band.patch.face, patchBary: band.patch.bary, patchTriangles: band.patch.triangles,
+  patchSourceFaces: band.patch.sourceFaces, hidden: band.hidden, carved: band.carved.values});
+function assertSameBand(full, inc, label) {
+  const a = BAND_ARRAYS(full), b = BAND_ARRAYS(inc);
+  for (const k of Object.keys(a)) {
+    assert.equal(a[k].constructor, b[k].constructor, `${label}: ${k} type`);
+    assert.ok(Buffer.from(a[k].buffer, a[k].byteOffset, a[k].byteLength).equals(Buffer.from(b[k].buffer, b[k].byteOffset, b[k].byteLength)), `${label}: ${k} bytes differ`);
+  }
+  assert.deepEqual([inc.carved.size, inc.carved.origin, inc.carved.step], [full.carved.size, full.carved.origin, full.carved.step], `${label}: carved box`);
+  for (const k of ['rows', 'shellCells', 'latticePoints', 'vertices', 'wallTriangles', 'patchTriangles', 'carvedSamples'])
+    assert.equal(inc.stats[k], full.stats[k], `${label}: stats.${k}`);
+}
+
+// An unlabelled column through the cortex beside the carve (cells (10, 8, z), z 4..9).
+function withVacancy(labels) {
+  const out = labels.slice();
+  for (let z = 4; z <= 9; z++) out[id(10, 8, z)] = 0;
+  return out;
+}
+
+// The engine's `march_tetrahedra` (surgical_material_boundary.py): the zero set of f in each tetrahedron of the
+// six-tetrahedron split, its polygon clipped by g > 0 (strict). Lattice coordinates of a (sx, sy, sz) box.
+function engineMarch(f, g, size, known) {
+  const [sx, sy, sz] = size, at = (x, y, z) => (x * sy + y) * sz + z, vertices = [], triangles = [];
+  const corners = [0, 1, 2, 3, 4, 5, 6, 7].map(c => [c >> 2 & 1, c >> 1 & 1, c & 1]);
+  for (let x = 0; x + 1 < sx; x++) for (let y = 0; y + 1 < sy; y++) for (let z = 0; z + 1 < sz; z++) {
+    const idx = corners.map(([i, j, k]) => at(x + i, y + j, z + k));
+    if (idx.some(i => !known[i])) continue;
+    for (const tet of TETRAHEDRA) {
+      const fv = tet.map(c => f[idx[c]]), gv = tet.map(c => g[idx[c]]), xs = tet.map(c => [x + corners[c][0], y + corners[c][1], z + corners[c][2]]);
+      const inside = [0, 1, 2, 3].filter(k => fv[k] > 0), outside = [0, 1, 2, 3].filter(k => !(fv[k] > 0));
+      if (!inside.length || !outside.length || !gv.some(v => v > 0)) continue;
+      const edges = inside.length === 2 ? [[inside[0], outside[0]], [inside[0], outside[1]], [inside[1], outside[1]], [inside[1], outside[0]]]
+        : inside.length === 1 ? outside.map(o => [inside[0], o]) : inside.map(o => [outside[0], o]);
+      const polygon = edges.map(([a, b]) => { const t = fv[a] / (fv[a] - fv[b]); return [xs[a].map((c, i) => c + t * (xs[b][i] - c)), gv[a] + t * (gv[b] - gv[a])]; });
+      const clipped = [];
+      polygon.forEach(([p, v], i) => {
+        const [next, nv] = polygon[(i + 1) % polygon.length];
+        if (v > 0) clipped.push(p);
+        if ((v > 0) !== (nv > 0)) { const t = v / (v - nv); clipped.push(p.map((c, a) => c + t * (next[a] - c))); }
+      });
+      if (clipped.length < 3) continue;
+      vertices.push(...clipped);
+      for (let i = 1; i + 1 < clipped.length; i++) triangles.push([clipped[0], clipped[i], clipped[i + 1]]);
+    }
+  }
+  return {vertices, triangles};
+}
+
+// Distance from p to triangle abc (closest point by Voronoi region).
+function pointTriangle(p, a, b, c) {
+  const sub = (u, v) => [u[0] - v[0], u[1] - v[1], u[2] - v[2]], dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+  const at = q => Math.hypot(...sub(p, q));
+  const ab = sub(b, a), ac = sub(c, a), ap = sub(p, a), d1 = dot(ab, ap), d2 = dot(ac, ap);
+  if (d1 <= 0 && d2 <= 0) return at(a);
+  const bp = sub(p, b), d3 = dot(ab, bp), d4 = dot(ac, bp);
+  if (d3 >= 0 && d4 <= d3) return at(b);
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) { const v = d1 / (d1 - d3); return at(a.map((t, i) => t + v * ab[i])); }
+  const cp = sub(p, c), d5 = dot(ab, cp), d6 = dot(ac, cp);
+  if (d6 >= 0 && d5 <= d6) return at(c);
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) { const w = d2 / (d2 - d6); return at(a.map((t, i) => t + w * ac[i])); }
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) { const w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); return at(b.map((t, i) => t + w * (c[i] - t))); }
+  const den = 1 / (va + vb + vc), v = vb * den, w = vc * den;
+  return at(a.map((t, i) => t + ab[i] * v + ac[i] * w));
+}
+
+test('under pia-clipped-v3 an unlabelled cell carries -clamp for both fields and the wall is the engine\'s drawn zero set', async () => {
+  const {bandLattice} = await import('./materialBoundarySurface.ts');
+  const vacancy = withVacancy(labels), half = 127 * q;
+  const step = {centre: [9.4, 8.2, 7.4], radius: 1.6, box: [[5, 5, 4], [12, 11, 10]]};
+  const base = {shape, n, spacingMm: 1, labels: vacancy, pialRegions: new Set([7]), outward: normal, pialDepth: (x, y, z) => piaDepth(x, y, z), pial};
+  const rows = carveRows({...step, law: 'pia-clipped-v3'}, vacancy);
+  const input = {...base, rows, quantumMm: q, law: 'pia-clipped-v3'};
+  const L = bandLattice(input), {lattice} = L, [sx, sy, sz] = lattice.size, rowOf = new Map(rows.map(r => [r[0], r]));
+  const decode = (text, fill) => text ? new Int8Array(Buffer.from(text, 'base64')) : new Int8Array(64).fill(fill);
+  let unlabelled = 0, labelled = 0, exterior = 0;
+  for (let x = 0; x < sx; x++) for (let y = 0; y < sy; y++) for (let z = 0; z < sz; z++) {
+    const i = lattice.index(x, y, z);
+    if (!L.known[i]) continue;
+    const g = [x, y, z].map((t, a) => lattice.g0[a] + t), cell = id(...g.map(t => Math.floor(t / n))), k = ((g[0] % n) * n + g[1] % n) * n + g[2] % n;
+    const u = Math.round(L.uncut[i] / q), p = Math.round(L.pia[i] / q);
+    if (!vacancy[cell]) { unlabelled++; assert.deepEqual([u, p], [-127, -127], `unlabelled cell ${cell}`); continue; }
+    const row = rowOf.get(cell);
+    if (!row) continue;  // a labelled shell cell: no engine row (outside the band)
+    labelled++;
+    // Removed whole: nothing retained, no uncut row, some sub-sample inside the pia. A row wholly outside the pia
+    // (exterior: its pia-clipped mask retains nothing either) is present and carries +127.
+    const removed = row[2] !== null && row[2].every(w => w === 0) && !row[4] && decode(row[3], 127).some(v => v > 0);
+    if (row[2] !== null && row[2].every(w => w === 0) && !decode(row[3], 127).some(v => v > 0)) exterior++;
+    assert.deepEqual([u, p], [decode(row[4], removed ? -127 : 127)[k], decode(row[3], 127)[k]], `row cell ${cell} sample ${k}`);
+  }
+  assert.ok(unlabelled >= 6 * 64 && labelled > 100 * 64 && exterior > 0, `${unlabelled} unlabelled, ${labelled} row, ${exterior} exterior samples`);
+  // The drawn wall (without the weld strip) against the engine's zero set of the same lattice, as surfaces.
+  const band = buildMaterialBand(input), marched = engineMarch(L.uncut, L.pia, lattice.size, L.known);
+  const voxel = p => p.map((t, a) => lattice.coordinate(t, a));
+  const engine = marched.vertices.map(voxel), engineTris = marched.triangles.map(t => t.map(voxel));
+  const drawn = [], drawnTris = [], point = v => [0, 1, 2].map(a => band.positions[3 * v + a]);
+  for (let t = 0; t < band.wall.length; t += 3) {
+    const tri = [band.wall[t], band.wall[t + 1], band.wall[t + 2]];
+    if (tri.some(v => band.pialFace[v] >= 0)) continue;  // the weld strip
+    drawnTris.push(tri.map(point));
+  }
+  for (const v of new Set(band.wall)) if (band.pialFace[v] < 0) drawn.push(point(v));
+  const toSurface = (p, tris) => { let best = Infinity; for (const [a, b, c] of tris) best = Math.min(best, pointTriangle(p, a, b, c)); return best; };
+  const sorted = d => d.sort((a, b) => a - b);
+  const engineToDrawn = sorted(engine.map(p => toSurface(p, drawnTris))), drawnToEngine = sorted(drawn.map(p => toSurface(p, engineTris)));
+  assert.ok(engine.length > 200 && drawn.length > 100, `${engine.length} engine, ${drawn.length} drawn vertices`);
+  assert.ok(engineToDrawn.at(-1) < .05 && drawnToEngine.at(-1) < .05, `max ${engineToDrawn.at(-1)} / ${drawnToEngine.at(-1)} mm`);
+  // Where both fields cross zero together (cortex against the vacancy, on the face between the cells) the engine keeps
+  // neither surface (its clip is g > 0), and neither does the band: no drawn wall triangle has all three vertices on
+  // phi_pia = 0.
+  const piaAt = v => { let g = 0; for (let k = 0; k < 4; k++) { const node = band.vertexNodes[4 * v + k]; if (node < 0) continue;
+    const l = [0, 1, 2].map(a => Math.round((band.nodes.positions[3 * node + a] + .5) * n - .5 - lattice.g0[a])); g += band.vertexWeights[4 * v + k] * L.pia[lattice.index(...l)]; } return g; };
+  for (let t = 0; t < band.wall.length; t += 3) {
+    const tri = [band.wall[t], band.wall[t + 1], band.wall[t + 2]];
+    if (tri.some(v => band.pialFace[v] >= 0)) continue;
+    assert.ok(tri.some(v => Math.abs(piaAt(v)) > 1e-6), `a wall triangle on phi_pia = 0 at ${point(tri[0])}`);
+  }
+  // Nothing is drawn inside the vacancy column: no wall vertex lies strictly inside an unlabelled cell.
+  for (const p of drawn) {
+    const inner = p.every(t => Math.abs(t - Math.round(t)) < .5 - 1e-6);
+    if (inner) assert.notEqual(vacancy[id(...p.map(Math.round))], 0, `a wall vertex inside the vacancy at ${p}`);
+  }
+});
+
+test('the incremental band build gives the reference build\'s bytes after every edit batch, under each law', () => {
+  const labelsWithVessel = labels.slice();
+  for (let x = 4; x <= 6; x++) for (let y = 4; y <= 6; y++) for (let z = 4; z <= 8; z++) if (labelsWithVessel[id(x, y, z)]) labelsWithVessel[id(x, y, z)] = 9;
+  // A source vacancy (unlabelled column) beside the carve: the engine's values under v3 (-clamp for both fields).
+  const labelsWithVacancy = withVacancy(labels);
+  const steps = [
+    {centre: [8, 8, 7.6], radius: 1.2, box: [[5, 5, 4], [11, 11, 10]]},
+    {centre: [8.3, 8, 7.4], radius: 1.5, box: [[5, 5, 4], [11, 11, 10]]},   // the carve grows: changed rows, same box
+    {centre: [8.3, 8, 7.4], radius: 1.5, box: [[5, 5, 4], [11, 11, 10]]},   // nothing changed
+    {centre: [8.8, 8.2, 7.2], radius: 1.7, box: [[5, 5, 4], [12, 11, 10]]}, // the box grows along x
+    {centre: [9.2, 8.6, 7.0], radius: 1.9, box: [[5, 5, 4], [12, 12, 11]]}, // grows again, carve moves
+    {centre: [9.2, 8.6, 7.0], radius: 1.9, box: [[6, 5, 4], [12, 12, 11]]}, // rows dropped: the box shrinks
+    {centre: [9.4, 8.6, 6.9], radius: 2.0, box: [[6, 5, 4], [12, 12, 11]]}, // a small change in the shrunken box
+  ];
+  for (const law of ['pia-clipped-v1', 'pia-clipped-v2', 'pia-clipped-v3']) {
+    for (const regionLabels of [labels, labelsWithVessel, labelsWithVacancy]) {
+      const base = {shape, n, spacingMm: 1, labels: regionLabels, pialRegions: new Set([7]), brainLabels: new Set([7, 9]), outward: normal,
+        pialDepth: (x, y, z) => piaDepth(x, y, z), pial};
+      const builder = new MaterialBandBuilder(base);
+      let held = [];
+      for (const [i, step] of steps.entries()) {
+        const rows = carveRows({...step, law}, regionLabels);
+        const label = `${law}${regionLabels === labels ? '' : regionLabels === labelsWithVessel ? ' with vessel cells' : ' with a vacancy'} step ${i}`;
+        const inc = i === 0 ? builder.build(rows, q, law) : builder.apply({...edits(held, rows), quantumMm: q, law});
+        const full = buildMaterialBand({...base, rows, quantumMm: q, law});
+        assert.ok(full.wall.length > 100, `${label}: a wall (${full.wall.length})`);
+        assertSameBand(full, inc, label);
+        if (i === 2) assert.equal(builder.last.cells, 0, `${label}: an empty batch rewrites nothing`);
+        if (i === 1 || i === 6) assert.equal(builder.last.mode, 'local', `${label}: the same box is updated locally`);
+        if (i === 3 || i === 5) assert.equal(builder.last.mode, 'full', `${label}: a new box is refilled`);
+        held = rows;
+      }
+    }
+  }
+});
+
+test('a changed quantum or law starts the incremental build over and still matches the reference', () => {
+  const base = {shape, n, spacingMm: 1, labels, pialRegions: new Set([7]), outward: normal, pialDepth: (x, y, z) => piaDepth(x, y, z), pial};
+  const builder = new MaterialBandBuilder(base);
+  const step = {centre: [8, 8, 7.6], radius: 1.5, box: [[5, 5, 4], [11, 11, 10]]};
+  const v1 = carveRows({...step, law: 'pia-clipped-v1'}), v3 = carveRows({...step, law: 'pia-clipped-v3'});
+  assertSameBand(buildMaterialBand({...base, rows: v1, quantumMm: q, law: 'pia-clipped-v1'}), builder.build(v1, q, 'pia-clipped-v1'), 'v1');
+  assertSameBand(buildMaterialBand({...base, rows: v3, quantumMm: q, law: 'pia-clipped-v3'}),
+    builder.apply({...edits(v1, v3), quantumMm: q, law: 'pia-clipped-v3'}), 'v1 to v3');
+  assert.equal(builder.last.mode, 'full');
+  assertSameBand(buildMaterialBand({...base, rows: v3, quantumMm: q * 2, law: 'pia-clipped-v3'}),
+    builder.apply({set: [], drop: [], quantumMm: q * 2, law: 'pia-clipped-v3'}), 'quantum doubled');
 });

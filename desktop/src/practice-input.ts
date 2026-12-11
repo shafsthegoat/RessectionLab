@@ -1,5 +1,6 @@
 import {Quaternion, Vector3} from 'three';
 import {supportsFrazierCutWallGrip} from './cusa-research.ts';
+import integratedConfiguration from './integrated-configuration.json' with {type: 'json'};
 import type {LocalTissueDeclaration, SurgicalAction, SurgicalInteraction, SurgicalPose, SurgicalResponse, SurgicalView} from './surgical-types';
 
 type Jog = {offset: [number, number, number]} | {pitch: number; yaw: number};
@@ -92,7 +93,7 @@ export type IntegratedItem = 'removalField2' | 'tissueMechanics4' | 'cusaPassive
 /** Declaration order: scripts/integrated_rehearsal.py (removal field 2, Hex8 revision 4, CUSA passive contact, embedded
  * vessels, membranes; each later item needs the earlier ones), then fluid law revision 4, whose container is the open
  * space of the material field declared first. */
-export const integratedOrder: IntegratedItem[] = ['removalField2', 'tissueMechanics4', 'cusaPassiveContact', 'embeddedVessels', 'membranes', 'fluidLaw4'];
+export const integratedOrder = integratedConfiguration.order as IntegratedItem[];
 export const integratedLabels: Record<IntegratedItem, string> = {
   removalField2: 'Removal field revision 2 · open CUSA tube (tip revision 3), pia-clipped material, Frazier acquisition on the material',
   tissueMechanics4: 'Tissue mechanics revision 4 · Hex8 with cut-boundary transport, Frazier and passive contact',
@@ -101,22 +102,31 @@ export const integratedLabels: Record<IntegratedItem, string> = {
   membranes: 'Arachnoid membrane revision 1',
   fluidLaw4: 'Fluid law revision 4 · open-space container',
 };
-/** surgical_removal_field revision 2: only the declared versions; every value takes the engine default. */
-/** The material-boundary law of the integrated configuration: the one setting to change to switch laws (the engine
- * also knows 'pia-clipped-v2' and, with tip revision 3, 'pia-clipped-v3'; it refuses a combination it does not accept,
- * and the refusal is shown). */
-export const integratedMaterialBoundary: 'pia-clipped-v1' | 'pia-clipped-v2' | 'pia-clipped-v3' = 'pia-clipped-v1';
-export const integratedRemovalField = {schema: 'resectionlab.removal-field.v1', revision: 2, cusaTipRevision: 3,
-  materialBoundary: integratedMaterialBoundary, suctionAcquisitionMaterial: 'material-boundary-v1'} as const;
-/** The patch of scripts/integrated_rehearsal.py: 6 mm half-width, 2 source cells per element edge, vessels within
- * 6 mm of the patch, a 6 mm arachnoid disc at the patch centre. */
-export const integratedPatch = {halfWidthMm: 6, cellsPerElement: 2 as const, vesselMarginMm: 6, arachnoidRadiusMm: 6, vesselNodeSpacingMm: .5};
+/** Every value of the integrated set is read from `integrated-configuration.json`, the one file the desktop and the
+ * scripts (`scripts/integrated_rehearsal.py`) share: change a law there. surgical_removal_field revision 2 declares only
+ * the versions; every other value takes the engine default. The material-boundary law: the engine also knows
+ * 'pia-clipped-v2' and, with tip revision 3, 'pia-clipped-v3'; it refuses a combination it does not accept, and the
+ * refusal is shown. */
+export const integratedMaterialBoundary = integratedConfiguration.removalField.materialBoundary as 'pia-clipped-v1' | 'pia-clipped-v2' | 'pia-clipped-v3';
+export const integratedRemovalField = {...integratedConfiguration.removalField, materialBoundary: integratedMaterialBoundary} as const;
+/** The patch: half-width, source cells per element edge, vessels within the margin of the patch, the arachnoid disc at
+ * the patch centre, rod node spacing and the engine's path limit. */
+export const integratedPatch = {...integratedConfiguration.patch, cellsPerElement: integratedConfiguration.patch.cellsPerElement as 2};
+// The engine's declared versions (the types the action contract accepts; the engine refuses any it does not know).
+const integratedTissueMechanics = integratedConfiguration.tissueMechanics as {revision: 4; cutBoundaryRevision: 1; frazierContactRevision: 1; passiveContactRevision: 1};
+const integratedRevisions = {cusaPassiveContact: integratedConfiguration.cusaPassiveContactRevision as 1,
+  embeddedVessels: integratedConfiguration.embeddedVesselsRevision as 1, membranes: integratedConfiguration.membranesRevision as 1,
+  fluidLaw: integratedConfiguration.fluidLawRevision as 4};
 
 type Row = {action: SurgicalAction; status: string; reason?: string | null};
 type IntegratedView = Pick<SurgicalView, 'slots' | 'holds' | 'steppingModelV1' | 'fluidLawModelV1' | 'physics' | 'cusaPassiveContactModel' |
-  'vesselLumenV1' | 'scene' | 'surgicalInjuryV1' | 'vesselBleedingV1'> & {cusaV4?: {removalFieldV1?: {revision?: number; declaration?: Record<string, unknown>}}};
-export interface IntegratedItemState {item: IntegratedItem; state: 'active' | 'absent' | 'different'; evidence: 'state' | 'receipt' | null; detail: string | null}
+  'vesselLumenV1' | 'scene' | 'surgicalInjuryV1' | 'vesselBleedingV1' | 'operativeExposureV1'> & {cusaV4?: {removalFieldV1?: {revision?: number; declaration?: Record<string, unknown>}}};
+/** 'not-applicable': embedded vessels where no uncut lumen lies within the declared reach of the patch centre (the work
+ * site is never moved to find a vessel); counted as complete. */
+export interface IntegratedItemState {item: IntegratedItem; state: 'active' | 'absent' | 'different' | 'not-applicable'; evidence: 'state' | 'receipt' | null; detail: string | null}
 export interface IntegratedStatus {stepping: {revision: number | null; worldClockHz: number | null}; items: IntegratedItemState[]; complete: boolean;
+  /** RAS mm, or null when UNKNOWN (see integratedPatchCentre). */
+  patchCentre: number[] | null;
   sceneProperties: {injuryLedger: boolean; vesselBleeding: boolean}}
 
 const acceptedConfigure = (rows: Row[], test: (action: SurgicalAction) => boolean) =>
@@ -126,9 +136,24 @@ const tissueDeclaration = (view: Pick<SurgicalView, 'physics'>) => {
   return brain?.model === 'tissueMechanicsV3' ? brain.declaration : undefined;
 };
 
+/** Patch centre: the centre the state already declares, else a landmark passed in, else null (UNKNOWN). Never the dura
+ * flap's centroid (about 10 mm outside the cortex on a measured case: the engine's rule steps inward to the first brain
+ * cell, which needs the label volume the desktop does not have) and never a tool pose. The desktop passes no landmark
+ * until the bridge publishes the engine's centre. */
+export function integratedPatchCentre(view: Pick<SurgicalView, 'physics'>, landmark: number[] | null = null) {
+  const declared = tissueDeclaration(view)?.centerRasMm;
+  if (declared) return [...declared];
+  return landmark ? [...landmark] : null;
+}
+/** The items that need the patch centre: Hex8 revision 4 and everything declared on it (all but the removal field and the
+ * fluid law). With the centre UNKNOWN none of them is declared. */
+const centreItems: ReadonlySet<IntegratedItem> = new Set(['tissueMechanics4', 'cusaPassiveContact', 'embeddedVessels', 'membranes']);
+export const integratedCentreUnknown = 'Patch centre UNKNOWN until the engine publishes it: nothing is declared from tissue mechanics revision 4 onward.';
+
 /** What the state actually carries, item by item. Embedded vessels and membranes have no operator view field, so their
- * evidence is the accepted configure receipt in this episode's recorded actions (a refused or absent row is absent). */
-export function integratedStatus(view: IntegratedView, rows: Row[]): IntegratedStatus {
+ * evidence is the accepted configure receipt in this episode's recorded actions (a refused or absent row is absent).
+ * Embedded vessels with no qualifying lumen within reach of the patch centre are not applicable there. */
+export function integratedStatus(view: IntegratedView, rows: Row[], landmark: number[] | null = null): IntegratedStatus {
   const field = view.cusaV4?.removalFieldV1, declared = field?.declaration;
   const tissue = tissueDeclaration(view);
   const items: IntegratedItemState[] = integratedOrder.map(item => {
@@ -142,24 +167,30 @@ export function integratedStatus(view: IntegratedView, rows: Row[]): IntegratedS
     case 'tissueMechanics4': {
       if (!tissue) return state('absent', 'state');
       const d = tissue as typeof tissue & {revision: number};
-      return d.revision === 4 && d.cutBoundaryRevision === 1 && d.frazierContactRevision === 1 && d.passiveContactRevision === 1
+      return Object.entries(integratedTissueMechanics).every(([k, v]) => (d as unknown as Record<string, unknown>)[k] === v)
         ? state('active', 'state') : state('different', 'state', `revision ${d.revision}`);
     }
     case 'cusaPassiveContact':
-      return view.cusaPassiveContactModel?.revision === 1 ? state('active', 'state') : state('absent', view.cusaPassiveContactModel ? 'state' : null);
-    case 'embeddedVessels':
-      return acceptedConfigure(rows, a => !!a.embeddedVessels) ? state('active', 'receipt') : state('absent', null);
+      return view.cusaPassiveContactModel?.revision === integratedConfiguration.cusaPassiveContactRevision ? state('active', 'state')
+        : state('absent', view.cusaPassiveContactModel ? 'state' : null);
+    case 'embeddedVessels': {
+      if (acceptedConfigure(rows, a => !!a.embeddedVessels)) return state('active', 'receipt');
+      const centre = integratedPatchCentre(view, landmark), reach = centre ? integratedVesselReach(view, centre) : null;
+      return reach && !reach.paths.length ? state('not-applicable', null, `nearest lumen ${reach.nearestMm === null ? 'none in this case' :
+        reach.nearestMm.toFixed(1) + ' mm'}; reach ${reach.reachMm} mm`) : state('absent', null);
+    }
     case 'membranes':
       return acceptedConfigure(rows, a => !!a.membranes) ? state('active', 'receipt') : state('absent', null);
     case 'fluidLaw4': {
       const revision = view.fluidLawModelV1?.revision;
-      return revision === 4 ? state('active', 'state') : revision ? state('different', 'state', `revision ${revision}`) : state('absent', 'state');
+      return revision === integratedConfiguration.fluidLawRevision ? state('active', 'state') : revision ? state('different', 'state', `revision ${revision}`) : state('absent', 'state');
     }
     }
   });
   const stepping = view.steppingModelV1;
   return {stepping: {revision: stepping?.revision ?? null, worldClockHz: stepping?.worldClockHz ?? null}, items,
-    complete: stepping?.revision === 2 && items.every(row => row.state === 'active'),
+    complete: stepping?.revision === integratedConfiguration.stepping.steppingRevision && items.every(row => row.state === 'active' || row.state === 'not-applicable'),
+    patchCentre: integratedPatchCentre(view, landmark),
     sceneProperties: {injuryLedger: !!view.surgicalInjuryV1, vesselBleeding: !!view.vesselBleedingV1}};
 }
 
@@ -214,33 +245,46 @@ export function integratedVesselPaths(view: Pick<SurgicalView, 'vesselLumenV1' |
     if (Number.isFinite(nearest) && span >= 2 * integratedPatch.vesselNodeSpacingMm && !rows.some(row => row.id === segment.id))
       rows.push({id: segment.id, distance: nearest});
   }
-  return rows.sort((a, b) => a.distance - b.distance || a.id.localeCompare(b.id)).slice(0, 32).map(row => row.id);
+  return rows.sort((a, b) => a.distance - b.distance || a.id.localeCompare(b.id)).slice(0, integratedPatch.maxVesselPaths).map(row => row.id);
+}
+
+/** The paths `integratedVesselPaths` selects, the nearest point distance (mm) from the centre over every uncut,
+ * unbreached lumen segment of the case (null: none), and the declared reach (half-width plus margin). */
+export function integratedVesselReach(view: Pick<SurgicalView, 'vesselLumenV1' | 'scene'>, centerRasMm: number[]) {
+  let nearest = Infinity;
+  for (const segment of view.vesselLumenV1?.segments ?? []) {
+    if (segment.cut || segment.lateralBreach) continue;
+    for (const point of segment.pointsRasMm) nearest = Math.min(nearest, Math.hypot(...point.map((v, i) => v - centerRasMm[i])));
+  }
+  return {paths: integratedVesselPaths(view, centerRasMm), nearestMm: Number.isFinite(nearest) ? nearest : null,
+    reachMm: integratedPatch.halfWidthMm + integratedPatch.vesselMarginMm};
 }
 
 /** The next configure action of the integrated set, or the desktop reason it cannot be built, or null when every
  * item is active. An item the state carries differently is still sent: the engine decides (a revision 1 removal field
  * that has not carved and a resting revision 3 patch are replaced; anything else is refused with the engine's reason). */
-export function integratedNextAction(view: IntegratedView, rows: Row[], slot: string, proposedCenter: number[]):
+export function integratedNextAction(view: IntegratedView, rows: Row[], slot: string, landmark: number[] | null = null):
   {item: IntegratedItem; action: SurgicalAction} | {item: IntegratedItem; issue: string} | null {
-  const status = integratedStatus(view, rows);
-  const next = status.items.find(row => row.state !== 'active');
-  if (!next) return null;
+  const status = integratedStatus(view, rows, landmark);
+  // Embedded vessels not applicable at the centre are skipped (counted complete); the work site is never moved.
+  const pending = status.items.filter(row => row.state !== 'active' && row.state !== 'not-applicable');
+  const found = status.patchCentre;
+  // With the centre UNKNOWN only the items that do not need it are sent (removal field, fluid law); then the reason.
+  const next = found ? pending[0] : pending.find(row => !centreItems.has(row.item));
+  if (!next) return pending.length ? {item: pending[0].item, issue: integratedCentreUnknown} : null;
   const configure = (fields: Partial<SurgicalAction>): {item: IntegratedItem; action: SurgicalAction} =>
     ({item: next.item, action: {slot, operation: 'configure', duration: 1, ...fields}});
-  const centre = [...(tissueDeclaration(view)?.centerRasMm ?? proposedCenter)] as [number, number, number];
+  const centre = (found ?? [0, 0, 0]) as [number, number, number];
   switch (next.item) {
   case 'removalField2': return configure({removalField: {...integratedRemovalField}});
-  case 'tissueMechanics4': return configure({tissueMechanics: {revision: 4, centerRasMm: centre, halfWidthMm: integratedPatch.halfWidthMm,
-    cellsPerElement: tissueDeclaration(view)?.cellsPerElement ?? integratedPatch.cellsPerElement,
-    cutBoundaryRevision: 1, frazierContactRevision: 1, passiveContactRevision: 1}});
-  case 'cusaPassiveContact': return configure({cusaPassiveContactRevision: 1});
-  case 'embeddedVessels': {
-    const paths = integratedVesselPaths(view, centre);
-    return paths.length ? configure({embeddedVessels: {revision: 1, paths, marginMm: integratedPatch.vesselMarginMm}})
-      : {item: next.item, issue: 'No uncut vessel lumen path of this case crosses the tissue patch; embedded vessels cannot be declared.'};
-  }
-  case 'membranes': return configure({membranes: {revision: 1, arachnoid: {centerRasMm: centre, radiusMm: integratedPatch.arachnoidRadiusMm}}});
-  case 'fluidLaw4': return configure({fluidLawRevision: 4});
+  case 'tissueMechanics4': return configure({tissueMechanics: {...integratedTissueMechanics, centerRasMm: centre, halfWidthMm: integratedPatch.halfWidthMm,
+    cellsPerElement: tissueDeclaration(view)?.cellsPerElement ?? integratedPatch.cellsPerElement}});
+  case 'cusaPassiveContact': return configure({cusaPassiveContactRevision: integratedRevisions.cusaPassiveContact});
+  case 'embeddedVessels': return configure({embeddedVessels: {revision: integratedRevisions.embeddedVessels,
+    paths: integratedVesselPaths(view, centre), marginMm: integratedPatch.vesselMarginMm}});
+  case 'membranes': return configure({membranes: {revision: integratedRevisions.membranes,
+    arachnoid: {centerRasMm: centre, radiusMm: integratedPatch.arachnoidRadiusMm}}});
+  case 'fluidLaw4': return configure({fluidLawRevision: integratedRevisions.fluidLaw});
   }
 }
 
