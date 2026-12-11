@@ -3006,6 +3006,39 @@ Three causes were measured afterwards:
   stays between 1.10 and 1.33 GB, held by the case load (about 420 MB) and the registered pia's tables (about
   390 MB). The harness should sample footprint, not resident size.
 
+#### Replay scope: one id per committed state, metrics on request, one scene proof per action (December 11)
+
+`surgical_engine.replaying()` is the scope of a replay of recorded actions. It combines three id-preserving
+scopes, each with its own reference path:
+
+- `sole_writer()` (`RESECTIONLAB_REFERENCE_PATHS=state-id-memo`): `step` keeps `(state object, id)` of the state it
+  commits. While `engine.state` is that same object, `state_id` returns the kept id and the next `step` uses it as
+  its before id. A replaced state is a different object and is hashed again. Outside the scope the kept id is never
+  read.
+- `without_step_metrics()` (`step-metrics`): accepted outcomes leave out `'metrics'`. Refusals keep theirs.
+  `engine.metrics()` still answers on request.
+- one `surgical_scene.metadata_scope()` across the steps, with `metadata_checkpoint()` at the end of each step
+  (`scene-check-scope`). This is the live loop's scheme: one proof per action instead of one at the start and one
+  at the end. An edited scene still raises `Source scene changed` before the action commits.
+
+The engine's own `replay`, `branch`, `restore` (when it has no `on_boundary`/`observe` callbacks) and the
+surface-format trial use the scope. The live path already had one id per quantum and publish-side metrics
+(unit 1).
+
+Measured December 10–11 on the study's loaded CUSA arm (integrated
+coupon, 80 timed actions, load average about 2.2):
+
+- median per loaded action: 33.3 ms before, 24.5 ms after;
+- mean: 33.9 ms before, 25.1 ms after;
+- the harness's own `state_id`: 2.39 ms before, 0 ms after;
+- all 80 ids equal.
+
+On the segment bench (B 1184+15, D 1513+15) the ids are equal, and the totals go from 17.77 to 16.85 s (B) and
+from 33.65 to 33.16 s (D). Those actions are dominated by physics.
+
+The operator view also gains `declaredModelsV1` (the declarations of embedded vessels and membranes when present), so
+the desktop reads them from state; views without those models are unchanged.
+
 ### EDEN1277 operative material queries on November 28
 
 Opening moves the scalp, bone flap and dura. The CUSA and suction need to

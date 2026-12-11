@@ -283,6 +283,62 @@ def _ledger_digest_scope():
         _ledger_digest_active.reset(token)
 
 
+# Replays and other sole writers (step zero of December 10).
+_sole_writer = contextvars.ContextVar('surgical_sole_writer', default=False)
+_step_metrics = contextvars.ContextVar('surgical_step_metrics', default=True)
+
+
+@contextlib.contextmanager
+def sole_writer():
+    """The caller is the only writer of every engine's state between that engine's steps.
+
+    ``step`` keeps the id it computed for the state it commits (``_committed_identity``: the state object and its
+    id). Inside this scope, while ``engine.state`` is still that very object, ``state_id`` returns the kept id and
+    the next ``step`` takes it as its known before-state id (and reuses ledger bytes, ``_ledger_digest_scope``),
+    so each committed state is hashed once. A state replaced by assignment is a different object and is hashed
+    again; the scope's contract is that nobody edits a committed state in place between steps (replays, the
+    segment bench). ``RESECTIONLAB_REFERENCE_PATHS=state-id-memo`` hashes at every request.
+    """
+    if reference_paths.use_reference('state-id-memo') or _sole_writer.get():
+        yield
+        return
+    token = _sole_writer.set(True)
+    try:
+        yield
+    finally:
+        _sole_writer.reset(token)
+
+
+@contextlib.contextmanager
+def without_step_metrics():
+    """``step`` outcomes leave out ``'metrics'`` (callers that read only status, reasons and ids: replays).
+
+    ``metrics()`` is a function of the state with no effect on it, so the state, its id and the recorded history
+    are unchanged; a caller that needs the metrics calls ``engine.metrics()``. ``RESECTIONLAB_REFERENCE_PATHS=
+    step-metrics`` computes them at every step.
+    """
+    if reference_paths.use_reference('step-metrics'):
+        yield
+        return
+    token = _step_metrics.set(False)
+    try:
+        yield
+    finally:
+        _step_metrics.reset(token)
+
+
+@contextlib.contextmanager
+def replaying():
+    """The scope of a replay of recorded actions: ``sole_writer``, ``without_step_metrics`` and one scene metadata
+    scope across the steps (``surgical_scene.metadata_scope``), in which each step ends with
+    ``metadata_checkpoint``: the end-of-action proof, kept for the next step's first check (as the live loop
+    does), so the scene's metadata is encoded once per action instead of at the start and end of each.
+    ``RESECTIONLAB_REFERENCE_PATHS=scene-check-scope`` keeps the per-check proofs."""
+    from .surgical_scene import metadata_scope
+    with sole_writer(), without_step_metrics(), metadata_scope():
+        yield
+
+
 def _ledger_chunk(value, slot, depth):
     """Canonical bytes of a split ledger list, reusing the bytes of its cached entry prefix."""
     cached = _ledger_digest_bytes.get(slot)
@@ -852,7 +908,8 @@ class SurgicalEngine:
         'transectedEdges', 'debris', 'sources', 'meshCutEdges', 'meshSeams', 'vesselConnections', 'vesselWounds',
         'deformation', 'deformationModel', 'drillingV2', 'vesselsV2', 'vascularGraphV1', 'bipolarThermalV1',
         'cusaV3', 'cusaV4', 'suctionTractionV1', 'brainShiftV1', 'physics', 'operativeExposureV1',
-        'displayFieldPoolsV1', 'vesselLumenV1', 'cutBoundaryTransportV1', 'sourcePialBoundaryV1', 'materialBoundaryV1'})
+        'displayFieldPoolsV1', 'vesselLumenV1', 'cutBoundaryTransportV1', 'sourcePialBoundaryV1', 'materialBoundaryV1',
+        'declaredModelsV1'})
 
     def __getattr__(self, name):
         if name in ('state', 'actions', 'history') and self.__dict__.get('_resident') is not None:
@@ -1015,8 +1072,18 @@ class SurgicalEngine:
             self.tools = {**self.tools, 'navigation_pointer': NAVIGATION_POINTER}
         self._native_initial_state_id = self.state_id
 
+    def _kept_state_id(self):
+        """The id ``step`` kept for this very state object, inside ``sole_writer`` only (else None)."""
+        held = self.__dict__.get('_committed_identity')
+        if held is not None and held[0] is self.__dict__.get('state') and _sole_writer.get():
+            return held[1]
+        return None
+
     @property
     def state_id(self):
+        kept = self._kept_state_id()
+        if kept is not None:
+            return kept
         if self.__dict__.get('_resident') is not None:
             from .surgical_native_engine import sync
             if sync(self):
@@ -1413,24 +1480,26 @@ class SurgicalEngine:
         trial = self.fresh()
         legacy = set(record.get('legacyGuardPartialActions', ()))
         historical = 'hardConstraintPolicy' not in record
-        for index, action in enumerate(record['actions']):
-            trial._restoring_legacy_guard_partial = historical or index in legacy
-            if check is not None:
-                check()
-            outcome = trial.step(action) if check is None else trial.step(action, check=check)
-            if outcome['status'] == 'rejected':
-                # The authoritative replay will still check the alternate format's admission and endpoint.
-                return True
-        return trial.state_id != record['stateId']
+        with replaying():
+            for index, action in enumerate(record['actions']):
+                trial._restoring_legacy_guard_partial = historical or index in legacy
+                if check is not None:
+                    check()
+                outcome = trial.step(action) if check is None else trial.step(action, check=check)
+                if outcome['status'] == 'rejected':
+                    # The authoritative replay will still check the alternate format's admission and endpoint.
+                    return True
+            return trial.state_id != record['stateId']
 
     def replay(self, actions):
         result = self.fresh()
         result._restoring_legacy_guard_partial = False
         stored = self._stores_surface_green(self.state)
-        for index, action in enumerate(actions):
-            stored = stored and index < len(self.actions) and action == self.actions[index]
-            if result._step_recorded(action, stored_surface_green=stored)['status'] == 'rejected':
-                raise ValueError('Replay contains an inadmissible action')
+        with replaying():
+            for index, action in enumerate(actions):
+                stored = stored and index < len(self.actions) and action == self.actions[index]
+                if result._step_recorded(action, stored_surface_green=stored)['status'] == 'rejected':
+                    raise ValueError('Replay contains an inadmissible action')
         result.__dict__.pop('_restoring_legacy_guard_partial', None)
         return result
 
@@ -1538,6 +1607,8 @@ class SurgicalEngine:
         # it over (surgical_bridge does so between consecutive live steps of one session); it is consumed
         # here so it never reaches a candidate, a clone or a later step.
         known = self.__dict__.pop('_step_base_state_id', None)
+        if known is None:
+            known = self._kept_state_id()
         # The compiled backend's files are checked on disk at entry and exit of the action
         # (native_backend.action_scope; RESECTIONLAB_REFERENCE_PATHS=native-file-check keeps per-call checks).
         # The scene's metadata is proved once per action and again before each caller callback and at the
@@ -1548,6 +1619,11 @@ class SurgicalEngine:
             check = _scene_bounded_check(check)
             candidate, result = (self._prepare_step(action, check=check) if known is None else
                                  self._prepare_step(action, check=check, _before_state_id=known))
+        if _sole_writer.get():
+            # Inside ``replaying`` this action's scope nested in the replay's: prove its end here (nothing
+            # outside a scope).
+            from .surgical_scene import metadata_checkpoint
+            metadata_checkpoint()
         if candidate is None:
             return result
         passive_contact = candidate.__dict__.pop('_accepted_passive_contact', None)
@@ -1559,8 +1635,12 @@ class SurgicalEngine:
         if writer is not None:
             # Opt-in live capture for checkpoint publication (surgical_verified_cache); no state is written.
             writer.after_step(self, None)
+        if _sole_writer.get() and self.__dict__.get('_resident') is None:
+            self.__dict__['_committed_identity'] = (self.state, result['stateId'])
+        else:
+            self.__dict__.pop('_committed_identity', None)
         # Keep committed-step metrics after publication, including subclass hooks.
-        return {**result, 'metrics': self.metrics(),
+        return {**result, **({'metrics': self.metrics()} if _step_metrics.get() else {}),
                 **({'passiveContact': passive_contact} if passive_contact is not None else {})}
 
     def step_detached(self, action, *, check=None, before_state_id=None):
@@ -2725,6 +2805,13 @@ class SurgicalEngine:
         if removal_field.material_boundary(self) is not None and 'materialBoundaryV1' not in omitted:
             from .surgical_material_boundary import view as material_boundary_view
             operator_view['materialBoundaryV1'] = material_boundary_view(self)
+        # The declarations of the opt-in embedded vessel rods and tensioned membranes, read from state (omitted when
+        # neither model is declared, so other views are unchanged).
+        declared_models = {name: copy.deepcopy(self.state[name]['declaration'])
+                           for name in ('embeddedVesselsV1', 'membranesV1')
+                           if isinstance(self.state.get(name), dict) and 'declaration' in self.state[name]}
+        if declared_models and 'declaredModelsV1' not in omitted:
+            operator_view['declaredModelsV1'] = declared_models
         if 'tissueMechanicsV3' in self.state and 'cutBoundaryTransportV1' not in omitted:
             from .surgical_tissue_mechanics_v3 import CUT_BOUNDARY_FIELD, cut_boundary_transport_view
             transport_view = cut_boundary_transport_view(self)
@@ -2894,7 +2981,10 @@ class SurgicalEngine:
             on_boundary(result)
         writer = cache._begin_replay(result, record) if cache is not None else None
         total = len(record['actions'])
+        # Callbacks into foreign code (on_boundary, observe) may touch the state between steps: no sole writer then.
+        scope = replaying() if on_boundary is None and observe is None else contextlib.nullcontext()
         try:
+            scope.__enter__()
             if writer is not None:
                 writer.capture(result, check)
             if progress is not None:
@@ -2930,6 +3020,7 @@ class SurgicalEngine:
                     writer.follow(result)
                     writer = None  # It now follows the live engine.
         finally:
+            scope.__exit__(None, None, None)
             if writer is not None:
                 writer.abort()
         return result
@@ -2939,16 +3030,17 @@ class SurgicalEngine:
         result = self.fresh()
         legacy = self._historical_guard_partials()
         stored = self._stores_surface_green(self.state)
-        for action in self.actions[:position]:
-            if progress is not None: progress(len(result.actions), position)
-            if check is not None: check()
-            result._restoring_legacy_guard_partial = len(result.actions) in legacy
-            try:
-                result._step_recorded(action, stored_surface_green=stored, check=check)
-            finally:
-                result.__dict__.pop('_restoring_legacy_guard_partial', None)
-            if len(result.actions)-1 in legacy:
-                result._legacy_guard_partial_actions = result._legacy_guard_partial_actions | {len(result.actions)-1}
+        with replaying():
+            for action in self.actions[:position]:
+                if progress is not None: progress(len(result.actions), position)
+                if check is not None: check()
+                result._restoring_legacy_guard_partial = len(result.actions) in legacy
+                try:
+                    result._step_recorded(action, stored_surface_green=stored, check=check)
+                finally:
+                    result.__dict__.pop('_restoring_legacy_guard_partial', None)
+                if len(result.actions)-1 in legacy:
+                    result._legacy_guard_partial_actions = result._legacy_guard_partial_actions | {len(result.actions)-1}
         if check is not None: check()
         return result
 

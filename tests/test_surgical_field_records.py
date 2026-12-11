@@ -150,6 +150,8 @@ def test_checkpoint_laws_published_states_equal_their_full_views(every):
     assert statuses.count('accepted') >= 15, statuses
     # Typed records were published, and fields whose inputs did not change were not built.
     assert any(publisher.built) and sum(PUBLISHED) > 0
+    # Without embedded vessels or membranes the view has no declared-models field.
+    assert 'declaredModelsV1' not in publisher.client['view']
 
 
 # --- the integrated arm ---------------------------------------------------------------------------------------------
@@ -205,11 +207,23 @@ def test_integrated_embedded_vessel_published_states_equal_their_full_views():
     actions = [*grip_and_pull(.5), {'slot': 'right', 'operation': 'deactivate', 'duration': .1},
                {'slot': 'right', 'operation': 'withdraw', 'duration': .2},
                {'slot': 'left', 'operation': 'inspect', 'duration': .2}]
-    engine, statuses, _ = run_episode(engine, actions)
+    engine, statuses, publisher = run_episode(engine, actions)
     assert statuses.count('accepted') >= 6, statuses
+    # The desktop reads the declaration from the view (state), not from the declaring receipt.
+    assert publisher.client['view']['declaredModelsV1'] == {'embeddedVesselsV1': engine.state['embeddedVesselsV1']['declaration']}
 
 
 def test_reference_selection_builds_the_dirty_set_fields_again(monkeypatch):
     monkeypatch.setattr(reference_paths, 'use_reference', lambda name: name == 'live-full-view')
     _, _, publisher = run_episode(pial_coupon_engine(), coupon_actions()[:6])
     assert not any(omitted & view_delta.DIRTY_SET_FIELDS for omitted in publisher.built)
+
+
+def test_declared_membranes_are_read_from_state_in_the_view():
+    engine = pial_coupon_engine()
+    result = engine.step({'slot': 'left', 'operation': 'configure', 'duration': .1,
+                          'membranes': {'revision': 1, 'arachnoid': {'centerRasMm': [-8., 60., 84.2], 'radiusMm': 7.}}})
+    assert result['status'] == 'accepted', result.get('reason')
+    view = engine.view(include_history=False)
+    assert view['declaredModelsV1'] == {'membranesV1': engine.state['membranesV1']['declaration']}
+    assert 'declaredModelsV1' not in engine.view(include_history=False, _omit_fields={'declaredModelsV1'})

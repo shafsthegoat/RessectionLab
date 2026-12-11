@@ -87,6 +87,7 @@ DEPENDS = {'scene': (), 'catalog': (), 'protection': (), 'brainShiftV1': ('brain
 #                        Positive; carried with the new state id in place of the base's.
 #   materialBoundaryV1   surgical_material_boundary.view: the removal field (rf.state: 'cusaV4'), 'removed' (band and the
 #                        retained mask) and scene-cached tables (the registered pia, the sub-sample frame).
+#   declaredModelsV1     SurgicalEngine.view: the 'declaration' of 'embeddedVesselsV1' and 'membranesV1'.
 #   sourcePialBoundaryV1 surgical_pial_boundary.view: its own state record (digests), the projection of
 #                        _base_motion_result ('brainShiftV1' through active_map, 'deformation' and 'operativeExposureV1'
 #                        through local_deformation) and, with the material boundary declared ('cusaV4'), the single
@@ -94,6 +95,7 @@ DEPENDS = {'scene': (), 'catalog': (), 'protection': (), 'brainShiftV1': ('brain
 #                        scene-cached boundary table and 'removed'.
 DEPENDS.update({'displayFieldPoolsV1': ('patientPosition', 'fluid'),
                 'materialBoundaryV1': ('cusaV4', 'removed'),
+                'declaredModelsV1': ('embeddedVesselsV1', 'membranesV1'),
                 'sourcePialBoundaryV1': tuple(dict.fromkeys((
                     'sourcePialBoundaryV1', 'deformation', 'operativeExposureV1',
                     *DEPENDS['cutBoundaryTransportV1'])))})
