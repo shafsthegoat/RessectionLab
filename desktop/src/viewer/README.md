@@ -923,6 +923,48 @@ Checks:
 
 **Wall normals.** These are per vertex, not per face: the gradient of the band lattice at the vertex's nodes, interpolated with the vertex's own weights. Under v1 the field is blurred. Under v2 and v3 the field is the engine's phi_uncut itself, and 98% of v3 wall vertices read a clamped node (no row, removed whole, unlabelled). That makes the field a step, whose central difference is locked to a lattice axis. The node gradient is now the central difference averaged over 3×3×3 neighbours (Sobel weights). The spread of vertex normals within a triangle drops from p90 37° / p99 71° to p90 23° / p99 39°. No vertex moves, and the wall still equals the engine's to 7e-6 mm. The pocket in rim-close is not the band: it is unchanged with the band wall or the pial patch hidden, and is there before any cut. It is the registered source cortical surface (0.71 mm edges, dihedral angles up to 47°, smooth vertex normals).
 
+### Response gate: the band build kept local (December 11)
+
+The incremental band builder (`MaterialBandBuilder`) kept the lattice local but ran phases (a), (b), (c), the
+compaction and the core's tissue attributes over the whole band on every build. Each is now kept between builds:
+
+- **Pial clip (a).** A source face is clipped as a pure function of the face and the lattice nodes in its box grown by
+  one node (`PialFaceEntry`). Sub-vertices have integer keys (a source vertex; a point on a source edge at weight
+  i/2^levels; a point inside the face), and positions by a canonical formula. The bisection keeps the string-order
+  direction of the former clip. Faces are joined in ascending order. A sub-vertex is owned by the lowest near face
+  that holds it: the face itself, an edge's two faces or a vertex's ring (`pialRing`, CSR once per mesh). A crossing
+  is owned by the first face that emits it. Entries whose box the edit's lattice region does not meet are reused.
+- **Wall (b).** Each crossing cube keeps the lattice edges it refers to, in call order, and its oriented triangles over
+  them. Each lattice edge (lower node × 8 + one of the seven Kuhn directions, in a typed table) keeps its vertex
+  record. Stamps per node (`cubeAt`, `edgeAt`) mark the edit's region, and for edges also the region of the shading
+  field rewritten, grown by the two-node Sobel stencil. Vertex ids are still given in cube order, so the build is
+  the reference build. Under v3 the crossing list leaves out cubes with no node inside the pia, as phase (b) already
+  did (165 k listed cubes went down to 10 k).
+- **Weld (c).** Wall loops count only edges with both ends on the restriction. The weld's half-voxel buckets use
+  integer keys.
+- **Tissue attributes.** A vertex whose position and normal bits are unchanged reuses its tint and tissue weights.
+
+Proof. `band_bench.mjs` rebuilds every recorded request with the reference build (`buildMaterialBand`) and compares
+every drawn array byte for byte with the incremental build (positions, normals, owners, node tables, pial face and
+barycentrics, wall index, patch, hidden faces, carved field, tint, tissue). On six recorded sessions under v1 and v3 (99 requests) the incremental build is byte-identical. The reference build itself
+changed only in the pial clip's barycentric arithmetic (compared with the committed clip). The
+triangles index the same vertices in the same order, and each vertex is on the same face. 60 of 3,950 (v1) and 21
+of 1,388 (v3) patch vertices differ by one float32 ulp of a barycentric (at most 2.4e-6 voxel). The former value
+carried projection noise that depended on which face had reached the point first. That noise cannot be kept by a
+build whose faces are independent.
+
+Item (d). When only the transport, the scenario shift or the pia changes and the band does not,
+`poseMaterialWallInPlace` rewrites the wall's motion and posed-normal attributes where they changed and uploads
+them by sub-range. The geometry, the piece and every other attribute stay resident. The values are those of
+`materialWallGeometry` (`materialBoundaryDisplay.test.mjs`).
+
+Renderer follow-up. After a band is applied, the renderer rebuilds the fluid floor from the new wall
+(`fluidFloorGeometry`, the wet coat's source). A direct read of the wall's plain float arrays now replaces the
+per-vertex `Vector3`/`toArray` path, with the same values: the second test of `materialBoundaryDisplay.test.mjs`
+compares it with the accessor path on an interleaved copy. The follow-up fell from 37-40 ms to 11-13 ms (median).
+
+Measurements are in the [performance record](../../../docs/rehearsal-performance.md#response-gate-the-cavity-band-kept-local-in-the-renderer-december-11).
+
 ### Opt-in operative scenarios
 
 Scenes that declare the engine's scenario properties are drawn from the view

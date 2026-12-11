@@ -50,7 +50,7 @@ import {FieldClipVolume, FieldWallGeometry, type ChunkVertices} from './fieldWal
 import {FieldWallCore, type CoreResult, type FieldCoreInit, type FieldCoreUpdate} from './fieldWallCore.ts';
 import {materialBoundaryOf, type MaterialBoundaryRow, type MaterialBoundaryView} from './materialBoundarySurface.ts';
 import {MaterialBandCore, type MaterialBandEdit, type MaterialBandInit, type MaterialBandRequest, type MaterialBandResult} from './materialBoundaryCore.ts';
-import {hidePialTriangles, materialWallGeometry, posePialPatch, type PialSource} from './materialBoundaryDisplay.ts';
+import {hidePialTriangles, materialWallGeometry, poseMaterialWallInPlace, posePialPatch, type PialSource} from './materialBoundaryDisplay.ts';
 import {foldField, PialAppearance} from './pialAppearance.ts';
 import {sampleBrainShiftGrid, type BrainShiftDisplay, type BrainShiftGrid} from './brainShiftField.ts';
 import {CUT_WALL_MOTION, CUT_WALL_NORMAL, CutBoundaryTransport, CutWallDisplay, RestCutSupportIndex, installCutWallMesh, interimCutWallMotion} from './cutBoundaryTransport.ts';
@@ -738,7 +738,13 @@ type FieldWorkerTrace = {startedAtEpochMs: number; finishedAtEpochMs: number};
 export type SourceAsyncEntry = {kind: 'band' | 'band-pose' | 'field'; outcome: 'applied' | 'stale' | 'failed'; seq?: number; stateId?: string;
   sentAt?: number; doneAt: number; workerMs?: number; mainMs?: number; vertices?: number; triangles?: number; chunks?: number; cells?: number;
   rebuilt?: 'mesh' | 'ranges'; cause?: string; phases?: Record<string, number>; latticePoints?: number; shellCells?: number; depthQueries?: number;
-  superseded?: boolean; digest?: string; edited?: number | null; build?: string};
+  superseded?: boolean; digest?: string; edited?: number | null; build?: string;
+  /** band-pose in place: the most vertices rewritten in one attribute. */
+  changed?: number;
+  /** band applied: the renderer's follow-up after `doneAt` (`onAsyncChange`). */
+  followMs?: number;
+  /** band applied: main-thread stages (cavity texture, hidden pial faces, wall pose, arachnoid). */
+  mainStages?: Record<string, number>};
 /** FNV-1a (32-bit, hex) over a band's drawn arrays: equal bytes, equal digest (A/B checks). */
 export function bandBytesDigest(band: MaterialBandResult) {
   let h = 0x811c9dc5;
@@ -2568,27 +2574,35 @@ export class OperativeSourceScene {
     mb.result = result;
     // The clip of the surfaces under and over the pia (white matter, tumour, arachnoid): the carved samples.
     this.cavity.set(result.carved, .5, !(sent?.reference ?? materialBandReference()));
+    const cavityAt = performance.now();
     const pial = this.pialSource(), index = pial?.geometry.index;
     if (pial && index) { hidePialTriangles(index, pial.triangles, mb.hidden, result.hidden); mb.hidden = result.hidden; }
+    const hiddenAt = performance.now();
     this.poseMaterialBand();
+    const posedAt = performance.now();
     this.openArachnoid();
+    const mainStages = {cavity: cavityAt - started, hide: hiddenAt - cavityAt, pose: posedAt - hiddenAt, arachnoid: performance.now() - posedAt};
     const {stats} = result;
     this.materialBandStats = {rows: stats.rows, shellCells: stats.shellCells, vertices: stats.vertices, wallTriangles: stats.wallTriangles,
       patchTriangles: stats.patchTriangles, hiddenTriangles: stats.hiddenTriangles, weldTriangles: stats.weldTriangles, pialLoops: stats.pialLoops,
       wallLoops: stats.wallLoops, weldedLoops: stats.weldedLoops, flippedLoops: stats.flippedLoops, carvedSamples: stats.carvedSamples,
       depthQueries: stats.depthQueries, piaVsFieldN: stats.piaVsField.n, piaVsFieldP95Mm: stats.piaVsField.p95 ?? NaN, piaVsFieldMaxMm: stats.piaVsField.max ?? NaN,
       workerMs: stats.ms.total, mainApplyMs: performance.now() - started, updates: (this.materialBandStats?.updates ?? 0) + 1};
-    this.logAsync({kind: 'band', outcome: 'applied', seq, stateId: sent?.stateId, sentAt: sent?.at, doneAt: performance.now(), workerMs: stats.ms.total, phases: {...stats.ms},
+    const entry: SourceAsyncEntry = {kind: 'band', outcome: 'applied', seq, stateId: sent?.stateId, sentAt: sent?.at, doneAt: performance.now(), workerMs: stats.ms.total, phases: {...stats.ms},
       mainMs: performance.now() - started, vertices: stats.vertices, triangles: stats.wallTriangles, cells: stats.rows, rebuilt: 'mesh',
       latticePoints: stats.latticePoints, shellCells: stats.shellCells, depthQueries: stats.depthQueries, superseded, digest: result.digest,
-      edited: sent?.edited ?? null, build: sent?.reference ? 'reference' : build ? `${build.mode}:${build.cells}:${build.regionPoints}` : 'whole'});
+      edited: sent?.edited ?? null, build: sent?.reference ? 'reference' : build ? `${build.mode}:${build.cells}:${build.regionPoints}` : 'whole', mainStages};
+    this.logAsync(entry);
     if (mb.rebuild?.seq === seq) {
       mb.rebuild = undefined;
       globalThis.document?.dispatchEvent(new CustomEvent('rl-material-band-rebuilt', {detail: {digest: result.digest, stateId: sent?.stateId,
         build: sent?.reference ? 'reference' : 'incremental', workerMs: stats.ms.total, vertices: stats.vertices, bytes: bandBytesDigest(result)}}));
     }
     this.sendMaterialBand();
+    // The renderer's follow-up (layers on the cavity floor, field appearance): timed for the gate, after `doneAt`.
+    const followed = performance.now();
     this.onAsyncChange?.();
+    entry.followMs = performance.now() - followed;
   }
   /** Pose the wall (nodes through the cut transport, weld vertices on the pia) and the pial patch. */
   private poseMaterialBand() {
@@ -2603,6 +2617,21 @@ export class OperativeSourceScene {
     const transport = CutBoundaryTransport.decode(packet, view.scene.sceneId, this.shape, this.affine);
     const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1;
     const pial = this.pialSource();
+    if (drawn?.result === result && mb.wall) {
+      // The same band under a new transport, shift or pia: re-pose the drawn wall in place (motion and posed normal
+      // rewritten where they changed, uploaded by sub-range) and the patch on the current pia.
+      const geometry = mb.wall.mesh.geometry as THREE.BufferGeometry;
+      const {bound, boundNodes, changed} = poseMaterialWallInPlace(geometry, result, transport, grid, this.shape, pial);
+      if (pial && mb.patch) posePialPatch(result, pial, mb.patch.geometry);
+      this.fluidFloor = undefined; this.lazyFloor = undefined;
+      this.updateBleeding(view);
+      mb.drawn = {result, packet, transport, grid, pia};
+      mb.stats = {bound, boundNodes, vertices: result.positions.length / 3, poseMs: performance.now() - started};
+      this.logAsync({kind: 'band-pose', outcome: 'applied', stateId: view.stateId, doneAt: performance.now(), mainMs: mb.stats.poseMs,
+        vertices: mb.stats.vertices, triangles: geometry.index ? geometry.index.count / 3 : 0, rebuilt: 'ranges', changed,
+        cause: [drawn.packet !== packet && 'transport', drawn.grid !== grid && 'shift', drawn.pia !== pia && 'pia'].filter(Boolean).join('+')});
+      return;
+    }
     const {wall, top, bound, boundNodes} = materialWallGeometry(result, transport, grid, [...this.outwardVoxel], spacing, this.shape, pial);
     if (mb.wall) this.removePiece(mb.wall, true);
     const regions = this.cavityInput?.regions ?? [];
@@ -3207,6 +3236,20 @@ export class OperativeSourceScene {
       let count=0;if(indices)for(let offset=0;offset<end;offset+=3)if(live(offset))count++;
       if(!indices||!normals||triangles.length+count>limit)return undefined;
       // Only the drawn wall (under the pia) carries fluid.
+      // Plain float attributes (the material-band wall): read the arrays directly, the same values as below.
+      const plain=(x:THREE.BufferAttribute|THREE.InterleavedBufferAttribute|undefined):x is THREE.BufferAttribute=>!!x&&!(x as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute&&!x.normalized;
+      if(motion&&plain(position)&&plain(normals)&&plain(motion)&&(!keep||plain(keep))&&plain(indices)&&position.itemSize===3&&normals.itemSize===3){
+        const I=indices.array,P=position.array,N=normals.array,M=motion.array,ms=motion.itemSize,K=keep?.array,ks=keep?.itemSize??1;
+        for(let offset=0;offset<end;offset+=3){
+          const a=I[offset],b=I[offset+1],c=I[offset+2];
+          if(a===b||b===c||a===c)continue;
+          if(K&&!(K[ks*a]>=0||K[ks*b]>=0||K[ks*c]>=0))continue;
+          const triangle=[a,b,c].map(index=>[Math.fround(P[3*index]+M[ms*index]),Math.fround(P[3*index+1]+M[ms*index+1]),Math.fround(P[3*index+2]+M[ms*index+2]),
+            P[3*index],P[3*index+1],P[3*index+2],N[3*index],N[3*index+1],N[3*index+2]] as FluidFloorVertex) as FluidFloorTriangle;
+          triangles.push(triangle);
+        }
+        continue;
+      }
       for(let offset=0;offset<end;offset+=3)if(live(offset)&&(!keep||[0,1,2].some(k=>keep.getX(indices.getX(offset+k))>=0)))triangles.push([0,1,2].map(vertex=>{
         const index=indices.getX(offset+vertex);
         rest.fromBufferAttribute(position,index);normal.fromBufferAttribute(normals,index);display.copy(rest);

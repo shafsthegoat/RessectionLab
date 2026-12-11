@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {CUT_WALL_MOTION, CUT_WALL_NORMAL, CutBoundaryTransport} from './cutBoundaryTransport.ts';
+import {materialWallGeometry, poseMaterialWallInPlace} from './materialBoundaryDisplay.ts';
+
+// A generated two-element transport (as in cutBoundaryTransport.test.mjs) and a small wall whose lattice nodes lie in
+// both elements' cells; one vertex is welded to nothing (no pia), the rest follow their nodes.
+const shape = [2, 2, 2];
+const affine = [[0, -2, 0, 125], [1, 0, 0, -30], [0, 0, 3, 12], [0, 0, 0, 1]];
+const packetOf = second => ({
+  schema: 'resectionlab.cut-boundary-transport.v1', sceneId: 'source', originIndex: [0, 0, 0],
+  elementCounts: [2, 1, 1], cellsPerElement: 1, motionBoundMm: 4, owners: [[0, 0], [4, 1]],
+  elements: [[0, Array.from({length: 8}, (_, i) => [i & 4 ? 1 : 0, 0, 0]).flat()], [1, Array.from({length: 8}, () => [second, 0, 0]).flat()]],
+});
+const result = {
+  positions: Float32Array.of(0, 0, 0, .25, 0, 0, .5, .1, 0, 1.2, .2, .1),
+  normals: Float32Array.of(1, 0, 0, 0, 1, 0, 0, 0, 1, .6, .8, 0),
+  vertexNodes: Int32Array.of(0, 1, -1, -1, 1, -1, -1, -1, 1, 2, -1, -1, 2, 3, -1, -1),
+  vertexWeights: Float32Array.of(.5, .5, 0, 0, 1, 0, 0, 0, .25, .75, 0, 0, .5, .5, 0, 0),
+  nodes: {positions: Float32Array.of(0, 0, 0, .25, 0, 0, .5, 0, 0, 1.25, 0, 0), owners: Int32Array.of(0, 0, 4, 4)},
+  pialFace: Int32Array.of(-1, -1, -1, -1), pialBary: new Float32Array(12),
+  wall: Uint32Array.of(0, 1, 2, 1, 3, 2), tint: new Float32Array(12), tissue: new Float32Array(16),
+};
+
+test('a wall re-posed in place equals the wall built for the new pose, and only its pose attributes are written', () => {
+  const before = CutBoundaryTransport.decode(packetOf(2), 'source', shape, affine);
+  const after = CutBoundaryTransport.decode(packetOf(3), 'source', shape, affine);
+  assert.ok(before && after);
+  const drawn = materialWallGeometry(result, before, null, [0, 0, 1], 1, shape).wall;
+  const fresh = materialWallGeometry(result, after, null, [0, 0, 1], 1, shape);
+  const held = Object.fromEntries(Object.entries(drawn.attributes).map(([k, a]) => [k, a.array]));
+  const heldCopies = Object.fromEntries(Object.entries(held).map(([k, a]) => [k, a.slice()]));
+  const posed = poseMaterialWallInPlace(drawn, result, after, null, shape);
+  assert.ok(posed.changed > 0);
+  assert.equal(posed.bound, fresh.bound);
+  assert.equal(posed.boundNodes, fresh.boundNodes);
+  assert.deepEqual(Array.from(posed.current), Array.from(fresh.current));
+  for (const [name, attribute] of Object.entries(drawn.attributes)) {
+    assert.equal(attribute.array, held[name], `${name} stays resident`);
+    assert.deepEqual(Array.from(attribute.array), Array.from(fresh.wall.getAttribute(name).array), name);
+    if (name !== CUT_WALL_MOTION && name !== CUT_WALL_NORMAL) assert.deepEqual(Array.from(attribute.array), Array.from(heldCopies[name]), `${name} unwritten`);
+  }
+  assert.ok(drawn.getAttribute(CUT_WALL_MOTION).updateRanges.length > 0);
+  assert.notDeepEqual(Array.from(heldCopies[CUT_WALL_MOTION]), Array.from(drawn.getAttribute(CUT_WALL_MOTION).array));
+  // The same pose again writes nothing.
+  drawn.getAttribute(CUT_WALL_MOTION).clearUpdateRanges(); drawn.getAttribute(CUT_WALL_NORMAL).clearUpdateRanges();
+  assert.equal(poseMaterialWallInPlace(drawn, result, after, null, shape).changed, 0);
+  assert.equal(drawn.getAttribute(CUT_WALL_MOTION).updateRanges.length, 0);
+});
+
+test('the fluid floor of a band wall read from its arrays equals the floor read through attribute accessors', async () => {
+  const THREE = await import('three');
+  const {OperativeSourceScene} = await import('./operativeSourceScene.ts');
+  const transport = CutBoundaryTransport.decode(packetOf(2), 'source', shape, affine);
+  const {wall} = materialWallGeometry(result, transport, null, [0, 0, 1], 1, shape);
+  wall.setAttribute('cavityKeep', new THREE.BufferAttribute(Float32Array.of(4, -1, -1, -1), 1));
+  const floorOf = geometry => {
+    const mesh = new THREE.Mesh(geometry);
+    mesh.userData.cavityOwnerNormals = geometry.getAttribute('ownerNormal');
+    const scene = {cavityWalls: [{mesh}], cavitySourceAt: () => 0, cavityInput: {moved: []}, fluidFloorVisible: () => true,
+      cavityPickShifts: new Map(), shape};
+    return OperativeSourceScene.prototype.fluidFloorGeometry.call(scene, 4096).triangles;
+  };
+  // The same wall with every attribute interleaved: the accessor path.
+  const interleaved = new THREE.BufferGeometry();
+  for (const [name, attribute] of Object.entries(wall.attributes)) {
+    const buffer = new THREE.InterleavedBuffer(Float32Array.from(attribute.array), attribute.itemSize);
+    interleaved.setAttribute(name, new THREE.InterleavedBufferAttribute(buffer, attribute.itemSize, 0));
+  }
+  interleaved.setIndex(wall.index);
+  const fast = floorOf(wall), slow = floorOf(interleaved);
+  assert.equal(fast.length, 1);
+  assert.deepEqual(fast, slow);
+});

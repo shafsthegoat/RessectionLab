@@ -141,7 +141,9 @@ export interface BandSurface {
     depthQueries: number; carvedSamples: number;
     /** Drawn pia (source mesh vertices in the band) against the engine's lattice pia (piecewise-linear phi_pia), mm. */
     piaVsField: {n: number; p50: number | null; p95: number | null; max: number | null};
-    ms: {lattice: number; wall: number; pia: number; weld: number; total: number}};
+    ms: {lattice: number; wall: number; pia: number; weld: number; total: number; march?: number; compact?: number; tissue?: number};
+    /** Entries the incremental builder reused or recomputed (absent for the reference build). */
+    reuse?: {cubes: [number, number]; edges: [number, number]; faces: [number, number]; tissue?: [number, number]}};
 }
 
 function decodeBase64(text: string) {
@@ -205,6 +207,70 @@ interface BandLattice {
   /** Ascending source pial vertices inside the box and triangles with a vertex inside it (absent: phase (a) tests
    * every vertex and triangle). */
   pialInBox?: {vertices: Uint32Array; faces: Uint32Array};
+  /** Phase (a) entries the incremental builder keeps between builds: a face's entry is reused unless its box (grown by
+   * one node) meets `dirty`, the lattice nodes the edit rewrote (null: every face is recomputed). */
+  pialClip?: {faces: Map<number, PialFaceEntry>; dirty: [number[], number[]] | null};
+  /** Phase (b) entries the incremental builder keeps between builds (see `WallCache`). */
+  wallCache?: WallCache;
+}
+/** Phase (b) per crossing cube: the lattice edges in the order the cube first refers to them and its oriented triangles
+ * over them; per lattice edge: its vertex record. An entry holds while its build is not older than the stamp of the
+ * nodes it read (`cubeAt` at the cube's base: its eight nodes' values; `edgeAt` at an end: the values and the shading
+ * gradient stencil). Vertex ids are still given in cube order, so the build is the reference build. */
+interface WallCache {
+  build: number; cubeAt: Int32Array; edgeAt: Int32Array;
+  cubes: Map<number, {build: number; calls: Float64Array; tris: Uint8Array}>;
+  /** Per lattice edge (lower node * 8 + direction) its record's slot in `records`: x y z, phi_pia (snapped), normal
+   * x y z, the two weights, build. */
+  edges: IntTable; records: Float64Array; recordCount: number;
+  /** The build's edge-to-vertex table (cleared per build). */
+  vertexOf: IntTable;
+}
+/** One source face of the pial patch: its lattice box (x0 y0 z0 x1 y1 z1, grown by one node) and, when the cut reaches
+ * it, its vertices in first-reference order: kind 0 a sub-vertex (k1 its key), kind 1 a crossing (k1 < k2 the keys
+ * of its segment), with barycentrics on the face; and its triangles over them. */
+interface PialFaceEntry {box: Int32Array; near: boolean; ops: {kind: Uint8Array; k1: Float64Array; k2: Float64Array; bary: Float64Array; tris: Uint8Array} | null}
+
+/** Open-addressing table of non-negative integer keys to integer values (linear probing; -1 absent). */
+class IntTable {
+  keys: Int32Array; values: Int32Array; size = 0; private bits: number;
+  constructor(bits = 12) { this.bits = bits; this.keys = new Int32Array(1 << bits).fill(-1); this.values = new Int32Array(1 << bits); }
+  private slot(key: number) {
+    const mask = this.keys.length - 1;
+    let h = Math.imul(key, 0x9e3779b1) >>> (32 - this.bits);
+    while (this.keys[h] !== -1 && this.keys[h] !== key) h = (h + 1) & mask;
+    return h;
+  }
+  get(key: number) { const h = this.slot(key); return this.keys[h] === key ? this.values[h] : -1; }
+  set(key: number, value: number) {
+    let h = this.slot(key);
+    if (this.keys[h] !== key) {
+      if (2 * (this.size + 1) > this.keys.length) { this.grow(); h = this.slot(key); }
+      this.keys[h] = key; this.size++;
+    }
+    this.values[h] = value;
+  }
+  clear() { if (this.size) { this.keys.fill(-1); this.size = 0; } }
+  private grow() {
+    const keys = this.keys, values = this.values;
+    this.bits++; this.keys = new Int32Array(1 << this.bits).fill(-1); this.values = new Int32Array(1 << this.bits); this.size = 0;
+    for (let h = 0; h < keys.length; h++) if (keys[h] !== -1) this.set(keys[h], values[h]);
+  }
+}
+
+/** Per source pial vertex, the triangles holding it (CSR, ascending), once per mesh. */
+const pialRings = new WeakMap<ArrayLike<number>, {start: Int32Array; faces: Int32Array}>();
+function pialRing(pial: NonNullable<BandInput['pial']>) {
+  const {positions: P, triangles: T} = pial;
+  let held = pialRings.get(T);
+  if (held) return held;
+  const NV = P.length / 3, start = new Int32Array(NV + 1);
+  for (let k = 0; k < T.length; k++) start[T[k] + 1]++;
+  for (let v = 0; v < NV; v++) start[v + 1] += start[v];
+  const fill = start.slice(0, NV), faces = new Int32Array(T.length);
+  for (let k = 0; k < T.length; k++) faces[fill[T[k]]++] = Math.floor(k / 3);
+  held = {start, faces}; pialRings.set(T, held);
+  return held;
 }
 
 /** The source pial vertices inside a lattice box (the test of phase (a)) and the triangles with one of them. */
@@ -580,6 +646,9 @@ export class MaterialBandBuilder {
     const raw = new Float32Array(points), bx = new Float32Array(points), bxy = new Float32Array(points);
     for (let i = 0; i < points; i++) raw[i] = L.known[i] ? L.uncut[i] : half;
     if (this.base.pial) L.pialInBox = pialInBox(lattice, this.base.pial);
+    L.pialClip = {faces: new Map(), dirty: null};
+    L.wallCache = {build: 1, cubeAt: new Int32Array(points), edgeAt: new Int32Array(points), cubes: new Map(),
+      edges: new IntTable(16), records: new Float64Array(10 * 65536), recordCount: 0, vertexOf: new IntTable(16)};
     this.box = {c0, cs, L, raw, bx, bxy, crossing: new Uint8Array(points)};
     this.shade([0, 0, 0], [sx, sy, sz]);
     this.crossings([0, 0, 0], [sx, sy, sz]);
@@ -607,7 +676,7 @@ export class MaterialBandBuilder {
       lo[0] = Math.min(lo[0], x); lo[1] = Math.min(lo[1], y); lo[2] = Math.min(lo[2], z);
       hi[0] = Math.max(hi[0], x); hi[1] = Math.max(hi[1], y); hi[2] = Math.max(hi[2], z);
     }
-    if (!cells) { this.last = {mode: 'local', cells: 0, regionPoints: 0}; return L; }
+    if (!cells) { if (L.pialClip) L.pialClip.dirty = [[1, 1, 1], [0, 0, 0]]; this.last = {mode: 'local', cells: 0, regionPoints: 0}; return L; }
     // Samples whose ray can meet a changed sample: the changed nodes grown by the ray's reach.
     const {reach} = this.extension();
     const r0 = [0, 1, 2].map(a => Math.max(0, lo[a] * n - reach[a])), r1 = [0, 1, 2].map(a => Math.min(L.lattice.size[a], (hi[a] + 1) * n + reach[a]));
@@ -621,16 +690,34 @@ export class MaterialBandBuilder {
       const i = lattice.index(x, y, z);
       box.raw[i] = L.known[i] ? L.uncut[i] : half;
     }
-    this.shade(r0, r1);
+    const shaded = this.shade(r0, r1);
     this.crossings(r0, r1);
+    if (L.wallCache) {
+      // Stamp what changed: a cube's eight nodes (bases [r0 - 1, r1)), and an edge end's values or the shading
+      // field within two nodes of it (the Sobel stencil; the central difference reads one).
+      const wc = L.wallCache, size = lattice.size;
+      wc.build++;
+      const stamp = (into: Int32Array, p0: readonly number[], p1: readonly number[]) => {
+        for (let x = Math.max(0, p0[0]); x < Math.min(size[0], p1[0]); x++) for (let y = Math.max(0, p0[1]); y < Math.min(size[1], p1[1]); y++) {
+          const row = lattice.index(x, y, 0);
+          into.fill(wc.build, row + Math.max(0, p0[2]), row + Math.min(size[2], p1[2]));
+        }
+      };
+      stamp(wc.cubeAt, r0.map(v => v - 1), r1);
+      stamp(wc.edgeAt, r0.map(v => v - 2), r1.map(v => v + 2));
+      stamp(wc.edgeAt, shaded[0].map(v => v - 2), shaded[1].map(v => v + 2));
+    }
+    if (L.pialClip) L.pialClip.dirty = [r0, r1.map(v => v - 1)];
     this.last = {mode: 'local', cells, regionPoints: (r1[0] - r0[0]) * (r1[1] - r0[1]) * (r1[2] - r0[2])};
     return L;
   }
 
   /** Re-mark the cubes with a node in [r0, r1) (bases [r0 - 1, r1)) and keep the ascending list of crossing cubes:
-   * eight known nodes whose uncut values change sign, the cubes phase (b) emits triangles for. */
+   * eight known nodes whose uncut values change sign, the cubes phase (b) emits triangles for (under v3 also a node
+   * inside the pia, as phase (b) requires there). */
   private crossings(r0: readonly number[], r1: readonly number[]) {
-    const box = this.box!, {L, crossing} = box, [sx, sy, sz] = L.lattice.size, {known, uncut} = L;
+    const box = this.box!, {L, crossing} = box, [sx, sy, sz] = L.lattice.size, {known, uncut, pia} = L;
+    const strict = (this.law ?? MATERIAL_BOUNDARY_LAW) === POLYTOPE_LAW;
     const step = [sy * sz, sz, 1];
     const offsets = [0, 1, 2, 3, 4, 5, 6, 7].map(c => (c >> 2 & 1) * step[0] + (c >> 1 & 1) * step[1] + (c & 1) * step[2]);
     const added: number[] = [];
@@ -638,9 +725,14 @@ export class MaterialBandBuilder {
     const b0 = r0.map(v => Math.max(0, v - 1)), b1 = [Math.min(sx - 1, r1[0]), Math.min(sy - 1, r1[1]), Math.min(sz - 1, r1[2])];
     for (let x = b0[0]; x < b1[0]; x++) for (let y = b0[1]; y < b1[1]; y++) for (let z = b0[2]; z < b1[2]; z++) {
       const base = (x * sy + y) * sz + z;
-      let negative = 0, all = true;
-      for (let c = 0; c < 8; c++) { const i = base + offsets[c]; if (!known[i]) { all = false; break; } if (uncut[i] <= 0) negative++; }
-      const now = all && negative > 0 && negative < 8 ? 1 : 0;
+      let negative = 0, all = true, inside = !strict;
+      for (let c = 0; c < 8; c++) {
+        const i = base + offsets[c];
+        if (!known[i]) { all = false; break; }
+        if (uncut[i] <= 0) negative++;
+        if (pia[i] > 0) inside = true;
+      }
+      const now = all && inside && negative > 0 && negative < 8 ? 1 : 0;
       if (now === crossing[base]) continue;
       crossing[base] = now;
       if (now) added.push(base); else removed = true;
@@ -661,13 +753,14 @@ export class MaterialBandBuilder {
   private readonly heldShell = new Set<number>();
 
   /** The shading field over the region [r0, r1) whose raw input changed: the three blur passes (v1) recomputed
-   * where each pass's output can change, from the held output of the previous pass; v2 and later: raw as it is. */
+   * where each pass's output can change, from the held output of the previous pass; v2 and later: raw as it is.
+   * Returns the region of the shading field rewritten. */
   private shade(r0: readonly number[], r1: readonly number[]) {
     const box = this.box!, {L, raw, bx, bxy} = box, size = L.lattice.size, shade = L.shade;
     const index = (x: number, y: number, z: number) => (x * size[1] + y) * size[2] + z;
     if (!this.blurred) {
       for (let x = r0[0]; x < r1[0]; x++) for (let y = r0[1]; y < r1[1]; y++) for (let z = r0[2]; z < r1[2]; z++) { const i = index(x, y, z); shade[i] = raw[i]; }
-      return;
+      return [r0, r1] as const;
     }
     const {kernel, radius} = blurKernel(NORMAL_SIGMA);
     const grow = (r: readonly number[], axis: number, upper: boolean) => r.map((v, a) => a !== axis ? v : upper ? Math.min(size[a], v + radius) : Math.max(0, v - radius));
@@ -686,6 +779,7 @@ export class MaterialBandBuilder {
     pass(bx, bxy, 1, y0, y1);
     const z0 = grow(y0, 2, false), z1 = grow(y1, 2, true);
     pass(bxy, shade, 2, z0, z1);
+    return [z0, z1] as const;
   }
 }
 
@@ -708,11 +802,20 @@ export function bandSurface(input: BandInput, L: BandLattice, t0: number, t1: nu
   const [sx, sy, sz] = lattice.size, points = sx * sy * sz;
 
   // (b) Marching tetrahedra on phi_uncut, restricted to phi_pia > 0.
-  const nodeMap = new Map<number, number>(), nodeList: number[] = [];
-  const nodeId = (i: number) => { let id = nodeMap.get(i); if (id === undefined) { id = nodeList.length; nodeList.push(i); nodeMap.set(i, id); } return id; };
+  const nodeList: number[] = [];
+  const wc = L.wallCache;
+  const reuse = {cubes: [0, 0] as [number, number], edges: [0, 0] as [number, number], faces: [0, 0] as [number, number]};
+  const nodeTable = new IntTable(16);
+  const nodeId = (i: number) => { let id = nodeTable.get(i); if (id < 0) { id = nodeList.length; nodeList.push(i); nodeTable.set(i, id); } return id; };
   // Vertex records: up to 4 (lattice index, weight) pairs; rest position; phi_pia; shading normal.
   const VN: number[] = [], VW: number[] = [], VP: number[] = [], VS: number[] = [], VNor: number[] = [];
-  const edgeVertex = new Map<number, number>();
+  // Lattice edges are keyed by their lower node and one of the seven monotone directions of the Kuhn split.
+  const edgeVertex = wc ? wc.vertexOf : new IntTable(16);
+  edgeVertex.clear();
+  const edgeKey = (a: number, b: number) => {
+    const d = b - a, s0 = sy * sz;
+    return 8 * a + (d === 1 ? 0 : d === sz ? 1 : d === sz + 1 ? 2 : d === s0 ? 3 : d === s0 + 1 ? 4 : d === s0 + sz ? 5 : 6);
+  };
   const step = [sy * sz, sz, 1];
   const nodePosition = (i: number, out: number[]) => {
     const x = Math.floor(i / (sy * sz)), y = Math.floor(i / sz) % sy, z = i % sz;
@@ -777,11 +880,30 @@ export function bandSurface(input: BandInput, L: BandLattice, t0: number, t1: nu
   };
   const latticeVertex = (a: number, b: number) => {
     if (a > b) [a, b] = [b, a];
-    const key = a * points + b;
+    const key = edgeKey(a, b);
     let v = edgeVertex.get(key);
-    if (v === undefined) {
-      const t = uncut[a] / (uncut[a] - uncut[b]);
-      v = addVertex([a, b], [1 - t, t]);
+    if (v < 0) {
+      const slot = wc ? wc.edges.get(key) : -1, R = wc?.records;
+      if (slot >= 0 && R![10 * slot + 9] >= wc!.edgeAt[a] && R![10 * slot + 9] >= wc!.edgeAt[b]) {
+        reuse.edges[0]++;
+        const o = 10 * slot;
+        v = VS.length;
+        VN.push(a, b, -1, -1); VW.push(R![o + 7], R![o + 8], 0, 0);
+        VP.push(R![o], R![o + 1], R![o + 2]); VS.push(R![o + 3]); VNor.push(R![o + 4], R![o + 5], R![o + 6]);
+      } else {
+        const t = uncut[a] / (uncut[a] - uncut[b]);
+        v = addVertex([a, b], [1 - t, t]);
+        if (wc) {
+          reuse.edges[1]++;
+          let at = slot;
+          if (at < 0) {
+            at = wc.recordCount++;
+            if (10 * wc.recordCount > wc.records.length) { const grown = new Float64Array(2 * wc.records.length); grown.set(wc.records); wc.records = grown; }
+            wc.edges.set(key, at);
+          }
+          wc.records.set([VP[3 * v], VP[3 * v + 1], VP[3 * v + 2], VS[v], VNor[3 * v], VNor[3 * v + 1], VNor[3 * v + 2], VW[4 * v], VW[4 * v + 1], wc.build], 10 * at);
+        }
+      }
       edgeVertex.set(key, v);
     }
     return v;
@@ -792,7 +914,27 @@ export function bandSurface(input: BandInput, L: BandLattice, t0: number, t1: nu
   // v3 keeps the engine's clip, phi_pia > 0 (see the restriction below): like `march_tetrahedra` it skips a cube with
   // no corner inside the pia, whose triangles the restriction would drop whole.
   const strict = (input.law ?? MATERIAL_BOUNDARY_LAW) === POLYTOPE_LAW;
+  // An entry's calls (lattice edge ends, in call order) and triangles (indices into the calls), recorded as marched.
+  const calls: number[] = [], callTris: number[] = [], ids = new Int32Array(64);
+  const call = (a: number, b: number) => { calls.push(a, b); return latticeVertex(a, b); };
   const march = (base: number) => {
+    if (wc) {
+      const held = wc.cubes.get(base);
+      if (held && held.build >= wc.cubeAt[base]) {
+        reuse.cubes[0]++;
+        const n = held.calls.length / 2;
+        for (let k = 0; k < n; k++) ids[k] = latticeVertex(held.calls[2 * k], held.calls[2 * k + 1]);
+        for (let k = 0; k < held.tris.length; k++) raw.push(ids[held.tris[k]]);
+        return;
+      }
+      calls.length = 0; callTris.length = 0; reuse.cubes[1]++;
+      marchCube(base);
+      wc.cubes.set(base, {build: wc.build, calls: Float64Array.from(calls), tris: Uint8Array.from(callTris)});
+      return;
+    }
+    marchCube(base);
+  };
+  const marchCube = (base: number) => {
     let negative = 0, all = true, inside = !strict;
     for (let c = 0; c < 8; c++) {
       const i = base + offsets[c];
@@ -807,13 +949,17 @@ export function bandSurface(input: BandInput, L: BandLattice, t0: number, t1: nu
       for (const c of tet) (value[c] > 0 ? inside : out).push(index8[c]);
       if (!inside.length || !out.length) continue;
       let tri: number[][];
-      if (out.length === 1) tri = [[latticeVertex(out[0], inside[0]), latticeVertex(out[0], inside[1]), latticeVertex(out[0], inside[2])]];
-      else if (out.length === 3) tri = [[latticeVertex(inside[0], out[0]), latticeVertex(inside[0], out[1]), latticeVertex(inside[0], out[2])]];
+      const first = calls.length / 2;
+      if (out.length === 1) tri = [[call(out[0], inside[0]), call(out[0], inside[1]), call(out[0], inside[2])]];
+      else if (out.length === 3) tri = [[call(inside[0], out[0]), call(inside[0], out[1]), call(inside[0], out[2])]];
       else {
         const [a, b] = inside, [c, d] = out;
-        const ac = latticeVertex(a, c), ad = latticeVertex(a, d), bc = latticeVertex(b, c), bd = latticeVertex(b, d);
+        const ac = call(a, c), ad = call(a, d), bc = call(b, c), bd = call(b, d);
         tri = [[ac, ad, bd], [ac, bd, bc]];
       }
+      // The call index of each vertex of this tetrahedron (its calls are distinct edges).
+      const local = new Map<number, number>();
+      for (let k = first; k < calls.length / 2; k++) local.set(edgeVertex.get(edgeKey(Math.min(calls[2 * k], calls[2 * k + 1]), Math.max(calls[2 * k], calls[2 * k + 1]))), k);
       // Orient out of the material: along (carved centroid - material centroid).
       let dx = 0, dy = 0, dz = 0;
       for (const i of out) { nodePosition(i, pa); dx += pa[0] / out.length; dy += pa[1] / out.length; dz += pa[2] / out.length; }
@@ -823,13 +969,15 @@ export function bandSurface(input: BandInput, L: BandLattice, t0: number, t1: nu
         const ux = VP[3 * q] - VP[3 * p], uy = VP[3 * q + 1] - VP[3 * p + 1], uz = VP[3 * q + 2] - VP[3 * p + 2];
         const wx = VP[3 * r] - VP[3 * p], wy = VP[3 * r + 1] - VP[3 * p + 1], wz = VP[3 * r + 2] - VP[3 * p + 2];
         const dot = (uy * wz - uz * wy) * dx + (uz * wx - ux * wz) * dy + (ux * wy - uy * wx) * dz;
-        if (dot >= 0) raw.push(p, q, r); else raw.push(p, r, q);
+        if (dot >= 0) { raw.push(p, q, r); if (wc) callTris.push(local.get(p)!, local.get(q)!, local.get(r)!); }
+        else { raw.push(p, r, q); if (wc) callTris.push(local.get(p)!, local.get(r)!, local.get(q)!); }
       }
     }
   };
   // The crossing cubes in lattice order: those the incremental builder holds, else every cube of the box.
   if (L.cubes) for (let k = 0; k < L.cubes.length; k++) march(L.cubes[k]);
   else for (let x = 0; x + 1 < sx; x++) for (let y = 0; y + 1 < sy; y++) for (let z = 0; z + 1 < sz; z++) march(lattice.index(x, y, z));
+  const tMarch = performance.now();
   // Restriction to phi_pia > 0 (marching triangles; phi_pia is linear on each tetrahedron, so a crossing is the
   // combination of its edge's two vertices' nodes).
   const crossingOf = new Map<number, number>();
@@ -855,11 +1003,12 @@ export function bandSurface(input: BandInput, L: BandLattice, t0: number, t1: nu
   // v3 keeps the engine's clip, phi_pia > 0: a triangle lying on {phi_uncut = phi_pia = 0} (material against an
   // unlabelled cell, on the face between the cells) is neither the engine's wall nor its pia, and the registered pia
   // is drawn there instead. v1 and v2 keep the rim triangles on phi_pia = 0.
+  const tri = [0, 0, 0], keep = [false, false, false];
   for (let t = 0; t < raw.length; t += 3) {
-    const tri = [raw[t], raw[t + 1], raw[t + 2]];
-    const keep = tri.map(v => strict ? VS[v] > 0 : VS[v] >= 0);
-    const kept = keep.filter(Boolean).length;
-    if (kept === 3) { wallTris.push(...tri); continue; }
+    tri[0] = raw[t]; tri[1] = raw[t + 1]; tri[2] = raw[t + 2];
+    let kept = 0;
+    for (let k = 0; k < 3; k++) { keep[k] = strict ? VS[tri[k]] > 0 : VS[tri[k]] >= 0; if (keep[k]) kept++; }
+    if (kept === 3) { wallTris.push(tri[0], tri[1], tri[2]); continue; }
     if (!kept) continue;
     // Rotate (winding preserved) so the lone vertex comes first.
     let r = 0;
@@ -904,112 +1053,168 @@ export function bandSurface(input: BandInput, L: BandLattice, t0: number, t1: nu
     // The source vertices and triangles in the box: those the incremental builder holds (a superset test), else all.
     if (L.pialInBox) for (let k = 0; k < L.pialInBox.vertices.length; k++) inspectVertex(L.pialInBox.vertices[k]);
     else for (let v = 0; v < inBox.length; v++) inspectVertex(v);
-    // Candidate triangles: any lattice node within one node of the triangle's box carved or opened.
+    // Candidate triangles: any lattice node within one node of the triangle's box carved or opened. Each source face is
+    // clipped on its own, as a pure function of the face and the lattice nodes of its box grown by one node (`clipEntry`):
+    // sub-vertices have canonical integer keys and positions (a source vertex; a point on a source edge at an integer
+    // weight 1/2^levels; a point inside the face), so the result does not depend on which face reached a point first.
+    // Faces are then joined in ascending order, the first face to emit a vertex owning it. The incremental builder keeps
+    // the entries of faces whose box the edit did not touch (`L.pialClip`).
+    const D = 1 << PIAL_CLIP_LEVELS, NV = P.length / 3;
+    const edgeBase = NV, faceBase = NV + NV * NV * (D - 1);
     const lo3 = [0, 0, 0], hi3 = [0, 0, 0];
-    const keyOf = new Map<string, number>();
-    type Sub = {key: string; face: number; bary: [number, number, number]; rest: [number, number, number]; u: number};
-    const subs: Sub[] = [];
-    const subVertex = (key: string, face: number, bary: [number, number, number]) => {
-      let id = keyOf.get(key);
-      if (id !== undefined) return id;
-      const a = T[3 * face], b = T[3 * face + 1], c = T[3 * face + 2];
-      const rest = [0, 1, 2].map(k => bary[0] * P[3 * a + k] + bary[1] * P[3 * b + k] + bary[2] * P[3 * c + k]) as [number, number, number];
-      id = subs.length;
-      subs.push({key, face, bary, rest, u: uncutAt(rest[0], rest[1], rest[2])});
-      keyOf.set(key, id);
-      return id;
-    };
-    const patchVertexOf = new Map<number, number>(), crossingVertex = new Map<string, number>();
-    const patchVertex = (sub: number) => {
-      let v = patchVertexOf.get(sub);
-      if (v === undefined) {
-        const s = subs[sub];
-        v = patchFace.length; patchFace.push(s.face); patchBary.push(...s.bary); patchCrossing.push(false);
-        patchVertexOf.set(sub, v);
-      }
-      return v;
-    };
-    const crossing = (kept: number, gone: number, face: number) => {
-      const A = subs[kept], B = subs[gone];
-      const key = A.key < B.key ? A.key + '|' + B.key : B.key + '|' + A.key;
-      let v = crossingVertex.get(key);
-      if (v !== undefined) return v;
-      // Bisection of the piecewise-linear uncut along the straight rest segment (canonical direction).
-      const [first, second] = A.key < B.key ? [A, B] : [B, A];
-      let lo = 0, hi = 1;
-      const firstKept = first.u > 0;
-      for (let it = 0; it < 24; it++) {
-        const t = (lo + hi) / 2;
-        const u = uncutAt(first.rest[0] + t * (second.rest[0] - first.rest[0]), first.rest[1] + t * (second.rest[1] - first.rest[1]),
-          first.rest[2] + t * (second.rest[2] - first.rest[2]));
-        if ((u > 0) === firstKept) lo = t; else hi = t;
-      }
-      const t = (lo + hi) / 2;
-      // Both endpoints lie on the source triangle being clipped; express the crossing there.
-      const baryOn = (s: Sub) => s.face === face ? s.bary : reBary(s, face);
-      const ba = baryOn(first), bb = baryOn(second);
-      v = patchFace.length; patchFace.push(face);
-      patchBary.push(ba[0] + t * (bb[0] - ba[0]), ba[1] + t * (bb[1] - ba[1]), ba[2] + t * (bb[2] - ba[2]));
-      patchCrossing.push(true);
-      crossingVertex.set(key, v);
-      return v;
-    };
-    // Barycentrics of a sub-vertex on another face sharing its edge (by rest position).
-    const reBary = (s: Sub, face: number): [number, number, number] => {
-      const a = T[3 * face], b = T[3 * face + 1], c = T[3 * face + 2];
-      return barycentric(s.rest, P, a, b, c);
-    };
-    const triangles = T.length / 3;
-    const clipFace = (f: number) => {
+    const cache = L.pialClip, dirty = cache?.dirty;
+    const touched = (box: Int32Array) => !dirty || (box[0] <= dirty[1][0] && box[3] >= dirty[0][0] && box[1] <= dirty[1][1] &&
+      box[4] >= dirty[0][1] && box[2] <= dirty[1][2] && box[5] >= dirty[0][2]);
+    const clipEntry = (f: number): PialFaceEntry => {
       const a = T[3 * f], b = T[3 * f + 1], c = T[3 * f + 2];
-      if (!inBox[a] && !inBox[b] && !inBox[c]) return;
       for (let k = 0; k < 3; k++) {
         lo3[k] = Math.min(P[3 * a + k], P[3 * b + k], P[3 * c + k]); hi3[k] = Math.max(P[3 * a + k], P[3 * b + k], P[3 * c + k]);
       }
       lattice.local(lo3, lo3); lattice.local(hi3, hi3);
+      const box = Int32Array.of(Math.max(0, Math.floor(lo3[0]) - 1), Math.max(0, Math.floor(lo3[1]) - 1), Math.max(0, Math.floor(lo3[2]) - 1),
+        Math.min(sx - 1, Math.ceil(hi3[0]) + 1), Math.min(sy - 1, Math.ceil(hi3[1]) + 1), Math.min(sz - 1, Math.ceil(hi3[2]) + 1));
       let near = false;
-      for (let x = Math.max(0, Math.floor(lo3[0]) - 1); x <= Math.min(sx - 1, Math.ceil(hi3[0]) + 1) && !near; x++)
-        for (let y = Math.max(0, Math.floor(lo3[1]) - 1); y <= Math.min(sy - 1, Math.ceil(hi3[1]) + 1) && !near; y++)
-          for (let z = Math.max(0, Math.floor(lo3[2]) - 1); z <= Math.min(sz - 1, Math.ceil(hi3[2]) + 1); z++) {
+      for (let x = box[0]; x <= box[3] && !near; x++)
+        for (let y = box[1]; y <= box[4] && !near; y++)
+          for (let z = box[2]; z <= box[5]; z++) {
             const i = lattice.index(x, y, z);
             if (known[i] && cutUncut(i) <= 0) { near = true; break; }
           }
-      if (!near) return;
-      // Subdivide (canonical keys: an edge midpoint is keyed by its two endpoint keys, so neighbours share it).
-      let level: Array<[number, number, number]> = [[subVertex('v' + a, f, [1, 0, 0]), subVertex('v' + b, f, [0, 1, 0]), subVertex('v' + c, f, [0, 0, 1])]];
-      const midpoint = (p: number, q: number) => {
-        const A = subs[p], B = subs[q];
-        const key = A.key < B.key ? '(' + A.key + ',' + B.key + ')' : '(' + B.key + ',' + A.key + ')';
-        const ba = A.face === f ? A.bary : reBary(A, f), bb = B.face === f ? B.bary : reBary(B, f);
-        return subVertex(key, f, [(ba[0] + bb[0]) / 2, (ba[1] + bb[1]) / 2, (ba[2] + bb[2]) / 2]);
+      if (!near) return {box, near: false, ops: null};
+      // Sub-vertices of the face at integer barycentrics (i, j, k), i + j + k = D, on the face's own vertex order.
+      const corner = [a, b, c];
+      const keyOf = (w: readonly number[]) => {
+        const nz = [0, 1, 2].filter(k => w[k] > 0);
+        if (nz.length === 1) return corner[nz[0]];
+        if (nz.length === 2) {
+          const [p, q] = corner[nz[0]] < corner[nz[1]] ? [nz[0], nz[1]] : [nz[1], nz[0]];
+          return edgeBase + (corner[p] * NV + corner[q]) * (D - 1) + (w[q] - 1);
+        }
+        return faceBase + f * D * D + w[0] * D + w[1];
       };
-      for (let l = 0; l < PIAL_CLIP_LEVELS; l++) {
+      // Rest position: the barycentric sum over the face's corners in order. An edge point has two non-zero exact terms
+      // and a vertex one, so the point is the same from every face holding it.
+      const restOf = (w: readonly number[]): [number, number, number] =>
+        [0, 1, 2].map(k => (w[0] / D) * P[3 * a + k] + (w[1] / D) * P[3 * b + k] + (w[2] / D) * P[3 * c + k]) as [number, number, number];
+      // Canonical names (a vertex 'v' + id; a midpoint '(' + lower + ',' + higher + ')' by string order): they fix the
+      // direction of a crossing's bisection, as in the string-keyed clip this replaced.
+      const W: number[][] = [], keys: number[] = [], names: string[] = [], rests: Array<[number, number, number]> = [], us: number[] = [], index = new Map<number, number>();
+      const sub = (w: number[], name: string) => {
+        const key = keyOf(w);
+        let id = index.get(key);
+        if (id === undefined) {
+          const rest = restOf(w);
+          id = W.length; W.push(w); keys.push(key); names.push(name); rests.push(rest); us.push(uncutAt(rest[0], rest[1], rest[2])); index.set(key, id);
+        }
+        return id;
+      };
+      let level: Array<[number, number, number]> = [[sub([D, 0, 0], 'v' + a), sub([0, D, 0], 'v' + b), sub([0, 0, D], 'v' + c)]];
+      for (let l = 0, span = D; l < PIAL_CLIP_LEVELS; l++, span /= 2) {
         const next: typeof level = [];
+        const mid = (p: number, q: number) => sub([0, 1, 2].map(k => (W[p][k] + W[q][k]) / 2),
+          names[p] < names[q] ? '(' + names[p] + ',' + names[q] + ')' : '(' + names[q] + ',' + names[p] + ')');
         for (const [p, q, r] of level) {
-          const pq = midpoint(p, q), qr = midpoint(q, r), rp = midpoint(r, p);
+          const pq = mid(p, q), qr = mid(q, r), rp = mid(r, p);
           next.push([p, pq, rp], [pq, q, qr], [rp, qr, r], [pq, qr, rp]);
         }
         level = next;
       }
-      if (level.every(tri => tri.every(s => subs[s].u > 0))) return;
-      hidden.push(f);
+      if (level.every(tri => tri.every(t => us[t] > 0))) return {box, near: true, ops: null};
+      // The face's vertices in the order the patch first refers to them (kind 0 a sub-vertex with its key, kind 1 a
+      // crossing with its two keys) and its triangles over them.
+      const kind: number[] = [], k1: number[] = [], k2: number[] = [], bary: number[] = [], tris: number[] = [];
+      const localOf = new Map<number, number>();
+      const subRef = (t: number) => {
+        let v = localOf.get(t);
+        if (v === undefined) { v = kind.length; localOf.set(t, v); kind.push(0); k1.push(keys[t]); k2.push(0); bary.push(W[t][0] / D, W[t][1] / D, W[t][2] / D); }
+        return v;
+      };
+      const crossingRef = (kept: number, gone: number) => {
+        const pair = 1024 * (1 + Math.min(kept, gone)) + Math.max(kept, gone);
+        let v = localOf.get(-pair);
+        if (v !== undefined) return v;
+        // Bisection of the piecewise-linear uncut along the straight rest segment (canonical direction).
+        const [first, second] = names[kept] < names[gone] ? [kept, gone] : [gone, kept];
+        const A = rests[first], B = rests[second], firstKept = us[first] > 0;
+        let lo = 0, hi = 1;
+        for (let it = 0; it < 24; it++) {
+          const t = (lo + hi) / 2;
+          const u = uncutAt(A[0] + t * (B[0] - A[0]), A[1] + t * (B[1] - A[1]), A[2] + t * (B[2] - A[2]));
+          if ((u > 0) === firstKept) lo = t; else hi = t;
+        }
+        const t = (lo + hi) / 2;
+        v = kind.length; localOf.set(-pair, v);
+        kind.push(1); k1.push(Math.min(keys[first], keys[second])); k2.push(Math.max(keys[first], keys[second]));
+        for (let k = 0; k < 3; k++) bary.push(W[first][k] / D + t * (W[second][k] / D - W[first][k] / D));
+        return v;
+      };
       for (const tri of level) {
-        const keep = tri.map(s => subs[s].u > 0), kept = keep.filter(Boolean).length;
-        if (kept === 3) { patchTris.push(patchVertex(tri[0]), patchVertex(tri[1]), patchVertex(tri[2])); continue; }
+        const keep = tri.map(t => us[t] > 0), kept = keep.filter(Boolean).length;
+        if (kept === 3) { tris.push(subRef(tri[0]), subRef(tri[1]), subRef(tri[2])); continue; }
         if (!kept) continue;
         let r = 0;
         for (let k = 0; k < 3; k++) if (keep[k] !== keep[(k + 1) % 3] && keep[k] !== keep[(k + 2) % 3]) r = k;
-        const [p, q, s] = [tri[r], tri[(r + 1) % 3], tri[(r + 2) % 3]];
-        if (keep[r]) patchTris.push(patchVertex(p), crossing(p, q, f), crossing(p, s, f));
-        else {
-          const pq = crossing(q, p, f), ps = crossing(s, p, f);
-          patchTris.push(pq, patchVertex(q), patchVertex(s), pq, patchVertex(s), ps);
-        }
+        const [p, q, t] = [tri[r], tri[(r + 1) % 3], tri[(r + 2) % 3]];
+        if (keep[r]) { const vp = subRef(p), pq = crossingRef(p, q), pt = crossingRef(p, t); tris.push(vp, pq, pt); }
+        else { const pq = crossingRef(q, p), pt = crossingRef(t, p), vq = subRef(q), vt = subRef(t); tris.push(pq, vq, vt, pq, vt, pt); }
       }
+      return {box, near: true, ops: {kind: Uint8Array.from(kind), k1: Float64Array.from(k1), k2: Float64Array.from(k2), bary: Float64Array.from(bary), tris: Uint8Array.from(tris)}};
+    };
+    // Join the faces in ascending order. A crossing belongs to the first face that emits it; a sub-vertex to the first
+    // face whose cut reached it (the lowest near face holding its point: the face itself, an edge's faces or a vertex's
+    // ring), with barycentrics on that face.
+    const subVertexOf = new Map<number, number>(), crossingOf = new Map<number, Map<number, number>>();
+    const nearFaces = new Set<number>(), ring = pialRing(input.pial), creatorBary = [0, 0, 0];
+    const creator = (key: number, f: number) => {
+      creatorBary[0] = creatorBary[1] = creatorBary[2] = 0;
+      if (key >= faceBase) return -1;
+      let p: number, q = -1, wq = 0;
+      if (key < NV) p = key;
+      else { const e = key - edgeBase, pq = Math.floor(e / (D - 1)); wq = e - pq * (D - 1) + 1; p = Math.floor(pq / NV); q = pq - p * NV; }
+      let best = f;
+      for (let r = ring.start[p]; r < ring.start[p + 1]; r++) {
+        const g = ring.faces[r];
+        if (g >= best || !nearFaces.has(g)) continue;
+        if (q >= 0 && T[3 * g] !== q && T[3 * g + 1] !== q && T[3 * g + 2] !== q) continue;
+        best = g;
+      }
+      if (best === f) return -1;
+      for (let k = 0; k < 3; k++) creatorBary[k] = T[3 * best + k] === p ? (D - wq) / D : T[3 * best + k] === q ? wq / D : 0;
+      return best;
+    };
+    const clipFace = (f: number) => {
+      let entry = cache?.faces.get(f);
+      if (!entry || touched(entry.box)) { entry = clipEntry(f); cache?.faces.set(f, entry); if (cache) reuse.faces[1]++; } else reuse.faces[0]++;
+      if (entry.near) nearFaces.add(f);
+      const ops = entry.ops;
+      if (!ops) return;
+      hidden.push(f);
+      const global = new Int32Array(ops.kind.length);
+      for (let o = 0; o < ops.kind.length; o++) {
+        let v: number | undefined;
+        if (ops.kind[o] === 0) {
+          v = subVertexOf.get(ops.k1[o]);
+          if (v === undefined) {
+            v = patchFace.length;
+            const g = creator(ops.k1[o], f);
+            if (g < 0) { patchFace.push(f); patchBary.push(ops.bary[3 * o], ops.bary[3 * o + 1], ops.bary[3 * o + 2]); }
+            else { patchFace.push(g); patchBary.push(creatorBary[0], creatorBary[1], creatorBary[2]); }
+            patchCrossing.push(false); subVertexOf.set(ops.k1[o], v);
+          }
+        } else {
+          let row = crossingOf.get(ops.k1[o]);
+          if (!row) { row = new Map(); crossingOf.set(ops.k1[o], row); }
+          v = row.get(ops.k2[o]);
+          if (v === undefined) { v = patchFace.length; patchFace.push(f); patchBary.push(ops.bary[3 * o], ops.bary[3 * o + 1], ops.bary[3 * o + 2]); patchCrossing.push(true); row.set(ops.k2[o], v); }
+        }
+        global[o] = v;
+      }
+      for (let k = 0; k < ops.tris.length; k++) patchTris.push(global[ops.tris[k]]);
       while (patchSourceFaces.length < patchTris.length / 3) patchSourceFaces.push(f);
     };
+    const triangles = T.length / 3;
     if (L.pialInBox) for (let k = 0; k < L.pialInBox.faces.length; k++) clipFace(L.pialInBox.faces[k]);
-    else for (let f = 0; f < triangles; f++) clipFace(f);
+    else for (let f = 0; f < triangles; f++) { const a = T[3 * f], b = T[3 * f + 1], c = T[3 * f + 2]; if (inBox[a] || inBox[b] || inBox[c]) clipFace(f); }
     // Loops of the clipped edge: patch boundary edges between two crossings, directed as in the patch.
     piaLoops.push(...directedLoops(patchTris, v => patchCrossing[v]));
   }
@@ -1047,8 +1252,10 @@ export function bandSurface(input: BandInput, L: BandLattice, t0: number, t1: nu
       return s;
     };
     // Match by vote: each pial crossing votes for the wall loop of its nearest wall boundary vertex (spatial hash).
-    const bucket = new Map<string, number[]>(), loopOf = new Map<number, number>();
-    const cellKey = (x: number, y: number, z: number) => Math.floor(x * 2) + ',' + Math.floor(y * 2) + ',' + Math.floor(z * 2);
+    // Half-voxel buckets keyed by their integer coordinates (offset to non-negative, 2^12 per axis).
+    const bucket = new Map<number, number[]>(), loopOf = new Map<number, number>();
+    const bucketKey = (bx: number, by: number, bz: number) => ((bx + 2048) * 4096 + (by + 2048)) * 4096 + (bz + 2048);
+    const cellKey = (x: number, y: number, z: number) => bucketKey(Math.floor(x * 2), Math.floor(y * 2), Math.floor(z * 2));
     wallLoops.forEach((loop, i) => { for (const v of loop) {
       loopOf.set(v, i);
       const k = cellKey(VP[3 * v], VP[3 * v + 1], VP[3 * v + 2]);
@@ -1058,7 +1265,7 @@ export function bandSurface(input: BandInput, L: BandLattice, t0: number, t1: nu
       let best = -1, distance = Infinity;
       const bx = Math.floor(p[0] * 2), by = Math.floor(p[1] * 2), bz = Math.floor(p[2] * 2);
       for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++)
-        for (const v of bucket.get((bx + dx) + ',' + (by + dy) + ',' + (bz + dz)) ?? []) {
+        for (const v of bucket.get(bucketKey(bx + dx, by + dy, bz + dz)) ?? []) {
           const d = Math.hypot(VP[3 * v] - p[0], VP[3 * v + 1] - p[1], VP[3 * v + 2] - p[2]);
           if (d < distance) { distance = d; best = v; }
         }
@@ -1152,7 +1359,8 @@ export function bandSurface(input: BandInput, L: BandLattice, t0: number, t1: nu
       patchTriangles: patchTris.length / 3, hiddenTriangles: hidden.length, weldTriangles, pialLoops: piaLoops.length, wallLoops: wallLoops.length,
       weldedLoops: welded, cappedLoops: capped.length, capTriangles, flippedLoops: flipped, depthQueries, carvedSamples,
       piaVsField: {n: piaGap.length, p50: percentile(piaGap, .5), p95: percentile(piaGap, .95), max: piaGap.length ? Math.max(...piaGap) : null},
-      ms: {lattice: t1 - t0, wall: t2 - t1, pia: t3 - t2, weld: t4 - t3, total: t5 - t0}}};
+      ms: {lattice: t1 - t0, wall: t2 - t1, pia: t3 - t2, weld: t4 - t3, total: t5 - t0, march: tMarch - t1, compact: t5 - t4},
+      ...(wc ? {reuse} : {})}};
 }
 
 /** Barycentric weights of point p in triangle (a, b, c) of positions P (clamped onto the triangle). */
@@ -1170,14 +1378,17 @@ function barycentric(p: readonly number[], P: ArrayLike<number>, a: number, b: n
 export function directedLoops(triangles: ArrayLike<number>, on: (v: number) => boolean) {
   const count = new Map<number, number>();
   const key = (a: number, b: number) => a < b ? a * 4294967296 + b : b * 4294967296 + a;
+  // Only edges with both ends on can be loop edges: only theirs are counted.
   for (let t = 0; t < triangles.length; t += 3) for (let e = 0; e < 3; e++) {
-    const k = key(triangles[t + e], triangles[t + (e + 1) % 3]);
+    const a = triangles[t + e], b = triangles[t + (e + 1) % 3];
+    if (!on(a) || !on(b)) continue;
+    const k = key(a, b);
     count.set(k, (count.get(k) ?? 0) + 1);
   }
   const next = new Map<number, number>();
   for (let t = 0; t < triangles.length; t += 3) for (let e = 0; e < 3; e++) {
     const a = triangles[t + e], b = triangles[t + (e + 1) % 3];
-    if (count.get(key(a, b)) === 1 && on(a) && on(b) && !next.has(a)) next.set(a, b);
+    if (on(a) && on(b) && count.get(key(a, b)) === 1 && !next.has(a)) next.set(a, b);
   }
   const loops: number[][] = [], seen = new Set<number>();
   for (const start of next.keys()) {

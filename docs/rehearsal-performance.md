@@ -3091,6 +3091,32 @@ after (incremental, one job in flight, cavity texels reused):
 The p95 response gate of 100 ms is not met: the pial clip, weld and compaction still run whole on every build, and
 under `pia-clipped-v3` the wall stage takes about 98 ms with the smoothed normals.
 
+#### Response gate: the cavity band kept local in the renderer (December 11)
+
+The mechanism is in the [viewer contracts](../desktop/src/viewer/README.md#response-gate-the-band-build-kept-local-december-11). This measure is the renderer's part only. The gate is input to visible physical response, so the sidecar's 126 to 130 ms of building a state before it is sent adds to every figure below: the whole path is about 240 ms at the median against a 100 ms p95 gate. **Not met.**
+
+##### Budget of the response gate (cut-a of scenario-11, duration 300 s, cut about 68 s; hidden harness)
+
+FIELD received to the frame whose GPU fence drew its cavity surface, median/p95 in ms.
+Committed = the viewer files of `d3bfa663`.
+
+| Run | total | queue | build (band, tissue + transfer, main apply) | apply (follow-up, frame to fence) |
+| --- | --- | --- | --- | --- |
+| v1 1440 committed | 226/307 | 13/152 | 103/221 (74/179, 16/23, 14/26) | 60/66 (-, 20/26) |
+| v1 1440 | 115/261 | 12/90 | 71/117 (53/71, 5/15, 14/22) | 35/43 (13/16, 21/25) |
+| v1 1050 | 122/300 | 13/167 | 67/159 (44/130, 5/14, 14/21) | 34/46 (13/23, 18/26) |
+| v3 1440 committed | 243/646 | 12/414 | 162/225 (105/172, 34/37, 20/23) | 50/68 (-, 21/37) |
+| v3 1440 | 113/209 | 11/90 | 70/132 (41/83, 7/18, 19/27) | 31/35 (11/17, 19/23) |
+| v3 1050 | 123/206 | 11/13 | 83/161 (51/122, 9/18, 19/26) | 30/36 (11/15, 18/22) |
+
+What still separates the result from 100 ms:
+- The renderer. Band states arrive about 2 s apart (median), and the sidecar builds a state in 126-130 ms before it
+  is received, outside this measure.
+- Median: about 12 ms of state handling before the band is sent, a 40-55 ms worker build, about 14-19 ms of main
+  apply (7 ms is the cavity texture's 4 M-texel compare), 11-13 ms of follow-up and an 18-21 ms frame to fence.
+- p95: the first large edit (168 cells, lattice phase 70-90 ms in its depth queries) and the queue when a band state
+  arrives while the previous build runs (90-167 ms).
+
 #### The persistent episode loop of stepping revision 3 (December 11)
 
 Code: `src/resectionlab/surgical_episode_loop.py`, and `SurgicalEngine.tick_uncommitted` / `commit_ticks`.

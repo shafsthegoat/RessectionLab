@@ -5,6 +5,8 @@
  *   its (at most four) lattice nodes by the Hex8 element of the node's own cell (`cutBoundaryTransportV1`), the
  *   vertex at the same combination of the nodes' current positions. A weld vertex on the pia is carried by the
  *   registered pia's own displacement at its barycentric point, so the strip meets the patch in every pose.
+ * - `poseMaterialWallInPlace`: the same wall re-posed (new transport, shift or pia) by rewriting its motion and
+ *   posed-normal attributes where they changed, without a new geometry.
  * - `posePialPatch`: the clipped pial patch, every attribute of the drawn pial mesh interpolated at the patch's
  *   barycentric points (positions from the CURRENT pia, so the patch lies on the drawn pia exactly).
  * - `hidePialTriangles`: the replaced source triangles collapsed in the drawn pial index, by sub-range; the
@@ -25,9 +27,10 @@ export interface PialSource {
 const restPositions = (pial: PialSource) =>
   ((pial.geometry.getAttribute('sourcePialVoxel') ?? pial.geometry.getAttribute('position')) as THREE.BufferAttribute).array as ArrayLike<number>;
 
-/** The wall of a result, posed through the cut transport (or the scenario shift). */
-export function materialWallGeometry(result: MaterialBandResult, transport: CutBoundaryTransport | undefined,
-  grid: BrainShiftGrid | null | undefined, outward: readonly number[], spacing: number, shape: readonly number[], pial?: PialSource) {
+/** The pose of a result's wall vertices: per vertex the transport offset (x y z, bound flag) and the posed normal. */
+export function materialWallPose(result: MaterialBandResult, transport: CutBoundaryTransport | undefined,
+  grid: BrainShiftGrid | null | undefined, shape: readonly number[], pial?: PialSource,
+  motion = new Float32Array(4 * (result.positions.length / 3)), posedNormal = new Float32Array(result.positions.length)) {
   const {positions: rest, normals, vertexNodes, vertexWeights} = result, count = rest.length / 3;
   // Lattice nodes: offset (voxel units) and the deformation gradient of each, by its own cell's element.
   const nodeCount = result.nodes.owners.length;
@@ -44,8 +47,7 @@ export function materialWallGeometry(result: MaterialBandResult, transport: CutB
     offset.toArray(nodeOffset, 3 * i);
     nodeGradient.set(gradient.elements, 9 * i);
   }
-  const current = new Float32Array(rest.length), posedNormal = new Float32Array(rest.length);
-  const motion = new Float32Array(4 * count), inward = new Float32Array(rest.length);
+  const current = new Float32Array(rest.length);
   const vector = new THREE.Vector3(), matrix = new THREE.Matrix3();
   const pialRest = pial ? restPositions(pial) : null;
   const pialCurrent = pial ? (pial.geometry.getAttribute('position') as THREE.BufferAttribute).array as ArrayLike<number> : null;
@@ -80,12 +82,48 @@ export function materialWallGeometry(result: MaterialBandResult, transport: CutB
         if (matrix.determinant() > 1e-8) vector.applyMatrix3(matrix.invert().transpose()).normalize();
       }
     }
-    if (moved) { bound++; motion[4 * v + 3] = 1; }
+    motion[4 * v + 3] = moved ? 1 : 0;
+    if (moved) bound++;
     motion[4 * v] = offset.x; motion[4 * v + 1] = offset.y; motion[4 * v + 2] = offset.z;
     current[3 * v] = rest[3 * v] + offset.x; current[3 * v + 1] = rest[3 * v + 1] + offset.y; current[3 * v + 2] = rest[3 * v + 2] + offset.z;
     vector.toArray(posedNormal, 3 * v);
-    inward[3 * v] = -normals[3 * v]; inward[3 * v + 1] = -normals[3 * v + 1]; inward[3 * v + 2] = -normals[3 * v + 2];
   }
+  return {motion, posedNormal, current, bound, boundNodes};
+}
+
+/** Re-pose a drawn wall of the same result in place (a new transport, shift or pia; the band unchanged): the motion
+ * and posed-normal attributes are rewritten where they changed and uploaded by sub-range, every other attribute and
+ * the index stay resident. The values are those `materialWallGeometry` gives for the same inputs. */
+export function poseMaterialWallInPlace(wall: THREE.BufferGeometry, result: MaterialBandResult, transport: CutBoundaryTransport | undefined,
+  grid: BrainShiftGrid | null | undefined, shape: readonly number[], pial?: PialSource) {
+  const motionAttribute = wall.getAttribute(CUT_WALL_MOTION) as THREE.BufferAttribute, normalAttribute = wall.getAttribute(CUT_WALL_NORMAL) as THREE.BufferAttribute;
+  const pose = materialWallPose(result, transport, grid, shape, pial);
+  let changed = 0;
+  for (const [attribute, next, size] of [[motionAttribute, pose.motion, 4], [normalAttribute, pose.posedNormal, 3]] as const) {
+    const held = attribute.array as Float32Array, moved: number[] = [];
+    for (let v = 0; v < held.length / size; v++) {
+      let same = true;
+      for (let c = 0; c < size; c++) if (held[size * v + c] !== next[size * v + c] && !(Number.isNaN(held[size * v + c]) && Number.isNaN(next[size * v + c]))) { same = false; break; }
+      if (same) continue;
+      for (let c = 0; c < size; c++) held[size * v + c] = next[size * v + c];
+      moved.push(v);
+    }
+    if (!moved.length) continue;
+    changed = Math.max(changed, moved.length);
+    for (const [start, end] of updateRuns(moved)) attribute.addUpdateRange(start * size, (end - start) * size);
+    if (attribute.updateRanges.length > 512) { attribute.clearUpdateRanges(); attribute.addUpdateRange(0, held.length); }
+    attribute.needsUpdate = true;
+  }
+  return {current: pose.current, bound: pose.bound, boundNodes: pose.boundNodes, changed};
+}
+
+/** The wall of a result, posed through the cut transport (or the scenario shift). */
+export function materialWallGeometry(result: MaterialBandResult, transport: CutBoundaryTransport | undefined,
+  grid: BrainShiftGrid | null | undefined, outward: readonly number[], spacing: number, shape: readonly number[], pial?: PialSource) {
+  const {positions: rest, normals} = result, count = rest.length / 3;
+  const {motion, posedNormal, current, bound, boundNodes} = materialWallPose(result, transport, grid, shape, pial);
+  const inward = new Float32Array(rest.length);
+  for (let i = 0; i < inward.length; i++) inward[i] = -normals[i];
   const ol = Math.hypot(outward[0], outward[1], outward[2]) || 1, o = outward.map(v => v / ol);
   let top = -Infinity;
   for (let i = 0; i < result.wall.length; i++) {

@@ -48,21 +48,63 @@ export class MaterialBandCore {
       // The incremental state is kept: the next whole request is diffed against its rows.
       surface = buildMaterialBand({...this.base(), quantumMm: request.quantumMm, law: request.law, rows: request.rows});
     } else surface = (this.builder ??= new MaterialBandBuilder(this.base())).build(request.rows, request.quantumMm, request.law);
-    return this.finish(surface, request.digest);
+    return this.finish(surface, request.digest, !options.reference);
   }
   /** Apply row edits to the rows of the last (non-reference) request and build. */
   apply(edit: MaterialBandEdit): MaterialBandResult {
     if (!this.builder) throw new Error('MATERIAL_BAND_NO_BASE: an edit needs a built band');
-    return this.finish(this.builder.apply(edit), edit.digest);
+    return this.finish(this.builder.apply(edit), edit.digest, true);
   }
   /** What the last incremental build did (mode, cells rewritten, region points). */
   get lastBuild() { return this.builder?.last ?? null; }
-  private finish(surface: BandSurface, digest: string): MaterialBandResult {
+  /** Tissue attributes of the last incremental build's wall vertices, by position and normal (bits): a vertex whose
+   * both are unchanged reads the same field the same way, so its attributes are reused as they are. */
+  private tissueHeld: {slot: Map<number, number>; keys: Int32Array; values: Float32Array} | null = null;
+  private finish(surface: BandSurface, digest: string, reuse = false): MaterialBandResult {
+    const t0 = performance.now();
     this.tissueField ??= new TissueClassField(this.init.labels, this.init.shape, this.init.regions);
     // Tissue at the cut: read just inside the wall (normals into the material).
-    const inward = new Float32Array(surface.normals.length);
-    for (let i = 0; i < inward.length; i++) inward[i] = -surface.normals[i];
-    const {tint, tissue} = wallTissueAttributes(this.tissueField, surface.positions, inward);
+    const {positions, normals} = surface, count = positions.length / 3;
+    const tint = new Float32Array(positions.length), tissue = new Float32Array(count * 4);
+    const P = new Int32Array(positions.buffer, positions.byteOffset, positions.length), N = new Int32Array(normals.buffer, normals.byteOffset, normals.length);
+    const held = reuse ? this.tissueHeld : null;
+    const keys = new Int32Array(6 * count), values = new Float32Array(7 * count), slot = new Map<number, number>();
+    const missing: number[] = [];
+    for (let v = 0; v < count; v++) {
+      let h = 0;
+      for (let k = 0; k < 3; k++) { h = Math.imul(h ^ P[3 * v + k], 0x9e3779b1); h = Math.imul(h ^ N[3 * v + k], 0x85ebca6b); }
+      h >>>= 1;
+      for (let k = 0; k < 3; k++) { keys[6 * v + k] = P[3 * v + k]; keys[6 * v + 3 + k] = N[3 * v + k]; }
+      slot.set(h, v);
+      const at = held?.slot.get(h);
+      if (at !== undefined) {
+        let same = true;
+        for (let k = 0; k < 6 && same; k++) same = held!.keys[6 * at + k] === keys[6 * v + k];
+        if (same) {
+          for (let k = 0; k < 3; k++) tint[3 * v + k] = held!.values[7 * at + k];
+          for (let k = 0; k < 4; k++) tissue[4 * v + k] = held!.values[7 * at + 3 + k];
+          continue;
+        }
+      }
+      missing.push(v);
+    }
+    if (missing.length) {
+      const m = missing.length, mp = new Float32Array(3 * m), mn = new Float32Array(3 * m);
+      for (let j = 0; j < m; j++) for (let k = 0; k < 3; k++) { mp[3 * j + k] = positions[3 * missing[j] + k]; mn[3 * j + k] = -normals[3 * missing[j] + k]; }
+      const out = wallTissueAttributes(this.tissueField, mp, mn);
+      for (let j = 0; j < m; j++) {
+        const v = missing[j];
+        for (let k = 0; k < 3; k++) tint[3 * v + k] = out.tint[3 * j + k];
+        for (let k = 0; k < 4; k++) tissue[4 * v + k] = out.tissue[4 * j + k];
+      }
+    }
+    for (let v = 0; v < count; v++) {
+      for (let k = 0; k < 3; k++) values[7 * v + k] = tint[3 * v + k];
+      for (let k = 0; k < 4; k++) values[7 * v + 3 + k] = tissue[4 * v + k];
+    }
+    this.tissueHeld = {slot, keys, values};
+    surface.stats.ms.tissue = performance.now() - t0;
+    surface.stats.reuse && (surface.stats.reuse.tissue = [count - missing.length, missing.length]);
     return {...surface, digest, tint, tissue};
   }
 }
