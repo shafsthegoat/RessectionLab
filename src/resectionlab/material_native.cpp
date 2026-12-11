@@ -21,8 +21,12 @@
 #include <pybind11/pybind11.h>
 
 #include <algorithm>
+#include <array>
+#include <memory>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <deque>
 #include <limits>
 #include <stdexcept>
 #include <unordered_map>
@@ -109,6 +113,95 @@ void tet_vertices(const i64* F, const i64* G, TetResult& out) {
   }
 }
 
+// The polytopes of a set of cubes in lattice coordinates, before the candidate restriction and padding.
+struct BuiltTet {
+  i64 owner, bit, count;
+  double vertices[kSlots][3];
+};
+
+struct Built {
+  std::vector<i64> in_owner, in_bit, in_corner;  // interior cubes (in_corner: index into corner0)
+  std::vector<BuiltTet> tets;                     // boundary tetrahedra, in cube order then kTets order
+  bool any_boundary = false;
+  i64 boundary_width = 0;
+  i64 width() const {
+    i64 w = in_owner.empty() ? 0 : 8;
+    if (any_boundary) w = std::max<i64>(w, boundary_width ? boundary_width : 1);
+    return w;
+  }
+};
+
+// The polytopes of one lattice cube from its corner values (Lattice.build's per-cube rule): kind 0 (no corner with
+// f > 0 or none with g > 0: nothing), 1 (interior: one polytope, the cube, owned by the corner with the largest
+// min(f, g)) or 2 (boundary: the feasible part of each of the six tetrahedra, in kTets order).
+struct CubePolys {
+  int kind = 0;
+  i64 owner = 0, bit = 0;
+  std::vector<BuiltTet> tets;
+};
+
+void cube_polytopes(const i64 F[8], const i64 G[8], const i64 cells[8], const i64 bits[8], const double X[8][3],
+                    CubePolys& out) {
+  out.tets.clear();
+  bool f_pos = false, g_pos = false, interior = true;
+  for (int k = 0; k < 8; ++k) {
+    f_pos |= F[k] > 0;
+    g_pos |= G[k] > 0;
+    interior &= F[k] > 0 && G[k] > 0;
+  }
+  if (!(f_pos && g_pos)) {
+    out.kind = 0;
+    return;
+  }
+  if (interior) {
+    int best = 0;
+    i64 top = std::min(F[0], G[0]);
+    for (int k = 1; k < 8; ++k) {
+      const i64 v = std::min(F[k], G[k]);
+      if (v > top) top = v, best = k;
+    }
+    out.kind = 1, out.owner = cells[best], out.bit = bits[best];
+    return;
+  }
+  out.kind = 2;
+  for (const auto& tet : kTets) {
+    i64 TF[4], TG[4];
+    bool tf = false, tg = false;
+    for (int v = 0; v < 4; ++v) {
+      TF[v] = F[tet[v]], TG[v] = G[tet[v]];
+      tf |= TF[v] > 0;
+      tg |= TG[v] > 0;
+    }
+    if (!(tf && tg)) continue;
+    TetResult r;
+    tet_vertices(TF, TG, r);
+    int count = 0;
+    for (int slot = 0; slot < kSlots; ++slot) count += r.valid[slot];
+    if (!count) continue;
+    int best = 0;
+    i64 top = TG[0] > 0 ? std::min(TF[0], TG[0]) : std::numeric_limits<i64>::min();
+    for (int v = 1; v < 4; ++v) {
+      const i64 value = TG[v] > 0 ? std::min(TF[v], TG[v]) : std::numeric_limits<i64>::min();
+      if (value > top) top = value, best = v;
+    }
+    BuiltTet t;
+    t.owner = cells[tet[best]];
+    t.bit = bits[tet[best]];
+    t.count = count;
+    const double* x0 = X[tet[0]];
+    const double* x1 = X[tet[1]];
+    const double* x2 = X[tet[2]];
+    const double* x3 = X[tet[3]];
+    int row = 0;
+    for (int slot = 0; slot < kSlots; ++slot) {
+      if (!r.valid[slot]) continue;
+      for (int d = 0; d < 3; ++d) t.vertices[row][d] = contract4(r.lam[slot], x0, x1, x2, x3, d);
+      ++row;
+    }
+    out.tets.push_back(t);
+  }
+}
+
 class Lattice {
  public:
   Lattice(int n, i64 s0, i64 s1, i64 s2) : n_(n), count_(static_cast<i64>(n) * n * n) {
@@ -118,6 +211,28 @@ class Lattice {
   }
 
   i64 count() const { return count_; }
+  i64 lattice_extent(int a) const { return lattice_[a]; }
+  int n() const { return n_; }
+  i64 extent(int a) const { return shape_[a]; }
+  i64 cell_at(i64 x, i64 y, i64 z) const { return cell_of(x, y, z); }
+
+  // The phi_uncut and phi_pia row sources of a needed cell (build's rules).
+  void cell_rows(i64 cell, bool lab, bool keep, i64 unlabelled_uncut, Row& f, Row& g) const {
+    if (!lab) {
+      f = {nullptr, unlabelled_uncut};
+      g = {nullptr, -127};
+      return;
+    }
+    auto p = pia_index_.find(cell);
+    if (p == pia_index_.end()) throw std::runtime_error("phi_pia row missing for a labelled cell");
+    g = {pia_.data() + p->second * count_, 0};
+    if (!keep) {
+      f = {nullptr, -127};
+      return;
+    }
+    auto u = uncut_index_.find(cell);
+    f = u == uncut_index_.end() ? Row{nullptr, 127} : Row{uncut_.data() + u->second * count_, 0};
+  }
   py::tuple shape() const { return py::make_tuple(shape_[0], shape_[1], shape_[2]); }
   py::dict sizes() const {
     py::dict d;
@@ -211,120 +326,18 @@ class Lattice {
   py::tuple polys(I64Array corner0, I64Array needed_cells, BoolArray labelled, BoolArray kept,
                   I64Array candidates, i64 unlabelled_uncut) const {
     auto c = corner0.unchecked<2>();
-    auto need = needed_cells.unchecked<1>();
-    auto lab = labelled.unchecked<1>();
-    auto keep = kept.unchecked<1>();
     auto cand = candidates.unchecked<1>();
-    const py::ssize_t m = need.shape(0);
-    if (lab.shape(0) != m || keep.shape(0) != m) throw std::invalid_argument("needed, labelled and kept differ");
-    std::unordered_map<i64, py::ssize_t> where;
-    where.reserve(static_cast<size_t>(m) * 2);
-    std::vector<Row> f_rows(m), g_rows(m);
-    for (py::ssize_t r = 0; r < m; ++r) {
-      const i64 cell = need(r);
-      where.emplace(cell, r);
-      if (!lab(r)) {
-        f_rows[r] = {nullptr, unlabelled_uncut};
-        g_rows[r] = {nullptr, -127};
-        continue;
-      }
-      auto p = pia_index_.find(cell);
-      if (p == pia_index_.end()) throw std::runtime_error("phi_pia row missing for a labelled cell");
-      g_rows[r] = {pia_.data() + p->second * count_, 0};
-      if (!keep(r)) {
-        f_rows[r] = {nullptr, -127};
-      } else {
-        auto u = uncut_index_.find(cell);
-        f_rows[r] = u == uncut_index_.end() ? Row{nullptr, 127} : Row{uncut_.data() + u->second * count_, 0};
-      }
-    }
-
-    // Interior cubes and boundary tetrahedra, each in cube order (tetrahedra in kTets order within a cube).
-    std::vector<i64> in_owner, in_bit, in_corner;  // in_corner: index into corner0
-    struct Tet {
-      i64 owner, bit, count;
-      double vertices[kSlots][3];
-    };
-    std::vector<Tet> tets;
-    bool any_boundary = false;
-    i64 boundary_width = 0;
-    for (py::ssize_t q = 0; q < c.shape(0); ++q) {
-      i64 F[8], G[8], cells[8], bits[8];
-      double X[8][3];
-      bool f_pos = false, g_pos = false, interior = true;
-      for (int k = 0; k < 8; ++k) {
-        const i64 x = c(q, 0) + kOffsets[k][0], y = c(q, 1) + kOffsets[k][1], z = c(q, 2) + kOffsets[k][2];
-        cells[k] = cell_of(x, y, z);
-        bits[k] = ((x % n_) * n_ + (y % n_)) * n_ + (z % n_);
-        auto it = where.find(cells[k]);
-        if (it == where.end()) throw std::runtime_error("corner cell not in needed");
-        F[k] = f_rows[it->second].at(bits[k]);
-        G[k] = g_rows[it->second].at(bits[k]);
-        f_pos |= F[k] > 0;
-        g_pos |= G[k] > 0;
-        interior &= F[k] > 0 && G[k] > 0;
-        X[k][0] = static_cast<double>(x), X[k][1] = static_cast<double>(y), X[k][2] = static_cast<double>(z);
-      }
-      if (!(f_pos && g_pos)) continue;
-      if (interior) {
-        int best = 0;
-        i64 top = std::min(F[0], G[0]);
-        for (int k = 1; k < 8; ++k) {
-          const i64 s = std::min(F[k], G[k]);
-          if (s > top) top = s, best = k;
-        }
-        in_owner.push_back(cells[best]);
-        in_bit.push_back(bits[best]);
-        in_corner.push_back(q);
-        continue;
-      }
-      any_boundary = true;
-      for (const auto& tet : kTets) {
-        i64 TF[4], TG[4];
-        bool tf = false, tg = false;
-        for (int v = 0; v < 4; ++v) {
-          TF[v] = F[tet[v]], TG[v] = G[tet[v]];
-          tf |= TF[v] > 0;
-          tg |= TG[v] > 0;
-        }
-        if (!(tf && tg)) continue;
-        TetResult r;
-        tet_vertices(TF, TG, r);
-        int count = 0;
-        for (int s = 0; s < kSlots; ++s) count += r.valid[s];
-        if (!count) continue;
-        int best = 0;
-        i64 top = TG[0] > 0 ? std::min(TF[0], TG[0]) : std::numeric_limits<i64>::min();
-        for (int v = 1; v < 4; ++v) {
-          const i64 s = TG[v] > 0 ? std::min(TF[v], TG[v]) : std::numeric_limits<i64>::min();
-          if (s > top) top = s, best = v;
-        }
-        Tet out;
-        out.owner = cells[tet[best]];
-        out.bit = bits[tet[best]];
-        out.count = count;
-        const double* x0 = X[tet[0]];
-        const double* x1 = X[tet[1]];
-        const double* x2 = X[tet[2]];
-        const double* x3 = X[tet[3]];
-        int row = 0;
-        for (int s = 0; s < kSlots; ++s) {
-          if (!r.valid[s]) continue;
-          for (int d = 0; d < 3; ++d) out.vertices[row][d] = contract4(r.lam[s], x0, x1, x2, x3, d);
-          ++row;
-        }
-        boundary_width = std::max<i64>(boundary_width, count);
-        tets.push_back(out);
-      }
-    }
+    Built built = build(corner0, needed_cells, labelled, kept, unlabelled_uncut);
+    std::vector<i64>& in_owner = built.in_owner;
+    std::vector<i64>& in_bit = built.in_bit;
+    std::vector<i64>& in_corner = built.in_corner;
+    std::vector<BuiltTet>& tets = built.tets;
+    const bool any_boundary = built.any_boundary;
     if (in_owner.empty() && !any_boundary) {
       return py::make_tuple(vector_array({}), vector_array({}), F64Array(std::vector<py::ssize_t>{0, 1, 3}),
                             vector_array({}));
     }
-    i64 width = 0;
-    if (!in_owner.empty()) width = 8;
-    if (any_boundary) width = std::max<i64>(width, boundary_width ? boundary_width : 1);
-
+    const i64 width = built.width();
     auto chosen = [&](i64 owner) { return std::binary_search(cand.data(0), cand.data(0) + cand.shape(0), owner); };
     py::ssize_t total = 0;
     for (i64 o : in_owner) total += chosen(o);
@@ -356,6 +369,75 @@ class Lattice {
       ++p;
     }
     return py::make_tuple(owners, bits_out, points, counts);
+  }
+
+  // ``polys`` before the candidate restriction and padding.
+  Built build(I64Array corner0, I64Array needed_cells, BoolArray labelled, BoolArray kept,
+              i64 unlabelled_uncut) const {
+    auto c = corner0.unchecked<2>();
+    auto need = needed_cells.unchecked<1>();
+    auto lab = labelled.unchecked<1>();
+    auto keep = kept.unchecked<1>();
+    const py::ssize_t m = need.shape(0);
+    if (lab.shape(0) != m || keep.shape(0) != m) throw std::invalid_argument("needed, labelled and kept differ");
+    std::unordered_map<i64, py::ssize_t> where;
+    where.reserve(static_cast<size_t>(m) * 2);
+    std::vector<Row> f_rows(m), g_rows(m);
+    for (py::ssize_t r = 0; r < m; ++r) {
+      const i64 cell = need(r);
+      where.emplace(cell, r);
+      if (!lab(r)) {
+        f_rows[r] = {nullptr, unlabelled_uncut};
+        g_rows[r] = {nullptr, -127};
+        continue;
+      }
+      auto p = pia_index_.find(cell);
+      if (p == pia_index_.end()) throw std::runtime_error("phi_pia row missing for a labelled cell");
+      g_rows[r] = {pia_.data() + p->second * count_, 0};
+      if (!keep(r)) {
+        f_rows[r] = {nullptr, -127};
+      } else {
+        auto u = uncut_index_.find(cell);
+        f_rows[r] = u == uncut_index_.end() ? Row{nullptr, 127} : Row{uncut_.data() + u->second * count_, 0};
+      }
+    }
+
+    // Interior cubes and boundary tetrahedra, each in cube order (tetrahedra in kTets order within a cube).
+    Built built;
+    std::vector<i64>& in_owner = built.in_owner;
+    std::vector<i64>& in_bit = built.in_bit;
+    std::vector<i64>& in_corner = built.in_corner;
+    std::vector<BuiltTet>& tets = built.tets;
+    bool& any_boundary = built.any_boundary;
+    i64& boundary_width = built.boundary_width;
+    CubePolys cube;
+    for (py::ssize_t q = 0; q < c.shape(0); ++q) {
+      i64 F[8], G[8], cells[8], bits[8];
+      double X[8][3];
+      for (int k = 0; k < 8; ++k) {
+        const i64 x = c(q, 0) + kOffsets[k][0], y = c(q, 1) + kOffsets[k][1], z = c(q, 2) + kOffsets[k][2];
+        cells[k] = cell_of(x, y, z);
+        bits[k] = ((x % n_) * n_ + (y % n_)) * n_ + (z % n_);
+        auto it = where.find(cells[k]);
+        if (it == where.end()) throw std::runtime_error("corner cell not in needed");
+        F[k] = f_rows[it->second].at(bits[k]);
+        G[k] = g_rows[it->second].at(bits[k]);
+        X[k][0] = static_cast<double>(x), X[k][1] = static_cast<double>(y), X[k][2] = static_cast<double>(z);
+      }
+      cube_polytopes(F, G, cells, bits, X, cube);
+      if (cube.kind == 1) {
+        in_owner.push_back(cube.owner);
+        in_bit.push_back(cube.bit);
+        in_corner.push_back(q);
+      } else if (cube.kind == 2) {
+        any_boundary = true;
+        for (const auto& t : cube.tets) {
+          boundary_width = std::max<i64>(boundary_width, t.count);
+          tets.push_back(t);
+        }
+      }
+    }
+    return built;
   }
 
   // surgical_material_boundary._map_lattice_points before its matrix product: the shifted voxel coordinates
@@ -651,6 +733,827 @@ py::tuple neighbour_follow(I64Array shape, I64Array patch_sorted, I64Array owner
   return py::make_tuple(out_rows, out_chosen, out_clamped);
 }
 
+// ---- The pia-clipped-v3 lattice map (surgical_material_boundary.lattice_map_reference) ---------------------------
+//
+// The map of a lattice point is a function of that point, its owner and the location of the owner only: every
+// operation below is one IEEE operation in a fixed order, with no fused multiply-add and nothing that depends on the
+// other rows of the batch (a BLAS matrix product's rows do). The Python reference writes the same operations as
+// explicit elementwise NumPy sums; tests/test_surgical_material_v3.py and the load-time qualification check that the
+// two agree bit for bit.
+struct MapTransport {
+  const i64* ids = nullptr;
+  py::ssize_t count = 0;
+  const i64* elements = nullptr;
+  const double* low = nullptr;      // (E, 3)
+  double cpe = 1.;
+  const double* corners = nullptr;  // (E, 8, 3)
+  double affine[12] = {0};          // rows of the (3, 4) affine
+};
+
+// ((a0 * x0 + a1 * x1) + a2 * x2) + a3 per output axis.
+inline void affine_row(const double* A, const double x[3], double out[3]) {
+  for (int d = 0; d < 3; ++d) {
+    double s = x[0] * A[4 * d];
+    s = s + x[1] * A[4 * d + 1];
+    s = s + x[2] * A[4 * d + 2];
+    out[d] = s + A[4 * d + 3];
+  }
+}
+
+// The transport row of an owner: its element, or -1 when the owner is not in owner_ids (np.searchsorted, clipped).
+inline i64 element_of(const MapTransport& T, i64 owner) {
+  if (T.count == 0) return -1;
+  py::ssize_t row = std::lower_bound(T.ids, T.ids + T.count, owner) - T.ids;
+  if (row > T.count - 1) row = T.count - 1;
+  return T.ids[row] == owner ? T.elements[row] : -1;
+}
+
+// CutBoundaryTransport.points_ras of one row in row-independent arithmetic, for an owner whose element is ``e``
+// (-1: not matched): the affine above, then for a point inside the closed element the trilinear weights
+// ((1 * f0) * f1) * f2 in _corner_weights' order and the displacement w0 * c0 + w1 * c1 + ... + w7 * c7 summed left
+// to right. Returns whether the row is supported.
+inline bool transport_one(const MapTransport& T, i64 e, const double index[3], double out[3]) {
+  affine_row(T.affine, index, out);
+  if (e < 0) return false;
+  double t[3];
+  for (int a = 0; a < 3; ++a) {
+    t[a] = (index[a] - T.low[3 * e + a]) / T.cpe;
+    if (!(t[a] >= 0. && t[a] <= 1.)) return false;
+  }
+  double w[8];
+  for (int c = 0; c < 8; ++c) {
+    double v = 1.;
+    for (int a = 0; a < 3; ++a) v = v * (((c >> (2 - a)) & 1) ? t[a] : 1. - t[a]);
+    w[c] = v;
+  }
+  const double* C = T.corners + 24 * e;
+  for (int d = 0; d < 3; ++d) {
+    double acc = w[0] * C[d];
+    for (int c = 1; c < 8; ++c) acc = acc + w[c] * C[3 * c + d];
+    out[d] = out[d] + acc;
+  }
+  return true;
+}
+
+inline bool finite3(const double m[3]) { return std::isfinite(m[0]) && std::isfinite(m[1]) && std::isfinite(m[2]); }
+
+struct LatticeGeometry {
+  int n = 1;
+  i64 shape[3] = {1, 1, 1};
+  i64 lattice[3] = {1, 1, 1};
+  double frame[12] = {0};  // rows of the (3, 4) frame affine
+};
+
+// What the map needs of one owner cell: patch membership and element, or (outside the patch) its patch neighbours
+// in raster order with their elements.
+struct OwnerInfo {
+  bool in_patch = false;
+  i64 element = -1;
+  std::size_t first = 0;  // neighbours [first, first + count) of OwnerTable::neighbours
+  int count = 0;
+};
+
+struct Neighbour {
+  i64 id, element;
+  i64 c[3];
+};
+
+class OwnerTable {
+ public:
+  OwnerTable(const LatticeGeometry& G, const MapTransport* T, const i64* patch, py::ssize_t np_)
+      : G_(G), T_(T), patch_(patch), np_(np_) {}
+
+  const OwnerInfo& get(i64 own) {
+    auto found = slot_.find(own);
+    if (found != slot_.end()) return info_[found->second];
+    OwnerInfo info;
+    info.in_patch = np_ && std::binary_search(patch_, patch_ + np_, own);
+    if (info.in_patch) {
+      info.element = element_of(*T_, own);
+    } else {
+      info.first = neighbours.size();
+      const i64 sy = G_.shape[1], sz = G_.shape[2];
+      const i64 i = own / (sy * sz), j = (own / sz) % sy, k = own % sz;
+      for (int di = -1; di <= 1; ++di)
+        for (int dj = -1; dj <= 1; ++dj)
+          for (int dk = -1; dk <= 1; ++dk) {
+            if (!di && !dj && !dk) continue;
+            const i64 c[3] = {i + di, j + dj, k + dk};
+            if (c[0] < 0 || c[0] >= G_.shape[0] || c[1] < 0 || c[1] >= sy || c[2] < 0 || c[2] >= sz) continue;
+            const i64 id = (c[0] * sy + c[1]) * sz + c[2];
+            if (!np_ || !std::binary_search(patch_, patch_ + np_, id)) continue;
+            neighbours.push_back({id, element_of(*T_, id), {c[0], c[1], c[2]}});
+          }
+      info.count = static_cast<int>(neighbours.size() - info.first);
+    }
+    slot_.emplace(own, info_.size());
+    info_.push_back(info);
+    return info_.back();
+  }
+
+  std::vector<Neighbour> neighbours;
+
+ private:
+  const LatticeGeometry& G_;
+  const MapTransport* T_;
+  const i64* patch_;
+  py::ssize_t np_;
+  std::unordered_map<i64, std::size_t> slot_;
+  std::deque<OwnerInfo> info_;
+};
+
+// One lattice point (sub-sample lattice coordinates): its voxel coordinates and the owner of its nearest sample.
+inline i64 owner_of(const LatticeGeometry& G, const double x[3], double vox[3]) {
+  const double nf = static_cast<double>(G.n);
+  i64 nearest[3];
+  for (int d = 0; d < 3; ++d) {
+    vox[d] = (x[d] + .5) / nf - .5;
+    const i64 r = static_cast<i64>(std::nearbyint(x[d]));
+    nearest[d] = std::min(std::max<i64>(r, 0), G.lattice[d] - 1);
+  }
+  return ((nearest[0] / G.n) * G.shape[1] + nearest[1] / G.n) * G.shape[2] + nearest[2] / G.n;
+}
+
+// The map of one point: the location shift of an owner drawn at another raster cell (``moved`` is that cell or the
+// owner itself), the frame affine, then the owner's transport (a patch owner) or, under ``follow``, the displacement
+// of its nearest patch neighbour by (g0 * g0 + g1 * g1) + g2 * g2 (the first of equal distances in raster order) at
+// the point clamped into that neighbour's box.
+inline void map_one(const LatticeGeometry& G, const MapTransport* T, OwnerTable* owners, bool follow, i64 own,
+                    const double vox[3], i64 moved, double out[3]) {
+  double sh[3] = {vox[0], vox[1], vox[2]};
+  if (moved != own) {
+    const i64 sy = G.shape[1], sz = G.shape[2];
+    sh[0] = vox[0] + static_cast<double>(moved / (sy * sz) - own / (sy * sz));
+    sh[1] = vox[1] + static_cast<double>((moved / sz) % sy - (own / sz) % sy);
+    sh[2] = vox[2] + static_cast<double>(moved % sz - own % sz);
+  }
+  affine_row(G.frame, sh, out);
+  if (T == nullptr) return;
+  const OwnerInfo& info = owners->get(own);
+  double m[3];
+  if (info.in_patch) {
+    if (transport_one(*T, info.element, vox, m) && finite3(m)) out[0] = m[0], out[1] = m[1], out[2] = m[2];
+    return;
+  }
+  if (!follow || !info.count) return;
+  double best = std::numeric_limits<double>::infinity();
+  const Neighbour* pick = nullptr;
+  for (int q = 0; q < info.count; ++q) {
+    const Neighbour& nb = owners->neighbours[info.first + q];
+    double g[3];
+    for (int a = 0; a < 3; ++a) {
+      const double v = std::fabs(vox[a] - static_cast<double>(nb.c[a])) - .5;
+      g[a] = v > 0. ? v : 0.;
+    }
+    double dist = g[0] * g[0];
+    dist = dist + g[1] * g[1];
+    dist = dist + g[2] * g[2];
+    if (dist < best) best = dist, pick = &nb;
+  }
+  double cl[3];
+  for (int a = 0; a < 3; ++a) {
+    const double lo = static_cast<double>(pick->c[a]) - .5, hi = static_cast<double>(pick->c[a]) + .5;
+    double v = vox[a];
+    v = v < lo ? lo : v;
+    v = v > hi ? hi : v;
+    cl[a] = v;
+  }
+  if (!(transport_one(*T, pick->element, cl, m) && finite3(m))) return;
+  double rest[3];
+  affine_row(G.frame, cl, rest);
+  for (int d = 0; d < 3; ++d) out[d] = out[d] + (m[d] - rest[d]);
+}
+
+void read_affine(F64Array a, double out[12], const char* what) {
+  auto v = a.unchecked<2>();
+  if (v.shape(0) < 3 || v.shape(1) != 4) throw std::invalid_argument(what);
+  for (int r = 0; r < 3; ++r)
+    for (int c = 0; c < 4; ++c) out[4 * r + c] = v(r, c);
+}
+
+// The whole lattice map of a batch (no transport: empty owner_ids and patch). ``loc_keys`` (sorted) and
+// ``loc_cells``: owners drawn at another raster cell. ``patch_sorted``: the patch owners, ascending.
+F64Array lattice_map(F64Array points, int n, I64Array shape, F64Array frame_affine, I64Array loc_keys,
+                     I64Array loc_cells, F64Array transport_affine, I64Array owner_ids, I64Array owner_elements,
+                     F64Array element_low, double cells_per_element, F64Array corners, I64Array patch_sorted,
+                     bool follow) {
+  auto pts = points.unchecked<2>();
+  auto sh = shape.unchecked<1>();
+  if (pts.shape(1) != 3 || sh.shape(0) != 3 || n < 1) throw std::invalid_argument("lattice_map shapes");
+  LatticeGeometry G;
+  G.n = n;
+  for (int a = 0; a < 3; ++a) G.shape[a] = sh(a), G.lattice[a] = sh(a) * n;
+  read_affine(frame_affine, G.frame, "frame affine (3, 4)");
+  MapTransport T;
+  T.count = owner_ids.shape(0);
+  if (owner_elements.shape(0) != T.count || element_low.ndim() != 2 || element_low.shape(1) != 3 ||
+      corners.ndim() != 3 || corners.shape(1) != 8 || corners.shape(2) != 3 || corners.shape(0) != element_low.shape(0))
+    throw std::invalid_argument("lattice_map transport shapes");
+  T.ids = T.count ? owner_ids.data() : nullptr;
+  T.elements = T.count ? owner_elements.data() : nullptr;
+  T.low = element_low.data();
+  T.cpe = cells_per_element;
+  T.corners = corners.data();
+  if (T.count) read_affine(transport_affine, T.affine, "transport affine (3, 4)");
+  const py::ssize_t np_ = patch_sorted.shape(0);
+  const i64* patch = np_ ? patch_sorted.data() : nullptr;
+  const py::ssize_t K = loc_keys.shape(0);
+  const i64* keys = K ? loc_keys.data() : nullptr;
+  const i64* cells = K ? loc_cells.data() : nullptr;
+  const py::ssize_t M = pts.shape(0);
+  F64Array world({M, static_cast<py::ssize_t>(3)});
+  auto W = world.mutable_unchecked<2>();
+  const bool transported = T.count && np_;
+  OwnerTable owners(G, &T, patch, np_);
+  for (py::ssize_t i = 0; i < M; ++i) {
+    const double x[3] = {pts(i, 0), pts(i, 1), pts(i, 2)};
+    double vox[3], out[3];
+    const i64 own = owner_of(G, x, vox);
+    i64 moved = own;
+    if (K) {
+      py::ssize_t at = std::lower_bound(keys, keys + K, own) - keys;
+      if (at > K - 1) at = K - 1;
+      if (keys[at] == own) moved = cells[at];
+    }
+    map_one(G, transported ? &T : nullptr, &owners, follow, own, vox, moved, out);
+    W(i, 0) = out[0], W(i, 1) = out[1], W(i, 2) = out[2];
+  }
+  return world;
+}
+
+// The lattice map of one gather (lattice_map's arguments), holding its arrays and the owner table it fills.
+class MapContext {
+ public:
+  MapContext(int n, I64Array shape, F64Array frame_affine, I64Array loc_keys, I64Array loc_cells,
+             F64Array transport_affine, I64Array owner_ids, I64Array owner_elements, F64Array element_low,
+             double cells_per_element, F64Array corners, I64Array patch_sorted, bool follow)
+      : keys_(loc_keys), cells_(loc_cells), ids_(owner_ids), elements_(owner_elements), low_(element_low),
+        corners_(corners), patch_(patch_sorted), follow_(follow) {
+    auto sh = shape.unchecked<1>();
+    if (sh.shape(0) != 3 || n < 1) throw std::invalid_argument("MapContext shape");
+    G_.n = n;
+    for (int a = 0; a < 3; ++a) G_.shape[a] = sh(a), G_.lattice[a] = sh(a) * n;
+    read_affine(frame_affine, G_.frame, "frame affine (3, 4)");
+    T_.count = ids_.shape(0);
+    if (elements_.shape(0) != T_.count || low_.ndim() != 2 || low_.shape(1) != 3 || corners_.ndim() != 3 ||
+        corners_.shape(1) != 8 || corners_.shape(2) != 3 || corners_.shape(0) != low_.shape(0))
+      throw std::invalid_argument("MapContext transport shapes");
+    T_.ids = T_.count ? ids_.data() : nullptr;
+    T_.elements = T_.count ? elements_.data() : nullptr;
+    T_.low = low_.data();
+    T_.cpe = cells_per_element;
+    T_.corners = corners_.data();
+    if (T_.count) read_affine(transport_affine, T_.affine, "transport affine (3, 4)");
+    np_ = patch_.shape(0);
+    K_ = keys_.shape(0);
+    owners_ = std::make_unique<OwnerTable>(G_, &T_, np_ ? patch_.data() : nullptr, np_);
+  }
+
+  void map(const double x[3], double out[3]) {
+    double vox[3];
+    const i64 own = owner_of(G_, x, vox);
+    i64 moved = own;
+    if (K_) {
+      const i64* keys = keys_.data();
+      py::ssize_t at = std::lower_bound(keys, keys + K_, own) - keys;
+      if (at > K_ - 1) at = K_ - 1;
+      if (keys[at] == own) moved = cells_.data()[at];
+    }
+    map_one(G_, (T_.count && np_) ? &T_ : nullptr, owners_.get(), follow_, own, vox, moved, out);
+  }
+
+  bool located() const { return K_ > 0; }
+  // The raster cell an owner is drawn at in this gather (itself unless relocated).
+  i64 moved_of(i64 own) const {
+    if (!K_) return own;
+    const i64* keys = keys_.data();
+    py::ssize_t at = std::lower_bound(keys, keys + K_, own) - keys;
+    if (at > K_ - 1) at = K_ - 1;
+    return keys[at] == own ? cells_.data()[at] : own;
+  }
+  const MapTransport& transport() const { return T_; }
+  const LatticeGeometry& geometry() const { return G_; }
+  const i64* patch() const { return np_ ? patch_.data() : nullptr; }
+  py::ssize_t patch_count() const { return np_; }
+  py::ssize_t element_count() const { return low_.shape(0); }
+  bool follow() const { return follow_; }
+
+ private:
+  I64Array keys_, cells_, ids_, elements_;
+  F64Array low_, corners_;
+  I64Array patch_;
+  bool follow_;
+  LatticeGeometry G_;
+  MapTransport T_;
+  py::ssize_t np_ = 0, K_ = 0;
+  std::unique_ptr<OwnerTable> owners_;
+};
+
+// rf.segment_distance_squared of one point (the same operations in the same order).
+inline double segment_distance_squared(const double p[3], const double a[3], const double b[3]) {
+  const double d0 = b[0] - a[0], d1 = b[1] - a[1], d2 = b[2] - a[2];
+  const double den = (d0 * d0 + d1 * d1) + d2 * d2;
+  double x0 = p[0] - a[0], x1 = p[1] - a[1], x2 = p[2] - a[2];
+  if (den > 0.) {
+    double t = ((x0 * d0 + x1 * d1) + x2 * d2) / den;
+    t = t < 0. ? 0. : (t > 1. ? 1. : t);  // np.clip(t, 0, 1): minimum(maximum(t, 0), 1)
+    x0 = x0 - t * d0, x1 = x1 - t * d1, x2 = x2 - t * d2;
+  }
+  return (x0 * x0 + x1 * x1) + x2 * x2;
+}
+
+void read3(F64Array v, double out[3]) {
+  if (v.size() != 3) throw std::invalid_argument("expected a 3-vector");
+  for (int d = 0; d < 3; ++d) out[d] = v.data()[d];
+}
+
+// The cube prefilter of a gather: cubes (lower corners) whose mapped centre (corner + 0.5) lies within sqrt(slack2)
+// of the segment a-b, in their order.
+I64Array select_cubes(I64Array corner0, MapContext& ctx, F64Array a, F64Array b, double slack2) {
+  auto c = corner0.unchecked<2>();
+  double A[3], B[3];
+  read3(a, A), read3(b, B);
+  std::vector<py::ssize_t> keep;
+  keep.reserve(c.shape(0));
+  for (py::ssize_t q = 0; q < c.shape(0); ++q) {
+    const double x[3] = {static_cast<double>(c(q, 0)) + .5, static_cast<double>(c(q, 1)) + .5,
+                         static_cast<double>(c(q, 2)) + .5};
+    double w[3];
+    ctx.map(x, w);
+    if (segment_distance_squared(w, A, B) <= slack2) keep.push_back(q);
+  }
+  I64Array out({static_cast<py::ssize_t>(keep.size()), static_cast<py::ssize_t>(3)});
+  auto o = out.mutable_unchecked<2>();
+  for (size_t r = 0; r < keep.size(); ++r)
+    for (int d = 0; d < 3; ++d) o(r, d) = c(keep[r], d);
+  return out;
+}
+
+// Lattice.polys, the lattice map of every vertex (a padding row maps as its first vertex), the bounds of
+// Polytopes.__init__ over the padded rows and the gather's final filter sqrt(d2(centre, a-b)) - radius <= reach, in
+// one pass: (owners, bits, vertices (P, W, 3), counts, centres, radii) of the kept polytopes.
+py::tuple polys_mapped(const Lattice& lattice, I64Array corner0, I64Array needed_cells, BoolArray labelled,
+                       BoolArray kept, I64Array candidates, i64 unlabelled_uncut, MapContext& ctx, F64Array a,
+                       F64Array b, double reach) {
+  auto c = corner0.unchecked<2>();
+  auto cand = candidates.unchecked<1>();
+  double A[3], B[3];
+  read3(a, A), read3(b, B);
+  Built built = lattice.build(corner0, needed_cells, labelled, kept, unlabelled_uncut);
+  const i64 W = built.width();
+  auto chosen = [&](i64 owner) { return std::binary_search(cand.data(0), cand.data(0) + cand.shape(0), owner); };
+  std::vector<i64> owner, bit, count;
+  std::vector<double> rows, centres, radii;  // rows: W * 3 per kept polytope
+  std::unordered_map<i64, std::array<double, 3>> corner_map;  // interior cube corners by raveled lattice index
+  const i64 L1 = lattice.lattice_extent(1), L2 = lattice.lattice_extent(2);
+  std::vector<double> scratch(static_cast<size_t>(std::max<i64>(W, 1)) * 3);
+  auto finish = [&](i64 o, i64 bt, i64 cnt) {
+    // Bounds over the padded rows (rows past cnt repeat row 0), then the final filter.
+    double centre[3];
+    for (int d = 0; d < 3; ++d) {
+      double s = scratch[d];
+      for (i64 k = 1; k < W; ++k) s = s + scratch[3 * (k < cnt ? k : 0) + d];
+      centre[d] = s / static_cast<double>(W);
+    }
+    double best = 0.;
+    for (i64 k = 0; k < W; ++k) {
+      const double* v = &scratch[3 * (k < cnt ? k : 0)];
+      const double dx = v[0] - centre[0], dy = v[1] - centre[1], dz = v[2] - centre[2];
+      const double dist = std::sqrt((dx * dx + dy * dy) + dz * dz);
+      if (k == 0) {
+        best = dist;
+      } else if (!std::isnan(best) && (std::isnan(dist) || dist > best)) {
+        best = dist;
+      }
+    }
+    if (!(std::sqrt(segment_distance_squared(centre, A, B)) - best <= reach)) return;
+    owner.push_back(o), bit.push_back(bt), count.push_back(cnt);
+    for (i64 k = 0; k < W; ++k)
+      for (int d = 0; d < 3; ++d) rows.push_back(scratch[3 * (k < cnt ? k : 0) + d]);
+    centres.insert(centres.end(), centre, centre + 3);
+    radii.push_back(best);
+  };
+  for (size_t r = 0; r < built.in_owner.size(); ++r) {
+    if (!chosen(built.in_owner[r])) continue;
+    const py::ssize_t q = static_cast<py::ssize_t>(built.in_corner[r]);
+    for (int k = 0; k < 8; ++k) {
+      const i64 x = c(q, 0) + kOffsets[k][0], y = c(q, 1) + kOffsets[k][1], z = c(q, 2) + kOffsets[k][2];
+      const i64 key = (x * L1 + y) * L2 + z;
+      auto found = corner_map.find(key);
+      if (found == corner_map.end()) {
+        const double p[3] = {static_cast<double>(x), static_cast<double>(y), static_cast<double>(z)};
+        std::array<double, 3> w;
+        ctx.map(p, w.data());
+        found = corner_map.emplace(key, w).first;
+      }
+      for (int d = 0; d < 3; ++d) scratch[3 * k + d] = found->second[d];
+    }
+    finish(built.in_owner[r], built.in_bit[r], 8);
+  }
+  for (const auto& t : built.tets) {
+    if (!chosen(t.owner)) continue;
+    for (i64 k = 0; k < t.count; ++k) ctx.map(t.vertices[k], &scratch[3 * k]);
+    finish(t.owner, t.bit, t.count);
+  }
+  const py::ssize_t P = static_cast<py::ssize_t>(owner.size());
+  I64Array o_owner(P), o_bit(P), o_count(P);
+  F64Array o_rows({P, static_cast<py::ssize_t>(std::max<i64>(W, 1)), static_cast<py::ssize_t>(3)});
+  F64Array o_centres({P, static_cast<py::ssize_t>(3)}), o_radii(P);
+  std::copy(owner.begin(), owner.end(), o_owner.mutable_data());
+  std::copy(bit.begin(), bit.end(), o_bit.mutable_data());
+  std::copy(count.begin(), count.end(), o_count.mutable_data());
+  std::copy(rows.begin(), rows.end(), o_rows.mutable_data());
+  std::copy(centres.begin(), centres.end(), o_centres.mutable_data());
+  std::copy(radii.begin(), radii.end(), o_radii.mutable_data());
+  return py::make_tuple(o_owner, o_bit, o_rows, o_count, o_centres, o_radii);
+}
+
+// ---- Resident cube cache (pia-clipped-v3 gathers from cached cubes) ---------------------------------------------
+//
+// A gather's polytopes are a function of each selected cube's eight corner values (f, g) and of the lattice map of
+// its vertices; a vertex's map is a function of its owner cell (one of the cube's eight corner cells) and of that
+// owner's transport inputs: patch membership, element contents and, outside the patch, the same of its 26 neighbours.
+// The cache keeps per cube the corner values it was built from, its polytopes in lattice coordinates, its mapped
+// vertices and mapped centre, and the map stamps of its corner cells. A cell's stamp changes whenever the transport
+// inputs of that cell or of a raster neighbour change (``sync``, by bitwise comparison of the transport arrays with the
+// last ones seen), and the raster cells its corner owners are drawn at in the gather (owners relocated by deformation),
+// so equal corner values, stamps and draw cells mean equal bits. A changed frame or transport affine, cell size or
+// follow rule clears the cache.
+struct CachedPoly {
+  i64 owner, bit;
+  int count;
+  std::uint32_t first;  // vertex offset into CubeEntry::rest / mapped
+};
+
+struct CubeEntry {
+  std::int8_t F[8], G[8];
+  bool built = false, mapped_ok = false, centre_ok = false;
+  std::uint8_t kind = 0;
+  int width = 0;
+  std::vector<CachedPoly> polys;
+  std::vector<double> rest, mapped;
+  std::uint64_t stamps[8], centre_stamps[8];
+  i64 moved[8], centre_moved[8];  // the raster cells the corner owners were drawn at when mapped
+  double centre[3];
+};
+
+class CubeCache {
+ public:
+  explicit CubeCache(std::size_t max_cubes) : max_cubes_(max_cubes) {}
+
+  // Bring the cell stamps to the context's transport; returns the number of cells whose stamp changed (-1: cleared).
+  i64 sync(const MapContext& ctx) {
+    const MapTransport& T = ctx.transport();
+    const LatticeGeometry& G = ctx.geometry();
+    const py::ssize_t E = ctx.element_count();
+    bool same_frame = synced_ && G.n == n_ && std::equal(G.shape, G.shape + 3, shape_) &&
+                      std::memcmp(G.frame, frame_, sizeof(frame_)) == 0 && follow_ == ctx.follow() &&
+                      (T.count == 0) == ids_.empty() &&
+                      (T.count == 0 || (std::memcmp(T.affine, taffine_, sizeof(taffine_)) == 0 && same(T.cpe, cpe_)));
+    std::vector<i64> ids(T.ids, T.ids + T.count), elems(T.elements, T.elements + T.count);
+    std::vector<double> low(T.low, T.low + 3 * E), corners(T.corners, T.corners + 24 * E);
+    std::vector<i64> patch(ctx.patch(), ctx.patch() + ctx.patch_count());
+    i64 bumped = 0;
+    if (!same_frame) {
+      clear();
+      bumped = -1;
+    } else {
+      // Owners present in one transport only, or whose element contents differ.
+      std::size_t i = 0, j = 0;
+      while (i < ids_.size() || j < ids.size()) {
+        if (j == ids.size() || (i < ids_.size() && ids_[i] < ids[j])) {
+          bumped += bump(ids_[i++], G);
+        } else if (i == ids_.size() || ids[j] < ids_[i]) {
+          bumped += bump(ids[j++], G);
+        } else {
+          const i64 eo = elems_[i], en = elems[j];
+          if (std::memcmp(&low_[3 * eo], &low[3 * en], 3 * sizeof(double)) != 0 ||
+              std::memcmp(&corners_[24 * eo], &corners[24 * en], 24 * sizeof(double)) != 0)
+            bumped += bump(ids[j], G);
+          ++i, ++j;
+        }
+      }
+      i = j = 0;
+      while (i < patch_.size() || j < patch.size()) {
+        if (j == patch.size() || (i < patch_.size() && patch_[i] < patch[j])) {
+          bumped += bump(patch_[i++], G);
+        } else if (i == patch_.size() || patch[j] < patch_[i]) {
+          bumped += bump(patch[j++], G);
+        } else {
+          ++i, ++j;
+        }
+      }
+    }
+    synced_ = true;
+    n_ = G.n;
+    std::copy(G.shape, G.shape + 3, shape_);
+    std::memcpy(frame_, G.frame, sizeof(frame_));
+    std::memcpy(taffine_, T.affine, sizeof(taffine_));
+    cpe_ = T.cpe;
+    follow_ = ctx.follow();
+    ids_.swap(ids), elems_.swap(elems), low_.swap(low), corners_.swap(corners), patch_.swap(patch);
+    return bumped;
+  }
+
+  void clear() {
+    cubes_.clear();
+    stamp_.clear();
+  }
+
+  std::uint64_t stamp(i64 cell) const {
+    auto found = stamp_.find(cell);
+    return found == stamp_.end() ? 0 : found->second;
+  }
+
+  CubeEntry& entry(i64 key) { return cubes_[key]; }
+
+  std::uint64_t built = 0, mapped = 0, reused = 0;  // cubes built, cubes (re)mapped, cubes answered unchanged
+
+  void bound() {
+    if (cubes_.size() > max_cubes_) {
+      cubes_.clear();
+      ++evictions_;
+    }
+  }
+
+  py::dict sizes() const {
+    std::size_t polys = 0, doubles = 0;
+    for (const auto& item : cubes_) polys += item.second.polys.size(), doubles += item.second.rest.size() * 2;
+    py::dict d;
+    d["cubes"] = cubes_.size();
+    d["polytopes"] = polys;
+    d["stampedCells"] = stamp_.size();
+    d["evictions"] = evictions_;
+    d["maxCubes"] = max_cubes_;
+    d["built"] = built;
+    d["mapped"] = mapped;
+    d["reused"] = reused;
+    d["bytes"] = cubes_.size() * (sizeof(CubeEntry) + 32) + polys * sizeof(CachedPoly) + doubles * sizeof(double) +
+                 stamp_.size() * 32;
+    return d;
+  }
+
+ private:
+  static bool same(double x, double y) { return std::memcmp(&x, &y, sizeof(double)) == 0; }
+
+  i64 bump(i64 cell, const LatticeGeometry& G) {
+    const i64 sy = G.shape[1], sz = G.shape[2];
+    const i64 i = cell / (sy * sz), j = (cell / sz) % sy, k = cell % sz;
+    i64 count = 0;
+    for (int di = -1; di <= 1; ++di)
+      for (int dj = -1; dj <= 1; ++dj)
+        for (int dk = -1; dk <= 1; ++dk) {
+          const i64 c0 = i + di, c1 = j + dj, c2 = k + dk;
+          if (c0 < 0 || c0 >= G.shape[0] || c1 < 0 || c1 >= sy || c2 < 0 || c2 >= sz) continue;
+          stamp_[(c0 * sy + c1) * sz + c2] = ++counter_;
+          ++count;
+        }
+    return count;
+  }
+
+  std::size_t max_cubes_;
+  std::unordered_map<i64, CubeEntry> cubes_;
+  std::unordered_map<i64, std::uint64_t> stamp_;
+  std::uint64_t counter_ = 0;
+  std::size_t evictions_ = 0;
+  bool synced_ = false, follow_ = false;
+  int n_ = 0;
+  i64 shape_[3] = {0, 0, 0};
+  double frame_[12] = {0}, taffine_[12] = {0}, cpe_ = 0.;
+  std::vector<i64> ids_, elems_, patch_;
+  std::vector<double> low_, corners_;
+};
+
+// Per-call dense tables over the bounding box of a set of cells.
+template <typename T>
+class CellBox {
+ public:
+  CellBox(const Lattice& L, i64 lo[3], i64 hi[3], T fill) : sy_(L.extent(1)), sz_(L.extent(2)) {
+    for (int a = 0; a < 3; ++a) lo_[a] = lo[a], span_[a] = hi[a] - lo[a] + 1;
+    values_.assign(static_cast<size_t>(span_[0] * span_[1] * span_[2]), fill);
+  }
+  T& at(i64 cell) {
+    const i64 i = cell / (sy_ * sz_) - lo_[0], j = (cell / sz_) % sy_ - lo_[1], k = cell % sz_ - lo_[2];
+    if (i < 0 || j < 0 || k < 0 || i >= span_[0] || j >= span_[1] || k >= span_[2])
+      throw std::out_of_range("cell outside the call's box");
+    return values_[static_cast<size_t>((i * span_[1] + j) * span_[2] + k)];
+  }
+
+ private:
+  i64 sy_, sz_, lo_[3], span_[3];
+  std::vector<T> values_;
+};
+
+void cube_box(const Lattice& L, py::detail::unchecked_reference<i64, 2>& c, i64 lo[3], i64 hi[3]) {
+  for (int a = 0; a < 3; ++a) lo[a] = std::numeric_limits<i64>::max(), hi[a] = std::numeric_limits<i64>::min();
+  for (py::ssize_t q = 0; q < c.shape(0); ++q)
+    for (int a = 0; a < 3; ++a) {
+      lo[a] = std::min(lo[a], c(q, a) / L.n());
+      hi[a] = std::max(hi[a], (c(q, a) + 1) / L.n());
+    }
+}
+
+inline void corner_cells(const Lattice& L, const i64 x0[3], i64 cells[8], i64 bits[8], double X[8][3]) {
+  const int n = L.n();
+  for (int k = 0; k < 8; ++k) {
+    const i64 x = x0[0] + kOffsets[k][0], y = x0[1] + kOffsets[k][1], z = x0[2] + kOffsets[k][2];
+    cells[k] = L.cell_at(x, y, z);
+    bits[k] = ((x % n) * n + (y % n)) * n + (z % n);
+    X[k][0] = static_cast<double>(x), X[k][1] = static_cast<double>(y), X[k][2] = static_cast<double>(z);
+  }
+}
+
+inline i64 cube_key(const Lattice& L, const i64 x0[3]) {
+  return (x0[0] * L.lattice_extent(1) + x0[1]) * L.lattice_extent(2) + x0[2];
+}
+
+// select_cubes from cached mapped centres.
+I64Array select_cached(const Lattice& L, CubeCache& cache, I64Array corner0, MapContext& ctx, F64Array a, F64Array b,
+                       double slack2) {
+  auto c = corner0.unchecked<2>();
+  double A[3], B[3];
+  read3(a, A), read3(b, B);
+  std::vector<py::ssize_t> keep;
+  keep.reserve(c.shape(0));
+  if (c.shape(0)) {
+    cache.bound();
+    i64 lo[3], hi[3];
+    cube_box(L, c, lo, hi);
+    CellBox<std::uint64_t> stamps(L, lo, hi, std::numeric_limits<std::uint64_t>::max());
+    for (py::ssize_t q = 0; q < c.shape(0); ++q) {
+      const i64 x0[3] = {c(q, 0), c(q, 1), c(q, 2)};
+      i64 cells[8], bits[8];
+      double X[8][3];
+      corner_cells(L, x0, cells, bits, X);
+      std::uint64_t now[8];
+      for (int k = 0; k < 8; ++k) {
+        std::uint64_t& s = stamps.at(cells[k]);
+        if (s == std::numeric_limits<std::uint64_t>::max()) s = cache.stamp(cells[k]);
+        now[k] = s;
+      }
+      i64 moved[8];
+      for (int k = 0; k < 8; ++k) moved[k] = ctx.moved_of(cells[k]);
+      CubeEntry& e = cache.entry(cube_key(L, x0));
+      if (!e.centre_ok || !std::equal(now, now + 8, e.centre_stamps) || !std::equal(moved, moved + 8, e.centre_moved)) {
+        const double x[3] = {X[0][0] + .5, X[0][1] + .5, X[0][2] + .5};
+        ctx.map(x, e.centre);
+        std::copy(now, now + 8, e.centre_stamps);
+        std::copy(moved, moved + 8, e.centre_moved);
+        e.centre_ok = true;
+      }
+      if (segment_distance_squared(e.centre, A, B) <= slack2) keep.push_back(q);
+    }
+  }
+  I64Array out({static_cast<py::ssize_t>(keep.size()), static_cast<py::ssize_t>(3)});
+  auto o = out.mutable_unchecked<2>();
+  for (size_t r = 0; r < keep.size(); ++r)
+    for (int d = 0; d < 3; ++d) o(r, d) = c(keep[r], d);
+  return out;
+}
+
+// polys_mapped from cached cubes: (re)build a cube whose corner values changed, (re)map one whose corner stamps
+// changed, then assemble, bound and filter exactly as polys_mapped.
+py::tuple polys_cached(const Lattice& L, CubeCache& cache, I64Array corner0, I64Array needed_cells,
+                       BoolArray labelled, BoolArray kept, I64Array candidates, i64 unlabelled_uncut, MapContext& ctx,
+                       F64Array a, F64Array b, double reach) {
+  auto c = corner0.unchecked<2>();
+  auto need = needed_cells.unchecked<1>();
+  auto lab = labelled.unchecked<1>();
+  auto keep = kept.unchecked<1>();
+  auto cand = candidates.unchecked<1>();
+  const py::ssize_t m = need.shape(0), Q = c.shape(0);
+  if (lab.shape(0) != m || keep.shape(0) != m) throw std::invalid_argument("needed, labelled and kept differ");
+  double A[3], B[3];
+  read3(a, A), read3(b, B);
+  std::vector<CubeEntry*> entries(Q, nullptr);
+  i64 W = 0;
+  bool any_interior = false, any_boundary = false;
+  i64 boundary_width = 0;
+  if (Q) {
+    cache.bound();
+    i64 lo[3], hi[3];
+    cube_box(L, c, lo, hi);
+    struct CellInfo {
+      Row f, g;
+      std::uint64_t stamp;
+      bool present = false;
+    };
+    CellBox<CellInfo> info(L, lo, hi, CellInfo{});
+    for (py::ssize_t r = 0; r < m; ++r) {
+      CellInfo& ci = info.at(need(r));
+      L.cell_rows(need(r), lab(r), keep(r), unlabelled_uncut, ci.f, ci.g);
+      ci.stamp = cache.stamp(need(r));
+      ci.present = true;
+    }
+    CubePolys built;
+    for (py::ssize_t q = 0; q < Q; ++q) {
+      const i64 x0[3] = {c(q, 0), c(q, 1), c(q, 2)};
+      i64 cells[8], bits[8], F[8], G[8];
+      double X[8][3];
+      corner_cells(L, x0, cells, bits, X);
+      std::uint64_t now[8];
+      for (int k = 0; k < 8; ++k) {
+        const CellInfo& ci = info.at(cells[k]);
+        if (!ci.present) throw std::runtime_error("corner cell not in needed");
+        F[k] = ci.f.at(bits[k]);
+        G[k] = ci.g.at(bits[k]);
+        now[k] = ci.stamp;
+      }
+      CubeEntry& e = cache.entry(cube_key(L, x0));
+      entries[q] = &e;
+      bool same_values = e.built;
+      for (int k = 0; k < 8 && same_values; ++k) same_values = e.F[k] == F[k] && e.G[k] == G[k];
+      const bool fresh = !same_values;
+      if (!same_values) {
+        ++cache.built;
+        cube_polytopes(F, G, cells, bits, X, built);
+        for (int k = 0; k < 8; ++k) e.F[k] = static_cast<std::int8_t>(F[k]), e.G[k] = static_cast<std::int8_t>(G[k]);
+        e.built = true, e.mapped_ok = false;
+        e.kind = static_cast<std::uint8_t>(built.kind);
+        e.polys.clear(), e.rest.clear(), e.width = 0;
+        if (built.kind == 1) {
+          e.polys.push_back({built.owner, built.bit, 8, 0});
+          for (int k = 0; k < 8; ++k) e.rest.insert(e.rest.end(), X[k], X[k] + 3);
+          e.width = 8;
+        } else if (built.kind == 2) {
+          for (const auto& t : built.tets) {
+            e.polys.push_back({t.owner, t.bit, static_cast<int>(t.count), static_cast<std::uint32_t>(e.rest.size() / 3)});
+            for (i64 v = 0; v < t.count; ++v) e.rest.insert(e.rest.end(), t.vertices[v], t.vertices[v] + 3);
+            e.width = std::max<int>(e.width, static_cast<int>(t.count));
+          }
+        }
+      }
+      i64 moved[8];
+      for (int k = 0; k < 8; ++k) moved[k] = ctx.moved_of(cells[k]);
+      if (e.kind != 0 &&
+          (!e.mapped_ok || !std::equal(now, now + 8, e.stamps) || !std::equal(moved, moved + 8, e.moved))) {
+        ++cache.mapped;
+        e.mapped.resize(e.rest.size());
+        for (std::size_t v = 0; v * 3 < e.rest.size(); ++v) ctx.map(&e.rest[3 * v], &e.mapped[3 * v]);
+        std::copy(now, now + 8, e.stamps);
+        std::copy(moved, moved + 8, e.moved);
+        e.mapped_ok = true;
+      } else if (!fresh) {
+        ++cache.reused;
+      }
+      if (e.kind == 1) any_interior = true;
+      if (e.kind == 2) any_boundary = true, boundary_width = std::max<i64>(boundary_width, e.width);
+    }
+    W = any_interior ? 8 : 0;
+    if (any_boundary) W = std::max<i64>(W, boundary_width ? boundary_width : 1);
+  }
+  auto chosen = [&](i64 owner) { return std::binary_search(cand.data(0), cand.data(0) + cand.shape(0), owner); };
+  std::vector<i64> owner, bit, count;
+  std::vector<double> rows, centres, radii;
+  std::vector<double> scratch(static_cast<size_t>(std::max<i64>(W, 1)) * 3);
+  auto emit = [&](const CachedPoly& p, const CubeEntry& e) {
+    const i64 cnt = p.count;
+    const double* v0 = &e.mapped[3 * p.first];
+    for (i64 k = 0; k < cnt; ++k)
+      for (int d = 0; d < 3; ++d) scratch[3 * k + d] = v0[3 * k + d];
+    double centre[3];
+    for (int d = 0; d < 3; ++d) {
+      double s = scratch[d];
+      for (i64 k = 1; k < W; ++k) s = s + scratch[3 * (k < cnt ? k : 0) + d];
+      centre[d] = s / static_cast<double>(W);
+    }
+    double best = 0.;
+    for (i64 k = 0; k < W; ++k) {
+      const double* v = &scratch[3 * (k < cnt ? k : 0)];
+      const double dx = v[0] - centre[0], dy = v[1] - centre[1], dz = v[2] - centre[2];
+      const double dist = std::sqrt((dx * dx + dy * dy) + dz * dz);
+      if (k == 0) {
+        best = dist;
+      } else if (!std::isnan(best) && (std::isnan(dist) || dist > best)) {
+        best = dist;
+      }
+    }
+    if (!(std::sqrt(segment_distance_squared(centre, A, B)) - best <= reach)) return;
+    owner.push_back(p.owner), bit.push_back(p.bit), count.push_back(cnt);
+    for (i64 k = 0; k < W; ++k)
+      for (int d = 0; d < 3; ++d) rows.push_back(scratch[3 * (k < cnt ? k : 0) + d]);
+    centres.insert(centres.end(), centre, centre + 3);
+    radii.push_back(best);
+  };
+  for (py::ssize_t q = 0; q < Q; ++q)
+    if (entries[q]->kind == 1 && chosen(entries[q]->polys[0].owner)) emit(entries[q]->polys[0], *entries[q]);
+  for (py::ssize_t q = 0; q < Q; ++q)
+    if (entries[q]->kind == 2)
+      for (const auto& p : entries[q]->polys)
+        if (chosen(p.owner)) emit(p, *entries[q]);
+  const py::ssize_t P = static_cast<py::ssize_t>(owner.size());
+  I64Array o_owner(P), o_bit(P), o_count(P);
+  F64Array o_rows({P, static_cast<py::ssize_t>(std::max<i64>(W, 1)), static_cast<py::ssize_t>(3)});
+  F64Array o_centres({P, static_cast<py::ssize_t>(3)}), o_radii(P);
+  std::copy(owner.begin(), owner.end(), o_owner.mutable_data());
+  std::copy(bit.begin(), bit.end(), o_bit.mutable_data());
+  std::copy(count.begin(), count.end(), o_count.mutable_data());
+  std::copy(rows.begin(), rows.end(), o_rows.mutable_data());
+  std::copy(centres.begin(), centres.end(), o_centres.mutable_data());
+  std::copy(radii.begin(), radii.end(), o_radii.mutable_data());
+  return py::make_tuple(o_owner, o_bit, o_rows, o_count, o_centres, o_radii);
+}
+
 }  // namespace
 
 PYBIND11_MODULE(_material_cpp, m) {
@@ -671,7 +1574,38 @@ PYBIND11_MODULE(_material_cpp, m) {
       .def("needed", &Lattice::needed)
       .def("polys", &Lattice::polys, py::arg("corner0"), py::arg("needed_cells"), py::arg("labelled"),
            py::arg("kept"), py::arg("candidates"), py::arg("unlabelled_uncut") = 127)
-      .def("shift", &Lattice::shift);
+      .def("shift", &Lattice::shift)
+      .def("polys_mapped", &polys_mapped, py::arg("corner0"), py::arg("needed_cells"), py::arg("labelled"),
+           py::arg("kept"), py::arg("candidates"), py::arg("unlabelled_uncut"), py::arg("context"), py::arg("a"),
+           py::arg("b"), py::arg("reach"));
+  py::class_<MapContext>(m, "MapContext")
+      .def(py::init<int, I64Array, F64Array, I64Array, I64Array, F64Array, I64Array, I64Array, F64Array, double,
+                    F64Array, I64Array, bool>(),
+           py::arg("n"), py::arg("shape"), py::arg("frame_affine"), py::arg("loc_keys"), py::arg("loc_cells"),
+           py::arg("transport_affine"), py::arg("owner_ids"), py::arg("owner_elements"), py::arg("element_low"),
+           py::arg("cells_per_element"), py::arg("corners"), py::arg("patch_sorted"), py::arg("follow"));
+  py::class_<CubeCache>(m, "CubeCache")
+      .def(py::init<std::size_t>(), py::arg("max_cubes"))
+      .def("sync", &CubeCache::sync, py::arg("context"))
+      .def("clear", &CubeCache::clear)
+      .def("sizes", &CubeCache::sizes)
+      .def("select",
+           [](CubeCache& self, const Lattice& lattice, I64Array corner0, MapContext& ctx, F64Array a, F64Array b,
+              double slack2) { return select_cached(lattice, self, corner0, ctx, a, b, slack2); },
+           py::arg("lattice"), py::arg("corner0"), py::arg("context"), py::arg("a"),
+           py::arg("b"), py::arg("slack2"))
+      .def("polys",
+           [](CubeCache& self, const Lattice& lattice, I64Array corner0, I64Array needed, BoolArray labelled,
+              BoolArray kept, I64Array candidates, i64 unlabelled_uncut, MapContext& ctx, F64Array a, F64Array b,
+              double reach) {
+             return polys_cached(lattice, self, corner0, needed, labelled, kept, candidates, unlabelled_uncut, ctx, a,
+                                 b, reach);
+           },
+           py::arg("lattice"), py::arg("corner0"), py::arg("needed_cells"),
+           py::arg("labelled"), py::arg("kept"), py::arg("candidates"), py::arg("unlabelled_uncut"), py::arg("context"),
+           py::arg("a"), py::arg("b"), py::arg("reach"));
+  m.def("select_cubes", &select_cubes, py::arg("corner0"), py::arg("context"), py::arg("a"), py::arg("b"),
+        py::arg("slack2"));
   m.def("bounds", &bounds);
   m.def("contract", &contract);
   m.def("transport_rows", &transport_rows, py::arg("owner_ids"), py::arg("owner_elements"), py::arg("element_low"),
@@ -679,4 +1613,8 @@ PYBIND11_MODULE(_material_cpp, m) {
   m.def("sumsq3", &sumsq3);
   m.def("neighbour_follow", &neighbour_follow, py::arg("shape"), py::arg("patch_sorted"), py::arg("owner"),
         py::arg("voxel"));
+  m.def("lattice_map", &lattice_map, py::arg("points"), py::arg("n"), py::arg("shape"), py::arg("frame_affine"),
+        py::arg("loc_keys"), py::arg("loc_cells"), py::arg("transport_affine"), py::arg("owner_ids"),
+        py::arg("owner_elements"), py::arg("element_low"), py::arg("cells_per_element"), py::arg("corners"),
+        py::arg("patch_sorted"), py::arg("follow"));
 }

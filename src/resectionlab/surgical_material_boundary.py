@@ -1286,33 +1286,15 @@ def _location_arrays(location):
 
 
 def _map_lattice_points(engine, frame, points, transport, patch, location):
-    """RAS position of lattice points (sub-sample lattice coordinates) by the owner of their nearest sample.
+    """RAS position of lattice points (sub-sample lattice coordinates): the pia-clipped-v3 lattice map.
 
-    ``location`` is None or ``_location_arrays``: owners drawn at another raster cell.
+    ``location`` is None or ``_location_arrays``: owners drawn at another raster cell. See ``lattice_map``.
     """
-    n = frame.n
-    voxel = (points + .5) / n - .5
-    nearest = np.clip(np.rint(points).astype(np.int64), 0, np.asarray(frame.shape) * n - 1)
-    owner = np.ravel_multi_index((nearest // n).T, frame.shape)
-    shifted = voxel.copy()
-    if location is not None:
-        keys, cells = location
-        at = np.searchsorted(keys, owner).clip(0, len(keys) - 1)
-        moved = np.where(keys[at] == owner, cells[at], owner)
-        differs = moved != owner
-        if differs.any():
-            delta = (np.column_stack(np.unravel_index(moved[differs], frame.shape))
-                     - np.column_stack(np.unravel_index(owner[differs], frame.shape)))
-            shifted[differs] = voxel[differs] + delta
-    world = shifted @ frame.affine[:3, :3].T + frame.affine[:3, 3]
-    return _transport_points(engine, frame, owner, voxel, world, transport, patch)
+    return lattice_map(frame, points, transport, patch, location, polytope_law(engine))
 
 
-# ``material-lattice-map`` interpolates the cut transport at every mapped point instead of once per distinct
-# (owner, point) pair.
-LATTICE_MAP = 'material-lattice-map'
-# ``material-transport-native`` runs the transport interpolation and the follow rule in Python instead of the
-# native kernels (``_material_cpp.transport_rows`` and ``neighbour_follow``).
+# ``material-transport-native`` runs the lattice map in Python (``lattice_map_reference``) instead of the native
+# kernel ``_material_cpp.lattice_map``.
 TRANSPORT_NATIVE = 'material-transport-native'
 
 
@@ -1324,62 +1306,74 @@ def _transport_kernel(name):
     return material_native.kernel(name)
 
 
-def _points_ras_once(transport, owners, index):
-    """``CutBoundaryTransport.points_ras`` with the element interpolation done once per distinct (owner, point).
+def _plain_transport(transport):
+    """The cut transport's arrays when the native lattice map can evaluate it (an unsplit CutBoundaryTransport)."""
+    from . import surgical_tissue_mechanics_v3 as mechanics
+    return type(transport) is mechanics.CutBoundaryTransport and transport._split is None
 
-    Polytope vertices repeat (shared corners, padding), about 3.6 per distinct point. The affine part is
-    computed on the whole batch exactly as ``points_ras`` does (a matrix product's rows depend on the batch);
-    the lookup, piece split, corner weights and interpolation are row-wise, so evaluating them on the distinct
-    rows and scattering gives the same bits (tests/test_surgical_material_v3.py checks this against
-    ``points_ras``). Other transports, and the reference path, call ``points_ras``.
+
+def lattice_map(frame, points, transport, patch, location, follow):
+    """The pia-clipped-v3 lattice map of ``points`` (M, 3) in sub-sample lattice coordinates, (M, 3) RAS.
+
+    Row-independent by definition: the map of a lattice point is a function of that point, its owner and the
+    owner's location only (each operation one IEEE operation in a fixed order, no fused multiply-add, no matrix
+    product whose rows depend on the batch), so the same point maps to the same bits in every gather and the
+    native kernel equals the Python reference (``lattice_map_reference``) bit for bit.
+    """
+    points = np.ascontiguousarray(points, dtype=np.float64).reshape(-1, 3)
+    patch = np.unique(np.asarray(patch, dtype=np.int64)) if transport is not None else np.empty(0, np.int64)
+    kernel = _transport_kernel('lattice_map') if transport is None or _plain_transport(transport) else None
+    if kernel is None:
+        return lattice_map_reference(frame, points, transport, patch, location, follow)
+    keys, cells = location if location is not None else (np.empty(0, np.int64), np.empty(0, np.int64))
+    if transport is None or not len(patch):
+        empty = np.empty(0, np.int64)
+        return kernel(points, int(frame.n), np.asarray(frame.shape, dtype=np.int64), frame.affine[:3], keys, cells,
+                      frame.affine[:3], empty, empty, np.empty((0, 3)), 1., np.empty((0, 8, 3)), empty, bool(follow))
+    return kernel(points, int(frame.n), np.asarray(frame.shape, dtype=np.int64), frame.affine[:3], keys, cells,
+                  np.asarray(transport.affine, dtype=np.float64)[:3], transport.owner_ids, transport.owner_elements,
+                  transport.element_low, float(transport.cells_per_element), transport.corners, patch, bool(follow))
+
+
+def affine_rows(x, affine):
+    """((a0 * x0 + a1 * x1) + a2 * x2) + a3 per output axis, elementwise (the lattice map's affine)."""
+    x = np.asarray(x, dtype=np.float64)
+    out = np.empty((len(x), 3))
+    for d in range(3):
+        out[:, d] = ((x[:, 0] * affine[d, 0] + x[:, 1] * affine[d, 1]) + x[:, 2] * affine[d, 2]) + affine[d, 3]
+    return out
+
+
+def transport_rows_reference(transport, owners, index):
+    """``CutBoundaryTransport.points_ras`` in the lattice map's row-independent arithmetic: (RAS, supported).
+
+    The affine of ``affine_rows``, the owner lookup and closed-element test of ``points_ras``, the trilinear weights
+    of ``_corner_weights`` ((1 * f0) * f1) * f2, and the displacement w0 * c0 + w1 * c1 + ... + w7 * c7 summed left
+    to right. A transport of another type (a test double) answers with its own ``points_ras``.
     """
     from . import surgical_tissue_mechanics_v3 as mechanics
-    if type(transport) is not mechanics.CutBoundaryTransport or reference_paths.use_reference(LATTICE_MAP):
+    if type(transport) is not mechanics.CutBoundaryTransport:
         return transport.points_ras(owners, index)
-    index = np.asarray(index, dtype=float)
+    index = np.asarray(index, dtype=np.float64)
     owners = np.asarray(owners, dtype=np.int64)
-    if owners.ndim != 1 or index.shape != (len(owners), 3):
-        raise ValueError('Expected one owner for each source index point')
-    ras = index @ transport.affine[:3, :3].T + transport.affine[:3, 3]
+    ras = affine_rows(index, transport.affine)
     supported = np.zeros(len(owners), dtype=bool)
     if not len(transport.owner_ids):
         return ras, supported
-    kernel = _transport_kernel('transport_rows') if transport._split is None else None
-    if kernel is not None:
-        displacement, accepted = kernel(transport.owner_ids, transport.owner_elements, transport.element_low,
-                                        float(transport.cells_per_element), transport.corners, owners, index)
-        accepted = np.flatnonzero(accepted)
-        ras[accepted] += displacement[accepted]
-        supported[accepted] = True
-        return ras, supported
-    words = np.column_stack((owners, np.ascontiguousarray(index).view(np.int64))).view(np.uint64)
-    # Distinct rows by a 64-bit mix of their bits; a collision (two different rows, one hash) is detected below
-    # and the batch is then interpolated row by row as points_ras does.
-    mixed = words[:, 0] * np.uint64(0x9E3779B97F4A7C15)
-    for column, factor in ((1, 0xC2B2AE3D27D4EB4F), (2, 0x165667B19E3779F9), (3, 0xD6E8FEB86659FD93)):
-        mixed = (mixed ^ (mixed >> np.uint64(29))) + words[:, column] * np.uint64(factor)
-    distinct = np.sort(np.unique(mixed))
-    inverse = np.searchsorted(distinct, mixed)
-    first = np.empty(len(distinct), dtype=np.int64)
-    first[inverse] = np.arange(len(mixed))                                    # a representative row of each
-    if not np.array_equal(words[first][inverse], words):
-        return transport.points_ras(owners, index)
-    u_owners, u_index = owners[first], index[first]
-    rows = np.searchsorted(transport.owner_ids, u_owners).clip(0, len(transport.owner_ids) - 1)
-    matched = np.flatnonzero(transport.owner_ids[rows] == u_owners)
+    rows = np.searchsorted(transport.owner_ids, owners).clip(0, len(transport.owner_ids) - 1)
+    matched = np.flatnonzero(transport.owner_ids[rows] == owners)
     elements = transport.owner_elements[rows[matched]]
-    t = (u_index[matched] - transport.element_low[elements]) / transport.cells_per_element
+    t = (index[matched] - transport.element_low[elements]) / transport.cells_per_element
     inside = np.all((t >= 0.) & (t <= 1.), axis=1)
     if transport._split is not None:
         elements = transport.piece_elements(elements, t)
-    accepted_u = matched[inside]
-    displacement = np.zeros((len(first), 3))
-    displacement[accepted_u] = np.einsum('nc,ncd->nd', mechanics._corner_weights(t[inside]),
-                                         transport.corners[elements[inside]])
-    accepted_u_mask = np.zeros(len(first), dtype=bool)
-    accepted_u_mask[accepted_u] = True
-    accepted = np.flatnonzero(accepted_u_mask[inverse])
-    ras[accepted] += displacement[inverse[accepted]]
+    accepted = matched[inside]
+    weights = mechanics._corner_weights(t[inside])
+    corners = transport.corners[elements[inside]]
+    displacement = weights[:, 0, None] * corners[:, 0]
+    for c in range(1, 8):
+        displacement = displacement + weights[:, c, None] * corners[:, c]
+    ras[accepted] = ras[accepted] + displacement
     supported[accepted] = True
     return ras, supported
 
@@ -1388,42 +1382,12 @@ def _points_ras_once(transport, owners, index):
 _NEIGHBOURS = np.array([o for o in np.ndindex(3, 3, 3) if o != (1, 1, 1)], dtype=np.int64) - 1
 
 
-def _transport_points(engine, frame, owner, voxel, world, transport, patch):
-    """Move mapped lattice points by the cut transport (shared by the Python and native builders).
+def follow_reference(shape, patch, owner, voxel):
+    """The follow rule of points whose owner is not a patch owner (part of ``lattice_map_reference``).
 
-    A point owned by a patch owner takes that owner's map. Under pia-clipped-v3 a point owned by a cell that is
-    not a patch owner (an unlabelled cell, a cell without a mechanics element) takes the displacement of the
-    nearest patch owner among its 26 raster neighbours, evaluated at the point clamped into that neighbour's
-    cell (so at the shared face it equals the neighbour's own map, and the drawn surface and the collision
-    polytopes do not tear at the patch edge). Ties go to the lower cell id. ``world`` is updated and returned.
-    """
-    if transport is None or not len(patch):
-        return world
-    patch = np.asarray(patch)
-    inside = np.isin(owner, patch)
-    moving = np.flatnonzero(inside)
-    if moving.size:
-        mapped, support = _points_ras_once(transport, owner[moving], voxel[moving])
-        ok = np.asarray(support, dtype=bool) & np.isfinite(mapped).all(axis=1)
-        world[moving[ok]] = mapped[ok]
-    rest = np.flatnonzero(~inside)
-    if not rest.size or not polytope_law(engine):
-        return world
-    shape = np.asarray(frame.shape, dtype=np.int64)
-    kernel = _transport_kernel('neighbour_follow') or neighbour_follow_reference
-    rows, chosen, clamped = kernel(shape, np.unique(patch.astype(np.int64)), owner[rest], voxel[rest])
-    if not len(rows):
-        return world
-    return _follow(world, frame, transport, rest[rows], chosen, clamped)
-
-
-def neighbour_follow_reference(shape, patch, owner, voxel):
-    """The follow rule (Python reference of ``_material_cpp.neighbour_follow``).
-
-    For each point (owner cell, lattice voxel coordinates) whose owner is not a patch owner: among the 26 raster
-    neighbours of the owner that are in ``patch`` (sorted ids), the one whose cell box is nearest; ties go to the
-    lower cell id (the columns are in raster order and argmin keeps the first). Returns (rows that have such a
-    neighbour, the neighbour, the point clamped into its box).
+    Among the 26 raster neighbours of the owner that are in ``patch`` (sorted ids), the one whose cell box is
+    nearest by (g0 * g0 + g1 * g1) + g2 * g2; ties go to the lower cell id (the columns are in raster order and
+    argmin keeps the first). Returns (rows that have such a neighbour, the neighbour, the point clamped into its box).
     """
     shape = np.asarray(shape, dtype=np.int64)
     grid = tuple(int(x) for x in shape)
@@ -1439,19 +1403,61 @@ def neighbour_follow_reference(shape, patch, owner, voxel):
     row_of = row_of[rows]
     near, cells, eligible = near_u[row_of], ids_u[row_of], eligible_u[row_of]
     gap = np.maximum(np.abs(voxel[rows][:, None, :] - near) - .5, 0.)
-    distance = np.where(eligible, np.einsum('rkd,rkd->rk', gap, gap), np.inf)
+    distance = np.where(eligible, gap[..., 0] * gap[..., 0] + gap[..., 1] * gap[..., 1] + gap[..., 2] * gap[..., 2],
+                        np.inf)
     order = np.argmin(distance, axis=1)
     pick = np.arange(len(rows))
     chosen, cube = cells[pick, order], near[pick, order]
     return rows, chosen, np.clip(voxel[rows], cube - .5, cube + .5)
 
 
-def _follow(world, frame, transport, rest, chosen, clamped):
-    """Move the rows ``rest`` of ``world`` by their chosen patch neighbour's map at the clamped points."""
-    mapped, support = _points_ras_once(transport, chosen, clamped)
+def lattice_map_reference(frame, points, transport, patch, location, follow):
+    """Python reference of ``_material_cpp.lattice_map`` (see ``lattice_map``).
+
+    A lattice point's voxel coordinates (x + 0.5) / n - 0.5 and owner (the cell of its nearest lattice sample);
+    the location shift of an owner drawn at another raster cell; the frame affine (``affine_rows``). A patch
+    owner's point takes the owner's transport (``transport_rows_reference``) where supported and finite. Under
+    pia-clipped-v3 (``follow``) a point owned outside the patch takes the displacement of its nearest patch
+    neighbour (``follow_reference``) evaluated at the point clamped into that neighbour's cell, so the drawn
+    surface and the collision polytopes do not tear at the patch edge.
+    """
+    n = int(frame.n)
+    shape = tuple(int(v) for v in frame.shape)
+    points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    voxel = (points + .5) / n - .5
+    nearest = np.clip(np.rint(points).astype(np.int64), 0, np.asarray(shape) * n - 1)
+    owner = np.ravel_multi_index((nearest // n).T, shape)
+    shifted = voxel.copy()
+    if location is not None and len(location[0]):
+        keys, cells = location
+        at = np.searchsorted(keys, owner).clip(0, len(keys) - 1)
+        moved = np.where(keys[at] == owner, cells[at], owner)
+        differs = moved != owner
+        if differs.any():
+            delta = (np.column_stack(np.unravel_index(moved[differs], shape))
+                     - np.column_stack(np.unravel_index(owner[differs], shape)))
+            shifted[differs] = voxel[differs] + delta
+    world = affine_rows(shifted, frame.affine)
+    if transport is None or not len(patch):
+        return world
+    patch = np.unique(np.asarray(patch, dtype=np.int64))
+    inside = np.isin(owner, patch)
+    moving = np.flatnonzero(inside)
+    if moving.size:
+        mapped, support = transport_rows_reference(transport, owner[moving], voxel[moving])
+        ok = np.asarray(support, dtype=bool) & np.isfinite(mapped).all(axis=1)
+        world[moving[ok]] = mapped[ok]
+    rest = np.flatnonzero(~inside)
+    if not rest.size or not follow:
+        return world
+    rows, chosen, clamped = follow_reference(shape, patch, owner[rest], voxel[rest])
+    if not len(rows):
+        return world
+    mapped, support = transport_rows_reference(transport, chosen, clamped)
     ok = np.asarray(support, dtype=bool) & np.isfinite(mapped).all(axis=1)
-    displacement = mapped - (clamped @ frame.affine[:3, :3].T + frame.affine[:3, 3])
-    world[rest[ok]] = world[rest[ok]] + displacement[ok]
+    displacement = mapped - affine_rows(clamped, frame.affine)
+    target = rest[rows][ok]
+    world[target] = world[target] + displacement[ok]
     return world
 
 

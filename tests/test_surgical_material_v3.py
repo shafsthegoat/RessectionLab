@@ -437,18 +437,12 @@ def test_points_of_cells_outside_the_patch_follow_their_patch_neighbour_without_
     z = np.arange(inside[2] * n, (outside[2] + 1) * n, dtype=float)
     points = np.column_stack((np.full_like(z, inside[0] * n + 1), np.full_like(z, inside[1] * n + 2), z))
     world = boundary._map_lattice_points(engine, frame, points, transport, patch, None)
-    rest = ((points + .5) / n - .5) @ frame.affine[:3, :3].T + frame.affine[:3, 3]
+    rest = boundary.affine_rows((points + .5) / n - .5, frame.affine)
     moved = world - rest
     assert np.all(np.linalg.norm(moved, axis=1) > 1e-3)               # the outside cell's points move too
     steps = np.linalg.norm(np.diff(world, axis=0), axis=1)
     spacing = float(frame.spacing[2]) / n
     assert np.all(np.abs(steps - spacing) < .05)                        # no tear at the face (shear is small)
-    # The same map in the native builder's mapping (bit for bit).
-    from resectionlab import surgical_material_native as material_native
-    if material_native.module() is not None:
-        mirror_world = boundary._transport_points(engine, frame, np.ravel_multi_index(
-            (np.rint(points).astype(np.int64) // n).T, frame.shape), (points + .5) / n - .5, rest.copy(), transport, patch)
-        assert np.array_equal(mirror_world, world)
 
 
 def test_taking_a_subset_slices_centres_and_radii_bit_for_bit():
@@ -465,29 +459,61 @@ def test_taking_a_subset_slices_centres_and_radii_bit_for_bit():
             assert np.array_equal(taken.vertices, fresh.vertices) and np.array_equal(taken.counts, fresh.counts)
 
 
-def test_the_transport_is_interpolated_once_per_distinct_point_with_the_same_bits():
-    """_points_ras_once equals CutBoundaryTransport.points_ras bit for bit on repeated, unsupported and unmatched rows."""
+def _random_cut_transport(rng, shape, elements=40):
     from resectionlab import surgical_tissue_mechanics_v3 as mechanics
-    rng = np.random.default_rng(7)
     transport = mechanics.CutBoundaryTransport.__new__(mechanics.CutBoundaryTransport)
     affine = np.eye(4); affine[:3, :3] = rng.normal(size=(3, 3)) * .3 + np.eye(3); affine[:3, 3] = [-30., 12., 70.]
     transport.affine, transport.cells_per_element, transport._split = affine, 2, None
-    transport.owner_ids = np.sort(rng.choice(5000, 300, replace=False)).astype(np.int64)
-    transport.owner_elements = rng.integers(0, 40, 300).astype(np.int64)
-    transport.element_low = rng.integers(0, 20, (40, 3)).astype(float) - .5
-    transport.corners = rng.normal(size=(40, 8, 3)) * .2
-    for count in (5, 37, 2001):
-        rows = rng.integers(0, max(2, count // 3), count)            # repeated rows
-        pick = rng.integers(0, 300, count)
-        owners = np.where(rng.random(count) < .8, transport.owner_ids[pick], 9999)
-        low = transport.element_low[transport.owner_elements[pick]]
-        index = low + rng.random((count, 3)) * 2.2 - .1              # mostly inside the owner's element
-        index[:2] = [[0., -0., 1.], [-0., 0., 1.]]                    # signed zeros stay distinct rows
-        owners, index = owners[rows], index[rows]
-        expected = transport.points_ras(owners, index)
-        got = boundary._points_ras_once(transport, owners, index)
-        assert np.array_equal(expected[1], got[1]) and np.array_equal(expected[0], got[0])
-        assert count < 2001 or (expected[1].any() and not expected[1].all())
+    cells = int(np.prod(shape))
+    transport.owner_ids = np.sort(rng.choice(cells, cells // 4, replace=False)).astype(np.int64)
+    transport.owner_elements = rng.integers(0, elements, len(transport.owner_ids)).astype(np.int64)
+    low = np.zeros((elements, 3))
+    low[transport.owner_elements] = (np.column_stack(np.unravel_index(transport.owner_ids, shape)) - .5
+                                     - rng.integers(0, 2, (len(transport.owner_ids), 3)))
+    transport.element_low = low
+    transport.corners = rng.normal(size=(elements, 8, 3)) * .2
+    return transport
+
+
+class _Frame:
+    def __init__(self, n, shape, affine):
+        self.n, self.shape, self.affine = n, shape, affine
+
+
+def test_the_lattice_map_is_row_independent_and_the_native_kernel_repeats_the_reference():
+    """pia-clipped-v3: a lattice point maps to the same bits alone, in any batch and in either implementation;
+    against the batch matrix product of ``points_ras`` it differs only at rounding level."""
+    from resectionlab import surgical_material_native as material_native
+    rng = np.random.default_rng(7)
+    shape, n = (10, 12, 14), 4
+    affine = np.eye(4); affine[:3, :3] = np.diag([.9, -1.1, 1.3]) + rng.normal(size=(3, 3)) * .1
+    affine[:3, 3] = [-41., 17., 66.]
+    frame = _Frame(n, shape, affine)
+    transport = _random_cut_transport(rng, shape)
+    transport.affine = affine
+    patch = transport.owner_ids
+    points = rng.random((3001, 3)) * (np.asarray(shape) * n - 1)
+    points[:1500] = np.round(points[:1500] * 4.) / 4.
+    points = points[rng.integers(0, len(points), 6000)]                 # repeated rows
+    keys = np.sort(rng.choice(int(np.prod(shape)), 30, replace=False)).astype(np.int64)
+    location = (keys, rng.integers(0, int(np.prod(shape)), 30).astype(np.int64))
+    for where in (None, location):
+        whole = boundary.lattice_map_reference(frame, points, transport, patch, where, True)
+        alone = np.concatenate([boundary.lattice_map_reference(frame, points[i:i + 1], transport, patch, where, True)
+                                for i in range(0, len(points), 397)])
+        assert np.array_equal(alone, whole[::397])
+        reversed_ = boundary.lattice_map_reference(frame, points[::-1], transport, patch, where, True)
+        assert np.array_equal(reversed_[::-1], whole)
+        if material_native.kernel('lattice_map') is not None:
+            assert np.array_equal(boundary.lattice_map(frame, points, transport, patch, where, True), whole)
+    # Against the batch product of points_ras: the same law at rounding level.
+    owners = np.ravel_multi_index((np.clip(np.rint(points).astype(np.int64), 0, np.asarray(shape) * n - 1) // n).T,
+                                  shape)
+    index = (points + .5) / n - .5
+    batch, supported = transport.points_ras(owners, index)
+    rows, ok = boundary.transport_rows_reference(transport, owners, index)
+    assert np.array_equal(ok, supported) and ok.any() and not ok.all()
+    assert np.abs(rows - batch).max() < 1e-12
 
 
 def _opened(engine):
@@ -529,3 +555,96 @@ def test_a_sideways_stop_on_the_tube_wall_is_a_side_contact_not_aspiration(law):
     _apply(engine, [-8., 60., 83.])
     plunge_result = _apply(engine, [-8., 60., 81.5], .05)          # a fast plunge: removal under way
     assert plunge_result['status'] == 'partial' and plunge_result['reason'] == 'TISSUE_ASPIRATION_IN_PROGRESS'
+
+
+def _same_polytopes(x, y):
+    return (len(x) == len(y) and x.vertices.shape == y.vertices.shape
+            and all(np.array_equal(getattr(x, name), getattr(y, name))
+                    for name in ('owners', 'bits', 'codes', 'vertices', 'counts', 'centres', 'radii')))
+
+
+def _transported_v3():
+    """The registered-cortex coupon under pia-clipped-v3 with Hex8 revision-4 mechanics and the cut transport."""
+    from resectionlab import surgical_tissue_mechanics_v4 as hex4
+    engine = SurgicalEngine(registered_cortex(84.2)[0])
+    axis = (-8., 60.)
+    for action in ({'operation': 'configure', 'clockRevision': 1, 'steppingRevision': 2, 'worldClockHz': 20},
+                   {'operation': 'configure', 'removalField': V3},
+                   {'operation': 'configure', 'tissueMechanics': hex4.default_declaration(
+                       (*axis, 82.), half_width_mm=4., cells_per_element=1, cutBoundaryRevision=1)},
+                   {'operation': 'exchange', 'instrument': 'cusa'},
+                   {'operation': 'place', 'pose': {'position': [*axis, 86.4], 'quaternion': Q}},
+                   {'operation': 'activate'}):
+        assert engine.step({'slot': 'right', 'duration': .22, **action})['status'] == 'accepted'
+    _opened(engine)
+    return engine, axis
+
+
+def test_held_gathers_repeat_direct_gathers_over_real_edits_with_transport(monkeypatch):
+    """pia-clipped-v3 resident gathers: over a plunge that carves and deforms (real removal-field edits and real cut
+    transports), every native gather equals a direct native gather of the same capsule bit for bit, whether it
+    was answered from the held set or built, and the fused native pass equals the separate steps."""
+    from resectionlab import surgical_material_native as material_native
+    from resectionlab import surgical_tissue_mechanics_v3 as mechanics
+    if material_native.module() is None:
+        pytest.skip('_material_cpp not built')
+    engine, axis = _transported_v3()
+    # The coupon's mechanics publishes no displacement here (nothing presses on it): each step displaces a third of
+    # the elements of the real cut transport by a smooth field, the rest keep their bits (as a Hex8 tick does).
+    step = [0]
+    published = {}
+    cut_transport = mechanics.cut_transport
+
+    def displaced(engine):
+        transport = cut_transport(engine)
+        if transport is None or not len(transport.owner_ids):
+            return transport
+        held = published.get(step[0])
+        if held is None or held[0] is not transport:
+            copy = mechanics.CutBoundaryTransport.__new__(mechanics.CutBoundaryTransport)
+            copy.__dict__.update(transport.__dict__)
+            e = np.arange(len(transport.corners))
+            phase = np.where(step[0] >= e % 3, (step[0] - e % 3) // 3 + 1, 0)
+            copy.corners = transport.corners + .05 * np.sin((e + phase)[:, None, None] + np.arange(8)[None, :, None] * .7
+                                                            + np.arange(3)[None, None, :])
+            copy.motion_bound_mm = float(np.linalg.norm(copy.corners, axis=-1).max(initial=0.))
+            held = published[step[0]] = (transport, copy)
+        return held[1]
+    monkeypatch.setattr(mechanics, 'cut_transport', displaced)
+    original = reference_paths.use_reference
+    radius, length = flat.outer_radius(engine), flat.exact_length(engine)
+    hits, epochs, transported = material_native.counters()['residentHits'], set(), 0
+    steps = [('apply', (axis[0], axis[1], z)) for z in (85.4, 85.0, 84.7, 84.4, 84.2, 84.0, 83.8)]
+    steps[3:3] = [('inspect', None)] * 2
+    steps += [('inspect', None)] * 2 + [('apply', (axis[0] + .3, axis[1], 83.8)), ('apply', (axis[0] + .3, axis[1] - .2, 83.6))]
+    for operation, position in steps:
+        if operation == 'apply':
+            result = engine.step({'slot': 'right', 'operation': 'apply', 'duration': .15,
+                                  'pose': {'position': list(position), 'quaternion': Q},
+                                  'parameters': {'amplitude': 1., 'aspiration': .5}})
+        else:
+            result = engine.step({'slot': 'left', 'operation': 'inspect', 'duration': .15})
+        assert result['status'] in ('accepted', 'partial'), result
+        step[0] += 1
+        tip = np.asarray(engine.state['slots']['right']['position'], float)
+        capsules = [(tip - length * AXIS, tip + .5 * AXIS, radius + .3), (tip - 2. * AXIS, tip, radius + .1),
+                    (tip + [1.5, 0., -1.], tip + [1.5, 0., -2.5], .8), (tip - length * AXIS, tip + .5 * AXIS, radius + .3)]
+        for a, b, reach in capsules:
+            for _ in range(2):
+                held = material_native.polytopes(engine, a, b, reach)
+                for paths in ({material_native.RESIDENT}, {material_native.RESIDENT, material_native.FUSED}):
+                    monkeypatch.setattr(reference_paths, 'use_reference', lambda name: name in paths or original(name))
+                    direct = material_native.polytopes(engine, a, b, reach)
+                    monkeypatch.setattr(reference_paths, 'use_reference', original)
+                    assert _same_polytopes(held, direct)
+        mirror = next(iter(material_native._mirrors.values()))
+        epochs.add((mirror.material_epoch, mirror.transport_epoch))
+        transport = mechanics.cut_transport(engine)
+        transported += transport is not None and bool(np.abs(transport.corners).max() > 0.)
+    assert material_native.counters()['residentHits'] > hits
+    assert len({e[0] for e in epochs}) > 3 and len({e[1] for e in epochs}) > 2 and transported
+    if hasattr(material_native.module(), 'CubeCache'):
+        # The cube cache answered from unchanged cubes, rebuilt edited ones and remapped displaced ones.
+        sizes = next(iter(material_native._mirrors.values())).cubes.sizes()
+        assert sizes['reused'] > 0 and sizes['built'] > 0 and sizes['mapped'] > sizes['built']
+        assert material_native.counters()['cubeStampBumps'] > 0

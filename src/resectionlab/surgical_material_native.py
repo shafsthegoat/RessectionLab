@@ -21,12 +21,13 @@ bit) from the compiled builder ``resectionlab._material_cpp``:
 * **Owners, kinds and transport** stay references read per query (the occupancy
   owners of the needed cells, ``_kind_table``, the cut transport), exactly as
   the reference reads them.
-* **Builder** (``Lattice.cubes``, ``needed``, ``polys``, ``shift`` and
-  ``bounds``): integer-exact feasibility, the barycentric weights as IEEE
-  divisions of exact integers, the 4-term contraction as NumPy's fused chain.
-  The world map keeps the reference's matrix product
-  (``shifted @ affine[:3, :3].T + affine[:3, 3]``) in NumPy on the same array,
-  and points of transported owners go through the same ``points_ras``. The
+* **Builder** (``Lattice.cubes``, ``needed``, ``polys`` and ``bounds``):
+  integer-exact feasibility, the barycentric weights as IEEE divisions of exact
+  integers, the 4-term contraction as NumPy's fused chain. The lattice map
+  (``lattice_map``) is row-independent by definition
+  (``surgical_material_boundary.lattice_map``): the native kernel and the Python
+  reference ``lattice_map_reference`` perform the same IEEE operations in the
+  same order, and the loader qualifies the kernel against the reference. The
   final ``Polytopes`` is built by its own constructor.
 
 Selection: ``RESECTIONLAB_REFERENCE_PATHS=material-polytope-builder`` runs the
@@ -60,7 +61,16 @@ _selection = None
 _lock = RLock()
 _mirrors = {}
 _counters = {'native': 0, 'unavailable': 0, 'uncutDecoded': 0, 'uncutReused': 0, 'uncutDropped': 0,
-             'piaRows': 0}
+             'piaRows': 0, 'residentHits': 0, 'residentMisses': 0,
+             'cubeStampBumps': 0}
+# RESECTIONLAB_REFERENCE_PATHS name: ``material-polytope-resident`` builds every gather directly instead of answering
+# a gather whose inputs are unchanged from the held result (``_Mirror.held``).
+RESIDENT = 'material-polytope-resident'
+# ``material-polytope-fused`` maps the cube centres and the polytope vertices with ``lattice_map`` on whole arrays and
+# bounds and filters them in NumPy instead of the fused native pass (``select_cubes``, ``Lattice.polys_mapped``).
+FUSED = 'material-polytope-fused'
+_HELD_GATHERS = 16
+_CACHED_CUBES = 200_000  # CubeCache bound: past it the cache is emptied (about 0.5 KB a cube with its polytopes)
 
 
 def _digest(path):
@@ -121,7 +131,7 @@ _kernels = {}
 
 
 def kernel(name):
-    """A transport kernel of the qualified module (``transport_rows``, ``neighbour_follow``), or None.
+    """A kernel of the qualified module (``lattice_map``), or None.
 
     An older binary without the kernel, or a kernel that does not repeat its Python reference bit for bit
     on this NumPy build (``_qualify_transport``), gives None and the caller runs the Python reference.
@@ -138,48 +148,61 @@ def kernel(name):
 
 
 def _qualify_transport(native, name):
-    """None when the transport kernel ``name`` repeats its Python reference bit for bit, else the reason."""
+    """None when the kernel ``name`` repeats its Python reference bit for bit, else the reason."""
     from . import surgical_material_boundary as boundary
-    from . import surgical_tissue_mechanics_v3 as mechanics
-    rng = np.random.default_rng(20261211)
-    if name == 'transport_rows':
-        transport = mechanics.CutBoundaryTransport.__new__(mechanics.CutBoundaryTransport)
-        affine = np.eye(4)
-        affine[:3, :3] = rng.normal(size=(3, 3)) * .3 + np.eye(3)
-        transport.affine, transport.cells_per_element, transport._split = affine, 2, None
-        transport.owner_ids = np.sort(rng.choice(5000, 300, replace=False)).astype(np.int64)
-        transport.owner_elements = rng.integers(0, 40, 300).astype(np.int64)
-        transport.element_low = rng.integers(0, 20, (40, 3)).astype(float) - .5
-        transport.corners = rng.normal(size=(40, 8, 3)) * .2
-        for count in (1, 3, 8, 1000):
-            pick = rng.integers(0, 300, count)
-            owners = np.where(rng.random(count) < .8, transport.owner_ids[pick], 9999)
-            index = transport.element_low[transport.owner_elements[pick]] + rng.random((count, 3)) * 2.2 - .1
-            ras, supported = transport.points_ras(owners, index)
-            displacement, accepted = native.transport_rows(transport.owner_ids, transport.owner_elements,
-                                                           transport.element_low, 2., transport.corners, owners, index)
-            mine = index @ affine[:3, :3].T + affine[:3, 3]
-            mine[accepted] += displacement[accepted]
-            if not (np.array_equal(mine, ras) and np.array_equal(accepted, supported)):
-                return f'transport_rows differs from points_ras (count={count})'
-        return None
-    if name == 'neighbour_follow':
-        g = rng.random((5000, 3))
-        if not np.array_equal(native.sumsq3(g), np.einsum('rd,rd->r', g, g)) or not np.array_equal(
-                native.sumsq3(g), np.einsum('rkd,rkd->rk', g[:, None], g[:, None])[:, 0]):
-            return 'sumsq3 differs from np.einsum'
-        shape = np.array([12, 14, 16], dtype=np.int64)
-        for count in (1, 7, 2000):
-            owner = rng.integers(0, int(np.prod(shape)), count)
-            voxel = np.column_stack(np.unravel_index(owner, tuple(shape))) + rng.random((count, 3)) - .5
-            voxel[: count // 2] = np.round(voxel[: count // 2] * 4.) / 4.             # lattice values: ties
-            patch = np.unique(rng.integers(0, int(np.prod(shape)), int(np.prod(shape)) // 3))
-            want = boundary.neighbour_follow_reference(shape, patch, owner, voxel)
-            got = native.neighbour_follow(shape, patch, owner, voxel)
-            if not all(np.array_equal(x, y) for x, y in zip(want, got, strict=True)):
-                return f'neighbour_follow differs from its reference (count={count})'
+    if name == 'lattice_map':
+        for case in _lattice_map_cases():
+            frame, points, transport, patch, location, follow = case
+            want = boundary.lattice_map_reference(frame, points, transport, patch, location, follow)
+            keys, cells = location if location is not None else (np.empty(0, np.int64), np.empty(0, np.int64))
+            got = native.lattice_map(points, int(frame.n), np.asarray(frame.shape, dtype=np.int64), frame.affine[:3],
+                                     keys, cells, transport.affine[:3], transport.owner_ids, transport.owner_elements,
+                                     transport.element_low, float(transport.cells_per_element), transport.corners,
+                                     np.unique(patch), follow)
+            if not np.array_equal(got, want):
+                return f'lattice_map differs from lattice_map_reference ({len(points)} points)'
         return None
     return f'unknown kernel {name}'
+
+
+class _QualifyFrame:
+    def __init__(self, n, shape, affine):
+        self.n, self.shape, self.affine = n, shape, affine
+
+
+def _lattice_map_cases():
+    """Random lattice maps with owners drawn elsewhere, unsupported and non-finite rows, ties and patch edges."""
+    from . import surgical_tissue_mechanics_v3 as mechanics
+    rng = np.random.default_rng(20261211)
+    shape = (12, 14, 16)
+    for count, n in ((1, 4), (7, 2), (3000, 4), (3000, 3)):
+        affine = np.eye(4)
+        affine[:3, :3] = rng.normal(size=(3, 3)) * .4 + np.diag([.9, -1.1, 1.3])
+        affine[:3, 3] = rng.normal(size=3) * 60.
+        frame = _QualifyFrame(n, shape, affine)
+        transport = mechanics.CutBoundaryTransport.__new__(mechanics.CutBoundaryTransport)
+        t_affine = affine.copy()
+        t_affine[:3, 3] += rng.normal(size=3) * 1e-3
+        cells = int(np.prod(shape))
+        transport.affine, transport.cells_per_element, transport._split = t_affine, 2, None
+        transport.owner_ids = np.unique(rng.integers(0, cells, cells // 3)).astype(np.int64)
+        elements = 60
+        transport.owner_elements = rng.integers(0, elements, len(transport.owner_ids)).astype(np.int64)
+        ijk = np.column_stack(np.unravel_index(transport.owner_ids, shape))
+        low = np.zeros((elements, 3))
+        low[transport.owner_elements] = ijk - .5 - rng.integers(0, 2, (len(ijk), 3))
+        transport.element_low = low
+        corners = rng.normal(size=(elements, 8, 3)) * .2
+        corners[0, 3, 1] = np.nan                                  # a non-finite element
+        transport.corners = corners
+        points = rng.random((count, 3)) * (np.asarray(shape) * n - 1)
+        points[: count // 2] = np.round(points[: count // 2] * 4.) / 4.  # lattice values: ties and box faces
+        patch = transport.owner_ids
+        moved = rng.choice(cells, min(cells, 40), replace=False)
+        keys = np.sort(moved).astype(np.int64)
+        location = (keys, rng.integers(0, cells, len(keys)).astype(np.int64)) if count > 1 else None
+        for follow in (True, False):
+            yield frame, points, transport, patch, location, follow
 
 
 def module():
@@ -229,6 +252,32 @@ class _Mirror:
         self.table = table
         self.count = int(frame.count)
         self.mirrored = {}  # uncutDistance key -> the word list object whose values the lattice holds
+        self.material_epoch = 0  # bumped whenever a phi_uncut row of the lattice changes
+        self.transport, self.transport_epoch = None, 0  # the last cut transport seen and its content epoch
+        self.held = {}  # capsule key -> (inputs, frozen Polytopes) of the last gathers (``_HELD_GATHERS``)
+        self.cubes = None  # native CubeCache of this lattice (``_build_fused``), made on first use
+
+    def cube_cache(self, native):
+        """This lattice's cube cache, or None when the loaded binary has none."""
+        if self.cubes is None and hasattr(native, 'CubeCache'):
+            self.cubes = native.CubeCache(_CACHED_CUBES)
+        return self.cubes
+
+    def inputs(self, engine, field, transport):
+        """Everything a direct gather reads besides its capsule, by value or by identity (``_same_inputs``).
+
+        The phi_uncut rows (``material_epoch``), the cut transport's content (``transport_epoch``), the occupancy
+        owner (replaced, never mutated, when removal, holds, fragments, deformation or exposure change), the emptied
+        cells, the kind table and the unlabelled-cell value. The phi_pia rows are scene-static.
+        """
+        from . import surgical_material_boundary as boundary
+        from . import surgical_removal_field as rf
+        if transport is not self.transport:
+            if not _same_transport(self.transport, transport):
+                self.transport_epoch += 1
+            self.transport = transport
+        return (self.material_epoch, self.transport_epoch, engine.occupancy(), tuple(field['emptied']),
+                rf._kind_table(engine), boundary.unlabelled_uncut(engine))
 
     def reconcile(self, field):
         """Bring the phi_uncut rows to ``field``'s dict; return (decoded, reused, dropped) counts."""
@@ -252,6 +301,8 @@ class _Mirror:
             else:
                 decode.append(key)
             mirrored[key] = words
+        if decode or dropped:
+            self.material_epoch += 1
         if decode:
             # uncut_values' decoding: the little-endian uint32 words viewed as int8, n^3 per cell.
             rows = np.asarray([stored[key] for key in decode], dtype='<u4').view(np.int8).reshape(len(decode), -1)
@@ -269,6 +320,29 @@ class _Mirror:
         return len(missing)
 
 
+def _same_inputs(held, now):
+    return (held[0] == now[0] and held[1] == now[1] and held[2] is now[2] and held[3] == now[3]
+            and held[4] is now[4] and held[5] == now[5])
+
+
+def _same_array(x, y):
+    return x is y or (x.dtype == y.dtype and x.shape == y.shape and np.array_equal(x, y))
+
+
+def _same_transport(old, new):
+    """Whether two cut transports map every point to the same bits (equal arrays; split blocks never compare)."""
+    from . import surgical_tissue_mechanics_v3 as mechanics
+    if old is None or new is None:
+        return old is new
+    if type(old) is not mechanics.CutBoundaryTransport or type(new) is not mechanics.CutBoundaryTransport:
+        return False
+    if old._split is not None or new._split is not None or old.cells_per_element != new.cells_per_element:
+        return False
+    return (old.motion_bound_mm == new.motion_bound_mm
+            and all(_same_array(getattr(old, name), getattr(new, name))
+                    for name in ('affine', 'owner_ids', 'owner_elements', 'element_low', 'corners')))
+
+
 def _mirror(native, engine, frame, table):
     from . import surgical_material_boundary as boundary
     from . import surgical_removal_field as rf
@@ -283,12 +357,9 @@ def _mirror(native, engine, frame, table):
 
 
 def _map(engine, lattice, frame, points, transport, patch, location):
-    """surgical_material_boundary._map_lattice_points with the shift computed natively."""
+    """surgical_material_boundary._map_lattice_points (the lattice map is one native kernel)."""
     from . import surgical_material_boundary as boundary
-    keys, cells = location if location is not None else (np.empty(0, np.int64), np.empty(0, np.int64))
-    shifted, voxel, owner = lattice.shift(np.ascontiguousarray(points, dtype=np.float64), keys, cells)
-    world = shifted @ frame.affine[:3, :3].T + frame.affine[:3, 3]
-    return boundary._transport_points(engine, frame, owner, voxel, world, transport, patch)
+    return boundary._map_lattice_points(engine, frame, points, transport, patch, location)
 
 
 def _empty(boundary):
@@ -298,7 +369,9 @@ def _empty(boundary):
 def polytopes(engine, a, b, reach, *, sources=None):
     """``surgical_material_boundary.polytopes`` from the native builder, or None when it is not selected.
 
-    The caller applies its own query scope first (``_scoped``), as the reference does.
+    The caller applies its own query scope first (``_scoped``), as the reference does. A gather without
+    ``sources`` whose capsule and inputs (``_Mirror.inputs``) equal a held gather's returns that frozen set: a
+    direct gather is a function of exactly those inputs, so the result is the one a direct gather builds.
     """
     native = module()
     if native is None:
@@ -306,12 +379,43 @@ def polytopes(engine, a, b, reach, *, sources=None):
         return None
     from . import surgical_material_boundary as boundary
     from . import surgical_removal_field as rf
+    from . import surgical_tissue_mechanics_v3 as mechanics
     field = rf.state(engine)
     frame = rf._frame(engine, field['declaration']['subSamplesPerAxis'])
-    n = frame.n
-    tab = boundary._table(engine, n)
-    labels = engine.scene.labels.ravel()
+    tab = boundary._table(engine, frame.n)
     a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+    resident = sources is None and not reference_paths.use_reference(RESIDENT)
+    with _lock:
+        mirror = _mirror(native, engine, frame, tab)
+        decoded, reused, dropped = mirror.reconcile(field)
+        _counters['uncutDecoded'] += decoded
+        _counters['uncutReused'] += reused
+        _counters['uncutDropped'] += dropped
+        if resident:
+            transport = mechanics.cut_transport(engine) if mechanics.cut_transport_enabled(engine) else None
+            inputs = mirror.inputs(engine, field, transport)
+            key = (a.tobytes(), b.tobytes(), float(reach))
+            held = mirror.held.pop(key, None)
+            if held is not None and _same_inputs(held[0], inputs):
+                mirror.held[key] = held
+                _counters['residentHits'] += 1
+                return held[1]
+            _counters['residentMisses'] += 1
+        # The cube cache serves sourced gathers too: a cube's polytopes are a function of its corner values
+        # (compared on every use, so a different kept set rebuilds it) and its corner cells' map stamps.
+        result = _build(native, boundary, rf, engine, field, frame, mirror, a, b, reach, sources,
+                        not reference_paths.use_reference(RESIDENT))
+        if resident:
+            mirror.held[key] = (inputs, result.freeze())
+            while len(mirror.held) > _HELD_GATHERS:
+                mirror.held.pop(next(iter(mirror.held)))
+    return result
+
+
+def _build(native, boundary, rf, engine, field, frame, mirror, a, b, reach, sources, resident=False):
+    """A native gather (the mirror is reconciled with ``field``): direct, or with ``resident`` from the cube cache."""
+    n = frame.n
+    labels = engine.scene.labels.ravel()
     # The reference's candidate owners: raster owners of the widened cover and cut-transport owners near it.
     h = float(np.max(frame.spacing)) / n
     cover = np.sort(np.asarray(engine.cells(a, b, reach + math.sqrt(3.) * h), dtype=np.int64))
@@ -326,39 +430,112 @@ def polytopes(engine, a, b, reach, *, sources=None):
     if not candidates:
         return _empty(boundary)
     candidates = np.asarray(sorted(candidates), dtype=np.int64)
-    with _lock:
-        mirror = _mirror(native, engine, frame, tab)
-        decoded, reused, dropped = mirror.reconcile(field)
-        _counters['uncutDecoded'] += decoded
-        _counters['uncutReused'] += reused
-        _counters['uncutDropped'] += dropped
-        lattice = mirror.lattice
-        corner0 = lattice.cubes(candidates)
-        location = boundary._location_arrays(location)
-        if location is None:
-            bound = float(transport.motion_bound_mm) if transport is not None and len(patch) else 0.
-            centres = _map(engine, lattice, frame, corner0 + .5, transport, patch, None)
-            slack = reach + .5 * math.sqrt(3.) * h + 2. * bound + 1e-9
-            corner0 = np.ascontiguousarray(corner0[rf.segment_distance_squared(centres, a, b) <= slack * slack])
-            if not len(corner0):
-                return _empty(boundary)
-        needed = lattice.needed(corner0)
-        occupancy = engine.occupancy()
-        present = set()
-        for row in rf._cell_owners(occupancy, needed.tolist(), rf.values_many(occupancy, needed).tolist()):
-            present.update(row)
-        present.update(candidates.tolist())
-        labelled = labels[needed] > 0
-        _counters['piaRows'] += mirror.fill_pia(needed[labelled])
-        kept = (np.isin(needed, np.fromiter(present, dtype=np.int64, count=len(present)))
-                | np.isin(needed, np.asarray(field['emptied'], dtype=np.int64)))
-        owner, bit, points, counts = lattice.polys(corner0, needed, labelled, kept, candidates,
-                                                   boundary.unlabelled_uncut(engine))
-        if not len(owner):
+    lattice = mirror.lattice
+    corner0 = lattice.cubes(candidates)
+    location = boundary._location_arrays(location)
+    context = _context(native, boundary, engine, frame, transport, patch, location)
+    if context is not None:
+        cubes = mirror.cube_cache(native) if resident else None
+        return _build_fused(native, boundary, rf, engine, field, frame, mirror, a, b, reach, candidates, corner0,
+                            location, transport, patch, context, h, cubes)
+    if location is None:
+        bound = float(transport.motion_bound_mm) if transport is not None and len(patch) else 0.
+        centres = _map(engine, lattice, frame, corner0 + .5, transport, patch, None)
+        slack = reach + .5 * math.sqrt(3.) * h + 2. * bound + 1e-9
+        corner0 = np.ascontiguousarray(corner0[rf.segment_distance_squared(centres, a, b) <= slack * slack])
+        if not len(corner0):
             return _empty(boundary)
-        world = _map(engine, lattice, frame, points.reshape(-1, 3), transport, patch, location).reshape(points.shape)
+    needed = lattice.needed(corner0)
+    occupancy = engine.occupancy()
+    present = set()
+    for row in rf._cell_owners(occupancy, needed.tolist(), rf.values_many(occupancy, needed).tolist()):
+        present.update(row)
+    present.update(candidates.tolist())
+    labelled = labels[needed] > 0
+    _counters['piaRows'] += mirror.fill_pia(needed[labelled])
+    kept = (np.isin(needed, np.fromiter(present, dtype=np.int64, count=len(present)))
+            | np.isin(needed, np.asarray(field['emptied'], dtype=np.int64)))
+    owner, bit, points, counts = lattice.polys(corner0, needed, labelled, kept, candidates,
+                                               boundary.unlabelled_uncut(engine))
+    if not len(owner):
+        return _empty(boundary)
+    world = _map(engine, lattice, frame, points.reshape(-1, 3), transport, patch, location).reshape(points.shape)
     codes = rf._kind_table(engine)[labels[owner]]
     centres, radii = native.bounds(world)
     index = np.flatnonzero(np.sqrt(rf.segment_distance_squared(centres, a, b)) - radii <= reach)
     _counters['native'] += 1
     return boundary.Polytopes(owner[index], bit[index], codes[index], world[index], counts[index])
+
+
+def _context(native, boundary, engine, frame, transport, patch, location):
+    """The native lattice map of one gather (``MapContext``), or None (fused pass not selected or not built, or a
+    transport the kernel does not evaluate)."""
+    if reference_paths.use_reference(FUSED) or not hasattr(native, 'MapContext'):
+        return None
+    if boundary._transport_kernel('lattice_map') is None:
+        return None
+    if transport is not None and not boundary._plain_transport(transport):
+        return None
+    empty = np.empty(0, np.int64)
+    keys, cells = location if location is not None else (empty, empty)
+    shape = np.asarray(frame.shape, dtype=np.int64)
+    if transport is None or not len(patch):
+        return native.MapContext(int(frame.n), shape, frame.affine[:3], keys, cells, frame.affine[:3], empty, empty,
+                                 np.empty((0, 3)), 1., np.empty((0, 8, 3)), empty, boundary.polytope_law(engine))
+    return native.MapContext(int(frame.n), shape, frame.affine[:3], keys, cells,
+                             np.asarray(transport.affine, dtype=np.float64)[:3], transport.owner_ids,
+                             transport.owner_elements, transport.element_low, float(transport.cells_per_element),
+                             transport.corners, np.unique(np.asarray(patch, dtype=np.int64)),
+                             boundary.polytope_law(engine))
+
+
+def _build_fused(native, boundary, rf, engine, field, frame, mirror, a, b, reach, candidates, corner0, location,
+                 transport, patch, context, h, cubes=None):
+    """The rest of ``_build`` in two native passes: the cube prefilter (``select_cubes``) and the polytopes, mapped,
+    bounded and filtered (``Lattice.polys_mapped``). The same values as the separate steps (``FUSED``).
+
+    With ``cubes`` (the mirror's ``CubeCache``) both passes answer from cached cubes: a cube is built again only
+    when one of its eight corner values (f, g) changed, and its vertices and centre are mapped again only when the
+    map stamp of one of its corner cells changed (``CubeCache.sync`` bumps the stamps of the cells around every
+    owner whose patch membership or element contents differ, bitwise, from the last transport seen). The values are
+    the direct passes' by construction (the differential test compares them with ``RESIDENT`` selected). A cube
+    mapped with owners drawn at other raster cells (``location``) is mapped again when any of those cells differ.
+    """
+    labels = engine.scene.labels.ravel()
+    lattice = mirror.lattice
+    if location is None:
+        bound = float(transport.motion_bound_mm) if transport is not None and len(patch) else 0.
+        slack = reach + .5 * math.sqrt(3.) * h + 2. * bound + 1e-9
+        if cubes is not None:
+            _counters['cubeStampBumps'] += max(cubes.sync(context), 0)
+            corner0 = cubes.select(mirror.lattice, corner0, context, a, b, slack * slack)
+        else:
+            corner0 = native.select_cubes(corner0, context, a, b, slack * slack)
+        if not len(corner0):
+            return _empty(boundary)
+    needed = lattice.needed(corner0)
+    occupancy = engine.occupancy()
+    present = set()
+    for row in rf._cell_owners(occupancy, needed.tolist(), rf.values_many(occupancy, needed).tolist()):
+        present.update(row)
+    present.update(candidates.tolist())
+    labelled = labels[needed] > 0
+    _counters['piaRows'] += mirror.fill_pia(needed[labelled])
+    kept = (np.isin(needed, np.fromiter(present, dtype=np.int64, count=len(present)))
+            | np.isin(needed, np.asarray(field['emptied'], dtype=np.int64)))
+    if cubes is not None:
+        owner, bit, vertices, counts, centres, radii = cubes.polys(
+            lattice, corner0, needed, labelled, kept, candidates, boundary.unlabelled_uncut(engine), context, a, b,
+            float(reach))
+    else:
+        owner, bit, vertices, counts, centres, radii = lattice.polys_mapped(
+            corner0, needed, labelled, kept, candidates, boundary.unlabelled_uncut(engine), context, a, b,
+            float(reach))
+    _counters['native'] += 1
+    if not len(owner):
+        return _empty(boundary)
+    result = boundary.Polytopes.__new__(boundary.Polytopes)
+    result.owners, result.bits, result.counts = owner, bit, counts
+    result.codes = rf._kind_table(engine)[labels[owner]]
+    result.vertices, result.centres, result.radii = vertices, centres, radii
+    return result

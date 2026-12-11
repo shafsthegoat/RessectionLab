@@ -1299,3 +1299,87 @@ a row's position in the batch. Each kernel is qualified against its Python refer
 and then the receipt into place, so a loaded binary is never overwritten. The law, the measurements
 (a stationary active cutter on CTRL_1277: 115.6 to 73.8 ms per world tick, ids equal) and what remains are in
 the [CUSA contact model](cusa-contact-model.md#native-cut-transport).
+
+### Resident gathers of the material lattice (December 11)
+
+Steady-state gathers no longer rebuild. Native gathers without `sources` are answered in three layers.
+
+1. **Held gathers.** A capsule whose inputs equal those of a held gather returns that frozen set. The inputs are:
+   - the material epoch of the mirror;
+   - the transport epoch, a content compare of the cut transport;
+   - the occupancy object;
+   - the emptied cells;
+   - the kind table;
+   - the unlabelled-cell value.
+
+   Up to 16 gathers are held, least recently used first out. A stationary tool whose reach has not changed is
+   answered in about 0.2 ms, without covering the 12 mm shaft again.
+2. **Cube cache** (`CubeCache`, one per lattice mirror). On a miss, each cube of the capsule is looked up by its
+   lattice position.
+   - The cube is built again only if one of its eight corner values (phi_uncut, phi_pia) changed. That is the
+     rest-frame cache (a), keyed by the material values themselves.
+   - Its vertices and centre are mapped again only if the map stamp of one of its corner cells changed. That is
+     the mapped-vertex cache (b).
+   - `sync` compares the transport arrays bitwise with the last transport seen. For each owner whose patch
+     membership or element contents changed, it bumps the stamps of the owner and its 26 neighbours, because the
+     follow rule reads them. So no hook in the mechanics publisher is needed: the diff is exact and costs
+     microseconds for 87 elements.
+   - Each cube also records the raster cell each of its corner owners was drawn at (owners relocated by
+     deformation). It is mapped again when any of those cells differ in the gather.
+   - Sourced gathers (contact refinement) also use the cube cache. A different kept set changes the corner values,
+     so the cube is rebuilt.
+   - Bound: 200,000 cubes, about 0.5 KB each with their polytopes. Past it the cache is emptied.
+3. **Fused direct pass.** `select_cubes` and `Lattice.polys_mapped` map, bound and filter in one native pass. The
+   separate steps remain the reference.
+
+Reference paths:
+
+- `material-polytope-resident` builds every gather directly;
+- `material-polytope-fused` uses the separate steps.
+
+Differential tests compare held, cube-cached and direct gathers with the Python builder, bit for bit. They run
+over real carves, transports whose elements change a third at a time, owners joining and leaving the patch, and
+alternating forks. They are `test_cube_cache_repeats_direct_gathers_over_carves_displacements_and_forks` and
+`test_held_gathers_repeat_direct_gathers_over_real_edits_with_transport`.
+
+Measurements on CTRL_1277 (a recorded v3 session at site B, stepping revision 3, 40 Hz world ticks, the same code at the
+same time). All 54 state ids are equal between the three builders (held and cube cache, direct native, Python), and
+the 160-quantum integrated compare is unchanged. Times are ms per tick:
+
+| Phase | Cached | Direct native | Python builder |
+| --- | --- | --- | --- |
+| stationary cutter, left hand inspecting | 28.5 | 50.1 | 371 |
+| stationary apply | 16.3 | 21.1 | 67 |
+| carving deeper (0.25 mm per 0.25 s) | 64 to 83 | 74 to 107 | 249 to 461 |
+
+With the cache, the gathers' share of a stationary tick is 0.55 to 1.3 ms. Directly built, it was about 21 ms.
+
+Bridge proof, real-time episode of 887 quanta on the v3 scenario, before
+and after:
+
+| Quantity | Before | After |
+| --- | --- | --- |
+| quantum tick, p50 / p95 | 45.7 / 134.6 ms | 26.7 / 38.5 ms |
+| stationary-cutter part of the world tick, p95 / mean | 87.3 / 31.1 ms | 13.3 / 5.3 ms |
+| moving cutter's quantum (executeQuantum), p50 / p95 | 38.4 / 125.1 ms | 20.0 / 27.0 ms |
+
+The recording replays equal and the saved state is equal.
+
+While carving, owners are relocated by deformation, so gathers have no prefilter (the reference's rule). Their
+gathers fall from 17 to 19 ms per tick (direct) to 11 to 13 ms per tick. About 10 % of the cubes are mapped again
+per gather; the rest is spent iterating every cube of the candidates.
+
+Size on the real head:
+
+- 6,300 to 8,400 cached cubes (6.9 to 9.0 MB) after the stationary runs;
+- 36,782 cubes (41 MB) after the carving run;
+- 16 held gathers.
+
+The bound is 200,000 cubes. Past it the cache is emptied.
+
+`fill_pia` costs 0.01 ms per tick on the real head (piaMissing 0). The 9.5 ms reported earlier came from cProfile:
+pybind method calls are not profiled separately, so the time was attributed to the wrong function.
+
+The not-met parts: the stationary cutter tick is 28.5 ms against a 15 ms target, and the carving tick still grows
+with the cavity (64 to about 96 ms over 1.3 mm of deepening); about half of what remains there is the fluid
+container's rebuild of its locations, then brain shift, outside this module.

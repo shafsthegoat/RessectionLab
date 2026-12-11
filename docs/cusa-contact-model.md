@@ -1409,15 +1409,37 @@ The material token of the held gathers is computed once per query (the query's
 gather writes nothing). The reference path `material-memo-token` recomputes it
 at every read and write.
 
-The cut transport is interpolated once per distinct (owner, point) pair. On the
-coupon, polytope vertices repeat about 3.6 times per distinct point. The affine
-part still runs on the whole batch, as `points_ras` runs it: under Accelerate,
-the rows of an (N, 3) x (3, 3) product depend on where they sit in the batch, so
-deduplicating that product would change the last bits. The lookup, piece split,
-corner weights and interpolation work row by row, so evaluating them on the
-distinct rows and scattering the results gives the same bits. A test checks
-this against `CutBoundaryTransport.points_ras`. The reference path
-`material-lattice-map` interpolates every vertex.
+Under `pia-clipped-v3` the motion map of a lattice point depends only on that point and its owner. It does not
+depend on where the row sits in a batch. The steps are:
+
+- the frame affine, per axis `((a0*x0 + a1*x1) + a2*x2) + a3`;
+- the owner's element lookup;
+- the trilinear corner weights `((1*f0)*f1)*f2`;
+- the displacement `w0*c0 + ... + w7*c7`, summed left to right;
+- for owners outside the patch, the follow rule: the first nearest eligible neighbour in raster order by the
+  distance `(g0*g0 + g1*g1) + g2*g2`, the point clamped into it, the neighbour's displacement added.
+
+None of these steps uses a fused multiply-add. The native kernel `lattice_map` (`_material_cpp`) and the Python
+reference `surgical_material_boundary.lattice_map_reference` use the same scalar arithmetic. The reference is
+written as explicit elementwise sums, not `@` or `einsum`. A test checks that the two give equal bits on single
+rows, on reversed batches and with ties, NaN corners and relocated owners. The reference path
+`material-transport-native` runs the Python version.
+
+The earlier v3 map used a batch matrix product. Under Accelerate, the rows of that product depend on their place
+in the batch, so the same lattice point could map to different bits in two gathers or on two machines. This change
+is part of the definition of v3, not a new revision, because no recording declares v3. v1, v2 and every other user
+of `CutBoundaryTransport.points_ras` keep the batch product and their bytes.
+
+Size of the change (old batch map against the new map, on the lattice points of real gathers):
+
+- the five acceptance coupons, at rest: 0 points differ;
+- the same coupons under a cut transport with displaced corners: about 100 of 240,000 points differ, by at most
+  1.4e-14 mm;
+- CTRL_1277, after the moving applies: about 58 % of the points differ in the last bits (70,064 of 121,421 in
+  the 12 mm tube capsule, 300,126 of 515,635 in a 4 mm band), by at most 3.6e-14 mm.
+
+Agreement between the drawn surface and the collision surface stays at median and p99 0.001 mm on all ten coupon
+cases.
 
 #### CUSA aperture aspirates free fragments (cusaTipRevision 3)
 
@@ -1501,6 +1523,11 @@ place. The reference path `material-transport-native` selects Python.
 
 The build compiles under a temporary name and renames the binary into place,
 then the receipt, so a loaded binary is never overwritten.
+
+Since the row-independent map of v3 (under "Exact speed items" above), gathers under v3 use the `lattice_map`
+kernel and the resident caches described in the
+[C++ record](cpp-acceleration.md#resident-gathers-of-the-material-lattice-december-11): a stationary active
+cutter then costs 28.5 ms per world tick on this state, and a carving tick 64 to 83 ms, still above the 25 ms tick.
 
 Measured on the late CTRL_1277 state, the same job on the reference paths and by default, milliseconds per world
 tick, with all 30 state ids equal: a stationary active cutter 115.6 against 73.8, a stationary apply 33.7 against

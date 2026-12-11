@@ -44,9 +44,21 @@ def reference(engine, a, b, reach, **kwargs):
         return boundary.polytopes(engine, a, b, reach, **kwargs)
 
 
+def direct(engine, a, b, reach, **kwargs):
+    """A direct native gather. The tests below substitute internals (``rf._cut_transport``, ``rf._pairs``) that are
+    not inputs of a held gather, so the held sets are not consulted (``material-polytope-resident``); the held
+    sets are checked against direct gathers in test_surgical_material_v3."""
+    original = reference_paths.use_reference
+    reference_paths.use_reference = lambda name: name == native.RESIDENT or original(name)
+    try:
+        return native.polytopes(engine, a, b, reach, **kwargs)
+    finally:
+        reference_paths.use_reference = original
+
+
 def assert_same(engine, a, b, reach, **kwargs):
     want = reference(engine, a, b, reach, **kwargs)
-    got = native.polytopes(engine, a, b, reach, **kwargs)
+    got = direct(engine, a, b, reach, **kwargs)
     assert got is not None
     for name in FIELDS:
         x, y = getattr(got, name), getattr(want, name)
@@ -256,3 +268,81 @@ def test_run_time_memos_are_lower_case():
         if name.lstrip('_')[:1].isupper():
             assert isinstance(value, immutable), name
     assert isinstance(native._mirrors, dict) and isinstance(native._counters, dict)
+
+
+def _cut_transport_over(engine, owners, step):
+    """A CutBoundaryTransport of one element per owner whose corners carry a smooth field; ``step`` advances the
+    phase of a third of the elements (the rest keep their bits, as between Hex8 ticks)."""
+    from resectionlab import surgical_tissue_mechanics_v3 as mechanics
+    t = mechanics.CutBoundaryTransport.__new__(mechanics.CutBoundaryTransport)
+    owners = np.asarray(sorted(owners), dtype=np.int64)
+    t.affine = np.asarray(engine.scene.affine, float)
+    t.cells_per_element, t._split = 1, None
+    t.owner_ids = owners
+    t.owner_elements = np.arange(len(owners), dtype=np.int64)
+    t.element_low = np.column_stack(np.unravel_index(owners, engine.scene.shape)).astype(float) - .5
+    phase = np.where(step >= owners % 3, (step - owners % 3) // 3 + 1, 0).astype(float)
+    t.corners = .06 * np.sin((owners % 97 + phase)[:, None, None] + .7 * np.arange(8)[None, :, None]
+                             + np.arange(3)[None, None, :])
+    t.motion_bound_mm = float(np.linalg.norm(t.corners, axis=-1).max(initial=0.))
+    return t
+
+
+def test_cube_cache_repeats_direct_gathers_over_carves_displacements_and_forks(monkeypatch):
+    """Resident gathers (the held sets and the cube cache) equal direct gathers and the Python reference bit for bit
+    over real carves, a cut transport whose elements change a third at a time, owners joining and leaving the patch,
+    and alternating lineages."""
+    from resectionlab import surgical_tissue_mechanics_v3 as mechanics
+    if not hasattr(native.module(), 'CubeCache'):
+        pytest.skip('binary without CubeCache')
+    engine = engine_v3()
+    end = plunge(engine, [-8., 60., 84.8], 6)
+    labels = engine.scene.labels.ravel()
+    near = sorted(int(c) for c in engine.cells(end - 4. * AXIS, end + 2. * AXIS, 3.) if labels[int(c)])
+    current = {}
+    monkeypatch.setattr(mechanics, 'cut_transport_enabled', lambda e: True)
+    monkeypatch.setattr(mechanics, 'cut_transport', lambda e: current.get(id(e.state)))
+    counts = native.counters()
+    fork = None
+    for step in range(8):
+        owners = near[::2] if step < 5 else near[1::2] + near[:6]  # a changed owner set from step 5
+        current[id(engine.state)] = _cut_transport_over(engine, owners, step)
+        if step in (2, 4, 6):
+            end = plunge(engine, end, 2)
+            current[id(engine.state)] = _cut_transport_over(engine, owners, step)
+        if step == 3:
+            fork = engine.fork()
+            plunge(fork, end, 3)
+        lineages = [engine] if fork is None else [engine, fork]
+        for state in lineages:
+            current.setdefault(id(state.state), _cut_transport_over(state, owners, step - 1))
+            for a, b, r in queries(end)[:5]:
+                for _ in range(2):
+                    held = native.polytopes(state, a, b, r)
+                    want = assert_same(state, a, b, r)
+                    for name in FIELDS:
+                        assert np.array_equal(getattr(held, name), getattr(want, name)), name
+                # Sourced gathers (contact refinement) are answered from the same cubes.
+                some = np.unique(want.owners)[step % 2::2].tolist()
+                sourced, expected = native.polytopes(state, a, b, r, sources=some), reference(state, a, b, r, sources=some)
+                for name in FIELDS:
+                    assert np.array_equal(getattr(sourced, name), getattr(expected, name)), name
+    # Owners drawn at another raster cell (deformation): the cubes they own are mapped again, then reused.
+    original = rf._pairs
+    stride = np.asarray(engine.scene.shape[1:]).prod()
+    for shift in (0, 1, 1, 0):
+        def relocated(engine, cover, shift=shift):
+            spatial, sources = original(engine, cover)
+            return [c + stride if shift and s % 3 == 0 else c for c, s in zip(spatial, sources)], sources
+        monkeypatch.setattr(rf, '_pairs', relocated)
+        for a, b, r in queries(end)[:3]:
+            want = reference(engine, a, b, r)
+            owners = np.unique(want.owners).tolist()  # sourced: answered by the cube cache, not the held sets
+            got = native.polytopes(engine, a, b, r, sources=owners)
+            for name in FIELDS:
+                assert np.array_equal(getattr(got, name), getattr(want, name)), name
+    monkeypatch.setattr(rf, '_pairs', original)
+    sizes = next(m for m in native._mirrors.values() if m.cubes is not None).cubes.sizes()
+    assert sizes['reused'] > 0 and sizes['built'] > 0 and sizes['mapped'] > sizes['built']
+    after = native.counters()
+    assert after['cubeStampBumps'] > counts['cubeStampBumps'] and after['residentHits'] > counts['residentHits']

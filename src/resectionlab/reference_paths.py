@@ -41,10 +41,11 @@ instead of once per substep; ``material-polytope-memo`` builds an identical caps
 reusing the one held for the material token; ``material-polytope-native`` runs the exact contact tests in Python; ``material-polytope-take`` recomputes the
 centres and radii of a subset instead of slicing them; ``material-memo-token`` computes the material token at
 every read and write of the held gathers instead of once per query.
-``material-lattice-map`` interpolates the cut transport at every mapped polytope vertex instead of once per
-distinct (owner, point) pair.
-``material-transport-native`` runs that interpolation and the follow rule of points owned outside the patch
-in Python instead of the native kernels.
+``material-transport-native`` runs the row-independent lattice map of pia-clipped-v3 (scalar affine, transport
+interpolation and the follow rule of points owned outside the patch) in Python instead of the native kernel.
+``material-polytope-resident`` builds every native gather directly instead of answering from the held gathers of
+the material lattice and its cube cache; ``material-polytope-fused`` maps, bounds and filters a direct gather in
+separate steps instead of the fused native pass.
 Replay scope of the engine (surgical_engine.replaying): ``state-id-memo`` hashes a committed state at every
 request instead of keeping the id the step computed; ``step-metrics`` computes metrics for every accepted outcome
 of a replay; ``scene-check-scope`` proves the scene metadata at the start and end of every replayed step instead of
