@@ -501,6 +501,156 @@ F64Array contract(F64Array lam, F64Array X) {
   return out;
 }
 
+
+// ---- Cut transport of mapped lattice points (surgical_material_boundary._transport_points) ----------------------
+//
+// transport_rows is CutBoundaryTransport.points_ras without its affine part (which stays in NumPy on the whole
+// batch, where a matrix product's rows depend on their position): per row the owner lookup (np.searchsorted,
+// clipped), t = (index - element_low) / cells_per_element, the closed-element test, the trilinear weights in
+// _corner_weights' order and the 8-term contraction einsum('nc,ncd->nd') as NumPy's fused chain
+// fma(w7, c7, ... fma(w1, c1, w0 * c0)) (qualified against np.einsum at load). Split (fractured) blocks are not
+// handled here: their callers stay in Python.
+py::tuple transport_rows(I64Array owner_ids, I64Array owner_elements, F64Array element_low, double cells_per_element,
+                         F64Array corners, I64Array owners, F64Array index) {
+  auto ids = owner_ids.unchecked<1>();
+  auto oe = owner_elements.unchecked<1>();
+  auto low = element_low.unchecked<2>();
+  auto cor = corners.unchecked<3>();
+  auto ow = owners.unchecked<1>();
+  auto ix = index.unchecked<2>();
+  const py::ssize_t N = ow.shape(0), M = ids.shape(0);
+  if (ix.shape(0) != N || ix.shape(1) != 3 || oe.shape(0) != M || cor.shape(1) != 8 || cor.shape(2) != 3 ||
+      low.shape(1) != 3)
+    throw std::invalid_argument("transport_rows shapes");
+  F64Array displacement({N, static_cast<py::ssize_t>(3)});
+  BoolArray supported(N);
+  auto D = displacement.mutable_unchecked<2>();
+  auto S = supported.mutable_unchecked<1>();
+  const i64* first = M ? ids.data(0) : nullptr;
+  for (py::ssize_t n = 0; n < N; ++n) {
+    S(n) = false;
+    D(n, 0) = D(n, 1) = D(n, 2) = 0.;
+    if (M == 0) continue;
+    py::ssize_t row = std::lower_bound(first, first + M, ow(n)) - first;
+    if (row > M - 1) row = M - 1;
+    if (ids(row) != ow(n)) continue;
+    const i64 e = oe(row);
+    double t[3];
+    bool inside = true;
+    for (int a = 0; a < 3; ++a) {
+      t[a] = (ix(n, a) - low(e, a)) / cells_per_element;
+      inside = inside && (t[a] >= 0. && t[a] <= 1.);
+    }
+    if (!inside) continue;
+    double w[8];
+    for (int c = 0; c < 8; ++c) {
+      double v = 1.;
+      for (int a = 0; a < 3; ++a) v = v * (((c >> (2 - a)) & 1) ? t[a] : 1. - t[a]);
+      w[c] = v;
+    }
+    for (int d = 0; d < 3; ++d) {
+      double acc = w[0] * cor(e, 0, d);
+      for (int c = 1; c < 8; ++c) acc = std::fma(w[c], cor(e, c, d), acc);
+      D(n, d) = acc;
+    }
+    S(n) = true;
+  }
+  return py::make_tuple(displacement, supported);
+}
+
+// The 3-term squared length einsum('rkd,rkd->rk') as NumPy's inner loop computes it on this platform (two
+// lanes: fma(g2, g2, g0 * g0) + g1 * g1), for the load-time qualification.
+F64Array sumsq3(F64Array g) {
+  auto v = g.unchecked<2>();
+  if (v.shape(1) != 3) throw std::invalid_argument("shape (R, 3)");
+  F64Array out(v.shape(0));
+  auto o = out.mutable_unchecked<1>();
+  for (py::ssize_t r = 0; r < v.shape(0); ++r) {
+    o(r) = std::fma(v(r, 2), v(r, 2), v(r, 0) * v(r, 0)) + v(r, 1) * v(r, 1);
+  }
+  return out;
+}
+
+// The follow rule of pia-clipped-v3 for points whose owner is not a patch owner: among the 26 raster neighbours of
+// the owner that are patch owners (``patch_sorted``, ascending), the one whose box [c - 0.5, c + 0.5] is nearest
+// (squared gap as sumsq3; the first of equal distances in raster order, the lower id), and the point clamped into
+// that box. Returns (rows that have such a neighbour, the neighbour, the clamped point).
+py::tuple neighbour_follow(I64Array shape, I64Array patch_sorted, I64Array owner, F64Array voxel) {
+  auto sh = shape.unchecked<1>();
+  auto P = patch_sorted.unchecked<1>();
+  auto ow = owner.unchecked<1>();
+  auto vx = voxel.unchecked<2>();
+  if (sh.shape(0) != 3 || vx.shape(0) != ow.shape(0) || vx.shape(1) != 3)
+    throw std::invalid_argument("neighbour_follow shapes");
+  const i64 sx = sh(0), sy = sh(1), sz = sh(2);
+  const py::ssize_t R = ow.shape(0), NP = P.shape(0);
+  const i64* pp = NP ? P.data(0) : nullptr;
+  std::unordered_map<i64, std::size_t> slot_of;
+  std::vector<i64> table;  // 26 neighbour ids per distinct owner, -1 where not a patch owner
+  std::vector<i64> rows, chosen;
+  std::vector<double> clamped;
+  for (py::ssize_t r = 0; r < R; ++r) {
+    const i64 o = ow(r);
+    auto found = slot_of.find(o);
+    std::size_t base;
+    if (found == slot_of.end()) {
+      base = table.size();
+      slot_of.emplace(o, base);
+      table.resize(base + 26, -1);
+      const i64 i = o / (sy * sz), j = (o / sz) % sy, k = o % sz;
+      int q = 0;
+      for (int di = -1; di <= 1; ++di)
+        for (int dj = -1; dj <= 1; ++dj)
+          for (int dk = -1; dk <= 1; ++dk) {
+            if (!di && !dj && !dk) continue;
+            const i64 c0 = i + di, c1 = j + dj, c2 = k + dk;
+            if (c0 >= 0 && c0 < sx && c1 >= 0 && c1 < sy && c2 >= 0 && c2 < sz) {
+              const i64 id = (c0 * sy + c1) * sz + c2;
+              if (NP && std::binary_search(pp, pp + NP, id)) table[base + q] = id;
+            }
+            ++q;
+          }
+    } else {
+      base = found->second;
+    }
+    double best = std::numeric_limits<double>::infinity();
+    i64 pick = -1, pc[3] = {0, 0, 0};
+    for (int q = 0; q < 26; ++q) {
+      const i64 id = table[base + q];
+      if (id < 0) continue;
+      const i64 c[3] = {id / (sy * sz), (id / sz) % sy, id % sz};
+      double g[3];
+      for (int a = 0; a < 3; ++a) {
+        const double v = std::fabs(vx(r, a) - static_cast<double>(c[a])) - .5;
+        g[a] = v > 0. ? v : 0.;
+      }
+      const double dist = std::fma(g[2], g[2], g[0] * g[0]) + g[1] * g[1];
+      if (dist < best) {
+        best = dist;
+        pick = id;
+        pc[0] = c[0], pc[1] = c[1], pc[2] = c[2];
+      }
+    }
+    if (pick < 0) continue;
+    rows.push_back(r);
+    chosen.push_back(pick);
+    for (int a = 0; a < 3; ++a) {
+      const double lo = static_cast<double>(pc[a]) - .5, hi = static_cast<double>(pc[a]) + .5;
+      double v = vx(r, a);
+      v = v < lo ? lo : v;  // np.clip: minimum(maximum(v, lo), hi)
+      v = v > hi ? hi : v;
+      clamped.push_back(v);
+    }
+  }
+  const py::ssize_t K = static_cast<py::ssize_t>(rows.size());
+  I64Array out_rows(K), out_chosen(K);
+  F64Array out_clamped({K, static_cast<py::ssize_t>(3)});
+  std::copy(rows.begin(), rows.end(), out_rows.mutable_data());
+  std::copy(chosen.begin(), chosen.end(), out_chosen.mutable_data());
+  std::copy(clamped.begin(), clamped.end(), out_clamped.mutable_data());
+  return py::make_tuple(out_rows, out_chosen, out_clamped);
+}
+
 }  // namespace
 
 PYBIND11_MODULE(_material_cpp, m) {
@@ -524,4 +674,9 @@ PYBIND11_MODULE(_material_cpp, m) {
       .def("shift", &Lattice::shift);
   m.def("bounds", &bounds);
   m.def("contract", &contract);
+  m.def("transport_rows", &transport_rows, py::arg("owner_ids"), py::arg("owner_elements"), py::arg("element_low"),
+        py::arg("cells_per_element"), py::arg("corners"), py::arg("owners"), py::arg("index"));
+  m.def("sumsq3", &sumsq3);
+  m.def("neighbour_follow", &neighbour_follow, py::arg("shape"), py::arg("patch_sorted"), py::arg("owner"),
+        py::arg("voxel"));
 }

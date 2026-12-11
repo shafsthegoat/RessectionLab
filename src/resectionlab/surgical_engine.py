@@ -163,6 +163,15 @@ def _reuse_removed_snapshot(value, snapshot):
 _digest_fallback = object()
 
 
+def _tube_side_contact(engine, key):
+    """pia-clipped-v3: the side-contact event of a dwelling open CUSA tube (surgical_cusa_flat_tip.side_contact)."""
+    from . import surgical_removal_field as removal_field
+    if removal_field.state(engine) is None or removal_field.revision(engine) != removal_field.REVISION_2:
+        return None
+    from .surgical_cusa_flat_tip import side_contact
+    return side_contact(engine, key)
+
+
 def _owned_digest(value):
     if native_backend._module is not None:
         result = native_backend.owned_digest(value, json.dumps, hashlib.sha256, _digest_fallback)
@@ -2111,7 +2120,12 @@ class SurgicalEngine:
                         path_fraction = (completed_length + max(0., segment_length - remaining)) / max(length, 1e-15)
                         reason = progress_reason
                         contact_position = self.state['slots'][key]['position'][:]
-                        events.append({'kind': 'cusa_contact_dwell' if cusa_v3 else 'drill_contact_dwell', 'position': contact_position, 'remainingPathMm': length * (1. - path_fraction)})
+                        side = _tube_side_contact(self, key) if cusa_v3 else None
+                        if side is not None:
+                            reason = side['reason']
+                        events.append(side or {'kind': 'cusa_contact_dwell' if cusa_v3 else 'drill_contact_dwell', 'position': contact_position, 'remainingPathMm': length * (1. - path_fraction)})
+                        if side is not None:
+                            side['remainingPathMm'] = length * (1. - path_fraction)
                         break
                 completed_length += segment_length
         if reason and op == 'place' and self._operative and hasattr(self, '_bone_rest'):
@@ -2151,7 +2165,11 @@ class SurgicalEngine:
                 fraction = max(0., 1. - remaining / max(length, remaining))
                 reason = progress_reason
                 contact_position = self.state['slots'][key]['position'][:]
-                events.append({'kind': 'cusa_contact_dwell' if cusa_v3 else 'drill_contact_dwell', 'position': contact_position, 'remainingPathMm': remaining})
+                side = _tube_side_contact(self, key) if cusa_v3 else None
+                if side is not None:
+                    reason = side['reason']
+                    side['remainingPathMm'] = remaining
+                events.append(side or {'kind': 'cusa_contact_dwell' if cusa_v3 else 'drill_contact_dwell', 'position': contact_position, 'remainingPathMm': remaining})
         return {'status': 'partial' if reason else 'accepted', 'reason': reason, 'completedFraction': fraction, 'contactPosition': contact_position, 'events': events}
 
     def _execute_quanta(self, action, check):
@@ -2552,7 +2570,10 @@ class SurgicalEngine:
         if cusa_v3 and active:
             if flat_tip:
                 from .surgical_cusa_flat_tip import contact_limited_pose as flat_tip_pose
-                p, _ = flat_tip_pose(self, previous, p, q)
+                # tubeContactRevision: the tube's side indents compliant tissue (None without it: the full stop).
+                from .surgical_passive_contact import tube_limited_pose
+                limited = tube_limited_pose(self, key, previous, p, q)
+                p, _ = limited if limited is not None else flat_tip_pose(self, previous, p, q)
             elif selective:
                 p, _ = cusa_v4.contact_limited_pose(self, previous, p, params['radiusMm'])
             else:
@@ -2652,7 +2673,7 @@ class SurgicalEngine:
                 return injury.admit(engine, code, receivers - separated, hand, operation, duration, parameters, **kwargs)
 
         if cusa_v3 and active and self.state.get('toolMechanicsRevision') != 2:
-            body_contact = working_cells - held - set(self.touched(p, p, params['radiusMm']))
+            body_contact = working_cells - held - set(self.touched(p, p, params['radiusMm'])) - tube_contact
             if body_contact:
                 injury.admit(self, 'RETAINED_TISSUE_COLLISION: CUSA body requires a cleared corridor', body_contact,
                              key, op, dt, params, travel_mm=tip_travel)

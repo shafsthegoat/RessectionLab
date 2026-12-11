@@ -488,3 +488,44 @@ def test_the_transport_is_interpolated_once_per_distinct_point_with_the_same_bit
         got = boundary._points_ras_once(transport, owners, index)
         assert np.array_equal(expected[1], got[1]) and np.array_equal(expected[0], got[0])
         assert count < 2001 or (expected[1].any() and not expected[1].all())
+
+
+def _opened(engine):
+    import math
+    from resectionlab import surgical_operative_exposure as exposure
+    bodies = engine.state[exposure.PROPERTY]['bodies']
+    bone = engine.scene.properties[exposure.PROPERTY]['bodies']['bone']
+    for name in ('scalp', 'dura'):
+        bodies[name].update(angleRad=math.pi / 2, status='supported')
+    bodies['bone'].update(status='parked', translationMm=np.subtract(bone['parkCenterMm'], bone['restCenterMm']).tolist())
+    return engine
+
+
+def _apply(engine, position, duration=.1):
+    return engine.step({'slot': 'right', 'operation': 'apply', 'duration': duration,
+                        'parameters': {'amplitude': 1., 'aspiration': .5, 'irrigation': 0.},
+                        'pose': {'position': [float(x) for x in position], 'quaternion': Q}})
+
+
+@pytest.mark.parametrize('law', ['pia-clipped-v3', 'pia-clipped-v1'])
+def test_a_sideways_stop_on_the_tube_wall_is_a_side_contact_not_aspiration(law):
+    """v3: the tube carves a corridor, then a lateral move at the same depth stops on the corridor wall with
+    nothing eligible ahead of the face: TUBE_SIDE_CONTACT with the side and the distance behind the face, again
+    on a repeat (no progress); a dwell with removal under way keeps TISSUE_ASPIRATION_IN_PROGRESS. v1 keeps it."""
+    engine = _opened(engine_v3(materialBoundary=law))
+    for z in np.arange(84.6, 82.9, -.2):
+        _apply(engine, [-8., 60., z])
+    for _ in range(2):
+        result = _apply(engine, [-7.1, 60., 83.])
+        side = [e for e in result['events'] if e['kind'] == 'tube_side_contact']
+        if law == 'pia-clipped-v1':
+            assert not side and result.get('reason') in (None, 'TISSUE_ASPIRATION_IN_PROGRESS')
+            continue
+        assert result['status'] == 'partial' and result['reason'] == flat.SIDE_CONTACT_REASON
+        (event,) = side
+        assert event['wall'] == 'outer' and event['behindFaceMm'] > 0. and event['remainingPathMm'] > .5
+        assert abs(np.linalg.norm(event['sideRas']) - 1.) < 1e-9 and abs(event['sideRas'][2]) < 1e-9
+        assert event['sources'] and not [e for e in result['events'] if e['kind'] == 'cusa_contact_dwell']
+    _apply(engine, [-8., 60., 83.])
+    plunge_result = _apply(engine, [-8., 60., 81.5], .05)          # a fast plunge: removal under way
+    assert plunge_result['status'] == 'partial' and plunge_result['reason'] == 'TISSUE_ASPIRATION_IN_PROGRESS'

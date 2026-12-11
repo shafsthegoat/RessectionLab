@@ -1311,6 +1311,17 @@ def _map_lattice_points(engine, frame, points, transport, patch, location):
 # ``material-lattice-map`` interpolates the cut transport at every mapped point instead of once per distinct
 # (owner, point) pair.
 LATTICE_MAP = 'material-lattice-map'
+# ``material-transport-native`` runs the transport interpolation and the follow rule in Python instead of the
+# native kernels (``_material_cpp.transport_rows`` and ``neighbour_follow``).
+TRANSPORT_NATIVE = 'material-transport-native'
+
+
+def _transport_kernel(name):
+    """The qualified native kernel ``name`` of ``_material_cpp``, or None (reference, not built, older binary)."""
+    if reference_paths.use_reference(TRANSPORT_NATIVE):
+        return None
+    from . import surgical_material_native as material_native
+    return material_native.kernel(name)
 
 
 def _points_ras_once(transport, owners, index):
@@ -1332,6 +1343,14 @@ def _points_ras_once(transport, owners, index):
     ras = index @ transport.affine[:3, :3].T + transport.affine[:3, 3]
     supported = np.zeros(len(owners), dtype=bool)
     if not len(transport.owner_ids):
+        return ras, supported
+    kernel = _transport_kernel('transport_rows') if transport._split is None else None
+    if kernel is not None:
+        displacement, accepted = kernel(transport.owner_ids, transport.owner_elements, transport.element_low,
+                                        float(transport.cells_per_element), transport.corners, owners, index)
+        accepted = np.flatnonzero(accepted)
+        ras[accepted] += displacement[accepted]
+        supported[accepted] = True
         return ras, supported
     words = np.column_stack((owners, np.ascontiguousarray(index).view(np.int64))).view(np.uint64)
     # Distinct rows by a 64-bit mix of their bits; a collision (two different rows, one hash) is detected below
@@ -1391,26 +1410,45 @@ def _transport_points(engine, frame, owner, voxel, world, transport, patch):
     if not rest.size or not polytope_law(engine):
         return world
     shape = np.asarray(frame.shape, dtype=np.int64)
-    # The 26 raster neighbours of each distinct owner cell, and which are patch owners (columns in raster order,
-    # so for equal distances the first column is the lower cell id).
-    cells_u, row_of = np.unique(owner[rest], return_inverse=True)
-    near_u = np.column_stack(np.unravel_index(cells_u, frame.shape))[:, None, :] + _NEIGHBOURS[None]
+    kernel = _transport_kernel('neighbour_follow') or neighbour_follow_reference
+    rows, chosen, clamped = kernel(shape, np.unique(patch.astype(np.int64)), owner[rest], voxel[rest])
+    if not len(rows):
+        return world
+    return _follow(world, frame, transport, rest[rows], chosen, clamped)
+
+
+def neighbour_follow_reference(shape, patch, owner, voxel):
+    """The follow rule (Python reference of ``_material_cpp.neighbour_follow``).
+
+    For each point (owner cell, lattice voxel coordinates) whose owner is not a patch owner: among the 26 raster
+    neighbours of the owner that are in ``patch`` (sorted ids), the one whose cell box is nearest; ties go to the
+    lower cell id (the columns are in raster order and argmin keeps the first). Returns (rows that have such a
+    neighbour, the neighbour, the point clamped into its box).
+    """
+    shape = np.asarray(shape, dtype=np.int64)
+    grid = tuple(int(x) for x in shape)
+    cells_u, row_of = np.unique(owner, return_inverse=True)
+    near_u = np.column_stack(np.unravel_index(cells_u, grid))[:, None, :] + _NEIGHBOURS[None]
     valid_u = ((near_u >= 0) & (near_u < shape)).all(axis=2)
-    ids_u = np.where(valid_u, np.ravel_multi_index(np.clip(near_u, 0, shape - 1).reshape(-1, 3).T, frame.shape)
+    ids_u = np.where(valid_u, np.ravel_multi_index(np.clip(near_u, 0, shape - 1).reshape(-1, 3).T, grid)
                      .reshape(near_u.shape[:2]), -1)
     eligible_u = valid_u & np.isin(ids_u, patch)
-    keep = eligible_u.any(axis=1)[row_of]
-    if not keep.any():
-        return world
-    rest, row_of = rest[keep], row_of[keep]
+    rows = np.flatnonzero(eligible_u.any(axis=1)[row_of])
+    if not len(rows):
+        return rows, np.empty(0, dtype=np.int64), np.empty((0, 3))
+    row_of = row_of[rows]
     near, cells, eligible = near_u[row_of], ids_u[row_of], eligible_u[row_of]
-    gap = np.maximum(np.abs(voxel[rest][:, None, :] - near) - .5, 0.)
+    gap = np.maximum(np.abs(voxel[rows][:, None, :] - near) - .5, 0.)
     distance = np.where(eligible, np.einsum('rkd,rkd->rk', gap, gap), np.inf)
     order = np.argmin(distance, axis=1)
-    pick = np.arange(len(rest))
+    pick = np.arange(len(rows))
     chosen, cube = cells[pick, order], near[pick, order]
-    clamped = np.clip(voxel[rest], cube - .5, cube + .5)
-    mapped, support = transport.points_ras(chosen, clamped)
+    return rows, chosen, np.clip(voxel[rows], cube - .5, cube + .5)
+
+
+def _follow(world, frame, transport, rest, chosen, clamped):
+    """Move the rows ``rest`` of ``world`` by their chosen patch neighbour's map at the clamped points."""
+    mapped, support = _points_ras_once(transport, chosen, clamped)
     ok = np.asarray(support, dtype=bool) & np.isfinite(mapped).all(axis=1)
     displacement = mapped - (clamped @ frame.affine[:3, :3].T + frame.affine[:3, 3])
     world[rest[ok]] = world[rest[ok]] + displacement[ok]

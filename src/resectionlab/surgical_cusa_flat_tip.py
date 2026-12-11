@@ -474,11 +474,15 @@ def _rotation_inflation(q0, q1, reach):
 
 # --- contact ---------------------------------------------------------------------
 
-def contact_limited_pose(engine, start, requested, quaternion):
+def contact_limited_pose(engine, start, requested, quaternion, stop_length=None):
     """Stop the powered flat tip where its face meets retained material; changes no state.
 
     Returns (pose, touching sources). Only V4-fragmentable and spared kinds stop
     the tip (V4's rule); other materials are left to the engine's guards.
+    ``stop_length`` (mm behind the face, None = the whole exact tube): only that
+    much of the tube stops it. Tissue mechanics ``tubeContactRevision`` passes its
+    face margin when the tube's side rests on compliant tissue it carries
+    (``surgical_passive_contact.tube_limited_pose``).
     """
     from . import surgical_cusa_v4 as cusa_v4
     from .surgical_vessel_lumen import unchanged_state
@@ -488,9 +492,11 @@ def contact_limited_pose(engine, start, requested, quaternion):
     radius, length = outer_radius(engine), exact_length(engine)
     if polytope_contact(engine):
         with unchanged_state(engine):
-            return _contact_limited_pose_3(engine, start, requested, axis)
+            return _contact_limited_pose_3(engine, start, requested, axis, stop_length)
     with unchanged_state(engine):
         samples = _gather_tube(engine, start, requested, axis, radius, length, 0.)
+    if stop_length is not None:
+        length = min(length, float(stop_length))
     stopping = (samples.codes >= 0) | (samples.codes == rf.SPARED_CODE)
     centres, rho = samples.centres[stopping], samples.rho[stopping]
     sources = samples.sources[stopping]
@@ -821,6 +827,57 @@ def residual_plan(engine, position, quaternion, amplitude, aspiration):
     return sweep if sweep.eligible.any() else None
 
 
+SIDE_CONTACT_REASON = 'TUBE_SIDE_CONTACT'
+
+
+def side_contact(engine, key):
+    """pia-clipped-v3: the event of a moving tube stopped by retained material on its side, or None.
+
+    A dwelling CUSA reports ``TISSUE_ASPIRATION_IN_PROGRESS`` while removal is under way. The side of the
+    tube does not cut, so when nothing ahead of the face is eligible (neither the stroke's zone nor the
+    residual pass) and every polytope the metal touches lies wholly behind the face plane, the stop is a
+    side contact and no later apply at this pose removes anything. Returns the ``tube_side_contact`` event:
+    the unit side direction (RAS, perpendicular to the axis, towards the contacts), the smallest distance
+    of a contact behind the face (mm), the wall (outer or inner) and the touching sources. Changes no state.
+    """
+    from . import surgical_material_boundary as boundary
+    if not boundary.polytope_law(engine):
+        return None
+    slot = engine.state['slots'][key]
+    if slot['instrument'] != 'cusa' or not open_tube_slot(engine, slot):
+        return None
+    params = engine.parameters(slot)
+    position, quaternion = np.asarray(slot['position'], dtype=float), slot['quaternion']
+    amplitude, aspiration = float(params.get('amplitude', 1.)), float(params.get('aspiration', 0.))
+    sweep, _ = plan(engine, position, quaternion, amplitude, aspiration)
+    if sweep.eligible.any() or residual_plan(engine, position, quaternion, amplitude, aspiration) is not None:
+        return None
+    axis = axis_of(quaternion)
+    radius, inner, length = outer_radius(engine), inner_radius(engine), exact_length(engine)
+    polys = boundary.polytopes(engine, position - length * axis, position, radius + 2. * CONTACT_EPSILON_MM + 1e-6)
+    polys = polys.take((polys.codes >= 0) | (polys.codes == rf.SPARED_CODE))
+    touching = boundary.tube_touch(polys, position, axis, *_metal_dims(inner, radius, length, CONTACT_EPSILON_MM))
+    if not touching.any():
+        return None
+    polys = polys.take(touching)
+    filled = np.arange(polys.vertices.shape[1])[None, :] < polys.counts[:, None]
+    offsets = polys.vertices - position
+    z = offsets @ axis
+    radial = offsets - z[..., None] * axis
+    r = np.sqrt(np.sum(radial * radial, axis=-1))
+    top = np.where(filled, z, -np.inf).max(axis=1)
+    if top.max() >= 0.:
+        return None                                    # material at or ahead of the face plane: the face law's
+    nearest = np.where(filled, r, np.inf).min(axis=1)
+    centre = np.where(filled[..., None], radial, 0.).sum(axis=1) / polys.counts[:, None]
+    side = centre.sum(axis=0)
+    norm = float(np.linalg.norm(side))
+    return {'kind': 'tube_side_contact', 'reason': SIDE_CONTACT_REASON, 'position': position.tolist(),
+            'sideRas': (side / norm).tolist() if norm > 1e-12 else None,
+            'behindFaceMm': float(-top.max()), 'wall': 'inner' if bool((nearest < inner).all()) else 'outer',
+            'sources': sorted(set(int(o) for o in polys.owners.tolist()))}
+
+
 # --- contact parts of a slot under any tip revision ------------------------------------
 
 RING_CAPSULES = 32
@@ -915,7 +972,7 @@ def _metal_dims(inner, radius, length, dilation):
     return -length - dilation, dilation, inner - dilation, radius + dilation
 
 
-def _contact_limited_pose_3(engine, start, requested, axis):
+def _contact_limited_pose_3(engine, start, requested, axis, stop_length=None):
     """v3: stop the open tube at the first translation fraction where its metal meets a drawn polytope.
 
     Exact for the translation (bisection on the swept polytopes); polytopes the
@@ -930,14 +987,15 @@ def _contact_limited_pose_3(engine, start, requested, axis):
     boundary.gather_tick(engine, rear, front + (s + d) * axis, radius + lateral + 2. * CONTACT_EPSILON_MM + 1e-6)
     polys = boundary.polytopes(engine, rear, front, radius + lateral + 1e-6)
     polys = polys.take((polys.codes >= 0) | (polys.codes == rf.SPARED_CODE))
-    exact = _metal_dims(inner, radius, length, 0.)
+    stop = length if stop_length is None else min(length, float(stop_length))
+    exact = _metal_dims(inner, radius, stop, 0.)
     pose = requested.copy()
     if len(polys) and not np.array_equal(start, requested):
         movers = polys.take(~boundary.tube_touch(polys, start, axis, *exact))
         hit, fraction = boundary.tube_sweep(movers, start, requested - start, axis, *exact, _BISECTION_STEPS)
         if hit:
             pose = start + (requested - start) * fraction
-    touching = boundary.tube_touch(polys, pose, axis, *_metal_dims(inner, radius, length, CONTACT_EPSILON_MM))
+    touching = boundary.tube_touch(polys, pose, axis, *_metal_dims(inner, radius, stop, CONTACT_EPSILON_MM))
     return pose, sorted(set(polys.owners[touching].tolist()))
 
 

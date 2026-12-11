@@ -1288,4 +1288,14 @@ These measurements use the registered cortical coupon (`registered_cortex(84.2)`
   load.
 - The mirror is reconciled by a scan of the front dict per query. The next step replaces that scan with the
   removal field's own dirty journal once the lattice becomes canonical.
-- The cover, the owner sets, the transport and the exact tube tests are unchanged.
+- The cover, the owner sets and the exact tube tests are unchanged.
+
+### Cut-transport kernels (December 11)
+
+`transport_rows` and `neighbour_follow` run the per-row part of the cut transport and the follow rule of
+points owned outside the patch; the affine part stays in NumPy on the whole batch, because its bits depend on
+a row's position in the batch. Each kernel is qualified against its Python reference at first use, and
+`material-transport-native` selects Python. The build compiles under a temporary name and renames the binary
+and then the receipt into place, so a loaded binary is never overwritten. The law, the measurements
+(a stationary active cutter on CTRL_1277: 115.6 to 73.8 ms per world tick, ids equal) and what remains are in
+the [CUSA contact model](cusa-contact-model.md#native-cut-transport).

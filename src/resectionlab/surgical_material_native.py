@@ -117,6 +117,71 @@ def _load():
     return native, binary, digest, None
 
 
+_kernels = {}
+
+
+def kernel(name):
+    """A transport kernel of the qualified module (``transport_rows``, ``neighbour_follow``), or None.
+
+    An older binary without the kernel, or a kernel that does not repeat its Python reference bit for bit
+    on this NumPy build (``_qualify_transport``), gives None and the caller runs the Python reference.
+    """
+    native = module()
+    if native is None:
+        return None
+    if name not in _kernels:
+        with _lock:
+            if name not in _kernels:
+                function = getattr(native, name, None)
+                _kernels[name] = function if function is not None and _qualify_transport(native, name) is None else None
+    return _kernels[name]
+
+
+def _qualify_transport(native, name):
+    """None when the transport kernel ``name`` repeats its Python reference bit for bit, else the reason."""
+    from . import surgical_material_boundary as boundary
+    from . import surgical_tissue_mechanics_v3 as mechanics
+    rng = np.random.default_rng(20261211)
+    if name == 'transport_rows':
+        transport = mechanics.CutBoundaryTransport.__new__(mechanics.CutBoundaryTransport)
+        affine = np.eye(4)
+        affine[:3, :3] = rng.normal(size=(3, 3)) * .3 + np.eye(3)
+        transport.affine, transport.cells_per_element, transport._split = affine, 2, None
+        transport.owner_ids = np.sort(rng.choice(5000, 300, replace=False)).astype(np.int64)
+        transport.owner_elements = rng.integers(0, 40, 300).astype(np.int64)
+        transport.element_low = rng.integers(0, 20, (40, 3)).astype(float) - .5
+        transport.corners = rng.normal(size=(40, 8, 3)) * .2
+        for count in (1, 3, 8, 1000):
+            pick = rng.integers(0, 300, count)
+            owners = np.where(rng.random(count) < .8, transport.owner_ids[pick], 9999)
+            index = transport.element_low[transport.owner_elements[pick]] + rng.random((count, 3)) * 2.2 - .1
+            ras, supported = transport.points_ras(owners, index)
+            displacement, accepted = native.transport_rows(transport.owner_ids, transport.owner_elements,
+                                                           transport.element_low, 2., transport.corners, owners, index)
+            mine = index @ affine[:3, :3].T + affine[:3, 3]
+            mine[accepted] += displacement[accepted]
+            if not (np.array_equal(mine, ras) and np.array_equal(accepted, supported)):
+                return f'transport_rows differs from points_ras (count={count})'
+        return None
+    if name == 'neighbour_follow':
+        g = rng.random((5000, 3))
+        if not np.array_equal(native.sumsq3(g), np.einsum('rd,rd->r', g, g)) or not np.array_equal(
+                native.sumsq3(g), np.einsum('rkd,rkd->rk', g[:, None], g[:, None])[:, 0]):
+            return 'sumsq3 differs from np.einsum'
+        shape = np.array([12, 14, 16], dtype=np.int64)
+        for count in (1, 7, 2000):
+            owner = rng.integers(0, int(np.prod(shape)), count)
+            voxel = np.column_stack(np.unravel_index(owner, tuple(shape))) + rng.random((count, 3)) - .5
+            voxel[: count // 2] = np.round(voxel[: count // 2] * 4.) / 4.             # lattice values: ties
+            patch = np.unique(rng.integers(0, int(np.prod(shape)), int(np.prod(shape)) // 3))
+            want = boundary.neighbour_follow_reference(shape, patch, owner, voxel)
+            got = native.neighbour_follow(shape, patch, owner, voxel)
+            if not all(np.array_equal(x, y) for x, y in zip(want, got, strict=True)):
+                return f'neighbour_follow differs from its reference (count={count})'
+        return None
+    return f'unknown kernel {name}'
+
+
 def module():
     """The qualified compiled builder, or None (reference selected, not built, or not qualified)."""
     global _selection

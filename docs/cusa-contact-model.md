@@ -1444,6 +1444,71 @@ The cut-transport mapping is the largest remaining cost of the stationary
 tick, at about half of it. The rule (C) column is a scratch monkeypatch,
 included only to show what the rule costs. It is not a selectable path.
 
+#### A sideways stop on the tube wall is a side contact (pia-clipped-v3)
+
+The side of the open tube does not cut. Only the zone ahead of the face
+fragments, and there is no evidence that the vibrating side should. Without
+this rule, a lateral move into the wall of the tube's own corridor stopped on
+the outer wall and was reported as `TISSUE_ASPIRATION_IN_PROGRESS`, although
+no later apply at that pose removes anything. On CTRL_1277 site A, 44 of 160
+steps were such partials, with 0.0–0.05 mm³ carved and the budget unused.
+
+Under `pia-clipped-v3` the dwell is classified by
+`surgical_cusa_flat_tip.side_contact`. The stop reports `TUBE_SIDE_CONTACT`
+when both of these hold:
+
+- nothing ahead of the face is eligible (neither the stroke's zone nor the
+  residual pass);
+- every polytope the metal touches lies wholly behind the face plane.
+
+The `tube_side_contact` event then replaces `cusa_contact_dwell` and carries:
+
+- the unit side direction (RAS, perpendicular to the axis, towards the contacts);
+- `behindFaceMm`, the smallest distance of a contact behind the face;
+- the wall (outer or inner);
+- the touching sources;
+- `remainingPathMm`.
+
+A stop with removal under way still reports `TISSUE_ASPIRATION_IN_PROGRESS`.
+v1 and v2 keep today's strings. A sweep along a cavity wall makes headway only
+when the face leads: some axial advance per lateral step, or a tilt.
+
+#### The tube's side under tubeContactRevision
+
+Under `tubeContactRevision`, the contact stop of the powered tip uses only the
+first 0.5 mm of the tube behind the face
+(`contact_limited_pose(..., stop_length)`, called through
+`surgical_passive_contact.tube_limited_pose`). The side behind that band
+indents compliant tissue the patch carries. Contacts within 0.5 mm of the face
+still stop the tube; this includes the corner contacts of a sideways sweep.
+Without the declaration, the whole exact tube stops it, as before.
+
+#### Native cut transport
+
+`_material_cpp.transport_rows` interpolates the cut transport per row. It does
+the owner lookup, the closed-element test, the trilinear weights and the
+8-term contraction as NumPy's fused chain. The affine part stays in NumPy on
+the whole batch.
+
+`_material_cpp.neighbour_follow` applies the follow rule to points owned
+outside the patch. The squared gap is computed the way NumPy's two-lane inner
+loop computes `einsum('rkd,rkd->rk')` on this platform:
+`fma(g2, g2, g0*g0) + g1*g1`.
+
+Each kernel is qualified against its Python reference at first use. An older
+binary, or a kernel that differs from its reference, leaves the Python path in
+place. The reference path `material-transport-native` selects Python.
+
+The build compiles under a temporary name and renames the binary into place,
+then the receipt, so a loaded binary is never overwritten.
+
+Measured on the late CTRL_1277 state, the same job on the reference paths and by default, milliseconds per world
+tick, with all 30 state ids equal: a stationary active cutter 115.6 against 73.8, a stationary apply 33.7 against
+25.8, a moving apply 18.9 against 17.5. The stationary tick grows with the cavity because the tube's capsule
+holds more polytopes (195,000 to 393,000 mapped rows per tick, of which 25,000 to 48,000 are distinct) and every
+gather maps them again; about 37 ms of the 73.8 ms is still mapping. The 25 ms tick is not met with the cutter on.
+
+
 ### Status on the real case (December 11)
 
 The December 10 stall on the registered CTRL_1277 state (committed applies under v3 returning
@@ -1457,7 +1522,6 @@ The integrated practice configuration still declares `pia-clipped-v1`. The still
 plates and box-like shards drawn beside unlabelled cells under both laws: the renderer's band build treats
 unlabelled cells differently from the engine, so the drawn surface does not yet show the engine's v3 surface and
 the cut rim cannot be judged. The switch waits for the renderer to reproduce the engine's lattice for those cells
-and for matched fixed-pose stills. Still open in the law: a lateral move that brings the tube's outer wall onto
-a corridor wall stops with nothing to carve (the side does not cut; no evidence says it should), and repeating
-it removes nothing.
+and for matched fixed-pose stills. A lateral move that brings the tube's outer wall onto a corridor wall stops with nothing to carve; under v3
+it now reports `TUBE_SIDE_CONTACT` instead of an aspiration in progress.
 

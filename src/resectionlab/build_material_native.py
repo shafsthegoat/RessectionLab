@@ -2,17 +2,23 @@
 
 It holds the native polytope builder of material boundary ``pia-clipped-v3``
 (``surgical_material_native``). Run ``python -m resectionlab.build_material_native``
-from a source checkout. It compiles ``material_native.cpp`` in place next to this
-file and writes ``_material_cpp.build.json``, which binds the binary to the
+from a source checkout. It compiles ``material_native.cpp`` next to this file and
+writes ``_material_cpp.build.json``, which binds the binary to the
 source and to this recipe by SHA-256. ``setup.py`` and the other extensions are
 not touched. Nothing compiles when the simulator imports a module; without the
 build the Python reference builder runs and gives the same polytopes.
+
+The binary is compiled under a temporary name in this directory and renamed into
+place in one step, then the receipt likewise: a process that already loaded the
+old binary keeps it, and one that starts in between finds a receipt mismatch and
+runs the Python reference until the receipt follows.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import platform
 import shutil
@@ -44,21 +50,27 @@ def build(*, verbose=False):
     distribution = Distribution({'name': 'resectionlab-material', 'ext_modules': [extension],
                                  'package_dir': {'': str(package.parent)}})
     distribution.verbose = verbose
-    with tempfile.TemporaryDirectory() as scratch:
+    with tempfile.TemporaryDirectory() as scratch, tempfile.TemporaryDirectory(dir=package, prefix='.build-') as staged:
         command = build_ext(distribution)
-        command.inplace = True
+        command.inplace = False
         command.build_temp = scratch
+        command.build_lib = staged
         command.ensure_finalized()
         command.run()
-        binary = Path(command.get_ext_fullpath(MODULE)).resolve()
+        built = Path(command.get_ext_fullpath(MODULE)).resolve()
         compiler = command.compiler.compiler_cxx[0]
+        binary = package / built.name
+        digest = _digest(built)
+        os.replace(built, binary)                    # one rename: the loaded binary is never overwritten in place
     manifest = {'schema': SCHEMA, 'module': MODULE, 'sourceSha256': _digest(source),
-                'recipeSha256': _digest(__file__), 'binaryName': binary.name, 'binarySha256': _digest(binary),
+                'recipeSha256': _digest(__file__), 'binaryName': binary.name, 'binarySha256': digest,
                 'flags': list(FLAGS), 'cppStandard': 17, 'pybind11': pybind11.__version__,
                 'compiler': shutil.which(compiler) or compiler,
                 'python': {'version': platform.python_version(), 'abi': sysconfig.get_config_var('SOABI')},
                 'platform': {'system': platform.system(), 'machine': platform.machine()}}
-    (package / RECEIPT).write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
+    receipt = package / (RECEIPT + '.next')
+    receipt.write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
+    os.replace(receipt, package / RECEIPT)
     return manifest
 
 
