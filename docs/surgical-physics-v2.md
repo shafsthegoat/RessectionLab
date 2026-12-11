@@ -584,9 +584,19 @@ transport and the removal field (which read the cut ledger, the transport
 owners and the published displacement) see the separated surface.
 
 **Limits.** Fragments do not move (no settling, no rigid-body dynamics). Sub-cell
-fragments are not shown separately in the cell displacement ledger. Aspiration
-of a fragment sharing a cell with retained tissue waits for a removal-field
-sub-sample removal hook. Ligament strength is not modelled.
+fragments are not shown separately in the cell displacement ledger. Ligament
+strength is not modelled.
+
+**Aspiration of a fragment that shares a cell with retained tissue.**
+- The suction takes such a fragment through the removal field's exact sub-sample removal (`remove_sub_samples`):
+  - only the fragment's own sub-samples leave;
+  - the retained sub-samples of the same cells stay;
+  - a cell the fragment empties joins the removed ledger.
+- The aspirated row records `route: 'sub-samples'`, `sharedCells` and `emptiedCells`.
+- The fragment ledger (detached = live + aspirated + removed by another mechanism) and the removal-field ledgers (`removedSubSamples`, `removedByLabel`, `removedByTract`) both move by exactly the fragment's sub-samples.
+- Without a declared removal field there is no sub-sample ledger. The fragment then stays, and `fragment_aspiration_blocked` is recorded once.
+- Generated control: a bridge layer of one surface cell is carved, leaving a 2 × 2 × 2 sub-sample island on the retained wall layer. The Frazier takes exactly the 8 island sub-samples, the wall's 16 stay bit for bit, and the cell stays in the field. Restore and replay from the carved checkpoint reproduce every state id.
+- The CUSA aperture uses the same entry (`aspirate_fragments(engine, slot, aperture centre, inner radius)`). It is wired only where the CUSA's owner calls it.
 
 #### Per-tick cost (generated scene, mean ms; hex tick / whole one-tick step)
 
@@ -639,6 +649,15 @@ mainSolves, contactSolves, contactPcgIterations, loads{holdSprings, faceAnchor,
 coupledStructures, passiveContacts, history}}`:
 - on the engine as `engine._hex8_solve_report`, which is not hashed and does not change any state id;
 - in `lastTick.solve` under `multiPatchRevision: 1`.
+
+**Limit (for the guide).** Carving tissue that carries no load produces no
+deformation, because revision 4 applies neither gravity, fluid pressure nor in
+vivo prestress to the patch, and the CUSA removes material without pushing on
+it. The release of self-weight or prestress at a new cavity wall is therefore not
+simulated: brain shift from resection alone is absent, not zero by measurement.
+It stays unimplemented because its inputs are UNKNOWN: the effective body force
+(buoyant in CSF or drained), the in vivo prestress from intracranial pressure
+and mass effect, and whether a local box captures the whole-brain far field.
 
 **Smallest honest law for carving, not implemented: self-weight release.** Take the
 imaged configuration as the equilibrium under effective weight, with the

@@ -1227,10 +1227,13 @@ def check_fragment_conservation(engine):
 def aspirate_fragments(engine, hand, point_ras, reach_mm):
     """Active suction takes the fragments within its reach (fracture revision 2).
 
-    A fragment that holds all remaining material of each of its cells leaves through the whole-cell
-    removal ledger (the removal field reconciles those cells at the end of the step). A fragment that
-    shares a cell with retained tissue needs sub-sample removal in the removal field, which is not
-    available here: it stays, and the refusal is recorded once on the record and as an event.
+    ``point_ras`` and ``reach_mm`` are the suction opening (the Frazier mouth, or the CUSA aperture
+    when its owner calls this). A fragment that holds all remaining material of each of its cells
+    leaves through the whole-cell removal ledger (the removal field reconciles those cells at the end
+    of the step). A fragment that shares a cell with retained tissue leaves through the removal
+    field's exact sub-sample removal: only its own sub-samples are taken, the retained ones of the
+    same cells stay, and cells it empties join the removed ledger. Without a removal field (no
+    sub-sample ledger) such a fragment stays and the refusal is recorded once.
     """
     from . import surgical_removal_field as rf
 
@@ -1241,6 +1244,7 @@ def aspirate_fragments(engine, hand, point_ras, reach_mm):
     fragments = fracture['fragments']
     if not fragments:
         return []
+    _reconcile_fragments(engine, state)      # bits another mechanism took since the tick leave first
     n = fracture['ledger']['subSamplesPerAxis']
     scene = engine.scene
     affine = np.asarray(scene.affine, float)
@@ -1263,13 +1267,22 @@ def aspirate_fragments(engine, hand, point_ras, reach_mm):
         removed = engine.state['removed']
         exclusive = all(tuple(int(w) for w in words) == _present_words(engine, field, int(cell), removed, full)
                         for cell, words in record['subSamples'].items())
+        route = None
         if not exclusive:
-            if record.get('aspiration') != 'blocked':
-                record['aspiration'] = 'blocked'
-                events.append({'kind': 'fragment_aspiration_blocked', 'slot': hand, 'fragmentId': fid,
-                               'reasonCode': 'FRAGMENT_SHARES_A_CELL_WITH_RETAINED_TISSUE'})
-            continue
-        whole = sorted(int(cell) for cell in record['subSamples'])
+            if rf.state(engine) is None:
+                if record.get('aspiration') != 'blocked':
+                    record['aspiration'] = 'blocked'
+                    events.append({'kind': 'fragment_aspiration_blocked', 'slot': hand, 'fragmentId': fid,
+                                   'reasonCode': 'FRAGMENT_SHARES_A_CELL_WITH_RETAINED_TISSUE'})
+                continue
+            emptied, summary = rf.remove_sub_samples(
+                engine, {int(cell): [int(w) for w in words] for cell, words in record['subSamples'].items()})
+            if summary['removedSubSamples'] != record['subSampleCount']:
+                raise AssertionError('TISSUE_FRAGMENT_SUB_SAMPLE_REMOVAL_MISMATCH')
+            whole = emptied
+            route = {'route': 'sub-samples', 'emptiedCells': len(emptied), 'sharedCells': summary['cells'] - len(emptied)}
+        else:
+            whole = sorted(int(cell) for cell in record['subSamples'])
         engine.state['removed'] = sorted(set(engine.state['removed']).union(whole))
         for cell in whole:
             engine.state['deformation'].pop(str(cell), None)
@@ -1277,7 +1290,7 @@ def aspirate_fragments(engine, hand, point_ras, reach_mm):
         fracture['aspirated'].append({'id': fid, 'kind': record['kind'], 'subSampleCount': record['subSampleCount'],
                                       'volumeMm3': record['volumeMm3'], 'tumourMm3': record['tumourMm3'],
                                       'slot': hand, 'timeSeconds': float(engine.state['elapsedSeconds']),
-                                      'cause': record['cause']})
+                                      'cause': record['cause'], **(route or {})})
         del fragments[fid]
         events.append({'kind': 'fragment_aspirated', 'slot': hand, 'fragmentId': fid, 'fragmentKind': record['kind'],
                        'volumeMm3': record['volumeMm3']})

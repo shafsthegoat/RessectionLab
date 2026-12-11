@@ -116,7 +116,8 @@ def test_debris_is_declared_and_aspirated_unless_it_shares_a_cell(monkeypatch, s
     results = _run(engine, engage()[2:])
     events = [e for r in results for e in r['events'] if e['kind'].startswith('fragment_')]
     if shared:
-        # Sub-sample removal belongs to the removal field: the debris stays and the refusal is recorded once.
+        # No removal field is declared (the seam is a stand-in), so there is no sub-sample ledger to take
+        # the debris from: it stays and the refusal is recorded once.
         assert [e['kind'] for e in events] == ['fragment_aspiration_blocked']
         assert fid in fracture(engine)['fragments'] and cell not in engine.state['removed']
     else:
@@ -125,6 +126,82 @@ def test_debris_is_declared_and_aspirated_unless_it_shares_a_cell(monkeypatch, s
         assert fracture(engine)['aspirated'][0]['subSampleCount'] == 8
     totals = hex4.check_fragment_conservation(engine)
     assert totals['detachedSubSamples'] == 8 and totals['aspiratedSubSamples'] == (0 if shared else 8)
+
+
+def _divided_bridge(monkeypatch):
+    """A real removal field carves cell (14, 14, 8) so its top sub-sample island sits on no bridge.
+
+    The bridge (sub-sample layer k = 2) is taken; the island [1:3, 1:3, 0:2] faces only air and the
+    layer k = 3 stays with the cell below: one fragment sharing its cell with the retained wall. The
+    carve is applied by the first Hex8 tick of an uncarved field (a seam standing in for the CUSA),
+    so restore and replay, which re-execute the actions, reproduce it.
+    """
+    from resectionlab import surgical_cusa_v4 as cusa
+
+    engine = SurgicalEngine(scene(extra={cusa.PROPERTY: {'schema': cusa.SCHEMA}}))
+    result = engine.step({'slot': 'left', 'operation': 'configure', 'clockRevision': 1, 'steppingRevision': 2,
+                          'worldClockHz': 20, 'removalField': rf.default_declaration(),
+                          'tissueMechanics': hex4.default_declaration((14., 14., 8.), half_width_mm=4.,
+                                                                      cells_per_element=1, fractureRevision=2)})
+    assert result['status'] == 'accepted', result
+    n = rf.state(engine)['declaration']['subSamplesPerAxis']
+    island = np.zeros((n, n, n), bool)
+    island[1:3, 1:3, 0:2] = True
+    wall = np.zeros((n, n, n), bool)
+    wall[:, :, n - 1] = True
+    cell = int(np.ravel_multi_index((14, 14, 8), engine.scene.shape))
+    tick = hex4.tick
+
+    def carving_tick(engine, dt, *, active_hand=None):
+        if rf.state(engine)['removedSubSamples'] == 0:
+            emptied, summary = rf.remove_sub_samples(engine, {cell: (~(island | wall)).ravel()})
+            assert not emptied and summary['removedSubSamples'] == n ** 3 - island.sum() - wall.sum()
+        return tick(engine, dt, active_hand=active_hand)
+    monkeypatch.setattr(hex4, 'tick', carving_tick)
+    _run(engine, engage()[:2] + [{'slot': 'left', 'operation': 'inspect', 'duration': .1}])
+    return engine, cell, island.ravel(), wall.ravel()
+
+
+def test_a_fragment_sharing_its_cell_with_the_wall_leaves_by_sub_sample_removal(monkeypatch):
+    engine, cell, island, wall = _divided_bridge(monkeypatch)
+    (fid, record), = fracture(engine)['fragments'].items()
+    n3 = island.size
+    assert list(record['subSamples']) == [str(cell)] and record['subSampleCount'] == island.sum()
+    field = rf.state(engine)
+    assert rf._unpack(field['cells'][str(cell)], n3).tolist() == (island | wall).tolist()
+    before = {'removed': field['removedSubSamples'], 'byLabel': dict(field['removedByLabel'])}
+    checkpoint = json.loads(json.dumps(engine.snapshot()))
+    results = _run(engine, engage()[2:])
+    events = [e for r in results for e in r['events'] if e['kind'].startswith('fragment_')]
+    assert [e['kind'] for e in events] == ['fragment_aspirated'] and events[0]['fragmentId'] == fid
+    field = rf.state(engine)
+    # The drawn material lost exactly the fragment's sub-samples; the retained wall is untouched.
+    assert rf._unpack(field['cells'][str(cell)], n3).tolist() == wall.tolist()
+    assert field['removedSubSamples'] - before['removed'] == island.sum()
+    label = str(int(engine.scene.labels.ravel()[cell]))
+    assert field['removedByLabel'][label] - before['byLabel'][label] == island.sum()
+    assert cell not in engine.state['removed'] and cell not in field['emptied']
+    row, = fracture(engine)['aspirated']
+    assert row['route'] == 'sub-samples' and row['sharedCells'] == 1 and row['emptiedCells'] == 0
+    totals = hex4.check_fragment_conservation(engine)
+    assert totals['live'] == 0 and totals['aspiratedSubSamples'] == totals['detachedSubSamples'] == island.sum()
+    # Save, restore and replay from the carved checkpoint reproduce every state id.
+    ids = [r['stateId'] for r in results]
+    restored = SurgicalEngine.restore(engine.scene, json.loads(json.dumps(engine.snapshot())))
+    assert restored.state_id == engine.state_id
+    again = SurgicalEngine.restore(engine.scene, checkpoint)
+    assert [again.step(action)['stateId'] for action in engine.actions[-len(results):]] == ids
+
+
+def test_the_cusa_aperture_takes_a_shared_cell_fragment_through_the_same_entry(monkeypatch):
+    engine, cell, island, wall = _divided_bridge(monkeypatch)
+    (fid, _), = fracture(engine)['fragments'].items()
+    centre = engine.scene.points([cell])[0] + np.array([0., 0., -.5])
+    assert hex4.aspirate_fragments(engine, 'right', centre, .05) == []          # out of reach: untouched
+    events = hex4.aspirate_fragments(engine, 'right', centre, 1.)
+    assert [e['kind'] for e in events] == ['fragment_aspirated'] and events[0]['slot'] == 'right'
+    assert rf._unpack(rf.state(engine)['cells'][str(cell)], island.size).tolist() == wall.tolist()
+    assert hex4.check_fragment_conservation(engine)['aspiratedSubSamples'] == island.sum()
 
 
 def _torn(revision, aspiration=None, depth=5., step=.3):
