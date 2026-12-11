@@ -32,3 +32,58 @@ def test_a_seeded_profile_is_deterministic_and_the_timers_change_no_state(realis
     assert 'worldTick' in table
     other = live_tick_profile.profile(realism_package, CONFIG, quanta=24, seed=6, work_dir=tmp_path / 'd')
     assert other['stateIds'] != first['stateIds']
+
+
+def _stage_inner(values):
+    import math
+    return [math.sqrt(v) for v in values]
+
+
+def _stage_outer(values):
+    import math
+    total = sum(_stage_inner(values))
+    return total + math.fsum(values)
+
+
+def test_native_coverage_charges_compiled_calls_to_the_innermost_stage_and_its_parents():
+    import math
+    codes = {_stage_outer.__code__: 'outer', _stage_inner.__code__: 'inner'}
+    with live_tick_profile.NativeCoverage(codes, prefix='math') as coverage:
+        for _ in range(3):
+            _stage_outer([1., 4., 9.])
+        math.sqrt(2.)  # outside every stage
+    take = coverage.take(ticks=3, label='unit')
+    assert take['crossings'] == 3 * 4 + 1
+    assert take['stages']['inner']['nativeCalls'] == 9 and take['stages']['outer']['nativeCalls'] == 3
+    assert take['stages']['(outside stages)']['nativeCalls'] == 1
+    assert take['stages']['inner']['entries'] == take['stages']['outer']['entries'] == 3
+    inner, outer = take['stages']['inner'], take['stages']['outer']
+    # Inclusive native time of the parent holds the child's; exclusive times do not overlap.
+    assert outer['nativeInclMs'] >= inner['nativeInclMs'] + outer['nativeExclMs'] - 1e-9
+    assert outer['wallInclMs'] >= inner['wallInclMs']
+    assert set(take['functions']) == {'math.sqrt', 'math.fsum'}
+    assert take['functions']['math.sqrt']['calls'] == 9 + 1
+    assert take['crossingsPerTick'] == take['crossings'] / 3
+    assert 'inner' in live_tick_profile.coverage_table(take)
+    # Closed: the tool slot is free again and later calls are not observed.
+    math.sqrt(3.)
+    assert coverage.take()['crossings'] == 0
+
+
+def test_native_coverage_changes_no_state_id_and_reports_layers_fallbacks_and_memory(realism_package, tmp_path):
+    from resectionlab import native_backend
+    plain = live_tick_profile.profile(realism_package, CONFIG, quanta=16, seed=5, timers=False, work_dir=tmp_path / 'a')
+    covered = live_tick_profile.profile(realism_package, CONFIG, quanta=16, seed=5, native_coverage=True,
+                                        work_dir=tmp_path / 'b')
+    assert covered['stateIds'] == plain['stateIds']
+    cover = covered['nativeCoverage']
+    assert cover['ticks'] == covered['worldTicks'] and cover['wallInStagesMs'] > 0
+    assert set(cover['nativeLayers']) == {'geometry (_geometry_cpp)', 'material (_material_cpp)',
+                                          'contact (_contact_cpp)', 'world (_world_cpp)'}
+    assert 'worldTick' in cover['stages'] and cover['pythonStages']
+    assert cover['memory']['rssStartMb'] is None or cover['rssGrowthMb'] is not None
+    assert isinstance(cover['fallbackCounters'], dict)
+    if native_backend._module is not None:
+        # The qualified extension answers digests and copies on every step.
+        assert cover['crossings'] > 0 and 0 < cover['nativeShare'] < 1
+        assert any(name.startswith('geometry_cpp.') for name in cover['functions'])

@@ -66,6 +66,90 @@ DIAGNOSTICS_KEPT = 16
 # RESECTIONLAB_REFERENCE_PATHS name: the per-cell Python container lookups, flood rebuild on every container
 # change and no quiescent-tick reuse (the implementation the resident-array path must reproduce exactly).
 REFERENCE = 'fluid-container'
+# RESECTIONLAB_REFERENCE_PATHS name: locate displaced edited sources with ``surgical_removal_field.locations``
+# (one occupancy pass over every raster cell) instead of over the cells that can hold them (``source_cells``).
+LOCATIONS_REFERENCE = 'fluid-container-locations'
+
+
+def _holders(occupancy, sources):
+    """Every raster cell whose occupancy value can be ``source + 1``, for the given sources, or None.
+
+    Exhaustive for the two owners the engine builds (exact type only; anything else answers None):
+
+    * ``MaterialOccupancy``: a cell answers its moved owner, else ``cell + 1`` (or 0), so ``s + 1`` is held only
+      at ``s`` and at the moved keys whose owner is ``s + 1``;
+    * ``ShiftedOccupancy``: a cell answers the shift's sparse owner at its location, else ``cell + 1``; an erased
+      shared location answers one of its members; the moved keys override. So ``s + 1`` is held only at ``s``,
+      at the shift locations owned by ``s + 1``, at the shared locations listing ``s`` and at the moved keys
+      whose owner is ``s + 1``.
+    """
+    from .surgical_brain_shift import ShiftedOccupancy
+    from .surgical_occupancy import MaterialOccupancy
+    wanted = np.asarray(sources, dtype=np.int64) + 1
+    kind = type(occupancy)
+    parts = [wanted - 1]
+    if kind is MaterialOccupancy:
+        moved = occupancy.moved
+        if type(moved) is not dict:
+            return None
+        if moved:
+            keys = np.fromiter(moved.keys(), dtype=np.int64, count=len(moved))
+            owners = np.fromiter(moved.values(), dtype=np.int64, count=len(moved))
+            parts.append(keys[np.isin(owners, wanted)])
+        return np.unique(np.concatenate(parts))
+    if kind is ShiftedOccupancy:
+        shift = occupancy._shift
+        if len(shift.locations):
+            parts.append(shift.locations[np.isin(shift.owners, wanted)])
+        if shift.members:
+            index = _member_index(shift)
+            parts.append(index[1][np.isin(index[0], wanted - 1)])
+        if len(occupancy._moved_keys):
+            parts.append(occupancy._moved_keys[np.isin(occupancy._moved_owners, wanted)])
+        return np.unique(np.concatenate(parts))
+    return None
+
+
+_member_indices = {}  # id(shift map) -> (shift map, member sources, their shared locations); one map per level
+
+
+def _member_index(shift):
+    found = _member_indices.get(id(shift))
+    if found is None or found[0] is not shift:
+        pairs = [(owner, location) for location, owners in shift.members.items() for owner in owners]
+        found = (shift, np.asarray([p[0] for p in pairs], dtype=np.int64), np.asarray([p[1] for p in pairs], dtype=np.int64))
+        if len(_member_indices) >= 4:
+            _member_indices.clear()
+        _member_indices[id(shift)] = found
+    return found[1], found[2]
+
+
+def source_cells(engine, sources):
+    """``surgical_removal_field.locations(engine, sources)``, read only at the cells that can hold the sources.
+
+    The reference takes, for each source, the last (highest) raster cell whose occupancy is ``source + 1``, else
+    the first shared cell (in membership order) listing it, else None. ``_holders`` names every cell that can
+    answer ``source + 1``, so the highest such cell among them is the same cell; the membership fallback is the
+    reference's own loop, restricted to the sources still unplaced.
+    """
+    sources = [int(s) for s in sources]
+    occupancy = engine.occupancy()
+    cells = None if reference_paths.use_reference(LOCATIONS_REFERENCE) or not sources else _holders(occupancy, sources)
+    if cells is None:
+        return rf.locations(engine, sources)
+    values = np.asarray(values_many(occupancy, cells), dtype=np.int64)
+    wanted = set(sources)
+    owner_to_cell = {}
+    for cell, value in zip(cells.tolist(), values.tolist()):
+        if value - 1 in wanted:
+            owner_to_cell[value - 1] = cell  # ascending cells: the highest holder wins, as the reference dict
+    if len(owner_to_cell) < len(wanted):
+        for cell, owners in (getattr(occupancy, 'memberships', None) or {}).items():
+            for owner in owners:
+                owner = int(owner)
+                if owner in wanted and owner not in owner_to_cell:
+                    owner_to_cell[owner] = int(cell)
+    return {s: owner_to_cell.get(s) for s in sources}
 
 
 class Table:
@@ -144,7 +228,7 @@ def table(engine, geo, occupancy, capacity_q):
         where = dict(zip(sources.tolist(), sources.tolist()))
         moved = sources[owners != sources + 1].tolist() if len(sources) else []
         if moved:
-            where.update(rf.locations(engine, moved))
+            where.update(source_cells(engine, moved))
         spatial = {}
         memo = {}
         for name, source in zip(names, sources.tolist()):

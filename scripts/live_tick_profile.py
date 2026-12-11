@@ -3,7 +3,7 @@
 
   live_tick_profile.py PACKAGE --out OUT.json [--config CONFIG.json] [--quantum 0.025] [--quanta 80]
                        [--seed 0] [--real-time] [--json-display] [--no-timers] [--ack-delay-ms 0]
-                       [--compare OTHER.json]
+                       [--compare OTHER.json] [--native-coverage]
 
 The package (any ``.ressectionlab`` with a practice-resumable saved state) is opened through ``BridgeSession``
 exactly as the desktop does (``loadCase``, ``resumeSavedState``). ``CONFIG`` (JSON, every key optional):
@@ -36,7 +36,10 @@ timers' own cost).
 Output: per-quantum and per-world-tick wall ms (median/p95/max), world ticks per wall second, simulated/wall, the
 stage table (total, per quantum, per world tick, calls), POSE publish, view build, FIELD encode and pipe write (the
 writer thread), loop wait, peak RSS, Hex8 iterations and solver refusals when the engine reports them, and the
-state id after every quantum. Run it through ``scripts/dev_job.py run --kind replay --wait`` (it takes minutes on a
+state id after every quantum. ``--native-coverage`` adds ``nativeCoverage`` (``NativeCoverage``): the share of
+the tick's wall time inside compiled calls by stage, the stages still executed in Python, crossings and first-argument
+payload bytes per world tick, the selection of every native layer and its fallback counters, and RSS growth over the
+run. Run it through ``scripts/dev_job.py run --kind replay --wait`` (it takes minutes on a
 real head).
 """
 from __future__ import annotations
@@ -206,13 +209,261 @@ def _numeric(parameters):
     return {k: v for k, v in (parameters or {}).items() if type(v) in (int, float) and math.isfinite(v)}
 
 
+NATIVE_PREFIX = 'resectionlab._'
+_OUTSIDE = '(outside stages)'
+
+
+def _native_owner(function):
+    """The extension module a callable belongs to (``resectionlab._*`` only), or None."""
+    module = getattr(function, '__module__', None)
+    if type(module) is not str:
+        module = getattr(type(getattr(function, '__self__', None)), '__module__', None)
+    return module if type(module) is str and module.startswith(NATIVE_PREFIX) else None
+
+
+class NativeCoverage:
+    """Native execution coverage of a run: time inside compiled calls by stage, crossings, payload, memory.
+
+    ``sys.monitoring`` on its own tool id, observing and never wrapping (the qualified extension's bindings guard
+    and the load-time digests of the kernels stay untouched):
+
+    * ``CALL`` everywhere; a call site whose callable is not in an extension module ``resectionlab._*`` answers
+      DISABLE at its first call, so after warm-up only native call sites cost a callback; ``C_RETURN``/``C_RAISE``
+      close the native call;
+    * ``PY_START``/``PY_RETURN`` on the stage code objects (``stages``: code -> name; by default the live-tick split
+      of ``rehearsal_timing``) keep a stage stack, so each native call is charged to the innermost stage
+      (exclusive) and, through the stack, to every enclosing stage (inclusive).
+
+    Measured per stage: wall ms inclusive and exclusive, native ms inclusive and exclusive, entries, native calls.
+    ``payloadBytes`` is the size of the first positional argument when it is an array or a bytes-like object: a
+    lower bound of what crosses (the other arguments and the results are not visible to ``sys.monitoring``), not a
+    count of copies. Memory: process RSS (psutil) at each ``take``. Fallbacks: the selection of every native layer
+    and the deltas of its fallback counters. The callbacks cost about a microsecond per native call and per stage
+    entry, which the Python side of the split carries.
+    """
+
+    def __init__(self, stages=None, *, prefix=NATIVE_PREFIX):
+        import sys as _sys
+        if stages is None:
+            from resectionlab.rehearsal_timing import _live_stage_functions
+            stages = {}
+            for name, function in _live_stage_functions():
+                stages.setdefault(function.__code__, name)
+        self.stage_of = dict(stages)
+        self.prefix = prefix
+        self.monitor = _sys.monitoring
+        self.tool = next((tool for tool in (4, 1, 0, 5) if self.monitor.get_tool(tool) is None), None)
+        if self.tool is None:
+            raise RuntimeError('No monitoring slot for native coverage')
+        self.clock = time.perf_counter_ns
+        self.stack = []      # [stage, start ns, child wall ns, native ns of this frame, native ns of its subtree]
+        self.pending = []    # [callable, start ns]
+        self._reset()
+        self._fallback_before = self.fallback_counters()
+        self._rss = self._rss_bytes()
+        self.memory = {'rssStartMb': self._rss / 2**20 if self._rss is not None else None, 'samplesMb': []}
+
+    # --- recording ---------------------------------------------------------------------------------------------
+    def _reset(self):
+        self.by_stage = {}     # name -> [entries, wall incl ns, wall excl ns, native incl ns, native excl ns, calls]
+        self.by_function = {}  # 'module.name' -> [calls, ns, payload bytes]
+        self.calls = 0
+        self.native_ns = 0
+        self.payload = 0
+
+    def _row(self, name):
+        row = self.by_stage.get(name)
+        if row is None:
+            row = self.by_stage[name] = [0, 0, 0, 0, 0, 0]
+        return row
+
+    def _start(self, code, _offset):
+        self.stack.append([self.stage_of[code], self.clock(), 0, 0, 0])
+
+    def _finish(self, code, _offset, _value):
+        if code not in self.stage_of or not self.stack or self.stack[-1][0] != self.stage_of[code]:
+            return
+        name, start, child, own, subtree = self.stack.pop()
+        wall = self.clock() - start
+        row = self._row(name)
+        row[0] += 1
+        row[1] += wall
+        row[2] += wall - child
+        row[3] += own + subtree
+        row[4] += own
+        if self.stack:
+            parent = self.stack[-1]
+            parent[2] += wall
+            parent[4] += own + subtree
+
+    def _call(self, _code, _offset, function, argument):
+        owner = _native_owner(function) if self.prefix == NATIVE_PREFIX else (
+            getattr(function, '__module__', None) if str(getattr(function, '__module__', '')).startswith(self.prefix)
+            else None)
+        if owner is None:
+            return self.monitor.DISABLE
+        size = 0
+        if argument is not self.monitor.MISSING:
+            size = getattr(argument, 'nbytes', None)
+            if size is None:
+                size = len(argument) if isinstance(argument, (bytes, bytearray)) else 0
+        self.pending.append([function, self.clock(), owner, size])
+
+    def _native_end(self, _code, _offset, function, _argument):
+        if not self.pending or self.pending[-1][0] is not function:
+            return
+        _, start, owner, size = self.pending.pop()
+        spent = self.clock() - start
+        self.calls += 1
+        self.native_ns += spent
+        self.payload += size
+        key = owner.removeprefix(NATIVE_PREFIX) + '.' + str(getattr(function, '__name__', '?'))
+        row = self.by_function.get(key)
+        if row is None:
+            row = self.by_function[key] = [0, 0, 0]
+        row[0] += 1
+        row[1] += spent
+        row[2] += size
+        if self.stack:
+            self.stack[-1][3] += spent
+            self._row(self.stack[-1][0])[5] += 1
+        else:
+            outside = self._row(_OUTSIDE)
+            outside[3] += spent
+            outside[4] += spent
+            outside[5] += 1
+
+    def __enter__(self):
+        events = self.monitor.events
+        self.monitor.use_tool_id(self.tool, 'ResectionLab native coverage')
+        try:
+            self.monitor.register_callback(self.tool, events.PY_START, self._start)
+            self.monitor.register_callback(self.tool, events.PY_RETURN, self._finish)
+            self.monitor.register_callback(self.tool, events.PY_UNWIND, self._finish)
+            self.monitor.register_callback(self.tool, events.CALL, self._call)
+            self.monitor.register_callback(self.tool, events.C_RETURN, self._native_end)
+            self.monitor.register_callback(self.tool, events.C_RAISE, self._native_end)
+            for code in self.stage_of:
+                self.monitor.set_local_events(self.tool, code, events.PY_START | events.PY_RETURN)
+            self.monitor.set_events(self.tool, events.PY_UNWIND | events.CALL | events.C_RETURN | events.C_RAISE)
+        except BaseException:
+            self.close()
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self):
+        if self.monitor.get_tool(self.tool) is None:
+            return
+        events = self.monitor.events
+        self.monitor.set_events(self.tool, 0)
+        for code in self.stage_of:
+            self.monitor.set_local_events(self.tool, code, 0)
+        for event in (events.PY_START, events.PY_RETURN, events.PY_UNWIND, events.CALL, events.C_RETURN,
+                      events.C_RAISE):
+            self.monitor.register_callback(self.tool, event, None)
+        self.monitor.free_tool_id(self.tool)
+
+    # --- fallbacks and memory ------------------------------------------------------------------------------------
+    @staticmethod
+    def native_layers():
+        """The selection of every native layer: ``native`` or ``reference`` with the reason when known."""
+        from resectionlab import native_backend, surgical_contact_native, surgical_material_native, surgical_world_state
+        layers = {'geometry (_geometry_cpp)': {'mode': 'native' if native_backend._module is not None else 'reference',
+                                               'reason': native_backend._identity.get('fallbackReason')}}
+        layers['material (_material_cpp)'] = surgical_material_native.status()
+        if surgical_material_native.module() is not None:
+            missing = sorted(name for name, value in surgical_material_native._kernels.items() if value is None)
+            if missing:
+                layers['material (_material_cpp)']['kernelsOnReference'] = missing
+        layers['contact (_contact_cpp)'] = {'mode': 'native' if surgical_contact_native.module() is not None
+                                            else 'reference'}
+        layers['world (_world_cpp)'] = {'mode': 'native' if surgical_world_state.native_module() is not None
+                                        else 'reference'}
+        return layers
+
+    @staticmethod
+    def fallback_counters():
+        from resectionlab import native_backend, surgical_contact_native
+        counters = {key: value for key, value in native_backend._counters.items()
+                    if type(value) is int and ('Fallback' in key or key in ('referenceCalls', 'unsupportedCalls'))}
+        counters['contactReferenceCalls'] = surgical_contact_native._counters.get('reference', 0)
+        counters['contactNativeCalls'] = surgical_contact_native._counters.get('native', 0)
+        return counters
+
+    @staticmethod
+    def _rss_bytes():
+        try:
+            import psutil
+        except ImportError:
+            return None
+        return psutil.Process().memory_info().rss
+
+    # --- reports -------------------------------------------------------------------------------------------------
+    def take(self, ticks=None, label=None):
+        """The coverage since the last ``take`` (or the start), then reset; ``ticks`` normalises per world tick."""
+        per = max(int(ticks), 1) if ticks else None
+        rss = self._rss_bytes()
+        if rss is not None:
+            self.memory['samplesMb'].append(round(rss / 2**20, 1))
+        stages_ms = {}
+        for name, (entries, incl, excl, native_incl, native_excl, calls) in sorted(
+                self.by_stage.items(), key=lambda item: -item[1][2]):
+            stages_ms[name] = {'entries': entries, 'wallInclMs': incl / 1e6, 'wallExclMs': excl / 1e6,
+                               'nativeInclMs': native_incl / 1e6, 'nativeExclMs': native_excl / 1e6,
+                               'pythonExclMs': max(excl - native_excl, 0) / 1e6, 'nativeCalls': calls,
+                               'nativeShareIncl': native_incl / incl if incl else None}
+        wall = sum(row[2] for row in self.by_stage.values())
+        counters = self.fallback_counters()
+        report = {
+            'label': label, 'ticks': ticks, 'wallInStagesMs': wall / 1e6, 'nativeMs': self.native_ns / 1e6,
+            'nativeShare': self.native_ns / wall if wall else None,
+            'crossings': self.calls, 'crossingsPerTick': self.calls / per if per else None,
+            'payloadBytes': self.payload, 'payloadBytesPerTick': self.payload / per if per else None,
+            'stages': stages_ms,
+            'pythonStages': [name for name, row in sorted(stages_ms.items(), key=lambda item: -item[1]['pythonExclMs'])
+                             if row['pythonExclMs'] > 0][:20],
+            'functions': {name: {'calls': calls, 'ms': ns / 1e6, 'payloadBytes': size}
+                          for name, (calls, ns, size) in sorted(self.by_function.items(), key=lambda item: -item[1][1])},
+            'fallbackCounters': {key: value - self._fallback_before.get(key, 0) for key, value in counters.items()},
+            'rssMb': round(rss / 2**20, 1) if rss is not None else None,
+            'rssGrowthMb': round((rss - self._rss) / 2**20, 1) if rss is not None and self._rss is not None else None,
+        }
+        if per:
+            for row in report['stages'].values():
+                for key in ('wallExclMs', 'nativeExclMs', 'pythonExclMs', 'nativeInclMs'):
+                    row[key + 'PerTick'] = row[key] / per
+        self._fallback_before = counters
+        self._rss = rss if rss is not None else self._rss
+        self._reset()
+        return report
+
+    def summary(self):
+        return {'nativeLayers': self.native_layers(), 'memory': {
+            **self.memory, 'rssEndMb': self.memory['samplesMb'][-1] if self.memory['samplesMb'] else None}}
+
+
+def coverage_table(take, limit=25):
+    """A markdown table of one ``NativeCoverage.take`` (per world tick when it carries ``ticks``)."""
+    per = '/tick' if take.get('ticks') else ''
+    suffix = 'PerTick' if take.get('ticks') else ''
+    lines = [f"| Stage (exclusive) | wall ms{per} | native ms{per} | Python ms{per} | native calls |",
+             '| --- | ---: | ---: | ---: | ---: |']
+    for name, row in list(take['stages'].items())[:limit]:
+        lines.append(f"| {name} | {row['wallExclMs' + suffix]:.3f} | {row['nativeExclMs' + suffix]:.3f} | "
+                     f"{row['pythonExclMs' + suffix]:.3f} | {row['nativeCalls']} |")
+    return '\n'.join(lines)
+
+
 def profile(package, config=None, *, quantum=0.025, quanta=80, seed=0, real_time=False, stream=True,
-            timers=True, ack_delay_ms=0., work_dir=None, progress=None):
+            timers=True, ack_delay_ms=0., work_dir=None, progress=None, native_coverage=False):
     """Run the profile and return the report dict (see the module docstring)."""
     from resectionlab import reference_paths, surgical_live_loop
     from resectionlab.desktop_bridge import BridgeSession, _Request
     config = config or {}
-    monitor = timing = None
+    monitor = timing = coverage = None
     if timers:
         from resectionlab.rehearsal_timing import RehearsalTimingMonitor, RequestTiming
         monitor = RehearsalTimingMonitor(live=True)
@@ -296,6 +547,10 @@ def profile(package, config=None, *, quantum=0.025, quanta=80, seed=0, real_time
                 'iterations': tick.get('iterations'), 'relativeResidual': tick.get('relativeResidual'),
                 'admissionRounds': (tick.get('admission') or {}).get('rounds')}
         wall_total = 0.
+        coverage = None
+        if native_coverage:
+            # The same stage split as the timers (their code objects), or the live-tick split without them.
+            coverage = NativeCoverage(dict(monitor.stages) if monitor is not None else None).__enter__()
         if timing is not None:
             context = monitor.sample(timing)
             context.__enter__()
@@ -360,11 +615,15 @@ def profile(package, config=None, *, quantum=0.025, quanta=80, seed=0, real_time
         finally:
             if timing is not None:
                 context.__exit__(None, None, None)
+            if coverage is not None:
+                coverage.close()
         writer_stats = []
         if stream:
             display.close()
             writer_stats = display.writer.stats
         report = build_report(rows, shown, loops, writer_stats, timing, wall_total)
+        if coverage is not None:
+            report['nativeCoverage'] = {**coverage.take(ticks=report['worldTicks'], label='run'), **coverage.summary()}
         report.update(schema=SCHEMA, package=str(package), config=config, quantumSeconds=quantum, quantaBudget=quanta,
                       seed=seed, realTime=real_time, stream=stream, timers=timers, ackDelayMs=ack_delay_ms,
                       slot=slot, parameters=parameters, startStateId=start_id,
@@ -378,6 +637,8 @@ def profile(package, config=None, *, quantum=0.025, quanta=80, seed=0, real_time
     finally:
         if monitor is not None:
             monitor.close()
+        if coverage is not None:
+            coverage.close()
         session.close()
         if owned_dir is not None:
             owned_dir.cleanup()
@@ -461,6 +722,8 @@ def main():
     parser.add_argument('--no-timers', action='store_true')
     parser.add_argument('--ack-delay-ms', type=float, default=0.)
     parser.add_argument('--compare', type=Path, help='exit 1 unless every per-quantum state id equals this report')
+    parser.add_argument('--native-coverage', action='store_true',
+                        help='add nativeCoverage: native share by stage, crossings, payload, fallbacks, memory growth')
     args = parser.parse_args()
     config = json.loads(args.config.read_text()) if args.config else {}
 
@@ -468,13 +731,18 @@ def main():
         print(f'quanta {done}/{total}', file=sys.stderr, flush=True)
     report = profile(args.package, config, quantum=args.quantum, quanta=args.quanta, seed=args.seed,
                      real_time=args.real_time, stream=not args.json_display, timers=not args.no_timers,
-                     ack_delay_ms=args.ack_delay_ms, progress=progress)
+                     ack_delay_ms=args.ack_delay_ms, progress=progress, native_coverage=args.native_coverage)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=1, default=str))
     keys = ('quanta', 'worldTicks', 'shownStates', 'wallSeconds', 'ticksPerWallSecond', 'simulatedPerWall',
             'quantumMs', 'tickMs', 'peakRssMb', 'declarationOutcomes', 'solverRefusals')
     print(json.dumps({key: report.get(key) for key in keys}, default=str))
     print(stage_table(report))
+    if 'nativeCoverage' in report:
+        cover = report['nativeCoverage']
+        print(json.dumps({key: cover.get(key) for key in ('nativeShare', 'crossingsPerTick', 'payloadBytesPerTick',
+                                                         'fallbackCounters', 'rssGrowthMb', 'nativeLayers')}, default=str))
+        print(coverage_table(cover))
     if args.compare is not None:
         other = json.loads(args.compare.read_text())['stateIds']
         if other != report['stateIds']:

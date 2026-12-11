@@ -48,6 +48,8 @@ the material lattice and its cube cache; ``material-polytope-fused`` maps, bound
 separate steps instead of the fused native pass.
 ``episode-pial-sparse`` publishes the episode stream's pial positions as the view's sparse packet rows instead of
 the PialBand's stable rows (surgical_live_loop).
+``fluid-container-locations`` locates displaced edited sources of the fluid container with one occupancy pass over
+every raster cell (surgical_removal_field.locations) instead of over the cells that can hold them.
 Replay scope of the engine (surgical_engine.replaying): ``state-id-memo`` hashes a committed state at every
 request instead of keeping the id the step computed; ``step-metrics`` computes metrics for every accepted outcome
 of a replay; ``scene-check-scope`` proves the scene metadata at the start and end of every replayed step instead of

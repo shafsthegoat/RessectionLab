@@ -3615,6 +3615,154 @@ NumPy C, 19.8 % in other C (12.5 % of it is `marshal.dumps`), and 61 % in Python
 Memory: RSS fell from 1.43 GB after the open to 0.82 GB at the end of the run. From the first quarter of the run
 to its end, RSS changed by −289 MB over 2001 ticks, so the run shows no growth.
 
+#### Carving, stationary and idle ticks on late CTRL_1277: native coverage and an exact container lookup (December 11)
+
+The carving, stationary-cutter and idle ticks of the persistent episode loop were profiled on the late CTRL_1277 state with the integrated declarations. None of the three targets is met: a carving tick takes 30 to 35 ms (target 25) and 76 ms after the brain shift has settled, a stationary cutter 28 to 34 ms (target 15) and 47 ms after settling, and an idle tick 13.5 to 21 ms (target 5). Between 4 and 14 % of the tick runs inside the project's compiled extensions; the rest is Python. Every tick pays about 5 ms of scene metadata proof and 4 to 8 ms of transition clone before any physics, and the CUSA's narrow substep is the largest stage at 11 to 13 ms.
+
+##### Workload
+
+The probe (`coupling/u3/probe.py` in the round's scratch, archived with it) drives the persistent episode loop (`EpisodeLoop`, unpaced) on the late CTRL_1277 standoff
+state. It uses the scenario-4 integrated declarations: removal field 2 with pia-clipped-v3, Hex8 revision 4, CUSA
+passive contact, embedded vessels, membranes, fluid law 4 and stepping revision 3. The episode script is:
+
+- cutter exchange and approach;
+- five carving moves at 2 mm/s;
+- optionally, a retractor hold with a 2 s apply and a carve beside it (`--helper`);
+- a 3 s apply in place;
+- back out;
+- a long idle (`--idle-seconds`);
+- optionally, a late carve after the brain shift has settled (`--late-carve`).
+
+Every committed state id is recorded, and the recording is replayed from a fork taken after setup. Stage timers
+wrap the engine and world-clock stages. `--profile` writes a cProfile for the carve, the stationary tick and the
+idle tick.
+
+##### Native execution coverage (`scripts/live_tick_profile.py --native-coverage`)
+
+`NativeCoverage` observes a run through `sys.monitoring` on its own tool id. It wraps nothing, so the qualified
+extension's bindings guard and the kernels' load-time digests are untouched.
+
+- **What it observes.** `CALL` fires everywhere. A call site whose callable is not in an extension module
+  `resectionlab._*` answers DISABLE at its first call, so after warm-up only native call sites cost a callback.
+  `C_RETURN` and `C_RAISE` close each native call.
+- **How time is charged.** `PY_START` and `PY_RETURN` on the stage code objects of the live-tick split keep a
+  stage stack. Each native call is charged to the innermost stage and, through the stack, to its parents.
+- **What it reports, per stage:**
+  - wall time, inclusive and exclusive;
+  - native time, inclusive and exclusive;
+  - Python time, exclusive;
+  - entries and native calls.
+- **What it reports for the run:**
+  - native share of the tick;
+  - crossings per world tick;
+  - first-argument payload bytes per tick. This is a lower bound: `sys.monitoring` does not see the other
+    arguments or the results, and it is not a count of copies;
+  - the selection of each native layer, with fallback counter deltas;
+  - process RSS growth.
+
+CPython's own C builtins (`marshal`, `json`, NumPy) count as Python, not as native. Tests are in
+`tests/test_live_tick_profile.py`: attribution to the innermost stage and its parents on generated functions,
+and no state id changed on the generated case.
+
+Late CTRL_1277 at 40 Hz, all four native layers selected, ids unchanged by the instrument (38 commits). Times are
+ms per world tick:
+
+| Phase | Ticks | Stage wall | Native | Native share | Crossings | Payload bytes | Largest Python stages (exclusive) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Carving | 101 | 34.5 | 2.63 | 7.6 % | 136 | 46,741 | narrow substep 12.6, metadata proof 5.2, transition clone 4.4, Hex8 build 4.5, vessel block 2.3 |
+| Stationary cutter (apply) | 121 | 32.2 | 2.24 | 6.9 % | 95 | 173,579 | narrow substep 10.9, metadata proof 5.2, transition clone 4.8, Hex8 build 4.0, vessel block 2.6 |
+| Idle, settling | 2000 | 16.3 | 1.78 | 11.0 % | 89 | 0 | metadata proof 5.1, transition clone 4.2, vessel block 2.6, Hex8 build 1.0 |
+| Idle, settled (rest checked) | 120 | 21.2 | 3.00 | 14.2 % | 263 | 0 | transition clone 7.6 (rest snapshot and predicates), metadata proof 5.1, vessel block 2.6 |
+| Carving after settling | 79 | 76.3 | 3.05 | 4.0 % | 135 | 1,746 | (narrow substep) |
+| Stationary after settling | 81 | 47.4 | 2.58 | 5.4 % | 88 | 2,683 | (narrow substep) |
+
+Most native time is in `_geometry_cpp`: `copy_engine_graph` takes 1.1 to 1.7 ms, and `canonical_json_digest` is
+called 21 to 242 times per tick. The material lattice (`_material_cpp`) is about 0.04 ms per tick, because its
+cube cache answers. The contact kernels run natively, with 162 to 1,088 calls per phase. No geometry fallback
+counter moved.
+
+RSS was 866 MB at the start, peaked at 956 MB and ended at 850 MB over about 2,500 ticks, so there was no growth.
+
+##### Fluid container: displaced edited sources without a raster scan
+
+`surgical_fluid_container.table` locates each edited (partial) source cell in the current raster when its
+own cell no longer answers it (owner value ≠ source + 1). This happens under brain shift, local deformation or
+operative displacement. Until now it called `surgical_removal_field.locations`. That function evaluates the
+occupancy of every raster cell, which for a `ShiftedOccupancy` builds its dense value array, and then keeps the
+highest cell holding each source, else the first membership listing it.
+
+`source_cells` returns the same mapping but reads only the cells that can hold a source.
+
+- **`MaterialOccupancy`:** the source's own cell and the moved keys owned by it.
+- **`ShiftedOccupancy`:**
+  - the source's own cell;
+  - the shift map's sparse locations owned by it;
+  - the shared locations listing it, indexed once per shift map;
+  - the moved keys owned by it.
+
+Among those cells the highest one holding the source wins, as in the reference dictionary. The membership
+fallback is the reference's own loop, restricted to the sources not yet placed. Any other occupancy type answers
+through the scan.
+
+`RESECTIONLAB_REFERENCE_PATHS=fluid-container-locations` restores the scan.
+
+Tests in `tests/test_surgical_fluid_container_speed.py`:
+
+- `test_source_cells_equal_the_full_raster_scan_of_the_removal_field`: randomized material and shifted
+  owners, each source alone and in groups. The scenes include shared owners, cleared members, vacated cells and
+  unplaced sources. Dropping the membership index, or reading only the own cell, fails 358 and 559 cases.
+- `test_source_cells_fall_back_to_the_scan_for_an_unknown_owner_and_under_the_reference`.
+
+None of the CTRL_1277 workloads measured here reached the scan: no edited source was off its own cell. That held
+through settling to level 6, the late carve, and the retractor hold with carving beside it. So the change is exact
+and dormant on this state; its speed shows only where carved cells are displaced.
+
+###### Where the scan runs and what `source_cells` saves
+
+On the 54-id real-head run (`tip-contact/u7/d_profile.py`, b-v3 recording, CUSA carving deeper), 20 of the 302
+container table rebuilds have displaced edited sources (65 sources in all). The reference scan took 3,202 ms over
+those 20 calls, about 160 ms each: these are the spikes of the carving tick. `source_cells` answered the same calls
+in 12.6 ms in all (0.63 ms each), with no mismatch. Proof of exactness:
+
+- the 54 state ids are equal with and without the reference path;
+- the 160-quantum integrated compare is unchanged (it never reaches the container table);
+- on the episode probe, 25, 38 and 41 commit ids are equal against the reference, and the recordings replay equal.
+
+##### Rest on the idle tick
+
+The world never rests on this state, for two reasons in turn.
+
+1. **Brain shift is settling.** Onset is at 814.9 s, during the episode. The level steps every 10 s up to 6, so
+   `_awake_before_tick` keeps the world awake until onset + 60 s. The level is a step function of time, so a
+   rest before the last step would be ended by the next step. A rest that sleeps until the next step time would
+   be a law change.
+2. **After settling, one model and two ledgers change on every tick.**
+   - `vascularGraphV1.boundaryInMm3` and `boundaryOutMm3` grow by 0.0099956 mm3 per tick (0.400 mm3/s). They are
+     the cumulative inflow and outflow of a steady perfusion. The declared tolerance is 1e-8 mm3/s, which is
+     2.5e-10 per tick at 40 Hz. The flows and storages themselves change by 1.6e-12 and 3.6e-15, within
+     tolerance.
+   - The ledgers `fluidLawV2.ticks` (+1 per tick) and `vesselBleedingV1.elapsedSeconds` (+0.025 per tick) are
+     model clocks. They are not listed in `restLaw.modelClocks`, so they count as ledgers, which must not change.
+   - `drillingV2` cooling changes by 6.5e-11 per tick, within its tolerance of 2.5e-5.
+
+Admitting rest would change results. A rest freezes these counters, so after a rested span the state differs
+from the awake run: the cumulative throughput and the model clocks stop growing. Admitting it would need a new
+rest-law revision. That revision would list the two clocks in `modelClocks` and treat cumulative boundary
+throughput as a steady flux owed on wake (flow × rested time). It is a versioned law change, so the declared
+law is left unchanged.
+
+##### Measured, not applied: an exact rest snapshot
+
+`_rest_snapshot` deep-copies every field the rest law names, on every awake idle tick after settling. That costs
+4.97 ms per tick. Replacing `copy.deepcopy` with a marshal round trip took 1.51 ms per tick.
+
+- The round trip is exact for dict, list, str, int, float, bool, None and tuple, and keeps key order.
+- It falls back to `deepcopy` on `ValueError`.
+- The ids of 38 commits were equal, including 657 checked rest ticks.
+- marshal turns a NumPy scalar into bytes. The hunk therefore keeps the copy only when it compares equal to the
+  original, else uses `deepcopy`.
+- Reference path name: `rest-snapshot-deepcopy`.
+
 #### Replay scope: one id per committed state, metrics on request, one scene proof per action (December 11)
 
 `surgical_engine.replaying()` is the scope of a replay of recorded actions. It combines three id-preserving

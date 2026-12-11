@@ -175,3 +175,85 @@ def test_the_verified_cache_fingerprint_is_unchanged_by_a_revision_4_episode():
     _visible_field(engine, columns, 0)
     assert hydrostatic._counters['floods'] > 0
     assert verified.implementation_fingerprint() == before
+
+
+class _Located:
+    """The two engine members ``surgical_removal_field.locations`` reads: the scene's labels and the occupancy."""
+
+    def __init__(self, labels, owner):
+        self.scene = type('Scene', (), {'labels': labels})()
+        self._owner = owner
+
+    def occupancy(self):
+        return self._owner
+
+
+def _random_material(rng, shape=(7, 6, 5)):
+    from resectionlab.surgical_occupancy import MaterialOccupancy
+    size = int(np.prod(shape))
+    labels = (rng.random(shape) < .8).astype(np.int16)
+    cleared = set(rng.choice(size, size // 4, replace=False).tolist())
+    # Moved keys may share an owner (several cells answer one source) and may sit on cleared or empty cells.
+    moved = {int(k): int(rng.integers(0, size)) + 1 for k in rng.choice(size, size // 6, replace=False)}
+    for k in rng.choice(size, 6, replace=False).tolist():
+        moved[int(k)] = moved[next(iter(moved))]
+    memberships = {int(c): [int(o) for o in rng.choice(size, int(rng.integers(2, 4)), replace=False)]
+                   for c in rng.choice(size, size // 10, replace=False)}
+    return labels, MaterialOccupancy(labels, cleared, moved, memberships)
+
+
+def _random_shifted(rng, shape=(7, 6, 5)):
+    from resectionlab.surgical_brain_shift import ShiftMap, ShiftedOccupancy
+    size = int(np.prod(shape))
+    labels = (rng.random(shape) < .8).astype(np.int16)
+    shift = object.__new__(ShiftMap)
+    shift.members = {int(c): tuple(int(o) for o in rng.choice(size, int(rng.integers(2, 4)), replace=False))
+                     for c in rng.choice(size, size // 8, replace=False)}
+    locations = rng.choice(size, size // 3, replace=False).astype(np.int64)
+    # Sparse owners: a vacated cell (0), a forward claim, an inverse-field fill of an already claimed source.
+    owners = np.where(rng.random(len(locations)) < .15, 0, rng.integers(0, size, len(locations)) + 1).astype(np.int64)
+    owners[:5] = owners[5]
+    shift._publish(locations, owners)
+    cleared = set(rng.choice(size, size // 4, replace=False).tolist())
+    cleared.update(o for owners_ in list(shift.members.values())[:4] for o in owners_[:1])
+    moved = {int(k): int(rng.integers(0, size)) + 1 for k in rng.choice(size, size // 7, replace=False)}
+    memberships = {int(c): [int(rng.integers(0, size))] for c in rng.choice(size, 3, replace=False)}
+    return labels, ShiftedOccupancy(labels, cleared, moved, memberships, shift, np.zeros(4, dtype=np.int64))
+
+
+@pytest.mark.parametrize('seed', range(8))
+@pytest.mark.parametrize('build', [_random_material, _random_shifted])
+def test_source_cells_equal_the_full_raster_scan_of_the_removal_field(seed, build):
+    """``source_cells`` reads only the cells that can hold a source; ``locations`` scans every raster cell."""
+    from resectionlab import surgical_removal_field as rf
+    rng = np.random.default_rng(seed)
+    labels, owner = build(rng)
+    engine = _Located(labels, owner)
+    everything = list(range(labels.size))
+    expected = rf.locations(engine, everything)
+    assert container.source_cells(engine, everything) == expected
+    # One source at a time: then only that source's holders are read (all of them together cover the raster).
+    for s in everything:
+        assert container.source_cells(engine, [s]) == {s: expected[s]}, s
+    some = sorted(set(rng.choice(labels.size, 9).tolist()))
+    assert container.source_cells(engine, some) == {s: expected[s] for s in some}
+    # Highest holder, membership fallback and unplaced sources all occur in these scenes.
+    assert any(v is None for v in expected.values()) and any(v not in (None, s) for s, v in expected.items())
+
+
+def test_source_cells_fall_back_to_the_scan_for_an_unknown_owner_and_under_the_reference(monkeypatch):
+    from resectionlab import surgical_removal_field as rf
+    labels, owner = _random_material(np.random.default_rng(5))
+    calls = []
+    real = rf.locations
+    monkeypatch.setattr(rf, 'locations', lambda engine, sources: calls.append(len(sources)) or real(engine, sources))
+    plain = np.asarray(owner.values_many(np.arange(labels.size)))  # an indexable without a known owner type
+    engine = _Located(labels, plain)
+    assert container.source_cells(engine, [1, 2, 3]) == real(engine, [1, 2, 3])
+    assert calls == [3]
+    engine = _Located(labels, owner)
+    original = reference_paths.use_reference
+    monkeypatch.setattr(reference_paths, 'use_reference',
+                        lambda name: name == container.LOCATIONS_REFERENCE or original(name))
+    assert container.source_cells(engine, [4, 5]) == real(engine, [4, 5])
+    assert calls == [3, 2]
