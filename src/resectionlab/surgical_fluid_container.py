@@ -698,7 +698,8 @@ def solve(flood, volume_q, geo, lookup, capacity_q):
     def held_at(b):
         level = level_of(b)
         if level == math.inf:
-            return math.inf
+            # A closed region holds at most its capacity; what it cannot hold is returned as overflow below.
+            return float(caps[:b].sum()) if flood.end == 'closed' else math.inf
         k = upto(b)
         return held(ze[:k], te[:k], ce[:k], level)
     lo_i, hi_i = 0, len(bounds) - 1
@@ -715,7 +716,8 @@ def solve(flood, volume_q, geo, lookup, capacity_q):
                 lo_i = mid + 1
         found = lo_i
     if found is None:
-        level = end_level
+        # Open end: the outlet level. Closed region: full to its top (the excess is the returned overflow).
+        level = end_level if end_level != math.inf else float((ze + te / 2.).max())
         f = cell_fill(pos, ze, te, ce, level, n)
         q = np.minimum(np.floor(f).astype(np.int64), caps)
         kept = int(q.sum())

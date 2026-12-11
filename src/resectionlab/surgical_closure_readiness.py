@@ -591,8 +591,12 @@ def window(engine, action):
     return {'revision': action['closureReadiness']['revision'], 'viewDirectionRas': vector.tolist(), 'tiltDeg': tilt}
 
 
-def unseeable(engine, occupied, wall):
-    """Wall cells that no sampled admissible direction sees (geometry only: liquid and hardware can be cleared)."""
+def unseeable(engine, occupied, wall, sight=None):
+    """Wall cells that no sampled admissible direction sees (geometry only: liquid and hardware can be cleared).
+
+    With ``sight`` (fluid law revision 4, ``surgical_fluid_container.Sight``) the faces look into open space and the
+    sightlines cross open sub-samples of partly carved cells, as ``window_sample`` does.
+    """
     if not len(wall):
         return np.zeros(0, dtype=bool)
     normal = np.asarray(engine.scene.affine[:3, 2], dtype=float) / engine.scene.spacing[2]
@@ -600,10 +604,11 @@ def unseeable(engine, occupied, wall):
     first = np.cross(normal, helper)
     first /= np.linalg.norm(first)
     second = np.cross(normal, first)
-    owners, normals = exposed_faces(engine, occupied, wall)
+    owners, normals = exposed_faces(engine, occupied, wall) if sight is None else sight.faces(wall)
     starts = face_starts(engine, wall, owners, normals)
     inverse = np.asarray(engine.scene.inverse, dtype=float)[:3, :3]
     hidden = np.ones(len(wall), dtype=bool)
+    dry = (np.zeros(0, dtype=np.int64), np.zeros(0))
     for tilt, count in ADMISSIBLE_SAMPLES:
         for n in range(count):
             azimuth = 2 * math.pi * n / count
@@ -614,7 +619,10 @@ def unseeable(engine, occupied, wall):
                 return hidden
             if not len(todo):
                 continue
-            blocked, _, _ = march(engine, occupied, starts[todo], outward)
+            if sight is None:
+                blocked, _, _ = march(engine, occupied, starts[todo], outward)
+            else:
+                blocked, _, _ = sight.march(wall, owners[todo], normals[todo], starts[todo], outward, dry)
             hidden[owners[todo[~blocked]]] = False
     return hidden
 
@@ -802,6 +810,13 @@ def _field_criteria_v2(engine, revision=REVISION_2):
         return {name: {'passed': False, 'reason': problem, **evidence} for name in names}
     occupied = _occupied(engine)
     wall = wall_cells(engine, occupied)
+    sight = None
+    from .surgical_fluid_hydrostatic import container_law
+    if container_law(engine.state):
+        # Fluid law revision 4: the wall the windows sample (partly carved cells and the cells behind them).
+        from .surgical_fluid_container import Sight
+        sight = Sight(engine, occupied)
+        wall = sight.wall(wall)
     total = len(wall)
     # (b) Every cavity column lies inside some declared field disc (the ray test decides what is seen).
     cavity = cavity_cells(engine)
@@ -858,7 +873,7 @@ def _field_criteria_v2(engine, revision=REVISION_2):
             reason=(None if seen_ok else
                     f'Only {fraction:.2f} of the wall was seen; geometry, hardware, tinted liquid or '
                     f'{int(covered.sum())} covered wall cells (bed beneath UNKNOWN) hid the rest.'))
-    hidden = unseeable(engine, occupied, wall)
+    hidden = unseeable(engine, occupied, wall, sight)
     lost = wall[hidden]
     share = len(lost) / total if total else 0.
     cap_ok = share <= MAX_UNSEEABLE_WALL_FRACTION + 1e-12

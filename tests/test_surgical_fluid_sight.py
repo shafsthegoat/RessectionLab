@@ -130,3 +130,19 @@ def test_revision_2_keeps_the_first_occupied_cell_as_the_surface():
     engine = sliver_engine(revision=2)
     dry = _visible_field(engine, columns(), 0)
     assert dry['surfaceRasMm'] == pytest.approx([5., 5., 15.])
+
+
+def test_closure_wall_and_unseeable_test_use_the_open_space_under_revision_4():
+    from resectionlab.surgical_fluid_container import Sight
+    engine = sliver_engine()
+    occupied = readiness._occupied(engine)
+    wall = readiness.wall_cells(engine, occupied)
+    assert len(wall) == 0                                   # no emptied cell: the raster sees no cavity at all
+    sight = Sight(engine, occupied)
+    extended = sight.wall(wall)
+    floor = np.asarray(floor_cells(), dtype=np.int64)
+    assert np.isin(floor, extended).all()
+    hidden = readiness.unseeable(engine, occupied, extended, sight)
+    # The floor under the open slabs is seen straight down through their open sub-samples.
+    assert not hidden[np.searchsorted(extended, floor)].any()
+    assert hidden.sum() < len(extended)

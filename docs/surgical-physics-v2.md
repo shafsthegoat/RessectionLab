@@ -1633,7 +1633,12 @@ ledger has no diagnostic.
 Booking limit: vessel bleeding notes all its inflow as `blood`. Under revision 4 `tick_fields` books all of it
 as `oozeQ`, cut-vessel wounds included, until `surgical_vessel_bleeding` notes ooze as `ooze` itself
 (`NOTES_OOZE_KIND`). Its outlet search and `surgical_vessel_lumen.outlet_cell` read the raster only, so they
-pick a free raster cell (correctly booked) rather than the open space of a partial cell.
+pick a free raster cell (correctly booked) rather than the open space of a partial cell. Both are open: on
+the real head this deposits ooze outside the carved cavity.
+
+Closure readiness (`_field_criteria_v2`) under revision 4 takes its wall and its sightlines from
+`surgical_fluid_container.Sight`: the wall includes the edited cells and the hidden-wall test marches through open
+space only (`unseeable(engine, occupied, wall, sight)`).
 
 #### Suction through the aperture
 
@@ -1643,8 +1648,11 @@ fill). The captured body is drawn down from its highest liquid. For the Frazier,
 (`frazier_suction_mouth`, 0.959 mm) at the lumen's distal end. `reach = apertureReachBoreRadii * R` with
 `apertureReachBoreRadii = 1` (assumed-research: no measured capture range of a suction mouth in a pool).
 Debris keeps the voxel-sphere uptake (debris is not transported by the fluid law). CUSA: `aperture_aspirate`
-is offered for the CUSA bore (`slot.cusaTip.innerRadiusMm`, axis local +z, reach `zoneDepthMm`). CUSA uptake
-is still in `surgical_cusa_v4` (flat tip: raster cells of the bore cylinder) until its owner calls it.
+takes liquid through the CUSA bore under the flat tip (`flat_tip.inner_radius`, the tip axis, reach the zone
+depth); debris keeps the mouth cells. In one CUSA interval irrigation is deposited first (nearest free raster cell
+of the sleeve, else it runs off the shaft as `irrigationEscapedMm3`), then the aspiration capacity
+`aspirationCapacityMm3PerSecond x aspiration x dt` carries the fragmented solids and what remains takes liquid
+through the aperture, the fresh irrigant included.
 
 #### Renderer
 
@@ -1720,6 +1728,86 @@ at 20 Hz for 200 ticks. The median is over ticks 100-200.
 
 Revision 4 stays inside a 25 ms world tick on these scenes, but the 19 ms maximum leaves little margin. Revision 2
 puts the level about 0.9 mm too high because a partly carved cell holds nothing.
+
+#### Irrigation accounting on the CTRL_1277 stand-off state (December 10, headless)
+
+`testcases/outputs/surgical-sandbox-20261210/fluid/ctrl1277_irrigation.py` steps the scenario-4 session's
+actions headless: the setup withdraw, the six integrated configure actions (state ids equal the session's), the
+approach and the 70 live-loop quanta of the `cut-a` gesture. From the approach on, state ids differ from the
+session's because the desktop enters the pose through rounded Euler and position fields. The carved volume
+still matches: 135 sub-samples, 2.109 mm^3.
+
+* Irrigation: 233.3 mm^3 (2 mL/min while active). Each interval deposits it in a free raster cell of the CUSA
+  sleeve (escaped 0, refused 0). In the same interval the CUSA's own aperture takes it back (233.3 mm^3,
+  `cusaAspirationQ`). Spilled 0, held 0 at every quantum. Fluid law 4 has no evaporation sink.
+* Why: the aspiration capacity is `aspirationCapacityMm3PerSecond x aspiration` = 40 mm^3/s at aspiration
+  0.5. The fragmented solids take it first (about 0.3 mm^3/s here), and the rest exceeds 33.3 mm^3/s of
+  irrigation. The CUSA's own irrigant can stay only when irrigation exceeds the capacity left after solids:
+  at 2 mL/min that needs aspiration below about 0.42, or solids above about 6.7 mm^3/s. On the generated coupon,
+  sparing-amplitude passes left 0.8 of 207 mm^3.
+* Capacity: the container is the open space below the material rim. A 2.1 mm^3 pit holds at most about
+  2.1 mm^3. The operator observation (`_visible_field`) obscures a column only when liquid above its floor
+  reaches one voxel volume (1 mm^3 here), so even a full pit could hide at most two of the 29 field columns.
+* Irrigation instrument at the same site (3 s, 60 mm^3): nothing is lost, but it does not pool at the site.
+  The body runs through unlabelled (label 0) cells down the gravity direction, about 100 mm deep (heights
+  -33 to 68 mm along `up`, 64 cells, capacity 63.9 mm^3). The field shows 0 obscured columns. The law treats
+  unlabelled voxels inside the head as empty space. Their true content (CSF, unsegmented tissue) is UNKNOWN in
+  this reconstruction.
+
+#### The bleeding complication (generated pial coupon, integrated declarations)
+
+`tests/test_surgical_fluid_complication.py` uses the registered cortical coupon with a generated wall vessel
+(0.4 mm lumen, assumed research gradient) and the integrated declarations in the order of the practice
+configuration. The opened field is a fixture state, so save and restore go through the checkpoint path. Action
+sequence:
+1. CUSA (amplitude 1, aspiration 0.5, irrigation 2 mL/min): six columns 0.8 mm apart to 82.3 mm, then the
+   sparing amplitude 0.3 to 81.7 mm, 0.2 mm above the vessel wall. 36.7 mm^3 carved, no spared-wall failure.
+2. Micro scissors, blade plane normal along the vessel: place above, then `apply` with `jawOpeningMm` 0.4 down
+   to 0.6 mm past the lumen centre. The jaws close over the motion and the embedded rod yields about 0.8 mm
+   ahead of them, so a stop at the centre leaves the crossing outside the working capsule. Then open the jaws
+   in place (`jawOpeningMm` 1.5), lift and withdraw.
+3. Bleed: in 6 s about 90 mm^3 enters. The pit fills to the material rim (84.25 mm), the rest spills, and all
+   9 field columns are obscured.
+4. Frazier, 1 s down to 83 mm and 1 s held: `suctionQ` 32 mm^3, level 83.0 mm.
+5. Bipolar (`jawOpeningMm` 0.12, power 1, 2.2 s) at each stump's wall owner cell: seal fractions 1.0 and 1.0.
+   After this, `woundQ` and the graph's generated volume stop changing.
+6. Frazier again: level 81.9 mm, the floor shows in 4 of 9 columns.
+The ledger has no violation or diagnostic. `woundQ` equals the graph's emitted volume within one quantum per
+tick. Checkpoint restore and replay from the carved checkpoint give the same state id. Cost while bleeding:
+3.4-3.8 ms per 25 ms world tick on the coupon and 2.4-3.2 ms on CTRL_1277, with no lumen open there.
+
+Known gaps (outside the fluid files):
+* A CUSA selectivity failure on a lumen wall owner (full amplitude dwelling about 1 s on a 1 mm wall)
+  removes the cell and records `vessel_injury`. It opens no lumen breach, because vessel bleeding skips
+  lumen-owned cells, and the lost owner then blocks the scissors cut. That lumen never bleeds.
+* The operator-environment observation (`surgical_operator_env._visible`) ignores liquid. A patch proposes the
+  assessment's one-voxel opacity rule under revision 4.
+
+##### Closed regions that receive more than they can hold
+
+A sealed region (flood end `closed`) used to raise `FLUID_LAW_CAPACITY_EXHAUSTED` once its sources delivered more
+than its capacity. It now fills to its top, and the excess leaves as `spilledQ`. The same amount is counted
+separately as `closedOverflowQ`. This is a numerical clamp, not a physical outflow: the region's pressure and the
+sources' response to it are not modelled. Report every activation. When the volume fits, results are unchanged.
+Test: `test_a_closed_pocket_holds_its_capacity_and_books_what_cannot_enter_as_a_counted_overflow`.
+
+##### Real-head complication attempt inside the hydraulic arc of path-494
+
+The target point was 14.7 mm from site A, 0.48 mm from the nearest owned wall cell, and inside the arc [11.28, 14.21] mm.
+280 actions; checkpoint and replay ids equal (replay 322 s).
+- CUSA carve: 803 mm³ of irrigation, all taken back by the CUSA aperture. The CUSA removed no solid (0 mm³), so it
+  did not open tissue down to the lumen.
+- Scissors apply: `no_material_effect` twice, so no transection.
+- The withdrawal move afterwards lacerated tissue and booked a `vessel_injury`. That started an ooze (`oozeQ`), with no
+  lumen source (`sources` 0). Over the run 4,920 mm³ oozed in and 1,863 mm³ spilled out. 3,016 mm³ was held in one body
+  whose level (58.6 mm along up) is outside the field. Only 1–4 of the 29 field columns were ever obscured.
+- Frazier suction took 0 mm³, because the liquid was not under its tip. With no ports, there was nothing for the bipolar
+  to seal.
+- Tick cost while oozing was 12–14.5 ms per 25 ms tick (2.4–3.2 ms with no bleed).
+Conclusion: on this state the honest injury is a wall breach of an owned wall cell inside the hydraulic arc, reached
+through a carved approach. The existing CUSA does not fragment the tissue along that line, and the laceration path
+books ooze that pools outside the field. The ooze rate law and where it deposits belong to `surgical_vessel_bleeding`
+(not a fluid file). Missing: a lumen-wall-loss breach opt-in, and depositing ooze into the nearest open cavity cell.
 
 The focused drilling tests exercise zero-input behavior, force/RPM response, persistent work, conservative contact power, exact debris volume, energy balance, deterministic caps, frontier stopping, thermal partition invariance, and simultaneous-source thermal integration. End-to-end patient receipts are required in addition to these module-level tests.
 

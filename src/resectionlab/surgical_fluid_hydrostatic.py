@@ -1445,6 +1445,10 @@ def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bo
         spilled_blood = _ceil_div(spilled * blood, volume) if volume else 0
         volume -= spilled; blood -= spilled_blood
         spilled_total += spilled; spilled_blood_total += spilled_blood
+        if container and spilled and floods[g] is not None and floods[g].end == 'closed':
+            # Revision 4: liquid a sealed region cannot hold leaves as spill; counted apart (numerical clamp,
+            # not a physical outflow: the region's pressure and the sources' response are not modelled).
+            law['closedOverflowQ'] = law.get('closedOverflowQ', 0) + int(spilled)
         keep = new > 0
         cap_all = lookup.capacities(all_cells) if container else capacity_q
         if int(new.sum()) != volume or (new > cap_all).any() or (new < 0).any():

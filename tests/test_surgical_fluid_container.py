@@ -532,3 +532,19 @@ def test_a_spherical_cavity_fills_to_the_analytic_spherical_cap_level(volume):
     # The sub-sampled ball (n = 4) differs from the analytic one by its staircase: a few hundredths of a millimetre.
     assert body['levelMm'] == pytest.approx(8. - radius + h, abs=.06)
     assert_ledger(engine)
+
+
+def test_a_closed_pocket_holds_its_capacity_and_books_what_cannot_enter_as_a_counted_overflow():
+    """A free well sealed in tissue (no way out) given more liquid than it holds: no crash, the rest leaves."""
+    engine = make_engine(make_scene(WELL))
+    capacity = 3 * 8 * 3
+    irrigate(engine, cell(7, 10, 7), capacity + 5.)
+    for _ in range(40):
+        hydrostatic.tick(engine, .05)
+    row = assert_ledger(engine)
+    assert row['heldMm3'] == pytest.approx(capacity)
+    assert row['outMm3']['spilledQ'] == pytest.approx(5.)
+    law = engine.state[hydrostatic.FIELD]
+    assert law['closedOverflowQ'] == 5 * SCALE
+    body, = law['bodies']
+    assert body['levelMm'] == pytest.approx(11.5)        # the well's top
