@@ -2973,6 +2973,39 @@ by the material-boundary consumer, the small cut has a stepped outline under `pi
 as a solid round-ended rod although the engine reports the open tube. An earlier run without vessels, membranes and
 the fluid law reached 27.6 ticks per wall second.
 
+**Three-minute session and required segments (December 10).** The scenario now lists the segments a session must
+exercise and reports each as exercised or not exercised with the engine's reason: withdrawal and revisit, a second
+site, irrigation, a retained hold with the other hand active, a bleed, Frazier suction of pooled liquid and
+haemostasis. The second hand's entry is tried from alternative poses whose shafts diverge from the working
+instrument, and each refusal is recorded. Same state and configuration, 180 s of live manipulation at 1440 × 900,
+594 s of wall time, other jobs running on the machine.
+
+| Gate | Session | Worst 10 s window | Result |
+| --- | ---: | ---: | --- |
+| World ticks per wall second while a loop runs (at least 40) | 4.77 | 1.71 | unmet |
+| Simulated over wall time (at least 1) | 0.12 | | unmet |
+| Frames per second (at least 30) | 24.4 | 0 | unmet |
+| p95 input-to-visible response (under 100 ms) | unbounded | | unmet: 111 of 445 inputs unmatched |
+
+Exercised: withdrawal and revisit, the second site, irrigation. Not exercised: the retained hold (the retractor
+approach ended `partial TOOL_COLLISION:right` and the hold held 0 cells), the bleed (scissors at the nearest uncut
+lumen reported `no_material_effect`), suction of pooled liquid (none pooled: the CUSA's aperture takes its own
+irrigation back at aspiration 0.5) and haemostasis (no open wound). Median input-to-visible response was 1,332 ms
+for a press and 772 ms for a lateral move.
+
+Three causes were measured afterwards:
+
+- The second hand's committed place, move and withdraw took 49 to 107 s each, during which nothing is drawn.
+  Headless, a 0.1 s transit place costs 2.8 s with the cutter inactive and 32.0 s with it active: the other hand's
+  stationary active CUSA is applied again at every narrow substep of the motion (642 times), and free flight is
+  refused for a place, for any active instrument and for an existing hold. This is a defect of stepping revision 2.
+- The world does not advance between gestures: in a 5 s idle probe the clock, bleeding and relaxation stood still.
+  Of 566.9 s of wall time, 66.8 s were simulated.
+- The sidecar's resident memory swings (313 to 1,336 MiB) are pages returning from the macOS compressor, not
+  allocation: headless, Python-live allocations level off about 55 MB above the start and the physical footprint
+  stays between 1.10 and 1.33 GB, held by the case load (about 420 MB) and the registered pia's tables (about
+  390 MB). The harness should sample footprint, not resident size.
+
 ### EDEN1277 operative material queries on November 28
 
 Opening moves the scalp, bone flap and dura. The CUSA and suction need to

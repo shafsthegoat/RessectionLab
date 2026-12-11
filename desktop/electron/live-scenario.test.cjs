@@ -116,3 +116,63 @@ test('a cut works forward to its net advance budget, then dithers; a sweep does 
   const sweep = s.gestureSchedule(5000, {act: false, seed: 5});
   assert(Math.abs(held(sweep, 'KeyW') - held(sweep, 'KeyS')) < 1000);
 });
+
+test('second-hand entries diverge from the first shaft outward and never cross it outside the field', () => {
+  const cutter = {position: [10, 20, 30], quaternion: down};
+  const rows = s.helperCandidates(cutter, {worked: [10, 21, 30], seed: 3});
+  assert.equal(rows.length, 24);
+  const a = s.shaft(down);
+  for (const row of rows) {
+    const axis = s.shaft(row.quaternion);
+    assert(axis.every((v, i) => Math.abs(v - row.axis[i]) < 1e-9), 'the quaternion carries the tilted shaft');
+    assert(Math.abs(Math.acos(axis.reduce((x, v, i) => x + v * a[i], 0)) * 180 / Math.PI - row.tiltDeg) < 1e-6);
+    // Distance between the shafts grows outward (away from the tips, against the inward axis).
+    const sep = d => { const p = row.position.map((v, i) => v - axis[i] * d), q = [10, 21, 30].map((v, i) => v - a[i] * d);
+      const r = p.map((v, i) => v - q[i]); const along = r.reduce((x, v, i) => x + v * a[i], 0); return Math.hypot(...r.map((v, i) => v - along * a[i])); };
+    assert(sep(50) > sep(10) && sep(10) >= sep(0) - 1e-9, `${row.tiltDeg}/${row.azimuthDeg}`);
+  }
+  assert.deepEqual(rows.slice(0, 6).map(r => r.tiltDeg), Array(6).fill(20), 'small tilts are tried first');
+  assert.deepEqual(s.helperCandidates(cutter, {site: [1, 2, 3]})[0].position, [1, 2, 3]);
+});
+
+test('every required segment is either exercised with evidence or reported with its reason', () => {
+  const sc = {segments: [{name: 'withdraw-a', result: 'accepted'}, {name: 'approach-a-revisit', result: 'accepted'}, {name: 'approach-b', result: 'accepted'},
+    {name: 'hold', skipped: 'every entry refused: TOOL_COLLISION:right'}, {name: 'bleed', bleeding: '1 open wound'},
+    {name: 'suction', suctionedMm3: 2.5}, {name: 'haemostasis', skipped: 'no coagulating instrument'}],
+  gestures: [{name: 'cut-a-revisit', loops: [1]}, {name: 'cut-b', loops: [1], irrigate: true}]};
+  const rows = s.requiredSegments(sc);
+  assert.deepEqual(rows.map(r => r.id), s.REQUIRED.map(([id]) => id));
+  for (const r of rows) assert(r.exercised ? r.evidence : r.reason, r.id);
+  const by = Object.fromEntries(rows.map(r => [r.id, r]));
+  assert.equal(by['retained-hold-other-hand-active'].reason, 'every entry refused: TOOL_COLLISION:right');
+  assert(by['frazier-suction-of-pooled-liquid'].exercised && by['withdrawal-and-revisit'].exercised && by.irrigation.exercised);
+  assert.equal(by['haemostasis-after-bleed'].exercised, false);
+});
+
+test('clock coverage, loop gaps and the memory breakdown', () => {
+  assert.equal(s.unionMs([[0, 10], [5, 20], [30, 40]]), 30);
+  assert.equal(s.unionMs([[0, 10]], 5, 8), 3);
+  const loops = [{requestId: 'a', started: 1000, received: 3000, quanta: [{quantum: 0, startEpochMs: 1100, worldTicks: 40, simulatedS: 1}]},
+    {requestId: 'b', started: 3500, received: 5000, quanta: [{quantum: 0, startEpochMs: 3600, worldTicks: 20, simulatedS: .5}]}];
+  const trace = {fences: [], states: [], frames: [], inputs: [], loopInputs: [], ends: []};
+  const counters = [0, 1, 2, 3, 4].map(i => ({at: i * 2500, position: i * 10, historyLength: i * 10, loops: i, quanta: i * 5, shownStates: i * 4, commits: 0}));
+  const memory = [0, 1, 2, 3, 4].map(i => ({at: i * 2500, sidecar: 400 + i * 8}));
+  const m = s.sessionMetrics({trace, loops, toRenderer: x => x, memory, counters, commits: [{kind: 'move', startedRenderer: 6000, receivedRenderer: 7000}],
+    gestures: [{name: 'g', start: 900, end: 5100}], start: 0, end: 10000, clock: {startS: 10, endS: 12, idleProbe: {advancedS: 0}}});
+  assert.deepEqual(m.loopChaining.gapsMs.median, 500);
+  assert.equal(m.clock.simulatedSeconds, 2);
+  assert.equal(m.clock.liveLoopSimulatedSeconds, 1.5);
+  assert.equal(m.clock.committedActionSimulatedSeconds, .5);
+  assert.equal(m.clock.wallFractionWithLoopRunning, .35);
+  assert.equal(m.clock.wallFractionClockCanAdvance, .45);
+  assert.equal(m.memoryBreakdown.against.quanta.MiBPerUnit, 1.6);
+  assert.equal(m.memoryBreakdown.against.quanta.r, 1);
+  assert.equal(m.memoryBreakdown.windows[0].sidecarDeltaMiB, 32);
+  assert.equal(m.memoryBreakdown.windows[0].quantaDelta, 20);
+});
+
+test('windows with a capture are reported but do not decide a gate', () => {
+  const w = (o = {}) => ({seconds: 10, loopSeconds: 10, worldTicksPerLoopSecond: 45, simulatedPerLoopSecond: 1.1, fps: 60, inputs: 5, strictP95Ms: 50, ...o});
+  const metrics = {session: w(), windows: [w(), w({fps: 5, capture: true})], inputToVisible: {unmatched: [], rows: []}};
+  assert(s.evaluateGates(metrics).every(r => r.met));
+});

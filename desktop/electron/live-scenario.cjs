@@ -38,6 +38,31 @@ function eulerXYZDegrees([x, y, z, w]) {
   return [ex, ey, ez].map(v => v * 180 / Math.PI);
 }
 
+const qmul = ([ax, ay, az, aw], [bx, by, bz, bw]) => [aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx,
+  aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz];
+const dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
+
+/** Entry poses for the second hand that keep clear of the first instrument by construction: the second shaft is the
+ * first shaft tilted by `tilt` away from the side the second tip sits on, so the two shafts diverge from the tips
+ * outward and never cross outside the field. `site` is where the second tip should work (null: the first tool's
+ * worked point moved `offsetMm` to the side). Ordered: seeded azimuth first, then the other azimuths, small tilts first.
+ * Each candidate: {position (the tip site), quaternion, axis (inward), side, tiltDeg, azimuthDeg}. */
+function helperCandidates(cutter, {worked, site = null, seed = 1, offsetMm = 3, tilts = [20, 30, 12, 40], azimuths = 6} = {}) {
+  const a = unit(shaft(cutter.quaternion));
+  const reference = Math.abs(a[2]) < .9 ? [0, 0, 1] : [1, 0, 0];
+  const u = unit(cross(a, reference)), v = cross(a, u);
+  const start = random(seed)() * 2 * Math.PI, rows = [];
+  for (const tiltDeg of tilts) for (let k = 0; k < azimuths; k++) {
+    const phi = start + k * 2 * Math.PI / azimuths, side = add(u.map(c => c * Math.cos(phi)), v, Math.sin(phi));
+    const t = tiltDeg * Math.PI / 180, axis = add(a.map(c => c * Math.cos(t)), side, -Math.sin(t));
+    const r = unit(cross(a, axis)), h = t / 2;
+    const quaternion = qmul([...r.map(c => c * Math.sin(h)), Math.cos(h)], cutter.quaternion);
+    rows.push({position: site ? [...site] : add(worked ?? cutter.position, side, offsetMm), quaternion, axis, side, tiltDeg,
+      azimuthDeg: Math.round((phi * 180 / Math.PI) % 360)});
+  }
+  return rows;
+}
+
 /** Session targets from the shown state. `start` is the field-target record (practice-input.ts practiceFieldTargets)
  * and the accepted tools at session start, before any setup withdrawal. */
 function deriveTargets({targets, tools}, {seed = 1, siteOffsetMm = 3, holdOffsetMm = 2.5} = {}) {
@@ -72,7 +97,7 @@ function deriveTargets({targets, tools}, {seed = 1, siteOffsetMm = 3, holdOffset
 /** The segments of a session of `seconds` seconds of live manipulation (committed approach and withdrawal actions
  * come on top). The same order at every length; durations scale. */
 function scenarioPlan(seconds) {
-  const share = [['cut-a', .22], ['cut-b', .18], ['cut-b-held', .18], ['cut-a-revisit', .17], ['suction', .15], ['sweep-a', .10]];
+  const share = [['cut-a', .2], ['cut-b', .17], ['cut-b-held', .2], ['cut-a-revisit', .15], ['suction', .2], ['sweep-a', .08]];
   const ms = Object.fromEntries(share.map(([name, f]) => [name, Math.max(3000, Math.round(seconds * 1000 * f))]));
   return [
     {name: 'approach-a', kind: 'approach', hand: 'cutter', site: 'siteA'},
@@ -88,9 +113,43 @@ function scenarioPlan(seconds) {
     {name: 'approach-a-revisit', kind: 'approach', hand: 'cutter', site: 'siteA'},
     {name: 'cut-a-revisit', kind: 'cut', hand: 'cutter', ms: ms['cut-a-revisit'], irrigate: true},
     {name: 'withdraw-a-revisit', kind: 'withdraw', hand: 'cutter'},
+    {name: 'injury', kind: 'injury', hand: 'helper'},
+    {name: 'idle-probe', kind: 'idle', hand: null, idleMs: 5000},
+    {name: 'bleed', kind: 'observe', hand: 'helper'},
     {name: 'suction', kind: 'suction', hand: 'helper', ms: ms.suction},
     {name: 'haemostasis', kind: 'haemostasis', hand: 'helper'},
   ];
+}
+
+/** The segments the session must exercise, each exercised or not with the recorded reason. */
+const REQUIRED = [['withdrawal-and-revisit', 'full withdrawal and return to an earlier site'],
+  ['retained-hold-other-hand-active', 'a retained hold while the other hand cuts'],
+  ['bleed', 'a bleed from the engine injury path'], ['frazier-suction-of-pooled-liquid', 'Frazier suction of pooled liquid'],
+  ['haemostasis-after-bleed', 'the existing haemostasis action after the bleed'], ['second-site', 'a second site'],
+  ['irrigation', 'CUSA irrigation during a cut']];
+function requiredSegments(sc) {
+  const seg = name => sc.segments.find(r => r.name === name) ?? {};
+  const why = (...names) => names.map(n => seg(n).skipped).filter(Boolean).join('; ') || 'not reached';
+  const gestureLoops = name => sc.gestures.find(g => g.name === name)?.loops?.length ?? 0;
+  const rows = {
+    'withdrawal-and-revisit': seg('withdraw-a').result === 'accepted' && ['accepted', 'at site'].includes(seg('approach-a-revisit').result) && gestureLoops('cut-a-revisit') > 0
+      ? {exercised: true, evidence: 'withdrawn, re-approached and cut again at site A'} : {exercised: false, reason: why('withdraw-a', 'approach-a-revisit', 'cut-a-revisit')},
+    'second-site': ['accepted', 'at site'].includes(seg('approach-b').result) && gestureLoops('cut-b') > 0
+      ? {exercised: true, evidence: 'cut at site B'} : {exercised: false, reason: why('approach-b', 'cut-b')},
+    'retained-hold-other-hand-active': seg('hold').heldCells > 0 && seg('cut-b-held').holdRetainedAfter && gestureLoops('cut-b-held') > 0
+      ? {exercised: true, evidence: `${seg('hold').heldCells} held cells retained through ${gestureLoops('cut-b-held')} live loops of the other hand`}
+      : {exercised: false, reason: seg('hold').skipped ?? (seg('hold').heldCells === 0 ? 'the engine accepted the hold but it holds no tissue' : why('hold', 'cut-b-held'))},
+    bleed: seg('bleed').bleeding ? {exercised: true, evidence: seg('bleed').bleeding} : {exercised: false, reason: why('injury', 'bleed')},
+    'frazier-suction-of-pooled-liquid': seg('suction').suctionedMm3 > 0
+      ? {exercised: true, evidence: `${seg('suction').suctionedMm3.toFixed(2)} mm³ less liquid held after the Frazier gesture`}
+      : {exercised: false, reason: seg('suction').skipped ?? `no liquid removed (${seg('suction').suctionedMm3 ?? 'UNKNOWN'} mm³)`},
+    'haemostasis-after-bleed': seg('haemostasis').sealed?.length
+      ? {exercised: true, evidence: seg('haemostasis').sealed.map(w => `${w.id} seal ${w.sealFraction}`).join(', ')}
+      : {exercised: false, reason: seg('haemostasis').skipped ?? 'no wound sealed'},
+    irrigation: sc.gestures.some(g => g.irrigate && g.loops?.length) ? {exercised: true, evidence: 'CUSA irrigation 2 mL/min in cut gestures'}
+      : {exercised: false, reason: 'no irrigated cut ran'},
+  };
+  return REQUIRED.map(([id, label]) => ({id, label, ...rows[id]}));
 }
 
 /** Key schedule of one live gesture of `ms`: act held (cut) or not (sweep), advances, reversals, releases and lateral
@@ -235,7 +294,48 @@ function strictP95(matched, unmatched) {
 }
 
 /** Whole-session and 10 s window metrics. Times on the renderer clock except memory (main epoch). */
-function sessionMetrics({trace, loops, toRenderer, memory, commits, gestures, start, end, solver = [], refusals = []}) {
+/** Union length (ms) of [start, end] intervals clipped to [lo, hi]. */
+function unionMs(intervals, lo = -Infinity, hi = Infinity) {
+  const rows = intervals.map(([a, b]) => [Math.max(a, lo), Math.min(b, hi)]).filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0]);
+  let total = 0, cur = null;
+  for (const [a, b] of rows) {
+    if (!cur || a > cur[1]) { if (cur) total += cur[1] - cur[0]; cur = [a, b]; } else cur[1] = Math.max(cur[1], b);
+  }
+  return total + (cur ? cur[1] - cur[0] : 0);
+}
+
+/** Least-squares slope and correlation of y on x. */
+function regress(rows) {
+  const v = rows.filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y));
+  if (v.length < 3) return null;
+  const mx = v.reduce((a, [x]) => a + x, 0) / v.length, my = v.reduce((a, [, y]) => a + y, 0) / v.length;
+  const sxx = v.reduce((a, [x]) => a + (x - mx) ** 2, 0), syy = v.reduce((a, [, y]) => a + (y - my) ** 2, 0);
+  const sxy = v.reduce((a, [x, y]) => a + (x - mx) * (y - my), 0);
+  return sxx > 0 ? {slope: sxy / sxx, r: syy > 0 ? sxy / Math.sqrt(sxx * syy) : null, n: v.length} : null;
+}
+
+/** Sidecar memory against what the session accumulated, per window and as a regression on each counter. `counters`
+ * are main-epoch samples {at, position, historyLength, loops, quanta, shownStates, commits}. */
+function memoryBreakdown(memory, counters, windows, toRenderer) {
+  const at = t => counters.filter(c => toRenderer(c.at) <= t).at(-1) ?? null, rss = t => memory.filter(m => toRenderer(m.at) <= t).at(-1)?.sidecar ?? null;
+  const keys = ['position', 'historyLength', 'loops', 'quanta', 'shownStates', 'commits'];
+  const rows = windows.map(w => {
+    const a = at(w.start) ?? counters[0], b = at(w.start + w.seconds * 1000);
+    const r0 = rss(w.start) ?? memory[0]?.sidecar, r1 = rss(w.start + w.seconds * 1000);
+    return {start: w.start, sidecarMiB: r1, sidecarDeltaMiB: r1 !== null && r0 !== null ? round(r1 - r0) : null,
+      ...Object.fromEntries(keys.map(k => [k + 'Delta', a && b && Number.isFinite(b[k]) && Number.isFinite(a[k]) ? b[k] - a[k] : null]))};
+  });
+  const joined = counters.map(c => [c, memory.reduce((best, m) => Math.abs(m.at - c.at) < Math.abs((best?.at ?? Infinity) - c.at) ? m : best, null)])
+    .filter(([, m]) => m && Number.isFinite(m.sidecar));
+  const against = Object.fromEntries(keys.map(k => {
+    const fit = regress(joined.map(([c, m]) => [c[k], m.sidecar]));
+    return [k, fit ? {MiBPerUnit: round(fit.slope), r: round(fit.r), n: fit.n} : null];
+  }));
+  return {windows: rows, against, note: 'r is the correlation of sidecar RSS with the cumulative counter; the counters grow together, so r ranks candidates and does not prove a cause'};
+}
+
+function sessionMetrics({trace, loops, toRenderer, memory, commits, gestures, start, end, solver = [], refusals = [], captures = [],
+  counters = [], clock = null}) {
   const fences = new Map(trace.fences.filter(f => f.completed).map(f => [f.serial, f]));
   const frames = trace.frames.filter(f => !f.preview && f.at >= start && f.at <= end);
   // A quantum row carries the loop's cumulative world ticks and simulated seconds: take the increments.
@@ -262,11 +362,32 @@ function sessionMetrics({trace, loops, toRenderer, memory, commits, gestures, st
       simulatedPerWall: round(simulated / seconds), simulatedPerLoopSecond: loopSeconds > 0 ? round(simulated / loopSeconds) : null,
       fps: round(f.length / seconds), fencedFrames: f.filter(x => fences.has(x.serial)).length,
       inputs: rows.length, unmatched, inputToVisibleMs: stats(matched), strictP95Ms: strictP95(matched, unmatched),
-      staleGeometryMs: stats(ages), newtonIterations: stats(iterations)};
+      staleGeometryMs: stats(ages), newtonIterations: stats(iterations),
+      capture: captures.some(([a, b]) => a < w.end && b > w.start)};
   };
   const windows = [];
   for (let t = start; t < end; t += WINDOW_MS) windows.push(summarize({start: t, end: Math.min(end, t + WINDOW_MS)}));
   const session = summarize({start, end});
+  // Loop chaining: gaps between consecutive loops of one gesture (wall time with the instrument taken and no loop).
+  const gaps = [], coverage = [];
+  for (const g of gestures) {
+    const own = running.filter(r => r.start >= g.start - 1 && r.start <= g.end).sort((a, b) => a.start - b.start);
+    own.slice(1).forEach((r, i) => gaps.push(r.start - own[i].end));
+    coverage.push({gesture: g.name, wallSeconds: round((g.end - g.start) / 1000), loops: own.length,
+      loopSeconds: round(unionMs(own.map(r => [r.start, r.end]), g.start, g.end) / 1000)});
+  }
+  // The simulation clock: what advanced it, against the session wall.
+  const committedIntervals = commits.filter(c => Number.isFinite(c.startedRenderer) && Number.isFinite(c.receivedRenderer))
+    .map(c => [c.startedRenderer, c.receivedRenderer]);
+  const loopSimulated = quanta.filter(x => inWindow(x.at, {start, end})).reduce((a, x) => a + x.simulated, 0);
+  const wallMs = end - start;
+  const clockRow = clock ? {wallSeconds: round(wallMs / 1000), simulatedSeconds: round(clock.endS - clock.startS),
+    simulatedPerWall: round((clock.endS - clock.startS) / (wallMs / 1000)), liveLoopSimulatedSeconds: round(loopSimulated),
+    committedActionSimulatedSeconds: round(clock.endS - clock.startS - loopSimulated),
+    wallFractionWithLoopRunning: round(unionMs(running.map(r => [r.start, r.end]), start, end) / wallMs),
+    wallFractionWithCommittedAction: round(unionMs(committedIntervals, start, end) / wallMs),
+    wallFractionClockCanAdvance: round(unionMs([...running.map(r => [r.start, r.end]), ...committedIntervals], start, end) / wallMs),
+    idleProbe: clock.idleProbe ?? null} : null;
   const byKind = {};
   for (const row of inputs) (byKind[row.kind] ??= []).push(row);
   return {session, windows,
@@ -279,13 +400,17 @@ function sessionMetrics({trace, loops, toRenderer, memory, commits, gestures, st
     memory: memorySlopes(memory),
     solver: {sampledStates: solver.length, iterations: stats(solver.map(x => x.iterations)), relativeResidual: stats(solver.map(x => x.relativeResidual)),
       maxIterations: solver.reduce((a, x) => Math.max(a, x.iterations ?? -Infinity), -Infinity)},
+    loopChaining: {gapsMs: stats(gaps), gestures: coverage},
+    clock: clockRow,
+    memoryBreakdown: counters.length ? memoryBreakdown(memory, counters, windows, toRenderer) : null,
     refusals: Object.entries(refusals.reduce((a, r) => ({...a, [r]: (a[r] ?? 0) + 1}), {})).map(([reason, count]) => ({reason, count}))
       .sort((a, b) => b.count - a.count)};
 }
 
 /** Met / unmet against the gates. A gate is met only if the session value AND every window with live activity meet it. */
 function evaluateGates(metrics) {
-  const active = metrics.windows.filter(w => (w.loopSeconds ?? 0) >= 2);
+  const measured = metrics.windows.filter(w => !w.capture);
+  const active = measured.filter(w => (w.loopSeconds ?? 0) >= 2);
   const worst = (key, list = active) => list.reduce((m, w) => Number.isFinite(w[key]) ? Math.min(m, w[key]) : m, Infinity);
   const num = x => x === 'unbounded' ? Infinity : x;
   const worstHigh = (key, list) => list.reduce((m, w) => Math.max(m, num(w[key]) ?? -Infinity), -Infinity);
@@ -299,9 +424,9 @@ function evaluateGates(metrics) {
     ticks !== null && ticks >= GATES.worldTicksPerWallSecond && (!active.length || wTicks >= GATES.worldTicksPerWallSecond));
   const sim = s.simulatedPerLoopSecond, wSim = worst('simulatedPerLoopSecond');
   line(`simulated / wall while a loop runs >= ${GATES.simulatedPerWall}`, sim, wSim, sim !== null && sim >= GATES.simulatedPerWall && (!active.length || wSim >= GATES.simulatedPerWall));
-  const all = metrics.windows.filter(w => w.seconds >= 1), wFps = worst('fps', all);
+  const all = measured.filter(w => w.seconds >= 1), wFps = worst('fps', all);
   line(`frames per second >= ${GATES.fps} (aim ${GATES.fpsAim})`, s.fps, wFps, s.fps >= GATES.fps && wFps >= GATES.fps, s.fps >= GATES.fpsAim ? 'aim met' : 'aim unmet');
-  const p95 = s.strictP95Ms, wP95 = worstHigh('strictP95Ms', metrics.windows.filter(w => w.inputs > 0));
+  const p95 = s.strictP95Ms, wP95 = worstHigh('strictP95Ms', measured.filter(w => w.inputs > 0));
   line(`p95 input-to-visible physical response < ${GATES.inputToVisibleP95Ms} ms (unmatched inputs count as unbounded)`, p95, wP95,
     Number.isFinite(num(p95)) && num(p95) < GATES.inputToVisibleP95Ms && wP95 < GATES.inputToVisibleP95Ms,
     `${metrics.inputToVisible.unmatched.length} unmatched of ${metrics.inputToVisible.rows.length}`);
@@ -312,5 +437,6 @@ function gateText(rows) {
   return rows.map(r => `${r.met ? 'MET  ' : 'UNMET'} ${r.gate}: session ${r.session}, worst window ${r.worstWindow}${r.note ? ` (${r.note})` : ''}`);
 }
 
-module.exports = {GATES, MAX_GESTURE_S, WINDOW_MS, random, shaft, eulerXYZDegrees, deriveTargets, scenarioPlan, gestureSchedule,
+module.exports = {GATES, MAX_GESTURE_S, WINDOW_MS, REQUIRED, random, shaft, eulerXYZDegrees, helperCandidates, requiredSegments, unionMs, regress,
+  memoryBreakdown, deriveTargets, scenarioPlan, gestureSchedule,
   staleGeometry, memorySlopes, lateralLatency, sessionInputs, sessionMetrics, evaluateGates, gateText, strictP95};

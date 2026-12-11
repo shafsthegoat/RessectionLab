@@ -366,6 +366,7 @@ ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
       operation: request?.action?.operation, slot: request?.action?.slot, action: request?.action ?? null, started, received: wall(),
       stateId: result?.view?.stateId, position: result?.position, caseHash: result?.caseHash,
       status: result?.outcome?.status ?? null, reason: result?.outcome?.reason ?? null,
+      eventKinds: Array.isArray(result?.outcome?.events) ? [...new Set(result.outcome.events.map(e => e?.kind).filter(Boolean))] : null,
       elapsedSeconds: result?.view?.metrics?.elapsedSeconds ?? result?.viewDelta?.patches?.metrics?.find(op => op[0].length === 1 && op[0][0] === 'elapsedSeconds')?.[1], worldTicks: result?.view?.steppingModelV1?.worldTicks ?? null,
       stepping: result?.view?.steppingModelV1?.label ?? null, viewDelta: !!result?.viewDelta,
       removalModel: result?.view?.removalModelV1?.label ?? null, removalFieldRows: result?.viewDelta?.removalFieldV1Changed?.length ?? null,
@@ -994,7 +995,7 @@ app.on('browser-window-created', (_, win) => {
     };
     // --scenario (live-scenario.cjs): one unrecorded free-manipulation session through the production controls.
     const runScenario = async ({aim, tools, setv, paint}) => {
-      const sc = Object.assign(report.scenario, {segments: [], commits: [], gestures: [], stills: [], solver: [], setup: null, completed: false});
+      const sc = Object.assign(report.scenario, {segments: [], commits: [], gestures: [], stills: [], solver: [], captures: [], setup: null, completed: false});
       const stateSection = "document.querySelector('[aria-label=\"Current rehearsal state\"]')";
       const targetsNow = () => js(`JSON.parse((${stateSection})?.dataset.fieldTargets??'null')`);
       const integratedNow = () => js(`(()=>{const e=document.querySelector('[aria-label="Integrated configuration"]');return e?{status:JSON.parse(e.dataset.integratedStatus||'null'),
@@ -1026,7 +1027,8 @@ app.on('browser-window-created', (_, win) => {
         const receipt = receipts.slice(mark).find(r => r.command === 'step');
         const input = await js('window.practicePerformance.input?.trusted');
         Object.assign(row, {status: receipt.status, reason: receipt.reason, stateId: receipt.stateId, inputAt: input?.at ?? null,
-          bridgeMs: receipt.received - receipt.started});
+          bridgeMs: receipt.received - receipt.started, startedRenderer: toRenderer(receipt.started), receivedRenderer: toRenderer(receipt.received),
+          eventKinds: receipt.eventKinds});
         if (receipt.status !== 'rejected' && input) {
           const done = await completion(input, receipt.stateId, receipt.caseHash).catch(() => null);
           row.inputToVisibleMs = done ? done.fence.at - input.at : null;
@@ -1059,7 +1061,8 @@ app.on('browser-window-created', (_, win) => {
         await choose('Practice instrument', instrument);
         await wait(() => receipts.slice(mark).some(r => r.command === 'step'), 'exchange response', 120000);
         const receipt = receipts.slice(mark).find(r => r.command === 'step');
-        sc.commits.push({kind: 'exchange', label: 'Practice instrument', instrument, status: receipt.status, reason: receipt.reason, physical: false, segment: sc.current});
+        sc.commits.push({kind: 'exchange', label: 'Practice instrument', instrument, status: receipt.status, reason: receipt.reason, physical: false, segment: sc.current,
+          startedRenderer: toRenderer(receipt.started), receivedRenderer: toRenderer(receipt.received)});
         if (receipt.status !== 'rejected') await ready(receipt.stateId, 60000).catch(() => {});
         return receipt.status !== 'rejected';
       };
@@ -1094,6 +1097,32 @@ app.on('browser-window-created', (_, win) => {
           await setNumber('Action duration', Math.min(30, Math.max(1, t.exteriorDepthMm / 10)));
         });
       };
+      const refused = row => !row || row.status === 'rejected' || row.status === 'unavailable';
+      // An approach that the engine stopped short (status partial, e.g. a tool collision) did not reach its site.
+      const short = row => refused(row) || row.status === 'partial';
+      // The second hand: entry poses that diverge from the first instrument's shaft (live-scenario.helperCandidates),
+      // tried in order; each refusal is recorded with the engine's reason and the next entry is tried. `standBackMm`
+      // stops the tip short of the site along its own shaft.
+      const approachCandidates = async (slot, candidates, {standBackMm = 0, limit = 8} = {}) => {
+        const attempts = [];
+        for (const c of candidates.slice(0, limit)) {
+          const site = {position: c.position.map((v, i) => v - c.axis[i] * standBackMm), quaternion: c.quaternion};
+          const commits0 = sc.commits.length;
+          const result = await approach(slot, site);
+          const refusal = sc.commits.slice(commits0).find(r => short(r));
+          attempts.push({tiltDeg: c.tiltDeg, azimuthDeg: c.azimuthDeg, status: short(result) || refusal ? 'refused' : 'reached',
+            reason: refusal ? `${refusal.kind} ${refusal.status}: ${refusal.reason}` : null,
+            engineSeconds: sc.commits.slice(commits0).reduce((a, r) => a + (r.bridgeMs ?? 0), 0) / 1000});
+          if (!short(result) && !refusal) return {reached: c, site, attempts};
+          if ((await handState(slot))?.inserted) await withdraw(slot);
+        }
+        return {reached: null, attempts};
+      };
+      const cutterPose = async () => {
+        const now = (await tools())[derived.cutter];
+        return now?.inserted ? now : {position: derived.siteA.position, quaternion: derived.siteA.quaternion};
+      };
+      const refusalText = attempts => [...new Set(attempts.map(a => a.reason))].join('; ') || 'no entry tried';
       const cusaSettings = async irrigate => {
         // The run 8 CUSA settings (amplitude 1, vacuum 0.5, duty 1); irrigation 2 mL/min when the segment irrigates.
         await setNumber('CUSA amplitude fraction', 1); await setNumber('CUSA vacuum fraction', .5);
@@ -1103,7 +1132,7 @@ app.on('browser-window-created', (_, win) => {
       const keyTo = (code, down) => send('dispatchKeyEvent', {type: down ? 'keyDown' : 'keyUp', code, key: keyCodes[code][0],
         windowsVirtualKeyCode: keyCodes[code][1], nativeVirtualKeyCode: keyCodes[code][1]});
       // One live gesture: take the instrument, the seeded key schedule, put it down. Loops end on release.
-      const gesture = async (name, slot, ms, act, seed) => {
+      const gesture = async (name, slot, ms, act, seed, irrigate = false) => {
         inTime();
         await hand(slot);
         if (await js(`!!(${byName('Live manipulation')})`)) await press('Live manipulation');
@@ -1114,7 +1143,7 @@ app.on('browser-window-created', (_, win) => {
         const pad = await point('document.querySelector(\'[aria-label="Manipulation pad"]\')');
         await send('dispatchMouseEvent', {type: 'mouseMoved', x: pad.x, y: pad.y});
         const loops0 = report.loops.length, schedule = scenarioLib.gestureSchedule(ms, {act, seed});
-        const row = {name, slot, act, scheduled: schedule.length, start: await rendererNow(), segment: sc.current};
+        const row = {name, slot, act, irrigate, scheduled: schedule.length, start: await rendererNow(), segment: sc.current};
         const down = new Set();
         try {
           for (const step of schedule) {
@@ -1138,6 +1167,7 @@ app.on('browser-window-created', (_, win) => {
       };
       const takeStill = async (name, focus, fieldMm) => {
         if (!stills) return;
+        const began = await rendererNow();
         const camera = await aim({focus, fieldMm, angle: 30, azimuth: 75});
         const pane = await js(`document.querySelector('[data-accepted-tools]').getBoundingClientRect().toJSON()`);
         fs.mkdirSync(path.join(output, 'frames'), {recursive: true});
@@ -1147,6 +1177,8 @@ app.on('browser-window-created', (_, win) => {
         row.drawnWalls = await js(`(()=>{const r=globalThis.rlFrozenRenderer;if(!r)return null;const out=[];r.scene.traverse(o=>{if(o.isMesh&&/cavity-wall|pial-patch/.test(o.name))
           out.push({name:o.name,visible:o.visible,materialBoundary:!!o.userData.materialBoundary,vertices:o.geometry?.attributes?.position?.count??0});});return out;})()`);
         sc.stills.push({name, camera, ...row});
+        sc.captures.push([began, await rendererNow()]);
+        await aim(sc.workCamera);
       };
       // --- start: what the shown state carries, before any setup.
       const start = {targets: await targetsNow(), tools: await tools()};
@@ -1176,34 +1208,67 @@ app.on('browser-window-created', (_, win) => {
       derived.exteriorDepthMm = !afterSetup?.inserted && derived.inserted
         ? Math.max(10, derived.axis.reduce((a, c, i) => a + c * (derived.siteA.position[i] - afterSetup.position[i]), 0)) : 60;
       // The microscope on site A through the production focus controls (the field being worked is what is drawn).
-      sc.camera = await aim({focus: derived.siteA.position, fieldMm: 24, angle: 30, azimuth: 75});
+      sc.workCamera = {focus: derived.siteA.position, fieldMm: 24, angle: 30, azimuth: 75};
+      sc.camera = await aim(sc.workCamera);
       // --- the measured session.
       await js(`(()=>{const e=${stateSection};window.scenarioSolver=[];const push=()=>{const v=e?.dataset.engineSolver;if(!v||v==='null')return;
         const r=JSON.parse(v);if(window.scenarioSolver.at(-1)?.stateId!==r.stateId)window.scenarioSolver.push({at:performance.now(),...r});};
         push();new MutationObserver(push).observe(e,{attributes:true,attributeFilter:['data-engine-solver']});})()`);
       const traceStart = await js(`(${liveRender.resetLiveRenderTrace.toString()})()`);
       const memory = [liveRender.sampleMemory(app, sidecar.pids())];
-      const memoryTimer = setInterval(() => memory.push(liveRender.sampleMemory(app, sidecar.pids())), 1000);
-      const loopMark = report.loops.length, sessionStart = await rendererNow();
-      let seed = trialSeed;
+      // What the session accumulates, sampled with the memory (main epoch): recorded position and history of the shown
+      // state, live loops and their quanta, live states received by the renderer, committed actions.
+      const counters = [];
+      const loopMark = report.loops.length, commitMark = () => sc.commits.length;
+      const sampleCounters = async () => {
+        const at = wall();
+        const row = await js(`(()=>{const p=document.querySelector('.surgical-panel');const t=JSON.parse((${stateSection})?.dataset.fieldTargets??'null');
+          return {position:Number(p?.dataset.recordedPosition),historyLength:t?.historyLength??null,shownStates:window.liveRenderTrace?.states?.length??null}})()`).catch(() => null);
+        if (!row) return;
+        const loops = report.loops.slice(loopMark);
+        counters.push({at, ...row, loops: loops.length, quanta: loops.reduce((a, l) => a + (l.quanta?.length ?? 0), 0), commits: commitMark()});
+      };
+      await sampleCounters();
+      const memoryTimer = setInterval(() => { memory.push(liveRender.sampleMemory(app, sidecar.pids())); void sampleCounters(); }, 1000);
+      const sessionStart = await rendererNow();
+      const clockStart = (await targetsNow())?.elapsedSeconds ?? null;
+      let seed = trialSeed, idleProbe = null;
+      // The deepest point the cutter reached in the cut gestures (its accepted tips along its own shaft).
+      derived.worked = [...derived.siteA.position];
+      const updateWorked = gestureRow => {
+        const ids = new Set(gestureRow?.loops ?? []), axis = derived.axis;
+        for (const l of report.loops) if (ids.has(l.requestId)) for (const qq of l.quanta ?? []) {
+          if (!qq.acceptedTipRasMm || qq.status === 'rejected') continue;
+          const ahead = qq.acceptedTipRasMm.reduce((a, v, i) => a + (v - derived.worked[i]) * axis[i], 0);
+          if (ahead > 0) derived.worked = [...qq.acceptedTipRasMm];
+        }
+      };
+      const instrumentFor = (targets, ids, effects) => targets?.instruments?.find(t => ids.includes(t.id))?.id
+        ?? targets?.instruments?.find(t => effects.includes(t.effect))?.id ?? null;
       try {
         for (const segment of scenarioLib.scenarioPlan(scenarioSeconds)) {
           inTime();
           sc.current = segment.name;
-          const slot = segment.hand === 'cutter' ? derived.cutter : derived.helper;
+          const slot = segment.hand === 'cutter' ? derived.cutter : segment.hand === 'helper' ? derived.helper : null;
           const row = {name: segment.name, kind: segment.kind, slot, start: await rendererNow()};
           sc.segments.push(row);
-          if (!slot) { row.skipped = 'this case has one hand'; continue; }
+          if (segment.hand && !slot) { row.skipped = 'this case has one hand'; continue; }
+          const now = await targetsNow();
           if (segment.kind === 'approach') {
             if (!await exchange(slot, derived.cutterInstrument)) { row.skipped = 'instrument exchange refused'; continue; }
             row.result = (await approach(slot, derived[segment.site]))?.status;
+            if (refused({status: row.result})) row.skipped = 'approach refused: ' + sc.commits.at(-1)?.reason;
             if (segment.name === 'approach-b') await takeStill('cusa-tip', derived.siteB.position, 12);
           } else if (segment.kind === 'cut' || segment.kind === 'sweep') {
             if (!(await handState(slot))?.inserted) { row.skipped = 'the instrument is not in the field'; continue; }
             await hand(slot); await jogMode(); await cusaSettings(!!segment.irrigate);
-            row.gesture = (await gesture(segment.name, slot, segment.ms, segment.kind === 'cut', seed++)).name;
-            if (segment.name === 'cut-b') await takeStill('liquid', derived.siteB.position, 20);
-            if (segment.name === 'cut-b-held') await takeStill('hold', derived.hold.position, 20);
+            const g = await gesture(segment.name, slot, segment.ms, segment.kind === 'cut', seed++, !!segment.irrigate);
+            row.gesture = g.name; updateWorked(g);
+            if (segment.name === 'cut-b-held') {
+              const helper = (await targetsNow())?.hands?.[derived.helper];
+              row.holdRetainedAfter = !!helper?.held; row.heldCellsAfter = helper?.heldCells ?? 0;
+              await takeStill('hold', derived.worked, 20);
+            }
           } else if (segment.kind === 'withdraw') {
             row.result = (await withdraw(slot))?.status ?? 'not inserted';
             // The engine's own exterior: how far back along the shaft the withdrawal left the instrument.
@@ -1212,38 +1277,109 @@ app.on('browser-window-created', (_, win) => {
             if (depth > 10) derived.exteriorDepthMm = depth;
             if (segment.name === 'withdraw-a') await takeStill('cavity-wall', derived.siteA.position, 16);
           } else if (segment.kind === 'hold') {
-            if (!derived.hold.instrument) { row.skipped = 'no retract or grasp instrument in this case\'s catalogue'; continue; }
-            if (!await exchange(slot, derived.hold.instrument)) { row.skipped = 'instrument exchange refused'; continue; }
-            const reached = await approach(slot, {position: derived.hold.position, quaternion: derived.siteA.quaternion});
-            row.approach = reached?.status;
-            if (reached?.status === 'rejected' || reached?.status === 'unavailable') { row.skipped = 'approach refused: ' + reached.reason; continue; }
-            row.result = (await commit('hold', derived.hold.operation, () => setNumber('Action duration', .5)))?.status;
-            row.held = (await handState(slot))?.held ?? null;
+            const instrument = instrumentFor(now, ['brain_retractor'], ['retract']) ?? instrumentFor(now, [], ['grasp']);
+            if (!instrument) { row.skipped = 'no retract or grasp instrument in this case\'s catalogue'; continue; }
+            if (!await exchange(slot, instrument)) { row.skipped = 'instrument exchange refused'; continue; }
+            const entry = await approachCandidates(slot, scenarioLib.helperCandidates(await cutterPose(), {worked: derived.worked, seed: trialSeed}));
+            row.attempts = entry.attempts;
+            if (!entry.reached) { row.skipped = 'every entry refused: ' + refusalText(entry.attempts); continue; }
+            row.entry = {tiltDeg: entry.reached.tiltDeg, azimuthDeg: entry.reached.azimuthDeg, position: entry.site.position};
+            const label = now.instruments.find(t => t.id === instrument)?.effect === 'retract' ? 'Hold tissue' : 'Grasp tissue';
+            const held = await commit('hold', label, () => setNumber('Action duration', .5));
+            row.result = held.status;
+            const helper = (await targetsNow())?.hands?.[slot];
+            row.held = !!helper?.held; row.heldCells = helper?.heldCells ?? 0;
+            if (refused(held)) row.skipped = 'hold refused: ' + held.reason;
           } else if (segment.kind === 'release') {
             const state = await handState(slot);
             if (state?.held) row.result = (await commit('release', 'Release tool', () => setNumber('Action duration', .1)))?.status;
             row.withdrawn = (await withdraw(slot))?.status ?? 'not inserted';
+          } else if (segment.kind === 'injury') {
+            // The engine's injury path: open the nearest uncut vessel lumen in reach with the case's scissors.
+            row.lumenNear = now?.lumenNear ?? null;
+            const vessel = now?.lumenNear?.[0];
+            const scissors = instrumentFor(now, ['micro_scissors'], ['transect', 'sheet_cut']);
+            if (!vessel) { row.skipped = now?.lumenNear ? 'no uncut vessel lumen within 15 mm of the working centre' : 'the case state has no vessel lumen record'; continue; }
+            if (!scissors) { row.skipped = 'no scissors in this case\'s catalogue'; continue; }
+            if (!await exchange(slot, scissors)) { row.skipped = 'instrument exchange refused'; continue; }
+            const entry = await approachCandidates(slot, scenarioLib.helperCandidates(await cutterPose(), {site: vessel.pointRasMm, seed: trialSeed}), {standBackMm: 2});
+            row.attempts = entry.attempts;
+            if (!entry.reached) { row.skipped = `every entry to ${vessel.id} refused: ` + refusalText(entry.attempts); continue; }
+            const cut = await commit('injury', 'Apply tool', async () => {
+              await setNumber('Jaw opening · mm', .4);
+              for (const [i, axisName] of ['R', 'A', 'S'].entries()) await setNumber('Tool position ' + axisName, vessel.pointRasMm[i]);
+              await setNumber('Action duration', .3);
+            });
+            row.vessel = vessel.id; row.result = cut.status; row.events = cut.eventKinds;
+            if (refused(cut)) row.skipped = `cutting ${vessel.id} refused: ${cut.reason}`;
+            else if (!(cut.eventKinds ?? []).some(k => /transection|breach|wound/.test(k)))
+              row.skipped = `the engine accepted the cut of ${vessel.id} but reported no lumen opening (events: ${(cut.eventKinds ?? []).join(', ') || 'none'})`;
+            row.withdrawn = (await withdraw(slot))?.status;
+          } else if (segment.kind === 'idle') {
+            // Nothing held for idleMs: does the shown world change (clock, liquid, state) while no control is held?
+            const before = await targetsNow(), receipts0 = receipts.length, loops0 = report.loops.length, t0 = await rendererNow();
+            await delay(segment.idleMs);
+            const after = await targetsNow();
+            idleProbe = row.probe = {wallSeconds: ((await rendererNow()) - t0) / 1000, stateChanged: before?.stateId !== after?.stateId,
+              advancedS: (after?.elapsedSeconds ?? NaN) - (before?.elapsedSeconds ?? NaN),
+              fluidHeldMm3: [before?.fluidHeldMm3 ?? null, after?.fluidHeldMm3 ?? null],
+              openWounds: [before?.bleeding?.length ?? null, after?.bleeding?.length ?? null],
+              engineRequests: receipts.length - receipts0, liveLoops: report.loops.length - loops0};
+          } else if (segment.kind === 'observe') {
+            // Simulated time for the bleed to fill the cavity: the production 'Observe interval' control, 2 s each.
+            const before = await targetsNow();
+            row.fluidBeforeMm3 = before?.fluidHeldMm3 ?? null;
+            const wounds = before?.bleeding ?? [], ooze = before?.oozeSourcesRasMm ?? [];
+            if (!wounds.length && !ooze.length) { row.skipped = 'no open wound or ooze source after the injury: ' + (sc.segments.find(r => r.name === 'injury')?.skipped ?? 'none opened'); continue; }
+            await hand(slot); await jogMode();
+            for (let i = 0; i < 4; i++) {
+              const observed = await commit('observe', 'Observe interval', () => setNumber('Action duration', 2), {physical: false});
+              if (refused(observed)) { row.skipped = 'observe refused: ' + observed.reason; break; }
+              if (((await targetsNow())?.pools ?? []).length && i >= 1) break;
+            }
+            const after = await targetsNow();
+            row.fluidAfterMm3 = after?.fluidHeldMm3 ?? null; row.pools = (after?.pools ?? []).slice(0, 3);
+            if (!row.skipped) row.bleeding = `${wounds.length} open wound(s) [${wounds.map(w => w.id).join(', ')}], ${ooze.length} ooze source(s); liquid held ${row.fluidBeforeMm3?.toFixed?.(2)} -> ${row.fluidAfterMm3?.toFixed?.(2)} mm³ over ${((after?.elapsedSeconds ?? NaN) - (before?.elapsedSeconds ?? NaN)).toFixed(1)} simulated s`;
+            if (after?.pools?.[0]) await takeStill('liquid', after.pools[0].topRasMm, 16);
           } else if (segment.kind === 'suction') {
-            const now = await targetsNow();
             const pool = now?.pools?.[0];
-            const target = pool ? pool.topRasMm : derived.suction.position;
-            row.target = {position: target, source: pool ? 'largest pool free surface (at this state)' : derived.suction.source};
-            if (!derived.suction.instrument || !await exchange(slot, derived.suction.instrument)) { row.skipped = 'no suction instrument or exchange refused'; continue; }
+            if (!pool) { row.skipped = 'no pooled liquid in the shown state'; continue; }
+            row.target = {position: pool.topRasMm, volumeMm3: pool.volumeMm3};
+            const frazier = instrumentFor(now, ['frazier_suction'], ['suction']);
+            if (!frazier || !await exchange(slot, frazier)) { row.skipped = 'no suction instrument or exchange refused'; continue; }
             await setNumber('Suction vacuum fraction', .5);
-            const reached = await approach(slot, {position: target, quaternion: derived.siteA.quaternion});
-            row.approach = reached?.status;
-            if (!(await handState(slot))?.inserted) { row.skipped = 'approach refused: ' + reached?.reason; continue; }
+            const entry = await approachCandidates(slot, scenarioLib.helperCandidates(await cutterPose(), {site: pool.topRasMm, seed: trialSeed}), {standBackMm: 1});
+            row.attempts = entry.attempts;
+            if (!entry.reached) { row.skipped = 'every entry to the pool refused: ' + refusalText(entry.attempts); continue; }
+            const before = (await targetsNow())?.fluidHeldMm3 ?? null;
             row.gesture = (await gesture(segment.name, slot, segment.ms, true, seed++)).name;
+            const after = (await targetsNow())?.fluidHeldMm3 ?? null;
+            row.fluidMm3 = [before, after];
+            row.suctionedMm3 = before !== null && after !== null ? before - after : null;
             row.withdrawn = (await withdraw(slot))?.status;
           } else if (segment.kind === 'haemostasis') {
-            const wound = (await targetsNow())?.bleeding?.find(w => w.centroidRasMm);
-            row.wound = wound ?? null;
-            if (!wound) { row.skipped = 'no open bleeding wound in the shown state; haemostasis not exercised'; continue; }
-            if (!derived.haemostasis.instrument || !await exchange(slot, derived.haemostasis.instrument)) { row.skipped = 'no coagulating instrument or exchange refused'; continue; }
-            const reached = await approach(slot, {position: wound.centroidRasMm, quaternion: derived.siteA.quaternion});
-            row.approach = reached?.status;
-            if ((await handState(slot))?.inserted) row.result = (await commit('haemostasis', 'Apply tool', () => setNumber('Action duration', 1)))?.status;
-            row.withdrawn = (await withdraw(slot))?.status;
+            const open = (now?.bleeding ?? []).filter(w => w.centroidRasMm).slice(0, 3);
+            row.wounds = open;
+            if (!open.length) { row.skipped = 'no open bleeding wound in the shown state'; continue; }
+            const bipolar = instrumentFor(now, ['bipolar_forceps'], ['coagulate']);
+            if (!bipolar || !await exchange(slot, bipolar)) { row.skipped = 'no coagulating instrument or exchange refused'; continue; }
+            row.applied = [];
+            for (const wound of open) {
+              const entry = await approachCandidates(slot, scenarioLib.helperCandidates(await cutterPose(), {site: wound.centroidRasMm, seed: trialSeed}), {standBackMm: 1.5});
+              if (!entry.reached) { row.applied.push({id: wound.id, refused: refusalText(entry.attempts)}); continue; }
+              const sealed = await commit('haemostasis', 'Apply tool', async () => {
+                await setNumber('Power · model units', 1); await setNumber('Jaw opening · mm', .12);
+                for (const [i, axisName] of ['R', 'A', 'S'].entries()) await setNumber('Tool position ' + axisName, wound.centroidRasMm[i]);
+                await setNumber('Action duration', 2.2);
+              });
+              row.applied.push({id: wound.id, status: sealed.status, reason: sealed.reason, events: sealed.eventKinds});
+              await withdraw(slot);
+            }
+            const after = (await targetsNow())?.bleeding ?? [];
+            row.sealed = open.filter(w => !after.some(a => a.id === w.id)).map(w => ({id: w.id, sealFraction: 'bleeding stopped'}))
+              .concat(after.filter(a => open.some(w => w.id === a.id) && a.sealFraction > (open.find(w => w.id === a.id).sealFraction ?? 0))
+                .map(a => ({id: a.id, sealFraction: a.sealFraction})));
+            if (!row.sealed.length) row.skipped = 'the haemostasis actions sealed no wound: ' + row.applied.map(a => `${a.id} ${a.refused ?? a.status + (a.reason ? ' ' + a.reason : '')}`).join('; ');
           }
           row.end = await rendererNow();
           persist();
@@ -1264,13 +1400,18 @@ app.on('browser-window-created', (_, win) => {
           ...sc.commits.filter(c => c.status === 'rejected' || c.status === 'partial').map(c => `${c.kind}: ${c.reason}`)].filter(Boolean);
         const commits = sc.commits.map(c => ({...c, inputAt: c.inputAt ?? null}));
         sc.window = {start: sessionStart, end: sessionEnd, wallSeconds: (sessionEnd - sessionStart) / 1000};
-        sc.metrics = scenarioLib.sessionMetrics({trace, loops, toRenderer, memory, commits, solver: sc.solver, refusals,
+        const clockEnd = (await targetsNow())?.elapsedSeconds ?? null;
+        sc.counters = counters;
+        sc.metrics = scenarioLib.sessionMetrics({trace, loops, toRenderer, memory, commits, solver: sc.solver, refusals, captures: sc.captures, counters,
+          clock: clockStart !== null && clockEnd !== null ? {startS: clockStart, endS: clockEnd, idleProbe} : null,
           gestures: sc.gestures.filter(g => g.start !== undefined), start: sessionStart, end: sessionEnd});
+        sc.required = scenarioLib.requiredSegments(sc);
         sc.gates = scenarioLib.evaluateGates(sc.metrics);
         sc.final = {integrated: await integratedNow(), targets: await targetsNow(), labels: await js(`({stepping:document.querySelector('[aria-label="Stepping law"]')?.textContent,
           removal:document.querySelector('[aria-label="Removal model"]')?.textContent,fluidLaw:document.querySelector('[aria-label="Fluid law"]')?.textContent})`)};
         persist();
         for (const line of scenarioLib.gateText(sc.gates)) console.log('scenario gate', line);
+        for (const r of sc.required) console.log('scenario required', r.exercised ? 'EXERCISED    ' : 'NOT EXERCISED', r.id, '-', r.evidence ?? r.reason);
       }
     };
     try {

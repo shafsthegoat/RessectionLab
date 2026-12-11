@@ -117,8 +117,10 @@ function summarizeScenario(dir, run) {
       gestures: sc.gestures.length, commits: sc.commits.length,
       segments: sc.segments.map(s => ({name: s.name, ...(s.skipped ? {skipped: s.skipped} : {}), ...(s.result ? {result: s.result} : {}),
         ...(s.approach ? {approach: s.approach} : {}), ...(s.held !== undefined ? {held: s.held} : {})}))},
+    required: sc.required ?? scenarioLib.requiredSegments({segments: sc.segments ?? [], gestures: sc.gestures ?? []}),
     metrics: {session: m.session, windows: m.windows, inputToVisible: {byKind: m.inputToVisible.byKind, unmatched: m.inputToVisible.unmatched},
-      staleGeometry: m.staleGeometry, memory: m.memory, solver: m.solver, refusals: m.refusals},
+      staleGeometry: m.staleGeometry, memory: m.memory, solver: m.solver, refusals: m.refusals, clock: m.clock ?? null,
+      loopChaining: m.loopChaining ?? null, memoryBreakdown: m.memoryBreakdown ?? null},
     gates, gateLines: scenarioLib.gateText(gates)};
 }
 
@@ -133,7 +135,21 @@ function scenarioText(row) {
   lines.push(`  solver: ${row.metrics.solver.sampledStates} sampled states, iterations median ${row.metrics.solver.iterations.median} max ${row.metrics.solver.iterations.max}`);
   lines.push(`  memory MiB/min: ${Object.entries(row.metrics.memory).map(([k, v]) => `${k} ${v?.slopeMiBPerMinute} (${v?.startMiB}->${v?.endMiB})`).join('; ')}`);
   lines.push(`  refusals: ${row.metrics.refusals.map(r => `${r.count}× ${r.reason}`).join('; ') || 'none'}`);
-  lines.push(...row.metrics.windows.map(w => `  window @${Math.round(w.start)}: ${w.worldTicksPerLoopSecond ?? '-'} ticks/loop s, fps ${w.fps}, inputs ${w.inputs} (${w.unmatched} unmatched), p95 ${w.inputToVisibleMs.p95} strict ${w.strictP95Ms}, stale p95 ${w.staleGeometryMs.p95}`));
+  const c = row.metrics.clock;
+  if (c) {
+    lines.push(`  clock: ${c.simulatedSeconds} simulated s in ${c.wallSeconds} wall s (${c.simulatedPerWall}); live loops ${c.liveLoopSimulatedSeconds} s, committed actions ${c.committedActionSimulatedSeconds} s`);
+    lines.push(`  wall fraction in which the clock can advance: ${c.wallFractionClockCanAdvance} (loop running ${c.wallFractionWithLoopRunning}, committed action ${c.wallFractionWithCommittedAction})`);
+    if (c.idleProbe) lines.push(`  idle probe (${c.idleProbe.wallSeconds?.toFixed?.(1)} s, nothing held): clock advanced ${c.idleProbe.advancedS} s, state changed ${c.idleProbe.stateChanged}, liquid ${c.idleProbe.fluidHeldMm3?.join(' -> ')} mm³, open wounds ${c.idleProbe.openWounds?.join(' -> ')}, engine requests ${c.idleProbe.engineRequests}`);
+  }
+  if (row.metrics.loopChaining) lines.push(`  loop gaps inside gestures ms: n ${row.metrics.loopChaining.gapsMs.n} median ${row.metrics.loopChaining.gapsMs.median} p95 ${row.metrics.loopChaining.gapsMs.p95} max ${row.metrics.loopChaining.gapsMs.max}`);
+  const mb = row.metrics.memoryBreakdown;
+  if (mb) lines.push(`  sidecar RSS against: ${Object.entries(mb.against).map(([k, v]) => `${k} ${v ? `${v.MiBPerUnit} MiB/unit r ${v.r}` : 'n/a'}`).join('; ')}`);
+  lines.push(...row.metrics.windows.map((w, i) => {
+    const m = mb?.windows?.[i];
+    return `  window @${Math.round(w.start)}${w.capture ? ' (capture)' : ''}: ${w.worldTicksPerLoopSecond ?? '-'} ticks/loop s, fps ${w.fps}, inputs ${w.inputs} (${w.unmatched} unmatched), p95 ${w.inputToVisibleMs.p95} strict ${w.strictP95Ms}, stale p95 ${w.staleGeometryMs.p95}` +
+      (m ? `; sidecar ${m.sidecarMiB} MiB (${m.sidecarDeltaMiB >= 0 ? '+' : ''}${m.sidecarDeltaMiB}), +${m.quantaDelta} quanta, +${m.positionDelta} positions, +${m.historyLengthDelta} history, +${m.shownStatesDelta} shown states, +${m.commitsDelta} commits` : '');
+  }));
+  lines.push(...row.required.map(r => `  ${r.exercised ? 'EXERCISED    ' : 'NOT EXERCISED'} ${r.id}: ${r.evidence ?? r.reason}`));
   lines.push(...row.gateLines.map(l => '  ' + l));
   return lines.join('\n');
 }

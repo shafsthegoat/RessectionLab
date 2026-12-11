@@ -247,16 +247,47 @@ export function integratedNextAction(view: IntegratedView, rows: Row[], slot: st
 /** Compact, machine-readable field targets of the shown state (hidden harness and scripted sessions): the target
  * regions, pooled liquid (free-surface tops), open bleeding wounds (centroid of their source cells) and ooze sources.
  * Positions are RAS mm in the scene frame; an absent field is null (UNKNOWN), never an empty field. */
+/** Uncut, unbreached vessel lumen paths with a point within `reachMm` of `centre`: the nearest point of each, nearest
+ * first (at most `limit`). The engine decides whether an instrument can reach or open one. */
+const lumenNearCache = new WeakMap<object, {key: string; rows: Array<{id: string; pointRasMm: number[]; distanceMm: number}>}>();
+export function practiceLumenNear(view: Pick<SurgicalView, 'vesselLumenV1'>, centre: number[] | null, reachMm = 15, limit = 6) {
+  if (!centre || !view.vesselLumenV1) return null;
+  // Published with every shown state: computed once per lumen record and centre.
+  const key = JSON.stringify([centre, reachMm, limit]), cached = lumenNearCache.get(view.vesselLumenV1);
+  if (cached?.key === key) return cached.rows;
+  const rows: Array<{id: string; pointRasMm: number[]; distanceMm: number}> = [];
+  for (const segment of view.vesselLumenV1.segments) {
+    if (segment.cut || segment.lateralBreach) continue;
+    let best: {id: string; pointRasMm: number[]; distanceMm: number} | null = null;
+    for (const point of segment.pointsRasMm) {
+      const distanceMm = Math.hypot(...point.map((v, i) => v - centre[i]));
+      if (distanceMm <= reachMm && (!best || distanceMm < best.distanceMm)) best = {id: segment.id, pointRasMm: [...point], distanceMm};
+    }
+    if (best && !rows.some(row => row.id === best.id)) rows.push(best);
+  }
+  const sorted = rows.sort((a, b) => a.distanceMm - b.distanceMm || a.id.localeCompare(b.id)).slice(0, limit);
+  lumenNearCache.set(view.vesselLumenV1, {key, rows: sorted});
+  return sorted;
+}
+
 export function practiceFieldTargets(view: Pick<SurgicalView, 'stateId' | 'scene' | 'displayFieldPoolsV1' | 'vesselBleedingV1' | 'metrics' |
-  'slots' | 'holds' | 'catalog'>) {
+  'slots' | 'holds' | 'catalog'> & Partial<Pick<SurgicalView, 'vesselLumenV1' | 'physics' | 'fluid' | 'history'>>) {
   const affine = view.scene.affine as unknown as number[][], shape = view.scene.shape as unknown as number[];
   const bleeding = view.vesselBleedingV1;
+  // The working centre: the declared local tissue patch, else the first inserted instrument.
+  const declared = (view.physics?.brain?.declaration as {centerRasMm?: number[]} | undefined)?.centerRasMm;
+  const workCentreRasMm = declared ?? Object.values(view.slots).find(s => s.inserted)?.position ?? null;
+  const number = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? v : null;
   return {stateId: view.stateId, targetRegions: view.scene.regions.filter(r => r.target).map(r => r.name),
     hands: Object.fromEntries(Object.entries(view.slots).map(([hand, s]) => {
       const tip = (s as typeof s & {cusaTip?: {revision?: number; metal?: {kind?: string}}}).cusaTip;
       return [hand, {instrument: s.instrument, inserted: s.inserted, active: s.active, held: !!view.holds?.[hand],
+        ...(view.holds?.[hand] ? {heldCells: view.holds[hand].cells.length} : {}),
         ...(tip ? {cusaTipRevision: tip.revision ?? null, cusaTipMetal: tip.metal?.kind ?? null} : {})}];
     })),
+    workCentreRasMm, lumenNear: practiceLumenNear(view, workCentreRasMm),
+    elapsedSeconds: number(view.metrics.elapsedSeconds), historyLength: view.history?.length ?? null,
+    fluidHeldMm3: view.fluid ? Object.values(view.fluid).reduce((a, v) => a + v, 0) : null,
     instruments: view.catalog.map(t => ({id: t.id, effect: t.effect})),
     pools: view.displayFieldPoolsV1 ? view.displayFieldPoolsV1.pools.map(p => ({volumeMm3: p.volumeMm3, topRasMm: p.topCellRasMm}))
       .sort((a, b) => b.volumeMm3 - a.volumeMm3) : null,

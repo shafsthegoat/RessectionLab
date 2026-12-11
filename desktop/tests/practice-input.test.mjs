@@ -332,3 +332,17 @@ test('field targets and the solver reading publish engine quantities in the scen
     {stateId:'x',revision:4,iterations:3,relativeResidual:1e-9,acceptedIncrementFraction:null});
   assert.equal(practiceSolverReading({stateId:'x',physics:{}}), null);
 });
+
+test('vessel lumen in reach of the working centre, the clock, history length and the liquid held are published', async () => {
+  const {practiceLumenNear} = await import('../src/practice-input.ts');
+  const view = integratedView({metrics: {elapsedSeconds: 12.5}, history: [{}, {}], fluid: {'3': 1.5, '9': .5}});
+  const t = practiceFieldTargets(view);
+  assert.deepEqual(t.workCentreRasMm, [20, 20, 20], 'the declared tissue patch centre');
+  assert.deepEqual(t.lumenNear.map(r => r.id), ['near'], 'opened and far paths are not offered');
+  assert.equal(t.lumenNear[0].distanceMm, 1);
+  assert.equal(t.elapsedSeconds, 12.5); assert.equal(t.historyLength, 2); assert.equal(t.fluidHeldMm3, 2);
+  assert.equal(practiceLumenNear(view, null), null);
+  assert.equal(practiceLumenNear({}, [0, 0, 0]), null, 'no lumen record is UNKNOWN, not an empty field');
+  assert.strictEqual(practiceLumenNear(view, [20, 20, 20]), practiceLumenNear(view, [20, 20, 20]), 'computed once per record and centre');
+  assert.equal(practiceFieldTargets({...view, holds: {left: {cells: [1, 2]}}}).hands.left.heldCells, 2);
+});
