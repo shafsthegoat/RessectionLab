@@ -46,6 +46,8 @@ interpolation and the follow rule of points owned outside the patch) in Python i
 ``material-polytope-resident`` builds every native gather directly instead of answering from the held gathers of
 the material lattice and its cube cache; ``material-polytope-fused`` maps, bounds and filters a direct gather in
 separate steps instead of the fused native pass.
+``episode-pial-sparse`` publishes the episode stream's pial positions as the view's sparse packet rows instead of
+the PialBand's stable rows (surgical_live_loop).
 Replay scope of the engine (surgical_engine.replaying): ``state-id-memo`` hashes a committed state at every
 request instead of keeping the id the step computed; ``step-metrics`` computes metrics for every accepted outcome
 of a replay; ``scene-check-scope`` proves the scene metadata at the start and end of every replayed step instead of

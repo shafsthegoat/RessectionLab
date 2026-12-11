@@ -62,7 +62,7 @@ MAX_PRIOR_PROPOSALS = 16
 MAX_AXIS_INSPECTION_VOXELS = 16_000_000
 MAX_AXIS_INSPECTION_METADATA_BYTES = 256 * 1024
 MAX_AXIS_INSPECTION_RESULT_BYTES = 2 * 1024 * 1024
-OPERATIONS = frozenset({'anatomyInspectIntake','anatomyImportBatch','anatomyDiffusionBaseline','anatomyCtaArterialCoverage','anatomyPrepare','anatomySavePackage','anatomySaveView','anatomyComponents','anatomyAttachedVesselReview','anatomyVesselGapReview','anatomyGraph','anatomyCreate','anatomyReconstruct','anatomyPlan','anatomyRemoval','anatomySection','anatomyLocalAlignment','anatomyOpen','anatomyView','anatomyEdit','anatomySample','anatomyRegister','anatomyImport','anatomyExport',"ping", "surgicalLiveLoop", "liveInput", "surgicalLiveDebrief", "executeDevelopmentEpisode", "executePersistentPassiveEpisode", "executePublicSurfaceContactEpisode", "publicContactFamilyAvailability", "executePublicContactFamilyEpisode", "inspectDevelopmentEpisodeComparison", "evaluateDevelopmentEpisodeVascular", "loadCase", "importNifti", "importDisplaySeries", "importDiagnosticLayer", "importStructuralEvidence", "importPriorProposals", "saveCase", "generateRoutes", "generateNativeRoutes", "inspectRefinement", "inspectAxisPlanning", "inspectObservedLandmarkUpdate", "cancel", "inspectEvidence", "operativeSourceSurfaces", "createSyntheticCase", "nativeTraining", "trainPatient", "listRuns", "replayTraining", "evaluateCandidate", "exportCandidate", "shutdown"})
+OPERATIONS = frozenset({'anatomyInspectIntake','anatomyImportBatch','anatomyDiffusionBaseline','anatomyCtaArterialCoverage','anatomyPrepare','anatomySavePackage','anatomySaveView','anatomyComponents','anatomyAttachedVesselReview','anatomyVesselGapReview','anatomyGraph','anatomyCreate','anatomyReconstruct','anatomyPlan','anatomyRemoval','anatomySection','anatomyLocalAlignment','anatomyOpen','anatomyView','anatomyEdit','anatomySample','anatomyRegister','anatomyImport','anatomyExport',"ping", "surgicalLiveLoop", "liveInput", "surgicalLiveDebrief", "surgicalEpisode", "episodeInput", "executeDevelopmentEpisode", "executePersistentPassiveEpisode", "executePublicSurfaceContactEpisode", "publicContactFamilyAvailability", "executePublicContactFamilyEpisode", "inspectDevelopmentEpisodeComparison", "evaluateDevelopmentEpisodeVascular", "loadCase", "importNifti", "importDisplaySeries", "importDiagnosticLayer", "importStructuralEvidence", "importPriorProposals", "saveCase", "generateRoutes", "generateNativeRoutes", "inspectRefinement", "inspectAxisPlanning", "inspectObservedLandmarkUpdate", "cancel", "inspectEvidence", "operativeSourceSurfaces", "createSyntheticCase", "nativeTraining", "trainPatient", "listRuns", "replayTraining", "evaluateCandidate", "exportCandidate", "shutdown"})
 from .surgical_bridge import OPERATIONS as SURGICAL_OPERATIONS
 OPERATIONS = OPERATIONS | REHEARSAL_OPERATIONS | SURGICAL_OPERATIONS
 MAX_RUN_JSON_BYTES = 32 * 1024 * 1024
@@ -2075,6 +2075,8 @@ class BridgeRuntime:
         self._closed = False
         # The live loop queued or running on the numerical worker (surgical_live_loop), if any.
         self._live_loop = None
+        # The persistent revision-3 episode queued or running on the numerical worker (surgical_live_loop.EpisodeRunner).
+        self._episode = None
         # Privileged summaries of operator-projected live loops, released once by surgicalLiveDebrief (newest 8).
         self._live_debriefs: dict[str, dict] = {}
 
@@ -2108,7 +2110,7 @@ class BridgeRuntime:
             replay_admission = (operation == 'surgicalRehearsal' and args.get('command') in
                                 {'inspect', 'seek', 'seekFrame', 'selectBranch', 'undo', 'redo', 'selectScene'})
             preparation_comparison = operation == 'surgicalRehearsal' and args.get('command') == 'generatePreparations'
-            maximum_timeout = 3600000 if operation == 'surgicalLiveLoop' else 1800000 if operation == 'anatomyReconstruct' else 3600000 if replay_admission or operation == "anatomyPrepare" and args.get("action") == "run" else 600000 if preparation_comparison else 300000
+            maximum_timeout = 3600000 if operation in ('surgicalLiveLoop', 'surgicalEpisode') else 1800000 if operation == 'anatomyReconstruct' else 3600000 if replay_admission or operation == "anatomyPrepare" and args.get("action") == "run" else 600000 if preparation_comparison else 300000
             if type(timeout) is not int or not 100 <= timeout <= maximum_timeout:
                 raise BridgeError("INVALID_ARGUMENT", f"timeoutMs must be an integer between 100 and {maximum_timeout}")
             if len(json.dumps(message, allow_nan=False).encode()) > MAX_REQUEST_BYTES:
@@ -2153,6 +2155,21 @@ class BridgeRuntime:
                                              stop=None if stop is None else _string(stop, "stop", maximum=200))
                     self.emit({"id": request_id, "event": "result", "result": {"loopId": args.get("loopId"), "accepted": accepted}})
                     return
+                if operation == "episodeInput":
+                    # Persistent-episode commands (surgical_live_loop.EPISODE_COMMANDS): only the episode's mailbox is
+                    # touched, never the engine; the episode applies them on its own thread between ticks.
+                    _keys(args, {"episodeId", "command", "goal", "slot", "revision", "path", "reason"})
+                    episode_id = _string(args.get("episodeId"), "episodeId", maximum=128)
+                    runner = self._episode
+                    accepted = False
+                    if runner is not None and runner.episode_id == episode_id:
+                        payload = {key: value for key, value in args.items() if key not in ("episodeId", "command")}
+                        try:
+                            accepted = runner.post(args.get("command"), **payload)
+                        except ValueError as exc:
+                            raise BridgeError("INVALID_ARGUMENT", str(exc)) from None
+                    self.emit({"id": request_id, "event": "result", "result": {"episodeId": episode_id, "accepted": accepted}})
+                    return
                 if operation == "surgicalLiveDebrief":
                     # The privileged summary of an operator-projected live loop, released once on explicit request
                     # (docs/rl-observation-gap.md); the engine is not touched.
@@ -2168,6 +2185,9 @@ class BridgeRuntime:
                     # Any other request stops the live loop first; it runs on the numerical worker after the loop's
                     # current quantum and the loop's job have finished, so the engine never has two writers.
                     self._live_loop.stop("Superseded by " + operation)
+                if self._episode is not None:
+                    # The same for a persistent episode: it commits what ran and returns before this request runs.
+                    self._episode.stop("Superseded by " + operation)
                 if operation == "cancel":
                     _keys(args, {"requestId"})
                     target_id = _string(args.get("requestId"), "requestId", maximum=128)
@@ -2211,6 +2231,21 @@ class BridgeRuntime:
                                     seq=copied_args.get("seq", 0), real_time=copied_args.get("realTime", True) is not False,
                                     script=copied_args.get("script"),
                                     display_interval=copied_args.get("displayIntervalSeconds", 0.2))
+                if operation == "surgicalEpisode":
+                    from .surgical_live_loop import EpisodeRunner
+                    _keys(copied_args, {"caseHash", "expectedStateId", "expectedEpisodeId", "practiceHistory", "realTime",
+                                        "maxWallSeconds", "stateStream"})
+                    if "stateStream" in copied_args and (copied_args["stateStream"] is not True or self.stream is None):
+                        raise BridgeError("INVALID_ARGUMENT", "The binary state stream is unavailable")
+                    if copied_args.get("practiceHistory") != "selected" or not isinstance(copied_args.get("expectedEpisodeId"), str):
+                        raise BridgeError("INVALID_ARGUMENT", "A persistent episode runs on an indexed practice episode")
+                    if "realTime" in copied_args and type(copied_args["realTime"]) is not bool:
+                        raise BridgeError("INVALID_ARGUMENT", "realTime must be a boolean")
+                    try:
+                        episode_runner = EpisodeRunner(request_id, real_time=copied_args.get("realTime", True),
+                                                       max_wall_seconds=copied_args.get("maxWallSeconds", 3600.))
+                    except ValueError as exc:
+                        raise BridgeError("INVALID_ARGUMENT", str(exc)) from None
                 self._requests[request_id] = request
                 if replay_admission:
                     # Replay admission: timeoutMs is a stall window renewed by progress.
@@ -2221,7 +2256,11 @@ class BridgeRuntime:
                 self.emit({"id": request_id, "event": "started"})
                 if request.rehearsal_timing is not None:
                     request.rehearsal_timing.queued_ns = time.monotonic_ns()
-                if operation == "surgicalLiveLoop":
+                if operation == "surgicalEpisode":
+                    from .surgical_live_loop import runtime_episode_job
+                    self._episode = episode_runner
+                    self._executor.submit(runtime_episode_job, self, episode_runner, copied_args, request)
+                elif operation == "surgicalLiveLoop":
                     self._live_loop = loop
                     self._executor.submit(self._work_live, loop, copied_args, request)
                 else:
@@ -2234,6 +2273,9 @@ class BridgeRuntime:
         loop = self._live_loop
         if loop is not None and loop.loop_id == request.request_id:
             loop.stop("Time budget reached")
+        episode = self._episode
+        if episode is not None and episode.episode_id == request.request_id:
+            episode.stop("Time budget reached")
         if request.cancel():
             self._terminal(request, "error", error={"code": "TIMEOUT", "message": "Operation exceeded its declared time budget"})
 
@@ -2354,6 +2396,9 @@ class BridgeRuntime:
     def close(self) -> None:
         with self._lock:
             self._closed = True
+            if self._episode is not None:
+                # A persistent episode only ends on a stop: it commits what ran before the worker shuts down.
+                self._episode.stop("Bridge closing")
             for request in self._requests.values():
                 if request.cancel():
                     self._terminal(request, "cancelled")

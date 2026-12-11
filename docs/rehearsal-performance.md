@@ -3351,6 +3351,270 @@ carving on the motion clock and 7.4 ms the world tick; the stationary instrument
 0.02 ms at the median and 87 ms at p95, on the ticks where the other hand moves. Idle ticks cost 12.6 ms and never
 rest on this state. The real-time gate and the warm reopen under 10 s are not met on the real head.
 
+#### The episode through the sidecar: message contract, stable pial rows and measurements (December 11)
+
+Status (December 11): implemented and tested through the real sidecar process; the renderer does not use it yet. Code:
+`desktop_bridge.py` (routing: `surgicalEpisode`, `episodeInput`, stop on any other numerical request, timeout and
+close hooks), `surgical_live_loop.py` (EpisodeRunner, FieldPublisher, PialBand, moved_pairs, EpisodeConsumer,
+episode_field_payload, runtime_episode_job), `surgical_bridge.py` (episode_admit, episode_commit),
+`surgical_episode_loop.py` (on_commit, due, rebase, CATCH_UP_POLICY). Tests: `tests/test_surgical_episode_bridge.py`
+(the sidecar subprocess test is
+`test_the_real_sidecar_runs_an_episode_from_its_protocol_and_any_other_request_stops_it_first`).
+
+##### Message contract (sidecar.cjs, IPC, controls)
+
+Transport: the JSON-lines protocol on the sidecar's stdin/stdout (unchanged), plus the binary state stream on the
+inherited pipe named by `--stream-fd` (Electron passes fd 3). Every JSON request is
+`{"id": string, "op": string, "args": object, "timeoutMs": int}`.
+
+###### Operations
+
+| op | args | response | notes |
+| --- | --- | --- | --- |
+| `surgicalEpisode` | `caseHash`, `expectedEpisodeId` (the selected practice episode's branch id), `expectedStateId` (the last state id the bridge returned), `practiceHistory: "selected"` (required), `realTime` (bool, default true), `maxWallSeconds` (≤ 3600, default 3600), `stateStream: true` (send frames on the pipe; refused if the sidecar has no stream fd) | `{"event":"live","live":{...}}` events while it runs, then one terminal `result` (the summary below) or `error` | The episode id is this request's `id`. `timeoutMs` may be up to 3 600 000, as for `surgicalLiveLoop`. Runs on the numerical worker as the single writer. Refusals (terminal `error.code`): `EPISODE_LOOP_REQUIRES_STEPPING_REVISION_3` (a revision-2 episode keeps the gesture loops), `SURGICAL_STATE_STALE`, `EPISODE_STALE`, `EPISODE_UNAVAILABLE`, `INVALID_ARGUMENT`. |
+| `episodeInput` | `episodeId` (the `surgicalEpisode` request id), `command`, then that command's keys: `goal`, `slot`, `revision`, `path`, `reason` | immediate `result {"episodeId", "accepted": bool}` | Mailbox only: never waits for the worker and never touches the engine. `accepted: false` when no episode with that id is running or it is already stopping. An invalid command or goal is `error INVALID_ARGUMENT` (message `EPISODE_INVALID: ...` or the goal validator's code). |
+| any other request (`surgicalRehearsal`, `saveCase`, `loadCase`, `ping`, ...; only `liveInput`, `episodeInput` and `surgicalLiveDebrief` are exempt, as for the live loop) | - | as before | Stops a running episode first: the episode commits what ran and sends its terminal `result` before this request runs. `cancel` with the episode's id also stops it (as a live loop). The request's timeout and the sidecar's close stop it the same way. |
+
+###### Commands (`episodeInput.command`)
+
+| command | keys | effect |
+| --- | --- | --- |
+| `setGoal` | `goal` | replaces that slot's goal (goal kinds under "What it is" above). A goal change is a commit boundary. |
+| `cancelGoal` | `slot` (`left`/`right`) | ends that slot's goal (status `cancelled`). |
+| `episodeAck` | `revision` (int) | the newest FIELD message the renderer has APPLIED (its tick revision): the base of later records. |
+| `saveEpisode` | `path` | commit at a boundary, write the package with `saveCase` (the existing path), continue; real-time pacing is re-anchored after the save (the pause is not owed). |
+| `stopEpisode` | `reason` (optional) | commit what ran and end (leave). |
+
+###### JSON events (`{"id": episodeId, "event": "live", "live": {...}}`, schema `resectionlab.episode-stream.v1`)
+
+| `live.kind` | fields |
+| --- | --- |
+| `started` | `rateHz`, `catchUp` (the declared policy), `realTime`, `stateId`, `position`, `fieldRecords` (`resectionlab.field-records.v1`), `fieldIntervalsSeconds` (`{"sourcePialBoundaryV1": s}`; 0 means every tick), `pialRows` (`band` or `sparse-packet`), `movedPublished` |
+| `goal` | `revision`, `slot`, `goal` (kind; `exchange` for an instrument exchange), `status` (`done`, `partial`, `cancelled`, `replaced`, `refused`, `withdrawn`), `outcomeClass` (operator-observable: `accepted`, `contact-stop`, `contact-limit`, `cutting-dwell`, `refused-tool`, `refused-workspace`, `refused-guard`, `engine-limit`, `refused-other`; null for cancelled or replaced), `reasonCode` and `reason` (developer only: an operator display shows `outcomeClass`, never the reason, which can name the material met) |
+| `commit` | `revision`, `stateId` (canonical), `operation` (`quanta`, `advance` or a step), `status`, `position` |
+| `rate` | every wall second: `ticksPerSecond`, `simulatedOverWall`, `behindTicks`, `tickMs` and `publishMs` (`p50`, `p95`, `max`), `bytesPerSecond`, `rateHz` |
+| `saved` | `revision`, `stateId`, `position`, `ms`, `verifiedCachePublication` (`{published, entry, positions}` or the reason it was not published) |
+| `failed` | `code`, `message`, `lastCommittedStateId`, `lastCommittedPosition`, `uncommittedTicksLost`, `revision` |
+
+Terminal `result` (summary): `status` (`stopped` or `failed`), `reason`, `ticks`, `ticksPerSecond`, `simulatedOverWall`,
+`behindTicksMax`, `behindTicksEnd`, `overruns`, `tickMs`, `publishMs`, `commitInstallMs`, `poses`, `poseBytes`,
+`fieldMessages`, `fieldBytes`, `bytesPerSecond`, `commits`, `saves`, `goalEnds`, `stateId`, `position`,
+`startPosition`, `catchUp`, `rateHz`, `wallSeconds`, `pausedSeconds`, `simulatedSeconds`, and `failure` when failed.
+After the terminal message the renderer must take `stateId`/`position` as the episode's committed endpoint (the
+next ordinary request names that state id).
+
+###### Binary frames on the stream fd (little-endian, `resectionlab.state-stream.v1`)
+
+Frame header, 32 bytes then the loop id padded to 8 (`'<4sHHIIIHHQ'`):
+
+| offset | type | field |
+| --- | --- | --- |
+| 0 | 4 bytes | magic `RLS1` |
+| 4 | u16 | kind: 1 POSE, 2 FIELD, 3 END |
+| 6 | u16 | header bytes (32 + loop id + padding) |
+| 8 | u32 | payload bytes (≤ 64 MiB) |
+| 12 | u32 | seq: the tick revision (consecutive integers from 1) |
+| 16 | u32 | quantum: the tick revision |
+| 20 | u16 | loop id bytes (the episode id, UTF-8, ≤ 128) |
+| 22 | u16 | 0 |
+| 24 | u64 | input seq: the last mailbox command applied before this tick |
+
+POSE payload, every tick: 88 bytes (`'<dddddIBBBB32sII'`) then 112 bytes per slot (`'<16s32sdddddddB7x'`, slots in
+name order):
+
+| offset | type | field |
+| --- | --- | --- |
+| 0 | f64 | simulated seconds since the episode started |
+| 8 | f64 | engine elapsed seconds |
+| 16 | f64 | lag seconds (ticks behind / rate) |
+| 24, 32 | f64 | 0 (epoch fields of the gesture loop) |
+| 40 | u32 | world ticks of the engine |
+| 44 | u8 | status (0 accepted) |
+| 45 | u8 | operation (255: none) |
+| 46 | u8 | outcome class (0 accepted) |
+| 47 | u8 | slot count |
+| 48 | 32 bytes | canonical state id (sha256 digest) on the first tick after a commit; zero otherwise |
+| 80 | u32 | flags: 4 BEHIND (the loop owes ticks), 8 CONTACT |
+| 84 | u32 | 0 |
+| slot + 0 | 16 bytes | slot name |
+| slot + 16 | 32 bytes | instrument |
+| slot + 48 | 7 × f64 | accepted position xyz (mm, RAS+) and quaternion xyzw, bit-exact to the engine |
+| slot + 104 | u8 | bits: 1 active, 2 inserted, 4 grip, 8 holding |
+
+FIELD payload, on a tick where a published field changed (and again every 20 ticks (`FIELD_RESEND_TICKS`) while the acknowledged base
+predates the newest change): 64 bytes (`'<IIII32sHHId'`) then the token and base token (ASCII, together padded to
+8), then sections (`'<HHIQ'`: code, dtype, element count, padded body bytes):
+
+| offset | type | field |
+| --- | --- | --- |
+| 0 | u32 | seq = the tick revision |
+| 4 | u32 | section count |
+| 8, 12 | u32 | 0 |
+| 16 | 32 bytes | 0 (state ids travel in POSE and commit events) |
+| 48 | u16 | token bytes: the revision as decimal text |
+| 50 | u16 | base token bytes: the ACKNOWLEDGED revision the records edit, as decimal text (0: none) |
+| 52 | u32 | 0 |
+| 56 | f64 | 0 |
+
+Sections: one `REPLY_JSON` (code 1, `{"schema", "revision", "base", "fieldRevisions"}`) and one `RECORD` section
+(code 32) per changed field. Record header, 32 bytes (`'<HBBIIIIII4x'`): field u16, op u8 (0 FULL, 1 RANGES,
+2 KEYED, 3 ABSENT), dtype u8, width u32, rows u32 (after apply), revision u32, base u32 (the field revision it
+edits; 0 for FULL), count u32, deleted u32; then FULL rows×width elements; RANGES count (start u32, count u32)
+pairs then those rows; KEYED count keys i32 (padded), count rows, deleted keys i32 (padded).
+
+| field id | field | kind, dtype, width | rows |
+| --- | --- | --- | --- |
+| 1 | pial positions | dense, u32, 4 | `pialRows: band`: one row per band vertex (vertex id, f32 voxel x, y, z bits), stable order for the episode; vertices first moved outside the band are appended. Write each row's position into the source pial mesh by vertex id. `sparse-packet` (reference path): the moved vertices only. |
+| 2 | removed cells | keyed, i32, 0 | removed working-grid cells (a key set) |
+| 3 | moved | dense, i32, 2 | the view's `moved` pairs (from cell, to cell), every tick |
+| 4 | deformation | keyed, f64, 3 | displayed local deformation per cell (mm) |
+| 5 | fluid | keyed, f64, 1 | fluid per cell |
+
+Final FIELD frame (flush at stop): after the last tick of a stopped episode, the interval fields (pial rows, moved)
+are sampled from the committed endpoint and, if the acknowledged base lacks anything (a change not yet sent, or sent
+and not yet acknowledged), one more cumulative FIELD frame is sent with seq = last tick + 1 and the FINAL flag (bit 2
+of the FIELD header's flags word at offset 8). Apply it like any other; no POSE carries that seq. After a failure no
+flush is sent (the loop's engine may hold an uncommitted tick); reopen to redraw.
+
+END payload: empty; sent once, after the final FIELD frame if there is one (its seq is then that frame's seq),
+otherwise after the last tick.
+
+###### What the renderer needs, and where it is
+
+| need | where in the stream | status |
+| --- | --- | --- |
+| instrument change in a hand | POSE slot `instrument` every tick; `goal` event `exchange` with its status | published |
+| hand pose, insertion | POSE slot position and quaternion (accepted, bit-exact), bit 2 inserted | published |
+| activation | POSE slot bit 1 (active); `goal` events `activate` / `deactivate` | published |
+| retained hold and release | POSE slot bits 4 (grip) and 8 (holding); `goal` events `hold` / `release`; the held tissue's displacement in `moved` (field 3) | published (moved at the derived interval) |
+| refusals and contact stops | `goal` event `status` refused / partial with `outcomeClass` | published |
+| removed tissue | field 2 every tick it changes | published |
+| fluid per cell | field 5 every tick it changes | published |
+| deformation as displayed | field 4 every tick it changes | published |
+| pial surface | field 1, stable band rows, at the derived interval (0.25 s) and in the final frame | published |
+| fragment state | detached fragments' cell displacement in `moved`; fragment identity, count and holder are not in the stream | not yet |
+| cavity wall of removal field 2 (partial-cell rows, material boundary surface) | not in the stream | not yet |
+| bleeding (sources, rates, vessel lumen breaches) | not in the stream | not yet |
+| fluid bodies and pools (hydrostatic levels, display pools) | not in the stream (only fluid per cell) | not yet |
+| thermal field, cuts and cut edges, dura flap state, operator observation | not in the stream | not yet |
+
+not yet means the runner does not build these during an episode: today they come only from a full view, which the
+episode never builds (a full view is built at open, and by an ordinary request, which stops the episode). The next
+unit adds them as incremental view fields published at the derived interval from the fields whose state changed
+(the dependency table of `surgical_view_delta`), and an explicit `episodeInput requestView`.
+
+###### Acknowledgement rule and a renderer that falls behind
+
+1. POSE frames are never acknowledged or throttled. Draw only the newest POSE received before each display frame;
+   skip the others. Hand poses are the engine's accepted poses. The stream never interpolates, and the default drawing is the published pose; a renderer may interpolate between two published poses only as a labelled display option, off by default, and never extrapolates.
+2. FIELD frames: every record is cumulative against the base the header's base token names (a revision the renderer
+   acknowledged), never against the previous message. Keep the buffers of each base you acknowledged until a message
+   names a newer one. When several FIELD frames are waiting, apply ONLY the newest to the buffers of its base and
+   drop the older ones (a message older than the one applied is ignored).
+3. After applying a FIELD message, send `episodeInput {episodeId, command: "episodeAck", revision: <its seq>}`. Until
+   it arrives the sidecar keeps resending cumulative records every 20 ticks, so a lost or skipped message converges.
+4. A message naming a base you never acknowledged is a protocol error (`EPISODE_STREAM_BASE` in the reference
+   consumer): stop the episode and reopen.
+5. The BEHIND flag and `rate.behindTicks` say the engine owes ticks (it never skips or rescales time). Show it; do not
+   speed playback.
+
+Reference consumer: `surgical_live_loop.EpisodeConsumer` (and the sidecar subprocess test).
+
+###### Patch centre on practice playback frames
+
+A `surgicalRehearsal seekFrame` reply of a practice episode on a host-rehearsal scene carries `patchCentre`
+(`surgical_patch_centre.publication` of the displayed engine; step, inspect and episode replies do not carry it):
+
+| key | value |
+| --- | --- |
+| `status` | `declared-by-rule`, or `UNKNOWN` (no cortical-contact landmark and no dura flap with brain under it on the entry axis) |
+| `centreRasMm` | `[x, y, z]` (mm, RAS+) or null when UNKNOWN |
+| `source` | `centre of the exposed field (cortex under the dural opening)` (the bridge passes no landmarks), or null |
+| `reason` | only when UNKNOWN |
+| `staticLattice` | `needed` (a Hex8 revision-4 declaration must carry `staticLatticeRevision: 1`: a legacy lattice at rest that no resting revision-3 patch owns) or `not-needed` |
+
+The desktop shows these and uses them for a tissue declaration instead of recomputing them; it never substitutes a
+tool pose for an UNKNOWN centre.
+
+##### Pial publication: stable rows (PialBand)
+
+The pial positions are a record with stable rows: the band's vertices by id in a fixed order for the episode, exact
+float32 voxel positions (the view's values; rest positions for vertices that did not move). A change in which
+vertices moved is a RANGES diff of the rows whose position changed; FULL only when most rows changed (or on the
+first record). `RESECTIONLAB_REFERENCE_PATHS=episode-pial-sparse` keeps the sparse packet rows. Cadence: see the
+measurements; the declared interval is in `started.fieldIntervalsSeconds`.
+
+`moved` is published per tick (field 3), built from the same three sources as the view (`moved_pairs`, equal to
+`engine.view()['moved']`).
+
+##### Warm reopen of an episode save
+
+When the episode starts on an engine followed by a live verified-cache capture (a verified open with a cache root,
+as the packaged sidecar has), each commit installs the committed state with that capture, which records the new
+state (`episode_commit`). `saveEpisode` then publishes the saved checkpoint as a signed entry through the existing
+`publish_saved_checkpoint` (provenance `canonical-replay-then-live-canonical-steps`, `replayVerifiedThrough` = the
+replayed prefix). Reopening the package is one authenticated read; replay verification stays the cold path and is
+unchanged. An episode started from `resumeSavedState` (not replay-verified) or in a development sidecar without
+`surgical_cache_root` has no capture: its save is not sealed and reopening it replays.
+
+##### Real-time accounting and catch-up policy (declared)
+
+`CATCH_UP_POLICY = {name: 'run-owed-ticks', sleepWhileBehind: false, skipPhysics: false, rescaleDt: false,
+rebasedPauses: ['save']}`: a tick starts no earlier than its simulated time on the wall clock; an overrun is never
+shortened, skipped or rescaled; owed ticks run back to back until on time; a save re-anchors pacing.
+
+##### Commits, save, leave, reopen, crash
+
+Ticks run on the episode's own engine. At each boundary (goal set, ended or cancelled; quanta/idle switch; 30 s;
+save; stop) the ticks are recorded as one action and a detached fork is installed in the bridge (record row,
+deferred archive commit, sole-writer id). A failure inside a tick ends the loop with `failed` and leaves the last
+committed state installed.
+
+##### Measurements (December 11, headless, HEAD exports plus this unit's files, real time at 40 Hz, both hands)
+
+| | CTRL_1277 (P0: resumed, withdrawn, set up, revision 3) | CTRL_1686 (stand-off, withdrawn, revision 2 to 3) |
+| --- | --- | --- |
+| verified open before the episode (cold, captured) | 192.7 s (position 282) | 208.9 s (position 273); upgrade 1.7 s to 275 |
+| ticks, ticks per second, simulated over wall | 2416, 29.9, 0.75 | 2413, 17.4, 0.43 |
+| tick p50 / p95 / max | 13.6 / 102.9 / 815 ms | 23.9 / 161.6 / 939 ms |
+| publication p50 / p95 / max | 0.03 / 0.52 / 222 ms | 0.11 / 0.24 / 52 ms |
+| commit install p50 / p95 (with live capture) | 7.4 / 91 ms | 14.5 / 121 ms |
+| behind max / at end (ticks) | 808 / 0 | 2787 / 349 |
+| bytes per second (average) | 353 KB/s | 195 KB/s |
+| FIELD messages | 40 | 6 |
+| save (pause), sealed | 3.2 s at 311, published | 3.6 s at 303, published |
+| warm reopen (loadCase + inspect), exact hit | 10.5 s (1.6 + 8.9) | 6.4 s (1.8 + 4.6) |
+| cold reopen of the same package | 227.8 s, same endpoint id, same 311 recorded ids as the sealed entry | not run |
+| consumer equals endpoint, moved equals view | yes, yes (23 251 rows) | yes, yes (21 786 rows) |
+
+The pial FULL records (3.9 MB on CTRL_1277, 5.1 MB on CTRL_1686) come every 10 s of simulated time: each is a
+brain-shift settling step (`brainShiftV1` level), which moves 229 228 of 242 829 band vertices (318 112 on
+CTRL_1686); in between, the cut-boundary transport is a RANGES diff of 400 to 1140 rows (6 to 18 KB).
+
+##### What still runs per tick and per commit on the episode path (CTRL_1277 late state, cProfile of the worker, 2413 ticks)
+
+No full view is built during an episode: there are no calls to `engine.view`, the material-boundary view, the pial
+view or `view_delta` between open and stop. A full view is built at open, and on any other request, which stops the
+episode first. Below are the costs per tick in profiled milliseconds (the profiler inflates them):
+
+| work | where | cost | removable how |
+| --- | --- | --- | --- |
+| scene metadata proof: `marshal.dumps` of the scene metadata, once per tick (`metadata_scope` / `_reprove`) | `surgical_scene.py` | 5.2 ms/tick | the scene is immutable within an episode; prove it at commit or checkpoint only |
+| transactional state copy `_transition_clone` → `_copy_engine_data` (deepcopy, 1872 calls/tick) | `surgical_engine.py` revision 3 | 1.3 ms/tick | journaled rollback (`surgical_rollback_journal`) instead of a per-tick clone |
+| lattice map in Python (`lattice_map_reference`, `transport_rows_reference`): the native kernel declines a split `CutBoundaryTransport` | `surgical_material_boundary.py` | 8.6 + 5.4 ms/tick | native kernel for the split transport |
+| operative substep in Python (`_physical_substep_reference` through `operative_python_substep`) | engine / `native_backend.py` | 4.4 ms/tick | stage ownership transfer (ruling 3) |
+| pial band rows (at the 0.25 s interval) | `surgical_live_loop.py` | 2.4 ms/tick average (24 ms per sample) | incremental from the cut journal |
+| `state_id` | per commit only (46 calls) | 2.9 ms each | checkpoints only (next unit) |
+| verified-cache capture: JSON plus gzip plus sha256 of every state field (`after_step`), packaged sidecar only | `surgical_verified_cache.py` | about 80 ms per commit at p95 (commit install 91 vs 2.5 ms) | encode only the fields that changed |
+
+Native coverage of the worker's own time (tottime): 4.0 % inside the `resectionlab` native extensions, 15.2 % in
+NumPy C, 19.8 % in other C (12.5 % of it is `marshal.dumps`), and 61 % in Python. The native crossings per tick are:
+`canonical_json_digest` 59, `bindings_unchanged` 34, `function_identities` 9.7, `capsule_chunk` 2.9 and
+`copy_engine_graph` 1.8.
+
+Memory: RSS fell from 1.43 GB after the open to 0.82 GB at the end of the run. From the first quarter of the run
+to its end, RSS changed by −289 MB over 2001 ticks, so the run shows no growth.
+
 #### Replay scope: one id per committed state, metrics on request, one scene proof per action (December 11)
 
 `surgical_engine.replaying()` is the scope of a replay of recorded actions. It combines three id-preserving

@@ -8,6 +8,7 @@ import threading
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from resectionlab import surgical_state_stream as stream
@@ -44,8 +45,10 @@ def thermal(tmp_path, monkeypatch):
     save_case(case, parent, artifacts={'surgical_toolbox': record})
     sessions = []
 
-    def open_session(name, path=parent):
+    def open_session(name, path=parent, cache=None):
         session = BridgeSession(tmp_path / name)
+        if cache is not None:
+            session.surgical_cache_root = cache      # what a packaged sidecar sets: verified opens keep a live capture
         identity = request(session, 'loadCase', path=str(path))['caseHash']
         sessions.append(session)
         return session, identity
@@ -227,6 +230,49 @@ def test_a_save_mid_episode_commits_and_a_reopened_package_continues_the_same_ep
     assert engine.state_id == continued['stateId'] and len(engine.actions) == continued['position']
 
 
+def test_the_save_of_an_episode_on_a_captured_engine_reopens_warm_with_the_cold_replays_ids(thermal, tmp_path):
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session)
+    first = tmp_path / 'first.ressectionlab'
+    request(session, 'saveCase', caseHash=identity, path=str(first))
+    # A canonical replay of the saved episode under a cache root publishes it and keeps a live capture following it.
+    cache = tmp_path / 'cache'
+    captured, identity = open_session('captured', first, cache=cache)
+    opened = request(captured, 'surgicalRehearsal', caseHash=identity, command='inspect', practiceHistory='selected')
+    assert '_verified_writer' in captured.surgical_sessions[identity][1].__dict__
+    runner = EpisodeRunner('episode-warm', real_time=False)
+    saved = tmp_path / 'saved.ressectionlab'
+    runner.post('setGoal', goal={'kind': 'place', 'slot': 'right', 'pose': {'position': [11., 10., -5.], 'quaternion': Q},
+                                 'parameters': HEAT})
+    thread, events, out = start(runner, captured, identity, opened)
+    wait_for(lambda: runner.loop is not None and len(runner.loop.ended) >= 1)
+    runner.post('setGoal', goal={'kind': 'apply', 'slot': 'right', 'seconds': .5, 'parameters': HEAT})
+    wait_for(lambda: len(runner.loop.ended) >= 2)
+    runner.post('saveEpisode', path=str(saved))
+    wait_for(lambda: any(e['kind'] == 'saved' for e in events))
+    runner.post('stopEpisode')
+    thread.join(30)
+    save = out['summary']['saves'][0]
+    assert save['position'] > opened['position'] and save['verifiedCachePublication']['published'] is True
+    # Warm: one authenticated read of the entry the save sealed (a cold replay would be refused with CACHE_MISS).
+    warm, warm_identity = open_session('warm', saved, cache=cache)
+    warm.surgical_require_warm_open = True
+    began = time.perf_counter()
+    reopened = request(warm, 'surgicalRehearsal', caseHash=warm_identity, command='inspect', practiceHistory='selected')
+    warm_seconds = time.perf_counter() - began
+    report = warm.surgical_open_reports[warm_identity]
+    assert report['hit']['match'] == 'exact' and report['miss'] is None and warm_seconds < 10.
+    # Cold: the same package replayed from its actions under an empty cache gives the same endpoint.
+    cold, cold_identity = open_session('cold', saved, cache=tmp_path / 'empty-cache')
+    replayed = request(cold, 'surgicalRehearsal', caseHash=cold_identity, command='inspect', practiceHistory='selected')
+    assert cold.surgical_open_reports[cold_identity]['hit'] is None
+    for view in (reopened, replayed):
+        assert view['branchId'] == reply['branchId'] and view['position'] == save['position']
+        assert view['view']['stateId'] == save['stateId']
+    assert cold.surgical_sessions[cold_identity][1].history == warm.surgical_sessions[warm_identity][1].history
+
+
 def test_owed_ticks_run_without_sleeping_and_time_is_never_rescaled(thermal):
     open_session, child = thermal
     session, identity = open_session('s')
@@ -262,7 +308,7 @@ def coupon_episode():
 
 def test_field_records_are_cumulative_so_a_consumer_dropping_every_second_message_reaches_the_same_bytes():
     engine = coupon_episode()
-    publisher, consumer = FieldPublisher(), EpisodeConsumer()
+    publisher, consumer = FieldPublisher(pial_interval_s=0.), EpisodeConsumer()   # pial rows on every tick
     sent = []
 
     def publish(revision, engine_, row):
@@ -293,8 +339,8 @@ def test_field_records_are_cumulative_so_a_consumer_dropping_every_second_messag
     # consumer converges whichever messages are lost.
     loop.run(ticks=4 * FIELD_RESEND_TICKS)
     assert publisher.base[0] >= publisher.last_change
-    final = {field: thunk() for field, (_, thunk) in _field_sources(engine).items()}
-    assert len(final[stream.REMOVED_CELLS][0]) > 0
+    final = {field: thunk() for field, (_, thunk) in _field_sources(engine, band=publisher.band).items()}
+    assert len(final[stream.REMOVED_CELLS][0]) > 0 and publisher.pial_rows == 'band'
     held = consumer.buffers
     assert set(held) == {field for field, value in final.items() if value is not None}
     for field, value in final.items():
@@ -308,3 +354,247 @@ def test_field_records_are_cumulative_so_a_consumer_dropping_every_second_messag
     based = next(payload for payload in sent if int(stream.decode_field(payload)[0]['base']) > 0)
     with pytest.raises(ValueError, match='EPISODE_STREAM_BASE'):
         EpisodeConsumer().take(based)
+    # The pial band rows say exactly what the view's sparse packet says over the rest surface.
+    from resectionlab.surgical_pial_boundary import _surface, view as pial_view
+    rest = _surface(engine.scene).ijk.astype('<f4').view('<u4')
+    sparse = stream.typed_value(stream.PIAL_POSITIONS, pial_view(engine))
+    by_view, by_band = rest.copy(), rest.copy()
+    by_view[sparse[:, 0]] = sparse[:, 1:]
+    band = held[stream.PIAL_POSITIONS][1]
+    by_band[band[:, 0]] = band[:, 1:]
+    assert by_band.tobytes() == by_view.tobytes() and len(np.unique(band[:, 0])) == len(band)
+    # moved per tick is exactly the view's.
+    from resectionlab.surgical_live_loop import moved_pairs
+    pairs = moved_pairs(engine)
+    assert (pairs.tolist() if pairs is not None else []) == engine.view()['moved']
+
+
+def test_pial_band_rows_are_stable_so_a_changed_moved_set_is_a_row_diff_of_the_views_exact_positions():
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_surgical_pial_boundary import prepare
+    from resectionlab import surgical_pial_boundary as pial
+    from resectionlab.surgical_live_loop import PialBand
+    engine, _ = prepare()
+    surface = pial._surface(engine.scene)
+    rest = np.ascontiguousarray(surface.ijk, '<f4').view('<u4')
+    band = PialBand(engine)
+    cells = np.flatnonzero(engine.scene.labels.ravel())
+    held, previous, keys, order = None, rest.copy(), [], None
+    # The moved set grows, swaps to other vertices, returns to rest and moves everywhere.
+    for revision, (chosen, dz) in enumerate(((cells[:0], 0.), (cells[:4], .25), (cells[-4:], .25), (cells[:0], 0.),
+                                              (cells, .125), (cells, .125)), 1):
+        engine.state['deformation'] = {str(int(c)): [0., 0., dz] for c in chosen}
+        key, rows = band.rows(engine)
+        keys.append(key)
+        sparse = stream.typed_value(stream.PIAL_POSITIONS, pial.view(engine))
+        expected = rest.copy()
+        expected[sparse[:, 0]] = sparse[:, 1:]
+        got = rest.copy()
+        got[rows[:, 0]] = rows[:, 1:]
+        assert got.tobytes() == expected.tobytes()                     # exact: the view's float32 bits
+        order = rows[:, 0].copy() if order is None else order
+        assert rows[:, 0].tobytes() == order.tobytes()                 # stable rows for the episode
+        rec = stream.record(stream.PIAL_POSITIONS, revision, rows, held)
+        moved_vertices = int(np.any(expected != previous, axis=1).sum())
+        if held is not None and rec['op'] == stream.RANGES:
+            assert int(rec['ranges'][:, 1].sum()) == moved_vertices    # changed rows only
+        elif held is not None:
+            assert moved_vertices * 2 > len(rows)                      # FULL only when most rows changed
+        held, previous = (revision, rows), expected
+
+
+class Sidecar:
+    """The real sidecar entry (``python -m resectionlab.desktop_bridge``) speaking its JSONL protocol, with the
+    binary state stream on an inherited pipe, as Electron main runs it."""
+
+    def __init__(self, tmp_path):
+        import json
+        import os
+        import subprocess
+        self.json = json
+        self.read_fd, write_fd = os.pipe()
+        self.process = subprocess.Popen(
+            [sys.executable, '-u', '-m', 'resectionlab.desktop_bridge', '--transfer-dir', str(tmp_path / 'transfer'),
+             '--stream-fd', str(write_fd)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            pass_fds=(write_fd,))
+        os.close(write_fd)
+        self.messages, self.frames, self.cond, self.seq = [], [], threading.Condition(), 0
+        self.consumer, self.episode = EpisodeConsumer(), None
+        threading.Thread(target=self._read_messages, daemon=True).start()
+        threading.Thread(target=self._read_frames, daemon=True).start()
+
+    def _read_messages(self):
+        for line in self.process.stdout:
+            with self.cond:
+                self.messages.append(self.json.loads(line))
+                self.cond.notify_all()
+
+    def _read_frames(self):
+        import os
+        buffer = b''
+        while chunk := os.read(self.read_fd, 1 << 20):
+            buffer += chunk
+            while len(buffer) >= 32:
+                kind, header, size, seq, *_ = stream.parse_header(buffer)
+                if len(buffer) < header + size:
+                    break
+                payload, buffer = buffer[header:header + size], buffer[header + size:]
+                with self.cond:
+                    self.frames.append((kind, seq, payload))
+                if kind == stream.FIELD and self.episode is not None:
+                    revision = self.consumer.take(payload)
+                    if revision is not None:      # the acknowledgement rule: ack every FIELD message applied
+                        self.send('episodeInput', episodeId=self.episode, command='episodeAck', revision=revision)
+
+    def send(self, op, **args):
+        with self.cond:
+            self.seq += 1
+            request_id = f'r{self.seq}'
+        self.process.stdin.write((self.json.dumps({'id': request_id, 'op': op, 'args': args, 'timeoutMs': 3600000 if op == 'surgicalEpisode' else 300000})
+                                  + '\n').encode())
+        self.process.stdin.flush()
+        return request_id
+
+    def wait(self, request_id, events=('result', 'error', 'cancelled'), seconds=60.):
+        deadline = time.monotonic() + seconds
+        with self.cond:
+            while True:
+                found = next((m for m in self.messages if m.get('id') == request_id and m['event'] in events), None)
+                if found is not None:
+                    return found
+                assert time.monotonic() < deadline, f'no {events} for {request_id}'
+                self.cond.wait(.2)
+
+    def call(self, op, **args):
+        message = self.wait(self.send(op, **args))
+        assert message['event'] == 'result', message
+        return message['result']
+
+    def live(self, request_id):
+        with self.cond:
+            return [m['live'] for m in self.messages if m.get('id') == request_id and m['event'] == 'live']
+
+    def close(self):
+        self.send('shutdown')
+        self.process.stdin.close()
+        self.process.wait(30)
+
+
+def test_the_real_sidecar_runs_an_episode_from_its_protocol_and_any_other_request_stops_it_first(thermal, tmp_path):
+    package = tmp_path / 'parent.ressectionlab'      # written by the thermal fixture
+    sidecar = Sidecar(tmp_path)
+    try:
+        identity = sidecar.call('loadCase', path=str(package))['caseHash']
+        reply = sidecar.call('surgicalRehearsal', caseHash=identity, command='resumeSavedState', practiceHistory='selected',
+                             steppingRevision=3, worldClockHz=40)
+        start = {'caseHash': identity, 'expectedEpisodeId': reply['branchId'], 'expectedStateId': reply['view']['stateId'],
+                 'practiceHistory': 'selected', 'stateStream': True}
+        episode = sidecar.send('surgicalEpisode', **start)
+        sidecar.episode = episode
+        assert sidecar.wait(episode, ('started',))['event'] == 'started'
+        accepted = sidecar.call('episodeInput', episodeId=episode, command='setGoal', goal={
+            'kind': 'place', 'slot': 'right', 'pose': {'position': [11., 10., -5.], 'quaternion': Q}, 'parameters': HEAT})
+        assert accepted == {'episodeId': episode, 'accepted': True}
+        refused = sidecar.wait(sidecar.send('episodeInput', episodeId=episode, command='setGoal', goal={'kind': 'fly'}))
+        assert refused['event'] == 'error' and refused['error']['code'] == 'INVALID_ARGUMENT'
+        assert sidecar.call('episodeInput', episodeId='another', command='cancelGoal', slot='right')['accepted'] is False
+        wait_for(lambda: any(e.get('kind') == 'goal' and e['goal'] == 'place' for e in sidecar.live(episode)))
+        sidecar.call('episodeInput', episodeId=episode, command='setGoal',
+                     goal={'kind': 'apply', 'slot': 'right', 'parameters': HEAT})
+        wait_for(lambda: any(e.get('kind') == 'rate' for e in sidecar.live(episode)))
+        # Any other numerical request stops the episode first: the episode's result precedes the request's.
+        inspect = sidecar.send('surgicalRehearsal', caseHash=identity, command='inspect', practiceHistory='selected')
+        ended = sidecar.wait(episode)
+        inspected = sidecar.wait(inspect)
+        assert ended['event'] == 'result' and inspected['event'] == 'result'
+        order = [m.get('id') for m in sidecar.messages if m.get('event') == 'result']
+        assert order.index(episode) < order.index(inspect)
+        summary = ended['result']
+        assert summary['status'] == 'stopped' and summary['reason'] == 'Superseded by surgicalRehearsal'
+        assert inspected['result']['view']['stateId'] == summary['stateId']
+        assert inspected['result']['position'] == summary['position']
+        wait_for(lambda: any(kind == stream.END for kind, _, _ in sidecar.frames))
+        poses = [seq for kind, seq, _ in sidecar.frames if kind == stream.POSE]
+        assert poses == list(range(1, summary['ticks'] + 1))
+        assert summary['fieldMessages'] == sum(kind == stream.FIELD for kind, _, _ in sidecar.frames)
+        # The stop cancelled the open-ended apply goal and committed what ran.
+        assert any(e.get('kind') == 'goal' and e['goal'] == 'apply' and e['status'] == 'cancelled'
+                   for e in sidecar.live(episode))
+    finally:
+        sidecar.close()
+
+
+def test_a_practice_view_of_a_host_scene_publishes_the_patch_centre_by_rule(tmp_path, monkeypatch):
+    from contextlib import closing
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent))
+    from rehearse_glioma_walkthrough import DesktopEpisode
+    from test_surgical_host_rehearsal import sphere_host
+    from resectionlab import surgical_patch_centre as rule
+    from resectionlab.imaging import save_case
+    from resectionlab.surgical_host_rehearsal import build_host_rehearsal
+    case, scene, marks = build_host_rehearsal(sphere_host(), operative_scenario=True)
+    source = tmp_path / 'source.ressectionlab'
+    record = {'mapping': scene.regions, 'branches': {'main': SurgicalEngine(scene).snapshot()}, 'branchId': 'main',
+              'position': 0, 'parents': {'main': None}, 'timeline': {'main': []}}
+    save_case(case, source, artifacts={'surgical_toolbox': record})
+    with closing(BridgeSession(tmp_path / 'transfers')) as bridge:
+        live = DesktopEpisode(bridge, source, tmp_path, marks, False)
+        stepped = live.dispatch('surgicalRehearsal', command='step', caseHash=live.case_hash, practiceHistory='selected',
+                                expectedStateId=live.last['view']['stateId'], expectedEpisodeId=live.episode,
+                                action={'slot': 'right', 'operation': 'inspect', 'duration': .1})
+        assert stepped['outcome']['status'] == 'accepted' and 'patchCentre' not in stepped    # not on step replies
+        # The practice episode's playback frame (seekFrame) carries the rule's record for the displayed engine.
+        frame = live.dispatch('surgicalRehearsal', command='seekFrame', caseHash=live.case_hash,
+                              practiceHistory='selected', position=0, frameIndex=0,
+                              expectedStateId=stepped['view']['stateId'])
+        published = frame['patchCentre']
+        engine = bridge.surgical_sessions[case.semantic_hash][1]
+        assert published == rule.publication(engine.scene, engine=engine)
+        assert published['status'] in ('declared-by-rule', 'UNKNOWN') and published['staticLattice'] in ('needed', 'not-needed')
+        if published['status'] == 'declared-by-rule':
+            assert published['source'] == rule.EXPOSED_FIELD and len(published['centreRasMm']) == 3
+
+
+def test_the_stop_flushes_what_the_acknowledged_base_lacks_in_a_final_field_frame(thermal, monkeypatch):
+    """An interval field (here a stand-in for moved, keyed on simulated time) changes after its last sample, and the
+    last FIELD messages are never acknowledged: the stop must still leave the consumer with the endpoint's fields."""
+    from resectionlab import surgical_live_loop as live
+    original = live._field_sources
+
+    def sources(engine, *, pial=True, band=None, moved=True):
+        out = original(engine, pial=pial, band=band, moved=moved)
+        if moved:
+            tick = int(round(engine.state['elapsedSeconds'] * 40))
+            out[stream.MOVED_PAIRS] = (tick, lambda: np.asarray([[tick, 0]], '<i4'))
+        return out
+    monkeypatch.setattr(live, '_field_sources', sources)
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session)
+    frames = []
+    runner = EpisodeRunner('episode-flush', real_time=False, pial_interval_s=10.)   # sampled once in this episode
+    runner.post('setGoal', goal={'kind': 'place', 'slot': 'right', 'pose': {'position': [11., 10., -5.], 'quaternion': Q},
+                                 'parameters': HEAT})
+    thread, events, out = start(runner, session, identity, reply, frames=frames)
+    wait_for(lambda: runner.loop is not None and runner.loop.revision >= 30)
+    runner.post('stopEpisode')
+    thread.join(30)
+    summary = out['summary']
+    consumer = EpisodeConsumer()
+    fields = []
+    for kind, data in frames:
+        frame_kind, header, size, seq, *_ = stream.parse_header(data)
+        if frame_kind == stream.FIELD:
+            fields.append((seq, stream.decode_field(data[header:header + size])[0]))
+            consumer.take(data[header:header + size])          # applied, never acknowledged
+    final_seq, final_header = fields[-1]
+    assert final_header['final'] and final_seq == summary['ticks'] + 1 and summary['fieldMessages'] == len(fields)
+    engine = session.surgical_sessions[identity][1]
+    tick = int(round(engine.state['elapsedSeconds'] * 40))
+    assert tick > 0 and consumer.buffers[stream.MOVED_PAIRS][1].tolist() == [[tick, 0]]
+    end_kind, _, _, end_seq, *_ = stream.parse_header(frames[-1][1])
+    assert end_kind == stream.END and end_seq == final_seq
+    # Nothing is owed once the consumer acknowledges the final message: a publisher flush then has nothing to send.
+    runner.publisher.ack(final_seq)
+    assert not runner.publisher.owed()

@@ -1097,28 +1097,119 @@ class LiveLoop:
 # * commit events (JSON) carry the canonical state id, only at commit boundaries.
 #
 # The typed fields published per tick: ``removed`` (monotone, so its length is its change key), ``fluid``,
-# ``deformation`` (as displayed: exposure_geometry.local_deformation), and the registered pial positions sampled at
-# most every PIAL_PUBLISH_INTERVAL_S of simulated time (declared in the started event). ``moved`` is
-# derived inside the full view and is NOT published per tick (the desktop reads it from a view at a commit).
+# ``deformation`` (as displayed: exposure_geometry.local_deformation), and two displayed geometries derived from the
+# deformation, sampled together every PIAL_PUBLISH_INTERVAL_S of simulated time (0: every tick; declared in the
+# started event): ``moved`` (moved_pairs, the view's three sources) and the registered pial positions as the stable
+# rows of a PialBand.
 EPISODE_STREAM = 'resectionlab.episode-stream.v1'
 EPISODE_COMMANDS = ('setGoal', 'cancelGoal', 'episodeAck', 'saveEpisode', 'stopEpisode')
 EPISODE_RATE_WINDOW_S = 1.0
 EPISODE_MAX_WALL_S = 3600.
 # While the consumer's acknowledged base is older than the newest field change and nothing newer was sent for this
 # many ticks, the cumulative records are sent again: a consumer that lost the message with the newest change converges.
-FIELD_RESEND_TICKS = 4
-# The registered pial positions are sampled for publication at most once per this much simulated time: deriving the
-# packet costs about 60 ms on a real head whenever a motion tick invalidates its memo (CTRL_1277, December 11), more
-# than a 25 ms tick. Between samples the consumer holds the last sampled positions; the cadence is declared in the
-# stream (``fieldIntervalsSeconds``) and the content of every sample is exact.
+# Half a second at 40 Hz: at 4 ticks a 3.9 MB FULL pial record (a brain-shift settling step moves most of the band)
+# was sent twice before its acknowledgement could arrive (CTRL_1277, December 11).
+FIELD_RESEND_TICKS = 20
+# The registered pial positions (and moved) are sampled for publication at most once per this much simulated time:
+# on a real head the pial projection costs about 50 ms (p95) on a quantum tick whose motion invalidates its memo
+# (the cut-boundary single transport), the band rows 58 ms with it, and moved 11 ms (CTRL_1277, December 11), against
+# a 25 ms tick. Between samples the consumer holds the last sampled rows; the cadence is declared in the stream
+# (``fieldIntervalsSeconds``) and the content of every sample is exact.
 PIAL_PUBLISH_INTERVAL_S = 0.25
 _FIELD_RING = 64
 
 
-def _field_sources(engine, *, pial=True):
+class PialBand:
+    """The registered pial positions of one episode as STABLE ROWS: one row (u32 vertex id, f32 voxel xyz bits) per
+    vertex of the band, in a fixed order for the episode, so that a change in which vertices moved is a row diff.
+
+    The band starts as every vertex the projection can move (``PialSurface.motion_vertices``, ascending); a vertex
+    moved outside it (the cut-boundary single transport of removal field revision 2 moves rest vertices of its
+    patch) is appended at the end and keeps its row for the rest of the episode. A row holds the vertex's exact
+    current voxel position: the view's float32 position when it moved, its rest float32 position otherwise, so the
+    rows say exactly what the sparse packet says (positions by vertex over the rest surface). Same dense U32 width-4
+    layout as ``state_stream.PIAL_POSITIONS``. ``RESECTIONLAB_REFERENCE_PATHS=episode-pial-sparse`` publishes the
+    view's sparse packet rows instead (a change in the moved set is then a FULL record).
+    """
+
+    def __init__(self, engine):
+        from . import surgical_pial_boundary as pial
+        self.surface = pial._surface(engine.scene)
+        vertices = np.asarray(self.surface.motion_vertices, np.int64)
+        self.rest = self._rest_rows(vertices)
+        self._lookup(vertices)
+        self.projection, self.key, self.buffer = None, 0, None
+
+    def _rest_rows(self, vertices):
+        rows = np.empty((len(vertices), 4), '<u4')
+        rows[:, 0] = vertices
+        rows[:, 1:] = np.ascontiguousarray(self.surface.ijk[vertices], '<f4').view('<u4')
+        return rows
+
+    def _lookup(self, vertices):
+        self.vertices = vertices
+        self._order = np.argsort(vertices, kind='stable')
+        self._sorted = vertices[self._order]
+
+    def _rows_of(self, changed):
+        at = np.searchsorted(self._sorted, changed).clip(0, max(len(self._sorted) - 1, 0))
+        found = self._sorted[at] == changed if len(self._sorted) else np.zeros(len(changed), bool)
+        if not found.all():
+            extra = np.unique(changed[~found])
+            self.rest = np.concatenate((self.rest, self._rest_rows(extra)))
+            self._lookup(np.concatenate((self.vertices, extra)))
+            return self._rows_of(changed)
+        return self._order[at]
+
+    def rows(self, engine):
+        """``(change key, rows)``: the key changes only when the engine's projection object changed."""
+        from . import surgical_pial_boundary as pial
+        projection = pial._motion_result(engine, self.surface)
+        if projection is self.projection:
+            return self.key, self.buffer
+        if isinstance(projection, pial._PackedMotion):
+            voxels, changed = projection.ijk, projection.vertices
+        else:
+            _, ijk, changed, _ = projection
+            voxels = ijk[changed]
+        changed = np.asarray(changed, np.int64)
+        rows = self._rows_of(changed)
+        buffer = self.rest.copy()
+        buffer[rows, 1:] = np.ascontiguousarray(voxels, '<f4').view('<u4')
+        self.projection, self.key, self.buffer = projection, self.key + 1, buffer
+        return self.key, buffer
+
+
+def moved_pairs(engine):
+    """The view's ``moved`` (SurgicalEngine.view, the same three sources in the same order) as (n, 2) int32 rows,
+    or None when it is empty. Built from engine.state on the loop thread; equal to ``engine.view()['moved']``."""
+    from . import surgical_state_stream as stream
+    state, scene = engine.state, engine.scene
+    moved = []
+    removed = None
+    for hold in [*state['holds'].values(), *state.get('detachedFragments', [])]:
+        if not any(hold['offset']):
+            continue
+        removed = set(state['removed']) if removed is None else removed
+        for i in hold['cells']:
+            if i in removed:
+                continue
+            target = np.asarray(np.unravel_index(i, scene.shape)) + hold['offset']
+            moved.append([i, int(np.ravel_multi_index(target, scene.shape))])
+    if 'deformation' in state:
+        from .surgical_physics_v2 import raster
+        moved.extend(raster(engine, brain_shift=False))
+    if engine._operative:
+        from . import surgical_operative_exposure as exposure
+        moved.extend([int(a), int(b)] for a, b in exposure.moved(engine))
+    return stream.typed_value(stream.MOVED_PAIRS, moved) if moved else None
+
+
+def _field_sources(engine, *, pial=True, band=None, moved=True):
     """``{field id: (change key, thunk -> typed buffer or None)}`` of the typed fields present in ``engine.state``.
 
-    ``pial`` False leaves the pial positions out of this sample (``PIAL_PUBLISH_INTERVAL_S``)."""
+    ``pial`` False leaves the pial positions out of this sample (``pial_interval_s``); ``band`` (a PialBand) gives
+    them as stable rows, else they are the view's sparse packet rows. ``moved`` False leaves ``moved`` out."""
     from . import surgical_state_stream as stream
     state = engine.state
     out = {}
@@ -1133,10 +1224,22 @@ def _field_sources(engine, *, pial=True):
         field = local_deformation(engine)
         if field:
             out[stream.DEFORMATION_ROWS] = (field, lambda: stream.typed_value(stream.DEFORMATION_ROWS, field))
+    if moved:
+        # The view's sources of moved (surgical_view_delta.DEPENDS['moved']): equal sources give equal rows, so an
+        # unchanged sample costs one comparison, not a raster. Transitions copy state containers and never edit a
+        # committed one, so the held key's objects stay as they were.
+        key = (len(state['removed']), state['holds'], state.get('detachedFragments'), state.get('deformation'),
+               state.get('operativeExposureV1'))
+        out[stream.MOVED_PAIRS] = (key, lambda: moved_pairs(engine))
     if pial and stream.PIAL in state:
-        from .surgical_pial_boundary import view as pial_view
-        packet = pial_view(engine)
-        out[stream.PIAL_POSITIONS] = (packet.get(stream.PIAL_FIELD), lambda: stream.typed_value(stream.PIAL_POSITIONS, packet))
+        if band is not None:
+            key, rows = band.rows(engine)
+            out[stream.PIAL_POSITIONS] = (('band', key), lambda: rows)
+        else:
+            from .surgical_pial_boundary import view as pial_view
+            packet = pial_view(engine)
+            out[stream.PIAL_POSITIONS] = (packet.get(stream.PIAL_FIELD),
+                                          lambda: stream.typed_value(stream.PIAL_POSITIONS, packet))
     return out
 
 
@@ -1150,24 +1253,40 @@ def _same_key(a, b):
 class FieldPublisher:
     """Per-tick field records against the consumer's acknowledged base (see the episode section above)."""
 
-    def __init__(self):
+    def __init__(self, *, pial_interval_s=None, moved=True):
         self.current = {}        # field -> (revision, buffer, change key)
         self.sent = {}           # tick revision -> {field: (revision, buffer)} as of that FIELD message
         self.base = (0, {})      # (acknowledged tick revision, {field: (revision, buffer)})
         self.last_change = 0
         self.last_sent = 0
+        self.pial_interval_s = PIAL_PUBLISH_INTERVAL_S if pial_interval_s is None else float(pial_interval_s)
+        self.moved = bool(moved)
+        self.band = None
+        self.pial_rows = 'sparse-packet' if reference_paths.use_reference('episode-pial-sparse') else 'band'
         self._pial_bucket = None
 
-    def sample(self, engine, revision):
-        """Update the current buffers from ``engine``; returns the fields that changed at ``revision``."""
+    def sample(self, engine, revision, *, force=False):
+        """Update the current buffers from ``engine``; returns the fields that changed at ``revision``. ``force``
+        samples the interval fields (pial positions, moved) whatever the interval (the flush at stop)."""
         from . import surgical_state_stream as stream
         changed = []
-        bucket = math.floor(float(engine.state.get('elapsedSeconds') or 0.) / PIAL_PUBLISH_INTERVAL_S + 1e-9)
-        pial = bucket != self._pial_bucket
-        self._pial_bucket = bucket
-        sources = _field_sources(engine, pial=pial)
-        if not pial and stream.PIAL_POSITIONS in self.current and stream.PIAL in engine.state:
-            sources[stream.PIAL_POSITIONS] = (self.current[stream.PIAL_POSITIONS][2], None)   # held until the next sample
+        if force:
+            pial = True
+        elif self.pial_interval_s > 0:
+            bucket = math.floor(float(engine.state.get('elapsedSeconds') or 0.) / self.pial_interval_s + 1e-9)
+            pial = bucket != self._pial_bucket
+            self._pial_bucket = bucket
+        else:
+            pial = True
+        if pial and self.band is None and self.pial_rows == 'band' and stream.PIAL in engine.state:
+            self.band = PialBand(engine)
+        # moved is sampled with the pial positions: both are displayed geometry derived from the deformation, and
+        # its raster costs about 11 ms on a real head (CTRL_1277, December 11), half a tick.
+        sources = _field_sources(engine, pial=pial, band=self.band, moved=self.moved and pial)
+        for field, present in ((stream.PIAL_POSITIONS, stream.PIAL in engine.state),
+                               (stream.MOVED_PAIRS, self.moved)):
+            if not pial and present and field in self.current:
+                sources[field] = (self.current[field][2], None)   # held until the next sample
         for field, (key, thunk) in sources.items():
             held = self.current.get(field)
             if held is not None and _same_key(held[2], key):
@@ -1189,6 +1308,10 @@ class FieldPublisher:
         if changed:
             self.last_change = revision
         return changed
+
+    def owed(self):
+        """The acknowledged base lacks a change (sent or not): what a flush at stop must send."""
+        return self.last_change > self.last_sent or self.base[0] < self.last_change
 
     def due(self, revision):
         """A FIELD message is due at ``revision``: a field changed since the last message, or the acknowledged base
@@ -1237,8 +1360,9 @@ def _buffers_equal(a, b):
     return a.shape == b.shape and a.tobytes() == b.tobytes()
 
 
-def episode_field_payload(revision, base, records, *, state_id=None, field_revisions=None):
-    """A FIELD payload of field records only: header seq = ``revision``, base token = the acknowledged revision."""
+def episode_field_payload(revision, base, records, *, state_id=None, field_revisions=None, final=False):
+    """A FIELD payload of field records only: header seq = ``revision``, base token = the acknowledged revision;
+    ``final`` sets the FINAL flag (the flush at stop: every field as of the committed endpoint)."""
     import json as _json
     from . import surgical_state_stream as stream
     text = _json.dumps({'schema': EPISODE_STREAM, 'revision': revision, 'base': base,
@@ -1246,7 +1370,8 @@ def episode_field_payload(revision, base, records, *, state_id=None, field_revis
     sections = [stream._section(stream.REPLY_JSON, stream.U8, text), *(stream._record_section(rec) for rec in records)]
     token, base_token = str(revision).encode(), str(base).encode()
     tokens = token + base_token
-    head = stream._FIELD.pack(revision & 0xffffffff, len(sections), 0, 0, stream._state_bytes(state_id), len(token),
+    head = stream._FIELD.pack(revision & 0xffffffff, len(sections), 2 if final else 0, 0, stream._state_bytes(state_id),
+                              len(token),
                               len(base_token), 0, 0.)
     return b''.join((head, tokens, b'\0' * stream._pad(len(tokens)), *sections))
 
@@ -1284,6 +1409,23 @@ class EpisodeConsumer:
         return revision
 
 
+_GOAL_STATUS = {'done': 'accepted', 'accepted': 'accepted', 'partial': 'partial', 'refused': 'rejected',
+                'rejected': 'rejected'}
+
+
+def _goal_outcome(status, reason):
+    """``reasonCode`` and the operator-observable ``outcomeClass`` (state_stream.outcome_class) of a goal end. An
+    operator display shows the class, never the reason text, which can name the material the engine met
+    (docs/rl-observation-gap.md). Cancelled and replaced goals are the operator's own: no class."""
+    from . import surgical_state_stream as stream
+    code = str(reason).split(':', 1)[0] if reason else None
+    mapped = _GOAL_STATUS.get(status)
+    if mapped is None:
+        return {'reasonCode': code, 'outcomeClass': None}
+    klass = stream.outcome_class({'status': mapped, 'reasonCode': code, 'reason': reason})
+    return {'reasonCode': code, 'outcomeClass': stream.CLASS_NAMES[klass]}
+
+
 def _percentiles(values):
     if not values:
         return {'p50': None, 'p95': None, 'max': None}
@@ -1295,7 +1437,7 @@ class EpisodeRunner:
     """One persistent revision-3 episode: its mailbox (any thread) and its run (the single writer's thread)."""
 
     def __init__(self, episode_id, *, real_time=True, max_wall_seconds=EPISODE_MAX_WALL_S, clock=time.perf_counter,
-                 tick_budget_s=None):
+                 tick_budget_s=None, pial_interval_s=None, publish_moved=True):
         if not isinstance(episode_id, str) or not 0 < len(episode_id.encode()) <= 128:
             raise ValueError('EPISODE_INVALID: episode id')
         self.episode_id = episode_id
@@ -1303,11 +1445,15 @@ class EpisodeRunner:
         self.max_wall_seconds = _number(max_wall_seconds, 'maxWallSeconds', 0., EPISODE_MAX_WALL_S)
         self.clock = clock
         self.tick_budget_s = tick_budget_s
+        self.pial_interval_s = PIAL_PUBLISH_INTERVAL_S if pial_interval_s is None else _number(
+            pial_interval_s, 'pialIntervalSeconds', 0., 10.)
+        self.publish_moved = bool(publish_moved)
         self._cond = threading.Condition()
         self._mail = []
         self._stop = None
         self._seq = 0
         self.loop = None
+        self.publisher = None
         # Optional test hook: called on the loop thread before each tick with the loop (raising inside it is a crash).
         self.before_tick = None
 
@@ -1360,8 +1506,11 @@ class EpisodeRunner:
         identity, episode = args['caseHash'], args['expectedEpisodeId']
         committed, _ = surgical_bridge.episode_admit(session, identity, episode, args.get('expectedStateId'))
         engine = committed.fork()
+        # A live verified-cache capture stays with the committed engines (episode_commit), never the ticking fork.
+        engine.__dict__.pop('_verified_writer', None)
         start_actions = len(engine.actions)
-        publisher = FieldPublisher()
+        publisher = FieldPublisher(pial_interval_s=self.pial_interval_s, moved=self.publish_moved)
+        self.publisher = publisher
         stats = {'tickMs': [], 'publishMs': [], 'poseBytes': 0, 'fieldBytes': 0, 'fieldMessages': 0, 'poses': 0,
                  'commitInstallMs': [], 'pausedS': 0., 'saves': []}
         last = {'stateId': args.get('expectedStateId'), 'position': start_actions, 'revision': 0}
@@ -1428,7 +1577,8 @@ class EpisodeRunner:
         emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'started', 'loop': LOOP_SCHEMA,
               'rateHz': loop.rate, 'catchUp': CATCH_UP_POLICY, 'realTime': self.real_time, 'stateId': last['stateId'],
               'position': start_actions, 'fieldRecords': stream.FIELD_RECORDS,
-              'fieldIntervalsSeconds': {stream.PIAL: PIAL_PUBLISH_INTERVAL_S}})
+              'fieldIntervalsSeconds': {stream.PIAL: publisher.pial_interval_s}, 'pialRows': publisher.pial_rows,
+              'movedPublished': publisher.moved})
         reported = 0
         failure, reason = None, None
         started_wall = self.clock()
@@ -1437,7 +1587,8 @@ class EpisodeRunner:
             nonlocal reported
             for goal in loop.ended[reported:]:
                 emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'goal', 'revision': loop.revision,
-                      'slot': goal.goal['slot'], 'goal': goal.goal['kind'], 'status': goal.status, 'reason': goal.reason})
+                      'slot': goal.goal['slot'], 'goal': goal.goal['kind'], 'status': goal.status, 'reason': goal.reason,
+                      **_goal_outcome(goal.status, goal.reason)})
             reported = len(loop.ended)
 
         def apply(seq, command, payload):
@@ -1448,12 +1599,12 @@ class EpisodeRunner:
                 except ValueError as error:
                     emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'goal', 'revision': loop.revision,
                           'slot': payload['goal']['slot'], 'goal': payload['goal']['kind'], 'status': 'refused',
-                          'reason': str(error)})
+                          'reason': str(error), **_goal_outcome('refused', str(error))})
                     return
                 if outcome is not None:
                     emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'goal', 'revision': loop.revision,
                           'slot': payload['goal']['slot'], 'goal': 'exchange', 'status': outcome['status'],
-                          'reason': outcome.get('reason')})
+                          'reason': outcome.get('reason'), **_goal_outcome(outcome['status'], outcome.get('reason'))})
             elif command == 'cancelGoal':
                 loop.cancel_goal(payload['slot'])
             elif command == 'episodeAck':
@@ -1461,15 +1612,18 @@ class EpisodeRunner:
             elif command == 'saveEpisode':
                 paused = self.clock()
                 loop.commit()
-                session.execute('saveCase', {'caseHash': identity, 'path': payload['path']},
-                                _Request(f'{self.episode_id}:save:{seq}'), lambda *unused, **kw: None)
+                saved = session.execute('saveCase', {'caseHash': identity, 'path': payload['path']},
+                                        _Request(f'{self.episode_id}:save:{seq}'), lambda *unused, **kw: None)
+                # A live verified-cache capture (episode_commit) makes the save a warm entry (publish_saved_checkpoint).
+                publication = saved.get('verifiedCachePublication') if isinstance(saved, dict) else None
                 # The save flushed the deferred commit; the next commit sets the sole-writer identity again.
                 spent = self.clock() - paused
                 stats['pausedS'] += spent
                 stats['saves'].append({'revision': loop.revision, 'stateId': last['stateId'], 'position': last['position'],
-                                       'ms': spent * 1e3, 'path': payload['path']})
+                                       'ms': spent * 1e3, 'path': payload['path'], 'verifiedCachePublication': publication})
                 emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'saved', 'revision': loop.revision,
-                      'stateId': last['stateId'], 'position': last['position'], 'ms': spent * 1e3})
+                      'stateId': last['stateId'], 'position': last['position'], 'ms': spent * 1e3,
+                      'verifiedCachePublication': publication})
                 loop.rebase()
             report_goals()
 
@@ -1501,12 +1655,27 @@ class EpisodeRunner:
                 report_goals()
         except Exception as error:  # noqa: BLE001 - reported; the last committed state stays installed
             failure = error
+        end_seq = None
         if failure is None:
             try:
                 loop.close()
                 report_goals()
             except Exception as error:  # noqa: BLE001
                 failure = error
+        if failure is None:
+            # Flush at stop: the interval fields are sampled from the committed endpoint, and whatever the
+            # acknowledged base lacks (a change not yet sent, or sent and not acknowledged) goes in one last
+            # cumulative FIELD message, seq = last tick + 1 with the FINAL flag, so the consumer ends with every field
+            # of the endpoint. (After a failure the loop's engine may hold a tick that was never committed: no flush.)
+            end_seq = loop.revision + 1
+            publisher.sample(engine, end_seq, force=True)
+            if publisher.owed():
+                base, records = publisher.records(end_seq)
+                revisions = {stream.TYPED[f][0]: rev for f, (rev, _, _) in publisher.current.items()}
+                payload = episode_field_payload(end_seq, base, records, field_revisions=revisions, final=True)
+                send(stream.FIELD, stream.frame(stream.FIELD, self.episode_id, end_seq, end_seq, input_seq[0], payload),
+                     'fieldBytes')
+                stats['fieldMessages'] += 1
         rows = loop.rows
         wall = self.clock() - started_wall
         cached = session.surgical_sessions.get(identity)
@@ -1535,7 +1704,8 @@ class EpisodeRunner:
                                   'uncommittedTicksLost': len(loop._run), 'revision': loop.revision}
             emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'failed', **summary['failure']})
         if emit_binary is not None:
-            emit_binary(stream.END, stream.frame(stream.END, self.episode_id, loop.revision, loop.revision, input_seq[0], b''))
+            final_seq = end_seq or loop.revision
+            emit_binary(stream.END, stream.frame(stream.END, self.episode_id, final_seq, final_seq, input_seq[0], b''))
         return summary
 
 
