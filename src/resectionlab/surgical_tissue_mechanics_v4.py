@@ -61,7 +61,7 @@ _BARRIERS = v3._BARRIERS
 _SLIDING = ('bone', 'dura')
 _OPTIONAL = ('cutBoundaryRevision', 'frazierContactRevision', 'passiveContactRevision',
              'poissonRatio', 'modulusScale', 'recentre', 'persistenceRevision', 'fractureRevision',
-             'multiPatchRevision')
+             'multiPatchRevision', 'tubeContactRevision')
 PERSISTENCE_REVISION = 1
 MULTI_PATCH_REVISION = 1
 FRACTURE_REVISION = 1
@@ -153,6 +153,9 @@ def _validate(engine, payload):
         # The patches exchange only through the dormant store and the face anchor of persistence 1.
         if 'persistenceRevision' not in payload or payload.get('recentre', True) is False:
             raise ValueError('TISSUE_MULTI_PATCH_REQUIRES_PERSISTENCE_AND_RECENTRE')
+    if 'tubeContactRevision' in payload:
+        from . import surgical_passive_contact as passive
+        passive.validate_tube_contact(payload['tubeContactRevision'])
     frame_payload = {key: payload[key] for key in required}
     frame_payload['revision'] = v3.REVISION
     return v3._frame(engine, frame_payload)
@@ -261,6 +264,9 @@ def initial_state(payload, origin, blocks):
             state['fracture'].update(initial_fragments())
     if 'multiPatchRevision' in payload:
         state['multiPatch'] = initial_multi_patch(blocks)
+    if 'tubeContactRevision' in payload:
+        from . import surgical_passive_contact as passive
+        state['tubeContact'] = passive.initial_tube_contact()
     return state
 
 
@@ -1085,7 +1091,9 @@ def _detach_fragments(engine, state, model, data, active_hand):
         raise ValueError('TISSUE_FRAGMENT_SUB_SAMPLE_RESOLUTION_CHANGED')
     old, _ = history(state, model, data)
     corners = old.reshape(-1, 3)
-    cause = fracture.pop('pendingCause', None) or {'kind': 'separation', 'slot': active_hand}
+    from .surgical_passive_contact import moving_hands
+    moving = sorted(moving_hands(active_hand))
+    cause = fracture.pop('pendingCause', None) or {'kind': 'separation', 'slot': moving[0] if moving else None}
     words_count = (n ** 3 + 31) // 32
     created = []
     for first, members in sorted(groups, key=lambda group: _piece_order(group[0])):
@@ -2274,8 +2282,12 @@ def _solver(engine, model, extra):
 
 
 def _responsible_hand(engine, active_hand, contact_hands):
-    if active_hand is not None:
-        return active_hand
+    """One hand answers for strain consequences: the moving hand (the first in slot order when a quantum
+    carries two), else the first holding hand, else the first hand in contact."""
+    from .surgical_passive_contact import moving_hands
+    moving = moving_hands(active_hand)
+    if moving:
+        return sorted(moving)[0]
     holds = sorted(hand for hand, hold in engine.state['holds'].items() if 'target' in hold)
     if holds:
         return holds[0]
@@ -2855,6 +2867,11 @@ def _tick(engine, dt, *, active_hand=None, moved=None, arranged=False, primary=T
     if 'passiveContactRevision' in state['declaration']:
         from . import surgical_passive_contact as passive
         passive_pairs, contact_status = passive.constraints_revision4(engine, model, data, active_hand, size)
+    if 'tubeContactRevision' in state['declaration']:
+        from . import surgical_passive_contact as passive
+        tube_pairs, tube_status = passive.tube_constraints_revision4(engine, model, data, size, old)
+        passive_pairs = tuple(passive_pairs) + tuple(tube_pairs)
+        contact_status = {**contact_status, **tube_status}
     quiet = (not passive_pairs and not blocks and not np.any(load) and not springs.any()
              and not np.any(old) and not np.any(z))
     stopped_nodes = data['floating'].copy()
@@ -2921,6 +2938,8 @@ def _tick(engine, dt, *, active_hand=None, moved=None, arranged=False, primary=T
                                       {'dormantElements': state['persistence']['dormantElements']})
     else:
         source_displacement = _publish(engine, state, model, data, u, memory, previous_box)
+    if 'tubeContactRevision' in state['declaration']:
+        passive.seed_offsets(state, model, data, u)
     seam.commit(engine, host, blocks, ties, solution, n3,
                 np.concatenate([np.repeat(stopped_nodes, 3), aux_fixed]))
     rotations = model.rotations(u)
@@ -2933,6 +2952,9 @@ def _tick(engine, dt, *, active_hand=None, moved=None, arranged=False, primary=T
                        maxDisplacementMm=float(np.linalg.norm(u.reshape(-1, 3), axis=1).max(initial=0.)),
                        admission=admission, coupledStructures=len(blocks),
                        coupledTies=sum(reason is None for _, _, _, _, reason, _ in ties))
+    if 'tubeContactRevision' in state['declaration']:
+        for hand, row in passive.tube_post_solve(engine, model, data, u, contact_status).items():
+            contact_status[hand] = {**contact_status[hand], **row}
     if contact_status or contact:
         tick_report['passiveContact'] = {hand: {**contact_status.get(hand, {}), **contact.get(hand, {})}
                                          for hand in sorted(set(contact_status) | set(contact))}

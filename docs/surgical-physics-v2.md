@@ -743,6 +743,97 @@ The difference is the time spent in the larger, more compliant merged box. No hi
 - `TISSUE_MULTI_PATCH_REQUIRES_PERSISTENCE_AND_RECENTRE`.
 - `TISSUE_MULTI_PATCH_HOLDS_DO_NOT_FIT_ONE_PATCH`, raised in a tick when the pinned holds cannot fit one base box with a one-element margin.
 
+#### Tube-wall indentation (`tubeContactRevision: 1`, Hex8 revision 4)
+
+An opt-in key of the revision-4 declaration (`tissueMechanics.tubeContactRevision: 1`). Without it
+nothing changes: no state field, no witness, no admission. The top-level
+`cusaPassiveContactRevision: 1` (the injury-footprint split of the inactive guard) is a different,
+engine-configured declaration; the tube law is a mechanics law of the patch, so it is declared and
+recorded where the patch is (`state.tissueMechanicsV3.tubeContact`, with the law text and the count
+of limit stops).
+
+**What it does.** The capsules of `surgical_cusa_flat_tip.contact_parts` (shaft and inactive working
+capsules of the CUSA and the Frazier; an active tool's face keeps its fragmentation law, so material
+within 0.5 mm behind an active face is excluded) are tested against the retained sub-samples of the
+patch, at their cut-transported positions (piece-aware; the registered pia clips the initial masks
+under a material boundary). Points inside a capsule are witnesses; those facing the deepest one form
+one contact row that joins the existing compliant passive contact of `surgical_passive_contact.py`
+(Hertz in series with the finite-element compliance). The patch deforms, the drawn cavity moves with
+it through the cut transport, and when the tube leaves the wall recovers with its Prony history.
+
+**Limit.** Indentation may reach the contacting radius less one sub-sample: as in the dissector law,
+the tool axis may not reach retained material. (Every point inside retained material has a sub-sample
+centre within 0.87 sub-sample, so an axis inside material always exceeds this limit; half a
+sub-sample did not guarantee that.) Beyond it the moving hand stops at the last admitted
+pose (`TUBE_CONTACT_LIMIT`, event `tube_contact_limit` with depth, limit, near-field force and
+cells). The passive law has no force or strain limit, so none is declared: both stay UNKNOWN. A tenth
+of a sub-sample is a numerical resting tolerance, not a physical threshold, by which the solved wall
+may exceed the limit at a resting tube; each tick reports
+`postSolveDepthMm`, `restingToleranceInUse` and `beyondRestingTolerance`. Beyond the tolerance, and
+for tissue outside the patch, the existing kinematic guards apply unchanged.
+
+**Reported.** `lastTick.passiveContact[hand]`: status (`tube-supported`, `tube-clear`,
+`tube-receiver-unsupported`), the equilibrium reaction (`forceN`, `forceOnInstrumentRasN`), demand,
+witness counts and the post-solve depth. The admission returns the Hertz near-field force at the
+current wall and the last solved reaction.
+
+**Admission seam.** `surgical_passive_contact.admit_tube_pose(engine, hand, position, quaternion,
+previous=...)` returns the admitted pose, depth, limit, force and events, or None when the law does
+not apply. The stepping clock's narrow substep calls it before each substep of the moving hand;
+`tube_compliant_cells` exempts the indented cells from the moving hand's collision refusals and from
+the post-deformation shaft recheck.
+
+**Provenance.** An engineering law: no measurement of a tube side indenting cortex calibrates it. The
+side of a cylinder is approximated by a Hertz sphere of the capsule radius; depth is resolved at the
+removal field's sub-samples (0.25 mm on a 1 mm grid).
+
+**Corridors.** In a corridor barely wider than the tube both walls touch. Witnesses facing the deepest
+one form the first row; witnesses facing the reverse direction (within the same 60-degree cone) form a
+second row of the same law, solved after the first as two tools' rows are. Both walls give way, and the
+force on the instrument is the sum of the two reactions (`forceOnInstrumentRasN`; the second wall's
+row is `opposingWall`). Witnesses in neither cone (a wall beside the tube) are counted
+(`opposedWitnesses`) and not loaded. The limit is taken over every witness on either side, so neither
+wall can reach the axis.
+
+**The operative flat CUSA tip.** Under removal field revision 2 the law reads the tip law's exact tube
+(outer radius, exact length) instead of the cover capsules of `contact_parts`, whose ring radius
+(0.14 mm for the open tube) is not the tube's. Material standing in the open bore of tip revision 3
+entered through the aperture and is the aperture law's, not wall contact; material that is in the bore
+at a proposed pose but was neither in it nor ahead of the face at the start of the motion has crossed
+the metal wall, and its depth is the solid tube's, so the limit sees it.
+
+**The powered tip's stop.** The tip law stops the whole exact tube where its metal meets retained
+material. Under the declaration only the first 0.5 mm behind the face (the face law's region) stops
+it; the side behind indents compliant tissue (`tube_limited_pose`), provided every retained cell the
+metal then overlaps is a patch cell and the depth is within the limit (with the resting tolerance).
+Otherwise the full stop of the tip law applies.
+
+##### Tick cost with the tube in contact (December 11)
+
+Exact paths only; every state id is unchanged and each replaced path stays selectable through
+`RESECTIONLAB_REFERENCE_PATHS`:
+
+- `hex-history-rebuild`: the patch's node offsets and Prony memory are rebuilt from the published
+  `history` mapping once per publication. The publisher seeds them with exactly what the rebuild
+  gives (kept rows, positive zeros elsewhere); pieces and multiple patches still rebuild. The cut
+  transport's offsets read the same memo.
+- `hex-publish-rows`: the published `history` and displacement rows are written with one `tolist`
+  per array, in the same row order.
+- `hex-strain-batch-certificate`: when the strain certificate of the whole batch fails, each element
+  is certified alone and only the uncertified ones are measured (det and SVD act on each matrix of a
+  stack alone).
+- `tube-witness-rebuild`: the tube witnesses are computed once per cut transport, pose, tool and
+  retained material; the admission, the refusals, the post-solve report, the shaft recheck and the
+  next tick's constraints share them.
+
+Why two solves: the compliant projection needs the free solution and the patch's response to a unit
+load on the witness row (compliance `row · K⁻¹ row` and the correction vector). The second depends on
+the corotated operator and on the row, which both change every tick in contact (measured: 0 of 16
+ticks with an identical row, rotation change up to 0.03 per tick), so no exact cache applies.
+Reusing the previous tick's response while the witness support is unchanged would give compliance
+errors up to 5–7 % (a declared approximation, not shipped). Warm-starting the response solve saves
+about 10 % of its iterations and changes iterates (a candidate `hex8SolverRevision`, not shipped).
+
 These are consistency checks of the declared laws on generated scenes, not tissue validation.
 
 ### Cut-boundary transport revision 1
