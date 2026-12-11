@@ -481,7 +481,9 @@ def test_practice_reopen_replays_once_then_admits_the_signed_entry_until_code_or
     assert replayed[0] == {'replayVerified': 0, 'replayTotal': placed['position']}
     assert replayed[-1] == {'replayVerified': placed['position'], 'replayTotal': placed['position']}
     shown, hits, publications, progress = reopen(archive, 'second')
-    assert shown['view']['stateId'] == placed['view']['stateId'] and (hits, publications) == (2, 0)
+    # One read, not two: the endpoint seek reuses the engine the signed open just admitted (8f3206d0; the second
+    # read is selectable as RESECTIONLAB_REFERENCE_PATHS=warm-verified-endpoint).
+    assert shown['view']['stateId'] == placed['view']['stateId'] and (hits, publications) == (1, 0)
     assert not [event for event in progress if len(event) > 2 and 'replayTotal' in (event[2] or {})]
     # Different loaded code: the entry is not admitted and the history replays again.
     monkeypatch.setattr(surgical_verified_cache, 'implementation_fingerprint', lambda: 'f' * 64)

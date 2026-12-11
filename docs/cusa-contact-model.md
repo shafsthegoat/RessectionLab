@@ -1376,6 +1376,92 @@ zero crossings, which is where the pia already ended uncut material. v1 and
 v2 keep +127. The renderer must apply the same rule; the fixtures are in the
 sandbox scratch.
 
+#### Label boundary of pia-clipped-v3 (`labelBoundary`, law `label-net-v1`)
+
+Opt-in on a revision-2 removal field with `materialBoundary: 'pia-clipped-v3'`:
+`labelBoundary: {'law': 'label-net-v1', 'groups': ['brain']}` (groups default to `['brain']`; `dura`, `bone`,
+`scalp` may be added). Without it v3 is unchanged and its recordings replay to the same ids.
+
+Under plain v3 the tissue's edge against an unlabelled cell is a voxel face (0.71 mm steps on an oblique wall,
+90° edges). With the label boundary, material is `{phi_uncut > 0} & {g > 0}` with `g = min(phi_pia, phi_X)`, where
+`phi_X` is the signed distance to a constrained surface net of the class group's labels:
+
+- **Groups.** brain: the regions the registered pia clips and every label not in another group (vessels and
+  tracts included, so no gap opens between brain and vessel); bone: material `bone`; dura: CUSA kind `dura`;
+  scalp and galea: CUSA kind `soft_tissue`. A labelled point of a group that is not enabled keeps `phi_pia`.
+- **Net.** One vertex per dual cube the group's indicator crosses (edge padding at the grid border), one quad per
+  face-adjacent label change (split on the shorter diagonal), 256 Jacobi steps of Taubin lambda|mu smoothing
+  (0.5, -0.51) on the uniform umbrella, each clamped to a band `[0.5 - b, 0.5 + b]` of the vertex's own dual cube:
+  `b = 0.125` voxel where a corner cell of the cube lies in a same-label run of at most two voxels along an axis,
+  `b = 0.5` elsewhere. Sign from the cell's label and the parity of triangle crossings to the cell centre; the
+  distance is exact point-to-triangle in mm, sampled at the sub-sample lattice points and quantised like
+  `phi_pia`, never to zero (|phi| >= 1 quantum on the parity's side). The rule is symmetric in tissue and gap.
+- **Vacant points** (unlabelled cells, and cells of an exposure body the engine holds `held`, `supported` or
+  `parked`: such a body is not material at its rest location). The label term is `L = max_X phi_X`. Where
+  `L > 0` the point is carried by the first labelled point of the maximising group within two lattice-tetrahedron
+  steps (a fixed 64-offset stencil, nearest first) with `g > 0` and not in an exposure body: `g = min(L, phi_pia)`
+  if the carrier's region is pial, else `L`; `f = min(stored phi_uncut of the vacant cell or +127, f(carrier))`.
+  Without a carrier `f = -127` and `g = -1` quantum; with `L <= 0`, `g = L`.
+- **Ownership.** A polytope whose best corner is vacant is owned by that corner's carrier, a retained sub-sample
+  of a labelled cell, so everything drawn is carvable (the December 10 stall cannot return: tested with strides
+  on a vacancy column and a one-voxel sulcus). The carve front also lowers `phi_uncut` of vacant points in the
+  swept solid; those rows are geometry, not ledger entries (`check_front` reads labelled cells only).
+- **Ledger.** The removal ledger stays on sub-samples of labelled cells. The initial material of a labelled cell
+  is its points with `g > 0`: a definition change of v3 under this declaration (sizes below).
+- **Provenance.** The state record (`materialBoundaryV1.labelBoundary`) names the law, groups, band, relaxation,
+  carrier steps, group rule and displaced statuses, and states the boundary is a model estimate derived from
+  segmentation labels. The registered pial surface stays drawn across a sulcus where no cut opened it.
+- **Cache.** The nets are prepared patient assets: built on first use per process, keyed by the label array's
+  digest, the law and the group's labels (`surgical_label_boundary._nets`, at most 8), never in the state or its
+  hash; only the declaration record is in the state.
+- **Consumers.** `material_rows(engine, cells)` gives `(f, g)` as the polytope builder reads them (vacant rules
+  included) for the fluid container and other readers of the open space; `lattice_fields` and `view()` follow the
+  same rows (`view()['labelBoundary']['vacantRows']` lists the vacant skin cells beside the band).
+
+Choice of the band (generated cases, 1 mm voxels, n = 4; drawn field = the tetrahedral interpolation of the
+quantised lattice values; `band_study.py` in the round's scratch, archived with it):
+
+| relaxation, band | oblique terrace | p99 / max adjacent angle | thin features (sheet, gap, bridge, channel; axis, oblique, (1,1,0), (1,1,1)) | volume / labels (box 7x7x5, balls r 2.6, 4.3, 7) |
+| --- | --- | --- | --- | --- |
+| labels (b = 0) | 0.71 mm | 90° | reference | 1 |
+| umbrella, b = 0.125 | 0.53 | 49.8° | nothing lost | |
+| umbrella, b = 0.25 | 0.31 | 31.1° | (1,1,0) one-voxel sheet 13 -> 39 components | |
+| umbrella, b = 0.375 | 0.17 | 10.6° | 1x1 and 1x2 bridges and channels lost | |
+| umbrella, b = 0.5 | 0.02 | 1.3° | oblique sheet split in 14, (1,1,1) sheet lost | |
+| umbrella, adaptive 0.125 / 0.5 | 0.0215 | 1.28° / 2.7° | nothing lost | 0.69, 0.72, 0.78, 0.88 |
+| **Taubin (0.5, -0.51) x 256, adaptive 0.125 / 0.5** | **0.074** | **1.28° / 2.58°** | **nothing lost** | **1.06, 0.96, 1.05, 0.99** |
+
+The uniform umbrella alone shrinks convex labels by up to half a voxel (the band is its only limit): a 7x7x5
+coupon kept 69 % of its material. Taubin smoothing keeps compact volumes within 6 % of the labels at the price of
+a 0.074 mm undulation on the oblique plane (adjacent angles unchanged). The one-voxel (1,1,0) and (1,1,1) sheets are
+already split by the six-tetrahedron lattice at b = 0 and keep exactly the labels' components. Carriers within one
+tetrahedron step left 144 orphan points on the oblique plane; two steps leave none.
+
+Coupon agreement (drawn against collision, `v3/acceptance.py` with the declaration, median and p99): 0.001 and
+0.001 mm on nine of the ten cases (oblique, adjacent, undercut, thin bridge at rest and transported; beside vessel
+transported), outliers over 0.05 mm at unit-7 counts (0 to 40). Beside vessel at rest: p99 0.009 mm, 109 of
+11,284 vertices over 0.05 mm; every one of them has a solid collision polytope at the vertex (crease and corner
+vertices of the vessel/coupon junction where the probe along the averaged normal misses), none is drawn without
+collision. Two rules came out of this measurement: |phi_label| is never quantised to zero (exact zeros made
+zero-thickness fins), and a vacant point without a carrier has g = -1 (with g > 0 it formed slivers owned by an
+uncarvable vacant point: 168 drawn-only vertices on the oblique case).
+
+Real heads (read-only, `site_engine_study.py`; CTRL_1277 box around the stand-off tip with its flaps parked, CTRL_1686 box around the declared exposure site; volumes against plain v3 = labels inside the pia):
+
+| | CTRL_1277 | CTRL_1686 |
+| --- | --- | --- |
+| brain net: build, vertices, memory | 8.6 s, 233,601, 52.6 MB | 11.5 s, 298,270, 66.5 MB |
+| dura / bone / scalp nets | 2.4 / 7.7 / 7.9 s, 17 / 48 / 48 MB | 2.2 / 7.4 / 6.8 s, 15 / 45 / 41 MB |
+| first fold of a labelled cell, vacant row | 0.50 ms, 0.12 ms (brain); 0.69, 0.46 ms (all groups) | 0.34, 0.22 ms; 0.61, 0.53 ms |
+| site B (brain): trimmed / added / lost cells / closed gaps | 6.5 / 10.8 mm3 / 0 / 0 | n/a |
+| exposed field 24 mm, brain: trimmed / added, points changed | 216 / 237 mm3 of 234,763 mm3, 29,013 | 247 / 267 mm3 of 195,992 mm3, 32,895 |
+| exposed field 24 mm, all groups: trimmed / added, points changed | 2,227 / 1,994 mm3, 270,194 | 2,634 / 1,020 mm3, 233,867 |
+
+Lost labelled cells and closed unlabelled cells are 0 in every box. The scalp, galea, bone and dura groups stay
+off by default (`groups: ['brain']`).
+
+What this does not yet show: the renderer does not read `g` and the vacant rows, so no app capture shows the label boundary; the fluid container still reads the material without `material_rows`; and a carving tick on the coupon costs 16.0 ms against 12.1 ms without the declaration, mostly the Python vacant-skin front. The net build of 9 to 12 s happens at the first declaration in a process and belongs in scene preparation with an on-disk cache.
+
 #### Cut transport of lattice points owned outside the patch (v3)
 
 The cut transport moves a lattice point by the owner of its nearest sample.

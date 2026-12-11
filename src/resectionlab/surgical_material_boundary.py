@@ -50,6 +50,7 @@ import math
 import numpy as np
 
 from . import reference_paths
+from . import surgical_label_boundary as label_boundary
 from . import surgical_removal_field as rf
 
 LAW = 'pia-clipped-v1'
@@ -120,10 +121,14 @@ def initial_record(engine, declaration):
     """The small state record that fixes the initial material (no masks)."""
     from . import surgical_pial_boundary as pial
     held = engine.state[pial.PROPERTY]
-    table = _table(engine, declaration['subSamplesPerAxis'], declaration['materialBoundary'])
-    return {'schema': RECORD_SCHEMA, 'law': declaration['materialBoundary'], 'pialDigests': dict(held['digests']),
-            'workingGridDigest': held['workingGridDigest'], 'clippedRegions': list(held['regions']),
-            'pialDistanceQuantumMm': table.quantum, 'orientation': table.orientation}
+    label = declaration.get('labelBoundary')
+    table = _table(engine, declaration['subSamplesPerAxis'], declaration['materialBoundary'], label)
+    result = {'schema': RECORD_SCHEMA, 'law': declaration['materialBoundary'], 'pialDigests': dict(held['digests']),
+              'workingGridDigest': held['workingGridDigest'], 'clippedRegions': list(held['regions']),
+              'pialDistanceQuantumMm': table.quantum, 'orientation': table.orientation}
+    if label is not None:
+        result['labelBoundary'] = label_boundary.record(label)
+    return result
 
 
 class _Table:
@@ -225,6 +230,157 @@ class _Table:
                 self.cells[cell] = (CLIPPED if trusted.all() else UNKNOWN, values)
 
 
+class _LabelTable(_Table):
+    """``_Table`` of pia-clipped-v3 with the label boundary folded in (surgical_label_boundary).
+
+    ``info`` and ``status`` of a labelled cell of an enabled class group give ``min(phi_pia, phi_X)`` (+127 where
+    the pia does not clip) and its sign as the initial material; ``vacant`` gives the rows of vacant cells. Both
+    are static per scene and computed lazily per cell.
+    """
+
+    def __init__(self, engine, n, law, label):
+        super().__init__(engine.scene, n, law)
+        self.label = label
+        self.groups = [label_boundary.GROUPS.index(g) for g in label['groups']]
+        self.group_of = label_boundary.group_table(engine)
+        self.nets = {g: label_boundary.net(engine, label_boundary.GROUPS[g]) for g in self.groups}
+        self.bodies = label_boundary.body_cells(engine)
+        self.folded = {}   # cell -> (status, values int8)
+        self.vacant_rows = {}  # cell -> None (not skin) or (g int8, carrier int8)
+        self.geometric = {}  # cell -> geometric phi_pia int8 of a vacant cell
+
+    def _group(self, cells):
+        labels = self.scene.labels.ravel()[np.asarray(cells, dtype=np.int64)]
+        table = self.group_of
+        return np.where((labels > 0) & (labels < len(table)), table[np.minimum(labels, len(table) - 1)], -1)
+
+    def _phi(self, group, cells):
+        return self.nets[group].values(cells, self.offsets, self.affine, self.clamp, self.quantum)
+
+    def _fold(self, cells):
+        status, _, values = super().info(cells)
+        groups = self._group(cells)
+        values = values.copy()
+        status = np.asarray(status, dtype=np.int64).copy()
+        for group in self.groups:
+            rows = np.flatnonzero(groups == group)
+            if not len(rows):
+                continue
+            values[rows] = np.minimum(values[rows], self._phi(group, [cells[r] for r in rows]))
+            for r in rows.tolist():
+                if not np.any(values[r] > 0):
+                    status[r] = EXTERIOR
+                elif np.any(values[r] <= 0):
+                    status[r] = CLIPPED
+        for c, st, v in zip(cells, status.tolist(), values):
+            self.folded[c] = (st, v)
+
+    def status(self, cells):
+        cells = [int(c) for c in cells]
+        missing = [c for c in cells if c not in self.folded]
+        if missing:
+            self._fold(missing)
+        return [self.folded[c][0] for c in cells]
+
+    def info(self, cells):
+        cells = [int(c) for c in cells]
+        missing = [c for c in cells if c not in self.folded]
+        if missing:
+            self._fold(missing)
+        values = np.asarray([self.folded[c][1] for c in cells], dtype=np.int8).reshape(len(cells), self.count)
+        status = np.asarray([self.folded[c][0] for c in cells], dtype=np.int64)
+        return status, values > 0, values
+
+    def _pia_points(self, cell):
+        """phi_pia (int8, n^3) at the points of any cell, by the pial-cell rule (untrusted keeps material)."""
+        held = self.geometric.get(cell)
+        if held is not None:
+            return held
+        ijk = np.asarray(np.unravel_index(cell, self.scene.shape), dtype=float)
+        centre = ijk @ self.affine[:3, :3].T + self.affine[:3, 3]
+        tree, extent = self.surface.tree, self.surface.extent
+        limit = self.half_diagonal + max(self.h, self.clamp)
+        near = set(tree.query_ball_point(centre, limit + extent))
+        _, nearest = tree.query(centre, k=min(_NEAREST_CENTROIDS, tree.n))
+        near.update(np.atleast_1d(nearest).tolist())
+        candidates = np.asarray(sorted(near), dtype=np.int64)
+        points = (ijk + self.offsets) @ self.affine[:3, :3].T + self.affine[:3, 3]
+        _, signed, trusted, _ = _nearest(points, self.triangles[candidates], self.normals[candidates],
+                                         self.surface.trusted[candidates])
+        values = np.clip(np.rint(np.clip(signed, -self.clamp, self.clamp) / self.quantum), -127, 127).astype(np.int8)
+        values[~trusted] = np.maximum(values[~trusted], 1)
+        self.geometric[cell] = values
+        return values
+
+    def vacant(self, cells):
+        """Per cell None (no label term above -127: not skin) or (g int8 (n^3), carrier int8 (n^3)).
+
+        The carrier is an index into ``surgical_label_boundary.STENCIL`` (the first labelled point of the
+        maximising group within two tetrahedron steps with g > 0, not an exposure body cell), NOT_CARRIED where
+        the label term is <= 0 and NO_CARRIER where it is positive without a carrier.
+        """
+        cells = [int(c) for c in cells]
+        missing = [c for c in cells if c not in self.vacant_rows]
+        if missing:
+            self._vacant(missing)
+        return [self.vacant_rows[c] for c in cells]
+
+    def _vacant(self, cells):
+        n = self.n
+        shape = np.asarray(self.scene.shape)
+        labels = self.scene.labels.ravel()
+        terms = np.stack([self._phi(g, cells) for g in self.groups]).astype(np.int16)  # (G, k, n^3)
+        best = np.argmax(terms, axis=0)
+        term = np.max(terms, axis=0)
+        star = np.asarray(self.groups, dtype=np.int64)[best]
+        local = np.column_stack(np.unravel_index(np.arange(self.count), (n, n, n)))
+        span = np.arange(-1, 2)
+        around = np.stack(np.meshgrid(span, span, span, indexing='ij'), -1).reshape(-1, 3)
+        stencil = label_boundary.STENCIL
+        for row, cell in enumerate(cells):
+            if not np.any(term[row] > -127):
+                self.vacant_rows[cell] = None
+                continue
+            ijk = np.asarray(np.unravel_index(cell, self.scene.shape), dtype=np.int64)
+            block_g = np.full((3 * n,) * 3, -128, dtype=np.int16)
+            block_group = np.full((3 * n,) * 3, -1, dtype=np.int64)
+            block_pial = np.zeros((3 * n,) * 3, bool)
+            neighbours = ijk + around
+            inside = np.all((neighbours >= 0) & (neighbours < shape), axis=1)
+            ids = np.ravel_multi_index(neighbours[inside].T, self.scene.shape)
+            offsets = around[inside] + 1
+            eligible = (labels[ids] > 0) & ~np.isin(ids, self.bodies)
+            if eligible.any():
+                _, _, values = self.info(ids[eligible].tolist())
+                groups = self._group(ids[eligible])
+                pial = np.isin(labels[ids[eligible]], self.regions)
+                for (oi, oj, ok), v, grp, pl in zip(offsets[eligible], values, groups, pial):
+                    sl = (slice(oi * n, oi * n + n), slice(oj * n, oj * n + n), slice(ok * n, ok * n + n))
+                    block_g[sl] = v.reshape(n, n, n)
+                    block_group[sl] = grp
+                    block_pial[sl] = pl
+            carrier = np.full(self.count, label_boundary.NOT_CARRIED, dtype=np.int8)
+            g = term[row].copy()
+            positive = np.flatnonzero(term[row] > 0)
+            if len(positive):
+                p = local[positive] + n                                     # (m, 3) in the block
+                q = p[:, None, :] + stencil[None]                           # (m, S, 3)
+                ok = (block_g[q[..., 0], q[..., 1], q[..., 2]] > 0) & (
+                    block_group[q[..., 0], q[..., 1], q[..., 2]] == star[row, positive][:, None])
+                found = ok.any(axis=1)
+                first = np.argmax(ok, axis=1)
+                carrier[positive] = np.where(found, first, label_boundary.NO_CARRIER).astype(np.int8)
+                # Without a carrier the point holds nothing and owns nothing: g = -1 quantum (as well as f = -127),
+                # so no tetrahedron draws a sliver whose best corner is an uncarvable vacant point.
+                g[positive[~found]] = -1
+                chosen = q[np.arange(len(positive)), first]
+                pial = found & block_pial[chosen[:, 0], chosen[:, 1], chosen[:, 2]]
+                if pial.any():
+                    pia = self._pia_points(cell).astype(np.int16)
+                    g[positive[pial]] = np.minimum(g[positive[pial]], pia[positive[pial]])
+            self.vacant_rows[cell] = (g.astype(np.int8), carrier)
+
+
 def _nearest(points, triangles, normals, trusted=None):
     """Unsigned distance, signed distance (positive inside), trust and nearest index for each point."""
     closest = _closest_points(points, triangles)  # (m, k, 3)
@@ -284,15 +440,22 @@ def _closest_points(p, triangles):
     return result
 
 
-def _table(engine, n, law=None):
+def _table(engine, n, law=None, label=False):
+    """The per-scene table of the law (v3 shares the v2 table) and, under v3, of the declared label boundary.
+
+    ``label``: the merged ``labelBoundary`` declaration, or False to read it from the engine's field.
+    """
     if law is None:
         law = rf.material_boundary(engine)
+    if label is False:
+        label = label_boundary.declaration(engine) if law == LAW_3 else None
     # v3 shares the v2 table (clamp +-2h): the same quantised pial distance.
     law = LAW_2 if law in FRONT_LAWS else LAW
-    key = (engine.scene.identity, n, law)
+    key = (engine.scene.identity, n, law, label_boundary.key(label))
     table = _tables.get(key)
     if table is None or table.scene is not engine.scene:
-        table = _tables[key] = _Table(engine.scene, n, law)
+        table = _tables[key] = (_LabelTable(engine, n, law, label) if label is not None
+                                else _Table(engine.scene, n, law))
         if len(_tables) > 4:
             _tables.pop(next(iter(_tables)))
     return table
@@ -367,11 +530,65 @@ def record_front(engine, sweep, rows, columns, reached):
         # {f > 0, g > 0} whose owner (the emptied cell) collides with nothing while the view draws it.
         gone = np.isin(sweep.sources, np.asarray(field['emptied'], dtype=np.int64))
         value[gone] = np.minimum(value[gone], -1)
+    if 'innerRadius' in front and isinstance(tab, _LabelTable):
+        _record_vacant_front(engine, field, tab, sweep, parts)
     lowered = np.flatnonzero((value < 127).any(axis=1))
     if not lowered.size:
         return
     sources = sweep.sources[lowered].tolist()
     old = uncut_values(field, sources, value.shape[1]).astype(np.int16)
+    new = np.minimum(old, value[lowered]).astype(np.int8)
+    stored = field.setdefault(UNCUT, {})
+    material_changed(engine)
+    for row, source in enumerate(sources):
+        if not np.array_equal(new[row], old[row]):
+            stored[str(int(source))] = _uncut_words(new[row])
+
+
+def _record_vacant_front(engine, field, tab, sweep, parts):
+    """Label boundary: lower phi_uncut of the unlabelled skin points near the stroke to the signed distance to the
+    swept solid (``record_front``'s distance; a value at or below zero ends at or below -1 quantum, so no zero
+    sits on a lattice point). These rows are geometry of the model-estimated skin, not ledger sub-samples."""
+    frame = rf._frame(engine, field['declaration']['subSamplesPerAxis'])
+    n = frame.n
+    front = sweep.front
+    axis = np.asarray(sweep.zone['axis'], dtype=float)
+    position = np.asarray(sweep.start, dtype=float)
+    end = position + float(front['depth']) * axis
+    h = float(np.max(frame.spacing)) / n
+    reach = float(front['radius']) + tab.clamp + math.sqrt(3.) * h + 1e-6
+    cover = np.asarray(engine.cells(position, end, reach), dtype=np.int64)
+    if not len(cover):
+        return
+    cells = _neighbours(frame.shape, cover)
+    cells = cells[engine.scene.labels.ravel()[cells] == 0]
+    if not len(cells):
+        return
+    rows = tab.vacant(cells.tolist())
+    cells = np.asarray([c for c, r in zip(cells.tolist(), rows) if r is not None], dtype=np.int64)
+    if not len(cells):
+        return
+    transport, patch, _ = rf._cut_transport(engine, field, position, end, reach, edited_only=False)
+    local = np.column_stack(np.unravel_index(np.arange(frame.count), (n, n, n)))
+    ijk = np.column_stack(np.unravel_index(cells, frame.shape))
+    points = (ijk[:, None, :] * n + local[None]).reshape(-1, 3).astype(float)
+    ras = _map_lattice_points(engine, frame, points, transport, patch, None).reshape(len(cells), frame.count, 3)
+    offsets = ras - position
+    z = offsets @ axis
+    radial = offsets - z[..., None] * axis
+    r = np.sqrt(np.sum(radial * radial, axis=2))
+    distance = None
+    for radius, top in parts:
+        outside = np.sqrt(np.maximum(r - radius, 0.) ** 2 + np.maximum(z - top, 0.) ** 2)
+        inside = np.minimum(np.maximum(r - radius, z - top), 0.)
+        distance = outside + inside if distance is None else np.minimum(distance, outside + inside)
+    value = np.clip(np.rint(np.clip(distance, -tab.clamp, tab.clamp) / tab.quantum), -127, 127).astype(np.int16)
+    value = np.where(value <= 0, np.minimum(value, -1), value)
+    lowered = np.flatnonzero((value < 127).any(axis=1))
+    if not lowered.size:
+        return
+    sources = cells[lowered].tolist()
+    old = uncut_values(field, sources, frame.count).astype(np.int16)
     new = np.minimum(old, value[lowered]).astype(np.int8)
     stored = field.setdefault(UNCUT, {})
     material_changed(engine)
@@ -387,6 +604,9 @@ def check_front(engine):
         return 0
     frame = rf._frame(engine, field['declaration']['subSamplesPerAxis'])
     cells = sorted(set(map(int, field['cells'])) | set(field['emptied']) | set(map(int, field.get(UNCUT, {}))))
+    # Label boundary: the stored rows of unlabelled skin cells are geometry, not material sub-samples.
+    labels = engine.scene.labels.ravel()
+    cells = [c for c in cells if labels[c] > 0]
     if not cells:
         return 0
     initial = initial_masks(engine, cells)
@@ -629,6 +849,21 @@ def view(engine):
     if law == LAW_3:
         # v3 collides against exactly this drawn set (each vertex mapped by its nearest sample's owner).
         result['contactPrimitive'] = POLYTOPE_PRIMITIVE
+    if isinstance(tab, _LabelTable):
+        # The label boundary: the labelled rows above carry g = min(phi_pia, phi_label) in ``pia``; the vacant
+        # skin cells beside the band carry their own rows [cell, f, g] (base64 int8, null f = +127).
+        vacant = _neighbours(frame.shape, cells) if cells else np.empty(0, np.int64)
+        vacant = vacant[_vacant_mask(engine, vacant)] if len(vacant) else vacant
+        skin = [c for c, r in zip(vacant.tolist(), tab.vacant(vacant.tolist())) if r is not None]
+        extra = []
+        if skin:
+            f, g = material_rows(engine, skin)
+            for cell, fr, gr in zip(skin, f, g):
+                fb = None if np.all(fr == 127) else base64.b64encode(fr.astype(np.int8).tobytes()).decode('ascii')
+                extra.append([int(cell), fb, base64.b64encode(gr.astype(np.int8).tobytes()).decode('ascii')])
+        result['labelBoundary'] = {**record.get('labelBoundary', {}), 'vacantRows': extra,
+                                   'vacantEncoding': 'int8 f and g per sub-sample of an unlabelled or displaced-body '
+                                                     'cell; material where f > 0 and g > 0'}
     return result
 
 
@@ -711,13 +946,15 @@ def lattice_fields(engine, lo, hi):
     Rest source frame, like ``lattice_field``. A labelled cell that is not
     present (removed whole, cleared) is carved (phi_uncut = -clamp); an unlabelled
     cell is outside the material (phi_pia = -clamp; phi_uncut = -clamp under v3,
-    +clamp under v2: ``unlabelled_uncut``).
+    +clamp under v2: ``unlabelled_uncut``). Under the label boundary the values are
+    the polytope builder's (``_cell_values``: vacant rows and carriers) and the owner
+    of a carried point is its carrier's cell.
     """
     field = rf.state(engine)
     frame = rf._frame(engine, field['declaration']['subSamplesPerAxis'])
     n = frame.n
     tab = _table(engine, n)
-    clamp, q = tab.clamp, tab.quantum
+    q = tab.quantum
     box = tuple(int(b - a) for a, b in zip(lo, hi))
     grid = np.stack(np.meshgrid(*[np.arange(a, b) for a, b in zip(lo, hi)], indexing='ij'), -1).reshape(-1, 3)
     flat = np.ravel_multi_index(grid.T, frame.shape)
@@ -728,25 +965,35 @@ def lattice_fields(engine, lo, hi):
     owners_near = set()
     for row in rf._cell_owners(engine.occupancy(), wide.tolist(), rf.values_many(engine.occupancy(), wide).tolist()):
         owners_near.update(row)
-    labels = engine.scene.labels.ravel()
-    labelled = labels[flat] > 0
-    uncut = np.full((len(flat), frame.count), clamp if unlabelled_uncut(engine) > 0 else -clamp)
-    pia = np.full((len(flat), frame.count), -clamp)
-    present = labelled & np.isin(flat, np.fromiter(owners_near, dtype=np.int64, count=len(owners_near)))
-    if labelled.any():
-        sources = flat[labelled].tolist()
-        _, _, values = tab.info(sources)
-        pia[labelled] = values.astype(float) * q
-        stored = uncut_values(field, sources, frame.count).astype(float) * q
-        # A cell the carve emptied keeps its stored front; one removed whole by
-        # another mechanism (or cleared) is carved everywhere.
-        kept = present[labelled] | np.isin(flat[labelled], field['emptied'])
-        uncut[labelled] = np.where(kept[:, None], stored, -clamp)
+    cells = _with_carriers(engine, frame, flat) if isinstance(tab, _LabelTable) else flat
+    f, g, owner_cell, _ = _cell_values(engine, field, frame, tab, cells, owners_near, owners=True)
+    rows = np.searchsorted(cells, flat) if cells is not flat else np.arange(len(flat))
+    uncut, pia, owner_cell = f[rows] * q, g[rows] * q, owner_cell[rows]
 
     def block(values):
         return values.reshape(*box, n, n, n).transpose(0, 3, 1, 4, 2, 5).reshape(box[0] * n, box[1] * n, box[2] * n)
-    owners = np.repeat(np.repeat(np.repeat(flat.reshape(box), n, 0), n, 1), n, 2)
-    return block(uncut), block(pia), owners
+    return block(uncut.astype(float)), block(pia.astype(float)), block(owner_cell)
+
+
+def material_rows(engine, cells):
+    """(f, g) int16 (k, n^3): the quantised phi_uncut and g of source cells as the polytope builder reads them.
+
+    For the fluid container and other consumers of the open space of the material field: material is
+    ``(f > 0) & (g > 0)`` at a lattice point (linear in each tetrahedron between points). Under the label
+    boundary a vacant cell's rows are the vacant rules (surgical_label_boundary).
+    """
+    field = rf.state(engine)
+    frame = rf._frame(engine, field['declaration']['subSamplesPerAxis'])
+    tab = _table(engine, frame.n)
+    cells = np.asarray(cells, dtype=np.int64)
+    every = _with_carriers(engine, frame, cells) if isinstance(tab, _LabelTable) else np.unique(cells)
+    owners_near = set()
+    occupancy = engine.occupancy()
+    for row in rf._cell_owners(occupancy, every.tolist(), rf.values_many(occupancy, every).tolist()):
+        owners_near.update(row)
+    f, g = _cell_values(engine, field, frame, tab, every, owners_near)
+    rows = np.searchsorted(every, cells)
+    return f[rows], g[rows]
 
 
 # Corner c = 4*di + 2*dj + dk of a lattice cube; the split shared with the cut transport.
@@ -972,13 +1219,24 @@ def unlabelled_uncut(engine):
     return -127 if polytope_law(engine) else 127
 
 
-def _cell_values(engine, field, frame, tab, cells, present):
-    """(f, g) int16 (k, n^3) quantised phi_uncut and phi_pia of source cells (lattice_fields' rules)."""
+def _cell_values(engine, field, frame, tab, cells, present, owners=False):
+    """(f, g) int16 (k, n^3) quantised phi_uncut and phi_pia of source cells (lattice_fields' rules).
+
+    Under the label boundary (``_LabelTable``) a vacant cell (unlabelled, or a cell of a displaced exposure
+    body) takes the vacant rules of ``surgical_label_boundary``; the carriers' cells must be among ``cells``
+    (``_with_carriers``). ``owners``: also return the owner (cell, bit) of every point (k, n^3) int64: the point
+    itself, or a carried vacant point's carrier.
+    """
     labels = engine.scene.labels.ravel()
     cells = np.asarray(cells, dtype=np.int64)
     f = np.full((len(cells), frame.count), unlabelled_uncut(engine), dtype=np.int16)
     g = np.full((len(cells), frame.count), -127, dtype=np.int16)
     labelled = labels[cells] > 0
+    label = isinstance(tab, _LabelTable)
+    if label:
+        displaced = label_boundary.displaced_cells(engine)
+        if len(displaced):
+            labelled &= ~np.isin(cells, displaced)
     if labelled.any():
         sources = cells[labelled].tolist()
         _, _, values = tab.info(sources)
@@ -987,7 +1245,93 @@ def _cell_values(engine, field, frame, tab, cells, present):
         emptied = np.isin(cells[labelled], np.asarray(field['emptied'], dtype=np.int64))
         kept = np.asarray([c in present for c in sources], dtype=bool) | emptied
         f[labelled] = np.where(kept[:, None], stored, -127)
+    owner_cell = owner_bit = None
+    if owners:
+        owner_cell = np.repeat(cells[:, None], frame.count, axis=1)
+        owner_bit = np.repeat(np.arange(frame.count, dtype=np.int64)[None], len(cells), axis=0)
+    if label and (~labelled).any():
+        _vacant_values(engine, field, frame, tab, cells, labelled, f, g, owner_cell, owner_bit)
+    if owners:
+        return f, g, owner_cell, owner_bit
     return f, g
+
+
+def _vacant_values(engine, field, frame, tab, cells, labelled, f, g, owner_cell, owner_bit):
+    """Fill the vacant rows of ``_cell_values`` (surgical_label_boundary): g, f = min(stored, f(carrier))."""
+    n = frame.n
+    vacant = np.flatnonzero(~labelled)
+    rows = tab.vacant(cells[vacant].tolist())
+    skin = [r for r, held in zip(vacant.tolist(), rows) if held is not None]
+    if not skin:
+        return
+    skin = np.asarray(skin, dtype=np.int64)
+    held = [h for h in rows if h is not None]
+    gv = np.stack([h[0] for h in held]).astype(np.int16)
+    carrier = np.stack([h[1] for h in held]).astype(np.int64)
+    stored = uncut_values(field, cells[skin].tolist(), frame.count).astype(np.int16)
+    g[skin] = gv
+    value = np.where(carrier == label_boundary.NO_CARRIER, -127, stored)
+    carried = carrier >= 0
+    if carried.any():
+        r, b = np.nonzero(carried)
+        local = np.column_stack(np.unravel_index(b, (n, n, n)))
+        ijk = np.column_stack(np.unravel_index(cells[skin][r], frame.shape))
+        q = ijk * n + local + label_boundary.STENCIL[carrier[r, b]]
+        q_cell = np.ravel_multi_index((q // n).T, frame.shape)
+        rem = q % n
+        q_bit = (rem[:, 0] * n + rem[:, 1]) * n + rem[:, 2]
+        order = np.argsort(cells, kind='stable')
+        position = np.searchsorted(cells[order], q_cell)
+        if np.any(position >= len(cells)) or np.any(cells[order][np.minimum(position, len(cells) - 1)] != q_cell):
+            raise AssertionError('LABEL_BOUNDARY_CARRIER_NOT_GATHERED')
+        q_row = order[position]
+        value[r, b] = np.minimum(value[r, b], f[q_row, q_bit])
+        if owner_cell is not None:
+            owner_cell[skin[r], b] = q_cell
+            owner_bit[skin[r], b] = q_bit
+    f[skin] = value
+
+
+def _vacant_mask(engine, cells):
+    """Vacant source cells under the label boundary: unlabelled, or cells of a displaced exposure body."""
+    cells = np.asarray(cells, dtype=np.int64)
+    vacant = engine.scene.labels.ravel()[cells] == 0
+    displaced = label_boundary.displaced_cells(engine)
+    if len(displaced):
+        vacant |= np.isin(cells, displaced)
+    return vacant
+
+
+def _neighbours(shape, cells):
+    """The 26 raster neighbours of each cell (sorted unique, inside the grid)."""
+    cells = np.asarray(cells, dtype=np.int64)
+    if not len(cells):
+        return cells
+    span = np.arange(-1, 2)
+    around = np.stack(np.meshgrid(span, span, span, indexing='ij'), -1).reshape(-1, 3)
+    ijk = np.column_stack(np.unravel_index(cells, shape))
+    near = (ijk[:, None, :] + around[None]).reshape(-1, 3)
+    near = near[np.all((near >= 0) & (near < np.asarray(shape)), axis=1)]
+    return np.unique(np.ravel_multi_index(near.T, shape))
+
+
+def _with_carriers(engine, frame, cells):
+    """``cells`` and the labelled raster neighbours of its vacant cells (every possible carrier cell), sorted."""
+    cells = np.asarray(cells, dtype=np.int64)
+    vacant = cells[_vacant_mask(engine, cells)]
+    if not len(vacant):
+        return np.unique(cells)
+    near = _neighbours(frame.shape, vacant)
+    # Carriers are labelled cells outside every exposure body: a displaced body's labelled cell is vacant itself.
+    near = near[~_vacant_mask(engine, near)]
+    return np.union1d(cells, near)
+
+
+def _cube_cells(engine, frame, candidates):
+    """The cells whose lattice cubes a gather enumerates: the candidates and, under the label boundary, their
+    vacant raster neighbours (a carried point lies within one cell of its carrier)."""
+    near = _neighbours(frame.shape, candidates)
+    return np.union1d(candidates, near[_vacant_mask(engine, near)])
 
 
 @contextmanager
@@ -1186,8 +1530,11 @@ def _gather(engine, a, b, reach, sources):
     if not candidates:
         return empty
     candidates = np.asarray(sorted(candidates), dtype=np.int64)
-    # Every lattice cube that has a corner in a candidate cell.
-    ijk = np.column_stack(np.unravel_index(candidates, frame.shape))
+    label = isinstance(tab, _LabelTable)
+    # Every lattice cube that has a corner in a candidate cell (under the label boundary, or in a vacant
+    # neighbour of one: a carried point is owned by a candidate).
+    ijk = np.column_stack(np.unravel_index(_cube_cells(engine, frame, candidates) if label else candidates,
+                                           frame.shape))
     span = np.arange(-1, n)
     local = np.stack(np.meshgrid(span, span, span, indexing='ij'), -1).reshape(-1, 3)
     lattice = shape * n
@@ -1209,15 +1556,19 @@ def _gather(engine, a, b, reach, sources):
     cells_of = np.ravel_multi_index((corners // n).reshape(-1, 3).T, frame.shape).reshape(-1, 8)
     rem = corners % n
     bits = (rem[..., 0] * n + rem[..., 1]) * n + rem[..., 2]
-    needed, inverse = np.unique(cells_of, return_inverse=True)
-    inverse = inverse.reshape(-1, 8)
+    needed = np.unique(cells_of)
+    if label:
+        needed = _with_carriers(engine, frame, needed)
+    inverse = np.searchsorted(needed, cells_of)
     owners_near = set()
     for row in rf._cell_owners(engine.occupancy(), needed.tolist(), rf.values_many(engine.occupancy(), needed).tolist()):
         owners_near.update(row)
     owners_near.update(candidates.tolist())
-    f_rows, g_rows = _cell_values(engine, field, frame, tab, needed, owners_near)
+    f_rows, g_rows, owner_rows, owner_bits = _cell_values(engine, field, frame, tab, needed, owners_near, owners=True)
     F = f_rows[inverse, bits].astype(np.int64)
     G = g_rows[inverse, bits].astype(np.int64)
+    # The owner (cell, bit) of each corner: itself, or a carried vacant point's carrier.
+    cells_of, bits = owner_rows[inverse, bits], owner_bits[inverse, bits]
     some = (F > 0).any(axis=1) & (G > 0).any(axis=1)
     corners, cells_of, bits, F, G = corners[some], cells_of[some], bits[some], F[some], G[some]
     if not len(F):

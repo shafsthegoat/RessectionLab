@@ -45,6 +45,9 @@ namespace {
 // Corner c of a lattice cube is (i, j, k) with c = 4*i + 2*j + k (surgical_material_boundary._CUBE_OFFSETS).
 constexpr int kOffsets[8][3] = {{0, 0, 0}, {0, 0, 1}, {0, 1, 0}, {0, 1, 1}, {1, 0, 0}, {1, 0, 1}, {1, 1, 0}, {1, 1, 1}};
 constexpr int kTets[6][4] = {{0, 1, 3, 7}, {0, 1, 5, 7}, {0, 2, 3, 7}, {0, 2, 6, 7}, {0, 4, 5, 7}, {0, 4, 6, 7}};
+// surgical_label_boundary.STENCIL: lattice offsets within two tetrahedron edges, the carrier search order.
+constexpr int kStencilSize = 64;
+constexpr int kStencil[kStencilSize][3] = {{-1, 0, 0}, {0, -1, 0}, {0, 0, -1}, {0, 0, 1}, {0, 1, 0}, {1, 0, 0}, {-1, -1, 0}, {-1, 0, -1}, {-1, 0, 1}, {-1, 1, 0}, {0, -1, -1}, {0, -1, 1}, {0, 1, -1}, {0, 1, 1}, {1, -1, 0}, {1, 0, -1}, {1, 0, 1}, {1, 1, 0}, {-1, -1, -1}, {-1, -1, 1}, {-1, 1, -1}, {-1, 1, 1}, {1, -1, -1}, {1, -1, 1}, {1, 1, -1}, {1, 1, 1}, {-2, 0, 0}, {0, -2, 0}, {0, 0, -2}, {0, 0, 2}, {0, 2, 0}, {2, 0, 0}, {-2, -1, 0}, {-2, 0, -1}, {-1, -2, 0}, {-1, 0, -2}, {0, -2, -1}, {0, -1, -2}, {0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}, {-2, -1, -1}, {-1, -2, -1}, {-1, -1, -2}, {1, 1, 2}, {1, 2, 1}, {2, 1, 1}, {-2, -2, 0}, {-2, 0, -2}, {0, -2, -2}, {0, 2, 2}, {2, 0, 2}, {2, 2, 0}, {-2, -2, -1}, {-2, -1, -2}, {-1, -2, -2}, {1, 2, 2}, {2, 1, 2}, {2, 2, 1}, {-2, -2, -2}, {2, 2, 2}};
 constexpr int kEdges[6][2] = {{0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3}};
 constexpr int kFaces[4][3] = {{1, 2, 3}, {0, 2, 3}, {0, 1, 3}, {0, 1, 2}};
 constexpr int kSlots = 20;
@@ -64,6 +67,13 @@ struct Row {
   const std::int8_t* values;
   i64 constant;
   inline i64 at(i64 bit) const { return values ? static_cast<i64>(values[bit]) : constant; }
+};
+
+// The rows of one needed cell: f and g, and under the label boundary the carrier row of a vacant skin cell
+// (surgical_label_boundary: an index into kStencil, -1 not carried, -2 positive without a carrier).
+struct CellRows {
+  Row f{nullptr, 0}, g{nullptr, 0};
+  const std::int8_t* carrier = nullptr;
 };
 
 struct TetResult {
@@ -233,13 +243,116 @@ class Lattice {
     auto u = uncut_index_.find(cell);
     f = u == uncut_index_.end() ? Row{nullptr, 127} : Row{uncut_.data() + u->second * count_, 0};
   }
+  // The per-needed-cell vacant flags, or nullptr for an empty array (no label boundary).
+  static const bool* vacant_flags(const BoolArray& vacant, py::ssize_t m) {
+    if (!vacant || vacant.size() == 0) return nullptr;
+    if (vacant.ndim() != 1 || vacant.shape(0) != m) throw std::invalid_argument("needed and vacant differ");
+    return vacant.data();
+  }
+
+  // cell_rows with the label boundary's vacant cells: a vacant cell with a skin row reads its stored phi_uncut
+  // (+127 when none) and its vacant g and carrier rows; one without (not skin) is an unlabelled cell.
+  void rows_of(i64 cell, bool lab, bool keep, bool vac, i64 unlabelled_uncut, CellRows& out) const {
+    out.carrier = nullptr;
+    if (vac) {
+      auto v = vacant_index_.find(cell);
+      if (v == vacant_index_.end()) throw std::runtime_error("vacant row missing for a vacant cell");
+      if (v->second < 0) {
+        out.f = {nullptr, unlabelled_uncut};
+        out.g = {nullptr, -127};
+        return;
+      }
+      out.g = {vacant_g_.data() + v->second * count_, 0};
+      out.carrier = vacant_carrier_.data() + v->second * count_;
+      auto u = uncut_index_.find(cell);
+      out.f = u == uncut_index_.end() ? Row{nullptr, 127} : Row{uncut_.data() + u->second * count_, 0};
+      return;
+    }
+    cell_rows(cell, lab, keep, unlabelled_uncut, out.f, out.g);
+  }
+
+  // The value (F, G) and owner (cell, bit) of the lattice point (x, y, z) of ``cell`` (bit ``bit``) with rows
+  // ``r``; ``lookup(cell)`` gives the rows of a carrier's cell (surgical_material_boundary._vacant_values).
+  template <class Lookup>
+  void point(i64 x, i64 y, i64 z, i64 cell, i64 bit, const CellRows& r, Lookup&& lookup, i64& F, i64& G, i64& oc,
+             i64& ob) const {
+    G = r.g.at(bit);
+    oc = cell, ob = bit;
+    if (!r.carrier || r.carrier[bit] == -1) {
+      F = r.f.at(bit);
+      return;
+    }
+    const int c = r.carrier[bit];
+    if (c < 0) {
+      F = -127;
+      return;
+    }
+    const i64 qx = x + kStencil[c][0], qy = y + kStencil[c][1], qz = z + kStencil[c][2];
+    const i64 qc = cell_of(qx, qy, qz);
+    const i64 qb = ((qx % n_) * n_ + (qy % n_)) * n_ + (qz % n_);
+    const CellRows* q = lookup(qc);
+    if (!q) throw std::runtime_error("carrier cell not in needed");
+    F = std::min(r.f.at(bit), q->f.at(qb));
+    oc = qc, ob = qb;
+  }
+
+  // Vacant rows (label boundary): cells not mirrored yet; skin rows; cells without one (not skin).
+  I64Array vacant_missing(I64Array cells) const {
+    auto c = cells.unchecked<1>();
+    std::vector<i64> out;
+    for (py::ssize_t i = 0; i < c.shape(0); ++i)
+      if (!vacant_index_.count(c(i))) out.push_back(c(i));
+    return vector_array(out);
+  }
+  void vacant_put(I64Array cells, I8Array g, I8Array carrier) {
+    auto c = cells.unchecked<1>();
+    auto gv = g.unchecked<2>();
+    auto cv = carrier.unchecked<2>();
+    if (gv.shape(0) != c.shape(0) || cv.shape(0) != c.shape(0) || gv.shape(1) != count_ || cv.shape(1) != count_)
+      throw std::invalid_argument("vacant rows must be (cells, n^3)");
+    for (py::ssize_t i = 0; i < c.shape(0); ++i) {
+      for (i64 b = 0; b < count_; ++b) {
+        const int k = cv(i, b);
+        if (k < -2 || k >= kStencilSize) throw std::invalid_argument("carrier outside the stencil");
+      }
+      auto it = vacant_index_.find(c(i));
+      i64 row;
+      if (it != vacant_index_.end() && it->second >= 0) {
+        row = it->second;
+      } else {
+        row = static_cast<i64>(vacant_g_.size() / count_);
+        vacant_g_.resize(vacant_g_.size() + count_);
+        vacant_carrier_.resize(vacant_carrier_.size() + count_);
+        vacant_index_[c(i)] = row;
+      }
+      for (i64 b = 0; b < count_; ++b) {
+        vacant_g_[row * count_ + b] = gv(i, b);
+        vacant_carrier_[row * count_ + b] = cv(i, b);
+      }
+    }
+  }
+  void vacant_none(I64Array cells) {
+    auto c = cells.unchecked<1>();
+    for (py::ssize_t i = 0; i < c.shape(0); ++i) vacant_index_[c(i)] = -1;
+  }
+  py::tuple vacant_row(i64 cell) const {
+    auto it = vacant_index_.find(cell);
+    if (it == vacant_index_.end() || it->second < 0) return py::make_tuple(py::none(), py::none());
+    I8Array g(count_), carrier(count_);
+    std::copy(vacant_g_.begin() + it->second * count_, vacant_g_.begin() + (it->second + 1) * count_, g.mutable_data());
+    std::copy(vacant_carrier_.begin() + it->second * count_, vacant_carrier_.begin() + (it->second + 1) * count_,
+              carrier.mutable_data());
+    return py::make_tuple(g, carrier);
+  }
+
   py::tuple shape() const { return py::make_tuple(shape_[0], shape_[1], shape_[2]); }
   py::dict sizes() const {
     py::dict d;
     d["piaRows"] = pia_index_.size();
     d["uncutRows"] = uncut_index_.size();
     d["uncutFreeRows"] = uncut_free_.size();
-    d["bytes"] = pia_.size() + uncut_.size();
+    d["vacantRows"] = vacant_g_.size() / static_cast<size_t>(count_);
+    d["bytes"] = pia_.size() + uncut_.size() + vacant_g_.size() + vacant_carrier_.size();
     return d;
   }
 
@@ -325,9 +438,15 @@ class Lattice {
   // surgical_material_boundary.unlabelled_uncut).
   py::tuple polys(I64Array corner0, I64Array needed_cells, BoolArray labelled, BoolArray kept,
                   I64Array candidates, i64 unlabelled_uncut) const {
+    return polys_v(corner0, needed_cells, labelled, kept, candidates, unlabelled_uncut, BoolArray());
+  }
+
+  // ``polys`` with the label boundary's vacant cells (``vacant``: per needed cell; empty: none).
+  py::tuple polys_v(I64Array corner0, I64Array needed_cells, BoolArray labelled, BoolArray kept,
+                    I64Array candidates, i64 unlabelled_uncut, BoolArray vacant) const {
     auto c = corner0.unchecked<2>();
     auto cand = candidates.unchecked<1>();
-    Built built = build(corner0, needed_cells, labelled, kept, unlabelled_uncut);
+    Built built = build(corner0, needed_cells, labelled, kept, unlabelled_uncut, vacant);
     std::vector<i64>& in_owner = built.in_owner;
     std::vector<i64>& in_bit = built.in_bit;
     std::vector<i64>& in_corner = built.in_corner;
@@ -373,34 +492,25 @@ class Lattice {
 
   // ``polys`` before the candidate restriction and padding.
   Built build(I64Array corner0, I64Array needed_cells, BoolArray labelled, BoolArray kept,
-              i64 unlabelled_uncut) const {
+              i64 unlabelled_uncut, BoolArray vacant = BoolArray()) const {
     auto c = corner0.unchecked<2>();
     auto need = needed_cells.unchecked<1>();
     auto lab = labelled.unchecked<1>();
     auto keep = kept.unchecked<1>();
     const py::ssize_t m = need.shape(0);
     if (lab.shape(0) != m || keep.shape(0) != m) throw std::invalid_argument("needed, labelled and kept differ");
+    const bool* vac = vacant_flags(vacant, m);
     std::unordered_map<i64, py::ssize_t> where;
     where.reserve(static_cast<size_t>(m) * 2);
-    std::vector<Row> f_rows(m), g_rows(m);
+    std::vector<CellRows> rows(m);
     for (py::ssize_t r = 0; r < m; ++r) {
-      const i64 cell = need(r);
-      where.emplace(cell, r);
-      if (!lab(r)) {
-        f_rows[r] = {nullptr, unlabelled_uncut};
-        g_rows[r] = {nullptr, -127};
-        continue;
-      }
-      auto p = pia_index_.find(cell);
-      if (p == pia_index_.end()) throw std::runtime_error("phi_pia row missing for a labelled cell");
-      g_rows[r] = {pia_.data() + p->second * count_, 0};
-      if (!keep(r)) {
-        f_rows[r] = {nullptr, -127};
-      } else {
-        auto u = uncut_index_.find(cell);
-        f_rows[r] = u == uncut_index_.end() ? Row{nullptr, 127} : Row{uncut_.data() + u->second * count_, 0};
-      }
+      where.emplace(need(r), r);
+      rows_of(need(r), lab(r), keep(r), vac && vac[r], unlabelled_uncut, rows[r]);
     }
+    auto lookup = [&](i64 cell) -> const CellRows* {
+      auto it = where.find(cell);
+      return it == where.end() ? nullptr : &rows[it->second];
+    };
 
     // Interior cubes and boundary tetrahedra, each in cube order (tetrahedra in kTets order within a cube).
     Built built;
@@ -416,12 +526,11 @@ class Lattice {
       double X[8][3];
       for (int k = 0; k < 8; ++k) {
         const i64 x = c(q, 0) + kOffsets[k][0], y = c(q, 1) + kOffsets[k][1], z = c(q, 2) + kOffsets[k][2];
-        cells[k] = cell_of(x, y, z);
-        bits[k] = ((x % n_) * n_ + (y % n_)) * n_ + (z % n_);
-        auto it = where.find(cells[k]);
-        if (it == where.end()) throw std::runtime_error("corner cell not in needed");
-        F[k] = f_rows[it->second].at(bits[k]);
-        G[k] = g_rows[it->second].at(bits[k]);
+        const i64 cell = cell_of(x, y, z);
+        const i64 bit = ((x % n_) * n_ + (y % n_)) * n_ + (z % n_);
+        const CellRows* r = lookup(cell);
+        if (!r) throw std::runtime_error("corner cell not in needed");
+        point(x, y, z, cell, bit, *r, lookup, F[k], G[k], cells[k], bits[k]);
         X[k][0] = static_cast<double>(x), X[k][1] = static_cast<double>(y), X[k][2] = static_cast<double>(z);
       }
       cube_polytopes(F, G, cells, bits, X, cube);
@@ -530,6 +639,8 @@ class Lattice {
   std::unordered_map<i64, i64> pia_index_, uncut_index_;
   std::vector<std::int8_t> pia_, uncut_;
   std::vector<i64> uncut_free_;
+  std::unordered_map<i64, i64> vacant_index_;  // cell -> vacant row, or -1: no skin row
+  std::vector<std::int8_t> vacant_g_, vacant_carrier_;
 };
 
 // Polytopes.__init__'s bounds: centres = sequential sum over the padded rows / width, radii = max distance.
@@ -1094,12 +1205,12 @@ I64Array select_cubes(I64Array corner0, MapContext& ctx, F64Array a, F64Array b,
 // one pass: (owners, bits, vertices (P, W, 3), counts, centres, radii) of the kept polytopes.
 py::tuple polys_mapped(const Lattice& lattice, I64Array corner0, I64Array needed_cells, BoolArray labelled,
                        BoolArray kept, I64Array candidates, i64 unlabelled_uncut, MapContext& ctx, F64Array a,
-                       F64Array b, double reach) {
+                       F64Array b, double reach, BoolArray vacant = BoolArray()) {
   auto c = corner0.unchecked<2>();
   auto cand = candidates.unchecked<1>();
   double A[3], B[3];
   read3(a, A), read3(b, B);
-  Built built = lattice.build(corner0, needed_cells, labelled, kept, unlabelled_uncut);
+  Built built = lattice.build(corner0, needed_cells, labelled, kept, unlabelled_uncut, vacant);
   const i64 W = built.width();
   auto chosen = [&](i64 owner) { return std::binary_search(cand.data(0), cand.data(0) + cand.shape(0), owner); };
   std::vector<i64> owner, bit, count;
@@ -1187,6 +1298,7 @@ struct CachedPoly {
 
 struct CubeEntry {
   std::int8_t F[8], G[8];
+  i64 owner[8], owner_bit[8];  // the corner owners (a carried vacant point's carrier under the label boundary)
   bool built = false, mapped_ok = false, centre_ok = false;
   std::uint8_t kind = 0;
   int width = 0;
@@ -1415,7 +1527,7 @@ I64Array select_cached(const Lattice& L, CubeCache& cache, I64Array corner0, Map
 // changed, then assemble, bound and filter exactly as polys_mapped.
 py::tuple polys_cached(const Lattice& L, CubeCache& cache, I64Array corner0, I64Array needed_cells,
                        BoolArray labelled, BoolArray kept, I64Array candidates, i64 unlabelled_uncut, MapContext& ctx,
-                       F64Array a, F64Array b, double reach) {
+                       F64Array a, F64Array b, double reach, BoolArray vacant = BoolArray()) {
   auto c = corner0.unchecked<2>();
   auto need = needed_cells.unchecked<1>();
   auto lab = labelled.unchecked<1>();
@@ -1433,41 +1545,54 @@ py::tuple polys_cached(const Lattice& L, CubeCache& cache, I64Array corner0, I64
     cache.bound();
     i64 lo[3], hi[3];
     cube_box(L, c, lo, hi);
+    const bool* vac = Lattice::vacant_flags(vacant, m);
+    if (vac) {
+      // A carrier lies within one cell of its carried point.
+      for (int a = 0; a < 3; ++a) lo[a] = std::max<i64>(lo[a] - 1, 0), hi[a] = std::min<i64>(hi[a] + 1, L.extent(a) - 1);
+    }
     struct CellInfo {
-      Row f, g;
+      CellRows rows;
       std::uint64_t stamp;
       bool present = false;
     };
     CellBox<CellInfo> info(L, lo, hi, CellInfo{});
     for (py::ssize_t r = 0; r < m; ++r) {
       CellInfo& ci = info.at(need(r));
-      L.cell_rows(need(r), lab(r), keep(r), unlabelled_uncut, ci.f, ci.g);
+      L.rows_of(need(r), lab(r), keep(r), vac && vac[r], unlabelled_uncut, ci.rows);
       ci.stamp = cache.stamp(need(r));
       ci.present = true;
     }
+    auto lookup = [&](i64 cell) -> const CellRows* {
+      const CellInfo& ci = info.at(cell);
+      return ci.present ? &ci.rows : nullptr;
+    };
     CubePolys built;
     for (py::ssize_t q = 0; q < Q; ++q) {
       const i64 x0[3] = {c(q, 0), c(q, 1), c(q, 2)};
-      i64 cells[8], bits[8], F[8], G[8];
+      i64 cells[8], bits[8], F[8], G[8], owners[8], owner_bits[8];
       double X[8][3];
       corner_cells(L, x0, cells, bits, X);
       std::uint64_t now[8];
       for (int k = 0; k < 8; ++k) {
         const CellInfo& ci = info.at(cells[k]);
         if (!ci.present) throw std::runtime_error("corner cell not in needed");
-        F[k] = ci.f.at(bits[k]);
-        G[k] = ci.g.at(bits[k]);
+        L.point(x0[0] + kOffsets[k][0], x0[1] + kOffsets[k][1], x0[2] + kOffsets[k][2], cells[k], bits[k], ci.rows,
+                lookup, F[k], G[k], owners[k], owner_bits[k]);
         now[k] = ci.stamp;
       }
       CubeEntry& e = cache.entry(cube_key(L, x0));
       entries[q] = &e;
       bool same_values = e.built;
-      for (int k = 0; k < 8 && same_values; ++k) same_values = e.F[k] == F[k] && e.G[k] == G[k];
+      for (int k = 0; k < 8 && same_values; ++k)
+        same_values = e.F[k] == F[k] && e.G[k] == G[k] && e.owner[k] == owners[k] && e.owner_bit[k] == owner_bits[k];
       const bool fresh = !same_values;
       if (!same_values) {
         ++cache.built;
-        cube_polytopes(F, G, cells, bits, X, built);
-        for (int k = 0; k < 8; ++k) e.F[k] = static_cast<std::int8_t>(F[k]), e.G[k] = static_cast<std::int8_t>(G[k]);
+        cube_polytopes(F, G, owners, owner_bits, X, built);
+        for (int k = 0; k < 8; ++k) {
+          e.F[k] = static_cast<std::int8_t>(F[k]), e.G[k] = static_cast<std::int8_t>(G[k]);
+          e.owner[k] = owners[k], e.owner_bit[k] = owner_bits[k];
+        }
         e.built = true, e.mapped_ok = false;
         e.kind = static_cast<std::uint8_t>(built.kind);
         e.polys.clear(), e.rest.clear(), e.width = 0;
@@ -1574,10 +1699,16 @@ PYBIND11_MODULE(_material_cpp, m) {
       .def("needed", &Lattice::needed)
       .def("polys", &Lattice::polys, py::arg("corner0"), py::arg("needed_cells"), py::arg("labelled"),
            py::arg("kept"), py::arg("candidates"), py::arg("unlabelled_uncut") = 127)
+      .def("polys_v", &Lattice::polys_v, py::arg("corner0"), py::arg("needed_cells"), py::arg("labelled"),
+           py::arg("kept"), py::arg("candidates"), py::arg("unlabelled_uncut"), py::arg("vacant"))
+      .def("vacant_missing", &Lattice::vacant_missing)
+      .def("vacant_put", &Lattice::vacant_put)
+      .def("vacant_none", &Lattice::vacant_none)
+      .def("vacant_row", &Lattice::vacant_row)
       .def("shift", &Lattice::shift)
       .def("polys_mapped", &polys_mapped, py::arg("corner0"), py::arg("needed_cells"), py::arg("labelled"),
            py::arg("kept"), py::arg("candidates"), py::arg("unlabelled_uncut"), py::arg("context"), py::arg("a"),
-           py::arg("b"), py::arg("reach"));
+           py::arg("b"), py::arg("reach"), py::arg("vacant") = BoolArray());
   py::class_<MapContext>(m, "MapContext")
       .def(py::init<int, I64Array, F64Array, I64Array, I64Array, F64Array, I64Array, I64Array, F64Array, double,
                     F64Array, I64Array, bool>(),
@@ -1603,9 +1734,26 @@ PYBIND11_MODULE(_material_cpp, m) {
            },
            py::arg("lattice"), py::arg("corner0"), py::arg("needed_cells"),
            py::arg("labelled"), py::arg("kept"), py::arg("candidates"), py::arg("unlabelled_uncut"), py::arg("context"),
-           py::arg("a"), py::arg("b"), py::arg("reach"));
+           py::arg("a"), py::arg("b"), py::arg("reach"))
+      .def("polys_v",
+           [](CubeCache& self, const Lattice& lattice, I64Array corner0, I64Array needed, BoolArray labelled,
+              BoolArray kept, I64Array candidates, i64 unlabelled_uncut, MapContext& ctx, F64Array a, F64Array b,
+              double reach, BoolArray vacant) {
+             return polys_cached(lattice, self, corner0, needed, labelled, kept, candidates, unlabelled_uncut, ctx, a,
+                                 b, reach, vacant);
+           },
+           py::arg("lattice"), py::arg("corner0"), py::arg("needed_cells"),
+           py::arg("labelled"), py::arg("kept"), py::arg("candidates"), py::arg("unlabelled_uncut"), py::arg("context"),
+           py::arg("a"), py::arg("b"), py::arg("reach"), py::arg("vacant"));
   m.def("select_cubes", &select_cubes, py::arg("corner0"), py::arg("context"), py::arg("a"), py::arg("b"),
         py::arg("slack2"));
+  m.def("label_stencil", []() {
+    I64Array out({static_cast<py::ssize_t>(kStencilSize), static_cast<py::ssize_t>(3)});
+    auto o = out.mutable_unchecked<2>();
+    for (int i = 0; i < kStencilSize; ++i)
+      for (int d = 0; d < 3; ++d) o(i, d) = kStencil[i][d];
+    return out;
+  });
   m.def("bounds", &bounds);
   m.def("contract", &contract);
   m.def("transport_rows", &transport_rows, py::arg("owner_ids"), py::arg("owner_elements"), py::arg("element_low"),

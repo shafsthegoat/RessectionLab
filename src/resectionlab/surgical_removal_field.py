@@ -131,6 +131,9 @@ OPTIONAL_2 = {
     # (surgical_suction_acquisition): 'material-boundary-v1' reads the
     # pia-clipped material the renderer draws instead of raw sub-sample boxes.
     'suctionAcquisitionMaterial': 'declared law version',
+    # pia-clipped-v3 only: the label boundary (surgical_label_boundary), material where the registered pia and
+    # a constrained surface net of the labels agree, and displaced exposure bodies vacant at rest.
+    'labelBoundary': 'declared law version',
 }
 # cusaTipRevision 2: the solid flat cylinder; 3: the open annular tube (surgical_cusa_flat_tip).
 CUSA_TIP_REVISIONS = (2, 3)
@@ -193,6 +196,11 @@ def _validate_revision_2(declaration):
             result['suctionAcquisitionMaterial'] not in SUCTION_ACQUISITION_MATERIALS
             or result['materialBoundary'] not in ('pia-clipped-v1', 'pia-clipped-v3')):
         raise ValueError('INVALID_REMOVAL_FIELD:suctionAcquisitionMaterial requires materialBoundary pia-clipped-v1 or -v3')
+    if 'labelBoundary' in result:
+        if result['materialBoundary'] != 'pia-clipped-v3':
+            raise ValueError('INVALID_REMOVAL_FIELD:labelBoundary requires materialBoundary pia-clipped-v3')
+        from . import surgical_label_boundary as label_boundary
+        result['labelBoundary'] = label_boundary.validate(result['labelBoundary'])
     _number(result, 'fragmentationMarginMm', 0., 0.)
     _number(result, 'tipOuterDiameterMm', FLAT_TIP_OUTER_DIAMETER_MM, FLAT_TIP_OUTER_DIAMETER_MM)
     _number(result, 'tipInnerDiameterMm', *INNER_DIAMETER_RANGE_MM)

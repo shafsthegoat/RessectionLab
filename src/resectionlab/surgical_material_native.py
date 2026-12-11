@@ -270,6 +270,7 @@ class _Mirror:
         owner (replaced, never mutated, when removal, holds, fragments, deformation or exposure change), the emptied
         cells, the kind table and the unlabelled-cell value. The phi_pia rows are scene-static.
         """
+        from . import surgical_label_boundary as label_boundary
         from . import surgical_material_boundary as boundary
         from . import surgical_removal_field as rf
         if transport is not self.transport:
@@ -277,7 +278,7 @@ class _Mirror:
                 self.transport_epoch += 1
             self.transport = transport
         return (self.material_epoch, self.transport_epoch, engine.occupancy(), tuple(field['emptied']),
-                rf._kind_table(engine), boundary.unlabelled_uncut(engine))
+                rf._kind_table(engine), boundary.unlabelled_uncut(engine), label_boundary.displaced_key(engine))
 
     def reconcile(self, field):
         """Bring the phi_uncut rows to ``field``'s dict; return (decoded, reused, dropped) counts."""
@@ -311,6 +312,20 @@ class _Mirror:
             self.lattice.uncut_put(np.asarray([int(key) for key in decode], dtype=np.int64), rows)
         return len(decode), reused, len(dropped)
 
+    def fill_vacant(self, cells):
+        """Vacant rows (label boundary) of ``cells`` not mirrored yet, from the scene's label table."""
+        missing = self.lattice.vacant_missing(cells)
+        if len(missing):
+            rows = self.table.vacant(missing.tolist())
+            skin = np.asarray([r is not None for r in rows], dtype=bool)
+            if skin.any():
+                held = [r for r in rows if r is not None]
+                self.lattice.vacant_put(missing[skin], np.ascontiguousarray(np.stack([r[0] for r in held]), np.int8),
+                                        np.ascontiguousarray(np.stack([r[1] for r in held]), np.int8))
+            if (~skin).any():
+                self.lattice.vacant_none(missing[~skin])
+        return len(missing)
+
     def fill_pia(self, cells):
         """phi_pia rows of labelled ``cells`` not mirrored yet, from the scene table."""
         missing = self.lattice.pia_missing(cells)
@@ -322,7 +337,7 @@ class _Mirror:
 
 def _same_inputs(held, now):
     return (held[0] == now[0] and held[1] == now[1] and held[2] is now[2] and held[3] == now[3]
-            and held[4] is now[4] and held[5] == now[5])
+            and held[4] is now[4] and held[5] == now[5] and held[6] == now[6])
 
 
 def _same_array(x, y):
@@ -405,6 +420,9 @@ def polytopes(engine, a, b, reach, *, sources=None):
         # (compared on every use, so a different kept set rebuilds it) and its corner cells' map stamps.
         result = _build(native, boundary, rf, engine, field, frame, mirror, a, b, reach, sources,
                         not reference_paths.use_reference(RESIDENT))
+        if result is None:
+            _counters['unavailable'] += 1
+            return None
         if resident:
             mirror.held[key] = (inputs, result.freeze())
             while len(mirror.held) > _HELD_GATHERS:
@@ -431,7 +449,10 @@ def _build(native, boundary, rf, engine, field, frame, mirror, a, b, reach, sour
         return _empty(boundary)
     candidates = np.asarray(sorted(candidates), dtype=np.int64)
     lattice = mirror.lattice
-    corner0 = lattice.cubes(candidates)
+    label = isinstance(mirror.table, boundary._LabelTable)
+    if label and not _stencil_qualified(native):
+        return None
+    corner0 = lattice.cubes(boundary._cube_cells(engine, frame, candidates) if label else candidates)
     location = boundary._location_arrays(location)
     context = _context(native, boundary, engine, frame, transport, patch, location)
     if context is not None:
@@ -445,18 +466,13 @@ def _build(native, boundary, rf, engine, field, frame, mirror, a, b, reach, sour
         corner0 = np.ascontiguousarray(corner0[rf.segment_distance_squared(centres, a, b) <= slack * slack])
         if not len(corner0):
             return _empty(boundary)
-    needed = lattice.needed(corner0)
-    occupancy = engine.occupancy()
-    present = set()
-    for row in rf._cell_owners(occupancy, needed.tolist(), rf.values_many(occupancy, needed).tolist()):
-        present.update(row)
-    present.update(candidates.tolist())
-    labelled = labels[needed] > 0
-    _counters['piaRows'] += mirror.fill_pia(needed[labelled])
-    kept = (np.isin(needed, np.fromiter(present, dtype=np.int64, count=len(present)))
-            | np.isin(needed, np.asarray(field['emptied'], dtype=np.int64)))
-    owner, bit, points, counts = lattice.polys(corner0, needed, labelled, kept, candidates,
-                                               boundary.unlabelled_uncut(engine))
+    needed, labelled, kept, vacant = _needed(boundary, rf, engine, field, frame, mirror, corner0, candidates)
+    if vacant is None:
+        owner, bit, points, counts = lattice.polys(corner0, needed, labelled, kept, candidates,
+                                                   boundary.unlabelled_uncut(engine))
+    else:
+        owner, bit, points, counts = lattice.polys_v(corner0, needed, labelled, kept, candidates,
+                                                     boundary.unlabelled_uncut(engine), vacant)
     if not len(owner):
         return _empty(boundary)
     world = _map(engine, lattice, frame, points.reshape(-1, 3), transport, patch, location).reshape(points.shape)
@@ -465,6 +481,42 @@ def _build(native, boundary, rf, engine, field, frame, mirror, a, b, reach, sour
     index = np.flatnonzero(np.sqrt(rf.segment_distance_squared(centres, a, b)) - radii <= reach)
     _counters['native'] += 1
     return boundary.Polytopes(owner[index], bit[index], codes[index], world[index], counts[index])
+
+
+def _stencil_qualified(native):
+    """Whether the binary's carrier stencil is surgical_label_boundary.STENCIL (else the reference builds)."""
+    from . import surgical_label_boundary as label_boundary
+    stencil = getattr(native, 'label_stencil', None)
+    return stencil is not None and np.array_equal(stencil(), label_boundary.STENCIL)
+
+
+def _needed(boundary, rf, engine, field, frame, mirror, corner0, candidates):
+    """(needed cells, labelled, kept, vacant or None) of a native gather, with the mirror's rows filled.
+
+    Under the label boundary the needed cells include every possible carrier cell and ``vacant`` flags the
+    unlabelled and displaced-body cells (surgical_material_boundary._cell_values' rules).
+    """
+    labels = engine.scene.labels.ravel()
+    lattice = mirror.lattice
+    needed = lattice.needed(corner0)
+    label = isinstance(mirror.table, boundary._LabelTable)
+    if label:
+        needed = boundary._with_carriers(engine, frame, needed)
+    occupancy = engine.occupancy()
+    present = set()
+    for row in rf._cell_owners(occupancy, needed.tolist(), rf.values_many(occupancy, needed).tolist()):
+        present.update(row)
+    present.update(candidates.tolist())
+    labelled = labels[needed] > 0
+    vacant = None
+    if label:
+        vacant = np.ascontiguousarray(boundary._vacant_mask(engine, needed))
+        labelled &= ~vacant
+        mirror.fill_vacant(needed[vacant])
+    _counters['piaRows'] += mirror.fill_pia(needed[labelled])
+    kept = (np.isin(needed, np.fromiter(present, dtype=np.int64, count=len(present)))
+            | np.isin(needed, np.asarray(field['emptied'], dtype=np.int64)))
+    return needed, labelled, kept, vacant
 
 
 def _context(native, boundary, engine, frame, transport, patch, location):
@@ -513,24 +565,17 @@ def _build_fused(native, boundary, rf, engine, field, frame, mirror, a, b, reach
             corner0 = native.select_cubes(corner0, context, a, b, slack * slack)
         if not len(corner0):
             return _empty(boundary)
-    needed = lattice.needed(corner0)
-    occupancy = engine.occupancy()
-    present = set()
-    for row in rf._cell_owners(occupancy, needed.tolist(), rf.values_many(occupancy, needed).tolist()):
-        present.update(row)
-    present.update(candidates.tolist())
-    labelled = labels[needed] > 0
-    _counters['piaRows'] += mirror.fill_pia(needed[labelled])
-    kept = (np.isin(needed, np.fromiter(present, dtype=np.int64, count=len(present)))
-            | np.isin(needed, np.asarray(field['emptied'], dtype=np.int64)))
+    needed, labelled, kept, vacant = _needed(boundary, rf, engine, field, frame, mirror, corner0, candidates)
+    tail = () if vacant is None else (vacant,)
     if cubes is not None:
-        owner, bit, vertices, counts, centres, radii = cubes.polys(
+        call = cubes.polys if vacant is None else cubes.polys_v
+        owner, bit, vertices, counts, centres, radii = call(
             lattice, corner0, needed, labelled, kept, candidates, boundary.unlabelled_uncut(engine), context, a, b,
-            float(reach))
+            float(reach), *tail)
     else:
         owner, bit, vertices, counts, centres, radii = lattice.polys_mapped(
             corner0, needed, labelled, kept, candidates, boundary.unlabelled_uncut(engine), context, a, b,
-            float(reach))
+            float(reach), *tail)
     _counters['native'] += 1
     if not len(owner):
         return _empty(boundary)
