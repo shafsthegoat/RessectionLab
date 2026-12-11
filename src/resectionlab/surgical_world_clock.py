@@ -300,7 +300,7 @@ def _flight_allowed(engine, key, op, active, articulate):
 
 def _others_clear(engine, key):
     """Every other inserted hand touches no tissue (its contact ledgers stay unchanged)."""
-    from .surgical_motion import envelopes
+    from . import surgical_cusa_flat_tip as flat_tip
     queries = []
     for hand, slot in sorted(engine.state['slots'].items()):
         if hand == key or not slot['inserted']:
@@ -309,7 +309,8 @@ def _others_clear(engine, key):
         params = engine.parameters(slot)
         if not engine._operative:
             queries.append((slot['position'], slot['position'], params['radiusMm']))
-        queries.extend((a, b, radius) for a, b, radius, _ in envelopes(tool, params, slot['position'], slot['quaternion']))
+        # The open CUSA tube (tip revision 3) collides with its wall ring, not the profile sphere that fills its bore.
+        queries.extend((a, b, radius) for a, b, radius, _ in flat_tip.contact_parts(engine, slot, params=params))
     return not queries or not any(len(cells) for cells in engine.touched_many(tuple(queries)))
 
 

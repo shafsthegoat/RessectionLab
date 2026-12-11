@@ -1187,3 +1187,105 @@ Three Python changes ride with it, each exact by construction and selectable:
   all refined sources instead of one per source.
 
 Measured in [rehearsal performance](rehearsal-performance.md#native-flat-tip-contact-and-the-revision-2-engine-step-december-3).
+
+## Native polytope builder of the material lattice (`_material_cpp`), December 10
+
+First slice of the resident native core: the core grows by ownership of typed arrays, one family at a time,
+starting with the material lattice that contact, removal, suction acquisition and the drawn surface share. In this
+slice the typed lattice is a mirror and the Python state stays canonical. Build with
+`.venv/bin/python -m resectionlab.build_material_native`; the binary is git-ignored and without it the Python
+builder gives the same results.
+
+### What it is
+
+There is no change of law. **This is an unchanged-law speedup, and every state id is unchanged.**
+`surgical_material_boundary.polytopes` remains the reference for the convex polytopes of the drawn zero set under
+`pia-clipped-v3`. `surgical_material_native.polytopes` returns the same `Polytopes` arrays, bit for bit:
+- owners, bits and codes;
+- padded vertices and counts;
+- centres and radii.
+
+They come from the compiled builder `resectionlab._material_cpp` (`material_native.cpp`) over a resident typed
+mirror of the lattice.
+
+### Lattice mirror
+
+There is one mirror per scene, sub-sample count and table law. It holds contiguous int8 rows of n³ values per source
+cell:
+- **`phi_pia`**: the quantised pial distance. It is scene-static and copied once per cell from the scene's `_Table`
+  on first use.
+- **`phi_uncut`**: the recorded carve front. It is copied from the removal field's `uncutDistance` word lists.
+
+The field dict stays canonical; this slice changes no ownership. Each query first reconciles the mirror with the
+querying engine's dict:
+- **Invalidation key: the identity of each stored word list.** `record_front` always stores a fresh list and
+  `reconcile` pops entries, so an entry still holding the list object the mirror last copied is unchanged.
+- **The mirror keeps a reference to every list it copied,** so an identity is never reused.
+- **A different object is compared by content.** That covers a carve, a fork's or clone's copy, and a rollback that
+  restores an older list. Only rows whose words differ are decoded again; dropped entries free their row.
+
+Cost of the key: one identity comparison per stored front cell and query. On the coupon that is about
+0.1 µs × front cells, against about 2 µs per decoded row for the decoding the reference repeats on every query.
+
+Owners, kinds and transport are not mirrored in this slice. They are read per query exactly as the reference
+reads them: occupancy owners of the needed cells, `_kind_table`, and `_cut_transport` with `points_ras`.
+
+### Arithmetic
+
+Build: `python -m resectionlab.build_material_native` compiles with `-O3 -fno-fast-math -ffp-contract=off`. It
+writes `_material_cpp.build.json`, which binds the binary, source and recipe by SHA-256. The loader refuses a binary
+that does not match.
+
+- **Feasibility of every vertex:** int64 sign tests on the quantised corner values (exact).
+- **Barycentric weights:** binary64 divisions of exact small integers, as NumPy's `int64 / int64`.
+- **The contraction `einsum('tvc,tcd->tvd')`:** computed as NumPy 2.5.3's inner loop does on Apple arm64, i.e. the
+  fused chain `fma(l3, x3, fma(l2, x2, fma(l1, x1, l0*x0)))` with explicit `std::fma`.
+- **Centres:** the sequential sum over the padded rows divided by the width.
+- **Radii:** the maximum of `sqrt((dx*dx + dy*dy) + dz*dz)`.
+- **Load-time qualification:** the loader compares the contraction and the bounds bit for bit with NumPy on random
+  shapes, T up to 1000 and W from 1 to 20. If they differ, the native builder is refused.
+- **The world map stays in NumPy:** the matrix product `shifted @ affine[:3, :3].T + affine[:3, 3]` runs on the same
+  array. Accelerate's dgemm fuses pairs of rows and computes an odd last row unfused, so it is not reproduced
+  natively. The native code computes the shifted voxel coordinates (location moves included) and the owners.
+- **Final object:** built by the reference `Polytopes` constructor.
+
+### Selection and tests
+
+- `RESECTIONLAB_REFERENCE_PATHS=material-polytope-builder` runs the reference. So does a missing, unmatched or
+  unqualified binary.
+- Test file: `tests/test_surgical_material_native.py`. It checks bit equality with the reference on:
+  - the cut coupon, including source-restricted and empty queries;
+  - random and degenerate lattice values from a stand-in pial table and random fronts and emptied cells;
+  - a smooth synthetic transport and relocated owners;
+  - after further carving (only changed rows decoded);
+  - on a clone (reconciled by content), on alternating forks, after restoring the field's earlier lists, and after
+    a dropped front.
+
+  It also checks that run-time memos are lower-case module globals.
+
+### Measurements (December 10, Apple arm64, load average 3.0 to 4.5)
+
+These measurements use the registered cortical coupon (`registered_cortex(84.2)`) and the tube's own query capsules.
+
+| Measured | Reference | Native |
+| --- | --- | --- |
+| One uncached gather, contact-stop capsule (1,189 polytopes) | 4.47 ms | 1.16 ms |
+| One uncached gather, 2.5 mm capsule (7,535 polytopes) | 19.1 ms | 5.3 ms |
+| 30 substeps of 0.1 mm, tilt 0°: median substep | 33.8 ms | 25.4 ms |
+| Same run, tilt 0°: contact stop | 16.0 ms | 8.4 ms |
+| 30 substeps of 0.1 mm, tilt 25°: median substep | 35.5 ms | 27.6 ms |
+
+- Each substep runs the contact stop, the swept contacts and apply. This is the working tree with the one gather per
+  substep (`material-polytope-tick`).
+- There are 7 queries per substep. The mean query time falls from 2.0 to 1.0 ms; most later queries are served from
+  the substep's gather.
+- Every substep's state id is equal in both modes.
+- Probe: `native-core/tools/builder_probe.py` in the sandbox.
+
+### Limits
+
+- The contraction and bound orders are those of this NumPy and Accelerate build. They are re-qualified at every
+  load.
+- The mirror is reconciled by a scan of the front dict per query. The next step replaces that scan with the
+  removal field's own dirty journal once the lattice becomes canonical.
+- The cover, the owner sets, the transport and the exact tube tests are unchanged.

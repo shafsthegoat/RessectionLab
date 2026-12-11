@@ -138,12 +138,18 @@ class TieSet:
 
 
 class HostView:
-    """Read-only facts about the current Hex8 patch for coupled structures."""
+    """Read-only facts about the current Hex8 patch for coupled structures.
+
+    On a fracture patch (``fractureRevision``: the build data has ``pieceKeys``) element ids are the
+    unique piece ids (``pieceElementIds``: a whole block keeps its global id, a piece of a split block
+    is negative) and :meth:`locate` hosts a point in the piece that holds its sub-sample; a point in a
+    cut gap has no host. Without fracture every value is the one of the whole-block patch.
+    """
 
     def __init__(self, scene, model, data, displacement, dt, fraction):
         self.scene = scene
         self.dt = float(dt)
-        self.element_ids = np.asarray(data['globalElementIds'], np.int64)
+        self.element_ids = np.asarray(data.get('pieceElementIds', data['globalElementIds']), np.int64)
         self._order = np.argsort(self.element_ids, kind='stable')
         self._sorted = self.element_ids[self._order]
         self.element_nodes = model.elements
@@ -162,11 +168,27 @@ class HostView:
             d = self._data
             parts = [np.asarray(d['origin']), np.asarray(d['s']), np.asarray(d['blocks']),
                      np.asarray(d['element_index']), self.element_ids, np.asarray(self.scene.inverse)]
+            if 'pieceKey' in d:
+                parts.append(np.frombuffer(d['pieceKey'], np.uint8))
             self._patch_key = (self.scene.identity,) + tuple((a.dtype.str, a.shape, a.tobytes()) for a in parts)
         return self._patch_key
 
+    @property
+    def piece_base(self):
+        """m^3 of the piece id code ``-(gid * m^3 + anchor + 1)`` on a fracture patch, else None."""
+        labels = self._data.get('pieceLabels')
+        return next(iter(labels.values())).shape[0] ** 3 if labels else None
+
+    def block_ids(self, ids):
+        """Global block id of each element id (a piece id decoded to its block; -1 stays -1)."""
+        ids = np.asarray(ids, np.int64)
+        base = self.piece_base
+        if base is None:
+            return ids
+        return np.where(ids < -1, (-ids - 1) // base, ids)
+
     def element_rows(self, ids):
-        """Row of each global element id in this patch, -1 where absent."""
+        """Row of each element id (global, or piece id on a fracture patch) in this patch, -1 where absent."""
         ids = np.asarray(ids, np.int64)
         rows = np.full(ids.shape, -1, np.int64)
         if not len(self._sorted):
@@ -187,6 +209,9 @@ class HostView:
         inside = np.all((e_ijk >= 0) & (e_ijk < d['blocks']), axis=1)
         rows = np.full(len(points), -1, np.int64)
         rows[inside] = d['element_index'][tuple(e_ijk[inside].T)]
+        if 'pieceKeys' in d:
+            from .surgical_tissue_mechanics_v3 import split_piece_rows, split_tables
+            rows[inside] = split_piece_rows(split_tables(d), rows[inside], (rel - e_ijk)[inside], void='none')
         ids = np.where(rows >= 0, self.element_ids[rows.clip(0)], -1)
         return ids, _corner_weights(rel - e_ijk)
 

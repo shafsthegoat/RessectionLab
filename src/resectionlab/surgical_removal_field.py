@@ -673,6 +673,7 @@ def carve(engine, sweep, available, *, unlimited=False):
     labels = engine.scene.labels.ravel()
     per_cell = {}
     if taken:
+        engine.__dict__['_material_epoch'] = engine.__dict__.get('_material_epoch', 0) + 1
         masks = sweep.masks
         masks[rows, columns] = False
         sweep.eligible[rows, columns] = False
@@ -726,11 +727,96 @@ def reconcile(engine, removed):
     if field is None or not field['cells']:
         return
     frame = _frame(engine, field['declaration']['subSamplesPerAxis'])
+    engine.__dict__['_material_epoch'] = engine.__dict__.get('_material_epoch', 0) + 1
     for name in [name for name in field['cells'] if int(name) in removed]:
         field['reconciledSubSamples'] += int(_unpack(field['cells'].pop(name), frame.count).sum())
         field['reconciledCells'] += 1
         # pia-clipped-v2: a cell removed whole keeps no carve front.
         field.get('uncutDistance', {}).pop(name, None)
+
+
+def remove_sub_samples(engine, sub_samples):
+    """Take a given set of retained sub-samples of given cells (fragment aspiration), exactly.
+
+    ``sub_samples`` maps a source cell (int or str) to its sub-samples to take: a boolean mask of
+    ``n**3`` in the field's bit order or the field's packed words. Every requested sub-sample must
+    be retained material now (a cell not yet edited holds its initial material: all ``n**3``, or the
+    pia-clipped initial mask under a material boundary); otherwise nothing changes and ValueError is
+    raised. The ledgers move as under ``carve``: packed masks, ``emptied``, ``removedSubSamples``,
+    ``removedByLabel`` and ``removedByTract``. Under a front law (pia-clipped-v2/-v3) the taken
+    sub-samples' phi_uncut is set to -127 (the clamp), so the retained bits stay ``phi_uncut > 0``
+    and the drawn wall lies between taken and retained sub-samples. No capacity is spent and no
+    carry or ``_removal_field_last`` changes. Returns (emptied cells, sorted; summary). As with
+    ``carve``, the caller removes the emptied cells from the engine (``engine.state['removed']``).
+    """
+    field = state(engine)
+    if field is None:
+        raise ValueError('REMOVAL_FIELD_NOT_CONFIGURED')
+    frame = _frame(engine, field['declaration']['subSamplesPerAxis'])
+    removed = set(engine.state['removed'])
+    sources = sorted({int(cell) for cell in sub_samples})
+    requests = []
+    for source in sources:
+        value = sub_samples[source] if source in sub_samples else sub_samples[str(source)]
+        value = np.asarray(value)
+        take = value.astype(bool) if value.dtype == bool else _unpack(value.tolist(), frame.count)
+        if take.shape != (frame.count,):
+            raise ValueError('REMOVAL_FIELD_SUBSAMPLE_MASK_SHAPE')
+        requests.append(take)
+    if not sources:
+        return [], {'removedSubSamples': 0, 'cells': 0}
+    if removed.intersection(sources) or set(field['emptied']).intersection(sources):
+        raise ValueError('REMOVAL_FIELD_SUBSAMPLE_CELL_REMOVED')
+    labels = engine.scene.labels.ravel()
+    if any(int(labels[source]) == 0 for source in sources):
+        raise ValueError('REMOVAL_FIELD_SUBSAMPLE_NOT_RETAINED')
+    present = _masks(frame, field['cells'], sources)
+    untouched = [row for row, source in enumerate(sources) if str(source) not in field['cells']]
+    if untouched and material_boundary(engine) is not None:
+        from .surgical_material_boundary import initial_masks
+        present[untouched] = initial_masks(engine, [sources[row] for row in untouched])
+    take = np.asarray(requests)
+    if np.any(take & ~present):
+        raise ValueError('REMOVAL_FIELD_SUBSAMPLE_NOT_RETAINED')
+    emptied, per_cell = [], {}
+    engine.__dict__['_material_epoch'] = engine.__dict__.get('_material_epoch', 0) + 1
+    for row, source in enumerate(sources):
+        count = int(take[row].sum())
+        if not count:
+            continue
+        per_cell[source] = count
+        key = str(int(labels[source]))
+        field['removedByLabel'][key] = field['removedByLabel'].get(key, 0) + count
+        mask = present[row] & ~take[row]
+        if mask.any():
+            field['cells'][str(source)] = _pack(mask, frame.words)
+        else:
+            field['cells'].pop(str(source), None)
+            emptied.append(source)
+            bisect.insort(field['emptied'], source)
+    total = sum(per_cell.values())
+    field['removedSubSamples'] += total
+    tracts = _tract_table(engine)
+    if tracts is not None and per_cell:
+        cells = np.asarray(sorted(per_cell), dtype=np.int64)
+        amounts = np.asarray([per_cell[c] for c in sorted(per_cell)], dtype=np.int64)
+        for tract, members in tracts:
+            if not members.size:
+                continue
+            index = np.minimum(np.searchsorted(members, cells), members.size - 1)
+            hit = members[index] == cells
+            if hit.any():
+                field['removedByTract'][tract] = field['removedByTract'].get(tract, 0) + int(amounts[hit].sum())
+    from . import surgical_material_boundary as boundary
+    if per_cell and boundary._front_field(field):
+        rows = [row for row, source in enumerate(sources) if source in per_cell]
+        values = boundary.uncut_values(field, [sources[row] for row in rows], frame.count)
+        values[take[rows]] = -127
+        stored = field.setdefault(boundary.UNCUT, {})
+        # Emptied cells keep their front too: check_front reads them as edited cells with no retained bit.
+        for row, source in enumerate(sources[row] for row in rows):
+            stored[str(source)] = boundary._uncut_words(values[row])
+    return sorted(emptied), {'removedSubSamples': total, 'cells': len(per_cell)}
 
 
 _SEARCH_STEPS = 48

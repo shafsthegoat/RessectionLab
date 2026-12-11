@@ -896,6 +896,10 @@ def _contact_limited_pose_3(engine, start, requested, axis):
     from . import surgical_material_boundary as boundary
     radius, inner, length = outer_radius(engine), inner_radius(engine), exact_length(engine)
     rear, front, lateral = _tube_cover(start, requested, axis, length)
+    # One gather for the substep: this stop, the swept contacts (start -> stop) and the apply pose scope
+    # (the zone ahead of the face) read it while the material is unchanged (boundary.gather_tick).
+    s, d = zone_depth(engine, 1., 1.)
+    boundary.gather_tick(engine, rear, front + (s + d) * axis, radius + lateral + 2. * CONTACT_EPSILON_MM + 1e-6)
     polys = boundary.polytopes(engine, rear, front, radius + lateral + 1e-6)
     polys = polys.take((polys.codes >= 0) | (polys.codes == rf.SPARED_CODE))
     exact = _metal_dims(inner, radius, length, 0.)

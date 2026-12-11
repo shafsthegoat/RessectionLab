@@ -1039,6 +1039,67 @@ membrane commit's list conversions.
 **Limits.** Measured under machine load from concurrent agents; per-tick figures are indicative. The rebuild cost on a
 tangent refresh, a cut or a host change is unchanged (the full matrix conversion runs again).
 
+#### Piece-aware coupled hosts on a fracture patch
+Only for patches that declare `fractureRevision` (the build data then carries `pieceKeys`); a state
+without it reads the whole-block values byte for byte. `HostView.element_ids` are the unique piece ids
+(`pieceElementIds`: a whole block keeps its global id, a piece of a split block is
+`-(gid * m^3 + anchor + 1)`). `locate` hosts a point in the piece that holds its sub-sample
+(`surgical_tissue_mechanics_v3.split_piece_rows`, `void='none'`): on a sub-sample face the block
+lookup's piece is kept if it touches the point, else the first retained one in corner order; a point
+whose eight neighbouring sub-samples are all removed (a cut gap, or a fragment that left the patch) has
+no host and its tie drops through the absent-host path. There is deliberately no fallback to the largest
+piece. `patch_key` adds the exact `pieceKey`, so every resident tie cache (membrane and vessel `located`,
+the tie sets, the assembled matrix) misses when the pieces change. `HostView.block_ids` decodes piece ids
+for consumers; the embedded vessels count a piece's own parenchyma share
+(`surgical_tissue_mechanics_v4.piece_cell_counts`) as its support fraction.
+
+Controls (`tests/test_surgical_coupling_pieces.py`, generated coupon): a horizontal sub-cell division
+above the vessel, where the block lookup alone would tie the vessel to the pulled upper piece in part of
+the row and to the lower piece in the rest. With the block lookup the pull reaches the tissue below the
+division through the rod; with the piece lookup the vessel and the tissue below stay exactly at rest. A
+membrane tied over material that detaches as a fragment (`fractureRevision` 2) is released (no host),
+where the block lookup would bind it to a retained piece of the same block. Save, restore and replay
+reproduce the state id. Limit: a block left with a single piece after a fragment leaves is a whole block
+again, so a tie over the departed sub-samples follows the revision-4 hole law of that block (it stays
+tied, scaled by the retained fraction for vessels) rather than being released.
+
+#### Rod split at a lumen cut (`rodSplitRevision` 1)
+Opt-in in the `embeddedVesselsV1` declaration and recorded in its state. At the first rod gather after
+`vesselLumenV1.cuts[path]` appears, the rod is split at the cut record's rest arc station `s_c` into
+`[a, s_c]` and `[s_c, b]`, each with its own nodes at the node spacing and one node exactly at `s_c`
+(separate degrees of freedom); the displacement is interpolated at the new stations and the tangent
+anchor reset to it. A cut end is neither held nor supported (its in-situ support is zero), so the stump
+retracts by its own axial law; the arc and box ends keep the existing hold rule. The path row records
+`cutAtMm` and `segments: [{arcMm, displacement, tangentAtMm, wound}]`; `lastTick[path]` gives each stump's
+report with `stumpRetractionMm` and `cutEndTensionN`. The view has one entry per stump (`segment`,
+`cutAtMm`); `node_displacement_at` reads the stump on each side (a station exactly at the cut belongs to
+the first). A cut outside the embedded arc is recorded and leaves the rod whole. Recordings without the
+key keep the single rod.
+
+Controls: with no host support (ties dropped) each stump's free part relaxes to its stress-free length,
+retraction `(1 - 1/lambda) L` within 0.1 % and cut-end tension below 1e-6 EA; with ties the retraction is
+smaller and positive, and the two cut nodes part; restore and replay reproduce the state id (the cut is
+supplied where the rods are gathered once the world passes 0.3 s, so the recorded actions reproduce it).
+
+#### Rebuild ticks and the deferred factorisation (measured December 10, evening, load average 2-3)
+Integrated arm (CUSA standoff checkpoint, live profile setup and 160 one-tick quanta, all at rest, 0 PCG
+iterations). A resting tick costs 3.6 ms (solve 0.6, of which the factor key 0.3; gather 0.5; Hex8 build
+0.3; commit 0.3). A tick that invalidates the resident blocks:
+
+| event | tick ms | SuperLU | membrane block | assemble (COO to CSR) | factor key and host assembly | Hex8 build | vessel block |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| arachnoid cut (6 triangles) | 48.4 | 25.4 | 12.9 | 3.5 | 2.8 | 0.3 | 0.2 |
+| 8 host cells removed | 36.6 | 25.1 | 0.3 | 3.2 | 2.8 | 2.3 | 0.3 |
+| every resident cache dropped | 50.3 | 25.4 | 12.8 | 3.2 | 2.8 | 0.3 | 2.4 |
+
+The factorisation runs on such a tick although the solve is already within tolerance. Deferring it
+until the residual exceeds the tolerance (`CoupledSolver.solve`, hunk in
+`coupling-speed/defer/factor-deferral.diff`) reproduced all 160 state ids against the current solve in
+both directions, and every per-action state id of the generated coupled workload (rest 43, loaded 48,
+stress 55). It skipped all 455 factor calls of the arm (5 of them refactorisations, 24 ms each): Hex8
+tick 4.95 -> 3.46 ms per tick, Hex8 solve 1.16 -> 0.26 ms. On the loaded workload it skipped 90 of 246
+calls and 5 of 17 refactorisations.
+
 ## Vessel damage and finite fluid supply
 
 The vessel model is `compliant-wounds-v2`. Unique neighboring vessel-cell faces carry physical area from affine basis-vector cross products, injury severity s, patency, clot fraction c, and coagulation dose. Adjacent damaged faces cluster into one local outlet while preserving their distinct area contributions and emitted/reservoir volumes.

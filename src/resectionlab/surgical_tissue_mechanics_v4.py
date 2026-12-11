@@ -1385,16 +1385,13 @@ class CoupledSolver:
         self.solves += 1
         if not free.any():
             return x0.copy(), 0, 0.
-        lu, keep = self._factor(mu, kappa, structural)
-        free_in_keep = free[keep]
+        from . import reference_paths
+        if reference_paths.use_reference('hex-factor-eager'):
+            self._factor(mu, kappa, structural)   # the replaced path: key and factor before the residual check
 
         def op(v):
             full = np.zeros(self.size); full[free] = v
             return self.operator(full, rot, mu, kappa)[free]
-
-        def precondition(v):
-            part = np.zeros(int(keep.sum())); part[free_in_keep] = v
-            return lu.solve(part)[free_in_keep]
 
         x = x0[free].copy()
         r = (rhs - self.operator(x0, rot, mu, kappa))[free]
@@ -1403,6 +1400,16 @@ class CoupledSolver:
         res = float(np.linalg.norm(r)) / norm_b
         it = 0
         if res > self.tol:
+            # The preconditioner is needed only when PCG iterates; a tick already within tolerance at x0
+            # neither hashes the key nor factors. The factor is a pure function of its key, so a later
+            # factorisation of the same key gives the same bits.
+            lu, keep = self._factor(mu, kappa, structural)
+            free_in_keep = free[keep]
+
+            def precondition(v):
+                part = np.zeros(int(keep.sum())); part[free_in_keep] = v
+                return lu.solve(part)[free_in_keep]
+
             z = precondition(r)
             p = z.copy(); rz = float(r @ z)
             while it < self.max_iter:

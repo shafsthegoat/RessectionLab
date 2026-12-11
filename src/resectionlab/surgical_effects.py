@@ -214,9 +214,9 @@ def apply_effect(engine, key, op, cells, p, q, dt):
         lumen_events = []
         if 'vesselLumenV1' in engine.state:
             from . import surgical_vascular_graph as graph, surgical_vessel_lumen as lumen
-            from .surgical_motion import envelopes
+            from . import surgical_cusa_flat_tip as flat_tip
             bindings = {e['id']: e['sourceFace'] for e in engine.scene.properties.get(graph.PROPERTY, {}).get('edges', [])}
-            working = [capsule for capsule in envelopes(engine.tools[name], params, p, q) if capsule[3] == 'working']
+            working = [capsule for capsule in flat_tip.contact_parts(engine, slot, p, q, params) if capsule[3] == 'working']
             cuts = lumen.cut_from_faces(engine, edges, p, normal, working)
             if revised_breach:
                 owners = lumen.wall_owners(engine)

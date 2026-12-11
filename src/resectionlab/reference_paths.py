@@ -20,11 +20,18 @@ reusing the resident results keyed on their exact inputs (surgical_membranes);
 ``vessel-block`` does the same for the embedded rods (surgical_embedded_vessels);
 ``coupling-assemble`` assembles and reports ties with the per-tie Python loops
 instead of the array path and the resident assembled matrix
-(surgical_mechanics_coupling).
+(surgical_mechanics_coupling). ``hex-factor-eager`` hashes the factor key and factors the
+coupled preconditioner before the residual check, as before the deferral
+(surgical_tissue_mechanics_v4).
 
 Fluid law revision 4 (surgical_fluid_container): ``fluid-container`` answers container queries cell by cell, joins
 components by union-find, rebuilds every flood on a container change and runs the Python flood instead of the
 resident arrays, flood reuse and native ``priority_flood_container``.
+
+Material lattice of pia-clipped-v3 (surgical_material_boundary, surgical_material_native):
+``material-polytope-builder`` builds the polytopes in Python from the decoded word lists instead of the native
+builder over the resident typed lattice mirror; ``material-polytope-tick`` gathers them again for every query
+instead of once per substep; ``material-polytope-native`` runs the exact contact tests in Python.
 """
 import os
 

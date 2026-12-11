@@ -83,7 +83,9 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
 
   if(flat){
     // The drawn metal is the engine's collision metal, every dimension from the descriptor (no hard-coded length).
-    const titanium=material('#b4b8bb',.86,.3), bore=material('#4a4f53',.55,.55), face=material('#d9dcdd',.82,.2);
+    // Moderate metalness: without an environment map a near-mirror metal renders almost black, and the open
+    // bore must read as darker than the wall and its rim face.
+    const titanium=material('#c3c8cb',.45,.32), bore=material('#2b2f33',.3,.7), face=material('#e8ebec',.4,.22);
     for(const m of [titanium,bore,face])m.side=THREE.DoubleSide;
     const tube=new THREE.Group();tube.name='instrument:cusa-flat-tip';
     // Tool-local frame of the tip: origin at faceLocal, +Z along axisLocal.
@@ -94,11 +96,16 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
     const along=(mesh:THREE.Mesh)=>{mesh.rotation.x=Math.PI/2;return mesh;}; // lathe/cylinder +Y -> tool +Z
     const parts:THREE.Mesh[]=[];
     if(flat.revision===3){
-      // Open annular tube: the wall r in [Ri, Ro] over z in [-L, 0] (rim face, inner and outer wall); open bore.
+      // Open annular tube: the wall r in [Ri, Ro] over z in [-L, 0]. The lathe draws the back, the outer wall and
+      // the rim; the inner wall r = Ri is the lumen skin below (one surface there, so no depth fighting).
       const wall=along(new THREE.Mesh(new THREE.LatheGeometry([new THREE.Vector2(ri,-length),new THREE.Vector2(ro,-length),
-        new THREE.Vector2(ro,0),new THREE.Vector2(ri,0),new THREE.Vector2(ri,-length)],48),titanium));
+        new THREE.Vector2(ro,0),new THREE.Vector2(ri,0)],48),titanium));
       wall.name='instrument:cusa-flat-wall';parts.push(wall);
-      // The bore's inner surface is the same wall; a darker inner skin (coincident, r = Ri) shows the lumen.
+      // The rim face (Ri <= r <= Ro at z = 0), brighter than the wall; drawn over the lathe's own rim by depth offset.
+      face.polygonOffset=true;face.polygonOffsetFactor=-1;face.polygonOffsetUnits=-1;
+      const rim=new THREE.Mesh(new THREE.RingGeometry(ri,ro,48,1),face);
+      rim.name='instrument:cusa-flat-rim';parts.push(rim);
+      // The inner wall (r = Ri), darker than the outer wall so the open lumen reads as a bore.
       const lumen=along(new THREE.Mesh(new THREE.CylinderGeometry(ri,ri,length,48,1,true),bore));
       lumen.position.z=-length/2;lumen.name='instrument:cusa-flat-bore';parts.push(lumen);
     }else{
@@ -124,7 +131,9 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
   for(const [index,segment] of segments.entries()){
     const form=parts[index];
     // The flat tube above replaces the distal capsules (they are conservative helpers inside the cylinder).
-    if(flat&&(form==='flat-annular-tip'||form==='shaft'))continue;
+    // The catalogue names the stock CUSA's parts ('aspiration-lumen' for the working sphere), so the flat
+    // tube's working part is matched by its contact role, not its catalogue form.
+    if(flat&&(form==='flat-annular-tip'||form==='shaft'||segment.part==='working'))continue;
     const mouth=form==='suction-lumen'?slot.suctionMouthGeometry:undefined;
     const a=new THREE.Vector3(...(mouth?.startMm??segment.a)), b=new THREE.Vector3(...(mouth?.endMm??segment.b));
     const length=a.distanceTo(b),r=segment.radiusMm;

@@ -365,6 +365,7 @@ def record_front(engine, sweep, rows, columns, reached):
     old = uncut_values(field, sources, value.shape[1]).astype(np.int16)
     new = np.minimum(old, value[lowered]).astype(np.int8)
     stored = field.setdefault(UNCUT, {})
+    material_changed(engine)
     for row, source in enumerate(sources):
         if not np.array_equal(new[row], old[row]):
             stored[str(int(source))] = _uncut_words(new[row])
@@ -844,6 +845,8 @@ def ledger(engine, cells):
 POLYTOPE_PRIMITIVE = 'drawn-zero-set-polytopes-v1'
 # RESECTIONLAB_REFERENCE_PATHS name: run the scalar Python tests instead of the native kernels.
 POLYTOPE_NATIVE = 'material-polytope-native'
+# RESECTIONLAB_REFERENCE_PATHS name: build the polytopes here instead of in surgical_material_native.
+POLYTOPE_BUILDER = 'material-polytope-builder'
 _EDGE_PAIRS = ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))
 _TET_FACES = ((1, 2, 3), (0, 2, 3), (0, 1, 3), (0, 1, 2))
 # Corner offsets of a lattice cube in the order c = 4*di + 2*dj + dk (as _CUBE_CORNERS below).
@@ -975,16 +978,66 @@ def polytope_scope(engine, a, b, reach):
             engine.__dict__['_polytope_scope'] = previous
 
 
-def _scoped(engine, a, b, reach):
-    scope = engine.__dict__.get('_polytope_scope')
-    if scope is None:
-        return None
+def _inside(scope, a, b, reach):
+    """The scope's polytopes whose bound comes within ``reach`` of a-b, or None when a-b is not inside it."""
     sa, sb, sreach, polys = scope
     room = sreach - reach
     if room < 0. or rf.segment_distance_squared(np.stack((a, b)), sa, sb).max() > room * room:
         return None
     return polys.take(np.sqrt(rf.segment_distance_squared(polys.centres, a, b)) - polys.radii <= reach) \
         if len(polys) else polys
+
+
+def _scoped(engine, a, b, reach):
+    scope = engine.__dict__.get('_polytope_scope')
+    if scope is not None:
+        found = _inside(scope, a, b, reach)
+        if found is not None:
+            return found
+    tick = engine.__dict__.get('_polytope_tick')
+    if tick is None or reference_paths.use_reference(TICK_GATHER) or not _same_token(tick[0], _material_token(engine)):
+        return None
+    return _inside(tick[1:], a, b, reach)
+
+
+# RESECTIONLAB_REFERENCE_PATHS name: gather the polytopes of every query instead of the one gather per substep.
+TICK_GATHER = 'material-polytope-tick'
+
+
+def material_changed(engine):
+    """Writers of the material (carve, front, reconcile, sub-sample removal) end the substep's gather."""
+    engine.__dict__['_material_epoch'] = engine.__dict__.get('_material_epoch', 0) + 1
+
+
+def _material_token(engine):
+    """What ``polytopes`` reads, by identity: state, field, material writes, owner map and cut transport.
+
+    A rollback replaces ``engine.state``; the occupancy owner and the cut transport are replaced, never
+    mutated, when removal, holds, fragments or deformation change; the field's own writers call
+    ``material_changed``.
+    """
+    from . import surgical_tissue_mechanics_v3 as mechanics
+    return (engine.state, rf.state(engine), engine.__dict__.get('_material_epoch', 0),
+            engine.occupancy(), mechanics.cut_transport(engine))
+
+
+def _same_token(held, now):
+    """Objects by identity (the held token keeps them alive, so an id is never reused), the epoch by value."""
+    return all(x is y for x, y in zip(held, now) if not isinstance(x, int)) and held[2] == now[2]
+
+
+def gather_tick(engine, a, b, reach):
+    """pia-clipped-v3: gather once for one substep (contact stop, swept contacts and the apply pose scope).
+
+    Later queries inside the capsule (a, b, reach) read this set while the material token is unchanged
+    (the same filter as ``polytope_scope``); any material write ends it. Returns the gathered set.
+    """
+    engine.__dict__.pop('_polytope_tick', None)
+    polys = polytopes(engine, a, b, reach)
+    if not reference_paths.use_reference(TICK_GATHER):
+        engine.__dict__['_polytope_tick'] = (_material_token(engine), np.asarray(a, dtype=float),
+                                             np.asarray(b, dtype=float), float(reach), polys)
+    return polys
 
 
 def polytopes(engine, a, b, reach, *, sources=None):
@@ -1006,6 +1059,11 @@ def polytopes(engine, a, b, reach, *, sources=None):
         scoped = _scoped(engine, a, b, float(reach))
         if scoped is not None:
             return scoped
+    if not reference_paths.use_reference(POLYTOPE_BUILDER):
+        from . import surgical_material_native as native
+        built = native.polytopes(engine, a, b, reach, sources=sources)
+        if built is not None:
+            return built
     # A polytope lies within one lattice cube of its owner's sample: widen the owner cover by that.
     h = float(np.max(frame.spacing)) / n
     cover = np.sort(np.asarray(engine.cells(a, b, reach + math.sqrt(3.) * h), dtype=np.int64))

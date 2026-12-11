@@ -1213,6 +1213,27 @@ the mean wall radius, z from -L to the face) whose union contains the metal annu
 0.035 mm radially and up to 0.142 mm ahead of the face at the catalogue tip. Consumers that test material use
 the exact `pose_contacts`.
 
+The capsule consumers read it: the world clock's free-flight check (`surgical_world_clock._others_clear`), the
+vessel lumen cut (`surgical_effects.apply_effect`), the vessel rod work capsules
+(`surgical_vessel_rods._work_capsules`) and the embedded vessel contacts
+(`surgical_embedded_vessels._tool_capsules`). Tissue or a vessel standing in the open bore therefore neither
+blocks free flight nor registers vessel contact, while the wall still does
+(`tests/test_surgical_open_tube_contact_parts.py`). Every other slot gets the profile list unchanged, so
+recordings without tip revision 3 keep their state ids.
+
+### Removing given sub-samples (fragment aspiration)
+
+`surgical_removal_field.remove_sub_samples(engine, sub_samples) -> (emptied, summary)` takes a given set of
+retained sub-samples: `sub_samples` maps a source cell to a boolean mask of `n**3` (field bit order) or the
+field's packed words. Every requested sub-sample must be retained material now (an unedited cell holds its
+initial material, the pia-clipped initial mask under a material boundary); otherwise nothing changes and
+`ValueError` is raised (`REMOVAL_FIELD_SUBSAMPLE_NOT_RETAINED`, `REMOVAL_FIELD_SUBSAMPLE_CELL_REMOVED`). The
+ledgers move as under `carve` (masks, `emptied`, `removedSubSamples`, `removedByLabel`, `removedByTract`); no
+capacity, carry or `_removal_field_last` changes. Under a front law the taken sub-samples' `phi_uncut` becomes
+-127, so `check_front` holds and the drawn wall lies between taken and retained sub-samples. As with `carve`,
+the caller removes the emptied cells from `engine.state['removed']`. Tests:
+`tests/test_surgical_removal_sub_samples.py` (pia-clipped-v1 and -v3).
+
 ### Native kernels
 
 `_contact_cpp` adds `tube_touch`, `capsule_touch` and `tube_sweep` beside `cylinder_gap`, `swept_gap` and
@@ -1234,7 +1255,7 @@ inside/outside change, so 0.001 mm is the probe resolution. "Transported" applie
 | adjacent cuts 1.6 mm apart | 11752 / 11888 | 0.001 / 0.001 | 0.001 / 0.001 | 0 / 0 |
 | undercut (45 deg then vertical) | 17444 / 17366 | 0.001 / 0.001 | 0.001 / 0.001 | 20 / 26 |
 | thin bridge 0.3 mm | 18118 / 18094 | 0.001 / 0.001 | 0.001 / 0.001 | 0 / 0 |
-| cut beside a vessel | not measured: relabelling a coupon column as vessel invalidates the generated pia declaration (`SOURCE_PIAL_BOUNDARY_UNKNOWN`); needs a coupon builder with a vessel column | | | |
+| cut at x = -7.62 mm beside a cortical-artery column at x = -6 mm | 8542 / 8536 | 0.001 / 0.001 | 0.001 / 0.069 | 10 / 283 |
 
 The undercut outliers (13 and 14 vertices with no boundary within 0.2 mm on their normal) are vertices whose
 mesh normal is not defined by a surface sheet (the drawn wall and pia meeting at the overhang edge, where the
@@ -1252,6 +1273,40 @@ Per-substep cost, native kernels, median of 30 substeps on the same coupon under
 | tube buried in material, axial | 1.7 / 4.2 / 1.6 | 14.4 / 15.0 / 19.4 |
 | tube buried, 25 deg | 1.8 / 5.0 / 1.8 (does not advance) | 16.7 / 17.5 / 22.0 |
 
+The vessel coupon passes at rest. Transported, 283 of 8536 vertices (3.3 percent) deviate by more than 0.05 mm
+(p99 0.069 mm); the cause is not yet isolated. The coupon's smooth map moves only owners labelled 11 or 14, so a
+discontinuity of the map at vessel-adjacent owners is the first thing to check.
+
 Most of the v3 cost is the polytope gather in NumPy (about 4.5 ms per query; three queries per substep); the
 exact tests run in the native kernels. A native polytope builder or a per-tick gather shared by the contact stop,
 swept contacts and apply is the next step to fit the 25 ms tick.
+
+#### One gather per substep
+
+`surgical_material_boundary.gather_tick` gathers the polytopes once at the contact stop, over the tube's
+translation and the zone ahead of the face (`zone_depth` at amplitude and aspiration 1). The swept contacts, the
+apply pose scope and `pose_contacts` read that set when their capsule lies inside it, with the same filter as
+`polytope_scope`. The set is tied by identity to `engine.state`, the field, the occupancy owner and the cut
+transport, and to an epoch that `carve`, `record_front`, `reconcile` and `remove_sub_samples` advance; any
+change falls back to a direct gather. `RESECTIONLAB_REFERENCE_PATHS=material-polytope-tick` gathers per query.
+`tests/test_surgical_material_v3.py::test_one_gather_per_substep_repeats_the_per_query_gathers` checks equal
+poses, contacts and field over 12 tilted substeps.
+
+Per substep, median of 30, native kernels, same coupon, machine under load (ms; contact stop / swept / apply):
+
+| Case | one gather per substep | gather per query |
+| --- | --- | --- |
+| plunge, axial | 14.6 / 6.1 / 9.9 (30.5) | 23.4 / 14.7 / 18.9 (56.9) |
+| plunge, 25 deg | 17.1 / 7.4 / 11.4 (35.9) | 26.5 / 16.5 / 20.7 (63.7) |
+
+Both runs remove the same sub-samples (572 and 610) and advance the same distance.
+
+### Open defect on the real case (December 10)
+
+In the hidden app on the registered CTRL_1277 state, committed 0.25 mm applies under v3 reach tissue and then
+return `partial TISSUE_ASPIRATION_IN_PROGRESS` with no removal and no advance, where `pia-clipped-v1` carves from
+the same pose. The likely cause, not yet confirmed on this case, is that contact tests the drawn polytopes while
+removal eligibility tests sample centres, so the tube can be stopped by material it may not carve. The eligibility
+rule is being redefined on the drawn material. Until a capture shows carving and a smooth rim, the integrated
+practice configuration declares `pia-clipped-v1`. The vessel coupon agrees at rest (p99 0.001 mm) and fails under
+transport (p99 0.069 mm, 283 of 8,536 vertices over 0.05 mm); the cause is not isolated.

@@ -258,3 +258,30 @@ def test_native_polytope_kernels_repeat_the_reference_bit_for_bit(monkeypatch):
         got = native.tube_sweep(*args, face, delta, axis, u, v, -12., 0., .785, 1., 24)
         want = boundary.tube_sweep_reference(*args, face, delta, axis, u, v, -12., 0., .785, 1., 24)
         assert got[0] == want[0] and got[1] == want[1]
+
+
+def test_one_gather_per_substep_repeats_the_per_query_gathers(monkeypatch):
+    """The substep gather (boundary.gather_tick) gives the same poses, contacts and field as a gather per query."""
+    import json
+    from scipy.spatial.transform import Rotation
+    q = Rotation.from_euler('x', 25., degrees=True).as_quat().tolist()
+    axis = flat.axis_of(q)
+    runs = {}
+    for reference in (False, True):
+        original = reference_paths.use_reference
+        monkeypatch.setattr(reference_paths, 'use_reference',
+                            lambda name, ref=reference: (ref and name == boundary.TICK_GATHER) or original(name))
+        engine = engine_v3()
+        pose, trace = np.array([-8., 60., 84.2]) - .6 * axis, []
+        for _ in range(12):
+            previous = pose
+            pose, _ = flat.contact_limited_pose(engine, previous, previous + .1 * axis, q)
+            contacts = sorted(flat.swept_contacts(engine, previous, q, pose, q))
+            v4.apply(engine, [], .1, {'amplitude': 1., 'aspiration': .5, 'irrigation': 0.}, position=pose,
+                     key='right', quaternion=q)
+            trace.append((pose.tolist(), contacts))
+        assert (engine.__dict__.get('_polytope_tick') is None) is reference
+        runs[reference] = (trace, json.dumps(rf.state(engine), sort_keys=True))
+        monkeypatch.setattr(reference_paths, 'use_reference', original)
+    assert runs[False] == runs[True]
+    assert rf.state(engine)['removedSubSamples'] > 0

@@ -95,7 +95,8 @@ _MODULES = ('core', 'reference_paths', 'geometry', 'anatomy_geometry', 'surface_
             'surgical_frazier_contact', 'surgical_passive_contact', 'surgical_cusa_inactive_contact',
             'surgical_tissue_mechanics_v4', 'surgical_mechanics_coupling', 'surgical_embedded_vessels',
             'surgical_membranes', 'surgical_material_boundary', 'surgical_cusa_flat_tip',
-            'surgical_contact_native', 'build_contact_native', 'build_world_native')
+            'surgical_contact_native', 'build_contact_native', 'build_world_native',
+            'surgical_material_native', 'build_material_native')
 
 
 def _code_signature(code):
@@ -208,6 +209,9 @@ def _fingerprint():
         separators=(',', ':'), allow_nan=False).encode())
     from .surgical_world_state import strict_live_identity as world_identity
     add('optional-world-native', json.dumps(world_identity(), sort_keys=True,
+        separators=(',', ':'), allow_nan=False).encode())
+    from .surgical_material_native import strict_live_identity as material_identity
+    add('optional-material-native', json.dumps(material_identity(), sort_keys=True,
         separators=(',', ':'), allow_nan=False).encode())
     globals()['_last_components'] = components
     return digest.hexdigest()

@@ -25,9 +25,13 @@ import type {Shape3} from './coordinates';
 export const MATERIAL_BOUNDARY_VIEW_SCHEMA = 'resectionlab.material-boundary-view.v1';
 /** The view schema of each law. */
 export const MATERIAL_BOUNDARY_VIEW_SCHEMAS: Readonly<Record<string, string>> = {
-  'pia-clipped-v1': 'resectionlab.material-boundary-view.v1', 'pia-clipped-v2': 'resectionlab.material-boundary-view.v2'};
+  'pia-clipped-v1': 'resectionlab.material-boundary-view.v1', 'pia-clipped-v2': 'resectionlab.material-boundary-view.v2',
+  // v3 keeps v2's fields (int8 uncut distance per sub-sample); the engine collides with the polytopes this draws.
+  'pia-clipped-v3': 'resectionlab.material-boundary-view.v2'};
 export const MATERIAL_BOUNDARY_LAW = 'pia-clipped-v1';
-export const MATERIAL_BOUNDARY_LAWS: readonly string[] = ['pia-clipped-v1', 'pia-clipped-v2'];
+export const MATERIAL_BOUNDARY_LAWS: readonly string[] = ['pia-clipped-v1', 'pia-clipped-v2', 'pia-clipped-v3'];
+/** Laws that carry the recorded carve front (an int8 signed distance per sub-sample). */
+export const isFrontLaw = (law: string) => law === 'pia-clipped-v2' || law === 'pia-clipped-v3';
 export const isMaterialBoundaryLaw = (law: unknown) => typeof law === 'string' && MATERIAL_BOUNDARY_LAWS.includes(law);
 
 /** `[source, label, maskWords | null, pialDistanceB64 | null, uncutDistanceB64?]` (the fifth entry: v2 only, null =
@@ -41,7 +45,7 @@ export interface MaterialBoundaryView {
 /** The row's int8 uncut distance (base64) under v2, else null (v1: binary from the mask). The one place that names
  * the v2 row field, so the contract's final name is swapped here. */
 export function rowUncutDistance(law: string, row: MaterialBoundaryRow): string | null {
-  return law === 'pia-clipped-v2' ? row[4] ?? null : null;
+  return isFrontLaw(law) ? row[4] ?? null : null;
 }
 
 /** Gaussian σ (sub-samples) of the binary v1 field whose gradient gives the SHADING normal only. */
