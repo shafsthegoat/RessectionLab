@@ -74,6 +74,7 @@ constraints and evaluation. It is a research prototype, not a medical device.
 | `src/resectionlab/surgical_view_delta.py`, `surgical_live_loop.py`, `surgical_episode_loop.py` | Live practice: field-level view deltas, the sidecar simulation loop, and the [persistent episode loop](docs/rehearsal-performance.md#the-persistent-episode-loop-of-stepping-revision-3-december-11) of stepping revision 3 (one writer per episode, goals per hand, compact recording) |
 | `src/resectionlab/surgical_action_contract.py`, `surgical_operator_env.py` | One action contract for every controller, and operator-observation episodes with sampled hidden truth |
 | `src/resectionlab/anatomy_*.py`, `patient_*.py`, `scan_*.py` | Scan intake, reconstruction, patient studies |
+| `src/resectionlab/host_conversion.py`, `surgical_patch_centre.py`, `scripts/integrated_rehearsal.py` | [Host study from a head model and a case's source layers](docs/desktop-workflow.md#preparing-an-acquired-case-as-a-host-study), and the rules that place the tissue patch and find the [declaration state](docs/desktop-workflow.md#the-same-configuration-in-the-scripts-on-any-case) on any case |
 | `src/resectionlab/desktop_bridge.py` | Python sidecar entry point used by `desktop/electron/sidecar.cjs` |
 | `src/resectionlab/app/` | Historical Qt prototype; `app/reslice.py` is still used by registration |
 | `desktop/src/` | React renderer; component contracts in [desktop/src/README.md](desktop/src/README.md) |

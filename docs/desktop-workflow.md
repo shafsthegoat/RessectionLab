@@ -217,6 +217,75 @@ A refusal stops the sequence. The panel shows it as "Refused · *model* · *stat
 not declared." The desktop never substitutes a lower revision. An item that the state already carries in a
 different version is still sent, and the engine's answer is shown.
 
+#### The same configuration in the scripts, on any case
+
+The values above are also held in `desktop/src/integrated-configuration.json`. `scripts/integrated_rehearsal.py`
+and `rehearse_host_glioma.py --declare-models sandbox` read that file, and the desktop imports it
+(`practice-input.ts`). `--declare-models integrated` is unchanged and reproduces the
+November 30 set (stepping 2 at 40 Hz, removal field revision 1, fluid law 2).
+
+The scripts declare in two parts. The opening part (stepping, removal field revision 2, then fluid law 4 after the
+patient position) is declared at the start. The patch part (Hex8 revision 4, inactive CUSA contact, embedded
+vessels, membranes) is declared at a **declaration state**, found by rule and not by an action index: the first
+state after the dural opening at which the scalp and dura are reflected and the bone is parked, both tools are
+withdrawn with no holds, and the legacy lattice is at rest: every velocity exactly zero. A lattice that is at rest but
+displaced (for example scalp sagging under the declared posture) is carried with
+[`staticLatticeRevision: 1`](surgical-physics-v2.md#staticlatticerevision-1-declaring-over-a-displaced-but-static-legacy-lattice-december-11),
+which the rule adds to the tissue declaration only when the state needs it, so declarations and replays of states
+that need no carrying are unchanged.
+`integrated_rehearsal.setup_blockers` names what is missing; `integrated_rehearsal.py point OUT` reports the state.
+A checkpoint with a tool inserted reaches its declaration state by withdrawing that tool along its slot's last
+recorded withdrawal. On CTRL_1277 the rule selects recorded action 268 and gives the state id of the earlier
+hard-coded path.
+
+- **Patch centre** (`resectionlab.surgical_patch_centre`). The case's cortical-contact landmark; otherwise the cortex under the dural opening: from the
+  centroid of the dura flap's source cells at rest, inward along the case's outward axis to the first brain-owned
+  cell. It is never a tool pose. If neither rule applies the centre is UNKNOWN and the declaration is refused
+  (`PATCH_CENTRE_UNKNOWN`). On CTRL_1686 the second rule lands 0.77 mm from the landmark.
+- **Embedded vessels not applicable.** When no uncut lumen lies within the declared reach, the result carries a
+  note with the nearest lumen distance and the sequence goes on to membranes. The work site is never moved to find
+  a vessel.
+- **Re-executing a recorded opening on a bound case.**
+  `rehearse_host_glioma.py replay SOURCE --landmarks L --recorded PACKAGE --output DIR` re-executes the recorded
+  public actions under this set, declares the patch part at the first declaration state, stops at the CUSA
+  stand-off before the first apply, and saves `cusa-standoff.ressectionlab` with `replay-summary.json`.
+- **Binding pia rebinds the landmarks.** `build_operative_source_surfaces.py CASE --bind-pial-boundary ASSET
+  --output DIR [--landmarks L]` writes `DIR/landmarks.json` for the bound case, refuses landmarks of another
+  case, and keeps the source package's region mapping so the bound case opens directly.
+
+Second case, December 11: the recorded opening of CTRL_1686 re-executes on its bound case with every recorded
+status reproduced, the patch part is declared by the rule after recorded action 237 (centre: the cortical-contact
+landmark; 456 scalp and galea cells carried by the static-lattice option; embedded vessels not applicable, nearest
+lumen 23.3 mm against a 12 mm reach), and all 276 state ids of the stand-off package replay equal. The first
+200-quantum session there is not evidence of manipulation: the CUSA started 7.1 mm from the centre of a patch of
+6 mm half-width, so Hex8 ran no iterations, and it ran at 0.083 times real time (186 ms median, 331 ms p95 per
+quantum) under `pia-clipped-v1`.
+
+#### Preparing an acquired case as a host study
+
+`scripts/build_host_from_head_model.py SPEC.json OUT` (`resectionlab.host_conversion`) builds the host study the
+host rehearsal reads from a T1-like image, a SuperSynth label volume in the same frame and the case's own source
+layers (file, kind, label, provenance and an optional rigid source-to-host matrix). It follows the EDEN2020 host
+rule: every SuperSynth code becomes a `head_<code>` layer labelled as a T1 model estimate, with scalp, skull and the
+cortex/white split. Source layers keep their own label and provenance: a lesion outlined by a model is labelled a
+model estimate in the layer, the host declaration and the landmarks; a supplied annotation takes the same path as
+`observed`. A lesion replaces the brain tissue it covers in the active masks and the healthy memberships keep that
+tissue. A layer no rule covers is refused by name (`HOST_CONVERSION_UNCLASSIFIED_LAYER`). Missing tracts,
+angiography and functional mapping are listed in the case's `unknowns` and `missing_anatomy` and never filled in:
+UNKNOWN, not zero risk.
+
+The converter writes `host-sources.json`, which `build_operative_source_surfaces.py CASE --sources host-sources.json
+--output DIR` reads, so the source-surface build does not depend on a drive layout. Run order: the converter,
+`build_host_glioma_rehearsal.py`, the source surfaces, `--bind-pial-boundary`, then
+`rehearse_host_glioma.py run … --direct --declare-models sandbox`. Restricted cases stay under `testcases/`.
+
+Status on an acquired lesion, December 11 (a restricted EDEN2020 patient, lesion a model estimate, 54.8 cm³, no
+tracts): preparation to a bound scene takes under three minutes. The opening stops at the bone-pilot checkpoint
+(106 actions, ids replay equal, warm reopen 4.0 s): the kerf course uses a fixed 23.2 mm radius that has no
+footplate height on this skull, and with the axis tilted by 3° the guarded foot's seating is refused with
+`SHAFT_COLLISION`. The access planner refuses the case without tract evidence
+(`ACCESS_PLANNING_MISSING_TRACT_ESTIMATE_MEMBERSHIP`). No exposed field exists on this case yet.
+
 ### Rehearse the generated convexity glioma
 
 Open the guided start workspace in the desktop app and choose **Rehearse**. Instrument cues identify the hand, tool and purpose. **Preview maneuver** displays the proposed action without advancing the episode. Select **Dismiss preview**, then **Perform maneuver** to commit it. An unedited cue uses the original recorded action. A resection assessment records the decision at the current instant, so it has no duration or tip controls.

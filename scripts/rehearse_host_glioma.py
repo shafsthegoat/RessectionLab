@@ -25,12 +25,30 @@ declarations of stepping revision 2 (40 Hz world clock), the sub-cell removal
 field and fluid law revision 2, in that order. An intact run positions the
 head before declaring the models. A resumed run forks the saved state into
 a new practice episode and declares the models as its first new actions.
+
+``--declare-models sandbox`` declares the sandbox's integrated configuration,
+the values the desktop declares (desktop/src/integrated-configuration.json):
+on an intact run stepping revision 2, removal field revision 2 and fluid law
+revision 4 after the position; on a resumed dura-open state the inserted tools
+leave by their last recorded exit, then Hex8 revision 4, inactive CUSA
+contact, embedded vessels (or a not-applicable note with the nearest lumen
+distance) and the arachnoid at the patch centre by rule
+(scripts/integrated_rehearsal.py).
+
+  rehearse_host_glioma.py replay SOURCE --landmarks L --recorded PACKAGE --output DIR [--cutter cusa]
+
+re-executes the recorded public actions of PACKAGE on a bound intact SOURCE
+under the sandbox set: the recorded model declarations are replaced by the
+opening part, the patch part is declared at the first declaration state, and
+the run stops at the cutter's stand-off (before its first apply). It saves
+DIR/cusa-standoff.ressectionlab with its receipt and replay-summary.json.
   rehearse_host_glioma.py reopen CHECKPOINT --output NEW_DIRECTORY
 """
 from __future__ import annotations
 
 import argparse
 from contextlib import closing
+import copy
 import json
 from pathlib import Path
 import sys
@@ -56,6 +74,101 @@ def integrated_declarations():
             {'slot': 'left', 'operation': 'configure', 'fluidLawRevision': 2}]
 
 
+def sandbox_declarations(engine=None, landmarks=None, recorded=()):
+    """The sandbox set (scripts/integrated_rehearsal.py, desktop/src/integrated-configuration.json).
+
+    Intact (no engine): the opening part, recorded after the position. On a dura-open saved state: the opening
+    items not yet recorded, then the patch part at the patch centre by rule; the state must be a declaration
+    state. Returns (actions, notes).
+    """
+    from integrated_rehearsal import opening_declarations, patch_centre, patch_declarations, setup_blockers
+    opening = opening_declarations()
+    if engine is None:
+        return opening, []
+    blockers = setup_blockers(engine, landmarks)
+    if blockers:
+        raise ValueError('NOT_A_DECLARATION_STATE: ' + ', '.join(blockers))
+    declared = declared_models(recorded)
+    actions = [a for a in opening if not any(k in declared for k in a if k not in ('slot', 'operation'))]
+    centre, source = patch_centre(engine, landmarks)
+    if centre is None:
+        raise ValueError('PATCH_CENTRE_UNKNOWN: no cortical-contact landmark and no dural opening in the scene')
+    patch, notes = patch_declarations(engine, centre)
+    return actions + patch, [{'item': 'patchCentre', 'centerRasMm': centre, 'source': source}, *notes]
+
+
+MODEL_KEYS = ('steppingRevision', 'worldClockHz', 'removalField', 'fluidLawRevision', 'tissueMechanics',
+              'cusaPassiveContactRevision', 'embeddedVessels', 'membranes')
+
+
+class _AnyReason:
+    def __contains__(self, reason):
+        return True
+
+
+def replay_standoff(live, recorded, landmarks, *, cutter='cusa', receipt=None, settle_seconds=0.):
+    """Re-execute recorded public actions on a bound intact case under the sandbox set, to the cutter's stand-off.
+
+    The recorded model declarations are replaced by the sandbox opening part, declared where the first of them was
+    recorded. After every accepted action, the first declaration state (integrated_rehearsal.setup_blockers) gets
+    the patch part at the patch centre by rule. The run stops before the first activation of ``cutter`` (its
+    stand-off: exchanged, placed and moved, not yet applied). A recorded partial is admitted; every status is
+    compared with the recorded receipt when one is given. With ``settle_seconds``, at the first state after the
+    opening where both tools are out and only the lattice blocks, the operator waits (recorded 1 s inspect actions,
+    at most that long) for it to come to rest. Returns a summary.
+    """
+    from integrated_rehearsal import setup_blockers
+    opening, _ = sandbox_declarations()
+    opened = patch_at = None
+    notes, differences, blockers = [], [], {}
+    holder = None
+    waited, waits = 0., []
+    statuses = {row['index']: row for row in (receipt or {}).get('actions', [])}
+    for index, action in enumerate(recorded):
+        if action.get('operation') == 'configure' and any(k in action for k in MODEL_KEYS):
+            if opened is None:
+                for item in opening:
+                    names = sorted(k for k in item if k not in ('slot', 'operation'))
+                    live.step('Declare the model: ' + ', '.join(names), item)
+                opened = len(live.engine.actions)
+            continue
+        slot = action.get('slot')
+        if action.get('operation') == 'exchange':
+            holder = slot if action.get('instrument') == cutter else (None if slot == holder else holder)
+        if holder is not None and slot == holder and action.get('operation') == 'apply':
+            break
+        outcome = live.step(f"Recorded action {index}: {action.get('operation')}", copy.deepcopy(action),
+                            allowed_partial=_AnyReason())
+        row = statuses.get(index + 1)
+        if row is not None and row['status'] != outcome['status']:
+            differences.append({'recordedIndex': index, 'recorded': row['status'], 'now': outcome['status'],
+                                'reason': outcome.get('reason')})
+        if opened is not None and patch_at is None:
+            found = setup_blockers(live.engine, landmarks)
+            if found and settle_seconds > waited and set(found) <= {'lattice moving', 'lattice displaced'}:
+                while found and waited < settle_seconds:
+                    live.step('Wait for the brain to come to rest', {'slot': 'right', 'operation': 'inspect', 'duration': 1.})
+                    waited += 1.
+                    found = setup_blockers(live.engine, landmarks)
+                waits.append({'afterRecordedIndex': index, 'seconds': waited, 'blockers': found})
+                settle_seconds = 0.
+            if not found:
+                actions, notes = sandbox_declarations(live.engine, landmarks, live.rows)
+                for item in actions:
+                    names = sorted(k for k in item if k not in ('slot', 'operation'))
+                    live.step('Declare the model: ' + ', '.join(names), item)
+                patch_at = {'recordedIndex': index, 'position': len(live.engine.actions) - len(actions),
+                            'stateId': live.rows[-len(actions) - 1]['stateAfter']} if actions else None
+            elif 'dura not open' not in found:
+                key = ', '.join(found)
+                blockers[key] = blockers.get(key, 0) + 1
+    else:
+        index = None
+    return {'openingDeclaredAt': opened, 'patchDeclared': patch_at, 'notes': notes,
+            'stoppedBeforeRecordedIndex': index, 'cutterSlot': holder, 'statusDifferences': differences, 'waits': waits,
+            'blockersAfterOpening': blockers}
+
+
 def declared_models(rows):
     """Model declarations among the recorded actions (public: they are the episode's own configure actions)."""
     found = {}
@@ -63,7 +176,8 @@ def declared_models(rows):
         action = row['action']
         if action.get('operation') != 'configure':
             continue
-        for key in ('steppingRevision', 'worldClockHz', 'removalField', 'fluidLawRevision'):
+        for key in ('steppingRevision', 'worldClockHz', 'removalField', 'fluidLawRevision', 'tissueMechanics',
+                    'cusaPassiveContactRevision', 'embeddedVessels', 'membranes'):
             if key in action:
                 found[key] = action[key]
     return found
@@ -175,6 +289,9 @@ class DirectEpisode:
         self.artifacts = read_case_artifacts(source)
         self._view = None
         self.removal_debrief = None
+        self.landmarks = landmarks
+        if callable(declarations) and self.resume is None:
+            declarations = declarations()[0]
         self.opening_declarations = declarations if self.resume is None else None
         if declarations and self.resume is not None:
             self._fork(declarations, witness)
@@ -224,6 +341,17 @@ class DirectEpisode:
                        'label': ('Resumed from a saved state, not replay-verified; recorded under different laws '
                                  'from its parent (the declarations below are its first actions).')}
         self.phase = 'treatment'
+        if callable(declarations):
+            # A set computed from the state (the sandbox set): inserted tools leave by their slot's last recorded
+            # exit first, then the set is built at the declaration state (integrated_rehearsal.py).
+            from integrated_rehearsal import withdrawal
+            for slot, row in sorted(self.engine.state['slots'].items()):
+                if row['inserted'] or row['active']:
+                    self.step(f'Withdraw the {slot} tool along its last recorded exit',
+                              withdrawal({'actions': self.engine.actions}, slot)[1])
+            declarations, self.parent['declarationNotes'] = declarations(self.engine, self.landmarks, self.rows)
+            for note in self.parent['declarationNotes']:
+                print('declaration note:', json.dumps(note), flush=True)
         for action in declarations:
             names = sorted(k for k in action if k not in ('slot', 'operation'))
             self.step('Declare the model: ' + ', '.join(names), action)
@@ -339,6 +467,36 @@ class DirectEpisode:
             pass
 
 
+def replay_command(args, output, landmarks):
+    from time import perf_counter
+    from engine_segment_bench import load_package
+    from resectionlab.desktop_bridge import BridgeSession
+    from rehearse_glioma_walkthrough import DesktopEpisode, dump
+    output.mkdir(parents=True, exist_ok=False)
+    with TemporaryDirectory() as scratch, closing(BridgeSession(Path(scratch))) as bridge:
+        DesktopEpisode(bridge, args.source.absolute(), output, landmarks, False)
+    live = DirectEpisode(output / 'editable-start.ressectionlab', output, landmarks)
+    if live.scene.identity != landmarks['sceneId']:
+        raise ValueError('Source geometry and landmarks differ')
+    recorded = load_package(args.recorded)[1]['actions']
+    witness = args.recorded.with_suffix('.json')
+    receipt = json.loads(witness.read_text()) if witness.is_file() else None
+    live.phase = 'dura'
+    begin = perf_counter()
+    try:
+        summary = replay_standoff(live, recorded, landmarks, cutter=args.cutter, receipt=receipt,
+                                  settle_seconds=args.settle_seconds)
+    except Exception:
+        live.save('last-accepted')
+        raise
+    summary.update(wallSeconds=perf_counter() - begin, recorded=str(args.recorded), position=len(live.engine.actions),
+                   stateId=live.engine.state_id)
+    live.save(args.cutter + '-standoff')
+    dump(output / 'replay-summary.json', summary)
+    print(json.dumps({k: summary[k] for k in ('patchDeclared', 'notes', 'stoppedBeforeRecordedIndex', 'position',
+                                              'stateId', 'wallSeconds')}, default=str), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -353,8 +511,16 @@ def main():
                      help='Stop at the next stage checkpoint once this much wall time is spent (direct runs)')
     run.add_argument('--direct', action='store_true',
                      help='Use the in-process engine from an intact source or an embedded checkpoint')
-    run.add_argument('--declare-models', choices=('integrated',),
+    run.add_argument('--declare-models', choices=('integrated', 'sandbox'),
                      help='With --direct: declare the integrated models after positioning or in a continuation fork')
+    again = commands.add_parser('replay', help='Re-execute a recorded opening on a bound intact case under the sandbox set')
+    again.add_argument('source', type=Path)
+    again.add_argument('--landmarks', type=Path, required=True)
+    again.add_argument('--recorded', type=Path, required=True, help='Package whose recorded actions are re-executed')
+    again.add_argument('--output', type=Path, required=True)
+    again.add_argument('--cutter', default='cusa', help='Stop at this instrument\'s stand-off (before its first apply)')
+    again.add_argument('--settle-seconds', type=float, default=0.,
+                       help='At the first tools-out state after the opening, wait up to this long for the lattice to rest')
     run.add_argument('--cache', type=Path, help='Persistent verified-cache directory under testcases/outputs for resumed runs')
     run.add_argument('--allow-cold-replay', action='store_true',
                      help='Replay the checkpoint when the cache has no entry for it (default with --cache: refuse with CACHE_MISS)')
@@ -379,6 +545,9 @@ def main():
     output = _output(args.output)
     from host_rehearsal_frame import TableEpisode
     landmarks = json.loads(args.landmarks.read_text())
+    if args.command == 'replay':
+        replay_command(args, output, landmarks)
+        return
     if args.direct:
         if args.cache is not None:
             parser.error('--direct uses no bridge cache')
@@ -389,7 +558,7 @@ def main():
             with TemporaryDirectory() as scratch, closing(BridgeSession(Path(scratch))) as bridge:
                 DesktopEpisode(bridge, source, output, landmarks, False)
             source = output / 'editable-start.ressectionlab'
-        declarations = integrated_declarations() if args.declare_models == 'integrated' else None
+        declarations = {'integrated': integrated_declarations(), 'sandbox': sandbox_declarations}.get(args.declare_models)
         live = TableEpisode(DirectEpisode(source, output, landmarks, declarations))
         if args.wall_budget_seconds is not None:
             from time import perf_counter
