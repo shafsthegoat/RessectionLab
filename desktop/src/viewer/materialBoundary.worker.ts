@@ -1,20 +1,27 @@
 import {MaterialBandCore, type MaterialBandEdit, type MaterialBandInit, type MaterialBandRequest} from './materialBoundaryCore.ts';
+import {MaterialBandScheduler, type MaterialBandPost} from './materialBandScheduler.ts';
 // The material-boundary cut (wall, pial patch, weld) off the main thread (`materialBoundaryCore.ts`). `build` takes a
-// full request (the reference build when asked); `apply` takes row edits against the rows of the previous job, which
-// the incremental builder holds.
-let core: MaterialBandCore | null = null;
+// full request (the reference build when asked), built at once; `apply` takes row edits against the rows of the edits
+// before it, merged by `MaterialBandScheduler` (one outstanding build; edits arriving during it are built together next).
+let scheduler: MaterialBandScheduler | null = null;
 type Message = {type: 'init'; init: MaterialBandInit} | {type: 'build'; seq: number; request: MaterialBandRequest; reference?: boolean}
   | {type: 'apply'; seq: number; edit: MaterialBandEdit};
+const channel = new MessageChannel();
+const waiting: Array<() => void> = [];
+channel.port1.onmessage = () => waiting.shift()?.();
+const yieldTask = () => new Promise<void>(resolve => { waiting.push(resolve); channel.port2.postMessage(0); });
+const post = ({seq, result, build, edits, oldestWaitMs}: MaterialBandPost) => {
+  const transfer = [result.positions, result.normals, result.owners, result.vertexNodes, result.vertexWeights, result.pialFace, result.pialBary, result.wall,
+    result.nodes.positions, result.nodes.owners, result.patch.face, result.patch.bary, result.patch.triangles, result.patch.sourceFaces, result.hidden, result.carved.values, result.tint, result.tissue]
+    .map(a => a.buffer as ArrayBuffer);
+  (self as unknown as Worker).postMessage({seq, result, build, merge: {edits, oldestWaitMs}}, transfer);
+};
+const fail = (seq: number, cause: unknown) => (self as unknown as Worker).postMessage({seq, error: cause instanceof Error ? cause.message : String(cause)});
 self.onmessage = (event: MessageEvent<Message>) => {
   const message = event.data;
   try {
-    if (message.type === 'init') { core = new MaterialBandCore(message.init); return; }
-    const result = message.type === 'apply' ? core!.apply(message.edit) : core!.build(message.request, {reference: message.reference});
-    const transfer = [result.positions, result.normals, result.owners, result.vertexNodes, result.vertexWeights, result.pialFace, result.pialBary, result.wall,
-      result.nodes.positions, result.nodes.owners, result.patch.face, result.patch.bary, result.patch.triangles, result.patch.sourceFaces, result.hidden, result.carved.values, result.tint, result.tissue]
-      .map(a => a.buffer as ArrayBuffer);
-    (self as unknown as Worker).postMessage({seq: message.seq, result, build: message.type === 'build' && message.reference ? null : core!.lastBuild}, transfer);
-  } catch (cause) {
-    (self as unknown as Worker).postMessage({seq: (message as {seq?: number}).seq ?? -1, error: cause instanceof Error ? cause.message : String(cause)});
-  }
+    if (message.type === 'init') { scheduler = new MaterialBandScheduler({core: new MaterialBandCore(message.init), post, fail, yieldTask}); return; }
+    if (message.type === 'apply') scheduler!.apply(message.seq, message.edit);
+    else scheduler!.build(message.seq, message.request, !!message.reference);
+  } catch (cause) { fail((message as {seq?: number}).seq ?? -1, cause); }
 };

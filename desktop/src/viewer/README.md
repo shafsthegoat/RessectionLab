@@ -965,6 +965,31 @@ compares it with the accessor path on an interleaved copy. The follow-up fell fr
 
 Measurements are in the [performance record](../../../docs/rehearsal-performance.md#response-gate-the-cavity-band-kept-local-in-the-renderer-december-11).
 
+### One outstanding build under continuous cuts (December 11)
+
+- **Edits go out as they come.** The scene sends each band state's row edits at once, also while a build is in
+  flight (a whole request, and the reference protocol, still wait). The worker's loop (`materialBandScheduler.ts`)
+  keeps one build outstanding: edits that arrive during a build are staged together when it is posted and the next
+  surface is built of their union; the posted result carries the newest edit's sequence number and digest, and the
+  scene accepts any result newer than the one drawn. No result is discarded. The surface runs by phases with a task
+  boundary between them, so arrivals are received and timed while it runs. Stopping a surface at a phase boundary
+  to merge newer edits was tried and measured: on the recorded cuts replayed at 25-50 ms it halved the results drawn
+  and raised the p95 wait, so it is not done.
+- **Sent on receipt.** A live state's band is sent when the state is received (`surgical-accepted-field`), before the
+  view merge, the React transition and the frame that installs it (50-440 ms on scenario-11). A result whose state
+  is not installed yet is held and drawn with it; no frame shows a band ahead of the state's other fields.
+- **Cavity texture by region.** The incremental build reports the lattice box outside which the carved samples equal
+  those of the previous surface (`carvedRegion`). The scene compares only that box and uploads only the box of the
+  texels that changed (`copyTextureToTexture` from the held data): median 3.5-5.8 k of 3.94 M samples compared and
+  20-200 texels uploaded, instead of a 3.94 M compare and an 8 MB upload. Main apply fell from 14-19 to 7-15 ms.
+
+Proof: the incremental build stays byte-identical to the reference on every record (scenario-9 14, site-b 13, gate6
+23 and 26 requests, 0 mismatches). Tests: staged edits and stopped surfaces equal the reference; the scheduler posts
+each edit exactly once with the reference band of its rows; carved samples outside the region are unchanged; the
+cavity region upload equals a fresh texture; a band sent ahead is held until its state is installed.
+
+The stress record and the budget are in the [performance record](../../../docs/rehearsal-performance.md#continuous-cuts-one-outstanding-build).
+
 ### Opt-in operative scenarios
 
 Scenes that declare the engine's scenario properties are drawn from the view

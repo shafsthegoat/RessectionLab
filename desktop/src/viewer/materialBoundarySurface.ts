@@ -136,6 +136,9 @@ export interface BandSurface {
   /** Carved indicator on the sub-sample lattice (1 carved, .999 opened above a cut, 0 otherwise): the fragment clip
    * of the surfaces under and over the pia (white matter, tumour, arachnoid). */
   carved: {values: Float32Array; size: [number, number, number]; origin: [number, number, number]; step: number};
+  /** Incremental builds: the lattice box [lo, hi) outside which `carved.values` equal those of the previous surface
+   * this builder returned (lo >= hi on some axis: none differ). Absent: compare the whole field. */
+  carvedRegion?: {lo: number[]; hi: number[]};
   stats: {rows: number; shellCells: number; latticePoints: number; vertices: number; wallTriangles: number; patchTriangles: number;
     hiddenTriangles: number; weldTriangles: number; pialLoops: number; wallLoops: number; weldedLoops: number; cappedLoops: number; capTriangles: number; flippedLoops: number;
     depthQueries: number; carvedSamples: number;
@@ -209,7 +212,9 @@ interface BandLattice {
   pialInBox?: {vertices: Uint32Array; faces: Uint32Array};
   /** Phase (a) entries the incremental builder keeps between builds: a face's entry is reused unless its box (grown by
    * one node) meets `dirty`, the lattice nodes the edit rewrote (null: every face is recomputed). */
-  pialClip?: {faces: Map<number, PialFaceEntry>; dirty: [number[], number[]] | null};
+  pialClip?: {faces: Map<number, PialFaceEntry>; dirty: [number[], number[]] | null; consumed?: boolean};
+  /** The carved samples rewritten since the last surface returned ([lo, hi); null: the box was refilled). */
+  carvedDirty?: {box: [number[], number[]] | null; consumed: boolean};
   /** Phase (b) entries the incremental builder keeps between builds (see `WallCache`). */
   wallCache?: WallCache;
 }
@@ -455,8 +460,16 @@ export class MaterialBandBuilder {
 
   /** Apply one edit batch and build. */
   apply(edit: BandEdit): BandSurface {
+    this.stage(edit);
+    return runSteps(this.surfaceSteps());
+  }
+  /** Edits staged since the last surface: the lattice they left, when the first began and the lattice time spent. */
+  private staged: {L: BandLattice | null; t0: number; latticeMs: number; full: boolean; cells: number} | null = null;
+  /** Apply one edit batch to the held rows and lattice, without building the surface. Several batches staged before
+   * a surface give the surface of their union (each later batch is applied on top of the earlier ones). */
+  stage(edit: BandEdit) {
     const t0 = performance.now();
-    this.depthQueries = 0;
+    if (!this.staged) this.depthQueries = 0;
     if (edit.quantumMm !== this.quantumMm || edit.law !== this.law) {
       // The samples depend on the quantum (the clamp) and the law (the uncut term): start over.
       this.rowSamples.clear(); this.shellSamples.clear(); this.box = null;
@@ -490,7 +503,14 @@ export class MaterialBandBuilder {
       if (!had) touchNeighbours(cell, 1);
     }
     const rowCount = this.rows.size;
-    if (!rowCount) { this.box = null; this.last = {mode: 'empty', cells: changed.size, regionPoints: 0}; return emptyBand(0); }
+    const held = this.staged;
+    const done = (L: BandLattice | null) => {
+      const latticeMs = (held?.latticeMs ?? 0) + performance.now() - t0, full = (held?.full ?? false) || this.last.mode === 'full';
+      const cells = (held?.cells ?? 0) + this.last.cells;
+      if (held) this.last = {...this.last, mode: full ? 'full' : this.last.mode, cells};
+      this.staged = {L, t0: held?.t0 ?? t0, latticeMs, full, cells};
+    };
+    if (!rowCount) { this.box = null; this.last = {mode: 'empty', cells: changed.size, regionPoints: 0}; done(null); return; }
     // The band box: the rows' bounding box grown by one shell cell, as in `bandLattice`.
     const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
     for (const c of this.rows.keys()) {
@@ -505,9 +525,27 @@ export class MaterialBandBuilder {
     let L: BandLattice;
     if (!sameBox) { L = this.fill(c0, cs); this.last = {mode: 'full', cells: changed.size, regionPoints: L.known.length}; }
     else { L = this.update(changed); }
-    const rows = [...this.rows.values()];
-    const surface = bandSurface({...this.base, rows, quantumMm: this.quantumMm, law: this.law}, {...L, carved: L.carved.slice()}, t0, performance.now());
+    done(L);
+  }
+  /** True while staged edits wait for their surface. */
+  get hasStaged() { return !!this.staged; }
+  /** The surface of the staged edits, phase by phase: the generator yields between phases (b), (a) and (c), so a
+   * caller may stop it there and stage newer edits (the kept entries stay valid: each is checked against what the
+   * edits rewrote). Returns the band. */
+  *surfaceSteps(): Generator<void, BandSurface> {
+    const staged = this.staged;
+    if (!staged) throw new Error('MATERIAL_BAND_NOTHING_STAGED');
+    if (!staged.L) { this.staged = null; return emptyBand(0); }
+    const L = staged.L, rows = [...this.rows.values()], now = performance.now();
+    const surface = yield* bandSurfaceSteps({...this.base, rows, quantumMm: this.quantumMm, law: this.law}, {...L, carved: L.carved.slice()},
+      now - staged.latticeMs, now);
+    if (this.staged === staged) this.staged = null;
     surface.stats.depthQueries = this.depthQueries;
+    const dirty = L.carvedDirty;
+    if (dirty) {
+      if (dirty.box) surface.carvedRegion = {lo: dirty.box[0].slice(), hi: dirty.box[1].slice()};
+      dirty.consumed = true;
+    }
     return surface;
   }
 
@@ -647,6 +685,7 @@ export class MaterialBandBuilder {
     for (let i = 0; i < points; i++) raw[i] = L.known[i] ? L.uncut[i] : half;
     if (this.base.pial) L.pialInBox = pialInBox(lattice, this.base.pial);
     L.pialClip = {faces: new Map(), dirty: null};
+    L.carvedDirty = {box: null, consumed: false};
     L.wallCache = {build: 1, cubeAt: new Int32Array(points), edgeAt: new Int32Array(points), cubes: new Map(),
       edges: new IntTable(16), records: new Float64Array(10 * 65536), recordCount: 0, vertexOf: new IntTable(16)};
     this.box = {c0, cs, L, raw, bx, bxy, crossing: new Uint8Array(points)};
@@ -676,7 +715,10 @@ export class MaterialBandBuilder {
       lo[0] = Math.min(lo[0], x); lo[1] = Math.min(lo[1], y); lo[2] = Math.min(lo[2], z);
       hi[0] = Math.max(hi[0], x); hi[1] = Math.max(hi[1], y); hi[2] = Math.max(hi[2], z);
     }
-    if (!cells) { if (L.pialClip) L.pialClip.dirty = [[1, 1, 1], [0, 0, 0]]; this.last = {mode: 'local', cells: 0, regionPoints: 0}; return L; }
+    if (!cells) {
+      if (L.pialClip?.consumed) { L.pialClip.dirty = [[1, 1, 1], [0, 0, 0]]; L.pialClip.consumed = false; }
+      if (L.carvedDirty?.consumed) L.carvedDirty = {box: [[0, 0, 0], [0, 0, 0]], consumed: false};
+      this.last = {mode: 'local', cells: 0, regionPoints: 0}; return L; }
     // Samples whose ray can meet a changed sample: the changed nodes grown by the ray's reach.
     const {reach} = this.extension();
     const r0 = [0, 1, 2].map(a => Math.max(0, lo[a] * n - reach[a])), r1 = [0, 1, 2].map(a => Math.min(L.lattice.size[a], (hi[a] + 1) * n + reach[a]));
@@ -707,7 +749,18 @@ export class MaterialBandBuilder {
       stamp(wc.edgeAt, r0.map(v => v - 2), r1.map(v => v + 2));
       stamp(wc.edgeAt, shaded[0].map(v => v - 2), shaded[1].map(v => v + 2));
     }
-    if (L.pialClip) L.pialClip.dirty = [r0, r1.map(v => v - 1)];
+    if (L.carvedDirty) {
+      // The carved samples (written cells, the extension undone and redone) lie in [r0, r1).
+      const held = L.carvedDirty;
+      L.carvedDirty = {box: held.consumed ? [r0, r1] : held.box && [held.box[0].map((v, a) => Math.min(v, r0[a])), held.box[1].map((v, a) => Math.max(v, r1[a]))],
+        consumed: false};
+    }
+    if (L.pialClip) {
+      // The nodes rewritten since phase (a) last ran: this edit's, with those of edits staged before it.
+      const clip = L.pialClip, next: [number[], number[]] = [r0, r1.map(v => v - 1)];
+      clip.dirty = clip.consumed ? next : clip.dirty && [clip.dirty[0].map((v, a) => Math.min(v, next[0][a])), clip.dirty[1].map((v, a) => Math.max(v, next[1][a]))];
+      clip.consumed = false;
+    }
     this.last = {mode: 'local', cells, regionPoints: (r1[0] - r0[0]) * (r1[1] - r0[1]) * (r1[2] - r0[2])};
     return L;
   }
@@ -796,6 +849,17 @@ function emptyBand(rowCount: number): BandSurface {
 
 /** Phases (b), (a) and (c) and the compaction, from the lattice fields (read only; `carved` is returned as it is). */
 export function bandSurface(input: BandInput, L: BandLattice, t0: number, t1: number): BandSurface {
+  return runSteps(bandSurfaceSteps(input, L, t0, t1));
+}
+/** Run a phase generator to its end. */
+export function runSteps<T>(steps: Generator<void, T>): T {
+  for (;;) { const next = steps.next(); if (next.done) return next.value; }
+}
+/** `bandSurface` by phases: yields after phases (b), (a) and (c); phase times exclude the time spent suspended. */
+function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: number): Generator<void, BandSurface> {
+  let paused = 0;
+  const clock = () => performance.now() - paused;
+  const pause = function* () { const at = performance.now(); yield; paused += performance.now() - at; };
   const {shape, n, spacingMm, rows} = input;
   const [, ny, nz] = shape;
   const {lattice, rowOf, half, pia, uncut, known, carved, nodeOwner, shade, shellCells, carvedSamples, depthQueries} = L;
@@ -977,7 +1041,7 @@ export function bandSurface(input: BandInput, L: BandLattice, t0: number, t1: nu
   // The crossing cubes in lattice order: those the incremental builder holds, else every cube of the box.
   if (L.cubes) for (let k = 0; k < L.cubes.length; k++) march(L.cubes[k]);
   else for (let x = 0; x + 1 < sx; x++) for (let y = 0; y + 1 < sy; y++) for (let z = 0; z + 1 < sz; z++) march(lattice.index(x, y, z));
-  const tMarch = performance.now();
+  const tMarch = clock();
   // Restriction to phi_pia > 0 (marching triangles; phi_pia is linear on each tetrahedron, so a crossing is the
   // combination of its edge's two vertices' nodes).
   const crossingOf = new Map<number, number>();
@@ -1019,7 +1083,8 @@ export function bandSurface(input: BandInput, L: BandLattice, t0: number, t1: nu
     if (keep[r]) push(p, pq, ps);
     else { push(pq, q, s); push(pq, s, ps); }
   }
-  const t2 = performance.now();
+  const t2 = clock();
+  yield* pause();
 
   // (a) The pial patch.
   const piaLoops: number[][] = [], hidden: number[] = [];
@@ -1217,8 +1282,10 @@ export function bandSurface(input: BandInput, L: BandLattice, t0: number, t1: nu
     else for (let f = 0; f < triangles; f++) { const a = T[3 * f], b = T[3 * f + 1], c = T[3 * f + 2]; if (inBox[a] || inBox[b] || inBox[c]) clipFace(f); }
     // Loops of the clipped edge: patch boundary edges between two crossings, directed as in the patch.
     piaLoops.push(...directedLoops(patchTris, v => patchCrossing[v]));
+    if (cache) cache.consumed = true;
   }
-  const t3 = performance.now();
+  const t3 = clock();
+  yield* pause();
 
   // (c) The weld: zipper each pial loop to the nearest wall boundary loop (restriction crossings).
   const wallLoops = directedLoops(wallTris, v => VS[v] === 0);
@@ -1333,7 +1400,8 @@ export function bandSurface(input: BandInput, L: BandLattice, t0: number, t1: nu
       for (let i = 1; i + 1 < copies.length; i++) { wallTris.push(copies[0], copies[i + 1], copies[i]); capTriangles++; }
     }
   }
-  const t4 = performance.now();
+  const t4 = clock();
+  yield* pause();
   // Compact the node table.
   const vertexCount = VS.length;
   const vertexNodes = new Int32Array(4 * vertexCount).fill(-1), vertexWeights = new Float32Array(4 * vertexCount);
@@ -1350,7 +1418,7 @@ export function bandSurface(input: BandInput, L: BandLattice, t0: number, t1: nu
   for (let v = 0; v < vertexCount; v++)
     owners[v] = (Math.floor(VP[3 * v] + .5) * ny + Math.floor(VP[3 * v + 1] + .5)) * nz + Math.floor(VP[3 * v + 2] + .5);
   const latticeOrigin = [0, 1, 2].map(a => lattice.coordinate(0, a)) as [number, number, number];
-  const t5 = performance.now();
+  const t5 = clock();
   return {positions: Float32Array.from(VP), normals: Float32Array.from(VNor), owners, vertexNodes, vertexWeights, pialFace, pialBary,
     wall: Uint32Array.from(wallTris), nodes: {positions: nodePositions, owners: nodeOwners},
     patch: {face: Int32Array.from(patchFace), bary: Float32Array.from(patchBary), triangles: Uint32Array.from(patchTris), sourceFaces: Uint32Array.from(patchSourceFaces)},

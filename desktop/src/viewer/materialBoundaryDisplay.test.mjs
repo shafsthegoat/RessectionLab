@@ -72,3 +72,31 @@ test('the fluid floor of a band wall read from its arrays equals the floor read 
   assert.equal(fast.length, 1);
   assert.deepEqual(fast, slow);
 });
+
+test('the cavity clip compares only the reported region and uploads the box of the texels that changed', async () => {
+  const {CavityClip, setTextureBoxUpload, releaseTextureBoxUpload} = await import('./operativeSourceScene.ts');
+  const size = [6, 7, 8], count = 6 * 7 * 8, field = values => ({values, size, origin: [0, 0, 0], step: .5});
+  const a = new Float32Array(count), b = new Float32Array(count);
+  const at = (x, y, z) => (x * 7 + y) * 8 + z;
+  a[at(1, 1, 1)] = 1;
+  b.set(a); b[at(2, 3, 4)] = 1; b[at(3, 3, 5)] = .999;
+  const boxes = [], upload = (texture, min, max) => { boxes.push([min, max]); return true; };
+  setTextureBoxUpload(upload);
+  try {
+    const clip = new CavityClip(), fresh = new CavityClip();
+    clip.set(field(a), .5);
+    const done = clip.set(field(b), .5, true, {lo: [2, 3, 4], hi: [4, 4, 6]});
+    fresh.set(field(b), .5);
+    assert.deepEqual(done, {compared: 4, changed: 2, upload: 'box', texels: 4});
+    // Texture axes: width = field z, height = y, depth = x.
+    assert.deepEqual(boxes, [[[4, 3, 2], [6, 4, 4]]]);
+    assert.deepEqual(Array.from(clip.uniforms.uCavity.value.image.data), Array.from(fresh.uniforms.uCavity.value.image.data));
+    assert.equal(clip.uniforms.uCavity.value.version, 1);         // no whole upload asked
+    // An empty region changes nothing; a renderer that cannot upload the box falls back to the whole texture.
+    assert.deepEqual(clip.set(field(b.slice()), .5, true, {lo: [0, 0, 0], hi: [0, 0, 0]}).upload, 'none');
+    releaseTextureBoxUpload(upload);
+    const c = b.slice(); c[at(5, 6, 7)] = 1;
+    assert.equal(clip.set(field(c), .5, true).upload, 'whole');
+    assert.equal(clip.uniforms.uCavity.value.version, 2);
+  } finally { releaseTextureBoxUpload(upload); }
+});

@@ -7,7 +7,7 @@ import {generatedTissueFinish} from './generatedTissueFinish';
 import {displayRemovalCells,maskCells,SCAN_SHADED_KINDS,scanTissueWindow} from './scanRemoval';
 import {MicroscopeOpticsPass,openingFromCells} from './microscopeOptics';
 import {OperativeExposureScene} from './operativeExposureScene';
-import {OperativeSourceScene,type PreparedSceneVessels,type SourceRole} from './operativeSourceScene';
+import {OperativeSourceScene,releaseTextureBoxUpload,setTextureBoxUpload,type PreparedSceneVessels,type TextureBoxUpload,type SourceRole} from './operativeSourceScene';
 import {SourceMotionPreparation} from './sourceMotionPreparation';
 import {analyticShift,type BrainShiftGrid} from './brainShiftField';
 import type {OperativeSourceAsset} from '../operative-source-surfaces';
@@ -389,6 +389,7 @@ export class VolumeRenderer {
   private gpuTimer:GpuFrameTimer|null=null;
   private anatomyExport:AbortController|null=null;
   private graphicsLost=false;
+  private textureBoxUpload!:TextureBoxUpload;
   private graphicsRecovery:WEBGL_lose_context|null=null;
   private readonly budget=new InteractionBudget();
   private readonly motionBudget=new RefreshBudget();
@@ -438,6 +439,8 @@ export class VolumeRenderer {
   private posePacket:{loopId:string;quantum:number;stateId:string;slots:SurgicalView['slots']}|null=null;
   private readonly onAcceptedPose=(event:Event)=>this.acceptPosePacket((event as CustomEvent).detail);
   private readonly onLiveEnd=()=>{this.posePacket=null;};
+  // A live state's material band goes to the band worker on receipt; its result waits for the state's install.
+  private readonly onAcceptedField=(event:Event)=>{const view=(event as CustomEvent<{view?:SurgicalView}>).detail?.view;if(view)this.sourceScene?.prefetchMaterialBand(view);};
   /** Hidden A/B check of the material band build (verify-live-practice --band-ab): rebuild the held band. */
   private readonly onRebuildBand=()=>{if(this.sourceScene?.rebuildMaterialBand())this.requestRender();};
   acceptPosePacket(packet:{loopId:string;quantum:number;stateId:string;caseHash?:string;sceneId?:string;
@@ -528,6 +531,20 @@ export class VolumeRenderer {
     });
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     this.graphicsRecovery=gl.getExtension('WEBGL_lose_context');
+    // A box of a resident 3D texture (the material band's cavity clip): texSubImage3D from the held data through an
+    // unuploaded texture object over the same array (copyTextureToTexture's CPU path). Not resident, or a whole
+    // upload pending: false (the caller marks the texture for a whole upload).
+    const renderer=this.renderer;
+    this.textureBoxUpload=(texture,min,max)=>{
+      if(!renderer.properties.has(texture))return false;
+      const held=renderer.properties.get(texture) as {__webglTexture?:WebGLTexture;__version?:number};
+      if(!held.__webglTexture||held.__version!==texture.version)return false;
+      const image=texture.image as {data:Uint16Array;width:number;height:number;depth:number};
+      const source=new THREE.Data3DTexture(image.data,image.width,image.height,image.depth);
+      source.format=texture.format;source.type=texture.type;
+      renderer.copyTextureToTexture(source,texture,new THREE.Box3(new THREE.Vector3(...min),new THREE.Vector3(...max)),new THREE.Vector3(...min));
+      return true;
+    };
     this.renderer.info.autoReset=false;
     this.gpuTimer=new GpuFrameTimer(gl,sample=>{
       if(this.motionSerials.delete(sample.serial)&&sample.milliseconds!==undefined)this.motionBudget.gpuTime(sample.milliseconds);
@@ -540,6 +557,7 @@ export class VolumeRenderer {
         `The source grid exceeds this GPU's ${maximum}-voxel 3-D texture limit.`,
       );
     }
+    setTextureBoxUpload(this.textureBoxUpload);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setClearColor(0x000000, 1);
     this.renderer.autoClear = false;
@@ -735,6 +753,7 @@ export class VolumeRenderer {
     panes.anatomy.addEventListener('operative-live-activity',this.onLiveActivity);
     document.addEventListener('surgical-accepted-pose',this.onAcceptedPose);
     document.addEventListener('surgical-live-end',this.onLiveEnd);
+    document.addEventListener('surgical-accepted-field',this.onAcceptedField);
     document.addEventListener('rl-rebuild-material-band',this.onRebuildBand);
     this.observer.observe(container);
     Object.values(panes).forEach((pane) => this.observer.observe(pane));
@@ -3793,6 +3812,7 @@ export class VolumeRenderer {
     this.panes.anatomy.removeEventListener('pointercancel',this.onControlsEnd);
     this.panes.anatomy.removeEventListener('operative-live-activity',this.onLiveActivity);
     document.removeEventListener('surgical-accepted-pose',this.onAcceptedPose);
+    document.removeEventListener('surgical-accepted-field',this.onAcceptedField);
     document.removeEventListener('surgical-live-end',this.onLiveEnd);
     document.removeEventListener('rl-rebuild-material-band',this.onRebuildBand);
     this.observer.disconnect();
@@ -3832,6 +3852,7 @@ export class VolumeRenderer {
     this.diagnosticCoverageTexture.dispose();
     this.priorTexture.dispose();
     this.priorCoverageTexture.dispose();
+    releaseTextureBoxUpload(this.textureBoxUpload);
     this.renderer.dispose();
   }
 }

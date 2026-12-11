@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import {OperativeSourceScene} from './operativeSourceScene.ts';
-import {buildMaterialBand, MaterialBandBuilder, materialBoundaryOf, TETRAHEDRA} from './materialBoundarySurface.ts';
+import {buildMaterialBand, MaterialBandBuilder, materialBoundaryOf, runSteps, TETRAHEDRA} from './materialBoundarySurface.ts';
 
 // A synthetic pia-clipped field: cortex (label 7) under a tilted planar pia, a spherical carve under it, and the
 // registered pia as a triangulated plane (0.6 mm edges, wound outward).
@@ -520,4 +520,117 @@ test('a changed quantum or law starts the incremental build over and still match
   assert.equal(builder.last.mode, 'full');
   assertSameBand(buildMaterialBand({...base, rows: v3, quantumMm: q * 2, law: 'pia-clipped-v3'}),
     builder.apply({set: [], drop: [], quantumMm: q * 2, law: 'pia-clipped-v3'}), 'quantum doubled');
+});
+
+// Edits staged together, and a surface stopped at a phase boundary with newer edits staged on top (the band worker's
+// merge, `MaterialBandScheduler`): the surface of the union is still the reference build of the newest rows.
+test('staged edits and stopped surfaces build the reference band of the newest rows', async () => {
+  const {MaterialBandScheduler} = await import('./materialBandScheduler.ts');
+  const steps = [
+    {centre: [8, 8, 7.6], radius: 1.2, box: [[5, 5, 4], [11, 11, 10]]},
+    {centre: [8.3, 8, 7.4], radius: 1.5, box: [[5, 5, 4], [11, 11, 10]]},
+    {centre: [8.8, 8.2, 7.2], radius: 1.7, box: [[5, 5, 4], [12, 11, 10]]},
+    {centre: [9.2, 8.6, 7.0], radius: 1.9, box: [[5, 5, 4], [12, 12, 11]]},
+    {centre: [9.4, 8.6, 6.9], radius: 2.0, box: [[5, 5, 4], [12, 12, 11]]},
+    {centre: [9.6, 8.7, 6.8], radius: 2.1, box: [[5, 5, 4], [12, 12, 11]]},
+  ];
+  for (const law of ['pia-clipped-v1', 'pia-clipped-v3']) {
+    const base = {shape, n, spacingMm: 1, labels, pialRegions: new Set([7]), brainLabels: new Set([7, 9]), outward: normal,
+      pialDepth: (x, y, z) => piaDepth(x, y, z), pial};
+    const rowsAt = steps.map(step => carveRows({...step, law}));
+    const reference = i => buildMaterialBand({...base, rows: rowsAt[i], quantumMm: q, law});
+    const edit = i => ({...edits(rowsAt[i - 1], rowsAt[i]), quantumMm: q, law});
+    // Stopped after phase (b), then after phase (a), each time with the next edit staged on top.
+    for (const stopAfter of [1, 2]) {
+      const builder = new MaterialBandBuilder(base);
+      builder.build(rowsAt[0], q, law);
+      builder.stage(edit(1));
+      const stopped = builder.surfaceSteps();
+      for (let k = 0; k < stopAfter; k++) assert.equal(stopped.next().done, false);
+      builder.stage(edit(2));
+      assertSameBand(reference(2), runSteps(builder.surfaceSteps()), `${law} stopped after ${stopAfter} phase(s)`);
+      // Two batches staged before one surface, then a local edit: the kept clip entries cover both batches.
+      builder.stage(edit(3)); builder.stage(edit(4));
+      assertSameBand(reference(4), runSteps(builder.surfaceSteps()), `${law} two staged batches`);
+      assertSameBand(reference(5), builder.apply(edit(5)), `${law} after the merge`);
+    }
+    // The scheduler: edits arriving during a surface are built together next; every posted result is the reference
+    // band of its newest edit's rows, and the newest edit is always posted.
+    const builder = new MaterialBandBuilder(base);
+    const core = {
+      build: request => ({...builder.build(request.rows, request.quantumMm, request.law), digest: request.digest}),
+      stage: e => builder.stage(e),
+      *surfaceSteps(digest) { return {...(yield* builder.surfaceSteps()), digest}; },
+      get lastBuild() { return builder.last; },
+    };
+    const posts = [];
+    let tasks = 0;
+    const scheduler = new MaterialBandScheduler({core, post: m => posts.push(m), fail: (seq, cause) => { throw cause; },
+      // Each yield delivers the next edit (as if it arrived during that phase).
+      yieldTask: async () => { tasks++; if (tasks <= 4) scheduler.apply(tasks + 1, {...edit(tasks + 1), digest: `d${tasks + 1}`}); }});
+    scheduler.build(0, {rows: rowsAt[0], quantumMm: q, law, digest: 'd0'});
+    scheduler.apply(1, {...edit(1), digest: 'd1'});
+    for (let k = 0; k < 50 && posts.at(-1)?.seq !== 5; k++) await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(posts.map(p => p.seq), [0, 1, 4, 5], `${law}: merged posts`);
+    assert.deepEqual(posts.map(p => p.edits), [1, 1, 3, 1]);
+    for (const p of posts) assertSameBand(reference(p.seq), p.result, `${law} scheduler seq ${p.seq}`);
+  }
+});
+
+// The carved field changes only inside the region the incremental build reports (the cavity texture uploads that box).
+test('the carved samples outside the reported region equal those of the previous surface', () => {
+  const steps = [
+    {centre: [8, 8, 7.6], radius: 1.2, box: [[5, 5, 4], [11, 11, 10]]},
+    {centre: [8.3, 8, 7.4], radius: 1.5, box: [[5, 5, 4], [11, 11, 10]]},
+    {centre: [8.3, 8, 7.4], radius: 1.5, box: [[5, 5, 4], [11, 11, 10]]},
+    {centre: [8.6, 8.1, 7.2], radius: 1.7, box: [[5, 5, 4], [11, 11, 10]]},
+  ];
+  for (const law of ['pia-clipped-v1', 'pia-clipped-v3']) {
+    const base = {shape, n, spacingMm: 1, labels, pialRegions: new Set([7]), brainLabels: new Set([7, 9]), outward: normal,
+      pialDepth: (x, y, z) => piaDepth(x, y, z), pial};
+    const builder = new MaterialBandBuilder(base);
+    const rowsAt = steps.map(step => carveRows({...step, law}));
+    let previous = builder.build(rowsAt[0], q, law), changedSomewhere = false;
+    assert.equal(previous.carvedRegion, undefined, `${law}: a refilled box reports no region`);
+    for (let i = 1; i < steps.length; i++) {
+      // Steps 1 and 2 staged together, then step 3 alone.
+      if (i === 1) { builder.stage({...edits(rowsAt[0], rowsAt[1]), quantumMm: q, law}); continue; }
+      if (i === 2) builder.stage({...edits(rowsAt[1], rowsAt[2]), quantumMm: q, law});
+      else builder.stage({...edits(rowsAt[i - 1], rowsAt[i]), quantumMm: q, law});
+      const next = runSteps(builder.surfaceSteps()), {lo, hi} = next.carvedRegion, [sx, sy, sz] = next.carved.size;
+      for (let x = 0; x < sx; x++) for (let y = 0; y < sy; y++) for (let z = 0; z < sz; z++) {
+        const k = (x * sy + y) * sz + z, inside = x >= lo[0] && x < hi[0] && y >= lo[1] && y < hi[1] && z >= lo[2] && z < hi[2];
+        if (!inside) assert.equal(next.carved.values[k], previous.carved.values[k], `${law} step ${i}: sample ${k} outside the region`);
+        else if (next.carved.values[k] !== previous.carved.values[k]) changedSomewhere = true;
+      }
+      previous = next;
+    }
+    assert.ok(changedSomewhere, `${law}: the carve changed`);
+  }
+});
+
+// A live state's band is sent on receipt (`prefetchMaterialBand`); its result is drawn only once that state is
+// installed, so no frame shows a band ahead of the state's other fields.
+test('a band sent ahead of its state is held until the state is installed', () => {
+  const scene = materialScene(), a = materialView('a');
+  const band = (stateId, digest, keep) => ({...a, stateId, materialBoundaryV1: {...a.materialBoundaryV1, rows: a.materialBoundaryV1.rows.slice(keep), bandDigest: digest}});
+  const b = band('b', 'band-b', 1), c = band('c', 'band-c', 2), d = band('d', 'band-d', 3);
+  try {
+    scene.update(a);
+    assert.equal(scene.materialBandParts.result.digest, 'cut');
+    assert.equal(scene.prefetchMaterialBand(b), true);
+    assert.equal(scene.prefetchMaterialBand(b), false);                 // already sent
+    assert.equal(scene.materialBandParts.result.digest, 'cut');         // held: state b is not installed
+    scene.update(b);
+    assert.equal(scene.materialBandParts.result.digest, 'band-b');
+    // c and d received; c is never installed (coalesced); d's result is drawn with d, and equals a band sent at install.
+    scene.prefetchMaterialBand(c); scene.prefetchMaterialBand(d);
+    assert.equal(scene.materialBandParts.result.digest, 'band-b');
+    scene.update(d);
+    assert.equal(scene.materialBandParts.result.digest, 'band-d');
+    const fresh = materialScene();
+    try { fresh.update(d); assertSameBand(fresh.materialBandParts.result, scene.materialBandParts.result, 'prefetched band'); } finally { fresh.dispose(); }
+    // Another law is not prefetched.
+    assert.equal(scene.prefetchMaterialBand({...d, materialBoundaryV1: {...d.materialBoundaryV1, materialBoundary: 'pia-clipped-v1', bandDigest: 'x'}}), false);
+  } finally { scene.dispose(); }
 });

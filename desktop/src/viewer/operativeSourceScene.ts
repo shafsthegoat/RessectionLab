@@ -139,6 +139,14 @@ type BodyDisplay = {
 /** Install the cavity clip in a surface material: fragments whose rest position (probed `probe` cells
  * inward along the rest normal, for the brain surfaces) lies where the field exceeds `level` are discarded.
  * The resection cavity's wall is the isosurface of the same field at the same level. */
+/** Upload one box of a resident 3D texture's held data (texture texels: x along width, y height, z depth; [min, max)).
+ * Set by the renderer that draws the scene (`VolumeRenderer`); false when the texture is not resident on the GPU. */
+export type TextureBoxUpload = (texture: THREE.Data3DTexture, min: [number, number, number], max: [number, number, number]) => boolean;
+let textureBoxUpload: TextureBoxUpload | null = null;
+export function setTextureBoxUpload(upload: TextureBoxUpload | null) { textureBoxUpload = upload; }
+/** Clear `upload` if it is the one set (a disposed renderer). */
+export function releaseTextureBoxUpload(upload: TextureBoxUpload) { if (textureBoxUpload === upload) textureBoxUpload = null; }
+
 export class CavityClip {
   readonly uniforms = {uCavityOn: {value: false}, uCavity: {value: null as THREE.Data3DTexture | null},
     uCavityOrigin: {value: new THREE.Vector3()}, uCavityStep: {value: 0.5}, uCavityLevel: {value: CAVITY_LEVEL}, uCavityProbe: {value: 0}};
@@ -160,20 +168,40 @@ export class CavityClip {
     this.uniforms.uCavityOn.value = true;
   }
   /** `reuse`: a field of the held texture's size, origin and step rewrites only the texels whose value changed in
-   * the held texture (the same texels as a new texture, without converting and reallocating every one). */
-  set(field: CavityField | null, level = CAVITY_LEVEL, reuse = false) {
+   * the held texture (the same texels as a new texture, without converting and reallocating every one). `region`
+   * ([lo, hi) field samples): the values outside it equal the held field's, so only it is compared. The changed texels'
+   * bounding box is uploaded alone when the renderer can (`setTextureBoxUpload`), else the whole texture. Returns
+   * what was done (for the timing log). */
+  set(field: CavityField | null, level = CAVITY_LEVEL, reuse = false, region?: {lo: number[]; hi: number[]}) {
     const held = this.field, texture = this.uniforms.uCavity.value;
     if (reuse && field && held && texture && held.values.length === field.values.length && held.step === field.step &&
       held.size.every((v, a) => v === field.size[a]) && held.origin.every((v, a) => v === field.origin[a])) {
-      const data = texture.image.data as Uint16Array, before = held.values, after = field.values;
+      const data = texture.image.data as Uint16Array, before = held.values, after = field.values, [sx, sy, sz] = field.size;
+      const lo = region ? region.lo.map(v => Math.max(0, v)) : [0, 0, 0], hi = region ? region.hi.map((v, a) => Math.min(field.size[a], v)) : [sx, sy, sz];
       let changed = 0;
-      for (let i = 0; i < after.length; i++) if (before[i] !== after[i]) { data[i] = THREE.DataUtils.toHalfFloat(Math.max(0, Math.min(1, after[i]))); changed++; }
+      const min = [Infinity, Infinity, Infinity], max = [-1, -1, -1];
+      for (let x = lo[0]; x < hi[0]; x++) for (let y = lo[1]; y < hi[1]; y++) {
+        const row = (x * sy + y) * sz;
+        for (let z = lo[2]; z < hi[2]; z++) {
+          const i = row + z;
+          if (before[i] === after[i]) continue;
+          data[i] = THREE.DataUtils.toHalfFloat(Math.max(0, Math.min(1, after[i])));
+          changed++;
+          if (x < min[0]) min[0] = x; if (x > max[0]) max[0] = x;
+          if (y < min[1]) min[1] = y; if (y > max[1]) max[1] = y;
+          if (z < min[2]) min[2] = z; if (z > max[2]) max[2] = z;
+        }
+      }
       this.texels = undefined;
       this.field = field;
       this.uniforms.uCavityLevel.value = level;
-      if (changed) texture.needsUpdate = true;
       this.uniforms.uCavityOn.value = true;
-      return;
+      // Texture axes: width = field z, height = field y, depth = field x.
+      const box = changed ? {min: [min[2], min[1], min[0]] as [number, number, number], max: [max[2] + 1, max[1] + 1, max[0] + 1] as [number, number, number]} : null;
+      const uploaded = !!box && !!textureBoxUpload && textureBoxUpload(texture, box.min, box.max);
+      if (changed && !uploaded) texture.needsUpdate = true;
+      return {compared: (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]), changed,
+        upload: !changed ? 'none' : uploaded ? 'box' : 'whole', texels: box ? box.max.reduce((a, v, k) => a * (v - box.min[k]), 1) : 0};
     }
     this.uniforms.uCavity.value?.dispose();
     this.uniforms.uCavity.value = null;
@@ -197,6 +225,7 @@ export class CavityClip {
       this.uniforms.uCavityStep.value = field.step;
     }
     this.uniforms.uCavityOn.value = !!field;
+    return {compared: 0, changed: field?.values.length ?? 0, upload: field ? 'new' : 'none', texels: field?.values.length ?? 0};
   }
   /** `inward`: test the point `probe` cells under the surface (the pia and the arachnoid lie on the brain's
    * boundary, half over the open space above, so their own position would not decide). */
@@ -744,7 +773,14 @@ export type SourceAsyncEntry = {kind: 'band' | 'band-pose' | 'field'; outcome: '
   /** band applied: the renderer's follow-up after `doneAt` (`onAsyncChange`). */
   followMs?: number;
   /** band applied: main-thread stages (cavity texture, hidden pial faces, wall pose, arachnoid). */
-  mainStages?: Record<string, number>};
+  mainStages?: Record<string, number>;
+  /** band applied: the edits the worker built together in it, the oldest one's wait in the worker, and when the
+   * first of them was sent. */
+  merge?: MaterialBandMerge & {firstSentAt?: number};
+  /** band applied: the cavity clip's samples compared, texels changed, and how they reached the GPU. */
+  cavityUpload?: {compared: number; changed: number; upload: string; texels: number};
+  /** band applied: how long its result waited for its state's install (sent ahead of the install). */
+  heldMs?: number};
 /** FNV-1a (32-bit, hex) over a band's drawn arrays: equal bytes, equal digest (A/B checks). */
 export function bandBytesDigest(band: MaterialBandResult) {
   let h = 0x811c9dc5;
@@ -794,6 +830,8 @@ export function materialBoundaryEnabled() {
 /** One worker job: the full request (the target's rows, always kept for recovery) and, when the worker holds the
  * rows of the previous job, the edits against them. `reference`: the full reference build. */
 type MaterialBandJob = {seq: number; request: MaterialBandRequest; edit?: MaterialBandEdit; reference?: boolean};
+/** The worker's account of a result: the edits built together in it and the oldest one's wait in the worker. */
+type MaterialBandMerge = {edits: number; oldestWaitMs: number};
 type MaterialBandBackend = {build(job: MaterialBandJob): void; dispose(): void};
 /** Hidden A/B switch: `localStorage['rl.materialBandBuild'] = 'reference'` builds every band whole with the reference
  * build and drops a result whose band is no longer the target's (the protocol before the incremental build). Read at
@@ -803,9 +841,13 @@ export function materialBandReference() {
 }
 /** One request at a time. If the worker becomes unavailable, finish the outstanding job with the same core (from
  * its full request, which also gives that core the rows the next edits are made against). */
-function materialBandBackend(init: MaterialBandInit, onResult: (seq: number, result: MaterialBandResult, build: MaterialBandCore['lastBuild']) => void,
+function materialBandBackend(init: MaterialBandInit,
+  onResult: (seq: number, result: MaterialBandResult, build: MaterialBandCore['lastBuild'], merge?: MaterialBandMerge) => void,
   onFailure: (seq: number, cause: unknown) => void): MaterialBandBackend {
   let worker: Worker | undefined, inline: MaterialBandCore | undefined;
+  // Jobs sent and not yet answered (a result answers its own job and the older ones merged into it); `pending` is the
+  // newest, rebuilt whole inline if the worker fails.
+  const outstanding = new Map<number, MaterialBandJob>();
   let pending: MaterialBandJob | undefined;
   const runInline = (job: MaterialBandJob) => {
     let result: MaterialBandResult;
@@ -818,7 +860,7 @@ function materialBandBackend(init: MaterialBandInit, onResult: (seq: number, res
   const recover = () => {
     stopWorker();
     const job = pending;
-    pending = undefined;
+    pending = undefined; outstanding.clear();
     // The inline core holds no rows yet: the full request, never the edits.
     if (job) runInline({...job, edit: undefined});
   };
@@ -826,22 +868,24 @@ function materialBandBackend(init: MaterialBandInit, onResult: (seq: number, res
     try {
       worker = new Worker(new URL('./materialBoundary.worker.ts', import.meta.url), {type: 'module'});
       worker.onerror = worker.onmessageerror = recover;
-      worker.onmessage = (event: MessageEvent<{seq: number; result?: MaterialBandResult; error?: string; build?: MaterialBandCore['lastBuild']}>) => {
-        if (!worker || (event.data.seq !== -1 && event.data.seq !== pending?.seq)) return;
-        if (!event.data.result || event.data.result.digest !== pending?.request.digest) { recover(); return; }
-        pending = undefined;
-        onResult(event.data.seq, event.data.result, event.data.build ?? null);
+      worker.onmessage = (event: MessageEvent<{seq: number; result?: MaterialBandResult; error?: string; build?: MaterialBandCore['lastBuild']; merge?: MaterialBandMerge}>) => {
+        const job = outstanding.get(event.data.seq);
+        if (!worker || (event.data.seq !== -1 && !job)) return;
+        if (!event.data.result || event.data.result.digest !== job?.request.digest) { recover(); return; }
+        for (const seq of [...outstanding.keys()]) if (seq <= event.data.seq) outstanding.delete(seq);
+        if (pending?.seq === event.data.seq) pending = undefined;
+        onResult(event.data.seq, event.data.result, event.data.build ?? null, event.data.merge);
       };
       worker.postMessage({type: 'init', init});
     } catch { stopWorker(); }
   }
   return {build(job) {
     if (!worker) { runInline(job); return; }
-    pending = job;
+    pending = job; outstanding.set(job.seq, job);
     try {
       worker.postMessage(job.edit ? {type: 'apply', seq: job.seq, edit: job.edit} : {type: 'build', seq: job.seq, request: job.request, reference: !!job.reference});
     } catch { recover(); }
-  }, dispose() { pending = undefined; stopWorker(); }};
+  }, dispose() { pending = undefined; outstanding.clear(); stopWorker(); }};
 }
 /** Same row (identity, else the same label, mask words and distance strings). */
 function sameBandRow(a: MaterialBoundaryRow, b: MaterialBoundaryRow) {
@@ -862,7 +906,13 @@ function materialBandRecorder(init: MaterialBandInit): MaterialBandRecord | unde
   (globalThis as {__rlMaterialBandRecord?: MaterialBandRecord}).__rlMaterialBandRecord = record;
   return record;
 }
-type MaterialBandState = {backend: MaterialBandBackend; owner: Uint16Array; seq: number; inFlight: number; record?: MaterialBandRecord;
+type BandSent = {at: number; stateId: string; edited?: number | null; reference?: boolean};
+type MaterialBandState = {backend: MaterialBandBackend; owner: Uint16Array; seq: number; inFlight: number;
+  /** The newest job whose result was applied (results of older jobs are dropped). */
+  appliedSeq: number; record?: MaterialBandRecord;
+  /** Band digests sent ahead of their state's install, oldest first (`prefetchMaterialBand`), and the newest result
+   * received for one of them, held until its state is installed. */
+  ahead: string[]; held?: {seq: number; result: MaterialBandResult; build: MaterialBandCore['lastBuild']; merge?: MaterialBandMerge; at: number};
   /** The rows the worker's incremental builder holds after the last job sent (null: send the next job whole). */
   sentRows?: Map<number, MaterialBoundaryRow> | null;
   /** A/B rebuild (`rebuildMaterialBand`): pending until a job is sent, then that job's seq. */
@@ -2488,14 +2538,20 @@ export class OperativeSourceScene {
         labels: owner, pialRegions: [...this.brainRegions], regions: view.scene.regions.map(r => ({id: r.id, name: r.name, material: r.material})),
         outward: [...this.outwardVoxel] as [number, number, number], pial: pia && triangles ? {positions: pia.positions, normals: pia.normals, triangles} : null};
       const backend = materialBandBackend(init,
-        (seq, result, build) => { if (this.materialBand?.backend === backend) this.applyMaterialBand(seq, result, build); },
+        (seq, result, build, merge) => { if (this.materialBand?.backend === backend) this.applyMaterialBand(seq, result, build, merge); },
         (seq, cause) => { if (this.materialBand?.backend === backend) this.failMaterialBand(seq, cause); });
-      this.materialBand = {backend, owner, seq: 0, inFlight: 0, target: null, sentDigest: null, record: materialBandRecorder(init)};
+      this.materialBand = {backend, owner, seq: 0, inFlight: 0, appliedSeq: 0, ahead: [], target: null, sentDigest: null, record: materialBandRecorder(init)};
       // The registered pia is clipped by geometry (hidden triangles and the patch), not by the cavity texture.
       if (this.pialMesh) this.cavity.gate(this.pialMesh.material as THREE.Material, false);
     }
     const mb = this.materialBand;
     mb.target = {view, material};
+    // States prefetched up to this one are installed (a coalesced state is never installed); a held result whose state
+    // is now installed, or was passed over, is drawn now.
+    const installed = mb.ahead.indexOf(material.bandDigest);
+    if (installed >= 0) mb.ahead.splice(0, installed + 1);
+    const held = mb.held;
+    if (held && !mb.ahead.includes(held.result.digest)) { mb.held = undefined; this.drawMaterialBand(held.seq, held.result, held.build, held.merge, held.at); }
     this.cavityInput = {occupancy: new Map(), owner, moved: view.moved ?? [], removed: view.removed, regions: view.scene.regions};
     this.cavitySourceAt = this.cavityResolver(view.moved ?? [], this.removedSourceCells, owner);
     this.sendMaterialBand();
@@ -2506,12 +2562,15 @@ export class OperativeSourceScene {
   /** Send the target band: as row edits against the rows the worker holds (so every result is a base for the next
    * and cuts arriving during a build never restart it), or whole when the worker holds none or under the reference
    * switch. One job in flight. */
-  private sendMaterialBand() {
+  private sendMaterialBand(material = this.materialBand?.target?.material, stateId = this.materialBand?.target?.view.stateId) {
     const mb = this.materialBand;
-    if (!mb?.target || mb.inFlight) return;
-    const {rows, pialDistanceQuantumMm, bandDigest, materialBoundary} = mb.target.material;
+    if (!mb?.target || !material) return;
+    const {rows, pialDistanceQuantumMm, bandDigest, materialBoundary} = material;
     if (bandDigest === mb.sentDigest) return;
     const reference = materialBandReference();
+    // Incremental protocol: edits go to the worker as they come (it merges those arriving during a build into the
+    // next one); a whole request, and every job of the reference protocol, waits for the job in flight.
+    if (mb.inFlight && (reference || !mb.sentRows)) return;
     const request: MaterialBandRequest = {rows, quantumMm: pialDistanceQuantumMm, digest: bandDigest, law: materialBoundary};
     const target = new Map<number, MaterialBoundaryRow>();
     for (const row of rows) target.set(row[0], row);
@@ -2526,22 +2585,36 @@ export class OperativeSourceScene {
     mb.sentDigest = bandDigest;
     mb.inFlight = ++mb.seq;
     if (mb.rebuild && mb.rebuild.seq === null) mb.rebuild.seq = mb.seq;
-    this.bandSentAt.set(mb.seq, {at: performance.now(), stateId: mb.target.view.stateId, edited: edit ? edit.set.length + edit.drop.length : null, reference});
+    this.bandSentAt.set(mb.seq, {at: performance.now(), stateId: stateId ?? '', edited: edit ? edit.set.length + edit.drop.length : null, reference});
     mb.backend.build({seq: mb.seq, request, edit, reference});
-    mb.record?.requests.push({rows, quantumMm: pialDistanceQuantumMm, digest: bandDigest, law: materialBoundary, stateId: mb.target.view.stateId, at: performance.now()});
+    mb.record?.requests.push({rows, quantumMm: pialDistanceQuantumMm, digest: bandDigest, law: materialBoundary, stateId: stateId ?? '', at: performance.now()});
+  }
+  /** A live state's band, sent to the worker when the state is received, before it is installed (the install waits for
+   * the view merge, the React transition and a frame: 50-440 ms on scenario-11). Its result is held until that state
+   * is installed and drawn with it, so no frame shows the band of a state whose other fields are not drawn. Only as
+   * edits to a band of the same scene and law under the incremental protocol; false when not sent. */
+  prefetchMaterialBand(view: SurgicalView) {
+    const mb = this.materialBand;
+    if (!mb?.target || !mb.sentRows || mb.owner !== this.owner || materialBandReference()) return false;
+    const material = materialBoundaryOf(view);
+    if (!material?.rows.length || material.materialBoundary !== mb.target.material.materialBoundary ||
+      material.pialDistanceQuantumMm !== mb.target.material.pialDistanceQuantumMm || material.bandDigest === mb.sentDigest) return false;
+    mb.ahead.push(material.bandDigest);
+    this.sendMaterialBand(material, view.stateId);
+    return true;
   }
   /** Hidden A/B check: build the held target's band again from its full rows, by the build the reference switch
    * names, and announce it (`rl-material-band-rebuilt`) once it is drawn. False: no band. */
   rebuildMaterialBand() {
     const mb = this.materialBand;
     if (!mb?.target) return false;
-    mb.sentDigest = null; mb.sentRows = null; mb.rebuild = {seq: null};
+    mb.sentDigest = null; mb.sentRows = null; mb.rebuild = {seq: null}; mb.ahead = []; mb.held = undefined;
     this.sendMaterialBand();
     return true;
   }
   private failMaterialBand(seq: number, cause: unknown) {
     const mb = this.materialBand;
-    if (!mb?.target || mb.inFlight !== seq || mb.sentDigest === null) return;
+    if (!mb?.target || seq <= mb.appliedSeq || seq > mb.seq || mb.sentDigest === null) return;
     const sent = this.bandSentAt.get(seq);
     this.bandSentAt.delete(seq);
     this.logAsync({kind: 'band', outcome: 'failed', seq, stateId: sent?.stateId, sentAt: sent?.at, doneAt: performance.now()});
@@ -2556,12 +2629,16 @@ export class OperativeSourceScene {
     this.refreshVisibility();
     this.onAsyncChange?.();
   }
-  private applyMaterialBand(seq: number, result: MaterialBandResult, build: MaterialBandCore['lastBuild'] = null) {
+  private applyMaterialBand(seq: number, result: MaterialBandResult, build: MaterialBandCore['lastBuild'] = null, merge?: MaterialBandMerge) {
     const mb = this.materialBand;
-    if (!mb?.target || mb.inFlight !== seq) return;
-    mb.inFlight = 0;
+    // A result answers its own job and the jobs merged into it (all older); a result older than the drawn one is not
+    // sent by the worker.
+    if (!mb?.target || seq <= mb.appliedSeq || seq > mb.seq) return;
+    mb.appliedSeq = seq;
+    if (mb.inFlight === seq) mb.inFlight = 0;
     const sent = this.bandSentAt.get(seq);
-    this.bandSentAt.delete(seq);
+    let firstSentAt = sent?.at;
+    for (const [s, at] of this.bandSentAt) if (s <= seq) { firstSentAt = Math.min(firstSentAt ?? at.at, at.at); this.bandSentAt.delete(s); }
     // A band older than the target is drawn (it is newer than the drawn one) and the newest is sent as edits against
     // it; the reference protocol dropped it and sent the newest whole.
     const superseded = result.digest !== mb.target.material.bandDigest;
@@ -2570,10 +2647,25 @@ export class OperativeSourceScene {
         vertices: result.stats.vertices, triangles: result.stats.wallTriangles});
       this.sendMaterialBand(); return;
     }
+    // The band of a state not installed yet: held (a newer one replaces it) until that state is installed.
+    if (mb.ahead.includes(result.digest)) { mb.held = {seq, result, build, merge, at: performance.now()}; this.bandHeld.set(seq, {sent, firstSentAt}); return; }
+    this.drawMaterialBand(seq, result, build, merge, undefined, {sent, firstSentAt});
+  }
+  private readonly bandHeld = new Map<number, {sent?: BandSent; firstSentAt?: number}>();
+  private drawMaterialBand(seq: number, result: MaterialBandResult, build: MaterialBandCore['lastBuild'], merge: MaterialBandMerge | undefined,
+    heldAt?: number, timing?: {sent?: BandSent; firstSentAt?: number}) {
+    const mb = this.materialBand!;
+    if (heldAt !== undefined) { timing = this.bandHeld.get(seq); this.bandHeld.clear(); }
+    const sent = timing?.sent, firstSentAt = timing?.firstSentAt;
+    const superseded = result.digest !== mb.target!.material.bandDigest;
     const started = performance.now();
+    const previous = mb.result;
     mb.result = result;
-    // The clip of the surfaces under and over the pia (white matter, tumour, arachnoid): the carved samples.
-    this.cavity.set(result.carved, .5, !(sent?.reference ?? materialBandReference()));
+    // The clip of the surfaces under and over the pia (white matter, tumour, arachnoid): the carved samples. The
+    // worker's region is against the surface it returned before this one (results arrive in order and each is
+    // applied): used only while the clip holds that surface's field.
+    const cavityUpload = this.cavity.set(result.carved, .5, !(sent?.reference ?? materialBandReference()),
+      result.carvedRegion && previous && this.cavity.field === previous.carved ? result.carvedRegion : undefined);
     const cavityAt = performance.now();
     const pial = this.pialSource(), index = pial?.geometry.index;
     if (pial && index) { hidePialTriangles(index, pial.triangles, mb.hidden, result.hidden); mb.hidden = result.hidden; }
@@ -2591,7 +2683,9 @@ export class OperativeSourceScene {
     const entry: SourceAsyncEntry = {kind: 'band', outcome: 'applied', seq, stateId: sent?.stateId, sentAt: sent?.at, doneAt: performance.now(), workerMs: stats.ms.total, phases: {...stats.ms},
       mainMs: performance.now() - started, vertices: stats.vertices, triangles: stats.wallTriangles, cells: stats.rows, rebuilt: 'mesh',
       latticePoints: stats.latticePoints, shellCells: stats.shellCells, depthQueries: stats.depthQueries, superseded, digest: result.digest,
-      edited: sent?.edited ?? null, build: sent?.reference ? 'reference' : build ? `${build.mode}:${build.cells}:${build.regionPoints}` : 'whole', mainStages};
+      edited: sent?.edited ?? null, build: sent?.reference ? 'reference' : build ? `${build.mode}:${build.cells}:${build.regionPoints}` : 'whole', mainStages, cavityUpload,
+      ...(heldAt !== undefined ? {heldMs: started - heldAt} : {}),
+      ...(merge ? {merge: {...merge, firstSentAt}} : {})};
     this.logAsync(entry);
     if (mb.rebuild?.seq === seq) {
       mb.rebuild = undefined;
@@ -2684,7 +2778,7 @@ export class OperativeSourceScene {
    * target's, so it was dropped and the newest band sent), and each main-thread pose of the band wall. The
    * renderer's frame record drains it; at most 512 entries are held. */
   readonly asyncLog: SourceAsyncEntry[] = [];
-  private readonly bandSentAt = new Map<number, {at: number; stateId: string; edited?: number | null; reference?: boolean}>();
+  private readonly bandSentAt = new Map<number, BandSent>();
   private logAsync(entry: SourceAsyncEntry) {
     this.asyncLog.push(entry);
     if (this.asyncLog.length > 512) this.asyncLog.splice(0, this.asyncLog.length - 512);

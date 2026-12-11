@@ -55,6 +55,17 @@ export class MaterialBandCore {
     if (!this.builder) throw new Error('MATERIAL_BAND_NO_BASE: an edit needs a built band');
     return this.finish(this.builder.apply(edit), edit.digest, true);
   }
+  /** Stage row edits (lattice only) for the next `surfaceSteps`; edits staged before one surface are built together. */
+  stage(edit: MaterialBandEdit) {
+    if (!this.builder) throw new Error('MATERIAL_BAND_NO_BASE: an edit needs a built band');
+    this.builder.stage(edit);
+  }
+  get hasStaged() { return !!this.builder?.hasStaged; }
+  /** The surface of the staged edits as phase steps (see `MaterialBandBuilder.surfaceSteps`), for `digest`. */
+  *surfaceSteps(digest: string): Generator<void, MaterialBandResult> {
+    const surface = yield* this.builder!.surfaceSteps();
+    return this.finish(surface, digest, true);
+  }
   /** What the last incremental build did (mode, cells rewritten, region points). */
   get lastBuild() { return this.builder?.last ?? null; }
   /** Tissue attributes of the last incremental build's wall vertices, by position and normal (bits): a vertex whose
