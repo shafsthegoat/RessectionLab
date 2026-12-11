@@ -3048,6 +3048,128 @@ The runs and their analyzer are local evidence under `testcases/outputs/` (see t
 - Sidecar memory: physical footprint and resident size are both sampled (`/usr/bin/footprint`, 1 s). Footprint
   went from 732 to 1,177 MiB, resident size from 504 to 662 MiB; neither correlates with any counter (r <= 0.63).
 
+#### The persistent episode loop of stepping revision 3 (December 11)
+
+Code: `src/resectionlab/surgical_episode_loop.py`, and `SurgicalEngine.tick_uncommitted` / `commit_ticks`.
+Tests: `tests/test_surgical_episode_loop.py`. The stepping law is [stepping revision 3](surgical-physics-v2.md#stepping-revision-3-the-moving-hands-contact-on-the-motion-clock-everything-else-on-world-ticks).
+
+##### What it is
+
+There is one writer per practice episode, and it exists only under `steppingRevision: 3`. It advances the world one
+world tick at a time, from resume or practice start until save, leave or reopen.
+
+- Each tick turns the goals into at most one control per slot. A tick with a control is one `quantum`, applied left
+  then right. A tick with none is a one-tick `advance`, which costs O(1) at rest.
+- There is no cap on simulated time and no idle exit. A cancel and a hard wall-clock watchdog end the loop.
+- Revision 2 episodes keep today's gesture loops in `surgical_live_loop`.
+
+##### Recording
+
+Ticks run on the engine without a state id (`tick_uncommitted`). At each commit boundary, the ticks since the last
+one become one recorded action (`commit_ticks`), and the state id is computed there only.
+
+- **`quanta`:** `{'slot': first, 'operation': 'quanta', 'controls': [[controls of tick 1], ...]}`. It executes
+  exactly as the same quanta one by one (tested). Each tick is finalized as its own action would be.
+- **`advance`:** a coalesced idle span.
+- **`exchange`:** an ordinary action, recorded between runs.
+
+Commit boundaries:
+
+- a goal set, ended or cancelled;
+- a switch between quanta and idle;
+- 30 simulated seconds;
+- a save, or the end of the episode.
+
+The recorded receipt is `world_clock.combine` of the tick outcomes. It equals the receipt `step` gives when the
+action is replayed, events included (tested). A recorded run is cut at a partial tick, so a partial tick is always the
+run's last.
+
+**`MAX_STEPS` (8192) needs no change.** Recorded actions grow with goals and cuts, not ticks. In the coupon test the
+recording is fewer actions than a third of the ticks; in the 60 s episodes see the action counts in the measurements.
+Even at a goal every 2 s plus a cut every 30 s, 8192 actions last over 4 hours.
+
+##### Command contract of the bridge (designed, not yet wired)
+
+The loop class and its recording are committed; the bridge commands and the per-tick publication below are the
+contract the sidecar and the desktop will implement, and no desktop control uses them yet.
+
+The loop is started by `resumeSavedState` or by practice start, with `steppingRevision: 3`. The bridge's single
+numerical worker runs it as one job. Every other numerical request first closes the loop (commit) and runs after it.
+
+| Command | Arguments | Effect |
+| --- | --- | --- |
+| `setGoal` | `caseHash`, `episodeId`, `goal` | Validated by `validate_goal`. It replaces the slot's goal and cuts the run. |
+| `cancelGoal` | `caseHash`, `episodeId`, `slot` | Ends the slot's goal and cuts the run. |
+| `episodeAck` | `revision` | The newest revision the renderer shows. The FIELD lane builds its next delta against it. |
+| `stopEpisode` | `reason` | Commits and ends the loop (save, leave and reopen call it). |
+
+Goals: `{kind, slot, ...}`. The defaults are the live loop's declared caps: 15 mm/s and 60 °/s at most, defaults
+15 mm/s and 30 °/s.
+
+| `kind` | Fields | Ticks |
+| --- | --- | --- |
+| `place` | `pose` | 1 |
+| `move` | `pose`, `apply?`, `parameters?`, `speedMmPerSecond?`, `angularDegPerSecond?`, `pivot?` | until the pose is reached, or until contact (partial) |
+| `steer` | `velocityMmPerSecond` [3], `apply?`, `parameters?` | until cancelled or replaced. The existing keys map onto this: key down sets the velocity, key up cancels. |
+| `apply` | `parameters?`, `seconds?` | for `seconds`, or until cancelled |
+| `hold`, `release`, `activate`, `deactivate` | `parameters?` | 1 |
+| `withdraw` | `distanceMm?` (50), `speedMmPerSecond?` | retracts along the shaft, then withdraws in place |
+| `exchange` | `instrument` | an ordinary action between runs |
+
+What the loop sends:
+
+- **POSE frames:** every tick, with a per-tick `revision` integer.
+- **FIELD records:** keep their revision and base revision.
+- **The canonical `stateId`:** only on a commit receipt.
+- **The tick row** (`ms`, `simSeconds`, `wallSeconds`, `behindTicks`, `overrun`): with each POSE frame.
+- **Goal ends** (`done`, `partial` with the engine's reason, `refused`, `cancelled`, `replaced`): as events.
+
+The simulation never waits for the renderer. A tick over its 25 ms budget is reported, never dropped or shortened.
+
+##### Measurements (December 11, headless, not paced)
+
+Each run is a 60 s simulated episode of goals at 40 Hz (2,398 ticks) through a headless driver; the driver and
+its result files are local evidence under `testcases/outputs/` (see the [local storage ledger](local-storage-ledger.md)).
+
+The episode:
+
+1. Approach: place, then move.
+2. Activate, then cut with four reversals.
+3. Tube press: on the coupon, with `tubeContactRevision: 1` declared.
+4. The second hand: transit place and place, move beside the cutter, hold, apply, release, withdraw.
+5. Deactivate, back out, 5 s idle, revisit.
+6. Cutter withdraw, then idle to 60 s.
+
+The recording was then replayed from the episode start and every recorded id compared. Tick costs are
+milliseconds per tick, p50 / p95.
+
+| | Coupon (tube contact declared) | CTRL_1277 late state (revision 2 upgraded to 3) |
+| --- | --- | --- |
+| Wall time | 5.2 s | 70.8 s |
+| Ticks per wall second | 464 | 33.9 |
+| Simulated / wall time | 11.6 | 0.85 |
+| All ticks | 0.31 / 13.6 | 12.8 / 103.8 |
+| Idle ticks | 0.31 / 0.3 (2,069 rest ticks) | 8.6 / 13.9 (never at rest: brain shift settling, then vascular flow and ledgers) |
+| Quantum ticks | 12.6 / 18.1 | 44.1 / 126.0 |
+| Stationary active cutter (403 quantum ticks on CTRL_1277) | 0.0 / 6.2 | 82.6 / 130.8 |
+| Quantum ticks without the stationary cutter | 12.6 / 18.1 (stationary part 0.0 / 6.2) | world tick 6.9 / 101.8; motion and other 9.2 / 82.1 |
+| Rest law per idle tick | 22 awake idle ticks before rest, 10.3 ms each in total | 0 / 5.0 |
+| Transition clone per tick | 0.4 | 1.0 / 1.2 |
+| Commit (one state id per recorded action) | 0.6 median, 1.9 max | 2.7 median, 6.4 max |
+| Ticks over 25 ms | 4 | 528 |
+| Ticks behind real time | at most 18 | at most 1,346; 427 at the end |
+| Recorded actions for 2,398 ticks | 46 | 42 (50 with the setup) |
+| Replay ids | equal (46 actions, 4.5 s) | equal (50 actions, 54.7 s) |
+
+Goal ends on the coupon: the tube press ended partial `TUBE_CONTACT_LIMIT`, and the move back from the wall was
+`done`. The first cut ended partial `TISSUE_ASPIRATION_IN_PROGRESS`. Every other goal on both states ended `done`.
+
+The CTRL_1277 state offered no open bleed at that point: fluid was never the awake reason. The idle bleed is shown
+by `test_with_no_goal_an_open_bleed_keeps_ticking_and_the_pool_rises`.
+
+The loop's own overhead is the transition clone, the rest law and the commit. On CTRL_1277 the time goes to the
+stationary active cutter (the polytope gathers of the material boundary) and to the world tick while the brain shift settles.
+
 #### Replay scope: one id per committed state, metrics on request, one scene proof per action (December 11)
 
 `surgical_engine.replaying()` is the scope of a replay of recorded actions. It combines three id-preserving
