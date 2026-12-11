@@ -317,21 +317,28 @@ function regress(rows) {
 /** Sidecar memory against what the session accumulated, per window and as a regression on each counter. `counters`
  * are main-epoch samples {at, position, historyLength, loops, quanta, shownStates, commits}. */
 function memoryBreakdown(memory, counters, windows, toRenderer) {
-  const at = t => counters.filter(c => toRenderer(c.at) <= t).at(-1) ?? null, rss = t => memory.filter(m => toRenderer(m.at) <= t).at(-1)?.sidecar ?? null;
+  const at = t => counters.filter(c => toRenderer(c.at) <= t).at(-1) ?? null;
+  const series = key => t => memory.filter(m => Number.isFinite(m[key]) && toRenderer(m.at) <= t).at(-1)?.[key] ?? null;
+  const rss = series('sidecar'), footprint = series('sidecarFootprint');
   const keys = ['position', 'historyLength', 'loops', 'quanta', 'shownStates', 'commits'];
   const rows = windows.map(w => {
     const a = at(w.start) ?? counters[0], b = at(w.start + w.seconds * 1000);
-    const r0 = rss(w.start) ?? memory[0]?.sidecar, r1 = rss(w.start + w.seconds * 1000);
+    const r0 = rss(w.start) ?? memory.find(m => Number.isFinite(m.sidecar))?.sidecar ?? null, r1 = rss(w.start + w.seconds * 1000);
+    const f0 = footprint(w.start) ?? memory.find(m => Number.isFinite(m.sidecarFootprint))?.sidecarFootprint ?? null, f1 = footprint(w.start + w.seconds * 1000);
     return {start: w.start, sidecarMiB: r1, sidecarDeltaMiB: r1 !== null && r0 !== null ? round(r1 - r0) : null,
+      sidecarFootprintMiB: f1, sidecarFootprintDeltaMiB: f1 !== null && f0 !== null ? round(f1 - f0) : null,
       ...Object.fromEntries(keys.map(k => [k + 'Delta', a && b && Number.isFinite(b[k]) && Number.isFinite(a[k]) ? b[k] - a[k] : null]))};
   });
-  const joined = counters.map(c => [c, memory.reduce((best, m) => Math.abs(m.at - c.at) < Math.abs((best?.at ?? Infinity) - c.at) ? m : best, null)])
-    .filter(([, m]) => m && Number.isFinite(m.sidecar));
-  const against = Object.fromEntries(keys.map(k => {
-    const fit = regress(joined.map(([c, m]) => [c[k], m.sidecar]));
-    return [k, fit ? {MiBPerUnit: round(fit.slope), r: round(fit.r), n: fit.n} : null];
-  }));
-  return {windows: rows, against, note: 'r is the correlation of sidecar RSS with the cumulative counter; the counters grow together, so r ranks candidates and does not prove a cause'};
+  const fitAgainst = key => {
+    const own = memory.filter(m => Number.isFinite(m[key]));
+    const joined = counters.map(c => [c, own.reduce((best, m) => Math.abs(m.at - c.at) < Math.abs((best?.at ?? Infinity) - c.at) ? m : best, null)])
+      .filter(([, m]) => m);
+    return Object.fromEntries(keys.map(k => {
+      const fit = regress(joined.map(([c, m]) => [c[k], m[key]]));
+      return [k, fit ? {MiBPerUnit: round(fit.slope), r: round(fit.r), n: fit.n} : null];
+    }));
+  };
+  return {windows: rows, against: fitAgainst('sidecar'), footprintAgainst: memory.some(m => Number.isFinite(m.sidecarFootprint)) ? fitAgainst('sidecarFootprint') : null, note: 'r is the correlation of sidecar RSS with the cumulative counter; the counters grow together, so r ranks candidates and does not prove a cause'};
 }
 
 function sessionMetrics({trace, loops, toRenderer, memory, commits, gestures, start, end, solver = [], refusals = [], captures = [],

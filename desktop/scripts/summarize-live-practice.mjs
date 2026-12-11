@@ -143,11 +143,12 @@ function scenarioText(row) {
   }
   if (row.metrics.loopChaining) lines.push(`  loop gaps inside gestures ms: n ${row.metrics.loopChaining.gapsMs.n} median ${row.metrics.loopChaining.gapsMs.median} p95 ${row.metrics.loopChaining.gapsMs.p95} max ${row.metrics.loopChaining.gapsMs.max}`);
   const mb = row.metrics.memoryBreakdown;
+  if (mb?.footprintAgainst) lines.push(`  sidecar footprint against: ${Object.entries(mb.footprintAgainst).map(([k, v]) => `${k} ${v ? `${v.MiBPerUnit} MiB/unit r ${v.r}` : 'n/a'}`).join('; ')}`);
   if (mb) lines.push(`  sidecar RSS against: ${Object.entries(mb.against).map(([k, v]) => `${k} ${v ? `${v.MiBPerUnit} MiB/unit r ${v.r}` : 'n/a'}`).join('; ')}`);
   lines.push(...row.metrics.windows.map((w, i) => {
     const m = mb?.windows?.[i];
     return `  window @${Math.round(w.start)}${w.capture ? ' (capture)' : ''}: ${w.worldTicksPerLoopSecond ?? '-'} ticks/loop s, fps ${w.fps}, inputs ${w.inputs} (${w.unmatched} unmatched), p95 ${w.inputToVisibleMs.p95} strict ${w.strictP95Ms}, stale p95 ${w.staleGeometryMs.p95}` +
-      (m ? `; sidecar ${m.sidecarMiB} MiB (${m.sidecarDeltaMiB >= 0 ? '+' : ''}${m.sidecarDeltaMiB}), +${m.quantaDelta} quanta, +${m.positionDelta} positions, +${m.historyLengthDelta} history, +${m.shownStatesDelta} shown states, +${m.commitsDelta} commits` : '');
+      (m ? `; sidecar RSS ${m.sidecarMiB} MiB (${m.sidecarDeltaMiB >= 0 ? '+' : ''}${m.sidecarDeltaMiB}), footprint ${m.sidecarFootprintMiB ?? 'n/a'} MiB (${m.sidecarFootprintDeltaMiB ?? 'n/a'}), +${m.quantaDelta} quanta, +${m.positionDelta} positions, +${m.historyLengthDelta} history, +${m.shownStatesDelta} shown states, +${m.commitsDelta} commits` : '');
   }));
   lines.push(...row.required.map(r => `  ${r.exercised ? 'EXERCISED    ' : 'NOT EXERCISED'} ${r.id}: ${r.evidence ?? r.reason}`));
   lines.push(...row.gateLines.map(l => '  ' + l));

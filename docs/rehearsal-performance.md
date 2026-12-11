@@ -3006,6 +3006,48 @@ Three causes were measured afterwards:
   stays between 1.10 and 1.33 GB, held by the case load (about 420 MB) and the registered pia's tables (about
   390 MB). The harness should sample footprint, not resident size.
 
+#### Renderer path of one live state (December 11)
+
+Runs: hidden app, 1440 x 900, integrated configuration, the scenario's 60 s `cut-a` gesture only
+(`--plan-until cut-a`), CTRL_1277 stand-off package. `scenario-5` carries a renderer CPU profile
+(`--cpu-profile --profile-gesture cut-a`, 500 us sampling, frames mapped through the bundle's source map);
+`scenario-6/7` add the source scene's asynchronous work log (`sourceAsync`: each material-band and field-wall
+worker request with its outcome, and each band-wall pose), drained from the `anatomy-frame` record.
+The runs and their analyzer are local evidence under `testcases/outputs/` (see the [local storage ledger](local-storage-ledger.md)).
+
+| ms, median / p95 | POSE (136 states) | FIELD (23 states) |
+| --- | --- | --- |
+| sidecar build of the view | 130 / 188 | 144 / 613 |
+| commit to renderer receipt | 136 / 194 | 166 / 681 |
+| merge of the delta | 0.2 / 0.2 | 0.3 / 2 |
+| wait for install | 6.8 / 10.6 | 10.6 / 248 |
+| install (source scene part) | 7.8 / 9.8 (3.3 / 4.5) | 10 / 143 (4.3 / 137) |
+| frame CPU | 1.3 / 1.6 | 1.9 / 47 |
+| frame to GPU fence | 13.7 / 21.9 | 18.2 / 64 |
+| received to pixels | 18.7 / 35.3 | 40.5 / 479 |
+| committed to pixels | 158 / 217 | 216 / 1039 |
+
+- The renderer main thread is 72 % idle. Per second: three.js drawing 80 ms (the anatomy pass, attributed to
+  `renderAnatomyScene` in `vesselSlabContext.ts`), V8 program 61 ms, React 29 ms, source scene 17 ms, GC 6 ms.
+- The binary state stream is not used by the app: `App.tsx` builds the surgical API without `onStream` and
+  `types.ts` does not declare it, so `run.fields` is unset and no loop requested `stateStream` (0 of 12). Every
+  live state arrives as JSON; `surgical-state-stream.ts` decoding does not run.
+- The cavity wall of the integrated configuration (material boundary `pia-clipped-v1`) is rebuilt whole in
+  `materialBoundary.worker.ts` for each new band digest: 904 / 1161 ms per build (lattice 744 / 974, wall
+  64 / 147, pia 49 / 111, weld 18 / 21) for about 8,360 rows, 20,100 vertices and 25,200 triangles, while
+  a build adds 0 to 45 rows. One request is in flight; a result whose digest is no longer the target is dropped
+  and the newest band sent (2 to 3 of 10 to 21 builds, at most 2 in a row). On the main thread the applied band
+  costs 22 / 37 ms and each band-wall pose rebuilds a new 20,100-vertex mesh in 5.6 / 14 ms (12 to 21 poses).
+- The frame that records a FIELD state as drawn is the install frame; the band surface itself appears about
+  one build (0.9 to 1.3 s) later.
+- Stale geometry: frames whose newer geometry state had not reached the renderer, 196 / 686 ms (max 843; the
+  sidecar build plus the transport); received but not installed 210 / 699 ms (max 864: FIELD admission waiting
+  for the band worker); installed but not drawn, none.
+- Inputs without a drawn change before the next input: all 17 in each 60 s run had no consuming state received
+  before the next input (sidecar-bound).
+- Sidecar memory: physical footprint and resident size are both sampled (`/usr/bin/footprint`, 1 s). Footprint
+  went from 732 to 1,177 MiB, resident size from 504 to 662 MiB; neither correlates with any counter (r <= 0.63).
+
 #### Replay scope: one id per committed state, metrics on request, one scene proof per action (December 11)
 
 `surgical_engine.replaying()` is the scope of a replay of recorded actions. It combines three id-preserving

@@ -719,6 +719,10 @@ type FieldWallState = {n: number; owner: Uint16Array; regions: SurgicalView['sce
   filmsKey?: string; pendingFilms?: {sites: OozeSite[]; down: number[]};
   timing: boolean; seq: number; inFlight: number; sentAt: Map<number, {at: number; diffMs: number; cells: number; stateId?: string}>};
 type FieldWorkerTrace = {startedAtEpochMs: number; finishedAtEpochMs: number};
+/** One entry of `OperativeSourceScene.asyncLog` (times are `performance.now()` of the renderer). */
+export type SourceAsyncEntry = {kind: 'band' | 'band-pose' | 'field'; outcome: 'applied' | 'stale' | 'failed'; seq?: number; stateId?: string;
+  sentAt?: number; doneAt: number; workerMs?: number; mainMs?: number; vertices?: number; triangles?: number; chunks?: number; cells?: number;
+  rebuilt?: 'mesh' | 'ranges'; cause?: string; phases?: Record<string, number>};
 type FieldBackend = {update(seq: number, change: FieldCoreUpdate, sync?: boolean): void; dispose(): void};
 /** The field wall's worker in a browser; the same core run synchronously where there is no Worker (tests). */
 function fieldBackend(init: FieldCoreInit, timing: boolean,
@@ -2438,11 +2442,15 @@ export class OperativeSourceScene {
     if (bandDigest === mb.sentDigest) return;
     mb.sentDigest = bandDigest;
     mb.inFlight = ++mb.seq;
+    this.bandSentAt.set(mb.seq, {at: performance.now(), stateId: mb.target.view.stateId});
     mb.backend.build(mb.seq, {rows, quantumMm: pialDistanceQuantumMm, digest: bandDigest, law: materialBoundary});
   }
   private failMaterialBand(seq: number, cause: unknown) {
     const mb = this.materialBand;
     if (!mb?.target || mb.inFlight !== seq || mb.sentDigest === null) return;
+    const sent = this.bandSentAt.get(seq);
+    this.bandSentAt.delete(seq);
+    this.logAsync({kind: 'band', outcome: 'failed', seq, stateId: sent?.stateId, sentAt: sent?.at, doneAt: performance.now()});
     const {view} = mb.target;
     this.failedBand = {owner: mb.owner, digest: mb.sentDigest};
     this.dropMaterialBand();
@@ -2458,7 +2466,13 @@ export class OperativeSourceScene {
     const mb = this.materialBand;
     if (!mb?.target || mb.inFlight !== seq) return;
     mb.inFlight = 0;
-    if (result.digest !== mb.target.material.bandDigest) { this.sendMaterialBand(); return; }
+    const sent = this.bandSentAt.get(seq);
+    this.bandSentAt.delete(seq);
+    if (result.digest !== mb.target.material.bandDigest) {
+      this.logAsync({kind: 'band', outcome: 'stale', seq, stateId: sent?.stateId, sentAt: sent?.at, doneAt: performance.now(), workerMs: result.stats.ms.total, phases: {...result.stats.ms},
+        vertices: result.stats.vertices, triangles: result.stats.wallTriangles});
+      this.sendMaterialBand(); return;
+    }
     const started = performance.now();
     mb.result = result;
     // The clip of the surfaces under and over the pia (white matter, tumour, arachnoid): the carved samples.
@@ -2473,6 +2487,8 @@ export class OperativeSourceScene {
       wallLoops: stats.wallLoops, weldedLoops: stats.weldedLoops, flippedLoops: stats.flippedLoops, carvedSamples: stats.carvedSamples,
       depthQueries: stats.depthQueries, piaVsFieldN: stats.piaVsField.n, piaVsFieldP95Mm: stats.piaVsField.p95 ?? NaN, piaVsFieldMaxMm: stats.piaVsField.max ?? NaN,
       workerMs: stats.ms.total, mainApplyMs: performance.now() - started, updates: (this.materialBandStats?.updates ?? 0) + 1};
+    this.logAsync({kind: 'band', outcome: 'applied', seq, stateId: sent?.stateId, sentAt: sent?.at, doneAt: performance.now(), workerMs: stats.ms.total, phases: {...stats.ms},
+      mainMs: performance.now() - started, vertices: stats.vertices, triangles: stats.wallTriangles, cells: stats.rows, rebuilt: 'mesh'});
     this.sendMaterialBand();
     this.onAsyncChange?.();
   }
@@ -2531,6 +2547,19 @@ export class OperativeSourceScene {
     this.updateBleeding(view);
     mb.drawn = {result, packet, transport, grid, pia};
     mb.stats = {bound, boundNodes, vertices: result.positions.length / 3, poseMs: performance.now() - started};
+    this.logAsync({kind: 'band-pose', outcome: 'applied', stateId: view.stateId, doneAt: performance.now(), mainMs: mb.stats.poseMs,
+      vertices: mb.stats.vertices, triangles: wall.index ? wall.index.count / 3 : 0, rebuilt: 'mesh',
+      cause: [drawn?.result !== result && 'band', drawn?.packet !== packet && 'transport', drawn?.grid !== grid && 'shift', drawn?.pia !== pia && 'pia'].filter(Boolean).join('+')});
+  }
+  /** Display work of this scene for the hidden harness, without effect on drawing: each worker request of the
+   * material band and the field wall with its outcome (`stale`: the result's band digest was no longer the
+   * target's, so it was dropped and the newest band sent), and each main-thread pose of the band wall. The
+   * renderer's frame record drains it; at most 512 entries are held. */
+  readonly asyncLog: SourceAsyncEntry[] = [];
+  private readonly bandSentAt = new Map<number, {at: number; stateId: string}>();
+  private logAsync(entry: SourceAsyncEntry) {
+    this.asyncLog.push(entry);
+    if (this.asyncLog.length > 512) this.asyncLog.splice(0, this.asyncLog.length - 512);
   }
   /** Under `removalFieldV1` the wall is the field's own surface (`removalFieldWall.ts`): extracted on the
    * sub-sample lattice from the cells the engine removes and collides with, re-extracted per chunk where
@@ -2694,6 +2723,8 @@ export class OperativeSourceScene {
       this.syncFieldCutMotion();
     }
     const done = performance.now();
+    this.logAsync({kind: 'field', outcome: 'applied', seq, stateId: sent?.stateId, sentAt: sent?.at, doneAt: done, workerMs: result.timings.totalMs,
+      mainMs: done - started, chunks: result.timings.chunks, cells: result.timings.cellsChanged, rebuilt: !fw.piece || grown ? 'mesh' : 'ranges'});
     this.fieldWallStats = {cellsChanged: result.timings.cellsChanged, chunks: result.timings.chunks, workerMs: result.timings.totalMs,
       workerExtractMs: result.timings.extractMs, workerAttributesMs: result.timings.attributesMs, workerFilmsMs: result.timings.filmsMs,
       mainSendMs: sent?.diffMs ?? 0, mainApplyMs: done - started, sendToApplyMs: sent ? done - sent.at : 0,

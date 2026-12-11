@@ -3660,6 +3660,7 @@ export class VolumeRenderer {
       labelUploads:this.labelTextureUpdates?.work??null,
       renderStages:{installMs,labelSyncMs,anatomyMs,slicesMs:submittedAt-slicesStarted,programCountBefore,programCountAfter:this.renderer.info.programs?.length??null},
       surgicalAppearance:this.surgicalAppearanceWork,fieldWork:this.surgicalFieldResources?{...this.surgicalFieldResources.work}:null,
+      sourceAsync:this.sourceScene?.asyncLog.length?this.sourceScene.asyncLog.splice(0):null,
       ...display,sourceShape,sourceSignalFingerprint:sourceSignal,cameraState,cursor,selectedStructure,routeSignature,renderedTractIds,
       ...(this.sectionCap?.inspection?{materialSection:{request:this.sectionCap.inspection,vascularCoverage:this.sectionCap.vascularCoverage,
         worldToClip:this.camera.projectionMatrix.clone().multiply(this.camera.matrixWorldInverse).toArray()}}:{}),

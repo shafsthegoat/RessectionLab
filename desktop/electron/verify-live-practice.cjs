@@ -5,7 +5,7 @@
 //   electron desktop/electron/verify-live-practice.cjs PACKAGE OUTPUT --stepping legacy|r2-20|r2-40 --size 1440x900 [--removal-field] [--stills] [--allow-fallback]
 //     [--loop] [--hold-ms 2000] [--cusa-settings] [--fluid-law] [--cavity-camera] [--tip-camera 12] [--frames] [--cpu-profile]
 //     [--plan FILE --continuous] [--grip-plan FILE --continuous] [--film-stroke all|cusa|suction|grip] [--scratch DIR] [--shutdown-trace]
-//     [--scenario [--duration SECONDS] [--configuration current|integrated] [--seed N] [--stills]]
+//     [--scenario [--duration SECONDS] [--configuration current|integrated] [--seed N] [--stills] [--cpu-profile [--profile-gesture cut-a]] [--plan-until SEGMENT]]
 //
 // --scenario: a scripted, unrecorded free-manipulation session (live-scenario.cjs) from the resumed state: approach,
 // cuts with advances, reversals, releases and lateral sweeps, full withdrawal, a second site, one retained hold with
@@ -38,6 +38,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {createHash} = require('node:crypto');
+const {execFile} = require('node:child_process');
 const {app, BrowserWindow, dialog, ipcMain} = require('electron');
 const {alignRendererClock, findCompletion, installPerformanceEvidence, observeSidecar} = require('./practice-performance-evidence.cjs');
 const liveRender = require('./live-render-metrics.cjs');
@@ -109,6 +110,8 @@ const scenario = argv.includes('--scenario');
 const scenarioSeconds = Number(option('--duration') ?? 60);
 const configuration = option('--configuration') ?? 'current';
 const scenarioLib = require('./live-scenario.cjs');
+const profileGesture = option('--profile-gesture') ?? 'cut-a';
+const planUntil = option('--plan-until');   // stop the scenario after this segment (a short profiling session)
 assert(!loopMode || stepping !== 'legacy', 'The live loop needs stepping revision 2');
 assert(holdMs === null || (Number.isFinite(holdMs) && holdMs >= 200 && holdMs <= 7500), 'Use --hold-ms between 200 and 7500');
 assert(['legacy', 'r2-20', 'r2-40'].includes(stepping), 'Choose --stepping legacy, r2-20 or r2-40');
@@ -1143,6 +1146,9 @@ app.on('browser-window-created', (_, win) => {
         const pad = await point('document.querySelector(\'[aria-label="Manipulation pad"]\')');
         await send('dispatchMouseEvent', {type: 'mouseMoved', x: pad.x, y: pad.y});
         const loops0 = report.loops.length, schedule = scenarioLib.gestureSchedule(ms, {act, seed});
+        const profiling = cpuProfile && name === profileGesture;
+        // The renderer CPU profile of one gesture; its clock is aligned to performance.now() at the start.
+        if (profiling) { await startCpuProfile(); sc.profile = {gesture: name, startedRenderer: await rendererNow()}; }
         const row = {name, slot, act, irrigate, scheduled: schedule.length, start: await rendererNow(), segment: sc.current};
         const down = new Set();
         try {
@@ -1157,6 +1163,7 @@ app.on('browser-window-created', (_, win) => {
         }
         await wait(async () => await js(`(${section})?.dataset.steerRunning==='off'`), name + ' loops ended', 30000).catch(() => { row.loopStillRunning = true; });
         row.end = await rendererNow();
+        if (profiling) Object.assign(sc.profile, {stoppedRenderer: row.end, file: await saveCpuProfile('scenario-' + name)});
         row.loops = report.loops.slice(loops0).map(l => l.requestId);
         const id = report.loops.at(-1)?.stateId;
         if (report.loops.length > loops0 && id) row.finalStateShown = await ready(id, 15000).then(() => true, () => false);
@@ -1229,7 +1236,18 @@ app.on('browser-window-created', (_, win) => {
         counters.push({at, ...row, loops: loops.length, quanta: loops.reduce((a, l) => a + (l.quanta?.length ?? 0), 0), commits: commitMark()});
       };
       await sampleCounters();
-      const memoryTimer = setInterval(() => { memory.push(liveRender.sampleMemory(app, sidecar.pids())); void sampleCounters(); }, 1000);
+      // Physical footprint of the sidecar (what macOS charges the process: dirty plus compressed pages), beside its RSS.
+      const sampleFootprint = () => Promise.all(sidecar.pids().map(pid => new Promise(resolve =>
+        execFile('/usr/bin/footprint', ['-p', String(pid), '-f', 'bytes'], {timeout: 5000}, (error, stdout) =>
+          resolve(error ? null : Number(/Footprint:\s*(\d+)\s*B/.exec(stdout)?.[1] ?? NaN)))))).then(rows => {
+        const valid = rows.filter(Number.isFinite);
+        if (valid.length) memory.push({at: wall(), sidecarFootprint: Math.round(valid.reduce((a, b) => a + b, 0) / 1048576 * 100) / 100});
+      });
+      let footprintBusy = false;
+      const memoryTimer = setInterval(() => {
+        memory.push(liveRender.sampleMemory(app, sidecar.pids())); void sampleCounters();
+        if (!footprintBusy) { footprintBusy = true; void sampleFootprint().finally(() => { footprintBusy = false; }); }
+      }, 1000);
       const sessionStart = await rendererNow();
       const clockStart = (await targetsNow())?.elapsedSeconds ?? null;
       let seed = trialSeed, idleProbe = null;
@@ -1245,8 +1263,13 @@ app.on('browser-window-created', (_, win) => {
       };
       const instrumentFor = (targets, ids, effects) => targets?.instruments?.find(t => ids.includes(t.id))?.id
         ?? targets?.instruments?.find(t => effects.includes(t.effect))?.id ?? null;
+      // The source scene's asynchronous display work (material band and field-wall worker requests and their
+      // outcome, band-wall poses), drained from each frame record; renderer performance.now() times.
+      await js(`(()=>{const log=window.__rlSourceAsync=[];document.addEventListener('anatomy-frame',e=>{const a=e.detail?.sourceAsync;
+        if(a)for(const x of a)log.push({...x,frameSerial:e.detail.serial,frameAt:e.detail.at});},true);return true;})()`);
       try {
-        for (const segment of scenarioLib.scenarioPlan(scenarioSeconds)) {
+        const plan = scenarioLib.scenarioPlan(scenarioSeconds);
+        for (const segment of planUntil ? plan.slice(0, plan.findIndex(r => r.name === planUntil) + 1 || plan.length) : plan) {
           inTime();
           sc.current = segment.name;
           const slot = segment.hand === 'cutter' ? derived.cutter : segment.hand === 'helper' ? derived.helper : null;
@@ -1402,6 +1425,7 @@ app.on('browser-window-created', (_, win) => {
         sc.window = {start: sessionStart, end: sessionEnd, wallSeconds: (sessionEnd - sessionStart) / 1000};
         const clockEnd = (await targetsNow())?.elapsedSeconds ?? null;
         sc.counters = counters;
+        sc.sourceAsync = await js('window.__rlSourceAsync ?? []');
         sc.metrics = scenarioLib.sessionMetrics({trace, loops, toRenderer, memory, commits, solver: sc.solver, refusals, captures: sc.captures, counters,
           clock: clockStart !== null && clockEnd !== null ? {startS: clockStart, endS: clockEnd, idleProbe} : null,
           gestures: sc.gestures.filter(g => g.start !== undefined), start: sessionStart, end: sessionEnd});
