@@ -160,12 +160,30 @@ function summarize(dir) {
   if(run.episode){
     const {episode:e}=run,end=e.ends?.at(-1)?.summary,m=e.measured?.meter,trace=e.measured?.harness;
     const timing = values => ({...stat(values),max:rank(values,1)});
+    const active = (e.memory??[]).filter(row=>row.fields?.buffers>0);
+    const mean = (rows, read) => {
+      const values = rows.map(read).filter(Number.isFinite);
+      return values.length?values.reduce((total,value)=>total+value,0)/values.length:null;
+    };
+    const growth = read => {
+      const first=mean(active.slice(0,2),read),last=mean(active.slice(-2),read);
+      return {first,last,growth:first===null||last===null?null:last-first};
+    };
     const stages = new Map();
-    for(const row of e.measured?.fieldStages??[]){
+    const fieldStages = e.measured?.fieldStages??[];
+    const firstInstallMs = [];
+    let unpairedFlushes = 0;
+    for(const row of fieldStages){
       const key = [row.family,row.stage].filter(value=>value!==undefined).join(' / ');
       const samples = stages.get(key)??[];
       samples.push(row.ms);
       stages.set(key,samples);
+      if(row.stage!=='field-flush')continue;
+      const install = fieldStages.find(candidate=>candidate.stage==='viewer-install'&&
+        candidate.episodeId===row.episodeId&&candidate.revision===row.revision&&candidate.at>=row.at);
+      if(!install)unpairedFlushes++;
+      // A synchronous install would already be included in the flush interval.
+      else firstInstallMs.push(row.ms+Math.max(0,install.at+install.ms-Math.max(install.at,row.at+row.ms)));
     }
     return {kind:'episode',dir,viewport:run.viewport,passed:!!run.passed,checks:run.manipulationChecks??null,
       error:run.error??e.error??end?.failure?.message??null,recording:e.recording?{seconds:e.recording.seconds,frames:e.recording.frames,
@@ -176,11 +194,17 @@ function summarize(dir) {
       matched:m?.measured??null,inputs:m?.inputs??null,gestureCoverage:e.coverage??null,
       unmatched:m?.unmatched??[],staleGeometry:m?.staleGeometry??null,
       inputAccounting:e.inputAccounting?{counts:e.inputAccounting.counts,commandCounts:e.inputAccounting.commandCounts,
-        unexplained:e.inputAccounting.unexplained}:null,
+        unexplained:e.inputAccounting.unexplained,
+        unexplainedCommands:e.inputAccounting.commands?.filter(command=>command.classification==='unexplained')??[]}:null,
       fromStart:trace?Object.fromEntries(Object.entries(trace.stale).map(([name,row])=>[name,{seconds:(row.last-row.from)/1000,frames:row.frames}])):null,
       fieldApplyMs:e.measured?.fieldApplyMs?timing(e.measured.fieldApplyMs):null,
       fieldStages:Object.fromEntries([...stages].map(([key,values])=>[key,timing(values)])),
+      fieldFlushAndFirstViewerInstallMs:{...timing(firstInstallMs),unpairedFlushes},
       longTasks:trace?.longTasks?timing(trace.longTasks.map(t=>t.ms)):null,memoryGrowth:e.memoryGrowth??null,
+      activeMemory:active.length>=4?{samples:active.length,rendererMiB:growth(row=>row.renderer),
+        v8HeapMiB:growth(row=>row.v8?.usedSize/2**20),v8BackingMiB:growth(row=>row.v8?.backingStorageSize/2**20),
+        retainedFieldPeakMiB:Math.max(...active.map(row=>Object.values(row.fields.bytes).reduce((sum,value)=>sum+value,0)))/2**20,
+        firstGpuResources:active[0].resources?.gpu??null,lastGpuResources:active.at(-1).resources?.gpu??null}:null,
       wall:trace?.wall??null,
       source:run.source,sourceSha256:run.sourceSha256,endpoint:end?.stateId??null};
   }

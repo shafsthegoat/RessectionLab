@@ -2388,6 +2388,8 @@ export class VolumeRenderer {
       this.requestRender();return;
     }
     const incomingView=interaction?.preview??interaction?.view;
+    const fieldDisplay=incomingView?.episodeDisplay;
+    const fieldScope=fieldDisplay&&{episodeId:fieldDisplay.episodeId,revision:fieldDisplay.revision};
     const appearanceChanged=this.surgicalEffectsView!==incomingView||this.surgicalEffectsOutcome!==interaction?.outcome||this.surgicalEffectsPreview!==!!interaction?.preview;
     const incomingFlow=interaction?.preview?undefined:interaction?.flowDisplay;
     if(incomingFlow&&(!incomingView||incomingFlow.stateId!==incomingView.stateId||incomingFlow.sceneId!==incomingView.scene.sceneId||incomingFlow.actionIndex!==interaction?.recordedFrame?.position||incomingFlow.frameIndex!==interaction?.recordedFrame?.frameIndex))throw Error('Recorded field transfer glyphs differ from the demanded frame.');
@@ -2398,20 +2400,29 @@ export class VolumeRenderer {
     if(this.surgicalEffectsView!==incomingView)this.updateCorticalSignalAppearance();
     const motionStarted=performance.now(),motionApplied=this.updateAcceptedSurfaces(incomingView??undefined),motionMs=performance.now()-motionStarted;
     const prepared=sourceMotion&&sourceMotion.scene===this.sourceScene&&sourceMotion.ordinary===this.ordinaryOpaqueMicroscope()?sourceMotion:undefined;
+    const scenarioStarted=performance.now();
     this.updateScenarios(incomingView??undefined,prepared?.shift);
     this.updatePlanarPartition(incomingView);
+    if(fieldScope)measureEpisodeField('scenario-and-partition',scenarioStarted,fieldScope);
     if(!this.replayActive){
       const prior=this.scanRemovalView;
       const sameRemoval=!!incomingView?.episodeDisplay&&prior?.episodeDisplay?.episodeId===incomingView.episodeDisplay.episodeId&&
         this.scanRemovalVolume===this.volume&&prior.scene===incomingView.scene&&prior.operativeExposureV1===incomingView.operativeExposureV1&&
         prior.removed===incomingView.removed;
-      if(!sameRemoval)this.scanVolume?.setRemoval?.(incomingView?displayRemovalCells(incomingView):null);
+      if(!sameRemoval){
+        const scanStarted=performance.now();
+        this.scanVolume?.setRemoval?.(incomingView?displayRemovalCells(incomingView):null);
+        if(fieldScope)measureEpisodeField('scan-removal',scanStarted,{...fieldScope,family:'removed'});
+      }
       this.scanRemovalView=incomingView??undefined;this.scanRemovalVolume=this.volume;
     }else this.scanRemovalView=undefined;
     const exposureOwner=incomingView?.operativeExposureV1&&modeledAnatomy(this.volume)?.surfaceReference?.owner;
     if(incomingView&&exposureOwner){
       if(!this.exposure){this.exposure=new OperativeExposureScene();this.exposure.setSmooth(this.surfaceSmoothing!==false);this.scene.add(this.exposure.group);}
+      const exposureStarted=performance.now();
       this.exposure.update(incomingView,this.volume,exposureOwner);
+      if(fieldScope)measureEpisodeField('native-exposure-geometry',exposureStarted,{...fieldScope,family:'operativeExposureV1'});
+      const appearanceStarted=performance.now();
       for(const [name,mesh] of this.surfaces??[])this.exposure.bindNativeSkinDomain(mesh,name,this.volume.compartments.find(l=>l.name===name)?.displayKind);
       this.exposure.appearance(this.volume,this.workspaceSettings,name=>this.surfaceVisible(name));
       if(this.panes?.anatomy)this.panes.anatomy.dataset.exposureGeometry=JSON.stringify({
@@ -2420,6 +2431,7 @@ export class VolumeRenderer {
         surfaces:this.exposure.picks.map(m=>({name:m.name,vertices:m.geometry.attributes.position.count})),
         objects:incomingView.operativeExposureV1!.objects.filter(o=>o.status!=='retrieved').map(o=>o.id),
         edges:Object.fromEntries(Object.entries(incomingView.operativeExposureV1!.bodies).map(([k,b])=>[k,b.cutCount]))});
+      if(fieldScope)measureEpisodeField('native-exposure-appearance',appearanceStarted,{...fieldScope,family:'operativeExposureV1'});
     }else if(this.exposure){
       this.exposure.clear();this.exposure.group.removeFromParent();this.exposure=undefined;
       if(this.panes?.anatomy)delete this.panes.anatomy.dataset.exposureGeometry;

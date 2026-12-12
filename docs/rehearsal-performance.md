@@ -4016,6 +4016,11 @@ installation, cut transport, wall and patch posing, vessels, source-scene traver
 least 0.1 ms to submit. Each Chromium long task
 records overlapping stage intervals, material-band worker completions and CPU render intervals. Memory samples
 include the named FIELD bases and their retained typed buffers as well as the viewer's resource counts.
+The summary includes an active-only memory comparison beginning with the first sampled FIELD buffers and
+retains the whole-session comparison for earlier receipts. The V8 heap and backing-storage samples describe
+the inspected renderer and can vary with collection timing. The summary also combines the flush and first
+viewer installation for the same revision, counting overlapping time once and reporting any missing pair.
+Later worker installations have their own timings.
 See the [viewer contract](../desktop/src/viewer/README.md#material-band-under-pia-clipped-v3-the-lamp-shadow-and-wall-normals-december-11).
 
 The receipt classifies every hand command and keeps the commands behind each timed input. An applied command has
@@ -4031,6 +4036,48 @@ omit the instruments and count as unsettled. The wall age in a fence uses its sa
 newest drawn POSE. A decoded geometry demand reaches the viewer before acknowledgement, including when the
 view is queued for admission. The source and exposure scenes reuse immutable episode fields when their
 geometry dependencies have identical references.
+
+In paired recording-off captures of the late CTRL_1277 rehearsal, the old pial overlay rebuilt roughly 243,000
+rows as base64 in 107.8 ms median at 1440 × 900 and 105.4 ms at 1050 × 720. Binary row decode and merge
+each took at most 1 ms for that field. Shared-pia installation reached 93.4 ms at both sizes.
+Main-thread wall posing took 13.5 and 12.8 ms median. Cut transport decoding took at most 0.1 ms and
+source appearance and traversal took at most 1.7 ms. The frozen registered opening and a later
+voxel-rendered cut both gave exact pixel matches across the tested renderers. The generated field sequence
+compares the material wall, pial patch, cavity texture and prepared transport with fresh builds.
+The compact stage probe (`a4/stage-probe/`) identified native exposure geometry as the largest part
+of three slow removal installs, taking 17.9–29.2 ms. Scan removal took 1.9–2.6 ms, exposure-and-bone
+in the source scene took 2.9–3.4 ms and the cavity update took 2.1–3.1 ms on those installs.
+A trial that reused exposure geometry when changed removals were outside its support still saw native
+exposure work of 28.8–30.8 ms, and its joined FIELD p95 rose at both sizes. The trial was dropped.
+
+The paired runs requested 60 seconds at each size, used the same saved CTRL_1277 package and Python export,
+and ran with recording disabled. Their receipts are under `qc/patient-to-surgery-20261212/a4/` on the
+owner's drive, in `before/` and `after-isolated/`.
+
+| Viewport | Fenced FPS | Binary FIELD p50 / p95 / max (ms) | Chromium long tasks | Matched input response p50 / p95 (ms) |
+| --- | ---: | --- | ---: | --- |
+| 1440 × 900 | 30.9 → 32.1 | 1.3 / 113.5 / 120.5 → 0.6 / 2.0 / 2.1 | 27 → 0 | 113.9 / 251.4 → 112.4 / 207.6 |
+| 1050 × 720 | 34.5 → 35.7 | 1.1 / 112.0 / 134.9 → 0.8 / 2.1 / 2.3 | 22 → 0 | 107.8 / 218.7 → 105.5 / 189.4 |
+
+The after runs measured FIELD flush p95 of 7.8 and 6.2 ms and viewer installation p95 of 5.9 and 6.5 ms.
+Joining each FIELD flush with the first viewer installation of its revision gives p50/p95/max of
+9.2/32.8/43.8 ms and 8.8/36.7/49.9 ms. Whole-cell removal revisions account for much of the tail.
+The 8 ms budget for the complete FIELD application remains open.
+There were zero stale fenced frames at either size and 154 and 191 unsettled frames. The after runs matched
+88 and 87 of 181 timed inputs. The compact run recorded a completed deactivation without its required
+visible fence. The wall publication reached ages of 1,480 and 1,499 POSE ticks, measured separately from
+stale acknowledged geometry. The 100 ms input response gate remains open. Whole-session renderer RSS changed by +185 and
+−82 MiB on the after runs. With FIELD buffers resident it changed by −108 and −280 MiB. Peaks for retained
+typed FIELD buffers were 10.0 and 8.8 MiB and the texture count held at 41 at both sizes.
+
+The follow-up 180-second request at 1050 × 720 (`a4/memory180/`) ran for 195.4 seconds and measured 29.2 fenced FPS, one
+Chromium long task of 52 ms, zero stale fenced frames and 195 unsettled frames. It completed the scripted
+session with gaps in the physical coverage checks. Its renderer RSS grew by 41 MiB over the full run
+(+374 MiB in the earlier 180-second receipt at `36111c93`). Once FIELD buffers were resident, RSS fell
+310 MiB, V8 backing storage fell 73 MiB and sampled V8 used heap grew 71 MiB. FIELD bases peaked at
+12.5 MiB, and sampled GPU resources went from 414 to 393 geometries with 41 textures throughout the
+first and last samples. The long task included 47.5 ms of viewer installation on a removal revision.
+This run leaves the sustained 30 FPS and 50 ms long-task gates open.
 
 On December 12 the hidden app passed the full CTRL_1277 control sequence at both window sizes. At 1440 × 900 the
 71.04 s recording measured 23.77 ticks/s and 51.15 fenced frames/s, with matched response 116.9 ms p50 and

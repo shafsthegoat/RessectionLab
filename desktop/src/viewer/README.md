@@ -927,9 +927,10 @@ revision and pending flag accompany the fenced frame.
 
 The persistent episode carries the pial stream's typed rows through to the viewer. Stable range edits write
 into the resident positions for the exact drawn base. First views, skipped bases, and appended vertices merge
-the typed rows with the authenticated opening packet. For large pial updates the source-motion worker prepares
-positions, pristine-index normals and bounds and transfers the result for installation. The same worker module
-poses large material walls from the captured band, cut transport and the pial triangles at the weld. Each
+the typed rows with the authenticated opening packet. For pial packets with at least 4,096 rows, the source-motion
+worker prepares positions, pristine-index normals and bounds when a full projection is needed or a range edit
+changes more than 1,024 rows. It transfers the result for installation. The same worker module poses material walls
+with at least 4,096 vertices from the captured band, cut transport and the pial triangles at the weld. Each
 scene retains one active job per surface and switches to the newest requested state after that job completes.
 A settled frame uses the same positions and pristine
 triangle normals as a rebuild. A frame waiting for received geometry to install omits the tools and is
