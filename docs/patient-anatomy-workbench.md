@@ -46,6 +46,9 @@ The desktop bridge also supports [preparing a rehearsal from a native study](des
 Preparation leaves the source layers and saved views in place. It uses the
 selected lesion and registered head and angiography estimates, with stage
 outcomes recorded alongside the anatomy preparation checkpoints.
+In **Plan**, choose a rehearsal corridor on the patient's reconstruction or
+prepare both options. The route and window overlay follows the study's
+registered physical coordinates.
 
 ### Direct MRI tissue estimates with SIAM v2
 

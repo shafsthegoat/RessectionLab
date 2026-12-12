@@ -360,6 +360,12 @@ When several lesions are available, select the intended lesion. Without a
 full-head reconstruction that includes scalp and skull, preparation stops.
 A defaced scan can still be inspected in Anatomy.
 
+In **Plan**, choose a rehearsal corridor. The 3D reconstruction shows its
+entry, working axis and planned bone window. Compare depth to the lesion
+centre, straight reach through the assumed dural window, proximity to the
+nearest modeled vessel voxel and both window sizes. Choose **Prepare for
+rehearsal** for the selection or **Prepare both** to retain both starts.
+
 The operation prepares registered anatomy, checks an assumed exposure,
 builds the working surfaces, fits vessel boundaries, connects the cortical
 surface, then positions the instruments. It records the result and elapsed

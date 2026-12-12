@@ -269,8 +269,8 @@ function bindOperations() {
     return result;
   });
   handle('anatomyPrepare', args=>{
-    args=plainArgs(args,['collectionId','snapshotId','action','planId','retryFailed','tumorIndication','fullHeadConfirmed','includeDuralProxy','targetLayerId','requestId']);
-    return engine.request('anatomyPrepare',args,['run','rehearsalRun'].includes(args.action)?3600000:300000);
+    args=plainArgs(args,['collectionId','snapshotId','action','planId','retryFailed','tumorIndication','fullHeadConfirmed','includeDuralProxy','targetLayerId','corridorId','requestId']);
+    return engine.request('anatomyPrepare',args,['run','rehearsalRun','rehearsalExplore'].includes(args.action)?3600000:300000);
   });
   handle('anatomyImport', async args => {
     args=plainArgs(args,['collectionId','snapshotId','kind','modality','timepoint','patientId','seriesId','label','roleMap','sequenceBySeries']);

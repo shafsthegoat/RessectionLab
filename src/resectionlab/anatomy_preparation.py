@@ -437,7 +437,7 @@ REHEARSAL_STAGES = (
 )
 
 
-def _rehearsal_stage(name, output, paths, collection, inputs, check, log):
+def _rehearsal_stage(name, output, paths, collection, inputs, check, log, candidate=None):
     from argparse import Namespace
     # These are the same chain entry points used by the command-line reproductions.
     from scripts import (build_operative_source_surfaces as surfaces, plan_opening_by_rule as opening,
@@ -452,7 +452,7 @@ def _rehearsal_stage(name, output, paths, collection, inputs, check, log):
             margin_mm=5., radius_range=(18., 30.), separation_deg=0., first=None,
             tilts=(3., 6., 9.), bearings=8, radius_step=2., corridors=1,
             budget_seconds=900., prepared_exposure=True, dural_margin_mm=7., candidate_rule=None,
-        ), check=check, log=lambda message: log(), compact=True)
+        ), check=check, log=lambda message: log(), compact=candidate is None, candidate=candidate)
     elif name == "surfaces":
         def surface_progress(_message):
             check()
@@ -477,7 +477,8 @@ def _rehearsal_stage(name, output, paths, collection, inputs, check, log):
                                 landmarks, stepping_revision=3, check=check)
 
 
-def prepare_for_rehearsal(collection, *, target_layer_id=None, run=False, check=None, progress=None):
+def prepare_for_rehearsal(collection, *, target_layer_id=None, run=False, explore=False, corridor_id=None,
+                          check=None, progress=None):
     """Resume the operative derivative without changing the patient's native study."""
     from contextlib import nullcontext
     import shutil
@@ -487,7 +488,7 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, run=False, check=
     check = check or (lambda: None)
     progress = progress or (lambda *args: None)
     started = time.monotonic()
-    with _exclusive(collection) if run else nullcontext():
+    with _exclusive(collection) if run or explore else nullcontext():
         check()
         current = PatientImagingCollection(collection.root)
         if current.identity() != collection.identity():
@@ -503,30 +504,49 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, run=False, check=
                             "lesion": selected[0][0]["id"], "vessels": selected[1][0]["id"]})
         root = collection.path(f"rehearsal-cache/{input_key}")
         receipts = _receipts(collection)
-        paths = {name: collection.path(f"rehearsal-cache/{input_key}/{name}") for name, _, _ in REHEARSAL_STAGES}
+        proposal = root / "corridors.json"
+        record = json.loads(proposal.read_text()) if proposal.is_file() else None
+        corridors = record["corridors"] if record else []
+        corridor = next((row for row in corridors if row["id"] == corridor_id), None)
+        if corridor_id is not None and not corridor:
+            return {"status": "blocked", "reason": "Review the available rehearsal corridors again.", "outcomes": []}
+        candidate = {"hostCaseHash": record["hostCaseHash"], "chosen": corridor["candidate"]} if corridor else None
+        alternative = corridor_id == "b"
+        paths = {name: collection.path(f"rehearsal-cache/{input_key}/"
+                                      f"{'corridor-b/' if alternative and name != 'host' else ''}{name}")
+                 for name, _, _ in REHEARSAL_STAGES}
+        def stage_key(name):
+            return f"rehearsal:{input_key}:{'b:' if alternative and name != 'host' else ''}{name}"
+
         outcomes = []
         ready = True
         rebuild = False
-        for index, (name, label, artifacts) in enumerate(REHEARSAL_STAGES):
+        stages = REHEARSAL_STAGES[:1] if explore else REHEARSAL_STAGES
+        for index, (name, label, artifacts) in enumerate(stages):
             check()
-            stage_id = f"rehearsal:{input_key}:{name}"
+            stage_id = stage_key(name)
             output = paths[name]
             previous = receipts.get(stage_id, {})
             expected = {item["id"]: item["sha256"] for item in previous.get("outputs", [])}
             cached = (ready and not rebuild and previous.get("status") == "cached" and expected.keys() == set(artifacts)
                       and all((output / file).is_file() and not (output / file).is_symlink() for file in artifacts))
-            if cached and run:
+            if cached and (run or explore):
                 cached = all(file_hash(output / file, check=check) == expected[file] for file in artifacts)
             stage_started = time.monotonic()
             status, reason = ("cached", "Prepared output retained") if cached else ("ready", "")
             if not ready:
                 status, reason = "blocked", "Requires the previous preparation stage"
-            elif run and not cached:
+            elif (run or explore) and not cached:
                 # Clear downstream receipts before publishing new upstream files.
                 # A subsequent resume must never accept an older derivative.
                 if not rebuild:
                     for downstream, _, _ in REHEARSAL_STAGES[index + 1:]:
-                        receipts.pop(f"rehearsal:{input_key}:{downstream}", None)
+                        receipts.pop(stage_key(downstream), None)
+                        if name == "host":
+                            for variant in ("", "b:"):
+                                receipts.pop(f"rehearsal:{input_key}:{variant}{downstream}", None)
+                    if name == "host":
+                        proposal.unlink(missing_ok=True)
                     _checkpoint(collection, receipts)
                     rebuild = True
                 if output.exists():
@@ -544,7 +564,7 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, run=False, check=
 
                 notify()
                 try:
-                    _rehearsal_stage(name, output, paths, collection, inputs, check, notify)
+                    _rehearsal_stage(name, output, paths, collection, inputs, check, notify, candidate)
                     check()
                     if PatientImagingCollection(collection.root).identity() != current.identity():
                         raise ValueError("Patient changed during preparation")
@@ -576,8 +596,28 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, run=False, check=
             outcomes.append({"id": name, "label": label, "status": status, "reason": reason,
                              "elapsedSeconds": receipts.get(stage_id, {}).get("elapsedSeconds", 0.)})
             ready = status in {"complete", "cached"}
-            if run and ready:
+            if (run or explore) and ready:
                 progress((index + 1) / len(REHEARSAL_STAGES), f"{label} · {reason}")
+        if explore and ready and (record is None or rebuild):
+            from scripts.plan_opening_by_rule import explore_openings
+            progress(.75, "Find distinct rehearsal corridors")
+            record = explore_openings(paths["host"] / "host.ressectionlab", check=check)
+            corridors = record["corridors"]
+            with tempfile.NamedTemporaryFile(dir=root, mode="w", delete=False) as out:
+                temporary = Path(out.name)
+                try:
+                    json.dump(record, out, allow_nan=False)
+                    out.flush()
+                    os.replace(temporary, proposal)
+                finally:
+                    temporary.unlink(missing_ok=True)
+        if explore:
+            return {"status": "available" if ready else "failed", "outcomes": outcomes,
+                    "corridors": [{k: v for k, v in row.items() if k != "candidate"} for row in corridors],
+                    "preparedCorridorIds": [row["id"] for row in corridors if (
+                        receipts.get(f"rehearsal:{input_key}:{'b:' if row['id'] == 'b' else ''}start", {}).get("status") == "cached"
+                        and (root / ("corridor-b/start" if row["id"] == "b" else "start") / "cusa-standoff.ressectionlab").is_file()
+                    )], "wallSeconds": time.monotonic() - started}
         result = {"status": "prepared" if ready else "failed" if run else "available",
                   "outcomes": outcomes, "wallSeconds": time.monotonic() - started}
         if ready:

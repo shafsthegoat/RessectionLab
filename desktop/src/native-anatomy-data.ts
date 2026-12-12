@@ -105,6 +105,12 @@ export type IntakeItem={selectionId:string;kind:IntakeKind;modality?:string;seri
 export type PreparationStage={id:string;label:string;status:string;reason?:string;seriesId?:string;retryable?:boolean;device?:string};
 export type PreparationPlan={id:string;stages:PreparationStage[]};
 export type PreparationResponse={document:Document;plan:PreparationPlan;outcomes?:PreparationStage[]};
+export type RehearsalCorridorId='a'|'b';
+export type RehearsalCorridor={id:RehearsalCorridorId;entry:Point3;target:Point3;inward:Point3;depthMm:number;
+  boneDiameterMm:number;duralDiameterMm:number;straightReachPercent:number;nearestVesselMm:number|null;
+  lesionEvidence:'supplied annotation'|'model estimate'};
+export type RehearsalPreparation={status:'available'|'prepared'|'blocked'|'failed';reason?:string;
+  corridors?:RehearsalCorridor[];preparedCorridorIds?:RehearsalCorridorId[];outcomes:PreparationStage[]};
 export interface NativeAnatomyApi {
   openWorkspace?():Promise<Binding|CasePayload|null>;
   startupWorkspace?():Promise<Binding|CasePayload|null>;
@@ -132,6 +138,7 @@ export interface NativeAnatomyApi {
   anatomyImport(args:Args):Promise<{document:Document}|null>;
   anatomyPickIntake(args:Args):Promise<{items:IntakeSelection[]}|null>;
   anatomyImportBatch(args:Args&{confirmedAssociation:true;sourcePatientId?:string}):Promise<{document:Document}>;
+  anatomyPrepare(args:Args&{action:'rehearsalStatus'|'rehearsalExplore'|'rehearsalRun'}):Promise<RehearsalPreparation>;
   anatomyPrepare(args:Args):Promise<PreparationResponse>;
   anatomyExport(args:Args):Promise<unknown>;
   anatomySample(args:Args):Promise<unknown>;

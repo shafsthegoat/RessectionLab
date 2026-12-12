@@ -174,6 +174,59 @@ def compact_opening(case, roles, nominal, *, radius_range, radius_step):
             'boneRadiusMm': min(high, max(low, radius))}
 
 
+def explore_openings(host_path, *, check=lambda: None):
+    """Summarize two separated projections before validating a physical opening."""
+    from resectionlab.imaging import load_case
+    from resectionlab.surgical_host_rehearsal import host_roles, plan_entry
+
+    host = load_case(host_path)
+    roles, _, provenance = host_roles(host)
+    points = lesion_cells(host, roles)
+    target = points.mean(axis=0)
+    affine = ras_affine(host)
+    vessel = roles.get('angiography_vessel')
+    vessel_points = np.argwhere(vessel) @ affine[:3, :3].T + affine[:3, 3] if vessel is not None else np.empty((0, 3))
+    corridors = []
+    first = None
+    for ident in ('a', 'b'):
+        check()
+        axes = corridor_axes(host, roles, first, 30. if first is not None else 0.)
+        for nominal in axes:
+            check()
+            try:
+                candidate = compact_opening(host, roles, nominal, radius_range=(18., 30.), radius_step=2.)
+                outward = np.asarray(candidate['outwardRasUnit'])
+                if first is not None and outward @ first > math.cos(math.radians(30.)):
+                    continue
+                entry = plan_entry(host, roles, outward=outward)
+            except ValueError:
+                continue
+            bone_radius = candidate['boneRadiusMm']
+            dura_radius = bone_radius - 7.
+            start = np.asarray(entry['entryRasMm'])
+            depth = entry['depthMm']
+            across = points - target
+            radial = np.linalg.norm(across - np.outer(across @ outward, outward), axis=1)
+            reached = (radial <= dura_radius - 1.) & ((points - start) @ outward <= 0.)
+            offset = vessel_points - start
+            axis_depth = np.clip(offset @ -outward, 0., depth)
+            distances = np.linalg.norm(offset + np.outer(axis_depth, outward), axis=1)
+            corridors.append({
+                'id': ident, 'entry': entry['entryRasMm'], 'target': entry['targetRasMm'], 'inward': (-outward).tolist(),
+                'depthMm': depth, 'boneDiameterMm': 2. * bone_radius, 'duralDiameterMm': 2. * dura_radius,
+                'straightReachPercent': 100. * np.count_nonzero(reached) / len(points),
+                'nearestVesselMm': float(distances.min()) if distances.size else None,
+                'lesionEvidence': 'supplied annotation' if provenance.get('tumour_rim') == 'observed' else 'model estimate',
+                'candidate': candidate,
+            })
+            if first is None:
+                first = outward
+            break
+        else:
+            break
+    return {'hostCaseHash': host.semantic_hash, 'corridors': corridors}
+
+
 def pilot_bearings(case, roles, axis, radius):
     """Rank represented skull columns by thickness and local tilt at the burr footprint."""
     from resectionlab.surgical_host_rehearsal import PILOT_OFFSET_MM, plan_entry, working_frame

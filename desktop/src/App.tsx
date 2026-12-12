@@ -1,5 +1,6 @@
 import {RecordedStrategyComparison} from './RecordedStrategyComparison';
 import {NativeApproachPanel} from './NativeApproachPanel';
+import {NativeRehearsalPlan,useNativeRehearsalPlan} from './NativeRehearsalPlan';
 import {NativeVesselFieldDialog, NativeWallSourceDialog} from './NativeWallSourceDialog';
 import {useSurgical} from "./use-surgical";
 import {caseImageEvidence,caseLayerEvidence,conditionalRehearsalNotice} from './data-case-evidence';
@@ -582,6 +583,7 @@ export default function App() {
   const [overlayOpacity, setOverlayOpacity] = useState(0.32);
   const [primaryViewer, setPrimaryViewer] = useState<ViewerWorkspaceSettings>({});
   const [workbenchTab,setWorkbenchTab] = useState<"cases"|"data"|"anatomy"|"rehearsal"|"research">("anatomy");
+  const rehearsalPlan=useNativeRehearsalPlan(study,workbenchTab==='research');
   const [operativeKey,setOperativeKey]=useState<string|null>(null);
   const [planningEditsPending,setPlanningEditsPending]=useState(false);
   const [recordingSelection,setRecordingSelection]=useState<string|null>(null);
@@ -611,8 +613,8 @@ export default function App() {
     operativeRouteIssue(nativeRoute,native.planning.activeTargetLayerId,native.binding.document.snapshot_id));
   const showOperative=workbenchTab==='rehearsal' && !!routeKey && operativeKey===routeKey && !operativeIssue && !native.draft && !native.scanPreview;
   const linkedOperative=showOperative&&native.patientFrameReady&&!!native.volume&&!native.original;
-  const nativeRoutes=linkedOperative&&native.state.cranialView==='inspection'
-    ?native.planning.routes.filter(route=>route.selected):native.displayRoutes;
+  const nativeRoutes=workbenchTab==='research'&&rehearsalPlan.routes.length?rehearsalPlan.routes:
+    linkedOperative&&native.state.cranialView==='inspection'?native.planning.routes.filter(route=>route.selected):native.displayRoutes;
   function openOperative(){
     if(!routeKey||operativeIssue||native.draft||native.scanPreview||planningEditsPending)return;
     setRecordingSelection(null);setOperativeKey(routeKey);setWorkbenchTab('rehearsal');setCasePanel(true);
@@ -1816,7 +1818,8 @@ export default function App() {
             </>:<RehearsalPanel controller={rehearsal} unavailableReason={rehearsalUnavailable}/>}
           </>}
         </>:native.binding?<>
-          {workbenchTab==='research'?<NativeApproachPanel workspace={native} onPreview={openOperative} onEditStateChange={setPlanningEditsPending}/>:<NativeSidebar workspace={native} tab={workbenchTab==='data'?'data':'anatomy'}
+          {workbenchTab==='research'?<><NativeRehearsalPlan plan={rehearsalPlan}/>
+            <NativeApproachPanel workspace={native} onPreview={openOperative} onEditStateChange={setPlanningEditsPending}/></>:<NativeSidebar workspace={native} tab={workbenchTab==='data'?'data':'anatomy'}
             onOpenAnatomy={()=>setWorkbenchTab('anatomy')} onOpenPlan={()=>setWorkbenchTab('research')} onOpenScans={()=>setWorkbenchTab('data')}
             onInspectVessel={setVesselField}/>}
         </>:<>

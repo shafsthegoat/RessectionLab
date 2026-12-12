@@ -33,13 +33,23 @@ const {setFieldView,verifyOperativeCorridor}=require('./verify-operative-corrido
 const {inputScript} = require('./verify-eden-planning-helpers.cjs');
 const root = path.resolve(__dirname, '../..');
 const [, , manifestArg, outputArg, mode = 'preview'] = process.argv;
-assert(['preview','baseline','prepare','no-target','stale','reopen','reopen-decision','source-switch','compare-anatomy'].includes(mode),'Unknown verification mode');
+const rehearsalPlan = mode === 'rehearsal-plan';
+assert(rehearsalPlan || ['preview','baseline','prepare','no-target','stale','reopen','reopen-decision','source-switch','compare-anatomy'].includes(mode),'Unknown verification mode');
 assert(manifestArg && outputArg, 'Pass a disposable native manifest, new evidence directory, and baseline or preview');
 const manifest = fs.realpathSync(manifestArg);
 const fixtureRoot = fs.realpathSync(path.join(root, 'testcases/outputs')) + path.sep;
-assert(manifest.startsWith(fixtureRoot), 'Use a writable verification copy under testcases/outputs');
 const output = path.resolve(outputArg);
-assert(output.startsWith(fixtureRoot) && !fs.existsSync(output), 'Choose a new evidence directory under testcases/outputs');
+if(rehearsalPlan){
+  const dataRoot = execFileSync(path.join(root,'.venv/bin/python'), ['-c',
+    'from resectionlab.data_root import checked_root; import sys; print(checked_root(sys.argv[1]))',
+    path.resolve(output,'../../../../')],{cwd:root,encoding:'utf8'}).trim()+path.sep;
+  assert(manifest.startsWith(dataRoot+'prepared'+path.sep));
+  assert(output.startsWith(path.join(dataRoot,'qc/patient-to-surgery-20261212/b7')+path.sep));
+}else{
+  assert(manifest.startsWith(fixtureRoot), 'Use a writable verification copy under testcases/outputs');
+  assert(output.startsWith(fixtureRoot), 'Choose an evidence directory under testcases/outputs');
+}
+assert(!fs.existsSync(output), 'Choose a new evidence directory');
 fs.mkdirSync(output);
 const hash = data => createHash('sha256').update(data).digest('hex');
 const original = hash(fs.readFileSync(manifest));
@@ -258,6 +268,35 @@ app.on('browser-window-created', (_, win) => {
     try {
       report.rendererAsset = await js("document.querySelector('script[type=module][src]')?.src.split('/').pop()");
       await until(`document.querySelector('footer')?.textContent.includes('Add a source scan')`);
+      if(rehearsalPlan){
+        win.setContentSize(1440,900);
+        await until('innerWidth===1440&&innerHeight===900');
+        report.steps={};
+        let begin=performance.now();
+        await click('Cases');
+        await capture('cases');
+        report.steps.casesMs=performance.now()-begin;
+        begin=performance.now();
+        await click('Open a saved case…');
+        await until(`JSON.parse(document.querySelector('.rl-viewer')?.dataset.sourceDisplayIdentity || '[]')[3]===${JSON.stringify(document.snapshot_id)}`);
+        await ready();
+        report.steps.openMs=performance.now()-begin;
+        await capture('open-study');
+        begin=performance.now();
+        await click('Plan & compare');
+        if(process.argv.includes('--expect-refusal')){
+          await until("document.querySelector('[aria-label=\"Rehearsal corridors\"]')?.innerText.includes('scalp and skull')");
+        }else{
+          await until(`!!(${button('Corridor A')}) && !!(${button('Corridor B')})`);
+          await click('Corridor A');
+          await until("document.querySelector('[aria-label=\"Rehearsal corridors\"]')?.innerText.includes('Straight reach')");
+        }
+        report.steps.planMs=performance.now()-begin;
+        report.plan=await js("document.querySelector('[aria-label=\"Rehearsal corridors\"]').innerText");
+        await both('rehearsal-plan');
+        finish();
+        return;
+      }
       if(geometryReview){
         if(await js('window.devicePixelRatio')!==1){
           win.webContents.debugger.attach('1.3');

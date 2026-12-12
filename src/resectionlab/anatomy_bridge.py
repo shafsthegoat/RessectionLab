@@ -308,7 +308,7 @@ def dispatch(session, operation, args, request, progress):
             session.anatomy_collections[key] = c
             return {"document": c.document}
         from .anatomy_preparation import preparation_plan, prepare_anatomy, prepare_for_rehearsal
-        if args.get("action") in {"rehearsalStatus", "rehearsalRun"}:
+        if args.get("action") in {"rehearsalStatus", "rehearsalRun", "rehearsalExplore"}:
             target = args.get("targetLayerId")
             if target is not None and not isinstance(target, str):
                 raise ValueError("Select a lesion to prepare rehearsal")
@@ -317,6 +317,7 @@ def dispatch(session, operation, args, request, progress):
                     raise InterruptedError("Rehearsal preparation stopped. Completed stages are saved.")
 
             return prepare_for_rehearsal(c, target_layer_id=target, run=args["action"] == "rehearsalRun",
+                                         explore=args["action"] == "rehearsalExplore", corridor_id=args.get("corridorId"),
                                          check=check_rehearsal, progress=progress)
         options = dict(indication=args.get("tumorIndication"),
                        full_head_confirmed=args.get("fullHeadConfirmed") is True,

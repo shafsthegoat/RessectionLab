@@ -60,14 +60,14 @@ test('owned surgical request identifiers bind cancellation and never enter actio
   assert.deepEqual(await cancellation,{cancelled:true});assert.equal(await request,null);
 });
 
-test('preparation owns its cancellable transport identity, with short review and bounded run',async t=>{
+for(const action of ['run','rehearsalRun','rehearsalExplore'])test(`${action} owns its cancellable preparation transport identity`,async t=>{
   const engine=Object.create(Sidecar.prototype),messages=[];
   Object.assign(engine,{closed:false,pending:new Map(),child:{stdin:{write:message=>messages.push(JSON.parse(message))}}});
   t.after(()=>{for(const pending of engine.pending.values())clearTimeout(pending.timeout);});
   const requestId='prepare-6d97b9f1-fd14-4fe2-96e2-a9dc43bb8b83';
-  const request=engine.request('anatomyPrepare',{action:'run',collectionId:'patient',requestId},3600000);
-  assert.deepEqual(messages[0],{id:requestId,op:'anatomyPrepare',args:{action:'run',collectionId:'patient'},timeoutMs:3600000});
-  await assert.rejects(engine.request('anatomyPrepare',{action:'run',requestId},3600000),/Invalid prepare request/);
+  const request=engine.request('anatomyPrepare',{action,collectionId:'patient',requestId},3600000);
+  assert.deepEqual(messages[0],{id:requestId,op:'anatomyPrepare',args:{action,collectionId:'patient'},timeoutMs:3600000});
+  await assert.rejects(engine.request('anatomyPrepare',{action,requestId},3600000),/Invalid prepare request/);
   await assert.rejects(engine.request('anatomyPrepare',{action:'plan'},3600000),/Invalid operation time budget/);
   const cancel=engine.request('cancel',{requestId});
   assert.equal(messages[1].args.requestId,requestId);
