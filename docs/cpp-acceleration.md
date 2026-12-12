@@ -1407,3 +1407,17 @@ and provenance stay in the Python state. State IDs, snapshots, segmented verific
 and cache capture use the existing JSON layout. `material-field-store` selects the
 original containers as a whole. Existing package schemas and declarations apply to
 both representations.
+
+On the owned path the v3 polytope builder reads the store's signed front rows
+directly. The scene cache holds pial and vacant rows, mapped cubes, and query
+results. A write to either side of a fork advances the material stamp, so held
+results from a different state miss. The dict switch keeps the original mirror
+and reconciliation. The Python builder reads the same owned rows when selected.
+
+The sample gather reads packed masks and front distances together. Native writes
+accept the ordered mask and signed-distance spans that the existing carve and
+fragment-tagging rules produce. Allocation, clipping, ledger order and physical
+arithmetic stay in the original law. The grouped transport evaluates one owner
+lookup and one corner row per source cell for stock unsplit transport. NumPy
+retains the original affine batch and contraction order. Split, custom, incomplete
+or unqualified transports use the original point gather and are counted by reason.

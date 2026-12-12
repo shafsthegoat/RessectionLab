@@ -68,8 +68,11 @@ import tempfile
 import threading
 import time
 import warnings
+from collections import Counter
 from pathlib import Path
 from types import CodeType, SimpleNamespace
+
+import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / 'src') not in sys.path:
@@ -240,6 +243,13 @@ def stage_codes(functions):
     return {code: names.pop() for code, names in by_code.items() if len(names) == 1}
 
 
+def _native_binding(function):
+    """A pybind method's CALL reports the bound wrapper, while C_RETURN reports its builtin."""
+    if inspect.ismethod(function) and inspect.isbuiltin(function.__func__):
+        return function.__func__
+    return function
+
+
 def _native_owner(function):
     """The extension module a callable belongs to (``resectionlab._*`` only), or None."""
     module = getattr(function, '__module__', None)
@@ -249,6 +259,10 @@ def _native_owner(function):
             inspect.isfunction(function) or inspect.ismethod(function)):
         return module
     return None
+
+
+_MATERIAL_OUTPUT_STAGES = frozenset(('materialRasterSamples', 'materialRasterRas', 'materialPointTransport',
+                                     'materialGroupedTransport', 'materialPiaRows', 'materialLabelRows'))
 
 
 class NativeCoverage:
@@ -299,6 +313,7 @@ class NativeCoverage:
         self.calls = 0
         self.native_ns = 0
         self.payload = 0
+        self.array_output_bytes = {}
 
     def _row(self, name):
         row = self.by_stage.get(name)
@@ -329,6 +344,10 @@ class NativeCoverage:
             return
         name, start, child, own, subtree = self.stack.pop()
         wall = self.clock() - start
+        if name in _MATERIAL_OUTPUT_STAGES:
+            values = _value if type(_value) is tuple else (_value,)
+            size = sum(value.nbytes for value in values if type(value) is np.ndarray)
+            self.array_output_bytes[name] = self.array_output_bytes.get(name, 0) + size
         row = self._row(name)
         row[0] += 1
         row[1] += wall
@@ -343,6 +362,7 @@ class NativeCoverage:
     def _call(self, _code, _offset, function, argument):
         if threading.get_ident() != self.thread:
             return
+        function = _native_binding(function)
         owner = _native_owner(function) if self.prefix == NATIVE_PREFIX else (
             getattr(function, '__module__', None) if str(getattr(function, '__module__', '')).startswith(self.prefix)
             else None)
@@ -356,7 +376,8 @@ class NativeCoverage:
         self.pending.append([function, self.clock(), owner, size, 0, 0])
 
     def _native_end(self, _code, _offset, function, _argument):
-        if threading.get_ident() != self.thread or not self.pending or self.pending[-1][0] is not function:
+        if (threading.get_ident() != self.thread or not self.pending
+                or self.pending[-1][0] is not _native_binding(function)):
             return
         _, start, owner, size, spent, _ = self.pending.pop()
         spent += self.clock() - start
@@ -427,6 +448,7 @@ class NativeCoverage:
         layers = {'geometry (_geometry_cpp)': {'mode': 'native' if native_backend._module is not None else 'reference',
                                                'reason': native_backend._identity.get('fallbackReason')}}
         layers['material (_material_cpp)'] = surgical_material_native.status()
+        layers['material (_material_cpp)']['fieldStore'] = surgical_material_native.field_identity()
         if surgical_material_native.module() is not None:
             missing = sorted(name for name, value in surgical_material_native._kernels.items() if value is None)
             if missing:
@@ -450,6 +472,7 @@ class NativeCoverage:
         counters['material.unavailable'] = material['unavailable']
         counters.update({f'material.transport.{reason}': count
                          for reason, count in material['transportReferenceByReason'].items()})
+        counters.update({f'material.field.{reason}': count for reason, count in material['fieldFallbackByReason'].items()})
         return counters
 
     @staticmethod
@@ -867,6 +890,23 @@ def _stage_functions(mode):
         ('vesselToolCapsules', 'surgical_embedded_vessels', '_tool_capsules'),
         ('materialPlan', 'surgical_cusa_flat_tip', 'plan'),
         ('materialGather', 'surgical_cusa_flat_tip', 'gather'),
+        ('materialTubeGather', 'surgical_cusa_flat_tip', '_gather_tube'),
+        ('materialSweptRegions', 'surgical_cusa_flat_tip', 'swept_regions'),
+        ('materialAnnulusSweep', 'surgical_cusa_flat_tip', 'swept_annulus_touch'),
+        ('materialContactStop', 'surgical_cusa_flat_tip', 'contact_limited_pose'),
+        ('materialRasterSamples', 'surgical_removal_field', '_Frame.samples'),
+        ('materialRasterRas', 'surgical_removal_field', '_Frame.to_ras'),
+        ('materialRasterOwners', 'surgical_removal_field', '_pairs'),
+        ('materialOwnerPatch', 'surgical_removal_field', '_cut_transport'),
+        ('materialPointTransport', 'surgical_tissue_mechanics_v3', 'CutBoundaryTransport.points_ras'),
+        ('materialGroupedTransport', 'surgical_cusa_flat_tip', '_grouped_transport'),
+        ('materialMasksAndRadii', 'surgical_material_boundary', 'current_masks_and_radii'),
+        ('materialPiaRows', 'surgical_material_boundary', '_Table.info'),
+        ('materialLabelRows', 'surgical_material_boundary', '_LabelTable.info'),
+        ('materialFrontValues', 'surgical_material_boundary', 'uncut_values'),
+        ('materialPolytopeBuild', 'surgical_material_native', '_build'),
+        ('materialPolytopeReconcile', 'surgical_material_native', '_Mirror.reconcile'),
+        ('fieldPublisher', 'surgical_live_loop', 'FieldPublisher.sample'),
         ('fluidContainerTable', 'surgical_fluid_container', 'table'),
         ('fluidContainerSolve', 'surgical_fluid_container', 'solve'),
         ('fluidRedistribution', 'surgical_fluid_hydrostatic', '_settle'),
@@ -1046,18 +1086,29 @@ class EpisodeSamples:
         self.settled_idle = []
         self.last = {}
         self.last_native = self.last_calls = 0
+        self.last_payload = 0
+        self.last_outputs = {}
+        self.sequence = []
 
     def start(self):
         self.last = {name: tuple(row) for name, row in self.monitor.by_stage.items()}
         self.last_native, self.last_calls = self.monitor.native_ns, self.monitor.calls
+        self.last_payload = self.monitor.payload
+        self.last_outputs = self.monitor.array_output_bytes.copy()
 
     def tick(self, group, step_ns, settled_idle):
         stages = self.monitor.by_stage
-        steps = {name: ((row[1] - self.last.get(name, (0, 0, 0))[1]) / 1e6,
-                        (row[2] - self.last.get(name, (0, 0, 0))[2]) / 1e6)
-                 for name, row in stages.items()}
+        steps = {}
+        for name, row in stages.items():
+            previous = self.last.get(name, (0, 0, 0, 0, 0, 0))
+            if row[0] != previous[0]:
+                steps[name] = ((row[1] - previous[1]) / 1e6, (row[2] - previous[2]) / 1e6,
+                               row[0] - previous[0], row[5] - previous[5],
+                               self.monitor.array_output_bytes.get(name, 0) - self.last_outputs.get(name, 0))
         wall = step_ns / 1e6 + steps.get('episodeInput', (0., 0.))[0]
-        row = (wall, steps, self.monitor.native_ns - self.last_native, self.monitor.calls - self.last_calls)
+        row = (wall, steps, self.monitor.native_ns - self.last_native, self.monitor.calls - self.last_calls,
+               self.monitor.payload - self.last_payload)
+        self.sequence.append((group, row))
         self.ticks.setdefault(group, []).append(row)
         if settled_idle:
             self.settled_idle.append(row)
@@ -1068,13 +1119,16 @@ class EpisodeSamples:
             wall = stats(row[0] for row in rows)
             stages = {}
             for name in sorted(set().union(*(row[1] for row in rows))):
-                times = [row[1].get(name, (0., 0.)) for row in rows]
-                if any(incl for incl, _ in times):
-                    stages[name] = {'inclusiveMs': stats(x[0] for x in times), 'exclusiveMs': stats(x[1] for x in times)}
+                times = [row[1].get(name, (0., 0., 0, 0, 0)) for row in rows]
+                stages[name] = {'inclusiveMs': stats(x[0] for x in times), 'exclusiveMs': stats(x[1] for x in times),
+                                'entries': sum(x[2] for x in times), 'nativeCalls': sum(x[3] for x in times),
+                                'arrayOutputBytes': sum(x[4] for x in times)}
             return {'ticks': len(rows), 'tickMs': wall, 'ticksPerSecond': len(rows) * 1000 / wall['sum'],
                     'stages': dict(sorted(stages.items(), key=lambda item: -item[1]['exclusiveMs']['sum'])),
                     'nativeShare': sum(row[2] for row in rows) / 1e6 / wall['sum'] if self.monitor.native else None,
-                    'crossingsPerTick': sum(row[3] for row in rows) / len(rows) if self.monitor.native else None}
+                    'crossingsPerTick': sum(row[3] for row in rows) / len(rows) if self.monitor.native else None,
+                    'firstArgumentPayloadBytesPerTick': (sum(row[4] for row in rows) / len(rows)
+                                                         if self.monitor.native else None)}
 
         if not self.ticks:
             return {}
@@ -1083,6 +1137,23 @@ class EpisodeSamples:
         if self.settled_idle:
             result['settledIdle'] = summarize(self.settled_idle)
         return result
+
+    def tail(self):
+        if not self.sequence:
+            return {}
+        threshold = percentile([row[0] for _, row in self.sequence], 95)
+        groups, stages, slow = Counter(), Counter(), []
+        for revision, (group, row) in enumerate(self.sequence, 1):
+            if row[0] < threshold:
+                continue
+            ranking = sorted(row[1], key=lambda name: -row[1][name][1])
+            groups[group] += 1
+            if ranking:
+                stages[ranking[0]] += 1
+            slow.append({'revision': revision, 'group': group, 'tickMs': row[0],
+                         'topExclusiveMs': {name: row[1][name][1] for name in ranking[:4]}})
+        return {'thresholdMs': threshold, 'groups': dict(groups), 'dominantStages': dict(stages),
+                'slowestTicks': sorted(slow, key=lambda row: -row['tickMs'])[:10]}
 
 
 def _episode_outcome(receipt):
@@ -1247,6 +1318,8 @@ def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True
         return value / 2**20 if value is not None else None
 
     rss_start = snapshot_rss()
+    from resectionlab.surgical_material_native import field_byte_counts
+    initial_field_bytes = field_byte_counts()
     start = engine.fork() if replay else None
     with monitor:
         result = runner.run(session, {'caseHash': identity, 'expectedEpisodeId': identity,
@@ -1255,9 +1328,12 @@ def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True
     loop = runner.loop
     report.update(summary=result, timing=samples.summary(), finalStateId=result['stateId'],
                   status='completed' if result['status'] == 'stopped' and current is None else 'failed')
+    report['tail'] = samples.tail()
     report['memory'] = {'rssBeforeRunMb': rss_start, 'rssAfterRunMb': snapshot_rss(),
                         'peakRssMb': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss /
                         (1 << 20 if sys.platform == 'darwin' else 1 << 10)}
+    report['materialFieldBytes'] = {name: size - initial_field_bytes.get(name, 0)
+                                    for name, size in field_byte_counts().items()}
     cover = monitor.take(ticks=result['ticks'], label='episode')
     report['nativeCoverage'] = {**monitor.summary(), 'fallbackCounters': cover['fallbackCounters'],
                                 'wallPublicationMissCauses': (result.get('wall') or {}).get('missCauses', {}),

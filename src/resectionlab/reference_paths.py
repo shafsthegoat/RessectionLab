@@ -40,7 +40,9 @@ components by union-find, rebuilds every flood on a container change and runs th
 resident arrays, flood reuse and native ``priority_flood_container``.
 
 Material field (surgical_removal_field, surgical_material_native): ``material-field-store`` keeps the
-original dict and list representation and the dict-backed polytope mirror.
+original dict and list representation and the dict-backed polytope mirror. ``material-store-kernels``
+reads and writes words individually over the owned rows. ``cusa-gather-transport`` maps each point
+through the original owner-expanded transport.
 
 Material lattice of pia-clipped-v3 (surgical_material_boundary, surgical_material_native):
 ``cusa-unused-tube-gather`` fully builds the starting-pose samples that a moving flat tube discards.

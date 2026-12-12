@@ -57,6 +57,7 @@ import numpy as np
 from . import reference_paths
 from . import surgical_label_boundary as label_boundary
 from . import surgical_removal_field as rf
+from .surgical_material_native import FIELD_KERNELS, MaterialField
 
 LAW = 'pia-clipped-v1'
 LAW_2 = 'pia-clipped-v2'
@@ -106,6 +107,8 @@ def _uncut_words(values):
 
 def uncut_values(field, sources, count):
     """phi_uncut (k, n^3) int8 of source cells: stored values, else +127 (no front within h/2)."""
+    if type(field) is MaterialField and not reference_paths.use_reference(FIELD_KERNELS):
+        return field.store.gather(np.ascontiguousarray(sources, dtype=np.int64), False, True)[2]
     values = np.full((len(sources), count), 127, dtype=np.int8)
     stored = field.get(UNCUT)
     if stored:
@@ -478,17 +481,25 @@ def current_masks_and_radii(engine, field, frame, sources):
 
     Without the material boundary: the removal field's masks and h/2.
     """
-    masks = rf._masks(frame, field['cells'], sources)
+    front = _front_field(field)
+    fused = type(field) is MaterialField and not reference_paths.use_reference(FIELD_KERNELS)
+    if fused:
+        masks, edited, uncut = field.store.gather(np.ascontiguousarray(sources, dtype=np.int64), True, front)
+    else:
+        masks = rf._masks(frame, field['cells'], sources)
     h = float(np.max(frame.spacing)) / frame.n
     rho = np.full(masks.shape, h / 2.)
     if field['revision'] != rf.REVISION_2 or field['declaration'].get('materialBoundary') not in LAWS:
         return masks, rho
     tab = _table(engine, frame.n)
     _, initial, values = tab.info(sources)
-    edited = np.asarray([str(s) in field['cells'] for s in sources], dtype=bool)
+    if not fused:
+        edited = np.asarray([str(s) in field['cells'] for s in sources], dtype=bool)
     masks = np.where(edited[:, None], masks & initial, initial)
-    if _front_field(field):
-        values = np.minimum(values, uncut_values(field, sources, frame.count))
+    if front:
+        if not fused:
+            uncut = uncut_values(field, sources, frame.count)
+        values = np.minimum(values, uncut)
     rho = np.minimum(rho, np.maximum(values.astype(float), 0.) * tab.quantum)
     return masks, rho
 
@@ -547,8 +558,11 @@ def record_front(engine, sweep, rows, columns, reached):
     stored = field.setdefault(UNCUT, {})
     material_changed(engine)
     changed = np.flatnonzero(np.any(new != old, axis=1))
-    for row in changed:
-        stored[str(sources[row])] = _uncut_words(new[row])
+    if type(field) is MaterialField:
+        field.write_front([sources[row] for row in changed], new[changed])
+    else:
+        for row in changed:
+            stored[str(sources[row])] = _uncut_words(new[row])
     _note_wall(engine, (sources[row] for row in changed), UNCUT_ROW)
 
 
@@ -600,8 +614,11 @@ def _record_vacant_front(engine, field, tab, sweep, parts):
     stored = field.setdefault(UNCUT, {})
     material_changed(engine)
     changed = np.flatnonzero(np.any(new != old, axis=1))
-    for row in changed:
-        stored[str(sources[row])] = _uncut_words(new[row])
+    if type(field) is MaterialField:
+        field.write_front([sources[row] for row in changed], new[changed])
+    else:
+        for row in changed:
+            stored[str(sources[row])] = _uncut_words(new[row])
     _note_wall(engine, (sources[row] for row in changed), VACANT)
 
 
@@ -1702,7 +1719,10 @@ def _material_token(engine):
     """
     from . import surgical_tissue_mechanics_v3 as mechanics
     # The builder selection is part of the token, so a reference build never reads a native one.
-    return (engine.state, rf.state(engine), engine.__dict__.get('_material_epoch', 0),
+    field = rf.state(engine)
+    epoch = (getattr(field.store, 'stamp', field.store.serial) if type(field) is MaterialField
+             else engine.__dict__.get('_material_epoch', 0))
+    return (engine.state, field, epoch,
             engine.occupancy(), mechanics.cut_transport(engine), reference_paths.use_reference(POLYTOPE_BUILDER))
 
 

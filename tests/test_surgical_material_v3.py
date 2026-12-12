@@ -280,7 +280,8 @@ def test_one_gather_per_substep_repeats_the_per_query_gathers(monkeypatch):
             v4.apply(engine, [], .1, {'amplitude': 1., 'aspiration': .5, 'irrigation': 0.}, position=pose,
                      key='right', quaternion=q)
             trace.append((pose.tolist(), contacts))
-        runs[reference] = (trace, json.dumps(rf.state(engine), sort_keys=True))
+        exported = rf.state_for_export(engine.state)['cusaV4'][rf.PROPERTY]
+        runs[reference] = (trace, json.dumps(exported, sort_keys=True))
         monkeypatch.setattr(reference_paths, 'use_reference', original)
     assert all(run == runs[()] for run in runs.values())
     assert rf.state(engine)['removedSubSamples'] > 0
@@ -637,14 +638,18 @@ def test_held_gathers_repeat_direct_gathers_over_real_edits_with_transport(monke
                     direct = material_native.polytopes(engine, a, b, reach)
                     monkeypatch.setattr(reference_paths, 'use_reference', original)
                     assert _same_polytopes(held, direct)
-        mirror = next(iter(material_native._mirrors.values()))
-        epochs.add((mirror.material_epoch, mirror.transport_epoch))
+        field = rf.state(engine)
+        owned = isinstance(field, material_native.MaterialField)
+        frame = rf._frame(engine, field['declaration']['subSamplesPerAxis'])
+        cache = material_native._mirror(material_native.module(), engine, frame, boundary.table(engine), owned=owned)
+        stamp = field.store.stamp if owned else cache.material_epoch
+        epochs.add((stamp, cache.transport_epoch))
         transport = mechanics.cut_transport(engine)
         transported += transport is not None and bool(np.abs(transport.corners).max() > 0.)
     assert material_native.counters()['residentHits'] > hits
     assert len({e[0] for e in epochs}) > 3 and len({e[1] for e in epochs}) > 2 and transported
     if hasattr(material_native.module(), 'CubeCache'):
         # The cube cache answered from unchanged cubes, rebuilt edited ones and remapped displaced ones.
-        sizes = next(iter(material_native._mirrors.values())).cubes.sizes()
+        sizes = cache.cubes.sizes()
         assert sizes['reused'] > 0 and sizes['built'] > 0 and sizes['mapped'] > sizes['built']
         assert material_native.counters()['cubeStampBumps'] > 0

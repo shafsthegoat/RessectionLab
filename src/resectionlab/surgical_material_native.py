@@ -43,6 +43,7 @@ from __future__ import annotations
 from bisect import bisect_left
 from collections.abc import MutableMapping, Sequence
 from copy import deepcopy
+from itertools import count
 import hashlib
 from importlib import import_module
 from importlib.util import find_spec
@@ -57,6 +58,7 @@ from . import reference_paths
 
 REFERENCE = 'material-polytope-builder'
 FIELD_REFERENCE = 'material-field-store'
+FIELD_KERNELS = 'material-store-kernels'
 MODULE = 'resectionlab._material_cpp'
 _MAX_MIRRORS = 4
 
@@ -69,6 +71,7 @@ _counters = {'native': 0, 'unavailable': 0, 'uncutDecoded': 0, 'uncutReused': 0,
              'cubeStampBumps': 0, 'transportReference': 0}
 _transport_reference_reasons = dict.fromkeys(('reference-path', 'unavailable', 'other-type'), 0)
 _field_fallbacks = {}
+_field_stamps = count(1)
 # RESECTIONLAB_REFERENCE_PATHS name: ``material-polytope-resident`` builds every gather directly instead of answering
 # a gather whose inputs are unchanged from the held result (``_Mirror.held``).
 RESIDENT = 'material-polytope-resident'
@@ -292,7 +295,7 @@ class _NumpyFieldStore:
         self.n, self.limit = n, limit
         self.count = n ** 3
         self.words = (self.count + 31) // 32
-        self.serial = 0
+        self.serial = self.stamp = 0
         self._index = {}
         self._sizes = dict.fromkeys(_ROW_KINDS, 0)
         self._columns = {
@@ -304,7 +307,7 @@ class _NumpyFieldStore:
 
     def fork(self):
         other = type(self)(self.n, self.limit)
-        other.serial = self.serial
+        other.serial, other.stamp = self.serial, self.stamp
         other._index = self._index.copy()
         other._sizes = self._sizes.copy()
         length = len(self._index)
@@ -363,6 +366,7 @@ class _NumpyFieldStore:
             columns['maskOrder'][row] = columns['frontOrder'][row] = 0
             self._index[cell] = row
         self.serial += 1
+        self.stamp = next(_field_stamps)
         self._columns['revision'][row] = self.serial
         return row
 
@@ -523,6 +527,11 @@ class _FieldRows(MutableMapping):
         self._exports.clear()
         self._order = None
 
+    def invalidate(self, sources):
+        self._order = None
+        for source in sources:
+            self._exports.pop(str(source), None)
+
     def copy(self):
         return self.store.record(self.kind)
 
@@ -649,6 +658,26 @@ class MaterialField(MutableMapping):
         result._data = deepcopy(self._data, memo)
         return result
 
+    def write_front(self, sources, values):
+        stored = self.setdefault('uncutDistance', {})
+        put = getattr(self.store, 'put_front', None)
+        if put is None or reference_paths.use_reference(FIELD_KERNELS):
+            for source, row in zip(sources, values, strict=True):
+                stored[str(source)] = row.view('<u4').tolist()
+            return
+        put(np.ascontiguousarray(sources, dtype=np.int64), np.ascontiguousarray(values, dtype=np.int8))
+        stored.invalidate(sources)
+
+    def write_masks(self, sources, masks, rows):
+        put = getattr(self.store, 'put_masks', None)
+        if put is None or reference_paths.use_reference(FIELD_KERNELS):
+            return False
+        changed = np.asarray(sources, dtype=np.int64)[rows]
+        put(changed, masks[rows])
+        self._data['cells'].invalidate(changed)
+        self._data['emptied']._ids = None
+        return True
+
     def json_view(self):
         """Ordered builtin containers for synchronous encoding."""
         return {key: value.copy() if type(value) is _FieldRows else list(value) if type(value) is _Emptied else value
@@ -694,6 +723,15 @@ def field_identity():
     return {'mode': 'native', 'binarySha256': _selection[2]}
 
 
+def field_byte_counts():
+    """Measured column copies, row writes and allocated gather output of the native owner."""
+    if reference_paths.use_reference(FIELD_REFERENCE):
+        return {}
+    native = _qualified_module() if np.little_endian else None
+    count_bytes = getattr(getattr(native, 'FieldStore', None), 'byte_counts', None)
+    return count_bytes() if count_bytes is not None else {}
+
+
 def counters():
     return {**_counters, 'transportReferenceByReason': dict(_transport_reference_reasons),
             'fieldFallbackByReason': dict(_field_fallbacks)}
@@ -708,15 +746,13 @@ def note_transport_reference(reason):
     _transport_reference_reasons[reason] += 1
 
 
-class _Mirror:
-    """Typed int8 rows of one scene's lattice (``phi_pia``) and of the last reconciled ``phi_uncut``."""
+class _LatticeCache:
+    """Derived scene-static rows and polytope scratch shared across material queries."""
 
     def __init__(self, native, frame, table):
         self.lattice = native.Lattice(int(frame.n), *(int(v) for v in frame.shape))
         self.table = table
         self.count = int(frame.count)
-        self.mirrored = {}  # uncutDistance key -> the word list object whose values the lattice holds
-        self.material_epoch = 0  # bumped whenever a phi_uncut row of the lattice changes
         self.transport, self.transport_epoch = None, 0  # the last cut transport seen and its content epoch
         self.held = {}  # capsule key -> (inputs, frozen Polytopes) of the last gathers (``_HELD_GATHERS``)
         self.cubes = None  # native CubeCache of this lattice (``_build_fused``), made on first use
@@ -727,7 +763,7 @@ class _Mirror:
             self.cubes = native.CubeCache(_CACHED_CUBES)
         return self.cubes
 
-    def inputs(self, engine, field, transport):
+    def inputs(self, engine, field, transport, material_stamp):
         """Everything a direct gather reads besides its capsule, by value or by identity (``_same_inputs``).
 
         The phi_uncut rows (``material_epoch``), the cut transport's content (``transport_epoch``), the occupancy
@@ -741,8 +777,40 @@ class _Mirror:
             if not _same_transport(self.transport, transport):
                 self.transport_epoch += 1
             self.transport = transport
-        return (self.material_epoch, self.transport_epoch, engine.occupancy(), tuple(field['emptied']),
+        emptied = None if type(field) is MaterialField else tuple(field['emptied'])
+        return (material_stamp, self.transport_epoch, engine.occupancy(), emptied,
                 rf._kind_table(engine), boundary.unlabelled_uncut(engine), label_boundary.displaced_key(engine))
+
+    def fill_vacant(self, cells):
+        """Vacant rows (label boundary) of ``cells`` not mirrored yet, from the scene's label table."""
+        missing = self.lattice.vacant_missing(cells)
+        if len(missing):
+            rows = self.table.vacant(missing.tolist())
+            skin = np.asarray([r is not None for r in rows], dtype=bool)
+            if skin.any():
+                held = [r for r in rows if r is not None]
+                self.lattice.vacant_put(missing[skin], np.ascontiguousarray(np.stack([r[0] for r in held]), np.int8),
+                                        np.ascontiguousarray(np.stack([r[1] for r in held]), np.int8))
+            if (~skin).any():
+                self.lattice.vacant_none(missing[~skin])
+        return len(missing)
+
+    def fill_pia(self, cells):
+        """phi_pia rows of labelled ``cells`` not mirrored yet, from the scene table."""
+        missing = self.lattice.pia_missing(cells)
+        if len(missing):
+            _, _, values = self.table.info(missing.tolist())
+            self.lattice.pia_put(missing, np.ascontiguousarray(values, dtype=np.int8))
+        return len(missing)
+
+
+class _Mirror(_LatticeCache):
+    """The reference dict's carve front, decoded on demand by the legacy mirror."""
+
+    def __init__(self, native, frame, table):
+        super().__init__(native, frame, table)
+        self.mirrored = {}
+        self.material_epoch = 0
 
     def reconcile(self, field):
         """Bring the phi_uncut rows to ``field``'s dict; return (decoded, reused, dropped) counts."""
@@ -776,28 +844,6 @@ class _Mirror:
             self.lattice.uncut_put(np.asarray([int(key) for key in decode], dtype=np.int64), rows)
         return len(decode), reused, len(dropped)
 
-    def fill_vacant(self, cells):
-        """Vacant rows (label boundary) of ``cells`` not mirrored yet, from the scene's label table."""
-        missing = self.lattice.vacant_missing(cells)
-        if len(missing):
-            rows = self.table.vacant(missing.tolist())
-            skin = np.asarray([r is not None for r in rows], dtype=bool)
-            if skin.any():
-                held = [r for r in rows if r is not None]
-                self.lattice.vacant_put(missing[skin], np.ascontiguousarray(np.stack([r[0] for r in held]), np.int8),
-                                        np.ascontiguousarray(np.stack([r[1] for r in held]), np.int8))
-            if (~skin).any():
-                self.lattice.vacant_none(missing[~skin])
-        return len(missing)
-
-    def fill_pia(self, cells):
-        """phi_pia rows of labelled ``cells`` not mirrored yet, from the scene table."""
-        missing = self.lattice.pia_missing(cells)
-        if len(missing):
-            _, _, values = self.table.info(missing.tolist())
-            self.lattice.pia_put(missing, np.ascontiguousarray(values, dtype=np.int8))
-        return len(missing)
-
 
 def _same_inputs(held, now):
     return (held[0] == now[0] and held[1] == now[1] and held[2] is now[2] and held[3] == now[3]
@@ -826,14 +872,15 @@ def _same_transport(old, new):
                     for name in ('affine', 'owner_ids', 'owner_elements', 'element_low', 'corners')))
 
 
-def _mirror(native, engine, frame, table):
+def _mirror(native, engine, frame, table, *, owned=False):
     from . import surgical_material_boundary as boundary
     from . import surgical_removal_field as rf
     law = boundary.LAW_2 if rf.material_boundary(engine) in boundary.FRONT_LAWS else boundary.LAW
-    key = (engine.scene.identity, int(frame.n), law)
+    key = (engine.scene.identity, int(frame.n), law, owned)
     mirror = _mirrors.get(key)
     if mirror is None or mirror.table is not table:
-        mirror = _mirrors[key] = _Mirror(native, frame, table)
+        cache_type = _LatticeCache if owned else _Mirror
+        mirror = _mirrors[key] = cache_type(native, frame, table)
         while len(_mirrors) > _MAX_MIRRORS:
             _mirrors.pop(next(iter(_mirrors)))
     return mirror
@@ -868,15 +915,23 @@ def polytopes(engine, a, b, reach, *, sources=None):
     tab = boundary._table(engine, frame.n)
     a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
     resident = sources is None and not reference_paths.use_reference(RESIDENT)
+    owned = field.store if type(field) is MaterialField else None
+    if owned is not None and (not hasattr(native.Lattice, 'bind_field') or not isinstance(owned, native.FieldStore)):
+        note_field_fallback('polytope-store-binding')
+        return None
     with _lock:
-        mirror = _mirror(native, engine, frame, tab)
-        decoded, reused, dropped = mirror.reconcile(field)
-        _counters['uncutDecoded'] += decoded
-        _counters['uncutReused'] += reused
-        _counters['uncutDropped'] += dropped
+        mirror = _mirror(native, engine, frame, tab, owned=owned is not None)
+        if owned is None:
+            decoded, reused, dropped = mirror.reconcile(field)
+            _counters['uncutDecoded'] += decoded
+            _counters['uncutReused'] += reused
+            _counters['uncutDropped'] += dropped
+            material_stamp = mirror.material_epoch
+        else:
+            material_stamp = owned.stamp
         if resident:
             transport = mechanics.cut_transport(engine) if mechanics.cut_transport_enabled(engine) else None
-            inputs = mirror.inputs(engine, field, transport)
+            inputs = mirror.inputs(engine, field, transport, material_stamp)
             key = (a.tobytes(), b.tobytes(), float(reach))
             held = mirror.held.pop(key, None)
             if held is not None and _same_inputs(held[0], inputs):
@@ -886,8 +941,14 @@ def polytopes(engine, a, b, reach, *, sources=None):
             _counters['residentMisses'] += 1
         # The cube cache serves sourced gathers too: a cube's polytopes are a function of its corner values
         # (compared on every use, so a different kept set rebuilds it) and its corner cells' map stamps.
-        result = _build(native, boundary, rf, engine, field, frame, mirror, a, b, reach, sources,
-                        not reference_paths.use_reference(RESIDENT))
+        if owned is not None:
+            mirror.lattice.bind_field(owned)
+        try:
+            result = _build(native, boundary, rf, engine, field, frame, mirror, a, b, reach, sources,
+                            not reference_paths.use_reference(RESIDENT))
+        finally:
+            if owned is not None:
+                mirror.lattice.bind_field(None)
         if result is None:
             _counters['unavailable'] += 1
             return None

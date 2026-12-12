@@ -2915,6 +2915,13 @@ table and its returned geometry was discarded. The optimized path keeps the orig
 pial batch order and skips the unused coordinate transforms and sample arrays for stock
 transports. `RESECTIONLAB_REFERENCE_PATHS=cusa-unused-tube-gather` retains the full gather.
 
+The stage and coverage reports include per-stage call counts and selected material
+array sizes. The output sizes cover raster, pial and transport arrays. They exclude
+intermediate NumPy scratch. The native store separately counts bytes copied into
+forked columns and written rows, and the size of the typed gather outputs. The
+crossing payload reports the first argument size, including arrays shared without
+copying. Native share and crossings come from the instrumented writer thread.
+
 #### Live tick stage profile and the live transaction (December 10)
 
 `scripts/live_tick_profile.py PACKAGE --out R.json [--config C.json] [--quanta N] [--seed S] [--compare OTHER.json]`

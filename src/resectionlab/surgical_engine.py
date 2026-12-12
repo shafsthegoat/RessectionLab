@@ -3211,7 +3211,8 @@ class SurgicalEngine:
                 **({vessel_rods.FIELD: vessel_rods.view(self)} if vessel_rods.enabled(self) else {}),
                 **({'bipolarThermalV1': copy.deepcopy(self.state['bipolarThermalV1'])} if 'bipolarThermalV1' in self.state and keep('bipolarThermalV1') else {}),
                 **({'cusaV3': copy.deepcopy(self.state['cusaV3'])} if 'cusaV3' in self.state and keep('cusaV3') else {}),
-                **{name: copy.deepcopy(self.state[name]) for name in _REFERENCE_INSTRUMENT_PROPERTIES if name in self.state and keep(name)},
+                **{name: copy.deepcopy(removal_field.cusa_for_export(self.state[name]))
+                   for name in _REFERENCE_INSTRUMENT_PROPERTIES if name in self.state and keep(name)},
                 **(self._scenario_view() if keep('brainShiftV1') else self._scenario_view_without_brain_shift()),
                 **planar_view}
 

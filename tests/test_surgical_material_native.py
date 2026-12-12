@@ -104,8 +104,12 @@ def test_cut_coupon_matches_the_reference_bit_for_bit(cut):
     assert len(assert_same(engine, *queries(end)[1], sources=[])) == 0
 
 
-def test_mirror_rows_decode_like_the_field(cut):
-    engine, end = cut
+def test_legacy_mirror_rows_decode_like_the_field(cut, monkeypatch):
+    source, end = cut
+    original = reference_paths.use_reference
+    monkeypatch.setattr(reference_paths, 'use_reference', lambda name: name == native.FIELD_REFERENCE or original(name))
+    engine = source.fork()
+    engine.state = rf.state_for_export(engine.state)
     field = rf.state(engine)
     native.polytopes(engine, *queries(end)[0])
     frame = rf._frame(engine, field['declaration']['subSamplesPerAxis'])
@@ -221,7 +225,9 @@ def test_transported_and_relocated_owners_match_the_reference(monkeypatch, cut):
         assert_same(engine, a, b, r)
 
 
-def test_mirror_follows_carving_forks_and_restores():
+def test_legacy_mirror_follows_carving_forks_and_restores(monkeypatch):
+    original = reference_paths.use_reference
+    monkeypatch.setattr(reference_paths, 'use_reference', lambda name: name == native.FIELD_REFERENCE or original(name))
     engine = engine_v3()
     end = plunge(engine, [-8., 60., 84.8], 8)
     a, b, r = queries(end)[0]
@@ -257,6 +263,18 @@ def test_mirror_follows_carving_forks_and_restores():
     rf.state(fork)[boundary.UNCUT].pop(next(iter(rf.state(fork)[boundary.UNCUT])))
     assert_same(fork, a, b, r)
     assert native.counters()['uncutDropped'] > dropped
+
+
+def test_owned_polytope_rows_do_not_reconcile_a_mirror(cut):
+    engine, end = cut
+    if not isinstance(rf.state(engine), native.MaterialField):
+        pytest.skip('requires owned material field')
+    previous = native.counters()
+    for candidate in (engine, engine.fork()):
+        assert_same(candidate, *queries(end)[0])
+    final = native.counters()
+    for name in ('uncutDecoded', 'uncutReused', 'uncutDropped'):
+        assert final[name] == previous[name]
 
 
 def test_run_time_memos_are_lower_case():

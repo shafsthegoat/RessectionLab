@@ -60,6 +60,7 @@ aspiration and the drawn mesh (``descriptor``):
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -222,6 +223,80 @@ def _patch_set(engine, transport, patch):
     return result
 
 
+TUBE_TRANSPORT_REFERENCE = 'cusa-gather-transport'
+
+
+@lru_cache(maxsize=1)
+def _grouped_transport_qualified():
+    """The grouped NumPy contraction must use the original per-point accumulation order."""
+    rng = np.random.default_rng(20261212)
+    for count in (8, 64, 512):
+        for rows in (1, 2, 3, 17):
+            weights = rng.random((rows, count, 8))
+            corners = rng.normal(size=(rows, 8, 3))
+            reference = np.einsum('nc,ncd->nd', weights.reshape(-1, 8), np.repeat(corners, count, axis=0))
+            grouped = np.einsum('kbc,kcd->kbd', weights, corners)
+            if grouped.tobytes() != reference.tobytes():
+                return False
+    return True
+
+
+def _grouped_transport(frame, transport, owners):
+    """Map complete unsplit source rows without expanding owner ids and corners per sample."""
+    from . import surgical_tissue_mechanics_v3 as mechanics
+    from .surgical_material_native import note_field_fallback
+
+    if reference_paths.use_reference(TUBE_TRANSPORT_REFERENCE):
+        note_field_fallback('gather-reference')
+    elif type(transport) is not mechanics.CutBoundaryTransport:
+        note_field_fallback('gather-custom-transport')
+    elif transport._split is not None:
+        note_field_fallback('gather-split')
+    elif not _grouped_transport_qualified():
+        note_field_fallback('gather-contraction')
+    else:
+        row = np.searchsorted(transport.owner_ids, owners)
+        if np.any(row == len(transport.owner_ids)) or not np.array_equal(transport.owner_ids[row], owners):
+            note_field_fallback('gather-owner')
+            return None
+        elements = transport.owner_elements[row]
+        index = rf._source_indices(frame.shape, owners)[:, None, :] + frame.offsets[None]
+        parametric = (index - transport.element_low[elements, None]) / transport.cells_per_element
+        if not np.all((parametric >= 0.) & (parametric <= 1.)):
+            note_field_fallback('gather-partial-support')
+            return None
+        shape = index.shape
+        ras = (index.reshape(-1, 3) @ transport.affine[:3, :3].T + transport.affine[:3, 3]).reshape(shape)
+        weights = mechanics._corner_weights(parametric.reshape(-1, 3)).reshape(len(owners), frame.count, 8)
+        ras += np.einsum('kbc,kcd->kbd', weights, transport.corners[elements])
+        if np.isfinite(ras).all():
+            return ras
+        note_field_fallback('gather-nonfinite')
+    return None
+
+
+def _sample_centres(frame, rows_source, rows_spatial, transport, patch, mapped):
+    moving = (np.flatnonzero(np.isin(rows_source, list(mapped)) & np.isin(rows_source, np.asarray(patch)))
+              if transport is not None and mapped else np.empty(0, np.int64))
+    world = _grouped_transport(frame, transport, rows_source[moving]) if moving.size else None
+    if world is not None and moving.size == len(rows_source):
+        return world
+    # Preserve the full raster batch and its affine operation order whenever any raster row will be read.
+    scaled = frame.samples(rows_spatial)
+    centres = frame.to_ras(scaled.reshape(-1, 3)).reshape(len(rows_source), frame.count, 3)
+    if world is not None:
+        centres[moving] = world
+    elif moving.size:
+        owners = rows_source[moving]
+        index = rf._source_indices(frame.shape, owners)[:, None, :] + frame.offsets[None]
+        world, support = transport.points_ras(np.repeat(owners, frame.count), index.reshape(-1, 3))
+        world = world.reshape(len(owners), frame.count, 3)
+        supported = support.reshape(len(owners), frame.count).all(axis=1) & np.isfinite(world).reshape(
+            len(owners), -1).all(axis=1)
+        centres[moving[supported]] = world[supported]
+    return centres
+
+
 def gather(engine, a, b, reach, *, _warm_only=False):
     """Retained sub-samples whose ball may come within ``reach`` of the segment a-b (current geometry).
 
@@ -263,24 +338,14 @@ def gather(engine, a, b, reach, *, _warm_only=False):
         empty = np.empty(0, dtype=np.int64)
         return Samples(empty, empty, np.empty((0, 3)), np.empty(0), empty, empty, empty, empty,
                        np.zeros((0, count), bool), n, np.zeros((0, count, 3)))
-    masks, rho = boundary.current_masks_and_radii(engine, field, frame, rows_source.tolist())
+    masks, rho = boundary.current_masks_and_radii(engine, field, frame, rows_source)
     if _warm_only:
+        from .surgical_material_native import note_field_fallback
         from .surgical_tissue_mechanics_v3 import CutBoundaryTransport
         if transport is None or type(transport) is CutBoundaryTransport:
             return None
-    # Rest (raster) centres in RAS.
-    scaled = frame.samples(rows_spatial)
-    centres = frame.to_ras(scaled.reshape(-1, 3)).reshape(len(rows_source), count, 3)
-    if transport is not None and len(mapped):
-        moving = np.flatnonzero(np.isin(rows_source, list(mapped)) & np.isin(rows_source, np.asarray(patch)))
-        if moving.size:
-            owners = rows_source[moving]
-            index = rf._source_indices(frame.shape, owners)[:, None, :] + frame.offsets[None]
-            world, support = transport.points_ras(np.repeat(owners, count), index.reshape(-1, 3))
-            world = world.reshape(len(owners), count, 3)
-            supported = support.reshape(len(owners), count).all(axis=1) & np.isfinite(world).reshape(
-                len(owners), -1).all(axis=1)
-            centres[moving[supported]] = world[supported]
+        note_field_fallback('discarded-gather-custom-transport')
+    centres = _sample_centres(frame, rows_source, rows_spatial, transport, patch, mapped)
     table = rf._kind_table(engine)
     codes_row = table[labels[rows_source]]
     row, bit = np.nonzero(masks)

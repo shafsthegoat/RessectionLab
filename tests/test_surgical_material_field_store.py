@@ -169,6 +169,8 @@ def test_engine_snapshot_and_cache_parts_match_reference_and_reopen(tmp_path, mo
     legacy_snapshot = legacy.snapshot()
     compact = dict(separators=(',', ':'), allow_nan=False)
     assert json.dumps(owned, **compact) == json.dumps(legacy_snapshot, **compact)
+    assert json.dumps(engine.view(include_history=False)['cusaV4'], **compact) == json.dumps(
+        legacy.view(include_history=False)['cusaV4'], **compact)
     verified = cache.VerifiedSurgicalCache(tmp_path)
     fingerprint = '1' * 64
     parts = []
@@ -184,3 +186,73 @@ def test_engine_snapshot_and_cache_parts_match_reference_and_reopen(tmp_path, mo
     next_action = {'slot': 'left', 'operation': 'apply', 'duration': .5,
                    'pose': {'position': [12., 12., 11.], 'quaternion': Q}}
     assert reopened.step(next_action) == engine.fork().step(next_action)
+
+
+@pytest.mark.parametrize('n', [2, 4, 8])
+def test_grouped_transport_repeats_original_point_order(n):
+    from types import SimpleNamespace
+
+    from resectionlab.surgical_cusa_flat_tip import _grouped_transport
+    from resectionlab.surgical_tissue_mechanics_v3 import CutBoundaryTransport
+
+    rng = np.random.default_rng(91534)
+    shape = (24, 24, 24)
+    axis = (np.arange(n, dtype=float) + .5) / n - .5
+    offsets = np.stack(np.meshgrid(axis, axis, axis, indexing='ij'), -1).reshape(-1, 3)
+    frame = SimpleNamespace(shape=shape, count=n ** 3, offsets=offsets)
+    owners = np.array([1, 144, 200, 512, 654, 1077], dtype=np.int64)
+    ijk = np.column_stack(np.unravel_index(owners, shape))
+    transport = CutBoundaryTransport.__new__(CutBoundaryTransport)
+    transport.affine = rng.normal(size=(4, 4))
+    transport.owner_ids = owners
+    transport.owner_elements = np.arange(len(owners), dtype=np.int64)
+    transport.element_low = ijk - .5
+    transport.cells_per_element = 1
+    transport.corners = rng.normal(size=(len(owners), 8, 3))
+    transport._split = None
+    rows = np.array([4, 3, 4, 2, 1])
+    points = ijk[rows, None] + offsets[None]
+    expected, admitted = transport.points_ras(np.repeat(owners[rows], frame.count), points.reshape(-1, 3))
+    assert admitted.all()
+    got = _grouped_transport(frame, transport, owners[rows])
+    assert got.tobytes() == expected.tobytes()
+
+
+def test_native_batch_writes_match_ordered_reference_rows():
+    native = material._qualified_module()
+    if native is None:
+        pytest.skip('optional material extension unavailable')
+    store = native.FieldStore(4, 30)
+    sources = np.array([17, 8, 10], dtype=np.int64)
+    bits = np.zeros((3, 64), bool)
+    bits[0, [0, 4, 57]] = bits[2, 12] = True
+    values = np.arange(192, dtype=np.int8).reshape(3, 64)
+    put(store, MASK, 8, [0, 128])
+    store.put_masks(sources, bits)
+    store.put_front(sources, values)
+    assert store.keys(MASK) == [17, 10]
+    assert store.keys(FRONT) == [17, 8, 10]
+    assert store.keys(EMPTY) == [8]
+    assert np.array_equal(store.gather(sources, False, True)[2], values)
+    serial = store.serial
+    with pytest.raises(ValueError, match='invalid material sources'):
+        store.put_front(np.array([17, 8, 17], dtype=np.int64), values)
+    assert store.serial == serial
+
+
+def test_engine_uses_numpy_store_when_extension_is_absent(monkeypatch):
+    from resectionlab import reference_paths
+    from resectionlab.surgical_removal_field import state
+    from test_surgical_removal_field import block, declaration, episode_actions
+
+    original = reference_paths.use_reference
+    monkeypatch.setattr(reference_paths, 'use_reference', lambda name: name == material.FIELD_REFERENCE or original(name))
+    legacy = block(field=declaration())
+    want = [legacy.step(action)['stateId'] for action in episode_actions()]
+    monkeypatch.setattr(reference_paths, 'use_reference', original)
+    monkeypatch.setattr(material, '_selection', (None, None, None, 'not built'))
+    engine = block(field=declaration())
+    assert type(state(engine).store) is material._NumpyFieldStore
+    got = [engine.step(action)['stateId'] for action in episode_actions()]
+    assert got == want
+    assert engine.snapshot() == legacy.snapshot()

@@ -142,7 +142,7 @@ def test_fork_and_json_state_round_trip_keep_the_revision_2_state():
     field = rf.state(engine)
     assert all(type(v) is int for words in field['cells'].values() for v in words)
     copy = engine.fork()
-    copy.state = json.loads(json.dumps(engine.state))
+    copy.state = json.loads(json.dumps(rf.state_for_export(engine.state)))
     assert copy.state_id == engine.state_id and rf.state(copy)['revision'] == 2
     run(copy, substeps=3, start=float(engine.state['slots']['left']['position'][2]))
     assert copy.state_id != engine.state_id and rf.state(engine) == field
