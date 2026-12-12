@@ -19,12 +19,12 @@ the December 12 numbers of the closed branch are context, not current measuremen
 
 | Gate | Target | State on this branch | Evidence |
 | --- | --- | --- | --- |
-| Physical time | at least 1x, 40 Hz world clock, 25 ms per tick | FAIL. App probe (45 s, `36111c93`, 1440 × 900): 31.9 ticks/s, 0.8x, backlog growing. Headless late carve p50 40.6 / p95 99.7 ms | drive `qc/patient-to-surgery-20261212/desk-36111c93-probe/`; local `a2/` |
-| Completed frames | at least 30 FPS, GPU-fenced | Probe: 33.4 FPS at 1440 × 900 (45 s, indicative) | same |
-| Input to visible physical response | p95 under 100 ms, every input accounted | FAIL. Probe: p95 290 ms on matched inputs; 65 of 126 inputs unmatched and not yet classified | same |
+| Physical time | at least 1x, 40 Hz world clock, 25 ms per tick | FAIL. App, 180 s, CTRL_1277, `36111c93`: 31.7 ticks/s (0.79x, backlog 1,498) at 1440 × 900 and 33.4 (0.83x, backlog 1,198) at 1050 × 720; tick p50 15 / p95 76 and 68 ms; publish p95 61 and 63 ms, max 1,408 ms. Headless late carve p50 40.6 / p95 99.7 ms | drive `qc/patient-to-surgery-20261212/desk-36111c93/`; local `a2/` |
+| Completed frames | at least 30 FPS, GPU-fenced | FAIL. 24.8 and 28.3 FPS over 180 s; renderer long tasks median 105 ms | same |
+| Input to visible physical response | p95 under 100 ms, every input accounted | FAIL. p50 134 and 131 ms, p95 241 and 299 ms on matched inputs; 231 of 505 and 180 of 371 inputs matched. Unmatched: 152 and 112 `cancelGoal`, 98 and 70 `apply`, 17 and 3 `move`; not yet classified as superseded, cancelled, refused or unexplained | same |
 | Warm reopen | under 10 s | NOT MEASURED | |
 | Frozen visual iteration | under 30 s | NOT MEASURED | |
-| Continuous free session | at least 10 min on both anatomies, both sizes | NOT RUN | |
+| Continuous free session | at least 10 min on both anatomies, both sizes | NOT RUN. The 180 s scripted sessions ended without an error but failed the harness's coverage check: late activations refused, several deactivations and (at 1050 × 720) three right-hand gestures without physical travel | same |
 | Boundary agreement (drawn, contact, fluid) | p99 at most 0.05 mm in a domain declared beforehand | NOT MEASURED | |
 | Acquired-lesion case, unused before | import to exposed field, free surgery, save, reopen, continue | EDEN2020 PTNT_9458: intake, QC, host study and bound scene built and opened hidden in the app (`e3823b8c`); no exposed field yet | local `testcases/outputs/patient-to-surgery-20261212/b2/` |
 | Second anatomy | same sequence | NOT STARTED | |
@@ -147,6 +147,11 @@ lead thread.
   126 inputs matched (unmatched are `apply` commands with no matching physical change in a fenced frame), 20 of
   1,708 frames with stale geometry, renderer long tasks median 109 ms, renderer memory +319 MiB in 52 s.
   Receipt: drive `qc/patient-to-surgery-20261212/desk-36111c93-probe/`. Failed attempts are kept beside it.
+- **App sessions of 180 s (`36111c93`, snapshot, recording off, load average about 3, so not a quiet machine).**
+  Numbers are in the gate table. Stale geometry 22 of 4,470 and 23 of 5,118 frames (longest wait 217 ms). Memory
+  over 3 min: renderer −49 MiB at 1440 × 900 and +374 MiB at 1050 × 720; sidecar −155 and +153 MiB. Open desktop
+  items no workstream owns yet: classify every input, the 105 ms renderer tasks, the frame rate, and the
+  refused activations and missing deactivations late in a session.
 - **Workstream A, unit 2 (`7cf3a9a8` … `36111c93`):** the native store owns the removal field (cells, masks, uncut
   distances, emptied ids, revisions), with a NumPy store of the same layout and the old dict selectable
   (`material-field-store`). Late carve p50 54.0 → 40.6 ms, p95 117.5 → 99.7 ms (21.3 ticks/s); 9.05 → 2.59 MB of
