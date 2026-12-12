@@ -437,4 +437,22 @@ comparison's sweeps. Waiting: liquid in the app; a small in-app comparison of th
   reopened field is voxel shards with an asset-not-found message. Assigned to B9.
 - **Desktop tests (`b9ae20e2`).** Eight renderer tests that slice `App.tsx` source failed after the preparation
   commits moved code (`WORKSPACE_SAVED_MESSAGE`, an effect after `installCase`); repaired in the tests; 914 pass.
+- **V2 continued (`0ad242ba`, `e5600002`; 2,079 desktop tests in a clean export; no engine law changed).** The
+  45 s camera swing was the harness's oblique still entering the video; capture now pauses for that still and
+  restores the operative camera. The spare hand is drawn faint; the steering controls sit beside the working
+  point; the cavity's main rim joins the wall and is lit from the posed 0.25 mm field (three of eight loops still
+  cap; the lip is jagged). The dark red polygon is 128 removal samples in two vein-labelled cells that bind to no
+  registered vessel (nearest wall vertex 14.2 mm away). Untimed cut-idle-revisit runs: both patient sizes and
+  compact CTRL_1277 cut further on revisit; wide CTRL_1277 returned to the cut with no further removal in two
+  attempts. An explicit starting angle clears the reflected dura on CTRL_1277; the default framing is not yet
+  changed. **Ready to record:** `zsh testcases/outputs/patient-to-surgery-20261212/v2/run-revisit.zsh patient
+  1440x900` (then `patient 1050x720`, `ctrl1277 1050x720`, `ctrl1277 1440x900`); the preflight measured 9.1 GiB
+  of swap against its 2 GiB limit, so no milestone video exists. Lead's full-resolution reading of the untimed
+  stills `v2/continuation/patient-1440x900-untimed/mid-cut-operative-1440x900.jpg` and
+  `revisit-operative-1440x900.jpg`: the cortical band is smooth and folded at both moments, the view stays on
+  the dural window, the spare shaft is a faint ghost across the lower field and the steering arrows sit at the
+  upper right away from the tip; the panel reports the wall as sampled 10 ticks and 1 tick earlier; but the cut
+  itself is barely visible at the tip in either still, so cavity readability is not shown, and a few angular
+  facets remain along the dural edge of the cortex at revisit. Stills are not motion: the milestone stays open
+  until the four recordings are taken and both reviews are done.
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
