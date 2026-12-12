@@ -157,6 +157,11 @@ lead thread.
   (`material-field-store`). Late carve p50 54.0 → 40.6 ms, p95 117.5 → 99.7 ms (21.3 ticks/s); 9.05 → 2.59 MB of
   array output per carve tick; all id sets, 800,431 ordered snapshot bytes and 36 cache files equal. Next:
   publication (163 of the 179 slowest ticks) and a 1.9 s first-use pial table.
+- **Prepared exposure, state (December 12, 07:20):** `71e58b7d` (engine initialiser, validator, accounting, tests)
+  and `40ae76eb` (desktop label) are committed but unreviewed: the Hydrogen implementer reached its Antigravity
+  quota before reporting (reset about 09:35). Its uncommitted work on the prepared start route is taken over by a
+  Sol 6.2 High implementer, which reviews the commits first. Hydrogen is unavailable until the reset; both
+  implementer slots are on Codex meanwhile.
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
 - **Running:** see the lead thread for task ids. Heavy jobs go one at a time through `scripts/dev_job.py`.
 - **Next:** workstream A freezes complete-tick workloads on the episode path and removes measured exact costs;
