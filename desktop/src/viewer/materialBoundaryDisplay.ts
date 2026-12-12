@@ -12,10 +12,11 @@
  * - `hidePialTriangles`: the replaced source triangles collapsed in the drawn pial index, by sub-range; the
  *   pristine index stays the one the normals are computed from. */
 import * as THREE from 'three';
-import {CUT_WALL_MOTION, CUT_WALL_NORMAL, type CutBoundaryTransport} from './cutBoundaryTransport.ts';
+import {CUT_WALL_MOTION, CUT_WALL_NORMAL, CutBoundaryTransport, type CutBoundaryTransportPacket} from './cutBoundaryTransport.ts';
 import {sampleBrainShiftGrid, type BrainShiftGrid} from './brainShiftField.ts';
 import {updateRuns} from './incrementalVertexUpdate.ts';
 import type {MaterialBandResult} from './materialBoundaryCore.ts';
+import type {Affine, Shape3} from './coordinates';
 
 export interface PialSource {
   /** The drawn pial geometry (current `position` and `normal`, rest `sourcePialVoxel` where shared). */
@@ -25,6 +26,13 @@ export interface PialSource {
 }
 
 type RasterMoves=readonly (readonly [number,number])[];
+type WallPoseInput = Pick<MaterialBandResult, 'positions'|'normals'|'vertexNodes'|'vertexWeights'|'nodes'|
+  'pialFace'|'pialBary'|'labelRestPositions'|'labelSamplesPerAxis'>;
+type WeldSource = {rest:Float32Array; current:Float32Array; normals:Float32Array; triangles:Uint32Array};
+export type EpisodeWallPoseRequest = {type:'band-pose';seq:number;input:WallPoseInput;weld?:WeldSource;
+  packet?:CutBoundaryTransportPacket;sceneId:string;shape:Shape3;affine:Affine;
+  grid:BrainShiftGrid|null|undefined;moved?:RasterMoves};
+export type MaterialWallPose = ReturnType<typeof materialWallPose>;
 const voxelOf=(cell:number,[,ny,nz]:readonly number[])=>[Math.floor(cell/(ny*nz)),Math.floor(cell/nz)%ny,cell%nz] as [number,number,number];
 const cellOf=([x,y,z]:readonly number[],[,ny,nz]:readonly number[])=>(x*ny+y)*nz+z;
 function roundEven(x:number){
@@ -63,8 +71,49 @@ export function labelWallOffset(point:[number,number,number],n:number,shape:read
 const restPositions = (pial: PialSource) =>
   ((pial.geometry.getAttribute('sourcePialVoxel') ?? pial.geometry.getAttribute('position')) as THREE.BufferAttribute).array as ArrayLike<number>;
 
+/** Copy only the pial triangles referenced by the wall's weld. Other wall arrays stay available to the renderer. */
+export function wallPoseInput(result:WallPoseInput, pial?:PialSource) {
+  const {positions,normals,vertexNodes,vertexWeights,nodes,pialFace,pialBary,labelRestPositions,labelSamplesPerAxis} = result;
+  const input:WallPoseInput = {positions,normals,vertexNodes,vertexWeights,nodes,pialFace,pialBary,labelRestPositions,labelSamplesPerAxis};
+  if(!pial)return {input,transfer:[] as ArrayBuffer[]};
+  const faces = new Map<number,number>();
+  input.pialFace = pialFace.map(face=>{
+    if(face<0)return face;
+    const held=faces.get(face);
+    if(held!==undefined)return held;
+    const index=faces.size;
+    faces.set(face,index);
+    return index;
+  });
+  const triangles = new Uint32Array(3*faces.size);
+  const weld:WeldSource = {triangles,rest:new Float32Array(3*triangles.length),current:new Float32Array(3*triangles.length),
+    normals:new Float32Array(3*triangles.length)};
+  const rest = restPositions(pial), current = pial.geometry.getAttribute('position').array, normal = pial.geometry.getAttribute('normal').array;
+  for(const [face, index] of faces)for(let k=0;k<3;k++){
+    const from=3*pial.triangles[3*face+k], vertex=3*index+k, to=3*vertex;
+    triangles[vertex]=vertex;
+    for(let axis=0;axis<3;axis++){
+      weld.rest[to+axis]=rest[from+axis]; weld.current[to+axis]=current[from+axis]; weld.normals[to+axis]=normal[from+axis];
+    }
+  }
+  return {input,weld,transfer:[input.pialFace.buffer,triangles.buffer,weld.rest.buffer,weld.current.buffer,weld.normals.buffer] as ArrayBuffer[]};
+}
+
+export function prepareEpisodeWallPose(request:EpisodeWallPoseRequest) {
+  const {input,weld,packet,sceneId,shape,affine,grid,moved}=request;
+  let pial:PialSource|undefined;
+  if(weld){
+    const geometry=new THREE.BufferGeometry();
+    geometry.setAttribute('sourcePialVoxel',new THREE.BufferAttribute(weld.rest,3));
+    geometry.setAttribute('position',new THREE.BufferAttribute(weld.current,3));
+    geometry.setAttribute('normal',new THREE.BufferAttribute(weld.normals,3));
+    pial={geometry,triangles:weld.triangles};
+  }
+  return materialWallPose(input,CutBoundaryTransport.decode(packet,sceneId,shape,affine),grid,shape,pial,undefined,undefined,moved);
+}
+
 /** The pose of a result's wall vertices: per vertex the transport offset (x y z, bound flag) and the posed normal. */
-export function materialWallPose(result: MaterialBandResult, transport: CutBoundaryTransport | undefined,
+export function materialWallPose(result: WallPoseInput, transport: CutBoundaryTransport | undefined,
   grid: BrainShiftGrid | null | undefined, shape: readonly number[], pial?: PialSource,
   motion = new Float32Array(4 * (result.positions.length / 3)), posedNormal = new Float32Array(result.positions.length),
   movedCells:RasterMoves=[]) {
@@ -140,9 +189,9 @@ export function materialWallPose(result: MaterialBandResult, transport: CutBound
  * and posed-normal attributes are rewritten where they changed and uploaded by sub-range, every other attribute and
  * the index stay resident. The values are those `materialWallGeometry` gives for the same inputs. */
 export function poseMaterialWallInPlace(wall: THREE.BufferGeometry, result: MaterialBandResult, transport: CutBoundaryTransport | undefined,
-  grid: BrainShiftGrid | null | undefined, shape: readonly number[], pial?: PialSource,moved?:RasterMoves) {
+  grid: BrainShiftGrid | null | undefined, shape: readonly number[], pial?: PialSource,moved?:RasterMoves,prepared?:MaterialWallPose) {
   const motionAttribute = wall.getAttribute(CUT_WALL_MOTION) as THREE.BufferAttribute, normalAttribute = wall.getAttribute(CUT_WALL_NORMAL) as THREE.BufferAttribute;
-  const pose = materialWallPose(result, transport, grid, shape, pial,undefined,undefined,moved);
+  const pose = prepared ?? materialWallPose(result, transport, grid, shape, pial,undefined,undefined,moved);
   let changed = 0;
   for (const [attribute, next, size] of [[motionAttribute, pose.motion, 4], [normalAttribute, pose.posedNormal, 3]] as const) {
     const held = attribute.array as Float32Array, moved: number[] = [];
@@ -166,9 +215,11 @@ export function poseMaterialWallInPlace(wall: THREE.BufferGeometry, result: Mate
 
 /** The wall of a result, posed through the cut transport (or the scenario shift). */
 export function materialWallGeometry(result: MaterialBandResult, transport: CutBoundaryTransport | undefined,
-  grid: BrainShiftGrid | null | undefined, outward: readonly number[], spacing: number, shape: readonly number[], pial?: PialSource,moved?:RasterMoves) {
+  grid: BrainShiftGrid | null | undefined, outward: readonly number[], spacing: number, shape: readonly number[], pial?: PialSource,
+  moved?:RasterMoves,prepared?:MaterialWallPose) {
   const {positions: rest, normals} = result, count = rest.length / 3;
-  const {motion, posedNormal, current, bound, boundNodes} = materialWallPose(result, transport, grid, shape, pial,undefined,undefined,moved);
+  const {motion, posedNormal, current, bound, boundNodes} = prepared ??
+    materialWallPose(result, transport, grid, shape, pial,undefined,undefined,moved);
   let indices=result.wall;
   if(!pial&&result.skin?.length){
     indices=new Uint32Array(result.wall.length+result.skin.length);

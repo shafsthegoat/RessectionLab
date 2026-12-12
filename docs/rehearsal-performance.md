@@ -4023,7 +4023,12 @@ a matched fence. A cancel command names the goal end it caused. An engine refusa
 A continuous target is superseded if the engine replaced it before a simulation tick could use it.
 A move that completed at an already accepted target without running is recorded as having no effect.
 An accepted apply with no visible removal still needs per-command physical outcome evidence. Unexplained input
-rows retain their sequence and evidence, and the original matched-fence latency distribution is unchanged.
+rows retain their sequence and evidence. The meter retains the original matched-fence latency distribution.
+
+Large pial changes and material-wall poses run in the source-motion worker. Small pial edits still use their
+dirty ranges and update the installed attributes. WebGL frames with released FIELD geometry still pending
+omit the instruments and count as unsettled. The wall age in a fence uses its sampled revision and the
+newest drawn POSE.
 
 On December 12 the hidden app passed the full CTRL_1277 control sequence at both window sizes. At 1440 × 900 the
 71.04 s recording measured 23.77 ticks/s and 51.15 fenced frames/s, with matched response 116.9 ms p50 and

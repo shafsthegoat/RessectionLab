@@ -5,6 +5,8 @@ export type EpisodeFieldSpan = {
   family?: string | number;
   rows?: number;
   bytes?: number;
+  workerMs?: number;
+  sampleRevision?: number;
 };
 
 export function episodeFieldTimingEnabled() {

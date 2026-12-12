@@ -202,6 +202,8 @@ function materialView(stateId) {
 test('episode fields match a fresh cavity, pia and transported wall through removal, relocation and endpoint flush', async () => {
   const {EpisodeFieldConsumer, episodeViewFields} = await import('../surgical-episode.ts');
   const {FIELD_PIAL_POSITIONS, RECORD_FULL, RECORD_RANGES} = await import('../surgical-state-stream.ts');
+  const {prepareEpisodePia} = await import('./episodePialRows.ts');
+  const {prepareEpisodeWallPose, wallPoseInput} = await import('./materialBoundaryDisplay.ts');
   const field = FIELD_PIAL_POSITIONS, consumer = new EpisodeFieldConsumer();
   const row = (vertex, lift) => [vertex, pial.positions[3 * vertex], pial.positions[3 * vertex + 1], pial.positions[3 * vertex + 2] + lift];
   const packed = rows => {
@@ -245,7 +247,8 @@ test('episode fields match a fresh cavity, pia and transported wall through remo
       current = {...current, stateId: `episode:test:${revision}`, removed: step.removed ?? current.removed,
         moved: step.moved ?? current.moved, cutBoundaryTransportV1: step.transport,
         episodeDisplay: {episodeId: 'test', revision, fieldRevisions: {materialBoundaryV1: revision}}};
-      scene.update({...current, ...episodeViewFields(consumer.buffers, taken.changed, start, false, record)});
+      const incremental = {...current, ...episodeViewFields(consumer.buffers, taken.changed, start, false, record)};
+      scene.update(incremental);
       const fresh = materialScene();
       try {
         fresh.update({...current, ...episodeViewFields(consumer.buffers, taken.changed, start)});
@@ -253,6 +256,17 @@ test('episode fields match a fresh cavity, pia and transported wall through remo
         assert.deepEqual(scene.cavity.uniforms.uCavity.value.image.data, fresh.cavity.uniforms.uCavity.value.image.data);
         for (const name of ['wall', 'patch']) compareMesh(scene.materialBandParts[name], fresh.materialBandParts[name]);
         compareMesh(scene.pialSourceMesh, fresh.pialSourceMesh);
+        const pia = fresh.pialSourceMesh.geometry;
+        const prepared = prepareEpisodePia(incremental.sourcePialBoundaryV1,
+          {...pial, digests: {positions: 'p', triangles: 't', ownerCells: 'o'}});
+        assert.deepEqual(prepared.positions, pia.getAttribute('position').array);
+        assert.deepEqual(prepared.normals, pia.getAttribute('normal').array);
+        const {input,weld,transfer} = wallPoseInput(fresh.materialBandParts.result,{geometry:pia,triangles:pial.triangles});
+        const request = structuredClone({type:'band-pose',seq:revision,input,weld,packet:step.transport,
+          sceneId:'coupon',shape,affine,grid:null}, {transfer});
+        const wallPose = prepareEpisodeWallPose(request), wall = fresh.materialBandParts.wall.geometry;
+        assert.deepEqual(wallPose.motion, wall.getAttribute('cutWallMotion').array);
+        assert.deepEqual(wallPose.posedNormal, wall.getAttribute('cutWallNormal').array);
         if (step.final) assert.equal(scene.pialAdmission.incremental, 1);
       } finally { fresh.dispose(); }
     }

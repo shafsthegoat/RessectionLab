@@ -22,7 +22,8 @@ import {measureEpisodeField} from './episodeFieldTiming.ts';
 import * as THREE from 'three';
 import type {OperativeSourceAsset, SourceBodyName, SourceOutline, SourceSurface} from '../operative-source-surfaces';
 import type {SourcePialBoundaryView} from '../operative-source-surfaces';
-import {episodePialMoves, updateEpisodePialRanges, type EpisodePialPacket} from './episodePialRows.ts';
+import {episodePialMoves, largeEpisodePialEdit, updateEpisodePialRanges, type EpisodePialPacket,
+  type EpisodePialRequest, type EpisodePialResult} from './episodePialRows.ts';
 import {applyMovedVertices, containMovedVertices, updatePialTarget, vertexFaceAdjacency, type VertexAdjacency} from './incrementalVertexUpdate.ts';
 import {updateIndexedVertexNormals} from './surfaceNormals.ts';
 import type {OperativeExposureBody} from '../operative-exposure-types';
@@ -52,7 +53,8 @@ import {FieldClipVolume, FieldWallGeometry, type ChunkVertices} from './fieldWal
 import {FieldWallCore, type CoreResult, type FieldCoreInit, type FieldCoreUpdate} from './fieldWallCore.ts';
 import {labelBoundaryRow,materialBoundaryOf, type MaterialBoundaryRow, type MaterialBoundaryView} from './materialBoundarySurface.ts';
 import {MaterialBandCore, type MaterialBandEdit, type MaterialBandInit, type MaterialBandRequest, type MaterialBandResult} from './materialBoundaryCore.ts';
-import {hidePialTriangles, materialWallGeometry, poseMaterialWallInPlace, posePialPatch, type PialSource} from './materialBoundaryDisplay.ts';
+import {hidePialTriangles, materialWallGeometry, poseMaterialWallInPlace, posePialPatch, wallPoseInput,
+  type EpisodeWallPoseRequest, type MaterialWallPose, type PialSource} from './materialBoundaryDisplay.ts';
 import {foldField, PialAppearance} from './pialAppearance.ts';
 import {sampleBrainShiftGrid, type BrainShiftDisplay, type BrainShiftGrid} from './brainShiftField.ts';
 import {CUT_WALL_MOTION, CUT_WALL_NORMAL, CutBoundaryTransport, CutWallDisplay, RestCutSupportIndex, installCutWallMesh, interimCutWallMotion} from './cutBoundaryTransport.ts';
@@ -910,6 +912,10 @@ function materialBandRecorder(init: MaterialBandInit): MaterialBandRecord | unde
   return record;
 }
 type BandSent = {at: number; stateId: string; edited?: number | null; reference?: boolean; wallRevision?:number};
+type BandPoseTarget = {result:MaterialBandResult;packet:SurgicalView['cutBoundaryTransportV1'];
+  grid:BrainShiftGrid|null|undefined;pia?:SourcePialBoundaryView;moved?:SurgicalView['moved']};
+const sameBandPose = (a: BandPoseTarget | undefined, b: BandPoseTarget) => !!a &&
+  a.result === b.result && a.packet === b.packet && a.grid === b.grid && a.pia === b.pia && a.moved === b.moved;
 type MaterialBandState = {backend: MaterialBandBackend; owner: Uint16Array; seq: number; inFlight: number;
   /** The newest job whose result was applied (results of older jobs are dropped). */
   appliedSeq: number; record?: MaterialBandRecord;
@@ -921,8 +927,9 @@ type MaterialBandState = {backend: MaterialBandBackend; owner: Uint16Array; seq:
   /** A/B rebuild (`rebuildMaterialBand`): pending until a job is sent, then that job's seq. */
   rebuild?: {seq: number | null};
   target: {view: SurgicalView; material: MaterialBoundaryView} | null; sentDigest: string | null; result?: MaterialBandResult;
-  drawn?: {result: MaterialBandResult; wallRevision?:number; packet: SurgicalView['cutBoundaryTransportV1']; transport?: CutBoundaryTransport;
-    pia?: SourcePialBoundaryView; grid?: BrainShiftGrid | null;moved?:SurgicalView['moved']};
+  drawn?: BandPoseTarget & {wallRevision?:number; transport?:CutBoundaryTransport};
+  poseWorker?: {worker:Worker; seq:number; requested?:BandPoseTarget};
+  poseWorkerFailed?: boolean;
   resultWallRevision?:number;wall?: Piece; patch?: THREE.Mesh; hidden?: Uint32Array; stats?: Record<string, number>};
 
 export class OperativeSourceScene {
@@ -967,7 +974,8 @@ export class OperativeSourceScene {
   private readonly vacancyBound: THREE.Mesh[] = [];
   readonly vacancy = new VacancyClip();
   private vacancyKey?: {decoded: DecodedVacancy | null; owner?: Uint16Array; removed: ReadonlySet<number>; fieldWall: boolean; content: string};
-  private admitted?: {owner?: Uint16Array; exposure: unknown; lumen: unknown; ordinary: unknown};
+  private admitted?: {owner?: Uint16Array; exposure: unknown; lumen: unknown; ordinary: unknown;
+    removed: SurgicalView['removed']; boneCells?:readonly number[]};
   private decodedVacancy?: {packet: SourceVacancyPacket | undefined; value: DecodedVacancy | null};
   /** Verification switch: withhold faces over vacancy (default) or draw every face the clip leaves. */
   vacancyEnabled = true;
@@ -1620,6 +1628,7 @@ export class OperativeSourceScene {
     const started = performance.now();
     const revision = view.episodeDisplay?.revision;
     const episodeId = view.episodeDisplay?.episodeId;
+    this.pialEpisodeDisplay = view.episodeDisplay;
     const stage = (name: string, from: number, family?: string) => {
       if (episodeId) measureEpisodeField(name, from, {episodeId, revision, family});
       return performance.now();
@@ -1627,15 +1636,17 @@ export class OperativeSourceScene {
     this.updateSharedPia((view as SurgicalView & {sourcePialBoundaryV1?: SourcePialBoundaryView}).sourcePialBoundaryV1);
     let at = stage('shared-pia', started, 'sourcePialBoundaryV1');
     const exposure = view.operativeExposureV1;
-    const removed = new Set(view.removed);
-    const sameCells = removed.size === this.removedSourceCells.size && view.removed.every(cell => this.removedSourceCells.has(cell));
+    const last = this.admitted;
+    const held = this.removedSourceCells, removed = last?.removed === view.removed ? held : new Set(view.removed);
+    const sameCells = removed === held || (removed.size === held.size && view.removed.every(cell => held.has(cell)));
     if (!sameCells) this.removedSourceCells = removed;
     // Incremental admission: a layer whose inputs are the same objects as at the last update (the bridge's
     // field-level delta keeps unchanged view fields identical) and whose removed cells are unchanged is not
     // touched. Without that identity every layer runs its own cheaper content check, as before.
-    const last = this.admitted;
     const sameRemoved = !!last && sameCells && last.owner === this.owner;
-    this.admitted = {owner: this.owner, exposure, lumen: view.vesselLumenV1, ordinary: this.ordinaryVesselExterior};
+    const boneCells = exposure?.bodies.bone?.cells;
+    this.admitted = {owner: this.owner, exposure, lumen: view.vesselLumenV1, ordinary: this.ordinaryVesselExterior,
+      removed:view.removed,boneCells};
     const exposureSame = sameRemoved && !!exposure && last?.exposure === exposure && unchangedFields(view, ['operativeExposureV1']);
     if (exposure && !exposureSame) for (const name of ['scalp', 'bone', 'dura'] as const) {
       const body = exposure.bodies[name];
@@ -1656,7 +1667,7 @@ export class OperativeSourceScene {
       if (displaced) for (const flap of display.flaps) this.moveFlap(flap, display.transport!, changed, removed, body, display.fold);
       this.updateLines(name, display, body, view, exposure);
     }
-    this.updateBoneRemoval(removed, exposure?.bodies.bone?.cells);
+    if (!sameRemoved || last?.boneCells !== boneCells) this.updateBoneRemoval(removed, boneCells);
     at = stage('exposure-and-bone', at, 'removed');
     this.updateCavity(view, removed);
     at = stage('cavity-update', at, 'materialBoundaryV1');
@@ -1677,6 +1688,81 @@ export class OperativeSourceScene {
   }
 
   private pialBoundaryPacket?: EpisodePialPacket;
+  private pialEpisodeDisplay?: SurgicalView['episodeDisplay'];
+  private pialWorker?: {worker: Worker; seq: number; requested?: EpisodePialPacket; wanted?: EpisodePialPacket};
+  private pialWorkerFailed = false;
+  get episodePialPending() { return !!this.pialWorker?.requested; }
+  private stopPialWorker() { this.pialWorker?.worker.terminate(); this.pialWorker = undefined; }
+
+  private queuePialWorker(packet: EpisodePialPacket, mesh: THREE.Mesh, rest: {positions: Float32Array; normals: Float32Array},
+    triangles: Uint32Array) {
+    if (this.pialWorkerFailed || typeof Worker === 'undefined' || typeof window === 'undefined') return false;
+    try {
+      if (!this.pialWorker) {
+        const worker = new Worker(new URL('./sourceMotion.worker.ts', import.meta.url), {type: 'module'});
+        const queue = this.pialWorker = {worker, seq: 0} as NonNullable<OperativeSourceScene['pialWorker']>;
+        const fail = () => {
+          if (this.pialWorker !== queue) return;
+          const wanted = queue.wanted;
+          this.stopPialWorker();
+          this.pialWorkerFailed = true;
+          if (wanted) this.updateSharedPia(wanted);
+          this.poseMaterialBand(); this.onAsyncChange?.();
+        };
+        worker.onerror = worker.onmessageerror = fail;
+        worker.onmessage = ({data}: MessageEvent<{type: string; seq: number; result?: EpisodePialResult; cookMs?: number}>) => {
+          if (this.pialWorker !== queue || data.seq !== queue.seq || !queue.requested) return;
+          if (data.type !== 'pial' || !data.result) { fail(); return; }
+          const prepared = queue.requested, wanted = queue.wanted!;
+          queue.requested = undefined;
+          if (prepared !== wanted) { this.queuePialWorker(wanted, mesh, rest, triangles); return; }
+          const start = performance.now();
+          const {positions, normals, moved, valid, min, max, centre, radius} = data.result;
+          for (const [name, values] of [['position', positions], ['normal', normals]] as const) {
+            const attr = mesh.geometry.getAttribute(name) as THREE.BufferAttribute;
+            attr.clearUpdateRanges();
+            attr.set(values);
+            attr.needsUpdate = true;
+          }
+          mesh.geometry.boundingBox ??= new THREE.Box3();
+          mesh.geometry.boundingBox.min.fromArray(min); mesh.geometry.boundingBox.max.fromArray(max);
+          mesh.geometry.boundingSphere ??= new THREE.Sphere();
+          mesh.geometry.boundingSphere.center.fromArray(centre); mesh.geometry.boundingSphere.radius = radius;
+          mesh.userData.sharedPialBoundary = valid;
+          this.pialTarget = moved.length ? positions : undefined;
+          this.pialTargetMoved = moved;
+          this.pialNormalsComputed = !!moved.length;
+          this.pialBoundaryPacket = prepared;
+          const ms = performance.now() - start;
+          this.pialAdmission = {incremental: 0, changed: positions.length / 3, renormalised: normals.length / 3,
+            ms, workerMs: data.cookMs};
+          measureEpisodeField('shared-pia-worker-install', start, {family: 'sourcePialBoundaryV1',
+            episodeId:this.pialEpisodeDisplay?.episodeId, revision:this.pialEpisodeDisplay?.revision,
+            sampleRevision:prepared.episodeRows?.revision, workerMs:data.cookMs,
+            rows: positions.length / 3, bytes: positions.byteLength + normals.byteLength});
+          this.poseMaterialBand(); this.onAsyncChange?.();
+        };
+        const source = {positions: rest.positions.slice(), normals: rest.normals.slice(), triangles: triangles.slice(),
+          digests: this.surfaces.get('pial')?.sourceDigests};
+        worker.postMessage({type: 'pial-init', source} satisfies EpisodePialRequest,
+          [source.positions.buffer, source.normals.buffer, source.triangles.buffer]);
+      }
+      const queue = this.pialWorker;
+      queue.wanted = packet;
+      if (!queue.requested) {
+        const rows = packet.episodeRows!, copy = rows.data.slice();
+        queue.requested = packet;
+        const request: EpisodePialRequest = {type: 'pial', seq: ++queue.seq, packet: {...packet, episodeRows: {...rows, data: copy}}};
+        queue.worker.postMessage(request, [copy.buffer]);
+      }
+      return true;
+    } catch {
+      this.stopPialWorker();
+      this.pialWorkerFailed = true;
+      return false;
+    }
+  }
+
   private updateSharedPia(packet: EpisodePialPacket | undefined) {
     const mesh = this.pialMesh, rest = this.voxel.get('pial');
     if (!mesh || !rest || !this.asset.pialContactBound) return;
@@ -1684,6 +1770,10 @@ export class OperativeSourceScene {
     if (packet === prior || (packet && prior && !packet.episodeRows && !prior.episodeRows && packet.schema === prior.schema &&
         packet.positionsSha256 === prior.positionsSha256 && packet.trianglesSha256 === prior.trianglesSha256 &&
         packet.ownersSha256 === prior.ownersSha256 && packet.positionsByVertexLE === prior.positionsByVertexLE)) return;
+    const pristine = this.surfaces.get('pial')?.triangles;
+    if (packet?.episodeRows && pristine && (this.episodePialPending || largeEpisodePialEdit(prior, packet)) &&
+      this.queuePialWorker(packet, mesh, rest, pristine)) return;
+    if (!packet?.episodeRows) this.stopPialWorker();
     const started = performance.now();
     const direct = this.pialTarget && prior && packet && mesh.userData.sharedPialBoundary ?
       updateEpisodePialRanges(this.pialTarget, prior, packet) : null;
@@ -1712,7 +1802,6 @@ export class OperativeSourceScene {
     // state writes and uploads only its changed vertex rows and the normals of their faces, bit-identically.
     // Normals come from the pristine source triangles: triangles hidden under a material-boundary cut still shade
     // their neighbours as before.
-    const pristine = this.surfaces.get('pial')?.triangles;
     if (next !== rest.positions && this.pialNormalsComputed && pristine instanceof Uint32Array) {
       this.pialAdjacency ??= vertexFaceAdjacency(pristine, attribute.count);
       const update = applyMovedVertices(geometry, next, candidates, this.pialAdjacency, pristine);
@@ -1746,7 +1835,7 @@ export class OperativeSourceScene {
   private pialTargetMoved: Uint32Array = new Uint32Array(0);
   private pialAdjacency?: VertexAdjacency;
   /** The last shared-pia admission: incremental or whole, vertices written and renormalised, main-thread ms. */
-  pialAdmission: {incremental: number; changed: number; renormalised: number; ms: number} | null = null;
+  pialAdmission: {incremental: number; changed: number; renormalised: number; ms: number; workerMs?: number} | null = null;
 
   /** Plan a large motion update against the installed source, without mutating scene or pick objects. */
   prepareVesselMotion(view:SurgicalView,owner:Uint16Array|undefined,ordinary:boolean) {
@@ -2516,7 +2605,7 @@ export class OperativeSourceScene {
   materialBandStats: Record<string, number> | null = null;
   get materialBandPending() {
     const mb = this.materialBand;
-    return !!mb && (mb.inFlight > 0 || (!!mb.target && mb.target.material.bandDigest !== mb.sentDigest));
+    return !!mb && (mb.inFlight > 0 || !!mb.poseWorker?.requested || (!!mb.target && mb.target.material.bandDigest !== mb.sentDigest));
   }
   get episodeWallStatus():import('../surgical-episode').EpisodeWallStatus|null {
     const mb=this.materialBand,display=mb?.target?.view.episodeDisplay;
@@ -2524,7 +2613,7 @@ export class OperativeSourceScene {
     const wallRevision=mb.drawn?(mb.drawn.wallRevision??0):null;
     return {episodeId:display.episodeId,fieldRevision:display.revision,wallRevision,
       ageTicks:wallRevision===null?null:Math.max(0,display.revision-wallRevision),
-      pending:mb.target.material.bandDigest!==mb.drawn?.result.digest};
+      pending:this.episodePialPending||!!mb.poseWorker?.requested||mb.target.material.bandDigest!==mb.drawn?.result.digest};
   }
   /** The material band's drawn parts (audits): the wall mesh, the pial patch and the hidden source triangles. */
   get materialBandParts() {
@@ -2544,6 +2633,7 @@ export class OperativeSourceScene {
     if (pial && index && mb.hidden?.length) hidePialTriangles(index, pial.triangles, mb.hidden, new Uint32Array(0));
     if (this.pialMesh) this.cavity.gate(this.pialMesh.material as THREE.Material, true);
     mb.backend.dispose();
+    mb.poseWorker?.worker.terminate();
     this.bandSentAt.clear();
     this.bandHeld.clear();
     if (this.cavity.field === mb.result?.carved) this.cavity.set(null);
@@ -2583,8 +2673,10 @@ export class OperativeSourceScene {
     if (installed >= 0) mb.ahead.splice(0, installed + 1);
     const held = mb.held;
     if (held && !mb.ahead.includes(held.result.digest)) { mb.held = undefined; this.drawMaterialBand(held.seq, held.result, held.build, held.merge, held.at); }
-    this.cavityInput = {occupancy: new Map(), owner, moved: view.moved ?? [], removed: view.removed, regions: view.scene.regions};
-    this.cavitySourceAt = this.cavityResolver(view.moved ?? [], this.removedSourceCells, owner);
+    const moved = view.moved ?? [], previous = this.cavityInput;
+    if (!this.cavitySourceAt || previous?.owner !== owner || previous.moved !== moved || previous.removed !== view.removed)
+      this.cavitySourceAt = this.cavityResolver(moved, this.removedSourceCells, owner);
+    this.cavityInput = {occupancy: new Map(), owner, moved, removed: view.removed, regions: view.scene.regions};
     this.sendMaterialBand();
     // The same band under a new transport or pia (traction, release): re-pose only.
     this.poseMaterialBand();
@@ -2731,8 +2823,48 @@ export class OperativeSourceScene {
     this.onAsyncChange?.();
     entry.followMs = performance.now() - followed;
   }
+  private queueMaterialWallPose(mb: MaterialBandState, target: BandPoseTarget, view: SurgicalView, pial?:PialSource) {
+    if(mb.poseWorkerFailed || typeof Worker === 'undefined' || typeof window === 'undefined') return false;
+    try {
+      if (!mb.poseWorker) {
+        const worker = new Worker(new URL('./sourceMotion.worker.ts', import.meta.url), {type:'module'});
+        const queue: NonNullable<MaterialBandState['poseWorker']> = mb.poseWorker = {worker,seq:0};
+        const fail = () => {
+          if (this.materialBand !== mb || mb.poseWorker !== queue) return;
+          worker.terminate();
+          mb.poseWorker = undefined;
+          mb.poseWorkerFailed = true;
+          this.poseMaterialBand(); this.onAsyncChange?.();
+        };
+        worker.onerror = worker.onmessageerror = fail;
+        worker.onmessage = ({data}: MessageEvent<{seq:number;type:string;result?:MaterialWallPose;cookMs:number}>) => {
+          if(this.materialBand !== mb || mb.poseWorker !== queue || data.seq !== queue.seq || !queue.requested)return;
+          if(data.type !== 'band-pose' || !data.result){fail();return;}
+          const prepared = {target:queue.requested, pose:data.result, workerMs:data.cookMs};
+          queue.requested = undefined;
+          this.poseMaterialBand(prepared);
+          this.onAsyncChange?.();
+        };
+      }
+      const queue = mb.poseWorker;
+      if (!queue.requested) {
+        const {input,weld,transfer} = wallPoseInput(target.result,pial);
+        const request:EpisodeWallPoseRequest = {type:'band-pose',seq:++queue.seq,input,weld,sceneId:view.scene.sceneId,
+          grid:target.grid,moved:target.moved,packet:target.packet,shape:this.shape,affine:this.affine};
+        queue.requested = target;
+        queue.worker.postMessage(request,transfer);
+      }
+      return true;
+    } catch {
+      mb.poseWorker?.worker.terminate();
+      mb.poseWorker = undefined;
+      mb.poseWorkerFailed = true;
+      return false;
+    }
+  }
+
   /** Pose the wall (nodes through the cut transport, weld vertices on the pia) and the pial patch. */
-  private poseMaterialBand() {
+  private poseMaterialBand(prepared?:{target:BandPoseTarget;pose:MaterialWallPose;workerMs:number}) {
     const mb = this.materialBand, result = mb?.result;
     // Incremental protocol: the drawn band follows the newest transport and pia while a newer band is built.
     if (!mb?.target || !result || (!mb.target.view.episodeDisplay&&(mb.target.material.labelBoundary||materialBandReference()) &&
@@ -2741,20 +2873,29 @@ export class OperativeSourceScene {
     const packet = view.cutBoundaryTransportV1, grid = this.cutWallShift?.grid, pia = this.pialBoundaryPacket;
     const moved=result.labelSamplesPerAxis?view.moved:undefined;
     const drawn = mb.drawn;
-    if (drawn?.result === result && drawn.packet === packet && drawn.grid === grid && drawn.pia === pia&&drawn.moved===moved) return;
+    const target = {result,packet,grid,pia,moved};
+    if (sameBandPose(drawn, target)) return;
     const started = performance.now();
     const trace = {episodeId: view.episodeDisplay?.episodeId, revision: view.episodeDisplay?.revision};
+    const pial = this.pialSource();
+    const ready = prepared && sameBandPose(prepared.target, target) ? prepared : undefined;
+    if (view.episodeDisplay && !ready) {
+      if (this.episodePialPending) return;
+      if (result.positions.length >= 4096 * 3 && this.queueMaterialWallPose(mb,target,view,pial)) {
+        measureEpisodeField('wall-pose-submit', started, {...trace, family:'materialBoundaryV1'});
+        return;
+      }
+    }
     const transport = drawn?.packet === packet ? drawn?.transport :
       CutBoundaryTransport.decode(packet, view.scene.sceneId, this.shape, this.affine);
     measureEpisodeField('cut-transport-decode', started, {...trace, family: 'cutBoundaryTransportV1'});
     let stageAt = performance.now();
     const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1;
-    const pial = this.pialSource();
     if (drawn?.result === result && mb.wall) {
       // The same band under a new transport, shift or pia: re-pose the drawn wall in place (motion and posed normal
       // rewritten where they changed, uploaded by sub-range) and the patch on the current pia.
       const geometry = mb.wall.mesh.geometry as THREE.BufferGeometry;
-      const {bound, boundNodes, changed} = poseMaterialWallInPlace(geometry, result, transport, grid, this.shape, pial,moved);
+      const {bound, boundNodes, changed} = poseMaterialWallInPlace(geometry, result, transport, grid, this.shape, pial,moved,ready?.pose);
       measureEpisodeField('wall-pose', stageAt, {...trace, family: 'materialBoundaryV1'});
       stageAt = performance.now();
       if (pial && mb.patch) posePialPatch(result, pial, mb.patch.geometry);
@@ -2764,11 +2905,12 @@ export class OperativeSourceScene {
       mb.drawn = {result, packet, transport, grid, pia,moved,wallRevision:mb.resultWallRevision};
       mb.stats = {bound, boundNodes, vertices: result.positions.length / 3, poseMs: performance.now() - started};
       this.logAsync({kind: 'band-pose', outcome: 'applied', stateId: view.stateId, doneAt: performance.now(), mainMs: mb.stats.poseMs,
+        workerMs: ready?.workerMs,
         vertices: mb.stats.vertices, triangles: geometry.index ? geometry.index.count / 3 : 0, rebuilt: 'ranges', changed,
         cause: [drawn.packet !== packet && 'transport', drawn.grid !== grid && 'shift', drawn.pia !== pia && 'pia'].filter(Boolean).join('+')});
       return;
     }
-    const {wall, top, bound, boundNodes} = materialWallGeometry(result, transport, grid, [...this.outwardVoxel], spacing, this.shape, pial,moved);
+    const {wall, top, bound, boundNodes} = materialWallGeometry(result, transport, grid, [...this.outwardVoxel], spacing, this.shape, pial,moved,ready?.pose);
     measureEpisodeField('wall-mesh-build', stageAt, {...trace, family: 'materialBoundaryV1'});
     if (mb.wall) this.removePiece(mb.wall, true);
     const regions = this.cavityInput?.regions ?? [];
@@ -2817,6 +2959,7 @@ export class OperativeSourceScene {
     mb.drawn = {result, packet, transport, grid, pia,moved,wallRevision:mb.resultWallRevision};
     mb.stats = {bound, boundNodes, vertices: result.positions.length / 3, poseMs: performance.now() - started};
     this.logAsync({kind: 'band-pose', outcome: 'applied', stateId: view.stateId, doneAt: performance.now(), mainMs: mb.stats.poseMs,
+      workerMs: ready?.workerMs,
       vertices: mb.stats.vertices, triangles: wall.index ? wall.index.count / 3 : 0, rebuilt: 'mesh',
       cause: [drawn?.result !== result && 'band', drawn?.packet !== packet && 'transport', drawn?.grid !== grid && 'shift', drawn?.pia !== pia && 'pia'].filter(Boolean).join('+')});
   }
@@ -3334,7 +3477,7 @@ export class OperativeSourceScene {
   private lazyFloor?:{first:THREE.Mesh;grid:unknown;limit:number;value:{readonly lazy:true;get():FluidFloorSource|undefined}};
   /** True while the removal-field wall drawn is behind the newest admitted state (a worker update in flight or
    * waiting to be sent): the deferred tier of admission is not drained. */
-  get fieldWallPending(){const fw=this.fieldWall;return this.materialBandPending||!!fw&&(fw.inFlight>0||!!fw.target&&!this.fieldSent(fw));}
+  get fieldWallPending(){const fw=this.fieldWall;return this.episodePialPending||this.materialBandPending||!!fw&&(fw.inFlight>0||!!fw.target&&!this.fieldSent(fw));}
   admittedCutWall(view:SurgicalView){
     const mb = this.materialBand;
     if (mb) {
@@ -3663,6 +3806,7 @@ export class OperativeSourceScene {
   }
 
   dispose() {
+    this.stopPialWorker();
     const materials = new Set<THREE.Material>();
     this.group.traverse((o) => {
       const mesh = o as THREE.Mesh;

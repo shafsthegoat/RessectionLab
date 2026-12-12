@@ -1,8 +1,48 @@
 import {sharedPialMoves, type SourcePialBoundaryView, type SourceSurface} from '../operative-source-surfaces.ts';
+import {Box3, Sphere, Vector3, BufferAttribute} from 'three';
+import {updateIndexedVertexNormals} from './surfaceNormals.ts';
 
 export type EpisodePialPacket = SourcePialBoundaryView & {
   episodeRows?: {data: Uint32Array; sparse: boolean; revision: number; ranges?: Uint32Array; base?: number};
 };
+export type EpisodePialSource = {positions: Float32Array; normals: Float32Array; triangles: Uint32Array;
+  digests: SourceSurface['sourceDigests']};
+export type EpisodePialRequest = {type: 'pial-init'; source: EpisodePialSource}
+  | {type: 'pial'; seq: number; packet: EpisodePialPacket};
+export type EpisodePialResult = ReturnType<typeof prepareEpisodePia>;
+
+/** The full projection and bounds for source-motion work that is too large for an in-frame edit. */
+export function prepareEpisodePia(packet: EpisodePialPacket, source: EpisodePialSource) {
+  const moves = episodePialMoves(packet, source.positions, source.digests);
+  const positions = source.positions.slice(), normals = source.normals.slice();
+  if (moves?.indices.length) {
+    for (let i = 0; i < moves.indices.length; i++) {
+      const to = 3 * moves.indices[i], from = 3 * i;
+      positions[to] = moves.positions[from];
+      positions[to + 1] = moves.positions[from + 1];
+      positions[to + 2] = moves.positions[from + 2];
+    }
+    updateIndexedVertexNormals(positions, source.triangles, normals);
+  }
+  const attribute = new BufferAttribute(positions, 3);
+  const box = new Box3().setFromBufferAttribute(attribute), sphere = new Sphere();
+  const centre = box.getCenter(sphere.center), point = new Vector3();
+  let radius2 = 0;
+  for (let v = 0; v < attribute.count; v++)
+    radius2 = Math.max(radius2, centre.distanceToSquared(point.fromBufferAttribute(attribute, v)));
+  return {positions, normals, moved: moves?.indices ?? new Uint32Array(), valid: !!moves,
+    min: box.min.toArray(), max: box.max.toArray(), centre: centre.toArray(), radius: Math.sqrt(radius2)};
+}
+
+/** Worker preparation is reserved for whole projections, skipped bases and large range edits. */
+export function largeEpisodePialEdit(prior: EpisodePialPacket | undefined, next: EpisodePialPacket) {
+  const a = prior?.episodeRows, b = next.episodeRows;
+  if (!b || b.data.length < 4096 * 4) return false;
+  if (!a || !b.ranges || b.base !== a.revision || b.data.length !== a.data.length || a.sparse || b.sparse) return true;
+  let changed = 0;
+  for (let i = 1; i < b.ranges.length; i += 2) changed += b.ranges[i];
+  return changed > 1024;
+}
 
 /** Stable episode rows overlay the authenticated opening packet. Other rows of that packet still apply. */
 export function episodePialMoves(packet: EpisodePialPacket, rest: Float32Array, digests: SourceSurface['sourceDigests']) {

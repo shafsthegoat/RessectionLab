@@ -927,7 +927,11 @@ revision and pending flag accompany the fenced frame.
 
 The persistent episode carries the pial stream's typed rows through to the viewer. Stable range edits write
 into the resident positions for the exact drawn base. First views, skipped bases, and appended vertices merge
-the typed rows with the authenticated opening packet. A settled frame uses the same positions and pristine
+the typed rows with the authenticated opening packet. For large pial updates the source-motion worker prepares
+positions, pristine-index normals and bounds and transfers the result for installation. The same worker module
+poses large material walls from the captured band, cut transport and the pial triangles at the weld. Each
+scene retains one active job per surface and switches to the newest requested state after that job completes.
+A settled frame uses the same positions and pristine
 triangle normals as a rebuild. A frame waiting for received geometry to install omits the tools and is
 reported as unsettled. Pose updates continue against the installed base between geometry publications.
 The [field sequence test](materialBoundarySurface.test.mjs) compares the drawn pia, band, wall, patch and

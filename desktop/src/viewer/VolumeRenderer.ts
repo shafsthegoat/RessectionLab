@@ -3663,9 +3663,13 @@ export class VolumeRenderer {
     const surgicalAnimationActive=this.advanceSurgicalAnimation(performance.now());
     // Capture before any synchronous telemetry listener can replace the view.
     const publication=this.pendingSurgicalPublication,renderedView=this.surgicalInteraction?.preview??this.surgicalInteraction?.view??null;
-    const episodeWall=this.sourceScene?.episodeWallStatus??null;
+    const wallStatus=this.sourceScene?.episodeWallStatus??null;
+    const poseRevision=wallStatus&&this.posePacket?.loopId===wallStatus.episodeId?this.posePacket.quantum:null;
+    const episodeWall=wallStatus&&wallStatus.wallRevision!==null&&poseRevision!==null?
+      {...wallStatus,ageTicks:Math.max(wallStatus.ageTicks??0,poseRevision-wallStatus.wallRevision)}:wallStatus;
     const episodeWaiting=!this.surgicalInteraction?.preview&&
-      (episodeGeometryPending(renderedView?.episodeDisplay,this.episodeGeometryDemand)||!!episodeWall?.pending);
+      (episodeGeometryPending(renderedView?.episodeDisplay,this.episodeGeometryDemand)||!!episodeWall?.pending||
+        !!(renderedView?.episodeDisplay&&this.sourceScene?.episodePialPending));
     const suppressedTools:THREE.Object3D[]=[];
     if(episodeWaiting){
       for(const {group} of this.surgicalSlots?.values()??[])if(group.visible)suppressedTools.push(group);
@@ -3842,7 +3846,7 @@ export class VolumeRenderer {
         completionPollMs:elapsed,fenceSubmittedAt,completionAt,fenceAfterSubmitMs:completionAt-fenceSubmittedAt,measurement:'submission-to-fence-poll-upper-bound'}}));
       if(this.disposed||this.graphicsLost)return;
       if(completed){
-        const wallKey=episodeWall?JSON.stringify(episodeWall):'';
+        const wallKey=wallStatus?JSON.stringify(wallStatus):'';
         if(wallKey!==(this.publishedEpisodeWall??'')){
           this.publishedEpisodeWall=wallKey;
           this.canvas.dispatchEvent(new CustomEvent('surgical-episode-wall',{bubbles:true,detail:episodeWall}));

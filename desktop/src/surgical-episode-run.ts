@@ -405,6 +405,7 @@ export class EpisodeRun {
     if(!this.log.started)return;
     const flushStarted=performance.now();
     const frame=this.pendingField;this.pendingField=null;
+    let acknowledgement:number|undefined;
     if(frame){
       try{
       const started=performance.now(),message=decodeEpisodeField(frame,this.wallWidth);
@@ -431,7 +432,7 @@ export class EpisodeRun {
           this.log.fields.push({revision:taken.revision,base:message.base,at:started,applyMs:performance.now()-started,changed:taken.changed,skipped:0});
           if(taken.changed.some(field=>geometryFields.has(field)))this.meter.field(taken.revision,this.pendingFieldAt);
         }
-        if(!this.finished&&!message.final)this.sender.ack(taken.revision);
+        if(!this.finished&&!message.final)acknowledgement=taken.revision;
       }
       }finally{this.fieldConsumed(frame);}
     }
@@ -450,6 +451,7 @@ export class EpisodeRun {
     this.onView(episodeView(this.base,{...this.fieldsView,...this.jsonFields.fields},pose,this.id,this.consumer.revision,
       this.instruments,{...this.fieldsRevisions,...this.jsonFields.revisions},++this.displaySerial,
       {slots:this.slotGeometry,pending:this.pendingSlotGeometry}) as unknown as SurgicalView,pose);
+    if(acknowledgement!==undefined)this.sender.ack(acknowledgement);
     measureEpisodeField('view-publication',started,{episodeId:this.id,revision:this.consumer.revision});
     if(frame)measureEpisodeField('field-flush',flushStarted,{episodeId:this.id,revision:frame.seq,bytes:frame.bytes.byteLength});
   }
