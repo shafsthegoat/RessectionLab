@@ -1154,6 +1154,93 @@ indentation declaration covers the rounded dissector. The dated evidence
 folder contains the exact CUSA branch and the separate registered dissector
 proofs, including a negative control and cold phase replay.
 
+### Embedded vessels and tensioned membranes
+
+Opt-in declarations on a tissue-mechanics revision-4 engine, joined to the
+Hex8 solve through the coupling seam (`surgical_mechanics_coupling`). The
+replayed `configure` action takes `embeddedVessels`
+(`surgical_embedded_vessels.default_declaration(paths)`) and `membranes`
+(`surgical_membranes.default_declaration(centre, radius)`). Recordings without
+them replay unchanged: every new branch is behind these state fields.
+
+**Vessel rods (`embeddedVesselRevision` 1).** Each declared `vesselLumenV1`
+path becomes a chain of centreline nodes every 0.5 mm over the part of the path
+inside the patch plus a 2 mm margin at declaration. Elements are corotational
+bars (`EA/(2 L0)(l - L0)^2`, `L0` the in-situ length over the in-situ axial
+pre-stretch) and turning-angle hinges (`EI/(2 lbar)(theta - theta0)^2`), with
+the annular rigidity of the lumen's radius and wall thickness. Each node is
+tied to its host trilinear point by a central zero-rest-length penalty
+(`0.02 N/mm` per mm of tributary length) scaled by the retained share of the
+host element's parenchyma (the vessel's own wall cells, which the patch
+treats as host tissue through `mechanics_host_cells`, do not support it). A
+curved pre-stretched vessel needs lateral support in situ; that support is the
+rod's own in-situ internal force, carried by the ties, rotated with the host's
+lagged element rotation and scaled by the same retained share, so a rigid
+rotation is force free and removing the parenchyma lets the span move. Nodes
+outside the current patch and the chain ends are held. Each world tick the rod
+gives the seam a lagged tangent (refreshed after 0.05 mm of node motion, so the
+keyed factor is reused) and its right-hand side; the solve is monolithic.
+Tool-wall contact is a penalty (`0.18 N/mm`, the earlier rod value) between
+the tool envelopes and the rod's current capsules, evaluated at the world tick
+from the committed tool pose (not per motion substep). The lumen display and
+lumen contact geometry read the rod nodes inside the embedded arc, so the
+guards still stop a tool at the moving wall. Consequences go through the
+existing laws (see [vascular graph](vascular-graph.md#pressure-and-storage)).
+
+| Parameter | Value | Provenance |
+| --- | ---: | --- |
+| Artery axial tangent modulus | 0.65 MPa | sourced: ovine MCA at the in vivo stretch, 0.65 ± 0.13 MPa (Bell, Sullivan and Monson 2015, doi 10.3389/fbioe.2015.00002) |
+| Artery in-situ axial stretch | 1.12 | sourced: ovine MCA 1.12 ± 0.04 (same study) |
+| Artery failure stretch over in situ | 1.61 | sourced: ovine MCA 1.61 ± 0.15 (same study) |
+| Vein modulus, in-situ stretch, failure | 0.16 MPa, 1.05, 2.2 | assumed-research, scaled from Monson et al. 2003 (fresh human cortical arteries: about twice the venous failure stress at half the stretch) |
+| Unclassified vessel (`uncertain`) | arterial values | assumed-research: the smaller failure stretch |
+| Tie penalty | 0.02 N/mm per mm | assumed-research numerical embedding, 10–30 × the Hex8 nodal stiffness |
+| Contact penalty | 0.18 N/mm | assumed-research (existing rod value) |
+| Contact wound dose | scene `mechanicalDoseNs` | the existing compliant-wound parameter |
+
+**Membranes (`membraneRevision` 1).** St Venant–Kirchhoff plane-stress
+constant-strain triangles with an in-situ pre-stretch, an optional dihedral
+hinge, frictionless unilateral penalty contact and an opening operation that
+deletes elements. The engine record is the arachnoid: the registered source
+pial triangles within the declared radius, each interior node tied by a
+trabecular tie to the host 0.5 mm beneath it (stiffness per area = the human
+pia–arachnoid normal traction modulus 12.6 kPa (Benko et al. 2021) over an
+assumed 0.3 mm gap), rim nodes held, the same in-situ support rule as the rods.
+`surgical_membranes.cut(engine, a, b)` opens it along a segment (the call a
+micro-scissors hook would make; no instrument is wired yet). The display
+arachnoid of `surgical_source_surfaces` remains the visual. Dura: material
+values are declared (pooled cranial dura 68.1 MPa, strength 7.3 MPa, 14.4 %
+strain at maximum force; 2022 meta-analysis, PMC9132839) and the element,
+contact and opening controls cover it, but the engine dura is still the
+kinematic exposure leaf: it is not coupled in this revision. The 88
+pre-authored seam edges remain the dural cut record; an arbitrary cut path
+would need the membrane's triangles to be the dura's own mesh so the incision
+can delete the triangles it crosses, plus a stay-suture record for the
+reflected leaf.
+
+**Controls** (`tests/test_surgical_embedded_vessels.py`,
+`tests/test_surgical_membranes.py`): an anchored rod in a homogeneously strained
+host takes the host stretch to 1e-12; cumulative tie forces equal the rod axial
+load to 1e-9; rigid rotation of a curved pre-stretched rod leaves tie force and
+net moment below 1e-10; an unsupported span under a transverse load matches the
+tensioned-beam formula within 1 %; host reciprocity and nodal equilibrium to
+1e-10; a pre-tensioned disk under a central point load follows
+`F ln(R/r)/(2 pi T)` within 1 %; a cut releases the analytic strain energy to
+1e-9; contact pushes but never pulls; on a generated scene the coupled vessel
+moves with a suction pull, carries tie forces, and snapshot, restore and replay
+reproduce the state id; removed parenchyma leaves rod nodes unsupported; a
+breach reaches the graph port, edge flow and the field source.
+
+**Limits.** Quasi-static, one linearisation per world tick (the rod and the
+sheet lag like the Hex8 corotation). Bending has no twist and no rest
+curvature direction (the turning angle only). Ties are isotropic penalties,
+not a fitted perivascular law. Tool contact is sampled at 40 Hz from the
+committed pose. Vessels in the subarachnoid space are not yet tied to the
+arachnoid sheet (the seam ties auxiliary nodes to the host only). Compression
+and kinking do not change conductance. Patient blood flow, wall thickness and
+downstream territory remain UNKNOWN; all moduli are from other species or
+pooled cadaveric data.
+
 #### Resident coupled blocks with identical results (December 10)
 
 No physical law, parameter or tolerance changed. Every state id is unchanged; nothing is skipped: each

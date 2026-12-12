@@ -146,6 +146,27 @@ measure oxygen delivery, imaging ischemia, infarction, paralysis or aphasia.
 Indirect compression from tissue stress, vessel collapse, autoregulation,
 pulsatility, heart-height adjustments and patient ICP are not modeled.
 
+**Stretch and support loss from embedded rods (`embeddedVesselRevision` 1).**
+When a recording declares embedded vessels (`surgical_embedded_vessels.py`,
+see [surgical physics](surgical-physics-v2.md#embedded-vessels-and-tensioned-membranes)),
+a declared lumen path inside the Hex8 revision-4 patch is a rod coupled to the
+tissue. After every world tick the rod writes, for its hydraulic edge, the
+existing stretch law's inputs: `axialStrain` (largest element extension over
+the in-situ length inside `hydraulicArcMm`) and `stretchResistanceRatio`
+(length-weighted `(1+e)^3`, Poiseuille at constant lumen volume), so a
+stretched vessel conducts less through `_edge_conductance` exactly as the
+older tether law did. Two causes open the existing lumen lateral breach
+(`lateralBreaches` record plus `open_lateral_port`, with the blade law's
+aperture and leak): an element stretched past the failure stretch of its
+class (`axial-overstretch`), or a tool-wall contact dose reaching the scene's
+`mechanicalDoseNs` (`wall-contact-dose`). The breach then bleeds through the
+graph port and the ordinary field (fluid law 2 per-body share), unchanged.
+Support loss is not a separate law: removed parenchyma releases ties, the rod
+moves, and only its strain reaches the graph. Removal of the vessel's own wall
+owners keeps today's meaning (`unsupported_flow_edges`). Compression and
+kinking are not converted to conductance; patient flow, wall thickness and
+downstream territory stay UNKNOWN.
+
 ## Evidence and independent checks
 
 [Olufsen et al.](https://pubmed.ncbi.nlm.nih.gov/11792673/) used a two-resistor,

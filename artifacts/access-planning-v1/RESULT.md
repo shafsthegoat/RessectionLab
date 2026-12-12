@@ -7,6 +7,33 @@ Dura is assumed. Patient function, actual lesion boundaries, venous anatomy,
 vascular territory and perfusion, and calibrated tissue response remain
 unknown.
 
+## What restricted v1
+
+A read-only review on December 3 found that most of v1's limits came from the
+planner and the scripted operator, not from the anatomy or the opening.
+Version 2 removes these limits under a new frozen protocol and keeps the
+results below as recorded. The v2 protocol is frozen in
+[its experiment declaration](../../manifests/experiments/access-planning-v2.json); its result file was not
+written before the branch closed, so no v2 result is claimed here.
+
+- **Planner.** Every axis passed through the lesion centroid. Only three
+  axes were tried, and any axis more than 50° from the grid's +k was skipped,
+  so the CTRL_1277 table used one axis. Head position changed gravity only.
+  `build-plan` accepted only axial cones, so projection rows such as CTRL_1686
+  C03/C06 could not be built. The selected C01 row had a predicted reach of
+  0 mm³. The tract objective summed overlapping tracts. Rows at 22 mm used
+  recorded bodies; rows at 26 and 30 mm used a synthetic model. The cavity
+  was the ball at each reachable tip, not the line that reached it. As a
+  result, CTRL_1686 reported 0.00 Frazier pool reach in all 54 rows.
+- **Portal comparison.** Portals were confined to the opened dura and used
+  one straight line each, with tilt at most 42°. They inherited the
+  recorded ±40° closed wedges about the old pivot.
+- **Operator.** Every line passed through one pivot disc of radius at most
+  9 mm. The corticotomy could grow only to the 11.5 mm entry-zone disc.
+  A single wall reading in the 3 mm band closed a ±40° wedge at every depth.
+  Three closures covered 59% of the azimuth. At the CTRL_1277 stop, 2,685 of
+  the 6,284 mm³ of remaining extent lay in closed wedges.
+
 ## Frozen selection and historical failures
 
 The frozen rule visits tumour-02 hosts in catalogue order after CTRL_1277

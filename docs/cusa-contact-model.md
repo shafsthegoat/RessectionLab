@@ -970,6 +970,38 @@ these are not clipped.
 Receipts: `qc/engine-continuation-20261203/material-boundary/` on the
 [owner drive](local-storage-ledger.md).
 
+#### Collision against the drawn zero set (investigated December 3, still open)
+
+The 0.127 mm gap is not a clamp artefact that a better ball radius can
+remove. At the 25 worst drawn vertices of the matched 276 cut the pia grazes
+a lattice edge: phi changes by only 0.05–0.11 mm over the 0.25 mm edge
+(for example +0.042 to −0.011), so the linear crossing lies 0.15–0.24 mm from
+the last material sample, whose ball radius is its own phi (at most h/2,
+set by `phi_uncut`). Every ball family was measured against the same
+vertices with the acceptance metric (p99 of |gap| at near-edit cortical
+vertices, rest frame):
+
+| Collision radius of a material sample | p99 (mm) | Side |
+| --- | ---: | --- |
+| phi (current law) | 0.127 | collision inside the drawn surface |
+| nearest crossing on its six lattice edges | 0.121 (0.104 with h for interior samples) | inside |
+| farthest crossing on its six lattice edges | 0.143 | collision outside the drawn surface |
+| exact rest-pia distance and half the distance to the nearest carved sample, capped at 0.125–0.5 mm | 0.121–0.127 | inside |
+
+A union of balls cannot follow a surface that grazes the lattice, so no
+radius rule meets the 0.05 mm target. The proposed correction (not built or
+measured) puts the pia itself into the collision primitive: material = the
+uncut sub-sample territory
+(balls of h/2 for every uncut sample, including exterior ones) intersected
+with the inside of the posed pia, with the capsule, the flat cylinder and the
+removal zone tested against the pial triangles. An indicative measurement on
+the same vertices (distance to the boundary of the intersection approximated
+by the larger of ball gap and pia distance outside it, the smaller inside)
+gives p99 0.049 mm, max 0.092 mm. That changes every contact routine of
+revision 2 (capsule, cylinder and zone against a clipped ball instead of a
+point) and was not made. Revision 2 should not be recorded until it is. Script: `native-contact/driver/radius_rules.py` in the
+December 3 engine-continuation outputs.
+
 `tests/test_surgical_cusa_flat_tip.py` and
 `tests/test_surgical_material_boundary.py` cover the declaration, the
 appended profile and the no-removal-without-contact probe. They also cover
