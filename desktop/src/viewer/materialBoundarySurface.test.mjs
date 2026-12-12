@@ -224,7 +224,10 @@ test('episode fields match a fresh cavity, pia and transported wall through remo
     {rows: [row(3, .2), row(100, .125)], band: view.materialBoundaryV1.rows, transport: cut(.1, 0)},
     {rows: [row(3, .25)], ranges: [0, 1], band: view.materialBoundaryV1.rows.slice(1), removed: [id(8, 8, 8)], transport: cut(.1, 0)},
     {rows: [row(9, .5)], ranges: [2, 1], count: 3, moved: [[id(8, 8, 7), id(7, 8, 7)]], transport: cut(.2, .3)},
-    {rows: [row(100, 0)], ranges: [1, 1], count: 3, band: view.materialBoundaryV1.rows.slice(2), transport: cut(.25, .3), final: true},
+    {rows: [row(3, .25), row(100, .125), row(9, .5)], count: 3,
+      band: carveRows({centre:[9,8,7.6],radius:1.6,box:[[6,4,4],[13,12,11]],law:'pia-clipped-v2'}),
+      transport: {...cut(.2, .3), originIndex:[7,6,6]}},
+    {rows: [row(100, 0)], ranges: [1, 1], count: 3, transport: {...cut(.25, .3), originIndex:[7,6,6]}, final: true},
   ];
   const compareMesh = (actual, expected) => {
     assert.ok(actual && expected);
@@ -708,6 +711,39 @@ test('a band sent ahead of its state is held until the state is installed', () =
     // Another law is not prefetched.
     assert.equal(scene.prefetchMaterialBand({...d, materialBoundaryV1: {...d.materialBoundaryV1, materialBoundary: 'pia-clipped-v1', bandDigest: 'x'}}), false);
   } finally { scene.dispose(); }
+});
+
+test('a pending episode band leaves the clip and cut mouth together, then catches up across skipped results', () => {
+  const initial=materialView('opening'),scene=materialScene(),fresh=materialScene();
+  const box=[[4,4,4],[12,12,11]];
+  const band=(revision,centre,radius)=>({...initial,stateId:`episode:test:${revision}`,
+    episodeDisplay:{episodeId:'test',revision,fieldRevisions:{materialBoundaryV1:revision}},
+    materialBoundaryV1:{...initial.materialBoundaryV1,bandDigest:`sample-${revision}`,
+      rows:carveRows({centre,radius,box,law:'pia-clipped-v2'})}});
+  const a=band(1,[6,6,7],1.3),b=band(2,[7,7,7],1.6),c=band(3,[10,10,7],1.4);
+  try{
+    scene.update(a);
+    const start=scene.materialBandParts;
+    const texture=scene.cavity.uniforms.uCavity.value,contents=texture.image.data.slice();
+    const index=scene.pialSourceMesh.geometry.index.array.slice();
+    scene.pialWorker={requested:{}};
+    scene.update(b);
+    assert.ok(scene.fieldWallPending);
+    assert.equal(scene.materialBandParts.wall,start.wall);
+    assert.deepEqual(scene.pialSourceMesh.geometry.index.array,index);
+    assert.deepEqual(texture.image.data,contents);
+
+    scene.prefetchMaterialBand(c);
+    assert.equal(scene.materialBandParts.result.digest,a.materialBoundaryV1.bandDigest);
+    scene.pialWorker=undefined;
+    scene.update(c);
+    fresh.update(c);
+    assert.equal(scene.cavity.uniforms.uCavity.value,texture);
+    assert.deepEqual(texture.image.data,fresh.cavity.uniforms.uCavity.value.image.data);
+    assert.deepEqual(scene.pialSourceMesh.geometry.index.array,fresh.pialSourceMesh.geometry.index.array);
+    assertSameBand(fresh.materialBandParts.result,scene.materialBandParts.result,'after skipped result');
+    assert.equal(scene.fieldWallPending,false);
+  } finally {scene.dispose();fresh.dispose();}
 });
 test('label-boundary rows keep two independently clipped planes and give carried faces their source cell and bit',()=>{
   const bytes=values=>Buffer.from(Int8Array.from(values)).toString('base64');

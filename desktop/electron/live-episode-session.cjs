@@ -28,6 +28,11 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
   const fields=new PerformanceObserver(list=>{for(const e of list.getEntries())if(e.name.startsWith('episode-field:'))
     h.fieldStages.push({stage:e.name.slice(14),at:e.startTime,ms:e.duration,...e.detail});});
   fields.observe({type:'measure'});
+  document.addEventListener('surgical-accepted-pose',e=>{
+    const {loopId,quantum,slots,receivedAt}=e.detail;
+    if(slots.right?.contact&&h.firstRightContact?.episodeId!==loopId)
+      h.firstRightContact={episodeId:loopId,revision:quantum,at:receivedAt};
+  });
   document.addEventListener('anatomy-frame',e=>{const run=globalThis.__resectionlabEpisode,d=e.detail,eng=d.engineFrame;
     if(!run||run.finished||!eng)return;
     const pose=/^episode:([^:]+):/.exec(eng.poseStateId??'');
@@ -38,7 +43,7 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
     h.resources={gpu:d.resources,estimatedAllocation:d.estimatedAllocation};
     const m=/^episode:[^:]+:(\\d+)(?::\\d+)?$/.exec(eng.settledStateId??'');
     run.meter.frame(d.serial,{episodeId:pose[1],at:d.submittedAt,poseAdmittedAt:d.episodePoseAdmittedAt,frameStartedAt:d.at,poseRevision:eng.poseRevision??-1,
-      fieldRevision:m?Number(m[1]):eng.settledStateId?0:null,wallRevision:d.episodeWall?.wallRevision,
+      fieldRevision:m?Number(m[1]):eng.settledStateId?0:null,wallRevision:d.episodeWall?.wallRevision,geometryStale:d.episodeGeometryStale,
       slots:eng.slots,removal:eng.settledStateId?eng.removal:null});
     if(eng.poseRevision!==null)for(const [slot,hand] of Object.entries(eng.slots??{})){
       const s=h.motion[slot]??={position:hand.position,maxMm:0};
@@ -78,6 +83,7 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
       fieldApplyMs:l.fields.filter(f=>!f.skipped).map(f=>f.applyMs),goals:l.goals.length,rates:l.rates,started:l.started??null,
       fieldApplications:l.fields.map(row=>({...row,stages:fieldStages.filter(stage=>stage.revision===row.revision||
         stage.revision===undefined&&overlaps(row,stage))})),fieldStages,bandTasks,
+      firstRightContact:h.firstRightContact?.episodeId===run.id?h.firstRightContact:null,
       failure:l.failure??run.failed??null,harness:{frames,fences,motion,stale,wall,longTasks:longTasks.filter(t=>t.at>=l.startedAt)
         .map(t=>({...t,fields:fieldStages.filter(s=>overlaps(t,s)),render:renderTasks.filter(s=>overlaps(t,s)),
           bands:bandTasks.filter(s=>overlaps(t,{at:s.doneAt-(s.mainMs??0),ms:(s.mainMs??0)+(s.followMs??0)}))}))},

@@ -4177,6 +4177,41 @@ viewer installation for the same revision, counting overlapping time once and re
 Later worker installations have their own timings.
 See the [viewer contract](../desktop/src/viewer/README.md#material-band-under-pia-clipped-v3-the-lamp-shadow-and-wall-normals-december-11).
 
+The episode records queue time before an accepted view is handed to React and marks the start of viewer
+admission. Shared-pia and wall-pose worker round trips are separate from their installation spans.
+`cutToVisibleMs` starts at the first applied FIELD whose sampled wall revision covers the matched removal
+and ends at the first corresponding completed frame. The summary retains per-cut revisions and stamps,
+and counts explicit geometry waits even when the frame omits the tools and has no settled state id.
+
+On the December 12 clean baseline (`6a3dc75c`, prepared PTNT_9458 corridor 1 from `b6`, 1050 × 720,
+60 s recording off, one-minute load 5.93 → 4.92), the nine matched first cuts took 96 ms at the median
+and 263 ms at p95 from the matched FIELD application to the fence. FIELD apply to frame start was
+74/245 ms, CPU submission 3/21 ms and submit to fence 15/21 ms. The first matched cut spent 223 ms
+from band request to result installation, including 129 ms of lattice work and 29 ms of pial clipping.
+Viewer installation across the run was 3.2/10.7 ms. Shared-pia worker result installation was
+1.7/2.0 ms. The earlier CTRL_1277 A5 receipts reached 105/210 ms at 1050 × 720 and 120/231 ms at
+1440 × 900 between the matched FIELD application and fence. These baseline numbers use the older
+matched-FIELD clock. The new metric distinguishes engine wall sampling from a subsequent view.
+`qc/patient-to-surgery-20261212/v1/before-patient-1050x720-timed/live.json` on the data drive
+preserves the patient baseline.
+
+Starting the band job at FIELD application reduced the first patient band request from 223 to 91 ms
+on the next run. The first affected frame started after 97 ms and took a further 195 ms to fence.
+A second pass lets a removal supersede an older admission and links the material-wall shader at
+opening. Its patient run reached 84/135 ms for ten matched first cuts at 1050 × 720, including
+113 ms to start the first cut frame and 12 ms from its submission to the fence. Response was
+79/835 ms at 51.0 fenced FPS, with 219 of 3,050 frames marked stale and eight long tasks.
+One-minute load was 3.56 → 3.47. The second-pass CTRL_1277 run at 1440 × 900 was 90/212 ms for
+seven matched first cuts, and 100 ms or more can still pass between applying a cut FIELD and
+starting a corresponding frame. Neither run reached the two-frame threshold.
+
+A fence can contain the right geometry while the shaft occludes the cut in the operative camera.
+The patient recording shows the exposed red floor after withdrawal. It also shows sharp cortical
+folds away from the tip. The episode stream updates the pial positions and moved raster together
+at a 0.25 s simulated cadence. The live view keeps `brainShiftV1` and `sourceVacancyV1` at its
+opening base, so the current source pia and other surfaces can read different state revisions.
+The frozen renderer fixture checks the published surface without altering those engine values.
+
 The A4 receipt classifies hand commands and keeps the commands behind each timed input. An applied command has
 a matched fence. A cancel command names the goal end it caused. An engine refusal retains the engine's reason.
 A continuous target is superseded if the engine replaced it before a simulation tick could use it.

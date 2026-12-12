@@ -708,15 +708,28 @@ export class MaterialBandBuilder {
   /** The opening extension over the region [r0, r1) of the box (the same loop as `bandLattice`). */
   private extend(L: BandLattice, r0: readonly number[], r1: readonly number[]) {
     if (this.law === POLYTOPE_LAW) return;
-    const {du, steps} = this.extension(), [sx, sy, sz] = L.lattice.size, lattice = L.lattice;
+    const {du, steps} = this.extension(), [, sy, sz] = L.lattice.size, lattice = L.lattice;
     const {known, material, carved, pia, uncut} = L;
+    // Reuse the same rounded ray on each scan line. Round the actual coordinate (including its
+    // integer origin) to preserve the reference's tie behaviour at half-sample boundaries.
+    const ray = L.lattice.size.map((size, axis) => {
+      const offsets = new Int32Array((r1[axis] - r0[axis]) * steps);
+      const stride = [sy * sz, sz, 1][axis];
+      for (let v = r0[axis]; v < r1[axis]; v++) for (let t = 0; t < steps; t++) {
+        const sample = Math.round(v - (t + 1) * du[axis]);
+        offsets[(v - r0[axis]) * steps + t] = sample < 0 || sample >= size ? -1 : sample * stride;
+      }
+      return offsets;
+    });
+    const [rayX, rayY, rayZ] = ray;
     for (let x = r0[0]; x < r1[0]; x++) for (let y = r0[1]; y < r1[1]; y++) for (let z = r0[2]; z < r1[2]; z++) {
       const i = lattice.index(x, y, z);
       if (!known[i] || material[i] || carved[i] || pia[i] > 0) continue;
-      for (let t = 1; t <= steps; t++) {
-        const qx = Math.round(x - t * du[0]), qy = Math.round(y - t * du[1]), qz = Math.round(z - t * du[2]);
-        if (qx < 0 || qy < 0 || qz < 0 || qx >= sx || qy >= sy || qz >= sz) break;
-        const j = lattice.index(qx, qy, qz);
+      const a = (x - r0[0]) * steps, b = (y - r0[1]) * steps, c = (z - r0[2]) * steps;
+      for (let t = 0; t < steps; t++) {
+        const qx = rayX[a + t], qy = rayY[b + t], qz = rayZ[c + t];
+        if (qx < 0 || qy < 0 || qz < 0) break;
+        const j = qx + qy + qz;
         if (!known[j]) break;
         if (carved[j] === 1) { carved[i] = .999; uncut[i] = Math.min(uncut[j], -1e-6); break; }
         if (material[j]) break;

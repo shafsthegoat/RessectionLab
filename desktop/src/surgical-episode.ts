@@ -246,7 +246,7 @@ export function pendingGoal(sender:EpisodeGoalSender,slot:EpisodeSlot,drawnInput
 // --- measurement ----------------------------------------------------------------------------------------------------
 const quantile=(values:number[],q:number)=>{if(!values.length)return null;const s=[...values].sort((a,b)=>a-b);return s[Math.min(s.length-1,Math.max(0,Math.ceil(q*s.length)-1))];};
 
-interface MeterFrame {episodeId:string;at:number;poseAdmittedAt?:number;frameStartedAt?:number;poseRevision:number;fieldRevision:number|null;wallRevision?:number|null;
+interface MeterFrame {episodeId:string;at:number;poseAdmittedAt?:number;frameStartedAt?:number;poseRevision:number;fieldRevision:number|null;wallRevision?:number|null;geometryStale?:boolean;
   slots:Record<string,EpisodeFrameSlot>|null;removal:{subSamples:number|null;cells:number;revision?:number}|null}
 interface EpisodeFrameSlot {position:number[];quaternion:number[];active:boolean;inserted:boolean;instrument?:string;visible?:boolean}
 type MeterGoal={inputSeq:number|null;setSeq:number|null;revision:number;status:string;reason?:string|null;reasonCode?:string|null};
@@ -312,6 +312,7 @@ export class EpisodeResponseMeter {
   private readonly poseTiming=new Map<number,StreamTiming>();
   private readonly fieldTiming=new Map<number,StreamTiming>();
   private readonly fieldAppliedAt=new Map<number,number>();
+  private readonly wallApplied:{fieldRevision:number;wallRevision:number;at:number}[]=[];
   private frames=new Map<number,MeterFrame>();
   private fences:{serial:number;at:number}[]=[];
   private readonly sender:EpisodeGoalSender;
@@ -330,7 +331,11 @@ export class EpisodeResponseMeter {
     if(event.status==='cancelled'&&event.inputSeq!==null&&event.inputSeq!==event.setSeq)this.cancellations.set(event.inputSeq,event);
   }
   field(revision:number,at:number){this.fields.push({revision,at});}
-  appliedField(revision:number,at:number){this.fieldAppliedAt.set(revision,at);}
+  appliedField(revision:number,at:number,wallRevision?:number){
+    this.fieldAppliedAt.set(revision,at);
+    if(wallRevision!==undefined&&this.wallApplied.at(-1)?.wallRevision!==wallRevision)
+      this.wallApplied.push({fieldRevision:revision,wallRevision,at});
+  }
   effect(effect:EpisodeInputEffect){
     const rows=this.engineEffects.get(effect.inputSeq)??[];
     rows.push(effect);
@@ -480,15 +485,18 @@ export class EpisodeResponseMeter {
     const response=rows.flatMap(r=>r.ms===null?[]:[r.ms]);
     const span=(xs:{at:number}[])=>xs.length>1?(xs.at(-1)!.at-xs[0].at)/1000:0;
     const ticks=poses.length>1?poses.at(-1)!.pose.quantum-poses[0].pose.quantum:0;
-    // Stale geometry: a fenced frame drew field revision r while a FIELD message newer than r had been received
-    // more than one frame interval before the frame was submitted.
+    // An explicitly stale frame counts even when its tools were suppressed and no settled field ID
+    // was attached. Keep the one-frame interval measurement for older callers without the marker.
     const intervals=fenced.slice(1).map((f,i)=>f.at-fenced[i].at),frameMs=quantile(intervals,.5)??16.7;
     let stale=0,staleMs=0,unsettled=0;
     for(const f of fenced){
       const revision=f.fieldRevision;
-      if(revision===null){unsettled++;continue;}
-      const waiting=this.fields.find(m=>m.revision>revision&&m.at<f.at-frameMs);
-      if(waiting){stale++;staleMs=Math.max(staleMs,f.at-waiting.at);}
+      if(revision===null)unsettled++;
+      const waiting=revision===null?undefined:this.fields.find(m=>m.revision>revision&&m.at<f.at-frameMs);
+      if(f.geometryStale||waiting){
+        stale++;
+        if(waiting)staleMs=Math.max(staleMs,f.at-waiting.at);
+      }
     }
     const perKind=new Map<string,Map<string,ResponseMatch>>();
     for(const match of matches){
@@ -502,13 +510,29 @@ export class EpisodeResponseMeter {
       if(!perKind.has(kind))perKind.set(kind,new Map());
     }
     const stats=(samples:number[])=>({n:samples.length,p50:quantile(samples,.5),p95:quantile(samples,.95)});
+    // One first removal per input event. Start at the FIELD whose wall first covers that effect.
+    // A separate deferred layer can still be pending when the exact wall has reached a fence.
+    const cuts=[...(perKind.get('apply')?.values()??[])].filter(match=>match.effect==='removal');
+    const cutDisplay=cuts.flatMap(match=>{
+      const field=this.wallApplied.find(row=>row.wallRevision>=match.revision);
+      if(!field)return [];
+      const frame=fenced.find(row=>row.at>=field.at&&!row.geometryStale&&
+        row.wallRevision!=null&&row.wallRevision>=match.revision);
+      if(!frame)return [];
+      return [{effectRevision:match.revision,fieldRevision:field.fieldRevision,wallRevision:field.wallRevision,
+        fieldAppliedAt:field.at,drawnWallRevision:frame.wallRevision,frameSerial:frame.serial,frameStartedAt:frame.frameStartedAt,
+        submittedAt:frame.at,fenceAt:frame.fenceAt,ms:frame.fenceAt-field.at}];
+    });
     const latencyBudget=Object.fromEntries([...perKind].map(([kind,group])=>{
       const matched=[...group.values()];
       return [kind,{responseMs:stats(matched.map(m=>m.ms)),owedTicks:stats(matched.flatMap(m=>m.timing.owedTicks??[])),
         hops:Object.fromEntries(Object.keys(matched[0]?.timing.hops??{}).map(hop=>[hop,stats(matched.flatMap(m=>
           m.timing.hops[hop as keyof typeof m.timing.hops]??[]))]))}];
     }));
+    const firstContact=poses.find(({pose})=>pose.slots.right?.contact);
     return {inputs:rows.length,measured:response.length,commands:goals.length,matches,commandEvidence,latencyBudget,
+      cutToVisibleMs:{...stats(cutDisplay.map(row=>row.ms)),matchedCuts:cuts.length},cutDisplay,
+      firstRightContact:firstContact?{revision:firstContact.pose.quantum,at:firstContact.at}:null,
       responseMs:{p50:quantile(response,.5),p95:quantile(response,.95),max:response.reduce<number|null>((max,ms)=>Math.max(max??0,ms),null)},
       unmatched:rows.filter(r=>r.ms===null).map(({command:s,reason})=>({seq:s.seq,command:s.goal?.kind??s.command,slot:s.slot,reason})),
       displayFps:span(fenced.map(f=>({at:f.fenceAt})))?(fenced.length-1)/span(fenced.map(f=>({at:f.fenceAt}))):null,

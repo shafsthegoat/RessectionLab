@@ -444,8 +444,10 @@ export class VolumeRenderer {
   // A live state's material band goes to the band worker on receipt; its result waits for the state's install.
   private episodeGeometryDemand:EpisodeDisplay|null=null;
   private readonly onEpisodeGeometryDemand=(event:Event)=>{
-    const {display,sceneId}=(event as CustomEvent<{display:EpisodeDisplay;sceneId:string}>).detail;
-    if(this.surgicalInteraction?.view?.scene.sceneId===sceneId)this.episodeGeometryDemand=display;
+    const {display,sceneId,view}=(event as CustomEvent<{display:EpisodeDisplay;sceneId:string;view:SurgicalView}>).detail;
+    if(this.surgicalInteraction?.view?.scene.sceneId!==sceneId)return;
+    this.episodeGeometryDemand=display;
+    this.sourceScene?.prefetchMaterialBand(view);
   };
   private restoreEpisodeUploads?:()=>void;
   private readonly onAcceptedField=(event:Event)=>{
@@ -456,7 +458,7 @@ export class VolumeRenderer {
         const display=this.surgicalInteraction?.view?.episodeDisplay;
         return {episodeId:display?.episodeId,revision:display?.revision};
       });
-    this.sourceScene?.prefetchMaterialBand(view);
+    if(!view.episodeDisplay)this.sourceScene?.prefetchMaterialBand(view);
   };
   /** Hidden A/B check of the material band build (verify-live-practice --band-ab): rebuild the held band. */
   private readonly onRebuildBand=()=>{if(this.sourceScene?.rebuildMaterialBand())this.requestRender();};
@@ -1282,6 +1284,9 @@ export class VolumeRenderer {
     preparedMotion?:InstalledSourceMotion|false):boolean {
     const requestedAt=performance.now(),sourceMotion=preparedMotion||undefined;
     const target=interaction?.preview??interaction?.view??null;
+    const episode=target?.episodeDisplay;
+    if(episode&&preparedMotion===undefined)measureEpisodeField('view-admission',requestedAt,
+      {episodeId:episode.episodeId,revision:episode.revision});
     // React can recreate callback wrappers after reporting failure. Keep that
     // exact failed request stopped; an explicit new view/seek may retry it.
     if(this.failedModelState?.next===next&&this.failedModelState.target===target)return false;
@@ -2101,9 +2106,16 @@ export class VolumeRenderer {
     this.scene.add(scene.group);
     // The removal-field wall arrives from its worker after the state is admitted: redraw, and re-sync the
     // layers drawn on the cavity floor (pool, wet coat).
+    let warmedWall=false;
     scene.onMaterialBandError = message => this.onError(message);
     scene.onAsyncChange=()=>{
       if(this.sourceScene!==scene)return;
+      const wall=scene.materialBandParts?.wall;
+      if(!warmedWall&&wall){
+        warmedWall=true;
+        // Link the wall program at opening, even when the opening band has no cut triangles.
+        void this.renderer.compileAsync(wall,this.camera,this.scene).catch(()=>{});
+      }
       this.engineTrace.mark('geometry');
       this.syncSourceDependentLayers();
       if(this.fieldOptics?.contact)this.updateFieldAppearance();
@@ -3696,12 +3708,13 @@ export class VolumeRenderer {
     // Capture before any synchronous telemetry listener can replace the view.
     const publication=this.pendingSurgicalPublication,renderedView=this.surgicalInteraction?.preview??this.surgicalInteraction?.view??null;
     const wallStatus=this.sourceScene?.episodeWallStatus??null;
-    const poseRevision=wallStatus&&this.posePacket?.loopId===wallStatus.episodeId?this.posePacket.quantum:null;
-    const episodeWall=wallStatus&&wallStatus.wallRevision!==null&&poseRevision!==null?
-      {...wallStatus,ageTicks:Math.max(wallStatus.ageTicks??0,poseRevision-wallStatus.wallRevision)}:wallStatus;
     const episodeWaiting=!this.surgicalInteraction?.preview&&
-      (episodeGeometryPending(renderedView?.episodeDisplay,this.episodeGeometryDemand)||!!episodeWall?.pending||
+      (episodeGeometryPending(renderedView?.episodeDisplay,this.episodeGeometryDemand)||!!wallStatus?.pending||
         !!(renderedView?.episodeDisplay&&this.sourceScene?.episodePialPending));
+    const poseRevision=wallStatus&&this.posePacket?.loopId===wallStatus.episodeId?this.posePacket.quantum:null;
+    const episodeWall=wallStatus?{...wallStatus,pending:episodeWaiting||wallStatus.pending,
+      ageTicks:wallStatus.wallRevision!==null&&poseRevision!==null?
+        Math.max(wallStatus.ageTicks??0,poseRevision-wallStatus.wallRevision):wallStatus.ageTicks}:null;
     const suppressedTools:THREE.Object3D[]=[];
     if(episodeWaiting){
       for(const {group} of this.surgicalSlots?.values()??[])if(group.visible)suppressedTools.push(group);
@@ -3835,7 +3848,7 @@ export class VolumeRenderer {
       operativeVesselSurfaces:this.displayedOperativeVessels(),
       sourceSurfaces:this.sourceScene?this.sourceScene.summary():this.sourceAsset?{refused:this.sourceRefusal}:null,
       picking:this.picking?.stats()??null,
-      episodeWall,engineFrame,episodePoseAdmittedAt:this.posePacket?.quantum===engineFrame?.poseRevision?this.posePacket?.admittedAt:undefined}}));
+      episodeWall,episodeGeometryStale:episodeWaiting,engineFrame,episodePoseAdmittedAt:this.posePacket?.quantum===engineFrame?.poseRevision?this.posePacket?.admittedAt:undefined}}));
     if(surgicalAnimationActive)this.needsFrame=true;
     const pulse=this.scenarios?.tick(performance.now(),!!this.microscopeTissueView());
     if(pulse!=null&&!this.scenarioPulse)this.scenarioPulse=setTimeout(()=>{this.scenarioPulse=undefined;this.requestRender(false);},pulse);
@@ -3880,7 +3893,7 @@ export class VolumeRenderer {
         completionPollMs:elapsed,fenceSubmittedAt,completionAt,fenceAfterSubmitMs:completionAt-fenceSubmittedAt,measurement:'submission-to-fence-poll-upper-bound'}}));
       if(this.disposed||this.graphicsLost)return;
       if(completed){
-        const wallKey=wallStatus?JSON.stringify(wallStatus):'';
+        const wallKey=wallStatus?JSON.stringify({...wallStatus,pending:episodeWall!.pending}):'';
         if(wallKey!==(this.publishedEpisodeWall??'')){
           this.publishedEpisodeWall=wallKey;
           this.canvas.dispatchEvent(new CustomEvent('surgical-episode-wall',{bubbles:true,detail:episodeWall}));

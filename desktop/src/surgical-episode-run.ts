@@ -449,7 +449,7 @@ export class EpisodeRun {
         Object.assign(this.fieldsView,overlay);
         if(this.measure){
           this.log.fields.push({revision:taken.revision,base:message.base,at:started,applyMs:performance.now()-started,changed:taken.changed,skipped:0});
-          this.meter.appliedField(taken.revision,performance.now());
+          this.meter.appliedField(taken.revision,performance.now(),this.consumer.buffers.get(FIELD_MATERIAL_WALL)?.revision);
           if(taken.changed.some(field=>geometryFields.has(field)))this.meter.field(taken.revision,this.pendingFieldAt);
         }
         if(!this.finished&&!message.final)acknowledgement=taken.revision;
@@ -471,9 +471,6 @@ export class EpisodeRun {
     const view=episodeView(this.base,{...this.fieldsView,...this.jsonFields.fields},pose,this.id,this.consumer.revision,
       this.instruments,{...this.fieldsRevisions,...this.jsonFields.revisions},++this.displaySerial,
       {slots:this.slotGeometry,pending:this.pendingSlotGeometry}) as unknown as SurgicalView;
-    // View admission may hold a queued successor. Its geometry is already owed when the stream acknowledges it.
-    globalThis.document?.dispatchEvent(new CustomEvent('surgical-episode-geometry-demand',{
-      detail:{display:view.episodeDisplay,sceneId:view.scene?.sceneId}}));
     this.onView(view,pose);
     if(acknowledgement!==undefined)this.sender.ack(acknowledgement);
     measureEpisodeField('view-publication',started,{episodeId:this.id,revision:this.consumer.revision});
