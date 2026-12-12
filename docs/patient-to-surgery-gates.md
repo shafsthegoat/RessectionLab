@@ -26,7 +26,7 @@ the December 12 numbers of the closed branch are context, not current measuremen
 | Frozen visual iteration | under 30 s | NOT MEASURED | |
 | Continuous free session | at least 10 min on both anatomies, both sizes | NOT RUN | |
 | Boundary agreement (drawn, contact, fluid) | p99 at most 0.05 mm in a domain declared beforehand | NOT MEASURED | |
-| Acquired-lesion case, unused before | import to exposed field, free surgery, save, reopen, continue | Case class chosen (below); preparation running; no exposed field yet | |
+| Acquired-lesion case, unused before | import to exposed field, free surgery, save, reopen, continue | EDEN2020 PTNT_9458: intake, QC, host study and bound scene built and opened hidden in the app (`e3823b8c`); no exposed field yet | local `testcases/outputs/patient-to-surgery-20261212/b2/` |
 | Second anatomy | same sequence | NOT STARTED | |
 | Two-approach comparison with uncertainty | separately saved starts, matched laws | NOT STARTED | |
 | Visual review by the lead and an independent reviewer | each milestone, both sizes, three views, motion | Baseline done by both (below). One fixed operative camera only; no overview or oblique view exists in the baseline | drive `qc/surgical-sandbox-20261210/captures-20261212/desk7-episode-session/` |
@@ -106,6 +106,15 @@ lead thread.
   coverage because it is defaced (`HOST_REHEARSAL_MISSING_ANATOMY`), and the unused UCSF-PDGM cases are
   skull-stripped. BTC-PAT22 stays the supplied-annotation alternative once a prepared exposure exists. The second
   anatomy is an existing acquired host (CTRL_1277 or CTRL_1686).
+- **New patient (December 12):** EDEN2020 PTNT_9458, chosen by rule from 29 candidates (12 eligible; rule and
+  values in `b2/selection-rule.json`). Lesion: model estimate on FLAIR, 48.0 cm³, one component, at the convexity.
+  Reaching the host study: the lesion estimate and the TOF vessel estimate with its probability map (both
+  `estimated`, unreviewed). Registration QC is recorded and unreviewed; TOF covers 87.6 % (warning). Tracts and
+  function are UNKNOWN: the patient archives hold no streamlines and no tractography tool is installed, so the
+  access planner refuses the case (`ACCESS_PLANNING_MISSING_TRACT_ESTIMATE_MEMBERSHIP`). Two corridors from
+  `plan_opening_by_rule`: entries 37.2 mm and axes 57.4° apart; corridor 1 passes 7.5 mm from the nearest vessel
+  estimate, corridor 2 passes 0.07 mm from one. Preparation to a bound scene takes about 5 minutes; an opening
+  search takes 16–194 s.
 - **Prepared exposure (lead decision after an Astra 6.3 architecture review, December 12):** the scene keeps the
   engine's existing `operativeExposureV1` bodies and initialises them in the opened configuration (scalp and dura
   reflected on their stays, bone flap parked on its supports, both hands parked) from the opening chosen by
