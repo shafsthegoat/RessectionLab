@@ -745,6 +745,45 @@ test('a pending episode band leaves the clip and cut mouth together, then catche
     assert.equal(scene.fieldWallPending,false);
   } finally {scene.dispose();fresh.dispose();}
 });
+
+test('preparing a cortical sample leaves the installed wall and clip intact until the sample is installed', () => {
+  const opening = materialView('opening'), scene = materialScene(), fresh = materialScene();
+  const sample = (revision, centre) => ({
+    ...opening, stateId: `episode:test:${revision}`,
+    episodeDisplay: {episodeId: 'test', revision, corticalRevision: revision, fieldRevisions: {materialBoundaryV1: revision}},
+    materialBoundaryV1: {...opening.materialBoundaryV1, bandDigest: `sample-${revision}`,
+      rows: carveRows({centre, radius: 1.6, box: [[4,4,4],[12,12,11]], law: 'pia-clipped-v2'})},
+  });
+  const meshes = scene => [scene.pialSourceMesh, scene.materialBandParts.patch, scene.materialBandParts.wall];
+  const drawn = scene => meshes(scene).map(mesh => ({
+    visible: mesh.visible, materialVisible: mesh.material.visible,
+    positions: mesh.geometry.attributes.position.array.slice(),
+    indices: mesh.geometry.index.array.slice(),
+  }));
+  const clip = scene => scene.cavity.uniforms.uCavity.value.image.data;
+  const a = sample(1, [6,6,7]), b = sample(2, [7,7,7]), c = sample(3, [9,9,7]);
+  try {
+    scene.update(a);
+    const previous = drawn(scene), previousClip = clip(scene).slice();
+    for (const next of [b, c]) {
+      assert.equal(scene.prepareCorticalBand(next), false);
+      assert.equal(scene.prepareCorticalBand(next), true);
+      assert.equal(scene.episodeWallStatus.wallRevision, 1);
+      assert.deepEqual(drawn(scene), previous);
+      assert.deepEqual(clip(scene), previousClip);
+    }
+    scene.update(c);
+    fresh.update({...c, episodeDisplay: undefined});
+    assert.equal(scene.episodeWallStatus.wallRevision, 3);
+    assert.deepEqual(drawn(scene), drawn(fresh));
+    assert.deepEqual(clip(scene), clip(fresh));
+    assert.notDeepEqual(clip(scene), previousClip);
+  } finally {
+    scene.dispose();
+    fresh.dispose();
+  }
+});
+
 test('label-boundary rows keep two independently clipped planes and give carried faces their source cell and bit',()=>{
   const bytes=values=>Buffer.from(Int8Array.from(values)).toString('base64');
   const shape=[2,1,1],n=2,labels=Uint16Array.of(11,11);
