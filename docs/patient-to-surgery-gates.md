@@ -23,7 +23,7 @@ by what it adds to that experience (owner's direction of December 12). The gates
 | Import scans, registration and QC, reconstruction | Yes for the existing Cases, Scans and Anatomy workflow (not re-measured on this branch) | [workbench guide](patient-anatomy-workbench.md) | The new patient's prepared study was reused; import time on an unfamiliar patient is not measured |
 | Approach exploration | No. Two corridors are computed by a script and are not shown or chosen in the app | `b2/opening-corridor-*`, drive `b3/` stills | No in-app view of corridors, reach, vessel relationships or UNKNOWN evidence |
 | Physical patient preparation and operative exposure | No. A chain of five scripts and a hand-written spec builds the host study, surfaces, prepared exposure and start package (about 10 minutes of machine time) | handoff entries "New patient" and "Prepared exposure" | Not an application operation; the user would need Python and file paths |
-| Interactive surgery on the new patient | Partly. The prepared start opens in the app; the operator can steer both hands, cut cortex or the lesion estimate, see the cut as a small shaded cavity, withdraw and return on corridor 1 at about 37–38 ticks/s; corridor 2 no longer stops on its return | drive `qc/patient-to-surgery-20261212/b5/` recordings and stills, read by the lead | Corridor 2 runs at 17 ticks/s and its return stops (fix landed, starts being rebuilt); dark crack lines spread over the cortex; the cut is a small notch, not a readable cavity; no bleeding, pooling or suction has been seen in the app; grips were refused until `a1973792` |
+| Interactive surgery on the new patient | Partly. The prepared start opens in the app; the operator can steer both hands, cut cortex or the lesion estimate, see a cut appear (as facets and a dark red lump, not yet a believable cavity), withdraw and return on corridor 1 at about 37–38 ticks/s; corridor 2 no longer stops on its return | drive `qc/patient-to-surgery-20261212/b5/` recordings and stills, read by the lead | Corridor 2 runs at 17 ticks/s and its return stops (fix landed, starts being rebuilt); dark crack lines spread over the cortex; the cut is a small notch, not a readable cavity; no bleeding, pooling or suction has been seen in the app; grips were refused until `a1973792` |
 | Interactive surgery on a second anatomy | Partly. CTRL_1277 and CTRL_1686 run 60 s scripted sessions near real time | drive `desk-4942a88a/`, `a5/`, `a6/` | Response to input is about 100 ms at the median and 160–210 ms at p95; visible tissue change lags the tool |
 | Save and resume | Partly. Saved workspaces reopen with cavity, tools and configuration; one more gesture continues | `b4/` reopen receipts | Resume takes 13–14 s from a saved checkpoint (6–7 s when verified); not yet run on the rebuilt starts |
 | Rehearsal review and comparison of approaches | No. A frozen research protocol and a pilot exist outside the app | `manifests/experiments/approach-comparison-uncertainty-v2.json` | Nothing is shown to the user; multi-seed runs are paused until interactive surgery is stable |
@@ -53,7 +53,7 @@ the December 12 numbers of the closed branch are context, not current measuremen
 | Acquired-lesion case, unused before | import to exposed field, free surgery, save, reopen, continue | EDEN2020 PTNT_9458 (`46c30226`, digest `50f924e2…`): both prepared starts rebuilt (12 and 13 ids replay equal, 120 s idle, corridor 2 no longer stops on the false collision). App, 60 s: corridor 1 15 and 14 of 16 checks, 37.2 and 38.1 ticks/s, 44.6 and 53.4 FPS, response p50 78 and 81 ms, p95 450 and 887 ms; corridor 2 15 of 16, 14.0 and 16.2 ticks/s, p95 899 and 848 ms. All four saved, reopened and continued. FAIL on rate (corridor 2), response and coverage | local `b6/`; drive `qc/patient-to-surgery-20261212/b6/` |
 | Second anatomy | same sequence | CTRL_1686 rebuilt under the one configuration (digest `50f924e2…`, 276 ids replay equal, all 270 opening statuses reproduced). App, 60 s, both sizes: 15 of 16 checks, cut, saved, reopened from the checkpoint and continued. FAIL on rate (24.6 and 25.3 ticks/s), frames (24.4 and 28.1) and response (p95 2.2 and 3.4 s) in these runs, taken while the machine was swapping | local `b6/ctrl1686/`; drive `b6/ctrl1686/` |
 | Two-approach comparison with uncertainty | separately saved starts, matched laws | Protocol frozen and amended on December 12 before any seed outcome (rebuilt packages, one digest). Only seed-0 pilots have run. Seeds 1–16 paused by the owner until interactive surgery is stable; a small nominal comparison comes first | `manifests/experiments/approach-comparison-uncertainty-v2.json` |
-| Visual review by the lead and an independent reviewer | each milestone, both sizes, three views, motion | Baseline done by both (below). One fixed operative camera only; no overview or oblique view exists in the baseline | drive `qc/surgical-sandbox-20261210/captures-20261212/desk7-episode-session/` |
+| Visual review by the lead and an independent reviewer | each milestone, both sizes, three views, motion | FAIL at the first operative-field milestone (V1): the independent audit and the lead agree the cortex degrades through a session, contact shows no tissue response, the cavity does not read as one and tools vanish around contact. Baseline and V1 reviewed by both | drive `qc/patient-to-surgery-20261212/v1/`; findings below |
 | Tracked separately: 5x matched workloads | all ids equal | closed branch: 1.39x to 9.26x | |
 | Tracked separately: full replay | under 15 min | closed branch: 51 min 38 s | |
 
@@ -376,4 +376,23 @@ unblocked: finish and verify B7 step 1, then steps 2–4; the lead's and an inde
   from the tip. The cortex degrading through a session is not fixed. V1's layer isolation implicates the
   registered pia composed from fields of different instants (assigned to V2). Independent audit by Astra 6.3
   High is running on the same eight clips. V1 wrote 4.0 GiB of evidence to the drive.
+- **Independent visual audit of V1 (Astra 6.3 High, 2,949 decoded frames; every frame through 5.5 s and from
+  40 s, both sizes, both anatomies): V1 does NOT pass the visual gate.** Per defect class, before → after:
+  contact unchanged (a rigid shaft over stationary tissue, no indentation or contact shadow, on both anatomies);
+  cut onset unchanged (first scratches about 0.7 s and a clear opening about 1.7 s after contact on the patient),
+  growth in discrete jumps; cavity WORSE on the patient (a sharply bounded burgundy polygon appears beside the
+  striped facets at 26.6–27.1 s and persists: it reads as a separate solid object, with no rim, walls or lit
+  floor) and unchanged on CTRL_1277; remote cortical defects unchanged (four groups by 20 s, six by 40 s, eight
+  or more by 49.7 s on the patient; whole folds changing in one captured step on CTRL_1277); tools disappear for
+  several frames around contact and cut in every clip; the second shaft crosses the lower field at 12–23 s; the
+  steering arrows and ghost cover the wound through withdrawal; at 1440 × 900 the reflected sheet hides the
+  working point on CTRL_1277 for the whole session; no liquid of any kind. To preserve: the initial folds, the
+  scalp, bone and dura layers, the reflected flaps, the vessel estimates. Its three priorities: stabilise the
+  untouched cortex (V2, running); make contact, indentation and removal continuous at the tip with the
+  instrument always present and the steering feedback away from the working point; a coherent cavity with rim,
+  shaded walls and a readable floor that the camera can see at both sizes.
+  **Lead's correction:** my earlier reading that the patient's cut was "readable as a small cavity" came from a
+  400-pixel frame sheet. At full resolution (`v1/candidate2-patient-1440x900-recorded/exposed-floor-reviewed.jpg`)
+  the reviewer is right: a striped faceted patch with a dark red lump beside it, and the panel itself reports
+  "Cavity wall last sampled 662 ticks earlier". The wall shading of V1 is not an improvement a surgeon would see.
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
