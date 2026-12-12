@@ -4183,6 +4183,18 @@ admission. Shared-pia and wall-pose worker round trips are separate from their i
 and ends at the first corresponding completed frame. The summary retains per-cut revisions and stamps,
 and counts explicit geometry waits even when the frame omits the tools and has no settled state id.
 
+The historical 904 ms result in `a6/after-ptnt9458/live.json` can be joined using the first wall
+FIELD for effect revision 22. View publication followed FIELD application by 3 ms. The first
+viewer install after publication began 246 ms after FIELD application and still carried revision
+16. It spent 54 ms on the main thread, including 32 ms in the cavity update and 4.5 ms in native
+exposure geometry. The first newer band request reached the worker 352 ms after FIELD application.
+That request took 496 ms to install, with 467 ms in the worker including 416 ms in the lattice and
+32 ms in pial clipping. Its successor reached the worker at 631 ms and installed at 884 ms. The
+renderer started the matched frame at 886 ms and completed the fence at 899 ms. The observed texture
+submissions in this interval took at most 0.3 ms. The wait for the older result and the band lattice
+build account for the tail. The older receipt lacks separate queue and worker-posting timestamps for
+the shared-pia and wall-pose jobs, so their overlapping waits cannot be assigned separately.
+
 On the December 12 clean baseline (`6a3dc75c`, prepared PTNT_9458 corridor 1 from `b6`, 1050 × 720,
 60 s recording off, one-minute load 5.93 → 4.92), the nine matched first cuts took 96 ms at the median
 and 263 ms at p95 from the matched FIELD application to the fence. FIELD apply to frame start was
@@ -4211,6 +4223,12 @@ folds away from the tip. The episode stream updates the pial positions and moved
 at a 0.25 s simulated cadence. The live view keeps `brainShiftV1` and `sourceVacancyV1` at its
 opening base, so the current source pia and other surfaces can read different state revisions.
 The frozen renderer fixture checks the published surface without altering those engine values.
+On the archived registered corridor 2 state (action 36), both frozen camera comparisons were pixel
+identical. In a crease region at the oblique view, hiding the registered pia changed 1,449 of 5,751
+pixels and hiding the cavity wall changed zero. In the registered CTRL_1277 frozen state (action
+311), the largest changes were confined to two existing wounds in the operative view. Its oblique
+view had a maximum channel difference of 8. The registered CTRL_1277 comparison did not achieve
+an exact whole-frame match. The archived intermittent grey square remains unattributed.
 
 The A4 receipt classifies hand commands and keeps the commands behind each timed input. An applied command has
 a matched fence. A cancel command names the goal end it caused. An engine refusal retains the engine's reason.
