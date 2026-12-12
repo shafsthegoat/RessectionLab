@@ -683,6 +683,14 @@ def _check_working_kerf_stock(scene, points, bone_ids, config):
     offset_a, offset_b = [0., 0., -a[2]], [0., 0., -b[2]]
     allowed = set(config['cells']) | set(config['bladeCorridorCells']) | set(config['portCells'])
     required = set(config.get('kerfCells', ())) - set(config['portCells'])
+    allowed_mask = np.zeros(scene.labels.size, dtype=bool)
+    if allowed:
+        allowed_mask[np.fromiter(allowed, dtype=np.int64)] = True
+    forbidden = (np.isin(scene.labels.ravel(), tuple(bone_ids)) & ~allowed_mask).reshape(scene.shape)
+    req_mask = np.zeros(scene.labels.size, dtype=bool)
+    if required:
+        req_mask[np.fromiter(required, dtype=np.int64)] = True
+    req_mask = req_mask.reshape(scene.shape)
     grid = GeometryScene(np.zeros(scene.shape, dtype=bool), scene.affine)
     step = np.linalg.norm(np.diff(points, axis=0), axis=1)
     pad = .5 * np.r_[step[0], np.maximum(step[:-1], step[1:]), step[-1]]
@@ -691,13 +699,13 @@ def _check_working_kerf_stock(scene, points, bone_ids, config):
         queries = [(point + offset_a, point + offset_b, radius + slack)
                    for point, slack in zip(targets, pad[start:start + 64], strict=True)]
         for point, cover in zip(targets, capsule_voxel_indices_batch(grid, queries), strict=True):
-            bone = cover[np.isin(scene.labels[tuple(cover.T)], tuple(bone_ids))]
-            touched = set(np.ravel_multi_index(bone.T, scene.shape))
-            if touched - allowed:
+            ci, cj, ck = cover[:, 0], cover[:, 1], cover[:, 2]
+            if forbidden[ci, cj, ck].any():
                 raise ValueError(f'OPENING_BY_RULE_FLUTE_SWEEP_OUTSIDE_KERF: {np.round(point, 2)}')
-            required.difference_update(touched)
-    if required:
-        raise ValueError(f'OPENING_BY_RULE_FLUTE_MISSES_SEAM: {len(required)} authored seam cells')
+            req_mask[ci, cj, ck] = False
+    remaining = int(req_mask.sum())
+    if remaining:
+        raise ValueError(f'OPENING_BY_RULE_FLUTE_MISSES_SEAM: {remaining} authored seam cells')
 
 
 def anatomical_course(scene, radius):
@@ -770,21 +778,36 @@ def kerf_course(scene, *, radius=23.2, spacing=.3, lead=math.radians(20.), sampl
     # path, over the 14 mm flute) pass only through bone the cutter may remove.
     stock = set(cfg['bladeCorridorCells']) | set(cfg['portCells'])
     checked, swath, axial = set(), set(), set()
-    for p, h in zip(dense, heights):
-        i0, j0, k0 = np.rint(scene.inverse[:3, :3] @ [*p, h] + scene.inverse[:3, 3]).astype(int)
-        for di in (-2, -1, 0, 1, 2):
-            for dj in (-2, -1, 0, 1, 2):
-                for dk in range(-2, 17):
-                    cell = (i0 + di, j0 + dj, k0 + dk)
-                    index = int(np.ravel_multi_index(cell, scene.shape))
-                    if index not in stock:
-                        continue
-                    centre = scene.points([index])[0]
-                    gap = np.maximum(np.abs(centre - [*p, np.clip(centre[2], h, h + 14.)]) - .5, 0.)
-                    if np.linalg.norm(gap) <= .75:
-                        swath.add(index)
-                        if np.abs(centre[:2] - p).max() <= .5 and h - .5 <= centre[2] <= h + 14.5:
-                            axial.add(index)
+    if stock:
+        stock_indices = np.fromiter(sorted(stock), dtype=np.int64)
+        stock_ijk = np.column_stack(np.unravel_index(stock_indices, scene.shape))
+        stock_pts = scene.points(stock_indices)
+        ijk_all = np.rint(np.column_stack((dense, heights)) @ scene.inverse[:3, :3].T + scene.inverse[:3, 3]).astype(int)
+        in_swath = np.zeros(len(stock_indices), dtype=bool)
+        in_axial = np.zeros(len(stock_indices), dtype=bool)
+        for s in range(0, len(dense), 64):
+            e = s + 64
+            ijk_b = ijk_all[s:e]
+            box = ((np.abs(ijk_b[:, 0:1] - stock_ijk[None, :, 0]) <= 2)
+                   & (np.abs(ijk_b[:, 1:2] - stock_ijk[None, :, 1]) <= 2)
+                   & (stock_ijk[None, :, 2] >= ijk_b[:, 2:3] - 2)
+                   & (stock_ijk[None, :, 2] <= ijk_b[:, 2:3] + 16))
+            bi, si = np.nonzero(box)
+            if not len(bi):
+                continue
+            p_m = dense[s:e][bi]
+            h_m = heights[s:e][bi]
+            c_m = stock_pts[si]
+            target_z = np.clip(c_m[:, 2], h_m, h_m + 14.)
+            gap = np.maximum(np.abs(c_m - np.column_stack((p_m, target_z))) - .5, 0.)
+            hit = np.linalg.norm(gap, axis=1) <= .75
+            if hit.any():
+                in_swath[si[hit]] = True
+                ax_hit = hit & (np.abs(c_m[:, :2] - p_m).max(axis=1) <= .5) & (c_m[:, 2] >= h_m - .5) & (c_m[:, 2] <= h_m + 14.5)
+                if ax_hit.any():
+                    in_axial[si[ax_hit]] = True
+        swath = set(map(int, stock_indices[in_swath]))
+        axial = set(map(int, stock_indices[in_axial]))
     # The cutter removes stock only next to stock it has already removed,
     # starting from the burr hole: every cell on its axis must be reachable so.
     pilot_axis = {int(c) for c in cfg['portCells']

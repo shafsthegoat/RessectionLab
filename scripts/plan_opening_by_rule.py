@@ -23,6 +23,13 @@ sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'scripts')]
 SAMPLES, SEED, MINIMUM_SUPERIOR = 4000, 20261127, .15
 NORMAL_FIT_RADIUS_MM = 10.
 EXTENT_PERCENTILE = 90.
+_PILOT_INDEPENDENT_PREFIXES = ('EXPOSURE_', 'HOST_REHEARSAL_GRIP_', 'HOST_REHEARSAL_LANDMARK_',
+                               'HOST_REHEARSAL_EMPTY_BODY', 'HOST_REHEARSAL_ENTRY_NOT_FOUND')
+
+
+def is_pilot_independent_refusal(reason):
+    """Return True when a refusal precedes pilot-bearing placement and affects every pilot identically."""
+    return str(reason).startswith(_PILOT_INDEPENDENT_PREFIXES)
 
 
 def unit(vector):
@@ -144,7 +151,7 @@ def nearby_axes(nominal, normal, tilts, bearings):
     """Try the shortest ray and the local normal before sampling their neighbourhood."""
     yield nominal, 0., 0.
     normal_angle = math.degrees(math.acos(float(np.clip(nominal @ normal, -1., 1.))))
-    if 1e-3 < normal_angle <= max(tilts, default=0.) and normal[2] >= MINIMUM_SUPERIOR:
+    if 1e-3 < normal_angle <= max(max(tilts, default=0.), 30.) and normal[2] >= MINIMUM_SUPERIOR:
         yield normal, normal_angle, 0.
     for tilt in tilts:
         for index in range(bearings):
@@ -321,6 +328,8 @@ def main():
                     receipt.write_text(json.dumps(record, indent=1) + '\n')
                     if built is not None:
                         chosen = row
+                        break
+                    if is_pilot_independent_refusal(row['reason']):
                         break
                 if chosen or budget_spent:
                     break

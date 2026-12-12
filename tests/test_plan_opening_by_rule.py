@@ -90,3 +90,43 @@ def test_a_generated_head_builds_anatomy_checked_opening(case):
         pytest.fail(f'No feasible generated opening: {failures}')
     assert marks['boneRadiusMm'] == radius and count > 100
     assert scene.properties['operativeExposureV1']['bodies']['bone']['portCells']
+
+
+def test_pilot_independent_refusal_skips_redundant_pilot_bearings(case, tmp_path, monkeypatch):
+    study, _ = case
+    host_path = tmp_path / 'host.ressectionlab'
+    from resectionlab.imaging import save_case
+    save_case(study, host_path)
+
+    assert rule.is_pilot_independent_refusal('EXPOSURE_HINGE_OR_SEAM_MISSING_dura')
+    assert rule.is_pilot_independent_refusal('HOST_REHEARSAL_GRIP_WITHOUT_TISSUE')
+    assert not rule.is_pilot_independent_refusal('OPENING_BY_RULE_NO_AUTHORED_KERF_COURSE: foo')
+    assert not rule.is_pilot_independent_refusal('HOST_REHEARSAL_PILOT_WITHOUT_BONE')
+
+    calls = []
+
+    def fake_evaluate(host_arg, axis, radius, pilot):
+        calls.append((radius, pilot))
+        if len(calls) == 1:
+            raise ValueError('EXPOSURE_HINGE_OR_SEAM_MISSING_dura')
+        raise ValueError('OPENING_BY_RULE_NO_AUTHORED_KERF_COURSE: test')
+
+    monkeypatch.setattr(rule, 'evaluate', fake_evaluate)
+    monkeypatch.setattr(rule, 'radius_ladder', lambda *a, **kw: [30.])
+    monkeypatch.setattr(sys, 'argv', [
+        'plan_opening_by_rule.py', str(host_path), str(tmp_path / 'out'),
+        '--tilts', '3', '--bearings', '1', '--corridors', '1',
+    ])
+    with pytest.raises(SystemExit, match='OPENING_BY_RULE_NO_FEASIBLE_KERF'):
+        rule.main()
+    # First axis failed with EXPOSURE_* -> tried once instead of 8 times; normal and tilt=3 failed with kerf -> tried 8 each.
+    assert len(calls) == 1 + 8 + 8
+
+
+def test_nearby_axes_includes_calvarial_normal_beyond_default_tilt():
+    nominal = rule.unit([0., 0., 1.])
+    normal = rule.tilted(nominal, 21., 0.)
+    axes = list(rule.nearby_axes(nominal, normal, (3., 6., 9.), 8))
+    assert np.allclose(axes[0][0], nominal)
+    assert np.allclose(axes[1][0], normal)
+    assert axes[1][1] == pytest.approx(21.)
