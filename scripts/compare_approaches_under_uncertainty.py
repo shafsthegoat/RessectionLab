@@ -111,10 +111,10 @@ def _shift(mask, cells, axis):
 
 
 def sag(mask, cells):
-    """Pre-operative mask moved down (-k) by the applied sag, as StagedPlan does."""
-    out = np.zeros_like(mask)
-    out[:, :, :mask.shape[2] - cells] = mask[:, :, cells:] if cells else mask
-    return out
+    """Pre-operative mask shifted along -k by ``cells`` (handling negative bulge as upward +k shift)."""
+    if not cells:
+        return np.array(mask, copy=True)
+    return _shift(mask, -int(cells), 2)
 
 
 # ---------------------------------------------------------------------------

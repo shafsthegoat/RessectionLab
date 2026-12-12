@@ -53,6 +53,7 @@ def test_shift_drops_cells_that_leave_the_grid():
     up = cmp._shift(mask, 1, 2)
     assert up[1, 1, 1] and not up[1, 1, 0] and up.sum() == 1
     assert cmp.sag(mask, 1)[1, 1, 2] and cmp.sag(mask, 1).sum() == 1
+    assert cmp.sag(mask, -1)[1, 1, 1] and not cmp.sag(mask, -1)[1, 1, 0] and cmp.sag(mask, -1).sum() == 1
 
 
 def test_estimate_is_truth_shifted_by_minus_the_sample_and_offset_moves_commands():
