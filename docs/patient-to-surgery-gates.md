@@ -11,6 +11,30 @@ Detailed receipts, recordings and packages are on the owner's drive under `qc/pa
 Words used here: **implemented** (code and tests exist), **integrated** (reached through the ordinary desktop
 controls under the one configuration), **measured** (a receipt on the target machine at the named commit).
 
+## Product state: what a surgeon can do today
+
+RessectionLab is a patient-specific rehearsal application: a surgeon imports the patient's scans, inspects the
+reconstruction, explores approaches, establishes an exposure, operates freely on that anatomy, saves, resumes and
+reviews. This is the intended research experience, not a claim of clinical validity. Work is chosen and reported
+by what it adds to that experience (owner's direction of December 12). The gates below are unchanged.
+
+| Step of the workflow | Through the ordinary app today | Evidence | Largest limitation |
+| --- | --- | --- | --- |
+| Import scans, registration and QC, reconstruction | Yes for the existing Cases, Scans and Anatomy workflow (not re-measured on this branch) | [workbench guide](patient-anatomy-workbench.md) | The new patient's prepared study was reused; import time on an unfamiliar patient is not measured |
+| Approach exploration | No. Two corridors are computed by a script and are not shown or chosen in the app | `b2/opening-corridor-*`, drive `b3/` stills | No in-app view of corridors, reach, vessel relationships or UNKNOWN evidence |
+| Physical patient preparation and operative exposure | No. A chain of five scripts and a hand-written spec builds the host study, surfaces, prepared exposure and start package (about 10 minutes of machine time) | handoff entries "New patient" and "Prepared exposure" | Not an application operation; the user would need Python and file paths |
+| Interactive surgery on the new patient | Partly. The prepared start opens in the app; the operator can steer both hands, cut cortex or the lesion estimate, withdraw and return on corridor 1 at about 36–38 ticks/s | drive `qc/patient-to-surgery-20261212/b5/` recordings and stills, read by the lead | Corridor 2 runs at 17 ticks/s and its return stops (fix landed, starts being rebuilt); dark crack lines spread over the cortex; the cut is a small notch, not a readable cavity; no bleeding, pooling or suction has been seen in the app; grips were refused until `a1973792` |
+| Interactive surgery on a second anatomy | Partly. CTRL_1277 and CTRL_1686 run 60 s scripted sessions near real time | drive `desk-4942a88a/`, `a5/`, `a6/` | Response to input is about 100 ms at the median and 160–210 ms at p95; visible tissue change lags the tool |
+| Save and resume | Partly. Saved workspaces reopen with cavity, tools and configuration; one more gesture continues | `b4/` reopen receipts | Resume takes 13–14 s from a saved checkpoint (6–7 s when verified); not yet run on the rebuilt starts |
+| Rehearsal review and comparison of approaches | No. A frozen research protocol and a pilot exist outside the app | `manifests/experiments/approach-comparison-uncertainty-v2.json` | Nothing is shown to the user; multi-seed runs are paused until interactive surgery is stable |
+
+**Next blockers, in order of value to the user.** (1) Preparing an imported patient for surgery from inside the
+app, with the corridors offered for exploration. (2) A believable operative field: tissue that visibly responds
+at contact, a readable cavity, no cracks or squares, and bleeding and suction shown when the engine has them.
+(3) Response and physics rate on the patient's active interaction (both corridors). (4) A small, reproducible
+comparison of the two usable approaches, shown in the app. (5) The full qualification sessions and the paused
+multi-seed comparison.
+
 ## Gate table
 
 Target machine: Apple M2 Pro (Mac14,9, 10 cores, 16 GB), macOS 26.7.3. All required gates apply together to one
@@ -76,6 +100,20 @@ scripts 8.9, docs 6.6), pack 340 MiB. Internal disk 19 GiB free of 460; drive 83
 
 Updated at each milestone and before long jobs. Goal text: the `/goal` of December 12 and its supplement in the
 lead thread.
+
+**Current handoff (December 12, 14:30).** Branch `shaf/its-not-rocket-surgery`, pushed through `099fed54`;
+working tree clean except delegates' in-progress files. Lead Fable 5.2 High; succession Astra 6.3 High, Sol 6.2
+High, Hydrogen High (the owner switches the composer). Hydrogen's Antigravity quota is exhausted until about
+16:50; both implementer slots are on Codex. Running: B6b (review of `e884d4a4`, rebuild of the two patient starts
+and the CTRL_1686 start under the amended configuration, app sessions with save, warm reopen and continue, and
+the list of manual preparation steps) and A7 (verification of the combined engine build `303c1c7d`, then the
+patient's active-interaction ticks and the delay between an engine effect and its visible tissue change). Paused:
+the comparison's seeds 1–16 and sensitivity runs; the protocol needs a dated amendment with the rebuilt package
+ids before any outcome exists. Not verified: `303c1c7d`, `e884d4a4`. Internal disk 11 GiB free (floor 10); swap
+was 6.8 of 8 GiB, so at most one engine process per agent. Next after these report: the in-app preparation
+operation, then the operative-field visual work, each with a lead and independent visual review.
+
+### Dated findings and evidence (oldest first)
 
 - **Branch and HEAD:** `shaf/its-not-rocket-surgery` at `cb684a45` (equal to `main`), clean at the start.
 - **Lead:** Fable 5.2 High. Succession: Astra 6.3 High, Sol 6.2 High, Hydrogen High; the owner switches the
@@ -302,6 +340,3 @@ lead thread.
   (the revision in `integrated-configuration.json` and its consumers; the left hand exchanged at the prepared
   start), unreviewed. The rebuilt starts are incomplete. Handed to a Sol 6.2 High implementer.
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
-- **Running:** see the lead thread for task ids. Heavy jobs go one at a time through `scripts/dev_job.py`.
-- **Next:** workstream A freezes complete-tick workloads on the episode path and removes measured exact costs;
-  workstream B selects the unused acquired-lesion case and runs the existing preparation chain to its first refusal.
