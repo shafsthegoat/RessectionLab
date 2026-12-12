@@ -19,7 +19,7 @@ the December 12 numbers of the closed branch are context, not current measuremen
 
 | Gate | Target | State on this branch | Evidence |
 | --- | --- | --- | --- |
-| Physical time | at least 1x, 40 Hz world clock, 25 ms per tick | NOT MEASURED (closed branch: about 24 ticks/s) | |
+| Physical time | at least 1x, 40 Hz world clock, 25 ms per tick | Headless only, CTRL_1277 late episode, unpaced (`3fc3e964`): whole episode 32.0 → 52.1 ticks/s (p50 21.1 → 9.7 ms, p95 60 ms, max 2.3 s); active late carve 14.2 ticks/s (p50 62.8 ms). App session NOT MEASURED. FAIL on the carve | local `testcases/outputs/patient-to-surgery-20261212/a1/paired-report.json` |
 | Completed frames | at least 30 FPS, GPU-fenced | NOT MEASURED (closed branch: 51 and 61) | |
 | Input to visible physical response | p95 under 100 ms, every input accounted | NOT MEASURED (closed branch: 274 and 229 ms, 37 and 42 of 166 unmatched) | |
 | Warm reopen | under 10 s | NOT MEASURED | |
@@ -131,6 +131,12 @@ lead thread.
 - **Host handoff (`4cd64ea4`):** the converter now forwards a CT skull, a vessel probability map, tract
   streamlines and a non-T1 reference modality. Still dropped: a direct read of `patient-anatomy.json`, more than
   one scalar volume, more than one vessel layer, scalar diffusion maps.
+- **Workstream A, unit 1 (`eed22f53`, `3fc3e964`):** `scripts/live_tick_profile.py` has an episode mode with
+  frozen workloads; three exact savings (scene proof once per trusted run, rest snapshot, vessel contacts) save
+  11.4 ms per tick combined, all eight switch combinations matching 77 commit ids and 85 replay ids, plus the wet
+  run (86), the CTRL_1686 witness and 160 legacy quantum ids. Remaining late-carve stages: material gather 39.6 ms,
+  narrow contact 14.3, publication 7.5, Hex8 build 3.7, state copy 2.9. The helper and loaded scenarios are
+  uncovered (`TOOL_COLLISION:right`, no hold retained). Machine load average was near 3.8 during these runs.
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
 - **Running:** see the lead thread for task ids. Heavy jobs go one at a time through `scripts/dev_job.py`.
 - **Next:** workstream A freezes complete-tick workloads on the episode path and removes measured exact costs;
