@@ -2873,6 +2873,26 @@ and aspiration without irrigation on the integrated fluid law. The receipt marks
 refusals, and requires observed deposit, aspiration and redistribution before counting the wet workload as exercised.
 The episode command exits 2 for an unsupported scenario and 1 for a failed run or comparison.
 
+For the app's own workload, set `RESSECTIONLAB_EPISODE_CONTROL_TRACE=1` on the
+[hidden verifier](#hidden-verification). The terminal summary retains goal and
+cancel payloads, save boundaries, the last completed tick and each installed
+commit ID. The revision of a command is the number of ticks already completed
+when the sidecar takes it from the mailbox. This retains superseded inputs and
+the order of commands that arrived between the same two ticks.
+
+Pass the original episode start package and the verifier's `live.json` to
+`scripts/live_tick_profile.py PACKAGE --recorded LIVE.json --mode stages --out PROFILE.json`.
+The driver also accepts the extracted `controlTrace` object. Admission checks
+the package checkpoint against the recorded start. The unpaced run admits
+both hands' goals through the episode runner, preserves save-triggered commit
+boundaries and compares each installed ID with the app. A second replay
+checks those IDs from the recorded engine actions. The trace carries the
+controls and commit boundaries. The profiler supplies immediate FIELD
+acknowledgements and omits save file I/O. Add `--tick-ids` for a separate
+per-tick identity pass. The receipt includes the count and share over 25 ms,
+their tick classes and ranked exclusive stage times. It also lists the
+classes at and above p95 and the ten slowest ticks.
+
 The stock sidecar and the profiler hold a scene metadata proof across trusted ticks. They revalidate at least every
 40 ticks, before committing, on both sides of exchanges, and across saves and foreign hooks. Source binding and
 array checks still run at each engine check. A source change aborts the episode with the last installed commit

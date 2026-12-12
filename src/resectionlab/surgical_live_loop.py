@@ -1111,6 +1111,7 @@ class LiveLoop:
 # rows of a PialBand.
 EPISODE_STREAM = 'resectionlab.episode-stream.v1'
 EPISODE_COMMANDS = ('setGoal', 'cancelGoal', 'episodeAck', 'saveEpisode', 'stopEpisode', 'requestView')
+EPISODE_CONTROL_TRACE = 'resectionlab.episode-controls.v1'
 EPISODE_RATE_WINDOW_S = 1.0
 EPISODE_MAX_WALL_S = 3600.
 # While the consumer's acknowledged base is older than the newest field change and nothing newer was sent for this
@@ -2093,13 +2094,14 @@ class EpisodeRunner:
             self._cond.notify_all()
 
     # --- the run: the single writer's thread ---------------------------------------------------------------------
-    def run(self, session, args, emit, emit_binary=None, *, _exclusive_scene=False):
+    def run(self, session, args, emit, emit_binary=None, *, _exclusive_scene=False, _control_feed=None):
         """Run the episode until stopEpisode, a stop, the wall budget or a failure; returns the summary.
 
         ``emit(payload)`` sends JSON events (including view replies from the view worker); ``emit_binary(kind, bytes)`` sends
         POSE and FIELD frames (state_stream.frame). A failure inside a tick ends the loop, reports it, and leaves the
         last committed state installed (each commit installs a detached fork; ticks run on the loop's own engine).
         Only the stock sidecar and deterministic profile own the scene and use detached transport callbacks.
+The unpaced profiler can supply recorded mailbox entries at their original revision boundaries.
         """
         from . import surgical_bridge
         from . import surgical_removal_field as removal_field
@@ -2114,6 +2116,10 @@ class EpisodeRunner:
         engine.__dict__.pop('_verified_writer', None)
         start_actions = len(engine.actions)
         profile_publication = os.environ.get('RESECTIONLAB_EPISODE_PUBLICATION_PROFILE') == '1'
+        trace = None
+        if os.environ.get('RESSECTIONLAB_EPISODE_CONTROL_TRACE') == '1':
+            trace = {'schema': EPISODE_CONTROL_TRACE, 'initialStateId': args.get('expectedStateId'),
+                     'startPosition': start_actions, 'commands': [], 'commits': []}
         preparation_started = self.clock()
         publisher = FieldPublisher(pial_interval_s=self.pial_interval_s, moved=self.publish_moved,
                                    coalesce=emit_binary is not None)
@@ -2199,6 +2205,9 @@ class EpisodeRunner:
             last.update(stateId=result['stateId'], position=len(engine.actions), revision=loop.revision)
             pending_state[0] = result['stateId']
             stats['commitInstallMs'].append((self.clock() - started) * 1e3)
+            if trace is not None:
+                trace['commits'].append({'revision': loop.revision, 'position': len(engine.actions),
+                                         'stateAfter': result['stateId']})
             emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'commit', 'revision': loop.revision,
                   'stateId': result['stateId'], 'operation': action['operation'], 'status': result['status'],
                   'position': len(engine.actions)})
@@ -2513,8 +2522,17 @@ class EpisodeRunner:
                     with self._cond:
                         mail, self._mail = self._mail, []
                         stop = self._stop
+                    if _control_feed is not None:
+                        entries, finished = _control_feed(loop.revision)
+                        mail.extend(entries)
+                        if finished:
+                            stop = 'Frozen workload complete.'
                     for item in mail:
                         input_started = self.clock() if profile_publication else None
+                        if trace is not None and item[1] in ('setGoal', 'cancelGoal', 'saveEpisode'):
+                            # Save commits at this boundary. The destination is incidental to the simulation.
+                            trace['commands'].append({'afterRevision': loop.revision, 'seq': item[0], 'command': item[1],
+                                                      'payload': {} if item[1] == 'saveEpisode' else item[2]})
                         apply(*item)
                         if profile_publication:
                             mailbox_ms += (self.clock() - input_started) * 1e3
@@ -2625,6 +2643,9 @@ class EpisodeRunner:
         if profile_publication:
             summary['publicationProfile'] = {'preparationMs': preparation_ms, 'ticks': publication_rows,
                                              'viewSamples': view_rows, 'terminalRecordBytes': terminal_records}
+        if trace is not None:
+            summary['controlTrace'] = {**trace, 'ticks': len(rows), 'status': summary['status'],
+                                       'finalStateId': last['stateId'], 'failure': str(failure)[:500] if failure is not None else None}
         if wall is not None:
             summary['wall'] = {'journalCalls': wall.changes, 'journalMisses': wall.none,
                                'missCauses': dict(wall.none_causes), 'fallbacks': wall.fallbacks,

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from test_surgical_episode_bridge import thermal  # noqa: F401
 from test_surgical_view_delta import ACTIONS, realism_package  # noqa: F401
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
@@ -136,3 +137,57 @@ def test_native_coverage_changes_no_state_id_and_reports_layers_fallbacks_and_me
         # The qualified extension answers digests and copies on every step.
         assert cover['crossings'] > 0 and 0 < cover['nativeShare'] < 1
         assert any(name.startswith('geometry_cpp.') for name in cover['functions'])
+
+
+def test_recorded_episode_replays_mailbox_boundaries_and_commit_ids(thermal, tmp_path, monkeypatch):
+    from resectionlab.surgical_live_loop import EpisodeRunner
+    from test_surgical_episode_bridge import request
+
+    open_session, child = thermal
+    session, identity = open_session('trace')
+    reply = child(session)
+    package = tmp_path / 'start.ressectionlab'
+    request(session, 'saveCase', caseHash=identity, path=str(package))
+    monkeypatch.setenv('RESSECTIONLAB_EPISODE_CONTROL_TRACE', '1')
+    runner = EpisodeRunner('original', real_time=False)
+    pose = {'position': [11., 10., -5.], 'quaternion': [0., 0., 0., 1.]}
+
+    def emit(event):
+        if event['kind'] != 'started':
+            return
+        runner.post('setGoal', goal={'slot': 'right', 'kind': 'place', 'pose': pose})
+        runner.post('setGoal', goal={'slot': 'left', 'kind': 'exchange', 'instrument': 'bipolar'})
+        step = runner.loop.step
+
+        def advance():
+            row = step()
+            if row['revision'] == 3:
+                runner.post('setGoal', goal={'slot': 'right', 'kind': 'move',
+                                             'pose': {**pose, 'position': [11., 10., 2.]}})
+            if row['revision'] == 7:
+                runner.post('saveEpisode', path=str(tmp_path / 'during.ressectionlab'))
+                runner.post('cancelGoal', slot='right')
+            if row['revision'] == 9:
+                runner.post('stopEpisode')
+            return row
+        runner.loop.step = advance
+
+    summary = runner.run(session, {'caseHash': identity, 'expectedEpisodeId': reply['branchId'],
+                                   'expectedStateId': reply['view']['stateId']}, emit)
+    assert summary['status'] == 'stopped'
+    trace = summary['controlTrace']
+    assert [row['afterRevision'] for row in trace['commands']] == [0, 0, 3, 7, 7]
+    assert [row['command'] for row in trace['commands']] == ['setGoal', 'setGoal', 'setGoal', 'saveEpisode', 'cancelGoal']
+    assert trace['commands'][3]['payload'] == {}
+    monkeypatch.delenv('RESSECTIONLAB_EPISODE_CONTROL_TRACE')
+    recorded = live_tick_profile.RecordedControls({'episode': {'ends': [{'summary': summary}]}})
+    kwargs = dict(mode='wall', seed=None, recorded=recorded, tick_ids=True)
+    profile = live_tick_profile.profile_episode(package, 'recorded', **kwargs)
+    assert profile['status'] == 'completed', profile.get('reason')
+    assert profile['appCommitIdsChecked'] == profile['replayIdsChecked'] == len(trace['commits'])
+    assert len(profile['tickStateIds']) == profile['timing']['all']['ticks'] == 9
+    assert set(profile['timing']) >= {'idle', 'right:place', 'right:move'}
+    assert live_tick_profile.profile_episode(package, 'recorded', **kwargs, expected=profile)['status'] == 'completed'
+    trace['commits'][0]['stateAfter'] = 'wrong'
+    diff = live_tick_profile.profile_episode(package, 'recorded', **kwargs)
+    assert diff['status'] == 'failed' and 'commit 1 differs in stateAfter' in diff['reason']

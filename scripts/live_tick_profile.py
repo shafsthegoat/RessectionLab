@@ -5,12 +5,12 @@
                        [--seed 0] [--real-time] [--json-display] [--no-timers] [--ack-delay-ms 0]
                        [--compare OTHER.json] [--native-coverage]
 
-  live_tick_profile.py PACKAGE --scenario late|helper|loaded|wet --out OUT.json
+  live_tick_profile.py PACKAGE (--scenario late|helper|loaded|wet | --recorded LIVE.json) --out OUT.json
                        [--mode wall|stages|coverage] [--seed 1] [--compare OTHER.json]
                        [--no-replay] [--export-package RECORDING.ressectionlab]
 
 Episode scenarios run unpaced through ``EpisodeRunner`` and its normal commit and synchronous stream paths.
-The episode report compares ids at recorded commit boundaries. See docs/rehearsal-performance.md for setup.
+Recorded workloads use the app receipt's mailbox commands and compare its commit ids. See docs/rehearsal-performance.md for setup.
 Set ``RESECTIONLAB_EPISODE_PUBLICATION_PROFILE=1`` to include field families, bytes, source age and tick kinds.
 
 The package (any ``.ressectionlab`` with a practice-resumable saved state) is opened through ``BridgeSession``
@@ -806,8 +806,9 @@ class CommitMismatch(RuntimeError):
 class CommitComparison:
     """Compare at the observed boundary, before running the next tick."""
 
-    def __init__(self, expected=None):
+    def __init__(self, expected=None, *, keys=('position', 'revision', 'stateAfter', 'action', 'outcome')):
         self.expected = expected
+        self.keys = keys
         self.rows = []
 
     def add(self, row):
@@ -818,7 +819,7 @@ class CommitComparison:
         if index >= len(self.expected):
             raise CommitMismatch(f'unexpected commit {index + 1}: {row["stateAfter"]}')
         other = self.expected[index]
-        for key in ('position', 'revision', 'stateAfter', 'action', 'outcome'):
+        for key in self.keys:
             if row[key] != other[key]:
                 detail = f': {row[key]} != {other[key]}' if key == 'stateAfter' else ''
                 raise CommitMismatch(f'commit {index + 1} differs in {key}{detail}')
@@ -886,6 +887,14 @@ def _stage_functions(mode):
         ('restSnapshot', 'surgical_world_clock', '_rest_snapshot'),
         ('restPredicates', 'surgical_world_clock', '_rest'),
         ('restLedgerDigest', 'surgical_world_clock', '_ledger_digest'),
+        ('motionTrajectory', 'surgical_world_clock', 'run_trajectory'),
+        ('motionFirstContact', 'surgical_world_clock', '_first_contact'),
+        ('motionDwell', 'surgical_world_clock', 'dwell'),
+        ('fluidFlood', 'surgical_fluid_hydrostatic', '_flood_for'),
+        ('fluidComponents', 'surgical_fluid_hydrostatic', '_linked_components'),
+        ('fluidDrain', 'surgical_fluid_hydrostatic', '_drain'),
+        ('fluidMerge', 'surgical_fluid_hydrostatic', '_merge'),
+        ('fluidSplit', 'surgical_fluid_hydrostatic', '_split'),
         ('stationaryInstruments', 'surgical_world_clock', '_stationary_instruments'),
         ('vesselContacts', 'surgical_embedded_vessels', '_contacts'),
         ('vesselToolCapsules', 'surgical_embedded_vessels', '_tool_capsules'),
@@ -930,13 +939,10 @@ def _stage_functions(mode):
             yield name, getattr(value, 'fget', value)
 
 
-def _prepare_episode(package, seed, report):
-    import numpy as np
+def _episode_checkpoint(package, report):
     import engine_segment_bench as bench
-    import integrated_rehearsal as integrated
     from resectionlab.imaging import read_case_artifacts
     from resectionlab.surgical_bridge import _TRANSACTION_EXCLUDED_RECORD
-    from resectionlab import surgical_removal_field as removal
 
     artifacts = read_case_artifacts(package)
     toolbox = artifacts['surgical_toolbox']
@@ -949,6 +955,14 @@ def _prepare_episode(package, seed, report):
     engine = bench.start_from_state(scene, record, point['position'], point['state'], {point['position']: point['stateId']})
     report.update(checkpoint={'position': point['position'], 'stateId': point['stateId'], 'sceneId': scene.identity},
                   setup=[])
+    return engine, branch
+
+
+def _prepare_episode(package, seed, report):
+    import integrated_rehearsal as integrated
+    from resectionlab import surgical_removal_field as removal
+
+    engine, branch = _episode_checkpoint(package, report)
     right = engine.state['slots']['right']
     if right['instrument'] != 'cusa' or not right['inserted']:
         raise UnsupportedEpisode('checkpoint must show the right CUSA at site A')
@@ -1088,6 +1102,65 @@ def _episode_phases(engine, scenario, targets):
     yield phase('late idle', 'idleLate', seconds=3.)
 
 
+class RecordedControls:
+    """The accepted mailbox inputs, ordered by revision and original sequence."""
+
+    def __init__(self, receipt):
+        from resectionlab.surgical_episode_loop import validate_goal
+        from resectionlab.surgical_live_loop import EPISODE_CONTROL_TRACE
+
+        if receipt.get('schema') == EPISODE_CONTROL_TRACE:
+            trace = receipt
+        else:
+            ends = (receipt.get('episode') or {}).get('ends', [])
+            traces = [end['summary']['controlTrace'] for end in ends
+                      if (end.get('summary') or {}).get('controlTrace')]
+            if len(traces) != 1:
+                raise ValueError('receipt must contain exactly one episode control trace')
+            trace = traces[0]
+        if trace.get('schema') != EPISODE_CONTROL_TRACE or trace.get('status') not in ('stopped', 'failed'):
+            raise ValueError('unsupported episode control trace')
+        if type(trace.get('ticks')) is not int or trace['ticks'] < 0:
+            raise ValueError('invalid trace tick count')
+        self.trace = trace
+        self.by_revision = {}
+        last_revision, last_seq = 0, 0
+        for row in trace['commands']:
+            revision, seq, command, payload = (row[k] for k in ('afterRevision', 'seq', 'command', 'payload'))
+            if (type(revision) is not int or not last_revision <= revision <= trace['ticks']
+                    or type(seq) is not int or seq <= last_seq):
+                raise ValueError('trace commands must follow their original revision and sequence order')
+            if command == 'setGoal':
+                payload = {'goal': validate_goal(payload['goal'])}
+            elif command == 'cancelGoal' and payload.get('slot') in ('left', 'right'):
+                payload = {'slot': payload['slot']}
+            elif command == 'saveEpisode':
+                payload = {'path': 'profile:recorded-save'}
+            else:
+                raise ValueError(f'unsupported trace command: {command}')
+            self.by_revision.setdefault(revision, []).append((seq, command, payload, None))
+            last_revision, last_seq = revision, seq
+
+    def __call__(self, revision):
+        # A failed trace gets one further attempt so the original refusal remains observable.
+        finished = revision > self.trace['ticks'] or (
+            revision == self.trace['ticks'] and self.trace['status'] == 'stopped')
+        return self.by_revision.get(revision, ()), finished
+
+
+def _recorded_tick_group(row):
+    operations = row['operations']
+    effects = row['effects'].values()
+    kinds = '+'.join(f'{slot}:{operation}' for slot, operation in sorted(operations.items())) or 'idle'
+    if any(effect.get('removedSubSamples') or effect.get('removedCells') for effect in effects):
+        kinds += '/carve'
+    if any(effect.get('contactStop') for effect in effects):
+        kinds += '/contact-stop'
+    if row['refusals']:
+        kinds += '/refused-control'
+    return kinds
+
+
 class EpisodeSamples:
     def __init__(self, monitor):
         self.monitor = monitor
@@ -1147,21 +1220,26 @@ class EpisodeSamples:
             result['settledIdle'] = summarize(self.settled_idle)
         return result
 
-    def tail(self):
+    def tail(self, *, threshold=None):
         if not self.sequence:
             return {}
-        threshold = percentile([row[0] for _, row in self.sequence], 95)
-        groups, stages, slow = Counter(), Counter(), []
+        strict = threshold is not None
+        if threshold is None:
+            threshold = percentile([row[0] for _, row in self.sequence], 95)
+        groups, stages, slow, totals = Counter(), Counter(), [], Counter()
         for revision, (group, row) in enumerate(self.sequence, 1):
-            if row[0] < threshold:
+            if row[0] < threshold or (strict and row[0] == threshold):
                 continue
             ranking = sorted(row[1], key=lambda name: -row[1][name][1])
             groups[group] += 1
+            totals.update({name: values[1] for name, values in row[1].items()})
             if ranking:
                 stages[ranking[0]] += 1
             slow.append({'revision': revision, 'group': group, 'tickMs': row[0],
                          'topExclusiveMs': {name: row[1][name][1] for name in ranking[:4]}})
-        return {'thresholdMs': threshold, 'groups': dict(groups), 'dominantStages': dict(stages),
+        return {'thresholdMs': threshold, 'ticks': len(slow), 'share': len(slow) / len(self.sequence),
+                'groups': dict(groups.most_common()), 'dominantStages': dict(stages.most_common()),
+                'exclusiveStageMs': dict(totals.most_common()),
                 'slowestTicks': sorted(slow, key=lambda row: -row['tickMs'])[:10]}
 
 
@@ -1182,7 +1260,8 @@ def _replay_episode(start, commits):
     return len(commits)
 
 
-def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True, export_package=None):
+def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True, export_package=None,
+                    recorded=None, tick_ids=False):
     """Run the real EpisodeRunner (including bridge commit and stream publication), without pacing."""
     from resectionlab import surgical_state_stream as stream
     from resectionlab import surgical_fluid_hydrostatic as fluid
@@ -1192,14 +1271,24 @@ def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True
               **_episode_identity(package)}
     check = CommitComparison(expected['commits'] if expected else None)
     report['commits'] = check.rows
+    captured = None
     try:
-        engine, identity = _prepare_episode(package, seed, report)
+        if recorded is None:
+            engine, identity = _prepare_episode(package, seed, report)
+        else:
+            captured = CommitComparison(recorded.trace['commits'], keys=('position', 'revision', 'stateAfter'))
+            report['recordedControlSha256'] = hashlib.sha256(json.dumps(
+                recorded.trace, separators=(',', ':'), allow_nan=False, sort_keys=True).encode()).hexdigest()
+            engine, identity = _episode_checkpoint(package, report)
+            if (engine.state_id != recorded.trace['initialStateId']
+                    or len(engine.actions) != recorded.trace['startPosition']):
+                raise ValueError('package checkpoint differs from the app episode start')
         report['initialStateId'] = engine.state_id
         report['startPosition'] = len(engine.actions)
         if expected:
             for key in ('scenario', 'seed', 'packageSha256', 'integratedConfigurationSha256',
-                        'effectiveDeclarations', 'initialStateId'):
-                if expected[key] != report[key]:
+                        'effectiveDeclarations', 'initialStateId', 'recordedControlSha256'):
+                if expected.get(key) != report.get(key):
                     raise ValueError(f'workload differs in {key}')
     except UnsupportedEpisode as error:
         return {**report, 'status': 'unsupported', 'reason': str(error)}
@@ -1213,6 +1302,9 @@ def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True
               'branches': {identity: {'actions': engine.actions}}}
     session = SimpleNamespace(cases={identity: SimpleNamespace(artifacts=artifacts)},
                               surgical_sessions={identity: (None, engine, record, artifacts)})
+    if recorded is not None:
+        # Save boundaries commit and rebase through the normal runner. The unpaced workload excludes disk I/O.
+        session.execute = lambda *_args: None
     runner = EpisodeRunner('tick-profile', real_time=False)
     monitor = NativeCoverage(stage_codes(_stage_functions(mode)), native=mode == 'coverage')
     samples = EpisodeSamples(monitor)
@@ -1222,6 +1314,8 @@ def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True
                                             'maxHeldCells': 0, 'fluidBefore': fluid.ledger_v4(engine),
                                             'redistributionTicksWithoutSources': 0}
     current, sequence = None, None
+    if tick_ids:
+        report['tickStateIds'] = []
     active = set()
     phase_feed = None
     last_fluid = None
@@ -1260,7 +1354,7 @@ def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True
         if residual is not None and math.isfinite(residual):
             observations['maxResidual'] = max(residual, observations['maxResidual'] or 0.)
         held = len(state['slots']['left'].get('grip', []))
-        if current['group'] == 'stationaryHelper':
+        if current is not None and current['group'] == 'stationaryHelper':
             observations['maxHeldCells'] = max(observations['maxHeldCells'], held)
             if held:
                 observations['maxLoadedSolverIterations'] = max(observations['maxLoadedSolverIterations'],
@@ -1283,7 +1377,8 @@ def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True
         loop = runner.loop
         kind = event['kind']
         if kind == 'started':
-            phase_feed = _episode_phases(loop.engine, scenario, report['targets'])
+            if recorded is None:
+                phase_feed = _episode_phases(loop.engine, scenario, report['targets'])
             original_step = loop.step
             samples.start()
 
@@ -1291,11 +1386,22 @@ def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True
                 started = time.perf_counter_ns()
                 row = original_step()
                 elapsed = time.perf_counter_ns() - started
-                group = current['group']
+                group = _recorded_tick_group(row) if recorded is not None else current['group']
                 shift = loop.engine.state.get('brainShiftV1') or {}
                 settled_idle = bool(shift) and group in ('idle', 'idleLate') and shift.get('level') == shift.get('settlingSteps')
                 samples.tick(group, elapsed, settled_idle)
                 observe_tick(loop)
+                if tick_ids:
+                    state_id = loop.engine.state_id
+                    report['tickStateIds'].append(state_id)
+                    if expected and 'tickStateIds' in expected:
+                        ids = expected['tickStateIds']
+                        if row['revision'] > len(ids) or ids[row['revision'] - 1] != state_id:
+                            raise CommitMismatch(f'world tick {row["revision"]} differs: {state_id}')
+                    # A separately requested per-tick digest is outside the timing budget.
+                    samples.start()
+                if recorded is not None:
+                    return row
                 sequence = group
                 requested = current['seconds']
                 if requested is not None:
@@ -1307,11 +1413,15 @@ def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True
                 return row
 
             loop.step = step
-            enter_phase()
+            if recorded is None:
+                enter_phase()
         elif kind == 'commit':
             receipt = loop.engine.history[-1]
-            check.add({'position': event['position'], 'revision': event['revision'], 'stateAfter': event['stateId'],
-                       'action': receipt['action'], 'outcome': _episode_outcome(receipt)})
+            boundary = {'position': event['position'], 'revision': event['revision'], 'stateAfter': event['stateId'],
+                        'action': receipt['action'], 'outcome': _episode_outcome(receipt)}
+            check.add(boundary)
+            if captured is not None:
+                captured.add(boundary)
         elif kind == 'goal' and event['setSeq'] in active:
             active.remove(event['setSeq'])
             current['outcomes'].append({key: event[key] for key in ('goal', 'slot', 'status', 'reason')})
@@ -1333,11 +1443,12 @@ def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True
     with monitor:
         result = runner.run(session, {'caseHash': identity, 'expectedEpisodeId': identity,
                                       'expectedStateId': report['initialStateId']}, emit, emit_binary,
-                            _exclusive_scene=True)
+                            _exclusive_scene=True, _control_feed=recorded)
     loop = runner.loop
     report.update(summary=result, timing=samples.summary(), finalStateId=result['stateId'],
                   status='completed' if result['status'] == 'stopped' and current is None else 'failed')
     report['tail'] = samples.tail()
+    report['above25ms'] = samples.tail(threshold=25.)
     report['memory'] = {'rssBeforeRunMb': rss_start, 'rssAfterRunMb': snapshot_rss(),
                         'peakRssMb': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss /
                         (1 << 20 if sys.platform == 'darwin' else 1 << 10)}
@@ -1349,11 +1460,25 @@ def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True
                                 'functions': cover['functions'] if monitor.native else None,
                                 'firstArgumentPayloadBytes': cover['payloadBytes'] if monitor.native else None}
     observations['fluidAfter'] = fluid.ledger_v4(loop.engine)
+    if recorded is not None:
+        trace = recorded.trace
+        matches = (result['ticks'] == trace['ticks'] and result['status'] == trace['status']
+                   and result['stateId'] == trace['finalStateId']
+                   and result.get('failure', {}).get('message') == trace.get('failure'))
+        report['status'] = 'completed' if matches else 'failed'
     if report['status'] == 'failed':
-        report['reason'] = result.get('failure', {}).get('message', result['reason'])
+        report['reason'] = result.get('failure', {}).get('message') or 'episode ended at a different boundary'
         return report
     try:
         check.finish()
+        if captured is not None:
+            captured.finish()
+            report['appCommitIdsChecked'] = len(captured.rows)
+        if expected and 'tickStateIds' in expected and report.get('tickStateIds') != expected['tickStateIds']:
+            raise ValueError('workload differs in world tick ids or count')
+        if expected and any(expected['observations'][key] != observations[key]
+                            for key in ('fluidBefore', 'fluidAfter')):
+            raise ValueError('fluid ledger differs at the start or endpoint')
         if expected and (expected['phases'] != phases or expected['finalStateId'] != report['finalStateId']):
             raise ValueError('workload differs in inputs, timing boundaries or endpoint')
         report['replayIdsChecked'] = _replay_episode(start, check.rows) if replay else None
@@ -1401,27 +1526,37 @@ def main():
     parser.add_argument('--compare', type=Path, help='fail at the first changed quantum or episode commit id')
     parser.add_argument('--native-coverage', action='store_true',
                         help='add nativeCoverage: native share by stage, crossings, payload, fallbacks, memory growth')
-    parser.add_argument('--scenario', choices=('late', 'helper', 'loaded', 'wet'),
-                        help='run an unpaced revision-3 episode on the embedded checkpoint')
+    workload = parser.add_mutually_exclusive_group()
+    workload.add_argument('--scenario', choices=('late', 'helper', 'loaded', 'wet'),
+                          help='run an unpaced revision-3 episode on the embedded checkpoint')
+    workload.add_argument('--recorded', type=Path,
+                          help='replay an app receipt with a control trace from the supplied start package')
+    parser.add_argument('--tick-ids', action='store_true', help='also verify every accepted episode world tick id')
     parser.add_argument('--mode', choices=('wall', 'stages', 'coverage'), default='stages',
                         help='episode instrumentation level; use wall for timings and coverage for native crossings')
     parser.add_argument('--no-replay', action='store_true', help='omit the untimed episode replay on a fresh fork')
     parser.add_argument('--export-package', type=Path, help='export the episode recording for engine_segment_bench.py')
     args = parser.parse_args()
-    if args.scenario:
+    if args.scenario or args.recorded:
         if args.config or args.real_time or args.json_display or args.ack_delay_ms:
             parser.error('episode scenarios use the tracked integrated configuration and an unpaced binary stream')
         expected = json.loads(args.compare.read_text()) if args.compare else None
         if expected is not None and expected.get('schema') != EPISODE_SCHEMA:
             parser.error('episode --compare needs a previous episode receipt')
-        report = profile_episode(args.package, args.scenario, mode='coverage' if args.native_coverage else args.mode,
-                                 seed=1 if args.seed is None else args.seed, expected=expected,
-                                 replay=not args.no_replay, export_package=args.export_package)
+        try:
+            recorded = RecordedControls(json.loads(args.recorded.read_text())) if args.recorded else None
+        except (KeyError, TypeError, ValueError) as error:
+            parser.error(f'invalid recorded workload: {error}')
+        report = profile_episode(args.package, args.scenario or 'recorded',
+                                 mode='coverage' if args.native_coverage else args.mode,
+                                 seed=None if recorded else 1 if args.seed is None else args.seed, expected=expected,
+                                 replay=not args.no_replay, export_package=args.export_package, recorded=recorded,
+                                 tick_ids=args.tick_ids or (expected is not None and 'tickStateIds' in expected))
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(report, indent=1, allow_nan=False))
         timings = report.get('timing', {}).get('all', {})
         print(json.dumps({key: report.get(key) for key in ('status', 'reason', 'initialStateId', 'finalStateId',
-                                                           'replayIdsChecked')} |
+                                                           'appCommitIdsChecked', 'replayIdsChecked')} |
                          {key: timings.get(key) for key in ('ticks', 'tickMs', 'ticksPerSecond', 'nativeShare',
                                                            'crossingsPerTick')}))
         if report['status'] == 'failed' or (args.compare and 'finalStateId' not in report):
