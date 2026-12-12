@@ -49,6 +49,28 @@ def test_prepared_start_searches_the_dural_footprint_with_the_same_clearance_gua
     assert refused == [{'siteRasMm': centre, 'reason': 'REFLECTED_OR_PARKED:Dura (assumed)'}]
 
 
+def test_prepared_working_site_prefers_a_clear_cone_and_near_normal_surface(monkeypatch):
+    import rehearse_host_glioma as rehearsal
+    from resectionlab import surgical_operative_exposure as exposure, surgical_patch_centre
+
+    landmarks = {'outwardRasUnit': [0., 0., 1.]}
+    narrow, oblique, usable = (np.array([x, 0., 0.]) for x in range(3))
+    monkeypatch.setattr(rehearsal, 'prepared_site_anchors', lambda *_: [landmarks])
+    monkeypatch.setattr(surgical_patch_centre, 'registered_sites', lambda *_: iter([
+        (narrow, np.array([0., 0., 1.])),
+        (oblique, np.array([.8, 0., .6])),
+        (usable, np.array([0., 0., 1.])),
+    ]))
+    monkeypatch.setattr(exposure, 'prepared_corridor_blocker', lambda *_, **_options: None)
+    monkeypatch.setattr(exposure, 'prepared_working_cone',
+                        lambda _engine, site, **_options: 0. if site[0] == 0. else 6.)
+    site, registered, refused = rehearsal.guarded_prepared_site(
+        SimpleNamespace(scene=None), landmarks, lambda: None, working_field=True,
+    )
+    assert site == usable.tolist() and registered['corticalContactRasMm'] == site
+    assert not refused
+
+
 @pytest.fixture(scope='module')
 def host():
     from resectionlab import surgical_host_rehearsal as rehearsal

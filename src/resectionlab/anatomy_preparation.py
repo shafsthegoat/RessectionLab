@@ -437,6 +437,7 @@ REHEARSAL_STAGES = (
 )
 
 PREPARED_SOURCE = "preparedRehearsalSource"
+PREPARED_START_CACHE = "start-site-v2"
 
 
 def prepared_source(collection, start, sha256):
@@ -455,7 +456,7 @@ def prepared_source_location(reference):
         return None
     root = Path(reference["studyRoot"])
     if (not root.is_absolute() or not _receipt_key(reference["sha256"]) or len(reference["scanLabel"]) > 256
-            or not re.fullmatch(r"rehearsal-cache/[a-f0-9]{64}/(?:field-v2/)?(?:corridor-b/)?start",
+            or not re.fullmatch(r"rehearsal-cache/[a-f0-9]{64}/(?:field-v2/)?(?:corridor-b/)?start(?:-site-v2)?",
                                 reference["start"])):
         return None
     start = root / reference["start"]
@@ -480,10 +481,10 @@ def recover_prepared_source(case, package):
     collection = PatientImagingCollection(cache.parent)
     for key, receipt in _receipts(collection).items():
         parts = key.split(":")
-        if parts[0] != "rehearsal" or parts[-1] != "start" or receipt["status"] != "cached":
+        if parts[0] != "rehearsal" or parts[-1] not in {"start", PREPARED_START_CACHE} or receipt["status"] != "cached":
             continue
         variant = ("field-v2/" if "field-v2" in parts else "") + ("corridor-b/" if "b" in parts else "")
-        start = cache / parts[1] / variant / "start"
+        start = cache / parts[1] / variant / parts[-1]
         sha256 = next((row["sha256"] for row in receipt["outputs"] if row["id"] == ASSET_NAME), None)
         reference = prepared_source(collection, start, sha256)
         if not prepared_source_location(reference):
@@ -545,7 +546,7 @@ def prepared_surface_asset(reference, *, case_hash=None, rebuild=False, check=la
             key += "b:"
         receipts = _receipts(collection)
         if not any(row["id"] == ASSET_NAME and row["sha256"] == reference["sha256"]
-                   for row in receipts.get(key + "start", {}).get("outputs", [])):
+                   for row in receipts.get(key + relative.name, {}).get("outputs", [])):
             return None
         vessels = "vesselMask" in json.loads((paths["host"] / "host-sources.json").read_text())
         # Reuse the closest checked predecessor. A lost final asset must not
@@ -682,15 +683,16 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, vessel_layer_id=N
         def variant(corridor):
             return "field-v2/corridor-b" if corridor == "b" else "field-v2"
 
-        paths = {name: root / name if name == "host" else root / variant(corridor_id) / name
+        paths = {name: root / name if name == "host" else root / variant(corridor_id) / (
+                 PREPARED_START_CACHE if name == "start" else name)
                  for name, _, _ in REHEARSAL_STAGES}
 
         def published_corridor(row):
             result = {k: v for k, v in row.items() if k != "candidate"}
             prefix = root / variant(row["id"])
             key = f"rehearsal:{input_key}:field-v2:{'b:' if row['id'] == 'b' else ''}"
-            proof = receipts.get(key + "start", {})
-            start = prefix / "start"
+            proof = receipts.get(key + PREPARED_START_CACHE, {})
+            start = prefix / PREPARED_START_CACHE
             package = start / "cusa-standoff.ressectionlab"
             if proof.get("status") == "cached" and package.is_file():
                 from scripts.plan_opening_by_rule import prepared_corridor
@@ -703,8 +705,9 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, vessel_layer_id=N
                     json.loads((prefix / "opening/opening-rule.json").read_text()), row,
                 )
             else:
-                failure = next((receipts[key + name]["reason"] for name, _, _ in REHEARSAL_STAGES[1:]
-                                if receipts.get(key + name, {}).get("status") == "failed"), None)
+                keys = [key + name for name, _, _ in REHEARSAL_STAGES[1:-1]] + [key + PREPARED_START_CACHE]
+                failure = next((receipts[item]["reason"] for item in keys
+                                if receipts.get(item, {}).get("status") == "failed"), None)
                 if failure:
                     result["refusal"] = failure
             return result
@@ -712,7 +715,8 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, vessel_layer_id=N
         def stage_key(name):
             if name == "host":
                 return f"rehearsal:{input_key}:host"
-            return f"rehearsal:{input_key}:field-v2:{'b:' if alternative else ''}{name}"
+            key = PREPARED_START_CACHE if name == "start" else name
+            return f"rehearsal:{input_key}:field-v2:{'b:' if alternative else ''}{key}"
 
         outcomes = []
         ready = True
@@ -761,7 +765,8 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, vessel_layer_id=N
                         receipts.pop(stage_key(downstream), None)
                         if name == "host":
                             for corridor_prefix in ("", "b:"):
-                                receipts.pop(f"rehearsal:{input_key}:field-v2:{corridor_prefix}{downstream}", None)
+                                key = PREPARED_START_CACHE if downstream == "start" else downstream
+                                receipts.pop(f"rehearsal:{input_key}:field-v2:{corridor_prefix}{key}", None)
                     if name == "host":
                         proposal.unlink(missing_ok=True)
                     _checkpoint(collection, receipts)

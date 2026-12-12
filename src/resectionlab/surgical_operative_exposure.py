@@ -341,21 +341,28 @@ PREPARED_MIN_CORTEX_MM2 = 100.
 PREPARED_MIN_CONE_HALF_ANGLE_DEG = 6.
 
 
-def prepared_field_metrics(engine, site, *, check_vessels):
-    """Projected model area and the largest tested CUSA cone clear in every sampled bearing."""
+def prepared_working_cone(engine, site, *, check_vessels, angles=(3., 6., 9., 12., 15., 20., 25., 30.)):
+    """Largest tested shaft angle clear through the window in every sampled bearing."""
     lattice = engine.scene.affine[:3, :3]
-    area = len(prepared_visible_cortex(engine)) * np.linalg.norm(np.cross(lattice[:, 0], lattice[:, 1]))
     basis = lattice / np.linalg.norm(lattice, axis=0)
     bearings = np.deg2rad(np.arange(0, 360, 30))
     lateral = np.cos(bearings)[:, None] * basis[:, 0] + np.sin(bearings)[:, None] * basis[:, 1]
     cone = 0.
-    for angle in (3., 6., 9., 12., 15., 20., 25., 30.):
+    for angle in angles:
         phi = math.radians(angle)
         directions = math.cos(phi) * basis[:, 2] + math.sin(phi) * lateral
         if any(prepared_corridor_blocker(engine, site, check_vessels=check_vessels, direction=ray)
                for ray in directions):
             break
         cone = angle
+    return cone
+
+
+def prepared_field_metrics(engine, site, *, check_vessels):
+    """Projected model area and working cone at the registered cortical site."""
+    lattice = engine.scene.affine[:3, :3]
+    area = len(prepared_visible_cortex(engine)) * np.linalg.norm(np.cross(lattice[:, 0], lattice[:, 1]))
+    cone = prepared_working_cone(engine, site, check_vessels=check_vessels)
     return {'visibleCorticalAreaMm2': float(area), 'workingConeHalfAngleDeg': cone,
             'minimumCorticalAreaMm2': PREPARED_MIN_CORTEX_MM2,
             'minimumConeHalfAngleDeg': PREPARED_MIN_CONE_HALF_ANGLE_DEG,

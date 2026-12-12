@@ -211,7 +211,7 @@ def test_rehearsal_resumes_stages_and_rebuilds_changed_artifacts(tmp_path, monke
     assert [stage["status"] for stage in result["outcomes"]] == ["cached"] + ["complete"] * 5
     assert calls == ["host", "opening", "opening", "surfaces", "vessels", "pia", "start"]
     start = Path(result["packagePath"]).parent
-    assert start == next(study.root.glob("rehearsal-cache/*/field-v2/start"))
+    assert start == next(study.root.glob(f"rehearsal-cache/*/field-v2/{preparation.PREPARED_START_CACHE}"))
     warm = preparation.prepare_for_rehearsal(study, run=True)
     assert [stage["status"] for stage in warm["outcomes"]] == ["cached"] * 6
     (start.parent / "pia/source-pial-boundary.ressectionlab").write_text("changed")

@@ -348,8 +348,12 @@ app.on('browser-window-created', (_, win) => {
         const press=async name=>{
           if(!rehearsalWalkthrough)return click(name);
           await until(`!!(${button(name)}) && !(${button(name)}).disabled`);
-          const point=await js(`(()=>{const b=${button(name)};
-            b.scrollIntoView({block:'nearest'}); const r=b.getBoundingClientRect();
+          const point=await js(`(async()=>{const b=${button(name)};
+            b.scrollIntoView({block:'center'});
+            await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+            const r=b.getBoundingClientRect();
+            if(!b.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)))
+              throw Error('The walkthrough button is covered: '+b.textContent.trim());
             return {x:r.left+r.width/2,y:r.top+r.height/2};})()`);
           await input('dispatchMouseEvent',{...point,type:'mousePressed',button:'left',clickCount:1});
           await input('dispatchMouseEvent',{...point,type:'mouseReleased',button:'left',clickCount:1});
@@ -384,7 +388,7 @@ app.on('browser-window-created', (_, win) => {
           try{
             await key('keyDown','Space',' ',32);
             await key('keyDown','KeyW','w',87);
-            await until(cut,7000);
+            await until(cut,untimed?20000:7000);
             await onRemoval();
             await pause(250);
           }finally{
@@ -490,6 +494,8 @@ app.on('browser-window-created', (_, win) => {
           report.reachDisclosure=await js(`[...document.querySelectorAll('[aria-label="Rehearsal corridors"] details')]
             .find(item=>item.querySelector('summary')?.textContent==='How reach is estimated').innerText`);
           await capture('reach-disclosure');
+          await js(`[...document.querySelectorAll('[aria-label="Rehearsal corridors"] details')]
+            .find(item=>item.querySelector('summary')?.textContent==='How reach is estimated').open=false`);
         }
         if(rehearsalWalkthrough&&process.argv.includes('--expect-refusal')){
           assert.match(report.plan,/A defaced or brain-only scan cannot supply it/);

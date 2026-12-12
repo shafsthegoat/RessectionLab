@@ -379,6 +379,8 @@ clearance and passive stability checks. A failed exposure leaves a refusal
 for the selected corridor at its lesion-sized window.
 If the instrument has no clear, registered cortical site near the entry axis,
 preparation searches the remaining dural footprint with the same clearance checks.
+It looks for shaft room around the approach and a cortical surface the flat
+CUSA tip can meet squarely.
 Plan estimates the visible cortex from the cortical area projected through
 the opening. It estimates shaft room around the working axis by checking
 increasing angles in twelve bearings against the aperture and represented

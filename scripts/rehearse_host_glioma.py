@@ -788,24 +788,45 @@ def prepared_site_anchors(scene, landmarks):
             yield {**landmarks, 'corticalContactRasMm': cortex}
 
 
-def guarded_prepared_site(engine, landmarks, check, *, check_vessels=True):
+def guarded_prepared_site(engine, landmarks, check, *, check_vessels=True, working_field=False):
     """Select registered pia using the same aperture, modeled vessels and cranial guards."""
-    from resectionlab.surgical_operative_exposure import prepared_corridor_blocker
+    from resectionlab.surgical_operative_exposure import (
+        PREPARED_MIN_CONE_HALF_ANGLE_DEG, prepared_corridor_blocker, prepared_working_cone,
+    )
     from resectionlab.surgical_patch_centre import registered_sites
+    import numpy as np
 
     refused, tested = [], set()
+    best = None
+    best_score = (-1., -1.)
+    outward = np.asarray(landmarks['outwardRasUnit']) if working_field else None
     for site_landmarks in prepared_site_anchors(engine.scene, landmarks):
         check()
-        for site, _ in registered_sites(engine.scene, site_landmarks):
-            key = tuple(site)
+        for site, normal in registered_sites(engine.scene, site_landmarks):
+            key = tuple(np.round(site, 4)) if working_field else tuple(site)
             if key in tested:
                 continue
             tested.add(key)
             check()
             blocker = prepared_corridor_blocker(engine, site, check_vessels=check_vessels)
-            if blocker is None:
+            if blocker is not None:
+                refused.append({'siteRasMm': site.tolist(), 'reason': blocker})
+                continue
+            if not working_field:
                 return site.tolist(), site_landmarks, refused
-            refused.append({'siteRasMm': site.tolist(), 'reason': blocker})
+            cone = prepared_working_cone(engine, site, check_vessels=check_vessels,
+                                         angles=(3., PREPARED_MIN_CONE_HALF_ANGLE_DEG))
+            alignment = float(normal @ outward)
+            selected = (site.tolist(), {**site_landmarks, 'corticalContactRasMm': site.tolist()})
+            # Aim the flat CUSA face at a supported surface it can meet
+            # squarely. Keep the best guarded site if the field is limited.
+            if cone >= PREPARED_MIN_CONE_HALF_ANGLE_DEG and alignment >= .8:
+                return *selected, refused
+            if (cone, alignment) > best_score:
+                best_score = (cone, alignment)
+                best = selected
+    if best is not None:
+        return *best, refused
     raise ValueError('PATCH_CENTRE_UNKNOWN: no clear registered pia inside the dural opening: ' + json.dumps(refused))
 
 
@@ -867,6 +888,7 @@ def prepare_start(source, output, landmarks, *, stepping_revision=None, check=la
                                 for layer in live.scene.properties['hostRehearsalV1']['layers'])
         centre, site_landmarks, corridor_refusals = guarded_prepared_site(
             live.engine, landmarks, check, check_vessels=vascular_evidence,
+            working_field=prepared['rule']['schema'] == 'resectionlab.opening-by-rule.field-v2',
         )
         centre_ijk = np.rint(live.scene.inverse[:3, :3] @ np.asarray(centre)
                              + live.scene.inverse[:3, 3]).astype(int)
