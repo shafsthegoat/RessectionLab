@@ -161,6 +161,19 @@ def nearby_axes(nominal, normal, tilts, bearings):
                 yield axis, tilt, bearing
 
 
+def compact_opening(case, roles, nominal, *, radius_range, radius_step):
+    """Start within the projected lesion extent on the fitted exterior axis."""
+    normal = calvarial_normal(case, roles, nominal)
+    axes = list(nearby_axes(nominal, normal, (), 1))
+    axis, tilt, bearing = axes[-1]
+    extent = projected_radius(case, roles, axis)
+    low, high = radius_range
+    radius = radius_step * math.floor(extent / radius_step) if radius_step else extent
+    return {'outwardRasUnit': axis.tolist(), 'localCalvarialNormalRasUnit': normal.tolist(),
+            'tiltDeg': tilt, 'bearingDeg': bearing, 'projectedExtentMm': round(extent, 2),
+            'boneRadiusMm': min(high, max(low, radius))}
+
+
 def pilot_bearings(case, roles, axis, radius):
     """Rank represented skull columns by thickness and local tilt at the burr footprint."""
     from resectionlab.surgical_host_rehearsal import PILOT_OFFSET_MM, plan_entry, working_frame
@@ -232,27 +245,33 @@ def settle_opening_candidate(engine, outward):
     return validate_prepared_passive_settle(probe)
 
 
-def evaluate_prepared(host, axis, radius, *, dural_margin_mm, rule_meta, attempts=None):
+def evaluate_prepared(host, axis, radius, *, dural_margin_mm, rule_meta, attempts=None, check=lambda: None):
     from resectionlab.surgical_host_rehearsal import build_host_rehearsal
+
+    def validate(engine, outward):
+        check()
+        settled = settle_opening_candidate(engine, outward)
+        check()
+        return settled
 
     reach = max(75., math.ceil(2. * radius + 30.))
     built = build_host_rehearsal(
         host, outward=axis, bone_radius_mm=radius, dural_margin_mm=dural_margin_mm,
         operative_scenario=True, half_width_mm=reach, above_mm=reach,
         prepared_exposure={'mode': 'supported-bodies', 'rule': rule_meta, 'requireClearCorridor': True},
-        prepared_validator=settle_opening_candidate, prepared_attempts=attempts,
+        prepared_validator=validate, prepared_attempts=attempts,
     )
     return built
 
 
-def assess_prepared_candidate(host, axis, candidate, *, rule_schema, margin_mm):
+def assess_prepared_candidate(host, axis, candidate, *, rule_schema, margin_mm, check=lambda: None):
     rule_meta = {'schema': rule_schema, 'candidateRank': candidate['candidateRank'],
                  'marginMm': margin_mm, 'extentPercentile': EXTENT_PERCENTILE,
                  'normalSource': candidate['normalSource']}
     attempts = candidate['foldAttempts'] = []
     try:
         built = evaluate_prepared(host, axis, candidate['boneRadiusMm'], dural_margin_mm=candidate['duralMarginMm'],
-                                  rule_meta=rule_meta, attempts=attempts)
+                                  rule_meta=rule_meta, attempts=attempts, check=check)
     except ValueError as error:
         candidate.update(status='refused', reason=str(error))
         return None
@@ -290,10 +309,6 @@ def write_opening(directory, built, host, provenance):
 
 
 def main():
-    from host_rehearsal_actions import KERF_COURSE_OUTSET_MM, OPENING_RULE_SCHEMA
-    from resectionlab.imaging import load_case
-    from resectionlab.surgical_host_rehearsal import host_roles
-
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('host', type=Path)
     parser.add_argument('directory', type=Path)
@@ -312,24 +327,44 @@ def main():
     parser.add_argument('--candidate-rule', type=Path,
                         help='With --prepared-exposure: keep the chosen axis from an existing opening-rule.json and try its radius ladder')
     args = parser.parse_args()
+    try:
+        plan_opening(args)
+    except ValueError as error:
+        parser.error(str(error))
+
+
+def plan_opening(args, *, check=lambda: None, log=lambda message: print(message, flush=True),
+                 candidate=None, compact=False):
+    from host_rehearsal_actions import KERF_COURSE_OUTSET_MM, OPENING_RULE_SCHEMA
+    from resectionlab.imaging import load_case
+    from resectionlab.surgical_host_rehearsal import host_roles
+
     low, high = args.radius_range
     if (args.separation_deg > 0) != (args.first is not None) or not 0. <= args.separation_deg <= 180.:
-        parser.error('--separation-deg and --from go together')
+        raise ValueError('--separation-deg and --from go together')
     if (not all(map(math.isfinite, [low, high, args.margin_mm, args.radius_step, args.budget_seconds, args.dural_margin_mm, *args.tilts]))
             or not 7. < low <= high or args.margin_mm < 0. or args.radius_step < 0.
             or not 0. < args.dural_margin_mm < low
             or args.bearings < 1 or args.corridors < 1 or args.budget_seconds <= 0.
             or not all(0. < t < 90. for t in args.tilts)):
-        parser.error('Invalid geometric search bounds')
-    if args.candidate_rule is not None and not args.prepared_exposure:
-        parser.error('--candidate-rule requires --prepared-exposure')
+        raise ValueError('Invalid geometric search bounds')
+    if (args.candidate_rule is not None or candidate is not None) and not args.prepared_exposure:
+        raise ValueError('--candidate-rule requires --prepared-exposure')
     if (args.directory / 'host-rehearsal.ressectionlab').exists():
-        parser.error(f'{args.directory} already holds a scene')
+        raise ValueError(f'{args.directory} already holds a scene')
     started = time.perf_counter()
     host = load_case(args.host)
     roles, _, provenance = host_roles(host, include_source_tracts=True)
     first = None if args.first is None else unit(json.loads(args.first.read_text())['outwardRasUnit'])
-    axes = () if args.candidate_rule else corridor_axes(host, roles, first, args.separation_deg)[:args.corridors]
+    if compact:
+        axes = corridor_axes(host, roles, first, args.separation_deg)
+        if not axes:
+            raise ValueError('OPENING_BY_RULE_NO_CORTICAL_RAY')
+        candidate = {'hostCaseHash': host.semantic_hash,
+                     'chosen': compact_opening(host, roles, axes[0], radius_range=args.radius_range,
+                                               radius_step=args.radius_step)}
+    fixed_candidate = args.candidate_rule is not None or candidate is not None
+    axes = () if fixed_candidate else corridor_axes(host, roles, first, args.separation_deg)[:args.corridors]
     cosine = math.cos(math.radians(args.separation_deg))
     tried, chosen, built = [], None, None
     args.directory.mkdir(parents=True, exist_ok=True)
@@ -346,11 +381,11 @@ def main():
               'rule': rule_summary, 'tried': tried, 'chosen': None}
     receipt = args.directory / 'opening-rule.json'
     budget_spent = False
-    if args.candidate_rule is not None:
-        prior_receipt = json.loads(args.candidate_rule.read_text())
+    if fixed_candidate:
+        prior_receipt = candidate if candidate is not None else json.loads(args.candidate_rule.read_text())
         prior = prior_receipt.get('chosen')
         if not prior or prior_receipt.get('hostCaseHash') != host.semantic_hash:
-            parser.error('--candidate-rule requires a chosen opening from the same host')
+            raise ValueError('--candidate-rule requires a chosen opening from the same host')
         axis = unit(prior['outwardRasUnit'])
         normal = unit(prior.get('localCalvarialNormalRasUnit', prior['outwardRasUnit']))
         radius = float(prior['boneRadiusMm'])
@@ -358,7 +393,7 @@ def main():
         normal_source = 'calvarial-fit' if np.allclose(axis, normal, atol=1e-4) else 'cortical-ray'
         extent = prior['projectedExtentMm'] if 'projectedExtentMm' in prior else projected_radius(host, roles, axis)
         if not math.isfinite(radius) or not args.dural_margin_mm < radius:
-            parser.error('--candidate-rule has an invalid bone radius')
+            raise ValueError('--candidate-rule has an invalid bone radius')
         row_base = {
             'corridorRank': rank,
             'tiltDeg': float(prior.get('tiltDeg', 0.)),
@@ -368,18 +403,21 @@ def main():
             'localCalvarialNormalRasUnit': normal.tolist(),
             'projectedExtentMm': float(extent),
             'duralMarginMm': args.dural_margin_mm,
-            'fromRule': str(args.candidate_rule),
         }
+        if args.candidate_rule is not None:
+            row_base['fromRule'] = str(args.candidate_rule)
         for candidate_rank, candidate_radius in enumerate(radius_ladder(radius, 0., min(low, radius), radius,
                                                                          args.radius_step)):
+            check()
             if time.perf_counter() - started >= args.budget_seconds:
                 budget_spent = True
                 break
             row = dict(row_base, candidateRank=candidate_rank, boneRadiusMm=candidate_radius,
                        exposureShortfallMm=round(max(0., extent + args.margin_mm - candidate_radius), 2))
-            built = assess_prepared_candidate(host, axis, row, rule_schema=OPENING_RULE_SCHEMA, margin_mm=args.margin_mm)
+            built = assess_prepared_candidate(host, axis, row, rule_schema=OPENING_RULE_SCHEMA,
+                                              margin_mm=args.margin_mm, check=check)
             tried.append(row)
-            print(json.dumps(row), flush=True)
+            log(json.dumps(row))
             receipt.write_text(json.dumps(record, indent=1) + '\n')
             if built is not None:
                 chosen = row
@@ -393,6 +431,7 @@ def main():
                       for _, _, _, extent in candidates), default=0)
         for level in range(levels):
             for axis, tilt, bearing, extent in candidates:
+                check()
                 if time.perf_counter() - started >= args.budget_seconds:
                     budget_spent = True
                     break
@@ -409,9 +448,9 @@ def main():
                            'duralMarginMm': args.dural_margin_mm,
                            'exposureShortfallMm': round(max(0., extent + args.margin_mm - radius), 2)}
                     built = assess_prepared_candidate(host, axis, row, rule_schema=OPENING_RULE_SCHEMA,
-                                                      margin_mm=args.margin_mm)
+                                                      margin_mm=args.margin_mm, check=check)
                     tried.append(row)
-                    print(json.dumps(row), flush=True)
+                    log(json.dumps(row))
                     record['seconds'] = round(time.perf_counter() - started, 1)
                     receipt.write_text(json.dumps(record, indent=1) + '\n')
                     if built is not None:
@@ -419,6 +458,7 @@ def main():
                         break
                     continue
                 for slope, thickness, pilot in pilot_bearings(host, roles, axis, radius):
+                    check()
                     if time.perf_counter() - started >= args.budget_seconds:
                         budget_spent = True
                         break
@@ -435,7 +475,7 @@ def main():
                     except ValueError as error:
                         row.update(status='refused', reason=str(error))
                     tried.append(row)
-                    print(json.dumps(row), flush=True)
+                    log(json.dumps(row))
                     record['seconds'] = round(time.perf_counter() - started, 1)
                     receipt.write_text(json.dumps(record, indent=1) + '\n')
                     if built is not None:
@@ -449,17 +489,19 @@ def main():
                 break
         if chosen or budget_spent:
             break
+    check()
     if chosen is not None:
         write_opening(args.directory, built, host, provenance)
     record.update(chosen=chosen, budgetSpent=budget_spent, seconds=round(time.perf_counter() - started, 1))
     receipt.write_text(json.dumps(record, indent=1) + '\n')
-    print(json.dumps({'chosen': chosen, 'tried': len(tried), 'seconds': record['seconds']}))
+    log(json.dumps({'chosen': chosen, 'tried': len(tried), 'seconds': record['seconds']}))
     if budget_spent:
-        raise SystemExit('OPENING_BY_RULE_BUDGET_SPENT: search stopped between candidates (see opening-rule.json)')
+        raise ValueError('OPENING_BY_RULE_BUDGET_SPENT: search stopped between candidates (see opening-rule.json)')
     if chosen is None:
         if args.prepared_exposure:
-            raise SystemExit('OPENING_BY_RULE_NO_CONSISTENT_PREPARED_EXPOSURE: see candidate refusals in opening-rule.json')
-        raise SystemExit('OPENING_BY_RULE_NO_FEASIBLE_KERF: every represented candidate is refused (see opening-rule.json)')
+            raise ValueError('OPENING_BY_RULE_NO_CONSISTENT_PREPARED_EXPOSURE: see candidate refusals in opening-rule.json')
+        raise ValueError('OPENING_BY_RULE_NO_FEASIBLE_KERF: every represented candidate is refused (see opening-rule.json)')
+    return record
 
 
 if __name__ == '__main__':

@@ -42,6 +42,11 @@ describes stage controls, source evidence and approach selection.
 settings, the selected target and comparison receipts. For hidden verification
 commands, see the [fresh patient reproduction](fresh-patient-reproduction.md).
 
+The desktop bridge also supports [preparing a rehearsal from a native study](desktop-workflow.md#preparation-from-a-native-study).
+Preparation leaves the source layers and saved views in place. It uses the
+selected lesion and registered head and angiography estimates, with stage
+outcomes recorded alongside the anatomy preparation checkpoints.
+
 ### Direct MRI tissue estimates with SIAM v2
 
 On an Apple Silicon host, install the pinned inference environment and the

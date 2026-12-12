@@ -32,6 +32,66 @@ def _output(row):
     return "cached", "fixture mask", [{"id": row["id"], "sha256": row["data"]["sha256"]}]
 
 
+def test_rehearsal_requires_full_head_even_if_a_lesion_is_available(tmp_path):
+    study = _study(tmp_path)
+    study.add_layer(np.ones((5, 5, 5), np.uint8), np.eye(4), layer_id="lesion",
+                    source_series="s", kind="tumor", role="context", color="#ffffff",
+                    provenance={"kind": "observed_source_annotation"})
+    study.save()
+    result = preparation.prepare_for_rehearsal(study, run=True)
+    assert result["status"] == "blocked"
+    assert "scalp and skull" in result["reason"]
+    assert "defaced or brain-only scan" in result["reason"]
+    assert not study.path("rehearsal-cache").exists()
+
+
+def test_vessel_estimate_uses_the_acquisition_modality_even_with_a_native_display_label():
+    from resectionlab.surgical_host_rehearsal import host_role
+
+    estimated = {"kind": "vessels", "label": "Unclassified vessel candidates · vesselfm", "source_modality": "TOF"}
+    assert host_role("native-vessel-estimate", estimated) == "angiography_vessel"
+    assert host_role("t1-estimate", {"kind": "vessels", "label": "Vein", "source_modality": "T1"}) == "vein"
+
+
+def test_rehearsal_resumes_stages_and_rebuilds_changed_artifacts(tmp_path, monkeypatch):
+    study = _study(tmp_path)
+    from resectionlab import surgical_patient
+
+    monkeypatch.setattr(surgical_patient, "rehearsal_inputs", lambda *_: (
+        {"id": "s"}, {"id": "head"}, {}, [({"id": "lesion"}, None, "observed"), ({"id": "vessels"}, None, "estimated")],
+    ))
+    calls = []
+    interrupted = False
+
+    def check():
+        if interrupted:
+            raise InterruptedError("cancelled")
+
+    def execute(name, output, *args):
+        nonlocal interrupted
+        calls.append(name)
+        output.mkdir()
+        for artifact in next(files for stage, _, files in preparation.REHEARSAL_STAGES if stage == name):
+            (output / artifact).write_text(name)
+        if calls == ["host", "opening"]:
+            interrupted = True
+
+    monkeypatch.setattr(preparation, "_rehearsal_stage", execute)
+    with pytest.raises(InterruptedError, match="cancelled"):
+        preparation.prepare_for_rehearsal(study, run=True, check=check)
+    interrupted = False
+    result = preparation.prepare_for_rehearsal(study, run=True, check=check)
+    assert result["status"] == "prepared"
+    assert [stage["status"] for stage in result["outcomes"]] == ["cached"] + ["complete"] * 5
+    assert calls == ["host", "opening", "opening", "surfaces", "vessels", "pia", "start"]
+    assert result["packagePath"] == str(next(study.root.glob("rehearsal-cache/*/start/cusa-standoff.ressectionlab")))
+    warm = preparation.prepare_for_rehearsal(study, run=True)
+    assert [stage["status"] for stage in warm["outcomes"]] == ["cached"] * 6
+    next(study.root.glob("rehearsal-cache/*/pia/source-pial-boundary.ressectionlab")).write_text("changed")
+    preparation.prepare_for_rehearsal(study, run=True)
+    assert calls[-2:] == ["pia", "start"]
+
+
 def test_prepare_resumes_after_cancellation_and_retries_failed_stage(tmp_path, monkeypatch):
     study = _study(tmp_path)
     versions = {"brain": 1, "optional": 1}

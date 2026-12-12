@@ -350,6 +350,29 @@ acquired case needs two admitted corridors, two verified exposed starts under ma
 perturbations of the lesion boundary and registration, and paired-seed replays; none of these exists yet.
 
 
+#### Preparation from a native study
+
+The local desktop bridge's **Prepare for rehearsal** operation uses the opened
+study's structural scan, its full-head reconstruction and recorded tissue
+names, a lesion layer, and the angiography-derived vessel mask and score
+volume. It uses each layer's recorded registration into the study frame.
+When several lesions are available, select the intended lesion. Without a
+full-head reconstruction that includes scalp and skull, preparation stops.
+A defaced scan can still be inspected in Anatomy.
+
+The operation prepares registered anatomy, checks an assumed exposure,
+builds the working surfaces, fits vessel boundaries, connects the cortical
+surface, then positions the instruments. It records the result and elapsed
+time of each stage. Cancellation retains completed stages, and a retry
+reuses their outputs when study inputs match. The workspace cache holds
+the derived rehearsal and its evidence. The opening search starts within the
+projected lesion extent and checks the modeled clearance and passive settle.
+It uses the recorded acquisition modality to keep angiography estimates
+separate from vessels inferred from the structural scan. A model estimate stays labeled as
+an estimate even when it has been reviewed. The exposure is assumed before
+rehearsal, and vascular completeness, absent tracts and absent functional
+mapping are unknown.
+
 #### Preparing an acquired case as a host study
 
 `scripts/build_host_from_head_model.py SPEC.json OUT` (`resectionlab.host_conversion`) builds the host study the

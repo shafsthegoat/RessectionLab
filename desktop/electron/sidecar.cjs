@@ -195,7 +195,7 @@ class Sidecar extends EventEmitter {
     // Owned identities let the renderer cancel a specific run before its first
     // event. Transport metadata must not enter the Python operation arguments.
     const requestPrefix = op === 'surgicalRehearsal' || op === 'surgicalLiveLoop' || op === 'surgicalEpisode' ? 'surgical' :
-      op === 'anatomyPrepare' && args.action === 'run' ? 'prepare' :
+      op === 'anatomyPrepare' && ['run','rehearsalRun'].includes(args.action) ? 'prepare' :
       op === 'inspectNativeWallSource' ? 'wall-source' :
       op === 'anatomyView' ? 'wall-source-view' : null;
     let id = randomUUID();

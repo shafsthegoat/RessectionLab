@@ -314,14 +314,14 @@ def converted_host_paths(path):
     """The source paths of a converted host (host-sources.json of build_host_from_head_model.py)."""
     record = json.loads(Path(path).read_text())
     if record.get('schema') != 'resectionlab.host-sources.v1':
-        raise SystemExit(f'SOURCE_SURFACES_HOST_SOURCES_UNKNOWN: {path} is not a host-sources.v1 record')
+        raise ValueError(f'SOURCE_SURFACES_HOST_SOURCES_UNKNOWN: {path} is not a host-sources.v1 record')
     paths = {key: value for key, value in record.items() if key not in ('schema', 'omitted')}
     missing = [key for key, value in paths.items() if isinstance(value, str) and not Path(value).exists()]
     for entry in paths.get('tracts') or ():
         if isinstance(entry, dict) and isinstance(entry.get('path'), str) and not Path(entry['path']).exists():
             missing.append('tracts:' + str(entry.get('bundle') or entry['path']))
     if missing:
-        raise SystemExit('SOURCE_SURFACES_SOURCE_MISSING: ' + ', '.join(sorted(missing)))
+        raise ValueError('SOURCE_SURFACES_SOURCE_MISSING: ' + ', '.join(sorted(missing)))
     return paths
 
 
@@ -360,28 +360,36 @@ def main():
         return
     if not args.host and not args.sources:
         parser.error('--host or --sources is required to build')
-    started = time.perf_counter()
-    case = load_case(args.case)
     if args.sources:
-        paths = converted_host_paths(args.sources)
+        try:
+            paths = converted_host_paths(args.sources)
+        except ValueError as error:
+            parser.error(str(error))
     else:
         root = args.data_root or args.host.resolve().parents[2]
         if not (root / '.ressectionlab-data-root.json').exists():
             raise SystemExit(f'Data root marker missing under {root}; is the data drive mounted?')
-        paths = sources.eden_host_paths(case, args.host, root)
-    asset = sources.build_assets(case, paths, log=lambda message: print(message, flush=True))
-    asset = sources.register_asset(asset, case, log=lambda message: print(message, flush=True))
-    args.output.mkdir(parents=True, exist_ok=True)
-    destination = args.output / sources.ASSET_NAME
+        paths = sources.eden_host_paths(load_case(args.case), args.host, root)
+    print(json.dumps(build_source_surfaces(args.case, paths, args.output, make_preview=not args.no_preview,
+                                          log=lambda message: print(message, flush=True))))
+
+
+def build_source_surfaces(case_path, paths, output, *, make_preview=False, log=lambda message: None):
+    started = time.perf_counter()
+    case = load_case(case_path)
+    asset = sources.build_assets(case, paths, log=log)
+    asset = sources.register_asset(asset, case, log=log)
+    output.mkdir(parents=True, exist_ok=True)
+    destination = output / sources.ASSET_NAME
     header = sources.write_asset(asset, destination)
-    (args.output / 'operative-source-surfaces.header.json').write_text(json.dumps(header, indent=1))
+    (output / 'operative-source-surfaces.header.json').write_text(json.dumps(header, indent=1))
     built = time.perf_counter() - started
-    if not args.no_preview:
-        preview(asset, case, paths, args.output / 'operative-source-surfaces-preview.png')
-    print(json.dumps({'asset': str(destination), 'bytes': destination.stat().st_size, 'buildSeconds': round(built, 1),
-                      'totalSeconds': round(time.perf_counter() - started, 1),
-                      'surfaces': {row['name']: [row['vertices'], row['triangles'], row['labelDeviation']['meanAbsMm']]
-                                   for row in header['surfaces']}}))
+    if make_preview:
+        preview(asset, case, paths, output / 'operative-source-surfaces-preview.png')
+    return {'asset': str(destination), 'bytes': destination.stat().st_size, 'buildSeconds': round(built, 1),
+            'totalSeconds': round(time.perf_counter() - started, 1),
+            'surfaces': {row['name']: [row['vertices'], row['triangles'], row['labelDeviation']['meanAbsMm']]
+                         for row in header['surfaces']}}
 
 
 if __name__ == '__main__':

@@ -145,7 +145,7 @@ def convert(t1_path, head_labels_path, lut_path, *, case_id, source_layers=(), s
     image = _resample(t1, grid_shape, grid_affine, order=1)
     labels_image = nib.load(str(head_labels_path))
     labels = np.rint(_resample(labels_image, grid_shape, grid_affine, order=0)).astype(np.int32)
-    names = lut_names(lut_path)
+    names = lut_path if isinstance(lut_path, dict) else lut_names(lut_path)
     present = sorted(int(c) for c in np.unique(np.asarray(labels_image.dataobj)) if int(c) != 0)
     compartments, layers, materials, lost = {}, {}, {'brain': 'soft_tissue'}, []
     for code in present:
@@ -182,6 +182,8 @@ def convert(t1_path, head_labels_path, lut_path, *, case_id, source_layers=(), s
         layers[name] = {'kind': row['kind'], 'label': row['label'], 'color': row.get('color', '#c56df1'),
                         'provenance': row['provenance'], 'review_status': row.get('reviewStatus', 'unreviewed'),
                         'protected': row['kind'] in ('vessels', 'tract'), 'description': row.get('description')}
+        if row.get('sourceModality'):
+            layers[name]['source_modality'] = row['sourceModality']
         materials[name] = {'tumor': 'tumor', 'vessels': 'vessel', 'tract': 'functional_region',
                            'skull': 'bone'}.get(row['kind'], 'soft_tissue')
         if row['kind'] == 'tumor':
@@ -191,6 +193,9 @@ def convert(t1_path, head_labels_path, lut_path, *, case_id, source_layers=(), s
                  'toHost': None if row.get('toHost') is None else np.asarray(row['toHost'], float).tolist(),
                  'hostVoxels': int(mask.sum()),
                  'hostVolumeMm3': float(mask.sum() * spacing_mm ** 3), 'description': row.get('description')}
+        for key in ('nativeLayerId', 'nativeLayerSha256', 'alignmentStatus', 'sourceModality'):
+            if key in row:
+                entry[key] = row[key]
         if row.get('probabilityPath') is not None:
             entry['probabilityPath'] = str(row['probabilityPath'])
         if selection is not None:
@@ -260,6 +265,20 @@ def convert(t1_path, head_labels_path, lut_path, *, case_id, source_layers=(), s
     case = CaseData(case_id, image.astype(np.float32), active, grid_affine, refs, brain_mask=brain,
                     source_compartments=healthy, metadata=metadata, unknowns=tuple(unknowns))
     return case, receipt
+
+
+def save_host(output, t1, head_labels, colour_table, **options):
+    """Publish the converted host and the source paths used to build its surfaces."""
+    import time
+    from .imaging import save_case
+
+    started = time.perf_counter()
+    case, receipt = convert(t1, head_labels, colour_table, **options)
+    output.mkdir(parents=True, exist_ok=True)
+    host = save_case(case, output / 'host.ressectionlab')
+    receipt.update(caseHash=case.semantic_hash, seconds=round(time.perf_counter() - started, 1))
+    (output / 'host-conversion.json').write_text(json.dumps(receipt, indent=1))
+    return host, receipt, host_sources(receipt, host, output)
 
 
 def host_sources(receipt, host_path, directory):

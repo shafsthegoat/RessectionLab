@@ -30,6 +30,121 @@ COVERAGE = {
 }
 
 
+def rehearsal_inputs(collection, target_layer_id=None):
+    """Resolve patient-owned evidence in the native reference frame."""
+    document = collection.document
+    reference_id = document.get('reference_series')
+    layers = [row for row in document['layers'] if row.get('availability', 'available') == 'available']
+    head = [row for row in layers if row['source_series'] == reference_id
+            and row.get('provenance', {}).get('model') == 'supersynth']
+    if not reference_id or not {'scalp', 'skull'} <= {row['kind'] for row in head}:
+        raise ValueError('A full-head reconstruction with scalp and skull is needed for this opening. '
+                         'A defaced or brain-only scan cannot supply it. Rehearsal without a skull opening is unavailable.')
+    if len({row['data']['sha256'] for row in head}) != 1:
+        raise ValueError('The study has more than one head reconstruction or an edited head layer. '
+                         'Preparation needs one consistent scalp, skull and cortex reconstruction.')
+    names = {}
+    for row in head:
+        ontology = row['provenance'].get('label_ontology', {})
+        if ontology.get('value') != row['label_value'] or not isinstance(ontology.get('name'), str):
+            raise ValueError('The head reconstruction is missing its recorded tissue names.')
+        names[row['label_value']] = (ontology['name'].replace(' ', '-'), row['color'])
+
+    def evidence(row):
+        return row.get('provenance', {}).get('kind')
+
+    observed = {'observed_source_annotation', 'supplied_annotation'}
+    tumors = [row for row in layers if row['kind'] == 'tumor'
+              and evidence(row) in observed | {'image_derived_estimate'}]
+    if target_layer_id is None:
+        supplied = [row for row in tumors if evidence(row) in observed]
+        targets = supplied or tumors
+    else:
+        targets = [row for row in tumors if row['id'] == target_layer_id]
+    if len(targets) != 1:
+        if len(targets) > 1:
+            raise ValueError('Select one lesion in Plan to prepare an opening around it.')
+        raise ValueError('A lesion annotation or model estimate is needed to locate the working field.')
+
+    vessels = [row for row in layers if row['kind'] == 'vessels'
+               and row.get('provenance', {}).get('model') == 'vesselfm'
+               and collection.series(row['source_series'])['modality'] in {'TOF', 'MRA', 'CTA'}]
+    if len(vessels) != 1:
+        raise ValueError('One vessel reconstruction from angiography is needed to check the working corridor '
+                         'and prepare vessel surfaces.')
+    vessel = vessels[0]
+    if not isinstance(vessel.get('probability'), dict):
+        raise ValueError('The vessel reconstruction needs its model score volume to fit vessel surfaces. '
+                         'Prepare the angiography again to retain it.')
+    reference = collection.series(reference_id)
+    try:
+        collection.require_native_geometry(reference)
+    except (ValueError, OSError) as error:
+        raise ValueError('The full-head scan needs usable geometry in millimeters.') from error
+    selected = []
+    for row in (targets[0], vessel):
+        try:
+            collection.require_native_geometry(row)
+            matrix = collection.registration_matrix(row['source_series'], require_geometry=True)
+        except (ValueError, OSError) as error:
+            raise ValueError(f'Align {row["label"]} to the full-head scan in Scans before preparing rehearsal.') from error
+        selected.append((row, matrix, 'observed' if evidence(row) in observed else 'estimated'))
+    return reference, head[0], names, selected
+
+
+def prepare_rehearsal_host(collection, inputs, output, *, check):
+    """Materialize the already-admitted native arrays for the existing host converter."""
+    import re
+    from .host_conversion import EDEN_INTRACRANIAL_VESSELS, save_host
+
+    reference, head, names, selected = inputs
+    output.mkdir(parents=True, exist_ok=True)
+
+    def volume(name, data, affine):
+        check()
+        path = output / f'{name}.nii.gz'
+        image = nib.Nifti1Image(data, affine)
+        image.header.set_xyzt_units('mm')
+        nib.save(image, path)
+        return path
+
+    original = collection.path(reference['original']['path'])
+    if original.name.lower().endswith(('.nii', '.nii.gz')):
+        if file_hash(original, check=check) != reference['original']['sha256']:
+            raise ValueError('The full-head scan has changed since it was added to the study.')
+        structural = original
+    else:
+        structural = volume('reference', collection.array(reference['data'], check=check), reference['affine'])
+    head_volume = volume('head-labels', collection.array(head['data'], check=check), head['affine'])
+    layers = []
+    for row, matrix, provenance in selected:
+        model = row['provenance'].get('model')
+        modality = collection.series(row['source_series'])['modality']
+        status = row.get('review_status') or 'unreviewed'
+        registration = collection.document['transforms'][row['source_series']]
+        name = ('lesion_' + model.replace('-', '_') if row['kind'] == 'tumor' and model else
+                'lesion' if row['kind'] == 'tumor' else f'vessels_{modality.lower()}_{model}')
+        path = volume(name, collection.mask(row, check=check).astype(np.uint8), row['affine'])
+        layer = {'name': name, 'path': path, 'kind': row['kind'], 'label': row['label'],
+                 'provenance': provenance, 'sourceProvenance': provenance, 'reviewStatus': status,
+                 'toHost': matrix, 'description': f'{modality} evidence; {registration["status"]} alignment.',
+                 'nativeLayerId': row['id'], 'nativeLayerSha256': row['data']['sha256'],
+                 'alignmentStatus': registration['status'], 'sourceModality': modality}
+        if row['kind'] == 'vessels':
+            layer['probabilityPath'] = volume('vessel-scores', collection.array(row['probability'], check=check), row['affine'])
+            if status == 'unreviewed':
+                layer['selection'] = EDEN_INTRACRANIAL_VESSELS
+        layers.append(layer)
+    patient = collection.document
+    case_id = re.sub(r'[^\w.-]', '-', patient['patient_id'])
+    return save_host(output, structural, head_volume, names, case_id=case_id, patient_id=patient['patient_id'],
+                     display_label=patient['label'], classification='acquired_glioma_research_study',
+                     source_url=patient.get('source_url'), license=reference.get('license'),
+                     modality=reference['modality'], source_layers=layers,
+                     limitations=('Scalp, skull and cerebral tissues use image-derived estimates.',
+                                  'Dura, opening and mechanical properties are assumed. Vessel completeness is unknown.'))
+
+
 def _anatomy_metadata(name, row):
     provenance = row.get('provenance', {})
     inference = provenance.get('inference', {})

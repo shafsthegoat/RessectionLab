@@ -153,52 +153,64 @@ def main():
     output = args.output.resolve()
     if not output.is_relative_to(ROOT/'testcases/outputs'):
         parser.error('Choose a new local testcases/outputs directory.')
-    case = load_case(args.source)
-    toolbox = read_case_artifacts(args.source)['surgical_toolbox']
+    proof = bind_vessel_lumens(args.source, args.asset, args.landmarks, output,
+                              local_wall_support=args.local_wall_support, localize_end_clipping=args.localize_end_clipping,
+                              require_instrument_purchase=args.require_instrument_purchase, bone_holder_route=args.bone_holder_route,
+                              track_field_composition=args.track_field_composition, assumed_perfusion_path=args.assumed_perfusion_path,
+                              perfusion_face=args.perfusion_face, perfusion_arc_mm=args.perfusion_arc_mm, scenario=args.scenario)
+    print(json.dumps(proof, indent=2), flush=True)
+
+
+def bind_vessel_lumens(source, asset_path, landmarks_path, output, *, local_wall_support=True,
+                      localize_end_clipping=False, require_instrument_purchase=False, bone_holder_route=None,
+                      track_field_composition=False, assumed_perfusion_path=None, perfusion_face=None,
+                      perfusion_arc_mm=None, scenario=RESEARCH_GRADIENT):
+    case = load_case(source)
+    toolbox = read_case_artifacts(source)['surgical_toolbox']
     if toolbox['position'] != 0 or any(b['actions'] for b in toolbox['branches'].values()):
         raise ValueError('Start with an intact host source, preserving the historical workspace and its replay.')
     original = from_case(case, toolbox['mapping'])
     properties = thaw_json(case.metadata)['surgical_properties']
     host = properties['hostRehearsalV1']
     exposure = properties['operativeExposureV1']
-    if args.require_instrument_purchase:
+    if require_instrument_purchase:
         from resectionlab import surgical_bone_holder_contact as holder, surgical_suction_traction as traction
         suction = properties.get(traction.PROPERTY, {})
         if exposure.get('instrumentGeometryRevision') != 3 or suction.get('schema') != traction.SCHEMA:
             parser.error('Instrument purchase requires a revision 3 operative assembly and a v2 suction profile.')
         exposure[holder.REVISION] = 1
         suction['acquisitionRevision'] = traction.ACQUISITION_REVISION
-    if args.track_field_composition:
+    if track_field_composition:
         from resectionlab import surgical_field_composition
         if 'vesselBleedingV1' not in properties:
             parser.error('Field composition requires a declared bleeding model.')
         exposure['fieldCompositionRevision'] = surgical_field_composition.REVISION
-    asset = read_asset(args.asset, case_hash=case.semantic_hash, host_case_hash=host['hostCaseHash'])
+    asset = read_asset(asset_path, case_hash=case.semantic_hash, host_case_hash=host['hostCaseHash'])
     header = asset['header']
     if header['workingGrid']['shape'] != list(original.shape) or not np.array_equal(header['workingGrid']['affine'], original.affine):
         raise ValueError('The source centreline asset and intact case do not share the exact working grid.')
-    marks = json.loads(args.landmarks.read_bytes())
+    marks = json.loads(landmarks_path.read_bytes())
     if marks['caseHash'] != case.semantic_hash or marks['sceneId'] != original.identity:
         raise ValueError('The landmarks do not bind to this intact source.')
-    original_asset_sha = sha256_file(args.asset)
+    original_asset_sha = sha256_file(asset_path)
     properties[lumen.PROPERTY] = declare_geometry(original, asset, original_asset_sha)
-    if args.local_wall_support:
+    if local_wall_support:
         properties[lumen.PROPERTY][lumen.LOCAL_SUPPORT_REVISION] = 1
-    if args.localize_end_clipping:
+    if localize_end_clipping:
         properties[lumen.PROPERTY]['localizedEndClippingRevision'] = 1
-    if args.assumed_perfusion_path is not None:
-        selected = [r for r in properties[lumen.PROPERTY]['segments'] if r['sourcePathIndex'] == args.assumed_perfusion_path]
+    if assumed_perfusion_path is not None:
+        selected = [r for r in properties[lumen.PROPERTY]['segments'] if r['sourcePathIndex'] == assumed_perfusion_path]
         if not selected:
             raise ValueError('The intended research perfusion path did not qualify for the source binding.')
-        face = [int(np.ravel_multi_index(x, original.shape)) for x in np.reshape(args.perfusion_face, (2, 3))]
-        properties[graph.PROPERTY] = assumed_hydraulics(original, selected[0], face, args.perfusion_arc_mm, args.scenario)
+        face = [int(np.ravel_multi_index(x, original.shape)) for x in np.reshape(perfusion_face, (2, 3))]
+        properties[graph.PROPERTY] = assumed_hydraulics(original, selected[0], face, perfusion_arc_mm, scenario)
     metadata = {**thaw_json(case.metadata), 'surgical_properties': properties}
-    suffix = '-VESSEL-LUMEN-LOCAL-SUPPORT' if args.local_wall_support else '-VESSEL-LUMEN'
-    if args.require_instrument_purchase:
+    suffix = '-VESSEL-LUMEN-LOCAL-SUPPORT' if local_wall_support else '-VESSEL-LUMEN'
+    if require_instrument_purchase:
         suffix += '-TOOL-PURCHASE'
-    if args.track_field_composition:
+    if track_field_composition:
         suffix += '-FIELD-SOURCE'
-    if args.localize_end_clipping:
+    if localize_end_clipping:
         suffix += '-LOCAL-ENDS'
     updated = replace(case, case_id=case.case_id+suffix, revision=case.revision+1, metadata=metadata)
     scene = from_case(updated, toolbox['mapping'])
@@ -211,10 +223,10 @@ def main():
     # A previous plan can belong to different geometry or contact mechanics.
     # Attach only a plan explicitly bound to the new derivative.
     marks.pop('boneHolderPurchaseV1', None)
-    if args.bone_holder_route:
+    if bone_holder_route:
         from host_rehearsal_frame import validate_bone_holder_plan
         marks['boneHolderPurchaseV1'] = validate_bone_holder_plan(
-            json.loads(args.bone_holder_route.read_bytes()), updated.semantic_hash, scene.identity,
+            json.loads(bone_holder_route.read_bytes()), updated.semantic_hash, scene.identity,
             scene.properties['operativeExposureV1']['bodies']['bone']['cells'])
     output.mkdir(parents=True, exist_ok=False)
     package = save_case(updated, output/'host-rehearsal.ressectionlab', artifacts={'surgical_toolbox': record})
@@ -232,25 +244,25 @@ def main():
                        'sourceIdentityEstimate': SOURCE_KIND_ESTIMATES[int(codes[row['sourcePathIndex']])],
                        'modeledVesselKind': row['kind']}
                       for row in properties[lumen.PROPERTY]['segments'] if codes[row['sourcePathIndex']] != 0]
-    proof = {'sourcePackageSha256': sha256_file(args.source), 'derivativePackageSha256': sha256_file(package),
+    proof = {'sourcePackageSha256': sha256_file(source), 'derivativePackageSha256': sha256_file(package),
              'sourceCaseHash': case.semantic_hash, 'caseHash': updated.semantic_hash, 'sceneId': scene.identity,
              'sourceAssetSha256': original_asset_sha, 'derivativeAssetSha256': sha256_file(derivative),
              'unchangedCategoricalLabelsDigest': new_labels, 'coverage': properties[lumen.PROPERTY]['coverage'],
              'sourceKindEstimates': path_estimates,
-             'localWallSupportRevision': 1 if args.local_wall_support else None,
-             'contactSupportPolicy': 'local-source-ownership' if args.local_wall_support else 'historical-v1-control',
-             'assumedPerfusionPath': args.assumed_perfusion_path,
-             'scenario': args.scenario if args.assumed_perfusion_path is not None else None}
-    if args.require_instrument_purchase:
+             'localWallSupportRevision': 1 if local_wall_support else None,
+             'contactSupportPolicy': 'local-source-ownership' if local_wall_support else 'historical-v1-control',
+             'assumedPerfusionPath': assumed_perfusion_path,
+             'scenario': scenario if assumed_perfusion_path is not None else None}
+    if require_instrument_purchase:
         proof['instrumentPurchase'] = {'boneHolderContactRevision': 1, 'suctionAcquisitionRevision': 1}
-    if args.track_field_composition:
+    if track_field_composition:
         proof['fieldCompositionRevision'] = 1
-    if args.localize_end_clipping:
+    if localize_end_clipping:
         proof['localizedEndClippingRevision'] = 1
-    if args.bone_holder_route:
-        proof['boneHolderRouteSha256'] = sha256_file(args.bone_holder_route)
+    if bone_holder_route:
+        proof['boneHolderRouteSha256'] = sha256_file(bone_holder_route)
     write(output/'vessel-lumen-preparation.json', proof)
-    print(json.dumps(proof, indent=2), flush=True)
+    return proof
 
 
 if __name__ == '__main__':

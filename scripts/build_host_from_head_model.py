@@ -29,13 +29,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import time
 from pathlib import Path
 
 import numpy as np
 
-from resectionlab.imaging import save_case
-from resectionlab.host_conversion import convert, host_sources
+from resectionlab.host_conversion import save_host
 
 
 def _resolve(base, value):
@@ -71,21 +69,14 @@ def main():
                **({'probabilityPath': _resolve(base, row['probabilityPath'])} if row.get('probabilityPath') else {}),
                **({'streamlinePath': _resolve(base, row['streamlinePath'])} if row.get('streamlinePath') else {})}
               for row in spec.get('sourceLayers', [])]
-    started = time.perf_counter()
-    case, receipt = convert(_resolve(base, spec['t1']), _resolve(base, spec['headLabels']),
+    host, receipt, sources = save_host(args.output, _resolve(base, spec['t1']), _resolve(base, spec['headLabels']),
                             _resolve(base, spec['colourTable']), case_id=spec['caseId'], source_layers=layers,
                             spacing_mm=float(spec.get('spacingMm', 1.2)), license=spec.get('license'),
                             source_url=spec.get('sourceUrl'), classification=spec['classification'],
                             display_label=spec['displayLabel'], limitations=spec.get('limitations', ()),
                             missing_anatomy=spec.get('missingAnatomy', ()), patient_id=spec.get('patientId'),
                             modality=spec.get('modality', 'T1'))
-    args.output.mkdir(parents=True, exist_ok=True)
-    host = save_case(case, args.output / 'host.ressectionlab')
-    receipt['caseHash'] = case.semantic_hash
-    receipt['seconds'] = round(time.perf_counter() - started, 1)
-    (args.output / 'host-conversion.json').write_text(json.dumps(receipt, indent=1))
-    sources = host_sources(receipt, host, args.output)
-    print(json.dumps({'host': str(host), 'caseHash': case.semantic_hash, 'sources': str(sources),
+    print(json.dumps({'host': str(host), 'caseHash': receipt['caseHash'], 'sources': str(sources),
                       'seconds': receipt['seconds'], 'shape': receipt['grid']['shape'],
                       'sourceLayers': [{k: row[k] for k in ('name', 'kind', 'provenance', 'hostVolumeMm3')}
                                        for row in receipt['sourceLayers']],

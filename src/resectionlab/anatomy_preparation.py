@@ -425,3 +425,162 @@ def prepare_anatomy(collection, *, on_stage=None, cancelled=None, retry_failed=F
             if on_stage:
                 on_stage(outcome)
         return {"document": collection.document, "plan": _plan(collection, options, receipts), "outcomes": outcomes}
+
+
+REHEARSAL_STAGES = (
+    ("host", "Prepare registered anatomy", ("host.ressectionlab", "host-sources.json")),
+    ("opening", "Check the assumed opening", ("host-rehearsal.ressectionlab", "landmarks.json", "opening-rule.json")),
+    ("surfaces", "Build working surfaces", ("operative-source-surfaces.npz",)),
+    ("vessels", "Fit vessel boundaries", ("host-rehearsal.ressectionlab", "operative-source-surfaces.npz", "landmarks.json")),
+    ("pia", "Connect the cortical surface", ("source-pial-boundary.ressectionlab", "operative-source-surfaces.npz", "landmarks.json")),
+    ("start", "Position the instruments", ("cusa-standoff.ressectionlab", "operative-source-surfaces.npz", "prepared-start.json")),
+)
+
+
+def _rehearsal_stage(name, output, paths, collection, inputs, check, log):
+    from argparse import Namespace
+    # These are the same chain entry points used by the command-line reproductions.
+    from scripts import (build_operative_source_surfaces as surfaces, plan_opening_by_rule as opening,
+                         prepare_host_vessel_lumens as vessels, rehearse_host_glioma as rehearsal)
+    from .surgical_patient import prepare_rehearsal_host
+
+    if name == "host":
+        prepare_rehearsal_host(collection, inputs, output, check=check)
+    elif name == "opening":
+        opening.plan_opening(Namespace(
+            host=paths["host"] / "host.ressectionlab", directory=output,
+            margin_mm=5., radius_range=(18., 30.), separation_deg=0., first=None,
+            tilts=(3., 6., 9.), bearings=8, radius_step=2., corridors=1,
+            budget_seconds=900., prepared_exposure=True, dural_margin_mm=7., candidate_rule=None,
+        ), check=check, log=lambda message: log(), compact=True)
+    elif name == "surfaces":
+        def surface_progress(_message):
+            check()
+            log()
+
+        surfaces.build_source_surfaces(
+            paths["opening"] / "host-rehearsal.ressectionlab",
+            surfaces.converted_host_paths(paths["host"] / "host-sources.json"), output,
+            log=surface_progress,
+        )
+    elif name == "vessels":
+        vessels.bind_vessel_lumens(paths["opening"] / "host-rehearsal.ressectionlab",
+                                 paths["surfaces"] / "operative-source-surfaces.npz",
+                                 paths["opening"] / "landmarks.json", output)
+    elif name == "pia":
+        surfaces.bind_pial_boundary(paths["vessels"] / "host-rehearsal.ressectionlab",
+                                    paths["vessels"] / "operative-source-surfaces.npz", output,
+                                    paths["vessels"] / "landmarks.json")
+    elif name == "start":
+        landmarks = json.loads((paths["pia"] / "landmarks.json").read_text())
+        rehearsal.prepare_start(paths["pia"] / "source-pial-boundary.ressectionlab", output,
+                                landmarks, stepping_revision=3, check=check)
+
+
+def prepare_for_rehearsal(collection, *, target_layer_id=None, run=False, check=None, progress=None):
+    """Resume the operative derivative without changing the patient's native study."""
+    from contextlib import nullcontext
+    import shutil
+    from .patient_anatomy import file_hash
+    from .surgical_patient import rehearsal_inputs
+
+    check = check or (lambda: None)
+    progress = progress or (lambda *args: None)
+    started = time.monotonic()
+    with _exclusive(collection) if run else nullcontext():
+        check()
+        current = PatientImagingCollection(collection.root)
+        if current.identity() != collection.identity():
+            raise ValueError("Patient changed; refresh preparation before running")
+        try:
+            inputs = rehearsal_inputs(collection, target_layer_id)
+        except ValueError as error:
+            return {"status": "blocked", "reason": str(error), "outcomes": []}
+        reference, head, _, selected = inputs
+        configuration = Path(__file__).resolve().parents[2] / "desktop/src/integrated-configuration.json"
+        input_key = digest({"operation": "prepare-for-rehearsal-v2", "configuration": file_hash(configuration),
+                            "patient": current.identity(), "reference": reference["id"], "head": head["id"],
+                            "lesion": selected[0][0]["id"], "vessels": selected[1][0]["id"]})
+        root = collection.path(f"rehearsal-cache/{input_key}")
+        receipts = _receipts(collection)
+        paths = {name: collection.path(f"rehearsal-cache/{input_key}/{name}") for name, _, _ in REHEARSAL_STAGES}
+        outcomes = []
+        ready = True
+        rebuild = False
+        for index, (name, label, artifacts) in enumerate(REHEARSAL_STAGES):
+            check()
+            stage_id = f"rehearsal:{input_key}:{name}"
+            output = paths[name]
+            previous = receipts.get(stage_id, {})
+            expected = {item["id"]: item["sha256"] for item in previous.get("outputs", [])}
+            cached = (ready and not rebuild and previous.get("status") == "cached" and expected.keys() == set(artifacts)
+                      and all((output / file).is_file() and not (output / file).is_symlink() for file in artifacts))
+            if cached and run:
+                cached = all(file_hash(output / file, check=check) == expected[file] for file in artifacts)
+            stage_started = time.monotonic()
+            status, reason = ("cached", "Prepared output retained") if cached else ("ready", "")
+            if not ready:
+                status, reason = "blocked", "Requires the previous preparation stage"
+            elif run and not cached:
+                # Clear downstream receipts before publishing new upstream files.
+                # A subsequent resume must never accept an older derivative.
+                if not rebuild:
+                    for downstream, _, _ in REHEARSAL_STAGES[index + 1:]:
+                        receipts.pop(f"rehearsal:{input_key}:{downstream}", None)
+                    _checkpoint(collection, receipts)
+                    rebuild = True
+                if output.exists():
+                    def tolerate_removed_sidecar(_function, _path, error):
+                        # On exFAT, macOS can unlink a file's AppleDouble sidecar
+                        # before the directory walk reaches that entry.
+                        if not isinstance(error, FileNotFoundError):
+                            raise error
+
+                    shutil.rmtree(output, onexc=tolerate_removed_sidecar)
+                root.mkdir(parents=True, exist_ok=True)
+
+                def notify():
+                    progress(index / len(REHEARSAL_STAGES), label)
+
+                notify()
+                try:
+                    _rehearsal_stage(name, output, paths, collection, inputs, check, notify)
+                    check()
+                    if PatientImagingCollection(collection.root).identity() != current.identity():
+                        raise ValueError("Patient changed during preparation")
+                    hashes = [{"id": file, "sha256": file_hash(output / file, check=check)} for file in artifacts]
+                    status, reason = "complete", "Prepared output saved"
+                except InterruptedError:
+                    receipts[stage_id] = {"status": "interrupted", "reason": "Resume to finish this stage",
+                                          "inputKey": input_key, "outputs": [],
+                                          "elapsedSeconds": time.monotonic() - stage_started}
+                    _checkpoint(collection, receipts)
+                    raise
+                except (ValueError, OSError, RuntimeError) as error:
+                    import logging
+                    logging.getLogger(__name__).exception("Rehearsal preparation failed during %s", name)
+                    status = "failed"
+                    if name == "opening":
+                        reason = "The opening search could not establish a stable exposure from the available anatomy."
+                    elif name == "start":
+                        reason = "The instruments could not be placed at the prepared field with the required clearance."
+                    else:
+                        reason = f"{label} could not finish. Check the source reconstruction and alignment, then retry."
+                    hashes = []
+                receipts[stage_id] = {"status": "cached" if status == "complete" else status,
+                                      "reason": reason, "inputKey": input_key, "outputs": hashes,
+                                      "elapsedSeconds": time.monotonic() - stage_started}
+                _checkpoint(collection, receipts)
+            elif previous.get("status") in {"failed", "interrupted"}:
+                status, reason = previous["status"], previous["reason"]
+            outcomes.append({"id": name, "label": label, "status": status, "reason": reason,
+                             "elapsedSeconds": receipts.get(stage_id, {}).get("elapsedSeconds", 0.)})
+            ready = status in {"complete", "cached"}
+            if run and ready:
+                progress((index + 1) / len(REHEARSAL_STAGES), f"{label} · {reason}")
+        result = {"status": "prepared" if ready else "failed" if run else "available",
+                  "outcomes": outcomes, "wallSeconds": time.monotonic() - started}
+        if ready:
+            result["packagePath"] = str(paths["start"] / "cusa-standoff.ressectionlab")
+            progress(1., "Ready to rehearse")
+        return result

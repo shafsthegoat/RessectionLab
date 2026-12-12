@@ -455,13 +455,14 @@ class DirectEpisode:
     to the receipt in the desktop format.
     """
 
-    def __init__(self, source, output, landmarks, declarations=None):
+    def __init__(self, source, output, landmarks, declarations=None, *, check=lambda: None):
         from time import perf_counter
         from engine_segment_bench import expected_ids, load_package, start_from_checkpoint
         from resectionlab.imaging import load_case, read_case_artifacts
         from rehearse_glioma_walkthrough import file_hash
         begin = perf_counter()
         self.output = output
+        self.check = check
         self.scene, record, self.branch = load_package(source)
         witness = json.loads(source.with_suffix('.json').read_text())
         if witness['sha256'] != file_hash(source) or witness['branchId'] != self.branch:
@@ -579,7 +580,7 @@ class DirectEpisode:
             debrief.begin_action()
         start = perf_counter()
         try:
-            outcome = self.engine.step(action)
+            outcome = self.engine.step(action, check=self.check)
         finally:
             if debrief is not None:
                 debrief.end_action()
@@ -761,6 +762,14 @@ def prepared_vessel_declaration(live, action, notes, *, max_paths):
 
 
 def prepared_start_command(args, output, landmarks):
+    if args.declare_models != 'sandbox':
+        raise ValueError('PREPARED_START_REQUIRES_SANDBOX_CONFIGURATION')
+    summary = prepare_start(args.source, output, landmarks, stepping_revision=args.stepping_revision)
+    print(json.dumps({k: summary[k] for k in ('sceneId', 'position', 'stateId', 'wallSeconds')},
+                     default=str), flush=True)
+
+
+def prepare_start(source, output, landmarks, *, stepping_revision=None, check=lambda: None):
     from hashlib import sha256
     from shutil import copyfile
     from time import perf_counter
@@ -777,9 +786,8 @@ def prepared_start_command(args, output, landmarks):
     from resectionlab.surgical_operative_exposure import prepared_corridor_blocker
     from resectionlab.surgical_patch_centre import REGISTERED_PIA, registered_sites
 
-    if args.declare_models != 'sandbox':
-        raise ValueError('PREPARED_START_REQUIRES_SANDBOX_CONFIGURATION')
-    source_scene = load_environment(args.source)
+    check()
+    source_scene = load_environment(source)
     if PREPARED_PROPERTY not in source_scene.properties:
         raise ValueError('PREPARED_START_REQUIRES_PREPARED_EXPOSURE')
     if PIAL_BOUNDARY not in source_scene.properties:
@@ -792,12 +800,12 @@ def prepared_start_command(args, output, landmarks):
         raise ValueError('INTEGRATED_CONFIGURATION_SCHEMA')
     landmarks = {**landmarks, 'patchSiteRule': 'registered-pia-v1'}
     output.mkdir(parents=True, exist_ok=False)
-    companion = args.source.with_name(ASSET_NAME)
+    companion = source.with_name(ASSET_NAME)
     if companion.is_file():
         copyfile(companion, output / ASSET_NAME)
-    with TemporaryDirectory() as scratch, closing(BridgeSession(Path(scratch))) as bridge:
-        DesktopEpisode(bridge, args.source.absolute(), output, landmarks, False)
-    live = DirectEpisode(output / 'editable-start.ressectionlab', output, landmarks)
+    with TemporaryDirectory(dir=output) as scratch, closing(BridgeSession(Path(scratch))) as bridge:
+        DesktopEpisode(bridge, source.absolute(), output, landmarks, False)
+    live = DirectEpisode(output / 'editable-start.ressectionlab', output, landmarks, check=check)
     if live.scene.identity != landmarks['sceneId'] or live.case_hash != landmarks['caseHash']:
         raise ValueError('Source geometry and landmarks differ')
     if live.engine.actions:
@@ -806,8 +814,8 @@ def prepared_start_command(args, output, landmarks):
     live.phase = 'approach'
     try:
         stepping, removal_field, fluid = opening_declarations(configuration)
-        if args.stepping_revision is not None:
-            stepping['steppingRevision'] = args.stepping_revision
+        if stepping_revision is not None:
+            stepping['steppingRevision'] = stepping_revision
         for item in (stepping, removal_field):
             names = sorted(k for k in item if k not in ('slot', 'operation'))
             live.step('Declare the model: ' + ', '.join(names), item)
@@ -819,6 +827,7 @@ def prepared_start_command(args, output, landmarks):
         centre = None
         corridor_refusals = []
         for site, _ in registered_sites(live.scene, landmarks):
+            check()
             blocker = prepared_corridor_blocker(live.engine, site, check_vessels=True)
             if blocker is None:
                 centre = site.tolist()
@@ -854,7 +863,10 @@ def prepared_start_command(args, output, landmarks):
                    'position': site_up_position(prepared['plannedOpening']['outwardRasUnit'])})
         live.step('Declare the model: fluidLawRevision', fluid)
         stand_off = finish_exposed_field(live, landmarks, fixed_patch_column=True)
+        check()
         passive_settle = validate_prepared_passive_settle(live.engine)
+    except InterruptedError:
+        raise
     except Exception:
         live.save('last-accepted')
         raise
@@ -862,7 +874,7 @@ def prepared_start_command(args, output, landmarks):
     dump(output / 'registered-site.json', stand_off)
     summary = {
         'schema': 'resectionlab.prepared-start.v1',
-        'source': str(args.source),
+        'source': str(source),
         'caseHash': live.case_hash,
         'sceneId': live.scene.identity,
         'position': len(live.engine.actions),
@@ -876,8 +888,7 @@ def prepared_start_command(args, output, landmarks):
         'effectiveDeclarations': effective_declarations(live.engine),
     }
     dump(output / 'prepared-start.json', summary)
-    print(json.dumps({k: summary[k] for k in ('sceneId', 'position', 'stateId', 'wallSeconds')},
-                     default=str), flush=True)
+    return summary
 
 
 def replay_command(args, output, landmarks):

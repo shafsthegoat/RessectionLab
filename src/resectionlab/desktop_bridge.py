@@ -2110,7 +2110,7 @@ class BridgeRuntime:
             replay_admission = (operation == 'surgicalRehearsal' and args.get('command') in
                                 {'inspect', 'seek', 'seekFrame', 'selectBranch', 'undo', 'redo', 'selectScene'})
             preparation_comparison = operation == 'surgicalRehearsal' and args.get('command') == 'generatePreparations'
-            maximum_timeout = 3600000 if operation in ('surgicalLiveLoop', 'surgicalEpisode') else 1800000 if operation == 'anatomyReconstruct' else 3600000 if replay_admission or operation == "anatomyPrepare" and args.get("action") == "run" else 600000 if preparation_comparison else 300000
+            maximum_timeout = 3600000 if operation in ('surgicalLiveLoop', 'surgicalEpisode') else 1800000 if operation == 'anatomyReconstruct' else 3600000 if replay_admission or operation == "anatomyPrepare" and args.get("action") in {"run", "rehearsalRun"} else 600000 if preparation_comparison else 300000
             if type(timeout) is not int or not 100 <= timeout <= maximum_timeout:
                 raise BridgeError("INVALID_ARGUMENT", f"timeoutMs must be an integer between 100 and {maximum_timeout}")
             if len(json.dumps(message, allow_nan=False).encode()) > MAX_REQUEST_BYTES:

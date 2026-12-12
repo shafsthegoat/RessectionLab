@@ -126,7 +126,7 @@ def host_role(name, layer):
     if kind == 'skull':
         return 'cancellous_bone' if 'Cancellous' in label else 'cortical_bone'
     if kind == 'vessels':
-        if 'MRA' in label or 'vesselFM' in label:
+        if layer.get('source_modality') in {'TOF', 'MRA', 'CTA'} or 'MRA' in label or 'vesselFM' in label:
             return 'angiography_vessel'
         return 'vein' if 'Vein' in label else 'artery'
     if kind == 'brain':
