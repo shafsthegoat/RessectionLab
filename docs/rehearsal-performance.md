@@ -4187,7 +4187,7 @@ The historical 904 ms result in `a6/after-ptnt9458/live.json` can be joined usin
 FIELD for effect revision 22. View publication followed FIELD application by 3 ms. The first
 viewer install after publication began 246 ms after FIELD application and still carried revision
 16. It spent 54 ms on the main thread, including 32 ms in the cavity update and 4.5 ms in native
-exposure geometry. The first newer band request reached the worker 352 ms after FIELD application.
+exposure geometry. The first newer band request was posted to the worker 352 ms after FIELD application.
 That request took 496 ms to install, with 467 ms in the worker including 416 ms in the lattice and
 32 ms in pial clipping. Its successor reached the worker at 631 ms and installed at 884 ms. The
 renderer started the matched frame at 886 ms and completed the fence at 899 ms. The observed texture
@@ -4210,12 +4210,23 @@ preserves the patient baseline.
 Starting the band job at FIELD application reduced the first patient band request from 223 to 91 ms
 on the next run. The first affected frame started after 97 ms and took a further 195 ms to fence.
 A second pass lets a removal supersede an older admission and links the material-wall shader at
-opening. Its patient run reached 84/135 ms for ten matched first cuts at 1050 × 720, including
-113 ms to start the first cut frame and 12 ms from its submission to the fence. Response was
-79/835 ms at 51.0 fenced FPS, with 219 of 3,050 frames marked stale and eight long tasks.
-One-minute load was 3.56 → 3.47. The second-pass CTRL_1277 run at 1440 × 900 was 90/212 ms for
-seven matched first cuts, and 100 ms or more can still pass between applying a cut FIELD and
-starting a corresponding frame. Neither run reached the two-frame threshold.
+opening. In the compact patient run, its first cut frame started after 113 ms and took another 12 ms
+from submission to the fence. In the matched wide CTRL_1277 cuts, the second pass took 9 ms at p95
+from React handoff to viewer admission, 181 ms from viewer installation start to frame start, and
+24 ms from submission to fence. Percentiles across stages are not additive. Across the eight
+recording-off runs, each pair used the same fixture and engine hashes.
+
+| Case | Viewport | FIELD to cut fence p50/p95 (ms) | Input response p50/p95 (ms) | Fenced FPS |
+| --- | --- | --- | --- | --- |
+| PTNT_9458 corridor 1 | 1050 × 720 | 96/263 → 84/135 | 75/1059 → 79/835 | 52.4 → 51.0 |
+| PTNT_9458 corridor 1 | 1440 × 900 | 77/124 → 62/121 | 71/732 → 76/334 | 45.4 → 44.8 |
+| CTRL_1277 | 1050 × 720 | 89/207 → 103/217 | 94/169 → 90/210 | 39.1 → 39.3 |
+| CTRL_1277 | 1440 × 900 | 93/217 → 90/212 | 102/226 → 101/197 | 35.0 → 34.7 |
+
+The two-frame target remains open. The full stage, machine load, long-task and stale-frame counts
+are in `qc/patient-to-surgery-20261212/v1/field-stage-matrix.json` on the data drive. The new stale
+count includes frames that omit both instruments while owed geometry is pending. The earlier
+count required an acknowledged view for a frame to register as stale.
 
 A fence can contain the right geometry while the shaft occludes the cut in the operative camera.
 The patient recording shows the exposed red floor after withdrawal. It also shows sharp cortical
@@ -4223,6 +4234,10 @@ folds away from the tip. The episode stream updates the pial positions and moved
 at a 0.25 s simulated cadence. The live view keeps `brainShiftV1` and `sourceVacancyV1` at its
 opening base, so the current source pia and other surfaces can read different state revisions.
 The frozen renderer fixture checks the published surface without altering those engine values.
+The saved corridor 1 end state (action 156, assembled from its checkpoint) matched all 1,266,600
+pixels outside the cut region in each of the two frozen camera views. The changed pixels inside
+that region follow the drawn wall and cut opening. The fixed comparison and exact RGBA count are
+under `v1/frozen-patient-corridor1-registered/` on the data drive.
 On the archived registered corridor 2 state (action 36), both frozen camera comparisons were pixel
 identical. In a crease region at the oblique view, hiding the registered pia changed 1,449 of 5,751
 pixels and hiding the cavity wall changed zero. In the registered CTRL_1277 frozen state (action
