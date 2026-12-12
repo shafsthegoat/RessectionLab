@@ -83,7 +83,14 @@ lead thread.
 - **Baseline images opened by the lead:** drive `qc/surgical-sandbox-20261210/captures-20261212/desk7-episode-session/`
   `1440x900-cut.jpg` and `1050x720-committed.jpg`. Seen: folded cortex, bone edge and MRI panels intact; the CUSA is
   a plain cylinder with no bore; small dark square notches on the cortex; a magenta sliver lying on the surface;
-  the cut is barely readable as a cavity; no blood or liquid. Stills only; motion not yet inspected by the lead.
+  the cut is barely readable as a cavity; no blood or liquid.
+- **Baseline motion inspected by the lead:** timestamped frames cut from both session videos of that folder
+  (1440 × 900 every 6 s over 0–66 s; 1050 × 720 every second over 14–26 s). Seen: the simulated clock advances
+  about 6 s in 11 wall seconds; the cortical relief near the tool changes shape between consecutive seconds
+  (21–23 s) without a visible cause; grey squares and a pale flake appear on the right of the field from 30 s;
+  the steering gizmo hides the tip; no visible tissue response at contact. Limit: the videos hold 6.25 frames
+  per second, so they cannot show latency or liquid motion. Master recordings of this goal are taken at normal
+  speed.
 - **Running:** see the lead thread for task ids. Heavy jobs go one at a time through `scripts/dev_job.py`.
 - **Next:** workstream A freezes complete-tick workloads on the episode path and removes measured exact costs;
   workstream B selects the unused acquired-lesion case and runs the existing preparation chain to its first refusal.
