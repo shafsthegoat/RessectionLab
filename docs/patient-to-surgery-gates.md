@@ -19,9 +19,9 @@ the December 12 numbers of the closed branch are context, not current measuremen
 
 | Gate | Target | State on this branch | Evidence |
 | --- | --- | --- | --- |
-| Physical time | at least 1x, 40 Hz world clock, 25 ms per tick | Headless only, CTRL_1277 late episode, unpaced (`3fc3e964`): whole episode 32.0 → 52.1 ticks/s (p50 21.1 → 9.7 ms, p95 60 ms, max 2.3 s); active late carve 14.2 ticks/s (p50 62.8 ms). App session NOT MEASURED. FAIL on the carve | local `testcases/outputs/patient-to-surgery-20261212/a1/paired-report.json` |
-| Completed frames | at least 30 FPS, GPU-fenced | NOT MEASURED (closed branch: 51 and 61) | |
-| Input to visible physical response | p95 under 100 ms, every input accounted | NOT MEASURED (closed branch: 274 and 229 ms, 37 and 42 of 166 unmatched) | |
+| Physical time | at least 1x, 40 Hz world clock, 25 ms per tick | FAIL. App probe (45 s, `36111c93`, 1440 × 900): 31.9 ticks/s, 0.8x, backlog growing. Headless late carve p50 40.6 / p95 99.7 ms | drive `qc/patient-to-surgery-20261212/desk-36111c93-probe/`; local `a2/` |
+| Completed frames | at least 30 FPS, GPU-fenced | Probe: 33.4 FPS at 1440 × 900 (45 s, indicative) | same |
+| Input to visible physical response | p95 under 100 ms, every input accounted | FAIL. Probe: p95 290 ms on matched inputs; 65 of 126 inputs unmatched and not yet classified | same |
 | Warm reopen | under 10 s | NOT MEASURED | |
 | Frozen visual iteration | under 30 s | NOT MEASURED | |
 | Continuous free session | at least 10 min on both anatomies, both sizes | NOT RUN | |
@@ -137,11 +137,21 @@ lead thread.
   run (86), the CTRL_1686 witness and 160 legacy quantum ids. Remaining late-carve stages: material gather 39.6 ms,
   narrow contact 14.3, publication 7.5, Hex8 build 3.7, state copy 2.9. The helper and loaded scenarios are
   uncovered (`TOOL_COLLISION:right`, no hold retained). Machine load average was near 3.8 during these runs.
-- **App session on this branch: FAILING at start (December 12).** The hidden 180 s episode session on late
-  CTRL_1277 (`verify-live-practice.cjs --episode`, both sizes, recording off) stops at its first control: the
-  saved right instrument is not deactivated and no episode starts. Same result with the three new switches on
-  their reference paths and after rebuilding `desktop/dist`. Under diagnosis (Astra 6.3 Medium, read-only).
-  Failed receipts: drive `qc/patient-to-surgery-20261212/desk-a1-3fc3e964/` and `desk-a1-stale-bundle-failed/`.
+- **App session on this branch.** It did not start on the merged code: `App.tsx` did not forward
+  `episodeFieldConsumed`, so Live manipulation was hidden and the harness recorded an ordinary step (found by an
+  Astra 6.3 diagnosis; fixed in `5c500fee`, and the harness now refuses a missing live mode). Measurements are
+  taken from a `git archive` snapshot of the commit under `testcases/outputs/patient-to-surgery-20261212/snapshot/`
+  so that other agents' uncommitted edits cannot enter them. First result, a 45 s probe at `36111c93`,
+  1440 × 900, recording off, other agents active (indicative, not a gate measurement): passed its checks;
+  31.9 ticks/s (0.8x, backlog 410 ticks), 33.4 fenced FPS, response p50 128 / p95 290 ms on matched inputs, 61 of
+  126 inputs matched (unmatched are `apply` commands with no matching physical change in a fenced frame), 20 of
+  1,708 frames with stale geometry, renderer long tasks median 109 ms, renderer memory +319 MiB in 52 s.
+  Receipt: drive `qc/patient-to-surgery-20261212/desk-36111c93-probe/`. Failed attempts are kept beside it.
+- **Workstream A, unit 2 (`7cf3a9a8` … `36111c93`):** the native store owns the removal field (cells, masks, uncut
+  distances, emptied ids, revisions), with a NumPy store of the same layout and the old dict selectable
+  (`material-field-store`). Late carve p50 54.0 → 40.6 ms, p95 117.5 → 99.7 ms (21.3 ticks/s); 9.05 → 2.59 MB of
+  array output per carve tick; all id sets, 800,431 ordered snapshot bytes and 36 cache files equal. Next:
+  publication (163 of the 179 slowest ticks) and a 1.9 s first-use pial table.
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
 - **Running:** see the lead thread for task ids. Heavy jobs go one at a time through `scripts/dev_job.py`.
 - **Next:** workstream A freezes complete-tick workloads on the episode path and removes measured exact costs;
