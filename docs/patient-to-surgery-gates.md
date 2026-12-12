@@ -26,7 +26,7 @@ the December 12 numbers of the closed branch are context, not current measuremen
 | Frozen visual iteration | under 30 s | NOT MEASURED | |
 | Continuous free session | at least 10 min on both anatomies, both sizes | NOT RUN. The 180 s scripted sessions ended without an error but failed the harness's coverage check: late activations refused, several deactivations and (at 1050 × 720) three right-hand gestures without physical travel | same |
 | Boundary agreement (drawn, contact, fluid) | p99 at most 0.05 mm in a domain declared beforehand | NOT MEASURED | |
-| Acquired-lesion case, unused before | import to exposed field, free surgery, save, reopen, continue | EDEN2020 PTNT_9458: import, QC, host study, bound scene and two prepared exposures saved and reopened (`9c98e839`). FAIL so far on surgery: no tissue cut on either corridor | local `b2/`, `b3/`; drive `qc/patient-to-surgery-20261212/b3/` |
+| Acquired-lesion case, unused before | import to exposed field, free surgery, save, reopen, continue | EDEN2020 PTNT_9458: import, QC, host study, bound scene, two prepared exposures; tissue cut in the app on both corridors and saved workspaces reopen with cavity, tools and configuration (`49a7b992`). FAIL: no 60 s session passes. Corridor 1 dies at about 18 s on a passive `OPERATIVE_DISPLACEMENT_COLLISION`; corridor 2 reaches 10 of 14 checks; 7–17 ticks/s | local `b4/`; drive `qc/patient-to-surgery-20261212/b4/` |
 | Second anatomy | same sequence | CTRL_1686 (existing acquired host, simulated opening, saved episode at action 303): FAIL. The 60 s app session at `36111c93`, 1440 × 900, resumed in 9.7 s, parked and steered the right hand 7.5 mm, then lost controls: `Deactivate tool` and the exchange were unavailable twice, the left and second right gestures travelled under 1 mm, and it ended on `Timed out waiting for right hand card shows withdrawn` | drive `qc/patient-to-surgery-20261212/desk-36111c93-ctrl1686/` |
 | Two-approach comparison with uncertainty | separately saved starts, matched laws | NOT STARTED | |
 | Visual review by the lead and an independent reviewer | each milestone, both sizes, three views, motion | Baseline done by both (below). One fixed operative camera only; no overview or oblique view exists in the baseline | drive `qc/surgical-sandbox-20261210/captures-20261212/desk7-episode-session/` |
@@ -196,6 +196,21 @@ lead thread.
   for about 10 s while slot geometry refreshed (`VolumeRenderer.ts`). Astra's out-of-tree patched 60 s sessions
   passed 16 of 16 checks on CTRL_1686 and CTRL_1277 at 1440 × 900; the lead's rerun on the committed code is
   pending.
+- **PTNT_9458 in the app (B4, `30a05ed9` … `49a7b992`, before the fixes of `4942a88a`).** Corridor 1 had met
+  13 structural-model vein cells above the pia, corridor 2 the reflected dural flap; the preparation now picks a
+  registered-pia column with shaft clearance and a hinge that folds clear. Engine probes: corridor 1 removed
+  3.19 mm³ of estimated cortex (26 ids replay equal), corridor 2 6.39 mm³ of the lesion estimate (38 ids), no
+  vessel encounters, with `TISSUE_ASPIRATION_IN_PROGRESS` partial stops. Vessel QC by the existing EDEN CTRL
+  rule (within 2 mm of estimated brain or CSF) excluded 9.49 of 30.96 cm³; still an unreviewed estimate. App
+  sessions, 60 s, recording off: corridor 1 5 of 14 checks at both sizes, 16.7 and 17.1 ticks/s, ending on
+  `EPISODE_TICK_REFUSED: OPERATIVE_DISPLACEMENT_COLLISION` (a displaced structural-model vein meets the
+  reflected dura after 400 idle ticks, no instrument involved); corridor 2 10 and 9 of 14, 8.7 and 7.0 ticks/s,
+  response p95 470 and 1,110 ms on 23 of 121 and 18 of 117 inputs. Saved-checkpoint resume 13–14 s; verified warm
+  bridge open 6.1 and 6.9 s. Lead's reading of `b4/corridor-2-1440x900/episode.mp4` (frames every 5 s over
+  0–30 s; 6 frames per second) and `operative-1440x900.png`: the handpiece body covers the left half of the
+  operative view and hides the working point; folded cortex and two vessel-estimate tubes are drawn; a grey
+  square appears on the cortex at 20–25 s and dark translucent patches at 30 s; no cavity is readable; the
+  clock advances 14 s in 30 s.
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
 - **Running:** see the lead thread for task ids. Heavy jobs go one at a time through `scripts/dev_job.py`.
 - **Next:** workstream A freezes complete-tick workloads on the episode path and removes measured exact costs;
