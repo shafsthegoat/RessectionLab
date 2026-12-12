@@ -188,8 +188,9 @@ refuses a saved state whose removal field differs (`SAVED_STATE_LAW_DIFFERS`) an
 both instruments withdrawn and no held tissue (`WITHDRAW_BOTH_TOOLS_BEFORE_SETUP`).
 
 After the resume, the **Integrated configuration** panel lists each model with its state (active, absent or
-different) and where that state was read from: the engine state, or for embedded vessels and the arachnoid membrane
-the accepted configure receipt (the operator view carries no field for those two). **Declare integrated
+different) and where that state was read from: the engine state (including `declaredModelsV1` for embedded vessels and
+the arachnoid membrane on a resumed state, and stepping revision 3 on the same 40 Hz world clock), or for newly
+declared embedded vessels and the arachnoid membrane the accepted configure receipt. **Declare integrated
 configuration** is enabled once both instruments are withdrawn. It sends one recorded configure action per model and
 waits for each to be shown before sending the next. The order is:
 
@@ -200,7 +201,8 @@ waits for each to be shown before sending the next. The order is:
    only with tip revision 3). The engine may replace an uncarved revision 1 field. Any
    other existing field is refused with `REMOVAL_FIELD_ALREADY_CONFIGURED`.
 2. Tissue mechanics revision 4 (Hex8): the declared patch centre of the state, half width 6 mm, 2 cells per element,
-   with cut-boundary transport, Frazier contact and passive contact revisions 1. The engine replaces revision 3 only
+   with cut-boundary transport, Frazier contact, passive contact and shift membership (`shiftMembershipRevision: 1`,
+   preserving existing shifted vessel memberships when the patch recentres) revisions 1. The engine replaces revision 3 only
    at rest (`TISSUE_MECHANICS_REQUIRES_QUIESCENT_LATTICE`). The centre is the one the state already declares, else the
    case's cortical-contact landmark when the engine publishes it. It is never a tool pose. Without either the
    panel reports the patch centre as UNKNOWN and declares nothing from this item on.
@@ -246,7 +248,7 @@ hard-coded path.
   note with the nearest lumen distance and the sequence goes on to membranes. The work site is never moved to find
   a vessel.
 - **Re-executing a recorded opening on a bound case.**
-  `rehearse_host_glioma.py replay SOURCE --landmarks L --recorded PACKAGE --output DIR` re-executes the recorded
+  `rehearse_host_glioma.py replay SOURCE --landmarks L --recorded PACKAGE --output DIR [--stepping-revision 2|3]` re-executes the recorded
   public actions under this set, declares the patch part at the first declaration state, stops at the CUSA
   stand-off before the first apply, and saves `cusa-standoff.ressectionlab` with `replay-summary.json`.
 - **Binding pia rebinds the landmarks.** `build_operative_source_surfaces.py CASE --bind-pial-boundary ASSET
@@ -318,7 +320,9 @@ The `prepared-start.json` receipt includes the configuration digest, the declara
 state and a second passive check at the staged stand-off with the bound pia, patch and fluid law in force.
 The check runs on a fork, so its idle time and actions are absent from the stand-off recording.
 Pass `--stepping-revision 3` when preparing a start for the persistent live episode. The script records the
-revision at the sandbox clock rate with both tools parked, before staging the inserted CUSA.
+revision at the sandbox clock rate with both tools parked, exchanges the left cranial drill for withdrawn Frazier
+suction (`frazier_suction`) so intradural practice starts with suction in the left hand and CUSA in the right, and
+then stages the inserted CUSA.
 The approach planners continue to apply their evidence requirements.
 
 In Rehearse, **Surgeon / Microscope** and **Frame operative opening** use the prepared dural footprint and

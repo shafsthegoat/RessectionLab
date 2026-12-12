@@ -256,12 +256,12 @@ def fork(scene, branch, history):
 def declarations(engine, case):
     """Configure fragments of the integrated set, keyed by name, for this checkpoint."""
     from resectionlab import surgical_removal_field as rf
+    c = sandbox_configuration()
     centre = engine.state['tissueMechanicsV3']['declaration']['centerRasMm']
     return {
         'removalField2': {'removalField': {**rf.default_declaration(rf.REVISION_2), 'materialBoundary': 'pia-clipped-v1'}},
-        'tissueMechanics4': {'tissueMechanics': {'revision': 4, 'centerRasMm': centre, 'halfWidthMm': 6.,
-                                                 'cellsPerElement': 2, 'cutBoundaryRevision': 1,
-                                                 'frazierContactRevision': 1, 'passiveContactRevision': 1}},
+        'tissueMechanics4': {'tissueMechanics': {**c['tissueMechanics'], 'centerRasMm': centre, 'halfWidthMm': 6.,
+                                                 'cellsPerElement': 2}},
         'cusaPassiveContact': {'cusaPassiveContactRevision': 1},
         'embeddedVessels': {'embeddedVessels': {'revision': 1, 'paths': case['vessels'],
                                                 'marginMm': case['vesselMarginMm']}},

@@ -97,7 +97,7 @@ export type IntegratedItem = 'removalField2' | 'tissueMechanics4' | 'cusaPassive
 export const integratedOrder = integratedConfiguration.order as IntegratedItem[];
 export const integratedLabels: Record<IntegratedItem, string> = {
   removalField2: 'Removal field revision 2 · open CUSA tube (tip revision 3), pia-clipped material, Frazier acquisition on the material',
-  tissueMechanics4: 'Tissue mechanics revision 4 · Hex8 with cut-boundary transport, Frazier and passive contact',
+  tissueMechanics4: 'Tissue mechanics revision 4 · Hex8 with cut-boundary transport, Frazier, passive contact and shift membership',
   cusaPassiveContact: 'Inactive CUSA contact revision 1',
   embeddedVessels: 'Embedded vessel rods revision 1',
   membranes: 'Arachnoid membrane revision 1',
@@ -114,14 +114,14 @@ export const integratedRemovalField = {...integratedConfiguration.removalField, 
  * the patch centre, rod node spacing and the engine's path limit. */
 export const integratedPatch = {...integratedConfiguration.patch, cellsPerElement: integratedConfiguration.patch.cellsPerElement as 2};
 // The engine's declared versions (the types the action contract accepts; the engine refuses any it does not know).
-const integratedTissueMechanics = integratedConfiguration.tissueMechanics as {revision: 4; cutBoundaryRevision: 1; frazierContactRevision: 1; passiveContactRevision: 1};
+const integratedTissueMechanics = integratedConfiguration.tissueMechanics as {revision: 4; cutBoundaryRevision: 1; frazierContactRevision: 1; passiveContactRevision: 1; shiftMembershipRevision: 1};
 const integratedRevisions = {cusaPassiveContact: integratedConfiguration.cusaPassiveContactRevision as 1,
   embeddedVessels: integratedConfiguration.embeddedVesselsRevision as 1, membranes: integratedConfiguration.membranesRevision as 1,
   fluidLaw: integratedConfiguration.fluidLawRevision as 4};
 
 type Row = {action: SurgicalAction; status: string; reason?: string | null};
 type IntegratedView = Pick<SurgicalView, 'slots' | 'holds' | 'steppingModelV1' | 'fluidLawModelV1' | 'physics' | 'cusaPassiveContactModel' |
-  'vesselLumenV1' | 'scene' | 'surgicalInjuryV1' | 'vesselBleedingV1' | 'operativeExposureV1'> & {cusaV4?: {removalFieldV1?: {revision?: number; declaration?: Record<string, unknown>}}};
+  'vesselLumenV1' | 'scene' | 'surgicalInjuryV1' | 'vesselBleedingV1' | 'operativeExposureV1' | 'declaredModelsV1'> & {cusaV4?: {removalFieldV1?: {revision?: number; declaration?: Record<string, unknown>}}};
 /** 'not-applicable': embedded vessels where no uncut lumen lies within the declared reach of the patch centre (the work
  * site is never moved to find a vessel); counted as complete. */
 export interface IntegratedItemState {item: IntegratedItem; state: 'active' | 'absent' | 'different' | 'not-applicable'; evidence: 'state' | 'receipt' | null; detail: string | null}
@@ -167,20 +167,27 @@ export function integratedStatus(view: IntegratedView, rows: Row[], landmark: nu
           (field.revision === 2 ? ` · tip ${String(declared?.cusaTipRevision)} · ${String(declared?.materialBoundary)}` : ''));
     case 'tissueMechanics4': {
       if (!tissue) return state('absent', 'state');
-      const d = tissue as typeof tissue & {revision: number};
+      const d = tissue as typeof tissue & {revision: number; shiftMembershipRevision?: unknown};
       return Object.entries(integratedTissueMechanics).every(([k, v]) => (d as unknown as Record<string, unknown>)[k] === v)
-        ? state('active', 'state') : state('different', 'state', `revision ${d.revision}`);
+        ? state('active', 'state') : state('different', 'state', `revision ${d.revision}` +
+          (d.revision === 4 ? ` · shift membership ${String(d.shiftMembershipRevision ?? 'absent')}` : ''));
     }
     case 'cusaPassiveContact':
       return view.cusaPassiveContactModel?.revision === integratedConfiguration.cusaPassiveContactRevision ? state('active', 'state')
         : state('absent', view.cusaPassiveContactModel ? 'state' : null);
     case 'embeddedVessels': {
+      if (view.declaredModelsV1?.embeddedVesselsV1) return state('active', 'state');
       if (acceptedConfigure(rows, a => !!a.embeddedVessels)) return state('active', 'receipt');
       const centre = integratedPatchCentre(view, landmark), reach = centre ? integratedVesselReach(view, centre) : null;
-      return reach && !reach.paths.length ? state('not-applicable', null, `nearest lumen ${reach.nearestMm === null ? 'none in this case' :
-        reach.nearestMm.toFixed(1) + ' mm'}; reach ${reach.reachMm} mm`) : state('absent', null);
+      if (reach && !reach.paths.length) return state('not-applicable', null, `nearest lumen ${reach.nearestMm === null ? 'none in this case' :
+        reach.nearestMm.toFixed(1) + ' mm'}; reach ${reach.reachMm} mm`);
+      const tissueActive = !!tissue && Object.entries(integratedTissueMechanics).every(([k, v]) => (tissue as unknown as Record<string, unknown>)[k] === v);
+      if (tissueActive && view.declaredModelsV1?.membranesV1 && !rows.some(row => row.action.embeddedVessels))
+        return state('not-applicable', 'state', 'no movable vessel node in work column');
+      return state('absent', null);
     }
     case 'membranes':
+      if (view.declaredModelsV1?.membranesV1) return state('active', 'state');
       return acceptedConfigure(rows, a => !!a.membranes) ? state('active', 'receipt') : state('absent', null);
     case 'fluidLaw4': {
       const revision = view.fluidLawModelV1?.revision;
@@ -190,7 +197,7 @@ export function integratedStatus(view: IntegratedView, rows: Row[], landmark: nu
   });
   const stepping = view.steppingModelV1;
   return {stepping: {revision: stepping?.revision ?? null, worldClockHz: stepping?.worldClockHz ?? null}, items,
-    complete: stepping?.revision === integratedStepping.steppingRevision && stepping.worldClockHz===integratedStepping.worldClockHz &&
+    complete: (stepping?.revision === integratedStepping.steppingRevision || stepping?.revision === 3) && stepping.worldClockHz === integratedStepping.worldClockHz &&
       items.every(row => row.state === 'active' || row.state === 'not-applicable'),
     patchCentre: integratedPatchCentre(view, landmark),
     sceneProperties: {injuryLedger: !!view.surgicalInjuryV1, vesselBleeding: !!view.vesselBleedingV1}};

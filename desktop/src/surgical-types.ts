@@ -88,7 +88,7 @@ export const legacySteppingLabel='Stepping revision 1 · legacy reference law';
 export interface SavedStateResume {schema:'resectionlab.saved-state-resume.v1';replayVerified:false;sourceBranchId:string;position:number;stateId:string;episodeId:string;label:string}
 export interface RemovalModel {schema:'resectionlab.removal-model.v1';model:'removalFieldV1';revision:number;subSamplesPerAxis:number;fragmentationMarginMm:number;label:string}
 export interface FluidLawModel {schema:'resectionlab.fluid-law-model.v1';revision:number;label:string}
-export interface LocalTissueDeclaration {revision:3|4;centerRasMm:Point3;halfWidthMm:number;cellsPerElement:1|2|4;cutBoundaryRevision?:1;frazierContactRevision?:1;passiveContactRevision?:1}
+export interface LocalTissueDeclaration {revision:3|4;centerRasMm:Point3;halfWidthMm:number;cellsPerElement:1|2|4;cutBoundaryRevision?:1;frazierContactRevision?:1;passiveContactRevision?:1;shiftMembershipRevision?:1}
 export interface LocalTissueTick extends Record<string, unknown> {
   passiveContactStatus?:'tangent-unresolved'|'increment-limited';
   passiveContactReactions?:Record<string, {forceOnInstrumentRasN:Point3;magnitudeN:number;sampleCount:number;maximumPenetrationBeforeTickMm:number}>;
@@ -97,7 +97,7 @@ export interface SurgicalAction {tissueMechanics?:LocalTissueDeclaration}
 /** Integrated configuration (practice-input.ts): structure mechanics declared through the Hex8 revision 4 seam. */
 export interface SurgicalAction {embeddedVessels?:{revision:1;paths:string[];marginMm?:number;tieNPerMmPerMm?:number};
   membranes?:{revision:1;arachnoid:{centerRasMm:Point3;radiusMm:number}}}
-export interface SurgicalView {steppingModelV1?:SteppingModel;removalModelV1?:RemovalModel;fluidLawModelV1?:FluidLawModel}
+export interface SurgicalView {steppingModelV1?:SteppingModel;removalModelV1?:RemovalModel;fluidLawModelV1?:FluidLawModel;declaredModelsV1?:{embeddedVesselsV1?:Record<string,unknown>;membranesV1?:Record<string,unknown>}}
 export interface SurgicalView {cutBoundaryTransportV1?:import('./viewer/cutBoundaryTransport').CutBoundaryTransportPacket}
 export interface SurgicalView {sourcePialBoundaryV1?:import('./operative-source-surfaces').SourcePialBoundaryView}
 export interface SurgicalView {episodeDisplay?:import('./surgical-episode').EpisodeDisplay}

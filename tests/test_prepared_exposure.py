@@ -333,3 +333,69 @@ def test_prepared_vessel_declaration_keeps_only_paths_admitted_by_the_patch(monk
     assert action['embeddedVessels']['paths'] == ['edge', 'inside']
     assert notes == [{'item': 'embeddedVessels', 'status': 'admitted-subset', 'admittedPaths': ['inside'],
                       'refusedPaths': [{'path': 'edge', 'reason': 'EMBEDDED_VESSELS_PATH_OUTSIDE_PATCH'}]}]
+
+
+def test_prepared_start_exchanges_left_drill_for_suction_before_standoff(monkeypatch):
+    import rehearse_host_glioma as driver
+    from resectionlab import surgical_tissue_mechanics_v4 as hex8
+
+    recorded_actions = []
+
+    class FakeLive:
+        def __init__(self):
+            self.scene = type('Scene', (), {
+                'identity': 'scene-1',
+                'affine': np.eye(4),
+                'inverse': np.eye(4),
+                'labels': np.zeros((4, 4, 4), dtype=int),
+                'shape': (4, 4, 4),
+                'regions': [],
+                'spacing': np.ones(3),
+                'voxel_mm3': 1.,
+                'properties': {'hostRehearsalV1': {'entry': {'entryRasMm': [0., 0., 0.]}},
+                               'operativeExposureV1': {'bodies': {}}},
+                'points': lambda _s, ids: np.zeros((len(ids), 3)),
+            })()
+            self.rows = []
+            self.saved = []
+            self.phase = None
+            slots = {
+                'left': {'instrument': 'cranial_drill', 'position': [-20., 0., 50.],
+                         'quaternion': [1., 0., 0., 0.], 'active': False, 'inserted': False, 'parameters': {}},
+                'right': {'instrument': 'cusa', 'position': [20., 0., 50.],
+                          'quaternion': [1., 0., 0., 0.], 'active': False, 'inserted': False,
+                          'parameters': {}, 'contactGeometry': [{'part': 'working', 'radiusMm': 1.}]},
+            }
+            self.engine = type('Engine', (), {
+                'actions': recorded_actions,
+                'state': {'slots': slots, hex8.FIELD: {'declaration': {'centerRasMm': [0., 0., 0.], 'halfWidthMm': 6.}}},
+                'state_id': 'state-1',
+                'metrics': lambda _s: {'targetRemovedMm3': 0., 'nonTargetRemovedMm3': 0.},
+            })()
+            self.view = {'slots': slots}
+            self.last = {'position': 0, 'view': self.view}
+
+        def step(self, _label, action, *, allowed_partial=()):
+            recorded_actions.append(action)
+            if action['operation'] == 'exchange':
+                self.engine.state['slots'][action['slot']]['instrument'] = action['instrument']
+            return {'status': 'accepted', 'events': [], 'metrics': self.engine.metrics()}
+
+        def command(self, _name, **_kwargs):
+            return {'status': 'accepted', 'events': [], 'metrics': self.engine.metrics()}
+
+        def save(self, name):
+            self.saved.append((name, self.engine.state['slots']['left']['instrument'],
+                               self.engine.state['slots']['right']['instrument']))
+
+    monkeypatch.setattr('resectionlab.surgical_operative_exposure._access', lambda _e: True)
+    monkeypatch.setattr(hex8, 'enabled', lambda _e: True)
+    monkeypatch.setattr('resectionlab.surgical_patch_centre.registered_sites',
+                        lambda _s, _l, engine=None: iter([(np.array([0., 0., 0.]), np.array([0., 0., 1.]))]))
+    live = FakeLive()
+    out = driver.finish_exposed_field(live, {'sceneId': 'scene-1'}, fixed_patch_column=True)
+    assert out['position'] == len(recorded_actions)
+    assert recorded_actions[0] == {'slot': 'left', 'operation': 'exchange', 'duration': .1, 'instrument': 'frazier_suction'}
+    assert live.engine.state['slots']['left']['instrument'] == 'frazier_suction'
+    assert live.engine.state['slots']['left']['inserted'] is False
+    assert live.saved[0] == ('cusa-approach-start', 'frazier_suction', 'cusa')

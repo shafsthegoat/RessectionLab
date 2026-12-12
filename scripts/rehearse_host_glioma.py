@@ -108,7 +108,7 @@ class _AnyReason:
 
 
 def replay_standoff(live, recorded, landmarks, *, cutter='cusa', receipt=None, settle_seconds=0.,
-                    stage_registered_site=False):
+                    stage_registered_site=False, stepping_revision=None):
     """Re-execute recorded public actions on a bound intact case under the sandbox set, to the cutter's stand-off.
 
     The recorded model declarations are replaced by the sandbox opening part, declared where the first of them was
@@ -121,6 +121,8 @@ def replay_standoff(live, recorded, landmarks, *, cutter='cusa', receipt=None, s
     """
     from integrated_rehearsal import setup_blockers
     opening, _ = sandbox_declarations()
+    if stepping_revision is not None:
+        opening[0]['steppingRevision'] = stepping_revision
     opened = patch_at = None
     notes, differences, blockers = [], [], {}
     holder = None
@@ -311,6 +313,15 @@ def finish_exposed_field(live, landmarks, *, fixed_patch_column=False):
     first = next(sites, None)
     if first is None:
         raise ValueError('STANDOFF_SURFACE_UNKNOWN: no supported posed pia inside the dural opening')
+    if fixed_patch_column:
+        # Intradural start uses assistant suction (withdrawn) in the left hand
+        # and CUSA in the right hand, never a cranial drill left over from exposure.
+        if left.slot['instrument'] not in ('frazier_suction', 'brain_retractor'):
+            live.step('Select frazier_suction for the intradural assistant hand',
+                      {'slot': left.side, 'operation': 'exchange', 'duration': .1, 'instrument': 'frazier_suction'})
+        if right.slot['instrument'] != 'cusa':
+            live.step('Select cusa for the intradural cutting hand',
+                      {'slot': right.side, 'operation': 'exchange', 'duration': .1, 'instrument': 'cusa'})
     live.save('cusa-approach-start')
     baseline = live.engine.metrics()
     if fixed_patch_column:
@@ -870,11 +881,14 @@ def prepared_start_command(args, output, landmarks):
 
 
 def replay_command(args, output, landmarks):
+    from hashlib import sha256
     from time import perf_counter
     from engine_segment_bench import load_package
     from resectionlab.desktop_bridge import BridgeSession
     from rehearse_glioma_walkthrough import DesktopEpisode, dump
+    from integrated_rehearsal import CONFIGURATION
     output.mkdir(parents=True, exist_ok=False)
+    configuration_bytes = CONFIGURATION.read_bytes()
     with TemporaryDirectory() as scratch, closing(BridgeSession(Path(scratch))) as bridge:
         DesktopEpisode(bridge, args.source.absolute(), output, landmarks, False)
     live = DirectEpisode(output / 'editable-start.ressectionlab', output, landmarks)
@@ -887,14 +901,17 @@ def replay_command(args, output, landmarks):
     begin = perf_counter()
     try:
         summary = replay_standoff(live, recorded, landmarks, cutter=args.cutter, receipt=receipt,
-                                  settle_seconds=args.settle_seconds, stage_registered_site=args.registered_site)
+                                  settle_seconds=args.settle_seconds, stage_registered_site=args.registered_site,
+                                  stepping_revision=args.stepping_revision)
         if args.registered_site:
             summary['registeredStandOff'] = finish_exposed_field(live, landmarks)
     except Exception:
         live.save('last-accepted')
         raise
     summary.update(wallSeconds=perf_counter() - begin, recorded=str(args.recorded), position=len(live.engine.actions),
-                   stateId=live.engine.state_id)
+                   stateId=live.engine.state_id, sceneId=live.scene.identity, caseHash=live.case_hash,
+                   configurationDigest='sha256:' + sha256(configuration_bytes).hexdigest(),
+                   effectiveDeclarations=effective_declarations(live.engine))
     live.save(args.cutter + '-standoff')
     dump(output / 'replay-summary.json', summary)
     print(json.dumps({k: summary[k] for k in ('patchDeclared', 'notes', 'stoppedBeforeRecordedIndex', 'position',
@@ -927,6 +944,8 @@ def main():
                        help='Declare and stage on the registered lesion-facing cortical site')
     again.add_argument('--settle-seconds', type=float, default=0.,
                        help='At the first tools-out state after the opening, wait up to this long for the lattice to rest')
+    again.add_argument('--stepping-revision', type=int, choices=(2, 3),
+                       help='Override the sandbox stepping revision at declaration (same clock rate)')
     for name, intent in (
         ('stand-off', 'Stage inactive CUSA above the registered cortex from an open-dura checkpoint'),
         ('probe-patch', 'Record a stock dissector loading the patch from a separate copy of the stand-off'),

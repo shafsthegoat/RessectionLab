@@ -40,6 +40,7 @@ def _opened(engine):
 def test_configuration_is_the_one_file_and_the_opening_part_follows_the_position():
     configuration = ir.sandbox_configuration()
     assert configuration['removalField']['materialBoundary'] == 'pia-clipped-v1'
+    assert configuration['tissueMechanics']['shiftMembershipRevision'] == 1
     assert configuration['order'][-1] == 'fluidLaw4'
     opening = ir.opening_declarations(configuration)
     assert [sorted(set(a) - {'slot', 'operation'}) for a in opening] == [
@@ -127,6 +128,7 @@ def test_embedded_vessels_not_applicable_reports_the_distance_and_membranes_foll
         'tissueMechanics', 'cusaPassiveContactRevision', 'membranes']
     assert notes == [{'item': 'embeddedVessels', 'status': 'not-applicable', 'reason': 'the case declares no uncut vessel lumen',
                       'nearestLumenMm': None, 'reachMm': 12}]
+    assert actions[0]['tissueMechanics']['shiftMembershipRevision'] == 1
     assert actions[0]['tissueMechanics']['centerRasMm'] == centre == actions[2]['membranes']['arachnoid']['centerRasMm']
     # A lumen whose nearest point is 20.6 mm away: outside the 12 mm reach, so not applicable with its distance; one through the patch is taken.
     far = np.array(centre) + [[20., -5., 0.], [20., 5., 0.]]
@@ -194,6 +196,7 @@ def test_replay_replaces_recorded_declarations_declares_the_patch_by_rule_and_st
     # With a settle budget the operator waits (recorded 1 s inspections) for the lattice to rest.
     ready['at'] = 7
     live = Live()
-    summary = driver.replay_standoff(live, recorded, {}, settle_seconds=5.)
+    summary = driver.replay_standoff(live, recorded, {}, settle_seconds=5., stepping_revision=3)
+    assert live.engine.actions[1]['steppingRevision'] == 3
     assert [a['operation'] for a in live.engine.actions[4:8]] == ['withdraw', 'inspect', 'inspect', 'configure']
     assert summary['waits'] == [{'afterRecordedIndex': 3, 'seconds': 2., 'blockers': []}]
