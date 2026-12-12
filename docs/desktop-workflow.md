@@ -277,7 +277,34 @@ all 275 recorded CTRL_1277 state ids match a source replay.
   registered pia inside the dural field). The landmark and source-column rules remain.
 - `scripts/rehearse_host_glioma.py` adds `stand-off`, `probe-patch` and `replay --registered-site`.
 
-Where each case stands:
+**Prepared exposure.** `scripts/plan_opening_by_rule.py HOST OUT --prepared-exposure` starts the research scene
+with scalp and dura reflected on two retaining stays and the calvarial flap parked on its three-point rest.
+The engine checks the attachments, kerf occupancy, body and fixture clearances, and both parked hands. The
+rule records a refused candidate before trying the next. This route needs no burr port or guarded cutter course.
+Use `--candidate-rule OPENING-RULE.json` to keep a previously selected corridor on the same host and retry
+smaller opening radii along that axis if needed. The rule tests supported dural folds with different hinge
+orientations and bend lengths within each opening candidate.
+
+The scene identity includes `surgical_properties.preparedExposureV1` in mode `supported-bodies` with
+`assumed-research` provenance, the declared dural footprint and `openingActions: 0`. It starts at
+`integrated_rehearsal.stage = prepared_exposure_assumed`. The kerf volume is reported as preparation, separately
+from simulated removal and injury. In Rehearse, the exposure panel shows **Prepared exposure · assumed before
+rehearsal · 0 opening actions**, the footprint, provenance and UNKNOWN layers.
+
+Build source surfaces for that opening's working grid and bind the registered pia using its `landmarks.json`.
+When fitted vessel centrelines qualify, `scripts/prepare_host_vessel_lumens.py` binds that source estimate before
+pia binding. The shared declaration rule records whether any bound lumen can participate at the selected patch.
+Then run `scripts/rehearse_host_glioma.py prepared-start SOURCE --landmarks LANDMARKS.json --output OUT
+--declare-models sandbox`. It declares the patch on registered pia within the actual dural footprint while the
+prepared opening is at rest. The normal positioning action then loads the patch, and fluid law 4 follows the
+positioning. The route previews lumen admission against the declared Hex8 box and records any paths refused by
+that check. It previews CUSA alignment above the folded scalp, tests stand-off heights in the declared patch
+column and reports clearance refusals there. The saved tool may stand above the local patch when a lower pose
+is refused. The route saves `cusa-standoff.ressectionlab` before application.
+The `prepared-start.json` receipt includes the configuration digest and the declarations read back from engine state.
+The approach planners continue to apply their evidence requirements.
+
+Simulated opening results:
 
 | Case | Lesion evidence | Stage reached | Not done |
 | --- | --- | --- | --- |

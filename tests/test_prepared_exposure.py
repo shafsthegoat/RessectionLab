@@ -232,3 +232,23 @@ def test_plan_opening_by_rule_prepared_candidate_mode(host_study, monkeypatch):
     assert landmarks['preparedExposure']['openingActions'] == 0
     assert landmarks['preparedExposure']['plannedOpening']['duralMarginMm'] == 7.0
     assert not scene.properties[oe.PROPERTY]['bodies']['bone']['portCells']
+
+
+def test_prepared_vessel_declaration_keeps_only_paths_admitted_by_the_patch():
+    from types import SimpleNamespace
+    from rehearse_host_glioma import prepared_vessel_declaration
+
+    def command(name, *, action):
+        assert name == 'preview'
+        if 'edge' in action['embeddedVessels']['paths']:
+            return {'status': 'rejected', 'reason': 'EMBEDDED_VESSELS_PATH_OUTSIDE_PATCH'}
+        return {'status': 'accepted', 'reason': None}
+
+    action = {'slot': 'left', 'operation': 'configure', 'embeddedVessels': {
+        'revision': 1, 'paths': ['edge', 'inside'], 'marginMm': 6.}}
+    notes = []
+    selected = prepared_vessel_declaration(SimpleNamespace(command=command), action, notes)
+    assert selected == {**action, 'embeddedVessels': {**action['embeddedVessels'], 'paths': ['inside']}}
+    assert action['embeddedVessels']['paths'] == ['edge', 'inside']
+    assert notes == [{'item': 'embeddedVessels', 'status': 'admitted-subset', 'admittedPaths': ['inside'],
+                      'refusedPaths': [{'path': 'edge', 'reason': 'EMBEDDED_VESSELS_PATH_OUTSIDE_PATCH'}]}]

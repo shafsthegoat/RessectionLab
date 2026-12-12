@@ -260,9 +260,10 @@ def stand_off_refusal(preview, baseline):
     return None
 
 
-def finish_exposed_field(live, landmarks):
+def finish_exposed_field(live, landmarks, *, fixed_patch_column=False):
     """Declare the patch on registered pia and stage CUSA outside that same surface."""
     from itertools import chain
+    import numpy as np
 
     from glioma_walkthrough_actions import DOWN, pose
     from host_rehearsal_actions import hands
@@ -293,18 +294,45 @@ def finish_exposed_field(live, landmarks):
     centre, source = patch_centre(live.scene, landmarks)
     if centre is None:
         raise ValueError('PATCH_CENTRE_UNKNOWN: no supported registered pia inside the dural opening')
-    sites = iter(registered_sites(live.scene, landmarks, engine=live.engine))
+    sites = registered_sites(live.scene, landmarks, engine=live.engine)
+    if fixed_patch_column:
+        # A prepared start keeps the declared approach column when testing clearance.
+        inverse = live.scene.inverse
+        column = (inverse[:2, :3] @ centre + inverse[:2, 3]).round().astype(int)
+        sites = (site for site in sites if np.array_equal(
+            (inverse[:2, :3] @ site[0] + inverse[:2, 3]).round().astype(int), column))
+    sites = iter(sites)
     first = next(sites, None)
     if first is None:
         raise ValueError('STANDOFF_SURFACE_UNKNOWN: no supported posed pia inside the dural opening')
     live.save('cusa-approach-start')
     baseline = live.engine.metrics()
-    start = len(live.rows)
-    right.prepare('cusa', table.frame.point(first[0]))
-    for row in live.rows[start:]:
-        reason = stand_off_refusal(row, baseline)
-        if reason is not None:
-            raise ValueError(f'CUSA_STANDOFF_PREPARATION_REFUSED: {reason}')
+    if fixed_patch_column:
+        # Sweep laterally above the working grid, then descend in the same
+        # column. A folded scalp can extend above the ordinary staging plane.
+        slot = right.slot
+        parked = slot['position']
+        upper_corner = live.scene.points([live.scene.labels.size - 1])[0]
+        height = max(parked[2], table.frame.point(upper_corner)[2]) + 3.
+        reference = table.frame.point(first[0])
+        moves = [
+            ('Mount CUSA at the parked hand', 'place', pose(parked, slot['quaternion']), .1),
+            ('Lift CUSA above the working grid', 'move', pose([*parked[:2], height], slot['quaternion']), .8),
+            ('Align CUSA over the declared patch column', 'move', pose([*reference[:2], height], DOWN), .7),
+        ]
+        for label, operation, target, duration in moves:
+            action = {'slot': right.side, 'operation': operation, 'duration': duration, 'pose': target}
+            reason = stand_off_refusal(table.command('preview', action=action), baseline)
+            if reason is not None:
+                raise ValueError(f'CUSA_STANDOFF_PREPARATION_REFUSED: {label}: {reason}')
+            table.step(label, action)
+    else:
+        start = len(live.rows)
+        right.prepare('cusa', table.frame.point(first[0]))
+        for row in live.rows[start:]:
+            reason = stand_off_refusal(row, baseline)
+            if reason is not None:
+                raise ValueError(f'CUSA_STANDOFF_PREPARATION_REFUSED: {reason}')
     working_radius = max(part['radiusMm'] for part in right.slot['contactGeometry'] if part['part'] == 'working')
     patch = live.engine.state[hex8.FIELD]['declaration']
     if patch['centerRasMm'] != centre:
@@ -315,10 +343,14 @@ def finish_exposed_field(live, landmarks):
         reference = table.frame.point(site)
         if max(abs(value - center) for value, center in zip(reference, fixed_centre)) >= patch['halfWidthMm']:
             continue
-        for multiple in (2., 3., 4., 6.):
+        heights = (2., 3., 4., 5., 6., 8., 10., 12., 16., 24., 32.) if fixed_patch_column else (2., 3., 4., 6.)
+        for multiple in heights:
             clearance = multiple * working_radius
             point = [reference[0], reference[1], reference[2] + clearance]
-            if max(abs(value - center) for value, center in zip(point, fixed_centre)) >= patch['halfWidthMm']:
+            if point[2] >= right.slot['position'][2]:
+                continue
+            if (not fixed_patch_column
+                    and max(abs(value - center) for value, center in zip(point, fixed_centre)) >= patch['halfWidthMm']):
                 continue
             exterior = [reference[0], reference[1], right.slot['position'][2]]
             candidate = {'slot': right.side, 'operation': 'move', 'duration': .8,
@@ -329,6 +361,7 @@ def finish_exposed_field(live, landmarks):
                 table.step('Stage inactive CUSA above the registered cortical work site', candidate)
                 return {'patchCentreRasMm': patch['centerRasMm'], 'patchCentreSource': source, 'notes': notes,
                         'posedPiaRasMm': site.tolist(), 'refusedCandidates': refusals,
+                        **({'standOffAbovePosedPiaMm': clearance} if fixed_patch_column else {}),
                         'cusaStandoffRasMm': table.frame.ras_point(point), 'position': len(live.engine.actions),
                         'stateId': live.engine.state_id}
             refusals[reason] = refusals.get(reason, 0) + 1
@@ -627,6 +660,154 @@ class DirectEpisode:
             pass
 
 
+def effective_declarations(engine):
+    """Read the effective model declarations from their state owners."""
+    from resectionlab import surgical_cusa_inactive_contact as passive, surgical_embedded_vessels as vessels
+    from resectionlab import surgical_fluid_hydrostatic as fluid, surgical_membranes as membranes
+    from resectionlab import surgical_removal_field as removal, surgical_tissue_mechanics_v4 as hex8
+    from resectionlab import surgical_world_clock as world
+
+    state = engine.state
+    clock = state[world.FIELD]
+    return {
+        'patientPosition': copy.deepcopy(state['patientPosition']),
+        'stepping': {'steppingRevision': clock['revision'], 'worldClockHz': clock['rateHz']},
+        'removalField': copy.deepcopy(removal.state(engine)['declaration']),
+        'fluidLawRevision': fluid.descriptor(engine)['revision'],
+        'tissueMechanics': copy.deepcopy(state[hex8.FIELD]['declaration']),
+        'cusaPassiveContactRevision': state[passive.FIELD],
+        'embeddedVessels': copy.deepcopy(state[vessels.FIELD]['declaration']) if vessels.FIELD in state else None,
+        'membranes': copy.deepcopy(state[membranes.FIELD]['declaration']),
+    }
+
+
+def prepared_vessel_declaration(live, action, notes):
+    """Check selected lumen paths against the declared Hex8 element box."""
+    preview = live.command('preview', action=action)
+    if preview['status'] == 'accepted':
+        return action
+    coverage_refusals = {'EMBEDDED_VESSELS_PATH_OUTSIDE_PATCH', 'EMBEDDED_VESSELS_PATH_TOO_SHORT_IN_PATCH'}
+    if preview.get('reason') not in coverage_refusals:
+        raise ValueError('Declare the model: embeddedVessels: ' + str(preview.get('reason')))
+    declaration = action['embeddedVessels']
+    admitted, refused = [], []
+    for path in declaration['paths']:
+        trial = {**action, 'embeddedVessels': {**declaration, 'paths': [path]}}
+        outcome = live.command('preview', action=trial)
+        if outcome['status'] == 'accepted':
+            admitted.append(path)
+        elif outcome.get('reason') in coverage_refusals:
+            refused.append({'path': path, 'reason': outcome['reason']})
+        else:
+            raise ValueError(f'Declare the model: embeddedVessels {path}: {outcome.get("reason")}')
+    notes.append({'item': 'embeddedVessels', 'status': 'admitted-subset' if admitted else 'not-applicable',
+                  'admittedPaths': admitted, 'refusedPaths': refused})
+    return {**action, 'embeddedVessels': {**declaration, 'paths': admitted}} if admitted else None
+
+
+def prepared_start_command(args, output, landmarks):
+    from hashlib import sha256
+    from shutil import copyfile
+    from time import perf_counter
+    import numpy as np
+    from resectionlab.desktop_bridge import BridgeSession
+    from resectionlab.surgical_environment import load_environment
+    from resectionlab.surgical_operative_exposure import PREPARED_PROPERTY, prepared_declaration, expand_runs
+    from resectionlab.surgical_pial_boundary import PROPERTY as PIAL_BOUNDARY
+    from resectionlab.surgical_source_surfaces import ASSET_NAME
+    from rehearse_glioma_walkthrough import DesktopEpisode, dump
+    from host_rehearsal_actions import site_up_position
+    from integrated_rehearsal import CONFIGURATION, opening_declarations, patch_centre, patch_declarations, setup_blockers
+
+    if args.declare_models != 'sandbox':
+        raise ValueError('PREPARED_START_REQUIRES_SANDBOX_CONFIGURATION')
+    source_scene = load_environment(args.source)
+    if PREPARED_PROPERTY not in source_scene.properties:
+        raise ValueError('PREPARED_START_REQUIRES_PREPARED_EXPOSURE')
+    if PIAL_BOUNDARY not in source_scene.properties:
+        raise ValueError('PREPARED_START_REQUIRES_REGISTERED_PIA')
+    prepared = prepared_declaration(source_scene)
+    del source_scene
+    configuration_bytes = CONFIGURATION.read_bytes()
+    configuration = json.loads(configuration_bytes)
+    if configuration.get('schema') != 'resectionlab.integrated-configuration.v1':
+        raise ValueError('INTEGRATED_CONFIGURATION_SCHEMA')
+    landmarks = {**landmarks, 'patchSiteRule': 'registered-pia-v1'}
+    output.mkdir(parents=True, exist_ok=False)
+    companion = args.source.with_name(ASSET_NAME)
+    if companion.is_file():
+        copyfile(companion, output / ASSET_NAME)
+    with TemporaryDirectory() as scratch, closing(BridgeSession(Path(scratch))) as bridge:
+        DesktopEpisode(bridge, args.source.absolute(), output, landmarks, False)
+    live = DirectEpisode(output / 'editable-start.ressectionlab', output, landmarks)
+    if live.scene.identity != landmarks['sceneId'] or live.case_hash != landmarks['caseHash']:
+        raise ValueError('Source geometry and landmarks differ')
+    if live.engine.actions:
+        raise ValueError('PREPARED_START_REQUIRES_POSITION_ZERO')
+    begin = perf_counter()
+    live.phase = 'approach'
+    try:
+        stepping, removal_field, fluid = opening_declarations(configuration)
+        for item in (stepping, removal_field):
+            names = sorted(k for k in item if k not in ('slot', 'operation'))
+            live.step('Declare the model: ' + ', '.join(names), item)
+        # The assumed opening is already at rest. Positioning advances the
+        # world, so configure the patch before the first gravitational load.
+        blockers = setup_blockers(live.engine, landmarks)
+        if blockers:
+            raise ValueError('NOT_A_DECLARATION_STATE: ' + ', '.join(blockers))
+        centre, source = patch_centre(live.engine, landmarks)
+        if centre is None:
+            raise ValueError('PATCH_CENTRE_UNKNOWN: no supported registered pia inside the dural opening')
+        centre_ijk = np.rint(live.scene.inverse[:3, :3] @ np.asarray(centre)
+                             + live.scene.inverse[:3, 3]).astype(int)
+        col_idx = int(centre_ijk[0]) * int(live.scene.shape[1]) + int(centre_ijk[1])
+        dural_cols = set(expand_runs(
+            prepared['duralOpening']['columnRuns'],
+            max_index=live.scene.shape[0] * live.scene.shape[1],
+            label='duralOpening.column',
+        ))
+        if col_idx not in dural_cols:
+            raise ValueError(f'PATCH_CENTRE_OUTSIDE_DURAL_FOOTPRINT: column {col_idx}')
+        patch_actions, notes = patch_declarations(live.engine, centre, configuration)
+        notes.insert(0, {'item': 'patchCentre', 'centerRasMm': centre, 'source': source})
+        declaration_state = {'position': len(live.engine.actions), 'stateId': live.engine.state_id}
+        for item in patch_actions:
+            if 'embeddedVessels' in item:
+                item = prepared_vessel_declaration(live, item, notes)
+                if item is None:
+                    continue
+            names = sorted(k for k in item if k not in ('slot', 'operation'))
+            live.step('Declare the model: ' + ', '.join(names), item)
+        live.step('Position the head with the selected craniotomy uppermost',
+                  {'slot': 'right', 'operation': 'position', 'duration': .1,
+                   'position': site_up_position(prepared['plannedOpening']['outwardRasUnit'])})
+        live.step('Declare the model: fluidLawRevision', fluid)
+        stand_off = finish_exposed_field(live, landmarks, fixed_patch_column=True)
+    except Exception:
+        live.save('last-accepted')
+        raise
+    live.save('cusa-standoff')
+    dump(output / 'registered-site.json', stand_off)
+    summary = {
+        'schema': 'resectionlab.prepared-start.v1',
+        'source': str(args.source),
+        'caseHash': live.case_hash,
+        'sceneId': live.scene.identity,
+        'position': len(live.engine.actions),
+        'stateId': live.engine.state_id,
+        'wallSeconds': perf_counter() - begin,
+        'configurationDigest': 'sha256:' + sha256(configuration_bytes).hexdigest(),
+        'declarationState': declaration_state,
+        'notes': notes,
+        'standOff': stand_off,
+        'effectiveDeclarations': effective_declarations(live.engine),
+    }
+    dump(output / 'prepared-start.json', summary)
+    print(json.dumps({k: summary[k] for k in ('sceneId', 'position', 'stateId', 'wallSeconds')},
+                     default=str), flush=True)
+
+
 def replay_command(args, output, landmarks):
     from time import perf_counter
     from engine_segment_bench import load_package
@@ -693,6 +874,12 @@ def main():
         command.add_argument('source', type=Path)
         command.add_argument('--landmarks', type=Path, required=True)
         command.add_argument('--output', type=Path, required=True)
+    prep = commands.add_parser('prepared-start',
+                               help='Record positioning and sandbox declarations on a prepared-exposure source and stage CUSA stand-off')
+    prep.add_argument('source', type=Path)
+    prep.add_argument('--landmarks', type=Path, required=True)
+    prep.add_argument('--output', type=Path, required=True)
+    prep.add_argument('--declare-models', choices=('sandbox',), default='sandbox')
     run.add_argument('--cache', type=Path, help='Persistent verified-cache directory under testcases/outputs for resumed runs')
     run.add_argument('--allow-cold-replay', action='store_true',
                      help='Replay the checkpoint when the cache has no entry for it (default with --cache: refuse with CACHE_MISS)')
@@ -717,6 +904,9 @@ def main():
     output = _output(args.output)
     from host_rehearsal_frame import TableEpisode
     landmarks = json.loads(args.landmarks.read_text())
+    if args.command == 'prepared-start':
+        prepared_start_command(args, output, landmarks)
+        return
     if args.command == 'replay':
         if args.registered_site:
             if args.cutter != 'cusa':
