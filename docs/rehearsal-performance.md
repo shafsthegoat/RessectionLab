@@ -4105,6 +4105,151 @@ response 112.8 ms p50 and 229.4 ms p95. These loaded-machine captures used the p
 label-net wall is covered separately by the Site B mesh fixtures. The full field ages, memory, unmatched inputs,
 long tasks and capture paths are in the the hand-backs archived on the owner's drive (`qc/surgical-sandbox-20261210/round-3-20261212/lead.tar`).
 
+###### Input-to-fence budget and per-hand outcomes (A5, December 12)
+
+Isolated exports used the A4 base `c6d3ef3e` and the A5 changes. The standard
+sessions requested 60 seconds with recording off. Each capture used the shared
+job lock. The raw per-input timestamps, sequence, consuming tick, pacing debt,
+effect tick, submitted frame serial and classifications are in
+`qc/patient-to-surgery-20261212/a5/` on the owner's drive. The summary prints
+the p50/p95 budget and its sample counts by operation.
+
+| Anatomy and viewport | Arm | Response p50/p95, ms | Matched / timed inputs | Fenced FPS | Load average start → end (1/5/15 min) |
+| --- | --- | ---: | ---: | ---: | --- |
+| CTRL_1277, 1440 × 900 | Before | 112.3/198.1 | 86/181 | 32.75 | 3.12/3.33/3.58 → 3.74/3.46/3.61 |
+| CTRL_1277, 1440 × 900 | After | 105.0/282.7 | 89/181 | 33.94 | 4.79/3.95/3.68 → 3.75/3.82/3.65 |
+| CTRL_1277, 1050 × 720 | Before | 99.0/198.2 | 88/181 | 36.18 | 3.60/3.64/3.64 → 2.79/3.41/3.56 |
+| CTRL_1277, 1050 × 720 | After | 95.4/197.9 | 88/181 | 38.12 | 3.05/2.88/3.26 → 2.50/2.74/3.18 |
+| CTRL_1686, 1050 × 720 | After | 102.0/176.5 | 84/180 | 33.13 | 2.32/2.82/3.29 → 2.31/2.75/3.23 |
+
+The wide CTRL_1277 and CTRL_1686 after runs passed all required gesture
+observations. The compact CTRL_1277 after run missed the final deactivation
+fence. The standard microscope exchange confirmed the new hand card after
+a trusted keyboard selection, with zero corresponding physical frames
+matched in the microscope. CTRL_1277's after runs counted 2 and 0 stale
+frames and 235 and 213 unsettled frames. CTRL_1686 counted 0 stale and 311
+unsettled frames. These sessions leave the 100 ms p95 and full-accounting
+gates open.
+
+| Anatomy and viewport, after | Applied | Superseded | Cancelled | Refused | No effect by law | Unexplained |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| CTRL_1277, 1440 × 900 | 89 | 0 | 58 | 2 | 23 | 9 |
+| CTRL_1277, 1050 × 720 | 88 | 1 | 58 | 2 | 27 | 5 |
+| CTRL_1686, 1050 × 720 | 84 | 2 | 57 | 2 | 30 | 5 |
+
+The remaining wide CTRL_1277 sequences are right applies 44, 72, 142, 146
+and 180, moves 539 and 672, exchange 447 and placement 735. The compact
+sequences are right applies 47 and 114, exchange 446, placement 744 and
+deactivation 1141. The CTRL_1686 sequences are right moves 141, 247 and 345,
+exchange 485 and placement 772. The unexplained apply rows have no retained
+liquid change, and their material outcome remains unresolved. The other
+rows have explicit engine changes whose physical frame could not be joined.
+
+The first intent for CTRL_1277 moves took about 0.3 ms median at either size.
+Later goals sharing that same trusted input explain much of the delay to
+the matching intent. POSE publication precedes FIELD preparation and the
+viewer applies POSE directly to the tool meshes. Admission takes roughly
+0.1 ms with zero interpolation delay. Matched move ticks were typically
+already behind the pacing clock, with median debts of 138 and 141 ticks
+afterward. Moving the idle wake time could not advance those commands.
+The fixed tick schedule and left-to-right control order continued to apply.
+
+Polling the submitted GPU fence between refreshes reduced the measured
+move-to-fence hop from 42.8/49.8 to 38.1/44.8 ms at 1440 × 900 and from
+36.0/43.0 to 32.1/36.1 ms at 1050 × 720. This is an earlier observation of
+the same frame's completion plus an earlier opportunity to submit a successor.
+The first confirmed removal for a goal also prompts an immediate wall
+sample. On the compact size the effect-to-FIELD hop went from 9.6/449.3 ms
+on two baseline matches to 6.9/11.7 ms on five matches. After that publication,
+the compact FIELD-apply-to-frame-start hop was 78.9/190.8 ms. It includes
+geometry installation and frame admission. The wide p95 response spent
+186.1 ms in the activating tick, 38.6 ms waiting for frame start and 40.0 ms
+from submission to fence. The compact p95 response spent 83.2 ms in its
+move tick, 34.0 ms waiting for frame start and 35.6 ms from submission to
+fence. Those are the individual p95-ranked responses. Hop quantiles below
+are computed independently. Signed sub-millisecond IPC intervals are within
+cross-process clock alignment error. A dash indicates a hop without samples.
+The baseline readiness interval for apply starts at FIELD receipt. The after
+interval starts at FIELD application, which is timed separately.
+
+A compact control run on the same A5 meter selected both reference paths.
+It matched 90/181 inputs at 107.5/187.3 ms, with load average
+4.33/3.70/3.50 → 3.97/3.68/3.50. Comparing that run to the compact after
+run, effect-to-FIELD publication for first removal was 420.2/946.6 →
+6.9/11.7 ms and response for first removal was 697.9/1262.8 →
+238.8/345.4 ms (seven and five matches). Submission-to-fence for move was
+34.2/42.0 → 32.1/36.1 ms. The overall p95 went from 187.3 to 197.9 ms.
+
+**1440 × 900, p50/p95 ms before → after**
+
+| Hop | Move / steer | Activate | Deactivate | Apply · first removal | Withdraw | Exchange |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Input → first intent | 0.3/3.3 → 0.3/2.9 | 0.1/0.2 → 0.1/0.3 | 0.2/0.7 → 0.2/0.8 | — → 0.2/6.1 | 0.1/0.2 → 0.1/0.1 | — → — |
+| First intent → matching intent | 0.0/52.6 → 0.0/56.6 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → 16.8/138.9 | 0.0/0.0 → 0.0/0.0 | — → — |
+| Input → matching intent | 11.5/53.6 → 2.9/56.9 | 0.1/0.2 → 0.1/0.3 | 0.2/0.7 → 0.2/0.8 | — → 17.2/139.1 | 0.1/0.2 → 0.1/0.1 | — → — |
+| Matching intent → send | 0.0/0.1 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.1 → 0.0/0.0 | — → 0.0/0.1 | 0.0/0.0 → 0.0/0.1 | — → — |
+| Send → mailbox | 0.7/3.0 → 0.7/2.7 | 0.7/1.4 → 0.8/0.9 | 0.9/31.6 → 1.5/11.0 | — → 0.6/1.6 | 0.3/0.4 → 0.4/0.5 | — → — |
+| Mailbox → consuming tick | 8.2/16.5 → 8.8/17.5 | 9.7/11.5 → 13.0/13.6 | 26.5/82.1 → 8.6/53.1 | — → 11.6/108.6 | 4.7/7.8 → 6.6/13.3 | — → — |
+| Consuming tick | 25.5/75.0 → 25.8/95.7 | 76.7/192.6 → 60.7/186.1 | 37.5/99.2 → 38.3/104.8 | — → 62.2/91.0 | 27.8/35.4 → 33.5/36.5 | — → — |
+| Consuming tick end → effect | 0.0/15.2 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/18.4 | — → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
+| Effect → POSE publication | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/2.2 → 0.0/1.4 | — → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
+| Effect → FIELD publication | — → — | — → — | — → — | — → 4.1/12.6 | — → — | — → — |
+| Publication → main | 0.1/0.3 → -0.0/0.3 | 0.0/0.1 → -0.1/0.1 | 0.1/0.8 → -0.1/0.8 | — → -0.0/0.2 | 0.1/0.3 → 0.0/0.3 | — → — |
+| Main → renderer | 0.1/5.5 → 0.1/4.5 | 0.0/0.5 → 0.7/2.8 | 0.1/0.2 → 0.2/4.2 | — → 0.1/2.5 | 0.1/0.1 → 0.2/1.2 | — → — |
+| Renderer FIELD receipt → apply | — → — | — → — | — → — | — → 1.0/5.2 | — → — | — → — |
+| Drawn POSE receipt → admission | 0.1/0.2 → 0.1/0.2 | 0.1/0.1 → 0.1/0.1 | 0.1/0.6 → 0.1/0.7 | — → 0.1/0.1 | 0.0/0.1 → 0.0/0.2 | — → — |
+| Interpolation hold | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
+| FIELD applied or POSE admitted → frame start | 8.2/35.6 → 10.5/39.6 | 23.7/34.2 → 38.6/41.9 | 11.2/14.0 → 10.4/14.6 | — → 83.6/196.8 | 10.6/26.2 → 7.3/20.4 | — → — |
+| Frame start → submission | 2.3/2.6 → 2.5/2.9 | 2.3/2.3 → 2.5/2.9 | 2.1/2.5 → 2.4/2.7 | — → 2.9/3.0 | 2.2/10.4 → 2.0/2.6 | — → — |
+| Submission → completed fence | 42.8/49.8 → 38.1/44.8 | 39.5/41.5 → 39.0/40.0 | 23.9/44.4 → 22.3/42.7 | — → 14.1/22.7 | 17.3/46.6 → 14.6/36.8 | — → — |
+| Response | 112.3/193.9 → 104.2/211.6 | 167.3/260.2 → 161.1/282.7 | 111.3/252.3 → 107.4/207.3 | — → 230.4/325.8 | 82.3/108.5 → 76.1/100.8 | — → — |
+| Samples | 78 → 78 | 3 → 3 | 3 → 4 | 0 → 8 | 2 → 2 | 0 → 0 |
+
+**1050 × 720, p50/p95 ms before → after**
+
+| Hop | Move / steer | Activate | Deactivate | Apply · first removal | Withdraw | Exchange |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Input → first intent | 0.3/3.3 → 0.3/3.6 | 0.2/0.2 → 0.2/0.2 | 0.2/0.6 → 0.2/0.6 | 0.3/0.3 → 0.4/0.9 | 0.1/0.2 → 0.1/0.2 | — → — |
+| First intent → matching intent | 0.0/48.8 → 0.0/40.4 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 288.0/621.2 → 0.0/158.9 | 0.0/0.0 → 0.0/0.0 | — → — |
+| Input → matching intent | 1.3/49.1 → 3.8/42.8 | 0.2/0.2 → 0.2/0.2 | 0.2/0.6 → 0.2/0.6 | 288.3/621.5 → 0.8/159.1 | 0.1/0.2 → 0.1/0.2 | — → — |
+| Matching intent → send | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.1 → 0.0/0.2 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.1 | — → — |
+| Send → mailbox | 0.7/2.2 → 0.8/3.5 | 1.2/2.4 → 1.0/1.0 | 0.7/10.9 → 1.3/9.2 | 0.6/0.7 → 0.6/1.0 | 0.5/0.9 → 0.5/1.4 | — → — |
+| Mailbox → consuming tick | 7.2/19.1 → 8.4/18.6 | 17.5/18.8 → 18.6/22.6 | 20.1/59.9 → 35.3/56.9 | 15.7/48.7 → 11.5/20.0 | 5.0/14.8 → 5.7/9.6 | — → — |
+| Consuming tick | 27.5/95.7 → 24.9/83.2 | 65.4/150.7 → 78.2/189.9 | 36.6/104.6 → 41.6/102.6 | 82.0/108.4 → 74.8/98.3 | 32.9/37.2 → 32.8/40.9 | — → — |
+| Consuming tick end → effect | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/22.3 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
+| Effect → POSE publication | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/1.1 → 0.1/0.5 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
+| Effect → FIELD publication | — → — | — → — | — → — | 9.6/449.3 → 6.9/11.7 | — → — | — → — |
+| Publication → main | 0.1/0.4 → -0.1/0.3 | 0.0/0.1 → -0.1/-0.0 | 0.1/0.9 → -0.1/0.6 | -0.0/0.2 → -0.1/0.4 | 0.0/0.3 → -0.1/-0.1 | — → — |
+| Main → renderer | 0.0/3.8 → 0.1/6.7 | -0.0/-0.0 → 0.1/0.3 | -0.0/0.2 → 0.3/4.8 | 6.3/7.8 → 2.4/3.7 | -0.1/0.0 → 0.1/12.8 | — → — |
+| Renderer FIELD receipt → apply | — → — | — → — | — → — | — → 1.2/5.7 | — → — | — → — |
+| Drawn POSE receipt → admission | 0.1/0.2 → 0.1/0.2 | 0.1/0.1 → 0.1/0.1 | 0.1/0.6 → 0.1/0.6 | 0.1/0.1 → 0.1/0.2 | 0.1/0.1 → 0.1/0.1 | — → — |
+| Interpolation hold | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
+| FIELD applied or POSE admitted → frame start | 8.8/29.6 → 7.2/22.0 | 9.5/26.9 → 10.3/17.9 | 8.9/13.7 → 10.2/10.7 | 170.8/172.8 → 78.9/190.8 | 12.7/18.9 → 10.9/19.6 | — → — |
+| Frame start → submission | 2.3/2.8 → 2.4/3.0 | 2.3/2.5 → 2.4/2.8 | 2.4/2.5 → 2.2/2.3 | 2.7/3.0 → 2.7/3.0 | 1.7/2.1 → 2.4/2.5 | — → — |
+| Submission → completed fence | 36.0/43.0 → 32.1/36.1 | 35.4/42.0 → 34.1/34.3 | 13.8/37.3 → 16.9/34.1 | 12.9/15.3 → 19.8/22.8 | 14.4/35.0 → 13.5/34.4 | — → — |
+| Response | 96.7/185.8 → 93.8/185.0 | 155.5/219.7 → 141.5/268.2 | 101.9/207.9 → 128.0/196.6 | 619.9/1396.6 → 238.8/345.4 | 82.5/94.5 → 91.8/95.8 | — → — |
+| Samples | 79 → 79 | 3 → 3 | 4 → 3 | 2 → 5 | 2 → 2 | 0 → 0 |
+
+The two 30-second exterior-view exchange probes
+(`RESSECTIONLAB_EPISODE_EXCHANGE_EXTERNAL=1`) used the native select's
+trusted input. Both engines accepted the new instrument. The hand cards
+still showed the prior instrument during the exterior check, and neither
+probe matched a physical exchange fence. Exchange therefore has no
+input-to-visible quantile at either size. Load average at 1440 × 900 was
+7.14/5.20/4.19 → 6.00/5.12/4.19 and at 1050 × 720 was
+5.58/5.10/4.21 → 5.19/5.06/4.23.
+
+The final late and wet runs reproduced 77 and 86 commit IDs and the same
+number of replay IDs. The late reference selection also reproduced its 77
+IDs. The archive matrix reproduced 160 legacy quantum IDs, 85 CTRL_1277
+positions, six CTRL_1686 witness positions, 54 deep-carve IDs and 11 positions
+in a non-episode revision-2 package. The 800,431-byte ordered snapshot, 36
+verified-cache parts and descriptors, and the next action after cold reopen
+matched. The first wide app trial saved the accepted endpoint, reopened it
+at the same state ID, and continued through the production controls. A
+separate replay from its opening checkpoint checked all 172 commit IDs
+captured by that live session.
+
 ###### Fixes after the independent review
 
 Live manipulation runs its controls on the episode clock. Jog and commit, and any action with a path or duration
