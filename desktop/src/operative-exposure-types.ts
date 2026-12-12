@@ -33,10 +33,49 @@ export interface OperativeExposureObject {
   clipSegments?: Array<{aMm: Point3; bMm: Point3; radiusMm: number}>;
   body: ExposureBodyName | 'field';
 }
+export interface PreparedExposureDeclaration {
+  schema: string;
+  mode: string;
+  provenance: string;
+  openingActions: number;
+  sourceHostCaseHash: string;
+  sourceHostRevision: number;
+  rule: {
+    schema: string;
+    candidateRank: number;
+    marginMm: number;
+    extentPercentile: number;
+    normalSource: 'calvarial-fit' | 'cortical-ray';
+  };
+  plannedOpening: {
+    targetRasMm: Point3;
+    entryRasMm: Point3;
+    outwardRasUnit: Point3;
+    boneRadiusMm: number;
+    duralMarginMm: number;
+  };
+  duralOpening: {
+    centerRasMm: Point3;
+    radiusMm: number;
+    columnRuns: Array<[number, number]>;
+  };
+  initial: {
+    scalpAngleRad: number;
+    duraAngleRad: number;
+    kerfCellRuns: Array<[number, number]>;
+  };
+  carvedVolumesMm3: {
+    kerfMm3: number;
+    byLabelMm3: Record<string, number>;
+  };
+  missingLayers: string[];
+  unknown: string[];
+}
 export interface OperativeExposure {
   schema: string;
   exteriorNormalRas?: Point3;
   boneRest?: {pads: Array<{aMm: Point3; bMm: Point3; radiusMm: number}>; engaged: boolean};
+  preparedExposure?: PreparedExposureDeclaration;
   bodies: Record<ExposureBodyName, OperativeExposureBody>;
   objects: OperativeExposureObject[];
   accessOpen: boolean;

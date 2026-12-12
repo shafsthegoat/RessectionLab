@@ -13,19 +13,31 @@ export function ExposureControls({exposure, draft}: {
 }) {
   const [selected, select] = useState<ExposureBodyName>('scalp');
   const body = exposure.bodies[selected];
+  const prepared = exposure.preparedExposure;
   const carried = exposure.objects.filter(item => item.status === 'carried').length;
   const retrieved = exposure.objects.filter(item => item.status === 'retrieved').length;
   const placed = exposure.objects.length - carried - retrieved;
   return <section className="exposure-controls" aria-label="Operative exposure">
     <header><h3>Operative exposure</h3>
-      <span>{exposure.complete ? 'Closure complete' : exposure.accessOpen ? 'Open surgical field' : 'Layered exposure'}</span>
+      <span>{exposure.complete
+        ? 'Closure complete'
+        : prepared
+          ? `Prepared exposure · assumed before rehearsal · ${prepared.openingActions} opening actions`
+          : exposure.accessOpen ? 'Open surgical field' : 'Layered exposure'}</span>
     </header>
+    {prepared && <p className="surgical-note">
+      Footprint: bone flap Ø {(2 * prepared.plannedOpening.boneRadiusMm).toFixed(1)} mm · dural opening Ø {(2 * prepared.duralOpening.radiusMm).toFixed(1)} mm
+      {' '}· Provenance: {prepared.provenance} ({prepared.mode}, {prepared.rule.normalSource})
+      {' '}· UNKNOWN layers: {prepared.missingLayers.length > 0 ? prepared.missingLayers.map(describe).join(', ') : 'none'}
+    </p>}
     <div className="exposure-layers" role="group" aria-label="Inspect a tissue layer">
       {bodyNames.map(name => <button key={name} aria-pressed={name === selected} onClick={() => select(name)}>
         <strong>{titles[name]}</strong><small>{describe(exposure.bodies[name].status)}</small>
       </button>)}
     </div>
-    <p>{body.cutCount} of {body.edgeCount} perimeter attachments divided
+    <p>{prepared
+      ? `Prepared open boundary (${body.cutCount} of ${body.edgeCount} seam edges initialized open)`
+      : `${body.cutCount} of ${body.edgeCount} perimeter attachments divided`}
       {body.heldBy && <> · Grasped by {body.heldBy} hand</>}
       {selected !== 'bone' && <> · Fold {Math.round(180 * body.angleRad / Math.PI)}°</>}
       {body.closedAnchors.length > 0 && <> · {body.closedAnchors.length} closure points secured</>}
