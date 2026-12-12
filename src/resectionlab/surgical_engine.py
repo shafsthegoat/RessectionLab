@@ -271,24 +271,25 @@ _CHUNK_DEPTH = 64
 # Canonical bytes of the append-only ledgers' entries from the previous live step, by ledger index
 # (_append_only_ledgers order): (entries, parts). Used only inside _ledger_digest_scope.
 _ledger_digest_bytes = {}
-_ledger_digest_active = contextvars.ContextVar('surgical_ledger_digest_active', default=False)
+_ledger_digest_active = contextvars.ContextVar('surgical_ledger_digest_active', default=None)
 
 
 @contextlib.contextmanager
-def _ledger_digest_scope():
+def _ledger_digest_scope(cache=None):
     """Reuse the canonical bytes of ledger entries already encoded by an earlier live step.
 
     Opened by ``step`` only for the bridge's sole-writer live steps. An entry of an append-only ledger
     (``_append_only_ledgers``) is never edited after it is appended, and the engine and its forks share
     the entry objects, so an entry that is the very object encoded before has the same canonical bytes.
     A ledger whose cached entries are not, by identity, a prefix of its current entries is encoded
-    whole. The bytes hashed are the bytes the full encoding gives (observations were 15 of the 22 ms of
+    whole. A caller may supply a separate cache if its sole-writer guarantee ends at a different boundary.
+    The bytes hashed are the bytes the full encoding gives (observations were 15 of the 22 ms of
     a late real-head state id). ``RESECTIONLAB_REFERENCE_PATHS=digest-ledger-cache`` encodes every entry.
     """
-    if reference_paths.use_reference('digest-ledger-cache') or _ledger_digest_active.get():
+    if reference_paths.use_reference('digest-ledger-cache') or _ledger_digest_active.get() is not None:
         yield
         return
-    token = _ledger_digest_active.set(True)
+    token = _ledger_digest_active.set(_ledger_digest_bytes if cache is None else cache)
     try:
         yield
     finally:
@@ -353,7 +354,8 @@ def replaying():
 
 def _ledger_chunk(value, slot, depth):
     """Canonical bytes of a split ledger list, reusing the bytes of its cached entry prefix."""
-    cached = _ledger_digest_bytes.get(slot)
+    cache = _ledger_digest_active.get()
+    cached = cache.get(slot)
     count = 0
     if cached is not None and len(cached[0]) <= len(value) and all(map(_flat_is, cached[0], value)):
         count = len(cached[0])
@@ -363,7 +365,7 @@ def _ledger_chunk(value, slot, depth):
         if part is None:
             return None
         parts.append(part)
-    _ledger_digest_bytes[slot] = (value[:], parts)
+    cache[slot] = (value[:], parts)
     return b'[' + b','.join(parts) + b']'
 
 
@@ -430,7 +432,7 @@ def _chunked_owned_digest(value):
             or json.dumps is not _STOCK_JSON_DUMPS or not native_backend.canonical_bytes_available()):
         return None
     ledgers = None
-    if _ledger_digest_active.get() and type(value.get('state')) is dict:
+    if _ledger_digest_active.get() is not None and type(value.get('state')) is dict:
         ledgers = {id(ledger): index for index, ledger in enumerate(_append_only_ledgers(value['state']))}
     payload = _canonical_chunk(value, 0, whole=False, ledgers=ledgers)
     if payload is None:
