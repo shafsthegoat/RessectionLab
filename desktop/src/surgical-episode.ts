@@ -304,8 +304,10 @@ export class EpisodeResponseMeter {
       const beforeFrame=lastMatching(fenced,f=>f.at<s.at);
       const outcome=seq===null?null:this.outcomes.get(seq);
       const kind=s.goal?.kind??s.command;
+      // A completed activation or deactivation is a persistent state: its first fenced frame may follow the goal's end.
+      const latched=outcome?.status==='done'&&(kind==='activate'||kind==='deactivate');
       const inWindow=(pose:AcceptedPose|undefined):pose is AcceptedPose=>!!pose&&pose.loopId===episodeId&&seq!==null&&
-        pose.inputSeq>=seq&&pose.inputSeq<(next?.seq??Infinity)&&(!outcome||pose.quantum<=outcome.revision);
+        pose.inputSeq>=seq&&pose.inputSeq<(next?.seq??Infinity)&&(!outcome||pose.quantum<=outcome.revision||latched);
       let ms:number|null=null;
       if(seq!==null&&!s.refused&&before&&outcome?.status!=='refused'){
         const add=(f:typeof fenced[number],effect:PhysicalEffect,revision:number)=>{

@@ -311,9 +311,16 @@ async function run({js, q, press, point, until, wait, send, byName, choose, hand
       if (Date.now() >= until_ && cycle>1) break;
       if (leftStart)
         await gesture(`left-${cycle}`, 'left', 5000, false, seed + 1000 + cycle, true);
-      await panel(`activate-${cycle}`, 'right', 'Activate tool', ['activate']);
-      await delay(1000);
-      await panel(`deactivate-${cycle}`, 'right', 'Deactivate tool', ['deactivate']);
+      const activation = await panel(`activate-${cycle}`, 'right', 'Activate tool', ['activate']);
+      if (activation.status === 'refused') {
+        // A refused safety transition holds movement until the ordinary Release tool control; the refusal still fails coverage.
+        const release = await panel(`recover-${cycle}`, 'right', 'Release tool', ['release']);
+        assert.equal(release.outcomeClass, 'accepted', 'Release after a refused activation failed');
+        assert.ok(await js("globalThis.__resectionlabEpisode.waitForSafety('right')"));
+      } else {
+        await delay(1000);
+        await panel(`deactivate-${cycle}`, 'right', 'Deactivate tool', ['deactivate']);
+      }
       if (cycle === 1) {
         // Place at the withdrawn exterior pose first. Return through a checked move toward the previous tip.
         const target=(await handState('right'))?.position;

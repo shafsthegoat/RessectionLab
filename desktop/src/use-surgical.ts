@@ -41,6 +41,8 @@ type LiveLoopRun = {id:string;seq:number;caseHash:string;source:ViewerVolume;gen
 // A running persistent episode (stepping revision 3, surgical-episode-run.ts): the practice state it started from, and
 // the held gestures of LiveManipulation it serves (by the gesture's abort signal).
 type EpisodeOwner = {run:EpisodeRun;source:ViewerVolume;generation:number;origin:SurgicalResponse;ended:Promise<void>;
+  // One full view awaits display admission at a time; a newer one replaces only the queued successor.
+  drawing?:SurgicalView; queued?:SurgicalView;
   endpoint?:{response:SurgicalResponse;settle:(shown:boolean)=>void};
   gestures:Map<AbortSignal,{slot:EpisodeSlot;end:(reason:string,inputAt?:number)=>void;finish:(event:EpisodeGoalEvent|null)=>void}>};
 export interface EpisodeStatus {episodeId:string;message:string|null;behind:boolean;
@@ -592,6 +594,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   }
   function showEpisodeView(owner:EpisodeOwner,view:SurgicalView){
     if(!ownsEpisode(owner))return;
+    if(owner.endpoint||owner.run.finished)return;
+    if(owner.drawing){owner.queued=view;return;}
+    owner.drawing=view;
     const next={...owner.origin,view} as SurgicalResponse;
     const episodeDisplay=view.episodeDisplay;
     document.dispatchEvent(new CustomEvent('surgical-accepted-field',{detail:{loopId:owner.run.id,quantum:episodeDisplay?.revision??0,
@@ -742,6 +747,12 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     }
     if(reported===desired.current.preview){setPreview(reported);setPreviewOutcome(desired.current.previewOutcome);if(desired.current.previewOutcome?.reason)setError(desired.current.previewOutcome.reason);return;}
     const next=desired.current.result!;acceptedResponseSource.current=displaySourceObject;setResult(next);setPreview(null);setPreviewOutcome(null);
+    const owner=episode.current;
+    if(owner&&owner.drawing===reported){
+      const queued=owner.queued;
+      owner.drawing=owner.queued=undefined;
+      if(queued)showEpisodeView(owner,queued);
+    }
     if(pendingPoseView.current===reported){
       pendingPoseView.current=null;setPath([]);
       const t=next.view.slots[current.current.slot];if(t){setRawPose({position:[...t.position],quaternion:[...t.quaternion]});setParameters({...t.parameters});}

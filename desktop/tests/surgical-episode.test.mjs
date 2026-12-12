@@ -146,6 +146,28 @@ test('the physical meter rejects removal from another hand, an older capture or 
   }
 });
 
+test('a completed activation may first be fenced after its goal ended; a refused one and a move may not',()=>{
+  const hand=(active=false,z=0)=>({instrument:'cusa',position:[0,0,z],quaternion:[0,0,0,1],active,inserted:true,visible:true,outcomeClass:null});
+  for(const [mode,expected] of [['activate-done',1],['activate-refused',0],['move-done',0]]){
+    let time=0,seq=0;
+    const sender=new EpisodeGoalSender((_,entry)=>{entry.seq=++seq;return true;},()=>time);
+    const meter=new EpisodeResponseMeter(sender,{right:hand()},'ep');
+    time=1;
+    sender.once(mode==='move-done'?{kind:'move',slot:'right',pose:{position:[0,0,1],quaternion:[0,0,0,1]}}:{kind:'activate',slot:'right'});
+    const after={right:mode==='move-done'?hand(false,1):hand(true)};
+    meter.pose({loopId:'ep',quantum:1,inputSeq:0,slots:{right:hand()},simulatedS:.025},2);
+    meter.pose({loopId:'ep',quantum:2,inputSeq:seq,slots:{right:hand()},simulatedS:.05},4);
+    meter.pose({loopId:'ep',quantum:3,inputSeq:seq,slots:after,simulatedS:.075},6);
+    // The goal ended at revision 2; the first fenced frame that shows its effect draws revision 3.
+    meter.goal({setSeq:seq,inputSeq:seq,status:mode==='activate-refused'?'refused':'done',revision:2});
+    meter.frame(1,{episodeId:'ep',poseRevision:2,fieldRevision:0,at:5,slots:{right:hand()},removal:null});meter.fence(1,6);
+    meter.frame(2,{episodeId:'ep',poseRevision:3,fieldRevision:0,at:7,slots:after,removal:null});meter.fence(2,9);
+    const summary=meter.summary();
+    assert.equal(summary.measured,expected,mode);
+    if(expected)assert.equal(summary.responseMs.p50,8,mode);
+  }
+});
+
 test('episode POSE distinguishes per-hand contact and absent outcomes from state contact',()=>{
   const track=new EpisodePoseTrack();
   let pose=track.take(poseFrame(1,1,[0,0,0],.025,{flags:16|32,outcome:2,globalFlags:8}),0);
