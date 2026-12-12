@@ -4279,6 +4279,21 @@ delivery, endpoint flush and fresh-view comparison.
 The paired captures, field swaps, stream and comparison receipts are under
 `qc/patient-to-surgery-20261212/v2/` on the data drive.
 
+The recorded-state replay checked 155 commit IDs and compared the drawn
+registered pia, patch, wall, visibility and clipping with a fresh view at
+revisions 30, 800, 1659, 1799 and 1959. The vertex and wall-motion arrays
+matched, including after the Hex8 patch recentred and the brain shift
+advanced.
+
+The dark red polygon beside the patient cut was isolated to the
+`source-cavity-wall` mesh in the 26.8-second reconstruction of FIELD
+1049. The `pia-clipped-v1` rows list two wholly removed vein cells
+(2329524 and 2329525). Their 128 empty samples form a component separate
+from the 720-sample cortical cut even with diagonal neighbours. The mesh
+draws the removal boundary of both components. Joining them would change
+the recorded removal geometry. The matched still, disabled-wall still and
+mask traversal receipt are in `v2/cavity-isolation/`.
+
 For the cut and revisit check, run the hidden episode harness with
 `--episode --stepping r3-40 --cut-revisit --record-ms 1`. It uses the
 production controls for the initial CUSA pass, withdrawal, ten simulated
