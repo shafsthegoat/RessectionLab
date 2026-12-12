@@ -30,10 +30,10 @@
       "name": "corridor 1 (calvarial-normal, superior)",
       "start": "prepared exposure, mode supported-bodies, CUSA stand-off saved by rehearse_host_glioma.py's prepared start route",
       "package": {
-        "path": "testcases/outputs/patient-to-surgery-20261212/b5/corridor-1-folds/start-final/cusa-standoff.ressectionlab",
+        "path": "testcases/outputs/patient-to-surgery-20261212/b6/corridor-1/start-final/cusa-standoff.ressectionlab",
         "sceneId": "sha256:a532b7f427998a76be9f703f145dd5d373a8f721b95b18d0d83903024f60b28e",
-        "stateId": "sha256:e18b3453e24194abd899d3b8d981724fa05e5706f71cc27c2a321a9efbda66eb",
-        "position": 11
+        "stateId": "sha256:21e48bc1c844eb30e72bf7749891fa014870f268514454d1aac2d04e935128e5",
+        "position": 12
       },
       "nominalVesselClearanceMm": 7.5
     },
@@ -41,10 +41,10 @@
       "name": "corridor 2 (lateral)",
       "start": "prepared exposure, mode supported-bodies, CUSA stand-off saved by the same route",
       "package": {
-        "path": "testcases/outputs/patient-to-surgery-20261212/b5/corridor-2/start-final/cusa-standoff.ressectionlab",
+        "path": "testcases/outputs/patient-to-surgery-20261212/b6/corridor-2/start-final/cusa-standoff.ressectionlab",
         "sceneId": "sha256:35a7a67b3d487b94c7079c8fadcacd7af830d607ecfd4a6bdf9492287f242c2a",
-        "stateId": "sha256:0a082b72f654f8572405c714b0444841a6538134d7754bff668bf3318a162206",
-        "position": 12
+        "stateId": "sha256:99b49e38f8ab34a3d0a531303b3d0b5a0f443f7d1ebdaa52213485fb6bf6e3a9",
+        "position": 13
       },
       "nominalVesselClearanceMm": 0.07
     },
@@ -55,8 +55,19 @@
   },
   "controller": {
     "description": "The v1 scripted controller unchanged in kind: a pivot fan about the arm axis through the engine's public actions, ring by ring, each line to the deepest admissible point, with the same margins and the same budget in both arms. It plans from the operator's estimate, never from the truth.",
-    "margins": {"vesselClearanceMm": 2.4, "tractBandMm": "not applicable: tract estimate UNKNOWN; no tract margin can be planned and none is claimed"},
-    "tiltRingsDeg": [0.0, 7.0, 14.0, 21.0, 28.0, 35.0, 42.0]
+    "margins": {
+      "vesselClearanceMm": 2.4,
+      "tractBandMm": "not applicable: tract estimate UNKNOWN; no tract margin can be planned and none is claimed"
+    },
+    "tiltRingsDeg": [
+      0.0,
+      7.0,
+      14.0,
+      21.0,
+      28.0,
+      35.0,
+      42.0
+    ]
   },
   "stopRules": [
     "plan-complete; no-admissible-line; action, simulated-time and removal budgets",
@@ -64,10 +75,27 @@
     "access: the shaft meets the exposure bodies or the other hand",
     "engine-refusal: any other refusal ends the arm and is reported with its code"
   ],
-  "budgets": {"maxActions": 200, "maxSimulatedSeconds": 600.0, "removalCapMm3": 3000.0},
+  "budgets": {
+    "maxActions": 200,
+    "maxSimulatedSeconds": 600.0,
+    "removalCapMm3": 3000.0
+  },
   "truthDistribution": {
     "source": "surgical_operator_env.TruthDistribution defaults reused unchanged where they apply",
-    "lesionShift": [[-1, 0.25], [0, 0.5], [1, 0.25]],
+    "lesionShift": [
+      [
+        -1,
+        0.25
+      ],
+      [
+        0,
+        0.5
+      ],
+      [
+        1,
+        0.25
+      ]
+    ],
     "tractShift": "not sampled: no tract estimate exists",
     "registrationSdMm": 1.5,
     "registrationMaxMm": 3.0,
@@ -99,5 +127,33 @@
     "result": "artifacts/approach-comparison-uncertainty-v2/RESULT.md (small summary only)",
     "doc": "docs/approach-comparison-checkpoint.md"
   },
-  "frozenOn": "2026-12-12"
+  "frozenOn": "2026-12-12",
+  "amendments": [
+    {
+      "date": "2026-12-12",
+      "madeBefore": "any outcome of seeds 1-16; only the seed-0 pilot (excluded from every table) had run",
+      "reason": "The pilot stopped arm B at action 18 on DISPLACEMENT_COLLISION, diagnosed as an engine bookkeeping conflict (two cells of one embedded vessel estimate sharing a brain-shift destination when the Hex8 patch recentres), not a contact. The engine gained the opt-in declaration shiftMembershipRevision 1 (commit 0a278804), which became part of the one integrated configuration (commits e884d4a4, 46c30226). Both arms were rebuilt from the same host under the amended configuration; the left hand of each prepared start now carries Frazier suction instead of the cranial drill.",
+      "changes": {
+        "configurationDigest": "sha256:50f924e20a6d7ae466ec31f94bdf6c69504b8d20fd75fb21d642d9b489f0eeb5",
+        "previousConfigurationDigest": "sha256:7cf52eba554fa923e530c4634c979950c1dfedfaf6232d680205cacec68f5eae",
+        "previousPackages": {
+          "A": {
+            "path": "testcases/outputs/patient-to-surgery-20261212/b5/corridor-1-folds/start-final/cusa-standoff.ressectionlab",
+            "sceneId": "sha256:a532b7f427998a76be9f703f145dd5d373a8f721b95b18d0d83903024f60b28e",
+            "stateId": "sha256:e18b3453e24194abd899d3b8d981724fa05e5706f71cc27c2a321a9efbda66eb",
+            "position": 11
+          },
+          "B": {
+            "path": "testcases/outputs/patient-to-surgery-20261212/b5/corridor-2/start-final/cusa-standoff.ressectionlab",
+            "sceneId": "sha256:35a7a67b3d487b94c7079c8fadcacd7af830d607ecfd4a6bdf9492287f242c2a",
+            "stateId": "sha256:0a082b72f654f8572405c714b0444841a6538134d7754bff668bf3318a162206",
+            "position": 12
+          }
+        },
+        "controller": "corrected after the pilot (commit 998e72b9): lines admitted by the engine's own sweep and preview, inactive reorientation and travel through the opening, a named access stop on any exposure-layer removal or laceration"
+      },
+      "unchanged": "question, claim, arms and their selection rule, budgets, stop rules, truth distribution, sensitivity, samples, outcomes and reporting",
+      "status": "Seeds 1-16 and the sensitivity reruns are paused by the owner until interactive surgery in the app is stable; a small nominal two-arm comparison comes first and is reported as such, not as this protocol's result."
+    }
+  ]
 }
