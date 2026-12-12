@@ -935,9 +935,22 @@ class Controller:
         far = list(ASSISTANT_FAR_MM)
         if np.linalg.norm(tip - far) > .1:
             self.charge()
-            left.action('Park the idle assistant instrument clear of the aspirator', 'withdraw', 1.5,
-                        path=[pose([tip[0], tip[1], max(tip[2], 140.)], left.slot['quaternion']),
-                              pose([tip[0], -260., 140.], DOWN), pose(far, DOWN)])
+            waypoints = [
+                ([tip[0], tip[1], max(tip[2], 140.)], left.slot['quaternion']),
+                ([tip[0], -260., 140.], DOWN),
+                (far, DOWN),
+            ]
+            path = []
+            prev_p = tip
+            for pt, q in waypoints:
+                pt_arr = np.asarray(pt, dtype=float)
+                dist = float(np.linalg.norm(pt_arr - prev_p))
+                chunks = max(1, math.ceil(dist / 200.))
+                for k in range(1, chunks + 1):
+                    p = (prev_p + (pt_arr - prev_p) * (k / chunks)).tolist()
+                    path.append(pose(p, q))
+                prev_p = pt_arr
+            left.action('Park the idle assistant instrument clear of the aspirator', 'withdraw', 1.5, path=path)
         left.parking = far
 
     def exterior(self, d):

@@ -286,3 +286,18 @@ def test_v2_summary_separates_truth_and_operator_tables_and_reports_unknown_trac
     assert 'Tract-membership removal: **UNKNOWN**' in md
     assert 'A=600.0 mm3, B=465.0 mm3' in md
 
+
+def test_park_assistant_splits_segments_exceeding_200_mm():
+    recorded = []
+    left = SimpleNamespace(
+        slot={'position': [10., 80., 90.], 'quaternion': [0., 0., 0., 1.]},
+        action=lambda label, op, dur, path: recorded.append((label, op, dur, path)),
+    )
+    ctrl = SimpleNamespace(left=left, charge=lambda: None)
+    cmp.Controller.park_assistant(ctrl)
+    assert len(recorded) == 1
+    path = recorded[0][3]
+    pts = [np.array([10., 80., 90.])] + [np.asarray(p['position'], float) for p in path]
+    assert all(np.linalg.norm(b - a) <= 200. + 1e-6 for a, b in zip(pts, pts[1:]))
+    assert np.allclose(pts[-1], cmp.ASSISTANT_FAR_MM)
+
