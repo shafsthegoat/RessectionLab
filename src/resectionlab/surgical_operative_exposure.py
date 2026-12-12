@@ -188,6 +188,52 @@ def prepared_removed_cells(scene):
     return cells
 
 
+def prepared_corridor_blocker(engine, site, *, check_vessels):
+    """Screen an axial CUSA corridor against the prepared footprint and posed obstacles."""
+    from scipy.ndimage import binary_fill_holes
+    from .surgical_tool_profiles import CUSA_FLAT_TIP_RADIUS_MM
+
+    scene = engine.scene
+    exposure = scene.properties[PROPERTY]
+    config = exposure['bodies']
+    outward = np.asarray(exposure['exterior']['normalRas'])
+    radius = CUSA_FLAT_TIP_RADIUS_MM
+    pitch = np.linalg.norm(scene.affine[:3, :2], axis=0)
+    ij = scene.inverse[:2, :3] @ site + scene.inverse[:2, 3]
+    field = np.zeros(scene.shape[:2], dtype=bool)
+    field.flat[np.asarray(config['dura']['cells']) // scene.shape[2]] = True
+    # Air or vessels may already occupy holes inside the source flap footprint.
+    field = binary_fill_holes(field)
+    low = np.ceil(ij - radius / pitch - .5).astype(int)
+    high = np.floor(ij + radius / pitch + .5).astype(int)
+    for i in range(low[0], high[0] + 1):
+        for j in range(low[1], high[1] + 1):
+            gap = np.maximum(np.abs(ij - [i, j]) - .5, 0.) * pitch
+            if gap @ gap <= radius ** 2 and not (0 <= i < field.shape[0] and 0 <= j < field.shape[1] and field[i, j]):
+                return 'OUTSIDE_DURAL_FOOTPRINT'
+    exterior = scene.points([scene.labels.size - 1])[0] + radius * outward
+    end = site + ((exterior - site) @ outward) * outward
+    sweep = [(site, end, radius, 'shaft')]
+    for obj in engine.state[PROPERTY]['objects']:
+        if pair_conflict(sweep, object_envelopes(engine, obj)):
+            return 'RETAINING_STAY'
+    from . import surgical_bone_rest
+    try:
+        surgical_bone_rest.check_tool(engine, sweep)
+    except ValueError as exc:
+        return str(exc)
+    ids = engine.occupancy().material_ids(engine.cells(site, end, radius))
+    cranial_layers = {'Dura (assumed)', 'Scalp skin', 'Subcutaneous tissue and galea', 'Other head tissue'}
+    layer_names = {r['id']: r['name'] for r in scene.regions
+                   if r['material'] == 'bone' or r['name'] in cranial_layers
+                   or (check_vessels and r['material'] == 'vessel')}
+    for cell in sorted(ids):
+        name = layer_names.get(int(scene.labels.flat[cell]))
+        if name is not None:
+            return ('REFLECTED_OR_PARKED:' if cell in engine._operative_body_for_cell else 'RETAINED:') + name
+    return None
+
+
 def _initialize_prepared(engine):
     prepared = prepared_declaration(engine.scene)
     config = engine.scene.properties[PROPERTY]

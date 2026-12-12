@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {defaultSurgeonView,microscopeCamera,microscopeFov} from './microscope.ts';
+import {defaultSurgeonView,exposureMicroscope,microscopeCamera,microscopeFov} from './microscope.ts';
 import {validCameraState,validMicroscopeSettings,layerAppearance} from './workspaceSettings.ts';
 import {surgicalToolMesh,updateSurgicalToolAnimation} from './surgicalGeometry.ts';
 import * as THREE from 'three';
@@ -23,6 +23,20 @@ test('surgeon mode enforces opaque tissue and inspection transparency remains ex
 test('invalid persisted optics are refused including unknown physics-like fields',()=>{
   assert(validMicroscopeSettings(optical));
   for(const patch of [{outward:[0,0,0]},{workingDistanceMm:0},{fieldMm:NaN},{light:10},{target:[true,0,0]},{gravity:[0,0,1]},{inspectionTransparency:1}])assert(!validMicroscopeSettings({...optical,...patch}));
+});
+test('prepared exposure frames the dural aperture along its normal from the open side',()=>{
+  const centre=[35,-10,42],outward=new THREE.Vector3(3,0,4).normalize();
+  const front=new THREE.Vector3(0,1,0);
+  const hinge=new THREE.Vector3(...centre).addScaledVector(front,-10);
+  const view={operativeExposureV1:{exteriorNormalRas:outward.toArray(),
+    preparedExposure:{duralOpening:{centerRasMm:centre,radiusMm:14}},
+    bodies:{dura:{hingeOriginMm:hinge.toArray()}}}};
+  const optics=exposureMicroscope(view),camera=microscopeCamera(optics);
+  const direction=new THREE.Vector3(...camera.position).sub(new THREE.Vector3(...centre)).normalize();
+  assert.deepEqual(camera.target,centre);
+  assert(direction.dot(outward)>Math.cos(Math.PI/18));
+  assert(direction.dot(front)>0);
+  assert(optics.fieldMm>=28);
 });
 test('revised tool working meshes use accepted capsules; jaws never invent a close/release cycle',()=>{
   const slot={instrument:'bipolar_forceps',position:[1,2,3],quaternion:[0,0,0,1],active:true,parameters:{jawOpeningMm:4},contactGeometry:[{a:[-2,0,-2],b:[-2,0,0],radiusMm:.35,part:'working'},{a:[2,0,-2],b:[2,0,0],radiusMm:.35,part:'working'}]};

@@ -818,6 +818,7 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
     park = (entry_point + lateral * (bone_radius_mm + 26.) + outward_unit * 14.).tolist()
     # Field-material sites on cortex inside the dural opening, clear of the planned corticotomy.
     cottonoid, hemostat = surface_point(9., -9., brain_surface), surface_point(-9., -9., brain_surface)
+    cortical_contact = surface_point(0., 0., brain_surface)
 
     def _build_exposure(rot_deg=0., dural_hinge_mm=10., dural_bend_mm=DURAL_BEND_MM):
         if rot_deg == 0. and dural_hinge_mm == 10.:
@@ -1072,7 +1073,12 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
                     cand_md['surgical_properties'] = cand_props
                     cand_derived = dc_replace(base_derived, metadata=cand_md)
                     cand_scene = from_case(cand_derived, mapping)
-                SurgicalEngine(cand_scene)
+                candidate = SurgicalEngine(cand_scene)
+                if prepared_cfg.get('requireClearCorridor'):
+                    from .surgical_operative_exposure import prepared_corridor_blocker
+                    blocker = prepared_corridor_blocker(candidate, np.asarray(cortical_contact), check_vessels=False)
+                    if blocker is not None:
+                        raise ValueError('PREPARED_CORRIDOR_BLOCKED: ' + blocker)
                 derived, scene = cand_derived, cand_scene
                 break
             except ValueError as exc:
@@ -1087,7 +1093,7 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
         'targetRasMm': entry['targetRasMm'], 'tumourMm3': float(tumour.sum() * spacing_mm ** 3),
         'boneRadiusMm': bone_radius_mm, 'boneParkRasMm': park, 'pilotRasMm': bone_body['pilotCenterMm'],
         'cottonoidSiteRasMm': cottonoid, 'hemostatSiteRasMm': hemostat,
-        'corticalContactRasMm': surface_point(0., 0., brain_surface),
+        'corticalContactRasMm': cortical_contact,
         'shape': list(shape), 'affine': affine.tolist(),
         'bodyCells': {name: int(mask.sum()) for name, mask in members.items()},
         'epiduralPlaneCells': int(plane.sum()),

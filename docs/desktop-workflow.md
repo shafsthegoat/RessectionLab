@@ -283,7 +283,9 @@ The engine checks the attachments, kerf occupancy, body and fixture clearances, 
 rule records a refused candidate before trying the next. This route needs no burr port or guarded cutter course.
 Use `--candidate-rule OPENING-RULE.json` to keep a previously selected corridor on the same host and retry
 smaller opening radii along that axis if needed. The rule tests supported dural folds with different hinge
-orientations and bend lengths within each opening candidate.
+orientations and bend lengths within each opening candidate. The nominal CUSA corridor must fit within the
+dural footprint and clear the posed cranial layers, stays and bone rest. A fold that crosses that shaft
+path is refused even when the source footprint contains the nominal column.
 
 The scene identity includes `surgical_properties.preparedExposureV1` in mode `supported-bodies` with
 `assumed-research` provenance, the declared dural footprint and `openingActions: 0`. It starts at
@@ -295,14 +297,24 @@ Build source surfaces for that opening's working grid and bind the registered pi
 When fitted vessel centrelines qualify, `scripts/prepare_host_vessel_lumens.py` binds that source estimate before
 pia binding. The shared declaration rule records whether any bound lumen can participate at the selected patch.
 Then run `scripts/rehearse_host_glioma.py prepared-start SOURCE --landmarks LANDMARKS.json --output OUT
---declare-models sandbox`. It declares the patch on registered pia within the actual dural footprint while the
-prepared opening is at rest. The normal positioning action then loads the patch, and fluid law 4 follows the
+--declare-models sandbox`. While the prepared opening is at rest, it checks trusted registered-pia sites
+in order from the nominal column. It declares the patch at the first site with CUSA shaft clearance through
+the dural footprint and no estimated vessel or cranial obstruction in that path. Blocked candidates and
+their reasons appear in the start receipt. The normal positioning action then loads the patch, and fluid law 4 follows the
 positioning. The route previews lumen admission against the declared Hex8 box and records any paths refused by
 that check. It previews CUSA alignment above the folded scalp, tests stand-off heights in the declared patch
 column and reports clearance refusals there. The saved tool may stand above the local patch when a lower pose
 is refused. The route saves `cusa-standoff.ressectionlab` before application.
 The `prepared-start.json` receipt includes the configuration digest and the declarations read back from engine state.
+Pass `--stepping-revision 3` when preparing a start for the persistent live episode. The script records the
+revision at the sandbox clock rate with both tools parked, before staging the inserted CUSA.
 The approach planners continue to apply their evidence requirements.
+
+In Rehearse, **Surgeon / Microscope** and **Frame operative opening** use the prepared dural footprint and
+the exterior normal for focus and angle. The default angle looks down the corridor from the open side of the flap.
+The hidden `verify-live-practice.cjs --episode` verifier can start at an uncut stand-off. It approaches the
+declared work site before the first cutting gesture. Use `--stills` for the three settled views and
+`--save-reopen` to check workspace save, reopen and one further live withdrawal gesture.
 
 Simulated opening results:
 
@@ -334,6 +346,11 @@ warning, and `modality` may be declared when the structural reference is not T1.
 refused by name (`HOST_CONVERSION_UNCLASSIFIED_LAYER`). Missing tracts,
 angiography and functional mapping are listed in the case's `unknowns` and `missing_anatomy` and never filled in:
 UNKNOWN, not zero risk.
+
+For an unreviewed categorical vesselFM mask, set `selection` to `eden2020-intracranial-v1` on the vessel source
+layer. The protected host layer then follows the EDEN2020 CTRL rule and retains registered positives within
+2 mm of the head model's estimated brain and CSF. The conversion receipt counts retained and excluded voxels.
+The original mask and probability map remain source evidence. Vascular completeness stays unknown.
 
 The converter writes `host-sources.json` (forwarding `vesselProbability` and `tract` streamline paths when present),
 which `build_operative_source_surfaces.py CASE --sources host-sources.json`

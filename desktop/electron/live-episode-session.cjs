@@ -11,7 +11,7 @@
 //   memory           process working sets and JS heap every 10 s (growth first two samples to last two)
 // Nothing here moves a tool or changes a state except through the production controls.
 const assert = require('node:assert/strict');
-const {gestureSchedule} = require('./live-scenario.cjs');
+const {gestureSchedule, shaft} = require('./live-scenario.cjs');
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const keyCodes = {KeyW: ['w', 87], KeyS: ['s', 83], KeyG: ['g', 71], Space: [' ', 32], ArrowLeft: ['ArrowLeft', 37],
@@ -51,7 +51,21 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
     if(wall.ageTicks!==null){h.wall.sampledFrames++;if(wall.ageTicks>0)h.wall.staleFrames++;
       h.wall.maxAgeTicks=Math.max(h.wall.maxAgeTicks,wall.ageTicks);}});
   document.addEventListener('surgical-episode-goal',e=>h.goals.push({...e.detail,at:performance.now()}));
-  document.addEventListener('surgical-episode-end',e=>h.ends.push({episodeId:e.detail.episodeId,summary:e.detail.summary,failure:e.detail.failure,at:performance.now()}));
+  h.readRun=()=>{
+    const run=globalThis.__resectionlabEpisode;
+    if(!run)return null;
+    const l=run.log,{frames,fences,motion,stale,wall,longTasks}=h;
+    return {episodeId:run.id,meter:run.meter.summary(),sent:l.sent.length,refused:l.refused,poses:l.poses.length,
+      behindPoses:l.poses.filter(p=>p.behind).length,fields:l.fields.filter(f=>!f.skipped).length,fieldsSkipped:l.fields.filter(f=>f.skipped).length,
+      fieldApplyMs:l.fields.filter(f=>!f.skipped).map(f=>f.applyMs),goals:l.goals.length,rates:l.rates,started:l.started??null,
+      failure:l.failure??run.failed??null,harness:{frames,fences,motion,stale,wall,longTasks:longTasks.filter(t=>t.at>=l.startedAt)},
+      sentInputs:l.sent.map(({at,seq,slot,goal,refused})=>({at,seq,slot,kind:goal?.kind??null,refused:!!refused}))};
+  };
+  document.addEventListener('surgical-episode-end',e=>{
+    const end={episodeId:e.detail.episodeId,summary:e.detail.summary,failure:e.detail.failure,at:performance.now()};
+    h.ends.push(end);
+    if(end.failure||end.summary?.status==='failed')h.failedRun??=h.readRun();
+  });
   return true;})()`;
 
 function episodeCoverage({measured,phases,outcomes}) {
@@ -81,10 +95,19 @@ async function run({js, q, press, point, until, wait, send, byName, choose, hand
   const enabled = label => js(`!!(${byName(label)}) && !(${byName(label)}).matches(':disabled')`);
   const episodeId = () => js('globalThis.__resectionlabEpisode&&!globalThis.__resectionlabEpisode.finished?globalThis.__resectionlabEpisode.id:null');
   const section = "document.querySelector('[aria-label=\"Live manipulation\"]')";
-  const handCard = slot => js(`([...document.querySelectorAll('.surgical-slots button')].find(b=>b.querySelector('strong')?.textContent.trim()===${q(slot+' hand')})?.innerText??'')`);
+  const handCard = slot => js(`([...document.querySelectorAll('.surgical-slots button')].find(b=>b.querySelector('strong')?.textContent.trim()===${q(slot+' hand')})?.textContent??'')`);
+  const checkHandCard = async (slot, label) => {
+    try { await wait(async () => (await handCard(slot)).includes(label), slot + ' hand card shows ' + label, 5000); }
+    catch { return {expected: label, displayed: await handCard(slot), matched: false}; }
+    return {expected: label, displayed: await handCard(slot), matched: true};
+  };
   const handState = slot => js(`(()=>{const run=globalThis.__resectionlabEpisode,p=run&&!run.finished?run.poses.newest:null,s=p?.slots[${q(slot)}];
     return s?{instrument:s.instrument,active:s.active,inserted:s.inserted,grip:s.grip,held:s.held,position:s.position}:null})()`);
   await js(install);
+  const checkFailure = async () => {
+    const end = await js(`window.__episodeHarness.ends.find(e=>e.failure||e.summary?.status==='failed')??null`);
+    if (end) throw Error(end.failure ?? end.summary?.failure?.message ?? 'The sidecar episode failed.');
+  };
   // Match a commanded control to its goal end in the same run, including replies that predate the IPC receipt.
   const outcome = async (slot, kinds, since, limit = 20000) => {
     const begun = Date.now();
@@ -126,6 +149,7 @@ async function run({js, q, press, point, until, wait, send, byName, choose, hand
   const putDown = async () => { if (await js(`(${section})?.dataset.steerEngaged==='on'`)) await press('Put down instrument'); };
   // One held gesture of seeded key changes (live-scenario.gestureSchedule), all keys released at the end.
   const gesture = async (name, slot, ms, act, gesSeed, grip = false) => {
+    await checkFailure();
     await hand(slot);
     if (!await liveMode()) return out.phases.push({name, slot, skipped: 'live manipulation unavailable'});
     const row = {name, slot, act, start: await now()}, down = new Set();
@@ -151,9 +175,11 @@ async function run({js, q, press, point, until, wait, send, byName, choose, hand
     await putDown();
     row.end = await now();
     out.phases.push(row);
+    await checkFailure();
   };
   // A live panel control as a goal of the episode.
   const panel = async (phase, slot, label, kinds) => {
+    await checkFailure();
     await hand(slot);
     // Without live manipulation the same control would record an ordinary step and no episode would start.
     assert.ok(await selectLive(), 'Live manipulation is not offered by the practice panel, so the episode cannot start');
@@ -169,6 +195,7 @@ async function run({js, q, press, point, until, wait, send, byName, choose, hand
     return result;
   };
   const exchange = async (phase, slot, instrument) => {
+    await checkFailure();
     await hand(slot); await selectLive();
     try { await wait(() => enabled('Practice instrument'), 'instrument exchange available', 10000); }
     catch { return record(phase, null, {slot, instrument, unavailable: true}); }
@@ -179,6 +206,11 @@ async function run({js, q, press, point, until, wait, send, byName, choose, hand
   const sampleMemory = async () => {
     const heap = await js('performance.memory?{used:performance.memory.usedJSHeapSize,total:performance.memory.totalJSHeapSize}:null');
     out.memory.push({...appMetrics(), at: await now(), heap});
+  };
+  const proposeTip = async target => {
+    const details = byName('Pose, stroke and tool settings');
+    if (await js(`(${details})?.parentElement.open===false`)) await press('Pose, stroke and tool settings');
+    for(const [i,axis] of ['R','A','S'].entries())await number('Tool position '+axis,+target[i].toFixed(5));
   };
   const started = Date.now(), until_ = started + durationS * 1000;
   const memoryTimer = setInterval(() => { sampleMemory().catch(() => {}); }, 10000);
@@ -197,11 +229,23 @@ async function run({js, q, press, point, until, wait, send, byName, choose, hand
     const catalog = await js(`[...(${byName('Practice instrument')})?.options??[]].map(o=>o.value)`);
     const leftStart = await js(`(${byName('left hand')})?1:0`) ? (await (async () => { await hand('left'); return js(`(${byName('Practice instrument')})?.value`); })()) : null;
     const other = catalog.find(id => id !== leftStart && /bipolar|suction|frazier/i.test(id)) ?? catalog.find(id => id !== leftStart) ?? null;
+    const targets = await js(`JSON.parse(document.querySelector('[aria-label="Current rehearsal state"]')?.dataset.fieldTargets??'null')`);
+    const cutter = out.startDisplay?.tools?.right;
+    if (targets?.removalFieldRemovedMm3 === 0 && targets.workCentreRasMm && cutter?.inserted && cutter.quaternion) {
+      const axis = shaft(cutter.quaternion);
+      const distance = axis.reduce((d, v, i) => d + v * (targets.workCentreRasMm[i] - cutter.position[i]), 0);
+      if (distance > .25) {
+        await hand('right');
+        assert.ok(await selectLive(), 'Live manipulation is unavailable for the prepared approach');
+        await proposeTip(cutter.position.map((v, i) => v + axis[i] * distance));
+        await panel('inactive-approach', 'right', 'Move tool', ['move']);
+      }
+    }
     for (let cycle = 0; Date.now() < until_; cycle++) {
       log('episode cycle', cycle, Math.round((Date.now() - started) / 1000), 's');
       await gesture(`right-${cycle}`, 'right', 8000, cycle % 2 === 0, seed + cycle);
       if (Date.now() >= until_ && cycle>1) break;
-      if ((await handState('left'))?.inserted)
+      if (leftStart)
         await gesture(`left-${cycle}`, 'left', 5000, false, seed + 1000 + cycle, true);
       await panel(`activate-${cycle}`, 'right', 'Activate tool', ['activate']);
       await delay(1000);
@@ -212,16 +256,16 @@ async function run({js, q, press, point, until, wait, send, byName, choose, hand
         const w = await panel(`withdraw-${cycle}`, 'right', 'Withdraw tool', ['withdraw']);
         if (w.outcomeClass==='accepted') {
           await wait(async () => (await handState('right'))?.inserted===false, 'right withdrawn', 30000);
-          await wait(async () => (await handCard('right')).includes('Withdrawn'), 'right hand card shows withdrawn', 5000);
+          w.handCard = await checkHandCard('right', 'Withdrawn');
         }
         if (w.outcomeClass==='accepted'&&target) {
           const exterior=(await handState('right')).position;
-          for(const [i,axis] of ['R','A','S'].entries())await number('Tool position '+axis,+exterior[i].toFixed(5));
+          await proposeTip(exterior);
           const placed=await panel('exterior-placement','right','Place tool',['place']);
           if(placed.outcomeClass==='accepted'){
             // Exterior placement deliberately leaves the instrument withdrawn. A checked move inserts it.
             await wait(async()=>(await handState('right'))?.inserted===false,'right at the exterior placement',10000);
-            for(const [i,axis] of ['R','A','S'].entries())await number('Tool position '+axis,+target[i].toFixed(5));
+            await proposeTip(target);
             const since=await now();
             await press('Move tool');
             const end=record('return-to-field',await outcome('right',['move'],since,30000),{slot:'right'});
@@ -229,7 +273,7 @@ async function run({js, q, press, point, until, wait, send, byName, choose, hand
             const position=(await handState('right'))?.position??exterior;
             end.inserted=(await handState('right'))?.inserted===true;
             end.travelTowardFieldMm=Math.hypot(...exterior.map((v,i)=>v-target[i]))-Math.hypot(...position.map((v,i)=>v-target[i]));
-            if(end.inserted)await wait(async () => (await handCard('right')).includes('Inserted'), 'right hand card shows insertion', 5000);
+            if(end.inserted)end.handCard = await checkHandCard('right', 'Inserted');
           }
         }
       }
@@ -242,8 +286,8 @@ async function run({js, q, press, point, until, wait, send, byName, choose, hand
           if(ex.outcomeClass==='accepted'){
             await wait(async () => (await handState('left'))?.instrument===other, 'left exchanged', 15000);
             const label=await js(`(${byName('Practice instrument')})?.selectedOptions[0]?.textContent.trim()??''`);
-            await wait(async () => !!label&&(await handCard('left')).includes(label), 'left hand card shows exchanged instrument', 5000);
-            ex.confirmed=true;
+            ex.handCard=await checkHandCard('left', label);
+            ex.confirmed=!!label&&ex.handCard.matched;
           }
         }
       }
@@ -255,12 +299,10 @@ async function run({js, q, press, point, until, wait, send, byName, choose, hand
   } finally { clearInterval(memoryTimer); }
   await sampleMemory().catch(() => {});
   // The run's own record before it ends: meter summary, goal ends, poses, fields, rate events.
-  out.measured = await js(`(()=>{const run=globalThis.__resectionlabEpisode;if(!run)return null;const l=run.log;
-    return {episodeId:run.id,meter:run.meter.summary(),sent:l.sent.length,refused:l.refused,poses:l.poses.length,
-      behindPoses:l.poses.filter(p=>p.behind).length,fields:l.fields.filter(f=>!f.skipped).length,fieldsSkipped:l.fields.filter(f=>f.skipped).length,
-      fieldApplyMs:l.fields.filter(f=>!f.skipped).map(f=>f.applyMs),goals:l.goals.length,rates:l.rates,started:l.started??null,failure:l.failure??run.failed??null,
-      harness:(()=>{const {frames,fences,motion,stale,wall,longTasks}=window.__episodeHarness;
-        return {frames,fences,motion,stale,wall,longTasks:longTasks.filter(t=>t.at>=l.startedAt)};})()}})()`);
+  const measurement = await js(`window.__episodeHarness.failedRun??window.__episodeHarness.readRun()`);
+  const {sentInputs, ...measured} = measurement ?? {};
+  out.measured = measurement ? measured : null;
+  out.sent = sentInputs ?? [];
   out.coverage=episodeCoverage(out);
   // Leave: the production control ends the episode; its committed endpoint is inspected and shown.
   if (await js(`!!(${byName('End episode')})`)) {
@@ -269,7 +311,7 @@ async function run({js, q, press, point, until, wait, send, byName, choose, hand
     await wait(() => js(`window.__episodeHarness.ends.some(e=>e.at>=${at})`), 'episode end', 45000).catch(() => {});
   }
   out.ends = await js('window.__episodeHarness.ends');
-  if(out.ends.at(-1)?.summary?.status==='stopped'){
+  if(out.ends.at(-1)?.summary?.stateId){
     const stateId=out.ends.at(-1).summary.stateId;
     try{
       await wait(async()=>{

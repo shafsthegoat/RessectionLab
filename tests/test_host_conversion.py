@@ -102,6 +102,23 @@ def test_a_layer_without_a_rule_is_named_and_refused(head):
         _convert(head, [_lesion(head), _lesion(head, name='perfusion_map', kind='perfusion', label='CBV map')])
 
 
+def test_eden_vesselfm_selection_preserves_the_raw_source(head, tmp_path):
+    affine, (x, y, z) = _grid(1.5, 112)
+    # One registered estimate includes intracranial, near-shell and extracranial voxels.
+    voxels = (np.abs(x) < 1.) & (np.abs(y) < 1.) & (z >= 55.) & (z <= 74.)
+    raw = _save(tmp_path / 'tof-mask.nii.gz', voxels.astype(np.uint8), affine)
+    vessel = {'name': 'tof', 'path': raw, 'kind': 'vessels', 'label': 'TOF vesselFM · MODEL ESTIMATE',
+              'provenance': 'estimated', 'threshold': None, 'selection': conversion.EDEN_INTRACRANIAL_VESSELS}
+    case, receipt = _convert(head, [_lesion(head), vessel])
+    row = receipt['sourceLayers'][-1]
+    selected = case.compartments['tof']
+    assert np.array_equal(selected, voxels & (z < 62.))
+    assert row['selection']['excludedVoxels'] == int(voxels.sum() - selected.sum())
+    assert row['selection']['reviewStatus'] == 'unreviewed'
+    assert case.source_refs[-1].sha256 == conversion.sha256_file(raw)
+    assert np.array_equal(np.asarray(nib.load(raw).dataobj), voxels)
+
+
 def test_a_supplied_annotation_goes_through_the_same_path(head):
     supplied = _lesion(head, name='lesion_annotation', label='Tumour · supplied annotation',
                        provenance='observed · supplied expert annotation', sourceProvenance='observed')

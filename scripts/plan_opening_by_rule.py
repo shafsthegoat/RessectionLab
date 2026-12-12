@@ -222,7 +222,7 @@ def evaluate_prepared(host, axis, radius, *, dural_margin_mm, rule_meta):
     built = build_host_rehearsal(
         host, outward=axis, bone_radius_mm=radius, dural_margin_mm=dural_margin_mm,
         operative_scenario=True, half_width_mm=reach, above_mm=reach,
-        prepared_exposure={'mode': 'supported-bodies', 'rule': rule_meta},
+        prepared_exposure={'mode': 'supported-bodies', 'rule': rule_meta, 'requireClearCorridor': True},
     )
     return built
 

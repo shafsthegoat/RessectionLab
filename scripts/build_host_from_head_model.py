@@ -19,6 +19,9 @@ OUTPUT_DIR/host-conversion.json and OUTPUT_DIR/host-sources.json (for
 ``build_operative_source_surfaces.py --sources``). Then build the rehearsal scene with
 ``build_host_glioma_rehearsal.py OUTPUT_DIR/host.ressectionlab DIR``.
 
+An unreviewed binary vesselFM estimate can declare ``"selection": "eden2020-intracranial-v1"``
+to use the same protected intracranial estimate as the EDEN2020 CTRL host build.
+
 A layer of a kind no rule covers is named in a HOST_CONVERSION_UNCLASSIFIED_LAYER refusal. Missing sources stay
 missing: they are listed in the case's unknowns and missing anatomy, never filled in.
 """

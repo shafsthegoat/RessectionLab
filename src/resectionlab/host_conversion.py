@@ -33,6 +33,29 @@ BRAIN_IDS = frozenset({2, 3, 7, 8, 10, 11, 12, 13, 16, 17, 18, 26, 41, 42, 46, 4
 CSF_IDS = frozenset({4, 5, 14, 15, 24, 43, 44})
 CEREBRAL_IDS = (2, 3, 41, 42)
 SOURCE_KINDS = ('tumor', 'edema', 'vessels', 'tract', 'skull')
+EDEN_INTRACRANIAL_VESSELS = 'eden2020-intracranial-v1'
+
+
+def intracranial_vessel_selection(mask, labels, spacing_mm):
+    """Apply the EDEN2020 CTRL host's vesselFM selection on the host grid."""
+    from scipy.ndimage import distance_transform_edt
+
+    intracranial = np.isin(labels, list(BRAIN_IDS | CSF_IDS))
+    margin_mm = 2.
+    extent = distance_transform_edt(~intracranial, sampling=(spacing_mm,) * 3) <= margin_mm
+    selected = mask & extent
+    return selected, {
+        'rule': EDEN_INTRACRANIAL_VESSELS,
+        'marginMm': margin_mm,
+        'scope': 'Registered vesselFM positives within 2 mm of estimated intracranial tissue or CSF',
+        'rawRegisteredVoxels': int(mask.sum()),
+        'selectedVoxels': int(selected.sum()),
+        'excludedVoxels': int((mask & ~extent).sum()),
+        'reason': 'Outside the estimated intracranial envelope and its physical margin',
+        'provenance': 'estimated',
+        'reviewStatus': 'unreviewed',
+        'vascularCompleteness': 'unknown',
+    }
 
 
 def sha256_file(path):
@@ -111,6 +134,7 @@ def convert(t1_path, head_labels_path, lut_path, *, case_id, source_layers=(), s
 
     ``source_layers``: rows ``{'name', 'path', 'kind', 'label', 'provenance', 'sourceProvenance', 'toHost'
     (4x4 source RAS to host RAS, or None), 'threshold' (None for a categorical mask), 'reviewStatus', 'description'}``.
+    A binary vesselFM estimate can opt into `selection: 'eden2020-intracranial-v1'`.
     """
     import nibabel as nib
     from .core import CaseData, SourceRef
@@ -143,6 +167,14 @@ def convert(t1_path, head_labels_path, lut_path, *, case_id, source_layers=(), s
         values = _resample(nib.load(str(row['path'])), grid_shape, grid_affine, row.get('toHost'),
                            order=0 if row.get('threshold') is None else 1)
         mask = values >= row['threshold'] if row.get('threshold') is not None else values > 0
+        selection = None
+        if row.get('selection') is not None:
+            if (row['selection'] != EDEN_INTRACRANIAL_VESSELS or row['kind'] != 'vessels'
+                    or row.get('threshold') is not None or row.get('sourceProvenance', 'estimated') != 'estimated'
+                    or not row['provenance'].startswith('estimated')
+                    or row.get('reviewStatus', 'unreviewed') != 'unreviewed'):
+                raise ValueError(f"HOST_CONVERSION_INVALID_VESSEL_SELECTION: {row['name']}")
+            mask, selection = intracranial_vessel_selection(mask, labels, spacing_mm)
         if not mask.any():
             raise ValueError(f"HOST_CONVERSION_EMPTY_SOURCE_LAYER: {row['name']} is empty on the host grid")
         name = row['name']
@@ -161,6 +193,9 @@ def convert(t1_path, head_labels_path, lut_path, *, case_id, source_layers=(), s
                  'hostVolumeMm3': float(mask.sum() * spacing_mm ** 3), 'description': row.get('description')}
         if row.get('probabilityPath') is not None:
             entry['probabilityPath'] = str(row['probabilityPath'])
+        if selection is not None:
+            layers[name]['selection'] = selection
+            entry['selection'] = selection
         if row.get('streamlinePath') is not None:
             entry['streamlinePath'] = str(row['streamlinePath'])
             entry['bundle'] = row.get('bundle') or name

@@ -291,7 +291,12 @@ def finish_exposed_field(live, landmarks, *, fixed_patch_column=False):
             live.step('Declare the model: ' + ', '.join(names), action)
     else:
         notes = []
-    centre, source = patch_centre(live.scene, landmarks)
+    patch = live.engine.state[hex8.FIELD]['declaration']
+    if fixed_patch_column:
+        from resectionlab.surgical_patch_centre import REGISTERED_PIA
+        centre, source = patch['centerRasMm'], REGISTERED_PIA
+    else:
+        centre, source = patch_centre(live.scene, landmarks)
     if centre is None:
         raise ValueError('PATCH_CENTRE_UNKNOWN: no supported registered pia inside the dural opening')
     sites = registered_sites(live.scene, landmarks, engine=live.engine)
@@ -334,7 +339,6 @@ def finish_exposed_field(live, landmarks, *, fixed_patch_column=False):
             if reason is not None:
                 raise ValueError(f'CUSA_STANDOFF_PREPARATION_REFUSED: {reason}')
     working_radius = max(part['radiusMm'] for part in right.slot['contactGeometry'] if part['part'] == 'working')
-    patch = live.engine.state[hex8.FIELD]['declaration']
     if patch['centerRasMm'] != centre:
         source = 'tissue mechanics centre already recorded in the source checkpoint'
     fixed_centre = table.frame.point(patch['centerRasMm'])
@@ -717,7 +721,9 @@ def prepared_start_command(args, output, landmarks):
     from resectionlab.surgical_source_surfaces import ASSET_NAME
     from rehearse_glioma_walkthrough import DesktopEpisode, dump
     from host_rehearsal_actions import site_up_position
-    from integrated_rehearsal import CONFIGURATION, opening_declarations, patch_centre, patch_declarations, setup_blockers
+    from integrated_rehearsal import CONFIGURATION, opening_declarations, patch_declarations, setup_blockers
+    from resectionlab.surgical_operative_exposure import prepared_corridor_blocker
+    from resectionlab.surgical_patch_centre import REGISTERED_PIA, registered_sites
 
     if args.declare_models != 'sandbox':
         raise ValueError('PREPARED_START_REQUIRES_SANDBOX_CONFIGURATION')
@@ -748,6 +754,8 @@ def prepared_start_command(args, output, landmarks):
     live.phase = 'approach'
     try:
         stepping, removal_field, fluid = opening_declarations(configuration)
+        if args.stepping_revision is not None:
+            stepping['steppingRevision'] = args.stepping_revision
         for item in (stepping, removal_field):
             names = sorted(k for k in item if k not in ('slot', 'operation'))
             live.step('Declare the model: ' + ', '.join(names), item)
@@ -756,9 +764,17 @@ def prepared_start_command(args, output, landmarks):
         blockers = setup_blockers(live.engine, landmarks)
         if blockers:
             raise ValueError('NOT_A_DECLARATION_STATE: ' + ', '.join(blockers))
-        centre, source = patch_centre(live.engine, landmarks)
+        centre = None
+        corridor_refusals = []
+        for site, _ in registered_sites(live.scene, landmarks):
+            blocker = prepared_corridor_blocker(live.engine, site, check_vessels=True)
+            if blocker is None:
+                centre = site.tolist()
+                break
+            corridor_refusals.append({'siteRasMm': site.tolist(), 'reason': blocker})
         if centre is None:
-            raise ValueError('PATCH_CENTRE_UNKNOWN: no supported registered pia inside the dural opening')
+            raise ValueError('PATCH_CENTRE_UNKNOWN: no clear registered pia inside the dural opening: '
+                             + json.dumps(corridor_refusals))
         centre_ijk = np.rint(live.scene.inverse[:3, :3] @ np.asarray(centre)
                              + live.scene.inverse[:3, 3]).astype(int)
         col_idx = int(centre_ijk[0]) * int(live.scene.shape[1]) + int(centre_ijk[1])
@@ -770,7 +786,8 @@ def prepared_start_command(args, output, landmarks):
         if col_idx not in dural_cols:
             raise ValueError(f'PATCH_CENTRE_OUTSIDE_DURAL_FOOTPRINT: column {col_idx}')
         patch_actions, notes = patch_declarations(live.engine, centre, configuration)
-        notes.insert(0, {'item': 'patchCentre', 'centerRasMm': centre, 'source': source})
+        notes.insert(0, {'item': 'patchCentre', 'centerRasMm': centre, 'source': REGISTERED_PIA,
+                         'blockedCorridorCandidates': corridor_refusals})
         declaration_state = {'position': len(live.engine.actions), 'stateId': live.engine.state_id}
         for item in patch_actions:
             if 'embeddedVessels' in item:
@@ -880,6 +897,8 @@ def main():
     prep.add_argument('--landmarks', type=Path, required=True)
     prep.add_argument('--output', type=Path, required=True)
     prep.add_argument('--declare-models', choices=('sandbox',), default='sandbox')
+    prep.add_argument('--stepping-revision', type=int, choices=(2, 3),
+                      help='Override the sandbox stepping revision before either tool is inserted (same clock rate)')
     run.add_argument('--cache', type=Path, help='Persistent verified-cache directory under testcases/outputs for resumed runs')
     run.add_argument('--allow-cold-replay', action='store_true',
                      help='Replay the checkpoint when the cache has no entry for it (default with --cache: refuse with CACHE_MISS)')

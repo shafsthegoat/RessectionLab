@@ -24,7 +24,23 @@ export function microscopeFov(s:Pick<MicroscopeSettings,'workingDistanceMm'|'fie
 /** Frame the declared aperture from outside the retained skin. This uses
  * its source cells so parked flaps and an exchanged tool never move the lens. */
 export function exposureMicroscope(view:SurgicalView):MicroscopeSettings|undefined{
-  const bodies=view.operativeExposureV1?.bodies;
+  const exposure=view.operativeExposureV1;
+  const bodies=exposure?.bodies;
+  const prepared=exposure?.preparedExposure;
+  if(prepared){
+    const opening=prepared.duralOpening;
+    const outward=new THREE.Vector3(...(exposure.exteriorNormalRas??prepared.plannedOpening.outwardRasUnit)).normalize();
+    const target=new THREE.Vector3(...opening.centerRasMm);
+    const front=target.clone().sub(new THREE.Vector3(...exposure.bodies.dura.hingeOriginMm)).projectOnPlane(outward);
+    const reference=Math.abs(outward.z)>.95?new THREE.Vector3(0,1,0):new THREE.Vector3(0,0,1);
+    const right=new THREE.Vector3().crossVectors(reference,outward).normalize();
+    // Look nearly down the shaft path, from the open side of the reflected flap.
+    const tilt=new THREE.Vector3().crossVectors(outward,front).normalize();
+    const azimuth=Math.atan2(outward.dot(new THREE.Vector3().crossVectors(right,tilt)),right.dot(tilt));
+    return {target:target.toArray(),outward:outward.toArray(),angleDeg:front.lengthSq()>1e-6?8:0,
+      azimuthDeg:THREE.MathUtils.radToDeg(azimuth),workingDistanceMm:160,
+      fieldMm:Math.min(120,Math.max(22,2.7*opening.radiusMm)),focusOffsetMm:0,light:2.1};
+  }
   if(!bodies?.scalp.cells.length||!bodies.dura.cells.length)return;
   const points=(cells:number[])=>cells.map(id=>new THREE.Vector3(...sourceCenter(id,view.scene.shape,view.scene.affine)));
   const mean=(v:THREE.Vector3[])=>v.reduce((sum,p)=>sum.add(p),new THREE.Vector3()).divideScalar(v.length);

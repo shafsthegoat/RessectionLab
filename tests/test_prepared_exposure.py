@@ -109,6 +109,20 @@ def test_prepared_engine_state_zero_fabrication_and_replay_invariance(prepared_b
     assert reloaded.state_id == eng.state_id
 
 
+def test_prepared_patch_publication_reports_the_recorded_work_site(prepared_built):
+    from types import SimpleNamespace
+    from resectionlab.surgical_patch_centre import publication
+    from resectionlab.surgical_tissue_mechanics_v4 import FIELD
+
+    _, scene, marks = prepared_built
+    centre = (np.asarray(marks['corticalContactRasMm']) + scene.affine[:3, 0]).tolist()
+    engine = SimpleNamespace(state={FIELD: {'declaration': {'centerRasMm': centre}},
+                                    'deformationModel': {'velocities': {}}})
+    reading = publication(scene, marks, engine)
+    assert reading['centreRasMm'] == centre
+    assert reading['source'] == 'recorded tissue mechanics centre'
+
+
 def test_prepared_accounting_excludes_assumed_kerf_and_preserves_injury(host_study, prepared_built):
     plain_case, plain_scene, _ = hr.build_host_rehearsal(
         host_study, operative_scenario=True,
@@ -232,6 +246,11 @@ def test_plan_opening_by_rule_prepared_candidate_mode(host_study, monkeypatch):
     assert landmarks['preparedExposure']['openingActions'] == 0
     assert landmarks['preparedExposure']['plannedOpening']['duralMarginMm'] == 7.0
     assert not scene.properties[oe.PROPERTY]['bodies']['bone']['portCells']
+    engine = SurgicalEngine(scene)
+    centre = np.asarray(landmarks['corticalContactRasMm'])
+    assert oe.prepared_corridor_blocker(engine, centre, check_vessels=False) is None
+    rim = centre + np.asarray(landmarks['lateralRasUnit']) * landmarks['preparedExposure']['duralOpening']['radiusMm']
+    assert oe.prepared_corridor_blocker(engine, rim, check_vessels=False) == 'OUTSIDE_DURAL_FOOTPRINT'
 
 
 def test_prepared_vessel_declaration_keeps_only_paths_admitted_by_the_patch():
