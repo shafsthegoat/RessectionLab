@@ -1206,9 +1206,8 @@ def evaluate(engine, truth, planned_extent, before, controller, *,
     vessel_names = {r['name'] for r in truth.scene.regions if r['material'] == 'vessel'}
     has_rf = 'removalFieldV1TargetRemovedMm3' in after['removalField']
     if has_rf:
-        target_removed = (float(after['removalField']['removalFieldV1TargetRemovedMm3'])
-                          - float(before['removalField'].get('removalFieldV1TargetRemovedMm3', 0.)))
-        target_removed_all = float(after['removalField']['removalFieldV1TargetRemovedMm3'])
+        rf_target_delta = (float(after['removalField']['removalFieldV1TargetRemovedMm3'])
+                           - float(before['removalField'].get('removalFieldV1TargetRemovedMm3', 0.)))
         by_region = {}
         rf_after = after['removalField'].get('removalFieldV1RemovedByLabelMm3', {})
         rf_before = before['removalField'].get('removalFieldV1RemovedByLabelMm3', {})
@@ -1216,18 +1215,23 @@ def evaluate(engine, truth, planned_extent, before, controller, *,
             delta = float(val) - float(rf_before.get(name, 0.))
             if delta > 1e-12:
                 by_region[name] = delta
-        # Add any whole-cell non-field removals (e.g., spared vessel failure) without double counting.
+        # Add any whole-cell non-field removals (e.g., laceration or spared vessel failure) without double counting.
         rf_state = (engine.state.get('cusaV4') or {}).get('removalFieldV1') or {}
         emptied_rf = set(rf_state.get('emptied') or ())
         non_rf_new = np.array([c for c in new.tolist() if c not in emptied_rf], dtype=np.int64)
         for rid, count in (zip(*np.unique(labels[non_rf_new], return_counts=True)) if len(non_rf_new) else ()):
             rname = truth.names[int(rid)]
             by_region[rname] = by_region.get(rname, 0.) + float(count) * voxel
+        non_rf_total = np.array([c for c in total.tolist() if c not in emptied_rf], dtype=np.int64)
+        non_rf_total_target = float(tumour[non_rf_total].sum()) * voxel if len(non_rf_total) else 0.
+        target_removed = sum(v for k, v in by_region.items() if k in target_names)
+        target_removed_all = float(after['removalField']['removalFieldV1TargetRemovedMm3']) + non_rf_total_target
         non_target_removed = sum(v for k, v in by_region.items() if k not in target_names)
         extent_removed_all = float(extent[total].sum()) * voxel
         extent_removed_new = float(extent[new].sum()) * voxel
         vessel_removed = sum(v for k, v in by_region.items() if k in vessel_names)
     else:
+        rf_target_delta = None
         by_region = {}
         for rid, count in (zip(*np.unique(labels[new], return_counts=True)) if len(new) else ()):
             by_region[truth.names[int(rid)]] = float(count) * voxel
@@ -1298,6 +1302,7 @@ def evaluate(engine, truth, planned_extent, before, controller, *,
         'simulatedSeconds': after['elapsedSeconds'] - before['elapsedSeconds'],
         'preparationRemovedMm3': after['preparationRemovedMm3'],
         'targetRemovedMm3': target_removed,
+        'targetRemovedFieldMm3': rf_target_delta,
         'targetRemovedTotalMm3': target_removed_all, 'targetResidualMm3': tumour_total - target_removed_all,
         'targetResidualFraction': (tumour_total - target_removed_all) / tumour_total,
         'plannedExtentRemovedMm3': extent_removed_new,

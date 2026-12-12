@@ -301,3 +301,70 @@ def test_park_assistant_splits_segments_exceeding_200_mm():
     assert all(np.linalg.norm(b - a) <= 200. + 1e-6 for a, b in zip(pts, pts[1:]))
     assert np.allclose(pts[-1], cmp.ASSISTANT_FAR_MM)
 
+
+def test_evaluate_reconciles_removal_field_and_whole_cell_removals():
+    scene = _Scene((41, 41, 41))
+    labels = np.ones(scene.shape, dtype=np.int32)  # region 1: Cerebral cortex (non-target)
+    tumour_ids = [np.ravel_multi_index((20, 20, k), scene.shape) for k in (10, 11, 12, 13)]
+    for cid in tumour_ids:
+        labels.ravel()[cid] = 2  # region 2: Tumour rim (target)
+    scene.labels = labels
+    scene.regions = [
+        {'id': 1, 'name': 'Cerebral cortex', 'material': 'soft_tissue'},
+        {'id': 2, 'name': 'Tumour rim', 'material': 'tumor', 'target': True},
+    ]
+    tumour = labels == 2
+    cerebral = np.ones(scene.shape, dtype=bool)
+    truth_obj = SimpleNamespace(
+        scene=scene, tumour=tumour, tracts={}, has_tracts=False, cerebral=cerebral,
+        vessel=np.zeros(scene.shape, dtype=bool), tissue=cerebral.copy(),
+        rigid=np.zeros(scene.shape, dtype=bool),
+        names={1: 'Cerebral cortex', 2: 'Tumour rim'},
+    )
+    planned_extent = tumour.copy()
+    prep_cell = np.ravel_multi_index((0, 0, 40), scene.shape)
+    emptied_tumour = tumour_ids[0]
+    lacerated_tumour = tumour_ids[1]
+    lacerated_cortex = np.ravel_multi_index((1, 1, 40), scene.shape)
+
+    class _Engine:
+        def __init__(self, state, m):
+            self.scene = scene
+            self.state = state
+            self.actions = [0] * (1 if state['elapsedSeconds'] == 0. else 3)
+            self._m = m
+
+        def metrics(self):
+            return self._m
+
+    before_engine = _Engine(
+        {'removed': [prep_cell], 'elapsedSeconds': 0., 'cusaV4': {'removalFieldV1': {'emptied': []}}},
+        {'removalFieldV1RemovedMm3': 0., 'removalFieldV1TargetRemovedMm3': 0.,
+         'removalFieldV1NonTargetRemovedMm3': 0., 'removalFieldV1RemovedByLabelMm3': {},
+         'preparationRemovedMm3': 1.0},
+    )
+    after_engine = _Engine(
+        {'removed': [prep_cell, emptied_tumour, lacerated_tumour, lacerated_cortex],
+         'elapsedSeconds': 5., 'injuryV1': {'lacerated': [lacerated_tumour, lacerated_cortex]},
+         'cusaV4': {'removalFieldV1': {'emptied': [emptied_tumour]}}},
+        {'removalFieldV1RemovedMm3': 1.25, 'removalFieldV1TargetRemovedMm3': 1.25,
+         'removalFieldV1NonTargetRemovedMm3': 0., 'removalFieldV1RemovedByLabelMm3': {'Tumour rim': 1.25},
+         'preparationRemovedMm3': 1.0},
+    )
+    before = cmp.snapshot(before_engine, truth_obj, planned_extent)
+    est = cmp.Estimate(truth_obj, cmp.NOMINAL, 0, _frame())
+    plan = cmp.Plan(est, (0., 0.), (0., 0., -1.))
+    ctrl = SimpleNamespace(
+        plan=plan, stop_reason='plan-complete', withdrawn=True, planned_lines=1, lines=[],
+        visited_swept=np.zeros(scene.shape, dtype=bool), physical_segments=[], reported_segments=[],
+        spared_contacts=0, vessel_events=[], peak_hex8_displacement_mm=0.,
+        tip_under_liquid_seconds=0., shaft_contacts_exposure=0, counts={}, refusal_counts={},
+    )
+    res = cmp.evaluate(after_engine, truth_obj, planned_extent, before, ctrl)
+    assert res['preparationRemovedMm3'] == 1.0
+    assert res['targetRemovedFieldMm3'] == pytest.approx(1.25)
+    assert res['targetRemovedMm3'] == pytest.approx(2.25)
+    assert res['nonTargetRemovedMm3'] == pytest.approx(1.0)
+    assert res['removedByRegionMm3'] == {'Tumour rim': pytest.approx(2.25), 'Cerebral cortex': pytest.approx(1.0)}
+    assert res['targetResidualMm3'] == pytest.approx(4.0 - 2.25)
+
