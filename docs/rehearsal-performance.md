@@ -2911,6 +2911,27 @@ Use the following independent `RESECTIONLAB_REFERENCE_PATHS` names for paired ru
 | `rest-snapshot-deepcopy` | Use `deepcopy` for each rest model. |
 | `vessel-contacts-all-capsules` | Build and test the full tool capsule list for each rod. |
 
+##### Hex8 model keys during recorded steering
+
+The CTRL_1277 app trace has 2,544 completed world ticks and 195 installed
+commits. Its first stage pass ranked Hex8 model construction highest among
+ticks above 25 ms (7.31 ms mean exclusive), followed by material polytope
+construction (6.67 ms). The reader called the builder about 25 times per
+`right:apply` tick even when the model stayed current.
+
+The memo checks the patch, hosts, removed list, cut edges, rigid and carried
+cells, detached fragments, canonical material-law key and the typed carve
+store's stamp before reconstructing the model key. Legacy mask dictionaries
+take the full key path. `hex-build-inputs` selects that path for both
+representations. The Hex8 model and solver use the same inputs.
+
+In stage mode, complete tick p50/p95/max changed from 18.18/61.91/355.23 ms
+to 15.55/56.19/341.07 ms. Hex8 build cost across all ticks fell from 4.10
+to 1.33 ms per tick exclusive. The fraction over 25 ms fell from 24.5%
+to 23.1%. The two 1-minute load averages at profile start were 4.34 and
+3.26. Both passes matched the app's 195 commit IDs. The steering and
+carving gate remains open.
+
 ##### Material gather and the episode tail (December 12)
 
 The frozen late and wet profiles declare `pia-clipped-v1` with the revision-3 tube. The native polytope

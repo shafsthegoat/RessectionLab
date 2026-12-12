@@ -380,10 +380,36 @@ def build(engine):
     """Revision-4 model and bookkeeping, cached on the committed ledgers."""
     from . import surgical_deformation_v2 as lattice
     from . import reference_paths
+    from .surgical_material_native import MaterialField
 
     box = v3._box(engine)
     origin, blocks, s, source_ids, material, offsets = box
     host_cells = coupled_host_cells(engine)
+    removed = engine.state['removed']
+    rigid, carried = lattice.rigid_cells(engine), _carried(engine)
+    blocked = lattice._blocked(engine) if reference_paths.use_reference('hex-cut-edges') else lattice._blocked_view(engine)
+    field = removal_field(engine)
+    n = field['declaration']['subSamplesPerAxis'] if field is not None else 1
+    fragments = _fragment_masks(engine)
+    if fragments and engine.state[FIELD]['fracture']['ledger']['subSamplesPerAxis'] != n:
+        raise ValueError('TISSUE_FRAGMENT_SUB_SAMPLE_RESOLUTION_CHANGED')
+    law = engine.state[FIELD]['material']
+    law_key = json.dumps(law, sort_keys=True)
+    previous = engine.__dict__.get('_tissue_v4_model')
+
+    # Cut transport and contact can ask repeatedly for the same Hex8 model
+    # between edits. The owned masks carry an exact content stamp across forks.
+    # The legacy dict has mutable word lists and always rebuilds the usual key.
+    inputs = None
+    if (not reference_paths.use_reference('hex-build-inputs') and type(removed) is list
+            and (field is None or type(field) is MaterialField)):
+        stamp = None if field is None else (type(field.store), field.store.stamp)
+        inputs = (host_cells, rigid, carried, blocked, n, stamp, fragments, law_key)
+        cached = engine.__dict__.get('_tissue_v4_build_inputs')
+        if (previous is not None and previous[0] is box and cached is not None
+                and cached[0] is previous and cached[1] == inputs and removed == cached[2]):
+            return previous[2:]
+
     host_local = {}
     if host_cells:
         material = material.copy(); offsets = dict(offsets)
@@ -396,26 +422,20 @@ def build(engine):
                     material[index] = 1
                     host_local[cell] = index
                 offsets[cell] = index
-    omitted = frozenset(c for c in engine.state['removed'] if c in offsets)
-    omitted |= frozenset(c for c in lattice.rigid_cells(engine) if c in offsets)
-    omitted |= frozenset(c for c in _carried(engine) if c in offsets)    # staticLatticeRevision: outside the domain
-    blocked = lattice._blocked(engine) if reference_paths.use_reference('hex-cut-edges') else lattice._blocked_view(engine)
+    omitted = frozenset(c for c in removed if c in offsets)
+    omitted |= frozenset(c for c in rigid if c in offsets)
+    omitted |= frozenset(c for c in carried if c in offsets)   # staticLatticeRevision: outside the domain
     cuts = tuple(sorted(edge for edge in blocked if edge[0] in offsets and edge[1] in offsets))
-    field = removal_field(engine)
-    n = field['declaration']['subSamplesPerAxis'] if field is not None else 1
     holes = (() if field is None else tuple(sorted((int(c), tuple(words)) for c, words in field['cells'].items()
                                                  if int(c) in offsets and int(c) not in omitted)))
     frozen = frozenset()
-    fragments = _fragment_masks(engine)
     if fragments:
         # Fracture revision 2: detached material leaves the elastic patch (it is a free body).
-        if engine.state[FIELD]['fracture']['ledger']['subSamplesPerAxis'] != n:
-            raise ValueError('TISSUE_FRAGMENT_SUB_SAMPLE_RESOLUTION_CHANGED')
         omitted, holes, frozen = _without_fragments(fragments, omitted, holes, offsets, n)
-    law = engine.state[FIELD]['material']
-    key = (omitted, cuts, n, holes, json.dumps(law, sort_keys=True), host_cells)
-    previous = engine.__dict__.get('_tissue_v4_model')
+    key = (omitted, cuts, n, holes, law_key, host_cells)
     if previous is not None and previous[0] is box and previous[1] == key:
+        if inputs is not None:
+            engine._tissue_v4_build_inputs = previous, inputs, removed[:]
         return previous[2:]
     scene = engine.scene
     halo_shape = blocks * s + 2
@@ -527,7 +547,9 @@ def build(engine):
                 centreRas=centre_ras, hostTissueCells=host_cells)
     if fragments:
         data['fragmentCells'] = frozen
-    engine._tissue_v4_model = box, key, model, data
+    engine._tissue_v4_model = built = box, key, model, data
+    if inputs is not None:
+        engine._tissue_v4_build_inputs = built, inputs, removed[:]
     return model, data
 
 

@@ -38,7 +38,8 @@ coupled preconditioner before the residual check, as before the deferral
 (surgical_tissue_mechanics_v4). ``hex-history-rebuild`` rebuilds the patch's node offsets and Prony memory
 from the published ``history`` mapping at every ask instead of once per publication (seeded by the
 publisher); ``hex-publish-rows`` writes the published ``history`` and displacement rows one ``tolist`` per
-row; ``hex-strain-batch-certificate`` measures every moving element (det and SVD) when the strain
+row; ``hex-build-inputs`` rebuilds the Hex8 model key on every reader call, even between edits to the
+same stamped owned field and patch inputs. ``hex-strain-batch-certificate`` measures every moving element (det and SVD) when the strain
 certificate of the whole batch fails instead of certifying element by element (surgical_tissue_mechanics_v4).
 ``tube-witness-rebuild`` builds the cut transport and the tube witnesses at every ask instead of once per
 transport, pose, tool and retained material (surgical_passive_contact).
