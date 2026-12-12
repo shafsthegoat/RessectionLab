@@ -461,24 +461,27 @@ def _rehearsal_stage(name, output, paths, collection, inputs, check, log, candid
         surfaces.build_source_surfaces(
             paths["opening"] / "host-rehearsal.ressectionlab",
             surfaces.converted_host_paths(paths["host"] / "host-sources.json"), output,
-            log=surface_progress,
+            log=surface_progress, check=check,
         )
     elif name == "vessels":
         vessels.bind_vessel_lumens(paths["opening"] / "host-rehearsal.ressectionlab",
                                  paths["surfaces"] / "operative-source-surfaces.npz",
-                                 paths["opening"] / "landmarks.json", output)
+                                 paths["opening"] / "landmarks.json", output, check=check)
     elif name == "pia":
-        surfaces.bind_pial_boundary(paths["vessels"] / "host-rehearsal.ressectionlab",
-                                    paths["vessels"] / "operative-source-surfaces.npz", output,
-                                    paths["vessels"] / "landmarks.json")
+        bound_vessels = "vesselMask" in json.loads((paths["host"] / "host-sources.json").read_text())
+        anatomy = paths["vessels" if bound_vessels else "opening"]
+        asset = paths["vessels" if bound_vessels else "surfaces"]
+        surfaces.bind_pial_boundary(anatomy / "host-rehearsal.ressectionlab",
+                                    asset / "operative-source-surfaces.npz", output,
+                                    anatomy / "landmarks.json", check=check)
     elif name == "start":
         landmarks = json.loads((paths["pia"] / "landmarks.json").read_text())
         rehearsal.prepare_start(paths["pia"] / "source-pial-boundary.ressectionlab", output,
                                 landmarks, stepping_revision=3, check=check)
 
 
-def prepare_for_rehearsal(collection, *, target_layer_id=None, run=False, explore=False, corridor_id=None,
-                          check=None, progress=None):
+def prepare_for_rehearsal(collection, *, target_layer_id=None, vessel_layer_id=None, run=False, explore=False,
+                          corridor_id=None, check=None, progress=None):
     """Resume the operative derivative without changing the patient's native study."""
     from contextlib import nullcontext
     import shutil
@@ -494,16 +497,40 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, run=False, explor
         if current.identity() != collection.identity():
             raise ValueError("Patient changed; refresh preparation before running")
         try:
-            inputs = rehearsal_inputs(collection, target_layer_id)
+            inputs = rehearsal_inputs(collection, target_layer_id, vessel_layer_id=vessel_layer_id)
         except ValueError as error:
             return {"status": "blocked", "reason": str(error), "outcomes": []}
         reference, head, _, selected = inputs
+        vessel = selected[1][0] if len(selected) > 1 else None
+        head_layers = [member[0] for member in head.get("rehearsal_members", ())]
+        def stage_name(layer):
+            provenance = layer.get("provenance", {})
+            model = provenance.get("model")
+            if isinstance(model, dict):
+                model = model.get("name")
+            if isinstance(model, str) and model:
+                return model
+            return "Model estimate" if provenance.get("kind") == "image_derived_estimate" else "Supplied annotation"
+
+        evidence = {"headStages": list(dict.fromkeys(str(stage_name(layer)) for layer in head_layers)),
+                    "lesionStage": str(stage_name(selected[0][0])),
+                    "vesselStage": str(stage_name(vessel)) if vessel else None}
         configuration = Path(__file__).resolve().parents[2] / "desktop/src/integrated-configuration.json"
         input_key = digest({"operation": "prepare-for-rehearsal-v2", "configuration": file_hash(configuration),
                             "patient": current.identity(), "reference": reference["id"], "head": head["id"],
-                            "lesion": selected[0][0]["id"], "vessels": selected[1][0]["id"]})
+                            "lesion": selected[0][0]["id"], "vessels": vessel["id"] if vessel else None})
         root = collection.path(f"rehearsal-cache/{input_key}")
         receipts = _receipts(collection)
+        region_status = receipts.get("brain-regions", {}).get("status")
+        notices = (["Brain-region reconstruction did not complete. Rehearsal preparation can continue "
+                    "with the full-head reconstruction. Missing region labels remain unknown."]
+                   if region_status in RETRY_STATUSES else [])
+        unknown_vessels_notice = ("Vessels are UNKNOWN. There is no usable angiography layer selected for this rehearsal. "
+                                  "Preparation can show the modeled anatomy without checking vessel clearance.")
+        if vessel is None:
+            notices.append(unknown_vessels_notice)
+        if head_layers and "csf" not in head["rehearsal_roles"]:
+            notices.append("Cerebrospinal fluid labels are UNKNOWN. The prepared field uses the available brain and skull labels.")
         proposal = root / "corridors.json"
         record = json.loads(proposal.read_text()) if proposal.is_file() else None
         corridors = record["corridors"] if record else []
@@ -515,6 +542,25 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, run=False, explor
         paths = {name: collection.path(f"rehearsal-cache/{input_key}/"
                                       f"{'corridor-b/' if alternative and name != 'host' else ''}{name}")
                  for name, _, _ in REHEARSAL_STAGES}
+
+        def published_corridor(row):
+            result = {k: v for k, v in row.items() if k != "candidate"}
+            prefix = root / "corridor-b" if row["id"] == "b" else root
+            proof = receipts.get(f"rehearsal:{input_key}:{'b:' if row['id'] == 'b' else ''}start", {})
+            start = prefix / "start"
+            package = start / "cusa-standoff.ressectionlab"
+            if proof.get("status") == "cached" and package.is_file():
+                from scripts.plan_opening_by_rule import prepared_corridor
+                from .imaging import load_case
+
+                check()
+                result["prepared"] = prepared_corridor(
+                    load_case(paths["host"] / "host.ressectionlab"), package,
+                    json.loads((start / "prepared-start.json").read_text()),
+                    json.loads((prefix / "opening/opening-rule.json").read_text()), row,
+                )
+            return result
+
         def stage_key(name):
             return f"rehearsal:{input_key}:{'b:' if alternative and name != 'host' else ''}{name}"
 
@@ -522,17 +568,38 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, run=False, explor
         ready = True
         rebuild = False
         stages = REHEARSAL_STAGES[:1] if explore else REHEARSAL_STAGES
+        find_corridors = ("corridors", "Find distinct rehearsal corridors", ())
+        progress_stages = [*stages, find_corridors] if explore else stages
+        stage_rows = {name: {"id": name, "label": label, "status": "ready"}
+                      for name, label, _ in progress_stages}
+
+        def publish(fraction, message, row=None):
+            if row is not None:
+                stage_rows[row["id"]] = row
+            progress(fraction, message, {"rehearsalStages": list(stage_rows.values())})
+
+        if run or explore:
+            publish(0., "Checking the study for rehearsal")
         for index, (name, label, artifacts) in enumerate(stages):
             check()
+            if name == "vessels" and not vessel:
+                row = {"id": name, "label": label, "status": "unavailable",
+                       "reason": "Vessels are UNKNOWN", "elapsedSeconds": 0.}
+                outcomes.append(row)
+                if run:
+                    publish((index + 1) / len(progress_stages), row["reason"], row)
+                continue
+            stage_started = time.monotonic()
             stage_id = stage_key(name)
             output = paths[name]
             previous = receipts.get(stage_id, {})
             expected = {item["id"]: item["sha256"] for item in previous.get("outputs", [])}
             cached = (ready and not rebuild and previous.get("status") == "cached" and expected.keys() == set(artifacts)
                       and all((output / file).is_file() and not (output / file).is_symlink() for file in artifacts))
+            if ready and (run or explore):
+                publish(index / len(progress_stages), label, {"id": name, "label": label, "status": "running"})
             if cached and (run or explore):
                 cached = all(file_hash(output / file, check=check) == expected[file] for file in artifacts)
-            stage_started = time.monotonic()
             status, reason = ("cached", "Prepared output retained") if cached else ("ready", "")
             if not ready:
                 status, reason = "blocked", "Requires the previous preparation stage"
@@ -559,12 +626,9 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, run=False, explor
                     shutil.rmtree(output, onexc=tolerate_removed_sidecar)
                 root.mkdir(parents=True, exist_ok=True)
 
-                def notify():
-                    progress(index / len(REHEARSAL_STAGES), label)
-
-                notify()
                 try:
-                    _rehearsal_stage(name, output, paths, collection, inputs, check, notify, candidate)
+                    _rehearsal_stage(name, output, paths, collection, inputs, check,
+                                     lambda: publish(index / len(progress_stages), label), candidate)
                     check()
                     if PatientImagingCollection(collection.root).identity() != current.identity():
                         raise ValueError("Patient changed during preparation")
@@ -581,9 +645,22 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, run=False, explor
                     logging.getLogger(__name__).exception("Rehearsal preparation failed during %s", name)
                     status = "failed"
                     if name == "opening":
-                        reason = "The opening search could not establish a stable exposure from the available anatomy."
+                        from scripts.plan_opening_by_rule import PreparedOpeningRefused
+
+                        if isinstance(error, PreparedOpeningRefused) and error.reflected_tissue_blocked:
+                            reason = ("Tissue moved aside for the assumed opening still blocks this corridor. "
+                                      "Choose another corridor in Plan.")
+                        elif isinstance(error, PreparedOpeningRefused) and error.outside_dural_footprint:
+                            reason = ("The instrument's path falls outside the assumed opening in the dura. "
+                                      "Choose another corridor in Plan.")
+                        else:
+                            reason = "The opening search could not establish a stable exposure from the available anatomy."
                     elif name == "start":
-                        reason = "The instruments could not be placed at the prepared field with the required clearance."
+                        if str(error).startswith(("PATCH_CENTRE_UNKNOWN:", "STANDOFF_SURFACE_UNKNOWN:")):
+                            reason = ("Preparation could not find a supported site on the registered cortical "
+                                      "surface inside this opening for the instrument.")
+                        else:
+                            reason = "The instruments could not be placed at the prepared field with the required clearance."
                     else:
                         reason = f"{label} could not finish. Check the source reconstruction and alignment, then retry."
                     hashes = []
@@ -593,14 +670,24 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, run=False, explor
                 _checkpoint(collection, receipts)
             elif previous.get("status") in {"failed", "interrupted"}:
                 status, reason = previous["status"], previous["reason"]
+            elapsed = (time.monotonic() - stage_started if run or explore
+                       else previous.get("elapsedSeconds", 0.))
             outcomes.append({"id": name, "label": label, "status": status, "reason": reason,
-                             "elapsedSeconds": receipts.get(stage_id, {}).get("elapsedSeconds", 0.)})
+                             "elapsedSeconds": elapsed if status != "blocked" else 0.})
             ready = status in {"complete", "cached"}
-            if (run or explore) and ready:
-                progress((index + 1) / len(REHEARSAL_STAGES), f"{label} · {reason}")
+            if name == "host" and ready and vessel and head_layers:
+                source_paths = json.loads((output / "host-sources.json").read_text())
+                if "vesselMask" not in source_paths:
+                    vessel = None
+                    evidence["vesselStage"] = None
+                    notices.append(unknown_vessels_notice)
+            if run or explore:
+                message = f"{label} · {reason}" if ready else "Preparation stopped"
+                publish((index + int(ready)) / len(progress_stages), message, outcomes[-1])
         if explore and ready and (record is None or rebuild):
             from scripts.plan_opening_by_rule import explore_openings
-            progress(.75, "Find distinct rehearsal corridors")
+            search_started = time.monotonic()
+            publish(.5, find_corridors[1], {"id": "corridors", "label": find_corridors[1], "status": "running"})
             record = explore_openings(paths["host"] / "host.ressectionlab", check=check)
             corridors = record["corridors"]
             with tempfile.NamedTemporaryFile(dir=root, mode="w", delete=False) as out:
@@ -611,16 +698,23 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, run=False, explor
                     os.replace(temporary, proposal)
                 finally:
                     temporary.unlink(missing_ok=True)
+            outcomes.append({"id": "corridors", "label": find_corridors[1], "status": "complete",
+                             "elapsedSeconds": time.monotonic() - search_started})
+            publish(1., "Rehearsal corridors ready", outcomes[-1])
+        elif explore and ready:
+            outcomes.append({"id": "corridors", "label": find_corridors[1], "status": "cached", "elapsedSeconds": 0.})
+            publish(1., "Rehearsal corridors ready", outcomes[-1])
         if explore:
-            return {"status": "available" if ready else "failed", "outcomes": outcomes,
-                    "corridors": [{k: v for k, v in row.items() if k != "candidate"} for row in corridors],
-                    "preparedCorridorIds": [row["id"] for row in corridors if (
-                        receipts.get(f"rehearsal:{input_key}:{'b:' if row['id'] == 'b' else ''}start", {}).get("status") == "cached"
-                        and (root / ("corridor-b/start" if row["id"] == "b" else "start") / "cusa-standoff.ressectionlab").is_file()
-                    )], "wallSeconds": time.monotonic() - started}
-        result = {"status": "prepared" if ready else "failed" if run else "available",
+            published = [published_corridor(row) for row in corridors]
+            return {"status": "available" if ready else "failed", "outcomes": outcomes, "notices": notices, "evidence": evidence,
+                    "corridors": published, "preparedCorridorIds": [row["id"] for row in published if "prepared" in row],
+                    "wallSeconds": time.monotonic() - started}
+        result = {"status": "prepared" if ready else "failed" if run else "available", "notices": notices, "evidence": evidence,
                   "outcomes": outcomes, "wallSeconds": time.monotonic() - started}
         if ready:
             result["packagePath"] = str(paths["start"] / "cusa-standoff.ressectionlab")
-            progress(1., "Ready to rehearse")
+            if run:
+                if corridor is not None:
+                    result["corridors"] = [published_corridor(corridor)]
+                publish(1., "Ready to rehearse")
         return result

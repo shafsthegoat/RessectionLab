@@ -269,10 +269,10 @@ function bindOperations() {
     return result;
   });
   handle('anatomyPrepare', async args=>{
-    args=plainArgs(args,['collectionId','snapshotId','action','planId','retryFailed','tumorIndication','fullHeadConfirmed','includeDuralProxy','targetLayerId','corridorId','requestId']);
+    args=plainArgs(args,['collectionId','snapshotId','action','planId','retryFailed','tumorIndication','fullHeadConfirmed','includeDuralProxy','targetLayerId','vesselLayerId','corridorId','requestId']);
     if(args.action==='rehearsalOpen'){
-      const {collectionId,snapshotId,targetLayerId,corridorId}=args;
-      const status={action:'rehearsalStatus',collectionId,snapshotId,targetLayerId,corridorId};
+      const {collectionId,snapshotId,targetLayerId,vesselLayerId,corridorId}=args;
+      const status={action:'rehearsalStatus',collectionId,snapshotId,targetLayerId,vesselLayerId,corridorId};
       let prepared=await engine.request('anatomyPrepare',status,300000);
       if(!prepared?.packagePath&&corridorId===undefined&&prepared?.status==='available')
         prepared=await engine.request('anatomyPrepare',{...status,corridorId:'b'},300000);

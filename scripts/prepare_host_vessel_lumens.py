@@ -164,8 +164,9 @@ def main():
 def bind_vessel_lumens(source, asset_path, landmarks_path, output, *, local_wall_support=True,
                       localize_end_clipping=False, require_instrument_purchase=False, bone_holder_route=None,
                       track_field_composition=False, assumed_perfusion_path=None, perfusion_face=None,
-                      perfusion_arc_mm=None, scenario=RESEARCH_GRADIENT):
+                      perfusion_arc_mm=None, scenario=RESEARCH_GRADIENT, check=lambda: None):
     case = load_case(source)
+    check()
     toolbox = read_case_artifacts(source)['surgical_toolbox']
     if toolbox['position'] != 0 or any(b['actions'] for b in toolbox['branches'].values()):
         raise ValueError('Start with an intact host source, preserving the historical workspace and its replay.')
@@ -186,6 +187,7 @@ def bind_vessel_lumens(source, asset_path, landmarks_path, output, *, local_wall
             parser.error('Field composition requires a declared bleeding model.')
         exposure['fieldCompositionRevision'] = surgical_field_composition.REVISION
     asset = read_asset(asset_path, case_hash=case.semantic_hash, host_case_hash=host['hostCaseHash'])
+    check()
     header = asset['header']
     if header['workingGrid']['shape'] != list(original.shape) or not np.array_equal(header['workingGrid']['affine'], original.affine):
         raise ValueError('The source centreline asset and intact case do not share the exact working grid.')
@@ -194,6 +196,7 @@ def bind_vessel_lumens(source, asset_path, landmarks_path, output, *, local_wall
         raise ValueError('The landmarks do not bind to this intact source.')
     original_asset_sha = sha256_file(asset_path)
     properties[lumen.PROPERTY] = declare_geometry(original, asset, original_asset_sha)
+    check()
     if local_wall_support:
         properties[lumen.PROPERTY][lumen.LOCAL_SUPPORT_REVISION] = 1
     if localize_end_clipping:
@@ -230,11 +233,13 @@ def bind_vessel_lumens(source, asset_path, landmarks_path, output, *, local_wall
             scene.properties['operativeExposureV1']['bodies']['bone']['cells'])
     output.mkdir(parents=True, exist_ok=False)
     package = save_case(updated, output/'host-rehearsal.ressectionlab', artifacts={'surgical_toolbox': record})
+    check()
     write(output/'landmarks.json', {**marks, 'caseHash': updated.semantic_hash,
                                     'sceneId': scene.identity, 'sourceCaseId': updated.case_id})
     rebound = {**header, 'operativeCaseId': updated.case_id, 'operativeCaseHash': updated.semantic_hash}
     derivative = output/ASSET_NAME
     write_asset({'header': rebound, 'arrays': asset['arrays']}, derivative)
+    check()
     verified = read_asset(derivative, case_hash=updated.semantic_hash, host_case_hash=host['hostCaseHash'])
     if verified['header']['arrays'] != header['arrays']:
         raise ValueError('Source surface array digests changed during derivative binding.')

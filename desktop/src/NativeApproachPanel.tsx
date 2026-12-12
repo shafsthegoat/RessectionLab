@@ -117,12 +117,16 @@ export function NativeApproachPanel({workspace:w,onPreview,onEditStateChange}:{w
     w.setCursor(target);
   }
   const targetLabel=(id?:string|null)=>p.targetOptions.find(option=>option.layerId===id)?.label??id??undefined;
+  const needsAlignmentReview=(reason?:string)=>/^Registration for .+ needs review$/.test(reason??'');
+  const alignmentReviewMessage='Review the lesion scan alignment in Scans before comparing approaches.';
   const layerLabels=Object.fromEntries([...b.document.layers.map(row=>[row.id,row.label]),...(m?.structures??[]).map(row=>[row.layerId,row.label])]);
   return <div className="native-approaches unified-sidebar" data-approach-pending={p.pending} data-approach-dirty={dirty}>
     <div className="approach-intro"><h1>Compare approaches</h1>
       {!p.loading&&<>
         <p>{canPlan?'Source anatomy supports geometric comparison.':
-          p.targetOptions.some(option=>option.target)?'Select a lesion candidate to compare approaches.':'Geometric comparison needs a nonempty lesion label linked to aligned source anatomy.'}</p>
+          p.targetOptions.some(option=>option.target)?'Select a lesion candidate to compare approaches.':
+          p.targetOptions.some(option=>needsAlignmentReview(option.reason))?alignmentReviewMessage:
+            'Geometric comparison needs a nonempty lesion label linked to aligned source anatomy.'}</p>
         <p>{rehearsalAvailability(p.rehearsalOptions)}</p>
       </>}
     </div>
@@ -136,7 +140,8 @@ export function NativeApproachPanel({workspace:w,onPreview,onEditStateChange}:{w
       {targetOption.focusMeaning&&<p>{targetOption.focusMeaning}. Coordinates are editable.</p>}
     </details>}
     {p.targetOptions.some(option=>!option.target)&&<details><summary>Unavailable target candidates</summary>
-      {p.targetOptions.filter(option=>!option.target).map(option=><p key={option.layerId}>{option.label} · {option.reason??'Source geometry unavailable'}</p>)}
+      {p.targetOptions.filter(option=>!option.target).map(option=><p key={option.layerId}>{option.label} · {
+        needsAlignmentReview(option.reason)?alignmentReviewMessage:option.reason??'Source geometry unavailable'}</p>)}
     </details>}
     <section className="approach-editor"><fieldset disabled={blocked||!canPlan}><div className="approach-section-heading"><h2>{selected?'Edit selected approach':'Set the entry patch'}</h2>{(selected||defaultTarget)&&<button aria-label="Focus selected target" title={targetOption?.target?'Show the target layer and center the linked slices at the planned endpoint':'Center the linked slices at the planned endpoint'} disabled={!w.patientFrameReady} onClick={showPlanningTarget}><Focus size={13}/> Show target</button>}</div>
       <label className="approach-radius">Corridor radius <output>{mm(radius)} mm</output><input aria-label="Corridor radius" type="range" min=".5" max={Math.max(12,radius)} step=".5" disabled={blocked} value={radius} onChange={e=>edit({radius:+e.target.value})}/></label>

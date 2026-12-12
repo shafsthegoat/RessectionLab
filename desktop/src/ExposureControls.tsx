@@ -15,6 +15,7 @@ export function ExposureControls({exposure, draft, preparedEntry=false}: {
   const [selected, select] = useState<ExposureBodyName>('scalp');
   const body = exposure.bodies[selected];
   const prepared = exposure.preparedExposure;
+  const vascularLabel = prepared?.missingLayers.includes('angiography_vessel')?'vessels':'vessel completeness';
   const carried = exposure.objects.filter(item => item.status === 'carried').length;
   const retrieved = exposure.objects.filter(item => item.status === 'retrieved').length;
   const placed = exposure.objects.length - carried - retrieved;
@@ -29,7 +30,7 @@ export function ExposureControls({exposure, draft, preparedEntry=false}: {
     </header>
     {prepared && <p className="surgical-note">
       Footprint: bone flap Ø {(2 * prepared.plannedOpening.boneRadiusMm).toFixed(1)} mm · dural opening Ø {(2 * prepared.duralOpening.radiusMm).toFixed(1)} mm
-      {preparedEntry?<>{' '}· Opening and dura assumed from the reconstruction.<br/>UNKNOWN · tracts, function, vessel completeness</>:
+      {preparedEntry?<>{' '}· Opening and dura assumed from the reconstruction.<br/>UNKNOWN · tracts, function, {vascularLabel}</>:
         <>{' '}· Provenance: {prepared.provenance} ({prepared.mode}, {prepared.rule.normalSource})
         {' '}· UNKNOWN layers: {prepared.missingLayers.length > 0 ? prepared.missingLayers.map(describe).join(', ') : 'none'}</>}
     </p>}

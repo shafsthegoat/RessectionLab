@@ -564,6 +564,8 @@ export function RouteComparison({
   );
 }
 
+const WORKSPACE_SAVED_MESSAGE = "Workspace saved locally · images, layers and views preserved";
+
 export default function App() {
   const [api, setApi] = useState<ResectionApi | null>(
     window.resectionApi ?? null,
@@ -1035,7 +1037,7 @@ export default function App() {
       try{
         const prepared=await nativeApi.anatomyPrepare({action:'rehearsalOpen',collectionId:binding.collectionId,
           snapshotId:binding.document.snapshot_id,targetLayerId:study.planning.activeTargetLayerId??undefined,
-          corridorId:preparedCorridor});
+          vesselLayerId:rehearsalPlan.vesselLayerId,corridorId:preparedCorridor});
         if(!prepared||!current||generation!==caseGeneration.current)return;
         setPreparedField({selection:preparedSelection,caseHash:prepared.caseHash});
         setOperativeKey(null);
@@ -1507,7 +1509,7 @@ export default function App() {
         },
       });
       if (result?.saved) {
-        setMessage("Workspace saved locally · images, layers and views preserved");
+        setMessage(WORKSPACE_SAVED_MESSAGE);
         api.listCases?.().then(setLibraryCases).catch(()=>{});
       }
     });
@@ -2466,7 +2468,7 @@ export default function App() {
             ? "Local engine stopped · Reopen the app to reconnect"
             : hydrating
               ? "Transferring source imaging to the local viewer…"
-              : viewingPrepared ? (surgical.view?'Prepared field ready':'Opening the rehearsal field…')
+              : viewingPrepared && message!==WORKSPACE_SAVED_MESSAGE ? (surgical.view?'Prepared field ready':'Opening the rehearsal field…')
               : native.scanPreview ? native.message : (operation?.message ?? (native.binding?native.message:message))}
         </span>
         {native.scanPreview ? (

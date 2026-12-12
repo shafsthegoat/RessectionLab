@@ -18,6 +18,37 @@ sys.path[:0] = [str(ROOT / 'scripts')]
 import integrated_rehearsal as ir  # noqa: E402
 
 
+def test_prepared_start_searches_the_dural_footprint_with_the_same_clearance_guard(monkeypatch):
+    from rehearse_host_glioma import guarded_prepared_site
+    from resectionlab import surgical_operative_exposure, surgical_patch_centre
+
+    centre = [0., 0., 0.]
+    outer = [6., 0., 0.]
+    scene = SimpleNamespace(
+        properties={'operativeExposureV1': {'bodies': {'dura': {'cells': [1, 2]}}}},
+        points=lambda cells: np.asarray([outer, centre]),
+    )
+    engine = SimpleNamespace(scene=scene)
+    landmarks = {'corticalContactRasMm': centre}
+    queries = []
+
+    def blocker(current_engine, site, *, check_vessels):
+        assert current_engine is engine and check_vessels
+        queries.append(site.tolist())
+        return 'REFLECTED_OR_PARKED:Dura (assumed)' if site[0] == 0. else None
+
+    monkeypatch.setattr(surgical_patch_centre, 'exposed_cortex', lambda scene, point: point.tolist())
+    monkeypatch.setattr(surgical_patch_centre, 'registered_sites', lambda scene, marks: iter([
+        (np.asarray(marks['corticalContactRasMm']), None)
+    ]))
+    monkeypatch.setattr(surgical_operative_exposure, 'prepared_corridor_blocker', blocker)
+    selected, posed_landmarks, refused = guarded_prepared_site(engine, landmarks, lambda: None)
+    assert selected == outer and posed_landmarks['corticalContactRasMm'] == outer
+    assert landmarks['corticalContactRasMm'] == centre
+    assert queries == [centre, outer]
+    assert refused == [{'siteRasMm': centre, 'reason': 'REFLECTED_OR_PARKED:Dura (assumed)'}]
+
+
 @pytest.fixture(scope='module')
 def host():
     from resectionlab import surgical_host_rehearsal as rehearsal

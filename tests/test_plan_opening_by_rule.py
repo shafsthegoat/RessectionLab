@@ -5,6 +5,7 @@ import math
 import sys
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -92,7 +93,57 @@ def test_a_generated_head_builds_anatomy_checked_opening(case):
     assert scene.properties['operativeExposureV1']['bodies']['bone']['portCells']
 
 
-def test_pilot_independent_refusal_skips_redundant_pilot_bearings(case, tmp_path, monkeypatch):
+def test_assumed_opening_checks_cancellation_between_refused_folds(case, monkeypatch):
+    from resectionlab import surgical_operative_exposure
+
+    study, roles = case
+    axis = rule.corridor_axes(study, roles)[0]
+    attempts = []
+    monkeypatch.setattr(surgical_operative_exposure, 'prepared_corridor_blocker',
+                        lambda *args, **kwargs: 'OUTSIDE_DURAL_FOOTPRINT')
+
+    def cancel():
+        if attempts:
+            raise InterruptedError('cancelled')
+
+    with pytest.raises(InterruptedError, match='cancelled'):
+        rule.evaluate_prepared(study, axis, 22., dural_margin_mm=7.,
+                               rule_meta={}, attempts=attempts, check=cancel)
+    assert len(attempts) == 1 and attempts[0]['status'] == 'refused'
+
+
+@pytest.mark.parametrize('blocker,retry', [
+    ('PREPARED_CORRIDOR_BLOCKED: REFLECTED_OR_PARKED:Scalp skin', True),
+    ('PREPARED_CORRIDOR_BLOCKED: REFLECTED_OR_PARKED:Dura (assumed)', False),
+])
+def test_opening_retries_scalp_only_when_moved_scalp_blocks_the_corridor(monkeypatch, blocker, retry):
+    from resectionlab.surgical_exposure_geometry import MAX_ANGLE
+
+    calls = []
+    result = object()
+
+    def build(*args, prepared_exposure, prepared_attempts, prepared_validator, **kwargs):
+        calls.append(prepared_exposure)
+        assert prepared_exposure['requireClearCorridor'] and callable(prepared_validator)
+        if len(calls) == 1:
+            prepared_attempts.append({'status': 'refused', 'reason': blocker})
+            raise ValueError(blocker)
+        return result
+
+    monkeypatch.setattr(host, 'build_host_rehearsal', build)
+    args = (None, np.array([0., 0., 1.]), 22.)
+    options = dict(dural_margin_mm=7., rule_meta={}, retry_scalp=True)
+    if retry:
+        assert rule.evaluate_prepared(*args, **options) is result
+        assert calls == [calls[0], {**calls[0], 'scalpAngleRad': MAX_ANGLE}]
+        assert 'scalpAngleRad' not in calls[0]
+    else:
+        with pytest.raises(ValueError, match='PREPARED_CORRIDOR_BLOCKED'):
+            rule.evaluate_prepared(*args, **options)
+        assert len(calls) == 1
+
+
+def test_pilot_independent_refusal_skips_redundant_pilot_bearings(case, tmp_path, monkeypatch, capsys):
     study, _ = case
     host_path = tmp_path / 'host.ressectionlab'
     from resectionlab.imaging import save_case
@@ -117,8 +168,10 @@ def test_pilot_independent_refusal_skips_redundant_pilot_bearings(case, tmp_path
         'plan_opening_by_rule.py', str(host_path), str(tmp_path / 'out'),
         '--tilts', '3', '--bearings', '1', '--corridors', '1',
     ])
-    with pytest.raises(SystemExit, match='OPENING_BY_RULE_NO_FEASIBLE_KERF'):
+    with pytest.raises(SystemExit) as stopped:
         rule.main()
+    assert stopped.value.code == 2
+    assert 'OPENING_BY_RULE_NO_FEASIBLE_KERF' in capsys.readouterr().err
     # First axis failed with EXPOSURE_* -> tried once instead of 8 times; normal and tilt=3 failed with kerf -> tried 8 each.
     assert len(calls) == 1 + 8 + 8
 
@@ -130,3 +183,29 @@ def test_nearby_axes_includes_calvarial_normal_beyond_default_tilt():
     assert np.allclose(axes[0][0], nominal)
     assert np.allclose(axes[1][0], normal)
     assert axes[1][1] == pytest.approx(21.)
+
+
+def test_prepared_reach_uses_the_saved_footprint_and_working_site(monkeypatch):
+    from resectionlab import imaging
+    from resectionlab.surgical_operative_exposure import encode_runs
+
+    volume = np.zeros((8, 8, 8), bool)
+    volume[4, 4, 1] = volume[5, 5, 1] = volume[1, 1, 1] = True
+    proposed = {'entry': [3., 3., 6.]}
+    exposure = {'plannedOpening': {'entryRasMm': proposed['entry'], 'boneRadiusMm': 18.},
+                'duralOpening': {'centerRasMm': [4., 4., 5.], 'radiusMm': 11.,
+                                 'columnRuns': encode_runs({i * 8 + j for i in range(3, 6) for j in range(3, 6)})}}
+    source = SimpleNamespace(frame='RAS+', affine=np.eye(4), mri=volume,
+                             metadata={'surgical_properties': {'preparedExposureV1': exposure}})
+    monkeypatch.setattr(imaging, 'load_case', lambda _: source)
+    monkeypatch.setattr(host, 'host_roles', lambda _: ({'tumour_rim': volume}, {}, {}))
+    result = rule.prepared_corridor(
+        source, 'prepared', {'standOff': {'posedPiaRasMm': [4., 4., 2.], 'cusaStandoffRasMm': [4., 4., 4.]}},
+        {'tried': [{'status': 'refused', 'reason': 'PREPARED_CORRIDOR_BLOCKED: OUTSIDE_DURAL_FOOTPRINT'}]},
+        proposed,
+    )
+    assert result['boneDiameterMm'] == 36 and result['duralDiameterMm'] == 22
+    assert result['entry'] == [4., 4., 6.] and result['workingSite'] == [4., 4., 2.]
+    assert result['depthMm'] == 5 and result['straightReachPercent'] == pytest.approx(100. / 3.)
+    assert result['nearestVesselMm'] is None
+    assert 'The instrument did not fit through the opening in the dura.' in result['reasons']

@@ -828,6 +828,18 @@ def _dural_opening_columns(scene):
     return set(expand_runs(dural['columnRuns'], max_index=scene.shape[0] * scene.shape[1], label='duralOpening.column'))
 
 
+STRAIGHT_TOOL_REACH_DESCRIPTION = (
+    'Sampled CUSA reach with clearance: lesion-estimate volume near sampled tip sites with a straight '
+    'CUSA path at a tested angle, checking modeled vessel and rigid-tissue clearance along the shaft and '
+    'handpiece and, when provided, passage through the prepared dural window.'
+)
+PLAN_AXIS_PROJECTION_DESCRIPTION = (
+    'Axis projection in Plan: fraction of lesion-estimate voxels behind the entry in a cylinder through the '
+    'lesion centre, parallel to the corridor axis, with radius equal to the assumed dural radius minus 1 mm. '
+    'This calculation includes no obstacle checks along the path.'
+)
+
+
 def straight_tool_reach(scene, tumour_mask, vessel_mask, rigid_mask, *, axis=(0., 0., -1.),
                         cone_deg=42., stride=2, dural_columns=None, rigid_is_distance=False):
     """Lesion-estimate volume (mm3) reachable by a straight CUSA through the dural window without hitting rigid layers."""
@@ -1909,12 +1921,15 @@ def cmd_select(args):
             'axisAngleDeg': angle,
             'configurationDigest': config_digest,
             'codeFingerprint': code_fingerprint(),
+            'nominalStraightToolReachDescription': STRAIGHT_TOOL_REACH_DESCRIPTION,
+            'planAxisProjectionDescription': PLAN_AXIS_PROJECTION_DESCRIPTION,
             'gitCommit': git_commit(),
         }
         out = Path(args.output) / case_key; out.mkdir(parents=True, exist_ok=True)
         (out / 'arms.json').write_text(json.dumps(arms, indent=1))
         print(json.dumps({k: v for k, v in arms.items()
-                          if k in ('A', 'B', 'entrySeparationMm', 'axisAngleDeg', 'configurationDigest', 'gitCommit')},
+                          if k in ('A', 'B', 'entrySeparationMm', 'axisAngleDeg', 'configurationDigest', 'gitCommit',
+                                   'nominalStraightToolReachDescription', 'planAxisProjectionDescription')},
                          indent=1, default=str))
         return
 
@@ -2256,8 +2271,8 @@ V2_OPERATOR_TABLE = (
     ('operatorTargetResidualFraction', 'Lesion-estimate residual fraction (operator belief)', 'max', 'shifted estimate + reported path'),
     ('operatorMaxDepthAlongAxisMm', 'Max depth along axis (operator belief), mm', 'max', 'reported path'),
     ('admissibleFanFraction', 'Admissible fraction of fan lines', 'min', 'shifted estimate + navigation'),
-    ('operatorStraightToolReachMm3', 'Straight-tool reach of lesion estimate, mm3', 'min', 'shifted estimate + dural window'),
-    ('operatorStraightToolReachFraction', 'Straight-tool reach fraction of lesion estimate', 'min', 'shifted estimate + dural window'),
+    ('operatorStraightToolReachMm3', 'Sampled CUSA reach with clearance, mm3 of lesion estimate', 'min', 'shifted estimate + dural window + modeled obstacles'),
+    ('operatorStraightToolReachFraction', 'Sampled CUSA reach with clearance, fraction of lesion estimate', 'min', 'shifted estimate + dural window + modeled obstacles'),
     ('closureWallCells', 'Cavity wall cells at end', 'max', 'closure-readiness rev 3'),
     ('closureAxialSeenFraction', 'Wall coverage: axial view (with liquid)', 'min', 'closure-readiness rev 3'),
     ('closureFourDirSeenFraction', 'Wall coverage: up to 4 admissible views (with liquid)', 'min', 'closure-readiness rev 3'),

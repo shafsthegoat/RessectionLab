@@ -322,7 +322,7 @@ export interface BridgeEvent {
     | "engineStopped"
     | "menuAction";
   action?: "openCase" | "saveCase";
-  progress?: { fraction: number; message: string };
+  progress?: { fraction: number; message: string; rehearsalStages?: import('./native-anatomy-data').RehearsalPreparationStage[] };
   error?: { code: string; message: string };
   result?: unknown;
 }

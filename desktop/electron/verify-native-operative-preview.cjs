@@ -40,12 +40,14 @@ assert(manifestArg && outputArg, 'Pass a disposable native manifest, new evidenc
 const manifest = fs.realpathSync(manifestArg);
 const fixtureRoot = fs.realpathSync(path.join(root, 'testcases/outputs')) + path.sep;
 const output = path.resolve(outputArg);
+let rehearsalEvidenceRoot;
 if(rehearsalPlan){
   const dataRoot = execFileSync(path.join(root,'.venv/bin/python'), ['-c',
     'from resectionlab.data_root import checked_root; import sys; print(checked_root(sys.argv[1]))',
     path.resolve(output,'../../../../')],{cwd:root,encoding:'utf8'}).trim()+path.sep;
   assert(manifest.startsWith(dataRoot+'prepared'+path.sep));
-  assert(output.startsWith(path.join(dataRoot,'qc/patient-to-surgery-20261212/b7')+path.sep));
+  rehearsalEvidenceRoot=path.join(dataRoot,'qc/patient-to-surgery-20261212');
+  assert(['b7','b8'].some(folder=>output.startsWith(path.join(rehearsalEvidenceRoot,folder)+path.sep)));
 }else{
   assert(manifest.startsWith(fixtureRoot), 'Use a writable verification copy under testcases/outputs');
   assert(output.startsWith(fixtureRoot), 'Choose an evidence directory under testcases/outputs');
@@ -63,7 +65,11 @@ const startup = path.join(profile,'empty');
 execFileSync(path.join(root,'.venv/bin/python'),['-c','from resectionlab.patient_anatomy import PatientImagingCollection as C; import sys; C.create(sys.argv[1],"EMPTY-VERIFIER").save()', startup],{cwd:root,env:{...process.env,PYTHONPATH:path.join(root,'src')}});
 process.argv.push('--automation-hidden','--anatomy',path.join(startup,'patient-anatomy.json'));
 delete process.env.RESSECTIONLAB_DEV_URL;
-const report = {mode, manifest, patient:document.patient_id, sourceSnapshot:document.snapshot_id, everVisible:false, captures:[], errors:[]};
+const hostLoad=()=>({loadAverage:os.loadavg(),swap:process.platform==='darwin'?
+  execFileSync('/usr/sbin/sysctl',['-n','vm.swapusage'],{encoding:'utf8'}).trim():null});
+const untimed=process.argv.includes('--untimed');
+const report = {mode, manifest, patient:document.patient_id, sourceSnapshot:document.snapshot_id, everVisible:false,
+  captures:[], errors:[], measurement:{timed:!untimed,before:hostLoad()}};
 if(rehearsalPlan){
   for(const method of ['show','showInactive','focus']) BrowserWindow.prototype[method]=function(){
     throw Error('Hidden verifier refused BrowserWindow.'+method);
@@ -80,6 +86,26 @@ const flagValue = name => {
   const index = process.argv.indexOf(name);
   return index<0 ? null : path.resolve(process.argv[index+1]);
 };
+const saveRehearsal=process.argv.includes('--save-rehearsal');
+const reopenRehearsal=flagValue('--reopen-rehearsal');
+const captureProgress=process.argv.includes('--capture-preparation-progress');
+const captureReach=process.argv.includes('--capture-reach-disclosure');
+const checkCancellation=process.argv.includes('--check-preparation-cancellation');
+const excludeVessels=process.argv.includes('--without-vascular-layer');
+const expectUnknownVessels=excludeVessels||process.argv.includes('--expect-vessels-unknown');
+const chosenCorridor=process.argv.includes('--corridor-b')?'Corridor B':'Corridor A';
+assert(!(saveRehearsal||reopenRehearsal||captureProgress||checkCancellation)||rehearsalWalkthrough);
+const rehearsalSaveRoot=path.join(path.dirname(manifest),'rehearsal-cache');
+const rehearsalSavePath=saveRehearsal?path.join(rehearsalSaveRoot,path.basename(output)+'.ressectionlab'):null;
+if(rehearsalSavePath)assert(!fs.existsSync(rehearsalSavePath),'Choose a new rehearsal save');
+let savedReport;
+if(reopenRehearsal){
+  assert(path.dirname(path.dirname(reopenRehearsal))===path.join(rehearsalEvidenceRoot,'b8'));
+  savedReport=JSON.parse(fs.readFileSync(reopenRehearsal));
+  assert(savedReport.manifest===manifest&&savedReport.sourceUnchanged&&!savedReport.everVisible&&
+    !savedReport.errors.length&&savedReport.firstCut?.committed&&savedReport.persistence?.saved);
+  assert(path.dirname(fs.realpathSync(savedReport.persistence.path))===fs.realpathSync(rehearsalSaveRoot));
+}
 const archive = flagValue('--open-archive');
 const boundEpisode = flagValue('--acquired-episode');
 if (boundEpisode) assert(acquiredReview && archive && fs.statSync(boundEpisode).isFile());
@@ -92,9 +118,13 @@ if(saveTo) assert(saveTo.startsWith(fixtureRoot) && !fs.existsSync(saveTo));
 dialog.showOpenDialog = async (...args) => {
   const recording = /recorded engine episode/i.test(args.at(-1)?.title ?? '');
   assert(!recording || boundEpisode, 'Expected an explicit procedural save');
-  return {canceled:false, filePaths:[recording ? boundEpisode : archive ?? manifest]};
+  return {canceled:false, filePaths:[recording ? boundEpisode : savedReport?.persistence.path ?? archive ?? manifest]};
 };
 dialog.showSaveDialog = async () => {
+  if(rehearsalSavePath){
+    assert(!fs.existsSync(rehearsalSavePath),'Unexpected second rehearsal save');
+    return {canceled:false,filePath:rehearsalSavePath};
+  }
   assert(saveTo && !fs.existsSync(saveTo),'Unexpected save dialog');
   return {canceled:false,filePath:saveTo};
 };
@@ -105,8 +135,13 @@ ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
   activeRequests++;
   try {
     const result = await handler(...args);
-    if(rehearsalWalkthrough&&channel==='research:anatomyPrepare'&&args[1]?.action==='rehearsalRun')
-      report.preparation={status:result.status,wallSeconds:result.wallSeconds,outcomes:result.outcomes};
+    if(rehearsalWalkthrough&&channel==='research:anatomyPrepare'){
+      const summary={status:result?.status,wallSeconds:result?.wallSeconds,outcomes:result?.outcomes,
+        corridors:result?.corridors,packagePath:result?.packagePath};
+      if(args[1]?.action==='rehearsalRun')report.preparation=summary;
+      if(args[1]?.action==='rehearsalExplore')report.exploration=summary;
+    }
+    if(saveRehearsal&&channel==='research:saveCase')report.persistence.saved=!!result?.saved;
     if(rehearsalWalkthrough&&channel==='research:surgicalRehearsal'&&result?.view){
       const v=result.view;
       (report.engineStates??=[]).push({command:args[1]?.command,stateId:v.stateId,
@@ -170,7 +205,15 @@ ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
     }
     return result;
   }
-  catch(error) { report.errors.push({channel, message:String(error)}); throw error; }
+  catch(error) {
+    const coldReplay=savedReport&&channel==='research:surgicalRehearsal'&&
+      args[1]?.command==='inspect'&&String(error).includes('CACHE_MISS:');
+    const cancelledPreparation=checkCancellation&&channel==='research:anatomyPrepare'&&
+      args[1]?.action==='rehearsalRun'&&String(error).includes('Operation cancelled');
+    if(!coldReplay&&!cancelledPreparation)
+      report.errors.push({channel, message:String(error)});
+    throw error;
+  }
   finally { activeRequests--; }
 });
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -181,6 +224,15 @@ function finish(error) {
   if(archive) report.openedArchive.unchanged=archiveUnchanged;
   report.passed = !error && report.sourceUnchanged && archiveUnchanged && !report.everVisible && !report.errors.length;
   if(error) report.error = error.stack || String(error);
+  report.measurement.after=hostLoad();
+  if(untimed){
+    delete report.steps;
+    for(const summary of [report.exploration,report.preparation]){
+      if(!summary)continue;
+      delete summary.wallSeconds;
+      for(const stage of summary.outcomes??[])delete stage.elapsedSeconds;
+    }
+  }
   fs.writeFileSync(reportPath, JSON.stringify(report,null,2)+'\n');
   console.log(report.passed ? reportPath : JSON.stringify(report));
   process.exitCode = report.passed ? 0 : 1;
@@ -303,6 +355,14 @@ app.on('browser-window-created', (_, win) => {
           await input('dispatchMouseEvent',{...point,type:'mouseReleased',button:'left',clickCount:1});
         };
         report.steps={};
+        const fieldSnapshot=()=>js(`(()=>{
+          const pane=document.querySelector('[data-accepted-tools]')?.dataset;
+          return {stateId:pane?.surgicalStateId,removal:JSON.parse(pane?.recordedRemoval??'null'),
+            tools:JSON.parse(pane?.acceptedTools??'null'),
+            labels:['Stepping law','Removal model','Fluid law'].map(label=>
+              document.querySelector('[aria-label="'+label+'"]')?.textContent??null),
+            exposure:document.querySelector('[aria-label="Operative exposure"] header span')?.textContent??null};
+        })()`);
         let begin=performance.now();
         await press('Cases');
         await until("!!document.querySelector('.case-library-actions')");
@@ -311,23 +371,58 @@ app.on('browser-window-created', (_, win) => {
         begin=performance.now();
         const openingStarted=begin;
         await press('Open a saved case…');
+        if(savedReport){
+          const expected={...savedReport.persistence.field};
+          if(expected.stateId.startsWith('episode:'))
+            expected.stateId=savedReport.engineStates.findLast(row=>row.command==='inspect').stateId;
+          const accepted=`document.querySelector('[data-accepted-tools]')?.dataset.surgicalStateId===${JSON.stringify(expected.stateId)}`;
+          await until(`(${accepted}) || !!(${button('Resume saved state for practice')})`,180000);
+          const opensAtSavedField=await js(accepted);
+          report.reopenMode=opensAtSavedField?'opened at saved field':'resumed from saved checkpoint';
+          if(!opensAtSavedField){
+            await press('Resume saved state for practice');
+            await until(accepted,180000);
+          }
+          await until("document.querySelector('.surgical-panel')?.dataset.stateId==="+JSON.stringify(expected.stateId));
+          report.steps.openThroughSavedFieldMs=performance.now()-openingStarted;
+          report.reopenedField=await fieldSnapshot();
+          assert.deepEqual(report.reopenedField,expected,'The saved field, removal, instruments and model labels must match');
+          await capture('reopened-field');
+          finish();
+          return;
+        }
         await until(`JSON.parse(document.querySelector('.rl-viewer')?.dataset.sourceDisplayIdentity || '[]')[3]===${JSON.stringify(document.snapshot_id)}`);
         await ready();
         report.steps.openMs=performance.now()-begin;
         await capture('open-study');
         begin=performance.now();
         await press('Plan & compare');
+        if(excludeVessels){
+          const select='document.querySelector(\'[aria-label="Angiography evidence"]\')';
+          await until(`!!${select} && !${select}.disabled`);
+          await js(`(()=>{const select=${select}; select.value='unknown';
+            select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+        }
         if(process.argv.includes('--expect-refusal')){
           await until("document.querySelector('[aria-label=\"Rehearsal corridors\"]')?.innerText.includes('scalp and skull')");
         }else{
           await until(`!!(${button('Corridor A')}) && !!(${button('Corridor B')})`);
-          await press('Corridor A');
+          await press(chosenCorridor);
           await until("document.querySelector('[aria-label=\"Rehearsal corridors\"]')?.innerText.includes('Straight reach')");
         }
         report.steps.planMs=performance.now()-begin;
         report.plan=await js("document.querySelector('[aria-label=\"Rehearsal corridors\"]').innerText");
+        if(expectUnknownVessels)assert.match(report.plan,/Vessels are UNKNOWN/);
         if(rehearsalWalkthrough)await capture(process.argv.includes('--expect-refusal')?'refusal':'plan');
         else await both('rehearsal-plan');
+        if(captureReach){
+          await js(`(()=>{
+            const details=document.querySelector('[aria-label="Rehearsal corridors"] details');
+            details.open=true; details.scrollIntoView({block:'nearest'});
+          })()`);
+          report.reachDisclosure=await js(`document.querySelector('[aria-label="Rehearsal corridors"] details').innerText`);
+          await capture('reach-disclosure');
+        }
         if(rehearsalWalkthrough&&process.argv.includes('--expect-refusal')){
           assert.match(report.plan,/A defaced or brain-only scan cannot supply it/);
           assert.equal(await js(`!!(${button('Prepare for rehearsal')})`),false);
@@ -336,6 +431,33 @@ app.on('browser-window-created', (_, win) => {
           if(rehearsalWalkthrough){
             begin=performance.now();
             await press('Prepare for rehearsal');
+            if(checkCancellation){
+              const opening='[data-preparation-stage="opening"][data-stage-status="running"]';
+              const cancelled=`!!(${button('Resume preparation')}) && !(${button('Resume preparation')}).disabled`;
+              await until(`!!document.querySelector('${opening}')`);
+              await capture('preparation-progress');
+              await press('Cancel preparation');
+              await until(cancelled);
+              await capture('preparation-cancelled');
+              await press('Resume preparation');
+              await until(`!!document.querySelector('${opening}') &&
+                !!document.querySelector('[data-preparation-stage="host"][data-stage-status="cached"]')`);
+              await capture('preparation-resumed');
+              await press('Cancel preparation');
+              await until(cancelled);
+              report.preparationCancellation={resumed:true,hostReused:true};
+              finish();
+              return;
+            }
+            if(captureProgress){
+              await until("!!document.querySelector('[aria-label=\"Rehearsal preparation stages\"] [data-stage-status=running]') || !document.querySelector('[aria-label=\"Rehearsal preparation\"]')",10000);
+              const stages='document.querySelector(\'[aria-label="Rehearsal preparation stages"]\')';
+              if(await js(`!!${stages}?.querySelector('[data-stage-status=running]')`)){
+                await js(`${stages}.scrollIntoView({block:'center'})`);
+                report.preparationProgress=await js(`${stages}.innerText`);
+                await capture('preparation-progress');
+              }
+            }
             while(!report.preparation&&!report.errors.length&&performance.now()-begin<1800000)await pause(100);
             report.steps.prepareMs=performance.now()-begin;
             assert.equal(report.preparation?.status,'prepared');
@@ -351,6 +473,13 @@ app.on('browser-window-created', (_, win) => {
           assert.match(report.rehearsal,/replay not verified/);
           assert.doesNotMatch(report.rehearsal,/CACHE_MISS|sha256:|practice configuration|stepping law|revision \d|parent action/i);
           assert.match(await js("document.querySelector('.surgical-slots [aria-pressed=true]').innerText"),/right hand.*CUSA/is);
+          if(expectUnknownVessels){
+            assert.match(report.rehearsal,/UNKNOWN · tracts, function, vessels\b/);
+            assert.doesNotMatch(report.rehearsal,/UNKNOWN · tracts, function, vessel completeness/);
+            await capture('rehearse-vessels-unknown');
+            finish();
+            return;
+          }
           if(rehearsalWalkthrough||process.argv.includes('--plain-study-name')){
             report.header=await js("document.querySelector('.app-header').innerText");
             report.footer=await js("document.querySelector('footer').innerText");
@@ -395,6 +524,21 @@ app.on('browser-window-created', (_, win) => {
               report.engineStates?.at(-1)?.nonTargetRemovedMm3>report.engineStates?.[0]?.nonTargetRemovedMm3||
               report.engineStates?.at(-1)?.targetRemovedMm3>report.engineStates?.[0]?.targetRemovedMm3,
             'The committed endpoint must record modeled tissue removal');
+            if(saveRehearsal){
+              const snapshot=await fieldSnapshot();
+              assert(snapshot.stateId&&snapshot.tools&&snapshot.removal&&snapshot.exposure&&snapshot.labels.every(Boolean));
+              report.persistence={path:rehearsalSavePath,field:snapshot};
+              begin=performance.now();
+              await press('Save');
+              await until("document.querySelector('footer')?.innerText.includes('Workspace saved locally')",180000);
+              assert(report.persistence.saved&&fs.statSync(rehearsalSavePath).size>0);
+              report.steps.saveMs=performance.now()-begin;
+              const savedState=report.engineStates.findLast(row=>row.command==='inspect')?.stateId;
+              assert.match(savedState??'',/^sha256:/,'Save must synchronize a committed state');
+              report.persistence.field.stateId=savedState;
+              report.persistence.bytes=fs.statSync(rehearsalSavePath).size;
+              await capture('saved-field');
+            }
           }else await both('prepared-field');
         }
         finish();

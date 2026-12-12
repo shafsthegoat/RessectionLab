@@ -353,35 +353,55 @@ perturbations of the lesion boundary and registration, and paired-seed replays; 
 #### Preparation from a native study
 
 The local desktop bridge's **Prepare for rehearsal** operation uses the opened
-study's structural scan, its full-head reconstruction and recorded tissue
-names, a lesion layer, and the angiography-derived vessel mask and score
-volume. It uses each layer's recorded registration into the study frame.
+study's structural scan, its full-head tissue labels and a lesion mask.
+It can use a registered vessel mask from angiography and an optional model
+score volume. [Required roles and optional evidence](patient-anatomy-workbench.md#prepare-a-patient-study)
 When several lesions are available, select the intended lesion. Without a
 full-head reconstruction that includes scalp and skull, preparation stops.
 A defaced scan can still be inspected in Anatomy.
 
 In **Plan**, choose a rehearsal corridor. The 3D reconstruction shows its
 entry, working axis and planned bone window. Compare depth to the lesion
-centre, straight reach through the assumed dural window, proximity to the
-nearest modeled vessel voxel and both window sizes. Choose **Prepare for
-rehearsal** for the selection or **Prepare both** to retain both starts.
+centre, straight reach by axis projection, proximity to the nearest
+modeled vessel voxel and both window sizes. Prepared corridors report
+measurements from the saved opening, footprint and working site, with
+the proposal and the validation reasons alongside. **How reach is estimated**
+explains the axis projection and the research runner's sampled CUSA reach
+with clearance along paths through the prepared dural window. Choose **Prepare for
+rehearsal** for the selection or **Prepare both** to try each corridor and
+retain any prepared starts. If moved tissue still blocks a corridor, Plan
+shows the refusal and leaves the other corridor available.
+For a selected corridor blocked by reflected scalp, preparation can retry
+with the supported maximum scalp reflection. It applies the same clearance
+and passive stability checks and records the assumed fold in the saved field.
+If the instrument has no clear, registered cortical site near the entry axis,
+preparation searches the remaining dural footprint with the same clearance checks.
 Open **Rehearse** to continue from the prepared field with its saved
 instrument settings. Take the CUSA to begin using the field. The opening
 stays labeled as assumed and the saved start identifies its replay status
 until it is verified.
+Use **Save** from Rehearse to write the current field to a workspace file.
+The status bar confirms the save.
 
 The [hidden native workspace verifier](../desktop/electron/verify-native-operative-preview.cjs)
 supports `rehearsal-plan --walkthrough --size 1440x900` and the compact
 `1050x720` size. It exercises the Case library, Plan, preparation and
 the first CUSA cut with the production controls. Use `--expect-refusal`
-for a defaced study. It records stage timings and stills on the verified
-data drive.
+for a defaced study. Use `--corridor-b` to exercise the other corridor and
+`--capture-preparation-progress` for a still during preparation.
+`--check-preparation-cancellation` checks that cancellation leaves completed
+stages available when preparation resumes. The verifier can save the field
+with `--save-rehearsal` and open that save
+in a fresh process with `--reopen-rehearsal REPORT.json`. It records stage
+timings and stills on the verified data drive.
 
-The operation prepares registered anatomy, checks an assumed exposure,
-builds the working surfaces, fits vessel boundaries, connects the cortical
-surface, then positions the instruments. It records the result and elapsed
-time of each stage. Cancellation retains completed stages, and a retry
-reuses their outputs when study inputs match. The workspace cache holds
+Plan shows the state and elapsed time for each stage as it prepares
+registered anatomy, checks an assumed exposure, builds the working surfaces,
+fits vessel boundaries, connects the cortical surface and positions the
+instruments. **Cancel preparation** retains completed stages. **Resume
+preparation** reuses their outputs when study inputs match. Plan explains
+when brain-region reconstruction failed and can continue with the full-head
+reconstruction. Missing region labels remain unknown. The workspace cache holds
 the derived rehearsal and its evidence. The opening search starts within the
 projected lesion extent and checks the modeled clearance and passive settle.
 It uses the recorded acquisition modality to keep angiography estimates

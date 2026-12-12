@@ -106,11 +106,16 @@ export type PreparationStage={id:string;label:string;status:string;reason?:strin
 export type PreparationPlan={id:string;stages:PreparationStage[]};
 export type PreparationResponse={document:Document;plan:PreparationPlan;outcomes?:PreparationStage[]};
 export type RehearsalCorridorId='a'|'b';
-export type RehearsalCorridor={id:RehearsalCorridorId;entry:Point3;target:Point3;inward:Point3;depthMm:number;
-  boneDiameterMm:number;duralDiameterMm:number;straightReachPercent:number;nearestVesselMm:number|null;
-  lesionEvidence:'supplied annotation'|'model estimate'};
+export type RehearsalCorridorGeometry={entry:Point3;target:Point3;inward:Point3;depthMm:number;
+  boneDiameterMm:number;duralDiameterMm:number;straightReachPercent:number;nearestVesselMm:number|null};
+export type RehearsalCorridor=RehearsalCorridorGeometry&{id:RehearsalCorridorId;
+  lesionEvidence:'supplied annotation'|'model estimate';
+  prepared?:RehearsalCorridorGeometry&{workingSite:Point3;reasons:string[];
+    scalpReflectionDeg:number|null;duralReflectionDeg:number|null}};
 export type RehearsalPreparation={status:'available'|'prepared'|'blocked'|'failed';reason?:string;
-  corridors?:RehearsalCorridor[];preparedCorridorIds?:RehearsalCorridorId[];outcomes:PreparationStage[]};
+  corridors?:RehearsalCorridor[];preparedCorridorIds?:RehearsalCorridorId[];outcomes:RehearsalPreparationStage[];
+  notices?:string[];evidence?:{headStages:string[];lesionStage:string;vesselStage:string|null}};
+export type RehearsalPreparationStage=PreparationStage&{elapsedSeconds?:number};
 export interface NativeAnatomyApi {
   openWorkspace?():Promise<Binding|CasePayload|null>;
   startupWorkspace?():Promise<Binding|CasePayload|null>;

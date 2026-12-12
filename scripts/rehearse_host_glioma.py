@@ -769,6 +769,46 @@ def prepared_start_command(args, output, landmarks):
                      default=str), flush=True)
 
 
+def prepared_site_anchors(scene, landmarks):
+    """Keep the nominal site first, then search tissue under the authored dural footprint."""
+    import numpy as np
+    from resectionlab.surgical_patch_centre import exposed_cortex, flap_centre
+
+    yield landmarks
+    dura = scene.properties['operativeExposureV1']['bodies']['dura']['cells']
+    anchor = landmarks.get('corticalContactRasMm')
+    if anchor is None:
+        anchor = flap_centre(scene)
+    if anchor is None:
+        return
+    anchor = np.asarray(anchor)
+    for point in sorted(scene.points(dura), key=lambda point: np.linalg.norm(point - anchor)):
+        cortex = exposed_cortex(scene, point)
+        if cortex is not None:
+            yield {**landmarks, 'corticalContactRasMm': cortex}
+
+
+def guarded_prepared_site(engine, landmarks, check, *, check_vessels=True):
+    """Select registered pia using the same aperture, modeled vessels and cranial guards."""
+    from resectionlab.surgical_operative_exposure import prepared_corridor_blocker
+    from resectionlab.surgical_patch_centre import registered_sites
+
+    refused, tested = [], set()
+    for site_landmarks in prepared_site_anchors(engine.scene, landmarks):
+        check()
+        for site, _ in registered_sites(engine.scene, site_landmarks):
+            key = tuple(site)
+            if key in tested:
+                continue
+            tested.add(key)
+            check()
+            blocker = prepared_corridor_blocker(engine, site, check_vessels=check_vessels)
+            if blocker is None:
+                return site.tolist(), site_landmarks, refused
+            refused.append({'siteRasMm': site.tolist(), 'reason': blocker})
+    raise ValueError('PATCH_CENTRE_UNKNOWN: no clear registered pia inside the dural opening: ' + json.dumps(refused))
+
+
 def prepare_start(source, output, landmarks, *, stepping_revision=None, check=lambda: None):
     from hashlib import sha256
     from shutil import copyfile
@@ -783,8 +823,7 @@ def prepare_start(source, output, landmarks, *, stepping_revision=None, check=la
     from rehearse_glioma_walkthrough import DesktopEpisode, dump
     from host_rehearsal_actions import site_up_position
     from integrated_rehearsal import CONFIGURATION, opening_declarations, patch_declarations, setup_blockers
-    from resectionlab.surgical_operative_exposure import prepared_corridor_blocker
-    from resectionlab.surgical_patch_centre import REGISTERED_PIA, registered_sites
+    from resectionlab.surgical_patch_centre import REGISTERED_PIA
 
     check()
     source_scene = load_environment(source)
@@ -824,18 +863,11 @@ def prepare_start(source, output, landmarks, *, stepping_revision=None, check=la
         blockers = setup_blockers(live.engine, landmarks)
         if blockers:
             raise ValueError('NOT_A_DECLARATION_STATE: ' + ', '.join(blockers))
-        centre = None
-        corridor_refusals = []
-        for site, _ in registered_sites(live.scene, landmarks):
-            check()
-            blocker = prepared_corridor_blocker(live.engine, site, check_vessels=True)
-            if blocker is None:
-                centre = site.tolist()
-                break
-            corridor_refusals.append({'siteRasMm': site.tolist(), 'reason': blocker})
-        if centre is None:
-            raise ValueError('PATCH_CENTRE_UNKNOWN: no clear registered pia inside the dural opening: '
-                             + json.dumps(corridor_refusals))
+        vascular_evidence = any(layer.get('role') == 'angiography_vessel'
+                                for layer in live.scene.properties['hostRehearsalV1']['layers'])
+        centre, site_landmarks, corridor_refusals = guarded_prepared_site(
+            live.engine, landmarks, check, check_vessels=vascular_evidence,
+        )
         centre_ijk = np.rint(live.scene.inverse[:3, :3] @ np.asarray(centre)
                              + live.scene.inverse[:3, 3]).astype(int)
         col_idx = int(centre_ijk[0]) * int(live.scene.shape[1]) + int(centre_ijk[1])
@@ -849,6 +881,8 @@ def prepare_start(source, output, landmarks, *, stepping_revision=None, check=la
         patch_actions, notes = patch_declarations(live.engine, centre, configuration, all_vessel_candidates=True)
         notes.insert(0, {'item': 'patchCentre', 'centerRasMm': centre, 'source': REGISTERED_PIA,
                          'blockedCorridorCandidates': corridor_refusals})
+        if not vascular_evidence:
+            notes.append({'item': 'vesselClearance', 'status': 'UNKNOWN', 'reason': 'No usable angiography layer'})
         declaration_state = {'position': len(live.engine.actions), 'stateId': live.engine.state_id}
         for item in patch_actions:
             if 'embeddedVessels' in item:
@@ -862,7 +896,7 @@ def prepare_start(source, output, landmarks, *, stepping_revision=None, check=la
                   {'slot': 'right', 'operation': 'position', 'duration': .1,
                    'position': site_up_position(prepared['plannedOpening']['outwardRasUnit'])})
         live.step('Declare the model: fluidLawRevision', fluid)
-        stand_off = finish_exposed_field(live, landmarks, fixed_patch_column=True)
+        stand_off = finish_exposed_field(live, site_landmarks, fixed_patch_column=True)
         check()
         passive_settle = validate_prepared_passive_settle(live.engine)
     except InterruptedError:

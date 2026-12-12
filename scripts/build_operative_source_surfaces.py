@@ -262,7 +262,7 @@ def preview(asset, case, host_paths, path):
     plt.close(figure)
 
 
-def bind_pial_boundary(case_path, asset_path, output, landmarks_path):
+def bind_pial_boundary(case_path, asset_path, output, landmarks_path, *, check=lambda: None):
     """A new intact case with opt-in pial contact, its companion asset and its rebound landmarks.
 
     The landmarks must bind to the source case (caseHash and sceneId); the new landmarks.json carries the new
@@ -276,12 +276,14 @@ def bind_pial_boundary(case_path, asset_path, output, landmarks_path):
     from resectionlab.surgical_pial_boundary import PROPERTY, declaration
     from resectionlab.surgical_scene import from_case
     case = load_case(case_path)
+    check()
     mapping = (read_case_artifacts(case_path).get('surgical_toolbox') or {}).get('mapping')
     original = from_case(case, mapping)
     marks = json.loads(Path(landmarks_path).read_text())
     if marks.get('caseHash') != case.semantic_hash or marks.get('sceneId') != original.identity:
         raise ValueError('The landmarks do not bind to this intact source.')
     asset = sources.read_asset(asset_path, case_hash=case.semantic_hash)
+    check()
     metadata = thaw_json(case.metadata)
     properties = metadata['surgical_properties']
     if PROPERTY in properties:
@@ -293,6 +295,7 @@ def bind_pial_boundary(case_path, asset_path, output, landmarks_path):
     if destination.exists() or companion.exists() or rebound.exists():
         raise FileExistsError('choose an output directory without an existing case, surface companion or landmarks')
     properties[PROPERTY] = declaration(asset, original)
+    check()
     updated = replace(case, revision=case.revision + 1, metadata=metadata)
     scene = from_case(updated, mapping)
     asset['header']['operativeCaseHash'] = updated.semantic_hash
@@ -303,6 +306,7 @@ def bind_pial_boundary(case_path, asset_path, output, landmarks_path):
         record = {'mapping': scene.regions, 'branches': {'main': SurgicalEngine(scene).snapshot()}, 'branchId': 'main',
                   'position': 0, 'parents': {'main': None}, 'timeline': {'main': []}}
         save_case(updated, destination, artifacts={'surgical_toolbox': record})
+    check()
     sources.write_asset(asset, companion)
     rebound.write_text(json.dumps({**marks, 'caseHash': updated.semantic_hash, 'sceneId': scene.identity,
                                    'sourceCaseId': updated.case_id}, indent=1))
@@ -374,11 +378,13 @@ def main():
                                           log=lambda message: print(message, flush=True))))
 
 
-def build_source_surfaces(case_path, paths, output, *, make_preview=False, log=lambda message: None):
+def build_source_surfaces(case_path, paths, output, *, make_preview=False, log=lambda message: None, check=lambda: None):
     started = time.perf_counter()
     case = load_case(case_path)
-    asset = sources.build_assets(case, paths, log=log)
+    check()
+    asset = sources.build_assets(case, paths, log=log, check=check)
     asset = sources.register_asset(asset, case, log=log)
+    check()
     output.mkdir(parents=True, exist_ok=True)
     destination = output / sources.ASSET_NAME
     header = sources.write_asset(asset, destination)

@@ -734,7 +734,7 @@ def fixation_anchors(bone_body, bone, shape, affine, centre, *, spacing_mm, bone
 def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22., dural_margin_mm=7., half_width_mm=75.,
                          depth_mm=110., above_mm=56., epidural_mm=EPIDURAL_PLANE_MM,
                          operative_scenario=False, pilot_azimuth_deg=0., prepared_exposure=None,
-                         prepared_validator=None, prepared_attempts=None):
+                         prepared_validator=None, prepared_attempts=None, prepared_check=lambda: None):
     """Return the derived working-grid case, its region mapping and the operative landmarks.
 
     The study needs layers declaring scalp or skin, skull, cerebral cortex,
@@ -1029,8 +1029,10 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
         derived = scene = members = bone_body = None
         base_derived = base_props = base_md = None
         for dura_angle, hinge in ((angle, hinge) for angle in angles for hinge in hinge_attempts):
+            prepared_check()
             attempt = {'hingeAzimuthDeg': hinge[0], 'hingeDistanceMm': hinge[1],
                        'bendLengthMm': hinge[2] if len(hinge) > 2 else DURAL_BEND_MM,
+                       'scalpReflectionDeg': math.degrees(scalp_angle),
                        'reflectionDeg': math.degrees(dura_angle)}
             try:
                 exposure, members, bone_body = _build_exposure(*hinge)

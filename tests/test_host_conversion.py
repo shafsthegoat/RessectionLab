@@ -138,7 +138,7 @@ def test_host_sources_feed_the_surface_build_without_a_drive_layout(head, tmp_pa
     spec = importlib.util.spec_from_file_location('build_operative_source_surfaces', script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    with pytest.raises(SystemExit, match='SOURCE_SURFACES_SOURCE_MISSING: hostStudy'):
+    with pytest.raises(ValueError, match='SOURCE_SURFACES_SOURCE_MISSING: hostStudy'):
         module.converted_host_paths(path)
     save_case(case, tmp_path / 'host.ressectionlab')
     paths = module.converted_host_paths(path)
@@ -195,7 +195,7 @@ def test_measured_ct_skull_tracts_vessel_probability_and_non_t1_modality(head, t
     spec.loader.exec_module(module)
     assert module.converted_host_paths(sources_path)['vesselProbability'] == str(vessel_prob)
     tract_trk.unlink()
-    with pytest.raises(SystemExit, match='SOURCE_SURFACES_SOURCE_MISSING: tracts:CST_left'):
+    with pytest.raises(ValueError, match='SOURCE_SURFACES_SOURCE_MISSING: tracts:CST_left'):
         module.converted_host_paths(sources_path)
 
 

@@ -11,7 +11,9 @@ from resectionlab.patient_anatomy import PatientImagingCollection
 
 def _study(tmp_path):
     image = tmp_path / "fixture.nii.gz"
-    nib.save(nib.Nifti1Image(np.ones((5, 5, 5), np.uint8), np.eye(4)), image)
+    scan = nib.Nifti1Image(np.ones((5, 5, 5), np.uint8), np.eye(4))
+    scan.header.set_xyzt_units("mm")
+    nib.save(scan, image)
     study = PatientImagingCollection.create(tmp_path / "study", "fixture")
     study.add_series(image, series_id="s", modality="T1")
     study.save()
@@ -53,15 +55,61 @@ def test_vessel_estimate_uses_the_acquisition_modality_even_with_a_native_displa
     assert host_role("t1-estimate", {"kind": "vessels", "label": "Vein", "source_modality": "T1"}) == "vein"
 
 
+def test_native_head_roles_support_rehearsal_without_angiography(tmp_path, monkeypatch):
+    from resectionlab.surgical_patient import rehearsal_inputs
+
+    study = _study(tmp_path)
+    labels = np.zeros((5, 5, 5), np.uint16)
+    tissues = [("skin", "scalp", 101), ("cortical_bone", "skull", 201),
+               ("cortex", "brain-region", 301), ("white", "brain-region", 401)]
+    for index, (role, _, number) in enumerate(tissues):
+        labels[index] = number
+    for role, kind, number in tissues:
+        study.add_layer(labels, np.eye(4), layer_id=role, source_series="s", kind=kind, role="context",
+                        color="#ffffff", label_value=number, provenance={
+                            "kind": "image_derived_estimate", "model": "alternate-labeled-head",
+                            "anatomical_role": role,
+                        })
+    study.add_layer((labels == 301).astype(np.uint8), np.eye(4), layer_id="target", source_series="s",
+                    kind="tumor", role="target", color="#aabbcc",
+                    provenance={"kind": "supplied_annotation"})
+    study.save()
+    _, head, names, evidence = rehearsal_inputs(study)
+    assert set(head["rehearsal_roles"]) == {row[0] for row in tissues}
+    assert set(names) == {911, 915, 3, 2}
+    assert [row["id"] for row, _, _ in evidence] == ["target"]
+
+    def execute(name, output, *args):
+        assert name != "vessels"
+        output.mkdir()
+        for file in next(files for stage, _, files in preparation.REHEARSAL_STAGES if stage == name):
+            (output / file).write_text(name)
+
+    monkeypatch.setattr(preparation, "_rehearsal_stage", execute)
+    result = preparation.prepare_for_rehearsal(study, run=True)
+    assert result["status"] == "prepared"
+    assert result["evidence"] == {"headStages": ["alternate-labeled-head"], "lesionStage": "Supplied annotation",
+                                  "vesselStage": None}
+    assert any("Vessels are UNKNOWN" in notice for notice in result["notices"])
+    assert [(item["id"], item["status"]) for item in result["outcomes"] if item["id"] == "vessels"] == [
+        ("vessels", "unavailable"),
+    ]
+
+
 def test_rehearsal_resumes_stages_and_rebuilds_changed_artifacts(tmp_path, monkeypatch):
     study = _study(tmp_path)
     from resectionlab import surgical_patient
 
-    monkeypatch.setattr(surgical_patient, "rehearsal_inputs", lambda *_: (
+    preparation._checkpoint(study, {"brain-regions": {
+        "status": "failed", "reason": "MemoryError: worker exceeded its budget",
+        "inputKey": "a" * 64, "outputs": [], "elapsedSeconds": 1.,
+    }})
+    monkeypatch.setattr(surgical_patient, "rehearsal_inputs", lambda *_, **_options: (
         {"id": "s"}, {"id": "head"}, {}, [({"id": "lesion"}, None, "observed"), ({"id": "vessels"}, None, "estimated")],
     ))
     calls = []
     interrupted = False
+    opening_blocker = None
 
     def check():
         if interrupted:
@@ -70,6 +118,9 @@ def test_rehearsal_resumes_stages_and_rebuilds_changed_artifacts(tmp_path, monke
     def execute(name, output, *args):
         nonlocal interrupted
         calls.append(name)
+        if opening_blocker and name == "opening":
+            from scripts.plan_opening_by_rule import PreparedOpeningRefused
+            raise PreparedOpeningRefused([{"reason": opening_blocker}])
         output.mkdir()
         for artifact in next(files for stage, _, files in preparation.REHEARSAL_STAGES if stage == name):
             (output / artifact).write_text(name)
@@ -80,8 +131,21 @@ def test_rehearsal_resumes_stages_and_rebuilds_changed_artifacts(tmp_path, monke
     with pytest.raises(InterruptedError, match="cancelled"):
         preparation.prepare_for_rehearsal(study, run=True, check=check)
     interrupted = False
-    result = preparation.prepare_for_rehearsal(study, run=True, check=check)
+    updates = []
+    result = preparation.prepare_for_rehearsal(
+        study, run=True, check=check,
+        progress=lambda fraction, message, details: updates.append((fraction, message, details["rehearsalStages"])),
+    )
     assert result["status"] == "prepared"
+    assert result["notices"] == ["Brain-region reconstruction did not complete. Rehearsal preparation can continue "
+                                 "with the full-head reconstruction. Missing region labels remain unknown."]
+    names = [name for name, _, _ in preparation.REHEARSAL_STAGES]
+    assert [stage["id"] for stage in updates[0][2]] == names
+    assert {stage["status"] for stage in updates[0][2]} == {"ready"}
+    assert [stage["id"] for _, _, rows in updates for stage in rows if stage["status"] == "running"] == names
+    assert updates[-1][0] == 1.
+    assert updates[-1][2] == result["outcomes"]
+    assert all(stage["elapsedSeconds"] >= 0. for stage in result["outcomes"])
     assert [stage["status"] for stage in result["outcomes"]] == ["cached"] + ["complete"] * 5
     assert calls == ["host", "opening", "opening", "surfaces", "vessels", "pia", "start"]
     assert result["packagePath"] == str(next(study.root.glob("rehearsal-cache/*/start/cusa-standoff.ressectionlab")))
@@ -90,6 +154,19 @@ def test_rehearsal_resumes_stages_and_rebuilds_changed_artifacts(tmp_path, monke
     next(study.root.glob("rehearsal-cache/*/pia/source-pial-boundary.ressectionlab")).write_text("changed")
     preparation.prepare_for_rehearsal(study, run=True)
     assert calls[-2:] == ["pia", "start"]
+    next(study.root.glob("rehearsal-cache/*/opening/opening-rule.json")).unlink()
+    opening_blocker = "PREPARED_CORRIDOR_BLOCKED: REFLECTED_OR_PARKED:Scalp skin"
+    blocked = preparation.prepare_for_rehearsal(study, run=True)
+    assert blocked["status"] == "failed"
+    assert blocked["outcomes"][1]["reason"] == (
+        "Tissue moved aside for the assumed opening still blocks this corridor. Choose another corridor in Plan."
+    )
+    assert all(stage["status"] == "blocked" for stage in blocked["outcomes"][2:])
+    opening_blocker = "PREPARED_CORRIDOR_BLOCKED: OUTSIDE_DURAL_FOOTPRINT"
+    blocked = preparation.prepare_for_rehearsal(study, run=True)
+    assert blocked["outcomes"][1]["reason"] == (
+        "The instrument's path falls outside the assumed opening in the dura. Choose another corridor in Plan."
+    )
 
 
 def test_prepare_resumes_after_cancellation_and_retries_failed_stage(tmp_path, monkeypatch):

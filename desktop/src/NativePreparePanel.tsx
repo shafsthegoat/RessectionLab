@@ -3,8 +3,8 @@ import type {PreparationPlan,PreparationStage} from './native-anatomy-data';
 import {isOperationCancelled,operationMessage} from './operation-feedback';
 import type {NativeWorkspace} from './use-native-workspace';
 
-const stageStatuses:Record<string,string>={
-  ready:'Ready',cached:'Reused',available:'Available',missing_input:'Missing input',
+export const stageStatuses:Record<string,string>={
+  ready:'Ready',running:'In progress',cached:'Reused',available:'Available',missing_input:'Missing input',
   unsupported_input:'Unsupported input',unavailable:'Unavailable',blocked:'Blocked',unprocessed:'Needs confirmation',
   retry_available:'CPU retry available',failed:'Failed',empty_output:'Empty output',interrupted:'Interrupted',complete:'Completed',
 };

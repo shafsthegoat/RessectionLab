@@ -25,6 +25,16 @@ NORMAL_FIT_RADIUS_MM = 10.
 EXTENT_PERCENTILE = 90.
 _PILOT_INDEPENDENT_PREFIXES = ('EXPOSURE_', 'HOST_REHEARSAL_GRIP_', 'HOST_REHEARSAL_LANDMARK_',
                                'HOST_REHEARSAL_EMPTY_BODY', 'HOST_REHEARSAL_ENTRY_NOT_FOUND')
+_MOVED_TISSUE_BLOCKER = 'PREPARED_CORRIDOR_BLOCKED: REFLECTED_OR_PARKED:'
+_SCALP_BLOCKERS = {_MOVED_TISSUE_BLOCKER + layer for layer in ('Scalp skin', 'Subcutaneous tissue and galea')}
+
+
+class PreparedOpeningRefused(ValueError):
+    def __init__(self, attempts):
+        super().__init__('OPENING_BY_RULE_NO_CONSISTENT_PREPARED_EXPOSURE: see candidate refusals in opening-rule.json')
+        reasons = [row.get('reason', '') for row in attempts]
+        self.reflected_tissue_blocked = bool(reasons) and all(reason.startswith(_MOVED_TISSUE_BLOCKER) for reason in reasons)
+        self.outside_dural_footprint = set(reasons) == {'PREPARED_CORRIDOR_BLOCKED: OUTSIDE_DURAL_FOOTPRINT'}
 
 
 def is_pilot_independent_refusal(reason):
@@ -227,6 +237,87 @@ def explore_openings(host_path, *, check=lambda: None):
     return {'hostCaseHash': host.semantic_hash, 'corridors': corridors}
 
 
+def prepared_corridor(host, package, start, opening_rule, proposed):
+    """Measure the saved working column and the recorded aperture in physical space."""
+    from resectionlab.core import thaw_json
+    from resectionlab.imaging import load_case
+    from resectionlab.surgical_host_rehearsal import host_roles
+    from resectionlab.surgical_operative_exposure import expand_runs
+
+    case = load_case(package)
+    exposure = thaw_json(case.metadata['surgical_properties']['preparedExposureV1'])
+    planned, window = exposure['plannedOpening'], exposure['duralOpening']
+    site = np.asarray(start['standOff']['posedPiaRasMm'])
+    outward = unit(np.asarray(start['standOff']['cusaStandoffRasMm']) - site)
+    entry_on_plane = np.asarray(planned['entryRasMm'])
+    entry = site + ((entry_on_plane - site) @ outward) * outward
+    roles, _, _ = host_roles(host)
+    points = lesion_cells(host, roles)
+    depth = float((entry - points.mean(axis=0)) @ outward)
+    target = entry - depth * outward
+    affine = ras_affine(case)
+    inverse = np.linalg.inv(affine)
+    grid_axis = unit(affine[:3, 2])
+    plane = np.asarray(window['centerRasMm'])
+    crossings = points + ((plane - points) @ grid_axis / (outward @ grid_axis))[:, None] * outward
+    xy = crossings @ inverse[:2, :3].T + inverse[:2, 3]
+    centre = np.rint(xy).astype(int)
+    shape = case.mri.shape[:2]
+    pitch = np.linalg.norm(affine[:3, :2], axis=0)
+    footprint = np.zeros(shape, dtype=bool)
+    footprint.flat[expand_runs(window['columnRuns'], max_index=int(np.prod(shape)), label='duralOpening.column')] = True
+    reached = (points - entry) @ outward <= 0.
+    bounds = np.ceil(1. / pitch + 1.).astype(int)
+    for i in range(-bounds[0], bounds[0] + 1):
+        for j in range(-bounds[1], bounds[1] + 1):
+            cell = centre + [i, j]
+            gap = np.maximum(np.abs(xy - cell) - .5, 0.) * pitch
+            touches = np.einsum('ij,ij->i', gap, gap) <= 1.
+            inside = np.all((cell >= 0) & (cell < shape), axis=1)
+            covered = np.zeros(len(cell), dtype=bool)
+            covered[inside] = footprint[cell[inside, 0], cell[inside, 1]]
+            reached &= ~touches | covered
+
+    vessel = roles.get('angiography_vessel')
+    nearest = None
+    if vessel is not None and np.any(vessel):
+        host_affine = ras_affine(host)
+        offsets = np.argwhere(vessel) @ host_affine[:3, :3].T + host_affine[:3, 3] - entry
+        travel = np.clip(offsets @ -outward, 0., max(0., depth))
+        nearest = float(np.min(np.linalg.norm(offsets + travel[:, None] * outward, axis=1)))
+    reasons = []
+    refusals = [row.get('reason', '') for row in opening_rule.get('tried', []) if row['status'] == 'refused']
+    fold_attempts = (opening_rule.get('chosen') or {}).get('foldAttempts', [])
+    first_fold = fold_attempts[0] if fold_attempts else {}
+    used_fold = fold_attempts[-1] if fold_attempts else {}
+    if any(first_fold.get(key) != used_fold.get(key) for key in
+           ('hingeAzimuthDeg', 'hingeDistanceMm', 'bendLengthMm', 'reflectionDeg', 'scalpReflectionDeg')):
+        refusals += [row.get('reason', '') for row in fold_attempts if row['status'] == 'refused']
+    for refusal in refusals:
+        if refusal.startswith(_MOVED_TISSUE_BLOCKER):
+            reason = 'Tissue moved aside for the opening still crossed the instrument path.'
+        elif 'OUTSIDE_DURAL_FOOTPRINT' in refusal:
+            reason = 'The instrument did not fit through the opening in the dura.'
+        elif 'PASSIVELY_STABLE' in refusal:
+            reason = 'The supported tissue did not settle with the head in position.'
+        elif 'DISPLACEMENT_COLLISION' in refusal or 'intersects stationary material' in refusal:
+            reason = 'Moved tissue or a retaining stay collided with nearby anatomy.'
+        elif 'HINGE_OR_SEAM' in refusal:
+            reason = 'The modeled flap had no usable attachment for that fold.'
+        else:
+            reason = 'The earlier opening did not pass the exposure checks.'
+        if reason not in reasons:
+            reasons.append(reason)
+    if np.linalg.norm(entry - np.asarray(proposed['entry'])) > .05:
+        reasons.append('The instrument was positioned on a clear site on registered cortex inside the opening.')
+    return {'entry': entry.tolist(), 'target': target.tolist(), 'inward': (-outward).tolist(),
+            'depthMm': depth, 'boneDiameterMm': 2. * planned['boneRadiusMm'],
+            'duralDiameterMm': 2. * window['radiusMm'], 'straightReachPercent': 100. * float(np.mean(reached)),
+            'nearestVesselMm': nearest, 'workingSite': site.tolist(), 'reasons': reasons,
+            'scalpReflectionDeg': math.degrees(exposure['initial']['scalpAngleRad']) if 'initial' in exposure else None,
+            'duralReflectionDeg': math.degrees(exposure['initial']['duraAngleRad']) if 'initial' in exposure else None}
+
+
 def pilot_bearings(case, roles, axis, radius):
     """Rank represented skull columns by thickness and local tilt at the burr footprint."""
     from resectionlab.surgical_host_rehearsal import PILOT_OFFSET_MM, plan_entry, working_frame
@@ -298,7 +389,9 @@ def settle_opening_candidate(engine, outward):
     return validate_prepared_passive_settle(probe)
 
 
-def evaluate_prepared(host, axis, radius, *, dural_margin_mm, rule_meta, attempts=None, check=lambda: None):
+def evaluate_prepared(host, axis, radius, *, dural_margin_mm, rule_meta, attempts=None, check=lambda: None,
+                      retry_scalp=False):
+    from resectionlab.surgical_exposure_geometry import MAX_ANGLE
     from resectionlab.surgical_host_rehearsal import build_host_rehearsal
 
     def validate(engine, outward):
@@ -308,23 +401,34 @@ def evaluate_prepared(host, axis, radius, *, dural_margin_mm, rule_meta, attempt
         return settled
 
     reach = max(75., math.ceil(2. * radius + 30.))
-    built = build_host_rehearsal(
-        host, outward=axis, bone_radius_mm=radius, dural_margin_mm=dural_margin_mm,
-        operative_scenario=True, half_width_mm=reach, above_mm=reach,
-        prepared_exposure={'mode': 'supported-bodies', 'rule': rule_meta, 'requireClearCorridor': True},
-        prepared_validator=validate, prepared_attempts=attempts,
-    )
-    return built
+    attempts = [] if attempts is None else attempts
+    prepared = {'mode': 'supported-bodies', 'rule': rule_meta, 'requireClearCorridor': True}
+
+    def build(exposure):
+        return build_host_rehearsal(
+            host, outward=axis, bone_radius_mm=radius, dural_margin_mm=dural_margin_mm,
+            operative_scenario=True, half_width_mm=reach, above_mm=reach,
+            prepared_exposure=exposure, prepared_validator=validate,
+            prepared_attempts=attempts, prepared_check=check,
+        )
+
+    try:
+        return build(prepared)
+    except ValueError:
+        if not retry_scalp or not any(row.get('reason') in _SCALP_BLOCKERS for row in attempts):
+            raise
+    check()
+    return build({**prepared, 'scalpAngleRad': MAX_ANGLE})
 
 
-def assess_prepared_candidate(host, axis, candidate, *, rule_schema, margin_mm, check=lambda: None):
+def assess_prepared_candidate(host, axis, candidate, *, rule_schema, margin_mm, check=lambda: None, retry_scalp=False):
     rule_meta = {'schema': rule_schema, 'candidateRank': candidate['candidateRank'],
                  'marginMm': margin_mm, 'extentPercentile': EXTENT_PERCENTILE,
                  'normalSource': candidate['normalSource']}
     attempts = candidate['foldAttempts'] = []
     try:
         built = evaluate_prepared(host, axis, candidate['boneRadiusMm'], dural_margin_mm=candidate['duralMarginMm'],
-                                  rule_meta=rule_meta, attempts=attempts, check=check)
+                                  rule_meta=rule_meta, attempts=attempts, check=check, retry_scalp=retry_scalp)
     except ValueError as error:
         candidate.update(status='refused', reason=str(error))
         return None
@@ -468,7 +572,7 @@ def plan_opening(args, *, check=lambda: None, log=lambda message: print(message,
             row = dict(row_base, candidateRank=candidate_rank, boneRadiusMm=candidate_radius,
                        exposureShortfallMm=round(max(0., extent + args.margin_mm - candidate_radius), 2))
             built = assess_prepared_candidate(host, axis, row, rule_schema=OPENING_RULE_SCHEMA,
-                                              margin_mm=args.margin_mm, check=check)
+                                              margin_mm=args.margin_mm, check=check, retry_scalp=candidate is not None)
             tried.append(row)
             log(json.dumps(row))
             receipt.write_text(json.dumps(record, indent=1) + '\n')
@@ -552,7 +656,7 @@ def plan_opening(args, *, check=lambda: None, log=lambda message: print(message,
         raise ValueError('OPENING_BY_RULE_BUDGET_SPENT: search stopped between candidates (see opening-rule.json)')
     if chosen is None:
         if args.prepared_exposure:
-            raise ValueError('OPENING_BY_RULE_NO_CONSISTENT_PREPARED_EXPOSURE: see candidate refusals in opening-rule.json')
+            raise PreparedOpeningRefused(tried)
         raise ValueError('OPENING_BY_RULE_NO_FEASIBLE_KERF: every represented candidate is refused (see opening-rule.json)')
     return record
 

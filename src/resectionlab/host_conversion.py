@@ -129,7 +129,7 @@ def host_grid(t1, spacing_mm):
 
 def convert(t1_path, head_labels_path, lut_path, *, case_id, source_layers=(), spacing_mm=1.2, license=None,
             source_url=None, classification, display_label, limitations=(), missing_anatomy=(), patient_id=None,
-            modality='T1'):
+            modality='T1', head_evidence=None):
     """A host CaseData and its conversion receipt.
 
     ``source_layers``: rows ``{'name', 'path', 'kind', 'label', 'provenance', 'sourceProvenance', 'toHost'
@@ -156,6 +156,13 @@ def convert(t1_path, head_labels_path, lut_path, *, case_id, source_layers=(), s
         name = f'head_{code}'
         compartments[name] = mask
         layers[name] = head_layer(code, names)
+        if records := (head_evidence or {}).get(code):
+            observed = all(record['provenance'] in {'observed_source_annotation', 'supplied_annotation'}
+                           for record in records)
+            layers[name].update(source_layers=records, provenance='observed' if observed else 'estimated',
+                                label=names[code][0] + (' · SUPPLIED ANNOTATION' if observed else ' · MODEL ESTIMATE'),
+                                review_status='reviewed' if all(record['reviewStatus'] == 'reviewed' for record in records)
+                                else 'unreviewed')
         materials[name] = material(code)
     brain = np.isin(labels, list(BRAIN_IDS))
     if not np.isin(labels, CEREBRAL_IDS).any():
@@ -176,6 +183,8 @@ def convert(t1_path, head_labels_path, lut_path, *, case_id, source_layers=(), s
                 raise ValueError(f"HOST_CONVERSION_INVALID_VESSEL_SELECTION: {row['name']}")
             mask, selection = intracranial_vessel_selection(mask, labels, spacing_mm)
         if not mask.any():
+            if row['kind'] == 'vessels' and row.get('optional'):
+                continue
             raise ValueError(f"HOST_CONVERSION_EMPTY_SOURCE_LAYER: {row['name']} is empty on the host grid")
         name = row['name']
         compartments[name] = mask
@@ -212,7 +221,7 @@ def convert(t1_path, head_labels_path, lut_path, *, case_id, source_layers=(), s
     unclassified = sorted(name for name, layer in layers.items() if name != 'brain' and host_role(name, layer) is None)
     if unclassified:
         raise ValueError('HOST_CONVERSION_UNCLASSIFIED_LAYER: ' + ', '.join(unclassified))
-    kinds = {row['kind'] for row in source_layers}
+    kinds = {row['kind'] for row in sources}
     # A lesion replaces the brain tissue it covers in the active masks; supplied CT skull replaces T1 bone estimates.
     healthy = dict(compartments)
     active = {name: (mask & ~lesion if name.startswith('head_') and int(name[5:]) in BRAIN_IDS else mask)
@@ -242,6 +251,8 @@ def convert(t1_path, head_labels_path, lut_path, *, case_id, source_layers=(), s
                         'imageInterpolation': 'linear', 'labelInterpolation': 'nearest'},
                'sourceLayers': sources, 'unclassifiedLayers': [], 'missingAnatomy': missing,
                'roles': {name: host_role(name, layer) for name, layer in layers.items() if name != 'brain'}}
+    if head_evidence:
+        receipt['headModel']['sourceLayers'] = {str(code): records for code, records in head_evidence.items()}
     lesions = [row for row in sources if row['kind'] == 'tumor']
     active_names = [name for name in compartments if name in active]
     metadata = {
