@@ -101,17 +101,21 @@ scripts 8.9, docs 6.6), pack 340 MiB. Internal disk 19 GiB free of 460; drive 83
 Updated at each milestone and before long jobs. Goal text: the `/goal` of December 12 and its supplement in the
 lead thread.
 
-**Current handoff (December 12, 14:30).** Branch `shaf/its-not-rocket-surgery`, pushed through `099fed54`;
-working tree clean except delegates' in-progress files. Lead Fable 5.2 High; succession Astra 6.3 High, Sol 6.2
-High, Hydrogen High (the owner switches the composer). Hydrogen's Antigravity quota is exhausted until about
-16:50; both implementer slots are on Codex. Running: B6b (review of `e884d4a4`, rebuild of the two patient starts
-and the CTRL_1686 start under the amended configuration, app sessions with save, warm reopen and continue, and
-the list of manual preparation steps) and A7 (verification of the combined engine build `303c1c7d`, then the
-patient's active-interaction ticks and the delay between an engine effect and its visible tissue change). Paused:
-the comparison's seeds 1–16 and sensitivity runs; the protocol needs a dated amendment with the rebuilt package
-ids before any outcome exists. Not verified: `303c1c7d`, `e884d4a4`. Internal disk 11 GiB free (floor 10); swap
-was 6.8 of 8 GiB, so at most one engine process per agent. Next after these report: the in-app preparation
-operation, then the operative-field visual work, each with a lead and independent visual review.
+**Current handoff (December 12, 15:40).** Branch `shaf/its-not-rocket-surgery`, pushed through `0638b7b1`.
+Lead Fable 5.2 High; succession Astra 6.3 High, Sol 6.2 High, Hydrogen High (the owner switches the composer).
+Hydrogen's Antigravity quota is exhausted until about 16:50; both implementer slots are on Codex. Running: B6b
+(review of `e884d4a4`; rebuild of the two patient starts and the CTRL_1686 start under the amended
+configuration; app sessions with save, warm reopen and continue; the list of manual preparation steps) and V1
+(the cut visible within two frames, the cortical cracks and squares, a readable cavity; recordings to drive
+`qc/patient-to-surgery-20261212/v1/`). Verified since the last handoff: the combined engine build `303c1c7d`
+(6,086 world-tick ids, 511 commit and replay ids, 3,468,919 snapshot bytes and 224 cache files equal on the three
+app-session workloads; drive `a7/`); its single-switch matrix on the legacy sets is incomplete. Not verified:
+`e884d4a4`. Paused: the comparison's seeds 1–16 and sensitivity runs; the protocol needs a dated amendment with
+the rebuilt package ids before any outcome exists. **Disk:** the internal disk sits at its 10 GiB floor because
+swap has grown to 9 of 10 GiB (the owner's applications and the agents share 16 GB of memory); two closed
+folders (2.5 GiB) were archived to the drive with verified restores; each agent checks free space before a heavy
+job and stops below the floor. Next after these report: the in-app preparation operation with the corridors
+offered for exploration; the lead's and an independent visual review of V1's recordings.
 
 ### Dated findings and evidence (oldest first)
 
@@ -339,4 +343,11 @@ operation, then the operative-field visual work, each with a lead and independen
 - **B6 interrupted again by the Antigravity quota (reset about 16:50).** Committed before the stop: `e884d4a4`
   (the revision in `integrated-configuration.json` and its consumers; the left hand exchanged at the prepared
   start), unreviewed. The rebuilt starts are incomplete. Handed to a Sol 6.2 High implementer.
+- **Engine verification and the visible-cut delay (A7, no code change).** On the patient's lateral corridor at
+  `3484aa3e`, 1050 × 720: all seven matched first cuts were published on the effect tick and applied by the
+  renderer within 53 ms at p95, but the first completed frame showing the cut came 904 ms after the effect at
+  p95. The delay a surgeon sees is therefore in the renderer after publication (assigned to V1). Occupancy memo
+  misses on that workload fell from 12.1 to 2.7 million in A6's build; the patient's worst tick is the left-hand
+  move at the first brain-shift transition (Hex8, exterior pia, flood and nearest-point work coincide); a cold
+  right-hand move still costs 409 ms. A7 stopped twice at the disk floor.
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
