@@ -8,7 +8,7 @@ test('actual App discards late contact response after a source change',async()=>
 test('failed contact command never installs STOP or substitutes a new result',async()=>{const d=executeDriver(async()=>{throw Error('CANCELLED_OR_FAILED')});await d.context.execute();assert.equal(d.context.actor,d.existing);assert.equal(d.context.contact,null);assert(d.events.some(e=>Array.isArray(e)&&e[0]==='error'&&e[1]==='CANCELLED_OR_FAILED'));});
 test('actual Save guard rejects contact before API even when another workflow tab is selected',async()=>{let calls=0;const context={api:{saveCase:async()=>{calls++}},payload:{caseHash:'case'},act:fn=>fn(),publicContactView:{},requirePersistableContact,requirePersistableEpisode:()=>assert.fail('contact guard must be first')};const text=functionText('save','  useEffect(() => {');vm.runInNewContext(text+'\nglobalThis.saveAction=save;',context);await assert.rejects(context.saveAction(),/not saved/);assert.equal(calls,0);});
 test('actual ordinary reopen clears contact and restores aspiration workflow and saved actor frame',async()=>{
- const code=functionText('installCase','  const showEpisode'),calls={diagnosticClears:0},actor={episode:{selector:'RL256_ASPIRATION_TRANSFER'}};
+ const code=functionText('installCase','\n  useEffect('),calls={diagnosticClears:0},actor={episode:{selector:'RL256_ASPIRATION_TRANSFER'}};
  const reopened={source:{caseHash:'same-case',metadata:{is_synthetic:true}},volume:{compartments:[]},episodeView:actor,episodeStep:7,episodeVisible:true,series:[],imagingState:null};
  const context={useCallback:f=>f,caseGeneration:{current:0},activeCaseHash:{current:'same-case'},mounted:{current:true},presentedScene:{current:{stateId:'previous-display'}},native:{clear(){}},imaging:{invalidate(){},restore(){}},diagnostic:{clear(){calls.diagnosticClears++}},hydrateWorkspace:async()=>{assert.equal(calls.diagnosticClears,0,'current diagnostics stay visible until replacement hydration succeeds');return reopened},clearPrior(){},clearProposal(){},resetDisplayToPrimary(){},initialCursor:()=>[0,0,0],rasPoint:v=>v};
  for(const name of code.matchAll(/\b(set[A-Z]\w*)\(/g))context[name[1]]=v=>{calls[name[1]]=v};
@@ -22,7 +22,7 @@ test('actual imported actor step/show restores aspiration workflow and primary s
 });
 
 test('failed replacement hydration preserves the current native and research viewer',async()=>{
- const code=functionText('installCase','  const showEpisode'),events=[];
+ const code=functionText('installCase','\n  useEffect('),events=[];
  const context={useCallback:f=>f,caseGeneration:{current:0},activeCaseHash:{current:'old'},mounted:{current:true},
    native:{clear:()=>events.push('native cleared')},imaging:{invalidate:()=>events.push('imaging cleared')},diagnostic:{clear:()=>events.push('diagnostics cleared')},
    hydrateWorkspace:async()=>{throw Error('invalid replacement')},clearPrior(){},clearProposal(){},resetDisplayToPrimary(){}};
