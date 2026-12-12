@@ -2272,6 +2272,66 @@ not run.
   approach from site A. The tube's shaft side meets cortex that the face law does not cut. The wall-loss breach is
   proven on the generated coupon only.
 
+### Finite unknown space (`fluidBoundaryRevision: 2`) and wall-loss revision 2 (December 12)
+
+Two opt-in declarations close the bleeding chain that failed on the real head. Both are recorded in the state by a
+`configure` action. A state without them replays unchanged: 11 generated endpoint ids are equal against the
+modules before the change, four of them revision-1 scenes that reach each changed situation.
+
+**`fluidBoundaryRevision: 2`** is declared together with `fluidLawRevision: 5`. A bare law 5 keeps boundary 1.
+
+- Under boundary 1 an enclosed unlabelled space absorbs liquid without limit. On late CTRL_1277 a 720 mm³ pocket
+  took 12 times its own volume and no pool formed.
+- Under boundary 2 each enclosed unlabelled component absorbs at most its own voxel volume. The fill is kept per
+  component in the state (`unknownSpaceFillQ`). A full component acts as a wall and the liquid stays in the known
+  field.
+- That capacity is an **assumed upper bound**. The true capacity and content of the space are UNKNOWN, and the
+  space is not relabelled as anatomy. `ledgerV4.unknownSpace` reports each component's fill and bound.
+- A boundary-1 state may be upgraded by a recorded configure only before its first export to unknown space.
+  After that the past fill per component is UNKNOWN and the upgrade is refused.
+
+**`vesselWallLossRevision: 2`** changes what revision 1 does in four situations. Revision 1 stays as first
+committed.
+
+- **One opening per path.** Lost wall owners on a path that already has a blade or rod breach widen that breach
+  (`wallLossMerged`). Revision 1 skips the path. An existing hydraulic port is reused; an opening with no modeled
+  port keeps UNKNOWN flow.
+- **One law per vessel.** A removed cell of an angiography segment that shares cells with a modeled lumen opens
+  no second free-bleed wound. It is recorded in `vesselBleedingV1.lumenLawNotes` with UNKNOWN flow.
+- **Sealing at the lost wall.** Powered, closed bipolar jaws at the lip of the lost wall seal the port.
+- **UNKNOWN haemostasis is reported.** An electrode within 2 mm of an opening or wound it cannot hold emits
+  `haemostasis_unknown` with the reason. The 2 mm (`SEAL_ATTEMPT_MM`) only decides when the report is issued. It
+  has no physical meaning.
+- Revision 1 may be upgraded by a recorded configure with both tools withdrawn, and only while nothing would have
+  differed: no removed wall owner on a breached path, no removed non-owner of a shared segment, and no open
+  free-bleed wound whose rim is only lumen wall. Otherwise the action is refused with
+  `VESSEL_WALL_LOSS_UPGRADE_REQUIRES_UNAFFECTED_STATE`.
+
+**Real-head chain (late CTRL_1277, stepping revision 2, 40 Hz, both declarations, Frazier contact revision 1).**
+Headless engine run of 73 actions (71 accepted, 2 CUSA dwell partials, none refused). A fresh engine reproduced
+all 73 action ids and the saved endpoint reopened at the same id. Nothing here was observed in the desktop.
+
+| Stage | Result |
+| --- | --- |
+| CUSA dwell on the wall | Two wall owners lost. The existing lateral opening of path-494 grew from 0.08 to 0.62 mm radius; modeled flow 7.94 mm³/s (assumed-research) |
+| Pocket and pool | The 720 mm³ unlabelled component filled to its assumed bound. After 150 s the field held 198.1 mm³ and hid 39 of 680 opening columns (9 of 24 near the wound) |
+| Frazier, port open | 34 mm³ taken; 17 opening columns cleared. After withdrawal the open port refilled the pool to 39 of 680 |
+| Bipolar | Port seal 1.0, modeled flow 0. The field settled at 185.7 mm³, 18 of 680 columns hidden |
+| Frazier after the seal | 2 mm³ taken; 183.7 mm³ remained |
+
+Ledger, in mm³: 1,412.28 wound inflow + 590.00 CUSA irrigation = 183.74 held + 36.00 Frazier + 590.00 CUSA uptake
++ 461.46 spill + 10.66 displaced + 720.42 exported to unknown space. Zero conservation violations and zero
+diagnostics over 8,162 ticks. A closed-region overflow clamp of 1.22 mm³ is counted inside spill (a numerical
+clamp, reported apart).
+
+Cost, measured in Python: the instrument-free state with a full pocket and a pool takes 4.3 to 4.6 ms per tick.
+With the CUSA inserted the wall-loss scan costs 8.8 ms per tick and the tick is dominated by Hex8. Native share
+was 1.9 % inserted and 4.4 % at rest.
+
+Limits: the vessel's clinical flow and the pocket's capacity are UNKNOWN. The integrated configuration still
+declares fluid law 4; it changes when the joint qualification runs with these declarations. The pool and the
+wound are not yet shown to be drawn in the app.
+
 The focused drilling tests exercise zero-input behavior, force/RPM response, persistent work, conservative contact power, exact debris volume, energy balance, deterministic caps, frontier stopping, thermal partition invariance, and simultaneous-source thermal integration. End-to-end patient receipts are required in addition to these module-level tests.
 
 ## Patient run on this Mac (18 October 2026)

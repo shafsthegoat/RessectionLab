@@ -1536,8 +1536,17 @@ class SurgicalEngine:
         if 'fluidLawRevision' in action and (action.get('operation') != 'configure' or type(action['fluidLawRevision']) is not int
                                              or action['fluidLawRevision'] not in (2, 3, 4, 5)):
             raise ValueError('INVALID_FLUID_LAW_REVISION')
+        if 'fluidBoundaryRevision' in action and (action.get('operation') != 'configure'
+                or action.get('fluidLawRevision') != 5 or type(action['fluidBoundaryRevision']) is not int
+                or action['fluidBoundaryRevision'] != 2):
+            raise ValueError('INVALID_FLUID_BOUNDARY_REVISION')
         if 'vesselWallLossRevision' in action and action.get('operation') != 'configure':
             raise ValueError('VESSEL_WALL_LOSS_REQUIRES_CONFIGURE')
+        if 'vesselWallLossRevision' in action:
+            from .surgical_vessel_lumen import WALL_LOSS_REVISIONS
+            wall_loss = action['vesselWallLossRevision']
+            if type(wall_loss) is not int or wall_loss not in WALL_LOSS_REVISIONS:
+                raise ValueError('INVALID_VESSEL_WALL_LOSS_REVISION')
         if 'removalField' in action and action.get('operation') != 'configure':
             raise ValueError('REMOVAL_FIELD_REQUIRES_CONFIGURE')
         if action.get('slot') not in self.state['slots']: raise ValueError('Choose left or right instrument slot')
@@ -1917,7 +1926,8 @@ class SurgicalEngine:
                     events.append(world_clock.configure(self, action.get('worldClockHz'), action['steppingRevision']))
                 if 'fluidLawRevision' in action:
                     from .surgical_fluid_hydrostatic import configure as configure_fluid_law
-                    events.append(configure_fluid_law(self, action['fluidLawRevision']))
+                    events.append(configure_fluid_law(self, action['fluidLawRevision'],
+                                                      boundary_revision=action.get('fluidBoundaryRevision')))
                 if 'tissueMechanics' in action:
                     from .surgical_tissue_mechanics_v3 import configure as configure_tissue_mechanics
                     events.append(configure_tissue_mechanics(self, action['tissueMechanics']))

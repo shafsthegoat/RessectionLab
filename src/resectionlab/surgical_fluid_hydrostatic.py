@@ -117,24 +117,88 @@ def container_law(state):
     return law is not None and law.get('containerRevision') == CONTAINER_REVISION
 
 
+UNKNOWN_SPACE_CAPACITY = 'component-volume-upper-bound'   # assumption: the true capacity is UNKNOWN
+FINITE_BOUNDARY_REVISION = 2
+
+
 def bounded_law(state):
     """True when the declared law is revision 5 (revision 4 inside the explicit boundaries of the known field)."""
     law = state.get(FIELD)
-    return law is not None and law.get('boundaryRevision') == 1
+    return law is not None and law.get('boundaryRevision') in (1, FINITE_BOUNDARY_REVISION)
+
+
+def finite_boundary(state):
+    return state.get(FIELD, {}).get('boundaryRevision') == FINITE_BOUNDARY_REVISION
 
 
 def boundary_masks(engine):
     """Revision 5: (label-0 cells, label-0 cells enclosed by labelled cells), flat bool arrays per scene."""
     found = engine.__dict__.get('_fluid_boundary_masks')
-    if found is not None and found[0] is engine.scene:
-        return found[1], found[2]
-    from scipy.ndimage import binary_fill_holes
-    labels = np.asarray(engine.scene.labels)
-    background = labels == 0
-    enclosed = background & binary_fill_holes(~background)
-    found = (engine.scene, background.ravel(), enclosed.ravel())
-    engine.__dict__['_fluid_boundary_masks'] = found
+    if found is None or found[0] is not engine.scene:
+        from scipy.ndimage import binary_fill_holes
+        background = np.asarray(engine.scene.labels) == 0
+        enclosed = background & binary_fill_holes(~background)
+        found = (engine.scene, background.ravel(), enclosed.ravel())
+        engine.__dict__['_fluid_boundary_masks'] = found
     return found[1], found[2]
+
+
+def _pocket_index(engine):
+    found = engine.__dict__.get('_fluid_pocket_index')
+    if found is not None and found[0] is engine.scene:
+        return found
+    from scipy.ndimage import label
+    _, enclosed = boundary_masks(engine)
+    # Enclosed unlabelled components (face-connected), each named by its smallest cell: its capacity is its volume.
+    components, count = label(enclosed.reshape(engine.scene.shape))
+    components = components.ravel()
+    members = np.flatnonzero(components)
+    first = np.full(count + 1, np.iinfo(np.int64).max, dtype=np.int64)
+    np.minimum.at(first, components[members], members)
+    sizes = np.bincount(components[members], minlength=count + 1)
+    found = (engine.scene, components, first, sizes)
+    engine.__dict__['_fluid_pocket_index'] = found
+    return found
+
+
+def unknown_space_component(engine, cell):
+    """Revision 5: (name, cells) of the enclosed unlabelled component holding ``cell``, or None."""
+    _, components, first, sizes = _pocket_index(engine)
+    label = int(components[int(cell)])
+    return None if label == 0 else (str(int(first[label])), int(sizes[label]))
+
+
+def _full_unknown_cells(engine):
+    """Revision 5: cells of enclosed unlabelled components that hold their whole volume (sorted); they are walls."""
+    law = engine.state.get(FIELD)
+    if not finite_boundary(engine.state):
+        return None
+    fills = law.get('unknownSpaceFillQ') or {}
+    if not fills:
+        return None
+    capacity_q = law['capacityQ']
+    _, components, _, sizes = _pocket_index(engine)
+    full = sorted(name for name, fill in fills.items()
+                  if fill >= int(sizes[components[int(name)]]) * capacity_q)
+    if not full:
+        return None
+    cached = engine.__dict__.get('_fluid_full_unknown')
+    if cached is not None and cached[0] is engine.scene and cached[1] == full:
+        return cached[2]
+    cells = np.sort(np.concatenate([_unknown_space_cells(engine, name) for name in full]))
+    engine.__dict__['_fluid_full_unknown'] = (engine.scene, full, cells)
+    return cells
+
+
+def _unknown_space_cells(engine, name):
+    _, components, _, _ = _pocket_index(engine)
+    cached = engine.__dict__.get('_fluid_unknown_space_cells')
+    if cached is None or cached[0] is not engine.scene:
+        cached = (engine.scene, {})
+        engine.__dict__['_fluid_unknown_space_cells'] = cached
+    if name not in cached[1]:
+        cached[1][name] = np.flatnonzero(components == components[int(name)])
+    return cached[1][name]
 
 
 def descriptor(engine=None):
@@ -161,12 +225,16 @@ def descriptor(engine=None):
         result['container'] = 'open (non-material) sub-samples connected to the liquid; see surgical_fluid_container'
         result['apertureReachBoreRadii'] = law['apertureReachBoreRadii']
         result['ledgerKinds'] = {'in': list(LEDGER_IN_4), 'out': list(LEDGER_OUT_4)}
-        if law.get('boundaryRevision') == 1:
+        if bounded_law(engine.state):
             result['revision'] = BOUNDED_REVISION
             result['ledgerKinds']['out'].append('unknownSpaceQ')
             result['boundary'] = ('source label 0 holds no liquid: border-connected background is an outlet '
                                   '(spilledQ, off the head), enclosed unlabelled space is an outlet of UNKNOWN '
                                   'content (unknownSpaceQ); liquid falls through background on its way down')
+            if finite_boundary(engine.state):
+                result['boundaryRevision'] = FINITE_BOUNDARY_REVISION
+                result['unknownSpaceCapacity'] = UNKNOWN_SPACE_CAPACITY
+                result['unknownSpaceTrueCapacity'] = 'UNKNOWN'
     return result
 
 
@@ -174,10 +242,19 @@ def descriptor(engine=None):
 # Declaration and writer hooks
 
 
-def configure(engine, revision=REVISION):
+def configure(engine, revision=REVISION, *, boundary_revision=None):
     from .surgical_world_clock import FIELD as CLOCK
     state = engine.state
+    finite = (revision == BOUNDED_REVISION and type(boundary_revision) is int
+              and boundary_revision == FINITE_BOUNDARY_REVISION)
+    if boundary_revision is not None and not finite:
+        raise ValueError('INVALID_FLUID_BOUNDARY_REVISION')
     if FIELD in state:
+        law = state[FIELD]
+        if (finite and law.get('boundaryRevision') == 1
+                and not law['ledgerV4']['out']['unknownSpaceQ']):
+            _declare_finite_boundary(law)
+            return {'kind': 'fluid_boundary_enabled', 'revision': FINITE_BOUNDARY_REVISION}
         raise ValueError('FLUID_LAW_ALREADY_DECLARED')
     if CLOCK not in state:
         raise ValueError('FLUID_LAW_2_REQUIRES_STEPPING_REVISION_2')
@@ -225,12 +302,19 @@ def configure(engine, revision=REVISION):
         if revision == BOUNDED_REVISION:
             state[FIELD]['boundaryRevision'] = 1
             state[FIELD]['ledgerV4']['out']['unknownSpaceQ'] = 0
+            if finite:
+                _declare_finite_boundary(state[FIELD])
     if revision == TRANSIENT_REVISION:
         state[FIELD].update(transportRevision=revision, transportSpeedMmPerSecond=transient.SPEED_MM_PER_SECOND,
                             transportTimeCarrySeconds=0.,
                             outletModel='source-label-exterior-collar' if transient.prepare(engine) is not None else 'grid-border')
     return {'kind': 'fluid_law_enabled', 'revision': revision, 'adoptedMm3': total / SCALE,
             'adoptedBloodShare': share, 'settlingTimeSeconds': SETTLING_TIME_SECONDS}
+
+
+def _declare_finite_boundary(law):
+    law.update(boundaryRevision=FINITE_BOUNDARY_REVISION, unknownSpaceCapacity=UNKNOWN_SPACE_CAPACITY,
+               unknownSpaceFillQ={})
 
 
 def _instrument_counters(state):
@@ -456,7 +540,7 @@ def geometry(engine):
     return found[1]
 
 
-def object_cells(engine):
+def _operative_object_cells(engine):
     """Cells inside the envelopes of placed operative objects that displace liquid (sorted)."""
     exposure = engine.state.get('operativeExposureV1')
     if not isinstance(exposure, dict) or not exposure.get('objects'):
@@ -468,6 +552,14 @@ def object_cells(engine):
     cells = _object_cells(engine, exposure)
     engine.__dict__['_fluid_law_objects'] = (copy.deepcopy(key), cells)
     return cells
+
+
+def object_cells(engine):
+    """Cells no liquid may enter: the displacing operative objects and, under revision 5, the enclosed unlabelled
+    components that already hold their volume (walls). Sorted int64."""
+    cells = _operative_object_cells(engine)
+    full = _full_unknown_cells(engine)
+    return cells if full is None else np.union1d(cells, full)
 
 
 def _object_cells(engine, exposure):
@@ -812,9 +904,11 @@ def solve(flood, volume_q, geo, capacity_q):
     return flood.cells[:b][keep], q[keep], 0, h, None
 
 
-def _flood_for(engine, geo, lookup, seed, need_q, capacity_q, local=False, exterior=None, container=False):
+def _flood_for(engine, geo, lookup, seed, need_q, capacity_q, local=False, exterior=None, container=False, walled=None):
     """The cached flood from ``seed`` if every cell it inspected is still as free as it was, else a new one."""
     key = (engine.scene.identity, geo.key, seed, TRANSIENT_REVISION) if local else (engine.scene.identity, geo.key, seed)
+    if walled is not None:
+        key = key + (('walled', walled),)      # revision 5: an enclosed component that fills this tick is a wall
     if container:
         # Revision 4 floods read the container (partial cells are free); never shared with revisions 2 and 3.
         key = key + (CONTAINER_REVISION,)
@@ -1150,10 +1244,20 @@ def ledger_v4(engine):
             'outMm3': {k: v / SCALE for k, v in v4['out'].items()},
             'heldMm3': sum(b['volumeQ'] for b in law['bodies']) / SCALE,
             'conservation': dict(law['conservation']), 'diagnosticCount': law['diagnosticCount'],
-            'diagnostics': [dict(d) for d in law['diagnostics']]}
+            'diagnostics': [dict(d) for d in law['diagnostics']],
+            **({'unknownSpace': _unknown_space_rows(engine, law),
+                'closedOverflowMm3': law.get('closedOverflowQ', 0) / SCALE} if finite_boundary(engine.state) else {})}
 
 
-def _drain(geo, lookup, cells, exterior=None):
+def _unknown_space_rows(engine, law):
+    _, components, _, sizes = _pocket_index(engine)
+    return {'capacity': law.get('unknownSpaceCapacity', UNKNOWN_SPACE_CAPACITY), 'trueCapacity': 'UNKNOWN',
+            'components': {name: {'fillMm3': fill / SCALE,
+                                  'capacityMm3': int(sizes[components[int(name)]]) * law['capacityQ'] / SCALE}
+                           for name, fill in sorted((law.get('unknownSpaceFillQ') or {}).items())}}
+
+
+def _drain(geo, lookup, cells, exterior=None, pockets=None):
     """Steepest-descent destination of every cell of ``cells`` (sorted unique, all free).
 
     One vectorised step per cell (the lowest strictly lower free face
@@ -1175,6 +1279,9 @@ def _drain(geo, lookup, cells, exterior=None):
     heights = key_heights(cells)
     nh = key_heights(neighbours.ravel()).reshape(n, 6)
     free = lookup.many(neighbours.ravel()).reshape(n, 6)
+    if pockets is not None:
+        # Stop on the known side of a pocket. The flood computes how much is exported through that face.
+        free &= ~pockets[neighbours]
     links = getattr(lookup, 'links', None)
     if links is not None:
         free &= links(cells, neighbours)
@@ -1200,6 +1307,11 @@ def _drain(geo, lookup, cells, exterior=None):
     leaving = np.flatnonzero(has & ~in_set)
     if len(leaving):
         free_at = lookup.scalar()
+        if pockets is not None:
+            known_free_at = free_at
+
+            def free_at(cell):
+                return not pockets[cell] and known_free_at(cell)
         memo = {}
         for r in leaving.tolist():
             start = int(step[r])
@@ -1285,12 +1397,71 @@ def _linked_components_reference(geo, cells, lookup):
     return labels.astype(np.int64), int(labels.max()) + 1 if n else 0
 
 
+def _finite_equilibrium(engine, geo, lookup, seed, volume, exterior, pockets, law, reserved):
+    """Solve with successive finite outlets. Reserve only the equilibrium share for each outlet.
+
+    Earlier groups reserve room first in seed order. Reservations are recomputed if groups merge,
+    and only the quanta actually transferred during settling are written to the ledger.
+    """
+    from .surgical_effects import _neighbors
+    from .surgical_fluid_container import ContainerLookup, solve as solve_container
+    capacity_q = law['capacityQ']
+    fills = law['unknownSpaceFillQ']
+    sinks, walled = [], []
+    active = lookup
+
+    def reserve(outlet, offered):
+        name, size = unknown_space_component(engine, outlet)
+        room = size * capacity_q - fills.get(name, 0) - reserved.get(name, 0)
+        taken = min(offered, room)
+        if taken:
+            sinks.append((name, taken))
+            reserved[name] = reserved.get(name, 0) + taken
+        if offered > taken:
+            walled.append(name)
+        return taken
+
+    if pockets[seed]:
+        # The source itself is in an unknown component. Once its upper bound is reached, only
+        # open labelled space on the receiving side can hold the rest.
+        volume -= reserve(seed, volume)
+        neighbours = [n for n in _neighbors(engine, seed)
+                      if not exterior[n] and lookup.link(seed, n) and lookup.scalar()(n)]
+        if not volume or not neighbours:
+            empty = np.zeros(0, np.int64)
+            return (empty, empty, volume + sum(q for _, q in sinks), None, None), None, sinks, bool(volume)
+        seed = min(neighbours, key=lambda n: (lookup.key_heights([n])[0], n))
+
+    while True:
+        if walled:
+            cells = np.concatenate([_unknown_space_cells(engine, name) for name in walled])
+            active = ContainerLookup(engine, lookup.occupancy, np.union1d(lookup.blocked, cells), geo, capacity_q)
+        need = volume
+        while True:
+            flood = _flood_for(engine, geo, active, seed, need, capacity_q, exterior=exterior, container=True,
+                               walled=tuple(walled) if walled else None)
+            solution = solve_container(flood, volume, geo, active, capacity_q)
+            if solution is not None:
+                break
+            need = max(need * 2, flood.needs * 2 + capacity_q * 64)
+        t_cells, t_q, spill, level, sub_level = solution
+        outlet = flood.outlet
+        if spill and outlet is not None and pockets[outlet]:
+            taken = reserve(outlet, spill)
+            if taken < spill:
+                volume -= taken
+                continue
+            spill = 0
+        return (t_cells, t_q, spill + sum(q for _, q in sinks), level, sub_level), flood, sinks, flood.end == 'closed'
+
+
 def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bodies, capacity_q, dt, law,
             blood_inflow, blood_cells, local_blood):
     local = law.get('transportRevision') == TRANSIENT_REVISION
     container = law.get('containerRevision') == CONTAINER_REVISION
     exterior = transient.prepare(engine) if local else None
-    bounded = container and law.get('boundaryRevision') == 1
+    bounded = container and bounded_law(engine.state)
+    finite = bounded and finite_boundary(engine.state)
     drain_stop = exterior
     if bounded:
         # Revision 5: floods stop at any label-0 cell (the known field's boundary); a descent falls through
@@ -1303,8 +1474,9 @@ def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bo
     if container and not local and not getattr(lookup, 'reference', True):
         # Revision 4: components and drainage are functions of the wet cells and the container only; while
         # both are unchanged (a pool at rest, or rising inside its cells) the last tick's answer stands.
+        drain_key = (lookup.key, finite)
         memo = engine.__dict__.get('_fluid_settle_memo')
-        if (memo is not None and memo[0] == lookup.key and memo[1] is lookup.found and memo[2] == geo.key
+        if (memo is not None and memo[0] == drain_key and memo[1] is lookup.found and memo[2] == geo.key
                 and np.array_equal(memo[3], unique)):
             comp_of_cell, count = memo[4], memo[5]
         else:
@@ -1348,9 +1520,9 @@ def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bo
     if memo is not None:
         dest = memo[6]
     else:
-        dest = _drain(geo, lookup, unique, drain_stop)
+        dest = _drain(geo, lookup, unique, drain_stop, drain_stop if finite else None)
         if container and not local and not getattr(lookup, 'reference', True):
-            engine.__dict__['_fluid_settle_memo'] = (lookup.key, lookup.found, geo.key, unique, comp_of_cell, count, dest)
+            engine.__dict__['_fluid_settle_memo'] = (drain_key, lookup.found, geo.key, unique, comp_of_cell, count, dest)
     # Cells draining to a wet cell of their own component are one pool: they pour together from
     # the lowest such destination. Only drainage that leaves the component divides it.
     at = np.minimum(np.searchsorted(unique, dest), len(unique) - 1)
@@ -1400,8 +1572,19 @@ def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bo
     while True:
         solutions = []
         floods = []
-        for seed, members in groups:
+        finite_sinks, finite_closed, reserved_space = {}, set(), {}
+        for g, (seed, members) in enumerate(groups):
             volume = int(comp_volume[members].sum())
+            if finite and (not exterior[seed] or drain_stop[seed]):
+                solution, flood, sinks, closed = _finite_equilibrium(
+                    engine, geo, lookup, seed, volume, exterior, drain_stop, law, reserved_space)
+                solutions.append(solution)
+                floods.append(flood)
+                if sinks:
+                    finite_sinks[g] = sinks
+                if closed:
+                    finite_closed.add(g)
+                continue
             if geo.on_border([seed])[0] or (exterior is not None and exterior[seed]):
                 # The liquid runs off the grid border (off the head): it all leaves the field.
                 solutions.append((np.zeros(0, np.int64), np.zeros(0, np.int64), volume, None, None))
@@ -1477,6 +1660,9 @@ def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bo
             # Revision 4: each cell's own capacity (the open fraction of the cell).
             caps = lookup.capacities(all_cells) if container else capacity_q
             # ceil: any surplus moves by at least one quantum, so no stranded film remains.
+            if finite and drain_stop[seed]:
+                # A direct deposit into unknown space is only a transfer, with zero visible capacity.
+                caps = np.where(drain_stop[all_cells], 0, caps)
             give = np.where(diff > 0, np.maximum(np.ceil(alpha * diff).astype(np.int64), cur - caps), 0)
             give = np.minimum(np.maximum(give, 0), np.maximum(diff, 0))
             pool = int(give.sum())
@@ -1485,23 +1671,41 @@ def _settle(engine, geo, lookup, cells, quanta, origin, blood_after, current, bo
             spilled = 0
             if pool:
                 receivers = np.flatnonzero(deficit)
-                shares = _split(pool, deficit[receivers].tolist() + [int(spill)], all_cells[receivers].tolist() + [-1])
-                new[receivers] += np.asarray(shares[:-1], dtype=np.int64)
-                spilled = shares[-1]
+                sinks = finite_sinks.get(g, ())
+                if sinks:
+                    pocket_caps = [q for _, q in sinks]
+                    other = int(spill) - sum(pocket_caps)
+                    weights = deficit[receivers].tolist() + pocket_caps + [other]
+                    keys = all_cells[receivers].tolist() + list(range(-len(sinks) - 1, 0))
+                    shares = _split(pool, weights, keys)
+                    new[receivers] += np.asarray(shares[:len(receivers)], dtype=np.int64)
+                    for (name, _), taken in zip(sinks, shares[len(receivers):-1]):
+                        if taken:
+                            fills = law['unknownSpaceFillQ']
+                            fills[name] = fills.get(name, 0) + taken
+                            law['ledgerV4']['out']['unknownSpaceQ'] += taken
+                    spilled = sum(shares[len(receivers):])
+                    closed_spill = shares[-1]
+                else:
+                    shares = _split(pool, deficit[receivers].tolist() + [int(spill)], all_cells[receivers].tolist() + [-1])
+                    new[receivers] += np.asarray(shares[:-1], dtype=np.int64)
+                    closed_spill = spilled = shares[-1]
+        if bounded and not finite and spilled:
+            where = int(seed) if floods[g] is None else getattr(floods[g], 'outlet', None)
+            if where is not None and drain_stop[where]:
+                law['ledgerV4']['out']['unknownSpaceQ'] += int(spilled)
         volume = int(comp_volume[members].sum())
         blood = sum(comp_blood[m] for m in members)
         spilled_blood = _ceil_div(spilled * blood, volume) if volume else 0
         volume -= spilled; blood -= spilled_blood
         spilled_total += spilled; spilled_blood_total += spilled_blood
-        if container and spilled and floods[g] is not None and floods[g].end == 'closed':
-            # Revision 4: liquid a sealed region cannot hold leaves as spill; counted apart (numerical clamp,
-            # not a physical outflow: the region's pressure and the sources' response are not modelled).
-            law['closedOverflowQ'] = law.get('closedOverflowQ', 0) + int(spilled)
-        if bounded and spilled:
-            where = int(seed) if floods[g] is None else getattr(floods[g], 'outlet', None)
-            if where is not None and drain_stop[where]:
-                # Revision 5: liquid that reached an enclosed unlabelled space left to a space of UNKNOWN content.
-                law['ledgerV4']['out']['unknownSpaceQ'] += int(spilled)
+        if container and spilled:
+            closed = g in finite_closed if finite else floods[g] is not None and floods[g].end == 'closed'
+            if closed:
+                # A sealed region's capacity overflow is a numerical clamp, separated from physical outflow.
+                clamp = closed_spill if finite else spilled
+                if clamp:
+                    law['closedOverflowQ'] = law.get('closedOverflowQ', 0) + int(clamp)
         keep = new > 0
         cap_all = lookup.capacities(all_cells) if container else capacity_q
         if int(new.sum()) != volume or (new > cap_all).any() or (new < 0).any():
@@ -1676,4 +1880,7 @@ def view(engine):
         for out, body in zip(record['bodies'], law['bodies']):
             out['container'] = container.export_body(lookup, geo, body, capacity_q, n)
         record['ledgerV4'] = ledger_v4(engine)
+        if finite_boundary(engine.state):
+            record['boundaryRevision'] = FINITE_BOUNDARY_REVISION
+            record['spilledMm3'] = record['ledgerV4']['outMm3']['spilledQ']
     return result

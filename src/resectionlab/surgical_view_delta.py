@@ -133,6 +133,18 @@ def lumen_key(engine):
 
 
 def _same_lumen_geometry(prior, current, changed):
+    from . import surgical_fluid_hydrostatic as hydrostatic
+    from . import surgical_vessel_lumen as lumen
+    if lumen.wall_loss_revision_2(current) and any(
+            breach.get('lostCells') for breach in current.state[lumen.PROPERTY].get('lateralBreaches', {}).values()):
+        # The revision-2 outlet uses actual open cells and can move with the container.
+        if changed.intersection(('cusaV4', 'operativeExposureV1', 'holds', 'detachedFragments', 'removed')):
+            return False
+        if FLUID_LAW in changed:
+            def mode(state):
+                return hydrostatic.container_law(state), hydrostatic.finite_boundary(state)
+            if mode(prior.state) != mode(current.state):
+                return False
     inputs = changed.intersection(LUMEN_DEPENDS)
     if not inputs:
         return True
@@ -141,7 +153,6 @@ def _same_lumen_geometry(prior, current, changed):
     # The validated sections read removal through their own wall owners.
     # The graph's unsupported flow edges use those same owners. Other
     # hydraulic changes are still checked separately using lumen_key.
-    from . import surgical_vessel_lumen as lumen
     if not current.scene._vessel_lumen_local_support:
         return True
     edited = set(prior.state['removed']).symmetric_difference(current.state['removed'])

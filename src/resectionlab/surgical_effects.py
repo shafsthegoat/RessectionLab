@@ -355,11 +355,17 @@ def apply_effect(engine, key, op, cells, p, q, dt):
             cells = [i for i, v in zip(cells, local) if abs(v[0]) <= .35 + params['jawOpeningMm']/2
                      and abs(v[1]) <= .35 and -params['depthMm']-.35 <= v[2] <= .35]
         lateral = ()
+        unknown = []
         if params['jawOpeningMm'] <= .5 and state.get('vesselLumenV1', {}).get('lateralBreaches'):
             from .surgical_motion import envelopes
             from .surgical_vessel_lumen import lateral_electrode_contacts
-            lateral = lateral_electrode_contacts(engine, envelopes(engine.tools[name], params, p, q))
-        if revised and not cells and not lateral: return []
+            lateral = lateral_electrode_contacts(engine, envelopes(engine.tools[name], params, p, q),
+                                                 unknown=unknown if params['power'] > 0. else None)
+        if revised and not cells and not lateral:
+            if params['power'] > 0. and 'vesselBleedingV1' in engine.scene.properties:
+                from .surgical_vessel_bleeding import unsealable_wounds
+                unknown += unsealable_wounds(engine, p)
+            return unknown
         from .surgical_bipolar_thermal import deposit
         heat_events = deposit(engine, cells, params['power'])
         exposure = params['power'] * dt
@@ -379,7 +385,8 @@ def apply_effect(engine, key, op, cells, p, q, dt):
                 source['exposure'] += exposure
                 if source['exposure'] >= source['coagulationExposure'] and source.get('bleedingActive', True):
                     source['bleedingActive'] = False; changed.append(source['id'])
-        return [{'kind': 'local_energy', 'exposure': exposure, 'controlledBleedingSources': changed}, *heat_events, *bleeding]
+        return [{'kind': 'local_energy', 'exposure': exposure, 'controlledBleedingSources': changed},
+                *heat_events, *bleeding, *unknown]
     if effect == 'probe':
         probe = name.removesuffix('_probe')
         evidence = [e for e in engine.scene.properties.get('functionalEvidence', []) if e['probe'] == probe and e['cell'] in cells]
@@ -438,7 +445,8 @@ def _aperture_suction(engine, state, name, p, orientation, params, budget, spati
 def _free_outlet(engine, cell):
     """An outlet may wet its own free cell or an immediately adjacent free cell."""
     occupancy = engine.occupancy()
-    if occupancy[cell] == 0: return cell
+    if occupancy[cell] == 0 and not hydrostatic.finite_boundary(engine.state):
+        return cell
     if hydrostatic.container_law(engine.state):
         # Fluid law revision 4: the open space of a partly carved cell is free for an outlet too (the
         # container, surgical_fluid_container): its own cell first, then a face neighbour in order.

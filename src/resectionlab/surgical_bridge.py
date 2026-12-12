@@ -447,13 +447,19 @@ def _fluid_law_declaration(args, stepping):
     patient position, checked by the engine): a legacy episode never switches law.
     """
     value = args.get('fluidLawRevision')
+    boundary = args.get('fluidBoundaryRevision')
+    if 'fluidBoundaryRevision' in args and (value != 5 or type(boundary) is not int or boundary != 2):
+        raise ValueError('INVALID_FLUID_BOUNDARY_REVISION')
     if value is None:
         return None
     if type(value) is not int or value not in (2, 3, 4, 5):
         raise ValueError('INVALID_FLUID_LAW_REVISION')
     if stepping is None:
         raise ValueError('FLUID_LAW_2_REQUIRES_STEPPING_REVISION_2')
-    return {'slot': 'left', 'operation': 'configure', 'fluidLawRevision': value}
+    declaration = {'slot': 'left', 'operation': 'configure', 'fluidLawRevision': value}
+    if boundary is not None:
+        declaration['fluidBoundaryRevision'] = boundary
+    return declaration
 
 
 def fluid_law_display(engine):
@@ -462,9 +468,13 @@ def fluid_law_display(engine):
     if type(getattr(engine, 'state', None)) is not dict or not hydrostatic.enabled(engine):
         return None
     version = hydrostatic.descriptor(engine)['revision']
-    law = ('open-space container' if version == 4 else
+    finite = hydrostatic.finite_boundary(engine.state)
+    law = ('open-space container with finite unknown-space outlets' if finite else
+           'open-space container with explicit outlets' if version == 5 else
+           'open-space container' if version == 4 else
            'local hydrostatic transport' if version == hydrostatic.TRANSIENT_REVISION else 'hydrostatic bodies')
     return {'schema': 'resectionlab.fluid-law-model.v1', 'revision': version,
+            **({'boundaryRevision': 2} if finite else {}),
             'label': f"Fluid law {version} · {law}"}
 
 
@@ -526,6 +536,12 @@ def _already_declared(engine, declaration):
         revision = hydrostatic.descriptor(engine)['revision']
         if revision != declaration['fluidLawRevision']:
             raise ValueError(f'SAVED_STATE_LAW_DIFFERS: the saved state already declares fluid law revision {revision}')
+        if 'fluidBoundaryRevision' in declaration:
+            held = engine.state[hydrostatic.FIELD]
+            if held.get('boundaryRevision') == 1 and not held['ledgerV4']['out']['unknownSpaceQ']:
+                return False  # A recorded configure may enable the finite boundary before the first export.
+            if held.get('boundaryRevision') != declaration['fluidBoundaryRevision']:
+                raise ValueError('SAVED_STATE_LAW_DIFFERS: the saved state declares a different fluid boundary')
         return True
     return False
 
@@ -1316,10 +1332,10 @@ def _dispatch(session, operation, args, request, progress):
         argument_keys.update({'expectedEpisodeId', 'guidedCueToken'})
     if args.get('command') == 'practice':
         argument_keys = {'caseHash', 'command', 'expectedStateId', 'branchId', 'position', 'checkpointSeal',
-                         'steppingRevision', 'worldClockHz', 'removalField', 'fluidLawRevision'}
+                         'steppingRevision', 'worldClockHz', 'removalField', 'fluidLawRevision', 'fluidBoundaryRevision'}
     if args.get('command') == 'resumeSavedState':
         argument_keys = {'caseHash', 'command', 'expectedStateId', 'steppingRevision', 'worldClockHz', 'removalField',
-                         'fluidLawRevision'}
+                         'fluidLawRevision', 'fluidBoundaryRevision'}
     if args.get('command') in (practice.MANUAL_COMMANDS - {'inspectArchive'}) | {'practice', 'resumeSavedState'}:
         argument_keys.add('practiceHistory')
     if args.get('command') in {'step', 'practice', 'resumeSavedState', 'inspect'}:
