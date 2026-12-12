@@ -97,7 +97,7 @@ export type IntegratedItem = 'removalField2' | 'tissueMechanics4' | 'cusaPassive
 export const integratedOrder = integratedConfiguration.order as IntegratedItem[];
 export const integratedLabels: Record<IntegratedItem, string> = {
   removalField2: 'Removal field revision 2 · open CUSA tube (tip revision 3), pia-clipped material, Frazier acquisition on the material',
-  tissueMechanics4: 'Tissue mechanics revision 4 · Hex8 with cut-boundary transport, Frazier, passive contact and shift membership',
+  tissueMechanics4: `Tissue mechanics revision 4 · Hex8 with cut-boundary transport, Frazier, passive contact and shift membership revision ${integratedConfiguration.tissueMechanics.shiftMembershipRevision}`,
   cusaPassiveContact: 'Inactive CUSA contact revision 1',
   embeddedVessels: 'Embedded vessel rods revision 1',
   membranes: 'Arachnoid membrane revision 1',
@@ -182,8 +182,11 @@ export function integratedStatus(view: IntegratedView, rows: Row[], landmark: nu
       if (reach && !reach.paths.length) return state('not-applicable', null, `nearest lumen ${reach.nearestMm === null ? 'none in this case' :
         reach.nearestMm.toFixed(1) + ' mm'}; reach ${reach.reachMm} mm`);
       const tissueActive = !!tissue && Object.entries(integratedTissueMechanics).every(([k, v]) => (tissue as unknown as Record<string, unknown>)[k] === v);
-      if (tissueActive && view.declaredModelsV1?.membranesV1 && !rows.some(row => row.action.embeddedVessels))
-        return state('not-applicable', 'state', 'no movable vessel node in work column');
+      // Prepared staging checks movable nodes before the membrane declaration.
+      // An ordinary membrane declaration does not establish that this check ran.
+      if (tissueActive && view.operativeExposureV1?.preparedExposure && view.declaredModelsV1?.membranesV1
+        && !rows.some(row => row.action.embeddedVessels))
+        return state('not-applicable', 'state', 'no rods declared for the prepared work column');
       return state('absent', null);
     }
     case 'membranes':

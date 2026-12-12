@@ -336,6 +336,12 @@ test('desktop preconditions: withdrawn instruments, stepping revision 2, a vesse
   assert(resumed.complete, 'resumed episode reads embeddedVessels and membranes from declaredModelsV1');
   assert.equal(resumed.items.find(i => i.item === 'embeddedVessels').evidence, 'state');
   assert.equal(resumed.items.find(i => i.item === 'membranes').evidence, 'state');
+  const noRods = {...done,
+    vesselLumenV1:{segments:[{id:'near',pointsRasMm:[[21,20,20],[30,20,20]],cut:null}]},
+    declaredModelsV1:{membranesV1:{revision:1}}};
+  assert.equal(integratedStatus(noRods, []).items.find(i => i.item === 'embeddedVessels').state, 'absent');
+  const prepared = {...noRods, operativeExposureV1:{preparedExposure:{mode:'supported-bodies'}}};
+  assert.equal(integratedStatus(prepared, []).items.find(i => i.item === 'embeddedVessels').state, 'not-applicable');
   // Patch centre: the declared centre, else a landmark passed in, else null (UNKNOWN). Never the dura flap's centroid,
   // never a tool pose.
   const open = integratedView({physics:{}, operativeExposureV1:{bodies:{dura:{cells:[(10*40+10)*40+10,(12*40+10)*40+10]}}}});
