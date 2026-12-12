@@ -840,14 +840,20 @@ def _episode_identity(package):
     from integrated_rehearsal import CONFIGURATION
     from resectionlab import reference_paths
 
+    engine_dir = Path(reference_paths.__file__).resolve().parent
+
     def git(*args):
         return subprocess.check_output(['git', '-C', str(ROOT), *args], text=True).strip()
 
     sources = git('ls-files', 'src/resectionlab', 'scripts/engine_segment_bench.py',
                   'scripts/integrated_rehearsal.py', 'scripts/live_tick_profile.py').splitlines()
-    source_hashes = {name: _sha256(ROOT / name) for name in sources
-                     if Path(name).suffix in ('.py', '.cpp', '.hpp', '.h', '.c') and (ROOT / name).is_file()}
-    binaries = {path.name: _sha256(path) for path in sorted((ROOT / 'src/resectionlab').glob('_*.so'))}
+    source_hashes = {}
+    for name in sources:
+        path = (engine_dir / name.removeprefix('src/resectionlab/')
+                if name.startswith('src/resectionlab/') else ROOT / name)
+        if path.suffix in ('.py', '.cpp', '.hpp', '.h', '.c') and path.is_file():
+            source_hashes[name] = _sha256(path)
+    binaries = {path.name: _sha256(path) for path in sorted(engine_dir.glob('_*.so'))}
     hardware = {'cpu': platform.processor(), 'cores': os.cpu_count()}
     if sys.platform == 'darwin':
         cpu, model, memory = subprocess.check_output(
@@ -859,7 +865,8 @@ def _episode_identity(package):
                     'python': sys.version, 'numpy': numpy.__version__, 'scipy': scipy.__version__,
                     'threadEnvironment': {key: os.environ.get(key) for key in (
                         'OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'MKL_NUM_THREADS')}},
-        'commit': git('rev-parse', 'HEAD'), 'sources': source_hashes, 'binaries': binaries,
+        'commit': git('rev-parse', 'HEAD'), 'engineSourceDirectory': str(engine_dir),
+        'sources': source_hashes, 'binaries': binaries,
         'pythonBinarySha256': _sha256(Path(sys.executable)),
         'packageSha256': _sha256(package), 'integratedConfigurationSha256': _sha256(CONFIGURATION),
         'sourceSurfaceSha256': _sha256(surface) if surface.is_file() else None,
