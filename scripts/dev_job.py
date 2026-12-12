@@ -3,6 +3,7 @@
 
   dev_job.py run --name NAME --kind replay|capture|test [--wait] [--log FILE] -- CMD ...
   dev_job.py status [--last N]
+  dev_job.py lease [--extend MINUTES --holder NAME | --clear]
 
 ``replay`` and ``capture`` jobs take one machine-wide lock: a second expensive
 job refuses with the holder's name and pid, or waits with ``--wait``. ``test``
@@ -12,6 +13,12 @@ wall s, peak RSS, user/sys CPU, last log lines); read ``status`` instead of
 tailing logs. A job may report progress: it receives ``DEV_JOB_PROGRESS``, the
 path of a JSON-lines file, and appends ``{"action", "total", ...}`` lines
 (``progress()`` below); ``status`` shows the latest action/total and ETA.
+
+Supervision lease: when delegated agents work unattended, their lead writes
+``supervision-lease.json`` (``lease --extend``) and renews it while it is
+supervising. Once that file exists and its time has passed, ``run`` refuses
+every job (exit 75) and ``lease`` prints ``EXPIRED``: an agent then stops and
+writes its hand-back. Without the file nothing changes.
 """
 from __future__ import annotations
 
@@ -75,7 +82,36 @@ def _latest_progress(path):
     return json.loads(lines[-1]) if lines else None
 
 
+LEASE_EXPIRED = 75
+
+
+def lease(directory=None, *, extend_minutes=None, holder=None, clear=False, now=None):
+    """Read, extend or clear the supervision lease; returns ``(valid, message)``. No file means no lease: valid."""
+    path = Path(directory or STATUS_DIR) / 'supervision-lease.json'
+    now = time.time() if now is None else now
+    if clear:
+        path.unlink(missing_ok=True)
+        return True, 'no supervision lease'
+    if extend_minutes is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        row = {'validUntil': now + 60.0 * extend_minutes, 'holder': holder or 'unnamed', 'written': now}
+        scratch = path.with_suffix('.json.partial')
+        scratch.write_text(json.dumps(row))
+        os.replace(scratch, path)
+    if not path.exists():
+        return True, 'no supervision lease'
+    row = json.loads(path.read_text())
+    left = (row['validUntil'] - now) / 60.0
+    if left <= 0:
+        return False, (f"EXPIRED: the supervision lease of {row.get('holder')} ended {-left:.0f} min ago. "
+                       'Start no job, make no further edit, write your hand-back and stop.')
+    return True, f"supervision lease of {row.get('holder')} valid for {left:.0f} more min"
+
+
 def run(name, kind, command, *, wait=False, log=None, directory=None):
+    valid, message = lease(directory)
+    if not valid:
+        raise SystemExit(f'dev_job: {message}')
     lock = acquire(name, wait=wait, directory=directory) if kind in EXPENSIVE else None
     log_path = Path(log) if log else Path(directory or STATUS_DIR) / f'{name}.log'
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -146,7 +182,15 @@ def main(argv=None):
     start.add_argument('cmd', nargs=argparse.REMAINDER)
     show = commands.add_parser('status')
     show.add_argument('--last', type=int, default=20)
+    held = commands.add_parser('lease')
+    held.add_argument('--extend', type=float, metavar='MINUTES')
+    held.add_argument('--holder')
+    held.add_argument('--clear', action='store_true')
     args = parser.parse_args(argv)
+    if args.command == 'lease':
+        valid, message = lease(extend_minutes=args.extend, holder=args.holder, clear=args.clear)
+        print(message)
+        return 0 if valid else LEASE_EXPIRED
     if args.command == 'status':
         print(status(args.last))
         return 0
