@@ -4107,7 +4107,8 @@ long tasks and capture paths are in the the hand-backs archived on the owner's d
 
 ###### Input-to-fence budget and per-hand outcomes (A5, December 12)
 
-Isolated exports used the A4 base `c6d3ef3e` and the A5 changes. The standard
+Isolated exports used the A4 base `c6d3ef3e` and the A5 changes. The initial measurements below
+precede the suction goal parser correction. The standard
 sessions requested 60 seconds with recording off. Each capture used the shared
 job lock. The raw per-input timestamps, sequence, consuming tick, pacing debt,
 effect tick, submitted frame serial and classifications are in
@@ -4180,56 +4181,6 @@ run, effect-to-FIELD publication for first removal was 420.2/946.6 →
 238.8/345.4 ms (seven and five matches). Submission-to-fence for move was
 34.2/42.0 → 32.1/36.1 ms. The overall p95 went from 187.3 to 197.9 ms.
 
-**1440 × 900, p50/p95 ms before → after**
-
-| Hop | Move / steer | Activate | Deactivate | Apply · first removal | Withdraw | Exchange |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Input → first intent | 0.3/3.3 → 0.3/2.9 | 0.1/0.2 → 0.1/0.3 | 0.2/0.7 → 0.2/0.8 | — → 0.2/6.1 | 0.1/0.2 → 0.1/0.1 | — → — |
-| First intent → matching intent | 0.0/52.6 → 0.0/56.6 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → 16.8/138.9 | 0.0/0.0 → 0.0/0.0 | — → — |
-| Input → matching intent | 11.5/53.6 → 2.9/56.9 | 0.1/0.2 → 0.1/0.3 | 0.2/0.7 → 0.2/0.8 | — → 17.2/139.1 | 0.1/0.2 → 0.1/0.1 | — → — |
-| Matching intent → send | 0.0/0.1 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.1 → 0.0/0.0 | — → 0.0/0.1 | 0.0/0.0 → 0.0/0.1 | — → — |
-| Send → mailbox | 0.7/3.0 → 0.7/2.7 | 0.7/1.4 → 0.8/0.9 | 0.9/31.6 → 1.5/11.0 | — → 0.6/1.6 | 0.3/0.4 → 0.4/0.5 | — → — |
-| Mailbox → consuming tick | 8.2/16.5 → 8.8/17.5 | 9.7/11.5 → 13.0/13.6 | 26.5/82.1 → 8.6/53.1 | — → 11.6/108.6 | 4.7/7.8 → 6.6/13.3 | — → — |
-| Consuming tick | 25.5/75.0 → 25.8/95.7 | 76.7/192.6 → 60.7/186.1 | 37.5/99.2 → 38.3/104.8 | — → 62.2/91.0 | 27.8/35.4 → 33.5/36.5 | — → — |
-| Consuming tick end → effect | 0.0/15.2 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/18.4 | — → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
-| Effect → POSE publication | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/2.2 → 0.0/1.4 | — → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
-| Effect → FIELD publication | — → — | — → — | — → — | — → 4.1/12.6 | — → — | — → — |
-| Publication → main | 0.1/0.3 → -0.0/0.3 | 0.0/0.1 → -0.1/0.1 | 0.1/0.8 → -0.1/0.8 | — → -0.0/0.2 | 0.1/0.3 → 0.0/0.3 | — → — |
-| Main → renderer | 0.1/5.5 → 0.1/4.5 | 0.0/0.5 → 0.7/2.8 | 0.1/0.2 → 0.2/4.2 | — → 0.1/2.5 | 0.1/0.1 → 0.2/1.2 | — → — |
-| Renderer FIELD receipt → apply | — → — | — → — | — → — | — → 1.0/5.2 | — → — | — → — |
-| Drawn POSE receipt → admission | 0.1/0.2 → 0.1/0.2 | 0.1/0.1 → 0.1/0.1 | 0.1/0.6 → 0.1/0.7 | — → 0.1/0.1 | 0.0/0.1 → 0.0/0.2 | — → — |
-| Interpolation hold | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
-| FIELD applied or POSE admitted → frame start | 8.2/35.6 → 10.5/39.6 | 23.7/34.2 → 38.6/41.9 | 11.2/14.0 → 10.4/14.6 | — → 83.6/196.8 | 10.6/26.2 → 7.3/20.4 | — → — |
-| Frame start → submission | 2.3/2.6 → 2.5/2.9 | 2.3/2.3 → 2.5/2.9 | 2.1/2.5 → 2.4/2.7 | — → 2.9/3.0 | 2.2/10.4 → 2.0/2.6 | — → — |
-| Submission → completed fence | 42.8/49.8 → 38.1/44.8 | 39.5/41.5 → 39.0/40.0 | 23.9/44.4 → 22.3/42.7 | — → 14.1/22.7 | 17.3/46.6 → 14.6/36.8 | — → — |
-| Response | 112.3/193.9 → 104.2/211.6 | 167.3/260.2 → 161.1/282.7 | 111.3/252.3 → 107.4/207.3 | — → 230.4/325.8 | 82.3/108.5 → 76.1/100.8 | — → — |
-| Samples | 78 → 78 | 3 → 3 | 3 → 4 | 0 → 8 | 2 → 2 | 0 → 0 |
-
-**1050 × 720, p50/p95 ms before → after**
-
-| Hop | Move / steer | Activate | Deactivate | Apply · first removal | Withdraw | Exchange |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Input → first intent | 0.3/3.3 → 0.3/3.6 | 0.2/0.2 → 0.2/0.2 | 0.2/0.6 → 0.2/0.6 | 0.3/0.3 → 0.4/0.9 | 0.1/0.2 → 0.1/0.2 | — → — |
-| First intent → matching intent | 0.0/48.8 → 0.0/40.4 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 288.0/621.2 → 0.0/158.9 | 0.0/0.0 → 0.0/0.0 | — → — |
-| Input → matching intent | 1.3/49.1 → 3.8/42.8 | 0.2/0.2 → 0.2/0.2 | 0.2/0.6 → 0.2/0.6 | 288.3/621.5 → 0.8/159.1 | 0.1/0.2 → 0.1/0.2 | — → — |
-| Matching intent → send | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.1 → 0.0/0.2 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.1 | — → — |
-| Send → mailbox | 0.7/2.2 → 0.8/3.5 | 1.2/2.4 → 1.0/1.0 | 0.7/10.9 → 1.3/9.2 | 0.6/0.7 → 0.6/1.0 | 0.5/0.9 → 0.5/1.4 | — → — |
-| Mailbox → consuming tick | 7.2/19.1 → 8.4/18.6 | 17.5/18.8 → 18.6/22.6 | 20.1/59.9 → 35.3/56.9 | 15.7/48.7 → 11.5/20.0 | 5.0/14.8 → 5.7/9.6 | — → — |
-| Consuming tick | 27.5/95.7 → 24.9/83.2 | 65.4/150.7 → 78.2/189.9 | 36.6/104.6 → 41.6/102.6 | 82.0/108.4 → 74.8/98.3 | 32.9/37.2 → 32.8/40.9 | — → — |
-| Consuming tick end → effect | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/22.3 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
-| Effect → POSE publication | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/1.1 → 0.1/0.5 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
-| Effect → FIELD publication | — → — | — → — | — → — | 9.6/449.3 → 6.9/11.7 | — → — | — → — |
-| Publication → main | 0.1/0.4 → -0.1/0.3 | 0.0/0.1 → -0.1/-0.0 | 0.1/0.9 → -0.1/0.6 | -0.0/0.2 → -0.1/0.4 | 0.0/0.3 → -0.1/-0.1 | — → — |
-| Main → renderer | 0.0/3.8 → 0.1/6.7 | -0.0/-0.0 → 0.1/0.3 | -0.0/0.2 → 0.3/4.8 | 6.3/7.8 → 2.4/3.7 | -0.1/0.0 → 0.1/12.8 | — → — |
-| Renderer FIELD receipt → apply | — → — | — → — | — → — | — → 1.2/5.7 | — → — | — → — |
-| Drawn POSE receipt → admission | 0.1/0.2 → 0.1/0.2 | 0.1/0.1 → 0.1/0.1 | 0.1/0.6 → 0.1/0.6 | 0.1/0.1 → 0.1/0.2 | 0.1/0.1 → 0.1/0.1 | — → — |
-| Interpolation hold | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
-| FIELD applied or POSE admitted → frame start | 8.8/29.6 → 7.2/22.0 | 9.5/26.9 → 10.3/17.9 | 8.9/13.7 → 10.2/10.7 | 170.8/172.8 → 78.9/190.8 | 12.7/18.9 → 10.9/19.6 | — → — |
-| Frame start → submission | 2.3/2.8 → 2.4/3.0 | 2.3/2.5 → 2.4/2.8 | 2.4/2.5 → 2.2/2.3 | 2.7/3.0 → 2.7/3.0 | 1.7/2.1 → 2.4/2.5 | — → — |
-| Submission → completed fence | 36.0/43.0 → 32.1/36.1 | 35.4/42.0 → 34.1/34.3 | 13.8/37.3 → 16.9/34.1 | 12.9/15.3 → 19.8/22.8 | 14.4/35.0 → 13.5/34.4 | — → — |
-| Response | 96.7/185.8 → 93.8/185.0 | 155.5/219.7 → 141.5/268.2 | 101.9/207.9 → 128.0/196.6 | 619.9/1396.6 → 238.8/345.4 | 82.5/94.5 → 91.8/95.8 | — → — |
-| Samples | 79 → 79 | 3 → 3 | 4 → 3 | 2 → 5 | 2 → 2 | 0 → 0 |
-
 The two 30-second exterior-view exchange probes
 (`RESSECTIONLAB_EPISODE_EXCHANGE_EXTERNAL=1`) used the native select's
 trusted input. Both engines accepted the new instrument. The hand cards
@@ -4249,6 +4200,104 @@ matched. The first wide app trial saved the accepted endpoint, reopened it
 at the same state ID, and continued through the production controls. A
 separate replay from its opening checkpoint checked all 172 commit IDs
 captured by that live session.
+
+###### Preserving suction revision integers and repeating the captures
+
+The episode goal parser preserves the integer type of the suction shift
+and acquisition revision selectors. The generated grip regression first
+reproduced the refusal. With the parser correction, its recorded control
+matched direct execution and replay, while the engine still refused a
+float revision. Both Frazier grips in each prior standard capture had
+been refused with the invalid shift revision. The three repeats below
+use the corrected parser and recording off.
+
+| Anatomy and viewport | Response p50/p95, ms | Matched / timed inputs | Fenced FPS | Load average start → end (1/5/15 min) |
+| --- | ---: | ---: | ---: | --- |
+| CTRL_1277, 1440 × 900 | 109.6/214.4 | 91/181 | 34.03 | 3.05/3.92/3.90 → 3.35/3.84/3.87 |
+| CTRL_1277, 1050 × 720 | 93.6/186.7 | 92/181 | 38.98 | 2.62/3.27/3.60 → 1.90/2.92/3.45 |
+| CTRL_1686, 1050 × 720 | 106.4/162.8 | 86/180 | 33.12 | 5.16/3.44/3.58 → 3.71/3.49/3.60 |
+
+Both Frazier grips and releases were accepted in each repeat. All three
+repeats missed the required fence for the final right-hand deactivation.
+
+| Anatomy and viewport | Applied | Superseded | Cancelled | Refused | No effect by law | Unexplained |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| CTRL_1277, 1440 × 900 | 91 | 1 | 58 | 0 | 24 | 7 |
+| CTRL_1277, 1050 × 720 | 92 | 0 | 57 | 0 | 26 | 6 |
+| CTRL_1686, 1050 × 720 | 86 | 2 | 58 | 0 | 27 | 7 |
+
+The remaining unexplained sequences are listed with their recorded controls.
+
+- CTRL_1277, 1440 × 900 had right apply 42, 107, 174, left exchange 432, left move 649, right place 720, right deactivate 1117.
+- CTRL_1277, 1050 × 720 had right apply 40, 105, left exchange 423, right move 517, right place 721, right deactivate 1137.
+- CTRL_1686, 1050 × 720 had right move 236, 337, 993, left move 453, left exchange 479, right place 768, right deactivate 1526.
+
+The p95-ranked response in each run had the following three largest
+intervals. The aggregate response still exceeds the 100 ms gate.
+
+- CTRL_1277, 1440 × 900 measured 91.2 ms waiting for frame start, 71.3 ms in the consuming tick and 16.5 ms from input to matching intent.
+- CTRL_1277, 1050 × 720 measured 69.3 ms waiting for frame start, 67.2 ms in the consuming tick and 19.5 ms from input to matching intent.
+- CTRL_1686, 1050 × 720 measured 76.9 ms from mailbox to consuming tick, 47.1 ms in the consuming tick and 13.6 ms from submission to fence.
+
+The per-operation budgets below compare the A4 baseline with these
+corrected-parser repeats. Apply is the first removal fence. An input
+can have both a motion response and a later removal response, so the
+operation-specific percentiles can differ from the aggregate.
+
+**1440 × 900, p50/p95 ms before → after**
+
+| Hop | Move / steer | Activate | Deactivate | Apply · first removal | Withdraw | Exchange |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Input → first intent | 0.3/3.3 → 0.3/2.8 | 0.1/0.2 → 0.2/0.3 | 0.2/0.7 → 0.2/0.9 | — → 0.3/1.0 | 0.1/0.2 → 0.1/0.2 | — → — |
+| First intent → matching intent | 0.0/52.6 → 20.0/66.6 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → 33.9/258.3 | 0.0/0.0 → 0.0/0.0 | — → — |
+| Input → matching intent | 11.5/53.6 → 20.2/66.9 | 0.1/0.2 → 0.2/0.3 | 0.2/0.7 → 0.2/0.9 | — → 34.4/258.6 | 0.1/0.2 → 0.1/0.2 | — → — |
+| Matching intent → send | 0.0/0.1 → 0.0/0.1 | 0.0/0.0 → 0.0/0.0 | 0.0/0.1 → 0.0/0.1 | — → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
+| Send → mailbox | 0.7/3.0 → 0.8/2.4 | 0.7/1.4 → 0.7/1.5 | 0.9/31.6 → 1.0/10.1 | — → 0.6/0.9 | 0.3/0.4 → 0.5/1.7 | — → — |
+| Mailbox → consuming tick | 8.2/16.5 → 7.7/17.3 | 9.7/11.5 → 10.6/20.8 | 26.5/82.1 → 16.8/65.1 | — → 11.9/15.0 | 4.7/7.8 → 0.8/13.6 | — → — |
+| Consuming tick | 25.5/75.0 → 23.4/78.0 | 76.7/192.6 → 55.1/185.2 | 37.5/99.2 → 36.3/112.2 | — → 74.1/99.0 | 27.8/35.4 → 32.1/36.7 | — → — |
+| Consuming tick end → effect | 0.0/15.2 → 0.0/0.0 | 0.0/0.0 → 0.0/34.3 | 0.0/0.0 → 0.0/36.5 | — → 0.0/0.0 | 0.0/0.0 → 0.0/21.8 | — → — |
+| Effect → POSE publication | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.1 | 0.0/2.2 → 0.0/1.1 | — → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
+| Effect → FIELD publication | — → — | — → — | — → — | — → 4.8/12.5 | — → — | — → — |
+| Publication → main | 0.1/0.3 → -0.0/2.6 | 0.0/0.1 → -0.1/-0.0 | 0.1/0.8 → 0.0/0.6 | — → -0.1/0.0 | 0.1/0.3 → -0.1/0.4 | — → — |
+| Main → renderer | 0.1/5.5 → 0.1/5.3 | 0.0/0.5 → 0.1/0.2 | 0.1/0.2 → 0.1/4.0 | — → 0.4/3.3 | 0.1/0.1 → 0.0/0.1 | — → — |
+| Renderer FIELD receipt → apply | — → — | — → — | — → — | — → 1.2/2.1 | — → — | — → — |
+| Drawn POSE receipt → admission | 0.1/0.2 → 0.1/0.2 | 0.1/0.1 → 0.0/0.1 | 0.1/0.6 → 0.1/0.7 | — → 0.1/0.2 | 0.0/0.1 → 0.1/0.2 | — → — |
+| Interpolation hold | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
+| FIELD applied or POSE admitted → frame start | 8.2/35.6 → 7.7/38.1 | 23.7/34.2 → 12.9/30.3 | 11.2/14.0 → 7.4/12.4 | — → 85.4/198.1 | 10.6/26.2 → 2.5/6.1 | — → — |
+| Frame start → submission | 2.3/2.6 → 2.4/3.1 | 2.3/2.3 → 2.4/2.5 | 2.1/2.5 → 2.3/2.5 | — → 3.0/3.2 | 2.2/10.4 → 1.9/2.5 | — → — |
+| Submission → completed fence | 42.8/49.8 → 38.5/47.1 | 39.5/41.5 → 39.2/43.0 | 23.9/44.4 → 35.4/53.2 | — → 13.0/16.2 | 17.3/46.6 → 13.2/39.7 | — → — |
+| Response | 112.3/193.9 → 108.2/196.2 | 167.3/260.2 → 121.5/260.3 | 111.3/252.3 → 111.2/218.1 | — → 294.3/446.5 | 82.3/108.5 → 73.3/100.7 | — → — |
+| Samples | 78 → 78 | 3 → 5 | 3 → 5 | 0 → 6 | 2 → 2 | 0 → 0 |
+
+**1050 × 720, p50/p95 ms before → after**
+
+| Hop | Move / steer | Activate | Deactivate | Apply · first removal | Withdraw | Exchange |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Input → first intent | 0.3/3.3 → 0.3/1.7 | 0.2/0.2 → 0.1/0.3 | 0.2/0.6 → 0.2/0.8 | 0.3/0.3 → 0.3/1.7 | 0.1/0.2 → 0.2/0.4 | — → — |
+| First intent → matching intent | 0.0/48.8 → 17.6/41.4 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 288.0/621.2 → 33.7/636.9 | 0.0/0.0 → 0.0/0.0 | — → — |
+| Input → matching intent | 1.3/49.1 → 18.3/42.7 | 0.2/0.2 → 0.1/0.3 | 0.2/0.6 → 0.2/0.8 | 288.3/621.5 → 34.2/637.2 | 0.1/0.2 → 0.2/0.4 | — → — |
+| Matching intent → send | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.1 | 0.0/0.1 → 0.0/0.1 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
+| Send → mailbox | 0.7/2.2 → 0.7/2.7 | 1.2/2.4 → 0.3/0.7 | 0.7/10.9 → 0.7/9.9 | 0.6/0.7 → 0.4/1.1 | 0.5/0.9 → 0.4/0.4 | — → — |
+| Mailbox → consuming tick | 7.2/19.1 → 7.8/17.2 | 17.5/18.8 → 6.0/20.4 | 20.1/59.9 → 16.1/58.5 | 15.7/48.7 → 10.1/27.2 | 5.0/14.8 → 3.5/4.5 | — → — |
+| Consuming tick | 27.5/95.7 → 24.4/76.9 | 65.4/150.7 → 48.6/153.2 | 36.6/104.6 → 36.6/102.5 | 82.0/108.4 → 67.2/100.9 | 32.9/37.2 → 27.9/36.8 | — → — |
+| Consuming tick end → effect | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/15.3 | 0.0/0.0 → 0.0/16.8 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
+| Effect → POSE publication | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/1.1 → 0.0/1.1 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
+| Effect → FIELD publication | — → — | — → — | — → — | 9.6/449.3 → 4.4/13.3 | — → — | — → — |
+| Publication → main | 0.1/0.4 → 0.1/0.5 | 0.0/0.1 → 0.1/0.2 | 0.1/0.9 → 0.1/0.8 | -0.0/0.2 → 0.2/0.3 | 0.0/0.3 → 0.1/0.2 | — → — |
+| Main → renderer | 0.0/3.8 → 0.1/3.1 | -0.0/-0.0 → 0.1/4.1 | -0.0/0.2 → 2.2/4.4 | 6.3/7.8 → 0.2/10.6 | -0.1/0.0 → 0.0/1.9 | — → — |
+| Renderer FIELD receipt → apply | — → — | — → — | — → — | — → 1.1/2.8 | — → — | — → — |
+| Drawn POSE receipt → admission | 0.1/0.2 → 0.1/0.2 | 0.1/0.1 → 0.1/0.1 | 0.1/0.6 → 0.1/0.6 | 0.1/0.1 → 0.1/0.1 | 0.1/0.1 → 0.1/0.1 | — → — |
+| Interpolation hold | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
+| FIELD applied or POSE admitted → frame start | 8.8/29.6 → 7.2/27.1 | 9.5/26.9 → 9.6/30.1 | 8.9/13.7 → 10.9/13.4 | 170.8/172.8 → 83.0/188.1 | 12.7/18.9 → 10.9/12.3 | — → — |
+| Frame start → submission | 2.3/2.8 → 2.2/2.8 | 2.3/2.5 → 2.3/2.7 | 2.4/2.5 → 2.3/2.5 | 2.7/3.0 → 2.7/3.1 | 1.7/2.1 → 2.0/2.2 | — → — |
+| Submission → completed fence | 36.0/43.0 → 31.9/37.3 | 35.4/42.0 → 34.1/36.3 | 13.8/37.3 → 29.8/36.8 | 12.9/15.3 → 12.2/19.3 | 14.4/35.0 → 11.7/31.3 | — → — |
+| Response | 96.7/185.8 → 92.7/165.7 | 155.5/219.7 → 114.2/222.0 | 101.9/207.9 → 117.6/200.0 | 619.9/1396.6 → 256.4/872.2 | 82.5/94.5 → 67.7/79.3 | — → — |
+| Samples | 79 → 79 | 3 → 5 | 4 → 5 | 2 → 6 | 2 → 2 | 0 → 0 |
+
+The corrected parser matched the same complete archive matrix, including
+the ordered snapshot, cache parts and next state after cold reopen. The
+corrected wide capture reopened its saved endpoint and continued. Replay
+from the opening checkpoint reproduced all 187 IDs of that live session.
 
 ###### Fixes after the independent review
 
