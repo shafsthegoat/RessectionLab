@@ -1,7 +1,7 @@
 {
   "schema": "resectionlab.experiment-protocol.v1",
   "id": "approach-comparison-uncertainty-v2",
-  "status": "draft: frozen only when both starts carry their final scene and state ids below and before any outcome of seeds 1-16 is computed",
+  "status": "frozen",
   "supersedes": "none; approach-comparison-uncertainty-v1 (one generated-tumour host, one shared opening, legacy physics) stays as recorded",
   "question": "On one acquired-lesion patient, how do two meaningfully different approaches, each with its own prepared exposure, compare in reach, residual lesion estimate, non-target removal and deformation, vessel relationships and injury, and field obstruction, when the operator's lesion estimate and registration are wrong by a declared amount?",
   "claim": "None. A research comparison of simulated consequences under assumed-research error and assumed mechanics. No clinical outcome, deficit probability or recommendation. Tract and functional consequences are UNKNOWN on this patient and are reported as UNKNOWN, never as zero.",
@@ -29,13 +29,23 @@
     "A": {
       "name": "corridor 1 (calvarial-normal, superior)",
       "start": "prepared exposure, mode supported-bodies, CUSA stand-off saved by rehearse_host_glioma.py's prepared start route",
-      "package": "TO FILL at freeze: path, sceneId, stateId, position",
+      "package": {
+        "path": "testcases/outputs/patient-to-surgery-20261212/b5/corridor-1-folds/start-final/cusa-standoff.ressectionlab",
+        "sceneId": "sha256:a532b7f427998a76be9f703f145dd5d373a8f721b95b18d0d83903024f60b28e",
+        "stateId": "sha256:e18b3453e24194abd899d3b8d981724fa05e5706f71cc27c2a321a9efbda66eb",
+        "position": 11
+      },
       "nominalVesselClearanceMm": 7.5
     },
     "B": {
       "name": "corridor 2 (lateral)",
       "start": "prepared exposure, mode supported-bodies, CUSA stand-off saved by the same route",
-      "package": "TO FILL at freeze: path, sceneId, stateId, position",
+      "package": {
+        "path": "testcases/outputs/patient-to-surgery-20261212/b5/corridor-2/start-final/cusa-standoff.ressectionlab",
+        "sceneId": "sha256:35a7a67b3d487b94c7079c8fadcacd7af830d607ecfd4a6bdf9492287f242c2a",
+        "stateId": "sha256:0a082b72654f8572405c714b0444841a6538134d7754bff668bf3318a162206",
+        "position": 12
+      },
       "nominalVesselClearanceMm": 0.07
     },
     "asymmetriesDeclared": [
@@ -89,5 +99,5 @@
     "result": "artifacts/approach-comparison-uncertainty-v2/RESULT.md (small summary only)",
     "doc": "docs/approach-comparison-checkpoint.md"
   },
-  "frozenOn": null
+  "frozenOn": "2026-12-12"
 }

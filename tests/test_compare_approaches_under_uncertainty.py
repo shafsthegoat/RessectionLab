@@ -135,3 +135,152 @@ def test_summary_pairs_arms_by_seed_and_calibrates_with_disjoint_seeds(tmp_path)
     assert control['exceedsChance'] is True and control['spread'] < 50.
     assert summary['negativeControl']['language inside lesion']['exceedsChance'] is False
     assert '| Tumour removed this arm, mm3 |' in (tmp_path / 'summary.md').read_text()
+
+
+def _matched_info(digest='sha256:abc', embedded=None, notes=None, *, stepping=None, removal=None, fluid=4):
+    return {
+        'configurationDigest': digest,
+        'notes': notes or [],
+        'effectiveDeclarations': {
+            'stepping': stepping or {'steppingRevision': 3, 'worldClockHz': 40},
+            'removalField': removal or {'revision': 2, 'materialBoundary': 'pia-clipped-v1'},
+            'fluidLawRevision': fluid,
+            'tissueMechanics': {'revision': 4, 'modulusScale': 1.0, 'centerRasMm': [0., 0., 0.]},
+            'cusaPassiveContactRevision': 1,
+            'membranes': {'revision': 1, 'arachnoid': {'centerRasMm': [0., 0., 0.], 'radiusMm': 6.}},
+            'embeddedVessels': embedded,
+            'patientPosition': {'modelVersion': 1, 'preset': 'supine', 'bodyTiltDeg': 0., 'headRotationRasDeg': [0., 0., 0.]},
+        },
+    }
+
+
+def test_verify_matched_arms_allows_site_differences_and_refuses_law_mismatch():
+    a = _matched_info(
+        embedded=None,
+        notes=[{'item': 'embeddedVessels', 'status': 'not-applicable'}],
+    )
+    b = _matched_info(
+        embedded={'revision': 1, 'paths': [{'id': 'v1'}]},
+    )
+    b['effectiveDeclarations']['patientPosition']['preset'] = 'lateral'
+    b['effectiveDeclarations']['patientPosition']['headRotationRasDeg'] = [-40., 0., 0.]
+    b['effectiveDeclarations']['tissueMechanics']['centerRasMm'] = [12., 34., 56.]
+    b['effectiveDeclarations']['membranes']['arachnoid']['centerRasMm'] = [12., 34., 56.]
+    cmp.verify_matched_arms(a, b, expected_config_digest='sha256:abc')
+
+    with pytest.raises(ValueError, match='configurationDigest'):
+        cmp.verify_matched_arms(a, _matched_info(digest='sha256:other'))
+    with pytest.raises(ValueError, match='stepping'):
+        cmp.verify_matched_arms(a, _matched_info(stepping={'revision': 2}))
+    with pytest.raises(ValueError, match='fluidLawRevision'):
+        cmp.verify_matched_arms(a, _matched_info(fluid=2))
+    with pytest.raises(ValueError, match='embeddedVesselsLaw'):
+        cmp.verify_matched_arms(_matched_info(embedded=None, notes=[]), b)
+
+
+def test_missing_tracts_produce_unknown_tract_outcomes_without_refusal():
+    truth_obj = _truth()
+    truth_obj.tracts = {}
+    truth_obj.has_tracts = False
+    planned = cmp.Truth.planned_extent(truth_obj)
+    assert np.array_equal(planned, truth_obj.tumour & ~truth_obj.vessel)
+
+    sample = {'lesionShiftCells': 0, 'tractShiftCells': None, 'registrationOffsetMm': [0., 0., 0.], 'seed': 1}
+    est = cmp.Estimate(truth_obj, sample, 0, _frame())
+    assert np.all(np.isinf(est.tract_gap))
+    assert not np.any(est.tract_outside)
+    dist = cmp._v2_distribution(
+        SimpleNamespace(
+            scene=SimpleNamespace(regions=[
+                {'id': 1, 'name': 'Cerebral white matter', 'material': 'soft_tissue'},
+                {'id': 2, 'name': 'Tumour rim', 'material': 'tumor'},
+            ]),
+            has_tracts=False,
+        ),
+        {'lesionShift': [[-1, 0.5], [0, 0.5]], 'tractShift': 'not sampled', 'registrationSdMm': 1.0, 'registrationMaxMm': 2.0},
+    )
+    assert dist.tract_shift == ((0, 1.0),)
+
+
+def test_v2_manifest_is_frozen_with_both_arm_packages():
+    v2_path = ROOT / 'manifests' / 'experiments' / 'approach-comparison-uncertainty-v2.json'
+    m = cmp.load_manifest(v2_path)
+    assert cmp._is_v2_manifest(m)
+    assert m['status'] == 'frozen' and m['frozenOn']
+    for arm in ('A', 'B'):
+        pkg = m['arms'][arm]['package']
+        assert isinstance(pkg, dict)
+        assert {'path', 'sceneId', 'stateId', 'position'} <= set(pkg)
+
+
+def test_straight_tool_reach_respects_dural_window_columns():
+    truth_obj = _truth()
+    scene = truth_obj.scene
+    # Center tumour voxel is (20, 20, 15) in a (41, 41, 41) grid; flat col index for (x, y) is x * 41 + y.
+    full = cmp.straight_tool_reach(scene, truth_obj.tumour, truth_obj.vessel, truth_obj.rigid,
+                                   axis=(0., 0., -1.), cone_deg=20., stride=2)
+    assert full['reachableMm3'] > 0. and 0. < full['reachableFraction'] <= 1.
+
+    # Restrict dural window strictly to column (0, 0), far outside the cone to the lesion.
+    scene.properties = {'preparedExposureV1': {'duralOpening': {'centerRasMm': [0., 0., -10.]}}}
+    blocked = cmp.straight_tool_reach(scene, truth_obj.tumour, truth_obj.vessel, truth_obj.rigid,
+                                      axis=(0., 0., -1.), cone_deg=20., stride=2, dural_columns={0})
+    assert blocked['reachableMm3'] == 0. and blocked['tipsReachable'] == 0
+
+
+def test_v2_summary_separates_truth_and_operator_tables_and_reports_unknown_tracts(tmp_path):
+    case_dir = tmp_path / 'PTNT_TEST'; case_dir.mkdir()
+    (case_dir / 'arms.json').write_text(json.dumps({
+        'A': {'name': 'Arm A', 'preparationRemovedMm3': 600.0},
+        'B': {'name': 'Arm B', 'preparationRemovedMm3': 465.0},
+    }))
+    # Seed 0 and -scale- files must be excluded from main summary groups.
+    for arm, base in (('A', 120.), ('B', 180.)):
+        for seed in (0, *range(1, 17)):
+            row = {
+                'schema': 'resectionlab.approach-comparison-run.v2',
+                'arm': arm, 'seed': seed, 'stopReason': 'fan-completed',
+                'targetRemovedMm3': base + (seed % 3),
+                'targetResidualMm3': 500. - base,
+                'targetResidualFraction': (500. - base) / 500.,
+                'nonTargetRemovedMm3': 10.,
+                'removedByRegionMm3': {'Cerebral cortex': 6., 'Cerebral white matter': 4.},
+                'tractMembershipRemovalMm3': {'status': 'UNKNOWN', 'reason': 'no streamlines'},
+                'peakHex8DisplacementMm': 1.2, 'finalHex8DisplacementMm': 0.4,
+                'strainInjuryEvents': {'contusedCells': 2, 'tearEvents': 0},
+                'minVesselApproachMm': 3.5, 'sparedContacts': 1, 'vesselEncounters': 0,
+                'vesselCellsRemovedMm3': 0., 'vesselEvents': [],
+                'bloodLossMm3': 0., 'activeVesselWounds': 0,
+                'fluidPresentMm3': 25.0, 'bloodShareAtEnd': 0.05,
+                'tipUnderLiquidSeconds': 1.5, 'shaftContactsWithExposureBodies': 0,
+                'maxDepthAlongAxisMm': 14., 'corridorBrainBeforeLesionMm': 7.,
+                'linesWorked': 5, 'simulatedSeconds': 12., 'actions': 40, 'wallSeconds': 2.0,
+                'refusalCounts': {},
+                'operator': {
+                    'targetEstimateRemovedMm3': base + 10.,
+                    'targetEstimateResidualMm3': 480. - base,
+                    'targetEstimateResidualFraction': (480. - base) / 480.,
+                    'maxDepthAlongAxisMm': 13.5,
+                    'admissibleFanFraction': 0.75,
+                    'straightToolReach': {'reachableMm3': 200., 'reachableFraction': 0.4},
+                    'minVesselApproachMm': 3.8,
+                    'visibility': {'wallCells': 100, 'axialSeenFraction': 0.6,
+                                   'fourDirSeenFraction': 0.85, 'wallSeeableFraction': 0.9},
+                },
+            }
+            (case_dir / f'arm-{arm}-seed-{seed:03d}.json').write_text(json.dumps(row))
+        (case_dir / f'arm-{arm}-seed-001-scale-0.5.json').write_text(json.dumps(row))
+
+    cmp.cmd_summarize(SimpleNamespace(output=str(tmp_path)))
+    summary = json.loads((tmp_path / 'summary.json').read_text())['PTNT_TEST']
+    assert summary['v2'] is True
+    assert set(summary['groups']) == {'A', 'B', 'A-control', 'B-control'}
+    for g in summary['groups'].values():
+        assert 0 not in g['seeds'] and len(g['seeds']) == 8
+    assert summary['negativeControl']['targetRemovedMm3']['exceedsChance'] is True
+    md = (tmp_path / 'summary.md').read_text()
+    assert '### Table 1: Hidden-truth and engine-ledger quantities' in md
+    assert '### Table 2: Operator-observable quantities' in md
+    assert 'Tract-membership removal: **UNKNOWN**' in md
+    assert 'A=600.0 mm3, B=465.0 mm3' in md
+
