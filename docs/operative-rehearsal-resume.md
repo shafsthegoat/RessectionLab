@@ -14,7 +14,7 @@ the [surgeon rehearsal guide](surgeon-rehearsal.md) and
 
 ## Real-time engine branch closed (December 12, 2026)
 
-The owner closed `shaf/the-game-engine-branch` on December 12, 2026 and merged it by pull request. The real-time
+The owner closed `shaf/the-game-engine-branch` on December 12, 2026 with pull request #31 into `main`. The real-time
 gates were not met. This section is the state at the close; the dated sections below and in
 [rehearsal performance](rehearsal-performance.md) keep their measurements.
 
