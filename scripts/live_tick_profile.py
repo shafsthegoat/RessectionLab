@@ -775,6 +775,10 @@ class UnsupportedEpisode(ValueError):
     """The checkpoint or scenario cannot exercise the requested workload."""
 
 
+class CommitMismatch(RuntimeError):
+    """Abort immediately even when the boundary occurred inside command admission."""
+
+
 class CommitComparison:
     """Compare at the observed boundary, before running the next tick."""
 
@@ -788,16 +792,16 @@ class CommitComparison:
         if self.expected is None:
             return
         if index >= len(self.expected):
-            raise ValueError(f'unexpected commit {index + 1}: {row["stateAfter"]}')
+            raise CommitMismatch(f'unexpected commit {index + 1}: {row["stateAfter"]}')
         other = self.expected[index]
         for key in ('position', 'revision', 'stateAfter', 'action', 'outcome'):
             if row[key] != other[key]:
                 detail = f': {row[key]} != {other[key]}' if key == 'stateAfter' else ''
-                raise ValueError(f'commit {index + 1} differs in {key}{detail}')
+                raise CommitMismatch(f'commit {index + 1} differs in {key}{detail}')
 
     def finish(self):
         if self.expected is not None and len(self.rows) != len(self.expected):
-            raise ValueError(f'missing commit {len(self.rows) + 1}: observed {len(self.rows)} of {len(self.expected)}')
+            raise CommitMismatch(f'missing commit {len(self.rows) + 1}: observed {len(self.rows)} of {len(self.expected)}')
 
 
 def _sha256(path):
@@ -1246,7 +1250,8 @@ def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True
     start = engine.fork() if replay else None
     with monitor:
         result = runner.run(session, {'caseHash': identity, 'expectedEpisodeId': identity,
-                                      'expectedStateId': report['initialStateId']}, emit, emit_binary)
+                                      'expectedStateId': report['initialStateId']}, emit, emit_binary,
+                            _exclusive_scene=True)
     loop = runner.loop
     report.update(summary=result, timing=samples.summary(), finalStateId=result['stateId'],
                   status='completed' if result['status'] == 'stopped' and current is None else 'failed')
@@ -1267,7 +1272,7 @@ def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True
         if expected and (expected['phases'] != phases or expected['finalStateId'] != report['finalStateId']):
             raise ValueError('workload differs in inputs, timing boundaries or endpoint')
         report['replayIdsChecked'] = _replay_episode(start, check.rows) if replay else None
-    except ValueError as error:
+    except (ValueError, CommitMismatch) as error:
         return {**report, 'status': 'failed', 'reason': str(error)}
 
     if scenario in ('helper', 'loaded') and not observations['maxHeldCells']:
@@ -1289,7 +1294,8 @@ def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True
         toolbox = original['surgical_toolbox']
         toolbox.update(position=len(loop.engine.actions), branches={**toolbox['branches'], identity: loop.engine.snapshot()})
         save_case(load_case(package), export_package, artifacts=original)
-        report['actions'] = [{'index': row['position'], 'stateAfter': row['stateAfter']}
+        report['actions'] = [{'index': row['position'], 'stateAfter': row['stateAfter'],
+                              'label': row['action']['operation']}
                              for row in [*report['setup'], *check.rows]]
         export_package.with_suffix('.json').write_text(json.dumps({'actions': report['actions']}, indent=1))
     return report
@@ -1335,6 +1341,8 @@ def main():
                                                            'crossingsPerTick')}))
         if report['status'] == 'failed' or (args.compare and 'finalStateId' not in report):
             sys.exit(1)
+        if report['status'] == 'unsupported':
+            sys.exit(2)
         return
     config = json.loads(args.config.read_text()) if args.config else {}
 

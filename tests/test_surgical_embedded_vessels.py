@@ -303,3 +303,47 @@ def test_removed_host_releases_ties_and_a_breach_reaches_flow_and_blood():
     assert engine.state['vascularGraphV1']['edgeFlowMm3PerSecond']['path-0'] != flow_before
     source = next(s for s in engine.state['sources'] if s['id'] == 'vascular:path-0:lateral')
     assert source['emittedMm3'] > 0.
+
+
+def test_capsule_box_filter_preserves_every_ordered_rod_contact_bit():
+    from types import SimpleNamespace
+
+    rng = np.random.default_rng(20261212)
+    emitted = 0
+    for n in range(500):
+        rod = np.cumsum(rng.normal(0., .5, (20 + n % 41, 3)), axis=0)
+        outer = rng.uniform(.05, .7, len(rod))
+        capsules = []
+        for i in range(30):
+            a = rod[rng.integers(len(rod))] + rng.uniform(-2., 2., 3)
+            b = a + rng.normal(0., .7, 3)
+            radius = float(rng.uniform(.1, .8))
+            if i % 4 == 0:
+                # Candidate just beyond a separated axis, including the roundoff margin.
+                a[0] = b[0] = rod[:, 0].max() + radius + outer.max() + (i - 12) * 1e-7
+            capsules.append(('left' if i < 15 else 'right', a, b, radius, str(i)))
+        if n % 10 == 0:
+            rod[0, 0] = np.nan
+        if n % 9 == 0:
+            capsules[-1][1][0] = np.inf
+        geometry = SimpleNamespace(outer=outer)
+        with np.errstate(invalid='ignore'):
+            original = ev._contacts(None, geometry, rod, capsules)
+            filtered = ev._contacts(None, geometry, rod, capsules, ev._capsule_boxes(capsules))
+        assert len(original) == len(filtered)
+        emitted += len(original)
+        for a, b in zip(original, filtered):
+            assert a[:2] == b[:2]
+            assert np.array([a[2], *a[3], a[4]], dtype=np.float64).tobytes() == \
+                np.array([b[2], *b[3], b[4]], dtype=np.float64).tobytes()
+    assert emitted > 0
+
+    # A nearly touching pair exercises the rounding margin with the outer radius attained on the closest rod.
+    rod = np.array([[0., 0., 0.], [0., 1., 0.]])
+    geometry = SimpleNamespace(outer=np.ones(2))
+    a, b = rod + [1.2 - 1e-10, 0., 0.]
+    capsule = [('right', a, b, .2, 'working')]
+    reference = ev._contacts(None, geometry, rod, capsule)
+    filtered = ev._contacts(None, geometry, rod, capsule, ev._capsule_boxes(capsule))
+    assert reference and len(filtered) == len(reference)
+    assert filtered[0][4] == reference[0][4]

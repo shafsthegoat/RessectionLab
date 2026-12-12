@@ -1026,3 +1026,35 @@ def test_label_wall_cursor_survives_an_accepted_episode_tick():
     assert outcome['status'] == 'accepted'
     assert boundary.wall_changes(engine.fork(), cursor) is None
     assert boundary.wall_changes(engine, cursor) is not None
+
+
+def test_scene_edit_in_foreign_hook_discards_tentative_episode_ticks(thermal):
+    from resectionlab.surgical_scene import metadata_scope_open
+
+    open_session, child = thermal
+    session, identity = open_session('scene-hook')
+    endpoint = child(session)
+    initial_id = endpoint['view']['stateId']
+    engine = session.surgical_sessions[identity][1]
+    runner = EpisodeRunner('scene-hook', real_time=False)
+    events = []
+
+    def mutate(loop):
+        assert not metadata_scope_open()
+        if loop.revision == 5:
+            loop.engine.scene.properties['injectedEdit'] = True
+
+    runner.before_tick = mutate
+    try:
+        summary = runner.run(session, {'caseHash': identity, 'expectedStateId': initial_id,
+                                       'expectedEpisodeId': endpoint['branchId']}, events.append,
+                             _exclusive_scene=True)
+    finally:
+        engine.scene.properties.pop('injectedEdit', None)
+    assert summary['failure']['code'] == 'EPISODE_SCENE_CHANGED'
+    assert summary['failure']['uncommittedTicksLost'] == 5
+    assert summary['failure']['lastCommittedStateId'] == initial_id
+    assert session.surgical_sessions[identity][1] is engine
+    assert events[-1]['kind'] == 'failed'
+    full = request(session, 'surgicalRehearsal', caseHash=identity, command='inspect', practiceHistory='selected')
+    assert full['view']['stateId'] == initial_id

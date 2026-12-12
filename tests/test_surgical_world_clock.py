@@ -244,3 +244,35 @@ def test_tissue_moving_into_the_path_at_a_world_tick_is_found(narrow_only, monke
     result, engine = stop_comparison(make, run, narrow_only)
     assert result['status'] == 'partial'
     assert engine.state['slots']['left']['position'][1] < 20.
+
+
+def test_rest_snapshot_keeps_deepcopy_types_aliases_and_values(monkeypatch):
+    import copy
+
+    from resectionlab import reference_paths
+
+    class Copied:
+        def __init__(self, value):
+            self.value = value
+
+        def __deepcopy__(self, memo):
+            return type(self)(self.value)
+
+    engine = prepared(revision=1)
+    assert act(engine, 'configure', steppingRevision=3)['status'] == 'accepted'
+    shared = [np.float64(.25), float('nan'), -0., -(2 ** 95)]
+    model = {'z': shared, 'a': shared, 'tuple': (shared, Copied('custom copy'))}
+    engine.state['fluid'] = model
+    default = world_clock._rest_snapshot(engine)
+    monkeypatch.setattr(reference_paths, 'use_reference', lambda name: name == 'rest-snapshot-deepcopy')
+    reference = world_clock._rest_snapshot(engine)
+
+    for snapshot in (default, reference):
+        row = snapshot['models']['fluid']
+        assert list(row) == list(model)
+        assert row['z'] is row['a'] is row['tuple'][0] and row['z'] is not shared
+        assert type(row['z'][0]) is np.float64 and row['z'][0] == .25
+        assert row['z'][1] is shared[1] and np.signbit(row['z'][2]) and row['z'][3] == shared[3]
+        assert row['tuple'][1].value == 'custom copy' and row['tuple'][1] is not model['tuple'][1]
+        assert copy.deepcopy(row['z']) == row['z']
+    assert default['digest'] == reference['digest']

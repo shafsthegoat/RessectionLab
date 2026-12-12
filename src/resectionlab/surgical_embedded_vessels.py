@@ -47,6 +47,7 @@ from . import reference_paths
 FIELD = 'embeddedVesselsV1'
 REVISION = 1
 SCHEMA = 'resectionlab.embedded-vessels.v1'
+CONTACTS_REFERENCE = 'vessel-contacts-all-capsules'
 
 # Every value is labelled. 'sourced' values come from the cited measurement,
 # often in another species or vessel class; none is a patient measurement.
@@ -716,14 +717,37 @@ def _tool_capsules(engine):
     return capsules
 
 
-def _contacts(engine, geometry, x):
+def _capsule_boxes(capsules):
+    if not capsules:
+        return None
+    a = np.asarray([row[1] for row in capsules])
+    b = np.asarray([row[2] for row in capsules])
+    radii = np.asarray([row[3] for row in capsules])
+    lo, hi = np.minimum(a, b), np.maximum(a, b)
+    # Bounding the magnitude also bounds the error of evaluating the two clipped segment parameters.
+    checked = np.all((lo >= -1e6) & (hi <= 1e6), axis=1) & (radii >= 0.) & (radii <= 1e6)
+    return lo, hi, radii, checked
+
+
+def _contacts(engine, geometry, x, capsules=None, boxes=None):
     """Active tool-wall contacts on the rod's current geometry: (hand, element, t, normal, depth)."""
     rows = []
-    capsules = _tool_capsules(engine)
+    if capsules is None:
+        capsules = _tool_capsules(engine)
     if not capsules:
         return rows
+    if boxes is not None:
+        lo, hi = x.min(axis=0), x.max(axis=0)
+        outer_max = float(geometry.outer.max())
+        if np.all((lo >= -1e6) & (hi <= 1e6)) and 0. <= outer_max <= 1e6:
+            tool_lo, tool_hi, radii, checked = boxes
+            gap = np.maximum(tool_lo - hi, lo - tool_hi)
+            # One separated axis suffices. The margin encloses the rounding of interpolated points,
+            # radii and norms in the checked coordinate range. Indeterminate rows keep the original test.
+            far = checked & np.any(gap > (radii + outer_max + 1e-6)[:, None], axis=1)
+            capsules = (row for row, omit in zip(capsules, far) if not omit)
+    q0, q1 = x[:-1], x[1:]
     for hand, a, b, radius, part in capsules:
-        q0, q1 = x[:-1], x[1:]
         s, t = _closest_parameters(a, b, q0, q1)
         tool_point = a + s[:, None] * (b - a)
         rod_point = q0 + t[:, None] * (q1 - q0)
@@ -866,6 +890,8 @@ def mechanics_block(engine, host):
     tie_parts, tie_key = [], [host.patch_key]
     offset = 0
     contacts_by_path = {}
+    capsules = None if reference_paths.use_reference(CONTACTS_REFERENCE) else _tool_capsules(engine)
+    boxes = _capsule_boxes(capsules)
     for name, _, _, row in _rods(state):
         g = geometry[name]
         rod = g.rod
@@ -910,7 +936,7 @@ def mechanics_block(engine, host):
             rotation[located] = host.element_rotation[element_rows[located]]
         support = fraction[:, None] * np.einsum('mij,mj->mi', rotation, g.support)
         load = support.ravel() + k @ d.ravel() - f_int.ravel()
-        contact_rows = _contacts(engine, g, x)
+        contact_rows = _contacts(engine, g, x, capsules, boxes)
         tied = located & ~held & (g.tie_stiffness > 0.) & (fraction > 0.)
         contacts_by_path[name] = (offset, contact_rows, int(np.count_nonzero(~held & ~tied)))
         if contact_rows:

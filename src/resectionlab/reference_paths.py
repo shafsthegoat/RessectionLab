@@ -13,11 +13,16 @@ full bridge request with fork and step instead of the admitted transaction with
 proves scene metadata per action instead of once per quantum and shown state
 (``surgical_scene.metadata_checkpoint``).
 
+Episode paths (revision 3): ``episode-scene-proof-per-tick`` keeps the engine's action-local scene proof
+for each tick instead of sharing proofs on a trusted writer. ``rest-snapshot-deepcopy`` copies each named
+rest model with deepcopy instead of using the engine's exact detached graph copier.
+
 Hex8 revision-4 coupling paths: ``membrane-block`` recomputes the arachnoid block
 (tangent with its eigen projection, internal force, in-situ support, outward side,
 located ties as ``Tie`` objects) and its commit measures every tick instead of
 reusing the resident results keyed on their exact inputs (surgical_membranes);
 ``vessel-block`` does the same for the embedded rods (surgical_embedded_vessels);
+``vessel-contacts-all-capsules`` rebuilds and tests the complete capsule list separately for each rod;
 ``coupling-assemble`` assembles and reports ties with the per-tie Python loops
 instead of the array path and the resident assembled matrix
 (surgical_mechanics_coupling). ``hex-factor-eager`` hashes the factor key and factors the

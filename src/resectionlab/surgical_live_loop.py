@@ -65,6 +65,7 @@ import base64
 import copy
 import hashlib
 import math
+import sys
 import threading
 import time
 from collections import Counter
@@ -1957,12 +1958,13 @@ class EpisodeRunner:
             self._cond.notify_all()
 
     # --- the run: the single writer's thread ---------------------------------------------------------------------
-    def run(self, session, args, emit, emit_binary=None):
+    def run(self, session, args, emit, emit_binary=None, *, _exclusive_scene=False):
         """Run the episode until stopEpisode, a stop, the wall budget or a failure; returns the summary.
 
         ``emit(payload)`` sends JSON events (including view replies from the view worker); ``emit_binary(kind, bytes)`` sends
         POSE and FIELD frames (state_stream.frame). A failure inside a tick ends the loop, reports it, and leaves the
         last committed state installed (each commit installs a detached fork; ticks run on the loop's own engine).
+        Only the stock sidecar and deterministic profile own the scene and use detached transport callbacks.
         """
         from . import surgical_bridge
         from . import surgical_removal_field as removal_field
@@ -2225,8 +2227,9 @@ class EpisodeRunner:
             elif command == 'saveEpisode':
                 paused = self.clock()
                 loop.commit()
-                saved = session.execute('saveCase', {'caseHash': identity, 'path': payload['path']},
-                                        _Request(f'{self.episode_id}:save:{seq}'), lambda *unused, **kw: None)
+                with loop.foreign_scene_code():
+                    saved = session.execute('saveCase', {'caseHash': identity, 'path': payload['path']},
+                                            _Request(f'{self.episode_id}:save:{seq}'), lambda *unused, **kw: None)
                 # A live verified-cache capture (episode_commit) makes the save a warm entry (publish_saved_checkpoint).
                 publication = saved.get('verifiedCachePublication') if isinstance(saved, dict) else None
                 # The save flushed the deferred commit; the next commit sets the sole-writer identity again.
@@ -2241,42 +2244,44 @@ class EpisodeRunner:
             report_goals()
 
         try:
-            while True:
-                with self._cond:
-                    mail, self._mail = self._mail, []
-                    stop = self._stop
-                for item in mail:
-                    apply(*item)
-                if stop is not None:
-                    if self._stop_seq is not None:
-                        input_seq[0] = self._stop_seq
-                    reason = stop
-                    break
-                if self.clock() - started_wall - stats['pausedS'] > self.max_wall_seconds:
-                    reason = 'Wall budget reached.'
-                    break
-                if (pending_view is not None and (view_future is None or view_future.done())
-                        and (field_future is None or field_future.done())
-                        and (wall_future is None or wall_future.done())):
-                    seq, fields = pending_view
-                    pending_view = None
-                    started = self.clock()
-                    fork = engine.fork()
-                    stats['viewForkMs'].append((self.clock() - started) * 1e3)
-                    view_future = view_worker.submit(build_view, fork, loop.revision, seq, fields)
-                due = loop.due()
-                if self.real_time and due is not None:
+            with loop.scene_scope(exclusive=_exclusive_scene, trusted_callbacks=_exclusive_scene):
+                while True:
                     with self._cond:
-                        remaining = due - self.clock()
-                        if remaining > 0 and not self._mail and self._stop is None:
-                            self._cond.wait(remaining)
-                        woke = bool(self._mail) or self._stop is not None
-                    if woke or due - self.clock() > 0:
-                        continue   # apply the command first; the tick still starts no earlier than it is due
-                if self.before_tick is not None:
-                    self.before_tick(loop)
-                loop.step()
-                report_goals()
+                        mail, self._mail = self._mail, []
+                        stop = self._stop
+                    for item in mail:
+                        apply(*item)
+                    if stop is not None:
+                        if self._stop_seq is not None:
+                            input_seq[0] = self._stop_seq
+                        reason = stop
+                        break
+                    if self.clock() - started_wall - stats['pausedS'] > self.max_wall_seconds:
+                        reason = 'Wall budget reached.'
+                        break
+                    if (pending_view is not None and (view_future is None or view_future.done())
+                            and (field_future is None or field_future.done())
+                            and (wall_future is None or wall_future.done())):
+                        seq, fields = pending_view
+                        pending_view = None
+                        started = self.clock()
+                        fork = engine.fork()
+                        stats['viewForkMs'].append((self.clock() - started) * 1e3)
+                        view_future = view_worker.submit(build_view, fork, loop.revision, seq, fields)
+                    due = loop.due()
+                    if self.real_time and due is not None:
+                        with self._cond:
+                            remaining = due - self.clock()
+                            if remaining > 0 and not self._mail and self._stop is None:
+                                self._cond.wait(remaining)
+                            woke = bool(self._mail) or self._stop is not None
+                        if woke or due - self.clock() > 0:
+                            continue   # apply the command first; the tick still starts no earlier than it is due
+                    if self.before_tick is not None:
+                        with loop.foreign_scene_code():
+                            self.before_tick(loop)
+                    loop.step()
+                    report_goals()
         except Exception as error:  # noqa: BLE001 - reported; the last committed state stays installed
             failure = error
         finally:
@@ -2286,7 +2291,8 @@ class EpisodeRunner:
             if failure is None:
                 if field_future is not None:
                     field_future.result()
-                loop.close(self._stop_seq)
+                with loop.scene_scope(exclusive=_exclusive_scene, trusted_callbacks=_exclusive_scene):
+                    loop.close(self._stop_seq)
                 report_goals()
                 # The writer is done. Finish both lanes at the same endpoint before the terminal result.
                 final_revision = loop.revision + 1
@@ -2385,7 +2391,16 @@ def runtime_episode_job(runtime, runner, args, request):
         if not request.terminal:
             writer.put(kind, job)
     try:
-        summary = runner.run(runtime.session, args, emit_live, emit_binary if writer is not None else None)
+        # BridgeRuntime accepts custom Python emitters in tests and embedded clients. The sidecar's own
+        # encoder only receives detached wire data and executes on the worker that owns the scene.
+        bridge = sys.modules.get(type(runtime).__module__)
+        stock_session = type(runtime.session) is getattr(bridge, 'BridgeSession', None)
+        emit_code = getattr(runtime.emit, '__code__', None)
+        main_code = getattr(getattr(bridge, 'main', None), '__code__', None)
+        stock_emit = (stock_session and main_code is not None and getattr(emit_code, 'co_name', None) == 'emit'
+                      and any(code is emit_code for code in main_code.co_consts))
+        summary = runner.run(runtime.session, args, emit_live, emit_binary if writer is not None else None,
+                             _exclusive_scene=stock_emit)
         if writer is not None:
             writer.flush()
         runtime._terminal(request, 'result', result=summary)

@@ -2871,6 +2871,22 @@ The `helper` and `loaded` scenarios attempt a second-hand hold. A loaded result 
 and a nonzero solver iteration count during the hold. `wet` adds irrigation without aspiration, a settling interval,
 and aspiration without irrigation on the integrated fluid law. The receipt marks unsupported scenarios, records
 refusals, and requires observed deposit, aspiration and redistribution before counting the wet workload as exercised.
+The episode command exits 2 for an unsupported scenario and 1 for a failed run or comparison.
+
+The stock sidecar and the profiler hold a scene metadata proof across trusted ticks. They revalidate at least every
+40 ticks, before committing, on both sides of exchanges, and across saves and foreign hooks. Source binding and
+array checks still run at each engine check. A source change aborts the episode with the last installed commit
+available for revalidation. The rest test still uses the same model fields, tolerances and ledger digest. The
+snapshot uses the engine's exact copier. The vessel provider builds the current capsule list once per block,
+rejects boxes with a proven separating axis, and retains the original arithmetic and order for the remaining pairs.
+
+Use the following independent `RESECTIONLAB_REFERENCE_PATHS` names for paired runs.
+
+| Name | Reference path |
+| --- | --- |
+| `episode-scene-proof-per-tick` | Use the action-local proof on every episode tick. |
+| `rest-snapshot-deepcopy` | Use `deepcopy` for each rest model. |
+| `vessel-contacts-all-capsules` | Build and test the full tool capsule list for each rod. |
 
 #### Live tick stage profile and the live transaction (December 10)
 

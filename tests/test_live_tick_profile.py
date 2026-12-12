@@ -115,7 +115,7 @@ def test_episode_compare_raises_at_the_first_changed_boundary():
     row = {'position': 14, 'revision': 40, 'stateAfter': 'before', 'action': 'advance', 'outcome': {}}
     checker = live_tick_profile.CommitComparison([row, {**row, 'position': 15}])
     checker.add(row)
-    with pytest.raises(ValueError, match='commit 2 differs in stateAfter: after != before'):
+    with pytest.raises(live_tick_profile.CommitMismatch, match='commit 2 differs in stateAfter: after != before'):
         checker.add({**row, 'position': 15, 'stateAfter': 'after'})
 
 

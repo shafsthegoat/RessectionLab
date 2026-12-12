@@ -85,6 +85,29 @@ def metadata_scope_open():
     return _metadata_scope.get() is not None
 
 
+def metadata_recheck(scene):
+    """Discard this scene's cached proof and validate its live source and bindings."""
+    scope = _metadata_scope.get()
+    if scope is not None:
+        scope.pop(id(scene), None)
+    scene.require_cache_source()
+
+
+@contextlib.contextmanager
+def metadata_scope_suspended():
+    """Prove and forget any held proofs before entering code outside the scope."""
+    scope = _metadata_scope.get()
+    if scope is None:
+        yield
+        return
+    _reprove(scope)
+    token = _metadata_scope.set(None)
+    try:
+        yield
+    finally:
+        _metadata_scope.reset(token)
+
+
 def metadata_checkpoint():
     """The end-of-action proof of ``metadata_scope``, keeping the proofs for the checks that follow.
 
@@ -171,7 +194,7 @@ class SurgicalScene:
                 current is not original or current.shape != shape or current.dtype.str != dtype or current.strides != strides
                 for current, (original, shape, dtype, strides) in zip(arrays, self._cache_arrays))
                 or not self._metadata_unchanged()):
-            raise ValueError('Source scene changed; construct a newly versioned scene before cached replay')
+            raise ValueError(_SCENE_CHANGED)
         proof = self._original_target_proof
         if proof is None:
             if self._original_target_memberships is not None:

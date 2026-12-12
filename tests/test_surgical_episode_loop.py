@@ -279,3 +279,116 @@ def test_replacing_then_cancelling_a_goal_before_the_next_tick_records_the_end()
     loop.step()
     loop.close()
     assert engine.history[-1]['goalRows'] == [[0, 'right', 'end', 1, {'status': 'replaced'}]]
+
+
+def test_scene_scope_bounds_proofs_and_keeps_each_commit_id(monkeypatch):
+    from resectionlab import reference_paths, surgical_scene
+    from resectionlab.surgical_episode_loop import SCENE_PROOF_REFERENCE
+
+    start = coupon(3)
+    original = surgical_scene.SurgicalScene._metadata_proof
+    calls = []
+
+    def prove(scene, value):
+        calls.append(scene)
+        return original(scene, value)
+
+    monkeypatch.setattr(surgical_scene.SurgicalScene, '_metadata_proof', prove)
+    checked = []
+    counts = []
+    for switched in (False, True):
+        monkeypatch.setattr(reference_paths, 'use_reference', lambda name: switched and name == SCENE_PROOF_REFERENCE)
+        loop = EpisodeLoop(start.fork())
+        calls.clear()
+        with loop.scene_scope(exclusive=True):
+            loop.run(ticks=120)
+            loop.close()
+        checked.append([row['stateId'] for row in loop.commits])
+        counts.append(len(calls))
+    assert checked[0] == checked[1]
+    assert counts[0] <= 7 and counts[1] >= 120, counts
+
+
+def test_scene_edit_is_fatal_before_the_next_periodic_publication(monkeypatch):
+    from resectionlab.surgical_episode_loop import EpisodeSceneChanged, SCENE_PROOF_INTERVAL_TICKS
+
+    engine = coupon(3)
+    published = []
+    loop = EpisodeLoop(engine, publish=lambda revision, *_: published.append(revision))
+    original = world_clock.world_tick
+
+    def world_tick(*args, **kwargs):
+        if loop.revision == 4:
+            engine.scene.properties['injectedEdit'] = True
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(world_clock, 'world_tick', world_tick)
+    monkeypatch.setattr(world_clock, '_awake_before_tick', lambda engine: ['sources'])
+    try:
+        with pytest.raises(EpisodeSceneChanged, match='Source scene changed'):
+            with loop.scene_scope(exclusive=True, trusted_callbacks=True):
+                loop.run(ticks=45)
+        assert published == list(range(1, SCENE_PROOF_INTERVAL_TICKS))
+        assert not loop.commits
+    finally:
+        engine.scene.properties.pop('injectedEdit', None)
+    with pytest.raises(EpisodeSceneChanged):
+        loop.close()
+
+
+@pytest.mark.parametrize('boundary', ['publish', 'until', 'exchange'])
+def test_untrusted_episode_boundaries_are_revalidated(boundary):
+    from resectionlab.surgical_episode_loop import EpisodeSceneChanged
+    from resectionlab.surgical_scene import metadata_scope_open
+
+    engine = coupon(3)
+
+    def mutate(*args):
+        assert not metadata_scope_open()
+        with loop.scene_scope(exclusive=True):
+            assert not metadata_scope_open()
+        engine.scene.properties['injectedEdit'] = True
+
+    loop = EpisodeLoop(engine, publish=mutate if boundary == 'publish' else None)
+    try:
+        with pytest.raises(EpisodeSceneChanged, match='Source scene changed'):
+            with loop.scene_scope(exclusive=True):
+                if boundary == 'exchange':
+                    engine.scene.properties['injectedEdit'] = True
+                    loop.set_goal({'slot': 'right', 'kind': 'exchange', 'instrument': 'cusa'})
+                else:
+                    loop.run(ticks=1, until=mutate if boundary == 'until' else None)
+        assert not loop.commits
+    finally:
+        engine.scene.properties.pop('injectedEdit', None)
+
+
+def test_scene_error_from_the_reference_tick_is_not_a_control_refusal(monkeypatch):
+    from resectionlab.surgical_episode_loop import EpisodeSceneChanged
+
+    engine = coupon(3)
+    loop = EpisodeLoop(engine)
+    loop.set_goal({'kind': 'activate', 'slot': 'right'})
+
+    def fail(action):
+        raise ValueError('Source scene changed; construct a newly versioned scene before cached replay')
+
+    monkeypatch.setattr(engine, 'tick_uncommitted', fail)
+    with pytest.raises(EpisodeSceneChanged, match='Source scene changed'):
+        loop.step()
+    assert not loop.ended
+
+
+def test_scene_error_during_exchange_install_is_fatal():
+    from resectionlab.surgical_episode_loop import EpisodeSceneChanged
+    from resectionlab.surgical_scene import _SCENE_CHANGED
+
+    def install(result, action):
+        raise ValueError(_SCENE_CHANGED)
+
+    loop = EpisodeLoop(coupon(3), on_commit=install)
+    with pytest.raises(EpisodeSceneChanged, match='Source scene changed'):
+        with loop.scene_scope(exclusive=True, trusted_callbacks=True):
+            loop.set_goal({'slot': 'right', 'kind': 'exchange', 'instrument': 'cusa'})
+    with pytest.raises(EpisodeSceneChanged):
+        loop.close()
