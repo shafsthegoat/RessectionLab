@@ -50,6 +50,7 @@ import argparse
 from contextlib import closing
 import copy
 import json
+import math
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -685,26 +686,65 @@ def effective_declarations(engine):
     }
 
 
-def prepared_vessel_declaration(live, action, notes):
-    """Check selected lumen paths against the declared Hex8 element box."""
-    preview = live.command('preview', action=action)
-    if preview['status'] == 'accepted':
-        return action
+def prepared_work_column_box(engine):
+    """Cover Hex8 boxes that can serve the local work column during approach and cutting."""
+    import numpy as np
+    from resectionlab import surgical_embedded_vessels as vessels
+    from resectionlab import surgical_tissue_mechanics_v4 as hex8
+
+    lo, hi = vessels._box_index(engine)
+    state = engine.state[hex8.FIELD]
+    declaration = state['declaration']
+    if not declaration.get('recentre', True):
+        return lo, hi
+    pitch = engine.scene.spacing[2]
+    outward = engine.scene.affine[:3, 2] / pitch
+    centre = np.asarray(declaration['centerRasMm'])
+    width = declaration['halfWidthMm']
+    steps = math.ceil(2 * width / pitch)
+    size = hi - lo
+    for depth in np.linspace(-width, width, 2 * steps + 1):
+        point = centre + depth * outward
+        if not hex8._near_tissue(engine, point):
+            continue
+        offset, origin = hex8._shift_to(engine, state, point)
+        if np.any(np.abs(offset) > size / 4.):
+            lo = np.minimum(lo, origin - .5)
+            hi = np.maximum(hi, origin - .5 + size)
+    return lo, hi
+
+
+def prepared_vessel_declaration(live, action, notes, *, max_paths):
+    """Embed paths with movable rod nodes in the declared Hex8 element box."""
+    import numpy as np
+    from resectionlab import surgical_embedded_vessels as vessels
+
+    lo, hi = prepared_work_column_box(live.engine)
     coverage_refusals = {'EMBEDDED_VESSELS_PATH_OUTSIDE_PATCH', 'EMBEDDED_VESSELS_PATH_TOO_SHORT_IN_PATCH'}
-    if preview.get('reason') not in coverage_refusals:
-        raise ValueError('Declare the model: embeddedVessels: ' + str(preview.get('reason')))
     declaration = action['embeddedVessels']
     admitted, refused = [], []
     for path in declaration['paths']:
         trial = {**action, 'embeddedVessels': {**declaration, 'paths': [path]}}
-        outcome = live.command('preview', action=trial)
-        if outcome['status'] == 'accepted':
+        probe = live.engine.fork()
+        outcome = probe.step(trial)
+        if outcome['status'] != 'accepted':
+            reason = outcome.get('reason')
+            if reason not in coverage_refusals:
+                raise ValueError(f'Declare the model: embeddedVessels {path}: {reason}')
+            refused.append({'path': path, 'reason': reason})
+            continue
+        rod = vessels._geometry(probe)[path]
+        inside = vessels._index(probe, np.delete(rod.rest, rod.arc_ends, axis=0))
+        if np.any(np.all((inside >= lo) & (inside < hi), axis=1)):
             admitted.append(path)
-        elif outcome.get('reason') in coverage_refusals:
-            refused.append({'path': path, 'reason': outcome['reason']})
+            if len(admitted) == max_paths:
+                break
         else:
-            raise ValueError(f'Declare the model: embeddedVessels {path}: {outcome.get("reason")}')
-    notes.append({'item': 'embeddedVessels', 'status': 'admitted-subset' if admitted else 'not-applicable',
+            # The solver holds every node on this rod. The bound lumen stays
+            # in the scene and still participates in contact and guard queries.
+            refused.append({'path': path, 'reason': 'EMBEDDED_VESSELS_NO_MOVABLE_NODE_IN_WORK_COLUMN'})
+    status = 'admitted' if not refused else 'admitted-subset' if admitted else 'not-applicable'
+    notes.append({'item': 'embeddedVessels', 'status': status,
                   'admittedPaths': admitted, 'refusedPaths': refused})
     return {**action, 'embeddedVessels': {**declaration, 'paths': admitted}} if admitted else None
 
@@ -786,13 +826,14 @@ def prepared_start_command(args, output, landmarks):
         ))
         if col_idx not in dural_cols:
             raise ValueError(f'PATCH_CENTRE_OUTSIDE_DURAL_FOOTPRINT: column {col_idx}')
-        patch_actions, notes = patch_declarations(live.engine, centre, configuration)
+        patch_actions, notes = patch_declarations(live.engine, centre, configuration, all_vessel_candidates=True)
         notes.insert(0, {'item': 'patchCentre', 'centerRasMm': centre, 'source': REGISTERED_PIA,
                          'blockedCorridorCandidates': corridor_refusals})
         declaration_state = {'position': len(live.engine.actions), 'stateId': live.engine.state_id}
         for item in patch_actions:
             if 'embeddedVessels' in item:
-                item = prepared_vessel_declaration(live, item, notes)
+                item = prepared_vessel_declaration(live, item, notes,
+                                                   max_paths=configuration['patch']['maxVesselPaths'])
                 if item is None:
                     continue
             names = sorted(k for k in item if k not in ('slot', 'operation'))

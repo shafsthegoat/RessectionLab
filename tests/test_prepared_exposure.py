@@ -271,20 +271,64 @@ def test_plan_opening_by_rule_prepared_candidate_mode(host_study, monkeypatch):
     assert oe.prepared_corridor_blocker(engine, rim, check_vessels=False) == 'OUTSIDE_DURAL_FOOTPRINT'
 
 
-def test_prepared_vessel_declaration_keeps_only_paths_admitted_by_the_patch():
+@pytest.mark.parametrize(('centre', 'recentre', 'admitted'), [
+    ((12., 12., 10.), True, True),
+    ((12., 4., 10.), True, False),
+    ((12., 12., 6.), False, False),
+    ((12., 12., 6.), True, True),
+])
+def test_prepared_embedding_requires_a_movable_node_in_the_box(centre, recentre, admitted):
     from types import SimpleNamespace
     from rehearse_host_glioma import prepared_vessel_declaration
+    from resectionlab import surgical_embedded_vessels as vessels
+    from resectionlab import surgical_tissue_mechanics_v4 as hex8
+    from resectionlab import surgical_vessel_lumen as lumen
+    from tests.test_surgical_embedded_vessels import vessel_scene
 
-    def command(name, *, action):
-        assert name == 'preview'
+    engine = SurgicalEngine(vessel_scene())
+    patch = hex8.default_declaration(centre, half_width_mm=4., cells_per_element=2, recentre=recentre)
+    setup = engine.step({'slot': 'left', 'operation': 'configure', 'clockRevision': 1,
+                         'steppingRevision': 2, 'worldClockHz': 40, 'tissueMechanics': patch})
+    assert setup['status'] == 'accepted', setup['reason']
+    action = {'slot': 'left', 'operation': 'configure',
+              'embeddedVessels': vessels.default_declaration(['path-0'], margin_mm=6.)}
+    # The engine allows the margin to include a fully fixed rod. Preparation
+    # uses the movable span and retains the original lumen in either case.
+    assert engine.preview(action, include_view=False)['status'] == 'accepted'
+    before = engine.state_id
+    notes = []
+    result = prepared_vessel_declaration(SimpleNamespace(engine=engine), action, notes, max_paths=32)
+    assert engine.state_id == before and lumen.enabled(engine)
+    assert notes[0]['admittedPaths'] == (['path-0'] if admitted else [])
+    if admitted:
+        assert result == action
+    else:
+        assert result is None
+        assert notes[0]['refusedPaths'] == [
+            {'path': 'path-0', 'reason': 'EMBEDDED_VESSELS_NO_MOVABLE_NODE_IN_WORK_COLUMN'},
+        ]
+
+
+def test_prepared_vessel_declaration_keeps_only_paths_admitted_by_the_patch(monkeypatch):
+    from types import SimpleNamespace
+    import rehearse_host_glioma as driver
+    from rehearse_host_glioma import prepared_vessel_declaration
+    from resectionlab import surgical_embedded_vessels as vessels
+
+    def step(action):
         if 'edge' in action['embeddedVessels']['paths']:
             return {'status': 'rejected', 'reason': 'EMBEDDED_VESSELS_PATH_OUTSIDE_PATCH'}
         return {'status': 'accepted', 'reason': None}
 
+    engine = SimpleNamespace(fork=lambda: SimpleNamespace(step=step))
+    rod = SimpleNamespace(rest=np.array([[0., 0., 0.], [.5, .5, .5], [1., 1., 1.]]), arc_ends=[0, -1])
+    monkeypatch.setattr(driver, 'prepared_work_column_box', lambda _: (np.zeros(3), np.ones(3)))
+    monkeypatch.setattr(vessels, '_geometry', lambda _: {'inside': rod})
+    monkeypatch.setattr(vessels, '_index', lambda _, points: points)
     action = {'slot': 'left', 'operation': 'configure', 'embeddedVessels': {
         'revision': 1, 'paths': ['edge', 'inside'], 'marginMm': 6.}}
     notes = []
-    selected = prepared_vessel_declaration(SimpleNamespace(command=command), action, notes)
+    selected = prepared_vessel_declaration(SimpleNamespace(engine=engine), action, notes, max_paths=1)
     assert selected == {**action, 'embeddedVessels': {**action['embeddedVessels'], 'paths': ['inside']}}
     assert action['embeddedVessels']['paths'] == ['edge', 'inside']
     assert notes == [{'item': 'embeddedVessels', 'status': 'admitted-subset', 'admittedPaths': ['inside'],

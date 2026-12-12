@@ -85,12 +85,13 @@ def patch_centre(engine, landmarks=None):
     return rule(engine.scene, landmarks)
 
 
-def vessel_reach(engine, centre, configuration=None):
+def vessel_reach(engine, centre, configuration=None, *, all_candidates=False):
     """Lumen paths the embedded-vessel declaration can take at this patch, as the desktop selects them.
 
     Mirrors practice-input.ts integratedVesselPaths: uncut, unbreached paths with a point inside the patch
     half-width plus margin (in source cells per axis) whose clipped span holds two rod nodes, nearest first, at
-    most the engine limit. Also returns the nearest uncut lumen point to the centre (mm) for a not-applicable note.
+    most the engine limit. Prepared starts request the ranked list before the cap and assess each rod against
+    the configured element box. Also returns the nearest uncut lumen point (mm) for a not-applicable note.
     """
     from resectionlab import surgical_vessel_lumen as lumen
     patch = (configuration or sandbox_configuration())['patch']
@@ -119,7 +120,9 @@ def vessel_reach(engine, centre, configuration=None):
         first, last = stations[inside].min(), stations[inside].max()
         if min(stations[-1], last + margin) - max(0., first - margin) >= 2 * node:
             rows.append((float(np.linalg.norm(points[inside] - c, axis=1).min()), name))
-    paths = list(dict.fromkeys(name for _, name in sorted(rows)))[:patch['maxVesselPaths']]
+    paths = list(dict.fromkeys(name for _, name in sorted(rows)))
+    if not all_candidates:
+        paths = paths[:patch['maxVesselPaths']]
     return {'paths': paths, 'nearestLumenMm': nearest, 'reachMm': half + margin}
 
 
@@ -138,18 +141,19 @@ def tissue_declaration(engine, centre, configuration=None):
     return declaration
 
 
-def patch_declarations(engine, centre, configuration=None, slot='left'):
+def patch_declarations(engine, centre, configuration=None, slot='left', *, all_vessel_candidates=False):
     """The sandbox set's patch part at ``centre``: Hex8 revision 4, inactive CUSA contact, embedded vessels, membranes.
 
     Returns (actions, notes). With no qualifying lumen inside the declared reach, embedded vessels are not
     applicable at this site: a note with the nearest lumen distance, and the sequence continues.
+    With all_vessel_candidates, the caller admits and caps the proposed paths before stepping that action.
     """
     c = configuration or sandbox_configuration()
     patch, centre = c['patch'], [float(v) for v in centre]
     actions = [{'slot': slot, 'operation': 'configure', 'tissueMechanics': tissue_declaration(engine, centre, c)},
                {'slot': slot, 'operation': 'configure', 'cusaPassiveContactRevision': c['cusaPassiveContactRevision']}]
     notes = []
-    vessels = vessel_reach(engine, centre, c)
+    vessels = vessel_reach(engine, centre, c, all_candidates=all_vessel_candidates)
     if vessels['paths']:
         actions.append({'slot': slot, 'operation': 'configure',
                         'embeddedVessels': {'revision': c['embeddedVesselsRevision'], 'paths': vessels['paths'],

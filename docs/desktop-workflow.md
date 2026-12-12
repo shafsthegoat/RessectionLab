@@ -307,8 +307,11 @@ Then run `scripts/rehearse_host_glioma.py prepared-start SOURCE --landmarks LAND
 in order from the nominal column. It declares the patch at the first site with CUSA shaft clearance through
 the dural footprint and no estimated vessel or cranial obstruction in that path. Blocked candidates and
 their reasons appear in the start receipt. The normal positioning action then loads the patch, and fluid law 4 follows the
-positioning. The route previews lumen admission against the declared Hex8 box and records any paths refused by
-that check. It previews CUSA alignment above the folded scalp, tests stand-off heights in the declared patch
+positioning. The route admits an embedded rod only if a node other than its anchored endpoints can move in
+the Hex8 box or in a box it can recenter to along the declared local work column. It applies the path cap
+after checking that movable span. The receipt names excluded rods. Their bound lumen geometry remains
+available for contact and guard queries. The route previews CUSA
+alignment above the folded scalp, tests stand-off heights in the declared patch
 column and reports clearance refusals there. The saved tool may stand above the local patch when a lower pose
 is refused. The route saves `cusa-standoff.ressectionlab` before application.
 The `prepared-start.json` receipt includes the configuration digest, the declarations read back from engine
