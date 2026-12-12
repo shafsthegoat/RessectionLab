@@ -263,6 +263,15 @@ lead thread.
   any exposure-layer removal). Arm B stopped at action 19 on an unexpected `DISPLACEMENT_COLLISION` partial
   (under read-only diagnosis; the same code stops corridor 2's return to the field in the app). Estimated wall
   time for seeds 1–8 paired: 3–5 hours; with the negative control 6–11 hours.
+- **`DISPLACEMENT_COLLISION` on corridor 2 (Astra 6.3 Medium diagnosis, reproduced from clean HEAD).** A
+  bookkeeping defect, not a contact: two adjacent cells of one embedded vessel estimate share a brain-shift
+  destination voxel; when the Hex8 patch recentres with one of them inside and one just outside, `_soft_claims`
+  rejects the existing membership. No bone, dura, fragment or rod is involved and there is no new penetration.
+  Arm A has no embedded path, which is why it never met it. Lead decision: fix as an opt-in versioned
+  declaration (`shiftMembershipRevision: 1`; recordings without it replay unchanged), sent to the engine
+  implementer as its own commit. Adding it to the integrated configuration changes the configuration digest, so
+  both prepared starts are rebuilt and the comparison protocol gets a dated amendment with new package ids
+  before any outcome of seeds 1–16 exists. Until then the comparison runs only the corrected arm A pilot.
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
 - **Running:** see the lead thread for task ids. Heavy jobs go one at a time through `scripts/dev_job.py`.
 - **Next:** workstream A freezes complete-tick workloads on the episode path and removes measured exact costs;
