@@ -42,7 +42,9 @@ reusing the one held for the material token; ``material-polytope-native`` runs t
 centres and radii of a subset instead of slicing them; ``material-memo-token`` computes the material token at
 every read and write of the held gathers instead of once per query.
 ``material-transport-native`` runs the row-independent lattice map of pia-clipped-v3 (scalar affine, transport
-interpolation and the follow rule of points owned outside the patch) in Python instead of the native kernel.
+interpolation, split-piece selection and the follow rule of points owned outside the patch) in Python
+instead of the native kernel. ``material-journal`` requests a full label-wall rebuild instead of using the
+dirty-row journal (surgical_material_boundary).
 ``material-polytope-resident`` builds every native gather directly instead of answering from the held gathers of
 the material lattice and its cube cache; ``material-polytope-fused`` maps, bounds and filters a direct gather in
 separate steps instead of the fused native pass.

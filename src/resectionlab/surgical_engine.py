@@ -1663,6 +1663,9 @@ class SurgicalEngine:
         if candidate.__dict__.get('_resident') is not None:
             for name in ('state', 'actions', 'history'):
                 self.__dict__.pop(name, None)
+        if '_wall_transition' in candidate.__dict__:
+            from .surgical_material_boundary import accept_wall_transition
+            accept_wall_transition(self, candidate)
         self.__dict__.update(candidate.__dict__)
         writer = self.__dict__.get('_verified_writer')
         if writer is not None:
@@ -1755,6 +1758,9 @@ class SurgicalEngine:
         before_time = self.state['elapsedSeconds']
         before_removed = set(self.state['removed'])
         candidate = self._transition_clone()
+        if '_wall_journal' in self.__dict__:
+            from .surgical_material_boundary import begin_wall_transition
+            begin_wall_transition(self, candidate)
         candidate.__dict__.pop('_accepted_passive_contact', None)
         vascular_source = (candidate.scene if 'vascularGraphV1' in candidate.state or
                            'vascularGraphV1' in candidate.scene.properties else None)
@@ -2095,6 +2101,10 @@ class SurgicalEngine:
                         old, restore = _shared_ledger_checkpoint(self.state)
                     else:
                         old, restore = _microstep_checkpoint(self.state), ()
+                    savepoint = None
+                    if '_wall_transition' in self.__dict__:
+                        from .surgical_material_boundary import save_wall_checkpoint
+                        savepoint = save_wall_checkpoint(self, old)
                     try:
                         if articulate and self._operative:
                             self._operative_prior_jaw = (key, self.parameters(self.state['slots'][key])['jawOpeningMm'])
@@ -2110,6 +2120,9 @@ class SurgicalEngine:
                             # safe treatment earlier in this same drawn stroke.
                             raise
                         self.state = old
+                        if savepoint is not None:
+                            from .surgical_material_boundary import restore_wall_checkpoint
+                            restore_wall_checkpoint(self, savepoint)
                         _restore_ledgers(restore)
                         reason = str(error)
                         contact_position = p.tolist()
@@ -2221,6 +2234,9 @@ class SurgicalEngine:
         if candidate.__dict__.get('_resident') is not None:
             for name in ('state', 'actions', 'history'):
                 self.__dict__.pop(name, None)
+        if '_wall_transition' in candidate.__dict__:
+            from .surgical_material_boundary import accept_wall_transition
+            accept_wall_transition(self, candidate)
         self.__dict__.update(candidate.__dict__)
         self.__dict__.pop('_committed_identity', None)
         return {**result, 'action': recorded}

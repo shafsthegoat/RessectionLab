@@ -62,7 +62,8 @@ _lock = RLock()
 _mirrors = {}
 _counters = {'native': 0, 'unavailable': 0, 'uncutDecoded': 0, 'uncutReused': 0, 'uncutDropped': 0,
              'piaRows': 0, 'residentHits': 0, 'residentMisses': 0,
-             'cubeStampBumps': 0}
+             'cubeStampBumps': 0, 'transportReference': 0}
+_transport_reference_reasons = dict.fromkeys(('reference-path', 'unavailable', 'other-type'), 0)
 # RESECTIONLAB_REFERENCE_PATHS name: ``material-polytope-resident`` builds every gather directly instead of answering
 # a gather whose inputs are unchanged from the held result (``_Mirror.held``).
 RESIDENT = 'material-polytope-resident'
@@ -128,6 +129,7 @@ def _load():
 
 
 _kernels = {}
+_kernel_reasons = {}
 
 
 def kernel(name):
@@ -143,7 +145,13 @@ def kernel(name):
         with _lock:
             if name not in _kernels:
                 function = getattr(native, name, None)
-                _kernels[name] = function if function is not None and _qualify_transport(native, name) is None else None
+                try:
+                    reason = 'missing binding' if function is None else _qualify_transport(native, name)
+                except (TypeError, ValueError) as error:
+                    reason = f'{name} rejected qualification inputs: {error}'
+                _kernels[name] = function if reason is None else None
+                if reason is not None:
+                    _kernel_reasons[name] = reason
     return _kernels[name]
 
 
@@ -158,10 +166,14 @@ def _qualify_transport(native, name):
             got = native.lattice_map(points, int(frame.n), np.asarray(frame.shape, dtype=np.int64), frame.affine[:3],
                                      keys, cells, transport.affine[:3], transport.owner_ids, transport.owner_elements,
                                      transport.element_low, float(transport.cells_per_element), transport.corners,
-                                     np.unique(patch), follow)
-            if not np.array_equal(got, want):
+                                     np.unique(patch), follow, *boundary._split_arrays(transport))
+            if got.tobytes() != want.tobytes():
                 return f'lattice_map differs from lattice_map_reference ({len(points)} points)'
+        if hasattr(native, 'transport_rows'):
+            return _qualify_split_rows(native)
         return None
+    if name == 'transport_rows':
+        return _qualify_split_rows(native)
     return f'unknown kernel {name}'
 
 
@@ -204,6 +216,46 @@ def _lattice_map_cases():
         for follow in (True, False):
             yield frame, points, transport, patch, location, follow
 
+    frame, transport, voxel = _split_case()
+    points = (voxel + .5) * frame.n - .5
+    for follow in (True, False):
+        yield frame, points, transport, transport.owner_ids, None, follow
+
+
+def _split_case():
+    """A two-piece block with a shared face, a removed sub-sample, and a following neighbour."""
+    from . import surgical_tissue_mechanics_v3 as mechanics
+    frame = _QualifyFrame(4, (5, 5, 5), np.eye(4))
+    transport = mechanics.CutBoundaryTransport.__new__(mechanics.CutBoundaryTransport)
+    transport.affine, transport.cells_per_element = frame.affine, 1
+    transport.owner_ids = np.array([np.ravel_multi_index((2, 2, 2), frame.shape)], dtype=np.int64)
+    transport.owner_elements = np.array([0], dtype=np.int64)
+    transport.element_low = np.full((2, 3), 1.5)
+    transport.corners = np.broadcast_to(np.array([[.375, .25, -.125], [-.25, .5, .625]])[:, None, :],
+                                        (2, 8, 3)).copy()
+    labels = np.broadcast_to(np.array([0, 1, -1, 1], dtype=np.int8), (1, 4, 4, 4)).copy()
+    transport._split = (np.array([0, 0], dtype=np.int64), labels, np.array([[0, 1]], dtype=np.int64))
+    voxel = np.array([[2., 2., 1.75], [2., 2., 1.875], [2., 2., 2.125], [2.6, 2., 2.]])
+    return frame, transport, voxel
+
+
+def _qualify_split_rows(native):
+    from . import surgical_material_boundary as boundary
+    from . import surgical_tissue_mechanics_v3 as mechanics
+    _, transport, voxel = _split_case()
+    owners = np.repeat(transport.owner_ids, len(voxel))
+    t = voxel - transport.element_low[0]
+    supported = ((t >= 0.) & (t <= 1.)).all(axis=1)
+    row = transport.piece_elements(np.zeros(supported.sum(), np.int64), t[supported])
+    want = np.zeros_like(voxel)
+    want[supported] = np.einsum('nc,ncd->nd', mechanics._corner_weights(t[supported]), transport.corners[row])
+    got, admits = native.transport_rows(transport.owner_ids, transport.owner_elements, transport.element_low,
+                                       float(transport.cells_per_element), transport.corners, owners, voxel,
+                                       *boundary._split_arrays(transport))
+    if not np.array_equal(admits, supported) or got.tobytes() != want.tobytes():
+        return 'transport_rows differs from the reference on split rows'
+    return None
+
 
 def module():
     """The qualified compiled builder, or None (reference selected, not built, or not qualified)."""
@@ -224,7 +276,10 @@ def status():
     native = module()
     if native is None:
         return {'mode': 'reference', 'reason': _selection[3]}
-    return {'mode': 'native', 'binarySha256': _selection[2]}
+    result = {'mode': 'native', 'binarySha256': _selection[2]}
+    if _kernel_reasons:
+        result['kernelReasons'] = dict(_kernel_reasons)
+    return result
 
 
 def strict_live_identity():
@@ -241,7 +296,12 @@ def strict_live_identity():
 
 
 def counters():
-    return dict(_counters)
+    return {**_counters, 'transportReferenceByReason': dict(_transport_reference_reasons)}
+
+
+def note_transport_reference(reason):
+    _counters['transportReference'] += 1
+    _transport_reference_reasons[reason] += 1
 
 
 class _Mirror:
@@ -345,13 +405,17 @@ def _same_array(x, y):
 
 
 def _same_transport(old, new):
-    """Whether two cut transports map every point to the same bits (equal arrays; split blocks never compare)."""
+    """Whether two cut transports map every point to the same bits."""
     from . import surgical_tissue_mechanics_v3 as mechanics
     if old is None or new is None:
         return old is new
     if type(old) is not mechanics.CutBoundaryTransport or type(new) is not mechanics.CutBoundaryTransport:
         return False
-    if old._split is not None or new._split is not None or old.cells_per_element != new.cells_per_element:
+    if (old.cells_per_element != new.cells_per_element
+            or getattr(old, 'piece_index_base', None) != getattr(new, 'piece_index_base', None)):
+        return False
+    if old._split is not new._split and (old._split is None or new._split is None
+                                         or not all(_same_array(x, y) for x, y in zip(old._split, new._split))):
         return False
     return (old.motion_bound_mm == new.motion_bound_mm
             and all(_same_array(getattr(old, name), getattr(new, name))
@@ -534,11 +598,13 @@ def _context(native, boundary, engine, frame, transport, patch, location):
     if transport is None or not len(patch):
         return native.MapContext(int(frame.n), shape, frame.affine[:3], keys, cells, frame.affine[:3], empty, empty,
                                  np.empty((0, 3)), 1., np.empty((0, 8, 3)), empty, boundary.polytope_law(engine))
+    split_block, split_labels, split_rows = boundary._split_arrays(transport)
     return native.MapContext(int(frame.n), shape, frame.affine[:3], keys, cells,
                              np.asarray(transport.affine, dtype=np.float64)[:3], transport.owner_ids,
                              transport.owner_elements, transport.element_low, float(transport.cells_per_element),
                              transport.corners, np.unique(np.asarray(patch, dtype=np.int64)),
-                             boundary.polytope_law(engine))
+                             boundary.polytope_law(engine), split_block_of_row=split_block,
+                             split_labels=split_labels, split_rows=split_rows)
 
 
 def _build_fused(native, boundary, rf, engine, field, frame, mirror, a, b, reach, candidates, corner0, location,
@@ -555,11 +621,12 @@ def _build_fused(native, boundary, rf, engine, field, frame, mirror, a, b, reach
     """
     labels = engine.scene.labels.ravel()
     lattice = mirror.lattice
+    if cubes is not None:
+        _counters['cubeStampBumps'] += max(cubes.sync(context), 0)
     if location is None:
         bound = float(transport.motion_bound_mm) if transport is not None and len(patch) else 0.
         slack = reach + .5 * math.sqrt(3.) * h + 2. * bound + 1e-9
         if cubes is not None:
-            _counters['cubeStampBumps'] += max(cubes.sync(context), 0)
             corner0 = cubes.select(mirror.lattice, corner0, context, a, b, slack * slack)
         else:
             corner0 = native.select_cubes(corner0, context, a, b, slack * slack)

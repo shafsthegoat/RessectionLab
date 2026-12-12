@@ -91,6 +91,7 @@ class Journal:
         self.engine = engine
         self.interval = INTERVAL if interval is None else interval
         self.base = None
+        self.wall_savepoint = None
         self.entries = []
         self.cost = 0
         self.expected = None
@@ -100,6 +101,9 @@ class Journal:
         if self.base is None or self.cost >= self.interval:
             from .surgical_engine import _shared_ledger_checkpoint
             self.base = _shared_ledger_checkpoint(self.engine.state)
+            if '_wall_transition' in self.engine.__dict__:
+                from .surgical_material_boundary import save_wall_checkpoint
+                self.wall_savepoint = save_wall_checkpoint(self.engine, self.base[0])
             self.entries = []
             self.cost = 0
             _counters['checkpoints'] += 1
@@ -124,6 +128,9 @@ class Journal:
             state, _ = _shared_ledger_checkpoint(state)
         attributes = dict(engine.__dict__)
         engine.state = state
+        if not keep and self.wall_savepoint is not None:
+            from .surgical_material_boundary import restore_wall_checkpoint
+            restore_wall_checkpoint(engine, self.wall_savepoint)
         _restore_ledgers(restore)
         _counters['rollbacks'] += 1
         from .surgical_engine import _OperationCheckFailed
@@ -148,6 +155,7 @@ class Journal:
                 _counters['verifiedRefusals'] += 1
             self.expected = None
             self.base = None
+            self.wall_savepoint = None
             self.entries = []
             self.cost = 0
 

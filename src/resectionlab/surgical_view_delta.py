@@ -284,6 +284,10 @@ def build_view(base, engine, *, state_id, metrics=None, display, pial_position_r
     if keys is not None and static_same(prior, engine):
         omit = {name for name, reads in DEPENDS.items() if name in base.view and not keys.intersection(reads)
                 and (name not in DIRTY_SET_FIELDS or not reference_paths.use_reference('live-full-view'))}
+        if 'materialBoundaryV1' in omit and keys.intersection(DISPLAY_DEPENDS['sourceVacancyV1']):
+            from .surgical_material_boundary import VIEW_SCHEMA_3
+            if base.view['materialBoundaryV1'].get('schema') == VIEW_SCHEMA_3:
+                omit.discard('materialBoundaryV1')
         if FLUID_LAW in engine.state:
             omit.discard('displayFieldPoolsV1')
         omit.update(name for name in INDEPENDENT if name in base.view and keys <= independent_of(name, engine))

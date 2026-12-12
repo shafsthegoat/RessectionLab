@@ -697,14 +697,76 @@ F64Array contract(F64Array lam, F64Array X) {
 
 // ---- Cut transport of mapped lattice points (surgical_material_boundary._transport_points) ----------------------
 //
+struct MapTransport {
+  const i64* ids = nullptr;
+  py::ssize_t count = 0;
+  const i64* elements = nullptr;
+  const double* low = nullptr;      // (E, 3)
+  double cpe = 1.;
+  const double* corners = nullptr;  // (E, 8, 3)
+  double affine[12] = {0};          // rows of the (3, 4) affine
+  const i64* block_of_row = nullptr;  // (E), null when all blocks are whole
+  const i64* labels = nullptr;        // (B, m, m, m)
+  const i64* piece_rows = nullptr;    // (B, P)
+  i64 B = 0, m = 0, P = 0;
+};
+
+void read_split(MapTransport& T, i64 elements, const I64Array& block, const I64Array& labels, const I64Array& rows) {
+  if (!block.size() && !labels.size() && !rows.size()) return;
+  if (block.ndim() != 1 || block.shape(0) != elements || labels.ndim() != 4 || rows.ndim() != 2 ||
+      labels.shape(0) != rows.shape(0) || labels.shape(1) == 0 || labels.shape(2) != labels.shape(1) ||
+      labels.shape(3) != labels.shape(1) || rows.shape(1) == 0 || rows.shape(0) == 0)
+    throw std::invalid_argument("split transport shapes");
+  T.B = labels.shape(0);
+  T.m = labels.shape(1);
+  T.P = rows.shape(1);
+  T.block_of_row = block.data();
+  T.labels = labels.data();
+  T.piece_rows = rows.data();
+  for (i64 r = 0; r < elements; ++r)
+    if (T.block_of_row[r] < -1 || T.block_of_row[r] >= T.B) throw std::invalid_argument("split block index");
+  for (i64 r = 0; r < T.B * T.P; ++r)
+    if (T.piece_rows[r] < -1 || T.piece_rows[r] >= elements) throw std::invalid_argument("split element row");
+}
+
+// split_piece_rows(..., void='keep') on a supported point. Keep the incoming piece at a shared face.
+inline i64 piece_of(const MapTransport& T, i64 e, const double t[3]) {
+  if (T.block_of_row == nullptr) return e;
+  const i64 b = T.block_of_row[e];
+  if (b < 0) return e;
+  i64 low[3], high[3];
+  for (int a = 0; a < 3; ++a) {
+    const double x = t[a] * T.m;
+    low[a] = std::clamp<i64>(static_cast<i64>(std::floor(x - 1e-9)), 0, T.m - 1);
+    high[a] = std::clamp<i64>(static_cast<i64>(std::floor(x + 1e-9)), 0, T.m - 1);
+  }
+  const i64* rows = T.piece_rows + b * T.P;
+  i64 owner_label = -1;
+  for (i64 k = 0; k < T.P; ++k)
+    if (rows[k] == e) owner_label = k;
+  i64 first = -1;
+  for (int c = 0; c < 8; ++c) {
+    const i64 q0 = (c & 4) ? high[0] : low[0];
+    const i64 q1 = (c & 2) ? high[1] : low[1];
+    const i64 q2 = (c & 1) ? high[2] : low[2];
+    const i64 label = T.labels[((b * T.m + q0) * T.m + q1) * T.m + q2];
+    if (label < 0) continue;
+    if (label == owner_label) return e;
+    if (first < 0) first = label;
+  }
+  if (first < 0) return e;
+  if (first >= T.P || rows[first] < 0) throw std::invalid_argument("split piece label");
+  return rows[first];
+}
+
 // transport_rows is CutBoundaryTransport.points_ras without its affine part (which stays in NumPy on the whole
 // batch, where a matrix product's rows depend on their position): per row the owner lookup (np.searchsorted,
 // clipped), t = (index - element_low) / cells_per_element, the closed-element test, the trilinear weights in
 // _corner_weights' order and the 8-term contraction einsum('nc,ncd->nd') as NumPy's fused chain
-// fma(w7, c7, ... fma(w1, c1, w0 * c0)) (qualified against np.einsum at load). Split (fractured) blocks are not
-// handled here: their callers stay in Python.
+// fma(w7, c7, ... fma(w1, c1, w0 * c0)) (qualified against np.einsum).
 py::tuple transport_rows(I64Array owner_ids, I64Array owner_elements, F64Array element_low, double cells_per_element,
-                         F64Array corners, I64Array owners, F64Array index) {
+                         F64Array corners, I64Array owners, F64Array index, I64Array split_block_of_row,
+                         I64Array split_labels, I64Array split_rows) {
   auto ids = owner_ids.unchecked<1>();
   auto oe = owner_elements.unchecked<1>();
   auto low = element_low.unchecked<2>();
@@ -713,8 +775,10 @@ py::tuple transport_rows(I64Array owner_ids, I64Array owner_elements, F64Array e
   auto ix = index.unchecked<2>();
   const py::ssize_t N = ow.shape(0), M = ids.shape(0);
   if (ix.shape(0) != N || ix.shape(1) != 3 || oe.shape(0) != M || cor.shape(1) != 8 || cor.shape(2) != 3 ||
-      low.shape(1) != 3)
+      low.shape(1) != 3 || low.shape(0) != cor.shape(0))
     throw std::invalid_argument("transport_rows shapes");
+  MapTransport T;
+  read_split(T, low.shape(0), split_block_of_row, split_labels, split_rows);
   F64Array displacement({N, static_cast<py::ssize_t>(3)});
   BoolArray supported(N);
   auto D = displacement.mutable_unchecked<2>();
@@ -727,7 +791,8 @@ py::tuple transport_rows(I64Array owner_ids, I64Array owner_elements, F64Array e
     py::ssize_t row = std::lower_bound(first, first + M, ow(n)) - first;
     if (row > M - 1) row = M - 1;
     if (ids(row) != ow(n)) continue;
-    const i64 e = oe(row);
+    i64 e = oe(row);
+    if (e < 0 || e >= low.shape(0)) continue;
     double t[3];
     bool inside = true;
     for (int a = 0; a < 3; ++a) {
@@ -735,6 +800,7 @@ py::tuple transport_rows(I64Array owner_ids, I64Array owner_elements, F64Array e
       inside = inside && (t[a] >= 0. && t[a] <= 1.);
     }
     if (!inside) continue;
+    e = piece_of(T, e, t);
     double w[8];
     for (int c = 0; c < 8; ++c) {
       double v = 1.;
@@ -851,16 +917,6 @@ py::tuple neighbour_follow(I64Array shape, I64Array patch_sorted, I64Array owner
 // other rows of the batch (a BLAS matrix product's rows do). The Python reference writes the same operations as
 // explicit elementwise NumPy sums; tests/test_surgical_material_v3.py and the load-time qualification check that the
 // two agree bit for bit.
-struct MapTransport {
-  const i64* ids = nullptr;
-  py::ssize_t count = 0;
-  const i64* elements = nullptr;
-  const double* low = nullptr;      // (E, 3)
-  double cpe = 1.;
-  const double* corners = nullptr;  // (E, 8, 3)
-  double affine[12] = {0};          // rows of the (3, 4) affine
-};
-
 // ((a0 * x0 + a1 * x1) + a2 * x2) + a3 per output axis.
 inline void affine_row(const double* A, const double x[3], double out[3]) {
   for (int d = 0; d < 3; ++d) {
@@ -891,6 +947,7 @@ inline bool transport_one(const MapTransport& T, i64 e, const double index[3], d
     t[a] = (index[a] - T.low[3 * e + a]) / T.cpe;
     if (!(t[a] >= 0. && t[a] <= 1.)) return false;
   }
+  e = piece_of(T, e, t);
   double w[8];
   for (int c = 0; c < 8; ++c) {
     double v = 1.;
@@ -1047,7 +1104,7 @@ void read_affine(F64Array a, double out[12], const char* what) {
 F64Array lattice_map(F64Array points, int n, I64Array shape, F64Array frame_affine, I64Array loc_keys,
                      I64Array loc_cells, F64Array transport_affine, I64Array owner_ids, I64Array owner_elements,
                      F64Array element_low, double cells_per_element, F64Array corners, I64Array patch_sorted,
-                     bool follow) {
+                     bool follow, I64Array split_block_of_row, I64Array split_labels, I64Array split_rows) {
   auto pts = points.unchecked<2>();
   auto sh = shape.unchecked<1>();
   if (pts.shape(1) != 3 || sh.shape(0) != 3 || n < 1) throw std::invalid_argument("lattice_map shapes");
@@ -1065,6 +1122,7 @@ F64Array lattice_map(F64Array points, int n, I64Array shape, F64Array frame_affi
   T.low = element_low.data();
   T.cpe = cells_per_element;
   T.corners = corners.data();
+  read_split(T, element_low.shape(0), split_block_of_row, split_labels, split_rows);
   if (T.count) read_affine(transport_affine, T.affine, "transport affine (3, 4)");
   const py::ssize_t np_ = patch_sorted.shape(0);
   const i64* patch = np_ ? patch_sorted.data() : nullptr;
@@ -1097,9 +1155,11 @@ class MapContext {
  public:
   MapContext(int n, I64Array shape, F64Array frame_affine, I64Array loc_keys, I64Array loc_cells,
              F64Array transport_affine, I64Array owner_ids, I64Array owner_elements, F64Array element_low,
-             double cells_per_element, F64Array corners, I64Array patch_sorted, bool follow)
+             double cells_per_element, F64Array corners, I64Array patch_sorted, bool follow,
+             I64Array split_block_of_row, I64Array split_labels, I64Array split_rows)
       : keys_(loc_keys), cells_(loc_cells), ids_(owner_ids), elements_(owner_elements), low_(element_low),
-        corners_(corners), patch_(patch_sorted), follow_(follow) {
+        corners_(corners), patch_(patch_sorted), split_block_(split_block_of_row), split_labels_(split_labels),
+        split_rows_(split_rows), follow_(follow) {
     auto sh = shape.unchecked<1>();
     if (sh.shape(0) != 3 || n < 1) throw std::invalid_argument("MapContext shape");
     G_.n = n;
@@ -1114,6 +1174,7 @@ class MapContext {
     T_.low = low_.data();
     T_.cpe = cells_per_element;
     T_.corners = corners_.data();
+    read_split(T_, low_.shape(0), split_block_, split_labels_, split_rows_);
     if (T_.count) read_affine(transport_affine, T_.affine, "transport affine (3, 4)");
     np_ = patch_.shape(0);
     K_ = keys_.shape(0);
@@ -1153,6 +1214,7 @@ class MapContext {
   I64Array keys_, cells_, ids_, elements_;
   F64Array low_, corners_;
   I64Array patch_;
+  I64Array split_block_, split_labels_, split_rows_;
   bool follow_;
   LatticeGeometry G_;
   MapTransport T_;
@@ -1318,18 +1380,38 @@ class CubeCache {
     const MapTransport& T = ctx.transport();
     const LatticeGeometry& G = ctx.geometry();
     const py::ssize_t E = ctx.element_count();
-    bool same_frame = synced_ && G.n == n_ && std::equal(G.shape, G.shape + 3, shape_) &&
-                      std::memcmp(G.frame, frame_, sizeof(frame_)) == 0 && follow_ == ctx.follow() &&
-                      (T.count == 0) == ids_.empty() &&
-                      (T.count == 0 || (std::memcmp(T.affine, taffine_, sizeof(taffine_)) == 0 && same(T.cpe, cpe_)));
+    const bool same_split = T.B == split_B_ && T.m == split_m_ && T.P == split_P_ &&
+                            (!T.B || (E == static_cast<i64>(split_block_.size()) &&
+                             std::equal(split_block_.begin(), split_block_.end(), T.block_of_row) &&
+                             std::equal(split_labels_.begin(), split_labels_.end(), T.labels) &&
+                             std::equal(split_rows_.begin(), split_rows_.end(), T.piece_rows)));
+    const bool same_frame = synced_ && G.n == n_ && std::equal(G.shape, G.shape + 3, shape_) &&
+                            std::memcmp(G.frame, frame_, sizeof(frame_)) == 0 && follow_ == ctx.follow() &&
+                            (T.count == 0) == ids_.empty() &&
+                            (T.count == 0 || (std::memcmp(T.affine, taffine_, sizeof(taffine_)) == 0 && same(T.cpe, cpe_)));
     std::vector<i64> ids(T.ids, T.ids + T.count), elems(T.elements, T.elements + T.count);
     std::vector<double> low(T.low, T.low + 3 * E), corners(T.corners, T.corners + 24 * E);
     std::vector<i64> patch(ctx.patch(), ctx.patch() + ctx.patch_count());
     i64 bumped = 0;
-    if (!same_frame) {
+    if (!same_frame || !same_split) {
       clear();
       bumped = -1;
     } else {
+      auto element_changed = [&](i64 old, i64 now) {
+        return std::memcmp(&low_[3 * old], &low[3 * now], 3 * sizeof(double)) != 0 ||
+               std::memcmp(&corners_[24 * old], &corners[24 * now], 24 * sizeof(double)) != 0;
+      };
+      // Each source in a split block can read any of its pieces, even a piece with no majority source owner.
+      std::vector<bool> split_motion(T.B, false);
+      for (i64 b = 0; b < T.B; ++b) {
+        for (i64 k = 0; k < T.P; ++k) {
+          const i64 piece = T.piece_rows[b * T.P + k];
+          if (piece >= 0 && element_changed(piece, piece)) {
+            split_motion[b] = true;
+            break;
+          }
+        }
+      }
       // Owners present in one transport only, or whose element contents differ.
       std::size_t i = 0, j = 0;
       while (i < ids_.size() || j < ids.size()) {
@@ -1339,8 +1421,10 @@ class CubeCache {
           bumped += bump(ids[j++], G);
         } else {
           const i64 eo = elems_[i], en = elems[j];
-          if (std::memcmp(&low_[3 * eo], &low[3 * en], 3 * sizeof(double)) != 0 ||
-              std::memcmp(&corners_[24 * eo], &corners[24 * en], 24 * sizeof(double)) != 0)
+          const i64 old_block = T.B ? T.block_of_row[eo] : -1;
+          const i64 new_block = T.B ? T.block_of_row[en] : -1;
+          if (element_changed(eo, en) || (eo != en && (old_block >= 0 || new_block >= 0)) ||
+              (new_block >= 0 && split_motion[new_block]))
             bumped += bump(ids[j], G);
           ++i, ++j;
         }
@@ -1363,6 +1447,20 @@ class CubeCache {
     std::memcpy(taffine_, T.affine, sizeof(taffine_));
     cpe_ = T.cpe;
     follow_ = ctx.follow();
+    if (!same_split) {
+      split_B_ = T.B;
+      split_m_ = T.m;
+      split_P_ = T.P;
+      if (T.B) {
+        split_block_.assign(T.block_of_row, T.block_of_row + E);
+        split_labels_.assign(T.labels, T.labels + T.B * T.m * T.m * T.m);
+        split_rows_.assign(T.piece_rows, T.piece_rows + T.B * T.P);
+      } else {
+        split_block_.clear();
+        split_labels_.clear();
+        split_rows_.clear();
+      }
+    }
     ids_.swap(ids), elems_.swap(elems), low_.swap(low), corners_.swap(corners), patch_.swap(patch);
     return bumped;
   }
@@ -1433,6 +1531,8 @@ class CubeCache {
   i64 shape_[3] = {0, 0, 0};
   double frame_[12] = {0}, taffine_[12] = {0}, cpe_ = 0.;
   std::vector<i64> ids_, elems_, patch_;
+  i64 split_B_ = 0, split_m_ = 0, split_P_ = 0;
+  std::vector<i64> split_block_, split_labels_, split_rows_;
   std::vector<double> low_, corners_;
 };
 
@@ -1711,10 +1811,13 @@ PYBIND11_MODULE(_material_cpp, m) {
            py::arg("b"), py::arg("reach"), py::arg("vacant") = BoolArray());
   py::class_<MapContext>(m, "MapContext")
       .def(py::init<int, I64Array, F64Array, I64Array, I64Array, F64Array, I64Array, I64Array, F64Array, double,
-                    F64Array, I64Array, bool>(),
+                    F64Array, I64Array, bool, I64Array, I64Array, I64Array>(),
            py::arg("n"), py::arg("shape"), py::arg("frame_affine"), py::arg("loc_keys"), py::arg("loc_cells"),
            py::arg("transport_affine"), py::arg("owner_ids"), py::arg("owner_elements"), py::arg("element_low"),
-           py::arg("cells_per_element"), py::arg("corners"), py::arg("patch_sorted"), py::arg("follow"));
+           py::arg("cells_per_element"), py::arg("corners"), py::arg("patch_sorted"), py::arg("follow"),
+           py::arg("split_block_of_row") = I64Array(0),
+           py::arg("split_labels") = I64Array(py::array::ShapeContainer{0, 0, 0, 0}),
+           py::arg("split_rows") = I64Array(py::array::ShapeContainer{0, 0}));
   py::class_<CubeCache>(m, "CubeCache")
       .def(py::init<std::size_t>(), py::arg("max_cubes"))
       .def("sync", &CubeCache::sync, py::arg("context"))
@@ -1757,12 +1860,17 @@ PYBIND11_MODULE(_material_cpp, m) {
   m.def("bounds", &bounds);
   m.def("contract", &contract);
   m.def("transport_rows", &transport_rows, py::arg("owner_ids"), py::arg("owner_elements"), py::arg("element_low"),
-        py::arg("cells_per_element"), py::arg("corners"), py::arg("owners"), py::arg("index"));
+        py::arg("cells_per_element"), py::arg("corners"), py::arg("owners"), py::arg("index"),
+        py::arg("split_block_of_row") = I64Array(0),
+        py::arg("split_labels") = I64Array(py::array::ShapeContainer{0, 0, 0, 0}),
+        py::arg("split_rows") = I64Array(py::array::ShapeContainer{0, 0}));
   m.def("sumsq3", &sumsq3);
   m.def("neighbour_follow", &neighbour_follow, py::arg("shape"), py::arg("patch_sorted"), py::arg("owner"),
         py::arg("voxel"));
   m.def("lattice_map", &lattice_map, py::arg("points"), py::arg("n"), py::arg("shape"), py::arg("frame_affine"),
         py::arg("loc_keys"), py::arg("loc_cells"), py::arg("transport_affine"), py::arg("owner_ids"),
         py::arg("owner_elements"), py::arg("element_low"), py::arg("cells_per_element"), py::arg("corners"),
-        py::arg("patch_sorted"), py::arg("follow"));
+        py::arg("patch_sorted"), py::arg("follow"), py::arg("split_block_of_row") = I64Array(0),
+        py::arg("split_labels") = I64Array(py::array::ShapeContainer{0, 0, 0, 0}),
+        py::arg("split_rows") = I64Array(py::array::ShapeContainer{0, 0}));
 }

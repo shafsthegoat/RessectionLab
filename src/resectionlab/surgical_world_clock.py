@@ -1193,16 +1193,25 @@ def run_trajectory(engine, key, op, segments, active, duration, total, articulat
     def checkpoint():
         if journal is not None:
             journal.before()
-            return None, ()
+            return None, (), None
         if shared_rollback:
-            return se._shared_ledger_checkpoint(engine.state)
-        return se._microstep_checkpoint(engine.state), ()
+            old, restore = se._shared_ledger_checkpoint(engine.state)
+        else:
+            old, restore = se._microstep_checkpoint(engine.state), ()
+        savepoint = None
+        if '_wall_transition' in engine.__dict__:
+            from .surgical_material_boundary import save_wall_checkpoint
+            savepoint = save_wall_checkpoint(engine, old)
+        return old, restore, savepoint
 
-    def roll_back(old, restore):
+    def roll_back(old, restore, savepoint):
         if journal is not None:
             journal.rollback()
             return
         engine.state = old
+        if savepoint is not None:
+            from .surgical_material_boundary import restore_wall_checkpoint
+            restore_wall_checkpoint(engine, savepoint)
         se._restore_ledgers(restore)
 
     def stop_now(error):
@@ -1229,14 +1238,14 @@ def run_trajectory(engine, key, op, segments, active, duration, total, articulat
         if check is not None: se._checked_operation(check)
         # tubeContactRevision: a tube in compliant contact advances to its admitted pose and stops at the limit.
         p, quat, tube_stop, tube_events = _tube_admission(engine, key, p, quat)
-        old, restore = checkpoint()
+        old, restore, savepoint = checkpoint()
         try:
             delta_events = substep(p, quat, done)
         except ValueError as error:
             if check is not None: se._checked_operation(check)
             if stop_now(error):
                 raise
-            roll_back(old, restore)
+            roll_back(old, restore, savepoint)
             reason = str(error)
             contact_position = p.tolist()
             return False
@@ -1287,7 +1296,7 @@ def run_trajectory(engine, key, op, segments, active, duration, total, articulat
                 else:
                     first = 0
             if first:
-                old, restore = checkpoint()
+                old, restore, savepoint = checkpoint()
                 ticks_before = engine.state[FIELD]['ticks']
                 try:
                     events_before = len(events)
@@ -1298,7 +1307,7 @@ def run_trajectory(engine, key, op, segments, active, duration, total, articulat
                     # (``world`` keeps naming the pre-rollback clock dict, as it
                     # always has; it only shapes how later runs are split.)
                     if check is not None: se._checked_operation(check)
-                    roll_back(old, restore)
+                    roll_back(old, restore, savepoint)
                     del events[events_before:]
                     _flight_counters['replays'] += 1
                     for p, quat in run[:first]:

@@ -822,6 +822,9 @@ def live_transaction_step(session, transaction, args, request):
                           verified_display_state_id=verified)(live_base)
 
     request.begin_commit()
+    if '_wall_transition' in engine.__dict__:
+        from .surgical_material_boundary import accept_wall_transition
+        accept_wall_transition(prior_engine, engine, detached=True)
     cache = session.surgical_sessions
     cache[identity] = (None, engine, record, entry.artifacts, base_scene)
     session.surgical_sessions = dict(list(cache.items())[-4:])

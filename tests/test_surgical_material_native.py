@@ -288,6 +288,48 @@ def _cut_transport_over(engine, owners, step):
     return t
 
 
+def test_cube_cache_refreshes_a_relocated_gather_after_an_edit(monkeypatch):
+    from resectionlab import surgical_tissue_mechanics_v3 as mechanics
+
+    engine = engine_v3()
+    end = plunge(engine, [-8., 60., 84.8], 6)
+    reach = 1.2
+    labels = engine.scene.labels.ravel()
+    owners = sorted(int(c) for c in engine.cells(end, end, reach) if labels[int(c)])
+    field = rf.state(engine)
+    frame = rf._frame(engine, field['declaration']['subSamplesPerAxis'])
+    partial = [(int(c), rf._unpack(words, frame.count)) for c, words in field['cells'].items() if int(c) in owners]
+    source, retained = next((c, bits) for c, bits in partial if bits.sum() > 1)
+    stride = frame.shape[1] * frame.shape[2]
+    original_pairs = rf._pairs
+
+    def relocated(engine, cover):
+        cells, present = original_pairs(engine, cover)
+        return [cell + stride if owner == source else cell for cell, owner in zip(cells, present)], present
+
+    monkeypatch.setattr(rf, '_pairs', relocated)
+    monkeypatch.setattr(mechanics, 'cut_transport_enabled', lambda engine: True)
+    transport = _cut_transport_over(engine, owners, 0)
+    monkeypatch.setattr(mechanics, 'cut_transport', lambda engine: transport)
+    mirror = native._mirror(native.module(), engine, frame, boundary.table(engine))
+    mirror.cube_cache(native.module()).clear()
+    warm = native.polytopes(engine, end, end, reach, sources=owners)
+    assert len(warm)
+
+    take = np.zeros_like(retained)
+    take[np.flatnonzero(retained)[0]] = True
+    rf.remove_sub_samples(engine, {source: take})
+    # Most cubes keep the same material values and draw locations. All changed elements still need new maps.
+    transport = _cut_transport_over(engine, owners, 6)
+    resident = native.polytopes(engine, end, end, reach, sources=owners)
+    fresh = direct(engine, end, end, reach, sources=owners)
+    python = reference(engine, end, end, reach, sources=owners)
+    assert len(resident)
+    for name in FIELDS:
+        assert np.array_equal(getattr(resident, name), getattr(fresh, name)), name
+        assert np.array_equal(getattr(resident, name), getattr(python, name)), name
+
+
 def test_cube_cache_repeats_direct_gathers_over_carves_displacements_and_forks(monkeypatch):
     """Resident gathers (the held sets and the cube cache) equal direct gathers and the Python reference bit for bit
     over real carves, a cut transport whose elements change a third at a time, owners joining and leaving the patch,

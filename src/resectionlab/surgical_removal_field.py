@@ -702,6 +702,10 @@ def carve(engine, sweep, available, *, unlimited=False):
                 emptied.append(source)
                 bisect.insort(field['emptied'], source)
         field['removedSubSamples'] += int(taken)
+        if '_wall_journal' in engine.__dict__:
+            from . import surgical_material_boundary as boundary
+            boundary._note_wall(engine, per_cell, boundary.MASK)
+            boundary._note_wall(engine, emptied, boundary.EMPTIED)
         if front is not None:
             from .surgical_material_boundary import record_front
             record_front(engine, sweep, rows, columns, min(reached, front['depth']))
@@ -736,11 +740,15 @@ def reconcile(engine, removed):
         return
     frame = _frame(engine, field['declaration']['subSamplesPerAxis'])
     engine.__dict__['_material_epoch'] = engine.__dict__.get('_material_epoch', 0) + 1
-    for name in [name for name in field['cells'] if int(name) in removed]:
+    dropped = [name for name in field['cells'] if int(name) in removed]
+    for name in dropped:
         field['reconciledSubSamples'] += int(_unpack(field['cells'].pop(name), frame.count).sum())
         field['reconciledCells'] += 1
         # pia-clipped-v2: a cell removed whole keeps no carve front.
         field.get('uncutDistance', {}).pop(name, None)
+    if dropped and '_wall_journal' in engine.__dict__:
+        from . import surgical_material_boundary as boundary
+        boundary._note_wall(engine, dropped, boundary.DROPPED)
 
 
 def remove_sub_samples(engine, sub_samples):
@@ -816,6 +824,8 @@ def remove_sub_samples(engine, sub_samples):
             if hit.any():
                 field['removedByTract'][tract] = field['removedByTract'].get(tract, 0) + int(amounts[hit].sum())
     from . import surgical_material_boundary as boundary
+    boundary._note_wall(engine, per_cell, boundary.MASK)
+    boundary._note_wall(engine, emptied, boundary.EMPTIED)
     if per_cell and boundary._front_field(field):
         rows = [row for row, source in enumerate(sources) if source in per_cell]
         values = boundary.uncut_values(field, [sources[row] for row in rows], frame.count)
@@ -824,6 +834,7 @@ def remove_sub_samples(engine, sub_samples):
         # Emptied cells keep their front too: check_front reads them as edited cells with no retained bit.
         for row, source in enumerate(sources[row] for row in rows):
             stored[str(source)] = boundary._uncut_words(values[row])
+        boundary._note_wall(engine, per_cell, boundary.UNCUT_ROW)
     return sorted(emptied), {'removedSubSamples': total, 'cells': len(per_cell)}
 
 

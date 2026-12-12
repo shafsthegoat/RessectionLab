@@ -1494,6 +1494,32 @@ off by default (`groups: ['brain']`).
 
 What this does not yet show: the renderer does not read `g` and the vacant rows, so no app capture shows the label boundary; the fluid container still reads the material without `material_rows`; and a carving tick on the coupon costs 16.0 ms against 12.1 ms without the declaration, mostly the Python vacant-skin front. The net build of 9 to 12 s happens at the first declaration in a process and belongs in scene preparation with an on-disk cache.
 
+##### Drawn rows equal contact rows, the wall change journal and native split transport (December 12)
+
+Three changes of representation and execution under the label boundary. None changes a law: the 54 frozen
+real-head state ids are equal with the native path, with the extension hidden and under each reference path, and
+the 160-quantum comparison is equal. The wire and row layouts are in
+[the stream contract](episode-stream-contract.md).
+
+**What the view publishes.** `material_rows(engine, cells)` supplies the fluid container's two quantized fields. The label-boundary view publishes `resectionlab.material-boundary-view.v3`. Its rows give the source cell, original label, vacancy flag, f, g and the carrier code. The values include the contact builder's vacant rules. Displaced sources have rows even away from an edit, so the vacant rest geometry takes precedence over the base labels. The carrier is a fine-lattice stencil offset that assigns polytope ownership. Contact maps each clipped vertex by its nearest lattice sample using the row-independent cut map. The label boundary remains a model estimate derived from segmentation. The view introduces no physical threshold or calibration.
+
+**Wall change journal.** With the label boundary declared, the episode publisher builds its wall from `wall_cells` and `wall_rows`. A cursor records the publication point in a bounded journal of source-cell writes. `wall_changes` returns sorted dirty cells, kind flags and an inclusive voxel bounding box. Select `RESECTIONLAB_REFERENCE_PATHS=material-journal` to rebuild the wall at each sample.
+
+The cursor survives committed actions and episode ticks. The candidate stages its writes until the engine accepts it. Discarding a candidate leaves the committed cursor usable. A fork, save/restore, or history eviction requires a fresh wall, as does a field replacement whose ancestry the transaction cannot verify.
+
+A contact stop can restore a checkpoint taken inside the same candidate. The engine verifies the identity of the installed checkpoint state and its removal field, then resumes the journal from that field. Cells touched by discarded substeps may still be included in the dirty set. The journal and checkpoint marker are private runtime data and do not enter the state ID or snapshot.
+
+**Native split transport.** The row-independent native lattice map also evaluates Hex8 split transport. It selects the piece after the closed-element test. At a shared sub-sample face it keeps the incoming piece if that piece touches the point. A point entirely in removed sub-samples also keeps the incoming piece. The 1e-9 tolerance in block sub-sample coordinates is the existing numerical face tolerance. The same selection applies when a point follows a neighbouring patch cell. `RESECTIONLAB_REFERENCE_PATHS=material-transport-native` selects the Python implementation. The cube cache invalidates split topology changes and tracks displacement of every piece in a split block, including a piece that owns no whole raster cell. It synchronizes transport on gathers with relocated owners before it reuses mapped vertices. The centre prefilter still applies only when owners stay in their own raster cells.
+
+**A stale cache in the resident gathers, fixed.** Commit `421f431c` (December 11) skipped the synchronisation of
+the resident cube cache for a relocated gather, so a gather relocated after a cube edit could read stale cubes.
+Runs made with that code and the resident cache on a state with relocated gathers can carry a different
+trajectory: one real-head fluid receipt of December 11 did, and it reproduces exactly when the skip is restored.
+The cache is now synchronised before the relocation branch, and
+`test_cube_cache_refreshes_a_relocated_gather_after_an_edit` fails with the old condition. The frozen 54-id and
+160-quantum references predate the defect or do not use the path, and still reproduce.
+
+
 #### Cut transport of lattice points owned outside the patch (v3)
 
 The cut transport moves a lattice point by the owner of its nearest sample.

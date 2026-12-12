@@ -43,9 +43,14 @@ tetrahedra (``material_surfaces``).
 from __future__ import annotations
 
 import base64
+from bisect import bisect_left
+from collections import deque
 import hashlib
 from contextlib import contextmanager
+from dataclasses import dataclass
+from itertools import islice
 import math
+from weakref import ref
 
 import numpy as np
 
@@ -62,6 +67,7 @@ FRONT_LAWS = (LAW_2, LAW_3)
 RECORD_SCHEMA = 'resectionlab.material-boundary.v1'
 VIEW_SCHEMA = 'resectionlab.material-boundary-view.v1'
 VIEW_SCHEMA_2 = 'resectionlab.material-boundary-view.v2'
+VIEW_SCHEMA_3 = 'resectionlab.material-boundary-view.v3'
 # Field state key (v2): packed int8 phi_uncut of sub-samples near a carve front, per source cell.
 UNCUT = 'uncutDistance'
 FULL, CLIPPED, EXTERIOR, UNKNOWN, FAR, NONPIAL_CROSSED = 0, 1, 2, 3, 4, 5
@@ -540,9 +546,10 @@ def record_front(engine, sweep, rows, columns, reached):
     new = np.minimum(old, value[lowered]).astype(np.int8)
     stored = field.setdefault(UNCUT, {})
     material_changed(engine)
-    for row, source in enumerate(sources):
-        if not np.array_equal(new[row], old[row]):
-            stored[str(int(source))] = _uncut_words(new[row])
+    changed = np.flatnonzero(np.any(new != old, axis=1))
+    for row in changed:
+        stored[str(sources[row])] = _uncut_words(new[row])
+    _note_wall(engine, (sources[row] for row in changed), UNCUT_ROW)
 
 
 def _record_vacant_front(engine, field, tab, sweep, parts):
@@ -592,9 +599,10 @@ def _record_vacant_front(engine, field, tab, sweep, parts):
     new = np.minimum(old, value[lowered]).astype(np.int8)
     stored = field.setdefault(UNCUT, {})
     material_changed(engine)
-    for row, source in enumerate(sources):
-        if not np.array_equal(new[row], old[row]):
-            stored[str(int(source))] = _uncut_words(new[row])
+    changed = np.flatnonzero(np.any(new != old, axis=1))
+    for row in changed:
+        stored[str(sources[row])] = _uncut_words(new[row])
+    _note_wall(engine, (sources[row] for row in changed), VACANT)
 
 
 def check_front(engine):
@@ -784,13 +792,18 @@ def _tract_members(engine, cells):
 def band(engine):
     """Source cells within the declared band of any edit (rest frame, box distance)."""
     field = rf.state(engine)
-    edits = sorted(set(map(int, field['cells'])) | set(field['emptied']) | set(engine.state['removed']))
+    edits = set(map(int, field['cells'])) | set(field['emptied']) | set(engine.state['removed'])
+    return _band_of(engine, edits).tolist()
+
+
+def _band_of(engine, edits):
     if not edits:
-        return []
+        return np.empty(0, np.int64)
+    field = rf.state(engine)
     shape = np.asarray(engine.scene.shape)
     spacing = np.asarray(engine.scene.spacing, dtype=float)
     reach = np.ceil(field['declaration']['bandMm'] / spacing).astype(int)
-    index = np.column_stack(np.unravel_index(np.asarray(edits, dtype=np.int64), engine.scene.shape))
+    index = np.column_stack(np.unravel_index(np.fromiter(edits, dtype=np.int64, count=len(edits)), engine.scene.shape))
     near = set()
     grid = np.stack(np.meshgrid(*[np.arange(-r, r + 1) for r in reach], indexing='ij'), -1).reshape(-1, 3)
     within = np.linalg.norm(np.maximum(np.abs(grid) - 1, 0) * spacing, axis=1) <= field['declaration']['bandMm']
@@ -800,7 +813,289 @@ def band(engine):
         valid = np.all((points >= 0) & (points < shape), axis=1)
         near.update(np.ravel_multi_index(points[valid].T, engine.scene.shape).tolist())
     labels = engine.scene.labels.ravel()
-    return sorted(c for c in near if labels[c])
+    return np.asarray(sorted(c for c in near if labels[c]), dtype=np.int64)
+
+
+def _wall_skin(engine, tab, cells):
+    near = _neighbours(engine.scene.shape, cells)
+    vacant = near[_vacant_mask(engine, near)]
+    skin = [row is not None for row in tab.vacant(vacant)]
+    return vacant[np.asarray(skin, dtype=bool)]
+
+
+def wall_cells(engine):
+    """Sorted int64 source cells of the wall, including displaced bodies and their vacant skin."""
+    tab = table(engine)
+    cells = np.asarray(band(engine), dtype=np.int64)
+    if not isinstance(tab, _LabelTable):
+        return cells
+    core = np.union1d(cells, label_boundary.displaced_cells(engine))
+    return np.union1d(core, _wall_skin(engine, tab, core))
+
+
+def _wall_present(engine, occupancy, cells):
+    """Sources still in the raster, independently of the requested source-row subset."""
+    if not len(cells):
+        return set()
+    owners = rf._cell_owners(occupancy, cells.tolist(), rf.values_many(occupancy, cells).tolist())
+    present = {owner for row in owners for owner in row}
+    missing = set(cells.tolist()) - present
+    if missing and (getattr(occupancy, 'moved', None) or getattr(occupancy, '_shift', None) is not None):
+        from .surgical_fluid_container import source_cells
+        present.update(c for c, location in source_cells(engine, sorted(missing)).items() if location is not None)
+    return present
+
+
+def wall_rows(engine, cells):
+    """Return (label u16, vacant bool, f int8, g int8, carrier int8) in input cell order."""
+    cells = np.asarray(cells, dtype=np.int64)
+    field = rf.state(engine)
+    frame = rf._frame(engine, field['declaration']['subSamplesPerAxis'])
+    tab = _table(engine, frame.n)
+    has_labels = isinstance(tab, _LabelTable)
+    gathered = _with_carriers(engine, frame, cells) if has_labels else np.unique(cells)
+    labels = engine.scene.labels.ravel()[cells].astype(np.uint16)
+    vacant = _vacant_mask(engine, cells) if has_labels else labels == 0
+    labelled = gathered[~_vacant_mask(engine, gathered)] if has_labels else gathered
+    present = _wall_present(engine, engine.occupancy(), labelled) if len(labelled) else set()
+    f, g = _cell_values(engine, field, frame, tab, gathered, present)
+    rows = np.searchsorted(gathered, cells)
+    carrier = np.full((len(cells), frame.count), label_boundary.NOT_CARRIED, np.int8)
+    if has_labels and vacant.any():
+        for i, skin in zip(np.flatnonzero(vacant), tab.vacant(cells[vacant])):
+            if skin is not None:
+                carrier[i] = skin[1]
+    return labels, vacant, f[rows].astype(np.int8), g[rows].astype(np.int8), carrier
+
+
+# Journal bits are shared with the wall publisher and the planned field store.
+MASK, EMPTIED, UNCUT_ROW, VACANT, DROPPED = 1, 2, 4, 8, 16
+WALL_JOURNAL_REFERENCE = 'material-journal'
+_WALL_RECORD_LIMIT = 4096
+
+
+class _WallJournal:
+    def __init__(self, engine, field):
+        self.owner = ref(engine)
+        self.field = field
+        self.epoch = 0
+        self.records = deque(maxlen=_WALL_RECORD_LIMIT)
+
+    def add(self, cells, kind):
+        self.records.append((cells, kind))
+        self.epoch += 1
+
+
+@dataclass(eq=False)
+class _WallTransition:
+    journal: _WallJournal
+    base_epoch: int
+    field: dict
+    epoch: int = 0
+    records: deque | None = None
+
+    def add(self, cells, kind):
+        if self.records is None:
+            self.records = deque(maxlen=_WALL_RECORD_LIMIT)
+        self.records.append((cells, kind))
+        self.epoch += 1
+
+
+@dataclass(frozen=True, eq=False)
+class _WallCursor:
+    journal: _WallJournal
+    epoch: int
+    removed: frozenset
+    edits: frozenset
+    band: np.ndarray
+    displaced: tuple
+    cells: np.ndarray
+    sources: np.ndarray
+    occupancy: object
+    present: set
+
+
+def _note_wall(engine, cells, kind):
+    """Record source-cell writes on a watched state or on its private transaction candidate."""
+    journal = engine.__dict__.get('_wall_journal')
+    if journal is None:
+        return
+    field = rf.state(engine)
+    pending = engine.__dict__.get('_wall_transition')
+    if pending is not None and pending.field is field:
+        target = pending
+    elif journal.owner() is engine and journal.field is field:
+        target = journal
+    else:
+        return
+    changed = tuple(int(c) for c in cells)
+    if changed:
+        target.add(changed, kind)
+
+
+def begin_wall_transition(engine, candidate):
+    """Track writes privately on the candidate made by SurgicalEngine._prepare_step."""
+    journal = engine.__dict__.get('_wall_journal')
+    if journal is None or journal.field is not rf.state(engine):
+        return
+    field = rf.state(candidate)
+    if field is not None and field is not journal.field:
+        candidate.__dict__['_wall_transition'] = _WallTransition(journal, journal.epoch, field)
+
+
+def accept_wall_transition(engine, candidate, *, detached=False):
+    """Publish staged writes at state adoption. Replaced candidate fields require a fresh wall."""
+    pending = candidate.__dict__.pop('_wall_transition', None)
+    if pending is None:
+        return
+    journal = pending.journal
+    if (journal.owner() is not engine or journal.field is not rf.state(engine)
+            or journal.epoch != pending.base_epoch or pending.field is not rf.state(candidate)
+            or candidate.__dict__.get('_wall_journal') is not journal):
+        return
+    if pending.records is not None:
+        journal.records.extend(pending.records)
+        journal.epoch += pending.epoch
+    journal.field = pending.field
+    if detached:
+        journal.owner = ref(candidate)
+
+
+def save_wall_checkpoint(engine, state):
+    """Identify the checkpoint just copied from this transaction's candidate."""
+    pending = engine.__dict__.get('_wall_transition')
+    if pending is not None and pending.field is rf.state(engine) and state is not engine.state:
+        field = state.get('cusaV4', {}).get(rf.PROPERTY)
+        if field is not None:
+            return pending, state, field
+    return None
+
+
+def restore_wall_checkpoint(engine, checkpoint):
+    """Keep staged writes through a proven rollback, including any writes it discarded."""
+    pending, state, field = checkpoint
+    if (engine.state is state and engine.__dict__.get('_wall_transition') is pending
+            and rf.state(engine) is field):
+        pending.field = field
+
+
+def _wall_sources(engine, cells):
+    # A published skin row can depend on an unedited carrier just outside the band.
+    frame = rf._frame(engine, rf.state(engine)['declaration']['subSamplesPerAxis'])
+    needed = _with_carriers(engine, frame, cells)
+    return needed[~_vacant_mask(engine, needed)]
+
+
+def wall_cursor(engine):
+    """Take a cursor at the current full label wall. Call on the episode writer thread."""
+    field = rf.state(engine)
+    if label_boundary.declaration(engine) is None or reference_paths.use_reference(WALL_JOURNAL_REFERENCE):
+        return None
+    journal = engine.__dict__.get('_wall_journal')
+    if journal is None or journal.owner() is not engine or journal.field is not field:
+        journal = engine.__dict__['_wall_journal'] = _WallJournal(engine, field)
+    removed = frozenset(engine.state['removed'])
+    edits = frozenset(map(int, field['cells'])) | frozenset(field['emptied']) | removed
+    current_band = _band_of(engine, edits)
+    displaced = label_boundary.displaced_key(engine)
+    core = np.union1d(current_band, label_boundary.displaced_cells(engine))
+    cells = np.union1d(core, _wall_skin(engine, table(engine), core))
+    sources = _wall_sources(engine, cells)
+    occupancy = engine.occupancy()
+    present = _wall_present(engine, occupancy, sources).intersection(sources.tolist())
+    return _WallCursor(journal, journal.epoch, removed, edits, current_band, displaced, cells, sources,
+                       occupancy, present)
+
+
+def wall_changes(engine, cursor):
+    """Return (sorted int64 cells, uint8 kinds, inclusive int32 ijk box, cursor), or None for a full rebuild."""
+    field = rf.state(engine)
+    journal = engine.__dict__.get('_wall_journal')
+    if (cursor is None or journal is not cursor.journal or journal.owner() is not engine or journal.field is not field
+            or reference_paths.use_reference(WALL_JOURNAL_REFERENCE)):
+        return None
+    unseen = journal.epoch - cursor.epoch
+    if unseen > len(journal.records):
+        return None
+    dirty = {}
+    for cells, kind in islice(reversed(journal.records), unseen):
+        for cell in cells:
+            dirty[cell] = dirty.get(cell, 0) | kind
+
+    removed = frozenset(engine.state['removed'])
+    for cell in removed ^ cursor.removed:
+        dirty[cell] = dirty.get(cell, 0) | MASK
+    edits, current_band = cursor.edits, cursor.band
+    lost, added = set(), set()
+    emptied = field['emptied']
+    for cell in dirty:
+        at = bisect_left(emptied, cell)
+        edited = str(cell) in field['cells'] or cell in removed or (at < len(emptied) and emptied[at] == cell)
+        if edited and cell not in edits:
+            added.add(cell)
+        elif not edited and cell in edits:
+            lost.add(cell)
+    if added or lost:
+        edits = (edits - lost) | added
+        current_band = _band_of(engine, edits) if lost else np.union1d(current_band, _band_of(engine, added))
+
+    displaced = label_boundary.displaced_key(engine)
+    tab = table(engine)
+    wall = cursor.cells
+    if lost or displaced != cursor.displaced:
+        core = np.union1d(current_band, label_boundary.displaced_cells(engine))
+        wall = np.union1d(core, _wall_skin(engine, tab, core))
+    elif added:
+        new = np.setdiff1d(current_band, cursor.band, assume_unique=True)
+        if len(new):
+            wall = np.union1d(wall, np.union1d(new, _wall_skin(engine, tab, new)))
+
+    if wall is not cursor.cells:
+        for cell in np.setdiff1d(wall, cursor.cells, assume_unique=True).tolist():
+            dirty[cell] = dirty.get(cell, 0) | MASK
+        for cell in np.setdiff1d(cursor.cells, wall, assume_unique=True).tolist():
+            dirty[cell] = dirty.get(cell, 0) | DROPPED
+    if displaced != cursor.displaced:
+        from .surgical_exposure_geometry import PROPERTY
+        bodies = engine.scene.properties[PROPERTY]['bodies']
+        for name in set(displaced) ^ set(cursor.displaced):
+            for cell in bodies[name]['cells']:
+                dirty[cell] = dirty.get(cell, 0) | VACANT
+
+    occupancy = engine.occupancy()
+    sources = cursor.sources if wall is cursor.cells else _wall_sources(engine, wall)
+    present = cursor.present
+    if occupancy is not cursor.occupancy or sources is not cursor.sources:
+        present = _wall_present(engine, occupancy, sources).intersection(sources.tolist())
+        for cell in present ^ cursor.present:
+            dirty[cell] = dirty.get(cell, 0) | MASK
+
+    if dirty:
+        changed = np.asarray(sorted(dirty), dtype=np.int64)
+        for cell in _wall_skin(engine, tab, changed[~_vacant_mask(engine, changed)]).tolist():
+            dirty[cell] = dirty.get(cell, 0) | VACANT
+    # Carry dependency cells may be outside the wall. Only send current rows or former rows to evict.
+    cells = np.asarray(sorted(dirty), dtype=np.int64)
+    cells = cells[np.isin(cells, wall) | np.isin(cells, cursor.cells)]
+    kinds = np.asarray([dirty[c] for c in cells.tolist()], dtype=np.uint8)
+    box = np.asarray([0, 0, 0, -1, -1, -1], dtype=np.int32)
+    if len(cells):
+        ijk = np.asarray(np.unravel_index(cells, engine.scene.shape))
+        box[:3], box[3:] = ijk.min(axis=1), ijk.max(axis=1)
+    return cells, kinds, box, _WallCursor(journal, journal.epoch, removed, edits, current_band, displaced, wall,
+                                         sources, occupancy, present)
+
+
+def _wall_view_rows(engine):
+    cells = wall_cells(engine)
+    labels, vacant, f, g, carriers = wall_rows(engine, cells)
+
+    def encode(rows, default):
+        null = np.all(rows == default, axis=1)
+        return [None if skip else base64.b64encode(row.tobytes()).decode('ascii') for row, skip in zip(rows, null)]
+
+    return [list(row) for row in zip(cells.tolist(), labels.tolist(), vacant.tolist(),
+                                     encode(f, 127), encode(g, 127), encode(carriers, -1))]
 
 
 def view(engine):
@@ -808,14 +1103,15 @@ def view(engine):
     field = rf.state(engine)
     frame = rf._frame(engine, field['declaration']['subSamplesPerAxis'])
     tab = _table(engine, frame.n)
-    cells = band(engine)
+    label_view = isinstance(tab, _LabelTable)
+    cells = [] if label_view else band(engine)
     status, initial, values = tab.info(cells) if cells else (np.empty(0), np.zeros((0, frame.count), bool), None)
     masks, _ = current_masks_and_radii(engine, field, frame, cells) if cells else (np.zeros((0, frame.count)), None)
     removed = set(engine.state['removed'])
     labels = engine.scene.labels.ravel()
     front = _front_field(field)
     stored = field.get(UNCUT, {}) if front else {}
-    rows = []
+    rows = _wall_view_rows(engine) if label_view else []
     for row, cell in enumerate(cells):
         mask = masks[row] & (cell not in removed)
         words = None if mask.all() else rf._pack(mask, frame.words)
@@ -833,7 +1129,8 @@ def view(engine):
     digest = 'sha256:' + hashlib.sha256(repr(rows).encode()).hexdigest()
     record = field['materialBoundaryV1']
     law = field['declaration']['materialBoundary'] if front else LAW
-    result = {'schema': VIEW_SCHEMA_2 if front else VIEW_SCHEMA, 'materialBoundary': law,
+    schema = VIEW_SCHEMA_3 if label_view else (VIEW_SCHEMA_2 if front else VIEW_SCHEMA)
+    result = {'schema': schema, 'materialBoundary': law,
               'sceneId': engine.scene.identity,
               'shape': list(frame.shape), 'affine': frame.affine.tolist(), 'subSamplesPerAxis': frame.n,
               'wordBits': rf.WORD_BITS, 'bitOrder': rf.BIT_ORDER, 'pialDistanceQuantumMm': tab.quantum,
@@ -849,21 +1146,10 @@ def view(engine):
     if law == LAW_3:
         # v3 collides against exactly this drawn set (each vertex mapped by its nearest sample's owner).
         result['contactPrimitive'] = POLYTOPE_PRIMITIVE
-    if isinstance(tab, _LabelTable):
-        # The label boundary: the labelled rows above carry g = min(phi_pia, phi_label) in ``pia``; the vacant
-        # skin cells beside the band carry their own rows [cell, f, g] (base64 int8, null f = +127).
-        vacant = _neighbours(frame.shape, cells) if cells else np.empty(0, np.int64)
-        vacant = vacant[_vacant_mask(engine, vacant)] if len(vacant) else vacant
-        skin = [c for c, r in zip(vacant.tolist(), tab.vacant(vacant.tolist())) if r is not None]
-        extra = []
-        if skin:
-            f, g = material_rows(engine, skin)
-            for cell, fr, gr in zip(skin, f, g):
-                fb = None if np.all(fr == 127) else base64.b64encode(fr.astype(np.int8).tobytes()).decode('ascii')
-                extra.append([int(cell), fb, base64.b64encode(gr.astype(np.int8).tobytes()).decode('ascii')])
-        result['labelBoundary'] = {**record.get('labelBoundary', {}), 'vacantRows': extra,
-                                   'vacantEncoding': 'int8 f and g per sub-sample of an unlabelled or displaced-body '
-                                                     'cell; material where f > 0 and g > 0'}
+    if label_view:
+        result['labelBoundary'] = dict(record['labelBoundary'])
+        result['pialDistanceEncoding'] = 'row element 4: int8 g (folded pia and label boundary), null = +127'
+        result['uncutDistanceEncoding'] = 'row element 3: int8 f (uncut material), null = +127'
     return result
 
 
@@ -1658,9 +1944,19 @@ def _transport_kernel(name):
 
 
 def _plain_transport(transport):
-    """The cut transport's arrays when the native lattice map can evaluate it (an unsplit CutBoundaryTransport)."""
+    """Whether the transport exposes the stock lattice-map inputs, including split tables."""
     from . import surgical_tissue_mechanics_v3 as mechanics
-    return type(transport) is mechanics.CutBoundaryTransport and transport._split is None
+    return type(transport) is mechanics.CutBoundaryTransport
+
+
+_EMPTY_SPLIT = (np.empty(0, np.int64), np.empty((0, 0, 0, 0), np.int64), np.empty((0, 0), np.int64))
+
+
+def _split_arrays(transport):
+    """C-contiguous int64 block indices, piece labels and piece rows for the native map."""
+    if transport._split is None:
+        return _EMPTY_SPLIT
+    return tuple(np.ascontiguousarray(array, dtype=np.int64) for array in transport._split)
 
 
 def lattice_map(frame, points, transport, patch, location, follow):
@@ -1675,15 +1971,25 @@ def lattice_map(frame, points, transport, patch, location, follow):
     patch = np.unique(np.asarray(patch, dtype=np.int64)) if transport is not None else np.empty(0, np.int64)
     kernel = _transport_kernel('lattice_map') if transport is None or _plain_transport(transport) else None
     if kernel is None:
+        from . import surgical_material_native as material_native
+        if reference_paths.use_reference(TRANSPORT_NATIVE):
+            reason = 'reference-path'
+        elif transport is not None and not _plain_transport(transport):
+            reason = 'other-type'
+        else:
+            reason = 'unavailable'
+        material_native.note_transport_reference(reason)
         return lattice_map_reference(frame, points, transport, patch, location, follow)
     keys, cells = location if location is not None else (np.empty(0, np.int64), np.empty(0, np.int64))
     if transport is None or not len(patch):
         empty = np.empty(0, np.int64)
         return kernel(points, int(frame.n), np.asarray(frame.shape, dtype=np.int64), frame.affine[:3], keys, cells,
                       frame.affine[:3], empty, empty, np.empty((0, 3)), 1., np.empty((0, 8, 3)), empty, bool(follow))
+    split_block, split_labels, split_rows = _split_arrays(transport)
     return kernel(points, int(frame.n), np.asarray(frame.shape, dtype=np.int64), frame.affine[:3], keys, cells,
                   np.asarray(transport.affine, dtype=np.float64)[:3], transport.owner_ids, transport.owner_elements,
-                  transport.element_low, float(transport.cells_per_element), transport.corners, patch, bool(follow))
+                  transport.element_low, float(transport.cells_per_element), transport.corners, patch, bool(follow),
+                  split_block_of_row=split_block, split_labels=split_labels, split_rows=split_rows)
 
 
 def affine_rows(x, affine):
