@@ -2835,6 +2835,43 @@ The view build runs on the simulation thread between ticks. An input that arrive
 - metadata proofs, state id and request setup proved once per held control or made incremental;
 - the view build moved out of the simulating process, or replaced by dirty-region fields produced by the tick itself. The GIL rules out a thread for this.
 
+#### Frozen complete episode ticks
+
+Run `scripts/live_tick_profile.py` on a saved, registered checkpoint with the inserted right CUSA at the working
+site. The example uses the existing CTRL_1277 checkpoint. The profiler preserves its action prefix, records the
+withdrawal and integrated declarations, and explicitly upgrades the clock to stepping revision 3.
+
+```sh
+P=.venv/bin/python
+A=testcases/outputs/engine-continuation-20261203/render-loop/inputs/registered/transport-cusa-standoff.ressectionlab
+O=testcases/outputs/patient-to-surgery-20261212/a1
+$P scripts/dev_job.py lease
+$P scripts/dev_job.py run --name episode-late-wall --kind replay --wait -- \
+  $P scripts/live_tick_profile.py "$A" --scenario late --mode wall --out "$O/late-wall.json"
+```
+
+The unpaced desktop `EpisodeRunner` drives its real `EpisodeLoop`, installs each committed fork through the
+bridge, and encodes the stream with deterministic immediate field acknowledgements. Complete tick time includes
+the input mailbox work for that tick, loop execution, synchronous publication and in-tick commit installation.
+The runner's wall total also includes the stop flush and outstanding publication work. The profile uses an
+embedded checkpoint and an in-process sink. Verified-cache capture, browser rendering, pipe backpressure and
+input-to-visible latency require their own measurements.
+
+Use `--mode stages` for named Python stage timings and `--mode coverage` for native crossings and native time
+on the writer thread. Compare complete-tick performance with interleaved `--mode wall` receipts. Stage summaries
+include zero for ticks in which a stage did not run, and the exclusive columns avoid counting child stages twice.
+The coverage payload sizes are a lower bound from the first argument. Process RSS covers the Python runner and
+its threads. The receipt includes the package and configuration digests, source and binary hashes, effective
+declarations, phase goals, prepared commit actions and the observed commit ids.
+
+`--compare RECEIPT` checks the same controls and stops at the first changed commit boundary. Each run also replays
+its recorded actions from the post-setup fork unless `--no-replay` is set. Use `--export-package PATH` to write
+the endpoint and its per-commit receipt for `engine_segment_bench.py --from checkpoint` using the original package.
+The `helper` and `loaded` scenarios attempt a second-hand hold. A loaded result requires both retained purchase
+and a nonzero solver iteration count during the hold. `wet` adds irrigation without aspiration, a settling interval,
+and aspiration without irrigation on the integrated fluid law. The receipt marks unsupported scenarios, records
+refusals, and requires observed deposit, aspiration and redistribution before counting the wet workload as exercised.
+
 #### Live tick stage profile and the live transaction (December 10)
 
 `scripts/live_tick_profile.py PACKAGE --out R.json [--config C.json] [--quanta N] [--seed S] [--compare OTHER.json]`
@@ -3821,11 +3858,12 @@ idle tick.
 `NativeCoverage` observes a run through `sys.monitoring` on its own tool id. It wraps nothing, so the qualified
 extension's bindings guard and the kernels' load-time digests are untouched.
 
-- **What it observes.** `CALL` fires everywhere. A call site whose callable is not in an extension module
-  `resectionlab._*` answers DISABLE at its first call, so after warm-up only native call sites cost a callback.
-  `C_RETURN` and `C_RAISE` close each native call.
+- **What it observes.** `CALL` finds calls into `resectionlab._*`. A single site can dispatch to several
+  implementations, so it remains monitored. `C_RETURN` and `C_RAISE` close each native call.
 - **How time is charged.** `PY_START` and `PY_RETURN` on the stage code objects of the live-tick split keep a
   stage stack. Each native call is charged to the innermost stage and, through the stack, to its parents.
+  Python callbacks pause native intervals. The stage registry uses original code objects and warns when shared
+  wrapper code makes attribution ambiguous.
 - **What it reports, per stage:**
   - wall time, inclusive and exclusive;
   - native time, inclusive and exclusive;
@@ -3844,14 +3882,15 @@ CPython's own C builtins (`marshal`, `json`, NumPy) count as Python, not as nati
 and no state id changed on the generated case.
 
 Late CTRL_1277 at 40 Hz, all four native layers selected, ids unchanged by the instrument (38 commits). Times are
-ms per world tick:
+ms per world tick. In this historical table the mixed wrapper stage combines six wrappers that shared one code
+object. The original clone-only measurement was 1–1.3 ms. See the [native core plan](native-core-plan.md#decision-and-budget).
 
 | Phase | Ticks | Stage wall | Native | Native share | Crossings | Payload bytes | Largest Python stages (exclusive) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| Carving | 101 | 34.5 | 2.63 | 7.6 % | 136 | 46,741 | narrow substep 12.6, metadata proof 5.2, transition clone 4.4, Hex8 build 4.5, vessel block 2.3 |
-| Stationary cutter (apply) | 121 | 32.2 | 2.24 | 6.9 % | 95 | 173,579 | narrow substep 10.9, metadata proof 5.2, transition clone 4.8, Hex8 build 4.0, vessel block 2.6 |
-| Idle, settling | 2000 | 16.3 | 1.78 | 11.0 % | 89 | 0 | metadata proof 5.1, transition clone 4.2, vessel block 2.6, Hex8 build 1.0 |
-| Idle, settled (rest checked) | 120 | 21.2 | 3.00 | 14.2 % | 263 | 0 | transition clone 7.6 (rest snapshot and predicates), metadata proof 5.1, vessel block 2.6 |
+| Carving | 101 | 34.5 | 2.63 | 7.6 % | 136 | 46,741 | narrow substep 12.6, metadata proof 5.2, mixed wrapper stage 4.4, Hex8 build 4.5, vessel block 2.3 |
+| Stationary cutter (apply) | 121 | 32.2 | 2.24 | 6.9 % | 95 | 173,579 | narrow substep 10.9, metadata proof 5.2, mixed wrapper stage 4.8, Hex8 build 4.0, vessel block 2.6 |
+| Idle, settling | 2000 | 16.3 | 1.78 | 11.0 % | 89 | 0 | metadata proof 5.1, mixed wrapper stage 4.2, vessel block 2.6, Hex8 build 1.0 |
+| Idle, settled (rest checked) | 120 | 21.2 | 3.00 | 14.2 % | 263 | 0 | mixed wrapper stage 7.6, metadata proof 5.1, vessel block 2.6 |
 | Carving after settling | 79 | 76.3 | 3.05 | 4.0 % | 135 | 1,746 | (narrow substep) |
 | Stationary after settling | 81 | 47.4 | 2.58 | 5.4 % | 88 | 2,683 | (narrow substep) |
 

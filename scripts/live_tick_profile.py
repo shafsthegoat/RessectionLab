@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
-"""Headless live-tick profile: the real ``LiveLoop`` on a saved package, with a low-overhead stage split.
+"""Headless live-tick profiles on a saved package: the live loop and the persistent episode.
 
   live_tick_profile.py PACKAGE --out OUT.json [--config CONFIG.json] [--quantum 0.025] [--quanta 80]
                        [--seed 0] [--real-time] [--json-display] [--no-timers] [--ack-delay-ms 0]
                        [--compare OTHER.json] [--native-coverage]
+
+  live_tick_profile.py PACKAGE --scenario late|helper|loaded|wet --out OUT.json
+                       [--mode wall|stages|coverage] [--seed 1] [--compare OTHER.json]
+                       [--no-replay] [--export-package RECORDING.ressectionlab]
+
+Episode scenarios run unpaced through ``EpisodeRunner`` and its normal commit and synchronous stream paths.
+The episode report compares ids at recorded commit boundaries. See docs/rehearsal-performance.md for setup.
 
 The package (any ``.ressectionlab`` with a practice-resumable saved state) is opened through ``BridgeSession``
 exactly as the desktop does (``loadCase``, ``resumeSavedState``). ``CONFIG`` (JSON, every key optional):
@@ -45,17 +52,24 @@ real head).
 from __future__ import annotations
 
 import argparse
+import hashlib
+import importlib
+import inspect
 import json
 import math
 import os
+import platform
 import random
 import resource
 import statistics
+import subprocess
 import sys
 import tempfile
 import threading
 import time
+import warnings
 from pathlib import Path
+from types import CodeType, SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / 'src') not in sys.path:
@@ -213,12 +227,28 @@ NATIVE_PREFIX = 'resectionlab._'
 _OUTSIDE = '(outside stages)'
 
 
+def stage_codes(functions):
+    """Resolve the original stage code before instrumentation and omit ambiguous wrappers."""
+    by_code = {}
+    for name, function in functions:
+        code = function if isinstance(function, CodeType) else getattr(inspect.unwrap(function), '__code__', None)
+        if code is not None:
+            by_code.setdefault(code, set()).add(name)
+    for names in by_code.values():
+        if len(names) > 1:
+            warnings.warn(f"Omitting ambiguous profiling stages: {', '.join(sorted(names))}", stacklevel=2)
+    return {code: names.pop() for code, names in by_code.items() if len(names) == 1}
+
+
 def _native_owner(function):
     """The extension module a callable belongs to (``resectionlab._*`` only), or None."""
     module = getattr(function, '__module__', None)
     if type(module) is not str:
         module = getattr(type(getattr(function, '__self__', None)), '__module__', None)
-    return module if type(module) is str and module.startswith(NATIVE_PREFIX) else None
+    if type(module) is str and module.startswith(NATIVE_PREFIX) and not (
+            inspect.isfunction(function) or inspect.ismethod(function)):
+        return module
+    return None
 
 
 class NativeCoverage:
@@ -227,37 +257,36 @@ class NativeCoverage:
     ``sys.monitoring`` on its own tool id, observing and never wrapping (the qualified extension's bindings guard
     and the load-time digests of the kernels stay untouched):
 
-    * ``CALL`` everywhere; a call site whose callable is not in an extension module ``resectionlab._*`` answers
-      DISABLE at its first call, so after warm-up only native call sites cost a callback; ``C_RETURN``/``C_RAISE``
-      close the native call;
+    * ``CALL`` identifies calls into ``resectionlab._*``. ``C_RETURN``/``C_RAISE`` close the native call. A call site
+      can change from a Python function to a native callable, so it stays monitored;
     * ``PY_START``/``PY_RETURN`` on the stage code objects (``stages``: code -> name; by default the live-tick split
       of ``rehearsal_timing``) keep a stage stack, so each native call is charged to the innermost stage
-      (exclusive) and, through the stack, to every enclosing stage (inclusive).
+      (exclusive) and, through the stack, to every enclosing stage (inclusive). Python callbacks pause the running
+      native interval. Only the writer thread contributes coverage.
 
     Measured per stage: wall ms inclusive and exclusive, native ms inclusive and exclusive, entries, native calls.
     ``payloadBytes`` is the size of the first positional argument when it is an array or a bytes-like object: a
     lower bound of what crosses (the other arguments and the results are not visible to ``sys.monitoring``), not a
     count of copies. Memory: process RSS (psutil) at each ``take``. Fallbacks: the selection of every native layer
-    and the deltas of its fallback counters. The callbacks cost about a microsecond per native call and per stage
-    entry, which the Python side of the split carries.
+    and the deltas of its fallback counters. Use a separate wall run to measure performance without this overhead.
     """
 
-    def __init__(self, stages=None, *, prefix=NATIVE_PREFIX):
+    def __init__(self, stages=None, *, prefix=NATIVE_PREFIX, native=True):
         import sys as _sys
         if stages is None:
             from resectionlab.rehearsal_timing import _live_stage_functions
-            stages = {}
-            for name, function in _live_stage_functions():
-                stages.setdefault(function.__code__, name)
+            stages = stage_codes(_live_stage_functions())
         self.stage_of = dict(stages)
         self.prefix = prefix
+        self.native = native
+        self.thread = threading.get_ident()
         self.monitor = _sys.monitoring
         self.tool = next((tool for tool in (4, 1, 0, 5) if self.monitor.get_tool(tool) is None), None)
         if self.tool is None:
             raise RuntimeError('No monitoring slot for native coverage')
         self.clock = time.perf_counter_ns
         self.stack = []      # [stage, start ns, child wall ns, native ns of this frame, native ns of its subtree]
-        self.pending = []    # [callable, start ns]
+        self.pending = []    # [callable, start ns, owner, payload, accumulated ns, Python callback depth]
         self._reset()
         self._fallback_before = self.fallback_counters()
         self._rss = self._rss_bytes()
@@ -277,10 +306,25 @@ class NativeCoverage:
             row = self.by_stage[name] = [0, 0, 0, 0, 0, 0]
         return row
 
-    def _start(self, code, _offset):
-        self.stack.append([self.stage_of[code], self.clock(), 0, 0, 0])
+    def _start(self, code, _offset, _exception=None):
+        if (not self.pending and code not in self.stage_of) or threading.get_ident() != self.thread:
+            return
+        if self.pending:
+            call = self.pending[-1]
+            if call[5] == 0:
+                call[4] += self.clock() - call[1]
+            call[5] += 1
+        if code in self.stage_of:
+            self.stack.append([self.stage_of[code], self.clock(), 0, 0, 0])
 
     def _finish(self, code, _offset, _value):
+        if (not self.pending and code not in self.stage_of) or threading.get_ident() != self.thread:
+            return
+        if self.pending:
+            call = self.pending[-1]
+            call[5] -= 1
+            if call[5] == 0:
+                call[1] = self.clock()
         if code not in self.stage_of or not self.stack or self.stack[-1][0] != self.stage_of[code]:
             return
         name, start, child, own, subtree = self.stack.pop()
@@ -297,23 +341,25 @@ class NativeCoverage:
             parent[4] += own + subtree
 
     def _call(self, _code, _offset, function, argument):
+        if threading.get_ident() != self.thread:
+            return
         owner = _native_owner(function) if self.prefix == NATIVE_PREFIX else (
             getattr(function, '__module__', None) if str(getattr(function, '__module__', '')).startswith(self.prefix)
             else None)
         if owner is None:
-            return self.monitor.DISABLE
+            return
         size = 0
         if argument is not self.monitor.MISSING:
             size = getattr(argument, 'nbytes', None)
             if size is None:
                 size = len(argument) if isinstance(argument, (bytes, bytearray)) else 0
-        self.pending.append([function, self.clock(), owner, size])
+        self.pending.append([function, self.clock(), owner, size, 0, 0])
 
     def _native_end(self, _code, _offset, function, _argument):
-        if not self.pending or self.pending[-1][0] is not function:
+        if threading.get_ident() != self.thread or not self.pending or self.pending[-1][0] is not function:
             return
-        _, start, owner, size = self.pending.pop()
-        spent = self.clock() - start
+        _, start, owner, size, spent, _ = self.pending.pop()
+        spent += self.clock() - start
         self.calls += 1
         self.native_ns += spent
         self.payload += size
@@ -343,9 +389,16 @@ class NativeCoverage:
             self.monitor.register_callback(self.tool, events.CALL, self._call)
             self.monitor.register_callback(self.tool, events.C_RETURN, self._native_end)
             self.monitor.register_callback(self.tool, events.C_RAISE, self._native_end)
-            for code in self.stage_of:
-                self.monitor.set_local_events(self.tool, code, events.PY_START | events.PY_RETURN)
-            self.monitor.set_events(self.tool, events.PY_UNWIND | events.CALL | events.C_RETURN | events.C_RAISE)
+            if self.native:
+                self.monitor.register_callback(self.tool, events.PY_RESUME, self._start)
+                self.monitor.register_callback(self.tool, events.PY_YIELD, self._finish)
+                self.monitor.register_callback(self.tool, events.PY_THROW, self._start)
+                self.monitor.set_events(self.tool, events.PY_START | events.PY_RETURN | events.PY_UNWIND |
+                                        events.PY_RESUME | events.PY_YIELD | events.PY_THROW | events.CALL)
+            else:
+                for code in self.stage_of:
+                    self.monitor.set_local_events(self.tool, code, events.PY_START | events.PY_RETURN)
+                self.monitor.set_events(self.tool, events.PY_UNWIND)
         except BaseException:
             self.close()
             raise
@@ -361,8 +414,8 @@ class NativeCoverage:
         self.monitor.set_events(self.tool, 0)
         for code in self.stage_of:
             self.monitor.set_local_events(self.tool, code, 0)
-        for event in (events.PY_START, events.PY_RETURN, events.PY_UNWIND, events.CALL, events.C_RETURN,
-                      events.C_RAISE):
+        for event in (events.PY_START, events.PY_RETURN, events.PY_UNWIND, events.PY_RESUME, events.PY_YIELD,
+                      events.PY_THROW, events.CALL, events.C_RETURN, events.C_RAISE):
             self.monitor.register_callback(self.tool, event, None)
         self.monitor.free_tool_id(self.tool)
 
@@ -386,11 +439,17 @@ class NativeCoverage:
 
     @staticmethod
     def fallback_counters():
-        from resectionlab import native_backend, surgical_contact_native
+        from resectionlab import native_backend, surgical_contact_native, surgical_material_native, surgical_world_state
         counters = {key: value for key, value in native_backend._counters.items()
                     if type(value) is int and ('Fallback' in key or key in ('referenceCalls', 'unsupportedCalls'))}
         counters['contactReferenceCalls'] = surgical_contact_native._counters.get('reference', 0)
         counters['contactNativeCalls'] = surgical_contact_native._counters.get('native', 0)
+        world = surgical_world_state.counters()
+        counters.update({f'world.{key}': world[key] for key in ('referenceTicks', 'memoMisses', 'kernelMisses')})
+        material = surgical_material_native.counters()
+        counters['material.unavailable'] = material['unavailable']
+        counters.update({f'material.transport.{reason}': count
+                         for reason, count in material['transportReferenceByReason'].items()})
         return counters
 
     @staticmethod
@@ -549,8 +608,7 @@ def profile(package, config=None, *, quantum=0.025, quanta=80, seed=0, real_time
         wall_total = 0.
         coverage = None
         if native_coverage:
-            # The same stage split as the timers (their code objects), or the live-tick split without them.
-            coverage = NativeCoverage(dict(monitor.stages) if monitor is not None else None).__enter__()
+            coverage = NativeCoverage().__enter__()
         if timing is not None:
             context = monitor.sample(timing)
             context.__enter__()
@@ -709,6 +767,534 @@ def stage_table(report, limit=40):
     return '\n'.join(lines)
 
 
+EPISODE_SCHEMA = 'resectionlab.episode-tick-profile.v1'
+CUT = {'amplitude': 1., 'aspiration': .5, 'irrigation': 2., 'duty': 1.}
+
+
+class UnsupportedEpisode(ValueError):
+    """The checkpoint or scenario cannot exercise the requested workload."""
+
+
+class CommitComparison:
+    """Compare at the observed boundary, before running the next tick."""
+
+    def __init__(self, expected=None):
+        self.expected = expected
+        self.rows = []
+
+    def add(self, row):
+        index = len(self.rows)
+        self.rows.append(row)
+        if self.expected is None:
+            return
+        if index >= len(self.expected):
+            raise ValueError(f'unexpected commit {index + 1}: {row["stateAfter"]}')
+        other = self.expected[index]
+        for key in ('position', 'revision', 'stateAfter', 'action', 'outcome'):
+            if row[key] != other[key]:
+                detail = f': {row[key]} != {other[key]}' if key == 'stateAfter' else ''
+                raise ValueError(f'commit {index + 1} differs in {key}{detail}')
+
+    def finish(self):
+        if self.expected is not None and len(self.rows) != len(self.expected):
+            raise ValueError(f'missing commit {len(self.rows) + 1}: observed {len(self.rows)} of {len(self.expected)}')
+
+
+def _sha256(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def _episode_identity(package):
+    import numpy
+    import scipy
+    from integrated_rehearsal import CONFIGURATION
+    from resectionlab import reference_paths
+
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(ROOT), *args], text=True).strip()
+
+    sources = git('ls-files', 'src/resectionlab', 'scripts/engine_segment_bench.py',
+                  'scripts/integrated_rehearsal.py', 'scripts/live_tick_profile.py').splitlines()
+    source_hashes = {name: _sha256(ROOT / name) for name in sources
+                     if Path(name).suffix in ('.py', '.cpp', '.hpp', '.h', '.c') and (ROOT / name).is_file()}
+    binaries = {path.name: _sha256(path) for path in sorted((ROOT / 'src/resectionlab').glob('_*.so'))}
+    hardware = {'cpu': platform.processor(), 'cores': os.cpu_count()}
+    if sys.platform == 'darwin':
+        cpu, model, memory = subprocess.check_output(
+            ['sysctl', '-n', 'machdep.cpu.brand_string', 'hw.model', 'hw.memsize'], text=True).splitlines()
+        hardware.update(cpu=cpu, model=model, memoryBytes=int(memory))
+    surface = package.parent / 'operative-source-surfaces.npz'
+    return {
+        'machine': {'host': platform.node(), 'os': platform.platform(), **hardware, 'loadAverage': os.getloadavg(),
+                    'python': sys.version, 'numpy': numpy.__version__, 'scipy': scipy.__version__,
+                    'threadEnvironment': {key: os.environ.get(key) for key in (
+                        'OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'MKL_NUM_THREADS')}},
+        'commit': git('rev-parse', 'HEAD'), 'sources': source_hashes, 'binaries': binaries,
+        'pythonBinarySha256': _sha256(Path(sys.executable)),
+        'packageSha256': _sha256(package), 'integratedConfigurationSha256': _sha256(CONFIGURATION),
+        'sourceSurfaceSha256': _sha256(surface) if surface.is_file() else None,
+        'referencePaths': sorted(reference_paths.REFERENCE_PATHS),
+    }
+
+
+def _stage_functions(mode):
+    from resectionlab.rehearsal_timing import _live_stage_functions
+    from resectionlab.surgical_live_loop import EpisodeRunner
+
+    boundaries = {'apply': 'episodeInput', 'on_commit': 'episodeInstall', 'publish': 'episodePublish',
+                  'sample_wall': 'episodeSampleWall', 'sample_view_fields': 'episodeSampleViewFields',
+                  'send_fields': 'episodeSendFields'}
+    for code in EpisodeRunner.run.__code__.co_consts:
+        if isinstance(code, CodeType) and code.co_name in boundaries:
+            yield boundaries[code.co_name], code
+    if mode == 'wall':
+        return
+    yield from _live_stage_functions()
+    stages = (
+        ('episodeCommit', 'surgical_episode_loop', 'EpisodeLoop.commit'),
+        ('tickUncommitted', 'surgical_engine', 'SurgicalEngine.tick_uncommitted'),
+        ('stateIdentity', 'surgical_engine', 'SurgicalEngine.state_id'),
+        ('restSnapshot', 'surgical_world_clock', '_rest_snapshot'),
+        ('restPredicates', 'surgical_world_clock', '_rest'),
+        ('restLedgerDigest', 'surgical_world_clock', '_ledger_digest'),
+        ('stationaryInstruments', 'surgical_world_clock', '_stationary_instruments'),
+        ('vesselContacts', 'surgical_embedded_vessels', '_contacts'),
+        ('vesselToolCapsules', 'surgical_embedded_vessels', '_tool_capsules'),
+        ('materialPlan', 'surgical_cusa_flat_tip', 'plan'),
+        ('materialGather', 'surgical_cusa_flat_tip', 'gather'),
+        ('fluidContainerTable', 'surgical_fluid_container', 'table'),
+        ('fluidContainerSolve', 'surgical_fluid_container', 'solve'),
+        ('fluidRedistribution', 'surgical_fluid_hydrostatic', '_settle'),
+        ('fluidBooking', 'surgical_fluid_hydrostatic', '_book_v4'),
+        ('hex8Factor', 'surgical_tissue_mechanics_v4', 'CoupledSolver._factor'),
+    )
+    for name, module, path in stages:
+        value = importlib.import_module('resectionlab.' + module)
+        for part in path.split('.'):
+            value = getattr(value, part, None)
+        if value is not None:
+            yield name, getattr(value, 'fget', value)
+
+
+def _prepare_episode(package, seed, report):
+    import numpy as np
+    import engine_segment_bench as bench
+    import integrated_rehearsal as integrated
+    from resectionlab.imaging import read_case_artifacts
+    from resectionlab.surgical_bridge import _TRANSACTION_EXCLUDED_RECORD
+    from resectionlab import surgical_removal_field as removal
+
+    artifacts = read_case_artifacts(package)
+    toolbox = artifacts['surgical_toolbox']
+    if 'nativeStudyReplay' in artifacts or any(key in toolbox for key in _TRANSACTION_EXCLUDED_RECORD):
+        raise UnsupportedEpisode('this package admits replay or planning only')
+    scene, record, branch = bench.load_package(package)
+    point = record.get('checkpoint')
+    if not point or point['position'] != len(record['actions']) or point['stateId'] != record['stateId']:
+        raise UnsupportedEpisode('requires an exact embedded endpoint checkpoint')
+    engine = bench.start_from_state(scene, record, point['position'], point['state'], {point['position']: point['stateId']})
+    report.update(checkpoint={'position': point['position'], 'stateId': point['stateId'], 'sceneId': scene.identity},
+                  setup=[])
+    right = engine.state['slots']['right']
+    if right['instrument'] != 'cusa' or not right['inserted']:
+        raise UnsupportedEpisode('checkpoint must show the right CUSA at site A')
+    site = np.array(right['position'])
+    q = list(right['quaternion'])
+    axis = np.array(_axis(q))
+
+    def step(action):
+        result = engine.step(action)
+        accepted = result['status'] == 'accepted'
+        report['setup'].append({'action': engine.actions[-1] if accepted else action, 'position': len(engine.actions),
+                                'stateAfter': result.get('stateId'),
+                                'outcome': result['status'], 'reason': result.get('reason')})
+        if not accepted:
+            raise UnsupportedEpisode(f'{action["operation"]} {action["slot"]}: {result.get("reason")}')
+
+    for slot, held in sorted(engine.state['slots'].items()):
+        if held['inserted'] or held['active']:
+            step({'slot': slot, 'operation': 'withdraw', 'duration': 3.})
+            if engine.state['slots'][slot]['inserted']:
+                raise UnsupportedEpisode(f'{slot} withdrawal did not clear the field')
+    # Same exterior-depth projection as the desktop scenario, using the actual withdrawal endpoint.
+    depth = max(10., float(axis @ (site - engine.state['slots']['right']['position'])))
+    configuration = integrated.sandbox_configuration()
+    for action in integrated.opening_declarations(configuration):
+        # Re-declaring the same stepping revision is unnecessary and changes its clock origin.
+        if 'steppingRevision' in action and engine.state.get('worldClockV2', {}).get('revision') in (2, 3):
+            continue
+        step(action)
+    centre, source = integrated.patch_centre(engine)
+    if centre is None:
+        raise UnsupportedEpisode('no declared patch centre at the exposure')
+    actions, notes = integrated.patch_declarations(engine, centre, configuration)
+    report['declarationNotes'] = notes
+    for action in actions:
+        step(action)
+    if engine.state.get('worldClockV2', {}).get('rateHz') != configuration['stepping']['worldClockHz']:
+        raise UnsupportedEpisode('checkpoint world clock does not match the integrated tick rate')
+    if engine.state['worldClockV2']['revision'] != 3:
+        step({'slot': 'right', 'operation': 'configure', 'steppingRevision': 3})
+
+    state = engine.state
+    fluid = state.get('fluidLawV2') or {}
+    report['effectiveDeclarations'] = {
+        'worldClockV2': {k: v for k, v in state['worldClockV2'].items() if k in ('revision', 'rateHz', 'restLaw')},
+        'removalFieldV1': (removal.state(engine) or {}).get('declaration'),
+        'tissueMechanicsV3': state['tissueMechanicsV3']['declaration'],
+        'embeddedVesselsV1': (state.get('embeddedVesselsV1') or {}).get('declaration'),
+        'membranesV1': (state.get('membranesV1') or {}).get('declaration'),
+        'fluidLawV2': {k: v for k, v in fluid.items() if k in ('revision', 'containerRevision', 'boundaryRevision')},
+        'cusaPassiveContactRevision': state.get('cusaPassiveContactRevision'),
+        'patchCentreSource': source,
+    }
+    # The hidden scenario uses xorshift32 for the first transverse azimuth.
+    x = (seed & 0xffffffff) or 1
+    x = (x ^ (x << 13)) & 0xffffffff
+    x ^= x >> 17
+    x = (x ^ (x << 5)) & 0xffffffff
+    ref = [0., 0., 1.] if abs(axis[2]) < .9 else [1., 0., 0.]
+    u = np.array(_unit(np.cross(axis, ref)))
+    angle = x / 2**32 * 2 * math.pi
+    across = u * math.cos(angle) + np.cross(axis, u) * math.sin(angle)
+    report['targets'] = {'siteA': {'position': site.tolist(), 'quaternion': q},
+                         'axis': axis.tolist(), 'across': across.tolist(), 'exteriorDepthMm': depth}
+    return engine, branch
+
+
+def _episode_phases(engine, scenario, targets):
+    import numpy as np
+    from resectionlab.surgical_live_loop import _qmul
+
+    q = targets['siteA']['quaternion']
+    p, a, across = (np.asarray(row) for row in (targets['siteA']['position'], targets['axis'], targets['across']))
+    depth = targets['exteriorDepthMm']
+
+    def goal(kind, slot='right', **fields):
+        return {'kind': kind, 'slot': slot, **fields}
+
+    def pose(point, quat=q):
+        return {'position': [float(v) for v in point], 'quaternion': [float(v) for v in quat]}
+
+    def at(distance, speed, apply=False):
+        return goal('move', pose=pose(p + a * distance), speedMmPerSecond=speed, apply=apply,
+                    **({'parameters': CUT} if apply else {}))
+
+    def phase(name, group, *goals, seconds=None):
+        return {'name': name, 'group': group, 'goals': list(goals), 'seconds': seconds}
+
+    yield phase('cutter exchange', 'setup', goal('exchange', instrument='cusa'))
+    yield phase('cutter place', 'setup', goal('place', pose=pose(p - a * depth)))
+    yield phase('approach A', 'approach', at(0., 10.))
+    yield phase('activate', 'setup', goal('activate', parameters=CUT))
+    for distance in (1., .4, 1.6, .8, 2.):
+        yield phase(f'cut {distance:g} mm', 'carve', at(distance, 2., True))
+    if scenario in ('helper', 'loaded'):
+        tilt = math.radians(20.)
+        helper_axis = a * math.cos(tilt) - across * math.sin(tilt)
+        rot = np.asarray(_unit(np.cross(a, helper_axis))) * math.sin(tilt / 2)
+        hq = list(_qmul([*rot, math.cos(tilt / 2)], q))
+        hp = p + 3. * across
+        exterior = hp - depth * helper_axis
+        targets['helper'] = {'site': pose(hp, hq), 'exterior': pose(exterior, hq), 'axis': helper_axis.tolist()}
+        yield phase('helper exchange', 'setup', goal('exchange', 'left', instrument='brain_retractor'))
+        for _ in range(8):
+            here = np.asarray(engine.state['slots']['left']['position'])
+            distance = float(np.linalg.norm(exterior - here))
+            if distance <= 200.:
+                break
+            yield phase('helper exterior transit', 'setup',
+                        goal('place', 'left', pose=pose(here + (exterior - here) * 200. / distance, hq)))
+        yield phase('helper place', 'setup', goal('place', 'left', pose=pose(exterior, hq)))
+        yield phase('both approach and cut', 'carveHelper',
+                    goal('move', 'left', pose=pose(hp, hq), speedMmPerSecond=10.), at(1.2, 2., True))
+        yield phase('helper hold', 'setup', goal('hold', 'left'))
+        yield phase('apply beside helper', 'stationaryHelper', goal('apply', seconds=2., parameters=CUT))
+        yield phase('helper release', 'setup', goal('release', 'left'))
+        yield phase('helper withdrawal', 'approach', goal('withdraw', 'left', distanceMm=min(depth + 5., 250.),
+                                                          speedMmPerSecond=10.))
+    yield phase('stationary apply', 'stationary', goal('apply', seconds=3., parameters=CUT))
+    if scenario == 'wet':
+        irrigate = {**CUT, 'amplitude': 0., 'aspiration': 0.}
+        aspirate = {**CUT, 'amplitude': 0., 'irrigation': 0.}
+        yield phase('irrigate without aspiration', 'wetDeposit', goal('apply', seconds=2., parameters=irrigate))
+        yield phase('deactivate for fluid settling', 'setup', goal('deactivate'))
+        yield phase('observe liquid settling', 'wetRedistribution', seconds=2.)
+        yield phase('activate aspiration', 'setup', goal('activate', parameters=aspirate))
+        yield phase('aspirate without irrigation', 'wetAspiration', goal('apply', seconds=2., parameters=aspirate))
+    yield phase('deactivate', 'setup', goal('deactivate'))
+    yield phase('back out', 'approach', at(-3., 10.))
+    yield phase('settle', 'idle', seconds=70.)
+    yield phase('reactivate', 'setup', goal('activate', parameters=CUT))
+    yield phase('revisit A', 'approach', at(1., 5.))
+    for distance in (2.4, 1.4, 2.8):
+        yield phase(f'late cut {distance:g} mm', 'carveLate', at(distance, 2., True))
+    yield phase('late stationary apply', 'stationaryLate', goal('apply', seconds=2., parameters=CUT))
+    yield phase('late deactivate', 'setup', goal('deactivate'))
+    yield phase('late idle', 'idleLate', seconds=3.)
+
+
+class EpisodeSamples:
+    def __init__(self, monitor):
+        self.monitor = monitor
+        self.ticks = {}
+        self.settled_idle = []
+        self.last = {}
+        self.last_native = self.last_calls = 0
+
+    def start(self):
+        self.last = {name: tuple(row) for name, row in self.monitor.by_stage.items()}
+        self.last_native, self.last_calls = self.monitor.native_ns, self.monitor.calls
+
+    def tick(self, group, step_ns, settled_idle):
+        stages = self.monitor.by_stage
+        steps = {name: ((row[1] - self.last.get(name, (0, 0, 0))[1]) / 1e6,
+                        (row[2] - self.last.get(name, (0, 0, 0))[2]) / 1e6)
+                 for name, row in stages.items()}
+        wall = step_ns / 1e6 + steps.get('episodeInput', (0., 0.))[0]
+        row = (wall, steps, self.monitor.native_ns - self.last_native, self.monitor.calls - self.last_calls)
+        self.ticks.setdefault(group, []).append(row)
+        if settled_idle:
+            self.settled_idle.append(row)
+        self.start()
+
+    def summary(self):
+        def summarize(rows):
+            wall = stats(row[0] for row in rows)
+            stages = {}
+            for name in sorted(set().union(*(row[1] for row in rows))):
+                times = [row[1].get(name, (0., 0.)) for row in rows]
+                if any(incl for incl, _ in times):
+                    stages[name] = {'inclusiveMs': stats(x[0] for x in times), 'exclusiveMs': stats(x[1] for x in times)}
+            return {'ticks': len(rows), 'tickMs': wall, 'ticksPerSecond': len(rows) * 1000 / wall['sum'],
+                    'stages': dict(sorted(stages.items(), key=lambda item: -item[1]['exclusiveMs']['sum'])),
+                    'nativeShare': sum(row[2] for row in rows) / 1e6 / wall['sum'] if self.monitor.native else None,
+                    'crossingsPerTick': sum(row[3] for row in rows) / len(rows) if self.monitor.native else None}
+
+        if not self.ticks:
+            return {}
+        result = {group: summarize(rows) for group, rows in self.ticks.items()}
+        result['all'] = summarize([row for rows in self.ticks.values() for row in rows])
+        if self.settled_idle:
+            result['settledIdle'] = summarize(self.settled_idle)
+        return result
+
+
+def _episode_outcome(receipt):
+    return {key: receipt.get(key) for key in ('status', 'reason', 'completedFraction', 'elapsedSeconds')}
+
+
+def _replay_episode(start, commits):
+    from resectionlab.surgical_engine import replaying
+
+    with replaying():
+        for row in commits:
+            outcome = start.step(row['action'])
+            if outcome.get('stateId') != row['stateAfter']:
+                raise ValueError(f'replay commit {row["position"]} differs: {outcome.get("stateId")} != {row["stateAfter"]}')
+            if _episode_outcome(start.history[-1]) != row['outcome']:
+                raise ValueError(f'replay outcome differs at commit {row["position"]}')
+    return len(commits)
+
+
+def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True, export_package=None):
+    """Run the real EpisodeRunner (including bridge commit and stream publication), without pacing."""
+    from resectionlab import surgical_state_stream as stream
+    from resectionlab import surgical_fluid_hydrostatic as fluid
+    from resectionlab.surgical_live_loop import EpisodeRunner
+
+    report = {'schema': EPISODE_SCHEMA, 'scenario': scenario, 'mode': mode, 'seed': seed, 'package': str(package),
+              **_episode_identity(package)}
+    check = CommitComparison(expected['commits'] if expected else None)
+    report['commits'] = check.rows
+    try:
+        engine, identity = _prepare_episode(package, seed, report)
+        report['initialStateId'] = engine.state_id
+        report['startPosition'] = len(engine.actions)
+        if expected:
+            for key in ('scenario', 'seed', 'packageSha256', 'integratedConfigurationSha256',
+                        'effectiveDeclarations', 'initialStateId'):
+                if expected[key] != report[key]:
+                    raise ValueError(f'workload differs in {key}')
+    except UnsupportedEpisode as error:
+        return {**report, 'status': 'unsupported', 'reason': str(error)}
+    except ValueError as error:
+        return {**report, 'status': 'failed', 'reason': str(error)}
+
+    artifacts = {}
+    # An already verified embedded endpoint, enrolled as an editable branch without cold replay.
+    # EpisodeRunner uses the unchanged bridge admission and commit paths.
+    record = {'branchId': identity, 'position': len(engine.actions), 'practiceEpisodes': {identity: {}},
+              'branches': {identity: {'actions': engine.actions}}}
+    session = SimpleNamespace(cases={identity: SimpleNamespace(artifacts=artifacts)},
+                              surgical_sessions={identity: (None, engine, record, artifacts)})
+    runner = EpisodeRunner('tick-profile', real_time=False)
+    monitor = NativeCoverage(stage_codes(_stage_functions(mode)), native=mode == 'coverage')
+    samples = EpisodeSamples(monitor)
+    phases = report['phases'] = []
+    observations = report['observations'] = {'shiftLevels': [], 'maxSolverIterations': 0, 'maxResidual': None,
+                                            'maxLoadedSolverIterations': 0, 'maxLoadedResidual': None,
+                                            'maxHeldCells': 0, 'fluidBefore': fluid.ledger_v4(engine),
+                                            'redistributionTicksWithoutSources': 0}
+    current, sequence = None, None
+    active = set()
+    phase_feed = None
+    last_fluid = None
+
+    def enter_phase():
+        nonlocal current
+        revision = runner.loop.revision
+        if current is not None:
+            current.update(endRevision=revision, ticks=revision - current['startRevision'],
+                           actualSeconds=(revision - current['startRevision']) / runner.loop.rate)
+        current = next(phase_feed, None)
+        if current is None:
+            runner.stop('Frozen workload complete.')
+            return
+        current['startRevision'] = revision
+        current['sequence'] = []
+        current['outcomes'] = []
+        for goal in current['goals']:
+            seq = runner.post('setGoal', goal=goal)
+            current['sequence'].append(seq)
+            active.add(seq)
+        phases.append(current)
+        if current['group'] != sequence:
+            print(f'{scenario}: {current["group"]} at tick {revision}', file=sys.stderr, flush=True)
+
+    def observe_tick(loop):
+        nonlocal last_fluid
+        state = loop.engine.state
+        levels = observations['shiftLevels']
+        level = (state.get('brainShiftV1') or {}).get('level')
+        if not levels or levels[-1]['level'] != level:
+            levels.append({'revision': loop.revision, 'level': level})
+        solver = (state.get('tissueMechanicsV3') or {}).get('lastTick') or {}
+        observations['maxSolverIterations'] = max(observations['maxSolverIterations'], solver.get('iterations') or 0)
+        residual = solver.get('relativeResidual')
+        if residual is not None and math.isfinite(residual):
+            observations['maxResidual'] = max(residual, observations['maxResidual'] or 0.)
+        held = len(state['slots']['left'].get('grip', []))
+        if current['group'] == 'stationaryHelper':
+            observations['maxHeldCells'] = max(observations['maxHeldCells'], held)
+            if held:
+                observations['maxLoadedSolverIterations'] = max(observations['maxLoadedSolverIterations'],
+                                                                solver.get('iterations') or 0)
+                if residual is not None and math.isfinite(residual):
+                    observations['maxLoadedResidual'] = max(residual, observations['maxLoadedResidual'] or 0.)
+        if scenario == 'wet':
+            law = (state.get(fluid.FIELD) or {}).get('ledgerV4') or {}
+            counters = tuple(law.get(side, {}).get(key, 0) for side, key in
+                             (('in', 'cusaIrrigationQ'), ('out', 'cusaAspirationQ'), ('in', 'woundQ'),
+                              ('in', 'oozeQ'), ('out', 'spilledQ'), ('out', 'displacedQ')))
+            volumes = state.get('fluid', {})
+            if last_fluid is not None and last_fluid[0] == counters and last_fluid[1] != volumes:
+                if volumes and math.isclose(sum(volumes.values()), sum(last_fluid[1].values()), abs_tol=1e-6):
+                    observations['redistributionTicksWithoutSources'] += 1
+            last_fluid = counters, dict(volumes)
+
+    def emit(event):
+        nonlocal phase_feed, sequence
+        loop = runner.loop
+        kind = event['kind']
+        if kind == 'started':
+            phase_feed = _episode_phases(loop.engine, scenario, report['targets'])
+            original_step = loop.step
+            samples.start()
+
+            def step():
+                started = time.perf_counter_ns()
+                row = original_step()
+                elapsed = time.perf_counter_ns() - started
+                group = current['group']
+                shift = loop.engine.state.get('brainShiftV1') or {}
+                settled_idle = bool(shift) and group in ('idle', 'idleLate') and shift.get('level') == shift.get('settlingSteps')
+                samples.tick(group, elapsed, settled_idle)
+                observe_tick(loop)
+                sequence = group
+                requested = current['seconds']
+                if requested is not None:
+                    done = loop.revision - current['startRevision'] >= round(requested * loop.rate)
+                else:
+                    done = not active and not loop.goals
+                if done:
+                    enter_phase()
+                return row
+
+            loop.step = step
+            enter_phase()
+        elif kind == 'commit':
+            receipt = loop.engine.history[-1]
+            check.add({'position': event['position'], 'revision': event['revision'], 'stateAfter': event['stateId'],
+                       'action': receipt['action'], 'outcome': _episode_outcome(receipt)})
+        elif kind == 'goal' and event['setSeq'] in active:
+            active.remove(event['setSeq'])
+            current['outcomes'].append({key: event[key] for key in ('goal', 'slot', 'status', 'reason')})
+            if not active and not loop.goals and loop.revision > current['startRevision']:
+                enter_phase()
+
+    def emit_binary(kind, frame):
+        if kind == stream.FIELD:
+            runner.post('episodeAck', revision=stream.parse_header(frame)[3])
+
+    def snapshot_rss():
+        value = NativeCoverage._rss_bytes()
+        return value / 2**20 if value is not None else None
+
+    rss_start = snapshot_rss()
+    start = engine.fork() if replay else None
+    with monitor:
+        result = runner.run(session, {'caseHash': identity, 'expectedEpisodeId': identity,
+                                      'expectedStateId': report['initialStateId']}, emit, emit_binary)
+    loop = runner.loop
+    report.update(summary=result, timing=samples.summary(), finalStateId=result['stateId'],
+                  status='completed' if result['status'] == 'stopped' and current is None else 'failed')
+    report['memory'] = {'rssBeforeRunMb': rss_start, 'rssAfterRunMb': snapshot_rss(),
+                        'peakRssMb': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss /
+                        (1 << 20 if sys.platform == 'darwin' else 1 << 10)}
+    cover = monitor.take(ticks=result['ticks'], label='episode')
+    report['nativeCoverage'] = {**monitor.summary(), 'fallbackCounters': cover['fallbackCounters'],
+                                'wallPublicationMissCauses': (result.get('wall') or {}).get('missCauses', {}),
+                                'functions': cover['functions'] if monitor.native else None,
+                                'firstArgumentPayloadBytes': cover['payloadBytes'] if monitor.native else None}
+    observations['fluidAfter'] = fluid.ledger_v4(loop.engine)
+    if report['status'] == 'failed':
+        report['reason'] = result.get('failure', {}).get('message', result['reason'])
+        return report
+    try:
+        check.finish()
+        if expected and (expected['phases'] != phases or expected['finalStateId'] != report['finalStateId']):
+            raise ValueError('workload differs in inputs, timing boundaries or endpoint')
+        report['replayIdsChecked'] = _replay_episode(start, check.rows) if replay else None
+    except ValueError as error:
+        return {**report, 'status': 'failed', 'reason': str(error)}
+
+    if scenario in ('helper', 'loaded') and not observations['maxHeldCells']:
+        report.update(status='unsupported', reason='no helper purchase was retained')
+    elif scenario == 'loaded' and not observations['maxLoadedSolverIterations']:
+        report.update(status='unsupported', reason='no nonzero Hex8 iterations')
+    elif scenario == 'wet':
+        before, after = observations['fluidBefore'] or {}, observations['fluidAfter'] or {}
+        deposited = after.get('inMm3', {}).get('cusaIrrigationQ', 0.) - before.get('inMm3', {}).get('cusaIrrigationQ', 0.)
+        aspirated = after.get('outMm3', {}).get('cusaAspirationQ', 0.) - before.get('outMm3', {}).get('cusaAspirationQ', 0.)
+        observations.update(cusaDepositedMm3=deposited, cusaAspiratedMm3=aspirated)
+        if not (deposited > 0. and aspirated > 0. and observations['redistributionTicksWithoutSources']):
+            report.update(status='unsupported', reason='missing observed fluid deposit, aspiration or redistribution')
+    if export_package is not None:
+        from resectionlab.imaging import load_case, read_case_artifacts, save_case
+
+        export_package.parent.mkdir(parents=True, exist_ok=True)
+        original = read_case_artifacts(package)
+        toolbox = original['surgical_toolbox']
+        toolbox.update(position=len(loop.engine.actions), branches={**toolbox['branches'], identity: loop.engine.snapshot()})
+        save_case(load_case(package), export_package, artifacts=original)
+        report['actions'] = [{'index': row['position'], 'stateAfter': row['stateAfter']}
+                             for row in [*report['setup'], *check.rows]]
+        export_package.with_suffix('.json').write_text(json.dumps({'actions': report['actions']}, indent=1))
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('package', type=Path)
@@ -716,20 +1302,45 @@ def main():
     parser.add_argument('--config', type=Path)
     parser.add_argument('--quantum', type=float, default=0.025)
     parser.add_argument('--quanta', type=int, default=80)
-    parser.add_argument('--seed', type=int, default=0)
+    parser.add_argument('--seed', type=int)
     parser.add_argument('--real-time', action='store_true')
     parser.add_argument('--json-display', action='store_true')
     parser.add_argument('--no-timers', action='store_true')
     parser.add_argument('--ack-delay-ms', type=float, default=0.)
-    parser.add_argument('--compare', type=Path, help='exit 1 unless every per-quantum state id equals this report')
+    parser.add_argument('--compare', type=Path, help='fail at the first changed quantum or episode commit id')
     parser.add_argument('--native-coverage', action='store_true',
                         help='add nativeCoverage: native share by stage, crossings, payload, fallbacks, memory growth')
+    parser.add_argument('--scenario', choices=('late', 'helper', 'loaded', 'wet'),
+                        help='run an unpaced revision-3 episode on the embedded checkpoint')
+    parser.add_argument('--mode', choices=('wall', 'stages', 'coverage'), default='stages',
+                        help='episode instrumentation level; use wall for timings and coverage for native crossings')
+    parser.add_argument('--no-replay', action='store_true', help='omit the untimed episode replay on a fresh fork')
+    parser.add_argument('--export-package', type=Path, help='export the episode recording for engine_segment_bench.py')
     args = parser.parse_args()
+    if args.scenario:
+        if args.config or args.real_time or args.json_display or args.ack_delay_ms:
+            parser.error('episode scenarios use the tracked integrated configuration and an unpaced binary stream')
+        expected = json.loads(args.compare.read_text()) if args.compare else None
+        if expected is not None and expected.get('schema') != EPISODE_SCHEMA:
+            parser.error('episode --compare needs a previous episode receipt')
+        report = profile_episode(args.package, args.scenario, mode='coverage' if args.native_coverage else args.mode,
+                                 seed=1 if args.seed is None else args.seed, expected=expected,
+                                 replay=not args.no_replay, export_package=args.export_package)
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(report, indent=1, allow_nan=False))
+        timings = report.get('timing', {}).get('all', {})
+        print(json.dumps({key: report.get(key) for key in ('status', 'reason', 'initialStateId', 'finalStateId',
+                                                           'replayIdsChecked')} |
+                         {key: timings.get(key) for key in ('ticks', 'tickMs', 'ticksPerSecond', 'nativeShare',
+                                                           'crossingsPerTick')}))
+        if report['status'] == 'failed' or (args.compare and 'finalStateId' not in report):
+            sys.exit(1)
+        return
     config = json.loads(args.config.read_text()) if args.config else {}
 
     def progress(done, total):
         print(f'quanta {done}/{total}', file=sys.stderr, flush=True)
-    report = profile(args.package, config, quantum=args.quantum, quanta=args.quanta, seed=args.seed,
+    report = profile(args.package, config, quantum=args.quantum, quanta=args.quanta, seed=args.seed or 0,
                      real_time=args.real_time, stream=not args.json_display, timers=not args.no_timers,
                      ack_delay_ms=args.ack_delay_ms, progress=progress, native_coverage=args.native_coverage)
     args.out.parent.mkdir(parents=True, exist_ok=True)

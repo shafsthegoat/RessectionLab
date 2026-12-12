@@ -6,6 +6,8 @@ stage timers change no state id.
 import sys
 from pathlib import Path
 
+import pytest
+
 from test_surgical_view_delta import ACTIONS, realism_package  # noqa: F401
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
@@ -68,6 +70,53 @@ def test_native_coverage_charges_compiled_calls_to_the_innermost_stage_and_its_p
     # Closed: the tool slot is free again and later calls are not observed.
     math.sqrt(3.)
     assert coverage.take()['crossings'] == 0
+
+
+def test_stage_registry_rejects_shared_wrapper_code_and_keeps_the_original_clone():
+    from functools import wraps
+    from resectionlab.surgical_engine import SurgicalEngine
+
+    def wrapped(function):
+        def timed(*args, **kwargs):
+            return function(*args, **kwargs)
+        return timed
+
+    originals = [lambda n=n: n for n in range(6)]
+    wrappers = [(str(n), wrapped(function)) for n, function in enumerate(originals)]
+    clone = SurgicalEngine._transition_clone
+    with pytest.warns(UserWarning, match='Omitting ambiguous profiling stages'):
+        assert live_tick_profile.stage_codes([*wrappers, ('clone', wraps(clone)(wrapped(clone)))]) == {
+            clone.__code__: 'clone'}
+
+
+def test_native_coverage_counts_mixed_call_sites_and_excludes_python_callbacks():
+    import math
+
+    with live_tick_profile.NativeCoverage({}, prefix='math') as coverage:
+        for fn in (lambda n: n, math.sqrt, math.sqrt):
+            fn(2.)
+    assert coverage.take()['crossings'] == 2
+
+    elapsed = 0
+
+    def key(value):
+        nonlocal elapsed
+        elapsed += 30_000_000
+        return value
+
+    with live_tick_profile.NativeCoverage({}, prefix='builtins') as coverage:
+        coverage.clock = lambda: elapsed
+        sorted([2, 1], key=key)
+    assert elapsed == 60_000_000
+    assert coverage.take()['functions']['builtins.sorted']['ms'] == 0.
+
+
+def test_episode_compare_raises_at_the_first_changed_boundary():
+    row = {'position': 14, 'revision': 40, 'stateAfter': 'before', 'action': 'advance', 'outcome': {}}
+    checker = live_tick_profile.CommitComparison([row, {**row, 'position': 15}])
+    checker.add(row)
+    with pytest.raises(ValueError, match='commit 2 differs in stateAfter: after != before'):
+        checker.add({**row, 'position': 15, 'stateAfter': 'after'})
 
 
 def test_native_coverage_changes_no_state_id_and_reports_layers_fallbacks_and_memory(realism_package, tmp_path):
