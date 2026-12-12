@@ -43,7 +43,7 @@
       "package": {
         "path": "testcases/outputs/patient-to-surgery-20261212/b5/corridor-2/start-final/cusa-standoff.ressectionlab",
         "sceneId": "sha256:35a7a67b3d487b94c7079c8fadcacd7af830d607ecfd4a6bdf9492287f242c2a",
-        "stateId": "sha256:0a082b72654f8572405c714b0444841a6538134d7754bff668bf3318a162206",
+        "stateId": "sha256:0a082b72f654f8572405c714b0444841a6538134d7754bff668bf3318a162206",
         "position": 12
       },
       "nominalVesselClearanceMm": 0.07

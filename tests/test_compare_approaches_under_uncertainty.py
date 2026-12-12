@@ -211,6 +211,7 @@ def test_v2_manifest_is_frozen_with_both_arm_packages():
         pkg = m['arms'][arm]['package']
         assert isinstance(pkg, dict)
         assert {'path', 'sceneId', 'stateId', 'position'} <= set(pkg)
+        assert len(pkg['sceneId']) == 71 and len(pkg['stateId']) == 71
 
 
 def test_straight_tool_reach_respects_dural_window_columns():
