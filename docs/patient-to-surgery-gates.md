@@ -26,7 +26,7 @@ the December 12 numbers of the closed branch are context, not current measuremen
 | Frozen visual iteration | under 30 s | NOT MEASURED | |
 | Continuous free session | at least 10 min on both anatomies, both sizes | NOT RUN. The 180 s scripted sessions ended without an error but failed the harness's coverage check: late activations refused, several deactivations and (at 1050 × 720) three right-hand gestures without physical travel | same |
 | Boundary agreement (drawn, contact, fluid) | p99 at most 0.05 mm in a domain declared beforehand | NOT MEASURED | |
-| Acquired-lesion case, unused before | import to exposed field, free surgery, save, reopen, continue | EDEN2020 PTNT_9458: intake, QC, host study and bound scene built and opened hidden in the app (`e3823b8c`); no exposed field yet | local `testcases/outputs/patient-to-surgery-20261212/b2/` |
+| Acquired-lesion case, unused before | import to exposed field, free surgery, save, reopen, continue | EDEN2020 PTNT_9458: import, QC, host study, bound scene and two prepared exposures saved and reopened (`9c98e839`). FAIL so far on surgery: no tissue cut on either corridor | local `b2/`, `b3/`; drive `qc/patient-to-surgery-20261212/b3/` |
 | Second anatomy | same sequence | NOT STARTED | |
 | Two-approach comparison with uncertainty | separately saved starts, matched laws | NOT STARTED | |
 | Visual review by the lead and an independent reviewer | each milestone, both sizes, three views, motion | Baseline done by both (below). One fixed operative camera only; no overview or oblique view exists in the baseline | drive `qc/surgical-sandbox-20261210/captures-20261212/desk7-episode-session/` |
@@ -157,11 +157,23 @@ lead thread.
   (`material-field-store`). Late carve p50 54.0 → 40.6 ms, p95 117.5 → 99.7 ms (21.3 ticks/s); 9.05 → 2.59 MB of
   array output per carve tick; all id sets, 800,431 ordered snapshot bytes and 36 cache files equal. Next:
   publication (163 of the 179 slowest ticks) and a 1.9 s first-use pial table.
-- **Prepared exposure, state (December 12, 07:20):** `71e58b7d` (engine initialiser, validator, accounting, tests)
-  and `40ae76eb` (desktop label) are committed but unreviewed: the Hydrogen implementer reached its Antigravity
-  quota before reporting (reset about 09:35). Its uncommitted work on the prepared start route is taken over by a
-  Sol 6.2 High implementer, which reviews the commits first. Hydrogen is unavailable until the reset; both
-  implementer slots are on Codex meanwhile.
+- **Prepared exposure built (`71e58b7d`, `40ae76eb`, reviewed and corrected in `713f28da`, `9c98e839`).** The
+  Hydrogen implementer stopped on its Antigravity quota; a Sol 6.2 High implementer reviewed its commits, fixed a
+  burr-port dependency, the kerf message and a vessel reclassification, and tightened the validator. Oracle on
+  CTRL_1686: the prepared position zero has the recorded opening's attachment declarations and all 879 cut
+  edges, fold angles within 5e-9 rad, stays within 1.5e-7 mm, parked bone within 0.038 mm; 715 assumed kerf cells
+  are reported as preparation, with simulated removal starting at zero. Legacy check: 12 recorded ids equal;
+  181 + 13 focused tests passed (implementer's report).
+- **PTNT_9458 prepared starts (implemented, not yet usable for surgery).** Two saved CUSA stand-offs under
+  `testcases/outputs/patient-to-surgery-20261212/b3/prepared-corridor-{1-folds,2}/start-guarded/`, same
+  configuration digest, 12 recorded ids replaying equal, warm bridge open 5.2 and 4.5 s, save → reopen → next
+  action equal. Nothing has been cut: corridor 1 stops 8 mm above the pia and its one apply was in the air;
+  corridor 2 meets assumed dura inside the opening (`OPERATIVE_DEEP_INSTRUMENT_ON_CRANIAL_LAYER`). Lead's reading
+  of the stills (drive `qc/patient-to-surgery-20261212/b3/corridor-1-final/overview-1440x900.png`,
+  `operative-1440x900.png`, `corridor-2-final/operative-1050x720.png`): corridor 1 shows the reflected scalp, bone
+  rim, an open dural window with a folded flap and a band of exposed cortex, with the label "Prepared exposure ·
+  assumed before rehearsal · 0 opening actions", footprint and UNKNOWN layers; the overview is filled by a dense
+  unreviewed TOF vessel estimate; corridor 2's operative camera looks along the wound edge and shows no cortex.
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
 - **Running:** see the lead thread for task ids. Heavy jobs go one at a time through `scripts/dev_job.py`.
 - **Next:** workstream A freezes complete-tick workloads on the episode path and removes measured exact costs;
