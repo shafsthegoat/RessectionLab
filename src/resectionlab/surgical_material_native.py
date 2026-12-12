@@ -40,6 +40,9 @@ fingerprints upper-case module globals as constants.
 """
 from __future__ import annotations
 
+from bisect import bisect_left
+from collections.abc import MutableMapping, Sequence
+from copy import deepcopy
 import hashlib
 from importlib import import_module
 from importlib.util import find_spec
@@ -53,6 +56,7 @@ import numpy as np
 from . import reference_paths
 
 REFERENCE = 'material-polytope-builder'
+FIELD_REFERENCE = 'material-field-store'
 MODULE = 'resectionlab._material_cpp'
 _MAX_MIRRORS = 4
 
@@ -257,16 +261,399 @@ def _qualify_split_rows(native):
     return None
 
 
-def module():
-    """The qualified compiled builder, or None (reference selected, not built, or not qualified)."""
+def _qualified_module():
     global _selection
-    if reference_paths.use_reference(REFERENCE):
-        return None
     if _selection is None:
         with _lock:
             if _selection is None:
                 _selection = _load()
     return _selection[0]
+
+
+def module():
+    """The qualified compiled builder, or None (reference selected, not built, or not qualified)."""
+    return None if reference_paths.use_reference(REFERENCE) else _qualified_module()
+
+
+MASK_ROW = 1
+EMPTY_ROW = 2
+FRONT_ROW = 4
+_ROW_KINDS = (MASK_ROW, EMPTY_ROW, FRONT_ROW)
+_ORDER_COLUMNS = ('', 'maskOrder', '', '', 'frontOrder')
+
+
+class _NumpyFieldStore:
+    """The material columns used when the extension is unavailable."""
+
+    def __init__(self, n, limit):
+        if n not in (2, 4, 8) or limit < 1:
+            raise ValueError('invalid material store frame')
+        self.n, self.limit = n, limit
+        self.count = n ** 3
+        self.words = (self.count + 31) // 32
+        self.serial = 0
+        self._index = {}
+        self._sizes = dict.fromkeys(_ROW_KINDS, 0)
+        self._columns = {
+            'cells': np.empty(0, np.int64), 'flags': np.empty(0, np.uint8),
+            'mask': np.empty((0, self.words), '<u4'), 'uncut': np.empty((0, self.count), np.int8),
+            'revision': np.empty(0, np.uint64), 'maskOrder': np.empty(0, np.uint64),
+            'frontOrder': np.empty(0, np.uint64),
+        }
+
+    def fork(self):
+        other = type(self)(self.n, self.limit)
+        other.serial = self.serial
+        other._index = self._index.copy()
+        other._sizes = self._sizes.copy()
+        length = len(self._index)
+        other._columns = {name: value[:length].copy() for name, value in self._columns.items()}
+        return other
+
+    def column(self, name):
+        used = self._columns[name][:len(self._index)]
+        # A readonly memoryview of a writable ndarray exposes its writable exporter.
+        # Pin immutable storage for external NumPy readers on this fallback.
+        return np.frombuffer(used.tobytes(), used.dtype).reshape(used.shape)
+
+    def size(self, kind):
+        return self._sizes[kind]
+
+    def has(self, kind, cell):
+        self.size(kind)
+        row = self._index.get(cell)
+        return row is not None and bool(self._columns['flags'][row] & kind)
+
+    def keys(self, kind):
+        self.size(kind)
+        columns = self._columns
+        rows = np.flatnonzero(columns['flags'][:len(self._index)] & kind)
+        ids = columns['cells'][rows]
+        if kind == EMPTY_ROW:
+            return np.sort(ids).tolist()
+        return ids[np.argsort(columns[_ORDER_COLUMNS[kind]][rows])].tolist()
+
+    def row(self, kind, cell):
+        if not self.has(kind, cell) or kind == EMPTY_ROW:
+            raise KeyError(str(cell))
+        slot = self._index[cell]
+        values = self._columns['mask'][slot] if kind == MASK_ROW else self._columns['uncut'][slot].view('<u4')
+        return values.tolist()
+
+    def record(self, kind):
+        return {str(cell): self.row(kind, cell) for cell in self.keys(kind)}
+
+    def _writable_slot(self, cell):
+        row = self._index.get(cell)
+        if row is None:
+            columns = self._columns
+            row = len(self._index)
+            if row == len(columns['cells']):
+                capacity = max(1, row * 2)
+                grown = {}
+                for name, value in columns.items():
+                    grown[name] = np.empty((capacity, *value.shape[1:]), value.dtype)
+                    grown[name][:row] = value[:row]
+                self._columns = columns = grown
+            columns['cells'][row] = cell
+            columns['flags'][row] = 0
+            columns['mask'][row] = 0
+            columns['uncut'][row] = 127
+            columns['maskOrder'][row] = columns['frontOrder'][row] = 0
+            self._index[cell] = row
+        self.serial += 1
+        self._columns['revision'][row] = self.serial
+        return row
+
+    def put(self, kind, cell, values):
+        self.size(kind)
+        width = self.words if kind == MASK_ROW else self.count // 4 if kind == FRONT_ROW else 0
+        if (not 0 <= cell < self.limit or values.dtype != np.dtype('<u4')
+                or values.shape != (width,) or not values.flags.c_contiguous or not values.flags.aligned):
+            raise ValueError('invalid material row')
+        if kind == MASK_ROW and self.count < 32 and values[0] >= 1 << self.count:
+            raise ValueError('material mask has padding bits')
+        row = self._writable_slot(cell)
+        columns = self._columns
+        if not columns['flags'][row] & kind:
+            self._sizes[kind] += 1
+            if kind != EMPTY_ROW:
+                columns[_ORDER_COLUMNS[kind]][row] = self.serial
+        columns['flags'][row] |= kind
+        if kind == MASK_ROW:
+            columns['mask'][row] = values
+        elif kind == FRONT_ROW:
+            columns['uncut'][row] = values.view(np.int8)
+
+    def drop(self, kind, cell):
+        if not self.has(kind, cell):
+            return
+        row = self._writable_slot(cell)
+        self._columns['flags'][row] &= np.uint8(255 ^ kind)
+        self._sizes[kind] -= 1
+        if kind == MASK_ROW:
+            self._columns['mask'][row] = 0
+        if kind == FRONT_ROW:
+            self._columns['uncut'][row] = 127
+
+    def gather(self, sources, masks, uncut):
+        if sources.dtype != np.dtype(np.int64) or sources.ndim != 1 or not sources.flags.c_contiguous:
+            raise ValueError('invalid material sources')
+        shape = (len(sources), self.count)
+        bits = np.ones(shape, bool) if masks else None
+        edited = np.zeros(len(sources), bool) if masks else None
+        distances = np.full(shape, 127, np.int8) if uncut else None
+        columns = self._columns
+        for i, source in enumerate(sources.tolist()):
+            row = self._index.get(source)
+            if row is None:
+                continue
+            flags = columns['flags'][row]
+            if masks and flags & MASK_ROW:
+                edited[i] = True
+                bits[i] = np.unpackbits(columns['mask'][row].view(np.uint8), bitorder='little')[:self.count]
+            if uncut and flags & FRONT_ROW:
+                distances[i] = columns['uncut'][row]
+        return bits, edited, distances
+
+
+def _new_field_store(n, limit):
+    native = _qualified_module() if np.little_endian else None
+    store_type = getattr(native, 'FieldStore', _NumpyFieldStore)
+    return store_type(n, limit)
+
+
+def _fork_store(store, memo):
+    identity = id(store)
+    if identity not in memo:
+        memo[identity] = store.fork()
+    return memo[identity]
+
+
+def _checked_cell(key, limit, *, string):
+    if string and type(key) is str:
+        try:
+            result = int(key)
+        except ValueError:
+            raise KeyError(key) from None
+        if str(result) == key and 0 <= result < limit:
+            return result
+    if not string and type(key) is int and 0 <= key < limit:
+        return key
+    raise KeyError(key)
+
+
+class _PackedWords(tuple):
+    """Immutable row export, with the comparison semantics of the recorded word list."""
+
+    def __eq__(self, other):
+        if type(other) is list:
+            other = tuple(other)
+        return tuple.__eq__(self, other)
+
+    def __ne__(self, other):
+        result = self.__eq__(other)
+        return NotImplemented if result is NotImplemented else not result
+
+
+class _FieldRows(MutableMapping):
+    def __init__(self, store, kind):
+        self.store, self.kind = store, kind
+        self._order = None
+        self._exports = {}
+
+    def __getitem__(self, key):
+        cell = _checked_cell(key, self.store.limit, string=True)
+        if key not in self._exports:
+            self._exports[key] = _PackedWords(self.store.row(self.kind, cell))
+        return self._exports[key]
+
+    def __contains__(self, key):
+        try:
+            cell = _checked_cell(key, self.store.limit, string=True)
+        except KeyError:
+            return False
+        return key in self._exports or self.store.has(self.kind, cell)
+
+    def __iter__(self):
+        if self._order is None:
+            self._order = tuple(map(str, self.store.keys(self.kind)))
+        return iter(self._order)
+
+    def __len__(self):
+        return self.store.size(self.kind)
+
+    def _checked_words(self, words):
+        count = self.store.n ** 3
+        width = (count + 31) // 32 if self.kind == MASK_ROW else count // 4
+        if (type(words) not in (list, tuple, _PackedWords) or len(words) != width
+                or any(type(word) is not int or not 0 <= word <= 0xffffffff for word in words)
+                or (self.kind == MASK_ROW and count < 32 and words[0] >= 1 << count)):
+            raise ValueError('invalid material row words')
+        return np.asarray(words, dtype='<u4')
+
+    def __setitem__(self, key, words):
+        cell = _checked_cell(key, self.store.limit, string=True)
+        row = self._checked_words(words)
+        if self._order is not None and key not in self:
+            self._order = None
+        self.store.put(self.kind, cell, row)
+        self._exports.pop(key, None)
+
+    def __delitem__(self, key):
+        cell = _checked_cell(key, self.store.limit, string=True)
+        if key not in self:
+            raise KeyError(key)
+        self.store.drop(self.kind, cell)
+        self._exports.pop(key, None)
+        self._order = None
+
+    def replace(self, other):
+        if other is self:
+            return
+        rows = [(_checked_cell(key, self.store.limit, string=True), self._checked_words(words))
+                for key, words in other.items()]
+        for cell in self.store.keys(self.kind):
+            self.store.drop(self.kind, cell)
+        for cell, words in rows:
+            self.store.put(self.kind, cell, words)
+        self._exports.clear()
+        self._order = None
+
+    def copy(self):
+        return self.store.record(self.kind)
+
+    def __deepcopy__(self, memo):
+        result = type(self)(_fork_store(self.store, memo), self.kind)
+        result._order = self._order
+        result._exports = self._exports.copy()
+        memo[id(self)] = result
+        return result
+
+
+_no_words = np.empty(0, '<u4')
+_no_words.flags.writeable = False
+
+
+class _Emptied(Sequence):
+    def __init__(self, store):
+        self.store = store
+        self._ids = None
+
+    def __len__(self):
+        return self.store.size(EMPTY_ROW)
+
+    def __getitem__(self, index):
+        if self._ids is None:
+            self._ids = tuple(self.store.keys(EMPTY_ROW))
+        return self._ids[index]
+
+    def __contains__(self, cell):
+        return type(cell) is int and 0 <= cell < self.store.limit and self.store.has(EMPTY_ROW, cell)
+
+    def __eq__(self, other):
+        if type(other) in (list, tuple, _Emptied):
+            return tuple(self) == tuple(other)
+        return NotImplemented
+
+    def add(self, cell):
+        cell = _checked_cell(cell, self.store.limit, string=False)
+        if cell in self:
+            raise ValueError('duplicate emptied material source')
+        self.store.put(EMPTY_ROW, cell, _no_words)
+        self._ids = None
+
+    def insert(self, index, cell):
+        if index != bisect_left(self, cell):
+            raise ValueError('emptied material sources must be sorted')
+        self.add(cell)
+
+    def append(self, cell):
+        self.insert(len(self), cell)
+
+    def replace(self, cells):
+        if cells is self:
+            return
+        cells = [_checked_cell(cell, self.store.limit, string=False) for cell in cells]
+        if any(a >= b for a, b in zip(cells, cells[1:])):
+            raise ValueError('emptied material sources must be sorted and unique')
+        for cell in self.store.keys(EMPTY_ROW):
+            self.store.drop(EMPTY_ROW, cell)
+        for cell in cells:
+            self.store.put(EMPTY_ROW, cell, _no_words)
+        self._ids = None
+
+    def __deepcopy__(self, memo):
+        result = type(self)(_fork_store(self.store, memo))
+        result._ids = self._ids
+        memo[id(self)] = result
+        return result
+
+
+class MaterialField(MutableMapping):
+    """The removal field's ordered JSON shape backed by the one typed row store."""
+
+    def __init__(self, data, limit):
+        self.store = _new_field_store(data['declaration']['subSamplesPerAxis'], limit)
+        self._data = {}
+        for key, value in data.items():
+            self[key] = value
+
+    def __getitem__(self, key):
+        return self._data[key]
+
+    def __contains__(self, key):
+        return key in self._data
+
+    def get(self, key, default=None):
+        return self._data.get(key, default)
+
+    def __iter__(self):
+        return iter(self._data)
+
+    def __len__(self):
+        return len(self._data)
+
+    def __setitem__(self, key, value):
+        if key in ('cells', 'uncutDistance', 'emptied'):
+            rows = self._data.get(key)
+            if rows is None:
+                if key == 'emptied':
+                    rows = _Emptied(self.store)
+                else:
+                    rows = _FieldRows(self.store, MASK_ROW if key == 'cells' else FRONT_ROW)
+            rows.replace(value)
+            value = rows
+        self._data[key] = value
+
+    def __delitem__(self, key):
+        value = self._data[key]
+        if type(value) is _FieldRows:
+            value.replace({})
+        elif type(value) is _Emptied:
+            value.replace(())
+        del self._data[key]
+
+    def setdefault(self, key, value=None):
+        if key not in self._data:
+            self[key] = value
+        return self._data[key]
+
+    def __deepcopy__(self, memo):
+        result = type(self).__new__(type(self))
+        memo[id(self)] = result
+        result.store = _fork_store(self.store, memo)
+        result._data = deepcopy(self._data, memo)
+        return result
+
+    def json_view(self):
+        """Ordered builtin containers for synchronous encoding."""
+        return {key: value.copy() if type(value) is _FieldRows else list(value) if type(value) is _Emptied else value
+                for key, value in self._data.items()}
+
+    def column(self, name):
+        """Pinned read-only typed rows in slot order."""
+        return np.asarray(self.store.column(name))
 
 
 def status():

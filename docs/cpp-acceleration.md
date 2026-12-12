@@ -1383,3 +1383,20 @@ pybind method calls are not profiled separately, so the time was attributed to t
 The not-met parts: the stationary cutter tick is 28.5 ms against a 15 ms target, and the carving tick still grows
 with the cavity (64 to about 96 ms over 1.3 mm of deepening); about half of what remains there is the fluid
 container's rebuild of its locations, then brain shift, outside this module.
+
+### Owned material field columns (December 12)
+
+`FieldStore` holds sparse source slots with int64 cells, presence flags, uint32 masks,
+int8 uncut distances and uint64 source revisions and order stamps. The mask and front
+maps keep independent insertion orders. Emptied ids are sorted. Missing rows read as
+full masks and +127 front. Empty maps and an absent front map retain their distinct
+JSON representations.
+
+The native buffer exporter pins the allocation and refuses writable views. Forks share
+the allocation until the first write. The NumPy fallback uses the same columns and
+provides immutable buffers for external readers. A single copy memo preserves aliases
+between an owned field and its views. Build and test the columns with
+`.venv/bin/python -m resectionlab.build_material_native` and
+`.venv/bin/python -m pytest tests/test_surgical_material_field_store.py -q`.
+The randomized comparison rebuilds both backends after each operation at all three
+sample counts and checks held views, fork isolation, rollback and ordered export.
