@@ -382,6 +382,7 @@ const handle = ipcMain.handle.bind(ipcMain);
 const savePath = path.join(output, 'saved-episode.ressectionlab');
 ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
   const request = args[1], started = wall();
+  const opensWorkspace = channel === 'research:openWorkspace' || channel === 'research:openCase';
   const input = channel === 'research:liveInput' && request?.seq !== undefined
     ? {started, loopId: request.loopId, seq: request.seq, intent: request.intent ?? null, release: !!request.release}
     : null;
@@ -393,11 +394,11 @@ ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
     if (channel === 'research:surgicalRehearsal')
       report.ipc.push({command: request?.command, started, received: wall(), error: String(error)});
     if (saveReopen && channel === 'research:saveCase') report.savedEpisode = {error: String(error)};
-    if (saveReopen && channel === 'research:openCase') report.loadedEpisode = {error: String(error)};
+    if (saveReopen && opensWorkspace) report.loadedEpisode = {error: String(error)};
     throw error;
   }
   if (saveReopen && channel === 'research:saveCase') report.savedEpisode = {started, completed: wall(), result};
-  if (saveReopen && channel === 'research:openCase') report.loadedEpisode = {started, completed: wall(), caseHash: result?.caseHash};
+  if (saveReopen && opensWorkspace) report.loadedEpisode = {started, completed: wall(), caseHash: result?.caseHash};
   if (input) Object.assign(input, {received: wall(), result});
   if (channel === 'research:operativeSourceSurfaces')
     report.sourceSurfaces = {status: result?.status, code: result?.code ?? null, reason: result?.reason ?? null,
@@ -1799,7 +1800,7 @@ app.on('browser-window-created', (_, win) => {
             fs.writeFileSync(path.join(output, file), native.resize({width, height, quality: 'best'}).toPNG());
             report.stills.push({name, file, stateId: (await accepted()).stateId, camera: (await snapshot()).camera});
           };
-          await press('External anatomy view');
+          await press(await js(`!!(${byName('External scalp overview')})`) ? 'External scalp overview' : 'External anatomy view');
           await captureView('overview');
           await press('Surgeon / Microscope');
           const details = byName('Microscope settings and inspection');
@@ -1827,6 +1828,8 @@ app.on('browser-window-created', (_, win) => {
               if (report.savedEpisode?.error) throw Error(report.savedEpisode.error);
               return report.savedEpisode?.result?.saved;
             }, 'practice workspace saved', 60000);
+            await until("document.body.innerText.includes('Workspace saved locally')", 10000);
+            await paint();
             const openedAt = wall();
             menu('Open Case…');
             await wait(() => {
@@ -1834,6 +1837,14 @@ app.on('browser-window-created', (_, win) => {
               return report.loadedEpisode?.caseHash;
             }, 'saved practice workspace loaded', 60000);
             await press('Rehearse');
+            await until(`document.querySelector('.surgical-panel')?.dataset.stateId===${q(before.display.stateId)}
+              || !!(${byName(resumeLabel)})`, 60000);
+            outcome.reopenMode = 'verified workspace';
+            if (await js(`!!(${byName(resumeLabel)})`)) {
+              await choose('Practice stepping law', stepping);
+              await press(resumeLabel);
+              outcome.reopenMode = 'saved checkpoint resume';
+            }
             await ready(before.display.stateId, 60000);
             await paint();
             outcome.reopenMs = wall() - openedAt;

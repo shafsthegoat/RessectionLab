@@ -314,7 +314,8 @@ In Rehearse, **Surgeon / Microscope** and **Frame operative opening** use the pr
 the exterior normal for focus and angle. The default angle looks down the corridor from the open side of the flap.
 The hidden `verify-live-practice.cjs --episode` verifier can start at an uncut stand-off. It approaches the
 declared work site before the first cutting gesture. Use `--stills` for the three settled views and
-`--save-reopen` to check workspace save, reopen and one further live withdrawal gesture.
+`--save-reopen` to check workspace save, reopen and one further live withdrawal gesture. A warm-cache miss
+uses the app's saved checkpoint resume control and records that admission separately.
 
 Simulated opening results:
 
