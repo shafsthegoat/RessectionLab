@@ -2931,10 +2931,61 @@ Both matched the warm continuation's next-action ID.
 
 The first fused runs exposed a copy regression in idle and in approach. The
 native graph copier rejected the new field type and sent the surrounding state
-through the Python copy. Fork and rollback now put the typed field's fork in
+through the Python copy. Across two repetitions per arm, late-carve p50
+fell from 54.1 to 45.7 ms and the complete late episode's p50 rose from
+9.4 to 12.5 ms. Fork and rollback now put the typed field's fork in
 the existing copy memo before the native call. An alias check exercises both
 paths and confirms that the owned field and its aliases share one fork.
 Select `material-copy-memo` to reproduce the earlier traversal.
+
+The frozen late and wet episodes exercise contact and removal planning in the
+existing cavity. The owned-store receipts count zero material-row writes and
+zero fork column copies during both workloads. The
+[archived deep carve](native-core-plan.md#historical-comparisons-when-the-original-fixtures-are-available)
+exercises the writers. Both representations matched all 54 archived IDs and
+removed 125 sub-samples during 24 deepening commands. Across the 240 ticks in
+those commands the native store copied 9,660 bytes of fork columns, wrote
+12,600 row bytes and allocated 29,958,812 bytes of gather output. The native
+polytope builder recorded zero mirror decodes.
+
+In instrumented late-carve ticks after the memo change, median gather time was
+51.1 → 34.0 ms. The largest remaining exclusive stages averaged 10.3 ms in
+grouped transport, 8.4 ms in the surrounding gather, 8.2 ms in narrow-substep
+processing, 7.2 ms in field publication and 5.9 ms in Hex8 build. The
+selected Python arrays accounted for 9.05 → 2.59 MB of output per tick.
+Publication was the largest exclusive stage in 163 of the 179 ticks in the
+episode's upper five percent. These measurements use the coverage mode's
+instrumentation overhead.
+
+| Coverage workload | Project-extension share, before → after | Crossings per tick | First-argument bytes per tick | Selected Python array bytes per tick |
+| --- | ---: | ---: | ---: | ---: |
+| Late carve | 3.41% → 3.94% | 131.1 → 152.1 | 1,932 → 16,187 | 9,054,005 → 2,593,371 |
+| Whole late | 5.80% → 5.94% | 142.7 → 174.2 | 177 → 888 | 454,296 → 155,340 |
+| Whole wet | 6.07% → 6.22% | 155.6 → 190.2 | 236 → 968 | 469,041 → 162,777 |
+
+The owned-store coverage runs allocated 21,124,545 bytes of typed gather
+output in the late episode and 23,226,645 bytes in the wet episode. They
+recorded zero fallbacks for the store, transport and native graph copy.
+The original transport was selected explicitly on the reference arms.
+Both optimized recordings replayed every commit with the same ID
+(77 late and 86 wet).
+
+With all three A1 reference switches enabled together, both representations
+also matched the 77 late commits, 86 wet commits, 160 live quantum IDs, 85
+CTRL_1277 archive positions and six CTRL_1686 witness positions.
+
+Two interleaved wall repetitions per arm used identical source and binary
+fingerprints. These are the medians of the two runs in each arm.
+
+| Workload | Complete tick p50 / p95 / max, ms | Ticks/s | Start / end / peak RSS, MiB |
+| --- | ---: | ---: | ---: |
+| Late carve, 79 ticks | 53.99 / 117.54 / 119.17 → 40.62 / 99.67 / 100.18 | 16.58 → 21.26 | 1086.9 / 867.9 / 1244.1 → 1087.3 / 884.5 / 1165.9 |
+| Whole late, 3,568 ticks | 9.39 / 62.30 / 2010.96 → 9.62 / 57.50 / 2014.90 | 56.53 → 59.47 | 1086.9 / 867.9 / 1244.1 → 1087.3 / 884.5 / 1165.9 |
+| Whole wet, 3,814 ticks | 10.24 / 58.52 / 2027.56 → 10.45 / 58.59 / 2012.51 | 52.97 → 54.16 | 1079.3 / 963.7 / 1226.0 → 1086.1 / 955.0 / 1313.7 |
+
+The late-carve median still exceeds the 25 ms budget. The two-second
+tail starts in first-use pial table population. Periodic field publication
+dominates the remaining slow ticks, so publication is the next part of unit 5.
 
 #### Live tick stage profile and the live transaction (December 10)
 

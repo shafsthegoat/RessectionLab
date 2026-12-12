@@ -1416,7 +1416,7 @@ and reconciliation. The Python builder reads the same owned rows when selected.
 
 The sample gather reads packed masks and front distances together. Native writes
 accept the ordered mask and signed-distance spans that the existing carve and
-fragment-tagging rules produce. Allocation, clipping, ledger order and physical
+fragment aspiration rules produce. Allocation, clipping, ledger order and physical
 arithmetic stay in the original law. The grouped transport evaluates one owner
 lookup and one corner row per source cell for stock unsplit transport. NumPy
 retains the original affine batch and contraction order. Split, custom, incomplete
