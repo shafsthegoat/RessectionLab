@@ -1837,13 +1837,20 @@ app.on('browser-window-created', (_, win) => {
               return report.loadedEpisode?.caseHash;
             }, 'saved practice workspace loaded', 60000);
             await press('Rehearse');
-            await until(`document.querySelector('.surgical-panel')?.dataset.stateId===${q(before.display.stateId)}
-              || !!(${byName(resumeLabel)})`, 60000);
-            outcome.reopenMode = 'verified workspace';
-            if (await js(`!!(${byName(resumeLabel)})`)) {
+            let inspection;
+            await wait(() => {
+              inspection = report.ipc.find(row => row.command === 'inspect' && row.started >= report.loadedEpisode.completed);
+              return inspection;
+            }, 'saved practice workspace inspected', 60000);
+            if (inspection.error?.includes('CACHE_MISS')) {
+              outcome.reopenMode = 'saved checkpoint resume';
+              await until(`!!(${byName(resumeLabel)})`, 10000);
               await choose('Practice stepping law', stepping);
               await press(resumeLabel);
-              outcome.reopenMode = 'saved checkpoint resume';
+            } else {
+              if (inspection.error) throw Error(inspection.error);
+              assert.equal(inspection.stateId, before.display.stateId, 'Verified workspace opened at its saved endpoint');
+              outcome.reopenMode = 'verified workspace';
             }
             await ready(before.display.stateId, 60000);
             await paint();
@@ -1885,7 +1892,10 @@ app.on('browser-window-created', (_, win) => {
             }
             await wait(async () => {
               const end = await snapshot();
-              if (!end.stateId || end.stateId === before.display.stateId || end.stateId !== end.panelStateId || end.deferredPending === '1') return false;
+              if (!end.stateId || end.stateId.startsWith('episode:') || end.stateId === before.display.stateId
+                || end.stateId !== end.panelStateId || end.deferredPending === '1') return false;
+              const tip = end.tools.right?.position;
+              if (!tip || Math.hypot(...tip.map((value, index) => value - original[index])) <= .1) return false;
               outcome.continued = end;
               return true;
             }, 'continued endpoint drawn', 50000);
