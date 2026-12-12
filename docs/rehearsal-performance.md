@@ -3033,8 +3033,10 @@ band paths averaged 54.9, 42.0 and 39.8 ms per late-carve pial sample. Whole-lat
 38.8 ms. The final row overlay replaces the full sparse merge with writes into a stable vertex-to-band index. With
 the prior grouped transport selected, publication p95 was 4.3 ms and the complete late-carve p95 was 47.5 ms.
 The delayed-reader frame checks compare decoded wall rows, pial positions and cut transport against a fresh complete
-view, including the forced terminal field. A separate overlay check preserves the row of an appended vertex and the
-rest-position bits when the patch returns a vertex to rest.
+view, including the forced terminal field. Each of eight generated stream configurations checked all 16 accepted
+operations and decoded 12 FIELD frames. A separate overlay check preserves the row of an appended vertex and the
+rest-position bits when the patch returns a vertex to rest. Saved-state resume and verified practice both returned
+JSON with the expected state id and material field in the native and NumPy-backed bridge checks.
 
 For unsplit CUSA transport on the stock half-cell lattice, the grouped gather now reuses exact Hex8 weights indexed
 by local cell and sub-sample. The original affine product and corner contraction keep their ordering. The measured
@@ -3057,12 +3059,23 @@ No owned wall cursor invalidations occurred in either headless workload. Late ca
 
 The 45 s hidden overlay run passed all 13 coverage checks. It reached 34.85 ticks/s with 258 ticks behind at the
 end. The instrumented reference reached 34.25 ticks/s with 285 ticks behind. Publication p95 was 58.18 → 4.03 ms.
-The renderer counted 19 of 1,712 and 26 of 1,724 stale-geometry frames, respectively. A 1,038 ms publication outlier
+The renderer counted 19 of 1,712 and 26 of 1,724 stale-geometry frames, respectively, with maximum waits of
+188 and 129 ms. The sidecar's wall data age p95 / max was 971 / 1,058 → 1,030 / 1,118 ticks. That age measures
+time since the last changed wall data and continues to grow when rows are unchanged. The overlay run postponed
+31 pial and moved samples and recorded 179 wall cursor reads with zero misses. A 1,038 ms publication outlier
 on an active right-hand apply remained in the overlay run. A follow-up with pial stage timing recorded a 614 ms
 left-hand move publication, including 534 ms in static pial rows for the changed Hex8 owner set. The prepared first
 pial projection took 3.7 ms in that repeat. Preparation covers the admitted patch, and later owner sets can still
 reach cold rows. The repeat reached 35.29 ticks/s with 253 ticks behind, and missed the fenced deactivation matches
 for both cycles despite accepted deactivation events. These runs did not reach the 40 Hz sustained gate.
+
+The locked replay matrix ran the stock paths, each of the nine new reference switches individually, the earlier
+switches together, and all switches together. Each of the 12 selections matched 77 late and 86 wet episode commits
+and their replays, 160 legacy quantum ids, 85 CTRL_1277 checkpoint positions, six CTRL_1686 witness positions and
+54 archived deep-carve ids. Each also reproduced the 800,431-byte ordered snapshot and 36 verified-cache parts and
+descriptors, then produced the same next state id after cold reopen. The stock late and wet runs recorded zero
+owned-wall cursor misses or unavailable native material calls. Selecting the earlier gather reference intentionally
+used its original path 2,024 times in the late run and 2,759 times in the wet run of the combined selection.
 
 #### Live tick stage profile and the live transaction (December 10)
 
