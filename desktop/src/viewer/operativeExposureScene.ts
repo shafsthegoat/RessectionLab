@@ -376,7 +376,8 @@ export class OperativeExposureScene {
     // same objects), a state whose exposure, removed and moved fields did not change changes nothing here.
     const inputs = this.inputs;
     this.inputs = {state, removed: view.removed, moved: view.moved, volume, owner};
-    if (inputs && inputs.volume === volume && inputs.owner === owner && unchangedFields(view, ['operativeExposureV1', 'removed', 'moved']) &&
+    if (inputs && inputs.volume === volume && inputs.owner === owner &&
+      (!!view.episodeDisplay || unchangedFields(view, ['operativeExposureV1', 'removed', 'moved'])) &&
       inputs.state === state && inputs.removed === view.removed && inputs.moved === view.moved) {
       this.view = view;
       return;

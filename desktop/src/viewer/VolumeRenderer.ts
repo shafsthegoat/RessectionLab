@@ -443,11 +443,14 @@ export class VolumeRenderer {
   private readonly onLiveEnd=()=>{this.posePacket=null;this.episodeGeometryDemand=null;};
   // A live state's material band goes to the band worker on receipt; its result waits for the state's install.
   private episodeGeometryDemand:EpisodeDisplay|null=null;
+  private readonly onEpisodeGeometryDemand=(event:Event)=>{
+    const {display,sceneId}=(event as CustomEvent<{display:EpisodeDisplay;sceneId:string}>).detail;
+    if(this.surgicalInteraction?.view?.scene.sceneId===sceneId)this.episodeGeometryDemand=display;
+  };
   private restoreEpisodeUploads?:()=>void;
   private readonly onAcceptedField=(event:Event)=>{
     const view=(event as CustomEvent<{view?:SurgicalView}>).detail?.view;
     if(!view)return;
-    this.episodeGeometryDemand=view.episodeDisplay??null;
     if(view.episodeDisplay&&episodeFieldTimingEnabled()&&!this.restoreEpisodeUploads)
       this.restoreEpisodeUploads=traceEpisodeUploads(this.renderer.getContext(),()=>{
         const display=this.surgicalInteraction?.view?.episodeDisplay;
@@ -775,6 +778,7 @@ export class VolumeRenderer {
     document.addEventListener('surgical-accepted-pose',this.onAcceptedPose);
     document.addEventListener('surgical-live-end',this.onLiveEnd);
     document.addEventListener('surgical-accepted-field',this.onAcceptedField);
+    document.addEventListener('surgical-episode-geometry-demand',this.onEpisodeGeometryDemand);
     document.addEventListener('rl-rebuild-material-band',this.onRebuildBand);
     this.observer.observe(container);
     Object.values(panes).forEach((pane) => this.observer.observe(pane));
@@ -2223,11 +2227,19 @@ export class VolumeRenderer {
   private planarRemainder=new Map<string,THREE.Mesh>();
   private motionView?:SurgicalView;
   private motionVolume?:ViewerVolume;
+  private scanRemovalView?:SurgicalView;
+  private scanRemovalVolume?:ViewerVolume;
   private updateAcceptedSurfaces(view:SurgicalView|undefined){
     const anatomy=this.volume&&modeledAnatomy(this.volume),owner=anatomy?.surfaceReference?.owner;
     // A fresh receipt with the same displacement inputs leaves the lattice
     // surfaces as they are. Operative vessel walls read further view fields.
-    const sameInputs=this.motionView===view||(!!owner&&!anatomy?.vesselSurfaces?.size&&sameAcceptedMotion(this.motionView,view));
+    const prior=this.motionView;
+    const sameEpisodeInputs=!!view?.episodeDisplay&&prior?.episodeDisplay?.episodeId===view.episodeDisplay.episodeId&&
+      prior.scene===view.scene&&prior.moved===view.moved&&prior.removed===view.removed&&prior.deformation===view.deformation&&
+      prior.operativeExposureV1===view.operativeExposureV1&&prior.planarBladeManeuver===view.planarBladeManeuver&&
+      prior.vesselMechanics===view.vesselMechanics&&prior.physics===view.physics&&
+      prior.cutEdges===view.cutEdges&&prior.transectedEdges===view.transectedEdges;
+    const sameInputs=prior===view||sameEpisodeInputs||(!!owner&&!anatomy?.vesselSurfaces?.size&&sameAcceptedMotion(prior,view));
     if(this.motionVolume===this.volume&&sameInputs){this.motionView=view;return false;}
     this.motionView=view;this.motionVolume=this.volume;
     let motion=view;
@@ -2388,7 +2400,14 @@ export class VolumeRenderer {
     const prepared=sourceMotion&&sourceMotion.scene===this.sourceScene&&sourceMotion.ordinary===this.ordinaryOpaqueMicroscope()?sourceMotion:undefined;
     this.updateScenarios(incomingView??undefined,prepared?.shift);
     this.updatePlanarPartition(incomingView);
-    if(!this.replayActive)this.scanVolume?.setRemoval?.(incomingView?displayRemovalCells(incomingView):null);
+    if(!this.replayActive){
+      const prior=this.scanRemovalView;
+      const sameRemoval=!!incomingView?.episodeDisplay&&prior?.episodeDisplay?.episodeId===incomingView.episodeDisplay.episodeId&&
+        this.scanRemovalVolume===this.volume&&prior.scene===incomingView.scene&&prior.operativeExposureV1===incomingView.operativeExposureV1&&
+        prior.removed===incomingView.removed;
+      if(!sameRemoval)this.scanVolume?.setRemoval?.(incomingView?displayRemovalCells(incomingView):null);
+      this.scanRemovalView=incomingView??undefined;this.scanRemovalVolume=this.volume;
+    }else this.scanRemovalView=undefined;
     const exposureOwner=incomingView?.operativeExposureV1&&modeledAnatomy(this.volume)?.surfaceReference?.owner;
     if(incomingView&&exposureOwner){
       if(!this.exposure){this.exposure=new OperativeExposureScene();this.exposure.setSmooth(this.surfaceSmoothing!==false);this.scene.add(this.exposure.group);}
@@ -3905,6 +3924,7 @@ export class VolumeRenderer {
     this.panes.anatomy.removeEventListener('operative-live-activity',this.onLiveActivity);
     document.removeEventListener('surgical-accepted-pose',this.onAcceptedPose);
     document.removeEventListener('surgical-accepted-field',this.onAcceptedField);
+    document.removeEventListener('surgical-episode-geometry-demand',this.onEpisodeGeometryDemand);
     document.removeEventListener('surgical-live-end',this.onLiveEnd);
     document.removeEventListener('rl-rebuild-material-band',this.onRebuildBand);
     this.observer.disconnect();

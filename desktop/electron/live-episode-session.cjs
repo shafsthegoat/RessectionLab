@@ -32,7 +32,7 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
     if(pose?.[1]!==run.id)return;
     for(const row of d.sourceAsync??[])h.bandTasks.push(row);
     if(d.cpuMs>=8)h.renderTasks.push({at:d.at,ms:d.cpuMs,revision:eng.poseRevision,...d.renderStages,
-      labelUploads:d.labelUploads,resources:d.resources,displayWork:d.displayWork});
+      labelUploads:d.labelUploads,resources:d.resources,displayWork:d.displayWork,surgicalAppearance:d.surgicalAppearance});
     h.resources={gpu:d.resources,estimatedAllocation:d.estimatedAllocation};
     const m=/^episode:[^:]+:(\\d+)(?::\\d+)?$/.exec(eng.settledStateId??'');
     run.meter.frame(d.serial,{episodeId:pose[1],at:d.submittedAt,poseRevision:eng.poseRevision??-1,

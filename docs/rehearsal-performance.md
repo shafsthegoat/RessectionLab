@@ -4028,7 +4028,9 @@ rows retain their sequence and evidence. The meter retains the original matched-
 Large pial changes and material-wall poses run in the source-motion worker. Small pial edits still use their
 dirty ranges and update the installed attributes. WebGL frames with released FIELD geometry still pending
 omit the instruments and count as unsettled. The wall age in a fence uses its sampled revision and the
-newest drawn POSE.
+newest drawn POSE. A decoded geometry demand reaches the viewer before acknowledgement, including when the
+view is queued for admission. The source and exposure scenes reuse immutable episode fields when their
+geometry dependencies have identical references.
 
 On December 12 the hidden app passed the full CTRL_1277 control sequence at both window sizes. At 1440 × 900 the
 71.04 s recording measured 23.77 ticks/s and 51.15 fenced frames/s, with matched response 116.9 ms p50 and

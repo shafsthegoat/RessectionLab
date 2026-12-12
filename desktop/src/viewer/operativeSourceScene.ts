@@ -1647,7 +1647,8 @@ export class OperativeSourceScene {
     const boneCells = exposure?.bodies.bone?.cells;
     this.admitted = {owner: this.owner, exposure, lumen: view.vesselLumenV1, ordinary: this.ordinaryVesselExterior,
       removed:view.removed,boneCells};
-    const exposureSame = sameRemoved && !!exposure && last?.exposure === exposure && unchangedFields(view, ['operativeExposureV1']);
+    const exposureSame = sameRemoved && !!exposure && last?.exposure === exposure &&
+      (!!view.episodeDisplay || unchangedFields(view, ['operativeExposureV1']));
     if (exposure && !exposureSame) for (const name of ['scalp', 'bone', 'dura'] as const) {
       const body = exposure.bodies[name];
       const display = this.bodies.get(name);
@@ -1680,7 +1681,8 @@ export class OperativeSourceScene {
     this.wallLining.update(view);
     at = stage('bleeding-and-lining', at, 'vesselBleedingV1');
     this.vesselDeclaration=view.vesselLumenV1;
-    if (!(sameRemoved && last?.lumen === view.vesselLumenV1 && last.ordinary === this.ordinaryVesselExterior && unchangedFields(view, ['vesselLumenV1']))) this.updateVesselLumens(removed, preparedVessels);
+    if (!(sameRemoved && last?.lumen === view.vesselLumenV1 && last.ordinary === this.ordinaryVesselExterior &&
+      (!!view.episodeDisplay || unchangedFields(view, ['vesselLumenV1'])))) this.updateVesselLumens(removed, preparedVessels);
     at = stage('vessel-update', at, 'vesselLumenV1');
     this.refreshVisibility();
     stage('source-visibility', at);
@@ -1840,7 +1842,8 @@ export class OperativeSourceScene {
   /** Plan a large motion update against the installed source, without mutating scene or pick objects. */
   prepareVesselMotion(view:SurgicalView,owner:Uint16Array|undefined,ordinary:boolean) {
     if(!owner||owner!==this.owner||ordinary!==this.ordinaryVesselExterior)return undefined;
-    if(this.admitted?.lumen===view.vesselLumenV1&&unchangedFields(view,['vesselLumenV1','removed']))return undefined;
+    if(this.admitted?.lumen===view.vesselLumenV1&&
+      (view.episodeDisplay?this.admitted?.removed===view.removed:unchangedFields(view,['vesselLumenV1','removed'])))return undefined;
     const vesselIds=view.scene.regions.filter(region=>region.material==='vessel').map(region=>region.id);
     if(vesselIds.length!==this.vesselRegions.size||vesselIds.some(id=>!this.vesselRegions.has(id)))return undefined;
     const plan=this.planVesselLumens(view.vesselLumenV1,new Set(view.removed));

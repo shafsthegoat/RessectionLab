@@ -448,9 +448,13 @@ export class EpisodeRun {
     }
     const pose=this.poses.newest;
     const started=performance.now();
-    this.onView(episodeView(this.base,{...this.fieldsView,...this.jsonFields.fields},pose,this.id,this.consumer.revision,
+    const view=episodeView(this.base,{...this.fieldsView,...this.jsonFields.fields},pose,this.id,this.consumer.revision,
       this.instruments,{...this.fieldsRevisions,...this.jsonFields.revisions},++this.displaySerial,
-      {slots:this.slotGeometry,pending:this.pendingSlotGeometry}) as unknown as SurgicalView,pose);
+      {slots:this.slotGeometry,pending:this.pendingSlotGeometry}) as unknown as SurgicalView;
+    // View admission may hold a queued successor. Its geometry is already owed when the stream acknowledges it.
+    globalThis.document?.dispatchEvent(new CustomEvent('surgical-episode-geometry-demand',{
+      detail:{display:view.episodeDisplay,sceneId:view.scene?.sceneId}}));
+    this.onView(view,pose);
     if(acknowledgement!==undefined)this.sender.ack(acknowledgement);
     measureEpisodeField('view-publication',started,{episodeId:this.id,revision:this.consumer.revision});
     if(frame)measureEpisodeField('field-flush',flushStarted,{episodeId:this.id,revision:frame.seq,bytes:frame.bytes.byteLength});
