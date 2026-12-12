@@ -28,6 +28,8 @@ from .core import array_digest, semantic_digest
 
 PROPERTY = 'hostRehearsalV1'
 SCHEMA = 'resectionlab.host-rehearsal.v1'
+PREPARED_PROPERTY = 'preparedExposureV1'
+PREPARED_SCHEMA = 'resectionlab.prepared-exposure.v1'
 SCOPE = ('Rehearsal on a prepared head study. Tissue boundaries carry their source provenance, the dura and '
          'the epidural plane are assumed, and function, perfusion and vascular completeness are unknown. '
          'Not a patient plan.')
@@ -403,15 +405,24 @@ def _disc(shape, centre, radius, *, offset=0., chord=None):
     return inside[:, :, None]
 
 
-def _horseshoe(shape, centre, radius, *, offset, hinge):
-    """A flap outline: a far semicircle and straight sides running to the hinge (+j).
+def _horseshoe(shape, centre, radius, *, offset, hinge, axis_ij=(1., 0.), fwd_ij=(0., -1.)):
+    """A flap outline: a far semicircle and straight sides running to the hinge.
 
     Straight sides along the grid keep each side cut parallel to the motion of
-    a flap folding about a hinge across +j, so no cell crosses its own cut.
+    a flap folding about its hinge, so no cell crosses its own cut.
     """
     i, j = np.ogrid[:shape[0], :shape[1]]
-    di, dj = i - centre[0], j - centre[1] - offset
-    inside = ((di ** 2 + dj ** 2 <= radius ** 2) & (dj <= 0)) | ((np.abs(di) <= radius) & (dj > 0) & (dj <= hinge))
+    if axis_ij == (1., 0.) and fwd_ij == (0., -1.):
+        di, dj = i - centre[0], j - centre[1] - offset
+        inside = ((di ** 2 + dj ** 2 <= radius ** 2) & (dj <= 0)) | ((np.abs(di) <= radius) & (dj > 0) & (dj <= hinge))
+        return inside[:, :, None]
+    ax_i, ax_j = axis_ij
+    fw_i, fw_j = fwd_ij
+    di = i - (centre[0] - offset * fw_i)
+    dj = j - (centre[1] - offset * fw_j)
+    u = di * ax_i + dj * ax_j
+    h = -(di * fw_i + dj * fw_j)
+    inside = ((u ** 2 + h ** 2 <= radius ** 2) & (h <= 0)) | ((np.abs(u) <= radius) & (h > 0) & (h <= hinge))
     return inside[:, :, None]
 
 
@@ -476,11 +487,12 @@ def subgaleal_plane(role, shape, centre, *, spacing_mm, bone_radius_mm):
 
 
 def opening_bodies(role, shape, centre, *, spacing_mm, bone_radius_mm=22., dural_margin_mm=7.,
-                   scalp_margin_mm=SCALP_MARGIN_MM):
+                   scalp_margin_mm=SCALP_MARGIN_MM, dural_hinge_mm=10.,
+                   dural_axis_ij=(1., 0.), dural_fwd_ij=(0., -1.)):
     """Scalp, bone and dural bodies of one circular craniotomy under a horseshoe scalp flap.
 
     The scalp flap and the dural flap are horseshoes whose straight bases are
-    the hinges toward +j; the bone flap is a disc.
+    the hinges; the bone flap is a disc.
     """
     scale = 1. / spacing_mm
     roof = np.arange(shape[2])[None, None, :] >= centre[2] - 30. * scale
@@ -492,7 +504,8 @@ def opening_bodies(role, shape, centre, *, spacing_mm, bone_radius_mm=22., dural
         'scalp': scalp & _scalp_flap(role, shape, centre, spacing_mm=spacing_mm, bone_radius_mm=bone_radius_mm,
                                      scalp_margin_mm=scalp_margin_mm),
         'bone': bone & roof & _disc(shape, centre, bone_radius_mm * scale),
-        'dura': role['dura'] & roof & _horseshoe(shape, centre, dural_radius, offset=0., hinge=10. * scale),
+        'dura': role['dura'] & roof & _horseshoe(shape, centre, dural_radius, offset=0., hinge=dural_hinge_mm * scale,
+                                                 axis_ij=dural_axis_ij, fwd_ij=dural_fwd_ij),
     }
     layers = {'scalp': scalp, 'bone': bone, 'dura': role['dura']}
     for name, mask in members.items():
@@ -613,7 +626,7 @@ def _source_class(host):
     return 'acquired-or-unverified'
 
 
-def _rim_grip(member, shape, centre, rim_mm, spacing_mm, inset_mm=GRIP_INSET_MM):
+def _rim_grip(member, shape, centre, rim_mm, spacing_mm, inset_mm=GRIP_INSET_MM, fwd_ij=(0., -1.)):
     """Highest outer cell of the flap within 2 mm of a point ``inset_mm`` inside its free rim.
 
     The extreme rim of a digital horseshoe can be a single column standing
@@ -621,8 +634,12 @@ def _rim_grip(member, shape, centre, rim_mm, spacing_mm, inset_mm=GRIP_INSET_MM)
     jaws from above meet the highest nearby cell first, so the declared grip
     is that cell and the registered grip follows the declared trajectory.
     """
-    ci = int(round(centre[0]))
-    cj = int(round(centre[1] - (rim_mm - inset_mm) / spacing_mm))
+    if fwd_ij == (0., -1.):
+        ci = int(round(centre[0]))
+        cj = int(round(centre[1] - (rim_mm - inset_mm) / spacing_mm))
+    else:
+        ci = int(round(centre[0] + fwd_ij[0] * (rim_mm - inset_mm) / spacing_mm))
+        cj = int(round(centre[1] + fwd_ij[1] * (rim_mm - inset_mm) / spacing_mm))
     reach = int(round(2. / spacing_mm))
     best = None
     for i in range(ci - reach, ci + reach + 1):
@@ -716,12 +733,13 @@ def fixation_anchors(bone_body, bone, shape, affine, centre, *, spacing_mm, bone
 
 def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22., dural_margin_mm=7., half_width_mm=75.,
                          depth_mm=110., above_mm=56., epidural_mm=EPIDURAL_PLANE_MM,
-                         operative_scenario=False, pilot_azimuth_deg=0.):
+                         operative_scenario=False, pilot_azimuth_deg=0., prepared_exposure=None):
     """Return the derived working-grid case, its region mapping and the operative landmarks.
 
     The study needs layers declaring scalp or skin, skull, cerebral cortex,
     white matter and a tumour; a missing one is named in the error.
     """
+    from dataclasses import replace as dc_replace
     from .core import CaseData, SourceRef, thaw_json
     from .surgical_physics_v2 import default_profile as physics_profile
     from .surgical_exposure_geometry import FOLD_REFERENCE, exposure_declaration
@@ -733,6 +751,15 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
         raise ValueError('HOST_REHEARSAL_INVALID_OPENING_RADII')
     if not math.isfinite(pilot_azimuth_deg) or abs(pilot_azimuth_deg) > 180.:
         raise ValueError('HOST_REHEARSAL_INVALID_PILOT_AZIMUTH')
+    prepared_cfg = None
+    if prepared_exposure is not None:
+        prepared_cfg = dict(prepared_exposure) if isinstance(prepared_exposure, dict) else {}
+        mode = prepared_cfg.get('mode', 'supported-bodies')
+        if mode != 'supported-bodies':
+            raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: unsupported mode ' + str(mode))
+        min_reach = float(math.ceil(2. * bone_radius_mm + 30.))
+        above_mm = max(float(above_mm), min_reach)
+        half_width_mm = max(float(half_width_mm), min_reach)
     host = thaw_json(case.metadata)
     roles, tracts, provenance = host_roles(case, include_source_tracts=operative_scenario)
     entry = plan_entry(case, roles, outward=outward)
@@ -744,6 +771,16 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
         fill_radius_mm=bone_radius_mm + EPIDURAL_MARGIN_MM + 2.)
     islands = scalp_bone_islands(role, shape, centre, radius_mm=bone_radius_mm + 24.,
                                  spacing_mm=spacing_mm)
+    extra_angio = np.zeros(shape, dtype=bool)
+    if prepared_cfg is not None and 'angiography_vessel' in role:
+        ic_parts = [role[n] for n in ('csf', 'dura', *_BRAIN_ROLES, 'tumour_rim', 'tumour_core', 'vein', 'artery')
+                    if n in role]
+        if ic_parts:
+            ic_dil = ndimage.binary_dilation(np.any(ic_parts, axis=0), iterations=2)
+            extra_angio = role['angiography_vessel'] & ~ic_dil
+            if extra_angio.any():
+                role['angiography_vessel'] = role['angiography_vessel'] & ic_dil
+                role['subcutaneous'] = role['subcutaneous'] | extra_angio
     plane = epidural_plane(role, shape, centre, inner_mm=bone_radius_mm - EPIDURAL_INNER_MM,
                            radius_mm=bone_radius_mm + EPIDURAL_MARGIN_MM, depth_mm=epidural_mm,
                            interior_mm=EPIDURAL_INTERIOR_MM,
@@ -772,11 +809,9 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
     final_role = {'skin': owner['Scalp skin'], 'subcutaneous': owner.get('Subcutaneous tissue and galea', absent),
                   'cortical_bone': owner['Skull cortical bone'],
                   'cancellous_bone': owner.get('Diploe', absent), 'dura': owner['Dura (assumed)']}
-    bodies, members = opening_bodies(final_role, shape, centre, spacing_mm=spacing_mm,
-                                     bone_radius_mm=bone_radius_mm, dural_margin_mm=dural_margin_mm)
-    bone_layer = bodies['bone']['layerCells']
     rotation = affine[:3, :3] / spacing_mm
     lateral, toward_hinge, outward_unit = rotation[:, 0], rotation[:, 1], rotation[:, 2]
+    forward0 = np.cross(lateral, outward_unit)
     entry_point = np.asarray(entry['entryRasMm'])
 
     def surface_point(offset_i, offset_j, mask):
@@ -793,39 +828,67 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
     park = (entry_point + lateral * (bone_radius_mm + 26.) + outward_unit * 14.).tolist()
     # Field-material sites on cortex inside the dural opening, clear of the planned corticotomy.
     cottonoid, hemostat = surface_point(9., -9., brain_surface), surface_point(-9., -9., brain_surface)
-    exposure = exposure_declaration(
-        shape, affine, scalp=bodies['scalp'], bone=bodies['bone'], dura=bodies['dura'], bone_material=bone_layer,
-        park_center=park, cottonoid_site=cottonoid, hemostat_site=hemostat, hinge_axis=lateral.tolist(),
-        outward=outward_unit.tolist(), max_body_cells=60000)
-    # The thick scalp is gripped 4 mm inside its rim. The thin dura is gripped at
-    # its rim, so after it is folded back the rim is what a closing jaw meets first.
-    for name, bend, rim, inset in (('scalp', SCALP_BEND_MM, bone_radius_mm + SCALP_MARGIN_MM - 2., GRIP_INSET_MM),
-                                   ('dura', DURAL_BEND_MM, bone_radius_mm - dural_margin_mm, 0.)):
-        exposure['bodies'][name].update(foldReference=FOLD_REFERENCE, bendLengthMm=bend,
-                                        gripCell=_rim_grip(members[name], shape, centre, rim, spacing_mm, inset))
-    bone_body = exposure['bodies']['bone']
-    # The guarded cutter may widen the trough beside the kerf ring, never into the flap.
-    ring = np.zeros(shape, dtype=bool)
-    ring.flat[bone_body['kerfCells']] = True
-    near_ring = ndimage.distance_transform_edt(~ring, sampling=spacing_mm) <= BLADE_CORRIDOR_MM
-    corridor = near_ring & (final_role['cortical_bone'] | final_role['cancellous_bone'])
-    corridor.flat[bone_body['cells']] = False
-    bone_body['bladeCorridorCells'] = np.flatnonzero(corridor).tolist()
-    bone_body['bladeCorridorReachMm'] = BLADE_CORRIDOR_MM + .05
-    bone_body.update(burr_hole(final_role, shape, affine, centre, bone_body['cells'], spacing_mm=spacing_mm,
-                               bone_radius_mm=bone_radius_mm, pilot_azimuth_deg=pilot_azimuth_deg))
-    bone_body['anchorCells'] = fixation_anchors(
-        bone_body, final_role['cortical_bone'] | final_role['cancellous_bone'], shape, affine, centre,
-        spacing_mm=spacing_mm, bone_radius_mm=bone_radius_mm)
-    exposure['boneRest'] = rest_declaration(shape, affine, bone_body)
-    exposure['instrumentGeometryRevision'] = 3
-    # Beyond the craniotomy the curved scalp lies below the dural plane; the
-    # access-depth test applies within the bone opening only.
-    exposure['accessDepthFootprintMm'] = bone_radius_mm + 2.
-    exposure['exterior'] = {'normalRas': outward_unit.tolist(),
-                            'pointRasMm': (entry_point + outward_unit * 4.).tolist()}
+
+    def _build_exposure(rot_deg=0., dural_hinge_mm=10.):
+        if rot_deg == 0. and dural_hinge_mm == 10.:
+            dura_axis = lateral
+            axis_ij, fwd_ij = (1., 0.), (0., -1.)
+        else:
+            rad = math.radians(rot_deg)
+            dura_axis = math.cos(rad) * lateral + math.sin(rad) * forward0
+            dura_fwd = np.cross(dura_axis, outward_unit)
+            axis_ij = (float(np.dot(lateral, dura_axis)), float(np.dot(toward_hinge, dura_axis)))
+            fwd_ij = (float(np.dot(lateral, dura_fwd)), float(np.dot(toward_hinge, dura_fwd)))
+        bodies, members = opening_bodies(final_role, shape, centre, spacing_mm=spacing_mm,
+                                         bone_radius_mm=bone_radius_mm, dural_margin_mm=dural_margin_mm,
+                                         dural_hinge_mm=dural_hinge_mm, dural_axis_ij=axis_ij, dural_fwd_ij=fwd_ij)
+        bone_layer = bodies['bone']['layerCells']
+        exposure = exposure_declaration(
+            shape, affine, scalp=bodies['scalp'], bone=bodies['bone'], dura=bodies['dura'], bone_material=bone_layer,
+            park_center=park, cottonoid_site=cottonoid, hemostat_site=hemostat, hinge_axis=lateral.tolist(),
+            outward=outward_unit.tolist(), max_body_cells=60000, dura_hinge_axis=dura_axis.tolist())
+        # The thick scalp is gripped 4 mm inside its rim. The thin dura is gripped at
+        # its rim, so after it is folded back the rim is what a closing jaw meets first.
+        for name, bend, rim, inset, g_fwd in (
+            ('scalp', SCALP_BEND_MM, bone_radius_mm + SCALP_MARGIN_MM - 2., GRIP_INSET_MM, (0., -1.)),
+            ('dura', DURAL_BEND_MM, bone_radius_mm - dural_margin_mm, 0., fwd_ij),
+        ):
+            exposure['bodies'][name].update(
+                foldReference=FOLD_REFERENCE, bendLengthMm=bend,
+                gripCell=_rim_grip(members[name], shape, centre, rim, spacing_mm, inset, fwd_ij=g_fwd))
+        bone_body = exposure['bodies']['bone']
+        # The guarded cutter may widen the trough beside the kerf ring, never into the flap.
+        ring = np.zeros(shape, dtype=bool)
+        ring.flat[bone_body['kerfCells']] = True
+        near_ring = ndimage.distance_transform_edt(~ring, sampling=spacing_mm) <= BLADE_CORRIDOR_MM
+        corridor = near_ring & (final_role['cortical_bone'] | final_role['cancellous_bone'])
+        corridor.flat[bone_body['cells']] = False
+        bone_body['bladeCorridorCells'] = np.flatnonzero(corridor).tolist()
+        bone_body['bladeCorridorReachMm'] = BLADE_CORRIDOR_MM + .05
+        bone_body.update(burr_hole(final_role, shape, affine, centre, bone_body['cells'], spacing_mm=spacing_mm,
+                                   bone_radius_mm=bone_radius_mm, pilot_azimuth_deg=pilot_azimuth_deg))
+        bone_body['anchorCells'] = fixation_anchors(
+            bone_body, final_role['cortical_bone'] | final_role['cancellous_bone'], shape, affine, centre,
+            spacing_mm=spacing_mm, bone_radius_mm=bone_radius_mm)
+        exposure['boneRest'] = rest_declaration(shape, affine, bone_body)
+        exposure['instrumentGeometryRevision'] = 3
+        # Beyond the craniotomy the curved scalp lies below the dural plane; the
+        # access-depth test applies within the bone opening only.
+        exposure['accessDepthFootprintMm'] = bone_radius_mm + 2.
+        exposure['exterior'] = {'normalRas': outward_unit.tolist(),
+                                'pointRasMm': (entry_point + outward_unit * 4.).tolist()}
+        return exposure, members, bone_body
+
     assumed = ['Dura (assumed)']
-    declaration = {
+    overlay_memberships = {**{name: array_digest(mask) for name, mask in sorted(membership.items())
+                              if name not in tracts},
+                           'Bone estimate inside the scalp, reassigned to galea': array_digest(islands),
+                           'Gaps in the skull estimate under the craniotomy, filled (assumed)':
+                               array_digest(filled)}
+    if extra_angio.any():
+        overlay_memberships['Extracranial angiography predictions excluded from scalp flap (assumed)'] = (
+            array_digest(extra_angio))
+    declaration_block = {
         'schema': SCHEMA, 'sourceClass': _source_class(host), 'role': (host.get('split') or {}).get('role'),
         'scope': SCOPE, 'hostCaseId': case.case_id, 'hostCaseHash': case.semantic_hash, 'hostRevision': case.revision,
         'workingGrid': {'spacingMm': spacing_mm, 'shape': list(shape), 'sampling': 'nearest host cell',
@@ -836,70 +899,206 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
         'freeSpaceMemberships': {'Subarachnoid and ventricular CSF (estimated)': array_digest(role['csf']),
                                  'Epidural plane under the craniotomy (assumed)': array_digest(plane),
                                  'Subgaleal plane under the scalp flap (assumed)': array_digest(subgaleal)},
-        'overlayMemberships': {**{name: array_digest(mask) for name, mask in sorted(membership.items())
-                                  if name not in tracts},
-                               'Bone estimate inside the scalp, reassigned to galea': array_digest(islands),
-                               'Gaps in the skull estimate under the craniotomy, filled (assumed)':
-                                   array_digest(filled)},
+        'overlayMemberships': overlay_memberships,
         'unknown': ['patient function', 'perfusion and vascular completeness', 'dural and bridging-vein anatomy',
                     'dural adherence to the inner table', 'tissue mechanics calibration',
                     'mass effect of the tumour'],
     }
-    properties = {'tissuePhysicsV2': physics_profile(), 'cusaV3': host_cusa_profile(),
-                  'operativeExposureV1': exposure, PROPERTY: declaration}
     layers_metadata = {name: {'kind': kind, 'color': colour, 'provenance': value,
                               'review_status': 'assumed' if value == 'assumed' else 'unreviewed'}
                        for name, _, kind, colour, _, value in kept}
-    metadata = {
-        'patient_group': host.get('patient_group'), 'patient_id': host.get('patient_id'),
-        'split': host.get('split'), 'training_admitted': False, 'is_synthetic': host.get('is_synthetic'),
-        'selected_modality': host.get('selected_modality'),
-        'display_label': 'Operative rehearsal · ' + str(host.get('display_label', case.case_id)),
-        'anatomy_layers': layers_metadata,
-        'surgical_adapter': {'type': 'host-rehearsal-derivative', 'ownershipPrecedence': [name for name, *_ in kept],
-                             'materialByRegion': {region['name']: region['material'] for region in mapping}},
-        'surgical_properties': properties,
-        'data_case': {**dict(host.get('data_case') or {}), 'derived_from_case_hash': case.semantic_hash},
-    }
     version = 'v3' if operative_scenario else 'v2'
     references = (*case.source_refs, SourceRef('host-rehearsal-working-grid', f'derived://host-rehearsal/{version}/'
                                                 + case.semantic_hash.removeprefix('sha256:'), provenance='estimated'))
-    derived = CaseData(case_id=case.case_id + '-OPERATIVE-REHEARSAL-' + version, revision=1, affine=affine, mri=image,
-                       compartments=compartments, source_refs=references,
-                       unknowns=tuple(sorted({*case.unknowns, 'dura_assumed', 'epidural_plane_assumed',
-                                              'subgaleal_plane_assumed', 'skull_estimate_gaps_filled',
-                                              'working_grid_resampled'})),
-                       metadata=metadata)
-    scene = from_case(derived, mapping)
-    if operative_scenario:
-        from dataclasses import replace
-        from . import surgical_brain_shift as shift, surgical_cusa_v4 as selective
-        from . import surgical_functional_mapping as functional, surgical_injury as injury
-        from . import surgical_navigation as navigation, surgical_suction_traction as traction
-        from . import surgical_vessel_bleeding as bleeding
-        properties['operativeExposureV1']['bodyDisplacementModel'] = 'transformed-body-exclusive-v1'
-        # Host anatomical ownership stays exclusive. An anatomical tract estimate
-        # may nevertheless cross a generated lesion or another tract estimate.
-        properties['hostTractMembershipV1'] = {
-            'frame': 'source-working-grid',
-            'regions': {name + ' (tract)': bleeding._runs(np.flatnonzero(membership[name]))
-                        for name in sorted(tracts)},
-            'provenance': provenance.get('tract', 'unknown'),
+    unknowns = tuple(sorted({*case.unknowns, 'dura_assumed', 'epidural_plane_assumed',
+                             'subgaleal_plane_assumed', 'skull_estimate_gaps_filled',
+                             'working_grid_resampled'}))
+
+    def _assemble_case_and_scene(exposure, prepared_block=None):
+        props = {'tissuePhysicsV2': physics_profile(), 'cusaV3': host_cusa_profile(),
+                 'operativeExposureV1': exposure, PROPERTY: copy.deepcopy(declaration_block)}
+        if prepared_block is not None:
+            props[PREPARED_PROPERTY] = copy.deepcopy(prepared_block)
+        md = {
+            'patient_group': host.get('patient_group'), 'patient_id': host.get('patient_id'),
+            'split': host.get('split'), 'training_admitted': False, 'is_synthetic': host.get('is_synthetic'),
+            'selected_modality': host.get('selected_modality'),
+            'display_label': 'Operative rehearsal · ' + str(host.get('display_label', case.case_id)),
+            'anatomy_layers': layers_metadata,
+            'surgical_adapter': {'type': 'host-rehearsal-derivative', 'ownershipPrecedence': [name for name, *_ in kept],
+                                 'materialByRegion': {region['name']: region['material'] for region in mapping}},
+            'surgical_properties': props,
+            'data_case': {**dict(host.get('data_case') or {}), 'derived_from_case_hash': case.semantic_hash},
         }
-        del properties['cusaV3']
-        properties.update({
-            selective.PROPERTY: selective.default_profile(contact_frame=selective.CURRENT_MATERIAL_FRAME),
-            traction.PROPERTY: traction.default_profile(),
-            injury.PROPERTY: injury.default_profile(shared_clock=True),
-            functional.PROPERTY: functional.declaration(anatomy_only=True),
-            shift.PROPERTY: shift.default_property(scene), navigation.PROPERTY: navigation.default_property(),
-        })
-        # A preparation without vessels lacks the segment evidence the bleeding
-        # law requires; it must never acquire fictitious vessel geometry.
-        if any(row['material'] == 'vessel' for row in mapping):
-            properties[bleeding.PROPERTY] = bleeding.declare(labels, mapping, affine)
-        derived = replace(derived, metadata=metadata)
+        if prepared_block is not None:
+            md['integrated_rehearsal'] = {
+                'stage': 'prepared_exposure_assumed',
+                'sourceImageRole': 'acquired_baseline_before_assumed_exposure',
+                'intact_head_access_supported': False,
+                'assumptions': [
+                    'Assumed prepared cranial exposure (mode supported-bodies) initialised directly in the opened position with 0 simulated opening actions.',
+                    'Scalp and dura reflected on retaining stays; bone flap parked on boneRest with kerf cells removed before rehearsal.',
+                    'Dura (assumed), epidural plane, subgaleal plane and skull-gap fills are model assumptions derived from source anatomy.',
+                    'Intact-head drilling and craniotomy are not supported on this preparation.',
+                ],
+            }
+        derived = CaseData(case_id=case.case_id + '-OPERATIVE-REHEARSAL-' + version, revision=1, affine=affine, mri=image,
+                           compartments=compartments, source_refs=references, unknowns=unknowns, metadata=md)
         scene = from_case(derived, mapping)
+        if operative_scenario:
+            from . import surgical_brain_shift as shift, surgical_cusa_v4 as selective
+            from . import surgical_functional_mapping as functional, surgical_injury as injury
+            from . import surgical_navigation as navigation, surgical_suction_traction as traction
+            from . import surgical_vessel_bleeding as bleeding
+            props['operativeExposureV1']['bodyDisplacementModel'] = 'transformed-body-exclusive-v1'
+            # Host anatomical ownership stays exclusive. An anatomical tract estimate
+            # may nevertheless cross a generated lesion or another tract estimate.
+            props['hostTractMembershipV1'] = {
+                'frame': 'source-working-grid',
+                'regions': {name + ' (tract)': bleeding._runs(np.flatnonzero(membership[name]))
+                            for name in sorted(tracts)},
+                'provenance': provenance.get('tract', 'unknown'),
+            }
+            del props['cusaV3']
+            props.update({
+                selective.PROPERTY: selective.default_profile(contact_frame=selective.CURRENT_MATERIAL_FRAME),
+                traction.PROPERTY: traction.default_profile(),
+                injury.PROPERTY: injury.default_profile(shared_clock=True),
+                functional.PROPERTY: functional.declaration(anatomy_only=True),
+                shift.PROPERTY: shift.default_property(scene), navigation.PROPERTY: navigation.default_property(),
+            })
+            # A preparation without vessels lacks the segment evidence the bleeding
+            # law requires; it must never acquire fictitious vessel geometry.
+            if any(row['material'] == 'vessel' for row in mapping):
+                props[bleeding.PROPERTY] = bleeding.declare(labels, mapping, affine)
+            derived = dc_replace(derived, metadata=md)
+            scene = from_case(derived, mapping)
+        return derived, scene
+
+    if prepared_cfg is None:
+        exposure, members, bone_body = _build_exposure()
+        derived, scene = _assemble_case_and_scene(exposure)
+    else:
+        from .surgical_engine import SurgicalEngine
+        from .surgical_operative_exposure import PREPARED_REFLECTION_RAD, encode_runs
+
+        rule_in = dict(prepared_cfg.get('rule') or {})
+        normal_source = str(rule_in.get('normalSource', 'calvarial-fit'))
+        if normal_source not in ('calvarial-fit', 'cortical-ray'):
+            raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: invalid normalSource ' + normal_source)
+        rule_block = {
+            'schema': str(rule_in.get('schema', 'resectionlab.opening-by-rule.v1')),
+            'candidateRank': int(rule_in.get('candidateRank', 0)),
+            'marginMm': float(rule_in.get('marginMm', dural_margin_mm)),
+            'extentPercentile': float(rule_in.get('extentPercentile', 90.0)),
+            'normalSource': normal_source,
+        }
+        scalp_angle = float(prepared_cfg.get('scalpAngleRad', PREPARED_REFLECTION_RAD))
+        dura_angle = float(prepared_cfg.get('duraAngleRad', PREPARED_REFLECTION_RAD))
+        missing_layers = []
+        if not tracts:
+            missing_layers.append('tracts')
+        missing_layers.append('functional_mapping')
+        for rkey in ('oedema', 'tumour_core', 'vein', 'artery', 'angiography_vessel'):
+            if rkey not in roles:
+                missing_layers.append(rkey)
+        prepared_unknown = sorted({
+            *declaration_block['unknown'],
+            *(['white matter tracts'] if 'tracts' in missing_layers else []),
+            'functional mapping',
+            'surgical opening forces and unrecorded kerf course',
+        })
+        hinge_attempts = (tuple(prepared_cfg['duralHinges']) if 'duralHinges' in prepared_cfg else (
+            (0., 10.), (0., 6.), (90., 6.), (270., 6.), (180., 6.), (90., 10.), (270., 10.), (180., 10.),
+        ))
+        id_to_name = {region['id']: region['name'] for region in mapping}
+        voxel_mm3 = abs(float(np.linalg.det(affine[:3, :3])))
+        last_error = None
+        derived = scene = members = bone_body = None
+        # Precompute invariant operative properties once before iterating dural hinge angles.
+        base_exposure, base_members, base_bone_body = _build_exposure(*hinge_attempts[0])
+        base_derived, base_scene = _assemble_case_and_scene(base_exposure, prepared_block={
+            'schema': PREPARED_SCHEMA, 'mode': 'supported-bodies', 'provenance': 'assumed-research',
+            'openingActions': 0, 'sourceHostCaseHash': case.semantic_hash, 'sourceHostRevision': int(case.revision),
+            'rule': rule_block,
+            'plannedOpening': {
+                'targetRasMm': list(map(float, entry['targetRasMm'])),
+                'entryRasMm': list(map(float, entry['entryRasMm'])),
+                'outwardRasUnit': [float(x) for x in outward_unit],
+                'boneRadiusMm': float(bone_radius_mm), 'duralMarginMm': float(dural_margin_mm),
+            },
+            'duralOpening': {
+                'centerRasMm': list(map(float, base_exposure['bodies']['dura']['restCenterMm'])),
+                'radiusMm': float(bone_radius_mm - dural_margin_mm),
+                'columnRuns': encode_runs({int(c) // int(shape[2]) for c in base_exposure['bodies']['dura']['cells']}),
+            },
+            'initial': {
+                'scalpAngleRad': scalp_angle, 'duraAngleRad': dura_angle,
+                'kerfCellRuns': encode_runs(base_bone_body['kerfCells']),
+            },
+            'carvedVolumesMm3': {'kerfMm3': 0., 'byLabelMm3': {}},
+            'missingLayers': missing_layers, 'unknown': prepared_unknown,
+        })
+        base_props = thaw_json(base_derived.metadata['surgical_properties'])
+        base_md = thaw_json(base_derived.metadata)
+        for attempt_idx, (rot_deg, dural_hinge_mm) in enumerate(hinge_attempts):
+            try:
+                if attempt_idx == 0:
+                    exposure, members, bone_body = base_exposure, base_members, base_bone_body
+                else:
+                    exposure, members, bone_body = _build_exposure(rot_deg, dural_hinge_mm)
+                kerf_cells = sorted(set(map(int, bone_body['kerfCells'])))
+                found_lbls, counts_lbl = np.unique(labels.ravel()[kerf_cells], return_counts=True)
+                by_label_mm3 = {id_to_name[int(lbl)]: float(int(cnt) * voxel_mm3)
+                                for lbl, cnt in zip(found_lbls, counts_lbl) if int(lbl) in id_to_name}
+                prepared_block = {
+                    'schema': PREPARED_SCHEMA,
+                    'mode': 'supported-bodies',
+                    'provenance': 'assumed-research',
+                    'openingActions': 0,
+                    'sourceHostCaseHash': case.semantic_hash,
+                    'sourceHostRevision': int(case.revision),
+                    'rule': rule_block,
+                    'plannedOpening': {
+                        'targetRasMm': list(map(float, entry['targetRasMm'])),
+                        'entryRasMm': list(map(float, entry['entryRasMm'])),
+                        'outwardRasUnit': [float(x) for x in outward_unit],
+                        'boneRadiusMm': float(bone_radius_mm),
+                        'duralMarginMm': float(dural_margin_mm),
+                    },
+                    'duralOpening': {
+                        'centerRasMm': list(map(float, exposure['bodies']['dura']['restCenterMm'])),
+                        'radiusMm': float(bone_radius_mm - dural_margin_mm),
+                        'columnRuns': encode_runs({int(c) // int(shape[2]) for c in exposure['bodies']['dura']['cells']}),
+                    },
+                    'initial': {
+                        'scalpAngleRad': scalp_angle,
+                        'duraAngleRad': dura_angle,
+                        'kerfCellRuns': encode_runs(kerf_cells),
+                    },
+                    'carvedVolumesMm3': {
+                        'kerfMm3': float(len(kerf_cells) * voxel_mm3),
+                        'byLabelMm3': by_label_mm3,
+                    },
+                    'missingLayers': missing_layers,
+                    'unknown': prepared_unknown,
+                }
+                if operative_scenario:
+                    exposure['bodyDisplacementModel'] = 'transformed-body-exclusive-v1'
+                cand_props = copy.deepcopy(base_props)
+                cand_props['operativeExposureV1'] = exposure
+                cand_props[PREPARED_PROPERTY] = prepared_block
+                cand_md = copy.deepcopy(base_md)
+                cand_md['surgical_properties'] = cand_props
+                cand_derived = dc_replace(base_derived, metadata=cand_md)
+                cand_scene = from_case(cand_derived, mapping)
+                SurgicalEngine(cand_scene)
+                derived, scene = cand_derived, cand_scene
+                break
+            except ValueError as exc:
+                last_error = exc
+        else:
+            raise last_error
     tumour = owner['Tumour rim'] | owner.get('Tumour core', absent)
     landmarks = {
         'caseHash': derived.semantic_hash, 'sceneId': scene.identity, 'sourceCaseId': derived.case_id,
@@ -917,6 +1116,8 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
         landmarks['duralMarginMm'] = float(dural_margin_mm)
     if pilot_azimuth_deg:
         landmarks['pilotPlanV1'] = {'azimuthDeg': float(pilot_azimuth_deg)}
+    if prepared_cfg is not None:
+        landmarks['preparedExposure'] = thaw_json(derived.metadata['surgical_properties'][PREPARED_PROPERTY])
     return derived, scene, landmarks
 
 
@@ -938,6 +1139,12 @@ def declaration(scene):
     declared = {row['name'] for row in value['layers']}
     if declared != names or not set(value['assumedLayers']) <= names:
         raise ValueError('HOST_REHEARSAL_LAYER_DECLARATION_MISMATCH')
+    if PREPARED_PROPERTY in scene.properties:
+        from .surgical_operative_exposure import prepared_declaration
+        prepared = prepared_declaration(scene)
+        if (prepared['sourceHostCaseHash'] != value['hostCaseHash']
+                or prepared['sourceHostRevision'] != value['hostRevision']):
+            raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: sourceHost mismatch with hostRehearsalV1')
     return copy.deepcopy(value)
 
 

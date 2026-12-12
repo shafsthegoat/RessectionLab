@@ -648,7 +648,7 @@ def _sequential_sum(value, count):
     return table[count]
 
 
-def _removal_volumes(engine, lacerated):
+def _removal_volumes(engine, lacerated, prepared_removed=frozenset()):
     """``metrics()``'s removed volume by label name and its target volume, exactly as the per-cell sums.
 
     Each per-name total and the target total add the same voxel volume once per cell, so each depends
@@ -657,6 +657,8 @@ def _removal_volumes(engine, lacerated):
     keep the order of their first cell. ``RESECTIONLAB_REFERENCE_PATHS=metrics-counts`` sums per cell.
     """
     removed, volume = engine.state['removed'], engine.scene.voxel_mm3
+    if prepared_removed:
+        removed = [i for i in removed if i not in prepared_removed]
     labels = engine.scene.labels.ravel()
     if (reference_paths.use_reference('metrics-counts') or type(removed) is not list or type(volume) is not float
             or not all(type(cell) is int for cell in removed)):
@@ -3037,7 +3039,9 @@ class SurgicalEngine:
         return apply_effect(self, key, op, cells, p, q, dt)
 
     def metrics(self):
-        if self.__dict__.get('_resident') is not None:
+        from .surgical_operative_exposure import prepared_removed_cells
+        prepared_removed = prepared_removed_cells(self.scene)
+        if self.__dict__.get('_resident') is not None and not prepared_removed:
             from .surgical_native_engine import sync
             if sync(self, 'metrics'):
                 return native_backend._module.simulation_data(self.__dict__['_resident'], 'metrics')
@@ -3045,14 +3049,17 @@ class SurgicalEngine:
         from .surgical_physics_v2 import metrics as v2_metrics
         # Injury mode: lacerated cells stay removed (cavity) but earn no treatment credit.
         lacerated, injury_share = injury.removal_share(self) if 'injuryV1' in self.state else (frozenset(), {})
-        by_label, target = _removal_volumes(self, lacerated)
+        by_label, target = _removal_volumes(self, lacerated, prepared_removed)
         from .surgical_cusa_v3 import metrics as cusa_metrics
         from .surgical_vessel_bleeding import metrics as bleeding_metrics
+        sim_count = (sum(1 for c in self.state['removed'] if c not in prepared_removed)
+                     if prepared_removed else len(self.state['removed']))
+        prep_share = {'preparationRemovedMm3': len(prepared_removed) * self.scene.voxel_mm3} if prepared_removed else {}
         return {**physics_metrics(self), **v2_metrics(self), **(cusa_metrics(self) if 'cusaV3' in self.state else {}), **(bleeding_metrics(self) if 'vesselBleedingV1' in self.state else {}),
                 **(cusa_v4.metrics(self) if cusa_v4.PROPERTY in self.state else {}),
                 **(suction_traction.metrics(self) if suction_traction.PROPERTY in self.state else {}), 'removedByLabelMm3': by_label, 'targetRemovedMm3': target,
-                'nonTargetRemovedMm3': len(self.state['removed']) * self.scene.voxel_mm3 - target - injury_share.get('injuryLaceratedTargetMm3', 0.),
-                **injury_share,
+                'nonTargetRemovedMm3': sim_count * self.scene.voxel_mm3 - target - injury_share.get('injuryLaceratedTargetMm3', 0.),
+                **prep_share, **injury_share,
                 'elapsedSeconds': self.state['elapsedSeconds'], 'travelMm': self.state['travelMm'],
                 'contactCellSeconds': sum(self.state['contact'].values()), 'debrisMm3': self.state['debrisMm3'],
                 'fluidAddedMm3': self.state['fluidAddedMm3'], 'fluidRemovedMm3': self.state['fluidRemovedMm3'],

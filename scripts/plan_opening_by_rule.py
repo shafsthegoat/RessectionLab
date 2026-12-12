@@ -215,6 +215,18 @@ def evaluate(host, axis, radius, pilot):
     return built, len(course)
 
 
+def evaluate_prepared(host, axis, radius, *, dural_margin_mm, rule_meta):
+    from resectionlab.surgical_host_rehearsal import build_host_rehearsal
+
+    reach = max(75., math.ceil(2. * radius + 30.))
+    built = build_host_rehearsal(
+        host, outward=axis, bone_radius_mm=radius, dural_margin_mm=dural_margin_mm,
+        operative_scenario=True, half_width_mm=reach, above_mm=reach,
+        prepared_exposure={'mode': 'supported-bodies', 'rule': rule_meta},
+    )
+    return built
+
+
 def write_opening(directory, built, host, provenance):
     from host_rehearsal_actions import OPENING_RULE_SCHEMA
     from resectionlab.imaging import save_case
@@ -260,12 +272,16 @@ def main():
     parser.add_argument('--radius-step', type=float, default=2.)
     parser.add_argument('--corridors', type=int, default=1, help='Number of nominal cortical rays')
     parser.add_argument('--budget-seconds', type=float, default=420., help='Stop between candidates at this wall time')
+    parser.add_argument('--prepared-exposure', action='store_true',
+                        help='Prepare an assumed opened exposure (supported-bodies) without burr or kerf-course feasibility')
+    parser.add_argument('--dural-margin-mm', type=float, default=7., help='Dural flap radial inset inside bone flap')
     args = parser.parse_args()
     low, high = args.radius_range
     if (args.separation_deg > 0) != (args.first is not None) or not 0. <= args.separation_deg <= 180.:
         parser.error('--separation-deg and --from go together')
-    if (not all(map(math.isfinite, [low, high, args.margin_mm, args.radius_step, args.budget_seconds, *args.tilts]))
+    if (not all(map(math.isfinite, [low, high, args.margin_mm, args.radius_step, args.budget_seconds, args.dural_margin_mm, *args.tilts]))
             or not 7. < low <= high or args.margin_mm < 0. or args.radius_step < 0.
+            or not 0. < args.dural_margin_mm < low
             or args.bearings < 1 or args.corridors < 1 or args.budget_seconds <= 0.
             or not all(0. < t < 90. for t in args.tilts)):
         parser.error('Invalid geometric search bounds')
@@ -279,15 +295,17 @@ def main():
     cosine = math.cos(math.radians(args.separation_deg))
     tried, chosen, built = [], None, None
     args.directory.mkdir(parents=True, exist_ok=True)
+    rule_summary = {'marginMm': args.margin_mm, 'radiusRangeMm': [low, high],
+                    'extentPercentile': EXTENT_PERCENTILE, 'normalFitRadiusMm': NORMAL_FIT_RADIUS_MM,
+                    'separationDeg': args.separation_deg, 'firstOutwardRasUnit': None if first is None else first.tolist(),
+                    'tiltsDeg': list(args.tilts), 'bearings': args.bearings, 'radiusStepMm': args.radius_step,
+                    'budgetSeconds': args.budget_seconds,
+                    'kerfOutsetMm': KERF_COURSE_OUTSET_MM, 'candidateSet': {'samples': SAMPLES, 'seed': SEED,
+                                                                        'minimumSuperior': MINIMUM_SUPERIOR}}
+    if args.prepared_exposure:
+        rule_summary.update(preparedExposure=True, duralMarginMm=args.dural_margin_mm)
     record = {'schema': OPENING_RULE_SCHEMA, 'host': str(args.host), 'hostCaseHash': host.semantic_hash,
-              'rule': {'marginMm': args.margin_mm, 'radiusRangeMm': [low, high],
-                       'extentPercentile': EXTENT_PERCENTILE, 'normalFitRadiusMm': NORMAL_FIT_RADIUS_MM,
-                       'separationDeg': args.separation_deg, 'firstOutwardRasUnit': None if first is None else first.tolist(),
-                       'tiltsDeg': list(args.tilts), 'bearings': args.bearings, 'radiusStepMm': args.radius_step,
-                       'budgetSeconds': args.budget_seconds,
-                       'kerfOutsetMm': KERF_COURSE_OUTSET_MM, 'candidateSet': {'samples': SAMPLES, 'seed': SEED,
-                                                                           'minimumSuperior': MINIMUM_SUPERIOR}},
-              'tried': tried, 'chosen': None}
+              'rule': rule_summary, 'tried': tried, 'chosen': None}
     receipt = args.directory / 'opening-rule.json'
     budget_spent = False
     for rank, nominal in enumerate(axes):
@@ -306,6 +324,32 @@ def main():
                 if level >= len(radii):
                     continue
                 radius = radii[level]
+                if args.prepared_exposure:
+                    normal_source = 'calvarial-fit' if np.allclose(axis, normal, atol=1e-4) else 'cortical-ray'
+                    row = {'corridorRank': rank, 'tiltDeg': tilt, 'bearingDeg': bearing,
+                           'normalSource': normal_source,
+                           'outwardRasUnit': axis.tolist(), 'localCalvarialNormalRasUnit': normal.tolist(),
+                           'projectedExtentMm': round(extent, 2), 'boneRadiusMm': radius,
+                           'duralMarginMm': args.dural_margin_mm,
+                           'exposureShortfallMm': round(max(0., extent + args.margin_mm - radius), 2)}
+                    try:
+                        rule_meta = {'schema': OPENING_RULE_SCHEMA, 'candidateRank': rank,
+                                     'marginMm': args.margin_mm, 'extentPercentile': EXTENT_PERCENTILE,
+                                     'normalSource': normal_source}
+                        built = evaluate_prepared(host, axis, radius, dural_margin_mm=args.dural_margin_mm,
+                                                  rule_meta=rule_meta)
+                        row.update(status='feasible', mode='supported-bodies',
+                                   workingGridShape=list(built[1].shape))
+                    except ValueError as error:
+                        row.update(status='refused', reason=str(error))
+                    tried.append(row)
+                    print(json.dumps(row), flush=True)
+                    record['seconds'] = round(time.perf_counter() - started, 1)
+                    receipt.write_text(json.dumps(record, indent=1) + '\n')
+                    if built is not None:
+                        chosen = row
+                        break
+                    continue
                 for slope, thickness, pilot in pilot_bearings(host, roles, axis, radius):
                     if time.perf_counter() - started >= args.budget_seconds:
                         budget_spent = True

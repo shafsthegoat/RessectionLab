@@ -35,22 +35,26 @@ def exposure_declaration(
     hinge_axis=(1, 0, 0),
     outward=(0, 0, 1),
     max_body_cells=20000,
+    dura_hinge_axis=None,
 ):
     """Derive true face-neighbor attachments and immutable gripping/closure landmarks."""
     shape = tuple(shape)
     affine = np.asarray(affine, float)
-    axis = np.asarray(hinge_axis, float)
-    normal = np.asarray(outward, float)
-    axis /= np.linalg.norm(axis)
-    normal -= np.dot(normal, axis) * axis
-    normal /= np.linalg.norm(normal)
-    forward = np.cross(axis, normal)
+
+    def _frame(axis_vec):
+        a = np.asarray(axis_vec, float)
+        n = np.asarray(outward, float)
+        a = a / np.linalg.norm(a)
+        n = n - np.dot(n, a) * a
+        n = n / np.linalg.norm(n)
+        return a, n, np.cross(a, n)
 
     def points(ids):
         return np.stack(np.unravel_index(ids, shape), axis=1) @ affine[:3, :3].T + affine[:3, 3]
 
     bodies = {}
     for name, source in zip(BODIES, (scalp, bone, dura)):
+        axis, normal, forward = _frame(dura_hinge_axis if name == 'dura' and dura_hinge_axis is not None else hinge_axis)
         ids = sorted(set(map(int, source['cells'])))
         if len(ids) < 4 or len(ids) > max_body_cells:
             raise ValueError('EXPOSURE_BODY_SIZE')

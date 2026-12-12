@@ -1,0 +1,221 @@
+"""Tests for opt-in prepared cranial exposure (mode supported-bodies)."""
+from __future__ import annotations
+
+import copy
+import math
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+sys.path[:0] = [str(Path(__file__).resolve().parents[1] / 'scripts')]
+
+import plan_opening_by_rule as rule  # noqa: E402
+from resectionlab import surgical_host_rehearsal as hr  # noqa: E402
+from resectionlab import surgical_operative_exposure as oe  # noqa: E402
+from resectionlab.core import thaw_json  # noqa: E402
+from resectionlab.surgical_engine import SurgicalEngine  # noqa: E402
+from resectionlab.surgical_rl_protection import GuardConfig, ProtectionAnnotation, ProtectionSet  # noqa: E402
+from resectionlab.surgical_scene import from_case  # noqa: E402
+from tests.test_surgical_host_rehearsal import sphere_host  # noqa: E402
+
+
+@pytest.fixture(scope='module')
+def host_study():
+    return sphere_host()
+
+
+@pytest.fixture(scope='module')
+def prepared_built(host_study):
+    derived, scene, landmarks = hr.build_host_rehearsal(
+        host_study,
+        operative_scenario=True,
+        prepared_exposure={
+            'mode': 'supported-bodies',
+            'rule': {
+                'schema': 'resectionlab.opening-by-rule.v1',
+                'candidateRank': 0,
+                'marginMm': 5.0,
+                'extentPercentile': 90.0,
+                'normalSource': 'calvarial-fit',
+            },
+        },
+    )
+    return derived, scene, landmarks
+
+
+def _scene_with_prepared_edit(derived, mapping, mutator):
+    md = thaw_json(derived.metadata)
+    mutator(md['surgical_properties'])
+    case2 = replace(derived, metadata=md)
+    return from_case(case2, mapping)
+
+
+def test_prepared_metadata_and_scene_identity_opt_in(host_study, prepared_built):
+    plain_case, plain_scene, _ = hr.build_host_rehearsal(
+        host_study, operative_scenario=True,
+    )
+    assert 'integrated_rehearsal' not in plain_case.metadata
+    assert 'preparedExposureV1' not in plain_scene.properties
+    assert oe.prepared_removed_cells(plain_scene) == frozenset()
+
+    prep_case, prep_scene, landmarks = prepared_built
+    ir = prep_case.metadata['integrated_rehearsal']
+    assert ir['stage'] == 'prepared_exposure_assumed'
+    assert ir['sourceImageRole'] == 'acquired_baseline_before_assumed_exposure'
+    assert ir['intact_head_access_supported'] is False
+    assert isinstance(ir['assumptions'], (list, tuple)) and ir['assumptions']
+
+    prop = prep_scene.properties['preparedExposureV1']
+    assert prop['schema'] == 'resectionlab.prepared-exposure.v1'
+    assert prop['mode'] == 'supported-bodies'
+    assert prop['provenance'] == 'assumed-research'
+    assert prop['openingActions'] == 0
+    assert prop['sourceHostCaseHash'] == host_study.semantic_hash
+    assert prop['sourceHostRevision'] == host_study.revision
+    assert prop['rule']['normalSource'] == 'calvarial-fit'
+    assert prep_scene.identity != plain_scene.identity
+    assert 'preparedExposure' in landmarks
+
+
+def test_prepared_engine_state_zero_fabrication_and_replay_invariance(prepared_built):
+    _, scene, _ = prepared_built
+    eng = SurgicalEngine(scene)
+    assert eng.actions == []
+    assert eng.history == []
+    assert eng.state['elapsedSeconds'] == 0.0
+    assert eng.state['travelMm'] == 0.0
+    assert eng.state['debrisMm3'] == 0.0
+    assert eng.state.get('injuryV1', {}).get('events', []) == []
+    assert eng.state.get('vesselEncounters', []) == []
+    exp = eng.state[oe.PROPERTY]
+    assert exp['bodies']['scalp']['status'] == 'supported'
+    assert exp['bodies']['dura']['status'] == 'supported'
+    assert exp['bodies']['bone']['status'] == 'parked'
+    assert [o['id'] for o in exp['objects']] == ['retaining-stay-1', 'retaining-stay-2']
+    assert eng.state['slots']['left']['active'] is False
+    assert eng.state['slots']['right']['active'] is False
+
+    view = eng.view()
+    assert view['operativeExposureV1']['accessOpen'] is True
+    assert view['operativeExposureV1']['preparedExposure']['openingActions'] == 0
+
+    fresh_eng = eng.fresh()
+    assert fresh_eng.state_id == eng.state_id
+    assert eng.branch(0).state_id == eng.state_id
+    reloaded = SurgicalEngine.restore(scene, eng.snapshot())
+    assert reloaded.state_id == eng.state_id
+
+
+def test_prepared_accounting_excludes_assumed_kerf_and_preserves_injury(host_study, prepared_built):
+    plain_case, plain_scene, _ = hr.build_host_rehearsal(
+        host_study, operative_scenario=True,
+    )
+    _, prep_scene, _ = prepared_built
+    plain_eng = SurgicalEngine(plain_scene)
+    prep_eng = SurgicalEngine(prep_scene)
+
+    assert 'preparationRemovedMm3' not in plain_eng.metrics()
+    m0 = prep_eng.metrics()
+    assert m0['removedByLabelMm3'] == {}
+    assert m0['targetRemovedMm3'] == 0
+    assert m0['nonTargetRemovedMm3'] == 0.0
+    assert m0['preparationRemovedMm3'] == pytest.approx(
+        prep_scene.properties['preparedExposureV1']['carvedVolumesMm3']['kerfMm3'], abs=1e-6)
+
+    # Simulate removing one real target tumour cell and one non-target cortex cell + real laceration.
+    tumour_id = next(r['id'] for r in prep_scene.regions if r['target'])
+    cortex_id = next(r['id'] for r in prep_scene.regions if r['name'] == 'Cerebral cortex')
+    tumour_cell = int(np.flatnonzero(prep_scene.labels == tumour_id)[0])
+    cortex_cell = int(np.flatnonzero(prep_scene.labels == cortex_id)[0])
+    assert tumour_cell not in oe.prepared_removed_cells(prep_scene)
+    prep_eng.state['removed'].extend([tumour_cell, cortex_cell])
+    prep_eng.state['injuryV1']['lacerated'] = [tumour_cell]
+    prep_eng.state['injuryV1']['contused'] = [cortex_cell]
+    m1 = prep_eng.metrics()
+    assert m1['preparationRemovedMm3'] == m0['preparationRemovedMm3']
+    assert m1['removedByLabelMm3'] == {'Tumour rim': prep_scene.voxel_mm3, 'Cerebral cortex': prep_scene.voxel_mm3}
+    # Lacerated tumour cell earns 0 treatment credit and stays counted in injuryLaceratedTargetMm3.
+    assert m1['targetRemovedMm3'] == 0
+    assert m1['injuryLaceratedTargetMm3'] == pytest.approx(prep_scene.voxel_mm3)
+    assert m1['nonTargetRemovedMm3'] == pytest.approx(prep_scene.voxel_mm3)
+
+
+def test_prepared_validator_refusals(prepared_built):
+    prep_case, prep_scene, _ = prepared_built
+    mapping = list(prep_scene.regions)
+
+    # 1. Declaration-level refusals (schema / actions / runs / volume / host mismatch)
+    cases = [
+        ('wrong schema', lambda p: p['preparedExposureV1'].update(schema='wrong')),
+        ('wrong mode', lambda p: p['preparedExposureV1'].update(mode='conditional-aperture')),
+        ('nonzero openingActions', lambda p: p['preparedExposureV1'].update(openingActions=1)),
+        ('host mismatch', lambda p: p['preparedExposureV1'].update(sourceHostCaseHash='sha256:0000')),
+        ('kerfCellRuns mismatch', lambda p: p['preparedExposureV1']['initial']['kerfCellRuns'].pop()),
+        ('duralOpening columnRuns mismatch', lambda p: p['preparedExposureV1']['duralOpening']['columnRuns'].pop()),
+        ('carvedVolumesMm3 mismatch', lambda p: p['preparedExposureV1']['carvedVolumesMm3'].update(kerfMm3=0.0)),
+        ('angle below supported minimum', lambda p: p['preparedExposureV1']['initial'].update(scalpAngleRad=0.5)),
+        ('boneRest missing', lambda p: p['operativeExposureV1'].pop('boneRest')),
+        ('exterior missing', lambda p: p['operativeExposureV1'].pop('exterior')),
+        ('bad bone attachment seam', lambda p: p['operativeExposureV1']['bodies']['bone']['seamEdges'][0].__setitem__(1, 0)),
+    ]
+    for label, fn in cases:
+        bad_scene = _scene_with_prepared_edit(prep_case, mapping, fn)
+        with pytest.raises(ValueError) as err:
+            SurgicalEngine(bad_scene)
+        msg = str(err.value)
+        assert ('PREPARED_EXPOSURE_INCONSISTENT' in msg or 'OPERATIVE_EXPOSURE' in msg
+                or 'OPERATIVE_EXTERIOR_PLANE_REQUIRED' in msg), f'{label}: {msg}'
+
+    # 2. Direct validate_prepared_exposure post-init consistency refusals
+    eng = SurgicalEngine(prep_scene)
+    good_state = copy.deepcopy(eng.state)
+
+    mutations = [
+        ('missing seam cut', lambda s: s[oe.PROPERTY]['bodies']['scalp']['cut'].pop()),
+        ('mismatched cutEdges', lambda s: s['cutEdges'].pop()),
+        ('wrong reflection angle', lambda s: s[oe.PROPERTY]['bodies']['dura'].update(angleRad=1.6)),
+        ('wrong moment', lambda s: s[oe.PROPERTY]['bodies']['scalp'].update(momentNmm=0.0)),
+        ('stay reaction mismatch', lambda s: s[oe.PROPERTY]['objects'][0].update(reactionMomentNmm=0.0)),
+        ('stay position shifted', lambda s: s[oe.PROPERTY]['objects'][1].update(positionMm=[0.0, 0.0, 0.0])),
+        ('parked bone off support', lambda s: s[oe.PROPERTY]['bodies']['bone'].update(translationMm=[5.0, 0.0, 0.0])),
+        ('missing kerf removal', lambda s: s['removed'].pop()),
+        ('active parked hand', lambda s: s['slots']['left'].update(active=True)),
+        ('inserted parked hand', lambda s: s['slots']['right'].update(inserted=True)),
+        ('parked hand violating exterior', lambda s: s['slots']['left'].update(
+            position=list(prep_scene.properties['preparedExposureV1']['plannedOpening']['targetRasMm']))),
+        ('stay collides with moved bone', lambda s: s[oe.PROPERTY]['objects'][0].update(
+            sourceCell=int(prep_scene.properties['operativeExposureV1']['bodies']['bone']['cells'][0]),
+            fixedPositionMm=list(eng.scene.points([prep_scene.properties['operativeExposureV1']['bodies']['bone']['cells'][0]])[0]))),
+    ]
+    for label, mutate in mutations:
+        eng.state = copy.deepcopy(good_state)
+        mutate(eng.state)
+        with pytest.raises(ValueError, match='PREPARED_EXPOSURE_INCONSISTENT'):
+            oe.validate_prepared_exposure(eng)
+
+    # 3. Protected membership refusal (kerf or parked hand near protected annotation)
+    eng.state = copy.deepcopy(good_state)
+    kerf_mask = np.zeros(prep_scene.shape, dtype=bool)
+    kerf_mask.flat[int(eng.state['removed'][0])] = True
+    ann = ProtectionAnnotation.from_mask(prep_scene, 'prot-kerf', kerf_mask, provenance='assumed-research')
+    ps = ProtectionSet(prep_scene, (ann,), clearance_mm=2.0, required=(), strict=False)
+    with pytest.raises(ValueError, match='PREPARED_EXPOSURE_INCONSISTENT: protected cells overlap kerf'):
+        SurgicalEngine(prep_scene, protection=ps, guard_config=GuardConfig(require_critical_coverage=False))
+
+
+def test_plan_opening_by_rule_prepared_candidate_mode(host_study):
+    roles = hr.host_roles(host_study, include_source_tracts=True)[0]
+    axes = rule.corridor_axes(host_study, roles)[:1]
+    normal = rule.calvarial_normal(host_study, roles, axes[0])
+    built = rule.evaluate_prepared(
+        host_study, axes[0], 22.0, dural_margin_mm=7.0,
+        rule_meta={'schema': 'resectionlab.opening-by-rule.v1', 'candidateRank': 0,
+                   'marginMm': 5.0, 'extentPercentile': 90.0, 'normalSource': 'calvarial-fit'},
+    )
+    case, scene, landmarks = built
+    assert 'preparedExposureV1' in scene.properties
+    assert landmarks['preparedExposure']['openingActions'] == 0
+    assert landmarks['preparedExposure']['plannedOpening']['duralMarginMm'] == 7.0
