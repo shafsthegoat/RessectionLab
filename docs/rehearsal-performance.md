@@ -2896,6 +2896,34 @@ classes at and above p95 and the ten slowest ticks. With
 includes the mailbox, synchronous preparation, loop execution, publication
 and goal replies. It excludes deliberate pacing waits and the terminal flush.
 
+##### Three recorded app workloads (December 12)
+
+The hidden app captures requested 60 seconds with frame recording disabled.
+The capture export used base `c37d60a9` with the control receipt and tick
+instrumentation. The immutable `before-*/live.json` receipts are under
+`qc/patient-to-surgery-20261212/a6/` on the project drive. Use the original
+start packages and the corresponding receipt together.
+
+| Workload | Start package, under `testcases/outputs/patient-to-surgery-20261212/` | Accepted ticks | Mailbox commands | App commit IDs |
+| --- | --- | ---: | ---: | ---: |
+| Late CTRL_1277 | `fixtures/desk/ctrl1277-episode-saved.ressectionlab` | 2,544 | 1,068 | 195 |
+| CTRL_1686 | `fixtures/desk/ctrl1686-episode-saved.ressectionlab` | 2,687 | 1,110 | 199 |
+| PTNT_9458 lateral corridor 2 | `b5/corridor-2/start-final/cusa-standoff.ressectionlab` | 855 | 643 | 117 |
+
+CTRL_1686 missed the final deactivation fence. Corridor 2 captured the return
+input and its `DISPLACEMENT_COLLISION` refusal under the original recorded
+declaration. The opt-in shift membership revision was absent on all three.
+
+The rankings below use the instrumented baseline pass. Each stage value is
+the mean exclusive milliseconds across all ticks over 25 ms in that trace.
+The p95 classes count the main contributors in the upper 5% of all ticks.
+
+| Workload | Ticks over 25 ms | Leading exclusive stages, ms per slow tick | Main p95 classes | Maximum tick | Load average (1/5/15 min) |
+| --- | ---: | --- | --- | --- | --- |
+| CTRL_1277 | 624 (24.5%) | Hex8 build 7.31, polytope build 6.67, material plan 3.15, keyed occupancy 2.89, instrument clock 2.70, material owner patch 2.50, cut transport 2.41, state copy 2.37 | Right apply 81, carving 15, left move 10 | Left move 355 ms, including 274 ms in cold pial nearest points | 4.34/3.75/3.45 |
+| CTRL_1686 | 399 (14.8%) | World tick 5.26, rest-ledger digest 4.81, keyed occupancy 4.55, state copy 3.83, state identity 3.59, contact `touched` 3.50, pial nearest points 2.49 | Idle 52, carving 21, right apply 20, left move 20 | Right deactivation 643 ms, including 502 ms in keyed occupancy | 2.90/3.34/3.34 |
+| PTNT_9458 | 576 (67.4%) | Exterior pia 17.59, pial nearest points 8.60, fluid flood 7.40, contact `touched` 7.28, keyed occupancy 6.27, Hex8 build 5.57, Hex8 factor 4.29 | Right move 25, idle 5, carving 4 | Right move 1,807 ms, including 1,548 ms in cold pial nearest points | 3.82/3.63/3.44 |
+
 The stock sidecar and the profiler hold a scene metadata proof across trusted ticks. They revalidate at least every
 40 ticks, before committing, on both sides of exchanges, and across saves and foreign hooks. Source binding and
 array checks still run at each engine check. A source change aborts the episode with the last installed commit
