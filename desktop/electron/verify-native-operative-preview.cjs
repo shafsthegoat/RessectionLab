@@ -34,6 +34,7 @@ const {inputScript} = require('./verify-eden-planning-helpers.cjs');
 const root = path.resolve(__dirname, '../..');
 const [, , manifestArg, outputArg, mode = 'preview'] = process.argv;
 const rehearsalPlan = mode === 'rehearsal-plan';
+const rehearsalWalkthrough = rehearsalPlan && process.argv.includes('--walkthrough');
 assert(rehearsalPlan || ['preview','baseline','prepare','no-target','stale','reopen','reopen-decision','source-switch','compare-anatomy'].includes(mode),'Unknown verification mode');
 assert(manifestArg && outputArg, 'Pass a disposable native manifest, new evidence directory, and baseline or preview');
 const manifest = fs.realpathSync(manifestArg);
@@ -104,6 +105,14 @@ ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
   activeRequests++;
   try {
     const result = await handler(...args);
+    if(rehearsalWalkthrough&&channel==='research:anatomyPrepare'&&args[1]?.action==='rehearsalRun')
+      report.preparation={status:result.status,wallSeconds:result.wallSeconds,outcomes:result.outcomes};
+    if(rehearsalWalkthrough&&channel==='research:surgicalRehearsal'&&result?.view){
+      const v=result.view;
+      (report.engineStates??=[]).push({command:args[1]?.command,stateId:v.stateId,
+        removedSubSamples:v.removalModelV1?.removedSubSamples,targetRemovedMm3:v.metrics?.targetRemovedMm3,
+        nonTargetRemovedMm3:v.metrics?.nonTargetRemovedMm3});
+    }
     if(process.argv.includes('--capture-field-labels')){
       if(channel==='research:anatomyPlan' && args[1].action==='operativeField'){
         const {intensity, ...metadata}=result;
@@ -278,34 +287,63 @@ app.on('browser-window-created', (_, win) => {
       report.rendererAsset = await js("document.querySelector('script[type=module][src]')?.src.split('/').pop()");
       await until(`document.querySelector('footer')?.textContent.includes('Add a source scan')`);
       if(rehearsalPlan){
-        win.setContentSize(1440,900);
-        await until('innerWidth===1440&&innerHeight===900');
+        const [width,height]=(process.argv[process.argv.indexOf('--size')+1]?.match(/^\d+x\d+$/)?.[0]??'1440x900').split('x').map(Number);
+        assert(['1440x900','1050x720'].includes(`${width}x${height}`));
+        win.setContentSize(width,height);
+        await until(`innerWidth===${width}&&innerHeight===${height}`);
+        if(rehearsalWalkthrough)win.webContents.debugger.attach('1.3');
+        const input=(action,args)=>win.webContents.debugger.sendCommand('Input.'+action,args);
+        const press=async name=>{
+          if(!rehearsalWalkthrough)return click(name);
+          await until(`!!(${button(name)}) && !(${button(name)}).disabled`);
+          const point=await js(`(()=>{const b=${button(name)};
+            b.scrollIntoView({block:'nearest'}); const r=b.getBoundingClientRect();
+            return {x:r.left+r.width/2,y:r.top+r.height/2};})()`);
+          await input('dispatchMouseEvent',{...point,type:'mousePressed',button:'left',clickCount:1});
+          await input('dispatchMouseEvent',{...point,type:'mouseReleased',button:'left',clickCount:1});
+        };
         report.steps={};
         let begin=performance.now();
-        await click('Cases');
-        await capture('cases');
+        await press('Cases');
+        await until("!!document.querySelector('.case-library-actions')");
         report.steps.casesMs=performance.now()-begin;
+        await capture('cases');
         begin=performance.now();
-        await click('Open a saved case…');
+        const openingStarted=begin;
+        await press('Open a saved case…');
         await until(`JSON.parse(document.querySelector('.rl-viewer')?.dataset.sourceDisplayIdentity || '[]')[3]===${JSON.stringify(document.snapshot_id)}`);
         await ready();
         report.steps.openMs=performance.now()-begin;
         await capture('open-study');
         begin=performance.now();
-        await click('Plan & compare');
+        await press('Plan & compare');
         if(process.argv.includes('--expect-refusal')){
           await until("document.querySelector('[aria-label=\"Rehearsal corridors\"]')?.innerText.includes('scalp and skull')");
         }else{
           await until(`!!(${button('Corridor A')}) && !!(${button('Corridor B')})`);
-          await click('Corridor A');
+          await press('Corridor A');
           await until("document.querySelector('[aria-label=\"Rehearsal corridors\"]')?.innerText.includes('Straight reach')");
         }
         report.steps.planMs=performance.now()-begin;
         report.plan=await js("document.querySelector('[aria-label=\"Rehearsal corridors\"]').innerText");
-        await both('rehearsal-plan');
-        if(process.argv.includes('--open-prepared')){
+        if(rehearsalWalkthrough)await capture(process.argv.includes('--expect-refusal')?'refusal':'plan');
+        else await both('rehearsal-plan');
+        if(rehearsalWalkthrough&&process.argv.includes('--expect-refusal')){
+          assert.match(report.plan,/A defaced or brain-only scan cannot supply it/);
+          assert.equal(await js(`!!(${button('Prepare for rehearsal')})`),false);
+          report.steps.openThroughRefusalMs=performance.now()-openingStarted;
+        }else if(rehearsalWalkthrough||process.argv.includes('--open-prepared')){
+          if(rehearsalWalkthrough){
+            begin=performance.now();
+            await press('Prepare for rehearsal');
+            while(!report.preparation&&!report.errors.length&&performance.now()-begin<1800000)await pause(100);
+            report.steps.prepareMs=performance.now()-begin;
+            assert.equal(report.preparation?.status,'prepared');
+            await until(`!!(${button('Prepare for rehearsal')}) && !(${button('Prepare for rehearsal')}).disabled`);
+            await capture('prepared');
+          }
           begin=performance.now();
-          await click('Rehearse');
+          await press('Rehearse');
           await until(`!!(${button('Take instrument')}) && !(${button('Take instrument')}).disabled`,180000);
           report.steps.rehearseMs=performance.now()-begin;
           report.rehearsal=await js("document.querySelector('.surgical-panel').innerText");
@@ -313,13 +351,51 @@ app.on('browser-window-created', (_, win) => {
           assert.match(report.rehearsal,/replay not verified/);
           assert.doesNotMatch(report.rehearsal,/CACHE_MISS|sha256:|practice configuration|stepping law|revision \d|parent action/i);
           assert.match(await js("document.querySelector('.surgical-slots [aria-pressed=true]').innerText"),/right hand.*CUSA/is);
-          if(process.argv.includes('--plain-study-name')){
+          if(rehearsalWalkthrough||process.argv.includes('--plain-study-name')){
             report.header=await js("document.querySelector('.app-header').innerText");
             report.footer=await js("document.querySelector('footer').innerText");
             assert(report.header.includes(document.patient_id));
             assert.doesNotMatch(report.header+' '+report.footer,/OPERATIVE-REHEARSAL|VESSEL-LUMEN/);
           }
-          await both('prepared-field');
+          if(rehearsalWalkthrough){
+            await capture('rehearse');
+            begin=performance.now();
+            await press('Take instrument');
+            const liveSection='document.querySelector(\'[aria-label="Live manipulation"]\')';
+            await until(`${liveSection}?.dataset.steerEngaged==='on'`);
+            await until("document.activeElement?.getAttribute('aria-label')==='Manipulation pad'");
+            report.steps.takeCusaMs=performance.now()-begin;
+            await capture('take-cusa');
+            const field="JSON.parse(document.querySelector('.rl-viewer-anatomy-image')?.dataset.recordedRemoval??'{}')";
+            const before=await js(field);
+            const cut=(`((${field}).subSamples??0)>${before.subSamples??0} || ((${field}).cells??0)>${before.cells??0}`);
+            const key=(type,code,key,windowsVirtualKeyCode)=>input('dispatchKeyEvent',{type,code,key,windowsVirtualKeyCode});
+            begin=performance.now();
+            try{
+              await key('keyDown','Space',' ',32);
+              await key('keyDown','KeyW','w',87);
+              await until(cut,7000);
+              report.steps.firstCutMs=performance.now()-begin;
+              report.steps.openThroughFirstCutMs=performance.now()-openingStarted;
+              await pause(250);
+            }finally{
+              await key('keyUp','KeyW','w',87);
+              await key('keyUp','Space',' ',32);
+            }
+            report.firstCut={before,after:await js(field)};
+            await capture('first-cut');
+            await press('Put down instrument');
+            await until(`${liveSection}?.dataset.steerEngaged==='off'`);
+            const stop=await js(`!!(${button('Stop live practice')})`)?'Stop live practice':'End episode';
+            if(await js(`!!(${button(stop)})`))await press(stop);
+            await until("!document.querySelector('.practice-hold-status[data-episode-id]') && document.querySelector('.surgical-panel[data-practice-active=true]')");
+            while(activeRequests)await pause(100);
+            report.firstCut.committed=await js(field);
+            assert(report.firstCut.committed.subSamples>before.subSamples||
+              report.engineStates?.at(-1)?.nonTargetRemovedMm3>report.engineStates?.[0]?.nonTargetRemovedMm3||
+              report.engineStates?.at(-1)?.targetRemovedMm3>report.engineStates?.[0]?.targetRemovedMm3,
+            'The committed endpoint must record modeled tissue removal');
+          }else await both('prepared-field');
         }
         finish();
         return;

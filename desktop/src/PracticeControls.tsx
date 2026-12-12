@@ -130,17 +130,17 @@ export function PracticeControls({c, blocked, settings, params, duration, prepar
     </OtherControls>
     {c.episode && <div role="status" className="practice-hold-status" data-episode-id={c.episode.episodeId}
       data-episode-outcome={c.episode.last ? `${c.episode.last.goal}:${c.episode.last.status}:${c.episode.last.outcomeClass ?? ''}` : ''}>
-      Episode running{c.episode.behind ? ' · engine behind real time' : ''}{c.episode.message ? ` · ${c.episode.message}` : ''}
-      <button type="button" onClick={() => void c.stopEpisode('Leave.')}>End episode</button></div>}
+      {preparedEntry?'Instrument in use':'Episode running'}{c.episode.behind ? (preparedEntry?' · simulation slower than real time':' · engine behind real time') : ''}{c.episode.message ? ` · ${c.episode.message}` : ''}
+      <button type="button" onClick={() => void c.stopEpisode('Leave.')}>{preparedEntry?'Stop live practice':'End episode'}</button></div>}
     {!!view.episodeDisplay?.stale.length && <details className="surgical-note" aria-label="Stale episode fields">
-      <summary>Some views show the episode’s starting state</summary>
+      <summary>{preparedEntry?'Some views show the starting field':'Some views show the episode’s starting state'}</summary>
       <p>{view.episodeDisplay.stale.map(field=>episodeStaleFields[field]).join(' · ')}</p>
     </details>}
     {drawnWall&&(drawnWall.pending||!!drawnWall.ageTicks)&&<p className="surgical-note" role="status">
-      {drawnWall.wallRevision===null?'Cavity wall awaiting its first drawn sample':`Cavity wall last sampled ${drawnWall.ageTicks} ticks earlier`}
-      {drawnWall.pending&&drawnWall.wallRevision!==null?' · newer wall pending':''}
+      {preparedEntry?'Cavity view is catching up':drawnWall.wallRevision===null?'Cavity wall awaiting its first drawn sample':`Cavity wall last sampled ${drawnWall.ageTicks} ticks earlier`}
+      {!preparedEntry&&drawnWall.pending&&drawnWall.wallRevision!==null?' · newer wall pending':''}
     </p>}
-    {!!pendingSlots.length&&<p className="surgical-note" role="status">Instrument geometry pending · {pendingSlots.map(slot=>`${slot} hand`).join(', ')}</p>}
+    {!!pendingSlots.length&&<p className="surgical-note" role="status">{preparedEntry?'Instrument view is catching up':'Instrument geometry pending'} · {pendingSlots.map(slot=>`${slot} hand`).join(', ')}</p>}
     {inputMode === 'live' && liveAvailable ? <LiveManipulation key={c.slot + ':' + slot.instrument} c={c} blocked={blocked} params={params}/> :
     continuous ? <PracticeHoldControls c={c} blocked={blocked} params={params} onRequest={(action,origin)=>{
       setRequest({action,position:origin.position,previousOutcome:origin.outcome});

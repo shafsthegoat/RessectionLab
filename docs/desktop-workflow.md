@@ -370,6 +370,13 @@ instrument settings. Take the CUSA to begin using the field. The opening
 stays labeled as assumed and the saved start identifies its replay status
 until it is verified.
 
+The [hidden native workspace verifier](../desktop/electron/verify-native-operative-preview.cjs)
+supports `rehearsal-plan --walkthrough --size 1440x900` and the compact
+`1050x720` size. It exercises the Case library, Plan, preparation and
+the first CUSA cut with the production controls. Use `--expect-refusal`
+for a defaced study. It records stage timings and stills on the verified
+data drive.
+
 The operation prepares registered anatomy, checks an assumed exposure,
 builds the working surfaces, fits vessel boundaries, connects the cortical
 surface, then positions the instruments. It records the result and elapsed
