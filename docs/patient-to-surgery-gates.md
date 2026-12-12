@@ -20,8 +20,8 @@ the December 12 numbers of the closed branch are context, not current measuremen
 | Gate | Target | State on this branch | Evidence |
 | --- | --- | --- | --- |
 | Physical time | at least 1x, 40 Hz world clock, 25 ms per tick | FAIL. App, 180 s, CTRL_1277, `36111c93`: 31.7 ticks/s (0.79x, backlog 1,498) at 1440 × 900 and 33.4 (0.83x, backlog 1,198) at 1050 × 720; tick p50 15 / p95 76 and 68 ms; publish p95 61 and 63 ms, max 1,408 ms. Headless late carve p50 40.6 / p95 99.7 ms | drive `qc/patient-to-surgery-20261212/desk-36111c93/`; local `a2/` |
-| Completed frames | at least 30 FPS, GPU-fenced | FAIL. 24.8 and 28.3 FPS over 180 s; renderer long tasks median 105 ms | same |
-| Input to visible physical response | p95 under 100 ms, every input accounted | FAIL. p50 134 and 131 ms, p95 241 and 299 ms on matched inputs; 231 of 505 and 180 of 371 inputs matched. Unmatched: 152 and 112 `cancelGoal`, 98 and 70 `apply`, 17 and 3 `move`; not yet classified as superseded, cancelled, refused or unexplained | same |
+| Completed frames | at least 30 FPS, GPU-fenced | CTRL_1277, 60 s, `c6d3ef3e`: 32.1 and 35.7 FPS with no long task; a 180 s run at 1050 × 720 gave 29.2 FPS with one 52 ms task. CTRL_1686 last measured 22.8 and 25.9 before this change. Not yet a pass: 180 s is under 30, the second anatomy is unmeasured, the machine was not quiet | drive `qc/patient-to-surgery-20261212/a4/` |
+| Input to visible physical response | p95 under 100 ms, every input accounted | FAIL. CTRL_1277, 60 s, `c6d3ef3e`: p50 112 / p95 208 ms (1440 × 900) and p50 106 / p95 189 ms (1050 × 720) on 88 and 87 of 181 inputs. Every input is now classified: 88/87 applied, 56/58 cancelled, 2/2 refused, 35/34 unexplained (28 applies each; the engine publishes no per-input effect) | same |
 | Warm reopen | under 10 s | NOT MEASURED | |
 | Frozen visual iteration | under 30 s | NOT MEASURED | |
 | Continuous free session | at least 10 min on both anatomies, both sizes | NOT RUN. The 180 s scripted sessions ended without an error but failed the harness's coverage check: late activations refused, several deactivations and (at 1050 × 720) three right-hand gestures without physical travel | same |
@@ -216,6 +216,14 @@ lead thread.
   25.7 and 35.8 ticks/s, 45.2 and 35.4 FPS, response p50 124 and 102 ms, p95 264 and 222 ms, 74 and 72 of 153
   inputs matched, long tasks median 89 and 96 ms. CTRL_1686: see the gate table; stale geometry up to 804 ms.
   Qualifying measurements need the machine quiet: delegates are paused for them.
+- **Workstream A, unit 4 (`2ad72b26` … `c6d3ef3e`, renderer).** The 105 ms was the pial overlay rebuilding
+  about 243,000 rows as base64 on each FIELD; shared-pia installs reached 93 ms and wall posing 13 ms. Typed rows,
+  in-place updates and worker-prepared poses bring the binary FIELD apply to 2 ms p95 and remove the long tasks
+  and the stale-geometry frames in 60 s sessions. FIELD flush plus the first viewer install is still 33–37 ms
+  p95 (exposure geometry 18–29 ms on removal revisions), over the 8 ms target. Display equality: incremental
+  against fresh build through removal, relocation and commit flush in a renderer test; zero changed pixels in two
+  frozen-studio comparisons. Memory over a 180 s run: +41 MiB process (was +374). Next: the median response is
+  itself above 100 ms, so the delay is in the path, hop by hop (unit 5).
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
 - **Running:** see the lead thread for task ids. Heavy jobs go one at a time through `scripts/dev_job.py`.
 - **Next:** workstream A freezes complete-tick workloads on the episode path and removes measured exact costs;
