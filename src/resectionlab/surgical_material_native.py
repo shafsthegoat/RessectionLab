@@ -68,6 +68,7 @@ _counters = {'native': 0, 'unavailable': 0, 'uncutDecoded': 0, 'uncutReused': 0,
              'piaRows': 0, 'residentHits': 0, 'residentMisses': 0,
              'cubeStampBumps': 0, 'transportReference': 0}
 _transport_reference_reasons = dict.fromkeys(('reference-path', 'unavailable', 'other-type'), 0)
+_field_fallbacks = {}
 # RESECTIONLAB_REFERENCE_PATHS name: ``material-polytope-resident`` builds every gather directly instead of answering
 # a gather whose inputs are unchanged from the held result (``_Mirror.held``).
 RESIDENT = 'material-polytope-resident'
@@ -420,6 +421,8 @@ class _NumpyFieldStore:
 def _new_field_store(n, limit):
     native = _qualified_module() if np.little_endian else None
     store_type = getattr(native, 'FieldStore', _NumpyFieldStore)
+    if store_type is _NumpyFieldStore:
+        note_field_fallback('numpy')
     return store_type(n, limit)
 
 
@@ -682,8 +685,22 @@ def strict_live_identity():
             'flags': list(recipe.FLAGS)}
 
 
+def field_identity():
+    if reference_paths.use_reference(FIELD_REFERENCE):
+        return {'mode': 'dict'}
+    native = _qualified_module() if np.little_endian else None
+    if not hasattr(native, 'FieldStore'):
+        return {'mode': 'numpy', 'reason': _selection[3] if _selection else 'non-little-endian host'}
+    return {'mode': 'native', 'binarySha256': _selection[2]}
+
+
 def counters():
-    return {**_counters, 'transportReferenceByReason': dict(_transport_reference_reasons)}
+    return {**_counters, 'transportReferenceByReason': dict(_transport_reference_reasons),
+            'fieldFallbackByReason': dict(_field_fallbacks)}
+
+
+def note_field_fallback(reason):
+    _field_fallbacks[reason] = _field_fallbacks.get(reason, 0) + 1
 
 
 def note_transport_reference(reason):

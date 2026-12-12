@@ -2177,7 +2177,9 @@ class EpisodeRunner:
                         view_process = ProcessPoolExecutor(max_workers=1, mp_context=get_context('spawn'),
                                                            initializer=_open_view_process,
                                                            initargs=(_view_process_source(fork),))
-                    view = view_process.submit(_view_in_process, fork.state, fork.actions, fork.history,
+                    from .surgical_removal_field import state_for_export
+                    state = state_for_export(fork.state)
+                    view = view_process.submit(_view_in_process, state, fork.actions, fork.history,
                                                identity, fields).result()
                 if fields is None or 'fragments' in fields:
                     view['fragments'] = view_fields.fragments(fork)

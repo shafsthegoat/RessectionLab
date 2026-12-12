@@ -51,6 +51,7 @@ import math
 import numpy as np
 
 from . import reference_paths
+from .surgical_material_native import FIELD_REFERENCE, MaterialField
 from .surgical_occupancy import values_many
 
 PROPERTY = 'removalFieldV1'
@@ -240,7 +241,50 @@ def validate(declaration, spacing=(1., 1., 1.)):
 def state(engine):
     """The field state, or None when the model is not enabled."""
     cusa = engine.state.get('cusaV4')
-    return cusa.get(PROPERTY) if type(cusa) is dict else None
+    field = cusa.get(PROPERTY) if type(cusa) is dict else None
+    if type(field) is not dict or reference_paths.use_reference(FIELD_REFERENCE):
+        return field
+    if engine.__dict__.get('_material_store_rejected') is field:
+        return field
+    from .surgical_engine import SurgicalEngine
+    if type(engine) is not SurgicalEngine or engine.__dict__.get('_resident') is not None:
+        return field
+    try:
+        result = _adopt_field(field, math.prod(engine.scene.shape))
+    except (ValueError, KeyError, TypeError, OverflowError):
+        engine.__dict__['_material_store_rejected'] = field
+        from .surgical_material_native import note_field_fallback
+        note_field_fallback('unsupported-graph')
+        return field
+    cusa[PROPERTY] = result
+    return result
+
+
+def _adopt_field(field, limit):
+    cells, emptied = field['cells'], field['emptied']
+    front = field.get('uncutDistance', {})
+    if type(cells) is not dict or type(emptied) is not list or type(front) is not dict:
+        raise TypeError('expected builtin material containers')
+    seen = {id(cells), id(front), id(emptied)}
+    if len(seen) != 3:
+        raise ValueError('aliased material containers')
+    for row in (*cells.values(), *front.values()):
+        if type(row) is not list or id(row) in seen:
+            raise ValueError('aliased or unsupported material row')
+        seen.add(id(row))
+    return MaterialField(field, limit)
+
+
+def state_for_export(state):
+    """Substitute exact ordered JSON for the typed material field at an encoding boundary."""
+    cusa = state.get('cusaV4')
+    exported = cusa_for_export(cusa)
+    return state if exported is cusa else {**state, 'cusaV4': exported}
+
+
+def cusa_for_export(cusa):
+    field = cusa.get(PROPERTY) if type(cusa) is dict else None
+    return {**cusa, PROPERTY: field.json_view()} if type(field) is MaterialField else cusa
 
 
 def enabled(engine):
@@ -308,6 +352,7 @@ def configure(engine, declaration):
         host['progressExact'].clear()
         host['contactSeconds'].clear()
     host[PROPERTY] = field
+    state(engine)
     return {'kind': 'removal_field_enabled', 'revision': REVISION,
             'subSamplesPerAxis': merged['subSamplesPerAxis'],
             'fragmentationMarginMm': merged['fragmentationMarginMm'], 'discardedPendingMm3': pending}
@@ -329,6 +374,7 @@ def _configure_revision_2(engine, host, merged, upgraded):
     if merged['materialBoundary'] is not None:
         field['materialBoundaryV1'] = boundary.initial_record(engine, merged)
     host[PROPERTY] = field
+    state(engine)
     event = {'kind': 'removal_field_enabled', 'revision': REVISION_2, 'subSamplesPerAxis': merged['subSamplesPerAxis'],
              'cusaTipRevision': merged['cusaTipRevision'], 'materialBoundary': merged['materialBoundary'], 'discardedPendingMm3': pending}
     if upgraded is not None:

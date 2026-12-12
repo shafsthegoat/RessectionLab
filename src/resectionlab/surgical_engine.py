@@ -42,6 +42,7 @@ from . import surgical_injury as injury
 from . import surgical_cusa_v4 as cusa_v4
 from . import surgical_suction_traction as suction_traction
 from . import surgical_removal_field as removal_field
+from .surgical_material_native import MaterialField
 from . import surgical_world_clock as world_clock
 
 # Opt-in instrument laws with no compiled ledger; such scenes run the reference.
@@ -378,6 +379,8 @@ def _canonical_chunk(value, depth, whole=True, ledgers=None):
     None means the whole value must take the reference path.
     """
     kind = type(value)
+    if kind is MaterialField:
+        return _canonical_chunk(value.json_view(), depth, whole=whole, ledgers=ledgers)
     split = (kind is list or kind is tuple) and len(value) > 64 and type(value[0]) is dict
     if whole and not split:
         payload = native_backend.canonical_bytes(value, _digest_fallback)
@@ -3274,7 +3277,8 @@ class SurgicalEngine:
                 **({'protectionContract': copy.deepcopy(self._protection_contract)} if self._protection_contract else {}),
                 **({'cranialStagesContract': self._cranial_stages.as_dict()} if self._cranial_stages is not None else {}),
                 **({'provisional': copy.deepcopy(self.__dict__['_provisional'])} if '_provisional' in self.__dict__ else {}),
-                'checkpoint': {'position': len(self.actions), 'stateId': state_id, 'state': _detached(self.state)}}
+                'checkpoint': {'position': len(self.actions), 'stateId': state_id,
+                               'state': _detached(removal_field.state_for_export(self.state))}}
 
     @classmethod
     def restore(cls, scene, record, *, check=None, use_cache=False, force_verify=False, verified_cache=None, on_boundary=None,

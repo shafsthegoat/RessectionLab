@@ -1400,3 +1400,10 @@ between an owned field and its views. Build and test the columns with
 `.venv/bin/python -m pytest tests/test_surgical_material_field_store.py -q`.
 The randomized comparison rebuilds both backends after each operation at all three
 sample counts and checks held views, fork isolation, rollback and ordered export.
+
+Stock engine states adopt the ordered views when the removal field is declared or
+first read from a checkpoint. The field's declaration, exact carry, removal totals
+and provenance stay in the Python state. State IDs, snapshots, segmented verification
+and cache capture use the existing JSON layout. `material-field-store` selects the
+original containers as a whole. Existing package schemas and declarations apply to
+both representations.

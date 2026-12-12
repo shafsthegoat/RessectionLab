@@ -39,6 +39,9 @@ Fluid law revision 4 (surgical_fluid_container): ``fluid-container`` answers con
 components by union-find, rebuilds every flood on a container change and runs the Python flood instead of the
 resident arrays, flood reuse and native ``priority_flood_container``.
 
+Material field (surgical_removal_field, surgical_material_native): ``material-field-store`` keeps the
+original dict and list representation and the dict-backed polytope mirror.
+
 Material lattice of pia-clipped-v3 (surgical_material_boundary, surgical_material_native):
 ``cusa-unused-tube-gather`` fully builds the starting-pose samples that a moving flat tube discards.
 ``material-polytope-builder`` builds the polytopes in Python from the decoded word lists instead of the native

@@ -145,3 +145,42 @@ def test_missing_front_keeps_its_insertion_position_only_when_present(factory, m
     assert field.json_view()['uncutDistance'] == {}
     front['0'] = [0, 0x7f7f7f7f]
     assert field.json_view()['uncutDistance'] == {'0': [0, 0x7f7f7f7f]}
+
+
+def test_engine_snapshot_and_cache_parts_match_reference_and_reopen(tmp_path, monkeypatch):
+    import json
+
+    from resectionlab import reference_paths, surgical_verified_cache as cache
+    from resectionlab.surgical_engine import SurgicalEngine
+    from resectionlab.surgical_removal_field import state
+    from test_surgical_removal_field import Q, block, declaration, episode_actions
+
+    actions = episode_actions()
+    engine = block(field=declaration())
+    owned_ids = [engine.step(action)['stateId'] for action in actions]
+    assert isinstance(state(engine), material.MaterialField)
+    assert state(engine)['cells']
+    owned = engine.snapshot()
+    original = reference_paths.use_reference
+    monkeypatch.setattr(reference_paths, 'use_reference', lambda name: name == material.FIELD_REFERENCE or original(name))
+    legacy = block(field=declaration())
+    assert [legacy.step(action)['stateId'] for action in actions] == owned_ids
+    assert type(state(legacy)) is dict
+    legacy_snapshot = legacy.snapshot()
+    compact = dict(separators=(',', ':'), allow_nan=False)
+    assert json.dumps(owned, **compact) == json.dumps(legacy_snapshot, **compact)
+    verified = cache.VerifiedSurgicalCache(tmp_path)
+    fingerprint = '1' * 64
+    parts = []
+    for case in (engine, legacy):
+        writer = cache._ReplayWriter(verified, verified._pending(), b'\0' * 32, fingerprint, None)
+        writer.capture(case)
+        assert not writer.closed
+        parts.append({path.name: path.read_bytes() for path in writer.directory.glob('*.json.gz')})
+    assert parts[0] and parts[0] == parts[1]
+    monkeypatch.setattr(reference_paths, 'use_reference', original)
+    reopened = SurgicalEngine.restore(engine.scene, json.loads(json.dumps(owned)), use_cache=False)
+    assert reopened.state_id == engine.state_id
+    next_action = {'slot': 'left', 'operation': 'apply', 'duration': .5,
+                   'pose': {'position': [12., 12., 11.], 'quaternion': Q}}
+    assert reopened.step(next_action) == engine.fork().step(next_action)

@@ -21,6 +21,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from .native_backend import canonical_digest, native_json_copy
+from .surgical_material_native import MaterialField
 
 if TYPE_CHECKING:
     from .critical_evidence import CriticalStructureEvidence
@@ -68,6 +69,8 @@ def freeze_json(value: Any) -> Any:
         if not math.isfinite(value):
             raise ValueError("metadata cannot contain nonfinite numbers")
         return value
+    if type(value) is MaterialField:
+        value = value.json_view()
     if isinstance(value, Mapping):
         if not all(isinstance(key, str) for key in value):
             raise ValueError("metadata keys must be strings")
