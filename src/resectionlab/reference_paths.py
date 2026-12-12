@@ -18,6 +18,7 @@ for each tick instead of sharing proofs on a trusted writer. ``rest-snapshot-dee
 rest model with deepcopy instead of using the engine's exact detached graph copier.
 ``episode-publication-cold`` leaves pial projection tables and band preparation until first use.
 ``episode-pial-binding`` selects the pial transport's rest-space owner rows anew for each projection.
+``episode-pial-display-rows`` builds the pial band's rows from the complete projection used by contact.
 ``episode-wall-owned-rows`` uses the existing mask-wall snapshot comparison instead of owned-row revisions.
 ``episode-field-coalescing`` sends every changed FIELD sample before the reader acknowledges the prior one.
 

@@ -1172,16 +1172,20 @@ class PialBand:
         return self._order[at]
 
     def rows(self, engine):
-        """``(change key, rows)``: the key changes only when the engine's projection object changed."""
+        """``(change key, rows)`` for the exact current voxel projection."""
         from . import surgical_pial_boundary as pial
-        projection = pial._motion_result(engine, self.surface)
-        if projection is self.projection:
-            return self.key, self.buffer
-        if isinstance(projection, pial._PackedMotion):
-            voxels, changed = projection.ijk, projection.vertices
+        if reference_paths.use_reference('episode-pial-display-rows'):
+            projection = pial._motion_result(engine, self.surface)
+            if projection is self.projection:
+                return self.key, self.buffer
+            if isinstance(projection, pial._PackedMotion):
+                voxels, changed = projection.ijk, projection.vertices
+            else:
+                _, ijk, changed, _ = projection
+                voxels = ijk[changed]
         else:
-            _, ijk, changed, _ = projection
-            voxels = ijk[changed]
+            changed, voxels = pial.episode_positions(engine, self.surface)
+            projection = None
         changed = np.asarray(changed, np.int64)
         rows = self._rows_of(changed)
         buffer = self.rest.copy()
@@ -1318,9 +1322,10 @@ class MaterialWall:
             self.inputs = ({}, (), (), {})
             self.owned_mask = boundary.owned_mask_wall(field)
             self.cursor = None
-            self._sample_mask_reference(engine)
             if self.owned_mask:
-                self.cursor = boundary.wall_cursor(engine)
+                self._rebuild_mask(engine)
+            else:
+                self._sample_mask_reference(engine)
 
     def full_label_wall(self, engine):
         from . import surgical_material_boundary as boundary
@@ -1410,7 +1415,23 @@ class MaterialWall:
             rows[i, 1 + words + distance_words:] = uncut if uncut is not None else null_word
         return rows
 
-    def sample_mask(self, engine):
+    def _rebuild_mask(self, engine):
+        from . import surgical_material_boundary as boundary
+        from . import surgical_removal_field as rf
+
+        self.cursor = boundary.wall_cursor(engine)
+        if self.cursor is None:
+            self.buffer = self.buffer[0][:0], self.buffer[1][:0]
+            self.coverage.clear()
+            self.inputs = ({}, (), (), {})
+            self._sample_mask_reference(engine)
+            return
+        keys = self.cursor.band.astype('<i4')
+        removed = set(engine.state['removed'])
+        uncut = rf.state(engine).get(boundary.UNCUT, {})
+        self.buffer = keys, self._mask_rows(engine, keys, removed, uncut)
+
+    def sample_mask(self, engine, revision=None):
         """Read the owned rows changed since this wall, or rebuild after a lost cursor."""
         from . import surgical_material_boundary as boundary
         from . import surgical_removal_field as rf
@@ -1424,13 +1445,11 @@ class MaterialWall:
             self.none += 1
             self.fallbacks += 1
             self.none_causes['cursor-invalidated'] += 1
-            self.buffer = self.buffer[0][:0], self.buffer[1][:0]
-            self.coverage.clear()
-            self.inputs = ({}, (), (), {})
-            self._sample_mask_reference(engine)
+            if revision is not None:
+                self.fallback_revisions.append(revision)
+            self._rebuild_mask(engine)
             self.fallback_rows += len(self.buffer[0])
             self.fallback_bytes += sum(array.nbytes for array in self.buffer)
-            self.cursor = boundary.wall_cursor(engine)
             return
         changed, _, _, self.cursor = delta
         if not len(changed):
@@ -2263,7 +2282,7 @@ class EpisodeRunner:
                         return
             else:
                 started = self.clock()
-                wall.sample_mask(current)
+                wall.sample_mask(current, revision)
                 wall.build_ms.append((self.clock() - started) * 1e3)
             publisher.install_wall(wall.buffer, revision, revision)
             wall_bucket = bucket
@@ -2431,7 +2450,7 @@ class EpisodeRunner:
                         if not _same_key(inputs, wall.inputs) and not wall.sample_label(engine, inputs):
                             finish_wall(view_worker.submit(build_wall, engine, final_revision), final_revision)
                     else:
-                        wall.sample_mask(engine)
+                        wall.sample_mask(engine, final_revision)
                     publisher.install_wall(wall.buffer, final_revision, final_revision)
                     wall_revision = publisher.current[stream.WALL][0]
                     started = self.clock()

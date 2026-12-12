@@ -504,18 +504,11 @@ def _single_transport(engine, surface, base):
     if (cached is not None and cached[0] is base and cached[1] is transport
             and cached[2] is table and cached[3] == removed_ids):
         return cached[4]
-    owners = np.asarray(transport.owner_ids, dtype=np.int64)
-    rows, position = _transport_binding(engine.scene, table, owners, removed_ids)
+    rows, moved = _transport_voxels(engine.scene, table, transport, removed_ids)
     result = base
     if len(rows):
         xyz, ijk, changed, _ = base.materialize(surface) if isinstance(base, _PackedMotion) else base
-        rest = surface.ijk[rows].astype(float)
-        elements = transport.owner_elements[position]
-        t = (rest - transport.element_low[elements]) / transport.cells_per_element
         affine = transport.affine
-        world = rest @ affine[:3, :3].T + affine[:3, 3]
-        world += np.einsum('nc,ncd->nd', mechanics._corner_weights(t), transport.corners[elements])
-        moved = ((world - affine[:3, 3]) @ np.linalg.inv(affine[:3, :3]).T).astype('<f4')
         xyz, ijk = np.array(xyz, dtype=float, copy=True), np.array(ijk, copy=True)
         ijk[rows] = moved
         xyz[rows] = ijk[rows] @ affine[:3, :3].T + affine[:3, 3]
@@ -526,6 +519,52 @@ def _single_transport(engine, surface, base):
         result = xyz, ijk, changed, bound
     engine._source_pial_single_transport = base, transport, table, removed_ids, result
     return result
+
+
+def _transport_voxels(scene, table, transport, removed_ids):
+    from .surgical_tissue_mechanics_v3 import _corner_weights
+
+    owners = np.asarray(transport.owner_ids, dtype=np.int64)
+    rows, position = _transport_binding(scene, table, owners, removed_ids)
+    rest = table.surface.ijk[rows].astype(float)
+    if not len(rows):
+        return rows, rest.astype('<f4')
+    elements = transport.owner_elements[position]
+    t = (rest - transport.element_low[elements]) / transport.cells_per_element
+    affine = transport.affine
+    world = rest @ affine[:3, :3].T + affine[:3, 3]
+    world += np.einsum('nc,ncd->nd', _corner_weights(t), transport.corners[elements])
+    moved = ((world - affine[:3, 3]) @ np.linalg.inv(affine[:3, :3]).T).astype('<f4')
+    return rows, moved
+
+
+def episode_positions(engine, surface):
+    """The pial projection's exact voxel rows, with no dense materialization or RAS bound for display."""
+    from . import surgical_material_boundary as boundary
+    from . import surgical_removal_field as removal
+    from . import surgical_tissue_mechanics_v3 as mechanics
+
+    base = _base_motion_result(engine, surface)
+    if isinstance(base, _PackedMotion):
+        vertices, voxels = base.vertices, base.ijk
+    else:
+        vertices = base[2]
+        voxels = base[1][vertices]
+    if removal.material_boundary(engine) is None:
+        return vertices, voxels
+    transport = mechanics.cut_transport(engine)
+    if transport is None or not len(transport.owner_ids):
+        return vertices, voxels
+    rows, moved = _transport_voxels(engine.scene, boundary.table(engine), transport, tuple(engine.state['removed']))
+    if not len(rows):
+        return vertices, voxels
+    changed = np.union1d(vertices, rows[np.any(moved != surface.ijk[rows], axis=1)])
+    target = surface.ijk[changed]
+    target[np.searchsorted(changed, vertices)] = voxels
+    select = np.isin(rows, changed, assume_unique=True)
+    target[np.searchsorted(changed, rows[select])] = moved[select]
+    keep = np.any(target != surface.ijk[changed], axis=1)
+    return changed[keep], target[keep]
 
 
 def _transport_binding(scene, table, owners, removed_ids):

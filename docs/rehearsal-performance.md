@@ -3012,12 +3012,27 @@ bytes across its 79 ticks. Whole field encoding and dispatch averaged 0.013 ms a
 took 1.42 / 1.92 ms p50 / p95 over the reference late episode. Commit installation may also capture an authenticated
 cache position when the bridge has an active cache writer. The timed frozen episode uses an in-memory installed branch.
 
+The historical hidden app probe's 765 ms publication maximum fell in revisions 538–545, inside the left-hand
+withdrawal's motion run. The 381 ms engine-side maximum fell in revisions 1558–1565 during active right-hand
+steering. Both windows lie between commits. The older receipt stores one maximum per window. A separately
+instrumented 45 s reference run located the same withdrawal class at revision 585 with 361 ms of publication,
+including 346 ms of pial projection, 12 ms of moved-raster work and 2.6 ms of FIELD work. Its largest engine-side
+tick was another left-hand move at revision 592, 238 ms with 0.04 ms publication and no commit. It did not reproduce
+the historical 381 or 765 ms sample. The historical receipt cannot identify the exact engine stage of the 381 ms case.
+
 Admission now warms the pial table and the fixed owner binding for the admitted patch before ticking. Binding reuse
 compares the ordered Hex8 owners and removed cells against the scene-bound table. Current corner displacements still
 drive each projection. The owned mask-wall publisher reads the store's per-source revisions and the wall journal,
 including tombstones. It rebuilds changed packed rows and falls back to a full wall if lineage cannot be proven.
 Binary readers can coalesce upcoming display samples and cumulative sends while an acknowledgement is outstanding.
 The stop always samples the committed endpoint before sending END. [Episode stream contract](episode-stream-contract.md#preparation-and-reader-backpressure)
+
+The band can now build its exact voxel rows directly from the base projection and the current cut transport, without
+materializing the full world-space contact surface. In the locked late runs the reference, prepared binding and direct
+band paths averaged 54.9, 42.0 and 39.8 ms per late-carve pial sample. Whole-late publication p95 was 48.0, 42.2 and
+38.8 ms. Switching to the direct band path kept all 77 late and 86 wet commit boundaries equal. The delayed-reader
+frame checks compare decoded wall rows, pial positions and cut transport against a fresh complete view, including the
+forced terminal field.
 
 #### Live tick stage profile and the live transaction (December 10)
 

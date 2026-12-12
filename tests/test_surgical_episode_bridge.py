@@ -1030,6 +1030,7 @@ def test_label_wall_cursor_survives_an_accepted_episode_tick():
 
 @pytest.mark.parametrize('references', [frozenset(), frozenset({
     'episode-publication-cold', 'episode-pial-binding', 'episode-wall-owned-rows', 'episode-field-coalescing',
+    'episode-pial-display-rows',
 })], ids=['candidate', 'reference'])
 def test_sampled_wall_pial_and_transport_match_a_full_view_with_delayed_ack(references, monkeypatch):
     from resectionlab import reference_paths, surgical_material_boundary as boundary

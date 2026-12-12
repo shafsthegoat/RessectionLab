@@ -11,6 +11,7 @@
 
 Episode scenarios run unpaced through ``EpisodeRunner`` and its normal commit and synchronous stream paths.
 The episode report compares ids at recorded commit boundaries. See docs/rehearsal-performance.md for setup.
+Set ``RESECTIONLAB_EPISODE_PUBLICATION_PROFILE=1`` to include field families, bytes, source age and tick kinds.
 
 The package (any ``.ressectionlab`` with a practice-resumable saved state) is opened through ``BridgeSession``
 exactly as the desktop does (``loadCase``, ``resumeSavedState``). ``CONFIG`` (JSON, every key optional):
@@ -907,6 +908,12 @@ def _stage_functions(mode):
         ('materialPolytopeBuild', 'surgical_material_native', '_build'),
         ('materialPolytopeReconcile', 'surgical_material_native', '_Mirror.reconcile'),
         ('fieldPublisher', 'surgical_live_loop', 'FieldPublisher.sample'),
+        ('pialBand', 'surgical_live_loop', 'PialBand.rows'),
+        ('pialDisplayRows', 'surgical_pial_boundary', 'episode_positions'),
+        ('pialBaseMotion', 'surgical_pial_boundary', '_base_motion_result'),
+        ('pialTransportVoxels', 'surgical_pial_boundary', '_transport_voxels'),
+        ('pialTransportBinding', 'surgical_pial_boundary', '_transport_binding'),
+        ('cutTransport', 'surgical_tissue_mechanics_v3', 'cut_transport'),
         ('fluidContainerTable', 'surgical_fluid_container', 'table'),
         ('fluidContainerSolve', 'surgical_fluid_container', 'solve'),
         ('fluidRedistribution', 'surgical_fluid_hydrostatic', '_settle'),
