@@ -261,6 +261,38 @@ lumen 23.3 mm against a 12 mm reach), and all 276 state ids of the stand-off pac
 6 mm half-width, so Hex8 ran no iterations, and it ran at 0.083 times real time (186 ms median, 331 ms p95 per
 quantum) under `pia-clipped-v1`.
 
+#### Opening by rule and an exposed field on other cases (December 12)
+
+Opt-in preparation rules read the anatomy instead of case-specific numbers. Recorded operations are unchanged:
+all 275 recorded CTRL_1277 state ids match a source replay.
+
+- `scripts/plan_opening_by_rule.py CASE` ranks cortical rays toward the lesion, fits the local calvarial normal,
+  sizes the flap from the projected lesion extent and ranks burr bearings that the real burr can occupy. It
+  records margins, candidates, the selected geometry and the unknowns with their provenance.
+- `scripts/host_rehearsal_actions.py` gains an opt-in operator path: the burr is checked against the port, the
+  height window under the cutter's guard is measured along a smooth course, the swept flute must cover the seam,
+  and shaft seating is previewed before the foot is seated. The engine's physical rules and authored cut
+  permissions stay in force; only the input motions change.
+- `surgical_patch_centre` gains the opt-in site rule `registered-pia-v1` (a trusted intersection with the
+  registered pia inside the dural field). The landmark and source-column rules remain.
+- `scripts/rehearse_host_glioma.py` adds `stand-off`, `probe-patch` and `replay --registered-site`.
+
+Where each case stands:
+
+| Case | Lesion evidence | Stage reached | Not done |
+| --- | --- | --- | --- |
+| CTRL_1277 | generated target on a healthy host | recorded operation, ids unchanged | |
+| CTRL_1686 | generated target on a healthy host | exposed-field stand-off saved, reusing the recorded opening and patch centre. Its first 276 actions match the verified prefix. A separate stock-dissector run loads the patch (0.402 mN of Hex8 contact force) | replay of the four new actions; cold and warm reopen |
+| PTNT_4509 | model estimate on FLAIR, unreviewed | stopped during the kerf: `OPERATIVE_BONE_OUTSIDE_AUTHORED_CUT`. The revised course passes the geometry preflight | open dura, exposed field |
+| PAT05 | supplied annotation (`observed`) on T1 | stopped during the kerf: `SHAFT_COLLISION`. The revised course passes the geometry preflight | open dura, exposed field |
+
+Neither acquired-lesion case has an exposed field, so the two-anatomy session gate has only the two healthy
+hosts to draw on. Tracts, angiography and function are UNKNOWN on both acquired cases; the access planners
+still refuse without a tract estimate, and that admission was left unchanged. A two-approach comparison on an
+acquired case needs two admitted corridors, two verified exposed starts under matched declarations, declared
+perturbations of the lesion boundary and registration, and paired-seed replays; none of these exists yet.
+
+
 #### Preparing an acquired case as a host study
 
 `scripts/build_host_from_head_model.py SPEC.json OUT` (`resectionlab.host_conversion`) builds the host study the

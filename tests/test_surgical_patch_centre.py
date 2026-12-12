@@ -82,3 +82,16 @@ def test_static_lattice_is_needed_only_for_a_legacy_lattice_at_rest(host):
     published = rule.publication(host.scene, host.landmarks, engine=resting)
     assert published['staticLattice'] == 'needed' and published['source'] == rule.LANDMARK
     assert rule.publication(host.scene, host.landmarks, engine=engine)['staticLattice'] == 'not-needed'
+
+
+def test_registered_site_uses_the_outer_supported_surface_and_reports_unknown_without_pia(host):
+    lower = np.array([[-2., -1., -.4], [2., -1., -.4], [0., 2., -.4]])
+    upper = lower + [0., 0., 1.6]
+    triangles = np.array([lower, upper])
+    outward = np.array([0., 0., 1.])
+    assert rule._ray_surface(np.zeros(3), outward, triangles, [True, False]) is None
+    site, normal = rule._ray_surface(np.zeros(3), outward, triangles, [True, True])
+    assert site == pytest.approx([0., 0., 1.2])
+    assert normal == pytest.approx(outward)
+    marks = {**host.landmarks, 'patchSiteRule': 'registered-pia-v1'}
+    assert rule.publication(host.scene, marks)['status'] == 'UNKNOWN'

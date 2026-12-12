@@ -1,7 +1,9 @@
 """Where a local tissue-mechanics patch is centred on an opened host scene, and when its declaration carries a
 static legacy lattice, by rule.
 
-The rule, in order:
+On an opening that opts in to the registered-pia rule, intersect the
+lesion-facing column with trusted pia inside the declared dural field.
+Earlier openings use the following rules in order:
 
 1. the case's cortical-contact landmark (``corticalContactRasMm`` of the host-rehearsal landmarks), when given;
 2. otherwise the centre of the exposed field: the centroid of the dura flap's source cells (rest positions, so a
@@ -28,6 +30,7 @@ STEP_MM = .25
 REACH_MM = 40.
 LANDMARK = 'cortical-contact landmark'
 EXPOSED_FIELD = 'centre of the exposed field (cortex under the dural opening)'
+REGISTERED_PIA = 'registered pia within the dural opening'
 
 
 def flap_centre(scene):
@@ -63,8 +66,87 @@ def exposed_cortex(scene, start):
     return None
 
 
+def _ray_surface(origin, outward, triangles, trusted):
+    """Return the outermost supported, outward-facing hit of a line through the local surface."""
+    edges = triangles[:, 1:] - triangles[:, :1]
+    normals = np.cross(edges[:, 0], edges[:, 1])
+    area = np.linalg.norm(normals, axis=1)
+    projection = normals @ outward
+    usable = np.flatnonzero(np.abs(projection) > 1e-10)
+    if not len(usable):
+        return None
+    relative = origin - triangles[usable, 0]
+    depth = -np.einsum('ij,ij->i', normals[usable], relative) / projection[usable]
+    hit = origin + depth[:, None] * outward
+    offset = hit - triangles[usable, 0]
+    a, b = edges[usable, 0], edges[usable, 1]
+    aa = np.einsum('ij,ij->i', a, a)
+    ab = np.einsum('ij,ij->i', a, b)
+    bb = np.einsum('ij,ij->i', b, b)
+    ap = np.einsum('ij,ij->i', a, offset)
+    bp = np.einsum('ij,ij->i', b, offset)
+    denominator = aa * bb - ab ** 2
+    u, v = (bb * ap - ab * bp) / denominator, (aa * bp - ab * ap) / denominator
+    inside = np.flatnonzero((u >= -1e-8) & (v >= -1e-8) & (u + v <= 1. + 1e-8))
+    if not len(inside):
+        return None
+    first = max(inside, key=lambda i: depth[i])
+    face = usable[first]
+    if not trusted[face] or projection[face] <= 0.:
+        return None
+    return hit[first], normals[face] / area[face]
+
+
+def registered_sites(scene, landmarks=None, *, engine=None):
+    """Trusted pial contact sites ordered from the lesion-facing dural column outward.
+
+    These sites describe a registered model interface. The operator still checks
+    full-tool motion and material support through the engine.
+    """
+    from . import surgical_pial_boundary as pial
+
+    anchor = (landmarks or {}).get('corticalContactRasMm')
+    if anchor is None:
+        anchor = exposed_cortex(scene, flap_centre(scene))
+    exposure = scene.properties.get('operativeExposureV1') or {}
+    opening = ((exposure.get('bodies') or {}).get('dura') or {}).get('cells')
+    if anchor is None or pial.PROPERTY not in scene.properties or not opening:
+        return
+    anchor = np.asarray(anchor, float)
+    surface = pial._surface(scene)
+    axes = np.asarray(scene.affine, float)[:3, :3]
+    pitch = np.linalg.norm(axes, axis=0)
+    outward = axes[:, 2] / pitch[2]
+    # Use source columns that actually belong to the authored dural flap.
+    flap = set(zip(*np.unravel_index(opening, scene.shape)[:2]))
+    origin = np.rint(scene.inverse[:3, :3] @ anchor + scene.inverse[:3, 3]).astype(int)
+    offsets = sorted(((i, j) for i in range(-3, 4) for j in range(-3, 4)),
+                     key=lambda pair: np.linalg.norm(pitch[:2] * pair))
+    projection = pial._motion_result(engine, surface) if engine is not None else None
+    bound = (projection.bound if isinstance(projection, pial._PackedMotion) else projection[3]
+             if projection is not None else 0.)
+    for i, j in offsets:
+        if (origin[0] + i, origin[1] + j) not in flap:
+            continue
+        point = anchor + i * axes[:, 0] + j * axes[:, 1]
+        near = pial._candidates(surface.tree, point - outward * 8., point + outward * 8.,
+                                surface.extent + bound, 0.)
+        if not len(near):
+            continue
+        if projection is None:
+            triangles, trusted = surface.rest[surface.faces[near]], surface.trusted[near]
+        else:
+            _, triangles, trusted = pial._cached_face_witnesses(engine, surface, projection, near, (), None, bound)
+        site = _ray_surface(point, outward, triangles, trusted)
+        if site is not None and abs((site[0] - point) @ outward) <= 8.:
+            yield site
+
+
 def patch_centre(scene, landmarks=None):
     """``(centre RAS mm, source)`` by the rule above, or ``(None, None)`` when the centre is UNKNOWN."""
+    if (landmarks or {}).get('patchSiteRule') == 'registered-pia-v1':
+        site = next(registered_sites(scene, landmarks), None)
+        return (site[0].tolist(), REGISTERED_PIA) if site is not None else (None, None)
     if landmarks and landmarks.get('corticalContactRasMm') is not None:
         return [float(v) for v in landmarks['corticalContactRasMm']], LANDMARK
     centre = exposed_cortex(scene, flap_centre(scene))
@@ -101,5 +183,8 @@ def publication(scene, landmarks=None, engine=None):
     extra = {} if engine is None else {'staticLattice': 'needed' if static_lattice_needed(engine) else 'not-needed'}
     if centre is None:
         return {'status': 'UNKNOWN', 'centreRasMm': None, 'source': None,
-                'reason': 'no cortical-contact landmark and no dura flap with brain under it on the entry axis', **extra}
+                'reason': ('no supported registered pia within the dural opening'
+                           if (landmarks or {}).get('patchSiteRule') == 'registered-pia-v1' else
+                           'no cortical-contact landmark and no dura flap with brain under it on the entry axis'),
+                **extra}
     return {'status': 'declared-by-rule', 'centreRasMm': centre, 'source': source, **extra}

@@ -106,7 +106,8 @@ class _AnyReason:
         return True
 
 
-def replay_standoff(live, recorded, landmarks, *, cutter='cusa', receipt=None, settle_seconds=0.):
+def replay_standoff(live, recorded, landmarks, *, cutter='cusa', receipt=None, settle_seconds=0.,
+                    stage_registered_site=False):
     """Re-execute recorded public actions on a bound intact case under the sandbox set, to the cutter's stand-off.
 
     The recorded model declarations are replaced by the sandbox opening part, declared where the first of them was
@@ -134,6 +135,8 @@ def replay_standoff(live, recorded, landmarks, *, cutter='cusa', receipt=None, s
             continue
         slot = action.get('slot')
         if action.get('operation') == 'exchange':
+            if stage_registered_site and patch_at is not None and action.get('instrument') == cutter:
+                break
             holder = slot if action.get('instrument') == cutter else (None if slot == holder else holder)
         if holder is not None and slot == holder and action.get('operation') == 'apply':
             break
@@ -243,6 +246,155 @@ def save_run_endpoint(live, through, *, stop_after):
         live.save('complete')
     else:
         live.save('early-' + through)
+
+
+def stand_off_refusal(preview, baseline):
+    """A positive motion status in injury mode can still include tissue damage."""
+    if preview['status'] != 'accepted':
+        return preview.get('reason') or preview['status']
+    for event in preview.get('events', ()):
+        if event['kind'] in ('contusion', 'laceration', 'plunge', 'avulsion', 'protected_contact', 'vessel_injury'):
+            return event.get('code') or event['kind']
+    if any(preview['metrics'][key] > baseline[key] for key in ('targetRemovedMm3', 'nonTargetRemovedMm3')):
+        return 'CUSA_STANDOFF_REMOVED_TISSUE'
+    return None
+
+
+def finish_exposed_field(live, landmarks):
+    """Declare the patch on registered pia and stage CUSA outside that same surface."""
+    from itertools import chain
+
+    from glioma_walkthrough_actions import DOWN, pose
+    from host_rehearsal_actions import hands
+    from host_rehearsal_frame import TableEpisode
+    from resectionlab import surgical_operative_exposure as exposure
+    from resectionlab.surgical_patch_centre import patch_centre, registered_sites
+    from resectionlab import surgical_tissue_mechanics_v4 as hex8
+
+    if not exposure._access(live.engine):
+        raise ValueError('STANDOFF_REQUIRES_OPEN_DURA')
+    live.phase = 'dura'
+    table = TableEpisode(live)
+    left, right = hands(table)
+    for hand in (left, right):
+        row = hand.slot
+        if row['inserted'] or row['active']:
+            hand.withdraw(f'Withdraw the {hand.side} tool before staging the CUSA')
+    declared = declared_models(live.rows)
+    if not hex8.enabled(live.engine):
+        if 'fluidLawRevision' not in declared:
+            raise ValueError('STANDOFF_REQUIRES_SANDBOX_OPENING_DECLARATIONS')
+        actions, notes = sandbox_declarations(live.engine, landmarks, live.rows)
+        for action in actions:
+            names = sorted(k for k in action if k not in ('slot', 'operation'))
+            live.step('Declare the model: ' + ', '.join(names), action)
+    else:
+        notes = []
+    centre, source = patch_centre(live.scene, landmarks)
+    if centre is None:
+        raise ValueError('PATCH_CENTRE_UNKNOWN: no supported registered pia inside the dural opening')
+    sites = iter(registered_sites(live.scene, landmarks, engine=live.engine))
+    first = next(sites, None)
+    if first is None:
+        raise ValueError('STANDOFF_SURFACE_UNKNOWN: no supported posed pia inside the dural opening')
+    live.save('cusa-approach-start')
+    baseline = live.engine.metrics()
+    start = len(live.rows)
+    right.prepare('cusa', table.frame.point(first[0]))
+    for row in live.rows[start:]:
+        reason = stand_off_refusal(row, baseline)
+        if reason is not None:
+            raise ValueError(f'CUSA_STANDOFF_PREPARATION_REFUSED: {reason}')
+    working_radius = max(part['radiusMm'] for part in right.slot['contactGeometry'] if part['part'] == 'working')
+    patch = live.engine.state[hex8.FIELD]['declaration']
+    if patch['centerRasMm'] != centre:
+        source = 'tissue mechanics centre already recorded in the source checkpoint'
+    fixed_centre = table.frame.point(patch['centerRasMm'])
+    refusals = {}
+    for site, _ in chain((first,), sites):
+        reference = table.frame.point(site)
+        if max(abs(value - center) for value, center in zip(reference, fixed_centre)) >= patch['halfWidthMm']:
+            continue
+        for multiple in (2., 3., 4., 6.):
+            clearance = multiple * working_radius
+            point = [reference[0], reference[1], reference[2] + clearance]
+            if max(abs(value - center) for value, center in zip(point, fixed_centre)) >= patch['halfWidthMm']:
+                continue
+            exterior = [reference[0], reference[1], right.slot['position'][2]]
+            candidate = {'slot': right.side, 'operation': 'move', 'duration': .8,
+                         'path': [pose(exterior, DOWN), pose(point, DOWN)]}
+            result = table.command('preview', action=candidate)
+            reason = stand_off_refusal(result, baseline)
+            if reason is None:
+                table.step('Stage inactive CUSA above the registered cortical work site', candidate)
+                return {'patchCentreRasMm': patch['centerRasMm'], 'patchCentreSource': source, 'notes': notes,
+                        'posedPiaRasMm': site.tolist(), 'refusedCandidates': refusals,
+                        'cusaStandoffRasMm': table.frame.ras_point(point), 'position': len(live.engine.actions),
+                        'stateId': live.engine.state_id}
+            refusals[reason] = refusals.get(reason, 0) + 1
+    raise ValueError('CUSA_STANDOFF_UNREACHABLE: ' + json.dumps(refusals, sort_keys=True))
+
+
+def prove_patch_contact(live, landmarks):
+    """Load the declared patch with a stock blunt cap and record the engine's contact witness."""
+    import numpy as np
+    from scipy.spatial.transform import Rotation
+    from glioma_walkthrough_actions import DOWN, pose
+    from host_rehearsal_actions import hands
+    from host_rehearsal_frame import TableEpisode
+    from resectionlab import surgical_passive_contact as passive
+    from resectionlab.surgical_patch_centre import registered_sites
+    from resectionlab.surgical_tissue_mechanics_v4 import FIELD
+    from resectionlab.surgical_tool_profiles import PROFILE_INDEX, profile_segments
+
+    table = TableEpisode(live)
+    _, hand = hands(table)
+    live.phase = 'dura'
+    if FIELD not in live.engine.state:
+        raise ValueError('PATCH_WITNESS_REQUIRES_DECLARED_HEX8')
+    if hand.slot['inserted'] or hand.slot['active']:
+        hand.withdraw('Withdraw CUSA before the independent patch contact witness')
+    cap = next(part for part in profile_segments(PROFILE_INDEX['dissector'], 0.) if part[4] == 'blunt-hook')
+    cap_radius = cap[2]
+    outward = table.frame.rotation[:, 2]
+    orientation = table.frame.ras_quaternion(DOWN)
+    cap_offset = Rotation.from_quat(orientation).apply(cap[1])
+    refusals = {}
+    for site, normal in registered_sites(live.scene, landmarks, engine=live.engine):
+        for fraction in (.125, .25, .5):
+            target = site + cap_radius * (1. - fraction) * normal - cap_offset
+            patch = live.engine.state[FIELD]['declaration']
+            if np.linalg.norm(table.frame.vector(site - patch['centerRasMm']), ord=np.inf) >= patch['halfWidthMm']:
+                continue
+            slot = {'position': target.tolist(), 'quaternion': orientation}
+            contact, reason, _ = passive.blunt_contact_status(live.engine, slot)
+            if contact is None or float(contact.penetration.max()) <= 0.:
+                reason = reason or 'no positive indentation'
+                refusals[reason] = refusals.get(reason, 0) + 1
+                continue
+            point = table.frame.point(target)
+            hand.prepare('dissector', point)
+            request = {'slot': hand.side, 'operation': 'move', 'duration': .5, 'pose': pose(point)}
+            preview = table.command('preview', action=request)
+            if preview['status'] != 'accepted':
+                reason = preview.get('reason') or preview['status']
+                refusals[reason] = refusals.get(reason, 0) + 1
+                continue
+            table.step('Approach the registered cortex with the inactive dissector', request)
+            hand.action('Advance the world with the blunt cap held at contact', 'inspect', .025)
+            tick = live.engine.state[FIELD].get('lastTick') or {}
+            load = (tick.get('passiveContact') or {}).get(hand.side) or {}
+            force = float(load.get('forceN') or 0.)
+            if force > 0.:
+                return {'surfacePointRasMm': site.tolist(), 'surfaceNormalRasUnit': normal.tolist(),
+                        'approachOutwardRasUnit': outward.tolist(), 'tipRasMm': target.tolist(),
+                        'patchCentreRasMm': patch['centerRasMm'], 'iterations': tick.get('iterations'),
+                        'maxDisplacementMm': tick.get('maxDisplacementMm'), 'admission': tick.get('admission'),
+                        'contact': load, 'refusedCandidates': refusals, 'stateId': live.engine.state_id}
+            reason = load.get('status') or 'no positive measured Hex8 contact load'
+            refusals[reason] = refusals.get(reason, 0) + 1
+            hand.withdraw('Disengage the inactive dissector after the contact query')
+    raise ValueError('PATCH_CONTACT_NOT_WITNESSED: ' + json.dumps(refusals, sort_keys=True))
 
 
 class DirectEpisode:
@@ -439,6 +591,14 @@ class DirectEpisode:
         toolbox['branches'] = {**toolbox['branches'], self.branch: self.engine.snapshot()}
         toolbox['position'] = len(self.engine.actions)
         artifacts['surgical_toolbox'] = toolbox
+        rules = {key: self.landmarks[key] for key in ('openingRule', 'patchSiteRule', 'lesionEvidence')
+                 if key in self.landmarks}
+        if rules:
+            artifacts['host_opening'] = {'caseHash': self.case_hash, 'sceneId': self.scene.identity, **rules}
+            if 'lesionEvidence' not in rules:
+                data = self.case.metadata.get('data_case') or {}
+                artifacts['host_opening']['unknown'] = sorted(set(self.case.unknowns) |
+                                                             set(data.get('missing_anatomy') or ()))
         pending = path.with_suffix('.partial.ressectionlab')
         save_case(self.case, pending, artifacts=artifacts)
         pending.replace(path)
@@ -485,7 +645,9 @@ def replay_command(args, output, landmarks):
     begin = perf_counter()
     try:
         summary = replay_standoff(live, recorded, landmarks, cutter=args.cutter, receipt=receipt,
-                                  settle_seconds=args.settle_seconds)
+                                  settle_seconds=args.settle_seconds, stage_registered_site=args.registered_site)
+        if args.registered_site:
+            summary['registeredStandOff'] = finish_exposed_field(live, landmarks)
     except Exception:
         live.save('last-accepted')
         raise
@@ -519,8 +681,18 @@ def main():
     again.add_argument('--recorded', type=Path, required=True, help='Package whose recorded actions are re-executed')
     again.add_argument('--output', type=Path, required=True)
     again.add_argument('--cutter', default='cusa', help='Stop at this instrument\'s stand-off (before its first apply)')
+    again.add_argument('--registered-site', action='store_true',
+                       help='Declare and stage on the registered lesion-facing cortical site')
     again.add_argument('--settle-seconds', type=float, default=0.,
                        help='At the first tools-out state after the opening, wait up to this long for the lattice to rest')
+    for name, intent in (
+        ('stand-off', 'Stage inactive CUSA above the registered cortex from an open-dura checkpoint'),
+        ('probe-patch', 'Record a stock dissector loading the patch from a separate copy of the stand-off'),
+    ):
+        command = commands.add_parser(name, help=intent)
+        command.add_argument('source', type=Path)
+        command.add_argument('--landmarks', type=Path, required=True)
+        command.add_argument('--output', type=Path, required=True)
     run.add_argument('--cache', type=Path, help='Persistent verified-cache directory under testcases/outputs for resumed runs')
     run.add_argument('--allow-cold-replay', action='store_true',
                      help='Replay the checkpoint when the cache has no entry for it (default with --cache: refuse with CACHE_MISS)')
@@ -546,7 +718,29 @@ def main():
     from host_rehearsal_frame import TableEpisode
     landmarks = json.loads(args.landmarks.read_text())
     if args.command == 'replay':
+        if args.registered_site:
+            if args.cutter != 'cusa':
+                parser.error('--registered-site stages the CUSA')
+            landmarks['patchSiteRule'] = 'registered-pia-v1'
         replay_command(args, output, landmarks)
+        return
+    if args.command in ('stand-off', 'probe-patch'):
+        from rehearse_glioma_walkthrough import dump
+        landmarks['patchSiteRule'] = 'registered-pia-v1'
+        output.mkdir(parents=True, exist_ok=False)
+        live = DirectEpisode(args.source, output, landmarks)
+        if live.scene.identity != landmarks['sceneId'] or live.case_hash != landmarks['caseHash']:
+            raise ValueError('Source geometry and landmarks differ')
+        stand_off = args.command == 'stand-off'
+        operation = finish_exposed_field if stand_off else prove_patch_contact
+        try:
+            witness = operation(live, landmarks)
+        except Exception:
+            live.save('last-accepted')
+            raise
+        live.save('cusa-standoff' if stand_off else 'patch-contact')
+        dump(output / 'registered-site.json', witness)
+        print(json.dumps(witness), flush=True)
         return
     if args.direct:
         if args.cache is not None:
