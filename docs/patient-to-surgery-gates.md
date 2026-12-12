@@ -21,19 +21,19 @@ by what it adds to that experience (owner's direction of December 12). The gates
 | Step of the workflow | Through the ordinary app today | Evidence | Largest limitation |
 | --- | --- | --- | --- |
 | Import scans, registration and QC, reconstruction | Yes for the existing Cases, Scans and Anatomy workflow (not re-measured on this branch) | [workbench guide](patient-anatomy-workbench.md) | The new patient's prepared study was reused; import time on an unfamiliar patient is not measured |
-| Approach exploration | No. Two corridors are computed by a script and are not shown or chosen in the app | `b2/opening-corridor-*`, drive `b3/` stills | No in-app view of corridors, reach, vessel relationships or UNKNOWN evidence |
-| Physical patient preparation and operative exposure | No. A chain of five scripts and a hand-written spec builds the host study, surfaces, prepared exposure and start package (about 10 minutes of machine time) | handoff entries "New patient" and "Prepared exposure" | Not an application operation; the user would need Python and file paths |
-| Interactive surgery on the new patient | Partly. The prepared start opens in the app; the operator can steer both hands, cut cortex or the lesion estimate, see a cut appear (as facets and a dark red lump, not yet a believable cavity), withdraw and return on corridor 1 at about 37–38 ticks/s; corridor 2 no longer stops on its return | drive `qc/patient-to-surgery-20261212/b5/` recordings and stills, read by the lead | Corridor 2 runs at 17 ticks/s and its return stops (fix landed, starts being rebuilt); dark crack lines spread over the cortex; the cut is a small notch, not a readable cavity; no bleeding, pooling or suction has been seen in the app; grips were refused until `a1973792` |
+| Approach exploration | Yes (`1e4c34ed`). Plan shows two rehearsal corridors on the patient's 3D anatomy, each with entry, working axis, depth to the lesion estimate, straight reach through the assumed window, nearest vessel estimate, bone and dural window sizes, and what is UNKNOWN (tracts, function, vessel completeness), every number labelled as a model estimate or an assumed preparation | drive `b7/ptnt-9458-final-*/plan.png`, opened by the lead | Seen on one patient; the reach figure (58.3 %) and the research runner's (29 %) use different definitions that are not yet explained; no comparison of what happens when each corridor is rehearsed |
+| Physical patient preparation and operative exposure | Yes (`76cd3257`). "Prepare for rehearsal" derives everything from the opened study (no spec, no paths) and runs the six stages with caching; a defaced or brain-only scan is refused in plain words. First preparation of PTNT_9458 took 508 s from opening the study to a saved start (surfaces 200 s, opening validation 164 s); a cached one 6 s | local `b7/bridge-preparation.json`; drive `b7/ptnt-9458-final-*/prepared.png`, `b7/btc-pat22-*/refusal.png` | Proven on the patient it was developed on; an unfamiliar patient is being run (B8); no scalp-less mode |
+| Interactive surgery on the new patient | Partly. Rehearse now opens a prepared patient straight to the field ("Prepared field", the two hands, the assumed-exposure label; no hashes, revision choices or error text on the main path; `2e0ed4ab`). From opening the study to the first cut with a cached preparation: 39 s at both sizes. The operator can steer both hands, cut, withdraw and return on corridor 1 at about 37–38 ticks/s | drive `b7/ptnt-9458-final-*/rehearse.png`, `first-cut.png`; `b5/`, `b6/`, `v1/` recordings | The field does not look like surgery yet (independent audit: cortex degrades, no tissue response at contact, no believable cavity, tools vanish, no liquid); corridor 2 runs at 14–16 ticks/s; opening the field takes 12.6 s |
 | Interactive surgery on a second anatomy | Partly. CTRL_1277 and CTRL_1686 run 60 s scripted sessions near real time | drive `desk-4942a88a/`, `a5/`, `a6/` | Response to input is about 100 ms at the median and 160–210 ms at p95; visible tissue change lags the tool |
 | Save and resume | Partly. Saved workspaces reopen with cavity, tools and configuration; one more gesture continues | `b4/` reopen receipts | Resume takes 13–14 s from a saved checkpoint (6–7 s when verified); not yet run on the rebuilt starts |
 | Rehearsal review and comparison of approaches | No. A frozen research protocol and a pilot exist outside the app | `manifests/experiments/approach-comparison-uncertainty-v2.json` | Nothing is shown to the user; multi-seed runs are paused until interactive surgery is stable |
 
-**Next blockers, in order of value to the user.** (1) Preparing an imported patient for surgery from inside the
-app, with the corridors offered for exploration. (2) A believable operative field: tissue that visibly responds
-at contact, a readable cavity, no cracks or squares, and bleeding and suction shown when the engine has them.
-(3) Response and physics rate on the patient's active interaction (both corridors). (4) A small, reproducible
-comparison of the two usable approaches, shown in the app. (5) The full qualification sessions and the paused
-multi-seed comparison.
+**Next blockers, in order of value to the user.** (1) A believable operative field: a cortex that stays intact
+away from the tool, visible tissue response at contact, a cavity that reads as one, instruments always drawn
+with the steering feedback off the working point, liquid shown when the engine has it. (2) The same in-app path
+on an unfamiliar patient, timed from opening the study. (3) Response and physics rate on the patient's active
+interaction (both corridors) and opening the field in under 10 s. (4) A small, reproducible comparison of the two
+prepared approaches, shown in the app. (5) The full qualification sessions and the paused multi-seed comparison.
 
 ## Gate table
 
@@ -101,18 +101,18 @@ scripts 8.9, docs 6.6), pack 340 MiB. Internal disk 19 GiB free of 460; drive 83
 Updated at each milestone and before long jobs. Goal text: the `/goal` of December 12 and its supplement in the
 lead thread.
 
-**Current handoff (December 12, 18:20).** Branch `shaf/its-not-rocket-surgery`, pushed through `8799bff4`.
-Lead Fable 5.2 High; succession Astra 6.3 High, Sol 6.2 High, Hydrogen High (the owner switches the composer).
-**Disk:** unblocked on December 12 at about 17:30. The owner closed other applications (swap fell from 10 to about 3 GiB) and asked for everything not actively used to be archived: 19 folders (about 8.4 GiB) are now on the drive with verified restores ([ledger](local-storage-ledger.md)); 21 GiB free. Running: V1 (the cut visible within two frames, the cortical cracks and plates, a readable
-cavity), which can iterate in the frozen studio but cannot take app sessions below the floor. Restarted in its own thread after the
-stop: B7 step 1 ("Prepare for rehearsal" as one bridge operation deriving its inputs from the opened study;
-PTNT_9458 reported eligible, BTC-PAT22 refused in plain language for lacking scalp and skull; 13 focused tests),
-**uncommitted** in the working tree (`anatomy_preparation.py`, `surgical_patient.py`, `anatomy_bridge.py`,
-`desktop_bridge.py`, `host_conversion.py`, five preparation scripts, `tests/test_anatomy_preparation.py`, two
-guides) and unverified: the preparation run on PTNT_9458 that must reproduce the b6 corridor 1 scene id was not
-started. B7 steps 2–4 (corridors in Plan, a prepared patient opening straight to an operable field, the hidden
-app walk-through) are not started. Paused by the owner: the comparison's seeds and sensitivity runs. Next when
-unblocked: finish and verify B7 step 1, then steps 2–4; the lead's and an independent visual review of V1.
+**Current handoff (December 12, 20:30).** Branch `shaf/its-not-rocket-surgery`, pushed through `96812474`
+plus this page. Lead Fable 5.2 High; succession Astra 6.3 High, Sol 6.2 High, Hydrogen High (the owner switches
+the composer). Disk 21 GiB free (floor 10); 19 inactive folders are archived on the drive
+([ledger](local-storage-ledger.md)). Running: V2 (Sol 6.2 High: the cortical surface composed from one coherent
+stream sample; evidence to drive `v2/`, capped at 600 MiB) and B8 (Sol 6.2 Medium: the in-app path on an
+unfamiliar patient, PTNT_6225, timed uncached; preparation progress; the two reach definitions; save, quit and
+reopen). Waiting for a slot: instruments always drawn and steering feedback off the tip, visible tissue response
+at contact, and a coherent cavity (the independent audit's priorities 2 and 3); then liquid in the app; then a
+small in-app comparison of the two prepared corridors. Paused by the owner: the comparison's seeds and
+sensitivity runs. Verified engine build: `303c1c7d` on the three app-session workloads; its single-switch matrix
+on the legacy sets is incomplete. Each visual step is reviewed by the lead at full resolution and by an
+independent Astra audit before it is called an improvement.
 
 ### Dated findings and evidence (oldest first)
 
@@ -395,4 +395,17 @@ unblocked: finish and verify B7 step 1, then steps 2–4; the lead's and an inde
   400-pixel frame sheet. At full resolution (`v1/candidate2-patient-1440x900-recorded/exposed-floor-reviewed.jpg`)
   the reviewer is right: a striped faceted patch with a dark red lump beside it, and the panel itself reports
   "Cavity wall last sampled 662 ticks earlier". The wall shading of V1 is not an improvement a surgeon would see.
+- **Patient preparation in the app (B7, `76cd3257`, `1e4c34ed`, `2e0ed4ab`, `96812474`; 14 Python, 9 Electron
+  transport and 79 renderer tests).** The prepared package matches the scripted b6 start in all 32 named arrays,
+  the region mapping, its 12 actions, declarations, configuration, stand-off pose and passive-settle result; its
+  case, scene and state ids differ because it carries the native study's source references. Hidden walkthrough at
+  both sizes, cached preparation: open study 16 s, Plan 0.6 s, prepare 6 s, Rehearse opens the field 12.6 s, take
+  CUSA, first cut 1.3 s (1 mm³ of modelled non-target tissue). BTC-PAT22 is refused in Plan. Lead's reading of
+  drive `b7/ptnt-9458-final-1440x900/plan.png`, `b7/ptnt-9458-final-1050x720/rehearse.png` and
+  `b7/btc-pat22-1050x720/refusal.png`: Plan lists corridors A and B with their numbers and provenance beside the
+  head, brain and lilac lesion estimate with both axes drawn, a banner warns that the estimated scan alignment
+  disagrees by 3.57 mm, and "Prepare for rehearsal" and "Prepare both" are the actions; Rehearse shows "Prepared
+  field · Saved state · replay not verified", the hand cards, the assumed-exposure label and "Take instrument"
+  over the exposed cortex; the refusal reads "A full-head reconstruction with scalp and skull is needed for this
+  opening. A defaced or brain-only scan cannot supply it."
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
