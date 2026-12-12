@@ -227,6 +227,20 @@ def evaluate_prepared(host, axis, radius, *, dural_margin_mm, rule_meta):
     return built
 
 
+def assess_prepared_candidate(host, axis, candidate, *, rule_schema, margin_mm):
+    rule_meta = {'schema': rule_schema, 'candidateRank': candidate['candidateRank'],
+                 'marginMm': margin_mm, 'extentPercentile': EXTENT_PERCENTILE,
+                 'normalSource': candidate['normalSource']}
+    try:
+        built = evaluate_prepared(host, axis, candidate['boneRadiusMm'], dural_margin_mm=candidate['duralMarginMm'],
+                                  rule_meta=rule_meta)
+    except ValueError as error:
+        candidate.update(status='refused', reason=str(error))
+        return None
+    candidate.update(status='feasible', mode='supported-bodies', workingGridShape=list(built[1].shape))
+    return built
+
+
 def write_opening(directory, built, host, provenance):
     from host_rehearsal_actions import OPENING_RULE_SCHEMA
     from resectionlab.imaging import save_case
@@ -275,6 +289,8 @@ def main():
     parser.add_argument('--prepared-exposure', action='store_true',
                         help='Prepare an assumed opened exposure (supported-bodies) without burr or kerf-course feasibility')
     parser.add_argument('--dural-margin-mm', type=float, default=7., help='Dural flap radial inset inside bone flap')
+    parser.add_argument('--candidate-rule', type=Path,
+                        help='With --prepared-exposure: keep the chosen axis from an existing opening-rule.json and try its radius ladder')
     args = parser.parse_args()
     low, high = args.radius_range
     if (args.separation_deg > 0) != (args.first is not None) or not 0. <= args.separation_deg <= 180.:
@@ -285,13 +301,15 @@ def main():
             or args.bearings < 1 or args.corridors < 1 or args.budget_seconds <= 0.
             or not all(0. < t < 90. for t in args.tilts)):
         parser.error('Invalid geometric search bounds')
+    if args.candidate_rule is not None and not args.prepared_exposure:
+        parser.error('--candidate-rule requires --prepared-exposure')
     if (args.directory / 'host-rehearsal.ressectionlab').exists():
         parser.error(f'{args.directory} already holds a scene')
     started = time.perf_counter()
     host = load_case(args.host)
     roles, _, provenance = host_roles(host, include_source_tracts=True)
     first = None if args.first is None else unit(json.loads(args.first.read_text())['outwardRasUnit'])
-    axes = corridor_axes(host, roles, first, args.separation_deg)[:args.corridors]
+    axes = () if args.candidate_rule else corridor_axes(host, roles, first, args.separation_deg)[:args.corridors]
     cosine = math.cos(math.radians(args.separation_deg))
     tried, chosen, built = [], None, None
     args.directory.mkdir(parents=True, exist_ok=True)
@@ -308,6 +326,44 @@ def main():
               'rule': rule_summary, 'tried': tried, 'chosen': None}
     receipt = args.directory / 'opening-rule.json'
     budget_spent = False
+    if args.candidate_rule is not None:
+        prior_receipt = json.loads(args.candidate_rule.read_text())
+        prior = prior_receipt.get('chosen')
+        if not prior or prior_receipt.get('hostCaseHash') != host.semantic_hash:
+            parser.error('--candidate-rule requires a chosen opening from the same host')
+        axis = unit(prior['outwardRasUnit'])
+        normal = unit(prior.get('localCalvarialNormalRasUnit', prior['outwardRasUnit']))
+        radius = float(prior['boneRadiusMm'])
+        rank = int(prior.get('corridorRank', 0))
+        normal_source = 'calvarial-fit' if np.allclose(axis, normal, atol=1e-4) else 'cortical-ray'
+        extent = prior['projectedExtentMm'] if 'projectedExtentMm' in prior else projected_radius(host, roles, axis)
+        if not math.isfinite(radius) or not args.dural_margin_mm < radius:
+            parser.error('--candidate-rule has an invalid bone radius')
+        row_base = {
+            'corridorRank': rank,
+            'tiltDeg': float(prior.get('tiltDeg', 0.)),
+            'bearingDeg': float(prior.get('bearingDeg', 0.)),
+            'normalSource': normal_source,
+            'outwardRasUnit': axis.tolist(),
+            'localCalvarialNormalRasUnit': normal.tolist(),
+            'projectedExtentMm': float(extent),
+            'duralMarginMm': args.dural_margin_mm,
+            'fromRule': str(args.candidate_rule),
+        }
+        for candidate_rank, candidate_radius in enumerate(radius_ladder(radius, 0., min(low, radius), radius,
+                                                                         args.radius_step)):
+            if time.perf_counter() - started >= args.budget_seconds:
+                budget_spent = True
+                break
+            row = dict(row_base, candidateRank=candidate_rank, boneRadiusMm=candidate_radius,
+                       exposureShortfallMm=round(max(0., extent + args.margin_mm - candidate_radius), 2))
+            built = assess_prepared_candidate(host, axis, row, rule_schema=OPENING_RULE_SCHEMA, margin_mm=args.margin_mm)
+            tried.append(row)
+            print(json.dumps(row), flush=True)
+            receipt.write_text(json.dumps(record, indent=1) + '\n')
+            if built is not None:
+                chosen = row
+                break
     for rank, nominal in enumerate(axes):
         normal = calvarial_normal(host, roles, nominal)
         candidates = [(axis, tilt, bearing, projected_radius(host, roles, axis))
@@ -326,22 +382,14 @@ def main():
                 radius = radii[level]
                 if args.prepared_exposure:
                     normal_source = 'calvarial-fit' if np.allclose(axis, normal, atol=1e-4) else 'cortical-ray'
-                    row = {'corridorRank': rank, 'tiltDeg': tilt, 'bearingDeg': bearing,
+                    row = {'corridorRank': rank, 'candidateRank': len(tried), 'tiltDeg': tilt, 'bearingDeg': bearing,
                            'normalSource': normal_source,
                            'outwardRasUnit': axis.tolist(), 'localCalvarialNormalRasUnit': normal.tolist(),
                            'projectedExtentMm': round(extent, 2), 'boneRadiusMm': radius,
                            'duralMarginMm': args.dural_margin_mm,
                            'exposureShortfallMm': round(max(0., extent + args.margin_mm - radius), 2)}
-                    try:
-                        rule_meta = {'schema': OPENING_RULE_SCHEMA, 'candidateRank': rank,
-                                     'marginMm': args.margin_mm, 'extentPercentile': EXTENT_PERCENTILE,
-                                     'normalSource': normal_source}
-                        built = evaluate_prepared(host, axis, radius, dural_margin_mm=args.dural_margin_mm,
-                                                  rule_meta=rule_meta)
-                        row.update(status='feasible', mode='supported-bodies',
-                                   workingGridShape=list(built[1].shape))
-                    except ValueError as error:
-                        row.update(status='refused', reason=str(error))
+                    built = assess_prepared_candidate(host, axis, row, rule_schema=OPENING_RULE_SCHEMA,
+                                                      margin_mm=args.margin_mm)
                     tried.append(row)
                     print(json.dumps(row), flush=True)
                     record['seconds'] = round(time.perf_counter() - started, 1)
@@ -389,6 +437,8 @@ def main():
     if budget_spent:
         raise SystemExit('OPENING_BY_RULE_BUDGET_SPENT: search stopped between candidates (see opening-rule.json)')
     if chosen is None:
+        if args.prepared_exposure:
+            raise SystemExit('OPENING_BY_RULE_NO_CONSISTENT_PREPARED_EXPOSURE: see candidate refusals in opening-rule.json')
         raise SystemExit('OPENING_BY_RULE_NO_FEASIBLE_KERF: every represented candidate is refused (see opening-rule.json)')
 
 

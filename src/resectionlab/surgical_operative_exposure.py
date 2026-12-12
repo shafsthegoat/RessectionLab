@@ -71,9 +71,9 @@ def expand_runs(runs, *, max_index, label):
 
 def prepared_declaration(scene):
     """Validate and return a copy of ``preparedExposureV1``, or None when absent."""
-    raw = scene.properties.get(PREPARED_PROPERTY)
-    if raw is None:
+    if PREPARED_PROPERTY not in scene.properties:
         return None
+    raw = scene.properties[PREPARED_PROPERTY]
     if PROPERTY not in scene.properties:
         raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: operativeExposureV1 missing')
     expected_keys = {
@@ -100,7 +100,7 @@ def prepared_declaration(scene):
             or set(rule) != {'schema', 'candidateRank', 'marginMm', 'extentPercentile', 'normalSource'}
             or not isinstance(rule['schema'], str) or not rule['schema']
             or type(rule['candidateRank']) is not int or rule['candidateRank'] < 0
-            or type(rule['marginMm']) not in (int, float) or not math.isfinite(rule['marginMm'])
+            or type(rule['marginMm']) not in (int, float) or not math.isfinite(rule['marginMm']) or rule['marginMm'] < 0
             or type(rule['extentPercentile']) not in (int, float) or not (0. < rule['extentPercentile'] <= 100.)
             or rule['normalSource'] not in ('calvarial-fit', 'cortical-ray')):
         raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: invalid rule block')
@@ -128,7 +128,12 @@ def prepared_declaration(scene):
     if (type(dural['radiusMm']) not in (int, float) or not math.isfinite(dural['radiusMm'])
             or abs(float(dural['radiusMm']) - expected_dural_r) > 1e-5):
         raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: duralOpening.radiusMm mismatch')
-    dura_cfg = scene.properties[PROPERTY]['bodies']['dura']
+    bodies = scene.properties[PROPERTY].get('bodies')
+    if not isinstance(bodies, dict) or set(bodies) != set(BODIES):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: invalid operativeExposureV1 bodies')
+    dura_cfg = bodies['dura']
+    if not np.allclose(dural['centerRasMm'], dura_cfg['restCenterMm'], rtol=0., atol=1e-6):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: duralOpening.centerRasMm mismatch')
     col_indices = expand_runs(dural['columnRuns'], max_index=scene.shape[0] * scene.shape[1], label='duralOpening.column')
     expected_cols = sorted({int(c) // int(scene.shape[2]) for c in dura_cfg['cells']})
     if col_indices != expected_cols:
@@ -142,20 +147,29 @@ def prepared_declaration(scene):
         if type(ang) not in (int, float) or not math.isfinite(ang) or not (math.pi / 2 <= float(ang) <= max_ang):
             raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: invalid {angle_key}')
     kerf_cells = expand_runs(initial['kerfCellRuns'], max_index=scene.labels.size, label='initial.kerfCell')
-    bone_cfg = scene.properties[PROPERTY]['bodies']['bone']
-    if kerf_cells != sorted(set(map(int, bone_cfg['kerfCells']))):
+    bone_cfg = bodies['bone']
+    if not kerf_cells or kerf_cells != sorted(set(map(int, bone_cfg['kerfCells']))):
         raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: kerfCellRuns mismatch bone kerfCells')
     vol = raw['carvedVolumesMm3']
-    if not isinstance(vol, dict) or not {'kerfMm3', 'byLabelMm3'} <= set(vol):
+    if not isinstance(vol, dict) or set(vol) != {'kerfMm3', 'byLabelMm3'}:
         raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: invalid carvedVolumesMm3')
     expected_kerf_mm3 = len(kerf_cells) * scene.voxel_mm3
     if (type(vol['kerfMm3']) not in (int, float) or not math.isfinite(vol['kerfMm3'])
             or abs(float(vol['kerfMm3']) - expected_kerf_mm3) > 1e-3):
         raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: carvedVolumesMm3.kerfMm3 mismatch')
-    if (not isinstance(vol['byLabelMm3'], dict)
-            or abs(sum(float(v) for v in vol['byLabelMm3'].values()) - expected_kerf_mm3) > 1e-3):
+    by_id = {r['id']: r for r in scene.regions}
+    label_ids, counts = np.unique(scene.labels.ravel()[kerf_cells], return_counts=True)
+    if any(int(label) not in by_id or by_id[int(label)]['material'] != 'bone' for label in label_ids):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: kerf contains non-bone cells')
+    expected_by_label = {by_id[int(label)]['name']: int(count) * scene.voxel_mm3
+                         for label, count in zip(label_ids, counts)}
+    by_label = vol['byLabelMm3']
+    if (not isinstance(by_label, dict) or set(by_label) != set(expected_by_label)
+            or any(type(value) not in (int, float) or not math.isfinite(value)
+                   or abs(value - expected_by_label[label]) > 1e-3 for label, value in by_label.items())):
         raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: carvedVolumesMm3.byLabelMm3 mismatch')
-    if not isinstance(raw['missingLayers'], list) or not isinstance(raw['unknown'], list) or not raw['unknown']:
+    if (not raw['unknown'] or any(not isinstance(value, list) or any(not isinstance(s, str) or not s for s in value)
+                                  for value in (raw['missingLayers'], raw['unknown']))):
         raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: invalid missingLayers or unknown')
     from .core import thaw_json
     return thaw_json(raw)
@@ -166,11 +180,10 @@ def prepared_removed_cells(scene):
     cached = getattr(scene, '_prepared_removed_cells', None)
     if cached is not None:
         return cached
-    raw = scene.properties.get(PREPARED_PROPERTY)
-    if raw is None:
-        cells = frozenset()
-    else:
-        cells = frozenset(expand_runs(raw['initial']['kerfCellRuns'], max_index=scene.labels.size, label='initial.kerfCell'))
+    if PREPARED_PROPERTY not in scene.properties:
+        return frozenset()
+    raw = scene.properties[PREPARED_PROPERTY]
+    cells = frozenset(expand_runs(raw['initial']['kerfCellRuns'], max_index=scene.labels.size, label='initial.kerfCell'))
     scene._prepared_removed_cells = cells
     return cells
 
@@ -180,8 +193,6 @@ def _initialize_prepared(engine):
     config = engine.scene.properties[PROPERTY]
     initial = prepared['initial']
     materials = config['materials']
-    normal_out = np.asarray(config['bodies']['scalp']['outward'], dtype=float)
-    surface_offset = float(0.5 * np.abs(engine.scene.affine[:3, :3].T @ normal_out).sum())
     bodies = {}
     objects = []
     for name in BODIES:
@@ -217,25 +228,10 @@ def _initialize_prepared(engine):
                 'momentNmm': moment,
             }
     engine.state[PROPERTY] = {'bodies': bodies, 'objects': objects}
-    for stay_idx, name in ((1, 'scalp'), (2, 'dura')):
-        cfg = config['bodies'][name]
-        cell = int(cfg['anchorCells'][0])
-        item = {
-            'id': f'retaining-stay-{stay_idx}',
-            'body': name,
-            'kind': 'retaining-stay',
-            'positionMm': [0.0, 0.0, 0.0],
-            'status': 'placed',
-            'heldBy': None,
-            'radiusMm': 0.9,
-            'sourceCell': cell,
-            'surfaceOffsetMm': surface_offset,
-            'reactionMomentNmm': -float(bodies[name]['momentNmm']),
-        }
-        pos = _object_position(engine, item).tolist()
-        item['positionMm'] = pos
-        item['fixedPositionMm'] = pos[:]
-        objects.append(item)
+    for name in ('scalp', 'dura'):
+        cell = config['bodies'][name]['anchorCells'][0]
+        _place_object(engine, name, 'retaining-stay', source_position(engine, name, cell), cell=cell)
+        objects[-1]['reactionMomentNmm'] = -bodies[name]['momentNmm']
     bone_cfg = config['bodies']['bone']
     engine.state['removed'] = sorted(set(map(int, bone_cfg['kerfCells'])))
     from .surgical_effects import _record_edges
@@ -255,24 +251,10 @@ def _initialize_prepared(engine):
             for body_name in BODIES
             for cell in config['bodies'][body_name]['cells']
         }
-    if 'exterior' in config:
-        from .surgical_exterior import plane as exterior_plane, require_exterior
-        ext_point, ext_normal = exterior_plane(engine.scene)
-        for key in ('left', 'right'):
-            slot = engine.state['slots'][key]
-            base_pos = np.asarray(slot['position'], dtype=float)
-            for lift_mm in (0.0, 15.0, 30.0, 45.0):
-                cand_pos = (base_pos + ext_normal * lift_mm).tolist()
-                try:
-                    require_exterior(engine, key, {'position': cand_pos, 'quaternion': slot['quaternion']})
-                    slot['position'] = cand_pos
-                    break
-                except ValueError:
-                    continue
-    validate_prepared_exposure(engine)
+    validate_prepared_exposure(engine, park_hands=True)
 
 
-def validate_prepared_exposure(engine):
+def validate_prepared_exposure(engine, *, park_hands=False):
     """Validate that an initialized prepared-exposure state is physically and structurally consistent."""
     prepared = prepared_declaration(engine.scene)
     config = engine.scene.properties[PROPERTY]
@@ -317,19 +299,19 @@ def validate_prepared_exposure(engine):
     objects = state['objects']
     if len(objects) != 2 or [o.get('body') for o in objects] != ['scalp', 'dura']:
         raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: retaining stays must be placed for scalp and dura')
-    normal_out = np.asarray(config['bodies']['scalp']['outward'], dtype=float)
-    surface_offset = float(0.5 * np.abs(engine.scene.affine[:3, :3].T @ normal_out).sum())
-    for obj in objects:
+    for ordinal, obj in enumerate(objects, 1):
         name = obj['body']
         cfg = config['bodies'][name]
-        if (obj.get('kind') != 'retaining-stay' or obj.get('status') != 'placed'
+        surface_offset = float(0.5 * np.abs(engine.scene.affine[:3, :3].T @ cfg['outward']).sum())
+        if (obj.get('id') != f'retaining-stay-{ordinal}' or obj.get('kind') != 'retaining-stay'
+                or obj.get('status') != 'placed' or obj.get('endpointsMm')
                 or obj.get('heldBy') is not None or obj.get('radiusMm') != 0.9
                 or obj.get('sourceCell') != int(cfg['anchorCells'][0])
                 or not math.isclose(obj.get('surfaceOffsetMm', -1.0), surface_offset, rel_tol=0.0, abs_tol=1e-6)):
             raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: invalid retaining stay metadata for {name}')
         expected_pos = _object_position(engine, obj)
-        if (not np.allclose(obj.get('positionMm', []), expected_pos, rtol=0.0, atol=1e-6)
-                or not np.allclose(obj.get('fixedPositionMm', []), expected_pos, rtol=0.0, atol=1e-6)
+        if (any(np.shape(obj.get(k)) != (3,) or not np.allclose(obj[k], expected_pos, rtol=0., atol=1e-6)
+                for k in ('positionMm', 'fixedPositionMm'))
                 or not math.isclose(obj.get('reactionMomentNmm', 0.0), -bodies[name]['momentNmm'], rel_tol=0.0, abs_tol=1e-6)):
             raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: retaining stay position or reaction mismatch for {name}')
     if 'boneRest' not in config:
@@ -348,9 +330,11 @@ def validate_prepared_exposure(engine):
         moved_positions[name] = pos
     try:
         engine._occupancy_cache = None
-        engine.occupancy()
+        occupancy = engine.occupancy()
     except ValueError as exc:
         raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: occupancy conflict: {exc}') from exc
+    if np.any(occupancy[kerf_expected]):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: prepared kerf is occupied')
     if getattr(engine, '_protected_ids', None):
         if set(kerf_expected) & engine._protected_ids:
             raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: protected cells overlap kerf')
@@ -378,6 +362,9 @@ def validate_prepared_exposure(engine):
             surgical_bone_rest.check_tool(engine, env)
         except ValueError as exc:
             raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: stay violates boneRest clearance: {exc}') from exc
+        for a, b, r, _ in env:
+            if any(int(cell) not in engine._operative_body_for_cell for cell in engine.touched(a, b, r)):
+                raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: stay for {obj["body"]} intersects stationary material')
         if getattr(engine, '_protected_ids', None):
             protected = engine._positions()
             for a, b, r, _ in env:
@@ -395,31 +382,47 @@ def validate_prepared_exposure(engine):
             surgical_bone_rest.check_body(engine, bn, moved_positions[bn])
         except ValueError as exc:
             raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: {bn} collides with boneRest: {exc}') from exc
+    bone_sources = set(config['bodies']['bone']['cells'])
+    for a, b, r, _ in engine._bone_rest:
+        if set(engine.touched(a, b, r)) - bone_sources:
+            raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: boneRest intersects other material')
     if 'exterior' not in config:
         raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: exterior declaration required')
-    from .surgical_exterior import require_exterior
+    from .surgical_exterior import plane, require_exterior
+    _, exterior_normal = plane(engine.scene)
+    hand_envelopes = []
     for key in ('left', 'right'):
         slot = engine.state['slots'][key]
         if slot.get('active') or slot.get('inserted') or slot.get('grip'):
             raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: parked hand {key} not idle')
-        try:
-            require_exterior(engine, key, {'position': slot['position'], 'quaternion': slot['quaternion']})
-        except ValueError as exc:
-            raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: parked hand {key} clearance failed: {exc}') from exc
-        hand_env = envelopes(engine.tools[slot['instrument']], engine.parameters(slot), slot['position'], slot['quaternion'])
-        for obj, env in zip(objects, envelopes_by_obj):
-            if pair_conflict(hand_env, env):
-                raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: parked hand {key} conflicts with retaining stay for {obj["body"]}')
-        if getattr(engine, '_protected_ids', None):
-            protected = engine._positions()
-            for a, b, r, _ in hand_env:
-                if len(engine.protection.capsule_hits(a, b, r, positions=protected)):
-                    raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: parked hand {key} violates protected clearance')
+        offsets = (0., 15., 30., 45.) if park_hands else (0.,)
+        for lift_mm in offsets:
+            position = (np.asarray(slot['position']) + exterior_normal * lift_mm).tolist()
+            try:
+                require_exterior(engine, key, {'position': position, 'quaternion': slot['quaternion']})
+                hand = envelopes(engine.tools[slot['instrument']], engine.parameters(slot), position, slot['quaternion'])
+                surgical_bone_rest.check_tool(engine, hand)
+                if any(pair_conflict(hand, fixture) for fixture in (*envelopes_by_obj, *hand_envelopes)):
+                    raise ValueError('tool or retaining stay collision')
+                if getattr(engine, '_protected_ids', None):
+                    protected = engine._positions()
+                    if any(len(engine.protection.capsule_hits(a, b, r, positions=protected)) for a, b, r, _ in hand):
+                        raise ValueError('protected clearance')
+            except ValueError as exc:
+                refusal = str(exc)
+                continue
+            if park_hands:
+                slot['position'] = position
+            hand_envelopes.append(hand)
+            break
+        else:
+            raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: parked hand {key} clearance failed: {refusal}')
 
 
 
 def initialize(engine):
     config = engine.scene.properties[PROPERTY]
+    prepared = PREPARED_PROPERTY in engine.scene.properties
     if config.get('schema') != SCHEMA or set(config.get('bodies', {})) != set(BODIES):
         raise ValueError('OPERATIVE_EXPOSURE_INVALID_DECLARATION')
     if 'bodyDisplacementModel' in config and config['bodyDisplacementModel'] != EXCLUSIVE_BODY_MOTION:
@@ -466,7 +469,7 @@ def initialize(engine):
         if name == 'bone' and (
             not {j for _, j in declaration['seamEdges']} <= set(declaration['kerfCells'])
             or owned.intersection(declaration['kerfCells'])
-            or not declaration['portCells']
+            or (not declaration['portCells'] and not prepared)
             or owned.intersection(declaration['portCells'])
         ):
             raise ValueError('OPERATIVE_EXPOSURE_INVALID_BONE_CUT')
@@ -494,7 +497,10 @@ def initialize(engine):
             reach = declaration.get('bladeCorridorReachMm', 2.55)
             if type(reach) not in (int, float) or not 0 < reach <= 5.0 or distance.max() > reach:
                 raise ValueError('OPERATIVE_EXPOSURE_OFF_PATH_BONE_CORRIDOR')
-        for left, right in declaration['seamEdges'] + declaration['hingeEdges']:
+        edges = declaration['seamEdges'] + declaration['hingeEdges']
+        if prepared and len({tuple(edge) for edge in edges}) != len(edges):
+            raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: duplicate {name} attachments')
+        for left, right in edges:
             if (
                 left not in owned
                 or right in owned
@@ -502,6 +508,8 @@ def initialize(engine):
                 or not engine.scene.labels.flat[right]
             ):
                 raise ValueError('OPERATIVE_EXPOSURE_INVALID_ATTACHMENT')
+            if prepared and engine.by_label[int(engine.scene.labels.flat[right])]['material'] != expected:
+                raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: {name} attachment joins incompatible material')
             if (
                 sum(
                     abs(a - b)
@@ -524,7 +532,7 @@ def initialize(engine):
             'grip': None,
             'momentNmm': 0.0,
         }
-    if PREPARED_PROPERTY in engine.scene.properties:
+    if prepared:
         _initialize_prepared(engine)
         return
     engine.state[PROPERTY] = {'bodies': bodies, 'objects': []}

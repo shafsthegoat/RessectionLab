@@ -105,7 +105,7 @@ def test_prepared_engine_state_zero_fabrication_and_replay_invariance(prepared_b
     fresh_eng = eng.fresh()
     assert fresh_eng.state_id == eng.state_id
     assert eng.branch(0).state_id == eng.state_id
-    reloaded = SurgicalEngine.restore(scene, eng.snapshot())
+    reloaded = SurgicalEngine.restore(scene, eng.snapshot(), force_verify=True)
     assert reloaded.state_id == eng.state_id
 
 
@@ -150,16 +150,23 @@ def test_prepared_validator_refusals(prepared_built):
     # 1. Declaration-level refusals (schema / actions / runs / volume / host mismatch)
     cases = [
         ('wrong schema', lambda p: p['preparedExposureV1'].update(schema='wrong')),
+        ('null declaration', lambda p: p.update(preparedExposureV1=None)),
         ('wrong mode', lambda p: p['preparedExposureV1'].update(mode='conditional-aperture')),
         ('nonzero openingActions', lambda p: p['preparedExposureV1'].update(openingActions=1)),
         ('host mismatch', lambda p: p['preparedExposureV1'].update(sourceHostCaseHash='sha256:0000')),
+        ('planned entry mismatch', lambda p: p['preparedExposureV1']['plannedOpening'].update(entryRasMm=[0., 0., 0.])),
         ('kerfCellRuns mismatch', lambda p: p['preparedExposureV1']['initial']['kerfCellRuns'].pop()),
         ('duralOpening columnRuns mismatch', lambda p: p['preparedExposureV1']['duralOpening']['columnRuns'].pop()),
+        ('duralOpening centre mismatch', lambda p: p['preparedExposureV1']['duralOpening'].update(centerRasMm=[0., 0., 0.])),
         ('carvedVolumesMm3 mismatch', lambda p: p['preparedExposureV1']['carvedVolumesMm3'].update(kerfMm3=0.0)),
+        ('carved label swapped', lambda p: p['preparedExposureV1']['carvedVolumesMm3'].update(
+            byLabelMm3={'Tumour rim': p['preparedExposureV1']['carvedVolumesMm3']['kerfMm3']})),
         ('angle below supported minimum', lambda p: p['preparedExposureV1']['initial'].update(scalpAngleRad=0.5)),
         ('boneRest missing', lambda p: p['operativeExposureV1'].pop('boneRest')),
         ('exterior missing', lambda p: p['operativeExposureV1'].pop('exterior')),
         ('bad bone attachment seam', lambda p: p['operativeExposureV1']['bodies']['bone']['seamEdges'][0].__setitem__(1, 0)),
+        ('duplicate attachment', lambda p: p['operativeExposureV1']['bodies']['dura']['hingeEdges'].append(
+            p['operativeExposureV1']['bodies']['dura']['hingeEdges'][0])),
     ]
     for label, fn in cases:
         bad_scene = _scene_with_prepared_edit(prep_case, mapping, fn)
@@ -179,6 +186,7 @@ def test_prepared_validator_refusals(prepared_built):
         ('wrong reflection angle', lambda s: s[oe.PROPERTY]['bodies']['dura'].update(angleRad=1.6)),
         ('wrong moment', lambda s: s[oe.PROPERTY]['bodies']['scalp'].update(momentNmm=0.0)),
         ('stay reaction mismatch', lambda s: s[oe.PROPERTY]['objects'][0].update(reactionMomentNmm=0.0)),
+        ('stay identity mismatch', lambda s: s[oe.PROPERTY]['objects'][1].update(id=s[oe.PROPERTY]['objects'][0]['id'])),
         ('stay position shifted', lambda s: s[oe.PROPERTY]['objects'][1].update(positionMm=[0.0, 0.0, 0.0])),
         ('parked bone off support', lambda s: s[oe.PROPERTY]['bodies']['bone'].update(translationMm=[5.0, 0.0, 0.0])),
         ('missing kerf removal', lambda s: s['removed'].pop()),
@@ -206,7 +214,11 @@ def test_prepared_validator_refusals(prepared_built):
         SurgicalEngine(prep_scene, protection=ps, guard_config=GuardConfig(require_critical_coverage=False))
 
 
-def test_plan_opening_by_rule_prepared_candidate_mode(host_study):
+def test_plan_opening_by_rule_prepared_candidate_mode(host_study, monkeypatch):
+    def reject_pilot(*args, **kwargs):
+        pytest.fail('Prepared geometry must not require a burr port')
+
+    monkeypatch.setattr(hr, 'burr_hole', reject_pilot)
     roles = hr.host_roles(host_study, include_source_tracts=True)[0]
     axes = rule.corridor_axes(host_study, roles)[:1]
     normal = rule.calvarial_normal(host_study, roles, axes[0])
@@ -219,3 +231,4 @@ def test_plan_opening_by_rule_prepared_candidate_mode(host_study):
     assert 'preparedExposureV1' in scene.properties
     assert landmarks['preparedExposure']['openingActions'] == 0
     assert landmarks['preparedExposure']['plannedOpening']['duralMarginMm'] == 7.0
+    assert not scene.properties[oe.PROPERTY]['bodies']['bone']['portCells']

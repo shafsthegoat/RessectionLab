@@ -3039,8 +3039,10 @@ class SurgicalEngine:
         return apply_effect(self, key, op, cells, p, q, dt)
 
     def metrics(self):
-        from .surgical_operative_exposure import prepared_removed_cells
-        prepared_removed = prepared_removed_cells(self.scene)
+        prepared_removed = frozenset()
+        if 'preparedExposureV1' in self.scene.properties:
+            from .surgical_operative_exposure import prepared_removed_cells
+            prepared_removed = prepared_removed_cells(self.scene)
         if self.__dict__.get('_resident') is not None and not prepared_removed:
             from .surgical_native_engine import sync
             if sync(self, 'metrics'):

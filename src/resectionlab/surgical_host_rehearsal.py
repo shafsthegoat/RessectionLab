@@ -771,16 +771,6 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
         fill_radius_mm=bone_radius_mm + EPIDURAL_MARGIN_MM + 2.)
     islands = scalp_bone_islands(role, shape, centre, radius_mm=bone_radius_mm + 24.,
                                  spacing_mm=spacing_mm)
-    extra_angio = np.zeros(shape, dtype=bool)
-    if prepared_cfg is not None and 'angiography_vessel' in role:
-        ic_parts = [role[n] for n in ('csf', 'dura', *_BRAIN_ROLES, 'tumour_rim', 'tumour_core', 'vein', 'artery')
-                    if n in role]
-        if ic_parts:
-            ic_dil = ndimage.binary_dilation(np.any(ic_parts, axis=0), iterations=2)
-            extra_angio = role['angiography_vessel'] & ~ic_dil
-            if extra_angio.any():
-                role['angiography_vessel'] = role['angiography_vessel'] & ic_dil
-                role['subcutaneous'] = role['subcutaneous'] | extra_angio
     plane = epidural_plane(role, shape, centre, inner_mm=bone_radius_mm - EPIDURAL_INNER_MM,
                            radius_mm=bone_radius_mm + EPIDURAL_MARGIN_MM, depth_mm=epidural_mm,
                            interior_mm=EPIDURAL_INTERIOR_MM,
@@ -829,7 +819,7 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
     # Field-material sites on cortex inside the dural opening, clear of the planned corticotomy.
     cottonoid, hemostat = surface_point(9., -9., brain_surface), surface_point(-9., -9., brain_surface)
 
-    def _build_exposure(rot_deg=0., dural_hinge_mm=10.):
+    def _build_exposure(rot_deg=0., dural_hinge_mm=10., dural_bend_mm=DURAL_BEND_MM):
         if rot_deg == 0. and dural_hinge_mm == 10.:
             dura_axis = lateral
             axis_ij, fwd_ij = (1., 0.), (0., -1.)
@@ -851,11 +841,17 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
         # its rim, so after it is folded back the rim is what a closing jaw meets first.
         for name, bend, rim, inset, g_fwd in (
             ('scalp', SCALP_BEND_MM, bone_radius_mm + SCALP_MARGIN_MM - 2., GRIP_INSET_MM, (0., -1.)),
-            ('dura', DURAL_BEND_MM, bone_radius_mm - dural_margin_mm, 0., fwd_ij),
+            ('dura', dural_bend_mm, bone_radius_mm - dural_margin_mm, 0., fwd_ij),
         ):
+            try:
+                grip_cell = _rim_grip(members[name], shape, centre, rim, spacing_mm, inset, fwd_ij=g_fwd)
+            except ValueError:
+                if prepared_cfg is not None and name == 'dura':
+                    grip_cell = exposure['bodies']['dura']['gripCell']
+                else:
+                    raise
             exposure['bodies'][name].update(
-                foldReference=FOLD_REFERENCE, bendLengthMm=bend,
-                gripCell=_rim_grip(members[name], shape, centre, rim, spacing_mm, inset, fwd_ij=g_fwd))
+                foldReference=FOLD_REFERENCE, bendLengthMm=bend, gripCell=grip_cell)
         bone_body = exposure['bodies']['bone']
         # The guarded cutter may widen the trough beside the kerf ring, never into the flap.
         ring = np.zeros(shape, dtype=bool)
@@ -865,8 +861,11 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
         corridor.flat[bone_body['cells']] = False
         bone_body['bladeCorridorCells'] = np.flatnonzero(corridor).tolist()
         bone_body['bladeCorridorReachMm'] = BLADE_CORRIDOR_MM + .05
-        bone_body.update(burr_hole(final_role, shape, affine, centre, bone_body['cells'], spacing_mm=spacing_mm,
-                                   bone_radius_mm=bone_radius_mm, pilot_azimuth_deg=pilot_azimuth_deg))
+        if prepared_cfg is None:
+            bone_body.update(burr_hole(final_role, shape, affine, centre, bone_body['cells'], spacing_mm=spacing_mm,
+                                       bone_radius_mm=bone_radius_mm, pilot_azimuth_deg=pilot_azimuth_deg))
+        else:
+            bone_body.update(portCells=[], pilotCenterMm=None)
         bone_body['anchorCells'] = fixation_anchors(
             bone_body, final_role['cortical_bone'] | final_role['cancellous_bone'], shape, affine, centre,
             spacing_mm=spacing_mm, bone_radius_mm=bone_radius_mm)
@@ -885,9 +884,6 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
                            'Bone estimate inside the scalp, reassigned to galea': array_digest(islands),
                            'Gaps in the skull estimate under the craniotomy, filled (assumed)':
                                array_digest(filled)}
-    if extra_angio.any():
-        overlay_memberships['Extracranial angiography predictions excluded from scalp flap (assumed)'] = (
-            array_digest(extra_angio))
     declaration_block = {
         'schema': SCHEMA, 'sourceClass': _source_class(host), 'role': (host.get('split') or {}).get('role'),
         'scope': SCOPE, 'hostCaseId': case.case_id, 'hostCaseHash': case.semantic_hash, 'hostRevision': case.revision,
@@ -1004,49 +1000,27 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
                 missing_layers.append(rkey)
         prepared_unknown = sorted({
             *declaration_block['unknown'],
+            *case.unknowns,
+            *((host.get('data_case') or {}).get('missing_anatomy') or ()),
             *(['white matter tracts'] if 'tracts' in missing_layers else []),
             'functional mapping',
             'surgical opening forces and unrecorded kerf course',
         })
-        hinge_attempts = (tuple(prepared_cfg['duralHinges']) if 'duralHinges' in prepared_cfg else (
+        hinge_attempts = tuple(prepared_cfg.get('duralHinges', (
             (0., 10.), (0., 6.), (90., 6.), (270., 6.), (180., 6.), (90., 10.), (270., 10.), (180., 10.),
-        ))
+            # Explore other attached folds while keeping the approach column and source anatomy fixed.
+            *((azimuth, reach) for reach in (8., 12.) for azimuth in (45., 315., 135., 225.)),
+            *((azimuth, reach, 3.) for reach in (6., 10.) for azimuth in (0., 90., 270., 180.)),
+            *((azimuth, 8., 3.) for azimuth in (45., 315., 135., 225.)),
+        )))
         id_to_name = {region['id']: region['name'] for region in mapping}
         voxel_mm3 = abs(float(np.linalg.det(affine[:3, :3])))
         last_error = None
         derived = scene = members = bone_body = None
-        # Precompute invariant operative properties once before iterating dural hinge angles.
-        base_exposure, base_members, base_bone_body = _build_exposure(*hinge_attempts[0])
-        base_derived, base_scene = _assemble_case_and_scene(base_exposure, prepared_block={
-            'schema': PREPARED_SCHEMA, 'mode': 'supported-bodies', 'provenance': 'assumed-research',
-            'openingActions': 0, 'sourceHostCaseHash': case.semantic_hash, 'sourceHostRevision': int(case.revision),
-            'rule': rule_block,
-            'plannedOpening': {
-                'targetRasMm': list(map(float, entry['targetRasMm'])),
-                'entryRasMm': list(map(float, entry['entryRasMm'])),
-                'outwardRasUnit': [float(x) for x in outward_unit],
-                'boneRadiusMm': float(bone_radius_mm), 'duralMarginMm': float(dural_margin_mm),
-            },
-            'duralOpening': {
-                'centerRasMm': list(map(float, base_exposure['bodies']['dura']['restCenterMm'])),
-                'radiusMm': float(bone_radius_mm - dural_margin_mm),
-                'columnRuns': encode_runs({int(c) // int(shape[2]) for c in base_exposure['bodies']['dura']['cells']}),
-            },
-            'initial': {
-                'scalpAngleRad': scalp_angle, 'duraAngleRad': dura_angle,
-                'kerfCellRuns': encode_runs(base_bone_body['kerfCells']),
-            },
-            'carvedVolumesMm3': {'kerfMm3': 0., 'byLabelMm3': {}},
-            'missingLayers': missing_layers, 'unknown': prepared_unknown,
-        })
-        base_props = thaw_json(base_derived.metadata['surgical_properties'])
-        base_md = thaw_json(base_derived.metadata)
-        for attempt_idx, (rot_deg, dural_hinge_mm) in enumerate(hinge_attempts):
+        base_derived = base_props = base_md = None
+        for hinge in hinge_attempts:
             try:
-                if attempt_idx == 0:
-                    exposure, members, bone_body = base_exposure, base_members, base_bone_body
-                else:
-                    exposure, members, bone_body = _build_exposure(rot_deg, dural_hinge_mm)
+                exposure, members, bone_body = _build_exposure(*hinge)
                 kerf_cells = sorted(set(map(int, bone_body['kerfCells'])))
                 found_lbls, counts_lbl = np.unique(labels.ravel()[kerf_cells], return_counts=True)
                 by_label_mm3 = {id_to_name[int(lbl)]: float(int(cnt) * voxel_mm3)
@@ -1085,13 +1059,19 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
                 }
                 if operative_scenario:
                     exposure['bodyDisplacementModel'] = 'transformed-body-exclusive-v1'
-                cand_props = copy.deepcopy(base_props)
-                cand_props['operativeExposureV1'] = exposure
-                cand_props[PREPARED_PROPERTY] = prepared_block
-                cand_md = copy.deepcopy(base_md)
-                cand_md['surgical_properties'] = cand_props
-                cand_derived = dc_replace(base_derived, metadata=cand_md)
-                cand_scene = from_case(cand_derived, mapping)
+                if base_derived is None:
+                    cand_derived, cand_scene = _assemble_case_and_scene(exposure, prepared_block=prepared_block)
+                    base_derived = cand_derived
+                    base_props = thaw_json(base_derived.metadata['surgical_properties'])
+                    base_md = thaw_json(base_derived.metadata)
+                else:
+                    cand_props = copy.deepcopy(base_props)
+                    cand_props['operativeExposureV1'] = exposure
+                    cand_props[PREPARED_PROPERTY] = prepared_block
+                    cand_md = copy.deepcopy(base_md)
+                    cand_md['surgical_properties'] = cand_props
+                    cand_derived = dc_replace(base_derived, metadata=cand_md)
+                    cand_scene = from_case(cand_derived, mapping)
                 SurgicalEngine(cand_scene)
                 derived, scene = cand_derived, cand_scene
                 break
@@ -1145,6 +1125,9 @@ def declaration(scene):
         if (prepared['sourceHostCaseHash'] != value['hostCaseHash']
                 or prepared['sourceHostRevision'] != value['hostRevision']):
             raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: sourceHost mismatch with hostRehearsalV1')
+        for key in ('targetRasMm', 'entryRasMm', 'outwardRasUnit'):
+            if not np.allclose(prepared['plannedOpening'][key], value['entry'][key], rtol=0., atol=1e-6):
+                raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: plannedOpening.{key} mismatch with host entry')
     return copy.deepcopy(value)
 
 
