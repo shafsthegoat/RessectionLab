@@ -51,6 +51,7 @@ import time
 import numpy as np
 
 from . import reference_paths, surgical_scene, surgical_world_clock as world_clock
+from .surgical_suction_traction import ACQUISITION_REVISION_PARAMETER, SHIFT_REVISION_PARAMETER
 
 SCHEMA = 'resectionlab.episode-loop.v1'
 # The declared catch-up policy of a real-time episode: a tick that overruns is never shortened, skipped or rescaled;
@@ -71,6 +72,7 @@ SCENE_PROOF_REFERENCE = 'episode-scene-proof-per-tick'
 # Controls whose tick is a checkpoint of its own: a discrete change of what the instrument does.
 CHECKPOINT_OPERATIONS = ('activate', 'deactivate', 'hold', 'release')
 _TARGET_KEYS = ('pose', 'velocityMmPerSecond', 'parameters')
+_INTEGER_PARAMETERS = {SHIFT_REVISION_PARAMETER, ACQUISITION_REVISION_PARAMETER}
 _GOAL_FIELDS = {'kind', 'slot', 'pose', 'parameters', 'apply', 'speedMmPerSecond', 'angularDegPerSecond', 'pivot',
                 'velocityMmPerSecond', 'seconds', 'distanceMm', 'instrument'}
 
@@ -81,10 +83,10 @@ class EpisodeSceneChanged(RuntimeError):
     code = 'EPISODE_SCENE_CHANGED'
 
 
-def _number(value, label, low=-math.inf, high=math.inf):
+def _number(value, label, low=-math.inf, high=math.inf, *, keep_type=False):
     if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
         raise ValueError(f'EPISODE_GOAL_INVALID: {label}')
-    return float(value)
+    return value if keep_type else float(value)
 
 
 def validate_goal(goal):
@@ -99,7 +101,9 @@ def validate_goal(goal):
     parameters = goal.get('parameters', {})
     if not isinstance(parameters, dict) or len(parameters) > 32:
         raise ValueError('EPISODE_GOAL_INVALID: parameters')
-    checked['parameters'] = {str(k): _number(v, 'parameter ' + str(k)) for k, v in parameters.items()}
+    # Revision selectors must reach the engine in the original JSON numeric type.
+    checked['parameters'] = {str(k): _number(v, 'parameter ' + str(k), keep_type=k in _INTEGER_PARAMETERS)
+                             for k, v in parameters.items()}
     if kind in ('place', 'move'):
         try:
             checked['pose'] = _pose(goal.get('pose'), 'pose')

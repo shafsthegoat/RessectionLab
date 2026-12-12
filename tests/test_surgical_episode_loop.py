@@ -153,6 +153,45 @@ def test_goals_are_validated():
         EpisodeLoop(coupon(2))
 
 
+def test_episode_grip_preserves_integer_revision_and_replays():
+    from resectionlab import surgical_suction_traction as suction
+    from tests.test_surgical_suction_traction import engage, run, scene
+
+    engine = SurgicalEngine(scene())
+    run(engine, [{'slot': 'left', 'operation': 'configure', 'duration': .1,
+                  'clockRevision': 1, 'steppingRevision': 3}, *engage(.2),
+                 {'slot': 'left', 'operation': 'deactivate', 'duration': .1}])
+    assert 'left' not in engine.state['holds']
+    reference = engine.fork()
+    replay = engine.fork()
+    goal = {'slot': 'left', 'kind': 'activate',
+            'parameters': {'aspiration': .2, suction.SHIFT_REVISION_PARAMETER: suction.HOLD_FRAME_REVISION}}
+    control = {'slot': 'left', 'operation': 'activate', 'parameters': goal['parameters']}
+    expected = reference.step({'slot': 'left', 'operation': 'quanta', 'controls': [[control]]})
+    assert expected['status'] == 'accepted', expected.get('reason')
+
+    loop = EpisodeLoop(engine, report_control_effects=True)
+    loop.set_goal(goal, 1)
+    row = loop.step()
+    assert row['effects']['left']['status'] == 'accepted', row['effects']['left']
+    assert 'scenarioShiftAtGripMm' in engine.state['holds']['left']
+    assert loop.close() == expected['stateId']
+    assert len(loop.commits) == 1
+    action = engine.actions[-1]
+    recorded = action['controls'][0][0]['parameters'][suction.SHIFT_REVISION_PARAMETER]
+    assert type(recorded) is int
+    assert replay.step(action)['stateId'] == loop.commits[0]['stateId']
+
+    float_goal = {**goal, 'parameters': {**goal['parameters'], suction.SHIFT_REVISION_PARAMETER: 1.0}}
+    invalid = EpisodeLoop(reference)
+    invalid.set_goal(float_goal, 2)
+    invalid.step()
+    assert invalid.ended[-1].status == 'refused'
+    assert 'INVALID_SUCTION_TRACTION_SHIFT_REVISION' in invalid.ended[-1].reason
+    acquisition_goal = {**goal, 'parameters': {suction.ACQUISITION_REVISION_PARAMETER: suction.ACQUISITION_REVISION}}
+    assert type(validate_goal(acquisition_goal)['parameters'][suction.ACQUISITION_REVISION_PARAMETER]) is int
+
+
 def test_a_goal_that_presses_a_tube_into_a_wall_ends_partial_at_the_tube_limit(monkeypatch):
     """With ``tubeContactRevision: 1`` (tests/test_surgical_tube_contact.py's carved slab) a move goal pressing the CUSA
     tube past the indentation limit ends as partial ``TUBE_CONTACT_LIMIT``; the recording replays to the same ids."""

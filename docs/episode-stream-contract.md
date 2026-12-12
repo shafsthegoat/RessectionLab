@@ -16,6 +16,11 @@ These additions use the existing JSON event envelope and binary stream schemas.
 
 An `episodeInput` result is `{episodeId, accepted, inputSeq}`. An accepted command gets a positive integer sequence scoped to this episode. A request for a missing or stopping episode gets `accepted: false` and `inputSeq: null`. Invalid command arguments still return an error.
 
+In a goal's parameters, send `suctionTractionShiftRevision` and
+`suctionTractionAcquisitionRevision` as JSON integers. The episode parser
+preserves those numeric types through both validations of the goal. The
+engine validates the revision value and the instrument state at execution.
+
 Every `goal` event carries `inputSeq` and `setSeq`. `setSeq` identifies the original `setGoal`. `inputSeq` identifies the command that ended the goal when it was cancelled by `cancelGoal` or `stopEpisode`, and equals `setSeq` for other endings. An exchange or a refused `setGoal` carries its own sequence in both fields. A cancellation issued for an empty slot generates no goal event.
 
 The existing u64 at binary header offset 24 gives the most recently applied mailbox sequence (0 before the first command). It can advance past a goal's sequence, for example when processing a FIELD acknowledgement. A terminal FIELD and END reflect the applied stop command when there was one. Match individual inputs to goal events by their sequences.
