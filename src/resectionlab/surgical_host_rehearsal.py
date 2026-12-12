@@ -733,7 +733,8 @@ def fixation_anchors(bone_body, bone, shape, affine, centre, *, spacing_mm, bone
 
 def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22., dural_margin_mm=7., half_width_mm=75.,
                          depth_mm=110., above_mm=56., epidural_mm=EPIDURAL_PLANE_MM,
-                         operative_scenario=False, pilot_azimuth_deg=0., prepared_exposure=None):
+                         operative_scenario=False, pilot_azimuth_deg=0., prepared_exposure=None,
+                         prepared_validator=None, prepared_attempts=None):
     """Return the derived working-grid case, its region mapping and the operative landmarks.
 
     The study needs layers declaring scalp or skin, skull, cerebral cortex,
@@ -991,7 +992,6 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
             'normalSource': normal_source,
         }
         scalp_angle = float(prepared_cfg.get('scalpAngleRad', PREPARED_REFLECTION_RAD))
-        dura_angle = float(prepared_cfg.get('duraAngleRad', PREPARED_REFLECTION_RAD))
         missing_layers = []
         if not tracts:
             missing_layers.append('tracts')
@@ -1014,12 +1014,24 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
             *((azimuth, reach, 3.) for reach in (6., 10.) for azimuth in (0., 90., 270., 180.)),
             *((azimuth, 8., 3.) for azimuth in (45., 315., 135., 225.)),
         )))
+        angles = (float(prepared_cfg.get('duraAngleRad', PREPARED_REFLECTION_RAD)),)
+        if prepared_validator is not None and 'duraAngleRad' not in prepared_cfg:
+            from .surgical_exposure_geometry import MAX_ANGLE
+            # Preserve the established hinge order at the nominal reflection.
+            # Then retry the supported range with a higher reflection before
+            # the caller advances the opening radius ladder.
+            angles += tuple(np.linspace(PREPARED_REFLECTION_RAD, MAX_ANGLE, 4)[1:])
+        attempts = [] if prepared_attempts is None else prepared_attempts
         id_to_name = {region['id']: region['name'] for region in mapping}
         voxel_mm3 = abs(float(np.linalg.det(affine[:3, :3])))
-        last_error = None
+        last_error = last_passive_refusal = None
+        passive_settle = None
         derived = scene = members = bone_body = None
         base_derived = base_props = base_md = None
-        for hinge in hinge_attempts:
+        for dura_angle, hinge in ((angle, hinge) for angle in angles for hinge in hinge_attempts):
+            attempt = {'hingeAzimuthDeg': hinge[0], 'hingeDistanceMm': hinge[1],
+                       'bendLengthMm': hinge[2] if len(hinge) > 2 else DURAL_BEND_MM,
+                       'reflectionDeg': math.degrees(dura_angle)}
             try:
                 exposure, members, bone_body = _build_exposure(*hinge)
                 kerf_cells = sorted(set(map(int, bone_body['kerfCells'])))
@@ -1079,12 +1091,18 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
                     blocker = prepared_corridor_blocker(candidate, np.asarray(cortical_contact), check_vessels=False)
                     if blocker is not None:
                         raise ValueError('PREPARED_CORRIDOR_BLOCKED: ' + blocker)
+                if prepared_validator is not None:
+                    passive_settle = prepared_validator(candidate, outward_unit)
+                attempts.append({**attempt, 'status': 'feasible'})
                 derived, scene = cand_derived, cand_scene
                 break
             except ValueError as exc:
+                attempts.append({**attempt, 'status': 'refused', 'reason': str(exc)})
+                if str(exc).startswith('PREPARED_EXPOSURE_NOT_PASSIVELY_STABLE:'):
+                    last_passive_refusal = exc
                 last_error = exc
         else:
-            raise last_error
+            raise last_passive_refusal or last_error
     tumour = owner['Tumour rim'] | owner.get('Tumour core', absent)
     landmarks = {
         'caseHash': derived.semantic_hash, 'sceneId': scene.identity, 'sourceCaseId': derived.case_id,
@@ -1104,6 +1122,8 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
         landmarks['pilotPlanV1'] = {'azimuthDeg': float(pilot_azimuth_deg)}
     if prepared_cfg is not None:
         landmarks['preparedExposure'] = thaw_json(derived.metadata['surgical_properties'][PREPARED_PROPERTY])
+        if passive_settle is not None:
+            landmarks['preparedPassiveSettle'] = passive_settle
     return derived, scene, landmarks
 
 

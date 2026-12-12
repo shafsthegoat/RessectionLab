@@ -285,7 +285,13 @@ Use `--candidate-rule OPENING-RULE.json` to keep a previously selected corridor 
 smaller opening radii along that axis if needed. The rule tests supported dural folds with different hinge
 orientations and bend lengths within each opening candidate. The nominal CUSA corridor must fit within the
 dural footprint and clear the posed cranial layers, stays and bone rest. A fold that crosses that shaft
-path is refused even when the source footprint contains the nominal column.
+path is refused even when the source footprint contains the nominal column. Each candidate that clears the
+shaft path is also tested on a disposable engine fork at the site-up posture and sandbox clock rate. The
+idle world must reach declared rest or advance 120 simulated seconds without a refusal. A fold that overlaps
+the settling anatomy is refused as `PREPARED_EXPOSURE_NOT_PASSIVELY_STABLE`, with the colliding material
+pair when it can be recovered. The opening receipt records the fold attempts and the accepted settle.
+The search tries the nominal reflection across the hinge options before increasing the angle within
+the supported range and moving to the next opening radius.
 
 The scene identity includes `surgical_properties.preparedExposureV1` in mode `supported-bodies` with
 `assumed-research` provenance, the declared dural footprint and `openingActions: 0`. It starts at
@@ -305,7 +311,9 @@ positioning. The route previews lumen admission against the declared Hex8 box an
 that check. It previews CUSA alignment above the folded scalp, tests stand-off heights in the declared patch
 column and reports clearance refusals there. The saved tool may stand above the local patch when a lower pose
 is refused. The route saves `cusa-standoff.ressectionlab` before application.
-The `prepared-start.json` receipt includes the configuration digest and the declarations read back from engine state.
+The `prepared-start.json` receipt includes the configuration digest, the declarations read back from engine
+state and a second passive check at the staged stand-off with the bound pia, patch and fluid law in force.
+The check runs on a fork, so its idle time and actions are absent from the stand-off recording.
 Pass `--stepping-revision 3` when preparing a start for the persistent live episode. The script records the
 revision at the sandbox clock rate with both tools parked, before staging the inserted CUSA.
 The approach planners continue to apply their evidence requirements.

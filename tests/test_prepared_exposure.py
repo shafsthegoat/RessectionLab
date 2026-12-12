@@ -233,11 +233,23 @@ def test_plan_opening_by_rule_prepared_candidate_mode(host_study, monkeypatch):
         pytest.fail('Prepared geometry must not require a burr port')
 
     monkeypatch.setattr(hr, 'burr_hole', reject_pilot)
+    settle = rule.settle_opening_candidate
+    refused = []
+
+    def validate_candidate(engine, outward):
+        if not refused:
+            refused.append(engine.scene.identity)
+            raise ValueError('PREPARED_EXPOSURE_NOT_PASSIVELY_STABLE: Dura (assumed) and Vein')
+        return settle(engine, outward)
+
+    monkeypatch.setattr(rule, 'settle_opening_candidate', validate_candidate)
     roles = hr.host_roles(host_study, include_source_tracts=True)[0]
     axes = rule.corridor_axes(host_study, roles)[:1]
     normal = rule.calvarial_normal(host_study, roles, axes[0])
+    attempts = []
     built = rule.evaluate_prepared(
         host_study, axes[0], 22.0, dural_margin_mm=7.0,
+        attempts=attempts,
         rule_meta={'schema': 'resectionlab.opening-by-rule.v1', 'candidateRank': 0,
                    'marginMm': 5.0, 'extentPercentile': 90.0, 'normalSource': 'calvarial-fit'},
     )
@@ -245,8 +257,14 @@ def test_plan_opening_by_rule_prepared_candidate_mode(host_study, monkeypatch):
     assert 'preparedExposureV1' in scene.properties
     assert landmarks['preparedExposure']['openingActions'] == 0
     assert landmarks['preparedExposure']['plannedOpening']['duralMarginMm'] == 7.0
+    assert scene.identity not in refused
+    assert any(row.get('reason', '').endswith('Dura (assumed) and Vein') for row in attempts[:-1])
+    assert attempts[-1]['status'] == 'feasible'
+    proof = landmarks['preparedPassiveSettle']
+    assert proof['atRest'] or proof['seconds'] >= 120
     assert not scene.properties[oe.PROPERTY]['bodies']['bone']['portCells']
     engine = SurgicalEngine(scene)
+    assert engine.state['elapsedSeconds'] == 0. and not engine.actions
     centre = np.asarray(landmarks['corticalContactRasMm'])
     assert oe.prepared_corridor_blocker(engine, centre, check_vessels=False) is None
     rim = centre + np.asarray(landmarks['lateralRasUnit']) * landmarks['preparedExposure']['duralOpening']['radiusMm']

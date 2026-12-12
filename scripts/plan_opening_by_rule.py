@@ -215,7 +215,24 @@ def evaluate(host, axis, radius, pilot):
     return built, len(course)
 
 
-def evaluate_prepared(host, axis, radius, *, dural_margin_mm, rule_meta):
+def settle_opening_candidate(engine, outward):
+    """Use the sandbox world clock and the same site-up posture as prepared-start."""
+    from host_rehearsal_actions import site_up_position
+    from integrated_rehearsal import opening_declarations
+    from resectionlab.surgical_operative_exposure import validate_prepared_passive_settle
+
+    probe = engine.fork()
+    stepping, _, _ = opening_declarations()
+    for action in ({**stepping, 'steppingRevision': 3},
+                   {'slot': 'right', 'operation': 'position', 'duration': .1,
+                    'position': site_up_position(outward)}):
+        outcome = probe.step(action)
+        if outcome['status'] != 'accepted':
+            raise ValueError(f"PREPARED_EXPOSURE_NOT_PASSIVELY_STABLE: {outcome['reason']}")
+    return validate_prepared_passive_settle(probe)
+
+
+def evaluate_prepared(host, axis, radius, *, dural_margin_mm, rule_meta, attempts=None):
     from resectionlab.surgical_host_rehearsal import build_host_rehearsal
 
     reach = max(75., math.ceil(2. * radius + 30.))
@@ -223,6 +240,7 @@ def evaluate_prepared(host, axis, radius, *, dural_margin_mm, rule_meta):
         host, outward=axis, bone_radius_mm=radius, dural_margin_mm=dural_margin_mm,
         operative_scenario=True, half_width_mm=reach, above_mm=reach,
         prepared_exposure={'mode': 'supported-bodies', 'rule': rule_meta, 'requireClearCorridor': True},
+        prepared_validator=settle_opening_candidate, prepared_attempts=attempts,
     )
     return built
 
@@ -231,13 +249,15 @@ def assess_prepared_candidate(host, axis, candidate, *, rule_schema, margin_mm):
     rule_meta = {'schema': rule_schema, 'candidateRank': candidate['candidateRank'],
                  'marginMm': margin_mm, 'extentPercentile': EXTENT_PERCENTILE,
                  'normalSource': candidate['normalSource']}
+    attempts = candidate['foldAttempts'] = []
     try:
         built = evaluate_prepared(host, axis, candidate['boneRadiusMm'], dural_margin_mm=candidate['duralMarginMm'],
-                                  rule_meta=rule_meta)
+                                  rule_meta=rule_meta, attempts=attempts)
     except ValueError as error:
         candidate.update(status='refused', reason=str(error))
         return None
-    candidate.update(status='feasible', mode='supported-bodies', workingGridShape=list(built[1].shape))
+    candidate.update(status='feasible', mode='supported-bodies', workingGridShape=list(built[1].shape),
+                     passiveSettle=built[2]['preparedPassiveSettle'])
     return built
 
 

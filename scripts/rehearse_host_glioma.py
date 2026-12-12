@@ -717,6 +717,7 @@ def prepared_start_command(args, output, landmarks):
     from resectionlab.desktop_bridge import BridgeSession
     from resectionlab.surgical_environment import load_environment
     from resectionlab.surgical_operative_exposure import PREPARED_PROPERTY, prepared_declaration, expand_runs
+    from resectionlab.surgical_operative_exposure import validate_prepared_passive_settle
     from resectionlab.surgical_pial_boundary import PROPERTY as PIAL_BOUNDARY
     from resectionlab.surgical_source_surfaces import ASSET_NAME
     from rehearse_glioma_walkthrough import DesktopEpisode, dump
@@ -801,6 +802,7 @@ def prepared_start_command(args, output, landmarks):
                    'position': site_up_position(prepared['plannedOpening']['outwardRasUnit'])})
         live.step('Declare the model: fluidLawRevision', fluid)
         stand_off = finish_exposed_field(live, landmarks, fixed_patch_column=True)
+        passive_settle = validate_prepared_passive_settle(live.engine)
     except Exception:
         live.save('last-accepted')
         raise
@@ -818,6 +820,7 @@ def prepared_start_command(args, output, landmarks):
         'declarationState': declaration_state,
         'notes': notes,
         'standOff': stand_off,
+        'passiveSettle': passive_settle,
         'effectiveDeclarations': effective_declarations(live.engine),
     }
     dump(output / 'prepared-start.json', summary)

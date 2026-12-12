@@ -28,6 +28,80 @@ PREPARED_SCHEMA = 'resectionlab.prepared-exposure.v1'
 PREPARED_MODE = 'supported-bodies'
 PREPARED_PROVENANCE = 'assumed-research'
 PREPARED_REFLECTION_RAD = math.radians(100.0)
+PREPARED_SETTLE_SECONDS = 120
+
+
+def _prepared_shift_overlap(engine):
+    """Describe the conflicting body and occupant in a failed shifted raster."""
+    from . import surgical_brain_shift as shift, surgical_vessel_rods as rods
+
+    mapping = shift.active_map(engine)
+    if mapping is None:
+        return ''
+    scene = engine.scene
+    labels = scene.labels.ravel()
+    pairs = moved(engine)
+    local = {dst: src for src, dst in shift.shifted_raster(engine, include_rods=False, local_only=True)}
+    cleared = set(engine.state['removed'])
+    cleared.update(src for src, _ in pairs)
+    cleared.update(local.values())
+    if rods.enabled(engine):
+        cleared.update(rods.definitions(engine).index)
+    bodies = engine._operative_body_for_cell
+    precedence = {region['id']: n for n, region in enumerate(scene.regions)}
+    names = {region['id']: region['name'] for region in scene.regions}
+    claimed = dict(local)
+    for source, target in pairs:
+        occupant = claimed.get(target)
+        if occupant is None:
+            owners = (cell for cell in mapping.sources_at(target, labels) if cell not in cleared)
+            occupant = max(owners, key=lambda cell: (precedence[int(labels[cell])], cell), default=None)
+        if occupant is not None and bodies.get(occupant) != bodies[source]:
+            point = np.round(scene.points([target])[0], 3).tolist()
+            return (f'{names[int(labels[source])]} cell {source} and '
+                    f'{names[int(labels[occupant])]} cell {occupant} at RAS mm {point}')
+        claimed[target] = source
+    return ''
+
+
+def validate_prepared_passive_settle(engine):
+    """Probe the declared idle world on a fork without changing the saved start."""
+    from . import surgical_world_clock as world
+
+    clock = engine.state[world.FIELD]
+    if any(slot['active'] for slot in engine.state['slots'].values()):
+        raise ValueError('PREPARED_EXPOSURE_NOT_PASSIVELY_STABLE: active instrument at validation')
+    initial_ticks = clock['ticks']
+    probe = engine.fork()
+    # Revision 2 has no idle action or rest law. A stationary, inactive motion
+    # uses its existing world-clock path for the full bound.
+    operation = 'advance' if world.revision_3(probe) else 'move'
+    interval = 5
+    action = {'slot': 'right', 'operation': operation, 'duration': interval}
+    for _ in range(PREPARED_SETTLE_SECONDS // interval):
+        outcome = probe.step(action)
+        if outcome['status'] != 'accepted':
+            reason = outcome['reason']
+            pair = ''
+            if reason == 'OPERATIVE_DISPLACEMENT_COLLISION' and operation == 'advance':
+                # Repeat only the failed span on the disposable fork. The public
+                # action rolled it back, so the occupants are gone from its state.
+                try:
+                    world.execute_advance(probe, action, interval, None)
+                except ValueError as error:
+                    if str(error) == reason:
+                        pair = _prepared_shift_overlap(probe)
+            when = (probe.state['elapsedSeconds'] - engine.state['elapsedSeconds'])
+            detail = f' ({pair})' if pair else ''
+            raise ValueError(f'PREPARED_EXPOSURE_NOT_PASSIVELY_STABLE: {reason}{detail} after {when:.3f} s idle')
+        clock = probe.state[world.FIELD]
+        if clock.get('rest') is not None:
+            break
+    return {
+        'seconds': (clock['ticks'] - initial_ticks) / clock['rateHz'],
+        'atRest': clock.get('rest') is not None,
+        'awake': clock.get('awake', []),
+    }
 
 
 def encode_runs(indices):
