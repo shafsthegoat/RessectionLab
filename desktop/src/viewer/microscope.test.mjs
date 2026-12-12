@@ -59,15 +59,16 @@ test('prepared working column stays in the aperture with the inserted shaft at a
   const column=Math.round(entry.x)*31+Math.round(entry.y);
   assert(columns.some(([start,count])=>column>=start&&column<start+count));
 });
-test('prepared scalp overview fits the grid in compact and wide panes',()=>{
+test('prepared scalp overview fits the source and working grids in compact and wide panes',()=>{
   const view={scene:{shape:[151,131,187],affine:[[1,0,0,-75],[0,1,0,-65],[0,0,1,-100],[0,0,0,1]]},
     operativeExposureV1:{exteriorNormalRas:[.6,0,.8],preparedExposure:{}}};
+  const source={shape:[181,181,241],affine:[[1,0,0,-90],[0,1,0,-75],[0,0,1,-150],[0,0,0,1]],frame:'LPS'};
   for(const aspect of [.65,1.35]){
-    const frame=exposureOverviewCamera(view,34,aspect);
+    const frame=exposureOverviewCamera(view,34,aspect,source);
     const camera=new THREE.PerspectiveCamera(34,aspect,1,2000);
     camera.position.set(...frame.position);camera.up.set(...frame.up);
     camera.lookAt(new THREE.Vector3(...frame.target));camera.updateMatrixWorld(true);
-    for(const x of [-75,75])for(const y of [-65,65])for(const z of [-100,86]){
+    for(const x of [-90,90])for(const y of [-105,75])for(const z of [-150,90]){
       const p=new THREE.Vector3(x,y,z).project(camera);
       assert(Math.abs(p.x)<1&&Math.abs(p.y)<1&&Math.abs(p.z)<1);
     }

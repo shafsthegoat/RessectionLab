@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import {inverseAffine,transformPoint,type Point3} from './coordinates.ts';
+import {inverseAffine,rasAffine,transformPoint,type Point3} from './coordinates.ts';
 import {sourceCenter} from './exposureAnatomy.ts';
 import type {SurgicalView} from '../surgical-types';
+import type {ViewerVolume} from './contracts';
 import type {MicroscopeSettings,ViewerCameraState,ViewerWorkspaceSettings} from './workspaceSettings';
 
 /** Optical controls use RAS mm only; they never enter a surgical request. */
@@ -90,18 +91,23 @@ export function exposureMicroscope(view:SurgicalView):MicroscopeSettings|undefin
     workingDistanceMm:160,fieldMm:Math.min(120,Math.max(22,Math.round(2.85*radius))),focusOffsetMm:0,light:2.1};
 }
 
-/** External view of an operative scene from outside its declared opening.
- * The camera looks down the scene's outward normal, tilted toward the patient's
- * superior side, and fits the working grid (34 degree external field). */
-export function exposureOverviewCamera(view:SurgicalView,fovDeg=34,aspect=1):ViewerCameraState|undefined{
+/** External view from the opening side. Prepared exposures fit both the
+ * displayed source grid and the working grid to the external field. */
+export function exposureOverviewCamera(view:SurgicalView,fovDeg=34,aspect=1,
+  source?:Pick<ViewerVolume,'shape'|'affine'|'frame'>|null):ViewerCameraState|undefined{
   const normal=view.operativeExposureV1?.exteriorNormalRas;
   if(!normal)return;
   const outward=new THREE.Vector3(...normal).normalize();
   if(!(outward.length()>.5))return;
-  const [nx,ny,nz]=view.scene.shape,corners:THREE.Vector3[]=[];
-  for(const i of [0,nx-1])for(const j of [0,ny-1])for(const k of [0,nz-1])
-    corners.push(new THREE.Vector3(...transformPoint(view.scene.affine,[i,j,k])));
-  const centre=corners.reduce((sum,p)=>sum.add(p),new THREE.Vector3()).divideScalar(corners.length);
+  const prepared=view.operativeExposureV1?.preparedExposure;
+  const grids:Pick<SurgicalView['scene'],'shape'|'affine'>[]=[view.scene];
+  if(prepared&&source)grids.push({shape:source.shape,affine:rasAffine(source.affine,source.frame)});
+  const corners:THREE.Vector3[]=[];
+  for(const {shape:[nx,ny,nz],affine} of grids){
+    for(const i of [0,nx-1])for(const j of [0,ny-1])for(const k of [0,nz-1])
+      corners.push(new THREE.Vector3(...transformPoint(affine,[i,j,k])));
+  }
+  const centre=new THREE.Box3().setFromPoints(corners).getCenter(new THREE.Vector3());
   const radius=corners.reduce((r,p)=>Math.max(r,p.distanceTo(centre)),0);
   const reference=Math.abs(outward.z)>.95?new THREE.Vector3(0,1,0):new THREE.Vector3(0,0,1);
   const right=new THREE.Vector3().crossVectors(reference,outward).normalize();
@@ -129,7 +135,7 @@ export function exposureOverviewCamera(view:SurgicalView,fovDeg=34,aspect=1):Vie
   const up=reference.clone().addScaledVector(direction,-reference.dot(direction)).normalize();
   const halfFov=THREE.MathUtils.degToRad(fovDeg/2);
   let distance=.86*radius/Math.sin(halfFov);
-  if(view.operativeExposureV1?.preparedExposure){
+  if(prepared){
     const screenRight=new THREE.Vector3().crossVectors(up,direction).normalize();
     const vertical=Math.tan(halfFov),horizontal=vertical*Math.max(.2,aspect);
     distance=1.06*Math.max(40,...corners.map(p=>{
