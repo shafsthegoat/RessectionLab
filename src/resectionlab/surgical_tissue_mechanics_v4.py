@@ -261,7 +261,8 @@ def configure(engine, payload):
     origin, blocks, s = _validate(engine, payload)
     if 'frazierContactRevision' in payload:
         from . import surgical_frazier_contact as frazier
-        frazier.validate(engine, payload.get('cutBoundaryRevision'), payload['frazierContactRevision'])
+        frazier.validate(engine, payload.get('cutBoundaryRevision'), payload['frazierContactRevision'],
+                         tube='tubeContactRevision' in payload)
     if 'passiveContactRevision' in payload:
         from . import surgical_passive_contact as passive
         passive.validate(engine, payload['passiveContactRevision'])
@@ -1799,6 +1800,28 @@ def begin_hold(engine, hand, cells, position):
         'baseDisplacements': {str(c): engine.state['deformation'].get(str(c), [0., 0., 0.])[:] for c in cells}}
 
 
+def can_carry_hold(engine, hand, cells, position):
+    """Check the same support that a seated Frazier hold would obtain, before attaching it."""
+    _, data = build(engine)
+    if 'multiPatch' not in engine.state[FIELD] and all(c in data['rows'] for c in cells):
+        return True
+    trial = engine._transition_clone()
+    state = trial.state[FIELD]
+    try:
+        begin_hold(trial, hand, cells, position)
+        if 'multiPatch' in state:
+            arrangement = _arrange(trial, state)
+            if hand in arrangement['secondaryHolds']:
+                _swap_patch(trial, state)
+        _, data = build(trial)
+    except ValueError as error:
+        if str(error) in ('TISSUE_MECHANICS_HOLD_OUTSIDE_DOMAIN', 'TISSUE_MULTI_PATCH_HOLDS_DO_NOT_FIT_ONE_PATCH',
+                          'MATERIAL_ALREADY_HELD'):
+            return False
+        raise
+    return all(c in data['rows'] for c in cells)
+
+
 # --------------------------------------------------------------------------- re-centring
 
 _TISSUE_REACH_CELLS = 2
@@ -2572,7 +2595,11 @@ def _strain_consequences(engine, state, model, data, u, rot, dt, hand):
         from . import surgical_suction_traction as suction
         if key in engine.state.get(suction.PROPERTY, {}).get('holds', {}):
             load = (state.get('lastTick') or {}).get('holds', {}).get(key, {}).get('magnitudeN', 0.)
-            suction._release(engine, key, 'tissue-tensile-limit', float(load))
+            release = suction._release(engine, key, 'tissue-tensile-limit', float(load))
+            from .surgical_frazier_contact import exact_tube
+            if exact_tube(engine, engine.state['slots'][key]):
+                # The clock drains this receipt in suction.after_tick; the ledger already owns the release.
+                engine.__dict__.setdefault('_frazier_tensile_releases', []).append(release)
         else:
             del engine.state['holds'][key]
             engine.state['slots'][key]['grip'] = []
@@ -2939,6 +2966,7 @@ def multi_patch_tick(engine, dt, *, active_hand=None):
 
 def tick(engine, dt, *, active_hand=None):
     """Solve and publish one world period under revision 4."""
+    engine.__dict__.pop('_frazier_tensile_releases', None)
     if 'multiPatch' in engine.state[FIELD]:
         return multi_patch_tick(engine, dt, active_hand=active_hand)
     engine._hex8_solve_report = _tick(engine, dt, active_hand=active_hand)

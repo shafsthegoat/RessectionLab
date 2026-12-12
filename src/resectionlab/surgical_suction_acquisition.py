@@ -5,6 +5,9 @@ hold requires positive-area bore and rim contact. An analytic open-footprint
 query withholds acquisition if occupied material covers the proximal bore.
 This model does not infer the quality of a pressure seal.
 
+Under ``frazierContactRevision`` 2 (``purchase_with_reason``) the capture reads the contact state of the
+exact open tube instead: intact tissue is eligible, and a grip that fails names the first failing condition.
+
 Under removal field revision 2 with ``suctionAcquisitionMaterial:
 'material-boundary-v1'`` (opt-in; absent, nothing changes) the aperture tests
 the pia-clipped material that contact and the renderer use: each material
@@ -40,6 +43,7 @@ class Acquisition:
     rim: tuple
     proximal_open: bool
     blocked_bore: bool
+    contact: bool = False   # only with ``diagnose``: any solid, eligible or not, reaches the mouth disc within the capture reach
 
 
 def _cross(a, b):
@@ -255,12 +259,13 @@ def _mouth_frame(mouth, pose, quaternion):
 
 
 def classify(mouth, pose_ras, quaternion, axes_ras, solids, *, check=None, tetrahedra=(), samples=None,
-             capture_mm=0.):
+             capture_mm=0., diagnose=False):
     """Use accepted source IDs and current RAS centres. ``solids`` includes blockers.
 
     Axes are the three voxel edge vectors in RAS, represented as rows. The
     accepted shifted/deformed cells share those axes and translate by their
     solved displacements. Supply each row as (source_id, centre_ras, eligible).
+    ``diagnose`` (with a capture reach) also reports ``contact``: whether any solid reaches the mouth.
     """
     origin, rotation = _mouth_frame(mouth, pose_ras, quaternion)
     corners_local = _UNIT_CORNERS @ np.asarray(axes_ras, dtype=float) @ rotation
@@ -274,8 +279,10 @@ def classify(mouth, pose_ras, quaternion, axes_ras, solids, *, check=None, tetra
                 yield cell, corners_local + local, eligible, _EDGES, None
 
     bore, rim, proximal = set(), set(), []
-    blocked_bore = False
+    blocked_bore = contact = False
     for cell, corners, eligible, edges, bit in chain(whole_cells(), tetrahedra):
+        if diagnose and not contact:
+            contact = _slab_shadows_bore(corners, edges, capture_mm, mouth.outer_radius_mm, tolerance_mm)
         if capture_mm and not eligible:
             blocked_bore |= _slab_shadows_bore(corners, edges, capture_mm, mouth.inner_radius_mm, tolerance_mm)
             continue
@@ -308,7 +315,7 @@ def classify(mouth, pose_ras, quaternion, axes_ras, solids, *, check=None, tetra
                   else _open_disk)
     open_proximally = open_query(proximal, mouth.inner_radius_mm, tolerance_mm, check)
     held = tuple(sorted(bore)) if bore and rim and open_proximally and not blocked_bore else ()
-    return Acquisition(held, tuple(sorted(bore)), tuple(sorted(rim)), open_proximally, blocked_bore)
+    return Acquisition(held, tuple(sorted(bore)), tuple(sorted(rim)), open_proximally, blocked_bore, bool(contact))
 
 
 def current_solids(engine, mouth_origin, outer_radius, axes, extra_ids=()):
@@ -506,11 +513,13 @@ def _shrink_material_boxes(engine, field, owners, corners, bits):
     return owners[keep], centre + (boxes - centre) * scale[:, None, None], bits[keep]
 
 
-def _retained_mouth_solids(engine, mouth, origin, rotation, axes, field, transport, patch, near, reach=0.):
+def _retained_mouth_solids(engine, mouth, origin, rotation, axes, field, transport, patch, near, reach=0.,
+                           *, seated=False):
     """Resolve mouth support in the same mapped tetrahedra as cut-wall contact.
 
     Existing protected and rigid blockers remain conservative. A partial owner
     outside the supported mechanical domain cannot establish a whole-cell grip.
+    The seated law keeps whole intact owners and distinguishes an invalid carrier from other failures.
     """
     from . import surgical_removal_field as removal
 
@@ -532,7 +541,7 @@ def _retained_mouth_solids(engine, mouth, origin, rotation, axes, field, transpo
         if len(invalid):
             # A folded or collapsed carrier within the conservative mouth cover
             # cannot establish either an open proximal bore or a load-bearing rim.
-            return None
+            return 'FOLDED_CARRIER' if seated else None
         resolved.update(supported)
         unresolved.difference_update(supported)
         if polytope_material(field):
@@ -552,13 +561,71 @@ def _retained_mouth_solids(engine, mouth, origin, rotation, axes, field, transpo
                 tetrahedra.extend((int(owner), tetra, eligible[owner], _TETRA_EDGES, int(bit))
                                   for tetra in box[removal._TETRAHEDRA])
     if unresolved:
-        return None
-    whole = [(cell, center, admits and not reach and str(cell) not in field['cells'])
-             for cell, center, admits in solids if not admits or cell not in resolved]
+        return 'UNRESOLVED_CARRIER' if seated else None
+    if seated:
+        whole = [(cell, center, admits and str(cell) not in field['cells'])
+                 for cell, center, admits in solids if cell not in resolved]
+    else:
+        whole = [(cell, center, admits and not reach and str(cell) not in field['cells'])
+                 for cell, center, admits in solids if not admits or cell not in resolved]
     if material_enabled(field):
         whole, cubes = _split_whole(engine, field, whole, origin, rotation, axes, reach)
         tetrahedra.extend(cubes)
     return whole, tetrahedra
+
+
+def purchase_with_reason(engine, pose, quaternion, *, hand=None, regrip_blocked=False):
+    """``frazierContactRevision`` 2: grip on the contact state of the exact open tube, with the reason when none.
+
+    ``(held, footprint, reason class, reason code)``, the class and code None when held. The decision
+    order: an object over the bore, then the retained material within the outer radius plus the capture
+    reach of the mouth disc (every retained cell, intact or cut, at its transported position inside the
+    Hex8 patch and at its current position outside it), then the first failing condition of ``classify``.
+    The tip's own working contact is not a refusal: the tube law stops the tube against tissue, and
+    the rim seating on it is what captures.
+    """
+    from . import surgical_frazier_contact as frazier, surgical_removal_field as removal
+
+    mouth = frazier_suction_mouth()
+    origin, rotation = _mouth_frame(mouth, pose, quaternion)
+    axes = engine.scene.affine[:3, :3].T
+    reach = frazier.REACH_MM
+    if _covered_by_objects(engine, origin, rotation, mouth.inner_radius_mm, reach):
+        return [], None, 'covered-by-object', 'OBJECT_COVERS_BORE'
+    if regrip_blocked:
+        return [], None, 'regrip-blocked', 'REGRIP_BLOCKED_AFTER_TEAR'
+    field = removal.state(engine)
+    # Intact cells too (edited_only=False): the capture law no longer sees only cut material.
+    transport, patch, near = removal._cut_transport(engine, field, origin, origin + reach * rotation[:, 2],
+                                                    mouth.outer_radius_mm, edited_only=False)
+    whole_cell_field = {'revision': 0, 'declaration': {'subSamplesPerAxis': 1}, 'cells': {}}
+    resolved = _retained_mouth_solids(engine, mouth, origin, rotation, axes, field or whole_cell_field,
+                                      transport, patch, near, reach, seated=True)
+    if isinstance(resolved, str):
+        return [], None, 'bore-blocked', resolved
+    solids, tetrahedra = resolved
+    samples = {'bore': {}, 'rim': {}}
+    result = classify(mouth, pose, quaternion, axes, solids, check=getattr(engine, '_transition_check', None),
+                      tetrahedra=tetrahedra, samples=samples, capture_mm=reach, diagnose=True)
+    if result.held:
+        if hand is not None:
+            from . import surgical_tissue_mechanics_v4 as hex4
+            if not hex4.can_carry_hold(engine, hand, result.held, pose):
+                return [], None, 'bore-blocked', 'HOLD_OUTSIDE_SUPPORTED_DOMAIN'
+        footprint = {role: {str(c): sorted(bits) if bits is not None else None for c, bits in rows.items()}
+                     for role, rows in samples.items()}
+        return list(result.held), footprint, None, None
+    # No grip: the first failing condition. A rim implies contact, and the grip is the conjunction of the
+    # rest, so the last case is the proximal bore.
+    if not result.contact:
+        return [], None, 'no-contact', 'NO_MATERIAL_WITHIN_REACH'
+    if not result.rim:
+        return [], None, 'rim-not-seated', 'NO_ELIGIBLE_MATERIAL_AT_RIM'
+    if not result.bore:
+        return [], None, 'bore-not-facing', 'NO_ELIGIBLE_MATERIAL_AT_BORE'
+    if result.blocked_bore:
+        return [], None, 'bore-blocked', 'INELIGIBLE_MATERIAL_AT_BORE'
+    return [], None, 'proximal-covered', 'MATERIAL_COVERS_PROXIMAL_BORE'
 
 
 def purchase(engine, pose, quaternion, *, slot=None):
@@ -569,6 +636,9 @@ def purchase(engine, pose, quaternion, *, slot=None):
     from . import (surgical_frazier_contact as frazier, surgical_removal_field as removal,
                    surgical_tissue_mechanics_v3 as mechanics)
 
+    if slot is not None and frazier.exact_tube(engine, slot):
+        hand = next((key for key, row in engine.state['slots'].items() if row is slot), None)
+        return purchase_with_reason(engine, pose, quaternion, hand=hand)[:2]
     tetrahedra = ()
     samples = None
     reach = frazier.REACH_MM if slot is not None and frazier.enabled(engine, slot) else 0.

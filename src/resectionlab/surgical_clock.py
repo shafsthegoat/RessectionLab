@@ -87,18 +87,22 @@ def advance_instruments(engine, key, op, p, q, active, dt, working_cells, eligib
             revised = operative or (engine.state.get('toolMechanicsRevision') in (1, 2)
                 and tool['effect'] not in ('remove', 'suction', 'irrigate', 'probe'))
             contacts = set() if revised else set(tip)
-            frazier_contact = False
+            frazier_contact = frazier_tube = False
             if slot['instrument'] == 'frazier_suction' and 'tissueMechanicsV3' in engine.state:
                 from . import surgical_frazier_contact as frazier
                 frazier_contact = frazier.enabled(engine, slot)
+                frazier_tube = frazier.exact_tube(engine, slot)
             open_tube = _open_flat_tube(engine, slot, params)
             if open_tube is not None:
                 # cusaTipRevision 3: the open tube's metal is tested exactly; the profile's
                 # 'flat-annular-tip' sphere fills the open bore and would report phantom contacts.
                 contacts.update(open_tube.pose_contacts(engine, position, quaternion))
+            if frazier_tube:
+                metal, aperture = frazier.tube_working(engine, slot)
+                contacts.update(metal | aperture)
             for capsule in envelopes(tool, params, position, quaternion):
                 a, b, radius, part = capsule
-                if open_tube is not None and part != 'shaft':
+                if (open_tube is not None or frazier_tube) and part != 'shaft':
                     continue
                 cells = set(engine.touched(a, b, radius))
                 if part == 'shaft':

@@ -137,8 +137,9 @@ def acquisition_enabled(engine, slot):
     if slot['instrument'] != INSTRUMENT or not enabled(engine):
         return False
     if 'tissueMechanicsV3' in engine.state:
+        from .surgical_frazier_contact import exact_tube
         from .surgical_tissue_mechanics_v3 import cut_transport_enabled
-        if cut_transport_enabled(engine):
+        if exact_tube(engine, slot) or cut_transport_enabled(engine):
             return True
     return (engine.scene.properties[PROPERTY].get('acquisitionRevision') == ACQUISITION_REVISION
             or slot['parameters'].get(ACQUISITION_REVISION_PARAMETER) == ACQUISITION_REVISION)
@@ -251,15 +252,26 @@ def apply(engine, key, op, cells, p, q, dt):
         if hex4.fragments_enabled(engine):
             # Fracture revision 2: free fragments and debris within reach go up the suction first.
             events.extend(hex4.aspirate_fragments(engine, key, p, params['radiusMm']))
+        from .surgical_frazier_contact import exact_tube
+
         footprint = None
-        if acquisition_enabled(engine, slot):
+        explain = exact_tube(engine, slot)
+        blocked = state['regripBlocked'].get(key)
+        if explain:
+            from .surgical_suction_acquisition import purchase_with_reason
+
+            if blocked is not None and blocked != len(engine.actions):
+                del state['regripBlocked'][key]
+                blocked = None
+            contacts, footprint, reason_class, reason_code = purchase_with_reason(
+                engine, p, q, hand=key, regrip_blocked=blocked is not None)
+        elif acquisition_enabled(engine, slot):
             from .surgical_suction_acquisition import purchase
 
             contacts, footprint = purchase(engine, p, q, slot=slot)
         else:
             contacts = _soft_contacts(engine, p, params['radiusMm'])
-        blocked = state['regripBlocked'].get(key)
-        if blocked is not None and (not contacts or blocked != len(engine.actions)):
+        if not explain and blocked is not None and (not contacts or blocked != len(engine.actions)):
             # A torn-off patch is not re-gripped in the same action until the tip has lost contact.
             del state['regripBlocked'][key]
             blocked = None
@@ -280,6 +292,9 @@ def apply(engine, key, op, cells, p, q, dt):
                 if footprint is not None:
                     state['holds'][key]['apertureSupportV1'] = footprint
                 events.append({'kind': 'suction_hold_created', 'cells': len(hold['cells']), 'holdForceN': force})
+        if explain and key not in engine.state['holds']:
+            events.append({'kind': 'suction_no_purchase', 'slot': key, 'reasonClass': reason_class or 'bore-blocked',
+                           'reasonCode': reason_code or 'HOLD_OUTSIDE_SUPPORTED_DOMAIN'})
     events.extend(apply_effect(engine, key, op, cells, p, q, dt))
     return events
 
@@ -367,9 +382,11 @@ def _sync_support(engine, hand, row, hold):
     cells = hold['cells']
     footprint = row.get('apertureSupportV1')
     if footprint is not None:
+        from .surgical_frazier_contact import exact_tube
         from .surgical_removal_field import state as removal_state
 
-        partial = removal_state(engine)['cells']
+        field = removal_state(engine)
+        partial = {} if field is None and exact_tube(engine, engine.state['slots'][hand]) else field['cells']
         removed = set(engine.state['removed'])
 
         def survives(owner, bits):
@@ -417,10 +434,10 @@ def reconcile_late_removal(engine):
 
 def after_tick(engine, key):
     """Check support, vacuum and load after the tissue solver updates ownership."""
+    events = engine.__dict__.pop('_frazier_tensile_releases', [])
     state = engine.state.get(PROPERTY)
     if not state or not state['holds']:
-        return []
-    events = []
+        return events
     for hand in sorted(state['holds']):
         row = state['holds'][hand]
         hold = engine.state['holds'].get(hand)

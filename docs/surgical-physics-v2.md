@@ -1154,6 +1154,38 @@ indentation declaration covers the rounded dissector. The dated evidence
 folder contains the exact CUSA branch and the separate registered dissector
 proofs, including a negative control and cold phase replay.
 
+### Frazier open tube that stops at tissue and grips it (`frazierContactRevision: 2`, December 12)
+
+Under revision 1 the Frazier's contact envelope ended in a dome that is not the instrument, the suction tool was
+exempt from the tissue stop, and capture could only see already-cut material, so on a real head it never took a
+hold. Revision 2 is opt-in and recorded in the Hex8 revision-4 declaration. States without it are unchanged:
+9,744 ordered state ids across 616 tests are equal before and after, and all 29 ids of the revision-1 coupon.
+It is not in the integrated configuration and was verified on generated coupons only, not on a real head or in
+the desktop.
+
+Set `tissueMechanics.frazierContactRevision` to `2` in a Hex8 revision 4 declaration with `tubeContactRevision: 1` and `cutBoundaryRevision: 1`. The scene must be operative and supply the `resectionlab.suction-traction.v2` profile. The moving hand uses the tube admission seam in stepping revisions 2 and 3. The generated coupon exercises revision 3 at 40 Hz.
+
+The distal instrument follows the stock research mouth geometry published to the desktop. Its mouth is at the distal plane, the open tube is 4 mm long, the outer radius is 1.41 mm, and the bore radius is 0.9588 mm. These dimensions come from `frazier_suction_mouth()` and are model geometry. The existing physics shaft capsule has a 1.5 mm radius and the drawn shaft has a 1.41 mm outer radius.
+
+The flat rim acts as an annular punch. Retained material that enters through the face is displaced axially, while material that enters the wall from its side uses the outer radius minus the point's radial distance. The open bore belongs to aperture capture. The previous and proposed poses determine entry. The admitted pose retains its motion origin so resting and post-solve witnesses use the same entry rule. Where an admitted origin is unavailable, a resting witness in the annulus uses axial depth. The witness computation uses the current transported material in either case.
+
+The tube uses a Hertz near field in series with the Hex8 patch. The indentation threshold is the contacting radius less one sub-sample, or 1.16 mm at the Frazier rim on the 1 mm coupon grid with four samples per axis. Indentation is relative to the transported tissue. The patch can deflect separately. The one-tenth-sample resting tolerance is numerical. The admission receipt gives the Hertz force calculated from the assumed local effective modulus, contacting radius and near-field indentation. Calibrated cortical force and strain limits for this contact are UNKNOWN.
+
+`activate` and `deactivate` control continuous aspiration. `apply` can aspirate while moving to a pose. The `aspiration` control ranges from 0 to 1. With aspiration enabled, a hold requires positive-area rim and bore support from retained, eligible soft tissue or tumor in the assumed 0.25 mm capture reach. Cut transport supplies the current position of patch material. The proximal bore must remain open, and protected, rigid, removed, or separately held tissue cannot supply support. A failed attempt emits `suction_no_purchase` with `slot`, `reasonClass`, and `reasonCode`. Classes are `no-contact`, `rim-not-seated`, `bore-not-facing`, `bore-blocked`, `proximal-covered`, `covered-by-object`, and `regrip-blocked`. A placed cottonoid instead uses the existing through-cottonoid uptake path.
+
+The existing traction law uses vacuum times the pressure area for a 2.0 mm profile lumen. The 2.0 mm diameter and vacuum profile are assumed research inputs. The contact bore is 1.9176 mm in diameter. A contact footprint establishes geometric support. Seal pressure quality remains UNKNOWN. Fluid uptake follows acquisition, so seating and uptake can occur in one step. The current legacy fluid and debris uptake still reads the voxel-sphere query. The tested effects patch connects it to the exact cylinder and reach cover. The fluid container law already drains liquid through the oriented mouth. Vacuum release and tissue recoil use existing traction and persistence paths when those laws are declared. A Hex8 tensile failure publishes a `suction_hold_released` event with reason `tissue-tensile-limit`. The engine records the tear in the exposure ledger and continues with the retained tissue response. Compressive and shear strain above the declared threshold contribute dose independently of the tensile failure criterion.
+
+#### Generated coupon channels
+
+Both coupons use a 1 mm grid and 0.25 mm sub-samples. Clearance and overlap are per lip in the rest shape. Bulge is the inward change in the nearest retained section at the capture plane.
+
+| Width (mm) | Bore clearance (mm) | Rim overlap (mm) | Inward bulge (mm) | Near-field depth (mm) | Outcome |
+| --- | --- | --- | --- | --- | --- |
+| 2.00 | 0.0412 | 0.4100 | 0.0568 | 0.2441 | Both lips held at mouth height 83.8000 mm after earlier `bore-not-facing` steps |
+| 2.50 | 0.2912 | 0.1600 | 0.1581 | 1.1600 | Tube stopped at mouth height 82.6626 mm with `bore-not-facing` |
+
+The 2.50 mm coupon deflected by up to 0.4414 mm under the rim and the Hertz admission force was 0.002269 N. The annular wall is 0.4512 mm wide, so there is insufficient space for a full 0.25 mm sample of clearance and another full sample of overlap before deformation. The test uses the widest symmetric sample-aligned channel that still places a row of sub-sample centres under each rim. The 2.00 mm channel's captured material occupies a positive-area section of the transported boxes within the true 0.9588 mm bore. Those sections reach minimum radii of 0.9431–0.9452 mm at axial distance 0.249 mm, inside the 0.25 mm reach. The box centres lie outside the bore. The intersecting portions of their finite volumes carry the support.
+
 ### Embedded vessels and tensioned membranes
 
 Opt-in declarations on a tissue-mechanics revision-4 engine, joined to the

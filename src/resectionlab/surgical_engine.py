@@ -2633,18 +2633,23 @@ class SurgicalEngine:
         shaft_cells = set()
         revised_contact = profile_contact
         working_cells = set() if revised_contact else set(tip_cells)
-        covers = self.touched_many(tuple((a, b, radius) for a, b, radius, _ in swept))
-        frazier_contact = False
+        frazier_contact = frazier_tube = False
         if slot['instrument'] == 'frazier_suction' and 'tissueMechanicsV3' in self.state:
             from . import surgical_frazier_contact as frazier
             frazier_contact = frazier.enabled(self, slot)
-        for capsule, cells in zip(swept, covers):
+            frazier_tube = frazier.exact_tube(self, slot)
+        contact_parts = [capsule for capsule in swept if capsule[3] == 'shaft'] if frazier_tube else swept
+        covers = self.touched_many(tuple((a, b, radius) for a, b, radius, _ in contact_parts))
+        for capsule, cells in zip(contact_parts, covers):
             part = capsule[3]
             if part == 'shaft': shaft_cells.update(cells)
             else:
                 if frazier_contact:
                     cells = frazier.refine_working(self, cells, capsule, slot, end_pose)
                 working_cells.update(cells)
+        if frazier_tube:
+            frazier_metal, aperture = frazier.tube_working(self, end_pose)
+            working_cells.update(frazier_metal | aperture)
         if flat_tip:
             # The distal flat tube is tested exactly (translation exact, rotation bounded). Its
             # display capsules lie inside it, so their inflated sweep is replaced, not added.
@@ -2726,7 +2731,13 @@ class SurgicalEngine:
         eligible = [i for i in effect_cells if i not in compliant
                     and (i in special_contacts or self.by_label[int(self.scene.labels.ravel()[i])]['material'] in tool['materials'])]
         field_action = active and tool['effect'] in ('suction', 'irrigate')
-        if field_action and self._operative and working_cells:
+        if frazier_tube:
+            if op not in ('withdraw', 'release', 'deactivate', 'inspect', 'exchange'):
+                obstruction = frazier_metal - held - tube_contact
+                if obstruction:
+                    tip_pressed = injury.admit(self, 'RETAINED_TISSUE_COLLISION', obstruction,
+                                               key, op, dt, params, active=active, travel_mm=tip_travel)
+        elif field_action and self._operative and working_cells:
             # A fluid tool has no cutting law. Rotation and lateral travel of the
             # entire nozzle require the same cleared corridor as axial advance.
             if frazier_contact:
@@ -2746,7 +2757,10 @@ class SurgicalEngine:
         if op == 'withdraw':
             previous_contacts = set(self.touched(previous, previous, params['radiusMm']))
             current_contacts = set(tip_cells)
-            if frazier_contact:
+            if frazier_tube:
+                previous_contacts, _ = frazier.tube_working(self, slot)
+                current_contacts = frazier_metal - held - tube_contact
+            elif frazier_contact:
                 previous_contacts = frazier.stationary_working(self, tool, params, slot)
                 current_contacts = frazier.stationary_working(self, tool, params, end_pose)
             elif revised_contact:
@@ -2765,7 +2779,7 @@ class SurgicalEngine:
                                                     key, op, dt, params, travel_mm=tip_travel)
         tip_checks = [i for i in tip_cells if i not in compliant and i not in tube_contact
                       and (not self._operative or i not in held)]
-        if tip_checks and not field_action and (not active and key not in self.state['holds'] or any(self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials'] for i in tip_checks if i not in special_contacts)):
+        if tip_checks and not frazier_tube and not field_action and (not active and key not in self.state['holds'] or any(self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials'] for i in tip_checks if i not in special_contacts)):
             if op not in ('withdraw', 'release', 'deactivate', 'inspect', 'exchange'):
                 blocking = (() if not injured else tip_checks if not active and key not in self.state['holds'] else
                             [i for i in tip_checks if i not in special_contacts and self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials']])
@@ -2859,6 +2873,11 @@ class SurgicalEngine:
         contact_cells.difference_update(self.state['removed'])
         for cell in contact_cells if not shared_clock else ():
             k = str(cell); self.state['contact'][k] = self.state['contact'].get(k, 0.) + dt
+        if frazier_tube:
+            if op == 'exchange':
+                slot.pop('frazierTubeMotionV1', None)
+            else:
+                frazier.remember_motion(slot, end_pose)
         slot.update(position=p.tolist(), quaternion=q.tolist())
         if op not in ('place', 'exchange', 'release', 'inspect', 'deactivate'): slot['inserted'] = True
         self.state['elapsedSeconds'] += dt

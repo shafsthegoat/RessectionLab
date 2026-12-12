@@ -521,13 +521,19 @@ def _tube_geometry(engine, slot, position, quaternion):
     """(capsules, cylinder): the contact geometry of the tube at a pose.
 
     Generated tools and the Frazier: the capsules of ``surgical_cusa_flat_tip.contact_parts``.
-    The operative flat CUSA tip (removal field revision 2): its 'shaft' capsules and the exact
-    distal tube as one cylinder ``(face, axis, outer radius, length, open-bore radius, open depth)``
+    The Frazier under ``frazierContactRevision`` 2: its 'shaft' capsule and its open tube as one cylinder
+    (``surgical_frazier_contact.open_tube``). The operative flat CUSA tip (removal field revision 2):
+    its 'shaft' capsules and the exact distal tube as one cylinder ``(face, axis, outer radius, length, open-bore radius, open depth)``
     (the tip law's own dimensions; the open tube of tip revision 3 has no metal inside its bore),
     in place of the 'working' cover capsules, whose small ring radius is not the tube's.
     """
     from . import surgical_cusa_flat_tip as flat_tip
+    from . import surgical_frazier_contact as frazier
     parts = flat_tip.contact_parts(engine, slot, position, quaternion)
+    if frazier.exact_tube(engine, slot):
+        # frazierContactRevision 2: the exact open tube (mouth plane, outer radius, open bore) replaces
+        # the 'working' capsule, whose dome reaches 1.5 mm past the mouth.
+        return [part for part in parts if part[3] == 'shaft'], frazier.open_tube(position, quaternion)
     params = engine.parameters(slot)
     if not (slot['instrument'] == 'cusa' and flat_tip.enabled(engine)
             and params.get('operativeToolProfileV1') == flat_tip.profile_index()):
@@ -571,6 +577,27 @@ def _cylinder_depth(points, cylinder, origin=None):
     return depth, normal
 
 
+def _frazier_cylinder_depth(points, cylinder, origin=None):
+    """An annular punch at the face and radial indentation at the side wall."""
+    face, axis, outer, length, bore, _ = cylinder
+    z, radial, r, in_bore = _bore(points, cylinder)
+    rim = (r >= bore) & (r < outer)
+    axial = rim
+    if origin is not None:
+        z0, _, r0, was_in_bore = _bore(points, origin)
+        in_bore &= was_in_bore | (z0 > 0.)
+        origin_face, origin_axis = origin[:2]
+        # Evaluate the plane advance directly, also for a rotating tube. A pure sideways
+        # translation has zero axial advance and keeps the radial wall response.
+        advance = (points - origin_face) @ (origin_axis - axis) + (face - origin_face) @ axis
+        advancing_on_rim = (r0 >= bore) & (r0 < outer) & (z0 >= -length) & (advance > 0.)
+        axial = rim & ((z0 > 0.) | advancing_on_rim)
+    side = outer - r
+    inside = (z <= 0.) & (z >= -length) & (side > 0.) & ~in_bore
+    radial_normal = np.divide(-radial, r[:, None], out=np.zeros_like(radial), where=r[:, None] > 1e-9)
+    return np.where(inside, np.where(axial, -z, side), -np.inf), np.where(axial[:, None], -axis, radial_normal)
+
+
 def _tube_cells(engine, data, parts, margin, cylinder=None):
     """Retained, unheld soft cells of the patch within reach of the tube's capsules (and its distal cylinder)."""
     candidates = set()
@@ -599,6 +626,10 @@ def tube_witnesses(engine, slot, model, data, transport, position=None, quaterni
     geometry = _tube_geometry(engine, slot, position, quaternion)
     if geometry[1] is None or not geometry[1][4]:
         origin = None       # the start pose matters only for the open bore (wall crossing)
+    else:
+        from . import surgical_frazier_contact as frazier
+        if frazier.exact_tube(engine, slot):
+            origin = frazier.witness_origin(slot, position, quaternion, origin)
     from . import reference_paths
     if reference_paths.use_reference('tube-witness-rebuild'):
         return _tube_witnesses(engine, slot, model, data, transport, position, quaternion, origin, geometry)
@@ -619,12 +650,16 @@ def tube_witnesses(engine, slot, model, data, transport, position=None, quaterni
 
 
 def _tube_witnesses(engine, slot, model, data, transport, position, quaternion, origin, geometry):
+    from . import surgical_frazier_contact as frazier
+    exact_frazier = frazier.exact_tube(engine, slot)
     position, quaternion, axis = _tube_pose(slot, position, quaternion)
     parts, cylinder = geometry
     cells = _tube_cells(engine, data, parts, transport.motion_bound_mm, cylinder)
     if not cells:
         return None, 'clear'
     owners, index, step = _retained_points(engine, cells)
+    if exact_frazier:
+        step *= float(np.min(engine.scene.spacing))
     selected, points, elements, weights = _transport_points(transport, owners, index)
     if not len(points):
         return None, 'clear'
@@ -641,11 +676,13 @@ def _tube_witnesses(engine, slot, model, data, transport, position, quaternion, 
         start = None
         if origin is not None:
             start = _tube_geometry(engine, slot, origin['position'], origin['quaternion'])[1]
-        tube_depth, tube_normal = _cylinder_depth(points, cylinder, start)
+        depth_law = _frazier_cylinder_depth if exact_frazier else _cylinder_depth
+        tube_depth, tube_normal = depth_law(points, cylinder, start)
         better = tube_depth > depth
         depth[better], normal[better], radius_of[better] = tube_depth[better], tube_normal[better], cylinder[2]
     inside = depth > 0.
-    if slot['active']:
+    # The face margin is the CUSA's removal face; the Frazier of frazierContactRevision 2 has none (its tube is the law's).
+    if slot['active'] and not exact_frazier:
         inside &= (points - position) @ axis < -_TUBE_FACE_MARGIN_MM
     if not inside.any():
         return None, 'clear'
@@ -661,10 +698,14 @@ def _tube_witnesses(engine, slot, model, data, transport, position, quaternion, 
                 'normals': normal[rows], 'penetration': depth[rows],
                 'radius': float(radius_of[rows[np.argmax(depth[rows])]])}
     rows, back = np.flatnonzero(facing), np.flatnonzero(opposite)
+    limiting = deepest
+    if exact_frazier:
+        # A shaft and rim can witness different radii in the same pose.
+        limiting = int(np.argmax(np.where(inside, depth - radius_of, -np.inf)))
     return {**group(rows), 'radius': float(radius_of[deepest]),
             'opposite': group(back) if len(back) else None,
             'opposed': int(inside.sum() - len(rows) - len(back)), 'subSampleMm': step,
-            'deepestMm': float(depth[inside].max()), 'limitMm': float(radius_of[deepest] - step)}, 'contact'
+            'deepestMm': float(depth[limiting]), 'limitMm': float(radius_of[limiting] - step)}, 'contact'
 
 
 def _patch_offsets(state, model, data):
@@ -701,7 +742,8 @@ def _witness_key(engine, slot, position, quaternion, origin):
     pose = (tuple(float(x) for x in position), tuple(float(x) for x in quaternion))
     start = None if origin is None else (tuple(float(x) for x in origin['position']),
                                          tuple(float(x) for x in origin['quaternion']))
-    return (slot['instrument'], bool(slot['active']), bool(slot['inserted']),
+    from . import surgical_frazier_contact as frazier
+    return (slot['instrument'], bool(slot['active']), bool(slot['inserted']), frazier.revision(engine),
             json.dumps(slot.get('parameters', {}), sort_keys=True), pose, start, material, holds)
 
 
@@ -774,7 +816,7 @@ def admit_tube_pose(engine, hand, position, quaternion, *, previous=None):
     law does not apply (no declaration, not a tube, or no tissue of the patch in reach): the caller
     keeps its own law.
     """
-    from . import surgical_tissue_mechanics_v4 as revision4
+    from . import surgical_frazier_contact as frazier, surgical_tissue_mechanics_v4 as revision4
     if not tube_contact_enabled(engine):
         return None
     slot = engine.state['slots'][hand]
@@ -824,7 +866,9 @@ def admit_tube_pose(engine, hand, position, quaternion, *, previous=None):
         nu = law['poissonRatio']
         mu = float(np.mean(data['cellMu'][[data['rows'][int(c)] for c in witness['cells']]]))
         e_star = 2. * mu * (1. + nu) / (1. - nu * nu)
-        force = revision4.hertz_force(e_star, witness['radius'], depth)
+        radius = (witness['limitMm'] + witness['subSampleMm'] if frazier.exact_tube(engine, slot)
+                  else witness['radius'])
+        force = revision4.hertz_force(e_star, radius, depth)
     if status in ('stopped-at-limit', 'held-at-previous'):
         state['tubeContact']['limitStops'] += 1
         events.append({'kind': 'tube_contact_limit', 'slot': hand, 'depthMm': depth, 'limitMm': limit,
@@ -847,6 +891,7 @@ def tube_compliant_cells(engine, hand, position=None, quaternion=None):
     guards then apply unchanged).
     """
     from . import surgical_cusa_flat_tip as flat_tip
+    from . import surgical_frazier_contact as frazier
     from . import surgical_tissue_mechanics_v4 as revision4
     if not tube_contact_enabled(engine):
         return frozenset()
@@ -858,13 +903,14 @@ def tube_compliant_cells(engine, hand, position=None, quaternion=None):
         return frozenset()
     transport = _tube_transport(engine, model, data, _patch_offsets(engine.state[revision4.FIELD], model, data))
     position, quaternion, axis = _tube_pose(slot, position, quaternion)
-    witness, _ = tube_witnesses(engine, slot, model, data, transport, position, quaternion)
+    origin = slot if frazier.exact_tube(engine, slot) else None
+    witness, _ = tube_witnesses(engine, slot, model, data, transport, position, quaternion, origin)
     tolerance = _TUBE_RESTING_TOLERANCE * witness['subSampleMm'] if witness is not None else 0.
     if witness is not None and witness['deepestMm'] > witness['limitMm'] + tolerance + _EPSILON_MM:
         return frozenset()
     parts, cylinder = _tube_geometry(engine, slot, position, quaternion)
     cells = _tube_cells(engine, data, parts, transport.motion_bound_mm, cylinder)
-    if slot['active'] and cells:
+    if slot['active'] and cells and not frazier.exact_tube(engine, slot):
         centres = engine.scene.points(cells)
         reach = .5 * float(np.linalg.norm(engine.scene.spacing))
         cells = [c for c, x in zip(cells, centres, strict=True) if (x - position) @ axis < -_TUBE_FACE_MARGIN_MM - reach]
