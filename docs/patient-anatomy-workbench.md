@@ -49,6 +49,9 @@ outcomes recorded alongside the anatomy preparation checkpoints.
 In **Plan**, choose a rehearsal corridor on the patient's reconstruction or
 prepare both options. The route and window overlay follows the study's
 registered physical coordinates.
+**Rehearse** opens the prepared corridor with its saved models and the
+instruments at the field. **Source and model details** holds the
+internal settings and action history details.
 
 ### Direct MRI tissue estimates with SIAM v2
 

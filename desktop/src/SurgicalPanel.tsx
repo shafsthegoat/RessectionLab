@@ -296,7 +296,7 @@ function SteppingSelect({value,onChange,removalField,onRemovalField,fluidLaw,onF
       <option value={3}>Revision 3 · local fluid transport</option></select></label>}</>;
 }
 
-export function SurgicalPanel({c,studyRecording=false,onFixture,onImport,available,anatomyControls,onFrameField,fieldDisplayControls,microscopeControls,learningReport,executionReport,cusaLearning,onRunFrozenCusa,onRunFrozenSector,frozenCusaPending=false,inspectionNotice,planningCursor,onPlanningCursor}:{studyRecording?:boolean;planningCursor?:Point3|null;onPlanningCursor?:(p:Point3)=>void;inspectionNotice?:string|null;onRunFrozenCusa?:(branchId:string)=>Promise<void>;onRunFrozenSector?:(method:string)=>Promise<void>;frozenCusaPending?:boolean;cusaLearning?:unknown;executionReport?:unknown;learningReport?:unknown;anatomyControls?:ReactNode;onFrameField?:()=>void;fieldDisplayControls?:ReactNode;microscopeControls?:ReactNode;c:SurgicalController;onFixture:()=>void;onImport?:(options:SurgicalImportOptions)=>Promise<void>|void;available:boolean}){
+export function SurgicalPanel({c,preparedEntry=false,studyRecording=false,onFixture,onImport,available,anatomyControls,onFrameField,fieldDisplayControls,microscopeControls,learningReport,executionReport,cusaLearning,onRunFrozenCusa,onRunFrozenSector,frozenCusaPending=false,inspectionNotice,planningCursor,onPlanningCursor}:{preparedEntry?:boolean;studyRecording?:boolean;planningCursor?:Point3|null;onPlanningCursor?:(p:Point3)=>void;inspectionNotice?:string|null;onRunFrozenCusa?:(branchId:string)=>Promise<void>;onRunFrozenSector?:(method:string)=>Promise<void>;frozenCusaPending?:boolean;cusaLearning?:unknown;executionReport?:unknown;learningReport?:unknown;anatomyControls?:ReactNode;onFrameField?:()=>void;fieldDisplayControls?:ReactNode;microscopeControls?:ReactNode;c:SurgicalController;onFixture:()=>void;onImport?:(options:SurgicalImportOptions)=>Promise<void>|void;available:boolean}){
   const [importOptions,setImportOptions]=useState<SurgicalImportOptions>({frame:'RAS+',units:'mm',material:'unknown',resolution:1,topology:'solid',thicknessMm:1});
   const [importing,setImporting]=useState(false),[importError,setImportError]=useState<string|null>(null);
   const [search,setSearch]=useState(''),[duration,setDuration]=useState(1),[operation,setOperation]=useState('apply'),[playing,setPlaying]=useState(false),[playbackSpeed,setPlaybackSpeed]=useState(1);
@@ -369,22 +369,27 @@ export function SurgicalPanel({c,studyRecording=false,onFixture,onImport,availab
     {practice&&<LocalTissueSetup c={c} disabled={c.pending||playing||readOnly||!!c.preview||position<steps||!!v.planarBladeManeuver}/>}
     {practice&&<CusaPassiveContactSetup c={c} disabled={c.pending||playing||readOnly||!!c.preview||position<steps||!!v.planarBladeManeuver}/>}
     </details>;
+  const ReplayContainer=preparedEntry?'details':'section';
+  const modelDetails=v&&<>
+    <p>Action {position} / {steps}{practice?'':' · '+r?.branchId}</p>
+    {practice&&<p aria-label="Stepping law" className="surgical-note">{v.steppingModelV1?.label??legacySteppingLabel}</p>}
+    {practice&&v.removalModelV1&&<p aria-label="Removal model" className="surgical-note">{v.removalModelV1.label}</p>}
+    {practice&&v.fluidLawModelV1&&<p aria-label="Fluid law" className="surgical-note">{v.fluidLawModelV1.label}</p>}
+    {v.physics?.brain?.declaration?.cutBoundaryRevision===1&&<p aria-label="Cut boundary transport" className="surgical-note">Cut boundary transport · revision 1</p>}
+    {practice&&r?.savedStateResume&&<p aria-label="Saved state resume" className="surgical-warning">{r.savedStateResume.label} · parent action {r.savedStateResume.position}. Save and reopen to replay-verify; seeking is unavailable.</p>}
+  </>;
   return <section className="surgical-panel" aria-label="Surgical instrument toolbox" data-state-id={displayed?.stateId} data-recorded-position={r?.position} data-practice-active={practice}>
     <header className="rehearsal-heading"><h2>{practice?'Operative practice':studyRecording?'Engine playback':'Case planning and rehearsal'}</h2><span className="surgical-note">Research model · uncalibrated</span></header>
     {v&&<section className="rehearsal-state" aria-label="Current rehearsal state" role="status"
       data-field-targets={practice?JSON.stringify(practiceFieldTargets(v)):undefined} data-engine-solver={practice?JSON.stringify(practiceSolverReading(v)):undefined}>
-      <strong>{c.preview?'Preview · uncommitted':observed?'Read-only replay':practice?(readOnly?'Practice replay · read only':'Practice episode · editable'):r?.selectedPlanDecision?'Planned route · intact state · editable':readOnly?'Read-only recorded state':'Committed state · editable'}</strong>
-      <p>Action {position} / {steps}{practice?'':' · '+r?.branchId}</p>
+      <strong>{c.preview?'Preview · uncommitted':observed?'Read-only replay':preparedEntry?'Prepared field':practice?(readOnly?'Practice replay · read only':'Practice episode · editable'):r?.selectedPlanDecision?'Planned route · intact state · editable':readOnly?'Read-only recorded state':'Committed state · editable'}</strong>
+      {!preparedEntry&&modelDetails}
+      {preparedEntry&&practice&&r?.savedStateResume&&<p className="surgical-warning">Saved state · replay not verified</p>}
       {!practice&&<div className="practice-entry"><button className="primary-button" disabled={c.pending||playing||!!startIssue}
         onClick={()=>{if(!r||startIssue)return;stopRun('practice',{branchId:r.branchId,position:r.position,checkpointSeal:r.practiceAdmission!.checkpointSeal,...practiceStartRequest(configuration,stepping,removalField,fluidLaw)});}}>Practice from this verified state</button>
         {!startIssue&&<SteppingSelect value={stepping} onChange={setStepping} removalField={removalField} onRemovalField={setRemovalField} fluidLaw={fluidLaw} onFluidLaw={setFluidLaw} disabled={c.pending||playing} configuration={configuration} onConfiguration={setConfiguration}/>}
         {startIssue&&<p>{startIssue}</p>}</div>}
-      {practice&&<p aria-label="Stepping law" className="surgical-note">{v.steppingModelV1?.label??legacySteppingLabel}</p>}
-      {practice&&v.removalModelV1&&<p aria-label="Removal model" className="surgical-note">{v.removalModelV1.label}</p>}
-      {practice&&v.fluidLawModelV1&&<p aria-label="Fluid law" className="surgical-note">{v.fluidLawModelV1.label}</p>}
-      {practice&&<IntegratedSetup c={c} open={configuration==='integrated'} disabled={c.pending||playing||readOnly||!!c.preview||position<steps||!!v.planarBladeManeuver}/>}
-      {v.physics?.brain?.declaration?.cutBoundaryRevision===1&&<p aria-label="Cut boundary transport" className="surgical-note">Cut boundary transport · revision 1</p>}
-      {practice&&r?.savedStateResume&&<p aria-label="Saved state resume" className="surgical-warning">{r.savedStateResume.label} · parent action {r.savedStateResume.position}. Save and reopen to replay-verify; seeking is unavailable.</p>}
+      {practice&&!preparedEntry&&<IntegratedSetup c={c} open={configuration==='integrated'} disabled={c.pending||playing||readOnly||!!c.preview||position<steps||!!v.planarBladeManeuver}/>}
       {r?.selectedPlanDecision&&<SelectedPlanResult decision={r.selectedPlanDecision}/>}
       {inspectionNotice&&<p className="surgical-warning">{inspectionNotice}</p>}
       {!practice&&!studyRecording&&r?.planningAdmission&&<p aria-label="Planning source admission" className={r.planningAdmission.available?'surgical-note':'surgical-warning'}>{`${r.planningAdmission.scope==='legacy-engineering'?'Legacy engineering planning':'Source-bound procedure planning'} · ${[r.planningAdmission.sourceClass,r.planningAdmission.sourceRole].filter(Boolean).join(' · ')}.`}{!r.planningAdmission.available&&` Planning unavailable: ${r.planningAdmission.blockers.map(b=>b.message).join('; ')}`} Historical replay and manual research rehearsal do not establish patient task admission.</p>}
@@ -410,12 +415,14 @@ export function SurgicalPanel({c,studyRecording=false,onFixture,onImport,availab
           pose:{position:site.faceRasMm,quaternion:selected.quaternion}}})}:undefined}
       onRecord={editableAssessment
         ?assessment=>stopRun('step',{action:{slot:c.slot,operation:'assessResection',duration:0,assessment}}):undefined}/>}
-    {c.pending&&<p role="status">{c.pendingCommand==='inspect'?'Verifying saved source-bound rehearsal… First opening can take several minutes.':playing||observed||['seek','seekFrame','seekPrefix','seekPrefixFrame','selectBranch','selectScene'].includes(c.pendingCommand??'')?'Preparing an exact recorded state… Cold verification can take several minutes; the previous accepted display remains visible.':c.simulationPending?'Computing instrument action…':'Preparing accepted display… Previous anatomy and quantities remain visible.'}</p>}{c.error&&!outcomeError&&<p role="alert" className="surgical-error">{c.error}</p>}
-    {!v&&!c.pending&&/CACHE_MISS|cancelled/i.test(c.error??'')&&<section className="practice-entry" aria-label="Resume saved state">
+    {c.pending&&<p role="status">{preparedEntry&&!v?'Opening the rehearsal field…':c.pendingCommand==='inspect'?'Verifying saved source-bound rehearsal… First opening can take several minutes.':playing||observed||['seek','seekFrame','seekPrefix','seekPrefixFrame','selectBranch','selectScene'].includes(c.pendingCommand??'')?'Preparing an exact recorded state… Cold verification can take several minutes; the previous accepted display remains visible.':c.simulationPending?'Computing instrument action…':'Preparing accepted display… Previous anatomy and quantities remain visible.'}</p>}{c.error&&!outcomeError&&(!preparedEntry||v)&&<p role="alert" className="surgical-error">{c.error}</p>}
+    {!preparedEntry&&!v&&!c.pending&&/CACHE_MISS|cancelled/i.test(c.error??'')&&<section className="practice-entry" aria-label="Resume saved state">
       <p>This saved state has no verified replay on this machine. It can start a practice episode from its embedded engine state without replaying its actions. The episode is labelled as not replay-verified until it is saved and reopened.</p>
       <SteppingSelect value={stepping} onChange={setStepping} removalField={removalField} onRemovalField={setRemovalField} fluidLaw={fluidLaw} onFluidLaw={setFluidLaw} disabled={c.pending} resume configuration={configuration} onConfiguration={setConfiguration}/>
       <button className="primary-button" onClick={()=>void c.run('resumeSavedState',practiceStartRequest(configuration,stepping,removalField,fluidLaw))}>Resume saved state for practice</button></section>}
-    {!v?<button className="primary-button" disabled={!available||c.pending||importing} onClick={()=>void c.create()}>Prepare instrument scene</button>:<>
+    {preparedEntry&&!v&&!c.pending&&c.error&&<section className="practice-entry"><p role="status">The prepared field could not be opened.</p>
+      <button onClick={()=>void c.run('resumeSavedState')}>Try again</button></section>}
+    {!v?(!preparedEntry&&<button className="primary-button" disabled={!available||c.pending||importing} onClick={()=>void c.create()}>Prepare instrument scene</button>):<>
 
     {latestOutcome&&importantOutcome&&<ActionResult outcome={latestOutcome} teaching={practice||!!v.operativeExposureV1} title={c.preview?'Preview result':observed?'Recorded action endpoint result':'Last action result'} onWithdraw={!readOnly&&!practice?()=>{setOperation('withdraw');c.clearPreview();}:undefined}/>}
     {!practice&&!studyRecording&&!v.planarBladeManeuver&&<SurgicalWorkflow key={workflowSceneId} c={c} artifact={cusaLearning} playRecorded={playRecordedBranch} stage={workflowStage} onStage={setWorkflowStage} cursor={planningCursor} onCursor={onPlanningCursor} pause={()=>{setPlaying(false);c.pauseFullCase();c.pausePlayback();}}/>}
@@ -427,9 +434,10 @@ export function SurgicalPanel({c,studyRecording=false,onFixture,onImport,availab
         {!practice&&!v.operativeExposureV1&&v.holds?.[s]&&<small>{v.holds[s].cells.length?`Holding ${v.holds[s].cells.length} source cell${v.holds[s].cells.length===1?'':'s'}`:'Hold empty · no retained tissue'}</small>}
       </button>;
     })}</div>
-    {displayed?.operativeExposureV1&&<ExposureControls exposure={displayed.operativeExposureV1}
+    {displayed?.operativeExposureV1&&<ExposureControls exposure={displayed.operativeExposureV1} preparedEntry={preparedEntry}
       draft={c.pending||readOnly||playing||c.preview?undefined:point=>c.setPose({...c.pose,position:[...point]})}/>}
-    {practice&&<PracticeControls key={r!.branchId} c={c} blocked={position<steps||c.pending||playing||readOnly||!!c.preview||!!v.planarBladeManeuver} params={params} duration={duration} settings={poseSettings}/>}
+    {practice&&<PracticeControls key={r!.branchId} c={c} preparedEntry={preparedEntry} modelDetails={preparedEntry?modelDetails:undefined}
+      blocked={position<steps||c.pending||playing||readOnly||!!c.preview||!!v.planarBladeManeuver} params={params} duration={duration} settings={poseSettings}/>}
     {practice&&v.planarBladeManeuver&&<PlanarBladeManeuverPanel c={c} disabled={playing||readOnly} pause={()=>{setPlaying(false);c.pauseFullCase();}}/>}
     {!practice&&!studyRecording&&<><details><summary>Exchange instrument</summary><input aria-label="Search instruments" placeholder="Search instruments…" value={search} onChange={e=>setSearch(e.target.value)}/>
     <div className="surgical-toolbox">{v.catalog.filter(t=>(t.name+' '+t.category).toLowerCase().includes(search.toLowerCase())).map(t=><button key={t.id} aria-pressed={selected?.instrument===t.id} disabled={c.pending||playing||readOnly||!!v.planarBladeManeuver||selected?.instrument===t.id} onClick={()=>{if(selected?.instrument!==t.id)stopRun('step',{action:{slot:c.slot,operation:'exchange',instrument:t.id,duration:1}})}}><small>{t.category}</small>{t.name}</button>)}</div>
@@ -450,7 +458,7 @@ export function SurgicalPanel({c,studyRecording=false,onFixture,onImport,availab
     {!cusaContactModel(v)&&Object.values(v.slots).some(slot=>slot.instrument==='cusa'&&slot.inserted)&&<details><summary>Checked withdrawal limits</summary><p className="surgical-note">Checked withdrawal uses the recorded outside placement and native collision checks, with zero additional non-target removal. A latest partial shaft-collision action must match its observed tip pose before its accepted steps can be reversed. Development research sources only.</p></details>}
     </fieldset></section></>}
     {practice&&microscopeControls}
-    <section className="rehearsal-replay" aria-label="Replay controls"><h3>Replay</h3>
+    <ReplayContainer className="rehearsal-replay" aria-label="Replay controls">{preparedEntry?<summary>Replay details</summary>:<h3>Replay</h3>}
     {unverifiedImport&&<section className="surgical-warning" aria-label="Unverified imported checkpoint" role="status"><strong>Imported endpoint · unverified · read only</strong><p>The saved checkpoint matches its source and state hash. Its actions have not been replay-verified in this session. Reconstruct a read-only prefix from the beginning, or verify the full archive before planning and instrument edits.</p><button disabled={c.pending} onClick={()=>{setPlaying(false);void c.run('seekPrefix',{position:0,branchId:r?.branchId}).then(ok=>{if(ok)setPlaying(true);});}}>Replay from start · read only</button><button disabled={c.pending} onClick={()=>{setPlaying(false);void c.run('seekPrefix',{position:0,branchId:r?.branchId,cacheOnly:true}).then(ok=>{if(ok)setPlaying(true);});}}>Replay prepared observations · read only</button><button disabled={c.pending} onClick={()=>stopRun('inspect',{branchId:r?.branchId})}>Verify replay for planning</button></section>}
     {prefix&&<section className="surgical-warning" aria-label="Reconstructed prefix" role="status"><strong>{preparedOnly?'Prepared observations · read only':'Reconstructed prefix · read only'}</strong><p>{preparedOnly?'Prepared':'Reconstructed'} {prefix.verifiedThrough} / {prefix.totalActions} recorded actions. Full archive planning verification is still required; prefix reconstruction does not authorize instrument edits or planning.</p>{preparedOnly&&<p>Replay uses previously prepared observations. Missing observations stop replay without reconstructing actions.</p>}{freshOrigin&&<p>Reconstructs the saved actions during playback.</p>}{(r?.budgetStopped??prefix.budgetStopped)&&<p>Reconstruction stopped at boundary {r?.position}{(r?.requestedPosition??prefix.requestedPosition)!==undefined?` while requesting ${r?.requestedPosition??prefix.requestedPosition}`:''}. {prefix.failure?(preparedOnly?'Prepared observations are unavailable at this boundary. Start a fresh read-only reconstruction to prepare missing actions.':'The failed action was not admitted.'):'The request budget was reached; seek again to continue from this boundary.'}</p>}{prefix.failure?.reason&&<p>Action {(prefix.failure.actionIndex??0)+1}: {prefix.failure.reason}</p>}{prefix.endpointValidationError&&<p>Saved endpoint check: {prefix.endpointValidationError}</p>}{preparedOnly&&<button disabled={c.pending} onClick={()=>{setPlaying(false);void c.run('seekPrefix',{position:0,branchId:r?.branchId}).then(ok=>{if(ok)setPlaying(true);});}}>Replay from start · read only</button>}<button disabled={c.pending} onClick={()=>stopRun('inspect',{branchId:r?.branchId})}>Verify replay for planning</button></section>}
     <label>Branch<select aria-label="Surgical branch" disabled={c.pending} value={r?.branchId} onChange={e=>stopRun(routes.branch,{branchId:e.target.value})}>{r?.branches.map(b=><option key={b.id} value={b.id}>{b.id} · {b.steps} actions</option>)}</select></label>
@@ -477,14 +485,14 @@ export function SurgicalPanel({c,studyRecording=false,onFixture,onImport,availab
         <RecordedDetails summary={`Sampled field operations · ${observed.flowDisplay.operations.length}`}>{()=><ol>{observed.flowDisplay!.operations.map((op,i)=><li key={i}>{op.kind} · {op.field} · {op.provenance} · {op.volumeMm3.toPrecision(4)} mm³ · {op.fromCell??(op.kind==='escape'?'off-grid outlet':'source')} → {op.toCell??'sink'} · {op.startSeconds.toFixed(3)}–{op.endSeconds.toFixed(3)} s</li>)}</ol>}</RecordedDetails>
       </>:<p>Transfer records are unavailable for this observation. Static field markers show the recorded endpoint.</p>}
     </section>}
-    </details></section>
+    </details></ReplayContainer>
     {latestOutcome&&!importantOutcome&&<details><summary>{c.preview?'Preview action events':'Last action result'} · {latestOutcome.status}{materialFeedback&&` · ${materialFeedback}`}</summary><ActionResult outcome={latestOutcome} teaching={practice||!!v.operativeExposureV1} title={c.preview?'Preview result':observed?'Recorded action endpoint result':'Last action result'}/></details>}
     {observation&&(observation.kind==='mapping'||observation.category==='mapping')&&<StimulationObservation observation={observation} preview={!!c.preview}/>}
     {observation?.kind==='navigation'&&<section aria-label="Latest navigation reading" className="surgical-preview"><strong>{c.preview?'Preview':'Latest'} navigation reading</strong>
       {scenarioReadout(displayed).filter(line=>line.key.startsWith('nav')).map(line=><p key={line.key}>{line.text}</p>)}</section>}
 
     </div>
-    <details className="workflow-checkpoint-burdens" open={!practice&&!v.operativeExposureV1&&(workflowStage==='rehearse'||!!v.planarBladeManeuver)} hidden={!v.planarBladeManeuver&&workflowStage!=='compare'&&workflowStage!=='rehearse'}><summary>Teaching audit · checkpoint and preview burdens</summary><SurgicalOutcomeSummary c={c}/></details>
+    <details className="workflow-checkpoint-burdens" open={!practice&&!v.operativeExposureV1&&(workflowStage==='rehearse'||!!v.planarBladeManeuver)} hidden={!v.planarBladeManeuver&&workflowStage!=='compare'&&workflowStage!=='rehearse'}><summary>{preparedEntry?'Research measurements':'Teaching audit · checkpoint and preview burdens'}</summary><SurgicalOutcomeSummary c={c}/></details>
     <section className="rehearsal-view-controls" aria-label="View and inspection controls">
       {!practice&&microscopeControls}
       <details><summary>Field and anatomy display</summary>{onFrameField&&<button onClick={onFrameField}>Frame operative field</button>}{fieldDisplayControls}{anatomyControls}</details>

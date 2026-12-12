@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {Fragment,useState} from 'react';
 import type {OperativeExposure, ExposureBodyName} from './operative-exposure-types';
 import type {Point3} from './viewer/coordinates';
 
@@ -7,9 +7,10 @@ const titles = {scalp: 'Scalp and galea', bone: 'Calvarial flap', dura: 'Dural f
 const showPoint = (point: Point3) => point.map(value => Number(value.toFixed(1))).join(', ');
 const describe = (value: string) => value.replace(/[-_]/g, ' ');
 
-export function ExposureControls({exposure, draft}: {
+export function ExposureControls({exposure, draft, preparedEntry=false}: {
   exposure: OperativeExposure;
   draft?: (point: Point3) => void;
+  preparedEntry?: boolean;
 }) {
   const [selected, select] = useState<ExposureBodyName>('scalp');
   const body = exposure.bodies[selected];
@@ -17,6 +18,7 @@ export function ExposureControls({exposure, draft}: {
   const carried = exposure.objects.filter(item => item.status === 'carried').length;
   const retrieved = exposure.objects.filter(item => item.status === 'retrieved').length;
   const placed = exposure.objects.length - carried - retrieved;
+  const Inspection=preparedEntry?'details':Fragment;
   return <section className="exposure-controls" aria-label="Operative exposure">
     <header><h3>Operative exposure</h3>
       <span>{exposure.complete
@@ -27,9 +29,13 @@ export function ExposureControls({exposure, draft}: {
     </header>
     {prepared && <p className="surgical-note">
       Footprint: bone flap Ø {(2 * prepared.plannedOpening.boneRadiusMm).toFixed(1)} mm · dural opening Ø {(2 * prepared.duralOpening.radiusMm).toFixed(1)} mm
-      {' '}· Provenance: {prepared.provenance} ({prepared.mode}, {prepared.rule.normalSource})
-      {' '}· UNKNOWN layers: {prepared.missingLayers.length > 0 ? prepared.missingLayers.map(describe).join(', ') : 'none'}
+      {preparedEntry?<>{' '}· Opening and dura assumed from the reconstruction.<br/>UNKNOWN · tracts, function, vessel completeness</>:
+        <>{' '}· Provenance: {prepared.provenance} ({prepared.mode}, {prepared.rule.normalSource})
+        {' '}· UNKNOWN layers: {prepared.missingLayers.length > 0 ? prepared.missingLayers.map(describe).join(', ') : 'none'}</>}
     </p>}
+    <Inspection>{preparedEntry&&<summary>Inspect exposure</summary>}
+    {preparedEntry&&prepared&&<p className="surgical-note">{prepared.provenance} ({prepared.mode}, {prepared.rule.normalSource})
+      {' '}· UNKNOWN layers: {prepared.missingLayers.map(describe).join(', ')}</p>}
     <div className="exposure-layers" role="group" aria-label="Inspect a tissue layer">
       {bodyNames.map(name => <button key={name} aria-pressed={name === selected} onClick={() => select(name)}>
         <strong>{titles[name]}</strong><small>{describe(exposure.bodies[name].status)}</small>
@@ -53,5 +59,6 @@ export function ExposureControls({exposure, draft}: {
       <summary>Field count · {placed} in place · {carried} carried · {retrieved} retrieved</summary>
       <ul>{exposure.objects.map(item => <li key={item.id}>{describe(item.kind)} · {item.body} · {describe(item.status)}</li>)}</ul>
     </details>}
+    </Inspection>
   </section>;
 }

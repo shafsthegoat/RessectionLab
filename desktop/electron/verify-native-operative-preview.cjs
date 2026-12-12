@@ -20,7 +20,7 @@
 // shading and exact vertex/index hashes. --geometry-reference FILE pins the
 // geometric opening to the camera matrices from a prior acquired report.
 // baseline, prepare, stale and no-target exercise simpler study states.
-const {app, dialog, ipcMain, nativeImage} = require('electron');
+const {app, BrowserWindow, dialog, ipcMain, nativeImage} = require('electron');
 const {execFileSync} = require('node:child_process');
 const {recordingSize,framePixels,recordOperativePlayback} = require('./verify-operative-recording.cjs');
 const assert = require('node:assert/strict');
@@ -63,6 +63,15 @@ execFileSync(path.join(root,'.venv/bin/python'),['-c','from resectionlab.patient
 process.argv.push('--automation-hidden','--anatomy',path.join(startup,'patient-anatomy.json'));
 delete process.env.RESSECTIONLAB_DEV_URL;
 const report = {mode, manifest, patient:document.patient_id, sourceSnapshot:document.snapshot_id, everVisible:false, captures:[], errors:[]};
+if(rehearsalPlan){
+  for(const method of ['show','showInactive','focus']) BrowserWindow.prototype[method]=function(){
+    throw Error('Hidden verifier refused BrowserWindow.'+method);
+  };
+  dialog.showMessageBox=async (_window,options)=>{
+    assert.equal(options.title,'Unsaved rehearsal');
+    return {response:options.buttons.indexOf('Discard unsaved rehearsal')};
+  };
+}
 const geometryReview = process.argv.includes('--inspect-acquired-geometry');
 const acquiredReview = process.argv.includes('--acquired-review');
 const started = performance.now();
@@ -294,6 +303,24 @@ app.on('browser-window-created', (_, win) => {
         report.steps.planMs=performance.now()-begin;
         report.plan=await js("document.querySelector('[aria-label=\"Rehearsal corridors\"]').innerText");
         await both('rehearsal-plan');
+        if(process.argv.includes('--open-prepared')){
+          begin=performance.now();
+          await click('Rehearse');
+          await until(`!!(${button('Take instrument')}) && !(${button('Take instrument')}).disabled`,180000);
+          report.steps.rehearseMs=performance.now()-begin;
+          report.rehearsal=await js("document.querySelector('.surgical-panel').innerText");
+          assert.match(report.rehearsal,/Prepared exposure · assumed before rehearsal · 0 opening actions/);
+          assert.match(report.rehearsal,/replay not verified/);
+          assert.doesNotMatch(report.rehearsal,/CACHE_MISS|sha256:|practice configuration|stepping law|revision \d|parent action/i);
+          assert.match(await js("document.querySelector('.surgical-slots [aria-pressed=true]').innerText"),/right hand.*CUSA/is);
+          if(process.argv.includes('--plain-study-name')){
+            report.header=await js("document.querySelector('.app-header').innerText");
+            report.footer=await js("document.querySelector('footer').innerText");
+            assert(report.header.includes(document.patient_id));
+            assert.doesNotMatch(report.header+' '+report.footer,/OPERATIVE-REHEARSAL|VESSEL-LUMEN/);
+          }
+          await both('prepared-field');
+        }
         finish();
         return;
       }

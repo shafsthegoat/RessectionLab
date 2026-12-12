@@ -139,6 +139,7 @@ export interface NativeAnatomyApi {
   anatomyPickIntake(args:Args):Promise<{items:IntakeSelection[]}|null>;
   anatomyImportBatch(args:Args&{confirmedAssociation:true;sourcePatientId?:string}):Promise<{document:Document}>;
   anatomyPrepare(args:Args&{action:'rehearsalStatus'|'rehearsalExplore'|'rehearsalRun'}):Promise<RehearsalPreparation>;
+  anatomyPrepare(args:Args&{action:'rehearsalOpen'}):Promise<CasePayload|null>;
   anatomyPrepare(args:Args):Promise<PreparationResponse>;
   anatomyExport(args:Args):Promise<unknown>;
   anatomySample(args:Args):Promise<unknown>;

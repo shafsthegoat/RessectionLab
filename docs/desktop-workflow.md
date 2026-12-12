@@ -365,6 +365,10 @@ entry, working axis and planned bone window. Compare depth to the lesion
 centre, straight reach through the assumed dural window, proximity to the
 nearest modeled vessel voxel and both window sizes. Choose **Prepare for
 rehearsal** for the selection or **Prepare both** to retain both starts.
+Open **Rehearse** to continue from the prepared field with its saved
+instrument settings. Take the CUSA to begin using the field. The opening
+stays labeled as assumed and the saved start identifies its replay status
+until it is verified.
 
 The operation prepares registered anatomy, checks an assumed exposure,
 builds the working surfaces, fits vessel boundaries, connects the cortical

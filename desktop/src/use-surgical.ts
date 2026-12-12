@@ -76,7 +76,8 @@ export async function viewFieldDigests(a:Record<string,unknown>,b:Record<string,
   return out;
 }
 
-export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|null,enabled:boolean,initialArchivePreview=false,recordingOnly=false){
+export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|null,enabled:boolean,initialArchivePreview=false,recordingOnly=false,initialPrepared=false){
+  const preparedSource=useRef<ViewerVolume|null>(null);
   const [result,setResult]=useState<SurgicalResponse|null>(null),[requestPending,setPending]=useState(false),[error,setError]=useState<string|null>(null);
   const [replayRequestPending,setReplayPending]=useState(false);
   const replayPendingLease=useRef<number|null>(null);
@@ -723,7 +724,12 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       return false;
     }finally{if(token===generation.current&&replayPendingLease.current===lease){replayPendingLease.current=null;setReplayPending(false);}}
   }
-  useEffect(()=>{if(enabled&&source&&api?.surgicalRehearsal)void run(initialArchivePreview?'inspectArchive':'inspect');else {stopPlayback();replayPendingLease.current=null;setReplayPending(false);generation.current++;requestQueue.current?.invalidate();busy.current=false;displayAdmission.current.invalidate();setResult(null);setPending(false);setDesiredPreview(null);setDesiredPreviewOutcome(null);setPreview(null);setPreviewOutcome(null);}},[source,enabled,api?.surgicalRehearsal,initialArchivePreview]);
+  useEffect(()=>{if(enabled&&source&&api?.surgicalRehearsal){
+    if(initialPrepared&&preparedSource.current!==source){
+      setSlot('right');
+      void run('resumeSavedState').then(ok=>{if(ok)preparedSource.current=source;});
+    }else void run(initialArchivePreview?'inspectArchive':'inspect');
+  }else {stopPlayback();replayPendingLease.current=null;setReplayPending(false);generation.current++;requestQueue.current?.invalidate();busy.current=false;displayAdmission.current.invalidate();setResult(null);setPending(false);setDesiredPreview(null);setDesiredPreviewOutcome(null);setPreview(null);setPreviewOutcome(null);}},[source,enabled,api?.surgicalRehearsal,initialArchivePreview,initialPrepared]);
   const view=enabled&&acceptedResponseSource.current===source&&result?.caseHash===source?.caseHash?result?.view??null:null;
   const desiredView=enabled&&responseSource.current===source&&desiredResult&&desiredResult.caseHash===source?.caseHash?desiredResult.view:null;
   const activePreview=desiredView?desiredPreview:null,displayedPreview=view?preview:null;

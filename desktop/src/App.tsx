@@ -584,6 +584,12 @@ export default function App() {
   const [primaryViewer, setPrimaryViewer] = useState<ViewerWorkspaceSettings>({});
   const [workbenchTab,setWorkbenchTab] = useState<"cases"|"data"|"anatomy"|"rehearsal"|"research">("anatomy");
   const rehearsalPlan=useNativeRehearsalPlan(study,workbenchTab==='research');
+  const preparedCorridor=rehearsalPlan.selected??rehearsalPlan.ready[0];
+  const preparedSelection=JSON.stringify([rehearsalPlan.key,preparedCorridor]);
+  const [preparedField,setPreparedField]=useState<{selection:string;caseHash:string}|null>(null);
+  const [openingPrepared,setOpeningPrepared]=useState(false);
+  const [preparedOpenError,setPreparedOpenError]=useState(false);
+  const [preparedOpenAttempt,retryPreparedOpen]=useState(0);
   const [operativeKey,setOperativeKey]=useState<string|null>(null);
   const [planningEditsPending,setPlanningEditsPending]=useState(false);
   const [recordingSelection,setRecordingSelection]=useState<string|null>(null);
@@ -599,7 +605,9 @@ export default function App() {
     !study.draft&&!planningEditsPending&&recordingMatchesStudy(payload.verifiedStudyReplay,payload.caseHash,currentSelection);
   const viewingStudyRecording=boundRecording&&workbenchTab==='rehearsal';
   // The native study stays resident while its separate, source-bound engine case owns the playback controls.
-  const native=viewingStudyRecording?{...study,binding:null}:study;
+  const viewingPrepared=workbenchTab==='rehearsal'&&!!study.binding&&!!payload&&
+    preparedField?.selection===preparedSelection&&preparedField.caseHash===payload.caseHash;
+  const native=viewingStudyRecording||viewingPrepared?{...study,binding:null}:study;
   const replayReceipt=payload?.verifiedStudyReplay??payload?.artifacts?.nativeStudyReplay as VerifiedStudyReplay|undefined;
   const showEngineRecording=workbenchTab==='rehearsal'&&!native.binding&&!!replayReceipt&&replayReceipt.caseHash===payload?.caseHash;
   useEffect(()=>{
@@ -783,7 +791,7 @@ export default function App() {
       ...(api.surgicalEpisode&&api.episodeInput&&api.episodeFieldConsumed&&api.onStream?{surgicalEpisode:api.surgicalEpisode,episodeInput:api.episodeInput,episodeFieldConsumed:api.episodeFieldConsumed}:{})}:{}),
   }:null,[api,native.binding?.collectionId,native.binding?.document.snapshot_id,native.series]);
   const surgical = useSurgical(displayedCase, surgicalApi, workbenchTab === "rehearsal" && rehearsalModel==='standard' && !native.binding && (!payload?.artifacts?.nativeStudyReplay||!imaging.selected),
-    !payload?.artifacts?.nativeStudyReplay && !!(payload?.artifacts?.surgical_toolbox as {archivePreviewAvailable?:boolean}|undefined)?.archivePreviewAvailable,!!payload?.artifacts?.nativeStudyReplay);
+    !payload?.artifacts?.nativeStudyReplay && !!(payload?.artifacts?.surgical_toolbox as {archivePreviewAvailable?:boolean}|undefined)?.archivePreviewAvailable,!!payload?.artifacts?.nativeStudyReplay,viewingPrepared);
   const nativeReference=viewingStudyRecording&&study.patientFrameReady&&!study.original?study.volume:null;
   const recordingReferenceSettings=useMemo(()=>rehearsalPresentation(surgical.view?.scene.regions??[]),[surgical.view?.scene.sceneId]);
   const presentedScene=useRef<string|null>(null);
@@ -867,7 +875,7 @@ export default function App() {
 
   const installCase = useCallback(
     async (sourceInput: CasePayload, runtime: ResectionApi, requestedGeneration?: number, keepStudySelection?:string,
-      sourceIsCurrent:()=>boolean=()=>true) => {
+      sourceIsCurrent:()=>boolean=()=>true, keepNativeStudy=false) => {
       const generation = requestedGeneration ?? ++caseGeneration.current;
       const isCurrent=()=>mounted.current&&generation===caseGeneration.current&&sourceIsCurrent();
       if (!isCurrent()) return false;
@@ -879,7 +887,7 @@ export default function App() {
         if (!isCurrent() || (keepStudySelection && latestSelectionKey.current!==keepStudySelection))
           return false;
         // Commit only after the complete replacement has hydrated successfully.
-        if(!keepStudySelection)native.clear();
+        if(!keepStudySelection&&!keepNativeStudy)native.clear();
         setRecordingSelection(keepStudySelection??null);
         imaging.invalidate();
         diagnostic.clear();
@@ -1015,6 +1023,31 @@ export default function App() {
     },
     [],
   );
+
+  useEffect(()=>{
+    const binding=study.binding;
+    if(workbenchTab!=='rehearsal'||!binding||binding.readOnlyStudy||viewingStudyRecording||viewingPrepared||!nativeApi)return;
+    let current=true;
+    const generation=++caseGeneration.current;
+    setOpeningPrepared(true);
+    setPreparedOpenError(false);
+    void (async()=>{
+      try{
+        const prepared=await nativeApi.anatomyPrepare({action:'rehearsalOpen',collectionId:binding.collectionId,
+          snapshotId:binding.document.snapshot_id,targetLayerId:study.planning.activeTargetLayerId??undefined,
+          corridorId:preparedCorridor});
+        if(!prepared||!current||generation!==caseGeneration.current)return;
+        setPreparedField({selection:preparedSelection,caseHash:prepared.caseHash});
+        setOperativeKey(null);
+        if(!await installCase(prepared,nativeApi,generation,undefined,()=>current,true)&&current)setPreparedOpenError(true);
+      }catch{
+        if(current)setPreparedOpenError(true);
+      }finally{
+        if(current)setOpeningPrepared(false);
+      }
+    })();
+    return()=>{current=false;setOpeningPrepared(false);};
+  },[workbenchTab,preparedSelection,viewingStudyRecording,nativeApi,preparedOpenAttempt]);
 
   const showEpisode = () => {
     resetDisplayToPrimary();
@@ -1613,8 +1646,9 @@ export default function App() {
   const hasStudy = !!(native.binding || caseData);
   const libraryOpen = workbenchTab === 'cases' || (!hasStudy && (workbenchTab === 'anatomy' || workbenchTab === 'data'));
   const activeTab = libraryOpen ? 'cases' : workbenchTab;
-  const patientId = native.binding?.document.patient_id ?? replayReceipt?.patientId ?? caseData?.caseId ?? null;
-  const scanName = showEngineRecording?'Engine playback':native.binding ? scanLabel(native.binding.document.series.find(s => s.id === native.series) ?? {id: '', modality: 'Study'})
+  const preparedReference=viewingPrepared?study.binding?.document.series.find(scan=>scan.id===study.binding?.document.reference_series):undefined;
+  const patientId = (viewingPrepared?study.binding:native.binding)?.document.patient_id ?? replayReceipt?.patientId ?? caseData?.caseId ?? null;
+  const scanName = preparedReference?scanLabel(preparedReference):showEngineRecording?'Engine playback':native.binding ? scanLabel(native.binding.document.series.find(s => s.id === native.series) ?? {id: '', modality: 'Study'})
     : displayedSource ? String(displayedSource.metadata.selected_modality ?? 'Source imaging') : '';
   const inspectorName = {cases: 'Cases', data: 'Scans', anatomy: 'Anatomy', research: native.binding ? 'Planning' : 'Case evidence', rehearsal: 'Rehearsal'}[workbenchTab];
 
@@ -1740,7 +1774,9 @@ export default function App() {
         {conditionalNotice&&<p className="poc-caution" role="status">{conditionalNotice}</p>}
         {alignmentUncertain&&<p className="poc-caution" role="status">Derived MRA alignment is reviewed for overlays with unresolved quantitative accuracy. Precise navigation and clinical vascular clearance are unsupported; skull CT is unavailable.</p>}
         {workbenchTab==='rehearsal'?<>
-          {native.binding ? <>
+          {openingPrepared&&!viewingPrepared?<section className="operative-inspector"><p role="status">Opening the rehearsal field…</p></section>:native.binding ? <>
+            {preparedOpenError&&<section className="operative-inspector"><p role="status">The prepared field could not be opened.</p>
+              <button onClick={()=>retryPreparedOpen(attempt=>attempt+1)}>Try again</button></section>}
             {!showOperative&&<EnvironmentPreparationPanel key={native.binding.collectionId+"/"+native.binding.document.snapshot_id+"/"+!!native.planning.rehearsalOptions+"/"+routeKey}
               approach={!operativeIssue&&nativeRoute?.targetLayerId?{approachId:nativeRoute.id,parameterHash:nativeRoute.parameterHash,measurementHash:nativeRoute.measurementHash,
                 targetLayerId:nativeRoute.targetLayerId,snapshotId:nativeRoute.sourceSnapshotId}:undefined}
@@ -1809,9 +1845,9 @@ export default function App() {
                   {' · '}{payload.verifiedTargetSampling.engineGridSpacingMm.map(n=>+n.toFixed(3)).join(' × ')} mm.</p>}
               </details>
             </section>}
-            {!payload?.artifacts?.nativeStudyReplay&&<details className="rehearsal-environment"><summary>Environment · {rehearsalModel==='standard'?'standard':'legacy'}</summary><label className="rehearsal-model">Rehearsal model<select aria-label="Rehearsal model" value={rehearsalModel} onChange={e=>{rehearsal.pause();surgical.cancel();setRehearsalModel(e.target.value as typeof rehearsalModel)}}><option value="standard">Standard instrument environment</option><option value="legacy">Legacy bounded episode</option></select></label></details>}
+            {!viewingPrepared&&!payload?.artifacts?.nativeStudyReplay&&<details className="rehearsal-environment"><summary>Environment · {rehearsalModel==='standard'?'standard':'legacy'}</summary><label className="rehearsal-model">Rehearsal model<select aria-label="Rehearsal model" value={rehearsalModel} onChange={e=>{rehearsal.pause();surgical.cancel();setRehearsalModel(e.target.value as typeof rehearsalModel)}}><option value="standard">Standard instrument environment</option><option value="legacy">Legacy bounded episode</option></select></label></details>}
             {rehearsalModel==='standard'?<>
-              {frozenCusaRunning&&<button onClick={()=>void api?.cancelFrozenCusa?.()}>Cancel frozen policy execution</button>}<fieldset disabled={frozenCusaPending} style={{border:0,padding:0,margin:0,minWidth:0}}><SurgicalPanel c={surgical} studyRecording={!!payload?.artifacts?.nativeStudyReplay} planningCursor={displayedCursor} onPlanningCursor={point=>{if(imaging.selected)imaging.setCursor(point);else setCursor(point);}} inspectionNotice={inspectionNotice(viewerSettings)} onRunFrozenCusa={api?.executeFrozenCusa?executeFrozenCusa:undefined} onRunFrozenSector={api?.executeFrozenCusa?(method=>executeFrozenCusa(method,'sector')):undefined} frozenCusaPending={frozenCusaPending} learningReport={payload?.artifacts?.patient_rescue_learning} executionReport={payload?.artifacts?.patient_rescue_ppo_bc??payload?.artifacts?.patient_rescue_bc} cusaLearning={payload?.artifacts?.surgical_toolbox} microscopeControls={<><SurgeonViewControls c={surgical} sourceVolume={surgical.previewVolume??surgical.volume??displayedCase} settings={viewerSettings} onSettings={setViewerSettings} onFitAnatomy={()=>{setCameraMode('anatomy');setCameraFitRequest(request=>request+1);}}/>{viewerSettings.operativeView!=='surgeon'&&<SurgicalCloseViewControls c={surgical} source={displayedCase} settings={viewerSettings} cursor={displayedCursor} onSettings={setViewerSettings} onCursor={point=>{if(imaging.selected&&point)imaging.setCursor(point);else setCursor(point);}} onFitAnatomy={()=>{setCameraMode('anatomy');setCameraFitRequest(request=>request+1);}}/>}</>} fieldDisplayControls={<label><input type="checkbox" checked={viewerSettings.smoothSurfaces!==false} onChange={e=>setViewerSettings({...viewerSettings,smoothSurfaces:e.target.checked})}/>Smooth 3D surfaces</label>} onFrameField={()=>{if(surgical.view){const field=operativeFieldFrame(surgical.view,imaging.selected?null:annotationCenterMm,viewerSettings,displayedCase);if(field){if(imaging.selected)imaging.setCursor(field.center);else setCursor(field.center);setViewerSettings(field.settings);setMessage(field.anchor==='target'?'Framed supplied annotation.':'Framed accepted instrument in source scan.');}else setMessage('No accepted instrument or supplied annotation lies within this source scan.');}}} anatomyControls={!!surgical.view&&<details className="rehearsal-anatomy"><summary>Anatomy visibility and appearance</summary><button onClick={()=>setViewerSettings(rehearsalPresentation(surgical.view!.scene.regions,viewerSettings))}>Reference appearance</button>
+              {frozenCusaRunning&&<button onClick={()=>void api?.cancelFrozenCusa?.()}>Cancel frozen policy execution</button>}<fieldset disabled={frozenCusaPending} style={{border:0,padding:0,margin:0,minWidth:0}}><SurgicalPanel c={surgical} preparedEntry={viewingPrepared} studyRecording={!!payload?.artifacts?.nativeStudyReplay} planningCursor={displayedCursor} onPlanningCursor={point=>{if(imaging.selected)imaging.setCursor(point);else setCursor(point);}} inspectionNotice={inspectionNotice(viewerSettings)} onRunFrozenCusa={api?.executeFrozenCusa?executeFrozenCusa:undefined} onRunFrozenSector={api?.executeFrozenCusa?(method=>executeFrozenCusa(method,'sector')):undefined} frozenCusaPending={frozenCusaPending} learningReport={payload?.artifacts?.patient_rescue_learning} executionReport={payload?.artifacts?.patient_rescue_ppo_bc??payload?.artifacts?.patient_rescue_bc} cusaLearning={payload?.artifacts?.surgical_toolbox} microscopeControls={<><SurgeonViewControls c={surgical} sourceVolume={surgical.previewVolume??surgical.volume??displayedCase} settings={viewerSettings} onSettings={setViewerSettings} onFitAnatomy={()=>{setCameraMode('anatomy');setCameraFitRequest(request=>request+1);}}/>{viewerSettings.operativeView!=='surgeon'&&<SurgicalCloseViewControls c={surgical} source={displayedCase} settings={viewerSettings} cursor={displayedCursor} onSettings={setViewerSettings} onCursor={point=>{if(imaging.selected&&point)imaging.setCursor(point);else setCursor(point);}} onFitAnatomy={()=>{setCameraMode('anatomy');setCameraFitRequest(request=>request+1);}}/>}</>} fieldDisplayControls={<label><input type="checkbox" checked={viewerSettings.smoothSurfaces!==false} onChange={e=>setViewerSettings({...viewerSettings,smoothSurfaces:e.target.checked})}/>Smooth 3D surfaces</label>} onFrameField={()=>{if(surgical.view){const field=operativeFieldFrame(surgical.view,imaging.selected?null:annotationCenterMm,viewerSettings,displayedCase);if(field){if(imaging.selected)imaging.setCursor(field.center);else setCursor(field.center);setViewerSettings(field.settings);setMessage(field.anchor==='target'?'Framed supplied annotation.':'Framed accepted instrument in source scan.');}else setMessage('No accepted instrument or supplied annotation lies within this source scan.');}}} anatomyControls={!!surgical.view&&<details className="rehearsal-anatomy"><summary>Anatomy visibility and appearance</summary><button onClick={()=>setViewerSettings(rehearsalPresentation(surgical.view!.scene.regions,viewerSettings))}>Reference appearance</button>
                 <AnatomyPanel layers={surgical.view.scene.regions.map(r=>({name:r.name,kind:r.material,color:r.color,provenance:regionProvenance((payload?.metadata.anatomy_layers as Record<string,{provenance?:unknown;review_status?:unknown}>|undefined)?.[r.name],r.material,r.target)}))} visibleLayers={displayedLayers} onVisibilityChange={setDisplayedLayers} settings={viewerSettings} onSettingsChange={setViewerSettings}/>
               </details>} onImport={async options=>{if(api?.importSurgicalScene){const imported=await api.importSurgicalScene(options);if(imported&&await installCase(imported,api))setWorkbenchTab('rehearsal')}}} available={!!displayedCase} onFixture={()=>void act(async()=>{if(api?.createSurgicalFixture){const fixture=await api.createSurgicalFixture();if(fixture&&await installCase(fixture,api))setWorkbenchTab('rehearsal')}})}/></fieldset>
 
@@ -2142,7 +2178,7 @@ export default function App() {
               workspaceSettings={displayedViewerSettings}
               readCamera={native.binding?native.readCamera:undefined}
               onWorkspaceSettingsChange={settings=>setViewerSettings(withoutVesselDerivedSettings(settings))}
-              sourceLabel={native.binding?native.binding.document.series.find(s=>s.id===native.series)?.modality:String(displayedSource?.metadata.selected_modality??'Image')}
+              sourceLabel={preparedReference?.modality??(native.binding?native.binding.document.series.find(s=>s.id===native.series)?.modality:String(displayedSource?.metadata.selected_modality??'Image'))}
               sourcePreview={!!native.binding&&native.scanPreview}
               onSliceStroke={native.binding?native.onStroke:undefined}
               registeredFusion={native.binding?null:registeredFusion}
@@ -2430,6 +2466,7 @@ export default function App() {
             ? "Local engine stopped · Reopen the app to reconnect"
             : hydrating
               ? "Transferring source imaging to the local viewer…"
+              : viewingPrepared ? (surgical.view?'Prepared field ready':'Opening the rehearsal field…')
               : native.scanPreview ? native.message : (operation?.message ?? (native.binding?native.message:message))}
         </span>
         {native.scanPreview ? (

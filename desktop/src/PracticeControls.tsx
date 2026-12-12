@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react';
+import {Fragment,useEffect,useRef,useState} from 'react';
 import type {KeyboardEvent, ReactNode} from 'react';
 import type {SurgicalAction, SurgicalOutcome, SurgicalPose} from './surgical-types';
 import type {SurgicalController} from './use-surgical';
@@ -13,15 +13,17 @@ import type {EpisodeWallStatus} from './surgical-episode';
 
 const coordinates = (point: number[]) => point.map(n => amount(n, 2)).join(', ');
 
-export function PracticeControls({c, blocked, settings, params, duration}: {
+export function PracticeControls({c, blocked, settings, params, duration, preparedEntry=false, modelDetails}: {
   c: SurgicalController;
   blocked: boolean;
   settings: ReactNode;
   params: Record<string, number>;
   duration: number;
+  preparedEntry?:boolean;
+  modelDetails?:ReactNode;
 }) {
   const drag = useRef<{id: number; x: number; y: number; pose: SurgicalPose; depth: boolean} | null>(null);
-  const [inputMode,setInputMode] = useState<'jog'|'hold'|'live'>('jog');
+  const [inputMode,setInputMode] = useState<'jog'|'hold'|'live'>(preparedEntry?'live':'jog');
   const continuous = inputMode !== 'jog';
   const [request, setRequest] = useState<{action: SurgicalAction; position: number; previousOutcome: SurgicalOutcome | null} | null>(null);
   const [wall,setWall]=useState<EpisodeWallStatus|null>(null);
@@ -85,11 +87,13 @@ export function PracticeControls({c, blocked, settings, params, duration}: {
   const lastRequested = request?.action.path?.at(-1)?.position ?? request?.action.pose?.position;
   const attempted = !!request && !!outcome && request.previousOutcome !== outcome && request.action.slot === c.slot &&
     result.position === request.position + (outcome.status === 'rejected' ? 0 : 1);
+  const OtherControls=preparedEntry?'details':Fragment;
   return <section className="practice-controls" aria-label="Instrument practice" aria-busy={c.pending}
     data-practice-episode={result.branchId} data-practice-state-id={view.stateId} data-practice-action-status={outcome?.status ?? 'ready'}
     data-practice-accepted-position={JSON.stringify(actual)} data-practice-proposed-position={JSON.stringify(draft.position)}>
     {result.walkthroughCue&&<WalkthroughCue key={view.stateId} c={c} cue={result.walkthroughCue} blocked={blocked} origin={result}/>}
     <CranialPracticeTask result={result}/>
+    <OtherControls>{preparedEntry&&<summary>Other instrument controls</summary>}
     <fieldset disabled={blocked} className="surgical-controls">
       <label>Instrument<select aria-label="Practice instrument" value={slot.instrument} disabled={exchangeBlocked}
         title={exchangeBlocked ? 'Withdraw the selected instrument before exchange' : undefined} onChange={e => send('exchange', e.timeStamp, e.target.value)}>
@@ -123,6 +127,7 @@ export function PracticeControls({c, blocked, settings, params, duration}: {
     </div>
     {view.steppingModelV1?.revision===3&&!liveAvailable&&<p className="surgical-note">Live manipulation requires the binary state stream.</p>}
     {liveEpisode&&<p className="surgical-note">Live controls use the episode clock. The duration setting applies to checked actions such as Apply tool.</p>}
+    </OtherControls>
     {c.episode && <div role="status" className="practice-hold-status" data-episode-id={c.episode.episodeId}
       data-episode-outcome={c.episode.last ? `${c.episode.last.goal}:${c.episode.last.status}:${c.episode.last.outcomeClass ?? ''}` : ''}>
       Episode running{c.episode.behind ? ' · engine behind real time' : ''}{c.episode.message ? ` · ${c.episode.message}` : ''}
@@ -167,8 +172,8 @@ export function PracticeControls({c, blocked, settings, params, duration}: {
     </div>
     {!continuous&&<p id="practice-jog-help" className="surgical-note">On the jog pad, arrows shift 0.5 mm, Page Down / Up advances or retracts, and Shift + arrows tilts 2°. Enter moves to the proposal. Escape discards it.</p>}
     {settings}
-      <details><summary>Source checkpoint and model limits</summary>
-        <p>Parent {parent.branchId} · action {parent.position}</p><p>{parent.stateId}</p>
+      <details><summary>{preparedEntry?'Source and model details':'Source checkpoint and model limits'}</summary>
+        {modelDetails??<><p>Parent {parent.branchId} · action {parent.position}</p><p>{parent.stateId}</p></>}
         <p>Volumes use the engine source grid. Unsupported neural membership, vascular risk and functional outcomes are unknown. Neurological outcome probabilities are unavailable.</p>
       </details>
   </section>;

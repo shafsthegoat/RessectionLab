@@ -268,8 +268,21 @@ function bindOperations() {
     for(const id of selections)pendingIntake.delete(id);
     return result;
   });
-  handle('anatomyPrepare', args=>{
+  handle('anatomyPrepare', async args=>{
     args=plainArgs(args,['collectionId','snapshotId','action','planId','retryFailed','tumorIndication','fullHeadConfirmed','includeDuralProxy','targetLayerId','corridorId','requestId']);
+    if(args.action==='rehearsalOpen'){
+      const {collectionId,snapshotId,targetLayerId,corridorId}=args;
+      const status={action:'rehearsalStatus',collectionId,snapshotId,targetLayerId,corridorId};
+      let prepared=await engine.request('anatomyPrepare',status,300000);
+      if(!prepared?.packagePath&&corridorId===undefined&&prepared?.status==='available')
+        prepared=await engine.request('anatomyPrepare',{...status,corridorId:'b'},300000);
+      if(!prepared?.packagePath||!await allowNavigation())return null;
+      const source=await engine.request('loadCase',{path:prepared.packagePath},300000);
+      rememberReplayMode(source);
+      casePaths.set(source.caseHash,prepared.packagePath);
+      currentCasePath=null;
+      return source;
+    }
     return engine.request('anatomyPrepare',args,['run','rehearsalRun','rehearsalExplore'].includes(args.action)?3600000:300000);
   });
   handle('anatomyImport', async args => {
