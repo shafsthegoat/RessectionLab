@@ -1053,12 +1053,13 @@ _PUBLICATION_REFERENCES = ('episode-publication-cold', 'episode-pial-binding', '
                            'episode-field-coalescing', 'episode-pial-display-rows', 'episode-pial-band-overlay')
 
 
-@pytest.mark.parametrize('references', [(), *((name,) for name in _PUBLICATION_REFERENCES), _PUBLICATION_REFERENCES],
-                         ids=['candidate', *_PUBLICATION_REFERENCES, 'combined'])
+@pytest.mark.parametrize('references', [(), *((name,) for name in _PUBLICATION_REFERENCES),
+                                         (*_PUBLICATION_REFERENCES, 'episode-pial-sparse')],
+                         ids=['candidate', *_PUBLICATION_REFERENCES, 'combined-and-sparse'])
 def test_sampled_wall_pial_and_transport_match_a_full_view_with_delayed_ack(references, monkeypatch):
     from resectionlab import reference_paths, surgical_material_boundary as boundary
     from resectionlab import surgical_pial_boundary as pial
-    from resectionlab.surgical_live_loop import EpisodeViewFields
+    from resectionlab.surgical_live_loop import EpisodeViewFields, _buffers_equal
 
     references = frozenset(references)
     monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', references)
@@ -1068,35 +1069,47 @@ def test_sampled_wall_pial_and_transport_match_a_full_view_with_delayed_ack(refe
     publisher.prepare(engine)
     assert (publisher.band is not None) == ('episode-publication-cold' not in references)
     publisher.install_wall(wall.buffer, 0, 1)
+    every_tick = FieldPublisher(pial_interval_s=0.)
     consumer, json_fields = EpisodeConsumer(), EpisodeViewFields('frame-oracle')
     checked = []
 
-    def verify(current, revision, *, final=False):
-        base, records = publisher.records(revision)
-        assert consumer.take(episode_field_payload(revision, base, records, final=final)) == revision
+    def fresh_view(current):
         fresh = current.fork()
         for key in ('_source_pial_single_transport', '_source_pial_view', '_source_pial_sparse_motion',
                     '_cut_boundary_transport', '_occupancy_pin'):
             fresh.__dict__.pop(key, None)
         with monkeypatch.context() as scope:
             scope.setattr(reference_paths, 'REFERENCE_PATHS', references | {'episode-pial-binding'})
-            expected = fresh.view(include_history=False)
+            return fresh.view(include_history=False)
 
+    def verify(buffers, expected):
         packed_wall = wall.buffer
-        wall.buffer = consumer.buffers[stream.WALL][1]
+        wall.buffer = buffers[stream.WALL][1]
         try:
             assert wall.json_rows() == expected['materialBoundaryV1']['rows']
         finally:
             wall.buffer = packed_wall
-        rest = pial._surface(fresh.scene).ijk.astype('<f4').view('<u4')
+        rest = pial._surface(engine.scene).ijk.astype('<f4').view('<u4')
         full_rows = stream.typed_value(stream.PIAL_POSITIONS, expected[stream.PIAL])
         want = rest.copy()
         want[full_rows[:, 0]] = full_rows[:, 1:]
-        published = consumer.buffers[stream.PIAL_POSITIONS][1]
+        published = buffers[stream.PIAL_POSITIONS][1]
         got = rest.copy()
         got[published[:, 0]] = published[:, 1:]
         assert got.tobytes() == want.tobytes()
+        for field in (stream.REMOVED_CELLS, stream.MOVED_PAIRS, stream.DEFORMATION_ROWS, stream.FLUID_CELLS):
+            value = expected.get(stream.TYPED[field][0])
+            want = stream.typed_value(field, value) if value or field == stream.REMOVED_CELLS else None
+            if want is None:
+                assert field not in buffers
+            else:
+                assert _buffers_equal(buffers[field][1], want)
         assert consumer.view_fields['cutBoundaryTransportV1'] == expected['cutBoundaryTransportV1']
+
+    def verify_sent(revision, expected, *, final=False):
+        base, records = publisher.records(revision)
+        assert consumer.take(episode_field_payload(revision, base, records, final=final)) == revision
+        verify(consumer.buffers, expected)
         checked.append(revision)
 
     def publish(revision, current, _):
@@ -1104,8 +1117,12 @@ def test_sampled_wall_pial_and_transport_match_a_full_view_with_delayed_ack(refe
         publisher.install_wall(wall.buffer, revision, revision)
         publisher.sample(current, revision)
         json_fields.sample(current, revision, consumer.take_view_field)
+        expected = fresh_view(current)
+        every_tick.install_wall(wall.buffer, revision, revision)
+        every_tick.sample(current, revision, force=True)
+        verify(every_tick.current, expected)
         if publisher.due(revision):
-            verify(current, revision)
+            verify_sent(revision, expected)
         if revision % 5 == 0 and consumer.revision:
             publisher.ack(consumer.revision)
 
@@ -1120,7 +1137,7 @@ def test_sampled_wall_pial_and_transport_match_a_full_view_with_delayed_ack(refe
     final = loop.revision + 1
     publisher.sample(engine, final, force=True)
     json_fields.sample(engine, final, consumer.take_view_field, force=True)
-    verify(engine, final, final=True)
+    verify_sent(final, fresh_view(engine), final=True)
     assert checked[-1] == 17 and len(checked) >= 3
     assert bool(publisher.coalesced_samples) == ('episode-field-coalescing' not in references)
 

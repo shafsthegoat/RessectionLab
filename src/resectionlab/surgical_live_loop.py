@@ -1177,11 +1177,11 @@ class PialBand:
             return self._rows_of(changed)
         return self._order[at]
 
-    def rows(self, engine):
+    def rows(self, engine, timings=None):
         """``(change key, rows)`` for the exact current voxel projection."""
         from . import surgical_pial_boundary as pial
         if self._overlay:
-            base_vertices, base_voxels, patch = pial.episode_position_layers(engine, self.surface)
+            base_vertices, base_voxels, patch = pial.episode_position_layers(engine, self.surface, timings)
             buffer = self._overlay_rows(base_vertices, base_voxels, patch)
             self.key, self.buffer = self.key + 1, buffer
             return self.key, self.buffer
@@ -1281,7 +1281,7 @@ def _field_sources(engine, *, pial=True, band=None, moved=True, timings=None):
     if pial and stream.PIAL in state:
         started = time.perf_counter() if timings is not None else None
         if band is not None:
-            key, rows = band.rows(engine)
+            key, rows = band.rows(engine, timings)
             out[stream.PIAL_POSITIONS] = (('band', key), lambda: rows)
         else:
             from .surgical_pial_boundary import view as pial_view

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import functools
+import time
 import hashlib
 import zlib
 
@@ -521,11 +522,14 @@ def _single_transport(engine, surface, base):
     return result
 
 
-def _transport_voxels(scene, table, transport, removed_ids):
+def _transport_voxels(scene, table, transport, removed_ids, timings=None):
     from .surgical_tissue_mechanics_v3 import _corner_weights
 
     owners = np.asarray(transport.owner_ids, dtype=np.int64)
-    rows, position = _transport_binding(scene, table, owners, removed_ids)
+    started = time.perf_counter() if timings is not None else None
+    rows, position = _transport_binding(scene, table, owners, removed_ids, timings)
+    if timings is not None:
+        timings['pialBinding'] = (time.perf_counter() - started) * 1e3
     rest = table.surface.ijk[rows].astype(float)
     if not len(rows):
         return rows, rest.astype('<f4')
@@ -538,24 +542,30 @@ def _transport_voxels(scene, table, transport, removed_ids):
     return rows, moved
 
 
-def episode_position_layers(engine, surface):
+def episode_position_layers(engine, surface, timings=None):
     """Exact voxel positions of the base projection and the patch that replaces it."""
     from . import surgical_material_boundary as boundary
     from . import surgical_removal_field as removal
     from . import surgical_tissue_mechanics_v3 as mechanics
 
+    started = time.perf_counter() if timings is not None else None
     base = _base_motion_result(engine, surface)
     if isinstance(base, _PackedMotion):
         vertices, voxels = base.vertices, base.ijk
     else:
         vertices = base[2]
         voxels = base[1][vertices]
+    if timings is not None:
+        timings['pialBaseMotion'] = (time.perf_counter() - started) * 1e3
     if removal.material_boundary(engine) is None:
         return vertices, voxels, None
+    started = time.perf_counter() if timings is not None else None
     transport = mechanics.cut_transport(engine)
+    if timings is not None:
+        timings['pialCutTransport'] = (time.perf_counter() - started) * 1e3
     if transport is None or not len(transport.owner_ids):
         return vertices, voxels, None
-    patch = _transport_voxels(engine.scene, boundary.table(engine), transport, tuple(engine.state['removed']))
+    patch = _transport_voxels(engine.scene, boundary.table(engine), transport, tuple(engine.state['removed']), timings)
     return vertices, voxels, patch
 
 
@@ -576,7 +586,7 @@ def episode_positions(engine, surface):
     return changed[keep], target[keep]
 
 
-def _transport_binding(scene, table, owners, removed_ids):
+def _transport_binding(scene, table, owners, removed_ids, timings=None):
     """Select exact retained owners in rest space, independent of corner motion."""
     reuse = not reference_paths.use_reference('episode-pial-binding')
     held = getattr(table, 'pial_transport_binding', None) if reuse else None
@@ -591,7 +601,10 @@ def _transport_binding(scene, table, owners, removed_ids):
     if len(rows):
         removed = set(removed_ids)
         sources = owners.tolist()
+        started = time.perf_counter() if timings is not None else None
         _, masks, _ = table.info(sources)
+        if timings is not None:
+            timings['pialStaticTable'] = (time.perf_counter() - started) * 1e3
         retained = {cell for cell, alive in zip(sources, masks.any(axis=1).tolist(), strict=True)
                     if alive and cell not in removed}
         steps = np.array([[i, j, k] for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1)])

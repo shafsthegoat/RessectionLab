@@ -3055,6 +3055,15 @@ extra derived JSON averaged 871 bytes per late tick and 854 per wet tick in both
 tick took 8 ms in pial projection. Preparation before pacing took about 4.0 s, from 2.2 s with the cold reference.
 No owned wall cursor invalidations occurred in either headless workload. Late carve still exceeds 25 ms p95.
 
+The 45 s hidden overlay run passed all 13 coverage checks. It reached 34.85 ticks/s with 258 ticks behind at the
+end. The instrumented reference reached 34.25 ticks/s with 285 ticks behind. Publication p95 was 58.18 → 4.03 ms.
+The renderer counted 19 of 1,712 and 26 of 1,724 stale-geometry frames, respectively. A 1,038 ms publication outlier
+on an active right-hand apply remained in the overlay run. A follow-up with pial stage timing recorded a 614 ms
+left-hand move publication, including 534 ms in static pial rows for the changed Hex8 owner set. The prepared first
+pial projection took 3.7 ms in that repeat. Preparation covers the admitted patch, and later owner sets can still
+reach cold rows. The repeat reached 35.29 ticks/s with 253 ticks behind, and missed the fenced deactivation matches
+for both cycles despite accepted deactivation events. These runs did not reach the 40 Hz sustained gate.
+
 #### Live tick stage profile and the live transaction (December 10)
 
 `scripts/live_tick_profile.py PACKAGE --out R.json [--config C.json] [--quanta N] [--seed S] [--compare OTHER.json]`
