@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import {transformPoint,type Point3} from './coordinates.ts';
+import {inverseAffine,transformPoint,type Point3} from './coordinates.ts';
 import {sourceCenter} from './exposureAnatomy.ts';
 import type {SurgicalView} from '../surgical-types';
 import type {MicroscopeSettings,ViewerCameraState,ViewerWorkspaceSettings} from './workspaceSettings';
@@ -21,8 +21,8 @@ export function microscopeFov(s:Pick<MicroscopeSettings,'workingDistanceMm'|'fie
 }
 
 
-/** Frame the declared aperture from outside the retained skin. This uses
- * its source cells so parked flaps and an exchanged tool never move the lens. */
+/** Frame the aperture from outside the retained skin. The prepared view
+ * focuses the working column and clears the inserted shaft on one side. */
 export function exposureMicroscope(view:SurgicalView):MicroscopeSettings|undefined{
   const exposure=view.operativeExposureV1;
   const bodies=exposure?.bodies;
@@ -30,14 +30,52 @@ export function exposureMicroscope(view:SurgicalView):MicroscopeSettings|undefin
   if(prepared){
     const opening=prepared.duralOpening;
     const outward=new THREE.Vector3(...(exposure.exteriorNormalRas??prepared.plannedOpening.outwardRasUnit)).normalize();
-    const target=new THREE.Vector3(...opening.centerRasMm);
-    const front=target.clone().sub(new THREE.Vector3(...exposure.bodies.dura.hingeOriginMm)).projectOnPlane(outward);
+    const centre=new THREE.Vector3(...opening.centerRasMm);
     const reference=Math.abs(outward.z)>.95?new THREE.Vector3(0,1,0):new THREE.Vector3(0,0,1);
     const right=new THREE.Vector3().crossVectors(reference,outward).normalize();
-    // Look nearly down the shaft path, from the open side of the reflected flap.
-    const tilt=new THREE.Vector3().crossVectors(outward,front).normalize();
+    const front=centre.clone().sub(new THREE.Vector3(...exposure.bodies.dura.hingeOriginMm)).projectOnPlane(outward);
+    const openSide=front.lengthSq()>1e-6?front.normalize():right.clone();
+    const inverse=opening.columnRuns?.length&&view.scene?.affine?inverseAffine(view.scene.affine):null;
+    const inOpening=(point:THREE.Vector3)=>{
+      if(inverse){
+        const [i,j]=transformPoint(inverse,point.toArray()).map(Math.round);
+        const [nx,ny]=view.scene.shape, column=i*ny+j;
+        return i>=0&&i<nx&&j>=0&&j<ny&&opening.columnRuns.some(([start,count])=>column>=start&&column<start+count);
+      }
+      return point.clone().sub(centre).projectOnPlane(outward).lengthSq()<opening.radiusMm**2;
+    };
+    const patch=view.physics?.brain?.declaration?.centerRasMm;
+    const work=patch?new THREE.Vector3(...patch):centre;
+    const target=inOpening(work)?work:centre;
+    const depth=Math.max(0,centre.clone().sub(target).dot(outward));
+    const inserted=Object.values(view.slots??{}).filter(slot=>slot.inserted);
+    const tool=inserted.find(slot=>slot.active)??inserted[0];
+    const openAngle=front.lengthSq()>1e-6&&inOpening(target.clone().addScaledVector(
+      openSide,depth*Math.tan(THREE.MathUtils.degToRad(8))))?8:0;
+    let side=openSide,angleDeg=openAngle;
+    if(tool){
+      const shaft=new THREE.Vector3(0,0,-1).applyQuaternion(new THREE.Quaternion(...tool.quaternion).normalize());
+      const clearance=THREE.MathUtils.degToRad(28);
+      let best=-Infinity;
+      // Compare directions in the open half of the aperture. The optical
+      // ray must still enter its footprint at the depth of the dura.
+      for(const angle of [0,8,16,22,28,32]){
+        const slope=Math.tan(THREE.MathUtils.degToRad(angle));
+        for(const turn of [0,-35,35,-70,70,-90,90]){
+          const offset=openSide.clone().applyAxisAngle(outward,THREE.MathUtils.degToRad(turn));
+          if(!inOpening(target.clone().addScaledVector(offset,depth*slope)))continue;
+          const eye=outward.clone().addScaledVector(offset,slope).normalize();
+          const screenRight=new THREE.Vector3().crossVectors(reference,eye);
+          if(screenRight.lengthSq()<1e-8)continue;
+          const lateral=Math.min(Math.abs(shaft.dot(screenRight.normalize())),Math.sin(clearance));
+          const score=2*Math.min(eye.angleTo(shaft),clearance)+lateral+.08*offset.dot(openSide)-.002*angle;
+          if(score>best){best=score;side=offset;angleDeg=angle;}
+        }
+      }
+    }
+    const tilt=new THREE.Vector3().crossVectors(outward,side).normalize();
     const azimuth=Math.atan2(outward.dot(new THREE.Vector3().crossVectors(right,tilt)),right.dot(tilt));
-    return {target:target.toArray(),outward:outward.toArray(),angleDeg:front.lengthSq()>1e-6?8:0,
+    return {target:target.toArray(),outward:outward.toArray(),angleDeg,
       azimuthDeg:THREE.MathUtils.radToDeg(azimuth),workingDistanceMm:160,
       fieldMm:Math.min(120,Math.max(22,2.7*opening.radiusMm)),focusOffsetMm:0,light:2.1};
   }
@@ -55,7 +93,7 @@ export function exposureMicroscope(view:SurgicalView):MicroscopeSettings|undefin
 /** External view of an operative scene from outside its declared opening.
  * The camera looks down the scene's outward normal, tilted toward the patient's
  * superior side, and fits the working grid (34 degree external field). */
-export function exposureOverviewCamera(view:SurgicalView,fovDeg=34):ViewerCameraState|undefined{
+export function exposureOverviewCamera(view:SurgicalView,fovDeg=34,aspect=1):ViewerCameraState|undefined{
   const normal=view.operativeExposureV1?.exteriorNormalRas;
   if(!normal)return;
   const outward=new THREE.Vector3(...normal).normalize();
@@ -88,8 +126,17 @@ export function exposureOverviewCamera(view:SurgicalView,fovDeg=34):ViewerCamera
       direction=best.normalize();
     }
   }
-  const distance=.86*radius/Math.sin(THREE.MathUtils.degToRad(fovDeg/2));
   const up=reference.clone().addScaledVector(direction,-reference.dot(direction)).normalize();
+  const halfFov=THREE.MathUtils.degToRad(fovDeg/2);
+  let distance=.86*radius/Math.sin(halfFov);
+  if(view.operativeExposureV1?.preparedExposure){
+    const screenRight=new THREE.Vector3().crossVectors(up,direction).normalize();
+    const vertical=Math.tan(halfFov),horizontal=vertical*Math.max(.2,aspect);
+    distance=1.06*Math.max(40,...corners.map(p=>{
+      const delta=p.clone().sub(centre);
+      return delta.dot(direction)+Math.max(Math.abs(delta.dot(screenRight))/horizontal,Math.abs(delta.dot(up))/vertical);
+    }));
+  }
   return {target:centre.toArray() as Point3,position:centre.clone().addScaledVector(direction,distance).toArray() as Point3,up:up.toArray() as Point3};
 }
 

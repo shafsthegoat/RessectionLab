@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {defaultSurgeonView,exposureMicroscope,microscopeCamera,microscopeFov} from './microscope.ts';
+import {defaultSurgeonView,exposureMicroscope,exposureOverviewCamera,microscopeCamera,microscopeFov} from './microscope.ts';
 import {validCameraState,validMicroscopeSettings,layerAppearance} from './workspaceSettings.ts';
 import {surgicalToolMesh,updateSurgicalToolAnimation} from './surgicalGeometry.ts';
 import * as THREE from 'three';
@@ -37,6 +37,41 @@ test('prepared exposure frames the dural aperture along its normal from the open
   assert(direction.dot(outward)>Math.cos(Math.PI/18));
   assert(direction.dot(front)>0);
   assert(optics.fieldMm>=28);
+});
+test('prepared working column stays in the aperture with the inserted shaft at a side',()=>{
+  const centre=[15,15,20],target=[16,15,14],outward=[0,0,1];
+  const columns=Array.from({length:17},(_,i)=>[(i+7)*31+7,17]);
+  const view={
+    scene:{shape:[31,31,41],affine:[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]},
+    operativeExposureV1:{exteriorNormalRas:outward,
+      preparedExposure:{duralOpening:{centerRasMm:centre,radiusMm:8,columnRuns:columns}},
+      bodies:{dura:{hingeOriginMm:[15,7,20]}}},
+    physics:{brain:{declaration:{centerRasMm:target}}},
+    slots:{left:{inserted:true,active:false,quaternion:[0,0,0,1]},
+      right:{inserted:true,active:true,quaternion:[1,0,0,0]}}};
+  const camera=microscopeCamera(exposureMicroscope(view));
+  const eye=new THREE.Vector3(...camera.position).sub(new THREE.Vector3(...target)).normalize();
+  const screenRight=new THREE.Vector3().crossVectors(new THREE.Vector3(...camera.up),eye);
+  assert.deepEqual(camera.target,target);
+  assert(eye.angleTo(new THREE.Vector3(...outward))>=THREE.MathUtils.degToRad(22));
+  assert(Math.abs(screenRight.z)>.3);
+  const entry=new THREE.Vector3(...target).addScaledVector(eye,(centre[2]-target[2])/eye.z);
+  const column=Math.round(entry.x)*31+Math.round(entry.y);
+  assert(columns.some(([start,count])=>column>=start&&column<start+count));
+});
+test('prepared scalp overview fits the grid in compact and wide panes',()=>{
+  const view={scene:{shape:[151,131,187],affine:[[1,0,0,-75],[0,1,0,-65],[0,0,1,-100],[0,0,0,1]]},
+    operativeExposureV1:{exteriorNormalRas:[.6,0,.8],preparedExposure:{}}};
+  for(const aspect of [.65,1.35]){
+    const frame=exposureOverviewCamera(view,34,aspect);
+    const camera=new THREE.PerspectiveCamera(34,aspect,1,2000);
+    camera.position.set(...frame.position);camera.up.set(...frame.up);
+    camera.lookAt(new THREE.Vector3(...frame.target));camera.updateMatrixWorld(true);
+    for(const x of [-75,75])for(const y of [-65,65])for(const z of [-100,86]){
+      const p=new THREE.Vector3(x,y,z).project(camera);
+      assert(Math.abs(p.x)<1&&Math.abs(p.y)<1&&Math.abs(p.z)<1);
+    }
+  }
 });
 test('revised tool working meshes use accepted capsules; jaws never invent a close/release cycle',()=>{
   const slot={instrument:'bipolar_forceps',position:[1,2,3],quaternion:[0,0,0,1],active:true,parameters:{jawOpeningMm:4},contactGeometry:[{a:[-2,0,-2],b:[-2,0,0],radiusMm:.35,part:'working'},{a:[2,0,-2],b:[2,0,0],radiusMm:.35,part:'working'}]};

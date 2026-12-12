@@ -47,8 +47,9 @@ export function SurgeonViewControls({c,settings,onSettings,onFitAnatomy}:{onFitA
   }
   function scalpOverview(){
     if(!c.view?.operativeExposureV1)return;
-    // Look at the operative site from outside along the declared exterior normal.
-    const camera=exposureOverviewCamera(c.view)??null;
+    const pane=document.querySelector('.rl-viewer-anatomy-image')?.getBoundingClientRect();
+    const aspect=pane?.width&&pane.height?pane.width/pane.height:1;
+    const camera=exposureOverviewCamera(c.view,34,aspect)??null;
     onSettings({...settings,operativeView:'external',camera,showPlane:false,clipping:undefined,clipBox:undefined,obliqueClip:undefined,
       layerOpacity:Object.fromEntries(c.view.scene.regions.map(region=>[region.name,1])),
       layerColor:Object.fromEntries(c.view.scene.regions.map(region=>[region.name,region.color]))});

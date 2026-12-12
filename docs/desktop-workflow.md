@@ -322,7 +322,9 @@ revision at the sandbox clock rate with both tools parked, before staging the in
 The approach planners continue to apply their evidence requirements.
 
 In Rehearse, **Surgeon / Microscope** and **Frame operative opening** use the prepared dural footprint and
-the exterior normal for focus and angle. The default angle looks down the corridor from the open side of the flap.
+the exterior normal for focus and angle. The microscope focuses the declared working column and looks through
+the footprint from the open side of the flap. With a tool inserted, it angles the view so the shaft enters from
+the side. **External scalp overview** fits the full working grid to the 3D pane.
 The hidden `verify-live-practice.cjs --episode` verifier can start at an uncut stand-off. It approaches the
 declared work site before the first cutting gesture. Use `--stills` for the three settled views and
 `--save-reopen` to check workspace save, reopen and one further live withdrawal gesture. A warm-cache miss
