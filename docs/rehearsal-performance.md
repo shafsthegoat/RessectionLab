@@ -2924,6 +2924,31 @@ The p95 classes count the main contributors in the upper 5% of all ticks.
 | CTRL_1686 | 399 (14.8%) | World tick 5.26, rest-ledger digest 4.81, keyed occupancy 4.55, state copy 3.83, state identity 3.59, contact `touched` 3.50, pial nearest points 2.49 | Idle 52, carving 21, right apply 20, left move 20 | Right deactivation 643 ms, including 502 ms in keyed occupancy | 2.90/3.34/3.34 |
 | PTNT_9458 | 576 (67.4%) | Exterior pia 17.59, pial nearest points 8.60, fluid flood 7.40, contact `touched` 7.28, keyed occupancy 6.27, Hex8 build 5.57, Hex8 factor 4.29 | Right move 25, idle 5, carving 4 | Right move 1,807 ms, including 1,548 ms in cold pial nearest points | 3.82/3.63/3.44 |
 
+The paired hidden app run at `3484aa3e` used the same viewport and start as
+each baseline. Backlog is reported as maximum / terminal owed ticks. Tick
+quantiles include mailbox handling and synchronous commit and publication.
+Response quantiles use the first physical effect on a completed frame for
+each matched input.
+
+| Workload | Ticks/s | Backlog max/end | Tick p50/p95/max, ms | Response p50/p95, ms | Matched/inputs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CTRL_1277, 1440 × 900 | 37.18 → 39.06 | 244/189 → 223/59 | 18.87/68.47/440.31 → 15.15/64.04/223.38 | 106.4/196.3 → 100.4/202.5 | 93/181 → 93/181 |
+| PTNT_9458 corridor 2, 1050 × 720 | 12.26 → 17.10 | 1,994/1,926 → 1,663/1,467 | 77.16/213.24/2,000.48 → 36.44/176.70/477.75 | 326.2/585.1 → 299.1/1,052.2 | 33/124 → 33/124 |
+
+Load average (1/5/15 min, start → finish) for CTRL_1277 was
+2.56/2.92/3.15 → 3.19/3.09/3.19 before and
+3.44/3.17/3.27 → 3.18/3.16/3.26 after. For corridor 2 it was
+4.94/3.59/3.37 → 4.63/3.80/3.46 before and
+3.43/3.21/3.27 → 4.07/3.50/3.38 after. Both after runs failed the 40 ticks/s
+and 100 ms p95 gates. CTRL_1277 missed the final deactivation fence. The
+patient left withdrawal became visible, while the return and two left-hand
+traverse checks were still missing. The patient after run's p95 carve
+response spent 111.5 ms in the consuming tick, 577.2 ms from effect to FIELD
+publication, and 288.6 ms from FIELD readiness to frame start. The slowest
+matched response was a withdrawal with 12.90 seconds from consumption to
+the recorded effect. The faster engine ticks therefore did not lower the
+app's response p95 on this paired run.
+
 The stock sidecar and the profiler hold a scene metadata proof across trusted ticks. They revalidate at least every
 40 ticks, before committing, on both sides of exchanges, and across saves and foreign hooks. Source binding and
 array checks still run at each engine check. A source change aborts the episode with the last installed commit
