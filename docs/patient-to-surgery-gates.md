@@ -20,12 +20,12 @@ by what it adds to that experience (owner's direction of December 12). The gates
 
 | Step of the workflow | Through the ordinary app today | Evidence | Largest limitation |
 | --- | --- | --- | --- |
-| Import scans, registration and QC, reconstruction | Yes for the existing Cases, Scans and Anatomy workflow (not re-measured on this branch) | [workbench guide](patient-anatomy-workbench.md) | The new patient's prepared study was reused; import time on an unfamiliar patient is not measured |
-| Approach exploration | Yes (`1e4c34ed`). Plan shows two rehearsal corridors on the patient's 3D anatomy, each with entry, working axis, depth to the lesion estimate, straight reach through the assumed window, nearest vessel estimate, bone and dural window sizes, and what is UNKNOWN (tracts, function, vessel completeness), every number labelled as a model estimate or an assumed preparation | drive `b7/ptnt-9458-final-*/plan.png`, opened by the lead | Seen on one patient; the reach figure (58.3 %) and the research runner's (29 %) use different definitions that are not yet explained; no comparison of what happens when each corridor is rehearsed |
-| Physical patient preparation and operative exposure | Yes (`76cd3257`). "Prepare for rehearsal" derives everything from the opened study (no spec, no paths) and runs the six stages with caching; a defaced or brain-only scan is refused in plain words. First preparation of PTNT_9458 took 508 s from opening the study to a saved start (surfaces 200 s, opening validation 164 s); a cached one 6 s | local `b7/bridge-preparation.json`; drive `b7/ptnt-9458-final-*/prepared.png`, `b7/btc-pat22-*/refusal.png` | Proven on the patient it was developed on; an unfamiliar patient is being run (B8); no scalp-less mode |
+| Import scans, registration and QC, reconstruction | Yes for the existing Cases, Scans and Anatomy workflow, but NOT measured on this branch: raw-scan intake of an unfamiliar patient has not been run here | Recorded stage times of PTNT_6225's earlier reconstruction (not re-measured): 635 s over registration, brain extraction, full-head reconstruction, tissue, vessel and lesion estimates; its brain-region stage failed within the memory budget | Selecting files, resolving sequence roles, confirming patient and timepoint, reviewing alignment and choosing the lesion-model indication are manual and untimed |
+| Approach exploration | Yes. Plan shows two rehearsal corridors on the 3D anatomy with entry, axis, depth, straight reach (axis projection), nearest vessel estimate and window sizes, each labelled by provenance, plus what is UNKNOWN. After preparation it shows the proposed and the prepared corridor side by side (`3f68801d`). A study without angiography shows vessels as UNKNOWN and no vessel distance | drive `b7/ptnt-9458-final-*/plan.png`, `b8/guarded-compact-untimed/prepared.png`, opened by the lead | Three patients seen. When preparation shrinks or moves a corridor the user is shown the numbers but not what they mean for working in it; no comparison of what happens when each corridor is rehearsed |
+| Physical patient preparation and operative exposure | Yes. "Prepare for rehearsal" derives everything from the opened study, takes head layers by anatomical role from whichever stage has them, names each stage with elapsed time, can be cancelled and resumed, continues past a failed optional stage, and prepares without angiography. Unfamiliar PTNT_6225 and PTNT_8532 reached a prepared field | drive `b8/` (untimed for the later runs: the machine was swapping) | On the unfamiliar patients only the smallest window passed validation (36 mm bone, 22 mm dura): valid for the engine, nearly useless to work in. A defaced or brain-only scan is refused (no scalp-less mode) |
 | Interactive surgery on the new patient | Partly. Rehearse now opens a prepared patient straight to the field ("Prepared field", the two hands, the assumed-exposure label; no hashes, revision choices or error text on the main path; `2e0ed4ab`). From opening the study to the first cut with a cached preparation: 39 s at both sizes. The operator can steer both hands, cut, withdraw and return on corridor 1 at about 37–38 ticks/s | drive `b7/ptnt-9458-final-*/rehearse.png`, `first-cut.png`; `b5/`, `b6/`, `v1/` recordings | The field does not look like surgery yet (independent audit: cortex degrades, no tissue response at contact, no believable cavity, tools vanish, no liquid); corridor 2 runs at 14–16 ticks/s; opening the field takes 12.6 s |
 | Interactive surgery on a second anatomy | Partly. CTRL_1277 and CTRL_1686 run 60 s scripted sessions near real time | drive `desk-4942a88a/`, `a5/`, `a6/` | Response to input is about 100 ms at the median and 160–210 ms at p95; visible tissue change lags the tool |
-| Save and resume | Partly. Saved workspaces reopen with cavity, tools and configuration; one more gesture continues | `b4/` reopen receipts | Resume takes 13–14 s from a saved checkpoint (6–7 s when verified); not yet run on the rebuilt starts |
+| Save and resume | Partly. State, cut, tools and labels are restored on all three patients and another gesture continues | drive `b6/`, `b8/reopen-untimed-*/` | The REOPENED field of PTNT_6225 is drawn from 1 mm engine cells as jagged shards with an asset-not-found message naming an environment variable, and the panel returns to internal terms (lead's reading of `b8/reopen-untimed-1050x720/reopened-field.png`). Opening a saved field takes 12–17 s |
 | Rehearsal review and comparison of approaches | No. A frozen research protocol and a pilot exist outside the app | `manifests/experiments/approach-comparison-uncertainty-v2.json` | Nothing is shown to the user; multi-seed runs are paused until interactive surgery is stable |
 
 **Next blockers, in order of value to the user.** (1) A believable operative field: a cortex that stays intact
@@ -101,21 +101,19 @@ scripts 8.9, docs 6.6), pack 340 MiB. Internal disk 19 GiB free of 460; drive 83
 Updated at each milestone and before long jobs. Goal text: the `/goal` of December 12 and its supplement in the
 lead thread.
 
-**Current handoff (December 12, 21:00).** Branch `shaf/its-not-rocket-surgery`, pushed through `977d1251`.
-Lead Fable 5.2 High; succession Astra 6.3 High, Sol 6.2 High, Hydrogen High (the owner switches the composer).
-Disk 21 GiB free (floor 10). **Next accepted milestone (owner, December 12):** coherent anatomy throughout
-contact, cutting, withdrawal, idle and revisit, with visible instruments and a readable cavity, on the patient
-and on CTRL_1277 at both sizes; the lead and an independent reviewer inspect full-resolution motion before it is
-accepted. Running: V2 (Sol 6.2 High), extended to that milestone: cortical coherence, instruments drawn on every
-frame with staleness shown on the tissue and steering feedback off the tip, a cavity drawn from the removal
-field, and recordings that cover the five moments (evidence capped at 800 MiB under drive `v2/`). B8 (Sol 6.2
-Medium): the in-app path on the unfamiliar PTNT_6225; Plan re-measured from the prepared exposure, showing
-proposed and prepared values when preparation changed the opening; the supported inputs documented, layers taken
-by role from whichever stage provides them, and a study without vascular imaging prepared with vessels UNKNOWN;
-raw-scan intake measured and reported separately from reopening a reconstructed study. Measurement rule: one
-heavy job under the lock; swap and load recorded with each timed receipt; no timed measurement above about 2 GiB
-of swap. Paused by the owner: the comparison's sweeps. Waiting: liquid in the app; a small in-app comparison of
-the two prepared corridors.
+**Current handoff (December 12, 22:45).** Branch `shaf/its-not-rocket-surgery`, pushed through `b9ae20e2`
+plus this page. Lead Fable 5.2 High; succession Astra 6.3 High, Sol 6.2 High, Hydrogen High (the owner switches
+the composer). Disk 15 GiB free (floor 10). Swap about 7 GiB, held by the owner's browser: timed measurements and
+the milestone recordings wait for a quiet machine (the cut-revisit capture refuses above 2 GiB). **Next accepted
+milestone (owner):** coherent anatomy throughout contact, cutting, withdrawal, idle and revisit, with visible
+instruments and a readable cavity, patient and CTRL_1277, both sizes; accepted only after the lead and an
+independent Astra audit inspect full-resolution motion. Running: V2 continued in its thread (Sol 6.2 High: a
+stable operative camera, the second hand out of the field, steering feedback verified off the tip, the vein
+wound and the cut drawn as continuous geometry, CTRL_1277 visible at 1440 × 900; records when the preflight
+passes, otherwise reports ready to record) and B9 (Sol 6.2 High: reopen restores the operative scene by its
+asset digest; a workable exposure by rule with visible cortical area and working cone reported; operative
+framing for any window). Not yet measured: raw-scan intake of an unfamiliar patient. Paused by the owner: the
+comparison's sweeps. Waiting: liquid in the app; a small in-app comparison of the two prepared corridors.
 
 ### Dated findings and evidence (oldest first)
 
@@ -411,4 +409,32 @@ the two prepared corridors.
   field · Saved state · replay not verified", the hand cards, the assumed-exposure label and "Take instrument"
   over the exposed cortex; the refusal reads "A full-head reconstruction with scalp and skull is needed for this
   opening. A defaced or brain-only scan cannot supply it."
+- **Cortical coherence (V2, `896fa573` … `4bc945ba`; 94 Python and 740 viewer tests; ids equal on 155 patient and
+  674 other positions).** Cause of the cortex degrading: the live pia advanced while brain shift and vacancy
+  stayed at their opening values, so the renderer composed fields of different instants; swapping in the current
+  brain shift alone removed the creases, plates and dark patches and matched a fresh view byte for byte. The
+  stream now publishes the cortical families against one acknowledged sample and the renderer holds the previous
+  complete surface while the new wall builds (stale frames 160 → 75, 253 → 78, 296 → 121 per session;
+  publication 0.7–2.0 → 1.0–1.4 ms per tick). The dark red polygon is real: 128 removed vein-estimate samples
+  forming a separate component from the 720-sample cortical cut. Tools are now kept at their accepted poses
+  while tissue catches up and the steering feedback moved beside the tip (not yet seen in motion). The
+  cut-idle-revisit recordings were NOT taken: the capture preflight refuses above 2 GiB of swap and the owner's
+  browser held about 7 GiB. Lead's full-resolution reading of `v2/pilot-patient-1440x900/episode.mp4` at 2.6,
+  4.5, 20 and 45 s against `v2/before-patient-1440x900` at 45 s: the cortex stays smooth and folded at 20 s
+  (improved); at 20 s the left-hand shaft is drawn very large across the lower third of the field; at 45 s the
+  camera has swung off the dural window to an oblique view with black background, hiding the cut; the gizmo is
+  still on the tip in this pilot. Milestone not reached; continued in the same thread.
+- **Unfamiliar patients in the app (B8, `3f68801d`; 26 Python and 14 desktop tests).** PTNT_6225 reached a first
+  cut, saved and reopened; PTNT_8532, which has no angiography, prepared and opened with vessels UNKNOWN. Two
+  general fixes came out of it (scalp-fold retry at the supported maximum; instrument site searched within the
+  saved dural footprint). Reach on PTNT_9458: 58.3 % is the proposed axis projection; the research receipt's
+  29.1 % is sampled CUSA reach with modelled clearance; both are now labelled. Reconstructed study to first cut
+  on PTNT_6225 with preparation reused: 86.6 s; first preparation 444 s (opening check 164 s, surfaces 239 s).
+  Raw-scan intake was not re-measured. Lead's full-resolution reading of `b8/guarded-compact-untimed/prepared.png`
+  and `saved-field.png`, `b8/no-angiography-8532/rehearse-vessels-unknown.png` and
+  `b8/reopen-untimed-1050x720/reopened-field.png`: Plan and its plain-language notes are right; the saved and
+  the no-angiography fields are filled by the dural sheet and scalp with the cortex a sliver at the edge; the
+  reopened field is voxel shards with an asset-not-found message. Assigned to B9.
+- **Desktop tests (`b9ae20e2`).** Eight renderer tests that slice `App.tsx` source failed after the preparation
+  commits moved code (`WORKSPACE_SAVED_MESSAGE`, an effect after `installCase`); repaired in the tests; 914 pass.
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
