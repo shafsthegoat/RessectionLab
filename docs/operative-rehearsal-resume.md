@@ -12,6 +12,67 @@ Read this with [current status](current-status.md#operative-realism-gap-ledger),
 the [surgeon rehearsal guide](surgeon-rehearsal.md) and
 [rehearsal performance](rehearsal-performance.md#development-workflow-warm-opens-and-long-jobs).
 
+## Real-time engine branch closed (December 12, 2026)
+
+The owner closed `shaf/the-game-engine-branch` on December 12, 2026 and merged it by pull request. The real-time
+gates were not met. This section is the state at the close; the dated sections below and in
+[rehearsal performance](rehearsal-performance.md) keep their measurements.
+
+**What runs.** Revision-3 practice in the desktop is one persistent episode driven by the ordinary controls
+([guide](rehearsal-performance.md#the-episode-stream-completed-and-the-episode-in-the-desktop-controls-december-12),
+[stream contract](episode-stream-contract.md)). Headless on late CTRL_1277, a vessel wall loss bleeds into the
+cavity, pools, is suctioned and is sealed with a balanced ledger and an equal replay
+([guide](surgical-physics-v2.md#finite-unknown-space-fluidboundaryrevision-2-and-wall-loss-revision-2-december-12)).
+The label boundary's drawn rows are the contact rows
+([guide](cusa-contact-model.md#label-boundary-of-pia-clipped-v3-labelboundary-law-label-net-v1)).
+
+**Gates at the close.**
+
+| Gate | Target | Last measurement | Met |
+| --- | --- | --- | --- |
+| Physics rate in the app | 40 ticks/s, 1x real time | about 24 ticks/s (0.6x) on late CTRL_1277, both sizes, loaded machine with recording | No |
+| Frame rate | at least 30 FPS | 51 (1440 x 900) and 61 (1050 x 720) fenced frames/s in the same sessions | Yes in those 70 s sessions |
+| Input to visible physical response | p95 under 100 ms | 274 and 229 ms on matched inputs, 37 and 42 of 166 inputs unmatched; not re-measured after the review fixes | No |
+| Ten-minute sessions, two anatomies, both sizes | one configuration | not run; longest app session 180 s on one head | No |
+| Warm open | under 10 s | 6.99 s on the pinned run 9; 10.5 s and 6.4 s on the December 11 episode saves | Partly |
+| Full replay of the 1,897-action operation | under 15 min | 51 min 38 s of lock-held work | No |
+| 5x on every baseline workload | all ids equal | 1.39x to 9.26x; two of five workloads below 5x | No |
+| Native share of the tick | state owned natively | 4 to 14 % of the late-state tick is native; state is still Python-owned | No |
+
+**The one configuration was not formed.** `desktop/src/integrated-configuration.json` still declares stepping
+revision 2, `pia-clipped-v1`, Frazier contact 1 and fluid law 4. Declared and tested but outside it: stepping
+revision 3, `pia-clipped-v3` with `labelBoundary`, `tubeContactRevision`, `frazierContactRevision 2`,
+persistence, fracture, multi-patch, fluid law 5 with `fluidBoundaryRevision 2`, `vesselWallLossRevision 2`. A
+joint coupon scenario under the candidate set exists only as an archived script; it was not rerun.
+
+**Known defects.**
+
+- The cavity in the app is a faceted pit, and dark square notches and patches remain on the cortex and the
+  pale shelf. The label boundary that removes the plates and blocks was never shown on a real head in the app.
+- Instruments are plain cylinders with no readable bore. No blood, pool or suction has been seen in the app.
+- The acquired-lesion cases (PTNT_4509, PAT05) stop during the kerf; neither has open dura
+  ([table](desktop-workflow.md#opening-by-rule-and-an-exposed-field-on-other-cases-december-12)).
+- Separation of a tissue bridge on the real head was attempted twice and did not divide the neck.
+- Detached fragments do not move, and tissue in a second mechanics patch is rigid to the CUSA. Both have a
+  written specification and failing tests, archived, and no runtime code.
+- A Frazier hold was shown on generated coupons only.
+
+**Specified and not built.** The archive of this round holds the specifications: fragment motion and
+second-patch coupling; scene proof once per run of ticks, the rest snapshot and the vessel block (about 5 ms,
+2 ms and 3.5 ms per tick measured); native fluid and brain shift; steps 2 to 6 of material-store ownership.
+The plan for moving material and mechanical state into the native core, in ten ordered units with their proof
+obligations, is tracked: [native core plan](native-core-plan.md).
+
+**Where the evidence is.** On the owner's drive under `qc/surgical-sandbox-20261210/`: `captures-20261211/`
+and `captures-20261212/` (stills and both session videos, each with an `INDEX.md`), `round-2-20261211/` and
+`round-3-20261212/` (specifications, hand-backs, saved packages, receipts, job logs). The
+[storage ledger](local-storage-ledger.md) has the entries.
+
+**To resume.** Read the native core plan first; start with its unit 1 (frozen complete-tick workloads and the
+inventory of identity-keyed caches). Form the one configuration and rerun the joint scenario before any new
+law. Re-measure the app session on a quiet machine with recording off. Run long work under the supervision
+lease and its watchdog ([development workflow](rehearsal-performance.md#development-workflow-warm-opens-and-long-jobs)).
+
 ## Where the operation stands
 
 The case is EDEN2020 CTRL_1277 (acquired healthy head, generated right frontal

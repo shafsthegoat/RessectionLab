@@ -43,6 +43,11 @@ study keeps eight synthetic targets separate from its healthy anatomy.
 
 ## Real-time engine work (November 30, 2026)
 
+**Closed December 12, 2026.** The branch was closed with its real-time gates unmet. The state at the close,
+the gate table, the known defects and the order to resume are in
+[Real-time engine branch closed](operative-rehearsal-resume.md#real-time-engine-branch-closed-december-12-2026).
+The summary below is the record up to December 11.
+
 Branch `shaf/the-game-engine-branch` works toward real-time simulator
 infrastructure on the paused CTRL_1277 operation: an acquired healthy head with a generated tumour and estimated
 skull, cortex, vessels and tracts. The timed interactive workloads use one Apple M2 Pro and CTRL_1277. The separate access experiment also uses CTRL_1686. It is a research
