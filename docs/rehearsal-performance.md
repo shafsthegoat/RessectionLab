@@ -2989,6 +2989,24 @@ carving gate remains open.
 
 ##### Material and fluid geometry on recorded sessions
 
+Two later corridor 2 trials kept the same fluid-law arithmetic and matched
+all 117 app commit IDs. When a native flood rebuilds and its previous trace
+has a large sparse bounding box, it now warms the inspected cells and
+their neighbouring indices. The original per-cell miss handler remains
+the authority for any cell outside the warm set. `fluid-container-prefill-sparse`
+selects the original bounding-box warmup. In stage mode, exclusive flood
+cost averaged 3.98 → 2.53 ms over the full trace and complete tick p95 went
+from 173.38 to 172.21 ms. The 1-minute start loads were 2.75 and 3.58.
+
+`fluid-container-pia-adjacency` selects a separate occupancy query for each
+clipped candidate. The batch path reads all valid faces at once, then
+preserves the candidate order when building partial entries. With only
+that fluid change enabled over the pial-kernel pass, the exterior pia
+stage averaged 10.58 → 4.45 ms exclusive and complete tick p95 was
+164.24 ms at a 3.07 start load. That trial matched the 117 ordinary replay
+IDs as well. The fluid booking was identical, including zero conservation
+violations over the 853 checked wet ticks.
+
 On CTRL_1277 the native cube cache now maps an integral lattice vertex once
 within a gather when several remapped cubes share it. The reference remains
 selectable with `material-cube-corner-reuse`. Against the Hex8 pass, the

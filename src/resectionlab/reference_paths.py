@@ -49,6 +49,8 @@ components by union-find, rebuilds every flood on a container change and runs th
 resident arrays, flood reuse and native ``priority_flood_container``.
 ``fluid-container-pia-noop`` repeats the pia lookup for negative entries and routes all scalar extensions
 through the batch lookup, including answers already held by the raster table.
+``fluid-container-prefill-sparse`` warms the full previous flood's bounding box before a native rebuild.
+``fluid-container-pia-adjacency`` reads the free face neighbours of each clipped cell in a separate lookup.
 
 Material field (surgical_removal_field, surgical_material_native): ``material-field-store`` keeps the
 original dict and list representation and the dict-backed polytope mirror. ``material-store-kernels``

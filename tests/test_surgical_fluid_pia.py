@@ -132,3 +132,19 @@ def test_pia_extension_reuses_positive_and_negative_raster_answers(coupon, monke
                         reference_paths.REFERENCE_PATHS | {container.EXTEND_REFERENCE})
     reference = container.ContainerLookup(*args)
     assert [reference._extend_on_miss(cell) for cell in (corner, corner - 1) * 2] == expected * 2
+
+
+def test_batch_exterior_faces_keep_input_order_and_stop_at_grid_edges():
+    shape = (2, 3, 4)
+    clipped = [21, 3, 11, 7, 0, 13, 5, 21]
+    free_cells = np.array([2, 4, 16, 20])
+    free = np.column_stack(np.unravel_index(free_cells, shape))
+    positions = np.column_stack(np.unravel_index(clipped, shape))
+    distance = np.abs(positions[:, None] - free).sum(axis=2)
+    expected = [cell for cell, adjacent in zip(clipped, (distance == 1).any(axis=1)) if adjacent]
+
+    def free_raster(cells):
+        assert np.all((cells >= 0) & (cells < np.prod(shape)))
+        return np.isin(cells, free_cells)
+
+    assert container._exterior_adjacent(clipped, shape, free_raster) == expected

@@ -70,6 +70,7 @@ REFERENCE = 'fluid-container'
 # (one occupancy pass over every raster cell) instead of over the cells that can hold them (``source_cells``).
 LOCATIONS_REFERENCE = 'fluid-container-locations'
 EXTEND_REFERENCE = 'fluid-container-pia-noop'
+EXTERIOR_ADJACENCY_REFERENCE = 'fluid-container-pia-adjacency'
 
 
 def _holders(occupancy, sources):
@@ -256,6 +257,19 @@ def _geometry(engine):
     return geometry(engine)
 
 
+def _exterior_adjacent(cells, shape, free_raster):
+    """One occupancy query for the valid faces of these clipped cells."""
+    x, y, z = shape
+    cells = np.asarray(cells, dtype=np.int64)
+    ii, rest = np.divmod(cells, y * z)
+    jj, kk = np.divmod(rest, z)
+    valid = np.stack((ii > 0, ii < x - 1, jj > 0, jj < y - 1, kk > 0, kk < z - 1), axis=1)
+    faces = cells[:, None] + np.array((-y * z, y * z, -z, z, -1, 1), dtype=np.int64)
+    free = np.zeros(valid.shape, dtype=bool)
+    free[valid] = free_raster(faces[valid])
+    return cells[free.any(axis=1)].tolist()
+
+
 def exterior_open(engine, found, occupancy, tag, cells, free_raster, capacity_q, geo):
     """Pia-clipped only: never-edited clipped/exterior pial cells face-adjacent to a free raster cell."""
     from . import surgical_material_boundary as boundary
@@ -277,14 +291,17 @@ def exterior_open(engine, found, occupancy, tag, cells, free_raster, capacity_q,
             status = tab.status(candidates)
             clipped = [c for c, s in zip(candidates, status) if s in (boundary.CLIPPED, boundary.EXTERIOR)]
             if clipped:
-                X, Y, Z = geo.shape
-                adjacent = []
-                for c in clipped:
-                    i, rest = divmod(c, Y * Z); j, k = divmod(rest, Z)
-                    around = [m for m, ok in ((c - Y * Z, i > 0), (c + Y * Z, i < X - 1), (c - Z, j > 0),
-                                              (c + Z, j < Y - 1), (c - 1, k > 0), (c + 1, k < Z - 1)) if ok]
-                    if free_raster(np.asarray(around, dtype=np.int64)).any():
-                        adjacent.append(c)
+                if len(clipped) > 1 and not reference_paths.use_reference(EXTERIOR_ADJACENCY_REFERENCE):
+                    adjacent = _exterior_adjacent(clipped, geo.shape, free_raster)
+                else:
+                    X, Y, Z = geo.shape
+                    adjacent = []
+                    for c in clipped:
+                        i, rest = divmod(c, Y * Z); j, k = divmod(rest, Z)
+                        around = [m for m, ok in ((c - Y * Z, i > 0), (c + Y * Z, i < X - 1), (c - Z, j > 0),
+                                                  (c + Z, j < Y - 1), (c - 1, k > 0), (c + 1, k < Z - 1)) if ok]
+                        if free_raster(np.asarray(around, dtype=np.int64)).any():
+                            adjacent.append(c)
                 if adjacent:
                     _, initial, _ = tab.info(adjacent)
                     dz = _offsets(geo, found.n)
