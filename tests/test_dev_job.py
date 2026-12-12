@@ -56,3 +56,29 @@ def test_an_expired_supervision_lease_refuses_every_job_and_no_lease_changes_not
     assert dev_job.run('unit', 'test', [sys.executable, '-c', 'pass'], directory=tmp_path) == 0
     assert dev_job.lease(tmp_path, clear=True) == (True, 'no supervision lease')
     assert dev_job.main(['lease']) in (0, dev_job.LEASE_EXPIRED)
+
+
+def test_waiting_expensive_jobs_are_served_in_the_order_they_asked(tmp_path):
+    import threading, time
+    held = dev_job.acquire('first', directory=tmp_path)
+    order = []
+
+    def waiter(tag):
+        lock = dev_job.acquire(tag, wait=True, directory=tmp_path, poll_seconds=.01)
+        order.append(tag)
+        time.sleep(.03)
+        lock.close()
+
+    threads = []
+    for tag in ('second', 'third', 'fourth'):
+        thread = threading.Thread(target=waiter, args=(tag,))
+        thread.start()
+        threads.append(thread)
+        while len(list((tmp_path / 'queue').iterdir())) < len(threads): time.sleep(.005)
+    # A job that does not wait is refused while others queue, and a dead process's ticket is dropped.
+    (tmp_path / 'queue' / '00000000000000000001-999999999').write_text('ghost')
+    with pytest.raises(SystemExit, match='first pid'):
+        dev_job.acquire('impatient', directory=tmp_path)
+    held.close()
+    for thread in threads: thread.join(10)
+    assert order == ['second', 'third', 'fourth'] and not list((tmp_path / 'queue').iterdir())

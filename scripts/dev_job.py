@@ -6,7 +6,8 @@
   dev_job.py lease [--extend MINUTES --holder NAME | --clear]
 
 ``replay`` and ``capture`` jobs take one machine-wide lock: a second expensive
-job refuses with the holder's name and pid, or waits with ``--wait``. ``test``
+job refuses with the holder's name and pid, or waits its turn with ``--wait``
+(first come, first served). ``test``
 jobs never take it. Each start and end appends one JSON line to
 ``testcases/outputs/dev-jobs/status.jsonl`` (name, kind, pid, start, end, exit,
 wall s, peak RSS, user/sys CPU, last log lines); read ``status`` instead of
@@ -47,18 +48,54 @@ def _append(row, directory=None):
         fcntl.flock(stream, fcntl.LOCK_UN)
 
 
-def acquire(name, *, wait=False, directory=None):
-    """The machine-wide expensive-job lock, held by the returned open file until it is closed."""
+def _queue(directory):
+    """Live tickets of waiting expensive jobs, oldest first; tickets of dead processes are removed."""
+    tickets = []
+    for ticket in sorted((Path(directory) / 'queue').glob('*-*')):
+        try:
+            pid = int(ticket.name.rsplit('-', 1)[1])
+        except ValueError:
+            continue
+        if _alive(pid):
+            tickets.append(ticket)
+        else:
+            ticket.unlink(missing_ok=True)
+    return tickets
+
+
+def acquire(name, *, wait=False, directory=None, poll_seconds=.5):
+    """The machine-wide expensive-job lock, held by the returned open file until it is closed.
+
+    Waiting jobs are served in the order they asked: each leaves a ticket in ``queue/`` and only the
+    oldest live ticket tries the lock, so a job submitted later cannot overtake one already waiting.
+    """
     directory = Path(directory or STATUS_DIR)
-    directory.mkdir(parents=True, exist_ok=True)
+    (directory / 'queue').mkdir(parents=True, exist_ok=True)
     stream = open(directory / 'expensive.lock', 'a+')
+    ticket = None
+    if wait:
+        ticket = directory / 'queue' / f'{time.time_ns():020d}-{os.getpid()}'
+        ticket.write_text(name)
     try:
-        fcntl.flock(stream, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-    except BlockingIOError:
-        stream.seek(0)
-        holder = stream.read().strip() or 'unknown holder'
-        stream.close()
-        raise SystemExit(f'dev_job: an expensive job is running ({holder}); retry with --wait')
+        while True:
+            queue = _queue(directory)
+            first = not queue or queue[0] == ticket
+            if first:
+                try:
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    pass
+            if not wait:
+                stream.seek(0)
+                holder = stream.read().strip() or 'unknown holder'
+                stream.close()
+                waiting = '' if first else f', {len(queue)} waiting'
+                raise SystemExit(f'dev_job: an expensive job is running ({holder}{waiting}); retry with --wait')
+            time.sleep(poll_seconds)
+    finally:
+        if ticket is not None:
+            ticket.unlink(missing_ok=True)
     stream.seek(0)
     stream.truncate()
     stream.write(f'{name} pid {os.getpid()}')

@@ -68,6 +68,9 @@ scope exists today.
 **One expensive job at a time.** Launch replays and captures through
 `scripts/dev_job.py run --name NAME --kind replay|capture|test -- CMD ...`. A
 second expensive job refuses and names the holder; `--wait` queues it instead.
+Waiting jobs are served in the order they asked (a ticket per waiter in
+`testcases/outputs/dev-jobs/queue/`), so a later job cannot overtake one that
+is already waiting.
 Each start and end is one line in `testcases/outputs/dev-jobs/status.jsonl`
 (wall time, peak RSS, CPU and the last log lines). Read
 `scripts/dev_job.py status` instead of tailing logs.
