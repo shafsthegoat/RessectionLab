@@ -28,7 +28,7 @@ the December 12 numbers of the closed branch are context, not current measuremen
 | Boundary agreement (drawn, contact, fluid) | p99 at most 0.05 mm in a domain declared beforehand | NOT MEASURED | |
 | Acquired-lesion case, unused before | import to exposed field, free surgery, save, reopen, continue | EDEN2020 PTNT_9458 (`f2b242b1`): both prepared starts survive 120 s of idle, approach, cut, withdrawal, 60 s idle and revisit; ids replay equal. App, 60 s, both sizes: corridor 1 13 of 14 checks, 36.1 and 37.7 ticks/s, 39.0 and 44.6 FPS, response p50 100 and 79 ms, p95 202 and 133 ms on 34 and 37 of 180 inputs; corridor 2 12 of 14 checks, 12.0 ticks/s, response p95 1,582 and 566 ms. FAIL on rate (corridor 2), response and coverage | local `b5/`; drive `qc/patient-to-surgery-20261212/b5/` |
 | Second anatomy | same sequence | CTRL_1686 (existing acquired host, simulated opening, saved episode at action 303). After `4942a88a` the 60 s sessions complete at both sizes with one coverage miss (`deactivate-2`): 38.4 and 38.8 ticks/s (0.96x, 0.97x), 22.8 and 25.9 FPS, response p95 174 and 196 ms on 81 of 180 inputs. FAIL on frames, response and coverage; save, reopen and continue not yet run in the app | drive `qc/patient-to-surgery-20261212/desk-4942a88a/` |
-| Two-approach comparison with uncertainty | separately saved starts, matched laws | Protocol drafted, not frozen: `manifests/experiments/approach-comparison-uncertainty-v2.json` (two prepared corridors on PTNT_9458, paired seeds, negative control, tracts and function UNKNOWN). No run | |
+| Two-approach comparison with uncertainty | separately saved starts, matched laws | Protocol frozen before any outcome (`cf416f05`): two prepared corridors on PTNT_9458, one configuration digest, paired seeds 1–8, negative control 9–16. Only the seed-0 pilot has run (excluded from tables). No result | `manifests/experiments/approach-comparison-uncertainty-v2.json`; drive `qc/patient-to-surgery-20261212/comparison/` |
 | Visual review by the lead and an independent reviewer | each milestone, both sizes, three views, motion | Baseline done by both (below). One fixed operative camera only; no overview or oblique view exists in the baseline | drive `qc/surgical-sandbox-20261210/captures-20261212/desk7-episode-session/` |
 | Tracked separately: 5x matched workloads | all ids equal | closed branch: 1.39x to 9.26x | |
 | Tracked separately: full replay | under 15 min | closed branch: 51 min 38 s | |
@@ -253,6 +253,16 @@ lead thread.
   stands between the measurement and 100 ms: the tick under steering (77 ms p95) and the frame time (about
   30 ms, so the fence lands one to two frames later). Unit 6 freezes the app session itself as a headless
   workload and attacks the steering tick and the patient's fluid redistribution.
+- **Approach comparison, pilot (C1, `78e8a7b8` … `da09b219`).** The existing runner takes per-arm start
+  packages, refuses arms whose declarations or configuration digest differ, reports tract outcomes as UNKNOWN
+  when no tract estimate exists, and computes the v2 outcomes (14 tests). Nominal straight-tool reach through
+  the dural window: 13,846 of 47,617 mm³ of the lesion estimate (0.29) on corridor 1 and 4,669 of 47,567 mm³
+  (0.10) on corridor 2. Seed 0: arm A ran 158 actions in 19.5 min to the removal cap but, sweeping wide tilts
+  with the tip running, removed 524 mm³ of scalp and galea and lacerated 2,598 cells (a controller fault, being
+  fixed before the seeds: inactive reorientation, lines admitted by the engine's own checks, an access stop on
+  any exposure-layer removal). Arm B stopped at action 19 on an unexpected `DISPLACEMENT_COLLISION` partial
+  (under read-only diagnosis; the same code stops corridor 2's return to the field in the app). Estimated wall
+  time for seeds 1–8 paired: 3–5 hours; with the negative control 6–11 hours.
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
 - **Running:** see the lead thread for task ids. Heavy jobs go one at a time through `scripts/dev_job.py`.
 - **Next:** workstream A freezes complete-tick workloads on the episode path and removes measured exact costs;
