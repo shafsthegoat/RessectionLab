@@ -23,7 +23,7 @@ by what it adds to that experience (owner's direction of December 12). The gates
 | Import scans, registration and QC, reconstruction | Yes for the existing Cases, Scans and Anatomy workflow (not re-measured on this branch) | [workbench guide](patient-anatomy-workbench.md) | The new patient's prepared study was reused; import time on an unfamiliar patient is not measured |
 | Approach exploration | No. Two corridors are computed by a script and are not shown or chosen in the app | `b2/opening-corridor-*`, drive `b3/` stills | No in-app view of corridors, reach, vessel relationships or UNKNOWN evidence |
 | Physical patient preparation and operative exposure | No. A chain of five scripts and a hand-written spec builds the host study, surfaces, prepared exposure and start package (about 10 minutes of machine time) | handoff entries "New patient" and "Prepared exposure" | Not an application operation; the user would need Python and file paths |
-| Interactive surgery on the new patient | Partly. The prepared start opens in the app; the operator can steer both hands, cut cortex or the lesion estimate, withdraw and return on corridor 1 at about 36–38 ticks/s | drive `qc/patient-to-surgery-20261212/b5/` recordings and stills, read by the lead | Corridor 2 runs at 17 ticks/s and its return stops (fix landed, starts being rebuilt); dark crack lines spread over the cortex; the cut is a small notch, not a readable cavity; no bleeding, pooling or suction has been seen in the app; grips were refused until `a1973792` |
+| Interactive surgery on the new patient | Partly. The prepared start opens in the app; the operator can steer both hands, cut cortex or the lesion estimate, see the cut as a small shaded cavity, withdraw and return on corridor 1 at about 37–38 ticks/s; corridor 2 no longer stops on its return | drive `qc/patient-to-surgery-20261212/b5/` recordings and stills, read by the lead | Corridor 2 runs at 17 ticks/s and its return stops (fix landed, starts being rebuilt); dark crack lines spread over the cortex; the cut is a small notch, not a readable cavity; no bleeding, pooling or suction has been seen in the app; grips were refused until `a1973792` |
 | Interactive surgery on a second anatomy | Partly. CTRL_1277 and CTRL_1686 run 60 s scripted sessions near real time | drive `desk-4942a88a/`, `a5/`, `a6/` | Response to input is about 100 ms at the median and 160–210 ms at p95; visible tissue change lags the tool |
 | Save and resume | Partly. Saved workspaces reopen with cavity, tools and configuration; one more gesture continues | `b4/` reopen receipts | Resume takes 13–14 s from a saved checkpoint (6–7 s when verified); not yet run on the rebuilt starts |
 | Rehearsal review and comparison of approaches | No. A frozen research protocol and a pilot exist outside the app | `manifests/experiments/approach-comparison-uncertainty-v2.json` | Nothing is shown to the user; multi-seed runs are paused until interactive surgery is stable |
@@ -362,4 +362,18 @@ unblocked: finish and verify B7 step 1, then steps 2–4; the lead's and an inde
   a dark red faceted pit at the tip with pale flakes beside it; the cortex around it looks crumpled, with pale
   irregular patches and a flat rectangular plate lower in the field; on CTRL_1686 the handpiece covers the upper
   field, the wound edge of the scalp is drawn in voxel blocks and the view is too wide to read the cortex.
+- **Operative field, first change (V1, `1eec2db2`; 2,071 desktop tests).** The 904 ms cut delay was the renderer:
+  the first install still carried an older revision, the newer band request was posted 352 ms after the FIELD and
+  took 416 ms to build. Removal now starts band work at FIELD application and may supersede a queued view; frames
+  awaiting acknowledged geometry omit the tools and count as stale (0 → 170–220 stale frames per 60 s session,
+  now counted honestly). The wall is shaded from its posed normals. Cut to fenced frame p50: patient 96 → 84 and
+  77 → 62 ms, CTRL_1277 89 → 103 and 93 → 90 ms; response p95 still 197–835 ms; band round trips 66–159 ms p95.
+  The two-frame target is not met. Lead's reading of drive `v1/candidate2-patient-1440x900-recorded/episode.mp4`
+  (three frames per second over 1.5–5.2 s, one per second over 44–49 s) against the `before-` clip: the first
+  mark at the tip appears about 1.5 s after contact as a faint scratch; at 44–49 s the cut is a dark red pit with
+  pale facets at the tip, readable as a small cavity; but the cortical band, smooth and folded at 2 s, is by
+  then covered with angular pale and dark facets, creases and small plates, densest along the dural edge and far
+  from the tip. The cortex degrading through a session is not fixed. V1's layer isolation implicates the
+  registered pia composed from fields of different instants (assigned to V2). Independent audit by Astra 6.3
+  High is running on the same eight clips. V1 wrote 4.0 GiB of evidence to the drive.
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
