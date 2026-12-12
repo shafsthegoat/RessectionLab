@@ -106,8 +106,19 @@ lead thread.
   coverage because it is defaced (`HOST_REHEARSAL_MISSING_ANATOMY`), and the unused UCSF-PDGM cases are
   skull-stripped. BTC-PAT22 stays the supplied-annotation alternative once a prepared exposure exists. The second
   anatomy is an existing acquired host (CTRL_1277 or CTRL_1686).
-- **Prepared exposure:** allowed as a recorded preparation assumption; its interface is under architecture review
-  (bodies of the existing exposure initialised open, or a pre-carved aperture with its own record).
+- **Prepared exposure (lead decision after an Astra 6.3 architecture review, December 12):** the scene keeps the
+  engine's existing `operativeExposureV1` bodies and initialises them in the opened configuration (scalp and dura
+  reflected on their stays, bone flap parked on its supports, both hands parked) from the opening chosen by
+  `plan_opening_by_rule`. One opt-in scene property records it: `surgical_properties.preparedExposureV1`
+  (`schema resectionlab.prepared-exposure.v1`, `mode: supported-bodies`, `provenance: assumed-research`,
+  `openingActions: 0`, the rule and its candidate rank, the planned opening, the dural footprint, the initial
+  angles and kerf, carved volumes, missing layers, unknowns) with `integrated_rehearsal.stage =
+  prepared_exposure_assumed`. It is part of the scene identity; old scenes carry no such field and replay
+  unchanged. Preparation volume is reported apart from simulated removal. The app labels it "Prepared exposure ·
+  assumed before rehearsal · 0 opening actions". Guards, integrated setup, closure and its refusal work as on a
+  simulated opening. An inconsistent prepared state is refused and the next candidate tried. A second mode for
+  heads with no scalp or skull (`conditional-aperture`, bodies empty) is specified and deferred; the first
+  patient has a full head.
 - **Host handoff (`4cd64ea4`):** the converter now forwards a CT skull, a vessel probability map, tract
   streamlines and a non-T1 reference modality. Still dropped: a direct read of `patient-anatomy.json`, more than
   one scalar volume, more than one vessel layer, scalar diffusion maps.
