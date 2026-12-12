@@ -2873,7 +2873,7 @@ and aspiration without irrigation on the integrated fluid law. The receipt marks
 refusals, and requires observed deposit, aspiration and redistribution before counting the wet workload as exercised.
 The episode command exits 2 for an unsupported scenario and 1 for a failed run or comparison.
 
-For the app's own workload, set `RESSECTIONLAB_EPISODE_CONTROL_TRACE=1` on the
+For the app's own workload, set `RESECTIONLAB_EPISODE_CONTROL_TRACE=1` on the
 [hidden verifier](#hidden-verification). The terminal summary retains goal and
 cancel payloads, save boundaries, the last completed tick and each installed
 commit ID. The revision of a command is the number of ticks already completed
@@ -2891,7 +2891,10 @@ controls and commit boundaries. The profiler supplies immediate FIELD
 acknowledgements and omits save file I/O. Add `--tick-ids` for a separate
 per-tick identity pass. The receipt includes the count and share over 25 ms,
 their tick classes and ranked exclusive stage times. It also lists the
-classes at and above p95 and the ten slowest ticks.
+classes at and above p95 and the ten slowest ticks. With
+`RESECTIONLAB_EPISODE_PUBLICATION_PROFILE=1`, the app's per-tick `workMs`
+includes the mailbox, synchronous preparation, loop execution, publication
+and goal replies. It excludes deliberate pacing waits and the terminal flush.
 
 The stock sidecar and the profiler hold a scene metadata proof across trusted ticks. They revalidate at least every
 40 ticks, before committing, on both sides of exchanges, and across saves and foreign hooks. Source binding and

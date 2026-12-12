@@ -1157,10 +1157,15 @@ class RecordedControls:
         return self.by_revision.get(revision, ()), finished
 
 
-def _recorded_tick_group(row):
+def _recorded_tick_group(row, admitted):
     operations = row['operations']
     effects = row['effects'].values()
     kinds = '+'.join(f'{slot}:{operation}' for slot, operation in sorted(operations.items())) or 'idle'
+    for _, command, payload, _ in admitted:
+        if command == 'setGoal' and payload['goal']['kind'] == 'exchange':
+            kinds += f"/{payload['goal']['slot']}:exchange"
+        elif command == 'saveEpisode':
+            kinds += '/save'
     if any(effect.get('removedSubSamples') or effect.get('removedCells') for effect in effects):
         kinds += '/carve'
     if any(effect.get('contactStop') for effect in effects):
@@ -1187,7 +1192,7 @@ class EpisodeSamples:
         self.last_payload = self.monitor.payload
         self.last_outputs = self.monitor.array_output_bytes.copy()
 
-    def tick(self, group, step_ns, settled_idle):
+    def tick(self, group, step_ms, settled_idle, *, includes_input=False):
         stages = self.monitor.by_stage
         steps = {}
         for name, row in stages.items():
@@ -1196,7 +1201,7 @@ class EpisodeSamples:
                 steps[name] = ((row[1] - previous[1]) / 1e6, (row[2] - previous[2]) / 1e6,
                                row[0] - previous[0], row[5] - previous[5],
                                self.monitor.array_output_bytes.get(name, 0) - self.last_outputs.get(name, 0))
-        wall = step_ns / 1e6 + steps.get('episodeInput', (0., 0.))[0]
+        wall = step_ms if includes_input else step_ms + steps.get('episodeInput', (0., 0.))[0]
         row = (wall, steps, self.monitor.native_ns - self.last_native, self.monitor.calls - self.last_calls,
                self.monitor.payload - self.last_payload)
         self.sequence.append((group, row))
@@ -1381,36 +1386,45 @@ def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True
                     observations['redistributionTicksWithoutSources'] += 1
             last_fluid = counters, dict(volumes)
 
+    def observe_id(row):
+        if not tick_ids:
+            return
+        state_id = runner.loop.engine.state_id
+        report['tickStateIds'].append(state_id)
+        if expected and 'tickStateIds' in expected:
+            ids = expected['tickStateIds']
+            if row['revision'] > len(ids) or ids[row['revision'] - 1] != state_id:
+                raise CommitMismatch(f'world tick {row["revision"]} differs: {state_id}')
+        # A separately requested per-tick digest is outside the timing budget.
+        samples.start()
+
+    def record_tick(row, work_ms):
+        admitted = recorded.by_revision.get(row['revision'] - 1, ())
+        samples.tick(_recorded_tick_group(row, admitted), work_ms, False, includes_input=True)
+        observe_tick(runner.loop)
+        observe_id(row)
+
     def emit(event):
         nonlocal phase_feed, sequence
         loop = runner.loop
         kind = event['kind']
         if kind == 'started':
-            if recorded is None:
-                phase_feed = _episode_phases(loop.engine, scenario, report['targets'])
-            original_step = loop.step
             samples.start()
+            if recorded is not None:
+                return
+            phase_feed = _episode_phases(loop.engine, scenario, report['targets'])
+            original_step = loop.step
 
             def step():
                 started = time.perf_counter_ns()
                 row = original_step()
-                elapsed = time.perf_counter_ns() - started
-                group = _recorded_tick_group(row) if recorded is not None else current['group']
+                elapsed_ms = (time.perf_counter_ns() - started) / 1e6
+                group = current['group']
                 shift = loop.engine.state.get('brainShiftV1') or {}
                 settled_idle = bool(shift) and group in ('idle', 'idleLate') and shift.get('level') == shift.get('settlingSteps')
-                samples.tick(group, elapsed, settled_idle)
+                samples.tick(group, elapsed_ms, settled_idle)
                 observe_tick(loop)
-                if tick_ids:
-                    state_id = loop.engine.state_id
-                    report['tickStateIds'].append(state_id)
-                    if expected and 'tickStateIds' in expected:
-                        ids = expected['tickStateIds']
-                        if row['revision'] > len(ids) or ids[row['revision'] - 1] != state_id:
-                            raise CommitMismatch(f'world tick {row["revision"]} differs: {state_id}')
-                    # A separately requested per-tick digest is outside the timing budget.
-                    samples.start()
-                if recorded is not None:
-                    return row
+                observe_id(row)
                 sequence = group
                 requested = current['seconds']
                 if requested is not None:
@@ -1422,8 +1436,7 @@ def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True
                 return row
 
             loop.step = step
-            if recorded is None:
-                enter_phase()
+            enter_phase()
         elif kind == 'commit':
             receipt = loop.engine.history[-1]
             boundary = {'position': event['position'], 'revision': event['revision'], 'stateAfter': event['stateId'],
@@ -1452,7 +1465,8 @@ def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True
     with monitor:
         result = runner.run(session, {'caseHash': identity, 'expectedEpisodeId': identity,
                                       'expectedStateId': report['initialStateId']}, emit, emit_binary,
-                            _exclusive_scene=True, _control_feed=recorded)
+                            _exclusive_scene=True, _control_feed=recorded,
+                            _observe_tick=record_tick if recorded is not None else None)
     loop = runner.loop
     report.update(summary=result, timing=samples.summary(), finalStateId=result['stateId'],
                   status='completed' if result['status'] == 'stopped' and current is None else 'failed')

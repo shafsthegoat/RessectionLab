@@ -591,8 +591,8 @@ def test_the_stop_flushes_what_the_acknowledged_base_lacks_in_a_final_field_fram
     from resectionlab import surgical_live_loop as live
     original = live._field_sources
 
-    def sources(engine, *, pial=True, band=None, moved=True):
-        out = original(engine, pial=pial, band=band, moved=moved)
+    def sources(engine, *, pial=True, band=None, moved=True, timings=None):
+        out = original(engine, pial=pial, band=band, moved=moved, timings=timings)
         if moved:
             tick = int(round(engine.state['elapsedSeconds'] * 40))
             out[stream.MOVED_PAIRS] = (tick, lambda: np.asarray([[tick, 0]], '<i4'))

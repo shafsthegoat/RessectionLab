@@ -2094,7 +2094,8 @@ class EpisodeRunner:
             self._cond.notify_all()
 
     # --- the run: the single writer's thread ---------------------------------------------------------------------
-    def run(self, session, args, emit, emit_binary=None, *, _exclusive_scene=False, _control_feed=None):
+    def run(self, session, args, emit, emit_binary=None, *, _exclusive_scene=False, _control_feed=None,
+            _observe_tick=None):
         """Run the episode until stopEpisode, a stop, the wall budget or a failure; returns the summary.
 
         ``emit(payload)`` sends JSON events (including view replies from the view worker); ``emit_binary(kind, bytes)`` sends
@@ -2117,7 +2118,7 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
         start_actions = len(engine.actions)
         profile_publication = os.environ.get('RESECTIONLAB_EPISODE_PUBLICATION_PROFILE') == '1'
         trace = None
-        if os.environ.get('RESSECTIONLAB_EPISODE_CONTROL_TRACE') == '1':
+        if os.environ.get('RESECTIONLAB_EPISODE_CONTROL_TRACE') == '1':
             trace = {'schema': EPISODE_CONTROL_TRACE, 'initialStateId': args.get('expectedStateId'),
                      'startPosition': start_actions, 'commands': [], 'commits': []}
         preparation_started = self.clock()
@@ -2516,9 +2517,12 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
                 loop.rebase()
             report_goals()
 
+        measure_work = profile_publication or _observe_tick is not None
+        work_since_tick = 0.
         try:
             with loop.scene_scope(exclusive=_exclusive_scene, trusted_callbacks=_exclusive_scene):
                 while True:
+                    work_started = self.clock() if measure_work else None
                     with self._cond:
                         mail, self._mail = self._mail, []
                         stop = self._stop
@@ -2558,15 +2562,28 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
                         with self._cond:
                             remaining = due - self.clock()
                             if remaining > 0 and not self._mail and self._stop is None:
+                                if measure_work:
+                                    work_since_tick += self.clock() - work_started
                                 self._cond.wait(remaining)
+                                if measure_work:
+                                    work_started = self.clock()
                             woke = bool(self._mail) or self._stop is not None
                         if woke or due - self.clock() > 0:
+                            if measure_work:
+                                work_since_tick += self.clock() - work_started
                             continue   # apply the command first; the tick still starts no earlier than it is due
                     if self.before_tick is not None:
                         with loop.foreign_scene_code():
                             self.before_tick(loop)
-                    loop.step()
+                    row = loop.step()
                     report_goals()
+                    if measure_work:
+                        work_ms = (work_since_tick + (self.clock() - work_started)) * 1e3
+                        work_since_tick = 0.
+                        if profile_publication:
+                            publication_rows[-1]['workMs'] = work_ms
+                        if _observe_tick is not None:
+                            _observe_tick(row, work_ms)
         except Exception as error:  # noqa: BLE001 - reported; the last committed state stays installed
             failure = error
         finally:

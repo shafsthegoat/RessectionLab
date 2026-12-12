@@ -148,7 +148,8 @@ def test_recorded_episode_replays_mailbox_boundaries_and_commit_ids(thermal, tmp
     reply = child(session)
     package = tmp_path / 'start.ressectionlab'
     request(session, 'saveCase', caseHash=identity, path=str(package))
-    monkeypatch.setenv('RESSECTIONLAB_EPISODE_CONTROL_TRACE', '1')
+    monkeypatch.setenv('RESECTIONLAB_EPISODE_CONTROL_TRACE', '1')
+    monkeypatch.setenv('RESECTIONLAB_EPISODE_PUBLICATION_PROFILE', '1')
     runner = EpisodeRunner('original', real_time=False)
     pose = {'position': [11., 10., -5.], 'quaternion': [0., 0., 0., 1.]}
 
@@ -175,18 +176,22 @@ def test_recorded_episode_replays_mailbox_boundaries_and_commit_ids(thermal, tmp
     summary = runner.run(session, {'caseHash': identity, 'expectedEpisodeId': reply['branchId'],
                                    'expectedStateId': reply['view']['stateId']}, emit)
     assert summary['status'] == 'stopped'
+    ticks = summary['publicationProfile']['ticks']
+    assert len(ticks) == 9
+    assert all(row['workMs'] >= row['tickMs'] + row['publishMs'] + row['inputMs'] for row in ticks)
+    monkeypatch.delenv('RESECTIONLAB_EPISODE_PUBLICATION_PROFILE')
     trace = summary['controlTrace']
     assert [row['afterRevision'] for row in trace['commands']] == [0, 0, 3, 7, 7]
     assert [row['command'] for row in trace['commands']] == ['setGoal', 'setGoal', 'setGoal', 'saveEpisode', 'cancelGoal']
     assert trace['commands'][3]['payload'] == {}
-    monkeypatch.delenv('RESSECTIONLAB_EPISODE_CONTROL_TRACE')
+    monkeypatch.delenv('RESECTIONLAB_EPISODE_CONTROL_TRACE')
     recorded = live_tick_profile.RecordedControls({'episode': {'ends': [{'summary': summary}]}})
     kwargs = dict(mode='wall', seed=None, recorded=recorded, tick_ids=True)
     profile = live_tick_profile.profile_episode(package, 'recorded', **kwargs)
     assert profile['status'] == 'completed', profile.get('reason')
     assert profile['appCommitIdsChecked'] == profile['replayIdsChecked'] == len(trace['commits'])
     assert len(profile['tickStateIds']) == profile['timing']['all']['ticks'] == 9
-    assert set(profile['timing']) >= {'idle', 'right:place', 'right:move'}
+    assert set(profile['timing']) >= {'idle', 'right:place/left:exchange', 'right:move'}
     assert live_tick_profile.profile_episode(package, 'recorded', **kwargs, expected=profile)['status'] == 'completed'
     trace['commits'][0]['stateAfter'] = 'wrong'
     diff = live_tick_profile.profile_episode(package, 'recorded', **kwargs)
