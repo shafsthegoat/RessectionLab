@@ -101,21 +101,23 @@ scripts 8.9, docs 6.6), pack 340 MiB. Internal disk 19 GiB free of 460; drive 83
 Updated at each milestone and before long jobs. Goal text: the `/goal` of December 12 and its supplement in the
 lead thread.
 
-**Current handoff (December 12, 15:40).** Branch `shaf/its-not-rocket-surgery`, pushed through `0638b7b1`.
+**Current handoff (December 12, 16:45).** Branch `shaf/its-not-rocket-surgery`, pushed through `8799bff4`.
 Lead Fable 5.2 High; succession Astra 6.3 High, Sol 6.2 High, Hydrogen High (the owner switches the composer).
-Hydrogen's Antigravity quota is exhausted until about 16:50; both implementer slots are on Codex. Running: B6b
-(review of `e884d4a4`; rebuild of the two patient starts and the CTRL_1686 start under the amended
-configuration; app sessions with save, warm reopen and continue; the list of manual preparation steps) and V1
-(the cut visible within two frames, the cortical cracks and squares, a readable cavity; recordings to drive
-`qc/patient-to-surgery-20261212/v1/`). Verified since the last handoff: the combined engine build `303c1c7d`
-(6,086 world-tick ids, 511 commit and replay ids, 3,468,919 snapshot bytes and 224 cache files equal on the three
-app-session workloads; drive `a7/`); its single-switch matrix on the legacy sets is incomplete. Not verified:
-`e884d4a4`. Paused: the comparison's seeds 1–16 and sensitivity runs; the protocol needs a dated amendment with
-the rebuilt package ids before any outcome exists. **Disk:** the internal disk sits at its 10 GiB floor because
-swap has grown to 9 of 10 GiB (the owner's applications and the agents share 16 GB of memory); two closed
-folders (2.5 GiB) were archived to the drive with verified restores; each agent checks free space before a heavy
-job and stops below the floor. Next after these report: the in-app preparation operation with the corridors
-offered for exploration; the lead's and an independent visual review of V1's recordings.
+**Blocked on disk:** the internal disk is at 9.4 GiB free, under the 10 GiB floor, because swap has grown to 10
+of 11 GiB (the owner's applications and the agents share 16 GB of memory). The goal's own local outputs are
+1.3 GiB; two closed folders (2.5 GiB) were archived to the drive with verified restores; every other large local
+folder is active test material named in `testcases/README.md`, so it is the owner's to decide. Heavy generation
+(preparation runs, hidden app sessions, engine profiles) is paused until memory or disk is freed or the owner
+changes the floor. Running: V1 (the cut visible within two frames, the cortical cracks and plates, a readable
+cavity), which can iterate in the frozen studio but cannot take app sessions below the floor. Stopped at the
+floor: B7 step 1 ("Prepare for rehearsal" as one bridge operation deriving its inputs from the opened study;
+PTNT_9458 reported eligible, BTC-PAT22 refused in plain language for lacking scalp and skull; 13 focused tests),
+**uncommitted** in the working tree (`anatomy_preparation.py`, `surgical_patient.py`, `anatomy_bridge.py`,
+`desktop_bridge.py`, `host_conversion.py`, five preparation scripts, `tests/test_anatomy_preparation.py`, two
+guides) and unverified: the preparation run on PTNT_9458 that must reproduce the b6 corridor 1 scene id was not
+started. B7 steps 2–4 (corridors in Plan, a prepared patient opening straight to an operable field, the hidden
+app walk-through) are not started. Paused by the owner: the comparison's seeds and sensitivity runs. Next when
+unblocked: finish and verify B7 step 1, then steps 2–4; the lead's and an independent visual review of V1.
 
 ### Dated findings and evidence (oldest first)
 
