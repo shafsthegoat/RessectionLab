@@ -517,9 +517,19 @@ def _engine_copy_hooks_unchanged():
         and all(_engine_copy_dispatch.get(kind) is function for kind, function in _engine_copy_entries))
 
 
+def _seed_material_copy(value, memo):
+    """Supply the owned field's fork to the exact-builtin copier through its usual memo."""
+    cusa = value.get(cusa_v4.PROPERTY) if type(value) is dict else None
+    field = cusa.get(removal_field.PROPERTY) if type(cusa) is dict else None
+    if (type(field) is MaterialField and id(field) not in memo and id(value) not in memo
+            and not reference_paths.use_reference('material-copy-memo') and _engine_copy_hooks_unchanged()):
+        copy.deepcopy(field, memo)
+
+
 def _copy_engine_data(value, memo=None):
     """Detach engine graphs with native or unchanged reference copy semantics."""
     memo = {} if memo is None else memo
+    _seed_material_copy(value, memo)
     copied = native_engine_copy(value, memo, _engine_copy_fallback)
     return _copy_engine_data_reference(value, memo) if copied is _engine_copy_fallback else copied
 
@@ -814,6 +824,7 @@ def _microstep_checkpoint(state, _seed=None):
         exposure = state.get('operativeExposureV1') if type(state) is dict else None
         whole = state if exposure is None else {name: value for name, value in state.items()
                                                  if name != 'operativeExposureV1'}
+        _seed_material_copy(state, memo)
         copied = native_engine_copy(whole, memo, _engine_copy_fallback)
         if copied is not _engine_copy_fallback:
             if exposure is not None:

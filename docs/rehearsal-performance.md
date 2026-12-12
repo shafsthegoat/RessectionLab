@@ -2922,6 +2922,20 @@ forked columns and written rows, and the size of the typed gather outputs. The
 crossing payload reports the first argument size, including arrays shared without
 copying. Native share and crossings come from the instrumented writer thread.
 
+The fused path matched 85 recorded positions on CTRL_1277, all six CTRL_1686
+witness positions and 160 legacy live quantum IDs. At CTRL_1277 position 359,
+the native and dict stores produced the same 800,431 ordered snapshot bytes and
+36 verified-cache parts and descriptors at a fixed fingerprint. Fresh processes
+opened the saved package through its checkpoint using each representation.
+Both matched the warm continuation's next-action ID.
+
+The first fused runs exposed a copy regression in idle and in approach. The
+native graph copier rejected the new field type and sent the surrounding state
+through the Python copy. Fork and rollback now put the typed field's fork in
+the existing copy memo before the native call. An alias check exercises both
+paths and confirms that the owned field and its aliases share one fork.
+Select `material-copy-memo` to reproduce the earlier traversal.
+
 #### Live tick stage profile and the live transaction (December 10)
 
 `scripts/live_tick_profile.py PACKAGE --out R.json [--config C.json] [--quanta N] [--seed S] [--compare OTHER.json]`

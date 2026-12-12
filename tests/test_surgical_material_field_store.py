@@ -256,3 +256,28 @@ def test_engine_uses_numpy_store_when_extension_is_absent(monkeypatch):
     got = [engine.step(action)['stateId'] for action in episode_actions()]
     assert got == want
     assert engine.snapshot() == legacy.snapshot()
+
+
+def test_memo_seed_keeps_fork_and_checkpoint_native_and_preserves_aliases(monkeypatch):
+    from resectionlab import native_backend, reference_paths
+    from resectionlab.surgical_engine import _microstep_checkpoint
+    from resectionlab.surgical_removal_field import state
+    from test_surgical_removal_field import block, declaration
+
+    if native_backend._module is None:
+        pytest.skip('native graph copier unavailable')
+    engine = block(field=declaration())
+    field = state(engine)
+    engine.state['materialAlias'] = field['cells']
+    before = native_backend._counters['engineCopyFallbackCalls']
+    fork = engine.fork().state
+    checkpoint = _microstep_checkpoint(engine.state)
+    assert native_backend._counters['engineCopyFallbackCalls'] == before
+    for graph in (fork, checkpoint):
+        cloned = graph['cusaV4']['removalFieldV1']
+        assert graph['materialAlias'] is cloned['cells'] and cloned.store is not field.store
+    original = reference_paths.use_reference
+    monkeypatch.setattr(reference_paths, 'use_reference', lambda name: name == 'material-copy-memo' or original(name))
+    assert engine.fork().state == fork
+    assert _microstep_checkpoint(engine.state) == checkpoint
+    assert native_backend._counters['engineCopyFallbackCalls'] > before
