@@ -1742,7 +1742,7 @@ class SurgicalEngine:
         return {**{key: value for key, value in outcome.items() if key != 'passiveContact'},
                 'metrics': engine.metrics(), **passive}
 
-    def _prepare_step(self, action, *, check=None, _before_state_id=None, _uncommitted=False):
+    def _prepare_step(self, action, *, check=None, _before_state_id=None, _uncommitted=False, _control_evidence=None):
         """Evaluate one transaction without publishing its detached candidate.
 
         A rejected candidate is discarded. Only public step publishes a valid
@@ -1778,6 +1778,8 @@ class SurgicalEngine:
             from .surgical_material_boundary import begin_wall_transition
             begin_wall_transition(self, candidate)
         candidate.__dict__.pop('_accepted_passive_contact', None)
+        if _control_evidence is not None:
+            candidate._episode_control_evidence = _control_evidence
         vascular_source = (candidate.scene if 'vascularGraphV1' in candidate.state or
                            'vascularGraphV1' in candidate.scene.properties else None)
         try:
@@ -1820,6 +1822,7 @@ class SurgicalEngine:
                 return None, refused, action
             return None, {**refused, 'metrics': self.metrics()}
         finally:
+            candidate.__dict__.pop('_episode_control_evidence', None)
             candidate.__dict__.pop('_transition_check',None)
             candidate.__dict__.pop('_fixed_dissector_extent', None)
             candidate.__dict__.pop('_injury_seen', None)
@@ -2222,7 +2225,7 @@ class SurgicalEngine:
             outcomes.append(outcome)
         return world_clock.combine(outcomes, 'quanta')
 
-    def tick_uncommitted(self, action, *, check=None):
+    def tick_uncommitted(self, action, *, check=None, control_evidence=None):
         """Stepping revision 3's episode loop: one ``quantum`` or one-tick ``advance``, adopted but not recorded.
 
         The tick goes through the same admission, execution and finalization as ``step`` (``_prepare_step`` with
@@ -2231,6 +2234,8 @@ class SurgicalEngine:
         candidate's state is adopted and the outcome returned with no state id and no history entry, together with
         the action as it would be recorded (``'action'``). A refusal returns the rejected outcome and leaves the
         engine unchanged. ``commit_ticks`` later records the ticks run since the last commit as one action.
+
+        An optional ``control_evidence`` mapping receives transient effects by hand after acceptance.
 
         Refused outright where a check needs a committed state per transition, which an uncommitted tick does not
         have (``uncommitted_ticks_refusal``): a complete-sequence procedure policy and closure readiness.
@@ -2243,7 +2248,9 @@ class SurgicalEngine:
             raise ValueError(refusal)
         with native_backend.action_scope(), metadata_scope():
             check = _scene_bounded_check(check)
-            candidate, result, recorded = self._prepare_step(action, check=check, _uncommitted=True)
+            evidence = {} if control_evidence is not None else None
+            candidate, result, recorded = self._prepare_step(action, check=check, _uncommitted=True,
+                                                              _control_evidence=evidence)
         if candidate is None:
             return {**result, 'action': recorded}
         candidate.__dict__.pop('_accepted_passive_contact', None)
@@ -2255,6 +2262,8 @@ class SurgicalEngine:
             accept_wall_transition(self, candidate)
         self.__dict__.update(candidate.__dict__)
         self.__dict__.pop('_committed_identity', None)
+        if control_evidence is not None:
+            control_evidence.update(evidence)
         return {**result, 'action': recorded}
 
     def uncommitted_ticks_refusal(self):
@@ -2321,6 +2330,7 @@ class SurgicalEngine:
         admit = check or (lambda: None)
         revise = ('vesselLumenV1' in self.scene.properties and '_restoring_legacy_guard_partial' not in self.__dict__)
         outcomes, events = [], []
+        evidence = self.__dict__.get('_episode_control_evidence')
         try:
             with world_clock.deferred(self, [control['slot'] for control in controls]):
                 for control in controls:
@@ -2340,6 +2350,9 @@ class SurgicalEngine:
                         self._fixed_dissector_extent = not {'radiusMm', 'depthMm'}.intersection(sub.get('parameters', {}))
                     self.state['elapsedSeconds'] = start
                     hand = self._hand_snapshot(sub['slot'])
+                    fields_before = None
+                    if evidence is not None and sub['operation'] == 'apply' and hand[0]['instrument'] == 'cusa':
+                        fields_before = (self._episode_material_stamp(), dict(self.state['fluid']), dict(self.state['debris']))
                     try:
                         outcome = self._execute(copy.deepcopy(sub), duration, points, check=check)
                     finally:
@@ -2364,14 +2377,20 @@ class SurgicalEngine:
                                                'slot': sub['slot'], 'reason': outcome['reason'],
                                                'position': outcome.get('contactPosition')}]}
                         outcomes.append((control, outcome))
+                        if evidence is not None:
+                            evidence[sub['slot']] = self._episode_hand_effect(sub, hand, outcome, (), fields_before)
                         events.extend(outcome['events'])
                         continue
                     self._quantum_passive_feedback(sub, outcome)
                     outcomes.append((control, outcome))
                     events.extend(outcome['events'])
                     remaining = start + tick - self.state['elapsedSeconds']
+                    dwell_events = ()
                     if remaining > 1e-12 and self.state['slots'][sub['slot']]['inserted']:
-                        events.extend(world_clock.dwell(self, sub['slot'], remaining))
+                        dwell_events = world_clock.dwell(self, sub['slot'], remaining)
+                        events.extend(dwell_events)
+                    if evidence is not None:
+                        evidence[sub['slot']] = self._episode_hand_effect(sub, hand, outcome, dwell_events, fields_before)
             # A control's rollback may have replaced the state: read the clock afresh.
             world = self.state[world_clock.FIELD]
             injured = injury.converting(self)
@@ -2403,6 +2422,77 @@ class SurgicalEngine:
         return {'status': 'partial' if partial else 'accepted', 'reason': partial['reason'] if partial else None,
                 'completedFraction': min(outcome['completedFraction'] for _, outcome in outcomes),
                 'contactPosition': partial.get('contactPosition') if partial else None, 'events': events}
+
+    def _episode_material_stamp(self):
+        field = removal_field.state(self)
+        owned = getattr(field, 'store', None)
+        return (field, self.__dict__.get('_material_epoch', 0), getattr(owned, 'stamp', None))
+
+    def _episode_hand_effect(self, control, snapshot, outcome, dwell_events, fields_before):
+        """Evidence from this hand's accepted substeps and its own dwell, before the shared world tick."""
+        from itertools import chain
+
+        key = control['slot']
+        before, hold_before, _ = snapshot
+        after = self.state['slots'][key]
+        moved = math.dist(before['position'], after['position'])
+        rotated = min(math.dist(before['quaternion'], after['quaternion']),
+                      math.dist(before['quaternion'], [-x for x in after['quaternion']])) > 1e-8
+        changed = any(before[name] != after[name] for name in ('active', 'inserted', 'instrument', 'grip'))
+        changed |= (hold_before is not None) != (key in self.state['holds'])
+        cut_cells = set()
+        sub_samples, raster_cells, aspirated = 0, 0, 0.
+        cuts, reason, fragments_aspirated = [], None, False
+        for event in chain(outcome['events'], dwell_events):
+            if event['kind'] == 'cusa_contact':
+                cut_cells.update(event['removedCells'])
+                field = event.get(removal_field.PROPERTY)
+                if field is not None:
+                    sub_samples += field['carvedSubSamples']
+                    cuts.append((field, event.get('cusaTip')))
+                aspirated += event.get('fluidAspiratedMm3', 0.) + event.get('debrisAspiratedMm3', 0.)
+                fragments_aspirated |= bool(event.get('fragmentsAspiratedMm3'))
+            elif event['kind'] == 'removal':
+                raster_cells += event['cells']
+            elif event['kind'] == 'aspiration':
+                aspirated += event.get('fluid', 0.) + event.get('debris', 0.)
+            elif event['kind'] == 'suction_no_purchase':
+                reason = event['reasonClass']
+            elif event['kind'] == 'no_material_effect':
+                reason = event['reason']
+        partial_reason = outcome.get('reason') if outcome['status'] == 'partial' else None
+        stop = partial_reason if outcome.get('contactPosition') is not None else None
+        operation = control['operation']
+        no_removal = None
+        if operation == 'apply' and cuts and not (sub_samples or cut_cells):
+            if all(not cut['candidateSubSamples'] and not (tip or {}).get('materialInStroke') for cut, tip in cuts):
+                no_removal = 'NO_TISSUE_IN_CUTTING_REGION'
+            elif any(cut['budgetLimited'] for cut, _ in cuts):
+                no_removal = 'CUTTING_CAPACITY_BELOW_SUB_SAMPLE'
+        liquid_changed = material_changed = None
+        if fields_before is not None:
+            stamp, fluid, debris = fields_before
+            liquid_changed = fluid != self.state['fluid'] or debris != self.state['debris']
+            current = self._episode_material_stamp()
+            if sub_samples or cut_cells or raster_cells or fragments_aspirated:
+                material_changed = True
+            elif (no_removal == 'NO_TISSUE_IN_CUTTING_REGION' or
+                  stamp[0] is current[0] and stamp[1:] == current[1:]):
+                material_changed = False
+        if partial_reason and outcome['completedFraction'] == 0:
+            reason = partial_reason
+        elif operation in ('activate', 'deactivate', 'place', 'withdraw', 'release') and not changed and not moved and not rotated:
+            reason = 'TOOL_STATE_ALREADY_SET'
+        elif cuts and liquid_changed is False and material_changed is False and not (
+                sub_samples or cut_cells or raster_cells or moved or rotated or changed or fragments_aspirated):
+            # Irrigant may enter the aperture and leave in the same control. The
+            # physical fields at the two boundaries establish whether it stayed.
+            reason = no_removal or 'NO_RETAINED_MATERIAL_OR_LIQUID_CHANGE'
+        return {'operation': operation, 'status': outcome['status'], 'removedSubSamples': sub_samples,
+                'removedCells': len(cut_cells) + raster_cells, 'movedMm': moved, 'rotated': rotated,
+                'toolStateChanged': changed, 'aspiratedMm3': aspirated, 'liquidChanged': liquid_changed,
+                'materialChanged': material_changed, 'contactStop': stop,
+                'noEffectReason': reason, 'noRemovalReason': no_removal}
 
     def _hand_snapshot(self, key):
         """What a control may change for its hand before its first substep (slot, the hand's hold, the
