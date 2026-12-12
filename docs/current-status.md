@@ -43,6 +43,9 @@ study keeps eight synthetic targets separate from its healthy anatomy.
 
 ## Real-time engine work (November 30, 2026)
 
+**Patient-to-surgery goal (from December 12, 2026).** Its gate table, shared contract and rolling handoff are in
+[Patient to surgery: gates](patient-to-surgery-gates.md).
+
 **Closed December 12, 2026.** The branch was closed with its real-time gates unmet. The state at the close,
 the gate table, the known defects and the order to resume are in
 [Real-time engine branch closed](operative-rehearsal-resume.md#real-time-engine-branch-closed-december-12-2026).

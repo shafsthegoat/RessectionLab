@@ -1,0 +1,89 @@
+# Patient to surgery: gates, shared contract and rolling handoff
+
+One page for the goal set on December 12, 2026 on branch `shaf/its-not-rocket-surgery`: two anatomies, one of them
+an acquired-lesion case not used before, taken through import, QC and reconstruction, a physical world, exposure,
+free surgery in the desktop, save, reopen and continue, and a comparison of two approaches. It is a research
+prototype record, not a medical device claim. The state it starts from is
+[Real-time engine branch closed](operative-rehearsal-resume.md#real-time-engine-branch-closed-december-12-2026).
+Detailed receipts, recordings and packages are on the owner's drive under `qc/patient-to-surgery-20261212/`
+([storage ledger](local-storage-ledger.md)); this page holds pointers only.
+
+Words used here: **implemented** (code and tests exist), **integrated** (reached through the ordinary desktop
+controls under the one configuration), **measured** (a receipt on the target machine at the named commit).
+
+## Gate table
+
+Target machine: Apple M2 Pro (Mac14,9, 10 cores, 16 GB), macOS 26.7.3. All required gates apply together to one
+configuration, both anatomies, at 1440 × 900 and 1050 × 720. Nothing below has been measured on this branch yet;
+the December 12 numbers of the closed branch are context, not current measurements.
+
+| Gate | Target | State on this branch | Evidence |
+| --- | --- | --- | --- |
+| Physical time | at least 1x, 40 Hz world clock, 25 ms per tick | NOT MEASURED (closed branch: about 24 ticks/s) | |
+| Completed frames | at least 30 FPS, GPU-fenced | NOT MEASURED (closed branch: 51 and 61) | |
+| Input to visible physical response | p95 under 100 ms, every input accounted | NOT MEASURED (closed branch: 274 and 229 ms, 37 and 42 of 166 unmatched) | |
+| Warm reopen | under 10 s | NOT MEASURED | |
+| Frozen visual iteration | under 30 s | NOT MEASURED | |
+| Continuous free session | at least 10 min on both anatomies, both sizes | NOT RUN | |
+| Boundary agreement (drawn, contact, fluid) | p99 at most 0.05 mm in a domain declared beforehand | NOT MEASURED | |
+| Acquired-lesion case, unused before | import to exposed field, free surgery, save, reopen, continue | NOT STARTED | |
+| Second anatomy | same sequence | NOT STARTED | |
+| Two-approach comparison with uncertainty | separately saved starts, matched laws | NOT STARTED | |
+| Visual review by the lead and an independent reviewer | each milestone, both sizes, three views, motion | Baseline: lead opened two stills (below); independent audit pending | |
+| Tracked separately: 5x matched workloads | all ids equal | closed branch: 1.39x to 9.26x | |
+| Tracked separately: full replay | under 15 min | closed branch: 51 min 38 s | |
+
+## Shared contract
+
+The lead owns changes to these interfaces. A worker proposes a change before editing a shared file.
+
+1. **Source study.** A native patient study (`patient-anatomy.json` or `.rsworkspace`) with its study revision,
+   patient and visit identity, and one declared transform per source into RAS+ millimetres. LPS converts once.
+2. **Prepared world.** The host study, the source-surface asset and the pial binding, identified by the engine's
+   scene identity plus the digests of the study revision and the asset. Source-resolution volumes and surfaces stay
+   separate from the mechanical discretization.
+3. **Memberships.** Every material and anatomical membership carries its provenance class: source imaging, supplied
+   annotation, model estimate, population prior or simulator-generated. Missing evidence is UNKNOWN.
+4. **Configuration.** `desktop/src/integrated-configuration.json` is the one declared configuration. A run records
+   that file's digest and the effective declarations read back from the saved state. No implicit upgrade.
+5. **Ownership.** One owner per mutable field. Today Python owns all mutable state and `_material_cpp` mirrors the
+   material lattice; each migrated field moves behind one accessor and its mirror is retired.
+6. **Saved physical state.** The existing `.ressectionlab` package and `.rsworkspace`; no new format. A prepared
+   exposure is a recorded preparation assumption with provenance, never a simulated opening.
+7. **Display.** Stream and view-delta revisions as in the [episode stream contract](episode-stream-contract.md);
+   immutable assets are referenced by digest and shared, not copied per run.
+
+File ownership while both workstreams run: workstream A (integrated session, native execution) owns
+`surgical_engine.py`, the world clock, live and episode loops, material, mechanics, fluid and vessel modules,
+`reference_paths.py`, `scripts/live_tick_profile.py` and the desktop episode files. Workstream B (patient
+preparation, persistence) owns `host_conversion.py`, `anatomy_*.py`, `surgical_patient.py`,
+`surgical_host_rehearsal.py`, `surgical_patch_centre.py`, the host preparation scripts and the Cases, Scans and
+Anatomy panels.
+
+## Budgets
+
+Measured at the start (December 12): 10,710 tracked files, 276.6 MiB (artifacts 223.5, src 10.7, tests 10.5,
+scripts 8.9, docs 6.6), pack 340 MiB. Internal disk 19 GiB free of 460; drive 832 GiB free. Local `testcases/`
+19 GiB, `.venv` 1.7 GiB.
+
+| Volume | Budget | Floor |
+| --- | --- | --- |
+| Internal disk, `testcases/outputs/patient-to-surgery-20261212/` | 6 GiB working total, 1 GiB per run | stop heavy generation below 10 GiB free |
+| Drive, `qc/patient-to-surgery-20261212/` | 40 GiB retained evidence | 700 GiB free |
+| Git | code, tests, this page and guide updates; no media | review staged paths and bytes per commit |
+
+## Rolling handoff
+
+Updated at each milestone and before long jobs. Goal text: the `/goal` of December 12 and its supplement in the
+lead thread.
+
+- **Branch and HEAD:** `shaf/its-not-rocket-surgery` at `cb684a45` (equal to `main`), clean at the start.
+- **Lead:** Fable 5.2 High. Succession: Astra 6.3 High, Sol 6.2 High, Hydrogen High; the owner switches the
+  composer. Delegates verified available: `gpt-6.2-sol`, `gpt-6.3-astra` (Codex), `gemini-4-hydrogen` (Antigravity).
+- **Baseline images opened by the lead:** drive `qc/surgical-sandbox-20261210/captures-20261212/desk7-episode-session/`
+  `1440x900-cut.jpg` and `1050x720-committed.jpg`. Seen: folded cortex, bone edge and MRI panels intact; the CUSA is
+  a plain cylinder with no bore; small dark square notches on the cortex; a magenta sliver lying on the surface;
+  the cut is barely readable as a cavity; no blood or liquid. Stills only; motion not yet inspected by the lead.
+- **Running:** see the lead thread for task ids. Heavy jobs go one at a time through `scripts/dev_job.py`.
+- **Next:** workstream A freezes complete-tick workloads on the episode path and removes measured exact costs;
+  workstream B selects the unused acquired-lesion case and runs the existing preparation chain to its first refusal.
