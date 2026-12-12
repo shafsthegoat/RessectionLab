@@ -372,6 +372,26 @@ def test_scene_scope_bounds_proofs_and_keeps_each_commit_id(monkeypatch):
     assert counts[0] <= 7 and counts[1] >= 120, counts
 
 
+def test_trusted_episode_ledger_bytes_end_at_the_foreign_boundary():
+    from resectionlab import surgical_engine
+
+    if not surgical_engine.native_backend.canonical_bytes_available():
+        pytest.skip('canonical bytes extension unavailable')
+    loop = EpisodeLoop(coupon(3))
+    value = {'scene': '', 'state': {'observations': [{'index': i} for i in range(80)]}}
+    with loop.scene_scope(exclusive=True, trusted_callbacks=True):
+        with loop._ledger_digest_scope():
+            before = surgical_engine._chunked_owned_digest(value)
+        assert loop._ledger_bytes
+        with loop.foreign_scene_code():
+            value['state']['observations'][0]['index'] = -1
+        assert loop._ledger_bytes == {}
+        with loop._ledger_digest_scope():
+            after = surgical_engine._chunked_owned_digest(value)
+        assert after != before and after == surgical_engine._owned_digest_reference(value)
+    assert loop._ledger_bytes is None
+
+
 def test_scene_edit_is_fatal_before_the_next_periodic_publication(monkeypatch):
     from resectionlab.surgical_episode_loop import EpisodeSceneChanged, SCENE_PROOF_INTERVAL_TICKS
 

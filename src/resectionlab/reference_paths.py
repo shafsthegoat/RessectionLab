@@ -17,6 +17,7 @@ Episode paths (revision 3): ``episode-scene-proof-per-tick`` keeps the engine's 
 for each tick instead of sharing proofs on a trusted writer. ``rest-snapshot-deepcopy`` copies each named
 rest model with deepcopy instead of using the engine's exact detached graph copier.
 ``episode-publication-cold`` leaves pial projection tables and band preparation until first use.
+``episode-ledger-digest`` encodes append-only entries again during trusted episode rest checks and commits.
 ``episode-pial-binding`` selects the pial transport's rest-space owner rows anew for each projection.
 ``episode-pial-display-rows`` builds the pial band's rows from the complete projection used by contact.
 ``episode-pial-band-overlay`` merges sparse voxel positions before packing the band.

@@ -69,6 +69,7 @@ TICK_BUDGET_S = 0.025
 CHECKPOINT_PERIOD_S = 2.0
 SCENE_PROOF_INTERVAL_TICKS = 40
 SCENE_PROOF_REFERENCE = 'episode-scene-proof-per-tick'
+LEDGER_DIGEST_REFERENCE = 'episode-ledger-digest'
 # Controls whose tick is a checkpoint of its own: a discrete change of what the instrument does.
 CHECKPOINT_OPERATIONS = ('activate', 'deactivate', 'hold', 'release')
 _TARGET_KEYS = ('pose', 'velocityMmPerSecond', 'parameters')
@@ -264,6 +265,7 @@ class EpisodeLoop:
         self._scoped_scene = None
         self._scene_failure = None
         self._trusted_callbacks = False
+        self._ledger_bytes = None
         self._proved_revision = 0
 
     @contextlib.contextmanager
@@ -282,6 +284,8 @@ class EpisodeLoop:
         with surgical_scene.metadata_scope():
             self._scoped_scene = self.engine.scene
             self._trusted_callbacks = trusted_callbacks
+            if trusted_callbacks and not reference_paths.use_reference(LEDGER_DIGEST_REFERENCE):
+                self._ledger_bytes = {}
             try:
                 self._prove_scene()
                 try:
@@ -291,6 +295,7 @@ class EpisodeLoop:
             finally:
                 self._scoped_scene = None
                 self._trusted_callbacks = False
+                self._ledger_bytes = None
 
     def _check_scene_error(self, reason):
         if reason == surgical_scene._SCENE_CHANGED:
@@ -323,6 +328,8 @@ class EpisodeLoop:
             self._check_scene_error(str(error))
             raise
         finally:
+            if self._ledger_bytes is not None:
+                self._ledger_bytes.clear()
             self._prove_scene()
 
     def _notify(self, callback, *args):
@@ -337,6 +344,14 @@ class EpisodeLoop:
             return
         with self.foreign_scene_code():
             callback(*args)
+
+    def _ledger_digest_scope(self):
+        """Reuse bytes of the stock writer's immutable append-only ledger entries."""
+        from .surgical_engine import _ledger_digest_scope
+
+        if self._ledger_bytes is not None:
+            return _ledger_digest_scope(self._ledger_bytes)
+        return contextlib.nullcontext()
 
     # --- commands (the bridge's setGoal / cancelGoal) -------------------------------------------------------------
     def set_goal(self, goal, input_seq=None):
@@ -434,8 +449,9 @@ class EpisodeLoop:
         before_id, before_time, before_removed = self._before
         started = self.clock()
         try:
-            result = self.engine.commit_ticks(action, [outcome for _, outcome in self._run], before_id=before_id,
-                                              before_time=before_time, before_removed=before_removed)
+            with self._ledger_digest_scope():
+                result = self.engine.commit_ticks(action, [outcome for _, outcome in self._run], before_id=before_id,
+                                                  before_time=before_time, before_removed=before_removed)
         except ValueError as error:
             self._check_scene_error(str(error))
             raise
@@ -508,8 +524,9 @@ class EpisodeLoop:
             control_evidence = {} if self.report_control_effects and any(
                 sampled[s] is not None for s in controls) else None
             try:
-                result = (self.engine.tick_uncommitted(action) if control_evidence is None
-                          else self.engine.tick_uncommitted(action, control_evidence=control_evidence))
+                with self._ledger_digest_scope():
+                    result = (self.engine.tick_uncommitted(action) if control_evidence is None
+                              else self.engine.tick_uncommitted(action, control_evidence=control_evidence))
             except ValueError as error:
                 self._check_scene_error(str(error))
                 result = {'status': 'rejected', 'reason': str(error)}

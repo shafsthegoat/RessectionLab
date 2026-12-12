@@ -2965,6 +2965,15 @@ Use the following independent `RESECTIONLAB_REFERENCE_PATHS` names for paired ru
 | `episode-scene-proof-per-tick` | Use the action-local proof on every episode tick. |
 | `rest-snapshot-deepcopy` | Use `deepcopy` for each rest model. |
 | `vessel-contacts-all-capsules` | Build and test the full tool capsule list for each rod. |
+| `episode-ledger-digest` | Re-encode append-only ledger entries for each rest digest and commit. |
+
+The trusted episode writer owns a canonical ledger byte cache between its
+ticks. A foreign callback or the end of the ownership scope discards the
+cached entries. The original per-call digest remains available. On CTRL_1686,
+the trial reduced the exclusive rest digest from 2.51 to 0.76 ms per tick
+and idle tick p95 from 36.44 to 25.47 ms. Complete-tick p95 was 29.23 ms,
+against 37.74 ms on the baseline. Start loads were 2.90 and 2.92 (1 minute).
+That trial matched the app's 199 commit IDs and all 199 replay IDs.
 
 ##### Hex8 model keys during recorded steering
 
