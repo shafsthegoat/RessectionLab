@@ -40,6 +40,7 @@ components by union-find, rebuilds every flood on a container change and runs th
 resident arrays, flood reuse and native ``priority_flood_container``.
 
 Material lattice of pia-clipped-v3 (surgical_material_boundary, surgical_material_native):
+``cusa-unused-tube-gather`` fully builds the starting-pose samples that a moving flat tube discards.
 ``material-polytope-builder`` builds the polytopes in Python from the decoded word lists instead of the native
 builder over the resident typed lattice mirror; ``material-polytope-tick`` gathers them again for every query
 instead of once per substep; ``material-polytope-memo`` builds an identical capsule's gather again instead of

@@ -2888,6 +2888,33 @@ Use the following independent `RESECTIONLAB_REFERENCE_PATHS` names for paired ru
 | `rest-snapshot-deepcopy` | Use `deepcopy` for each rest model. |
 | `vessel-contacts-all-capsules` | Build and test the full tool capsule list for each rod. |
 
+##### Material gather and the episode tail (December 12)
+
+The frozen late and wet profiles declare `pia-clipped-v1` with the revision-3 tube. The native polytope
+builder serves `pia-clipped-v3`. The frozen late profile recorded zero calls to that builder.
+
+In a locked run on CTRL_1277 with the original gather, all 77 commit IDs matched the frozen receipt.
+Over its 79 late-carve ticks, `gather` ran 5.9 times per tick and took 36.7 ms inclusive at the median.
+The dominant part was `CutBoundaryTransport.points_ras` at 17.9 ms. The gather itself accounted for
+5.8 ms exclusive. Raster sample construction and conversion to RAS accounted for 1.4 and 2.0 ms.
+`_Table.info` took 1.1 ms and mask unpacking took 0.19 ms. The measured output buffers from
+`samples`, `to_ras`, `points_ras`, `info`, mask unpacking and occupancy lookups totalled
+8.75 MiB per late-carve tick. Those allocations give a lower bound on array traffic.
+Outside gathers, the two swept-region calls took 5.8 ms exclusive, the contact-limited pose took
+1.7 ms exclusive, and the physical-substep body took 4.2 ms exclusive. These timings exclude
+their separately measured child calls.
+
+The slowest tick was the first setup tick at 1,986 ms. Of that, 1,889 ms populated initial
+material rows through `_Table.info` during publication. Of the 178 slowest ticks, 80 were idle,
+22 late carve, 22 approach, 16 late stationary, 13 stationary, 13 late idle, 10 initial
+carve and 2 setup. `FieldPublisher.sample` was the largest exclusive stage in 134 of these
+ticks, followed by `points_ras` in 20 and graph copying in 12.
+
+During translation, the flat tube tests the wider swept cover. The first gather warmed the pial
+table and its returned geometry was discarded. The optimized path keeps the original mask and
+pial batch order and skips the unused coordinate transforms and sample arrays for stock
+transports. `RESECTIONLAB_REFERENCE_PATHS=cusa-unused-tube-gather` retains the full gather.
+
 #### Live tick stage profile and the live transaction (December 10)
 
 `scripts/live_tick_profile.py PACKAGE --out R.json [--config C.json] [--quanta N] [--seed S] [--compare OTHER.json]`

@@ -222,7 +222,7 @@ def _patch_set(engine, transport, patch):
     return result
 
 
-def gather(engine, a, b, reach):
+def gather(engine, a, b, reach, *, _warm_only=False):
     """Retained sub-samples whose ball may come within ``reach`` of the segment a-b (current geometry).
 
     Raster owners are evaluated at each raster location; owners of the
@@ -258,10 +258,16 @@ def gather(engine, a, b, reach):
     keep = labels[rows_source] > 0 if rows_source.size else np.zeros(0, bool)
     rows_source, rows_spatial = rows_source[keep], rows_spatial[keep]
     if not rows_source.size:
+        if _warm_only:
+            return None
         empty = np.empty(0, dtype=np.int64)
         return Samples(empty, empty, np.empty((0, 3)), np.empty(0), empty, empty, empty, empty,
                        np.zeros((0, count), bool), n, np.zeros((0, count, 3)))
     masks, rho = boundary.current_masks_and_radii(engine, field, frame, rows_source.tolist())
+    if _warm_only:
+        from .surgical_tissue_mechanics_v3 import CutBoundaryTransport
+        if transport is None or type(transport) is CutBoundaryTransport:
+            return None
     # Rest (raster) centres in RAS.
     scaled = frame.samples(rows_spatial)
     centres = frame.to_ras(scaled.reshape(-1, 3)).reshape(len(rows_source), count, 3)
@@ -282,13 +288,21 @@ def gather(engine, a, b, reach):
                    rows_source, rows_spatial, masks, n, centres)
 
 
+UNUSED_TUBE_GATHER = 'cusa-unused-tube-gather'
+
+
 def _gather_tube(engine, start, end, axis, radius, length, inflation):
     """Samples near the distal tube swept from start to end: one capsule per end along the axis."""
     start, end = np.asarray(start, dtype=float), np.asarray(end, dtype=float)
     reach = radius + inflation + 1e-6
-    first = gather(engine, start - length * axis, start, reach)
     if np.array_equal(start, end):
-        return first
+        return gather(engine, start - length * axis, start, reach)
+    # The translated cover is the result. Preserve the initial pial query and its batch order
+    # (first touch can populate the scene table) without mapping geometry that will never be read.
+    if reference_paths.use_reference(UNUSED_TUBE_GATHER):
+        gather(engine, start - length * axis, start, reach)
+    else:
+        gather(engine, start - length * axis, start, reach, _warm_only=True)
     # The translated tube lies within the capsule over the axis segment from
     # the rear of the start pose to the face of the end pose, widened by the
     # lateral part of the translation.
