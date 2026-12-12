@@ -192,7 +192,9 @@ def test_recorded_episode_replays_mailbox_boundaries_and_commit_ids(thermal, tmp
     assert profile['appCommitIdsChecked'] == profile['replayIdsChecked'] == len(trace['commits'])
     assert len(profile['tickStateIds']) == profile['timing']['all']['ticks'] == 9
     assert set(profile['timing']) >= {'idle', 'right:place/left:exchange', 'right:move'}
-    assert live_tick_profile.profile_episode(package, 'recorded', **kwargs, expected=profile)['status'] == 'completed'
+    assert profile['effectiveDeclarations']['worldClockV2']['revision'] == 3
+    former_config = {**profile, 'integratedConfigurationSha256': 'previous preparation configuration'}
+    assert live_tick_profile.profile_episode(package, 'recorded', **kwargs, expected=former_config)['status'] == 'completed'
     trace['commits'][0]['stateAfter'] = 'wrong'
     diff = live_tick_profile.profile_episode(package, 'recorded', **kwargs)
     assert diff['status'] == 'failed' and 'commit 1 differs in stateAfter' in diff['reason']

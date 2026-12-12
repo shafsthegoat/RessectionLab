@@ -974,9 +974,25 @@ def _episode_checkpoint(package, report):
     return engine, branch
 
 
+def _effective_declarations(engine):
+    from resectionlab import surgical_removal_field as removal
+
+    state = engine.state
+    fluid = state.get('fluidLawV2') or {}
+    field = (state.get('cusaV4') or {}).get(removal.PROPERTY) or {}
+    return {
+        'worldClockV2': {k: v for k, v in state['worldClockV2'].items() if k in ('revision', 'rateHz', 'restLaw')},
+        'removalFieldV1': field.get('declaration'),
+        'tissueMechanicsV3': (state.get('tissueMechanicsV3') or {}).get('declaration'),
+        'embeddedVesselsV1': (state.get('embeddedVesselsV1') or {}).get('declaration'),
+        'membranesV1': (state.get('membranesV1') or {}).get('declaration'),
+        'fluidLawV2': {k: v for k, v in fluid.items() if k in ('revision', 'containerRevision', 'boundaryRevision')},
+        'cusaPassiveContactRevision': state.get('cusaPassiveContactRevision'),
+    }
+
+
 def _prepare_episode(package, seed, report):
     import integrated_rehearsal as integrated
-    from resectionlab import surgical_removal_field as removal
 
     engine, branch = _episode_checkpoint(package, report)
     right = engine.state['slots']['right']
@@ -1020,18 +1036,7 @@ def _prepare_episode(package, seed, report):
     if engine.state['worldClockV2']['revision'] != 3:
         step({'slot': 'right', 'operation': 'configure', 'steppingRevision': 3})
 
-    state = engine.state
-    fluid = state.get('fluidLawV2') or {}
-    report['effectiveDeclarations'] = {
-        'worldClockV2': {k: v for k, v in state['worldClockV2'].items() if k in ('revision', 'rateHz', 'restLaw')},
-        'removalFieldV1': (removal.state(engine) or {}).get('declaration'),
-        'tissueMechanicsV3': state['tissueMechanicsV3']['declaration'],
-        'embeddedVesselsV1': (state.get('embeddedVesselsV1') or {}).get('declaration'),
-        'membranesV1': (state.get('membranesV1') or {}).get('declaration'),
-        'fluidLawV2': {k: v for k, v in fluid.items() if k in ('revision', 'containerRevision', 'boundaryRevision')},
-        'cusaPassiveContactRevision': state.get('cusaPassiveContactRevision'),
-        'patchCentreSource': source,
-    }
+    report['effectiveDeclarations'] = {**_effective_declarations(engine), 'patchCentreSource': source}
     # The hidden scenario uses xorshift32 for the first transverse azimuth.
     x = (seed & 0xffffffff) or 1
     x = (x ^ (x << 13)) & 0xffffffff
@@ -1304,11 +1309,16 @@ def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True
             if (engine.state_id != recorded.trace['initialStateId']
                     or len(engine.actions) != recorded.trace['startPosition']):
                 raise ValueError('package checkpoint differs from the app episode start')
+            report['effectiveDeclarations'] = _effective_declarations(engine)
         report['initialStateId'] = engine.state_id
         report['startPosition'] = len(engine.actions)
         if expected:
-            for key in ('scenario', 'seed', 'packageSha256', 'integratedConfigurationSha256',
-                        'effectiveDeclarations', 'initialStateId', 'recordedControlSha256'):
+            keys = ['scenario', 'seed', 'packageSha256', 'initialStateId', 'recordedControlSha256']
+            if recorded is None:
+                keys.extend(('integratedConfigurationSha256', 'effectiveDeclarations'))
+            elif 'effectiveDeclarations' in expected:
+                keys.append('effectiveDeclarations')
+            for key in keys:
                 if expected.get(key) != report.get(key):
                     raise ValueError(f'workload differs in {key}')
     except UnsupportedEpisode as error:

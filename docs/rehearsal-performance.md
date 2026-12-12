@@ -2891,7 +2891,9 @@ controls and commit boundaries. The profiler supplies immediate FIELD
 acknowledgements and omits save file I/O. Add `--tick-ids` for a separate
 per-tick identity pass. The receipt includes the count and share over 25 ms,
 their tick classes and ranked exclusive stage times. It also lists the
-classes at and above p95 and the ten slowest ticks. With
+classes at and above p95 and the ten slowest ticks. A recorded workload uses
+the declarations in its embedded start checkpoint. Its comparison remains
+valid after changes to the configuration used to prepare future starts. With
 `RESECTIONLAB_EPISODE_PUBLICATION_PROFILE=1`, the app's per-tick `workMs`
 includes the mailbox, synchronous preparation, loop execution, publication
 and goal replies. It excludes deliberate pacing waits and the terminal flush.
