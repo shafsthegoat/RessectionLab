@@ -21,7 +21,7 @@ the December 12 numbers of the closed branch are context, not current measuremen
 | --- | --- | --- | --- |
 | Physical time | at least 1x, 40 Hz world clock, 25 ms per tick | FAIL. App, 180 s, CTRL_1277, `36111c93`: 31.7 ticks/s (0.79x, backlog 1,498) at 1440 × 900 and 33.4 (0.83x, backlog 1,198) at 1050 × 720; tick p50 15 / p95 76 and 68 ms; publish p95 61 and 63 ms, max 1,408 ms. Headless late carve p50 40.6 / p95 99.7 ms | drive `qc/patient-to-surgery-20261212/desk-36111c93/`; local `a2/` |
 | Completed frames | at least 30 FPS, GPU-fenced | CTRL_1277, 60 s, `c6d3ef3e`: 32.1 and 35.7 FPS with no long task; a 180 s run at 1050 × 720 gave 29.2 FPS with one 52 ms task. CTRL_1686 last measured 22.8 and 25.9 before this change. Not yet a pass: 180 s is under 30, the second anatomy is unmeasured, the machine was not quiet | drive `qc/patient-to-surgery-20261212/a4/` |
-| Input to visible physical response | p95 under 100 ms, every input accounted | FAIL. CTRL_1277, 60 s, `c6d3ef3e`: p50 112 / p95 208 ms (1440 × 900) and p50 106 / p95 189 ms (1050 × 720) on 88 and 87 of 181 inputs. Every input is now classified: 88/87 applied, 56/58 cancelled, 2/2 refused, 35/34 unexplained (28 applies each; the engine publishes no per-input effect) | same |
+| Input to visible physical response | p95 under 100 ms, every input accounted | FAIL. 60 s, `ac172b42`: CTRL_1277 p50 110 / p95 214 ms (1440 × 900) and p50 94 / p95 187 ms (1050 × 720); CTRL_1686 p50 106 / p95 163 ms (1050 × 720). Inputs: 91/92/86 applied, 58/57/58 cancelled, 24/26/27 no effect by law, 1/0/2 superseded, 7/6/7 unexplained. The consuming tick is 77 ms at p95 and a frame takes about 30 ms | drive `qc/patient-to-surgery-20261212/a5/` |
 | Warm reopen | under 10 s | NOT MEASURED | |
 | Frozen visual iteration | under 30 s | NOT MEASURED | |
 | Continuous free session | at least 10 min on both anatomies, both sizes | NOT RUN. The 180 s scripted sessions ended without an error but failed the harness's coverage check: late activations refused, several deactivations and (at 1050 × 720) three right-hand gestures without physical travel | same |
@@ -242,6 +242,17 @@ lead thread.
   a band of folded cortex are readable; the simulated clock keeps pace with the wall clock from 12 s; a ball-tipped
   drill (the left hand) sweeps across the field at 12–18 s; a small dark notch appears at the CUSA tip at 24 s and
   dark crack-like lines spread over the cortex from 18 s to 33 s, far from the tip; no liquid is visible.
+- **Workstream A, unit 5 (`f08ec1d0` … `ac172b42`): the latency budget.** Per hop for a matched move
+  (p50/p95 ms, 1440 × 900, after): input to matching intent 20/67, mailbox to consuming tick 8/17, the consuming
+  tick 23/78, frame submission to observed GPU fence 39/47. First removal: publication 5/13 after the change, but
+  FIELD readiness to frame start 85/198. POSE already precedes FIELD and is drawn without an interpolation
+  hold. Two exact changes landed (fence polling between refreshes; a complete wall sample at the first
+  confirmed cut). The stream now carries ephemeral per-hand engine effects keyed to tick and input sequence
+  (`surgical_engine.py`, engine-only commit `96038edf`; all id sets, 800,431 snapshot bytes, 36 cache parts and
+  11 non-episode ids equal). The grip parser keeps integer revisions (`a1973792`); grips are accepted. What
+  stands between the measurement and 100 ms: the tick under steering (77 ms p95) and the frame time (about
+  30 ms, so the fence lands one to two frames later). Unit 6 freezes the app session itself as a headless
+  workload and attacks the steering tick and the patient's fluid redistribution.
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
 - **Running:** see the lead thread for task ids. Heavy jobs go one at a time through `scripts/dev_job.py`.
 - **Next:** workstream A freezes complete-tick workloads on the episode path and removes measured exact costs;
