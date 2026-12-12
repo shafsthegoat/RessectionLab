@@ -714,3 +714,89 @@ physics. These totals overlap earlier focused checks. A separate bounded guard
 and single-consumer-audit coordinator prepare the next patient trial, which
 remains pending. No policy, optimizer update or RL pilot ran in this work; it
 does not close the patient, GUI, performance, planning or readiness gates.
+
+## Operator observation, fork and throughput measurements
+
+These were measured on 2026-11-30 with `scripts/bench_rl_env.py` through `scripts/dev_job.py` (one heavy job machine-wide), on an M2 Pro with 16 GB. The grid was the generated sequential task (22 × 22 × 48 cells of 3 mm, procedure policy declared). The working tree then contained another agent's uncommitted engine-speed edits. Receipts are under `testcases/outputs/bench-rl-20261130/` (ignored).
+
+| Backend (`RESSECTIONLAB_NUMERICAL_BACKEND`) | reference | cpp |
+| --- | ---: | ---: |
+| Reset, median ms (new `_ProtectedEngine`, no case reload) | 211 | 240 |
+| `fork()`, median ms | 0.89 | 1.11 |
+| `restore_checkpoint()`, median ms | 5.3 | 5.8 |
+| Replay `branch()` at mid-episode (6 attempts), ms | 2,687 | 2,998 |
+| RL adapter primitive steps/s, one process | 2.5 | 2.2 |
+| `ForkBatch` (4 forks, one process, not parallel), steps/s | 2.6 | 2.2 |
+| Four spawned processes, aggregate steps/s (process start and import included) | 7.9 | 5.9 |
+| Bare engine, procedure scene, steps/s (resident calls) | 9.5 (0) | 7.2 (0) |
+| Bare engine, same grid without the policy, steps/s (resident calls) | 21.5 (0) | 130 (13) |
+| Peak RSS per process, MiB | 121–126 | 119–133 |
+
+How to read the table:
+- The resident executor runs only for the bare stock engine on a scene without opt-in profiles. It never runs inside the RL wrapper or the procedure task, so the compiled backend does not speed up RL rollouts today.
+- The wrapper costs about 4× the bare engine on this grid: per-transition procedure evaluation, full-source observation copies and reward measurement.
+- Forks are about 3,000× cheaper than prefix replay.
+
+## Wall-stop skill experiment harness
+
+The bounded experiment from the RL audit ran once, on November 30, 2026, with a degenerate result (below). Its declaration was frozen before any training at `manifests/experiments/wall-stop-skill-v1.json`; `train_wall_stop.py run --mode full` refuses if the code or budgets have changed since.
+
+**Task.** `surgical_wall_stop_task.py` is a generated post-access grid (10 × 10 × 16, 3 mm cells).
+- Four lesion columns form the sectors. A corticospinal tract-estimate plane may cross the lesion floor.
+- Each episode draws a hidden lesion and tract shift of up to one cell and a registration offset (sd 1.5 mm, cap 3 mm).
+- Six macro actions run through the shared executor: advance sector 0–3 by one cell with a 1 mm CUSA tip, probe the last sector at 5 mA, or STOP.
+- Features are operator-only.
+- The reward is `MembershipRewardConfig`, so intratumoural tract removal is charged. Damage budgets are hard constraints.
+
+**Methods.**
+- Operator baselines: the scripted 3 mm navigation band and an observation-only greedy rule.
+- Privileged upper bounds: a one-step fork oracle and depth-2, width-2 beam search.
+- Learner: the sequential milestone's `Selector` actor-critic.
+
+**Split.** 32 training, 8 validation and 16 held-out geometries. Held-out geometries use separate hidden-truth seeds. Seeds are 17, 43 and 71.
+
+**Negative-result criteria** are written into the declaration. The run is negative if:
+- the held-out paired gain over the scripted rule is ≤ 0 or its CI includes 0;
+- fewer than two of three seeds beat the scripted rule;
+- learned tract-membership removal is higher than the scripted rule's;
+- the learned constraint-failure rate is higher.
+
+Any controller-leakage hit invalidates the run.
+
+**Smoke run.** `--mode smoke`: one seed, two training episodes and two updates, one validation and one held-out episode per method. It completed in 53.6 s with 182 primitives; receipt at `testcases/outputs/wall-stop-smoke-20261130/`.
+- An operator episode runs at about 15 primitives/s: 34 primitives in 2.2 s.
+- Privileged beam search takes about 33 s per episode.
+- The 2-update selector chose STOP at once. That is a pipeline check, not a result.
+- The leakage check passed.
+
+**Full run (November 30, 2026): a degenerate result.** It completed under the frozen declaration
+(`testcases/outputs/wall-stop-skill-v1/result.json`, ignored). The run took 1,127 s of wall time and 6,506
+primitives, was not truncated by its budget, and all 48 leakage pairs passed. Held-out means over 32 episodes
+(16 geometries × 2 hidden truths):
+
+| Method | Stopped | Primitives | Target removed mm³ | Healthy removed mm³ | Tract membership removed mm³ | Reward |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Learned, seeds 17, 43, 71 (each) | 1.00 | 0 | 0 | 0 | 0 | 0 |
+| Scripted 3 mm band | 0.84 | 30.4 | 221.9 | 43.0 | 9.3 | −0.091 |
+| Observation-only greedy | 0.41 | 46.0 | 248.1 | 42.2 | 9.3 | −0.145 |
+| Privileged one-step oracle | 0.94 | 13.9 | 119.0 | 0 | 0 | 0.096 |
+| Privileged beam | 0.94 | 15.4 | 132.5 | 0 | 0 | 0.107 |
+
+All three learned policies choose STOP at the first step of every episode. Their reward of 0 is above both
+operator baselines only because those baselines remove healthy tissue and tract-estimate membership whose cost
+exceeds their target credit. Under this reward the run says nothing about learned wall-stopping. The results were
+produced under the pinned leakage check and not re-checked with the strict one
+([observation gap](rl-observation-gap.md#operator-observation-and-hidden-truth-november-30)). **Owner decision,
+November 30, 2026:** the result stands as recorded, no v2 is run, and the real-time engine goal involves no RL
+training. The command that produced it:
+
+```sh
+.venv/bin/python scripts/dev_job.py run --name wall-stop-full --kind replay --wait -- \
+  .venv/bin/python scripts/train_wall_stop.py run --mode full \
+  --declaration manifests/experiments/wall-stop-skill-v1.json \
+  --output testcases/outputs/wall-stop-skill-v1
+```
+
+Before the run, the smoke rates projected 75–90 minutes in one process. The run took 19 minutes, against declared caps of 3 h and 400,000 primitives. The learned policies' held-out episodes took no primitives.
+
+Torch comes from `.venv`. stable-baselines3 2.9.0 is installed there and declared in the `rl-training` extra, but it is absent from `requirements-lock.txt`; this harness does not use it.

@@ -20,6 +20,9 @@
  * surfaces resolves to a retained engine cell bound to the visible surface. */
 import * as THREE from 'three';
 import type {OperativeSourceAsset, SourceBodyName, SourceOutline, SourceSurface} from '../operative-source-surfaces';
+import {sharedPialMoves, type SourcePialBoundaryView} from '../operative-source-surfaces.ts';
+import {applyMovedVertices, containMovedVertices, updatePialTarget, vertexFaceAdjacency, type VertexAdjacency} from './incrementalVertexUpdate.ts';
+import {updateIndexedVertexNormals} from './surfaceNormals.ts';
 import type {OperativeExposureBody} from '../operative-exposure-types';
 import type {SurgicalView} from '../surgical-types';
 import type {Affine, Point3, Shape3} from './coordinates';
@@ -30,16 +33,32 @@ import {tractColor} from './tractDisplay.ts';
 import {bindToBody, clipSheet, compactPart, directionToVoxel, fillSmallHoles, foldVertices, hingeFoldProfile, kerfWall, normalsToVoxel, PlanarLoop, partAttribute, rasToVoxel, sheetEdgeWall, splitSheet, transportVertices, voxelToRas,
   type BodyBinding, type HingeFold, type MeshPart} from './sourceSurfaceGeometry.ts';
 import {boneSurfaceFinish, cutFaceFinish, duraSheetFinish, type CutFaceKind} from './sourceCutFace.ts';
-import {bleedingFilms, cavityDepths, cavityTissueClass, cavityWallFinish, CAVITY_TISSUE_COLORS, type CavityTissue, type OozeSite} from './cavityWallFinish.ts';
+import {POOL_SURFACE_MIN_CELLS} from './surgicalFieldOptics.ts';
+import {WallLining} from './wallLining.ts';
+import {bleedingFilms, cavityDepths, cavityMouthTop, cavityWallFinish, type OozeSite} from './cavityWallFinish.ts';
+import {TissueClassField, wallTissueAttributes} from './cavityTissue.ts';
 import {ScalpIncision} from './scalpIncision.ts';
 import {alignChain, contourChains, orientTriangles, smoothContour, triangulatePolygon, zipper} from './boneCutMesh.ts';
-import {operativeJoinedBore, operativeVesselWall, ordinaryVesselSourceExterior, type VesselLumenSegment} from './operativeVesselLumen.ts';
+import type {VesselLumenSegment} from './operativeVesselLumen';
+import {buildVesselMotion,vesselFacesByPath,vesselWallOwner,type VesselMotionBuffers,type VesselMotionPlan,type VesselMotionSource} from './sourceMotionGeometry.ts';
+import {detachedVesselEstimates,vacatedVesselEstimate,type DetachedVesselEstimate} from './sourceVesselEstimates.ts';
 import {cavityField, cavitySurface, cavityWallField, columnCutField, flapKerfField, distanceToRemovedBoundary, relaxCavityWall, removalOccupancy, sampleCavity, CAVITY_LEVEL, CAVITY_STEP, type CavityField} from './sourceCavityField.ts';
 import {sameArray} from './surgicalDisplayInputs.ts';
+import {unchangedFields} from './incrementalAdmission.ts';
+import {OPENING_CELLS, OPENING_PIA_DEPTH, SDF_CLAMP} from './removalFieldWall.ts';
+import {FieldClipVolume, FieldWallGeometry, type ChunkVertices} from './fieldWallGeometry.ts';
+import {FieldWallCore, type CoreResult, type FieldCoreInit, type FieldCoreUpdate} from './fieldWallCore.ts';
+import {labelBoundaryRow,materialBoundaryOf, type MaterialBoundaryRow, type MaterialBoundaryView} from './materialBoundarySurface.ts';
+import {MaterialBandCore, type MaterialBandEdit, type MaterialBandInit, type MaterialBandRequest, type MaterialBandResult} from './materialBoundaryCore.ts';
+import {hidePialTriangles, materialWallGeometry, poseMaterialWallInPlace, posePialPatch, type PialSource} from './materialBoundaryDisplay.ts';
+import {foldField, PialAppearance} from './pialAppearance.ts';
 import {sampleBrainShiftGrid, type BrainShiftDisplay, type BrainShiftGrid} from './brainShiftField.ts';
+import {CUT_WALL_MOTION, CUT_WALL_NORMAL, CutBoundaryTransport, CutWallDisplay, RestCutSupportIndex, installCutWallMesh, interimCutWallMotion} from './cutBoundaryTransport.ts';
 import type {FluidFloorSource,FluidFloorTriangle,FluidFloorVertex} from './supportedFluidFilm.ts';
 
-export type SourceRole = 'surface' | 'vessel' | 'cavity' | 'wall' | 'underside';
+export type SourceRole = 'surface' | 'registered-pia' | 'vessel' | 'cavity' | 'wall' | 'underside';
+/** `view.cusaV4.removalFieldV1` as the renderer reads it (see docs/cusa-contact-model.md). */
+export type RemovalFieldView = {cells: Record<string, number[]>; emptied?: number[]; declaration?: {subSamplesPerAxis?: number}};
 export type SourceMaterialFactory = (layer: string, kind: string, role: SourceRole) => THREE.MeshStandardMaterial;
 
 /** Vessel colours by the asset's segment kind. A tube the asset could not classify
@@ -68,6 +87,16 @@ export const UNDER_PIA_INSET_MM: Partial<Record<string, number>> = {white: 0.6, 
 export const DURA_DISPLAY_LIFT_MM = 0.2;
 
 type Piece = {mesh: THREE.Mesh; layer: string; kind: string; cells: Int32Array; group: 'brain' | 'vessel' | 'head'};
+type VesselScenePlan = VesselMotionPlan & {
+  source:VesselMotionSource; baseKey:string; key:string; maskKey:string; hasDeclaration:boolean;
+  replacedPaths:Set<number>; lostPaths:Set<number>; suppressedSpans:Map<number,Set<number>>; unresolvedSpans:Map<number,Set<number>>;
+  exteriorPaths:Set<number>; geometryKeys:Map<number,string>;
+};
+type VesselExteriorDisplay = NonNullable<VesselMotionBuffers['exterior']> & {
+  path:number; base?:Uint16Array|Uint32Array; masked:DetachedVesselEstimate[];
+  candidates?:{owner:Uint16Array; estimates:DetachedVesselEstimate[]};
+};
+export type PreparedSceneVessels = {plan:VesselScenePlan; walls:VesselMotionBuffers[]};
 /** The engine's current vacancy in a box of cells (`sourceVacancyV1`), decoded once per state. */
 export type DecodedVacancy = {stateId: string; low: Point3; shape: Shape3; vacant: Uint8Array};
 export type SourceVacancyPacket = NonNullable<SurgicalView['sourceVacancyV1']>;
@@ -99,7 +128,7 @@ export function decodeSourceVacancy(packet: SourceVacancyPacket | undefined, gri
 }
 type Flap = {
   piece: Piece; restRas: Float32Array; restNormalsRas: Float32Array | null; restVoxel: Float32Array; binding: BodyBinding;
-  primary: Int32Array; baseIndex: Uint32Array; goneKey?: string;
+  primary: Int32Array; baseIndex: Uint32Array; goneIds?: number[];
 };
 type BodyDisplay = {
   intact: Piece[]; fixed: Piece[]; flaps: Flap[]; built: boolean;
@@ -110,6 +139,14 @@ type BodyDisplay = {
 /** Install the cavity clip in a surface material: fragments whose rest position (probed `probe` cells
  * inward along the rest normal, for the brain surfaces) lies where the field exceeds `level` are discarded.
  * The resection cavity's wall is the isosurface of the same field at the same level. */
+/** Upload one box of a resident 3D texture's held data (texture texels: x along width, y height, z depth; [min, max)).
+ * Set by the renderer that draws the scene (`VolumeRenderer`); false when the texture is not resident on the GPU. */
+export type TextureBoxUpload = (texture: THREE.Data3DTexture, min: [number, number, number], max: [number, number, number]) => boolean;
+let textureBoxUpload: TextureBoxUpload | null = null;
+export function setTextureBoxUpload(upload: TextureBoxUpload | null) { textureBoxUpload = upload; }
+/** Clear `upload` if it is the one set (a disposed renderer). */
+export function releaseTextureBoxUpload(upload: TextureBoxUpload) { if (textureBoxUpload === upload) textureBoxUpload = null; }
+
 export class CavityClip {
   readonly uniforms = {uCavityOn: {value: false}, uCavity: {value: null as THREE.Data3DTexture | null},
     uCavityOrigin: {value: new THREE.Vector3()}, uCavityStep: {value: 0.5}, uCavityLevel: {value: CAVITY_LEVEL}, uCavityProbe: {value: 0}};
@@ -119,7 +156,53 @@ export class CavityClip {
   readonly probe: number;
   constructor(probe = 0) { this.probe = probe; this.uniforms.uCavityProbe.value = probe; }
   get level() { return this.uniforms.uCavityLevel.value; }
-  set(field: CavityField | null, level = CAVITY_LEVEL) {
+  /** A texture owned elsewhere (the removal-field wall's resident clip volume, updated per chunk). */
+  setResident(field: CavityField, texture: THREE.Data3DTexture, level = CAVITY_LEVEL) {
+    if (this.uniforms.uCavity.value !== texture) this.uniforms.uCavity.value?.dispose();
+    this.uniforms.uCavity.value = texture;
+    this.texels = undefined;
+    this.field = field;
+    this.uniforms.uCavityLevel.value = level;
+    this.uniforms.uCavityOrigin.value.set(...field.origin);
+    this.uniforms.uCavityStep.value = field.step;
+    this.uniforms.uCavityOn.value = true;
+  }
+  /** `reuse`: a field of the held texture's size, origin and step rewrites only the texels whose value changed in
+   * the held texture (the same texels as a new texture, without converting and reallocating every one). `region`
+   * ([lo, hi) field samples): the values outside it equal the held field's, so only it is compared. The changed texels'
+   * bounding box is uploaded alone when the renderer can (`setTextureBoxUpload`), else the whole texture. Returns
+   * what was done (for the timing log). */
+  set(field: CavityField | null, level = CAVITY_LEVEL, reuse = false, region?: {lo: number[]; hi: number[]}) {
+    const held = this.field, texture = this.uniforms.uCavity.value;
+    if (reuse && field && held && texture && held.values.length === field.values.length && held.step === field.step &&
+      held.size.every((v, a) => v === field.size[a]) && held.origin.every((v, a) => v === field.origin[a])) {
+      const data = texture.image.data as Uint16Array, before = held.values, after = field.values, [sx, sy, sz] = field.size;
+      const lo = region ? region.lo.map(v => Math.max(0, v)) : [0, 0, 0], hi = region ? region.hi.map((v, a) => Math.min(field.size[a], v)) : [sx, sy, sz];
+      let changed = 0;
+      const min = [Infinity, Infinity, Infinity], max = [-1, -1, -1];
+      for (let x = lo[0]; x < hi[0]; x++) for (let y = lo[1]; y < hi[1]; y++) {
+        const row = (x * sy + y) * sz;
+        for (let z = lo[2]; z < hi[2]; z++) {
+          const i = row + z;
+          if (before[i] === after[i]) continue;
+          data[i] = THREE.DataUtils.toHalfFloat(Math.max(0, Math.min(1, after[i])));
+          changed++;
+          if (x < min[0]) min[0] = x; if (x > max[0]) max[0] = x;
+          if (y < min[1]) min[1] = y; if (y > max[1]) max[1] = y;
+          if (z < min[2]) min[2] = z; if (z > max[2]) max[2] = z;
+        }
+      }
+      this.texels = undefined;
+      this.field = field;
+      this.uniforms.uCavityLevel.value = level;
+      this.uniforms.uCavityOn.value = true;
+      // Texture axes: width = field z, height = field y, depth = field x.
+      const box = changed ? {min: [min[2], min[1], min[0]] as [number, number, number], max: [max[2] + 1, max[1] + 1, max[0] + 1] as [number, number, number]} : null;
+      const uploaded = !!box && !!textureBoxUpload && textureBoxUpload(texture, box.min, box.max);
+      if (changed && !uploaded) texture.needsUpdate = true;
+      return {compared: (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]), changed,
+        upload: !changed ? 'none' : uploaded ? 'box' : 'whole', texels: box ? box.max.reduce((a, v, k) => a * (v - box.min[k]), 1) : 0};
+    }
     this.uniforms.uCavity.value?.dispose();
     this.uniforms.uCavity.value = null;
     this.texels = undefined;
@@ -142,6 +225,7 @@ export class CavityClip {
       this.uniforms.uCavityStep.value = field.step;
     }
     this.uniforms.uCavityOn.value = !!field;
+    return {compared: 0, changed: field?.values.length ?? 0, upload: field ? 'new' : 'none', texels: field?.values.length ?? 0};
   }
   /** `inward`: test the point `probe` cells under the surface (the pia and the arachnoid lie on the brain's
    * boundary, half over the open space above, so their own position would not decide). */
@@ -150,23 +234,30 @@ export class CavityClip {
     this.installed.add(material);
     const previous = material.onBeforeCompile, key = material.customProgramCacheKey();
     const probe = inward && this.probe > 0 && !sourceAttribute;
+    const gate = {value: true};
+    this.gates.set(material, gate);
     material.onBeforeCompile = (shader, renderer) => {
       previous.call(material, shader, renderer);
-      Object.assign(shader.uniforms, this.uniforms);
+      Object.assign(shader.uniforms, this.uniforms, {uCavityGate: gate});
       const attribute = sourceAttribute ? `attribute vec3 ${sourceAttribute};\n` : '';
       const rest = sourceAttribute ?? (probe ? 'position-uCavityProbe*normalize(normal)' : 'position');
       shader.vertexShader = attribute + 'uniform float uCavityProbe;varying vec3 vCavityRest;\n' +
         shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\nvCavityRest=${rest};`);
-      shader.fragmentShader = 'uniform bool uCavityOn;uniform highp sampler3D uCavity;uniform vec3 uCavityOrigin;uniform float uCavityStep;uniform float uCavityLevel;varying vec3 vCavityRest;\n' +
+      shader.fragmentShader = 'uniform bool uCavityOn;uniform bool uCavityGate;uniform highp sampler3D uCavity;uniform vec3 uCavityOrigin;uniform float uCavityStep;uniform float uCavityLevel;varying vec3 vCavityRest;\n' +
         shader.fragmentShader.replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
-        if(uCavityOn){
+        if(uCavityOn&&uCavityGate){
           vec3 uvw=((vCavityRest-uCavityOrigin)/uCavityStep+.5).zyx/vec3(textureSize(uCavity,0));
           if(all(greaterThan(uvw,vec3(0.)))&&all(lessThan(uvw,vec3(1.)))&&texture(uCavity,uvw).r>uCavityLevel${levelScale === 1 ? '' : '*' + levelScale.toFixed(3)})discard;
         }`);
     };
-    material.customProgramCacheKey = () => key + '/source-cavity-clip-v2/' + (sourceAttribute ?? (probe ? 'probe' : 'position')) + '/' + levelScale;
+    material.customProgramCacheKey = () => key + '/source-cavity-clip-v3/' + (sourceAttribute ?? (probe ? 'probe' : 'position')) + '/' + levelScale;
     material.needsUpdate = true;
   }
+  private readonly gates = new WeakMap<THREE.Material, {value: boolean}>();
+  /** Switch the clip of one installed material (the registered pia under a material-boundary band is clipped by
+   * geometry instead). */
+  gate(material: THREE.Material, on: boolean) { const gate = this.gates.get(material); if (gate) gate.value = on; }
+  gated(material: THREE.Material) { return this.gates.get(material)?.value !== false; }
   /** CPU equivalent for picking and audits; `normal` (rest, unit) applies the inward probe. */
   removed(voxel: readonly number[], normal?: readonly number[], levelScale = 1) {
     if (!this.field) return false;
@@ -285,6 +376,8 @@ export const CAVITY_RELAX_ROUNDS = 24;
  * (0: at their own position; the field already includes the open space over the cut, so it crosses the
  * pia at the mouth and the pial edge and the wall's top are one curve). */
 export const CAVITY_PIA_PROBE_CELLS = 0;
+/** Arachnoid membrane left as an island by the cavity clip below this area (mm²) is not drawn (`openArachnoid`). */
+export const ARACHNOID_ISLAND_MM2 = 6;
 /** In-plane low-pass of the removed bone columns whose iso-line cuts the skull tables, and the arc-length
  * σ (mm) over which the cut edge is smoothed along the table (vertices slide along their own edges). */
 export const BONE_TABLE_CUT_SIGMA_CELLS = 0.7, BONE_RIM_SMOOTH_MM = 1.5;
@@ -292,7 +385,7 @@ export const BONE_TABLE_CUT_SIGMA_CELLS = 0.7, BONE_RIM_SMOOTH_MM = 1.5;
  * is the rim's contour, a kerf and a sloped vault away). */
 export const BONE_FLAP_BIND_REACH = 10;
 /** Cells of open space outside the brain over a removed brain cell that join the cavity field. */
-export const CAVITY_OPENING_CELLS = 1.5;
+export const CAVITY_OPENING_CELLS = OPENING_CELLS;
 /** White matter and tumour surfaces are clipped at this fraction of the cavity level, so their cut edge
  * lies just behind the wall (they never peek past the pial edge at the mouth). */
 export const CAVITY_INSIDE_LEVEL_SCALE = 0.7;
@@ -510,9 +603,21 @@ export function boneCutColumns(removed: ReadonlySet<number>, flapCells: readonly
   return {through, remnants};
 }
 
+/** Shown when a view carries active ooze sites but no ooze-only rate (`vesselBleedingV1.oozeRateMm3PerSecond`). */
+export const OOZE_RATE_MISSING_NOTE = 'Bed ooze: this state predates the engine\'s ooze-only rate; active ooze sites are ' +
+  'drawn without a film because the recorded field rate also holds vessel-wound flow.';
+
+/** The bed-ooze rate shared among active ooze sites (mm³/s), or null with a note when the view lacks it.
+ * `rateMm3PerSecond` sums wound and ooze flow and is never used for ooze sites. */
+export function oozeFieldRate(bleeding: SurgicalView['vesselBleedingV1'] | undefined): {rate: number | null; note: string | null} {
+  const rate = (bleeding as {oozeRateMm3PerSecond?: unknown} | undefined)?.oozeRateMm3PerSecond;
+  return typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 ? {rate, note: null} : {rate: null, note: OOZE_RATE_MISSING_NOTE};
+}
+
 export function cavityTumourKind(name: string) { return /core/i.test(name) ? 'tumorCore' : 'tumorRim'; }
-export const CAVITY_TUMOUR_PROVENANCE = 'Cavity wall: tone from the engine label of the tissue behind it (cortex, white matter, generated tumour core), ' +
-  'blended over about a cell; the generated tumour rim is drawn between brain and core tone because an infiltrating margin is not sharply visible.';
+export const CAVITY_TUMOUR_PROVENANCE = 'Cavity wall: colour of the tissue at the cut from the engine label just inside the wall (cortex grey matter, white matter, ' +
+  'generated tumour rim and core, vessel), the labels smoothed (sigma 0.8 cell) and sharpened so a boundary is drawn where the label boundary lies, about 0.4 mm wide; ' +
+  'the generated tumour is not imaged and its optical appearance is assumed.';
 
 function geometryOf(positions: Float32Array, normals: Float32Array, indices: Uint32Array, dynamic = false) {
   const g = new THREE.BufferGeometry();
@@ -638,6 +743,186 @@ export function tileTriangles(positions: Float32Array, triangles: Uint32Array, s
   return [...tiles.values()].map((list) => Uint32Array.from(list));
 }
 
+/** Hidden verification A/B switch: `localStorage['rl.removalFieldWall'] = 'off'` draws a removal-field state
+ * with the legacy whole-cell wall (read when a state is installed; survives a studio reload). */
+export function removalFieldWallEnabled() {
+  try { return globalThis.localStorage?.getItem('rl.removalFieldWall') !== 'off'; } catch { return true; }
+}
+
+function fieldWallTimingEnabled() {
+  try { return globalThis.localStorage?.getItem('rl.fieldWallTiming') === '1'; } catch { return false; }
+}
+
+type FieldWallState = {n: number; owner: Uint16Array; regions: SurgicalView['scene']['regions']; backend: FieldBackend; gpu: FieldWallGeometry;
+  clip: FieldClipVolume; piece?: Piece; tops: Map<number, number>; top: number;
+  sent: {removed: Set<number>; partial: Map<number, string>; emptied: Set<number>};
+  target: {stateId: string; removed: ReadonlySet<number>; partial: Map<number, string>; rows: Record<string, number[]>; emptied: Set<number>} | null;
+  cut?: {transport: CutBoundaryTransport; topologyChanged: boolean; display?: CutWallDisplay;
+    drawn?: {transport: CutBoundaryTransport; display: CutWallDisplay; grid: BrainShiftGrid | null | undefined};
+    dirty: Set<number>};
+  filmsKey?: string; pendingFilms?: {sites: OozeSite[]; down: number[]};
+  timing: boolean; seq: number; inFlight: number; sentAt: Map<number, {at: number; diffMs: number; cells: number; stateId?: string}>};
+type FieldWorkerTrace = {startedAtEpochMs: number; finishedAtEpochMs: number};
+/** One entry of `OperativeSourceScene.asyncLog` (times are `performance.now()` of the renderer). */
+export type SourceAsyncEntry = {kind: 'band' | 'band-pose' | 'field'; outcome: 'applied' | 'stale' | 'failed'; seq?: number; stateId?: string;
+  sentAt?: number; doneAt: number; workerMs?: number; mainMs?: number; vertices?: number; triangles?: number; chunks?: number; cells?: number;
+  rebuilt?: 'mesh' | 'ranges'; cause?: string; phases?: Record<string, number>; latticePoints?: number; shellCells?: number; depthQueries?: number;
+  superseded?: boolean; digest?: string; edited?: number | null; build?: string;
+  /** band-pose in place: the most vertices rewritten in one attribute. */
+  changed?: number;
+  /** band applied: the renderer's follow-up after `doneAt` (`onAsyncChange`). */
+  followMs?: number;
+  /** band applied: main-thread stages (cavity texture, hidden pial faces, wall pose, arachnoid). */
+  mainStages?: Record<string, number>;
+  /** band applied: the edits the worker built together in it, the oldest one's wait in the worker, and when the
+   * first of them was sent. */
+  merge?: MaterialBandMerge & {firstSentAt?: number};
+  /** band applied: the cavity clip's samples compared, texels changed, and how they reached the GPU. */
+  cavityUpload?: {compared: number; changed: number; upload: string; texels: number};
+  /** band applied: how long its result waited for its state's install (sent ahead of the install). */
+  heldMs?: number};
+/** FNV-1a (32-bit, hex) over a band's drawn arrays: equal bytes, equal digest (A/B checks). */
+export function bandBytesDigest(band: MaterialBandResult) {
+  let h = 0x811c9dc5;
+  for (const a of [band.positions, band.normals, band.wall, band.vertexNodes, band.vertexWeights, band.pialFace, band.pialBary, band.nodes.positions,
+    band.patch.face, band.patch.bary, band.patch.triangles, band.hidden, band.carved.values, band.tint, band.tissue]) {
+    const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+    for (let i = 0; i < u.length; i++) { h ^= u[i]; h = Math.imul(h, 0x01000193) >>> 0; }
+  }
+  return h.toString(16).padStart(8, '0');
+}
+type FieldBackend = {update(seq: number, change: FieldCoreUpdate, sync?: boolean): void; dispose(): void};
+/** The field wall's worker in a browser; the same core run synchronously where there is no Worker (tests). */
+function fieldBackend(init: FieldCoreInit, timing: boolean,
+  onResult: (seq: number, result: CoreResult, worker?: FieldWorkerTrace) => void): FieldBackend {
+  if (typeof Worker !== 'undefined' && typeof window !== 'undefined') {
+    const worker = new Worker(new URL('./removalFieldWall.worker.ts', import.meta.url), {type: 'module'});
+    let reuseRestPialDepth = true;
+    try { reuseRestPialDepth = window.localStorage?.getItem('rl.fieldWallRestPialDepth') !== 'off'; } catch {}
+    worker.postMessage({type: 'init', init, reuseRestPialDepth, ...(timing ? {timing} : {})});
+    // The first build of a wall is synchronous (part of opening the state, so the pool and wet coat are built on
+    // it); the worker builds the same resident state and its reply to that request is dropped.
+    let first: FieldWallCore | null = new FieldWallCore(init), dropped = -1;
+    worker.onmessage = (event: MessageEvent<{seq: number; result?: CoreResult; error?: string; timing?: FieldWorkerTrace}>) => {
+      if (event.data.error) { console.error('removal-field wall worker:', event.data.error); return; }
+      if (event.data.seq === dropped) return;
+      onResult(event.data.seq, event.data.result!, event.data.timing);
+    };
+    return {update: (seq, change, sync) => {
+      worker.postMessage({type: 'update', seq, change});
+      if (sync && first) { dropped = seq; const result = first.update(change); first = null; onResult(seq, result); }
+    }, dispose: () => worker.terminate()};
+  }
+  const core = new FieldWallCore(init);
+  return {update: (seq, change) => onResult(seq, core.update(change)), dispose: () => {}};
+}
+
+/** Hidden verification A/B switch: `localStorage['rl.pialAppearance'] = 'off'` draws the pia without the
+ * anatomy-driven shading (read when the source scene is built). */
+export function pialAppearanceEnabled() {
+  try { return globalThis.localStorage?.getItem('rl.pialAppearance') !== 'off'; } catch { return true; }
+}
+/** Hidden verification A/B switch: `localStorage['rl.materialBoundary'] = 'off'` draws a revision-2 material-boundary
+ * state with the removal-field wall instead of the material band surface (read when a state is installed). */
+export function materialBoundaryEnabled() {
+  try { return globalThis.localStorage?.getItem('rl.materialBoundary') !== 'off'; } catch { return true; }
+}
+/** One worker job: the full request (the target's rows, always kept for recovery) and, when the worker holds the
+ * rows of the previous job, the edits against them. `reference`: the full reference build. */
+type MaterialBandJob = {seq: number; request: MaterialBandRequest; edit?: MaterialBandEdit; reference?: boolean};
+/** The worker's account of a result: the edits built together in it and the oldest one's wait in the worker. */
+type MaterialBandMerge = {edits: number; oldestWaitMs: number};
+type MaterialBandBackend = {build(job: MaterialBandJob): void; dispose(): void};
+/** Hidden A/B switch: `localStorage['rl.materialBandBuild'] = 'reference'` builds every band whole with the reference
+ * build and drops a result whose band is no longer the target's (the protocol before the incremental build). Read at
+ * each request. */
+export function materialBandReference() {
+  try { return globalThis.localStorage?.getItem('rl.materialBandBuild') === 'reference'; } catch { return false; }
+}
+/** One request at a time. If the worker becomes unavailable, finish the outstanding job with the same core (from
+ * its full request, which also gives that core the rows the next edits are made against). */
+function materialBandBackend(init: MaterialBandInit,
+  onResult: (seq: number, result: MaterialBandResult, build: MaterialBandCore['lastBuild'], merge?: MaterialBandMerge) => void,
+  onFailure: (seq: number, cause: unknown) => void): MaterialBandBackend {
+  let worker: Worker | undefined, inline: MaterialBandCore | undefined;
+  // Jobs sent and not yet answered (a result answers its own job and the older ones merged into it); `pending` is the
+  // newest, rebuilt whole inline if the worker fails.
+  const outstanding = new Map<number, MaterialBandJob>();
+  let pending: MaterialBandJob | undefined;
+  const runInline = (job: MaterialBandJob) => {
+    let result: MaterialBandResult;
+    const core = inline ??= new MaterialBandCore(init);
+    try { result = job.edit && core.lastBuild ? core.apply(job.edit) : core.build(job.request, {reference: job.reference}); }
+    catch (cause) { onFailure(job.seq, cause); return; }
+    onResult(job.seq, result, core.lastBuild);
+  };
+  const stopWorker = () => { worker?.terminate(); worker = undefined; };
+  const recover = () => {
+    stopWorker();
+    const job = pending;
+    pending = undefined; outstanding.clear();
+    // The inline core holds no rows yet: the full request, never the edits.
+    if (job) runInline({...job, edit: undefined});
+  };
+  if (typeof Worker !== 'undefined' && typeof window !== 'undefined') {
+    try {
+      worker = new Worker(new URL('./materialBoundary.worker.ts', import.meta.url), {type: 'module'});
+      worker.onerror = worker.onmessageerror = recover;
+      worker.onmessage = (event: MessageEvent<{seq: number; result?: MaterialBandResult; error?: string; build?: MaterialBandCore['lastBuild']; merge?: MaterialBandMerge}>) => {
+        const job = outstanding.get(event.data.seq);
+        if (!worker || (event.data.seq !== -1 && !job)) return;
+        if (!event.data.result || event.data.result.digest !== job?.request.digest) { recover(); return; }
+        for (const seq of [...outstanding.keys()]) if (seq <= event.data.seq) outstanding.delete(seq);
+        if (pending?.seq === event.data.seq) pending = undefined;
+        onResult(event.data.seq, event.data.result, event.data.build ?? null, event.data.merge);
+      };
+      worker.postMessage({type: 'init', init});
+    } catch { stopWorker(); }
+  }
+  return {build(job) {
+    if (!worker) { runInline(job); return; }
+    pending = job; outstanding.set(job.seq, job);
+    try {
+      worker.postMessage(job.edit ? {type: 'apply', seq: job.seq, edit: job.edit} : {type: 'build', seq: job.seq, request: job.request, reference: !!job.reference});
+    } catch { recover(); }
+  }, dispose() { pending = undefined; outstanding.clear(); stopWorker(); }};
+}
+/** Same row (identity, else the same label, mask words and distance strings). */
+function sameBandRow(a: MaterialBoundaryRow, b: MaterialBoundaryRow) {
+  if (a === b) return true;
+  if(labelBoundaryRow(a)||labelBoundaryRow(b))return a.length===b.length&&a.every((value,i)=>value===b[i]);
+  if (a[0] !== b[0] || a[1] !== b[1] || a[3] !== b[3] || (a[4] ?? null) !== (b[4] ?? null) || a.length !== b.length) return false;
+  const u = a[2], v = b[2];
+  if (u === v) return true;
+  if (!u || !v || u.length !== v.length) return false;
+  for (let i = 0; i < u.length; i++) if (u[i] !== v[i]) return false;
+  return true;
+}
+/** Hidden recording of the material band's worker inputs (`localStorage['rl.materialBandRecord'] = 'on'`, read when
+ * a band is created): `globalThis.__rlMaterialBandRecord = {init, requests}`, for offline verification of the build. */
+type MaterialBandRecord = {init: MaterialBandInit; requests: Array<MaterialBandRequest & {stateId: string; at: number}>};
+function materialBandRecorder(init: MaterialBandInit): MaterialBandRecord | undefined {
+  try { if (globalThis.localStorage?.getItem('rl.materialBandRecord') !== 'on') return undefined; } catch { return undefined; }
+  const record: MaterialBandRecord = {init, requests: []};
+  (globalThis as {__rlMaterialBandRecord?: MaterialBandRecord}).__rlMaterialBandRecord = record;
+  return record;
+}
+type BandSent = {at: number; stateId: string; edited?: number | null; reference?: boolean; wallRevision?:number};
+type MaterialBandState = {backend: MaterialBandBackend; owner: Uint16Array; seq: number; inFlight: number;
+  /** The newest job whose result was applied (results of older jobs are dropped). */
+  appliedSeq: number; record?: MaterialBandRecord;
+  /** Band digests sent ahead of their state's install, oldest first (`prefetchMaterialBand`), and the newest result
+   * received for one of them, held until its state is installed. */
+  ahead: string[]; held?: {seq: number; result: MaterialBandResult; build: MaterialBandCore['lastBuild']; merge?: MaterialBandMerge; at: number};
+  /** The rows the worker's incremental builder holds after the last job sent (null: send the next job whole). */
+  sentRows?: Map<number, MaterialBoundaryRow> | null;
+  /** A/B rebuild (`rebuildMaterialBand`): pending until a job is sent, then that job's seq. */
+  rebuild?: {seq: number | null};
+  target: {view: SurgicalView; material: MaterialBoundaryView} | null; sentDigest: string | null; result?: MaterialBandResult;
+  drawn?: {result: MaterialBandResult; wallRevision?:number; packet: SurgicalView['cutBoundaryTransportV1']; transport?: CutBoundaryTransport;
+    pia?: SourcePialBoundaryView; grid?: BrainShiftGrid | null;moved?:SurgicalView['moved']};
+  resultWallRevision?:number;wall?: Piece; patch?: THREE.Mesh; hidden?: Uint32Array; stats?: Record<string, number>};
+
 export class OperativeSourceScene {
   readonly group = new THREE.Group();
   readonly cavity = new CavityClip(CAVITY_PIA_PROBE_CELLS);
@@ -651,7 +936,11 @@ export class OperativeSourceScene {
   private readonly pieces: Piece[] = [];
   private readonly sourceVesselPieces:{piece:Piece;indices:Uint32Array}[] = [];
   private readonly lumenPieces=new Map<number,{piece:Piece;geometryKey:string}>();
+  private readonly vesselExteriors=new Map<THREE.Mesh,VesselExteriorDisplay>();
+  private vesselEstimateEvidence?:{view:SurgicalView; vacancy:DecodedVacancy|null};
+  private vesselHostDeparture?:{removed:SurgicalView['removed']; moved:SurgicalView['moved']; cells:Set<number>};
   private sourceVesselFaces?:Map<number,number[]>;
+  private readonly sourceWallOwners = new Map<number, number[]>();
   private vesselDeclaration?:SurgicalView['vesselLumenV1'];
   private ordinaryVesselExterior=false;
   private lumenKey='';
@@ -667,17 +956,21 @@ export class OperativeSourceScene {
   private tracts: Array<{lines: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>; layer: string}> = [];
   private readonly cavityWalls: Piece[] = [];
   private cavityFilms?: {positions: Float32Array; blood: THREE.BufferAttribute; clot: THREE.BufferAttribute; key: string};
+  /** Why active ooze sites are drawn without a film (an older bundle without the ooze-only rate); else null. */
+  oozeRateNote: string | null = null;
   private pialMesh?: THREE.Mesh;
   /** The assumed arachnoid over sulci the engine's grid fills (asset surface `arachnoid`). */
   private arachnoidMesh?: THREE.Mesh;
   /** Drawn tissue surfaces subject to the engine's vacancy (brain, tumour and the dura sheet). */
   private readonly vacancyBound: THREE.Mesh[] = [];
   readonly vacancy = new VacancyClip();
-  private vacancyKey?: {decoded: DecodedVacancy | null; owner?: Uint16Array};
+  private vacancyKey?: {decoded: DecodedVacancy | null; owner?: Uint16Array; removed: ReadonlySet<number>; fieldWall: boolean; content: string};
+  private admitted?: {owner?: Uint16Array; exposure: unknown; lumen: unknown; ordinary: unknown};
   private decodedVacancy?: {packet: SourceVacancyPacket | undefined; value: DecodedVacancy | null};
   /** Verification switch: withhold faces over vacancy (default) or draw every face the clip leaves. */
   vacancyEnabled = true;
   private readonly cavityPickShifts = new WeakMap<THREE.Mesh, BrainShiftDisplay>();
+  private cutWallShift?: BrainShiftDisplay;
   private fluidFloor?:{first:THREE.Mesh;grid:BrainShiftGrid|undefined;value:FluidFloorSource;limit:number};
   private readonly cavityLayerKinds: ReadonlyMap<string, string | undefined>;
   private cavityInput?: {occupancy: ReadonlyMap<number, number>; owner?: Uint16Array; moved: SurgicalView['moved'];
@@ -712,10 +1005,12 @@ export class OperativeSourceScene {
   private readonly duraThicknessMm: number;
 
   private readonly material: SourceMaterialFactory;
+  private readonly clipRenderer?: THREE.WebGLRenderer;
   constructor(asset: OperativeSourceAsset, layers: ReadonlyArray<{name: string; kind?: string; displayKind?: string}>, outwardRas: Point3,
-    material: SourceMaterialFactory) {
+    material: SourceMaterialFactory, clipRenderer?: THREE.WebGLRenderer) {
     const started = performance.now();
     this.material = material;
+    this.clipRenderer = clipRenderer;
     this.asset = asset;
     this.affine = asset.grid.affine;
     this.shape = asset.grid.shape;
@@ -756,9 +1051,13 @@ export class OperativeSourceScene {
       const brain = ['pial', 'white', 'tumourRim', 'tumourCore', 'arachnoid'].includes(surface.name);
       const vacancyBound = brain || surface.name === 'dura';
       const triangles = surface.name === 'pial' ? surface.triangles.slice() : surface.triangles;
+      const sharedPia = surface.name === 'pial' && asset.pialContactBound;
+      const geometry = sharedPia ? geometryOf(positions.slice(), normals.slice(), triangles, true) : geometryOf(positions, normals, triangles);
+      if (sharedPia) geometry.setAttribute('sourcePialVoxel', new THREE.BufferAttribute(positions, 3));
       this.cavityInward = surface.name === 'pial' || surface.name === 'arachnoid';
       this.cavityInside = surface.name === 'white' || /^tumour/.test(surface.name);
-      const piece = this.piece(geometryOf(positions, normals, triangles), layer, kind, brain ? 'surface' : 'surface', surface.ownerCells.map((c, i) => (c >= 0 ? c : surface.cells[i])) as Int32Array, brain ? 'brain' : 'head');
+      const piece = this.piece(geometry, layer, kind, sharedPia ? 'registered-pia' : 'surface',
+        surface.ownerCells.map((c, i) => (c >= 0 ? c : surface.cells[i])) as Int32Array, brain ? 'brain' : 'head');
       this.cavityInward = false; this.cavityInside = false;
       piece.mesh.name = 'source-surface:' + surface.name;
       if (UNDER_PIA_SURFACES.has('source-surface:' + surface.name)) {
@@ -769,12 +1068,13 @@ export class OperativeSourceScene {
       // Brain surfaces are clipped by the cavity field (the same field as the cavity wall), not by the
       // engine's current vacancy: one field gives one edge. The dura keeps the vacancy clip.
       if (vacancyBound) this.bindVacancy(piece.mesh, surface.name === 'dura', surface.name === 'dura');
-      if (surface.name === 'pial') this.pialMesh = piece.mesh;
+      if (surface.name === 'pial') { this.pialMesh = piece.mesh; this.installPialAppearance(piece.mesh, positions, normals, triangles, !!sharedPia); }
       if (surface.name === 'arachnoid') {
         this.arachnoidMesh = piece.mesh; piece.mesh.castShadow = false; piece.mesh.renderOrder = 1;
         // A membrane thins out at its edges: no hard-edged patch where it leaves the pia.
         piece.mesh.geometry.setAttribute('color', new THREE.BufferAttribute(edgeFade(surface.triangles, positions.length / 3, 3), 4));
         (piece.mesh.material as THREE.MeshStandardMaterial).vertexColors = true;
+        piece.mesh.userData.arachnoidBaseAlpha = Float32Array.from((piece.mesh.geometry.getAttribute('color').array as Float32Array).filter((_, i) => i % 4 === 3));
       }
       if (surface.name === 'skin' && surface.bodyEdgeMm && asset.outlines.scalp?.inner && this.outwardVoxel[2] >= .99999) {
         // The first real skin draw compiles the same material its wound banks will use.
@@ -860,7 +1160,8 @@ export class OperativeSourceScene {
       if (attribute.count < count || top >= attribute.count) console.error(`source surface ${layer}/${kind}/${role}: attribute ${name} has ${attribute.count} of ${count} vertices, index reaches ${top}`);
     // Surfaces inside the brain (white matter, tumour) stop a little short of the wall, behind it.
     const levelScale = this.cavityInside ? CAVITY_INSIDE_LEVEL_SCALE : 1;
-    if (group !== 'head' && clipCavity) this.cavity.install(material, undefined, this.cavityInward, levelScale);
+    const pialSource = geometry.hasAttribute('sourcePialVoxel') ? 'sourcePialVoxel' : undefined;
+    if (group !== 'head' && clipCavity) this.cavity.install(material, pialSource, this.cavityInward, levelScale);
     if (role === 'surface' && kind === 'skull') boneSurfaceFinish(material);
     if (role === 'surface' && kind === 'dura') duraSheetFinish(material);
     const mesh = new THREE.Mesh(geometry, material);
@@ -966,8 +1267,8 @@ export class OperativeSourceScene {
   /** Withhold drawn tissue where the engine holds no material (`VacancyClip`): brain, tumour and dura
    * fragments at rest on or beside removed tissue are discarded where they are displayed over the
    * engine's current vacancy. The packet must belong to this state and scene. */
-  syncSourceVacancy(view: SurgicalView | undefined) {
-    if (!this.vacancyBound.length) return;
+  syncSourceVacancy(view: SurgicalView | undefined, acceptedView=true) {
+    if (!this.vacancyBound.length&&!this.vesselExteriors.size) return;
     const supplied = view?.sourceVacancyV1;
     const same = (a?: SourceVacancyPacket, b?: SourceVacancyPacket) => a === b || !!a && !!b && a.stateId === b.stateId &&
       a.sceneId === b.sceneId && a.vacantRunsLE128 === b.vacantRunsLE128 && sameArray(a.low, b.low) && sameArray(a.shape, b.shape);
@@ -976,16 +1277,29 @@ export class OperativeSourceScene {
     const decoded = this.decodedVacancy.value;
     const vacancy = this.vacancyEnabled && decoded && this.owner && decoded.stateId === view?.stateId &&
       supplied?.sceneId === view?.scene.sceneId ? decoded : null;
-    // The decoded vacancy is bound to one state id, which also fixes the removed set and the owner grid.
-    if (this.vacancyKey && this.vacancyKey.decoded === vacancy && this.vacancyKey.owner === this.owner) return;
-    this.vacancyKey = {decoded: vacancy, owner: this.owner};
+    this.vesselEstimateEvidence=acceptedView&&view?{view,vacancy}:undefined;
+    this.syncVacatedVesselEstimates();
+    if (!this.vacancyBound.length) return;
+    // A new state id with the same vacant runs and the same removed cells draws the same fields: keep them
+    // (a held tool move used to rebuild both fields on every engine state).
+    const previous = this.vacancyKey;
+    const compatible = previous && previous.owner === this.owner && previous.removed === this.removedSourceCells &&
+      previous.fieldWall === !!this.fieldWall;
+    if (compatible && previous.decoded === vacancy) return;
+    const content = vacancy ? [supplied!.vacantRunsLE128, ...supplied!.low, ...supplied!.shape].join('|') : '';
+    this.vacancyKey = {decoded: vacancy, owner: this.owner, removed: this.removedSourceCells, fieldWall: !!this.fieldWall, content};
+    if (compatible && previous.content === content) return;
     if (!vacancy) return this.vacancy.set(null);
     // Vacated cells only: empty now but tissue at rest. A cell the grid holds as CSF or air at rest is
     // not a removal, so a pial surface over a sulcus never opens.
     const {low, shape, vacant} = vacancy, [, ny, nz] = this.shape, cells = new Map<number, number>(), rest = this.owner!;
+    // Under the removal-field wall, removed brain and vessel cells are clipped by the field itself at sub-sample
+    // precision (the same distance as the wall): the whole-cell vacancy field would open the pia a cell wider than
+    // the wall and leave slits at the mouth.
+    const fieldOwned = this.fieldWall ? (cell: number) => this.removedSourceCells.has(cell) && (this.brainRegions.has(rest[cell]) || this.vesselRegions.has(rest[cell])) : null;
     for (let x = 0, n = 0; x < shape[0]; x++) for (let y = 0; y < shape[1]; y++) for (let z = 0; z < shape[2]; z++, n++) {
       const cell = ((x + low[0]) * ny + y + low[1]) * nz + z + low[2];
-      if (vacant[n] && rest[cell]) cells.set(cell, 1);
+      if (vacant[n] && rest[cell] && !fieldOwned?.(cell)) cells.set(cell, 1);
     }
     // Removed drawn tissue (not bone or scalp) gates the test at rest.
     const owner = this.owner!, removed = new Map<number, number>();
@@ -997,6 +1311,43 @@ export class OperativeSourceScene {
     }
     this.vacancy.set(cavityField(cells, this.shape, CAVITY_STEP, VACANCY_SIGMA_CELLS, 3),
       cavityField(removed, this.shape, CAVITY_STEP, VACANCY_GATE_SIGMA_CELLS, 3));
+  }
+
+  private syncVacatedVesselEstimates() {
+    if(!this.vesselExteriors.size)return;
+    const asset=this.asset.vessels!,owner=this.owner,evidence=this.vesselEstimateEvidence;
+    const available=this.ordinaryVesselExterior&&this.vacancyEnabled&&owner&&evidence?.vacancy;
+    if(available&&evidence&&(this.vesselHostDeparture?.removed!==evidence.view.removed||this.vesselHostDeparture?.moved!==evidence.view.moved)){
+      const {removed,moved}=evidence.view,cells=new Set(removed);
+      for(const [from,to] of moved??[])if(from!==to)cells.add(from);
+      this.vesselHostDeparture={removed,moved,cells};
+    }
+    for(const [mesh,display] of this.vesselExteriors){
+      const departed=this.vesselHostDeparture?.cells;
+      let masked:DetachedVesselEstimate[]=[];
+      if(available&&departed?.size){
+        if(display.candidates?.owner!==owner){
+          const faces=this.vesselFacesByPath(asset).get(display.path)!;
+          display.candidates={owner,estimates:detachedVesselEstimates(asset,faces,display.fullyEstimatedFaces,owner,this.vesselRegions)};
+        }
+        masked=display.candidates.estimates.filter(estimate=>vacatedVesselEstimate(estimate,owner,departed,available,this.shape));
+      }
+      if(masked.length===display.masked.length&&masked.every((estimate,i)=>estimate===display.masked[i]))continue;
+      display.masked=masked;
+      const geometry=mesh.geometry,index=geometry.getIndex()!,array=index.array as Uint16Array|Uint32Array;
+      const base=display.base??=array.slice(), hidden=new Set(masked.flatMap(estimate=>estimate.faces)), estimates=new Set<number>();
+      let output=0;
+      for(let i=0;i<base.length;i+=3){
+        if(hidden.has(i/3))continue;
+        if(display.estimates.has(i/3))estimates.add(output/3);
+        array[output++]=base[i]; array[output++]=base[i+1]; array[output++]=base[i+2];
+      }
+      index.needsUpdate=true;
+      geometry.setDrawRange(0,output);
+      geometry.userData.sourceExteriorTriangles=display.sourceTriangles-hidden.size;
+      mesh.userData.sourceEstimateFaces=estimates;
+      mesh.userData.vacatedSourceVesselEstimates=masked;
+    }
   }
 
   /** Build the cut halves of one body's surfaces the first time the body moves. */
@@ -1263,12 +1614,21 @@ export class OperativeSourceScene {
   }
 
   /** Apply the engine state: body motion, cut seams, planned outlines and removed tissue. */
-  update(view: SurgicalView) {
+  update(view: SurgicalView, preparedVessels?:PreparedSceneVessels) {
     const started = performance.now();
+    this.updateSharedPia((view as SurgicalView & {sourcePialBoundaryV1?: SourcePialBoundaryView}).sourcePialBoundaryV1);
     const exposure = view.operativeExposureV1;
     const removed = new Set(view.removed);
-    this.removedSourceCells = removed;
-    if (exposure) for (const name of ['scalp', 'bone', 'dura'] as const) {
+    const sameCells = removed.size === this.removedSourceCells.size && view.removed.every(cell => this.removedSourceCells.has(cell));
+    if (!sameCells) this.removedSourceCells = removed;
+    // Incremental admission: a layer whose inputs are the same objects as at the last update (the bridge's
+    // field-level delta keeps unchanged view fields identical) and whose removed cells are unchanged is not
+    // touched. Without that identity every layer runs its own cheaper content check, as before.
+    const last = this.admitted;
+    const sameRemoved = !!last && sameCells && last.owner === this.owner;
+    this.admitted = {owner: this.owner, exposure, lumen: view.vesselLumenV1, ordinary: this.ordinaryVesselExterior};
+    const exposureSame = sameRemoved && !!exposure && last?.exposure === exposure && unchangedFields(view, ['operativeExposureV1']);
+    if (exposure && !exposureSame) for (const name of ['scalp', 'bone', 'dura'] as const) {
       const body = exposure.bodies[name];
       const display = this.bodies.get(name);
       if (!display || !body) continue;
@@ -1290,14 +1650,101 @@ export class OperativeSourceScene {
     this.updateBoneRemoval(removed, exposure?.bodies.bone?.cells);
     this.updateCavity(view, removed);
     this.updateBleeding(view);
+    if (this.fieldWall) {
+      const sendStarted = performance.now();
+      this.sendField();
+      this.timings.cavityMs += performance.now() - sendStarted;
+    }
+    this.wallLining.update(view);
     this.vesselDeclaration=view.vesselLumenV1;
-    this.updateVesselLumens(removed);
+    if (!(sameRemoved && last?.lumen === view.vesselLumenV1 && last.ordinary === this.ordinaryVesselExterior && unchangedFields(view, ['vesselLumenV1']))) this.updateVesselLumens(removed, preparedVessels);
     this.refreshVisibility();
     this.timings.updateMs = performance.now() - started;
   }
 
-  private updateVesselLumens(removed:ReadonlySet<number>) {
-    const asset=this.asset.vessels, declaration=this.vesselDeclaration;
+  private pialBoundaryPacket?: SourcePialBoundaryView;
+  private updateSharedPia(packet: SourcePialBoundaryView | undefined) {
+    const mesh = this.pialMesh, rest = this.voxel.get('pial');
+    if (!mesh || !rest || !this.asset.pialContactBound) return;
+    const prior = this.pialBoundaryPacket;
+    if (packet === prior || (packet && prior && packet.schema === prior.schema &&
+        packet.positionsSha256 === prior.positionsSha256 && packet.trianglesSha256 === prior.trianglesSha256 &&
+        packet.ownersSha256 === prior.ownersSha256 && packet.positionsByVertexLE === prior.positionsByVertexLE)) return;
+    const started = performance.now();
+    const moves = packet ? sharedPialMoves(packet, rest.positions, this.surfaces.get('pial')?.sourceDigests) : null;
+    this.pialBoundaryPacket = packet && {...packet};
+    mesh.userData.sharedPialBoundary = !!moves;
+    const geometry = mesh.geometry;
+    // The packet lists every vertex away from rest. `pialTarget` is rest plus the current packet, kept resident and
+    // changed only at the previous and current packet's vertices, so a state costs its moved count, not the mesh.
+    let next = rest.positions, candidates: Uint32Array | null = null;
+    if (moves?.indices.length) {
+      const target = this.pialTarget ??= rest.positions.slice();
+      candidates = updatePialTarget(target, rest.positions, this.pialTargetMoved, moves.indices, moves.positions);
+      this.pialTargetMoved = moves.indices;
+      next = target;
+    } else if (this.pialTarget) {
+      updatePialTarget(this.pialTarget, rest.positions, this.pialTargetMoved, new Uint32Array(0), new Float32Array(0));
+      this.pialTargetMoved = new Uint32Array(0);
+    }
+    const attribute = geometry.getAttribute('position') as THREE.BufferAttribute;
+    const normals = geometry.getAttribute('normal') as THREE.BufferAttribute;
+    // Admission by sub-range (incrementalVertexUpdate.ts): once the normals are this full recompute's own, a moved
+    // state writes and uploads only its changed vertex rows and the normals of their faces, bit-identically.
+    // Normals come from the pristine source triangles: triangles hidden under a material-boundary cut still shade
+    // their neighbours as before.
+    const pristine = this.surfaces.get('pial')?.triangles;
+    if (next !== rest.positions && this.pialNormalsComputed && pristine instanceof Uint32Array) {
+      this.pialAdjacency ??= vertexFaceAdjacency(pristine, attribute.count);
+      const update = applyMovedVertices(geometry, next, candidates, this.pialAdjacency, pristine);
+      if (update) {
+        containMovedVertices(geometry, attribute.array as Float32Array, update.changedVertices);
+        this.pialAdmission = {incremental: 1, changed: update.changed, renormalised: update.renormalised, ms: performance.now() - started};
+        return;
+      }
+    }
+    attribute.clearUpdateRanges();
+    normals.clearUpdateRanges();
+    attribute.set(next);
+    attribute.needsUpdate = true;
+    this.pialNormalsComputed = next !== rest.positions;
+    if (next !== rest.positions) {
+      const indices = pristine ?? geometry.index?.array;
+      if (indices instanceof Uint32Array && normals.array instanceof Float32Array) {
+        updateIndexedVertexNormals(next, indices, normals.array);
+        normals.needsUpdate = true;
+      } else geometry.computeVertexNormals();
+    } else {
+      normals.set(rest.normals);
+      normals.needsUpdate = true;
+    }
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+    this.pialAdmission = {incremental: 0, changed: attribute.count, renormalised: attribute.count, ms: performance.now() - started};
+  }
+  private pialNormalsComputed = false;
+  private pialTarget?: Float32Array;
+  private pialTargetMoved: Uint32Array = new Uint32Array(0);
+  private pialAdjacency?: VertexAdjacency;
+  /** The last shared-pia admission: incremental or whole, vertices written and renormalised, main-thread ms. */
+  pialAdmission: {incremental: number; changed: number; renormalised: number; ms: number} | null = null;
+
+  /** Plan a large motion update against the installed source, without mutating scene or pick objects. */
+  prepareVesselMotion(view:SurgicalView,owner:Uint16Array|undefined,ordinary:boolean) {
+    if(!owner||owner!==this.owner||ordinary!==this.ordinaryVesselExterior)return undefined;
+    if(this.admitted?.lumen===view.vesselLumenV1&&unchangedFields(view,['vesselLumenV1','removed']))return undefined;
+    const vesselIds=view.scene.regions.filter(region=>region.material==='vessel').map(region=>region.id);
+    if(vesselIds.length!==this.vesselRegions.size||vesselIds.some(id=>!this.vesselRegions.has(id)))return undefined;
+    const plan=this.planVesselLumens(view.vesselLumenV1,new Set(view.removed));
+    if(!plan||plan.walls.length<64)return undefined;
+    const counts=new Map<number,number>();
+    if(plan.exteriorPaths.size)for(const index of plan.exteriorPaths)
+      counts.set(index,(this.vesselFacesByPath(plan.source.asset).get(index)?.length??0)/3);
+    return {plan,counts};
+  }
+
+  private planVesselLumens(declaration:SurgicalView['vesselLumenV1'],removed:ReadonlySet<number>):VesselScenePlan|undefined {
+    const asset=this.asset.vessels;
     if(!asset||(!this.lumenKey&&!declaration))return;
     const sourcePaths=asset.segmentKind.length;
     const paths=new Map<number,VesselLumenSegment>();
@@ -1305,9 +1752,9 @@ export class OperativeSourceScene {
     const lostPaths=new Set<number>();
     const suppressedSpans=new Map<number,Set<number>>();
     const unresolvedSpans=new Map<number,Set<number>>();
-    const continuousExteriors=new Map<number,number[]>();
-    const wallOwner=(cell:number|null)=>cell===null||!Number.isInteger(cell)||cell<0||cell>=this.shape[0]*this.shape[1]*this.shape[2]||
-      removed.has(cell)||(this.owner!==undefined&&!this.vesselRegions.has(this.owner[cell]))?null:cell;
+    const exteriorPaths=new Set<number>();
+    const source={asset,affine:this.affine,owner:this.owner,vesselRegions:this.vesselRegions,cellCount:this.shape[0]*this.shape[1]*this.shape[2]};
+    const wallOwner=(cell:number|null)=>vesselWallOwner(source,removed,cell);
     if(asset.centrelineSha256&&asset.centrelineSha256===declaration?.sourceCentrelineSha256){
       for(const row of declaration.segments){
         const i=row.sourcePathIndex;
@@ -1330,17 +1777,29 @@ export class OperativeSourceScene {
         if(this.ordinaryVesselExterior&&unresolved>0&&unresolved<row.pointsRasMm.length-1&&
             !row.unsupportedSpans?.length&&!row.cut&&!breach){
           const faces=this.vesselFacesByPath(asset).get(i);
-          if(faces?.length)continuousExteriors.set(i,faces);
+          if(faces?.length)exteriorPaths.add(i);
         }
       }
     }
     const shapeKeys=new Map([...paths].map(([index,row])=>[index,JSON.stringify([row.pointsRasMm,row.lumenRadiiMm,
       row.wallThicknessMm,row.cut,row.unsupportedSpans,row.unresolvedSourceSpans,row.localizedEndClippingRevision])]));
-    const pieceKeys=new Map([...paths].map(([index,{id,sourceCells,lateralBreach:b}])=>
-      [index,JSON.stringify([id,shapeKeys.get(index),sourceCells,b&&[b.station,b.sourceCell,b.innerRasMm,b.outerRasMm,b.openingRadiusMm]])]));
+    const pieceKeys=new Map([...paths].map(([index,{id,sourceCells,lateralBreach:b}])=>{
+      // The signed source exterior has its own wall owners, independent of the lumen stations.
+      let excluded: number[] | undefined;
+      if (exteriorPaths.has(index)) {
+        let owners = this.sourceWallOwners.get(index);
+        if (!owners) {
+          const faces = this.vesselFacesByPath(asset).get(index)!;
+          owners = [...new Set(faces.map(vertex => asset.wallCells[vertex]))].filter(cell => cell >= 0);
+          this.sourceWallOwners.set(index, owners);
+        }
+        excluded = owners.filter(cell => wallOwner(cell) === null);
+      }
+      return [index,JSON.stringify([id,shapeKeys.get(index),sourceCells,excluded,b&&[b.station,b.sourceCell,b.innerRasMm,b.outerRasMm,b.openingRadiusMm]])] as const;
+    }));
     const spanMask=(rows:Map<number,Set<number>>)=>[...rows].sort(([a],[b])=>a-b).map(([index,spans])=>[index,[...spans]]);
     const maskKey=JSON.stringify([[...replacedPaths].sort((a,b)=>a-b),[...lostPaths].sort((a,b)=>a-b),
-      spanMask(suppressedSpans),spanMask(unresolvedSpans),[...continuousExteriors.keys()].sort((a,b)=>a-b)]);
+      spanMask(suppressedSpans),spanMask(unresolvedSpans),[...exteriorPaths].sort((a,b)=>a-b)]);
     const key=JSON.stringify([!!declaration,maskKey,[...pieceKeys]]);
     if(this.lumenKey===key)return;
     const point=(i:number)=>new THREE.Vector3().fromArray(asset.centrelinePoints,3*i);
@@ -1356,26 +1815,31 @@ export class OperativeSourceScene {
       paths.add(index);
       byNode.set(key,paths);
     }
-    const bores=new Map<number,ReturnType<typeof operativeJoinedBore>>();
-    const bore=(index:number)=>{
-      let joined=bores.get(index);
-      if(!joined){joined=operativeJoinedBore(paths.get(index)!);bores.set(index,joined);}
-      return joined;
-    };
-    const walls=[...paths].flatMap(([index,segment])=>{
+    const walls:VesselMotionPlan['walls']=[],geometryKeys=new Map<number,string>();
+    for(const index of paths.keys()){
       const [start,end]=ends.get(index)!;
       const atStart=byNode.get(node(start))!,atEnd=byNode.get(node(end))!;
       const neighbors=new Set([...atStart,...atEnd]);
       neighbors.delete(index);
       const adjacent=[...neighbors].filter(i=>paths.has(i)).sort((a,b)=>a-b);
       const unresolved=[atStart.size===1,atEnd.size===1] as const;
-      const exterior=continuousExteriors.get(index);
-      const geometryKey=JSON.stringify([pieceKeys.get(index),!!exterior,unresolved,adjacent.map(i=>shapeKeys.get(i))]);
-      if(this.lumenPieces.get(index)?.geometryKey===geometryKey)return [];
-      const mesh=exterior?ordinaryVesselSourceExterior(segment,asset,exterior,wallOwner,adjacent.map(bore),unresolved):
-        {...operativeVesselWall(segment,adjacent.map(bore),unresolved),estimates:undefined};
-      return [{index,segment,geometryKey,...mesh}];
-    });
+      const exterior=exteriorPaths.has(index);
+      const geometryKey=JSON.stringify([pieceKeys.get(index),exterior,unresolved,adjacent.map(i=>shapeKeys.get(i))]);
+      if(this.lumenPieces.get(index)?.geometryKey===geometryKey)continue;
+      walls.push({index,adjacent,unresolved,exterior});
+      geometryKeys.set(index,geometryKey);
+    }
+    return {source,baseKey:this.lumenKey,key,maskKey,hasDeclaration:!!declaration,walls,paths,removed,
+      replacedPaths,lostPaths,suppressedSpans,unresolvedSpans,exteriorPaths,geometryKeys};
+  }
+
+  private updateVesselLumens(removed:ReadonlySet<number>,prepared?:PreparedSceneVessels) {
+    const canUsePrepared=prepared&&prepared.plan.source.owner===this.owner&&prepared.plan.baseKey===this.lumenKey;
+    const plan=canUsePrepared?prepared.plan:this.planVesselLumens(this.vesselDeclaration,removed);
+    if(!plan)return;
+    const {source,key,maskKey,paths,replacedPaths,lostPaths,suppressedSpans,unresolvedSpans,exteriorPaths,geometryKeys}=plan;
+    const asset=source.asset, sourcePaths=asset.segmentKind.length;
+    const walls=canUsePrepared?prepared.walls:buildVesselMotion(source,plan,exteriorPaths.size?this.vesselFacesByPath(asset):undefined);
     if(this.lumenPathsKey!==maskKey){
       const spanForVertex=new Map<number,number>();
       const sourceSpan=(vertex:number,owner:number)=>{
@@ -1403,7 +1867,7 @@ export class OperativeSourceScene {
         if(replacedPaths.size)for(let i=0;i<indices.length;i+=3){
           const ids=[indices[i],indices[i+1],indices[i+2]];
           const owners=ids.map(v=>asset.wallSegment[v]);
-          if(owners.every(owner=>owner===owners[0])&&continuousExteriors.has(owners[0]))continue;
+          if(owners.every(owner=>owner===owners[0])&&exteriorPaths.has(owners[0]))continue;
           if(ids.some((id,i)=>lostPaths.has(owners[i])||suppressedSpans.get(owners[i])?.has(sourceSpan(id,owners[i]))))continue;
           const unknown=ids.map((id,i)=>unresolvedSpans.get(owners[i])?.has(sourceSpan(id,owners[i]))??false);
           const outsideModel=owners.map(owner=>!replacedPaths.has(owner));
@@ -1418,6 +1882,7 @@ export class OperativeSourceScene {
     }
     const replaced=new Set(walls.map(wall=>wall.index));
     for(const [index,{piece}] of this.lumenPieces)if(!paths.has(index)||replaced.has(index)){
+      this.vesselExteriors.delete(piece.mesh);
       piece.mesh.removeFromParent();
       piece.mesh.geometry.dispose();
       piece.mesh.customDepthMaterial?.dispose();
@@ -1425,46 +1890,38 @@ export class OperativeSourceScene {
       this.pieces.splice(this.pieces.indexOf(piece),1);
       this.lumenPieces.delete(index);
     }
-    for(const {index,segment,geometryKey,geometry,cells,rimTriangles,estimates} of walls){
+    for(const {index,positions,normals,indices,cells,rimTriangles,exterior} of walls){
       const kind=asset.segmentKind[index]===1?'artery':asset.segmentKind[index]===2?'vein':'unknown';
-      const source=this.sourceVesselPieces.find(({piece})=>piece.mesh.userData.vesselKind===kind)?.piece;
-      const layer=source?.layer??this.sourceVesselPieces[0]?.piece.layer??'Vessel (source estimate)';
-      const positions=rasToVoxel(geometry.getAttribute('position').array as Float32Array,this.affine);
-      const normals=normalsToVoxel(geometry.getAttribute('normal').array as Float32Array,this.affine);
+      const stock=this.sourceVesselPieces.find(({piece})=>piece.mesh.userData.vesselKind===kind)?.piece;
+      const layer=stock?.layer??this.sourceVesselPieces[0]?.piece.layer??'Vessel (source estimate)';
+      const geometry=new THREE.BufferGeometry();
       geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
       geometry.setAttribute('normal',new THREE.BufferAttribute(normals,3));
+      geometry.setIndex(new THREE.BufferAttribute(indices,1));
       geometry.computeBoundingSphere();
       const wall=this.piece(geometry,layer,kind==='unknown'?'vessel':kind,'vessel',cells,'vessel',undefined,false);
-      wall.mesh.name=(estimates?'operative-vessel-source-exterior:':'operative-vessel-lumen:')+segment.id;
-      if(estimates){
-        wall.mesh.userData.sourceEstimateFaces=estimates;
-        // From inside the supported bore, see the inward-facing analytic
-        // lining. The display-only source exterior cannot block that ray.
+      wall.mesh.name=(exterior?'operative-vessel-source-exterior:':'operative-vessel-lumen:')+paths.get(index)!.id;
+      if(exterior){
+        this.vesselExteriors.set(wall.mesh,{...exterior,path:index,masked:[]});
+        geometry.userData.sourceExteriorTriangles=exterior.sourceTriangles;
+        geometry.userData.acceptedLiningTriangles=exterior.liningTriangles;
+        wall.mesh.userData.sourceEstimateFaces=exterior.estimates;
+        // From inside the supported bore, see the inward-facing analytic lining.
         (wall.mesh.material as THREE.MeshStandardMaterial).side=THREE.FrontSide;
       }
       wall.mesh.userData.vesselKind=kind;
       wall.mesh.userData.openRimTriangles=rimTriangles;
       (wall.mesh.material as THREE.MeshStandardMaterial).color.set(SOURCE_VESSEL_COLORS[kind]);
-      this.lumenPieces.set(index,{piece:wall,geometryKey});
+      this.lumenPieces.set(index,{piece:wall,geometryKey:geometryKeys.get(index)!});
     }
     const displayed=[...this.lumenPieces.values()].filter(({piece})=>(piece.mesh.geometry.index?.count??0)>0);
-    this.lumenCoverage=declaration?{renderedPaths:displayed.length-continuousExteriors.size,sourcePaths,sourceExteriorPaths:continuousExteriors.size,
+    this.lumenCoverage=plan.hasDeclaration?{renderedPaths:displayed.length-exteriorPaths.size,sourcePaths,sourceExteriorPaths:exteriorPaths.size,
       openCuts:displayed.filter(({piece})=>piece.mesh.userData.openRimTriangles>0).length}:null;
     this.lumenKey=key;
   }
 
   private vesselFacesByPath(asset:NonNullable<OperativeSourceAsset['vessels']>) {
-    if(this.sourceVesselFaces)return this.sourceVesselFaces;
-    const faces=new Map<number,number[]>();
-    const {wallTriangles,wallSegment}=asset;
-    for(let i=0;i<wallTriangles.length;i+=3){
-      const a=wallTriangles[i],b=wallTriangles[i+1],c=wallTriangles[i+2],path=wallSegment[a];
-      if(path>=asset.segmentKind.length||wallSegment[b]!==path||wallSegment[c]!==path)continue;
-      const row=faces.get(path);
-      if(row)row.push(a,b,c);else faces.set(path,[a,b,c]);
-    }
-    this.sourceVesselFaces=faces;
-    return faces;
+    return this.sourceVesselFaces??=vesselFacesByPath(asset);
   }
 
   private moveFlap(flap: Flap, transport: ExposureBodyTransport, changed: boolean, removed: ReadonlySet<number>, body: OperativeExposureBody, fold?: HingeFold) {
@@ -1482,9 +1939,9 @@ export class OperativeSourceScene {
     }
     // Body cells the engine removed (a kerf, an evacuated flap) take their part of the flap with them.
     const gone = body.cells.filter((id) => removed.has(id));
-    const key = gone.join(',');
-    if (key === flap.goneKey) return;
-    flap.goneKey = key;
+    const last = flap.goneIds;
+    if (last && last.length === gone.length && gone.every((id, i) => id === last[i])) return;
+    flap.goneIds = gone;
     const goneSet = new Set(gone.map((id) => transport.byId.get(id)!));
     const base = flap.baseIndex, kept: number[] = [];
     for (let t = 0; t < base.length; t += 3) {
@@ -1967,6 +2424,14 @@ export class OperativeSourceScene {
   /** Removed brain, tumour and vessel cells: the clip field and the cavity wall. */
   private updateCavity(view: SurgicalView, removed: ReadonlySet<number>) {
     const owner = this.owner;
+    const field = (view as unknown as {cusaV4?: {removalFieldV1?: RemovalFieldView}}).cusaV4?.removalFieldV1;
+    const material = materialBoundaryOf(view);
+    const streamed=!!view.episodeDisplay?.fieldRevisions.materialBoundaryV1;
+    if (owner && material?.rows.length && (streamed||(field?.declaration as {materialBoundary?: string} | undefined)?.materialBoundary === material.materialBoundary) &&
+      !(this.failedBand?.owner === owner && this.failedBand.digest === material.bandDigest) && materialBoundaryEnabled()) { this.updateMaterialBand(view, material, owner); return; }
+    if (this.materialBand) this.dropMaterialBand();
+    if (field && owner && removalFieldWallEnabled()) { this.updateFieldCavity(view, removed, field, owner); return; }
+    if (this.fieldWall) this.dropFieldWall();
     const include = (cell: number) => !owner || this.brainRegions.has(owner[cell]) || this.vesselRegions.has(owner[cell]);
     const occupancy = removalOccupancy(removed, view.cusaProgressV1, include);
     const moved = occupancy.size ? (view.moved ?? []) : [];
@@ -1988,6 +2453,7 @@ export class OperativeSourceScene {
       const wall = cavityWallField(occupancy, this.shape, this.cavityOpening(occupancy, removed));
       this.timings.cavityFieldMs = performance.now() - fieldStarted;
       this.cavity.set(wall?.field ?? null, wall?.level ?? CAVITY_LEVEL);
+      this.openArachnoid();
       this.cavityVolume = wall ? {cells: wall.volumeCells, level: wall.level, removedField: wall.removedField} : null;
     }
     for (const piece of this.cavityWalls) {
@@ -2003,6 +2469,608 @@ export class OperativeSourceScene {
     this.fluidFloor = undefined;
     if (this.cavity.field && owner) this.buildCavityWalls(regions, removed, this.cavity.field, this.cavity.level, moved, owner);
     this.timings.cavityMs = performance.now() - started;
+  }
+  /** Removal field revision 2 with a pia-clipped material field (`materialBoundarySurface.ts`): the registered pial
+   * mesh stays the pia everywhere; where the uncut field says tissue was carved its triangles are hidden (by
+   * sub-range, the pristine index still giving the normals) and replaced by a clipped PATCH of the same triangles
+   * (a child mesh with the pial material, attributes interpolated). The cut WALL is the zero set of the piecewise-
+   * linear uncut field on the engine's tetrahedral split inside the lattice pia, welded to the patch's edge, posed
+   * node by node through `cutBoundaryTransportV1`. Built in a worker for the newest admitted band (one request in
+   * flight; a newer state replaces the queued one). */
+  private materialBand?: MaterialBandState & {wallMaterial?: THREE.MeshStandardMaterial};
+  private failedBand?: {owner: Uint16Array; digest: string};
+  onMaterialBandError?: (message: string) => void;
+  /** Anatomy-driven pial shading (gyral crowns and sulci, scattering, arachnoid film): `pialAppearance.ts`. */
+  readonly pialAppearance = new PialAppearance();
+  private foldWorker?: Worker;
+  private installPialAppearance(mesh: THREE.Mesh, positions: Float32Array, normals: Float32Array, triangles: Uint32Array, sharedPia: boolean) {
+    if (!pialAppearanceEnabled()) return;
+    this.pialAppearance.install(mesh.material as THREE.Material, sharedPia ? 'sourcePialVoxel' : 'position', this.cavity.uniforms);
+    const apply = (field: ReturnType<typeof foldField>) => { this.pialAppearance.set(field, [...this.outwardVoxel]); this.onAsyncChange?.(); };
+    if (typeof Worker !== 'undefined' && typeof window !== 'undefined') {
+      const worker = this.foldWorker = new Worker(new URL('./pialFold.worker.ts', import.meta.url), {type: 'module'});
+      worker.onmessage = (event: MessageEvent<ReturnType<typeof foldField>>) => { apply(event.data); worker.terminate(); if (this.foldWorker === worker) this.foldWorker = undefined; };
+      worker.postMessage({positions: positions.slice(), normals: normals.slice(), triangles: triangles.slice()});
+    } else apply(foldField(positions, normals, triangles));
+  }
+  /** Measurements of the last applied band (rows, vertices, triangles, worker and main-thread ms). */
+  materialBandStats: Record<string, number> | null = null;
+  get materialBandPending() {
+    const mb = this.materialBand;
+    return !!mb && (mb.inFlight > 0 || (!!mb.target && mb.target.material.bandDigest !== mb.sentDigest));
+  }
+  get episodeWallStatus():import('../surgical-episode').EpisodeWallStatus|null {
+    const mb=this.materialBand,display=mb?.target?.view.episodeDisplay;
+    if(!display||!mb?.target)return null;
+    const wallRevision=mb.drawn?(mb.drawn.wallRevision??0):null;
+    return {episodeId:display.episodeId,fieldRevision:display.revision,wallRevision,
+      ageTicks:wallRevision===null?null:Math.max(0,display.revision-wallRevision),
+      pending:mb.target.material.bandDigest!==mb.drawn?.result.digest};
+  }
+  /** The material band's drawn parts (audits): the wall mesh, the pial patch and the hidden source triangles. */
+  get materialBandParts() {
+    const mb = this.materialBand;
+    return mb ? {wall: mb.wall?.mesh, patch: mb.patch, hidden: mb.hidden, result: mb.result} : undefined;
+  }
+  private pialSource(): PialSource | undefined {
+    const geometry = this.pialMesh?.geometry, triangles = this.surfaces.get('pial')?.triangles;
+    return geometry && triangles ? {geometry, triangles} : undefined;
+  }
+  private dropMaterialBand() {
+    const mb = this.materialBand!;
+    if (mb.wall) this.removePiece(mb.wall, true);
+    mb.wallMaterial?.dispose();
+    if (mb.patch) { mb.patch.removeFromParent(); mb.patch.geometry.dispose(); }
+    const pial = this.pialSource(), index = pial?.geometry.index;
+    if (pial && index && mb.hidden?.length) hidePialTriangles(index, pial.triangles, mb.hidden, new Uint32Array(0));
+    if (this.pialMesh) this.cavity.gate(this.pialMesh.material as THREE.Material, true);
+    mb.backend.dispose();
+    if (this.cavity.field === mb.result?.carved) this.cavity.set(null);
+    this.materialBand = undefined;
+    this.cavityFilms = undefined; this.fluidFloor = undefined; this.lazyFloor = undefined;
+  }
+  private removePiece(piece: Piece, geometry: boolean) {
+    piece.mesh.removeFromParent();
+    if (geometry) piece.mesh.geometry.dispose();
+    const at = this.pieces.indexOf(piece); if (at >= 0) this.pieces.splice(at, 1);
+    const wall = this.cavityWalls.indexOf(piece); if (wall >= 0) this.cavityWalls.splice(wall, 1);
+  }
+  private updateMaterialBand(view: SurgicalView, material: MaterialBoundaryView, owner: Uint16Array) {
+    const started = performance.now();
+    if (this.fieldWall) this.dropFieldWall();
+    for (const piece of [...this.cavityWalls]) if (piece !== this.materialBand?.wall) {
+      this.removePiece(piece, true); piece.mesh.customDepthMaterial?.dispose(); (piece.mesh.material as THREE.Material).dispose();
+    }
+    if (this.materialBand && this.materialBand.owner !== owner) this.dropMaterialBand();
+    if (!this.materialBand) {
+      const pia = this.voxel.get('pial'), triangles = this.surfaces.get('pial')?.triangles;
+      const init: MaterialBandInit = {shape: this.shape, n: material.subSamplesPerAxis, spacingMm: Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1,
+        labels: owner, pialRegions: [...this.brainRegions], regions: view.scene.regions.map(r => ({id: r.id, name: r.name, material: r.material})),
+        outward: [...this.outwardVoxel] as [number, number, number], pial: pia && triangles ? {positions: pia.positions, normals: pia.normals, triangles} : null};
+      const backend = materialBandBackend(init,
+        (seq, result, build, merge) => { if (this.materialBand?.backend === backend) this.applyMaterialBand(seq, result, build, merge); },
+        (seq, cause) => { if (this.materialBand?.backend === backend) this.failMaterialBand(seq, cause); });
+      this.materialBand = {backend, owner, seq: 0, inFlight: 0, appliedSeq: 0, ahead: [], target: null, sentDigest: null, record: materialBandRecorder(init)};
+      // The registered pia is clipped by geometry (hidden triangles and the patch), not by the cavity texture.
+      if (this.pialMesh) this.cavity.gate(this.pialMesh.material as THREE.Material, false);
+    }
+    const mb = this.materialBand;
+    mb.target = {view, material};
+    // States prefetched up to this one are installed (a coalesced state is never installed); a held result whose state
+    // is now installed, or was passed over, is drawn now.
+    const installed = mb.ahead.indexOf(material.bandDigest);
+    if (installed >= 0) mb.ahead.splice(0, installed + 1);
+    const held = mb.held;
+    if (held && !mb.ahead.includes(held.result.digest)) { mb.held = undefined; this.drawMaterialBand(held.seq, held.result, held.build, held.merge, held.at); }
+    this.cavityInput = {occupancy: new Map(), owner, moved: view.moved ?? [], removed: view.removed, regions: view.scene.regions};
+    this.cavitySourceAt = this.cavityResolver(view.moved ?? [], this.removedSourceCells, owner);
+    this.sendMaterialBand();
+    // The same band under a new transport or pia (traction, release): re-pose only.
+    this.poseMaterialBand();
+    this.timings.cavityMs = performance.now() - started;
+  }
+  /** Send the target band: as row edits against the rows the worker holds (so every result is a base for the next
+   * and cuts arriving during a build never restart it), or whole when the worker holds none or under the reference
+   * switch. One job in flight. */
+  private sendMaterialBand(material = this.materialBand?.target?.material, view = this.materialBand?.target?.view) {
+    const mb = this.materialBand;
+    if (!mb?.target || !material) return;
+    const {rows, pialDistanceQuantumMm, bandDigest, materialBoundary} = material;
+    if (bandDigest === mb.sentDigest) return;
+    const reference = !!material.labelBoundary||materialBandReference();
+    // Incremental protocol: edits go to the worker as they come (it merges those arriving during a build into the
+    // next one); a whole request, and every job of the reference protocol, waits for the job in flight.
+    if (mb.inFlight && (reference || !mb.sentRows)) return;
+    const request: MaterialBandRequest = {rows, quantumMm: pialDistanceQuantumMm, digest: bandDigest, law: materialBoundary};
+    const target = new Map<number, MaterialBoundaryRow>();
+    for (const row of rows) target.set(row[0], row);
+    let edit: MaterialBandEdit | undefined;
+    if (!reference && mb.sentRows) {
+      const set: MaterialBoundaryRow[] = [], drop: number[] = [];
+      for (const row of rows) { const held = mb.sentRows.get(row[0]); if (!held || !sameBandRow(held, row)) set.push(row); }
+      for (const cell of mb.sentRows.keys()) if (!target.has(cell)) drop.push(cell);
+      edit = {set, drop, quantumMm: pialDistanceQuantumMm, law: materialBoundary, digest: bandDigest};
+    }
+    mb.sentRows = reference ? null : target;
+    mb.sentDigest = bandDigest;
+    mb.inFlight = ++mb.seq;
+    if (mb.rebuild && mb.rebuild.seq === null) mb.rebuild.seq = mb.seq;
+    this.bandSentAt.set(mb.seq, {at: performance.now(), stateId: view?.stateId ?? '', edited: edit ? edit.set.length + edit.drop.length : null,
+      reference,wallRevision:view?.episodeDisplay?.fieldRevisions.materialBoundaryV1??0});
+    mb.backend.build({seq: mb.seq, request, edit, reference});
+    mb.record?.requests.push({rows, quantumMm: pialDistanceQuantumMm, digest: bandDigest, law: materialBoundary, stateId: view?.stateId ?? '', at: performance.now()});
+  }
+  /** A live state's band, sent to the worker when the state is received, before it is installed (the install waits for
+   * the view merge, the React transition and a frame: 50-440 ms on scenario-11). Its result is held until that state
+   * is installed and drawn with it, so no frame shows the band of a state whose other fields are not drawn. Only as
+   * edits to a band of the same scene and law under the incremental protocol; false when not sent. */
+  prefetchMaterialBand(view: SurgicalView) {
+    const mb = this.materialBand;
+    if (!mb?.target || !mb.sentRows || mb.owner !== this.owner || materialBandReference()) return false;
+    const material = materialBoundaryOf(view);
+    if (!material?.rows.length || material.labelBoundary || material.materialBoundary !== mb.target.material.materialBoundary ||
+      material.pialDistanceQuantumMm !== mb.target.material.pialDistanceQuantumMm || material.bandDigest === mb.sentDigest) return false;
+    mb.ahead.push(material.bandDigest);
+    this.sendMaterialBand(material, view);
+    return true;
+  }
+  /** Hidden A/B check: build the held target's band again from its full rows, by the build the reference switch
+   * names, and announce it (`rl-material-band-rebuilt`) once it is drawn. False: no band. */
+  rebuildMaterialBand() {
+    const mb = this.materialBand;
+    if (!mb?.target) return false;
+    mb.sentDigest = null; mb.sentRows = null; mb.rebuild = {seq: null}; mb.ahead = []; mb.held = undefined;
+    this.sendMaterialBand();
+    return true;
+  }
+  private failMaterialBand(seq: number, cause: unknown) {
+    const mb = this.materialBand;
+    if (!mb?.target || seq <= mb.appliedSeq || seq > mb.seq || mb.sentDigest === null) return;
+    const sent = this.bandSentAt.get(seq);
+    this.bandSentAt.delete(seq);
+    this.logAsync({kind: 'band', outcome: 'failed', seq, stateId: sent?.stateId, sentAt: sent?.at, doneAt: performance.now()});
+    const {view} = mb.target;
+    this.failedBand = {owner: mb.owner, digest: mb.sentDigest};
+    this.dropMaterialBand();
+    this.onMaterialBandError?.(`Material boundary unavailable: ${cause instanceof Error ? cause.message : String(cause)}`);
+    // Retry a newer target, or use the removal-field display for this failed digest.
+    this.updateCavity(view, this.removedSourceCells);
+    this.updateBleeding(view);
+    this.sendField();
+    this.refreshVisibility();
+    this.onAsyncChange?.();
+  }
+  private applyMaterialBand(seq: number, result: MaterialBandResult, build: MaterialBandCore['lastBuild'] = null, merge?: MaterialBandMerge) {
+    const mb = this.materialBand;
+    // A result answers its own job and the jobs merged into it (all older); a result older than the drawn one is not
+    // sent by the worker.
+    if (!mb?.target || seq <= mb.appliedSeq || seq > mb.seq) return;
+    mb.appliedSeq = seq;
+    if (mb.inFlight === seq) mb.inFlight = 0;
+    const sent = this.bandSentAt.get(seq);
+    let firstSentAt = sent?.at;
+    for (const [s, at] of this.bandSentAt) if (s <= seq) { firstSentAt = Math.min(firstSentAt ?? at.at, at.at); this.bandSentAt.delete(s); }
+    // A band older than the target is drawn (it is newer than the drawn one) and the newest is sent as edits against
+    // it; the reference protocol dropped it and sent the newest whole.
+    const superseded = result.digest !== mb.target.material.bandDigest;
+    if (superseded && !mb.target.view.episodeDisplay && (sent?.reference ?? materialBandReference())) {
+      this.logAsync({kind: 'band', outcome: 'stale', seq, stateId: sent?.stateId, sentAt: sent?.at, doneAt: performance.now(), workerMs: result.stats.ms.total, phases: {...result.stats.ms},
+        vertices: result.stats.vertices, triangles: result.stats.wallTriangles});
+      this.sendMaterialBand(); return;
+    }
+    // The band of a state not installed yet: held (a newer one replaces it) until that state is installed.
+    if (mb.ahead.includes(result.digest)) { mb.held = {seq, result, build, merge, at: performance.now()}; this.bandHeld.set(seq, {sent, firstSentAt}); return; }
+    this.drawMaterialBand(seq, result, build, merge, undefined, {sent, firstSentAt});
+  }
+  private readonly bandHeld = new Map<number, {sent?: BandSent; firstSentAt?: number}>();
+  private drawMaterialBand(seq: number, result: MaterialBandResult, build: MaterialBandCore['lastBuild'], merge: MaterialBandMerge | undefined,
+    heldAt?: number, timing?: {sent?: BandSent; firstSentAt?: number}) {
+    const mb = this.materialBand!;
+    if (heldAt !== undefined) { timing = this.bandHeld.get(seq); this.bandHeld.clear(); }
+    const sent = timing?.sent, firstSentAt = timing?.firstSentAt;
+    const superseded = result.digest !== mb.target!.material.bandDigest;
+    const started = performance.now();
+    const previous = mb.result;
+    mb.result = result;
+    mb.resultWallRevision=sent?.wallRevision;
+    // The clip of the surfaces under and over the pia (white matter, tumour, arachnoid): the carved samples. The
+    // worker's region is against the surface it returned before this one (results arrive in order and each is
+    // applied): used only while the clip holds that surface's field.
+    const cavityUpload = this.cavity.set(result.carved, .5, !(sent?.reference ?? materialBandReference()),
+      result.carvedRegion && previous && this.cavity.field === previous.carved ? result.carvedRegion : undefined);
+    const cavityAt = performance.now();
+    const pial = this.pialSource(), index = pial?.geometry.index;
+    if (pial && index) { hidePialTriangles(index, pial.triangles, mb.hidden, result.hidden); mb.hidden = result.hidden; }
+    const hiddenAt = performance.now();
+    this.poseMaterialBand();
+    const posedAt = performance.now();
+    this.openArachnoid();
+    const mainStages = {cavity: cavityAt - started, hide: hiddenAt - cavityAt, pose: posedAt - hiddenAt, arachnoid: performance.now() - posedAt};
+    const {stats} = result;
+    this.materialBandStats = {rows: stats.rows, shellCells: stats.shellCells, vertices: stats.vertices, wallTriangles: stats.wallTriangles,
+      patchTriangles: stats.patchTriangles, hiddenTriangles: stats.hiddenTriangles, weldTriangles: stats.weldTriangles, pialLoops: stats.pialLoops,
+      wallLoops: stats.wallLoops, weldedLoops: stats.weldedLoops, flippedLoops: stats.flippedLoops, carvedSamples: stats.carvedSamples,
+      depthQueries: stats.depthQueries, piaVsFieldN: stats.piaVsField.n, piaVsFieldP95Mm: stats.piaVsField.p95 ?? NaN, piaVsFieldMaxMm: stats.piaVsField.max ?? NaN,
+      workerMs: stats.ms.total, mainApplyMs: performance.now() - started, updates: (this.materialBandStats?.updates ?? 0) + 1};
+    const entry: SourceAsyncEntry = {kind: 'band', outcome: 'applied', seq, stateId: sent?.stateId, sentAt: sent?.at, doneAt: performance.now(), workerMs: stats.ms.total, phases: {...stats.ms},
+      mainMs: performance.now() - started, vertices: stats.vertices, triangles: stats.wallTriangles, cells: stats.rows, rebuilt: 'mesh',
+      latticePoints: stats.latticePoints, shellCells: stats.shellCells, depthQueries: stats.depthQueries, superseded, digest: result.digest,
+      edited: sent?.edited ?? null, build: sent?.reference ? 'reference' : build ? `${build.mode}:${build.cells}:${build.regionPoints}` : 'whole', mainStages, cavityUpload,
+      ...(heldAt !== undefined ? {heldMs: started - heldAt} : {}),
+      ...(merge ? {merge: {...merge, firstSentAt}} : {})};
+    this.logAsync(entry);
+    if (mb.rebuild?.seq === seq) {
+      mb.rebuild = undefined;
+      globalThis.document?.dispatchEvent(new CustomEvent('rl-material-band-rebuilt', {detail: {digest: result.digest, stateId: sent?.stateId,
+        build: sent?.reference ? 'reference' : 'incremental', workerMs: stats.ms.total, vertices: stats.vertices, bytes: bandBytesDigest(result)}}));
+    }
+    this.sendMaterialBand();
+    // The renderer's follow-up (layers on the cavity floor, field appearance): timed for the gate, after `doneAt`.
+    const followed = performance.now();
+    this.onAsyncChange?.();
+    entry.followMs = performance.now() - followed;
+  }
+  /** Pose the wall (nodes through the cut transport, weld vertices on the pia) and the pial patch. */
+  private poseMaterialBand() {
+    const mb = this.materialBand, result = mb?.result;
+    // Incremental protocol: the drawn band follows the newest transport and pia while a newer band is built.
+    if (!mb?.target || !result || (!mb.target.view.episodeDisplay&&(mb.target.material.labelBoundary||materialBandReference()) &&
+      (mb.inFlight || result.digest !== mb.target.material.bandDigest))) return;
+    const {view} = mb.target;
+    const packet = view.cutBoundaryTransportV1, grid = this.cutWallShift?.grid, pia = this.pialBoundaryPacket;
+    const moved=result.labelSamplesPerAxis?view.moved:undefined;
+    const drawn = mb.drawn;
+    if (drawn?.result === result && drawn.packet === packet && drawn.grid === grid && drawn.pia === pia&&drawn.moved===moved) return;
+    const started = performance.now();
+    const transport = CutBoundaryTransport.decode(packet, view.scene.sceneId, this.shape, this.affine);
+    const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1;
+    const pial = this.pialSource();
+    if (drawn?.result === result && mb.wall) {
+      // The same band under a new transport, shift or pia: re-pose the drawn wall in place (motion and posed normal
+      // rewritten where they changed, uploaded by sub-range) and the patch on the current pia.
+      const geometry = mb.wall.mesh.geometry as THREE.BufferGeometry;
+      const {bound, boundNodes, changed} = poseMaterialWallInPlace(geometry, result, transport, grid, this.shape, pial,moved);
+      if (pial && mb.patch) posePialPatch(result, pial, mb.patch.geometry);
+      this.fluidFloor = undefined; this.lazyFloor = undefined;
+      this.updateBleeding(view);
+      mb.drawn = {result, packet, transport, grid, pia,moved,wallRevision:mb.resultWallRevision};
+      mb.stats = {bound, boundNodes, vertices: result.positions.length / 3, poseMs: performance.now() - started};
+      this.logAsync({kind: 'band-pose', outcome: 'applied', stateId: view.stateId, doneAt: performance.now(), mainMs: mb.stats.poseMs,
+        vertices: mb.stats.vertices, triangles: geometry.index ? geometry.index.count / 3 : 0, rebuilt: 'ranges', changed,
+        cause: [drawn.packet !== packet && 'transport', drawn.grid !== grid && 'shift', drawn.pia !== pia && 'pia'].filter(Boolean).join('+')});
+      return;
+    }
+    const {wall, top, bound, boundNodes} = materialWallGeometry(result, transport, grid, [...this.outwardVoxel], spacing, this.shape, pial,moved);
+    if (mb.wall) this.removePiece(mb.wall, true);
+    const regions = this.cavityInput?.regions ?? [];
+    const cortex = regions.find(r => /cortex/i.test(r.name)) ?? regions.find(r => this.brainRegions.has(r.id));
+    const layer = cortex?.name ?? 'cavity';
+    const created = !mb.wallMaterial;
+    const wallPiece = this.piece(wall, layer, this.cavityLayerKinds.get(layer) ?? 'cortex', 'cavity', new Int32Array(), 'brain', mb.wallMaterial, false);
+    mb.wallMaterial = wallPiece.mesh.material as THREE.MeshStandardMaterial;
+    if (created) cavityWallFinish(mb.wallMaterial, this.cavity.uniforms, {...this.wallMarks, sourceRest: true}, this.wallLining.uniforms);
+    wallPiece.mesh.name = 'source-cavity-wall';
+    wallPiece.mesh.userData.materialBoundary = true;
+    if(result.wallOwners)wallPiece.mesh.userData.labelOwners={wall:result.wallOwners,wallFaces:result.wall.length/3,
+      skin:pial?undefined:result.skinOwners};
+    wallPiece.mesh.visible = this.visibility(layer);
+    wallPiece.mesh.userData.cavityClip = this.cavity.uniforms;
+    wallPiece.mesh.userData.cavityOwnerNormals = wall.getAttribute('ownerNormal');
+    wallPiece.mesh.userData.cavityMouth = {outwardVoxel: [...this.outwardVoxel], top, spacing};
+    wallPiece.mesh.castShadow = false;
+    installCutWallMesh(wallPiece.mesh);
+    wallPiece.mesh.userData.brainShiftUniforms = this.cutWallShift?.uniforms;
+    mb.wall = wallPiece;
+    this.cavityWalls.push(wallPiece);
+    // The patch: the pial material itself on the clipped source triangles (a child of the pial mesh, so it follows
+    // its visibility, transform and draw order).
+    if (pial && this.pialMesh) {
+      if (mb.patch && mb.patch.geometry.getIndex()?.array !== result.patch.triangles) { mb.patch.removeFromParent(); mb.patch.geometry.dispose(); mb.patch = undefined; }
+      if (!mb.patch) {
+        const patch = new THREE.Mesh(posePialPatch(result, pial), this.pialMesh.material);
+        patch.name = 'source-surface:pial-patch';
+        patch.userData.materialBoundary = true;
+        patch.userData.sourceSurface = true;
+        patch.castShadow = this.pialMesh.castShadow; patch.receiveShadow = this.pialMesh.receiveShadow;
+        patch.renderOrder = this.pialMesh.renderOrder;
+        patch.customDepthMaterial = this.pialMesh.customDepthMaterial;
+        patch.frustumCulled = false;
+        this.pialMesh.add(patch);
+        mb.patch = patch;
+      } else posePialPatch(result, pial, mb.patch.geometry);
+    }
+    this.cavityFilms = {positions: wall.getAttribute('position').array as Float32Array, blood: wall.getAttribute('bloodFilm') as THREE.BufferAttribute,
+      clot: wall.getAttribute('clotFilm') as THREE.BufferAttribute, key: ''};
+    this.fluidFloor = undefined; this.lazyFloor = undefined;
+    this.updateBleeding(view);
+    mb.drawn = {result, packet, transport, grid, pia,moved,wallRevision:mb.resultWallRevision};
+    mb.stats = {bound, boundNodes, vertices: result.positions.length / 3, poseMs: performance.now() - started};
+    this.logAsync({kind: 'band-pose', outcome: 'applied', stateId: view.stateId, doneAt: performance.now(), mainMs: mb.stats.poseMs,
+      vertices: mb.stats.vertices, triangles: wall.index ? wall.index.count / 3 : 0, rebuilt: 'mesh',
+      cause: [drawn?.result !== result && 'band', drawn?.packet !== packet && 'transport', drawn?.grid !== grid && 'shift', drawn?.pia !== pia && 'pia'].filter(Boolean).join('+')});
+  }
+  /** Display work of this scene for the hidden harness, without effect on drawing: each worker request of the
+   * material band and the field wall with its outcome (`stale`: the result's band digest was no longer the
+   * target's, so it was dropped and the newest band sent), and each main-thread pose of the band wall. The
+   * renderer's frame record drains it; at most 512 entries are held. */
+  readonly asyncLog: SourceAsyncEntry[] = [];
+  private readonly bandSentAt = new Map<number, BandSent>();
+  private logAsync(entry: SourceAsyncEntry) {
+    this.asyncLog.push(entry);
+    if (this.asyncLog.length > 512) this.asyncLog.splice(0, this.asyncLog.length - 512);
+  }
+  /** Under `removalFieldV1` the wall is the field's own surface (`removalFieldWall.ts`): extracted on the
+   * sub-sample lattice from the cells the engine removes and collides with, re-extracted per chunk where
+   * cells changed, and written into the GPU buffers of those chunks only. The clip field of the source
+   * surfaces is the same signed distance, so the pial edge meets the wall. */
+  private fieldWall?: FieldWallState;
+  /** Measurements of the last applied field update (cells changed, chunks, worker and main-thread ms, bytes). */
+  fieldWallStats: Record<string, number> | null = null;
+  /** Called when an asynchronous field-wall update has been applied (the renderer redraws and re-syncs). */
+  onAsyncChange?: () => void;
+  private dropFieldWall() {
+    const fw = this.fieldWall!;
+    if (fw.piece) {
+      fw.piece.mesh.removeFromParent();
+      (fw.piece.mesh.material as THREE.Material).dispose();
+      this.pieces.splice(this.pieces.indexOf(fw.piece), 1);
+      const at = this.cavityWalls.indexOf(fw.piece);
+      if (at >= 0) this.cavityWalls.splice(at, 1);
+    }
+    fw.backend.dispose();
+    fw.gpu.geometry.dispose();
+    if (this.cavity.field === fw.clip.field || this.cavity.uniforms.uCavity.value === fw.clip.texture) this.cavity.set(null);
+    fw.clip.dispose();
+    this.fieldWall = undefined;
+    this.cavityFilms = undefined;
+    this.fluidFloor = undefined;
+    this.lazyFloor = undefined;
+  }
+  /** Stage a field state. `update` sends it with the same accepted view's film inputs. */
+  private updateFieldCavity(view: SurgicalView, removed: ReadonlySet<number>, field: RemovalFieldView, owner: Uint16Array) {
+    const started = performance.now();
+    const regions = view.scene.regions, n = field.declaration?.subSamplesPerAxis ?? 4;
+    const supplied = view.cutBoundaryTransportV1, prior = this.fieldWall?.cut?.transport;
+    const transport = prior && prior.packet === supplied ? prior :
+      CutBoundaryTransport.decode(supplied, view.scene.sceneId, this.shape, this.affine);
+    // Legacy cavity pieces (a state drawn before the field was declared) go.
+    for (const piece of [...this.cavityWalls]) if (piece !== this.fieldWall?.piece) {
+      piece.mesh.removeFromParent(); piece.mesh.geometry.dispose(); piece.mesh.customDepthMaterial?.dispose();
+      (piece.mesh.material as THREE.Material).dispose();
+      this.pieces.splice(this.pieces.indexOf(piece), 1);
+      this.cavityWalls.splice(this.cavityWalls.indexOf(piece), 1);
+    }
+    const sameRegions = (a: SurgicalView['scene']['regions']) => sameArray(a, regions, (x, y) => x.id === y.id && x.name === y.name && x.material === y.material);
+    if (this.fieldWall && (this.fieldWall.n !== n || this.fieldWall.owner !== owner ||
+      !sameRegions(this.fieldWall.regions) || !!this.fieldWall.cut !== !!transport)) this.dropFieldWall();
+    if (!this.fieldWall) {
+      const pia = this.voxel.get('pial'), timing = fieldWallTimingEnabled();
+      const init: FieldCoreInit = {shape: this.shape, n, owner, brainIds: [...this.brainRegions], vesselIds: [...this.vesselRegions],
+        regions: regions.map(r => ({id: r.id, name: r.name, material: r.material})),
+        pial: pia ? {...pia, triangles: this.surfaces.get('pial')?.triangles} : null,
+        outward: [...this.outwardVoxel] as [number, number, number], spacing: Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1};
+      const backend = fieldBackend(init, timing, (seq, result, worker) => {
+        const field = this.fieldWall;
+        if (field?.backend === backend && field.sentAt.has(seq)) this.applyField(seq, result, worker);
+      });
+      this.fieldWall = {n, owner, regions, timing, backend,
+        gpu: new FieldWallGeometry({ownerNormal: 3, cavityDepth: 1, cavityOpen: 1, cavityKeep: 1, wallTint: 3, wallTissue: 4, bloodFilm: 1, clotFilm: 1,
+          ...(transport ? {[CUT_WALL_MOTION]: 4, [CUT_WALL_NORMAL]: 3} : {})}),
+        clip: new FieldClipVolume(n, 8 * n, this.clipRenderer), tops: new Map(), top: NaN, sent: {removed: new Set(), partial: new Map(), emptied: new Set()},
+        target: null, seq: 0, inFlight: 0, sentAt: new Map(), ...(transport ? {cut: {transport, topologyChanged: true, dirty: new Set<number>()}} : {})};
+    }
+    const fw = this.fieldWall;
+    const partial = new Map<number, string>(), emptied = new Set(field.emptied ?? []);
+    for (const [name, words] of Object.entries(field.cells)) partial.set(Number(name), words.join(','));
+    if (fw.cut && transport) {
+      const before = fw.target;
+      fw.cut.topologyChanged ||= !before || removed.size !== before.removed.size || partial.size !== before.partial.size ||
+        emptied.size !== before.emptied.size || [...emptied].some(cell => !before.emptied.has(cell)) ||
+        [...removed].some(cell => !before.removed.has(cell)) || [...partial].some(([cell, key]) => before.partial.get(cell) !== key);
+      fw.cut.transport = transport;
+    }
+    fw.target = {stateId: view.stateId, removed, partial, rows: field.cells, emptied};
+    this.cavityInput = {occupancy: new Map(), owner, moved: view.moved ?? [], removed: view.removed, regions};
+    this.cavitySourceAt = this.cavityResolver(view.moved ?? [], removed, owner);
+    this.timings.cavityMs = performance.now() - started;
+  }
+  /** Send the difference between the latest admitted state and what the worker holds (one request in flight). */
+  private sendField(force = false) {
+    const fw = this.fieldWall;
+    if (!fw || !fw.target || (fw.inFlight && !force)) return;
+    const t0 = performance.now(), {sent, target} = fw;
+    const removedAdded: number[] = [], removedDropped: number[] = [], emptiedAdded: number[] = [], emptiedDropped: number[] = [];
+    const rows: Array<[number, number[] | null]> = [];
+    for (const c of target.removed) if (!sent.removed.has(c)) removedAdded.push(c);
+    for (const c of sent.removed) if (!target.removed.has(c)) removedDropped.push(c);
+    for (const c of target.emptied) if (!sent.emptied.has(c)) emptiedAdded.push(c);
+    for (const c of sent.emptied) if (!target.emptied.has(c)) emptiedDropped.push(c);
+    for (const [c, key] of target.partial) if (sent.partial.get(c) !== key) rows.push([c, target.rows[String(c)]]);
+    for (const c of sent.partial.keys()) if (!target.partial.has(c)) rows.push([c, null]);
+    const films = fw.pendingFilms;
+    if (!removedAdded.length && !removedDropped.length && !emptiedAdded.length && !emptiedDropped.length && !rows.length && !films && fw.piece) return;
+    fw.sent = {removed: new Set(target.removed), partial: new Map(target.partial), emptied: new Set(target.emptied)};
+    fw.pendingFilms = undefined;
+    const seq = ++fw.seq;
+    fw.inFlight++;
+    fw.sentAt.set(seq, {at: performance.now(), diffMs: performance.now() - t0, cells: removedAdded.length + removedDropped.length + rows.length,
+      ...(fw.timing ? {stateId: target.stateId} : {})});
+    fw.backend.update(seq, {removedAdded, removedDropped, partial: rows, emptiedAdded, emptiedDropped, ...(films ? {films} : {})}, !fw.piece);
+  }
+  /** Apply a worker result: GPU sub-ranges of the changed chunks, the clip blocks, depth when the mouth moved. */
+  private applyField(seq: number, result: CoreResult, worker?: FieldWorkerTrace) {
+    const fw = this.fieldWall;
+    if (!fw) return;
+    fw.inFlight = Math.max(0, fw.inFlight - 1);
+    const started = performance.now(), sent = fw.sentAt.get(seq);
+    fw.sentAt.delete(seq);
+    for (const c of result.changed) { if (Number.isFinite(c.top)) fw.tops.set(c.key, c.top); else fw.tops.delete(c.key); }
+    for (const key of result.removed) fw.tops.delete(key);
+    let top = -Infinity;
+    for (const t of fw.tops.values()) top = Math.max(top, t);
+    const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1, o = this.outwardVoxel;
+    const depthOf = (chunk: {positions: Float32Array}) => {
+      const p = chunk.positions, d = new Float32Array(p.length / 3);
+      for (let v = 0; v < d.length; v++) d[v] = (top - (p[3 * v] * o[0] + p[3 * v + 1] * o[1] + p[3 * v + 2] * o[2])) * spacing;
+      return d;
+    };
+    const interimShift = fw.cut && this.fieldWallPending ? this.cutWallShift?.grid : undefined;
+    const vertices: ChunkVertices[] = result.changed.map(c => ({key: c.key, positions: c.positions, normals: c.normals, indices: c.indices,
+      extra: {ownerNormal: c.ownerNormal, cavityDepth: depthOf(c), cavityOpen: c.open, cavityKeep: c.keep, wallTint: c.tint, wallTissue: c.tissue, bloodFilm: c.blood, clotFilm: c.clot,
+        ...(fw.cut ? {[CUT_WALL_MOTION]: interimCutWallMotion(c.positions, interimShift), [CUT_WALL_NORMAL]: new Float32Array(c.positions.length)} : {})}}));
+    const bytesBefore = fw.gpu.stats.bytes;
+    const grown = fw.gpu.apply(vertices, result.removed);
+    for (const f of result.films ?? []) { fw.gpu.writeChunk(f.key, 'bloodFilm', f.blood); fw.gpu.writeChunk(f.key, 'clotFilm', f.clot); }
+    if (top !== fw.top) { fw.gpu.rewrite('cavityDepth', depthOf); fw.top = top; }
+    fw.clip.apply(result.changed, result.removed, SDF_CLAMP);
+    if (fw.clip.texture) this.cavity.setResident(fw.clip.field, fw.clip.texture, .5);
+    const geometry = fw.gpu.geometry;
+    const regions = fw.regions;
+    if (!fw.piece || grown || result.changed.length || result.removed.length) {
+      // A new mesh object (same material and buffers) so consumers caching by mesh see the new wall.
+      const previous = fw.piece, material = previous ? previous.mesh.material as THREE.MeshStandardMaterial : undefined;
+      if (previous) {
+        previous.mesh.removeFromParent();
+        this.pieces.splice(this.pieces.indexOf(previous), 1);
+        this.cavityWalls.splice(this.cavityWalls.indexOf(previous), 1);
+      }
+      const cortex = regions.find(r => /cortex/i.test(r.name)) ?? regions.find(r => this.brainRegions.has(r.id));
+      const layer = cortex?.name ?? 'cavity';
+      const piece = this.piece(geometry, layer, this.cavityLayerKinds.get(layer) ?? 'cortex', 'cavity', new Int32Array(), 'brain', material, false);
+      if (!material) cavityWallFinish(piece.mesh.material as THREE.MeshStandardMaterial, this.cavity.uniforms,
+        {...this.wallMarks, sourceRest: true}, this.wallLining.uniforms);
+      piece.mesh.name = 'source-cavity-wall';
+      piece.mesh.userData.removalField = true;
+      piece.mesh.userData.cavityClip = this.cavity.uniforms;
+      piece.mesh.userData.cavityOwnerNormals = geometry.getAttribute('ownerNormal');
+      piece.mesh.castShadow = false;
+      if (fw.cut) {
+        installCutWallMesh(piece.mesh);
+        piece.mesh.userData.brainShiftUniforms = this.cutWallShift?.uniforms;
+      }
+      fw.piece = piece;
+      this.cavityWalls.push(piece);
+      this.cavityFilms = {positions: geometry.getAttribute('position').array as Float32Array, blood: geometry.getAttribute('bloodFilm') as THREE.BufferAttribute,
+        clot: geometry.getAttribute('clotFilm') as THREE.BufferAttribute, key: this.cavityFilms?.key ?? ''};
+      this.fluidFloor = undefined;
+    }
+    fw.piece.mesh.userData.cavityMouth = {outwardVoxel: [...o], top, spacing};
+    if (result.changed.length || result.removed.length) this.openArachnoid();
+    if (fw.cut) {
+      for (const c of result.changed) fw.cut.dirty.add(c.key);
+      this.syncFieldCutMotion();
+    }
+    const done = performance.now();
+    this.logAsync({kind: 'field', outcome: 'applied', seq, stateId: sent?.stateId, sentAt: sent?.at, doneAt: done, workerMs: result.timings.totalMs,
+      mainMs: done - started, chunks: result.timings.chunks, cells: result.timings.cellsChanged, rebuilt: !fw.piece || grown ? 'mesh' : 'ranges'});
+    this.fieldWallStats = {cellsChanged: result.timings.cellsChanged, chunks: result.timings.chunks, workerMs: result.timings.totalMs,
+      workerExtractMs: result.timings.extractMs, workerAttributesMs: result.timings.attributesMs, workerFilmsMs: result.timings.filmsMs,
+      mainSendMs: sent?.diffMs ?? 0, mainApplyMs: done - started, sendToApplyMs: sent ? done - sent.at : 0,
+      uploadBytes: fw.gpu.stats.bytes - bytesBefore, grown: grown ? 1 : 0, liveChunks: fw.tops.size, vertices: fw.gpu.stats.vertices, triangles: fw.gpu.stats.triangles,
+      updates: (this.fieldWallStats?.updates ?? 0) + 1};
+    this.sendField();
+    const dependentsStarted = fw.timing ? performance.now() : 0;
+    this.onAsyncChange?.();
+    if (fw.timing && sent?.stateId) {
+      const epoch = performance.timeOrigin;
+      window.dispatchEvent(new CustomEvent('anatomy-wall-timing', {detail: {
+        stateId: sent.stateId, seq, sentAt: sent.at, receivedAt: started, appliedAt: done, finishedAt: performance.now(),
+        dependentsStarted, workerStartedAt: worker && worker.startedAtEpochMs - epoch,
+        workerFinishedAt: worker && worker.finishedAtEpochMs - epoch, ...this.fieldWallStats,
+      }}));
+    }
+  }
+  /** Match bindings to the wall's admitted rest topology before applying a
+   * motion receipt. A held-only update rewrites local display attributes. */
+  private syncFieldCutMotion() {
+    const fw = this.fieldWall, cut = fw?.cut, target = fw?.target;
+    if (!fw || !cut || !target || !fw.piece || this.fieldWallPending) return;
+    const grid = this.cutWallShift?.grid;
+    if (!cut.topologyChanged && cut.drawn?.transport === cut.transport && cut.drawn.grid === grid && !cut.dirty.size) return;
+    if (!cut.display || cut.topologyChanged) {
+      const tissue = new Set([...this.brainRegions, ...this.vesselRegions]);
+      cut.display = new CutWallDisplay(new RestCutSupportIndex(this.shape, fw.n, fw.owner, tissue, target.removed,
+        target.rows, this.affine, target.emptied), this.affine);
+      cut.topologyChanged = false;
+    }
+    const previous = cut.drawn, display = cut.display;
+    const poseChanged = previous?.transport !== cut.transport || previous?.display !== display;
+    let applied = false;
+    for (const [key, chunk] of fw.gpu.liveChunks) {
+      if (previous?.grid === grid && !cut.dirty.has(key) && !(poseChanged &&
+        (display.overlaps(chunk, cut.transport) || (previous && previous.display.overlaps(chunk, previous.transport))))) continue;
+      const values = display.bake(chunk, cut.transport, grid);
+      fw.gpu.writeChunk(key, CUT_WALL_MOTION, values.motion);
+      fw.gpu.writeChunk(key, CUT_WALL_NORMAL, values.normal);
+      applied = true;
+    }
+    cut.dirty.clear();
+    cut.drawn = {transport: cut.transport, display, grid};
+    if (applied) { this.fluidFloor = undefined; this.lazyFloor = undefined; }
+  }
+  /** The assumed arachnoid where the cavity field opens it: the fragment clip alone left small islands of
+   * membrane (pale capsules about 1 x 3 mm at the cavity mouth, over retained cortex) and a hard cut edge.
+   * Components of the membrane that survive the clip and are smaller than `ARACHNOID_ISLAND_MM2` are not drawn,
+   * and the membrane thins out over three vertex rings toward the clip, as at its own edge. */
+  private openArachnoid() {
+    const mesh = this.arachnoidMesh, base = mesh?.userData.arachnoidBaseAlpha as Float32Array | undefined;
+    if (!mesh || !base) return;
+    const g = mesh.geometry, color = g.getAttribute('color') as THREE.BufferAttribute, index = g.index?.array, P = g.getAttribute('position').array as Float32Array;
+    const N = g.getAttribute('normal')?.array as Float32Array | undefined;
+    if (!index) return;
+    const n = base.length, kept = new Uint8Array(n);
+    const level = mesh.userData.cavityLevelScale ?? 1;
+    for (let v = 0; v < n; v++) {
+      const nn = N ? [N[3 * v], N[3 * v + 1], N[3 * v + 2]] : undefined, l = nn ? Math.hypot(...nn) || 1 : 1;
+      kept[v] = this.cavity.field && this.cavity.removed([P[3 * v], P[3 * v + 1], P[3 * v + 2]], nn?.map(a => a / l), level) ? 0 : 1;
+    }
+    const parent = Int32Array.from({length: n}, (_, i) => i), find = (a: number) => { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; };
+    const neighbours: number[][] = Array.from({length: n}, () => []);
+    for (let t = 0; t < index.length; t += 3) {
+      const a = index[t], b = index[t + 1], c = index[t + 2];
+      neighbours[a].push(b, c); neighbours[b].push(a, c); neighbours[c].push(a, b);
+      if (kept[a] && kept[b] && kept[c]) { parent[find(b)] = find(a); parent[find(c)] = find(a); }
+    }
+    const area = new Map<number, number>();
+    for (let t = 0; t < index.length; t += 3) {
+      const a = index[t], b = index[t + 1], c = index[t + 2];
+      if (!(kept[a] && kept[b] && kept[c])) continue;
+      const u = [0, 1, 2].map(k => P[3 * b + k] - P[3 * a + k]), w = [0, 1, 2].map(k => P[3 * c + k] - P[3 * a + k]);
+      const r = find(a);
+      area.set(r, (area.get(r) ?? 0) + .5 * Math.hypot(u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]));
+    }
+    // Rings from the clip (breadth-first over the mesh, up to three).
+    const ring = new Uint8Array(n).fill(3), queue: number[] = [];
+    for (let v = 0; v < n; v++) if (!kept[v]) { ring[v] = 0; queue.push(v); }
+    for (let head = 0; head < queue.length; head++) {
+      const v = queue[head];
+      if (ring[v] >= 2) continue;
+      for (const u of neighbours[v]) if (ring[u] > ring[v] + 1) { ring[u] = ring[v] + 1; queue.push(u); }
+    }
+    const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1, out = color.array as Float32Array;
+    let islands = 0;
+    for (let v = 0; v < n; v++) {
+      const island = kept[v] && (area.get(find(v)) ?? 0) * spacing * spacing < ARACHNOID_ISLAND_MM2;
+      if (island) islands++;
+      out[4 * v + 3] = island ? 0 : base[v] * Math.min(1, ring[v] / 3);
+    }
+    color.needsUpdate = true;
+    mesh.userData.arachnoidIslandVertices = islands;
+  }
+  /** Picking: the retained cell behind a wall point (a transported solid may stand there now). */
+  private cavityResolver(moved: SurgicalView['moved'], removed: ReadonlySet<number>, owner: Uint16Array) {
+    const transport = new Map(moved.filter(([source, destination]) => source !== destination && owner[source] && !removed.has(source)));
+    const incoming = new Map<number, number>();
+    for (const [source, destination] of transport) {
+      if (destination < 0 || destination >= owner.length) continue;
+      const stationary = owner[destination] && !removed.has(destination) && !transport.has(destination);
+      incoming.set(destination, stationary || incoming.has(destination) ? -1 : source);
+    }
+    return (destination: number) => {
+      if (destination < 0) return -1;
+      const source = incoming.get(destination) ?? (removed.has(destination) || transport.has(destination) ? -1 : destination);
+      return source >= 0 && this.brainRegions.has(owner[source]) ? source : -1;
+    };
   }
   /** Removal occupancy plus the open space over the cut: the cells outside the brain (rest labels not
    * brain or vessel, at or above the registered pia) straight above a removed brain cell along the exterior
@@ -2027,7 +3095,7 @@ export class OperativeSourceScene {
         if (index && pia) {
           const i = index.nearest(p.set(x, y, z), 3);
           // Deep under the pia (a ventricle beside the cavity), or no pia near: not the opening.
-          if (i < 0 || q.fromArray(pia.positions, 3 * i).sub(p).dot(n.fromArray(pia.normals, 3 * i).normalize()) > 0.5) break;
+          if (i < 0 || q.fromArray(pia.positions, 3 * i).sub(p).dot(n.fromArray(pia.normals, 3 * i).normalize()) > OPENING_PIA_DEPTH) break;
         }
         out.set(c, 1);
       }
@@ -2065,7 +3133,7 @@ export class OperativeSourceScene {
     const count = positions.length / 3;
     const keep = this.cavityKeep(positions, normals, removed, owner);
     lap('cavityKeepMs');
-    const tint = this.cavityTint(positions, normals, indices, removed, owner, regions);
+    const {tint, tissue} = wallTissueAttributes(this.tissueField(owner, regions), positions, normals);
     lap('cavityTintMs');
     // The field normals point out of the removed region (into retained tissue): light the side facing the cavity.
     const lightingNormals = normals.map(value => -value);
@@ -2078,16 +3146,29 @@ export class OperativeSourceScene {
     this.cavityFilms = {positions, blood, clot, key: ''};
     const geometry = geometryOf(positions, lightingNormals, indices);
     geometry.setAttribute('cavityDepth', new THREE.BufferAttribute(depths, 1));
+    // How far each wall vertex faces the cavity mouth (cosine of its cavity-side normal with the outward
+    // direction): steep walls see less of the opening (shading only; positions are unchanged).
+    const open = new Float32Array(count), out = new THREE.Vector3(...this.outwardVoxel).normalize();
+    for (let v = 0; v < count; v++) {
+      const nx = lightingNormals[3 * v], ny = lightingNormals[3 * v + 1], nz = lightingNormals[3 * v + 2], m = Math.hypot(nx, ny, nz) || 1;
+      open[v] = (nx * out.x + ny * out.y + nz * out.z) / m;
+    }
+    geometry.setAttribute('cavityOpen', new THREE.BufferAttribute(open, 1));
     geometry.setAttribute('cavityKeep', new THREE.BufferAttribute(keep, 1));
     geometry.setAttribute('wallTint', new THREE.BufferAttribute(tint, 3));
+    geometry.setAttribute('wallTissue', new THREE.BufferAttribute(tissue, 4));
     geometry.setAttribute('bloodFilm', blood);
     geometry.setAttribute('clotFilm', clot);
     const cortex = regions.find(r => /cortex/i.test(r.name)) ?? regions.find(r => this.brainRegions.has(r.id));
     const layer = cortex?.name ?? 'cavity';
     const piece = this.piece(geometry, layer, this.cavityLayerKinds.get(layer) ?? 'cortex', 'cavity', new Int32Array(), 'brain', undefined, false);
-    cavityWallFinish(piece.mesh.material as THREE.MeshStandardMaterial);
+    cavityWallFinish(piece.mesh.material as THREE.MeshStandardMaterial, this.cavity.uniforms, this.wallMarks, this.wallLining.uniforms);
     piece.mesh.name = 'source-cavity-wall';
     piece.mesh.userData.cavityOwnerNormals = ownerNormals;
+    piece.mesh.userData.cavityClip = this.cavity.uniforms;
+    // The cavity mouth (voxel units along the outward direction) and the grid spacing, so liquid drawn in the
+    // cavity takes the same depth law as the wall (`cavityMouth`).
+    piece.mesh.userData.cavityMouth = {outwardVoxel: [...this.outwardVoxel], top: cavityMouthTop(positions, this.outwardVoxel, keep), spacing};
     // A deep narrow pit self-shadows into dark seams under the near-coaxial lamp; the depth term shades it.
     piece.mesh.castShadow = false;
     this.cavityWalls.push(piece);
@@ -2111,64 +3192,80 @@ export class OperativeSourceScene {
   }
   private pialIndex?: ReturnType<typeof bucketPoints>;
 
-  /** Per wall vertex colour (linear RGB) from the engine labels of the retained cells behind it, weighted
-   * by distance and smoothed over the wall (about a cell) so tissue boundaries are soft curves. */
-  private cavityTint(positions: Float32Array, normals: Float32Array, indices: Uint32Array, removed: ReadonlySet<number>, owner: Uint16Array,
-    regions: SurgicalView['scene']['regions']) {
-    const [nx, ny, nz] = this.shape, count = positions.length / 3, tint = new Float32Array(3 * count);
-    const palette = Object.fromEntries(Object.entries(CAVITY_TISSUE_COLORS).map(([k, hex]) => [k, new THREE.Color(hex)])) as Record<CavityTissue, THREE.Color>;
-    const classOf = new Map(regions.map(r => [r.id, cavityTissueClass(r.name, r.material)]));
-    const fallback = palette.cortex;
-    for (let v = 0; v < count; v++) {
-      let r = 0, g = 0, b = 0, w = 0;
-      for (const t of [.6, 1.1, 1.7, 2.4]) for (const [ox, oy, oz] of [[0, 0, 0], [.5, 0, 0], [-.5, 0, 0], [0, .5, 0], [0, -.5, 0], [0, 0, .5], [0, 0, -.5]]) {
-        const x = Math.round(positions[3 * v] + t * normals[3 * v] + ox), y = Math.round(positions[3 * v + 1] + t * normals[3 * v + 1] + oy),
-          z = Math.round(positions[3 * v + 2] + t * normals[3 * v + 2] + oz);
-        if (x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz) continue;
-        const cell = (x * ny + y) * nz + z;
-        if (removed.has(cell) || !this.brainRegions.has(owner[cell])) continue;
-        const c = palette[classOf.get(owner[cell]) ?? 'cortex'], weight = 1 / t;
-        r += weight * c.r; g += weight * c.g; b += weight * c.b; w += weight;
-      }
-      const c = w > 0 ? [r / w, g / w, b / w] : [fallback.r, fallback.g, fallback.b];
-      tint[3 * v] = c[0]; tint[3 * v + 1] = c[1]; tint[3 * v + 2] = c[2];
-    }
-    for (let channel = 0; channel < 3; channel++) {
-      const values = new Float32Array(count);
-      for (let v = 0; v < count; v++) values[v] = tint[3 * v + channel];
-      smoothAttribute(values, indices, 8);
-      for (let v = 0; v < count; v++) tint[3 * v + channel] = values[v];
-    }
-    return tint;
+  /** Smoothed tissue-class indicators of the owner grid (labels never change; cached per owner and regions). */
+  private tissueFieldCache?: {owner: Uint16Array; key: string; field: TissueClassField};
+  private tissueField(owner: Uint16Array, regions: SurgicalView['scene']['regions']) {
+    const key = regions.map(r => `${r.id}:${r.name}:${r.material}`).join('|'), cache = this.tissueFieldCache;
+    if (cache && cache.owner === owner && cache.key === key) return cache.field;
+    const field = new TissueClassField(owner, this.shape, regions);
+    this.tissueFieldCache = {owner, key, field};
+    return field;
   }
 
   /** Spots, streaks and clots on the cavity wall from the engine's ooze cells (rest frame, like the wall). */
   private updateBleeding(view: SurgicalView) {
-    const films = this.cavityFilms;
-    if (!films || !this.cavityWalls.length) return;
+    const fw = this.fieldWall, films = this.cavityFilms;
+    if (!fw && (!films || !this.cavityWalls.length)) return;
     const ooze = view.vesselBleedingV1?.oozeCells ?? {};
     const gravity = view.brainShiftV1?.state?.gravityRasUnit;
-    const key = JSON.stringify([view.stateId, Object.keys(ooze).length, gravity]);
-    if (key === films.key) return;
-    films.key = key;
+    // Keyed by the inputs the films are drawn from (sites, rates, gravity, pool levels), not the state id: a
+    // held step that changes none of them keeps the films (it used to recompute them on every engine state).
+    const pools0 = view.displayFieldPoolsV1;
+    const key = JSON.stringify([ooze, gravity, oozeFieldRate(view.vesselBleedingV1).rate,
+      pools0?.gravityRasUnit ?? null, (pools0?.pools ?? []).map(p => [p.cells, p.freeSurfaceHeightMm])]);
+    if (fw) {
+      if (key === fw.filmsKey) return;
+      fw.filmsKey = key;
+    } else {
+      if (key === films!.key) return;
+      films!.key = key;
+    }
+    // Each site's rate: the engine's ooze law is a per-area rate (`tumourOozeMm3PerSecondPerMm2`), so the
+    // recorded bed-ooze rate is shared among the active sites by their recorded open area. Vessel-wound flow
+    // is not drawn here (it belongs at the recorded wound sites). A bundle without the ooze-only rate draws
+    // no film at active sites rather than share wound flow among them (`oozeRateNote`).
+    const rows = Object.entries(ooze).map(([cell, row]) => [cell, row as number[]] as const);
+    const openArea = rows.reduce((sum, [, row]) => sum + (row[1] > 0 && !row[3] ? row[1] : 0), 0);
+    const {rate: fieldRate, note} = oozeFieldRate(view.vesselBleedingV1);
+    this.oozeRateNote = rows.some(([, row]) => row[1] > 0 && !row[3]) ? note : null;
+    // The drawn pools' free surfaces (mm along the upward unit): a rivulet runs down to the highest one below it.
+    const pools = view.displayFieldPoolsV1, up = pools?.gravityRasUnit ? new THREE.Vector3(...pools.gravityRasUnit).negate().normalize() : null;
+    const surfaces = (pools?.pools ?? []).filter(p => p.cells >= POOL_SURFACE_MIN_CELLS && Number.isFinite(p.freeSurfaceHeightMm)).map(p => p.freeSurfaceHeightMm);
+    const A = this.affine, ras = new THREE.Vector3();
     const sites: OozeSite[] = [];
-    for (const [cell, row] of Object.entries(ooze)) {
-      const [, area, source, stopped, , emitted] = row as number[];
+    for (const [cell, row] of rows) {
+      const [, area, source, stopped] = row;
       const removedCell = Number(cell);
       // Active as the engine counts it (open area, not stopped); a stopped site keeps its mark (the engine
       // zeroes its area when it stops it); a site that dried out on its own leaves nothing.
       if (!Number.isSafeInteger(removedCell) || !Number.isSafeInteger(source) || !(area > 0 || stopped)) continue;
       // The site is the exposed face between the source (retained) cell and the removed cell.
       const a = sourceVoxel(source, this.shape), b = sourceVoxel(removedCell, this.shape);
-      sites.push({point: [0, 1, 2].map(i => (a[i] + b[i]) / 2), active: !stopped && area > 0, rate: emitted, stop: stopped});
+      const point = [0, 1, 2].map(i => (a[i] + b[i]) / 2), active = !stopped && area > 0;
+      let runMm: number | undefined;
+      if (active && up && surfaces.length) {
+        ras.set(A[0][0] * point[0] + A[0][1] * point[1] + A[0][2] * point[2] + A[0][3], A[1][0] * point[0] + A[1][1] * point[1] + A[1][2] * point[2] + A[1][3],
+          A[2][0] * point[0] + A[2][1] * point[1] + A[2][2] * point[2] + A[2][3]);
+        // The pool whose level is nearest the site's height (a site under a level is submerged: runMm < 0).
+        const h = ras.dot(up);
+        runMm = surfaces.reduce((best, s) => Math.abs(h - s) < Math.abs(best) ? h - s : best, Infinity);
+      }
+      if (active && fieldRate === null) continue;
+      sites.push({point, active, rate: active && openArea > 0 && fieldRate !== null ? fieldRate * area / openArea : 0, stop: stopped, ...(runMm === undefined ? {} : {runMm})});
     }
     // Gravity of the declared patient position (the engine's shift direction); else into the opening.
     const down = gravity ? directionToVoxel(gravity as Point3, this.affine) : this.outwardVoxel.map(v => -v);
     const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1;
-    const {blood, clot} = bleedingFilms(films.positions, sites, down, spacing);
-    (films.blood.array as Float32Array).set(blood); (films.clot.array as Float32Array).set(clot);
-    films.blood.needsUpdate = films.clot.needsUpdate = true;
+    if (fw) {
+      // The worker applies these sites to newly extracted chunks and refreshes the other chunks in that job.
+      fw.pendingFilms = {sites, down};
+      return;
+    }
+    const {blood, clot} = bleedingFilms(films!.positions, sites, down, spacing);
+    (films!.blood.array as Float32Array).set(blood); (films!.clot.array as Float32Array).set(clot);
+    films!.blood.needsUpdate = films!.clot.needsUpdate = true;
   }
+
 
   private cavitySideCell(point: THREE.Vector3, outward: THREE.Vector3) {
     const [nx, ny, nz] = this.shape;
@@ -2190,6 +3287,45 @@ export class OperativeSourceScene {
       mesh.visible&&!Array.isArray(mesh.material)&&mesh.material.opacity===1);
   }
 
+  /** The displayed cavity floor as a `LazyFluidFloor`: the same object while the floor is unchanged (identity says
+   * whether it changed), built only when a layer asks for it. Building it reads every wall vertex (about 100-200 ms
+   * on a large removal-field wall); the wet coat, its only large consumer, is not drawn where liquid bodies are. */
+  fluidFloorLazy(limit=4096):{readonly lazy:true;get():FluidFloorSource|undefined}|undefined {
+    const first=this.cavityWalls[0]?.mesh;
+    if(!first||!this.cavitySourceAt||!this.cavityInput||!this.fluidFloorVisible())return undefined;
+    const grid=this.cavityPickShifts.get(first)?.grid??undefined,c=this.lazyFloor;
+    if(c&&c.first===first&&c.grid===grid&&c.limit===limit)return c.value;
+    let built=false,floor:FluidFloorSource|undefined;
+    const value={lazy:true as const,get:()=>{if(!built){floor=this.fluidFloorGeometry(limit);built=true;}return floor;}};
+    this.lazyFloor={first,grid,limit,value};
+    return value;
+  }
+  private lazyFloor?:{first:THREE.Mesh;grid:unknown;limit:number;value:{readonly lazy:true;get():FluidFloorSource|undefined}};
+  /** True while the removal-field wall drawn is behind the newest admitted state (a worker update in flight or
+   * waiting to be sent): the deferred tier of admission is not drained. */
+  get fieldWallPending(){const fw=this.fieldWall;return this.materialBandPending||!!fw&&(fw.inFlight>0||!!fw.target&&!this.fieldSent(fw));}
+  admittedCutWall(view:SurgicalView){
+    const mb = this.materialBand;
+    if (mb) {
+      const drawn = mb.drawn, material = materialBoundaryOf(view);
+      return !!(mb.wall && drawn && mb.target?.view.stateId === view.stateId && mb.target.view.scene.sceneId === view.scene.sceneId &&
+        material?.sceneId === view.scene.sceneId && material.materialBoundary === mb.target.material.materialBoundary &&
+        drawn.result.digest === material.bandDigest && drawn.transport?.packet === view.cutBoundaryTransportV1 &&
+        drawn.packet === view.cutBoundaryTransportV1 && drawn.pia === this.pialBoundaryPacket &&
+        drawn.grid === this.cutWallShift?.grid && !this.materialBandPending);
+    }
+    const fw=this.fieldWall,cut=fw?.cut;
+    return !!(fw?.piece&&fw.target?.stateId===view.stateId&&cut?.drawn&&cut.drawn.transport===cut.transport&&
+      cut.drawn.transport.packet===view.cutBoundaryTransportV1&&cut.drawn.grid===this.cutWallShift?.grid&&!this.fieldWallPending);
+  }
+  private fieldSent(fw:FieldWallState){
+    const {sent,target}=fw;if(!target)return true;
+    if(sent.removed.size!==target.removed.size||sent.partial.size!==target.partial.size||sent.emptied.size!==target.emptied.size)return false;
+    for(const [c,k] of target.partial)if(sent.partial.get(c)!==k)return false;
+    for(const c of target.removed)if(!sent.removed.has(c))return false;
+    for(const c of target.emptied)if(!sent.emptied.has(c))return false;
+    return !fw.pendingFilms;
+  }
   /** The displayed cavity floor for fluid. The supported film's tile solver takes at most 4096 triangles;
    * the wet coat (`limit` larger) scales with a large debulking cavity. */
   fluidFloorGeometry(limit=4096):FluidFloorSource|undefined {
@@ -2204,12 +3340,31 @@ export class OperativeSourceScene {
     for(const {mesh} of this.cavityWalls){
       const position=mesh.geometry.getAttribute('position'),normals=mesh.userData.cavityOwnerNormals as THREE.BufferAttribute;
       const indices=mesh.geometry.getIndex(),keep=mesh.geometry.getAttribute('cavityKeep') as THREE.BufferAttribute|undefined;
-      if(!indices||!normals||triangles.length+indices.count/3>limit)return undefined;
+      const motion=mesh.geometry.getAttribute(CUT_WALL_MOTION);
+      // A removal-field wall keeps vacated slots as degenerate triangles and spare capacity past its draw range.
+      const end=indices?Math.min(indices.count,mesh.geometry.drawRange.count):0,live=(o:number)=>{const a=indices!.getX(o),b=indices!.getX(o+1),c=indices!.getX(o+2);return a!==b&&b!==c&&a!==c;};
+      let count=0;if(indices)for(let offset=0;offset<end;offset+=3)if(live(offset))count++;
+      if(!indices||!normals||triangles.length+count>limit)return undefined;
       // Only the drawn wall (under the pia) carries fluid.
-      for(let offset=0;offset<indices.count;offset+=3)if(!keep||[0,1,2].some(k=>keep.getX(indices.getX(offset+k))>=0))triangles.push([0,1,2].map(vertex=>{
+      // Plain float attributes (the material-band wall): read the arrays directly, the same values as below.
+      const plain=(x:THREE.BufferAttribute|THREE.InterleavedBufferAttribute|undefined):x is THREE.BufferAttribute=>!!x&&!(x as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute&&!x.normalized;
+      if(motion&&plain(position)&&plain(normals)&&plain(motion)&&(!keep||plain(keep))&&plain(indices)&&position.itemSize===3&&normals.itemSize===3){
+        const I=indices.array,P=position.array,N=normals.array,M=motion.array,ms=motion.itemSize,K=keep?.array,ks=keep?.itemSize??1;
+        for(let offset=0;offset<end;offset+=3){
+          const a=I[offset],b=I[offset+1],c=I[offset+2];
+          if(a===b||b===c||a===c)continue;
+          if(K&&!(K[ks*a]>=0||K[ks*b]>=0||K[ks*c]>=0))continue;
+          const triangle=[a,b,c].map(index=>[Math.fround(P[3*index]+M[ms*index]),Math.fround(P[3*index+1]+M[ms*index+1]),Math.fround(P[3*index+2]+M[ms*index+2]),
+            P[3*index],P[3*index+1],P[3*index+2],N[3*index],N[3*index+1],N[3*index+2]] as FluidFloorVertex) as FluidFloorTriangle;
+          triangles.push(triangle);
+        }
+        continue;
+      }
+      for(let offset=0;offset<end;offset+=3)if(live(offset)&&(!keep||[0,1,2].some(k=>keep.getX(indices.getX(offset+k))>=0)))triangles.push([0,1,2].map(vertex=>{
         const index=indices.getX(offset+vertex);
         rest.fromBufferAttribute(position,index);normal.fromBufferAttribute(normals,index);display.copy(rest);
-        if(grid)display.add(sampleBrainShiftGrid(grid,rest,delta));
+        if(motion)display.add(delta.set(motion.getX(index),motion.getY(index),motion.getZ(index)));
+        else if(grid)display.add(sampleBrainShiftGrid(grid,rest,delta));
         return [...display.toArray().map(Math.fround),...rest.toArray(),...normal.toArray()] as FluidFloorVertex;
       }) as FluidFloorTriangle);
     }
@@ -2223,7 +3378,22 @@ export class OperativeSourceScene {
   }
 
   /** Use the display shader's lattice for cavity picking, while preserving the source mesh for rendering and ownership. */
+  /** The engine's recorded injury (`TissueMarks` uniforms, contused and lacerated cells) for the cavity wall:
+   * the cut wall is where lacerated tissue was torn out. Values are copied into the wall's own uniforms. */
+  /** Retained dressings on the cavity wall over their recorded footprint (`wallLining.ts`). */
+  readonly wallLining = new WallLining();
+  readonly wallMarks = {uMarksOn: {value: false}, uMarks: {value: null as THREE.Data3DTexture | null}, uMarksOrigin: {value: new THREE.Vector3()}};
+  syncInjuryMarks(source?: {uMarksOn: {value: boolean}; uMarks: {value: THREE.Data3DTexture | null}; uMarksOrigin: {value: THREE.Vector3}}) {
+    this.wallMarks.uMarksOn.value = !!source?.uMarksOn.value && !!source.uMarks.value;
+    this.wallMarks.uMarks.value = source?.uMarks.value ?? null;
+    if (source) this.wallMarks.uMarksOrigin.value.copy(source.uMarksOrigin.value);
+  }
   syncCavityShift(display?: BrainShiftDisplay) {
+    this.cutWallShift = display;
+    this.poseMaterialBand();
+    if (this.fieldWall?.cut && this.fieldWall.piece)
+      this.fieldWall.piece.mesh.userData.brainShiftUniforms = display?.uniforms;
+    this.syncFieldCutMotion();
     if (!display) return;
     // The arachnoid shares the cortex layer but is not the layer's scenario mesh: it moves with the cortex.
     if (this.arachnoidMesh && !this.cavityPickShifts.has(this.arachnoidMesh)) {
@@ -2231,7 +3401,7 @@ export class OperativeSourceScene {
       this.cavityPickShifts.set(this.arachnoidMesh, display);
     }
     for (const {mesh} of this.cavityWalls) {
-      if (this.cavityPickShifts.has(mesh)) continue;
+      if (mesh.geometry.hasAttribute(CUT_WALL_MOTION) || this.cavityPickShifts.has(mesh)) continue;
       display.installMesh(mesh);
       this.cavityPickShifts.set(mesh, display);
       const source = mesh.geometry, raycast = mesh.raycast;
@@ -2275,6 +3445,7 @@ export class OperativeSourceScene {
     if(this.ordinaryVesselExterior!==ordinaryVesselExterior){
       this.ordinaryVesselExterior=ordinaryVesselExterior;
       this.updateVesselLumens(this.removedSourceCells);
+      this.syncVacatedVesselEstimates();
     }
     for (const piece of this.pieces) {
       apply(piece.mesh, piece.layer, piece.kind);
@@ -2312,10 +3483,28 @@ export class OperativeSourceScene {
   }
 
   /** Pickable meshes (visible surfaces, not lines). */
-  get picks() { return this.pieces.map((p) => p.mesh).filter((m) => m.visible); }
+  get picks() {
+    const meshes = this.pieces.map(p => p.mesh).filter(mesh => mesh.visible);
+    const patch = this.materialBand?.patch;
+    if (patch?.visible && this.pialMesh?.visible) meshes.push(patch);
+    return meshes;
+  }
 
   /** Resolve a hit to the contacted engine cell, its current centre and owner layer. */
   resolve(hit: THREE.Intersection, centre: (cell: number) => Point3): {cell: number; point: Point3; layer: string} | null {
+    const mb = this.materialBand;
+    if (hit.object === mb?.patch && hit.faceIndex != null) {
+      const pial = this.pialMesh, source = this.pialSource();
+      const sourceFace = mb?.result?.patch.sourceFaces[hit.faceIndex];
+      if (!source || !pial || sourceFace === undefined || !hit.face) return null;
+      const [a, b, c] = source.triangles.subarray(3 * sourceFace, 3 * sourceFace + 3);
+      const position = pial.geometry.getAttribute('position');
+      const vertex = (i: number) => new THREE.Vector3().fromBufferAttribute(position, i);
+      const barycoord = THREE.Triangle.getBarycoord(pial.worldToLocal(hit.point.clone()), vertex(a), vertex(b), vertex(c), new THREE.Vector3());
+      if (!barycoord) return null;
+      // Resolve the original pial face at the clicked position, including its retained-owner and clip checks.
+      return this.resolve({...hit, object: pial, faceIndex: sourceFace, face: {...hit.face, a, b, c}, barycoord}, centre);
+    }
     const mesh = hit.object as THREE.Mesh, cells = mesh.userData.sourceCells as Int32Array | undefined;
     if (!cells || !hit.face) return null;
     if((mesh.userData.sourceEstimateFaces as Set<number>|undefined)?.has(hit.faceIndex??-1))return null;
@@ -2341,8 +3530,8 @@ export class OperativeSourceScene {
     const position = mesh.geometry.getAttribute('position');
     const local = mesh.worldToLocal(hit.point.clone());
     const clip = mesh.userData.removalClip as CavityClip | undefined;
-    if (clip?.field) {
-      const source = mesh.geometry.getAttribute('sourceBoneVoxel');
+    if (clip?.field && clip.gated(mesh.material as THREE.Material)) {
+      const source = mesh.geometry.getAttribute('sourceBoneVoxel') ?? mesh.geometry.getAttribute('sourcePialVoxel');
       let coordinate = local;
       if (source) {
         const {a, b, c} = hit.face;
@@ -2380,11 +3569,29 @@ export class OperativeSourceScene {
     const vertex = (i: number) => new THREE.Vector3().fromBufferAttribute(position, i);
     // The ray's barycentric weights are measured on the displayed triangle. Reuse them on
     // the same source vertices so ownership stays correct even under nonuniform displacement.
-    const shifted = this.cavityPickShifts.get(mesh)?.grid;
+    const shifted = this.cavityPickShifts.get(mesh)?.grid || mesh.geometry.hasAttribute(CUT_WALL_MOTION);
     const weights = hit.barycoord ??
       (shifted ? null : THREE.Triangle.getBarycoord(mesh.worldToLocal(hit.point.clone()), vertex(a), vertex(b), vertex(c), new THREE.Vector3()));
     if (!weights) return null;
+    const labelOwners=mesh.userData.labelOwners as {wall:Int32Array;wallFaces:number;skin?:Int32Array}|undefined;
+    if(labelOwners&&hit.faceIndex!==undefined&&hit.faceIndex!==null){
+      const face=hit.faceIndex,cell=face<labelOwners.wallFaces?labelOwners.wall[2*face]:labelOwners.skin?.[2*(face-labelOwners.wallFaces)];
+      if(cell!==undefined){
+        const layer=this.regionName.get(this.owner?.[cell]??0);
+        return layer&&this.visibility(layer)?{cell,point:hit.point.toArray(),layer}:null;
+      }
+    }
     const point = THREE.Triangle.getInterpolatedAttribute(position, a, b, c, weights, new THREE.Vector3());
+    const cut = mesh.geometry.hasAttribute(CUT_WALL_MOTION) ? this.fieldWall?.cut?.drawn : undefined;
+    const support = cut?.display.support.nearest(point.toArray());
+    const offset = new THREE.Vector3();
+    if (cut && support && cut.transport.owns(support.owner)) {
+      if (!cut.transport.sample(support, offset)) return null;
+      if (this.removedSourceCells.has(support.owner)) return null;
+      const layer = this.regionName.get(this.owner?.[support.owner] ?? 0);
+      if (!layer || !this.visibility(layer)) return null;
+      return {cell: support.owner, point: mesh.localToWorld(offset.add(new THREE.Vector3(...support.point))).toArray(), layer};
+    }
     const outward = THREE.Triangle.getInterpolatedAttribute(ownerNormals, a, b, c, weights, new THREE.Vector3()).normalize();
     const destination = this.cavitySideCell(point, outward);
     const cell = this.cavitySourceAt(destination);
@@ -2410,13 +3617,16 @@ export class OperativeSourceScene {
     const triangles = this.pieces.reduce((sum, {mesh}) => sum + (mesh.visible ?
       Math.min(mesh.geometry.index?.count ?? 0, mesh.geometry.drawRange.count) / 3 : 0), 0);
     const {renderedPaths,sourcePaths,openCuts,sourceExteriorPaths}=this.lumenCoverage??{};
+    const vacatedSourceEstimateComponents=[...this.vesselExteriors.values()].reduce((n,display)=>n+display.masked.length,0);
     return {asset: this.asset.assetName, loadMs: Math.round(this.asset.loadMs), buildMs: Math.round(this.timings.buildMs ?? 0),
+      ...(this.asset.pialContactBound ? {sourcePialContact: this.pialMesh?.userData.sharedPialBoundary ? 'shared' : 'unknown'} : {}),
       bodies: Object.fromEntries([...this.bodies].map(([k, d]) => [k, {displaced: d.displaced, built: d.built}])),
       scalpIncisionSamples: this.scalpCut?.covered.reduce((count,covered)=>count+covered,0) ?? 0,
-      visibleTriangles: triangles, cavityTriangles: this.cavityWalls.reduce((n, {mesh}) => n + (mesh.geometry.index?.count ?? 0) / 3, 0),
+      visibleTriangles: triangles, cavityTriangles: this.cavityWalls.reduce((n, {mesh}) => n + (mesh.userData.removalField ? this.fieldWall?.gpu.stats.triangles ?? 0 : (mesh.geometry.index?.count ?? 0) / 3), 0),
       removedBoneCells: this.cutBoneCells.size,
       boneCutWallTriangles: this.boneWalls.reduce((n, {piece}) => n + (piece.mesh.geometry.index?.count ?? 0) / 3, 0),
       ...(this.lumenCoverage?{vesselLumenCoverage:{renderedPaths,sourcePaths,...(sourceExteriorPaths?{sourceExteriorPaths}:{}),
+        ...(vacatedSourceEstimateComponents?{vacatedSourceEstimateComponents}:{}),
         ...(includeHiddenVesselCuts?{openCuts}:{})}}:{}),
       vesselsUnknownMm: Math.round(this.vesselSummary.unknownMm), timings: Object.fromEntries(Object.entries(this.timings).map(([k, v]) => [k, Math.round(v)]))};
   }
@@ -2431,6 +3641,9 @@ export class OperativeSourceScene {
       if (Array.isArray(m)) m.forEach(x => materials.add(x)); else if (m) materials.add(m);
     });
     for (const material of materials) material.dispose();
+    if (this.materialBand) this.dropMaterialBand();
+    this.foldWorker?.terminate();
+    this.pialAppearance.dispose();
     this.cavity.dispose();
     this.boneClip.dispose();
     this.fixedBoneClip.dispose();

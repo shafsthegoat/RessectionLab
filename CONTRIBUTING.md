@@ -20,9 +20,6 @@ It supersedes older instructions to keep obsolete material in the tracked tree.
   Verify restoration and independent durable preservation before removal. Keep
   scientific failures, exclusions and provenance inspectable there. Ordinary
   dead code needs a normal reversible Git deletion, not a permanent legacy tree.
-- Update the existing current guide or result summary. Replace stale instructions;
-  avoid duplicate status reports, handoffs, giant inventories and per-step diaries.
-  Keep essential commands, contracts, conclusions, limitations and evidence links.
 - At branch/milestone closeout, remove or archive material whose active purpose
   ended. Review newly tracked files and `git diff --stat` before committing; clean
   up alongside the work rather than postponing another large repository purge.
@@ -34,6 +31,19 @@ and installed runtimes are separate from repository cleanup.
 An optional user-only HDD holds additional datasets, models, projects and archives.
 See the [local storage ledger](docs/local-storage-ledger.md) for its location,
 contents and collaborator access limits; maintain that ledger when assets change.
+
+## Documentation maintenance
+
+- When a change affects how to find, use or test a feature, update its existing
+  guide alongside the code. Give the implementation entry point and the smallest
+  relevant check. Name any inputs that check requires.
+- Keep the [feature and test map](docs/developer-guide.md#find-a-feature-and-its-tests)
+  current when a workflow or its representative check changes. Update the
+  [topic index](AGENTS.md#documentation-by-topic) when adding, renaming or retiring
+  a maintained guide. Check affected paths, heading links and commands.
+- Keep one home for each procedure. Link to it from the index, replace stale
+  instructions in place and remove obsolete pointers. Put results and evidence
+  in the existing result summary. Omit duplicate inventories and per-step diaries.
 
 ## Desktop interface changes
 

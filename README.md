@@ -187,6 +187,12 @@ pnpm test
 pnpm start
 ```
 
+The compiled extensions are optional. The world tick of stepping revision 2
+builds with `.venv/bin/python -m resectionlab.build_world_native`. Without that
+build, the Python reference tick runs and gives the same state ids. The
+[C++ acceleration record](docs/cpp-acceleration.md) covers it and the main
+backend.
+
 The [developer guide](docs/developer-guide.md) has the full setup, public case
 acquisition, packaging and data rules. [AGENTS.md](AGENTS.md) indexes the docs and
 code for new contributors and coding agents, and

@@ -34,13 +34,30 @@ def descriptor():
             'scope': 'bounded sequential motion with persistent stationary other hand'}
 
 
-def advance_instruments(engine, key, op, p, q, active, dt, working_cells, eligible):
+def _open_flat_tube(engine, slot, params):
+    """The flat-tip module when this slot carries the open annular CUSA tube (cusaTipRevision 3), else None."""
+    if slot['instrument'] != 'cusa' or 'operativeToolProfileV1' not in params:
+        return None
+    from . import surgical_cusa_flat_tip as flat_tip
+    if params['operativeToolProfileV1'] != flat_tip.profile_index() or not flat_tip.enabled(engine):
+        return None
+    return flat_tip if flat_tip.open_bore(engine) else None
+
+
+def advance_instruments(engine, key, op, p, q, active, dt, working_cells, eligible, *, hands=None, holds=True):
     """Validate contacts, apply each active tool once, and account contact time.
 
     Contacts are collected before either effect. Effects execute in stable slot
     order, independent of which hand owns an inspection. Current-tip removal
     queries still see preceding effects in that declared order. Global solvers,
     cooling, fluids, vascular evolution and elapsed time run once in the caller.
+
+    Stepping revision 3 (surgical_world_clock) splits the call: a narrow substep
+    passes ``hands={key}, holds=False`` (only the moving hand's own contact), and
+    each world tick passes the hands without a control in that interval with
+    ``key=None`` and ``holds=True`` (their contacts, effects and the held
+    patches' contact seconds, on the tick's ``dt``). The defaults are the
+    revision 1 and 2 call, unchanged.
     """
     from . import surgical_injury as injury
     from .surgical_motion import envelopes
@@ -50,6 +67,8 @@ def advance_instruments(engine, key, op, p, q, active, dt, working_cells, eligib
     clock_injury = injury.converting(engine) and engine._injury['schema'] == injury.SHARED_CLOCK_SCHEMA
     records = []
     for hand in sorted(engine.state['slots']):
+        if hands is not None and hand not in hands:
+            continue
         slot = engine.state['slots'][hand]
         acting = hand == key
         effective = bool(active if acting else slot['active'])
@@ -68,7 +87,23 @@ def advance_instruments(engine, key, op, p, q, active, dt, working_cells, eligib
             revised = operative or (engine.state.get('toolMechanicsRevision') in (1, 2)
                 and tool['effect'] not in ('remove', 'suction', 'irrigate', 'probe'))
             contacts = set() if revised else set(tip)
-            for a, b, radius, part in envelopes(tool, params, position, quaternion):
+            frazier_contact = frazier_tube = False
+            if slot['instrument'] == 'frazier_suction' and 'tissueMechanicsV3' in engine.state:
+                from . import surgical_frazier_contact as frazier
+                frazier_contact = frazier.enabled(engine, slot)
+                frazier_tube = frazier.exact_tube(engine, slot)
+            open_tube = _open_flat_tube(engine, slot, params)
+            if open_tube is not None:
+                # cusaTipRevision 3: the open tube's metal is tested exactly; the profile's
+                # 'flat-annular-tip' sphere fills the open bore and would report phantom contacts.
+                contacts.update(open_tube.pose_contacts(engine, position, quaternion))
+            if frazier_tube:
+                metal, aperture = frazier.tube_working(engine, slot)
+                contacts.update(metal | aperture)
+            for capsule in envelopes(tool, params, position, quaternion):
+                a, b, radius, part = capsule
+                if (open_tube is not None or frazier_tube) and part != 'shaft':
+                    continue
                 cells = set(engine.touched(a, b, radius))
                 if part == 'shaft':
                     obstructing = cells - engine._shaft_held_cells(hand)
@@ -78,6 +113,8 @@ def advance_instruments(engine, key, op, p, q, active, dt, working_cells, eligib
                         injury.admit(engine, 'SHAFT_COLLISION:' + hand, obstructing, hand,
                                      'apply', dt, params, active=effective)
                 else:
+                    if frazier_contact:
+                        cells = frazier.refine_working(engine, cells, capsule, slot, slot)
                     contacts.update(cells)
             effect_cells = sorted(contacts if revised else tip)
         permitted = set()
@@ -136,7 +173,8 @@ def advance_instruments(engine, key, op, p, q, active, dt, working_cells, eligib
         if tool['effect'] in ('elevate', 'dissect'):
             contact_cells.update(contacts)
     engine.state['vesselEncounters'] = sorted(set(engine.state['vesselEncounters']) | vessels)
-    for hold in engine.state['holds'].values(): contact_cells.update(hold['cells'])
+    if holds:
+        for hold in engine.state['holds'].values(): contact_cells.update(hold['cells'])
     contact_cells.difference_update(engine.state['removed'])
     for cell in sorted(contact_cells):
         name = str(cell)

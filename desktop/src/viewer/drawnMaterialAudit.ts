@@ -9,6 +9,7 @@ import * as THREE from 'three';
 import {MeshBVH, acceleratedRaycast} from 'three-mesh-bvh';
 import type {Affine, Shape3} from './coordinates';
 import {sampleBrainShiftGrid, type BrainShiftGrid} from './brainShiftField.ts';
+import {posedCutWallGeometry} from './cutBoundaryTransport.ts';
 import {outsideVault, vacancyProbe, type CavityClip, type VacancyClip} from './operativeSourceScene.ts';
 
 export type EngineGroup = 'scalp' | 'bone' | 'dura' | 'brain' | 'vessel';
@@ -55,17 +56,23 @@ export type AuditRow = {label?: string; drawn: DrawnTissue | null; drawnMm: numb
   engineMm: number | null; offsetMm: number | null; firstEngineMm: number | null; firstEngineGroup: EngineGroup | null;
   materialBehind: boolean; lateralOnly: boolean; engineInFront: boolean};
 
-const trees = new WeakMap<THREE.BufferGeometry, {tree: MeshBVH; index: unknown; version: number; count: number}>();
+const trees = new WeakMap<THREE.BufferGeometry, {tree: MeshBVH; index: unknown; indexVersion: number;
+  position: unknown; positionVersion: number; count: number}>();
 /** Raycast through a bounding volume hierarchy of the geometry as drawn (its index and draw range). */
 function raycastAccelerated(mesh: THREE.Mesh, caster: THREE.Raycaster, hits: THREE.Intersection[]) {
   const geometry = mesh.geometry as THREE.BufferGeometry & {boundsTree?: MeshBVH};
-  const index = geometry.getIndex(), cached = trees.get(geometry);
-  if (!cached || cached.index !== index || cached.version !== (index?.version ?? 0) || cached.count !== geometry.drawRange.count) {
+  const index = geometry.getIndex(), position = geometry.getAttribute('position') as THREE.BufferAttribute, cached = trees.get(geometry);
+  if (!cached || cached.index !== index || cached.indexVersion !== (index?.version ?? 0) || cached.count !== geometry.drawRange.count ||
+      cached.position !== position || cached.positionVersion !== position.version) {
     const tree = new MeshBVH(geometry, {indirect: true});
-    trees.set(geometry, {tree, index, version: index?.version ?? 0, count: geometry.drawRange.count});
+    trees.set(geometry, {tree, index, indexVersion: index?.version ?? 0, position, positionVersion: position.version, count: geometry.drawRange.count});
   }
+  const previousTree = geometry.boundsTree;
   geometry.boundsTree = trees.get(geometry)!.tree;
-  try { acceleratedRaycast.call(mesh, caster, hits); } finally { delete geometry.boundsTree; }
+  try { acceleratedRaycast.call(mesh, caster, hits); } finally {
+    if (previousTree) geometry.boundsTree = previousTree;
+    else delete geometry.boundsTree;
+  }
 }
 
 const displaced = new WeakMap<THREE.Mesh, {grid: BrainShiftGrid; geometry: THREE.BufferGeometry; source: THREE.BufferGeometry}>();
@@ -101,7 +108,7 @@ function discarded(mesh: THREE.Mesh, hit: THREE.Intersection) {
   if (outsideVault(mesh, hit)) return true;
   const clip = mesh.userData.removalClip as CavityClip | undefined;
   if (clip?.field) {
-    const source = mesh.geometry.getAttribute('sourceBoneVoxel') ?? mesh.geometry.getAttribute('position');
+    const source = mesh.geometry.getAttribute('sourceBoneVoxel') ?? mesh.geometry.getAttribute('sourcePialVoxel') ?? mesh.geometry.getAttribute('position');
     const rest = THREE.Triangle.getInterpolatedAttribute(source as THREE.BufferAttribute, a, b, c, bary, new THREE.Vector3());
     const normal = mesh.userData.cavityProbe ? THREE.Triangle.getInterpolatedAttribute(mesh.geometry.getAttribute('normal') as THREE.BufferAttribute, a, b, c, bary, new THREE.Vector3()).normalize().toArray() : undefined;
     if (clip.removed(rest.toArray(), normal, mesh.userData.cavityLevelScale ?? 1)) return true;
@@ -129,9 +136,9 @@ export function firstDrawn(inputs: AuditInputs, ray: Ray, far = 200) {
     const material = mesh.material as THREE.Material;
     const side = material.side;
     material.side = THREE.DoubleSide;
-    const grid = inputs.shift && inputs.shifted?.has(mesh) ? inputs.shift : null;
+    const grid = inputs.shift && inputs.shifted?.has(mesh) && !mesh.userData.sharedPialBoundary ? inputs.shift : null;
     const original = mesh.geometry;
-    if (grid) mesh.geometry = shiftedGeometry(mesh, grid);
+    mesh.geometry = posedCutWallGeometry(original) ?? (grid ? shiftedGeometry(mesh, grid) : original);
     try { raycastAccelerated(mesh, caster, hits); } finally { mesh.geometry = original; material.side = side; }
   }
   hits.sort((p, q) => p.distance - q.distance);

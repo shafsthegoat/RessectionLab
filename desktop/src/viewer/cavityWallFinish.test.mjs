@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
-import {bleedingFilms, cavityDepths, cavityWallFinish, OOZE_STREAK_LENGTH_MM} from './cavityWallFinish.ts';
+import {bleedingFilms, cavityDepths, cavityWallFinish, createResidentWallFilmScope, OOZE_FULL_RATE_MM3_PER_S, OOZE_STREAK_LENGTH_MM} from './cavityWallFinish.ts';
 
 // A vertical wall (x = 0) sampled every 0.25 mm in y and z; gravity is -z.
 const wall = [];
@@ -18,6 +18,18 @@ test('an active ooze site is a glistening spot feeding a thin streak down the wa
   assert.ok(clot.every(v => v === 0));
 });
 
+test('a rivulet runs from an active site down to the recorded pool level and stops there; a submerged site has none', () => {
+  const {blood} = bleedingFilms(positions, [{point: [0, 0, 0], active: true, rate: OOZE_FULL_RATE_MM3_PER_S, runMm: 6}], [0, 0, -1]);
+  // Still wet 5 mm down (past the free-standing streak's fade), dry under the pool's level.
+  assert.ok(blood[at(0, -5)] > .4, String(blood[at(0, -5)]));
+  assert.ok(blood[at(0, -7)] < .01);
+  const under = bleedingFilms(positions, [{point: [0, 0, 0], active: true, rate: OOZE_FULL_RATE_MM3_PER_S, runMm: -2}], [0, 0, -1]).blood;
+  assert.ok(under[at(0, 0)] > .5 && under[at(0, -2)] < .01, 'only the spot at the site under the liquid');
+  // A slower site draws a fainter film.
+  const slow = bleedingFilms(positions, [{point: [0, 0, 0], active: true, rate: OOZE_FULL_RATE_MM3_PER_S / 10, runMm: 6}], [0, 0, -1]).blood;
+  assert.ok(slow[at(0, -3)] < .7 * blood[at(0, -3)]);
+});
+
 test('a stopped site is a small dull patch, not a streak; no site draws nothing', () => {
   const {blood, clot} = bleedingFilms(positions, [{point: [0, 0, 0], active: false, rate: 0}], [0, 0, -1]);
   assert.ok(clot[at(0, 0)] > .9 && clot[at(0, -2)] < .01 && blood.every(v => v === 0));
@@ -25,7 +37,7 @@ test('a stopped site is a small dull patch, not a streak; no site draws nothing'
   assert.ok(none.blood.every(v => v === 0) && none.clot.every(v => v === 0));
 });
 
-test('the wall darkens with depth below the cavity mouth and its finish is installed once', () => {
+test('the wall lamp light falls with depth by inverse square only and its finish is installed once', () => {
   const depth = cavityDepths(positions, [0, 0, 1]);
   assert.equal(depth[at(0, 2)], 0);
   assert.ok(Math.abs(depth[at(0, -8)] - 10) < 1e-6);
@@ -35,13 +47,56 @@ test('the wall darkens with depth below the cavity mouth and its finish is insta
   material.onBeforeCompile(shader, null);
   assert.equal(shader.vertexShader.match(/attribute float bloodFilm/g).length, 1);
   assert.match(shader.fragmentShader, /smoothstep\(\.3,7\.0,vCavityDepth\)/);
-  assert.match(shader.fragmentShader, /normal=normalize\(normal\+\.2\*jitter\)/);
-  // Highlights: a roughness floor, and the specular falling off with depth (to 0.15 by 7 mm).
+  // Fine relief is sampled in physical rest space and differentiated on the displayed surface.
+  assert.match(shader.vertexShader, /vWallRestMm=mat3\(modelMatrix\)\*position/);
+  assert.match(shader.fragmentShader, /wallBand\(vWallRestMm,\.90\).*wallBand\(vWallRestMm\+17\.,\.22\)/);
+  assert.match(shader.fragmentShader, /wallGradient\(normal,-vViewPosition,height\)\*\(1\.-liningCover\)/);
+  assert.match(shader.fragmentShader, /normal=normalize\(normal-\.74\*reliefGradient\)/);
+  assert.match(shader.fragmentShader, /wetNormal=normalize\(normal-1\.25\*reliefGradient\)/);
+  // Highlights: per-tissue roughness with a floor, and the specular falling off with depth (to 0.15 by 7 mm).
   assert.match(shader.fragmentShader, /roughnessFactor=max\(/);
-  assert.match(shader.fragmentShader, /reflectedLight\.directSpecular\*=specDepth/);
-  assert.match(shader.fragmentShader, /mix\(1\.,0\.15,smoothstep\(\.3,7\.0,vCavityDepth\)\)/);
-  // The clearcoat lobe is jittered too (it otherwise uses the flat geometry normal: a square glint).
-  assert.match(shader.fragmentShader, /clearcoatNormal=normalize\(clearcoatNormal\+\.2\*/);
+  assert.match(shader.fragmentShader, /reflectedLight\.directSpecular\*=\.35\*specDepth/);
+  // Depth acts only through the lamp's inverse square at the working distance (about 15 % at 25 mm).
+  assert.match(shader.fragmentShader, /float specDepth=\(300\.0\*300\.0\//);
+  assert.match(shader.fragmentShader, /clearcoatNormal=normalize\(clearcoatNormal-\.74\*reliefGradient\)/);
+  // Unrecorded texture is achromatic. A separately supplied blood film can tighten the wet lobe.
+  assert.match(shader.fragmentShader, /diffuseColor\.rgb\*=1\.\+dot\(wallBands,vec2\(/);
+  assert.doesNotMatch(shader.fragmentShader, /float mottle|,blush=/);
+  assert.match(shader.fragmentShader, /recordedFilm=clamp\(vBlood,0\.,1\.\)\*\(1\.-liningCover\)/);
+  assert.match(shader.fragmentShader, /float a=wetRoughness\*wetRoughness/);
+  // Wet parenchyma: wrapped (subsurface-like) falloff with a per-tissue scatter tint, a bounded narrow wet
+  // lobe, the lamp's white only (no cyan fill colour), and less light from the mouth on steep walls.
+  assert.match(shader.fragmentShader, /wrapGain/);
+  assert.match(shader.fragmentShader, /wetSpec\/\(1\.\+wl\//);
+  assert.match(shader.fragmentShader, /reflectedLight\.indirectDiffuse=dot\(reflectedLight\.indirectDiffuse,LUM\)\/albLum/);
+  assert.match(shader.fragmentShader, /reflectedLight\.indirectDiffuse\*=mix\(/);
+  // Without a cavity field there is no obscurance; with one, the field is sampled over the wall.
+  assert.doesNotMatch(shader.fragmentShader, /wallTissueAt/);
+  const lit = new THREE.MeshStandardMaterial();
+  cavityWallFinish(lit, {uCavityOn: {value: true}, uCavity: {value: null}, uCavityOrigin: {value: new THREE.Vector3()}, uCavityStep: {value: .25}, uCavityLevel: {value: .5}});
+  const shader2 = {uniforms: {}, vertexShader: '#include <begin_vertex>', fragmentShader: '#include <clipping_planes_fragment>\n#include <color_fragment>\n#include <roughnessmap_fragment>\n#include <normal_fragment_maps>\n#include <clearcoat_normal_fragment_maps>\n#include <lights_fragment_end>'};
+  lit.onBeforeCompile(shader2, null);
+  assert.match(shader2.fragmentShader, /occ\+=wallTissueAt\(/);
+  assert.ok(shader2.uniforms.uCavityLevel);
+});
+
+test('source-rest injury marks use retained tissue for contusion and the removed side for laceration', () => {
+  const fragmentShader = '#include <color_fragment>';
+  const marks = {uMarksOn: {value: true}, uMarks: {value: null}, uMarksOrigin: {value: new THREE.Vector3()}};
+  const material = new THREE.MeshStandardMaterial();
+  cavityWallFinish(material, undefined, {...marks, sourceRest: true});
+  const shader = {uniforms: {}, vertexShader: '#include <begin_vertex>', fragmentShader};
+  material.onBeforeCompile(shader, null);
+  assert.match(shader.vertexShader, /vWallRest=position;.*vWallRestNormal=normal;/);
+  assert.match(shader.fragmentShader, /retainedMark=wallMarkAt\(vWallRest-offset\)/);
+  assert.match(shader.fragmentShader, /smoothstep\(\.08,\.45,retainedMark.r\)/);
+  assert.match(shader.fragmentShader, /wallMarkAt\(vWallRest\+offset\).g/);
+  const legacy = new THREE.MeshStandardMaterial();
+  cavityWallFinish(legacy, undefined, marks);
+  const legacyShader = {uniforms: {}, vertexShader: '', fragmentShader};
+  legacy.onBeforeCompile(legacyShader, null);
+  assert.doesNotMatch(legacyShader.fragmentShader, /wallMarkAt\(vWallRest\+offset\)/);
+  assert.notEqual(material.customProgramCacheKey(), legacy.customProgramCacheKey());
 });
 
 test('a wall where every site is bleeding reads wet red; the same wall after tamponade is dry with no char; bipolar chars', () => {
@@ -51,7 +106,100 @@ test('a wall where every site is bleeding reads wet red; the same wall after tam
   const positions = Float32Array.from(pts), at = (stop) => sites.map(point => ({point, active: stop === 0, rate: 1, stop}));
   const wet = bleedingFilms(positions, at(0), [0, -1, 0]), pressed = bleedingFilms(positions, at(3), [0, -1, 0]), burnt = bleedingFilms(positions, at(1), [0, -1, 0]);
   const mean = a => a.reduce((s, v) => s + v, 0) / a.length;
-  assert.ok(mean(wet.blood) > .6 && mean(wet.clot) === 0);
+  // A thin translucent film where sites are dense (the tissue shows through), not an opaque band.
+  assert.ok(mean(wet.blood) > .35 && mean(wet.blood) < .5 && mean(wet.clot) === 0);
   assert.ok(mean(pressed.blood) === 0 && Math.max(...pressed.clot) <= .3 + 1e-6, 'tamponade leaves a faint mark below the char threshold');
   assert.ok(mean(burnt.clot) > .9, 'bipolar coagulation marks the bed');
+});
+
+test('the indexed films equal a brute-force sum over every site within the stated reach (0.01)', async () => {
+  const m = await import('./cavityWallFinish.ts');
+  let seed = 11; const r = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const pos = new Float32Array(3 * 3000).map(() => r() * 30 - 15);
+  const sites = Array.from({length: 300}, () => ({point: [r() * 30 - 15, r() * 30 - 15, r() * 30 - 15], active: r() > .3, rate: r() * .02,
+    stop: r() > .5 ? 1 : 3, ...(r() > .5 ? {runMm: r() * 6 - 1} : {})}));
+  const {blood, clot} = m.bleedingFilms(pos, sites, [0, 0, -1]);
+  const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const norm = 1 / (2 * Math.PI * m.OOZE_DENSITY_SIGMA_MM ** 2), strongest = Math.max(0, ...sites.filter(s => !s.active).map(s => m.STOP_MARK[s.stop] ?? 1));
+  let worst = 0;
+  for (let v = 0; v < 3000; v++) {
+    let film = 0, active = 0, stopped = 0, dry = 0;
+    for (const s of sites) {
+      const d = [0, 1, 2].map(a => pos[3 * v + a] - s.point[a]), dist2 = d[0] ** 2 + d[1] ** 2 + d[2] ** 2, w = norm * Math.exp(-dist2 / (2 * m.OOZE_DENSITY_SIGMA_MM ** 2));
+      if (!s.active) { const mark = m.STOP_MARK[s.stop] ?? 1; stopped += w * mark; dry = Math.max(dry, mark * Math.exp(-dist2 / (m.CLOT_PATCH_MM ** 2))); continue; }
+      active += w;
+      const along = -d[2], across = Math.sqrt(Math.max(0, dist2 - along * along)), strength = Math.min(1, .45 + .55 * s.rate / m.OOZE_FULL_RATE_MM3_PER_S);
+      const lateral = along > 0 ? Math.exp(-(across ** 2) / m.OOZE_STREAK_HALF_WIDTH_MM ** 2) : 0;
+      const streak = !lateral ? 0 : s.runMm === undefined ? lateral * Math.exp(-along / m.OOZE_STREAK_LENGTH_MM)
+        : s.runMm > 0 ? lateral * (1 - .35 * Math.min(1, along / s.runMm)) * smooth(s.runMm + .3, s.runMm, along) : 0;
+      film = Math.max(film, strength * Math.max(Math.exp(-dist2 / m.OOZE_SPOT_MM ** 2), .8 * streak));
+    }
+    const sheen = smooth(m.OOZE_SHEEN_DENSITY * .4, m.OOZE_SHEEN_DENSITY * 2, active);
+    worst = Math.max(worst, Math.abs(blood[v] - Math.max(.4 * sheen, film * (1 - sheen))),
+      Math.abs(clot[v] - Math.max(dry, strongest * smooth(m.OOZE_SHEEN_DENSITY * .2, m.OOZE_SHEEN_DENSITY, stopped))));
+  }
+  assert.ok(worst < .01, 'worst ' + worst);
+});
+
+test('resident clot reuse tracks the exact local stopped buckets and global strongest mark', () => {
+  const positions = new Float32Array([0, 0, 0, 1.2, -.8, .4]);
+  const local = {point: [0, 0, 0], active: false, rate: 0, stop: 1};
+  const remote = {...local, point: [50, 0, 0]};
+  const down = [0, 0, -1], evaluate = createResidentWallFilmScope();
+  const count = (points, sites) => {
+    let calls = 0;
+    const exp = Math.exp;
+    Math.exp = x => { calls++; return exp(x); };
+    try {
+      return {calls: () => calls, ...evaluate(() => bleedingFilms(points, sites, down))};
+    } finally {
+      Math.exp = exp;
+    }
+  };
+  const initial = count(positions, [local, remote]);
+  assert.ok(initial.calls() > 0);
+  const reference = structuredClone(initial.clot, {transfer: [initial.clot.buffer]});
+  const distantChange = [local, {...remote, point: [55, 0, 0]}];
+  const reused = count(positions, distantChange);
+  assert.equal(reused.calls(), 0);
+  assert.deepEqual(reused.clot, reference);
+  assert.ok(count(positions.slice(), distantChange).calls() > 0, 'a remeshed chunk uses a new buffer');
+  const changed = [{...local, point: [1, 0, 0], stop: 3}, remote];
+  assert.deepEqual(count(positions, changed).clot, bleedingFilms(positions, changed, down).clot);
+  const weaker = [changed[0], {...remote, stop: 3}];
+  const lowerCeiling = count(positions, weaker);
+  assert.ok(lowerCeiling.calls() > 0, 'the strongest mark changed outside the chunk');
+  assert.deepEqual(lowerCeiling.clot, bleedingFilms(positions, weaker, down).clot);
+  const activeChange = [...weaker, {point: [1, 0, 0], active: true, rate: .003, runMm: .5}];
+  const wet = evaluate(() => bleedingFilms(positions, activeChange, [0, -1, 0]));
+  assert.deepEqual(wet, bleedingFilms(positions, activeChange, [0, -1, 0]));
+});
+
+test('a remeshed chunk only reuses vertices with exactly matching coordinates and stopped neighbors', () => {
+  const previous = new Float32Array([0, 0, 0, 30, 0, 0]);
+  const remeshed = new Float32Array([30, 0, 0, 0, 0, 0, .1, 0, 0]);
+  const nearby = {point: [0, 0, 0], active: false, rate: 0, stop: 1};
+  const far = {...nearby, point: [30, 0, 0]};
+  const down = [0, 0, -1], evaluate = createResidentWallFilmScope();
+  const count = (positions, sites) => {
+    let calls = 0;
+    const exp = Math.exp;
+    Math.exp = x => { calls++; return exp(x); };
+    try {
+      const result = evaluate(() => bleedingFilms(positions, sites, down, 1, 17));
+      return {...result, calls};
+    } finally {
+      Math.exp = exp;
+    }
+  };
+  const first = count(previous, [nearby, far]);
+  assert.equal(first.calls, 4);
+  structuredClone(first.clot, {transfer: [first.clot.buffer]});
+  const sites = [{...nearby, point: [.4, 0, 0]}, far];
+  const second = count(remeshed, sites);
+  assert.equal(second.calls, 4, 'recompute the moved and locally changed vertices only');
+  assert.deepEqual(second.clot, bleedingFilms(remeshed, sites, down).clot);
+  assert.equal(count(remeshed.slice(), sites).calls, 0, 'an identical remesh reuses all vertices');
+  evaluate.forget([17]);
+  assert.equal(count(remeshed.slice(), sites).calls, 6, 'a removed chunk leaves no reusable generation');
 });

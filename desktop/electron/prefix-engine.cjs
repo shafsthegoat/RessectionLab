@@ -97,7 +97,7 @@ class PrefixEngine extends EventEmitter {
 
   _detach(worker) {
     const listeners = this.listeners.get(worker);
-    if (listeners) { worker.removeListener('event', listeners.event); worker.removeListener('diagnostic', listeners.diagnostic); this.listeners.delete(worker); }
+    if (listeners) { worker.removeListener('event', listeners.event); worker.removeListener('diagnostic', listeners.diagnostic); worker.removeListener('stream', listeners.stream); this.listeners.delete(worker); }
   }
 
   _attach(worker, role, epoch) {
@@ -127,7 +127,9 @@ class PrefixEngine extends EventEmitter {
     const diagnostic = message => {
       if (!this.closed && epoch === this.epoch && (role === 'normal' || role === 'consumer' && this.mode === 'pipeline')) this.emit('diagnostic', message);
     };
-    worker.on('event', event); worker.on('diagnostic', diagnostic); this.listeners.set(worker, { event, diagnostic });
+    // Live state-stream frames (sidecar.cjs) of the ordinary worker only, like its events.
+    const stream = frame => { if (!this.closed && epoch === this.epoch && role === 'normal' && worker === this.ordinary) this.emit('stream', frame); };
+    worker.on('event', event); worker.on('diagnostic', diagnostic); worker.on('stream', stream); this.listeners.set(worker, { event, diagnostic, stream });
   }
 
   _call(worker, op, args, timeout, epoch) {

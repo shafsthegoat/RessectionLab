@@ -5,9 +5,14 @@ Cuts retain tissue; only a kerf or a detached forceps extraction removes cells.
 """
 from __future__ import annotations
 import copy
+import heapq
 import numpy as np
 from scipy.spatial.transform import Rotation
+from . import reference_paths
 from . import surgical_field_composition as fluid_source
+from . import surgical_fluid_hydrostatic as hydrostatic
+from . import surgical_world_state as world_state
+from .surgical_occupancy import values_many
 from .surgical_tools import TOOLS
 
 
@@ -209,9 +214,9 @@ def apply_effect(engine, key, op, cells, p, q, dt):
         lumen_events = []
         if 'vesselLumenV1' in engine.state:
             from . import surgical_vascular_graph as graph, surgical_vessel_lumen as lumen
-            from .surgical_motion import envelopes
+            from . import surgical_cusa_flat_tip as flat_tip
             bindings = {e['id']: e['sourceFace'] for e in engine.scene.properties.get(graph.PROPERTY, {}).get('edges', [])}
-            working = [capsule for capsule in envelopes(engine.tools[name], params, p, q) if capsule[3] == 'working']
+            working = [capsule for capsule in flat_tip.contact_parts(engine, slot, p, q, params) if capsule[3] == 'working']
             cuts = lumen.cut_from_faces(engine, edges, p, normal, working)
             if revised_breach:
                 owners = lumen.wall_owners(engine)
@@ -296,6 +301,8 @@ def apply_effect(engine, key, op, cells, p, q, dt):
         if flow is not None and not flow.active: flow = None
         spatial = _spatial(engine, p, params['radiusMm'])
         budget = params['flowMm3PerSecond'] * dt
+        if effect == 'suction' and hydrostatic.container_law(state):
+            return _aperture_suction(engine, state, name, p, orientation, params, budget, spatial, flow)
         if effect == 'suction':
             amounts = {}
             for field in ('fluid', 'debris'):
@@ -307,6 +314,11 @@ def apply_effect(engine, key, op, cells, p, q, dt):
                         if flow is not None:
                             flow.record('uptake', field, 'mixed' if field == 'fluid' else 'debris', i, None, take)
                         if state[field][k] <= 1e-12: del state[field][k]
+                if field == 'fluid' and hydrostatic.FIELD in state and budget > 0.:
+                    # Fluid law revision 2: the rest of the budget draws down the
+                    # surface of every body the mouth is in (same rate law).
+                    taken, budget = hydrostatic.aspirate(engine, spatial, budget, flow)
+                    total += taken
                 amounts[field] = total
             state['fluidRemovedMm3'] += amounts['fluid']; state['debrisMm3'] = sum(state['debris'].values())
             if amounts['debris']: state['debrisRemovedMm3'] = state.get('debrisRemovedMm3', 0.) + amounts['debris']
@@ -325,6 +337,8 @@ def apply_effect(engine, key, op, cells, p, q, dt):
             if budget > 0 and fluid_source.PROPERTY in state:
                 fluid_source.deposit_unclassified(state)
             state['fluid'][k] = state['fluid'].get(k, 0.) + budget
+            if hydrostatic.FIELD in state:
+                hydrostatic.note_inflow(state, destination, budget, 'irrigant')
             if flow is not None: flow.record('deposit', 'fluid', 'irrigation', None, destination, budget)
         state['fluidAddedMm3'] += budget
         return [{'kind': 'irrigation', 'volumeMm3': budget, 'outlet': outlet.tolist()}]
@@ -341,11 +355,17 @@ def apply_effect(engine, key, op, cells, p, q, dt):
             cells = [i for i, v in zip(cells, local) if abs(v[0]) <= .35 + params['jawOpeningMm']/2
                      and abs(v[1]) <= .35 and -params['depthMm']-.35 <= v[2] <= .35]
         lateral = ()
+        unknown = []
         if params['jawOpeningMm'] <= .5 and state.get('vesselLumenV1', {}).get('lateralBreaches'):
             from .surgical_motion import envelopes
             from .surgical_vessel_lumen import lateral_electrode_contacts
-            lateral = lateral_electrode_contacts(engine, envelopes(engine.tools[name], params, p, q))
-        if revised and not cells and not lateral: return []
+            lateral = lateral_electrode_contacts(engine, envelopes(engine.tools[name], params, p, q),
+                                                 unknown=unknown if params['power'] > 0. else None)
+        if revised and not cells and not lateral:
+            if params['power'] > 0. and 'vesselBleedingV1' in engine.scene.properties:
+                from .surgical_vessel_bleeding import unsealable_wounds
+                unknown += unsealable_wounds(engine, p)
+            return unknown
         from .surgical_bipolar_thermal import deposit
         heat_events = deposit(engine, cells, params['power'])
         exposure = params['power'] * dt
@@ -365,7 +385,8 @@ def apply_effect(engine, key, op, cells, p, q, dt):
                 source['exposure'] += exposure
                 if source['exposure'] >= source['coagulationExposure'] and source.get('bleedingActive', True):
                     source['bleedingActive'] = False; changed.append(source['id'])
-        return [{'kind': 'local_energy', 'exposure': exposure, 'controlledBleedingSources': changed}, *heat_events, *bleeding]
+        return [{'kind': 'local_energy', 'exposure': exposure, 'controlledBleedingSources': changed},
+                *heat_events, *bleeding, *unknown]
     if effect == 'probe':
         probe = name.removesuffix('_probe')
         evidence = [e for e in engine.scene.properties.get('functionalEvidence', []) if e['probe'] == probe and e['cell'] in cells]
@@ -381,14 +402,59 @@ def apply_effect(engine, key, op, cells, p, q, dt):
                            'evidence': copy.deepcopy(evidence), 'result': 'supplied_evidence' if evidence else 'unknown',
                            'uncertainty': 'source supplied' if evidence else 'no matching supplied functional evidence'}
         if not state['observations'] or state['observations'][-1] != observation: state['observations'].append(observation)
-        return [observation]
+        # The ledger entry is shared with forks and the rollback copy: the event is a detached copy.
+        return [copy.deepcopy(observation)]
     raise ValueError('UNSUPPORTED_MECHANISM')
+
+
+def _aperture_suction(engine, state, name, p, orientation, params, budget, spatial, flow):
+    """Fluid law revision 4: liquid enters through the instrument's oriented mouth disc, not a voxel sphere.
+
+    The Frazier mouth (``frazier_suction_mouth``: inner radius, mouth centre at
+    the lumen's distal end, axis along the lumen) is the aperture; another
+    suction instrument without a declared mouth uses a disc of ``radiusMm`` at
+    the tip along its local +z. Debris is not transported by the fluid law: it
+    keeps the voxel-sphere uptake with the budget the liquid left.
+    """
+    if name == 'frazier_suction':
+        from .surgical_tool_profiles import frazier_suction_mouth
+        mouth = frazier_suction_mouth()
+        origin = p + orientation.apply(np.asarray(mouth.end, float))
+        axis = orientation.apply(np.subtract(mouth.end, mouth.start).astype(float))
+        radius = mouth.inner_radius_mm
+    else:
+        origin, axis, radius = p, orientation.apply([0., 0., 1.]), params['radiusMm']
+    taken, budget = hydrostatic.aperture_aspirate(engine, origin, axis, radius, budget, flow)
+    debris = 0.
+    for i in sorted(spatial):
+        k = str(i); take = min(budget, state['debris'].get(k, 0.))
+        if take:
+            state['debris'][k] -= take; debris += take; budget -= take
+            if flow is not None:
+                flow.record('uptake', 'debris', 'debris', i, None, take)
+            if state['debris'][k] <= 1e-12: del state['debris'][k]
+    state['fluidRemovedMm3'] += taken
+    hydrostatic.note_removal(state, taken, 'suction')
+    state['debrisMm3'] = sum(state['debris'].values())
+    if debris: state['debrisRemovedMm3'] = state.get('debrisRemovedMm3', 0.) + debris
+    return [{'kind': 'aspiration', 'fluid': taken, 'debris': debris, 'aperture': {
+        'originRasMm': [float(v) for v in origin], 'axisRas': [float(v) for v in axis / np.linalg.norm(axis)],
+        'innerRadiusMm': float(radius)}}]
 
 
 def _free_outlet(engine, cell):
     """An outlet may wet its own free cell or an immediately adjacent free cell."""
     occupancy = engine.occupancy()
-    if occupancy[cell] == 0: return cell
+    if occupancy[cell] == 0 and not hydrostatic.finite_boundary(engine.state):
+        return cell
+    if hydrostatic.container_law(engine.state):
+        # Fluid law revision 4: the open space of a partly carved cell is free for an outlet too (the
+        # container, surgical_fluid_container): its own cell first, then a face neighbour in order.
+        from .surgical_fluid_container import container_lookup
+        lookup = container_lookup(engine)
+        around = [cell, *_neighbors(engine, cell)]
+        open_ = lookup.many(np.asarray(around, dtype=np.int64)).tolist()
+        return next((i for i, ok in zip(around, open_) if ok), None)
     return next((i for i in _neighbors(engine, cell) if occupancy[i] == 0), None)
 
 
@@ -401,12 +467,30 @@ def tick_fields(engine, dt):
     from . import surgical_vascular_graph as graph
     vascular_graph = graph.enabled(engine)
     if vascular_graph and not graph.consume_field_interval(engine, dt): return
+    if vascular_graph and 'vesselLumenV1' in engine.state:
+        from .surgical_vessel_lumen import scan_wall_loss, wall_loss_active
+        if wall_loss_active(engine):
+            # Opt-in wall-loss breach: owned wall removed since the last interval opens its lateral port now.
+            scan_wall_loss(engine)
     track_composition = fluid_source.PROPERTY in engine.state
+    hydrostatic_law = hydrostatic.FIELD in engine.state
     if 'vesselBleedingV1' in engine.scene.properties:
         # Opt-in cut-vessel and tumour-bed bleeding enters the same inventory
         # before overflow and gravity relaxation below.
-        from .surgical_vessel_bleeding import tick as bleed
-        bleed(engine, dt)
+        from . import surgical_vessel_bleeding as vessel_bleeding
+        bleed = vessel_bleeding.tick
+        if (hydrostatic_law and hydrostatic.container_law(engine.state)
+                and not getattr(vessel_bleeding, 'NOTES_OOZE_KIND', False)):
+            # Fluid law revision 4 books vessel-bleeding inflow as its own kind (ooze), apart from
+            # wounds, graph ports and declared sources below. Once vessel bleeding notes its tumour
+            # ooze as ``ooze`` and its cut-vessel wounds as ``blood`` itself (NOTES_OOZE_KIND), the
+            # wounds are booked as wounds and nothing is swapped here.
+            law = engine.state[hydrostatic.FIELD]
+            held_blood, law['inflow']['blood'] = law['inflow']['blood'], {}
+            bleed(engine, dt)
+            hydrostatic.reclassify_inflow(engine.state, held_blood, 'ooze')
+        else:
+            bleed(engine, dt)
     flow = getattr(engine, '_flow_display_trace', None)
     if flow is not None and not flow.active: flow = None
     for source in engine.state['sources']:
@@ -436,6 +520,8 @@ def tick_fields(engine, dt):
                     else:
                         fluid_source.deposit_unclassified(engine.state)
                 k = str(destination); engine.state['fluid'][k] = engine.state['fluid'].get(k, 0.) + amount
+                if hydrostatic_law:
+                    hydrostatic.note_inflow(engine.state, destination, amount, 'blood')
                 if flow is not None:
                     flow.record('deposit', 'fluid', 'wound' if source.get('kind') == 'modeled-vessel-wound'
                                 else 'declared-source', None, destination, amount)
@@ -443,11 +529,71 @@ def tick_fields(engine, dt):
     # One bounded nearest-neighbor relaxation per microstep. A cell holds one
     # voxel-volume before overflow wets neighboring free cells. Boundary overflow
     # enters an explicit escaped reservoir; no unaccounted fluid disappears.
+    if hydrostatic_law:
+        # Fluid law revision 2 (surgical_fluid_hydrostatic) replaces relocation,
+        # overflow and posture relaxation; the sources above are unchanged.
+        hydrostatic.tick(engine, dt)
+        if track_composition:
+            fluid_source.clear_dry(engine.state)
+        return
     occupancy = engine.occupancy(); capacity = engine.scene.voxel_mm3
+    if world_state.active(engine) and not reference_paths.use_reference('fields') and world_state.field_laws(
+            engine, occupancy, capacity, dt):
+        # Stepping revision 2's resident arrays and native kernel ran the same
+        # relocation, overflow, debris sum and relaxation (surgical_world_state).
+        if track_composition:
+            fluid_source.clear_dry(engine.state)
+        return
+    if reference_paths.use_reference('fields'):
+        _relocate_reference(engine, occupancy, flow)
+        _overflow_reference(engine, occupancy, capacity, flow)
+    else:
+        _relocate(engine, occupancy, flow)
+        _overflow(engine, occupancy, capacity, flow)
+    engine.state['debrisMm3'] = sum(engine.state['debris'].values())
+
+
+    if 'patientPosition' in engine.state:
+        from .surgical_position import relax_fluid
+        relax_fluid(engine, dt)
+    if track_composition:
+        fluid_source.clear_dry(engine.state)
+
+
+# The integer cells of the last fluid key sequence seen, reused while it is unchanged:
+# (keys tuple, cells list, cells int64 array, every key is the canonical decimal of its cell).
+_fluid_key_cache = [None]
+
+
+def _fluid_cells(fluid):
+    keys = tuple(fluid)
+    cached = _fluid_key_cache[0]
+    if cached is not None and cached[0] == keys:
+        return cached
+    cells = [int(k) for k in keys]
+    canonical = all(type(k) is str and str(c) == k for c, k in zip(cells, keys))
+    cached = (keys, cells, np.asarray(cells, dtype=np.int64), canonical)
+    _fluid_key_cache[0] = cached
+    return cached
+
+
+def _relocate(engine, occupancy, flow):
+    """``_relocate_reference`` with the key cells reused from the previous substep."""
+    keys, _, cells, _ = _fluid_cells(engine.state['fluid']) if engine.state['fluid'] else ((), None, None, None)
+    occupied_keys = (np.asarray(values_many(occupancy, cells)) != 0).tolist() if keys else []
+    _relocate_keys(engine, keys, occupied_keys, flow)
+
+
+def _relocate_reference(engine, occupancy, flow):
     keys = list(engine.state['fluid'])
     # The occupancy is fixed during this tick: one batched query gives each
     # key's value in the same order as the per-key form.
     occupied_keys = (np.asarray(occupancy[np.asarray([int(k) for k in keys], dtype=np.int64)]) != 0).tolist() if keys else []
+    _relocate_keys(engine, keys, occupied_keys, flow)
+
+
+def _relocate_keys(engine, keys, occupied_keys, flow):
+    """Fluid inside material (a closed or moved cell) moves to an adjacent free cell or escapes."""
     for key, occupied_key in zip(keys, occupied_keys):
         if occupied_key:
             destination = _free_outlet(engine, int(key))
@@ -458,6 +604,9 @@ def tick_fields(engine, dt):
             else:
                 dk = str(destination); engine.state['fluid'][dk] = engine.state['fluid'].get(dk, 0.) + amount
                 if flow is not None: flow.record('deposit', 'fluid', 'mixed', None, destination, amount)
+
+
+def _overflow_reference(engine, occupancy, capacity, flow):
     for key, amount in sorted(list(engine.state['fluid'].items()), key=lambda item: int(item[0])):
         cell = int(key); excess = max(0., engine.state['fluid'].get(key, 0.) - capacity)
         if not excess:
@@ -489,14 +638,99 @@ def tick_fields(engine, dt):
                 if flow is not None: flow.record('escape', 'debris', 'debris', cell, None, sediment)
             engine.state['fluid'][key] -= excess; engine.state['fluidEscapedMm3'] += excess
             if flow is not None: flow.record('escape', 'fluid', 'mixed', cell, None, excess)
-    engine.state['debrisMm3'] = sum(engine.state['debris'].values())
 
 
-    if 'patientPosition' in engine.state:
-        from .surgical_position import relax_fluid
-        relax_fluid(engine, dt)
-    if track_composition:
-        fluid_source.clear_dry(engine.state)
+def _overflow(engine, occupancy, capacity, flow):
+    """``_overflow_reference`` visiting only the keys that can hold excess, with one occupancy query.
+
+    The reference walks every key of the snapshot in ascending cell order and
+    acts only where the current volume exceeds the capacity. A key's volume
+    changes during the walk only when it is the current key or receives a
+    transfer, so the keys that can act are those over capacity at the start
+    and later snapshot keys that received a transfer. They are visited from a
+    heap in the same ascending order, with the same expressions in the same
+    order; face neighbours come from integer strides in ``_neighbors``' order,
+    and their occupancy from one batched query (a scalar lookup for any cell
+    the query did not cover). Anything unusual (a non-canonical or
+    out-of-grid key, a non-float volume) takes the reference walk.
+    """
+    fluid = engine.state['fluid']
+    if not fluid:
+        return
+    keys, cells, array, canonical = _fluid_cells(fluid)
+    shape = tuple(engine.scene.shape)
+    if not canonical or len(shape) != 3 or set(map(type, fluid.values())) != {float}:
+        return _overflow_reference(engine, occupancy, capacity, flow)
+    X, Y, Z = (int(n) for n in shape)
+    sy = Z; sx = Y * Z; size = X * sx
+    hot = np.flatnonzero(np.fromiter(fluid.values(), dtype=np.float64, count=len(keys)) - capacity > 0)
+    if not len(hot):
+        return
+    pending = sorted(array[hot].tolist())
+    if pending[0] < 0 or pending[-1] >= size:
+        return _overflow_reference(engine, occupancy, capacity, flow)
+    start = np.asarray(pending, dtype=np.int64)
+    i = start // sx; j = start // sy % Y; k = start % Z
+    query = np.unique(np.concatenate([start, start[i > 0] - sx, start[i < X - 1] + sx, start[j > 0] - sy,
+                                      start[j < Y - 1] + sy, start[k > 0] - 1, start[k < Z - 1] + 1]))
+    occupied = dict(zip(query.tolist(), (np.asarray(values_many(occupancy, query)) != 0).tolist()))
+
+    def filled(cell):
+        value = occupied.get(cell)
+        if value is None:
+            value = occupied[cell] = bool(occupancy[cell])
+        return value
+
+    debris = engine.state['debris']
+    get = fluid.get
+    queued = set(pending); added = set()
+    while pending:
+        cell = heapq.heappop(pending)
+        key = str(cell)
+        excess = max(0., get(key, 0.) - capacity)
+        if not excess:
+            continue  # Neither overflow nor boundary escape can occur.
+        i, rest = divmod(cell, sx); j, k = divmod(rest, sy)
+        neighbors = []
+        if i > 0: neighbors.append(cell - sx)
+        if i < X - 1: neighbors.append(cell + sx)
+        if j > 0: neighbors.append(cell - sy)
+        if j < Y - 1: neighbors.append(cell + sy)
+        if k > 0: neighbors.append(cell - 1)
+        if k < Z - 1: neighbors.append(cell + 1)
+        for neighbor in neighbors:
+            if not excess: break
+            if filled(neighbor): continue
+            nk = str(neighbor)
+            transfer = min(excess, max(0., capacity - get(nk, 0.)))
+            if transfer:
+                sediment = debris.get(key, 0.) * min(1., transfer / fluid[key])
+                if sediment:
+                    debris[key] -= sediment
+                    debris[nk] = debris.get(nk, 0.) + sediment
+                    if flow is not None:
+                        free = not filled(cell)
+                        flow.record('transfer' if free else 'deposit', 'debris', 'debris',
+                                    cell if free else None, neighbor, sediment)
+                if nk not in fluid:
+                    added.add(nk)
+                fluid[nk] = get(nk, 0.) + transfer
+                fluid[key] -= transfer; excess -= transfer
+                if flow is not None:
+                    free = not filled(cell)
+                    flow.record('transfer' if free else 'deposit', 'fluid', 'mixed',
+                                cell if free else None, neighbor, transfer)
+                if neighbor > cell and neighbor not in queued and nk not in added:
+                    # A later snapshot key whose volume just rose: the reference visits it.
+                    queued.add(neighbor); heapq.heappush(pending, neighbor)
+        if excess and (i == 0 or j == 0 or k == 0 or i == X - 1 or j == Y - 1 or k == Z - 1):
+            sediment = debris.get(key, 0.) * min(1., excess / fluid[key])
+            if sediment:
+                debris[key] -= sediment
+                engine.state['debrisEscapedMm3'] = engine.state.get('debrisEscapedMm3', 0.) + sediment
+                if flow is not None: flow.record('escape', 'debris', 'debris', cell, None, sediment)
+            fluid[key] -= excess; engine.state['fluidEscapedMm3'] += excess
+            if flow is not None: flow.record('escape', 'fluid', 'mixed', cell, None, excess)
 
 
 def fixture_properties(labels):

@@ -22,8 +22,60 @@ export interface SourceSurface {
   triangles: Uint32Array;
   cells: Int32Array;
   ownerCells: Int32Array;
+  sourceDigests?: {positions: string; triangles: string; ownerCells: string};
   bodyCode?: Uint8Array;
   bodyEdgeMm?: Float32Array;
+}
+
+export type SourcePialBoundaryView = {
+  schema: 'resectionlab.source-pial-boundary.v1';
+  positionsSha256: string;
+  trianglesSha256: string;
+  ownersSha256: string;
+  positionsByVertexLE: string;
+};
+
+/** The moved vertices of an authenticated packet, ascending, with their absolute positions (cost proportional to
+ * the moved count, not the mesh). Null when the packet is foreign or malformed. */
+export function sharedPialMoves(packet: SourcePialBoundaryView, rest: Float32Array, digests: SourceSurface['sourceDigests']):
+  {indices: Uint32Array; positions: Float32Array} | null {
+  if (packet.schema !== 'resectionlab.source-pial-boundary.v1' || !digests || packet.positionsSha256 !== digests.positions ||
+    packet.trianglesSha256 !== digests.triangles || packet.ownersSha256 !== digests.ownerCells ||
+    typeof packet.positionsByVertexLE !== 'string' || packet.positionsByVertexLE.length > 4 * Math.ceil(16 * rest.length / 9)) return null;
+  // Uint8Array.fromBase64 (Chromium 140+) decodes natively; atob plus a character loop elsewhere (Node tests).
+  const fromBase64 = (Uint8Array as unknown as {fromBase64?: (text: string) => Uint8Array}).fromBase64;
+  let bytes: Uint8Array;
+  try {
+    if (fromBase64) bytes = fromBase64(packet.positionsByVertexLE);
+    else {
+      const raw = atob(packet.positionsByVertexLE);
+      bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    }
+  } catch { return null; }
+  if (bytes.length % 16) return null;
+  const count = bytes.length / 16, data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const indices = new Uint32Array(count), positions = new Float32Array(3 * count);
+  let last = -1;
+  for (let row = 0, offset = 0; row < count; row++, offset += 16) {
+    const index = data.getUint32(offset, true);
+    if (index <= last || 3 * index >= rest.length) return null;
+    const x = data.getFloat32(offset + 4, true), y = data.getFloat32(offset + 8, true), z = data.getFloat32(offset + 12, true);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
+    positions[3 * row] = x; positions[3 * row + 1] = y; positions[3 * row + 2] = z;
+    indices[row] = last = index;
+  }
+  return {indices, positions};
+}
+
+/** Admit absolute voxel positions only for the same case's authenticated rest mesh. */
+export function sharedPialPositions(packet: SourcePialBoundaryView, rest: Float32Array, digests: SourceSurface['sourceDigests']) {
+  const moves = sharedPialMoves(packet, rest, digests);
+  if (!moves) return null;
+  if (!moves.indices.length) return rest;
+  const positions = rest.slice();
+  moves.indices.forEach((index, row) => positions.set(moves.positions.subarray(3 * row, 3 * row + 3), 3 * index));
+  return positions;
 }
 export interface SourceOutline {points: Float32Array; hinge: Uint8Array}
 export interface SourceVessels {
@@ -46,6 +98,7 @@ export interface OperativeSourceAsset {
   caseHash: string;
   assetName: string;
   scope: string;
+  pialContactBound?: boolean;
   grid: {shape: Shape3; affine: Affine};
   surfaces: Map<SourceSurfaceName, SourceSurface>;
   outlines: Partial<Record<SourceBodyName, {outer: SourceOutline; inner?: SourceOutline}>>;
@@ -105,6 +158,7 @@ export async function loadOperativeSourceSurfaces(api: Api, caseHash: string): P
       const Type = ARRAY_TYPES[dtype];
       sink(new Type(raw.slice().buffer) as InstanceType<(typeof ARRAY_TYPES)[T]>);
     });
+    return d.sha256.replace(/^sha256:/, '');
   };
   const grid = record(header.workingGrid, 'working grid');
   const shape = grid.shape as Shape3, affine = grid.affine as Affine;
@@ -121,11 +175,12 @@ export async function loadOperativeSourceSurfaces(api: Api, caseHash: string): P
     const provenance = record(entry.provenance, 'provenance');
     const surface = {name, layers: (entry.layers as string[]) ?? [], body, origin: String(provenance.origin ?? 'unknown')} as SourceSurface;
     if (name === 'dura' && typeof provenance.thicknessMm === 'number' && provenance.thicknessMm > 0 && provenance.thicknessMm < 3) duraThicknessMm = provenance.thicknessMm;
-    read(keys.positions, 'float32', 3, (v) => (surface.positions = v));
+    const positions = read(keys.positions, 'float32', 3, (v) => (surface.positions = v));
     read(keys.normals, 'float32', 3, (v) => (surface.normals = v));
-    read(keys.triangles, 'uint32', 3, (v) => (surface.triangles = v));
+    const triangles = read(keys.triangles, 'uint32', 3, (v) => (surface.triangles = v));
     read(keys.cells, 'int32', 1, (v) => (surface.cells = v));
-    read(keys.ownerCells, 'int32', 1, (v) => (surface.ownerCells = v));
+    const ownerCells = read(keys.ownerCells, 'int32', 1, (v) => (surface.ownerCells = v));
+    if (name === 'pial') surface.sourceDigests = {positions, triangles, ownerCells};
     if (body) {
       read(keys.body, 'uint8', 1, (v) => (surface.bodyCode = v));
       read(keys.bodyEdgeMm, 'float32', 1, (v) => (surface.bodyEdgeMm = v));
@@ -178,6 +233,7 @@ export async function loadOperativeSourceSurfaces(api: Api, caseHash: string): P
     while (next < queue.length) await queue[next++]();
   }));
   const asset: OperativeSourceAsset = {caseHash, assetName: String(reply.assetName ?? ''), scope: String(header.scope ?? ''),
+    pialContactBound: header.pialContactBound === true,
     grid: {shape, affine}, surfaces, outlines, vessels, tracts, duraThicknessMm, bytes, loadMs: 0};
   validateSourceAsset(asset);
   asset.loadMs = performance.now() - started;

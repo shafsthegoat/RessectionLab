@@ -220,7 +220,8 @@ def read_pointer(engine, key, p, q):
     if not observations or observations[-1] != screen or not record['readings'] or record['readings'][-1] != truth:
         observations.append(screen)
         record['readings'].append(truth)
-    return [screen]
+    # The ledger entry is shared with forks and the rollback copy: the event is a detached copy.
+    return [copy.deepcopy(screen)]
 
 
 def _shift_mm_at(engine, point):

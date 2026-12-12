@@ -1,0 +1,89 @@
+"""The live-tick profile driver (scripts/live_tick_profile.py) on a generated case; no patient data.
+
+With real-time pacing off the driver is deterministic (the same state id after every quantum on two runs), and the
+stage timers change no state id.
+"""
+import sys
+from pathlib import Path
+
+from test_surgical_view_delta import ACTIONS, realism_package  # noqa: F401
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import live_tick_profile  # noqa: E402
+
+# Up to the placed CUSA on the right (the steered loop needs an inactive instrument).
+SETUP = ACTIONS[:next(i for i, a in enumerate(ACTIONS) if a.get('operation') == 'activate')]
+CONFIG = {'resume': {'steppingRevision': 2, 'worldClockHz': 40}, 'setup': SETUP, 'slot': 'right'}
+
+
+def test_a_seeded_profile_is_deterministic_and_the_timers_change_no_state(realism_package, tmp_path):
+    first = live_tick_profile.profile(realism_package, CONFIG, quanta=24, seed=5, work_dir=tmp_path / 'a')
+    second = live_tick_profile.profile(realism_package, CONFIG, quanta=24, seed=5, work_dir=tmp_path / 'b')
+    untimed = live_tick_profile.profile(realism_package, CONFIG, quanta=24, seed=5, timers=False,
+                                        work_dir=tmp_path / 'c')
+    assert first['quanta'] >= 10 and first['worldTicks'] >= 10
+    assert first['stateIds'] == second['stateIds'] == untimed['stateIds']
+    assert len(set(first['stateIds'])) > 5
+    # The split names the engine step and the world tick, per quantum, and nothing without the timers.
+    assert {'bridgeExecute', 'worldTick', 'stateIdentity'} <= set(first['stages'])
+    assert all(row['stagesMs'] for row in first['rows']) and not untimed['stages']
+    assert first['quantumMs']['n'] == first['quanta'] and first['ticksPerWallSecond'] > 0
+    table = live_tick_profile.stage_table(first)
+    assert 'worldTick' in table
+    other = live_tick_profile.profile(realism_package, CONFIG, quanta=24, seed=6, work_dir=tmp_path / 'd')
+    assert other['stateIds'] != first['stateIds']
+
+
+def _stage_inner(values):
+    import math
+    return [math.sqrt(v) for v in values]
+
+
+def _stage_outer(values):
+    import math
+    total = sum(_stage_inner(values))
+    return total + math.fsum(values)
+
+
+def test_native_coverage_charges_compiled_calls_to_the_innermost_stage_and_its_parents():
+    import math
+    codes = {_stage_outer.__code__: 'outer', _stage_inner.__code__: 'inner'}
+    with live_tick_profile.NativeCoverage(codes, prefix='math') as coverage:
+        for _ in range(3):
+            _stage_outer([1., 4., 9.])
+        math.sqrt(2.)  # outside every stage
+    take = coverage.take(ticks=3, label='unit')
+    assert take['crossings'] == 3 * 4 + 1
+    assert take['stages']['inner']['nativeCalls'] == 9 and take['stages']['outer']['nativeCalls'] == 3
+    assert take['stages']['(outside stages)']['nativeCalls'] == 1
+    assert take['stages']['inner']['entries'] == take['stages']['outer']['entries'] == 3
+    inner, outer = take['stages']['inner'], take['stages']['outer']
+    # Inclusive native time of the parent holds the child's; exclusive times do not overlap.
+    assert outer['nativeInclMs'] >= inner['nativeInclMs'] + outer['nativeExclMs'] - 1e-9
+    assert outer['wallInclMs'] >= inner['wallInclMs']
+    assert set(take['functions']) == {'math.sqrt', 'math.fsum'}
+    assert take['functions']['math.sqrt']['calls'] == 9 + 1
+    assert take['crossingsPerTick'] == take['crossings'] / 3
+    assert 'inner' in live_tick_profile.coverage_table(take)
+    # Closed: the tool slot is free again and later calls are not observed.
+    math.sqrt(3.)
+    assert coverage.take()['crossings'] == 0
+
+
+def test_native_coverage_changes_no_state_id_and_reports_layers_fallbacks_and_memory(realism_package, tmp_path):
+    from resectionlab import native_backend
+    plain = live_tick_profile.profile(realism_package, CONFIG, quanta=16, seed=5, timers=False, work_dir=tmp_path / 'a')
+    covered = live_tick_profile.profile(realism_package, CONFIG, quanta=16, seed=5, native_coverage=True,
+                                        work_dir=tmp_path / 'b')
+    assert covered['stateIds'] == plain['stateIds']
+    cover = covered['nativeCoverage']
+    assert cover['ticks'] == covered['worldTicks'] and cover['wallInStagesMs'] > 0
+    assert set(cover['nativeLayers']) == {'geometry (_geometry_cpp)', 'material (_material_cpp)',
+                                          'contact (_contact_cpp)', 'world (_world_cpp)'}
+    assert 'worldTick' in cover['stages'] and cover['pythonStages']
+    assert cover['memory']['rssStartMb'] is None or cover['rssGrowthMb'] is not None
+    assert isinstance(cover['fallbackCounters'], dict)
+    if native_backend._module is not None:
+        # The qualified extension answers digests and copies on every step.
+        assert cover['crossings'] > 0 and 0 < cover['nativeShare'] < 1
+        assert any(name.startswith('geometry_cpp.') for name in cover['functions'])

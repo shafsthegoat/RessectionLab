@@ -6,9 +6,13 @@ annotation membership. Names never determine a tool's mechanical behavior.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import contextlib
+import contextvars
 import copy
+import marshal
 from types import MappingProxyType
 import numpy as np
+from . import reference_paths
 from .core import array_digest, immutable_array, semantic_digest, thaw_json
 
 MATERIALS = ('unknown', 'bone', 'soft_tissue', 'tumor', 'membrane', 'vessel', 'fluid', 'functional_region')
@@ -22,6 +26,86 @@ def explicitly_protected(declaration):
         if flag in declaration and type(declaration[flag]) is not bool:
             raise ValueError('Explicit anatomical protection flags must be boolean')
     return any(declaration.get(flag) is True for flag in ('protected', 'critical'))
+
+
+_metadata_scope = contextvars.ContextVar('surgical_scene_metadata_scope', default=None)
+_SCENE_CHANGED = 'Source scene changed; construct a newly versioned scene before cached replay'
+
+
+@contextlib.contextmanager
+def metadata_scope():
+    """Prove each scene's metadata unchanged once per engine action instead of at every check.
+
+    ``require_cache_source`` re-encodes a scene's regions, source and properties (2.6 ms for a real
+    head, called eight times in a held 0.1 s step at 40 Hz). Inside this scope the first proof of a scene
+    stands for its later checks. Before control passes to a caller's ``check`` callback (the one place
+    foreign code runs mid-action; ``metadata_scope_boundary``) and at the end of the scope, every scene
+    whose check was answered from that proof is proved again and an edited one raises the same
+    ``Source scene changed`` error. So an edit made by engine code during the action still fails the
+    action before its result leaves the scope, and an edit made by a callback is caught at the next
+    check, before the source is used, as before. What differs is only where an edit made by engine code
+    is reported: at the next boundary or the end of the action rather than at the next check. Scopes
+    nest; an inner one shares the outer one's proofs. ``RESECTIONLAB_REFERENCE_PATHS=scene-check-scope``
+    proves at every check.
+    """
+    if reference_paths.use_reference('scene-check-scope') or _metadata_scope.get() is not None:
+        yield
+        return
+    scope = {}
+    token = _metadata_scope.set(scope)
+    failed = False
+    try:
+        yield
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        _metadata_scope.reset(token)
+        if not failed:
+            _reprove(scope)
+
+
+def _reprove(scope):
+    rows = list(scope.values())
+    scope.clear()
+    for scene, answered in rows:
+        if answered[0] and not scene._metadata_proof(scene._metadata_payload()):
+            raise ValueError(_SCENE_CHANGED)
+
+
+def metadata_scope_boundary():
+    """Re-prove every scene answered from an earlier proof and forget the proofs (see metadata_scope)."""
+    scope = _metadata_scope.get()
+    if scope:
+        _reprove(scope)
+
+
+def metadata_scope_open():
+    """True inside a metadata scope (the live loop's outer scope included)."""
+    return _metadata_scope.get() is not None
+
+
+def metadata_checkpoint():
+    """The end-of-action proof of ``metadata_scope``, keeping the proofs for the checks that follow.
+
+    A live loop (surgical_live_loop) holds one metadata scope across its quanta; the engine's and the
+    bridge's own scopes nest in it and so do not prove at their exit. Before each quantum's result or
+    shown state leaves the loop, this does what the end of an action's scope does: every scene whose
+    check was answered from an earlier proof is proved again, and an edited one raises the same
+    ``Source scene changed`` error before the result is published. Unlike the end of a scope the proofs
+    are kept, so the next quantum's first check is answered from this proof instead of proving anew
+    (and is itself proved at that quantum's checkpoint). Between a checkpoint and the next quantum only
+    the loop's own code runs on this thread. Outside a scope this does nothing.
+    """
+    scope = _metadata_scope.get()
+    if not scope:
+        return
+    for scene, answered in list(scope.values()):
+        if answered[0]:
+            if not scene._metadata_proof(scene._metadata_payload()):
+                scope.clear()
+                raise ValueError(_SCENE_CHANGED)
+            answered[0] = False
 
 
 @dataclass
@@ -61,9 +145,12 @@ class SurgicalScene:
         # performance caches must refuse such an unversioned source edit.
         self._cache_arrays = tuple((v, v.shape, v.dtype.str, v.strides)
                                    for v in (self.labels, self.affine, self.inverse, self.spacing))
-        self._cache_metadata = semantic_digest([self.regions, self.source, self.properties])
         self._cache_identity = self.identity
         self._cache_voxel_mm3 = self.voxel_mm3
+        if 'sourcePialBoundaryV1' in self.properties:
+            from .surgical_pial_boundary import bind as bind_pial_boundary
+            bind_pial_boundary(self)
+        self._cache_metadata = semantic_digest(self._metadata_payload())
         # Optional exact source-mask evidence belongs to the case adapter,
         # independently of later categorical ownership. Bare categorical scenes
         # cannot reconstruct it and retain an explicit unknown value.
@@ -76,11 +163,14 @@ class SurgicalScene:
         if hasattr(self, '_vessel_source_wall_proof'):
             from .surgical_vessel_surface import require_binding
             require_binding(self)
+        if 'sourcePialBoundaryV1' in self.properties or hasattr(self, '_source_pial_proof'):
+            from .surgical_pial_boundary import require_binding
+            require_binding(self)
         arrays = (self.labels, self.affine, self.inverse, self.spacing)
         if (self.identity != self._cache_identity or self.voxel_mm3 != self._cache_voxel_mm3 or any(
                 current is not original or current.shape != shape or current.dtype.str != dtype or current.strides != strides
                 for current, (original, shape, dtype, strides) in zip(arrays, self._cache_arrays))
-                or semantic_digest([self.regions, self.source, self.properties]) != self._cache_metadata):
+                or not self._metadata_unchanged()):
             raise ValueError('Source scene changed; construct a newly versioned scene before cached replay')
         proof = self._original_target_proof
         if proof is None:
@@ -93,8 +183,58 @@ class SurgicalScene:
                     for name, mask_hash, ids, layout in proof[2])):
             raise ValueError('Original target source membership binding changed')
 
+    def _metadata_unchanged(self):
+        """The source metadata identity, proved cheaply when possible.
+
+        The metadata is re-encoded with ``marshal`` format 2, which writes every
+        builtin value with its exact type and bits, refuses anything else, and
+        (unlike format 3+) writes no reference-count-dependent back-references.
+        Bytes equal to an encoding whose digest was already verified decode to
+        the same values, so their digest is the same; any difference (including
+        mere reordering) falls back to the digest itself.
+        ``RESECTIONLAB_REFERENCE_PATHS=scene-metadata`` always digests.
+        """
+        value = self._metadata_payload()
+        if reference_paths.use_reference('scene-metadata'):
+            return semantic_digest(value) == self._cache_metadata
+        scope = _metadata_scope.get()
+        row = scope.get(id(self)) if scope is not None else None
+        if row is not None and row[0] is self:
+            row[1][0] = True  # Answered from this scope's proof; proved again later (metadata_scope).
+            return True
+        unchanged = self._metadata_proof(value)
+        if unchanged and scope is not None:
+            scope[id(self)] = (self, [False])
+        return unchanged
+
+    def _metadata_payload(self):
+        properties = self.properties
+        if hasattr(self, '_source_pial_proof'):
+            # The scene ID hashes the full source. Its validated immutable
+            # geometry strings can be proved by identity at action boundaries.
+            from .surgical_pial_boundary import PROPERTY, require_binding
+            require_binding(self)
+            declaration = {key: value for key, value in properties[PROPERTY].items() if key != 'arrays'}
+            properties = {**properties, PROPERTY: declaration}
+        return [self.regions, self.source, properties]
+
+    def _metadata_proof(self, value):
+        try:
+            encoded = marshal.dumps(value, 2)
+        except (ValueError, TypeError, RecursionError):
+            encoded = None
+        if encoded is not None and encoded == self.__dict__.get('_cache_metadata_encoding'):
+            return True
+        unchanged = semantic_digest(value) == self._cache_metadata
+        if unchanged and encoded is not None:
+            self._cache_metadata_encoding = encoded
+        return unchanged
+
     def _validate_properties(self):
         """Reject invalid explicit physics before any transition can run."""
+        if 'sourcePialBoundaryV1' in self.properties:
+            from .surgical_pial_boundary import validate as validate_pial_boundary
+            validate_pial_boundary(self)
         from .surgical_physics import validate_tissue_physics
         validate_tissue_physics(self)
         from .surgical_physics_v2 import validate
@@ -209,6 +349,11 @@ def from_case(case, mapping=None):
     affine = case.affine.copy()
     if case.frame == 'LPS+': affine = np.diag([-1., -1., 1., 1.]) @ affine
     cranial_source = {}
+    if 'sourcePialBoundaryV1' in properties:
+        base = case.to_manifest(include_hash=False)
+        base['metadata']['surgical_properties'].pop('sourcePialBoundaryV1')
+        base['revision'] -= 1
+        cranial_source['sourcePialBoundaryBaseCaseHash'] = semantic_digest(base)
     procedure_adapter = thaw_json(case.metadata).get('surgical_adapter') or {}
     if 'surgicalProcedurePolicyV1' in properties or procedure_adapter.get('type') == 'generated-engineering-control':
         generated_refs = bool(case.source_refs) and all(ref.provenance == 'simulated' and

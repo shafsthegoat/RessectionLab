@@ -70,6 +70,19 @@ test('a shared source bifurcation clears the tiny branch bore and stops clearing
   assert(alongBore(cutBore).length>0,'the neighboring cut cannot clear the accepted gap');
 });
 
+test('a long curved bore retains the same field as its individual spans',()=>{
+  const points=Array.from({length:32},(_,i)=>[.4*i,2*Math.sin(i*.2),Math.cos(i*.3)]);
+  const segment={id:'long-source-vessel',sourcePathIndex:0,pointsRasMm:points,
+    lumenRadiiMm:points.map((_,i)=>.3+.03*(i%7)),wallThicknessMm:.16,sourceCells:points.map((_,i)=>i),cut:null};
+  const joined=operativeJoinedBore(segment);
+  const spans=points.slice(1).map((_,i)=>operativeJoinedBore({...segment,pointsRasMm:points.slice(i,i+2),
+    lumenRadiiMm:segment.lumenRadiiMm.slice(i,i+2),sourceCells:segment.sourceCells.slice(i,i+2)}));
+  for(let i=0;i<points.length;i++)for(const offset of [-1,-.09,0,.27,1,6]){
+    const [x,y,z]=points[i],probe=new THREE.Vector3(x+.1,y+offset,z+.04);
+    assert.equal(joined(probe),Math.min(...spans.map(span=>span(probe))));
+  }
+});
+
 test('a cut around a curved fitted path uses the same physical plane on each modeled rim',()=>{
   const segment={id:'curve',sourcePathIndex:3,pointsRasMm:[[1,1,1],[2,1,1],[2,2,1]],
     lumenRadiiMm:[.25,.25,.25],wallThicknessMm:.10,sourceCells:[9,10,11],
@@ -146,4 +159,35 @@ test('accepted support erasure leaves a local gap and preserves a distinct retai
   assert.equal(unrepresentedCut.rimTriangles,0,'historical wound has no rim when adjacent accepted support is absent');
   const erased=operativeVesselWall({...segment,continuity:'source-wall-support-removed',unsupportedSpans:[0,1,2,3]});
   assert.equal(erased.geometry.index.count,0);
+});
+
+function curvedVessel(id,angle){
+  const pointsRasMm=Array.from({length:20},(_,i)=>[75+i*.53*Math.cos(angle),-42+i*.53*Math.sin(angle),19+.33*Math.sin(i*.57)]);
+  return {id,sourcePathIndex:0,pointsRasMm,lumenRadiiMm:pointsRasMm.map((_,i)=>.18+.055*(i%9)),
+    wallThicknessMm:.14,sourceCells:pointsRasMm.map((_,i)=>i),cut:null,localizedEndClippingRevision:1};
+}
+
+test('sign queries leave no stale range nodes in a split accepted bore',()=>{
+  const bore=operativeJoinedBore({...curvedVessel('split',-.4),unresolvedSourceSpans:[3,4,7]});
+  const probes=curvedVessel('probes',-.4).pointsRasMm.flatMap(([x,y,z])=>[-2,-.2,0,.2,2].map(offset=>new THREE.Vector3(x+.1,y+offset,z-.05)));
+  const exact=probes.map(point=>bore(point));
+  assert(exact.some(value=>value<0)&&exact.some(value=>value>0));
+  for(let i=0;i<probes.length;i++){
+    assert.equal(bore.outside(probes[i]),exact[i]>=0);
+    const next=(i+1)%probes.length;
+    assert.equal(bore(probes[next]),exact[next]);
+  }
+});
+
+test('localized junction clipping keeps the same buffers and owners as full field traversal',()=>{
+  const vessel=curvedVessel('main',.1);
+  const joins=[operativeJoinedBore(curvedVessel('junction',.5)),operativeJoinedBore({...curvedVessel('covered',-.6),
+    cut:{before:{segmentIndex:4,fraction:.2},after:{segmentIndex:4,fraction:.8}}})];
+  const fullTraversal=joins.map(bore=>point=>bore(point));
+  const reference=operativeVesselWall(vessel,fullTraversal,[true,false]);
+  const local=operativeVesselWall(vessel,joins,[true,false]);
+  for(const attribute of ['position','normal'])
+    assert.deepEqual(local.geometry.getAttribute(attribute).array,reference.geometry.getAttribute(attribute).array);
+  assert.deepEqual(local.geometry.index.array,reference.geometry.index.array);
+  assert.deepEqual(local.cells,reference.cells);
 });

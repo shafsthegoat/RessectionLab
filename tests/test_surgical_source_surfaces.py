@@ -124,7 +124,7 @@ def built(tmp_path_factory):
     }
     asset = surfaces.build_assets(operative, paths)
     return {'directory': directory, 'operative': operative, 'landmarks': landmarks, 'paths': paths, 'asset': asset,
-            'context': surfaces.operative_context(operative)}
+            'context': surfaces.operative_context(operative), 'scene': scene}
 
 
 def _surface(asset, name):
@@ -430,6 +430,43 @@ def test_registered_asset_keeps_triangles_and_rebinds_to_the_working_grid(built)
         assert rows['arachnoid']['provenance']['origin'] == 'assumed'
         arachnoid = _surface(asset, 'arachnoid')['positions'].astype(float)
         assert np.abs(surfaces.sample_points(field, context['affine'], arachnoid, cval=None)).max() < 1.
+
+
+def test_bind_pial_boundary_writes_landmarks_bound_to_the_new_case(built, tmp_path):
+    """The bound case opens in the host rehearsal: its landmarks carry the new caseHash and sceneId."""
+    import importlib.util
+    from pathlib import Path
+    from resectionlab.imaging import load_case, read_case_artifacts
+    from resectionlab.surgical_engine import SurgicalEngine
+    from resectionlab.surgical_environment import load_environment
+    script = Path(__file__).resolve().parents[1] / 'scripts' / 'build_operative_source_surfaces.py'
+    spec = importlib.util.spec_from_file_location('build_operative_source_surfaces', script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    operative, scene, landmarks = built['operative'], built['scene'], built['landmarks']
+    source = tmp_path / 'source' / 'host-rehearsal.ressectionlab'
+    source.parent.mkdir()
+    record = {'mapping': scene.regions, 'branches': {'main': SurgicalEngine(scene).snapshot()}, 'branchId': 'main',
+              'position': 0, 'parents': {'main': None}, 'timeline': {'main': []}}
+    save_case(operative, source, artifacts={'surgical_toolbox': record})
+    (source.parent / 'landmarks.json').write_text(json.dumps(landmarks))
+    asset = tmp_path / surfaces.ASSET_NAME
+    surfaces.write_asset(surfaces.register_asset(built['asset'], operative), asset)
+    result = module.bind_pial_boundary(source, asset, tmp_path / 'bound', source.parent / 'landmarks.json')
+    bound = Path(result['case'])
+    rebound = json.loads(Path(result['landmarks']).read_text())
+    assert rebound['caseHash'] == load_case(bound).semantic_hash != landmarks['caseHash']
+    assert rebound['sceneId'] == load_environment(bound).identity != landmarks['sceneId']
+    assert rebound['sourceCaseId'] == load_case(bound).case_id
+    assert {k: v for k, v in rebound.items() if k not in ('caseHash', 'sceneId', 'sourceCaseId')} == \
+        {k: v for k, v in landmarks.items() if k not in ('caseHash', 'sceneId', 'sourceCaseId')}
+    assert read_case_artifacts(bound)['surgical_toolbox']['mapping'] == scene.regions
+    assert 'sourcePialBoundaryV1' in load_environment(bound).properties
+    # Landmarks of another case, or an existing output, are refused.
+    with pytest.raises(ValueError, match='do not bind'):
+        module.bind_pial_boundary(source, asset, tmp_path / 'other', Path(result['landmarks']))
+    with pytest.raises(FileExistsError):
+        module.bind_pial_boundary(source, asset, tmp_path / 'bound', source.parent / 'landmarks.json')
 
 
 def test_subdivide_refines_only_long_edges_and_keeps_points():

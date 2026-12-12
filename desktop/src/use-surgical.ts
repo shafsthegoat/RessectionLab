@@ -1,9 +1,9 @@
-import {checkPracticeReceipt,matchesPracticeParent,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
+import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
 import {cranialGenerationIssue} from './cranial-workflow-data.ts';
 import {planningOverlayForView} from './interactive-planning-data.ts';
 import type {InteractivePlanningOverlay} from './interactive-planning-data';
-import {useEffect,useMemo,useRef,useState} from 'react';
+import {startTransition,useEffect,useMemo,useRef,useState} from 'react';
 import type {ViewerVolume} from './viewer/contracts';
 import type {Point3} from './viewer/coordinates';
 import {SurgicalRequestQueue} from './surgical-request-queue.ts';
@@ -12,22 +12,65 @@ import {FullCaseComputation} from './full-case-computation.ts';
 import {boundFullCaseReadiness,fullCaseScenarioAvailable} from './full-case-readiness.ts';
 import {checkedPrefixResponse,checkedPrefixWireResponse,checkedPrefixStartMode,frameCommand,prefixCommand,reconstructedPrefix,replayAuthorityKey,surgicalAuthorityIssue} from './surgical-authority.ts';
 import {SurgicalTimelineStream} from './surgical-timeline-stream.ts';
+import {SurgicalViewDeltaStore,surgicalViewChange} from './surgical-view-delta.ts';
+import {checkedLiveEndpoint,liveLoopDisplayIntervalSeconds,liveLoopMaxSeconds,liveLoopQuantumSeconds,liveState,needsLiveEndpointInspection} from './surgical-live-loop.ts';
+import type {LiveEvent,LiveIntent,LiveLoopOptions,LiveLoopSummary} from './surgical-live-loop';
+import {FieldStreamDecoder,LIVE_STREAM_SCHEMA_CHECK,decodePose} from './surgical-state-stream.ts';
+import type {AcceptedPose,FieldArrays,StreamFrame} from './surgical-state-stream';
 import {SurgicalComparisonContext} from './surgical-comparison-context.ts';
+import {EpisodeRun} from './surgical-episode-run.ts';
+import type {EpisodeApi,EpisodeGoalEvent,EpisodeSummary} from './surgical-episode-run';
+import {episodeOutcomeText,goalOfAction,goalOfIntent,suctionGripTransition} from './surgical-episode.ts';
+import type {EpisodeGoal,EpisodeSlot} from './surgical-episode';
 import {SurgicalReplayPrefetch} from './surgical-replay-prefetch.ts';
 import type {SurgicalReplaySelection} from './surgical-replay-prefetch';
 import {checkedSurgicalPlayback,checkedSurgicalPlaybackWire,nextSurgicalPlaybackFrame,surgicalCursorCommand,updatesEditableSurgicalCursor} from './surgical-playback.ts';
 import {modeledVolume} from './modeled-volume.ts';
-import {cusaActionParameters,suctionActionParameters} from './cusa-research.ts';
+import {cusaActionParameters,suctionActionParameters,suctionGripAvailable} from './cusa-research.ts';
 export {modeledVolume} from './modeled-volume.ts';
 import type {SurgicalAction,SurgicalOutcome,SurgicalApi,SurgicalPose,SurgicalRegion,SurgicalResponse,SurgicalView,SurgicalInteraction} from './surgical-types';
 
 type PracticeStepRequest = {origin:SurgicalResponse;signal?:AbortSignal;receipt:SurgicalResponse|null};
+// A running live loop (surgical-live-loop.ts): its id, the newest input sequence number sent, and the shown state
+// waiting for the viewer's admission (acknowledged to the sidecar when it is admitted).
+type LiveLoopRun = {id:string;seq:number;caseHash:string;source:ViewerVolume;generation:number;api:Partial<SurgicalApi>;intentKind:LiveIntent['kind'];slot:string;
+  signal?:AbortSignal;released:boolean;finished:boolean;streamFailed:boolean;fencedQuantum?:number;gripCells?:number[];
+  awaiting:{view:SurgicalView;token:string;quantum:number}|null;
+  // Binary state stream (surgical-state-stream.ts): the FIELD decoder and the accepted poses by quantum.
+  fields?:FieldStreamDecoder;poses?:Map<number,AcceptedPose>;decodeMs?:number};
+// A running persistent episode (stepping revision 3, surgical-episode-run.ts): the practice state it started from, and
+// the held gestures of LiveManipulation it serves (by the gesture's abort signal).
+type EpisodeOwner = {run:EpisodeRun;source:ViewerVolume;generation:number;origin:SurgicalResponse;ended:Promise<void>;
+  endpoint?:{response:SurgicalResponse;settle:(shown:boolean)=>void};
+  gestures:Map<AbortSignal,{slot:EpisodeSlot;end:(reason:string,inputAt?:number)=>void;finish:(event:EpisodeGoalEvent|null)=>void}>};
+export interface EpisodeStatus {episodeId:string;message:string|null;behind:boolean;
+  last:{slot:string;goal:string;status:string;outcomeClass:string|null}|null}
+const liveDetail=(name:string,detail:Record<string,unknown>)=>{if(typeof document!=='undefined')document.dispatchEvent(new CustomEvent(name,{detail}));};
 
 export function validateMapping(regions:SurgicalRegion[]):string|null {
   if(!regions.length)return 'Map at least one source region.';
   if(new Set(regions.map(r=>r.id)).size!==regions.length||new Set(regions.map(r=>r.name)).size!==regions.length)return 'Region IDs and names must be unique.';
   if(regions.some(r=>!Number.isInteger(r.id)||r.id<1||r.id>65535||!r.name||!r.material||typeof r.target!=='boolean'))return 'Each region needs a positive ID, name, material, and target choice.';
   return null;
+}
+
+/** Canonical JSON (object keys sorted; typed arrays as plain arrays) for comparing two views field by field. */
+export function canonicalJson(value:unknown):string {
+  if(ArrayBuffer.isView(value)&&!(value instanceof DataView))return canonicalJson(Array.from(value as unknown as ArrayLike<number>));
+  if(Array.isArray(value))return '['+value.map(v=>v===undefined?'null':canonicalJson(v)).join(',')+']';
+  if(value&&typeof value==='object')return '{'+Object.keys(value).filter(k=>(value as Record<string,unknown>)[k]!==undefined).sort()
+    .map(k=>JSON.stringify(k)+':'+canonicalJson((value as Record<string,unknown>)[k])).join(',')+'}';
+  return JSON.stringify(value)??'null';
+}
+/** Per top-level field of two views: equal or not, with the SHA-256 of each canonical form. */
+export async function viewFieldDigests(a:Record<string,unknown>,b:Record<string,unknown>){
+  const sha=async(text:string)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))),x=>x.toString(16).padStart(2,'0')).join('');
+  const out:Record<string,{equal:boolean;held:string|null;json:string|null}>={};
+  for(const name of [...new Set([...Object.keys(a),...Object.keys(b)])].sort()){
+    const ha=name in a?await sha(canonicalJson(a[name])):null,hb=name in b?await sha(canonicalJson(b[name])):null;
+    out[name]={equal:ha===hb,held:ha,json:hb};
+  }
+  return out;
 }
 
 export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|null,enabled:boolean,initialArchivePreview=false,recordingOnly=false){
@@ -37,6 +80,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const [desiredResult,setDesiredResult]=useState<SurgicalResponse|null>(null),[desiredPreview,setDesiredPreview]=useState<SurgicalView|null>(null);
   const [desiredPreviewOutcome,setDesiredPreviewOutcome]=useState<SurgicalOutcome|null>(null),[displayFailed,setDisplayFailed]=useState(false);
   const [slot,setSlot]=useState('left'),[pose,setRawPose]=useState<SurgicalPose>({position:[0,0,0],quaternion:[0,0,0,1]}),[path,setPath]=useState<SurgicalPose[]>([]);
+  const [livePose,setLivePose]=useState<SurgicalPose|null>(null);
+
   const [parameters,setParameters]=useState<Record<string,number>>({});
   const [showFlowTransfers,setShowFlowTransfers]=useState(true);
   const [planningOverlay,setPlanningOverlay]=useState<InteractivePlanningOverlay|null>(null);
@@ -49,6 +94,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const activeRequest=useRef<{id:string;cancel?:SurgicalApi['cancel']}|null>(null);
   const backendResult=useRef<SurgicalResponse|null>(null);
   const timelineStream=useRef(new SurgicalTimelineStream());
+  const viewDeltas=useRef(new SurgicalViewDeltaStore());
   const comparisonContext=useRef(new SurgicalComparisonContext());
   const responseSource=useRef<ViewerVolume|null>(null);
   const acceptedResponseSource=useRef<ViewerVolume|null>(null);
@@ -60,6 +106,10 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   function pauseFullCase(){if(fullCaseComputation.current.scenario){fullCaseComputation.current.pause();setFullCaseVersion(n=>n+1);}}
   const generation=useRef(0),busy=useRef(false),current=useRef({source,api,result,slot,enabled,displayFailed,preview,approachPreview,recordingOnly});current.current={source,api,result,slot,enabled,displayFailed,preview,approachPreview,recordingOnly};
   const manualRequests=useRef(0);
+  const live=useRef<LiveLoopRun|null>(null);
+  const episode=useRef<EpisodeOwner|null>(null);
+  const [episodeStatus,setEpisodeStatus]=useState<EpisodeStatus|null>(null);
+  const retiredLiveView=useRef<SurgicalView|null>(null);
   const [manualPending,setManualPending]=useState(0);
   const replayOwner=useRef<{source:ViewerVolume;generation:number;branchId:string;authority:string;prefix:boolean}|null>(null);
   const replayLane=useRef<SurgicalReplayPrefetch|null>(null);
@@ -82,8 +132,36 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   function stopPlayback(){replayOwner.current=null;replayLane.current!.stop();}
   const desired=useRef({result:desiredResult,preview:desiredPreview,previewOutcome:desiredPreviewOutcome});desired.current={result:desiredResult,preview:desiredPreview,previewOutcome:desiredPreviewOutcome};
   const requestQueue=useRef<SurgicalRequestQueue<{command:string;extra:Record<string,unknown>;caseHash:string;source:ViewerVolume;generation:number;practiceStep?:PracticeStepRequest}>|null>(null);
-  useEffect(()=>{stopPlayback();replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
-  useEffect(()=>()=>{stopPlayback();fullCaseComputation.current.pause();generation.current++;requestQueue.current?.invalidate();},[]);
+  useEffect(()=>{stopPlayback();if(live.current)stopLive(live.current,'Source changed');retiredLiveView.current=null;replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();viewDeltas.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setLivePose(null);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
+  function leaveEpisode(reason:string){
+    episode.current?.endpoint?.settle(false);
+    episode.current?.run.stop(reason);
+  }
+  useEffect(()=>{leaveEpisode('Source changed.');},[source]);
+  useEffect(()=>()=>{leaveEpisode('Practice closed.');stopPlayback();if(live.current)stopLive(live.current,'Practice closed');fullCaseComputation.current.pause();generation.current++;requestQueue.current?.invalidate();},[]);
+  useEffect(()=>{if(!enabled&&live.current)stopLive(live.current,'Practice closed');if(!enabled)leaveEpisode('Practice closed.');},[enabled]);
+  useEffect(()=>{
+    const endpoint=episode.current?.endpoint;
+    if(endpoint&&result===endpoint.response)endpoint.settle(true);
+  },[result]);
+  // Hidden verification of the binary state stream (harness only, after its session): the held view, merged from
+  // stream FIELD frames, against a full JSON reply of the same committed state, field by field. A full reply may
+  // replace the sidecar's delta base, so the next live request answers in full; nothing else changes.
+  useEffect(()=>{
+    if(typeof document==='undefined')return;
+    const check=async()=>{
+      const c=current.current,held=backendResult.current?.view,api=c.api;
+      const answer=(detail:Record<string,unknown>)=>document.dispatchEvent(new CustomEvent('rl-stream-parity-result',{detail}));
+      if(!held||!c.source||!api?.surgicalRehearsal||busy.current){answer({status:'unavailable'});return;}
+      const full=await api.surgicalRehearsal({caseHash:c.source.caseHash,command:'inspect',viewBase:'',practiceHistory:'selected'});
+      if(!full){answer({status:'unavailable'});return;}
+      answer({status:full.view.stateId===held.stateId?'compared':'different-state',heldStateId:held.stateId,jsonStateId:full.view.stateId,
+        fields:await viewFieldDigests(held as unknown as Record<string,unknown>,full.view as unknown as Record<string,unknown>)});
+    };
+    const listener=()=>{void check().catch(cause=>document.dispatchEvent(new CustomEvent('rl-stream-parity-result',{detail:{status:'failed',error:String(cause)}})));};
+    document.addEventListener('rl-stream-parity',listener);
+    return ()=>document.removeEventListener('rl-stream-parity',listener);
+  },[]);
   function acceptedFullCaseState(allowPreview=false){
     const c=current.current;
     return c.enabled&&!!c.source&&acceptedResponseSource.current===c.source&&responseSource.current===c.source&&!!c.result&&
@@ -143,15 +221,25 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       if(prefixRestart)timelineStream.current.clear();
       const branchId=String(extra.branchId??c.result?.branchId??''),timelineToken=frameCommand(command)?timelineStream.current.token(c.source.caseHash,branchId):undefined;
       const requestExtra=prefixCommand(command)?{branchId,position:extra.position,...(prefixRestart&&Object.hasOwn(extra,'cacheOnly')?{cacheOnly:extra.cacheOnly as boolean}:{}),...(command==='seekPrefixFrame'?{frameIndex:extra.frameIndex,prefixToken:timelineToken,prefixFieldTokens:timelineStream.current.fieldTokens(c.source.caseHash,branchId,timelineToken)}:{})}:extra;
-      const selectedPracticeHistory=command==='inspect'||command==='practice'||(
+      const selectedPracticeHistory=command==='inspect'||command==='practice'||command==='resumeSavedState'||(
         c.result?.practiceEpisode&&['step','preview','seek','seekFrame','undo','redo','selectBranch'].includes(command));
+      // Live view delta: a practice start, resume or inspect asks for a token, a step names the reply it holds.
+      const viewBase=selectedPracticeHistory?viewDeltas.current.base(command,c.source.caseHash):undefined;
       let next=await c.api.surgicalRehearsal({caseHash:c.source.caseHash,command,...(!prefixCommand(command)?{expectedStateId:backendResult.current?.view.stateId}:{}),...requestExtra,...(request.cancel?{requestId:request.id}:{}),
-        ...(selectedPracticeHistory?{practiceHistory:'selected' as const}:{}),
+        ...(selectedPracticeHistory?{practiceHistory:'selected' as const}:{}),...(viewBase!==undefined?{viewBase}:{}),
+        ...(command==='step'&&viewBase?{pialPositionRanges:true as const}:{}),
         ...(command==='seekFrame'?{timelineToken,viewFieldTokens:timelineStream.current.fieldTokens(c.source.caseHash,branchId,timelineToken)}:{})});
+      const receivedAt=performance.now();
       if(token!==generation.current||!current.current.enabled||current.current.source!==c.source)return false;
+      next=viewDeltas.current.accept(next,viewBase,c.source.caseHash);
+      const mergedAt=performance.now();
       if(c.result?.practiceEpisode&&next&&!command.startsWith('preview'))checkPracticeReceipt(c.result,next);
-      if(command==='practice'&&(!c.result||!next||!matchesPracticeParent(c.result,next)))
+      const declaredHz=typeof extra.worldClockHz==='number'?extra.worldClockHz:undefined,declaredField=extra.removalField===true,
+        declaredLaw=extra.fluidLawRevision===2||extra.fluidLawRevision===3?extra.fluidLawRevision:false,declaredRevision=extra.steppingRevision===3?3 as const:2 as const;
+      if(command==='practice'&&(!c.result||!next||!matchesPracticeParent(c.result,next,declaredHz,declaredField,declaredLaw,declaredRevision)))
         throw Error('Practice episode does not match the selected parent checkpoint. Reopen the verified state.');
+      if(command==='resumeSavedState'&&(!next||!matchesResumedState(next,declaredHz,declaredField,declaredLaw,declaredRevision)))
+        throw Error('The resumed episode does not match the saved checkpoint or the requested stepping law.');
       if(command==='attachProtection'&&!next)return false;
       if(next){if(prefixCommand(command)){
         (command==='seekPrefixFrame'?checkedPrefixWireResponse:checkedPrefixResponse)(next);
@@ -174,10 +262,14 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       }
       setApproachPreview(null);
       if(command==='preview'){const response=next as unknown as (SurgicalOutcome&{view:SurgicalView})|null;setDesiredPreview(response?.view??null);setDesiredPreviewOutcome(response?{status:response.status,reason:response.reason,completedFraction:response.completedFraction,events:response.events}:null);return !!response;}
-      setDesiredPreview(null);setDesiredPreviewOutcome(null);pendingPoseView.current=next?.view??null;responseSource.current=c.source;setDesiredResult(next);
+      setDesiredPreview(null);setDesiredPreviewOutcome(null);pendingPoseView.current=next?.view??null;responseSource.current=c.source;
+      if(viewBase!==undefined&&next&&typeof document!=='undefined')document.dispatchEvent(new CustomEvent('surgical-view-delta',{detail:{command,stateId:next.view.stateId,
+        delta:!!surgicalViewChange(next.view),changed:surgicalViewChange(next.view)?.changed.length??null,receivedAt,mergeMs:mergedAt-receivedAt,
+        handedAt:performance.now()}}));
+      setDesiredResult(next);
       if(practiceStep)practiceStep.receipt=next;
       return !!next;
-    }catch(e){if(token===generation.current){timelineStream.current.clear();if(!(signal?.aborted&&/cancelled/i.test(String(e))))setError(String(e));}return false;}finally{signal?.removeEventListener('abort',abortSlice);if(activeRequest.current===request){activeRequest.current=null;setCancelling(false);}if(token===generation.current){busy.current=false;setPending(false);setPendingCommand(null);}}
+    }catch(e){if(token===generation.current){timelineStream.current.clear();viewDeltas.current.clear();if(!(signal?.aborted&&/cancelled/i.test(String(e))))setError(String(e));}return false;}finally{signal?.removeEventListener('abort',abortSlice);if(activeRequest.current===request){activeRequest.current=null;setCancelling(false);}if(token===generation.current){busy.current=false;setPending(false);setPendingCommand(null);}}
   }
   async function cancelComputation(){
     const request=activeRequest.current;if(!request?.cancel||cancelling)return false;
@@ -197,6 +289,18 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   },item=>['seek','seekFrame','seekPrefix','seekPrefixFrame'].includes(item.command));
   async function run(command:string,extra:Record<string,unknown>={},practiceStep?:PracticeStepRequest):Promise<boolean>{
     if(command!=='fullCase')pauseFullCase();
+    // The bridge stops a running episode before any other request; wait for its committed endpoint first.
+    const owner=episode.current;
+    if(owner){
+      if(command==='fullCase')return false;
+      const requestedSource=current.current.source,requestedGeneration=generation.current;
+      const hand=(extra.action as SurgicalAction|undefined)?.slot;
+      if(command==='step'&&(hand==='left'||hand==='right')&&!await owner.run.waitForSafety(hand))return false;
+      if(episode.current&&episode.current!==owner)return false;
+      await stopEpisode('Request: '+command);
+      if(requestedSource!==current.current.source||requestedGeneration!==generation.current||current.current.displayFailed)return false;
+      if(command==='inspect'&&!Object.keys(extra).length&&owner.endpoint?.response===current.current.result)return true;
+    }
     const c=current.current;if(!c.enabled||!c.source||!c.api?.surgicalRehearsal)return false;
     if(c.result?.practiceEpisode&&(command==='step'||command==='preview'))extra={...extra,expectedEpisodeId:c.result.practiceEpisode.episodeId};
     const token=generation.current;manualRequests.current++;setManualPending(n=>n+1);setPlaybackVersion(n=>n+1);
@@ -208,13 +312,365 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     }catch(cause){if(current.current.source===c.source)setError(String(cause));return false;}
     finally{manualRequests.current--;setManualPending(n=>n-1);}
   }
-  async function runPracticeAction(action:SurgicalAction,origin?:SurgicalResponse,signal?:AbortSignal,guidedCueToken?:string){
+  async function runPracticeAction(action:SurgicalAction,origin?:SurgicalResponse,signal?:AbortSignal,guidedCueToken?:string,inputAt?:number){
+    if(signal?.aborted)return null;
+    // Stepping revision 3: a practice control is a goal of the running (or a new) episode; any other action ends it.
+    if(current.current.result?.view.steppingModelV1?.revision===3&&episodeApi(current.current.api)){
+      const goal=!guidedCueToken&&goalOfAction(action,current.current.result.view.steppingModelV1.worldClockHz);
+      if(goal){
+        const owner=startEpisode(origin);
+        if(owner)owner.run.once(goal,inputAt);
+        return null;
+      }
+      const owner=episode.current;
+      if(owner){
+        if((action.slot==='left'||action.slot==='right')&&!await owner.run.waitForSafety(action.slot))return null;
+        if(episode.current&&episode.current!==owner)return null;
+        await stopEpisode('Request: '+action.operation);
+        if(owner.source!==current.current.source||owner.generation!==generation.current)return null;
+        origin=current.current.result??undefined;
+      }
+    }
     const c=current.current,r=c.result;
     if(signal?.aborted||(origin&&origin!==r)||c.recordingOnly||!r?.practiceEpisode||r.practiceEpisode.episodeId!==r.branchId||r.readOnly||r.verification?.readOnly||r.playback||r.position!==r.branches.find(b=>b.id===r.branchId)?.steps||
       !acceptedFullCaseState()||busy.current||manualRequests.current||replayPendingLease.current!==null||replayLane.current!.active)return null;
     const step:PracticeStepRequest={origin:r,signal,receipt:null};
     const ok=await run('step',{action,...(guidedCueToken?{guidedCueToken}:{}),expectedStateId:r.view.stateId},step);
     return ok?step.receipt:null;
+  }
+  function runEpisodeControl(goal:EpisodeGoal,inputAt?:number){
+    startEpisode()?.run.once(goal,inputAt);
+  }
+  // Live simulation loop: the sidecar steps quanta of an ordinary held action toward `intent` until a release, a
+  // refusal or a limit, and streams shown states ('live' research events). Each shown state is merged into the
+  // view-delta store and handed to the viewer like a step reply; its admission is acknowledged to the sidecar,
+  // which then sends the newest state built against it. Only the display skips states; every quantum is recorded.
+  async function runLiveLoop(intent:LiveIntent,origin?:SurgicalResponse,options:LiveLoopOptions={}):Promise<LiveLoopSummary|null>{
+    if(current.current.result?.view.steppingModelV1?.revision===3)return runEpisodeGesture(intent,origin,options.signal,options.inputAt);
+    const c=current.current,r=c.result,api=c.api;
+    if(options.signal?.aborted||(origin&&origin!==r)||c.recordingOnly||!r?.practiceEpisode||r.practiceEpisode.episodeId!==r.branchId||r.readOnly||r.verification?.readOnly||r.playback||r.position!==r.branches.find(b=>b.id===r.branchId)?.steps||
+      !acceptedFullCaseState()||busy.current||manualRequests.current||replayPendingLease.current!==null||replayLane.current!.active||c.displayFailed)return null;
+    if(!c.enabled||!c.source||!api?.surgicalRehearsal||!api.surgicalLiveLoop||!api.liveInput||!api.onEvent||r.view.steppingModelV1?.revision!==2)return null;
+    if((intent.kind==='steer'||intent.kind==='grip')&&(intent.slot!==c.slot||r.view.slots[intent.slot]?.active))return null;
+    if(intent.kind==='grip'&&!suctionGripAvailable(r.view,intent.slot))return null;
+    pauseFullCase();
+    const source=c.source,token=generation.current,run:LiveLoopRun={id:'surgical-'+crypto.randomUUID(),seq:1,caseHash:source.caseHash,source,generation:token,
+      api,intentKind:intent.kind,slot:intent.slot,signal:options.signal,released:false,finished:false,streamFailed:false,awaiting:null,
+      ...(api.onStream?{fields:new FieldStreamDecoder(),poses:new Map<number,AcceptedPose>()}:{})};
+    live.current=run;busy.current=true;setPending(true);setPendingCommand('liveLoop');setError(null);
+    reportLiveInput(run,intent);
+    const abort=()=>postLiveInput(run,null);
+    run.signal?.addEventListener('abort',abort,{once:true});
+    const off=api.onEvent(event=>{
+      try{receiveLive(run,event);}
+      catch(cause){if(ownsLiveRun(run)){run.streamFailed=true;setError(String(cause));stopLive(run,'Display failed');}}
+    });
+    const offStream=api.onStream?api.onStream(frame=>{
+      try{receiveFrame(run,frame);}
+      catch(cause){if(ownsLiveRun(run)){run.streamFailed=true;setError(String(cause));stopLive(run,'Display failed');}}
+    }):()=>{};
+    let summary:LiveLoopSummary|null=null;
+    try{
+      summary=await api.surgicalLiveLoop({requestId:run.id,caseHash:source.caseHash,expectedStateId:backendResult.current?.view.stateId,
+        expectedEpisodeId:r.practiceEpisode.episodeId,viewBase:viewDeltas.current.base('step',source.caseHash)??'',pialPositionRanges:true,practiceHistory:'selected',
+        quantumSeconds:options.quantumSeconds??liveLoopQuantumSeconds,maxSeconds:options.maxSeconds??liveLoopMaxSeconds,intent,seq:1,
+        displayIntervalSeconds:options.displayIntervalSeconds??liveLoopDisplayIntervalSeconds,...(run.fields?{stateStream:true as const}:{})});
+    }catch(cause){if(ownsLiveRun(run))setError(String(cause));}
+    try{
+      run.finished=true;
+      const streamDisplay=summary?.display;
+      const recover=ownsLiveRun(run)&&(run.streamFailed||needsLiveEndpointInspection(backendResult.current?.view.stateId,run.fencedQuantum,summary));
+      liveDetail('surgical-live-end',{loopId:run.id,at:performance.now(),reason:summary?.reason??null,stateId:summary?.stateId??null,
+        display:streamDisplay??null,recoveryRequested:recover,
+        ...(run.intentKind==='grip'?{gripNeutralized:summary?.gripNeutralized??null}:{})});
+      if(recover){
+        // A failed or unconfirmed stream cannot certify its last decoded view. The separate full reply below
+        // must match this episode and pass the ordinary viewer fence before manual controls can use it.
+        if(run.awaiting){retiredLiveView.current=run.awaiting.view;run.awaiting=null;}
+        run.streamFailed=true;
+        current.current.displayFailed=true;setDisplayFailed(true);
+        if(streamDisplay&&streamDisplay.status!=='acknowledged'){
+          const issue=streamDisplay.status==='timeout'?'Live display acknowledgement timed out.':'Live display delivery was interrupted.';
+          const pending=streamDisplay.pending?` Quantum ${streamDisplay.pending.quantum} was not acknowledged.`:'';
+          setError(`${issue}${pending} Inspecting the committed endpoint.`);
+        }
+        viewDeltas.current.clear();
+        const full=await api.surgicalRehearsal({caseHash:source.caseHash,command:'inspect',viewBase:'',practiceHistory:'selected'});
+        const receivedAt=performance.now();
+        if(ownsLiveRun(run)){
+          const next=checkedLiveEndpoint(r,viewDeltas.current.accept(full,'',source.caseHash),summary?.stateId);
+          const restored=prepareLiveResult(run,{...next,outcome:summary?.outcome??next.outcome},true);
+          liveDetail('surgical-view-delta',{command:'liveEndpointInspect',loopId:run.id,stateId:restored.view.stateId,
+            receivedAt,handedAt:performance.now(),delta:false});
+          setDesiredResult(restored);
+        }
+      }
+      return summary;
+    }catch(cause){
+      if(ownsLiveRun(run)){
+        viewDeltas.current.clear();current.current.displayFailed=true;setDisplayFailed(true);
+        setError('The live endpoint could not be recovered. Inspect the practice checkpoint before continuing. '+String(cause));
+      }
+      return null;
+    }finally{run.signal?.removeEventListener('abort',abort);off();offStream();if(live.current===run)live.current=null;if(token===generation.current){busy.current=false;setPending(false);setPendingCommand(null);}}
+  }
+  function ownsLiveRun(run:LiveLoopRun){
+    return live.current===run&&run.generation===generation.current&&current.current.enabled&&current.current.source===run.source;
+  }
+  function prepareLiveResult(run:{source:ViewerVolume},response:SurgicalResponse,recover=false){
+    const next=comparisonContext.current.accept(timelineStream.current.hydrate(response),run.source,false);
+    backendResult.current=next;
+    if(!recover)setDisplayFailed(false);
+    setApproachPreview(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);
+    pendingPoseView.current=next.view;responseSource.current=run.source;
+    return next;
+  }
+  function receiveFrame(run:LiveLoopRun,frame:StreamFrame){
+    if(frame?.loopId!==run.id||!ownsLiveRun(run)||run.finished||run.streamFailed||!run.fields)return;
+    if(frame.kind==='pose'){
+      // An accepted pose: draw at once, never wait for its field state (the viewer may hold an older one).
+      // Dispatched synchronously, outside React: the viewer draws it on its next refresh (STATE-STREAM.md R1).
+      const pose=decodePose(frame),receivedAt=performance.now();
+      run.poses!.set(pose.quantum,pose);
+      if(run.poses!.size>64)run.poses!.delete(run.poses!.keys().next().value!);
+      acceptedPoseEvent(run,{...pose,seq:pose.poseSeq,receivedAt});
+      return;
+    }
+    if(frame.kind!=='field')return;
+    const receivedAt=performance.now();
+    const {header,reply,arrays}=run.fields.decode(frame);
+    run.decodeMs=performance.now()-receivedAt;
+    const pose=run.poses!.get(frame.quantum);
+    // The same checked path as a JSON live state (liveState, view-delta merge, viewer admission, acknowledgement).
+    receiveLive(run,{id:run.id,event:'live',live:{schema:LIVE_STREAM_SCHEMA_CHECK,loopId:run.id,quantum:frame.quantum,inputSeq:frame.inputSeq,
+      stateId:header.stateId,simulatedS:pose?.simulatedS??NaN,lagS:pose?.lagS??NaN,status:pose?.status??String((reply.outcome as {status?:string})?.status??''),
+      startEpochMs:pose?.startEpochMs??NaN,skippedBefore:header.skipped,buildMs:header.buildMs,sentAtS:NaN,delta:!header.full,
+      committedEpochMs:pose?.committedEpochMs,operation:pose?.operation,reply:reply as unknown as SurgicalResponse}},receivedAt,arrays);
+  }
+  // The renderer's accepted-pose event (contracts/STATE-STREAM.md R1): the engine's committed pose of one quantum.
+  function acceptedPoseEvent(run:{id:string;caseHash:string},pose:Omit<AcceptedPose,'slots'>&{seq:number;receivedAt:number;slots:Record<string,{instrument:string;
+    position:number[];quaternion:number[];active:boolean;inserted:boolean;grip?:boolean;gripHolds?:boolean;contact:boolean}>;persistentEpisode?:true;slotGeometryPending?:readonly string[]}){
+    if(typeof document==='undefined')return;
+    const view=current.current.result?.view;
+    const slots=Object.fromEntries(Object.entries(pose.slots).map(([name,slot])=>[name,{instrument:slot.instrument,position:slot.position,
+      quaternion:slot.quaternion,active:slot.active,inserted:slot.inserted,gripHolds:slot.gripHolds??!!slot.grip,contact:slot.contact}]));
+    document.dispatchEvent(new CustomEvent('surgical-accepted-pose',{detail:{loopId:run.id,quantum:pose.quantum,inputSeq:pose.inputSeq,
+      seq:pose.seq,stateId:pose.stateId,caseHash:run.caseHash,sceneId:view?.scene?.sceneId??null,operation:pose.operation,status:pose.status,
+      outcomeClass:pose.outcomeClass,committedEpochMs:pose.committedEpochMs,startEpochMs:pose.startEpochMs,simulatedS:pose.simulatedS,
+      lagS:pose.lagS,receivedAt:pose.receivedAt,persistentEpisode:pose.persistentEpisode,slotGeometryPending:pose.slotGeometryPending,slots}}));
+  }
+  function receiveLive(run:LiveLoopRun,event:LiveEvent,decodedFrom?:number,arrays?:FieldArrays){
+    if(!ownsLiveRun(run)||run.finished||run.streamFailed)return;
+    const state=liveState(event,run.id,run.awaiting?.quantum);
+    if(!state)return;
+    const receivedAt=decodedFrom??performance.now();
+    const response=viewDeltas.current.accept(state.reply,viewDeltas.current.base('step',run.caseHash),run.caseHash);
+    const mergedAt=performance.now();
+    if(!run.fields){
+      // The JSON path dispatches the same accepted-pose event from the merged view (both paths measured alike).
+      const contact=!!(response.view as {contact?:unknown[]}).contact?.length;
+      acceptedPoseEvent(run,{loopId:run.id,poseSeq:state.quantum,seq:state.quantum,quantum:state.quantum,inputSeq:state.inputSeq,
+        stateId:state.stateId,simulatedS:state.simulatedS,elapsedSeconds:NaN,lagS:state.lagS,committedEpochMs:state.committedEpochMs??NaN,
+        startEpochMs:state.startEpochMs,worldTicks:NaN,status:state.status,operation:state.operation??'other',outcomeClass:'',flags:0,receivedAt,
+        slots:Object.fromEntries(Object.entries(response.view.slots).map(([name,slot])=>[name,{instrument:slot.instrument,position:slot.position,
+          quaternion:slot.quaternion,active:!!slot.active,inserted:!!(slot as {inserted?:boolean}).inserted,
+          gripHolds:!!(slot as {grip?:unknown[]}).grip?.length,contact}]))});
+    }
+    const next=prepareLiveResult(run,checkedLiveEndpoint(current.current.result!,response,state.stateId));
+    // Typed FIELD sections for the viewer (STATE-STREAM.md R4): standalone buffers the store does not keep.
+    if(arrays)Object.defineProperty(next.view,'stateStreamArrays',{value:arrays,enumerable:false});
+    run.awaiting={view:next.view,token:String((next as SurgicalResponse&{viewToken?:string}).viewToken??''),quantum:state.quantum};
+    const change=surgicalViewChange(next.view);
+    const cells=run.intentKind==='grip'?next.view.holds?.[run.slot]?.cells??[]:null;
+    if(cells?.length)run.gripCells=cells;
+    const releasedCells=run.intentKind==='grip'&&state.operation==='deactivate'?run.gripCells??[]:null;
+    const grip=cells===null?null:{slot:run.slot,active:next.view.slots[run.slot]?.active??false,cells,
+      deformationMm:cells.map(cell=>next.view.deformation?.[String(cell)]??null),
+      ...(releasedCells?{releasedCells,releasedDeformationMm:releasedCells.map(cell=>next.view.deformation?.[String(cell)]??null)}:{})};
+    liveDetail('surgical-view-delta',{command:'liveLoop',loopId:run.id,stateId:next.view.stateId,quantum:state.quantum,inputSeq:state.inputSeq,
+      startEpochMs:state.startEpochMs,committedEpochMs:state.committedEpochMs??null,skippedBefore:state.skippedBefore,buildMs:state.buildMs,lagS:state.lagS,status:state.status,
+      operation:state.operation??null,stop:state.stop??null,reason:next.outcome?.reason??null,...(grip?{grip}:{}),delta:!!change,changed:change?.changed.length??null,changedFields:change?.changed??null,receivedAt,mergeMs:mergedAt-receivedAt,...(arrays?{decodeMs:run.decodeMs??null}:{}),
+      handedAt:performance.now()});
+    // STATE-STREAM.md R6: the merged accepted field state goes to the viewer as a document event before any React
+    // state change; React renders the panels for it in a yielding transition.
+    document.dispatchEvent(new CustomEvent('surgical-accepted-field',{detail:{loopId:run.id,quantum:state.quantum,inputSeq:state.inputSeq,
+      stateId:next.view.stateId,token:run.awaiting.token,view:next.view,receivedAt,handedAt:performance.now()}}));
+    startTransition(()=>setDesiredResult(next));
+  }
+  function stopLive(run:LiveLoopRun,reason:string){
+    run.released=true;
+    if(!run.finished)void run.api.liveInput?.({loopId:run.id,stop:reason}).catch(()=>{});
+  }
+  function interruptLiveInput(run:LiveLoopRun,cause:unknown){
+    if(!ownsLiveRun(run)||run.finished)return;
+    setError('Live input was interrupted. '+String(cause));
+    stopLive(run,'Live input interrupted.');
+  }
+  function reportLiveInput(run:LiveLoopRun,intent:LiveIntent|null){
+    liveDetail('surgical-live-input',{loopId:run.id,seq:run.seq,kind:intent?.kind??'release',slot:intent?.slot??null,apply:intent?.apply??null,
+      target:intent?.target??null,holdPosition:!!intent?.holdPosition,finishGesture:!!intent?.finishGesture,at:performance.now()});
+  }
+  function postLiveInput(run:LiveLoopRun,intent:LiveIntent|null){
+    if(run.released||run.finished)return false;
+    if(!intent)run.released=true;
+    const seq=++run.seq;
+    reportLiveInput(run,intent);
+    void run.api.liveInput?.({loopId:run.id,seq,...(intent?{intent}:{release:true as const})}).then(receipt=>{
+      if(!intent&&(receipt as {accepted?:boolean}|null)?.accepted===false&&ownsLiveRun(run))stopLive(run,'Hold released.');
+    }).catch(cause=>{if(seq===run.seq)interruptLiveInput(run,cause);});
+    return true;
+  }
+  /** Input can address only the run started by this control, and release is terminal for that run. */
+  function liveInput(intent:LiveIntent|null,signal?:AbortSignal,inputAt?:number){
+    const gesture=signal&&episode.current?.gestures.get(signal);
+    if(gesture){
+      if(!intent){gesture.end('Hold released.',inputAt);return true;}
+      const goal=goalOfIntent(intent);
+      if(goal===undefined||intent.slot!==gesture.slot)return false;
+      const run=episode.current!.run;
+      if(intent.finishGesture)run.finishGoal(gesture.slot,goal,gesture.finish,inputAt);
+      else run.goals({[gesture.slot]:goal},inputAt);
+      return true;
+    }
+    const run=live.current;
+    return !!run&&run.signal===signal&&postLiveInput(run,intent);
+  }
+  // --- persistent episode (stepping revision 3) ---------------------------------------------------------------------
+  function episodeApi(api:Partial<SurgicalApi>|null|undefined):EpisodeApi|null{
+    return api?.surgicalEpisode&&api.episodeInput&&api.episodeFieldConsumed&&api.onEvent&&api.onStream?api as unknown as EpisodeApi:null;
+  }
+  function ownsEpisode(owner:EpisodeOwner){
+    return episode.current===owner&&owner.generation===generation.current&&current.current.enabled&&current.current.source===owner.source;
+  }
+  /** Start the episode on the accepted practice state (once; later calls return the running one). */
+  function startEpisode(origin?:SurgicalResponse):EpisodeOwner|null{
+    if(episode.current)return episode.current.run.finished?null:episode.current;
+    const c=current.current,r=c.result,api=episodeApi(c.api);
+    if(!api||(origin&&origin!==r)||c.recordingOnly||!c.enabled||!c.source||!r?.practiceEpisode||r.practiceEpisode.episodeId!==r.branchId||r.readOnly||r.verification?.readOnly||
+      r.playback||r.position!==r.branches.find(b=>b.id===r.branchId)?.steps||r.view.steppingModelV1?.revision!==3||!acceptedFullCaseState()||busy.current||
+      manualRequests.current||replayPendingLease.current!==null||replayLane.current!.active||c.displayFailed)return null;
+    pauseFullCase();
+    const source=c.source,owner:EpisodeOwner={run:null as unknown as EpisodeRun,source,generation:generation.current,origin:r,ended:Promise.resolve(),gestures:new Map()};
+    const measure=document.documentElement.dataset.episodeHarness!==undefined;
+    const holdOutcomes=new Map<string,EpisodeGoalEvent>();
+    const reportGoal=(event:EpisodeGoalEvent,noPurchase=false)=>{
+      const detail=episodeOutcomeText(event),message=noPurchase?'Accepted · No purchase.':detail;
+      if(message)setEpisodeStatus(s=>s?{...s,message,last:{slot:event.slot,goal:event.goal,status:event.status,outcomeClass:event.outcomeClass}}:s);
+    };
+    owner.run=new EpisodeRun({api,base:r.view,measure,
+      onView:view=>showEpisodeView(owner,view),
+      onPose:pose=>{
+        if(!ownsEpisode(owner))return;
+        acceptedPoseEvent({id:owner.run.id,caseHash:source.caseHash},{...pose,stateId:`episode:${owner.run.id}:pose:${pose.quantum}`,
+          seq:pose.poseSeq,receivedAt:performance.now(),persistentEpisode:true,slotGeometryPending:owner.run.pendingSlotGeometry,
+          slots:Object.fromEntries(Object.entries(pose.slots).map(([n,s])=>[n,{...s,gripHolds:s.held||s.grip}]))});
+        const behind=!!(pose.flags&4);
+        setEpisodeStatus(s=>s&&s.behind!==behind?{...s,behind}:s);
+        for(const [slot,event] of holdOutcomes){
+          if(pose.quantum<event.revision)continue;
+          holdOutcomes.delete(slot);
+          const hand=pose.slots[slot];
+          reportGoal(event,!!hand&&!hand.held&&!hand.grip);
+        }
+      },
+      onGoal:event=>{
+        if(!ownsEpisode(owner))return;
+        liveDetail('surgical-episode-goal',{episodeId:owner.run.id,...event});
+        const latest=owner.run.poses.newest,hand=latest?.slots[event.slot];
+        if(event.goal==='hold'&&event.status==='done'&&event.outcomeClass==='accepted'){
+          if(!latest||latest.quantum<event.revision)holdOutcomes.set(event.slot,event);
+          else reportGoal(event,!!hand&&!hand.held&&!hand.grip);
+        }else reportGoal(event);
+      }});
+    episode.current=owner;busy.current=true;responseSource.current=source;setError(null);
+    setEpisodeStatus({episodeId:owner.run.id,message:null,behind:false,last:null});
+    // The hidden harness reads the episode's own record (inputs, poses, applied fields, goal ends).
+    if(measure)(globalThis as {__resectionlabEpisode?:EpisodeRun}).__resectionlabEpisode=owner.run;
+    liveDetail('surgical-episode-start',{episodeId:owner.run.id,stateId:r.view.stateId,at:performance.now()});
+    owner.ended=owner.run.run(source.caseHash,backendResult.current?.view.stateId??r.view.stateId,r.practiceEpisode.episodeId).then(summary=>finishEpisode(owner,summary));
+    return owner;
+  }
+  function showEpisodeView(owner:EpisodeOwner,view:SurgicalView){
+    if(!ownsEpisode(owner))return;
+    const next={...owner.origin,view} as SurgicalResponse;
+    const episodeDisplay=view.episodeDisplay;
+    document.dispatchEvent(new CustomEvent('surgical-accepted-field',{detail:{loopId:owner.run.id,quantum:episodeDisplay?.revision??0,
+      stateId:view.stateId,view,receivedAt:performance.now(),handedAt:performance.now()}}));
+    startTransition(()=>setDesiredResult(next));
+  }
+  /** A held LiveManipulation gesture as episode goals: resolves when the gesture ends (its release goal sent). */
+  function runEpisodeGesture(intent:LiveIntent,origin?:SurgicalResponse,signal?:AbortSignal,inputAt?:number):Promise<LiveLoopSummary|null>{
+    const grip=intent.kind==='grip';
+    const view=current.current.result?.view;
+    if(grip&&(!suctionGripAvailable(view,intent.slot)||view?.slots[intent.slot]?.active))return Promise.resolve(null);
+    const owner=signal?.aborted?null:startEpisode(origin),goal=goalOfIntent(intent);
+    if(!owner||goal===undefined||!signal||(intent.slot!=='left'&&intent.slot!=='right'))return Promise.resolve(null);
+    const slot=intent.slot as EpisodeSlot;
+    return new Promise(resolve=>{
+      let releasing=false;
+      const done=(reason:string,gripNeutralized?:boolean)=>{
+        if(!owner.gestures.delete(signal))return;
+        signal.removeEventListener('abort',abort);
+        resolve({reason,gripNeutralized} as LiveLoopSummary);
+      };
+      const end=(reason:string,releasedAt?:number)=>{
+        if(!owner.gestures.has(signal))return;
+        if(grip&&!owner.run.finished){
+          if(releasing)return;
+          releasing=true;
+          const posted=owner.run.once(suctionGripTransition(slot,{},false),releasedAt);
+          if(posted){void owner.run.waitForSafety(slot).then(ok=>done(ok?'Hold released.':'Grip release failed.',ok));return;}
+          done('Grip release failed.');return;
+        }
+        if(!owner.run.finished)owner.run.goals({[slot]:null},releasedAt);
+        done(reason);
+      };
+      const abort=()=>end('Hold released.');
+      const finish=(event:EpisodeGoalEvent|null)=>done(event?episodeOutcomeText(event)??'Stopped.':'Goal ended.');
+      owner.gestures.set(signal,{slot,end,finish});
+      signal.addEventListener('abort',abort,{once:true});
+      if(grip)owner.run.once(suctionGripTransition(slot,intent.parameters??{},true),inputAt);
+      if(intent.finishGesture)owner.run.finishGoal(slot,goal,finish,inputAt);
+      else if(goal||!grip)owner.run.goals({[slot]:goal},inputAt);
+    });
+  }
+  /** Stop the running episode and wait until its committed endpoint is shown (or the stop failed). */
+  async function stopEpisode(reason:string){
+    const owner=episode.current;
+    if(!owner)return;
+    owner.run.stop(reason);
+    await owner.ended;
+  }
+  async function finishEpisode(owner:EpisodeOwner,summary:EpisodeSummary|null){
+    const run=owner.run;
+    for(const gesture of [...owner.gestures.values()])gesture.end(summary?.reason??'Episode ended.');
+    liveDetail('surgical-live-end',{loopId:run.id,at:performance.now(),reason:summary?.reason??run.failed,stateId:summary?.stateId??null});
+    liveDetail('surgical-episode-end',{episodeId:run.id,at:performance.now(),summary,failure:run.failed});
+    try{
+      if(!ownsEpisode(owner)||!current.current.api?.surgicalRehearsal)return;
+      // The endpoint the episode committed: an ordinary full view of it (fields the stream does not carry included).
+      viewDeltas.current.clear();
+      const full=await current.current.api.surgicalRehearsal({caseHash:owner.source.caseHash,command:'inspect',viewBase:'',practiceHistory:'selected'});
+      if(!ownsEpisode(owner))return;
+      const next=prepareLiveResult(owner,checkedLiveEndpoint(owner.origin,viewDeltas.current.accept(full,'',owner.source.caseHash),summary?.stateId));
+      const shown=new Promise<boolean>(settle=>{owner.endpoint={response:next,settle};});
+      setDesiredResult(next);
+      await shown;
+      if(!summary||summary.status==='failed'||run.failed){
+        const explanation=(summary?.failure as {message?:string}|undefined)?.message;
+        setError('The episode ended: '+(run.failed??explanation??summary?.reason??'transport failure')+'.');
+      }
+    }catch(cause){
+      if(ownsEpisode(owner)){viewDeltas.current.clear();current.current.displayFailed=true;setDisplayFailed(true);
+        setError('The episode endpoint could not be recovered. Inspect the practice checkpoint before continuing. '+String(cause));}
+    }finally{
+      if(episode.current===owner){episode.current=null;if(owner.generation===generation.current)busy.current=false;setEpisodeStatus(null);}
+    }
+  }
+  /** The newest engine pose of a hand while an episode runs (POSE frames arrive faster than views). */
+  function episodeHand(slot:string){
+    const pose=episode.current?.run.poses.newest?.slots[slot];
+    return pose?{position:[...pose.position],quaternion:[...pose.quaternion]} as SurgicalPose:null;
   }
   function startPlayback(){
     const c=current.current;
@@ -252,7 +708,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const desiredView=enabled&&responseSource.current===source&&desiredResult&&desiredResult.caseHash===source?.caseHash?desiredResult.view:null;
   const activePreview=desiredView?desiredPreview:null,displayedPreview=view?preview:null;
   const requestedView=activePreview??desiredView,displayedView=displayedPreview??view;
-  const displayPending=!displayFailed&&!!requestedView&&requestedView!==displayedView;
+  // A running episode's views arrive at the tick rate: they do not hold the controls (its own requests do).
+  const displayPending=!displayFailed&&!!requestedView&&requestedView!==displayedView&&!episodeStatus;
   const pending=requestPending||replayRequestPending||displayPending||manualPending>0;
   useEffect(()=>{
     const computation=fullCaseComputation.current,before=computation.scenario;
@@ -268,11 +725,21 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const currentDisplay=(reported:SurgicalView|null)=>enabled&&generation.current===displayGeneration&&current.current.source===displaySourceObject&&
     desired.current.result?.caseHash===displaySource&&reported===(desired.current.preview??desired.current.result?.view);
   function onDisplayReady(reported:SurgicalView|null){
-    if(!reported||!currentDisplay(reported))return;
+    if(!reported||retiredLiveView.current===reported||!currentDisplay(reported))return;
     if(!displayAdmission.current.isCurrent(displayTicket,reported))return;
     const recovering=current.current.displayFailed;current.current.displayFailed=false;setDisplayFailed(false);
     if(recovering)setError(null);
     if(!displayAdmission.current.commit(displayTicket,reported))return;
+    retiredLiveView.current=null;
+    const run=live.current;
+    if(run&&run.awaiting?.view===reported){
+      // The viewer admitted this live state: the sidecar may now send the newest state, built against this one.
+      const {token,quantum}=run.awaiting;run.awaiting=null;run.fencedQuantum=quantum;
+      if(ownsLiveRun(run)&&!run.finished&&!run.streamFailed){
+        liveDetail('surgical-live-ack',{loopId:run.id,stateId:reported.stateId,quantum,at:performance.now()});
+        void run.api.liveInput?.({loopId:run.id,ack:token}).catch(cause=>interruptLiveInput(run,cause));
+      }
+    }
     if(reported===desired.current.preview){setPreview(reported);setPreviewOutcome(desired.current.previewOutcome);if(desired.current.previewOutcome?.reason)setError(desired.current.previewOutcome.reason);return;}
     const next=desired.current.result!;acceptedResponseSource.current=displaySourceObject;setResult(next);setPreview(null);setPreviewOutcome(null);
     if(pendingPoseView.current===reported){
@@ -281,7 +748,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     }
     if(!next.playback&&next.outcome?.reason)setError(`${next.outcome.status}: ${next.outcome.reason}`);
   }
-  function onDisplayError(reported:SurgicalView|null,message:string){if(currentDisplay(reported)&&displayAdmission.current.isCurrent(displayTicket,reported)){stopPlayback();current.current.displayFailed=true;setDisplayFailed(true);setError(message);}}
+  function onDisplayError(reported:SurgicalView|null,message:string){if(currentDisplay(reported)&&displayAdmission.current.isCurrent(displayTicket,reported)){stopPlayback();leaveEpisode('Display failed.');const run=live.current;if(run){run.streamFailed=true;stopLive(run,'Display failed');}current.current.displayFailed=true;setDisplayFailed(true);setError(message);}}
   function clearPreview(){setApproachPreview(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);if(!current.current.displayFailed)setError(null);}
   function setPose(p:SurgicalPose){setRawPose(p);setPath([]);clearPreview();}
   function selectSlot(s:string){setSlot(s);clearPreview();setPath([]);const t=result?.view.slots[s];if(t){setRawPose({position:[...t.position],quaternion:[...t.quaternion]});setParameters({...t.parameters});}}
@@ -297,9 +764,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   }
   const recordedOverlay=useMemo(()=>!activePreview?cranialRecordedOverlay(desiredResult,desiredView):undefined,[activePreview,desiredResult,desiredView]);
   const readOnly=recordingOnly||!!desiredResult?.readOnly||!!desiredResult?.playback||!!desiredResult?.verification?.readOnly;
-  const viewportMode=readOnly?'navigate':desiredResult?.practiceEpisode?
+  const viewportMode=readOnly?'navigate':livePose?'steer':desiredResult?.practiceEpisode?
     practiceViewportMode(mode,pose,desiredView?.slots[slot],pendingPoseView.current===desiredView):mode;
-  const materialSection=!activePreview&&desiredResult&&desiredView&&api?.inspectMaterialSection?{
+  const materialSection=!activePreview&&!episodeStatus&&desiredResult&&desiredView&&api?.inspectMaterialSection?{
     identity:{caseHash:desiredResult.caseHash,sceneId:desiredView.scene.sceneId,stateId:desiredView.stateId,
       branchId:desiredResult.branchId,position:desiredResult.playback?.position??desiredResult.position,
       frameIndex:desiredResult.playback?.frameIndex},
@@ -309,6 +776,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     fullCaseReadiness:view?boundFullCaseReadiness(result,source?.caseHash):null,canStartFullCase,
     canCancelComputation:requestPending&&!!activeRequest.current?.cancel,cancelling,cancelComputation,
     playbackVersion,startPlayback,runPlayback,stopPlayback,showFlowTransfers,setShowFlowTransfers,setPlaybackDisplay,
+    runLiveLoop,liveInput,setLivePose,liveLoopAvailable:!!api?.surgicalLiveLoop&&!!api.liveInput&&!!api.onEvent,
+    episodeAvailable:!!episodeApi(api),episode:episodeStatus,episodeHand,stopEpisode,runEpisodeControl,
     pausePlayback:()=>{
       const active=replayLane.current!.active;
       stopPlayback();
@@ -328,6 +797,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     clearPreview,setPlanningOverlay,
     create:(mapping?:SurgicalRegion[])=>{const issue=mapping?validateMapping(mapping):null;if(issue){setError(issue);return Promise.resolve(false);}return run('create',mapping?{mapping}:{});},
     cancel:()=>{clearPreview();setPath([]);const t=result?.view.slots[slot];if(t){setRawPose({position:t.position,quaternion:t.quaternion});setParameters({...t.parameters});}},
-    interaction:{materialSection,practiceHud:!recordingOnly&&desiredResult?.practiceEpisode&&!activePreview?{episodeId:desiredResult.practiceEpisode.episodeId,...desiredResult.practiceMetrics}:undefined,planningOverlay:planningOverlayForView(planningOverlay,result,desiredView)??recordedOverlay,playbackDisplay:!activePreview&&desiredResult?.playback?{...playbackDisplay,playing:playbackDisplay.playing&&replayLane.current!.active,startSeconds:desiredResult.playback.frames[Math.max(0,desiredResult.playback.frameIndex-1)].observedTimeSeconds,endSeconds:desiredResult.playback.observedTimeSeconds}:undefined,view:desiredView,preview:activePreview,recordedFrame:!activePreview&&desiredResult?.playback?{branchId:desiredResult.playback.branchId,position:desiredResult.playback.position,frameIndex:desiredResult.playback.frameIndex}:undefined,flowDisplay:!activePreview&&showFlowTransfers?desiredResult?.playback?.flowDisplay:undefined,outcome:activePreview?desiredPreviewOutcome:desiredResult?.outcome??null,readOnly,effectiveActivation:desiredResult?.playback?.effectiveActivation,pose,path,parameters,selectedSlot:slot,mode:viewportMode,onPose:setPose,onStroke,onDisplayReady,onDisplayError} as SurgicalInteraction};
+    interaction:{materialSection,requireSettledGeometry:!!desiredView&&episode.current?.endpoint?.response.view===desiredView,
+      practiceHud:!recordingOnly&&desiredResult?.practiceEpisode&&!activePreview?{episodeId:desiredResult.practiceEpisode.episodeId,...desiredResult.practiceMetrics}:undefined,planningOverlay:planningOverlayForView(planningOverlay,result,desiredView)??recordedOverlay,playbackDisplay:!activePreview&&desiredResult?.playback?{...playbackDisplay,playing:playbackDisplay.playing&&replayLane.current!.active,startSeconds:desiredResult.playback.frames[Math.max(0,desiredResult.playback.frameIndex-1)].observedTimeSeconds,endSeconds:desiredResult.playback.observedTimeSeconds}:undefined,view:desiredView,preview:activePreview,recordedFrame:!activePreview&&desiredResult?.playback?{branchId:desiredResult.playback.branchId,position:desiredResult.playback.position,frameIndex:desiredResult.playback.frameIndex}:undefined,flowDisplay:!activePreview&&showFlowTransfers?desiredResult?.playback?.flowDisplay:undefined,outcome:activePreview?desiredPreviewOutcome:desiredResult?.outcome??null,readOnly,effectiveActivation:desiredResult?.playback?.effectiveActivation,pose:viewportMode==='steer'?livePose!:pose,path,parameters,selectedSlot:slot,mode:viewportMode,onPose:setPose,onStroke,onDisplayReady,onDisplayError} as SurgicalInteraction};
 }
 export type SurgicalController=ReturnType<typeof useSurgical>;

@@ -670,7 +670,9 @@ def _place_object(engine, name, kind, position, *, cell=None, intended=False):
         item['sourceCell'] = int(cell)
         if kind in ('retaining-stay', 'suture', 'bone-anchor'):
             normal = np.asarray(_source(engine, name)['outward'])
-            item['surfaceOffsetMm'] = 0.5 * np.abs(engine.scene.affine[:3, :3].T @ normal).sum()
+            # A built-in float (the same IEEE value as the NumPy sum and the same canonical JSON bytes), so a
+            # sequentially replayed state and one rebuilt from JSON hold the same Python type.
+            item['surfaceOffsetMm'] = float(0.5 * np.abs(engine.scene.affine[:3, :3].T @ normal).sum())
             item['positionMm'] = _object_position(engine, item).tolist()
     if kind == 'retaining-stay':
         item['fixedPositionMm'] = item['positionMm'][:]

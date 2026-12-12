@@ -30,6 +30,17 @@ test('only the GPU fence for the submitted accepted state can end the action int
   }
 });
 
+test('a full endpoint inspection cannot provide the earlier streamed fence for the same state',()=>{
+  const original=sample();
+  const inspected=Object.fromEntries(Object.entries(original).map(([key, rows])=>[key,
+    rows.map(row=>({...row,serial:4,at:row.at+10}))]));
+  const combined=Object.fromEntries(Object.keys(original).map(key=>[key,[...original[key],...inspected[key]]]));
+  const inspectHandoff=20;
+  assert.equal(findCompletion(combined,{at:10},'source','accepted',inspectHandoff).fence.serial,3);
+  assert.equal(findCompletion(inspected,{at:10},'source','accepted',inspectHandoff),null);
+  assert.equal(findCompletion(combined,{at:inspectHandoff},'source','accepted').fence.serial,4);
+});
+
 test('clock alignment bounds quantization and withholds incompatible offsets',async()=>{
   const aligned=await alignRendererClock(async()=>performance.now());
   assert(aligned.valid && aligned.offset>=aligned.low && aligned.offset<=aligned.high);

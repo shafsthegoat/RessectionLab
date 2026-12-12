@@ -266,6 +266,33 @@ def _check_live(*, resident_sources=True):
         raise NativeIntegrityError('Loaded numerical backend file unavailable') from exc
 
 
+@contextmanager
+def action_scope():
+    """Check the backend's files on disk once before and once after one engine action.
+
+    ``_check_live`` guards two things. The loaded module, its build identity and every bound entry point
+    must be the objects selected at import; that in-memory check still runs at every native call inside
+    the scope. The binary, its manifest and its sources must still be the files that were digested at
+    load (a rebuild or replacement mid-run would make the reported implementation identity false); inside
+    the scope that disk check runs at entry and at exit instead of at every call, so a file replaced during
+    the action raises ``NativeIntegrityError`` before the action's result leaves the scope. This is the same
+    contract the bounded substep executor already uses (``_substep_file_guard``), applied to a whole action.
+    ``RESECTIONLAB_REFERENCE_PATHS=native-file-check`` keeps the per-call disk check.
+    """
+    from . import reference_paths
+    if _module is None or reference_paths.use_reference('native-file-check'):
+        yield
+        return
+    _check_live()
+    parent_depth = getattr(_execution, 'depth', 0)
+    _execution.depth = parent_depth + 1
+    try:
+        yield
+    finally:
+        _execution.depth = parent_depth
+        _check_live()
+
+
 def strict_live_identity():
     """Stable detached identity, checking selected code and disk drift."""
     _check_live()
@@ -632,6 +659,44 @@ def canonical_digest(value, dumps, sha256, fallback, *, owned=False):
     if result is fallback:
         _counters['canonicalDigestFallbackCalls'] += 1
     return result
+
+
+_canonical_probe_fallback = object()
+
+
+class _CanonicalCapture:
+    """Stands in for hashlib.sha256 to keep the canonical bytes the native writer hashes."""
+    __slots__ = ('payload',)
+
+    def __call__(self, payload):
+        self.payload = payload
+        return self
+
+    def hexdigest(self):
+        return ''
+
+
+def canonical_bytes_available():
+    """Check the binding once before a run of ``canonical_bytes`` calls."""
+    if _module is None or _json_encoder_guard is None:
+        return False
+    _check_live()
+    # The writer verifies the stock JSON encoder before it writes anything; a
+    # replaced encoder or default descriptor makes even an empty dict decline.
+    return canonical_bytes({}, _canonical_probe_fallback) is not _canonical_probe_fallback
+
+
+def canonical_bytes(value, fallback):
+    """``json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False)`` as bytes.
+
+    Exact built-in graphs only (tuples encode as lists), within the native
+    writer's item and byte budget; anything else returns ``fallback``. Call
+    ``canonical_bytes_available()`` first.
+    """
+    capture = _CanonicalCapture()
+    if _module.canonical_json_digest(value, capture, fallback, True, 64, _json_encoder_guard) is fallback:
+        return fallback
+    return capture.payload
 
 
 def motion_envelopes(*args):

@@ -270,6 +270,32 @@ when the tip runs dry. Constants, provenance, the law and its limits are in
   Global movement during the other hand’s action can therefore release a
   stationary suction. Historic actions and scenes retain the interpretation
   under which they were recorded. Vacuum and stiffness are research assumptions.
+- With `tissueMechanics.cutBoundaryRevision: 1`, the Frazier checks its
+  circular bore and rim against the same deformed, retained sub-cubes used
+  by the CUSA. The proximal side must still have an open passage. An
+  accepted grip records the source bits that met the bore and rim. Cutting
+  away a bore contact drops that owner from the hold. Loss of all bore
+  contacts or all rim support releases it with `support-removed`, even
+  when the source cells retain tissue farther from the inlet. Independent
+  protected tissue and instrument obstructions still block acquisition.
+  The vacuum force and quality of the seal remain uncalibrated.
+- The optional `tissueMechanics.frazierContactRevision: 1` requires an
+  operative suction V2 profile and cut-boundary transport. The stock working
+  capsule extends 1.5 mm beyond the displayed mouth. The revised contact
+  check clears that part of the capsule only where valid transported cut-wall
+  geometry proves that the tissue stays ahead of the actual mouth plane
+  throughout the step. Shaft contacts, uncut pia, protected memberships and
+  unresolved material retain their existing checks. A clear mouth may acquire
+  retained bore and rim support at a plane 0.25 mm ahead of the inlet, with
+  the proximal bore still open at the real inlet. An ineligible solid or a
+  placed object can block the bore anywhere in that interval. Unknown or
+  folded carriers in the cut support cover withhold purchase. This is a
+  cut-wall grip mode. Outside the edited transport patch, including intact
+  surfaces elsewhere inside the Hex8 domain, the declaration withholds
+  tissue grip and allows ordinary fluid suction where its guards pass. The
+  distance is an assumed vacuum capture range. Tissue support and the
+  existing hold force limit govern continued traction. Recordings without
+  the new declaration retain the previous contact and acquisition rules.
 - In `surgicalInjuryV1` injury mode a `hold-force-exceeded` release records a
   traction avulsion (`surgical_injury.tear`, code `SUCTION_HOLD_EXCEEDED`,
   attachment `suction-patch:<slot>`) and marks the gripped cells contused.
@@ -285,7 +311,7 @@ when the tip runs dry. Constants, provenance, the law and its limits are in
   `reactionN` (vector), `magnitudeN`, the slot's `inputForceN` and the basis.
   It reads the hold-spring load and changes no dynamics or state. Tools whose
   force is only an input (`forceN` for dissector, bipolar or vessel contact) have
-  no lattice reaction to report, so they get no estimate.
+  no hold-spring estimate.
 
 | Constant | Value | Provenance |
 | --- | ---: | --- |
@@ -305,6 +331,26 @@ about 1.5 mm and full vacuum holds only slightly further than half vacuum; a
 cottonoid is a centre and radius with no absorbency. The reaction estimate
 describes the action's end state, not its peak (`peakLoadN` keeps the suction
 peak).
+
+### Passive blunt indentation
+
+For an eligible registered operative case, start revision 2 practice with
+resting tissue and both tools withdrawn. Center the proposed tip over the
+working region and open **Local tissue mechanics**. Check **Model passive
+dissector indentation on registered cortex** and select **Use continuum at
+proposed tip**. The ordinary configure action records
+`tissueMechanics.passiveContactRevision: 1`; its default is off.
+
+An inactive stock dissector can press supported intact pia inside that local
+domain through ordinary checked movement. The passive solve uses the
+registered cortical triangles, and the original movement and injury guards
+still apply. The per-tick `physics.brain.lastTick.passiveContactReactions`
+gives a modeled compressive reaction on the instrument by hand, in RAS+
+newtons, with its magnitude, witness count and preceding modeled penetration
+in millimeters. An unresolved contact tangent or numerically limited
+increment gives `passiveContactStatus` instead of a reaction. Held patches
+retain their independent spring estimates. See the matched registered
+indentation and release record in [Surgical physics V2](surgical-physics-v2.md#passive-dissector-indentation-on-registered-pia).
 
 ## Current limits
 
@@ -334,6 +380,27 @@ An operative scene can opt into `boneHolderContactRevision: 1` on an orthogonal 
 | Tumor, bone-flap, membrane and dressing forceps | 160, 165, 150, 155 | Assigned spring or ring handles and distinct working jaws. |
 | Irrigator, cortical and subcortical probes | 155, 165, 165 | Assigned valve grip or pencil grip. |
 | Scalp clip applier and bone fixation driver | 165, 136 | Assigned ring applier and driver grip. |
+
+The desktop draws a straight 1.00 mm outside-diameter research tube with an
+illustrative 0.78 mm bore for declared CUSA V4 cases whose stock 40 mm axial
+shaft and working sphere match the catalogue. The distal rim is centred at the
+accepted RAS tip, and the tube occupies the recorded 0.50 mm-radius shaft. The
+separate 1.50 mm-radius sphere remains the contact and treatment envelope. The
+matched 12° near-axial and 38° oblique checks on CTRL_1277 action 276 showed more
+of the cut edge at both 1440 × 900 and 1050 × 720. All four promoted desktop
+images match the checked prototype pixel for pixel. The prototype pairs and
+hidden-tool controls are in `qc/engine-continuation-20261203/cusa-narrow-optics/`.
+The promoted images and pose receipts are in `qc/engine-continuation-20261203/cusa-promoted-vessel-audit/`.
+[Evidence archive](local-storage-ledger.md)
+
+The Frazier draw path uses the declared 4.00 mm mouth segment with
+2.82 mm outside and 1.92 mm inside diameters. Its conservative capsule and
+optional guarded mouth check are described above. The shaft bore is open behind
+the visible mouth. Matched Electron views at 1440 × 900 and 1050 × 720 use
+CTRL_1277 action 284 at its accepted RAS position and quaternion. An axial ray
+verifies the 4 mm opening. The held pose shows the outer tube alongside the cut
+surface. [B. Braun GF923R](https://surgical-instruments.bbraun.com/en-01/p/GF923R/frazier-suction-cannula-180-mm-7-curved-9fr-3-mm-work-length-100-mm) ·
+[Evidence archive](local-storage-ledger.md) (`qc/engine-continuation-20261203/instrument-optics/`).
 
 Instrument geometry revision 3 is the revision 2 whole-device catalogue with two anatomy-scale distal profiles, appended as profile ids `scalpel_long_blade` and `craniotome_router` so revisions 1 and 2 keep their profile indices, catalogue rows and `operativeInstrumentCatalogHash`. Host rehearsals declare it. The long scalpel blade carries a 22 mm cutting edge (assumed-research: a No. 10 or No. 22 class blade presents roughly 20-30 mm of edge; 22 mm puts the full host scalp, up to 11 mm on the 1 mm grid, on the edge with the shaft outside tissue); its bevel pair is the revision 1 pair scaled along the edge. The craniotome router carries a 14 mm side-cutting flute with its guard post lengthened to match and the unchanged 0.7 mm foot (assumed-research: footed routers are long enough for the full calvarial thickness; 14 mm clears the 3-10 mm host skull with the post inside the cut trough). Both keep the revision 2 handle and handpiece. The catalogue row of a revision 3 tool names its `profileId`, and the desktop draws the same capsules, with one flute band per 1.6 mm of cutter.
 

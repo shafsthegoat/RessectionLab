@@ -228,7 +228,33 @@ block. `motorEncounterMm3` and `languageEncounterMm3` stay unavailable as
 patient outcomes. `StructureRewardConfig` is an opt-in RL reward. It replaces
 the flat healthy weight with weights for each tract family, each vessel kind
 and the two distance bands, all assumed-research defaults. `RewardConfig` is
-unchanged. `ProtectionSet.report()` keeps admission unchanged. It adds
+unchanged.
+
+**Overlapping memberships (structure harm v2).** Material ownership is
+categorical, so `structure_harm` and `StructureRewardConfig` (accounting
+revision 1) count a tract only where its region owns the cell. A cell that is
+both tumour and tract estimate (on CTRL_1277, 3,057 intratumoural arcuate
+cells) earns target credit and is never charged as tract. Both stay unchanged
+so recorded results and RL snapshots replay. `membership_harm(engine)` (schema
+`…/structure-harm.v2`, read only and opt-in) reports each tract and family
+with every membership. Its fields are `removedMm3 = insideTargetMm3 +
+outsideTargetMm3`, `injuryLaceratedMm3`, `membershipSource`, `coverage` and
+provenance `estimated`. Memberships come from `hostTractMembershipV1`, then a
+procedure structure named by the tract id or region, then categorical owners.
+With categorical owners only, `insideTargetMm3` is `unknown` with a reason,
+never zero. Without injury mode, laceration is `unknown`. A family counts each
+cell once. The target is the cells whose owner region is designated target:
+exactly the cells that earn treatment credit in `metrics()` and the reward.
+The host debrief (`scripts/host_operation_debrief.py`) instead uses the filled
+tumour envelope, which also counts enclosed non-target pockets as inside.
+`MembershipRewardConfig` (accounting revision 2) keeps every revision-1 term.
+It adds `structure_tract_<family>_intratarget_removed_mm3`, charged at the
+family weight while target credit is unchanged. It refuses
+(`MEMBERSHIP_ACCOUNTING_REQUIRES_OVERLAP_MASK`) unless every declared tract
+has an overlap mask. Torn cells keep only their laceration cost, as in revision
+1. The staged host plan reports `plannedIntratumouralTractRemovalMm3`: the
+tract estimate inside the lesion that its extent removes. Its plan is unchanged.
+`ProtectionSet.report()` keeps admission unchanged. It adds
 `functionalMappingWarning` when a procedure-scale scene has tract layers but no
 mapping declaration.
 

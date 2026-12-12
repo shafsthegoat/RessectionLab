@@ -19,7 +19,8 @@ const crypto = require('node:crypto');
 const SCHEMA = 'resectionlab.frozen-display-state.v1';
 const LABEL = 'Frozen recorded state · not replay-verified';
 // Request fields that name a local file or a transport detail, not the state asked for.
-const VOLATILE_ARGS = new Set(['path', 'casePath', 'requestId', 'workingRoot']);
+// `viewBase` names the view a live client already holds (a delta base); a frozen state always answers the full view.
+const VOLATILE_ARGS = new Set(['path', 'casePath', 'requestId', 'workingRoot', 'viewBase']);
 // Commands and operations that would change the engine state: a frozen state refuses them.
 const MUTATING_COMMANDS = new Set(['step', 'preview', 'undo', 'redo', 'practice', 'commit', 'save', 'selectScene', 'generatePreparations',
   'importSurgicalScene', 'createSurgicalFixture', 'prepareSurgicalEnvironment', 'branch', 'selectBranch', 'reset', 'abandon']);

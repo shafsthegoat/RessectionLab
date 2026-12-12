@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import copy
 from bisect import bisect_left
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import math
 
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from . import native_backend
+from . import native_backend, reference_paths
 from .geometry import segment_segment_distance
 from .vessel_tubes import _round_cone
 
@@ -229,14 +231,235 @@ def unresolved_raster_owners(engine, section, owners=None, *, lost=None, missing
 def unsupported_flow_edges(engine):
     if not enabled(engine) or not engine.state['removed']:
         return frozenset()
+    carried = wall_loss_active(engine)
     return frozenset(s.row['flowEdgeId'] for s in engine.scene._vessel_lumen_sections
-                     if s.row['flowEdgeId'] is not None and _lost_wall_owners(engine, s))
+                     if s.row['flowEdgeId'] is not None and _lost_wall_owners(engine, s)
+                     and not (carried and _wall_loss_port(engine, s)))
+
+
+# ---------------------------------------------------------------------------
+# Wall-loss breach (opt-in ``vesselWallLossRevision: 1``)
+#
+# Without the declaration a lost wall owner (a wall cell removed by any law) takes the section's flow edge out
+# of the graph (unsupported: no flow, no bleed). With it, the loss of owned wall material breaches the lumen at
+# that station: one lateral orifice per path whose area is the removed wall area (lost owners x the smallest
+# cell face area, an explicit raster proxy), radius capped at the local lumen radius. Inside the declared
+# hydraulic arc it feeds the existing lateral port of the vascular graph (the same Poiseuille leak as the blade
+# breach, over the declared wall thickness), the edge stays in the graph, and the existing bipolar law seals it
+# at its rim. Outside the arc the flow stays UNKNOWN (no port; the edge stays unsupported, as before).
+# The removal law decides what is lost: CUSA dwell at or below its sparing amplitude takes no wall dose, so it
+# opens nothing here.
+WALL_LOSS_REVISIONS = (1, 2)
+
+
+def configure_wall_loss(engine, revision):
+    if type(revision) is not int or revision not in WALL_LOSS_REVISIONS:
+        raise ValueError('INVALID_VESSEL_WALL_LOSS_REVISION')
+    if not enabled(engine) or 'vascularGraphV1' not in engine.scene.properties:
+        raise ValueError('VESSEL_WALL_LOSS_REQUIRES_LUMEN_AND_VASCULAR_GRAPH')
+    initialize(engine)
+    state = engine.state[PROPERTY]
+    previous = state.get('wallLossRevision')
+    if previous == 1 and revision == 2:
+        blocker = _wall_loss_upgrade_blocker(engine)
+        if blocker is not None:
+            raise ValueError(f'VESSEL_WALL_LOSS_UPGRADE_REQUIRES_UNAFFECTED_STATE: {blocker}')
+    elif previous is not None:
+        raise ValueError('VESSEL_WALL_LOSS_ALREADY_DECLARED')
+    state['wallLossRevision'] = revision
+    if previous is None:
+        state['wallLossScannedRemoved'] = -1
+    return {'kind': 'vessel_wall_loss_enabled', 'revision': revision,
+            **({'previousRevision': previous} if previous is not None else {}),
+            'orifice': 'removed owned wall area (lost owners x smallest face area), radius <= lumen radius',
+            'hydraulics': 'lateral port inside the declared hydraulic arc; UNKNOWN outside it',
+            'parameterSource': 'assumed-research'}
+
+
+def wall_loss_active(engine):
+    state = engine.state.get(PROPERTY)
+    return state is not None and state.get('wallLossRevision') in WALL_LOSS_REVISIONS
+
+
+def wall_loss_revision_2(engine):
+    state = engine.state.get(PROPERTY)
+    return state is not None and state.get('wallLossRevision') == 2
+
+
+def _wall_loss_upgrade_blocker(engine):
+    from . import surgical_vessel_bleeding as bleeding
+    blocker = bleeding.wall_loss_upgrade_blocker(engine)
+    if blocker is not None:
+        return blocker
+    breaches = engine.state[PROPERTY].get('lateralBreaches', {})
+    for section in engine.scene._vessel_lumen_sections:
+        if section.row['id'] in breaches and _removed_owners(engine, section):
+            # A prior blade/rod breach would have merged. An existing wall-loss breach also
+            # uses revised outlet and lip geometry, so it cannot be upgraded in place either.
+            return 'an existing lateral breach has lost wall owners'
+    return None
+
+
+def _is_wall_loss_opening(engine, breach):
+    return breach.get('mechanism') == 'wall-loss' or (wall_loss_revision_2(engine) and breach.get('wallLossMerged', False))
+
+
+def _wall_loss_port(engine, section):
+    breach = engine.state[PROPERTY].get('lateralBreaches', {}).get(section.row['id'])
+    return breach is not None and breach.get('port', False) and _is_wall_loss_opening(engine, breach)
+
+
+def _removed_owners(engine, section):
+    """Owned wall cells removed by any law (whether or not the scene declares local wall support)."""
+    removed = engine.state['removed']
+    return frozenset(cell for cell in section.owners
+                     if (i := bisect_left(removed, cell)) < len(removed) and removed[i] == cell)
+
+
+def _wall_loss_geometry(engine, section, lost):
+    """Station, rim offsets and orifice of the breach left by the lost owners (current frame)."""
+    points = _positions(engine, section)
+    spine = np.diff(points, axis=0)
+    lengths = np.linalg.norm(spine, axis=1)
+    from .surgical_effects import _current_points
+    lost_points = _current_points(engine, sorted(lost))
+    centroid = lost_points.mean(axis=0)
+    shares = np.clip(np.einsum('ij,ij->i', centroid-points[:-1], spine)/np.maximum(lengths*lengths, 1e-12), 0., 1.)
+    centres = points[:-1]+spine*shares[:, None]
+    i = int(np.argmin(np.linalg.norm(centres-centroid, axis=1)))
+    station = {'segmentIndex': i, 'fraction': float(shares[i])}
+    centre, radius = _at(points, section.radii, station)
+    tangent = spine[i]/lengths[i]
+    normal = centroid-centre
+    normal = normal-(normal @ tangent)*tangent
+    if np.linalg.norm(normal) <= 1e-9:
+        normal = np.cross(tangent, np.eye(3)[int(np.argmin(np.abs(tangent)))])
+    normal /= np.linalg.norm(normal)
+    thickness = float(section.row['wallThicknessMm'])
+    spacing = np.sort(np.asarray(engine.scene.spacing, float))
+    area = float(len(lost)*spacing[0]*spacing[1])
+    opening = min(math.sqrt(area/math.pi), float(radius))
+    rest = _axial_stations(section.points)
+    nearest = min(lost, key=lambda c: float(np.linalg.norm(_current_points(engine, [c])[0]-centre)))
+    return {'station': station, 'stationMm': float(rest[i]+shares[i]*(rest[i+1]-rest[i])),
+            'tangentRasUnit': tangent.tolist(),
+            'rimOffsetsMm': [(radius*normal).tolist(), ((radius+thickness)*normal).tolist()],
+            'openingRadiusMm': opening, 'cell': int(nearest), 'mechanism': 'wall-loss',
+            'lostCells': sorted(int(c) for c in lost), 'areaMm2': area}
+
+
+def _wall_loss_leak(section, opening):
+    effective = opening*BREACH_HYDRAULIC_RADIUS_FRACTION
+    return math.pi*effective**4/(8.*ASSUMED_VISCOSITY_PA_S*float(section.row['wallThicknessMm']))
+
+
+def scan_wall_loss(engine):
+    """Open or widen wall-loss breaches for owned wall cells removed since the last scan; returns events."""
+    if not wall_loss_active(engine):
+        return []
+    state = engine.state[PROPERTY]
+    removed = engine.state['removed']
+    if len(removed) == state['wallLossScannedRemoved']:
+        return []
+    state['wallLossScannedRemoved'] = len(removed)
+    from . import surgical_vascular_graph as graph
+    events = []
+    revised = wall_loss_revision_2(engine)
+    breaches = state.setdefault('lateralBreaches', {})
+    for section in engine.scene._vessel_lumen_sections:
+        name = section.row['id']
+        if section.row['flowEdgeId'] is None or not section.cut_authority or name in state['cuts']:
+            continue
+        lost = _removed_owners(engine, section)
+        if not lost:
+            continue
+        breach = breaches.get(name)
+        if breach is not None:
+            # One opening per path: lost owners widen the opening the path already has, a blade breach included
+            # (merged into it: its station and rim stay, the lost wall joins it and the orifice grows).
+            merged = breach.get('mechanism') != 'wall-loss'
+            if (merged and not revised) or len(lost) == len(breach.get('lostCells', ())):
+                continue
+            grown = _wall_loss_geometry(engine, section, lost)
+            breach.update(lostCells=grown['lostCells'], areaMm2=grown['areaMm2'],
+                          openingRadiusMm=max(breach['openingRadiusMm'], grown['openingRadiusMm']))
+            if merged or breach['port']:
+                key = 'vascular:' + section.row['flowEdgeId'] + ':lateral'
+                ports = graph.initialize(engine)['ports']
+                if merged:
+                    breach['wallLossMerged'] = True
+                    breach['port'] = key in ports
+                if breach['port']:
+                    port = ports[key]
+                    leak = float(_wall_loss_leak(section, breach['openingRadiusMm']))
+                    port['conductanceMm3PerPaS'] = max(float(port['conductanceMm3PerPaS']), leak) if merged else leak
+            event = {'kind': 'vessel_lumen_wall_loss_widened', 'segment': name, 'lostCells': len(lost)}
+            if revised:
+                event.update(openingRadiusMm=breach['openingRadiusMm'],
+                             flowStatus='assumed-research' if breach['port'] else 'unknown')
+                if merged:
+                    event['mergedInto'] = 'blade'
+            events.append(event)
+            continue
+        breach = _wall_loss_geometry(engine, section, lost)
+        arc = section.row['hydraulicArcMm']
+        margin = CUT_GAP_MM*.5+breach['openingRadiusMm']
+        known = arc is not None and arc[0]+margin < breach['stationMm'] < arc[1]-margin
+        breach['port'] = bool(known)
+        breaches[name] = breach
+        if known:
+            upstream = axial_resistance(section.points, section.radii, arc[0], breach['stationMm'])
+            downstream = axial_resistance(section.points, section.radii, breach['stationMm'], arc[1])
+            graph.open_lateral_port(engine, section.row['flowEdgeId'], name, breach['cell'], upstream, downstream,
+                                    float(_wall_loss_leak(section, breach['openingRadiusMm'])))
+        events.append({'kind': 'vessel_lumen_wall_loss_breach', 'segment': name, 'sourceCell': breach['cell'],
+                       'openingRadiusMm': breach['openingRadiusMm'],
+                       'flowStatus': 'assumed-research' if known else 'unknown'})
+    if events:
+        state.setdefault('wallLossEvents', []).extend(events)
+    return events
+
+
+def _wall_loss_outlet(engine, section, breach, opening=None):
+    """The open cell at the orifice: a lost owner's current cell or a face neighbour, nearest the outer rim."""
+    from .surgical_brain_shift import current_cells
+    from .surgical_effects import _neighbors
+    from . import surgical_fluid_hydrostatic as hydrostatic
+    if opening is None:
+        opening = _opening(engine, section)
+    if opening is None:
+        return None
+    _, outer, _ = opening
+    lost = sorted(set(current_cells(engine, breach['lostCells']).tolist()))
+    candidates = sorted(set(lost).union(n for c in lost for n in _neighbors(engine, c)))
+    cells = np.asarray(candidates, np.int64)
+    free = np.asarray(engine.occupancy()[cells]) == 0
+    local_inlet = wall_loss_revision_2(engine) and hydrostatic.finite_boundary(engine.state)
+    if hydrostatic.container_law(engine.state):
+        from .surgical_fluid_container import container_lookup
+        capacity = container_lookup(engine).capacities(cells)
+        if local_inlet:
+            # A removed wall is a local inlet into the known cavity. Any unknown space beyond it is a flood outlet.
+            free = (capacity > 0) & (engine.scene.labels.flat[cells] != 0)
+        else:
+            free |= capacity > 0
+    choices = cells[free]
+    if not len(choices):
+        return None
+    points = engine.scene.points(choices)
+    distance = np.linalg.norm(points - outer, axis=1)
+    order = (np.lexsort((choices, distance, ~np.isin(choices, lost))) if local_inlet
+             else np.lexsort((choices, distance)))
+    return int(choices[order[0]])
 
 
 def _positions(engine, section, *, motion=None):
     if motion is None:
         from .surgical_brain_shift import active_map
         motion = active_map(engine), engine.state.get('deformation', {})
+    embedded = engine.state.get('embeddedVesselsV1')
+    if embedded is not None and section.row['id'] in embedded['paths']:
+        return _embedded_positions(engine, section, motion)
     shift, local = motion
     endpoints = engine.scene._vessel_lumen_end_owners
     key = section.row['id']
@@ -249,6 +472,30 @@ def _positions(engine, section, *, motion=None):
     displacements += np.asarray([local.get(str(c), (0., 0., 0.)) for c in cells])
     # Unbound samples inherit only the local displacement interpolation of this
     # same continuous fitted path, never a link to a nearby separate vessel.
+    return section.points + np.column_stack([np.interp(np.arange(len(section.points)), indices, values)
+                                               for values in displacements.T])
+
+
+def _embedded_positions(engine, section, motion):
+    """An embedded rod (embeddedVesselRevision 1) carries its own local motion inside its arc."""
+    from .surgical_embedded_vessels import node_displacement_at
+    shift, local = motion
+    base = _legacy_positions(engine, section, shift, local)
+    scenario = _legacy_positions(engine, section, shift, {})
+    rod, inside = node_displacement_at(engine, section.row['id'], _axial_stations(section.points))
+    return np.where(inside[:, None], scenario + rod, base)
+
+
+def _legacy_positions(engine, section, shift, local):
+    endpoints = engine.scene._vessel_lumen_end_owners
+    key = section.row['id']
+    samples = [endpoints.get((key, i), c) for i, c in enumerate(section.samples)]
+    present = [(i, c) for i, c in enumerate(samples) if c is not None]
+    if not present or shift is None and not local:
+        return section.points
+    indices, cells = zip(*present)
+    displacements = shift.displacement_mm(cells) if shift is not None else np.zeros((len(cells), 3))
+    displacements += np.asarray([local.get(str(c), (0., 0., 0.)) for c in cells])
     return section.points + np.column_stack([np.interp(np.arange(len(section.points)), indices, values)
                                                for values in displacements.T])
 
@@ -568,8 +815,48 @@ def points_in_lumen(engine, world_points, owners):
     return answer
 
 
+_unchanged_sections = ContextVar('surgical_vessel_lumen_unchanged_sections', default=None)
+
+
+@contextmanager
+def unchanged_state(engine):
+    """Reuse each section's current wall geometry across contact queries on an unchanged state.
+
+    A caller that only queries (for example a contact search that bisects one
+    tool path) may wrap its queries in this scope. Each section's lost owners,
+    missing spans, pieces, bounds, junction pieces and opening are functions
+    of the engine state alone, so within the scope they are derived once per
+    section and shared; nothing derived from them is modified in place.
+    Engine-speed batch 3a; ``RESECTIONLAB_REFERENCE_PATHS=cusa-contacts``
+    derives them at every query.
+    """
+    if reference_paths.use_reference('cusa-contacts'):
+        yield
+        return
+    token = _unchanged_sections.set((engine, {}))
+    try:
+        yield
+    finally:
+        _unchanged_sections.reset(token)
+
+
+def _section_geometry(engine, section, memo):
+    key = section.row['id']
+    if memo is not None and key in memo:
+        return memo[key]
+    lost = _lost_wall_owners(engine, section)
+    missing = _missing_spans(engine, section, lost)
+    pieces = _pieces(engine, section, missing=missing)
+    value = [lost, missing, pieces, None, None, None]
+    if memo is not None:
+        memo[key] = value
+    return value
+
+
 def refine_contacts(engine, a, b, radius, contacts):
     """Keep unbound host solids and replace broad vessel owners with their annuli."""
+    scope = _unchanged_sections.get()
+    memo = scope[1] if scope is not None and scope[0] is engine else None
     owner = wall_owners(engine)
     low, high = np.minimum(a, b), np.maximum(a, b)
     candidates = {section.row['id']: section for section in _candidate_sections(engine, low, high, radius)}
@@ -581,24 +868,27 @@ def refine_contacts(engine, a, b, radius, contacts):
     protected = engine._protected_ids
     revised = engine.scene._vessel_lumen_local_support
     for section in candidates.values():
-        lost = _lost_wall_owners(engine, section)
-        missing = _missing_spans(engine, section, lost)
-        pieces = _pieces(engine, section, missing=missing)
+        geometry = _section_geometry(engine, section, memo)
+        lost, missing, pieces = geometry[:3]
         if missing:
             result.update(unresolved_raster_owners(engine, section, original, lost=lost, missing=missing))
         if not pieces:
             continue
         thickness = section.row['wallThicknessMm']
-        minimum, maximum = _physical_bounds(pieces, thickness)
+        if geometry[3] is None:
+            geometry[3] = _physical_bounds(pieces, thickness)
+        minimum, maximum = geometry[3]
         if np.any(minimum-radius > high) or np.any(maximum+radius < low):
             continue
-        junction = _joint_pieces(engine, section)
-        opening = _opening(engine, section)
+        if geometry[4] is None:
+            geometry[4] = _joint_pieces(engine, section), _opening(engine, section)
+        junction, opening = geometry[4]
         def distance(p):
             return _distance(p, pieces, thickness, junction, opening)[1]
 
         if revised:
-            reached = _local_contact_owners(engine, section, lost, a, b, radius, distance)
+            reached = _local_contact_owners(engine, section, lost, a, b, radius, distance,
+                                            geometry if memo is not None else None)
             wall_contact = bool(reached)
         else:
             wall_contact = _capsule(a, b, radius, distance, inside=False) is not None
@@ -615,13 +905,25 @@ def refine_contacts(engine, a, b, radius, contacts):
     return sorted(result)
 
 
-def _local_contact_owners(engine, section, lost, a, b, radius, distance):
-    """Look for wall inside each source owner's local portion of the capsule."""
+def _local_contact_owners(engine, section, lost, a, b, radius, distance, geometry=None):
+    """Look for wall inside each source owner's local portion of the capsule.
+
+    Inside ``unchanged_state`` the section's memo entry (``geometry``) also
+    keeps the support owners and their current points, a function of the
+    state alone, so they are derived once per section instead of per capsule.
+    """
     from .surgical_effects import _current_points
-    support = sorted(section.owners-lost)
+    if geometry is not None and geometry[5] is not None:
+        support, current = geometry[5]
+    else:
+        support = sorted(section.owners-lost)
+        current = _current_points(engine, support, owner_subset=True)
+        if geometry is not None:
+            current.flags.writeable = False
+            geometry[5] = support, current
     limit = float(np.linalg.norm(engine.scene.spacing))*.5+radius+CONTACT_TOLERANCE_MM
     a, b = np.asarray(a), np.asarray(b)
-    offsets = _current_points(engine, support, owner_subset=True)-a
+    offsets = current-a
     length = np.linalg.norm(b-a)
     if length <= 1e-12:
         local = [c for c, offset in zip(support, offsets) if np.linalg.norm(offset) <= limit]
@@ -762,7 +1064,8 @@ def _opening(engine, section, current=None):
     if breach is None or name in state['cuts'] and lateral_kerf_side(engine, name) is None:
         return None
     lost = _lost_wall_owners(engine, section)
-    if lost and (breach['cell'] in lost or breach['station']['segmentIndex'] in _unsupported_spans(engine, section, lost)):
+    if (lost and not _is_wall_loss_opening(engine, breach)
+            and (breach['cell'] in lost or breach['station']['segmentIndex'] in _unsupported_spans(engine, section, lost))):
         return None
     if current is None:
         current = _positions(engine, section)
@@ -899,21 +1202,55 @@ def breach_from_contact(engine, key, p, q, working, cells):
     return events
 
 
-def lateral_electrode_contacts(engine, capsules):
-    """Only an electrode actually at the lateral lip can seal that opening."""
+SEAL_ATTEMPT_MM = 2.  # Controls only whether an UNKNOWN seal attempt is reported.
+
+
+def lateral_electrode_contacts(engine, capsules, *, unknown=None):
+    """Return contacted lateral ports and optionally report nearby attempts without a modeled seal."""
     openings = engine.state[PROPERTY].get('lateralBreaches', {})
     working = [capsule for capsule in capsules if capsule[3] == 'working']
+    if not working:
+        return set()
+    revised = wall_loss_revision_2(engine)
+    ports = engine.state.get('vascularGraphV1', {}).get('ports', {}) if revised else {}
     touched = set()
     for section in engine.scene._vessel_lumen_sections:
         segment = section.row['id']
-        if segment in openings:
-            opening = _opening(engine, section)
-            if opening is None:
-                continue
-            inner, outer, radius = opening
+        breach = openings.get(segment)
+        if breach is None:
+            continue
+        opening = _opening(engine, section)
+        if opening is None:
+            continue
+        inner, outer, radius = opening
+        if not revised:
             if any(segment_segment_distance(a, b, inner, outer) <= reach+radius for a, b, reach, _ in working):
                 touched.add(segment)
+            continue
+        gap = min(segment_segment_distance(a, b, inner, outer) - (reach + radius)
+                  for a, b, reach, _ in working)
+        if breach.get('lostCells'):
+            gap = min(gap, _lost_wall_lip(engine, breach['lostCells'], working))
+        if gap <= 0.:
+            touched.add(segment)
+        if unknown is not None and gap <= SEAL_ATTEMPT_MM:
+            port_key = 'vascular:%s:lateral' % section.row['flowEdgeId']
+            if port_key in ports and (gap <= 0. or ports[port_key]['sealFraction'] >= 1.):
+                continue
+            reason = ('electrodes do not reach the opening lip at this pose' if gap > 0.
+                      else 'the opening has no modeled hydraulic port')
+            unknown.append({'kind': 'haemostasis_unknown', 'status': 'UNKNOWN', 'lumenSegment': segment,
+                            'gapMm': max(0., float(gap)), 'reason': reason})
     return touched
+
+
+def _lost_wall_lip(engine, lost, working):
+    """Distance beyond electrode reach of the hole left by the lost owners."""
+    from .surgical_effects import _current_points
+    points = _current_points(engine, lost)
+    half = .5 * float(np.min(engine.scene.spacing))
+    return min(segment_segment_distance(a, b, x, x) - reach - half
+               for a, b, reach, _ in working for x in points)
 
 
 def hydraulic_ports(engine, section, face):
@@ -953,6 +1290,11 @@ def outlet_cell(engine, source):
     """The new gap, where both modeled outlet rims open to ordinary field fluid."""
     segment = source['lumenSegment']
     section = next(s for s in engine.scene._vessel_lumen_sections if s.row['id'] == segment)
+    if source.get('lumenLateral') and wall_loss_active(engine):
+        breach = engine.state[PROPERTY].get('lateralBreaches', {}).get(segment)
+        if breach is not None and _is_wall_loss_opening(engine, breach):
+            # Wall-loss breach: blood leaves through the removed wall into the open space there.
+            return _wall_loss_outlet(engine, section, breach)
     if _lost_wall_owners(engine, section):
         return None
     points = _positions(engine, section)
@@ -972,6 +1314,11 @@ def outlet_cell(engine, source):
     candidates = candidates[np.all((candidates >= 0) & (candidates < shape), axis=1)]
     cells = np.ravel_multi_index(candidates.T, engine.scene.shape)
     free = engine.occupancy()[cells] == 0
+    from . import surgical_fluid_hydrostatic as hydrostatic
+    if hydrostatic.FIELD in engine.state and hydrostatic.container_law(engine.state):
+        # Fluid law revision 4: the open space of a partly carved cell is an outlet too.
+        from .surgical_fluid_container import container_lookup
+        free |= container_lookup(engine).capacities(cells) > 0
     points = engine.scene.points(cells)
     inner, wall, outer = _fields(points, _pieces(engine, section), section.row['wallThicknessMm'],
                                  opening=_opening(engine, section))
@@ -995,6 +1342,7 @@ def view(engine):
     local = engine.state.get('deformation', {})
     motion = shift, local
     moving = shift is not None or bool(local)
+    revised = wall_loss_revision_2(engine)
     rows = []
     for section in engine.scene._vessel_lumen_sections:
         row = section.row
@@ -1009,22 +1357,36 @@ def view(engine):
         current = _positions(engine, section, motion=motion) if moving else section.points
         ports = edge['wounds'] if edge is not None else []
         shape = _opening(engine, section, current)
+        side = state.get('lateralBreaches', {}).get(row['id']) if shape is not None else None
+        wall_loss = revised and side is not None and bool(side.get('lostCells'))
+        outlet_cell = _wall_loss_outlet(engine, section, side, shape) if wall_loss else None
+        outlet_ras = engine.scene.points([outlet_cell])[0].tolist() if outlet_cell is not None else None
         for port in ports:
             if port.get('lumenLateral') and shape is not None:
-                port['outletRasMm'] = shape[1].tolist()
+                if wall_loss:
+                    if outlet_cell is not None:
+                        port['outletCell'] = outlet_cell
+                        port['outletRasMm'] = outlet_ras
+                else:
+                    port['outletRasMm'] = shape[1].tolist()
             elif cut and 'lumenSide' in port:
                 station = cut['before' if port['lumenSide'] == 0 else 'after']
                 port['outletRasMm'] = _at(current, section.radii, station)[0].tolist()
         opening = None
         if shape is not None:
-            side = state['lateralBreaches'][row['id']]
             inside, outside, radius = shape
             side_port = next((port for port in ports if port.get('lumenLateral')), None)
+            flow_known = side_port is not None and (wall_loss or not lost)
             opening = {'id': 'lateral:'+row['id'], 'station': dict(side['station']), 'innerRasMm': inside.tolist(),
                        'outerRasMm': outside.tolist(), 'openingRadiusMm': radius,
                        'sourceCell': side['cell'],
-                       'flowStatus': 'assumed-research' if not lost and side_port is not None else 'unknown',
-                       'sealFraction': side_port['sealFraction'] if not lost and side_port is not None else None}
+                       'flowStatus': 'assumed-research' if flow_known else 'unknown',
+                       'sealFraction': side_port['sealFraction'] if flow_known else None}
+            if wall_loss:
+                opening.update(mechanism='wall-loss', lostCells=list(side['lostCells']),
+                               wallLossMerged=bool(side.get('wallLossMerged')), outletCell=outlet_cell,
+                               outletRasMm=outlet_ras, outletStatus='open' if outlet_cell is not None else 'UNKNOWN',
+                               modeledFlowMm3PerSecond=side_port['modeledFlowMm3PerSecond'] if flow_known else None)
         continuity = 'severed' if cut else 'intact-modeled-lumen'
         if lost:
             continuity = ('source-wall-support-removed' if len(lost) == len(section.owners)
@@ -1054,5 +1416,6 @@ def view(engine):
     return {'schema': SCHEMA, 'source': dict(profile['source']), 'sourceCentrelineSha256': profile['source']['centrelineSha256'],
             **({LOCAL_SUPPORT_REVISION: 1} if engine.scene._vessel_lumen_local_support else {}),
             **({LOCAL_END_REVISION: 1} if engine.scene._vessel_lumen_local_ends else {}),
+            **({'wallLossRevision': state['wallLossRevision']} if revised else {}),
             'coverage': coverage, 'segments': rows,
             'wallRuptureScope': 'Source-bound bore transection and a checked, moving micro-scissors sidewall entry.'}

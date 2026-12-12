@@ -1,12 +1,15 @@
-import {useRef, useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import type {KeyboardEvent, ReactNode} from 'react';
 import type {SurgicalAction, SurgicalOutcome, SurgicalPose} from './surgical-types';
 import type {SurgicalController} from './use-surgical';
 import {WalkthroughCue} from './WalkthroughCue';
 import {CranialPracticeTask} from './CranialPracticeTask';
 import {PracticeHoldControls} from './PracticeHoldControls';
+import {LiveManipulation} from './LiveManipulation';
 import {amount} from './SurgicalOutcomeSummary';
-import {jogPracticePose, practiceDrag, practiceJogKey, practiceWithdrawalPose} from './practice-input';
+import {jogPracticePose, practiceDrag, practiceJogKey, practiceWithdrawalAction} from './practice-input';
+import {episodeStaleFields,goalOfLiveControl} from './surgical-episode';
+import type {EpisodeWallStatus} from './surgical-episode';
 
 const coordinates = (point: number[]) => point.map(n => amount(n, 2)).join(', ');
 
@@ -18,11 +21,23 @@ export function PracticeControls({c, blocked, settings, params, duration}: {
   duration: number;
 }) {
   const drag = useRef<{id: number; x: number; y: number; pose: SurgicalPose; depth: boolean} | null>(null);
-  const [continuous,setContinuous] = useState(false);
+  const [inputMode,setInputMode] = useState<'jog'|'hold'|'live'>('jog');
+  const continuous = inputMode !== 'jog';
   const [request, setRequest] = useState<{action: SurgicalAction; position: number; previousOutcome: SurgicalOutcome | null} | null>(null);
+  const [wall,setWall]=useState<EpisodeWallStatus|null>(null);
+  useEffect(()=>{
+    const listener=(event:Event)=>setWall((event as CustomEvent<EpisodeWallStatus|null>).detail);
+    document.addEventListener('surgical-episode-wall',listener);
+    return ()=>document.removeEventListener('surgical-episode-wall',listener);
+  },[]);
   const result = c.result, view = c.view, slot = view?.slots[c.slot];
   if (!result || !view || !slot) return null;
   const tool = view.catalog.find(item => item.id === slot.instrument);
+  // Live manipulation: revision-2 episodes with the sidecar's live loop, revision-3 episodes with the persistent episode;
+  // a legacy episode never offers it.
+  const liveAvailable = (!!c.liveLoopAvailable && view.steppingModelV1?.revision === 2) ||
+    (!!c.episodeAvailable && view.steppingModelV1?.revision === 3);
+  const liveEpisode=inputMode==='live'&&liveAvailable&&view.steppingModelV1?.revision===3;
   const parent = result.practiceEpisode!.parent;
   const outcome = result.outcome;
   const actual = slot.position;
@@ -31,16 +46,27 @@ export function PracticeControls({c, blocked, settings, params, duration}: {
   const tiltDegrees = 2 * Math.acos(Math.min(1,Math.abs(dot))) * 180 / Math.PI;
   const proposed = actual.some((n, i) => Math.abs(n - draft.position[i]) > .0001) ||
     tiltDegrees > .01 || c.path.length > 0;
-  const withdrawal = practiceWithdrawalPose(result,c.slot) ?? (proposed ? draft : undefined);
-  const send = (operation: string, instrument?: string) => {
+  // Revision 3 withdraws along the shaft too (the episode's withdraw goal: retract, then withdraw in place).
+  const axialWithdrawal = !!view.operativeExposureV1 && (view.steppingModelV1?.revision === 2 || view.steppingModelV1?.revision === 3);
+  const withdrawal = practiceWithdrawalAction(result,c.slot,duration,!axialWithdrawal && proposed ? draft : undefined);
+  const proposedWithdrawal = axialWithdrawal && proposed ? practiceWithdrawalAction(result,c.slot,duration,draft) : null;
+  const episodeHand=view.episodeDisplay?.hands[c.slot];
+  const drawnWall=wall?.episodeId===view.episodeDisplay?.episodeId?wall:null;
+  const pendingSlots=view.episodeDisplay?.slotGeometryPending??[];
+  const held=episodeHand ? episodeHand.grip||episodeHand.held : slot.grip.length>0||!!view.holds?.[c.slot];
+  const exchangeBlocked = axialWithdrawal && (slot.inserted || slot.active || held);
+  const withdrawIssue = !slot.inserted || withdrawal ? '' : axialWithdrawal
+    ? 'Release held tissue and deactivate the instrument before withdrawal.'
+    : 'Propose an exterior pose for checked withdrawal.';
+  const submit = (action: SurgicalAction, inputAt?:number) => {
     if (blocked) return;
-    const action: SurgicalAction = operation === 'exchange' ? {slot: c.slot, operation, instrument, duration} : c.action(operation, params, duration);
-    if (operation === 'withdraw') {
-      if (!withdrawal) return;
-      action.pose = withdrawal;
-    }
+    const goal=liveEpisode&&goalOfLiveControl(action);
+    if(goal){c.runEpisodeControl(goal,inputAt);return;}
     setRequest({action, position:result.position, previousOutcome:result.outcome});
-    void c.runPracticeAction(action);
+    void c.runPracticeAction(action,undefined,undefined,undefined,inputAt);
+  };
+  const send = (operation: string, inputAt:number, instrument?: string) => {
+    submit(operation === 'exchange' ? {slot: c.slot, operation, instrument, duration} : c.action(operation, params, duration),inputAt);
   };
   function jogKey(event: KeyboardEvent<HTMLButtonElement>) {
     if (blocked || event.altKey || event.metaKey || event.ctrlKey) return;
@@ -50,13 +76,13 @@ export function PracticeControls({c, blocked, settings, params, duration}: {
       c.setPose(jogPracticePose(draft, jog));
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      if (!event.repeat) send('move');
+      if (!event.repeat) send('move',event.timeStamp);
     } else if (event.key === 'Escape') {
       event.preventDefault();
       c.cancel();
     }
   }
-  const lastRequested = request?.action.path?.at(-1)?.position;
+  const lastRequested = request?.action.path?.at(-1)?.position ?? request?.action.pose?.position;
   const attempted = !!request && !!outcome && request.previousOutcome !== outcome && request.action.slot === c.slot &&
     result.position === request.position + (outcome.status === 'rejected' ? 0 : 1);
   return <section className="practice-controls" aria-label="Instrument practice" aria-busy={c.pending}
@@ -65,29 +91,53 @@ export function PracticeControls({c, blocked, settings, params, duration}: {
     {result.walkthroughCue&&<WalkthroughCue key={view.stateId} c={c} cue={result.walkthroughCue} blocked={blocked} origin={result}/>}
     <CranialPracticeTask result={result}/>
     <fieldset disabled={blocked} className="surgical-controls">
-      <label>Instrument<select aria-label="Practice instrument" value={slot.instrument} onChange={e => send('exchange', e.target.value)}>
+      <label>Instrument<select aria-label="Practice instrument" value={slot.instrument} disabled={exchangeBlocked}
+        title={exchangeBlocked ? 'Withdraw the selected instrument before exchange' : undefined} onChange={e => send('exchange', e.timeStamp, e.target.value)}>
         {view.catalog.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select></label>
       <div className="practice-tools">
-        <button onClick={() => send('place')}>Place tool</button>
-        <button onClick={() => send('move')}>Move tool</button>
-        <button className="primary-button" onClick={() => send('apply')}>Apply tool</button>
-        <button onClick={() => send(slot.active ? 'deactivate' : 'activate')}>{slot.active ? 'Deactivate tool' : 'Activate tool'}</button>
-        {tool?.effect === 'retract' && <button onClick={() => send('hold')}>Hold tissue</button>}
+        <button onClick={e => send('place',e.timeStamp)}>Place tool</button>
+        <button onClick={e => send('move',e.timeStamp)}>Move tool</button>
+        <button className="primary-button" onClick={e => send('apply',e.timeStamp)}>Apply tool</button>
+        <button onClick={e => send(slot.active ? 'deactivate' : 'activate',e.timeStamp)}>{slot.active ? 'Deactivate tool' : 'Activate tool'}</button>
+        {tool?.effect === 'retract' && <button onClick={e => send('hold',e.timeStamp)}>Hold tissue</button>}
         {(tool?.effect === 'grasp' || (view.operativeExposureV1 && ['dressing_forceps','raney_clip_applier'].includes(slot.instrument))) &&
-          <button onClick={() => send('grasp')}>{tool?.effect === 'grasp' ? 'Grasp tissue' : 'Retrieve material'}</button>}
+          <button onClick={e => send('grasp',e.timeStamp)}>{tool?.effect === 'grasp' ? 'Grasp tissue' : 'Retrieve material'}</button>}
         {tool?.effect === 'grasp' && (!view.operativeExposureV1 || slot.instrument === 'tumor_forceps') &&
-          <button onClick={() => send('extract')}>Extract tissue</button>}
-        <button onClick={() => send('inspect')}>Observe interval</button>
-        <button onClick={() => send('release')}>Release tool</button>
-        <button disabled={!withdrawal} title={withdrawal ? `Check the route to ${coordinates(withdrawal.position)} mm RAS` : 'Place the instrument outside or propose an exterior tip pose first'} onClick={() => send('withdraw')}>Withdraw tool</button>
+          <button onClick={e => send('extract',e.timeStamp)}>Extract tissue</button>}
+        <button onClick={e => send('inspect',e.timeStamp)}>Observe interval</button>
+        <button onClick={e => send('release',e.timeStamp)}>Release tool</button>
+        <button disabled={!withdrawal} title={withdrawal?.pose ? `Check the route to ${coordinates(withdrawal.pose.position)} mm RAS` :
+          withdrawal ? 'Retract along the accepted shaft and check exterior clearance' : withdrawIssue}
+          onClick={e => {
+            if (withdrawal) submit(axialWithdrawal ? withdrawal : {...c.action('withdraw', params, duration), pose: withdrawal.pose},e.timeStamp);
+          }}>Withdraw tool</button>
+        {proposedWithdrawal && <button onClick={e => submit(proposedWithdrawal,e.timeStamp)}>Withdraw to proposed pose</button>}
       </div>
     </fieldset>
     <div role="group" aria-label="Instrument control mode" className="practice-mode">
-      <button type="button" aria-pressed={!continuous} disabled={blocked} onClick={()=>setContinuous(false)}>Jog and commit</button>
-      <button type="button" aria-pressed={continuous} disabled={blocked} onClick={()=>{if(!continuous)c.cancel();setContinuous(true);}}>Hold controls</button>
+      <button type="button" aria-pressed={inputMode === 'jog'} disabled={blocked} onClick={()=>setInputMode('jog')}>Jog and commit</button>
+      {view.steppingModelV1?.revision!==3 && <button type="button" aria-pressed={inputMode === 'hold'} disabled={blocked} onClick={()=>{if(!continuous)c.cancel();setInputMode('hold');}}>Hold controls</button>}
+      {liveAvailable && <button type="button" aria-pressed={inputMode === 'live'} disabled={blocked && inputMode !== 'live'}
+        onClick={()=>{if(!continuous)c.cancel();setInputMode('live');}}>Live manipulation</button>}
     </div>
-    {continuous ? <PracticeHoldControls c={c} blocked={blocked} params={params} onRequest={(action,origin)=>{
+    {view.steppingModelV1?.revision===3&&!liveAvailable&&<p className="surgical-note">Live manipulation requires the binary state stream.</p>}
+    {liveEpisode&&<p className="surgical-note">Live controls use the episode clock. The duration setting applies to checked actions such as Apply tool.</p>}
+    {c.episode && <div role="status" className="practice-hold-status" data-episode-id={c.episode.episodeId}
+      data-episode-outcome={c.episode.last ? `${c.episode.last.goal}:${c.episode.last.status}:${c.episode.last.outcomeClass ?? ''}` : ''}>
+      Episode running{c.episode.behind ? ' · engine behind real time' : ''}{c.episode.message ? ` · ${c.episode.message}` : ''}
+      <button type="button" onClick={() => void c.stopEpisode('Leave.')}>End episode</button></div>}
+    {!!view.episodeDisplay?.stale.length && <details className="surgical-note" aria-label="Stale episode fields">
+      <summary>Some views show the episode’s starting state</summary>
+      <p>{view.episodeDisplay.stale.map(field=>episodeStaleFields[field]).join(' · ')}</p>
+    </details>}
+    {drawnWall&&(drawnWall.pending||!!drawnWall.ageTicks)&&<p className="surgical-note" role="status">
+      {drawnWall.wallRevision===null?'Cavity wall awaiting its first drawn sample':`Cavity wall last sampled ${drawnWall.ageTicks} ticks earlier`}
+      {drawnWall.pending&&drawnWall.wallRevision!==null?' · newer wall pending':''}
+    </p>}
+    {!!pendingSlots.length&&<p className="surgical-note" role="status">Instrument geometry pending · {pendingSlots.map(slot=>`${slot} hand`).join(', ')}</p>}
+    {inputMode === 'live' && liveAvailable ? <LiveManipulation key={c.slot + ':' + slot.instrument} c={c} blocked={blocked} params={params}/> :
+    continuous ? <PracticeHoldControls c={c} blocked={blocked} params={params} onRequest={(action,origin)=>{
       setRequest({action,position:origin.position,previousOutcome:origin.outcome});
     }}/> :
     <fieldset disabled={blocked} className="surgical-controls">
@@ -109,7 +159,7 @@ export function PracticeControls({c, blocked, settings, params, duration}: {
       </button>
 
     </fieldset>}
-    {slot.inserted&&!withdrawal&&<p className="surgical-warning">Propose an exterior pose for checked withdrawal. This hand has no recorded exterior placement.</p>}
+    {withdrawIssue&&<p className="surgical-note">{withdrawIssue}</p>}
     <div className="practice-pose" aria-live="polite">
       <p><strong>Accepted tip</strong> {coordinates(actual)} mm RAS · {slot.active ? 'active' : 'inactive'}</p>
       {proposed && <p><strong>Proposed tip</strong> {coordinates(draft.position)} mm RAS{tiltDegrees > .01 ? ' · '+amount(tiltDegrees,1)+'° from accepted' : ''} · {c.path.length ? c.path.length+' stroke points' : 'uncommitted'} <button disabled={blocked} onClick={c.cancel}>Discard</button></p>}

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {scenarioReadout,mappingText,latestNavigation,latestOperatorReading,observedSlots,bleedingSummary,practiceStatus} from '../operative-scenarios.ts';
-import {mappingSites,woundEmitters,injuryMarkGrid} from './operativeScenarioScene.ts';
+import {mappingSites,woundEmitters,injuryMarkGrid,TissueMarks} from './operativeScenarioScene.ts';
 import {bloodShare,fieldLiquidAppearance,SurgicalFieldResources} from './surgicalFieldOptics.ts';
 import {nearestLayers,tipProximity,workingTip} from './tipProximity.ts';
 
@@ -279,6 +279,24 @@ test('injury marks cover contused and lacerated cells on the source grid',()=>{
   assert.equal(injuryMarkGrid({contused:[],lacerated:[]},shape),null);
 });
 
+test('injury marks follow accepted occupancy after removal and history seeks', () => {
+  const contused = [cell(3,4,4), cell(4,4,4), cell(5,4,4)];
+  const lacerated = [cell(6,4,4), cell(7,4,4)];
+  const marks = new TissueMarks();
+  marks.update({contused, lacerated}, shape, [contused[0], lacerated[0]]);
+  const first = marks.uniforms.uMarks.value;
+  const firstGrid = injuryMarkGrid({contused:contused.slice(1), lacerated:lacerated.slice(0,1)}, shape);
+  assert.deepEqual(first.image.data, firstGrid.data);
+  // The visible marks still end at the same index and have the same count after the seek.
+  marks.update({contused, lacerated}, shape, [contused[1], lacerated[0]]);
+  assert.notEqual(marks.uniforms.uMarks.value, first);
+  const nextGrid = injuryMarkGrid({contused:[contused[0], contused[2]], lacerated:lacerated.slice(0,1)}, shape);
+  assert.deepEqual(marks.uniforms.uMarks.value.image.data, nextGrid.data);
+  marks.update({contused, lacerated:[]}, shape, contused);
+  assert.equal(marks.uniforms.uMarksOn.value, false);
+  assert.equal(marks.uniforms.uMarks.value, null);
+});
+
 test('tip proximity uses the working tip, skips removed cells and carries the tip into the source frame',()=>{
   const tract=new Uint8Array(1000),vessel=new Uint8Array(1000);tract[cell(5,5,8)]=1;vessel[cell(5,5,2)]=1;vessel[cell(5,5,4)]=1;
   const layers=[{name:'Corticospinal tract (tract)',mask:tract,group:'tract'},{name:'Artery',mask:vessel,group:'vessel'}];
@@ -320,10 +338,61 @@ test('operator view is invariant to latent wounds, residual, shifted target and 
   assert.match(scenarioReadout(latent,near,true).map(l=>l.text).join(' '),/navigation off 98.0 mm/);
 });
 
+test('the ordinary HUD reports only the accepted passive contact at the installed state',()=>{
+  const view={...base(),stateId:'current',surgicalInjuryV1:{eventCount:35,totalsMm3:{lacerated:100},events:[]}};
+  const status=outcome=>practiceStatus(view,undefined,false,outcome).urgent;
+  const receipt={stateId:'current',status:'accepted',passiveContact:{slot:'right',parts:['tip']}};
+  assert.deepEqual(status(receipt),{tone:'contact',text:'Tip contacted tissue'});
+  assert.equal(status({...receipt,passiveContact:{slot:'right',parts:['shaft']}}).text,'Shaft contacted tissue');
+  assert.equal(status({...receipt,passiveContact:{slot:'right',parts:['shaft','tip']}}).text,'Tip and shaft contacted tissue');
+  for(const stale of [null,{...receipt,stateId:'old'},{...receipt,status:'partial'},{...receipt,status:'rejected'},
+    {...receipt,passiveContact:undefined,events:[{kind:'contusion',mechanism:'blunt',cells:123}]}]){
+    assert.equal(status(stale),null);
+  }
+  assert.equal(practiceStatus(base(),undefined,false,{...receipt,stateId:undefined}).urgent,null);
+  assert.equal(practiceStatus(view,undefined,true,receipt).urgent.text,'Injury · lacerated 100 mm³');
+});
+
+test('inactive CUSA proximity preserves the hardware distinction and selected hand',()=>{
+  const view={...base(),stateId:'shown',cusaPassiveContactModel:{revision:1},slots:{right:{instrument:'cusa'}}};
+  const outcome={status:'accepted',stateId:'shown',passiveContact:{slot:'right',parts:[],cusaEffectProximity:true}};
+  const shown=(hand='right',result=outcome,state=view)=>practiceStatus(state,undefined,false,result,hand).urgent;
+  assert.deepEqual(shown(),{tone:'contact',text:'Inactive CUSA effect range near tissue',cusaEffectProximity:true});
+  assert.equal(shown('left'),null);
+  assert.equal(shown('right',{...outcome,stateId:'other'}),null);
+  assert.equal(shown('right',{...outcome,stateId:undefined},{...view,stateId:undefined}),null);
+  assert.equal(shown('right',outcome,{...view,cusaPassiveContactModel:{revision:0}}),null);
+  assert.deepEqual(shown('right',{...outcome,passiveContact:{...outcome.passiveContact,parts:['shaft']}}),{
+    tone:'contact',text:'Shaft contacted tissue',detail:'Inactive CUSA effect range near tissue',cusaEffectProximity:true});
+  assert.deepEqual(shown('right',{...outcome,passiveContact:{slot:'right',parts:['tip']}}),{
+    tone:'contact',text:'Inactive CUSA contact guard engaged'});
+});
+
 test('only registered preoperative tract estimates accompany an unknown patient response',()=>{
   const sample=mapping('unknown',{}, {imageAssociation:'registered-preoperative'});
   assert.match(mappingText(sample),/functional response UNKNOWN.*preoperative Corticospinal tract.*6.2 mm/);
   assert.equal(mappingText({...sample,imageAssociation:'unregistered'}),'Patient functional response UNKNOWN');
+});
+
+test('the episode hand readout uses only hand state published in POSE',()=>{
+  const view={...base(),stateId:'episode:practice:12',operativeExposureV1:{},
+    slots:{left:{instrument:'retractor',active:true,inserted:true},
+      right:{instrument:'cusa',active:false,inserted:false,grip:[1],parameters:{rpm:500}}},
+    operatorObservationV1:{stateId:'previous',slots:{right:{instrument:'drill',active:true,inserted:true}}},
+    episodeDisplay:{hands:{right:{contact:null}}}};
+  assert.deepEqual(observedSlots(view),{right:{instrument:'cusa',active:false,inserted:false}});
+  assert.deepEqual(observedSlots({...view,episodeDisplay:{hands:{}}}),{});
+  assert.deepEqual(observedSlots(view,true),view.slots);
+});
+
+test('episode teaching audit labels the checkpoint removal and injury',()=>{
+  const view={...base(),originalTargetResidualMm3:15,episodeDisplay:{elapsedSeconds:2,
+    stale:['originalTargetResidualMm3','surgicalInjuryV1']},
+    surgicalInjuryV1:{eventCount:1,events:[{structures:['tissue']}],totalsMm3:{lacerated:2,contused:0},vesselInjured:[]}};
+  const status=practiceStatus(view,20,true);
+  assert.match(status.removed,/at checkpoint/);
+  assert.match(status.urgent.text,/at checkpoint/);
+  assert.match(scenarioReadout(view,null,true).find(line=>line.key==='injury').text,/at checkpoint/);
 });
 
 test('host rehearsal reads only the state-bound operator projection, including missing readings',()=>{
@@ -385,6 +454,11 @@ test('suction grip feedback uses only the displayed operator observation and dis
   assert.equal(line({engaged:false,release:{reason:'support-removed',actionNumber:358,elapsedSeconds:342.1}}).text,
     'Simulated left suction · grip released after supporting tissue was removed · action 358 at 342.1 s');
   assert.equal(line({engaged:false}).text,'Simulated left suction · no grip at this state');
+  const cutWall={...view,physics:{brain:{declaration:{frazierContactRevision:1}}}};
+  const cutWallLines=scenarioReadout({...cutWall,operatorObservationV1:{...operatorObservationV1,suctionGrip:{left:{engaged:false}}}});
+  assert.equal(cutWallLines.find(item=>item.tone==='suction').text,
+    'Simulated left cut-wall suction · no grip at this state · grip requires supported, edited tissue');
+  assert.equal(scenarioReadout(cutWall).find(item=>item.tone==='suction'),undefined);
 });
 
 test('teaching contours and probe tags disappear when returning to operator view while brain deformation persists',async()=>{

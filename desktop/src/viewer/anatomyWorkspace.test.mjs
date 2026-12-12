@@ -726,7 +726,7 @@ function fencedFrame(run){
   globalThis.window={devicePixelRatio:1};globalThis.requestAnimationFrame=fn=>{callbacks.set(++id,fn);return id};globalThis.cancelAnimationFrame=key=>callbacks.delete(key);
   let restore=()=>{globalThis.window=previous.window;globalThis.requestAnimationFrame=previous.raf;globalThis.cancelAnimationFrame=previous.cancel;};
   try{
-    const {r}=renderer(),empty={getBoundingClientRect:()=>({left:0,top:0,width:0,height:0})};
+    const {r}=renderer(),empty={dataset:{},getBoundingClientRect:()=>({left:0,top:0,width:0,height:0})};
     const gl={SYNC_GPU_COMMANDS_COMPLETE:1,TIMEOUT_EXPIRED:2,WAIT_FAILED:3,ALREADY_SIGNALED:4,CONDITION_SATISFIED:5,
       fenceSync(){if(gl.noFence)return null;if(gl.throwFence)throw Error('fence');assert.equal(live.size,0,'one live GPU fence');const sync={id:++syncId};live.add(sync);return sync},
       flush(){if(gl.throwFlush)throw Error('flush')},clientWaitSync(sync){if(gl.throwWait)throw Error('wait');return status.get(sync)??gl.TIMEOUT_EXPIRED},deleteSync(sync){assert(live.delete(sync))}};
@@ -787,7 +787,9 @@ test('a path-traced motion frame is checked at the next refresh, then followed u
   assert.ok(await until(()=>f.r.gpuSync===null));
 }));
 test('native display publication waits for an explicitly successful GPU fence, after its event',()=>fencedFrame(f=>{
+  f.r.panes.anatomy.dataset.steerProjection='previous camera';
   f.request('A');f.tick();assert.deepEqual(f.ready,[]);assert.equal(f.r.renderSerial,1);
+  assert.equal(f.r.panes.anatomy.dataset.steerProjection,undefined);
   for(let i=0;i<3;i++){f.tick();assert.deepEqual(f.ready,[]);assert.equal(f.r.renderSerial,1)}
   f.complete(f.gl.ALREADY_SIGNALED);assert.deepEqual(f.ready,['A']);assert.equal(f.live.size,0);
   assert.deepEqual(f.events.map(e=>e.type),['anatomy-frame','anatomy-gpu','anatomy-surgical-display','accepted']);

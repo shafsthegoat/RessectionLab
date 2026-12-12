@@ -939,7 +939,9 @@ def test_instrument_revision_three_leaves_revisions_one_and_two_unchanged():
         'sha256:2c9633f8e584adc5ec77245f230c14345e2a7dc85f5cbf9615b34c9681dfb5a8'
     assert semantic_digest(catalog(operative=2)) == \
         'sha256:7277795a0c6fd04fdabe496c50ddb4ebd4bb997392d2c1ca97a064a21c1536f6'
-    assert PROFILE_IDS[:21][-1] == 'fixation_driver' and len(PROFILE_IDS) == 23
+    # Later profiles are appended, so the earlier ids keep their positions.
+    assert PROFILE_IDS[:21][-1] == 'fixation_driver'
+    assert PROFILE_IDS[21:] == ('scalpel_long_blade', 'craniotome_router', 'cusa_flat_tip')
     two, three = catalog(operative=2), catalog(operative=3)
     changed = [b['id'] for a, b in zip(two, three) if a['physicalProfile']['geometryHash'] !=
                b['physicalProfile']['geometryHash']]

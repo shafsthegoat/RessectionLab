@@ -11,6 +11,7 @@ import sys
 
 import numpy as np
 
+from . import reference_paths
 from .surgical_engine import SCHEMA, SurgicalEngine
 
 
@@ -31,9 +32,8 @@ def _owned_bytes(value, seen=None):
 class SurgicalReplayCache:
     """One session's LRU of demanded checkpoints, bounded by bytes and count.
 
-    Only this owner sees retained state/actions/history. Every returned engine
-    receives detached writable copies. Source arrays and the exact-cover cache
-    may be shared; occupancy and deformation solver caches are discarded.
+    Only this owner sees retained state/actions/history. Returned engines own
+    their writable state. Source arrays and the exact-cover cache may be shared.
     """
     def __init__(self, *, max_bytes=16 * 1024**2, max_checkpoints=8, max_archives=4, verified_cache=False):
         if min(max_bytes, max_checkpoints, max_archives) < 1:
@@ -130,13 +130,16 @@ class SurgicalReplayCache:
                 template._protected_ids = shared._protected_ids
         return template
 
-    def seek(self, current, snapshot, position, *, check=lambda: None, include_history=False, progress=None):
+    def seek(self, current, snapshot, position, *, check=lambda: None, include_history=False, progress=None,
+             _admitted_endpoint=False):
         """Admit a complete branch, then replay from its nearest prior checkpoint.
 
         A live engine may admit its own exact endpoint. Every other new archive
         is fully reconstructed by SurgicalEngine.restore before caching. Exact
         snapshot comparison includes actions, source, guards and endpoint state;
         neither a timeline index nor a caller-supplied state ID alone is trusted.
+        The bridge sets ``_admitted_endpoint`` after a fresh exact signed hit
+        for this engine and snapshot during the same request.
         """
         check()
         current.scene.require_cache_source()
@@ -145,6 +148,11 @@ class SurgicalReplayCache:
             self._archives.clear()
         if type(position) is not int or not 0 <= position <= len(snapshot['actions']):
             raise ValueError('Invalid history position')
+        if (_admitted_endpoint and position == len(snapshot['actions'])
+                and not reference_paths.use_reference('warm-verified-endpoint')):
+            # The bridge just restored this exact signed snapshot into a new
+            # engine. Keep its live writer and detach the editable timeline.
+            return (current, copy.deepcopy(current.history)) if include_history else current
         if self.verified_cache is not None:
             persisted = self.verified_cache.restore(type(current), current.scene, snapshot,
                 position=position, check=check, include_history=include_history)
@@ -231,6 +239,8 @@ class SurgicalReplayCache:
             result.history = copy.deepcopy(archive['history'][:start])
             archive['checkpoints'].move_to_end(start)
         self._checkpoint_runtime(result)
+        endpoint = archive['checkpoints'][len(archive['snapshot']['actions'])]
+        stored_surface_green = result._stores_surface_green(endpoint)
         for index, action in enumerate(archive['snapshot']['actions'][start:position], start):
             check()
             if progress is not None:
@@ -239,7 +249,7 @@ class SurgicalReplayCache:
             result._restoring_legacy_guard_partial = (observed.get('status') == 'partial'
                 and str(observed.get('reason', '')).split(':', 1)[0] == 'PROTECTED_STRUCTURE')
             try:
-                outcome = result.step(action, check=check)
+                outcome = result._step_recorded(action, stored_surface_green=stored_surface_green, check=check)
             finally:
                 result.__dict__.pop('_restoring_legacy_guard_partial', None)
             if outcome['status'] == 'rejected':

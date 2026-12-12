@@ -137,6 +137,187 @@ Choose **Withdraw tool**, then **Save** to write the practice episode to its own
 
 The [local storage ledger](local-storage-ledger.md) locates the frozen sources, recordings, state checks and measured response times. [Recreate the cranial control](#reproduce-continuous-rehearsal).
 
+### Start a real-time practice episode from a saved late state
+
+Next to **Practice from this verified state**, **Stepping law** chooses the physical stepping of the new episode. **Revision 1 · legacy reference law** is the default. Revision 2 advances passive physics (brain shift, tissue lattice, bleeding and fluids) on a fixed simulated-time clock at 20 Hz or 40 Hz and batches contact-free tool motion. The new episode records its declaration and shows the selected law in the practice panel. Both tools must be withdrawn when an episode starts from a verified state. [Surgical physics V2](surgical-physics-v2.md)
+
+A late state of a long operation may lack a verified replay on this Mac. Opening it then replays every action, which took an hour or more for the CTRL_1277 operation. Launch the app with `RESSECTIONLAB_REQUIRE_WARM_OPEN=1` to stop at `CACHE_MISS` and use **Resume saved state for practice** in **Rehearse**. **Saved checkpoint stepping law** retains the models carried by the embedded engine state. An explicit revision 2 request can declare absent models and must agree with any recorded settings it names. The episode shows **Resumed from a saved state, not replay-verified** and permits new actions at its endpoint. Save the episode and reopen it to verify replay before seeking or undoing into its history.
+
+A late package copied away from its `operative-source-surfaces.npz` would otherwise be drawn from 1 mm engine cells. The 3D view says so explicitly. Name the folder that holds the asset in `RESSECTIONLAB_SOURCE_SURFACE_DIRS` (separate several folders with `:`). An asset there is used only if it was built for the same case. For example:
+
+```sh
+RESSECTIONLAB_REQUIRE_WARM_OPEN=1 \
+RESSECTIONLAB_SOURCE_SURFACE_DIRS="$PWD/testcases/outputs/engine-speed-20261130/baseline-images/source-asset-run8" \
+desktop/node_modules/.bin/electron desktop --case "$PWD/testcases/outputs/surgical-realism-20261129/operation/run8/stage-5-controlled.ressectionlab"
+```
+
+With a revision-2 law chosen, **Sub-cell removal field (removalFieldV1)** declares the opt-in removal field for the scene's selective CUSA. The engine removes sub-samples within each 1 mm cell. The episode records a configuration action for each newly declared law, and the practice panel shows the resolution under the stepping law, for example **Removal field · 4×4×4 sub-samples per cell**. The bridge accepts the same option as `removalField: true` or an explicit declaration on `practice` and `resumeSavedState`. [Sub-cell removal field](cusa-contact-model.md#sub-cell-removal-field-removalfieldv1)
+
+Hold controls, jogs and committed moves work as above. The measured response on this state is in [rehearsal performance](rehearsal-performance.md#live-practice-on-a-late-real-head-state-november-30).
+
+On a revision-2 episode, **Hold controls** also offers **Live simulation loop** (off by default). With it ticked, a held button no longer sends one request per 0.1 s step. The sidecar steps the engine itself, back to back, in 0.1 s quanta of simulated time (4 world ticks at 40 Hz). It keeps to real time and reports any lag. Each quantum is one ordinary recorded move or apply toward the held direction, so the episode saves and replays exactly as before. The view shows the newest state it can; states it skips are still recorded and appear in the timeline. Release stops the loop at the end of the current quantum, and the field then shows the final state. A refusal, a contact limit or an engine limit stops it as a held step would, with the same reason, as do eight simulated seconds. Any other request (save, seek, another case) stops the loop first and runs after it. How it works and what it measures: [live simulation loop](rehearsal-performance.md#live-simulation-loop-november-30-later).
+
+Select **Live manipulation** on an editable revision-2 endpoint, then **Take instrument** for the selected hand. Deactivate a latched tool before taking it. Drag directly in the operative field or use the manipulation pad. A primary drag or the arrow keys move the tip in the image plane. Right-drag pans the camera, and Shift with right-drag orbits it. Hold Shift with a primary drag to tilt the shaft, use W/S or the wheel to move along the shaft, and use Q/E to roll. **Pivot** or P anchors the requested shaft at a point 15 mm behind the accepted tip. With the pivot set, planar input steers about that point and roll is fixed.
+
+Hold Space to apply the tool while moving or at the current tip. Each 0.1 simulated seconds the engine samples the latest request, checks one ordinary move or apply, and records the resulting action. The solid tool follows the accepted pose and the ghost shows the requested pose within 1.5 mm and 10°. A contact stop reports its reason and waits for a fresh gesture. Cutting dwell advances at the engine's feed rate while Space stays held. Releasing motion while holding Space or G clears the target at the engine's current pose. A completed inactive drag can use one checked move to deliver its last unsampled target. A quick second inactive drag can rebase on the displayed endpoint of the first move if the hand and camera still match and the endpoint appears within 750 ms of releasing the second drag. Escape, loss of focus or putting down the instrument discards pending input and stops after the sampled quantum. An inactive tool waiting at its target does not advance simulated time. The loop ends after five idle wall-clock seconds or 60 simulated seconds. Save and reopen the practice episode to replay its recorded actions.
+
+With a grip-enabled Frazier, hold **G** for vacuum. **Tissue held** shows how many
+source cells the instrument acquired. **Vacuum on · awaiting tissue contact**
+means the instrument has suction but is holding no tissue. After releasing G,
+you can press and hold a direction while the vacuum shuts off. Movement begins
+from the accepted neutral pose if that direction key is still down.
+
+In a revision-2 operative scene, release any hold and deactivate the selected hand, then choose **Withdraw tool** to request checked retraction along the current shaft. Saved-state resumes can use this action without an exterior placement in the visible episode history. The engine checks the sweep and verifies exterior clearance before marking the hand withdrawn for exchange. If a pose has been edited, **Withdraw to proposed pose** requests a checked straight path to that pose. The result shows why the engine stopped and where a partial withdrawal ended.
+
+When an inactive move or withdrawal both contacts retained tissue and completes, the ordinary practice HUD can show **Tip contacted tissue**, **Shaft contacted tissue**, or both in one line. This reading comes from the accepted action's instrument-envelope check for the selected hand. The next action replaces it. Saved recordings and reopened checkpoints carry their original action history. Injury estimates and volumes are available in Teaching audit.
+
+With a Frazier and a declared suction traction model, set a positive suction vacuum and hold **G** in the manipulation pad. This records an ordinary activation. Steer the tool while the vacuum is active. **Tissue held** reports the engine's acquired source cells when contact is established. Each proposed grip state must allow a checked stationary deactivation before the engine publishes it. Release G to record deactivation and clear the hold. Escape, losing focus, putting the instrument down, a stop or loss of live input also deactivate the same hand. Space remains the momentary apply control.
+
+On a revision-2 practice episode with a resting tissue lattice, open **Pose, stroke and tool settings → Local tissue mechanics** before instrument placement. Set the proposed tip to the center of the intended tissue patch, select the number of source cells per hex edge, and choose **Use continuum at proposed tip**. Two cells per edge is the acquired-field control setting. Coarser elements combine the retained tissue inside each element. The recorded configure action selects revision 3 for a 6 mm half-width around that RAS position. After a world tick, the mechanics panel reports retained hex elements, modeled displacement and elastic energy. The patch uses assumed material parameters. [Hex tissue mechanics](surgical-physics-v2.md)
+
+When the episode has a sub-cell removal field and its ledger shows zero removed volume, check **Transport cut boundaries with local tissue motion** before configuring the patch. This opts the recorded configure action into cut-boundary transport revision 1. The rehearsal state shows the revision once the engine accepts the declaration. Choose this at initial patch setup, before sub-cell cutting starts.
+
+Operative scenes with suction traction revision 2 also offer **Limit Frazier tissue grip to supported cut walls**. Select it during the same setup to use the finite suction mouth and its assumed 0.25 mm capture range. With this option, tissue grip requires retained material at the bore and rim of an edited cut wall inside the patch. Guarded fluid suction is available elsewhere. [Frazier contact and acquisition](surgical-toolbox-api.md)
+
+#### Integrated practice configuration
+
+The practice start offers a **Practice configuration** choice beside the stepping law: *Current* (the default,
+unchanged: stepping law, removal field and fluid law check boxes as before) or *Integrated*. Integrated resumes the
+saved state under stepping revision 2 at 40 Hz only. The other models cannot be declared at resume: the bridge
+refuses a saved state whose removal field differs (`SAVED_STATE_LAW_DIFFERS`) and the engine accepts setup only with
+both instruments withdrawn and no held tissue (`WITHDRAW_BOTH_TOOLS_BEFORE_SETUP`).
+
+After the resume, the **Integrated configuration** panel lists each model with its state (active, absent or
+different) and where that state was read from: the engine state, or for embedded vessels and the arachnoid membrane
+the accepted configure receipt (the operator view carries no field for those two). **Declare integrated
+configuration** is enabled once both instruments are withdrawn. It sends one recorded configure action per model and
+waits for each to be shown before sending the next. The order is:
+
+1. Removal field revision 2: `cusaTipRevision: 3` (the open CUSA tube), `materialBoundary: "pia-clipped-v1"`,
+   `suctionAcquisitionMaterial: "material-boundary-v1"`. The boundary law is one named setting
+   (`removalField.materialBoundary` in `desktop/src/integrated-configuration.json`, the one file the desktop and
+   the scripts read for every value of this set; the engine also has `pia-clipped-v3`, accepted
+   only with tip revision 3). The engine may replace an uncarved revision 1 field. Any
+   other existing field is refused with `REMOVAL_FIELD_ALREADY_CONFIGURED`.
+2. Tissue mechanics revision 4 (Hex8): the declared patch centre of the state, half width 6 mm, 2 cells per element,
+   with cut-boundary transport, Frazier contact and passive contact revisions 1. The engine replaces revision 3 only
+   at rest (`TISSUE_MECHANICS_REQUIRES_QUIESCENT_LATTICE`). The centre is the one the state already declares, else the
+   case's cortical-contact landmark when the engine publishes it. It is never a tool pose. Without either the
+   panel reports the patch centre as UNKNOWN and declares nothing from this item on.
+3. CUSA passive contact revision 1.
+4. Embedded vessel rods revision 1: the case's own uncut, unbreached vessel lumen paths that reach the patch (patch
+   half width plus a 6 mm margin) with a rod span of at least two 0.5 mm nodes (the engine's
+   `EMBEDDED_VESSELS_PATH_TOO_SHORT_IN_PATCH` rule), nearest first, at most 32. If no uncut lumen lies within that reach, the
+   panel reports embedded vessels as not applicable at this site, with the nearest lumen distance, counts the
+   item as done and goes on to the membrane. The work site is never moved to find a vessel.
+5. Arachnoid membrane revision 1 at the patch centre, radius 6 mm.
+6. Fluid law revision 4. If the state already declares a fluid law, the engine refuses with `FLUID_LAW_ALREADY_DECLARED`.
+
+A refusal stops the sequence. The panel shows it as "Refused · *model* · *status: engine reason*. Later items were
+not declared." The desktop never substitutes a lower revision. An item that the state already carries in a
+different version is still sent, and the engine's answer is shown.
+
+#### The same configuration in the scripts, on any case
+
+The values above are also held in `desktop/src/integrated-configuration.json`. `scripts/integrated_rehearsal.py`
+and `rehearse_host_glioma.py --declare-models sandbox` read that file, and the desktop imports it
+(`practice-input.ts`). `--declare-models integrated` is unchanged and reproduces the
+November 30 set (stepping 2 at 40 Hz, removal field revision 1, fluid law 2).
+
+The scripts declare in two parts. The opening part (stepping, removal field revision 2, then fluid law 4 after the
+patient position) is declared at the start. The patch part (Hex8 revision 4, inactive CUSA contact, embedded
+vessels, membranes) is declared at a **declaration state**, found by rule and not by an action index: the first
+state after the dural opening at which the scalp and dura are reflected and the bone is parked, both tools are
+withdrawn with no holds, and the legacy lattice is at rest: every velocity exactly zero. A lattice that is at rest but
+displaced (for example scalp sagging under the declared posture) is carried with
+[`staticLatticeRevision: 1`](surgical-physics-v2.md#staticlatticerevision-1-declaring-over-a-displaced-but-static-legacy-lattice-december-11),
+which the rule adds to the tissue declaration only when the state needs it, so declarations and replays of states
+that need no carrying are unchanged.
+`integrated_rehearsal.setup_blockers` names what is missing; `integrated_rehearsal.py point OUT` reports the state.
+A checkpoint with a tool inserted reaches its declaration state by withdrawing that tool along its slot's last
+recorded withdrawal. On CTRL_1277 the rule selects recorded action 268 and gives the state id of the earlier
+hard-coded path.
+
+- **Patch centre** (`resectionlab.surgical_patch_centre`). The case's cortical-contact landmark; otherwise the cortex under the dural opening: from the
+  centroid of the dura flap's source cells at rest, inward along the case's outward axis to the first brain-owned
+  cell. It is never a tool pose. If neither rule applies the centre is UNKNOWN and the declaration is refused
+  (`PATCH_CENTRE_UNKNOWN`). On CTRL_1686 the second rule lands 0.77 mm from the landmark.
+- **Embedded vessels not applicable.** When no uncut lumen lies within the declared reach, the result carries a
+  note with the nearest lumen distance and the sequence goes on to membranes. The work site is never moved to find
+  a vessel.
+- **Re-executing a recorded opening on a bound case.**
+  `rehearse_host_glioma.py replay SOURCE --landmarks L --recorded PACKAGE --output DIR` re-executes the recorded
+  public actions under this set, declares the patch part at the first declaration state, stops at the CUSA
+  stand-off before the first apply, and saves `cusa-standoff.ressectionlab` with `replay-summary.json`.
+- **Binding pia rebinds the landmarks.** `build_operative_source_surfaces.py CASE --bind-pial-boundary ASSET
+  --output DIR [--landmarks L]` writes `DIR/landmarks.json` for the bound case, refuses landmarks of another
+  case, and keeps the source package's region mapping so the bound case opens directly.
+
+Second case, December 11: the recorded opening of CTRL_1686 re-executes on its bound case with every recorded
+status reproduced, the patch part is declared by the rule after recorded action 237 (centre: the cortical-contact
+landmark; 456 scalp and galea cells carried by the static-lattice option; embedded vessels not applicable, nearest
+lumen 23.3 mm against a 12 mm reach), and all 276 state ids of the stand-off package replay equal. The first
+200-quantum session there is not evidence of manipulation: the CUSA started 7.1 mm from the centre of a patch of
+6 mm half-width, so Hex8 ran no iterations, and it ran at 0.083 times real time (186 ms median, 331 ms p95 per
+quantum) under `pia-clipped-v1`.
+
+#### Opening by rule and an exposed field on other cases (December 12)
+
+Opt-in preparation rules read the anatomy instead of case-specific numbers. Recorded operations are unchanged:
+all 275 recorded CTRL_1277 state ids match a source replay.
+
+- `scripts/plan_opening_by_rule.py CASE` ranks cortical rays toward the lesion, fits the local calvarial normal,
+  sizes the flap from the projected lesion extent and ranks burr bearings that the real burr can occupy. It
+  records margins, candidates, the selected geometry and the unknowns with their provenance.
+- `scripts/host_rehearsal_actions.py` gains an opt-in operator path: the burr is checked against the port, the
+  height window under the cutter's guard is measured along a smooth course, the swept flute must cover the seam,
+  and shaft seating is previewed before the foot is seated. The engine's physical rules and authored cut
+  permissions stay in force; only the input motions change.
+- `surgical_patch_centre` gains the opt-in site rule `registered-pia-v1` (a trusted intersection with the
+  registered pia inside the dural field). The landmark and source-column rules remain.
+- `scripts/rehearse_host_glioma.py` adds `stand-off`, `probe-patch` and `replay --registered-site`.
+
+Where each case stands:
+
+| Case | Lesion evidence | Stage reached | Not done |
+| --- | --- | --- | --- |
+| CTRL_1277 | generated target on a healthy host | recorded operation, ids unchanged | |
+| CTRL_1686 | generated target on a healthy host | exposed-field stand-off saved, reusing the recorded opening and patch centre. Its first 276 actions match the verified prefix. A separate stock-dissector run loads the patch (0.402 mN of Hex8 contact force) | replay of the four new actions; cold and warm reopen |
+| PTNT_4509 | model estimate on FLAIR, unreviewed | stopped during the kerf: `OPERATIVE_BONE_OUTSIDE_AUTHORED_CUT`. The revised course passes the geometry preflight | open dura, exposed field |
+| PAT05 | supplied annotation (`observed`) on T1 | stopped during the kerf: `SHAFT_COLLISION`. The revised course passes the geometry preflight | open dura, exposed field |
+
+Neither acquired-lesion case has an exposed field, so the two-anatomy session gate has only the two healthy
+hosts to draw on. Tracts, angiography and function are UNKNOWN on both acquired cases; the access planners
+still refuse without a tract estimate, and that admission was left unchanged. A two-approach comparison on an
+acquired case needs two admitted corridors, two verified exposed starts under matched declarations, declared
+perturbations of the lesion boundary and registration, and paired-seed replays; none of these exists yet.
+
+
+#### Preparing an acquired case as a host study
+
+`scripts/build_host_from_head_model.py SPEC.json OUT` (`resectionlab.host_conversion`) builds the host study the
+host rehearsal reads from a T1-like image, a SuperSynth label volume in the same frame and the case's own source
+layers (file, kind, label, provenance and an optional rigid source-to-host matrix). It follows the EDEN2020 host
+rule: every SuperSynth code becomes a `head_<code>` layer labelled as a T1 model estimate, with scalp, skull and the
+cortex/white split. Source layers keep their own label and provenance: a lesion outlined by a model is labelled a
+model estimate in the layer, the host declaration and the landmarks; a supplied annotation takes the same path as
+`observed`. A lesion replaces the brain tissue it covers in the active masks and the healthy memberships keep that
+tissue. A layer no rule covers is refused by name (`HOST_CONVERSION_UNCLASSIFIED_LAYER`). Missing tracts,
+angiography and functional mapping are listed in the case's `unknowns` and `missing_anatomy` and never filled in:
+UNKNOWN, not zero risk.
+
+The converter writes `host-sources.json`, which `build_operative_source_surfaces.py CASE --sources host-sources.json
+--output DIR` reads, so the source-surface build does not depend on a drive layout. Run order: the converter,
+`build_host_glioma_rehearsal.py`, the source surfaces, `--bind-pial-boundary`, then
+`rehearse_host_glioma.py run … --direct --declare-models sandbox`. Restricted cases stay under `testcases/`.
+
+Status on an acquired lesion, December 11 (a restricted EDEN2020 patient, lesion a model estimate, 54.8 cm³, no
+tracts): preparation to a bound scene takes under three minutes. The opening stops at the bone-pilot checkpoint
+(106 actions, ids replay equal, warm reopen 4.0 s): the kerf course uses a fixed 23.2 mm radius that has no
+footplate height on this skull, and with the axis tilted by 3° the guarded foot's seating is refused with
+`SHAFT_COLLISION`. The access planner refuses the case without tract evidence
+(`ACCESS_PLANNING_MISSING_TRACT_ESTIMATE_MEMBERSHIP`). No exposed field exists on this case yet.
+
 ### Rehearse the generated convexity glioma
 
 Open the guided start workspace in the desktop app and choose **Rehearse**. Instrument cues identify the hand, tool and purpose. **Preview maneuver** displays the proposed action without advancing the episode. Select **Dismiss preview**, then **Perform maneuver** to commit it. An unedited cue uses the original recorded action. A resection assessment records the decision at the current instant, so it has no duration or tip controls.

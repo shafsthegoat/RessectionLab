@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""Build a host rehearsal opening from represented anatomy and stock instrument geometry.
+
+The recorded rule uses the lesion projection, the nearest convexity cortex, the
+local calvarial normal and a full guarded-course check. The output is simulator
+geometry with an explicit account of unavailable evidence.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+from scipy import ndimage
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'scripts')]
+
+SAMPLES, SEED, MINIMUM_SUPERIOR = 4000, 20261127, .15
+NORMAL_FIT_RADIUS_MM = 10.
+EXTENT_PERCENTILE = 90.
+
+
+def unit(vector):
+    vector = np.asarray(vector, float)
+    length = np.linalg.norm(vector)
+    if not np.isfinite(length) or length == 0.:
+        raise ValueError('The opening direction must be a finite, nonzero vector')
+    return vector / length
+
+
+def ras_affine(case):
+    affine = np.asarray(case.affine, float)
+    return np.diag([-1., -1., 1., 1.]) @ affine if case.frame == 'LPS+' else affine
+
+
+def lesion_cells(case, roles):
+    tumour = roles.get('tumour_rim', False) | roles.get('tumour_core', False)
+    affine = ras_affine(case)
+    return np.argwhere(tumour) @ affine[:3, :3].T + affine[:3, 3]
+
+
+def _ray_indices(case, points):
+    affine = ras_affine(case)
+    inverse = np.linalg.inv(affine)
+    ijk = np.rint(points @ inverse[:3, :3].T + inverse[:3, 3]).astype(int)
+    shape = np.asarray(case.mri.shape)
+    valid = ((ijk >= 0) & (ijk < shape)).all(axis=-1)
+    return np.clip(ijk, 0, shape - 1), valid
+
+
+def corridor_axes(case, roles, first=None, separation_deg=0.):
+    """Order convexity rays by depth to the represented brain boundary."""
+    points = lesion_cells(case, roles)
+    if not len(points):
+        raise ValueError('OPENING_BY_RULE_NO_LESION')
+    centroid = points.mean(axis=0)
+    brain = ndimage.binary_fill_holes(np.logical_or.reduce(
+        [roles[key] for key in ('cortex', 'white', 'deep', 'tumour_rim', 'tumour_core') if key in roles]))
+    rng = np.random.default_rng(SEED)
+    candidates = rng.normal(size=(SAMPLES, 3))
+    candidates /= np.linalg.norm(candidates, axis=1)[:, None]
+    candidates = candidates[candidates[:, 2] >= MINIMUM_SUPERIOR]
+    if first is not None:
+        candidates = candidates[candidates @ unit(first) <= math.cos(math.radians(separation_deg))]
+    step = np.linalg.norm(ras_affine(case)[:3, :3], axis=0).min() / 2
+    stations = np.arange(0., 200., step)
+    ranked = []
+    for start in range(0, len(candidates), 64):
+        directions = candidates[start:start + 64]
+        indices, valid = _ray_indices(case, centroid + directions[:, None, :] * stations[:, None])
+        inside = valid & brain[tuple(np.moveaxis(indices, -1, 0))]
+        # A non-convex lesion can have its centroid outside brain. Require an
+        # actual cortical run on the ray and a represented exit from it.
+        occupied = np.where(inside, np.arange(len(stations)), -1).max(axis=1)
+        for j, index in enumerate(occupied):
+            if 0 <= index < len(stations) - 1:
+                ranked.append((index, start + j))
+    return [candidates[index] for _, index in sorted(ranked)]
+
+
+def calvarial_normal(case, roles, nominal):
+    """Fit the exterior calvarial table in a local physical neighbourhood."""
+    nominal = unit(nominal)
+    centroid = lesion_cells(case, roles).mean(axis=0)
+    bone = roles['cortical_bone'] | roles.get('cancellous_bone', False)
+    affine = ras_affine(case)
+    spacing = np.linalg.norm(affine[:3, :3], axis=0)
+    u = unit(np.cross(nominal, [0., 0., 1.] if abs(nominal[2]) < .9 else [1., 0., 0.]))
+    v = np.cross(nominal, u)
+    pitch = spacing.min()
+    coordinates = np.arange(-NORMAL_FIT_RADIUS_MM, NORMAL_FIT_RADIUS_MM + .01, pitch)
+    uv = np.stack(np.meshgrid(coordinates, coordinates, indexing='ij'), axis=-1).reshape(-1, 2)
+    uv = uv[np.linalg.norm(uv, axis=1) <= NORMAL_FIT_RADIUS_MM]
+    starts = centroid + uv[:, :1] * u + uv[:, 1:] * v
+    steps = np.arange(0., 200., pitch / 2)
+    indices, valid = _ray_indices(case, starts[:, None, :] + steps[:, None] * nominal)
+    hits = valid & bone[tuple(np.moveaxis(indices, -1, 0))]
+    top = np.where(hits, np.arange(len(steps)), -1).max(axis=1)
+    good = top >= 0
+    design = np.column_stack((uv[good], np.ones(np.count_nonzero(good))))
+    if len(design) < 6 or np.linalg.matrix_rank(design) < 3:
+        raise ValueError('OPENING_BY_RULE_CALVARIAL_NORMAL_UNKNOWN')
+    slopes, *_ = np.linalg.lstsq(design, steps[top[good]], rcond=None)
+    return unit(nominal - slopes[0] * u - slopes[1] * v)
+
+
+def projected_radius(case, roles, axis, percentile=EXTENT_PERCENTILE):
+    points = lesion_cells(case, roles)
+    offset = points - points.mean(axis=0)
+    across = offset - np.outer(offset @ axis, axis)
+    return float(np.percentile(np.linalg.norm(across, axis=1), percentile))
+
+
+def radius_ladder(extent, margin, low, high, step):
+    """Step from the projected extent (with margin) down to the declared floor."""
+    radius = float(min(high, max(low, round(extent + margin, 1))))
+    ladder = [radius]
+    while step > 0 and ladder[-1] > low:
+        lower = max(low, round(ladder[-1] - step, 1))
+        if lower >= ladder[-1]:
+            break
+        ladder.append(lower)
+    return ladder
+
+
+def tilted(axis, tilt_deg, bearing_deg, toward=None):
+    if toward is not None:
+        toward = toward - (toward @ axis) * axis
+    if toward is None or np.linalg.norm(toward) < 1e-8:
+        helper = np.array([0., 0., 1.]) if abs(axis[2]) < .9 else np.array([1., 0., 0.])
+        toward = np.cross(axis, helper)
+    u = unit(toward)
+    v = np.cross(axis, u)
+    t, b = math.radians(tilt_deg), math.radians(bearing_deg)
+    return unit(math.cos(t) * axis + math.sin(t) * (math.cos(b) * u + math.sin(b) * v))
+
+
+def nearby_axes(nominal, normal, tilts, bearings):
+    """Try the shortest ray and the local normal before sampling their neighbourhood."""
+    yield nominal, 0., 0.
+    normal_angle = math.degrees(math.acos(float(np.clip(nominal @ normal, -1., 1.))))
+    if 1e-3 < normal_angle <= max(tilts, default=0.) and normal[2] >= MINIMUM_SUPERIOR:
+        yield normal, normal_angle, 0.
+    for tilt in tilts:
+        for index in range(bearings):
+            bearing = ((index + 1) // 2) * (-1 if index % 2 else 1) * 360. / bearings
+            axis = tilted(nominal, tilt, bearing, toward=normal)
+            if axis[2] >= MINIMUM_SUPERIOR:
+                yield axis, tilt, bearing
+
+
+def pilot_bearings(case, roles, axis, radius):
+    """Rank represented skull columns by thickness and local tilt at the burr footprint."""
+    from resectionlab.surgical_host_rehearsal import PILOT_OFFSET_MM, plan_entry, working_frame
+    from resectionlab.surgical_tool_profiles import PROFILE_INDEX, profile_segments
+
+    entry = plan_entry(case, roles, outward=axis)
+    _, table, centre = working_frame(entry)
+    burr = next(part for part in profile_segments(PROFILE_INDEX['cranial_drill'], 0.) if part[4] == 'fluted-burr')
+    burr_radius = burr[2]
+    bearings = np.arange(0., 360., 45.)
+    angles = np.deg2rad(bearings)
+    lateral = np.cos(angles)[:, None] * table[:3, 0] + np.sin(angles)[:, None] * table[:3, 1]
+    point = table[:3, :3] @ centre + table[:3, 3]
+    starts = point + (radius + PILOT_OFFSET_MM) * lateral
+    tangent = np.cross(axis, lateral)
+    rays = np.stack((starts, starts + burr_radius * tangent, starts - burr_radius * tangent), axis=1)
+    depths = np.arange(-4., 40., .5)
+    ijk, valid = _ray_indices(case, rays[:, :, None, :] - axis * depths[:, None])
+    bone = roles['cortical_bone'] | roles.get('cancellous_bone', False)
+    hit = bone[tuple(np.moveaxis(ijk, -1, 0))] & valid
+    rows = []
+    for bearing, coverage in zip(bearings, hit):
+        if not coverage.any(axis=1).all():
+            continue
+        edges = np.argmax(coverage, axis=1)
+        centre_line = coverage[0, edges[0]:]
+        unsupported = np.flatnonzero(~centre_line)
+        thickness = (int(unsupported[0]) if len(unsupported) else len(centre_line)) * .5
+        row = (float(np.ptp(edges)) * .5, thickness, float((bearing + 180) % 360 - 180))
+        rows.append(row)
+    # The modeled scalp and dura fold toward table +j. At otherwise comparable
+    # sites prefer an opening away from that hinge and its reflected material.
+    return sorted(rows, key=lambda row: (0. < row[2] < 180., row[0], row[1], abs(row[2]), row[2]))
+
+
+def evaluate(host, axis, radius, pilot):
+    from host_rehearsal_actions import anatomical_course, check_pilot_sweep, kerf_radius
+    from host_rehearsal_frame import TableFrame, TableScene
+    from resectionlab.surgical_host_rehearsal import build_host_rehearsal
+
+    # The host builder parks the flap one radius plus 26 mm to the side.
+    # Include the translated flap radius and four grid cells of exterior
+    # clearance. The default grid only contains smaller flaps at that rest.
+    half_width = max(75., math.ceil(2. * radius + 26. + 4.))
+    built = build_host_rehearsal(host, outward=axis, bone_radius_mm=radius, operative_scenario=True,
+                                 pilot_azimuth_deg=pilot, half_width_mm=half_width)
+    scene = built[1]
+    table = TableScene(scene, TableFrame(scene))
+    check_pilot_sweep(table)
+    course = anatomical_course(table, kerf_radius(built[2]))
+    built[2]['kerfCourseRadiusMm'] = math.hypot(*course[-1][:2])
+    return built, len(course)
+
+
+def write_opening(directory, built, host, provenance):
+    from host_rehearsal_actions import OPENING_RULE_SCHEMA
+    from resectionlab.imaging import save_case
+    from resectionlab.surgical_engine import SurgicalEngine
+
+    case, scene, landmarks = built
+    landmarks['openingRule'] = {'schema': OPENING_RULE_SCHEMA}
+    landmarks['patchSiteRule'] = 'registered-pia-v1'
+    data_case = host.metadata.get('data_case') or {}
+    source_rows = (data_case.get('host_conversion') or {}).get('sourceLayers') or ()
+    lesions = [row for row in source_rows if row['kind'] == 'tumor']
+    missing = set(data_case.get('missing_anatomy') or ()) | set(host.unknowns)
+    layers = host.metadata.get('anatomy_layers') or {}
+    if not host.metadata.get('is_synthetic') and (not lesions or any(
+            layers.get(row['name'], {}).get('review_status') != 'reviewed' for row in lesions)):
+        missing.add('independent lesion boundary review')
+    landmarks['lesionEvidence'] = {
+        'targetRasMm': landmarks['targetRasMm'],
+        'provenance': {key: provenance[key] for key in ('tumour_rim', 'tumour_core') if key in provenance},
+        'unknown': sorted(missing),
+    }
+    engine = SurgicalEngine(scene)
+    record = {'mapping': scene.regions, 'branches': {'main': engine.snapshot()}, 'branchId': 'main',
+              'position': 0, 'parents': {'main': None}, 'timeline': {'main': []}}
+    save_case(case, directory / 'host-rehearsal.ressectionlab', artifacts={'surgical_toolbox': record})
+    (directory / 'landmarks.json').write_text(json.dumps(landmarks, separators=(',', ':'), allow_nan=False) + '\n')
+
+
+def main():
+    from host_rehearsal_actions import KERF_COURSE_OUTSET_MM, OPENING_RULE_SCHEMA
+    from resectionlab.imaging import load_case
+    from resectionlab.surgical_host_rehearsal import host_roles
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('host', type=Path)
+    parser.add_argument('directory', type=Path)
+    parser.add_argument('--margin-mm', type=float, default=5.)
+    parser.add_argument('--radius-range', type=float, nargs=2, default=(18., 30.))
+    parser.add_argument('--separation-deg', type=float, default=0.)
+    parser.add_argument('--from', dest='first', type=Path, help='Landmarks of a first geometric candidate')
+    parser.add_argument('--tilts', type=float, nargs='*', default=(3., 6., 9.))
+    parser.add_argument('--bearings', type=int, default=8)
+    parser.add_argument('--radius-step', type=float, default=2.)
+    parser.add_argument('--corridors', type=int, default=1, help='Number of nominal cortical rays')
+    parser.add_argument('--budget-seconds', type=float, default=420., help='Stop between candidates at this wall time')
+    args = parser.parse_args()
+    low, high = args.radius_range
+    if (args.separation_deg > 0) != (args.first is not None) or not 0. <= args.separation_deg <= 180.:
+        parser.error('--separation-deg and --from go together')
+    if (not all(map(math.isfinite, [low, high, args.margin_mm, args.radius_step, args.budget_seconds, *args.tilts]))
+            or not 7. < low <= high or args.margin_mm < 0. or args.radius_step < 0.
+            or args.bearings < 1 or args.corridors < 1 or args.budget_seconds <= 0.
+            or not all(0. < t < 90. for t in args.tilts)):
+        parser.error('Invalid geometric search bounds')
+    if (args.directory / 'host-rehearsal.ressectionlab').exists():
+        parser.error(f'{args.directory} already holds a scene')
+    started = time.perf_counter()
+    host = load_case(args.host)
+    roles, _, provenance = host_roles(host, include_source_tracts=True)
+    first = None if args.first is None else unit(json.loads(args.first.read_text())['outwardRasUnit'])
+    axes = corridor_axes(host, roles, first, args.separation_deg)[:args.corridors]
+    cosine = math.cos(math.radians(args.separation_deg))
+    tried, chosen, built = [], None, None
+    args.directory.mkdir(parents=True, exist_ok=True)
+    record = {'schema': OPENING_RULE_SCHEMA, 'host': str(args.host), 'hostCaseHash': host.semantic_hash,
+              'rule': {'marginMm': args.margin_mm, 'radiusRangeMm': [low, high],
+                       'extentPercentile': EXTENT_PERCENTILE, 'normalFitRadiusMm': NORMAL_FIT_RADIUS_MM,
+                       'separationDeg': args.separation_deg, 'firstOutwardRasUnit': None if first is None else first.tolist(),
+                       'tiltsDeg': list(args.tilts), 'bearings': args.bearings, 'radiusStepMm': args.radius_step,
+                       'budgetSeconds': args.budget_seconds,
+                       'kerfOutsetMm': KERF_COURSE_OUTSET_MM, 'candidateSet': {'samples': SAMPLES, 'seed': SEED,
+                                                                           'minimumSuperior': MINIMUM_SUPERIOR}},
+              'tried': tried, 'chosen': None}
+    receipt = args.directory / 'opening-rule.json'
+    budget_spent = False
+    for rank, nominal in enumerate(axes):
+        normal = calvarial_normal(host, roles, nominal)
+        candidates = [(axis, tilt, bearing, projected_radius(host, roles, axis))
+                      for axis, tilt, bearing in nearby_axes(nominal, normal, args.tilts, args.bearings)
+                      if first is None or axis @ first <= cosine]
+        levels = max((len(radius_ladder(extent, args.margin_mm, low, high, args.radius_step))
+                      for _, _, _, extent in candidates), default=0)
+        for level in range(levels):
+            for axis, tilt, bearing, extent in candidates:
+                if time.perf_counter() - started >= args.budget_seconds:
+                    budget_spent = True
+                    break
+                radii = radius_ladder(extent, args.margin_mm, low, high, args.radius_step)
+                if level >= len(radii):
+                    continue
+                radius = radii[level]
+                for slope, thickness, pilot in pilot_bearings(host, roles, axis, radius):
+                    if time.perf_counter() - started >= args.budget_seconds:
+                        budget_spent = True
+                        break
+                    row = {'corridorRank': rank, 'tiltDeg': tilt, 'bearingDeg': bearing,
+                           'outwardRasUnit': axis.tolist(), 'localCalvarialNormalRasUnit': normal.tolist(),
+                           'projectedExtentMm': round(extent, 2), 'boneRadiusMm': radius,
+                           'exposureShortfallMm': round(max(0., extent + args.margin_mm - radius), 2),
+                           'pilotAzimuthDeg': pilot, 'pilotSourceThicknessMm': thickness,
+                           'pilotRimReliefMm': slope}
+                    try:
+                        built, count = evaluate(host, axis, radius, pilot)
+                        row.update(status='feasible', kerfPoints=count, workingGridShape=list(built[1].shape),
+                                   kerfCourseRadiusMm=built[2]['kerfCourseRadiusMm'])
+                    except ValueError as error:
+                        row.update(status='refused', reason=str(error))
+                    tried.append(row)
+                    print(json.dumps(row), flush=True)
+                    record['seconds'] = round(time.perf_counter() - started, 1)
+                    receipt.write_text(json.dumps(record, indent=1) + '\n')
+                    if built is not None:
+                        chosen = row
+                        break
+                if chosen or budget_spent:
+                    break
+            if chosen or budget_spent:
+                break
+        if chosen or budget_spent:
+            break
+    if chosen is not None:
+        write_opening(args.directory, built, host, provenance)
+    record.update(chosen=chosen, budgetSpent=budget_spent, seconds=round(time.perf_counter() - started, 1))
+    receipt.write_text(json.dumps(record, indent=1) + '\n')
+    print(json.dumps({'chosen': chosen, 'tried': len(tried), 'seconds': record['seconds']}))
+    if budget_spent:
+        raise SystemExit('OPENING_BY_RULE_BUDGET_SPENT: search stopped between candidates (see opening-rule.json)')
+    if chosen is None:
+        raise SystemExit('OPENING_BY_RULE_NO_FEASIBLE_KERF: every represented candidate is refused (see opening-rule.json)')
+
+
+if __name__ == '__main__':
+    main()

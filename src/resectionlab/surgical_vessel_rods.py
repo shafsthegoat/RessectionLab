@@ -555,13 +555,13 @@ def _springs(rods, bonds, support_diagonal):
 
 
 def _work_capsules(engine):
-    from .surgical_motion import envelopes
+    from . import surgical_cusa_flat_tip as flat_tip
 
     for hand, slot in engine.state['slots'].items():
         if not slot.get('inserted') or not allows_tip_contact(engine, hand, 'move'):
             continue
         params = engine.parameters(slot)
-        for a, b, radius, part in envelopes(engine.tools[slot['instrument']], params, slot['position'], slot['quaternion']):
+        for a, b, radius, part in flat_tip.contact_parts(engine, slot, params=params):
             if part != 'shaft':
                 yield hand, a, b, radius, params['forceN']
 

@@ -136,6 +136,11 @@ def validate_shift_control(engine, action):
 def acquisition_enabled(engine, slot):
     if slot['instrument'] != INSTRUMENT or not enabled(engine):
         return False
+    if 'tissueMechanicsV3' in engine.state:
+        from .surgical_frazier_contact import exact_tube
+        from .surgical_tissue_mechanics_v3 import cut_transport_enabled
+        if exact_tube(engine, slot) or cut_transport_enabled(engine):
+            return True
     return (engine.scene.properties[PROPERTY].get('acquisitionRevision') == ACQUISITION_REVISION
             or slot['parameters'].get(ACQUISITION_REVISION_PARAMETER) == ACQUISITION_REVISION)
 
@@ -243,14 +248,30 @@ def apply(engine, key, op, cells, p, q, dt):
         state['throughCottonoidSeconds'] += float(dt)
         events.append({'kind': 'suction_through_cottonoid', 'objectId': cover['id']})
     elif key not in engine.state['holds'] and level > 0:
-        if acquisition_enabled(engine, slot):
-            from .surgical_suction_acquisition import contacts as aperture_contacts
+        from . import surgical_tissue_mechanics_v4 as hex4
+        if hex4.fragments_enabled(engine):
+            # Fracture revision 2: free fragments and debris within reach go up the suction first.
+            events.extend(hex4.aspirate_fragments(engine, key, p, params['radiusMm']))
+        from .surgical_frazier_contact import exact_tube
 
-            contacts = aperture_contacts(engine, p, q)
+        footprint = None
+        explain = exact_tube(engine, slot)
+        blocked = state['regripBlocked'].get(key)
+        if explain:
+            from .surgical_suction_acquisition import purchase_with_reason
+
+            if blocked is not None and blocked != len(engine.actions):
+                del state['regripBlocked'][key]
+                blocked = None
+            contacts, footprint, reason_class, reason_code = purchase_with_reason(
+                engine, p, q, hand=key, regrip_blocked=blocked is not None)
+        elif acquisition_enabled(engine, slot):
+            from .surgical_suction_acquisition import purchase
+
+            contacts, footprint = purchase(engine, p, q, slot=slot)
         else:
             contacts = _soft_contacts(engine, p, params['radiusMm'])
-        blocked = state['regripBlocked'].get(key)
-        if blocked is not None and (not contacts or blocked != len(engine.actions)):
+        if not explain and blocked is not None and (not contacts or blocked != len(engine.actions)):
             # A torn-off patch is not re-gripped in the same action until the tip has lost contact.
             del state['regripBlocked'][key]
             blocked = None
@@ -268,7 +289,12 @@ def apply(engine, key, op, cells, p, q, dt):
                 force = hold_force_n(engine, level)
                 state['holds'][key] = {'cells': hold['cells'][:], 'holdForceN': force,
                                        'aspiration': level, 'peakLoadN': 0.}
+                if footprint is not None:
+                    state['holds'][key]['apertureSupportV1'] = footprint
                 events.append({'kind': 'suction_hold_created', 'cells': len(hold['cells']), 'holdForceN': force})
+        if explain and key not in engine.state['holds']:
+            events.append({'kind': 'suction_no_purchase', 'slot': key, 'reasonClass': reason_class or 'bore-blocked',
+                           'reasonCode': reason_code or 'HOLD_OUTSIDE_SUPPORTED_DOMAIN'})
     events.extend(apply_effect(engine, key, op, cells, p, q, dt))
     return events
 
@@ -277,6 +303,15 @@ def hold_load(engine, key):
     """Load (N, vector) of one coupled hold spring: stiffness x (asked - current displacement)."""
     from .surgical_deformation_v2 import _settings
     hold = engine.state['holds'][key]
+    if 'tissueMechanicsV3' in engine.state:
+        from .surgical_tissue_mechanics_v3 import hold_targets
+
+        stiffness, targets = hold_targets(engine, hold)
+        removed = set(engine.state['removed'])
+        deformation = engine.state['deformation']
+        return sum((spring * (target - deformation.get(str(c), [0., 0., 0.]))
+                    for c, spring, target in zip(hold['cells'], stiffness, targets, strict=True) if c not in removed),
+                   start=np.zeros(3))
     settings = _settings(engine)
     delta = np.subtract(hold.get('target', hold['origin']), hold['origin'])
     total = np.zeros(3)
@@ -337,12 +372,37 @@ def _release(engine, hand, reason, load):
         if injury.converting(engine):
             injury.tear(engine, 'SUCTION_HOLD_EXCEEDED: traction tore the suction patch free', hand,
                         cells, 'suction-patch:' + hand)
+            from . import surgical_tissue_mechanics_v4 as hex4
+            hex4.tear_boundary(engine, hand, cells, 'suction-over-force', load)   # fracture revision 2 only
     return {'kind': 'suction_hold_released', **event}
 
 
 def _sync_support(engine, hand, row, hold):
     """Keep both revised hold records tied to their retained source owners."""
     cells = hold['cells']
+    footprint = row.get('apertureSupportV1')
+    if footprint is not None:
+        from .surgical_frazier_contact import exact_tube
+        from .surgical_removal_field import state as removal_state
+
+        field = removal_state(engine)
+        partial = {} if field is None and exact_tube(engine, engine.state['slots'][hand]) else field['cells']
+        removed = set(engine.state['removed'])
+
+        def survives(owner, bits):
+            if int(owner) in removed:
+                return False
+            mask = partial.get(owner)
+            if mask is None:
+                return True
+            # Outside the supported Hex8 domain only a whole-cell footprint
+            # was known at acquisition. A partial cut invalidates that proof.
+            return bits is not None and any(mask[bit // 32] & (1 << (bit % 32)) for bit in bits)
+
+        cells = ([cell for cell in cells if survives(str(cell), footprint['bore'][str(cell)])]
+                 if any(survives(owner, bits) for owner, bits in footprint['rim'].items()) else [])
+        if cells != hold['cells']:
+            hold['cells'] = cells
     if not cells:
         return _release(engine, hand, SUPPORT_REMOVED, 0.)
     if cells != row['cells']:
@@ -360,7 +420,7 @@ def reconcile_late_removal(engine):
     state = engine.state.get(PROPERTY, {})
     removed = None
     for hand, row in sorted(state.get('holds', {}).items()):
-        if not acquisition_enabled(engine, engine.state['slots'][hand]):
+        if 'tissueMechanicsV3' not in engine.state and not acquisition_enabled(engine, engine.state['slots'][hand]):
             continue
         hold = engine.state['holds'][hand]
         if removed is None:
@@ -374,10 +434,10 @@ def reconcile_late_removal(engine):
 
 def after_tick(engine, key):
     """Check support, vacuum and load after the tissue solver updates ownership."""
+    events = engine.__dict__.pop('_frazier_tensile_releases', [])
     state = engine.state.get(PROPERTY)
     if not state or not state['holds']:
-        return []
-    events = []
+        return events
     for hand in sorted(state['holds']):
         row = state['holds'][hand]
         hold = engine.state['holds'].get(hand)
@@ -385,7 +445,7 @@ def after_tick(engine, key):
         if hold is None or 'target' not in hold or slot['instrument'] != INSTRUMENT:
             del state['holds'][hand]
             continue
-        if acquisition_enabled(engine, slot):
+        if 'tissueMechanicsV3' in engine.state or acquisition_enabled(engine, slot):
             release = _sync_support(engine, hand, row, hold)
             if release is not None:
                 events.append(release)
@@ -409,7 +469,8 @@ def reaction_estimates(engine):
             continue
         load = hold_load(engine, hand)
         slot = engine.state['slots'][hand]
-        continuum = 'scenarioShiftAtGripMm' in hold and 'brainContinuumV1' in engine.scene.properties
+        continuum = ('tissueMechanicsV3' in engine.state
+                     or 'scenarioShiftAtGripMm' in hold and 'brainContinuumV1' in engine.scene.properties)
         rows.append({'kind': 'tissue_reaction_estimate', 'slot': hand, 'instrument': slot['instrument'],
                      'reactionN': [float(v) for v in -load], 'magnitudeN': float(np.linalg.norm(load)),
                      **({'inputForceN': float(engine.parameters(slot)['forceN'])}

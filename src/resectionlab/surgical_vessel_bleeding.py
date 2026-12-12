@@ -48,9 +48,13 @@ from collections import OrderedDict
 import numpy as np
 from scipy import ndimage
 from . import surgical_field_composition as fluid_source
+from . import surgical_fluid_hydrostatic as hydrostatic
 
 PROPERTY = 'vesselBleedingV1'
 SCHEMA = 'resectionlab.vessel-bleeding.v1'
+# Under fluid law revision 4 this module notes tumour ooze as ``ooze`` and cut-vessel wounds as ``blood`` itself
+# (surgical_effects.tick_fields then books them as oozeQ and woundQ without swapping kinds).
+NOTES_OOZE_KIND = True
 KINDS = ('artery', 'vein', 'sinus', 'uncertain')
 # An unknown kind emits at the arterial law; its venous-law value is the lower bound.
 ARTERIAL_LAW_KINDS = ('artery', 'uncertain')
@@ -528,9 +532,22 @@ def _scan_vessel_injury(engine, s):
         cells = np.asarray(removed, np.int64)
         owners = segment_of(engine.scene, cells) if len(cells) else np.zeros(0, np.int64)
         area = min(_axis_areas(engine))
-        for cell in cells[owners >= 0].tolist():
-            if cell not in known_cells and cell not in modeled_wall:
-                sites.append(([int(cell)], [], 'removal', area))
+        from .surgical_vessel_lumen import wall_loss_revision_2
+        lumen_law = _lumen_law_segments(engine) if wall_loss_revision_2(engine) else {}
+        noted = {n['cell'] for n in s.get('lumenLawNotes', ())}
+        for cell, segment in zip(cells[owners >= 0].tolist(), owners[owners >= 0].tolist()):
+            if cell in known_cells or cell in modeled_wall or cell in noted:
+                continue
+            if segment in lumen_law:
+                # Revision 2: this angiography segment shares cells with a modeled lumen, so the lumen
+                # law owns its bleeding (wall loss of owned cells); a removed non-owner cell opens no second wound.
+                s.setdefault('lumenLawNotes', []).append(
+                    {'cell': int(cell), 'segmentIndex': int(segment), 'lumenSegments': list(lumen_law[segment]),
+                     'flowStatus': 'UNKNOWN',
+                     'reason': 'segment shares cells with a modeled lumen; the removed cell is not an owned wall '
+                               'cell, so no wall-loss breach and no free-bleed wound'})
+                continue
+            sites.append(([int(cell)], [], 'removal', area))
     torn = []
     vessels = engine.state.get('vesselsV2')
     if superseded(engine) and vessels:
@@ -557,6 +574,39 @@ def _scan_vessel_injury(engine, s):
             sites.append(([face[0], face[1]], [list(face)], mechanism, _face_area(engine, a, b)))
     if sites:
         _open_sites(engine, s, sites)
+
+
+def _lumen_law_segments(engine):
+    """Angiography segment ordinals mapped to the modeled lumens with shared wall cells."""
+    if PROPERTY not in engine.scene.properties:
+        return {}
+    scene = engine.scene
+    sections = getattr(scene, '_vessel_lumen_sections', ())
+    cached = scene.__dict__.get('_vessel_bleeding_lumen_segments')
+    if cached is not None and cached[0] is sections:
+        return cached[1]
+    # A function of the scene's lumen sections only (never of history): keyed to that tuple.
+    found = {}
+    for section in sections:
+        owners = np.asarray(sorted(section.owners), np.int64)
+        for segment in sorted(set(segment_of(scene, owners).tolist()) - {-1}):
+            found.setdefault(int(segment), []).append(section.row['id'])
+    scene.__dict__['_vessel_bleeding_lumen_segments'] = (sections, found)
+    return found
+
+
+def wall_loss_upgrade_blocker(engine):
+    """Current free-bleed evidence incompatible with an in-place wall-loss upgrade, if any."""
+    lumen_law = _lumen_law_segments(engine)
+    owners = getattr(engine.scene, '_vessel_lumen_owners', {})
+    if lumen_law:
+        removed = [cell for cell in engine.state['removed'] if cell not in owners]
+        if any(segment in lumen_law for segment in segment_of(engine.scene, removed)):
+            return 'a shared angiography segment has a removed non-owner'
+    wounds = engine.state.get(PROPERTY, {}).get('wounds', {})
+    if any(w['sealFraction'] < 1. and _incompatible_rim(engine, w, owners) for w in wounds.values()):
+        return 'an open free-bleed wound lacks a compatible rim'
+    return None
 
 
 def _scan_ooze(engine, s):
@@ -608,13 +658,18 @@ def _outlet(engine, occupancy, cells):
     from .surgical_brain_shift import current_cells
     from .surgical_effects import _free_outlet
     cells = sorted(set(current_cells(engine, cells).tolist()))
-    for cell in sorted(cells):
-        if not occupancy[cell]:
-            return cell
-    for cell in sorted(cells):
+    if not hydrostatic.finite_boundary(engine.state):
+        for cell in cells:
+            if not occupancy[cell]:
+                return cell
+    for cell in cells:
         found = _free_outlet(engine, cell)
         if found is not None:
             return found
+    if hydrostatic.FIELD in engine.state and hydrostatic.bounded_law(engine.state):
+        # Fluid law revision 5: blood enters only the open space that touches the wound (its own cells and
+        # their face neighbours); with none it stays at the wound (``_deposit``), never in a remote cell.
+        return None
     reach = int(_parameters(engine)['outletSearchVoxels']); shape = np.array(engine.scene.shape)
     best = None
     for ijk in _ijk(engine, sorted(cells)):
@@ -622,6 +677,10 @@ def _outlet(engine, occupancy, cells):
         grid = np.indices(hi - lo).reshape(3, -1).T + lo
         ids = np.ravel_multi_index(grid.T, engine.scene.shape)
         free = occupancy[ids] == 0
+        if hydrostatic.FIELD in engine.state and hydrostatic.container_law(engine.state):
+            # Fluid law revision 4: the open space of a partly carved cell is an outlet too.
+            from .surgical_fluid_container import container_lookup
+            free |= container_lookup(engine).capacities(ids) > 0
         if not free.any():
             continue
         distance = np.linalg.norm((grid[free] - ijk) @ engine.scene.affine[:3, :3].T, axis=1)
@@ -640,6 +699,10 @@ def _deposit(engine, s, key, cells, amount, occupancy, flow):
     destination = _outlet(engine, occupancy, cells)
     if destination is None:
         s['reservoirMm3'][key] = total
+        if hydrostatic.FIELD in engine.state and hydrostatic.bounded_law(engine.state):
+            # No open space touches the wound: held there. Tissue tamponade, dissection and its pressure
+            # response are not modelled, so the free-bleed emission is an upper bound of UNKNOWN fate.
+            s['containedStatus'] = 'UNKNOWN: no open space at the wound; held at the wound (upper bound)'
         return
     k = str(destination)
     if fluid_source.PROPERTY in engine.state:
@@ -647,8 +710,16 @@ def _deposit(engine, s, key, cells, amount, occupancy, flow):
     engine.state['fluid'][k] = engine.state['fluid'].get(k, 0.) + total
     engine.state['fluidAddedMm3'] += total
     s['depositedMm3'] += total
+    if hydrostatic.FIELD in engine.state:
+        hydrostatic.note_inflow(engine.state, destination, total, _kind(engine, key))
     if flow is not None:
         flow.record('deposit', 'fluid', 'wound', None, destination, total)
+
+
+def _kind(engine, key):
+    """The inflow kind noted for a deposit: ooze apart from wounds under fluid law revision 4."""
+    ooze = str(key).startswith('ooze:') and hydrostatic.container_law(engine.state)
+    return 'ooze' if ooze else 'blood'
 
 
 def _dressing_cover(engine):
@@ -705,7 +776,26 @@ def view(engine):
     state = copy.deepcopy(engine.state[PROPERTY])
     active = [int(c) for c, entry in state['oozeCells'].items() if entry[1] > 0 and not entry[3]]
     state['oozeSourceRasMm'] = {str(c): point.tolist() for c, point in retained_points(engine, active).items()}
+    state.update(rate_split(state, bool(active)))
     return state
+
+
+def rate_split(state, ooze_active):
+    """The last tick's field rate split into vessel-wound and bed-ooze parts (view only, not state).
+
+    ``rateMm3PerSecond`` sums every wound's rate and then the ooze sites'
+    amounts, in that order (``tick``). The wound part is re-summed in the same
+    order, so the ooze part is the remainder; it is zero when no ooze site is
+    active. A renderer that shares a rate among ooze sites by open area must
+    use ``oozeRateMm3PerSecond``: the total holds arterial and venous flow the
+    engine recorded at wound sites, not at the bed.
+    """
+    wounds = state.get('wounds', {})
+    wound_rate = 0.
+    for identifier in sorted(wounds, key=lambda k: int(k.split(':')[1])):
+        wound_rate += wounds[identifier].get('rateMm3PerSecond', 0.)
+    ooze_rate = max(0., state.get('rateMm3PerSecond', 0.) - wound_rate) if ooze_active else 0.
+    return {'woundRateMm3PerSecond': wound_rate, 'oozeRateMm3PerSecond': ooze_rate}
 
 
 def _flow_caps(q, s, order, means):
@@ -840,6 +930,7 @@ def tick(engine, dt):
         # the per-outlet form; neither changes while blood is deposited.
         outlets = current_cells(engine, [source_outlet for (source_outlet, _), _ in ordered]).tolist() if ordered else []
         filled = (np.asarray(occupancy[np.asarray(outlets, dtype=np.int64)]) != 0).tolist() if outlets else []
+        noted = [] if hydrostatic.FIELD in engine.state else None
         for ((source_outlet, cell), amount), outlet, blocked in zip(ordered, outlets, filled):
             # The recorded outlet is the removed source cell; blood appears where it lies now.
             outlet = int(outlet)
@@ -849,10 +940,14 @@ def tick(engine, dt):
                     fluid_source.deposit_blood(engine.state)
                 engine.state['fluid'][k] = engine.state['fluid'].get(k, 0.) + amount
                 engine.state['fluidAddedMm3'] += amount; s['depositedMm3'] += amount
+                if noted is not None and amount > 0.:
+                    noted.append((k, amount))
                 if flow is not None:
                     flow.record('deposit', 'fluid', 'wound', None, outlet, amount)
             else:
                 _deposit(engine, s, 'ooze:' + str(cell), [cell], amount, occupancy, flow)
+        if noted:
+            hydrostatic.note_inflow_many(engine.state, noted, 'ooze' if hydrostatic.container_law(engine.state) else 'blood')
     s['rateMm3PerSecond'] = rate
     s['elapsedSeconds'] = t1
 
@@ -923,6 +1018,41 @@ def coagulate(engine, key, cells, position, power, dt):
         row['stuckWounds'] = sorted(set(row['stuckWounds']) | set(sealing))
     events.append({'kind': 'bipolar_field', 'wet': wet, 'charSticking': row['charSticking'], 'stuck': row['stuck'],
                    'oozeCellsStopped': stopped})
+    return events + unsealable_wounds(engine, position, exclude=sealing)
+
+
+def _incompatible_rim(engine, wound, owners):
+    rim = _wound_contact_cells(engine, wound)
+    if not rim:
+        return 'the wound has no retained rim cell'
+    if rim.issubset(owners):
+        return 'the wound rim is only modeled lumen wall cells (the lumen law owns them)'
+    return None
+
+
+def unsealable_wounds(engine, position, exclude=()):
+    """Under ``vesselWallLossRevision: 2``: an UNKNOWN haemostasis event for each open wound within
+    ``SEAL_ATTEMPT_MM`` of the electrode whose rim offers no cell the jaws can hold (no retained rim cell, or only
+    modeled lumen wall cells, which the lumen law owns)."""
+    from .surgical_vessel_lumen import SEAL_ATTEMPT_MM, wall_loss_revision_2
+    s = engine.state.get(PROPERTY)
+    if s is None or not wall_loss_revision_2(engine):
+        return []
+    from .surgical_effects import _current_points
+    owners = getattr(engine.scene, '_vessel_lumen_owners', {})
+    events = []
+    for identifier in sorted(s['wounds'], key=lambda k: int(k.split(':')[1])):
+        wound = s['wounds'][identifier]
+        if identifier in exclude or wound['sealFraction'] >= 1.:
+            continue
+        gap = float(np.min(np.linalg.norm(_current_points(engine, wound['cells']) - np.asarray(position, float), axis=1)))
+        if gap > SEAL_ATTEMPT_MM:
+            continue
+        reason = _incompatible_rim(engine, wound, owners)
+        if reason is None:
+            continue
+        events.append({'kind': 'haemostasis_unknown', 'status': 'UNKNOWN', 'woundId': identifier, 'gapMm': gap,
+                       'reason': reason + ': no cell the jaws can hold'})
     return events
 
 

@@ -1,0 +1,493 @@
+"""The persistent episode loop of stepping revision 3 (``resectionlab.episode-loop.v1``).
+
+One writer per practice episode advances the world one world tick at a time for as long as the episode is open, with
+or without input. Input is a goal per slot, set or cancelled at any time:
+
+* ``place`` (pose), ``hold``, ``release``, ``activate`` and ``deactivate`` (parameters) take one tick;
+* ``move`` to a pose (optionally ``apply`` while moving, a ``pivot``) moves at most ``speedMmPerSecond`` and
+  ``angularDegPerSecond`` per second, the live loop's declared steering caps (``surgical_live_loop.steer_pose``), and
+  ends when the pose is reached;
+* ``steer`` is a velocity goal (``velocityMmPerSecond``, optionally ``apply``): the existing keys drive the tool
+  through the same path; it lasts until cancelled or replaced;
+* ``apply`` acts in place for ``seconds`` (or until cancelled);
+* ``withdraw`` retracts along the shaft by ``distanceMm`` (50 mm, as the engine's withdraw) at the steering speed cap,
+  then withdraws in place;
+* ``exchange`` (instrument) is an ordinary action, recorded between runs.
+
+Each tick the goals give at most one control per slot. With a control the tick is one ``quantum`` (both hands may move
+in the same tick, left then right); without one it is a one-tick ``advance`` of the world, O(1) at rest. An open bleed
+keeps the world ticking with nothing held. A control that stops at contact ends its goal as partial with the engine's
+reason; a refused control ends its goal and the tick runs without it. What ran is what is recorded.
+
+**Recording.** Ticks run on the engine without a state id (``SurgicalEngine.tick_uncommitted``). At a commit boundary
+the ticks since the last one are recorded as ONE action whose execution equals them (``commit_ticks``): a run of
+quanta (``operation: 'quanta'``, one control list per tick) or a coalesced ``advance``. The canonical state id is
+computed only there. A goal set, replaced, ended or cancelled is NOT a boundary: the newest goal per hand is read at
+the start of each tick, and a pointer drag that re-targets a goal every tick records one action per checkpoint, not
+one per tick. Checkpoints (the only boundaries): the tick of an ``activate``, ``deactivate``, ``hold`` or ``release``
+control (an action of its own: committed before and after it), an exchange (its own action), a change between quanta
+and idle (the ``quanta`` action cannot hold an idle tick), every ``CHECKPOINT_PERIOD_S`` of simulated time (and at
+the latest ``ADVANCE_MAX_SECONDS``), a save, the end of the episode. Replay needs no goal logic: the ``quanta`` action
+carries the controls of every tick that ran, so a cold replay reproduces every checkpoint id. The goals themselves are
+provenance: ``goalRows`` on the history entry of the commit that holds the tick (never in the action, whose canonical
+form enters the next state id): one row ``[tickIndexInRun, slot, kind, inputSeq, targets]`` per hand and tick in which
+the hand's goal changed (at most one per tick, so at most the tick rate per second), ``targets`` holding only the
+keys of ``pose``, ``velocityMmPerSecond`` and ``parameters`` that differ from the last row of that hand (an ended goal:
+kind ``end`` and ``{status}``). Every tick carries a revision integer for publication (POSE frames); the publisher
+never makes the simulation wait.
+
+**Pacing.** With ``real_time`` the loop starts each tick no earlier than its simulated time on the wall clock; a tick
+that overruns its budget is never shortened or dropped: the loop reports how many ticks it is behind and the ratio
+of simulated to wall time. A cancel and a hard wall-clock watchdog end the loop; there is no simulated-time cap and
+no idle exit.
+"""
+from __future__ import annotations
+
+import copy
+import math
+import time
+
+import numpy as np
+
+from . import surgical_world_clock as world_clock
+
+SCHEMA = 'resectionlab.episode-loop.v1'
+# The declared catch-up policy of a real-time episode: a tick that overruns is never shortened, skipped or rescaled;
+# the owed ticks run back to back without sleeping until the loop is on time again. A deliberate pause (a save)
+# re-anchors the pacing instead of being owed (``EpisodeLoop.rebase``), and is reported as paused wall time.
+CATCH_UP_POLICY = {'schema': 'resectionlab.episode-catch-up.v1', 'name': 'run-owed-ticks', 'sleepWhileBehind': False,
+                   'skipPhysics': False, 'rescaleDt': False, 'rebasedPauses': ['save']}
+GOAL_KINDS = ('place', 'move', 'steer', 'apply', 'hold', 'release', 'withdraw', 'activate', 'deactivate', 'exchange')
+ONE_TICK = ('place', 'hold', 'release', 'activate', 'deactivate')
+WITHDRAW_DISTANCE_MM = 50.
+TICK_BUDGET_S = 0.025
+# A commit costs a canonical state id (2.9 ms on the late CTRL_1277 state) and, in the packaged sidecar, a verified-cache
+# capture (up to 80 ms at p95): ticks are committed at checkpoints, at the latest every this much simulated time.
+# The uncommitted ticks a failure would lose are bounded by it. 2 s until the capture is incremental, then 1 s.
+CHECKPOINT_PERIOD_S = 2.0
+# Controls whose tick is a checkpoint of its own: a discrete change of what the instrument does.
+CHECKPOINT_OPERATIONS = ('activate', 'deactivate', 'hold', 'release')
+_TARGET_KEYS = ('pose', 'velocityMmPerSecond', 'parameters')
+_GOAL_FIELDS = {'kind', 'slot', 'pose', 'parameters', 'apply', 'speedMmPerSecond', 'angularDegPerSecond', 'pivot',
+                'velocityMmPerSecond', 'seconds', 'distanceMm', 'instrument'}
+
+
+def _number(value, label, low=-math.inf, high=math.inf):
+    if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
+        raise ValueError(f'EPISODE_GOAL_INVALID: {label}')
+    return float(value)
+
+
+def validate_goal(goal):
+    """A checked copy of a goal (``setGoal``'s payload)."""
+    from .surgical_live_loop import STEER_MAX_ANGULAR_DEG_PER_S, STEER_MAX_SPEED_MM_PER_S, _pose
+    if not isinstance(goal, dict) or set(goal) - _GOAL_FIELDS or goal.get('kind') not in GOAL_KINDS:
+        raise ValueError('EPISODE_GOAL_INVALID: fields or kind')
+    if goal.get('slot') not in ('left', 'right'):
+        raise ValueError('EPISODE_GOAL_INVALID: slot')
+    kind = goal['kind']
+    checked = {'kind': kind, 'slot': goal['slot']}
+    parameters = goal.get('parameters', {})
+    if not isinstance(parameters, dict) or len(parameters) > 32:
+        raise ValueError('EPISODE_GOAL_INVALID: parameters')
+    checked['parameters'] = {str(k): _number(v, 'parameter ' + str(k)) for k, v in parameters.items()}
+    if kind in ('place', 'move'):
+        try:
+            checked['pose'] = _pose(goal.get('pose'), 'pose')
+        except ValueError:
+            raise ValueError('EPISODE_GOAL_INVALID: pose') from None
+    elif 'pose' in goal:
+        raise ValueError('EPISODE_GOAL_INVALID: only place and move take a pose')
+    if kind in ('move', 'steer', 'withdraw'):
+        checked['speedMmPerSecond'] = _number(goal.get('speedMmPerSecond', STEER_MAX_SPEED_MM_PER_S), 'speed', 0.,
+                                              STEER_MAX_SPEED_MM_PER_S)
+        checked['angularDegPerSecond'] = _number(goal.get('angularDegPerSecond', 30.), 'angular speed', 0.,
+                                                 STEER_MAX_ANGULAR_DEG_PER_S)
+    if kind in ('move', 'steer'):
+        if type(goal.get('apply', False)) is not bool:
+            raise ValueError('EPISODE_GOAL_INVALID: apply')
+        checked['apply'] = goal.get('apply', False)
+    if kind == 'move':
+        pivot = goal.get('pivot')
+        if pivot is not None and (not isinstance(pivot, list) or len(pivot) != 3):
+            raise ValueError('EPISODE_GOAL_INVALID: pivot')
+        checked['pivot'] = None if pivot is None else [_number(v, 'pivot') for v in pivot]
+    if kind == 'steer':
+        velocity = goal.get('velocityMmPerSecond')
+        if not isinstance(velocity, list) or len(velocity) != 3:
+            raise ValueError('EPISODE_GOAL_INVALID: velocity')
+        checked['velocityMmPerSecond'] = [_number(v, 'velocity') for v in velocity]
+        if float(np.linalg.norm(checked['velocityMmPerSecond'])) > checked['speedMmPerSecond'] + 1e-9:
+            raise ValueError('EPISODE_GOAL_INVALID: velocity above the speed cap')
+    if kind == 'apply' and 'seconds' in goal:
+        checked['seconds'] = _number(goal['seconds'], 'seconds', 0., 3600.)
+    if kind == 'withdraw':
+        checked['distanceMm'] = _number(goal.get('distanceMm', WITHDRAW_DISTANCE_MM), 'distance', 0., 250.)
+    if kind == 'exchange':
+        if not isinstance(goal.get('instrument'), str):
+            raise ValueError('EPISODE_GOAL_INVALID: instrument')
+        checked['instrument'] = goal['instrument']
+    return checked
+
+
+def _axis(quaternion):
+    from .surgical_live_loop import _rotate, _unit
+    return _rotate(_unit(quaternion), [0., 0., 1.])
+
+
+class Goal:
+    """One slot's goal compiled into one control per tick."""
+
+    def __init__(self, goal, rate, input_seq=None):
+        self.goal = goal
+        self.rate = rate
+        # The mailbox sequence of the ``setGoal`` that created this goal, and of the ``cancelGoal`` that ended it (the
+        # stream's goal events carry both so a renderer can match a reply's ``inputSeq`` to the goal it concerns).
+        self.input_seq = input_seq
+        self.end_seq = None
+        self.ticks = 0
+        self.status = 'active'
+        self.reason = None
+        self.retracted = 0.
+        self.limit = None if 'seconds' not in goal else max(1, round(goal['seconds'] * rate))
+
+    def finish(self, status, reason=None):
+        self.status, self.reason = status, reason
+
+    def control(self, engine):
+        """This tick's control, or None (the goal has nothing to do this tick; a finished goal is then removed)."""
+        from .surgical_live_loop import steer_pose
+        goal, tick = self.goal, 1. / self.rate
+        kind, slot = goal['kind'], goal['slot']
+        state = engine.state['slots'][slot]
+        if kind in ONE_TICK:
+            if self.ticks:
+                self.finish('done')
+                return None
+            control = {'slot': slot, 'operation': kind}
+            if kind == 'place':
+                control['path'] = [copy.deepcopy(goal['pose'])]
+            if goal['parameters']:
+                control['parameters'] = dict(goal['parameters'])
+            return control
+        if kind == 'apply':
+            if self.limit is not None and self.ticks >= self.limit:
+                self.finish('done')
+                return None
+            return {'slot': slot, 'operation': 'apply', **({'parameters': dict(goal['parameters'])} if goal['parameters'] else {})}
+        if kind == 'withdraw':
+            if self.retracted >= goal['distanceMm'] - 1e-9:
+                if self.ticks and self.status == 'withdrawn':
+                    self.finish('done')
+                    return None
+                self.status = 'withdrawn'
+                return {'slot': slot, 'operation': 'withdraw',
+                        'pose': {'position': list(state['position']), 'quaternion': list(state['quaternion'])}}
+            step = min(goal['speedMmPerSecond'] * tick, goal['distanceMm'] - self.retracted)
+            self.retracted += step
+            end = (np.asarray(state['position'], float) - _axis(state['quaternion']) * step).tolist()
+            return {'slot': slot, 'operation': 'move', 'path': [{'position': end, 'quaternion': list(state['quaternion'])}]}
+        if kind == 'steer':
+            velocity = np.asarray(goal['velocityMmPerSecond'])
+            if not velocity.any() and not goal['apply']:
+                return None
+            end = (np.asarray(state['position'], float) + velocity * tick).tolist()
+            return {'slot': slot, 'operation': 'apply' if goal['apply'] else 'move',
+                    'path': [{'position': end, 'quaternion': list(state['quaternion'])}],
+                    **({'parameters': dict(goal['parameters'])} if goal['parameters'] else {})}
+        # move
+        intent = {'target': goal['pose'], 'speedMmPerSecond': goal['speedMmPerSecond'],
+                  'angularDegPerSecond': goal['angularDegPerSecond'], 'pivot': goal['pivot']}
+        pose, moved, blocked = steer_pose(state, intent, tick)
+        if blocked is not None:
+            self.finish('refused', blocked)
+            return None
+        if not moved:
+            self.finish('done')
+            return None
+        return {'slot': slot, 'operation': 'apply' if goal['apply'] else 'move', 'path': [pose],
+                **({'parameters': dict(goal['parameters'])} if goal['parameters'] else {})}
+
+
+class EpisodeLoop:
+    """The single writer of one revision-3 practice episode (see the module docstring)."""
+
+    def __init__(self, engine, *, real_time=False, watchdog_s=math.inf, publish=None, clock=time.perf_counter,
+                 tick_budget_s=TICK_BUDGET_S, on_commit=None):
+        if not world_clock.revision_3(engine):
+            raise ValueError('EPISODE_LOOP_REQUIRES_STEPPING_REVISION_3')
+        refusal = engine.uncommitted_ticks_refusal()
+        if refusal is not None:
+            raise ValueError(refusal)
+        self.engine = engine
+        self.rate = engine.state[world_clock.FIELD]['rateHz']
+        self.tick = 1. / self.rate
+        self.real_time, self.watchdog_s, self.publish, self.clock = real_time, watchdog_s, publish, clock
+        self.tick_budget_s = tick_budget_s
+        # ``on_commit(result, action)`` after each recorded action (the bridge installs the committed state).
+        self.on_commit = on_commit
+        self.goals = {}
+        self.ended = []
+        self.revision = 0
+        self.cancelled = None
+        self.state_id = engine.state_id
+        self.rows = []
+        self.commits = []
+        self._run = []
+        self._run_kind = None
+        self.checkpoint_ticks = max(1, round(min(CHECKPOINT_PERIOD_S, world_clock.ADVANCE_MAX_SECONDS) * self.rate))
+        self._noted = {}          # slot -> the goal whose row was last written
+        self._targets = {}        # slot -> the targets of that row (rows carry only what changed)
+        self._goal_rows = {}      # (tick revision, slot) -> row not yet attached to a commit
+        self._open_run()
+        self._started = None
+        self._sim0 = engine.state['elapsedSeconds']
+
+    # --- commands (the bridge's setGoal / cancelGoal) -------------------------------------------------------------
+    def set_goal(self, goal, input_seq=None):
+        goal = validate_goal(goal)
+        pending = self.goals.get(goal['slot'])
+        if pending is not None and pending.goal['kind'] in ('deactivate', 'release'):
+            raise ValueError('EPISODE_TRANSITION_PENDING: wait for the hand transition to finish')
+        previous = self.goals.pop(goal['slot'], None)
+        if previous is not None:
+            previous.finish('replaced')
+            self.ended.append(previous)
+            self._note_end(goal['slot'], previous)
+        if goal['kind'] == 'exchange':
+            self.commit()
+            outcome = self.engine.step({'slot': goal['slot'], 'operation': 'exchange', 'instrument': goal['instrument'],
+                                        'duration': self.tick})
+            self.state_id = outcome['stateId'] if outcome['status'] != 'rejected' else self.state_id
+            self._open_run()
+            self.commits.append({'action': 'exchange', 'status': outcome['status'], 'stateId': self.state_id})
+            if outcome['status'] != 'rejected':
+                self.engine.history[-1]['goalRows'] = [[0, goal['slot'], 'exchange', input_seq,
+                                                        {'instrument': goal['instrument']}]]
+                if self.on_commit is not None:
+                    self.on_commit(outcome, self.engine.actions[-1])
+            return outcome
+        # Not a commit boundary: the next tick takes the newest goal of each hand (``step``).
+        self.goals[goal['slot']] = Goal(goal, self.rate, input_seq)
+        return None
+
+    def cancel_goal(self, slot, input_seq=None):
+        goal = self.goals.pop(slot, None)
+        if goal is not None:
+            goal.finish('cancelled')
+            goal.end_seq = input_seq
+            self.ended.append(goal)
+            self._note_end(slot, goal)
+
+    def cancel(self, reason='Cancelled.'):
+        self.cancelled = reason
+
+    # --- recording ---------------------------------------------------------------------------------------------------
+    def _open_run(self):
+        self._run, self._run_kind = [], None
+        self._before = (self.state_id, self.engine.state['elapsedSeconds'], set(self.engine.state['removed']))
+
+    # --- goal provenance ---------------------------------------------------------------------------------------------
+    def _note_goal(self, slot, goal):
+        """The goal ``slot`` runs this tick, when it is not the one the last row wrote: its row, with only the targets
+        that changed since the hand's previous row."""
+        if self._noted.get(slot) is goal:
+            return
+        self._noted[slot] = goal
+        held = self._targets.setdefault(slot, {})
+        changed = {key: copy.deepcopy(goal.goal[key]) for key in _TARGET_KEYS
+                   if key in goal.goal and goal.goal[key] != held.get(key)}
+        held.update(changed)
+        self._goal_rows[self.revision + 1, slot] = [slot, goal.goal['kind'], goal.input_seq, changed]
+
+    def _note_end(self, slot, goal):
+        """A goal that ended (done, partial, refused or cancelled) ends the hand's row sequence."""
+        if self._noted.get(slot) is not goal:
+            return  # This goal was replaced or cancelled before any tick sampled it.
+        del self._noted[slot]
+        ended_by = goal.end_seq if goal.status == 'cancelled' and goal.end_seq is not None else goal.input_seq
+        at = self.revision + 1
+        if (at, slot) in self._goal_rows:
+            at += 1  # Preserve the start of a goal that ended on its first tick.
+        self._goal_rows[at, slot] = [slot, 'end', ended_by, {'status': goal.status}]
+
+    def _attach_goal_rows(self):
+        """The rows of the completed ticks, with indices within the recorded run."""
+        first = self.revision - len(self._run) + 1
+        return [[key[0] - first, *self._goal_rows.pop(key)] for key in sorted(self._goal_rows)
+                if key[0] <= self.revision]
+
+    def commit(self):
+        """Record the completed ticks since the last commit as one action."""
+        if not self._run:
+            return None
+        if self._run_kind == 'advance':
+            action = {'slot': 'left', 'operation': 'advance', 'duration': len(self._run) / self.rate}
+        else:
+            action = {'slot': self._run[0][0][0]['slot'], 'operation': 'quanta',
+                      'controls': [controls for controls, _ in self._run]}
+        before_id, before_time, before_removed = self._before
+        started = self.clock()
+        result = self.engine.commit_ticks(action, [outcome for _, outcome in self._run], before_id=before_id,
+                                          before_time=before_time, before_removed=before_removed)
+        self.state_id = result['stateId']
+        rows = self._attach_goal_rows()
+        if rows:
+            self.engine.history[-1]['goalRows'] = rows
+        self.commits.append({'action': action['operation'], 'ticks': len(self._run), 'status': result['status'],
+                             'stateId': self.state_id, 'ms': (self.clock() - started) * 1e3, 'revision': self.revision})
+        self._open_run()
+        if self.on_commit is not None:
+            self.on_commit(result, self.engine.actions[-1])
+        return result
+
+    # --- pacing (CATCH_UP_POLICY) ------------------------------------------------------------------------------------
+    def due(self):
+        """The wall-clock time (``clock``) at which the next tick is due, or None before the first tick."""
+        if self._started is None:
+            return None
+        return self._started + (self.engine.state['elapsedSeconds'] - self._sim0)
+
+    def rebase(self, now=None):
+        """Re-anchor real-time pacing so the next tick is due ``now``: a deliberate pause is not owed."""
+        now = self.clock() if now is None else now
+        if self._started is not None:
+            self._started = now - (self.engine.state['elapsedSeconds'] - self._sim0)
+
+    # --- the tick ----------------------------------------------------------------------------------------------------
+    def step(self):
+        """Run one world tick; returns its row."""
+        if self._started is None:
+            self._started = self.clock()
+        if self.real_time:
+            due = self._started + (self.engine.state['elapsedSeconds'] - self._sim0)
+            pause = due - self.clock()
+            if pause > 0:
+                time.sleep(pause)
+        begin = self.clock()
+        controls = {}
+        for slot in sorted(self.goals):
+            goal = self.goals[slot]
+            self._note_goal(slot, goal)
+            control = goal.control(self.engine)
+            if goal.status != 'active' and goal.status != 'withdrawn':
+                self._end(slot)
+            elif control is not None:
+                controls[slot] = control
+        outcome, kind = None, None
+        while outcome is None:
+            if controls:
+                kind = 'quanta'
+                action = world_clock.quantum_of({}, [controls[s] for s in sorted(controls)])
+            else:
+                kind = 'advance'
+                action = {'slot': 'left', 'operation': 'advance', 'duration': self.tick}
+            # Checkpoints before the tick: a change between quanta and idle, and the tick of a discrete control (its own
+            # action: the state before it is a state id too).
+            discrete = kind == 'quanta' and any(c['operation'] in CHECKPOINT_OPERATIONS for c in controls.values())
+            if self._run and (kind != self._run_kind or discrete):
+                self.commit()
+            try:
+                result = self.engine.tick_uncommitted(action)
+            except ValueError as error:
+                result = {'status': 'rejected', 'reason': str(error)}
+            if result['status'] == 'rejected':
+                slot = _refused_slot(result.get('reason'), controls)
+                if kind == 'advance' or slot is None:
+                    raise ValueError('EPISODE_TICK_REFUSED: ' + str(result.get('reason')))
+                self.goals[slot].finish('refused', result.get('reason'))
+                self._end(slot)
+                controls.pop(slot)
+                continue
+            outcome = result
+            if kind == 'quanta':
+                # The controls as the engine recorded-prepared them (for example the breach revision of scissors).
+                controls = {control['slot']: control for control in result.get('action', action)['controls']}
+        control_outcomes = {}
+        if kind == 'quanta':
+            summary = next(event for event in outcome['events'] if event['kind'] == 'quantum')
+            for row in summary['controls']:
+                control_outcomes[row['slot']] = {
+                    'status': row['status'], 'reasonCode': (row['reason'] or '').partition(':')[0] or None}
+                goal = self.goals.get(row['slot'])
+                if goal is not None:
+                    goal.ticks += 1
+                    if row['status'] == 'partial':
+                        goal.finish('partial', row['reason'])
+            self._run.append(([controls[s] for s in sorted(controls)], outcome))
+        else:
+            self._run.append((None, outcome))
+        self._run_kind = kind
+        self.revision += 1
+        for slot in list(self.goals):
+            if self.goals[slot].status not in ('active', 'withdrawn'):
+                self._end(slot)
+        # Checkpoints after the tick: a discrete control's tick, and every CHECKPOINT_PERIOD_S of simulated time.
+        if discrete or len(self._run) >= self.checkpoint_ticks:
+            self.commit()
+        end = self.clock()
+        sim = self.engine.state['elapsedSeconds'] - self._sim0
+        wall = end - self._started
+        row = {'revision': self.revision, 'kind': kind, 'controls': control_outcomes, 'ms': (end - begin) * 1e3,
+               'simSeconds': sim, 'wallSeconds': wall, 'behindTicks': max(0, math.floor((wall - sim) * self.rate)),
+               'overrun': (end - begin) > self.tick_budget_s}
+        self.rows.append(row)
+        if self.publish is not None:
+            self.publish(self.revision, self.engine, row)
+        return row
+
+    def _end(self, slot):
+        goal = self.goals.pop(slot, None)
+        if goal is not None:
+            self.ended.append(goal)
+            self._note_end(slot, goal)
+
+    def run(self, *, ticks=None, until=None):
+        """Tick until ``ticks`` ticks ran, ``until()`` holds, a cancel or the watchdog; returns why it stopped."""
+        start = self.clock()
+        count = 0
+        while True:
+            if self.cancelled is not None:
+                return 'cancelled'
+            if self.clock() - start > self.watchdog_s:
+                self.cancelled = 'Watchdog.'
+                return 'watchdog'
+            if ticks is not None and count >= ticks:
+                return 'ticks'
+            if until is not None and until():
+                return 'until'
+            self.step()
+            count += 1
+
+    def close(self, input_seq=None):
+        """End of the episode (save, leave or reopen): record what ran. ``input_seq``: the ``stopEpisode`` that ended it."""
+        for slot in list(self.goals):
+            self.cancel_goal(slot, input_seq)
+        self.commit()
+        self._goal_rows.clear()  # The episode ended without a tick to sample the final cancellations.
+        return self.state_id
+
+    def report(self):
+        """Ticks per wall second, simulated over wall time, tick cost percentiles, ticks behind, overruns, actions."""
+        if not self.rows:
+            return {}
+        ms = np.array([row['ms'] for row in self.rows])
+        last = self.rows[-1]
+        return {'ticks': len(self.rows), 'ticksPerWallSecond': len(self.rows) / max(last['wallSeconds'], 1e-9),
+                'simulatedOverWall': last['simSeconds'] / max(last['wallSeconds'], 1e-9),
+                'tickMs': {'p50': float(np.percentile(ms, 50)), 'p95': float(np.percentile(ms, 95)),
+                           'max': float(ms.max())},
+                'behindTicks': last['behindTicks'], 'overruns': int(sum(row['overrun'] for row in self.rows)),
+                'commits': len(self.commits), 'commitMs': [c.get('ms') for c in self.commits],
+                'checkpointPeriodSeconds': CHECKPOINT_PERIOD_S}
+
+
+def _refused_slot(reason, controls):
+    """The slot a refused quantum names (``QUANTUM_CONTROL_REJECTED:slot`` / ``_REFUSED:slot``), else the only one."""
+    text = str(reason or '')
+    for prefix in ('QUANTUM_CONTROL_REJECTED:', 'QUANTUM_CONTROL_REFUSED:'):
+        if text.startswith(prefix):
+            slot = text[len(prefix):].split(':', 1)[0].strip()
+            if slot in controls:
+                return slot
+    return next(iter(controls)) if len(controls) == 1 else None

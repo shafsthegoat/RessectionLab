@@ -37,6 +37,7 @@ float tissueGrain(vec3 p) {
 export const wetFilmStrength: Record<string, number> = {
   grayMatter: 0.34, whiteMatter: 0.28, tract: 0.28, tumor: 0.3, tumorCore: 0.3, tumorRim: 0.33, dura: 0.42, galea: 0.12, extracranial: 0.1,
 };
+export const ILLUSTRATIVE_PIAL_ROUGHNESS = .55;
 /** A segmentation supplies an exposed surface, but no class-specific optical texture. */
 export function setLesionFinish(material: THREE.MeshStandardMaterial, neutral: boolean) {
   const grain = material.userData.lesionGrain as THREE.Vector3 | undefined;
@@ -45,28 +46,43 @@ export function setLesionFinish(material: THREE.MeshStandardMaterial, neutral: b
   grain.fromArray(profiles[kind]);
   material.userData.wetFilm.strength = wetFilmStrength[kind];
 }
-export function generatedTissueFinish(material: THREE.MeshStandardMaterial, kind: string, mobile: boolean) {
+export function generatedTissueFinish(material: THREE.MeshStandardMaterial, kind: string, mobile: boolean, registeredPia = false) {
   const profile = profiles[kind];
   if (!profile) return;
   const previous = material.onBeforeCompile,
     key = material.customProgramCacheKey(),
     active = {value: true}, grain = new THREE.Vector3(...profile),
-    wet = {value: 0, strength: wetFilmStrength[kind] ?? 0};
+    wet = {value: 0, strength: wetFilmStrength[kind] ?? 0},
+    pia = registeredPia && !mobile ? {value: false} : undefined;
   material.userData.tissueFinish = active;
   material.userData.wetFilm = wet;
+  if (pia) material.userData.illustrativePialFinish = pia;
   if (kind === 'tumor') material.userData.lesionGrain = grain;
   material.onBeforeCompile = (shader, renderer) => {
     previous.call(material, shader, renderer);
     shader.uniforms.uGeneratedFinish = active;
     shader.uniforms.uFinishProfile = {value: grain};
     shader.uniforms.uWetFilm = wet;
+    const staticRest = '(modelMatrix*vec4(position+finishRestOffset,1.)).xyz';
+    // CavityClip declares sourcePialVoxel from the immutable registered surface.
+    const finishRas = pia ? `(uIllustratePia?(modelMatrix*vec4(sourcePialVoxel,1.)).xyz:${staticRest})` : staticRest;
     shader.vertexShader =
+      (pia ? 'uniform bool uIllustratePia;\n' : '') +
       'varying vec3 vFinishRas;varying float vFinishUnknown;\n' +
       (mobile ? 'attribute vec3 exposureRest;\n' : 'attribute vec3 finishRestOffset;attribute float finishRestUnknown;\n') +
       shader.vertexShader.replace(
         '#include <begin_vertex>',
-        '#include <begin_vertex>\nvFinishRas=' + (mobile ? 'exposureRest;vFinishUnknown=0.;' : '(modelMatrix*vec4(position+finishRestOffset,1.)).xyz;vFinishUnknown=finishRestUnknown;'),
+        '#include <begin_vertex>\nvFinishRas=' + (mobile ? 'exposureRest;vFinishUnknown=0.;' : finishRas + ';vFinishUnknown=finishRestUnknown;'),
       );
+    if (pia) {
+      shader.uniforms.uIllustratePia = pia;
+      // Evaluate the rest-space footprint before either the cavity or another plane discards fragments.
+      shader.fragmentShader = 'uniform bool uIllustratePia;\n' + shader.fragmentShader.replace(
+        '#include <clipping_planes_fragment>',
+        `float piaFootprint=uIllustratePia?max(length(dFdx(vFinishRas)),length(dFdy(vFinishRas))):0.;
+        #include <clipping_planes_fragment>`,
+      );
+    }
     shader.fragmentShader =
       'varying vec3 vFinishRas;varying float vFinishUnknown;uniform bool uGeneratedFinish;uniform vec3 uFinishProfile;uniform float uWetFilm;\n' +
       noise +
@@ -80,9 +96,12 @@ export function generatedTissueFinish(material: THREE.MeshStandardMaterial, kind
           vec3 p=vFinishRas;
           float broad=tissueGrain(p*.39)+.55*tissueGrain(p*.87+14.)-.775;
           float grain=tissueGrain(p*(uFinishProfile.z>.5?vec3(2.8,.65,3.):vec3(2.7))) - .5;
+          ${pia ? 'if(uIllustratePia)grain*=1.-smoothstep(.10,.27,piaFootprint);' : ''}
           float pores=tissueGrain(p*6.2+2.7)-.5;
+          ${pia ? 'if(uIllustratePia)pores*=1.-smoothstep(.045,.115,piaFootprint);' : ''}
           diffuseColor.rgb*=exp2((broad+.55*grain+.28*pores)*uFinishProfile.x*vec3(.70,1.30,1.55));
           finishRelief=(grain+.35*pores)*uFinishProfile.y;
+          ${pia ? 'if(uIllustratePia)finishRelief*=.84;' : ''}
         }`,
         )
         .replace(
@@ -105,6 +124,6 @@ export function generatedTissueFinish(material: THREE.MeshStandardMaterial, kind
         #include <opaque_fragment>`,
         );
   };
-  material.customProgramCacheKey = () => key + '/generated-finish-' + mobile;
+  material.customProgramCacheKey = () => key + '/generated-finish-' + mobile + (pia ? '/registered-pia' : '');
   return active;
 }

@@ -215,7 +215,13 @@ def _visible_field(engine, columns, center, *, survey=False, hardware=False, ign
     occupied = engine.occupancy()[columns.ravel()].reshape(columns.shape) != 0
     covered = occupied.any(axis=1)
     k = columns.shape[1] - 1 - np.argmax(occupied[:, ::-1], axis=1)
-    blocked = (covered & _hardware_mask(engine, columns, k, ignored_hand)) if hardware else np.zeros(len(columns), dtype=bool)
+    floor = k
+    from .surgical_fluid_hydrostatic import container_law
+    if container_law(engine.state):
+        # Fluid law revision 4: a partly carved cell is see-through down to its liquid (surgical_fluid_container).
+        from .surgical_fluid_container import column_sight
+        k, floor = column_sight(engine, columns, occupied, k)
+    blocked =(covered & _hardware_mask(engine, columns, k, ignored_hand)) if hardware else np.zeros(len(columns), dtype=bool)
     assessable = covered & ~blocked
     height = columns.shape[1]
     ordinals = {int(cell) // height: n for n, cell in enumerate(columns[:, 0])}
@@ -223,17 +229,23 @@ def _visible_field(engine, columns, center, *, survey=False, hardware=False, ign
     for cell, amount in engine.state['fluid'].items():
         column, level = divmod(int(cell), height)
         index = ordinals.get(column)
-        if index is not None and assessable[index] and level > k[index] and amount > 0.:
+        if index is not None and assessable[index] and level > floor[index] and amount > 0.:
             totals.setdefault(index, []).append(amount)
             tops[index] = max(level, tops.get(index, -1))
     volumes = np.zeros(len(columns))
     pools = []
-    for index in sorted(totals):
+    # Fluid law revision 2 only: the blood share of the body whose liquid tops each column
+    # (its visible tint; a modelled mixture, not a measurement).
+    from .surgical_fluid_hydrostatic import share_of_cells
+    top_cells = [int(columns[index, tops[index]]) for index in sorted(totals)]
+    shares = share_of_cells(engine, top_cells)
+    for n, index in enumerate(sorted(totals)):
         volumes[index] = math.fsum(totals[index])
         cell = columns[index, tops[index]]
         ijk = np.unravel_index(cell, engine.scene.shape)
         pools.append({'ij': list(map(int, ijk[:2])), 'topRasMm': engine.scene.points([cell])[0].tolist(),
-                      'mixedFluidMm3': float(volumes[index])})
+                      'mixedFluidMm3': float(volumes[index]),
+                      **({'bloodShare': float(shares[n])} if shares is not None else {})})
     # Assumed-research opacity of one voxel-equivalent of mixed fluid in the
     # line of sight. A pooled column still contributes fluid, but hides tissue.
     obscured = blocked | (assessable & (volumes >= engine.scene.voxel_mm3))
@@ -270,6 +282,15 @@ def inspect_field(engine, action, duration, check):
     # An opted-in field radius also records the column footprint for matched windows.
     listed = 'fieldRadiusMm' in action
     before = _visible_field(engine, columns, center, hardware=hardware, footprint_columns=listed)
+    closure = None
+    if 'closureReadiness' in action:
+        # An opted-in readiness window (surgical_closure_readiness revision 2 or 3). The engine's readiness
+        # route passes no duration, so the validated window duration is read here.
+        from . import surgical_closure_readiness as readiness
+        duration = float(action['duration'])
+        closure = readiness.window(engine, action)
+        closure['before'] = readiness.window_sample(engine, action['bedSiteRasMm'], radius,
+                                                    closure['viewDirectionRas'], closure['revision'])
     key = action['slot']
     slot = engine.state['slots'][key]
     p, q = np.asarray(slot['position']), np.asarray(slot['quaternion'])
@@ -283,6 +304,10 @@ def inspect_field(engine, action, duration, check):
     observation = {'kind': 'surface-fluid-inspection', 'evidenceClass': 'simulator-observation',
                    'actionNumber': len(engine.actions) + 1, 'aimRasMm': action['bedSiteRasMm'],
                    'radiusMm': radius, 'sampleColumns': len(columns), 'before': before, 'after': after}
+    if closure is not None:
+        closure['after'] = readiness.window_sample(engine, action['bedSiteRasMm'], radius, closure['viewDirectionRas'],
+                                                   closure['revision'])
+        observation['closureWindow'] = closure
     if hardware:
         observation['fieldOpticsRevision'] = FIELD_OPTICS_REVISION
         if 'fieldCompositionV1' in engine.state:

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type {ViewerWorkspaceSettings} from './workspaceSettings';
-import {setLesionFinish} from './generatedTissueFinish.ts';
+import {ILLUSTRATIVE_PIAL_ROUGHNESS,setLesionFinish} from './generatedTissueFinish.ts';
 // Tissue colour is illustrative. Linked slice overlays retain the original label palette.
 export const operativeColors={brain:'#c68788',grayMatter:'#b38b8b',whiteMatter:'#dbc1b1',bone:'#d5bd91',
   dura:'#d2bcb3',tumor:'#aa7188',tumorCore:'#9b8a8f',tumorRim:'#b8908b',csf:'#a3b9bc',ventricles:'#82a8b3',artery:'#b85f58',vein:'#7e7489',sinus:'#746a85'} as const;
@@ -43,14 +43,18 @@ export function operativeSurfaceStyle(kind:string|undefined,settings:ViewerWorks
   }
 }
 
-export function applyOperativeSurface(material:THREE.MeshStandardMaterial,kind:string|undefined,settings:ViewerWorkspaceSettings){
+export function applyOperativeSurface(material:THREE.MeshStandardMaterial,kind:string|undefined,settings:ViewerWorkspaceSettings,acceptedRegisteredPia=false){
   if(kind==='tumor')setLesionFinish(material,neutralLesionAppearance(kind,settings));
   const active=material.userData.tissueFinish;
   if(active)active.value=settings.microscope?.tissueStyle!=='labels'&&(settings.operativeView==='surgeon'||settings.layerOpacity&&Object.values(settings.layerOpacity).every(o=>o===1));
+  const pia=material.userData.illustrativePialFinish as {value:boolean}|undefined;
+  if(pia)pia.value=acceptedRegisteredPia&&settings.operativeView==='surgeon'&&settings.microscope?.tissueStyle!=='labels'&&
+    !settings.microscope?.inspectionCutaway&&!settings.microscope?.inspectionTransparency&&!material.transparent&&material.opacity===1;
   const wet=material.userData.wetFilm as {value:number;strength:number}|undefined;
-  if(wet)wet.value=settings.operativeView==='surgeon'&&settings.microscope?.tissueStyle!=='labels'?wet.strength:0;
+  // The registered pia keeps its dielectric return. Only the assumed camera-facing film is bypassed.
+  if(wet)wet.value=settings.operativeView==='surgeon'&&settings.microscope?.tissueStyle!=='labels'&&!pia?.value?wet.strength:0;
   const style=operativeSurfaceStyle(kind,settings);
-  if(style){material.color.set(style.color);material.roughness=style.roughness;material.metalness=0;}
+  if(style){material.color.set(style.color);material.roughness=pia?.value?ILLUSTRATIVE_PIAL_ROUGHNESS:style.roughness;material.metalness=0;}
   else if(material instanceof THREE.MeshPhysicalMaterial)material.roughness=.43;
   else material.roughness=kind==='tumor'?.48:['vessel','vessels','artery','vein','sinus'].includes(kind??'')?.32:.52;
 }

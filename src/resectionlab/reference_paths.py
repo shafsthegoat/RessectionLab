@@ -1,0 +1,68 @@
+"""Select the original (reference) implementation of optimised engine paths.
+
+Engine-speed work keeps each replaced implementation callable so that a
+differential run can prove the optimised path is bit-exact. The environment
+variable ``RESECTIONLAB_REFERENCE_PATHS`` holds comma-separated path names
+(for example ``fields,occupancy-lookup``); it is read once at import. Callers
+must look the function up through this module (``reference_paths.use_reference``)
+so that tests can substitute it.
+
+Live-loop paths (surgical_live_loop): ``live-transaction`` runs every quantum as a
+full bridge request with fork and step instead of the admitted transaction with
+``SurgicalEngine.step_detached`` and deferred metrics; ``live-metadata-chain``
+proves scene metadata per action instead of once per quantum and shown state
+(``surgical_scene.metadata_checkpoint``).
+
+Hex8 revision-4 coupling paths: ``membrane-block`` recomputes the arachnoid block
+(tangent with its eigen projection, internal force, in-situ support, outward side,
+located ties as ``Tie`` objects) and its commit measures every tick instead of
+reusing the resident results keyed on their exact inputs (surgical_membranes);
+``vessel-block`` does the same for the embedded rods (surgical_embedded_vessels);
+``coupling-assemble`` assembles and reports ties with the per-tie Python loops
+instead of the array path and the resident assembled matrix
+(surgical_mechanics_coupling). ``hex-factor-eager`` hashes the factor key and factors the
+coupled preconditioner before the residual check, as before the deferral
+(surgical_tissue_mechanics_v4). ``hex-history-rebuild`` rebuilds the patch's node offsets and Prony memory
+from the published ``history`` mapping at every ask instead of once per publication (seeded by the
+publisher); ``hex-publish-rows`` writes the published ``history`` and displacement rows one ``tolist`` per
+row; ``hex-strain-batch-certificate`` measures every moving element (det and SVD) when the strain
+certificate of the whole batch fails instead of certifying element by element (surgical_tissue_mechanics_v4).
+``tube-witness-rebuild`` builds the cut transport and the tube witnesses at every ask instead of once per
+transport, pose, tool and retained material (surgical_passive_contact).
+
+Fluid law revision 4 (surgical_fluid_container): ``fluid-container`` answers container queries cell by cell, joins
+components by union-find, rebuilds every flood on a container change and runs the Python flood instead of the
+resident arrays, flood reuse and native ``priority_flood_container``.
+
+Material lattice of pia-clipped-v3 (surgical_material_boundary, surgical_material_native):
+``material-polytope-builder`` builds the polytopes in Python from the decoded word lists instead of the native
+builder over the resident typed lattice mirror; ``material-polytope-tick`` gathers them again for every query
+instead of once per substep; ``material-polytope-memo`` builds an identical capsule's gather again instead of
+reusing the one held for the material token; ``material-polytope-native`` runs the exact contact tests in Python; ``material-polytope-take`` recomputes the
+centres and radii of a subset instead of slicing them; ``material-memo-token`` computes the material token at
+every read and write of the held gathers instead of once per query.
+``material-transport-native`` runs the row-independent lattice map of pia-clipped-v3 (scalar affine, transport
+interpolation, split-piece selection and the follow rule of points owned outside the patch) in Python
+instead of the native kernel. ``material-journal`` requests a full label-wall rebuild instead of using the
+dirty-row journal (surgical_material_boundary).
+``material-polytope-resident`` builds every native gather directly instead of answering from the held gathers of
+the material lattice and its cube cache; ``material-polytope-fused`` maps, bounds and filters a direct gather in
+separate steps instead of the fused native pass.
+``episode-pial-sparse`` publishes the episode stream's pial positions as the view's sparse packet rows instead of
+the PialBand's stable rows (surgical_live_loop).
+``fluid-container-locations`` locates displaced edited sources of the fluid container with one occupancy pass over
+every raster cell (surgical_removal_field.locations) instead of over the cells that can hold them.
+Replay scope of the engine (surgical_engine.replaying): ``state-id-memo`` hashes a committed state at every
+request instead of keeping the id the step computed; ``step-metrics`` computes metrics for every accepted outcome
+of a replay; ``scene-check-scope`` proves the scene metadata at the start and end of every replayed step instead of
+once per step.
+"""
+import os
+
+REFERENCE_PATHS = frozenset(name.strip() for name in os.environ.get('RESECTIONLAB_REFERENCE_PATHS', '').split(',')
+                            if name.strip())
+
+
+def use_reference(name):
+    """True when the original implementation of ``name`` is requested."""
+    return name in REFERENCE_PATHS

@@ -9,13 +9,46 @@ saved as an editable workspace with its accepted action receipt.
 
   rehearse_host_glioma.py run SOURCE --landmarks LANDMARKS.json --output DIRECTORY [--through STAGE]
   rehearse_host_glioma.py run CHECKPOINT --resume --landmarks LANDMARKS.json --output NEW_DIRECTORY [--through STAGE]
+  rehearse_host_glioma.py run CHECKPOINT --resume --direct --landmarks LANDMARKS.json --output DIRECTORY [--through STAGE]
   rehearse_host_glioma.py audit DIRECTORY/complete.ressectionlab [--require-complete]
+
+``--direct`` resumes a saved checkpoint package from its embedded engine state
+(a few seconds, no replay of the prefix) and submits each new action to that
+engine with ``SurgicalEngine.step``, the same step the bridge's practice branch
+takes. Packages are written in the bridge's format on the same branch, so
+``engine_segment_bench.py --from checkpoint`` re-executes the new actions and
+checks every recorded state id. With ``--direct`` the output directory may
+already exist (staged runs resume into it); a package is never overwritten.
+
+``--declare-models integrated`` (with ``--direct``) records the ``configure``
+declarations of stepping revision 2 (40 Hz world clock), the sub-cell removal
+field and fluid law revision 2, in that order. An intact run positions the
+head before declaring the models. A resumed run forks the saved state into
+a new practice episode and declares the models as its first new actions.
+
+``--declare-models sandbox`` declares the sandbox's integrated configuration,
+the values the desktop declares (desktop/src/integrated-configuration.json):
+on an intact run stepping revision 2, removal field revision 2 and fluid law
+revision 4 after the position; on a resumed dura-open state the inserted tools
+leave by their last recorded exit, then Hex8 revision 4, inactive CUSA
+contact, embedded vessels (or a not-applicable note with the nearest lumen
+distance) and the arachnoid at the patch centre by rule
+(scripts/integrated_rehearsal.py).
+
+  rehearse_host_glioma.py replay SOURCE --landmarks L --recorded PACKAGE --output DIR [--cutter cusa]
+
+re-executes the recorded public actions of PACKAGE on a bound intact SOURCE
+under the sandbox set: the recorded model declarations are replaced by the
+opening part, the patch part is declared at the first declaration state, and
+the run stops at the cutter's stand-off (before its first apply). It saves
+DIR/cusa-standoff.ressectionlab with its receipt and replay-summary.json.
   rehearse_host_glioma.py reopen CHECKPOINT --output NEW_DIRECTORY
 """
 from __future__ import annotations
 
 import argparse
 from contextlib import closing
+import copy
 import json
 from pathlib import Path
 import sys
@@ -27,7 +60,133 @@ sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'scripts')]
 STAGES = ('approach', 'scalp', 'bone', 'dura', 'treatment', 'closure')
 
 
-def perform(live, landmarks, through):
+# The integrated model set of November 30 (docs/surgical-physics-v2.md, docs/cusa-contact-model.md):
+# stepping revision 2 first (fluid law 2 requires it in the engine; the bridge admits the removal field
+# only on a stepping-revision-2 episode), then the removal field, then fluid law 2 (needs a patient position).
+WORLD_CLOCK_HZ = 40
+
+
+def integrated_declarations():
+    """The ``configure`` actions an integrated fork records first, in the order the engine and bridge admit."""
+    from resectionlab import surgical_removal_field as removal_field
+    return [{'slot': 'left', 'operation': 'configure', 'steppingRevision': 2, 'worldClockHz': WORLD_CLOCK_HZ},
+            {'slot': 'left', 'operation': 'configure', 'removalField': removal_field.default_declaration()},
+            {'slot': 'left', 'operation': 'configure', 'fluidLawRevision': 2}]
+
+
+def sandbox_declarations(engine=None, landmarks=None, recorded=()):
+    """The sandbox set (scripts/integrated_rehearsal.py, desktop/src/integrated-configuration.json).
+
+    Intact (no engine): the opening part, recorded after the position. On a dura-open saved state: the opening
+    items not yet recorded, then the patch part at the patch centre by rule; the state must be a declaration
+    state. Returns (actions, notes).
+    """
+    from integrated_rehearsal import opening_declarations, patch_centre, patch_declarations, setup_blockers
+    opening = opening_declarations()
+    if engine is None:
+        return opening, []
+    blockers = setup_blockers(engine, landmarks)
+    if blockers:
+        raise ValueError('NOT_A_DECLARATION_STATE: ' + ', '.join(blockers))
+    declared = declared_models(recorded)
+    actions = [a for a in opening if not any(k in declared for k in a if k not in ('slot', 'operation'))]
+    centre, source = patch_centre(engine, landmarks)
+    if centre is None:
+        raise ValueError('PATCH_CENTRE_UNKNOWN: no cortical-contact landmark and no dural opening in the scene')
+    patch, notes = patch_declarations(engine, centre)
+    return actions + patch, [{'item': 'patchCentre', 'centerRasMm': centre, 'source': source}, *notes]
+
+
+MODEL_KEYS = ('steppingRevision', 'worldClockHz', 'removalField', 'fluidLawRevision', 'tissueMechanics',
+              'cusaPassiveContactRevision', 'embeddedVessels', 'membranes')
+
+
+class _AnyReason:
+    def __contains__(self, reason):
+        return True
+
+
+def replay_standoff(live, recorded, landmarks, *, cutter='cusa', receipt=None, settle_seconds=0.,
+                    stage_registered_site=False):
+    """Re-execute recorded public actions on a bound intact case under the sandbox set, to the cutter's stand-off.
+
+    The recorded model declarations are replaced by the sandbox opening part, declared where the first of them was
+    recorded. After every accepted action, the first declaration state (integrated_rehearsal.setup_blockers) gets
+    the patch part at the patch centre by rule. The run stops before the first activation of ``cutter`` (its
+    stand-off: exchanged, placed and moved, not yet applied). A recorded partial is admitted; every status is
+    compared with the recorded receipt when one is given. With ``settle_seconds``, at the first state after the
+    opening where both tools are out and only the lattice blocks, the operator waits (recorded 1 s inspect actions,
+    at most that long) for it to come to rest. Returns a summary.
+    """
+    from integrated_rehearsal import setup_blockers
+    opening, _ = sandbox_declarations()
+    opened = patch_at = None
+    notes, differences, blockers = [], [], {}
+    holder = None
+    waited, waits = 0., []
+    statuses = {row['index']: row for row in (receipt or {}).get('actions', [])}
+    for index, action in enumerate(recorded):
+        if action.get('operation') == 'configure' and any(k in action for k in MODEL_KEYS):
+            if opened is None:
+                for item in opening:
+                    names = sorted(k for k in item if k not in ('slot', 'operation'))
+                    live.step('Declare the model: ' + ', '.join(names), item)
+                opened = len(live.engine.actions)
+            continue
+        slot = action.get('slot')
+        if action.get('operation') == 'exchange':
+            if stage_registered_site and patch_at is not None and action.get('instrument') == cutter:
+                break
+            holder = slot if action.get('instrument') == cutter else (None if slot == holder else holder)
+        if holder is not None and slot == holder and action.get('operation') == 'apply':
+            break
+        outcome = live.step(f"Recorded action {index}: {action.get('operation')}", copy.deepcopy(action),
+                            allowed_partial=_AnyReason())
+        row = statuses.get(index + 1)
+        if row is not None and row['status'] != outcome['status']:
+            differences.append({'recordedIndex': index, 'recorded': row['status'], 'now': outcome['status'],
+                                'reason': outcome.get('reason')})
+        if opened is not None and patch_at is None:
+            found = setup_blockers(live.engine, landmarks)
+            if found and settle_seconds > waited and set(found) <= {'lattice moving', 'lattice displaced'}:
+                while found and waited < settle_seconds:
+                    live.step('Wait for the brain to come to rest', {'slot': 'right', 'operation': 'inspect', 'duration': 1.})
+                    waited += 1.
+                    found = setup_blockers(live.engine, landmarks)
+                waits.append({'afterRecordedIndex': index, 'seconds': waited, 'blockers': found})
+                settle_seconds = 0.
+            if not found:
+                actions, notes = sandbox_declarations(live.engine, landmarks, live.rows)
+                for item in actions:
+                    names = sorted(k for k in item if k not in ('slot', 'operation'))
+                    live.step('Declare the model: ' + ', '.join(names), item)
+                patch_at = {'recordedIndex': index, 'position': len(live.engine.actions) - len(actions),
+                            'stateId': live.rows[-len(actions) - 1]['stateAfter']} if actions else None
+            elif 'dura not open' not in found:
+                key = ', '.join(found)
+                blockers[key] = blockers.get(key, 0) + 1
+    else:
+        index = None
+    return {'openingDeclaredAt': opened, 'patchDeclared': patch_at, 'notes': notes,
+            'stoppedBeforeRecordedIndex': index, 'cutterSlot': holder, 'statusDifferences': differences, 'waits': waits,
+            'blockersAfterOpening': blockers}
+
+
+def declared_models(rows):
+    """Model declarations among the recorded actions (public: they are the episode's own configure actions)."""
+    found = {}
+    for row in rows:
+        action = row['action']
+        if action.get('operation') != 'configure':
+            continue
+        for key in ('steppingRevision', 'worldClockHz', 'removalField', 'fluidLawRevision', 'tissueMechanics',
+                    'cusaPassiveContactRevision', 'embeddedVessels', 'membranes'):
+            if key in action:
+                found[key] = action[key]
+    return found
+
+
+def perform(live, landmarks, through, stop_after=None):
     """Advance from the intact source, or from a named checkpoint, through the requested stage.
 
     A checkpoint that paused for reassessment, or one saved by the staged
@@ -38,19 +197,466 @@ def perform(live, landmarks, through):
         raise ValueError('Source geometry and landmarks differ')
     left, right = hands(live)
     checkpoints = CHECKPOINTS
-    names = [name for name, *_ in CHECKPOINTS]
+    pending = getattr(live, 'opening_declarations', None) or ()
+    field_clearing = ('fluidLawRevision' in declared_models(live.rows)
+                      or any('fluidLawRevision' in action for action in pending))
+    if landmarks.get('accessStrategyV1') or landmarks.get('accessStrategyV2'):
+        from host_rehearsal_actions import _seat_planned_kerf, planned_kerf
+        from host_staged_operation import continuation_checkpoints
+        through_corticotomy = next(i + 1 for i, item in enumerate(checkpoints) if item[0] == 'after-cusa')
+        continuation = continuation_checkpoints(field_clearing=field_clearing)
+        registration = next(i for i, item in enumerate(continuation) if item[0] == 're-registered')
+        checkpoints = checkpoints[:through_corticotomy] + continuation[registration:]
+        if (landmarks.get('accessStrategyV1') or {}).get('kerfPlanner') == 'interpolated-window-v1':
+            after_pilot = next(i + 1 for i, item in enumerate(checkpoints) if item[0] == 'bone-pilot')
+            checkpoints.insert(after_pilot, ('bone-guard-seated', 'bone', _seat_planned_kerf))
+            if live.resume is None:
+                planned_kerf(live, landmarks)
+    names = [name for name, *_ in checkpoints]
+    if landmarks.get('accessStrategyV2') and live.resume is not None:
+        # Operator v2 continues a recorded checkpoint: its plan is adopted on a copy of the recorded state.
+        from host_staged_operation import strategy_record
+        live.live.adopt_strategy = strategy_record(landmarks)
     if live.resume is not None and live.resume not in names:
         from host_staged_operation import continuation_checkpoints, resume_index
-        checkpoints = continuation_checkpoints()
+        # Under fluid law 2 the operator clears the field before resecting and again after haemostasis.
+        checkpoints = continuation_checkpoints(field_clearing=field_clearing)
         first = resume_index(live, checkpoints)
     else:
         first = 0 if live.resume is None else names.index(live.resume) + 1
     for name, phase, work in checkpoints[first:]:
         if STAGES.index(phase) > STAGES.index(through):
             return
+        if getattr(live, 'wall_deadline', None) is not None and live.rows:
+            from host_staged_operation import check_wall_budget
+            check_wall_budget(live, name)
         live.phase = phase
         work(live, landmarks, left, right)
         live.save(name)
+        if name == stop_after:
+            return
+
+
+def save_run_endpoint(live, through, *, stop_after):
+    if stop_after is not None:
+        return
+    if through == 'closure':
+        if not live.view['operativeExposureV1'].get('complete'):
+            raise ValueError('Closure has not reached the engine completion gate')
+        live.save('complete')
+    else:
+        live.save('early-' + through)
+
+
+def stand_off_refusal(preview, baseline):
+    """A positive motion status in injury mode can still include tissue damage."""
+    if preview['status'] != 'accepted':
+        return preview.get('reason') or preview['status']
+    for event in preview.get('events', ()):
+        if event['kind'] in ('contusion', 'laceration', 'plunge', 'avulsion', 'protected_contact', 'vessel_injury'):
+            return event.get('code') or event['kind']
+    if any(preview['metrics'][key] > baseline[key] for key in ('targetRemovedMm3', 'nonTargetRemovedMm3')):
+        return 'CUSA_STANDOFF_REMOVED_TISSUE'
+    return None
+
+
+def finish_exposed_field(live, landmarks):
+    """Declare the patch on registered pia and stage CUSA outside that same surface."""
+    from itertools import chain
+
+    from glioma_walkthrough_actions import DOWN, pose
+    from host_rehearsal_actions import hands
+    from host_rehearsal_frame import TableEpisode
+    from resectionlab import surgical_operative_exposure as exposure
+    from resectionlab.surgical_patch_centre import patch_centre, registered_sites
+    from resectionlab import surgical_tissue_mechanics_v4 as hex8
+
+    if not exposure._access(live.engine):
+        raise ValueError('STANDOFF_REQUIRES_OPEN_DURA')
+    live.phase = 'dura'
+    table = TableEpisode(live)
+    left, right = hands(table)
+    for hand in (left, right):
+        row = hand.slot
+        if row['inserted'] or row['active']:
+            hand.withdraw(f'Withdraw the {hand.side} tool before staging the CUSA')
+    declared = declared_models(live.rows)
+    if not hex8.enabled(live.engine):
+        if 'fluidLawRevision' not in declared:
+            raise ValueError('STANDOFF_REQUIRES_SANDBOX_OPENING_DECLARATIONS')
+        actions, notes = sandbox_declarations(live.engine, landmarks, live.rows)
+        for action in actions:
+            names = sorted(k for k in action if k not in ('slot', 'operation'))
+            live.step('Declare the model: ' + ', '.join(names), action)
+    else:
+        notes = []
+    centre, source = patch_centre(live.scene, landmarks)
+    if centre is None:
+        raise ValueError('PATCH_CENTRE_UNKNOWN: no supported registered pia inside the dural opening')
+    sites = iter(registered_sites(live.scene, landmarks, engine=live.engine))
+    first = next(sites, None)
+    if first is None:
+        raise ValueError('STANDOFF_SURFACE_UNKNOWN: no supported posed pia inside the dural opening')
+    live.save('cusa-approach-start')
+    baseline = live.engine.metrics()
+    start = len(live.rows)
+    right.prepare('cusa', table.frame.point(first[0]))
+    for row in live.rows[start:]:
+        reason = stand_off_refusal(row, baseline)
+        if reason is not None:
+            raise ValueError(f'CUSA_STANDOFF_PREPARATION_REFUSED: {reason}')
+    working_radius = max(part['radiusMm'] for part in right.slot['contactGeometry'] if part['part'] == 'working')
+    patch = live.engine.state[hex8.FIELD]['declaration']
+    if patch['centerRasMm'] != centre:
+        source = 'tissue mechanics centre already recorded in the source checkpoint'
+    fixed_centre = table.frame.point(patch['centerRasMm'])
+    refusals = {}
+    for site, _ in chain((first,), sites):
+        reference = table.frame.point(site)
+        if max(abs(value - center) for value, center in zip(reference, fixed_centre)) >= patch['halfWidthMm']:
+            continue
+        for multiple in (2., 3., 4., 6.):
+            clearance = multiple * working_radius
+            point = [reference[0], reference[1], reference[2] + clearance]
+            if max(abs(value - center) for value, center in zip(point, fixed_centre)) >= patch['halfWidthMm']:
+                continue
+            exterior = [reference[0], reference[1], right.slot['position'][2]]
+            candidate = {'slot': right.side, 'operation': 'move', 'duration': .8,
+                         'path': [pose(exterior, DOWN), pose(point, DOWN)]}
+            result = table.command('preview', action=candidate)
+            reason = stand_off_refusal(result, baseline)
+            if reason is None:
+                table.step('Stage inactive CUSA above the registered cortical work site', candidate)
+                return {'patchCentreRasMm': patch['centerRasMm'], 'patchCentreSource': source, 'notes': notes,
+                        'posedPiaRasMm': site.tolist(), 'refusedCandidates': refusals,
+                        'cusaStandoffRasMm': table.frame.ras_point(point), 'position': len(live.engine.actions),
+                        'stateId': live.engine.state_id}
+            refusals[reason] = refusals.get(reason, 0) + 1
+    raise ValueError('CUSA_STANDOFF_UNREACHABLE: ' + json.dumps(refusals, sort_keys=True))
+
+
+def prove_patch_contact(live, landmarks):
+    """Load the declared patch with a stock blunt cap and record the engine's contact witness."""
+    import numpy as np
+    from scipy.spatial.transform import Rotation
+    from glioma_walkthrough_actions import DOWN, pose
+    from host_rehearsal_actions import hands
+    from host_rehearsal_frame import TableEpisode
+    from resectionlab import surgical_passive_contact as passive
+    from resectionlab.surgical_patch_centre import registered_sites
+    from resectionlab.surgical_tissue_mechanics_v4 import FIELD
+    from resectionlab.surgical_tool_profiles import PROFILE_INDEX, profile_segments
+
+    table = TableEpisode(live)
+    _, hand = hands(table)
+    live.phase = 'dura'
+    if FIELD not in live.engine.state:
+        raise ValueError('PATCH_WITNESS_REQUIRES_DECLARED_HEX8')
+    if hand.slot['inserted'] or hand.slot['active']:
+        hand.withdraw('Withdraw CUSA before the independent patch contact witness')
+    cap = next(part for part in profile_segments(PROFILE_INDEX['dissector'], 0.) if part[4] == 'blunt-hook')
+    cap_radius = cap[2]
+    outward = table.frame.rotation[:, 2]
+    orientation = table.frame.ras_quaternion(DOWN)
+    cap_offset = Rotation.from_quat(orientation).apply(cap[1])
+    refusals = {}
+    for site, normal in registered_sites(live.scene, landmarks, engine=live.engine):
+        for fraction in (.125, .25, .5):
+            target = site + cap_radius * (1. - fraction) * normal - cap_offset
+            patch = live.engine.state[FIELD]['declaration']
+            if np.linalg.norm(table.frame.vector(site - patch['centerRasMm']), ord=np.inf) >= patch['halfWidthMm']:
+                continue
+            slot = {'position': target.tolist(), 'quaternion': orientation}
+            contact, reason, _ = passive.blunt_contact_status(live.engine, slot)
+            if contact is None or float(contact.penetration.max()) <= 0.:
+                reason = reason or 'no positive indentation'
+                refusals[reason] = refusals.get(reason, 0) + 1
+                continue
+            point = table.frame.point(target)
+            hand.prepare('dissector', point)
+            request = {'slot': hand.side, 'operation': 'move', 'duration': .5, 'pose': pose(point)}
+            preview = table.command('preview', action=request)
+            if preview['status'] != 'accepted':
+                reason = preview.get('reason') or preview['status']
+                refusals[reason] = refusals.get(reason, 0) + 1
+                continue
+            table.step('Approach the registered cortex with the inactive dissector', request)
+            hand.action('Advance the world with the blunt cap held at contact', 'inspect', .025)
+            tick = live.engine.state[FIELD].get('lastTick') or {}
+            load = (tick.get('passiveContact') or {}).get(hand.side) or {}
+            force = float(load.get('forceN') or 0.)
+            if force > 0.:
+                return {'surfacePointRasMm': site.tolist(), 'surfaceNormalRasUnit': normal.tolist(),
+                        'approachOutwardRasUnit': outward.tolist(), 'tipRasMm': target.tolist(),
+                        'patchCentreRasMm': patch['centerRasMm'], 'iterations': tick.get('iterations'),
+                        'maxDisplacementMm': tick.get('maxDisplacementMm'), 'admission': tick.get('admission'),
+                        'contact': load, 'refusedCandidates': refusals, 'stateId': live.engine.state_id}
+            reason = load.get('status') or 'no positive measured Hex8 contact load'
+            refusals[reason] = refusals.get(reason, 0) + 1
+            hand.withdraw('Disengage the inactive dissector after the contact query')
+    raise ValueError('PATCH_CONTACT_NOT_WITNESSED: ' + json.dumps(refusals, sort_keys=True))
+
+
+class DirectEpisode:
+    """A resumed checkpoint driven in process: the DesktopEpisode surface over a SurgicalEngine.
+
+    The engine starts from the package's embedded checkpoint state; its
+    history is seeded from the receipt rows so the operator observation reads
+    the same receipts a bridge session holds. Each accepted action is appended
+    to the receipt in the desktop format.
+    """
+
+    def __init__(self, source, output, landmarks, declarations=None):
+        from time import perf_counter
+        from engine_segment_bench import expected_ids, load_package, start_from_checkpoint
+        from resectionlab.imaging import load_case, read_case_artifacts
+        from rehearse_glioma_walkthrough import file_hash
+        begin = perf_counter()
+        self.output = output
+        self.scene, record, self.branch = load_package(source)
+        witness = json.loads(source.with_suffix('.json').read_text())
+        if witness['sha256'] != file_hash(source) or witness['branchId'] != self.branch:
+            raise ValueError('The checkpoint receipt does not match its package')
+        self.engine, position = start_from_checkpoint(self.scene, record, source, expected_ids(source, record))
+        if position != witness['position'] or self.engine.state_id != witness['finalId']:
+            raise ValueError('The checkpoint state is not the receipt endpoint')
+        self.rows = witness['actions']
+        if [row['index'] for row in self.rows] != list(range(1, position + 1)):
+            raise ValueError('The receipt does not hold one row per recorded action')
+        previous = 0.
+        history = []
+        for row, action in zip(self.rows, self.engine.actions):
+            history.append({'action': action, 'stateBefore': row['stateBefore'], 'stateAfter': row['stateAfter'],
+                            'status': row['status'], 'reason': row.get('reason'),
+                            'reasonCode': (row['reason'].split(':')[0] if row.get('reason') else None),
+                            'completedFraction': row['completedFraction'], 'events': row['events'],
+                            'elapsedSeconds': row['elapsedSeconds'] - previous})
+            previous = row['elapsedSeconds']
+        self.engine.history = history
+        self.attempts = list(self.rows)
+        self.parent, self.phase = witness['parent'], witness['stage']
+        self.case_hash, self.episode = witness['caseHash'], self.branch
+        self.resume = source.stem if position or source.stem != 'editable-start' else None
+        self.case = load_case(source)
+        self.artifacts = read_case_artifacts(source)
+        self._view = None
+        self.removal_debrief = None
+        self.landmarks = landmarks
+        if callable(declarations) and self.resume is None:
+            declarations = declarations()[0]
+        self.opening_declarations = declarations if self.resume is None else None
+        if declarations and self.resume is not None:
+            self._fork(declarations, witness)
+        self._prepare_removal_debrief()
+        self.loadSeconds = perf_counter() - begin
+        print(f'direct resume {source.name} at {position} in {self.loadSeconds:.1f} s', flush=True)
+
+    def _prepare_removal_debrief(self):
+        from resectionlab import surgical_removal_field as removal_field
+        if removal_field.enabled(self.engine):
+            from removal_debrief import RemovalDebrief
+            self.removal_debrief = RemovalDebrief(self.engine)
+
+    def declare_intact_models(self):
+        for action in self.opening_declarations or ():
+            names = sorted(k for k in action if k not in ('slot', 'operation'))
+            self.step('Declare the model: ' + ', '.join(names), action)
+        self._prepare_removal_debrief()
+
+    def _fork(self, declarations, witness):
+        """A new practice episode from this saved state whose first recorded actions declare the models.
+
+        Built as the bridge's resumeSavedState builds one (surgical_practice.start); the parent is
+        the saved state at its position, which is not replay-verified here.
+        """
+        import copy
+        from resectionlab import surgical_practice as practice
+        record = json.loads(json.dumps(self.artifacts['surgical_toolbox']))
+        snapshot = self.engine.snapshot()
+        binding = practice.source_binding(self.engine, self.case_hash, snapshot, record)
+        position = len(self.engine.actions)
+        seal = practice.checkpoint(binding, record['branchId'], position, self.engine.state_id,
+                                   self.engine.actions)['checkpointSeal']
+        child = practice.start(self.engine, record, self.case_hash,
+                               {'branchId': record['branchId'], 'position': position, 'checkpointSeal': seal}, self.scene)
+        # The parent package carries no per-action timeline; the receipt rows hold it (save/open budget).
+        child.pop('timeline', None)
+        artifacts = copy.copy(self.artifacts)
+        artifacts['surgical_toolbox'] = child
+        self.artifacts = artifacts
+        parent_branch, self.branch = self.branch, child['branchId']
+        self.episode = self.branch
+        self.parent = {'caseHash': self.case_hash, 'branchId': parent_branch, 'position': position,
+                       'stateId': self.engine.state_id, 'file': witness['file'], 'sha256': witness['sha256'],
+                       'grandparent': witness['parent'],
+                       'resumedFromSavedState': True, 'replayVerified': False,
+                       'label': ('Resumed from a saved state, not replay-verified; recorded under different laws '
+                                 'from its parent (the declarations below are its first actions).')}
+        self.phase = 'treatment'
+        if callable(declarations):
+            # A set computed from the state (the sandbox set): inserted tools leave by their slot's last recorded
+            # exit first, then the set is built at the declaration state (integrated_rehearsal.py).
+            from integrated_rehearsal import withdrawal
+            for slot, row in sorted(self.engine.state['slots'].items()):
+                if row['inserted'] or row['active']:
+                    self.step(f'Withdraw the {slot} tool along its last recorded exit',
+                              withdrawal({'actions': self.engine.actions}, slot)[1])
+            declarations, self.parent['declarationNotes'] = declarations(self.engine, self.landmarks, self.rows)
+            for note in self.parent['declarationNotes']:
+                print('declaration note:', json.dumps(note), flush=True)
+        for action in declarations:
+            names = sorted(k for k in action if k not in ('slot', 'operation'))
+            self.step('Declare the model: ' + ', '.join(names), action)
+        self.parent['declarations'] = [row['action'] for row in self.rows[position:]]
+
+    @property
+    def view(self):
+        if self._view is None:
+            # displayFieldPoolsV1 is display only (no operator decision reads it). Under fluid law 2 it cannot
+            # be built between the declaration and the first world tick (fluidBodiesV2 KeyError 'levelMm',
+            # an engine defect recorded in docs/operative-rehearsal-resume.md), so the driver never builds it.
+            self._view = self.engine.view(include_history=False, _omit_fields=('displayFieldPoolsV1',))
+        return self._view
+
+    @property
+    def last(self):
+        return {'position': len(self.engine.actions), 'view': self.view}
+
+    def step(self, label, action, *, allowed_partial=()):
+        from time import perf_counter
+        before = self.engine.state_id
+        debrief = self.removal_debrief
+        if debrief is not None:
+            debrief.begin_action()
+        start = perf_counter()
+        try:
+            outcome = self.engine.step(action)
+        finally:
+            if debrief is not None:
+                debrief.end_action()
+        latency = (perf_counter() - start) * 1000
+        self._view = None
+        view = self.view
+        row = {'index': len(self.engine.actions), 'phase': self.phase, 'label': label, 'action': action,
+               'status': outcome['status'], 'reason': outcome.get('reason'), 'stateBefore': before,
+               'stateAfter': view['stateId'], 'instrument': view['slots'][action['slot']]['instrument'],
+               'acceptedPose': {k: view['slots'][action['slot']][k] for k in ('position', 'quaternion')},
+               'operativeBodies': {k: {f: b[f] for f in ('status', 'angleRad', 'cutCount', 'heldBy')}
+                                   for k, b in view['operativeExposureV1']['bodies'].items()},
+               'completedFraction': outcome['completedFraction'], 'wallMs': latency,
+               'elapsedSeconds': view['metrics']['elapsedSeconds'], 'events': outcome['events'],
+               'metrics': {k: view['metrics'].get(k) for k in (
+                   'targetRemovedMm3', 'nonTargetRemovedMm3', 'debrisMm3', 'debrisRemovedMm3',
+                   'fluidAddedMm3', 'fluidPresentMm3', 'fluidEscapedMm3', 'fluidRemovedMm3')}}
+        if debrief is not None and debrief.last is not None:
+            row['removalDebrief'] = debrief.last  # Analysis only: swept and removed tissue of this action.
+        self.attempts.append(row)
+        if outcome['status'] == 'rejected':
+            raise ValueError(f"{label}: {outcome['reason']}")
+        if self.engine.actions[-1] != action:
+            row['requestedAction'], row['action'] = action, self.engine.actions[-1]
+        self.rows.append(row)
+        print(f"{row['index']:4d}  {self.phase}  {label}  {row['status']}  {latency / 1000:.1f}s", flush=True)
+        if row['index'] % 20 == 0:
+            try:
+                from dev_job import progress
+                progress({'action': row['index'], 'total': None, 'label': label[:60],
+                          'simulatedSeconds': row['elapsedSeconds']})
+            except ImportError:
+                pass
+        if outcome['status'] == 'partial' and (outcome.get('reasonCode') or outcome['reason']) not in allowed_partial:
+            raise ValueError(f"{label}: unexpected partial: {outcome['reason']}")
+        return outcome
+
+    def command(self, name, **arguments):
+        if name != 'preview':
+            raise ValueError('Only preview is available in a direct episode')
+        return self.engine.preview(arguments['action'], include_view=False)
+
+    def save(self, name):
+        import copy
+        from resectionlab.imaging import save_case
+        from rehearse_glioma_walkthrough import dump, file_hash
+        if name == 'last-accepted':
+            name = f'last-accepted-{len(self.engine.actions)}'
+        path = self.output / (name + '.ressectionlab')
+        if path.exists():
+            # A witness saved again by a later staged run (for example first-bipolar) keeps its position.
+            name = f'{name}-{len(self.engine.actions)}'
+            path = self.output / (name + '.ressectionlab')
+        if path.exists():
+            raise ValueError(f'{path.name} exists; a staged run never overwrites a package')
+        artifacts = copy.copy(self.artifacts)
+        toolbox = dict(artifacts['surgical_toolbox'])
+        toolbox['branches'] = {**toolbox['branches'], self.branch: self.engine.snapshot()}
+        toolbox['position'] = len(self.engine.actions)
+        artifacts['surgical_toolbox'] = toolbox
+        rules = {key: self.landmarks[key] for key in ('openingRule', 'patchSiteRule', 'lesionEvidence')
+                 if key in self.landmarks}
+        if rules:
+            artifacts['host_opening'] = {'caseHash': self.case_hash, 'sceneId': self.scene.identity, **rules}
+            if 'lesionEvidence' not in rules:
+                data = self.case.metadata.get('data_case') or {}
+                artifacts['host_opening']['unknown'] = sorted(set(self.case.unknowns) |
+                                                             set(data.get('missing_anatomy') or ()))
+        pending = path.with_suffix('.partial.ressectionlab')
+        save_case(self.case, pending, artifacts=artifacts)
+        pending.replace(path)
+        result = {'schema': 'resectionlab.glioma-walkthrough-history.v1', 'caseHash': self.case_hash,
+                  'branchId': self.episode, 'parent': self.parent, 'stage': self.phase, 'file': path.name,
+                  'sha256': file_hash(path), 'position': len(self.engine.actions),
+                  'finalId': self.engine.state_id, 'actions': self.rows, 'attempts': len(self.attempts),
+                  'driver': 'direct in-process engine resumed from an embedded checkpoint state'}
+        if self.parent.get('resumedFromSavedState'):
+            result['provenance'] = self.parent['label']
+            result['declaredModels'] = self.parent['declarations']
+        bounds = {}
+        for item in self.rows:
+            phase = bounds.setdefault(item['phase'], {'first': item['index'], 'last': item['index']})
+            phase['last'] = item['index']
+        result['phaseBoundaries'] = bounds
+        if self.attempts and self.attempts[-1]['status'] == 'rejected':
+            result['lastRefusal'] = self.attempts[-1]
+        dump(self.output / (name + '.json'), result)
+        print(f"{name}   {result['position']}   {result['finalId']}   {path}", flush=True)
+        try:
+            from dev_job import progress
+            progress({'action': result['position'], 'total': None, 'checkpoint': name,
+                      'stateId': result['finalId']})
+        except ImportError:
+            pass
+
+
+def replay_command(args, output, landmarks):
+    from time import perf_counter
+    from engine_segment_bench import load_package
+    from resectionlab.desktop_bridge import BridgeSession
+    from rehearse_glioma_walkthrough import DesktopEpisode, dump
+    output.mkdir(parents=True, exist_ok=False)
+    with TemporaryDirectory() as scratch, closing(BridgeSession(Path(scratch))) as bridge:
+        DesktopEpisode(bridge, args.source.absolute(), output, landmarks, False)
+    live = DirectEpisode(output / 'editable-start.ressectionlab', output, landmarks)
+    if live.scene.identity != landmarks['sceneId']:
+        raise ValueError('Source geometry and landmarks differ')
+    recorded = load_package(args.recorded)[1]['actions']
+    witness = args.recorded.with_suffix('.json')
+    receipt = json.loads(witness.read_text()) if witness.is_file() else None
+    live.phase = 'dura'
+    begin = perf_counter()
+    try:
+        summary = replay_standoff(live, recorded, landmarks, cutter=args.cutter, receipt=receipt,
+                                  settle_seconds=args.settle_seconds, stage_registered_site=args.registered_site)
+        if args.registered_site:
+            summary['registeredStandOff'] = finish_exposed_field(live, landmarks)
+    except Exception:
+        live.save('last-accepted')
+        raise
+    summary.update(wallSeconds=perf_counter() - begin, recorded=str(args.recorded), position=len(live.engine.actions),
+                   stateId=live.engine.state_id)
+    live.save(args.cutter + '-standoff')
+    dump(output / 'replay-summary.json', summary)
+    print(json.dumps({k: summary[k] for k in ('patchDeclared', 'notes', 'stoppedBeforeRecordedIndex', 'position',
+                                              'stateId', 'wallSeconds')}, default=str), flush=True)
 
 
 def main():
@@ -62,6 +668,31 @@ def main():
     run.add_argument('--output', type=Path, required=True)
     run.add_argument('--through', choices=STAGES, default='closure')
     run.add_argument('--resume', action='store_true', help='Continue a named checkpoint on its own practice branch')
+    run.add_argument('--stop-after', help='Continuation checkpoint name after which the run stops (staged runs)')
+    run.add_argument('--wall-budget-seconds', type=float,
+                     help='Stop at the next stage checkpoint once this much wall time is spent (direct runs)')
+    run.add_argument('--direct', action='store_true',
+                     help='Use the in-process engine from an intact source or an embedded checkpoint')
+    run.add_argument('--declare-models', choices=('integrated', 'sandbox'),
+                     help='With --direct: declare the integrated models after positioning or in a continuation fork')
+    again = commands.add_parser('replay', help='Re-execute a recorded opening on a bound intact case under the sandbox set')
+    again.add_argument('source', type=Path)
+    again.add_argument('--landmarks', type=Path, required=True)
+    again.add_argument('--recorded', type=Path, required=True, help='Package whose recorded actions are re-executed')
+    again.add_argument('--output', type=Path, required=True)
+    again.add_argument('--cutter', default='cusa', help='Stop at this instrument\'s stand-off (before its first apply)')
+    again.add_argument('--registered-site', action='store_true',
+                       help='Declare and stage on the registered lesion-facing cortical site')
+    again.add_argument('--settle-seconds', type=float, default=0.,
+                       help='At the first tools-out state after the opening, wait up to this long for the lattice to rest')
+    for name, intent in (
+        ('stand-off', 'Stage inactive CUSA above the registered cortex from an open-dura checkpoint'),
+        ('probe-patch', 'Record a stock dissector loading the patch from a separate copy of the stand-off'),
+    ):
+        command = commands.add_parser(name, help=intent)
+        command.add_argument('source', type=Path)
+        command.add_argument('--landmarks', type=Path, required=True)
+        command.add_argument('--output', type=Path, required=True)
     run.add_argument('--cache', type=Path, help='Persistent verified-cache directory under testcases/outputs for resumed runs')
     run.add_argument('--allow-cold-replay', action='store_true',
                      help='Replay the checkpoint when the cache has no entry for it (default with --cache: refuse with CACHE_MISS)')
@@ -82,14 +713,71 @@ def main():
     if args.command == 'audit':
         audit(args.package, require_complete=args.require_complete)
         return
-    output = args.output.absolute()
-    if '..' in output.parts or not output.is_relative_to(ROOT / 'testcases' / 'outputs'):
-        parser.error('Choose a new directory under testcases/outputs')
-    output.mkdir(parents=True, exist_ok=False)
-    from resectionlab.desktop_bridge import BridgeSession
+    from plan_host_access import _output
+    output = _output(args.output)
     from host_rehearsal_frame import TableEpisode
     landmarks = json.loads(args.landmarks.read_text())
+    if args.command == 'replay':
+        if args.registered_site:
+            if args.cutter != 'cusa':
+                parser.error('--registered-site stages the CUSA')
+            landmarks['patchSiteRule'] = 'registered-pia-v1'
+        replay_command(args, output, landmarks)
+        return
+    if args.command in ('stand-off', 'probe-patch'):
+        from rehearse_glioma_walkthrough import dump
+        landmarks['patchSiteRule'] = 'registered-pia-v1'
+        output.mkdir(parents=True, exist_ok=False)
+        live = DirectEpisode(args.source, output, landmarks)
+        if live.scene.identity != landmarks['sceneId'] or live.case_hash != landmarks['caseHash']:
+            raise ValueError('Source geometry and landmarks differ')
+        stand_off = args.command == 'stand-off'
+        operation = finish_exposed_field if stand_off else prove_patch_contact
+        try:
+            witness = operation(live, landmarks)
+        except Exception:
+            live.save('last-accepted')
+            raise
+        live.save('cusa-standoff' if stand_off else 'patch-contact')
+        dump(output / 'registered-site.json', witness)
+        print(json.dumps(witness), flush=True)
+        return
+    if args.direct:
+        if args.cache is not None:
+            parser.error('--direct uses no bridge cache')
+        output.mkdir(parents=True, exist_ok=args.resume)
+        source = args.source.absolute()
+        if not args.resume:
+            from resectionlab.desktop_bridge import BridgeSession
+            with TemporaryDirectory() as scratch, closing(BridgeSession(Path(scratch))) as bridge:
+                DesktopEpisode(bridge, source, output, landmarks, False)
+            source = output / 'editable-start.ressectionlab'
+        declarations = {'integrated': integrated_declarations(), 'sandbox': sandbox_declarations}.get(args.declare_models)
+        live = TableEpisode(DirectEpisode(source, output, landmarks, declarations))
+        if args.wall_budget_seconds is not None:
+            from time import perf_counter
+            live.live.wall_deadline = perf_counter() + args.wall_budget_seconds
+        from host_staged_operation import ClosureRefused, WallBudgetSpent
+        try:
+            perform(live, landmarks, args.through, args.stop_after)
+            save_run_endpoint(live, args.through, stop_after=args.stop_after)
+        except WallBudgetSpent as spent:
+            print('WALL_BUDGET_SPENT:', spent, flush=True)
+            raise SystemExit(3)
+        except ClosureRefused as refused:
+            # An honest refusal: the recorded readiness state is saved and closure is not attempted.
+            live.save('closure-refused')
+            print('CLOSURE_REFUSED:', refused, flush=True)
+            raise SystemExit(4)
+        except Exception:
+            live.save('last-accepted')
+            raise
+        return
+    output.mkdir(parents=True, exist_ok=False)
+    from resectionlab.desktop_bridge import BridgeSession
     with TemporaryDirectory() as scratch, closing(BridgeSession(Path(scratch))) as bridge:
+        if args.declare_models is not None:
+            parser.error('--declare-models forks a checkpoint in process; use it with --resume --direct')
         if args.cache is not None:
             cache = args.cache.absolute()
             if '..' in cache.parts or not cache.is_relative_to(ROOT / 'testcases' / 'outputs'):
@@ -101,11 +789,11 @@ def main():
             bridge.surgical_allow_provisional = args.provisional
         live = TableEpisode(DesktopEpisode(bridge, args.source, output, landmarks, args.resume))
         try:
-            perform(live, landmarks, args.through)
+            perform(live, landmarks, args.through, args.stop_after)
+            save_run_endpoint(live, args.through, stop_after=args.stop_after)
         except Exception:
             live.save('last-accepted')
             raise
-        live.save('complete' if args.through == 'closure' else 'early-' + args.through)
 
 
 if __name__ == '__main__':

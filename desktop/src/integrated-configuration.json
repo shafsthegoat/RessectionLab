@@ -1,0 +1,17 @@
+{
+  "schema": "resectionlab.integrated-configuration.v1",
+  "note": "The sandbox's integrated configuration, read by desktop/src/practice-input.ts and scripts/integrated_rehearsal.py. Change a value here only.",
+  "stepping": {"steppingRevision": 2, "worldClockHz": 40},
+  "order": ["removalField2", "tissueMechanics4", "cusaPassiveContact", "embeddedVessels", "membranes", "fluidLaw4"],
+  "removalField": {"schema": "resectionlab.removal-field.v1", "revision": 2, "cusaTipRevision": 3,
+                   "materialBoundary": "pia-clipped-v1", "suctionAcquisitionMaterial": "material-boundary-v1"},
+  "tissueMechanics": {"revision": 4, "cutBoundaryRevision": 1, "frazierContactRevision": 1, "passiveContactRevision": 1},
+  "staticLatticeRevision": 1,
+  "staticLatticeNote": "Added to the tissueMechanics declaration only when the state holds a legacy lattice at rest that no revision-3 patch owns (surgical_patch_centre.static_lattice_needed; the bridge publishes patchCentre.staticLattice).",
+  "patch": {"halfWidthMm": 6, "cellsPerElement": 2, "vesselMarginMm": 6, "arachnoidRadiusMm": 6, "vesselNodeSpacingMm": 0.5,
+            "maxVesselPaths": 32},
+  "cusaPassiveContactRevision": 1,
+  "embeddedVesselsRevision": 1,
+  "membranesRevision": 1,
+  "fluidLawRevision": 4
+}

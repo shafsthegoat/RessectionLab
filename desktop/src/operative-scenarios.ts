@@ -3,7 +3,7 @@
  * it, rehearsal truth (audit data a surgeon would not have), or UNKNOWN.
  * Nothing here is computed beyond formatting the engine's own fields, except
  * the renderer's tip proximity, which is labelled estimated. */
-import type {OperatorMapping,OperatorNavigation,SurfaceSample,SurgicalView} from './surgical-types';
+import type {OperatorMapping,OperatorNavigation,SurfaceSample,SurgicalOutcome,SurgicalView} from './surgical-types';
 import {brainShiftSummary,type BrainShiftViewV1} from './viewer/brainShiftField.ts';
 
 type Point3=[number,number,number];
@@ -53,6 +53,14 @@ export function observedSeconds(view:SurgicalView,audit=false) {
 }
 
 export function observedSlots(view:SurgicalView,audit=false) {
+  if(!audit&&view.episodeDisplay){
+    const slots:Record<string,Pick<SurgicalView['slots'][string],'instrument'|'active'|'inserted'>>={};
+    for(const name of Object.keys(view.episodeDisplay.hands)){
+      const slot=view.slots[name];
+      if(slot)slots[name]={instrument:slot.instrument,active:slot.active,inserted:slot.inserted};
+    }
+    return slots;
+  }
   return !audit&&requiresObservation(view)?currentObservation(view)?.slots??{}:view.slots;
 }
 
@@ -158,11 +166,12 @@ function portFlow(ports:readonly {modeledFlowMm3PerSecond:number|null}[]) {
 export function scenarioReadout(view:SurgicalView|null|undefined,proximity?:TipProximity|null,audit=false):ScenarioLine[] {
   if(!view)return [];
   const lines:ScenarioLine[]=[];
+  const cutWallGrip=view.physics?.brain?.declaration?.frazierContactRevision===1;
   for(const [hand,grip] of Object.entries(currentObservation(view)?.suctionGrip??{})){
     const release=grip.release;
     const status=grip.engaged?'grip engaged at this state':release?
       `${suctionReleaseText[release.reason]} · action ${release.actionNumber} at ${release.elapsedSeconds.toFixed(1)} s`:'no grip at this state';
-    lines.push({key:`suction-grip-${hand}`,tone:'suction',text:`Simulated ${hand} suction · ${status}`});
+    lines.push({key:`suction-grip-${hand}`,tone:'suction',text:`Simulated ${hand} ${cutWallGrip?'cut-wall ':''}suction · ${status}${cutWallGrip?' · grip requires supported, edited tissue':''}`});
   }
   const shift=audit?brainShiftSummary(view.brainShiftV1 as BrainShiftViewV1|undefined):null;
   if(shift)lines.push({key:'shift',tone:'scenario',text:shift.started?
@@ -251,7 +260,8 @@ export function scenarioReadout(view:SurgicalView|null|undefined,proximity?:TipP
   const injury=view.surgicalInjuryV1 as InjuryDisplay|undefined;
   if(injury&&injury.eventCount){
     const structures=[...new Set(injury.events.flatMap(e=>e.structures))];
-    lines.push({key:'injury',tone:'injury',text:`Injury recorded · contused ${injury.totalsMm3.contused.toFixed(0)} mm³ · lacerated ${injury.totalsMm3.lacerated.toFixed(0)} mm³`+
+    const checkpoint=view.episodeDisplay?.stale.includes('surgicalInjuryV1')?' at checkpoint':'';
+    lines.push({key:'injury',tone:'injury',text:`Injury recorded${checkpoint} · contused ${injury.totalsMm3.contused.toFixed(0)} mm³ · lacerated ${injury.totalsMm3.lacerated.toFixed(0)} mm³`+
       (injury.vesselInjured.length?` · ${injury.vesselInjured.length} vessel cells`:'')+(injury.avulsions?` · ${injury.avulsions} avulsion${injury.avulsions>1?'s':''}`:'')+
       (structures.length?` · ${structures.join(', ')}`:'')});
   }
@@ -261,22 +271,33 @@ export function scenarioReadout(view:SurgicalView|null|undefined,proximity?:TipP
   return lines;
 }
 
-export type UrgentTone='bleeding'|'injury'|'navigation';
-export interface PracticeStatus {elapsed:string;removed:string;bloodLoss:string;urgent:{tone:UrgentTone;text:string;detail?:string}|null}
+export type UrgentTone='bleeding'|'injury'|'navigation'|'contact';
+export interface PracticeStatus {elapsed:string;removed:string;bloodLoss:string;urgent:{tone:UrgentTone;text:string;detail?:string;cusaEffectProximity?:true}|null}
 const finite=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n);
 
 /** The operative status reports observations. Model accounting requires an explicit teaching audit. */
-export function practiceStatus(view:SurgicalView,originalTargetMm3?:number|null,audit=false):PracticeStatus {
+export function practiceStatus(view:SurgicalView,originalTargetMm3?:number|null,audit=false,
+  outcome?:SurgicalOutcome|null,selectedHand?:string):PracticeStatus {
   const seconds=observedSeconds(view,audit);
   const elapsed=finite(seconds)?`${Math.floor(seconds/60)}:${String(Math.floor(seconds%60)).padStart(2,'0')}`:'time unknown';
   if(!audit){
     const field=fieldInspection(view);
-    return {elapsed,removed:'Residual UNKNOWN',bloodLoss:'',urgent:field?.sample.centerObscured?
-      {tone:'bleeding',text:'Field obscured at last inspection'}:null};
+    const receipt=outcome?.status==='accepted'&&outcome.stateId&&outcome.stateId===view.stateId
+      &&(!selectedHand||outcome.passiveContact?.slot===selectedHand)?outcome.passiveContact:undefined;
+    const parts=receipt?.parts;
+    const shaft=parts?.includes('shaft'),tip=parts?.includes('tip');
+    const cusa=receipt&&view.cusaPassiveContactModel?.revision===1&&observedSlots(view)?.[receipt.slot]?.instrument==='cusa';
+    const contact=cusa?(shaft?'Shaft contacted tissue':tip?'Inactive CUSA contact guard engaged':null):
+      shaft&&tip?'Tip and shaft contacted tissue':shaft?'Shaft contacted tissue':tip?'Tip contacted tissue':null;
+    const proximity=cusa&&receipt?.cusaEffectProximity?'Inactive CUSA effect range near tissue':null;
+    return {elapsed,removed:'Residual UNKNOWN',bloodLoss:'',urgent:contact?{tone:'contact',text:contact,
+      ...(proximity?{detail:proximity,cusaEffectProximity:true}:{})}:proximity?{tone:'contact',text:proximity,cusaEffectProximity:true}:
+      field?.sample.centerObscured?{tone:'bleeding',text:'Field obscured at last inspection'}:null};
   }
   const remaining=view.originalTargetResidualMm3;
+  const atCheckpoint=(field:'originalTargetResidualMm3'|'surgicalInjuryV1')=>view.episodeDisplay?.stale.includes(field)?' at checkpoint':'';
   const removed=finite(originalTargetMm3)&&originalTargetMm3>0&&finite(remaining)?
-    `${+(100*(originalTargetMm3-remaining)/originalTargetMm3).toFixed(1)}% of target`:'target removal unknown';
+    `${+(100*(originalTargetMm3-remaining)/originalTargetMm3).toFixed(1)}% of target${atCheckpoint('originalTargetResidualMm3')}`:'target removal unknown';
   const bleeding=bleedingSummary(view.vesselBleedingV1 as VesselBleedingState|undefined);
   const ports=view.vesselLumenV1?.segments.flatMap(s=>s.openPorts??[])??[];
   const woundVolume=ports.reduce((total,port)=>total+port.generatedMm3,0);
@@ -298,7 +319,7 @@ export function practiceStatus(view:SurgicalView,originalTargetMm3?:number|null,
   }
   else if(injury?.eventCount){
     const structures=[...new Set(injury.events.flatMap(e=>e.structures))];
-    urgent={tone:'injury',text:`Injury · lacerated ${injury.totalsMm3.lacerated.toFixed(0)} mm³`,...(structures.length?{detail:`${structures[0]}${structures.length>1?` +${structures.length-1}`:''}`}:{})};
+    urgent={tone:'injury',text:`Injury${atCheckpoint('surgicalInjuryV1')} · lacerated ${injury.totalsMm3.lacerated.toFixed(0)} mm³`,...(structures.length?{detail:`${structures[0]}${structures.length>1?` +${structures.length-1}`:''}`}:{})};
   }else if(truth&&finite(truth.navigationErrorMm)&&truth.navigationErrorMm>=1)
     urgent={tone:'navigation',text:`Rehearsal truth · navigation off ${mm(truth.navigationErrorMm)}`};
   return {elapsed,removed,bloodLoss,urgent};

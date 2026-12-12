@@ -3,10 +3,13 @@
 Repository upkeep follows the [maintenance policy](../CONTRIBUTING.md): keep current-use material,
 retire obsolete code/docs/artifacts, and archive useful history outside the tracked tree.
 
-As of November 21, 2026, the maintained application is Electron/React/TypeScript
-with the Python engine and optional compiled C++ backend. This tree combines
-the November 16 structure-aware harm and canonical endpoint work (`b80d2e9e`,
-PR #20), repository cleanup and archive restoration support, and the completed
+The maintained application is Electron/React/TypeScript with the Python engine,
+an optional compiled C++ backend and, since November 30, 2026, a second optional
+extension for the revision-2 world tick. The next section describes the
+real-time engine work from November 30 through December 3. The rest of this overview was written on
+November 21, 2026: that tree combined the November 16 structure-aware harm and
+canonical endpoint work (`b80d2e9e`, PR #20), repository cleanup and archive
+restoration support, and the completed
 [EDEN2020 segmented synthetic cohort](eden2020-healthy-synthetic.md).
 
 The EDEN collection contains 15 segmented healthy baselines and 120 organic
@@ -38,15 +41,137 @@ study keeps eight synthetic targets separate from its healthy anatomy.
 [Reproduce the desktop checks](fresh-patient-reproduction.md#desktop-workflow-and-smoke-test) ·
 [Resume the versioned migration](data-rebuild.md#native-study-migration).
 
+## Real-time engine work (November 30, 2026)
+
+**Closed December 12, 2026.** The branch was closed with its real-time gates unmet. The state at the close,
+the gate table, the known defects and the order to resume are in
+[Real-time engine branch closed](operative-rehearsal-resume.md#real-time-engine-branch-closed-december-12-2026).
+The summary below is the record up to December 11.
+
+Branch `shaf/the-game-engine-branch` works toward real-time simulator
+infrastructure on the paused CTRL_1277 operation: an acquired healthy head with a generated tumour and estimated
+skull, cortex, vessels and tracts. The timed interactive workloads use one Apple M2 Pro and CTRL_1277. The separate access experiment also uses CTRL_1686. It is a research
+prototype, not a medical device. The authoritative statement of what is met is the
+[exit-gates table](operative-rehearsal-resume.md#exit-gates-for-the-engine-speed-and-real-time-work-set-november-30-2026);
+this section summarises it.
+
+**December 3.** In the registered CTRL_1277 microscope, six native drags moved the
+inactive CUSA and all three reversals returned to the starting tip. Matching visible
+frames took 138–559 ms. With the Frazier, a checked 0.25 mm draw moved two held
+tissue owners by 0.462 and 0.476 mm. Both returned within 0.009 mm of their starting
+positions after deactivation. The 31-second desktop recordings at both sizes show four
+progressive cuts, irrigation, aspiration, held traction and reversal, release and checked
+withdrawal in one episode. The filmed grip ran at 5.53–6.04 completed frames/s and
+8.08–8.99 physical ticks/s (0.202–0.225 simulated seconds per wall second). The first
+cut removed 16 sub-samples 1.88–1.95 mm from the accepted tip, beyond the visible
+metal. The pale cut rim also differs from the posed pial contact surface in places.
+[Hands-on controls](rehearsal-performance.md#native-drag-completion-and-the-oblique-frazier-view-december-3) · [Progressive cut and reversal](rehearsal-performance.md#progressive-cut-and-held-direction-reversal-december-3) · [Cut-wall registration evidence](../desktop/src/viewer/README.md#shared-source-pial-contact)
+
+An optional inactive CUSA model distinguishes verified hardware contact from proximity
+of the wider treatment envelope. On the registered test sequence, three exterior moves
+added no contusion. The subsequent move still produced shaft contact and a visible
+contusion. Selecting **Move tool** in the compact app reproduced that exact action and
+displayed both shaft contact and effect-range proximity. [Inactive CUSA contact](cusa-contact-model.md#inactive-hardware-contact)
+
+On the separate registered 12-notch CUSA cut, the December 3 production build
+rendered 8.88–9.21 frames/s. The visible tool pose or tissue removal changed
+1.81–1.84 times/s. Physics advanced 13.05–13.72 ticks/s (0.326–0.343× real
+time). The slowest of four inputs at each window size first became visible
+after 0.77–1.22 s. Both runs reached the same cut and withdrew successfully.
+[Accepted motion, visible updates and throughput](rehearsal-performance.md#matched-quiet-live-performance-with-the-combined-build-december-3)
+
+**December 1.** The practice pad now steers an instrument in the camera plane, through depth and in rotation while the user applies it. Matched films and stills at both window sizes show a cut on the exposed CTRL_1277 cavity wall and fluid leaving under Frazier suction. The two initial CUSA gestures measured 22–23 FPS and 18–19 physical ticks per wall second. A later pair with the same 100 ms quantum measured 16–18 physical ticks per wall second. Input and geometry latency remain open. On a separate registered full-head episode the Frazier acquired cortical tissue, loaded it and released it under local hex mechanics. A 0.5 mm withdrawal moved the held cortical owner by 0.146 mm. The initial desktop grip films put the shaft in front of the measured tissue. In five additional frozen camera views a neighboring wall surface obscured it. The shared pial boundary and hex law are explicit episode declarations. [Desktop gesture measurements](rehearsal-performance.md#direct-live-manipulation-on-the-stage-6-recording-december-1) · [Local tissue mechanics](surgical-physics-v2.md#tissue-mechanics-revision-3) · [Shared source pia](../desktop/src/viewer/README.md#shared-source-pial-contact)
+
+**What exists.** Unless marked opt-in, the recorded laws are unchanged and every recorded state id is reproduced.
+- Bit-exact speedups of the reference law (engine-speed batches 1, 2 and 3a). Each replaced path stays selectable
+  through `RESECTIONLAB_REFERENCE_PATHS`. See the [engine speed handoff](operative-rehearsal-resume.md#engine-speed-handoff).
+- Opt-in stepping revision 2 adds a world clock beside the motion clock, with contact-free flight
+  ([design](surgical-physics-v2.md#stepping-revision-2-world-clock-and-free-flight)). Under it run a resident world
+  state with an occupancy memo, an optional native field kernel (`_world_cpp`), redo-journal rollback, pinned
+  unchanged-world occupancy and a `fork()` of 1.75 ms on the haemostasis checkpoint
+  ([resident state](surgical-physics-v2.md#resident-world-state-and-native-field-tick),
+  [scopes, journal and forks](surgical-physics-v2.md#unchanged-world-scopes-journaled-rollback-and-forks)).
+- Opt-in sub-cell CUSA removal field `removalFieldV1` ([law and renderer contract](cusa-contact-model.md#sub-cell-removal-field-removalfieldv1)).
+- Opt-in fluid law revision 2: hydrostatic fill and spill per liquid body
+  ([law](surgical-physics-v2.md#fluid-law-revision-2-hydrostatic-fill-and-spill-per-body)).
+- Closure readiness revisions 2 and 3: angled views, and the clear-irrigation standard. Revision 3 counts wall under
+  a lining as unseen, with the bed beneath UNKNOWN ([batch record](operative-rehearsal-resume.md#1-second-engine-batch-for-closure-done-november-30-closure-refused)).
+- Segmented parallel verification and warm reopen ([verifying and reopening](operative-rehearsal-resume.md#verifying-and-reopening-the-recording)).
+- Live practice from a saved late state (resumed from that state, not replay-verified), field-level view deltas,
+  the live simulation loop and tiered renderer admission
+  ([how to start](desktop-workflow.md#start-a-real-time-practice-episode-from-a-saved-late-state),
+  [measurements](rehearsal-performance.md#live-practice-on-a-late-real-head-state-november-30)).
+- Display: a cavity wall drawn from the removal field, cut-wall tissue materials and level-surface liquid
+  ([viewer contracts](../desktop/src/viewer/README.md#source-resolution-surfaces)).
+- Tract-membership harm accounting (revision 2). Function stays UNKNOWN
+  ([contract](functional_evidence.md#stimulation-mapping-estimate-and-structure-aware-harm-functionalmappingv1)).
+  An operator-observation environment and one shared action contract ([observation](rl-observation-gap.md#operator-observation-and-hidden-truth-november-30)).
+- A two-corridor comparison under sampled hidden truth. It covers one host, starts after exposure and runs 200 actions
+  per arm ([results and limits](approach-comparison-checkpoint.md#two-corridors-under-sampled-hidden-truth-november-30-2026)).
+
+**Headline numbers.**
+- Reference law under legacy stepping: a `git archive` export of `84309f3e` against the branch head on a quiet
+  machine, with every state id equal. A early opening 75.0 → 54.0 s (1.39×), B debulking 61.5 → 19.5 s (3.16×),
+  C field control 59.8 → 11.7 s (5.12×), D late field control 252.9 → 37.5 s (6.74×), E haemostasis
+  110.8 → 12.0 s (9.26×) ([table](rehearsal-performance.md#clean-final-comparison-of-the-reference-law-november-30)).
+- Stepping revision 2 at 40 Hz, headless, is a different stepping law: 1.12–1.73 simulated seconds per wall second
+  on B–E. Under the legacy law C, D and E run at 0.30–0.56.
+- The November 30 held-step workload in the hidden desktop ran 35–38 world ticks per wall second and 0.88–0.94 simulated seconds per
+  wall second, at 64–83 fps. Every state the loop sends is shown, with 12–13 ms renderer admission.
+- On the 459-action package, a warm bridge open takes 4.89–5.24 s. Segmented verification takes 157–205 s with
+  five workers, against 768 s sequentially.
+- A frozen December 3 engine at `0dc8ed62` reproduced all 1,897 Run 9 actions and
+  1,898 state IDs. Three fresh processes reopened the fully verified endpoint in
+  6.99–7.24 s. [Replay proof and warm opens](operative-rehearsal-resume.md#verifying-and-reopening-the-recording)
+
+**Not met** (from the exit gates):
+- 5× on every workload: A and B fall short (1.39× and 3.16×).
+- Real time under the legacy law: not met on C, D and E.
+- Input-to-visible p95 under 100 ms: not met. Press-to-visible is 165–210 ms; on a CUSA advance, received-to-visible
+  is 39 / 82 ms (median / p95).
+- No pre-change latency baseline exists.
+- On one liquid-heavy frozen state the GPU p95 is 13.4 ms, against the 12 ms target.
+- The full Run 9 proof exceeded the 15-minute cold target. Its verification jobs
+  occupied the heavy-job lock for 51.6 minutes.
+- Whole-cell cuts made before the removal-field declaration retain terraces. The legacy raster missed the source cortex by about
+  1.9 mm at p95. The registered pial law uses the source triangles for intact contact. In episodes declaring
+  cut-boundary transport, the engine tests locally retained sub-cells in their deformed positions and the renderer uses
+  the same support to pose the smoothed wall. The registered two-size desktop trial carved 11.17 mm³. Its first settled
+  cut took 7.30–7.78 seconds from activation. Liquid still uses raster cells, and the renderer draws deep grey matter,
+  cerebellum and brainstem from cells. [Filmed cut and retraction](rehearsal-performance.md#filmed-cusa-contact-with-cut-boundary-transport)
+- Patient-specific constitutive parameters, vessel anchoring and injury calibration remain unknown. The local hex model has
+  been tested on a registered head and on generated controls.
+- On the second head, CTRL_1686, the operator parked the flap, secured the dura at 100° of reflection and reached a superficial tumour sector. At action 476 the first treatment stage had removed 103 mm³ of generated tumour and 104 mm³ of additional non-target tissue on the whole-cell ledger. Slow ooze persisted and deeper wall findings remained unknown. The route comparisons and procedure receipts are in the
+  [frozen access experiment](../artifacts/access-planning-v1/RESULT.md).
+
+**Owner decisions, November 30, 2026.**
+- This goal is real-time simulator infrastructure, with no RL training.
+- The wall-stop v1 experiment stands as a recorded degenerate result: all three learned policies stop immediately.
+  No v2 was run ([record](rl-readiness.md#wall-stop-skill-experiment-harness)).
+- Open: whether the readiness thresholds or the operative approach should change. That is the owner's clinical
+  decision.
+
+Finished evidence is archived on the owner's drive under `qc/engine-speed-20261130/`
+([ledger](local-storage-ledger.md)).
+
 ## Operative realism gap ledger
 
-**Paused on November 30, 2026.** The owner paused this work to speed up the engine first: a cold replay of the
-recorded 1,897-action operation takes more than four hours. The operation is incomplete: 22.7 percent of the tumour is
-removed, haemostasis is recorded to action 1,897, and the engine's readiness law refuses closure. No gap below has been
-accepted or deferred by the owner, and the final films, latency gate and attending review have not been run. The
-[resume guide](operative-rehearsal-resume.md) gives the exact state, the gap ledger as of the pause, the specified next
-engine batch, the engine-speed evidence and where the files are. The dated ledgers below record earlier iterations and
-are true only of the runs they name.
+**Paused on November 30, 2026 for engine speed.** A cold replay of the recorded 1,897-action operation took more than
+four hours. The engine-speed prerequisite of the [resume guide](operative-rehearsal-resume.md#0-prerequisite-engine-speed)
+is only partly met (see the section above):
+- the warm open is under 10 s on the 459-action package;
+- the reference law is 5× faster or more on C, D and E, but not on A or B;
+- run 9 exceeded the cold-time limit and stopped at signed action 500. Two resumptions sealed all 1,897 actions on the archived December 1 source. Three authenticated opens took 11.75, 11.79 and 11.99 s. [Verification record](operative-rehearsal-resume.md#verifying-and-reopening-the-recording)
+
+The operation has ended in honest closure refusals twice. Both runs stopped resection at about 23 percent for limited
+exposure through the corticotomy, and the readiness law refused closure on observable criteria:
+- run 10, legacy laws, action 2,346: 23.5 percent removed, revision-2 readiness;
+- run 11, all new models, action 2,171: 23.0 percent removed, revision-3 readiness.
+
+No gap below has been accepted or deferred by the owner, and the final films, latency gate and attending review
+have not been run. The [resume guide](operative-rehearsal-resume.md) gives the exact state, the gap ledger as of the
+pause, the engine-speed evidence and where the files are. The dated ledgers below record earlier iterations and are
+true only of the runs they name.
 
 Work on branch `shaf/surgical-realism` aims at one complete, realistic rehearsal,
 positioning to closure. The needs it serves (N1–N7) are listed in the
@@ -377,6 +502,18 @@ is refused without a current passing record. The engine ledger (wounds,
 reservoirs, active ooze) is recorded beside it but never gates closure or
 reaches the operator; closure over it is recorded as unseen bleeding, a
 postoperative haematoma risk. In run 9 (resumed from that stop; the cold replay reached the recorded identity) the tail lined 1,611 mm³ of wall, pressed and retrieved a patty for 6 min and swept 44 tunnels. Six guarded records then failed on observable criteria while visible return was zero: three cavity columns of tumour rim removed at action 1,043 lie under the retained dural margin, outside any axial footprint, and 88 cavity columns stayed under static liquid one re-angled suction pass could not clear (0.80 of the cavity seen). Closure was refused by the engine; the episode ends at action 1,897 without closure.
+
+**Second engine batch, November 30 (run 10).** Readiness revision 2 judges the cavity wall instead of axial columns:
+windows along declared microscope directions within 30° of the entry normal, sightlines through vacated cells only,
+liquid clear by the operator observation's occlusion law applied to the field-wide tint (an upper bound under the
+fluid ledger's one uniform mixture), up to four direction pairs bound to one state digest, wall no admissible
+direction sees capped at 2 percent, and a pair failing when the visible level or blood content rises. Revision 1 and
+the recorded runs replay to identical ids. Resumed in process from action 1,513, a closed sector now stops only its
+own sector; after one extent stage and two corticotomy extensions to the edge of the opened dura the operator stopped
+for limited exposure at action 1,741 with 3,218 mm³ (23.5 percent) of tumour removed. After haemostasis, three guarded
+records refused closure at actions 2,144–2,346: 0.27 of the wall seen, 20.5 percent of it unseeable from any
+admissible direction, and the visible blood content rising 0.65 mm³ per window. Closure was not attempted. The
+operator still plans from exact segmentation. Details: [resume guide](operative-rehearsal-resume.md#where-the-operation-stands).
 
 On this intact case both backends found solid interior contact in the skull,
 cortex, white matter and generated tumour rim and core. At the middle of the

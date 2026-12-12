@@ -175,6 +175,8 @@ def test_live_capture_publishes_each_saved_checkpoint_for_a_warm_resume(scene, t
     warm = SurgicalEngine.restore(scene, saved, use_cache=True, verified_cache=cache, require_warm=True,
                                   continue_capture=True)
     assert warm.state_id == saved['stateId'] and cache.last_hit['match'] == 'exact'
+    pending = warm.__dict__['_verified_writer']
+    assert pending.base is not None and not list(pending.directory.glob('part-*')), 'a warm open links nothing yet'
     warm.step(inspect(.5))
     again = warm.snapshot()
     assert vc.publish_live(warm, again)['published']

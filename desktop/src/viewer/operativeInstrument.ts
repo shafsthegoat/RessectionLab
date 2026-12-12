@@ -10,15 +10,59 @@ export function annularInstrumentShell(length:number, inner:number, outer:number
     new THREE.Vector2(outer,upper),new THREE.Vector2(inner,upper),new THREE.Vector2(inner,lower)],32);
 }
 
+/** The V4 research tube fits the stock axial shaft and ends at the working centre. */
+export function checkedCusaShaft(tool: SurgicalTool, slot: SurgicalSlot) {
+  const parts = tool.physicalProfile?.parts;
+  if (tool.id !== 'cusa' || tool.physicalProfile?.profileId !== 'cusa' || !parts || parts.length !== slot.contactGeometry?.length) return false;
+  const shaft = slot.contactGeometry[parts.indexOf('shaft')];
+  const working = slot.contactGeometry[parts.indexOf('aspiration-lumen')];
+  return shaft?.part === 'shaft' && shaft.radiusMm === .5 && shaft.a[0] === 0 && shaft.a[1] === 0 && shaft.a[2] === -40 && shaft.b.every(v => v === 0)
+    && working?.part === 'working' && working.radiusMm === 1.5 && working.a.every(v => v === 0) && working.b.every(v => v === 0);
+}
+
+export type CusaTipDescriptor={revision:2|3;outerRadiusMm:number;innerRadiusMm:number;exactLengthMm:number;
+  faceLocal:[number,number,number];axisLocal:[number,number,number];
+  shaft?:{aLocal:[number,number,number];bLocal:[number,number,number];radiusMm:number}};
+
+/** The engine's flat-tip descriptor when it is complete and consistent, else undefined (no flat tube is drawn). */
+export function cusaTipDescriptor(slot:SurgicalSlot):CusaTipDescriptor|undefined{
+  const tip=(slot as SurgicalSlot&{cusaTip?:Partial<CusaTipDescriptor>}).cusaTip;
+  if(!tip||(tip.revision!==2&&tip.revision!==3))return undefined;
+  const finite=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v);
+  const vector=(v:unknown)=>Array.isArray(v)&&v.length===3&&v.every(finite);
+  const ro=tip.outerRadiusMm,ri=tip.innerRadiusMm;
+  if(!finite(ro)||!finite(ri)||!(ri>0&&ro>ri))return undefined;
+  const axis=tip.axisLocal??[0,0,1];
+  if(!vector(tip.faceLocal??[0,0,0])||!vector(axis)||Math.hypot(...axis)<1e-9)return undefined;
+  // Revision 2 descriptors of earlier builds carry no length: the engine's exact length was 12 mm.
+  const length=tip.exactLengthMm??12;
+  if(!finite(length)||!(length>0))return undefined;
+  if(tip.revision===3&&!(tip.shaft&&vector(tip.shaft.aLocal)&&vector(tip.shaft.bLocal)&&finite(tip.shaft.radiusMm)))return undefined;
+  return {revision:tip.revision,outerRadiusMm:ro!,innerRadiusMm:ri!,exactLengthMm:length,
+    faceLocal:(tip.faceLocal??[0,0,0]) as [number,number,number],axisLocal:axis as [number,number,number],shaft:tip.shaft};
+}
+
+function cusaShaftFromCover(slot:SurgicalSlot,tool:SurgicalTool){
+  const parts=tool.physicalProfile?.parts??[], segment=slot.contactGeometry?.[parts.indexOf('shaft')];
+  return segment?.part==='shaft'?{aLocal:segment.a as [number,number,number],bLocal:segment.b as [number,number,number],
+    radiusMm:segment.radiusMm}:undefined;
+}
+
+/** Parts of the proximal assembly not drawn in the requested-pose ghost (the accepted instrument draws them). */
+export const GHOST_HIDDEN_FORMS=new Set(['proximal-shank','motor-handpiece','ultrasonic-handpiece','driver-grip','flat-handle','spring-grip',
+  'lever-arm','valve-grip','pencil-grip','angled-neck','finger-loop']);
+
 /** Native local capsules describe the moving limbs, conservative guard and
  * distal shaft. Model the visible metal/insulation inside each capsule. */
-export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:boolean):THREE.Group {
+export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:boolean,cusaTube=false):THREE.Group {
   const group=new THREE.Group();
   group.name='instrument:'+tool.id;
   group.userData.physicsContactGeometry=true;
   const material=(color:string,metalness:number,roughness:number)=>new THREE.MeshStandardMaterial({
-    color:ghost?'#8ce8d2':color,metalness,roughness,transparent:ghost,opacity:ghost?.38:1,depthWrite:!ghost,
+    color:ghost?'#8ce8d2':color,metalness,roughness,transparent:ghost,opacity:ghost?.2:1,depthWrite:!ghost,
   });
+  // Removal field revision 2: the flat-faced CUSA tube from the engine descriptor (`slot.cusaTip`).
+  const flat=tool.id==='cusa'?cusaTipDescriptor(slot):undefined;
   const steel=material('#d5dce0',.68,.25), bevel=material('#edf3f4',.62,.18),
     body=material('#75818b',.65,.35), insulation=material('#345c85',.14,.4),
     ceramic=material('#ddc9a6',.25,.39), recessed=material('#263039',.33,.55);
@@ -32,9 +76,64 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
   };
   const cylinder=(parent:THREE.Group,r:number,length:number,shade:Shade,y=0)=>
     metalwork(parent,new THREE.CylinderGeometry(r,r,length,24),shade,y);
+  const parts=tool.physicalProfile?.parts??[], segments=slot.contactGeometry??[];
+  const suction=segments[parts.indexOf('suction-lumen')];
+  const suctionOuter=slot.suctionMouthGeometry?.outerRadiusMm??(suction?.radiusMm??0)*.94;
+  const suctionInner=slot.suctionMouthGeometry?.innerRadiusMm??suctionOuter*.68;
 
-  for(const [index,segment] of (slot.contactGeometry??[]).entries()){
-    const form=tool.physicalProfile!.parts[index];
+  if(flat){
+    // The drawn metal is the engine's collision metal, every dimension from the descriptor (no hard-coded length).
+    // Moderate metalness: without an environment map a near-mirror metal renders almost black, and the open
+    // bore must read as darker than the wall and its rim face.
+    const titanium=material('#c3c8cb',.45,.32), bore=material('#2b2f33',.3,.7), face=material('#e8ebec',.4,.22);
+    for(const m of [titanium,bore,face])m.side=THREE.DoubleSide;
+    const tube=new THREE.Group();tube.name='instrument:cusa-flat-tip';
+    // Tool-local frame of the tip: origin at faceLocal, +Z along axisLocal.
+    tube.position.set(...flat.faceLocal);
+    tube.quaternion.setFromUnitVectors(new THREE.Vector3(0,0,1),new THREE.Vector3(...flat.axisLocal).normalize());
+    group.add(tube);
+    const ro=flat.outerRadiusMm, ri=flat.innerRadiusMm, length=flat.exactLengthMm;
+    const along=(mesh:THREE.Mesh)=>{mesh.rotation.x=Math.PI/2;return mesh;}; // lathe/cylinder +Y -> tool +Z
+    const parts:THREE.Mesh[]=[];
+    if(flat.revision===3){
+      // Open annular tube: the wall r in [Ri, Ro] over z in [-L, 0]. The lathe draws the back, the outer wall and
+      // the rim; the inner wall r = Ri is the lumen skin below (one surface there, so no depth fighting).
+      const wall=along(new THREE.Mesh(new THREE.LatheGeometry([new THREE.Vector2(ri,-length),new THREE.Vector2(ro,-length),
+        new THREE.Vector2(ro,0),new THREE.Vector2(ri,0)],48),titanium));
+      wall.name='instrument:cusa-flat-wall';parts.push(wall);
+      // The rim face (Ri <= r <= Ro at z = 0), brighter than the wall; drawn over the lathe's own rim by depth offset.
+      face.polygonOffset=true;face.polygonOffsetFactor=-1;face.polygonOffsetUnits=-1;
+      const rim=new THREE.Mesh(new THREE.RingGeometry(ri,ro,48,1),face);
+      rim.name='instrument:cusa-flat-rim';parts.push(rim);
+      // The inner wall (r = Ri), darker than the outer wall so the open lumen reads as a bore.
+      const lumen=along(new THREE.Mesh(new THREE.CylinderGeometry(ri,ri,length,48,1,true),bore));
+      lumen.position.z=-length/2;lumen.name='instrument:cusa-flat-bore';parts.push(lumen);
+    }else{
+      // Revision 2 collides with a SOLID cylinder r <= Ro, z in [-L, 0]: the face is closed metal.
+      const body=along(new THREE.Mesh(new THREE.CylinderGeometry(ro,ro,length,48,1,true),titanium));
+      body.position.z=-length/2;body.name='instrument:cusa-flat-tube';
+      const ring=new THREE.Mesh(new THREE.RingGeometry(ri,ro,48,1),face);ring.name='instrument:cusa-flat-face';
+      const mouth=new THREE.Mesh(new THREE.CircleGeometry(ri,48),bore);mouth.name='instrument:cusa-flat-mouth';
+      parts.push(body,ring,mouth);
+    }
+    // The shaft capsule behind the exact length (its round end closes the revision 3 bore at L - Ro on the axis).
+    const shaft=flat.shaft??cusaShaftFromCover(slot,tool);
+    if(shaft){
+      const a=new THREE.Vector3(...shaft.aLocal),b=new THREE.Vector3(...shaft.bLocal),span=a.distanceTo(b);
+      const capsule=new THREE.Mesh(new THREE.CapsuleGeometry(shaft.radiusMm,span,8,48),titanium);
+      capsule.position.copy(a).add(b).multiplyScalar(.5);
+      capsule.quaternion.setFromUnitVectors(yAxis,span?b.clone().sub(a).normalize():new THREE.Vector3(0,0,1));
+      capsule.name='instrument:cusa-flat-shaft';parts.push(capsule);
+    }
+    for(const mesh of parts){mesh.castShadow=!ghost;mesh.receiveShadow=!ghost;tube.add(mesh);}
+    group.userData.cusaFlatTip={revision:flat.revision,outerRadiusMm:ro,innerRadiusMm:ri,exactLengthMm:length};
+  }
+  for(const [index,segment] of segments.entries()){
+    const form=parts[index];
+    // The flat tube above replaces the distal capsules (they are conservative helpers inside the cylinder).
+    // The catalogue names the stock CUSA's parts ('aspiration-lumen' for the working sphere), so the flat
+    // tube's working part is matched by its contact role, not its catalogue form.
+    if(flat&&(form==='flat-annular-tip'||form==='shaft'||segment.part==='working'))continue;
     const mouth=form==='suction-lumen'?slot.suctionMouthGeometry:undefined;
     const a=new THREE.Vector3(...(mouth?.startMm??segment.a)), b=new THREE.Vector3(...(mouth?.endMm??segment.b));
     const length=a.distanceTo(b),r=segment.radiusMm;
@@ -43,6 +142,9 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
     frame.position.copy(a).add(b).multiplyScalar(.5);
     const direction=length?b.clone().sub(a).normalize():new THREE.Vector3(0,0,1);
     frame.quaternion.setFromUnitVectors(yAxis,direction);group.add(frame);
+    // The requested-pose ghost shows the working part only: a translucent handpiece over the field hid the tissue
+    // (its frame stays, empty, so every contact part keeps its named frame).
+    if(ghost&&GHOST_HIDDEN_FORMS.has(form))continue;
 
     if(form==='finger-loop'){
       const loop=new THREE.Shape();
@@ -63,6 +165,11 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
     }else if(form==='valve-grip'||form==='pencil-grip'){
       solid(frame,r*.88,length,form==='valve-grip'?steel:body);
       for(const fraction of [-.35,-.27,.33])cylinder(frame,r*.96,length*.025,insulation,length*fraction);
+    }else if(form==='shaft'&&cusaTube){
+      // The 0.78 mm bore is illustrative. The solver still uses the recorded shaft and working sphere.
+      metalwork(frame,annularInstrumentShell(length,.39,r),steel).name='instrument:cusa-shaft-bore';
+    }else if((form==='shaft'||form==='proximal-shank')&&suctionInner>0&&suctionOuter<=r){
+      metalwork(frame,annularInstrumentShell(length,suctionInner,suctionOuter),steel);
     }else if(form==='proximal-shank'||form==='angled-neck'){
       solid(frame,r,length,steel);
     }else if(form==='shaft'){
@@ -88,13 +195,15 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
         }
         metalwork(rotor,new THREE.TubeGeometry(new THREE.CatmullRomCurve3(curve),18,r*.035,5,false),body);
       }
+    }else if(form==='aspiration-lumen'&&cusaTube){
+      // The shaft's open rim is at the centre of the contact and treatment sphere.
+      continue;
     }else if(form.endsWith('lumen')||form==='irrigation-nozzle'){
-      // A true visible annular end and inner wall. The ball-shaped CUSA
-      // acoustic/contact envelope remains authoritative for tissue work.
+      // The historical CUSA sphere describes numerical contact and treatment.
       const len=length||r*.95,outer=mouth?.outerRadiusMm??r*(length?.94:.74),inner=mouth?.innerRadiusMm??outer*.68;
       const shell=annularInstrumentShell(len,inner,outer);
       metalwork(frame,shell,form==='aspiration-lumen'?ceramic:steel);
-      cylinder(frame,inner*.995,.05,recessed,-len*.35);
+      if(form!=='suction-lumen')cylinder(frame,inner*.995,.05,recessed,-len*.35);
     }else if(['scissor-edge','blade-heel','blade-point','side-cutter','driver-bit'].includes(form)){
       if(form==='side-cutter'||form==='driver-bit'){
         const cutter=metalwork(frame,new THREE.CylinderGeometry(r*.87,r,length,form==='driver-bit'?6:8),body);

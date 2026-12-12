@@ -1,0 +1,294 @@
+'use strict';
+// --episode of verify-live-practice.cjs: one persistent revision-3 episode (src/surgical-episode-run.ts) driven through
+// the production controls for --duration seconds, hidden. Both hands move freely (live manipulation keys), the cutter
+// applies, the other hand grips (G) when it can, the panel activates and deactivates, withdraws and re-enters, and
+// exchanges an instrument; every goal's end is recorded with its operator outcome class (a hold the engine
+// could not take shows "No purchase."). Measured from the renderer's own record (EpisodeRun.log and .meter):
+//   responseMs       production input to the GPU fence of a frame drawing its engine-accepted physical consequence
+//   unmatched        inputs with no attributable change in a fenced frame
+//   displayFps       fenced frames per second; tickRate and simulatedOverWall from the POSE stream
+//   staleGeometry    fenced frames drawing an older FIELD revision than one received a frame interval before
+//   memory           process working sets and JS heap every 10 s (growth first two samples to last two)
+// Nothing here moves a tool or changes a state except through the production controls.
+const assert = require('node:assert/strict');
+const {gestureSchedule} = require('./live-scenario.cjs');
+
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const keyCodes = {KeyW: ['w', 87], KeyS: ['s', 83], KeyG: ['g', 71], Space: [' ', 32], ArrowLeft: ['ArrowLeft', 37],
+  ArrowRight: ['ArrowRight', 39], ArrowUp: ['ArrowUp', 38], ArrowDown: ['ArrowDown', 40]};
+
+// Page side: feed the run's meter with the viewer's frames (the POSE revision and FIELD revision each draws) and fences.
+const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episodeHarness={frames:0,fences:0,goals:[],ends:[],stale:{},motion:{},
+  wall:{sampledFrames:0,staleFrames:0,pendingFrames:0,maxAgeTicks:0},longTasks:[]};
+  document.documentElement.dataset.episodeHarness='';
+  const observer=new PerformanceObserver(list=>{for(const e of list.getEntries())h.longTasks.push({at:e.startTime,ms:e.duration});});
+  observer.observe({type:'longtask'});
+  document.addEventListener('anatomy-frame',e=>{const run=globalThis.__resectionlabEpisode,d=e.detail,eng=d.engineFrame;
+    if(!run||run.finished||!eng)return;
+    const pose=/^episode:([^:]+):/.exec(eng.poseStateId??'');
+    if(pose?.[1]!==run.id)return;
+    const m=/^episode:[^:]+:(\\d+)(?::\\d+)?$/.exec(eng.settledStateId??'');
+    run.meter.frame(d.serial,{episodeId:pose[1],at:d.submittedAt,poseRevision:eng.poseRevision??-1,
+      fieldRevision:m?Number(m[1]):eng.settledStateId?0:null,wallRevision:d.episodeWall?.wallRevision,
+      slots:eng.slots,removal:eng.settledStateId?eng.removal:null});
+    if(eng.poseRevision!==null)for(const [slot,hand] of Object.entries(eng.slots??{})){
+      const s=h.motion[slot]??={position:hand.position,maxMm:0};
+      s.maxMm=Math.max(s.maxMm,Math.hypot(...hand.position.map((p,i)=>p-s.position[i])));
+      const g=h.gesture;
+      if(g?.slot===slot){
+        g.position??=hand.position;
+        g.maxMm=Math.max(g.maxMm,Math.hypot(...hand.position.map((p,i)=>p-g.position[i])));
+      }
+    }
+    for(const field of JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.episodeStale??'[]')){
+      const s=h.stale[field]??={from:d.submittedAt,last:d.submittedAt,frames:0};s.last=d.submittedAt;s.frames++;
+    }
+    h.frames++;});
+  document.addEventListener('anatomy-gpu',e=>{const run=globalThis.__resectionlabEpisode;if(run&&!run.finished&&e.detail.completed!==false){run.meter.fence(e.detail.serial,performance.now());h.fences++;}});
+  document.addEventListener('anatomy-gpu',e=>{const run=globalThis.__resectionlabEpisode,wall=e.detail.episodeWall;
+    if(!run||run.finished||!e.detail.completed||wall?.episodeId!==run.id)return;
+    if(wall.pending)h.wall.pendingFrames++;
+    if(wall.ageTicks!==null){h.wall.sampledFrames++;if(wall.ageTicks>0)h.wall.staleFrames++;
+      h.wall.maxAgeTicks=Math.max(h.wall.maxAgeTicks,wall.ageTicks);}});
+  document.addEventListener('surgical-episode-goal',e=>h.goals.push({...e.detail,at:performance.now()}));
+  document.addEventListener('surgical-episode-end',e=>h.ends.push({episodeId:e.detail.episodeId,summary:e.detail.summary,failure:e.detail.failure,at:performance.now()}));
+  return true;})()`;
+
+function episodeCoverage({measured,phases,outcomes}) {
+  const episodeId=measured?.episodeId;
+  const matches=(measured?.meter?.matches??[]).filter(row=>row.episodeId===episodeId&&Number.isSafeInteger(row.seq)&&row.seq>0);
+  const performed=phases.filter(p=>/^(left|right)-\d+$/.test(p.name));
+  const matchesPhase=(phase,effect)=>matches.some(row=>row.slot===phase.slot&&row.effect===effect&&row.inputAt>=phase.start&&row.inputAt<=phase.end);
+  const required=['activate-0','deactivate-0','left-withdraw-0','withdraw-1','return-to-field'];
+  for(const {phase} of outcomes)if(/^(park-active|activate|deactivate)-/.test(phase)&&!required.includes(phase))required.push(phase);
+  const covered=Object.fromEntries(required.map(phase=>{
+    const goal=outcomes.find(o=>o.phase===phase&&o.episodeId===episodeId&&o.outcomeClass==='accepted');
+    return [phase,!!goal&&matches.some(row=>row.seq===goal.setSeq&&row.slot===goal.slot)];
+  }));
+  for(const phase of performed)covered[phase.name]=matchesPhase(phase,'move');
+  for(const slot of ['left','right'])if(!performed.some(p=>p.slot===slot))covered[`${slot} steering`]=false;
+  covered.carving=performed.some(phase=>phase.act&&matchesPhase(phase,'removal'));
+  const missing=Object.keys(covered).filter(key=>!covered[key]);
+  return {passed:!!episodeId&&(measured?.meter?.measured??0)>0&&matches.length>0&&!missing.length,passedCount:Object.keys(covered).length-missing.length,
+    requiredCount:Object.keys(covered).length,covered,missing};
+}
+
+async function run({js, q, press, point, until, wait, send, byName, choose, hand, number, snapshot, appMetrics, durationS, seed, log}) {
+  const out = {durationS, seed, phases: [], outcomes: [], memory: [], episodes: [], error: null};
+  const keyTo = (code, down) => send('dispatchKeyEvent', {type: down ? 'keyDown' : 'keyUp', code, key: keyCodes[code][0],
+    windowsVirtualKeyCode: keyCodes[code][1], nativeVirtualKeyCode: keyCodes[code][1]});
+  const now = () => js('performance.now()');
+  const enabled = label => js(`!!(${byName(label)}) && !(${byName(label)}).matches(':disabled')`);
+  const episodeId = () => js('globalThis.__resectionlabEpisode&&!globalThis.__resectionlabEpisode.finished?globalThis.__resectionlabEpisode.id:null');
+  const section = "document.querySelector('[aria-label=\"Live manipulation\"]')";
+  const handCard = slot => js(`([...document.querySelectorAll('.surgical-slots button')].find(b=>b.querySelector('strong')?.textContent.trim()===${q(slot+' hand')})?.innerText??'')`);
+  const handState = slot => js(`(()=>{const run=globalThis.__resectionlabEpisode,p=run&&!run.finished?run.poses.newest:null,s=p?.slots[${q(slot)}];
+    return s?{instrument:s.instrument,active:s.active,inserted:s.inserted,grip:s.grip,held:s.held,position:s.position}:null})()`);
+  await js(install);
+  // Match a commanded control to its goal end in the same run, including replies that predate the IPC receipt.
+  const outcome = async (slot, kinds, since, limit = 20000) => {
+    const begun = Date.now();
+    for (;;) {
+      const row = await js(`(()=>{
+        const run=globalThis.__resectionlabEpisode;
+        const entry=run?.log.sent.find(s=>s.at>=${since}&&s.slot===${q(slot)}&&s.seq!==null&&${q(kinds)}.includes(s.goal?.kind));
+        return entry?window.__episodeHarness.goals.find(g=>g.episodeId===run.id&&g.setSeq===entry.seq&&g.slot===entry.slot)??null:null;
+      })()`);
+      if (row || Date.now() - begun > limit) return row;
+      const end = await js(`window.__episodeHarness.ends.find(e=>e.at>=${since}&&(e.failure||e.summary?.status==='failed'))??null`);
+      if(end)throw Error(end.failure??end.summary?.failure?.message??'The sidecar episode failed.');
+      await delay(50);
+    }
+  };
+  const record = (phase, row, extra = {}) => {
+    const r = {phase, at: row?.at ?? null, episodeId:row?.episodeId??null,setSeq:row?.setSeq??null,
+      ...extra, goal: row?.goal ?? null, status: row?.status ?? 'no goal end', outcomeClass: row?.outcomeClass ?? null};
+    out.outcomes.push(r);
+    log('episode', phase, r.goal ?? '-', r.status, r.outcomeClass ?? '');
+    return r;
+  };
+  const selectLive = async () => {
+    if (!await js(`!!(${byName('Live manipulation')})`)) return false;
+    await press('Live manipulation');
+    return true;
+  };
+  const liveMode = async () => {
+    if (!await selectLive()) return false;
+    await until(`!!(${byName('Take instrument')}) && !(${byName('Take instrument')}).matches(':disabled')`, 10000);
+    await press('Take instrument');
+    await until(`(${section})?.dataset.steerEngaged==='on'`, 10000);
+    const padExpr = `document.querySelector('[aria-label="Manipulation pad"]')`;
+    const pad = await point(padExpr);
+    await until(`document.activeElement===${padExpr}`, 5000);
+    await send('dispatchMouseEvent', {type: 'mouseMoved', x: pad.x, y: pad.y});
+    return true;
+  };
+  const putDown = async () => { if (await js(`(${section})?.dataset.steerEngaged==='on'`)) await press('Put down instrument'); };
+  // One held gesture of seeded key changes (live-scenario.gestureSchedule), all keys released at the end.
+  const gesture = async (name, slot, ms, act, gesSeed, grip = false) => {
+    await hand(slot);
+    if (!await liveMode()) return out.phases.push({name, slot, skipped: 'live manipulation unavailable'});
+    const row = {name, slot, act, start: await now()}, down = new Set();
+    await js(`window.__episodeHarness.gesture={slot:${q(slot)},position:null,maxMm:0}`);
+    try {
+      for (const step of gestureSchedule(ms, {act, seed: gesSeed})) {
+        await delay(step.waitMs);
+        if (!step.code || !keyCodes[step.code]) continue;
+        await keyTo(step.code, step.down);
+        if (step.down) down.add(step.code); else down.delete(step.code);
+      }
+    } finally { for (const code of [...down, 'Space', 'KeyW', 'KeyS']) await keyTo(code, false).catch(() => {}); }
+    row.maxMm=await js('window.__episodeHarness.gesture.maxMm');
+    await js('void(window.__episodeHarness.gesture=null)');
+    if (grip && await js(`(${section})?.textContent.includes('Hold G')`)) {
+      const at = await now();
+      await keyTo('KeyG', true); await delay(1500);
+      record(name + '-grip', await outcome(slot, ['activate'], at), {slot});
+      const released = await now();
+      await keyTo('KeyG', false);
+      record(name + '-grip-release', await outcome(slot, ['deactivate'], released), {slot});
+    }
+    await putDown();
+    row.end = await now();
+    out.phases.push(row);
+  };
+  // A live panel control as a goal of the episode.
+  const panel = async (phase, slot, label, kinds) => {
+    await hand(slot); await selectLive();
+    try { await wait(() => enabled(label), label + ' available', 7000); }
+    catch { return record(phase, null, {slot, control: label, unavailable: true}); }
+    const at = await now();
+    await press(label);
+    const result = record(phase, await outcome(slot, kinds, at), {slot, control: label});
+    if(result.status==='no goal end')result.hand=await handState(slot);
+    if (result.outcomeClass==='accepted'&&(result.goal==='activate'||result.goal==='deactivate')) {
+      await wait(async () => (await handState(slot))?.active === (result.goal==='activate'), slot + ' activation POSE', 12000);
+    }
+    return result;
+  };
+  const exchange = async (phase, slot, instrument) => {
+    await hand(slot); await selectLive();
+    try { await wait(() => enabled('Practice instrument'), 'instrument exchange available', 10000); }
+    catch { return record(phase, null, {slot, instrument, unavailable: true}); }
+    const at = await now();
+    await choose('Practice instrument', instrument);
+    return record(phase, await outcome(slot, ['exchange'], at), {slot, instrument});
+  };
+  const sampleMemory = async () => {
+    const heap = await js('performance.memory?{used:performance.memory.usedJSHeapSize,total:performance.memory.totalJSHeapSize}:null');
+    out.memory.push({...appMetrics(), at: await now(), heap});
+  };
+  const started = Date.now(), until_ = started + durationS * 1000;
+  const memoryTimer = setInterval(() => { sampleMemory().catch(() => {}); }, 10000);
+  try {
+    await sampleMemory();
+    out.startDisplay=await snapshot();
+    // A saved checkpoint can have an active hand. The app intentionally blocks taking it until it is inactive.
+    for (const slot of ['right', 'left']) {
+      await hand(slot);
+      if (await enabled('Deactivate tool')) {
+        const end = await panel('park-active-' + slot, slot, 'Deactivate tool', ['deactivate']);
+        assert.equal(end.outcomeClass, 'accepted', 'Could not deactivate the saved ' + slot + ' instrument');
+        await wait(async () => (await handState(slot))?.active === false, slot + ' inactive POSE', 10000);
+      }
+    }
+    const catalog = await js(`[...(${byName('Practice instrument')})?.options??[]].map(o=>o.value)`);
+    const leftStart = await js(`(${byName('left hand')})?1:0`) ? (await (async () => { await hand('left'); return js(`(${byName('Practice instrument')})?.value`); })()) : null;
+    const other = catalog.find(id => id !== leftStart && /bipolar|suction|frazier/i.test(id)) ?? catalog.find(id => id !== leftStart) ?? null;
+    for (let cycle = 0; Date.now() < until_; cycle++) {
+      log('episode cycle', cycle, Math.round((Date.now() - started) / 1000), 's');
+      await gesture(`right-${cycle}`, 'right', 8000, cycle % 2 === 0, seed + cycle);
+      if (Date.now() >= until_ && cycle>1) break;
+      if ((await handState('left'))?.inserted)
+        await gesture(`left-${cycle}`, 'left', 5000, false, seed + 1000 + cycle, true);
+      await panel(`activate-${cycle}`, 'right', 'Activate tool', ['activate']);
+      await delay(1000);
+      await panel(`deactivate-${cycle}`, 'right', 'Deactivate tool', ['deactivate']);
+      if (cycle === 1) {
+        // Place at the withdrawn exterior pose first. Return through a checked move toward the previous tip.
+        const target=(await handState('right'))?.position;
+        const w = await panel(`withdraw-${cycle}`, 'right', 'Withdraw tool', ['withdraw']);
+        if (w.outcomeClass==='accepted') {
+          await wait(async () => (await handState('right'))?.inserted===false, 'right withdrawn', 30000);
+          await wait(async () => (await handCard('right')).includes('Withdrawn'), 'right hand card shows withdrawn', 5000);
+        }
+        if (w.outcomeClass==='accepted'&&target) {
+          const exterior=(await handState('right')).position;
+          for(const [i,axis] of ['R','A','S'].entries())await number('Tool position '+axis,+exterior[i].toFixed(5));
+          const placed=await panel('exterior-placement','right','Place tool',['place']);
+          if(placed.outcomeClass==='accepted'){
+            // Exterior placement deliberately leaves the instrument withdrawn. A checked move inserts it.
+            await wait(async()=>(await handState('right'))?.inserted===false,'right at the exterior placement',10000);
+            for(const [i,axis] of ['R','A','S'].entries())await number('Tool position '+axis,+target[i].toFixed(5));
+            const since=await now();
+            await press('Move tool');
+            const end=record('return-to-field',await outcome('right',['move'],since,30000),{slot:'right'});
+            if(end.outcomeClass==='accepted')await wait(async () => (await handState('right'))?.inserted===true, 'right reinserted', 5000);
+            const position=(await handState('right'))?.position??exterior;
+            end.inserted=(await handState('right'))?.inserted===true;
+            end.travelTowardFieldMm=Math.hypot(...exterior.map((v,i)=>v-target[i]))-Math.hypot(...position.map((v,i)=>v-target[i]));
+            if(end.inserted)await wait(async () => (await handCard('right')).includes('Inserted'), 'right hand card shows insertion', 5000);
+          }
+        }
+      }
+      if (cycle === 0 && other && leftStart) {
+        await hand('left'); await selectLive();
+        const w=await panel(`left-withdraw-${cycle}`, 'left', 'Withdraw tool', ['withdraw']);
+        if(w.outcomeClass==='accepted'){
+          await wait(async () => (await handState('left'))?.inserted===false, 'left withdrawn', 30000);
+          const ex=await exchange(`exchange-${cycle}`, 'left', other);
+          if(ex.outcomeClass==='accepted'){
+            await wait(async () => (await handState('left'))?.instrument===other, 'left exchanged', 15000);
+            const label=await js(`(${byName('Practice instrument')})?.selectedOptions[0]?.textContent.trim()??''`);
+            await wait(async () => !!label&&(await handCard('left')).includes(label), 'left hand card shows exchanged instrument', 5000);
+            ex.confirmed=true;
+          }
+        }
+      }
+      const id = await episodeId();
+      if (id && !out.episodes.includes(id)) out.episodes.push(id);
+    }
+  } catch (error) {
+    out.error = String(error.stack ?? error);
+  } finally { clearInterval(memoryTimer); }
+  await sampleMemory().catch(() => {});
+  // The run's own record before it ends: meter summary, goal ends, poses, fields, rate events.
+  out.measured = await js(`(()=>{const run=globalThis.__resectionlabEpisode;if(!run)return null;const l=run.log;
+    return {episodeId:run.id,meter:run.meter.summary(),sent:l.sent.length,refused:l.refused,poses:l.poses.length,
+      behindPoses:l.poses.filter(p=>p.behind).length,fields:l.fields.filter(f=>!f.skipped).length,fieldsSkipped:l.fields.filter(f=>f.skipped).length,
+      fieldApplyMs:l.fields.filter(f=>!f.skipped).map(f=>f.applyMs),goals:l.goals.length,rates:l.rates,started:l.started??null,failure:l.failure??run.failed??null,
+      harness:(()=>{const {frames,fences,motion,stale,wall,longTasks}=window.__episodeHarness;
+        return {frames,fences,motion,stale,wall,longTasks:longTasks.filter(t=>t.at>=l.startedAt)};})()}})()`);
+  out.coverage=episodeCoverage(out);
+  // Leave: the production control ends the episode; its committed endpoint is inspected and shown.
+  if (await js(`!!(${byName('End episode')})`)) {
+    const at = await now();
+    await press('End episode');
+    await wait(() => js(`window.__episodeHarness.ends.some(e=>e.at>=${at})`), 'episode end', 45000).catch(() => {});
+  }
+  out.ends = await js('window.__episodeHarness.ends');
+  if(out.ends.at(-1)?.summary?.status==='stopped'){
+    const stateId=out.ends.at(-1).summary.stateId;
+    try{
+      await wait(async()=>{
+        const d=await snapshot();
+        return d.stateId===stateId&&d.panelStateId===stateId&&d.deferredPending!=='1';
+      },'committed endpoint drawn',50000);
+      out.endDisplay=await snapshot();
+    }catch(error){out.error??=String(error);}
+  }
+  // Mean of the last two samples minus the first two (MiB), per process kind and JS heap.
+  const mem = out.memory;
+  if (mem.length > 2) {
+    const firstMinute = mem.slice(0,2), lastMinute = mem.slice(-2);
+    const mean = (rows, f) => rows.reduce((a, m) => a + (f(m) ?? 0), 0) / rows.length;
+    out.memoryGrowth = {minutes: (mem.at(-1).at - mem[0].at) / 60000,
+      ...Object.fromEntries(['renderer', 'gpu', 'main', 'sidecar'].map(k => [k + 'MiB', {first: mean(firstMinute, m => m[k]), last: mean(lastMinute, m => m[k]),
+        growth: mean(lastMinute, m => m[k]) - mean(firstMinute, m => m[k])}])),
+      heapMiB: {first: mean(firstMinute, m => m.heap?.used / 2 ** 20), last: mean(lastMinute, m => m.heap?.used / 2 ** 20),
+        growth: mean(lastMinute, m => m.heap?.used / 2 ** 20) - mean(firstMinute, m => m.heap?.used / 2 ** 20)}};
+  }
+  return out;
+}
+
+module.exports = {run,episodeCoverage};

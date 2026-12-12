@@ -3,9 +3,14 @@ import {joinedFreeField,type FieldSample} from './freeFieldSurface.ts';
 import type {SurgicalView} from '../surgical-types';
 import type {Point3} from './coordinates';
 import {placeInSourceFrame} from './sceneGeometry.ts';
-import {clipSheet} from './sourceSurfaceGeometry.ts';
+import {liquidBodies,LIQUID_BODY_STEP,liquidBodyBackend,type LiquidBodies,type LiquidBodyBackend,type LiquidBodyBackendFactory} from './liquidBody.ts';
 import {sameSurgicalGrid,sameFieldEntries} from './surgicalDisplayInputs.ts';
+import {FRESH_FILM_BACKSCATTER,FRESH_FILM_TRANSMITTANCE,LAMP_DEPTH_GAIN} from './cavityWallFinish.ts';
+import {WHOLE_BLOOD_ABSORPTION_PER_MM,WHOLE_BLOOD_SCATTERING_PER_MM,WHOLE_BLOOD_REFLECTANCE,POOL_ROUGHNESS,POOL_LAMP_RADIUS_MM,POOL_LAMP_OFF_AXIS_DEG,POOL_HIGHLIGHT_PEAK,POOL_SURROUND_RADIANCE,poolLampDirection} from './liquidOptics.ts';
+export {WHOLE_BLOOD_ABSORPTION_PER_MM,WHOLE_BLOOD_SCATTERING_PER_MM,WHOLE_BLOOD_REFLECTANCE,POOL_ROUGHNESS,POOL_LAMP_RADIUS_MM,POOL_LAMP_OFF_AXIS_DEG,POOL_HIGHLIGHT_PEAK,POOL_SURROUND_RADIANCE,poolLampDirection} from './liquidOptics.ts';
+import {LevelLiquid,fluidBodiesV2,levelLiquidEnabled} from './liquidLevel.ts';
 import {SupportedFluidGeometry,withinFluidIncidence,type FluidFloorSource,type FluidFloorTriangle} from './supportedFluidFilm.ts';
+import {hydrostaticContactFrame,WET_CONTACT_REACH_MM,type HydrostaticContactFrame} from './hydrostaticWetContact.ts';
 
 /** Display the current native free-cell inventories. Reservoirs have no spatial
  * extent and total modeled blood is never apportioned among mixed field cells. */
@@ -50,9 +55,6 @@ export function fieldLiquidAppearance(share:number|null){
 }
 /** Clear fluid (irrigation, CSF): a faint cool white seen through its own sheen. */
 export const CLEAR_FLUID='#eef3f2';
-/** Absorption (1/mm) of whole blood in the display's red, green and blue: weak in red, strong in green
- * and blue (haemoglobin); illustrative round figures. */
-export const WHOLE_BLOOD_ABSORPTION_PER_MM=[.35,26,30] as const;
 /** Colour of a clear fluid layer `depthMm` deep holding a blood fraction `fraction` (Beer-Lambert). */
 export function fluidTint(fraction:number,depthMm:number){
   const clear=new THREE.Color(CLEAR_FLUID),f=Math.max(0,Math.min(1,fraction)),d=Math.max(0,depthMm);
@@ -64,104 +66,259 @@ export function knownBloodFraction(view:SurgicalView){
   const packet=view.fieldBloodFractionV1;
   return packet&&packet.stateId===view.stateId&&Number.isFinite(packet.fraction)?packet.fraction:null;
 }
-/** Caption for the pooled fluid: its tint and where it comes from. */
+/** Caption for retained liquid composition. */
 export function fluidCaption(view:SurgicalView){
   if(!Object.values(view.fluid??{}).some(v=>v>0))return null;
   const fraction=knownBloodFraction(view);
+  if(view.fluidLawModelV1?.revision===3)return fraction===null?'Overall blood share unknown':
+    `${(100*fraction).toFixed(1)}% blood overall · fluid ledger`;
   return fraction===null?'pool composition unknown · drawn clear':
     `pool tinted as a uniform mixture, ${(100*fraction).toFixed(1)}% blood (fluid ledger)`;
 }
 
-/** The free surface of each connected pool the engine records (`displayFieldPoolsV1`): a level sheet, normal to
- * gravity at the pool's free-surface height, over the pool's top layer of wet cells (their in-plane
- * footprint low-passed, cut along its smooth contour), tinted by Beer-Lambert from the ledger's blood
- * share and as opaque as that share makes a few millimetres of fluid. Pools of fewer than
- * `POOL_SURFACE_MIN_CELLS` cells are left to the wet coat. */
-export const POOL_SURFACE_MIN_CELLS=20;
-export function poolSurface(view:SurgicalView,fraction:number|null){
-  const pools=view.displayFieldPoolsV1,fluid=view.fluid;
-  if(!pools?.pools?.length||!fluid||!Array.isArray(pools.gravityRasUnit))return null;
-  const up=new THREE.Vector3(...pools.gravityRasUnit).negate().normalize();
-  const reference=Math.abs(up.z)>.9?new THREE.Vector3(1,0,0):new THREE.Vector3(0,0,1);
-  const e1=reference.clone().cross(up).normalize(),e2=up.clone().cross(e1);
-  const [nx,ny,nz]=view.scene.shape,A=view.scene.affine;
-  const ras=(cell:number)=>{const x=Math.floor(cell/(ny*nz)),y=Math.floor(cell/nz)%ny,z=cell%nz;
-    return new THREE.Vector3(A[0][0]*x+A[0][1]*y+A[0][2]*z+A[0][3],A[1][0]*x+A[1][1]*y+A[1][2]*z+A[1][3],A[2][0]*x+A[2][1]*y+A[2][2]*z+A[2][3]);};
-  const cells=Object.entries(fluid).filter(([,v])=>v>0).map(([k])=>ras(Number(k)));
-  const positions:number[]=[],indices:number[]=[];
-  const step=.5,sigma=.6;
-  for(const pool of pools.pools){
-    if(!(pool.cells>=POOL_SURFACE_MIN_CELLS)||!Number.isFinite(pool.freeSurfaceHeightMm))continue;
-    const h=pool.freeSurfaceHeightMm;
-    // The pool's top layer: wet cells within a cell and a half under its free surface.
-    const top=cells.filter(p=>{const d=h-p.dot(up);return d>-.6&&d<1.6;}).map(p=>[p.dot(e1),p.dot(e2)]);
-    if(top.length<3)continue;
-    let u0=Infinity,u1=-Infinity,v0=Infinity,v1=-Infinity;
-    for(const [u,v] of top){u0=Math.min(u0,u);u1=Math.max(u1,u);v0=Math.min(v0,v);v1=Math.max(v1,v);}
-    u0-=3;v0-=3;u1+=3;v1+=3;
-    const su=Math.ceil((u1-u0)/step)+1,sv=Math.ceil((v1-v0)/step)+1,mask=new Float32Array(su*sv);
-    for(const [u,v] of top){
-      const i0=Math.max(0,Math.floor((u-.7-u0)/step)),i1=Math.min(su-1,Math.ceil((u+.7-u0)/step));
-      const j0=Math.max(0,Math.floor((v-.7-v0)/step)),j1=Math.min(sv-1,Math.ceil((v+.7-v0)/step));
-      for(let i=i0;i<=i1;i++)for(let j=j0;j<=j1;j++)if(Math.abs(u0+i*step-u)<=.5+1e-6&&Math.abs(v0+j*step-v)<=.5+1e-6)mask[i*sv+j]=1;
-    }
-    blurPlane(mask,su,sv,sigma/step);
-    // A level grid over the box, cut along the mask's 0.4 line (marching triangles: smooth outline).
-    const base=positions.length/3,grid=new Float32Array(su*sv*3),value=new Float32Array(su*sv),tris:number[]=[];
-    for(let i=0;i<su;i++)for(let j=0;j<sv;j++){
-      const p=up.clone().multiplyScalar(h).addScaledVector(e1,u0+i*step).addScaledVector(e2,v0+j*step);
-      grid.set([p.x,p.y,p.z],3*(i*sv+j));value[i*sv+j]=mask[i*sv+j]-.4;
-    }
-    for(let i=0;i+1<su;i++)for(let j=0;j+1<sv;j++){const a=i*sv+j,b=a+sv,c=a+1,d=b+1;tris.push(a,b,c,c,b,d);}
-    const normals=new Float32Array(grid.length);for(let k=0;k<normals.length;k+=3)normals.set([up.x,up.y,up.z],k);
-    const part=clipSheet(grid,normals,tris,value);
-    for(let k=0;k<part.positions.length;k++)positions.push(part.positions[k]);
-    for(let k=0;k<part.indices.length;k++)indices.push(base+part.indices[k]);
-  }
-  if(!indices.length)return null;
-  // To the source frame (the field's meshes are placed in it): RAS -> voxel.
-  const inverse=new THREE.Matrix4().set(...A.flat() as [number,number,number,number,number,number,number,number,number,number,number,number,number,number,number,number]).invert();
-  const voxel=new Float32Array(positions.length),q=new THREE.Vector3();
-  for(let k=0;k<positions.length;k+=3){q.set(positions[k],positions[k+1],positions[k+2]).applyMatrix4(inverse);voxel.set([q.x,q.y,q.z],k);}
-  const geometry=new THREE.BufferGeometry();
-  geometry.setAttribute('position',new THREE.BufferAttribute(voxel,3));geometry.setIndex(indices);geometry.computeVertexNormals();
-  // Seen in a deep cavity under the lamp's falloff: the mixture's colour, darkened.
-  const tint=fraction===null?new THREE.Color(CLEAR_FLUID):fluidTint(fraction,2.5).multiplyScalar(.3);
-  // A few millimetres of the mixture: nearly opaque at a tenth blood, a clear sheen when clear.
-  const opacity=fraction===null?.28:Math.min(.8,1-Math.exp(-(.35+14*fraction)));
-  const material=new THREE.MeshPhysicalMaterial({color:tint,transparent:true,opacity,depthWrite:false,roughness:.06,metalness:0,clearcoat:0,
-    specularIntensity:.6,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
-  // A liquid surface is never a perfect plane: a fine ripple breaks the coaxial lamp's reflection into glints
-  // instead of one flat white sheet (the surface faces the microscope along gravity in a lateral position).
-  const previous=material.onBeforeCompile;
-  material.onBeforeCompile=(shader,renderer)=>{
-    previous.call(material,shader,renderer);
-    shader.vertexShader='varying vec3 vPoolRest;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvPoolRest=position;');
-    shader.fragmentShader='varying vec3 vPoolRest;\nfloat poolHash(vec3 q){q=fract(q*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}\n'+
-      'float poolNoise(vec3 p){vec3 c=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mix(poolHash(c),poolHash(c+vec3(1,0,0)),f.x),mix(poolHash(c+vec3(0,1,0)),poolHash(c+vec3(1,1,0)),f.x),f.y),mix(mix(poolHash(c+vec3(0,0,1)),poolHash(c+vec3(1,0,1)),f.x),mix(poolHash(c+vec3(0,1,1)),poolHash(c+vec3(1,1,1)),f.x),f.y),f.z);}\n'+
-      shader.fragmentShader.replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
-      normal=normalize(normal+.35*(vec3(poolNoise(vPoolRest*1.7),poolNoise(vPoolRest*1.7+7.),poolNoise(vPoolRest*1.7+19.))-.5));`);
-  };
-  material.customProgramCacheKey=()=>'field-pool-surface-v1';
-  const mesh=new THREE.Mesh(geometry,material);
-  mesh.name='field:pool-surface';mesh.raycast=()=>{};mesh.renderOrder=3;
-  placeInSourceFrame(mesh,view.scene.affine);
-  return mesh;
+/** The recorded free liquid (`liquidBody.ts`) as liquid optics over the drawn cavity: one smooth closed body per
+ * face-connected set of wet cells (the engine's pools, `displayFieldPoolsV1`), holding each body's recorded volume.
+ * The engine's liquid is not level (its columns end at different heights and cells against tissue hold more
+ * than their volume), so the body follows the recorded cells, not one plane: its upward faces are the free
+ * surface wherever the liquid ends, and it meets the drawn wall along a smooth contact line. Only faces seen
+ * from the air side are drawn (front faces; the faces against the wall face into tissue). Two layers share it:
+ * - transmission (`field:pool-absorption`, multiplied over the wall and floor drawn under it): Beer-Lambert
+ *   attenuation of the ledger's blood share over the liquid's extent along each view ray (marched through the
+ *   bodies' own field, `opticalField`), down and back up, so a shallow margin leaves the wall visible through a
+ *   pink film and a deep part goes dark; the extent falls to zero at the contact line;
+ * - surface (`field:pool-surface`, screen-blended): the liquid's own reflection of the microscope lamp (water,
+ *   F0 0.02) from a lamp `POOL_LAMP_OFF_AXIS_DEG` off the viewing axis: the lamp's image, a Gaussian spot in the
+ *   half-vector angle whose width is the lamp's angular radius and the liquid's slope spread (`POOL_ROUGHNESS`),
+ *   tone-mapped to a bounded peak (`POOL_HIGHLIGHT_PEAK`, the camera's highlight compression), and the light the
+ *   blood cells scatter back out of the turbid mixture.
+ * With an unknown share the liquid is drawn clear (no attenuation, no scatter): only the surface remains. Every
+ * wet cell is drawn by its body (`userData.covered`), so none is drawn again as free liquid. */
+export const POOL_SURFACE_MIN_CELLS=2;
+/** The liquid is rebuilt when the wet cells change, any cell's liquid changes by more than
+ * `FLUID_REDRAW_CELL_MM3` (1.5 % of a 1 mm cell) or the total by more than `FLUID_REDRAW_TOTAL_FRACTION`
+ * since the drawn state. A held step of the live engine changes the ledger by ulps to a few thousandths of a
+ * mm³ per cell; rebuilding the bodies for that (about 300 ms) dominated the renderer's admission. The drawn
+ * liquid is then at most these amounts behind the record. */
+export const FLUID_REDRAW_CELL_MM3=.015,FLUID_REDRAW_TOTAL_FRACTION=.005;
+export function fluidVisiblyChanged(drawn:Record<string,number>|undefined,next:Record<string,number>|undefined){
+  if(drawn===next)return false;
+  if(!drawn||!next)return true;
+  const a=Object.keys(drawn),b=Object.keys(next);
+  if(a.length!==b.length)return true;
+  let ta=0,tb=0;
+  for(const k of b){const x=drawn[k],y=next[k];if(x===undefined||(x>0)!==(y>0)||Math.abs(x-y)>FLUID_REDRAW_CELL_MM3)return true;ta+=x;tb+=y;}
+  return Math.abs(ta-tb)>FLUID_REDRAW_TOTAL_FRACTION*Math.max(ta,tb,1e-9);
 }
-function blurPlane(values:Float32Array,su:number,sv:number,sigma:number){
-  const radius=Math.max(1,Math.ceil(3*sigma)),kernel:number[]=[];let total=0;
-  for(let k=-radius;k<=radius;k++){const w=Math.exp(-k*k/(2*sigma*sigma));kernel.push(w);total+=w;}
-  const line=new Float32Array(Math.max(su,sv));
-  for(let i=0;i<su;i++){for(let j=0;j<sv;j++)line[j]=values[i*sv+j];
-    for(let j=0;j<sv;j++){let a=0;for(let k=-radius;k<=radius;k++){const m=j+k;if(m>=0&&m<sv)a+=kernel[k+radius]*line[m];}values[i*sv+j]=a/total;}}
-  for(let j=0;j<sv;j++){for(let i=0;i<su;i++)line[i]=values[i*sv+j];
-    for(let i=0;i<su;i++){let a=0;for(let k=-radius;k<=radius;k++){const m=i+k;if(m>=0&&m<su)a+=kernel[k+radius]*line[m];}values[i*sv+j]=a/total;}}
+/** The pool's lamp reflection (linear radiance) for the cosines of the half vector with the normal (`ndh`) and
+ * the view with the half vector (`vdh`), lamp irradiance `irradiance` and distance `distMm`: the lamp's image,
+ * a Gaussian in the half-vector angle of width the lamp's angular radius (half of it in half-vector space) and
+ * the liquid's slope spread, Fresnel-weighted (Schlick, F0 0.02) and tone-mapped to the bounded peak. The
+ * lamp's true radiance clips any camera; its image's size and place are kept, its peak is not. The shader
+ * evaluates the same expression. */
+export function poolLampHighlight(ndh:number,vdh:number,irradiance:number,distMm:number){
+  const a=POOL_ROUGHNESS*POOL_ROUGHNESS,al=POOL_LAMP_RADIUS_MM/(2*Math.max(distMm,1)),a2=a*a+al*al;
+  const t=Math.acos(Math.min(1,Math.max(-1,ndh))),F=(.02+.98*Math.pow(1-Math.max(vdh,0),5))/.02;
+  return POOL_HIGHLIGHT_PEAK*irradiance/2.1*Math.min(1,F)*Math.exp(-t*t/a2);
+}
+/** Transmittance of liquid `thicknessMm` thick holding a blood fraction, down and back up (linear RGB). */
+export function poolTransmittance(fraction:number|null,thicknessMm:number){
+  if(fraction===null)return [1,1,1];
+  const f=Math.max(0,Math.min(1,fraction)),d=2*Math.max(0,thicknessMm);
+  return WHOLE_BLOOD_ABSORPTION_PER_MM.map(mu=>Math.exp(-(mu+WHOLE_BLOOD_SCATTERING_PER_MM)*f*d));
+}
+/** Steps (index units) and count of the march along each view ray through the liquid's field (12 mm). */
+export const POOL_MARCH_STEP=.25,POOL_MARCH_STEPS=48;
+/** Blood share of each drawn body (by `components`, the face-connected wet cells) from the hydrostatic law's
+ * per-body record (`fluidBodiesV2`): the recorded body holding most of the component's cells. Null without it. */
+export function bodyBloodShares(view:SurgicalView,components:number[][]){
+  const v2=(view as {fluidBodiesV2?:{bodies?:Array<{cells:number[];bloodShare:number|null}>}}).fluidBodiesV2;
+  if(!v2?.bodies?.length)return null;
+  const of=new Map<number,number>();
+  v2.bodies.forEach((b,i)=>{for(const c of b.cells)of.set(c,i);});
+  return components.map(cells=>{
+    const votes=new Map<number,number>();
+    for(const c of cells){const i=of.get(c);if(i!==undefined)votes.set(i,(votes.get(i)??0)+1);}
+    let best=-1,n=0;for(const [i,k] of votes)if(k>n){best=i;n=k;}
+    return best<0?null:v2.bodies![best].bloodShare;
+  });
+}
+/** The liquid-body inputs of a state (null when it draws no pool): the ledger, grid and cell volume. */
+export function poolInput(view:SurgicalView){
+  const pools=view.displayFieldPoolsV1,fluid=view.fluid;
+  if(!pools?.pools?.length||!fluid)return null;
+  const A=view.scene.affine;
+  const capacity=Math.abs(new THREE.Matrix3().set(A[0][0],A[0][1],A[0][2],A[1][0],A[1][1],A[1][2],A[2][0],A[2][1],A[2][2]).determinant());
+  if(!(capacity>1e-12))return null;
+  return {fluid,shape:view.scene.shape,capacity};
+}
+export function poolSurface(view:SurgicalView,fraction:number|null){
+  const input=poolInput(view);
+  return input?poolGroup(view,fraction,liquidBodies(input.fluid,input.shape,input.capacity)):null;
+}
+/** The pool's two optical layers over already computed liquid bodies (`liquidBodies`, possibly from the worker). */
+export function poolGroup(view:SurgicalView,fraction:number|null,body:LiquidBodies|null,filmSmall=false){
+  const pools=view.displayFieldPoolsV1,input=poolInput(view);
+  if(!body||!pools||!input)return null;
+  const capacity=input.capacity;
+  const group=new THREE.Group();group.name='field:pool';
+  group.userData.covered=body.covered;group.userData.bodies=body.bodies;
+  // Ordinary microscope: a body of a drop or two (FIELD_FILM_MAX_MM3) is a film on the wall it wets, not a closed bead.
+  let indices=body.indices;
+  if(filmSmall){
+    const small=new Set<number>(),films=new Map<number,number>(),fluid=view.fluid??{};
+    body.bodies.forEach((b,i)=>{if(b.recordedMm3<=FIELD_FILM_MAX_MM3){small.add(i);for(const c of body.components[i]??[])films.set(c,fluid[String(c)]??0);}});
+    if(small.size){
+      const kept:number[]=[];
+      for(let t=0;t<indices.length;t+=3)if(!small.has(body.vertexBody[indices[t]]))kept.push(indices[t],indices[t+1],indices[t+2]);
+      indices=new Uint32Array(kept);group.userData.filmCells=films;
+    }
+  }
+  if(!indices.length)return group;
+  const geometry=new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.BufferAttribute(body.positions,3));
+  geometry.setAttribute('normal',new THREE.BufferAttribute(body.normals,3));
+  geometry.setIndex(new THREE.BufferAttribute(indices,1));
+  // Blood share per body: the hydrostatic law (fluidBodiesV2) records it per connected body; otherwise the
+  // ledger's field-wide share (one mixture), or none (drawn clear).
+  const shares=bodyBloodShares(view,body.components),f0=fraction===null?0:Math.max(0,Math.min(1,fraction));
+  const share=new Float32Array(body.vertexBody.length);
+  for(let v=0;v<share.length;v++){const s=shares?.[body.vertexBody[v]];share[v]=s===undefined||s===null?f0:Math.max(0,Math.min(1,s));}
+  geometry.setAttribute('bloodShare',new THREE.BufferAttribute(share,1));
+  group.userData.bodyShares=shares;
+  let texture:THREE.Data3DTexture|null=null;
+  if(body.optical){
+    const [sx,sy,sz]=body.optical.size;
+    texture=new THREE.Data3DTexture(body.optical.data,sz,sy,sx);
+    texture.format=THREE.RedFormat;texture.unpackAlignment=1;texture.minFilter=texture.magFilter=THREE.LinearFilter;
+    texture.wrapS=texture.wrapT=texture.wrapR=THREE.ClampToEdgeWrapping;texture.needsUpdate=true;
+  }
+  const f=fraction===null?0:Math.max(0,Math.min(1,fraction)),spacing=Math.cbrt(capacity);
+  const shared={uField:{value:texture},uFieldOrigin:{value:new THREE.Vector3(...(body.optical?.origin??[0,0,0]))},
+    uFieldSize:{value:new THREE.Vector3(...(body.optical?.size??[1,1,1]))},uCamIndex:{value:new THREE.Vector3()},
+    uViewIndex:{value:new THREE.Vector3(0,0,-1)},uOrtho:{value:0},uSpacing:{value:spacing}};
+  const up=Array.isArray(pools.gravityRasUnit)?new THREE.Vector3(...pools.gravityRasUnit).negate().normalize():new THREE.Vector3(0,0,1);
+  const absorption=new THREE.Mesh(geometry,poolAbsorptionMaterial(shared,f));
+  absorption.name='field:pool-absorption';absorption.raycast=()=>{};absorption.renderOrder=3;absorption.visible=fraction!==null||!!shares;
+  const surface=new THREE.Mesh(geometry,poolSurfaceMaterial(shared,f,up));
+  surface.name='field:pool-surface';surface.raycast=()=>{};surface.renderOrder=4;
+  // The camera in voxel index space, for the march (both layers share the uniforms).
+  const inverse=new THREE.Matrix4(),eye=new THREE.Vector3();
+  const place=(mesh:THREE.Object3D,camera:THREE.Camera)=>{
+    inverse.copy(mesh.matrixWorld).invert();
+    camera.getWorldPosition(eye);shared.uCamIndex.value.copy(eye).applyMatrix4(inverse);
+    shared.uOrtho.value=(camera as THREE.OrthographicCamera).isOrthographicCamera?1:0;
+    camera.getWorldDirection(shared.uViewIndex.value).transformDirection(inverse);
+  };
+  absorption.onBeforeRender=(_renderer,_scene,camera)=>place(absorption,camera);
+  // The lamp: the operative light the renderer keeps at the microscope (a direct child of the scene).
+  let wall:THREE.Object3D|undefined;
+  surface.onBeforeRender=(_renderer,scene,camera)=>{
+    place(surface,camera);
+    const uniforms=(surface.material as THREE.ShaderMaterial).uniforms;
+    // The cavity mouth of the drawn wall: the pool's light falls off with depth by the wall's own law.
+    if(!wall?.parent)wall=scene.getObjectByName('source-cavity-wall');
+    const mouth=wall?.userData.cavityMouth as {outwardVoxel:number[];top:number;spacing:number}|undefined;
+    if(mouth){uniforms.uMouthOutward.value.fromArray(mouth.outwardVoxel);uniforms.uMouthTop.value=mouth.top;uniforms.uMouthSpacing.value=mouth.spacing;}
+    else uniforms.uMouthSpacing.value=0;
+    const lamp=scene.children.find(o=>o instanceof THREE.DirectionalLight&&o.name==='operative:lamp') as THREE.DirectionalLight|undefined;
+    if(lamp){
+      poolLampDirection(eye,lamp.target.position,camera.up,uniforms.uLampDir.value);
+      uniforms.uLampIrradiance.value.copy(lamp.color).multiplyScalar(lamp.intensity);
+    }else uniforms.uLampIrradiance.value.setScalar(0);
+  };
+  group.add(absorption,surface);
+  placeInSourceFrame(absorption,view.scene.affine);placeInSourceFrame(surface,view.scene.affine);
+  group.userData.texture=texture;
+  return group;
+}
+/** GLSL: the liquid's extent (mm) from a surface point along the view ray, through the bodies' field. */
+const POOL_MARCH=`uniform highp sampler3D uField;uniform vec3 uFieldOrigin;uniform vec3 uFieldSize;uniform vec3 uCamIndex;uniform vec3 uViewIndex;
+  uniform float uOrtho;uniform float uSpacing;
+  float liquidAt(vec3 p){vec3 s=(p-uFieldOrigin)/${LIQUID_BODY_STEP.toFixed(2)}+.5;
+    if(any(lessThan(s,vec3(0.)))||any(greaterThan(s,uFieldSize)))return 0.;
+    return smoothstep(.4,.6,texture(uField,(s/uFieldSize).zyx).r);}
+  float liquidPath(vec3 p){
+    vec3 d=normalize(uOrtho>.5?uViewIndex:p-uCamIndex);float L=0.;
+    for(int i=0;i<${POOL_MARCH_STEPS};i++)L+=liquidAt(p+d*(${POOL_MARCH_STEP.toFixed(3)}*(float(i)+.5)));
+    return L*${POOL_MARCH_STEP.toFixed(3)}*uSpacing;}`;
+const POOL_VERTEX=`attribute float bloodShare;varying float vShare;varying vec3 vIndex;varying vec3 vWorld;varying vec3 vNormalW;
+  #include <clipping_planes_pars_vertex>
+  void main(){
+    vShare=bloodShare;vIndex=position;vec4 world=modelMatrix*vec4(position,1.);vWorld=world.xyz;
+    vNormalW=normalize(transpose(inverse(mat3(modelMatrix)))*normal);
+    vec4 mvPosition=viewMatrix*world;gl_Position=projectionMatrix*mvPosition;
+    #include <clipping_planes_vertex>
+  }`;
+function poolAbsorptionMaterial(shared:Record<string,THREE.IUniform>,f:number){
+  // Extinction of whole blood; scaled per vertex by the body's blood share (attribute `bloodShare`).
+  const k=WHOLE_BLOOD_ABSORPTION_PER_MM.map(mu=>mu+WHOLE_BLOOD_SCATTERING_PER_MM);void f;
+  return new THREE.ShaderMaterial({uniforms:{...shared,uExtinction:{value:new THREE.Vector3(...k)}},
+    // Multiplied over the framebuffer (display-encoded, hence the 1/2.2 power).
+    transparent:true,depthWrite:false,blending:THREE.MultiplyBlending,premultipliedAlpha:true,side:THREE.FrontSide,clipping:true,
+    polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1,toneMapped:false,
+    vertexShader:POOL_VERTEX,
+    fragmentShader:`uniform vec3 uExtinction;${POOL_MARCH}
+      varying float vShare;varying vec3 vIndex;varying vec3 vWorld;varying vec3 vNormalW;
+      #include <clipping_planes_pars_fragment>
+      void main(){
+        #include <clipping_planes_fragment>
+        float L=liquidPath(vIndex);
+        gl_FragColor=vec4(pow(exp(-2.*L*uExtinction*vShare),vec3(1./2.2)),1.);
+      }`});
+}
+function poolSurfaceMaterial(shared:Record<string,THREE.IUniform>,f:number,up:THREE.Vector3){
+  return new THREE.ShaderMaterial({
+    uniforms:{...shared,uUp:{value:up.clone()},uLampDir:{value:new THREE.Vector3(0,0,1)},uLampIrradiance:{value:new THREE.Color(0,0,0)},
+      uLampRadius:{value:POOL_LAMP_RADIUS_MM},uRoughness:{value:POOL_ROUGHNESS},uPeak:{value:POOL_HIGHLIGHT_PEAK},
+      uSurround:{value:POOL_SURROUND_RADIANCE},uMouthOutward:{value:new THREE.Vector3()},uMouthTop:{value:0},uMouthSpacing:{value:0},
+      uScatter:{value:new THREE.Vector3(...WHOLE_BLOOD_REFLECTANCE)},uTurbidity:{value:WHOLE_BLOOD_SCATTERING_PER_MM}},
+    // Screen blending (a + b - ab): light added over the transmitted field never pushes it past white.
+    transparent:true,depthWrite:false,blending:THREE.CustomBlending,blendEquation:THREE.AddEquation,
+    blendSrc:THREE.OneFactor,blendDst:THREE.OneMinusSrcColorFactor,side:THREE.FrontSide,clipping:true,
+    polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2,
+    vertexShader:POOL_VERTEX,
+    fragmentShader:`uniform vec3 uUp;uniform vec3 uLampDir;uniform vec3 uLampIrradiance;uniform float uLampRadius;
+      uniform float uRoughness;uniform float uPeak;uniform vec3 uScatter;uniform float uTurbidity;uniform float uSurround;
+      uniform vec3 uMouthOutward;uniform float uMouthTop;uniform float uMouthSpacing;${POOL_MARCH}
+      varying float vShare;varying vec3 vIndex;varying vec3 vWorld;varying vec3 vNormalW;
+      #include <clipping_planes_pars_fragment>
+      void main(){
+        #include <clipping_planes_fragment>
+        vec3 v=normalize(cameraPosition-vWorld),n=normalize(vNormalW);
+        if(dot(n,v)<0.)n=-n;
+        float dist=max(length(cameraPosition-vWorld),1.);
+        vec3 l=normalize(uLampDir),h=normalize(l+v);
+        float ndl=max(dot(n,l),0.),ndh=max(dot(n,h),0.),vdh=max(dot(v,h),0.);
+        // The lamp's image (poolLampHighlight): a Gaussian spot in the half-vector angle, its width the lamp's
+        // angular radius and the liquid's slope spread, tone-mapped to a bounded peak.
+        float a=uRoughness*uRoughness,al=uLampRadius/(2.*dist),a2=a*a+al*al;
+        float t=acos(clamp(ndh,-1.,1.)),F=.02+.98*pow(1.-vdh,5.);
+        vec3 specular=uPeak*uLampIrradiance/2.1*min(1.,F/.02)*exp(-t*t/a2);
+        // The wall's depth law (cavityWallFinish): down the corridor the rim shadows the liquid and the lamp
+        // falls off like the wall beside it, so a deep pool is darker, not a uniform lit red.
+        float depth=uMouthSpacing>0.?(uMouthTop-dot(vIndex,uMouthOutward))*uMouthSpacing:0.;
+        // The lamp's inverse square at the working distance (the wall's law, cavityWallFinish).
+        float shade=${LAMP_DEPTH_GAIN('depth')},specShade=shade;
+        // Light the red cells scatter back out of the mixture before reaching the wall (thin film: none).
+        vec3 body=shade*uLampIrradiance*ndl*uScatter*(1.-exp(-2.*uTurbidity*vShare*liquidPath(vIndex)))*(1.-F)/3.14159265;
+        // The surface mirrors the dim corridor too (Fresnel: a faint sheen toward grazing views only), weighted
+        // by the view's angle to the level (the pool's mean surface): the steps where unsettled columns end
+        // would otherwise draw grazing white seams.
+        float Fv=.02+.98*pow(1.-abs(dot(normalize(uUp),v)),5.);
+        vec3 surround=vec3(shade*uSurround*Fv);
+        gl_FragColor=vec4(specShade*specular+body+surround,1.);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`});
 }
 
 /** A thin film of pooled fluid coating the displayed cavity floor and wall where the engine holds
  * fluid: each floor triangle whose cavity-side cell is wet is copied 0.12 cell into the cavity, with an
  * opacity and darkening growing with that cell's fill and a Beer-Lambert tint of the known blood
  * fraction (clear when unknown). No volume, no flat faces: a wet meniscus on the tissue. */
+/** Normal ripple of the wet coat: enough to break a flat facet's highlight, not the wall's own shading (a
+ * stronger ripple drew worm-shaped glints over the cavity). */
+export const WET_COAT_RIPPLE=.08;
 export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:number,fraction:number|null){
   const [nx,ny,nz]=view.scene.shape;
   const amount=(p:number[])=>{
@@ -228,18 +385,18 @@ export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:numb
   material.onBeforeCompile=(shader,renderer)=>{
     previous.call(material,shader,renderer);
     shader.vertexShader='varying vec3 vCoatRest;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvCoatRest=position;');
-    shader.fragmentShader='varying vec3 vCoatRest;\nfloat coatHash(vec3 q){q=fract(q*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}\n'+
+    shader.fragmentShader=`#define COAT_RIPPLE ${WET_COAT_RIPPLE.toFixed(3)}\n`+'varying vec3 vCoatRest;\nfloat coatHash(vec3 q){q=fract(q*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}\n'+
       'float coatNoise(vec3 p){vec3 c=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mix(coatHash(c),coatHash(c+vec3(1,0,0)),f.x),mix(coatHash(c+vec3(0,1,0)),coatHash(c+vec3(1,1,0)),f.x),f.y),mix(mix(coatHash(c+vec3(0,0,1)),coatHash(c+vec3(1,0,1)),f.x),mix(coatHash(c+vec3(0,1,1)),coatHash(c+vec3(1,1,1)),f.x),f.y),f.z);}\n'+
       shader.fragmentShader.replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
-      normal=normalize(normal+.3*(vec3(coatNoise(vCoatRest*4.5),coatNoise(vCoatRest*4.5+7.),coatNoise(vCoatRest*4.5+19.))-.5));`)
+      normal=normalize(normal+COAT_RIPPLE*(vec3(coatNoise(vCoatRest*4.5),coatNoise(vCoatRest*4.5+7.),coatNoise(vCoatRest*4.5+19.))-.5));`)
       // The clearcoat lobe uses the unperturbed geometry normal: ripple it too, or a flat floor facet
       // reflects the lamp as a crisp square highlight.
       .replace('#include <clearcoat_normal_fragment_maps>',`#include <clearcoat_normal_fragment_maps>
       #ifdef USE_CLEARCOAT
-      clearcoatNormal=normalize(clearcoatNormal+.3*(vec3(coatNoise(vCoatRest*4.5),coatNoise(vCoatRest*4.5+7.),coatNoise(vCoatRest*4.5+19.))-.5));
+      clearcoatNormal=normalize(clearcoatNormal+COAT_RIPPLE*(vec3(coatNoise(vCoatRest*4.5),coatNoise(vCoatRest*4.5+7.),coatNoise(vCoatRest*4.5+19.))-.5));
       #endif`);
   };
-  material.customProgramCacheKey=()=>'field-wet-coat-v5';
+  material.customProgramCacheKey=()=>'field-wet-coat-v6';
   const mesh=new THREE.Mesh(geometry,material);
   mesh.name='field:wet-coat';mesh.raycast=()=>{};mesh.renderOrder=2;
   placeInSourceFrame(mesh,view.scene.affine);
@@ -280,8 +437,34 @@ export function applyTubeVesselColor(mesh:THREE.Mesh,classes?:Uint8Array){
   if(material.vertexColors!==mixed){material.vertexColors=mixed;material.needsUpdate=true;}
 }
 
+/** Diffuse colour of a small free deposit of liquid of blood fraction `fraction` one cell (`depthMm`) deep
+ * on cavity tissue: the light its red cells scatter back plus the tissue seen through it, down and back
+ * (the pool's optics in one colour). Never near-white: clear liquid shows the tissue under it. */
+export function depositColor(fraction:number,depthMm:number){
+  const t=poolTransmittance(fraction,depthMm),tissue=new THREE.Color(CAVITY_UNDER_LIQUID);
+  const turbid=1-Math.exp(-2*Math.max(0,Math.min(1,fraction))*WHOLE_BLOOD_SCATTERING_PER_MM*Math.max(0,depthMm));
+  return new THREE.Color(...[tissue.r,tissue.g,tissue.b].map((c,i)=>WHOLE_BLOOD_REFLECTANCE[i]*turbid+c*t[i]) as [number,number,number]);
+}
+/** Cavity tissue (linear) under a free deposit: the cut-wall tone between cortex and white matter. */
+export const CAVITY_UNDER_LIQUID='#b8968e';
+/** Thickness (mm) of a deposit drawn as a film on the wall (a drop spread over its cell's wall). */
+export const FIELD_FILM_DEPTH_MM=.3;
+/** The film look: the state's up in voxel index space (rivulets of fresh blood run against it) and the colour of a
+ * deposit film of the field's mixture. */
+function filmLook(view:SurgicalView){
+  const law=fluidBodiesV2(view),gravity=view.displayFieldPoolsV1?.gravityRasUnit;
+  const upRas=law?new THREE.Vector3(...law.upRasUnit):Array.isArray(gravity)?new THREE.Vector3(...gravity).negate():new THREE.Vector3(0,0,1);
+  const A=view.scene.affine,lin=new THREE.Matrix3().set(A[0][0],A[0][1],A[0][2],A[1][0],A[1][1],A[1][2],A[2][0],A[2][1],A[2][2]);
+  const up=upRas.applyMatrix3(lin.invert()).normalize();
+  const fraction=Math.max(0,Math.min(1,knownBloodFraction(view)??0)),t=poolTransmittance(fraction,FIELD_FILM_DEPTH_MM);
+  const turbid=1-Math.exp(-2*fraction*WHOLE_BLOOD_SCATTERING_PER_MM*FIELD_FILM_DEPTH_MM);
+  return {up,transmittance:new THREE.Vector3(t[0],t[1],t[2]),backscatter:new THREE.Vector3(...WHOLE_BLOOD_REFLECTANCE.map(r=>r*turbid))};
+}
+/** A recorded drop at most this large (mm3) on the wall is drawn as a liquid film on the tissue it wets, in the
+ * ordinary microscope: a free 1 mm cell of liquid is not a floating ball (a saturated disc from above). */
+export const FIELD_FILM_MAX_MM3=2;
 function fieldComponent(scene:SurgicalView['scene'],entries:FieldSample[],capacity:number,liquid:boolean,
-                        share:number|null=null,modeledBlood=false) {
+                        share:number|null=null,modeledBlood=false,fraction?:number|null,filmIsolated=false) {
   if(!entries.length)return null;
   const joined=liquid?joinedFreeField(entries,scene.shape,capacity):null;
   const [,ny,nz]=scene.shape;
@@ -291,7 +474,7 @@ function fieldComponent(scene:SurgicalView['scene'],entries:FieldSample[],capaci
   const look=fieldLiquidAppearance(share);
   // Ordinary modeled blood uses the existing sample geometry and opacity. No
   // fraction is assigned to mixed fluid or to tissue behind the surface.
-  const liquidColor=modeledBlood?'#7e1f1a':look.color;
+  const liquidColor=modeledBlood?'#7e1f1a':liquid&&fraction!==undefined&&fraction!==null&&share===null?depositColor(fraction,Math.cbrt(capacity)):look.color;
   const material=new THREE.MeshStandardMaterial({color:liquid?liquidColor:'#bbaa8b',roughness:liquid?.14:.86,
     metalness:0,transparent:liquid&&!look.opaque,opacity:liquid?look.opacity:1,depthWrite:!liquid||look.opaque});
   if(liquid&&share===null){
@@ -321,42 +504,74 @@ function fieldComponent(scene:SurgicalView['scene'],entries:FieldSample[],capaci
   const mesh=new THREE.InstancedMesh(geometry,material,entries.length);
   mesh.name=liquid?'field:fluid':'field:debris';mesh.raycast=()=>{};mesh.receiveShadow=true;
   placeInSourceFrame(mesh,scene.affine);
-  const matrix=new THREE.Matrix4();
-  entries.forEach(({cell,amount},index)=>{
+  const matrix=new THREE.Matrix4(),film:FieldSample[]=[];
+  entries.forEach((entry,index)=>{
+    const {cell,amount}=entry;
     const inPool=joined?.joined.has((cell[0]*ny+cell[1])*nz+cell[2]);
-    const diameter=inPool?0:Math.cbrt(Math.min(1,amount/capacity));
+    // Ordinary microscope: an isolated deposit is a film on the wall (`SurgicalWetting`), not a ball.
+    const asFilm=liquid&&filmIsolated&&!inPool;
+    if(asFilm)film.push(entry);
+    const diameter=inPool||asFilm?0:Math.cbrt(Math.min(1,amount/capacity));
     matrix.makeScale(diameter,diameter,diameter).setPosition(...cell);
     mesh.setMatrixAt(index,matrix);
   });
-  mesh.visible=!liquid||joined?.joined.size!==entries.length;
+  mesh.visible=!liquid||(joined?.joined.size??0)+film.length!==entries.length;
   mesh.instanceMatrix.needsUpdate=true;
   objects.push(mesh);
-  return {objects,cells:entries.length,mm3:entries.reduce((sum,item)=>sum+item.amount,0),joinedFluidCells:joined?.joined.size??0};
+  return {objects,cells:entries.length,mm3:entries.reduce((sum,item)=>sum+item.amount,0),joinedFluidCells:joined?.joined.size??0,film};
 }
 
-function wetTexture(fluid:FieldSample[],capacity:number) {
+/** Wet cells for the wetting of drawn tissue (`SurgicalWetting`): R the liquid each wet cell holds, and, when the
+ * state has them, G the recorded fresh-blood inflow cells (law 2) and B the liquid of deposits drawn as a film on
+ * the wall (law-2 film bodies, small legacy bodies and isolated drops). Without G and B the texture is one channel,
+ * as before. */
+export type WetFilm={fresh:readonly number[];film:ReadonlyMap<number,number>};
+type WetContact={frame:HydrostaticContactFrame;shares:ReadonlyMap<number,number>};
+function wetTexture(fluid:FieldSample[],capacity:number,shape:readonly number[],extra?:WetFilm,contact?:WetContact) {
   const lower:Point3=[Infinity,Infinity,Infinity],upper:Point3=[-Infinity,-Infinity,-Infinity];
-  for(const {cell} of fluid)for(let axis=0;axis<3;axis++){
-    lower[axis]=Math.min(lower[axis],cell[axis]);upper[axis]=Math.max(upper[axis],cell[axis]);
-  }
+  const [,ny,nz]=shape,ijk=(c:number):Point3=>[Math.floor(c/(ny*nz)),Math.floor(c/nz)%ny,c%nz];
+  const grow=(cell:readonly number[])=>{for(let axis=0;axis<3;axis++){lower[axis]=Math.min(lower[axis],cell[axis]);upper[axis]=Math.max(upper[axis],cell[axis]);}};
+  for(const {cell} of fluid)grow(cell);
+  const films=!!extra&&(extra.fresh.length>0||extra.film.size>0);
+  if(films){for(const c of extra!.fresh)grow(ijk(c));for(const c of extra!.film.keys())grow(ijk(c));}
   const size=upper.map((v,i)=>v-lower[i]+3) as Point3; // one dry texel border
-  const bytes=size[0]*size[1]*size[2];
+  const texels=size[0]*size[1]*size[2],channels=films||contact?4:1,bytes=texels*channels;
   let texture:THREE.Data3DTexture|null=null;
-  if(fluid.length&&size.every(n=>n<=256)&&bytes<=4*1024*1024){
+  if((fluid.length||films)&&size.every(n=>n<=256)&&bytes<=16*1024*1024){
     const data=new Uint8Array(bytes);
-    for(const {cell,amount} of fluid){
-      const [x,y,z]=cell.map((n,a)=>n-lower[a]+1);
-      data[(x*size[1]+y)*size[2]+z]=Math.round(255*Math.min(1,amount/capacity));
+    const at=(cell:readonly number[])=>{const [x,y,z]=cell.map((n,a)=>n-lower[a]+1);return ((x*size[1]+y)*size[2]+z)*channels;};
+    if(contact){
+      for(const {cell,amount} of fluid){
+        const [i,j,k]=cell, id=(i*ny+j)*nz+k, share=contact.shares.get(id);
+        if(share===undefined)continue;
+        const index=at(cell),height=contact.frame.packedHeight(amount/capacity);
+        data[index]=height>>>8;data[index+1]=height&255;data[index+2]=Math.round(share*255);
+        data[index+3]=extra?.film.has(id)?255:128;
+      }
+    }else for(const {cell,amount} of fluid)data[at(cell)]=Math.round(255*Math.min(1,amount/capacity));
+    if(films&&!contact){
+      for(const c of extra!.fresh)data[at(ijk(c))+1]=255;
+      for(const [c,amount] of extra!.film)data[at(ijk(c))+2]=Math.round(255*Math.min(1,Math.max(.25,amount/capacity)));
+      for(let i=3;i<bytes;i+=4)data[i]=255;
     }
     texture=new THREE.Data3DTexture(data,size[2],size[1],size[0]);
-    texture.format=THREE.RedFormat;texture.unpackAlignment=1;
-    texture.minFilter=texture.magFilter=THREE.LinearFilter;texture.needsUpdate=true;
+    texture.format=channels===4?THREE.RGBAFormat:THREE.RedFormat;texture.unpackAlignment=1;
+    texture.minFilter=texture.magFilter=contact?THREE.NearestFilter:THREE.LinearFilter;texture.needsUpdate=true;
   }
-  return {texture,bytes:texture?bytes:0,origin:texture?new THREE.Vector3(...lower).subScalar(1):new THREE.Vector3()};
+  return {texture,bytes:texture?bytes:0,origin:texture?new THREE.Vector3(...lower).subScalar(1):new THREE.Vector3(),
+    films:films&&!!texture&&!contact,contact:contact?.frame};
 }
 
 type FieldComponent=ReturnType<typeof fieldComponent>;
-type Field={group:THREE.Group;texture:THREE.Data3DTexture|null;worldToCell:THREE.Matrix4;origin:THREE.Vector3}|null;
+type Field={group:THREE.Group;texture:THREE.Data3DTexture|null;worldToCell:THREE.Matrix4;origin:THREE.Vector3;
+  films?:{up:THREE.Vector3;transmittance:THREE.Vector3;backscatter:THREE.Vector3};contact?:HydrostaticContactFrame;contactStateId?:string}|null;
+function wetContactEnabled(view:SurgicalView){
+  const transient=view.fluidLawModelV1?.revision===3;
+  try{
+    const comparison=globalThis.localStorage?.getItem('rl.hydrostaticWetContact');
+    return comparison==='on'||(transient&&comparison!=='off');
+  }catch{return transient;}
+}
 type SupportedField=NonNullable<ReturnType<SupportedFluidGeometry['update']>>;
 function releaseComponent(component:FieldComponent){
   for(const mesh of component?.objects??[]){
@@ -365,8 +580,22 @@ function releaseComponent(component:FieldComponent){
   }
 }
 
+/** A displayed cavity floor built only when a layer needs it (`OperativeSourceScene.fluidFloorLazy`): the same
+ * object while the floor is unchanged, so identity still says whether the floor changed. */
+export type LazyFluidFloor={readonly lazy:true;get():FluidFloorSource|undefined};
+type FloorInput=FluidFloorSource|LazyFluidFloor;
+const resolveFloor=(floor:FloorInput|undefined)=>floor&&'lazy' in floor?floor.get():floor;
+const poolDrawsBodies=(pool:THREE.Group|undefined)=>!!(pool?.userData.bodies as {drawnMm3:number}[]|undefined)?.some(b=>b.drawnMm3>0);
+
 /** One current component per ledger on the installed source grid. Ownership
- * stays here across effect-marker replacement and temporarily hidden previews. */
+ * stays here across effect-marker replacement and temporarily hidden previews.
+ *
+ * Admission is tiered. Everything here is applied with the state, except the legacy liquid bodies (`liquidBody.ts`,
+ * about 100-300 ms on a large pool), which are computed by `liquidBodyBackend` (a worker in the app) and swapped in
+ * when the result for the newest requested ledger arrives (`onAsync`). At most one request is in flight; a ledger
+ * admitted meanwhile replaces the queued one (never a backlog). `pending` says whether the drawn liquid is behind
+ * the newest admitted state; once it drains the drawn liquid is exactly what a synchronous build of the newest
+ * state draws. The wet coat, which only lines the floor where no liquid body is drawn, is built only then. */
 export class SurgicalFieldResources {
   private scene?:SurgicalView['scene'];
   private sourceCaseHash?:string;
@@ -380,8 +609,13 @@ export class SurgicalFieldResources {
   private film?:SupportedField;
   private filmRemainder:FieldComponent=null;
   private coat?:{mesh:THREE.Mesh<THREE.BufferGeometry,THREE.MeshPhysicalMaterial>;attached:Set<number>};
-  private pool?:THREE.Mesh<THREE.BufferGeometry,THREE.MeshPhysicalMaterial>;
-  private coatFloor?:FluidFloorSource;
+  private pool?:THREE.Group;
+  private level?:LevelLiquid;
+  private levelActive=false;
+  private wetContactKey='';
+  private wetContactLedger?:SurgicalView['fluid'];
+  private coatFloor?:FloorInput;
+  private coatView?:SurgicalView;
   private filmAuthority?:FluidFloorSource;
   private filmBinding='';
   private filmVisible=false;
@@ -389,10 +623,21 @@ export class SurgicalFieldResources {
   private debrisAudit?:boolean;
   private wet?:ReturnType<typeof wetTexture>;
   private current:Field=null;
-  readonly work={fluidBuilds:0,debrisBuilds:0,wetTextureBuilds:0,unchanged:0};
+  private liquid?:LiquidBodyBackend;
+  private liquidSeq=0;
+  /** The pool request in flight and the newest one waiting behind it (a newer state replaces it). */
+  private liquidInFlight:{seq:number;view:SurgicalView;fraction:number|null;cancelled?:boolean}|null=null;
+  private liquidQueued:{view:SurgicalView;fraction:number|null}|null=null;
+  readonly work={fluidBuilds:0,debrisBuilds:0,wetTextureBuilds:0,unchanged:0,poolRequests:0,poolInstalls:0,poolDropped:0,levelRemeshes:0,levelUpdates:0,coatBuilds:0};
+  private readonly options:{liquid?:LiquidBodyBackendFactory;onAsync?:()=>void};
+  constructor(options:{liquid?:LiquidBodyBackendFactory;onAsync?:()=>void}={}){this.options=options;}
+  /** Called when a deferred layer (the liquid bodies) has been installed: redraw. */
+  onAsync?:()=>void;
   get retained(){return this.current;}
+  /** True while the drawn liquid is behind the newest admitted state (the deferred tier is not drained). */
+  get pending(){return (!!this.liquidInFlight&&!this.liquidInFlight.cancelled)||!!this.liquidQueued;}
 
-  update(view:SurgicalView,sourceCaseHash?:string,audit=false,filmAuthority?:FluidFloorSource,coatFloor?:FluidFloorSource):Field {
+  update(view:SurgicalView,sourceCaseHash?:string,audit=false,filmAuthority?:FluidFloorSource,coatFloor?:FloorInput):Field {
     const sameGrid=this.scene&&this.sourceCaseHash===sourceCaseHash&&sameSurgicalGrid(this.scene,view.scene);
     const share=audit?bloodShare(view):null;
     const modeledBlood=acceptsModeledBlood(view);
@@ -403,7 +648,18 @@ export class SurgicalFieldResources {
       ?JSON.stringify([support.outwardRas,support.cells,view.fieldCompositionV1.source]):'';
     const ground=binding&&!(!audit&&coatFloor)?filmAuthority:undefined;
     const colorChanged=this.bloodShare===null||share===null?this.bloodShare!==share:Math.abs(this.bloodShare-share)>.02;
-    const updateFluid=!sameGrid||colorChanged||this.modeledBlood!==modeledBlood||!sameFieldEntries(this.fluidLedger,view.fluid);
+    // Under the hydrostatic law (`fluidBodiesV2`) the ordinary microscope draws each body as its level surface
+    // (`liquidLevel.ts`): a level is a uniform, a new cell set a small mask upload, every state, no remesh.
+    const coat=!audit?coatFloor:undefined;
+    // A body adopted at the law's declaration has no solved level until the first world tick (levelMm null):
+    // such a state is drawn from its cells by the legacy bodies, never as a guessed level.
+    const record=coat&&levelLiquidEnabled()?fluidBodiesV2(view):null;
+    const law2=record&&record.bodies.every(b=>Number.isFinite(b.levelMm))?record:null;
+    const transport=view.cutBoundaryTransportV1;
+    const contact=law2&&wetContactEnabled(view)&&transport?.schema==='resectionlab.cut-boundary-transport.v1'&&
+      transport.sceneId===view.scene.sceneId?hydrostaticContactFrame(view.scene.affine,law2.upRasUnit):undefined;
+    const levelChanged=!!law2!==this.levelActive;
+    const updateFluid=!sameGrid||colorChanged||this.modeledBlood!==modeledBlood||levelChanged||fluidVisiblyChanged(this.fluidLedger,view.fluid);
     const updateDebris=!sameGrid||!sameFieldEntries(this.debrisLedger,view.debris)||this.debrisAudit!==audit;
     const updateFilm=(!!ground||!!this.filmAuthority)&&
       (updateFluid||binding!==this.filmBinding||ground!==this.filmAuthority);
@@ -411,18 +667,29 @@ export class SurgicalFieldResources {
     // share alone does not retint an unchanged local pool.
     // In the ordinary microscope the wet coat replaces the supported film and the free-field volumes
     // of the pool it lines; the teaching audit keeps the stock composition display.
-    const coat=!audit?coatFloor:undefined;
-    const updateCoat=coat!==this.coatFloor||(!!coat&&updateFluid);
-    if(updateCoat){
-      this.releaseCoat();
-      const grid=new THREE.Matrix4().fromArray(view.scene.affine.flat()).transpose();
-      const capacity=Math.abs(grid.determinant());
-      this.coat=coat&&Number.isFinite(capacity)&&capacity>1e-12?fluidCoat(view,coat,capacity,knownBloodFraction(view))??undefined:undefined;
-      // The pool's free surface goes with the wet coat (ordinary microscope).
-      this.pool=coat?poolSurface(view,knownBloodFraction(view))??undefined:undefined;
-      this.coatFloor=coat;
+    const updateCoat=coat!==this.coatFloor||(!!coat&&updateFluid)||!!contact!==!!this.wetContactKey;
+    if(law2){
+      (this.level??=new LevelLiquid()).update(view,law2,knownBloodFraction(view));
+      this.work.levelUpdates++;if(this.level.remeshed)this.work.levelRemeshes++;
     }
-    if(updateFluid||updateDebris||updateFilm||updateCoat){
+    const contactKey=contact&&law2?JSON.stringify([law2.upRasUnit,law2.bodies.map(b=>[b.id,b.bloodShare,b.cells]),this.level?.filmCells]):'';
+    const contactLedger=contact?view.fluid:undefined;
+    const updateWet=updateFluid||updateCoat||contactKey!==this.wetContactKey||!sameFieldEntries(this.wetContactLedger,contactLedger);
+    this.levelActive=!!law2;
+    if(updateCoat){
+      // The pool depends on the ledger only: a new wall floor with an unchanged ledger keeps it.
+      const keepPool=!!coat&&!!this.pool&&!updateFluid&&!!this.coatFloor&&!law2;
+      this.releaseCoat();
+      this.coatFloor=coat;this.coatView=view;
+      // The pool's free surface goes with the wet coat (ordinary microscope). The drawn pool stays until the
+      // bodies of the newest ledger replace it (at most the deferred tier's pending window behind).
+      if(!keepPool){
+        if(coat&&!law2&&poolInput(view))this.requestPool(view,knownBloodFraction(view));
+        else {this.cancelPool();this.dropPool();}
+      }
+      if(!this.pending)this.refreshCoat(!!contact);
+    }
+    if(updateFluid||updateDebris||updateFilm||updateCoat||updateWet){
       const grid=new THREE.Matrix4().fromArray(view.scene.affine.flat()).transpose();
       const capacity=Math.abs(grid.determinant());
       if(!Number.isFinite(capacity)||capacity<1e-12){this.clear();return null;}
@@ -430,18 +697,29 @@ export class SurgicalFieldResources {
       let newFluid:FieldComponent=null,newDebris:FieldComponent=null,wet:ReturnType<typeof wetTexture>|undefined;
       let newFilm:SupportedField|null=null,newRemainder:FieldComponent=null;
       try{
-        // Fluid the wet coat already draws is not drawn again as a free-field volume.
         // Fluid the wet coat lines (and the pool cells beside it, under its meniscus) is not drawn again
-        // as a free-field volume; isolated deposits elsewhere keep the stock display.
+        // as a free-field volume; isolated deposits elsewhere keep the stock display. The liquid bodies (legacy
+        // law) and the level surfaces (law 2) draw every wet cell, so with either no cell is free.
         const [,ny,nz]=view.scene.shape,attached=this.coat?.attached;
         const lined=(i:number,j:number,k:number)=>{
           if(!attached)return false;
           for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++)for(let c=-1;c<=1;c++)if(attached.has(((i+a)*ny+j+b)*nz+k+c))return true;
           return false;
         };
-        const free=fluid&&attached?fluid.filter(({cell:[i,j,k]})=>!lined(i,j,k)):fluid;
-        if(free?.length){newFluid=fieldComponent(view.scene,free,capacity,true,share,modeledBlood);}
-        if(fluid?.length)wet=wetTexture(fluid,capacity);
+        const allPooled=!!coat&&(!!law2||!!this.pool||!!this.liquidInFlight||!!this.liquidQueued);
+        const free=fluid&&!allPooled&&attached?fluid.filter(({cell:[i,j,k]})=>!lined(i,j,k)):allPooled?[]:fluid;
+        if(free?.length){newFluid=fieldComponent(view.scene,free,capacity,true,share,modeledBlood,audit?undefined:knownBloodFraction(view),!!coat);}
+        if(updateWet){
+          const wetCells=fluid??samples(view.fluid,view.scene.shape);
+          const films=this.wetFilm(view,law2?this.level:undefined,newFluid?.film,this.pending?undefined:this.pool);
+          const shares=new Map<number,number>();
+          if(contact&&law2)for(const body of law2.bodies){
+            if(!Array.isArray(body.cells))continue;
+            const share=body.bloodShare!==null&&Number.isFinite(body.bloodShare)?Math.max(0,Math.min(1,body.bloodShare)):0;
+            for(const cell of body.cells)shares.set(cell,share);
+          }
+          if(wetCells.length||law2)wet=wetTexture(wetCells,(contact&&law2?.cellCapacityMm3)||capacity,view.scene.shape,films,contact?{frame:contact,shares}:undefined);
+        }
         // In the ordinary microscope the ledger's bone dust standing in the drilled-out bone cells themselves
         // (one full cell per removed cell) is not drawn as blobs filling the kerf; the teaching audit keeps it.
         if(updateDebris){
@@ -467,36 +745,114 @@ export class SurgicalFieldResources {
         if(!ground)this.filmResolver.clear();
       }
       if(fluid||updateCoat){
-        releaseComponent(this.fluid);this.wet?.texture?.dispose();
-        this.fluid=newFluid;this.wet=wet;
+        releaseComponent(this.fluid);this.fluid=newFluid;
         if(newFluid)this.work.fluidBuilds++;
+      }
+      if(updateWet){
+        this.wet?.texture?.dispose();this.wet=wet;
         if(wet?.texture)this.work.wetTextureBuilds++;
       }
       if(updateDebris){
         releaseComponent(this.debris);this.debris=newDebris;
         if(newDebris)this.work.debrisBuilds++;
       }
-      if(this.fluid||this.debris||this.coat||this.pool){
-        const group=this.current?.group??new THREE.Group();
-        group.name='effect:retained-field';group.clear().add(...(this.fluid?.objects??[]),...(this.debris?.objects??[]),...(this.coat?[this.coat.mesh]:[]),...(this.pool?[this.pool]:[]));
-        if(this.film){
-          group.add(this.film.mesh,...(this.filmRemainder?.objects??[]));
-          if(updateFilm){
-            for(const item of this.fluid?.objects??[])this.stockVisibility.set(item,item.visible);
-            this.film.mesh.visible=false;
-            for(const item of this.filmRemainder?.objects??[])item.visible=false;
-          }
-        }
-        this.current={group,texture:this.wet?.texture??null,worldToCell:grid.invert(),origin:this.wet?.origin??new THREE.Vector3()};
-      }else {this.current?.group.removeFromParent();this.current=null;}
+      this.assemble(view,updateFilm,grid.invert());
     }else this.work.unchanged++;
-    this.scene=view.scene;this.sourceCaseHash=sourceCaseHash;this.fluidLedger=view.fluid;this.debrisLedger=view.debris;this.debrisAudit=audit;
+    this.scene=view.scene;this.sourceCaseHash=sourceCaseHash;if(updateFluid)this.fluidLedger=view.fluid;this.debrisLedger=view.debris;this.debrisAudit=audit;
     this.bloodShare=share;this.modeledBlood=modeledBlood;this.filmAuthority=ground;this.filmBinding=binding;
+    this.wetContactKey=contactKey;this.wetContactLedger=contactLedger;
+    if(this.current?.contact)this.current.contactStateId=view.stateId;
+    this.summarize(view,share,modeledBlood);
+    return this.current;
+  }
+
+  /** The field group's children from the current layers. */
+  private assemble(view:SurgicalView,updateFilm:boolean,worldToCell?:THREE.Matrix4){
+    const level=this.levelActive?this.level:undefined;
+    if(this.fluid||this.debris||this.coat||this.pool||level||this.pending){
+      const group=this.current?.group??new THREE.Group();
+      // Where the liquid bodies draw every wet cell the wet coat is not drawn: it would draw the same liquid
+      // again, and its outline follows the floor triangles it copies (saw-teeth at a steep wall).
+      const bodies=poolDrawsBodies(this.pool)||!!level?.drawn;
+      group.name='effect:retained-field';group.clear().add(...(this.fluid?.objects??[]),...(this.debris?.objects??[]),...(this.coat&&!bodies?[this.coat.mesh]:[]),...(this.pool?[this.pool]:[]),...(level?[level.group]:[]));
+      if(this.film){
+        group.add(this.film.mesh,...(this.filmRemainder?.objects??[]));
+        if(updateFilm){
+          for(const item of this.fluid?.objects??[])this.stockVisibility.set(item,item.visible);
+          this.film.mesh.visible=false;
+          for(const item of this.filmRemainder?.objects??[])item.visible=false;
+        }
+      }
+      const toCell=worldToCell??this.current?.worldToCell??new THREE.Matrix4().fromArray(view.scene.affine.flat()).transpose().invert();
+      this.current={group,texture:this.wet?.texture??null,worldToCell:toCell,origin:this.wet?.origin??new THREE.Vector3(),
+        ...(this.wet?.films?{films:filmLook(view)}:{}),...(this.wet?.contact?{contact:this.wet.contact}:{})};
+    }else {this.current?.group.removeFromParent();this.current=null;}
+  }
+  private summarize(view:SurgicalView,share:number|null,modeledBlood:boolean){
     if(this.current)this.current.group.userData.fieldSummary={stateId:view.stateId,
       ...(view.operativeExposureV1?{fluidOrigin:modeledBlood?'modeled blood only':share===null?'local composition unknown':share>=1?'vascular sources only':share>0?`mixed, ${Math.round(100*share)}% blood overall`:'mixed or unknown'}:{}),fluidCells:this.fluid?.cells??0,
       ...(this.coat?{wetCoatCells:this.coat.attached.size}:{}),...(view.operativeExposureV1?{fluidCaption:fluidCaption(view)}:{}),debrisCells:this.debris?.cells??0,
-      fluidMm3:this.fluid?.mm3??0,debrisMm3:this.debris?.mm3??0,wetTextureBytes:this.wet?.bytes??0,joinedFluidCells:this.fluid?.joinedFluidCells??0};
-    return this.current;
+      fluidMm3:this.fluid?.mm3??0,debrisMm3:this.debris?.mm3??0,wetTextureBytes:this.wet?.bytes??0,joinedFluidCells:this.fluid?.joinedFluidCells??0,
+      ...(this.wet?.contact?{wetContactReachMm:WET_CONTACT_REACH_MM}:{}),
+      ...(this.levelActive&&this.level?{levelBodies:this.level.stats}:{}),...(this.pending?{liquidPending:true}:{})};
+  }
+  /** The wall films of this state: law-2 film bodies and inflow cells, isolated drops (ordinary microscope) and the
+   * small bodies of the installed legacy pool. */
+  private wetFilm(view:SurgicalView,level:LevelLiquid|undefined,isolated:FieldSample[]|undefined,pool:THREE.Group|undefined):WetFilm|undefined{
+    const film=new Map<number,number>(),fluid=view.fluid??{},[,ny,nz]=view.scene.shape;
+    for(const c of level?.filmCells??[])film.set(c,fluid[String(c)]??0);
+    for(const {cell:[i,j,k],amount} of isolated??[])film.set((i*ny+j)*nz+k,amount);
+    for(const [c,amount] of (pool?.userData.filmCells as Map<number,number>|undefined)??[])film.set(c,amount);
+    const fresh=level?.inflowCells??[];
+    return fresh.length||film.size?{fresh,film}:undefined;
+  }
+  /** Ask the backend for the liquid bodies of this state's ledger; with one request in flight, queue it (replacing
+   * any queued one: never a backlog). */
+  private requestPool(view:SurgicalView,fraction:number|null){
+    if(this.liquidInFlight){if(this.liquidQueued)this.work.poolDropped++;this.liquidQueued={view,fraction};return;}
+    const input=poolInput(view)!;
+    this.liquid??=(this.options.liquid??liquidBodyBackend)((seq,result)=>this.installPool(seq,result));
+    const seq=++this.liquidSeq;
+    this.liquidInFlight={seq,view,fraction};this.work.poolRequests++;
+    this.liquid.request(seq,input.fluid,input.shape,input.capacity);
+  }
+  private installPool(seq:number,result:LiquidBodies|null){
+    const job=this.liquidInFlight;
+    if(!job||job.seq!==seq)return;
+    this.liquidInFlight=null;
+    const queued=this.liquidQueued;this.liquidQueued=null;
+    // A result for a state older than the queued one is dropped; the queued (newest) one is requested now.
+    if(queued){this.work.poolDropped++;this.requestPool(queued.view,queued.fraction);return;}
+    if(job.cancelled)return;
+    this.dropPool();
+    this.pool=poolGroup(job.view,job.fraction,result,!!this.coatFloor)??undefined;
+    this.work.poolInstalls++;
+    // Small bodies of this pool are drawn as films on the wall: the wetting texture carries them.
+    if((this.pool?.userData.filmCells as Map<number,number>|undefined)?.size){
+      const grid=new THREE.Matrix4().fromArray(job.view.scene.affine.flat()).transpose(),capacity=Math.abs(grid.determinant());
+      this.wet?.texture?.dispose();
+      this.wet=wetTexture(samples(job.view.fluid,job.view.scene.shape),capacity,job.view.scene.shape,this.wetFilm(job.view,undefined,undefined,this.pool));
+    }
+    this.refreshCoat();
+    this.assemble(job.view,false);
+    this.summarize(job.view,this.bloodShare,this.modeledBlood);
+    (this.options.onAsync??this.onAsync)?.();
+  }
+  /** The wet coat lines the displayed floor only where no liquid body is drawn: built only then. */
+  private refreshCoat(wetContact=!!this.wetContactKey){
+    const view=this.coatView,floor=this.coatFloor;
+    const want=!!view&&!!floor&&!wetContact&&!poolDrawsBodies(this.pool)&&!(this.levelActive&&this.level?.drawn);
+    if(this.coat&&!want){this.coat.mesh.removeFromParent();this.coat.mesh.geometry.dispose();this.coat.mesh.material.dispose();this.coat=undefined;}
+    if(!want||this.coat)return;
+    const resolved=resolveFloor(floor);
+    const grid=new THREE.Matrix4().fromArray(view!.scene.affine.flat()).transpose(),capacity=Math.abs(grid.determinant());
+    this.coat=resolved&&Number.isFinite(capacity)&&capacity>1e-12?fluidCoat(view!,resolved,capacity,knownBloodFraction(view!))??undefined:undefined;
+    if(this.coat)this.work.coatBuilds++;
+  }
+  private cancelPool(){if(this.liquidInFlight)this.liquidInFlight.cancelled=true;this.liquidQueued=null;}
+  private dropPool(){
+    if(this.pool){this.pool.removeFromParent();this.pool.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(o.material as THREE.Material).dispose();}});(this.pool.userData.texture as THREE.Data3DTexture|null)?.dispose();}
+    this.pool=undefined;
   }
 
   get hasSupportedFilm(){return !!this.film;}
@@ -517,8 +873,7 @@ export class SurgicalFieldResources {
 
   private releaseCoat(){
     if(this.coat){this.coat.mesh.removeFromParent();this.coat.mesh.geometry.dispose();this.coat.mesh.material.dispose();}
-    if(this.pool){this.pool.removeFromParent();this.pool.geometry.dispose();this.pool.material.dispose();}
-    this.coat=undefined;this.pool=undefined;
+    this.coat=undefined;
   }
 
   private releaseFilm(){
@@ -532,12 +887,15 @@ export class SurgicalFieldResources {
   }
 
   clear(){
-    this.releaseFilm();this.releaseCoat();this.coatFloor=undefined;this.filmResolver.clear();this.filmAuthority=undefined;this.filmBinding='';
+    this.cancelPool();
+    this.releaseFilm();this.releaseCoat();this.dropPool();this.coatFloor=undefined;this.coatView=undefined;this.filmResolver.clear();this.filmAuthority=undefined;this.filmBinding='';
+    this.level?.dispose();this.level=undefined;this.levelActive=false;this.wetContactKey='';this.wetContactLedger=undefined;
     releaseComponent(this.fluid);releaseComponent(this.debris);this.wet?.texture?.dispose();this.current?.group.removeFromParent();
     this.fluid=null;this.debris=null;this.wet=undefined;this.current=null;
     this.scene=undefined;this.sourceCaseHash=undefined;this.fluidLedger=undefined;this.debrisLedger=undefined;
     this.bloodShare=null;this.modeledBlood=false;
   }
+  dispose(){this.clear();this.liquid?.dispose();this.liquid=undefined;}
 }
 
 export class SurgicalWetting {
@@ -545,14 +903,31 @@ export class SurgicalWetting {
   private readonly density={value:null as THREE.Data3DTexture|null};
   private readonly worldToCell={value:new THREE.Matrix4()};
   private readonly origin={value:new THREE.Vector3()};
+  private readonly films={value:false};
+  private readonly up={value:new THREE.Vector3(0,0,1)};
+  private readonly filmT={value:new THREE.Vector3(1,1,1)};
+  private readonly filmBack={value:new THREE.Vector3()};
+  private readonly contact={value:false};
+  private readonly contactHeight={value:new THREE.Vector3()};
+  private readonly contactExtent={value:0};
+  private readonly contactReach={value:new THREE.Vector3()};
+  private readonly contactToRas={value:new THREE.Matrix3()};
   private readonly installed=new WeakSet<THREE.MeshStandardMaterial>();
 
-  update(field:Field,enabled:boolean){
+  update(field:Field,enabled:boolean,cutWallReady=true){
     if(field?.texture){
       this.worldToCell.value.copy(field.worldToCell);
       this.origin.value.copy(field.origin);
     }
-    this.density.value=field?.texture??null;this.active.value=!!this.density.value&&enabled;
+    this.density.value=field?.texture??null;this.active.value=!!this.density.value&&enabled&&(!field?.contact||cutWallReady);
+    this.films.value=!!field?.films&&this.active.value;
+    if(field?.films){this.up.value.copy(field.films.up);this.filmT.value.copy(field.films.transmittance);this.filmBack.value.copy(field.films.backscatter);}
+    const contact=field?.contact;
+    this.contact.value=!!contact&&this.active.value;
+    if(contact){
+      this.contactHeight.value.copy(contact.height);this.contactExtent.value=contact.extentMm;
+      this.contactReach.value.copy(contact.reach);this.contactToRas.value.copy(contact.cellToRas);
+    }
   }
 
   install(material:THREE.MeshStandardMaterial){
@@ -561,19 +936,71 @@ export class SurgicalWetting {
     const previous=material.onBeforeCompile,key=material.customProgramCacheKey();
     material.onBeforeCompile=(shader,renderer)=>{
       previous.call(material,shader,renderer);
-      Object.assign(shader.uniforms,{uWetVisible:this.active,uWetCell:this.worldToCell,uWetDensity:this.density,uWetOrigin:this.origin});
+      const cutWall=material.userData.cutWallPosition===true&&material.userData.cavityWallFinish===true;
+      Object.assign(shader.uniforms,{uWetVisible:this.active,uWetCell:this.worldToCell,uWetDensity:this.density,uWetOrigin:this.origin,
+        uWetFilms:this.films,uWetUp:this.up,uWetFilmT:this.filmT,uWetFilmBack:this.filmBack,uWetContactMode:this.contact,
+        uWetContactHeight:this.contactHeight,uWetContactExtent:this.contactExtent,uWetContactReach:this.contactReach,uWetContactToRas:this.contactToRas});
       shader.vertexShader='uniform mat4 uWetCell;varying vec3 vWetCell;\n'+shader.vertexShader.replace(
         '#include <worldpos_vertex>','#include <worldpos_vertex>\nvWetCell=(uWetCell*modelMatrix*vec4(transformed,1.)).xyz;');
-      shader.fragmentShader='uniform bool uWetVisible;uniform highp sampler3D uWetDensity;uniform vec3 uWetOrigin;varying vec3 vWetCell;\n'+shader.fragmentShader.replace(
+      shader.fragmentShader='uniform bool uWetVisible;uniform highp sampler3D uWetDensity;uniform vec3 uWetOrigin;varying vec3 vWetCell;\n'+
+        'uniform bool uWetFilms;uniform vec3 uWetUp;uniform vec3 uWetFilmT;uniform vec3 uWetFilmBack;uniform bool uWetContactMode;\n'+
+        (cutWall?WET_CONTACT_SHADER:'')+shader.fragmentShader.replace(
         '#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
-        if (uWetVisible) {
-          vec3 uvw=(vWetCell-uWetOrigin+0.5).zyx/vec3(textureSize(uWetDensity,0));
-          float wet=texture(uWetDensity,uvw).r;
+        ${cutWall?`if (uWetVisible && uWetContactMode) {
+          vec3 contact=wetWallContact(vWetCell);
+          roughnessFactor=mix(roughnessFactor,min(roughnessFactor,.16),contact.x);
+          diffuseColor.rgb*=1.-.20*contact.x;
+          float thickness=2.*min(contact.y,${FIELD_FILM_DEPTH_MM})*contact.z;
+          vec3 transmission=exp(-thickness*vec3(${WHOLE_BLOOD_ABSORPTION_PER_MM.map(x=>x+WHOLE_BLOOD_SCATTERING_PER_MM).join(',')}));
+          float scattered=1.-exp(-thickness*${WHOLE_BLOOD_SCATTERING_PER_MM});
+          diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*transmission+scattered*vec3(${WHOLE_BLOOD_REFLECTANCE.join(',')}),contact.x);
+        }`:''}
+        if (uWetVisible && !uWetContactMode) {
+          vec3 wetSize=vec3(textureSize(uWetDensity,0));
+          vec3 uvw=(vWetCell-uWetOrigin+0.5).zyx/wetSize;
+          vec4 wet4=texture(uWetDensity,uvw);
+          float wet=wet4.r;
           float film=smoothstep(.015,.62,wet);
           roughnessFactor=mix(roughnessFactor,min(roughnessFactor,.16),film);
           diffuseColor.rgb*=1.-.20*film;
+          if(uWetFilms){
+            // A deposit drawn as a film: the tissue seen through a thin layer of the field's mixture, glossy.
+            float dep=smoothstep(.12,.55,wet4.b);
+            diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*uWetFilmT+uWetFilmBack,dep);
+            // Fresh blood at the recorded inflow cells, running down the wall (read up the slope: a point is wet
+            // where an inflow cell lies above it), thinning with distance.
+            float fresh=0.;
+            for(int i=0;i<6;i++){float s=float(i)*.5;vec3 q=(vWetCell+uWetUp*s-uWetOrigin+0.5).zyx/wetSize;
+              fresh=max(fresh,texture(uWetDensity,q).g*exp(-s/1.8));}
+            fresh=smoothstep(.18,.6,fresh);
+            diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*vec3(${FRESH_FILM_TRANSMITTANCE.map(v=>v.toFixed(3)).join(',')})+vec3(${FRESH_FILM_BACKSCATTER.map(v=>v.toFixed(3)).join(',')}),.9*fresh);
+            roughnessFactor=mix(roughnessFactor,min(roughnessFactor,.12),max(dep,fresh));
+          }
         }`);
     };
-    material.customProgramCacheKey=()=>key+'/retained-field-wetting-v1';material.needsUpdate=true;
+    material.customProgramCacheKey=()=>key+'/retained-field-wetting-v3';material.needsUpdate=true;
   }
 }
+
+/** Nearest filled point of the cells that touch the posed fragment. A dry texel can never carry colour. */
+const WET_CONTACT_SHADER=`uniform vec3 uWetContactHeight;uniform float uWetContactExtent;
+  uniform vec3 uWetContactReach;uniform mat3 uWetContactToRas;
+  vec3 wetWallContact(vec3 p){
+    p-=uWetOrigin;
+    ivec3 low=ivec3(floor(p+.5-uWetContactReach)),high=ivec3(floor(p+.5+uWetContactReach));
+    ivec3 size=textureSize(uWetDensity,0).zyx;
+    vec3 best=vec3(0.);
+    for(int x=0;x<2;x++)for(int y=0;y<2;y++)for(int z=0;z<2;z++){
+      ivec3 cell=low+ivec3(x,y,z);
+      if(any(lessThan(cell,ivec3(0)))||any(greaterThan(cell,min(high,size-1))))continue;
+      vec4 fill=texelFetch(uWetDensity,cell.zyx,0);
+      if(fill.a==0.)continue;
+      vec3 local=p-vec3(cell),nearest=clamp(local,-.5,.5);
+      float distanceMm=length(uWetContactToRas*(local-nearest));
+      float height=dot(round(fill.rg*255.),vec2(256.,1.))/65535.;
+      float depth=(height-dot(nearest,uWetContactHeight)-.5)*uWetContactExtent;
+      float coverage=smoothstep(0.,.10,depth)*(1.-smoothstep(0.,${WET_CONTACT_REACH_MM},distanceMm));
+      if(coverage>best.x)best=vec3(coverage,fill.a>.9?depth:0.,fill.b);
+    }
+    return best;
+  }\n`;

@@ -119,19 +119,30 @@ function blur(values: Float32Array, size: [number, number, number], sigma: numbe
   let sum = 0;
   for (let i = -radius; i <= radius; i++) sum += kernel[i + radius] = Math.exp(-(i * i) / (2 * sigma * sigma));
   for (let i = 0; i < kernel.length; i++) kernel[i] /= sum;
-  const [sx, sy, sz] = size, strides = [sy * sz, sz, 1], line = new Float32Array(Math.max(sx, sy, sz));
+  const [sx, sy, sz] = size, strides = [sy * sz, sz, 1];
+  const line = new Float32Array(Math.max(sx, sy, sz));
+  const finiteKernel = Number.isFinite(kernel[radius]);
   for (let axis = 0; axis < 3; axis++) {
     const n = size[axis], stride = strides[axis];
-    const others = [0, 1, 2].filter((a) => a !== axis);
-    for (let u = 0; u < size[others[0]]; u++) for (let v = 0; v < size[others[1]]; v++) {
-      const base = u * strides[others[0]] + v * strides[others[1]];
-      for (let i = 0; i < n; i++) line[i] = values[base + i * stride];
+    const uAxis = axis === 0 ? 1 : 0, vAxis = axis === 2 ? 1 : 2;
+    for (let u = 0; u < size[uAxis]; u++) for (let v = 0; v < size[vAxis]; v++) {
+      const base = u * strides[uAxis] + v * strides[vAxis];
+      let first = n, last = -1;
       for (let i = 0; i < n; i++) {
+        const value = line[i] = values[base + i * stride];
+        if (Object.is(value, 0)) continue;
+        if (first === n) first = i;
+        last = i;
+      }
+      // A finite kernel leaves the rest of the line at positive zero. Keep signed zero in
+      // the span so skipped writes preserve the old accumulation and Float32 rounding exactly.
+      if (finiteKernel && last < 0) continue;
+      const start = finiteKernel ? Math.max(0, first - radius) : 0;
+      const end = finiteKernel ? Math.min(n - 1, last + radius) : n - 1;
+      for (let i = start; i <= end; i++) {
         let acc = 0;
-        for (let k = -radius; k <= radius; k++) {
-          const j = i + k;
-          if (j >= 0 && j < n) acc += kernel[k + radius] * line[j];
-        }
+        for (let k = Math.max(-radius, -i), lastTap = Math.min(radius, n - 1 - i); k <= lastTap; k++)
+          acc += kernel[k + radius] * line[i + k];
         values[base + i * stride] = acc;
       }
     }

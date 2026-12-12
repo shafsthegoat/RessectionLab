@@ -6,14 +6,19 @@ This deliberately coarse deformation model is not FEM or measured mechanics.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import copy
 import builtins as _removed_builtins
 import _operator as _removed_operator
 import hashlib
 import json
 import math
+import os
+import sys
 import itertools
 from array import array
+from collections.abc import Mapping
 from itertools import repeat as _strict_int_repeat
 from operator import is_ as _strict_int_is
 from operator import is_ as _flat_is
@@ -24,14 +29,20 @@ from scipy.spatial.transform import Rotation, Slerp
 from .core import semantic_digest
 from .native_backend import native_engine_copy
 from . import native_backend
+from . import reference_paths
 from . import surgical_vessel_rods as vessel_rods
 from .geometry import GeometryScene, capsule_voxel_indices, segment_segment_distance
 from .surgical_tools import TOOLS, catalog
+from .surgical_action_contract import ACTION_FIELD_SET
+# Stepping revision 3's quantum carries its controls (validated by surgical_world_clock.validate_action).
+_REVISION_3_ACTION_FIELDS = frozenset(('slot', 'operation', 'duration', 'controls'))
 from .surgical_cusa_v3 import profile as cusa_profile
 from . import surgical_clock
 from . import surgical_injury as injury
 from . import surgical_cusa_v4 as cusa_v4
 from . import surgical_suction_traction as suction_traction
+from . import surgical_removal_field as removal_field
+from . import surgical_world_clock as world_clock
 
 # Opt-in instrument laws with no compiled ledger; such scenes run the reference.
 _REFERENCE_INSTRUMENT_PROPERTIES = (cusa_v4.PROPERTY, suction_traction.PROPERTY)
@@ -152,6 +163,15 @@ def _reuse_removed_snapshot(value, snapshot):
 _digest_fallback = object()
 
 
+def _tube_side_contact(engine, key):
+    """pia-clipped-v3: the side-contact event of a dwelling open CUSA tube (surgical_cusa_flat_tip.side_contact)."""
+    from . import surgical_removal_field as removal_field
+    if removal_field.state(engine) is None or removal_field.revision(engine) != removal_field.REVISION_2:
+        return None
+    from .surgical_cusa_flat_tip import side_contact
+    return side_contact(engine, key)
+
+
 def _owned_digest(value):
     if native_backend._module is not None:
         result = native_backend.owned_digest(value, json.dumps, hashlib.sha256, _digest_fallback)
@@ -243,6 +263,178 @@ def _owned_digest_reference(value):
     return 'sha256:' + hashlib.sha256(payload.encode('utf-8')).hexdigest()
 
 
+_STOCK_JSON_DUMPS = json.dumps
+_CHUNK_DEPTH = 64
+
+
+# Canonical bytes of the append-only ledgers' entries from the previous live step, by ledger index
+# (_append_only_ledgers order): (entries, parts). Used only inside _ledger_digest_scope.
+_ledger_digest_bytes = {}
+_ledger_digest_active = contextvars.ContextVar('surgical_ledger_digest_active', default=False)
+
+
+@contextlib.contextmanager
+def _ledger_digest_scope():
+    """Reuse the canonical bytes of ledger entries already encoded by an earlier live step.
+
+    Opened by ``step`` only for the bridge's sole-writer live steps. An entry of an append-only ledger
+    (``_append_only_ledgers``) is never edited after it is appended, and the engine and its forks share
+    the entry objects, so an entry that is the very object encoded before has the same canonical bytes.
+    A ledger whose cached entries are not, by identity, a prefix of its current entries is encoded
+    whole. The bytes hashed are the bytes the full encoding gives (observations were 15 of the 22 ms of
+    a late real-head state id). ``RESECTIONLAB_REFERENCE_PATHS=digest-ledger-cache`` encodes every entry.
+    """
+    if reference_paths.use_reference('digest-ledger-cache') or _ledger_digest_active.get():
+        yield
+        return
+    token = _ledger_digest_active.set(True)
+    try:
+        yield
+    finally:
+        _ledger_digest_active.reset(token)
+
+
+# Replays and other sole writers (step zero of December 10).
+_sole_writer = contextvars.ContextVar('surgical_sole_writer', default=False)
+_step_metrics = contextvars.ContextVar('surgical_step_metrics', default=True)
+
+
+@contextlib.contextmanager
+def sole_writer():
+    """The caller is the only writer of every engine's state between that engine's steps.
+
+    ``step`` keeps the id it computed for the state it commits (``_committed_identity``: the state object and its
+    id). Inside this scope, while ``engine.state`` is still that very object, ``state_id`` returns the kept id and
+    the next ``step`` takes it as its known before-state id (and reuses ledger bytes, ``_ledger_digest_scope``),
+    so each committed state is hashed once. A state replaced by assignment is a different object and is hashed
+    again; the scope's contract is that nobody edits a committed state in place between steps (replays, the
+    segment bench). ``RESECTIONLAB_REFERENCE_PATHS=state-id-memo`` hashes at every request.
+    """
+    if reference_paths.use_reference('state-id-memo') or _sole_writer.get():
+        yield
+        return
+    token = _sole_writer.set(True)
+    try:
+        yield
+    finally:
+        _sole_writer.reset(token)
+
+
+@contextlib.contextmanager
+def without_step_metrics():
+    """``step`` outcomes leave out ``'metrics'`` (callers that read only status, reasons and ids: replays).
+
+    ``metrics()`` is a function of the state with no effect on it, so the state, its id and the recorded history
+    are unchanged; a caller that needs the metrics calls ``engine.metrics()``. ``RESECTIONLAB_REFERENCE_PATHS=
+    step-metrics`` computes them at every step.
+    """
+    if reference_paths.use_reference('step-metrics'):
+        yield
+        return
+    token = _step_metrics.set(False)
+    try:
+        yield
+    finally:
+        _step_metrics.reset(token)
+
+
+@contextlib.contextmanager
+def replaying():
+    """The scope of a replay of recorded actions: ``sole_writer``, ``without_step_metrics`` and one scene metadata
+    scope across the steps (``surgical_scene.metadata_scope``), in which each step ends with
+    ``metadata_checkpoint``: the end-of-action proof, kept for the next step's first check (as the live loop
+    does), so the scene's metadata is encoded once per action instead of at the start and end of each.
+    ``RESECTIONLAB_REFERENCE_PATHS=scene-check-scope`` keeps the per-check proofs."""
+    from .surgical_scene import metadata_scope
+    with sole_writer(), without_step_metrics(), metadata_scope():
+        yield
+
+
+def _ledger_chunk(value, slot, depth):
+    """Canonical bytes of a split ledger list, reusing the bytes of its cached entry prefix."""
+    cached = _ledger_digest_bytes.get(slot)
+    count = 0
+    if cached is not None and len(cached[0]) <= len(value) and all(map(_flat_is, cached[0], value)):
+        count = len(cached[0])
+    parts = cached[1][:count] if count else []
+    for item in value[count:]:
+        part = _canonical_chunk(item, depth + 1)
+        if part is None:
+            return None
+        parts.append(part)
+    _ledger_digest_bytes[slot] = (value[:], parts)
+    return b'[' + b','.join(parts) + b']'
+
+
+def _canonical_chunk(value, depth, whole=True, ledgers=None):
+    """Canonical bytes of one subgraph, exactly as the whole-state reference encodes it.
+
+    Canonical JSON with sorted keys composes: a dict is '{' + ','.join(key:value)
+    + '}' in sorted key order and a list is '[' + ','.join(items) + ']'. Each
+    subgraph goes to the native writer, whose output is the json.dumps output;
+    a subgraph it declines (over its item budget, or holding a NumPy scalar or
+    another unusual leaf) is split into its children, and an unusual leaf is
+    encoded as the reference does, through ``_thaw_owned`` and json.dumps.
+    None means the whole value must take the reference path.
+    """
+    kind = type(value)
+    split = (kind is list or kind is tuple) and len(value) > 64 and type(value[0]) is dict
+    if whole and not split:
+        payload = native_backend.canonical_bytes(value, _digest_fallback)
+        if payload is not _digest_fallback:
+            return payload
+    if depth >= _CHUNK_DEPTH:
+        return None
+    if kind is dict:
+        if not all(type(key) is str for key in value):
+            return None
+        parts = []
+        for key in sorted(value):
+            # The top-level 'state' dict is known to exceed the writer's budget.
+            part = _canonical_chunk(value[key], depth + 1, whole=depth > 0, ledgers=ledgers)
+            if part is None:
+                return None
+            parts.append(_STOCK_JSON_DUMPS(key).encode() + b':' + part)
+        return b'{' + b','.join(parts) + b'}'
+    if kind is list or kind is tuple:
+        if split and ledgers and id(value) in ledgers:
+            return _ledger_chunk(value, ledgers[id(value)], depth)
+        parts = []
+        for item in value:
+            part = _canonical_chunk(item, depth + 1, ledgers=ledgers)
+            if part is None:
+                return None
+            parts.append(part)
+        return b'[' + b','.join(parts) + b']'
+    try:
+        return _STOCK_JSON_DUMPS(_thaw_owned(value), sort_keys=True, separators=(',', ':'),
+                                 allow_nan=False).encode()
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        return None
+
+
+def _chunked_owned_digest(value):
+    """``_owned_digest(value)`` for a large state, encoded by the native writer in chunks.
+
+    A late real-head state exceeds the native writer's single-call budget
+    (65,536 items), which sent every state id through a Python walk and
+    json.dumps. The same canonical byte stream is assembled from chunks that
+    fit, and hashed once. Returns None (use the reference) when the stock
+    encoder, digest or native writer is not in place, or for any value the
+    reference would reject or convert specially.
+    """
+    if (type(value) is not dict or semantic_digest is not _STOCK_SEMANTIC_DIGEST
+            or json.dumps is not _STOCK_JSON_DUMPS or not native_backend.canonical_bytes_available()):
+        return None
+    ledgers = None
+    if _ledger_digest_active.get() and type(value.get('state')) is dict:
+        ledgers = {id(ledger): index for index, ledger in enumerate(_append_only_ledgers(value['state']))}
+    payload = _canonical_chunk(value, 0, whole=False, ledgers=ledgers)
+    if payload is None:
+        return None
+    return 'sha256:' + hashlib.sha256(payload).hexdigest()
+
+
 def _copy_atomic_type(kind):
     # Membership/equality would dispatch an unusual metaclass __eq__.
     # Only these exact built-in scalar types may bypass deepcopy.
@@ -329,7 +521,7 @@ def _copy_engine_data(value, memo=None):
     return _copy_engine_data_reference(value, memo) if copied is _engine_copy_fallback else copied
 
 
-def _copy_engine_data_split(value, memo=None):
+def _copy_engine_data_split(value, memo=None, _whole=True):
     """``_copy_engine_data`` for a large graph the bounded native copy declines as a whole.
 
     A saved record or a real-head state is declined for its size or for a few
@@ -337,6 +529,9 @@ def _copy_engine_data_split(value, memo=None):
     Containers are rebuilt here exactly as the reference rebuilds them (same
     memo entries, same order), and each child is again offered to the native
     copy, whose result for an admitted child is the reference result.
+    ``_whole=False`` skips the native attempt on ``value`` itself (a caller
+    that knows it would be declined; a declined attempt costs about as much
+    as the copy it abandons), never on its children.
     """
     memo = {} if memo is None else memo
     kind = type(value)
@@ -344,7 +539,7 @@ def _copy_engine_data_split(value, memo=None):
         return value
     if id(value) in memo:
         return memo[id(value)]
-    copied = native_engine_copy(value, memo, _engine_copy_fallback)
+    copied = native_engine_copy(value, memo, _engine_copy_fallback) if _whole else _engine_copy_fallback
     if copied is not _engine_copy_fallback:
         return copied
     if kind is list and not all(_copy_atomic_type(type(item)) for item in value) and not (
@@ -429,6 +624,75 @@ def _checked_operation(check):
         raise _OperationCheckFailed(cause) from None
 
 
+_sequential_sums = {}
+
+
+def _sequential_sum(value, count):
+    """``0.`` plus ``value`` added ``count`` times in sequence, with the rounding of each addition."""
+    table = _sequential_sums.setdefault(value, [0.])
+    while len(table) <= count:
+        table.append(table[-1] + value)
+    return table[count]
+
+
+def _removal_volumes(engine, lacerated):
+    """``metrics()``'s removed volume by label name and its target volume, exactly as the per-cell sums.
+
+    Each per-name total and the target total add the same voxel volume once per cell, so each depends
+    only on its cell count; the counts come from one vectorised label lookup and the sums from a table
+    of the sequential additions (bit-identical, including the integer 0 of an empty target sum). Names
+    keep the order of their first cell. ``RESECTIONLAB_REFERENCE_PATHS=metrics-counts`` sums per cell.
+    """
+    removed, volume = engine.state['removed'], engine.scene.voxel_mm3
+    labels = engine.scene.labels.ravel()
+    if (reference_paths.use_reference('metrics-counts') or type(removed) is not list or type(volume) is not float
+            or not all(type(cell) is int for cell in removed)):
+        by_label = {}
+        for i in removed:
+            name = engine.by_label[int(labels[i])]['name']
+            by_label[name] = by_label.get(name, 0.) + volume
+        return by_label, sum(volume for i in removed if i not in lacerated and engine.by_label[int(labels[i])].get('target'))
+    if not removed:
+        return {}, 0
+    ids = np.asarray(removed, dtype=np.int64)
+    cell_labels = labels[ids]
+    found, first, counts = np.unique(cell_labels, return_index=True, return_counts=True)
+    named = {}
+    for k in np.argsort(first, kind='stable').tolist():
+        name = engine.by_label[int(found[k])]['name']
+        named[name] = named.get(name, 0) + int(counts[k])
+    by_label = {name: _sequential_sum(volume, count) for name, count in named.items()}
+    targets = [int(label) for label in found.tolist() if engine.by_label[int(label)].get('target')]
+    chosen = np.isin(cell_labels, targets)
+    if lacerated:
+        chosen &= ~np.isin(ids, np.fromiter(lacerated, dtype=np.int64, count=len(lacerated)))
+    count = int(np.count_nonzero(chosen))
+    return by_label, (_sequential_sum(volume, count) if count else 0)
+
+
+def _scene_bounded_check(check):
+    """``check`` preceded by the scene metadata scope boundary (surgical_scene.metadata_scope).
+
+    A caller callback is foreign code that may edit the scene; every scene check answered from an
+    earlier proof is proved again before it runs, and the next check after it proves anew. A native
+    stop token wrapper keeps its token and deadline.
+    """
+    if check is None or reference_paths.use_reference('scene-check-scope'):
+        return check
+    bridge = sys.modules.get(__package__ + '.desktop_bridge')
+    if bridge is not None and bridge._stock_request_cancellation(check):
+        return check  # The desktop's own cancellation check (exact code identity) edits nothing.
+    from .surgical_scene import metadata_scope_boundary
+    from .surgical_native_control import NativeCheck
+
+    def bounded():
+        metadata_scope_boundary()
+        return check()
+    if type(check) is NativeCheck:
+        return NativeCheck(bounded, check._token, deadline=check._deadline)
+    return bounded
+
+
 def finite(value, size=None):
     a = np.asarray(value, float)
     if not np.isfinite(a).all() or size is not None and a.shape != (size,):
@@ -495,8 +759,11 @@ def _flat_scalar_map(value):
             + sum(map(_flat_is, map(type, amounts), _flat_repeat(float)))) == len(value)
 
 
-def _microstep_checkpoint(state):
+def _microstep_checkpoint(state, _seed=None):
     """Copy rollback state, preserving aliases and independently owned fields.
+
+    ``_seed`` (used only by ``_shared_ledger_checkpoint``) pre-fills the copy
+    memo with objects the checkpoint shares instead of copying.
 
     Surgical state is a JSON data graph with built-in scalar leaves. Exact
     flat removed/debris containers and three scalar drilling maps can be copied
@@ -512,6 +779,8 @@ def _microstep_checkpoint(state):
     """
     components = state.get('flapComponents')
     memo = {id(components): components} if components is not None else {}
+    if _seed:
+        memo = {**_seed, **memo}
     for name in ('removed', 'debris'):
         value = state.get(name)
         if id(value) in memo:
@@ -558,11 +827,100 @@ def _microstep_checkpoint(state):
     return copy.deepcopy(state, memo)
 
 
+_STOCK_MICROSTEP_CHECKPOINT = _microstep_checkpoint
+
+# Verification of unchanged-world scopes: every pinned occupancy answer is
+# re-keyed and must be the same owner (tests and RESECTIONLAB_VERIFY_OCCUPANCY_PIN=1).
+_occupancy_pin_verify = [os.environ.get('RESECTIONLAB_VERIFY_OCCUPANCY_PIN', '') not in ('', '0')]
+
+
+_OBSERVE_OMIT_FIELDS = frozenset({'observations', 'protection', 'physics', 'operativeExposureV1'})
+
+
+def _append_only_ledgers(state):
+    """State lists the engine only ever appends to.
+
+    Invariant (relied on by the shared rollback and the transition clone): an
+    entry of ``observations``, ``injuryV1.events`` or ``navigationV1.readings``
+    is a freshly built dict that no code edits after appending it. The append
+    sites are surgical_effects (mapping), surgical_navigation and
+    surgical_resection_assessment (surface-fluid inspection) for observations,
+    surgical_injury._event for events and surgical_navigation for readings.
+    A step event built from such an entry is a detached copy, so a caller
+    editing a returned event cannot edit the shared ledger.
+    """
+    if type(state) is not dict:
+        return []
+    found = []
+    observations = state.get('observations')
+    if type(observations) is list:
+        found.append(observations)
+    for field, name in (('injuryV1', 'events'), ('navigationV1', 'readings')):
+        owner = state.get(field)
+        if type(owner) is dict and type(owner.get(name)) is list:
+            found.append(owner[name])
+    return found
+
+
+def _ledger_entry_seed(state, seed=None):
+    """Copy memo entries that share each ledger entry instead of copying it."""
+    seed = {} if seed is None else seed
+    for ledger in _append_only_ledgers(state):
+        for entry in ledger:
+            if type(entry) is dict or type(entry) is list:
+                seed.setdefault(id(entry), entry)
+    return seed
+
+
+def _shared_ledger_checkpoint(state):
+    """``_microstep_checkpoint`` that shares the append-only ledgers with the live state.
+
+    The ledgers dominate a late real-head state (observations were 78 percent
+    of its items) and a substep only appends to them, so the rollback keeps
+    each ledger object and its entries and records the entries it held. A
+    rollback restores exactly those entries (``_restore_ledgers``); every other
+    field is the ordinary checkpoint copy.
+    """
+    seed, restore = {}, []
+    for ledger in _append_only_ledgers(state):
+        if id(ledger) in seed:
+            continue
+        seed[id(ledger)] = ledger
+        restore.append((ledger, tuple(ledger)))
+    _ledger_entry_seed(state, seed)
+    return _microstep_checkpoint(state, seed), restore
+
+
+def _restore_ledgers(restore):
+    for ledger, entries in restore:
+        ledger[:] = entries
+
+
+def _operative_body_owners(scene):
+    """Exposure body of each source cell, built once per scene declaration (read-only for engines)."""
+    declaration = scene.properties['operativeExposureV1']
+    cached = getattr(scene, '_operative_body_owner_cache', None)
+    if cached is None or cached[0] is not declaration:
+        cached = (declaration, {cell: name for name, body in declaration['bodies'].items()
+                                for cell in body['cells']})
+        scene._operative_body_owner_cache = cached
+    return cached[1]
+
+
 class SurgicalEngine:
     # Display adapters may reuse only fields with an authenticated resident
     # value. This advertises optional copy omission to older replay adapters;
-    # ordinary/public views retain the complete detached payload.
-    _view_omit_fields = frozenset({'flapComponents'})
+    # ordinary/public views retain the complete detached payload. The live
+    # view delta (surgical_view_delta) omits the fields its client already
+    # holds unchanged; nothing is omitted unless a caller names it.
+    _view_omit_fields = frozenset({
+        'flapComponents', 'observations', 'protection', 'scene', 'catalog', 'originalTargetResidualMm3',
+        'removed', 'moved', 'cuts', 'holds', 'contact', 'thermal', 'fluid', 'cutEdges', 'separatedAttachments',
+        'transectedEdges', 'debris', 'sources', 'meshCutEdges', 'meshSeams', 'vesselConnections', 'vesselWounds',
+        'deformation', 'deformationModel', 'drillingV2', 'vesselsV2', 'vascularGraphV1', 'bipolarThermalV1',
+        'cusaV3', 'cusaV4', 'suctionTractionV1', 'brainShiftV1', 'physics', 'operativeExposureV1',
+        'displayFieldPoolsV1', 'vesselLumenV1', 'cutBoundaryTransportV1', 'sourcePialBoundaryV1', 'materialBoundaryV1',
+        'declaredModelsV1'})
 
     def __getattr__(self, name):
         if name in ('state', 'actions', 'history') and self.__dict__.get('_resident') is not None:
@@ -708,9 +1066,7 @@ class SurgicalEngine:
             exposure.initialize(self)
             from . import surgical_bone_rest
             surgical_bone_rest.initialize(self)
-            self._operative_body_for_cell = {
-                cell: name for name, body in scene.properties['operativeExposureV1']['bodies'].items()
-                for cell in body['cells']}
+            self._operative_body_for_cell = _operative_body_owners(scene)
             self.state['operativeInstrumentCatalogHash'] = semantic_digest(catalog(operative=self._operative_tool_revision))
         if vessel_rods.wall_sweep_enabled(self):
             vessel_rods.check_wall_topology(self)
@@ -719,20 +1075,38 @@ class SurgicalEngine:
         from .surgical_navigation import declaration as navigation_declaration
         self._brain_shift = brain_shift_declaration(scene)
         self._navigation = navigation_declaration(scene)
+        if 'sourcePialBoundaryV1' in scene.properties:
+            from .surgical_pial_boundary import initialize as initialize_pial_boundary
+            initialize_pial_boundary(self)
         if self._navigation is not None:
             from .surgical_tools import NAVIGATION_POINTER
             self.tools = {**self.tools, 'navigation_pointer': NAVIGATION_POINTER}
         self._native_initial_state_id = self.state_id
 
+    def _kept_state_id(self):
+        """The id ``step`` kept for this very state object, inside ``sole_writer`` only (else None)."""
+        held = self.__dict__.get('_committed_identity')
+        if held is not None and held[0] is self.__dict__.get('state') and _sole_writer.get():
+            return held[1]
+        return None
+
     @property
     def state_id(self):
+        kept = self._kept_state_id()
+        if kept is not None:
+            return kept
         if self.__dict__.get('_resident') is not None:
             from .surgical_native_engine import sync
             if sync(self):
                 return native_backend._module.simulation_identity(self.__dict__['_resident'])
-        return _owned_digest({'scene': self.scene.identity, 'state': self.state,
+        value = {'scene': self.scene.identity, 'state': self.state,
             **({'protectionContract': self._protection_contract['contentHash']} if self._protection_contract else {}),
-            **({'cranialStagesContract': self._cranial_stages.content_hash} if self._cranial_stages is not None else {})})
+            **({'cranialStagesContract': self._cranial_stages.content_hash} if self._cranial_stages is not None else {})}
+        if not reference_paths.use_reference('digest'):
+            digest = _chunked_owned_digest(value)
+            if digest is not None:
+                return digest
+        return _owned_digest(value)
 
     def fresh(self):
         """Intact anatomy with the same evidence and guard policy."""
@@ -760,10 +1134,39 @@ class SurgicalEngine:
             if result is not None:
                 return result
         other = copy.copy(self)
-        other.state = _copy_engine_data(self.state)
-        other.actions = _copy_engine_data(self.actions)
-        other.history = _copy_engine_data(self.history)
+        # A real-head state is declined whole by the bounded native copy (its
+        # size, a few NumPy scalars), which sent all of it through the Python
+        # reference copy (about 60 ms late in the operation). The split copy
+        # rebuilds the same containers with the same memo and offers each child
+        # to the native copy; the result is the reference result.
+        if _engine_copy_hooks_unchanged() and not reference_paths.use_reference('clone-split'):
+            # The whole state is declined, so it is not offered (that attempt
+            # alone cost 35 ms on the haemostasis checkpoint); its fields are.
+            other.state = _copy_engine_data_split(self.state, _whole=type(self.state) is not dict)
+            other.actions = _copy_engine_data_split(self.actions)
+            other.history = _copy_engine_data_split(self.history)
+        else:
+            other.state = _copy_engine_data(self.state)
+            other.actions = _copy_engine_data(self.actions)
+            other.history = _copy_engine_data(self.history)
         return other
+
+    def fork(self):
+        """A cheap engine fork: detached for every engine transition and every container edit.
+
+        Every mutable container of the state is copied; the entries of the
+        three append-only ledgers (``_append_only_ledgers``: observations,
+        injury events, navigation readings) and of the committed ``actions``
+        and ``history`` are shared, because the engine only ever appends a
+        freshly built entry and never edits one. Each ledger is its own list
+        in each engine, so appends, truncation and replacement in either stay
+        its own, and a step, rollback or field edit of either never shows in
+        the other. Editing a shared ledger entry in place is the one edit a
+        fork does not detach; use ``clone()`` for a fully detached editable
+        copy. Scene data (labels, prepared tables, the occupancy memo) is per
+        scene and shared by both, as for any engine of that scene.
+        """
+        return self._transition_clone()
 
     def _transition_clone(self):
         """Transactional state copy with append-only committed ancestry.
@@ -777,6 +1180,15 @@ class SurgicalEngine:
         """
         if self.__dict__.get('_resident') is not None:
             return self.clone()
+        if (type(self).clone is SurgicalEngine.clone and type(self.state) is dict
+                and not reference_paths.use_reference('shared-observations')):
+            # The stock clone, with the append-only ledger entries shared
+            # (each ledger is still a new list, so the candidate's appends
+            # stay its own). See _append_only_ledgers for the invariant.
+            other = copy.copy(self)
+            other.state = _copy_engine_data(self.state, _ledger_entry_seed(self.state))
+            other.actions, other.history = self.actions[:], self.history[:]
+            return other
         shell = copy.copy(self)
         shell.actions, shell.history = [], []
         other = shell.clone()
@@ -784,6 +1196,19 @@ class SurgicalEngine:
         return other
 
     def occupancy(self):
+        # An unchanged-world scope (surgical_world_state.unchanged_world, revision 2
+        # only) pins the first owner built inside it to this exact state object;
+        # no writer runs inside such a scope, so the owner stays the keyed one.
+        pin = self.__dict__.get('_occupancy_pin')
+        if pin is not None and pin.state is self.state:
+            if pin.owner is None:
+                pin.owner = self._keyed_occupancy()
+            elif _occupancy_pin_verify[0] and self._keyed_occupancy() is not pin.owner:
+                raise RuntimeError('OCCUPANCY_PIN_STALE')
+            return pin.owner
+        return self._keyed_occupancy()
+
+    def _keyed_occupancy(self):
         changes = {'holds': self.state['holds'], **({'detachedFragments': self.state['detachedFragments']} if 'detachedFragments' in self.state else {}), **({'deformation': self.state['deformation']} if 'deformation' in self.state else {})}
         if 'brainShiftV1' in self.state:
             changes['brainShiftV1'] = self.state['brainShiftV1']
@@ -829,7 +1254,7 @@ class SurgicalEngine:
             owner = shifted_occupancy(self)
             self._occupancy_cache = (key, owner)
             return owner
-        from .surgical_occupancy import MaterialOccupancy
+        from .surgical_occupancy import MaterialOccupancy, add_operative_destinations, reuse_operative_destinations
         removed = set(self.state['removed'])
         cleared = set(removed)
         if vessel_rods.enabled(self):
@@ -849,12 +1274,19 @@ class SurgicalEngine:
             moves.append((retained, destination))
         destinations = {}
         base = self.scene.labels.ravel()
+        use_overlay = (self._operative and type(self) is SurgicalEngine and 'worldClockV2' in self.state
+                       and not reference_paths.use_reference('unshifted-operative-overlay'))
         if self._operative:
             # Validate destinations in the current field. A reflected membrane
             # vacates its source cells, while its folded surface still obstructs
             # an instrument or a specimen at its new location.
-            operative_pairs = exposure.moved(self)
-            cleared.update(original for original, _ in operative_pairs)
+            if use_overlay:
+                from .surgical_brain_shift import _operative_pairs
+                operative_pairs, moved_sources = _operative_pairs(self, exposure, removed)
+                cleared.update(moved_sources)
+            else:
+                operative_pairs = exposure.moved(self)
+                cleared.update(original for original, _ in operative_pairs)
             from .surgical_physics_v2 import raster
             soft_pairs = raster(self, include_rods=False) if 'deformation' in self.state else []
             cleared.update(original for original, _ in soft_pairs)
@@ -881,17 +1313,10 @@ class SurgicalEngine:
                 precedence = {r['id']: rank for rank, r in enumerate(self.scene.regions)}
                 destinations[target] = max(originals, key=lambda c: (precedence[int(base[c])], c)) + 1
         if self._operative:
-            # Deformed and carried material keeps its original identity, including
-            # the multiple source memberships of a folded sheet in one raster cell.
-            for original, target in operative_pairs:
-                previous = destinations.get(target)
-                if previous is None and base[target] and target not in cleared:
-                    previous = target + 1
-                if previous is not None:
-                    if self._operative_body_for_cell.get(previous - 1) != self._operative_body_for_cell[original]:
-                        raise ValueError('OPERATIVE_DISPLACEMENT_COLLISION')
-                    memberships.setdefault(target, [previous - 1]).append(original)
-                destinations[target] = original + 1
+            if not (use_overlay and reuse_operative_destinations(
+                    self, base, cleared, operative_pairs, destinations, memberships)):
+                add_operative_destinations(base, cleared, operative_pairs, self._operative_body_for_cell,
+                                           destinations, memberships)
         owner = MaterialOccupancy(self.scene.labels, cleared, destinations, memberships)
         self._occupancy_cache = (key, owner)
         return owner
@@ -915,13 +1340,25 @@ class SurgicalEngine:
             contacts = refine_contacts(self, a, b, radius, contacts)
         if self.scene.properties.get('gliomaMaterialsV1', {}).get('vesselMotionModel'):
             from .surgical_glioma_materials import continuous_vessel_contacts
-            return continuous_vessel_contacts(self, a, b, radius, contacts)
+            contacts = continuous_vessel_contacts(self, a, b, radius, contacts)
+        if removal_field.material_boundary(self) is not None:
+            # Removal field revision 2 with the pia-clipped material boundary: every
+            # capsule reads the one material field (no pial trust band or exterior heuristic).
+            from .surgical_material_boundary import refine_contacts as refine_material_contacts
+            return refine_material_contacts(self, a, b, radius, contacts)
+        if removal_field.enabled(self):
+            # removalFieldV1: a partly taken cell touches a capsule only through its remaining sub-cubes.
+            contacts = removal_field.refine_contacts(self, a, b, radius, contacts)
+        if 'sourcePialBoundaryV1' in self.state:
+            from .surgical_pial_boundary import refine_contacts as refine_pial_contacts
+            contacts = refine_pial_contacts(self, a, b, radius, contacts, cells)
         return contacts
 
     def touched_many(self, queries):
         from .surgical_drilling_v2 import _stock_contact_queries, _stock_contact_owner
         lumen = 'vesselLumenV1' in self.state
-        if (self.scene.properties.get('gliomaMaterialsV1', {}).get('vesselMotionModel') or
+        if ('sourcePialBoundaryV1' in self.state or removal_field.enabled(self) or
+                self.scene.properties.get('gliomaMaterialsV1', {}).get('vesselMotionModel') or
                 not _stock_contact_queries(self) or self._occupancy_cache is None or
                 not _stock_contact_owner(self._occupancy_cache[1], _DRILL_CONTACT_QUERY_ORIGINALS[3][2])):
             return tuple(self.touched(*query) for query in queries)
@@ -937,6 +1374,14 @@ class SurgicalEngine:
         owner = self.occupancy()
         if lumen:
             from .surgical_vessel_lumen import refine_contacts
+            from . import surgical_world_state as world_state
+            if world_state.active(self):
+                # Revision 2: the batch is one query of one state, so each
+                # section's wall geometry is derived once for all its capsules.
+                from .surgical_vessel_lumen import unchanged_state
+                with unchanged_state(self):
+                    return tuple(refine_contacts(self, *query, owner.material_ids(cells))
+                                 for query, cells in zip(queries, covers, strict=True))
             return tuple(refine_contacts(self, *query, owner.material_ids(cells))
                          for query, cells in zip(queries, covers, strict=True))
         return tuple(owner.material_ids(cells) for cells in covers)
@@ -954,12 +1399,22 @@ class SurgicalEngine:
             from .surgical_tools import operative_tool_parameters
             if self._operative_tool_revision == 1:
                 return operative_tool_parameters(slot['instrument'], parameters)
-            return operative_tool_parameters(slot['instrument'], parameters, self._operative_tool_revision)
+            result = operative_tool_parameters(slot['instrument'], parameters, self._operative_tool_revision)
+            if (slot['instrument'] == 'cusa' and removal_field.revision(self) == removal_field.REVISION_2
+                    and self._operative_tool_revision in (2, 3)):
+                # cusaTipRevision 2 selects the flat tube profile; the stock 'cusa' profile is unchanged.
+                from .surgical_cusa_flat_tip import profile_index
+                result['operativeToolProfileV1'] = profile_index()
+            return result
         return parameters
 
     def _shaft_held_cells(self,key):
         from .surgical_retractor_runtime import is_surface_slot
-        return set() if is_surface_slot(self,key) or self.state['slots'][key]['instrument'] in ('bone_flap_holder', 'membrane_forceps') else set(self.state['holds'].get(key,{}).get('cells',()))
+        from .surgical_passive_contact import tube_contact_cells
+        if is_surface_slot(self,key) or self.state['slots'][key]['instrument'] in ('bone_flap_holder', 'membrane_forceps'):
+            return set()
+        # tubeContactRevision: a resting tube's compliant contact is not a post-deformation collision.
+        return set(self.state['holds'].get(key,{}).get('cells',())) | tube_contact_cells(self, key)
 
     def preview(self, action, *, check=None, include_view=True, include_history=True, _history_projection=None):
         if check is not None: check()
@@ -979,6 +1434,7 @@ class SurgicalEngine:
             # Observers and extensions retain their clone and public step hooks.
             candidate = self._transition_clone()
             result = candidate.step(action) if check is None else candidate.step(action, check=check)
+            result.pop('passiveContact', None)
         view = None
         if include_view:
             view = candidate.view(_state_id=result['stateId'], include_history=include_history and _history_projection is None)
@@ -998,18 +1454,101 @@ class SurgicalEngine:
         self.__dict__.update(initial)
         return self.observe()
 
+    @staticmethod
+    def _stores_surface_green(state):
+        patch = state.get('tissueMechanicsV3') if isinstance(state, Mapping) else None
+        material = patch.get('material') if isinstance(patch, Mapping) else None
+        return isinstance(material, Mapping) and 'surfaceGreen' in material
+
+    @staticmethod
+    def _configures_tissue_v4(action):
+        if not isinstance(action, Mapping) or action.get('operation') != 'configure':
+            return False
+        declaration = action.get('tissueMechanics')
+        return isinstance(declaration, Mapping) and declaration.get('revision') == 4
+
+    def _step_recorded(self, action, *, stored_surface_green=False, check=None):
+        """Replay the short-lived stored-calibration format without altering the recorded action."""
+        if stored_surface_green and self._configures_tissue_v4(action):
+            self._replaying_stored_surface_green = True
+            try:
+                return self.step(action) if check is None else self.step(action, check=check)
+            finally:
+                self.__dict__.pop('_replaying_stored_surface_green', None)
+        return self.step(action) if check is None else self.step(action, check=check)
+
+    def _recorded_surface_green(self, record, *, check=None):
+        """Select between two historical encodings of the same revision-4 configure action.
+
+        A full checkpoint provides a format hint only: replay recomputes the calibration and
+        verifies the whole checkpoint. With just actions and an endpoint digest, a silent
+        trial of the original encoding disambiguates before any observer or cache sees a state.
+        """
+        envelope = record.get('checkpoint')
+        if envelope is not None and not isinstance(envelope, Mapping):
+            raise ValueError('Checkpoint differs from verified replay')
+        checkpoint = envelope.get('state') if envelope is not None else None
+        if checkpoint is not None:
+            return self._stores_surface_green(checkpoint)
+        if not any(self._configures_tissue_v4(action) for action in record['actions']):
+            return False
+        trial = self.fresh()
+        legacy = set(record.get('legacyGuardPartialActions', ()))
+        historical = 'hardConstraintPolicy' not in record
+        with replaying():
+            for index, action in enumerate(record['actions']):
+                trial._restoring_legacy_guard_partial = historical or index in legacy
+                if check is not None:
+                    check()
+                outcome = trial.step(action) if check is None else trial.step(action, check=check)
+                if outcome['status'] == 'rejected':
+                    # The authoritative replay will still check the alternate format's admission and endpoint.
+                    return True
+            return trial.state_id != record['stateId']
+
     def replay(self, actions):
         result = self.fresh()
         result._restoring_legacy_guard_partial = False
-        for action in actions:
-            if result.step(action)['status'] == 'rejected':
-                raise ValueError('Replay contains an inadmissible action')
+        stored = self._stores_surface_green(self.state)
+        with replaying():
+            for index, action in enumerate(actions):
+                stored = stored and index < len(self.actions) and action == self.actions[index]
+                if result._step_recorded(action, stored_surface_green=stored)['status'] == 'rejected':
+                    raise ValueError('Replay contains an inadmissible action')
         result.__dict__.pop('_restoring_legacy_guard_partial', None)
         return result
 
     def _validate(self, action):
-        if not isinstance(action, dict) or set(action) - {'slot', 'operation', 'instrument', 'pose', 'path', 'parameters', 'duration', 'position', 'mechanicsRevision', 'clockRevision', 'maneuverPhase', 'assessment', 'bedSiteRasMm', 'surveyDuralOpening', 'fieldOpticsRevision', 'fieldDressingRevision', 'fieldObservationIndex', 'vesselLumenBreachRevision', 'fieldRadiusMm', 'closureReadiness', 'sheetAreaMm2'}:
+        if not isinstance(action, dict) or not (ACTION_FIELD_SET.issuperset(action) or
+                                                 _REVISION_3_ACTION_FIELDS.issuperset(action)):
             raise ValueError('Unsupported action fields')
+        if 'tissueMechanics' in action and action.get('operation') != 'configure':
+            raise ValueError('TISSUE_MECHANICS_REQUIRES_CONFIGURE')
+        if 'cusaPassiveContactRevision' in action and action.get('operation') != 'configure':
+            raise ValueError('CUSA_PASSIVE_CONTACT_REQUIRES_CONFIGURE')
+        if ('embeddedVessels' in action or 'membranes' in action) and action.get('operation') != 'configure':
+            raise ValueError('STRUCTURE_MECHANICS_REQUIRES_CONFIGURE')
+        if 'steppingRevision' in action and (action.get('operation') != 'configure' or type(action['steppingRevision']) is not int
+                                             or action['steppingRevision'] not in world_clock.REVISIONS):
+            raise ValueError('INVALID_STEPPING_REVISION')
+        if 'worldClockHz' in action and 'steppingRevision' not in action:
+            raise ValueError('INVALID_STEPPING_REVISION')
+        if 'fluidLawRevision' in action and (action.get('operation') != 'configure' or type(action['fluidLawRevision']) is not int
+                                             or action['fluidLawRevision'] not in (2, 3, 4, 5)):
+            raise ValueError('INVALID_FLUID_LAW_REVISION')
+        if 'fluidBoundaryRevision' in action and (action.get('operation') != 'configure'
+                or action.get('fluidLawRevision') != 5 or type(action['fluidBoundaryRevision']) is not int
+                or action['fluidBoundaryRevision'] != 2):
+            raise ValueError('INVALID_FLUID_BOUNDARY_REVISION')
+        if 'vesselWallLossRevision' in action and action.get('operation') != 'configure':
+            raise ValueError('VESSEL_WALL_LOSS_REQUIRES_CONFIGURE')
+        if 'vesselWallLossRevision' in action:
+            from .surgical_vessel_lumen import WALL_LOSS_REVISIONS
+            wall_loss = action['vesselWallLossRevision']
+            if type(wall_loss) is not int or wall_loss not in WALL_LOSS_REVISIONS:
+                raise ValueError('INVALID_VESSEL_WALL_LOSS_REVISION')
+        if 'removalField' in action and action.get('operation') != 'configure':
+            raise ValueError('REMOVAL_FIELD_REQUIRES_CONFIGURE')
         if action.get('slot') not in self.state['slots']: raise ValueError('Choose left or right instrument slot')
         if 'sheetAreaMm2' in action and 'fieldDressingRevision' not in action:
             raise ValueError('SHEET_AREA_REQUIRES_FIELD_COVER_REVISION')
@@ -1036,6 +1575,12 @@ class SurgicalEngine:
             validate_field_inspection(self, action)
         elif 'surveyDuralOpening' in action or 'fieldOpticsRevision' in action or 'fieldRadiusMm' in action:
             raise ValueError('FIELD_SURVEY_REQUIRES_LOCAL_INSPECTION')
+        if action.get('operation') in ('advance', 'quantum', 'quanta'):
+            # Stepping revision 3 only: an idle span of whole world ticks, or one tick of controls for both slots.
+            if len(self.actions) >= MAX_STEPS: raise ValueError('Action limit reached; save and start a new episode')
+            return world_clock.validate_action(self, action, self._validate)
+        if 'controls' in action:
+            raise ValueError('Unsupported action fields')
         if action.get('operation') not in {'place', 'move', 'activate', 'deactivate', 'apply', 'hold', 'grasp', 'release', 'exchange', 'withdraw', 'extract', 'inspect', 'configure', 'position', 'bladeManeuver'}:
             raise ValueError('Unsupported instrument operation')
         if 'maneuverPhase' in action and action.get('operation') != 'bladeManeuver':
@@ -1091,46 +1636,132 @@ class SurgicalEngine:
         return duration, points
 
     def step(self, action, *, check=None):
-        candidate, result = self._prepare_step(action, check=check)
+        # A caller that is the sole writer of this engine since it computed the state's identity may hand
+        # it over (surgical_bridge does so between consecutive live steps of one session); it is consumed
+        # here so it never reaches a candidate, a clone or a later step.
+        known = self.__dict__.pop('_step_base_state_id', None)
+        if known is None:
+            known = self._kept_state_id()
+        # The compiled backend's files are checked on disk at entry and exit of the action
+        # (native_backend.action_scope; RESECTIONLAB_REFERENCE_PATHS=native-file-check keeps per-call checks).
+        # The scene's metadata is proved once per action and again before each caller callback and at the
+        # end (surgical_scene.metadata_scope; RESECTIONLAB_REFERENCE_PATHS=scene-check-scope proves per check).
+        from .surgical_scene import metadata_scope
+        with native_backend.action_scope(), metadata_scope(), (
+                _ledger_digest_scope() if known is not None else contextlib.nullcontext()):
+            check = _scene_bounded_check(check)
+            candidate, result = (self._prepare_step(action, check=check) if known is None else
+                                 self._prepare_step(action, check=check, _before_state_id=known))
+        if _sole_writer.get():
+            # Inside ``replaying`` this action's scope nested in the replay's: prove its end here (nothing
+            # outside a scope).
+            from .surgical_scene import metadata_checkpoint
+            metadata_checkpoint()
         if candidate is None:
             return result
+        passive_contact = candidate.__dict__.pop('_accepted_passive_contact', None)
         if candidate.__dict__.get('_resident') is not None:
             for name in ('state', 'actions', 'history'):
                 self.__dict__.pop(name, None)
+        if '_wall_transition' in candidate.__dict__:
+            from .surgical_material_boundary import accept_wall_transition
+            accept_wall_transition(self, candidate)
         self.__dict__.update(candidate.__dict__)
         writer = self.__dict__.get('_verified_writer')
         if writer is not None:
             # Opt-in live capture for checkpoint publication (surgical_verified_cache); no state is written.
             writer.after_step(self, None)
+        if _sole_writer.get() and self.__dict__.get('_resident') is None:
+            self.__dict__['_committed_identity'] = (self.state, result['stateId'])
+        else:
+            self.__dict__.pop('_committed_identity', None)
         # Keep committed-step metrics after publication, including subclass hooks.
-        return {**result, 'metrics': self.metrics()}
+        return {**result, **({'metrics': self.metrics()} if _step_metrics.get() else {}),
+                **({'passiveContact': passive_contact} if passive_contact is not None else {})}
 
-    def _prepare_step(self, action, *, check=None):
+    def step_detached(self, action, *, check=None, before_state_id=None):
+        """``fork().step(action)`` without the fork's state copy: the committed successor, this engine untouched.
+
+        The bridge's live step forked the cached engine (a whole state copy) only so that the cached engine
+        stays untouched if anything after the step fails, and ``step`` then copied the fork's state again
+        for its transaction candidate. Here the transaction runs on a shallow shell of this engine, which
+        shares this engine's state as the fork's copy would have held it: up to the candidate's copy,
+        ``_prepare_step`` only reads the state (the candidate is the one copy). The successor is the shell
+        updated with the candidate, exactly as ``step`` updates the fork. ``before_state_id`` is this exact
+        state's identity (the bridge's sole-writer id), as ``_step_base_state_id`` hands it to ``step``.
+
+        Returns ``(successor, outcome)``; ``successor`` is None for a refusal (the outcome is then ``step``'s,
+        with this state's metrics). An accepted outcome carries no ``'metrics'``: they are the successor's
+        ``metrics()``, which ``step`` computes at once and the caller may compute when it needs them
+        (``committed_outcome``). Returns NotImplemented where only ``step`` applies (a subclass step, a
+        resident native engine, a verified-cache writer). ``RESECTIONLAB_REFERENCE_PATHS=live-transaction``
+        keeps the bridge on fork and step.
+        """
+        if (type(self).step is not SurgicalEngine.step or type(self)._prepare_step is not SurgicalEngine._prepare_step
+                or self.__dict__.get('_resident') is not None or '_verified_writer' in self.__dict__
+                or '_step_base_state_id' in self.__dict__):
+            return NotImplemented
+        from .surgical_scene import metadata_scope
+        shell = copy.copy(self)
+        with native_backend.action_scope(), metadata_scope(), (
+                _ledger_digest_scope() if before_state_id is not None else contextlib.nullcontext()):
+            check = _scene_bounded_check(check)
+            candidate, result = (shell._prepare_step(action, check=check) if before_state_id is None else
+                                 shell._prepare_step(action, check=check, _before_state_id=before_state_id))
+        if candidate is None:
+            return None, result
+        passive_contact = candidate.__dict__.pop('_accepted_passive_contact', None)
+        if candidate.__dict__.get('_resident') is not None:
+            for name in ('state', 'actions', 'history'):
+                shell.__dict__.pop(name, None)
+        shell.__dict__.update(candidate.__dict__)
+        return shell, {**result, **({'passiveContact': passive_contact} if passive_contact is not None else {})}
+
+    @staticmethod
+    def committed_outcome(engine, outcome):
+        """The outcome ``step`` returns for a ``step_detached`` successor: ``'metrics'`` in ``step``'s key order."""
+        if outcome.get('status') == 'rejected' or 'metrics' in outcome:
+            return outcome
+        passive = {'passiveContact': outcome['passiveContact']} if 'passiveContact' in outcome else {}
+        return {**{key: value for key, value in outcome.items() if key != 'passiveContact'},
+                'metrics': engine.metrics(), **passive}
+
+    def _prepare_step(self, action, *, check=None, _before_state_id=None, _uncommitted=False):
         """Evaluate one transaction without publishing its detached candidate.
 
         A rejected candidate is discarded. Only public step publishes a valid
         candidate; preview consumes it without changing the authoritative owner.
+        ``_before_state_id`` is this exact state's identity, supplied only by ``step`` (see there).
+        ``_uncommitted`` (``tick_uncommitted`` only): the same admission, execution and finalization, but the
+        candidate gets no state id, action or history entry; returns ``(candidate, result, action)`` with the
+        action as it would be recorded.
         """
         if check is not None: check()
         if ('vesselLumenV1' in self.scene.properties and
                 '_restoring_legacy_guard_partial' not in self.__dict__):
             from .surgical_vessel_lumen import revise_new_action
             action = revise_new_action(self, action)
+            action = self._revised_quantum(action)
         if self._operative:
             self.scene.require_cache_source()
         from .surgical_procedure_policy import procedure_action_rejection
         refusal = procedure_action_rejection(self, action, check=check or (lambda: None))
         if refusal is not None:
-            return None, refusal
-        from .surgical_native_engine import prepare
-        prepared = prepare(self, action, check)
-        if prepared is not NotImplemented:
-            return prepared
-        before = self.state_id
+            return (None, refusal, action) if _uncommitted else (None, refusal)
+        if not _uncommitted:
+            from .surgical_native_engine import prepare
+            prepared = prepare(self, action, check)
+            if prepared is not NotImplemented:
+                return prepared
+        before = None if _uncommitted else self.state_id if _before_state_id is None else _before_state_id
         after = before
         before_time = self.state['elapsedSeconds']
         before_removed = set(self.state['removed'])
         candidate = self._transition_clone()
+        if '_wall_journal' in self.__dict__:
+            from .surgical_material_boundary import begin_wall_transition
+            begin_wall_transition(self, candidate)
+        candidate.__dict__.pop('_accepted_passive_contact', None)
         vascular_source = (candidate.scene if 'vascularGraphV1' in candidate.state or
                            'vascularGraphV1' in candidate.scene.properties else None)
         try:
@@ -1148,7 +1779,7 @@ class SurgicalEngine:
                 refusal = action_rejection(candidate, action, domain=domain,
                     check=candidate._transition_check or (lambda: None))
                 if refusal is not None:
-                    return None, refusal
+                    return (None, refusal, action) if _uncommitted else (None, refusal)
             duration, points = candidate._validate(action)
             if 'vesselLumenBreachRevision' in action:
                 candidate._lumen_breach_hand = action['slot']
@@ -1168,7 +1799,10 @@ class SurgicalEngine:
             raise interrupted.cause from None
         except (ValueError, KeyError, TypeError, OverflowError) as error:
             if check is not None: check()
-            return None, {'status': 'rejected', 'reason': str(error), 'reasonCode': str(error).split(':')[0] if str(error).split(':')[0].isupper() else 'INVALID_ACTION', 'completedFraction': 0., 'elapsedSeconds': 0., 'stateId': before, 'events': [], 'deltas': {}, 'metrics': self.metrics()}
+            refused = {'status': 'rejected', 'reason': str(error), 'reasonCode': str(error).split(':')[0] if str(error).split(':')[0].isupper() else 'INVALID_ACTION', 'completedFraction': 0., 'elapsedSeconds': 0., 'stateId': before, 'events': [], 'deltas': {}}
+            if _uncommitted:
+                return None, refused, action
+            return None, {**refused, 'metrics': self.metrics()}
         finally:
             candidate.__dict__.pop('_transition_check',None)
             candidate.__dict__.pop('_fixed_dissector_extent', None)
@@ -1178,12 +1812,28 @@ class SurgicalEngine:
         result['reasonCode'] = result['reason'].split(':')[0] if result.get('reason') else None
         result.setdefault('elapsedSeconds', candidate.state['elapsedSeconds'] - before_time if result['status'] != 'rejected' else 0.)
         if result['status'] != 'rejected':
+            # The physical trajectory only returns events from completed substeps.
+            # Contact feedback belongs to this action receipt, outside saved history.
+            if self._operative and action['operation'] in ('move', 'withdraw'):
+                parts = {event['part'] for event in result['events'] if event['kind'] == '_passive_guard_contact'}
+                proximity = (candidate.state.get('cusaPassiveContactRevision') == 1
+                             and any(event['kind'] == 'inactive_cusa_effect_proximity' for event in result['events']))
+                if parts or proximity:
+                    result['events'] = [event for event in result['events'] if event['kind'] != '_passive_guard_contact']
+                    if proximity:
+                        result['events'] = [event for event in result['events'] if event['kind'] != 'inactive_cusa_effect_proximity']
+                        result['events'].append({'kind': 'inactive_cusa_effect_proximity', 'slot': action['slot']})
+                    if result['status'] == 'accepted':
+                        candidate._accepted_passive_contact = {'slot': action['slot'], 'parts': sorted(parts),
+                                                               **({'cusaEffectProximity': True} if proximity else {})}
             from .surgical_effects import finalize_action
             finalize_action(candidate)
             if cusa_v4.PROPERTY in candidate.state:
                 cusa_v4.reconcile_removed(candidate)
             if check is not None: check()
             result['elapsedSeconds'] = candidate.state['elapsedSeconds'] - before_time
+            if _uncommitted:
+                return candidate, result, action
             # Finalization is the last state mutation. Reuse this exact digest
             # for result/history instead of serializing the large state three times.
             after = candidate.state_id
@@ -1206,15 +1856,40 @@ class SurgicalEngine:
                     raise ValueError('Source scene changed; construct a newly versioned scene before cached replay')
                 vascular_source.require_cache_source()
             return candidate, {**result, 'stateId': after}
+        if _uncommitted:
+            return None, result, action
         return None, {**result, 'stateId': after, 'metrics': self.metrics()}
 
     def _execute(self, action, duration, points, *, check=None):
+        """Execute a validated action; under stepping revision 3 an ordinary action then ends on a world tick
+        (``world_clock.align``, outermost execution only; not inside a quantum)."""
+        if (not world_clock.revision_3(self) or action['operation'] in ('advance', 'quantum', 'quanta')
+                or self.__dict__.get('_world_deferred') or self.__dict__.get('_aligning')):
+            return self._execute_action(action, duration, points, check=check)
+        self.__dict__['_aligning'] = True
+        try:
+            result = self._execute_action(action, duration, points, check=check)
+        finally:
+            self.__dict__.pop('_aligning', None)
+        if result['status'] != 'rejected' and world_clock.revision_3(self):
+            result['events'].extend(world_clock.align(self, action['slot']))
+        return result
+
+    def _execute_action(self, action, duration, points, *, check=None):
         if 'planarBladeManeuverV1' in self.scene.properties or action['operation'] == 'bladeManeuver':
             from .surgical_planar_maneuver import PROPERTY, execute
             if PROPERTY not in self.scene.properties:
                 raise ValueError('PLANAR_MANEUVER_EXPLICIT_DECLARATION_REQUIRED')
             return execute(self, action, check=check)
         key, op = action['slot'], action['operation']
+        if world_clock.FIELD in self.state:
+            if op == 'advance':
+                return world_clock.execute_advance(self, action, duration, check)
+            world_clock.wake(self)
+            if op == 'quantum':
+                return self._execute_quantum(action, check)
+            if op == 'quanta':
+                return self._execute_quanta(action, check)
         if 'fieldDressingRevision' in action:
             from .surgical_field_dressing import apply
             return apply(self, action, duration, points, check)
@@ -1239,13 +1914,41 @@ class SurgicalEngine:
             if op == 'configure':
                 if self._operative and action.get('mechanicsRevision', 2) != 2:
                     raise ValueError('OPERATIVE_EXPOSURE_REQUIRES_MECHANICS_REVISION_2')
-                if 'mechanicsRevision' in action or 'clockRevision' not in action:
+                if 'mechanicsRevision' in action or ('clockRevision' not in action and 'removalField' not in action
+                                                     and 'steppingRevision' not in action and 'fluidLawRevision' not in action
+                                                     and 'tissueMechanics' not in action
+                                                     and 'cusaPassiveContactRevision' not in action
+                                                     and 'embeddedVessels' not in action and 'membranes' not in action
+                                                     and 'vesselWallLossRevision' not in action):
                     self.state['toolMechanicsRevision'] = action.get('mechanicsRevision', 2 if self._operative else 1)
                     from .surgical_cusa_v3 import initialize
                     initialize(self)
                     events.append({'kind': 'instrument_mechanics_enabled', 'revision': self.state['toolMechanicsRevision']})
                 if 'clockRevision' in action:
                     events.append(surgical_clock.configure(self))
+                if 'removalField' in action:
+                    events.append(removal_field.configure(self, action['removalField']))
+                if 'steppingRevision' in action:
+                    events.append(world_clock.configure(self, action.get('worldClockHz'), action['steppingRevision']))
+                if 'fluidLawRevision' in action:
+                    from .surgical_fluid_hydrostatic import configure as configure_fluid_law
+                    events.append(configure_fluid_law(self, action['fluidLawRevision'],
+                                                      boundary_revision=action.get('fluidBoundaryRevision')))
+                if 'tissueMechanics' in action:
+                    from .surgical_tissue_mechanics_v3 import configure as configure_tissue_mechanics
+                    events.append(configure_tissue_mechanics(self, action['tissueMechanics']))
+                if 'cusaPassiveContactRevision' in action:
+                    from .surgical_cusa_inactive_contact import configure as configure_cusa_passive_contact
+                    events.append(configure_cusa_passive_contact(self, action['cusaPassiveContactRevision']))
+                if 'embeddedVessels' in action:
+                    from .surgical_embedded_vessels import configure as configure_embedded_vessels
+                    events.append(configure_embedded_vessels(self, action['embeddedVessels']))
+                if 'membranes' in action:
+                    from .surgical_membranes import configure as configure_membranes
+                    events.append(configure_membranes(self, action['membranes']))
+                if 'vesselWallLossRevision' in action:
+                    from .surgical_vessel_lumen import configure_wall_loss
+                    events.append(configure_wall_loss(self, action['vesselWallLossRevision']))
             else:
                 from .surgical_position import apply_position
                 if not self.scene.properties.get('tissuePhysicsV2'): raise ValueError('POSITION_REQUIRES_V2_MECHANICS')
@@ -1360,7 +2063,12 @@ class SurgicalEngine:
         if total > 20000: raise ValueError('PATH_TOO_LONG: split this stroke into shorter actions')
         if any(np.linalg.norm(np.subtract(q['position'], p['position'])) > 250 for p, q, _ in segments):
             raise ValueError('PATH_TOO_LONG')
-        if (native_backend._module is not None and not self._operative and not vessel_rods.enabled(self)
+        if world_clock.FIELD in self.state:
+            # Stepping revision 2: broad-phase free flight, world clock for passive physics.
+            done, reason, contact_position, path_fraction = world_clock.run_trajectory(
+                self, key, op, segments, active, duration, total, articulate,
+                jaw_target, previous_jaw, progress_reason, cusa_v3, check, events)
+        elif (native_backend._module is not None and not self._operative and not vessel_rods.enabled(self)
                 and self.__dict__.get('_injury') is None and self.__dict__.get('_navigation') is None
                 and 'vesselLumenV1' not in self.state
                 and not any(name in self.scene.properties for name in _REFERENCE_INSTRUMENT_PROPERTIES)):
@@ -1374,6 +2082,10 @@ class SurgicalEngine:
             path_fraction = None
             completed_length = 0.
             from .surgical_motion import _trajectory_quaternion
+            # A replaced checkpoint helper, or the 'rollback' reference path,
+            # keeps the full copy of every field at every substep.
+            shared_rollback = (_microstep_checkpoint is _STOCK_MICROSTEP_CHECKPOINT
+                               and not reference_paths.use_reference('rollback'))
             for start, end, n in segments:
                 interpolation = Slerp([0, 1], Rotation.from_quat([start['quaternion'], end['quaternion']]))
                 quaternion_chunk = None
@@ -1385,7 +2097,14 @@ class SurgicalEngine:
                         interpolation, j, n, quaternion_chunk, Rotation, Slerp)
                     if quat is None:
                         quat = interpolation(t).as_quat()
-                    old = _microstep_checkpoint(self.state)
+                    if shared_rollback:
+                        old, restore = _shared_ledger_checkpoint(self.state)
+                    else:
+                        old, restore = _microstep_checkpoint(self.state), ()
+                    savepoint = None
+                    if '_wall_transition' in self.__dict__:
+                        from .surgical_material_boundary import save_wall_checkpoint
+                        savepoint = save_wall_checkpoint(self, old)
                     try:
                         if articulate and self._operative:
                             self._operative_prior_jaw = (key, self.parameters(self.state['slots'][key])['jawOpeningMm'])
@@ -1401,6 +2120,10 @@ class SurgicalEngine:
                             # safe treatment earlier in this same drawn stroke.
                             raise
                         self.state = old
+                        if savepoint is not None:
+                            from .surgical_material_boundary import restore_wall_checkpoint
+                            restore_wall_checkpoint(self, savepoint)
+                        _restore_ledgers(restore)
                         reason = str(error)
                         contact_position = p.tolist()
                         break
@@ -1420,7 +2143,12 @@ class SurgicalEngine:
                         path_fraction = (completed_length + max(0., segment_length - remaining)) / max(length, 1e-15)
                         reason = progress_reason
                         contact_position = self.state['slots'][key]['position'][:]
-                        events.append({'kind': 'cusa_contact_dwell' if cusa_v3 else 'drill_contact_dwell', 'position': contact_position, 'remainingPathMm': length * (1. - path_fraction)})
+                        side = _tube_side_contact(self, key) if cusa_v3 else None
+                        if side is not None:
+                            reason = side['reason']
+                        events.append(side or {'kind': 'cusa_contact_dwell' if cusa_v3 else 'drill_contact_dwell', 'position': contact_position, 'remainingPathMm': length * (1. - path_fraction)})
+                        if side is not None:
+                            side['remainingPathMm'] = length * (1. - path_fraction)
                         break
                 completed_length += segment_length
         if reason and op == 'place' and self._operative and hasattr(self, '_bone_rest'):
@@ -1448,7 +2176,7 @@ class SurgicalEngine:
                 hold['origin'] = self.state['slots'][key]['position'][:]
         if active and not events:
             events.append({'kind': 'no_material_effect', 'reason': 'No compatible structure intersected by the working tip'})
-        if suction_traction.enabled(self):
+        if suction_traction.enabled(self) or 'tissueMechanicsV3' in self.state:
             # Read-only end-of-action reaction on each coupled hold; dynamics unchanged.
             events.extend(suction_traction.reaction_estimates(self))
         events.insert(0, {'kind': op, 'instrument': tool['name'], 'slot': key})
@@ -1460,8 +2188,252 @@ class SurgicalEngine:
                 fraction = max(0., 1. - remaining / max(length, remaining))
                 reason = progress_reason
                 contact_position = self.state['slots'][key]['position'][:]
-                events.append({'kind': 'cusa_contact_dwell' if cusa_v3 else 'drill_contact_dwell', 'position': contact_position, 'remainingPathMm': remaining})
+                side = _tube_side_contact(self, key) if cusa_v3 else None
+                if side is not None:
+                    reason = side['reason']
+                    side['remainingPathMm'] = remaining
+                events.append(side or {'kind': 'cusa_contact_dwell' if cusa_v3 else 'drill_contact_dwell', 'position': contact_position, 'remainingPathMm': remaining})
         return {'status': 'partial' if reason else 'accepted', 'reason': reason, 'completedFraction': fraction, 'contactPosition': contact_position, 'events': events}
+
+    def _execute_quanta(self, action, check):
+        """Stepping revision 3: a recorded run of quanta (one per tick), each executed and finalized as its own
+        ``quantum`` action would be; the receipt is ``world_clock.combine`` of the ticks' outcomes."""
+        outcomes = []
+        for controls in action['controls']:
+            if check is not None: _checked_operation(check)
+            outcome = self._execute_quantum(world_clock.quantum_of(action, controls), check)
+            world_clock._finalize_tick(self)
+            outcomes.append(outcome)
+        return world_clock.combine(outcomes, 'quanta')
+
+    def tick_uncommitted(self, action, *, check=None):
+        """Stepping revision 3's episode loop: one ``quantum`` or one-tick ``advance``, adopted but not recorded.
+
+        The tick goes through the same admission, execution and finalization as ``step`` (``_prepare_step`` with
+        ``_uncommitted``: the vessel-lumen action revision, the procedure, domain and cranial transition checks,
+        validation, the closure-readiness transition check, finalization and CUSA reconciliation); on success the
+        candidate's state is adopted and the outcome returned with no state id and no history entry, together with
+        the action as it would be recorded (``'action'``). A refusal returns the rejected outcome and leaves the
+        engine unchanged. ``commit_ticks`` later records the ticks run since the last commit as one action.
+
+        Refused outright where a check needs a committed state per transition, which an uncommitted tick does not
+        have (``uncommitted_ticks_refusal``): a complete-sequence procedure policy and closure readiness.
+        """
+        from .surgical_scene import metadata_scope
+        if action.get('operation') not in ('quantum', 'advance') or not world_clock.revision_3(self):
+            raise ValueError('UNCOMMITTED_TICKS_REQUIRE_REVISION_3_QUANTUM_OR_ADVANCE')
+        refusal = self.uncommitted_ticks_refusal()
+        if refusal is not None:
+            raise ValueError(refusal)
+        with native_backend.action_scope(), metadata_scope():
+            check = _scene_bounded_check(check)
+            candidate, result, recorded = self._prepare_step(action, check=check, _uncommitted=True)
+        if candidate is None:
+            return {**result, 'action': recorded}
+        candidate.__dict__.pop('_accepted_passive_contact', None)
+        if candidate.__dict__.get('_resident') is not None:
+            for name in ('state', 'actions', 'history'):
+                self.__dict__.pop(name, None)
+        if '_wall_transition' in candidate.__dict__:
+            from .surgical_material_boundary import accept_wall_transition
+            accept_wall_transition(self, candidate)
+        self.__dict__.update(candidate.__dict__)
+        self.__dict__.pop('_committed_identity', None)
+        return {**result, 'action': recorded}
+
+    def uncommitted_ticks_refusal(self):
+        """Why this engine cannot run uncommitted ticks (a reason code), or None: the complete-sequence procedure
+        gate and the closure-readiness transition check judge each committed transition by its state ids and action
+        count, so under them every tick must be a committed step."""
+        if self._procedure_policy is not None:
+            return 'UNCOMMITTED_TICKS_UNSUPPORTED_UNDER_PROCEDURE_POLICY'
+        if 'closureReadinessV1' in self.state:
+            return 'UNCOMMITTED_TICKS_UNSUPPORTED_UNDER_CLOSURE_READINESS'
+        return None
+
+    def _revised_quantum(self, action):
+        """A quantum whose controls carry the vessel-lumen breach revision a standalone action would record (moving
+        active scissors), so the recording declares it; ``_execute_quantum`` applies the same revision to a control
+        that lacks it (a ``quanta`` run built elsewhere), from the state of its own tick."""
+        if (not isinstance(action, dict) or action.get('operation') != 'quantum' or type(action.get('controls')) is not list
+                or '_restoring_legacy_guard_partial' in self.__dict__):
+            return action
+        from .surgical_vessel_lumen import revise_new_action
+        controls = [revise_new_action(self, control) if isinstance(control, dict) and control.get('slot') in self.state['slots']
+                    else control for control in action['controls']]
+        return action if controls == action['controls'] else {**action, 'controls': controls}
+
+    def commit_ticks(self, action, outcomes, *, before_id, before_time, before_removed):
+        """Record ticks already run by ``tick_uncommitted`` as the one action ``action`` (a ``quanta`` run or an
+        ``advance``) whose execution equals them; the receipt is what ``step`` would record for it, with the state id
+        computed once, here."""
+        result = world_clock.combine(outcomes, 'advance' if action['operation'] == 'advance' else 'quanta',
+                                     self.state[world_clock.FIELD]['rateHz'])
+        result['reasonCode'] = result['reason'].split(':')[0] if result.get('reason') else None
+        result['elapsedSeconds'] = self.state['elapsedSeconds'] - before_time
+        after = self.state_id
+        result['deltas'] = {'removedCells': sorted(set(self.state['removed']) - before_removed), 'geometryRevision': after}
+        self.actions.append(copy.deepcopy(action))
+        self.history.append({'action': copy.deepcopy(action), 'stateBefore': before_id, 'stateAfter': after,
+                             **_copy_engine_data(result)})
+        return {**result, 'stateId': after}
+
+    def _execute_quantum(self, action, check):
+        """Stepping revision 3: exactly one world tick carrying one control per slot, applied left then right.
+
+        Each control is prepared, admitted and executed as the same standalone action of one tick's duration (the
+        vessel-lumen breach revision of moving scissors, the procedure and domain refusals, validation, the fixed
+        dissector extent, the operative passive-guard feedback), starting at the quantum's start time: both hands
+        move during the same interval, in the declared slot order, with no world tick between them
+        (``world_clock.deferred``). A control stopped by contact is a partial of that control, at its first
+        substep too (completed fraction 0, the hand stays at its start pose), and the hand is stationary for the
+        rest of the tick (``world_clock.dwell``). Then the tick runs once, at the derived time of the next tick,
+        with the controlled hands as the moving hands (every hand without a control is stationary and acts on the
+        tick) and the active controlled hand as the mechanics' active hand. Only an invalid or refused control
+        (validation, procedure or domain policy, a guard that discards the transaction, or an action with no
+        motion that cannot run at all) rejects the quantum, atomically.
+        """
+        from .surgical_procedure_policy import procedure_action_rejection
+        from .surgical_task_domain import action_rejection, reviewed_domain
+        world = self.state[world_clock.FIELD]
+        tick = 1. / world['rateHz']
+        if abs(self.state['elapsedSeconds'] - world_clock.aligned(world)) > 1e-9:
+            raise ValueError('WORLD_CLOCK_OUT_OF_STEP')
+        start = world_clock.aligned(world)
+        controls = action['controls']
+        domain = reviewed_domain(self.scene)
+        admit = check or (lambda: None)
+        revise = ('vesselLumenV1' in self.scene.properties and '_restoring_legacy_guard_partial' not in self.__dict__)
+        outcomes, events = [], []
+        try:
+            with world_clock.deferred(self, [control['slot'] for control in controls]):
+                for control in controls:
+                    sub = {**control, 'duration': tick}
+                    if revise:
+                        from .surgical_vessel_lumen import revise_new_action
+                        sub = revise_new_action(self, sub)
+                    refusal = procedure_action_rejection(self, sub, check=admit)
+                    if refusal is None and domain is not None:
+                        refusal = action_rejection(self, sub, domain=domain, check=admit)
+                    if refusal is not None:
+                        raise ValueError('QUANTUM_CONTROL_REFUSED:' + control['slot'] + ': ' + str(refusal.get('reason')))
+                    duration, points = self._validate(sub)
+                    if 'vesselLumenBreachRevision' in sub:
+                        self._lumen_breach_hand = sub['slot']
+                    if (self._axial_tool_sweep or self._vessel_tool_clock) and sub['operation'] in ('move', 'withdraw'):
+                        self._fixed_dissector_extent = not {'radiusMm', 'depthMm'}.intersection(sub.get('parameters', {}))
+                    self.state['elapsedSeconds'] = start
+                    hand = self._hand_snapshot(sub['slot'])
+                    try:
+                        outcome = self._execute(copy.deepcopy(sub), duration, points, check=check)
+                    finally:
+                        self.__dict__.pop('_fixed_dissector_extent', None)
+                        self.__dict__.pop('_lumen_breach_hand', None)
+                    if outcome['status'] == 'rejected':
+                        moving = sub['operation'] in ('move', 'apply', 'withdraw', 'hold', 'grasp') and (
+                            points or sub['operation'] == 'withdraw')
+                        if not moving or outcome.get('reason') is None:
+                            raise ValueError('QUANTUM_CONTROL_REJECTED:' + control['slot'] + ': ' + str(outcome.get('reason')))
+                        # Stopped by contact at its first substep: the standalone action is rejected with nothing
+                        # changed, so the control changes nothing for its hand (what it set before its first
+                        # substep is undone) and the hand is stationary on the tick as a hand without a control.
+                        self._restore_hand(sub['slot'], hand)
+                        self.state['elapsedSeconds'] = start
+                        self.__dict__['_moving_hands'] = self.__dict__['_moving_hands'] - {sub['slot']}
+                        slot = self.state['slots'][sub['slot']]
+                        outcome = {'status': 'partial', 'reason': outcome['reason'], 'completedFraction': 0.,
+                                   'contactPosition': outcome.get('contactPosition'), 'unchanged': True,
+                                   'events': [{'kind': 'quantum_control_stopped', 'operation': sub['operation'],
+                                               'instrument': self.tools[slot['instrument']]['name'],
+                                               'slot': sub['slot'], 'reason': outcome['reason'],
+                                               'position': outcome.get('contactPosition')}]}
+                        outcomes.append((control, outcome))
+                        events.extend(outcome['events'])
+                        continue
+                    self._quantum_passive_feedback(sub, outcome)
+                    outcomes.append((control, outcome))
+                    events.extend(outcome['events'])
+                    remaining = start + tick - self.state['elapsedSeconds']
+                    if remaining > 1e-12 and self.state['slots'][sub['slot']]['inserted']:
+                        events.extend(world_clock.dwell(self, sub['slot'], remaining))
+            # A control's rollback may have replaced the state: read the clock afresh.
+            world = self.state[world_clock.FIELD]
+            injured = injury.converting(self)
+            count = len(self.state['injuryV1']['events']) if injured else None
+            self.state['elapsedSeconds'] = world_clock.aligned(world, world['ticks'] + 1)
+            self._injury_seen = set()
+            stopped = {control['slot'] for control, outcome in outcomes if outcome.get('unchanged')}
+            active = [control['slot'] for control in controls
+                      if control['slot'] not in stopped and self._control_active(control)]
+            contact = self.state.get('tissueMechanicsV3', {}).get('declaration', {}).get('passiveContactRevision')
+            if active and contact is not None:
+                events.extend(world_clock.world_tick(self, controls[0]['slot'], active_hand=active[0]))
+            else:
+                events.extend(world_clock.world_tick(self, controls[0]['slot']))
+            world_clock._post_checks(self)
+            world = self.state[world_clock.FIELD]
+            self.state['elapsedSeconds'] = world_clock.aligned(world)
+        finally:
+            self.__dict__.pop('_moving_hands', None)
+            self.__dict__.pop('_injury_seen', None)
+        if count is not None:
+            events.extend(copy.deepcopy(self.state['injuryV1']['events'][count:]))
+        partial = next((outcome for _, outcome in outcomes if outcome['status'] == 'partial'), None)
+        events.append({'kind': 'quantum', 'tickSeconds': tick, 'controls': [
+            {'slot': control['slot'], 'operation': control['operation'], 'status': outcome['status'],
+             'reason': outcome.get('reason'), 'completedFraction': outcome['completedFraction'],
+             **({'unchanged': True} if outcome.get('unchanged') else {})}
+            for control, outcome in outcomes]})
+        return {'status': 'partial' if partial else 'accepted', 'reason': partial['reason'] if partial else None,
+                'completedFraction': min(outcome['completedFraction'] for _, outcome in outcomes),
+                'contactPosition': partial.get('contactPosition') if partial else None, 'events': events}
+
+    def _hand_snapshot(self, key):
+        """What a control may change for its hand before its first substep (slot, the hand's hold, the
+        suction-traction coupling), so a control stopped at its first substep can be undone exactly."""
+        from . import surgical_suction_traction as suction_traction
+        holds = self.state['holds']
+        traction = self.state.get(suction_traction.PROPERTY)
+        return (copy.deepcopy(self.state['slots'][key]), copy.deepcopy(holds[key]) if key in holds else None,
+                copy.deepcopy(traction) if traction is not None else None)
+
+    def _restore_hand(self, key, snapshot):
+        from . import surgical_suction_traction as suction_traction
+        slot, hold, traction = snapshot
+        self.state['slots'][key] = slot
+        if hold is None:
+            self.state['holds'].pop(key, None)
+        else:
+            self.state['holds'][key] = hold
+        if traction is not None:
+            self.state[suction_traction.PROPERTY] = traction
+        self.occupancy()
+
+    def _control_active(self, control):
+        """Whether a quantum control's hand acts on tissue this tick (the standalone action's ``active``)."""
+        slot = self.state['slots'][control['slot']]
+        op = control['operation']
+        tool = self.tools[slot['instrument']]
+        return bool(op in ('apply', 'hold', 'grasp', 'extract', 'activate') or slot['active']
+                    or op == 'inspect' and tool['effect'] in ('probe', 'navigate'))
+
+    def _quantum_passive_feedback(self, action, result):
+        """The operative passive-guard feedback of a standalone move or withdraw, for one quantum control: the
+        internal contact events leave the recorded receipt; the feedback is kept for the quantum's receipt."""
+        if not (self._operative and action['operation'] in ('move', 'withdraw')):
+            return
+        parts = {event['part'] for event in result['events'] if event['kind'] == '_passive_guard_contact'}
+        proximity = (self.state.get('cusaPassiveContactRevision') == 1
+                     and any(event['kind'] == 'inactive_cusa_effect_proximity' for event in result['events']))
+        if not (parts or proximity):
+            return
+        result['events'] = [event for event in result['events'] if event['kind'] != '_passive_guard_contact']
+        if proximity:
+            result['events'] = [event for event in result['events'] if event['kind'] != 'inactive_cusa_effect_proximity']
+            result['events'].append({'kind': 'inactive_cusa_effect_proximity', 'slot': action['slot']})
+        if result['status'] == 'accepted':
+            self._accepted_passive_contact = {'slot': action['slot'], 'parts': sorted(parts),
+                                              **({'cusaEffectProximity': True} if proximity else {})}
 
     def _positions(self):
         """Current protected source membership in the shared occupancy raster."""
@@ -1572,7 +2544,7 @@ class SurgicalEngine:
                 return native_backend.operative_python_substep(self._physical_substep_reference, key, op, p, q, active, dt)
             # Injury mode has no compiled ledger; it runs the reference substep.
             if (vessel_rods.enabled(self) or self.__dict__.get('_injury') is not None
-                    or self.__dict__.get('_navigation') is not None
+                    or self.__dict__.get('_navigation') is not None or world_clock.FIELD in self.state
                     or 'vesselLumenV1' in self.state
                     or any(name in self.scene.properties for name in _REFERENCE_INSTRUMENT_PROPERTIES)):
                 return self._physical_substep_reference(key, op, p, q, active, dt)
@@ -1618,8 +2590,17 @@ class SurgicalEngine:
                 p, _ = drill.contact_limited_pose(self, previous, p, params['radiusMm'])
         selective = slot['instrument'] == 'cusa' and cusa_v4.enabled(self)
         cusa_v3 = slot['instrument'] == 'cusa' and (selective or cusa_profile(self) is not None)
+        flat_tip = selective and removal_field.revision(self) == removal_field.REVISION_2
+        if flat_tip and not (self._operative and self._operative_tool_revision in (2, 3)):
+            raise ValueError('CUSA_TIP_REVISION_2_REQUIRES_OPERATIVE_CATALOGUE')
         if cusa_v3 and active:
-            if selective:
+            if flat_tip:
+                from .surgical_cusa_flat_tip import contact_limited_pose as flat_tip_pose
+                # tubeContactRevision: the tube's side indents compliant tissue (None without it: the full stop).
+                from .surgical_passive_contact import tube_limited_pose
+                limited = tube_limited_pose(self, key, previous, p, q)
+                p, _ = limited if limited is not None else flat_tip_pose(self, previous, p, q)
+            elif selective:
                 p, _ = cusa_v4.contact_limited_pose(self, previous, p, params['radiusMm'])
             else:
                 from .surgical_cusa_v3 import contact_limited_pose
@@ -1652,10 +2633,28 @@ class SurgicalEngine:
         shaft_cells = set()
         revised_contact = profile_contact
         working_cells = set() if revised_contact else set(tip_cells)
-        covers = self.touched_many(tuple((a, b, radius) for a, b, radius, _ in swept))
-        for (_, _, _, part), cells in zip(swept, covers):
+        frazier_contact = frazier_tube = False
+        if slot['instrument'] == 'frazier_suction' and 'tissueMechanicsV3' in self.state:
+            from . import surgical_frazier_contact as frazier
+            frazier_contact = frazier.enabled(self, slot)
+            frazier_tube = frazier.exact_tube(self, slot)
+        contact_parts = [capsule for capsule in swept if capsule[3] == 'shaft'] if frazier_tube else swept
+        covers = self.touched_many(tuple((a, b, radius) for a, b, radius, _ in contact_parts))
+        for capsule, cells in zip(contact_parts, covers):
+            part = capsule[3]
             if part == 'shaft': shaft_cells.update(cells)
-            else: working_cells.update(cells)
+            else:
+                if frazier_contact:
+                    cells = frazier.refine_working(self, cells, capsule, slot, end_pose)
+                working_cells.update(cells)
+        if frazier_tube:
+            frazier_metal, aperture = frazier.tube_working(self, end_pose)
+            working_cells.update(frazier_metal | aperture)
+        if flat_tip:
+            # The distal flat tube is tested exactly (translation exact, rotation bounded). Its
+            # display capsules lie inside it, so their inflated sweep is replaced, not added.
+            from .surgical_cusa_flat_tip import swept_contacts as flat_tip_contacts
+            working_cells = set(flat_tip_contacts(self, previous, slot['quaternion'], p, q))
         if revised_contact: tip_cells = sorted(working_cells)
         if self._cranial_access is not None:
             from .surgical_cranial_guards import enforce
@@ -1674,6 +2673,11 @@ class SurgicalEngine:
                     tip_cells = sorted(working_cells)
             special_contacts.update(exposure.permits_contact(self, key, op, working_cells))
         compliant = vessel_rods.compliant_cells(self, working_cells) if vessel_rods.allows_tip_contact(self, key, op) else set()
+        # tubeContactRevision (Hex8 revision 4): retained tissue the tube indents within the limit is compliant
+        # contact carried by the patch solve, not a collision (an empty set without the declaration).
+        from .surgical_passive_contact import tube_compliant_cells
+        tube_contact = tube_compliant_cells(self, key, p, q)
+        shaft_cells.difference_update(tube_contact)
         if compliant:
             special_contacts.update(compliant)
         if selective and active:
@@ -1683,10 +2687,24 @@ class SurgicalEngine:
         # the same code; injury mode records contusion/laceration/vessel injury
         # and the motion continues, while rigid contact still raises.
         shaft_contact = set(shaft_cells) - self._shaft_held_cells(key)
-        if shaft_contact:
-            injury.admit(self, 'SHAFT_COLLISION', shaft_contact, key, op, dt, params, travel_mm=shaft_travel)
+        shaft_pressed = bool(shaft_contact and injury.admit(
+            self, 'SHAFT_COLLISION', shaft_contact, key, op, dt, params, travel_mm=shaft_travel))
+        tip_pressed = False
+        admit_passive_working = injury.admit
+        cusa_effect_proximity = False
+        if (injured and selective and not active and op in ('move', 'withdraw')
+                and self.state.get('cusaPassiveContactRevision') == 1):
+            from .surgical_cusa_inactive_contact import effect_only_receivers
+
+            def admit_passive_working(engine, code, cells, hand, operation, duration, parameters, **kwargs):
+                nonlocal cusa_effect_proximity
+                receivers = set(cells)
+                separated = effect_only_receivers(engine, parameters, receivers, shaft_cells, previous, p)
+                cusa_effect_proximity |= bool(separated)
+                return injury.admit(engine, code, receivers - separated, hand, operation, duration, parameters, **kwargs)
+
         if cusa_v3 and active and self.state.get('toolMechanicsRevision') != 2:
-            body_contact = working_cells - held - set(self.touched(p, p, params['radiusMm']))
+            body_contact = working_cells - held - set(self.touched(p, p, params['radiusMm'])) - tube_contact
             if body_contact:
                 injury.admit(self, 'RETAINED_TISSUE_COLLISION: CUSA body requires a cleared corridor', body_contact,
                              key, op, dt, params, travel_mm=tip_travel)
@@ -1704,21 +2722,31 @@ class SurgicalEngine:
                 injury.admit(self, 'UNSUPPORTED_MATERIAL', [i for i in working_cells - held - special_contacts
                              if self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials']] if injured else (),
                              key, op, dt, params, active=active, travel_mm=tip_travel)
-            if not active and key not in self.state['holds'] and working_cells - held - compliant:
-                injury.admit(self, 'RETAINED_TISSUE_COLLISION', working_cells - held - compliant, key, op, dt, params, travel_mm=tip_travel)
+            if not active and key not in self.state['holds'] and working_cells - held - compliant - tube_contact:
+                admit_passive_working(self, 'RETAINED_TISSUE_COLLISION', working_cells - held - compliant - tube_contact,
+                                      key, op, dt, params, travel_mm=tip_travel)
         effect_cells = sorted(working_cells) if self.state.get('toolMechanicsRevision') in (1, 2) and tool['effect'] not in ('remove','suction','irrigate','probe') else tip_cells
         if 'vesselLumenV1' in self.state and tool['effect'] in ('transect', 'coagulate'):
             effect_cells = sorted(working_cells)
         eligible = [i for i in effect_cells if i not in compliant
                     and (i in special_contacts or self.by_label[int(self.scene.labels.ravel()[i])]['material'] in tool['materials'])]
         field_action = active and tool['effect'] in ('suction', 'irrigate')
-        if field_action and self._operative and working_cells:
+        if frazier_tube:
+            if op not in ('withdraw', 'release', 'deactivate', 'inspect', 'exchange'):
+                obstruction = frazier_metal - held - tube_contact
+                if obstruction:
+                    tip_pressed = injury.admit(self, 'RETAINED_TISSUE_COLLISION', obstruction,
+                                               key, op, dt, params, active=active, travel_mm=tip_travel)
+        elif field_action and self._operative and working_cells:
             # A fluid tool has no cutting law. Rotation and lateral travel of the
             # entire nozzle require the same cleared corridor as axial advance.
-            old_contact = set()
-            for a, b, radius, part in envelopes(tool, params, previous, slot['quaternion']):
-                if part != 'shaft':
-                    old_contact.update(self.touched(a, b, radius))
+            if frazier_contact:
+                old_contact = frazier.stationary_working(self, tool, params, slot)
+            else:
+                old_contact = set()
+                for a, b, radius, part in envelopes(tool, params, previous, slot['quaternion']):
+                    if part != 'shaft':
+                        old_contact.update(self.touched(a, b, radius))
             if working_cells - old_contact:
                 injury.admit(self, 'RETAINED_TISSUE_COLLISION', working_cells - old_contact, key, op, dt, params, travel_mm=tip_travel)
         elif field_action and np.linalg.norm(p - previous) > 1e-8:
@@ -1729,28 +2757,48 @@ class SurgicalEngine:
         if op == 'withdraw':
             previous_contacts = set(self.touched(previous, previous, params['radiusMm']))
             current_contacts = set(tip_cells)
-            if revised_contact:
+            if frazier_tube:
+                previous_contacts, _ = frazier.tube_working(self, slot)
+                current_contacts = frazier_metal - held - tube_contact
+            elif frazier_contact:
+                previous_contacts = frazier.stationary_working(self, tool, params, slot)
+                current_contacts = frazier.stationary_working(self, tool, params, end_pose)
+            elif revised_contact:
                 previous_contacts = set()
                 current_contacts = set()
                 for a,b,radius,part in envelopes(tool,params,previous,slot['quaternion']):
                     if part != 'shaft': previous_contacts.update(self.touched(a,b,radius))
                 for a,b,radius,part in envelopes(tool,params,p,q):
                     if part != 'shaft': current_contacts.update(self.touched(a,b,radius))
+                if flat_tip:
+                    from .surgical_cusa_flat_tip import pose_contacts as flat_tip_pose_contacts
+                    previous_contacts = flat_tip_pose_contacts(self, previous, slot['quaternion'])
+                    current_contacts = flat_tip_pose_contacts(self, p, q)
             if current_contacts - previous_contacts:
-                injury.admit(self, 'WITHDRAWAL_PATH_BLOCKED', current_contacts - previous_contacts, key, op, dt, params, travel_mm=tip_travel)
-        tip_checks = [i for i in tip_cells if i not in compliant and (not self._operative or i not in held)]
-        if tip_checks and not field_action and (not active and key not in self.state['holds'] or any(self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials'] for i in tip_checks if i not in special_contacts)):
+                tip_pressed = admit_passive_working(self, 'WITHDRAWAL_PATH_BLOCKED', current_contacts - previous_contacts,
+                                                    key, op, dt, params, travel_mm=tip_travel)
+        tip_checks = [i for i in tip_cells if i not in compliant and i not in tube_contact
+                      and (not self._operative or i not in held)]
+        if tip_checks and not frazier_tube and not field_action and (not active and key not in self.state['holds'] or any(self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials'] for i in tip_checks if i not in special_contacts)):
             if op not in ('withdraw', 'release', 'deactivate', 'inspect', 'exchange'):
                 blocking = (() if not injured else tip_checks if not active and key not in self.state['holds'] else
                             [i for i in tip_checks if i not in special_contacts and self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials']])
-                injury.admit(self, 'UNSUPPORTED_MATERIAL' if active else 'RETAINED_TISSUE_COLLISION', blocking,
-                             key, op, dt, params, active=active, travel_mm=tip_travel)
+                tip_pressed = admit_passive_working(self, 'UNSUPPORTED_MATERIAL' if active else 'RETAINED_TISSUE_COLLISION',
+                                                    blocking, key, op, dt, params, active=active, travel_mm=tip_travel)
         events = []
         shared_clock = surgical_clock.enabled(self)
         if shared_clock:
-            events = surgical_clock.advance_instruments(self, key, op, p, q, active, dt, working_cells, eligible)
+            events = surgical_clock.advance_instruments(self, key, op, p, q, active, dt, working_cells, eligible,
+                **(world_clock.narrow_hands(self, key) if world_clock.FIELD in self.state else {}))
         elif active:
             events = self._effect(key, op, eligible, p, q, dt)
+        if self._operative and not active and op in ('move', 'withdraw'):
+            if shaft_pressed:
+                events.append({'kind': '_passive_guard_contact', 'part': 'shaft'})
+            if tip_pressed:
+                events.append({'kind': '_passive_guard_contact', 'part': 'tip'})
+            if cusa_effect_proximity:
+                events.append({'kind': 'inactive_cusa_effect_proximity', 'slot': key})
         if self._operative and not active:
             events.extend(exposure.interact(self, key, op, p, q, False, dt, working_cells) or [])
         operative_specimen = self._operative and slot['instrument'] == 'tumor_forceps' and key in self.state['holds']
@@ -1825,10 +2873,19 @@ class SurgicalEngine:
         contact_cells.difference_update(self.state['removed'])
         for cell in contact_cells if not shared_clock else ():
             k = str(cell); self.state['contact'][k] = self.state['contact'].get(k, 0.) + dt
+        if frazier_tube:
+            if op == 'exchange':
+                slot.pop('frazierTubeMotionV1', None)
+            else:
+                frazier.remember_motion(slot, end_pose)
         slot.update(position=p.tolist(), quaternion=q.tolist())
         if op not in ('place', 'exchange', 'release', 'inspect', 'deactivate'): slot['inserted'] = True
         self.state['elapsedSeconds'] += dt
         self.state['travelMm'] += float(np.linalg.norm(p - previous))
+        if world_clock.FIELD in self.state:
+            # Stepping revision 2: heat on this substep's dt, passive physics on the world clock.
+            return world_clock.close_substep(self, key, dt, events, injury_events if injured else None,
+                                             active_hand=key if active else None)
         if self.__dict__.get('_brain_shift') is not None:
             from .surgical_brain_shift import advance as advance_brain_shift
             events.extend(advance_brain_shift(self))
@@ -1929,6 +2986,9 @@ class SurgicalEngine:
             return suction_traction.apply(self, key, op, cells, p, q, dt)
         if tool['effect'] == 'remove':
             if slot['instrument'] == 'cusa' and cusa_v4.enabled(self):
+                if removal_field.revision(self) == removal_field.REVISION_2:
+                    # The flat tip law takes its zone from the pose; no ball contacts are formed.
+                    return cusa_v4.apply(self, [], dt, self.parameters(slot), position=p, key=key, quaternion=q)
                 contacts = self.touched(p, p, self.parameters(slot)['radiusMm'])
                 return cusa_v4.apply(self, contacts, dt, self.parameters(slot), position=p, key=key)
             if slot['instrument'] == 'cusa' and cusa_profile(self) is not None:
@@ -1969,13 +3029,9 @@ class SurgicalEngine:
                 return native_backend._module.simulation_data(self.__dict__['_resident'], 'metrics')
         from .surgical_physics import physics_metrics
         from .surgical_physics_v2 import metrics as v2_metrics
-        by_label = {}
-        for i in self.state['removed']:
-            name = self.by_label[int(self.scene.labels.ravel()[i])]['name']
-            by_label[name] = by_label.get(name, 0.) + self.scene.voxel_mm3
         # Injury mode: lacerated cells stay removed (cavity) but earn no treatment credit.
         lacerated, injury_share = injury.removal_share(self) if 'injuryV1' in self.state else (frozenset(), {})
-        target = sum(self.scene.voxel_mm3 for i in self.state['removed'] if i not in lacerated and self.by_label[int(self.scene.labels.ravel()[i])].get('target'))
+        by_label, target = _removal_volumes(self, lacerated)
         from .surgical_cusa_v3 import metrics as cusa_metrics
         from .surgical_vessel_bleeding import metrics as bleeding_metrics
         return {**physics_metrics(self), **v2_metrics(self), **(cusa_metrics(self) if 'cusaV3' in self.state else {}), **(bleeding_metrics(self) if 'vesselBleedingV1' in self.state else {}),
@@ -2009,7 +3065,9 @@ class SurgicalEngine:
             result.update(navigation_metrics(self))
         return result
 
-    def observe(self, *, _state_id=None):
+    def observe(self, *, _state_id=None, _omit_fields=(), _metrics=None):
+        """The public observation. ``_omit_fields`` (``observations``, ``protection``) and ``_metrics`` (this
+        exact state's ``metrics()``, already computed by the caller) serve the live view delta only."""
         from .surgical_position import describe_position
         slots = copy.deepcopy(self.state['slots'])
         if self.state.get('toolMechanicsRevision') in (1, 2) or vessel_rods.working_axis_constraint_enabled(self):
@@ -2017,33 +3075,25 @@ class SurgicalEngine:
             for key, slot in slots.items():
                 slot['contactGeometry'] = [{'a': a.tolist(), 'b': b.tolist(), 'radiusMm': radius, 'part': part}
                     for a, b, radius, part in envelopes(self.tools[slot['instrument']], self.parameters(slot), [0.,0.,0.], [0.,0.,0.,1.])]
+                if (slot['instrument'] == 'cusa' and removal_field.revision(self) == removal_field.REVISION_2
+                        and cusa_v4.enabled(self)):
+                    from .surgical_cusa_flat_tip import descriptor as flat_tip_descriptor
+                    slot['cusaTip'] = flat_tip_descriptor(self, self.parameters(slot))
         for slot in slots.values():
             if suction_traction.acquisition_enabled(self, slot):
                 slot['suctionMouthGeometry'] = suction_traction.mouth_descriptor()
-        from .surgical_physics import physics_descriptor
-        if self.scene.properties.get('tissuePhysicsV2'):
-            from .surgical_physics_v2 import descriptor as physics_descriptor
-        physics = physics_descriptor(self)
-        if 'cusaV3' in self.state:
-            from .surgical_cusa_v3 import descriptor
-            physics['cusaV3'] = descriptor(self)
-        for module in (cusa_v4, suction_traction):
-            if module.PROPERTY in self.state:
-                physics[module.PROPERTY] = module.descriptor(self)
+        physics = None if 'physics' in _omit_fields else self._physics_view()
         cranial = {}
         if self._cranial_access is not None:
             from .surgical_bone_transport import describe
             cranial['craniotomy'] = describe(self)
         if self._operative:
-            from .surgical_operative_exposure import summary
-            cranial['operativeExposureV1'] = summary(self)
+            if 'operativeExposureV1' not in _omit_fields:
+                cranial['operativeExposureV1'] = self._operative_exposure_view()
             if 'resectionAssessmentV1' in self.state:
                 cranial['resectionAssessmentV1'] = copy.deepcopy(self.state['resectionAssessmentV1'])
             if 'closureReadinessV1' in self.state:
                 cranial['closureReadinessV1'] = copy.deepcopy(self.state['closureReadinessV1'])
-            if hasattr(self, '_bone_rest'):
-                from .surgical_bone_rest import public_view
-                cranial['operativeExposureV1']['boneRest'] = public_view(self)
         if self._cranial_stages is not None:
             from .surgical_cranial_stages import stage_readiness
             cranial['cranialStages'] = stage_readiness(self)
@@ -2052,12 +3102,17 @@ class SurgicalEngine:
                 **({'physicalClock': surgical_clock.descriptor()} if surgical_clock.enabled(self) else {}),
                 **({'toolMechanicsRevision': self.state['toolMechanicsRevision']} if 'toolMechanicsRevision' in self.state else {}),
                 **({'patientPosition': copy.deepcopy(self.state['patientPosition']), 'positionEffects': describe_position(self.state['patientPosition'])} if 'patientPosition' in self.state else {}),
-                'protection': self.guard_report(),
-                'physics': physics,
-                'metrics': self.metrics(), 'observations': copy.deepcopy(self.state['observations']),
+                **({} if 'protection' in _omit_fields else {'protection': self.guard_report()}),
+                **({} if physics is None else {'physics': physics}),
+                'metrics': self.metrics() if _metrics is None else _metrics,
+                **({} if 'observations' in _omit_fields else {'observations': copy.deepcopy(self.state['observations'])}),
                 'unknowns': ['unmapped anatomy', 'uncalibrated mechanics', 'clinical outcomes unknown']}
 
-    def view(self, *, _state_id=None, include_history=True, _omit_fields=(), _include_operator=True):
+    def view(self, *, _state_id=None, include_history=True, _omit_fields=(), _include_operator=True, _metrics=None):
+        """The public view. ``_omit_fields`` (any of ``_view_omit_fields``) leaves those fields out without
+        building them; the result is otherwise the same dict, field for field. ``_metrics`` is this exact
+        state's ``metrics()`` when the caller already has it. Both serve display adapters (recorded frames,
+        the live view delta of surgical_view_delta), which hold the omitted values themselves."""
         planar_view = {}
         if 'planarBladeManeuverV1' in self.scene.properties:
             from .surgical_planar_maneuver import view as describe_planar_maneuver
@@ -2073,7 +3128,7 @@ class SurgicalEngine:
             if self.state['fluid']:
                 from .surgical_field_film import view as field_film_view
                 operator_view.update(field_film_view(self, identity))
-        if self._operative and 'patientPosition' in self.state:
+        if self._operative and 'patientPosition' in self.state and 'displayFieldPoolsV1' not in omitted:
             # Display only (displayFieldPoolsV1): gravity and free-surface levels from the whole fluid
             # inventory, cached per state; not an operator observation and no state is written.
             from .surgical_field_pools import view as field_pools_view
@@ -2084,43 +3139,108 @@ class SurgicalEngine:
             from .surgical_operator_observation import project
             operator_view['operatorObservationV1'] = project(self, identity)
         moved = []
-        removed = set(self.state['removed'])
-        for hold in [*self.state['holds'].values(), *self.state.get('detachedFragments', [])]:
-            if not any(hold['offset']): continue
-            for i in hold['cells']:
-                if i in removed: continue
-                target = np.asarray(np.unravel_index(i, self.scene.shape)) + hold['offset']
-                moved.append([i, int(np.ravel_multi_index(target, self.scene.shape))])
-        if 'deformation' in self.state:
-            from .surgical_physics_v2 import raster
-            # A scenario brain shift is described compactly below, not per cell.
-            moved.extend(raster(self, brain_shift=False))
-        if self._operative:
-            from . import surgical_operative_exposure as exposure
-            moved.extend([int(a), int(b)] for a, b in exposure.moved(self))
+        if 'moved' not in omitted:
+            removed = set(self.state['removed'])
+            for hold in [*self.state['holds'].values(), *self.state.get('detachedFragments', [])]:
+                if not any(hold['offset']): continue
+                for i in hold['cells']:
+                    if i in removed: continue
+                    target = np.asarray(np.unravel_index(i, self.scene.shape)) + hold['offset']
+                    moved.append([i, int(np.ravel_multi_index(target, self.scene.shape))])
+            if 'deformation' in self.state:
+                from .surgical_physics_v2 import raster
+                # A scenario brain shift is described compactly below, not per cell.
+                moved.extend(raster(self, brain_shift=False))
+            if self._operative:
+                from . import surgical_operative_exposure as exposure
+                moved.extend([int(a), int(b)] for a, b in exposure.moved(self))
         from .surgical_exposure_geometry import local_deformation
         from .surgical_sequence_outcomes import original_target_residual_mm3
         from .surgical_vessel_bleeding import view as bleeding_view
         from .surgical_vessel_lumen import view as lumen_view
-        return {**self.observe(_state_id=identity), **operator_view, 'scene': self.scene.descriptor(), 'catalog': catalog(operative=self._operative_tool_revision) if self._operative else catalog(),
-                'originalTargetResidualMm3': original_target_residual_mm3(self),
-                'geometryRevision': identity, 'removed': self.state['removed'][:], 'moved': moved, 'cuts': copy.deepcopy(self.state['cuts']),
-                'holds': copy.deepcopy(self.state['holds']),
-                'contact': list(map(int, self.state['contact'])), 'thermal': copy.deepcopy(self.state['thermal']),
+        if 'sourcePialBoundaryV1' in self.state:
+            if 'sourcePialBoundaryV1' not in omitted:
+                from .surgical_pial_boundary import view as pial_view
+                operator_view['sourcePialBoundaryV1'] = pial_view(self)
+            if self._operative and cusa_v4.enabled(self):
+                from .surgical_cusa_inactive_contact import FIELD, supported as cusa_passive_supported
+                if cusa_passive_supported(self):
+                    operator_view['cusaPassiveContactModel'] = {'revision': self.state.get(FIELD, 0)}
+        if removal_field.material_boundary(self) is not None and 'materialBoundaryV1' not in omitted:
+            from .surgical_material_boundary import view as material_boundary_view
+            operator_view['materialBoundaryV1'] = material_boundary_view(self)
+        # The declarations of the opt-in embedded vessel rods and tensioned membranes, read from state (omitted when
+        # neither model is declared, so other views are unchanged).
+        declared_models = {name: copy.deepcopy(self.state[name]['declaration'])
+                           for name in ('embeddedVesselsV1', 'membranesV1')
+                           if isinstance(self.state.get(name), dict) and 'declaration' in self.state[name]}
+        if declared_models and 'declaredModelsV1' not in omitted:
+            operator_view['declaredModelsV1'] = declared_models
+        if 'tissueMechanicsV3' in self.state and 'cutBoundaryTransportV1' not in omitted:
+            from .surgical_tissue_mechanics_v3 import CUT_BOUNDARY_FIELD, cut_boundary_transport_view
+            transport_view = cut_boundary_transport_view(self)
+            if transport_view is not None:
+                operator_view[CUT_BOUNDARY_FIELD] = transport_view
+        keep = lambda name: name not in omitted
+        observe_omitted = omitted & _OBSERVE_OMIT_FIELDS
+        observed = (self.observe(_state_id=identity) if not observe_omitted and _metrics is None else
+                    self.observe(_state_id=identity, _omit_fields=observe_omitted, _metrics=_metrics))
+        return {**observed, **operator_view,
+                **({'scene': self.scene.descriptor()} if keep('scene') else {}),
+                **({'catalog': catalog(operative=self._operative_tool_revision) if self._operative else catalog()} if keep('catalog') else {}),
+                **({'originalTargetResidualMm3': original_target_residual_mm3(self)} if keep('originalTargetResidualMm3') else {}),
+                'geometryRevision': identity,
+                **({'removed': self.state['removed'][:]} if keep('removed') else {}),
+                **({'moved': moved} if keep('moved') else {}),
+                **({'cuts': copy.deepcopy(self.state['cuts'])} if keep('cuts') else {}),
+                **({'holds': copy.deepcopy(self.state['holds'])} if keep('holds') else {}),
+                **({'contact': list(map(int, self.state['contact']))} if keep('contact') else {}),
+                **({'thermal': copy.deepcopy(self.state['thermal'])} if keep('thermal') else {}),
                 **({'vesselBleedingV1': bleeding_view(self)} if 'vesselBleedingV1' in self.state else {}),
-                **({'vesselLumenV1': lumen_view(self)} if 'vesselLumenV1' in self.state else {}),
-                'fluid': copy.deepcopy(self.state['fluid']), 'history': _detached(self.history) if include_history else [],
+                **({'vesselLumenV1': lumen_view(self)} if 'vesselLumenV1' in self.state and keep('vesselLumenV1') else {}),
+                **({'fluid': copy.deepcopy(self.state['fluid'])} if keep('fluid') else {}),
+                'history': _detached(self.history) if include_history else [],
                 **{name: _copy_engine_data(local_deformation(self) if name == 'deformation' else self.state.get(name))
                     for name in ('cutEdges', 'separatedAttachments',
                     'transectedEdges', 'flapComponents', 'debris', 'sources', 'meshCutEdges', 'meshSeams',
                     'vesselConnections', 'vesselWounds', 'deformation', 'deformationModel', 'drillingV2', 'vesselsV2') if name not in omitted},
-                **({'vascularGraphV1': copy.deepcopy(self.state['vascularGraphV1'])} if 'vascularGraphV1' in self.state else {}),
+                **({'vascularGraphV1': copy.deepcopy(self.state['vascularGraphV1'])} if 'vascularGraphV1' in self.state and keep('vascularGraphV1') else {}),
                 **({vessel_rods.FIELD: vessel_rods.view(self)} if vessel_rods.enabled(self) else {}),
-                **({'bipolarThermalV1': copy.deepcopy(self.state['bipolarThermalV1'])} if 'bipolarThermalV1' in self.state else {}),
-                **({'cusaV3': copy.deepcopy(self.state['cusaV3'])} if 'cusaV3' in self.state else {}),
-                **{name: copy.deepcopy(self.state[name]) for name in _REFERENCE_INSTRUMENT_PROPERTIES if name in self.state},
-                **self._scenario_view(),
+                **({'bipolarThermalV1': copy.deepcopy(self.state['bipolarThermalV1'])} if 'bipolarThermalV1' in self.state and keep('bipolarThermalV1') else {}),
+                **({'cusaV3': copy.deepcopy(self.state['cusaV3'])} if 'cusaV3' in self.state and keep('cusaV3') else {}),
+                **{name: copy.deepcopy(self.state[name]) for name in _REFERENCE_INSTRUMENT_PROPERTIES if name in self.state and keep(name)},
+                **(self._scenario_view() if keep('brainShiftV1') else self._scenario_view_without_brain_shift()),
                 **planar_view}
+
+    def _physics_view(self):
+        """The view's ``physics`` descriptor (``observe``)."""
+        from .surgical_physics import physics_descriptor
+        if self.scene.properties.get('tissuePhysicsV2'):
+            from .surgical_physics_v2 import descriptor as physics_descriptor
+        physics = physics_descriptor(self)
+        if 'cusaV3' in self.state:
+            from .surgical_cusa_v3 import descriptor
+            physics['cusaV3'] = descriptor(self)
+        for module in (cusa_v4, suction_traction):
+            if module.PROPERTY in self.state:
+                physics[module.PROPERTY] = module.descriptor(self)
+        return physics
+
+    def _operative_exposure_view(self):
+        """The view's ``operativeExposureV1`` summary (``observe``, operative engines only)."""
+        from .surgical_operative_exposure import summary
+        result = summary(self)
+        if hasattr(self, '_bone_rest'):
+            from .surgical_bone_rest import public_view
+            result['boneRest'] = public_view(self)
+        return result
+
+    def _scenario_view_without_brain_shift(self):
+        """``_scenario_view`` less ``brainShiftV1``, which is not built (the live view delta holds it)."""
+        if self.__dict__.get('_navigation') is None:
+            return {}
+        from .surgical_navigation import view as navigation_view
+        return {'navigationV1': navigation_view(self)}
 
     def _scenario_view(self):
         result = {}
@@ -2214,17 +3334,21 @@ class SurgicalEngine:
         if 'cranialStagesContract' in record:
             options['cranial_stages'] = record['cranialStagesContract']
         result = cls(scene, **options)
-        if on_boundary is not None:
-            on_boundary(result)
         legacy = record.get('legacyGuardPartialActions', [])
         if (type(legacy) is not list or any(type(i) is not int or not 0 <= i < len(record['actions']) for i in legacy)
                 or record.get('hardConstraintPolicy') not in (None, 'atomic-protection-v1')):
             raise ValueError('Invalid saved hard constraint policy')
         legacy = set(legacy)
         historical = 'hardConstraintPolicy' not in record
+        stored = result._recorded_surface_green(record, check=check)
+        if on_boundary is not None:
+            on_boundary(result)
         writer = cache._begin_replay(result, record) if cache is not None else None
         total = len(record['actions'])
+        # Callbacks into foreign code (on_boundary, observe) may touch the state between steps: no sole writer then.
+        scope = replaying() if on_boundary is None and observe is None else contextlib.nullcontext()
         try:
+            scope.__enter__()
             if writer is not None:
                 writer.capture(result, check)
             if progress is not None:
@@ -2233,7 +3357,7 @@ class SurgicalEngine:
                 if check is not None: check()
                 result._restoring_legacy_guard_partial = historical or index in legacy
                 try:
-                    outcome = result.step(action) if check is None else result.step(action, check=check)
+                    outcome = result._step_recorded(action, stored_surface_green=stored, check=check)
                 finally:
                     result.__dict__.pop('_restoring_legacy_guard_partial', None)
                 if outcome['status'] == 'rejected': raise ValueError('Saved action no longer replays')
@@ -2243,7 +3367,8 @@ class SurgicalEngine:
                 if on_boundary is not None:
                     on_boundary(result)
                 if writer is not None:
-                    writer.capture(result, check)
+                    # The step's own id of this state; nothing changed it since.
+                    writer.capture(result, check, state_id=outcome['stateId'])
                 if observe is not None:
                     observe(result, index + 1)
                 if progress is not None:
@@ -2259,6 +3384,7 @@ class SurgicalEngine:
                     writer.follow(result)
                     writer = None  # It now follows the live engine.
         finally:
+            scope.__exit__(None, None, None)
             if writer is not None:
                 writer.abort()
         return result
@@ -2267,17 +3393,18 @@ class SurgicalEngine:
         if type(position) is not int or not 0 <= position <= len(self.actions): raise ValueError('Invalid history position')
         result = self.fresh()
         legacy = self._historical_guard_partials()
-        for action in self.actions[:position]:
-            if progress is not None: progress(len(result.actions), position)
-            if check is not None: check()
-            result._restoring_legacy_guard_partial = len(result.actions) in legacy
-            try:
-                if check is None: result.step(action)
-                else: result.step(action, check=check)
-            finally:
-                result.__dict__.pop('_restoring_legacy_guard_partial', None)
-            if len(result.actions)-1 in legacy:
-                result._legacy_guard_partial_actions = result._legacy_guard_partial_actions | {len(result.actions)-1}
+        stored = self._stores_surface_green(self.state)
+        with replaying():
+            for action in self.actions[:position]:
+                if progress is not None: progress(len(result.actions), position)
+                if check is not None: check()
+                result._restoring_legacy_guard_partial = len(result.actions) in legacy
+                try:
+                    result._step_recorded(action, stored_surface_green=stored, check=check)
+                finally:
+                    result.__dict__.pop('_restoring_legacy_guard_partial', None)
+                if len(result.actions)-1 in legacy:
+                    result._legacy_guard_partial_actions = result._legacy_guard_partial_actions | {len(result.actions)-1}
         if check is not None: check()
         return result
 

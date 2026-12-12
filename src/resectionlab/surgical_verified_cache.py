@@ -1,7 +1,10 @@
 """Disposable local acceleration for independently replay-verified archives.
 
 Native checkpoints are never trusted by this module on their own. Only the
-engine's successful canonical restore path can publish a signed cache entry.
+engine's successful canonical restore path, or a segmented verification whose
+every segment and seam passed (``surgical_segmented_verification``, the same
+step loop), can publish a signed cache entry; partial heads of such a run are
+published as ``canonical-replay-partial`` entries.
 The private local key authenticates cached history and every state blob; source,
 complete native snapshot and loaded implementation identities bind each entry.
 No pickle or executable serialization is used. Missing/invalid entries fall back
@@ -52,7 +55,7 @@ import tempfile
 import time
 import types
 
-from .core import semantic_digest
+from .core import array_digest, semantic_digest
 
 SCHEMA = 'resectionlab.verified-surgical-cache.v2'
 STATE_SCHEMA = 'resectionlab.verified-surgical-state-fields.v1'
@@ -61,10 +64,13 @@ MAX_DISK_ALLOWANCE_BYTES = 8 * 1024**3
 DISK_BUDGET_ENV = 'RESSECTIONLAB_VERIFIED_CACHE_MAX_DISK_BYTES'
 MAX_JSON_BYTES = 128 * 1024**2
 DEFAULT_DIRECTORY = Path(__file__).resolve().parents[2] / 'testcases/outputs/.verified-surgical-cache'
-_MODULES = ('core', 'geometry', 'anatomy_geometry', 'surface_fairing', 'surgical_scene', 'surgical_engine', 'surgical_tools',
+_MODULES = ('core', 'reference_paths', 'geometry', 'anatomy_geometry', 'surface_fairing', 'surgical_scene',
+            'surgical_engine', 'surgical_tools', 'surgical_action_contract',
             'surgical_tool_profiles', 'surgical_bone_rest', 'surgical_bone_holder_contact',
+            'surgical_bone_transport', 'surgical_craniotomy', 'surgical_milling', 'surgical_cranial_guards',
             'surgical_exterior', 'surgical_operative_exposure',
-            'surgical_exposure_geometry', 'surgical_operative_clip', 'surgical_glioma_materials', 'surgical_specimen_sweep',
+            'surgical_exposure_geometry', 'surgical_operative_clip', 'surgical_glioma_materials',
+            'surgical_host_rehearsal', 'surgical_specimen_sweep',
             'surgical_motion', 'surgical_effects', 'surgical_flow_display', 'surgical_physics', 'surgical_physics_v2',
             'surgical_drilling_v2', 'surgical_vessels_v2', 'surgical_deformation_v2',
             'surgical_continuum', 'surgical_continuum_solve', 'surgical_planar_contact', 'surgical_planar_maneuver',
@@ -79,10 +85,18 @@ _MODULES = ('core', 'geometry', 'anatomy_geometry', 'surface_fairing', 'surgical
             'build_surgical_idle_native', 'surgical_cranial_stages', 'surgical_membrane_transport',
             'native_backend', 'surgical_native_engine', 'surgical_native_control',
             'surgical_injury', 'surgical_functional_mapping',
-            'surgical_brain_shift', 'surgical_navigation', 'surgical_resection_assessment', 'surgical_operator_observation',
-            'surgical_field_dressing', 'surgical_field_composition', 'surgical_topical_sheet',
+            'surgical_brain_shift', 'surgical_navigation', 'surgical_resection_assessment',
+            'surgical_closure_readiness', 'surgical_operator_observation',
+            'surgical_field_dressing', 'surgical_field_composition', 'surgical_field_pools', 'surgical_topical_sheet',
             'surgical_cusa_v4', 'surgical_suction_traction', 'surgical_suction_acquisition',
-            'surgical_position')
+            'surgical_position', 'surgical_world_clock', 'surgical_world_state', 'surgical_rollback_journal',
+            'surgical_fluid_hydrostatic', 'surgical_fluid_transient', 'surgical_fluid_container', 'surgical_removal_field',
+            'surgical_tissue_mechanics_v3', 'surgical_pial_boundary',
+            'surgical_frazier_contact', 'surgical_passive_contact', 'surgical_cusa_inactive_contact',
+            'surgical_tissue_mechanics_v4', 'surgical_mechanics_coupling', 'surgical_embedded_vessels',
+            'surgical_membranes', 'surgical_material_boundary', 'surgical_cusa_flat_tip',
+            'surgical_contact_native', 'build_contact_native', 'build_world_native',
+            'surgical_material_native', 'build_material_native')
 
 
 def _code_signature(code):
@@ -129,17 +143,19 @@ def _fingerprint():
                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
         functions = []
         for key, value in sorted(vars(module).items()):
-            if inspect.isfunction(value):
-                if not value.__module__.startswith('resectionlab.') and key not in declared:
-                    continue  # An ordinary imported standard-library helper.
-                functions.append((key, value))
-            elif key in declared and hasattr(value, '__wrapped__'):
-                # lru_cache wraps several physical tool descriptions in a C
-                # callable. Include its loaded Python body in the proof too.
+            if key in declared and hasattr(value, '__wrapped__'):
+                # Bind the declared body of a decorated function as well as
+                # any Python wrapper, including context-manager scopes.
                 wrapped = inspect.unwrap(value)
                 if not inspect.isfunction(wrapped) or wrapped.__module__ != module.__name__:
                     return None
                 functions.append((key, wrapped))
+                if inspect.isfunction(value):
+                    functions.append((key + '.__wrapper__', value))
+            elif inspect.isfunction(value):
+                if not value.__module__.startswith('resectionlab.') and key not in declared:
+                    continue  # An ordinary imported standard-library helper.
+                functions.append((key, value))
             elif inspect.isclass(value) and value.__module__ == module.__name__:
                 for member, method in sorted(vars(value).items()):
                     if isinstance(method, (staticmethod, classmethod)):
@@ -148,11 +164,19 @@ def _fingerprint():
                         method = method.fget
                     if inspect.isfunction(method):
                         functions.append((key + '.' + member, method))
-            if key.isupper() and isinstance(value, (dict, list, tuple, str, int, float, bool, type(None))):
-                try:
-                    add('constant:' + module.__name__ + ':' + key, semantic_digest(value).encode())
-                except (ValueError, TypeError):
-                    pass  # Non-JSON declarations are covered by source/code.
+            if key.isupper():
+                component = 'constant:' + module.__name__ + ':' + key
+                if isinstance(value, numpy.ndarray):
+                    if value.dtype.hasobject:
+                        return None
+                    add(component, array_digest(value).encode())
+                elif isinstance(value, (dict, list, tuple, set, frozenset, str, int, float, bool, type(None))):
+                    try:
+                        if isinstance(value, (set, frozenset)):
+                            value = sorted(value, key=semantic_digest)
+                        add(component, semantic_digest(value).encode())
+                    except (ValueError, TypeError):
+                        pass  # Non-JSON declarations are covered by source/code.
         for key, function in functions:
             if not function.__module__.startswith('resectionlab.') and not (
                     function.__module__ == 'dataclasses' and key.endswith(('.__getstate__', '.__setstate__'))):
@@ -162,9 +186,11 @@ def _fingerprint():
     add('runtime', repr((sys.version, sys.implementation.cache_tag, platform.platform(),
                         numpy.__version__, scipy.__version__)).encode())
     # Version strings do not distinguish numerical-library build variants.
-    for name in ('numpy._core._multiarray_umath', 'scipy.spatial._ckdtree',
+    # The hex solver uses NumPy linalg, SciPy sparse operations and SuperLU.
+    for name in ('numpy._core._multiarray_umath', 'numpy.linalg._umath_linalg', 'scipy.spatial._ckdtree',
                  'scipy.spatial.transform._rotation', 'scipy.integrate._odepack',
-                 'scipy.ndimage._nd_image', 'scipy.linalg._fblas', 'scipy.linalg._flapack'):
+                 'scipy.ndimage._nd_image', 'scipy.linalg._fblas', 'scipy.linalg._flapack',
+                 'scipy.sparse._sparsetools', 'scipy.sparse.csgraph._traversal', 'scipy.sparse.linalg._dsolve._superlu'):
         dependency = importlib.import_module(name)
         add('dependency:' + name, name.encode() + Path(dependency.__file__).read_bytes())
     # Optional native code has no Python bytecode for the loop above to inspect.
@@ -174,7 +200,18 @@ def _fingerprint():
     add('optional-idle-native', json.dumps(strict_live_identity(), sort_keys=True,
         separators=(',', ':'), allow_nan=False).encode())
     from .native_backend import strict_live_identity as cpp_identity
-    add('cpp-backend', json.dumps(cpp_identity(), sort_keys=True,
+    backend = cpp_identity()
+    # The adapter already checked the loaded paths. A source export with the
+    # same checked build and binary must share the primary checkout's seal.
+    backend.pop('binaryPath', None)
+    backend.pop('manifestPath', None)
+    add('cpp-backend', json.dumps(backend, sort_keys=True,
+        separators=(',', ':'), allow_nan=False).encode())
+    from .surgical_world_state import strict_live_identity as world_identity
+    add('optional-world-native', json.dumps(world_identity(), sort_keys=True,
+        separators=(',', ':'), allow_nan=False).encode())
+    from .surgical_material_native import strict_live_identity as material_identity
+    add('optional-material-native', json.dumps(material_identity(), sort_keys=True,
         separators=(',', ':'), allow_nan=False).encode())
     globals()['_last_components'] = components
     return digest.hexdigest()
@@ -369,6 +406,7 @@ class VerifiedSurgicalCache:
         self.directory = Path(directory) if directory is not None else DEFAULT_DIRECTORY
         self.max_disk_bytes = max_disk_bytes
         self.hits = self.misses = self.publications = 0
+        self.snapshots = None  # Optional SnapshotStore written by followed live engines.
         self.last_skip = None
         self.last_miss = None
         self.last_hit = None
@@ -412,6 +450,35 @@ class VerifiedSurgicalCache:
             os.close(fd)
 
     def _bytes(self):
+        from . import reference_paths
+        walk = getattr(os, 'fwalk', None)
+        if walk is None or reference_paths.use_reference('verified-cache-byte-scan'):
+            return self._bytes_reference()
+
+        def on_error(error):
+            if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
+                raise error
+
+        seen, total = set(), 0
+        # Anchor both the directory walk and each file lookup to open directories.
+        try:
+            for _, _, names, directory_fd in walk(self.directory, onerror=on_error, follow_symlinks=False):
+                for name in names:
+                    try:
+                        info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    if stat.S_ISREG(info.st_mode):
+                        key = (info.st_dev, info.st_ino)
+                        if key not in seen:
+                            seen.add(key)
+                            total += info.st_size
+        except (FileNotFoundError, NotADirectoryError):
+            # A cache need not exist until its first write.
+            pass
+        return total
+
+    def _bytes_reference(self):
         # Entries published from one live capture share content-addressed parts
         # through hard links; each file is counted once.
         seen, total = set(), 0
@@ -663,11 +730,96 @@ class VerifiedSurgicalCache:
                 if pending.stat().st_mtime < time.time() - 86400:
                     shutil.rmtree(pending, ignore_errors=True)
 
-    def _pending(self):
+    def _pending(self, owner_pid=None):
+        """A private staging directory, swept once its owner process has gone (a verifier's parent owns its workers')."""
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         pending = Path(tempfile.mkdtemp(prefix='.pending-', dir=self.directory))
         pending.chmod(0o700)
-        (pending / 'owner.pid').write_text(str(os.getpid()))
+        (pending / 'owner.pid').write_text(str(owner_pid or os.getpid()))
         return pending
+
+    # -- reading entries for segmented verification ----------------------------------------------
+
+    def _manifest(self, name, key=None):
+        """The authenticated manifest of a published entry."""
+        key = key or self._key()
+        entry = self.directory / name
+        if not name.startswith('entry-') or entry.is_symlink() or not entry.is_dir():
+            raise ValueError('Unknown verified cache entry')
+        compressed = _read(entry / 'manifest.json.gz', self.max_file_bytes)
+        signature = _read(entry / 'manifest.mac', 64)
+        if not hmac.compare_digest(signature, hmac.digest(key, compressed, 'sha256').hex().encode()):
+            raise ValueError('Verified cache manifest authentication failed')
+        manifest = _decode(compressed)
+        if manifest.get('schema') != SCHEMA or len(manifest['states']) != len(manifest['history']) + 1:
+            raise ValueError('Verified cache manifest differs')
+        return entry, manifest
+
+    def read_entry_position(self, name, position):
+        """(state, stateId, history[:position], implementation) at ``position`` of an authenticated entry, of any
+        implementation. The caller must still check the state's digest against its own recorded id."""
+        entry, manifest = self._manifest(name)
+        if type(position) is not int or not 0 <= position < len(manifest['states']):
+            raise ValueError('Invalid verified history position')
+        blob = manifest['states'][position]
+        compressed = _read(entry / blob['file'], self.max_file_bytes)
+        if hashlib.sha256(compressed).hexdigest() != blob['sha256']:
+            raise ValueError('Verified cache state authentication failed')
+        state = _restore_state(entry, _decode(compressed), self.max_file_bytes)
+        return state, blob['stateId'], manifest['history'][:position], manifest['implementation']
+
+    def read_entry_history(self, name, count):
+        """The first ``count`` authenticated history rows of an entry."""
+        return self._manifest(name)[1]['history'][:count]
+
+    def link_entry_states(self, *, source_entry, count, destination):
+        """Hard-link an entry's parts and state descriptors 0..count into ``destination``; returns their blobs."""
+        entry, manifest = self._manifest(source_entry)
+        for path in entry.iterdir():
+            if path.name.startswith('part-') and not (destination / path.name).exists():
+                os.link(path, destination / path.name)
+        blobs = []
+        for position, blob in enumerate(manifest['states'][:count + 1]):
+            name = f'head-{position}.json.gz'
+            os.link(entry / blob['file'], destination / name)
+            blobs.append({'file': name, 'sha256': blob['sha256'], 'stateId': blob['stateId']})
+        return blobs
+
+    def remove_partial(self, name, *, superseded_by=None):
+        """Delete a partial head entry (and its proof) once a longer seal of the same run supersedes it."""
+        summaries = self.summaries()
+        summary = summaries.get(name, {})
+        if (summary.get('provenance') or {}).get('provenance') != 'canonical-replay-partial':
+            return False
+        if superseded_by is not None:
+            successor = summaries.get(superseded_by, {})
+            count = len(summary['stateIds'])
+            if (summary['stateIds'] != successor.get('stateIds', [])[:count]
+                    or summary['chain'] != successor.get('chain', [])[:count]):
+                return False
+        with self._locked():
+            shutil.rmtree(self.directory / name, ignore_errors=True)
+            (self.directory / f'proof-{name}.json').unlink(missing_ok=True)
+        return True
+
+    def remove_partials(self, scene_identity, record, keep=None):
+        """Delete this implementation's partial heads of ``record`` once ``keep`` holds all of it."""
+        fingerprint = implementation_fingerprint()
+        context = record_context(record)
+        chain = None
+        removed = []
+        keep = keep or self._entry_name(semantic_digest(record), fingerprint)
+        for name, summary in self.summaries().items():
+            if (name == keep or 'unreadable' in summary or summary.get('sceneId') != scene_identity
+                    or summary.get('contextDigest') != context or summary.get('implementation') != fingerprint
+                    or (summary.get('provenance') or {}).get('provenance') != 'canonical-replay-partial'):
+                continue
+            count = len(summary['stateIds']) - 1
+            chain = chain or action_chain(record, context)
+            if (count < len(chain) and summary['chain'][count] == chain[count]
+                    and self.remove_partial(name, superseded_by=keep)):
+                removed.append(name)
+        return removed
 
     def _begin_replay(self, engine, record, check=None):
         """Internal staging only. No signature exists before restore validates."""
@@ -694,17 +846,19 @@ class VerifiedSurgicalCache:
             return None
 
     def _follow_from_entry(self, engine, entry, manifest, count, key, fingerprint):
-        """Seed a live writer from a published entry: its first ``count + 1`` states, hard-linked."""
+        """Seed a live writer from a published entry: its first ``count + 1`` states.
+
+        They are hard-linked from the entry when the writer first publishes,
+        not at the open: linking every part of a long operation took seconds
+        of a warm open. If the entry is gone by then, that publication is
+        skipped with its reason.
+        """
         try:
             self._sweep_pending()
             pending = self._pending()
             writer = _ReplayWriter(self, pending, key, fingerprint, None)
             writer.components = last_components()
-            for path in entry.iterdir():
-                if path.name.startswith('part-'):
-                    os.link(path, pending / path.name)
-            for blob in manifest['states'][:count + 1]:
-                os.link(entry / blob['file'], pending / blob['file'])
+            writer.base = (entry, [dict(blob) for blob in manifest['states'][:count + 1]])
             writer.states = [dict(blob) for blob in manifest['states'][:count + 1]]
             writer.verified_through = min(count, manifest.get('replayVerifiedThrough', len(manifest['history'])))
             writer.follow(engine)
@@ -726,6 +880,22 @@ class _ReplayWriter:
         # thousands of part files of a long episode made capture quadratic.
         self._used = None
         self._writes_since_count = 0
+        self.base = None  # (entry, state blobs) still to be hard-linked from a published entry.
+
+    def _materialize_base(self):
+        """Hard-link the seeding entry's parts and states into this writer's directory (once)."""
+        if self.base is None:
+            return
+        entry, blobs = self.base
+        for path in entry.iterdir():
+            if path.name.startswith('part-'):
+                try:
+                    os.link(path, self.directory / path.name)
+                except FileExistsError:
+                    pass  # Content-addressed: the same bytes were captured here already.
+        for blob in blobs:
+            os.link(entry / blob['file'], self.directory / blob['file'])
+        self.base = None
 
     def abort(self, reason=None, **evidence):
         if reason is not None:
@@ -752,7 +922,8 @@ class _ReplayWriter:
             self._used += len(data)
             self._writes_since_count += 1
 
-    def capture(self, engine, check=None):
+    def capture(self, engine, check=None, state_id=None):
+        """Store the engine's state fields; ``state_id`` is the engine's own id of this state when known."""
         _check(check)
         if self.closed:
             return
@@ -777,7 +948,7 @@ class _ReplayWriter:
             name = str(len(self.states)) + '.json.gz'
             self._write(name, data)
             self.states.append({'file': name, 'sha256': hashlib.sha256(data).hexdigest(),
-                                'stateId': engine.state_id})
+                                'stateId': engine.state_id if state_id is None else state_id})
         except _BudgetExhausted as error:
             self.abort('disk-budget-exhausted', position=len(self.states), usedBytes=error.used,
                        incomingBytes=error.incoming, budgetBytes=error.budget, evicted=getattr(self.owner, 'evicted', []))
@@ -791,6 +962,7 @@ class _ReplayWriter:
         ``chain`` lists the captured state blobs of this history in order (default: the
         states captured so far); they are linked under their position names.
         """
+        self._materialize_base()
         count = len(engine.actions)
         chain = self.states[:count + 1] if chain is None else chain
         placed = [{**blob, 'file': f'{k}.json.gz'} for k, blob in enumerate(chain)]
@@ -900,7 +1072,13 @@ class _ReplayWriter:
         known = {blob['stateId'] for blob in self.states}
         if engine.history[-1].get('stateBefore') not in known or engine.history[-1].get('stateAfter') in known:
             return  # Not a continuation of a captured state, or already captured.
-        self.capture(engine)
+        # The committed step's stateAfter is the id of this unchanged state.
+        self.capture(engine, state_id=engine.history[-1].get('stateAfter'))
+        snapshots = getattr(self.owner, 'snapshots', None)
+        if snapshots is not None and not self.closed:
+            # Compact periodic snapshots let any later verification of this recording run in segments
+            # (surgical_segmented_verification); they are untrusted until a verifier checks them.
+            snapshots.after_live_step(engine)
 
     def publish_live(self, engine, record):
         """Publish the followed engine's current history for a saved checkpoint record. Returns the entry or None."""

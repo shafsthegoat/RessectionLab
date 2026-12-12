@@ -5,12 +5,26 @@ is explicitly available for inspection/tests, never required by the engine.
 """
 from itertools import repeat
 from operator import is_
+from types import MappingProxyType
 
 import numpy as np
 from .core import immutable_array
 from . import native_backend
+from . import reference_paths
 
 _native_fallback = object()
+
+
+def values_many(occupancy, ids):
+    """Occupancy values of a 1-D int64 cover, element for element ``occupancy[int(i)]``.
+
+    Occupancy owners answer through their ``values_many``; any other indexable
+    (a plain array in test doubles) through its own array indexing.
+    """
+    method = getattr(occupancy, 'values_many', None)
+    if method is not None:
+        return method(ids)
+    return np.asarray(occupancy[ids])
 
 
 _MAX_SORTED_CLEARED_BYTES = 8 * 1024**2
@@ -26,6 +40,54 @@ def _exact_integer_set(cells):
         return True
     return (all(map(is_, map(type, cells), repeat(int)))
             and min(cells) >= -(1 << 63) and max(cells) < (1 << 63))
+
+
+def add_operative_destinations(base, cleared, pairs, bodies, destinations, memberships):
+    """Apply exposure pairs in their declared order and keep all source memberships."""
+    for original, target in pairs:
+        previous = destinations.get(target)
+        if previous is None and base[target] and target not in cleared:
+            previous = target + 1
+        if previous is not None:
+            if bodies.get(previous - 1) != bodies[original]:
+                raise ValueError('OPERATIVE_DISPLACEMENT_COLLISION')
+            memberships.setdefault(target, [previous - 1]).append(original)
+        destinations[target] = original + 1
+
+
+class _OperativeDestinations:
+    """A checked overlay over the immutable, unshifted base raster."""
+
+    def __init__(self, labels, base, pairs, targets, cleared, bodies):
+        self.labels, self.pairs, self.targets = labels, pairs, targets
+        self.base_occupants = frozenset(cell for cell in targets if base[cell])
+        self.cleared_targets = self.base_occupants.intersection(cleared)
+        self.bodies = MappingProxyType(bodies.copy())
+        moved, groups = {}, {}
+        add_operative_destinations(base, cleared, pairs, bodies, moved, groups)
+        self.moved = MappingProxyType(moved)
+        self.memberships = MappingProxyType({cell: tuple(owners) for cell, owners in groups.items()})
+
+
+def reuse_operative_destinations(engine, base, cleared, pairs, destinations, memberships):
+    """Reuse validated exposure claims when no held or soft claim shares a target."""
+    labels, bodies = engine.scene.labels, engine._operative_body_for_cell
+    if type(pairs) is not tuple or type(bodies) is not dict or labels.flags.writeable:
+        return False
+    memo = engine.__dict__.get('_unshifted_operative_destinations')
+    same_pairs = memo is not None and memo.labels is labels and memo.pairs is pairs
+    targets = memo.targets if same_pairs else frozenset(target for _, target in pairs)
+    if not targets.isdisjoint(destinations):
+        return False
+    if (not same_pairs or memo.cleared_targets != memo.base_occupants.intersection(cleared)
+            or memo.bodies != bodies):
+        if not all(type(cell) is int and type(body) is str for cell, body in bodies.items()):
+            return False
+        memo = _OperativeDestinations(labels, base, pairs, targets, cleared, bodies)
+        engine._unshifted_operative_destinations = memo
+    destinations.update(memo.moved)
+    memberships.update((cell, list(owners)) for cell, owners in memo.memberships.items())
+    return True
 
 
 class MaterialOccupancy:
@@ -99,6 +161,17 @@ class MaterialOccupancy:
             values[matched] = owners[positions[matched]]
         return values
 
+    def values_many(self, ids):
+        """Values of a cover in one array query; each equals the scalar ``self[int(i)]``.
+
+        ``RESECTIONLAB_REFERENCE_PATHS=occupancy-lookup`` answers through the
+        scalar lookup instead, the reference for this equality.
+        """
+        ids = np.asarray(ids, dtype=np.int64)
+        if reference_paths.use_reference('occupancy-lookup'):
+            return np.array([self[cell] for cell in ids.ravel().tolist()], dtype=np.int64).reshape(ids.shape)
+        return np.asarray(self[ids])
+
     def material_ids(self, indices):
         ids = np.asarray(indices, dtype=np.int64)
         memberships = self.memberships
@@ -132,3 +205,25 @@ class MaterialOccupancy:
         if self.moved:
             result[list(self.moved)] = list(self.moved.values())
         return result.astype(dtype, copy=False) if dtype is not None else result
+
+
+def material_fraction(engine, sources):
+    """Fraction of each source cell that is still material (additive query; whole cells are 1 or 0).
+
+    Under removal field revision 2 with the pia-clipped material boundary this is
+    the retained sub-sample count over n**3 (a boundary cell starts below 1; an
+    exterior cell is 0). Otherwise the removal field's retained fraction, and 1
+    for cells outside it. Removed cells are 0. Occupancy itself is unchanged.
+    """
+    from . import surgical_removal_field as removal_field
+    sources = [int(source) for source in sources]
+    removed = set(engine.state['removed'])
+    field = removal_field.state(engine)
+    if field is None:
+        return np.asarray([0. if source in removed else 1. for source in sources])
+    frame = removal_field._frame(engine, field['declaration']['subSamplesPerAxis'])
+    from .surgical_material_boundary import current_masks_and_radii
+    masks, _ = current_masks_and_radii(engine, field, frame, sources)
+    fraction = masks.sum(axis=1) / frame.count
+    fraction[[source in removed for source in sources]] = 0.
+    return fraction

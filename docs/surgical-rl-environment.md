@@ -91,9 +91,34 @@ The policy observation contains fixed arrays: `local` has shape `(2, 8, 9, 9, 9)
 
 **The policy view is partially observed.** Local samples and aggregate metrics do not encode the entire Markov state. Pending drill work, temperature history, vascular compartments, wound sealing, cuts, deformation, holds, and remaining anatomy can affect future transitions. A policy may require memory. The engine view/snapshot is privileged debugging information and must not be silently treated as an observation available to an agent.
 
+**This observation is privileged.** `SurgicalRLEnv.observation_mode` is `privileged-annotation-assisted`, and `info` carries it. The `local` material, target, protected, temperature, displacement and cut channels are exact at depth. `metrics`, `goal`, `cleanup` and every procedure-mode source array are exact ledgers. For the operator observation, use `OperatorSurgicalEnv` in `surgical_operator_env.py` and see [the observation gap](rl-observation-gap.md). Existing snapshots and `environmentId` values are unchanged.
+
+### One action contract, forks and batches
+
+Human, scripted, search, LLM and learned controllers share one primitive: the dictionary that `SurgicalEngine._validate` accepts.
+- **Schema.** `surgical_action_contract.ACTION_SCHEMA` (`resectionlab.surgical-action.v1`) records the fields, operations and base parameter limits. A test probes the engine, so drift fails loudly.
+- **Admission.** `admit(engine, action, profile)` applies controller limits before the engine: duration, catalog tip radius fixed while inserted, exterior placement and remaining episode time. `SurgicalRLEnv` now calls it with `rl_profile(...)`, keeping the same order and messages, so existing configurations and recorded results are unchanged. The desktop bridge and scripts can adopt `BRIDGE_PROFILE`, which applies the engine's checks only, without behaviour change. They have not adopted it yet.
+- **Codec.** The fixed-space codec (`encode`/`decode`) is a vector encoding of the same dictionary.
+- **Skills.** A `Skill` is a pure expander from state to primitives. `execute(engine, skill, step=env.step_action)` charges every primitive through the caller's budgets and keeps accepted prefixes when a later primitive is refused.
+
+`env.fork()`, `env.checkpoint()` and `env.restore_checkpoint(point)` copy an episode in memory without replaying its prefix. The engine (native resident included) and reward tracker are cloned. Ledgers, spaces and random streams are copied, and only the scene, protection and configuration are shared. A fork reproduces the same transitions as `branch()` replay. `snapshot()`/`restore()` stay the JSON replay contract for saved artifacts.
+
+`surgical_rl_batch.ForkBatch` steps N forks in one Python loop. This is not parallel: the engine runs in Python under the GIL. `run_in_processes(factory, arguments, processes)` is the parallel path. Each spawned worker builds its own environment and scene caches. `scripts/bench_rl_env.py` measures reset, fork, restore, step and process throughput; the measured table is in [RL readiness](rl-readiness.md#operator-observation-fork-and-throughput-measurements).
+
+The resident C++ executor runs only for a stock `SurgicalEngine` on scenes without opt-in profiles (`surgical_native_engine._stock`). It never runs for these:
+- the RL wrapper's `_ProtectedEngine`, which overrides `_substep` for reward ledgers;
+- procedure-policy scenes, including the generated sequential task;
+- `functionalMappingV1` or `navigationV1` scenes.
+
+RL rollouts therefore use the Python reference transitions even when the compiled backend is selected.
+
 ## Reward and stopping
 
 Reward terms track new target removal and new harm or burden, with a cost for attempted actions. Bone removal has its own cost (`bone_removal_weight=0.05`) and does not consume the healthy soft-tissue removal budget or earn tumor credit. Healthy-tissue thermal exposure receives a separate monotone penalty based on volume-weighted power × time; it is an exposure proxy, not temperature or a validated injury dose. The bone-temperature observation comes only from the V2 drilling temperature model. The reward is a software objective, not a neurological outcome estimate. Repeated inspection must not earn removal reward; repeat suction must not earn credit for producing fluid; releasing tissue must not reverse previously charged irreversible injury. Invalid actions count toward attempt and invalid-action budgets even if the engine remains unchanged. Work-limited drilling is a partial transition, not automatically a collision or invalid action.
+
+Tract harm has two accounting revisions on scenes with `functionalMappingV1`
+([structure harm](functional_evidence.md#stimulation-mapping-estimate-and-structure-aware-harm-functionalmappingv1)).
+Revision 1, `StructureRewardConfig`, charges tract removal by categorical owner. A removed cell that is both target and tract earns target credit and no tract cost. Revision 2, `MembershipRewardConfig` (`accounting_revision=2`), keeps every revision-1 measurement and term. It adds `structure_tract_<family>_intratarget_removed_mm3` from the declared overlap masks, charged at the family weight. It refuses with `MEMBERSHIP_ACCOUNTING_REQUIRES_OVERLAP_MASK` when any declared tract lacks one. The reward configuration is part of `environmentId`, so a revision-1 snapshot restores only into a revision-1 environment.
 
 Termination expresses task success or configured harm failure. Step/time and invalid-action limits are truncations, preserving the distinction needed for value-function bootstrapping. After either flag, call reset before another step. Default limits are 128 attempted actions and 60 simulated seconds, with a maximum 5-second action. The success target is 95% of eligible target volume: protected target overlap is excluded from the denominator and never earns tumor-removal credit. The default damage budgets are 5 mm³ healthy-tissue removal, 0.5 mm² vessel damage, and 10 mm³ generated bleeding. Success remains subject to protection requirements and harm budgets. These defaults are configurable engineering choices.
 

@@ -138,12 +138,26 @@ contextBridge.exposeInMainWorld('resectionApi', Object.freeze({
   replayTraining: args => ipcRenderer.invoke('research:replayTraining', args || {}),
   exportCandidate: args => ipcRenderer.invoke('research:exportCandidate', args || {}),
   cancel: requestId => ipcRenderer.invoke('research:cancel', requestId),
+  surgicalLiveLoop: args => ipcRenderer.invoke('research:surgicalLiveLoop', args || {}),
+  liveInput: args => ipcRenderer.invoke('research:liveInput', args || {}),
+  ...(typeof process !== 'undefined'&&process.argv?.includes('--rl-episode-stream') ? {
+    surgicalEpisode:args=>ipcRenderer.invoke('research:surgicalEpisode',args||{}),
+    episodeInput:args=>ipcRenderer.invoke('research:episodeInput',args||{}),
+    episodeFieldConsumed:args=>ipcRenderer.invoke('research:episodeFieldConsumed',args||{}),
+  }:{}),
   readAsset: assetId => ipcRenderer.invoke('research:readAsset', assetId),
   onEvent: callback => {
     if (typeof callback !== 'function') throw new TypeError('Event callback required');
     const handler = (_event, payload) => callback(payload);
     ipcRenderer.on('research:event', handler);
     return () => ipcRenderer.removeListener('research:event', handler);
+  },
+  // Binary live state-stream frames (resectionlab.state-stream.v1): {loopId, kind, seq, quantum, inputSeq, bytes}.
+  onStream: callback => {
+    if (typeof callback !== 'function') throw new TypeError('Stream callback required');
+    const handler = (_event, frame) => callback(frame);
+    ipcRenderer.on('research:stream', handler);
+    return () => ipcRenderer.removeListener('research:stream', handler);
   },
 }));
 

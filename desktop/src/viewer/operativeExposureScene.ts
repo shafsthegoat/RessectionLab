@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {unchangedFields} from './incrementalAdmission.ts';
 import type {ExposureBodyName, OperativeExposureBody, OperativeExposureObject} from '../operative-exposure-types';
 import type {SurgicalView} from '../surgical-types';
 import type {ViewerVolume} from './contracts';
@@ -99,6 +100,10 @@ function fixture(o: OperativeExposureObject) {
       head.position.set(x, 0, 0.22 * r);
       group.add(head);
     }
+  } else if (o.body === 'field' && ((o as {coveredCells?: number[]}).coveredCells?.length ?? 0) > 0) {
+    // A dressing with a recorded footprint is drawn as a sheet on the cavity wall over that footprint
+    // (wallLining.ts); here only a cottonoid's string, lying from its anchor.
+    if (o.kind === 'cottonoid') bar(group, pt(0, 0, 0.1), pt(5, 0, 0.1), 0.065 * 1.6, '#5f7480');
   } else {
     const pad = solid(new THREE.SphereGeometry(r, 14, 8), o.kind === 'cottonoid' ? '#dddbca' : '#a57f6a');
     pad.scale.set(0.94, 0.68, 0.42);
@@ -215,6 +220,7 @@ export class OperativeExposureScene {
   private outward = up.clone();
   /** Source surfaces draw the flaps, seams and planned outline themselves; only fixtures stay here. */
   private sourceActive = false;
+  private inputs?: {state: unknown; removed: unknown; moved: unknown; volume: ViewerVolume; owner: Uint16Array};
   setSourceSurfaces(active: boolean) {
     if (this.sourceActive === active) return;
     this.sourceActive = active;
@@ -275,6 +281,7 @@ export class OperativeExposureScene {
     this.group.add(this.markers);
     this.source = undefined;
     this.view = undefined;
+    this.inputs = undefined;
   }
   update(view: SurgicalView, volume: ViewerVolume, owner: Uint16Array) {
     const state = view.operativeExposureV1;
@@ -365,6 +372,15 @@ export class OperativeExposureScene {
       this.outline.mesh.visible = this.outline.intact && this.outline.shown && !this.sourceActive;
     }
     if (this.view === view && this.volume === volume) return;
+    // Incremental admission: with the bridge's field-level delta (`changedFields`, unchanged fields kept as the
+    // same objects), a state whose exposure, removed and moved fields did not change changes nothing here.
+    const inputs = this.inputs;
+    this.inputs = {state, removed: view.removed, moved: view.moved, volume, owner};
+    if (inputs && inputs.volume === volume && inputs.owner === owner && unchangedFields(view, ['operativeExposureV1', 'removed', 'moved']) &&
+      inputs.state === state && inputs.removed === view.removed && inputs.moved === view.moved) {
+      this.view = view;
+      return;
+    }
     this.source = owner;
     this.view = view;
     this.volume = volume;
@@ -484,7 +500,7 @@ export class OperativeExposureScene {
     for (const obj of state.objects) {
       if (obj.status === 'retrieved') continue;
       current.add(obj.id);
-      const key = JSON.stringify([obj.kind, obj.radiusMm, obj.endpointsMm, obj.clipSegments]);
+      const key = JSON.stringify([obj.kind, obj.radiusMm, obj.endpointsMm, obj.clipSegments, ((obj as {coveredCells?: number[]}).coveredCells?.length ?? 0) > 0]);
       let record = this.fixtures.get(obj.id);
       if (!record || record.key !== key) {
         if (record) discard(record.model);

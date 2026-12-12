@@ -1,0 +1,149 @@
+{
+  "schema": "resectionlab.experiment-protocol.v1",
+  "id": "approach-comparison-uncertainty-v1",
+  "status": "frozen",
+  "question": "On scan-derived anatomy, how do two declared post-exposure corridors to the same target compare in resection achieved, harm and what stays unknown, when the operator's lesion, tract and registration estimates are wrong by a declared, seeded amount?",
+  "claim": "None. Research comparison of simulated consequences under assumed-research error; no clinical outcome, deficit probability or recommendation.",
+  "script": "scripts/compare_approaches_under_uncertainty.py",
+  "physicalModel": "legacy engine physics (no removalFieldV1); the same model in every arm",
+  "cases": {
+    "CTRL_1277": {
+      "role": "development (the recorded operation's host)",
+      "host": "EDEN2020 CTRL_1277 acquired healthy head, generated right frontal tumour 02 (13,696 mm3), estimated skull, cortex, vessels and tracts, assumed dura",
+      "package": "testcases/outputs/approach-comparison-20261130/source/replay-07a/last-accepted.ressectionlab",
+      "packageSource": "HDD archive/closed-evidence/surgical-realism-local-outputs-20261130/surgical-realism-20261129-retired.tar member testcases/outputs/surgical-realism-20261129/operation/replay-07a/last-accepted.ressectionlab",
+      "position": 374,
+      "stateId": "sha256:250aa94eb0f4bc65c3977134ecd4a2dba8bc66aec70749e29a6aff83f4524005",
+      "commonState": "recorded operation after positioning, scalp, craniotomy and dural opening, with the recorded corticotomy and 8 mm3 of tumour already removed at the recorded entry (action 374, paused for field reassessment)",
+      "lesionRegions": [
+        "Tumour rim",
+        "Tumour core"
+      ],
+      "backgroundRegion": "Cerebral white matter"
+    }
+  },
+  "approachSelection": {
+    "computedOn": "the nominal estimate (no shift, no registration offset) at the common state after one shared surface survey; before any outcome is computed",
+    "armA": {
+      "name": "entry-column corridor",
+      "entryTableXY": [
+        0.0,
+        0.0
+      ],
+      "rule": "the case's planned entry column (the shortest convexity corridor from the lesion centroid chosen when the scene was built; the recorded corticotomy on CTRL_1277), axis straight down the outward normal"
+    },
+    "armB": {
+      "name": "tract-distal offset corridor",
+      "minSeparationMm": 12.0,
+      "rimMarginMm": 4.0,
+      "maxAxisTiltDeg": 15.0,
+      "rule": "among cortical entries inside the opened dura (at least rimMarginMm inside the dural flap footprint) and at least minSeparationMm from arm A's entry, axis toward the estimated lesion centroid capped at maxAxisTiltDeg from vertical, shaft clear of the exposure; choose the largest minimum distance from the corridor (cortex to the centroid's depth) to the tract estimate outside the lesion, then the fewest corridor samples within 4.5 mm of a vessel estimate"
+    },
+    "controller": {
+      "tiltRingsDeg": [
+        0.0,
+        7.0,
+        14.0,
+        21.0,
+        28.0,
+        35.0,
+        42.0
+      ],
+      "description": "the same scripted controller for both arms: pivot fan about the arm axis (pivot halfway from cortex to the estimated lesion roof), ring by ring, each line to the deepest contiguous point at least 2 mm inside the estimated extent (estimated lesion beyond 3 mm of the outside-lesion tract estimate, vessel cells excluded; tip centres kept 2.4 mm from a vessel estimate) or inside the 4 mm corridor cylinder; closed-loop CUSA strokes (host_rehearsal_actions._active), sparing amplitude within 4.5 mm of a vessel estimate, retrace to above the cortex, reorient or remount; observed surface sag applied as in the recorded operator (0.8 of the median observed descent)"
+    }
+  },
+  "stopRules": [
+    "plan-complete: every admissible line of the fan worked",
+    "no-admissible-line",
+    "vascular-risk: an accepted outcome of the current line reports a vessel wall failure or injury event",
+    "action-budget, simulated-time-budget, removal-cap (harness budgets, checked before every primitive)",
+    "access: a partial outcome where the shaft meets the exposure or the other hand (OPERATIVE_DEEP_INSTRUMENT_ON_CRANIAL_LAYER, TOOL_COLLISION, SHAFT_COLLISION, RETAINED_TISSUE_COLLISION) ends that line, which is recorded; the arm continues with the next line",
+    "engine-refusal: any other unexpected refusal ends the arm",
+    "the instrument is always withdrawn at the end, past the budgets"
+  ],
+  "budgets": {
+    "maxActions": 200,
+    "maxSimulatedSeconds": 600.0,
+    "removalCapMm3": 3000.0,
+    "wallPerArmTargetMinutes": 20
+  },
+  "truthDistribution": {
+    "source": "surgical_operator_env.TruthDistribution defaults, reused unchanged (axis 2 = the working grid's outward normal, 1 mm cells)",
+    "lesionShift": [
+      [
+        -1,
+        0.25
+      ],
+      [
+        0,
+        0.5
+      ],
+      [
+        1,
+        0.25
+      ]
+    ],
+    "tractShift": [
+      [
+        -1,
+        0.25
+      ],
+      [
+        0,
+        0.5
+      ],
+      [
+        1,
+        0.25
+      ]
+    ],
+    "registrationSdMm": 1.5,
+    "registrationMaxMm": 3.0,
+    "provenance": "assumed-research: whole-cell lesion and tract-estimate errors and a rigid registration offset; not a measured error model",
+    "relation": "the engine runs on the case as built (truth); the controller's lesion and tract estimates are the truth shifted by minus the sampled cells; commanded positions are planned image positions minus the sampled registration offset. Vessel estimates are used as segmented."
+  },
+  "samples": {
+    "armsSeeds": "1-8 (paired across arms)",
+    "negativeControl": "each arm on CTRL_1277 with seeds 9-16, compared with the same arm on seeds 1-8 (two disjoint truth-sample sets, same approach): the spread of differences the method produces by chance",
+    "pilot": "seed 0 on CTRL_1277 only, for timing and controller debugging (the exposure-contact handling was added after the arm-B pilot); excluded from every table"
+  },
+  "outcomes": [
+    "target removed this arm and whole-tumour residual (mm3, fraction)",
+    "planned-extent removed and residual (nominal extent as the recorded operator defines it: true lesion beyond 3 mm of the true outside-lesion tract estimate, vessel cells excluded)",
+    "non-target removal by region",
+    "tract-membership removal inside and outside the lesion per family (membership_harm, accounting revision 2; provenance estimated, function UNKNOWN)",
+    "vessel cells removed, vessel wall events, modelled blood loss and tumour ooze, open vessel wounds",
+    "lacerated (injury) cells",
+    "corridor: brain before the lesion along the executed axis, maximum depth below the entry, maximum reach",
+    "simulated seconds, actions, lines worked, stop reason, withdrawal",
+    "UNKNOWN list: functional outcome, vascular territory and perfusion, exposure cost of any unsimulated opening, vessel-estimate error, mechanics calibration"
+  ],
+  "reporting": "distributions (median, IQR, worst case) per arm; paired B minus A by seed; a difference is called larger than chance only if its paired median exceeds the negative control's spread for that outcome; no scalar score",
+  "outputs": {
+    "raw": "testcases/outputs/approach-comparison-20261130/ (git-ignored)",
+    "result": "artifacts/approach-comparison-uncertainty-v1/RESULT.md",
+    "doc": "docs/approach-comparison-checkpoint.md"
+  },
+  "heldOutHost": {
+    "status": "NOT RUN",
+    "intended": "EDEN2020 CTRL_0866 acquired healthy head, generated tumour 02, built with build_host_glioma_rehearsal.py --operative-scenario (no vessel-lumen preparation)",
+    "selectionRule": "first sorted EDEN2020 DEVELOPMENT host other than CTRL_1277, the same generated-tumour index (02) as the recorded operation",
+    "reason": "The held-out comparison needs an opened dura on a second host. The scripted opening (rehearse_host_glioma.py run SOURCE --through dura, the only opening controller, tuned on CTRL_1277) was refused on both hosts tried before this protocol was frozen; no comparison outcome had been computed on any case.",
+    "attempts": [
+      {
+        "host": "EDEN2020-CTRL_0866-SYNTHETIC-02-SEGMENTED-v2 (tumour 12,430 mm3)",
+        "stoppedAt": "bone stage, craniotome kerf planning",
+        "refusal": "ValueError: Footplate course leaves its window at [-3.16 -22.98]",
+        "log": "testcases/outputs/approach-comparison-20261130/heldout-opening.log"
+      },
+      {
+        "host": "EDEN2020-CTRL_0933-SYNTHETIC-02-SEGMENTED-v2 (tumour 7,706 mm3; the next sorted DEVELOPMENT host)",
+        "stoppedAt": "bone stage, seating the guarded foot in the burr hole",
+        "refusal": "unexpected partial: SHAFT_COLLISION",
+        "log": "testcases/outputs/approach-comparison-20261130/heldout-opening-0933.log"
+      }
+    ],
+    "substitute": "None. Held-out truth samples (seeds 9-16, unseen during development) are used for the negative controls on CTRL_1277; that is not a held-out patient."
+  },
+  "frozenOn": "2026-11-30"
+}

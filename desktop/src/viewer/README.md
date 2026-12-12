@@ -76,7 +76,10 @@ An already-modeled vessel keeps its score-derived lighting and the gray source-v
 
 To iterate on how a recorded state is drawn without replaying it, use a frozen recorded state and the
 hidden studio ([renderer contracts › Frozen recorded states](../README.md#frozen-recorded-states-for-visual-development)).
-Those stills show renderer changes only; engine changes need a replay-verified open.
+Those stills show renderer changes only; engine changes need a replay-verified open. In a frozen state
+only, the renderer is reachable from the page as `globalThis.rlFrozenRenderer`, so a studio `eval` can
+inspect the scene graph (for example, hide the cavity and field materials to measure which pixels they
+cover). Ordinary sessions never expose it.
 
 A rehearsal scene built on a prepared head study (`hostRehearsalV1`) uses the
 same operative renderer as the generated phantoms. Its layer kinds add
@@ -201,11 +204,11 @@ count and pick:
   Because the field continues through the pia, the wall is drawn per fragment
   only under the pia (`cavityKeep`, its signed depth along the nearest pial
   normal) and the pial edge and the wall's top are one curve; with no pia
-  nearby, faces whose far side is not retained brain are not drawn. Wall tone
-  is per vertex from the engine labels of the retained cells behind it (cortex
-  grey-pink, white matter cream, generated tumour core grey-purple, rim between
-  brain and core tone), blended over about a cell
-  (`CAVITY_TUMOUR_PROVENANCE`). The wall casts no shadow (a narrow pit
+  nearby, faces whose far side is not retained brain are not drawn. Wall colour
+  is the tissue at the cut (`cavityTissue.ts`): each class (grey matter, white matter, tumour rim, tumour
+  core, vessel) is a smoothed indicator of the engine labels (σ 0.8 cell, which removes a 1 mm label
+  staircase), read 0.35 cell inside the wall and sharpened about its half level, so a boundary lies where
+  the label boundary lies and is about 0.4 mm wide (`CAVITY_TUMOUR_PROVENANCE`). The wall casts no shadow (a narrow pit
   self-shadowed into dark seams); its depth term shades it.
 - The dura is also withheld where the engine's *current* occupancy holds nothing
   (`VacancyClip`; brain surfaces keep only its under-pia rule, the cavity field
@@ -250,12 +253,112 @@ count and pick:
   so they never show through the pia as pale ovals. In the ordinary microscope
   the tumour's outer surface is drawn only beside removed tissue
   (`UNDER_PIA_GATE`); its cut faces are the cavity wall.
-- The cavity wall (`cavityWallFinish.ts`) darkens with depth below the cavity
-  mouth (the rim shadows the floor; 42 % of the rim brightness 7 mm down), has
-  a fine normal perturbation (wet, slightly irregular parenchyma, no flat
-  facets), and shows the engine's bed ooze: an active ooze cell is a small
-  glistening red spot feeding a thin streak down the wall along gravity (the
-  engine's shift direction from the patient position). Where active sites are
+- Under `removalFieldV1` (`view.cusaV4.removalFieldV1`) the cavity wall is the field's own surface
+  (`removalFieldWall.ts`), not the whole-cell field: the cavity indicator on the sub-sample lattice
+  (removed cells, each partly taken cell by its mask, drawn at its source cell like removed cells), its
+  exact signed distance (±½ sub-sample at the faces, as the engine's `wall_surface`), Gaussian σ 1.0
+  sub-sample (0.6 left the 0.25 mm terraces of the collision staircase lit as rows of facets), surface nets
+  at zero. Cells removed whole (the legacy law before the field was declared, other instruments) are
+  1 mm boxes in the engine; near them the field blends to the whole-cell display field (σ 0.7 cell,
+  `WHOLE_CELL_SIGMA`), so they keep today's look and its up-to-half-cell departure. The open space over
+  the cut is the sub-sample cross-section carried out along the exterior normal (`OPENING_REACH`), not
+  whole cells. The source surfaces are clipped by the same signed distance (`fieldClipVolume`, value
+  0.5 + φ/12). Inside the existing 2.5-cell pia probe band, the wall ends at the signed distance to the
+  nearest registered pial triangle, evaluated in voxel rest coordinates (`pialDepthIndex.ts`). The same source
+  triangles supply the pial surface. The wall worker reuses one triangle index. Open or ambiguous nearest
+  features keep the previous vertex probe, and distant cut caps keep their original support rule. The open
+  space over the cut reaches `OPENING_CELLS` (3)
+  over the removed cells through non-tissue cells, up to `OPENING_PIA_DEPTH` (2.5) cells under the pia: at
+  1.5 and 0.5 it stopped short of pia registered 1–3 mm above a sulcal gap over removed tumour, and those
+  pial patches were drawn as pale capsules at the mouth. Arachnoid islands under `ARACHNOID_ISLAND_MM2` left
+  by the clip are not drawn and its clip edge fades over three vertex rings (`openArachnoid`).
+  `desktop/scripts/operative-field-components.mjs` counts the drawn field surfaces' connected components near
+  the cavity on a running frozen studio and flags small unattached ones. Updates are LOCAL: 12-cell chunks are re-extracted only
+  when a cell within their halo changed, bit-identical at chunk seams (crack-free), and written into
+  their own slots of one geometry (`fieldWallGeometry.ts`, `addUpdateRange`; a full re-upload only when
+  the buffers grow). A legacy recording (no field) draws exactly as before. A hidden A/B switch,
+  `localStorage['rl.removalFieldWall'] = 'off'`, draws a field state with the legacy wall. Measured on
+  the 58-action stage-4 fork (`render-geometry/field-steps`): wall to collision surface p95 0.13 mm,
+  max 0.25 mm in field-carved parts, p95 0.35 / max 0.57 mm beside cells removed whole; a closed manifold
+  (no boundary or non-manifold edges); 78 000 triangles; GPU 8.0 / 10.2 ms median / p95 at 1440 × 900.
+  The update is a NARROW BAND: each live chunk keeps its smoothed signed distance before and after the
+  whole-cell blend on its surface-net region; a step recomputes the pre-blend field only on the box the
+  changed cells influence (7 lattice steps plus the opening reach), blends once over the whole-cell reach
+  (4 cells) and re-meshes only chunks whose field changed. Worker core per changed step on that fork: median
+  56 / p95 102 ms (whole-chunk 171 / 258), identical output at every step; clip blocks arrive as half floats.
+- Admission of an accepted state is incremental where its inputs allow: the bleeding films are keyed by
+  their inputs (sites, rates, gravity, pool levels), not the state id; the vacancy fields by the vacant runs
+  and removed cells; the scan carve by a checksum of the removed cells; a flap's removed cells by value.
+  With the bridge's field-level delta (`view.changedFields`, unchanged fields kept as the same objects;
+  `incrementalAdmission.ts`) the exposure bodies, flaps and vessel lumens are skipped when unchanged;
+  identity alone never skips. Live harness, held CUSA on the late real-head state: renderer admission
+  380 → 27 ms per accepted state.
+- Admission is TIERED (`VolumeRenderer.setSurgical`, `admitDeferred`). The immediate tier is applied with the
+  state, synchronously: tool poses and jaws, activation, HUD data, exposure bodies, films, the removal-field diff
+  sent to its worker, level-liquid uniforms. The deferred tier never blocks a frame: the removal-field wall's
+  chunk re-extraction (`removalFieldWall.worker.ts`) and the legacy liquid bodies (`liquidBody.worker.ts`,
+  `liquidBodyBackend`) are computed off the main thread for the newest state they were asked for (one request in
+  flight; a state admitted meanwhile replaces the queued one, never a backlog) and swapped in whole when they
+  arrive; until then the previous wall and pool stay drawn. When nothing is pending, the drawn picture is exactly a
+  synchronous build of the newest state (`liquidAdmission.test.mjs`; the wall's own incremental-equals-full test).
+  `dataset.deferredPending` is '1' while work is pending, `deferredSettled()` resolves when it drains, and each
+  drain dispatches `anatomy-deferred` with the pending window of every state it covers; the live harness and the
+  frozen studio wait for the drain before a still. The wet coat lines the floor only where no liquid body is
+  drawn, so it and the floor it reads (`fluidFloorLazy`, 100–200 ms on a large field wall) are built only then:
+  before, both were rebuilt on every held CUSA state and every field-wall result, and were never drawn.
+- Render loop (`VolumeRenderer.setLiveActivity`, `CONTINUOUS_IDLE_MS`). While a live manipulation is held
+  (`LiveManipulation` dispatches `operative-live-activity` on the operative pane when its loop starts and
+  ends) and for 750 ms after the last held input or accepted practice state, the viewer draws a frame every
+  display refresh: `requestAnimationFrame`, one frame in flight, the next frame submitted when the previous
+  frame's fence is polled. Otherwise frames stay on demand. The frame rate is then the renderer's, not
+  the rate at which states arrive. A frame adds no motion of its own. Between accepted poses the
+  instrument holds its last accepted pose. The requested pose is drawn only as the ghost.
+- Accepted pose first (`showAcceptedPoses`). When a new accepted state reaches `installSurgicalState`, its
+  instrument poses and activation are applied to the resident tool meshes at once, as transforms. This
+  happens before any modeled-surface or source-motion staging. The next frame shows the engine's instrument
+  while the tissue of the previous state stays drawn until its admission completes. A tool whose geometry
+  would change (exchange, jaw or setting change) waits for the full admission. A failed admission restores
+  the installed state's poses.
+- Interaction-only changes (`interactionOnlyChange`). When only the requested pose, path, mode or
+  parameters change, and the accepted view, preview, outcome, overlays and activation are the same
+  objects, `setSurgical` updates only the ghost, its handles and the path (`displayWork.ghostOnlyUpdates`).
+  During steering the ghost changes at 30 Hz and had re-run the whole immediate tier each time.
+- Per-frame engine record (`engineFrameTrace.ts`). Each `anatomy-frame` carries `engineFrame`. It lists
+  the kinds of engine-driven change since the previous frame (pose, geometry, tissue, liquid), the
+  state whose poses are drawn, the state whose geometry is installed, the settled state (null while
+  a deferred layer, model stage or source-motion preparation is pending), the drawn slots and the
+  removal. The live harness's visible-change and input-to-visible metrics read only this
+  record (`docs/rehearsal-performance.md`, "Live render metrics: definitions").
+- The cavity wall (`cavityWallFinish.ts`) is lit by the microscope lamp alone, in its white
+  (`CAVITY_LAMP_WHITE`): the scene's cyan hemisphere and key lights keep their luminance but not their
+  colour there (they had turned cream white matter olive in shadow). Per tissue (weights from
+  `cavityTissue.ts`) it has its own albedo (white matter ivory, cortical ribbon pinkish grey-tan and clearly
+  darker, tumour rim greyish pink, a labelled core paler yellowish grey, a cut
+  vessel dark red), broad-lobe roughness, wrapped diffuse falloff with the tint of light scattered through
+  that tissue, and a narrow wet lobe (water F0, bounded peak). Fine relief at 0.90 and 0.27 mm is sampled
+  in physical rest space and faded as the pixel footprint grows. Its surface gradient follows the displayed
+  wall and perturbs the wet reflection more than the diffuse lobe. The existing material weights control the
+  relief amplitude, neutral albedo variation and tissue sheen. A recorded blood film sharpens the wet lobe,
+  so a bleeding spot can glint more strongly than the adjoining moist tissue. These are illustrative optical
+  parameters. [Surface gradient bump mapping](https://jcgt.org/published/0009/03/04/).
+  Obscurance comes from the cavity field itself (`wallTissueAt`: the share of tissue in two shells
+  of samples on the cavity side), so creases, pits and the wall under the cortical overhang are darker.
+  Depth changes the lamp's light only by inverse square at the working distance (`LAMP_WORKING_DISTANCE_MM`
+  300, assumed; 15 % at 25 mm): a floor facing the scope stays bright, and N·L, the obscurance and a corridor
+  fill (`CORRIDOR_FILL`) shape the walls. The generated-tissue finish and most of the base material's broad
+  sheen are off on the wall (they greyed it); thin translucent blood films. The
+  engine's recorded injury (`surgicalInjuryV1`) is drawn on the wall: contused cells as dark red-purple
+  mottling, lacerated (torn-out) cells as a ragged dark-red margin. Shading only: the
+  drawn vertex positions are unchanged. It shows the engine's bed ooze: an active ooze cell is a small
+  spot of fresh blood (a thin whole-blood film over the tissue, bright red) feeding a rivulet down the wall
+  along gravity (the engine's shift direction from the patient position). Each site's strength is its rate:
+  the engine's per-area ooze law, so the recorded bed-ooze rate (`vesselBleedingV1.oozeRateMm3PerSecond`,
+  a view-only key) shared by the sites' open area (`OOZE_FULL_RATE_MM3_PER_S`). The field total
+  `rateMm3PerSecond` also holds vessel-wound flow and is never shared among ooze sites; wound flow
+  (`woundRateMm3PerSecond`) is not drawn on the wall. A frozen bundle written before that key existed draws
+  no film at active sites and sets `oozeRateNote` (`OOZE_RATE_MISSING_NOTE`); stopped marks are unaffected. A site above a drawn pool runs its rivulet to that pool's free surface and
+  ends there; a submerged site keeps only its spot (under the uniformly mixed pool it is hidden beyond about
+  2 mm of liquid). Where active sites are
   denser than `OOZE_SHEEN_DENSITY` (0.25 per mm², measured with σ 1.2 mm) the
   streaks give way to a diffuse wet red sheen following the local density.
   A stopped site's mark follows how the engine stopped it (`vesselBleedingV1`
@@ -263,19 +366,99 @@ count and pick:
   char flecks; tamponade (a pressed cottonoid) and a lining leave only a faint
   paleness, no char. The engine zeroes a stopped site's area, so stopped sites
   are kept by their stop code; a site that dried out on its own leaves nothing.
-- Each pool the engine records (`displayFieldPoolsV1`, 20 cells or more) is drawn as a
-  level free surface at its recorded height, normal to gravity, over the
-  pool's top layer of wet cells (footprint low-passed and cut along its smooth
-  contour), tinted by Beer-Lambert from the ledger's blood share and as opaque
-  as that share makes a few millimetres of fluid, at most 0.8, so the wall under it stays faintly visible
-  (`poolSurface`). Its colour is darkened as seen in a deep cavity, and a fine normal ripple breaks the
-  coaxial lamp's reflection into glints. In a lateral position the sheet faces the microscope along gravity.
-  As a smooth plane it reflected the lamp as one flat cream-white region around the cavity mouth (action
-  1243, found with the frozen-state studio). With source surfaces the scenario layer's ooze beads
-  are not drawn. The wet coat's opacity is averaged per vertex, deepens toward
-  the lowest point along gravity, and carries a fine normal ripple so the lamp
+- Liquid under the hydrostatic law (`fluidBodiesV2`, `liquidLevel.ts`) is drawn as each body's LEVEL SURFACE,
+  not a remesh: one quad per body on the plane {p : up . p = levelMm}; a body spilling over a saddle
+  (`subLevelMm`) has a second quad for its lower basin (the body's cells not face-connected to the lake above the
+  lower level; before November 30 the basin, most of the liquid at actions 1,680 and 1,991, was not drawn). Where
+  the liquid is: a per-body DOMAIN on a half-millimetre lattice (the recorded cells dilated by `LEVEL_DOMAIN_MM`
+  and box-filtered, so it has no cell face or corner), cut by the level, by the drawn cavity wall (the march ends
+  where the ray, having been in removed space, crosses the resident cavity field the wall is extracted from, at
+  sub-sample precision) and elsewhere by the drawn surfaces through the depth test. If brain shift has moved the
+  drawn wall, the clip and meniscus inverse-map each sampled point using the same displacement textures as the
+  wall. The liquid level and occupied-cell mask are already in the current grid. The inverse stops at a 0.025-cell
+  residual and treats a solution that does not converge in eight iterations as unknown. Where the domain ends in open
+  space the liquid thins out over about a millimetre (`LEVEL_EDGE_FADE`) instead of stopping on a line: the
+  engine's whole cells say nothing finer. At action 1,680, the dominant body held 1,296.63 mm³ across 1,339
+  current cells, all vacant in `sourceVacancyV1`. Of those cells, 590 overlap original tissue labels outside the
+  source removal set. At 64 quarter-cell samples per wet cell, weighted by the recorded cell fill, 698.25 mm³
+  intersected the rest-space cut and 1,152.45 mm³ intersected the displayed, displaced cut. The remaining 144.18
+  mm³ reflects disagreement between the whole-cell fluid inventory and the continuously drawn cut. An isolated
+  reconstruction measured 144.30 mm³ residual, with 141.74 mm³ at least 5 mm from the source pia. Inverse mapping
+  places 98.40 mm³ in cells removed before the sub-cell field and 45.90 mm³ in labelled, unremoved rest cells.
+  The old cuts provide cell boundaries and no finer geometry. The liquid level comes from the recorded state.
+  See the frozen receipts under `qc/engine-continuation-20261201/liquid/` and `junction/`
+  on the [optional drive](../../../docs/local-storage-ledger.md). Bodies of a few drops
+  (`LEVEL_FILM_MAX_MM3`) and unsettled half-empty wall deposits are not levels: their cells, and every recorded
+  inflow cell, go to the wall's liquid film (`SurgicalWetting`, below). A level change is a uniform; a new cell
+  set rebuilds that body's domain (about 20–70 ms for 1,300–9,500 cells). Below the surface the march applies
+  Beer-Lambert extinction of the body's own blood share down and back plus the red cells' backscatter, and ends
+  early once less than `LEVEL_MARCH_FLOOR` of the light comes back. The surface reflects the near-coaxial lamp
+  (`LEVEL_SLOPE_SPREAD_RAD`) and the corridor; within about a millimetre of the cavity wall it rises as a
+  meniscus (`LEVEL_MENISCUS_TILT_RAD`, `LEVEL_MENISCUS_RISE_MM`, display choices) so the lamp's image shows as a
+  thin crescent along the part of the contact line that faces it, and the sheen there mirrors the dark wall
+  (`LEVEL_WALL_MIRROR`). `localStorage['rl.levelLiquid'] = 'off'` draws a law-2 state with the legacy bodies
+  (hidden A/B). Legacy-law states keep the path below.
+- Wall films (`SurgicalWetting`): the baseline wet-cell texture carries, when the state has
+  them, fresh-blood inflow cells (G) and deposits drawn as films (B: law-2 film bodies, legacy bodies of at most
+  `FIELD_FILM_MAX_MM3` and, in the ordinary microscope, isolated free drops, which were 1 mm balls drawn as flat
+  saturated discs). A film is the tissue seen through `FIELD_FILM_DEPTH_MM` of the field's mixture; fresh blood
+  is a whole-blood film at the inflow cells running down the slope (read up-gravity over 2.5 mm). The wetting is
+  also installed on the cavity wall built after the first admission. Without inflow or film cells the texture is
+  single-channel and the shader's output is as before.
+- Wet contact is enabled for revision-3 fluid with accepted cut-boundary transport. The frozen comparison can use
+  `localStorage['rl.hydrostaticWetContact'] = 'on'` or `'off'` to select the contact shading or the baseline.
+  Each wet cell has a gravity-normal plane whose intersection
+  with the affine cell holds the recorded fill. The shader samples the posed cut wall against this support without
+  interpolating through dry cells. Darkening and gloss fall to zero across 0.125 mm, half the 0.25 mm removal
+  sub-cell spacing in the registered CTRL_1277 working grid. A deposit's optical attenuation uses its own body's
+  blood share and a maximum 0.3 mm shading depth. Shading waits for the accepted wall geometry and replaces the
+  separately drawn floor coat for these states. The plane reconstructs an assumed within-cell distribution from
+  current inventory. The resulting local contact shading adds no liquid volume. Dynamic wetting, capillary films
+  and the liquid solver's capacity in the deformed domain remain unresolved. [Plane and volume reconstruction](https://www.sciencedirect.com/science/article/abs/pii/S0021999104000920).
+- Retained dressings (`wallLining.ts`): a field object with a recorded footprint (`coveredCells`: a haemostatic
+  lining `hemostat`, a cottonoid `cottonoid`), placed or intended-retained, is drawn on the cavity wall over that
+  footprint (`cavityWallFinish`, lining uniforms): a thin off-white-to-tan knit (patty: white felt), soaked toward
+  dark red-brown under the wall's blood film, with a lighter rim and a contact shadow at its edge. The engine
+  records no shape, thickness or wetness, so nothing else is drawn; the fixture keeps only a patty's string. Before,
+  `hemostat-6` at action 1,991 (1,493 covered cells, 2,333 mm²) was a 1.25 mm flat peach ellipsoid.
+- Legacy-law liquid takes each body's own blood share (per vertex, from the
+  recorded body holding most of the drawn body's cells). The liquid is rebuilt only when the wet cells change,
+  a cell's liquid changes by more than `FLUID_REDRAW_CELL_MM3` or the total by more than
+  `FLUID_REDRAW_TOTAL_FRACTION`, and kept when only the wall's floor changed: held live steps change the
+  ledger by thousandths of a mm³ and the rebuild (about 300 ms with the coat) dominated admission (studio
+  probe 305–353 → 19–23 ms; live held suction ticks 421 → 111 ms input-to-visible).
+- Each pool the engine records (`displayFieldPoolsV1`, 2 cells or more) is drawn as a
+  level free surface at its recorded height, normal to gravity, over the top layer of the pool's own
+  cells (its face-connected component, found from its recorded top cell; this reproduces every recorded
+  pool size in the seven frozen states), footprint low-passed and cut along its smooth contour, with two
+  layers (`poolSurface`). A pool under 20 cells has its drawn thickness scaled so the sheet holds the
+  recorded volume of its cells; a larger pool keeps each column's recorded depth. The transmission layer multiplies what is drawn under the
+  sheet by the Beer-Lambert transmittance of the ledger's blood share (absorption plus the red cells'
+  reduced scattering, `WHOLE_BLOOD_SCATTERING_PER_MM`) over the local liquid thickness, down and back up.
+  The thickness under each point is the liquid volume the engine records in that column divided by its
+  area, and it falls to zero at the contact line: shallow margins show the wall through a pink film, a
+  deep part goes dark red. The surface layer is screen-blended (it never pushes the field past white) and
+  adds the turbid mixture's backscatter, the water surface's reflection of the microscope lamp and a faint
+  Fresnel reflection of the dim corridor (`POOL_SURROUND_RADIANCE`). The lamp is taken
+  `POOL_LAMP_OFF_AXIS_DEG` (4, an assumed illumination-to-observation angle of a stereo microscope) off the
+  viewing axis; the scene lamp itself is unchanged. Its image is a Gaussian spot in the half-vector angle,
+  its width the lamp's angular radius (1.5 mm lamp) and the liquid's slope spread (`POOL_ROUGHNESS` 0.05),
+  Fresnel-weighted and tone-mapped to a bounded peak (`POOL_HIGHLIGHT_PEAK`): the lamp's true radiance clips
+  any camera, so the spot's size and place are kept and its peak is not. A meniscus over the last cell before
+  the contact line catches small glints. Backscatter and reflection follow the wall's depth law below the
+  cavity mouth (the wall exposes `userData.cavityMouth`), so a deep pool is dark red, not a uniform lit red.
+  Before, the lamp's image was a blown-out disc about 5 mm across (13–17 % of pool pixels saturated at
+  actions 1,807 and 1,897); a GGX lobe with a highlight shoulder drew a pale veil over the pool instead.
+  An unknown share is drawn clear (no attenuation). The earlier single sheet with a normal ripple drew an
+  opaque red sheet with snowflake and worm-shaped glints. Cells under a drawn sheet are not drawn again as
+  free liquid; isolated free deposits are tinted by the same optics for one cell of liquid on cavity
+  tissue (`depositColor`), never the near-white of clear fluid. With source surfaces the scenario layer's
+  ooze beads are not drawn; when the source surfaces arrive after the state, the bead, pool and wet-coat
+  layers are rebuilt (`syncSourceDependentLayers`; before, the reply order decided the picture in 3 of 29
+  studio opens). The wet coat's opacity is averaged per vertex, deepens toward
+  the lowest point along gravity, and carries a gentle normal ripple (`WET_COAT_RIPPLE`) so the lamp
   gives glints, not a square highlight (roughness 0.3, no clearcoat: one soft
-  wet lobe over the wall, whose own roughness floor is 0.34 and whose specular
+  wet lobe over the wall, whose own roughness floor is 0.42 and whose specular
   falls to 15 % at 7 mm below the mouth). The ripple and the wall jitter are
   applied to the clearcoat normal too: three.js lights the clearcoat lobe with
   the unperturbed geometry normal, so a flat floor facet otherwise mirrors the
@@ -316,6 +499,274 @@ moved by the brain shift and opened by the vacancy and cavity clips. The engine
 has no arachnoid or pia opening state. `desktop/scripts/vessel-lumen-readback.mjs`
 reports, per vessel path, the engine continuity and whether every span has a
 drawn bore.
+
+### Transport at a locally deformed cut
+
+The opt-in V3 declaration `cutBoundaryRevision: 1` publishes
+`cutBoundaryTransportV1` for the admitted scene. It supplies the composed RAS-mm
+offsets of its Hex8 corners and the element selected by each retained source
+owner. Contact applies that map to the surviving sub-cubes. The finished wall
+binds its resting vertices to the nearest exposed retained face within 0.75 mm,
+in the same one-cell collar around the sub-cell edits. It interpolates the
+same mapped face triangles and carries the wall's existing smoothing offset.
+A coincident support must give the same displacement in each tied element.
+Unsupported vertices follow the ordinary scenario shift.
+
+Only the affected display offsets and normals are updated during traction.
+The removal bits, material sampling, wall indices and clip field stay in source
+coordinates. Picking reads the visibly posed triangles and resolves the source
+support on which the hit rests. Surface wetting uses the same posed floor. The
+smoothed finish and the retained collision support have a geometric residual.
+The pial surface keeps its own geometry declaration. Free-liquid levels and
+capacity still come from the recorded raster fluid law. The held pair was dry.
+
+At the registered Law 3 CUSA dry checkpoint (action 276), the wall lay behind
+the unclipped contact-bound pial stock by a median 1.07, 1.29 and 1.60 mm on
+front-facing wall-first rays at 0°, 16° and 32°. The nearest posed pial
+triangles show a seam discrepancy despite the wall passing its local rest-pia
+depth check. At 16°, 69 of 594 wall-first samples lie outside the posed pia by
+up to 0.393 mm. Two points on the bright foreground rim stand 0.070 and
+0.126 mm outside it and resolve to retained owner 1878513. Its mapped contact
+support at the same two queries stands 0.021 and 0.227 mm outside. The rim
+remains bright with diffuse light alone. A separate thin far rim shows
+stock-facing wall triangles at oblique angles. Both are visible on the dry wall.
+
+Clipping the wall against the signed nearest posed pia clears the exterior
+hits in the sampled views but would hide accepted retained-owner support. It
+also leaves 27 overhead and 20 oblique rays without a drawn surface within
+the 172 mm audit range. Near recent cuts, the contact model defers to retained
+sub-cells. A shared posed seam needs the pial aperture and cut wall to agree
+on this ownership handoff. The clipping candidate stays out of the renderer.
+The bound ray receipt and native face-orientation stills are in
+`qc/engine-continuation-20261203/fluid-local-transport-v3/` on the local data drive.
+
+A coupled feasibility test located those 196 exterior wall hits on 29 source
+pial triangles. The cut owner occurs among the corresponding triangle's
+registered owners on 191 rays. Four of the 33 source vertices lie inside a
+surviving, invertible carrier of a registered owner. No complete triangle does.
+Clipping each source triangle through the exact retained sub-cell tetrahedra
+gives shared transport for 0.443 of the 6.324 mm² sampled. Allowing any eligible
+containing owner yields 0.479 mm² and still leaves every source triangle
+incomplete. Under that alternative, 3.682 mm² falls outside the eligible pial
+labels and 2.162 mm² falls inside removed sub-cells. For the four valid vertex
+maps, switching from the existing pial pose at the same source IDs would move
+the vertices 0.269–0.453 mm, leaving continuity to adjacent stock unresolved.
+The candidate remains a feasibility result. Unwitnessed material and the
+transition between the contact carriers remain unknown. See
+`shared-wall-pia-material-map-summary.json` in the same archive.
+
+The compact hands-on CUSA trial measured the dry wall after withdrawal at
+action 277 with its recorded 32° camera. GPU surface IDs agreed with the
+first wall hit on 1,489 of 1,490 sampled wall rays. The front-facing wall lay
+a median 0.727 mm farther along the camera ray than the unclipped pia. At
+the near rim, 280 wall hits stood outside the oriented, deformed pia by up to
+0.355 mm. All 280 had retained tissue support. The physical support itself
+lay outside the pia for 229. Simply clipping the rim would remove those hits
+and leave 54 sampled rays without any surface in range. Only 0.443 of the
+5.139 mm² of implicated pial triangles shared a verified retained support,
+with no complete triangle covered. Suppressing specular light altered the
+pale foreground rim by a median 2.57 luma levels and the brightest tenth
+of floor glints by 23.59. The aligned microscope image, GPU controls,
+ray maps and physical witnesses are in
+`qc/engine-continuation-20261203/exact-visible-law3-dry-wall-277/`.
+
+A generated wet coupon quantified the separate liquid limitation. Its mapped
+septum overlaps 0.172 mm³ of the original fluid distribution. The connected
+sub-cell prototype conserves 1.375 mm³ across retained water and spill.
+
+The acquired CTRL_1277 cut under the opt-in declaration was also dry after
+its first CUSA action. A separate accepted irrigation pulse then retained
+6.667 mm³ in ten cells under the legacy free-fluid model. The mapped retained
+tissue intersects four of those fluid cells. Overlap is bounded by 0–0.07545 mm³
+across possible in-cell liquid placements. Filling from each cell bottom
+under the recorded gravity gives a conditional interval of 0.00738–0.07544 mm³.
+The fluid ledger remained 33.333 mm³ added, 26.667 removed and 6.667 retained.
+`qc/engine-continuation-20261201/physical-visual-coupling/transport-cusa-overlap.json`
+holds both checkpoints' read-only measurements on the
+[local data drive](../../../docs/local-storage-ledger.md).
+
+A detached placement trial on that same irrigated checkpoint found 25.363 mm³
+of connected clear capacity at 1/16-cell resolution within the 28-cell
+neighbourhood. It placed all 6.667 mm³ with zero mass residual. The trial
+reallocated 3.614 mm³ across raster cells under its settling order. The
+result establishes available local space at the measured pose and leaves
+the minimum displacement needed by a future fluid law as a separate question.
+`real-wet-placement-preview.json` records the trial in the same evidence directory.
+
+A separate branch from the dry cut cleared both instruments, declared
+`fluidLawRevision: 2` and used checked re-entry to repeat the same irrigation.
+The first 0.2 s pulse retained 6.667 mm³ of clear irrigant, classified as a film.
+A second pulse retained 13.333 mm³. Both pulses conserved liquid and blood
+quanta, with zero spill and no new recorded injury. The following 0.3 s inspect
+reduced the equilibration gap from 0.687 to 0.153 mm³. At each checkpoint the
+only wet cell near the tip held the same 0.687 mm³ after either pulse, then
+0.153 mm³ after inspect. The declared wet cells and locally mapped retained
+tetrahedra had zero candidate intersections at all three checkpoints.
+
+The renderer selected two equilibrium planes for the second pulse and inspect.
+The upper plane crossed no supported domain samples. All possible fragments
+of the lower basin lay outside the 12 mm CUSA view at both 1440 × 900 and
+1050 × 720. The full texture-support and camera test ran before tool and tissue
+occlusion. An exhaustive check of 3,593 admitted, posed cut-wall triangles
+found no intersection with the wet tip cell's closed box. The closest support
+was 0.772 mm away, outside the 0.25 mm contact collar used in the audit. This
+checkpoint therefore supplies no local cut-wall film support at any viewing
+angle. The detached packages, ledger and geometric results are in
+`detached-hydrostatic-guarded-reentry/` within the same evidence directory.
+
+The wet-contact comparison at the closest posed wall point gives zero coverage with reaches of 0, 0.0625,
+0.125 and 0.25 mm. The separate i1680 wet checkpoint supplies a positive optical control from its six archived
+unoccluded cut-wall hits. At those hits the modeled fill depth is 0.407–0.499 mm. The contact comparison reaches
+one hit at zero reach, five at 0.0625 mm and all six at 0.125 mm. These are readbacks of recorded wall and wet
+cell coordinates at the same cameras. The positive checkpoint predates cut-boundary transport.
+
+On the recorded wide CTRL_1277 Frazier pair, the held source's modeled centre
+moved 0.061 mm between load and release. Its 32 retained quarter-cell corners moved
+0.035–0.074 mm according to the saved V3 field. The old wall and the rounded
+collision support both stayed fixed throughout the audit. The old wall's depth
+differed from the raster by 0.215 mm median and 0.469 mm p95 over 68 matched rays
+near the grip. `qc/engine-continuation-20261201/physical-visual-coupling/`
+contains the runnable pair comparison and receipts on the
+[local data drive](../../../docs/local-storage-ledger.md).
+
+### Shared source pial contact
+
+`sourcePialBoundaryV1` is an opt-in model for a new host rehearsal. The build
+command takes the exact case and its registered source companion.
+
+```sh
+.venv/bin/python scripts/build_operative_source_surfaces.py CASE.ressectionlab \
+  --bind-pial-boundary operative-source-surfaces.npz --output NEW_DIRECTORY
+```
+
+Open `source-pial-boundary.ressectionlab` next to the newly bound companion.
+Its case and scene identities include the original source receipt, working-grid
+binding, geometry digests and immutable geometry bytes. The companion's pial
+positions, triangles and owners must match the case. The new case starts with
+intact anatomy and supports replay from its embedded geometry.
+
+The engine tests capsules against the source triangles in RAS millimetres.
+Retained parenchyma contacts can move to the actual cortical boundary on
+supported intact faces. Capsule contacts with other material, contacts inside
+the retained cortex, and explicit protection continue to use their source
+ownership and guards. Each raster occurrence must have a supported exterior
+witness before its contact can be dropped. The removal field applies that same
+intact-pia check to the swept CUSA eligibility, then uses its existing
+sub-sample ledger to carve admitted cells. Open or unsupported surface regions,
+declared overlapping tracts and the join near resection keep their ordinary
+occupancy and removal checks. The pia is a source estimate. Missing anatomy
+and incomplete functional coverage remain UNKNOWN.
+
+Removal field revision 2 (`view.cusaV4.removalFieldV1.declaration.revision`
+2) changes what the viewer must draw. With `cusaTipRevision` 2 the CUSA slot
+uses the appended `cusa_flat_tip` profile and carries `slots.<hand>.cusaTip`:
+a flat-faced tube of `outerRadiusMm` with an `innerRadiusMm` bore, face at the
+slot position, no ball and no cap. The `materialBoundaryV1` view carries retained sub-sample masks
+and quantised rest-pia distances. With `pia-clipped-v2` it also carries the
+signed distance to the carve front. The engine declares the units and source
+bindings in the [CUSA contact model](../../../docs/cusa-contact-model.md#flat-cusa-tip-and-pia-clipped-material-removal-field-revision-2).
+
+The worker extracts the cut wall on the engine's six-tetrahedron lattice,
+clips it at the pia, and joins it to a patch of the original pial triangles.
+The retained part of each source triangle keeps its face ID. Clicking the rim
+resolves the hit on that source face in its displayed pose, using the same
+owner and visibility checks as the surrounding cortex. Wall vertices follow
+the cut transport. The scalp, bone and dura retain their own display layers.
+`materialBoundarySurface.ts` defines the surface construction and
+`materialBoundaryDisplay.ts` poses it.
+
+The viewer admits fluid contact shading once the drawn wall matches the
+accepted state, material-band digest, transport and shift. A failed worker
+build retries in the renderer. If that build also fails, the viewer reports
+the error and draws the removal-field wall for that digest. A changed band
+can be built again. Set `localStorage['rl.materialBoundary'] = 'off'` to
+compare the removal-field wall on the same state.
+
+The registered pia's appearance is driven by its anatomy (`pialAppearance.ts`):
+a fold value per pial vertex (offset from the mesh Laplacian-smoothed at gyral
+scale, along the outward normal: positive on crowns, negative in sulci),
+averaged into a 1 mm byte texture computed once per asset in
+`pialFold.worker.ts` (about 1.3 s for 307 k vertices) and read at the rest
+point by the pial mesh and the band's pial part alike. Crowns are slightly
+paler, sulci darker and more violet-red; a wrapped, red-shifted scattering term
+stands in for light carried under the surface (lamp on the viewing axis); a
+faint cool grazing sheen over sulci stands in for the arachnoid bridging them
+and is absent over an opening. Illustrative, not measured optics; it moves no
+vertex and draws no vessel the case does not carry.
+`localStorage['rl.pialAppearance'] = 'off'` builds the scene without it.
+
+The same float32 voxel positions drive collision and the pial mesh. The engine
+maps its accepted continuous brain shift and local deformation through the
+surrounding source-cell weights, then supplies absolute vertex updates keyed
+to the source mesh. The renderer keeps separate rest coordinates for cavity
+clipping and applies that mesh motion once. The pia continues to carry source
+owners for picking, while the cavity wall follows the declared removal field.
+
+The desktop can request `pialPositionRanges` when it already holds a live
+view token. For a sparse change with identical mesh bindings and stream
+length, the sidecar sends only the changed spans of the encoded positions.
+The desktop reconstructs the complete position packet against that token
+before using it. A reconnect, a changed binding or a dense update supplies
+the full field. `RESECTIONLAB_REFERENCE_PATHS=view-pial-position-ranges`
+selects full-field delivery for comparisons.
+
+At the first changing shift in the registered CUSA trial (actions 274–275),
+229,225 position rows changed and the desktop received the full 4.89 MB
+field. Typed-array decoding and accumulation of face normals in the original
+triangle order reduced the median CPU time to decode, pose, relight and
+bound this mesh from 277 to 29 ms. Across the earlier traction and release
+views, the same work fell from 278–297 to 25 ms. The position bytes, normal
+bytes and bounds matched Three.js at all four states (307,210 vertices,
+612,742 triangles). Only 861 position rows differed between the loaded and
+released views, so that transition could use a 57,107-byte patch. These
+times measure the mesh update. The registered input hashes and comparisons
+are in `qc/engine-continuation-20261201/physical-visual-coupling/cusa-wall-cpu/`.
+
+On the CTRL_1277 rehearsal, capsule probes hit all 50 sampled pial triangle
+centroids near the dural window, at rest and after a 0.354 mm imposed local
+displacement. Probes 0.25 mm outward reported 18 contacts with the raster and
+one with the shared surface. All 9,515 displaced renderer vertices matched the
+engine's float32 voxel positions exactly. The bounded probe, its receipt and the
+independent package are in `qc/engine-speed-20261130/pial-boundary-20261201/` on
+the [local data drive](../../../docs/local-storage-ledger.md).
+
+The engine reuses the settled shift and projects only the vertices whose
+source-cell weights include a local deformation. Select the original full
+projection with `RESECTIONLAB_REFERENCE_PATHS=pial-motion`. A 16-tick V3
+comparison on the same full-head source moved 880 pial vertices at its
+endpoint. Projection time fell from 14.23 to 1.82 ms per tick, and median
+whole-tick wall time from 31.77 to 18.28 ms in four alternating runs per path.
+Accepted state IDs, vertex coordinates, the displacement bound and the render
+packet agreed bitwise. `pial-motion-canary.json` in the same directory holds
+the per-run timings and accepted state IDs.
+
+The opaque illustrative microscope uses registered rest RAS for the diffuse
+and relief detail of admitted pia. It fades the smallest bands as the pixel
+footprint grows. The surface uses a dielectric reflection with roughness
+0.55. The generic camera-facing gloss is disabled in this mode. Local liquid
+uses the accepted field's wetting pass. Source labels, inspection views and
+pia without a matching position packet use their existing material paths.
+The texture and roughness are illustrative. White-light operative footage
+shows diffuse tissue colour beneath localized reflections, and in vivo
+spectroscopy separates diffuse return from specular glare.
+[Hamer and Poonnoose, 3:40](https://stream.cadmore.media/r10.3171/2024.10.FOCVID24126) ·
+[Grande et al., figure 1A](https://doi.org/10.3390/brainsci16101039) ·
+[Pichette et al.](https://doi.org/10.1117/1.NPh.3.4.045003)
+
+The two-angle CTRL_1277 comparison at 1440 × 900 and 1050 × 720 used identical
+accepted pial and cavity geometry. The tested finish preserves the recorded
+6.67 mm³ irrigation-to-clear cue and the pial detail remains subtle. In the
+upper bank, the share of pixels in large same-code luminance regions was
+39% and 35%. The stock values were 28% at both sizes. Removing the relief
+entirely would increase those shares to 55% and 53%. Returning to the same
+lens gave identical pixels. Across the four dry pairs, GPU median differences
+ranged from −3.9 to +1.0 ms. The native 8-bit crops and measurements are in
+`qc/engine-continuation-20261203/cortical-optics-material-study/relief-trial/`.
+The production shader check in `production/` records the linked rest-coordinate
+attribute and the material and liquid uniforms through preview and back into
+the accepted view. The accepted image matched the tested finish pixel for pixel
+at each size.
+[Local data drive](../../../docs/local-storage-ledger.md)
 
 The assumed dura is one continuous sheet (the near inner table within 12 mm
 of the bone and dural flap footprints, interior holes closed, outer face
@@ -366,8 +817,25 @@ transparent. Parked tissue and brain shift follow their accepted location.
 In the opaque microscope, an intact path with partial wall coverage keeps its
 continuous registered source exterior and the supported analytic lining. The
 source exterior follows the current fitted path, and unresolved faces retain
-their source-estimate status for picking. Inspection and accepted openings
-use the analytic wall geometry.
+their source-estimate status for picking. The opaque microscope omits a
+detached component only when every vertex is in unresolved coverage, the
+original indexed asset and its coincident seams give no attachment, and the
+source tags have no vessel owner. At least one tag must belong to an occupied
+source host. Each occupied host must be explicitly removed or moved in the
+accepted ledger, and the same-state, same-scene vacancy packet must mark
+every tag vacant. The source surface itself remains available in inspection
+with its estimate provenance, alongside the supported analytic wall.
+
+At CTRL_1277 action 276, a detached estimate on path 494 has seven distinct
+source-coordinate tags. Four belong to the recorded dural flap and all four
+moved with it. The other three were unlabeled at rest, and all seven are
+vacant in the accepted state. The larger connected wall remains in the
+ordinary view, including the nearby pick at retained vessel cell 2231385.
+The scene receipt reports any omission as `vacatedSourceEstimateComponents`.
+The matched 1440 × 900 and 1050 × 720 microscope images and the retained-wall
+negative control are in `qc/engine-continuation-20261203/vessel-vacated-host-estimate/`.
+[Evidence archive](../../../docs/local-storage-ledger.md)
+
 The cap uses the preoperative scan only for brightness. Click a solid part
 of the cap to select its layer. The adjacent longitudinal image is a separate
 preoperative source section. The material cap reports when an accepted state
@@ -409,6 +877,118 @@ audit** in the ordinary workspace enables the full simulator accounting and
 diagnostic overlays. In the microscope, **Layers** and **Source extent** fold the
 layer keys and the source locator into two chips; a picked layer's inspection
 stays outside the fold.
+
+### Material band under pia-clipped-v3, the lamp shadow and wall normals (December 11)
+
+Under `pia-clipped-v3` the engine collides with exactly the drawn set `{phi_uncut > 0} ∩ {phi_pia > 0}`, linear
+on the six-tetrahedron split (`surgical_material_boundary._cell_values`). The band lattice now takes those values
+instead of its display rules (`cellRule` in `materialBoundarySurface.ts`):
+
+- An unlabelled cell (label 0, source vacancy) carries `-clamp` for both fields. Before, its pia came from the
+  source pial depth, which is positive inside a vacancy, and its uncut term was `+clamp`. The band therefore drew
+  plates of material beside the vacancy that the engine neither held nor collided with.
+- A labelled row carries its own pia row (`+clamp` where none is stored) and its uncut row (`+clamp` where none),
+  with no clip above the pia and no opening extension.
+- A row counts as removed whole (`-clamp`) only when it retains nothing, has no uncut row and has a sub-sample
+  inside the pia. The engine's mask is clipped by the pia, so an exterior row also retains nothing; it is present.
+- The wall keeps the engine's strict clip `phi_pia > 0`. Like `march_tetrahedra`, it skips cubes with no corner
+  inside the pia. Faces on `{phi_uncut = phi_pia = 0}`, where material meets an unlabelled cell, belong to neither
+  of the engine's surfaces, and the band does not draw them.
+- The pial patch shows where the cut opened the pia. For that clip only, unlabelled cells read as uncut, so the
+  registered pia stays drawn across source vacancy, as under v1 and v2. Otherwise it is hidden and capped flat at
+  cell faces (2,225 hidden pial triangles and 54 flat caps on the site-B band, against 137 and 2 with the clip).
+- v1 and v2 keep their bytes. `unlabelledClamp` in the band input applies the engine's unlabelled values
+  (`phi_pia = -clamp`, `phi_uncut = +clamp`) under v1 too. It is off by default and is the owner's decision.
+
+Checks:
+
+- `materialBoundarySurface.test.mjs` has a generated vacancy column beside a carve, with exterior rows. It checks
+  the lattice against the engine rule sample by sample. It checks the drawn wall against a port of
+  `march_tetrahedra`, surface to surface both ways, within 0.05 mm. It checks that no wall triangle lies on
+  `phi_pia = 0`. The incremental builder is checked byte-for-byte against the reference under v1, v2 and v3, with
+  the vacancy.
+- A local fixture check reproduces lattice values exported from the engine (a vacancy coupon and real-head site B) exactly. The wall
+  surfaces agree within 7e-6 mm.
+- The harness option `--site-b-cut` makes a fixed number of 0.25 mm applies at site B and captures close-ups at
+  fixed world targets on the tool line: the rim, an oblique wall view and two views down the cut. Every instrument
+  mesh is hidden from layer 0, including the unnamed handpiece parts. Those otherwise cast the operative light's
+  shadow: a 1024² PCF map over at least 24 mm, which gives a stepped edge at close range.
+
+**What the shelf and the block are.** A read-only headless probe replays the hidden run's IPC steps and reads the engine's own fields (`lattice_fields`, `march_tetrahedra`, `polytopes`) at the two drawn pieces.
+
+- The block (31 cells: 19 cortex, 8 "Dura (assumed)", 4 unlabelled) is there before any cut. The engine holds uncut material there (phi_uncut +0.5 mm, phi_pia up to +0.5 mm), connected through retained material to the main body. 29% of it lies outside the drawn registered pial mesh, by up to 1.6 voxels. The engine's own wall passes there and its polytopes would stop a tool. The renderer draws it correctly; the fault is upstream (labels or phi_pia outside the drawn pia).
+- The shelf appears only after the cut (absent in the zero-apply stills at the same poses). It is the engine's carve wall where the cortex borders source vacancies: 15 of its 33 cells are unlabelled inside the drawn pia. Under v3 an unlabelled cell carries phi_pia = -clamp, so the wall ends halfway to the vacancy, not at the pia. It therefore has no weld to the pial patch and reads as floating over the hole in the patch. The engine holds contactable material there, connected to the main body and wholly inside the drawn pia. The drawn wall equals the engine's wall to 7e-6 mm.
+
+**Lamp shadow fitted to the field.** The operative lamp's orthographic shadow box now follows the view each frame (`viewer/operativeShadow.ts`). It covers the visible receivers at the depth of the drawn cavity box, bounded by the craniotomy window, which comes from the bone flap's cells, plus margins for the lamp tilt and the filter. Lighting is unchanged: the same lamp position, direction, map size (1024²) and hardware-comparison PCF with five taps, now at a radius of 2 texels. On the anatomy the texel shrinks from 33 µm (box half-width 16.8 mm) to 4.5–9.6 µm. At 1440 × 900 that is from about 7–14 px to about 2 px. GPU frame time shows no measurable change (mean of four stills: v3 5.72 → 5.55 ms, v1 4.91 → 5.07 ms at 1440 × 900).
+
+**Wall normals.** These are per vertex, not per face: the gradient of the band lattice at the vertex's nodes, interpolated with the vertex's own weights. Under v1 the field is blurred. Under v2 and v3 the field is the engine's phi_uncut itself, and 98% of v3 wall vertices read a clamped node (no row, removed whole, unlabelled). That makes the field a step, whose central difference is locked to a lattice axis. The node gradient is now the central difference averaged over 3×3×3 neighbours (Sobel weights). The spread of vertex normals within a triangle drops from p90 37° / p99 71° to p90 23° / p99 39°. No vertex moves, and the wall still equals the engine's to 7e-6 mm. The pocket in rim-close is not the band: it is unchanged with the band wall or the pial patch hidden, and is there before any cut. It is the registered source cortical surface (0.71 mm edges, dihedral angles up to 47°, smooth vertex normals).
+
+### Response gate: the band build kept local (December 11)
+
+The incremental band builder (`MaterialBandBuilder`) kept the lattice local but ran phases (a), (b), (c), the
+compaction and the core's tissue attributes over the whole band on every build. Each is now kept between builds:
+
+- **Pial clip (a).** A source face is clipped as a pure function of the face and the lattice nodes in its box grown by
+  one node (`PialFaceEntry`). Sub-vertices have integer keys (a source vertex; a point on a source edge at weight
+  i/2^levels; a point inside the face), and positions by a canonical formula. The bisection keeps the string-order
+  direction of the former clip. Faces are joined in ascending order. A sub-vertex is owned by the lowest near face
+  that holds it: the face itself, an edge's two faces or a vertex's ring (`pialRing`, CSR once per mesh). A crossing
+  is owned by the first face that emits it. Entries whose box the edit's lattice region does not meet are reused.
+- **Wall (b).** Each crossing cube keeps the lattice edges it refers to, in call order, and its oriented triangles over
+  them. Each lattice edge (lower node × 8 + one of the seven Kuhn directions, in a typed table) keeps its vertex
+  record. Stamps per node (`cubeAt`, `edgeAt`) mark the edit's region, and for edges also the region of the shading
+  field rewritten, grown by the two-node Sobel stencil. Vertex ids are still given in cube order, so the build is
+  the reference build. Under v3 the crossing list leaves out cubes with no node inside the pia, as phase (b) already
+  did (165 k listed cubes went down to 10 k).
+- **Weld (c).** Wall loops count only edges with both ends on the restriction. The weld's half-voxel buckets use
+  integer keys.
+- **Tissue attributes.** A vertex whose position and normal bits are unchanged reuses its tint and tissue weights.
+
+Proof. `band_bench.mjs` rebuilds every recorded request with the reference build (`buildMaterialBand`) and compares
+every drawn array byte for byte with the incremental build (positions, normals, owners, node tables, pial face and
+barycentrics, wall index, patch, hidden faces, carved field, tint, tissue). On six recorded sessions under v1 and v3 (99 requests) the incremental build is byte-identical. The reference build itself
+changed only in the pial clip's barycentric arithmetic (compared with the committed clip). The
+triangles index the same vertices in the same order, and each vertex is on the same face. 60 of 3,950 (v1) and 21
+of 1,388 (v3) patch vertices differ by one float32 ulp of a barycentric (at most 2.4e-6 voxel). The former value
+carried projection noise that depended on which face had reached the point first. That noise cannot be kept by a
+build whose faces are independent.
+
+Item (d). When only the transport, the scenario shift or the pia changes and the band does not,
+`poseMaterialWallInPlace` rewrites the wall's motion and posed-normal attributes where they changed and uploads
+them by sub-range. The geometry, the piece and every other attribute stay resident. The values are those of
+`materialWallGeometry` (`materialBoundaryDisplay.test.mjs`).
+
+Renderer follow-up. After a band is applied, the renderer rebuilds the fluid floor from the new wall
+(`fluidFloorGeometry`, the wet coat's source). A direct read of the wall's plain float arrays now replaces the
+per-vertex `Vector3`/`toArray` path, with the same values: the second test of `materialBoundaryDisplay.test.mjs`
+compares it with the accessor path on an interleaved copy. The follow-up fell from 37-40 ms to 11-13 ms (median).
+
+Measurements are in the [performance record](../../../docs/rehearsal-performance.md#response-gate-the-cavity-band-kept-local-in-the-renderer-december-11).
+
+### One outstanding build under continuous cuts (December 11)
+
+- **Edits go out as they come.** The scene sends each band state's row edits at once, also while a build is in
+  flight (a whole request, and the reference protocol, still wait). The worker's loop (`materialBandScheduler.ts`)
+  keeps one build outstanding: edits that arrive during a build are staged together when it is posted and the next
+  surface is built of their union; the posted result carries the newest edit's sequence number and digest, and the
+  scene accepts any result newer than the one drawn. No result is discarded. The surface runs by phases with a task
+  boundary between them, so arrivals are received and timed while it runs. Stopping a surface at a phase boundary
+  to merge newer edits was tried and measured: on the recorded cuts replayed at 25-50 ms it halved the results drawn
+  and raised the p95 wait, so it is not done.
+- **Sent on receipt.** A live state's band is sent when the state is received (`surgical-accepted-field`), before the
+  view merge, the React transition and the frame that installs it (50-440 ms on scenario-11). A result whose state
+  is not installed yet is held and drawn with it; no frame shows a band ahead of the state's other fields.
+- **Cavity texture by region.** The incremental build reports the lattice box outside which the carved samples equal
+  those of the previous surface (`carvedRegion`). The scene compares only that box and uploads only the box of the
+  texels that changed (`copyTextureToTexture` from the held data): median 3.5-5.8 k of 3.94 M samples compared and
+  20-200 texels uploaded, instead of a 3.94 M compare and an 8 MB upload. Main apply fell from 14-19 to 7-15 ms.
+
+Proof: the incremental build stays byte-identical to the reference on every record (scenario-9 14, site-b 13, gate6
+23 and 26 requests, 0 mismatches). Tests: staged edits and stopped surfaces equal the reference; the scheduler posts
+each edit exactly once with the reference band of its rows; carved samples outside the region are unchanged; the
+cavity region upload equals a fresh texture; a band sent ahead is held until its state is installed.
+
+The stress record and the budget are in the [performance record](../../../docs/rehearsal-performance.md#continuous-cuts-one-outstanding-build).
 
 ### Opt-in operative scenarios
 

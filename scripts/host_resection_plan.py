@@ -230,19 +230,24 @@ class PreoperativeAnatomy:
         footprint = np.maximum.accumulate(self.target, axis=2)
         return ndimage.distance_transform_edt(footprint, sampling=self.scene.spacing)
 
-    def working_line(self, surface, axis, allowance, *, core_depth, superficial=False):
+    def working_line(self, surface, axis, allowance, *, core_depth, superficial=False, refusals=None):
         """Contiguous route from first contact to the first uncertain margin or structure.
 
         A central approach may traverse the overlying cortex and white matter. After
         entering the contoured lesion the line never bridges a gap in the estimate.
+        When supplied, ``refusals`` counts the first failed opening check.
         """
+        def refuse(reason):
+            if refusals is not None:
+                refusals[reason] = refusals.get(reason, 0) + 1
+
         scene = self.scene
         distances = np.arange(-(TIP_MM + 2.), core_depth + 1e-9, DEPTH_STEP_MM)
         points = surface + distances[:, None] * axis
         index = np.rint(points @ scene.inverse[:3, :3].T + scene.inverse[:3, 3]).astype(int)
         inside = np.all((index >= 0) & (index < scene.shape), axis=1)
         if not inside.all():
-            return None
+            return refuse('workingGridBoundary')
         indices = tuple(index.T)
         centres = index @ scene.affine[:3, :3].T + scene.affine[:3, 3]
         envelope = np.linalg.norm(points - centres, axis=1) + self.cell_slack + TIP_MM + SWEEP_MARGIN_MM
@@ -252,11 +257,14 @@ class PreoperativeAnatomy:
         lesion = self.target[indices]
         entered = np.flatnonzero(lesion[:stop] & (distances[:stop] >= 0.))
         if not len(entered):
-            return None
+            if np.any(lesion[stop:] & (distances[stop:] >= 0.)):
+                structure = self.names[self.nearest_risk[tuple(index[stop])]]
+                return refuse(f'structureBeforeLesion: {structure}')
+            return refuse('noSourceLesionBeforeDepthCeiling')
         first = int(entered[0])
         sleeve = (distances >= scene.spacing[2] / 2.) & (distances <= distances[first])
         if np.any(sleeve & (scene.labels[indices] != 0) & ~self.cerebral[indices]):
-            return None
+            return refuse('nonCerebralOverburden')
         left = np.flatnonzero(~lesion[first:stop])
         if len(left):
             stop = first + int(left[0])
@@ -270,14 +278,20 @@ class PreoperativeAnatomy:
             interior = nominal_fit & (self.deep_footprint_distance[indices] >= envelope + allowance)
         core = np.flatnonzero(interior[first:stop])
         if not len(core):
-            return None
+            if refusals is not None and len(critical) and stop == critical[0]:
+                far_wall = np.flatnonzero(~lesion[stop:])
+                limit = stop + int(far_wall[0]) if len(far_wall) else len(distances)
+                if np.any(interior[stop:limit]):
+                    structure = self.names[self.nearest_risk[tuple(index[stop])]]
+                    return refuse(f'structureBeforeBufferedInterior: {structure}')
+            return refuse('noBufferedTipFitInContiguousLesion')
         # End the lane on the estimated inner wall before the first loss of the
         # envelope. Re-entry into a deeper island would cross an uncertain boundary.
         begin = first + int(core[0])
         lost = np.flatnonzero(~interior[begin:stop])
         end = begin + int(lost[0]) - 1 if len(lost) else stop - 1
         if distances[end] - distances[first] < MIN_CORE_TRAVEL_MM:
-            return None
+            return refuse('insufficientBufferedCoreTravel')
         nearest = int(np.argmin(clearances[:end + 1]))
         name = self.names[self.nearest_risk[tuple(index[nearest])]] or None
         distance = clearances[nearest]

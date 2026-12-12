@@ -661,6 +661,150 @@ def band_volumes(engine):
     return result
 
 
+MEMBERSHIP_SCHEMA = SCHEMA + '/structure-harm.v2'
+MEMBERSHIP_REFUSAL = 'MEMBERSHIP_ACCOUNTING_REQUIRES_OVERLAP_MASK'
+TARGET_DEFINITION = ('Cells whose categorical owner region is designated target: the cells that earn '
+                     'treatment credit in the engine and reward ledgers.')
+_COVERAGE = {'hostTractMembershipV1': 'declared source working-grid membership including overlaps',
+             'surgicalProcedurePolicyV1': 'declared procedure source membership including overlaps',
+             'categorical': 'categorical material owners only; overlaps with the target or other structures unknown'}
+
+
+def _unknown(reason):
+    return {'status': 'unknown', 'reason': reason}
+
+
+def _membership(scene):
+    """Per declared tract: its cells and where they come from, plus the target-credit mask (cached per scene).
+
+    Sources in order: the host preoperative tract membership (``hostTractMembershipV1``),
+    a procedure structure membership named by the tract id or region name, then the
+    categorical owner cells, whose overlaps stay unknown.
+    """
+    model = _model(scene)
+    cached = model.__dict__.get('_membership')
+    if cached is not None:
+        return cached
+    from .surgical_vessel_bleeding import cells_from_runs
+    host = _preoperative_tract_regions(scene)
+    procedure = {}
+    from .surgical_procedure_policy import PROPERTY as PROCEDURE_PROPERTY, _validated
+    if PROCEDURE_PROPERTY in scene.properties:
+        procedure = _validated(scene)['structureCells']
+    rows = []
+    for row in model.tracts:
+        key = next((k for k in (row['id'], row['regionName']) if k in procedure), None)
+        if host is not None and row['regionName'] in host:
+            cells, source = cells_from_runs(host[row['regionName']]), 'hostTractMembershipV1'
+        elif key is not None:
+            cells, source = np.asarray(sorted(map(int, procedure[key])), np.int64), 'surgicalProcedurePolicyV1'
+        else:
+            cells, source = row['_cells'], 'categorical'
+        rows.append({'id': row['id'], 'regionName': row['regionName'], 'family': row['family'],
+                     'membershipSource': source, 'overlapsKnown': source != 'categorical',
+                     'cells': np.asarray(cells, np.int64)})
+    target = np.zeros(scene.labels.size, bool)
+    target[np.isin(scene.labels.ravel(), [r['id'] for r in scene.regions if r.get('target')])] = True
+    families = {}
+    for family in FAMILIES + ('unclassified',):
+        members = [r for r in rows if r['family'] == family]
+        if members:
+            families[family] = {'tracts': [r['id'] for r in members],
+                                'cells': np.unique(np.concatenate([r['cells'] for r in members])),
+                                'overlapsKnown': all(r['overlapsKnown'] for r in members)}
+    cached = model._membership = (rows, families, target)
+    return cached
+
+
+def _membership_stats(cells, removed, target, lacerated, voxel, overlaps_known, reason):
+    gone = removed[cells]
+    stats = {'cellCount': int(len(cells)), 'removedMm3': float(np.count_nonzero(gone)) * voxel,
+             'outsideTargetMm3': float(np.count_nonzero(gone & ~target[cells])) * voxel}
+    stats['insideTargetMm3'] = (float(np.count_nonzero(gone & target[cells])) * voxel if overlaps_known
+                                else _unknown(reason))
+    stats['injuryLaceratedMm3'] = (_unknown('Injury mode (injuryV1) is not declared; laceration is not modelled.')
+                                   if lacerated is None else float(np.count_nonzero(lacerated[cells])) * voxel)
+    return stats
+
+
+def membership_harm(engine):
+    """Structure-harm v2: every membership of a removed cell, overlaps included (opt-in, read only).
+
+    A removed cell that is both target and tract keeps its target credit in the
+    existing ledgers and is ALSO reported here as removal of the tract estimate
+    (``insideTargetMm3``). ``removedMm3 = insideTargetMm3 + outsideTargetMm3``;
+    ``injuryLaceratedMm3`` is the part of the removal torn by injury. Without an
+    overlap mask the categorical owner cells are counted and the intratarget part
+    is unknown, never zero. ``structure_harm`` (v1) is unchanged.
+    """
+    scene = engine.scene
+    rows, families, target = _membership(scene)
+    voxel = float(scene.voxel_mm3)
+    removed = np.zeros(scene.labels.size, bool)
+    removed[np.asarray(engine.state['removed'], dtype=np.int64)] = True
+    injury = engine.state.get('injuryV1')
+    lacerated = None
+    if injury is not None:
+        lacerated = np.zeros(scene.labels.size, bool)
+        lacerated[np.asarray(injury['lacerated'], dtype=np.int64)] = True
+        lacerated &= removed
+    tracts = {}
+    for row in rows:
+        reason = ('No overlap mask is declared for this tract; only categorical owner cells are counted, '
+                  'so removal of tract estimate inside the target is unknown.')
+        tracts[row['id']] = {'family': row['family'], 'regionName': row['regionName'], 'provenance': 'estimated',
+                             'membershipSource': row['membershipSource'],
+                             'coverage': _COVERAGE[row['membershipSource']],
+                             **_membership_stats(row['cells'], removed, target, lacerated, voxel,
+                                                 row['overlapsKnown'], reason)}
+    summary = {}
+    for family in FAMILIES + ('unclassified',):
+        row = families.get(family)
+        if row is None:
+            if family != 'unclassified':
+                summary[family] = {'status': 'unknown', 'reason': 'No declared tract evidence for this family.'}
+            continue
+        missing = [t for t in row['tracts'] if tracts[t]['membershipSource'] == 'categorical']
+        reason = 'Tracts without an overlap mask: ' + ', '.join(missing) + '.'
+        summary[family] = {'status': 'model_estimate', 'tracts': list(row['tracts']), 'provenance': 'estimated',
+                           **_membership_stats(row['cells'], removed, target, lacerated, voxel,
+                                               row['overlapsKnown'], reason)}
+    return {'schema': MEMBERSHIP_SCHEMA, 'sceneId': scene.identity, 'evidenceClass': 'model-estimate',
+            'targetDefinition': TARGET_DEFINITION,
+            'meaning': 'Removal of declared tract estimates by membership, including cells that are also target. '
+                       'A family counts each cell once across its tracts. Tract estimates are not patient function.',
+            'tracts': tracts, 'families': summary,
+            'ischaemicTerritory': dict(ISCHAEMIC_TERRITORY), 'patientOutcome': dict(PATIENT_OUTCOME)}
+
+
+def membership_family_masks(scene):
+    """Boolean tract-membership masks by family for revision-2 reward accounting.
+
+    Refuses with ``MEMBERSHIP_ACCOUNTING_REQUIRES_OVERLAP_MASK`` when the scene
+    declares no tract or any declared tract has only categorical owner cells.
+    """
+    if PROPERTY not in scene.properties:
+        raise ValueError(MEMBERSHIP_REFUSAL + ': declare functionalMappingV1 with tract overlap masks')
+    rows, families, _ = _membership(scene)
+    if not rows:
+        raise ValueError(MEMBERSHIP_REFUSAL + ': the scene declares no tract estimate')
+    missing = [r['id'] for r in rows if not r['overlapsKnown']]
+    if missing:
+        raise ValueError(MEMBERSHIP_REFUSAL + ': no overlap mask for ' + ', '.join(missing))
+    model = _model(scene)
+    masks = model.__dict__.get('_membership_masks')
+    if masks is None:
+        masks = {}
+        for family in FAMILIES + ('unclassified',):
+            mask = np.zeros(scene.labels.size, bool)
+            if family in families:
+                mask[families[family]['cells']] = True
+            mask.flags.writeable = False
+            masks[family] = mask
+        model._membership_masks = masks
+    return masks
+
+
 def missing_declaration_warning(scene):
     """Reported when a procedure-scale scene carries tract layers but no mapping declaration."""
     if PROPERTY in scene.properties:

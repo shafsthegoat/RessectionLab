@@ -48,7 +48,8 @@ def _mapping(row):
 
 
 def _pools(rows):
-    return [_fields(row, ('ij', 'topRasMm', 'mixedFluidMm3')) for row in rows]
+    # ``bloodShare`` exists only in readings taken under fluid law revision 2 (the pool's tint).
+    return [_fields(row, ('ij', 'topRasMm', 'mixedFluidMm3', 'bloodShare')) for row in rows]
 
 
 def _field(row):
@@ -108,7 +109,7 @@ def _suction_grips(engine, identity):
     for hand, slot in engine.state['slots'].items():
         if slot['instrument'] != traction.INSTRUMENT or not slot['inserted']:
             continue
-        revised = traction.acquisition_enabled(engine, slot)
+        revised = 'tissueMechanicsV3' in engine.state or traction.acquisition_enabled(engine, slot)
         if (not revised
                 and revision != traction.HOLD_FRAME_REVISION
                 and slot['parameters'].get(traction.SHIFT_REVISION_PARAMETER) != traction.HOLD_FRAME_REVISION):

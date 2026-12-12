@@ -21,8 +21,9 @@ whether it is acquired, estimated, assumed or generated, and its measured
 distance from the source label boundary.
 
 The asset is one ``.npz`` holding a JSON header and the arrays, keyed by the
-operative case hash and the host case hash. It is a display companion of the
-engine, never an input to it: removal, contact and replay stay with the engine.
+operative case hash and the host case hash. An opt-in case may embed this
+asset's pial geometry as its retained-tissue boundary. The runtime renderer
+accepts that companion only when the pial contact and display bytes match.
 """
 from __future__ import annotations
 
@@ -1633,6 +1634,17 @@ def bridge_result(case, *, encode, case_path=None, asset_path=None, check=lambda
     if (list(grid.get('shape') or []) != list(case.mri.shape)
             or not np.allclose(np.asarray(grid.get('affine'), float), _case_affine(case), atol=1e-6)):
         return unavailable('SOURCE_SURFACES_GRID_MISMATCH', 'The asset was built on another working grid')
+    pial = (thaw_json(case.metadata).get('surgical_properties') or {}).get('sourcePialBoundaryV1')
+    if pial is not None:
+        rows = {row['name']: row for row in asset['header']['surfaces']}
+        keys = rows.get('pial', {}).get('arrays', {})
+        indexed = asset['header']['arrays']
+        digests = pial.get('digests', {}) if isinstance(pial, dict) else {}
+        if not isinstance(digests, dict) or not all(digests.get(name) and
+                indexed.get(keys.get(name), {}).get('sha256') == digests[name]
+                for name in ('positions', 'triangles', 'ownerCells')):
+            return unavailable('SOURCE_PIAL_BOUNDARY_UNKNOWN', 'Source pia differs from the rehearsal contact surface')
+        asset['header']['pialContactBound'] = True
     check()
     arrays = {}
     for key, value in sorted(asset['arrays'].items()):

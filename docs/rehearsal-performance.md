@@ -33,8 +33,20 @@ an oversized state, or a code change during the run.
 `rehearse_host_glioma.py run --allow-cold-replay` is the explicit opt-in. A
 resumed `rehearse_host_glioma.py run --resume --cache DIR` fails fast by default.
 
+**Segmented verification.** `scripts/segmented_verify.py PACKAGE --cache ROOT
+--workers N` verifies a recording in up to five parallel segments, seals
+partial heads as it goes, resumes from the longest, stops at the first action
+after a source edit that changes the fingerprint, and seals the whole record
+with a proof receipt. A followed live engine writes a compact snapshot every 50
+actions to `ROOT/snapshots` so later verifications can be cut evenly. On the
+459-action operation: 768 s sequential, 157–205 s with five workers (2.6–2.7 GB
+in total), warm bridge open 4.98 s median (`scripts/bridge_warm_open.py`). The
+proof, the state outside the id and the 1,897-action plan are in
+[the resume guide](operative-rehearsal-resume.md#verifying-and-reopening-the-recording).
+
 **Checkpoints are warm.** A signed open keeps capturing each later canonical
-step of that history. Every `saveCase`, including the driver's named
+step of that history (the entry it opened from is linked into the live writer
+at the first save, not at the open). Every `saveCase`, including the driver's named
 checkpoints and its `last-accepted` after a crash, then seals the saved record
 (reply field `verifiedCachePublication`). Such an entry records
 `replayVerifiedThrough`: the states after it are this process's canonical
@@ -56,9 +68,67 @@ scope exists today.
 **One expensive job at a time.** Launch replays and captures through
 `scripts/dev_job.py run --name NAME --kind replay|capture|test -- CMD ...`. A
 second expensive job refuses and names the holder; `--wait` queues it instead.
+Waiting jobs are served in the order they asked (a ticket per waiter in
+`testcases/outputs/dev-jobs/queue/`), so a later job cannot overtake one that
+is already waiting.
 Each start and end is one line in `testcases/outputs/dev-jobs/status.jsonl`
 (wall time, peak RSS, CPU and the last log lines). Read
 `scripts/dev_job.py status` instead of tailing logs.
+
+**Supervision lease for unattended agents.** A lead that delegates work to
+agents writes a lease with `scripts/dev_job.py lease --extend MINUTES --holder
+NAME` and renews it while it supervises. Once the lease file
+(`testcases/outputs/dev-jobs/supervision-lease.json`) exists and its time has
+passed, `dev_job.py run` refuses every job, tests included, with exit status 75,
+and `dev_job.py lease` prints `EXPIRED`. An agent that sees this stops and
+writes its hand-back. `lease --extend 0` stops all agents at their next check,
+and `lease --clear` removes the lease. Without the file nothing changes.
+
+Two parts do not depend on an agent's cooperation:
+
+- A job that is running when the lease expires is terminated with its whole
+  process group and ends with exit status 75 (`stoppedByLease` in the status
+  line).
+- `scripts/dev_job.py watchdog --grace-minutes M --stop-pattern REGEX` runs
+  detached from the lead. When the lease expires it saves a checkpoint of the
+  working tree (branch and status, the full diff against HEAD, the untracked
+  source files as a tar) under `testcases/outputs/dev-jobs/checkpoints/` or
+  `--checkpoint DIR`. It then waits the grace period for agents to stop and
+  hand back by themselves. If the lease is still expired it sends SIGTERM to
+  every process whose command line matches a pattern (the agents' host
+  process), saves a second checkpoint and exits. It writes each step to
+  `testcases/outputs/dev-jobs/watchdog.log`. Nothing resumes by itself. A
+  renewed lease during the grace period cancels the stop, and a cleared lease
+  ends the watchdog.
+
+The hard stop ends every agent hosted by the matched process, including ones
+of another session. An edit in progress at that moment may be left incomplete;
+the two checkpoints show exactly what the tree held.
+
+**Implementation epoch of the proof caches.** `surgical_proof_cache.implementation_epoch()`
+fingerprints every global of the modules a cached planning, strategy,
+preparation or sensitivity verdict depends on. A global it cannot fingerprint
+makes the epoch `None`, and every `ProofCache` then stops reusing verdicts
+without any error. Between November 30 and December 11 this was the case for
+the whole process: `surgical_engine` held `json.dumps` as a module global, and
+later commits added `importlib` functions, `functools.lru_cache` wrappers,
+numpy dispatchers and compiled scipy functions. Results were correct but
+nothing was reused. The epoch now accepts a library callable only when
+something pinned identifies it:
+
+- a standard-library function or class by module and name, when the module is
+  loaded from the interpreter's own standard-library directory (the interpreter
+  build is part of the epoch);
+- a numpy dispatcher through its implementation function, and a compiled scipy
+  function through its extension file;
+- `functools.lru_cache` of a project function through the wrapped function and
+  the cache parameters. The memo is dropped whenever the epoch changes.
+
+Custom callables, unbound wrappers and modules that only claim a library name
+are still refused. `tests/test_surgical_proof_epoch_pins.py` checks both
+directions, and that a fresh interpreter has an epoch. When a new module-level
+global makes the epoch `None`, that test fails: fix the global, do not widen
+the rule.
 
 ## Manual rehearsal on Apple M2 Pro
 
@@ -490,6 +560,3420 @@ The remaining cost is mostly in these places:
 - The native capsule covers of the instrument assembly.
 - The microstep rollback copy.
 - File-integrity checks on native calls made outside the substep guard.
+
+### Real-head field tick on November 30
+
+On the paused EDEN2020 CTRL_1277 operation, cProfile put 58–78 percent of
+substep time in `tick_fields`: per-cell scalar shifted-occupancy lookups (7.2
+million in 15 late actions) and NumPy neighbour generation in the fluid
+overflow pass, and a Python choice loop in posture relaxation. Engine-speed
+batch 2 visits only overflowing cells in the same order with stride
+neighbours and one batched occupancy query per substep, decides relaxation
+choices in arrays, and keeps a long-lived shifted occupancy's value array.
+The original paths stay selectable (`RESECTIONLAB_REFERENCE_PATHS`), a
+differential test compares the state after every substep, and every recorded
+state id is reproduced. Segment wall time: debulking 60.6 → 24.0 s, field
+control 58.5 → 15.3 s, late suction and parking 237.2 → 42.2 s, haemostasis
+103.5 → 14.6 s (the last two also include the concurrent rollback-copy work;
+the table and the attribution are in the
+[engine speed handoff](operative-rehearsal-resume.md#engine-speed-handoff)).
+Batch 3a (same day) kept the lattice tick's ledger and material views between
+substeps, halved the CUSA contact search's `touched` calls and shared each
+lumen section's geometry across that search, and proved unchanged scene
+metadata without re-digesting it: debulking 24.0 → 18.1 s, field control
+15.3 → 13.0 s, late suction and parking 42.2 → 35.2 s, haemostasis
+14.6 → 11.8 s and the first 120 actions from source 78.8 → 67.0 s, every
+state id reproduced.
+
+These mid-day batch figures were measured in the shared working tree while
+other agents' engine-core edits were present: batch 1 in a copy of the source
+that held their uncommitted files, batches 2 and 3a in the tree itself, where
+"reference" switched back only that batch's paths. They show each batch's
+share, not a clean before and after. The clean comparison follows.
+
+### Clean final comparison of the reference law (November 30)
+
+Measured on the evening of November 30 on a quiet machine
+(`testcases/outputs/engine-speed-20261130/final-bench/`, `run-final.sh`,
+`summary.txt`, per-workload `*.json` and `*.log`). `scripts/engine_segment_bench.py`
+re-executed the same recorded actions twice: from a `git archive` export of
+`84309f3e` ("before"), and from the branch head ("after"; code of
+`9ac07d29`, the later commits are documentation). Both used legacy stepping,
+with no revision-2, removal-field or fluid-law declaration. Every recorded
+state id was equal in both trees. Per-action times are in seconds.
+
+| Workload (actions) | Total s | Median s | p95 s | Max s | Simulated s per wall s | Peak RSS MB | Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A early opening, from source (120) | 75.0 → 54.0 | 0.35 → 0.20 | 2.04 → 1.72 | 3.1 → 3.0 | 2.241 → 3.116 | 707 / 688 | 1.39× |
+| B debulking from 1,184 (15) | 61.5 → 19.5 | 2.95 → 0.83 | 7.99 → 2.58 | 9.3 → 3.0 | 0.567 → 1.789 | 709 / 719 | 3.16× |
+| C field control from 1,243 (15) | 59.8 → 11.7 | 1.46 → 0.40 | 16.93 → 2.73 | 22.7 → 4.3 | 0.109 → 0.557 | 702 / 713 | 5.12× |
+| D late field control and parking from 1,513 (15) | 252.9 → 37.5 | 3.36 → 0.66 | 32.67 → 4.77 | 123.8 → 17.0 | 0.044 → 0.295 | 706 / 711 | 6.74× |
+| E haemostasis from 1,807 (9) | 110.8 → 12.0 | 1.81 → 0.67 | 42.28 → 4.15 | 42.3 → 4.2 | 0.037 → 0.343 | 706 / 717 | 9.26× |
+
+The exit gate asks for at least 5× on every workload, so it is met on C, D and
+E and not on A or B. Real time (1 simulated second per wall second) under the
+legacy law is reached on A and B but not on C, D or E. The baseline column is
+the reference for the gate. The batch tables above and in the
+[engine speed handoff](operative-rehearsal-resume.md#engine-speed-handoff) used
+other "before" figures, such as D at 237.2 s, measured on other sessions and
+trees. Those figures are not substitutes for this comparison.
+
+### Stepping revision 2: a world clock beside the motion clock (November 30)
+
+Revision 1 advances the whole world once per spatial substep of the moving
+tool (`max(ceil((distance + 40·angle) / 0.333 mm), ceil(duration / 0.1 s))`),
+so the cost of passive physics follows tool travel, not simulated time. An
+instrumented re-execution of the frozen workloads
+(`testcases/outputs/engine-speed-20261130/world-clock/measure_step1.py`,
+`step1-summary.txt`; walls inflated about 1.7× by the instrumentation) gave:
+
+| Workload | Substeps | Simulated s | Free flight (substeps / wall) | World work | dt median | World updates at 10 / 20 / 60 Hz |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| B debulk 1,184 | 360 | 34.8 | 0 % / 0 % | 56 % | 97 ms | 349 / 697 / 2,091 |
+| C field 1,243 | 509 | 6.5 | 95 % / 78 % | 68 % | 3.9 ms | 66 / 131 / 391 |
+| D late park 1,513 | 2,537 | 11.1 | 87 % / 75 % | 67 % | 1.2 ms | 111 / 222 / 665 |
+| E haemostasis 1,807 | 837 | 4.1 | 98 % / 82 % | 63 % | 3.1 ms | 41 / 82 / 246 |
+
+"Free flight" is an inactive move or withdrawal, nothing held, no other active
+instrument and no swept contact. World work is the field tick, lattice,
+vascular graph, thermal end steps, suction support and post-deformation shaft
+recheck. B is all CUSA holds already sampled at 10 Hz, so any world rate above
+10 Hz would make it slower; that fixed the declared rate.
+
+`surgical_world_clock.py` (opt-in `configure` with `steppingRevision: 2`) keeps
+the revision-1 substeps for everything coupled to a contact and moves passive
+physics onto a 10 Hz world clock; an inactive move is tested by one batched
+swept-cover query per world interval and its contact-free prefix advances
+kinematically (design and guarantees in
+[surgical physics V2](surgical-physics-v2.md#stepping-revision-2-world-clock-and-free-flight)).
+Matched comparison on forks of the saved checkpoints, revision 2 declared on
+the fork, the same recorded actions (`matched_run.py`, `compare_matched.py`,
+`*-compare.txt`):
+
+| Workload | Wall s rev 1 → 2 | Median / p95 / max per action (s) | Simulated s per wall s | Legacy substeps → world ticks |
+| --- | ---: | --- | ---: | ---: |
+| B debulk | 18.2 → 17.8 | 0.79/2.54/2.87 → 0.75/2.48/2.82 | 1.92 → 1.95 | 360 → 348 |
+| C field | 11.0 → 3.9 | 0.38/3.00/4.08 → 0.27/0.46/0.62 | 0.59 → 1.67 | 509 → 65 |
+| D late park | 34.8 → 7.3 | 0.63/7.80/15.80 → 0.37/1.03/1.18 | 0.32 → 1.51 | 2,537 → 110 |
+| E haemostasis | 11.3 → 3.9 | 0.66/3.34/3.91 → 0.45/0.80/0.86 | 0.36 → 1.06 | 837 → 41 |
+
+Every action status, reason and end pose, every removed cell, injury event,
+deformation node (0.0000 mm difference) and material-exposure ledger matched.
+The liquid differs by at most 0.2 mm³ of about 3,000 mm³ (B, C): the world
+clock lags the motion clock by less than one 0.1 s period, so the last
+fraction of a period of ooze has not yet been emitted (B: 0.21 mm³ less added,
+every ooze entry correspondingly smaller). Liquid balance is exact in both.
+Peak RSS 658–698 MB in both. Without the declaration the recorded ids are
+unchanged (A: 120 of 120 from source, B 15, C 15, D 15, E 9).
+
+The worst workload, E, runs at 1.06 simulated seconds per wall second: real
+time is reached, without margin. Profile of D under revision 2 (9.9 s
+profiled): a world tick costs about 31 ms (field tick 13, lattice 12, the rest
+vascular graph, occupancy and shaft recheck), 35 percent of the total; a
+narrow-phase contact substep about 6–7 ms of motion work (contacts, vessel-lumen
+refinement, rollback checkpoint 2.4 ms); the broad phase 15 ms per world
+interval, most of it the per-capsule vessel-lumen refinement when a lumen
+section lies within the run's bounds; state ids 0.7 s. The next step is a
+resident typed-array world state (fluid and debris as dense float arrays over
+the free cells, lattice nodes and velocities as arrays, occupancy as a
+revisioned integer raster) with a native field and lattice tick and a journaled
+rollback: that removes the 31 ms Python world tick (target under 3 ms, allowing
+20–40 Hz) and the per-substep checkpoint, and is what a 10× margin needs.
+
+### Resident world state and native field tick (November 30)
+
+Stage 2 (`surgical_world_state.py`, `world_native.cpp`; design, sync and
+exactness contracts in
+[surgical physics V2](surgical-physics-v2.md#resident-world-state-and-native-field-tick),
+build in [C++ acceleration](cpp-acceleration.md#native-world-tick-of-stepping-revision-2-_world_cpp-november-30)).
+Matched runs on forks of the same checkpoints, revision 2 declared on the
+fork, the Python tick (`RESECTIONLAB_REFERENCE_PATHS=world-tick-native,world-state-resident`)
+against the resident arrays and native kernel, run back to back
+(`testcases/outputs/engine-speed-20261130/world-state/run-matched.sh`,
+`matched_ws.py`, `compare_ws.py`, `compare.txt`). The state id after every
+action is the same at 10 Hz on all 54 actions; the differential tests compare
+it after every world tick.
+
+| Workload | Wall s | Median / p95 / max per action (s) | Simulated s per wall s | ms per world tick | ms per contact substep | Broad phase ms per run | Peak RSS MB |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| B debulk | 22.6 → 18.6 | 1.05/3.09/3.25 → 0.92/2.67/2.93 | 1.54 → 1.88 | 35.4 → 23.7 | 23.4 → 23.6 | – | 660 / 680 |
+| C field | 5.0 → 4.0 | 0.36/0.59/0.68 → 0.26/0.48/0.63 | 1.30 → 1.64 | 37.7 → 24.3 | 9.9 → 9.9 | 10.6 → 7.3 | 647 / 646 |
+| D late park | 8.7 → 7.9 | 0.47/1.24/1.26 → 0.44/1.23/1.27 | 1.27 → 1.40 | 32.0 → 21.4 | 4.6 → 5.0 | 8.6 → 8.6 | 656 / 680 |
+| E haemostasis | 4.4 → 4.2 | 0.49/0.88/0.95 → 0.39/0.90/0.92 | 0.93 → 0.98 | 28.0 → 21.2 | 9.8 → 10.3 | 20.3 → 16.4 | 637 / 630 |
+
+(Walls include about 3 % timer overhead; machine-to-session variance is about
+10 %, so the stage-1 table above is not directly comparable.) Of the world tick
+the field part fell from 10–14 to 5–7 ms (the kernel itself 1.4 ms; the rest is
+ooze and the vascular graph interval) and the lattice from 12–13 to 6–7 ms (the
+obstacle test). Under cProfile (D) the remaining 16.5 ms tick is the lattice
+7.4 ms (solve, exposed-patch activation, system), the post-deformation shaft
+recheck 5.1 ms (`touched`, which recomputes the occupancy key per envelope),
+fields 2.6 ms and the vessel graph 0.8 ms. A contact substep is unchanged
+(4.6–23 ms; its rollback checkpoint 2.5 ms). The broad phase memo of section
+geometry helps where many sections are in reach (C, E) and not in D, where the
+per-capsule `refine_contacts` calls (0.17 ms each, 3,676 in D) remain.
+
+World rate. Delivering the same actions at 20, 40, 80 and 160 Hz:
+
+| Workload | Simulated s per wall s at 10 / 20 / 40 / 80 / 160 Hz | ms per tick at 10 / 40 / 160 Hz |
+| --- | --- | --- |
+| B | 1.88 / 1.37 / 0.91 / 0.54 / 0.32 | 23.7 / 19.7 / 17.7 |
+| C | 1.64 / 1.23 / 0.75 / 0.50 / 0.27 | 24.3 / 21.6 / 18.9 |
+| D | 1.40 / 1.14 / 0.79 / 0.50 / 0.28 | 21.4 / 17.8 / 17.2 |
+| E | 0.98 / 0.87 / 0.62 / 0.43 / 0.25 | 21.2 / 18.1 / 16.9 |
+
+Against 160 Hz every rate gives the same statuses, reasons, end poses, removed
+cells, injury events and deformation (0.0000 mm), ooze entries within 6·10⁻¹¹
+relative, and liquid within 0.01 % (L1; B 0.35 mm³ at 10 Hz, 0.08 at 40 Hz of
+2,912 mm³; D and E identical): on these workloads the liquid is near its
+structural steady state, so the rate barely matters. The generated released
+slug is the binding transient (13.7 / 5.6 / 2.3 / 0.7 % at 10 / 20 / 40 / 80 Hz),
+so the lowest rate under 3 % on every comparison is 40 Hz, and at 40 Hz all
+four workloads fall below real time (0.62–0.91). The default therefore stays
+10 Hz pending a decision; the rate is now a declared parameter (`configure`
+with `steppingRevision: 2, worldClockHz: N`, 1–1000) recorded in the state, so
+a recording replays at its own rate. The per-tick cost no longer falls with a
+faster kernel: about 17 ms remains at any rate, almost all outside the field
+laws.
+
+Unchanged by stage 2: recorded revision-1 ids (A 120 of 120 from source, B 15,
+D 15, `*-legacy-ids.json`); clone of the haemostasis checkpoint 71 → 78 ms
+(noise), a fresh engine over a decoded state 73 → 73 ms, a JSON reset 48 → 49 ms
+(`forkbench.py`, `fork-*.json`). A fork's first tick costs 1.4 ms more than its
+second (its key cache); the 14.5 MB occupancy memo is per scene, not per fork.
+
+### Fluid law revision 2 tick cost (November 30)
+
+The opt-in hydrostatic fluid law (`fluidLawRevision: 2`; law and evidence in
+[surgical physics V2](surgical-physics-v2.md#fluid-law-revision-2-hydrostatic-fill-and-spill-per-body))
+replaces the native field kernel's relocation, overflow and relaxation. Its
+Python tick on settled real states is 2.9 / 3.0–3.2 / 1.8 ms (C / D / E)
+against the kernel's 1.0 / 0.8 / 0.4 ms; on D the recorded actions run at 1.99
+and 1.46 simulated s per wall s at 20 and 40 Hz, against 2.37 and 1.85 without
+the law. A native kernel is not built yet.
+
+### Stage 3: unchanged-world scopes, journaled rollback and forks (November 30)
+
+Revision 2 only (design and safety arguments in
+[surgical physics V2](surgical-physics-v2.md#unchanged-world-scopes-journaled-rollback-and-forks)):
+occupancy owners pinned inside provably write-free scopes instead of re-keyed
+per query, a batched post-deformation shaft recheck, one rollback copy per
+eight journaled steps with a redo journal, per-section lumen support points,
+a cheaper `clone()` and a public `fork()`. Evidence under
+`testcases/outputs/engine-speed-20261130/stage3/` (`run-*.sh`, `matched_s3.py`,
+`compare_s3.py`, `compare-*.txt`).
+
+Harness correction. The matched-run harness of stages 1 and 2 timed
+`SurgicalEngine._substep` by replacing it, which made `_stock_graph_transition`
+false, so the vascular-graph helpers re-verified the scene metadata (a 2.5 ms
+`marshal` encoding of the properties) four times per world tick and per
+substep: 3.6 s of a 22 s profile of B. Production steps were never affected.
+`matched_s3.py` admits its timer as stock; every number below uses it.
+A second, environmental bias: `native_backend._check_live` stats 34 backend
+files on each native call outside the bounded executor, 0.04 ms from a copied
+tree and 0.10 ms from `src/` on this Mac. The before/after table therefore runs
+both versions from copied trees (`before-src`, `final-src`), interleaved.
+
+Identity. Revision-2 state ids equal to the previous implementation after
+every action of B, C, D and E at 10, 20 and 40 Hz (162 of 162). Recorded
+revision-1 ids equal on A (120 from source), B, C, D and E. Dual-run journal
+check (`RESECTIONLAB_VERIFY_ROLLBACK_JOURNAL=1`, with
+`RESECTIONLAB_VERIFY_OCCUPANCY_PIN=1`) on B–E at 10 Hz: a forced journal
+rollback at every journaled step, 862 rollbacks replaying 2,569 steps, every
+journal-restored id equal to the copy's and every action id equal; every
+pinned occupancy answer equal to the re-keyed owner. The real workloads
+contain no narrow-phase refusal, so the tests force them (tissue contact, tool
+collision, protected structure, injury mode, narrow and free flight).
+
+Simulated seconds per wall second, before → after (fair A/B, copied trees):
+
+| Workload | 10 Hz | 20 Hz | 40 Hz | ms per world tick at 10 / 40 Hz (after) | ms per contact substep (after) | Rollback copies at 10 Hz |
+| --- | --- | --- | --- | --- | ---: | --- |
+| B debulk | 2.45 → 2.51 | 2.06 → 2.09 | 1.52 → 1.73 | 15.9 / 8.8 | 20.1 | 360 → 53 (0.69 → 0.11 s) |
+| C field | 2.19 → 2.33 | 1.79 → 1.89 | 1.20 → 1.33 | 11.3 / 9.7 | 4.2 | 64 → 19 |
+| D late park | 1.88 → 2.19 | 1.59 → 1.95 | 1.27 → 1.56 | 10.2 / 6.7 | 3.5 | 397 → 64 (0.86 → 0.16 s) |
+| E haemostasis | 1.44 → 1.51 | 1.26 → 1.35 | 1.02 → 1.12 | 10.4 / 6.8 | 5.9 | 41 → 12 |
+
+Run from `src/` (the production layout on this Mac, slower file stats) the
+after column at 40 Hz is B 1.68, C 1.39, D 1.41, E 0.95. The shaft recheck is
+2.0–2.5 ms of the tick (5.1 ms before, under cProfile).
+
+World rate decision. 40 Hz, the lowest rate whose released-slug error is under
+3 %, is now real time on all four workloads (1.12–1.73), with a margin of 12 %
+on E, which falls just below real time (0.95) when the integrity check stats
+from `src/`. Recommendation: make 40 Hz the default for new revision-2
+declarations (no recording declares revision 2 yet, so the change is free)
+once the per-call integrity stat is batched, which on its own restores E's
+margin; until then 20 Hz (5.6 % slug error, 1.35–2.09) is the safe real-time
+choice. The default stays 10 Hz until the owner decides. Later the same day two
+things changed. The disk part of the integrity check now runs once per action
+([C++ acceleration](cpp-acceleration.md#native-world-tick-of-stepping-revision-2-_world_cpp-november-30)).
+Recordings that declare revision 2 now exist: run 11 and the desktop practice
+episodes. All of them name `worldClockHz` (40 Hz, or 20 Hz in practice), so a
+new default would still not change them. The default is still 10 Hz.
+
+Forks (haemostasis checkpoint, median of 7, from `src/`, `forkbench.py`,
+`fork-*.json`): `clone()` 73 → 46 ms (the whole-state native attempt that was
+always declined is skipped; the rest is the observation entries and one
+integrity check per native call); `fork()` 1.75 ms (target under 10 ms; it is
+the transition clone, 1.7 ms before and after); a fresh engine over a decoded
+state 75 → 74 ms and a JSON reset 48 → 49 ms, unchanged (both rebuild from
+JSON).
+
+Profile at 40 Hz after stage 3 (final tree, cProfile). B (29.6 s): world ticks
+17.8 s, 12.8 ms each = field laws 5.1 ms (the ooze/bleeding tick alone 3.6 ms,
+Python), lattice 4.5 ms (of which exposed-patch activation 1.4 ms), shaft
+recheck 2.7 ms; the brain-shift occupancy owner is rebuilt after every CUSA
+removal (116 rebuilds, 46 ms each, 5.3 s); CUSA instrument advance 5.7 s.
+D (10.1 s): ticks 8.7 ms (lattice 3.9, shaft 2.4, fields 1.8), free flight
+3.0 s, drilling heat integration 1.5 ms per call (0.9 s), integrity checks
+0.6 s, state ids for the harness 1.1 s. Next: an incremental brain-shift owner
+(update for removed cells instead of rebuilding), the ooze tick and the lattice
+step in the world kernel, and one integrity check per tick instead of per
+native call.
+
+### Live practice on a late real-head state (November 30)
+
+The live desktop can now start a practice episode on a late state with
+stepping revision 2 ([how to start one](desktop-workflow.md#start-a-real-time-practice-episode-from-a-saved-late-state)).
+The workload is CTRL_1277 run 8 `stage-5-controlled` (action 1,513). The
+episode is resumed from the package's embedded engine state. It is **resumed
+from a saved state, not replay-verified**. The scene draws the production
+operative source surfaces from `baseline-images/source-asset-run8` (found
+through `RESSECTIONLAB_SOURCE_SURFACE_DIRS`, with a case-hash check).
+
+Protocol (`desktop/electron/verify-live-practice.cjs`, summary
+`desktop/scripts/summarize-live-practice.mjs`). Each arm used a fresh hidden
+Electron at DPR 1 with the window never shown, run through `dev_job.py`. The
+same trusted CDP inputs on the production controls ran in this order:
+
+1. Suction: place, align, lower, hold to apply ×8, then a second hold while
+   the viewing angle changes every animation frame (the rendering
+   measurement), lift and withdraw.
+2. CUSA: place on the planned line, descend (2.94 s), activate, hold to
+   advance ×8, hold to apply ×8, deactivate, withdraw, re-place and re-enter.
+
+The control's own eight-second limit ends a hold early, so each held sequence
+had 6–8 ticks. Input-to-visible ends at the completed GPU fence of the frame
+that published the matching accepted state. It starts at the trusted input
+for clicks and the first held tick, and at the tick's request for later held
+ticks. The rendering hold is excluded from latency.
+
+Rendering, while a hold is stepping and the camera moves every frame. The
+hidden window drives requestAnimationFrame at about 100 Hz.
+
+| Arm | 1440 × 900 fps | GPU ms median / p95 | 1050 × 720 fps | GPU ms median / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Legacy | 62.7 | 7.0 / 8.7 | 69.0 | 6.9 / 8.7 |
+| Revision 2, 20 Hz | 66.6 | 7.0 / 8.4 | 68.2 | 6.9 / 8.4 |
+| Revision 2, 40 Hz | 64.8 | 7.0 / 8.1 | 69.1 | 6.9 / 8.3 |
+
+Physics, during the held ticks. Rates are per wall second of the held
+sequences, end to end, with the engine-only rate in brackets. Bridge-step ms
+are median / p95, split into the engine (`simulationStep`), Python view,
+display fields and encoding (dispatch minus engine, plus serialize and write),
+and transport (main-process handler minus Python time).
+
+| Arm, size | Substeps / s | World ticks / s | Simulated s / wall s | Engine ms | View + encode ms | Transport ms | Whole bridge ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Legacy, 1440 × 900 | 1.06 [11.6] | — | 0.08 [0.90] | 110 / 129 | 397 / 490 | 36 / 46 | 550 / 631 |
+| R2 20 Hz, 1440 × 900 | 1.15 [12.8] | 1.79 [20.0] | 0.09 [1.00] | 96 / 143 | 379 / 401 | 32 / 37 | 508 / 536 |
+| R2 40 Hz, 1440 × 900 | 1.16 [12.3] | 3.58 [37.9] | 0.09 [0.95] | 105 / 117 | 373 / 393 | 32 / 37 | 510 / 534 |
+| Legacy, 1050 × 720 | 1.19 [12.6] | — | 0.09 [0.98] | 96 / 132 | 357 / 376 | 32 / 35 | 488 / 511 |
+| R2 20 Hz, 1050 × 720 | 1.18 [13.2] | 1.83 [20.4] | 0.09 [1.02] | 94 / 138 | 366 / 384 | 32 / 36 | 498 / 513 |
+| R2 40 Hz, 1050 × 720 | 1.17 [11.7] | 3.64 [36.3] | 0.09 [0.91] | 103 / 156 | 362 / 391 | 35 / 36 | 501 / 530 |
+
+Substeps are `SurgicalEngine._substep` calls. Free-flight motion substeps of
+revision 2 are not counted. A held 0.1 s tick is one substep. In the engine,
+40 Hz gives 4 world ticks per 0.1 s tick, whatever the time spent. The
+committed long moves differ much more. The CUSA re-entry down the line
+(2.94 s) took 3.19 s of engine time under the legacy law, against 0.69 s at
+20 Hz and 1.04 s at 40 Hz. The CUSA withdrawal took 3.30 s, against 0.35 s
+at 20 Hz and 0.51 s at 40 Hz (all at 1440 × 900). Click-to-visible for moves was 4.25 / 4.32 s (legacy) against 1.41 /
+1.97 s (40 Hz). For withdrawal it was 4.37 / 4.39 s against 1.39 / 1.41 s.
+
+Input-to-visible (ms, median / p95). No accepted state was dropped or
+skipped: every accepted held state reached a GPU fence (21–24 per arm).
+
+| Arm, size | Trusted inputs (clicks and hold starts) | Held ticks | Response to fence | Held CUSA advance tick | Held suction tick |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Legacy, 1440 × 900 | 1,530 / 4,391 | 1,077 / 1,279 | 557 / 723 | 1,039 / 1,208 | 1,076 / 1,279 |
+| R2 20 Hz, 1440 × 900 | 1,219 / 1,760 | 1,020 / 1,079 | 515 / 664 | 1,019 / 1,020 | 1,070 / 1,180 |
+| R2 40 Hz, 1440 × 900 | 1,331 / 1,970 | 1,010 / 1,089 | 505 / 683 | 1,010 / 1,079 | 1,059 / 1,159 |
+| Legacy, 1050 × 720 | 1,429 / 4,301 | 989 / 1,021 | 505 / 631 | 991 / 1,021 | 989 / 1,118 |
+| R2 20 Hz, 1050 × 720 | 1,230 / 1,690 | 1,000 / 1,069 | 532 / 641 | 999 / 1,010 | 1,031 / 1,139 |
+| R2 40 Hz, 1050 × 720 | 1,300 / 1,983 | 1,018 / 1,119 | 507 / 655 | 1,011 / 1,050 | 1,030 / 1,160 |
+
+Gates. **Rendering at least 30 fps: met** (62.7–69.1 fps while stepping).
+**Input-to-visible p95 under 100 ms: not met.** It is 10–20 times too slow.
+**At least 30 physical updates per wall second: not met** end to end, at
+1.1–1.2 substeps and 1.8–3.6 world ticks per second. The engine alone
+reaches 37.9 world ticks per engine second at 40 Hz, so the stepping itself
+is not the limit. A held tick waits for its accepted frame before the next is
+sent. Each 0.1 s tick then costs about 1.0 s:
+
+- Python view, display fields and encoding: about 375 ms. This includes
+  `engine.view` at 216 ms, with 76 ms for the `observations` deep copy alone,
+  JSON serialization at 64 ms and the pipe write at 37 ms.
+- Renderer from response to fence: about 510 ms, mostly admission and
+  source-surface rebuild. CPU frame submission is 1.5 ms and GPU time is 7 ms.
+- Engine: about 100 ms, including two state digests at 51 ms.
+- Transport: about 34 ms (Electron parse, asset exposure and forwarding).
+
+Each reply is 5.7 MB. Only 16 of its 56 view fields change per held step.
+Bridge-only probe (`delta-probe.log`): a field-level delta would be 0.21 MB
+and encode in 2.4 ms instead of 64.7 ms. It would also save most of the
+37 ms write and 31 ms Electron parse/forward. The view could skip building
+the 40 unchanged fields: `observations` at 2.5 MB, `operativeExposureV1` at
+1.7 MB, `vesselLumenV1` at 0.46 MB and `moved` at 0.42 MB. The field-level
+delta that followed is described below; no binary protocol was needed.
+
+Bridge changes measured headless on the same state, revision 2 at 40 Hz,
+median per held step (`ab-*.log`). Deferring the per-step snapshot and
+archive freeze to the next reader cut 596–669 ms to 397–422 ms. The same
+31-action sequence fell from 24.55 to 17.59 s. Checking the backend files once
+per bridge action instead of per native call was 17.59 s against 18.74 s with
+`RESECTIONLAB_REFERENCE_PATHS=native-file-check`. That difference is within
+run-to-run noise on held steps.
+
+Stills. Each arm and size wrote before, after-suction and after-sequence
+stills (`source/<arm>-<size>/*.png`). The revision-2 and legacy stills are
+pixel-identical at both sizes. At the default microscope camera, the
+reflected dural flap hides the cavity, so the liquid step is not visible in
+these stills. They confirm the same field and camera, not the pool. The
+episodes differ in state: each arm reached its own final state id and 0.3–0.4
+simulated seconds more or fewer, because the hold limit gives different tick
+counts.
+
+Footnote, the earlier fallback: before the asset was resolved, the legacy
+arm at 1440 × 900 drew the 1 mm engine-cell fallback. Its figures were
+39.1 fps, GPU 16 / 21 ms, held ticks 834 / 1,164 ms, response to fence
+269 / 579 ms. They are not the operative scene and are kept only under
+`live/fallback/`.
+
+Not done: a pre-change latency baseline from a `git archive` export of
+`84309f3e`. That code has neither the saved-state resume nor the control. It
+can reach this state only by a cold replay of 1,513 actions, more than an
+hour on current code and several hours on that code. No older number is
+substituted. Evidence: `testcases/outputs/engine-speed-20261130/live/`
+(`run-arms.sh`, `source/summary.json`).
+
+### Live view delta (November 30)
+
+A live practice step now answers with only what changed
+(`resectionlab.view-delta.v1`; `src/resectionlab/surgical_view_delta.py`,
+`desktop/src/surgical-view-delta.ts`). The desktop sends `viewBase` with a
+practice start, resume, inspect and step. Every reply to such a request carries
+a `viewToken`. A step that names the token of the reply the session last sent
+receives:
+
+- the changed top-level view fields, always including `stateId`;
+- `observations`, `history` and the reply's `timeline` as tails after the
+  base's first `from` entries;
+- `viewDelta`: the `changed`, `removed`, `ledgers` and `carried` reply fields
+  (`planningAdmission`, `practiceMetrics`, `timeline`), plus `removedCells`
+  (`added`, `dropped`) when `removed` changed.
+
+The renderer rebuilds the complete response before any check or consumer reads
+it. Unchanged fields stay the base's own objects, and the view gains
+non-enumerable `changedFields`. Anything else gets a full reply with a new
+token. That includes another token, an intervening writer or archive navigation,
+a reconnect (tokens carry a random per-session nonce), another case
+or episode, a subclassed or resident engine, or a ledger whose prefix is not the
+base's. A client that does not send `viewBase` gets the same replies as before.
+Saved packages are unchanged.
+
+Loading the same case's operative source surfaces preserves the live view token.
+The asset reader reads the case and writes display transfers. The bridge still
+flushes pending snapshots and clears its cached action identity on that request.
+On the first grip after a source load, reusing the displayed base reduced the
+response from 7.98 MB to 92 KB. Across two quiet pairs at 1440 × 900, median
+view preparation fell from 286 to 35 ms and G-down to the first visible held
+frame from 901 to 388 ms. At 1050 × 720 the corresponding times fell from
+285 to 36 ms and from 950 to 375 ms. All eight runs reproduced the same seven
+accepted states and acknowledged the terminal neutral state. One compact
+reference frame coalesced while the tool was stationary. Two initial wide runs
+overlapped unrelated tests and are excluded from the quiet timings. Release
+timing showed no improvement in this comparison.
+`RESECTIONLAB_REFERENCE_PATHS=source-read-view-base` restores the full reply.
+The native receipts are in the three `first-grip-source-view-base-*` directories
+under `qc/engine-continuation-20261203/` on the owner drive.
+
+The bridge does not build what it will not send. It compares each top-level
+state key of the new state with the base engine's (identity first, then value:
+0.2–0.4 ms). It then omits from `SurgicalEngine.view` every field whose audited
+state keys did not change, when the scene, guards and scenario declarations are
+the same objects. These are the direct state copies, `scene`, `catalog`,
+`protection`, `brainShiftV1`, `moved`, `deformation` and
+`originalTargetResidualMm3`. Other fields are built and compared with the
+client's value; only unequal ones are sent. The step forks the cached engine
+(1.8 ms, against 42 ms for `clone()`). It passes `step()` the previous step's
+own state id under the bridge's sole-writer flag, and reuses the step's metrics
+for the view. `step()` now runs inside `native_backend.action_scope` for every
+caller. Exactness checks:
+
+- a 40-step generated-case test with removal, bleeding, mapping, a refusal and
+  injury (`tests/test_surgical_view_delta.py`);
+- every step of the 27-step late-state probe (`delta/probe-verify.log`): the
+  rebuilt view equals, field for field, the view built without deltas;
+- frozen workloads A, B and D: every recorded state id is unchanged.
+
+Headless, late state, revision 2 at 40 Hz, median of 18 held steps
+(`delta/time-1.log` before, `delta/probe-delta-3.log` after): bridge dispatch
+fell from 399 to 159 ms. The engine step fell from 119 to 91 ms (one digest
+instead of two). The reply fell from 5.71 to 0.18 MB, and encoding from 64 to
+2.3 ms.
+
+Hidden harness after the change (`delta/live/`, `run-arms.sh`,
+`summary.json`), same protocol as above. Every held tick was a delta reply
+(32 of 32 per arm). Values are median / p95 ms. The "before" rows are the table
+above, taken before both this change and the viewer's incremental admission
+(`76d83641`). Its transport column did not include the main-to-renderer IPC.
+
+| Arm, size | Engine | View + encode | Transport | Main → renderer | Merge | Reply MB | Beyond engine | Held tick input-to-visible |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Legacy, 1440 × 900, before | 110 / 129 | 397 / 490 | 36 / 46 | — | — | 5.7 | — | 1,077 / 1,279 |
+| Legacy, 1440 × 900 | 72 / 130 | 71 / 107 | 4.1 / 5.3 | 14.6 / 25.3 | < 0.1 | 0.60 | 90 / 127 | 203 / 244 |
+| R2 40 Hz, 1440 × 900, before | 105 / 117 | 373 / 393 | 32 / 37 | — | — | 5.7 | — | 1,010 / 1,089 |
+| R2 40 Hz, 1440 × 900 | 76 / 97 | 59 / 100 | 2.1 / 2.8 | 5.7 / 14.5 | < 0.1 | 0.14 | 67 / 109 | 184 / 224 |
+| Legacy, 1050 × 720, before | 96 / 132 | 357 / 376 | 32 / 35 | — | — | 5.7 | — | 989 / 1,021 |
+| Legacy, 1050 × 720 | 72 / 130 | 70 / 108 | 4.0 / 5.4 | 14.6 / 25.3 | < 0.1 | 0.60 | 90 / 126 | 203 / 234 |
+| R2 40 Hz, 1050 × 720, before | 103 / 156 | 362 / 391 | 35 / 36 | — | — | 5.7 | — | 1,018 / 1,119 |
+| R2 40 Hz, 1050 × 720 | 80 / 87 | 60 / 104 | 2.2 / 2.8 | 5.9 / 15.2 | < 0.1 | 0.14 | 69 / 112 | 184 / 223 |
+
+Response to fence is now 39–52 ms (median). The held sequences ran
+0.32–0.34 simulated seconds per wall second end to end, against 0.08–0.09
+before. The engine alone ran 1.24–1.25. That is 4.0–4.2 substeps per wall
+second, and 13.4 world ticks per wall second at 40 Hz. Trusted clicks and hold
+starts were 409 / 1,100 ms (revision 2) and 916–926 / 3,423–3,511 ms (legacy).
+Rendering while stepping was 52–53 fps for revision 2 and 65–69 fps for legacy.
+
+Gates:
+
+- **Reply under 0.3 MB:** met for revision 2. Not met for legacy:
+  `vesselLumenV1` (0.49 MB) changes on every legacy held step, so it is sent
+  whole.
+- **View, encode, transport and merge under 40 ms median and 60 ms p95 beyond
+  the engine step:** not met (67–90 / 109–127 ms).
+- **Held-tick input-to-visible under 100 ms p95:** not met (223–244 ms).
+
+The remaining Python time is the fields that are rebuilt every step and then
+compared. On the late state these are `displayFieldPoolsV1` (14 ms),
+`vesselLumenV1` (13 ms; it reads `vascularGraphV1`, which changes on every held
+step), the physics descriptor (9 ms) and the `operativeExposureV1` summary
+(7 ms). The display fields take another 6 ms. Skipping those would need audited
+dependencies inside the lumen, pool and exposure modules. Each held tick still
+waits for its accepted frame before the next request.
+
+### Live step fixed cost (November 30, later)
+
+Profile of a held live step before this change (`live2/step_profile.py`,
+headless bridge, late state, revision 2 at 40 Hz, 18 held steps, wall-clock
+spans median / p95 ms; spans nest; `prof-spans-r2-clean.log`, cProfile in
+`prof-cprofile-r2.log`):
+
+| Piece | ms |
+| --- | ---: |
+| Bridge dispatch (whole step, before encoding) | 181 / 229 |
+| Engine step | 122 / 136 |
+| — world ticks and physics (`_execute`) | 84 / 99 |
+| — scene metadata proofs (`require_cache_source`, 11 marshal encodings of 2.6 ms; 8 in the step, 3 more in the view) | 21 + 8 |
+| — state id (one digest; `observations` 15.5 of it) | 22.6 / 22.7 |
+| — `metrics()` (physics and vascular metrics 4.9, removed volumes 1.8) | 7.2 / 7.3 |
+| — fork, receipt copies, validation, finalisation, native prepare | 3.6, 3.5, 0.1, 0.1, 0.1 |
+| View build (`build_view`) | 54 / 102 |
+| — `displayFieldPoolsV1` | 13.8 |
+| — `vesselLumenV1` (rebuilt and found equal on every revision-2 step) | 12.8 / 57.8 |
+| — physics descriptor (vascular descriptor: full-volume label count, profile copy) | 8.5 |
+| — `operativeExposureV1` summary (found equal on every held step) | 6.6 / 8.0 |
+| — `sourceVacancyV1` (the only costly display field) | 5.6 |
+| — comparisons with the client's value | 1.7 |
+| JSON encoding | 2.2 |
+
+What changed (each optimisation keeps its reference path):
+
+- **Scene metadata proved once per action** (`surgical_scene.metadata_scope`,
+  `scene-check-scope`). The first check of a scene in an engine action or a
+  live bridge step encodes its metadata. Later checks of that action reuse
+  that proof. The scene is proved again before any foreign check callback
+  and at the end, so an edit still fails the action before its result
+  leaves. The desktop's own cancellation check is recognised by code
+  identity. A live step now makes 2 proofs instead of 11.
+- **Ledger entry bytes reused in the state id** (`digest-ledger-cache`, live
+  sole-writer steps only). An entry of an append-only ledger that is the very
+  object encoded in the previous step keeps its canonical bytes. The hashed
+  byte stream is unchanged.
+- **Removed volumes from counts** (`metrics-counts`). The per-label and
+  target volumes come from label counts and a table of sequential additions.
+  The values are bit-identical to the per-cell sums.
+- **Built fields carried when their inputs did not change**
+  (`surgical_view_delta`). The audited reads of each builder are listed in
+  the module. They were checked by reading each builder and by poisoning
+  every other state key (`surgical_view_audit`,
+  `tests/test_surgical_view_dependencies.py`). `displayFieldPoolsV1` reads
+  `patientPosition` and `fluid`. `vesselLumenV1` reads four keys plus the
+  vascular segments of `consequence_evidence`, compared as canonical JSON,
+  which costs 2.6 ms instead of 12.8 ms. `operativeExposureV1` is rebuilt
+  unless every changed key is one that no reachable function reads.
+  `sourceVacancyV1` follows the engine's occupancy key and is carried with
+  the new state id. The physics descriptor changes on every held step
+  through its vascular summary, so it is always rebuilt.
+- **Sub-field patches.** A changed dict field (lumen, physics, exposure,
+  vascular graph, bleeding, CUSA, pools, metrics, fluid) is sent as path
+  edits when they are under half its size. The renderer copies only the
+  edited containers.
+- **`removalFieldV1Changed`**, for the viewer. These are the source cells
+  whose removal-field row changed since the base.
+
+Exactness:
+
+- Frozen workloads A (120 from source), B and D reproduce every recorded
+  state id (`live2/ids.log`).
+- A recorded live sequence (19 revision-2 and 18 legacy steps) replays
+  through `engine.step`, with every reference path, to the same state ids
+  (`live2/ids-replay.log`).
+- On 18 held and 9 committed steps per law, the view rebuilt from deltas
+  equals the full view field for field (`live2/verify-*-a.log`).
+- Generated-case tests: `tests/test_surgical_live_step_cost.py`,
+  `tests/test_surgical_view_dependencies.py`.
+
+Headless after the change, held steps:
+
+| Arm | Dispatch ms | Reply KB |
+| --- | ---: | ---: |
+| R2 40 Hz, before | 182 | 184 |
+| R2 40 Hz, suction apply | 60–119 | 64 |
+| R2 40 Hz, CUSA advance | 119 | 67 |
+| R2 40 Hz, CUSA apply | 96 | 65 |
+| Legacy (reply before: 600 KB) | 71–143 | 64–67 |
+
+Hidden harness after the change (`live2/run-arms.sh`, `run-field.sh`,
+`summary.json`). The protocol is as above. The removal-field arm declares the
+field through the new checkbox and adds a committed move into the tumour
+before the CUSA holds. The renderer bundle included the rendering agent's
+uncommitted viewer edits of the time. Values are held-tick median / p95 ms.
+Admission is response-to-fence less the main-to-renderer IPC and the merge.
+
+| Arm, size | Engine | View + encode | Transport | Main → renderer | Merge | Reply KB | Admission | Held tick input-to-visible | Simulated s / wall s | World ticks / s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Legacy, 1440 × 900 | 47 / 90 | 36 / 75 | 1.4 / 2.0 | 2.7 / 3.1 | 0.1 / 0.2 | 64 | 37 / 45 | 130 / 184 | 0.39 | — |
+| R2 40 Hz, 1440 × 900 | 57 / 107 | 17 / 30 | 1.4 / 1.7 | 2.7 / 2.9 | 0.1 / 0.2 | 64 | 36 / 47 | 123 / 164 | 0.43 | 17.2 |
+| R2 40 Hz + field, 1440 × 900 | 72 / 95 | 33 / 97 | 1.5 / 2.0 | 2.8 / 3.3 | 0.2 / 8.7 | 64 | 296 / 342 | 421 / 490 | 0.25 | 9.9 |
+| Legacy, 1050 × 720 | 48 / 80 | 37 / 80 | 1.5 / 2.0 | 2.8 / 6.2 | 0.1 / 0.1 | 64 | 38 / 45 | 139 / 174 | 0.39 | — |
+| R2 40 Hz, 1050 × 720 | 54 / 110 | 17 / 29 | 1.4 / 1.8 | 2.7 / 3.1 | 0.1 / 0.2 | 64 | 32 / 38 | 112 / 153 | 0.44 | 17.4 |
+| R2 40 Hz + field, 1050 × 720 | 70 / 108 | 32 / 106 | 1.5 / 2.2 | 2.7 / 15.4 | 0.2 / 8.9 | 64 | 290 / 342 | 410 / 491 | 0.25 | 10.0 |
+
+Every held tick was a delta reply (32 of 32 per arm), and none was dropped.
+The before rows are in the table above: held-tick input-to-visible was
+184 / 224 ms (revision 2) and 203 / 244 ms (legacy).
+
+The field arm's held CUSA ticks changed `cusaV4` on every step but took no
+sub-sample at the control's default settings, so `removalFieldV1Changed` was
+empty. Its renderer admission (about 290 ms) is the viewer's handling of a
+field-declared state; that belongs to the rendering side. In the headless
+probe, with the recorded CUSA settings and the tunnel apply, each held advance
+tick named 4–8 changed rows, dispatched in 124–179 ms with a 69 KB reply
+(`live2/field-probe.log`).
+
+Gates:
+
+- **Held-tick input-to-visible under 100 ms p95: not met.** It is 153–184 ms
+  without the field.
+- **At least 30 physical updates per wall second: not met.** The held
+  sequences reach 4.8–5.5 substeps and 17.2–17.4 world ticks per wall
+  second.
+
+Remaining budget, revision 2 at 40 Hz, 1440 × 900, median / p95:
+
+- engine 57 / 107 ms: world ticks and physics, which are physics-module
+  owners' work; the engine and bridge side is about 35 ms of fixed cost
+  removed here;
+- view and encode 17 / 30 ms (engine and bridge: the physics descriptor and
+  the remaining compared fields);
+- transport, IPC and merge 4 ms;
+- renderer admission 36 / 47 ms (rendering agent).
+
+The engine's own p95 already exceeds 100 ms on CUSA advance ticks.
+
+### Live simulation loop (November 30, later)
+
+Before this change, each held tick was one round trip: input, bridge step, reply, viewer admission, then the next
+tick. The simulation could advance only as fast as the whole chain. The opt-in loop
+(`src/resectionlab/surgical_live_loop.py`; **Live simulation loop** under **Hold controls**, revision 2 only)
+separates simulation, input and display:
+
+- **Simulation.** While a control is held, the sidecar steps quanta of 0.1 s back to back (4 world ticks at
+  40 Hz). Each quantum is one ordinary checked `move` or `apply` toward the held direction, the action a held
+  step sends. It goes through the bridge's live step, so guards, refusals, injury, recording, state ids and the
+  deferred archive commit are unchanged in kind. No quantum starts before its simulated start on the wall clock.
+  An overrun is never shortened or dropped: the loop falls behind and records its simulated-time lag.
+  0.05 s quanta were slower, because each action has a fixed cost of about 35 ms (state digest, scene proofs,
+  metrics). Headless, with CUSA advance, they gave 17.6–24.4 world ticks per second against 32.5 for 0.1 s
+  quanta (`probe-*.log`).
+- **Input.** The desktop sends `liveInput` messages at any time: intent, release, stop and acknowledgement. The
+  sidecar's reader thread answers them while a quantum runs. Each quantum samples the newest intent at its start
+  and records that input's sequence number. Release ends the loop after the current quantum. A refusal, partial
+  action, contact stop or engine limit ends it with the held control's rule and reason (`hold_stop`). Eight
+  simulated seconds also end it.
+- **Display.** A quantum's reply is not built (`surgical_bridge.QuietStep`). When the viewer has admitted the
+  last shown state, the desktop acknowledges it. The loop then builds the newest state as a delta against that
+  state. Its base engine is an earlier engine of the loop's own lineage (`surgical_view_delta.in_lineage`).
+  States in between are recorded. At most one submitted state is unacknowledged at a time. The newest unsent
+  state replaces earlier unsent states. The delta is computed directly against the state the desktop holds. The
+  reconstructed view equals the full view of the newest state for any skip pattern, and `changedFields` names
+  every field that differs from it. The view is built on the simulation's thread. While the loop is behind real
+  time, it sends a new state at most every 0.2 s. The first state that sampled a new input is sent as soon as the
+  desktop is ready. After physics stops, the loop waits up to 12 seconds for an outstanding display
+  acknowledgement before sending a newer endpoint. The endpoint also requires its own acknowledgement.
+  A timeout or interruption records the pending quantum and state ID. The renderer then requests an ordinary
+  full endpoint inspection. The verifier records that handoff and its fence separately, including when the
+  inspected endpoint and the pending streamed state share an ID.
+- **One writer.** The engine is Python and holds the GIL, so a second thread would only interleave. The loop
+  therefore runs as one job on the bridge's single numerical worker (`BridgeRuntime._work_live`), and every engine
+  read and write happens there. `liveInput` touches only the loop's mailbox. Any other request first stops the
+  loop, including save, seek, inspect, another case or a cancel. It is queued behind the loop's job on the same
+  one-thread executor, so it runs after the current quantum and the final state. There is no second thread that
+  calls the session. The test counts concurrent `BridgeSession.execute` calls (`tests/test_surgical_live_loop.py`).
+- **Fallbacks.** A rejected or non-deferred step is answered in full by the ordinary path and ends the loop. A
+  base the bridge cannot match gets a full reply with a new token. Any request between loops drops the base and
+  the lineage (`flush_before`).
+
+Measurement (`loop/run-arms.sh`, `loop/live/summary.json`). Hidden harness, revision 2 at 40 Hz, the late
+CTRL_1277 state as above. Both paths ran the same timed input: 2 s holds of suction apply, CUSA advance and CUSA
+apply, with the recorded run 8 CUSA settings (1, 0.5, 2 mL/min, 1). The descent ended with the tunnel apply. A
+withdrawal and re-entry followed. Each hold is a trusted press and release.
+
+- Simulation is measured from the first request to the last reply (request/response) or from loop start to end.
+  Lag is per quantum, in ms (median / p95 / max).
+- Display counts states admitted to a GPU fence per second, and states skipped.
+- Press is the trusted press to the fence of the first state that sampled it. Stop is the trusted release to
+  the fence of the final state. Sample is each shown state's quantum start (or tick request) to its fence.
+- Percentiles use the nearest rank. With three holds per arm, the press and stop p95 is the maximum.
+
+| Path, size | Quanta / s | World ticks / s | Sim s / wall s | Lag ms | States shown / s | Skipped | fps (GPU ms) | Press ms | Stop ms | Sample ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Request/response, 1440 × 900 | 4.5 | 17.8 | 0.44 | — | 4.1 | 0 | 73.1 (7.0 / 8.6) | 398 / 866 | −16 / −16 | 132 / 397 |
+| Loop, 1440 × 900 | 8.9 | 35.4 | 0.88 | 56 / 278 / 338 | 5.1 | 22 | 65.6 (6.7 / 9.7) | 368 / 440 | 245 / 337 | 132 / 438 |
+| Request/response, 1050 × 720 | 5.1 | 20.2 | 0.51 | — | 4.7 | 0 | 64.4 (6.7 / 9.2) | 350 / 447 | −5 / 36 | 115 / 363 |
+| Loop, 1050 × 720 | 8.9 | 35.8 | 0.89 | 30 / 315 / 389 | 5.1 | 23 | 65.2 (6.5 / 9.2) | 345 / 409 | 256 / 376 | 124 / 418 |
+| Loop + removal field, 1440 × 900 | 9.4 | 37.7 | 0.94 | 20 / 181 / 187 | 3.6 | 35 | 82.9 (6.9 / 8.1) | 777 / 811 | 374 / 721 | 114 / 830 |
+
+Press latency per hold (suction, CUSA advance, CUSA apply) on the loop was 128, 440 and 368 ms at 1440 × 900. With
+the field it was 119, 811 and 777 ms. The request/response stop is negative or near zero because releasing a
+held step cancels the tick in flight: the last motion shown predates the release, and the tick's work is
+discarded. The loop instead finishes its quantum and shows it. Its stop latency is that quantum plus one admission.
+
+The renderer's admission of a cutting CUSA state is the largest single cost. Reply received to fence is
+40 / 265 ms on the loop (median / p95), against 37–48 ms for suction states. It is 656 ms at p95 with the
+field declared. The loop's own view build is 19–23 ms median and 49–58 ms p95. During the rendering hold the camera
+moves every frame and live states wait for admission: 2 of 21 states were shown in 3.6 s, on both paths. That
+hold measures fps only.
+
+Replay proof (`loop/replay_saved.py`, `script-*.log`, `realtime.log`):
+
+- A scripted loop session ran headless. Its input was bound to quantum indices: release at quantum 20 of each of
+  three holds. The session had 70 actions, 60 of them quanta. It was saved, and a fresh process replayed it
+  through `engine.step`, using the reference implementation of every live-step optimisation. Every recorded
+  state id matched. The saved package's episode actions equal the recorded ones, and its endpoint is the
+  replayed final id.
+- A second run of the same script gave identical state ids.
+- A wall-clock session (66 actions, release on a 2 s timer) also replays to every id. With wall-clock input, the
+  quantum that samples a release depends on timing: that run's CUSA advance hold ran 16 quanta, against 20 in the
+  scripted runs. The recording replays, not the input timing.
+- Frozen workloads A (120 from source), B and D reproduce every recorded state id (`loop/ids-run.log`).
+
+Gates:
+
+- **At least 30 physical updates per wall second: met on the loop.** It ran 35.4–37.7 world ticks per wall second
+  in the app and 30.7–39.9 headless (`realtime.log`). Request/response ran 17.8–20.2. Simulated seconds per wall
+  second rose from 0.44–0.51 to 0.88–0.94. The loop is still behind real time on CUSA advance, where one
+  0.1 s quantum costs 93–115 ms in the engine.
+- **30 fps: met** (64–83 fps while stepping).
+- **Input-to-visible p95 under 100 ms: not met.** Press is 345–440 ms median / p95 without the field, and
+  sample-to-visible is 124–132 ms median. Three costs bound it:
+  - the first quantum, 60–115 ms of engine time (physics and engine owners);
+  - the view build of the shown state, about 20–50 ms (bridge view fields);
+  - renderer admission of a cutting state, 160–260 ms (rendering agent). A display skip cannot remove this cost.
+
+The loop removes the round trip from the simulation rate. It does not make any single state faster to show.
+
+Whole-cell removal was unchanged by the held strokes headless: 5,017 cells, and 5,018 in one scripted run. The
+field arm changed removal-field rows. Memory was short during the runs (about 4 GB free, swap in use), and engine
+quanta in the app ran slower than headless (suction 55–80 ms against 55 ms). Not done:
+
+- Direction changes during a hold. The protocol and tests cover them (scripted intent changes), but the hold
+  buttons have no in-hold direction input, so none was measured in the app.
+- A mouse or keyboard pose-target control. The loop accepts `pose` intents, but no desktop control sends them
+  yet.
+
+### Tiered renderer admission (November 30, later)
+
+The live loop above was bounded by the renderer: admitting a cutting CUSA state blocked the main thread for
+160–260 ms (656 ms p95 with the removal field), so the desktop acknowledged late and the loop skipped most
+states. A renderer CPU profile of the field arm (`render-live/baseline/…/profile-held-cusa-advance.cpuprofile`)
+put about 90 % of that in liquid layers: the wet coat (`fluidCoat`, about 300 ms per state, rebuilt on every held
+CUSA state and again on every field-wall result) and the cavity floor it reads (`fluidFloorGeometry`, 100–200 ms
+on the field wall), neither of which is drawn when liquid bodies are, plus the liquid bodies themselves
+(`liquidBodies`, about 90 ms when irrigation changes the ledger).
+
+Admission is now tiered (`desktop/src/viewer/README.md`, "Admission is TIERED"): the immediate tier (tools,
+activation, HUD, exposure, films, the field diff, liquid-level uniforms) runs with the state; the wall's chunk
+re-extraction and the legacy liquid bodies run in workers for the newest state only and are swapped in when
+ready; the coat and its floor are built only where no liquid body is drawn. After the deferred queue drains the
+picture is exactly a synchronous build of the newest state (`liquidAdmission.test.mjs`, and the wall's
+incremental-equals-full test); stills wait for the drain.
+
+Hidden harness, loop on, revision 2 at 40 Hz, removal field declared, recorded CUSA settings with the tunnel
+apply (`render-live/run-live.sh`; `render-live/{baseline,tier1,after}/…/live.json`). Per hold of 2 s: states
+shown (all states the loop sent were shown; the loop skips the others itself, at most one state every 0.2 s
+while behind real time), receipt-to-visible and sample-to-visible median / p95 ms, synchronous admission of a
+shown state, the deferred tier's pending window (state admitted to drained) and world ticks per wall second.
+
+| Hold, size | Build | Shown / s (skipped) | Press ms | Stop ms | Admission ms | Receipt → visible | Sample → visible | Pending window | World ticks / s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| CUSA advance, 1440 × 900 | before | 1.5 (18) | 880 | 817 | 406 / 448 | 703 / 745 | 879 / 908 | — | 33.4 |
+| CUSA advance, 1440 × 900 | after | 4.2 (7) | 187 | 155 | 13 / 15 | 45 / 54 | 195 / 260 | 118 / 139 | 30.1 |
+| CUSA apply, 1440 × 900 | before | 1.7 (17) | 832 | 447 | 410 / 439 | 447 / 741 | 585 / 875 | — | 36.6 |
+| CUSA apply, 1440 × 900 | after | 4.7 (10) | 167 | 157 | 12 / 15 | 44 / 69 | 165 / 239 | 73 / 97 | 37.7 |
+| Suction, 1440 × 900 | after | 9.5 (1) | 138 | 99 | 14 / 15 | 43 / 50 | 125 / 142 | 0 | 40.0 |
+| CUSA advance, 1050 × 720 | before | 1.7 (17) | 829 | 768 | 380 / 418 | 673 / 681 | 820 / 832 | — | 34.9 |
+| CUSA advance, 1050 × 720 | after | 4.3 (7) | 179 | 126 | 13 / 14 | 42 / 65 | 186 / 265 | 123 / 143 | 30.5 |
+| CUSA apply, 1050 × 720 | before | 1.8 (17) | 802 | 427 | 390 / 399 | 443 / 673 | 568 / 801 | — | 38.2 |
+| CUSA apply, 1050 × 720 | after | 4.7 (10) | 165 | 150 | 13 / 15 | 42 / 54 | 160 / 221 | 72 / 88 | 37.9 |
+| Suction, 1050 × 720 | after | 9.5 (1) | 130 | 104 | 12 / 14 | 38 / 44 | 116 / 136 | 0 | 39.9 |
+
+Rendering while the scope moves every frame: 82–83 fps, GPU 6.9–7.0 / 7.9–8.3 ms (median / p95), unchanged.
+
+- **States shown per second equal states sent: met.** No state the loop sent waited on admission; the remaining
+  skips are the loop's own display cap while it is behind real time. Showing more states costs the loop view
+  builds on its simulation thread: CUSA advance ran 30.1 world ticks per wall second against 33.4 before.
+- **Deferred-tier completion under 150 ms p95 for a cutting state: met** (88–143 ms; the wall worker).
+- **Input-to-visible p95 under 100 ms: not met.** Press is 165–187 ms median: the first quantum (60–115 ms of
+  engine time), the view build (20–50 ms) and receipt to visible (about 45 ms, of which 13 ms is admission and
+  the rest the React commit, one frame and the fence poll). The renderer's share is no longer the largest.
+- Level-surface liquid (fluid law 2), 360-frame orbit on the settled a1243 bundle (frozen studio, legacy bodies →
+  level surfaces): 1440 × 900 GPU 8.07 / 12.61 → 8.80 / 13.48 ms, 39.5 → 39.8 fps; 1050 × 720 8.29 / 11.66 →
+  8.01 / 12.42 ms, 39.5 → 39.6 fps. The GPU p95 gate (12 ms) is exceeded on that state before and after.
+- The camera-orbit hold still shows 2 of 22 states (as before the change): with the viewing angle set every
+  frame, states are not shown until the orbit stops. Not investigated.
+- **Fluid law 2 live (November 30, render-finish).** With the law declared the delta merge in the renderer took
+  145–190 ms per CUSA state (`render-live/law2/…/live.json`): `applyViewPatch` copied every container on an
+  edited path once per op, and a law-2 state patches about a thousand cells of `fluid` (quadratic; 5.7 s for
+  1,500 ops on a 12,000-cell dict in a micro-benchmark). Each container is now copied once per patch (4.5 ms in the
+  same benchmark); no wire change. Same harness, loop on, revision 2 at 40 Hz, removal field and fluid law 2,
+  recorded CUSA settings with the tunnel apply, tip camera (`render-finish/live/`, no frames captured):
+
+| Hold, 1440 × 900 | Build | Shown (skipped) | Press ms | Stop ms | Merge ms median / max | Receipt → visible | Pending window |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| CUSA advance | before | 6 | 389 | — | 175 / 186 | about 220 | — |
+| CUSA advance | after | 9 (6) | 209 | 216 | 0.7 / 0.9 | 39 / 82 | 120 / 145 |
+| CUSA apply | before | 7 | 393 | — | 154 / 166 | — | — |
+| CUSA apply | after | 9 (7) | 210 | 85 | 0.7 / 0.8 | 52 / 63 | 2 / 12 |
+| Suction | after | 17 (4) | 191 | 112 | 0.1 / 0.8 | 41 / 64 | 0 / 14 |
+
+  At 1050 × 720 (frames captured): advance 209 / 214 ms press / stop, receipt → visible 37 / 78; apply 218 / 116,
+  52 / 67. Receipt → visible p95 is still over 60 ms on the cutting advance (the React commit and one frame; the
+  wall worker's pending window is separate). Rendering while the scope moves: 83 fps, GPU about 7 ms median.
+- Level liquid after the domain change, 360-frame orbit, 1440 × 900 frozen studio: a1243 law 2 GPU 9.23 / 13.43 ms
+  (before 8.80 / 13.48), 39.3 fps; i1680 8.81 / 10.99 ms, 38.2 fps (no earlier figure on that bundle). The march
+  now ends once under 0.4 % of the light comes back; the 12 ms p95 is still exceeded on a1243.
+
+The live delta now keeps hydrostatic body records when an instrument moves without changing the liquid inventory.
+The body builder also reads occupancy and the law's ledger, so a delta under fluid law 2 rebuilds it even when
+the cell volumes match. Sparse face connectivity replaces the Python union loop for display pools.
+`RESECTIONLAB_REFERENCE_PATHS=field-pool-connectivity` selects the previous implementation. The two paths
+produce identical pool ordering, levels and volumes in the anisotropic-grid comparison. Neither writes engine state.
+
+### Direct live manipulation on the stage 6 recording (December 1)
+
+The production Electron verifier resumed `integrated/run1/stage-6-controlled.ressectionlab` at action 1,726
+(`559780e2…`) on the source-backed EDEN2020 CTRL_1277 fixture with a synthetic lesion. It used the source
+surfaces, stepping revision 2 at 40 Hz, 0.1 s live quanta, the declared sub-cell removal field and fluid law 2.
+The two viewports used the same production build and engine module digests on an M2 Pro with 16 GiB at DPR 1.
+The original warm-only open returned `CACHE_MISS`, then **Resume saved state for practice** returned the saved
+checkpoint in 2.9–3.1 s and admitted it with settled source surfaces in 33.1–34.1 s from the resume click.
+This was an unverified saved-state resume. Cold replay and verified warm-open receipts are separate from the
+gesture timings below.
+
+The right hand used the checked dry-wall approach in `steer-plan.json`, with a 12 mm microscope field at 16°
+tilt and azimuth 150°. Trusted pointer input took the manipulation pad through six alternating 7 px moves.
+Holding W advanced the inactive tool, Space changed the same live gesture to an active cut, and S reversed the
+motion after the act key was released. The CUSA was withdrawn and parked at a checked exterior pose before the
+left Frazier entered on the recorded 1,717–1,720 approach. A separate Space hold applied suction at fixed pose
+with 0.5 vacuum and 40 mm³/s set flow. Its microscope field was 18 mm. The first compact suction probe recorded
+`INVALID_SUCTION_TRACTION_SHIFT_REVISION`. The wire normalizer now preserves the integer revision required by
+the ordinary action contract, and both subsequent runs accepted suction.
+
+Each input latency starts at the trusted DOM event timestamp. The accepted-state endpoint ties a completed
+GPU fence to the sampled intent and looks for the first motion in the requested direction relative to the
+preceding admitted frame. The pose-crossing endpoint measures signed displacement from the last pose visible
+before the input. The view can already have moved farther forward while the reversal command waits, so the
+two fences can differ. The legacy input metric used the pre-input pose test for motion and the first committed
+apply for Space. Space still uses its first committed apply for the accepted-state endpoint. The settled-field
+time requires a completed frame after the deferred wall or liquid work for that state. The median and p95 use
+nearest rank. With nine matched CUSA inputs per size, p95 is the largest observed latency. FPS counts
+submitted frames across the gesture.
+World ticks count physical updates within the sidecar loop, and the loop's wall time includes its input and
+display pacing. Neither quantity substitutes for visible state delivery.
+
+| CUSA with frame capture off | Accepted input p50 / p95 (ms) | Legacy input p50 / p95 (ms) | Apply → recorded / settled (ms) | Reverse direction / pose crossing (ms) | FPS | World ticks per wall s | Sim s / wall s | Sent and fenced (skipped) | Removal |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1440 × 900 | 205 / 663 | 205 / 934 | 224 / 514 | 663 / 934 | 22.3 | 17.7 | 2.10 / 4.74 | 16 / 16 (5) | 1,099 sub-samples, 10 whole cells |
+| 1050 × 720 | 203 / 640 | 203 / 640 | 241 / 501 | 640 / 640 | 22.6 | 18.7 | 2.20 / 4.70 | 17 / 17 (5) | 1,070 sub-samples, 10 whole cells |
+
+For CUSA, DOM event to first dispatch p95 was 12.8 / 20.2 ms at normal / compact, and the first simulation
+sample p95 was 192 / 82 ms. GPU timer p95 was 13.6 / 12.0 ms, and frame interval p95 was 136 / 128 ms.
+Apply quantum median / p95 was 199 / 372 ms at normal and 200 / 357 ms at compact. Reply receipt to fence
+median / p95 was 47 / 397 and 49 / 367 ms. Deferred admission was 7 / 273 and 6 / 249 ms over the sent states.
+Release to the terminal fence was 90 and 108 ms. The trusted gesture and accepted-state delivery are established
+at both sizes. The measured CUSA runs exceed 100 ms p95 and fall below 30 rendered frames and 30 world ticks per
+wall second.
+
+| Frazier with frame capture on | Apply → settled (ms, one press) | FPS | World ticks per wall s | Sim s / wall s | Sent and fenced (skipped) | Liquid volume change (mm³) |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 1440 × 900 | 373 | 10.9 | 27.0 | 1.80 / 2.67 | 10 / 10 (8) | 1,334.36 → 1,318.55 (−15.81) |
+| 1050 × 720 | 247 | 13.6 | 28.6 | 2.00 / 2.80 | 12 / 12 (8) | 1,334.37 → 1,318.58 (−15.79) |
+
+The filmed Frazier numbers include capture overhead. The matched pairs show the central dry wall receding
+after the CUSA, and a band of tissue exposed along the upper-right pool edge after Frazier suction. The clear
+CUSA stills show the tool outside the view and have identical accepted optical camera values before and after
+within each viewport. Full-window stills show focus on the manipulation pad at each size. The earlier filmed
+CUSA probes recorded 934 and 923 removed sub-samples, and their separate build and timing receipts remain with
+the films. The compact mixed run persisted and logged its passed functional receipt, then hung during Electron
+shutdown. The verifier-owned process was terminated after capture, so the job status records a nonzero exit.
+
+The owner's drive holds the plan, raw states sampled by the live loop, stills, films and checksums under
+`qc/engine-continuation-20261201/live/`. `steer-{1440,1050}-final/live.json` and
+`mixed-production-summary.json` contain the mixed-arm receipts. Each final run includes
+`frames/tip-clear-before.png`, `frames/tip-clear-after.png`, `frames/suction-before.png`,
+`frames/suction-after.png`, `frames/cusa-focused-app.png` and `suction.mp4`. The CUSA films are
+`steer-{1440,1050}-film/cusa.mp4`.
+
+The wide-window receipt independently replayed from the saved action-1,726 checkpoint. All ten ordinary setup
+and withdrawal actions and 39 live quanta matched their recorded state IDs. All 26 completed instrument frames
+matched the engine's pose, removed cells and sub-sample count, and the recorded body IDs, levels and volumes
+at the renderer's reporting precision. The physical clock also matched at each quantum. The verified suffix
+ended at `sha256:745366ff5daf51754fadc0a7824c079a7332bf6eabeab4a150b37fc9123fbb59`. The endpoint and
+implementation fingerprint are in `steer-1440-final/action-oracle.json`.
+
+**Native liquid search on the recorded cut.** Two profiled CUSA actions spent 258 and 260 ms in
+the Python priority flood as it found the basin connected to the changing wall. An optional
+`_world_cpp` kernel visits the same neighbors, records every occupancy dependency including
+downhill outlet probes, and orders equal-height cells by their source ID. Select
+`RESECTIONLAB_REFERENCE_PATHS=fluid-priority-flood` for the Python search.
+
+Four fresh, unprofiled replays used the same wide-window input receipt, alternating Python,
+native, native and Python. Each arm reproduced all 49 action IDs and the 26 displayed states.
+Across the seven CUSA applications, per-run median step time was 235.2 / 236.6 ms with Python
+and 196.7 / 197.3 ms with the native search. The respective maxima were 377.4 / 365.8 ms and
+290.7 / 295.2 ms. The compact receipt then reproduced 10 ordinary actions, 42 quanta and 29
+displayed states. These headless times exclude the bridge and drawing. The runner, immutable
+source and all five per-action receipts are in `qc/engine-continuation-20261201/live/flood-ab/`.
+
+**Shifted body occupancy on the recorded cut.** Stepping revision 2 can reuse a private body
+overlay when the scenario shift, rounded source-to-raster movements, and cleared status of
+every base owner at their destinations still agree. The returned occupancy has its current
+cleared mask and independent membership lists. Carried fragments and changed dependencies
+take the original guarded path. Select `RESECTIONLAB_REFERENCE_PATHS=shifted-body-overlay`
+to rebuild on every call. Alternating the execution order on forks of the same input matched
+all 13 paired CUSA action results, 101 recorded action state IDs and 55 fenced displays.
+For the five tissue-removing quanta at each size, median engine step time fell from 238.04 to
+166.47 ms at 1440 × 900 and from 242.95 to 176.65 ms at 1050 × 720. Time inside occupancy
+fell from 43.61 to 10.54 ms and from 46.18 to 11.26 ms, respectively. All 11 warm lookup
+attempts during those quanta reused the overlay. One retained memo used at most 5.23 MiB
+by a conservative container count that excludes the shared scene labels and shift map.
+These timings exclude IPC and rendering. The per-action and aggregate receipts are in
+`qc/engine-continuation-20261201/live/shifted-occupancy-ab/`.
+
+**Reuse when a recorded cut removes local displacement pairs.** In the registered
+CUSA cut, each measured quantum built five occupancy owners. The rebuild between
+warm hits dropped two local displacement pairs while 23,279 rounded operative
+body pairs, their cleared base-owner dependencies, and their body assignments
+held steady. The remaining local claims are resolved in their original order.
+The resolved operative claims are reused when their destinations are disjoint
+from the local claims and all original dependencies still agree. Added or
+rerouted local pairs, changed rounded operative pairs, competing destinations,
+carried fragments, and changed base or material dependencies use the original
+guarded path. Warm owners share immutable membership rows until a caller
+requests the public mutable memberships. The mutable rows and lookup arrays
+remain independent across owners and engine forks.
+
+Four alternating pairs for each recorded wide CUSA cut measured 346.7 → 327.9 ms
+for quantum 20 and 361.3 → 344.3 ms for quantum 21. The selectively refreshed
+lookup took 10.5 and 10.3 ms in the instrumented passes. Full action results,
+all 25 recorded state IDs, and 15 display fences matched. At each measured
+quantum, 122,000 or more sampled raster locations matched the original owner,
+including ordered shared ownership and the exact moved map. The independent
+compact recording reproduced all 35 state IDs and 15 display fences. Four
+pairs there measured 382.4 → 359.2 ms for quantum 30 and 394.2 → 361.3 ms for
+quantum 31. Both reference switches reproduced the same results independently.
+The original eager copy and full overlay refresh are selectable through
+`RESECTIONLAB_REFERENCE_PATHS=shifted-overlay-copy,shifted-overlay-soft-removals`.
+These timings cover the engine. The paired receipts and pinned comparison
+source are in `qc/engine-continuation-20261203/shifted-occupancy/` on the
+owner's drive.
+
+**Building the next display after a cut.** The deferred reply now checks scene metadata
+once around view assembly. It reuses a vessel-lumen view when the cut spared all its
+source wall owners and the other dependencies still match. It sends changed paths for
+operator observations, displaced vacancies and hydrostatic bodies when that reduces
+the packet size. On the same two recorded stage-6 cutting updates, the median of four
+alternating builds per arm fell from 130.0 to 49.8 ms and from 133.7 to 50.0 ms.
+The packets fell from 135.0 to 85.8 kB in each case. The preceding update fell from
+36.8 to 32.5 ms and from 88.8 to 15.7 kB. Each reconstructed display matched the
+full view, including the original state ID. These timings cover view construction
+on an already accepted state. The frozen-source wrapper, per-field comparisons and
+median timings are in `qc/engine-continuation-20261201/live/cut-view/`.
+
+```sh
+live="$HDD/qc/engine-continuation-20261201/live"
+asset="$PWD/testcases/outputs/engine-speed-20261130/integrated/run1"
+.venv/bin/python scripts/dev_job.py run --name live-steer-normal --kind capture -- \
+  env RESSECTIONLAB_REQUIRE_WARM_OPEN=1 RESSECTIONLAB_REHEARSAL_TIMING=1 \
+  RESSECTIONLAB_SOURCE_SURFACE_DIRS="$asset" desktop/node_modules/.bin/electron \
+  desktop/electron/verify-live-practice.cjs "$asset/stage-6-controlled.ressectionlab" "$live/steer-normal-repeat" \
+  --size 1440x900 --stepping r2-40 --removal-field --fluid-law --continuous --plan "$live/steer-plan.json" \
+  --stills --frames --frame-ms 100 --film-stroke suction
+node desktop/scripts/summarize-live-practice.mjs "$live/steer-normal-repeat"
+```
+
+Build the production renderer first. Use `--size 1050x720` and a fresh output directory for the compact run.
+Use `--stills` alone for timing with capture off during both gestures.
+
+Replay a captured gesture with the same source checkpoint. Supply `--source` if that file moved and
+`--profile-state` with a recorded state ID to profile the action ending there.
+
+```sh
+.venv/bin/python scripts/dev_job.py run --kind replay --name verify-steering --wait -- \
+  .venv/bin/python scripts/verify_live_manipulation.py "$live/steer-1440-final/live.json" \
+  --output "$live/steer-1440-final/action-oracle-repeat.json"
+```
+
+#### Same-build repeat with frame capture off
+
+The later 100 ms repeats left capture off during both gestures. Both sizes used the same renderer bundle
+(`index-Cck0BFRt.js`, SHA-256 prefix `6423de518b16`), engine and native extension digests, and implementation
+fingerprint `f23c655d15a4be9b222fe2723ef86f9800e4ef41ba77295ce9d2b52abc85e056`. The normal-size repeat is
+`steer-quantum-ab/arm-100-1/live.json` and the compact repeat is `steer-1050-clean/live.json` in the same HDD
+directory. `clean-production-summary.json` has both repeats. Raw receipt SHA-256 values are
+`980d68204b6f881bd4324f61d3f719a7e64613ca4cfefb2b5382e3ac69ca8ecf` and
+`77085adc165bfa6361fc9c36bcc3a8340989978ba7726c9fa14786cb762d04e0`, respectively.
+
+| Clean repeat | CUSA first direction p50 / p95 (ms) | CUSA FPS / ticks per wall s | CUSA sent and fenced | Frazier settled apply (ms, one press) | Frazier FPS / ticks per wall s | Frazier sim s / wall s | Frazier sent and fenced | Frazier liquid change (mm³) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1440 × 900 | 232 / 627 | 22.57 / 16.25 | 17 / 17 | 333 | 9.98 / 36.84 | 2.40 / 2.61 | 10 / 10 | −15.76 |
+| 1050 × 720 | 185 / 566 | 21.91 / 18.42 | 17 / 17 | 202 | 12.79 / 38.90 | 2.50 / 2.57 | 13 / 13 | −15.73 |
+
+CUSA removed 853 and 1,070 sub-samples and cleared 6 and 10 whole cells, respectively. Frazier passed 30
+world ticks per wall second at both sizes. The end-to-end simulated-to-wall rates were 0.92 and 0.97.
+The compact repeat exited cleanly after writing the receipt.
+
+#### Integrated quiet repeat with terminal acknowledgement
+
+The follow-up used the production `index-1GjdKXJe.js` bundle (SHA-256 prefix `bc5759983e57`) and
+engine implementation `721a3f183d7bcbe9d5da769744901d4d08da0f1541a544d5fcd16e76d5fbc236`. The
+source file, resumed action 1726, CUSA starting state and input plan match the earlier quiet pair.
+Frazier used the same placement plan after each run's actual CUSA cut. Its complete starting state IDs
+differ from the earlier pair. Screenshot capture and profiling were off throughout these gestures.
+
+| Viewport | CUSA direction p50 / p95 (ms) | CUSA crossing p95 (ms) | CUSA FPS / ticks per wall s / simulated s per wall s | CUSA sent / fenced | Frazier settled apply (ms) | Frazier FPS / ticks per wall s / simulated s per wall s | Frazier sent / fenced |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1440 × 900 | 195 / 557 | 878 | 23.92 / 18.07 / 0.45 | 17 / 17 | 219 | 12.79 / 35.09 / 0.88 | 13 / 13 |
+| 1050 × 720 | 244 / 552 | 992 | 22.15 / 16.70 / 0.42 | 16 / 16 | 249 | 13.59 / 31.00 / 0.78 | 12 / 12 |
+
+CUSA removed 1,099 and 1,113 sub-samples and cleared 10 whole cells at each size. The first settled
+cut arrived at 534 and 538 ms. Frazier aspirated 15.75 and 15.78 mm³. All four terminal streams were
+acknowledged, and both processes completed profile cleanup. The saved-state clicks took 34.51 and
+33.62 seconds to admission, including 3.77 and 3.22 seconds waiting on the bridge, respectively.
+Frazier exceeded 30 world ticks per wall second, with submitted frame rates and simulated-to-wall rates
+below the rendering and real-time gates at both sizes.
+
+The receipts and comparison to the earlier pair are in
+`qc/engine-continuation-20261201/live/integrated-quiet-plus-oracle-20261201/quiet/` on the owner's drive.
+
+#### 100, 50 and 25 ms steering intervals
+
+The 1440 × 900 trial used the same production renderer, engine module bytes, 40 Hz world clock,
+and CUSA starting state for each interval. It ran one pass per interval with capture off during each gesture.
+The harness revision changed after 100 ms to add separate Frazier grip recording. The CUSA input sequence
+and its starting state matched across all three passes. Eight trusted movement inputs per pass supplied
+the timing rows. Space apply has its own row in the receipts. The nearest-rank p95 in each column is the
+largest of the eight observations. The original capture timestamps time the commit and GPU fences.
+Exact replay provides the before and after tool poses that identify the first in-direction commit,
+including states that the renderer coalesced.
+
+| Quantum | First sample p50 / p95 (ms) | First directional commit p50 / p95 (ms) | First directional GPU fence p50 / p95 (ms) | Crosses pre-input pose p50 / p95 (ms) | CUSA world ticks per wall s | CUSA states sent and fenced | CUSA removed sub-samples |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 ms | 6 / 242 | 99 / 371 | 183 / 627 | 183 / 938 | 16.25 | 17 / 17 | 853 |
+| 50 ms | 5 / 117 | 63 / 194 | 152 / 800 | 152 / 960 | 13.65 | 17 / 17 | 1,147 |
+| 25 ms | 5 / 213 | 52 / 267 | 132 / 577 | 132 / 1,207 | 8.30 | 20 / 20 | 820 |
+
+The shorter intervals reduced the median movement response. The single reversal took longer to cross
+the earlier visible pose at both shorter intervals, and physical updates per wall second fell. The desktop
+keeps the 100 ms default. The verified suffix shared four ordinary setup actions and matched all 43, 32
+and 39 live quanta, including the separate Frazier run at 100 ms. At 27, 17 and 20 GPU-fenced states it
+also matched the tool pose, removal counts and liquid quantities at display precision. The replay records
+both whole-package fingerprints and the matching engine module hashes. The source checkpoint's earlier
+history remains unverified by this suffix replay. The raw receipts, exact replay script and checksums are
+in `qc/engine-continuation-20261201/live/steer-quantum-ab/`. `ab-comparison.json` links each movement to its
+first matching committed and displayed state IDs.
+
+Four capture-off 100 ms reversals reached the key listener within 0.3 ms and the mailbox within 13.9–24.8 ms.
+The first reverse samples started 27.5–242.4 ms after the keydown. In the wide same-build arm the sidecar
+sampled an older forward request after the keydown but before the new request arrived. That ordinary move
+advanced the tip 0.5 mm and took 226 ms. In the other three runs the reverse request arrived before the
+next engine sample. The two compact runs still took 426 and 442 ms from the first reverse commit to the
+first directional fence. The preceding sent cut state was admitted in each case, and three reverse states
+coalesced while it was pending. `reversal-latency.json` records the mailbox and state timestamps.
+
+#### Full-head Frazier grip and release
+
+The grip verifier used `mechanics-full-head/registered/frazier-contact-ready-v3.ressectionlab` from the
+owner's drive. It explicitly resumed action 282 (`ee15f479…`) with the registered source surfaces, the
+40 Hz world clock, the mechanics V3 lattice and legacy liquid. The right Frazier was inactive at the
+already checked contact point. G engaged grip, one trusted wheel notch withdrew the tip 0.250 mm, and
+G keyup recorded ordinary deactivation. The first displaced fence at both sizes carried 0.070126 mm of
+recorded deformation for held source cell 1,903,397. The following stationary active quantum reached
+0.073677 mm relative to the acquired position. After another 0.10 simulated seconds the released vector
+was [−0.023626, −0.006735, −0.023264] mm RAS, with a residual change of 0.008991 mm relative to acquisition.
+The terminal state had vacuum off and no held source cells.
+
+| Viewport | Sent and fenced (skipped) | Simulated s / wall s | G-down → activation fence (ms) | Wheel → first directed fence (ms) | G-up → neutral fence (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1440 × 900 | 6 / 6 (1) | 0.70 / 4.77 | 1,109 | 1,758 | 1,250 |
+| 1050 × 720 | 6 / 6 (0) | 0.60 / 5.07 | 1,199 | 1,912 | 1,397 |
+
+These filmed arms include capture overhead. The loaded full-window still shows keyboard focus on the pad,
+one held source cell, and the operative-field grip indication. The focused optical camera is identical at
+acquisition, load and release. The held and released comparison stills also have identical accepted tool
+position and orientation. The registered owner triangle projects behind the gray shaft in both comparisons.
+A neighborhood mask excluding gray shaft pixels and their three-pixel margin finds 53 and 29 material
+pixels changing by at least eight channel levels at normal and compact size. Those changes are outside
+the projected owner triangle and the films provide no direct view of that owner's displacement.
+
+Receipts, decoded frame sequences, `grip.mp4`, and the loaded and released stills are in
+`qc/engine-continuation-20261201/live/full-head-grip-{1440x900,1050x720}/` on the owner's drive.
+`grip-fixed-pose-pixel-check.json` gives the camera projection and mask counts. The optical alternatives
+in `grip-oblique-camera-candidates.json` are ranked by clearance from the same loaded tool geometry.
+The production viewer then opened the exact loaded fence (`b655dace…`) in the frozen optics harness.
+Each of five tool-clear oblique views first hit neighboring cavity owner 1,928,447, 0.266–0.323 mm
+in front of the held owner's witness. `frozen-grip-optics/loaded/witness-rays.json` records the actual
+displayed surface intersections.
+The two `action-oracle.json` receipts independently replayed seven and six live quanta from the exact
+embedded checkpoint. Each matched all six fenced views, including held source indices, projected deformation
+vectors, the released vector and the inactive neutral terminal. The terminal ordinary action is pathless
+deactivation of the owned hand, even when the release revision has no target.
+
+#### Filmed CUSA contact with cut-boundary transport
+
+The declared transport trial used the registered full-head CUSA standoff at action 274 (`0e7adae6…`).
+The Desktop explicitly resumed the saved checkpoint and displayed **Cut boundary transport · revision 1**
+without a duplicate global error. The checked right CUSA shaft and inactive standoff were already in the
+package. Space began ordinary application. Twelve trusted wheel inputs requested 3 mm of axial travel,
+Space-up ended application, and an accepted public move returned the tip to the original standoff.
+
+| Viewport | Saved-state click to admission (s) | Space-down to first effect / settled field (s) | Sent / GPU-fenced | Space-up to settled neutral fence (s) | World ticks per wall s | Simulated s / wall s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1440 × 900 | 108.165 | 7.675 / 7.775 | 16 / 15 | 7.568 | 7.88 | 0.197 |
+| 1050 × 720 | 78.996 | 7.183 / 7.304 | 15 / 15 | 10.746 | 8.22 | 0.205 |
+
+Both cuts removed 715 quarter-grid sub-samples (11.171875 mm³) and cleared five whole cells. The settled
+terminal tip advanced 2.99905 mm at each size and its instrument was inactive. Both arms fenced the 0.75,
+1.50 and 2.25 mm checkpoints before release. The fourth checkpoint reached its 12-second wait limit in
+both arms. The physically reached position belongs to the terminal fence after release. Wide quantum 66
+was accepted and arrived in the renderer at 148,174.7 ms in its navigation clock. It was handed to the
+viewer 0.1 ms later and has no recorded GPU fence. The next 47 captured snapshots still showed quantum 57
+on both the canvas and panel. They next admitted the neutral quantum 72. The raw verifier exited 2 at
+both sizes.
+
+The same accepted tip position, orientation and 12 mm optical camera frame the before and retracted
+stills. Both show the new cavity above and to the right of the instrument after retraction. The diagnostic
+movies decoded at both sizes from 157 and 172 captured frames. Photograph cadence and the two saved-state
+admission times are distinct from the renderer and physics measurements in the quiet late-case workload.
+Both Electron processes reached the end of the APFS profile-cleanup trace.
+
+The movies, matching PNGs, and unchanged `live.json` records are in
+`qc/engine-continuation-20261201/live/declared-cusa-ready/cusa/{1440x900,1050x720}/` on the owner's drive.
+`observed-cusa-evidence.json` in that directory links the matched stills by state and SHA-256 and records
+the unfenced quantum, physical counts and release timings. The declared Frazier trial found no retained
+owner at the previous grip pose. The alternate geometric search produced candidates but stopped before
+submitting them to the public engine guard. This filmed pair establishes CUSA contact and removal under
+the declared law. The separate full-head grip films above use the earlier law.
+
+The independent oracle used the frozen film implementation (`f4926a179d45…`). It matched every one of the
+73 ordinary live quanta per size and the subsequent checked retraction, including the engine state IDs and
+physical clocks. It also checked the recorded tool pose and field counters for all 15 fenced states at each
+size. Wide quantum 66 matched as a committed physical action and remained outside the displayed set.
+
+| Exact wide quantum | New sub-samples | Filmed sidecar step (ms) | Direct engine (ms) | Profiled direct engine (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 42, first change | 43 | 572.9 | 463.0 | 526.4 |
+| 57, middle of the changing quanta | 104 | 702.9 | 526.1 | 662.1 |
+
+The second direct prefix profiled only these two state transitions. The profiles attribute 304 and 334 ms
+to the shaft recheck, with pial contact refinement and sparse projection among its nested costs. The
+direct and profiled calls omit the film's view delivery and GPU intervals. The two exact oracles, profiles
+and timing split are in `qc/engine-continuation-20261201/live/integrated-quiet-plus-oracle-20261201/declared-oracle/`.
+
+The physical pial query now merges the local overrides into the sorted rows of the settled brain shift.
+At quantum 42, the median of two paired direct steps fell from 461 to 356 ms. At quantum 57 it fell
+from 518 to 407 ms. Ten complete projections retained identical vertex IDs, coordinates and displacement
+bounds. All 106 traced contact queries, all 74 wide action IDs including retraction, and all 15 fenced
+views matched. `RESECTIONLAB_REFERENCE_PATHS=pial-shift-row-merge` selects the original projection.
+The paired timing and oracle are in `live/declared-pial-projection-ab/comparison.json` in the same archive.
+
+The subsequent compact motion frame stores moved RAS and voxel rows once and gathers the queried faces
+on demand. Its paired steps were 347 → 316 ms and 432 → 402 ms at the same two quanta. All 74 action IDs,
+15 fenced views, 106 contact results and ten complete coordinate frames matched the preceding path.
+`RESECTIONLAB_REFERENCE_PATHS=pial-packed-frame` selects its full-array reference.
+The read-only cut-owner cache separately reduced repeated topology lookups from 45 to 5 at quantum 42
+and from 53 to 13 at quantum 57. Median complete steps in its three-pair comparison were 430 → 424 ms
+and 545 → 512 ms. All 52 capsule results per quantum and the 74-action oracle matched. The selector is
+`cut-owner-patch`. The stationary operative-body pair cache took 51.1 → 28.7 ms and 88.5 → 84.8 ms
+inside shifted occupancy, with all 58 prefix states and clocks checked. Its selector is
+`shifted-operative-pairs`. Each comparison used its own matched software pair.
+
+Changing the controller schedule also changes the physical actions. At quanta 42 and 57 a single
+100 ms action took 429 and 496 ms of direct engine time. Four 25 ms actions at the same target advanced
+the same four world ticks and reached the same tip position. They produced a first result in 157 and
+173 ms and took 648 and 803 ms in total. At quantum 57 they removed 105 sub-samples against 104 in the
+single action. The normal controller retained its 100 ms action duration. The per-action receipts are in
+`live/declared-cut-transport-batch/`, `live/declared-pial-packed-frame-ab/` and
+`live/shifted-operative-pairs-ab/`.
+
+At the first brain shift all 229,225 positions changed. Decoding the full packet and updating the registered
+cortical mesh, including indexed normals and bounds for 307,210 vertices and 612,742 triangles, took
+28.7 ms in the packed implementation against 276.7 ms in the original CPU comparison. Four acquired
+states matched byte for byte. When only 861 positions changed on the older grip pair, the delta required
+57,107 bytes for the field against 4,890,462 bytes for the full field. Preparing the separate brain-shift
+display texture on the first cut fell from 1,649 to 402 ms with identical samples. An acquired late-stage
+vacancy gate took 11.16 ms to filter against 29.28 ms for full-line convolution. These isolated CPU
+comparisons are archived in `physical-visual-coupling/cusa-wall-cpu/`,
+`physical-visual-coupling/brain-shift-cpu/` and `live/cut-view/late-head-1440-cpu/`.
+
+#### Registered CUSA retest after pial and display changes
+
+Both sizes reused the same action 274 checkpoint, twelve wheel notches, four axial milestones and 12 mm
+camera. The retest used `index-C81jM79c.js` (SHA-256 prefix `142256209eb9`) and engine implementation
+`2a6211d174970e6dcdf807703b6d4ac953a5edc24c23ea797590503e3141422e`. It independently times the first
+directionally moving streamed fence for each notch batch, then the fence at its full requested advance.
+Completed non-preview GPU frames during the trusted held interval supply the display rate.
+
+| Viewport | First moving fence by batch (s) | First settled field (s) | Held GPU FPS | World ticks per wall s | Simulated s / wall s | Sent / streamed fences |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1440 × 900 | 2.851, 0.408, 1.203, 11.134 | 5.864 | 2.10 | 6.92 | 0.173 | 16 / 15 |
+| 1050 × 720 | 2.868, 0.772, 0.986, 8.336 | 5.313 | 1.96 | 7.28 | 0.182 | 15 / 15 |
+
+Each loop advanced 276 world ticks over 6.9 simulated seconds. Loop wall time was 39.91 s wide and
+37.93 s compact. The held-input windows used for GPU FPS were 27.61 and 26.59 s respectively.
+
+Both arms cut 716 sub-samples (11.1875 mm³), cleared five whole cells and returned to the initial pose
+for the matched cavity stills. Three of four milestones fenced before release, with both inactive terminal
+states reaching exactly 3 mm of advance. The compact terminal was streamed and acknowledged 11.394 s
+after Space-up. At 1440 the stream reported an acknowledgement timeout for quantum 65. A separate full
+inspection restored the inactive endpoint and fenced at 16.337 s after Space-up. The recovered fence is
+recorded separately from the 15 streamed fences. The strict timing receipts exited 2, and both movies decoded.
+
+Wide quantum 65 reached the renderer at navigation time 114,243 ms and was handed to the viewer 3 ms
+later. Modeled cortex admission dispatched one worker at t=114,351.9 ms for two changed indices. It
+remeshed one of 150 chunks, ran 3.408 s of global fairing and returned a 101.58 MB geometry result 16.547 s
+after dispatch. The previous accepted state stayed on the canvas and panel through 66 captured snapshots.
+The worker returned after the separate inspection handoff, and the matching display geometry installed
+for the recovered endpoint. Modeled cortex preparation exceeded the wide acknowledgement window.
+The worker receipt accounts for 12.2 ms of extraction and 123.6 ms of assembly separately from fairing.
+This diagnostic run enabled the frozen-view worker cache. Its input digest and IndexedDB result writes
+are outside the worker preparation timers. Their contribution to the remainder of the round trip is
+unmeasured. The normal renderer also needed the underlying model admission on this build.
+
+| Viewport | Saved-state click to admission (s) | Bridge response (s) | Modeled-mesh request → last result (s) | Main install (s) | Resumed frame start → submitted → published (renderer s) |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 1440 × 900 | 75.837 | 2.662 | 65.604 | 5.571 | 76.725 → 82.755 → 82.856 |
+| 1050 × 720 | 80.936 | 2.626 | 70.404 | 5.577 | 80.778 → 86.837 → 86.926 |
+
+Both openings queued 23 modeled surface jobs and one label-packing job. They transferred 418,782,048 bytes
+of modeled meshes and 15,231,068 bytes of packed labels at each size. Source archive loading took 1.535
+and 1.373 s. Both resumed publications first appeared in external view. The startup and live work traces
+preserve their frame identities, mode and renderer-stage timestamps. Both Electron shutdown traces reached the end of
+APFS profile cleanup. The movies, stable stills and `receiver-timeout-stage-analysis.json` are in
+`qc/engine-continuation-20261201/live/declared-cusa-fence-retest/cusa/` on the owner's drive.
+
+#### Registered CUSA after source-covered mesh omission
+
+The ordinary production renderer reopened the same action 274 checkpoint using the explicit saved-state
+practice control. Both sizes used the same registered source, 12 mm camera, twelve trusted wheel notches in
+four batches while Space was held, and ordinary checked retraction. The filmed and quiet runs used
+`index-BitVK6qQ.js` (SHA-256 prefix `bd3893388ae3`), engine implementation `2c6211e4168f…`, and the same
+input plan. The quiet runs captured stills outside the timed gesture. All four runs used ordinary renderer
+caching without the frozen-view probe.
+
+| Capture | Viewport | First moving fence from each batch's first notch (ms) | Full milestone fence (ms) | First settled cut (ms) | Space-up to original neutral fence (ms) |
+| --- | --- | --- | --- | ---: | ---: |
+| Filmed | 1440 × 900 | 671, 2718, 994, 2387 | 671, 2718, 2544, 4157 | 1576 | 353 |
+| Filmed | 1050 × 720 | 2877, 270, 1494, 1900 | 2877, 1089, 2998, 3310 | 5592 | 425 |
+| Quiet | 1440 × 900 | 286, 2919, 879, 1566 | 626, 2919, 2210, 3026 | 1313 | 425 |
+| Quiet | 1050 × 720 | 292, 2785, 841, 1572 | 643, 2785, 2192, 2936 | 1309 | 399 |
+
+| Capture | Viewport | Held GPU FPS | GPU FPS through original neutral | World ticks / simulated s / wall s | World ticks per wall s | Simulated s per wall s |
+| --- | --- | ---: | ---: | --- | ---: | ---: |
+| Filmed | 1440 × 900 | 4.52 | 4.47 | 96 / 2.40 / 11.90 | 8.07 | 0.202 |
+| Filmed | 1050 × 720 | 4.30 | 4.31 | 136 / 3.40 / 12.31 | 11.05 | 0.276 |
+| Quiet | 1440 × 900 | 4.87 | 5.06 | 92 / 2.30 / 9.85 | 9.34 | 0.233 |
+| Quiet | 1050 × 720 | 4.90 | 5.01 | 92 / 2.30 / 9.54 | 9.64 | 0.241 |
+
+FPS counts completed non-preview GPU frames. The quiet held windows contained 46 frames over 9.450 s and
+45 over 9.175 s. Through the original neutral fence they contained 50 over 9.875 s and 48 over 9.574 s.
+The cut remained below real-time simulation and the display rate remained around 5 FPS with capture disabled.
+Every run fenced 15 of 15 states sent by the live loop, reached all four milestones before release, advanced
+3.00 mm, sent and acknowledged the original neutral state, and passed the guarded retraction. Separate endpoint
+inspection was unused. Matched before and retracted poses and cameras showed a persistent cavity. Each run
+removed 715 sub-samples (11.171875 mm³) and cleared five whole cells. Both quiet runs reached the same exact
+neutral (`0bbb8bea…`) and retracted (`0fddce0f…`) state IDs.
+
+The largest quiet frame gaps were 2.421 s wide and 2.379 s compact at the same admitted quantum 6
+(`ce743f7c…`). Its delta reached the viewer in 0.2 ms after receipt, and its original GPU fence followed
+1.808/1.788 s after receipt. The source update accounted for 1.313/1.318 s, with zero modeled geometry
+jobs in that interval. Physics kept advancing while the prior frame stayed visible. Later tissue-changing
+quanta 19 and 20 took 0.878–0.987 s in the engine before delivery, showing a separate cost in physical
+stepping.
+
+All four ordinary openings admitted registered source replacements for 23 modeled layers and packed
+15,231,068 bytes of labels in one worker job. For each run, the three cut-related admissions joined the
+actual partial label installs on case, scene, display identity, state and model/source generations. They used
+zero modeled geometry worker jobs. The original film wrapper exited 2 because its omission check selected the
+uncovered-geometry change count. The independent receipt join verifies the intended omission on the immutable
+film data. The corrected quiet observer passed at both sizes. The matched action 274 Surgeon crops from the
+prior renderer and source-covered renderer were pixel-identical in all six comparisons.
+
+The saved-state click-to-admission measurements were 10.892/10.339 s on film and 11.484/21.268 s quiet,
+wide/compact respectively. Bridge responses were 2.845/2.671 s and 2.859/2.824 s. The quiet compact opening
+spent 14.922 s in the modeled-state install span after label packing, compared with 4.554–4.593 s in the other
+three arms. The preceding 75.837/80.936 s openings used the diagnostic worker cache, so those measurements
+combine the effects of cache and renderer differences.
+
+The local records are `qc/engine-continuation-20261201/live/declared-cusa-source-covered-film/` and
+`declared-cusa-source-covered-quiet/` on the owner's drive. The film record contains decoded movies, original
+receipts, `cusa/coverage-reassessment.json` and `matched-surgeon-rgba-proof.json`. The quiet record contains
+the matched stills and `cusa/observed-cusa-evidence.json` alongside the complete fence receipts.
+
+#### Renderer cost at registered CUSA sag onset
+
+The first cut in the wide film changed 249 of 260 accepted vessel paths when brain sag began. The source
+scene rebuilt 253 pieces, including neighboring bores at shared junctions. An exact replay of the five
+published states through quantum 6 found 1,640 ms of vessel work on the main thread in the instrumented
+Node reference run. Sampling attributed about 1.1 s to repeated signed-distance queries for junction
+clipping. The display projected the new brain-shift lattice in a separate 391 ms.
+
+The bore queries now group consecutive cone spans in an ordered bounds tree. A branch is skipped only
+when its positive distance lower bound would have skipped each contained span under the existing rule.
+The brain-shift projection marks the conservative voxel bounds of each sample's finite support and
+evaluates the existing RAS weights inside those bounds. Each dense shift packet is decoded once.
+The final version also evaluates cone and grid coordinates directly, packs taper samples by bucket,
+and retains the existing arithmetic and sample order.
+
+| Quantum 6 work | Reference | Bounds and single decode | Final renderer |
+| --- | ---: | ---: | ---: |
+| Direct source-scene update | 1,540 ms | 862 ms | 629 ms |
+| Instrumented vessel lumen update | 1,640 ms | 921 ms | 678 ms |
+| Instrumented brain-shift grid update | 391 ms | 351 ms | 246 ms |
+
+All three arms installed the same state IDs and rebuilt the same vessel pieces. Mesh positions, normals,
+indices, attributes and owner arrays matched byte-for-byte across all 339 meshes. The shift textures,
+packed labels, cavity clip and three registered pick witnesses also matched. These CPU measurements
+used the renderer's synchronous test backend in Node. Live input latency and completed desktop frames
+still need measurement. The common inputs, separate renderer files, profiles and checksum receipt
+are on the owner's drive in
+`qc/engine-continuation-20261201/live/source-q6-registered-ab-20261203/`. The final renderer's receipt is
+in `scalar-renderer/comparison.json` under that directory.
+
+Large registered vessel updates now prepare two batches of affected walls and the associated
+brain-shift grid on dedicated workers. The previous accepted scene and its picks stay available
+while they run. The renderer installs the result with the current view and tools before submitting
+the frame for a GPU fence. A stale result cannot install across a changed view or source. If a worker
+fails, the same geometry builder runs on the CPU admission path.
+
+The production Electron comparison replayed the same accepted q0, q3, q5 and q6 packets from the
+registered checkpoint at each size. It used the same camera in each pair and captured stills after
+measurement.
+
+| Viewport | Scalar receipt to completed fence | Worker receipt to completed fence | Source-scene update, scalar → worker |
+| --- | ---: | ---: | ---: |
+| 1440 × 900 | 951 ms | 533 ms | 668 → 49 ms |
+| 1050 × 720 | 960 ms | 552 ms | 670 → 49 ms |
+
+The workers prepared q6 in about 400 ms at both sizes and transferred 16.45 MB. At the reported
+fence the cavity had grown from 10,744 to 11,176 triangles in each arm. The settled renderer stills
+were pixel-identical at each size, with the same cameras, owner picks, mesh buffers, packed labels
+and coarse and dense shift textures. These measurements cover the renderer receipt to GPU completion
+for replayed engine views. The first changed frame remains above the 100 ms interaction target.
+The four receipts, settled stills and verification are in `atomic-workers/electron-comparison.json`
+and its neighboring folders in the same local archive.
+
+The localized junction pass preserves a triangle when one vertex is farther from every guarded
+neighboring bore box than the triangle's longest edge. Its exact signed distances cannot change whether
+the original clip keeps them. The remaining triangles use the existing full distance whenever
+its magnitude matters and an ordered sign test for terminal subdivision and bisection. All
+fifteen published frames and the starting view matched the full traversal byte for byte in the
+source replay. The comparison covered ownership, picks, clip fields and both shift textures.
+
+With the narrowed worker request and the same physical packets, the localized pass reduced
+receipt to completed fence from 549 to 407 ms at 1440 × 900 and from 525 to 400 ms at 1050 × 720.
+Worker preparation fell from 390 to 260 ms and from 379 to 248 ms, respectively. Both arms
+fenced the updated cavity and matched settled geometry, ownership and camera at each size.
+These are receiver timings from the matched production replay. The full scene and Electron
+receipts are in `local-junction-work/` in the same archive.
+
+A follow-up kept the localized junction code and tested an exact coarse shift projection in source-grid tiles.
+Each tile used its RAS corner bounds to discard samples whose support could not reach it. The remaining
+samples contributed in the original bucket order. All 16 registered coarse and dense grids matched, including
+the 90 × 83 × 91 q6 grid. An isolated repeated comparison reduced the coarse and dense grid cook from
+about 206 ms to 101 ms. A separate vacancy experiment retained the rest-space gate when its selected removed
+cells matched exactly. At q6 the moving vacancy changed, while the same 30 removed cells defined the gate.
+Rebuilding that gate alone took about 1 ms on the recorded input.
+
+The final combined build took 479 ms from q6 receipt to completed fence at 1050 × 720 and 445 ms at
+1440 × 900. The pinned renderer took 439 ms and 423 ms. The shift worker itself dropped from 199 to 166 ms
+and from 218 to 168 ms. The vessel workers still took longer than the shift worker. Both viewport pairs matched
+accepted states, geometry, owner picks, labels, camera, shift and vacancy textures, and settled pixels. The
+renderer retained the existing paths. The extra vessel worker also lacked a measured completed-fence gain.
+A separate profile measured 33 ms for the accepted shared-pia update and 36 ms for source-vacancy sync.
+The exact inputs, candidate source, measurements, and GPU receipts are under `shift-locality-work/`
+in the same archive.
+
+At the two fixed 12 mm projections, conservative bounds on the preceding and
+accepted walls put 45 compact and 46 wide paths inside the color, depth or
+in-pane pick frustum. The offset lamp can add shadows from outside the view.
+Including shadow casters raises the total to 71 of 253 affected meshes at both
+sizes. Cooking those walls still needs neighboring bore data from 27 further
+paths. The bounds contained all 402,209 old and 402,207 new affected vertices.
+A 20 mm camera pan exposes a triangle on an excluded path, and changing the
+pane aspect alone exposes another. Live publication continues to install the
+complete scene. A view-specific result would need to bind camera, light, pane
+and display mode to the published state before drawing, picking or exporting.
+See `q6-frustum-admission/visibility-audit.json` under the registered q6 archive.
+
+Quantum 6 was the only vessel rebuild after opening in the 16 recorded packets.
+Only five of the 253 recooked paths retained exact position and normal buffers.
+Reusing identical whole buffers could save up to 0.88 MB of a 16.45 MB worker
+transfer and 65 KB of the 4.65 MB uploaded for either recorded viewport.
+Partial uploads could save 113 KB across 1,677 ranges. The expensive bore
+calculations would still run. See `q6-buffer-reuse/receipt-summary.json`.
+
+Caching every source-vertex attachment saved about 15 ms in serial vessel
+preparation before transfer costs. Packed normals saved about 11 ms. Two
+variants that pruned junction distance queries took longer. All 16 packet
+comparisons preserved geometry and owner buffers. These trials have CPU
+timings only. See `rest-vessel-attachments/receipt-summary.json` in the same archive.
+
+#### Native manual interaction on the registered field, December 3
+
+The owner's 28.824-second recording matches the CTRL_1277 Frazier practice package
+at action 282, state `ee15f479…`. It had 40 Hz stepping, a 4³ removal field and a
+local Hex8 patch. It predates cut-boundary transport and hydrostatic fluid law 2.
+Across its 1,554 frames the requested tip first appeared at 6.743 s and the request
+reached the 1.5 mm leash at 6.963 s. The large red change at 8.135 s preceded the
+vacuum request at 23.543 s. No recorded frame confirmed tissue purchase. The owner's
+input packets and resulting episode were unavailable for attribution of that wound.
+
+A new manual episode from the same saved state reproduced the control problem.
+Dragging directly on the field orbited the camera while steering was armed. Depth
+keys advanced and retracted the accepted tip. Withdrawal was disabled for lack of
+an exterior placement. The 16 appended actions included 14 moves, one activation
+and one deactivation. The engine recorded ten new blunt cortical collision events,
+seven before vacuum, with 9 mm³ of additional contusion and 10 mm³ of laceration.
+No fluid was aspirated. The original movie, frame timeline, build hashes and
+separate reproduction are in `qc/engine-continuation-20261201/live/registered/owner-manual-20261202/`.
+
+Two subsequent manual episodes used compatible 40 Hz stepping, Hex8 mechanics,
+cut-boundary transport, the 4³ removal field, hydrostatic law 2 and the finite
+Frazier contact declaration. These are distinct interactions with separate starting
+states and immutable builds. The two episodes and the original traces are in
+`qc/engine-continuation-20261203/live-native-candidate/` on the [owner drive](local-storage-ledger.md).
+
+| Native input and window | Completed GPU frames/s | World ticks/wall s | Simulated s/wall s | Input and visible response |
+| --- | ---: | ---: | ---: | --- |
+| 1440 × 900, first stationary Frazier hold | 4.99 | 10.70 | 0.267 | Activation accepted in 452 ms, purchase visible in 1,150 ms. Release accepted in 264 ms and visible in 337 ms. |
+| 1050 × 720, three CUSA cutting holds | 6.50–6.91 | 11.39–12.20 | 0.285–0.305 | The three visible cut changes took 898, 741 and 1,057 ms from Space down. |
+
+The wide frame rate counts completed non-preview GPU frames between G down and G up.
+The world rates cover the entire live loop including neutralization. All five published
+wide states reached a GPU fence. The tip stayed stationary while the vacuum held
+two source owners in this first trial. Checked axial withdrawal and exchange to irrigation succeeded
+later in the same saved episode with the injury ledger unchanged.
+
+The compact 55-second normal-speed recording starts at action 275. The operator
+advanced by keyboard and wheel, held Space at three depths and retracted. Each
+hold published one newly cut geometry, or 0.34–0.43 new cut states per wall second
+over the individual loops. Together they removed 273 sub-samples (4.265625 mm³).
+Across the filmed loops, all 33 streamed states reached a GPU fence. Matched movement
+inputs had p95 240 ms to accepted motion and 553 ms to its visible frame. Lateral
+reversal, checked withdrawal and exchange to Frazier were saved after the film.
+The full continuation to 316 also recorded 13 mm³ more contusion and 10 mm³ more
+laceration. The appearance combines those injuries and CUSA removal. Gross irrigation
+and removal were both 76.67 mm³ with zero liquid retained at the end. This film
+does not demonstrate local field clearance or moving Frazier traction.
+
+#### Continuous checked desktop sequence with fluid law 2, December 3
+
+The 1440 × 900 and 1050 × 720 production windows resumed the same registered CTRL_1277
+CUSA standoff at action 275 (`adc82949…`). Both used 40 Hz stepping, local Hex8 mechanics,
+cut-boundary transport revision 1, the 4³ removal field, hydrostatic liquid law 2 and the
+finite Frazier mouth declaration. Trusted desktop input drove the ordinary pose, Apply,
+withdrawal, exchange and live grip controls. Both arms saved action 293 (`a6384fa3…`)
+with the Frazier inactive and outside the field. Each saved package retained the starting
+12 injury events and 30 mm³ of recorded prior laceration.
+
+| First observed GPU-visible state (seconds from recording start) | 1440 × 900 | 1050 × 720 |
+| --- | ---: | ---: |
+| CUSA cavity, 719 removed sub-samples and 5 cleared cells | 4.72 | 4.61 |
+| Hydrostatic irrigation | 5.65 | 5.50 |
+| After local CUSA aspiration | 6.24 | 6.11 |
+| Checked CUSA withdrawal, cavity clear of the tool | 8.34 | 8.27 |
+| Frazier grip acquisition | 19.83 | 19.57 |
+| Frazier has drawn the held wall by 0.500 mm of tip travel | 21.80 | 21.52 |
+| Neutral grip release | 22.68 | 22.39 |
+| Final checked Frazier withdrawal | 25–26 | 25–26 |
+
+The fixed microscope camera shows a new cavity edge during the accepted CUSA stroke. The
+shaft and sleeve cover part of the cavity until withdrawal. At identical camera and CUSA
+pose, small pale translucent patches appear after the irrigation pulse and mostly disappear
+after aspiration. The modeled pulse retained 6.666666 mm³. The following step aspirated
+0.687288 mm³ and spilled 2.298346 mm³, leaving 3.681032 mm³. At the end 0.138176 mm³
+remained and the integer hydrostatic balance closed exactly. Physical adhesion remains
+unresolved. The nearby cut-wall probe put the closest wet cell 0.772 mm from the posed
+wall on this cut.
+
+During the Frazier draw the held source owners moved 0.395 and 0.408 mm at the measured
+0.500 mm tip displacement. The fixed-camera loaded and released views show a subtle change
+in the exposed cavity wall. The shaft masks the directly held owners at this view angle.
+The accepted poses, owner deformation vectors and matching GPU fences supply the direct
+motion evidence.
+
+| Moving-grip measurement during capture | 1440 × 900 | 1050 × 720 |
+| --- | ---: | ---: |
+| Completed non-preview GPU frames/s during the held input | 5.23 | 5.28 |
+| World ticks/s through neutral release | 8.72 | 8.83 |
+| Simulated seconds per wall second | 0.218 | 0.221 |
+| Activation accepted / first visible (ms) | 287 / 364 | 281 / 355 |
+| Release accepted / first visible (ms) | 732 / 919 | 719 / 899 |
+| Matching GPU fences for streamed states | 7/7 | 7/7 |
+| First matched draw accepted / its changed tissue state visible (ms) | 683 / 862 | 683 / 853 |
+| Fenced states with changed held or released owner deformation per wall second | 1.56 | 1.58 |
+
+The motion, physics and visibility rates remain below the real-time targets. These measurements
+come from the filmed arms. The 30.000-second versions use the contiguous interval from the first
+frame through the checked withdrawal and settled tail. Both full one-minute captures, timestamped
+matched stills, source-frame hashes, and production workspace saves are retained in
+`qc/engine-continuation-20261203/live-native-candidate/integrated/` on the [owner drive](local-storage-ledger.md).
+The renders use `index-Bbwa8XIn.js` (SHA-256 prefix `b836f9294911`).
+A separate checked CUSA withdrawal from the same pre-cut state produced a tool-clear
+before view at each size. `matched-tool-clear/` pairs it with the filmed end view at
+the identical camera, with both hands withdrawn and zero versus 719 new sub-samples.
+
+A separate uncarved wide preflight moved 0.25 mm outward and then 0.50 mm in the
+opposite direction. The reversal reached the accepted engine pose in 78 ms and its
+matching GPU fence in 144 ms. It overshot the original standoff by 0.25 mm, which
+stopped that preflight before cutting. The trusted events and matching state receipts
+are in `integrated/reversal/`.
+
+A separate 1440 × 900 setup check opened the uncarved parent action 250. Starting practice
+installed the 40 Hz world clock and sub-cell removal field at actions 251 and 252. Both
+hands remained withdrawn. The **Local tissue mechanics** panel offered **Limit Frazier
+tissue grip to supported cut walls** after **Transport cut boundaries with local tissue
+motion** was selected. The ordinary **Use continuum at proposed tip** action accepted
+both revision declarations at action 253 (`f3b7610a…`). Unchecked, checked and accepted
+stills and the returned action are in `live-native-candidate/finite-mouth-ui/` under the
+same owner-drive study.
+
+#### Continuous checked desktop sequence with local wetting, December 3
+
+The production app resumed the registered action 275 standoff (`418463791b64…`) with
+the declared 40 Hz clock, local Hex8 mechanics, 4×4×4 removal field, transported cut
+boundary, finite Frazier contact and fluid law 3. The harness used trusted pointer,
+keyboard and wheel events on ordinary controls. Both arms used the same 12 mm microscope
+camera. The CUSA cut used the checked **Apply tool** stroke, followed by a stationary
+0.20-second irrigation pulse and a 0.12-second aspiration pulse. Live **G** and two wheel
+notches acquired and drew the same Frazier contact, then neutralized it before checked
+withdrawal. Confirmation of physical input and publication came from matching engine
+states and non-preview GPU fences.
+
+| First visible event (seconds from capture start) | 1440 × 900 | 1050 × 720 |
+| --- | ---: | ---: |
+| New CUSA cavity | 4.21 | 4.04 |
+| Irrigated state | 5.08 | 4.91 |
+| Cleared after aspiration | 5.67 | 5.46 |
+| Frazier holds two owners | 19.50 | 19.00 |
+| Frazier has drawn back 0.50 mm | 21.51 | 20.97 |
+| Grip released | 22.45 | 21.80 |
+| Checked final withdrawal | 25.80 | 25.10 |
+
+The cut removed 719 sub-samples (11.234375 mm³ of sub-cell removal), and the removal
+count increased by five whole cells. The irrigation pulse added 6.666666 mm³ to the dry cut field.
+Aspiration removed the admitted fluid. Final integer input and removal were both 34,952,536
+quanta, with zero spill and ending inventory. The 0.50 mm draw moved the held owners
+0.395 and 0.408 mm. The injury ledger remained identical to the opening ledger, with
+12 earlier events. Both hands finished withdrawn at action 293 (`c0cfcf848650…`). An
+independent [matched dry, wet and aspirated study](surgical-physics-v2.md#fluid-law-revision-3-local-transport-and-an-exterior-outlet)
+tests whether the wet signal lies on supported cut-wall geometry. The movie holds the same
+camera and accepted tool pose during irrigation and aspiration. In the native cavity crop,
+irrigation changed 373 and 216 pixels by at least eight RGB levels. The dry-to-dry crops
+differed by 63 and 28 pixels at the same threshold. The wet signal is subtle in the movie.
+
+The filmed moving-grip intervals had 5.40 and 5.13 completed GPU frames/s, 8.28 and 8.73
+world updates/s and 0.207× and 0.218× simulation speed. Activation reached the engine in
+351 and 337 ms, and the matching GPU fence followed at 434 and 411 ms. Release reached
+the engine in 771 and 687 ms, and the matching fence followed at 984 and 870 ms. All seven
+streamed grip states were fenced at each size. These captured intervals still miss the
+real-time gates.
+
+The full continuous captures and the 30.000-second playback copies share their first 900
+decoded frames. Both short copies include the complete checked withdrawal. Separate checked
+pre-cut withdrawals (`b0a43736668b…`) provide matching tool-clear stills with zero new
+sub-samples. The compositor samples, movie and source checksums, stills and saved packages are in
+`qc/engine-continuation-20261203/live-native-candidate/integrated-law3/` on the [owner drive](local-storage-ledger.md).
+The snapshot uses production bundle `index-Bo4hEMuN.js`, checked world binary `0235ac7a4e3f…`,
+and engine implementation `4a4160138a64…`.
+
+#### Native drag completion and the oblique Frazier view, December 3
+
+At 1050 × 720 the unmodified renderer received three native mouse sequences with a
+primary-button down, coordinate-changing moves reporting `buttons=0`, and a release at
+the new endpoint. They produced zero accepted motion. With the reviewed endpoint fix,
+four viewport and two pad drags each committed one inactive motion quantum. The ±19 px
+viewport pair moved 0.375 mm each way. The larger viewport and pad pairs reached the
+0.500 mm quantum cap, with 0.708 mm and 0.191 mm remaining to their requested targets.
+The three reversals returned to the exact opening tip coordinates and camera. The six
+delivered pointer releases reached the engine in 113–236 ms and a matching GPU fence in
+138–559 ms.
+
+At 1440 × 900 the native app opened the exact Law 3 pre-grip at action 285, and the
+operator made two stationary **G** acquisitions and releases. No accepted tip translation
+occurred in either held loop. After ordinary **Activate tool**, the checked **Move tool**
+step at action 303 translated the tip +0.250079 mm in R. An exact replay of all 20 accepted
+states found 0.462 and 0.476 mm of movement in held owners 1903730 and 1903897. The modeled
+reaction reached 0.01790 N. **Release tool** neutralized both contacts and left 0.0083 and
+0.0086 mm of residual owner displacement at the stationary pose. Checked withdrawal
+traveled 50 mm and ended with both hands out at action 305, with the opening injury and
+removal ledgers unchanged. The ordinary move took 2,461 ms to return and 2,913 ms to its
+matching GPU fence. The native first-input recording covers the first **G** release at
+action 288. Subsequent actions have input, acceptance and publication receipts.
+
+The paired continuous checks repeated the same Law 3 sequence in the fixed 32°/105°
+microscope view selected by the supported-wall visibility comparison. The film at each
+size shows the displaced cavity rim during a 0.50 mm draw. Each 30.000-second delivery
+matches the first 900 decoded frames of its full capture, with checked withdrawal at
+26.15 and 25.92 seconds. The 1440 × 900 and 1050 × 720 moving-grip intervals had 5.01 and
+4.70 completed GPU frames/s, 7.80 and 7.95 world updates/s, and 0.195× and 0.199× simulation
+speed. All seven streamed states were fenced at both sizes. The new view improves tissue
+visibility and the motion still misses the real-time gates.
+
+The stationary neutral check still runs before a held grip state can be committed. When
+that exact engine and action reach release, the bridge reuses the detached result and
+commits through the ordinary cancellation fence. Alongside the checked endpoint, it
+retains just the new action and receipt from history. With the archived oblique Law 3
+grip inputs, the reference release took 196–236 ms and reuse took 5.3–5.4 ms. All seven
+state IDs, the final snapshot and the merged view matched. The separate mailbox-to-commit
+pair measured 235.75 ms with the reference path and 6.46 ms with reuse. These timings end
+at bridge commit. `RESECTIONLAB_REFERENCE_PATHS=live-grip-neutral-reuse` selects the
+previous solve at release. The paired receipt is under
+`qc/engine-continuation-20261203/neutral-grip-release-reuse/` on the owner drive.
+
+In four reciprocal-order 1440 × 900 production desktop runs, every arm reproduced
+the archived seven accepted state IDs and their seven matching GPU fences. Each
+arm moved the held tip by 0.50 mm before release. The neutral step fell from
+190.9 to 6.1 ms at the median. Median key-up to the visible neutral frame fell
+from 709 to 616 ms. The prior move was already running when the key came up.
+Release dispatch to the start of neutralization took 340 and 372 ms, and neutral
+commit to completed frame took 175 and 234 ms, respectively. The four receipts
+are in `neutral-grip-release-reuse/native-wide-a45be4fb-registered/paired-neutral-native.json`
+in the December 3 archive.
+
+An accepted G-up now cancels a still-uncommitted grip move when it wins the request
+fence. A move that has won the fence stays in the recording. In the matched native
+wide test, G-up arrived during a second 0.250 mm draw from the same accepted pose.
+The reference completed that draw. The new path kept the prior tip position. Release
+IPC to neutral commit fell from 446 to 7.4 ms, and trusted G-up to the matching neutral
+GPU fence fell from 838 to 231 ms. Both arms then accepted and fenced ordinary exterior
+withdrawal with both hands out. Independent engine replay reproduced each arm's
+committed IDs and checked the 50 mm withdrawal with unchanged injury and removal
+ledgers. `RESECTIONLAB_REFERENCE_PATHS=live-grip-move-preemption` selects the previous
+interactive behavior. Receipts are in `grip-release-preempt-move/` in the December 3 archive.
+
+In a separate hands-on 1440 × 900 test at action 285, holding G for 1.806 s
+acquired two cut-wall owners and releasing G neutralized vacuum. All seven
+accepted states reached a matching GPU fence. The first held frame appeared
+1,003 ms after key-down and the neutral frame 338 ms after key-up. Two short
+Right and Left keypresses then moved the inactive tip 0.0833 mm each way,
+restoring the starting RAS position exactly. The corresponding frames appeared
+332 and 396 ms after key-down. The fixed camera and unchanged removal ledger
+are recorded with the input trace in
+`neutral-grip-release-reuse/visible-wide-a45be4fb/personal-cua-frozen/`.
+
+In a hands-on compact run on `b7c450ec`, the first G hold acquired two
+cut-wall owners. G-down to the first displayed grip took 459 ms and G-up to
+visible neutral took 110 ms. S went down 13 ms after G-up and remained down
+for 229 ms, through the neutral frame. The app recorded no S movement. A
+later W press moved the inactive tip 0.083 mm. The second G hold showed
+vacuum after 306 ms but acquired no tissue, then showed neutral 85 ms after
+release. The ordinary Withdraw button completed at action 313. Its matching
+frame appeared 2.24 s after the click, with both instruments out. The raw
+keyboard trace and receipts are in `visible-grip-compact-b7c450ec-r1/` in the
+December 3 archive.
+
+The controller now retains a newly pressed direction through a successful
+G-up while that key stays down. In the matched compact window the reference
+dropped the held S input. The corrected controller started two inactive moves
+after neutral and moved 0.538 mm. Both arms completed a checked withdrawal.
+In a repeat, pressing S 13 ms after G-up and holding it through neutral
+moved 0.541 mm. Releasing S before neutral, holding Space through neutral,
+leaving the pad with Tab or continuing to hold an S pressed before G-up each
+produced zero subsequent steering. The native input, action and GPU timing
+receipts are in `held-s-release-native-b7c450ec-plus-ui/` and
+`held-s-release-native-safe-controls/` in the December 3 archive.
+
+In the freshly built compact app at `62ad4eef`, a hands-on G hold at action
+285 acquired two wall owners. The first held frame took 440 ms and release
+took 97 ms to become visible. S went down 14 ms after G-up, while release
+was still pending. Three inactive moves retracted the tip 1.042 mm and W
+reversed it by 0.583 mm. The first moving frames appeared 287 and 341 ms
+after the respective key presses. Every move started while its key was
+down. The ordinary withdrawal then retracted the tip 50 mm at action 297
+and appeared 1,242 ms after the click. The camera and removal count stayed
+fixed. See `visible-primary-final-frazier/` in the same archive.
+
+The archived matches, local inputs, movie source frames and saved checkpoints are in
+`qc/engine-continuation-20261203/live-native-candidate/pointer-completion-native-review/`
+and `integrated-law3-oblique/` on the [owner drive](local-storage-ledger.md).
+
+#### Progressive cut and held direction reversal, December 3
+
+The fixed oblique camera recorded four ordinary checked CUSA applications of 0.20 seconds
+each along the original 3 mm stroke. The same Law 3 checkpoint advanced through strictly
+increasing source-owner removal masks of 16, 239, 495 and 726 sub-samples at both sizes.
+The third step stopped after 94.5% of its requested travel for tissue aspiration. The fourth
+reached the original endpoint and brought the total to 11.34375 mm³ of sub-cell removal.
+The opening injury ledger was unchanged. The 6.666666 mm³ irrigation pulse cleared after
+aspiration, with zero ending liquid and spill. The two 31-second unspliced excerpts include
+all four cut states, the irrigation and aspiration, the Frazier sequence and the final checked
+withdrawal. Both are decoded-frame matches to the starts of their full 60-second captures.
+
+At the first pit the shaded depression and visible tube were separated by 47–49 native
+pixels in the wide view and 37–38 in compact. The 16 removed source-grid centers were
+1.883–1.949 mm from the accepted tip and 1.875 mm forward along the shaft. They were
+1.35–1.83 mm farther from the microscope than the tip. The declared powered radius is
+2.0 mm, from the 1.5 mm working radius and 0.5 mm assumed fragmentation margin. The
+0.5 mm outer radius metal tube ends at the working center. The visible separation includes
+a real physical gap between the metal and the removed sample centers.
+
+On that intact registered line, a scratch comparison of 288 trusted rays through the
+authored 0.39–0.50 mm annulus found a 1.618 mm minimum pial gap at the first filmed pit
+pose. The unchanged powered Apply with amplitude, vacuum and irrigation set to zero
+stopped on the aspiration hold with a 1.438 mm minimum gap and no removal or injury.
+An inactive checked approach began recording injury at 1.125 mm of advance while the
+annulus remained at least 1.243 mm from the pia. These checks expose a reach limit for
+contact-only annular acquisition along this guarded line. The experiment kept the current
+laws and used the illustrative authored bore geometry.
+
+Two further checked approaches on intact CTRL_1277 tissue rotated the tip
+7.00° and 6.84°. Both hit the existing aspiration hold with 1.469 and
+1.416 mm of clearance from the metal ring to the pia. All 216 registered
+rays per approach had trusted support. On the existing cut wall the
+corresponding support was unknown. Each trial preserved the injury, removal
+and liquid ledgers.
+
+A flat generated coupon isolated a second cause. The stock rounded shaft
+cap first touched the registered surface while the open metal rim was still
+0.4999–0.5001 mm away. At that pose continuous triangle contact preceded
+contact with any removal sample center. The 288 sampled rays through the
+rendered annulus crossed the flat face once the metal rim reached its plane.
+That last pose was a geometry probe. The ordinary zero-effect approach stopped
+earlier at the coupon's closed-access guard and then withdrew. Eleven controls
+preserved the tissue and fluid state. These probes place separate bounds on
+the current shaft and working-tip approximations. See `annulus-feasibility/`
+under the progressive-film archive for the retained evidence.
+
+Experiments in fresh porcine tissue found that tip impact and fluid forces during
+the forward stroke both contributed to fragmentation. Integra reports up to
+0.355 mm of tip stroke for one 23 kHz Excel handpiece and describes suction
+drawing tissue into contact. Neither source establishes the simulator's 2 mm
+spherical treatment reach. A contact-based model would need the posed distal
+surface, its swept motion, and the displacement of supported tissue drawn toward it.
+[Bond and Cimino, 1996](https://pubmed.ncbi.nlm.nih.gov/8701547/) · [Integra CUSA Excel technical brief](https://app.sales.integralife.com/advanced-energy/tissue-ablation/cusa-excel/cusa-excel-system/cusa-excel-technical-brief.pdf)
+
+The Frazier drew both owners 0.395 and 0.408 mm at a 0.500 mm tool displacement, then
+reversed 0.250 mm in the same hold. The reversal reached the engine and matching GPU fence
+in 474/673 ms at 1440 × 900 and 601/808 ms at 1050 × 720. The filmed grip ran at 6.04 and
+5.53 completed GPU frames/s, 8.99 and 8.08 world updates/s, and 0.225× and 0.202× simulation
+speed. The accepted grip streams had 10/10 and 9/9 matching fences. Both hands finished
+withdrawn at 28.51 and 29.38 seconds. The films, raw frames, mask proof, motion and gap
+receipts, and matched tool-clear stills are in
+`qc/engine-continuation-20261203/live-native-candidate/integrated-law3-progressive/` on the
+[owner drive](local-storage-ledger.md).
+
+A separate hands-on trial used the compact production app at device-pixel ratio 2.
+From the registered Law 3 state at action 275, a single click on **Apply tool**
+requested the original 0.8 s powered stroke in one command spanning 32 world
+ticks. The accepted reply arrived after 1,992 ms and its matching GPU frame
+after 2,836 ms. The main process handled the request for 1,846 ms, then the
+reply took another 141 ms to reach the renderer. Action 276 reproduced the
+historical state ID and removed 719 sub-samples (11.234375 mm³), emptying five
+source cells. A click on **Withdraw tool** with a 1 s duration retracted the
+CUSA 50 mm. The reply arrived after 1,795 ms and the matching frame after
+1,892 ms. The camera and removal count stayed fixed through withdrawal. With
+the metal clear, the wall had a smooth brown interior, a pale rim and little
+visible depth contrast. The delay forced a pause between steering decisions.
+These are individual command timings from the qualified framed build, whose
+UI predates the subsequent held-direction fix. The matched stills, input
+events, replies, GPU fences and build identity are in
+`visible-law3-powered-cusa-r1/` in the same archive.
+
+#### Matched quiet live performance with the combined build, December 3
+
+The comparison reused the registered action 274 CUSA checkpoint, the same 12 mm microscope
+camera, both viewport sizes at device-pixel ratio 1, and twelve trusted wheel notches in four
+batches while Space stayed held. The normal production renderer had capture disabled during
+manipulation. The 40 Hz Hex8, cut-boundary transport and removal-field declarations, and the
+original liquid law, matched the earlier quiet runs. Both combined arms fenced all 15 streamed
+states, reached the checked depth, removed 715 sub-samples and five whole cells, and completed
+the original neutral fence and ordinary retraction.
+
+| Measure | 1440 × 900 earlier → combined | 1050 × 720 earlier → combined |
+| --- | ---: | ---: |
+| Completed GPU frames/s while held | 4.87 → 8.42 | 4.90 → 8.51 |
+| World updates/s | 9.34 → 13.20 | 9.64 → 14.14 |
+| Simulated seconds per wall second | 0.233 → 0.330 | 0.241 → 0.353 |
+| First moving pose commit, p95 across four matched batches (ms) | 2,714 → 1,258 | 2,584 → 1,218 |
+| First moving GPU fence, p95 across four batches (ms) | 2,919 → 1,384 | 2,785 → 1,341 |
+| First settled cut from Space down (ms) | 1,313 → 1,072 | 1,309 → 916 |
+| Space up to the original neutral GPU fence (ms) | 425 → 309 | 399 → 259 |
+
+Commit timings pair the ordinary engine quantum with the same first visible moving state.
+The world-loop interval fell from 9.85 to 5.76 seconds and from 9.54 to 5.66 seconds. The
+feedback schedule sampled fewer quanta inside the shorter loops. Fixed-input engine state
+equivalence remains covered by the replay receipts. These runs still miss the 30 FPS,
+30 updates per second, 1× simulation and under-100 ms p95 targets.
+
+The frozen combined snapshot had implementation fingerprint `83700947be74…`, strict loaded
+world binary `0235ac7a4e3f…`, and loaded production bundle `index-Ce0PXVRD.js` (`f5da3a7a824c…`).
+That bundle names `sourceMotion.worker-x2_MUaDB.js` (`930fd058aefd…`) for the source-motion
+work. The non-preview completion matched registered source and display identities at each
+size and took 401 and 405 ms. The paired inputs, hashes, worker evidence and original receipts
+are in `qc/engine-continuation-20261203/live-native-candidate/combined-quiet/` on the [owner drive](local-storage-ledger.md).
+
+A repeat on pinned `ef9624ed` used the same quiet inputs, backend and two
+cameras. It fenced all 15 streamed states per size and removed the same 715
+sub-samples and five source cells. At 1440 × 900 and 1050 × 720 respectively,
+completed-frame rates reached 9.25 and 9.87 FPS and first moving GPU fences
+reached 1,275 and 1,154 ms p95. First accepted motion took 1,128 and 1,021 ms
+p95. World throughput fell to 12.53 and 13.36 ticks/s (0.313× and 0.334×),
+and release-to-neutral GPU time increased to 357 and 332 ms. The feedback-paced
+input schedule can produce different numbers of simulated ticks. All four depth
+targets and the retracted final pose matched the earlier pair.
+`combined-quiet-ef9624ed/paired-metrics.json` in the same archive records both
+arms and their source checks.
+
+The same production gesture on `b7c450ec` used the original checkpoint's
+liquid law and 40 Hz clock. The wide run advanced 76 ticks and the compact
+run advanced 72. Each displayed all 15 sent states, removed 715 sub-samples
+and five whole cells, and completed the checked retraction. The fixed-camera
+measurements below exclude screen recording during the gesture.
+
+| Measure | 1440 × 900 | 1050 × 720 |
+| --- | ---: | ---: |
+| Completed GPU frames/s | 9.11 | 9.16 |
+| Visible tool pose or removal changes/s | 1.71 | 1.91 |
+| Settled cavity removal changes/s | 1.33 | 1.53 |
+| Physical ticks/s | 13.63 | 13.08 |
+| Simulated seconds per wall second | 0.341 | 0.327 |
+| Wheel input to first accepted moving pose, p95 of four batches (ms) | 828 | 581 |
+| Wheel input to first visible moving pose, p95 of four batches (ms) | 1,217 | 1,287 |
+| Space-up to visible neutral state (ms) | 325 | 273 |
+
+The first accepted moving pose includes an intermediate state even when the
+renderer receives a later pose first. With that definition the comparable p95
+on `ef9624ed` was 907/767 ms, wide/compact. The visible p95 improved by 58 ms
+wide and increased by 133 ms compact. In the slow compact batch, 798 ms
+elapsed between first accepted motion and its frame. The sidecar built the
+reply in 271 ms, delivery took 90 ms, and the renderer took 437 ms. In the
+wide run, building the previous stationary step's reply took 226 ms before
+the engine sampled the new intent. Receipts and matched stills are in
+`combined-quiet-b7c450ec/` in the same archive.
+
+The Electron main process now scans and counts only each arriving slice of a
+sidecar response until the newline arrives. Previously it rescanned the entire
+partial line for every pipe chunk. The two 5.72 MB replies at the first global
+shift took 44.4 and 49.8 ms to read, parse, expose and emit through the
+production sidecar. Incremental line assembly took 7.7 and 7.5 ms on the same
+bytes. All 15 events per size retained their order and complete payload. The
+32 MiB per-line limit still counts decoded UTF-8 bytes, excluding the newline.
+These timings end at main-process emission. The input references, checks and
+reproducer are under `qc/engine-continuation-20261203/q6-sidecar-framing/` on
+the [owner drive](local-storage-ledger.md).
+
+The Python reply builder now reuses the display window derived from the same
+opening geometry during brain-shift initialization. It also counts the quotes
+and backslashes in long printable ASCII strings when proving that a reply fits
+the JSON budget. If it cannot prove the reply fits, the existing encoder
+checks it. On the exact saved inputs and original binary, compact q6 reply
+construction fell from 191 to 134 ms and wide from 186 to 132 ms. All 30
+transmitted replies, reconstructed browser views and next display bases
+matched, along with all 37 physical state IDs. An isolated native byte-count
+prototype took 114–116 ms for the same complete replies. Select `view-shift-display-window`
+and `json-budget-ascii` in `RESECTIONLAB_REFERENCE_PATHS` to repeat the
+original operations. The comparison is in `quiet-reply-b7c450ec/` in the
+December 3 archive.
+
+With those Python changes held fixed, a subsequent live pair used the
+original and incremental Electron line readers. Wide and compact each sent
+the same q6 state across their two arms. Time from estimated sidecar send to
+renderer receipt fell from 90 to 52 ms wide and from 136 to 82 ms compact.
+Time from commit to the completed frame for that state fell from 766 to
+713 ms and from 873 to 817 ms, respectively. All four arms preserved the
+cut, release and checked withdrawal. Every sent state reached its matching frame.
+
+| Final 12-notch gesture | 1440 × 900 | 1050 × 720 |
+| --- | ---: | ---: |
+| Completed GPU frames/s | 8.88 | 9.21 |
+| Visible tool pose or removal changes/s | 1.81 | 1.84 |
+| Settled cavity removal changes/s | 1.45 | 1.43 |
+| Physical ticks/s | 13.72 | 13.05 |
+| Simulated seconds per wall second | 0.343 | 0.326 |
+| First accepted moving pose, p95 of four batches (ms) | 556 | 474 |
+| First visible moving pose, p95 of four batches (ms) | 1,217 | 768 |
+| Space-up to visible neutral (ms) | 324 | 336 |
+
+The corresponding first-visible p95 with the original reader was 1,185 ms
+wide and 958 ms compact. The improvement at q6 did not give a consistent
+whole-gesture latency improvement at both sizes. The wide arms advanced 80
+ticks each and displayed 16/16 and 15/15 sent states. The compact arms
+advanced 68 ticks each and displayed 14/14 in both. Receipts are in
+`q6-sidecar-framing/native-qualification/` in the December 3 archive.
+
+#### Live render metrics: definitions
+
+The December 3 "completed GPU frames/s" counted frames of an on-demand renderer with a
+fixed camera, so it measured how often accepted states arrived, not how fast the renderer
+can draw. Its "p95" was the largest of four feedback-paced batches. From December 3 the
+live harness (`desktop/electron/live-render-metrics.cjs`, used by every
+`verify-live-practice.cjs` run) reports six separately named groups. All timings are on
+the renderer clock. The held window runs from the first to the last trusted input change.
+Screen capture is off for timing runs. A recorded run is a separate run and says so.
+
+- **Continuous render rate.** Frames submitted per second over the held window. The report
+  includes frame intervals, CPU submission time and GPU timer time per frame (median, p95,
+  maximum, and counts over 16.7 and 33.3 ms). It also reports main-thread stalls: the
+  lateness of a 4 ms timer chain, kept when over 8 ms.
+- **State delivery.** Accepted live states received by the renderer, shown (first drawn
+  by a GPU-fenced frame) and skipped (coalesced by the engine or received and never
+  shown), per second, plus receipt to first shown.
+- **Visible physical change rate.** Fenced frames per second that differ from the previous
+  frame because of an engine change. Each kind is counted from the renderer's per-frame
+  `engineFrame` record (`engineFrameTrace.ts`): instrument pose or activation, removal
+  or cavity geometry, tissue displacement, and liquid. Geometry settle delay runs from the
+  engine's accepted commit, and separately from renderer receipt, to the first fenced
+  frame whose `settledStateId` is that state or a later one. It is reported for states
+  that change removal geometry. Whole-cell removal and brain-shift states are listed
+  separately and not averaged in.
+- **Input to visible.** Each trusted input change is classified: press (W, S or a wheel
+  notch from rest), direction reversal, stop (last motion key up), activation (Space or G
+  down) and release (Space or G up). The latency runs from the input's event time to the
+  GPU fence of the first frame whose drawn, engine-accepted instrument shows the
+  consequence. Each input is bound to the live intent revision it produced (loop and
+  sequence). Only a state of that loop that consumed that revision or a later one can
+  count, so a later input's effect is never credited to an earlier one. For press, the
+  tip moves 0.01 mm along the requested shaft direction. For reversal, it moves 0.01 mm
+  back from the farthest point drawn after the input. For activation, the drawn slot is
+  active or the state is an accepted apply quantum. For release, the state is not an
+  apply, or it is the terminal state of the loop the release ended. For stop, it is any
+  consuming state or that terminal state. An input whose consequence the engine never
+  executed is counted in `inputs` but not in `measured`. Geometry latency runs from an
+  activation or a press while active to the first settled frame with more removed
+  sub-samples. Each row is split into input to engine sample, sample to commit, commit
+  to receipt and receipt to fence. `--trials N` replaces the scripted gesture with N
+  cycles of phase-randomised input changes. Each step waits a random interval and never
+  waits for the display, so a p95 is over at least N inputs of each kind.
+- **Simulation rate.** World ticks and simulated seconds per wall second and lag, as the
+  live loop reports them, not derived from frames.
+- **Memory.** Working sets of the renderer, GPU and main processes from Electron and the
+  sidecar RSS from `ps`, sampled every 500 ms: start, peak and end.
+
+Each run writes `run.liveRender` in `live.json` and the raw trace as
+`trace-<kind>-<size>.json`.
+
+#### Exact contact acceleration for the registered cut
+
+The stock CUSA pose search now prepares transported retained boxes and their bounding spheres once
+per ordered source cover in its read-only world scope. Each probe still computes its own broad cover,
+tests its capsule, and traverses the same bisection. The memo is limited to four covers of at most
+4,096 sub-samples each and requires the same pinned state, transport evaluator and frame. The
+point–triangle kernel also skips duplicate endpoint features and impossible line features for
+coincident endpoints while retaining the original witness order. Select the original paths
+independently with `RESECTIONLAB_REFERENCE_PATHS=cusa-prepared-pose` or `point-triangle-contact`.
+
+Four alternating before/after pairs used the same starting states and recorded actions for the two
+slow wide-film cutting quanta. The comparison overlaid the three production Python files on
+`1ed014d9` with the original recorded native module. The candidate fingerprint was `9345b9b78ab9…`.
+The combined changes reduced median engine step time from 741.9 to 536.9 ms (27.6%) for quantum 20
+and from 805.2 to 528.6 ms (34.4%) for quantum 21. Either original path could be restored independently
+with the same complete action results and state IDs. Separate instrumented comparisons matched all
+75 sphere positions and owner lists in the pose searches and the binary distance and witness outputs
+of all 254 triangle queries in the two quanta. Each of these cuts still took about 0.53 s to advance
+0.10 simulated s.
+
+Replaying the full wide and compact film receipts reproduced 25 and 35 original state IDs
+respectively, with 15 original display fences verified in each. The verifier also checked recorded
+tool poses, removed sub-samples and cells, liquid levels and volumes, and the world clock. These
+measurements are engine replay timings. Admission and display timing require a live capture.
+The pinned inputs, timing pairs and oracle reports are in
+`qc/engine-continuation-20261201/live/registered-contact-20261203/` on the owner's drive.
+
+#### Pial contact and triangle witnesses
+
+The pial query now prepares the moved triangles, source-owner trust, orientation and proximity
+of their vertices to edited tissue once for each reused cover. The current closest-point check
+still runs for each probe. Prepared rows belong to a single projection and edit tree, with at
+most eight covers of up to 4,096 faces each. `RESECTIONLAB_REFERENCE_PATHS=pial-contact-face-cache`
+restores the per-query face tests.
+
+The optional `_world_cpp` build fuses the zero-length capsule's face, edge and vertex tests
+into one binary64 pass. It keeps the reference feature order and compares the rounded distances
+so exact ties return the same witness. `point-triangle-native` selects the NumPy specialization
+independently. The Python path also handles an absent extension, unsupported buffers and coordinates
+outside the finite qualified range. The live implementation seal binds the selected native entry point
+and its build receipt.
+
+Three rotated same-input comparisons from `5b4bda06` measured the two slow late-cut quanta.
+Software profile times include profiling overhead.
+
+| Quantity (ms) | Quantum 20, baseline → both | Quantum 21, baseline → both |
+| --- | ---: | ---: |
+| Median engine step | 562.9 → 415.6 | 564.1 → 419.8 |
+| Inclusive triangle evaluation | 115.5 → 25.7 | 109.0 → 20.5 |
+| Exclusive pial refinement | 105.2 → 19.3 | 103.2 → 19.3 |
+
+Every paired arm produced the same full action result and state ID. A separate audit matched
+the NumPy results byte for byte across 230 native queries and 263,603 triangles in the recorded
+quanta. The combined trial reproduced 25 wide and 35 compact action IDs and 15 original display
+fences at each size. The remaining late steps take about 0.42 s per 0.10 simulated s.
+The input and build hashes, samples, profiles and receipts are under `narrow-phase-comparison/`
+in the same drive directory.
+
+#### Settled pial displacement bounds
+
+Each of the two late wide quanta rebuilt 229,225 shifted cortical rows four times, while
+only 875–883 local rows were affected and the shifted vertex membership stayed identical.
+The pial query now shares one projection within the existing read-only world pin. When
+the settled row membership and order agree, it computes the displacement bound from
+the exact updated rows and the greatest untouched member of a cached set of up to
+2,048 leading settled norms. It retains the full reference affine product and uses
+the full bound scan when the settled membership changes or the shortlist is exhausted.
+The original paths are selectable independently as `pial-world-pin` and `pial-settled-bound`.
+
+Eight alternating, warm pairs used independently advanced histories and each arm's
+own preceding pial memo. Wide quantum 20 went from 354.4 to 326.4 ms and quantum 21
+from 384.1 to 358.5 ms. The corresponding compact trial measured 357.8 to 334.8 ms
+and 385.5 to 359.6 ms for quanta 30 and 31. The production replay reproduced 25 wide
+and 35 compact action IDs and 15 original display fences at each size. The paired
+audits matched the packed voxel coordinates, RAS positions, moved vertex IDs and
+maximum displacement bytes. Receipts and the exclusive profiles are in
+`post-overlay-profile/`, `pial-natural-compact/` and `pial-scoped-production-wide/`
+in the same drive directory.
+
+#### Occupancy and pial edit checks during a registered CUSA cut
+
+The unshifted revision-2 raster reuses the ordered claims of moved exposure bodies
+when their rounded source pairs, body ownership and cleared base occupants agree. Soft
+tissue and held fragments still compose against the current state. A shared destination
+uses the full composition and collision check. Each published occupancy owns its
+destination and membership maps.
+
+Pial contact now checks a shared source vertex's edit proximity and ownership once
+within a registered projection and edit tree. The witness table holds one immutable
+byte per vertex. Face orientation and closest-point checks use the same geometry and
+probe rules. Set `RESECTIONLAB_REFERENCE_PATHS=unshifted-operative-overlay,pial-edit-vertices`
+to select the two original paths, separately or together.
+
+Four warm, alternating pairs executed each 800 ms stroke on the same pinned inputs.
+Median engine time fell from 1.77 to 1.35 s for the recorded local-wetting stroke and
+from 1.76 to 1.37 s for hydrostatic fluid revision 2. Both strokes ran all 32 world
+ticks with the same state ID at each tick. The local-wetting stroke advanced
+0.59 simulated seconds per wall second. The audit matched the prepared geometry
+and trust for all 164 pial face covers per stroke and every ordered entry in
+21 reused operative overlays. The recorded local-wetting replay also matched
+all 18 action IDs from the cut through Frazier withdrawal. In the separate
+local-wetting profile, inclusive occupancy time fell from 751 to 272 ms and
+prepared face witness time from 265 to 81 ms.
+Source and binary checksums, per-tick IDs and the replay driver are in
+`qc/engine-continuation-20261203/active-contact-throughput/production-reuse/` on the owner drive.
+
+The closest-point query still evaluates the complete ordered cover. When it finds
+a physical hit, only touching faces can add owners, so the edit and orientation
+checks run on those faces. A query without a physical hit still considers all faces
+for inside and outside witnesses. Set `RESECTIONLAB_REFERENCE_PATHS=pial-deferred-trust`
+to evaluate face trust before the distance query.
+
+Four warm alternating pairs against `ef9624ed` reduced the same strokes from 1.33
+to 1.20 s and from 1.35 to 1.26 s, respectively. The audit matched the full
+distances and closest points at 540 originating calls per stroke, including
+156 edited physical covers and 44 covers without physical hits. The audited
+trust rows fell from 305,943 to 33,667 per stroke. The recorded strokes supplied
+no protected contact IDs. An additional 20 actual physical probes per law
+reproduced the same results with a source contact marked protected, across ten
+reference configurations. Every world-tick ID and all 18 replay action IDs
+through withdrawal matched. The source, timing pairs, and leaf audit are in
+`qc/engine-continuation-20261203/active-contact-throughput/deferred-pial-qualification/`
+on the owner drive.
+
+The Hex8 tick also reuses the checked cut-edge ledger and selects nonzero
+history and displacement rows in array order before writing the existing
+state fields. Four rotated four-arm runs on `ef9624ed` measured the two
+changes together at 1.32 → 1.26 s for the local-wetting stroke and
+1.32 → 1.28 s for hydrostatic revision 2. Each combined run was faster
+than its matched reference. Individual changes had mixed timing on the
+hydrostatic stroke. Both individual selectors and the combined path
+reproduced all 32 tick IDs on each law, and the combined path reproduced
+the 18 local-wetting actions through withdrawal. The comparisons used the
+preceding pial implementation. These differences cannot be added to the
+deferred-trust timings above. Use `hex-cut-edges` and `hex-sparse-publication`
+in `RESECTIONLAB_REFERENCE_PATHS` to restore the original operations.
+`active-contact-throughput/hex-publication/` in the same archive contains
+the four-arm timings, source hashes and replay driver.
+
+The Hex8 admissibility check uses a Frobenius bound on the displacement gradient
+to certify batches safely inside the original volume and strain limits. It leaves
+a numerical margin to each limit and uses the original determinant and singular
+value tests whenever the bound is inconclusive. Both successful paths continue
+through the obstacle check. Set `RESECTIONLAB_REFERENCE_PATHS=hex-admissible-strain` to use
+the original numerical checks throughout.
+
+On `a45be4fb`, the 26 admissibility checks in each registered stroke took about
+63 ms under the original path and 13 ms with the bound. Four warm alternating
+pairs measured whole-engine medians of 1.20 to 1.10 s for local wetting and 1.22
+to 1.14 s for hydrostatic revision 2. The guard profile isolates about 51 ms of
+savings per stroke. Both strokes reproduced all 32 tick IDs. The 18-action
+local-wetting replay matched all 364 ticks, all 269 guard decisions, and every
+obstacle query. It certified 253 batches and used the original numerical checks
+for all 16 loaded-grip batches. The replay and boundary tests are in
+`active-contact-throughput/hex-admissibility/certificate/` in the same archive.
+
+The 0.8-second local-wetting stroke checked 352 ordered shaft segments. Only
+one inserted segment per tick had pial or cut-wall candidates. The first
+withdrawn segment prepared geometry also needed by that inserted segment.
+A separate conservative screening prototype returned the same 352 results
+and skipped zero queries. Median shaft time went from 241 to 249 ms. The
+per-segment receipt is in `active-contact-throughput/shaft-query-study/by-segment.json`.
+
+#### Native flat-tip contact and the revision 2 engine step, December 3
+
+Configuration: stepping revision 2 at 40 Hz, removal field revision 2 (flat
+tip, `pia-clipped-v1`), tissue mechanics revision 3, registered CTRL_1277
+scene. Headless, engine step only (no view build): 20 CUSA quanta of 0.1 s
+(12-notch receipt, 80 world ticks) and the 7-quantum Frazier grip receipt
+(28 ticks). One run per arm through `scripts/dev_job.py`. "Before" selects
+`RESECTIONLAB_REFERENCE_PATHS=flat-tip-native,cut-owner-patch-memo,material-contact-batch,flat-tip-patch-set`.
+
+Where a CUSA quantum went before (mean ms per quantum; spans nest):
+
+| Stage | ms |
+| --- | ---: |
+| World ticks (4 per quantum) | 48.2 |
+| of which Hex8 tick (mechanics revision 3) | 22.1 |
+| of which shaft recheck | 9.1 |
+| Keyed and shifted occupancy (`surgical_brain_shift` overlay reuse checks) | 18.3 |
+| State id | 14.6 |
+| `touched` chain (flat-tip gather, cut-owner query, material and lumen refinement) | 13.3 |
+| Metrics | 4.9 |
+
+With any one stage at zero the quantum mean (about 100 ms) would fall by that
+row: occupancy to about 82 ms, Hex8 to about 78 ms, state id to about 85 ms.
+No single stage brings the p95 under 60 ms.
+
+| Arm | Quantum median / p95 / max (ms) | Tick median / p95 / max (ms) | Ticks per wall s | Sim / wall | Peak RSS | Fork |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| CUSA, before | 89.8 / 148.3 / 171.3 | 12.0 / 21.3 / 48.3 | 40.0 | 1.00 | 1053 MB | 1.6 ms |
+| CUSA, after | 82.0 / 125.6 / 127.6 | 11.1 / 17.5 / 36.3 | 45.8 | 1.15 | 1062 MB | 1.4 ms |
+| Frazier grip, before | 177.2 / 187.1 / 187.5 | 12.1 / 13.5 / 35.7 | 22.2 | 0.56 | 1074 MB | 2.5 ms |
+| Frazier grip, after | 186.7 / 195.7 / 195.7 | 12.1 / 13.1 / 33.0 | 21.5 | 0.54 | 1134 MB | 2.1 ms |
+
+The CUSA engine step holds 30 ticks/s and 1× at the 0.1 s quantum in median
+and in total, but its p95 quantum (126 ms) is still above 100 ms. The Frazier
+grip does not reach either target; its difference is run-to-run noise, since
+the grip uses none of the changed paths. Its quantum is dominated by the
+registered pial transport (`surgical_pial_boundary._single_transport`, 56 ms
+per quantum) and the Hex8 tick.
+
+Exactness: state ids after every quantum and every inner substep and world
+tick were equal between the two selections (CUSA 20 quanta and 110 inner ids;
+Frazier 10 prefix ids, 7 quanta and 35 inner ids). The recorded oracle runs
+`A` (120 actions from source), `B` (1184, 15 actions) and `D` (1513, 15
+actions) of `scripts/engine_segment_bench.py` exited 0 with the kernels
+selected, and the 13 state ids of the removal field revision 2 acceptance
+script equal those of its first run.
+
+Still Python: Hex8 (mechanics), the shifted-occupancy reuse checks, state id
+and metrics, pial transport, and the assembly of `gather`. The next lever for
+CUSA is the occupancy overlay reuse check, which walks label and body maps to
+prove the overlay unchanged; immutable mappings would make it an identity
+test. For the grip it is the pial transport. Code and build are in the
+[C++ acceleration record](cpp-acceleration.md#native-flat-tip-contact-of-removal-field-revision-2-_contact_cpp-december-3).
+
+#### Memory during a registered CUSA hold
+
+The sidecar used to retain every committed engine object until the operator released the control.
+A streamed view delta only needs the last displayed ancestor and the current endpoint. A replay
+of the compact registered gesture at action 274 exercised the same 20 accepted states and the
+same 15 displayed states under both implementations. The maximum number of engine objects
+retained by the lineage fell from 20 to two. In fresh processes using identical pinned source
+and native binaries, peak sidecar RSS fell from 1,471 to 1,327 MiB. This measures process memory
+on the recorded gesture. The Mac's swap use depends on the rest of its workload.
+
+Set `RESECTIONLAB_REFERENCE_PATHS=live-view-lineage` to retain the complete historical chain.
+Compiled module identities, source, inputs, per-quantum counts and receipts are archived under
+`qc/engine-continuation-20261203/live-view-lineage/` on the [owner drive](local-storage-ledger.md).
+
+#### Direct viewport input on the registered compact case (December 3)
+
+The 1050 × 720 production window resumed registered CTRL_1277 boundary 275
+with the 40 Hz world clock, local Hex8 mechanics, source-pial contact,
+sub-cell removal, cut-boundary transport and hydrostatic fluid revision 2.
+After neutral axial retraction to boundary 279, two trusted Chromium input
+gestures moved 18 CSS pixels across the operative field in opposite directions.
+Each changed the accepted tip by 0.352 mm. A press and release at distinct
+positions, without an intermediate move, also changed the accepted tip by
+0.352 mm in one action. The optical camera matched throughout. Injecting an
+intermediate move reporting zero pressed buttons recorded no input or action.
+The fastest regrab produced a lost-capture event and stopped after the first
+accepted move. The separate renderer test used a delayed terminal display and
+verified that an independent queued reverse rebases on the accepted pose when
+capture persists, and that Escape, a changed hand or an expired request
+discards it.
+
+A separate native computer-use run opened the local-wetting case at action 275 on build
+`9f435ea2`. Two primary drags in the operative field and one on the pad moved the cursor
+but left the physical tip stationary. The app received a primary down, displaced moves
+reporting zero held buttons, then an up at the new position. The three gestures produced
+no steering intent. The same operator then reversed with the arrow keys, advanced with
+the wheel, applied the stationary CUSA, withdrew and selected irrigation.
+
+| Native input | Physical result | Input to first accepted / matching GPU display |
+| --- | --- | --- |
+| Right arrow | 1.042 mm lateral travel | 212 / 561 ms |
+| Left arrow | 1.583 mm in the opposite direction | 94 / 204 ms |
+| Wheel | 0.250 mm axial travel | 76 / 146 ms |
+| Space held at the new pose | 11 apply quanta, zero tissue removed | 89 / 165 ms |
+| Checked withdrawal | 50.0 mm to the exterior | 601 / 648 ms |
+| Select irrigation | Right hand accepted the new instrument at action 296 | 374 / 413 ms |
+
+An earlier Space press ended while the preceding arrow gesture was still draining and
+produced zero apply actions. Injury totals and the source case file stayed unchanged.
+The synchronized native events, engine actions and GPU receipts are under
+`qc/engine-continuation-20261203/live-native-candidate/latest-native-compact-275-296/`
+on the [owner drive](local-storage-ledger.md).
+
+The [native drag retest and Frazier measurements](#native-drag-completion-and-the-oblique-frazier-view-december-3) cover the corrected controls on this checkpoint.
+
+#### Live state stream (December 3)
+
+A live loop started with `stateStream: true` publishes on a second, binary pipe. The sidecar's fd 3 is opened with `--stream-fd 3`, and the code is in `src/resectionlab/surgical_state_stream.py` and `desktop/src/surgical-state-stream.ts`. Stdout keeps the JSON protocol for requests and terminal results. The desktop requests the stream whenever the main process opened the pipe; `RESSECTIONLAB_STATE_STREAM=0` restores the JSON live path, which stays the reference.
+
+- **POSE** (88 bytes plus 112 per slot): sent at once for every committed quantum, refusals included. It carries the state id, the slot poses bit for bit, status, operation, an operator-observable outcome class and wall-clock stamps. The renderer receives it as the `surgical-accepted-pose` DOM event, before any React state change.
+- **FIELD**: one shown state, as a view delta against the newest acknowledged token. Pial rows, `removed`, `moved`, `deformation` and removal-field rows travel as typed sections; the rest is the residual view-delta JSON. Only one FIELD frame is unacknowledged at a time, and states in between are coalesced. With the stream there is no 0.2 s display interval.
+- A writer thread encodes and writes frames, and never reads the engine.
+- A shared-memory ring would need a native Node addon, so it was not built. A pipe write takes 0.2 ms median and 12 ms p95 for FIELD frames.
+
+Headless arms on the real head, 20 CUSA quanta of 0.1 s from the recorded receipt, two repeats each, plus the Frazier grip receipt (7 quanta). Both arms use one build; "JSON" runs the same code without `stateStream`:
+
+| Arm | Bytes per shown state, median (p95) | Simulation-thread publish per state | Engine step, median (p95) | Ticks per wall second | Sim / wall |
+| --- | --- | --- | --- | --- | --- |
+| CUSA, JSON | 267 kB (5.72 MB) | 58–70 ms | 137–142 (248–264) ms | 19.3–20.0 | 0.48–0.50 |
+| CUSA, stream | 192 kB FIELD (4.46 MB) + 352 B POSE | 58–60 ms | 152–155 (267–306) ms | 18.8–19.2 | 0.47–0.48 |
+| Grip, JSON | 271 kB (279 kB) | 57–59 ms | 282–304 (349–362) ms | 13.1–13.9 | 0.33–0.35 |
+| Grip, stream | 195 kB FIELD (3.85 MB) + 352 B POSE | 52–62 ms | 288–293 (347–366) ms | 13.3 | 0.33 |
+
+Pacing to real time did not change the CUSA result. The JSON arms were 19.1–19.8 ticks/s and the stream arms 18.0–18.5 ticks/s.
+
+The stream cuts bytes by about 28 %. It also delivers the accepted pose 50–150 ms sooner than the shown state, because a POSE frame needs no view build. Throughput does not change. View building (`publish.build_view`, 46 ms median) still runs on the simulation thread: native code barely releases the GIL, and scene memos are shared with the engine, so a threaded build would race them. Engine stepping is 70 % of wall time, so the 30 ticks/s and 1× targets are not reachable by publication changes alone. The FIELD encode (20 ms median, mostly the residual JSON) runs on the writer thread but still holds the GIL.
+
+Exactness:
+- Real-head grip, decoded at emission and merged by the ordinary view-delta rules: 7 of 7 FIELD frames equal `engine.view` with display fields.
+- `tests/test_surgical_state_stream.py` checks the same on generated cases: a CUSA cut with removal and settling under three random acknowledgement-skip patterns, and a grip, draw and release.
+- A Python-encoded golden fixture is decoded by the TypeScript decoder and merged through `SurgicalViewDeltaStore`.
+
+The stream changes no engine code path.
+
+**In the hidden app.** This used the render-loop owner's harness: `verify-live-practice --trials 30`, 30 phase-randomised, non-feedback-paced inputs per condition, on the registered CUSA standoff and on Frazier pre-grip 285. Stepping was revision 2 at 40 Hz, with the removal field on, at build `cb5fe006` plus other owners' uncommitted tree. In the "stream" arms each quantum is 0.1 s. In the "tick" arms, `RESSECTIONLAB_LIVE_QUANTUM_S=0.025` makes each quantum one world tick, so the intent is sampled every tick and each tick is one recorded action with its own POSE frame. Input-to-visible is the trusted input to the GPU fence of the first frame drawing the matching accepted pose, median / p95 in ms; the in-table counts are measured inputs out of all inputs.
+
+| Condition | Ticks/s | Sim/wall | States/s | Press | Reversal | Activation | Release | Geometry change |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| CUSA 0.1 s, 1440 × 900 | 13.4 | 0.34 | 2.9 | 480 / 690 | 470 / 648 (22/30) | 311 / 585 | 212 / 328 | 917 / 2003 (19/30) |
+| CUSA 0.1 s, 1050 × 720 | 13.2 | 0.33 | 2.9 | 492 / 806 | 480 / 684 (23/30) | 292 / 634 | 201 / 309 | 855 / 1084 (15/30) |
+| CUSA tick, 1440 × 900 | 7.2 | 0.18 | 3.9 | 260 / 429 | 391 / 618 (29/30) | 212 / 294 | 162 / 240 | 756 / 2078 (17/30) |
+| CUSA tick, 1050 × 720 | 6.8 | 0.17 | 3.6 | 335 / 453 | 402 / 592 (26/30) | 238 / 300 | 179 / 269 | 746 / 2112 (25/30) |
+| Grip 0.1 s, 1440 × 900 | 17.5 | 0.44 | 3.0 | 532 / 810 | 273 / 639 (11/30) | 260 / 506 | 124 / 156 | – |
+| Grip 0.1 s, 1050 × 720 | 16.8 | 0.42 | 3.0 | 402 / 803 | 287 / 526 (12/30) | 346 / 454 | 96 / 260 | – |
+| Grip tick, 1440 × 900 | 4.3 | 0.11 | 3.7 | 451 / 551 | 420 / 553 (27/30) | 292 / 356 | 192 / 320 | – |
+| Grip tick, 1050 × 720 | 4.3 | 0.11 | 3.6 | 414 / 571 | 405 / 544 (25/30) | 294 / 341 | 187 / 315 | – |
+
+The renderer ran at 71–89 fps, with receipt-to-shown of 50–69 ms p95.
+
+None of the three gates is met: at least 30 updates/s, at least 1× real time, and input-to-visible p95 under 100 ms. One-tick quanta lower the CUSA press and activation p95 by about 40 % but halve the tick rate. A grip tick also pays the neutral-release probe each tick.
+
+The headless profile of 80 one-tick CUSA actions, with profiler overhead, splits the cost per tick:
+
+| Part | Time per tick |
+| --- | --- |
+| Engine step | 85 ms |
+| — contact refinement in `touched` | 38 ms |
+| — world tick | 31 ms |
+| — shaft plan | 13 ms |
+| Scene metadata proofs (four per tick, about 2.7 ms each) | 10.6 ms |
+| State id | 5 ms |
+| Bridge request setup | 5 ms |
+| View build and view delta, for each shown state (`engine.view` 47 ms) | 66 ms |
+
+The view build runs on the simulation thread between ticks. An input that arrives during it waits for it, then for one tick step, before its POSE frame can leave. Meeting 30 ticks/s needs three things:
+- a tick of about 25 ms or less, which is native contact work;
+- metadata proofs, state id and request setup proved once per held control or made incremental;
+- the view build moved out of the simulating process, or replaced by dirty-region fields produced by the tick itself. The GIL rules out a thread for this.
+
+#### Live tick stage profile and the live transaction (December 10)
+
+`scripts/live_tick_profile.py PACKAGE --out R.json [--config C.json] [--quanta N] [--seed S] [--compare OTHER.json]`
+drives `LiveLoop` in-process on a saved package. It uses a seeded script of held controls (advance, hold and apply,
+reverse, lateral sweep, apply, release), a real FIELD/POSE stream with acknowledgement and the live stage timers
+(`rehearsal_timing.LIVE_STAGES`). The timers cost under 0.15 % of a quantum and write no state; timed and untimed
+runs give the same ids. `--compare` exits 1 if any per-quantum state id differs. The sidecar's `--rehearsal-timing`
+now also times `surgicalLiveLoop`.
+
+After the first ordinary quantum of a held control the loop admits a `surgical_bridge.LiveTransaction`. Later quanta
+check identity (case entry, frozen archive, cached engine, sole-writer state id, pending commit) and step with
+`SurgicalEngine.step_detached`, which makes one state copy where fork and step made two. Outcome metrics are computed
+when a state is shown or at the end of the loop. One scene-metadata scope spans the loop, and
+`surgical_scene.metadata_checkpoint` gives each quantum and each shown state the proof an action's scope ends with,
+so a scene edited during the loop still fails before the next state is published. Refusals, grips, full cases, study
+replays, task domains and planar-blade scenes take the ordinary request.
+`RESECTIONLAB_REFERENCE_PATHS=live-transaction,live-metadata-chain` selects the previous paths.
+
+Measured on this Mac (M2 Pro, 16 GiB, other agents running) with 160 one-tick quanta, seed 1, from the registered
+CTRL_1277 CUSA standoff checkpoint. "Integrated" declares Hex8 revision 4, embedded vessels, membranes and the
+pia-clipped removal field on that state. All 160 per-quantum state ids are equal before and after and between the
+new and the reference selection, and `engine_segment_bench` workloads B and D exit 0.
+
+| Arm | Fixed overhead per quantum (ms) | Ticks per wall second | Quantum median / p95 (ms) |
+| --- | ---: | ---: | ---: |
+| Checkpoint laws, before | 17.14 | 7.12 | 73.8 / 107.4 |
+| Checkpoint laws, after | 9.33 | 7.26 | 70.3 / 100.6 |
+| Integrated, before | 13.03 | 4.70 | 68.9 / 97.1 |
+| Integrated, after | 6.16 | 4.77 | 65.1 / 99.6 |
+
+The fixed overhead that remains is the canonical state id (2.4–4.8 ms), one state copy (1.3–1.8 ms) and one metadata
+proof per quantum and per shown state (1.35 ms each). The gate of 40 ticks per wall second is unmet and is set by
+physics and view building, not by this overhead. Per world tick in the integrated arm, with the tissue at rest
+(0 Newton iterations): the Hex8 revision 4 tick takes 47 ms, of which the membrane block is 26 ms and the coupling
+assembly 11 ms; the narrow contact substep takes 35 ms on the quanta that have one and free flight 21 ms on the
+others. A shown state costs 138 ms of view building on the tick thread (58 ms under the checkpoint laws). This arm
+does not load the tissue, so it understates a late cut.
+
+A later change of December 10 keeps the membrane, vessel and coupling-assembly results resident between ticks and
+reuses them only when the exact bytes of their inputs are unchanged
+([record](surgical-physics-v2.md#resident-coupled-blocks-with-identical-results-december-10)). On this arm, reference
+and new path run back to back under the same heavier machine load, the Hex8 revision 4 tick falls from 74.2 to
+10.4 ms per tick with all 160 state ids equal.
+
+Checks: `tests/test_surgical_live_transaction.py` (ids, history, timeline, shown replies and outcome key order
+against the reference at quanta of 0.025 s and 0.05 s, skipped shown states, `step_detached` against fork and step,
+a scene edit during the loop, proof counts) and `tests/test_live_tick_profile.py`.
+
+#### Dirty-set view building and typed field records (December 10)
+
+**Dirty-set view building.**
+
+`surgical_view_delta.build_view` already omits a view field whose state reads (`DEPENDS`) did not change since the
+acknowledged base. The registered pia (`sourcePialBoundaryV1`) and the pia-clipped material boundary
+(`materialBoundaryV1`) had no entry and were rebuilt for every shown state (65 ms and 46 ms of the 151 ms build on the
+integrated arm). They now declare their reads (`DIRTY_SET_FIELDS`) and `SurgicalEngine.view` skips their builders when
+omitted. A full view is still built on open, reopen, resync or a request without a base.
+Reference: `RESECTIONLAB_REFERENCE_PATHS=live-full-view` rebuilds both fields at every shown state.
+
+**Typed field records (`resectionlab.field-records.v1`).**
+
+A FIELD payload carries the JSON view delta (REPLY_JSON) and one RECORD section (code 32) per changed typed field.
+Each record has a 32-byte little-endian header (`<HBBIIIIII4x`: field u16, op u8, dtype u8, width u32, rows u32,
+revision u32, base u32, count u32, deleted u32) and raw little-endian rows; no JSON per element, so a native core can
+write the same bytes.
+
+| id | field | layout |
+| --- | --- | --- |
+| 1 | pial positions (`positionsByVertexLE`) | dense u32 × 4 |
+| 2 | removed cells (strictly ascending lists only) | keyed i32, width 0 |
+| 3 | moved pairs | dense i32 × 2 |
+| 4 | deformation rows | keyed f64 × 3 |
+| 5 | fluid cells | keyed f64 × 1 |
+
+Ops: FULL (whole field), RANGES ((start, count) u32 pairs then their rows), KEYED (ascending i32 keys and rows, then
+deleted keys), ABSENT (the held buffer no longer stands for the field). `revision` is the FIELD sequence that wrote
+the record and `base` the revision it edits; a mismatched base is refused. A record falls back to FULL when more than
+half of the rows changed.
+
+Renderer (`desktop/src/surgical-state-stream.ts`, `FieldStreamDecoder`): persistent buffers per field, applied in
+place by range or key (dense capacity grows by doubling), cleared on a full frame or an unknown base. Pial ranges with
+an unchanged row count are also exposed as `viewDelta.pialPositionRanges`. `coalesceRecords` (and
+`surgical_state_stream.coalesce`) merge records by the union of ranges or keys with the latest rows; applying the
+coalesced record equals applying the records in order.
+
+**Exactness.**
+
+`tests/test_surgical_field_records.py`: at every published state, the client's previous view plus the JSON delta and
+decoded records equals the full view built from scratch. Arms: the generated glioma case under the checkpoint laws
+(injury, bleeding, navigation, brain shift, dissector press, CUSA cut, irrigation, withdrawal) published every action
+and every third action; a registered pial coupon with the pia-clipped removal field and Hex8 revision 4 (carving,
+deformation, withdrawal) every tick and every second tick; an embedded vessel under Hex8 revision 4 gripped and pulled
+by a Frazier; and the `live-full-view` reference arm. Renderer: `desktop/tests/surgical-state-stream.test.mjs`
+(in-place apply, random coalescing equals sequential apply, base mismatch refused). State ids: the 160-quantum
+`scripts/live_tick_profile.py --compare` runs (see numbers).
+
+**Numbers.**
+
+160 one-tick quanta, seed 1, CUSA standoff checkpoint, every tick shown (same working tree; the reference arm is
+`live-full-view`). State ids equal in all arms (160 and 60-quantum compares against the earlier runs).
+
+| arm | ticks/wall s | view build ms median / mean | pial + boundary builds | FIELD bytes median / mean |
+| --- | --- | --- | --- | --- |
+| integrated, `live-full-view` | 6.01 | 136.6 / 142.2 | 160 + 160 | 91 444 / 145 743 |
+| integrated, dirty set | 8.42 | 133.9 / 94.7 | 86 + 83 | 91 444 / 145 743 |
+| checkpoint laws (as-is) | 7.29 | 60.9 / 68.4 | pial 142, no boundary | 183 808 / 240 250 |
+
+The pia and boundary are rebuilt only when deformation, exposure, transport or removal changed (about half the ticks
+of the held-control script). Publication is still far above 3 ms per tick: what remains every tick is the lumen
+(13 ms, a flow-only change rebuilt whole), exposure (9 ms, depends on `slots`), observe, physics (4 ms) and metrics,
+and `drillingV2.temperatureC` (77 kB of JSON per tick) is not yet a typed field.
+
+#### Scenario mode of the hidden harness (December 10)
+
+```
+electron desktop/electron/verify-live-practice.cjs SOURCE OUT --size 1440x900 --stepping r2-40 --scenario \
+  --duration 60 [--configuration current|integrated] [--seed N] [--stills]
+```
+
+The scenario runs one scripted, unrecorded free-manipulation session from the resumed state. Every input goes
+through the production controls (pose fields, Place, Move, Withdraw, Hold tissue, Release, Apply, Practice
+instrument, Live manipulation with W/S, the arrows and Space). Targets come from the state shown at the start and
+the seed (`desktop/electron/live-scenario.cjs`):
+
+- Site A is the working instrument's accepted pose.
+- Site B is 3 mm across its shaft, in a seeded direction.
+- The retained hold is 2.5 mm the other way, using the case's retract (or grasp) instrument.
+- Suction goes to the largest pool's free surface.
+- Haemostasis targets an open bleeding wound's centroid, using the case's coagulating instrument.
+
+A hand withdrawn more than 250 mm away is brought in by placements of at most 200 mm (the engine refuses longer
+segments with `PATH_TOO_LONG`). A cut press advances with a net commanded depth of at most 4 mm, then reverses as far as
+it advances. Nothing patient-specific is built in. A target the state does not offer is recorded as skipped with the reason.
+
+The segments are: approach A, cut A with irrigation, a lateral sweep, full withdrawal, approach B, cut B, a retained
+hold with the other hand, cut B while the hold is retained, release, withdrawal, return to A, cut, withdrawal,
+Frazier suction of pooled liquid, then haemostasis. A cut gesture includes advances, reversals, releases and
+re-presses of Space, and lateral arrow sweeps. `--duration` is the live-manipulation time, split across the
+gestures by fixed shares. Committed approaches and withdrawals come on top.
+
+Metrics go to `live.json` under `scenario.metrics`. They are reported for the whole session and for every 10 s
+window:
+
+- world ticks and simulated seconds per wall second, over the window and while a loop runs
+- frames per second
+- input-to-visible physical response per input kind: press, reversal, stop, activation, release, lateral, and
+  `commit:<operation>` for committed controls
+- each unmatched input, with its reason
+- shown-geometry age: how long a committed geometry-changing state waited to be drawn
+- the Newton iterations and residual of the Hex8 solve per state
+- memory of the main, renderer and GPU processes and the sidecar, with the slope in MiB per minute
+- refusals by reason
+- the configuration active at the end
+
+`summarize-live-practice.mjs [--text] RUN_DIR` prints the session, the windows and one MET/UNMET line per gate:
+
+- at least 40 world ticks per wall second while a loop runs
+- simulated time at least equal to wall time
+- at least 30 FPS (60 is the aim)
+- p95 input-to-visible under 100 ms
+
+A gate is met only if the session value and every window with at least 2 s of loop time meet it. In the p95, an
+unmatched input counts as unbounded, so a stall is never averaged away. Runs with `--stills` take captures between
+segments, so their timings are not valid for the gates.
+
+What bounds an unattended session is unchanged:
+
+- Each live gesture is at most 15 s of wall time.
+- The sidecar ends a loop after 60 simulated seconds (`MAX_SECONDS`), after 5 s without input, on a refusal, an
+  engine stop or a display acknowledgement timeout.
+- The engine refuses actions past `MAX_STEPS`.
+- The harness has a wall deadline of 4 × duration + 900 s.
+
+The world does not advance between gestures. A gesture runs only while an instrument is taken.
+
+**First integrated session in the app (December 10).** Hidden app, registered CTRL_1277 stand-off state, 60 s of live
+manipulation at 1440 × 900 without stills, seed 1, on this Mac with other jobs running. All six integrated
+declarations were accepted (removal field revision 2 with tip revision 3 and `pia-clipped-v1`, Hex8 revision 4,
+inactive CUSA contact, embedded vessels, arachnoid membrane, fluid law 4).
+
+| Gate | Session | Worst 10 s window | Result |
+| --- | ---: | ---: | --- |
+| World ticks per wall second while a loop runs (at least 40) | 11.0 | 8.6 | unmet |
+| Simulated over wall time while a loop runs (at least 1) | 0.28 | | unmet |
+| Frames per second (at least 30) | 57.2 | 27.7 | unmet in one window |
+| p95 input-to-visible response (under 100 ms) | unbounded | | unmet: 23 of 182 inputs unmatched |
+
+Median input-to-visible response was 652 ms for a press, 581 ms for a stop, 394 ms for activation and 469 ms for a
+lateral move. Shown geometry lagged its state by 162 ms at p95 and 806 ms at most. The sidecar grew from 358 to
+494 MiB (165 MiB per minute). Removal was 0.72 mm³. The session did not exercise a retained hold or Frazier suction
+(the helper-hand placement was refused with `TOOL_COLLISION`), nor haemostasis (no open wound), and no liquid pooled.
+The Hex8 solve reported 0 iterations at every sampled state, which is unexplained. In the stills the cavity is drawn
+by the material-boundary consumer, the small cut has a stepped outline under `pia-clipped-v1`, and the CUSA is drawn
+as a solid round-ended rod although the engine reports the open tube. An earlier run without vessels, membranes and
+the fluid law reached 27.6 ticks per wall second.
+
+**Three-minute session and required segments (December 10).** The scenario now lists the segments a session must
+exercise and reports each as exercised or not exercised with the engine's reason: withdrawal and revisit, a second
+site, irrigation, a retained hold with the other hand active, a bleed, Frazier suction of pooled liquid and
+haemostasis. The second hand's entry is tried from alternative poses whose shafts diverge from the working
+instrument, and each refusal is recorded. Same state and configuration, 180 s of live manipulation at 1440 × 900,
+594 s of wall time, other jobs running on the machine.
+
+| Gate | Session | Worst 10 s window | Result |
+| --- | ---: | ---: | --- |
+| World ticks per wall second while a loop runs (at least 40) | 4.77 | 1.71 | unmet |
+| Simulated over wall time (at least 1) | 0.12 | | unmet |
+| Frames per second (at least 30) | 24.4 | 0 | unmet |
+| p95 input-to-visible response (under 100 ms) | unbounded | | unmet: 111 of 445 inputs unmatched |
+
+Exercised: withdrawal and revisit, the second site, irrigation. Not exercised: the retained hold (the retractor
+approach ended `partial TOOL_COLLISION:right` and the hold held 0 cells), the bleed (scissors at the nearest uncut
+lumen reported `no_material_effect`), suction of pooled liquid (none pooled: the CUSA's aperture takes its own
+irrigation back at aspiration 0.5) and haemostasis (no open wound). Median input-to-visible response was 1,332 ms
+for a press and 772 ms for a lateral move.
+
+Three causes were measured afterwards:
+
+- The second hand's committed place, move and withdraw took 49 to 107 s each, during which nothing is drawn.
+  Headless, a 0.1 s transit place costs 2.8 s with the cutter inactive and 32.0 s with it active: the other hand's
+  stationary active CUSA is applied again at every narrow substep of the motion (642 times), and free flight is
+  refused for a place, for any active instrument and for an existing hold. This is a defect of stepping revision 2.
+- The world does not advance between gestures: in a 5 s idle probe the clock, bleeding and relaxation stood still.
+  Of 566.9 s of wall time, 66.8 s were simulated.
+- The sidecar's resident memory swings (313 to 1,336 MiB) are pages returning from the macOS compressor, not
+  allocation: headless, Python-live allocations level off about 55 MB above the start and the physical footprint
+  stays between 1.10 and 1.33 GB, held by the case load (about 420 MB) and the registered pia's tables (about
+  390 MB). The harness should sample footprint, not resident size.
+
+#### Renderer path of one live state (December 11)
+
+Runs: hidden app, 1440 x 900, integrated configuration, the scenario's 60 s `cut-a` gesture only
+(`--plan-until cut-a`), CTRL_1277 stand-off package. `scenario-5` carries a renderer CPU profile
+(`--cpu-profile --profile-gesture cut-a`, 500 us sampling, frames mapped through the bundle's source map);
+`scenario-6/7` add the source scene's asynchronous work log (`sourceAsync`: each material-band and field-wall
+worker request with its outcome, and each band-wall pose), drained from the `anatomy-frame` record.
+The runs and their analyzer are local evidence under `testcases/outputs/` (see the [local storage ledger](local-storage-ledger.md)).
+
+| ms, median / p95 | POSE (136 states) | FIELD (23 states) |
+| --- | --- | --- |
+| sidecar build of the view | 130 / 188 | 144 / 613 |
+| commit to renderer receipt | 136 / 194 | 166 / 681 |
+| merge of the delta | 0.2 / 0.2 | 0.3 / 2 |
+| wait for install | 6.8 / 10.6 | 10.6 / 248 |
+| install (source scene part) | 7.8 / 9.8 (3.3 / 4.5) | 10 / 143 (4.3 / 137) |
+| frame CPU | 1.3 / 1.6 | 1.9 / 47 |
+| frame to GPU fence | 13.7 / 21.9 | 18.2 / 64 |
+| received to pixels | 18.7 / 35.3 | 40.5 / 479 |
+| committed to pixels | 158 / 217 | 216 / 1039 |
+
+- The renderer main thread is 72 % idle. Per second: three.js drawing 80 ms (the anatomy pass, attributed to
+  `renderAnatomyScene` in `vesselSlabContext.ts`), V8 program 61 ms, React 29 ms, source scene 17 ms, GC 6 ms.
+- The binary state stream is not used by the app: `App.tsx` builds the surgical API without `onStream` and
+  `types.ts` does not declare it, so `run.fields` is unset and no loop requested `stateStream` (0 of 12). Every
+  live state arrives as JSON; `surgical-state-stream.ts` decoding does not run.
+- The cavity wall of the integrated configuration (material boundary `pia-clipped-v1`) is rebuilt whole in
+  `materialBoundary.worker.ts` for each new band digest: 904 / 1161 ms per build (lattice 744 / 974, wall
+  64 / 147, pia 49 / 111, weld 18 / 21) for about 8,360 rows, 20,100 vertices and 25,200 triangles, while
+  a build adds 0 to 45 rows. One request is in flight; a result whose digest is no longer the target is dropped
+  and the newest band sent (2 to 3 of 10 to 21 builds, at most 2 in a row). On the main thread the applied band
+  costs 22 / 37 ms and each band-wall pose rebuilds a new 20,100-vertex mesh in 5.6 / 14 ms (12 to 21 poses).
+- The frame that records a FIELD state as drawn is the install frame; the band surface itself appears about
+  one build (0.9 to 1.3 s) later.
+- Stale geometry: frames whose newer geometry state had not reached the renderer, 196 / 686 ms (max 843; the
+  sidecar build plus the transport); received but not installed 210 / 699 ms (max 864: FIELD admission waiting
+  for the band worker); installed but not drawn, none.
+- Inputs without a drawn change before the next input: all 17 in each 60 s run had no consuming state received
+  before the next input (sidecar-bound).
+- Sidecar memory: physical footprint and resident size are both sampled (`/usr/bin/footprint`, 1 s). Footprint
+  went from 732 to 1,177 MiB, resident size from 504 to 662 MiB; neither correlates with any counter (r <= 0.63).
+
+#### Incremental cavity surface and the state stream in the app (December 11)
+
+- The app now hands `onStream` to the surgical API (`App.tsx`, `types.ts`), so live loops request `stateStream`
+  and FIELD states arrive as binary frames (12 of 12 loops; decode 0.3 / 1 ms per frame). After the session the
+  harness (`--stream-parity`) compares the stream-merged held view with a full JSON reply of the same state, field
+  by field (canonical JSON, SHA-256): no field differs.
+- `MaterialBandBuilder` (`materialBoundarySurface.ts`) is the incremental band build. It caches each cell's
+  lattice samples by the cell's exact inputs: a row cell by its row, a shell cell by the cell (rest pia only).
+  It keeps the band box's fields and the ascending list of crossing cubes. An edit rewrites the changed cells
+  and the cells whose shell status changed, then recomputes the opening extension and the three blur passes over
+  the region they reach. A changed box refills everything from the cache; a changed quantum or law starts over.
+  Phase (b) visits only the held crossing cubes and phase (a) only the held in-box pial vertices and triangles,
+  in the reference's order. The pial clip, weld and compaction run whole. `buildMaterialBand` stays the reference
+  (the same bytes as before the change on every recorded request).
+- Proof of identity:
+  - Unit test on generated scenes under v1, v2 and v3, with and without vessel cells. A moving, growing carve, a
+    box that grows and shrinks, dropped rows and an empty batch are compared byte for byte against the reference
+    after every batch.
+  - Every recorded request of a real 60 s cut (14 under v1 and 13 under v3), replayed through both builds by a local bench script: no mismatch.
+  - Matched stills of the same held state under both builds.
+- Worker protocol: one job in flight. The job carries edits against the rows the worker holds. A result whose band
+  is older than the target is drawn and the newest is sent as edits against it.
+  `localStorage['rl.materialBandBuild'] = 'reference'` restores the old protocol (whole reference builds, stale
+  results dropped) for A/B checks.
+- With the box unchanged, the cavity clip texture rewrites only the texels whose value changed.
+- The harness reports the cavity surface actually drawn: the GPU fence of the frame that drew the first applied
+  band built from the state or a later one. Stale surface is reported per frame alongside it.
+
+The same 60 s cut at 1440 × 900 under the practice configuration, before (whole builds, stale results dropped) and
+after (incremental, one job in flight, cavity texels reused):
+
+| Measure | Before | After |
+| --- | --- | --- |
+| Worker build, p50 / p95 | 1006 / 1114 ms | 86 / 166 ms |
+| FIELD received to cavity surface drawn, p50 / p95 / max | 1218 / 2249 / 2249 ms | 227 / 391 / 472 ms |
+| Frames showing a stale surface for over 100 ms | 908 | 103 |
+| Main-thread apply, p50 / p95 | 26.6 / 42.3 ms | 15.2 / 21.5 ms |
+| Frames per second | 65.6 | 64.4 |
+| Builds applied / discarded | 12 / 1 | 28 / 0 |
+
+The p95 response gate of 100 ms is not met: the pial clip, weld and compaction still run whole on every build, and
+under `pia-clipped-v3` the wall stage takes about 98 ms with the smoothed normals.
+
+#### Response gate: the cavity band kept local in the renderer (December 11)
+
+The mechanism is in the [viewer contracts](../desktop/src/viewer/README.md#response-gate-the-band-build-kept-local-december-11). The table gives the renderer's part and the whole path side by side: the whole path is 219 to 261 ms at the median and 393 to 944 ms at p95 against a 100 ms p95 gate. **Not met.**
+
+##### Budget of the band update, renderer part and whole path (cut-a of scenario-11, duration 300 s; hidden harness)
+
+The gate is input to visible physical response. The renderer part below runs from FIELD received to the GPU fence of
+the frame that drew its cavity surface. The whole path adds the sidecar's build of that state
+before it is received (126-130 ms median). The input column runs from the newest loop input the state consumed being
+sent to that fence, which also contains the sidecar's quantum. Median/p95 in ms. The first row is the viewer of `d3bfa663`.
+
+| Run | renderer part | whole path (sidecar build + renderer) | newest input sent to drawn | received to sent | queue | build (band surface) | main apply (cavity) | frame to fence |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| v1 1440, d3bfa663 | 226/307 | - | - | - | 13/152 | 103/221 | 14/26 | 20/26 |
+| v1 1440, band kept local | 115/261 | 257/522 | 748/1543 | 12/90 | 14/93 | 71/117 (53/71) | 14/22 (7/8) | 21/25 |
+| v1 1440, one outstanding build | 103/262 | 261/944 | 509/1281 | 2/81 | 5/154 | 60/171 (45/132) | 8/26 (0/2) | 20/27 |
+| v1 1050, band kept local | 122/300 | 243/1016 | 740/1758 | 13/167 | 14/168 | 67/159 | 14/21 (7/9) | 18/26 |
+| v1 1050, one outstanding build | 86/234 | 219/426 | 460/791 | 2/76 | 5/129 | 49/154 | 7/14 (0/0) | 17/24 |
+| v3 1440, band kept local | 113/209 | 243/430 | 733/1157 | 11/90 | 14/91 | 70/132 | 19/27 (7/8) | 19/23 |
+| v3 1440, one outstanding build | 111/251 | 245/393 | 530/769 | 2/78 | 5/133 | 77/145 | 15/20 (0/1) | 20/26 |
+| v3 1050, band kept local | 123/206 | 254/336 | 682/833 | 11/13 | 12/14 | 83/161 | 19/26 (7/8) | 18/22 |
+| v3 1050, one outstanding build | 103/263 | 259/584 | 500/981 | 2/77 | 5/128 | 70/164 | 14/22 (0/1) | 17/22 |
+
+The sidecar's build of a state is 134-141 ms (median) before it is received. Input-to-drawn also contains the
+sidecar's quantum and its publication interval (band states arrive 0.9-2.3 s apart, median), so it is reported, not
+optimised here.
+
+##### Continuous cuts: one outstanding build
+
+How the worker keeps one build outstanding is in the [viewer contracts](../desktop/src/viewer/README.md#one-outstanding-build-under-continuous-cuts-december-11).
+
+Stress record (the real worker module on its own thread, each recorded cut's edits sent
+every 25-50 ms, sent gap median 40 ms):
+
+| Record | edits | results | edits per result | edit to result, median/p95/max | build median/max | unposted edits at a post, max | reference mismatches |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| v1 1440 | 20 | 14 | 1-3 | 115/181/211 | 45/172 | 4 | 0 |
+| v3 1440 | 20 | 12 | 1-3 | 147/206/214 | 57/156 | 4 | 0 |
+| v1 1050 | 19 | 12 | 1-3 | 121/192/192 | 54/162 | 4 | 0 |
+| v3 1050 | 9 | 5 | 1-4 | 180/229/229 | 58/170 | 4 | 0 |
+
+Results arrive in order, the queue never holds more than the edits of one build, and no edit waits longer than the
+build in progress plus one build of the union.
+
+What still separates the renderer part from 100 ms is the main thread, not the worker: the view merge of a live
+state (about 73 ms on half the states, `mergeMs`) and the state install (55-80 ms long tasks) delay both the frame
+and the receipt of the worker's result (tissue + transfer p95 67-83 ms). The episode stream's field records, which
+build no full view, remove that work from the critical path.
+
+#### The persistent episode loop of stepping revision 3 (December 11)
+
+Code: `src/resectionlab/surgical_episode_loop.py`, and `SurgicalEngine.tick_uncommitted` / `commit_ticks`.
+Tests: `tests/test_surgical_episode_loop.py`. The stepping law is [stepping revision 3](surgical-physics-v2.md#stepping-revision-3-the-moving-hands-contact-on-the-motion-clock-everything-else-on-world-ticks).
+
+##### What it is
+
+There is one writer per practice episode, and it exists only under `steppingRevision: 3`. It advances the world one
+world tick at a time, from resume or practice start until save, leave or reopen.
+
+- Each tick turns the goals into at most one control per slot. A tick with a control is one `quantum`, applied left
+  then right. A tick with none is a one-tick `advance`, which costs O(1) at rest.
+- There is no cap on simulated time and no idle exit. A cancel and a hard wall-clock watchdog end the loop.
+- Revision 2 episodes keep today's gesture loops in `surgical_live_loop`.
+
+##### Recording
+
+Ticks run on the engine without a state id (`tick_uncommitted`). At each commit boundary, the ticks since the last
+one become one recorded action (`commit_ticks`), and the state id is computed there only.
+
+- **`quanta`:** `{'slot': first, 'operation': 'quanta', 'controls': [[controls of tick 1], ...]}`. It executes
+  exactly as the same quanta one by one (tested). Each tick is finalized as its own action would be.
+- **`advance`:** a coalesced idle span.
+- **`exchange`:** an ordinary action, recorded between runs.
+
+Commit boundaries:
+
+- a goal set, ended or cancelled;
+- a switch between quanta and idle;
+- 30 simulated seconds;
+- a save, or the end of the episode.
+
+The recorded receipt is `world_clock.combine` of the tick outcomes. It equals the receipt `step` gives when the
+action is replayed, events included (tested). A recorded run is cut at a partial tick, so a partial tick is always the
+run's last.
+
+**`MAX_STEPS` (8192) needs no change.** Recorded actions grow with goals and cuts, not ticks. In the coupon test the
+recording is fewer actions than a third of the ticks; in the 60 s episodes see the action counts in the measurements.
+Even at a goal every 2 s plus a cut every 30 s, 8192 actions last over 4 hours.
+
+##### Command contract of the bridge as first designed
+
+This was the contract as designed with the loop. The bridge layer now implements it with `episodeInput`
+commands and a `saveEpisode` command, as described under "The episode through the bridge, headless" below,
+which is the current reference; the sidecar routing and the desktop controls are not wired yet.
+
+The loop is started by `resumeSavedState` or by practice start, with `steppingRevision: 3`. The bridge's single
+numerical worker runs it as one job. Every other numerical request first closes the loop (commit) and runs after it.
+
+| Command | Arguments | Effect |
+| --- | --- | --- |
+| `setGoal` | `caseHash`, `episodeId`, `goal` | Validated by `validate_goal`. It replaces the slot's goal and cuts the run. |
+| `cancelGoal` | `caseHash`, `episodeId`, `slot` | Ends the slot's goal and cuts the run. |
+| `episodeAck` | `revision` | The newest revision the renderer shows. The FIELD lane builds its next delta against it. |
+| `stopEpisode` | `reason` | Commits and ends the loop (save, leave and reopen call it). |
+
+Goals: `{kind, slot, ...}`. The defaults are the live loop's declared caps: 15 mm/s and 60 °/s at most, defaults
+15 mm/s and 30 °/s.
+
+| `kind` | Fields | Ticks |
+| --- | --- | --- |
+| `place` | `pose` | 1 |
+| `move` | `pose`, `apply?`, `parameters?`, `speedMmPerSecond?`, `angularDegPerSecond?`, `pivot?` | until the pose is reached, or until contact (partial) |
+| `steer` | `velocityMmPerSecond` [3], `apply?`, `parameters?` | until cancelled or replaced. The existing keys map onto this: key down sets the velocity, key up cancels. |
+| `apply` | `parameters?`, `seconds?` | for `seconds`, or until cancelled |
+| `hold`, `release`, `activate`, `deactivate` | `parameters?` | 1 |
+| `withdraw` | `distanceMm?` (50), `speedMmPerSecond?` | retracts along the shaft, then withdraws in place |
+| `exchange` | `instrument` | an ordinary action between runs |
+
+What the loop sends:
+
+- **POSE frames:** every tick, with a per-tick `revision` integer.
+- **FIELD records:** keep their revision and base revision.
+- **The canonical `stateId`:** only on a commit receipt.
+- **The tick row** (`ms`, `simSeconds`, `wallSeconds`, `behindTicks`, `overrun`): with each POSE frame.
+- **Goal ends** (`done`, `partial` with the engine's reason, `refused`, `cancelled`, `replaced`): as events.
+
+The simulation never waits for the renderer. A tick over its 25 ms budget is reported, never dropped or shortened.
+
+##### Measurements (December 11, headless, not paced)
+
+Each run is a 60 s simulated episode of goals at 40 Hz (2,398 ticks) through a headless driver; the driver and
+its result files are local evidence under `testcases/outputs/` (see the [local storage ledger](local-storage-ledger.md)).
+
+The episode:
+
+1. Approach: place, then move.
+2. Activate, then cut with four reversals.
+3. Tube press: on the coupon, with `tubeContactRevision: 1` declared.
+4. The second hand: transit place and place, move beside the cutter, hold, apply, release, withdraw.
+5. Deactivate, back out, 5 s idle, revisit.
+6. Cutter withdraw, then idle to 60 s.
+
+The recording was then replayed from the episode start and every recorded id compared. Tick costs are
+milliseconds per tick, p50 / p95.
+
+| | Coupon (tube contact declared) | CTRL_1277 late state (revision 2 upgraded to 3) |
+| --- | --- | --- |
+| Wall time | 5.2 s | 70.8 s |
+| Ticks per wall second | 464 | 33.9 |
+| Simulated / wall time | 11.6 | 0.85 |
+| All ticks | 0.31 / 13.6 | 12.8 / 103.8 |
+| Idle ticks | 0.31 / 0.3 (2,069 rest ticks) | 8.6 / 13.9 (never at rest: brain shift settling, then vascular flow and ledgers) |
+| Quantum ticks | 12.6 / 18.1 | 44.1 / 126.0 |
+| Stationary active cutter (403 quantum ticks on CTRL_1277) | 0.0 / 6.2 | 82.6 / 130.8 |
+| Quantum ticks without the stationary cutter | 12.6 / 18.1 (stationary part 0.0 / 6.2) | world tick 6.9 / 101.8; motion and other 9.2 / 82.1 |
+| Rest law per idle tick | 22 awake idle ticks before rest, 10.3 ms each in total | 0 / 5.0 |
+| Transition clone per tick | 0.4 | 1.0 / 1.2 |
+| Commit (one state id per recorded action) | 0.6 median, 1.9 max | 2.7 median, 6.4 max |
+| Ticks over 25 ms | 4 | 528 |
+| Ticks behind real time | at most 18 | at most 1,346; 427 at the end |
+| Recorded actions for 2,398 ticks | 46 | 42 (50 with the setup) |
+| Replay ids | equal (46 actions, 4.5 s) | equal (50 actions, 54.7 s) |
+
+Goal ends on the coupon: the tube press ended partial `TUBE_CONTACT_LIMIT`, and the move back from the wall was
+`done`. The first cut ended partial `TISSUE_ASPIRATION_IN_PROGRESS`. Every other goal on both states ended `done`.
+
+The CTRL_1277 state offered no open bleed at that point: fluid was never the awake reason. The idle bleed is shown
+by `test_with_no_goal_an_open_bleed_keeps_ticking_and_the_pool_rises`.
+
+The loop's own overhead is the transition clone, the rest law and the commit. On CTRL_1277 the time goes to the
+stationary active cutter (the polytope gathers of the material boundary) and to the world tick while the brain shift settles.
+
+##### The episode through the bridge, headless (December 11)
+
+Implemented in the bridge layer and proven headless on the bridge's numerical worker with the binary stream on a
+pipe; the sidecar routing (`surgicalEpisode`, `episodeInput` in `desktop_bridge.py`) is not applied and no desktop
+control uses it yet. Code: `surgical_live_loop.py` (`EpisodeRunner`, `FieldPublisher`, `EpisodeConsumer`,
+`runtime_episode_job`), `surgical_bridge.py` (`episode_admit`, `episode_commit`), `surgical_episode_loop.py`
+(`on_commit`, `due`, `rebase`, `CATCH_UP_POLICY`). Tests: `tests/test_surgical_episode_bridge.py`.
+
+**Contract.**
+
+Start: after `practice` or `resumeSavedState` has declared stepping revision 3, the desktop sends
+`surgicalEpisode {caseHash, expectedEpisodeId, expectedStateId, practiceHistory: 'selected', realTime, stateStream}`.
+The episode id is that request's id. It runs as the numerical worker's job (the single writer) until stopped. A
+revision-2 episode is refused (`EPISODE_LOOP_REQUIRES_STEPPING_REVISION_3`) and keeps the gesture loops.
+
+Commands (`episodeInput {episodeId, command, ...}`; mailbox only, any time):
+
+| command | payload | effect |
+| --- | --- | --- |
+| setGoal | goal | replaces that slot's goal (the goal kinds above) |
+| cancelGoal | slot | ends that slot's goal (a commit boundary) |
+| episodeAck | revision | the newest FIELD revision the consumer applied: its base for later records |
+| saveEpisode | path | commit at a boundary, write the package with `saveCase`, continue (pacing re-anchored) |
+| stopEpisode | reason | commit what ran, end the loop (leave) |
+
+Any other numerical request stops the episode first (it commits and returns), as with the live loop.
+
+**Publication per tick, with no view build.**
+
+* POSE every tick: frame seq = quantum = tick revision (an integer, consecutive); accepted poses, world ticks,
+  simulated time; the state id bytes on the first tick after each commit boundary only; BEHIND flag while owing ticks.
+* FIELD (field records, `resectionlab.field-records.v1`) on a tick where a typed field changed: `removed`, `fluid`,
+  `deformation` (as displayed) and the registered pial positions. Each record is cumulative against the consumer's
+  acknowledged base: the FIELD base token is the acknowledged tick revision, each record's base the field's revision in
+  that base. While the acknowledged base predates the newest change, the records are sent again every
+  `FIELD_RESEND_TICKS` (4) ticks.
+* JSON events: `started` (rate, catch-up policy), `goal` (slot, kind, status, reason), `commit` (revision, canonical
+  state id, operation, position), `rate` (every wall second: ticks per second, simulated over wall, ticks behind,
+  tick and publication cost p50/p95/max, bytes per second), `saved`, `failed`.
+
+**A consumer that falls behind**: apply only the newest FIELD message to the buffers of the base it names (keep the
+buffers of each acknowledged base until a message names a newer one), acknowledge it, and skip everything older.
+Skipping is safe because no record edits a message the consumer may not have applied. Proof:
+`test_field_records_are_cumulative_so_a_consumer_dropping_every_second_message_reaches_the_same_bytes`.
+
+Not published per tick: `moved` (derived inside the full view); the desktop reads it from a view at a commit.
+
+**Commits, save, leave, reopen, failure.**
+
+Ticks run on the episode's own engine. At each boundary (goal set, ended or cancelled; quanta/idle switch; 30 s;
+save; stop) the ticks are recorded as one action and a detached fork is installed in the bridge (record row,
+deferred archive commit, sole-writer id: `episode_commit`). A save flushes that commit and writes the package the
+existing way; reopening the package and starting `surgicalEpisode` on the same episode id continues it (same branch,
+appended actions). A failure inside a tick ends the loop with `failed` (last committed state id and position, ticks
+lost) and leaves the last committed state installed: an ordinary step continues from it.
+
+**Real-time accounting and the declared catch-up policy.**
+
+`CATCH_UP_POLICY = {name: 'run-owed-ticks', sleepWhileBehind: false, skipPhysics: false, rescaleDt: false,
+rebasedPauses: ['save']}`: a tick starts no earlier than its simulated time on the wall clock; an overrun is never
+shortened, skipped or rescaled; owed ticks run back to back until on time; a save re-anchors pacing (reported as
+paused seconds). The stream reports ticks behind and simulated over wall.
+
+Pial positions cost about 60 ms to publish on CTRL_1277 whenever a motion tick invalidates their memo, so they are
+sampled at most every 0.25 s of simulated time (`PIAL_PUBLISH_INTERVAL_S`, declared in the `started` event); each
+sample is exact. Their packet is a sparse list of moved vertices, so a change in which vertices moved sends a full
+record of about 3.5 MB.
+
+**Measurements, paced at 40 ticks per second, 60 simulated seconds.** Goals for both hands, a cancel in mid-goal,
+5 s idle, a save in mid-goal and a reopen; a reader thread applies and acknowledges the records.
+
+| | Coupon | CTRL_1277 late state |
+| --- | --- | --- |
+| Ticks per wall second (target 40) | 39.95 | 29.7 |
+| Simulated / wall time | 1.00 | 0.74 |
+| Tick cost, p50 / p95 | 2.6 / 8.1 ms | 13.4 / 103 ms (523 overruns) |
+| Publication cost, p50 / p95 | 0.17 / 0.22 ms | 0.03 / 0.5 ms (231 ms at most, on pial samples) |
+| Ticks behind, at most / at the end | 17 / 0 | 827 / 0 (repaid while idle) |
+| Published | 14.6 KB/s | 330 KB/s on average; 3 to 45 KB/s between six full pial records |
+| Replay of the recorded actions | 38, every id equal | 44, every id equal, including the saved state |
+| Save in mid-goal | not applicable (no package) | 1.6 s |
+| Reopen of the saved package | not applicable | 216 s: `loadCase` verifies the child episode by replay; then continued on the same branch |
+
+A quantum tick on CTRL_1277 (887 of them) costs 45.7 ms at the median: about 31 ms is the moving cutter's own
+carving on the motion clock and 7.4 ms the world tick; the stationary instrument's part of the world tick is
+0.02 ms at the median and 87 ms at p95, on the ticks where the other hand moves. Idle ticks cost 12.6 ms and never
+rest on this state. The real-time gate and the warm reopen under 10 s are not met on the real head.
+
+#### The episode through the sidecar: message contract, stable pial rows and measurements (December 11)
+
+Status (December 11): implemented and tested through the real sidecar process; the renderer does not use it yet. Code:
+`desktop_bridge.py` (routing: `surgicalEpisode`, `episodeInput`, stop on any other numerical request, timeout and
+close hooks), `surgical_live_loop.py` (EpisodeRunner, FieldPublisher, PialBand, moved_pairs, EpisodeConsumer,
+episode_field_payload, runtime_episode_job), `surgical_bridge.py` (episode_admit, episode_commit),
+`surgical_episode_loop.py` (on_commit, due, rebase, CATCH_UP_POLICY). Tests: `tests/test_surgical_episode_bridge.py`
+(the sidecar subprocess test is
+`test_the_real_sidecar_runs_an_episode_from_its_protocol_and_any_other_request_stops_it_first`).
+
+##### Message contract (sidecar.cjs, IPC, controls)
+
+Transport: the JSON-lines protocol on the sidecar's stdin/stdout (unchanged), plus the binary state stream on the
+inherited pipe named by `--stream-fd` (Electron passes fd 3). Every JSON request is
+`{"id": string, "op": string, "args": object, "timeoutMs": int}`.
+
+###### Operations
+
+| op | args | response | notes |
+| --- | --- | --- | --- |
+| `surgicalEpisode` | `caseHash`, `expectedEpisodeId` (the selected practice episode's branch id), `expectedStateId` (the last state id the bridge returned), `practiceHistory: "selected"` (required), `realTime` (bool, default true), `maxWallSeconds` (≤ 3600, default 3600), `stateStream: true` (send frames on the pipe; refused if the sidecar has no stream fd) | `{"event":"live","live":{...}}` events while it runs, then one terminal `result` (the summary below) or `error` | The episode id is this request's `id`. `timeoutMs` may be up to 3 600 000, as for `surgicalLiveLoop`. Runs on the numerical worker as the single writer. Refusals (terminal `error.code`): `EPISODE_LOOP_REQUIRES_STEPPING_REVISION_3` (a revision-2 episode keeps the gesture loops), `SURGICAL_STATE_STALE`, `EPISODE_STALE`, `EPISODE_UNAVAILABLE`, `INVALID_ARGUMENT`. |
+| `episodeInput` | `episodeId` (the `surgicalEpisode` request id), `command`, then that command's keys: `goal`, `slot`, `revision`, `path`, `reason` | immediate `result {"episodeId", "accepted": bool}` | Mailbox only: never waits for the worker and never touches the engine. `accepted: false` when no episode with that id is running or it is already stopping. An invalid command or goal is `error INVALID_ARGUMENT` (message `EPISODE_INVALID: ...` or the goal validator's code). |
+| any other request (`surgicalRehearsal`, `saveCase`, `loadCase`, `ping`, ...; only `liveInput`, `episodeInput` and `surgicalLiveDebrief` are exempt, as for the live loop) | - | as before | Stops a running episode first: the episode commits what ran and sends its terminal `result` before this request runs. `cancel` with the episode's id also stops it (as a live loop). The request's timeout and the sidecar's close stop it the same way. |
+
+###### Commands (`episodeInput.command`)
+
+| command | keys | effect |
+| --- | --- | --- |
+| `setGoal` | `goal` | replaces that slot's goal (goal kinds under "What it is" above). A goal change is a commit boundary. |
+| `cancelGoal` | `slot` (`left`/`right`) | ends that slot's goal (status `cancelled`). |
+| `episodeAck` | `revision` (int) | the newest FIELD message the renderer has APPLIED (its tick revision): the base of later records. |
+| `saveEpisode` | `path` | commit at a boundary, write the package with `saveCase` (the existing path), continue; real-time pacing is re-anchored after the save (the pause is not owed). |
+| `stopEpisode` | `reason` (optional) | commit what ran and end (leave). |
+
+###### JSON events (`{"id": episodeId, "event": "live", "live": {...}}`, schema `resectionlab.episode-stream.v1`)
+
+| `live.kind` | fields |
+| --- | --- |
+| `started` | `rateHz`, `catchUp` (the declared policy), `realTime`, `stateId`, `position`, `fieldRecords` (`resectionlab.field-records.v1`), `fieldIntervalsSeconds` (`{"sourcePialBoundaryV1": s}`; 0 means every tick), `pialRows` (`band` or `sparse-packet`), `movedPublished` |
+| `goal` | `revision`, `slot`, `goal` (kind; `exchange` for an instrument exchange), `status` (`done`, `partial`, `cancelled`, `replaced`, `refused`, `withdrawn`), `outcomeClass` (operator-observable: `accepted`, `contact-stop`, `contact-limit`, `cutting-dwell`, `refused-tool`, `refused-workspace`, `refused-guard`, `engine-limit`, `refused-other`; null for cancelled or replaced), `reasonCode` and `reason` (developer only: an operator display shows `outcomeClass`, never the reason, which can name the material met) |
+| `commit` | `revision`, `stateId` (canonical), `operation` (`quanta`, `advance` or a step), `status`, `position` |
+| `rate` | every wall second: `ticksPerSecond`, `simulatedOverWall`, `behindTicks`, `tickMs` and `publishMs` (`p50`, `p95`, `max`), `bytesPerSecond`, `rateHz` |
+| `saved` | `revision`, `stateId`, `position`, `ms`, `verifiedCachePublication` (`{published, entry, positions}` or the reason it was not published) |
+| `failed` | `code`, `message`, `lastCommittedStateId`, `lastCommittedPosition`, `uncommittedTicksLost`, `revision` |
+
+Terminal `result` (summary): `status` (`stopped` or `failed`), `reason`, `ticks`, `ticksPerSecond`, `simulatedOverWall`,
+`behindTicksMax`, `behindTicksEnd`, `overruns`, `tickMs`, `publishMs`, `commitInstallMs`, `poses`, `poseBytes`,
+`fieldMessages`, `fieldBytes`, `bytesPerSecond`, `commits`, `saves`, `goalEnds`, `stateId`, `position`,
+`startPosition`, `catchUp`, `rateHz`, `wallSeconds`, `pausedSeconds`, `simulatedSeconds`, and `failure` when failed.
+After the terminal message the renderer must take `stateId`/`position` as the episode's committed endpoint (the
+next ordinary request names that state id).
+
+###### Binary frames on the stream fd (little-endian, `resectionlab.state-stream.v1`)
+
+Frame header, 32 bytes then the loop id padded to 8 (`'<4sHHIIIHHQ'`):
+
+| offset | type | field |
+| --- | --- | --- |
+| 0 | 4 bytes | magic `RLS1` |
+| 4 | u16 | kind: 1 POSE, 2 FIELD, 3 END |
+| 6 | u16 | header bytes (32 + loop id + padding) |
+| 8 | u32 | payload bytes (≤ 64 MiB) |
+| 12 | u32 | seq: the tick revision (consecutive integers from 1) |
+| 16 | u32 | quantum: the tick revision |
+| 20 | u16 | loop id bytes (the episode id, UTF-8, ≤ 128) |
+| 22 | u16 | 0 |
+| 24 | u64 | input seq: the last mailbox command applied before this tick |
+
+POSE payload, every tick: 88 bytes (`'<dddddIBBBB32sII'`) then 112 bytes per slot (`'<16s32sdddddddB7x'`, slots in
+name order):
+
+| offset | type | field |
+| --- | --- | --- |
+| 0 | f64 | simulated seconds since the episode started |
+| 8 | f64 | engine elapsed seconds |
+| 16 | f64 | lag seconds (ticks behind / rate) |
+| 24, 32 | f64 | 0 (epoch fields of the gesture loop) |
+| 40 | u32 | world ticks of the engine |
+| 44 | u8 | status (0 accepted) |
+| 45 | u8 | operation (255: none) |
+| 46 | u8 | outcome class (0 accepted) |
+| 47 | u8 | slot count |
+| 48 | 32 bytes | canonical state id (sha256 digest) on the first tick after a commit; zero otherwise |
+| 80 | u32 | flags: 4 BEHIND (the loop owes ticks), 8 CONTACT |
+| 84 | u32 | 0 |
+| slot + 0 | 16 bytes | slot name |
+| slot + 16 | 32 bytes | instrument |
+| slot + 48 | 7 × f64 | accepted position xyz (mm, RAS+) and quaternion xyzw, bit-exact to the engine |
+| slot + 104 | u8 | bits: 1 active, 2 inserted, 4 grip, 8 holding |
+
+FIELD payload, on a tick where a published field changed (and again every 20 ticks (`FIELD_RESEND_TICKS`) while the acknowledged base
+predates the newest change): 64 bytes (`'<IIII32sHHId'`) then the token and base token (ASCII, together padded to
+8), then sections (`'<HHIQ'`: code, dtype, element count, padded body bytes):
+
+| offset | type | field |
+| --- | --- | --- |
+| 0 | u32 | seq = the tick revision |
+| 4 | u32 | section count |
+| 8, 12 | u32 | 0 |
+| 16 | 32 bytes | 0 (state ids travel in POSE and commit events) |
+| 48 | u16 | token bytes: the revision as decimal text |
+| 50 | u16 | base token bytes: the ACKNOWLEDGED revision the records edit, as decimal text (0: none) |
+| 52 | u32 | 0 |
+| 56 | f64 | 0 |
+
+Sections: one `REPLY_JSON` (code 1, `{"schema", "revision", "base", "fieldRevisions"}`) and one `RECORD` section
+(code 32) per changed field. Record header, 32 bytes (`'<HBBIIIIII4x'`): field u16, op u8 (0 FULL, 1 RANGES,
+2 KEYED, 3 ABSENT), dtype u8, width u32, rows u32 (after apply), revision u32, base u32 (the field revision it
+edits; 0 for FULL), count u32, deleted u32; then FULL rows×width elements; RANGES count (start u32, count u32)
+pairs then those rows; KEYED count keys i32 (padded), count rows, deleted keys i32 (padded).
+
+| field id | field | kind, dtype, width | rows |
+| --- | --- | --- | --- |
+| 1 | pial positions | dense, u32, 4 | `pialRows: band`: one row per band vertex (vertex id, f32 voxel x, y, z bits), stable order for the episode; vertices first moved outside the band are appended. Write each row's position into the source pial mesh by vertex id. `sparse-packet` (reference path): the moved vertices only. |
+| 2 | removed cells | keyed, i32, 0 | removed working-grid cells (a key set) |
+| 3 | moved | dense, i32, 2 | the view's `moved` pairs (from cell, to cell), every tick |
+| 4 | deformation | keyed, f64, 3 | displayed local deformation per cell (mm) |
+| 5 | fluid | keyed, f64, 1 | fluid per cell |
+
+Final FIELD frame (flush at stop): after the last tick of a stopped episode, the interval fields (pial rows, moved)
+are sampled from the committed endpoint and, if the acknowledged base lacks anything (a change not yet sent, or sent
+and not yet acknowledged), one more cumulative FIELD frame is sent with seq = last tick + 1 and the FINAL flag (bit 2
+of the FIELD header's flags word at offset 8). Apply it like any other; no POSE carries that seq. After a failure no
+flush is sent (the loop's engine may hold an uncommitted tick); reopen to redraw.
+
+END payload: empty; sent once, after the final FIELD frame if there is one (its seq is then that frame's seq),
+otherwise after the last tick.
+
+###### What the renderer needs, and where it is
+
+| need | where in the stream | status |
+| --- | --- | --- |
+| instrument change in a hand | POSE slot `instrument` every tick; `goal` event `exchange` with its status | published |
+| hand pose, insertion | POSE slot position and quaternion (accepted, bit-exact), bit 2 inserted | published |
+| activation | POSE slot bit 1 (active); `goal` events `activate` / `deactivate` | published |
+| retained hold and release | POSE slot bits 4 (grip) and 8 (holding); `goal` events `hold` / `release`; the held tissue's displacement in `moved` (field 3) | published (moved at the derived interval) |
+| refusals and contact stops | `goal` event `status` refused / partial with `outcomeClass` | published |
+| removed tissue | field 2 every tick it changes | published |
+| fluid per cell | field 5 every tick it changes | published |
+| deformation as displayed | field 4 every tick it changes | published |
+| pial surface | field 1, stable band rows, at the derived interval (0.25 s) and in the final frame | published |
+| fragment state | detached fragments' cell displacement in `moved`; fragment identity, count and holder are not in the stream | not yet |
+| cavity wall of removal field 2 (partial-cell rows, material boundary surface) | not in the stream | not yet |
+| bleeding (sources, rates, vessel lumen breaches) | not in the stream | not yet |
+| fluid bodies and pools (hydrostatic levels, display pools) | not in the stream (only fluid per cell) | not yet |
+| thermal field, cuts and cut edges, dura flap state, operator observation | not in the stream | not yet |
+
+not yet means the runner does not build these during an episode: today they come only from a full view, which the
+episode never builds (a full view is built at open, and by an ordinary request, which stops the episode). The next
+unit adds them as incremental view fields published at the derived interval from the fields whose state changed
+(the dependency table of `surgical_view_delta`), and an explicit `episodeInput requestView`.
+
+###### Acknowledgement rule and a renderer that falls behind
+
+1. POSE frames are never acknowledged or throttled. Draw only the newest POSE received before each display frame;
+   skip the others. Hand poses are the engine's accepted poses. The stream never interpolates, and the default drawing is the published pose; a renderer may interpolate between two published poses only as a labelled display option, off by default, and never extrapolates.
+2. FIELD frames: every record is cumulative against the base the header's base token names (a revision the renderer
+   acknowledged), never against the previous message. Keep the buffers of each base you acknowledged until a message
+   names a newer one. When several FIELD frames are waiting, apply ONLY the newest to the buffers of its base and
+   drop the older ones (a message older than the one applied is ignored).
+3. After applying a FIELD message, send `episodeInput {episodeId, command: "episodeAck", revision: <its seq>}`. Until
+   it arrives the sidecar keeps resending cumulative records every 20 ticks, so a lost or skipped message converges.
+4. A message naming a base you never acknowledged is a protocol error (`EPISODE_STREAM_BASE` in the reference
+   consumer): stop the episode and reopen.
+5. The BEHIND flag and `rate.behindTicks` say the engine owes ticks (it never skips or rescales time). Show it; do not
+   speed playback.
+
+Reference consumer: `surgical_live_loop.EpisodeConsumer` (and the sidecar subprocess test).
+
+###### Patch centre on practice playback frames
+
+A `surgicalRehearsal seekFrame` reply of a practice episode on a host-rehearsal scene carries `patchCentre`
+(`surgical_patch_centre.publication` of the displayed engine; step, inspect and episode replies do not carry it):
+
+| key | value |
+| --- | --- |
+| `status` | `declared-by-rule`, or `UNKNOWN` (no cortical-contact landmark and no dura flap with brain under it on the entry axis) |
+| `centreRasMm` | `[x, y, z]` (mm, RAS+) or null when UNKNOWN |
+| `source` | `centre of the exposed field (cortex under the dural opening)` (the bridge passes no landmarks), or null |
+| `reason` | only when UNKNOWN |
+| `staticLattice` | `needed` (a Hex8 revision-4 declaration must carry `staticLatticeRevision: 1`: a legacy lattice at rest that no resting revision-3 patch owns) or `not-needed` |
+
+The desktop shows these and uses them for a tissue declaration instead of recomputing them; it never substitutes a
+tool pose for an UNKNOWN centre.
+
+##### Pial publication: stable rows (PialBand)
+
+The pial positions are a record with stable rows: the band's vertices by id in a fixed order for the episode, exact
+float32 voxel positions (the view's values; rest positions for vertices that did not move). A change in which
+vertices moved is a RANGES diff of the rows whose position changed; FULL only when most rows changed (or on the
+first record). `RESECTIONLAB_REFERENCE_PATHS=episode-pial-sparse` keeps the sparse packet rows. Cadence: see the
+measurements; the declared interval is in `started.fieldIntervalsSeconds`.
+
+`moved` is published per tick (field 3), built from the same three sources as the view (`moved_pairs`, equal to
+`engine.view()['moved']`).
+
+##### Warm reopen of an episode save
+
+When the episode starts on an engine followed by a live verified-cache capture (a verified open with a cache root,
+as the packaged sidecar has), each commit installs the committed state with that capture, which records the new
+state (`episode_commit`). `saveEpisode` then publishes the saved checkpoint as a signed entry through the existing
+`publish_saved_checkpoint` (provenance `canonical-replay-then-live-canonical-steps`, `replayVerifiedThrough` = the
+replayed prefix). Reopening the package is one authenticated read; replay verification stays the cold path and is
+unchanged. An episode started from `resumeSavedState` (not replay-verified) or in a development sidecar without
+`surgical_cache_root` has no capture: its save is not sealed and reopening it replays.
+
+##### Real-time accounting and catch-up policy (declared)
+
+`CATCH_UP_POLICY = {name: 'run-owed-ticks', sleepWhileBehind: false, skipPhysics: false, rescaleDt: false,
+rebasedPauses: ['save']}`: a tick starts no earlier than its simulated time on the wall clock; an overrun is never
+shortened, skipped or rescaled; owed ticks run back to back until on time; a save re-anchors pacing.
+
+##### Commits, save, leave, reopen, crash
+
+Ticks run on the episode's own engine. At each boundary (goal set, ended or cancelled; quanta/idle switch; 30 s;
+save; stop) the ticks are recorded as one action and a detached fork is installed in the bridge (record row,
+deferred archive commit, sole-writer id). A failure inside a tick ends the loop with `failed` and leaves the last
+committed state installed.
+
+##### Measurements (December 11, headless, HEAD exports plus this unit's files, real time at 40 Hz, both hands)
+
+| | CTRL_1277 (P0: resumed, withdrawn, set up, revision 3) | CTRL_1686 (stand-off, withdrawn, revision 2 to 3) |
+| --- | --- | --- |
+| verified open before the episode (cold, captured) | 192.7 s (position 282) | 208.9 s (position 273); upgrade 1.7 s to 275 |
+| ticks, ticks per second, simulated over wall | 2416, 29.9, 0.75 | 2413, 17.4, 0.43 |
+| tick p50 / p95 / max | 13.6 / 102.9 / 815 ms | 23.9 / 161.6 / 939 ms |
+| publication p50 / p95 / max | 0.03 / 0.52 / 222 ms | 0.11 / 0.24 / 52 ms |
+| commit install p50 / p95 (with live capture) | 7.4 / 91 ms | 14.5 / 121 ms |
+| behind max / at end (ticks) | 808 / 0 | 2787 / 349 |
+| bytes per second (average) | 353 KB/s | 195 KB/s |
+| FIELD messages | 40 | 6 |
+| save (pause), sealed | 3.2 s at 311, published | 3.6 s at 303, published |
+| warm reopen (loadCase + inspect), exact hit | 10.5 s (1.6 + 8.9) | 6.4 s (1.8 + 4.6) |
+| cold reopen of the same package | 227.8 s, same endpoint id, same 311 recorded ids as the sealed entry | not run |
+| consumer equals endpoint, moved equals view | yes, yes (23 251 rows) | yes, yes (21 786 rows) |
+
+The pial FULL records (3.9 MB on CTRL_1277, 5.1 MB on CTRL_1686) come every 10 s of simulated time: each is a
+brain-shift settling step (`brainShiftV1` level), which moves 229 228 of 242 829 band vertices (318 112 on
+CTRL_1686); in between, the cut-boundary transport is a RANGES diff of 400 to 1140 rows (6 to 18 KB).
+
+##### What still runs per tick and per commit on the episode path (CTRL_1277 late state, cProfile of the worker, 2413 ticks)
+
+No full view is built during an episode: there are no calls to `engine.view`, the material-boundary view, the pial
+view or `view_delta` between open and stop. A full view is built at open, and on any other request, which stops the
+episode first. Below are the costs per tick in profiled milliseconds (the profiler inflates them):
+
+| work | where | cost | removable how |
+| --- | --- | --- | --- |
+| scene metadata proof: `marshal.dumps` of the scene metadata, once per tick (`metadata_scope` / `_reprove`) | `surgical_scene.py` | 5.2 ms/tick | the scene is immutable within an episode; prove it at commit or checkpoint only |
+| transactional state copy `_transition_clone` → `_copy_engine_data` (deepcopy, 1872 calls/tick) | `surgical_engine.py` revision 3 | 1.3 ms/tick | journaled rollback (`surgical_rollback_journal`) instead of a per-tick clone |
+| lattice map in Python (`lattice_map_reference`, `transport_rows_reference`): the native kernel declines a split `CutBoundaryTransport` | `surgical_material_boundary.py` | 8.6 + 5.4 ms/tick | native kernel for the split transport |
+| operative substep in Python (`_physical_substep_reference` through `operative_python_substep`) | engine / `native_backend.py` | 4.4 ms/tick | stage ownership transfer (ruling 3) |
+| pial band rows (at the 0.25 s interval) | `surgical_live_loop.py` | 2.4 ms/tick average (24 ms per sample) | incremental from the cut journal |
+| `state_id` | per commit only (46 calls) | 2.9 ms each | checkpoints only (next unit) |
+| verified-cache capture: JSON plus gzip plus sha256 of every state field (`after_step`), packaged sidecar only | `surgical_verified_cache.py` | about 80 ms per commit at p95 (commit install 91 vs 2.5 ms) | encode only the fields that changed |
+
+Native coverage of the worker's own time (tottime): 4.0 % inside the `resectionlab` native extensions, 15.2 % in
+NumPy C, 19.8 % in other C (12.5 % of it is `marshal.dumps`), and 61 % in Python. The native crossings per tick are:
+`canonical_json_digest` 59, `bindings_unchanged` 34, `function_identities` 9.7, `capsule_chunk` 2.9 and
+`copy_engine_graph` 1.8.
+
+Memory: RSS fell from 1.43 GB after the open to 0.82 GB at the end of the run. From the first quarter of the run
+to its end, RSS changed by −289 MB over 2001 ticks, so the run shows no growth.
+
+#### The episode stream completed and the episode in the desktop controls (December 12)
+
+Two units land together: the Python stream publishes what the renderer and the controls lacked, and the desktop
+runs revision-3 practice as one persistent episode. The wire layouts are in
+[the stream contract](episode-stream-contract.md). The integrated configuration still declares stepping revision
+2, so this path is reached with the stepping choice "Revision 3 · persistent episode, world clock 40 Hz".
+
+Status at the close of the branch: the gates are not met on this path (about 24 ticks per second in the app
+under load against 40, matched response p95 229 to 274 ms against 100). No app session was recorded after the
+review fixes below, so their effect on response and stale geometry is not measured.
+
+##### Stream additions (Python)
+
+The sidecar's single writer applies mailbox commands between ticks. An accepted input receives a positive sequence number scoped to the episode. Goal events use that number to correlate results with inputs. A cancelled goal names the cancel or stop sequence and retains the creating sequence as `setSeq`.
+
+The engine records combined controlled or idle intervals. The checkpoint period is 2 simulated seconds. Activate, deactivate, hold, release, exchange, a controlled/idle change, save and stop also delimit runs. Only sampled goal changes appear in `goalRows` on the history receipt, with one row per hand and tick and only changed target parameters. The state ID still comes from the engine at recorded checkpoints. A cold restore reconstructs checkpoint IDs from the recorded controls. Verified cached history retains goal provenance.
+
+POSE keeps its existing slot size and carries the per-control outcome class plus contact and contact-stop bits for each hand. These flags use the current tick's attributed outcome. The existing accumulated contact ledger has no hand attribution for stationary contact. The `started` event carries the scene's exchange catalogue, accepted parameter bounds and the two slots' parameter overrides.
+
+A requested view carries a display ID for its captured revision. The writer hands a detached fork to the display worker. Full and potentially expensive projections use a spawned process with one private copy of the trusted scene and the exact captured tick. Slot, fragment and ID-only requests can run directly on the display worker. One request can run at a time and the newest waiting request replaces the preceding one. The same worker publishes exact sampled fluid pools, fluid bodies, bleeding, lumen, wounds, fragments, thermal state and cuts on the ordered JSON lane. Samples with unchanged dependencies bypass the builder. Vessel lumen updates have a 1.5 simulated second interval, based on their measured 25.7 ms mean sample cost on the late CTRL_1277 state. Other derived fields use 0.25 simulated seconds. The writer skips a sample while the display worker is busy. A field may send a replacement or patch, and the worker samples the committed endpoint before the terminal receipt. Fragment IDs are episode-scoped. Their positions are physical RAS offsets. All these publications project simulator state or model estimates and preserve the source's provenance and unavailable values.
+
+FIELD id 6 carries the material-boundary rows as keyed U32. The start metadata declares the mask layout or the label-wall layout, the physical grid and the number of words per row. The label wall puts the current material and vacant rows together with the contact builder's carrier bytes. The writer uses dirty journal results when it holds a valid cursor. The journal survives accepted transitions and the rollback of a generated contact stop with the current material journal hooks. A lost cursor produces a detached, bounded rebuild and retains the revision of that capture. Wall and transport data can therefore lag POSE while the workers catch up. The teardown sends the exact endpoint wall and digest. The integrated configuration needs no new declaration.
+
+In the first late CTRL_1277 recording, 1,729 ticks ran at 33.15 ticks/s. Tick cost averaged 23.65 ms with 50.20 ms at p95. The wall used 726.31 record bytes per tick. Its 8,492 decoded endpoint rows and digest matched the ordinary material view. The saved position 353 reopened at the same state and history through both the verified cache and independent cold replay.
+
+The paired `label-net-v1` proof on the late case ran at 22.99 ticks/s with the wall record and 23.23 ticks/s with it disabled. Tick mean and p95 were 35.31 and 74.41 ms with the wall, and 36.52 and 74.39 ms without. The wall-on decoder matched all 30,899 endpoint rows and their digest. Four journal calls returned changes and the fallback did zero work. Journal samples reached 1.69 s at p95, so the current label path can pause publication visibly. The writer advanced 691 ticks during a 32.49 s full subprocess view request. The response describes the exact revision captured when the request began.
+
+The generated contact-stop trace retained the cursor with the rollback hooks. Contact-stop performance on late CTRL_1277 remains unmeasured. The native runs refused the deeper move on an older lattice binding, and the separate reference-path run timed out waiting for a cut goal.
+
+##### Persistent episodes in Rehearse
+
+Select **Revision 3 · persistent episode, world clock 40 Hz** when starting practice or resuming a compatible saved
+checkpoint. An upgrade from revision 2 requires both instruments to be withdrawn. A saved revision-3 checkpoint
+retains its declaration. Resume uses the saved state and labels its replay verification status.
+
+Select a hand and enter **Live manipulation → Take instrument**. Deactivate an instrument before taking it if the
+checkpoint saved it active. The first goal starts the persistent sidecar episode. The world keeps advancing between
+gestures and while switching hands. The viewer draws the newest engine POSE. Each hand card reads its instrument,
+insertion and activation from the same published state. **End episode** commits and redraws the endpoint. An
+ordinary rehearsal operation or workspace save first stops the episode and synchronizes the endpoint. A Frazier
+release requests an engine action and the hand's POSE supplies confirmation of held tissue.
+
+| Control | Mailbox goal |
+| --- | --- |
+| Arrows, W/S, Q/E, operative drag and wheel | `move` toward the displayed proposal, with apply enabled while Space is held |
+| Space with a stationary tip | `apply` until release |
+| G held and released with a supported suction tool | `hold` and `release` |
+| Place, Move, Apply, Activate, Deactivate, Hold and Release | Corresponding single goal |
+| Withdraw | `withdraw` along the accepted shaft, subject to the engine's checks |
+| Instrument chooser after withdrawal | `exchange` |
+
+Re-entry uses an exterior placement and a checked move. An explicit multi-waypoint action and withdrawal to a proposed
+pose use the ordinary rehearsal path. Goal-end status uses the operator outcome class. A hold requires engine evidence
+of purchase. The status shows when physics owes ticks.
+
+`desktop/src/surgical-episode-run.ts` owns one run and posts inputs directly to the mailbox. It matches returned
+mailbox sequences and goal events, decodes per-hand contact from POSE and applies each binary FIELD against the
+acknowledged base it names. The ordered JSON lane supplies derived view fields. A requested view is a snapshot
+matched by mailbox sequence and does not enter the renderer's FIELD acknowledgement chain. `episodeDisplay.stale`
+names the changing fields drawn from the starting view. `episodeDisplay.fieldRevisions` retains each published
+field's own revision, including a wall sampled before its enclosing FIELD message. An endpoint inspect replaces
+stale fields with the committed state.
+
+The two wall layouts are documented in [the stream contract](episode-stream-contract.md). For `label-net-v1`, the material worker
+clips the two zero planes in each tetrahedron. It reads vacancy, source labels and fine-lattice carriers from the
+published rows. The wall's pick owner uses the carrier. Vertex motion uses the geometric nearest-sample owner,
+including raster relocation and supported cut transport. The source pia and the existing exposure-body geometry
+remain the display sources for their respective surfaces. A label row outside the published wall cannot supply
+a matching contact surface. Schema-v3 bands use the whole-band worker path.
+
+###### Hidden verification
+
+`desktop/electron/verify-live-practice.cjs PACKAGE OUTPUT --episode --stepping r3-40 --size WIDTHxHEIGHT --duration 65`
+drives the actual app controls. With `--record-ms 160`, it captures the hidden window on a 160 ms schedule and records
+the actual requested times. The frames are encoded to H.264 with `ffmpeg` and the phase stills kept (the driver used on December 12 is archived with the hand-backs).
+`desktop/scripts/summarize-live-practice.mjs RUN_DIR` reads the receipt. Use the supervision lease and a
+`scripts/dev_job.py run --kind capture` job. The derived CTRL_1277 practice checkpoint (`ctrl1277-episode-saved.ressectionlab`) is archived on the owner's drive with the other packages of this round.
+
+The verifier checks physical travel separately during each hand's steering gesture, then checks the exchanged tool and
+the withdrawn and inserted states against both POSE and the hand cards. It compares the committed removal ledger
+with the opening view and waits until the canonical endpoint is drawn.
+
+Measure from the production event timestamp through input handling, goal dispatch, mailbox and physics, IPC, renderer
+installation and a completed GPU fence. The meter requires a matching physical consequence in the affected hand's
+sequence window. Consecutive goals generated by one held input share the event timestamp. Unmatched inputs are
+reported separately. A carve can also be checked by comparing the committed endpoint's engine removal ledger with
+the opening view. Recording overhead is included when the run captures frames.
+
+Report the sidecar's terminal tick rate and ratio of simulated to wall time, the renderer's fenced frame rate,
+and the H.264 capture rate separately. The `fromStart` timings cover the interval between the first and last
+frame marking each field as still drawn from the start. The `staleGeometry` timings concern a newer FIELD waiting
+to be drawn and count unsettled frames separately. The wall record can carry an earlier sampled wall revision.
+Process working-set growth is the mean of the last two samples minus the mean of the first two samples. Record
+machine load before and after a capture, and identify any concurrent work when comparing timing across runs.
+
+On December 12 the hidden app passed the full CTRL_1277 control sequence at both window sizes. At 1440 × 900 the
+71.04 s recording measured 23.77 ticks/s and 51.15 fenced frames/s, with matched response 116.9 ms p50 and
+273.5 ms p95. At 1050 × 720 the 70.24 s recording measured 23.86 ticks/s and 60.67 fenced frames/s, with matched
+response 112.8 ms p50 and 229.4 ms p95. These loaded-machine captures used the pia-clipped-v3 mask layout. The
+label-net wall is covered separately by the Site B mesh fixtures. The full field ages, memory, unmatched inputs,
+long tasks and capture paths are in the the hand-backs archived on the owner's drive (`qc/surgical-sandbox-20261210/round-3-20261212/lead.tar`).
+
+###### Fixes after the independent review
+
+Live manipulation runs its controls on the episode clock. Jog and commit, and any action with a path or duration
+the live goal cannot express, use the checked action path after the episode endpoint is drawn. Deactivation and
+release block later movement of the same hand until the matching goal end and confirming POSE. During a declared
+Frazier suction grip, G activates the vacuum, held steering moves under suction, and G-up deactivates. Tissue held
+is reported from POSE. The app displays the available operator outcome when a grip fails.
+
+The wall age describes the last complete band actually drawn, and the pending label shows when a newer wall is
+known. An exchanged instrument is hidden until its accepted geometry arrives via a slot-only view request. A
+terminal endpoint waits for a fence that captured settled geometry. Main stops and drains the episode before
+navigation or save prompts, and on loss of the originating document. Its FIELD channel holds one outstanding
+record and one latest waiting record. The independent POSE channel continues during that wait.
+
+The verifier correlates each required physical gesture by episode and mailbox sequence. A cavity change can be
+credited when the drawn removal capture and wall revisions establish that the affected hand cut during its command.
+Ambiguous effects remain unmatched. Report the response percentiles together with input and gesture coverage.
+See the the hand-backs archived on the owner's drive (`qc/surgical-sandbox-20261210/round-3-20261212/lead.tar`).
+
+#### Carving, stationary and idle ticks on late CTRL_1277: native coverage and an exact container lookup (December 11)
+
+The carving, stationary-cutter and idle ticks of the persistent episode loop were profiled on the late CTRL_1277 state with the integrated declarations. None of the three targets is met: a carving tick takes 30 to 35 ms (target 25) and 76 ms after the brain shift has settled, a stationary cutter 28 to 34 ms (target 15) and 47 ms after settling, and an idle tick 13.5 to 21 ms (target 5). Between 4 and 14 % of the tick runs inside the project's compiled extensions; the rest is Python. Every tick pays about 5 ms of scene metadata proof and 4 to 8 ms of transition clone before any physics, and the CUSA's narrow substep is the largest stage at 11 to 13 ms.
+
+##### Workload
+
+The probe (`coupling/u3/probe.py` in the round's scratch, archived with it) drives the persistent episode loop (`EpisodeLoop`, unpaced) on the late CTRL_1277 standoff
+state. It uses the scenario-4 integrated declarations: removal field 2 with pia-clipped-v3, Hex8 revision 4, CUSA
+passive contact, embedded vessels, membranes, fluid law 4 and stepping revision 3. The episode script is:
+
+- cutter exchange and approach;
+- five carving moves at 2 mm/s;
+- optionally, a retractor hold with a 2 s apply and a carve beside it (`--helper`);
+- a 3 s apply in place;
+- back out;
+- a long idle (`--idle-seconds`);
+- optionally, a late carve after the brain shift has settled (`--late-carve`).
+
+Every committed state id is recorded, and the recording is replayed from a fork taken after setup. Stage timers
+wrap the engine and world-clock stages. `--profile` writes a cProfile for the carve, the stationary tick and the
+idle tick.
+
+##### Native execution coverage (`scripts/live_tick_profile.py --native-coverage`)
+
+`NativeCoverage` observes a run through `sys.monitoring` on its own tool id. It wraps nothing, so the qualified
+extension's bindings guard and the kernels' load-time digests are untouched.
+
+- **What it observes.** `CALL` fires everywhere. A call site whose callable is not in an extension module
+  `resectionlab._*` answers DISABLE at its first call, so after warm-up only native call sites cost a callback.
+  `C_RETURN` and `C_RAISE` close each native call.
+- **How time is charged.** `PY_START` and `PY_RETURN` on the stage code objects of the live-tick split keep a
+  stage stack. Each native call is charged to the innermost stage and, through the stack, to its parents.
+- **What it reports, per stage:**
+  - wall time, inclusive and exclusive;
+  - native time, inclusive and exclusive;
+  - Python time, exclusive;
+  - entries and native calls.
+- **What it reports for the run:**
+  - native share of the tick;
+  - crossings per world tick;
+  - first-argument payload bytes per tick. This is a lower bound: `sys.monitoring` does not see the other
+    arguments or the results, and it is not a count of copies;
+  - the selection of each native layer, with fallback counter deltas;
+  - process RSS growth.
+
+CPython's own C builtins (`marshal`, `json`, NumPy) count as Python, not as native. Tests are in
+`tests/test_live_tick_profile.py`: attribution to the innermost stage and its parents on generated functions,
+and no state id changed on the generated case.
+
+Late CTRL_1277 at 40 Hz, all four native layers selected, ids unchanged by the instrument (38 commits). Times are
+ms per world tick:
+
+| Phase | Ticks | Stage wall | Native | Native share | Crossings | Payload bytes | Largest Python stages (exclusive) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Carving | 101 | 34.5 | 2.63 | 7.6 % | 136 | 46,741 | narrow substep 12.6, metadata proof 5.2, transition clone 4.4, Hex8 build 4.5, vessel block 2.3 |
+| Stationary cutter (apply) | 121 | 32.2 | 2.24 | 6.9 % | 95 | 173,579 | narrow substep 10.9, metadata proof 5.2, transition clone 4.8, Hex8 build 4.0, vessel block 2.6 |
+| Idle, settling | 2000 | 16.3 | 1.78 | 11.0 % | 89 | 0 | metadata proof 5.1, transition clone 4.2, vessel block 2.6, Hex8 build 1.0 |
+| Idle, settled (rest checked) | 120 | 21.2 | 3.00 | 14.2 % | 263 | 0 | transition clone 7.6 (rest snapshot and predicates), metadata proof 5.1, vessel block 2.6 |
+| Carving after settling | 79 | 76.3 | 3.05 | 4.0 % | 135 | 1,746 | (narrow substep) |
+| Stationary after settling | 81 | 47.4 | 2.58 | 5.4 % | 88 | 2,683 | (narrow substep) |
+
+Most native time is in `_geometry_cpp`: `copy_engine_graph` takes 1.1 to 1.7 ms, and `canonical_json_digest` is
+called 21 to 242 times per tick. The material lattice (`_material_cpp`) is about 0.04 ms per tick, because its
+cube cache answers. The contact kernels run natively, with 162 to 1,088 calls per phase. No geometry fallback
+counter moved.
+
+RSS was 866 MB at the start, peaked at 956 MB and ended at 850 MB over about 2,500 ticks, so there was no growth.
+
+##### Fluid container: displaced edited sources without a raster scan
+
+`surgical_fluid_container.table` locates each edited (partial) source cell in the current raster when its
+own cell no longer answers it (owner value ≠ source + 1). This happens under brain shift, local deformation or
+operative displacement. Until now it called `surgical_removal_field.locations`. That function evaluates the
+occupancy of every raster cell, which for a `ShiftedOccupancy` builds its dense value array, and then keeps the
+highest cell holding each source, else the first membership listing it.
+
+`source_cells` returns the same mapping but reads only the cells that can hold a source.
+
+- **`MaterialOccupancy`:** the source's own cell and the moved keys owned by it.
+- **`ShiftedOccupancy`:**
+  - the source's own cell;
+  - the shift map's sparse locations owned by it;
+  - the shared locations listing it, indexed once per shift map;
+  - the moved keys owned by it.
+
+Among those cells the highest one holding the source wins, as in the reference dictionary. The membership
+fallback is the reference's own loop, restricted to the sources not yet placed. Any other occupancy type answers
+through the scan.
+
+`RESECTIONLAB_REFERENCE_PATHS=fluid-container-locations` restores the scan.
+
+Tests in `tests/test_surgical_fluid_container_speed.py`:
+
+- `test_source_cells_equal_the_full_raster_scan_of_the_removal_field`: randomized material and shifted
+  owners, each source alone and in groups. The scenes include shared owners, cleared members, vacated cells and
+  unplaced sources. Dropping the membership index, or reading only the own cell, fails 358 and 559 cases.
+- `test_source_cells_fall_back_to_the_scan_for_an_unknown_owner_and_under_the_reference`.
+
+None of the CTRL_1277 workloads measured here reached the scan: no edited source was off its own cell. That held
+through settling to level 6, the late carve, and the retractor hold with carving beside it. So the change is exact
+and dormant on this state; its speed shows only where carved cells are displaced.
+
+###### Where the scan runs and what `source_cells` saves
+
+On the 54-id real-head run (`tip-contact/u7/d_profile.py`, b-v3 recording, CUSA carving deeper), 20 of the 302
+container table rebuilds have displaced edited sources (65 sources in all). The reference scan took 3,202 ms over
+those 20 calls, about 160 ms each: these are the spikes of the carving tick. `source_cells` answered the same calls
+in 12.6 ms in all (0.63 ms each), with no mismatch. Proof of exactness:
+
+- the 54 state ids are equal with and without the reference path;
+- the 160-quantum integrated compare is unchanged (it never reaches the container table);
+- on the episode probe, 25, 38 and 41 commit ids are equal against the reference, and the recordings replay equal.
+
+##### Rest on the idle tick
+
+The world never rests on this state, for two reasons in turn.
+
+1. **Brain shift is settling.** Onset is at 814.9 s, during the episode. The level steps every 10 s up to 6, so
+   `_awake_before_tick` keeps the world awake until onset + 60 s. The level is a step function of time, so a
+   rest before the last step would be ended by the next step. A rest that sleeps until the next step time would
+   be a law change.
+2. **After settling, one model and two ledgers change on every tick.**
+   - `vascularGraphV1.boundaryInMm3` and `boundaryOutMm3` grow by 0.0099956 mm3 per tick (0.400 mm3/s). They are
+     the cumulative inflow and outflow of a steady perfusion. The declared tolerance is 1e-8 mm3/s, which is
+     2.5e-10 per tick at 40 Hz. The flows and storages themselves change by 1.6e-12 and 3.6e-15, within
+     tolerance.
+   - The ledgers `fluidLawV2.ticks` (+1 per tick) and `vesselBleedingV1.elapsedSeconds` (+0.025 per tick) are
+     model clocks. They are not listed in `restLaw.modelClocks`, so they count as ledgers, which must not change.
+   - `drillingV2` cooling changes by 6.5e-11 per tick, within its tolerance of 2.5e-5.
+
+Admitting rest would change results. A rest freezes these counters, so after a rested span the state differs
+from the awake run: the cumulative throughput and the model clocks stop growing. Admitting it would need a new
+rest-law revision. That revision would list the two clocks in `modelClocks` and treat cumulative boundary
+throughput as a steady flux owed on wake (flow × rested time). It is a versioned law change, so the declared
+law is left unchanged.
+
+##### Measured, not applied: an exact rest snapshot
+
+`_rest_snapshot` deep-copies every field the rest law names, on every awake idle tick after settling. That costs
+4.97 ms per tick. Replacing `copy.deepcopy` with a marshal round trip took 1.51 ms per tick.
+
+- The round trip is exact for dict, list, str, int, float, bool, None and tuple, and keeps key order.
+- It falls back to `deepcopy` on `ValueError`.
+- The ids of 38 commits were equal, including 657 checked rest ticks.
+- marshal turns a NumPy scalar into bytes. The hunk therefore keeps the copy only when it compares equal to the
+  original, else uses `deepcopy`.
+- Reference path name: `rest-snapshot-deepcopy`.
+
+#### Replay scope: one id per committed state, metrics on request, one scene proof per action (December 11)
+
+`surgical_engine.replaying()` is the scope of a replay of recorded actions. It combines three id-preserving
+scopes, each with its own reference path:
+
+- `sole_writer()` (`RESECTIONLAB_REFERENCE_PATHS=state-id-memo`): `step` keeps `(state object, id)` of the state it
+  commits. While `engine.state` is that same object, `state_id` returns the kept id and the next `step` uses it as
+  its before id. A replaced state is a different object and is hashed again. Outside the scope the kept id is never
+  read.
+- `without_step_metrics()` (`step-metrics`): accepted outcomes leave out `'metrics'`. Refusals keep theirs.
+  `engine.metrics()` still answers on request.
+- one `surgical_scene.metadata_scope()` across the steps, with `metadata_checkpoint()` at the end of each step
+  (`scene-check-scope`). This is the live loop's scheme: one proof per action instead of one at the start and one
+  at the end. An edited scene still raises `Source scene changed` before the action commits.
+
+The engine's own `replay`, `branch`, `restore` (when it has no `on_boundary`/`observe` callbacks) and the
+surface-format trial use the scope. The live path already had one id per quantum and publish-side metrics
+(unit 1).
+
+Measured December 10–11 on the study's loaded CUSA arm (integrated
+coupon, 80 timed actions, load average about 2.2):
+
+- median per loaded action: 33.3 ms before, 24.5 ms after;
+- mean: 33.9 ms before, 25.1 ms after;
+- the harness's own `state_id`: 2.39 ms before, 0 ms after;
+- all 80 ids equal.
+
+On the segment bench (B 1184+15, D 1513+15) the ids are equal, and the totals go from 17.77 to 16.85 s (B) and
+from 33.65 to 33.16 s (D). Those actions are dominated by physics.
+
+The operator view also gains `declaredModelsV1` (the declarations of embedded vessels and membranes when present), so
+the desktop reads them from state; views without those models are unchanged.
 
 ### EDEN1277 operative material queries on November 28
 

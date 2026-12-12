@@ -2,7 +2,9 @@
 """Build source-resolution display surfaces for an operative rehearsal case, with a preview sheet.
 
   build_operative_source_surfaces.py OPERATIVE_CASE --host HOST_STUDY --output DIR [--data-root ROOT]
+  build_operative_source_surfaces.py OPERATIVE_CASE --sources HOST_SOURCES.json --output DIR
   build_operative_source_surfaces.py OPERATIVE_CASE --register-asset ASSET.npz --output DIR
+  build_operative_source_surfaces.py OPERATIVE_CASE --bind-pial-boundary ASSET.npz --output DIR [--landmarks L]
 
 
 Writes DIR/operative-source-surfaces.npz (the asset; schema
@@ -11,13 +13,19 @@ DIR/operative-source-surfaces-preview.png: shaded off-screen renders of the
 skin, the skull and the cortex with vessels from two views, a close view of
 the cortex under the craniotomy, and sections of the surfaces on the native T1.
 The host's sources are found from the record the operative case carries (an
-EDEN2020 v2 host on the data drive). Sources are only read. Every built asset
+EDEN2020 v2 host on the data drive), or from --sources, the host-sources.json
+that build_host_from_head_model.py writes for any converted host. Sources are only read. Every built asset
 is registered to the case's working grid (surgical_source_surfaces.register_asset);
 --register-asset registers an existing asset without the host sources.
+--bind-pial-boundary makes a new intact case with opt-in pial contact and saves
+its matching companion and its landmarks (rebound to the new caseHash and
+sceneId; the source's landmarks.json unless --landmarks names them) beside it.
+The original case and recordings stay intact.
 """
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
@@ -26,7 +34,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from resectionlab.imaging import load_case
+from resectionlab.imaging import load_case, save_case
 from resectionlab import surgical_source_surfaces as sources
 
 COLOURS = {'skin': (.86, .66, .57), 'skullOuter': (.91, .87, .77), 'skullInner': (.85, .80, .70),
@@ -253,15 +261,89 @@ def preview(asset, case, host_paths, path):
     plt.close(figure)
 
 
+def bind_pial_boundary(case_path, asset_path, output, landmarks_path):
+    """A new intact case with opt-in pial contact, its companion asset and its rebound landmarks.
+
+    The landmarks must bind to the source case (caseHash and sceneId); the new landmarks.json carries the new
+    case's caseHash, sceneId and sourceCaseId, so the host rehearsal opens it. The scene is built with the source
+    package's own region mapping when it has one, and the new package gets a fresh toolbox record with that mapping
+    (as prepare_host_vessel_lumens.py writes), so the identity the rehearsal computes is the one recorded here.
+    """
+    from resectionlab.core import thaw_json
+    from resectionlab.imaging import read_case_artifacts
+    from resectionlab.surgical_engine import SurgicalEngine
+    from resectionlab.surgical_pial_boundary import PROPERTY, declaration
+    from resectionlab.surgical_scene import from_case
+    case = load_case(case_path)
+    mapping = (read_case_artifacts(case_path).get('surgical_toolbox') or {}).get('mapping')
+    original = from_case(case, mapping)
+    marks = json.loads(Path(landmarks_path).read_text())
+    if marks.get('caseHash') != case.semantic_hash or marks.get('sceneId') != original.identity:
+        raise ValueError('The landmarks do not bind to this intact source.')
+    asset = sources.read_asset(asset_path, case_hash=case.semantic_hash)
+    metadata = thaw_json(case.metadata)
+    properties = metadata['surgical_properties']
+    if PROPERTY in properties:
+        raise ValueError('the source case already has a pial contact declaration')
+    output = Path(output)
+    destination = output / 'source-pial-boundary.ressectionlab'
+    companion = output / sources.ASSET_NAME
+    rebound = output / 'landmarks.json'
+    if destination.exists() or companion.exists() or rebound.exists():
+        raise FileExistsError('choose an output directory without an existing case, surface companion or landmarks')
+    properties[PROPERTY] = declaration(asset, original)
+    updated = replace(case, revision=case.revision + 1, metadata=metadata)
+    scene = from_case(updated, mapping)
+    asset['header']['operativeCaseHash'] = updated.semantic_hash
+    output.mkdir(parents=True, exist_ok=True)
+    if mapping is None:
+        save_case(updated, destination)
+    else:
+        record = {'mapping': scene.regions, 'branches': {'main': SurgicalEngine(scene).snapshot()}, 'branchId': 'main',
+                  'position': 0, 'parents': {'main': None}, 'timeline': {'main': []}}
+        save_case(updated, destination, artifacts={'surgical_toolbox': record})
+    sources.write_asset(asset, companion)
+    rebound.write_text(json.dumps({**marks, 'caseHash': updated.semantic_hash, 'sceneId': scene.identity,
+                                   'sourceCaseId': updated.case_id}, indent=1))
+    return {'case': str(destination), 'asset': str(companion), 'landmarks': str(rebound),
+            'caseHash': updated.semantic_hash, 'sceneId': scene.identity, 'boundary': PROPERTY}
+
+
+def converted_host_paths(path):
+    """The source paths of a converted host (host-sources.json of build_host_from_head_model.py)."""
+    record = json.loads(Path(path).read_text())
+    if record.get('schema') != 'resectionlab.host-sources.v1':
+        raise SystemExit(f'SOURCE_SURFACES_HOST_SOURCES_UNKNOWN: {path} is not a host-sources.v1 record')
+    paths = {key: value for key, value in record.items() if key not in ('schema', 'omitted')}
+    missing = [key for key, value in paths.items() if isinstance(value, str) and not Path(value).exists()]
+    if missing:
+        raise SystemExit('SOURCE_SURFACES_SOURCE_MISSING: ' + ', '.join(sorted(missing)))
+    return paths
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('case', type=Path, help='Operative rehearsal case (host-rehearsal.ressectionlab)')
     parser.add_argument('--host', type=Path, help='Prepared host study the case was built from')
-    parser.add_argument('--register-asset', type=Path, help='Register this existing asset to the working grid instead of building')
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument('--register-asset', type=Path, help='Register this existing asset to the working grid instead of building')
+    action.add_argument('--bind-pial-boundary', type=Path, help='Prepare a new intact case using already registered pia for contact')
+    parser.add_argument('--landmarks', type=Path,
+                        help='With --bind-pial-boundary: landmarks bound to the source case (default: its landmarks.json)')
     parser.add_argument('--output', type=Path, required=True, help='Output directory')
     parser.add_argument('--data-root', type=Path, help='Data root holding the host sources (default: from --host)')
+    parser.add_argument('--sources', type=Path, help='host-sources.json of a converted host (instead of --host)')
     parser.add_argument('--no-preview', action='store_true')
     args = parser.parse_args()
+    if args.bind_pial_boundary:
+        landmarks = args.landmarks or args.case.with_name('landmarks.json')
+        if not landmarks.is_file():
+            parser.error(f'no landmarks for the source case ({landmarks}); pass --landmarks')
+        try:
+            print(json.dumps(bind_pial_boundary(args.case, args.bind_pial_boundary, args.output, landmarks)))
+        except FileExistsError as error:
+            parser.error(str(error))
+        return
     if args.register_asset:
         case = load_case(args.case)
         asset = sources.register_asset(sources.read_asset(args.register_asset, case_hash=case.semantic_hash), case,
@@ -272,14 +354,17 @@ def main():
         print(json.dumps({'asset': str(destination), 'registration': {row['name']: row.get('workingGridRegistration')
                                                                       for row in header['surfaces']}}))
         return
-    if not args.host:
-        parser.error('--host is required to build')
-    root = args.data_root or args.host.resolve().parents[2]
-    if not (root / '.ressectionlab-data-root.json').exists():
-        raise SystemExit(f'Data root marker missing under {root}; is the data drive mounted?')
+    if not args.host and not args.sources:
+        parser.error('--host or --sources is required to build')
     started = time.perf_counter()
     case = load_case(args.case)
-    paths = sources.eden_host_paths(case, args.host, root)
+    if args.sources:
+        paths = converted_host_paths(args.sources)
+    else:
+        root = args.data_root or args.host.resolve().parents[2]
+        if not (root / '.ressectionlab-data-root.json').exists():
+            raise SystemExit(f'Data root marker missing under {root}; is the data drive mounted?')
+        paths = sources.eden_host_paths(case, args.host, root)
     asset = sources.build_assets(case, paths, log=lambda message: print(message, flush=True))
     asset = sources.register_asset(asset, case, log=lambda message: print(message, flush=True))
     args.output.mkdir(parents=True, exist_ok=True)

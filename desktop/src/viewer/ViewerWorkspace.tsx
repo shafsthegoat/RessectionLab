@@ -2,6 +2,7 @@ import {surgicalFieldAmounts} from '../full-case-presentation';
 import {PracticeHud} from './PracticeHud';
 import {ScenarioReadout} from './ScenarioReadout';
 import {latestNavigation,latestOperatorReading,observedSeconds,observedSlots,scenarioReadout} from '../operative-scenarios';
+import {CUT_TISSUE_APPEARANCE_NOTE} from './cavityWallFinish';
 import {sourceTipProximity,tipProximity,type ProximityLayer} from './tipProximity';
 import {analyticShift,sampleRatios,TaperInterpolator,shiftAt} from './brainShiftField';
 import {membraneTransport} from './membraneTransport';
@@ -90,6 +91,8 @@ const PRIOR_UNAVAILABLE_LABELS: Record<string, string> = {
     "Atlas coordinates exceed display precision · no value",
 };
 
+/** Delay (ms) before an accepted state still waiting for its first frame shows the preparing notice. */
+export const PREPARING_NOTICE_MS=250;
 export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   const {
     caseData,
@@ -200,6 +203,15 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   const [graphicsLost,setGraphicsLost]=useState(false),[graphicsGeneration,setGraphicsGeneration]=useState(0);
   const [committedSurgical,setCommittedSurgical]=useState<{identity:typeof rendererIdentity;volume:NonNullable<typeof caseData>;interaction:SurgicalInteraction|null}|null>(null);
   const [modelDisplayPending,setModelDisplayPending]=useState(false);
+  // The "preparing" notice appears only when an accepted state has waited longer than PREPARING_NOTICE_MS for its
+  // first frame: in live practice every state is pending for a frame or two (about 45 ms), and a notice drawn for
+  // each would flicker over the field. The pending flag itself (renderer readiness) is unchanged.
+  const [preparingNotice,setPreparingNotice]=useState(false);
+  useEffect(()=>{
+    if(!modelDisplayPending){setPreparingNotice(false);return;}
+    const timer=setTimeout(()=>setPreparingNotice(true),PREPARING_NOTICE_MS);
+    return ()=>clearTimeout(timer);
+  },[modelDisplayPending]);
   const [modelDisplayError,setModelDisplayError]=useState<string|null>(null);
   const lastCameraFitRequest=useRef(props.cameraFitRequest??0);
   const lastStructureFocusRequest=useRef(props.structureFocusRequest??0);
@@ -490,15 +502,6 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     if(!engine.current||request===lastStructureFocusRequest.current)return;
     if(props.selectedStructure){const point=engine.current.focusStructure(props.selectedStructure,props.structureFocusPoint);if(point){lastStructureFocusRequest.current=request;onCursorChange(point);}}
   },[ready,graphicsGeneration,caseData,props.selectedStructure,props.structureFocusRequest,props.structureFocusPoint]);
-  useEffect(()=>{
-    const renderer=engine.current,requested=props.surgicalInteraction??null;if(!renderer||!caseData)return;
-    if(!requested?.view){setCommittedSurgical({identity:rendererIdentity,volume:caseData,interaction:null});setModelDisplayPending(false);setModelDisplayError(null);}
-    else setModelDisplayPending(true);
-    const admitted=renderer.installSurgicalState(caseData,requested?{...requested,insertedInstrumentsOnly:!!props.engineInspection&&settings.operativeView==='surgeon'&&!requested.preview,onDisplayReady:view=>{
-      if(engine.current!==renderer)return;setCommittedSurgical({identity:rendererIdentity,volume:caseData,interaction:requested});setModelDisplayPending(false);setModelDisplayError(null);requested.onDisplayReady?.(view);
-    },onDisplayError:(view,message)=>{if(engine.current!==renderer)return;setModelDisplayPending(false);setModelDisplayError(message);requested.onDisplayError?.(view,message);}}:null);
-    if(!admitted)setModelDisplayPending(false);
-  },[ready,graphicsGeneration,caseData,props.surgicalInteraction,props.engineInspection,settings.operativeView]);
   // Source-resolution surfaces of a host rehearsal, read once per case version; the voxel drawing stays when unavailable.
   const hostOperative=!!props.surgicalInteraction?.view?.operativeExposureV1&&!!geometrySource?.compartments.some(layer=>layer.provenance);
   const sourceCaseHash=hostOperative?geometrySource?.caseHash??null:null;
@@ -515,13 +518,29 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   },[sourceCaseHash]);
   const [sourceRefusal,setSourceRefusal]=useState<string|null>(null);
   useEffect(()=>{
-    const asset=sourceSurfaces?.status==='available'&&sourceSurfaces.caseHash===sourceCaseHash?sourceSurfaces.asset:null;
-    setSourceRefusal(engine.current?.setSourceSurfaces(asset)??null);
-  },[ready,graphicsGeneration,caseData,sourceSurfaces,sourceCaseHash]);
+    const renderer=engine.current,requested=props.surgicalInteraction??null;if(!renderer||!caseData)return;
+    const matching=sourceSurfaces?.caseHash===sourceCaseHash?sourceSurfaces:null;
+    const sourceOnly=!!sourceCaseHash&&!!requested?.practiceHud&&!requested.preview&&!requested.readOnly&&
+      !requested.view?.planarBladeManeuver&&!props.engineInspection&&!props.selectedStructure&&!slabContextActive&&!inspectLesionOverlap;
+    renderer.setSourceSurfaces(matching?.status==='available'?matching.asset:null);
+    if(!requested?.view){setCommittedSurgical({identity:rendererIdentity,volume:caseData,interaction:null});setModelDisplayPending(false);setModelDisplayError(null);}
+    else setModelDisplayPending(true);
+    // Wait for the verified replacement before requesting any source-covered work. A refusal
+    // runs the ordinary modeled admission and leaves the preceding exact frame in place.
+    if(sourceOnly&&(!matching||matching.status==='loading'))return;
+    const admitted=renderer.installSurgicalState(caseData,requested?{...requested,insertedInstrumentsOnly:!!props.engineInspection&&settings.operativeView==='surgeon'&&!requested.preview,onDisplayReady:view=>{
+      if(engine.current!==renderer)return;setCommittedSurgical({identity:rendererIdentity,volume:caseData,interaction:requested});setModelDisplayPending(false);setModelDisplayError(null);requested.onDisplayReady?.(view);
+    },onDisplayError:(view,message)=>{if(engine.current!==renderer)return;setModelDisplayPending(false);setModelDisplayError(message);requested.onDisplayError?.(view,message);}}:null,sourceOnly);
+    setSourceRefusal(renderer.sourceSurfaceRefusal);
+    if(!admitted)setModelDisplayPending(false);
+  },[ready,graphicsGeneration,caseData,props.surgicalInteraction,props.engineInspection,props.selectedStructure,
+    settings.operativeView,sourceSurfaces,sourceCaseHash,slabContextActive,inspectLesionOverlap]);
   const sourceNote=!sourceCaseHash||!sourceSurfaces?null:sourceSurfaces.status==='loading'?'Loading source surfaces':
     sourceSurfaces.status==='unavailable'?`Source surfaces unavailable (${sourceSurfaces.reason}) · drawn from 1 mm engine cells`:
     sourceRefusal?`Source surfaces unavailable (${sourceRefusal}) · drawn from 1 mm engine cells`:
     `Source surfaces${sourceSurfaces.asset.vessels?' · UNKNOWN-kind vessels violet':''}${sourceSurfaces.asset.surfaces.has('arachnoid')?' · assumed arachnoid over sulci':''}`;
+  const cutAppearanceNote=sourceSurfaces?.status==='available'&&!sourceRefusal&&settings.operativeView==='surgeon'&&
+    !!surgicalView?.removed.length?CUT_TISSUE_APPEARANCE_NOTE:undefined;
   useEffect(()=>{engine.current?.setNavigationMode(navigationMode);},[ready,graphicsGeneration,caseData,navigationMode]);
   useEffect(()=>{engine.current?.setSurfaceSmoothing(smoothSurfaces);},[ready,graphicsGeneration,caseData,smoothSurfaces]);
   useEffect(()=>{engine.current?.setVolumeRendering(settings.volumeRendering,signalName);},[ready,graphicsGeneration,caseData,settings.volumeRendering,signalName]);
@@ -1104,7 +1123,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
             </div>
             {geometry&&<p>Source voxel · {transformPoint(geometry.inverse,currentCursor).map(v=>v.toFixed(1)).join(' / ')}</p>}
             <p>Patient-frame orthogonal views · {framing.fit==='image'?'full source image':'scan content fit'} · {Math.round(framing.zoom*100)}% zoom. Counters describe patient-frame planes; ≈ marks a resampled oblique plane. The scrubber follows source coverage through the linked cursor.</p>
-            <details open><summary>Navigation</summary><p>Click a slice or double-click anatomy to link the cursor. Scroll a slice or use its mint scrubber to move through the source image. Arrow keys move one sampling step; Shift moves five; Page Up / Down move ten.</p><p>{props.surgicalInteraction?.mode==='draw'?'Drag on anatomy to draw a proposed stroke.':props.surgicalInteraction?.mode==='translate'?'Drag the arrows to translate the proposed tool.':props.surgicalInteraction?.mode==='rotate'?'Drag the rings to rotate the proposed tool.':`Drag anatomy to ${navigationMode==='pan'?'pan':'rotate'}. Scroll to zoom; right-drag to pan.`}</p></details>
+            <details open><summary>Navigation</summary><p>Click a slice to link the cursor. In camera navigation, double-click anatomy to link it. Scroll a slice or use its mint scrubber to move through the source image. In a focused slice, arrow keys move one step, Shift with an arrow moves five, and Page Up or Down moves ten.</p><p>{props.surgicalInteraction?.mode==='draw'?'Drag on anatomy to draw a proposed stroke.':props.surgicalInteraction?.mode==='translate'?'Drag the arrows to translate the proposed tool.':props.surgicalInteraction?.mode==='rotate'?'Drag the rings to rotate the proposed tool.':`${displayedSurgical?.practiceHud&&surgicalView?.steppingModelV1?.revision===2?'Put down the instrument to restore camera drag and zoom. ':''}Drag anatomy to ${navigationMode==='pan'?'pan':'rotate'}. Scroll to zoom. Right-drag pans the camera.`}</p></details>
           </section>
         </div>
         {props.registeredFusion&&!fusionError&&<div className="rl-fusion-readout" role="status">Fused source images · {signalName} + {props.registeredFusion.label}<span>{props.registeredFusion.registration.status==='source-provided'?'Source-provided registration':'Reviewed alignment'} · {Math.round((settings.fusion?.opacity??.5)*100)}% blend</span></div>}
@@ -1168,12 +1187,12 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
         >
           {fieldPresentation&&surgicalView&&<div className="field-presentation-readout" role="status">
             <b>{surgicalView.operativeExposureV1?operativeAnatomyTitle(geometrySource?.compartments??[]):'Operative field'}</b>
-            <span>{displayedSurgical?.preview?'Preview':modelDisplayPending?'Preparing accepted state':settings.microscope?.inspectionTransparency||settings.microscope?.inspectionCutaway?'Inspection only · anatomy exposed by view':settings.operativeView==='surgeon'?'Opaque microscope':Object.values(settings.layerOpacity??{}).some(o=>o<1)?'Inspection only · transparent anatomy':'External scalp overview'}</span>
+            <span>{displayedSurgical?.preview?'Preview':preparingNotice?'Preparing accepted state':settings.microscope?.inspectionTransparency||settings.microscope?.inspectionCutaway?'Inspection only · anatomy exposed by view':settings.operativeView==='surgeon'?'Opaque microscope':Object.values(settings.layerOpacity??{}).some(o=>o<1)?'Inspection only · transparent anatomy':'External scalp overview'}</span>
             <span>{Object.values(observedSlots(surgicalView)).filter(s=>s.inserted).map(s=>s.instrument.replaceAll('_',' ')).join(' · ')}</span>
             {filmReading&&<span className="field-observation">{filmReading.text}</span>}
             {!displayedSurgical?.practiceHud&&scenarioLines.filter(line=>line.tone==='suction').map(line=>
               <span className="field-observation" key={line.key}>{line.text}</span>)}
-            {sourceNote&&<span className="source-surface-note">{sourceNote}</span>}
+            {sourceNote&&<span className="source-surface-note" title={cutAppearanceNote}>{sourceNote}</span>}
             {surgicalView.operativeExposureV1&&fluidCaption(surgicalView)&&<span className="source-surface-note">{fluidCaption(surgicalView)}</span>}
             {acquiredBrainSection?<span>Gray end faces mark the source volume boundary</span>:
               sourceVolumeBoundary&&<span>Gray vessel ends mark the source volume boundary</span>}
@@ -1209,7 +1228,9 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
                   : materialSection.status==='loading'?'Loading accepted material section':'Accepted material section unavailable at this view'}
               </span>}
             {exportStatus&&<span className="rl-viewer-preparing" role="status" aria-label="3D PNG export status">{exportStatus}</span>}
-            {settings.operativeView==='surgeon'&&<span>{settings.microscope?.tissueStyle==='labels'?'Operative field · source labels':'Operative field · illustrative material'}</span>}
+            {settings.operativeView==='surgeon'&&<span title={cutAppearanceNote}>{settings.microscope?.tissueStyle==='labels'?'Operative field · source labels':'Operative field · illustrative material'}</span>}
+            {sourceCaseHash&&(sourceSurfaces?.status==='unavailable'||sourceRefusal)&&<span className="surgical-warning" role="status" aria-label="Source surfaces unavailable"
+              data-source-surfaces="unavailable">Source surfaces unavailable · drawn from 1 mm engine cells, not the operative scene. Restore operative-source-surfaces.npz beside the case or name its folder in RESSECTIONLAB_SOURCE_SURFACE_DIRS ({sourceSurfaces?.status==='unavailable'?sourceSurfaces.code:sourceRefusal}).</span>}
             {(rehearsalMode||passiveMode||modeled)&&<span className="rl-viewer-dot" />}
             {rehearsalMode
               ? `Research rehearsal · frame ${rehearsalState.frameIndex}/${rehearsalState.stepCount}`
@@ -1279,7 +1300,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
                 …
               </span>
             )}
-            {modelDisplayPending&&<span className="rl-viewer-preparing" role="status">Preparing requested tissue state · previous accepted display retained</span>}
+            {preparingNotice&&<span className="rl-viewer-preparing" role="status">Preparing requested tissue state · previous accepted display retained</span>}
             {proposalReviewLabel && (
               <span
                 className="rl-viewer-proposal-key"

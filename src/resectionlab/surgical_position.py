@@ -12,6 +12,9 @@ from itertools import islice
 import math
 import numpy as np
 
+from . import reference_paths
+from .surgical_occupancy import values_many
+
 
 GRAVITY_M_PER_S2 = 9.80665
 PA_PER_MMHG = 133.3224
@@ -159,6 +162,38 @@ def _neighbors(engine, cell):
                 yield int(np.ravel_multi_index(nxt, engine.scene.shape)), float(np.linalg.norm(engine.scene.affine[:3, axis]))
 
 
+def _neighbor_function(engine):
+    """``_neighbors`` from integer strides: the same cells, order, spacings and types.
+
+    Any cell the strides do not cover exactly (not an exact in-grid ``int``)
+    goes through ``_neighbors`` itself, so its error is unchanged.
+    ``RESECTIONLAB_REFERENCE_PATHS=exposed-patch`` selects ``_neighbors`` always.
+    """
+    shape = engine.scene.shape
+    if reference_paths.use_reference('exposed-patch') or len(shape) != 3:
+        return lambda cell: _neighbors(engine, cell)
+    X, Y, Z = (int(n) for n in shape)
+    sy = Z; sx = Y * Z; size = X * sx
+    lengths = []
+
+    def neighbors(cell):
+        if type(cell) is not int or not 0 <= cell < size:
+            return _neighbors(engine, cell)
+        if not lengths:
+            lengths.extend(float(np.linalg.norm(engine.scene.affine[:3, axis])) for axis in range(3))
+        lx, ly, lz = lengths
+        i, rest = divmod(cell, sx); j, k = divmod(rest, sy)
+        result = []
+        if i > 0: result.append((cell - sx, lx))
+        if i < X - 1: result.append((cell + sx, lx))
+        if j > 0: result.append((cell - sy, ly))
+        if j < Y - 1: result.append((cell + sy, ly))
+        if k > 0: result.append((cell - 1, lz))
+        if k < Z - 1: result.append((cell + 1, lz))
+        return result
+    return neighbors
+
+
 def _material(engine, cell):
     return engine.by_label.get(int(engine.scene.labels.flat[cell]), {}).get('material')
 
@@ -185,14 +220,15 @@ def activate_exposed_patch(engine, *, radius_mm=4., max_nodes=2000, max_seeds=12
     current_active = engine.state.get('deformationModel', {}).get('active', [])
     if exposed_cells is None and getattr(engine, '_patient_position_patch_signature', None) == signature(current_active):
         return list(current_active)
+    neighbors = _neighbor_function(engine)
     candidates = exposed_cells
     if candidates is None:
-        candidates = (n for c in engine.state['removed'][-512:] for n, _ in _neighbors(engine, c))
+        candidates = (n for c in engine.state['removed'][-512:] for n, _ in neighbors(c))
     seeds = []
     for c in islice(candidates, 3072):
         c = int(c)
         if len(seeds) >= max_seeds: break
-        if c not in removed and c not in rigid and c not in seeds and _material(engine, c) in _SOFT and any(n in removed for n, _ in _neighbors(engine, c)):
+        if c not in removed and c not in rigid and c not in seeds and _material(engine, c) in _SOFT and any(n in removed for n, _ in neighbors(c)):
             seeds.append(c)
     if not seeds:
         if exposed_cells is None: engine._patient_position_patch_signature = signature(current_active)
@@ -205,18 +241,115 @@ def activate_exposed_patch(engine, *, radius_mm=4., max_nodes=2000, max_seeds=12
         c = queue.popleft()
         if c not in active and len(active) >= max_nodes: continue
         active.add(c)
-        for n, length in _neighbors(engine, c):
+        for n, length in neighbors(c):
             d = distance[c] + length
             if d > radius_mm or n in removed or n in rigid or (min(c, n), max(c, n)) in blocked or _material(engine, n) not in _SOFT: continue
             if d < distance.get(n, float('inf')): distance[n] = d; queue.append(n)
     anchors = {c for c in active if any(n not in active and n not in removed and n not in rigid and _material(engine, n) in _SOFT and
-               (min(c, n), max(c, n)) not in blocked for n, _ in _neighbors(engine, c))}
+               (min(c, n), max(c, n)) not in blocked for n, _ in neighbors(c))}
     model['active'] = sorted(active); model['anchors'] = sorted(anchors - held)
     if exposed_cells is None: engine._patient_position_patch_signature = signature(model['active'])
     return sorted(active)
 
 
 def relax_fluid(engine, dt, *, mobility_per_second=4., max_cells=2000):
+    """Conservative downhill free-space relaxation, one edge per call.
+
+    Caller invokes once per fixed physics microstep after source/overflow work.
+    The dimensionless rate and capacity are disclosed lattice assumptions, not
+    viscosity or a Navier-Stokes solver. No escape reservoir is touched here.
+    Mixed debris moves with its local carrier concentration. Returns transfers.
+    ``RESECTIONLAB_REFERENCE_PATHS=fluid-relax`` selects the original walk.
+    """
+    if reference_paths.use_reference('fluid-relax'):
+        return _relax_fluid_reference(engine, dt, mobility_per_second=mobility_per_second, max_cells=max_cells)
+    if 'patientPosition' not in engine.state: return []
+    _number(dt, 'fluidTimeSeconds', 0, 1)
+    _number(mobility_per_second, 'fluidMobilityPerSecond', 0, 100)
+    if type(max_cells) is not int or not 1 <= max_cells <= 2000:
+        raise ValueError('INVALID_PATIENT_POSITION:fluidCellLimit')
+    if not dt: return []
+    position = validate_position(engine.state['patientPosition']); _, head = _frames(position)
+    down = head.T @ np.array([0., -1., 0.])
+    occupancy = engine.occupancy(); fluid = engine.state['fluid']; debris = engine.state.setdefault('debris', {})
+    capacity = abs(float(np.linalg.det(engine.scene.affine[:3, :3])))
+    initial = {int(k): float(v) for k, v in fluid.items() if v > 0}; outgoing = {}; incoming = {}; sediment_out = {}; sediment_in = {}; transfers = []
+    fraction = min(1., mobility_per_second * dt)
+    shape = engine.scene.shape
+    ordered = sorted(initial)
+    order = ordered[:max_cells]
+    steps = []
+    for axis in range(3):
+        for sign in (-1, 1):
+            unit = np.zeros(3, dtype=int); unit[axis] = sign
+            delta = unit @ engine.scene.affine[:3, :3].T
+            steps.append((axis, sign, float(delta @ down), float(np.linalg.norm(engine.scene.affine[:3, axis]))))
+    count = len(order)
+    if count:
+        # The reference's batched occupancy query: the cells, then each face
+        # neighbour (cell 0 standing in outside the grid).
+        cells = np.asarray(order, dtype=np.int64)
+        ijk_all = np.column_stack(np.unravel_index(cells, shape))
+        neighbours, insides = [], []
+        for axis, sign, _, _ in steps:
+            moved = ijk_all.copy(); moved[:, axis] += sign
+            inside = (moved[:, axis] >= 0) & (moved[:, axis] < shape[axis])
+            neighbours.append(np.ravel_multi_index(np.where(inside[:, None], moved, 0).T, shape)); insides.append(inside)
+        occupied = np.asarray(values_many(occupancy, np.concatenate([cells] + neighbours))) != 0
+        # A choice acts only when it is inside, free, downhill and its target is
+        # below capacity: with finite volumes, room <= capacity - initial[n] <= 0
+        # makes amount <= 0, the reference's ``continue``. Rows without a choice
+        # do nothing in the reference either.
+        try:
+            keys = np.asarray(ordered, dtype=np.int64)
+        except OverflowError:
+            keys = None
+        volumes = np.fromiter(map(initial.__getitem__, ordered), dtype=np.float64, count=len(ordered))
+        finite = keys is not None and bool(np.isfinite(volumes).all())
+        free = ~occupied[:count]
+        valid = []
+        for index, (axis, sign, descent, length) in enumerate(steps):
+            target = neighbours[index]
+            ok = insides[index] & ~occupied[count * (index + 1):count * (index + 2)] & free
+            if not descent > 1e-10:
+                ok[:] = False
+            elif finite:
+                at = np.minimum(np.searchsorted(keys, target), len(keys) - 1)
+                present = np.where(keys[at] == target, volumes[at], 0.)
+                ok &= capacity - present > 0
+            valid.append(ok)
+        valid = np.column_stack(valid)
+        rows = np.flatnonzero(valid.any(axis=1))
+        directions = [-descent / length for _, _, descent, length in steps]
+        targets = np.column_stack(neighbours)[rows].tolist()
+        for row, choice_mask, row_targets in zip(rows.tolist(), valid[rows].tolist(), targets):
+            c = order[row]
+            if initial[c] <= 0: continue
+            choices = [(directions[index], row_targets[index]) for index in range(6) if choice_mask[index]]
+            for direction, n in sorted(choices):
+                available = initial[c] * fraction - outgoing.get(c, 0.)
+                room = capacity - initial.get(n, 0.) - incoming.get(n, 0.)
+                amount = min(available, max(0., room))
+                if amount <= 0: continue
+                outgoing[c] = outgoing.get(c, 0.) + amount; incoming[n] = incoming.get(n, 0.) + amount
+                sediment = debris.get(str(c), 0.) * amount / initial[c]
+                sediment_out[c] = sediment_out.get(c, 0.) + sediment; sediment_in[n] = sediment_in.get(n, 0.) + sediment
+                transfers.append({'fromCell': c, 'toCell': n, 'fluidMm3': amount, 'debrisMm3': sediment})
+    for field, out, ins in ((fluid, outgoing, incoming), (debris, sediment_out, sediment_in)):
+        for c in sorted(set(out) | set(ins)):
+            amount = max(0., field.get(str(c), 0.) - out.get(c, 0.) + ins.get(c, 0.))
+            if amount: field[str(c)] = amount
+            else: field.pop(str(c), None)
+    engine.state['debrisMm3'] = sum(debris.values())
+    trace = getattr(engine, '_flow_display_trace', None)
+    if trace is not None and trace.active:
+        for transfer in transfers:
+            trace.record('transfer', 'fluid', 'mixed', transfer['fromCell'], transfer['toCell'], transfer['fluidMm3'])
+            if transfer['debrisMm3']: trace.record('transfer', 'debris', 'debris', transfer['fromCell'], transfer['toCell'], transfer['debrisMm3'])
+    return transfers
+
+
+def _relax_fluid_reference(engine, dt, *, mobility_per_second=4., max_cells=2000):
     """Conservative downhill free-space relaxation, one edge per call.
 
     Caller invokes once per fixed physics microstep after source/overflow work.

@@ -1092,3 +1092,294 @@ C++ engine still needs the deferred native physics port and Mac verification.
 A vascular right-hand-side path was measured at no gain and dropped. These
 numbers are Linux-only; the Mac (Accelerate, arm64) paths and the resident
 engine were not run. Tests: `tests/test_acceleration_*.py`.
+
+## Native world tick of stepping revision 2 (`_world_cpp`), November 30
+
+A second optional extension, `resectionlab._world_cpp` (`world_native.cpp`),
+holds the field laws of the revision-2 world tick: relocation, overflow and
+posture relaxation over the resident arrays of `surgical_world_state.py`.
+Build: `.venv/bin/python -m resectionlab.build_world_native` (pybind11, C++17,
+`-O3 -fno-fast-math -ffp-contract=off`, about 2 s; writes
+`_world_cpp.build.json`; binary and manifest are git-ignored). It is separate
+from `_geometry_cpp` for the same reason as `_accel_cpp`: the qualified
+binary's identity, its live integrity checks and every verified-cache
+namespace keyed on it stay unchanged, and other processes importing the
+installed extension are not disturbed by a rebuild. Without the build the
+Python reference tick runs and every state id is the same.
+
+Exactness: same operations in the same order in binary64; the differential
+tests (`tests/test_surgical_world_state.py`) compare canonical state ids
+after every world tick against `RESECTIONLAB_REFERENCE_PATHS=world-tick-native,world-state-resident`.
+Measured on the Mac (Apple M2 Pro): the kernel call with its load and
+write-back is 1.4 ms per tick on the late checkpoint (2,000 wet cells), where
+the Python relocation, overflow and relaxation took 5–6 ms; the whole world
+tick fell from 28–38 to 21–24 ms on the four real workloads. Details in
+[rehearsal performance](rehearsal-performance.md#resident-world-state-and-native-field-tick-november-30).
+
+The same extension also provides the exact point–triangle witness kernel for
+coincident capsule endpoints. A rebuild after a source change updates the
+binary and its receipt together. `RESECTIONLAB_REFERENCE_PATHS=point-triangle-native`
+independently selects the NumPy implementation. The checked geometry, tie
+order and registered CUSA measurements are in
+[pial contact and triangle witnesses](rehearsal-performance.md#pial-contact-and-triangle-witnesses).
+
+Stage 3 (same day) adds no compiled code. The batched post-deformation shaft
+recheck and the broad phase reuse `_geometry_cpp`'s batched capsule cover
+through `touched_many`, and the rollback journal replaces copies rather than
+speeding them up (design in
+[surgical physics V2](surgical-physics-v2.md#unchanged-world-scopes-journaled-rollback-and-forks)).
+Its profiles expose one native-side cost: `native_backend._check_live` stats
+the 34 backend source and binary files on every native call made outside the
+bounded executor (55,000 calls in B at 40 Hz, 23,000 in D), 0.04 ms per call
+from a copied tree and 0.10 ms from `src/` on this Mac, which is 0.3–0.6 s of a
+profiled run and about 10 % of E's wall. Checking file identity once per world
+tick or action instead would keep the guarantee at those boundaries; that is a
+change to the qualified backend's integrity contract and is left to its owner.
+Later the same day (commit `665e001f`) the live-practice work made that change
+at the action boundary. `SurgicalEngine.step` now runs inside
+`native_backend.action_scope`, which checks the files on disk at entry and exit
+of each action. The in-memory module and entry-point identity check still runs
+at every native call. `RESECTIONLAB_REFERENCE_PATHS=native-file-check` restores
+the per-call disk check. On a 31-action live sequence the gain was within
+run-to-run noise (17.59 s against 18.74 s;
+[live practice](rehearsal-performance.md#live-practice-on-a-late-real-head-state-november-30)).
+Measurements in
+[rehearsal performance](rehearsal-performance.md#stage-3-unchanged-world-scopes-journaled-rollback-and-forks-november-30).
+
+## Native flat-tip contact of removal field revision 2 (`_contact_cpp`), December 3
+
+A third optional extension, `resectionlab._contact_cpp` (`contact_native.cpp`),
+holds the contact kernels of the flat CUSA tip (removal field revision 2,
+`surgical_cusa_flat_tip`): `cylinder_gap` (distance from material ball
+centres to the exact solid cylinder), `swept_gap` (the 40-step golden-section
+search over a translation) and `contact_march` (the march in h/2 steps and
+40-step bisection of `contact_limited_pose`). Build:
+`.venv/bin/python -m resectionlab.build_contact_native` (pybind11, C++17,
+`-O3 -fno-fast-math -ffp-contract=off`; writes `_contact_cpp.build.json`;
+binary and manifest are git-ignored). It is separate from `_geometry_cpp` and
+`_world_cpp`, so their identities, build receipts and the processes that have
+them loaded are untouched by a rebuild. `surgical_contact_native` selects it;
+without the build the Python reference runs and every value is the same.
+When selected, its build identity is added to
+`surgical_world_state.strict_live_identity()` as `contactKernels` (absent
+otherwise, so an engine without the build keeps its identity).
+
+Exactness: each kernel evaluates the reference's NumPy expressions per point
+in the same order in binary64. Two NumPy orders are assumed and tested on this
+build: `(n,3) @ (3,)` equals `(d0*a0 + d1*a1) + d2*a2` and a three-term row sum
+is left to right (Accelerate on Apple silicon; `tests/test_surgical_contact_native.py::test_numpy_order_assumptions`).
+`np.maximum`/`np.minimum` keep NumPy's NaN choice; inputs outside the
+qualified domain (non-float64, non-finite, non-float scalars) take the
+reference. Reference path names: `flat-tip-native` (the kernels),
+`cut-owner-patch-memo`, `flat-tip-patch-set` and `material-contact-batch`
+(the three exact Python-side reuses below).
+
+Three Python changes ride with it, each exact by construction and selectable:
+
+* `surgical_removal_field._cut_owner_patch`: the edited cut-owner patch is a
+  function of the transport's immutable owner array and the edited cells, so
+  it is reused while both are the same objects/values (it was a cKDTree query
+  over every transport owner for each capsule).
+* `surgical_cusa_flat_tip.gather`: the transport owner set is kept while the
+  same immutable owner array is current.
+* `surgical_material_boundary.refine_contacts`: initial status only (no mask
+  arrays) for the raster candidates, and one elementwise distance test over
+  all refined sources instead of one per source.
+
+Measured in [rehearsal performance](rehearsal-performance.md#native-flat-tip-contact-and-the-revision-2-engine-step-december-3).
+
+## Native polytope builder of the material lattice (`_material_cpp`), December 10
+
+First slice of the resident native core: the core grows by ownership of typed arrays, one family at a time,
+starting with the material lattice that contact, removal, suction acquisition and the drawn surface share. In this
+slice the typed lattice is a mirror and the Python state stays canonical. Build with
+`.venv/bin/python -m resectionlab.build_material_native`; the binary is git-ignored and without it the Python
+builder gives the same results.
+
+### What it is
+
+There is no change of law. **This is an unchanged-law speedup, and every state id is unchanged.**
+`surgical_material_boundary.polytopes` remains the reference for the convex polytopes of the drawn zero set under
+`pia-clipped-v3`. `surgical_material_native.polytopes` returns the same `Polytopes` arrays, bit for bit:
+- owners, bits and codes;
+- padded vertices and counts;
+- centres and radii.
+
+They come from the compiled builder `resectionlab._material_cpp` (`material_native.cpp`) over a resident typed
+mirror of the lattice.
+
+### Lattice mirror
+
+There is one mirror per scene, sub-sample count and table law. It holds contiguous int8 rows of n³ values per source
+cell:
+- **`phi_pia`**: the quantised pial distance. It is scene-static and copied once per cell from the scene's `_Table`
+  on first use.
+- **`phi_uncut`**: the recorded carve front. It is copied from the removal field's `uncutDistance` word lists.
+
+The field dict stays canonical; this slice changes no ownership. Each query first reconciles the mirror with the
+querying engine's dict:
+- **Invalidation key: the identity of each stored word list.** `record_front` always stores a fresh list and
+  `reconcile` pops entries, so an entry still holding the list object the mirror last copied is unchanged.
+- **The mirror keeps a reference to every list it copied,** so an identity is never reused.
+- **A different object is compared by content.** That covers a carve, a fork's or clone's copy, and a rollback that
+  restores an older list. Only rows whose words differ are decoded again; dropped entries free their row.
+
+Cost of the key: one identity comparison per stored front cell and query. On the coupon that is about
+0.1 µs × front cells, against about 2 µs per decoded row for the decoding the reference repeats on every query.
+
+Owners, kinds and transport are not mirrored in this slice. They are read per query exactly as the reference
+reads them: occupancy owners of the needed cells, `_kind_table`, and `_cut_transport` with `points_ras`.
+
+### Arithmetic
+
+Build: `python -m resectionlab.build_material_native` compiles with `-O3 -fno-fast-math -ffp-contract=off`. It
+writes `_material_cpp.build.json`, which binds the binary, source and recipe by SHA-256. The loader refuses a binary
+that does not match.
+
+- **Feasibility of every vertex:** int64 sign tests on the quantised corner values (exact).
+- **Barycentric weights:** binary64 divisions of exact small integers, as NumPy's `int64 / int64`.
+- **The contraction `einsum('tvc,tcd->tvd')`:** computed as NumPy 2.5.3's inner loop does on Apple arm64, i.e. the
+  fused chain `fma(l3, x3, fma(l2, x2, fma(l1, x1, l0*x0)))` with explicit `std::fma`.
+- **Centres:** the sequential sum over the padded rows divided by the width.
+- **Radii:** the maximum of `sqrt((dx*dx + dy*dy) + dz*dz)`.
+- **Load-time qualification:** the loader compares the contraction and the bounds bit for bit with NumPy on random
+  shapes, T up to 1000 and W from 1 to 20. If they differ, the native builder is refused.
+- **The world map stays in NumPy:** the matrix product `shifted @ affine[:3, :3].T + affine[:3, 3]` runs on the same
+  array. Accelerate's dgemm fuses pairs of rows and computes an odd last row unfused, so it is not reproduced
+  natively. The native code computes the shifted voxel coordinates (location moves included) and the owners.
+- **Final object:** built by the reference `Polytopes` constructor.
+
+### Selection and tests
+
+- `RESECTIONLAB_REFERENCE_PATHS=material-polytope-builder` runs the reference. So does a missing, unmatched or
+  unqualified binary.
+- Test file: `tests/test_surgical_material_native.py`. It checks bit equality with the reference on:
+  - the cut coupon, including source-restricted and empty queries;
+  - random and degenerate lattice values from a stand-in pial table and random fronts and emptied cells;
+  - a smooth synthetic transport and relocated owners;
+  - after further carving (only changed rows decoded);
+  - on a clone (reconciled by content), on alternating forks, after restoring the field's earlier lists, and after
+    a dropped front.
+
+  It also checks that run-time memos are lower-case module globals.
+
+### Measurements (December 10, Apple arm64, load average 3.0 to 4.5)
+
+These measurements use the registered cortical coupon (`registered_cortex(84.2)`) and the tube's own query capsules.
+
+| Measured | Reference | Native |
+| --- | --- | --- |
+| One uncached gather, contact-stop capsule (1,189 polytopes) | 4.47 ms | 1.16 ms |
+| One uncached gather, 2.5 mm capsule (7,535 polytopes) | 19.1 ms | 5.3 ms |
+| 30 substeps of 0.1 mm, tilt 0°: median substep | 33.8 ms | 25.4 ms |
+| Same run, tilt 0°: contact stop | 16.0 ms | 8.4 ms |
+| 30 substeps of 0.1 mm, tilt 25°: median substep | 35.5 ms | 27.6 ms |
+
+- Each substep runs the contact stop, the swept contacts and apply. This is the working tree with the one gather per
+  substep (`material-polytope-tick`).
+- There are 7 queries per substep. The mean query time falls from 2.0 to 1.0 ms; most later queries are served from
+  the substep's gather.
+- Every substep's state id is equal in both modes.
+- Probe: `native-core/tools/builder_probe.py` in the sandbox.
+
+### Limits
+
+- The contraction and bound orders are those of this NumPy and Accelerate build. They are re-qualified at every
+  load.
+- The mirror is reconciled by a scan of the front dict per query. The next step replaces that scan with the
+  removal field's own dirty journal once the lattice becomes canonical.
+- The cover, the owner sets and the exact tube tests are unchanged.
+
+### Cut-transport kernels (December 11)
+
+`transport_rows` and `neighbour_follow` run the per-row part of the cut transport and the follow rule of
+points owned outside the patch; the affine part stays in NumPy on the whole batch, because its bits depend on
+a row's position in the batch. Each kernel is qualified against its Python reference at first use, and
+`material-transport-native` selects Python. The build compiles under a temporary name and renames the binary
+and then the receipt into place, so a loaded binary is never overwritten. The law, the measurements
+(a stationary active cutter on CTRL_1277: 115.6 to 73.8 ms per world tick, ids equal) and what remains are in
+the [CUSA contact model](cusa-contact-model.md#native-cut-transport).
+
+### Resident gathers of the material lattice (December 11)
+
+Steady-state gathers no longer rebuild. Native gathers without `sources` are answered in three layers.
+
+1. **Held gathers.** A capsule whose inputs equal those of a held gather returns that frozen set. The inputs are:
+   - the material epoch of the mirror;
+   - the transport epoch, a content compare of the cut transport;
+   - the occupancy object;
+   - the emptied cells;
+   - the kind table;
+   - the unlabelled-cell value.
+
+   Up to 16 gathers are held, least recently used first out. A stationary tool whose reach has not changed is
+   answered in about 0.2 ms, without covering the 12 mm shaft again.
+2. **Cube cache** (`CubeCache`, one per lattice mirror). On a miss, each cube of the capsule is looked up by its
+   lattice position.
+   - The cube is built again only if one of its eight corner values (phi_uncut, phi_pia) changed. That is the
+     rest-frame cache (a), keyed by the material values themselves.
+   - Its vertices and centre are mapped again only if the map stamp of one of its corner cells changed. That is
+     the mapped-vertex cache (b).
+   - `sync` compares the transport arrays bitwise with the last transport seen. For each owner whose patch
+     membership or element contents changed, it bumps the stamps of the owner and its 26 neighbours, because the
+     follow rule reads them. So no hook in the mechanics publisher is needed: the diff is exact and costs
+     microseconds for 87 elements.
+   - Each cube also records the raster cell each of its corner owners was drawn at (owners relocated by
+     deformation). It is mapped again when any of those cells differ in the gather.
+   - Sourced gathers (contact refinement) also use the cube cache. A different kept set changes the corner values,
+     so the cube is rebuilt.
+   - Bound: 200,000 cubes, about 0.5 KB each with their polytopes. Past it the cache is emptied.
+3. **Fused direct pass.** `select_cubes` and `Lattice.polys_mapped` map, bound and filter in one native pass. The
+   separate steps remain the reference.
+
+Reference paths:
+
+- `material-polytope-resident` builds every gather directly;
+- `material-polytope-fused` uses the separate steps.
+
+Differential tests compare held, cube-cached and direct gathers with the Python builder, bit for bit. They run
+over real carves, transports whose elements change a third at a time, owners joining and leaving the patch, and
+alternating forks. They are `test_cube_cache_repeats_direct_gathers_over_carves_displacements_and_forks` and
+`test_held_gathers_repeat_direct_gathers_over_real_edits_with_transport`.
+
+Measurements on CTRL_1277 (a recorded v3 session at site B, stepping revision 3, 40 Hz world ticks, the same code at the
+same time). All 54 state ids are equal between the three builders (held and cube cache, direct native, Python), and
+the 160-quantum integrated compare is unchanged. Times are ms per tick:
+
+| Phase | Cached | Direct native | Python builder |
+| --- | --- | --- | --- |
+| stationary cutter, left hand inspecting | 28.5 | 50.1 | 371 |
+| stationary apply | 16.3 | 21.1 | 67 |
+| carving deeper (0.25 mm per 0.25 s) | 64 to 83 | 74 to 107 | 249 to 461 |
+
+With the cache, the gathers' share of a stationary tick is 0.55 to 1.3 ms. Directly built, it was about 21 ms.
+
+Bridge proof, real-time episode of 887 quanta on the v3 scenario, before
+and after:
+
+| Quantity | Before | After |
+| --- | --- | --- |
+| quantum tick, p50 / p95 | 45.7 / 134.6 ms | 26.7 / 38.5 ms |
+| stationary-cutter part of the world tick, p95 / mean | 87.3 / 31.1 ms | 13.3 / 5.3 ms |
+| moving cutter's quantum (executeQuantum), p50 / p95 | 38.4 / 125.1 ms | 20.0 / 27.0 ms |
+
+The recording replays equal and the saved state is equal.
+
+While carving, owners are relocated by deformation, so gathers have no prefilter (the reference's rule). Their
+gathers fall from 17 to 19 ms per tick (direct) to 11 to 13 ms per tick. About 10 % of the cubes are mapped again
+per gather; the rest is spent iterating every cube of the candidates.
+
+Size on the real head:
+
+- 6,300 to 8,400 cached cubes (6.9 to 9.0 MB) after the stationary runs;
+- 36,782 cubes (41 MB) after the carving run;
+- 16 held gathers.
+
+The bound is 200,000 cubes. Past it the cache is emptied.
+
+`fill_pia` costs 0.01 ms per tick on the real head (piaMissing 0). The 9.5 ms reported earlier came from cProfile:
+pybind method calls are not profiled separately, so the time was attributed to the wrong function.
+
+The not-met parts: the stationary cutter tick is 28.5 ms against a 15 ms target, and the carving tick still grows
+with the cavity (64 to about 96 ms over 1.3 mm of deepening); about half of what remains there is the fluid
+container's rebuild of its locations, then brain shift, outside this module.

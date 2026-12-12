@@ -15,3 +15,71 @@ The October 4 [steering](retired-docs-20261126.md) supersedes the previously pro
 The next training inputs are the frozen real BTC development cohort. PAT05's first successful spatial profile exposed a shallow action catalog and limited image context; it performed no updates. Broader proposals and crop coverage must be measured before declaring search or training budgets. Search can read the full nominal field while the actor sees a bounded crop, so shared action IDs alone do not establish equal available context. Report that representation gap and independent-patient performance explicitly.
 
 All six TRAIN roles remain fixed. Current estimated support conflicts with supplied annotations for PAT16 and PAT20; do not repair those masks using target labels, drop failures from cohort totals, or fabricate STOP teachers. A prospectively declared partial-contribution on-policy pilot can retain both input failures and report the actual contributors among the other four patients. The existing six-patient imitation sampler remains gated on six valid histories. SELECT26/27 may select checkpoints, never provide population gradients; PAT29/31 and the external final cohort remain unopened. Neither current software checks nor the prior feature-unit result demonstrate real-patient spatial learning or transfer.
+
+## Operator observation and hidden truth (November 30)
+
+`SurgicalRLEnv` remains the `privileged-annotation-assisted` observation:
+- its local channels read exact labels, target and protected membership, temperature, displacement and cut edges at depth;
+- `metrics`, `goal` and `cleanup` are exact ledgers, including the remaining-target fraction and active bleeding-source counts;
+- procedure mode adds the full source arrays and the exact removal mask;
+- `info` carries the whole evaluation.
+
+`surgical_operator_env.OperatorSurgicalEnv` (schema `resectionlab.surgical-rl.operator.v1`) gives a controller only what a surgeon could see or measure:
+- commanded tool state, budgets, counters and the last outcome status;
+- the preoperative estimate (material, lesion and tract membership) sampled around the *reported* tip;
+- the visible cavity (removed cells with an open line of sight along the declared viewing axis), measured from the real instrument;
+- visible fluid and debris;
+- navigation: the reported tip's distance to the estimated tract, and whether it lies inside the estimated lesion;
+- the last stimulation result, labelled a model-estimate sensor.
+
+Its public `info` holds only the schema, ids, outcome status and reason code, and attempt counters. Everything else (the sampled truth, exact ledgers, the full inner `info` and structure-harm v2) is returned only by `evaluation()`. `action_masks_from_observation(obs)` uses the observation alone.
+
+**Hidden truth.** Each reset draws a declared, seeded `TruthDistribution`: whole-cell lesion and tract-estimate shifts along one axis, and a rigid registration offset. The engine runs on that perturbed scene. The estimate is fixed, and air stays air. The reward is computed from the truth; it is a training signal, never a policy input. Termination on a hidden damage budget also depends on the truth; the leakage check treats it as a terminal flag.
+
+**Leakage check.** `counterfactual_leakage(env_a, env_b, actions, seed_a=, seed_b=)` is reusable for any environment exposing `reset`/`step_action`/`evaluation`. It runs one action prefix on two episodes with the same estimate and different hidden truth. It returns the first step and fields where observations, `info` or masks differ, and lists as leaks any field that is not a declared sensor:
+- navigation and `estimate_local` read the registration;
+- stimulation, the visible cavity, field fluid and the last outcome read tissue response.
+
+Two limits of that check, which stay because `surgical_operator_env.py` is pinned by SHA-256 in the finished `wall-stop-skill-v1` experiment:
+- **It stops at the first divergence.** With any registration offset in the truth distribution, navigation and `estimate_local` already differ at reset, so it returns `divergedAt: 0` with no leaks and checks no step after the reset. A leak in a non-sensor channel later in the episode is not seen.
+- **The outcome code is compared raw and excused with the outcome.** At the first divergence an `info` difference is accepted whenever `last_outcome` also differs, and `info.outcome.reasonCode` is the engine's raw code, which can name the true material behind a stop (`PROTECTED_STRUCTURE`, `VESSEL_WALL_SWEEP_*` or `RETAINED_TISSUE_COLLISION`). A policy reading `info` can learn what it hit, which an operator only feels as a stop.
+
+`surgical_observation_leakage.strict_counterfactual_leakage` (a separate module, so the pinned file is unchanged) runs the same pair past legitimate sensor differences and compares every non-sensor channel (observation fields outside the declared sensors, the action mask, `info` other than its outcome) at every step until the episodes end or their termination flags differ. It judges the outcome by an operator-observable class (`refusal_class`: every contact, collision, protected-structure, vessel and aspiration stop is one class, an assumed-research observation model): a raw code that differs within one class, or a class that differs with the same status, is a leak. `tests/test_surgical_observation_leakage.py` shows both limits on scripted pairs and that the strict check reports them. The wall-stop results were produced under the pinned check and have not been re-checked with the strict one.
+
+`surgical_wall_stop_task.controller_leakage` applies the same test to a controller's choices. Identical features with different choices are a leak. The tests confirm that a deliberately leaky observation and a truth-reading controller are both caught.
+
+**Not modelled yet.** Tissue appearance at the cavity wall (tumour versus brain), sensor noise beyond registration, and intraoperative shift beyond whole-cell offsets.
+
+**Privileged fields still reaching the human UI and the scripted operator.** These need gating in a later change; none was changed here.
+
+From `SurgicalEngine.view()` / `observe()` through the bridge:
+- `metrics`: `targetRemovedMm3`, `nonTargetRemovedMm3`, `removedByLabelMm3`, injury `ByRegion` and laceration shares, and bleeding/ooze totals;
+- `originalTargetResidualMm3`;
+- raw `observations` mapping rows, which carry true retained-tract distances (the projected `operatorObservationV1` is the operator version);
+- `removed`, `moved`, `cuts`, `cutEdges`, `transectedEdges`, `deformation` and `debris`;
+- `sources`, `vesselWounds`, `vesselBleedingV1` (the hidden ooze ledger), `vesselsV2` and `vascularGraphV1`;
+- `thermal`, `contact`, `drillingV2` temperatures and `cusaV3` pending work;
+- `brainShiftV1` (the true shift) and `navigationV1.privilegedTruth`;
+- the `protection` guard report;
+- `history` receipts.
+
+The renderer needs the geometry fields to draw the visible surface. Gating must separate display geometry from numbers shown in panels.
+
+The ordinary desktop practice HUD can show passive instrument contact from the current committed action receipt. The existing swept-envelope guard supplies only the hand and instrument part for fully accepted inactive moves and withdrawals. The reading is transient and matches the state installed in the viewport. It uses neither the injury ledger nor a force estimate, and stays outside saved actions, replay history and `operatorObservationV1`.
+
+**Live loop operator projection (December 3).** A `surgicalLiveLoop` request with `projection: 'operator'` gates the outcome channel of a held control:
+- each shown state's `outcome` is replaced by `{status, refusalClass}`;
+- the terminal summary omits the engine `outcome` and each quantum's `stop` text, keeps `operatorOutcome {status, refusalClass}` and a per-quantum `outcomeClass`, and replaces any reason that is not one of the loop's own with `Stopped (<class>).`;
+- the bridge keeps the privileged summary and releases it once to an explicit `surgicalLiveDebrief {loopId}` request (the newest eight loops are held).
+
+Without the projection every summary also carries `operatorOutcome` and `outcomeClass`. POSE frames of the binary state stream carry only the class (`surgical_state_stream.outcome_class`). The classes follow the declared observation model of `surgical_observation_leakage`: every code with a contact marker (protected structure, vessel, collision, tissue, aspiration and the like) is one contact class, split only by the visible status. So a stop at the corticospinal tract and one at retained tissue look the same. `tests/test_surgical_state_stream.py` checks this.
+
+The projection does not yet gate the view fields listed above, nor `timeline`/`history` receipts. Those still carry raw outcomes and travel in the same reply. Gating them needs a projected view in the view-delta builder, with both the base and the delta projected. `OperatorSurgicalEnv` would need two changes to use these classes, and neither is made here: its public `info.outcome.reasonCode` would become the class, and `last_outcome` would be compared by class. `surgical_operator_env.py` is pinned by SHA-256.
+
+Desktop panels that show these values:
+- `RehearsalPanel.tsx` (target removed, residual target);
+- `operative-scenarios.ts` (`originalTargetResidualMm3`);
+- `SurgicalPanel.tsx` (exit-recovery target and non-target metrics);
+- `ConsequenceComparisonPanel.tsx` and `InteractivePlanningPanel.tsx` (target removal).
+
+The scripted operator (`scripts/rehearse_glioma_walkthrough.py` `DesktopEpisode.step`) records `view['metrics']` in its receipts. `scripts/host_staged_operation.py` and `host_resection_plan.py` plan from the exact scene labels, as their docstrings disclose.

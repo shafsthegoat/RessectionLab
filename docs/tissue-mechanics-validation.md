@@ -58,6 +58,32 @@ Predeclare a numerical error budget small relative to measured spatial resolutio
 Check force/torque convergence separately for the specimen gate. A converged displacement field alone does not certify reactions.
 Verify near-incompressible behavior using the actual element/formulation; a “mixed” label alone is insufficient. Require a justified stable/stabilized formulation and locking/refinement controls ([FEBio methods](https://febio.org/site/uploads/maas_jbme_2012.pdf)).
 
+### Controls of the engine's local Hex8 patch, revision 4 (December 3, 2026)
+
+These are numerical controls of the in-engine corotational Hex8 patch
+([tissue mechanics revision 4](surgical-physics-v2.md#tissue-mechanics-revision-4)),
+not of the FEM package above. Analytic solutions are small-strain linear
+elasticity; the Hertz reference is the frictionless rigid sphere on a half-space.
+They pass none of the physical gates of this contract.
+
+| Control | Set-up | Measured error | Test |
+| --- | --- | --- | --- |
+| Rigid modes, finite rotation | 4³ block; translation, infinitesimal and 10–170° rotation | energy < 1e-28 N·mm | `test_rigid_modes_and_finite_rotation_carry_no_energy` |
+| Uniaxial stress | 4³ (h 1 mm) and 3×5×2 (h 0.7 mm), ν 0.495 | force 1.6e-14, lateral strain 2.9e-14 (relative) | `test_uniaxial_stress_and_simple_shear_are_exact` |
+| Simple shear | same blocks, boundary prescribed | 2.4e-14 mm max nodal error | same |
+| Confined compression | 3³, ν 0.49 / 0.495 / 0.499 | 4e-16 / 4e-16 / 1e-16 relative (mean dilatation; no locking) | `test_confined_compression_at_poisson_0_499_does_not_lock` |
+| Two-branch relaxation force | 3³ uniaxial step, 40 ticks of 25 ms | 3.1e-4 against the discrete solid; 0.81 % against the continuous solid | `test_two_branch_relaxation_force_matches_discrete_and_continuous_solid` |
+| Hertz tip indentation | R 0.5 mm, depth 0.2 mm, ν 0.48, element 2 / 1 / 1 (face) / 0.5 mm | −0.57 / −0.32 / −0.28 % / 7e-13 (the 0.5 mm case is the surface-compliance calibration geometry, so it is not independent); surface dimples at 2h | `test_hertz_indentation_force_and_dimple_with_coarse_elements` |
+| Size invariance of the far-field support | quarter half-space, 0.1 mm point indentation, half-width 6 / 9 / 12 / 18 mm against 24 mm | reaction 0.994 / 0.996 / 0.998 / 0.999, spread 0.43 % over 6–12 mm; surface uz at r = 4 mm 1.014 / 1.038 / 1.031 / 1.013 | `test_far_field_support_is_size_invariant` |
+| Local admission | one barrier crossing forced at a single cell | the field 6 cells away changes by 25 % (bound 35 %); the held patch keeps > 50 % | `test_local_admission_stops_only_the_offending_cell` |
+| Re-centring continuity | held dissector slides 5.5 mm, patch moves by whole elements | load within 5 %, held displacement within 10 % (8 %) | `test_recentring_keeps_the_held_state_continuous` |
+| Replay, snapshot, opt-in | grip–draw–release; preview, commit, restore; refusals leave the id | identical state ids | `test_suction_grip_draw_release_is_supported_not_clamped_and_replays`, `test_revision4_is_opt_in_and_validated` |
+
+The relaxation control of revision 3 now checks the reaction between its two
+elastic limits (`test_maxwell_branch_relaxes_the_reaction_force_between_its_elastic_limits`).
+The measured values are in `controls.json` in the revision-4 evidence folder on
+the owner drive.
+
 ## Independent outcomes, baselines and acceptance
 
 Export immutable physical rest mesh and forward displacement in the original canonical frame. The independent evaluator locates each V source point in the rest mesh and interpolates displacement itself; it does not trust a solver-provided error summary.

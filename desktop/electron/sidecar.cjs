@@ -18,10 +18,70 @@ const {surgicalTransportLimitMs,progressRenewalCeilingMs}=require('./surgical-ti
 
 const {validateDiagnosticResult,diagnosticRequest}=require('./diagnostic-contract.cjs');
 const MAX_RESPONSE_LINE_BYTES=32*1024*1024;
+// Binary live state stream (resectionlab.state-stream.v1; src/resectionlab/surgical_state_stream.py): frames on the
+// child's fd 3, never on the JSON stdout protocol. Header: 'RLS1', u16 kind, u16 header bytes, u32 payload bytes,
+// u32 seq, u32 quantum, u16 loop id bytes, u16 reserved, u64 input seq, loop id (UTF-8, padded to 8).
+const STREAM_MAGIC=Buffer.from('RLS1');
+const STREAM_HEADER_BYTES=32;
+const MAX_STREAM_PAYLOAD_BYTES=64*1024*1024;
+const STREAM_KINDS=new Map([[1,'pose'],[2,'field'],[3,'end']]);
+// A live loop's terminal result waits this long for the END frame of its stream (the two pipes are independent).
+const STREAM_END_WAIT_MS=2000;
+
+/** Cuts length-prefixed frames out of arbitrary chunks; `onFrame(frame)` gets each complete, checked frame. */
+class StreamFrameReader {
+  constructor(onFrame) {
+    this.onFrame = onFrame;
+    this.header = Buffer.alloc(STREAM_HEADER_BYTES);
+    this.frame = null;
+    this.bytes = 0;
+    this.failed = null;
+  }
+
+  push(chunk) {
+    if (this.failed) return;
+    let offset = 0;
+    while (offset < chunk.length) {
+      if (!this.frame) {
+        const head = this.header;
+        const count = chunk.copy(head, this.bytes, offset);
+        this.bytes += count;
+        offset += count;
+        if (this.bytes < head.length) return;
+        if (!head.subarray(0, 4).equals(STREAM_MAGIC)) return this.fail('bad frame magic');
+        const kind = head.readUInt16LE(4), headerBytes = head.readUInt16LE(6);
+        const payloadBytes = head.readUInt32LE(8), loopBytes = head.readUInt16LE(20);
+        if (!STREAM_KINDS.has(kind) || loopBytes > 128 || headerBytes < STREAM_HEADER_BYTES + loopBytes ||
+            headerBytes % 8 || payloadBytes > MAX_STREAM_PAYLOAD_BYTES) return this.fail('bad frame header');
+        // A dedicated backing store can go straight to the renderer when the final chunk arrives.
+        this.frame = Buffer.allocUnsafeSlow(headerBytes + payloadBytes);
+        head.copy(this.frame);
+      }
+      const frame = this.frame;
+      const count = chunk.copy(frame, this.bytes, offset);
+      this.bytes += count;
+      offset += count;
+      if (this.bytes < frame.length) return;
+      this.frame = null;
+      this.bytes = 0;
+      this.onFrame({
+        kind: STREAM_KINDS.get(frame.readUInt16LE(4)), seq: frame.readUInt32LE(12), quantum: frame.readUInt32LE(16),
+        inputSeq: Number(frame.readBigUInt64LE(24)), loopId: frame.toString('utf8', STREAM_HEADER_BYTES, STREAM_HEADER_BYTES + frame.readUInt16LE(20)),
+        bytes: new Uint8Array(frame.buffer, frame.byteOffset, frame.length),
+      });
+    }
+  }
+  fail(why) {
+    this.failed = why;
+    this.frame = null;
+    this.bytes = 0;
+    throw new Error('STATE_STREAM_INVALID: ' + why);
+  }
+}
 const REHEARSAL_TIMING_PREFIX = 'RESSECTIONLAB_REHEARSAL_TIMING ';
 const REHEARSAL_TIMING_SCHEMA = 'resectionlab.rehearsal-timing.v1';
 const TIMED_SIDE_OPERATIONS = new Set(['saveCase', 'loadCase', 'anatomySavePackage', 'anatomyOpen']);
-const OPERATIONS = new Set(['compareSurgicalAnatomy','prepareSurgicalEnvironment','openBoundSurgicalReplay','compareBoundSurgicalReplays','inspectNativeWallSource','closeNativeWallSource','importSurgicalScene','surgicalRehearsal','inspectMaterialSection','createSurgicalFixture','createRehearsal','inspectRehearsal','stepRehearsal','compareRehearsal','anatomySavePackage','anatomySaveView','anatomyComponents','anatomyAttachedVesselReview','anatomyVesselGapReview','anatomyGraph','anatomyCreate','anatomyReconstruct','anatomyPlan','anatomyRemoval','anatomySection','anatomyLocalAlignment','anatomyCtaArterialCoverage','anatomyOpen','anatomyView','anatomyEdit','anatomySample','anatomyRegister','anatomyImport','anatomyInspectIntake','anatomyImportBatch','anatomyPrepare','anatomyExport','ping', 'publicContactFamilyAvailability', 'executePublicContactFamilyEpisode', 'executePublicSurfaceContactEpisode', 'inspectDevelopmentEpisodeComparison', 'executeDevelopmentEpisode', 'executePersistentPassiveEpisode', 'evaluateDevelopmentEpisodeVascular', 'createSyntheticCase', 'loadCase', 'importNifti', 'importDisplaySeries', 'importDiagnosticLayer', 'importStructuralEvidence', 'saveCase', 'generateRoutes', 'generateNativeRoutes', 'inspectRefinement', 'inspectAxisPlanning', 'inspectObservedLandmarkUpdate', 'cancel', 'inspectEvidence', 'operativeSourceSurfaces', 'trainPatient', 'nativeTraining', 'listRuns', 'replayTraining', 'exportCandidate', 'shutdown']);
+const OPERATIONS = new Set(['compareSurgicalAnatomy','prepareSurgicalEnvironment','openBoundSurgicalReplay','compareBoundSurgicalReplays','inspectNativeWallSource','closeNativeWallSource','importSurgicalScene','surgicalRehearsal','surgicalLiveLoop','liveInput','surgicalEpisode','episodeInput','inspectMaterialSection','createSurgicalFixture','createRehearsal','inspectRehearsal','stepRehearsal','compareRehearsal','anatomySavePackage','anatomySaveView','anatomyComponents','anatomyAttachedVesselReview','anatomyVesselGapReview','anatomyGraph','anatomyCreate','anatomyReconstruct','anatomyPlan','anatomyRemoval','anatomySection','anatomyLocalAlignment','anatomyCtaArterialCoverage','anatomyOpen','anatomyView','anatomyEdit','anatomySample','anatomyRegister','anatomyImport','anatomyInspectIntake','anatomyImportBatch','anatomyPrepare','anatomyExport','ping', 'publicContactFamilyAvailability', 'executePublicContactFamilyEpisode', 'executePublicSurfaceContactEpisode', 'inspectDevelopmentEpisodeComparison', 'executeDevelopmentEpisode', 'executePersistentPassiveEpisode', 'evaluateDevelopmentEpisodeVascular', 'createSyntheticCase', 'loadCase', 'importNifti', 'importDisplaySeries', 'importDiagnosticLayer', 'importStructuralEvidence', 'saveCase', 'generateRoutes', 'generateNativeRoutes', 'inspectRefinement', 'inspectAxisPlanning', 'inspectObservedLandmarkUpdate', 'cancel', 'inspectEvidence', 'operativeSourceSurfaces', 'trainPatient', 'nativeTraining', 'listRuns', 'replayTraining', 'exportCandidate', 'shutdown']);
 
 function timingText(value) {
   return typeof value === 'string' && value.length <= 128 ? value : undefined;
@@ -33,11 +93,17 @@ class Sidecar extends EventEmitter {
     this.assets = new AssetRegistry(transferDir);
     this.pending = new Map();
     this.buffer = '';
+    this.bufferBytes = 0;
     this.processing = Promise.resolve();
     this.transferDir = transferDir;
     this.closed = false;
     this.stopping = false;
     this.rehearsalTiming = process.argv.includes('--automation-hidden') && process.env.RESSECTIONLAB_REHEARSAL_TIMING === '1';
+    // The binary state stream is offered to live loops unless disabled (RESSECTIONLAB_STATE_STREAM=0). An existing
+    // bundled engine takes no new arguments, so it keeps the JSON live events.
+    this.streamAvailable = !executable && process.env.RESSECTIONLAB_STATE_STREAM !== '0';
+    this.streamEnded = new Set();
+    this.streamDeferred = new Map();
     const env = { ...process.env, PYTHONUNBUFFERED: '1' };
     delete env.PYTHONHOME;
     delete env.QT_PLUGIN_PATH;
@@ -49,6 +115,7 @@ class Sidecar extends EventEmitter {
     const command = executable || python;
     const args = executable ? ['--transfer-dir', transferDir] : ['-u', '-m', 'resectionlab.desktop_bridge', '--transfer-dir', transferDir];
     if (this.rehearsalTiming) args.push('--rehearsal-timing');
+    if (this.streamAvailable) args.push('--stream-fd', '3');
     if (runDir) args.push('--run-dir', runDir);
     if (observedSourceRoot && !executable) args.push('--observed-source-root', observedSourceRoot);
     if (prefixWorker !== undefined) {
@@ -59,7 +126,14 @@ class Sidecar extends EventEmitter {
       args.push('--prefix-worker-role',prefixWorker.role,'--prefix-worker-source',prefixWorker.sourcePath,
         '--prefix-worker-sha256',prefixWorker.sourceSha256,'--prefix-worker-branch',prefixWorker.branchId);
     }
-    this.child = spawn(command, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], shell: false });
+    this.child = spawn(command, args, { cwd, env, stdio: this.streamAvailable ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'], shell: false });
+    if (this.streamAvailable) {
+      this.streamReader = new StreamFrameReader(frame => this.receiveFrame(frame));
+      this.child.stdio[3].on('data', chunk => {
+        try { this.streamReader.push(chunk); } catch (error) { this.failAll(error); this.child.kill('SIGTERM'); }
+      });
+      this.child.stdio[3].on('error', error => { if (!this.closed) this.failAll(error); });
+    }
     this.child.stdin.on('error', error => { if (!this.closed) this.failAll(error); });
     this.child.stdout.setEncoding('utf8');
     this.child.stdout.on('data', chunk => this.consume(chunk));
@@ -108,9 +182,17 @@ class Sidecar extends EventEmitter {
     if (op === 'evaluateDevelopmentEpisodeVascular') {
       try { args=vascularRequest(args); } catch(error) { return Promise.reject(error); }
     }
+    if(op==='surgicalEpisode'&&(!this.streamAvailable||args.stateStream!==true)){
+      return Promise.reject(new Error('EPISODE_STREAM_UNAVAILABLE: a persistent episode requires the binary state stream'));
+    }
+    if (op === 'surgicalLiveLoop' && Object.hasOwn(args, 'stateStream')) {
+      // Offered only when this process opened the stream pipe; otherwise the loop uses JSON live events.
+      const {stateStream, ...rest} = args;
+      args = stateStream === true && this.streamAvailable ? {...rest, stateStream: true} : rest;
+    }
     // Owned identities let the renderer cancel a specific run before its first
     // event. Transport metadata must not enter the Python operation arguments.
-    const requestPrefix = op === 'surgicalRehearsal' ? 'surgical' :
+    const requestPrefix = op === 'surgicalRehearsal' || op === 'surgicalLiveLoop' || op === 'surgicalEpisode' ? 'surgical' :
       op === 'anatomyPrepare' && args.action === 'run' ? 'prepare' :
       op === 'inspectNativeWallSource' ? 'wall-source' :
       op === 'anatomyView' ? 'wall-source-view' : null;
@@ -145,6 +227,7 @@ class Sidecar extends EventEmitter {
         caseHash: timingText(args.caseHash), expectedStateId: timingText(args.expectedStateId),
         actionOperation: timingText(args.action?.operation), actionSlot: timingText(args.action?.slot) };
       this.pending.set(id, { resolve, reject, timeout, op, timing, ...(renew ? { renew } : {}),
+        ...((op === 'surgicalLiveLoop' || op === 'surgicalEpisode') && args.stateStream === true ? { stateStream: true } : {}),
         ...(op === 'importDiagnosticLayer' ? {diagnosticArgs:{caseHash:args.caseHash,seriesId:args.seriesId}} : {}),
         ...(op === 'evaluateDevelopmentEpisodeVascular' ? { vascularArgs: args } : {}),
         ...(op === 'executePublicContactFamilyEpisode' ? {familyArgs:args,familyCatalog:structuredClone(this.contactFamilyAvailability)} : {}),
@@ -189,14 +272,30 @@ class Sidecar extends EventEmitter {
   }
 
   consume(chunk) {
-    if(this.closed)return;
-    this.buffer += chunk;
-    const exceeded=()=>{this.buffer='';this.child.kill('SIGTERM');this.failAll(new Error('Local engine response exceeded its 32 MiB protocol limit'));};
-    let newline;
-    while ((newline = this.buffer.indexOf('\n')) >= 0) {
-      const line = this.buffer.slice(0, newline); this.buffer = this.buffer.slice(newline + 1);
-      const byteCount = Buffer.byteLength(line, 'utf8');
-      if(byteCount>MAX_RESPONSE_LINE_BYTES){exceeded();return;}
+    if (this.closed) return;
+    // stdout's UTF-8 decoder keeps each scalar in one chunk. Only inspect the new text;
+    // rescanning a growing partial line repeatedly flattens large live-rehearsal replies.
+    let offset = 0;
+    while (offset < chunk.length) {
+      const newline = chunk.indexOf('\n', offset);
+      const segment = newline < 0 ? chunk.slice(offset) : chunk.slice(offset, newline);
+      const byteCount = this.bufferBytes + Buffer.byteLength(segment, 'utf8');
+      if (byteCount > MAX_RESPONSE_LINE_BYTES) {
+        this.buffer = '';
+        this.bufferBytes = 0;
+        this.child.kill('SIGTERM');
+        this.failAll(new Error('Local engine response exceeded its 32 MiB protocol limit'));
+        return;
+      }
+      if (newline < 0) {
+        this.buffer += segment;
+        this.bufferBytes = byteCount;
+        return;
+      }
+      const line = this.buffer + segment;
+      this.buffer = '';
+      this.bufferBytes = 0;
+      offset = newline + 1;
       if (!line.trim()) continue;
       const lineReadyNs = this.rehearsalTiming ? process.hrtime.bigint() : null;
       this.processing = this.processing.then(() => {
@@ -208,13 +307,42 @@ class Sidecar extends EventEmitter {
         this.failAll(error); this.child.kill('SIGTERM');
       });
     }
-    if(Buffer.byteLength(this.buffer,'utf8')>MAX_RESPONSE_LINE_BYTES)exceeded();
+  }
+
+  receiveFrame(frame) {
+    if (this.closed) return;
+    const pending = this.pending.get(frame.loopId);
+    if (!pending || (pending.op !== 'surgicalLiveLoop' && pending.op !== 'surgicalEpisode') || !pending.stateStream) return;
+    frame.mainReceivedEpochMs = performance.timeOrigin + performance.now();
+    if (frame.kind === 'end') {
+      this.streamEnded.add(frame.loopId);
+      const deferred = this.streamDeferred.get(frame.loopId);
+      if (deferred) { this.streamDeferred.delete(frame.loopId); clearTimeout(deferred.timer); deferred.run(); }
+    }
+    this.emit('stream', frame);
   }
 
   async handle(message, transport = null) {
     const pending = this.pending.get(message.id);
     if (!pending) return;
-    if (!['started', 'progress', 'result', 'error', 'cancelled'].includes(message.event)) throw new Error('Unknown local engine event');
+    if (pending.stateStream && ['result', 'error', 'cancelled'].includes(message.event) && !this.streamEnded.has(message.id)) {
+      // Every frame of the loop precedes its terminal event: wait for END (bounded), then finish in order.
+      await new Promise(resolve => {
+        const timer = setTimeout(() => { this.streamDeferred.delete(message.id); resolve(); }, STREAM_END_WAIT_MS);
+        this.streamDeferred.set(message.id, {timer, run: resolve});
+      });
+    }
+    if (pending.stateStream && ['result', 'error', 'cancelled'].includes(message.event)) this.streamEnded.delete(message.id);
+    if (!['started', 'progress', 'live', 'result', 'error', 'cancelled'].includes(message.event)) throw new Error('Unknown local engine event');
+    // A live loop's shown state (resectionlab.live-loop.v1): forwarded at once like a result, its assets exposed.
+    if (message.event === 'live') {
+      if ((pending.op !== 'surgicalLiveLoop' && pending.op !== 'surgicalEpisode') || !message.live || typeof message.live !== 'object') throw new Error('Unexpected live state');
+      // A persistent episode's events (resectionlab.episode-stream.v1) carry no view and no assets.
+      if (pending.op === 'surgicalLiveLoop') message.live.reply = await this.assets.expose(message.live.reply);
+      this.emit('event', { op: pending.op, ...message,
+        ...(transport ? {mainReceivedEpochMs: performance.timeOrigin + performance.now(), responseBytes: transport.responseBytes} : {}) });
+      return;
+    }
     const terminal = ['result', 'error', 'cancelled'].includes(message.event);
     if (message.event === 'progress' && pending.renew) {
       clearTimeout(pending.timeout);
@@ -309,4 +437,4 @@ class Sidecar extends EventEmitter {
   }
 }
 
-module.exports = { Sidecar, OPERATIONS, MAX_RESPONSE_LINE_BYTES };
+module.exports = { Sidecar, OPERATIONS, MAX_RESPONSE_LINE_BYTES, StreamFrameReader };

@@ -6,7 +6,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createServer} from 'vite';
 import * as THREE from 'three';
-let server,cache,VolumeRenderer,registerModeledAnatomy,prepareSurface,packAnatomyLabels,IncrementalSurfaceEngine,LabelTextureUpdates,retainSurface,cachedSurface,surgicalFlowGroup,updateSurgicalFlowAnimation,surgicalToolMesh,updateSurgicalToolAnimation;
+let server,cache,VolumeRenderer,interactionOnlyChange,registerModeledAnatomy,prepareSurface,packAnatomyLabels,IncrementalSurfaceEngine,LabelTextureUpdates,retainSurface,cachedSurface,surgicalFlowGroup,updateSurgicalFlowAnimation,surgicalToolMesh,updateSurgicalToolAnimation;
 before(async()=>{
   cache=await fs.mkdtemp(path.join(os.tmpdir(),'surgical-renderer-'));
   server=await createServer({root:fileURLToPath(new URL('../../',import.meta.url)),cacheDir:cache,logLevel:'error',optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,hmr:false,ws:false},appType:'custom',plugins:[{
@@ -17,7 +17,7 @@ before(async()=>{
       return code.replace(signature,signature+'\nglobalThis.__resectionLabConditioningCalls=(globalThis.__resectionLabConditioningCalls??0)+1;');
     }
   }]});
-  VolumeRenderer=(await server.ssrLoadModule('/src/viewer/VolumeRenderer.ts')).VolumeRenderer;
+  ({VolumeRenderer,interactionOnlyChange}=await server.ssrLoadModule('/src/viewer/VolumeRenderer.ts'));
   ({surgicalFlowGroup,updateSurgicalFlowAnimation}=await server.ssrLoadModule('/src/viewer/surgicalFlowGeometry.ts'));
   ({surgicalToolMesh,updateSurgicalToolAnimation}=await server.ssrLoadModule('/src/viewer/surgicalGeometry.ts'));
   ({registerModeledAnatomy}=await server.ssrLoadModule('/src/viewer/modeledAnatomy.ts'));
@@ -35,7 +35,7 @@ function interaction(){return {view:{stateId:'accepted',scene:{shape:[3,3,3],res
   pose:{position:[1,2,3],quaternion:[0,0,0,1]},path:[],parameters:{jawOpeningMm:3},selectedSlot:'left',mode:'navigate',onPose(){},onStroke(){}};}
 function renderer(){const r=Object.create(VolumeRenderer.prototype);Object.assign(r,{scene:new THREE.Scene(),surgicalGroup:null,surgicalGhost:new THREE.Group(),surgicalGhostKey:null,
   surgicalGizmo:{attach(){},detach(){},setMode(){}},surgicalSlots:new Map(),surgicalEffects:null,surgicalEffectsView:null,surgicalPath:null,surgicalPathSource:null,
-  displayWork:{surgicalUpdates:0,toolBuilds:0,effectBuilds:0,pathBufferBuilds:0},controls:{enabled:true},requestRender(){}});return r;}
+  displayWork:{surgicalUpdates:0,toolBuilds:0,effectBuilds:0,pathBufferBuilds:0,ghostOnlyUpdates:0,acceptedPoseUpdates:0,admissionSlices:0},controls:{enabled:true},requestRender(){}});return r;}
 test('declared exact Q1 body hides only represented rounded anatomy, restores it on exit and leaves source masks intact',()=>{
   const r=renderer(),input=interaction(),mask=Uint8Array.from({length:27},(_,i)=>i===13?1:0),other=Uint8Array.from({length:27},(_,i)=>i===5?1:0);
   r.volume={shape:[3,3,3],compartments:[{name:'body',mask},{name:'other',mask:other}]};r.surfaces=new Map([['body',new THREE.Mesh()],['other',new THREE.Mesh()]]);r.visible={};
@@ -384,6 +384,76 @@ function modelWorkerMock(){
     }};
   return {workers,restore(){globalThis.Worker=previous;}};
 }
+test('registered practice omits only replaced model meshes, retains labels and picks, and prepares missing mesh before source withdrawal',()=>{
+  const mock=modelWorkerMock(),previousDocument=globalThis.document;
+  globalThis.document={documentElement:{dataset:{}}};
+  try{
+    const {r,source,derive}=modeledFixture();
+    r.scene=new THREE.Scene();
+    source.compartments[0].provenance='source cortex';
+    const positions=new Float32Array([1,1,1,3,1,1,1,3,1]);
+    const pial={name:'pial',layers:['brain'],body:null,origin:'test',positions,
+      normals:new Float32Array([0,0,1,0,0,1,0,0,1]),triangles:new Uint32Array([0,1,2]),
+      cells:new Int32Array([25,65,33]),ownerCells:new Int32Array([25,65,33])};
+    const asset={caseHash:source.caseHash,assetName:'registered',scope:'test',grid:{shape:source.shape,affine:source.affine},
+      surfaces:new Map([['pial',pial]]),outlines:{},vessels:null,tracts:[],bytes:0,loadMs:0};
+    const apply=(volume,stateId,removed,sealed)=>{
+      const view={stateId,scene:{shape:source.shape,affine:source.affine,regions:[{id:1,name:'brain',material:'soft_tissue'}]},
+        operativeExposureV1:{bodies:{},exteriorNormalRas:[0,0,1]},removed,moved:[]};
+      const input={view,practiceHud:{episodeId:'checked'},onDisplayReady:seen=>sealed.push(seen.stateId)};
+      assert(r.installSurgicalState(volume,input,true));
+      return input;
+    };
+    const sealed=[];
+    const a=derive([22]);
+    const vesselMask=a.compartments[1].mask.slice();vesselMask[20]=0;
+    a.compartments[1]={...a.compartments[1],mask:vesselMask};registerModeledAnatomy(source,a,'mapping',[20,22]);
+    r.setSourceSurfaces({...asset,caseHash:'wrong source'});
+    apply(a,'refused',[22],sealed);
+    const refused=r.modelWorker;
+    assert.match(r.sourceSurfaceRefusal,/another case/);assert.equal(r.modelStage.omitted.size,0);
+    assert.equal(refused.messages[0].layerId,'brain');
+    r.setSourceSurfaces(asset);
+    apply(a,'a',[22],sealed);
+    const worker=r.modelWorker;
+    assert(refused.terminated);refused.flush();
+    assert.deepEqual([...r.modelStage.omitted],['brain']);assert.deepEqual(worker.messages.map(job=>job.layerId),['vessel']);
+    assert.equal(r.sourceScene,undefined);
+    while(worker.queue.length)worker.flush();
+    assert.equal(r.sourceScene,undefined);assert.deepEqual(sealed,[]);
+    submitPreparedState(r);
+    assert.deepEqual(sealed,['a']);assert.deepEqual(r.labelTexture.image.data,packAnatomyLabels(a).data);
+    assert(!r.surfaces.has('brain'));assert(r.surfaces.has('vessel'));
+    const attached=r.sourceScene,retained=attached.picks.find(mesh=>mesh.name==='source-surface:pial');
+    assert(retained);assert.deepEqual([...retained.geometry.getAttribute('position').array],[...positions]);
+    assert.deepEqual([...retained.geometry.index.array],[0,1,2]);
+    attached.group.updateMatrixWorld(true);
+    const ray=new THREE.Raycaster(new THREE.Vector3(1.2,1.2,4),new THREE.Vector3(0,0,-1));
+    const [hit]=ray.intersectObject(retained);
+    assert.deepEqual(attached.resolve(hit,()=>[1,1,1]),{cell:25,point:[1,1,1],layer:'brain'});
+    r.visible.brain=false;r.refreshSourceScene();assert(!attached.picks.includes(retained));
+    r.workspaceSettings.operativeView='surgeon';r.refreshSourceScene();assert(attached.picks.includes(retained));
+    r.visible.brain=true;r.workspaceSettings.operativeView=undefined;r.refreshSourceScene();
+
+    const b=derive([22,23]);b.compartments[1]=a.compartments[1];registerModeledAnatomy(source,b,'mapping',[20,22,23]);
+    const requests=worker.messages.length,input=apply(b,'b',[22,23],sealed);
+    assert.equal(worker.messages.length,requests);
+    submitPreparedState(r);
+    assert.equal(r.sourceScene,attached);assert.deepEqual(sealed,['a','b']);
+    assert.deepEqual(r.labelTexture.image.data,packAnatomyLabels(b).data);
+
+    r.setSourceSurfaces(null);
+    assert.equal(r.sourceScene,attached);assert(!r.surfaces.has('brain'));
+    assert(r.installSurgicalState(b,input,true));
+    assert.equal(worker.messages.at(-1).layerId,'brain');assert.deepEqual(worker.messages.at(-1).mask,b.compartments[0].mask);
+    worker.flush();assert.equal(r.sourceScene,attached);assert(!r.surfaces.has('brain'));
+    r.commitModelStage(r.modelStage);
+    assert.deepEqual(sealed,['a','b'],'a prior same-ID source fence cannot certify restored fallback geometry');
+    r.finishSurgicalFrame();assert.deepEqual(sealed,['a','b','b']);
+    assert.equal(r.sourceScene,undefined);assert(r.surfaces.get('brain')?.visible);
+    assert.deepEqual(r.labelTexture.image.data,packAnatomyLabels(b).data);
+  }finally{mock.restore();globalThis.document=previousDocument;}
+});
 test('only the checked native crop brain passes a conditioning region to the modeled surface worker',async()=>{
   const {modeledVolume}=await server.ssrLoadModule('/src/modeled-volume.ts');
   const mock=modelWorkerMock();try{
@@ -580,6 +650,18 @@ test('only the latest tool state publishes after a completed frame and newer tis
     r.finishSurgicalFrame(pendingTool);assert.deepEqual(ready,[a,c],'an old tool fence cannot certify newer tissue');r.finishSurgicalFrame();assert.deepEqual(ready,[a,c,tissue]);
     const previous=r.modelWorker.messages.length;r.installSurgicalState(next,request(tissue));assert.deepEqual(ready,[a,c,tissue,tissue]);assert.equal(r.modelWorker.messages.length,previous,'already published pose update needs no anatomy work');
   }finally{mock.restore();}
+});
+test('an endpoint requires a fence for a submission that captured settled geometry',()=>{
+  const r=renderer(),ready=[],view={stateId:'endpoint'},interaction={view,requireSettledGeometry:true,onDisplayReady:v=>ready.push(v)};
+  r.surgicalInteraction=interaction;
+  r.pendingSurgicalPublication=interaction;
+  r.canvas={dispatchEvent(){}};
+  r.surgicalDisplayIdentity=()=>({});
+  r.finishSurgicalFrame(interaction,12,false);
+  assert.deepEqual(ready,[]);
+  assert.equal(r.pendingSurgicalPublication,interaction);
+  r.finishSurgicalFrame(interaction,13,true);
+  assert.deepEqual(ready,[view]);
 });
 test('mapping reorder rebinds hidden-layer visibility and exact label codes at the same commit',()=>{
   const mock=modelWorkerMock();try{
@@ -984,4 +1066,196 @@ test('Q1 displacement picks the accepted physical face, preserves an unmodeled i
   r.setSurgical({...input,view:{...input.view,planarBladeManeuver:undefined}});
   assert.equal(sourceMesh.visible,true);assert.equal(r.planarRemainder.size,0);
   assert.equal(mask[31]+mask[93],2);
+});
+
+function sourceMotionFixture(){
+  const {r,derive}=modeledFixture(),volume=derive([22]),owner=new Uint16Array(120),workers=[],ready=[];
+  const previous=globalThis.Worker;
+  globalThis.Worker=class{
+    messages=[];
+    constructor(){workers.push(this);}
+    postMessage(message){this.messages.push(message);}
+    terminate(){this.terminated=true;}
+  };
+  r.volume=volume;r.workspaceSettings={operativeView:'surgeon'};
+  const walls=[{index:4,adjacent:[5],unresolved:[true,false],exterior:false},{index:5,adjacent:[4],unresolved:[false,true],exterior:false}];
+  const paths=new Map([4,5,6].map(index=>[index,{id:String(index),pointsRasMm:[[0,0,0],[0,0,1]]}]));
+  const newScene=name=>{
+    const asset={caseHash:volume.caseHash,name};
+    return {asset,picks:[name+'-installed'],prepareVesselMotion(){
+      return {plan:{source:{asset,owner,vesselRegions:new Set([2])},walls,paths,removed:new Set()},counts:new Map()};
+    }};
+  };
+  const installScene=scene=>{r.omittedModelLayers=new Set(['brain']);r.setSourceSurfaces(scene.asset);r.sourceScene=scene;};
+  const request=(stateId,shift)=>({view:{stateId,scene:{sceneId:'scene'},operativeExposureV1:{},brainShiftV1:shift},practiceHud:{episodeId:'live'},
+    onDisplayReady:view=>ready.push(view.stateId)});
+  r.setSurgical=function(value,prepared){
+    this.surgicalInteraction=value;this.installedInteraction=value;
+    this.sourceScene.picks=[value.view.stateId];this.installedMotion=prepared;
+  };
+  const old=request('old');installScene(newScene('first'));r.setSurgical(old);r.queueSurgicalPublication(old);r.finishSurgicalFrame();
+  const flush=async()=>new Promise(resolve=>setImmediate(resolve));
+  const complete=(worker,cookMs,receive=worker.onmessage)=>{
+    const job=worker.messages.at(-1);
+    if(job.type==='shift'){
+      const grid={size:[1,1,1],data:new Uint8Array([128,128,129,255])};
+      receive({data:{seq:job.seq,type:'shift',grid,cookMs}});
+      return;
+    }
+    const output=job.plan.walls.map(({index})=>({index,positions:new Float32Array([0,0,0]),normals:new Float32Array([1,0,0]),
+      indices:new Uint16Array([0,0,0]),cells:new Int32Array([22]),rimTriangles:0}));
+    receive({data:{seq:job.seq,type:'vessels',walls:output,cookMs}});
+  };
+  return {r,newScene,installScene,volume,workers,ready,request,flush,complete,restore(){r.stopSourceMotion(true);globalThis.Worker=previous;}};
+}
+
+test('registered source preparation retains old physical picks and acknowledges only a current fenced result',async()=>{
+  const f=sourceMotionFixture();
+  try{
+    const {r,volume,workers,ready,request,newScene,installScene,flush,complete}=f;
+    r.installSurgicalState(volume,request('retired-source'),true);
+    const obsolete=workers.map(worker=>({worker,receive:worker.onmessage}));
+    const previous=r.surgicalInteraction;
+    const next=newScene('new');installScene(next);
+    assert(obsolete.every(({worker})=>worker.terminated));
+    const live=request('live',{started:true,currentPeakMm:1,state:{gravityRasUnit:[1,0,0]},display:{},resolved:{},declaration:{}});
+    r.installSurgicalState(volume,live,true);
+    assert.equal(r.surgicalInteraction,previous);assert.deepEqual(next.picks,['new-installed']);assert.deepEqual(ready,['old']);
+    for(const {worker,receive} of obsolete)complete(worker,1,receive);
+    const current=workers.slice(2);
+    for(const worker of current.slice(0,2)){
+      const {plan}=worker.messages.at(-1);
+      assert.deepEqual(Object.keys(plan).sort(),['paths','removed','walls']);
+      assert.deepEqual([...plan.paths.keys()],plan.walls.flatMap(wall=>[wall.index,...wall.adjacent]));
+      assert.ok([...plan.paths].every(([index,path])=>path.id===String(index)));
+    }
+    complete(current[2],500);complete(current[1],1);
+    await flush();
+    assert.equal(r.surgicalInteraction,previous,'independent worker clocks must not order accepted installs');
+    complete(current[0],20);await flush();
+    assert.equal(r.installedInteraction,live);assert.deepEqual(next.picks,['live']);
+    assert.deepEqual(r.installedMotion.vessels.walls.map(wall=>wall.index),[4,5]);
+    assert.ok(r.installedMotion.shift.grid);
+    assert.deepEqual(ready,['old']);r.finishSurgicalFrame(previous);assert.deepEqual(ready,['old']);
+    r.finishSurgicalFrame();assert.deepEqual(ready,['old','live']);
+  }finally{f.restore();}
+});
+
+test('failure to load source motion workers falls back once and still waits for the GPU fence',async()=>{
+  const f=sourceMotionFixture();
+  try{
+    const {r,volume,workers,ready,request,flush}=f;
+    const first=request('fallback'),refreshed={...first,onDisplayReady:view=>ready.push(view.stateId+'-latest')};
+    assert(r.installSurgicalState(volume,first,true));
+    assert(r.installSurgicalState(volume,refreshed,true));assert.equal(workers.length,2);
+    assert.deepEqual(r.sourceScene.picks,['old']);
+    workers[0].onerror();await flush();
+    assert(workers.every(worker=>worker.terminated));
+    assert.equal(r.installedInteraction,refreshed);assert.equal(r.installedMotion,undefined);
+    assert.deepEqual(ready,['old']);r.finishSurgicalFrame();assert.deepEqual(ready,['old','fallback-latest']);
+  }finally{f.restore();}
+});
+
+test('a ghost-only interaction change skips the accepted display and leaves the same picture as a full install',()=>{
+  const input=interaction();
+  assert.equal(interactionOnlyChange(input,{...input,pose:{position:[9,9,9],quaternion:[0,0,0,1]},parameters:{jawOpeningMm:1},mode:'translate'}),true);
+  for(const change of [{view:{...input.view}},{preview:input.view},{outcome:{status:'accepted'}},{selectedSlot:'right'},{readOnly:true},{effectiveActivation:{left:true}}])
+    assert.equal(interactionOnlyChange(input,{...input,...change}),false,JSON.stringify(Object.keys(change)));
+  const light=renderer(),full=renderer();light.setSurgical(input);full.setSurgical(input);
+  const moved={...input,pose:{position:[5,6,7],quaternion:[0,0,1,0]},mode:'translate'};
+  light.setSurgical(moved);
+  full.surgicalInteraction=null;full.setSurgical(moved);
+  assert.equal(light.displayWork.ghostOnlyUpdates,1);
+  assert.deepEqual(light.surgicalGhost.position.toArray(),full.surgicalGhost.position.toArray());
+  assert.deepEqual(light.surgicalGhost.quaternion.toArray(),full.surgicalGhost.quaternion.toArray());
+  assert.equal(light.surgicalGhost.visible,full.surgicalGhost.visible);
+  for(const name of ['left','right'])assert.deepEqual(light.surgicalSlots.get(name).group.position.toArray(),full.surgicalSlots.get(name).group.position.toArray());
+});
+test('an accepted state shows its instrument poses before its tissue admission and keeps the same drawn tools',()=>{
+  const r=renderer(),input=interaction();r.setSurgical(input);
+  const left=r.surgicalSlots.get('left').group;
+  const view={...input.view,stateId:'next',slots:{...input.view.slots,left:{...input.view.slots.left,position:[4,5,6]}}};
+  r.showAcceptedPoses({...input,view});
+  assert.equal(r.surgicalSlots.get('left').group,left,'no tool is rebuilt');
+  assert.deepEqual(left.position.toArray(),[4,5,6]);
+  assert.equal(r.surgicalInteraction.view,input.view,'the accepted display is still the installed state');
+  const record=r.engineTrace.take(false);assert.equal(record.poseStateId,'next');assert.deepEqual(record.changed,['pose']);
+  r.showAcceptedPoses(r.surgicalInteraction,true);
+  assert.deepEqual(left.position.toArray(),[1,2,3],'a failed admission restores the installed poses');
+  const exchanged={...input.view,stateId:'exchange',slots:{...input.view.slots,left:{...input.view.slots.left,instrument:'micro_scissors',position:[7,7,7]}}};
+  r.showAcceptedPoses({...input,view:exchanged});
+  assert.deepEqual(left.position.toArray(),[1,2,3],'a tool whose geometry changes waits for the full admission');
+});
+test('a held manipulation renders every refresh and idles after the declared time',()=>{
+  const r=renderer();let scheduled=0,now=1000;
+  const raf=globalThis.requestAnimationFrame,clock=performance.now;
+  globalThis.requestAnimationFrame=()=>++scheduled;performance.now=()=>now;
+  try{
+    Object.assign(r,{frame:0,rendering:false,gpuSync:null,disposed:false,graphicsLost:false,anatomyExport:null,continuousHeld:false,continuousUntil:0});
+    assert.equal(r.continuousActive(),false);
+    r.setLiveActivity(true);assert.equal(scheduled,1);assert.equal(r.continuousActive(),true);
+    r.frame=0;r.setLiveActivity(false);now+=700;assert.equal(r.continuousActive(),true,'continues for the idle window');
+    now+=100;assert.equal(r.continuousActive(),false,'idle after CONTINUOUS_IDLE_MS');
+  }finally{globalThis.requestAnimationFrame=raf;performance.now=clock;}
+});
+test('accepted pose packets draw the newest engine pose over an older full state until that state arrives',()=>{
+  const r=renderer(),input={...interaction(),practiceHud:{episodeId:'e'}};r.volume={caseHash:'case'};r.setSurgical(input);
+  const left=r.surgicalSlots.get('left').group,pose=z=>({left:{instrument:'cusa',position:[1,2,z],quaternion:[0,0,0,1],active:true,inserted:true}});
+  r.acceptPosePacket({loopId:'L',quantum:2,stateId:'q2',caseHash:'case',slots:pose(9)});
+  assert.deepEqual(left.position.toArray(),[1,2,9]);
+  r.acceptPosePacket({loopId:'L',quantum:1,stateId:'q1',slots:pose(5)});
+  assert.deepEqual(left.position.toArray(),[1,2,9],'an older quantum never replaces a newer pose');
+  r.acceptPosePacket({loopId:'L',quantum:3,stateId:'q3',caseHash:'other',slots:pose(4)});
+  assert.deepEqual(left.position.toArray(),[1,2,9],'another case is refused');
+  const older={...input.view,stateId:'q1',slots:{...input.view.slots,left:{...input.view.slots.left,position:[1,2,5]}}};
+  r.setSurgical({...input,view:older});
+  assert.deepEqual(left.position.toArray(),[1,2,9],'an older full state keeps the newer accepted pose drawn');
+  assert.equal(r.engineTrace.take(true).poseStateId,'q2');
+  const caught={...input.view,stateId:'q2',slots:{...input.view.slots,left:{...input.view.slots.left,position:[1,2,9],active:true}}};
+  r.setSurgical({...input,view:caught});
+  assert.equal(r.posePacket,null,'the full state of the packet clears the override');
+  r.acceptPosePacket({loopId:'L',quantum:4,stateId:'q4',slots:pose(11)});r.posePacket=null;// surgical-live-end
+  r.setSurgical({...input,view:{...caught,stateId:'q5'}});
+  assert.deepEqual(left.position.toArray(),[1,2,9],'after the loop ends a full state is drawn as it is');
+});
+test('an episode hides the exchanged instrument until descriptors arrive and preserves the newest POSE',()=>{
+  const r=renderer(),input={...interaction(),practiceHud:{episodeId:'e'}};
+  r.volume={caseHash:'case'};
+  r.setSurgical(input);
+  const left=r.surgicalSlots.get('left').group,right=r.surgicalSlots.get('right').group;
+  r.acceptPosePacket({loopId:'L',quantum:4,stateId:'episode:L:pose:4',persistentEpisode:true,slots:{
+    left:{instrument:'micro_scissors',position:[1,2,9],quaternion:[0,0,0,1],active:false,inserted:true},
+    right:{instrument:'micro_scissors',position:[3,4,5],quaternion:[0,0,0,1],active:false,inserted:true},
+  }});
+  assert.equal(left.visible,false);
+  assert.equal(r.surgicalSlots.get('left').group,left);
+  assert.deepEqual(right.position.toArray(),[3,4,5]);
+  r.setSurgical({...input,view:{...input.view,stateId:'episode:L:2'}});
+  assert.equal(r.surgicalSlots.has('left'),false);
+  r.setSurgical({...input,view:{...input.view,stateId:'episode:L:3',slots:{...input.view.slots,left:slot('micro_scissors')}}});
+  const exchanged=r.surgicalSlots.get('left').group;
+  assert.notEqual(exchanged,left);
+  assert.equal(exchanged.name,'instrument:micro_scissors');
+  assert.deepEqual(exchanged.position.toArray(),[1,2,9]);
+  assert.equal(r.engineTrace.take(true).poseRevision,4);
+});
+test('admission slices run after a presented frame, newest per key, within the slice budget, and hold the settled flag',async()=>{
+  const r=renderer(),ran=[];let settled=0;
+  Object.assign(r,{disposed:false,admissionSliceTimer:null,deferredStates:[],deferredWaiters:[],panes:{anatomy:{dataset:{}}},onError:e=>{throw Error(e);}});
+  r.deferredStates.push({stateId:'s1',acceptedAt:0});
+  r.scheduleAdmissionSlice('surfaces',()=>ran.push('old'));
+  r.scheduleAdmissionSlice('surfaces',()=>ran.push('surfaces-new'),'tissue');
+  r.scheduleAdmissionSlice('cavity',()=>{ran.push('cavity');const until=performance.now()+6;while(performance.now()<until);});
+  r.scheduleAdmissionSlice('coat',()=>ran.push('coat'),'liquid');
+  assert.equal(r.deferredPending,true);assert.equal(r.panes.anatomy.dataset.deferredPending,'1');
+  r.deferredSettled().then(()=>settled++);
+  r.engineTrace.take(true);
+  r.queueAdmissionSlices();await new Promise(resolve=>setTimeout(resolve,5));
+  assert.deepEqual(ran,['surfaces-new','cavity'],'newest per key; a task stops once the budget is spent');
+  assert.equal(r.deferredPending,true);assert.equal(settled,0);
+  assert.deepEqual(r.engineTrace.take(false).changed.sort(),['geometry','tissue']);
+  r.queueAdmissionSlices();await new Promise(resolve=>setTimeout(resolve,5));
+  assert.deepEqual(ran,['surfaces-new','cavity','coat']);
+  assert.equal(r.deferredPending,false);await Promise.resolve();assert.equal(settled,1);
+  assert.equal(r.panes.anatomy.dataset.deferredPending,'0');assert.equal(r.displayWork.admissionSlices,3);
 });

@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import sys
 import tempfile
 
@@ -43,9 +44,15 @@ def receipt_hash(value):
 def _default_identity(value):
     if inspect.isfunction(value):
         return ['function', value.__module__, value.__qualname__, _code_signature(value.__code__)]
-    if isinstance(value, dict): return {str(k): _default_identity(v) for k, v in value.items()}
-    if isinstance(value, (tuple, list)): return [_default_identity(v) for v in value]
-    if value is None or isinstance(value, (str, int, float, bool)): return value
+    if isinstance(value, dict):
+        return ['mapping', [[_default_identity(k), _default_identity(v)] for k, v in value.items()]]
+    if isinstance(value, (tuple, list)):
+        return ['tuple' if isinstance(value, tuple) else 'list', [_default_identity(v) for v in value]]
+    if isinstance(value, float):
+        # JSON has no nonfinite numbers. Bind the IEEE bytes and keep this
+        # tag distinct from an ordinary string or sequence in a default.
+        return ['float64', struct.pack('>d', value).hex()]
+    if value is None or isinstance(value, (str, int, bool)): return value
     return ['type', type(value).__module__, type(value).__qualname__, repr(value)]
 
 
