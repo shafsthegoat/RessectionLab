@@ -19,14 +19,21 @@ const keyCodes = {KeyW: ['w', 87], KeyS: ['s', 83], KeyG: ['g', 71], Space: [' '
 
 // Page side: feed the run's meter with the viewer's frames (the POSE revision and FIELD revision each draws) and fences.
 const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episodeHarness={frames:0,fences:0,goals:[],ends:[],stale:{},motion:{},
-  wall:{sampledFrames:0,staleFrames:0,pendingFrames:0,maxAgeTicks:0},longTasks:[]};
+  wall:{sampledFrames:0,staleFrames:0,pendingFrames:0,maxAgeTicks:0},longTasks:[],fieldStages:[],renderTasks:[],bandTasks:[]};
   document.documentElement.dataset.episodeHarness='';
   const observer=new PerformanceObserver(list=>{for(const e of list.getEntries())h.longTasks.push({at:e.startTime,ms:e.duration});});
   observer.observe({type:'longtask'});
+  const fields=new PerformanceObserver(list=>{for(const e of list.getEntries())if(e.name.startsWith('episode-field:'))
+    h.fieldStages.push({stage:e.name.slice(14),at:e.startTime,ms:e.duration,...e.detail});});
+  fields.observe({type:'measure'});
   document.addEventListener('anatomy-frame',e=>{const run=globalThis.__resectionlabEpisode,d=e.detail,eng=d.engineFrame;
     if(!run||run.finished||!eng)return;
     const pose=/^episode:([^:]+):/.exec(eng.poseStateId??'');
     if(pose?.[1]!==run.id)return;
+    for(const row of d.sourceAsync??[])h.bandTasks.push(row);
+    if(d.cpuMs>=8)h.renderTasks.push({at:d.at,ms:d.cpuMs,revision:eng.poseRevision,...d.renderStages,
+      labelUploads:d.labelUploads,resources:d.resources,displayWork:d.displayWork});
+    h.resources={gpu:d.resources,estimatedAllocation:d.estimatedAllocation};
     const m=/^episode:[^:]+:(\\d+)(?::\\d+)?$/.exec(eng.settledStateId??'');
     run.meter.frame(d.serial,{episodeId:pose[1],at:d.submittedAt,poseRevision:eng.poseRevision??-1,
       fieldRevision:m?Number(m[1]):eng.settledStateId?0:null,wallRevision:d.episodeWall?.wallRevision,
@@ -55,10 +62,17 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
     const run=globalThis.__resectionlabEpisode;
     if(!run)return null;
     const l=run.log,{frames,fences,motion,stale,wall,longTasks}=h;
+    const fieldStages=h.fieldStages.filter(t=>t.at>=l.startedAt&&(!t.episodeId||t.episodeId===run.id));
+    const renderTasks=h.renderTasks.filter(t=>t.at>=l.startedAt);
+    const bandTasks=h.bandTasks.filter(t=>t.doneAt>=l.startedAt);
+    const overlaps=(task,stage)=>stage.at<task.at+task.ms&&stage.at+stage.ms>task.at;
     return {episodeId:run.id,meter:run.meter.summary(),sent:l.sent.length,refused:l.refused,poses:l.poses.length,
       behindPoses:l.poses.filter(p=>p.behind).length,fields:l.fields.filter(f=>!f.skipped).length,fieldsSkipped:l.fields.filter(f=>f.skipped).length,
       fieldApplyMs:l.fields.filter(f=>!f.skipped).map(f=>f.applyMs),goals:l.goals.length,rates:l.rates,started:l.started??null,
-      failure:l.failure??run.failed??null,harness:{frames,fences,motion,stale,wall,longTasks:longTasks.filter(t=>t.at>=l.startedAt)},
+      fieldApplications:l.fields,fieldStages,bandTasks,
+      failure:l.failure??run.failed??null,harness:{frames,fences,motion,stale,wall,longTasks:longTasks.filter(t=>t.at>=l.startedAt)
+        .map(t=>({...t,fields:fieldStages.filter(s=>overlaps(t,s)),render:renderTasks.filter(s=>overlaps(t,s)),
+          bands:bandTasks.filter(s=>overlaps(t,{at:s.doneAt-(s.mainMs??0),ms:(s.mainMs??0)+(s.followMs??0)}))}))},
       sentInputs:l.sent.map(({at,seq,slot,goal,refused})=>({at,seq,slot,kind:goal?.kind??null,refused:!!refused}))};
   };
   document.addEventListener('surgical-episode-end',e=>{
@@ -204,8 +218,9 @@ async function run({js, q, press, point, until, wait, send, byName, choose, hand
     return record(phase, await outcome(slot, ['exchange'], at), {slot, instrument});
   };
   const sampleMemory = async () => {
-    const heap = await js('performance.memory?{used:performance.memory.usedJSHeapSize,total:performance.memory.totalJSHeapSize}:null');
-    out.memory.push({...appMetrics(), at: await now(), heap});
+    const renderer = await js(`({heap:performance.memory?{used:performance.memory.usedJSHeapSize,total:performance.memory.totalJSHeapSize}:null,
+      fields:globalThis.__resectionlabEpisode?.consumer.retainedFields??null,resources:window.__episodeHarness.resources??null})`);
+    out.memory.push({...appMetrics(), at: await now(), ...renderer});
   };
   const proposeTip = async target => {
     const details = byName('Pose, stroke and tool settings');

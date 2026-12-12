@@ -8,6 +8,7 @@ import {decodeEpisodeField,episodeBinaryViewFields,episodeInstruments,episodeVie
 import type {AcceptedPose,StreamFrame} from './surgical-state-stream';
 import {FIELD_DEFORMATION,FIELD_FLUID,FIELD_MATERIAL_WALL,FIELD_MOVED,FIELD_PIAL_POSITIONS,FIELD_REMOVED} from './surgical-state-stream.ts';
 import type {SurgicalView} from './surgical-types';
+import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
 
 export interface EpisodeApi {
   surgicalEpisode(args:{requestId:string;caseHash:string;expectedStateId:string;expectedEpisodeId:string;practiceHistory:'selected';realTime:boolean;stateStream:true}):Promise<EpisodeSummary|null>;
@@ -309,8 +310,12 @@ export class EpisodeRun {
         this.schedule();
       }
     }else if(kind==='viewField'){
+      const started=performance.now();
       try{if(this.jsonFields.take(live))this.schedule();}
       catch(cause){this.protocolError(cause);}
+      finally{
+        measureEpisodeField('ordered-json-field',started,{episodeId:this.id,revision:Number(live.revision),family:String(live.name)});
+      }
     }else if(kind==='view'){
       const inputSeq=sequence(live.inputSeq),revision=live.revision,view=live.view as EpisodeRequestedView['view'],error=live.error as EpisodeRequestedView['error'];
       if(inputSeq===null||typeof revision!=='number'||!Number.isSafeInteger(revision)||revision<0||
@@ -422,15 +427,19 @@ export class EpisodeRun {
     }
     const captured=this.consumer.buffers.get(FIELD_MATERIAL_WALL);
     if(captured&&this.wall){
+      const started=performance.now();
       const revision=captured.revision;
       const digest=this.wallDigest?.revision===revision?this.wallDigest.digest:`episode:${this.id}:wall:${revision}`;
       this.fieldsView.materialBoundaryV1=this.wall.view(captured,digest);
+      measureEpisodeField('wall-row-view',started,{episodeId:this.id,revision,family:FIELD_MATERIAL_WALL,rows:captured.rows});
     }else if('materialBoundaryV1' in this.fieldsView){
       this.fieldsView.materialBoundaryV1=undefined;
     }
     const pose=this.poses.newest;
+    const started=performance.now();
     this.onView(episodeView(this.base,{...this.fieldsView,...this.jsonFields.fields},pose,this.id,this.consumer.revision,
       this.instruments,{...this.fieldsRevisions,...this.jsonFields.revisions},++this.displaySerial,
       {slots:this.slotGeometry,pending:this.pendingSlotGeometry}) as unknown as SurgicalView,pose);
+    measureEpisodeField('view-publication',started,{episodeId:this.id,revision:this.consumer.revision});
   }
 }

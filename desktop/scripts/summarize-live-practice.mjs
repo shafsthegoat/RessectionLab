@@ -159,6 +159,14 @@ function summarize(dir) {
   const run = JSON.parse(fs.readFileSync(path.join(dir, 'live.json'), 'utf8'));
   if(run.episode){
     const {episode:e}=run,end=e.ends?.at(-1)?.summary,m=e.measured?.meter,trace=e.measured?.harness;
+    const timing = values => ({...stat(values),max:rank(values,1)});
+    const stages = new Map();
+    for(const row of e.measured?.fieldStages??[]){
+      const key = [row.family,row.stage].filter(value=>value!==undefined).join(' / ');
+      const samples = stages.get(key)??[];
+      samples.push(row.ms);
+      stages.set(key,samples);
+    }
     return {kind:'episode',dir,viewport:run.viewport,passed:!!run.passed,checks:run.manipulationChecks??null,
       error:run.error??e.error??end?.failure?.message??null,recording:e.recording?{seconds:e.recording.seconds,frames:e.recording.frames,
         intervalMs:e.recording.intervalMs,missed:e.recording.missed,failures:e.recording.failures}:null,
@@ -168,7 +176,10 @@ function summarize(dir) {
       matched:m?.measured??null,inputs:m?.inputs??null,gestureCoverage:e.coverage??null,
       unmatched:m?.unmatched??[],staleGeometry:m?.staleGeometry??null,
       fromStart:trace?Object.fromEntries(Object.entries(trace.stale).map(([name,row])=>[name,{seconds:(row.last-row.from)/1000,frames:row.frames}])):null,
-      longTasks:trace?.longTasks?stat(trace.longTasks.map(t=>t.ms)):null,memoryGrowth:e.memoryGrowth??null,
+      fieldApplyMs:e.measured?.fieldApplyMs?timing(e.measured.fieldApplyMs):null,
+      fieldStages:Object.fromEntries([...stages].map(([key,values])=>[key,timing(values)])),
+      longTasks:trace?.longTasks?timing(trace.longTasks.map(t=>t.ms)):null,memoryGrowth:e.memoryGrowth??null,
+      wall:trace?.wall??null,
       source:run.source,sourceSha256:run.sourceSha256,endpoint:end?.stateId??null};
   }
   if (run.scenario?.metrics) return summarizeScenario(dir, run);

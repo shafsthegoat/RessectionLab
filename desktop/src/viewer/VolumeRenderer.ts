@@ -1,3 +1,4 @@
+import {measureEpisodeField} from './episodeFieldTiming.ts';
 import {CachedSequentialWorker, CachedSurfaceWorker, surfaceCacheEnabled} from './surfaceWorkerCache';
 import type {SurgicalView} from '../surgical-types';
 import {cusaContactModel,SELECTIVE_CUSA_SCHEMA} from '../cusa-research';
@@ -2146,6 +2147,7 @@ export class VolumeRenderer {
     const view=this.surgicalInteraction?.preview??this.surgicalInteraction?.view;
     const anatomy=modeledAnatomy(this.volume);
     if(view){scene.setOwner(anatomy?.surfaceReference?.owner,view.scene.regions);scene.update(view,preparedVessels);}
+    const appearanceStarted=performance.now();
     this.applySourceAppearance();
     const surfaces=this.scenarioSurfaces();
     this.scenarios?.syncSurfaces(surfaces,this.affine);
@@ -2158,6 +2160,8 @@ export class VolumeRenderer {
     scene.vacancyEnabled=document.documentElement.dataset.sourceVacancy!=='off';
     scene.syncSourceVacancy(view??undefined,!this.surgicalInteraction?.preview);
     if(this.panes?.anatomy)this.panes.anatomy.dataset.sourceSurfaces=JSON.stringify(scene.summary());
+    if(view?.episodeDisplay)measureEpisodeField('source-appearance-and-traversal',appearanceStarted,
+      {episodeId:view.episodeDisplay.episodeId,revision:view.episodeDisplay.revision});
   }
   private ordinaryOpaqueMicroscope(){
     const settings=this.workspaceSettings;

@@ -4010,6 +4010,13 @@ to be drawn and count unsettled frames separately. The wall record can carry an 
 Process working-set growth is the mean of the last two samples minus the mean of the first two samples. Record
 machine load before and after a capture, and identify any concurrent work when comparing timing across runs.
 
+The episode receipt includes each binary FIELD application and main-thread stage intervals for record decode,
+record merge, view overlays, wall rows, and the ordered JSON field lane. Viewer intervals cover pial and cavity
+installation, cut transport, wall and patch posing, vessels and source-scene traversal. Each Chromium long task
+records overlapping stage intervals, material-band worker completions and CPU render intervals. Memory samples
+include the named FIELD bases and their retained typed buffers as well as the viewer's resource counts.
+See the [viewer contract](../desktop/src/viewer/README.md#material-band-under-pia-clipped-v3-the-lamp-shadow-and-wall-normals-december-11).
+
 On December 12 the hidden app passed the full CTRL_1277 control sequence at both window sizes. At 1440 × 900 the
 71.04 s recording measured 23.77 ticks/s and 51.15 fenced frames/s, with matched response 116.9 ms p50 and
 273.5 ms p95. At 1050 × 720 the 70.24 s recording measured 23.86 ticks/s and 60.67 fenced frames/s, with matched

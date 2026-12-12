@@ -1,3 +1,4 @@
+import {measureEpisodeField} from './episodeFieldTiming.ts';
 /** Source-resolution surfaces of a host rehearsal, drawn under the engine's state.
  *
  * The asset (`operative-source-surfaces.npz`) carries smooth skin, skull,
@@ -1616,7 +1617,14 @@ export class OperativeSourceScene {
   /** Apply the engine state: body motion, cut seams, planned outlines and removed tissue. */
   update(view: SurgicalView, preparedVessels?:PreparedSceneVessels) {
     const started = performance.now();
+    const revision = view.episodeDisplay?.revision;
+    const episodeId = view.episodeDisplay?.episodeId;
+    const stage = (name: string, from: number, family?: string) => {
+      if (episodeId) measureEpisodeField(name, from, {episodeId, revision, family});
+      return performance.now();
+    };
     this.updateSharedPia((view as SurgicalView & {sourcePialBoundaryV1?: SourcePialBoundaryView}).sourcePialBoundaryV1);
+    let at = stage('shared-pia', started, 'sourcePialBoundaryV1');
     const exposure = view.operativeExposureV1;
     const removed = new Set(view.removed);
     const sameCells = removed.size === this.removedSourceCells.size && view.removed.every(cell => this.removedSourceCells.has(cell));
@@ -1648,7 +1656,9 @@ export class OperativeSourceScene {
       this.updateLines(name, display, body, view, exposure);
     }
     this.updateBoneRemoval(removed, exposure?.bodies.bone?.cells);
+    at = stage('exposure-and-bone', at, 'removed');
     this.updateCavity(view, removed);
+    at = stage('cavity-update', at, 'materialBoundaryV1');
     this.updateBleeding(view);
     if (this.fieldWall) {
       const sendStarted = performance.now();
@@ -1656,9 +1666,12 @@ export class OperativeSourceScene {
       this.timings.cavityMs += performance.now() - sendStarted;
     }
     this.wallLining.update(view);
+    at = stage('bleeding-and-lining', at, 'vesselBleedingV1');
     this.vesselDeclaration=view.vesselLumenV1;
     if (!(sameRemoved && last?.lumen === view.vesselLumenV1 && last.ordinary === this.ordinaryVesselExterior && unchangedFields(view, ['vesselLumenV1']))) this.updateVesselLumens(removed, preparedVessels);
+    at = stage('vessel-update', at, 'vesselLumenV1');
     this.refreshVisibility();
+    stage('source-visibility', at);
     this.timings.updateMs = performance.now() - started;
   }
 
@@ -2722,7 +2735,10 @@ export class OperativeSourceScene {
     const drawn = mb.drawn;
     if (drawn?.result === result && drawn.packet === packet && drawn.grid === grid && drawn.pia === pia&&drawn.moved===moved) return;
     const started = performance.now();
+    const trace = {episodeId: view.episodeDisplay?.episodeId, revision: view.episodeDisplay?.revision};
     const transport = CutBoundaryTransport.decode(packet, view.scene.sceneId, this.shape, this.affine);
+    measureEpisodeField('cut-transport-decode', started, {...trace, family: 'cutBoundaryTransportV1'});
+    let stageAt = performance.now();
     const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1;
     const pial = this.pialSource();
     if (drawn?.result === result && mb.wall) {
@@ -2730,7 +2746,10 @@ export class OperativeSourceScene {
       // rewritten where they changed, uploaded by sub-range) and the patch on the current pia.
       const geometry = mb.wall.mesh.geometry as THREE.BufferGeometry;
       const {bound, boundNodes, changed} = poseMaterialWallInPlace(geometry, result, transport, grid, this.shape, pial,moved);
+      measureEpisodeField('wall-pose', stageAt, {...trace, family: 'materialBoundaryV1'});
+      stageAt = performance.now();
       if (pial && mb.patch) posePialPatch(result, pial, mb.patch.geometry);
+      measureEpisodeField('pial-patch-pose', stageAt, {...trace, family: 'sourcePialBoundaryV1'});
       this.fluidFloor = undefined; this.lazyFloor = undefined;
       this.updateBleeding(view);
       mb.drawn = {result, packet, transport, grid, pia,moved,wallRevision:mb.resultWallRevision};
@@ -2741,6 +2760,7 @@ export class OperativeSourceScene {
       return;
     }
     const {wall, top, bound, boundNodes} = materialWallGeometry(result, transport, grid, [...this.outwardVoxel], spacing, this.shape, pial,moved);
+    measureEpisodeField('wall-mesh-build', stageAt, {...trace, family: 'materialBoundaryV1'});
     if (mb.wall) this.removePiece(mb.wall, true);
     const regions = this.cavityInput?.regions ?? [];
     const cortex = regions.find(r => /cortex/i.test(r.name)) ?? regions.find(r => this.brainRegions.has(r.id));
@@ -2764,6 +2784,7 @@ export class OperativeSourceScene {
     this.cavityWalls.push(wallPiece);
     // The patch: the pial material itself on the clipped source triangles (a child of the pial mesh, so it follows
     // its visibility, transform and draw order).
+    stageAt = performance.now();
     if (pial && this.pialMesh) {
       if (mb.patch && mb.patch.geometry.getIndex()?.array !== result.patch.triangles) { mb.patch.removeFromParent(); mb.patch.geometry.dispose(); mb.patch = undefined; }
       if (!mb.patch) {
@@ -2779,6 +2800,7 @@ export class OperativeSourceScene {
         mb.patch = patch;
       } else posePialPatch(result, pial, mb.patch.geometry);
     }
+    measureEpisodeField('pial-patch-mesh', stageAt, {...trace, family: 'sourcePialBoundaryV1'});
     this.cavityFilms = {positions: wall.getAttribute('position').array as Float32Array, blood: wall.getAttribute('bloodFilm') as THREE.BufferAttribute,
       clot: wall.getAttribute('clotFilm') as THREE.BufferAttribute, key: ''};
     this.fluidFloor = undefined; this.lazyFloor = undefined;

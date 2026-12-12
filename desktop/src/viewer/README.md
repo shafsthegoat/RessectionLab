@@ -921,6 +921,10 @@ Checks:
 
 **Lamp shadow fitted to the field.** The operative lamp's orthographic shadow box now follows the view each frame (`viewer/operativeShadow.ts`). It covers the visible receivers at the depth of the drawn cavity box, bounded by the craniotomy window, which comes from the bone flap's cells, plus margins for the lamp tilt and the filter. Lighting is unchanged: the same lamp position, direction, map size (1024²) and hardware-comparison PCF with five taps, now at a radius of 2 texels. On the anatomy the texel shrinks from 33 µm (box half-width 16.8 mm) to 4.5–9.6 µm. At 1440 × 900 that is from about 7–14 px to about 2 px. GPU frame time shows no measurable change (mean of four stills: v3 5.72 → 5.55 ms, v1 4.91 → 5.07 ms at 1440 × 900).
 
+The [hidden episode verifier](../../../docs/rehearsal-performance.md#hidden-verification) correlates renderer
+field timings, worker band results and frame submission stages with Chromium long tasks. The wall's sampled
+revision and pending flag accompany the fenced frame.
+
 **Wall normals.** These are per vertex, not per face: the gradient of the band lattice at the vertex's nodes, interpolated with the vertex's own weights. Under v1 the field is blurred. Under v2 and v3 the field is the engine's phi_uncut itself, and 98% of v3 wall vertices read a clamped node (no row, removed whole, unlabelled). That makes the field a step, whose central difference is locked to a lattice axis. The node gradient is now the central difference averaged over 3×3×3 neighbours (Sobel weights). The spread of vertex normals within a triangle drops from p90 37° / p99 71° to p90 23° / p99 39°. No vertex moves, and the wall still equals the engine's to 7e-6 mm. The pocket in rim-close is not the band: it is unchanged with the band wall or the pial patch hidden, and is there before any cut. It is the registered source cortical surface (0.71 mm edges, dihedral angles up to 47°, smooth vertex normals).
 
 ### Response gate: the band build kept local (December 11)

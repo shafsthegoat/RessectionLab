@@ -19,6 +19,7 @@ import {applyRecord, decodePose, parseRecord, FIELD_MATERIAL_WALL, STREAM_FIELD,
 import type {SurgicalTool} from './surgical-types';
 import type {MaterialBoundaryRow,MaterialBoundaryView} from './viewer/materialBoundarySurface';
 import {applyViewPatch} from './surgical-view-delta.ts';
+import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
 
 export const EPISODE_STREAM_SCHEMA='resectionlab.episode-stream.v1';
 export type EpisodeSlot='left'|'right';
@@ -57,9 +58,14 @@ export function decodeEpisodeField(frame:StreamFrame,wallWidth?:number):EpisodeF
     const body=p.subarray(o+SECTION_BYTES,o+SECTION_BYTES+bytes);
     if(body.byteLength!==bytes)fail('section size');
     o+=SECTION_BYTES+bytes;
-    if(code===REPLY_JSON&&!json)json=JSON.parse(utf8.decode(body.subarray(0,n)));
+    const started=performance.now();
+    if(code===REPLY_JSON&&!json){
+      json=JSON.parse(utf8.decode(body.subarray(0,n)));
+      measureEpisodeField('binary-metadata-json',started,{episodeId:frame.loopId,revision,bytes:n});
+    }
     else if(code===RECORD){
       const rec=parseRecord(body.subarray(0,n),wallWidth);
+      measureEpisodeField('record-decode',started,{episodeId:frame.loopId,revision,family:rec.field,bytes:n});
       if(records.some(r=>r.field===rec.field))fail('repeated record');
       records.push(rec);
     }else fail('section '+code);
@@ -93,10 +99,12 @@ export class EpisodeFieldConsumer {
     if(this.baseUses>64&&!message.final)throw Error('EPISODE_STREAM_BASE: the FIELD acknowledgement base did not advance');
     const buffers=new Map(held);
     for(const rec of message.records){
+      const started=performance.now();
       const before=buffers.get(rec.field);
       const current=this.buffers.get(rec.field);
       const after=current?.revision===rec.revision ? current : applyRecord(before&&cloneBuffer(before),rec);
       if(after)buffers.set(rec.field,after);else buffers.delete(rec.field);
+      measureEpisodeField('record-merge',started,{revision:message.revision,family:rec.field,rows:after?.rows});
     }
     const changed=[...new Set([...buffers.keys(),...this.buffers.keys()])].filter(field=>buffers.get(field)!==this.buffers.get(field));
     this.buffers=buffers;this.revision=message.revision;
@@ -107,6 +115,12 @@ export class EpisodeFieldConsumer {
       if(key!==message.base)this.bases.delete(key);
     }
     return {revision:message.revision,changed,final:message.final};
+  }
+  get retainedFields(){
+    const buffers=new Set([...this.bases.values()].flatMap(base=>[...base.values()]));
+    const bytes:Record<number,number>={};
+    for(const buffer of buffers)bytes[buffer.field]=(bytes[buffer.field]??0)+buffer.data.byteLength+(buffer.keys?.byteLength??0);
+    return {bases:this.bases.size,buffers:buffers.size,bytes};
   }
 }
 
@@ -597,6 +611,7 @@ export class EpisodeMaterialWall {
 export function episodeViewFields(buffers:ReadonlyMap<number,FieldBuffer>,changed:readonly number[],pialPacket?:Record<string,unknown>,sparsePial=false){
   const out:Record<string,unknown>={};
   for(const field of new Set(changed)){
+    const started=performance.now();
     const b=buffers.get(field);
     const live=b?b.data.subarray(0,b.rows*b.width):null;
     if(field===FIELD_REMOVED)out.removed=b?Array.from(b.keys!.subarray(0,b.rows)):[];
@@ -607,6 +622,7 @@ export function episodeViewFields(buffers:ReadonlyMap<number,FieldBuffer>,change
       const positions=sparsePial?(live?base64(new Uint8Array(live.buffer,live.byteOffset,live.byteLength)):''):pialRows(pialPacket,live as Uint32Array);
       out[PIAL_VIEW]={...pialPacket,[PIAL_ROWS]:positions};
     }
+    measureEpisodeField('view-field-overlay',started,{family:field,rows:b?.rows,bytes:live?.byteLength});
   }
   return out;
 }
