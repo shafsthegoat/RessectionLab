@@ -1250,7 +1250,7 @@ def moved_pairs(engine):
     return stream.typed_value(stream.MOVED_PAIRS, moved) if moved else None
 
 
-def _field_sources(engine, *, pial=True, band=None, moved=True, timings=None):
+def _field_sources(engine, *, pial=True, band=None, moved=True, timings=None, cortex=None):
     """``{field id: (change key, thunk -> typed buffer or None)}`` of the typed fields present in ``engine.state``.
 
     ``pial`` False leaves the pial positions out of this sample (``pial_interval_s``); ``band`` (a PialBand) gives
@@ -1259,12 +1259,12 @@ def _field_sources(engine, *, pial=True, band=None, moved=True, timings=None):
     state = engine.state
     out = {}
     removed = state.get('removed')
-    if type(removed) is list:
+    if cortex is not False and type(removed) is list:
         out[stream.REMOVED_CELLS] = (len(removed), lambda: stream.typed_value(stream.REMOVED_CELLS, removed))
     fluid = state.get('fluid')
-    if type(fluid) is dict and fluid:
+    if cortex is not True and type(fluid) is dict and fluid:
         out[stream.FLUID_CELLS] = (fluid, lambda: stream.typed_value(stream.FLUID_CELLS, fluid))
-    if state.get('deformation'):
+    if cortex is not False and state.get('deformation'):
         from .surgical_exposure_geometry import local_deformation
         started = time.perf_counter() if timings is not None else None
         field = local_deformation(engine)
@@ -1579,6 +1579,9 @@ class FieldPublisher:
         self.coalesce = coalesce and not reference_paths.use_reference('episode-field-coalescing')
         self.coalesced_frames = 0
         self.coalesced_samples = 0
+        self.cortex = (0, {})
+        self.cortex_base = (0, {})
+        self.cortex_sent = {}
 
     def prepare(self, engine):
         """Prepare scene-bound publication data before the pacing clock starts."""
@@ -1591,15 +1594,15 @@ class FieldPublisher:
         if self.pial_rows == 'band':
             self.band = PialBand(engine)
 
-    def sample(self, engine, revision, *, force=False, timings=None):
+    def sample(self, engine, revision, *, force=False, timings=None, cortex=None):
         """Update the current buffers from ``engine``; returns the fields that changed at ``revision``. ``force``
         samples the interval fields (pial positions, moved) whatever the interval (the flush at stop)."""
         from . import surgical_state_stream as stream
         changed = []
         bucket = (math.floor(float(engine.state.get('elapsedSeconds') or 0.) / self.pial_interval_s + 1e-9)
                   if self.pial_interval_s > 0 else revision)
-        pial = force or bucket != self._pial_bucket
-        if pial and not force and self.waiting_for_reader(revision):
+        pial = cortex is True or cortex is None and (force or bucket != self._pial_bucket)
+        if pial and cortex is None and not force and self.waiting_for_reader(revision):
             self.coalesced_samples += 1
             pial = False
         if pial:
@@ -1609,10 +1612,10 @@ class FieldPublisher:
         # moved is sampled with the pial positions: both are displayed geometry derived from the deformation, and
         # its raster costs about 11 ms on a real head (CTRL_1277, December 11), half a tick.
         sources = _field_sources(engine, pial=pial, band=self.band, moved=self.moved and pial,
-                                 **({'timings': timings} if timings is not None else {}))
+                                 timings=timings, cortex=cortex)
         for field, present in ((stream.PIAL_POSITIONS, stream.PIAL in engine.state),
                                (stream.MOVED_PAIRS, self.moved)):
-            if not pial and present and field in self.current:
+            if cortex is None and not pial and present and field in self.current:
                 sources[field] = (self.current[field][2], None)   # held until the next sample
         for field, (key, thunk) in sources.items():
             held = self.current.get(field)
@@ -1632,13 +1635,16 @@ class FieldPublisher:
                 continue
             self.current[field] = (revision, buffer, _key_copy(key))
             changed.append(field)
-        for field in [f for f in self.current if f not in sources and f != stream.WALL]:
+        def sampled(field):
+            return field != stream.WALL and (cortex is None or (field != stream.FLUID_CELLS) == cortex)
+
+        for field in [f for f in self.current if f not in sources and sampled(f)]:
             del self.current[field]
             changed.append(field)
         if changed:
-            self.last_change = revision
+            self.last_change = max(self.last_change, revision)
             if stream.REMOVED_CELLS in changed or stream.DEFORMATION_ROWS in changed:
-                self.last_tissue_change = revision
+                self.last_tissue_change = self.last_change
         return changed
 
     def install_wall(self, buffer, source_revision, publication_revision):
@@ -1650,6 +1656,30 @@ class FieldPublisher:
         self.current[WALL] = (source_revision, buffer, None)
         self.last_change = max(self.last_change, publication_revision)
         self.last_tissue_change = self.last_change
+
+    def install_cortex(self, engine, source, revision, fields, wall, *, timings=None, force=False):
+        """Advance the display sample together, even when its expensive wall was prepared on a fork."""
+        from .surgical_state_stream import WALL
+        before_wall = self.current.get(WALL)
+        if wall is not None:
+            self.install_wall(wall.buffer, source, revision)
+        changed = self.sample(engine, source, timings=timings, cortex=True)
+        prior, previous = self.cortex
+        if not (force or not prior or changed or self.current.get(WALL) is not before_wall or
+                any(value is not previous.get(name) for name, value in fields.items())):
+            return
+        self.cortex = (source, fields)
+        self.last_change = max(self.last_change, revision)
+        if changed:
+            self.last_tissue_change = max(self.last_tissue_change, revision)
+
+    def cortex_payload(self):
+        revision, fields = self.cortex
+        base, held = self.cortex_base
+        if revision == base:
+            return None
+        return {'revision': revision, 'fields': {name: value for name, value in fields.items()
+                                                 if name not in held or value is not held[name]}}
 
     def owed(self):
         """The acknowledged base lacks a change (sent or not): what a flush at stop must send."""
@@ -1684,8 +1714,10 @@ class FieldPublisher:
             if field not in self.current:
                 out.append({'field': field, 'op': stream.ABSENT, 'revision': revision, 'base': prior[0]})
         self.sent[revision] = {field: (rev, buffer) for field, (rev, buffer, _) in self.current.items()}
+        self.cortex_sent[revision] = self.cortex
         while len(self.sent) > _FIELD_RING:
-            del self.sent[next(iter(self.sent))]
+            key = next(iter(self.sent))
+            del self.sent[key], self.cortex_sent[key]
         self.last_sent = revision
         return base_revision, out
 
@@ -1694,8 +1726,9 @@ class FieldPublisher:
         if type(revision) is not int or revision <= self.base[0] or revision not in self.sent:
             return False
         self.base = (revision, self.sent[revision])
+        self.cortex_base = self.cortex_sent[revision]
         for key in [k for k in self.sent if k < revision]:
-            del self.sent[key]
+            del self.sent[key], self.cortex_sent[key]
         return True
 
 
@@ -1711,13 +1744,14 @@ def _buffers_equal(a, b):
 
 
 def episode_field_payload(revision, base, records, *, state_id=None, field_revisions=None, final=False,
-                          record_bytes=None):
+                          record_bytes=None, cortex=None):
     """A FIELD payload of field records only: header seq = ``revision``, base token = the acknowledged revision;
     ``final`` sets the FINAL flag (the flush at stop: every field as of the committed endpoint)."""
     import json as _json
     from . import surgical_state_stream as stream
     text = _json.dumps({'schema': EPISODE_STREAM, 'revision': revision, 'base': base,
-                        'fieldRevisions': field_revisions or {}}, separators=(',', ':')).encode()
+                        'fieldRevisions': field_revisions or {},
+                        **({'cortex': cortex} if cortex is not None else {})}, separators=(',', ':')).encode()
     sections = [stream._section(stream.REPLY_JSON, stream.U8, text), *(stream._record_section(rec) for rec in records)]
     if record_bytes is not None:
         record_bytes.update({stream.TYPED[rec['field']][0]: len(section)
@@ -1742,6 +1776,8 @@ class EpisodeConsumer:
         self.revision = 0
         self.view_fields = {}
         self.view_revisions = {}
+        self.cortex_bases = {0: (0, {})}
+        self.cortex_revision = 0
 
     def take_view_field(self, event):
         """Apply one ordered JSON viewField event, independent of FIELD acknowledgements."""
@@ -1773,9 +1809,24 @@ class EpisodeConsumer:
                 buffers.pop(rec['field'], None)
             else:
                 buffers[rec['field']] = value
+        cortical_revision, cortical_fields = self.cortex_bases[base]
+        cortex = sections[stream.REPLY_JSON].get('cortex')
+        if cortex is not None:
+            cortical_revision = cortex['revision']
+            cortical_fields = {**cortical_fields, **cortex['fields']}
+        if cortical_revision:
+            self.cortex_revision = cortical_revision
+            for name, value in cortical_fields.items():
+                if value is None:
+                    self.view_fields.pop(name, None)
+                else:
+                    self.view_fields[name] = value
+                self.view_revisions[name] = cortical_revision
         self.buffers, self.revision = buffers, revision
         self.bases = {key: value for key, value in self.bases.items() if key >= base}
         self.bases[revision] = buffers
+        self.cortex_bases = {key: value for key, value in self.cortex_bases.items() if key >= base}
+        self.cortex_bases[revision] = cortical_revision, cortical_fields
         return revision
 
 
@@ -1841,7 +1892,7 @@ class EpisodeViewFields:
             timings[name] = (time.perf_counter() - started) * 1e3
         emit(event)
 
-    def sample(self, engine, revision, emit, *, force=False, timings=None):
+    def sample(self, engine, revision, emit, *, force=False, timings=None, cut_transport=True):
         from . import surgical_field_pools as pools
         from . import surgical_fluid_hydrostatic as hydrostatic
         from . import surgical_vessel_bleeding as bleeding
@@ -1876,12 +1927,51 @@ class EpisodeViewFields:
         for name in _VIEW_CUT_AND_THERMAL:
             sample(name, delta.DEPENDS[name], lambda: copy.deepcopy(state.get(name)),
                    present=name != 'bipolarThermalV1' or name in state)
-        if 'tissueMechanicsV3' in state:
+        if cut_transport and 'tissueMechanicsV3' in state:
             def transport():
                 value = cut_boundary_transport_view(engine)
                 return _VIEW_ABSENT if value is None else value
 
             sample(CUT_BOUNDARY_FIELD, delta.DEPENDS[CUT_BOUNDARY_FIELD], transport)
+
+
+class CorticalViewFields:
+    """The JSON members of the cortical sample, using the full view's display builders."""
+
+    def __init__(self):
+        self.state = SimpleNamespace(state={})
+        self.values = {}
+
+    def sample(self, engine):
+        from . import surgical_brain_shift as shift
+        from . import surgical_bridge as bridge
+        from . import surgical_view_delta as delta
+        from .surgical_tissue_mechanics_v3 import CUT_BOUNDARY_FIELD, cut_boundary_transport_view
+
+        state = engine.state
+        dependencies = {'brainShiftV1': delta.DEPENDS['brainShiftV1'],
+                        'sourceVacancyV1': delta.DISPLAY_DEPENDS['sourceVacancyV1'],
+                        CUT_BOUNDARY_FIELD: delta.DEPENDS[CUT_BOUNDARY_FIELD]}
+        current = SimpleNamespace(state={key: state[key] for keys in dependencies.values()
+                                         for key in keys if key in state})
+        changed = delta.changed_state_keys(self.state, current)
+        self.state = current
+        values = self.values.copy()
+        for name, keys in dependencies.items():
+            if name in values and changed.isdisjoint(keys):
+                continue
+            if name == 'brainShiftV1':
+                value = None if engine.__dict__.get('_brain_shift') is None else {
+                    **shift.view(engine), 'display': bridge.brain_shift_display(engine)}
+            elif name == 'sourceVacancyV1':
+                value = bridge.source_vacancy_display(engine, {'removed': state['removed'],
+                                                               'brainShiftV1': values['brainShiftV1'], 'stateId': ''})
+            else:
+                value = cut_boundary_transport_view(engine)
+            if name not in values or not delta._same(values[name], value):
+                values[name] = value
+        self.values = values
+        return values
 
 
 def _restore_view_mapping(values):
@@ -2124,9 +2214,12 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
         preparation_started = self.clock()
         publisher = FieldPublisher(pial_interval_s=self.pial_interval_s, moved=self.publish_moved,
                                    coalesce=emit_binary is not None)
+        coherent = (emit_binary is not None and self.publish_moved and self.publish_wall and
+                    not reference_paths.use_reference('episode-cortical-sample'))
+        cortex_fields = CorticalViewFields() if coherent else None
         self.publisher = publisher
         wall = MaterialWall(engine) if self.publish_wall and removal_field.material_boundary(engine) is not None else None
-        if wall is not None:
+        if wall is not None and not coherent:
             publisher.install_wall(wall.buffer, 0, 1)
         publisher.prepare(engine)
         preparation_ms = (self.clock() - preparation_started) * 1e3
@@ -2193,7 +2286,7 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
                                                  + deleted + stream._pad(deleted) + stream._pad(data.nbytes))
                     stats['wallRecordRows'] += len(keys)
             payload = episode_field_payload(revision, base, records, field_revisions=revisions, final=final,
-                                            record_bytes=record_bytes)
+                                            record_bytes=record_bytes, cortex=publisher.cortex_payload())
             send(stream.FIELD, stream.frame(stream.FIELD, self.episode_id, revision, revision, input_seq[0], payload,
                                             published_epoch_ms=publication_time()),
                  'fieldBytes')
@@ -2236,16 +2329,17 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
                         if first_cut_goal.get(slot) != seq:
                             first_cut_goal[slot] = seq
                             urgent_wall_revision = revision
-            sample_wall(engine_, revision, row['simSeconds'])
+            sample_wall(engine_, revision, row['simSeconds'], timings)
             after_wall = self.clock() if profile_publication else None
-            publisher.sample(engine_, revision, timings=timings)
+            publisher.sample(engine_, revision, timings=timings, cortex=False if coherent else None)
             after_typed = self.clock() if profile_publication else None
             sample_view_fields(engine_, revision, row['simSeconds'])
             after_view = self.clock() if profile_publication else None
             if publisher.due(revision):
                 send_fields(revision, record_bytes=record_bytes)
-            if wall is not None:
-                wall_ages.append(revision - publisher.current[stream.WALL][0])
+            if wall is not None and stream.WALL in publisher.current:
+                source = publisher.cortex[0] if coherent else publisher.current[stream.WALL][0]
+                wall_ages.append(revision - source)
             report_input_effects(revision, [
                 {'inputSeq': row['sampled'][slot], 'slot': slot, **effect,
                  'outcomeClass': _goal_outcome(effect['status'], effect.get('contactStop') or effect.get('noEffectReason'))['outcomeClass']}
@@ -2301,6 +2395,7 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
               'rateHz': loop.rate, 'catchUp': CATCH_UP_POLICY, 'realTime': self.real_time, 'stateId': last['stateId'],
               'position': start_actions, 'fieldRecords': stream.FIELD_RECORDS, 'fieldIntervalsSeconds': intervals,
               'pialRows': publisher.pial_rows, 'inputEffects': True,
+              **({'coherentCortex': True} if coherent else {}),
               'pollEpisodeFence': not reference_paths.use_reference('episode-frame-fence'),
               'prioritizeCutWall': prioritize_cut_wall,
               'movedPublished': publisher.moved, 'checkpointPeriodSeconds': CHECKPOINT_PERIOD_S,
@@ -2316,13 +2411,13 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
         view_closed = threading.Event()
         view_future, pending_view = None, None
         field_future, field_bucket = None, None
-        wall_future, wall_bucket, wall_sampled = None, None, 0
+        wall_future, wall_snapshot, wall_bucket, wall_sampled = None, None, None, 0
         stats.update(wallRecordBytes=0, wallRecordRows=0)
         view_fields = EpisodeViewFields(self.episode_id)
 
         def build_view_fields(snapshot, revision, *, force=False):
             if not profile_publication:
-                view_fields.sample(snapshot, revision, emit, force=force)
+                view_fields.sample(snapshot, revision, emit, force=force, cut_transport=not coherent)
                 return
             import json
             bytes_by_field, timings = {}, {}
@@ -2332,7 +2427,7 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
                 emit(event)
 
             started = self.clock()
-            view_fields.sample(snapshot, revision, measure, force=force, timings=timings)
+            view_fields.sample(snapshot, revision, measure, force=force, timings=timings, cut_transport=not coherent)
             view_rows.append({'revision': revision, 'ms': (self.clock() - started) * 1e3, 'bytes': bytes_by_field,
                               'buildMs': timings})
 
@@ -2341,7 +2436,7 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
             result = wall.full_label_wall(snapshot) if edits is None else wall.label_edits(snapshot, *edits)
             return revision, edits is None, result, (self.clock() - started) * 1e3
 
-        def finish_wall(rebuild, revision):
+        def finish_wall(rebuild, revision, *, publish=True):
             source, is_fallback, result, elapsed = rebuild.result()
             wall.build_ms.append(elapsed)
             if is_fallback:
@@ -2353,22 +2448,39 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
             else:
                 wall._merge(*result)
                 wall.membership_checks += 1
-            publisher.install_wall(wall.buffer, source, revision)
+            if publish:
+                publisher.install_wall(wall.buffer, source, revision)
+            return source
 
-        def sample_wall(current, revision, simulated):
-            nonlocal wall_future, wall_bucket, wall_sampled
-            if wall is None:
+        def complete_cortex(current, source, revision, timings=None, *, force=False):
+            started = self.clock() if timings is not None else None
+            fields = cortex_fields.sample(current)
+            if timings is not None:
+                timings['corticalViewFields'] = (self.clock() - started) * 1e3
+            publisher.install_cortex(current, source, revision, fields, wall, timings=timings, force=force)
+
+        def sample_wall(current, revision, simulated, timings):
+            nonlocal wall_future, wall_snapshot, wall_bucket, wall_sampled
+            if wall is None and not coherent:
                 return
             if wall_future is not None:
                 if not wall_future.done():
                     return
-                finish_wall(wall_future, revision)
+                source = finish_wall(wall_future, revision, publish=not coherent)
                 wall_future = None
+                if coherent:
+                    complete_cortex(wall_snapshot, source, revision, timings, force=True)
+                    wall_snapshot = None
+                    return
             interval = publisher.pial_interval_s
             bucket = math.floor(simulated / interval + 1e-9) if interval else revision
             if bucket == wall_bucket and urgent_wall_revision <= wall_sampled:
                 return
-            if wall.label:
+            urgent = urgent_wall_revision > wall_sampled
+            if coherent and not urgent and publisher.waiting_for_reader(revision):
+                publisher.coalesced_samples += 1
+                return
+            if wall is not None and wall.label:
                 if ((view_future is not None and not view_future.done())
                         or (field_future is not None and not field_future.done())):
                     return
@@ -2381,14 +2493,19 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
                     else:
                         snapshot = current.fork()
                         wall_future = view_worker.submit(build_wall, snapshot, revision, None if edits is False else edits)
+                        if coherent:
+                            wall_snapshot = snapshot
                         wall.inputs = wall.label_inputs(snapshot)
                         wall_bucket, wall_sampled = bucket, revision
                         return
-            else:
+            elif wall is not None:
                 started = self.clock()
                 wall.sample_mask(current, revision)
                 wall.build_ms.append((self.clock() - started) * 1e3)
-            publisher.install_wall(wall.buffer, revision, revision)
+            if coherent:
+                complete_cortex(current, revision, revision, timings, force=True)
+            else:
+                publisher.install_wall(wall.buffer, revision, revision)
             wall_bucket, wall_sampled = bucket, revision
 
         def sample_view_fields(current, revision, simulated):
@@ -2600,14 +2717,19 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
                 final_revision = loop.revision + 1
                 if wall is not None:
                     if wall_future is not None:
-                        finish_wall(wall_future, final_revision)
+                        finish_wall(wall_future, final_revision, publish=not coherent)
                     if wall.label:
                         inputs = wall.label_inputs(engine)
                         if not _same_key(inputs, wall.inputs) and not wall.sample_label(engine, inputs):
-                            finish_wall(view_worker.submit(build_wall, engine, final_revision), final_revision)
+                            finish_wall(view_worker.submit(build_wall, engine, final_revision), final_revision,
+                                        publish=not coherent)
                     else:
                         wall.sample_mask(engine, final_revision)
-                    publisher.install_wall(wall.buffer, final_revision, final_revision)
+                if coherent:
+                    complete_cortex(engine, final_revision, final_revision, force=True)
+                if wall is not None:
+                    if not coherent:
+                        publisher.install_wall(wall.buffer, final_revision, final_revision)
                     wall_revision = publisher.current[stream.WALL][0]
                     started = self.clock()
                     emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'wallDigest',
@@ -2627,7 +2749,7 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
             # cumulative FIELD message, seq = last tick + 1 with the FINAL flag, so the consumer ends with every field
             # of the endpoint. (After a failure the loop's engine may hold a tick that was never committed: no flush.)
             end_seq = loop.revision + 1
-            publisher.sample(engine, end_seq, force=True)
+            publisher.sample(engine, end_seq, force=True, cortex=False if coherent else None)
             if publisher.coalesce or publisher.owed():
                 send_fields(end_seq, final=True, record_bytes=terminal_records if profile_publication else None)
         rows = loop.rows

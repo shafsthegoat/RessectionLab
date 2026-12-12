@@ -3,7 +3,7 @@
 // acknowledgements as `episodeInput` without waiting for answers, applies POSE and FIELD frames as they arrive and
 // hands the displayed view to the app. Nothing moves without a tick: the drawn hands are the newest POSE, the drawn
 // fields the newest applied FIELD message.
-import {decodeEpisodeField,decodeEpisodeInputEffects,episodeBinaryViewFields,episodeInstruments,episodeView,episodeViewFields,episodeWall,isSafetyTransition,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,
+import {corticalJsonFields,decodeEpisodeField,decodeEpisodeInputEffects,episodeBinaryViewFields,episodeInstruments,episodeView,episodeViewFields,episodeWall,isSafetyTransition,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,
   type EpisodeCommand,type EpisodeGoal,type EpisodeInstruments,type EpisodeSlot,type EpisodeSlotGeometry,type SentCommand} from './surgical-episode.ts';
 import type {AcceptedPose,StreamFrame} from './surgical-state-stream';
 import {FIELD_DEFORMATION,FIELD_FLUID,FIELD_MATERIAL_WALL,FIELD_MOVED,FIELD_PIAL_POSITIONS,FIELD_REMOVED} from './surgical-state-stream.ts';
@@ -329,6 +329,7 @@ export class EpisodeRun {
         this.schedule();
       }
     }else if(kind==='viewField'){
+      if(this.log.started?.coherentCortex===true&&live.name==='cutBoundaryTransportV1')return;
       const started=performance.now();
       try{if(this.jsonFields.take(live))this.schedule();}
       catch(cause){this.protocolError(cause);}
@@ -429,13 +430,30 @@ export class EpisodeRun {
       try{
       const started=performance.now(),message=decodeEpisodeField(frame,this.wallWidth);
       const first=this.consumer.revision===0;
+      const previousCortex=this.consumer.cortex;
       const taken=this.consumer.take(message);
       if(taken){
         const sampled=new Set(taken.changed),sparsePial=this.log.started.pialRows==='sparse-packet';
+        const cortex=this.consumer.cortex;
+        const newCortex=cortex!==undefined&&cortex.revision!==previousCortex?.revision;
+        let corticalJsonChanged=false;
         if(first){
-          for(const field of [FIELD_REMOVED,FIELD_DEFORMATION,FIELD_FLUID])sampled.add(field);
+          sampled.add(FIELD_FLUID);
+        }
+        if(newCortex&&previousCortex===undefined||first&&this.log.started.coherentCortex!==true){
+          for(const field of [FIELD_REMOVED,FIELD_DEFORMATION])sampled.add(field);
           if(this.log.started.movedPublished===true)sampled.add(FIELD_MOVED);
           if(sparsePial&&this.base.sourcePialBoundaryV1)sampled.add(FIELD_PIAL_POSITIONS);
+        }
+        if(newCortex){
+          for(const name of corticalJsonFields){
+            const value=cortex.fields[name]??undefined;
+            this.fieldsView[name]=name==='sourceVacancyV1'&&value?{...value,stateId:`episode:${this.id}:${cortex.revision}`}:value;
+            if(!previousCortex||value!==(previousCortex.fields[name]??undefined)){
+              this.fieldsRevisions[name]=cortex.revision;
+              corticalJsonChanged=true;
+            }
+          }
         }
         const overlay=episodeViewFields(this.consumer.buffers,[...sampled],
           this.base.sourcePialBoundaryV1 as Record<string,unknown>|undefined,sparsePial,
@@ -450,7 +468,7 @@ export class EpisodeRun {
         if(this.measure){
           this.log.fields.push({revision:taken.revision,base:message.base,at:started,applyMs:performance.now()-started,changed:taken.changed,skipped:0});
           this.meter.appliedField(taken.revision,performance.now(),this.consumer.buffers.get(FIELD_MATERIAL_WALL)?.revision);
-          if(taken.changed.some(field=>geometryFields.has(field)))this.meter.field(taken.revision,this.pendingFieldAt);
+          if(corticalJsonChanged||taken.changed.some(field=>geometryFields.has(field)))this.meter.field(taken.revision,this.pendingFieldAt);
         }
         if(!this.finished&&!message.final)acknowledgement=taken.revision;
       }
@@ -470,7 +488,8 @@ export class EpisodeRun {
     const started=performance.now();
     const view=episodeView(this.base,{...this.fieldsView,...this.jsonFields.fields},pose,this.id,this.consumer.revision,
       this.instruments,{...this.fieldsRevisions,...this.jsonFields.revisions},++this.displaySerial,
-      {slots:this.slotGeometry,pending:this.pendingSlotGeometry}) as unknown as SurgicalView;
+      {slots:this.slotGeometry,pending:this.pendingSlotGeometry},
+      this.log.started.coherentCortex===true?this.consumer.cortex?.revision??0:undefined) as unknown as SurgicalView;
     this.onView(view,pose);
     if(acknowledgement!==undefined)this.sender.ack(acknowledgement);
     measureEpisodeField('view-publication',started,{episodeId:this.id,revision:this.consumer.revision});

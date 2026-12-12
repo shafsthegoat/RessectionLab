@@ -30,7 +30,19 @@ const utf8=new TextDecoder('utf-8',{fatal:true});
 
 // --- FIELD messages -------------------------------------------------------------------------------------------------
 export interface EpisodeFieldMessage {revision:number;base:number;final:boolean;inputSeq:number;
-  fieldRevisions:Record<string,number>;records:FieldRecord[]}
+  fieldRevisions:Record<string,number>;records:FieldRecord[];cortex?:CorticalSample}
+
+export const corticalJsonFields=['brainShiftV1','sourceVacancyV1','cutBoundaryTransportV1'] as const;
+type CorticalSample={revision:number;fields:Partial<Record<typeof corticalJsonFields[number],Record<string,unknown>|null>>};
+
+function decodeCorticalSample(value:unknown, revision:number):CorticalSample|undefined {
+  if(value===undefined)return undefined;
+  const sample=object(value),fields=object(sample?.fields),source=sample?.revision;
+  if(typeof source!=='number'||!Number.isSafeInteger(source)||source<=0||source>revision||!fields||
+    Object.entries(fields).some(([key,field])=>!corticalJsonFields.some(name=>name===key)||(field!==null&&!object(field))))
+    return fail('cortical sample');
+  return {revision:source,fields};
+}
 
 /** A FIELD frame of the episode stream: header seq = tick revision, base token = the acknowledged revision. */
 export function decodeEpisodeField(frame:StreamFrame,wallWidth?:number):EpisodeFieldMessage {
@@ -50,7 +62,7 @@ export function decodeEpisodeField(frame:StreamFrame,wallWidth?:number):EpisodeF
   o+=tokenBytes+baseBytes+pad8(tokenBytes+baseBytes);
   const revision=Number(token),base=Number(baseText);
   if(!Number.isInteger(revision)||revision!==seq||revision!==frame.seq||!Number.isInteger(base)||base<0)fail('revision tokens');
-  let json:{schema?:string;revision?:number;base?:number;fieldRevisions?:Record<string,number>}|null=null;
+  let json:{schema?:string;revision?:number;base?:number;fieldRevisions?:Record<string,number>;cortex?:unknown}|null=null;
   const records:FieldRecord[]=[];
   for(let i=0;i<count;i++){
     if(o+SECTION_BYTES>p.byteLength)fail('section header');
@@ -71,7 +83,9 @@ export function decodeEpisodeField(frame:StreamFrame,wallWidth?:number):EpisodeF
     }else fail('section '+code);
   }
   if(o!==p.byteLength||!json||json.schema!==EPISODE_STREAM_SCHEMA||json.revision!==revision||json.base!==base)return fail('message body');
-  return {revision,base,final:!!(flags&FIELD_FINAL),inputSeq,fieldRevisions:json.fieldRevisions??{},records};
+  const cortex=decodeCorticalSample(json.cortex,revision);
+  return {revision,base,final:!!(flags&FIELD_FINAL),inputSeq,fieldRevisions:json.fieldRevisions??{},records,
+    ...(cortex?{cortex}: {})};
 }
 
 const cloneBuffer=(b:FieldBuffer):FieldBuffer=>({...b,data:b.data.slice(0,b.rows*b.width) as FieldBuffer['data'],
@@ -81,8 +95,9 @@ const cloneBuffer=(b:FieldBuffer):FieldBuffer=>({...b,data:b.data.slice(0,b.rows
  * the base it names; those of every acknowledged base a later message may name are kept (copy on write per field). */
 export class EpisodeFieldConsumer {
   /** acknowledged (applied) revision -> {field -> buffer} as of it */
-  private bases=new Map<number,Map<number,FieldBuffer>>([[0,new Map()]]);
+  private bases=new Map<number,{buffers:Map<number,FieldBuffer>;cortex?:CorticalSample}>([[0,{buffers:new Map()}]]);
   buffers=new Map<number,FieldBuffer>();
+  cortex?:CorticalSample;
   revision=0;
   private lastBase=0;
   private baseUses=0;
@@ -97,7 +112,7 @@ export class EpisodeFieldConsumer {
     this.baseUses=message.base===this.lastBase?this.baseUses+1:1;
     this.lastBase=message.base;
     if(this.baseUses>64&&!message.final)throw Error('EPISODE_STREAM_BASE: the FIELD acknowledgement base did not advance');
-    const buffers=new Map(held);
+    const buffers=new Map(held.buffers);
     for(const rec of message.records){
       const started=performance.now();
       const before=buffers.get(rec.field);
@@ -108,9 +123,13 @@ export class EpisodeFieldConsumer {
       measureEpisodeField('record-merge',started,{revision:message.revision,family:rec.field,rows:after?.rows});
     }
     const changed=[...new Set([...buffers.keys(),...this.buffers.keys()])].filter(field=>buffers.get(field)!==this.buffers.get(field));
+    const cortex=message.cortex?{revision:message.cortex.revision,fields:{...held.cortex?.fields,...message.cortex.fields}}:held.cortex;
+    if(this.cortex&&(!cortex||cortex.revision<this.cortex.revision)||
+      cortex&&corticalJsonFields.some(name=>!Object.hasOwn(cortex.fields,name)))return fail('cortical sample base');
+    this.cortex=cortex;
     this.buffers=buffers;this.revision=message.revision;
     for(const key of [...this.bases.keys()])if(key<message.base)this.bases.delete(key);
-    this.bases.set(message.revision,buffers);
+    this.bases.set(message.revision,{buffers,cortex});
     for(const key of this.bases.keys()){
       if(this.bases.size<=65)break;
       if(key!==message.base)this.bases.delete(key);
@@ -118,7 +137,7 @@ export class EpisodeFieldConsumer {
     return {revision:message.revision,changed,final:message.final};
   }
   get retainedFields(){
-    const buffers=new Set([...this.bases.values()].flatMap(base=>[...base.values()]));
+    const buffers=new Set([...this.bases.values()].flatMap(base=>[...base.buffers.values()]));
     const bytes:Record<number,number>={};
     for(const buffer of buffers)bytes[buffer.field]=(bytes[buffer.field]??0)+buffer.data.byteLength+(buffer.keys?.byteLength??0);
     return {bases:this.bases.size,buffers:buffers.size,bytes};
@@ -126,6 +145,7 @@ export class EpisodeFieldConsumer {
   release(){
     this.bases.clear();
     this.buffers=new Map();
+    this.cortex=undefined;
   }
 }
 
@@ -635,9 +655,10 @@ export interface EpisodeSlotGeometry {
   pending:readonly string[];
 }
 export interface EpisodeDisplay {episodeId:string;revision:number;poseRevision:number|null;elapsedSeconds:number|null;stale:(keyof typeof episodeStaleFields)[];
+  corticalRevision?:number;
   fieldRevisions:Record<string,number>;slotGeometryPending:readonly string[];slotGeometryRevisions:Record<string,number>;
   hands:Record<string,{grip:boolean;held:boolean;contact:boolean;contactLimited:boolean;outcomeClass:string|null}>}
-const drawnEpisodeFields = ['sourcePialBoundaryV1','removed','moved','deformation','materialBoundaryV1','cutBoundaryTransportV1'];
+const drawnEpisodeFields = ['sourcePialBoundaryV1','removed','moved','deformation','materialBoundaryV1',...corticalJsonFields];
 /** POSE may run ahead of the FIELD cadence. A received geometry revision must be installed before drawing tools. */
 export function episodeGeometryPending(installed:EpisodeDisplay|undefined,demand:EpisodeDisplay|null){
   if(!demand)return false;
@@ -820,7 +841,8 @@ export function episodeViewFields(buffers:ReadonlyMap<number,FieldBuffer>,change
 export function episodeView<V extends {stateId:string;slots:Record<string,{instrument:string;position:number[];quaternion:number[];
   active?:boolean;inserted?:boolean;parameters?:Record<string,number>}>}>(
   base:V,fields:Record<string,unknown>,pose:AcceptedPose|null,episodeId:string,revision:number,instruments?:EpisodeInstruments,
-  fieldRevisions:Record<string,number>={},displaySerial?:number,geometry?:EpisodeSlotGeometry):V&{episodeDisplay:EpisodeDisplay}{
+  fieldRevisions:Record<string,number>={},displaySerial?:number,geometry?:EpisodeSlotGeometry,
+  corticalRevision?:number):V&{episodeDisplay:EpisodeDisplay}{
   const slots={...base.slots};
   if(pose)for(const [name,slot] of Object.entries(pose.slots)){
     const held=slots[name];
@@ -838,6 +860,7 @@ export function episodeView<V extends {stateId:string;slots:Record<string,{instr
   return {...base,...fields,...(instruments?{catalog:instruments.catalog}:{}),slots,
     stateId:`episode:${episodeId}:${revision}`+(displaySerial===undefined?'':`:${displaySerial}`),
     episodeDisplay:{episodeId,revision,poseRevision:pose?.quantum??null,
+      ...(corticalRevision===undefined?{}:{corticalRevision}),
       elapsedSeconds:pose&&Number.isFinite(pose.elapsedSeconds)?pose.elapsedSeconds:null,
       fieldRevisions:{...Object.fromEntries(stale.map(name=>[name,0])),...fieldRevisions},stale,
       slotGeometryPending:geometry?.pending??[],slotGeometryRevisions:Object.fromEntries(Object.keys(slots).map(name=>[name,geometry?.slots[name]?.revision??0])),

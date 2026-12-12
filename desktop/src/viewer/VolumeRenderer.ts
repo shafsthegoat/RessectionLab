@@ -440,14 +440,15 @@ export class VolumeRenderer {
    * kept over older full states until a full state of that id arrives or the loop ends. */
   private posePacket:{loopId:string;quantum:number;stateId:string;slots:SurgicalView['slots'];persistentEpisode?:true;pollEpisodeFence?:boolean;admittedAt:number}|null=null;
   private readonly onAcceptedPose=(event:Event)=>this.acceptPosePacket((event as CustomEvent).detail);
-  private readonly onLiveEnd=()=>{this.posePacket=null;this.episodeGeometryDemand=null;};
+  private readonly onLiveEnd=()=>{this.posePacket=null;this.episodeGeometryDemand=null;this.pendingCorticalState=null;};
   // A live state's material band goes to the band worker on receipt; its result waits for the state's install.
   private episodeGeometryDemand:EpisodeDisplay|null=null;
+  private pendingCorticalState:{next:ViewerVolume;interaction:SurgicalInteraction;sourceOnly:boolean}|null=null;
   private readonly onEpisodeGeometryDemand=(event:Event)=>{
     const {display,sceneId,view}=(event as CustomEvent<{display:EpisodeDisplay;sceneId:string;view:SurgicalView}>).detail;
     if(this.surgicalInteraction?.view?.scene.sceneId!==sceneId)return;
     this.episodeGeometryDemand=display;
-    this.sourceScene?.prefetchMaterialBand(view);
+    if(display?.corticalRevision===undefined)this.sourceScene?.prefetchMaterialBand(view);
   };
   private restoreEpisodeUploads?:()=>void;
   private readonly onAcceptedField=(event:Event)=>{
@@ -1300,6 +1301,14 @@ export class VolumeRenderer {
       const sourceOnly=allowSourceOnly&&!this.pendingFallbackFit&&!!b&&!!interaction?.practiceHud&&!!interaction.view?.operativeExposureV1&&
         !interaction.preview&&!interaction.view.planarBladeManeuver&&!interaction.readOnly;
       const sourceChange=!!this.sourceScene&&this.sourceScene.asset!==this.sourceAsset;
+      this.pendingCorticalState=null;
+      if(episode?.corticalRevision&&target&&interaction&&this.sourceScene&&!sourceChange&&
+        !this.sourceScene.prepareCorticalBand(target)){
+        this.stopSourceMotion();
+        this.pendingCorticalState={next,interaction,sourceOnly:allowSourceOnly};
+        this.requestRender();
+        return true;
+      }
       const staged=this.modelStage;
       const sameStage=staged?.next===next&&staged.smoothing===smoothing&&staged.sourceAsset===this.sourceAsset&&staged.sourceOnly===sourceOnly;
       const stagedView=staged?.interaction?.preview??staged?.interaction?.view??null;
@@ -2110,6 +2119,8 @@ export class VolumeRenderer {
     scene.onMaterialBandError = message => this.onError(message);
     scene.onAsyncChange=()=>{
       if(this.sourceScene!==scene)return;
+      const cortical=this.pendingCorticalState;
+      if(cortical)this.installAcceptedSurgicalState(cortical.next,cortical.interaction,cortical.sourceOnly);
       const wall=scene.materialBandParts?.wall;
       if(!warmedWall&&wall){
         warmedWall=true;
@@ -2176,13 +2187,13 @@ export class VolumeRenderer {
     const scene=this.sourceScene;if(!scene)return;
     const view=this.surgicalInteraction?.preview??this.surgicalInteraction?.view;
     const anatomy=modeledAnatomy(this.volume);
-    if(view){scene.setOwner(anatomy?.surfaceReference?.owner,view.scene.regions);scene.update(view,preparedVessels);}
+    const cortex=[...scene.replaced].find(n=>/cortex/i.test(n));
+    const shift=cortex&&this.scenarios?.shifts(cortex)?this.scenarios.brainShift:undefined;
+    if(view){scene.setOwner(anatomy?.surfaceReference?.owner,view.scene.regions);scene.update(view,preparedVessels,shift);}
     const appearanceStarted=performance.now();
     this.applySourceAppearance();
     const surfaces=this.scenarioSurfaces();
     this.scenarios?.syncSurfaces(surfaces,this.affine);
-    const cortex=[...scene.replaced].find(n=>/cortex/i.test(n));
-    const shift=cortex&&this.scenarios?.shifts(cortex)?this.scenarios.brainShift:undefined;
     scene.syncCavityShift(shift);
     scene.syncInjuryMarks(this.scenarios?.marks.uniforms);
     // Drawn tissue over the engine's vacancy is discarded where it is displayed (after the shift).
@@ -2724,7 +2735,7 @@ export class VolumeRenderer {
    * `anatomy-deferred` event per drain with each covered state's pending window. */
   private deferredStates:{stateId:string;acceptedAt:number}[]=[];
   private deferredWaiters:(()=>void)[]=[];
-  get deferredPending(){return !!this.sourceScene?.fieldWallPending||!!this.surgicalFieldResources?.pending||!!this.admissionSlices?.size;}
+  get deferredPending(){return !!this.pendingCorticalState||!!this.sourceScene?.fieldWallPending||!!this.surgicalFieldResources?.pending||!!this.admissionSlices?.size;}
   /** Main-thread admission slices (RENDER-ADMISSION.md section 3): display work of an accepted state that may follow
    * its first frame. Each runs in its own task after a presented frame, at most ADMISSION_SLICE_MS of slices per task
    * (at least one), newest per key (a state admitted meanwhile replaces the older state's slice; never a backlog).

@@ -130,7 +130,30 @@ For a KEYED row, pad the key group and the deleted-key group independently to ei
 
 Before the pacing clock starts, the episode validates the scene source and prepares the pial table for the admitted Hex8 owners, the rest-space owner binding, and the stable pial-band rows. Motion and new topology still use the current state. The rest-space binding is reusable only with the same scene table, ordered owners and removed cells. The band reads exact projected voxel coordinates without constructing the dense RAS contact projection. The patch overlays base motion at fixed row indices, including vertices it returns to rest. `episode-publication-cold`, `episode-pial-binding`, `episode-pial-display-rows` and `episode-pial-band-overlay` select the respective reference paths.
 
-With a binary reader the writer coalesces FIELD work while a sent frame awaits acknowledgement. Pial and moved sampling can be postponed until the acknowledgement or the 20-tick resend interval. New wall rows, removed cells and local deformation bypass the wait. Newer samples supersede pending display data. The newest buffers are always compared with the acknowledged base, and the resend remains cumulative. All accepted POSE revisions still travel, and the field revisions retain the source ticks of the displayed geometry. The terminal FIELD frame samples the committed endpoint and precedes END even when the reader has already acknowledged all displayed values. `episode-field-coalescing` restores immediate sends on each field change. There are no wire layout changes.
+With a binary reader the writer coalesces FIELD work while a sent frame awaits acknowledgement. It can postpone an entire cortical sample until the acknowledgement or the 20-tick resend interval. A first cut can request the next cortical sample earlier than its usual cadence. The newest buffers are compared with the acknowledged base, and the resend remains cumulative. All accepted POSE revisions still travel, and each typed record retains its own content revision. The terminal FIELD samples the committed endpoint and precedes END even when the reader has already acknowledged all displayed values. `episode-field-coalescing` restores immediate sends on each field change.
+
+### Coherent cortical samples
+
+When `started.coherentCortex` is true, FIELD metadata can include
+`cortex: {revision, fields}`. The revision certifies one engine state for the
+pial positions, moved raster, removed cells, local deformation, material wall,
+brain shift, source vacancy and cut transport. The first sample carries the
+three JSON fields `brainShiftV1`, `sourceVacancyV1` and
+`cutBoundaryTransportV1`. A later sample can carry only the JSON values changed
+since the acknowledged FIELD base. A null explicitly withdraws a field.
+The same base applies to the typed records in the frame. An unchanged typed
+record retains its content revision, including when the writer verifies the
+wall rows against a newer state. Its content revision is distinct from the
+sample revision.
+
+If a label-wall build takes a worker, the other members are read from that
+build's fork before the sample is published. The other JSON view fields and
+the instrument POSE lane keep their own cadence. The renderer binds the
+source-vacancy packet to the cortical sample and verifies the scene identity.
+It holds the installed cortical sample while the material band prepares and
+installs the new positions, wall, shift and clips in the same display task.
+The settled wall age uses the cortical sample revision. `episode-cortical-sample`
+selects the earlier independent sampling for differential runs.
 
 `RESECTIONLAB_EPISODE_PUBLICATION_PROFILE=1` adds an opt-in terminal receipt for tick kind, accepted operations, refusals, mailbox time, synchronous phases, field ages and typed section bytes. The pial timings separate base motion, the current cut transport and binding, including table reads for newly encountered owners. Derived JSON samples carry their own worker build time and payload byte counts in the receipt. Those JSON bytes exclude the sidecar's outer event wrapper. The existing display counters still measure renderer delivery and GPU settlement separately.
 

@@ -938,26 +938,27 @@ admission timestamp, any waiting or unsettled geometry, the submitted frame
 serial, and the observed fence completion time.
 
 The persistent episode carries the pial stream's typed rows through to the viewer. Stable range edits write
-into the resident positions for the exact drawn base. First views, skipped bases, and appended vertices merge
-the typed rows with the authenticated opening packet. For pial packets with at least 4,096 rows, the source-motion
-worker prepares positions, pristine-index normals and bounds when a full projection is needed or a range edit
-changes more than 1,024 rows. It transfers the result for installation. The same worker module poses material walls
-with at least 4,096 vertices from the captured band, cut transport and the pial triangles at the weld. Each
-scene retains one active job per surface and switches to the newest requested state after that job completes.
-A settled frame uses the same positions and pristine
-triangle normals as a rebuild. A frame waiting for received geometry to install omits the tools and is
-reported as unsettled. Pose updates continue against the installed base between geometry publications.
+into the resident positions for the drawn base. First views, skipped bases and appended vertices merge
+the typed rows with the authenticated opening packet. For a coherent cortical sample, the material-band
+worker prepares the unposed wall while the previous geometry remains visible. The viewer then applies the
+shared pia, brain-shift grid, transported wall, cut opening and vacancy clip in one display task. It poses
+the wall and patch from the same pial attributes used by the registered cortical mesh. The reference
+stream can still prepare large pial and wall updates independently in the source-motion worker.
+
+A settled frame uses the same positions and pristine triangle normals as a rebuild.
+A frame waiting for changed geometry omits the tools and is reported as unsettled.
+The episode can verify a newer sample with identical geometry while the current surface stays installed.
+Pose updates continue against the installed base between geometry publications.
 The [field sequence test](materialBoundarySurface.test.mjs) compares the drawn pia, band, wall, patch and
 transported attributes with fresh builds through removal, relocation and the endpoint flush.
 
-While one episode view awaits its fence, the material-band worker can start the row edits of its queued
-successor. A view carrying a newer removal may also replace the pending admission. The replaced frame's
-fence cannot acknowledge the new view. A band result becomes eligible when its view is installed or passed
-over. The wall, the cavity
-texture and the hidden/replacement pial faces update in one task after the wall pose is ready. A dirty
+While one episode view awaits its fence, a view carrying a newer removal can replace the pending admission.
+The replaced frame's fence cannot acknowledge the new view. A prepared cortical band is eligible when
+its digest matches the admitting view. The wall, the cavity texture and the hidden or replacement pial faces
+update after the wall pose is ready. A dirty
 texture region is relative to the preceding worker result, so a skipped result requires a full texture
-comparison. The registered pia and the installed patch and weld follow the same published coordinates
-even while a new wall pose is in flight. The episode counts every fenced frame that suppressed tools
+comparison. The registered pia and the installed patch and weld retain the previous sample's coordinates
+while the next sample prepares. The episode counts every fenced frame that suppressed tools
 while acknowledged geometry was pending.
 
 The material-band wall shades with the normals of its posed triangles. Its carved texture still provides

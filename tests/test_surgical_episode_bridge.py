@@ -591,8 +591,8 @@ def test_the_stop_flushes_what_the_acknowledged_base_lacks_in_a_final_field_fram
     from resectionlab import surgical_live_loop as live
     original = live._field_sources
 
-    def sources(engine, *, pial=True, band=None, moved=True, timings=None):
-        out = original(engine, pial=pial, band=band, moved=moved, timings=timings)
+    def sources(engine, *, pial=True, band=None, moved=True, timings=None, cortex=None):
+        out = original(engine, pial=pial, band=band, moved=moved, timings=timings, cortex=cortex)
         if moved:
             tick = int(round(engine.state['elapsedSeconds'] * 40))
             out[stream.MOVED_PAIRS] = (tick, lambda: np.asarray([[tick, 0]], '<i4'))
@@ -807,7 +807,7 @@ def configure_episode(engine, **declarations):
     assert result['status'] == 'accepted', result.get('reason')
 
 
-def run_generated_episode(engine, ticks, goals=(), *, frames=None):
+def run_generated_episode(engine, ticks, goals=(), *, frames=None, observe=None):
     """Install the generated engine as a bridge practice endpoint without a case archive."""
     episode, identity, artifacts = 'practice', 'generated', {}
     record = {'branchId': episode, 'practiceEpisodes': {episode: {}}, 'position': len(engine.actions),
@@ -834,7 +834,8 @@ def run_generated_episode(engine, ticks, goals=(), *, frames=None):
     with patch.object(SurgicalEngine, 'view', side_effect=AssertionError('full view in episode publication')):
         summary = runner.run(session, {'caseHash': identity, 'expectedEpisodeId': episode,
                                        'expectedStateId': engine.state_id}, emit,
-                             None if frames is None else lambda kind, data: frames.append((kind, data)))
+                             None if frames is None else lambda kind, data: frames.append((kind, data)),
+                             _observe_tick=None if observe is None else lambda *_: observe(runner.loop))
     assert summary['status'] == 'stopped', summary.get('failure')
     endpoint = session.surgical_sessions[identity][1]
     assert replay_from(engine.fork(), endpoint.actions[len(engine.actions):],
@@ -944,6 +945,66 @@ def wall_coupon(law, label=False, n=4):
         result = engine.step({'slot': 'right', 'duration': .1, **action})
         assert result['status'] == 'accepted', result.get('reason')
     return engine
+
+
+def test_cortical_samples_match_their_fresh_view_through_removal():
+    from resectionlab import surgical_pial_boundary as pial
+    from resectionlab.surgical_bridge import _with_display_fields
+
+    engine = wall_coupon('pia-clipped-v2')
+    frames, snapshots = [], {}
+
+    def observe(loop):
+        if frames[-1][0] != stream.FIELD:
+            return
+        data = frames[-1][1]
+        _, header, size, *_ = stream.parse_header(data)
+        _, sections = stream.decode_field(data[header:header + size])
+        sample = sections[stream.REPLY_JSON].get('cortex')
+        if sample and sample['revision'] == loop.revision and loop.revision not in snapshots:
+            snapshots[loop.revision] = loop.engine.fork()
+
+    endpoint, consumer, _, summary = run_generated_episode(
+        engine, 24, [{'kind': 'move', 'slot': 'right', 'pose': {'position': [-8., 60., 82.8],
+                                                              'quaternion': [1., 0., 0., 0.]},
+                      'parameters': {'amplitude': 1., 'aspiration': .5, 'irrigation': 0.},
+                      'apply': True, 'speedMmPerSecond': 3.}], frames=frames, observe=observe)
+    snapshots[summary['ticks'] + 1] = endpoint
+    rest = pial._surface(engine.scene).ijk.view('<u4')
+    wall = MaterialWall(engine)
+    checked = set()
+    for kind, data in frames:
+        if kind != stream.FIELD:
+            continue
+        _, header, size, *_ = stream.parse_header(data)
+        consumer.take(data[header:header + size])
+        sampled = consumer.cortex_revision
+        if not sampled or sampled in checked:
+            continue
+        checked.add(sampled)
+        settled = snapshots[sampled]
+        expected = _with_display_fields(settled, settled.view(include_history=False))
+        for name in ('brainShiftV1', 'sourceVacancyV1', 'cutBoundaryTransportV1'):
+            actual = consumer.view_fields.get(name)
+            wanted = expected.get(name)
+            if wanted is not None and name == 'sourceVacancyV1':
+                wanted = {**wanted, 'stateId': ''}
+            assert actual == wanted
+        before = rest.copy()
+        stream_rows = consumer.buffers[stream.PIAL_POSITIONS][1]
+        before[stream_rows[:, 0]] = stream_rows[:, 1:]
+        after = rest.copy()
+        fresh_rows = stream.typed_value(stream.PIAL_POSITIONS, expected[stream.PIAL])
+        after[fresh_rows[:, 0]] = fresh_rows[:, 1:]
+        np.testing.assert_array_equal(before, after)
+        wall.buffer = consumer.buffers[stream.WALL][1]
+        assert wall.json_rows() == expected['materialBoundaryV1']['rows']
+        for field in (stream.REMOVED_CELLS, stream.MOVED_PAIRS, stream.DEFORMATION_ROWS):
+            value = expected.get(stream.TYPED[field][0])
+            buffer = consumer.buffers.get(field)
+            assert (stream.json_value(field, buffer[1]) if buffer is not None else None) == (
+                value if field == stream.REMOVED_CELLS else value or None)
+    assert len(checked) >= 3 and summary['ticks'] + 1 in checked
 
 
 @pytest.mark.parametrize(('law', 'label', 'force_fallback'), [

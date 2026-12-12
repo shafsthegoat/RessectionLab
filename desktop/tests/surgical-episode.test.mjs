@@ -26,8 +26,8 @@ function removedRecord(revision,{full,keys=[],deleted=[],rows,base=0}){
   const parts=full?[i32(full),Buffer.alloc(pad(4*full.length))]:[i32(keys),Buffer.alloc(pad(4*keys.length)),i32(deleted),Buffer.alloc(pad(4*deleted.length))];
   return section(32,1,32+parts.reduce((a,p)=>a+p.length,0),Buffer.concat([h,...parts]));
 }
-function fieldFrame(revision,base,records,{final=false,inputSeq=0}={}){
-  const json=Buffer.from(JSON.stringify({schema:'resectionlab.episode-stream.v1',revision,base,fieldRevisions:{}}));
+function fieldFrame(revision,base,records,{final=false,inputSeq=0,cortex}={}){
+  const json=Buffer.from(JSON.stringify({schema:'resectionlab.episode-stream.v1',revision,base,fieldRevisions:{},cortex}));
   const token=Buffer.from(String(revision)),baseToken=Buffer.from(String(base)),head=Buffer.alloc(64);
   const sections=[section(1,1,json.length,json),...records];
   head.writeUInt32LE(revision,0);head.writeUInt32LE(sections.length,4);head.writeUInt32LE(final?2:0,8);
@@ -66,6 +66,22 @@ test('a stagnant field acknowledgement base stops accepting an unbounded history
   const consumer=new EpisodeFieldConsumer();
   for(let revision=1;revision<=64;revision++)assert(consumer.take(decodeEpisodeField(fieldFrame(revision,0,[]))));
   assert.throws(()=>consumer.take(decodeEpisodeField(fieldFrame(65,0,[]))),/acknowledgement base.*advance/i);
+});
+
+test('a skipped cortical sample carries its field changes against the same acknowledged base',()=>{
+  const consumer=new EpisodeFieldConsumer();
+  const sample=(revision,base,fields,cells)=>decodeEpisodeField(fieldFrame(revision,base,
+    [removedRecord(revision,{full:cells})],{cortex:{revision,fields}}));
+  consumer.take(sample(1,0,{brainShiftV1:{level:0},sourceVacancyV1:null,cutBoundaryTransportV1:{origin:[0,0,0]}},[1]));
+  // Sample 2 was coalesced. Sample 3 supplies both changes against sample 1.
+  consumer.take(sample(3,1,{brainShiftV1:{level:1},cutBoundaryTransportV1:{origin:[2,0,0]}},[1,2]));
+  assert.deepEqual(consumer.cortex,{revision:3,fields:{
+    brainShiftV1:{level:1},sourceVacancyV1:null,cutBoundaryTransportV1:{origin:[2,0,0]}}});
+  assert.deepEqual(removed(consumer),[1,2]);
+  consumer.take(decodeEpisodeField(fieldFrame(4,3,[])));
+  assert.equal(consumer.cortex.revision,3);
+  assert.throws(()=>new EpisodeFieldConsumer().take(sample(5,0,{sourceVacancyV1:null},[])),/cortical sample base/);
+  assert.deepEqual(removed(consumer),[1,2]);
 });
 
 test('goals go out once per display frame per changed hand', () => {

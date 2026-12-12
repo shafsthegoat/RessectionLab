@@ -4245,6 +4245,40 @@ pixels and hiding the cavity wall changed zero. In the registered CTRL_1277 froz
 view had a maximum channel difference of 8. The registered CTRL_1277 comparison did not achieve
 an exact whole-frame match. The archived intermittent grey square remains unattributed.
 
+##### Cortical sample coherence
+
+The PTNT_9458 corridor 1 stream capture was rebuilt in the hidden viewer at
+engine revisions 27, 800 and 1799, corresponding to approximately 2, 20 and
+45 seconds after live publication started. The incremental stream and a fresh
+view at each revision gave identical registered pial positions. At revisions
+800 and 1799 the stream still used the opening shift and vacancy, while the
+fresh views had advanced the shift to 1.67 and 3.33 mm peak. The cut wall
+rows, moved raster and cut transport matched at both instants.
+
+In the 45-second frozen comparison, the fresh shift field alone removed
+the remote pale plates, angular creases and dark patches. The fresh vacancy
+field alone left those features visible. The recorded pial surface still
+has steep local displacement gradients. At 45 seconds one edge outside the
+recentred Hex8 box had a 3.26 mm difference between its ends' displacements.
+Its unsupported endpoint stays at rest, and the other endpoint follows the
+full shift of its neighbouring tumour-rim cells. The 45-second registered
+positions of all 270,640 vertices agree with the source-cell shift projection
+within 0.0001 mm. That geometry is present in both views and is retained. The jagged lip at
+the cut remains visible. The archived corridor 2 grey square was visible
+in the video and did not have a saved live stream for a layer attribution.
+
+The episode delivers a [coherent cortical sample](episode-stream-contract.md#coherent-cortical-samples)
+on the binary FIELD base. The viewer keeps the current cortical geometry
+for an outstanding wall build. When the build is ready it applies the new
+pia, shift and clip with the wall in one task. A wall content revision can
+remain old even when the sampled wall has been verified at a recent tick.
+The age shown in the panel now counts from the coherent sample. See the
+[stream tests](../tests/test_surgical_episode_bridge.py) for incremental
+delivery, endpoint flush and fresh-view comparison.
+
+The paired captures, field swaps, stream and comparison receipts are under
+`qc/patient-to-surgery-20261212/v2/` on the data drive.
+
 The A4 receipt classifies hand commands and keeps the commands behind each timed input. An applied command has
 a matched fence. A cancel command names the goal end it caused. An engine refusal retains the engine's reason.
 A continuous target is superseded if the engine replaced it before a simulation tick could use it.
