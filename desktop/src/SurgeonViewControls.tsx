@@ -3,6 +3,7 @@ import {Vector3} from 'three';
 import type {Point3} from './viewer/coordinates';
 import type {ViewerVolume} from './viewer/contracts';
 import type {SurgicalController} from './use-surgical';
+import {loadedSourceScalpBounds} from './operative-source-surfaces';
 import type {ViewerWorkspaceSettings,MicroscopeSettings} from './viewer/workspaceSettings';
 import {defaultSurgeonView,exposureMicroscope,exposureOverviewCamera,microscopeCamera} from './viewer/microscope';
 
@@ -50,7 +51,8 @@ export function SurgeonViewControls({c,settings,onSettings,onFitAnatomy,sourceVo
     if(!c.view?.operativeExposureV1)return;
     const pane=document.querySelector('.rl-viewer-anatomy-image')?.getBoundingClientRect();
     const aspect=pane?.width&&pane.height?pane.width/pane.height:1;
-    const camera=exposureOverviewCamera(c.view,34,aspect,sourceVolume)??null;
+    const scalpBounds=sourceVolume?loadedSourceScalpBounds(sourceVolume.caseHash):undefined;
+    const camera=exposureOverviewCamera(c.view,34,aspect,sourceVolume,scalpBounds)??null;
     onSettings({...settings,operativeView:'external',camera,showPlane:false,clipping:undefined,clipBox:undefined,obliqueClip:undefined,
       layerOpacity:Object.fromEntries(c.view.scene.regions.map(region=>[region.name,1])),
       layerColor:Object.fromEntries(c.view.scene.regions.map(region=>[region.name,region.color]))});

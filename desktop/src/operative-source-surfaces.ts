@@ -5,7 +5,7 @@
  * same case version: positions and normals in RAS millimetres, and for each
  * vertex the engine working-grid cell it lies in, so the renderer can apply the
  * engine's state to them. Nothing here is an engine input. */
-import type {Affine, Shape3} from './viewer/coordinates';
+import type {Affine, Bounds3, Shape3} from './viewer/coordinates';
 
 export const SOURCE_SURFACE_NAMES = ['skin', 'skullOuter', 'skullInner', 'dura', 'pial', 'white', 'tumourRim', 'tumourCore', 'arachnoid'] as const;
 export type SourceSurfaceName = (typeof SOURCE_SURFACE_NAMES)[number];
@@ -113,6 +113,13 @@ export type SourceSurfaceStatus =
   | {status: 'loading'; caseHash: string}
   | {status: 'available'; caseHash: string; asset: OperativeSourceAsset}
   | {status: 'unavailable'; caseHash: string; code: string; reason: string};
+
+let loadedScalp: {caseHash:string; bounds:Bounds3} | undefined;
+
+/** The verified whole-head skin can extend beyond the engine's working grid. */
+export function loadedSourceScalpBounds(caseHash:string):Bounds3|undefined {
+  return loadedScalp?.caseHash===caseHash ? loadedScalp.bounds : undefined;
+}
 
 type Descriptor = {assetId?: string; data?: Uint8Array; dtype: string; shape: number[]; byteOrder: string; order: string; byteLength: number; sha256: string};
 const ARRAY_TYPES = {float32: Float32Array, int32: Int32Array, uint32: Uint32Array, uint8: Uint8Array} as const;
@@ -236,6 +243,15 @@ export async function loadOperativeSourceSurfaces(api: Api, caseHash: string): P
     pialContactBound: header.pialContactBound === true,
     grid: {shape, affine}, surfaces, outlines, vessels, tracts, duraThicknessMm, bytes, loadMs: 0};
   validateSourceAsset(asset);
+  const skin = surfaces.get('skin')?.positions;
+  if (skin?.length) {
+    const bounds:Bounds3 = [[Infinity,Infinity,Infinity],[-Infinity,-Infinity,-Infinity]];
+    for (let i = 0; i < skin.length; i += 3) for (let axis = 0; axis < 3; axis++) {
+      bounds[0][axis] = Math.min(bounds[0][axis], skin[i + axis]);
+      bounds[1][axis] = Math.max(bounds[1][axis], skin[i + axis]);
+    }
+    if (bounds.flat().every(Number.isFinite)) loadedScalp = {caseHash,bounds};
+  }
   asset.loadMs = performance.now() - started;
   return {status: 'available', caseHash, asset};
 }
