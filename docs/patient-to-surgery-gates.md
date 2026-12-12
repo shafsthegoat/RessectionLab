@@ -29,7 +29,7 @@ the December 12 numbers of the closed branch are context, not current measuremen
 | Acquired-lesion case, unused before | import to exposed field, free surgery, save, reopen, continue | NOT STARTED | |
 | Second anatomy | same sequence | NOT STARTED | |
 | Two-approach comparison with uncertainty | separately saved starts, matched laws | NOT STARTED | |
-| Visual review by the lead and an independent reviewer | each milestone, both sizes, three views, motion | Baseline: lead opened two stills (below); independent audit pending | |
+| Visual review by the lead and an independent reviewer | each milestone, both sizes, three views, motion | Baseline done by both (below). One fixed operative camera only; no overview or oblique view exists in the baseline | drive `qc/surgical-sandbox-20261210/captures-20261212/desk7-episode-session/` |
 | Tracked separately: 5x matched workloads | all ids equal | closed branch: 1.39x to 9.26x | |
 | Tracked separately: full replay | under 15 min | closed branch: 51 min 38 s | |
 
@@ -91,6 +91,15 @@ lead thread.
   the steering gizmo hides the tip; no visible tissue response at contact. Limit: the videos hold 6.25 frames
   per second, so they cannot show latency or liquid motion. Master recordings of this goal are taken at normal
   speed.
+- **Independent baseline audit (Astra 6.3 High, December 12):** native video was not available to Astra through
+  Codex, so it decoded all 883 frames of both videos and opened them. Ranked defects: (1) large areas of cortex
+  change shape in one frame, far from the tip (1440: 11.4, 21.4, 38.4, 44.0 s; 1050: 12.2, 36.2, 38.2, 43.2 s);
+  (2) the cut is a small angular brown mosaic, not a cavity with walls; (3) no readable indentation or contact
+  shadow where tools touch; (4) square notches and pale patches remote from the tip, some vanishing at commit;
+  (5) the ghost and a retained older display linger, and the view changes again at commit; (6) steering arrows hide
+  the tip; (7) dry field; (8) no readable bore; (9) at 1050 × 720 names truncate and warnings are faint. To keep:
+  folds, bone edge, MRI panels, continuous tool paths, the honest status and UNKNOWN labels.
+- **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
 - **Running:** see the lead thread for task ids. Heavy jobs go one at a time through `scripts/dev_job.py`.
 - **Next:** workstream A freezes complete-tick workloads on the episode path and removes measured exact costs;
   workstream B selects the unused acquired-lesion case and runs the existing preparation chain to its first refusal.
