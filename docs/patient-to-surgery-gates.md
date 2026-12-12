@@ -185,6 +185,17 @@ lead thread.
 - **Renderer finding (lead, from the 180 s receipts):** applying a FIELD update takes 104–121 ms on the
   renderer's main thread about every other update (`fieldApplyMs`), which matches the 105 ms long tasks and by
   itself keeps the response above 100 ms and the frame rate under 30.
+- **Controls going dead mid-session (Astra 6.3 Medium diagnosis; fixes in `4942a88a`).** Not the tick backlog:
+  the loop drains its mailbox before each tick. (a) Product defect: each new full view superseded the pending
+  one before its GPU fence, so the panel, hand cards and exchange stayed on an old view for 5–10 s; now one full
+  view awaits admission and only its queued successor is replaced. (b) Meter: a completed activation first fenced
+  after its goal ended was not attributed; fixed with a test. (c) Harness: after a refused activation it never
+  pressed Release tool, so later gestures were correctly held; it now releases, and the refusal still fails
+  coverage. (d) Real engine refusals on late CTRL_1277: `UNSUPPORTED_MATERIAL` and
+  `OPERATIVE_DEEP_INSTRUMENT_ON_CRANIAL_LAYER` at the seeded activation sites. Open: the tool mesh was invisible
+  for about 10 s while slot geometry refreshed (`VolumeRenderer.ts`). Astra's out-of-tree patched 60 s sessions
+  passed 16 of 16 checks on CTRL_1686 and CTRL_1277 at 1440 × 900; the lead's rerun on the committed code is
+  pending.
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
 - **Running:** see the lead thread for task ids. Heavy jobs go one at a time through `scripts/dev_job.py`.
 - **Next:** workstream A freezes complete-tick workloads on the episode path and removes measured exact costs;
