@@ -19,7 +19,7 @@ the December 12 numbers of the closed branch are context, not current measuremen
 
 | Gate | Target | State on this branch | Evidence |
 | --- | --- | --- | --- |
-| Physical time | at least 1x, 40 Hz world clock, 25 ms per tick | FAIL. App, 180 s, CTRL_1277, `36111c93`: 31.7 ticks/s (0.79x, backlog 1,498) at 1440 × 900 and 33.4 (0.83x, backlog 1,198) at 1050 × 720; tick p50 15 / p95 76 and 68 ms; publish p95 61 and 63 ms, max 1,408 ms. Headless late carve p50 40.6 / p95 99.7 ms | drive `qc/patient-to-surgery-20261212/desk-36111c93/`; local `a2/` |
+| Physical time | at least 1x, 40 Hz world clock, 25 ms per tick | FAIL. App, 60 s, `3484aa3e`: CTRL_1277 39.1 ticks/s at 1440 × 900 (backlog 59 at the end, tick p50 15 / p95 64 ms); PTNT_9458 corridor 2 17.1 ticks/s at 1050 × 720 (tick p50 36 / p95 177 ms). CTRL_1686 last 38.4–38.8. Headless replay of the app sessions: p95 51, 29 and 164 ms on CTRL_1277, CTRL_1686 and the patient | drive `qc/patient-to-surgery-20261212/a6/` |
 | Completed frames | at least 30 FPS, GPU-fenced | CTRL_1277, 60 s, `c6d3ef3e`: 32.1 and 35.7 FPS with no long task; a 180 s run at 1050 × 720 gave 29.2 FPS with one 52 ms task. CTRL_1686 last measured 22.8 and 25.9 before this change. Not yet a pass: 180 s is under 30, the second anatomy is unmeasured, the machine was not quiet | drive `qc/patient-to-surgery-20261212/a4/` |
 | Input to visible physical response | p95 under 100 ms, every input accounted | FAIL. 60 s, `ac172b42`: CTRL_1277 p50 110 / p95 214 ms (1440 × 900) and p50 94 / p95 187 ms (1050 × 720); CTRL_1686 p50 106 / p95 163 ms (1050 × 720). Inputs: 91/92/86 applied, 58/57/58 cancelled, 24/26/27 no effect by law, 1/0/2 superseded, 7/6/7 unexplained. The consuming tick is 77 ms at p95 and a frame takes about 30 ms | drive `qc/patient-to-surgery-20261212/a5/` |
 | Warm reopen | under 10 s | NOT MEASURED | |
@@ -283,6 +283,24 @@ lead thread.
   current tick speed: 8–11 hours (arm B 40–55 min per seed), so the seeds wait for the rebuilt starts and the
   engine's tick work. `shiftMembershipRevision` landed in the engine as `0a278804`; the configuration and the
   starts on both anatomies are being rebuilt (B6).
+- **Workstream A, unit 6 (`95efc7ec` … `303c1c7d`), stopped at the disk floor.** `live_tick_profile.py` now
+  replays an app session's own mailbox commands at their recorded tick boundaries; three such workloads are
+  frozen (2,544, 2,687 and 855 ticks). Slow-tick leaders: CTRL_1277 Hex8 build and polytope build; CTRL_1686
+  world tick, rest-ledger digest, occupancy, state copy and identity; the patient exterior pia, pial nearest
+  points, fluid flood, contact queries and occupancy. Completed trials (ids equal on 195, 199 and 117 commits):
+  CTRL_1277 tick p50/p95 15.9/56.7 → 13.3/50.8 ms, CTRL_1686 18.2/37.7 → 15.3/29.2 ms, patient 78.7/189.9 →
+  57.9/164.2 ms. App pairs: CTRL_1277 37.2 → 39.1 ticks/s, response p95 196 → 203 ms; patient corridor 2 12.3 →
+  17.1 ticks/s. NOT verified: the final combined build `303c1c7d` has no paired captures, no full switch matrix
+  and no tick-id comparison on CTRL_1686 or the patient. The opt-in `shiftMembershipRevision` (`0a278804`) has
+  12 tests and a patient probe.
+- **Disk (December 12, 14:00).** Free space fell to 9.2 GiB: the goal's working folder holds 1.7 GiB; the rest is
+  swap (6.8 of 8 GiB in use with several agents, the app and Python running). One unreferenced closed folder
+  (`registered-q6-source`, 1.5 GiB) was archived to the drive with every file and symlink compared after a full
+  restore, then removed locally ([ledger](local-storage-ledger.md)); finished diagnoses' temporary folders were
+  deleted. Free: 11 GiB.
+- **B6 interrupted again by the Antigravity quota (reset about 16:50).** Committed before the stop: `e884d4a4`
+  (the revision in `integrated-configuration.json` and its consumers; the left hand exchanged at the prepared
+  start), unreviewed. The rebuilt starts are incomplete. Handed to a Sol 6.2 High implementer.
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
 - **Running:** see the lead thread for task ids. Heavy jobs go one at a time through `scripts/dev_job.py`.
 - **Next:** workstream A freezes complete-tick workloads on the episode path and removes measured exact costs;
