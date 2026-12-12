@@ -56,10 +56,16 @@ CORRIDOR_RADIUS_MM = 4.
 AZIMUTH_SPACING_RAD = .12
 REORIENT_HEIGHT_MM = 3.
 EXPECTED_RELATIVE_RATE = .6
+SHAFT_CLEARANCE_MARGIN_MM = .25
 COLLISION_PARTIALS = ('TOOL_COLLISION',)
 # Partial outcomes where the instrument meets the exposure or the other hand: the line ends there and is recorded.
 ACCESS_PARTIALS = ('OPERATIVE_DEEP_INSTRUMENT_ON_CRANIAL_LAYER', 'TOOL_COLLISION', 'SHAFT_COLLISION',
                    'RETAINED_TISSUE_COLLISION')
+ACCESS_STOP_PARTIALS = ('OPERATIVE_DEEP_INSTRUMENT_ON_CRANIAL_LAYER', 'TOOL_COLLISION', 'SHAFT_COLLISION',
+                        'POST_DEFORMATION_SHAFT_COLLISION', 'OPERATIVE_BONE_REST_TOOL_COLLISION',
+                        'OPERATIVE_PLACED_OBJECT_COLLISION')
+_CRANIAL_LAYER_ROLES = frozenset(('skin', 'subcutaneous', 'extracranial', 'bone', 'dura',
+                                  'skull', 'cortical_bone', 'cancellous_bone'))
 ASSISTANT_FAR_MM = (0., -260., 140.)
 
 
@@ -232,14 +238,21 @@ def load_arm_package(package_cfg, *, modulus_scale=None):
         raise ValueError('Arm package specification must be a dict with path, sceneId, stateId, position')
     scene, record, _ = load_package(package)
     if scene.identity != exp_scene:
-        raise ValueError(f'Package sceneId {scene.identity} differs from manifest {exp_scene}')
+        raise ValueError(f'REFUSED: package sceneId {scene.identity} differs from manifest {exp_scene} ({package})')
+    rec_state = record.get('stateId')
+    rec_pos = len(record.get('actions', ()))
+    if modulus_scale is None and (rec_state != exp_state or rec_pos != exp_pos):
+        raise ValueError(
+            f'REFUSED: package on disk {package} has pos={rec_pos}, stateId={rec_state}, '
+            f'which does not match manifest pos={exp_pos}, stateId={exp_state}')
     if modulus_scale is not None:
         engine = _replay_with_modulus_scale(scene, record, modulus_scale)
     else:
         engine, position = start_from_checkpoint(scene, record, package, expected_ids(package, record))
         if position != exp_pos or engine.state_id != exp_state:
-            raise ValueError(f'Package state differs from frozen protocol: pos={position}/{exp_pos}, '
-                             f'stateId={engine.state_id}/{exp_state}')
+            raise ValueError(
+                f'REFUSED: loaded package {package} has pos={position}, stateId={engine.state_id}, '
+                f'which does not match manifest pos={exp_pos}, stateId={exp_state}')
     prep_path = package.with_name('prepared-start.json')
     prep = json.loads(prep_path.read_text()) if prep_path.is_file() else {}
     if prep and modulus_scale is None:
@@ -438,7 +451,7 @@ class Plan:
             return None
         return {'direction': d.tolist(), 'endS': float(end), 'end': (self.pivot + end * d).tolist()}
 
-    def fan(self, tilts):
+    def fan(self, tilts, *, line_check=None):
         """Lines in rings of increasing tilt about the plan axis (core first, then outward)."""
         a = self.axis
         u = np.cross(a, [1., 0., 0.]) if abs(a[0]) < .9 else np.cross(a, [0., 1., 0.])
@@ -455,7 +468,8 @@ class Plan:
                 row = self.line(d)
                 if row is not None:
                     row.update(tiltDeg=float(tilt_deg), azimuthRad=float(phi))
-                    rows.append(row)
+                    if line_check is None or line_check(row):
+                        rows.append(row)
         self.last_fan_total = total
         return rows
 
@@ -574,6 +588,234 @@ class ShaftClearance:
                     continue
                 if self.distance[tuple(index)] < radius + self.slack:
                     return False
+        return True
+
+
+def _access_layer_info(scene):
+    """Region IDs, names and exposure body cells that must stay untouched by the operator."""
+    roles = {row['name']: row.get('role')
+             for row in scene.properties.get('hostRehearsalV1', {}).get('layers', ())}
+    layer_ids, layer_names = set(), set()
+    for r in scene.regions:
+        name = r['name']
+        role = roles.get(name)
+        lower = name.lower()
+        if (r['material'] in ('bone', 'membrane')
+                or role in _CRANIAL_LAYER_ROLES
+                or any(tok in lower for tok in ('scalp', 'galea', 'subcutaneous', 'dura', 'skull', 'diploe', 'other head'))):
+            layer_ids.add(int(r['id']))
+            layer_names.add(name)
+    exposure_cells = set()
+    bodies = scene.properties.get('operativeExposureV1', {}).get('bodies', {})
+    for body in bodies.values():
+        exposure_cells.update(int(c) for c in body.get('cells', ()))
+    return frozenset(layer_ids), frozenset(layer_names), frozenset(exposure_cells)
+
+
+def _chunked_waypoints(start_pos, waypoints, *, max_seg_mm=180.):
+    """Split waypoint segments below the engine's 250 mm per-segment limit."""
+    from glioma_walkthrough_actions import pose
+    path = []
+    prev_p = np.asarray(start_pos, dtype=float)
+    for pt, q in waypoints:
+        pt_arr = np.asarray(pt, dtype=float)
+        dist = float(np.linalg.norm(pt_arr - prev_p))
+        chunks = max(1, math.ceil(dist / max_seg_mm))
+        for k in range(1, chunks + 1):
+            p = (prev_p + (pt_arr - prev_p) * (k / chunks)).tolist()
+            path.append(pose(p, q))
+        prev_p = pt_arr
+    return path
+
+
+def _exterior_z(scene, frame, upper_z, *, default_z=60.):
+    z = max(float(default_z), float(upper_z) + 3.)
+    ext_cfg = scene.properties.get('operativeExposureV1', {}).get('exterior')
+    if ext_cfg is not None:
+        from resectionlab import surgical_exterior
+        pt_ras, n_ras = surgical_exterior.plane(scene)
+        pt_tab = np.asarray(frame.point(pt_ras), dtype=float)
+        n_tab = np.asarray(frame.vector(n_ras), dtype=float)
+        if n_tab[2] > 1e-6:
+            z = max(z, float(pt_tab[2] + 15. / n_tab[2]))
+    return z
+
+
+class EngineShaftAdmissibility:
+    """Engine-governed fan-line admissibility for prepared-exposure arms.
+
+    Uses the engine's own tool assembly capsules, occupancy (including moved
+    exposure bodies), ``touched_many``, ``bone_rest`` / ``retaining-stay``
+    checks and ``preview`` so the guards decide whether the straight shaft from
+    entry/pivot to ``end`` clears exposure bodies and uncut scalp, bone and
+    dura by the shaft radius plus the protocol margin.
+    """
+
+    def __init__(self, live, *, margin_mm=SHAFT_CLEARANCE_MARGIN_MM):
+        from glioma_walkthrough_actions import DOWN, pose
+        from host_rehearsal_actions import _aspirator_settings, hands
+        self.margin_mm = float(margin_mm)
+        self.capsule_slack_mm = float(np.linalg.norm(live.scene.spacing)) / 2. + self.margin_mm
+        self.access_ids, self.access_names, self.exposure_cells = _access_layer_info(live.scene)
+
+        probe_engine = live.engine.clone()
+        probe = episode(probe_engine)
+        left, right = hands(probe)
+        upper_corner = probe_engine.scene.points([probe_engine.scene.labels.size - 1])[0]
+        self.upper_z = float(probe.frame.point(upper_corner)[2])
+        self.ext_z = _exterior_z(probe_engine.scene, probe.frame, self.upper_z)
+        self.params = _aspirator_settings(probe, 1.)
+
+        # Park the idle left hand clear of the sweep.
+        ltip = np.asarray(left.slot['position'], dtype=float)
+        far = list(ASSISTANT_FAR_MM)
+        if np.linalg.norm(ltip - far) > .1:
+            waypoints = [
+                ([ltip[0], ltip[1], max(ltip[2], 140., self.ext_z)], left.slot['quaternion']),
+                ([ltip[0], -260., max(140., self.ext_z)], DOWN),
+                (far, DOWN),
+            ]
+            left.action('Park left hand for admissibility probe', 'withdraw', 1.5,
+                        path=_chunked_waypoints(ltip, waypoints))
+
+        # Ensure right hand is uninserted CUSA at a valid exterior parking pose.
+        rtip = np.asarray(right.slot['position'], dtype=float)
+        if right.slot['inserted'] or right.slot['active']:
+            if probe.view['slots']['right']['active']:
+                right.action('Deactivate CUSA for admissibility probe', 'deactivate')
+            r_axis = Rotation.from_quat(right.slot['quaternion']).apply([0., 0., 1.])
+            if abs(r_axis[2]) > .1:
+                ext_now = (rtip + ((self.ext_z - rtip[2]) / r_axis[2]) * r_axis).tolist()
+            else:
+                ext_now = [rtip[0], rtip[1], self.ext_z]
+            park_z = max(float(right.parking[2]), self.ext_z)
+            park_pos = [float(right.parking[0]), float(right.parking[1]), park_z]
+            waypoints = [(ext_now, right.slot['quaternion']), (park_pos, DOWN)]
+            right.action('Withdraw right hand for admissibility probe', 'withdraw', 1.,
+                         path=_chunked_waypoints(rtip, waypoints), allowed_partial=ACCESS_PARTIALS)
+        if right.slot['instrument'] != 'cusa':
+            probe.step('Select cusa for admissibility probe',
+                       {'slot': 'right', 'operation': 'exchange', 'duration': .1, 'instrument': 'cusa'})
+
+        self.probe_engine = probe_engine
+        self.probe = probe
+        self.parked_tab = list(right.slot['position'])
+        self.parked_quat = list(right.slot['quaternion'])
+        self.frame = probe.frame
+        self._tool = probe_engine.tools['cusa']
+        slot = probe_engine.state['slots']['right']
+        self._sweep_params = (probe_engine._sweep_parameters('right', slot) if probe_engine._operative
+                              else probe_engine.parameters(slot))
+
+    def _event_touches_access(self, events):
+        for event in events or ():
+            kind = event.get('kind')
+            if kind in ('contusion', 'laceration', 'plunge', 'avulsion', 'protected_structure_injury',
+                        'protected_clearance'):
+                regions = set(event.get('regions') or ())
+                if not regions or regions & self.access_names:
+                    return True
+        return False
+
+    def _swept_capsules_ras(self, ext_ras, h_ras, end_ras, q_ras):
+        from resectionlab.surgical_motion import envelopes
+        local_segs = envelopes(self._tool, self._sweep_params, np.zeros(3), [0., 0., 0., 1.])
+        axial = all(np.allclose(a[:2], 0., atol=1e-9) and np.allclose(b[:2], 0., atol=1e-9)
+                    for a, b, _, _ in local_segs)
+        d_ras = Rotation.from_quat(q_ras).apply([0., 0., 1.])
+        if axial:
+            capsules = []
+            for a, b, radius, part in local_segs:
+                z0, z1 = min(float(a[2]), float(b[2])), max(float(a[2]), float(b[2]))
+                capsules.append((ext_ras + z0 * d_ras, end_ras + z1 * d_ras, float(radius), part))
+            return capsules
+        length = float(np.linalg.norm(end_ras - ext_ras))
+        count = max(2, math.ceil(length / 2.))
+        capsules = []
+        for t in np.linspace(0., 1., count):
+            p = (1. - t) * ext_ras + t * end_ras
+            capsules.extend(envelopes(self._tool, self._sweep_params, p, q_ras))
+        return capsules
+
+    def admissible(self, ext_tab, h_tab, end_tab, d_tab):
+        from glioma_walkthrough_actions import pose
+        from host_resection_plan import tool_quaternion
+        from resectionlab import surgical_injury as injury, surgical_operative_exposure as exposure
+        from resectionlab.surgical_motion import pair_conflict
+
+        q_tab = tool_quaternion(d_tab)
+        ext_ras = np.asarray(self.frame.ras_point(ext_tab), dtype=float)
+        h_ras = np.asarray(self.frame.ras_point(h_tab), dtype=float)
+        end_ras = np.asarray(self.frame.ras_point(end_tab), dtype=float)
+        q_ras = self.frame.ras_quaternion(q_tab)
+
+        # 1. Engine occupancy + exposure bodies + boneRest/stays check at shaft radius + margin.
+        capsules = self._swept_capsules_ras(ext_ras, h_ras, end_ras, q_ras)
+        labels = self.probe_engine.scene.labels.ravel()
+        queries = tuple((a, b, r + self.margin_mm) for a, b, r, _ in capsules)
+        for start in range(0, len(queries), 64):
+            batch = queries[start:start + 64]
+            for cells in self.probe_engine.touched_many(batch):
+                for c in cells:
+                    ci = int(c)
+                    if ci in self.exposure_cells or int(labels[ci]) in self.access_ids:
+                        return False
+
+        inflated = [(a, b, r + self.capsule_slack_mm, part) for a, b, r, part in capsules]
+        if hasattr(self.probe_engine, '_bone_rest') and pair_conflict(inflated, self.probe_engine._bone_rest):
+            return False
+        exp_state = self.probe_engine.state.get('operativeExposureV1') or {}
+        for obj in exp_state.get('objects', ()):
+            if obj.get('status') != 'retrieved':
+                obstacles = exposure.object_envelopes(self.probe_engine, obj)
+                if pair_conflict(inflated, obstacles):
+                    return False
+        if getattr(self.probe_engine, '_protected_ids', None):
+            positions = self.probe_engine._positions()
+            for a, b, r, _ in inflated:
+                if len(self.probe_engine.protection.capsule_hits(a, b, r, positions=positions)):
+                    return False
+
+        # 2. Engine's own preview check of the pose and sweep so the guards decide.
+        place_action = {
+            'slot': 'right',
+            'operation': 'place',
+            'duration': .01,
+            'path': ([pose(self.parked_tab, self.parked_quat)]
+                     + _chunked_waypoints(self.parked_tab, [(ext_tab, q_tab)])),
+            'parameters': self.params,
+        }
+        cand_engine = self.probe_engine.fork()
+        cand = episode(cand_engine)
+        try:
+            res_place = cand.step('Place probe CUSA', place_action)
+        except ValueError:
+            return False
+        if res_place['status'] != 'accepted' or self._event_touches_access(res_place.get('events')):
+            return False
+        base_nontarget = float(cand_engine.metrics().get('nonTargetRemovedMm3') or 0.)
+
+        if injury.converting(cand_engine):
+            move_action = {'slot': 'right', 'operation': 'move', 'duration': .05,
+                           'path': _chunked_waypoints(ext_tab, [(h_tab, q_tab), (end_tab, q_tab)])}
+            res_move = cand.command('preview', action=move_action)
+            removed_access = any(
+                int(c) in self.exposure_cells or int(labels[int(c)]) in self.access_ids
+                for c in (res_move.get('deltas') or {}).get('removedCells', ())
+            )
+            if (res_move['status'] != 'accepted'
+                    or self._event_touches_access(res_move.get('events'))
+                    or removed_access):
+                return False
+        else:
+            move_h = {'slot': 'right', 'operation': 'move', 'duration': .05,
+                      'path': _chunked_waypoints(ext_tab, [(h_tab, q_tab)])}
+            res_h = cand.command('preview', action=move_h)
+            if (res_h['status'] != 'accepted'
+                    or self._event_touches_access(res_h.get('events'))
+                    or float((res_h.get('metrics') or {}).get('nonTargetRemovedMm3') or 0.) > base_nontarget + 1e-12):
+                return False
+
         return True
 
 
@@ -796,7 +1038,7 @@ class BudgetSpent(Exception):
 class Controller:
     """One arm under one truth sample: the pivot fan, ring by ring, with the declared budgets and stop rules."""
 
-    def __init__(self, live, truth, plan, budgets, common_removed):
+    def __init__(self, live, truth, plan, budgets, common_removed, *, prepared_access=None, admissibility=None):
         from host_rehearsal_actions import _aspirator_settings, hands
         self.live, self.truth, self.plan, self.budgets = live, truth, plan, budgets
         self.left, self.right = hands(live)
@@ -805,12 +1047,25 @@ class Controller:
         self.start_actions = len(live.engine.actions)
         self.start_seconds = live.engine.state['elapsedSeconds']
         self.common_removed = common_removed
+        self.prepared_access = ('preparedExposureV1' in live.scene.properties) if prepared_access is None else bool(
+            prepared_access)
+        self._leaving = False
+        self._access_ids, self._access_names, self._exposure_cells = _access_layer_info(truth.scene)
+        self._initial_removed = set(live.engine.state['removed'])
+        self._initial_lacerated = set((live.engine.state.get('injuryV1') or {}).get('lacerated', ()))
+        self._initial_injury_events = len((live.engine.state.get('injuryV1') or {}).get('events', ()))
+        self._initial_rf_by_label = copy.deepcopy(live.engine.metrics().get('removalFieldV1RemovedByLabelMm3') or {})
+        self._initial_parking = (list(self.right.slot['position'])
+                                 if not self.right.slot['inserted'] and self.prepared_access else None)
+        self._admissibility = admissibility
         if self.right.slot['inserted'] and self.right.slot['instrument'] == 'cusa':
             self.mounted = Rotation.from_quat(self.right.slot['quaternion']).apply([0., 0., 1.]).tolist()
         else:
             self.mounted = None
         upper_corner = live.engine.scene.points([live.engine.scene.labels.size - 1])[0]
         self.upper_z = float(live.frame.point(upper_corner)[2])
+        self.ext_z = (_exterior_z(live.engine.scene, live.frame, self.upper_z)
+                      if self.prepared_access else None)
         self.counts = {'skippedPoses': 0}
         self.refusal_counts = {}
         self.clearance = ShaftClearance(live)
@@ -836,6 +1091,35 @@ class Controller:
             disp = max(disp, float(tick['maxDisplacementMm']))
         return disp
 
+    def _check_access_violation(self, new_rows):
+        if not self.prepared_access or self._leaving:
+            return
+        labels = self.truth.scene.labels.ravel()
+        new_removed = set(self.live.engine.state['removed']) - self._initial_removed
+        if new_removed:
+            bad_ids = {int(labels[c]) for c in new_removed if int(labels[c]) in self._access_ids}
+            if bad_ids:
+                names = ', '.join(sorted(self.truth.names[i] for i in bad_ids))
+                raise BudgetSpent(f'access: operator removed {names}')
+        rf_now = self.live.engine.metrics().get('removalFieldV1RemovedByLabelMm3') or {}
+        for name in sorted(self._access_names):
+            if float(rf_now.get(name, 0.)) - float(self._initial_rf_by_label.get(name, 0.)) > 1e-12:
+                raise BudgetSpent(f'access: operator removed {name}')
+        injury_state = self.live.engine.state.get('injuryV1') or {}
+        new_lac = set(injury_state.get('lacerated', ())) - self._initial_lacerated
+        if new_lac & self._exposure_cells:
+            raise BudgetSpent('access: laceration of exposure bodies')
+        for ev in (injury_state.get('events') or ())[self._initial_injury_events:]:
+            if ev.get('kind') in ('laceration', 'plunge'):
+                hit_regions = set(ev.get('regions') or ()) & self._access_names
+                if hit_regions:
+                    raise BudgetSpent('access: laceration of ' + ', '.join(sorted(hit_regions)))
+        for row in new_rows:
+            if row.get('status') == 'partial':
+                code = (row.get('reason') or 'partial').split(':')[0]
+                if code in ACCESS_STOP_PARTIALS:
+                    raise BudgetSpent(f'access: {code}')
+
     def _install_step_observer(self):
         live = self.live
         orig_step = live.step
@@ -847,13 +1131,18 @@ class Controller:
             prev_rows = len(live.rows)
             try:
                 outcome = orig_step(label, action, allowed_partial=allowed_partial)
-            except Exception:
+            except Exception as error:
                 # Record rejected/unexpected-partial attempts before re-raising.
                 for att in live.attempts[prev_attempts:]:
                     if att['status'] in ('rejected', 'partial'):
                         code = (att.get('reason') or att['status']).split(':')[0]
                         self.refusal_counts[code] = self.refusal_counts.get(code, 0) + 1
                 self.peak_hex8_displacement_mm = max(self.peak_hex8_displacement_mm, self._current_hex8_displacement())
+                self._check_access_violation(live.rows[prev_rows:])
+                if self.prepared_access and not self._leaving:
+                    for code in ACCESS_STOP_PARTIALS:
+                        if code in str(error):
+                            raise BudgetSpent(f'access: {code}') from error
                 raise
             # Accepted or allowed partial step
             self.peak_hex8_displacement_mm = max(self.peak_hex8_displacement_mm, self._current_hex8_displacement())
@@ -882,6 +1171,7 @@ class Controller:
                 b_rep = b_tab + self.plan.e.offset_table
                 self.reported_segments.append((a_rep, b_rep))
                 _mark_capsule(self.visited_swept, self.truth.scene, a_rep, b_rep, 2.)
+            self._check_access_violation(live.rows[prev_rows:])
             return outcome
 
         live.step = observed_step
@@ -955,7 +1245,7 @@ class Controller:
 
     def exterior(self, d):
         from host_resection_plan import EXTERIOR_Z, line_point
-        z = max(EXTERIOR_Z, self.upper_z + 3.)
+        z = self.ext_z if self.ext_z is not None else max(EXTERIOR_Z, self.upper_z + 3.)
         return line_point(self.plan.pivot, np.asarray(d, float), z)
 
     def mount(self, d):
@@ -966,14 +1256,23 @@ class Controller:
         if hand.slot['instrument'] != 'cusa':
             self.charge()
             self.live.step('Select cusa', {'slot': hand.side, 'operation': 'exchange', 'duration': .1, 'instrument': 'cusa'})
+        ext = self.physical(self.exterior(d))
         self.charge()
+        place_path = (
+            [pose(hand.slot['position'], hand.slot['quaternion'])]
+            + _chunked_waypoints(hand.slot['position'], [(ext, q)])
+            if self.prepared_access else
+            [pose(hand.slot['position'], hand.slot['quaternion']), pose(ext, q)]
+        )
         hand.action('Mount the aspirator outside the head on the planned line', 'place',
-                    path=[pose(hand.slot['position'], hand.slot['quaternion']), pose(self.physical(self.exterior(d)), q)],
-                    parameters=self.params)
+                    path=place_path, parameters=self.params)
         h = self.plan.h_point(d)
         self.charge()
+        h_phys = self.physical(h)
+        move_path = (_chunked_waypoints(ext, [(h_phys, q)]) if self.prepared_access
+                     else [pose(h_phys, q)])
         hand.action('Bring the idle aspirator down the line to above the cortex', 'move',
-                    max(.4, float(np.linalg.norm(h - self.exterior(d))) / 25.), path=[pose(self.physical(h), q)])
+                    max(.4, float(np.linalg.norm(h - self.exterior(d))) / 25.), path=move_path)
         self.mounted = list(d)
 
     def leave(self, label='Withdraw the aspirator along the line to the exterior'):
@@ -987,15 +1286,115 @@ class Controller:
             hand.action('Stop ultrasonic aspiration', 'deactivate')
         exterior = self.physical(self.exterior(d))
         tip = np.asarray(hand.slot['position'])
-        height = max(hand.clearance, exterior[2])
-        path = [pose(exterior, tool_quaternion(d)), pose([*hand.parking[:2], height], DOWN), pose(hand.parking, DOWN)]
+        park_pos = self._initial_parking if self._initial_parking is not None else list(hand.parking)
+        height = max(hand.clearance, exterior[2], park_pos[2])
+        if self.prepared_access:
+            path = _chunked_waypoints(tip, [(exterior, tool_quaternion(d)),
+                                            ([*park_pos[:2], height], DOWN),
+                                            (park_pos, DOWN)])
+        else:
+            path = [pose(exterior, tool_quaternion(d)), pose([*park_pos[:2], height], DOWN), pose(park_pos, DOWN)]
         hand.action(label, 'withdraw', max(.5, float(np.linalg.norm(np.asarray(exterior) - tip)) / 25.), path=path,
                     allowed_partial=ACCESS_PARTIALS)
         self.mounted = None
 
+    def _ensure_inactive(self):
+        if self.live.view['slots'][self.right.side]['active']:
+            self.charge()
+            self.right.action('Stop ultrasonic aspiration', 'deactivate')
+
+    def _reorient_outside_tissue(self, d):
+        from host_resection_plan import tool_quaternion
+        self._ensure_inactive()
+        if self.mounted is None:
+            self.mount(d); return
+        d_old = np.asarray(self.mounted, dtype=float)
+        ext_old = np.asarray(self.physical(self.exterior(d_old)), dtype=float)
+        ext_new = np.asarray(self.physical(self.exterior(d)), dtype=float)
+        h_new = np.asarray(self.physical(self.plan.h_point(d)), dtype=float)
+        cur = np.asarray(self.right.slot['position'], dtype=float)
+        q_old = self.right.slot['quaternion']
+        q_new = tool_quaternion(d)
+        if np.allclose(d_old, d):
+            if np.linalg.norm(cur - h_new) > .05:
+                self.charge()
+                self.right.action('Move inactive aspirator along line to stand-off', 'move',
+                                  max(.3, float(np.linalg.norm(h_new - cur)) / 25.),
+                                  path=_chunked_waypoints(cur, [(h_new, q_new)]))
+            self.mounted = list(d)
+            return
+        if np.linalg.norm(cur - ext_old) > .05:
+            self.charge()
+            self.right.action('Withdraw inactive aspirator along current line to exterior', 'move',
+                              max(.4, float(np.linalg.norm(ext_old - cur)) / 25.),
+                              path=_chunked_waypoints(cur, [(ext_old, q_old)]), allowed_partial=ACCESS_PARTIALS)
+        lift_z = max(float(ext_old[2]), float(ext_new[2]), float(self.right.clearance), float(self.ext_z or 0.))
+        if abs(ext_old[2] - lift_z) > .05 or abs(ext_new[2] - lift_z) > .05:
+            reorient_wps = [([float(ext_old[0]), float(ext_old[1]), lift_z], q_old),
+                            ([float(ext_new[0]), float(ext_new[1]), lift_z], q_new),
+                            (ext_new, q_new)]
+        else:
+            reorient_wps = [(ext_new, q_new)]
+        try:
+            self.charge()
+            self.right.action('Reorient inactive aspirator outside tissue onto next line', 'move',
+                              max(.4, float(np.linalg.norm(ext_new - ext_old)) / 25.),
+                              path=_chunked_waypoints(ext_old, reorient_wps))
+            self.charge()
+            self.right.action('Bring inactive aspirator down the line to above the cortex', 'move',
+                              max(.4, float(np.linalg.norm(h_new - ext_new)) / 25.),
+                              path=_chunked_waypoints(ext_new, [(h_new, q_new)]))
+        except BudgetSpent:
+            raise
+        except ValueError:
+            self.leave('Withdraw the aspirator outside tissue to re-enter on the next line')
+            self.mount(d)
+            return
+        self.mounted = list(d)
+
+    def _advance_inactive_to_tissue(self, poses, h_phys):
+        engine = self.live.engine
+        slot = engine.state['slots']['right']
+        tip_r = float(engine.parameters(slot)['radiusMm'])
+        base_m = engine.metrics()
+        base_target = float(base_m.get('targetRemovedMm3') or 0.)
+        base_nontarget = float(base_m.get('nonTargetRemovedMm3') or 0.)
+        entry_idx = 0
+        for k in range(len(poses)):
+            p_ras = np.asarray(self.live.frame.ras_point(poses[k]['position']), dtype=float)
+            if engine.touched(p_ras, p_ras, tip_r):
+                break
+            prev_res = self.live.command('preview', action={
+                'slot': 'right', 'operation': 'move', 'duration': .06, 'path': poses[:k + 1],
+            })
+            if (prev_res['status'] != 'accepted' or prev_res.get('events')
+                    or float((prev_res.get('metrics') or {}).get('targetRemovedMm3') or 0.) > base_target + 1e-12
+                    or float((prev_res.get('metrics') or {}).get('nonTargetRemovedMm3') or 0.) > base_nontarget + 1e-12):
+                break
+            entry_idx = k + 1
+        if entry_idx > 0:
+            self.charge()
+            target_pos = np.asarray(poses[entry_idx - 1]['position'], dtype=float)
+            self.right.action('Advance inactive aspirator through the opening to tissue', 'move',
+                              max(.3, float(np.linalg.norm(target_pos - h_phys)) / 25.),
+                              path=poses[:entry_idx])
+        return entry_idx
+
+    def _line_admissible(self, row):
+        if self._admissibility is None:
+            return True
+        d = np.asarray(row['direction'], dtype=float)
+        ext_phys = np.asarray(self.physical(self.exterior(d)), dtype=float)
+        h_phys = np.asarray(self.physical(self.plan.h_point(d)), dtype=float)
+        end_phys = np.asarray(self.physical(row['end']), dtype=float)
+        return self._admissibility.admissible(ext_phys, h_phys, end_phys, d)
+
     def reorient(self, d):
         from glioma_walkthrough_actions import pose
         from host_resection_plan import tool_quaternion
+        if self.prepared_access:
+            self._reorient_outside_tissue(d)
+            return
         if self.mounted is None:
             self.mount(d); return
         start = np.asarray(self.right.slot['position'])
@@ -1034,8 +1433,9 @@ class Controller:
         from glioma_walkthrough_actions import pose
         d = np.asarray(row['direction'])
         h, end = self.plan.h_point(d), np.asarray(row['end'])
-        if not self.clearance.clear(np.asarray(self.physical(h)), d, start=0.):
-            return {'status': 'shaft-clearance'}
+        if not self.prepared_access:
+            if not self.clearance.clear(np.asarray(self.physical(h)), d, start=0.):
+                return {'status': 'shaft-clearance'}
         if self.mounted is None:
             self.mount(d)
         elif not np.allclose(self.mounted, d) or np.linalg.norm(
@@ -1048,7 +1448,9 @@ class Controller:
             previous = point
         sparing = [self.plan.vessel_near(p) for p in points]
         first = len(self.live.rows)
-        index, blocked = 0, None
+        h_phys = np.asarray(self.physical(h))
+        index = self._advance_inactive_to_tissue(poses, h_phys) if self.prepared_access else 0
+        blocked = None
         while index < len(poses):
             group = index
             while group < len(poses) and sparing[group] == sparing[index]:
@@ -1067,17 +1469,28 @@ class Controller:
             index = group
         tip = np.asarray(self.right.slot['position'])
         deepest = tip.copy()
-        h_phys = np.asarray(self.physical(h))
         if np.linalg.norm(tip - h_phys) > .05:
-            back = [pose(h_phys.tolist(), self.right.slot['quaternion'])]
-            self.charge()
-            try:
-                _active(self.right, 'Retrace the line to above the cortex with the tip running',
-                        [pose(tip.tolist(), self.right.slot['quaternion'])] + back, [0., 0.], self.params, self.counts,
-                        max_seconds=25., max_poses=40, entering=False)
-            except ValueError as error:
-                blocked = blocked or self._access_block(error)
-                self.leave('Withdraw the aspirator after the line met the exposure')
+            if self.prepared_access:
+                self._ensure_inactive()
+                self.charge()
+                try:
+                    self.right.action('Withdraw inactive aspirator along the line to stand-off', 'move',
+                                      max(.3, float(np.linalg.norm(tip - h_phys)) / 25.),
+                                      path=_chunked_waypoints(tip, [(h_phys, self.right.slot['quaternion'])]),
+                                      allowed_partial=ACCESS_PARTIALS)
+                except ValueError as error:
+                    blocked = blocked or self._access_block(error)
+                    self.leave('Withdraw the aspirator after the line met the exposure')
+            else:
+                back = [pose(h_phys.tolist(), self.right.slot['quaternion'])]
+                self.charge()
+                try:
+                    _active(self.right, 'Retrace the line to above the cortex with the tip running',
+                            [pose(tip.tolist(), self.right.slot['quaternion'])] + back, [0., 0.], self.params,
+                            self.counts, max_seconds=25., max_poses=40, entering=False)
+                except ValueError as error:
+                    blocked = blocked or self._access_block(error)
+                    self.leave('Withdraw the aspirator after the line met the exposure')
         events = self._vessel_events(first)
         entry = {'tiltDeg': row['tiltDeg'], 'azimuthRad': row['azimuthRad'], 'plannedEndS': row['endS'],
                  'tipTableMm': deepest.tolist(), 'accessBlocked': blocked, 'vesselEvents': events}
@@ -1090,7 +1503,13 @@ class Controller:
     def run(self, tilts):
         try:
             self.park_assistant()
-            rows = self.plan.fan(tilts)
+            if self.prepared_access:
+                self._ensure_inactive()
+                if self._admissibility is None:
+                    self._admissibility = EngineShaftAdmissibility(self.live)
+                rows = self.plan.fan(tilts, line_check=self._line_admissible)
+            else:
+                rows = self.plan.fan(tilts)
             self.planned_lines = len(rows)
             if not rows:
                 self.stop_reason = 'no-admissible-line'
@@ -1102,10 +1521,12 @@ class Controller:
             self.stop_reason = str(spent)
         except ValueError as error:
             self.stop_reason = 'engine-refusal: ' + str(error)[:200]
+        self._leaving = True
         try:
             self.leave()
         except ValueError as error:
-            self.stop_reason += ' | withdrawal refused: ' + str(error)[:160]
+            prefix = (self.stop_reason + ' | ') if self.stop_reason else ''
+            self.stop_reason = prefix + 'withdrawal refused: ' + str(error)[:160]
             self.withdrawn = False
         else:
             self.withdrawn = True
@@ -1439,7 +1860,20 @@ def cmd_select(args):
             truth = Truth(live)
             est = Estimate(truth, NOMINAL, sag_cells, live.frame)
             plan = Plan(est, info['entryTableXY'], info['axisTable'])
-            rows = plan.fan(manifest['controller']['tiltRingsDeg'])
+            if 'preparedExposureV1' in live.scene.properties:
+                admissibility = EngineShaftAdmissibility(live)
+                upper_corner = live.scene.points([live.scene.labels.size - 1])[0]
+                ext_z = _exterior_z(live.scene, live.frame, float(live.frame.point(upper_corner)[2]))
+                from host_resection_plan import line_point
+
+                def _nominal_line_check(row):
+                    d = np.asarray(row['direction'], dtype=float)
+                    ext_pt = line_point(plan.pivot, d, ext_z)
+                    return admissibility.admissible(ext_pt, plan.h_point(d), np.asarray(row['end'], dtype=float), d)
+
+                rows = plan.fan(manifest['controller']['tiltRingsDeg'], line_check=_nominal_line_check)
+            else:
+                rows = plan.fan(manifest['controller']['tiltRingsDeg'])
             dural_cols = _dural_opening_columns(truth.scene)
             reach = straight_tool_reach(truth.scene, est.tumour, truth.vessel,
                                         ShaftClearance(live).distance,
@@ -1555,6 +1989,8 @@ def cmd_run(args):
         dural_cols = d_rigid_clear = reach_cache = dural_aim_ras = dural_radius = None
     common = live.engine.clone()
     before = snapshot(common, truth, planned_extent)
+    shared_admissibility = (EngineShaftAdmissibility(episode(common))
+                            if v2 and 'preparedExposureV1' in common.scene.properties else None)
     fingerprint = code_fingerprint()
     commit = git_commit()
     for seed in parse_seeds(args.seeds):
@@ -1584,7 +2020,8 @@ def cmd_run(args):
         except ValueError as error:
             result = {'stopReason': 'plan-refused: ' + str(error)}
         else:
-            controller = Controller(run_live, truth, plan, manifest['budgets'], len(before['removed']))
+            controller = Controller(run_live, truth, plan, manifest['budgets'], len(before['removed']),
+                                    admissibility=shared_admissibility)
             controller.run(tilts)
             result = evaluate(engine, truth, planned_extent, before, controller,
                               dural_aim_ras=dural_aim_ras, dural_radius_mm=dural_radius,
@@ -1915,7 +2352,11 @@ def main():
     summarize = sub.add_parser('summarize'); summarize.add_argument('--output', required=True)
     summarize.add_argument('--manifest', type=Path, default=MANIFEST)
     args = parser.parse_args()
-    {'select': cmd_select, 'run': cmd_run, 'summarize': cmd_summarize}[args.command](args)
+    try:
+        {'select': cmd_select, 'run': cmd_run, 'summarize': cmd_summarize}[args.command](args)
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
+        raise SystemExit(1)
 
 
 if __name__ == '__main__':

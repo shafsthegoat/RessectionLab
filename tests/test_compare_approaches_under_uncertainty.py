@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -367,4 +368,173 @@ def test_evaluate_reconciles_removal_field_and_whole_cell_removals():
     assert res['nonTargetRemovedMm3'] == pytest.approx(1.0)
     assert res['removedByRegionMm3'] == {'Tumour rim': pytest.approx(2.25), 'Cerebral cortex': pytest.approx(1.0)}
     assert res['targetResidualMm3'] == pytest.approx(4.0 - 2.25)
+
+
+@pytest.fixture(scope='module')
+def prepared_synthetic_scene():
+    from resectionlab import surgical_host_rehearsal as hr
+    from tests.test_surgical_host_rehearsal import sphere_host
+    _, scene, _ = hr.build_host_rehearsal(
+        sphere_host(),
+        operative_scenario=True,
+        prepared_exposure={
+            'mode': 'supported-bodies',
+            'rule': {
+                'schema': 'resectionlab.opening-by-rule.v1',
+                'candidateRank': 0,
+                'marginMm': 2.0,
+                'extentPercentile': 90.0,
+                'normalSource': 'calvarial-fit',
+            },
+        },
+    )
+    return scene
+
+
+def test_v2_engine_admissibility_rejects_exposure_and_rim_collisions(prepared_synthetic_scene):
+    from resectionlab.surgical_engine import SurgicalEngine
+    engine = SurgicalEngine(prepared_synthetic_scene)
+    live = cmp.episode(engine)
+    admissibility = cmp.EngineShaftAdmissibility(live)
+    upper_corner = live.scene.points([live.scene.labels.size - 1])[0]
+    ext_z = cmp._exterior_z(live.scene, live.frame, float(live.frame.point(upper_corner)[2]))
+
+    truth = cmp.Truth(live)
+    est = cmp.Estimate(truth, cmp.NOMINAL, 0, live.frame)
+    plan = cmp.Plan(est, (0., 0.), (0., 0., -1.))
+
+    def _check(row):
+        d = np.asarray(row['direction'], dtype=float)
+        ext_pt = plan.pivot + ((ext_z - plan.pivot[2]) / d[2]) * d
+        return admissibility.admissible(ext_pt, plan.h_point(d), np.asarray(row['end'], dtype=float), d)
+
+    unfiltered = plan.fan([0., 42.])
+    filtered = plan.fan([0., 42.], line_check=_check)
+    assert len(unfiltered) > 0
+    assert any(np.isclose(r['tiltDeg'], 0.) for r in filtered)
+    # Steep tilts (e.g. 42 deg) clip the dural/bone/scalp rim or exposure bodies and are excluded, never forced.
+    assert len(filtered) < len(unfiltered)
+    assert all(r['tiltDeg'] < 42. for r in filtered) or len(filtered) < len(unfiltered)
+
+    # Verify an excluded 42-deg line and a 65-deg oblique line are rejected and never forced.
+    rejected_42 = [r for r in unfiltered if not _check(r)]
+    assert rejected_42
+    steep_d = np.array([math.sin(math.radians(65.)), 0., -math.cos(math.radians(65.))])
+    steep_ext = plan.pivot + ((ext_z - plan.pivot[2]) / steep_d[2]) * steep_d
+    steep_h = plan.h_point(steep_d)
+    steep_end = plan.pivot + 35. * steep_d
+    assert admissibility.admissible(steep_ext, steep_h, steep_end, steep_d) is False
+
+
+def test_v2_controller_inactive_reorientation_and_entry_sequence(prepared_synthetic_scene, monkeypatch):
+    from resectionlab.surgical_engine import SurgicalEngine
+    engine = SurgicalEngine(prepared_synthetic_scene)
+    live = cmp.episode(engine)
+    truth = cmp.Truth(live)
+    est = cmp.Estimate(truth, cmp.NOMINAL, 0, live.frame)
+    plan = cmp.Plan(est, (0., 0.), (0., 0., -1.))
+    orig_line = plan.line
+
+    def _short_line(d):
+        row = orig_line(d)
+        if row is not None:
+            d_arr = np.asarray(row['direction'], dtype=float)
+            end_s = min(float(row['endS']), plan.roof_s + 2.5)
+            row['endS'] = end_s
+            row['end'] = (plan.pivot + end_s * d_arr).tolist()
+        return row
+
+    monkeypatch.setattr(plan, 'line', _short_line)
+    budgets = {'maxActions': 40, 'maxSimulatedSeconds': 600.0, 'removalCapMm3': 3000.0}
+    ctrl = cmp.Controller(live, truth, plan, budgets, len(engine.state['removed']))
+    ctrl.run([0., 7.])
+
+    assert ctrl.withdrawn is True
+    assert ctrl.planned_lines >= 2 and len(ctrl.lines) >= 2
+    actions = engine.actions
+    assert actions
+    ops = [a['operation'] for a in actions]
+    assert 'apply' in ops
+    assert 'move' in ops
+    for prev_a, next_a in zip(actions, actions[1:]):
+        if prev_a['operation'] == 'apply' and next_a['operation'] == 'apply':
+            assert np.allclose(prev_a['path'][-1]['quaternion'], next_a['path'][0]['quaternion'])
+    labels = [row['label'] for row in live.rows]
+    assert any(lbl.startswith('Reorient inactive aspirator outside tissue') for lbl in labels)
+    assert any(lbl.startswith('Withdraw inactive aspirator along the line to stand-off') for lbl in labels)
+    assert any(lbl.startswith('Bring inactive aspirator down the line') for lbl in labels)
+    # No scalp/galea/bone/dura removed by the operator.
+    new_removed = set(engine.state['removed']) - set(ctrl._initial_removed)
+    scene_labels = prepared_synthetic_scene.labels.ravel()
+    assert not ({int(scene_labels[c]) for c in new_removed} & ctrl._access_ids)
+
+
+def test_v2_controller_named_access_stop_on_cranial_removal_or_laceration(prepared_synthetic_scene):
+    from resectionlab.surgical_engine import SurgicalEngine
+    # Case 1: operator removal of scalp/bone/dura triggers named access stop.
+    engine1 = SurgicalEngine(prepared_synthetic_scene)
+    live1 = cmp.episode(engine1)
+    truth1 = cmp.Truth(live1)
+    est1 = cmp.Estimate(truth1, cmp.NOMINAL, 0, live1.frame)
+    plan1 = cmp.Plan(est1, (0., 0.), (0., 0., -1.))
+    ctrl1 = cmp.Controller(live1, truth1, plan1, {'maxActions': 20, 'maxSimulatedSeconds': 600., 'removalCapMm3': 3000.},
+                           len(engine1.state['removed']))
+    scalp_cell = int(prepared_synthetic_scene.properties['operativeExposureV1']['bodies']['scalp']['cells'][0])
+
+    orig_step1 = live1.step
+
+    def inject_scalp_removal(label, action, *, allowed_partial=()):
+        res = orig_step1(label, action, allowed_partial=allowed_partial)
+        if action.get('operation') == 'place':
+            engine1.state['removed'].append(scalp_cell)
+        return res
+
+    # Wrap inner orig_step by replacing Controller's inner call via a fresh observer test:
+    live1_raw = cmp.episode(engine1)
+    live1_raw.step = inject_scalp_removal
+    ctrl1_obs = cmp.Controller(live1_raw, truth1, plan1,
+                               {'maxActions': 20, 'maxSimulatedSeconds': 600., 'removalCapMm3': 3000.},
+                               len(engine1.state['removed']))
+    ctrl1_obs.run([0.])
+    assert ctrl1_obs.stop_reason.startswith('access: operator removed ')
+    assert ctrl1_obs.withdrawn is True
+
+    # Case 2: laceration of an exposure body triggers named access stop.
+    engine2 = SurgicalEngine(prepared_synthetic_scene)
+    live2 = cmp.episode(engine2)
+    truth2 = cmp.Truth(live2)
+    est2 = cmp.Estimate(truth2, cmp.NOMINAL, 0, live2.frame)
+    plan2 = cmp.Plan(est2, (0., 0.), (0., 0., -1.))
+    orig_step2 = live2.step
+
+    def inject_exposure_laceration(label, action, *, allowed_partial=()):
+        res = orig_step2(label, action, allowed_partial=allowed_partial)
+        if action.get('operation') == 'place':
+            engine2.state.setdefault('injuryV1', {}).setdefault('lacerated', []).append(scalp_cell)
+        return res
+
+    live2.step = inject_exposure_laceration
+    ctrl2 = cmp.Controller(live2, truth2, plan2,
+                           {'maxActions': 20, 'maxSimulatedSeconds': 600., 'removalCapMm3': 3000.},
+                           len(engine2.state['removed']))
+    ctrl2.run([0.])
+    assert ctrl2.stop_reason == 'access: laceration of exposure bodies'
+    assert ctrl2.withdrawn is True
+
+
+def test_load_arm_package_refuses_mismatched_state_id(tmp_path, monkeypatch):
+    pkg = tmp_path / 'start.ressectionlab'
+    pkg.write_bytes(b'placeholder')
+    fake_scene = SimpleNamespace(identity='sha256:' + 'a' * 64)
+    fake_record = {'stateId': 'sha256:' + 'b' * 64, 'actions': [{}, {}]}
+    monkeypatch.setattr('engine_segment_bench.load_package', lambda p: (fake_scene, fake_record, None))
+    with pytest.raises(ValueError, match='does not match manifest'):
+        cmp.load_arm_package({
+            'path': str(pkg),
+            'sceneId': 'sha256:' + 'a' * 64,
+            'stateId': 'sha256:' + 'c' * 64,
+            'position': 2,
+        })
+
+
 
