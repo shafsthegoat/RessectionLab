@@ -778,7 +778,7 @@ export default function App() {
     ...(api.surgicalLiveLoop&&api.liveInput&&!native.binding?{surgicalLiveLoop:api.surgicalLiveLoop,liveInput:api.liveInput,
       onEvent:(callback:(event:import('./surgical-live-loop').LiveEvent)=>void)=>api.onEvent(event=>callback(event as unknown as import('./surgical-live-loop').LiveEvent)),
       ...(api.onStream?{onStream:api.onStream}:{}),
-      ...(api.surgicalEpisode&&api.episodeInput&&api.onStream?{surgicalEpisode:api.surgicalEpisode,episodeInput:api.episodeInput}:{})}:{}),
+      ...(api.surgicalEpisode&&api.episodeInput&&api.episodeFieldConsumed&&api.onStream?{surgicalEpisode:api.surgicalEpisode,episodeInput:api.episodeInput,episodeFieldConsumed:api.episodeFieldConsumed}:{})}:{}),
   }:null,[api,native.binding?.collectionId,native.binding?.document.snapshot_id,native.series]);
   const surgical = useSurgical(displayedCase, surgicalApi, workbenchTab === "rehearsal" && rehearsalModel==='standard' && !native.binding && (!payload?.artifacts?.nativeStudyReplay||!imaging.selected),
     !payload?.artifacts?.nativeStudyReplay && !!(payload?.artifacts?.surgical_toolbox as {archivePreviewAvailable?:boolean}|undefined)?.archivePreviewAvailable,!!payload?.artifacts?.nativeStudyReplay);

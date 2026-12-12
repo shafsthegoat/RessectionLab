@@ -154,7 +154,9 @@ async function run({js, q, press, point, until, wait, send, byName, choose, hand
   };
   // A live panel control as a goal of the episode.
   const panel = async (phase, slot, label, kinds) => {
-    await hand(slot); await selectLive();
+    await hand(slot);
+    // Without live manipulation the same control would record an ordinary step and no episode would start.
+    assert.ok(await selectLive(), 'Live manipulation is not offered by the practice panel, so the episode cannot start');
     try { await wait(() => enabled(label), label + ' available', 7000); }
     catch { return record(phase, null, {slot, control: label, unavailable: true}); }
     const at = await now();
