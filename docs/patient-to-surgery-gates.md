@@ -101,18 +101,21 @@ scripts 8.9, docs 6.6), pack 340 MiB. Internal disk 19 GiB free of 460; drive 83
 Updated at each milestone and before long jobs. Goal text: the `/goal` of December 12 and its supplement in the
 lead thread.
 
-**Current handoff (December 12, 20:30).** Branch `shaf/its-not-rocket-surgery`, pushed through `96812474`
-plus this page. Lead Fable 5.2 High; succession Astra 6.3 High, Sol 6.2 High, Hydrogen High (the owner switches
-the composer). Disk 21 GiB free (floor 10); 19 inactive folders are archived on the drive
-([ledger](local-storage-ledger.md)). Running: V2 (Sol 6.2 High: the cortical surface composed from one coherent
-stream sample; evidence to drive `v2/`, capped at 600 MiB) and B8 (Sol 6.2 Medium: the in-app path on an
-unfamiliar patient, PTNT_6225, timed uncached; preparation progress; the two reach definitions; save, quit and
-reopen). Waiting for a slot: instruments always drawn and steering feedback off the tip, visible tissue response
-at contact, and a coherent cavity (the independent audit's priorities 2 and 3); then liquid in the app; then a
-small in-app comparison of the two prepared corridors. Paused by the owner: the comparison's seeds and
-sensitivity runs. Verified engine build: `303c1c7d` on the three app-session workloads; its single-switch matrix
-on the legacy sets is incomplete. Each visual step is reviewed by the lead at full resolution and by an
-independent Astra audit before it is called an improvement.
+**Current handoff (December 12, 21:00).** Branch `shaf/its-not-rocket-surgery`, pushed through `977d1251`.
+Lead Fable 5.2 High; succession Astra 6.3 High, Sol 6.2 High, Hydrogen High (the owner switches the composer).
+Disk 21 GiB free (floor 10). **Next accepted milestone (owner, December 12):** coherent anatomy throughout
+contact, cutting, withdrawal, idle and revisit, with visible instruments and a readable cavity, on the patient
+and on CTRL_1277 at both sizes; the lead and an independent reviewer inspect full-resolution motion before it is
+accepted. Running: V2 (Sol 6.2 High), extended to that milestone: cortical coherence, instruments drawn on every
+frame with staleness shown on the tissue and steering feedback off the tip, a cavity drawn from the removal
+field, and recordings that cover the five moments (evidence capped at 800 MiB under drive `v2/`). B8 (Sol 6.2
+Medium): the in-app path on the unfamiliar PTNT_6225; Plan re-measured from the prepared exposure, showing
+proposed and prepared values when preparation changed the opening; the supported inputs documented, layers taken
+by role from whichever stage provides them, and a study without vascular imaging prepared with vessels UNKNOWN;
+raw-scan intake measured and reported separately from reopening a reconstructed study. Measurement rule: one
+heavy job under the lock; swap and load recorded with each timed receipt; no timed measurement above about 2 GiB
+of swap. Paused by the owner: the comparison's sweeps. Waiting: liquid in the app; a small in-app comparison of
+the two prepared corridors.
 
 ### Dated findings and evidence (oldest first)
 
