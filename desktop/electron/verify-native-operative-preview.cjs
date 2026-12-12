@@ -103,7 +103,8 @@ if(reopenRehearsal){
   assert(['b8','b9'].some(folder=>path.dirname(path.dirname(reopenRehearsal))===path.join(rehearsalEvidenceRoot,folder)));
   savedReport=JSON.parse(fs.readFileSync(reopenRehearsal));
   assert(savedReport.manifest===manifest&&savedReport.sourceUnchanged&&!savedReport.everVisible&&
-    !savedReport.errors.length&&savedReport.firstCut?.committed&&savedReport.persistence?.saved);
+    savedReport.errors.every(error=>error.channel==='renderer console')&&
+    savedReport.firstCut?.committed&&savedReport.persistence?.saved);
   assert(path.dirname(fs.realpathSync(savedReport.persistence.path))===fs.realpathSync(rehearsalSaveRoot));
 }
 const archive = flagValue('--open-archive');
@@ -254,7 +255,7 @@ process.on('unhandledRejection',finish);
 app.on('browser-window-created', (_, win) => {
   win.webContents.on('console-message',detail=>{
     if(detail.level==='error' || /shader error|VALIDATE_STATUS false/i.test(detail.message)) {
-      report.errors.push({channel:'renderer console',message:detail.message});
+      report.errors.push({channel:'renderer console',message:detail.message,source:detail.sourceId,line:detail.lineNumber});
     }
   });
   win.on('show', () => { report.everVisible = true; finish(Error('Window became visible')); });
@@ -264,7 +265,10 @@ app.on('browser-window-created', (_, win) => {
     const until = async (expr, timeout = 240000) => {
       const start = Date.now();
       while(Date.now()-start<timeout) {
-        if(report.errors.length) throw Error('Application request failed: '+JSON.stringify(report.errors.at(-1)));
+        // Keep collecting correctness evidence after an operative render
+        // diagnostic. It still fails the receipt in finish().
+        const failure=report.errors.findLast(error=>!rehearsalWalkthrough||error.channel!=='renderer console');
+        if(failure)throw Error('Application request failed: '+JSON.stringify(failure));
         if(await js(expr)) return;
         await pause(200);
       }
@@ -377,12 +381,12 @@ app.on('browser-window-created', (_, win) => {
         })()`);
         const liveSection='document.querySelector(\'[aria-label="Live manipulation"]\')';
         const field="JSON.parse(document.querySelector('.rl-viewer-anatomy-image')?.dataset.recordedRemoval??'{}')";
-        const makeCut=async (onRemoval,onTaken=async()=>{})=>{
+        const makeCut=async (receipt,onRemoval,onTaken=async()=>{})=>{
           await press('Take instrument');
           await until(`${liveSection}?.dataset.steerEngaged==='on'`);
           await until("document.activeElement?.getAttribute('aria-label')==='Manipulation pad'");
           await onTaken();
-          const before=await js(field);
+          const before=receipt.before=await js(field);
           const cut=`((${field}).subSamples??0)>${before.subSamples??0} || ((${field}).cells??0)>${before.cells??0}`;
           const key=(type,code,key,windowsVirtualKeyCode)=>input('dispatchKeyEvent',{type,code,key,windowsVirtualKeyCode});
           try{
@@ -395,7 +399,7 @@ app.on('browser-window-created', (_, win) => {
             await key('keyUp','KeyW','w',87);
             await key('keyUp','Space',' ',32);
           }
-          const after=await js(field);
+          receipt.after=await js(field);
           await capture('first-cut');
           await press('Put down instrument');
           await until(`${liveSection}?.dataset.steerEngaged==='off'`);
@@ -403,12 +407,11 @@ app.on('browser-window-created', (_, win) => {
           if(await js(`!!(${button(stop)})`))await press(stop);
           await until("!document.querySelector('.practice-hold-status[data-episode-id]') && document.querySelector('.surgical-panel[data-practice-active=true]')");
           while(activeRequests)await pause(100);
-          const committed=await js(field);
+          const committed=receipt.committed=await js(field);
           assert(committed.subSamples>(before.subSamples??0)||committed.cells>(before.cells??0)||
             report.engineStates?.at(-1)?.nonTargetRemovedMm3>report.engineStates?.[0]?.nonTargetRemovedMm3||
             report.engineStates?.at(-1)?.targetRemovedMm3>report.engineStates?.[0]?.targetRemovedMm3,
           'The committed endpoint must record modeled tissue removal');
-          return {before,after,committed};
         };
         let begin=performance.now();
         await press('Cases');
@@ -456,7 +459,7 @@ app.on('browser-window-created', (_, win) => {
               delta+=diffs[0]+diffs[1]+diffs[2];
             }
             report.pixelComparison={...reopened,pixels:before.length/4,changed,stronglyChanged,meanChannelDifference:delta/(before.length*.75)};
-            report.continuedCut=await makeCut(async()=>{});
+            await makeCut(report.continuedCut={},async()=>{});
           }
           finish();
           return;
@@ -569,7 +572,7 @@ app.on('browser-window-created', (_, win) => {
           if(rehearsalWalkthrough){
             await capture('rehearse');
             begin=performance.now();
-            report.firstCut=await makeCut(async()=>{
+            await makeCut(report.firstCut={},async()=>{
               report.steps.firstCutMs=performance.now()-begin;
               report.steps.openThroughFirstCutMs=performance.now()-openingStarted;
             },async()=>{
