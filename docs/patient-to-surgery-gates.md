@@ -137,6 +137,11 @@ lead thread.
   run (86), the CTRL_1686 witness and 160 legacy quantum ids. Remaining late-carve stages: material gather 39.6 ms,
   narrow contact 14.3, publication 7.5, Hex8 build 3.7, state copy 2.9. The helper and loaded scenarios are
   uncovered (`TOOL_COLLISION:right`, no hold retained). Machine load average was near 3.8 during these runs.
+- **App session on this branch: FAILING at start (December 12).** The hidden 180 s episode session on late
+  CTRL_1277 (`verify-live-practice.cjs --episode`, both sizes, recording off) stops at its first control: the
+  saved right instrument is not deactivated and no episode starts. Same result with the three new switches on
+  their reference paths and after rebuilding `desktop/dist`. Under diagnosis (Astra 6.3 Medium, read-only).
+  Failed receipts: drive `qc/patient-to-surgery-20261212/desk-a1-3fc3e964/` and `desk-a1-stale-bundle-failed/`.
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
 - **Running:** see the lead thread for task ids. Heavy jobs go one at a time through `scripts/dev_job.py`.
 - **Next:** workstream A freezes complete-tick workloads on the episode path and removes measured exact costs;
