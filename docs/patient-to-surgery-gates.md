@@ -26,7 +26,7 @@ the December 12 numbers of the closed branch are context, not current measuremen
 | Frozen visual iteration | under 30 s | NOT MEASURED | |
 | Continuous free session | at least 10 min on both anatomies, both sizes | NOT RUN. The 180 s scripted sessions ended without an error but failed the harness's coverage check: late activations refused, several deactivations and (at 1050 × 720) three right-hand gestures without physical travel | same |
 | Boundary agreement (drawn, contact, fluid) | p99 at most 0.05 mm in a domain declared beforehand | NOT MEASURED | |
-| Acquired-lesion case, unused before | import to exposed field, free surgery, save, reopen, continue | EDEN2020 PTNT_9458: import, QC, host study, bound scene, two prepared exposures; tissue cut in the app on both corridors and saved workspaces reopen with cavity, tools and configuration (`49a7b992`). FAIL: no 60 s session passes. Corridor 1 dies at about 18 s on a passive `OPERATIVE_DISPLACEMENT_COLLISION`; corridor 2 reaches 10 of 14 checks; 7–17 ticks/s | local `b4/`; drive `qc/patient-to-surgery-20261212/b4/` |
+| Acquired-lesion case, unused before | import to exposed field, free surgery, save, reopen, continue | EDEN2020 PTNT_9458 (`f2b242b1`): both prepared starts survive 120 s of idle, approach, cut, withdrawal, 60 s idle and revisit; ids replay equal. App, 60 s, both sizes: corridor 1 13 of 14 checks, 36.1 and 37.7 ticks/s, 39.0 and 44.6 FPS, response p50 100 and 79 ms, p95 202 and 133 ms on 34 and 37 of 180 inputs; corridor 2 12 of 14 checks, 12.0 ticks/s, response p95 1,582 and 566 ms. FAIL on rate (corridor 2), response and coverage | local `b5/`; drive `qc/patient-to-surgery-20261212/b5/` |
 | Second anatomy | same sequence | CTRL_1686 (existing acquired host, simulated opening, saved episode at action 303). After `4942a88a` the 60 s sessions complete at both sizes with one coverage miss (`deactivate-2`): 38.4 and 38.8 ticks/s (0.96x, 0.97x), 22.8 and 25.9 FPS, response p95 174 and 196 ms on 81 of 180 inputs. FAIL on frames, response and coverage; save, reopen and continue not yet run in the app | drive `qc/patient-to-surgery-20261212/desk-4942a88a/` |
 | Two-approach comparison with uncertainty | separately saved starts, matched laws | Protocol drafted, not frozen: `manifests/experiments/approach-comparison-uncertainty-v2.json` (two prepared corridors on PTNT_9458, paired seeds, negative control, tracts and function UNKNOWN). No run | |
 | Visual review by the lead and an independent reviewer | each milestone, both sizes, three views, motion | Baseline done by both (below). One fixed operative camera only; no overview or oblique view exists in the baseline | drive `qc/surgical-sandbox-20261210/captures-20261212/desk7-episode-session/` |
@@ -224,6 +224,24 @@ lead thread.
   against fresh build through removal, relocation and commit flush in a renderer test; zero changed pixels in two
   frozen-studio comparisons. Memory over a 180 s run: +41 MiB process (was +374). Next: the median response is
   itself above 100 ms, so the delay is in the path, hop by hop (unit 5).
+- **PTNT_9458 after B5 (`3b6950b8` … `f2b242b1`).** Cause of the idle collision: the old fold put assumed dura
+  inside the settling envelope (median flap-to-cortex gap 7.7 mm against 12.0 mm in the simulated CTRL_1686
+  opening); the declared shift moved an estimated vein cell 0.76 mm into it at 10 s. Preparation now runs the
+  passive clock on a fork and refuses a candidate by name (`PREPARED_EXPOSURE_NOT_PASSIVELY_STABLE`), trying the
+  next fold or radius; accepted: 24 mm bone radius with a 115° fold (corridor 1), 18 mm with 100° (corridor 2).
+  Only rods with movable nodes in the working column are embedded (6 → 0 and 10 → 5 paths). Headless carve tick:
+  corridor 1 p50 17.7 / p95 39.2 ms; corridor 2 p50 39.7 / p95 119.8 ms, dominated by fluid redistribution
+  (24.5 ms mean, 1.39 s peak), then Hex8 (13.9 ms) and pial rows. Open: the episode goal parser turns a
+  declared revision 1 into 1.0, so every grip is refused (`INVALID_SUCTION_TRACTION_SHIFT_REVISION`; sent to
+  the latency implementer to fix); the harness assumes an inserted left hand and immediate cutting contact; the
+  left hand of a fresh prepared start is still the cranial drill; `return-to-field` on corridor 2 stops on
+  `DISPLACEMENT_COLLISION`; the grey square and dark patches of the B4 recording were not reproduced or
+  attributed. Lead's reading of drive `b5/corridor-1-folds-1440x900/operative-1440x900.png` and
+  `b5/corridor-1-folds-1050x720/episode.mp4` (frames every 3 s over 0–33 s; 6 frames per second): the view now
+  looks through the dural window with the shaft entering from the side; scalp fat, bone edge, reflected dura and
+  a band of folded cortex are readable; the simulated clock keeps pace with the wall clock from 12 s; a ball-tipped
+  drill (the left hand) sweeps across the field at 12–18 s; a small dark notch appears at the CUSA tip at 24 s and
+  dark crack-like lines spread over the cortex from 18 s to 33 s, far from the tip; no liquid is visible.
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
 - **Running:** see the lead thread for task ids. Heavy jobs go one at a time through `scripts/dev_job.py`.
 - **Next:** workstream A freezes complete-tick workloads on the episode path and removes measured exact costs;
