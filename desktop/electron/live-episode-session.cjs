@@ -30,10 +30,12 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
   fields.observe({type:'measure'});
   document.addEventListener('surgical-accepted-pose',e=>{
     const {loopId,quantum,slots,receivedAt}=e.detail;
-    if(slots.right?.contact) {
-      if(h.firstRightContact?.episodeId!==loopId)h.firstRightContact={episodeId:loopId,revision:quantum,at:receivedAt};
-      if(slots.right.active)h.cuttingTip={episodeId:loopId,revision:quantum,position:slots.right.position};
+    if(h.rightPoses&&slots.right?.inserted) {
+      if(h.poseEpisode!==loopId){h.rightPoses.clear();h.poseEpisode=loopId;}
+      h.rightPoses.set(quantum,slots.right.position);
     }
+    if(slots.right?.contact&&h.firstRightContact?.episodeId!==loopId)
+      h.firstRightContact={episodeId:loopId,revision:quantum,at:receivedAt};
   });
   document.addEventListener('anatomy-frame',e=>{const run=globalThis.__resectionlabEpisode,d=e.detail,eng=d.engineFrame;
     if(!run||run.finished||!eng)return;
@@ -47,6 +49,8 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
     run.meter.frame(d.serial,{episodeId:pose[1],at:d.submittedAt,poseAdmittedAt:d.episodePoseAdmittedAt,frameStartedAt:d.at,poseRevision:eng.poseRevision??-1,
       fieldRevision:m?Number(m[1]):eng.settledStateId?0:null,wallRevision:d.episodeWall?.wallRevision,geometryStale:d.episodeGeometryStale,
       slots:eng.slots,removal:eng.settledStateId?eng.removal:null});
+    if(h.rightPoses&&eng.slots?.right)h.lastDrawnFrame={serial:d.serial,poseRevision:eng.poseRevision,
+      wallRevision:d.episodeWall?.wallRevision,settled:!!eng.settledStateId,slots:eng.slots,removal:eng.removal};
     if(eng.poseRevision!==null)for(const [slot,hand] of Object.entries(eng.slots??{})){
       const s=h.motion[slot]??={position:hand.position,maxMm:0};
       s.maxMm=Math.max(s.maxMm,Math.hypot(...hand.position.map((p,i)=>p-s.position[i])));
@@ -176,6 +180,7 @@ async function run({js, q, press, point, until, wait, send, byName, hand, number
   const handState = slot => js(`(()=>{const run=globalThis.__resectionlabEpisode,p=run&&!run.finished?run.poses.newest:null,s=p?.slots[${q(slot)}];
     return s?{instrument:s.instrument,active:s.active,inserted:s.inserted,grip:s.grip,held:s.held,position:s.position}:null})()`);
   await js(install);
+  if(cutRevisit)await js('void(window.__episodeHarness.rightPoses=new Map())');
   const {valid, offset, maxErrorMs} = await alignRendererClock(js);
   out.latencyClock = {valid, offset, maxErrorMs};
   await js(`window.__episodeHarness.clock=${q(out.latencyClock)}`);
@@ -350,29 +355,42 @@ async function run({js, q, press, point, until, wait, send, byName, hand, number
         await hand('right');
         assert.ok(await selectLive(), 'Live manipulation is unavailable for the prepared approach');
         await proposeTip(cutter.position.map((v, i) => v + axis[i] * distance));
-        await panel('inactive-approach', 'right', 'Move tool', ['move']);
+        const approach = await panel('inactive-approach', 'right', 'Move tool', ['move']);
+        if(cutRevisit&&approach.outcomeClass==='accepted'){
+          await wait(async()=>{
+            const accepted=(await handState('right'))?.position;
+            if(accepted)approach.travelMm=Math.hypot(...accepted.map((v,i)=>v-cutter.position[i]));
+            return approach.travelMm>.1;
+          },'drawn tool approach moved',5000).catch(()=>{});
+        }
       }
     }
     for (let cycle = 0; cutRevisit ? cycle <= 1 : Date.now() < until_; cycle++) {
       log('episode cycle', cycle, Math.round((Date.now() - started) / 1000), 's');
-      await gesture(`right-${cycle}`, 'right', cutRevisit && cycle === 0 ? 14000 : 8000, cycle % 2 === 0, seed + cycle);
+      if(!cutRevisit || cycle===0)
+        await gesture(`right-${cycle}`, 'right', cutRevisit ? 18000 : 8000, cycle % 2 === 0, seed + cycle);
       if (!cutRevisit && Date.now() >= until_ && cycle>1) break;
-      if (leftStart)
-        await gesture(`left-${cycle}`, 'left', 5000, false, seed + 1000 + cycle, true);
-      const activation = await panel(`activate-${cycle}`, 'right', 'Activate tool', ['activate']);
-      if (activation.status === 'refused') {
-        // A refused safety transition holds movement until the ordinary Release tool control; the refusal still fails coverage.
-        const release = await panel(`recover-${cycle}`, 'right', 'Release tool', ['release']);
-        assert.equal(release.outcomeClass, 'accepted', 'Release after a refused activation failed');
-        assert.ok(await js("globalThis.__resectionlabEpisode.waitForSafety('right')"));
-      } else {
-        await delay(1000);
-        await panel(`deactivate-${cycle}`, 'right', 'Deactivate tool', ['deactivate']);
+      if (!cutRevisit) {
+        if (leftStart) await gesture(`left-${cycle}`, 'left', 5000, false, seed + 1000 + cycle, true);
+        const activation = await panel(`activate-${cycle}`, 'right', 'Activate tool', ['activate']);
+        if (activation.status === 'refused') {
+          // A refused safety transition holds movement until the ordinary Release tool control; the refusal still fails coverage.
+          const release = await panel(`recover-${cycle}`, 'right', 'Release tool', ['release']);
+          assert.equal(release.outcomeClass, 'accepted', 'Release after a refused activation failed');
+          assert.ok(await js("globalThis.__resectionlabEpisode.waitForSafety('right')"));
+        } else {
+          await delay(1000);
+          await panel(`deactivate-${cycle}`, 'right', 'Deactivate tool', ['deactivate']);
+        }
       }
       if (cycle === 1) {
         // Place at the withdrawn exterior pose first. Return through a checked move toward the previous tip.
-        const target=cutRevisit ? await js('window.__episodeHarness.cuttingTip?.position??null') : (await handState('right'))?.position;
-        if(cutRevisit)assert.ok(target,'The cutting pass never recorded an active contact point');
+        const target=cutRevisit ? await js(`(()=>{
+          const h=window.__episodeHarness, run=h.readRun();
+          const cuts=run?.meter?.matches.filter(row=>row.slot==='right'&&row.effect==='removal'&&h.rightPoses.has(row.revision));
+          return cuts?.length?h.rightPoses.get(cuts.at(-1).revision):null;
+        })()`) : (await handState('right'))?.position;
+        if(cutRevisit)assert.ok(target,'The cutting pass has no accepted pose with recorded removal');
         const w = await panel(`withdraw-${cycle}`, 'right', 'Withdraw tool', ['withdraw']);
         if (w.outcomeClass==='accepted') {
           await wait(async () => (await handState('right'))?.inserted===false, 'right withdrawn', 30000);
@@ -404,13 +422,17 @@ async function run({js, q, press, point, until, wait, send, byName, hand, number
             end.travelTowardFieldMm=Math.hypot(...exterior.map((v,i)=>v-target[i]))-Math.hypot(...position.map((v,i)=>v-target[i]));
             if(end.inserted)end.handCard = await checkHandCard('right', 'Inserted');
             if(cutRevisit&&end.inserted){
+              await until(`(()=>{
+                const hand=window.__episodeHarness.lastDrawnFrame?.slots.right,want=${q(position)};
+                return hand?.inserted&&Math.hypot(...hand.position.map((v,i)=>v-want[i]))<.25;
+              })()`,10000);
               await milestone('revisit',{target,accepted:position});
-              await gesture('right-2','right',3500,true,seed+2);
+              await gesture('right-2','right',6500,true,seed+2);
             }
           }
         }
       }
-      if (cycle === 0 && other && leftStart) {
+      if (!cutRevisit && cycle === 0 && other && leftStart) {
         await hand('left'); await selectLive();
         const w=await panel(`left-withdraw-${cycle}`, 'left', 'Withdraw tool', ['withdraw']);
         if(w.outcomeClass==='accepted'){

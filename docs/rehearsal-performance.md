@@ -4294,6 +4294,12 @@ draws the removal boundary of both components. Joining them would change
 the recorded removal geometry. The matched still, disabled-wall still and
 mask traversal receipt are in `v2/cavity-isolation/`.
 
+The registered vessel asset has zero vertices owned by either wound cell
+and its closest wall vertex is 14.22 mm from their centre. The lumen view
+has no binding to those cells. The display retains the wound boundary
+from the row mask. The binary wall lighting uses the posed field normals
+with the existing rim, wall positions and clip.
+
 For the cut and revisit check, run the hidden episode harness with
 `--episode --stepping r3-40 --cut-revisit --record-ms 1`. It uses the
 production controls for the initial CUSA pass, withdrawal, ten simulated
@@ -4302,7 +4308,11 @@ short revisit must remove additional material. The harness streams the
 video to FFmpeg and saves operative and oblique stills at the marked
 contact, mid-cut, withdrawal, idle endpoint and revisit. On the Mac it
 records swap and load before starting video and declines the run above
-2 GiB of used swap.
+2 GiB of used swap. While the harness takes an oblique photograph it
+pauses video capture and restores the operative camera before resuming.
+The operative stills must show the same camera through all five moments.
+Use `--untimed-cut-revisit` in place of `--record-ms 1` for stills and
+functional checks under load.
 
 The A4 receipt classifies hand commands and keeps the commands behind each timed input. An applied command has
 a matched fence. A cancel command names the goal end it caused. An engine refusal retains the engine's reason.
