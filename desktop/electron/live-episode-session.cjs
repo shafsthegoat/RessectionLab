@@ -30,8 +30,10 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
   fields.observe({type:'measure'});
   document.addEventListener('surgical-accepted-pose',e=>{
     const {loopId,quantum,slots,receivedAt}=e.detail;
-    if(slots.right?.contact&&h.firstRightContact?.episodeId!==loopId)
-      h.firstRightContact={episodeId:loopId,revision:quantum,at:receivedAt};
+    if(slots.right?.contact) {
+      if(h.firstRightContact?.episodeId!==loopId)h.firstRightContact={episodeId:loopId,revision:quantum,at:receivedAt};
+      if(slots.right.active)h.cuttingTip={episodeId:loopId,revision:quantum,position:slots.right.position};
+    }
   });
   document.addEventListener('anatomy-frame',e=>{const run=globalThis.__resectionlabEpisode,d=e.detail,eng=d.engineFrame;
     if(!run||run.finished||!eng)return;
@@ -115,6 +117,20 @@ function episodeCoverage({measured,phases,outcomes}) {
     requiredCount:Object.keys(covered).length,covered,missing};
 }
 
+function cutRevisitCoverage({measured, phases, milestones, recording}) {
+  const removalTimes = name => {
+    const phase = phases.find(phase => phase.name === name);
+    return phase ? (measured?.meter.matches ?? []).filter(row => row.episodeId === measured?.episodeId &&
+      row.slot === 'right' && row.effect === 'removal' && row.inputAt >= phase.start && row.inputAt <= phase.end)
+      .map(row => row.inputAt) : [];
+  };
+  const first = removalTimes('right-0'), revisit = removalTimes('right-2');
+  return first.length >= 2 && Math.max(...first) - Math.min(...first) >= 10000 && revisit.length > 0 &&
+    milestones?.find(mark => mark.name === 'idle-end')?.idleSimSeconds >= 10 && recording?.failures === 0 &&
+    ['contact','mid-cut','withdrawn','idle-end','revisit'].every(name =>
+      ['operative','oblique'].every(view => recording.milestoneStills.some(still => still.name === name && still.view === view)));
+}
+
 const classes = ['applied', 'superseded', 'cancelled', 'refused', 'no-effect-by-law', 'unexplained'];
 
 /** Classify the same inputs used for latency and keep the evidence for every command sharing their timestamp. */
@@ -141,7 +157,8 @@ function classifyEpisodeInputs(evidence) {
     unexplained: rows.filter(row => row.classification === 'unexplained')};
 }
 
-async function run({js, q, press, point, until, wait, send, byName, hand, number, snapshot, appMetrics, durationS, seed, log}) {
+async function run({js, q, press, point, until, wait, send, byName, hand, number, snapshot, appMetrics, durationS, seed, log,
+  cutRevisit = false, onMilestone}) {
   const exchangeExternal = process.env.RESSECTIONLAB_EPISODE_EXCHANGE_EXTERNAL === '1';
   const out = {durationS, seed, loadStart:loadavg(), exchangeExternal, phases: [], outcomes: [], memory: [], episodes: [], error: null};
   const keyTo = (code, down) => send('dispatchKeyEvent', {type: down ? 'keyDown' : 'keyUp', code, key: keyCodes[code][0],
@@ -205,6 +222,10 @@ async function run({js, q, press, point, until, wait, send, byName, hand, number
     return true;
   };
   const putDown = async () => { if (await js(`(${section})?.dataset.steerEngaged==='on'`)) await press('Put down instrument'); };
+  const milestone = async (name, evidence = {}) => {
+    (out.milestones ??= []).push({name, at: await now(), ...evidence});
+    await onMilestone?.(name);
+  };
   // One held gesture of seeded key changes (live-scenario.gestureSchedule), all keys released at the end.
   const gesture = async (name, slot, ms, act, gesSeed, grip = false) => {
     await checkFailure();
@@ -218,6 +239,14 @@ async function run({js, q, press, point, until, wait, send, byName, hand, number
         if (!step.code || !keyCodes[step.code]) continue;
         await keyTo(step.code, step.down);
         if (step.down) down.add(step.code); else down.delete(step.code);
+        if (cutRevisit && name === 'right-0') {
+          if (!out.milestones?.some(mark => mark.name === 'contact')) {
+            const contact = await js('window.__episodeHarness.firstRightContact??null');
+            if (contact) await milestone('contact', {contact});
+          }
+          if (!out.milestones?.some(mark => mark.name === 'mid-cut') && await now() - row.start >= ms / 2)
+            await milestone('mid-cut');
+        }
       }
     } finally { for (const code of [...down, 'Space', 'KeyW', 'KeyS']) await keyTo(code, false).catch(() => {}); }
     row.maxMm=await js('window.__episodeHarness.gesture.maxMm');
@@ -324,10 +353,10 @@ async function run({js, q, press, point, until, wait, send, byName, hand, number
         await panel('inactive-approach', 'right', 'Move tool', ['move']);
       }
     }
-    for (let cycle = 0; Date.now() < until_; cycle++) {
+    for (let cycle = 0; cutRevisit ? cycle <= 1 : Date.now() < until_; cycle++) {
       log('episode cycle', cycle, Math.round((Date.now() - started) / 1000), 's');
-      await gesture(`right-${cycle}`, 'right', 8000, cycle % 2 === 0, seed + cycle);
-      if (Date.now() >= until_ && cycle>1) break;
+      await gesture(`right-${cycle}`, 'right', cutRevisit && cycle === 0 ? 14000 : 8000, cycle % 2 === 0, seed + cycle);
+      if (!cutRevisit && Date.now() >= until_ && cycle>1) break;
       if (leftStart)
         await gesture(`left-${cycle}`, 'left', 5000, false, seed + 1000 + cycle, true);
       const activation = await panel(`activate-${cycle}`, 'right', 'Activate tool', ['activate']);
@@ -342,11 +371,21 @@ async function run({js, q, press, point, until, wait, send, byName, hand, number
       }
       if (cycle === 1) {
         // Place at the withdrawn exterior pose first. Return through a checked move toward the previous tip.
-        const target=(await handState('right'))?.position;
+        const target=cutRevisit ? await js('window.__episodeHarness.cuttingTip?.position??null') : (await handState('right'))?.position;
+        if(cutRevisit)assert.ok(target,'The cutting pass never recorded an active contact point');
         const w = await panel(`withdraw-${cycle}`, 'right', 'Withdraw tool', ['withdraw']);
         if (w.outcomeClass==='accepted') {
           await wait(async () => (await handState('right'))?.inserted===false, 'right withdrawn', 30000);
           w.handCard = await checkHandCard('right', 'Withdrawn');
+          if(cutRevisit){
+            await milestone('withdrawn');
+            const simulationTime=()=>js('globalThis.__resectionlabEpisode?.poses.newest?.elapsedSeconds??null');
+            const idleStart=await simulationTime();
+            assert.equal(typeof idleStart,'number');
+            await delay(10000);
+            await wait(async()=>(await simulationTime())-idleStart>=10,'10 simulated idle seconds',45000);
+            await milestone('idle-end',{idleSimSeconds:(await simulationTime())-idleStart});
+          }
         }
         if (w.outcomeClass==='accepted'&&target) {
           const exterior=(await handState('right')).position;
@@ -364,6 +403,10 @@ async function run({js, q, press, point, until, wait, send, byName, hand, number
             end.inserted=(await handState('right'))?.inserted===true;
             end.travelTowardFieldMm=Math.hypot(...exterior.map((v,i)=>v-target[i]))-Math.hypot(...position.map((v,i)=>v-target[i]));
             if(end.inserted)end.handCard = await checkHandCard('right', 'Inserted');
+            if(cutRevisit&&end.inserted){
+              await milestone('revisit',{target,accepted:position});
+              await gesture('right-2','right',3500,true,seed+2);
+            }
           }
         }
       }
@@ -449,4 +492,4 @@ async function run({js, q, press, point, until, wait, send, byName, hand, number
   return out;
 }
 
-module.exports = {run,episodeCoverage,classifyEpisodeInputs};
+module.exports = {run,episodeCoverage,cutRevisitCoverage,classifyEpisodeInputs};

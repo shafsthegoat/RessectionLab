@@ -4279,6 +4279,16 @@ delivery, endpoint flush and fresh-view comparison.
 The paired captures, field swaps, stream and comparison receipts are under
 `qc/patient-to-surgery-20261212/v2/` on the data drive.
 
+For the cut and revisit check, run the hidden episode harness with
+`--episode --stepping r3-40 --cut-revisit --record-ms 1`. It uses the
+production controls for the initial CUSA pass, withdrawal, ten simulated
+seconds of idle and a return to the latest accepted cutting contact. The
+short revisit must remove additional material. The harness streams the
+video to FFmpeg and saves operative and oblique stills at the marked
+contact, mid-cut, withdrawal, idle endpoint and revisit. On the Mac it
+records swap and load before starting video and declines the run above
+2 GiB of used swap.
+
 The A4 receipt classifies hand commands and keeps the commands behind each timed input. An applied command has
 a matched fence. A cancel command names the goal end it caused. An engine refusal retains the engine's reason.
 A continuous target is superseded if the engine replaced it before a simulation tick could use it.

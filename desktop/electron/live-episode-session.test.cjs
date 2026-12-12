@@ -1,7 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const {episodeCoverage} = require('./live-episode-session.cjs');
+const {episodeCoverage,cutRevisitCoverage} = require('./live-episode-session.cjs');
 
 test('the episode gate requires matches for each mandatory gesture in the same episode',()=>{
   const episodeId='test-episode';
@@ -19,4 +19,22 @@ test('the episode gate requires matches for each mandatory gesture in the same e
   assert.equal(coverage(substituted).passed,false);
   const noCarve=matches.filter(m=>m.effect!=='removal');
   assert.equal(coverage(noCarve).passed,false);
+});
+
+test('cut and revisit coverage requires cuts in both passes, idle simulation time and paired stills',()=>{
+  const milestoneStills=['contact','mid-cut','withdrawn','idle-end','revisit'].flatMap(name=>
+    ['operative','oblique'].map(view=>({name,view})));
+  const match=inputAt=>({episodeId:'cut',slot:'right',effect:'removal',inputAt});
+  const episode={measured:{episodeId:'cut',meter:{matches:[match(1000),match(11000),match(27000)]}},
+    phases:[{name:'right-0',start:500,end:15000},{name:'right-2',start:26500,end:29000}],
+    milestones:[{name:'idle-end',idleSimSeconds:10}],recording:{milestoneStills,failures:0}};
+  assert.equal(cutRevisitCoverage(episode),true);
+  const shorter=structuredClone(episode);shorter.measured.meter.matches[1].inputAt=10999;
+  assert.equal(cutRevisitCoverage(shorter),false);
+  const noRevisit=structuredClone(episode);noRevisit.measured.meter.matches.pop();
+  assert.equal(cutRevisitCoverage(noRevisit),false);
+  const shortIdle=structuredClone(episode);shortIdle.milestones[0].idleSimSeconds=9;
+  assert.equal(cutRevisitCoverage(shortIdle),false);
+  const missingStill=structuredClone(episode);missingStill.recording.milestoneStills.pop();
+  assert.equal(cutRevisitCoverage(missingStill),false);
 });

@@ -38,7 +38,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {createHash} = require('node:crypto');
-const {execFile} = require('node:child_process');
+const {execFile, execFileSync, spawn} = require('node:child_process');
 const {app, BrowserWindow, dialog, ipcMain, Menu} = require('electron');
 const {alignRendererClock, findCompletion, installPerformanceEvidence, observeSidecar} = require('./practice-performance-evidence.cjs');
 const liveRender = require('./live-render-metrics.cjs');
@@ -109,6 +109,7 @@ const trialSeed = Number(option('--seed') ?? 20261203);
 const scenario = argv.includes('--scenario');
 // --episode: one persistent stepping revision-3 episode through the production controls (live-episode-session.cjs).
 const episodeMode = argv.includes('--episode');
+const cutRevisit = argv.includes('--cut-revisit');
 const saveReopen = argv.includes('--save-reopen');
 // --record-ms N (with --episode): a hidden capture of the whole window every N ms as JPEG under OUTPUT/frames (the
 // runner encodes them to MP4). Performance reported for a recorded session includes capture overhead.
@@ -162,6 +163,21 @@ assert(relativeOutput.startsWith('..' + path.sep) || relativeOutput.startsWith(p
 assert(process.env.RESSECTIONLAB_REQUIRE_WARM_OPEN === '1', 'A warm-only open refuses the cold replay of a late state');
 assert(process.env.RESSECTIONLAB_REHEARSAL_TIMING === '1', 'Enable the hidden sidecar timing monitor');
 fs.mkdirSync(output, {recursive: true});
+let captureEnvironment;
+function cutRevisitEnvironment() {
+  const swap = execFileSync('/usr/sbin/sysctl', ['-n', 'vm.swapusage'], {encoding: 'utf8'}).trim();
+  const used = /used = ([\d.]+)M/.exec(swap);
+  captureEnvironment = {at: new Date().toISOString(), swap, swapUsedMiB: used ? Number(used[1]) : null, loadAverage: os.loadavg()};
+  fs.writeFileSync(path.join(output, 'capture-environment.json'), JSON.stringify(captureEnvironment, null, 2));
+  return captureEnvironment.swapUsedMiB !== null && captureEnvironment.swapUsedMiB <= 2048;
+}
+if (cutRevisit) {
+  assert(episodeMode && recordMs > 0, '--cut-revisit requires a recorded episode');
+  if (!cutRevisitEnvironment()) {
+    console.error('Cut/revisit capture blocked by swap usage:', captureEnvironment.swap);
+    process.exit(75);
+  }
+}
 const paper = path.join(output, 'live.json');
 assert(!fs.existsSync(paper), 'Choose a fresh output directory');
 const main = path.join(__dirname, 'main.cjs');
@@ -1745,10 +1761,62 @@ app.on('browser-window-created', (_, win) => {
       if (episodeMode) {
         if(tipCamera!==null){
           const initial=await tools();
-          if(initial.right?.position)report.camera=await aim({focus:initial.right.position,fieldMm:tipCamera});
+          if(initial.right?.position)report.camera=await aim({focus:initial.right.position,fieldMm:tipCamera,
+            ...(cutRevisit?{angle:36,azimuth:-165}:{})});
         }
+        if (cutRevisit && !cutRevisitEnvironment()) throw Error('Swap increased before recording: '+captureEnvironment.swap);
         const recording = {stop: false, frames: [], intervalMs: recordMs, done: null, missed: 0, failures: 0};
-        if (recordMs > 0) {
+        const milestoneStills = [];
+        const captureMilestone = async name => {
+          const camera = await snapshot(), suffix = width + 'x' + height;
+          const take = async view => {
+            const at = wall(), image = await wc.capturePage(undefined, {stayHidden:true,stayAwake:true});
+            const file = name + '-' + view + '-' + suffix + '.jpg';
+            fs.writeFileSync(path.join(output, file), image.toJPEG(93));
+            milestoneStills.push({name, view, file, at: toRenderer(at), camera: (await snapshot()).camera});
+          };
+          await take('operative');
+          const summary = byName('Microscope settings and inspection');
+          const angle = Number(await js(`(${byName('Viewing angle')})?.value`));
+          assert(Number.isFinite(angle) && camera.camera, 'The microscope camera controls are unavailable');
+          const closed = await js(`(()=>{const settings=(${summary})?.parentElement;if(settings?.open===false){settings.open=true;return true;}return false;})()`);
+          try {
+            await setv('Viewing angle', angle >= 35 ? angle - 20 : angle + 20);
+            await paint();
+            await take('oblique');
+          } finally {
+            await setv('Viewing angle', angle);
+            if (closed) await js(`void((${summary}).parentElement.open=false)`);
+            await paint();
+          }
+        };
+        if (cutRevisit) {
+          const video = spawn('ffmpeg', ['-hide_banner','-loglevel','error','-y','-use_wallclock_as_timestamps','1',
+            '-f','image2pipe','-framerate','1000','-vcodec','mjpeg','-i','pipe:0','-fps_mode','vfr','-threads','2',
+            '-c:v','libx264','-preset','ultrafast','-crf','21','-pix_fmt','yuv420p','-movflags','+faststart',
+            path.join(output,'episode.mp4')], {stdio:['pipe','ignore','inherit']});
+          const encoded = new Promise(resolve => {video.once('close',resolve);video.once('error',()=>resolve(1));});
+          video.stdin.on('error',()=>{recording.failures++;recording.stop=true;});
+          recording.done = (async () => {
+            try {
+              let deadline = performance.now();
+              while (!recording.stop) {
+                const requestedAt = wall(), image = await wc.capturePage(undefined,{stayHidden:true,stayAwake:true});
+                if (!video.stdin.write(image.toJPEG(87))) await new Promise(resolve => {
+                  const ready = () => {video.stdin.off('drain',ready);video.stdin.off('error',ready);resolve();};
+                  video.stdin.once('drain',ready);video.stdin.once('error',ready);
+                });
+                recording.frames.push(requestedAt);
+                deadline += recordMs;
+                while (deadline < performance.now()) {deadline += recordMs;recording.missed++;}
+                await delay(Math.max(0,deadline-performance.now()));
+              }
+            } finally {
+              video.stdin.end();
+              if (await encoded !== 0) recording.failures++;
+            }
+          })();
+        } else if (recordMs > 0) {
           fs.mkdirSync(path.join(output, 'frames'), {recursive: true});
           recording.done = (async () => {
             let deadline=performance.now();
@@ -1771,7 +1839,9 @@ app.on('browser-window-created', (_, win) => {
           await until(selected,10000);
         };
         report.episode = await require('./live-episode-session.cjs').run({js, q, press, point, until, wait, send, byName, choose, hand,number,snapshot,
-          appMetrics: () => liveRender.sampleMemory(app, sidecar.pids()), durationS: scenarioSeconds, seed: trialSeed, log: (...a) => console.log(...a)});
+          appMetrics: () => liveRender.sampleMemory(app, sidecar.pids()), durationS: scenarioSeconds, seed: trialSeed, log: (...a) => console.log(...a),
+          cutRevisit, onMilestone: cutRevisit ? captureMilestone : undefined});
+        if (captureEnvironment) report.episode.captureEnvironment = captureEnvironment;
         for (const row of report.episode.outcomes) {
           const diagnostic = report.episodeGoalDiagnostics.find(g => g.episodeId === row.episodeId && g.setSeq === row.setSeq && g.slot === row.slot);
           row.reason = diagnostic?.reason ?? null;
@@ -1789,7 +1859,8 @@ app.on('browser-window-created', (_, win) => {
           const f = recording.frames;
           report.episode.recording = {intervalMs: recordMs, frames: f.length, seconds: f.length > 1 ? (f.at(-1) - f[0]) / 1000 : 0,
             missed:recording.missed,failures:recording.failures,
-            rendererTimeMs:f.map(toRenderer),meanIntervalMs: f.length > 1 ? (f.at(-1) - f[0]) / (f.length - 1) : null};
+            rendererTimeMs:f.map(toRenderer),meanIntervalMs: f.length > 1 ? (f.at(-1) - f[0]) / (f.length - 1) : null,
+            ...(cutRevisit?{milestoneStills:milestoneStills.map(still=>({...still,videoSeconds:(still.at-toRenderer(f[0]))/1000}))}:{})};
         }
         persist();
         if (stills && report.episode.endDisplay) {
@@ -2141,7 +2212,8 @@ app.on('browser-window-created', (_, win) => {
         const approach = e.outcomes.find(o => o.phase === 'inactive-approach');
         if (approach) report.manipulationChecks.approached = m?.meter.matches.some(row => row.seq === approach.setSeq
           && row.episodeId === approach.episodeId && row.slot === approach.slot && row.effect === 'move');
-        if(recordMs>0)report.manipulationChecks.videoDuration=e.recording.seconds>=scenarioSeconds;
+        if(recordMs>0&&!cutRevisit)report.manipulationChecks.videoDuration=e.recording.seconds>=scenarioSeconds;
+        if(cutRevisit) report.manipulationChecks.cutRevisit = require('./live-episode-session.cjs').cutRevisitCoverage(e);
         if(saveReopen){
           report.manipulationChecks.savedReopenedContinued=!!report.persistence?.continued&&!report.persistence?.error;
           report.manipulationChecks.reopenedCavity=report.persistence?.reopened?.removedSubSamplesSinceStart>0;
