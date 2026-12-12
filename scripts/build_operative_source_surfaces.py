@@ -246,8 +246,9 @@ def preview(asset, case, host_paths, path):
     text = []
     for row in header['surfaces']:
         dev = row['labelDeviation']
+        p95 = f" (p95 {dev['p95Mm']})" if dev.get('p95Mm') is not None else ''
         text.append(f"{row['name']}: {row['vertices']:,} v, {row['triangles']:,} t, edge "
-                    f"{row['quality']['meanEdgeMm']} mm, |dev| {dev['meanAbsMm']} mm (p95 {dev['p95Mm']}), "
+                    f"{row['quality']['meanEdgeMm']} mm, |dev| {dev['meanAbsMm']} mm{p95}, "
                     f"{row['provenance']['origin']}")
     if header.get('vessels'):
         coverage = header['vessels']['coverage']
