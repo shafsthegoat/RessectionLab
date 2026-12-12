@@ -272,6 +272,17 @@ lead thread.
   implementer as its own commit. Adding it to the integrated configuration changes the configuration digest, so
   both prepared starts are rebuilt and the comparison protocol gets a dated amendment with new package ids
   before any outcome of seeds 1–16 exists. Until then the comparison runs only the corrected arm A pilot.
+- **Comparison controller corrected after the pilot (C2, `998e72b9`; 18 tests).** For prepared-exposure arms
+  only: a fan line is admitted by the engine's own sweep and preview against the exposure bodies and the wound
+  edge; the tip is inactive while reorienting, between lines and through the opening; any operator removal of
+  scalp, galea, bone or dura or any laceration of an exposure body ends the arm with a named access stop; a
+  manifest whose state id does not match the package is refused. Corrected arm A pilot (seed 0, excluded from
+  tables): 189 actions to the simulated-time budget, 36 of 129 lines admissible, 3,759 mm³ of the lesion
+  estimate removed, 143 mm³ non-target (cortex 126, white matter 17), no exposure-layer removal, 2,248
+  lacerated cells inside the brain, no refusals, 24.7 min. Estimated wall time for seeds 1–8 paired at the
+  current tick speed: 8–11 hours (arm B 40–55 min per seed), so the seeds wait for the rebuilt starts and the
+  engine's tick work. `shiftMembershipRevision` landed in the engine as `0a278804`; the configuration and the
+  starts on both anatomies are being rebuilt (B6).
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
 - **Running:** see the lead thread for task ids. Heavy jobs go one at a time through `scripts/dev_job.py`.
 - **Next:** workstream A freezes complete-tick workloads on the episode path and removes measured exact costs;
