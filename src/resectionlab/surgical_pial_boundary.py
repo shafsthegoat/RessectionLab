@@ -538,8 +538,8 @@ def _transport_voxels(scene, table, transport, removed_ids):
     return rows, moved
 
 
-def episode_positions(engine, surface):
-    """The pial projection's exact voxel rows, with no dense materialization or RAS bound for display."""
+def episode_position_layers(engine, surface):
+    """Exact voxel positions of the base projection and the patch that replaces it."""
     from . import surgical_material_boundary as boundary
     from . import surgical_removal_field as removal
     from . import surgical_tissue_mechanics_v3 as mechanics
@@ -551,11 +551,20 @@ def episode_positions(engine, surface):
         vertices = base[2]
         voxels = base[1][vertices]
     if removal.material_boundary(engine) is None:
-        return vertices, voxels
+        return vertices, voxels, None
     transport = mechanics.cut_transport(engine)
     if transport is None or not len(transport.owner_ids):
+        return vertices, voxels, None
+    patch = _transport_voxels(engine.scene, boundary.table(engine), transport, tuple(engine.state['removed']))
+    return vertices, voxels, patch
+
+
+def episode_positions(engine, surface):
+    """The pial projection's exact voxel rows, with no dense materialization or RAS bound for display."""
+    vertices, voxels, patch = episode_position_layers(engine, surface)
+    if patch is None:
         return vertices, voxels
-    rows, moved = _transport_voxels(engine.scene, boundary.table(engine), transport, tuple(engine.state['removed']))
+    rows, moved = patch
     if not len(rows):
         return vertices, voxels
     changed = np.union1d(vertices, rows[np.any(moved != surface.ijk[rows], axis=1)])

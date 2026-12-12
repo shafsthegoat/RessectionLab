@@ -3030,9 +3030,11 @@ The stop always samples the committed endpoint before sending END. [Episode stre
 The band can now build its exact voxel rows directly from the base projection and the current cut transport, without
 materializing the full world-space contact surface. In the locked late runs the reference, prepared binding and direct
 band paths averaged 54.9, 42.0 and 39.8 ms per late-carve pial sample. Whole-late publication p95 was 48.0, 42.2 and
-38.8 ms. Switching to the direct band path kept all 77 late and 86 wet commit boundaries equal. The delayed-reader
-frame checks compare decoded wall rows, pial positions and cut transport against a fresh complete view, including the
-forced terminal field.
+38.8 ms. The final row overlay replaces the full sparse merge with writes into a stable vertex-to-band index. With
+the prior grouped transport selected, publication p95 was 4.3 ms and the complete late-carve p95 was 47.5 ms.
+The delayed-reader frame checks compare decoded wall rows, pial positions and cut transport against a fresh complete
+view, including the forced terminal field. A separate overlay check preserves the row of an appended vertex and the
+rest-position bits when the patch returns a vertex to rest.
 
 #### Live tick stage profile and the live transaction (December 10)
 

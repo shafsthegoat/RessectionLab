@@ -409,6 +409,27 @@ def test_pial_band_rows_are_stable_so_a_changed_moved_set_is_a_row_diff_of_the_v
         held, previous = (revision, rows), expected
 
 
+def test_pial_band_overlay_restores_a_base_vertex_and_retains_the_row_of_a_patch_extra(monkeypatch):
+    from resectionlab import reference_paths, surgical_pial_boundary as pial
+    from resectionlab.surgical_live_loop import PialBand
+
+    surface = SimpleNamespace(motion_vertices=np.array([0, 2]),
+                              ijk=np.array([[-0., 0., 0.], [1., 0., 0.], [2., 0., 0.]], '<f4'))
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
+    monkeypatch.setattr(pial, '_surface', lambda _: surface)
+    band = PialBand(SimpleNamespace(scene=None))
+    base_vertices = np.array([0, 2])
+    base_voxels = np.array([[0., 0., 1.], [2., 0., 1.]], '<f4')
+    patch_vertices = np.array([0, 1])
+    patch = np.array([[0., 0., 0.], [1., 0., 2.]], '<f4')
+    first = band._overlay_rows(base_vertices, base_voxels, (patch_vertices, patch))
+    assert first[:, 0].tolist() == [0, 2, 1]
+    assert first[:, 1:].tobytes() == np.vstack((surface.ijk[0], base_voxels[1], patch[1])).tobytes()
+    second = band._overlay_rows(base_vertices, base_voxels, None)
+    assert second[:, 0].tolist() == [0, 2, 1]
+    assert second[:, 1:].tobytes() == np.vstack((base_voxels, surface.ijk[1])).tobytes()
+
+
 class Sidecar:
     """The real sidecar entry (``python -m resectionlab.desktop_bridge``) speaking its JSONL protocol, with the
     binary state stream on an inherited pipe, as Electron main runs it."""
@@ -1028,21 +1049,24 @@ def test_label_wall_cursor_survives_an_accepted_episode_tick():
     assert boundary.wall_changes(engine, cursor) is not None
 
 
-@pytest.mark.parametrize('references', [frozenset(), frozenset({
-    'episode-publication-cold', 'episode-pial-binding', 'episode-wall-owned-rows', 'episode-field-coalescing',
-    'episode-pial-display-rows',
-})], ids=['candidate', 'reference'])
+_PUBLICATION_REFERENCES = ('episode-publication-cold', 'episode-pial-binding', 'episode-wall-owned-rows',
+                           'episode-field-coalescing', 'episode-pial-display-rows', 'episode-pial-band-overlay')
+
+
+@pytest.mark.parametrize('references', [(), *((name,) for name in _PUBLICATION_REFERENCES), _PUBLICATION_REFERENCES],
+                         ids=['candidate', *_PUBLICATION_REFERENCES, 'combined'])
 def test_sampled_wall_pial_and_transport_match_a_full_view_with_delayed_ack(references, monkeypatch):
     from resectionlab import reference_paths, surgical_material_boundary as boundary
     from resectionlab import surgical_pial_boundary as pial
     from resectionlab.surgical_live_loop import EpisodeViewFields
 
+    references = frozenset(references)
     monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', references)
     engine = wall_coupon('pia-clipped-v2')
     wall = MaterialWall(engine)
     publisher = FieldPublisher(pial_interval_s=0., coalesce=True)
     publisher.prepare(engine)
-    assert (publisher.band is not None) == (not references)
+    assert (publisher.band is not None) == ('episode-publication-cold' not in references)
     publisher.install_wall(wall.buffer, 0, 1)
     consumer, json_fields = EpisodeConsumer(), EpisodeViewFields('frame-oracle')
     checked = []
@@ -1098,7 +1122,7 @@ def test_sampled_wall_pial_and_transport_match_a_full_view_with_delayed_ack(refe
     json_fields.sample(engine, final, consumer.take_view_field, force=True)
     verify(engine, final, final=True)
     assert checked[-1] == 17 and len(checked) >= 3
-    assert bool(publisher.coalesced_samples) == (not references)
+    assert bool(publisher.coalesced_samples) == ('episode-field-coalescing' not in references)
 
 
 def test_scene_edit_in_foreign_hook_discards_tentative_episode_ticks(thermal):

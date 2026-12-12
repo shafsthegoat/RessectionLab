@@ -1147,7 +1147,13 @@ class PialBand:
         self.surface = pial._surface(engine.scene)
         vertices = np.asarray(self.surface.motion_vertices, np.int64)
         self.rest = self._rest_rows(vertices)
-        self._lookup(vertices)
+        self._overlay = not any(reference_paths.use_reference(name) for name in
+                                ('episode-pial-display-rows', 'episode-pial-band-overlay'))
+        if self._overlay:
+            self._index = np.full(len(self.surface.ijk), -1, np.int64)
+            self._index[vertices] = np.arange(len(vertices))
+        else:
+            self._lookup(vertices)
         self.projection, self.key, self.buffer = None, 0, None
 
     def _rest_rows(self, vertices):
@@ -1174,6 +1180,11 @@ class PialBand:
     def rows(self, engine):
         """``(change key, rows)`` for the exact current voxel projection."""
         from . import surgical_pial_boundary as pial
+        if self._overlay:
+            base_vertices, base_voxels, patch = pial.episode_position_layers(engine, self.surface)
+            buffer = self._overlay_rows(base_vertices, base_voxels, patch)
+            self.key, self.buffer = self.key + 1, buffer
+            return self.key, self.buffer
         if reference_paths.use_reference('episode-pial-display-rows'):
             projection = pial._motion_result(engine, self.surface)
             if projection is self.projection:
@@ -1192,6 +1203,25 @@ class PialBand:
         buffer[rows, 1:] = np.ascontiguousarray(voxels, '<f4').view('<u4')
         self.projection, self.key, self.buffer = projection, self.key + 1, buffer
         return self.key, buffer
+
+    def _overlay_rows(self, base_vertices, base_voxels, patch):
+        # The base projection moves only motion_vertices. The transport can move extras and can also
+        # return a moved base vertex to rest. Both cases keep the band's existing row order.
+        if patch is not None:
+            vertices, voxels = patch
+            rest = self.surface.ijk[vertices]
+            moving = np.any(voxels != rest, axis=1)
+            extra = vertices[moving & (self._index[vertices] < 0)]
+            self._index[extra] = len(self.rest) + np.arange(len(extra))
+            if len(extra):
+                self.rest = np.concatenate((self.rest, self._rest_rows(extra)))
+            inside = self._index[vertices] >= 0
+            patched = np.where(moving[:, None], voxels, rest)[inside]
+        buffer = self.rest.copy()
+        buffer[self._index[base_vertices], 1:] = np.ascontiguousarray(base_voxels, '<f4').view('<u4')
+        if patch is not None:
+            buffer[self._index[vertices[inside]], 1:] = np.ascontiguousarray(patched, '<f4').view('<u4')
+        return buffer
 
 
 def moved_pairs(engine):
@@ -1538,6 +1568,7 @@ class FieldPublisher:
         self.sent = {}           # tick revision -> {field: (revision, buffer)} as of that FIELD message
         self.base = (0, {})      # (acknowledged tick revision, {field: (revision, buffer)})
         self.last_change = 0
+        self.last_tissue_change = 0
         self.last_sent = 0
         self.pial_interval_s = PIAL_PUBLISH_INTERVAL_S if pial_interval_s is None else float(pial_interval_s)
         self.moved = bool(moved)
@@ -1605,6 +1636,8 @@ class FieldPublisher:
             changed.append(field)
         if changed:
             self.last_change = revision
+            if stream.REMOVED_CELLS in changed or stream.DEFORMATION_ROWS in changed:
+                self.last_tissue_change = revision
         return changed
 
     def install_wall(self, buffer, source_revision, publication_revision):
@@ -1615,6 +1648,7 @@ class FieldPublisher:
             return
         self.current[WALL] = (source_revision, buffer, None)
         self.last_change = max(self.last_change, publication_revision)
+        self.last_tissue_change = self.last_change
 
     def owed(self):
         """The acknowledged base lacks a change (sent or not): what a flush at stop must send."""
@@ -1622,6 +1656,7 @@ class FieldPublisher:
 
     def waiting_for_reader(self, revision):
         return (self.coalesce and self.base[0] < self.last_sent
+                and self.last_tissue_change <= self.last_sent
                 and revision - self.last_sent < FIELD_RESEND_TICKS)
 
     def due(self, revision):
